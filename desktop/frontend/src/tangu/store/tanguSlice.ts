@@ -6,9 +6,11 @@
  * 宿主那一侧的东西(账号代 / 目录代计数、unit 轮询节拍与等恢复、焦点那台的家目录拉取)经 TanguSliceDeps 交进来,
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
+import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
+import { publishUIArrivals, uiArrivalKey } from './intelligentUiArrivals'
 import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { clearDeviceSticky, noteDeviceRefusal } from '../../services/deviceMarks' // P1-K7a
 import { tanguDelegatedAdmin } from '../delegatedRole'
@@ -18,7 +20,7 @@ import { bindSession, focusRef, focusTarget, forgetSession, homeTarget, inheritB
 import { capsForRef } from '../../services/engine/targetCaps'
 import { healthOf, isTerminal } from '../../services/engine/health'
 import { isProjectWorkspace, newSessionConfig, projectDefaultsForNewSession, settleModes, settlePlanMode } from '../../stores/projectSettings'
-import { abortRunAndWait, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
+import { abortRunAndWait, checkRunReceipt, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
 import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
 import { splitSuggestions } from '../../views/chat2/suggest'
@@ -53,7 +55,7 @@ export { DEFAULT_APPROVAL, DEFAULT_THINKING, applyPreset, stickyDefaults, withAm
 import type { StoreApi } from 'zustand'
 import { defaultModelOf, newChatModelId, rememberedModelId, reloadDesktopConfig, writeFocusModel, type AppState } from '../../stores/appStore'
 import '../messages' // Tangu 自己的文案片段(核心插件化 2c)
-import { failReason, landedAnyway, type FailedSend } from './failedSend'
+import { failReason, requireUploaded, type FailedSend } from './failedSend'
 import { notifySteerDropped } from './steerDropped'
 import { cancelQuotaReminder } from './quotaReminders'
 import { sourcesFromMetadata } from '../../../../../tangu-agent/src/contracts/citeSources'
@@ -64,6 +66,11 @@ import { agentName, agentNames } from '../../agentName'
 // 本文件自带的词条片段(命名空间 `appstore.*`,与其它文件不重叠)。
 // store 活在 React 之外,取词一律走模块级 `translate`,不能用 hook。
 registerMessages({
+  'chat.retryOriginal': { zh: '重试原消息', en: 'Retry original message' },
+  'chat.retryUnknown': { zh: '暂时无法确认是否送达，请先核对会话', en: 'Delivery is uncertain. Check the conversation first.' },
+  'chat.retryReview': { zh: '请核对原消息和上次进度后再发送', en: 'Review the original message and previous progress before sending.' },
+  'chat.retryEdit': { zh: '放入输入框', en: 'Add to composer' },
+  'chat.retryCheck': { zh: '核对后重试', en: 'Check and retry' },
   'appstore.dispatchStarted': { zh: '已在 {name} 新建会话开工', en: 'Started a session in {name}' },
   // 团队模式下没有计划模式(成员不吃它):开团队时顺手关掉 / 团队会话里开不了
   'appstore.planOffForTeam': { zh: '计划模式已关闭：团队模式下不能用', en: 'Plan mode was turned off: it is not available in team mode' },
@@ -94,7 +101,22 @@ registerMessages({
 /** 主区特殊视图(从侧栏特殊卡片打开;作主区 leaf,与对话同组 tab)。 */
 export type SpecialKind = 'agents' | 'workspace'
 /** send 的附加选项(放在位置参数之后,免得再往那串位置参数里加)。newTopic:运行中这条按「另起话题」插话(11-08)。 */
-export interface SendOpts { newTopic?: boolean }
+type RetrySource = { failedRunId?: string; scope?: string; skillIds?: string[]; mentions?: FailedSend['mentions'] }
+type RetryTarget = RetrySource & { userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
+export interface SendOpts { newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+
+function newRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function retryMatches(rows: UiMessage[], pin: RetryTarget): boolean {
+  const user = rows.slice().reverse().find(m => m.role === 'user' && !isContinuationRow(m.content))
+  return rows.at(-1)?.id === pin.tailId && user?.id === pin.userId && user.content === pin.text &&
+    (user.attachments?.length ?? 0) === pin.attachments.length && pin.attachments.every((a, i) => {
+      const other = user.attachments?.[i]
+      return other?.name === a.name && other.mimeType === a.mimeType && other.size === a.size && other.data === a.data
+    })
+}
 
 const VOICE_MESSAGE_PLUGIN_ID = 'voice-message' // 语音消息插件 id(与 plugins/voice-message 一致)
 /** 按账号区分的未读键:第一次用时(建 store 那一刻,host 已就位)取一次就定住 —— 与原先模块加载时取一次同一时机。 */
@@ -174,6 +196,7 @@ export function recordToUi(r: any, resolveGroup?: (name: string, slug?: string) 
   const msg: UiMessage = {
     id: r.id, role, content, reasoning: r.reasoning || undefined,
     attachments: r.attachments || undefined,
+    ...(r.delivery?.v === 1 && r.delivery.finalMessageId === r.id && { delivery: r.delivery }),
     displayFiles: Array.isArray(r.display_files) && r.display_files.length ? r.display_files : undefined,
     status: 'done', timestamp: Number(r.timestamp) || 0,
     ...(r.history_order != null ? { historyOrder: r.history_order } : {}),
@@ -269,13 +292,14 @@ export function withFailedRuns(ui: UiMessage[], failed: FailedRunRecord[], stamp
     if (!f?.assistant_message_id) continue
     // 不是用户按停的中断(interrupted:<原因>)不是失败:引擎会在后面补一行说明原因 / 自动接着做,这里不画红色失败行
     if (isInterruptedRunError(f.error)) continue
+    const retrySource: RetrySource = { failedRunId: f.failedRunId }
     const error = f.error || 'error'
     const i = out.findIndex((m) => m.id === f.assistant_message_id)
     if (i >= 0) {
-      if (out[i].role === 'assistant' && out[i].status !== 'error' && out[i].status !== 'stopped') out[i] = { ...out[i], status: 'error', error }
+      if (out[i].role === 'assistant' && out[i].status !== 'error' && out[i].status !== 'stopped') out[i] = { ...out[i], ...retrySource, status: 'error', error }
       continue
     }
-    out.push({ id: f.assistant_message_id, role: 'assistant', content: '', status: 'error', error, timestamp: Number(f.timestamp) || Date.now(), ...stamp })
+    out.push({ ...retrySource, id: f.assistant_message_id, role: 'assistant', content: '', status: 'error', error, timestamp: Number(f.timestamp) || Date.now(), ...stamp })
   }
   return out
 }
@@ -1250,7 +1274,7 @@ function restoreReply(saved: UiMessage, local?: UiMessage): UiMessage {
   }
 }
 
-function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage): void {
+function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage, awaitingRuns = false): void {
   store.set(s => {
     const existing = s.messagesBySession[sid] || []
     const removed = new Set(reply.page?.removed)
@@ -1272,7 +1296,11 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage)
     }
     const merged = reconcileHistory([...byId.values()], reply, s, sid)
     if (merged.length === existing.length && merged.every((m, i) => existing[i] === m)) return s
-    return { messagesBySession: { ...s.messagesBySession, [sid]: merged } }
+    // Persisted tool results can precede the run's terminal event. Publish the guard with
+    // the new rows, without delaying history or making an unchanged poll unfold old cards.
+    const pending = awaitingRuns && !s.runningBySession[sid] && merged.some(m => m.uiCarry?.cards.length)
+    return { messagesBySession: { ...s.messagesBySession, [sid]: merged },
+      ...(pending ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sid]: 'pending' as const } } : {}) }
   })
 }
 
@@ -1291,6 +1319,19 @@ function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listAc
     })
     store.get().subscribeRun(sid, run.id, id)
   }
+  // Active rows are now streaming. Keep any contrary terminal evidence even if the
+  // history projection itself says done (e.g. a tool result persisted before a stop).
+  const unresolved = active.some(r => !r.assistant_message_id && !['done', 'failed', 'aborted', 'interrupted'].includes(r.status))
+  const blocked = active.flatMap(r => r.assistant_message_id && !['running', 'queued', 'done'].includes(r.status) ? [r.assistant_message_id] : [])
+  const check = unresolved ? 'pending' : blocked.length ? blocked : undefined
+  store.set(s => {
+    const prev = s.uiRunCheckBySession[sid]
+    if (prev === check || (Array.isArray(prev) && Array.isArray(check) && prev.length === check.length && prev.every((id, i) => id === check[i]))) return s
+    const next = { ...s.uiRunCheckBySession }
+    if (check) next[sid] = check
+    else delete next[sid]
+    return { uiRunCheckBySession: next }
+  })
 }
 
 function sessionTargetScope(target: EngineTarget): string {
@@ -1430,8 +1471,8 @@ export interface TanguState {
   activeSpecial: SpecialKind | null
   pushNotice(text: string): void
   patchMessage(sessionId: string, messageId: string, fn: (m: UiMessage) => UiMessage): void
-  reduceEvent(sessionId: string, runId: string, assistantRef: { current: string }, ev: AgentRunEvent): void
-  subscribeRun(sessionId: string, runId: string, assistantId: string): void
+  reduceEvent(sessionId: string, runId: string, assistantRef: { current: string; liveCards?: Set<string> }, ev: AgentRunEvent): void
+  subscribeRun(sessionId: string, runId: string, assistantId: string, fresh?: boolean): void
   refreshSessions(c: TanguDesktopConfig): Promise<SessionRecord[]>
   refreshCloudProjects(c: TanguDesktopConfig): Promise<void>
   /** 新建云端 Project 并选为 new chat 目标。 */
@@ -1441,7 +1482,9 @@ export interface TanguState {
   refreshAgents(): void
   /** 历史拉取在途(按会话):ChatView 据此显示会话骨架屏而非空状态(module 级 loadedHistory 不响应式)。 */
   historyLoading: Record<string, boolean>
-  loadSessionHistory(sessionId: string): Promise<void>
+  /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
+  uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
+  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
   ensureHistoryDepth(sessionId: string, messageId?: string, needPrompt?: boolean): Promise<boolean>
@@ -1490,9 +1533,9 @@ export interface TanguState {
   steerNow(sessionId?: string | null): Promise<void>
   stop(sessionId?: string | null): Promise<boolean>
   /** false = 没重发出去(已回滚并提示)。fromQueue:排队出队时调用,跳过排队判定。 */
-  truncateAndResend(fromIndex: number, text: string, attachments: Attachment[], sessionId?: string | null, fromQueue?: boolean): Promise<boolean>
-  /** /retry:重跑最后一条用户消息。运行中 / 有排队项时排到本轮结束后,到时再取「最后一条」。 */
-  retry(sessionId?: string | null, fromQueue?: boolean): Promise<boolean>
+  truncateAndResend(fromIndex: number, text: string, attachments: Attachment[], sessionId?: string | null, fromQueue?: boolean, pin?: RetryTarget): Promise<boolean>
+  /** /retry:重跑最后一条用户消息。运行中 / 有排队项时排到本轮结束后,点击时锁定原消息。 */
+  retry(sessionId?: string | null, pin?: RetryTarget, expectedTail?: string): Promise<boolean>
   /** 「继续生成」:回答因报错 / 额度用完 / 写到输出上限 / 被用户停下而停在半截 → 什么都不删,发一条 <turn_resume> 机器行让模型接着写
    *  (retry / regenerate 是删掉重来)。reason 决定那一行怎么跟模型说停下的原因,缺省 error。
    *  quotaFallback:额度卡上点了「改用 X」,这一次直接走后备。false = 没发出去(在跑 / 发送失败,已 toast)。 */
@@ -1674,6 +1717,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   filePreview: null,
   messagesBySession: {},
   historyLoading: {},
+  uiRunCheckBySession: {},
   configBySession: {},
   // 上次各会话展示的内容随快照复活("上次展示的东西还展示着");直播格是瞬态,不在快照里
   deskBySession: typeof localStorage !== 'undefined' ? unpackDeskMap(localStorage.getItem(DESK_PERSIST_KEY)) : {},
@@ -1815,6 +1859,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           host.noteAgentWriteStart(String(pl.id), agentWriteChecks(String(pl.name), typeof pl.arguments === 'string' ? pl.arguments : JSON.stringify(pl.arguments ?? {}), cwd))
         }
         patchMessage(sessionId, assistantId, (m) => {
+          if (pl.name === BROWSER_TOOL && m.operation?.runId !== runId) m = { ...m, operation: { runId } }
           const evs = (m.toolEvents || []).slice()
           const i = evs.findIndex((tt) => tt.id === pl.id)
           // inflight: undefined —— 历史里的占位(断在半截)这会儿在线接上了,别再画成「被打断」
@@ -1858,18 +1903,27 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (!pl.isError) get().deskAutoShow(sessionId, String(pl.id)) // 成功:磁盘真身顶格(覆盖直播格)
         // 插件结果卡片声明落点 desk 的:直播到达这一刻进 Desk 一次(按需加载:卡片模块拉着插件宿主,store 不静态引它)
         if (!pl.isError && !pl.parked) void import('../../components/PluginToolCard').then((m) => m.placeLiveToolCard(sessionId, String(pl.id))).catch(() => {})
+        const call = list.find((m) => m.id === owner)?.toolEvents?.find((tt) => tt.id === pl.id)
+        if (call?.name === 'intelligent_ui' && !call.done && !pl.isError && !pl.parked) {
+          assistantRef.liveCards?.add(uiArrivalKey(sessionId, owner, call.id))
+        }
         // 动过小组件的工具回来 → 卡片区 / 仪表盘 / 主页上同一张原件重读
-        const toolName = list.find((m) => m.id === owner)?.toolEvents?.find((tt) => tt.id === pl.id)?.name
-        if (!pl.isError) void import('../../services/widgetClient').then((m) => m.noteToolResult(toolName)).catch(() => {})
+        if (!pl.isError) void import('../../services/widgetClient').then((m) => m.noteToolResult(call?.name)).catch(() => {})
         get().deskLiveClear(sessionId, String(pl.id)) // 失败/未切换成功的直播格残留在此清场(成功路径上是 no-op)
         break
       }
       case 'display_file':
         patchMessage(sessionId, assistantId, (m) => ({
-          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.source ? { source: pl.source } : {}) }],
+          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}) }],
         }))
         break
       case 'desk_present':
+        if (isAutoLiveView(pl, get().messagesBySession[sessionId]?.find(m => m.id === assistantId))) {
+          patchMessage(sessionId, assistantId, m => ({
+            ...m, operation: { ...(m.operation?.runId === runId ? m.operation : {}), runId, computer: true },
+          }))
+          break
+        }
         get().deskPresent(sessionId, pl)
         break
       // desk_screenshot:引擎在等一张图 —— 截 Desk 面板回传(懒加载防 store↔views 循环依赖)。
@@ -2244,10 +2298,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const keep = (m: UiMessage): boolean => !!m.work || (m.approvals || []).some((a) => a.status === 'pending') || (m.inquiries || []).some((q) => q.status === 'pending')
           // 任务清单挪进新段(不抄):旧段原来各留一份快照,一轮插两次话就多出两行像卡住的「2/4 …」
           const carryTodos = !!(newId && newId !== finalizedId && prevSeg?.todos?.length)
+          const operation = !grp && newId && newId !== finalizedId && prevSeg
+            ? nextReplyOperation(prevSeg, runId) : undefined
           const next = list
             .map((m) => (carryTodos && m.id === finalizedId ? { ...m, todos: undefined } : m))
             .map((m) => (finalizedId && m.id === finalizedId && !m.work ? {
-              ...m, content: capContent(pl.finalizedContent || m.content), status: 'done' as const, ...endThink(m),
+              ...m, ...(operation && { operation: undefined }), content: capContent(pl.finalizedContent || m.content), status: 'done' as const, ...endThink(m),
               toolEvents: m.toolEvents?.map((tool) => !tool.done && tool.startedAt == null
                 ? { ...tool, done: true, isError: true, result: translate('appstore.steerDiscardedCall') } : tool),
             } : m))
@@ -2255,13 +2311,13 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const additions: UiMessage[] = []
           for (const u of users) if (!have.has(u.id)) additions.push({ id: u.id, role: 'user', content: u.content, attachments: pendAtt.get(u.id), status: 'done', timestamp: Date.now() })
           // 任务清单跟着当前段走:跑着转圈、停在这段报「已停止」;旧段不留快照(上面已拿走)
-          if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
+          if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(operation && { operation }), ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
           // 回放(重开 / pollSession 接上在跑的 run)时新段已经在历史里了:引擎边跑边落库,那一行带着做到一半的正文 / 占位结果,
           // 接下来回放的 token 会再拼一遍 —— 清成空的在跑气泡,由回放重建。只清从历史来的(不是 streaming):在线时新段 id 不会事先存在,
           // 团队成员那种事先摆好的在跑占位不动
           // 新段已在历史里(重连回放):清单同样挪过去;它自己落库时写过清单(历史重建出来的)就用它自己的
           const replayed = newId && have.has(newId) ? next.map((m) => (m.id === newId && m.role === 'assistant' ? {
-            ...(m.status !== 'streaming' ? replayRow(m) : m), ...(carryTodos && m.todos === undefined ? { todos: prevSeg!.todos } : {}),
+            ...(m.status !== 'streaming' ? replayRow(m) : m), ...(operation && { operation }), ...(carryTodos && m.todos === undefined ? { todos: prevSeg!.todos } : {}),
           } : m)) : next
           return { messagesBySession: { ...s.messagesBySession, [sessionId]: [...replayed, ...additions] } }
         })
@@ -2270,6 +2326,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         break
       }
       case 'done':
+        if (assistantRef.liveCards && !pl.refused) publishUIArrivals(assistantRef.liveCards)
         clearEngineNotices(set, sessionId)
         set((s) => ({ messagesBySession: { ...s.messagesBySession, [sessionId]: (s.messagesBySession[sessionId] || []).map((m) =>
           m.compaction?.runId === runId && m.compaction.status === 'running'
@@ -2280,6 +2337,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const content = capContent(settled ? pl.content : (pl.content || m.content))
           return {
             ...m, content, status: 'done' as const, live: undefined, ...endThink(m),
+            ...(pl.delivery?.v === 1 && pl.delivery.finalMessageId === assistantId && { delivery: pl.delivery }),
             ...(settled ? { segments: settleSegments(content, m.segments, m.toolEvents, pl.toolOffsets) ?? m.segments } : {}),
             // 写到输出上限:引擎自动接过一次 / 接过还停在半句(只在这次 done 上,重载即无,同「已停止」)
             truncated: pl.truncated === true ? true : undefined,
@@ -2593,14 +2651,18 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  subscribeRun: (sessionId, runId, assistantId) => {
+  subscribeRun: (sessionId, runId, assistantId, fresh = false) => {
     if (subscribedRuns.has(runId)) return
     subscribedRuns.add(runId)
     clearSuggestion(sessionId) // 输入建议只活到下一轮起跑;在这里作废,不看这个会话的输入框此刻挂没挂着
     cancelQuotaReminder(sessionId) // 这个会话又跑了一轮(重试 / 接着聊 / 别的窗口发的):「到时提醒我」挂的那一轮已不是最后失败的那轮
     const ac = new AbortController()
     runAborts.set(runId, ac)
-    const assistantRef = { current: assistantId }
+    // Reattaching to an existing run starts at seq 0. A resumed stream has no
+    // reliable live boundary either, even when transport deduplication hides the rewind.
+    const assistantRef = { current: assistantId, liveCards: fresh ? new Set<string>() : undefined }
+    const replay = () => { assistantRef.liveCards = undefined }
+    let lastSeq = 0
     const events = createRunEventBatch((ev) => get().reduceEvent(sessionId, runId, assistantRef, ev))
     const closeEvents = () => events.close()
     ac.signal.addEventListener('abort', closeEvents, { once: true })
@@ -2714,11 +2776,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       endRun(set, get, sessionId, runId)
     }
     runWatchdogs.set(runId, setInterval(() => { void recoverSnapshot() }, watchdogMs))
-    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal, () => recoverSnapshot(true), () => {
+    void subscribeRunEvents(targetForSession(sessionId), runId, ev => {
+      if (!Number.isSafeInteger(ev.seq) || ev.seq <= lastSeq) replay()
+      lastSeq = ev.seq
+      events.push(ev)
+    }, ac.signal, () => recoverSnapshot(true), () => {
       // Defer even an in-flight watchdog poll for one interval. A stalled transport still has a backstop.
       sawGap = true
       replayUntil = Date.now() + watchdogMs
-    })
+    }, replay)
       .catch((e) => {
         events.flush() // buffered output precedes transport failure, just as it precedes an SSE error
         if (get().runningBySession[sessionId] !== runId || stoppedRuns.has(runId)) return
@@ -2910,11 +2976,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  loadSessionHistory: async (sessionId) => {
+  loadSessionHistory: async (sessionId, options) => {
     const generation = host.authGen()
     const t = get().tr
     if (!sessionId || !sessionReachable(get(), sessionId)) return // S4:按会话所在的引擎判,不一律看焦点的连接态
-    if (get().unread.has(sessionId)) {
+    if (!options?.preserveUnread && get().unread.has(sessionId)) {
       const next = new Set(get().unread)
       next.delete(sessionId)
       saveUnread(next)
@@ -2925,12 +2991,17 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     let landed!: () => void
     const inflight = new Promise<void>((r) => { landed = r })
     historyInflight.set(sessionId, inflight)
-    set((s) => ({ historyLoading: { ...s.historyLoading, [sessionId]: true } }))
+    // The same rows can be returned on reconnect. Start the run check independently
+    // of whether mergeHistory replaces any messages. A failed lookup remains pending.
+    set((s) => ({
+      historyLoading: { ...s.historyLoading, [sessionId]: true },
+      uiRunCheckBySession: { ...s.uiRunCheckBySession, [sessionId]: 'pending' as const },
+    }))
     try {
       const target = targetForSession(sessionId)
       const scope = historyConnectionKey(target)
       const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
-      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
+      const runsRead = listActiveRuns(target, sessionId).catch(() => undefined)
       const reply = await readTail(sessionId, target)
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       if (!reply || scope !== historyConnectionKey(targetForSession(sessionId))) { loadedHistory.delete(sessionId); return }
@@ -2965,7 +3036,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         })
         .catch(() => {})
       await Promise.all([applyConfig, runsRead.then(active => {
-        if (stillOpen()) recoverActiveRuns(sessionId, active)
+        if (stillOpen() && active) recoverActiveRuns(sessionId, active)
       })])
     } catch (e: any) {
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
@@ -3015,11 +3086,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const key = JSON.stringify([scope, sessionId])
     const runKey = JSON.stringify([targetScope, sessionId])
     let runs: Promise<void> | undefined
+    let runsChecked = false
     if (!pollingRuns.has(runKey)) {
       pollingRuns.add(runKey)
       runs = listActiveRuns(target, sessionId).then(active => {
         if (get().activeId === sessionId && !get().runningBySession[sessionId]
-          && targetScope === sessionTargetScope(targetForSession(sessionId))) recoverActiveRuns(sessionId, active)
+          && targetScope === sessionTargetScope(targetForSession(sessionId))) {
+          recoverActiveRuns(sessionId, active)
+          runsChecked = true
+        }
       }).catch(() => { /* retry on the next poll */ }).finally(() => { pollingRuns.delete(runKey) })
     }
     if ((web && document.visibilityState === 'hidden') || historyInflight.has(sessionId) || pollingHistory.has(key)) {
@@ -3059,10 +3134,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             if (!part.page.newer || next === afterId || part.page.ids.includes(reply.page.ids[0])) break
             afterId = next
           }
-          for (const part of bridge) mergeHistory(sessionId, part)
+          for (const part of bridge) mergeHistory(sessionId, part, undefined, !runsChecked)
         }
         if (reply.page) tailPages.set(sessionId, reply.page)
-        mergeHistory(sessionId, reply, reply.page ? previous : undefined)
+        mergeHistory(sessionId, reply, reply.page ? previous : undefined, !runsChecked)
         if (conditional) webHistoryValidator = reply.etag ? { key, etag: reply.etag } : undefined
       }
     } catch { /* retry on the next poll */ } finally {
@@ -3783,6 +3858,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         try { await waitAgentConfigSync(sessionId) } finally { sendsAwaitingSync.delete(sessionId) }
       }
     }
+    if (opts?.scope && opts.scope !== sessionTargetScope(targetForSession(sessionId))) return false
     host.act(wasNewChat ? 'chat.new' : 'chat.send', { s: sessionId.slice(0, 6), text })
     // Agent Desk:新一条用户消息解除「用户关过面板」的静音。
     const storedAgentConfig = implicitInit || get().configBySession[sessionId] || {}
@@ -3822,23 +3898,33 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 同理带上「何时转写」档:云端会话的引擎读不到本机 config.json,不带就永远按 auto 跑。
     if (!onUnit && !agentConfig.visionMode && get().cfg.visionMode) agentConfig.visionMode = get().cfg.visionMode
     try { if (localStorage.getItem(SHOW_SYSTEM_PROMPT_KEY) === '1') agentConfig.debugSystemPrompt = true } catch { /* ignore */ }
-    let wsUnsent: Attachment[] | undefined // 没传上去的工作区文件:这条没发出去时跟着失败气泡留下,重试再传(传上去了的不重传)
     if (workspaceFiles?.length) {
       try {
-        await api.uploadWorkspaceFiles(targetForSession(sessionId), sessionId, workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType })))
+        const uploaded = await api.uploadWorkspaceFiles(targetForSession(sessionId), sessionId, workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType })))
+        requireUploaded(uploaded, workspaceFiles.length)
         get().toast(t('app.filesUploaded', { count: workspaceFiles.length }))
-      } catch (e: any) { wsUnsent = workspaceFiles; get().toast(t('app.workspaceUploadFail', { e: e?.message || e }), true) }
+      } catch (e: any) {
+        get().toast(t('app.workspaceUploadFail', { e: e?.message || e }), true)
+        return false // Keep the draft and its files. Never start or steer a run without its input.
+      }
     }
     // 借 Comma:startRun 没成的那条落在会话末尾,带丢弃 / 重试(failedSend.ts);随后 return true = 输入框照常清空,字在那条气泡里。
-    // 只在调用方要(holdFailed,输入框手打的)时这样做;队列取出的(fromQueue)也不走这条 —— 队列自己管重发。
+    // 手打和明确重试走 holdFailed，普通排队消息由队列自己查回执。
     // steer 失败不走这条(照旧提示 + 字留在输入框):插话被引擎收下后要到迭代边界才进历史,重试前查不出它到没到,会插两遍(Codex 评审)。
+    const requestId = opts?.requestId || newRequestId()
+    const scope = opts?.scope || sessionTargetScope(targetForSession(sessionId))
+    if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+    const known = holdFailed ? (get().messagesBySession[sessionId] || []).map(m => m.id) : []
     const recordFailed = (sid: string, e: any): void => {
       const at = Date.now()
-      const known = (get().messagesBySession[sid] || []).map((m) => m.id)
-      const item: FailedSend = { id: `failed-${at}-${Math.random().toString(36).slice(2, 6)}`, text, attachments, workspaceFiles: wsUnsent, skillIds, mentions, reason: failReason(e), detail: String(e?.message || e), at, known }
+      const uncertain = !e?.status || e.status >= 500 || e.status === 408
+      const review = e?.status === 409
+      const item: FailedSend = { scope, requestId, retryOf: opts?.retryOf, uncertain, review, id: `failed-${at}-${Math.random().toString(36).slice(2, 6)}`, text, attachments, skillIds, mentions, reason: failReason(e), detail: String(e?.message || e), at, known }
       set((st) => ({ failedBySession: { ...st.failedBySession, [sid]: [...(st.failedBySession[sid] || []), item] } }))
     }
     const activeRunId = get().runningBySession[sessionId]
+    if (opts?.pin && (activeRunId || !retryMatches(get().messagesBySession[sessionId] || [], opts.pin))) return false
+    if (opts?.requestId && (activeRunId || (!fromQueue && queueBusy(get(), sessionId)))) return false
     // 排队(先于 steer 判):队里已有东西 / 压缩或排队消息在途 / 运行中的 /refine(引擎只在 run 开头认它)→ 排到队尾,保住先后。
     // 空闲时队里还有(上一条排队消息没发出去)也走队:入队即试着取,顺带重试卡住的队首。
     // ponytail: 排队消息只带正文 + 附件(同 steer),@ 提及 / 技能钉选不随队。
@@ -3882,7 +3968,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     } catch { cards = [] }
     try {
       const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
-      const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      const r = await startRun(targetForSession(sessionId), { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
       // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
       markUICardsSent(seenUICards(cards, r.uiStateSeen))
       // Under the message (#1097): what reached the model, as sent; what the engine did not confirm, said as such.
@@ -3895,22 +3982,26 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (seedFrom) set((st) => { const next = { ...st.seedOnceBySession }; delete next[sessionId]; return { seedOnceBySession: next } })
       // 助手身份盖章:外部引擎名 / Normal Agent / 群聊由 group_speaker 逐发言人盖(见 agentStamp)。
       const stamp = agentStamp(get(), agentConfig)
+      const source: RetrySource = { failedRunId: r.runId, scope, skillIds, mentions }
       const sentAt = Date.now()
       set((s) => ({
         ...touchSessionActivity(s, sessionId, sentAt),
         messagesBySession: { ...s.messagesBySession, [sessionId]: [
-          ...(s.messagesBySession[sessionId] || []),
-          { id: r.userMessageId, role: 'user', content: text, attachments, status: 'done', timestamp: sentAt, ...(uiCarry ? { uiCarry } : {}) },
-          { id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
+          ...(s.messagesBySession[sessionId] || []).filter(m => !opts?.retryOf || (m as UiMessage & RetrySource).failedRunId !== opts.retryOf),
+          ...((s.messagesBySession[sessionId] || []).some(m => m.id === r.userMessageId) ? [] : [
+            { id: r.userMessageId, role: 'user' as const, content: text, attachments, status: 'done' as const, timestamp: sentAt, ...(uiCarry ? { uiCarry } : {}) },
+          ]),
+          { ...source, id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
         ] },
       }))
-      get().subscribeRun(sessionId, r.runId, r.assistantMessageId)
+      get().subscribeRun(sessionId, r.runId, r.assistantMessageId, true)
       set((s) => ({ usageBySession: { ...s.usageBySession, [sessionId]: { ctx: s.usageBySession[sessionId]?.ctx || 0, base: s.usageBySession[sessionId]?.base || 0, live: 0 } } }))
       const sess = get().sessions.find((s) => s.id === sessionId)
       if (sess && (!sess.title || sess.title === 'New Chat') && !sess.agent_config?.soloAgentSlug) void get().renameSession(sessionId, text.slice(0, 30), true) // 私聊没起过题时显示 Agent 名(soloSessionTitle)
       return true
     } catch (e: any) {
-      if (fromQueue || !holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
+      if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+      if (!holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
       recordFailed(sessionId, e)
       return true
     }
@@ -3991,7 +4082,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     return request
   },
 
-  truncateAndResend: async (fromIndex, text, attachments, targetSessionId, fromQueue) => {
+  truncateAndResend: async (fromIndex, text, attachments, targetSessionId, fromQueue, pin) => {
     const t = get().tr
     const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) return false
@@ -4010,33 +4101,45 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 编辑重发 / 重新生成 / retry:删之前把整份对话复制成一支「旧版本」分支(方案 docs/ToBeImproved/编辑重发分支与编辑框方案_2026-10-28 ①),
     // 新的这一版就是主线。复制到最后一条落库的,分叉点在被改那条之前落库的那条(改第一句时就是它自己 —— 旧那支在画布上成并排的第二棵)。
     // 哪些落了库以引擎为准(本地有停掉的空占位、失败后还原回来的已删条、失败但落了半截的回答,都猜不准):先读最新一页。
-    // 被删的里面没有一条落了库、有内容的回答就不留:那一版没有可看的。读失败 / 复制失败 = 这次不改,宁可不改也不丢旧内容。
+    // 排队重试在 DELETE 途中可能因目标变化而取消重发。即使只落库了用户原话，也必须先留旧版。
+    // 编辑和重新生成仍只为已有回答留旧版。读失败 / 复制失败时不删。
+    const target = targetForSession(sid)
+    const stillPinned = () => !pin || (sessionTargetScope(targetForSession(sid)) === pin.scope &&
+      !get().runningBySession[sid] && retryMatches(get().messagesBySession[sid] || [], pin))
+    if (!stillPinned()) return false
     const PAGE = 500
     try {
-      const records = await api.listMessages(targetForSession(sid), sid, PAGE)
+      const records = await api.listMessages(target, sid, PAGE)
       const onServer = new Set(records.map((r) => r.id))
       const last = records[records.length - 1]
+      if (pin && (!stillPinned() || !last || !removedIds.has(last.id) ||
+          !records.some(r => r.id === pin.userId && r.role === 'user'))) return false
       // A persisted native card can be the whole reply. A missing result or an older schema must not
       // make it disposable. Also protect a card whose saved row may be beyond this page.
       const hasAnswer = records.some(r => removedIds.has(r.id) && r.role !== 'user' && (
         (r.content || '').trim() || r.tool_calls?.some(c => (c.function?.name || c.name) === 'intelligent_ui')
       ))
       const unverifiedCard = records.length >= PAGE && removed.some(m => !onServer.has(m.id) && m.toolEvents?.some(e => e.name === 'intelligent_ui'))
-      if (last && (hasAnswer || unverifiedCard)) {
+      if (last && (pin || hasAnswer || unverifiedCard)) {
         const before = list.slice(0, fromIndex).reverse()
         // ponytail: 改的那句比最新一页还早(>500 条之前)时,页外的按「不是占位」猜
         const fork = before.find((m) => onServer.has(m.id))
           || (records.length >= PAGE ? before.find((m) => m.role !== 'system' && !m.work && !!m.content.trim()) : undefined)
           || removed.find((m) => onServer.has(m.id)) || records[0]
         const title = (get().sessions.find((x) => x.id === sid)?.title || '').trim() || 'New Chat'
-        const branched = await api.branchSession(targetForSession(sid), sid, last.id, t('chat.oldVersion', { title }), fork.id)
+        const branched = await api.branchSession(target, sid, last.id, t('chat.oldVersion', { title }), fork.id)
+        if (pin && (sessionTargetScope(targetForSession(sid)) !== pin.scope || !branched?.id || branched.id === sid)) return false
         if (inheritBinding(branched.id, sid) === 'conflict') throw new Error(t('app.cannotCreateSession'))
         const keep = withLocation(branched)
         set((st) => ({ sessions: [keep, ...st.sessions.filter((x) => x.id !== keep.id)] }))
       }
     } catch (e: any) { get().toast(t('app.keepOldFail', { e: e?.message || e }), true); return false }
-    try { await api.deleteMessages(targetForSession(sid), sid, removed.map((m) => m.id)) }
-    catch (e: any) { get().toast(t('app.truncateFail', { e: e?.message || e }), true); return false }
+    if (!stillPinned()) return false
+    try {
+      const result = await api.deleteMessages(target, sid, removed.map((m) => m.id))
+      if (pin && !result.ok) return false
+    } catch (e: any) { get().toast(t('app.truncateFail', { e: e?.message || e }), true); return false }
+    if (!stillPinned()) return false
     set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: (s.messagesBySession[sid] || []).filter(m => !removedIds.has(m.id)) } }))
     // 被删的那句带过卡片勾选(#1097):那一轮的上下文跟着没了,这几张卡记回「模型没看过」,重发时照样带上。
     forgetUICardsSent(removed.flatMap((m) => m.role === 'user' ? m.uiCarry?.cards || [] : []).flatMap((c) => {
@@ -4046,7 +4149,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 正在朗读的消息被删(重新生成/编辑重发)→ 停播,否则音频没了停止按钮还在响。
     const speaking = ttsState()
     if (speaking && removed.some((m) => m.id === speaking.key)) stopSpeaking()
-    const ok = await get().send(text, attachments, undefined, undefined, undefined, sid, fromQueue)
+    const ok = await get().send(text, attachments, undefined, pin?.skillIds, pin?.mentions, sid, fromQueue, !!pin, pin ? { scope: pin.scope } : undefined)
     if (!ok) {
       set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: [...(s.messagesBySession[sid] || []).filter(m => !removedIds.has(m.id)), ...removed].sort((a, b) => a.timestamp - b.timestamp) } }))
       get().toast(t('app.resendFailed'), true)
@@ -4054,25 +4157,50 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     return ok
   },
 
-  retry: async (targetSessionId, fromQueue) => {
+  retry: async (targetSessionId, pin, expectedTail) => {
     const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) return false
-    if (!fromQueue) tanguCount('chatRetry') // 用户那一下;排队轮到时的再次进入不重复计
-    // 一律经队列派发:空闲时当场出队,但带派发闸 —— 删消息与重发之间不许 /compact 或别的发送插进来并发
-    if (!fromQueue || get().runningBySession[sid]) {
-      queueAfterRun(set, sid, { text: '/retry', kind: 'retry' })
+    const scope = sessionTargetScope(targetForSession(sid))
+    const rows = () => get().messagesBySession[sid] || []
+    if (!pin) {
+      if (expectedTail && rows().at(-1)?.id !== expectedTail) return false
+      if (queueDispatchingRetry.has(sid) || get().steerPendingBySession[sid]?.some(q => q.kind === 'retry')) return true
+      const tail = rows().at(-1)
+      const findUser = () => rows().slice().reverse().find(m => m.role === 'user' && !isContinuationRow(m.content))
+      if (!findUser() && tailPages.get(sid)?.older && !await get().ensureHistoryDepth(sid, undefined, true)) return false
+      if (tail?.id !== rows().at(-1)?.id || scope !== sessionTargetScope(targetForSession(sid))) return false
+      const user = findUser()
+      if (!user || !tail) { get().toast(translate('input.slash.nothingToRetry'), true); return false }
+      const source = tail as UiMessage & RetrySource
+      if (source.scope && source.scope !== scope) return false
+      tanguCount('chatRetry')
+      queueAfterRun(set, sid, { text: '/retry', kind: 'retry', pin: {
+        scope, userId: user.id, tailId: tail.id, text: user.content, attachments: structuredClone(user.attachments || []),
+        failedRunId: source.failedRunId, skillIds: source.skillIds, mentions: source.mentions,
+      } })
       drainQueued(get, set, sid)
       return true
     }
-    if (tailPages.get(sid)?.older && !(get().messagesBySession[sid] || []).some(m => m.role === 'user' && !isContinuationRow(m.content))) {
-      if (!await get().ensureHistoryDepth(sid, undefined, true) || get().runningBySession[sid]) return false
+    if (scope !== pin.scope) { get().toast(translate('chat.retryReview'), true); return true }
+    const review = () => {
+      if (scope !== sessionTargetScope(targetForSession(sid))) return true
+      const item: FailedSend = { ...pin, id: newRequestId(), reason: 'refused', review: true, detail: '', at: Date.now(), known: [] }
+      set(st => ({ failedBySession: { ...st.failedBySession, [sid]: [...(st.failedBySession[sid] || []), item] } }))
+      return true
     }
-    const list = get().messagesBySession[sid] || []
-    let u = list.length - 1
-    // 越过「继续生成」/ 打断标记:它们不是用户的问题,重试要从真正那条用户消息重来(连同续写出来的一起删)
-    while (u >= 0 && (list[u].role !== 'user' || isContinuationRow(list[u].content))) u--
-    if (u < 0) { get().toast(translate('input.slash.nothingToRetry'), true); return true } // 没得重试不算失败,别卡住队列
-    return get().truncateAndResend(u, list[u].content, list[u].attachments || [], sid, true)
+    if (!retryMatches(rows(), pin) || get().runningBySession[sid]) return review()
+    const u = rows().findIndex(m => m.id === pin.userId)
+    const turn = rows().slice(u + 1)
+    if (turn.some(m => m.toolEvents?.length || m.approvals?.length)) return review()
+    if (turn.at(-1)?.status === 'error' && !turn.some(m => m.content.trim())) {
+      if (!pin.failedRunId || turn.length !== 1) return review()
+      const records = await api.listMessages(targetForSession(sid), sid, 2).catch(() => null)
+      if (records?.at(-1)?.id !== pin.userId || !retryMatches(rows(), pin) || get().runningBySession[sid] ||
+          scope !== sessionTargetScope(targetForSession(sid))) return review()
+      const ok = await get().send(pin.text, pin.attachments, undefined, pin.skillIds, pin.mentions, sid, true, true, { retryOf: pin.failedRunId, scope, pin })
+      return ok || review()
+    }
+    return await get().truncateAndResend(u, pin.text, pin.attachments, sid, true, pin) || review()
   },
 
   continueRun: async (targetSessionId, opts) => {
@@ -4614,12 +4742,24 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     tanguCount('chatRetryFailed')
     retrying.add(id)
     try {
-      if (item.reason === 'offline') {
-        const records = await api.listMessages(targetForSession(sessionId), sessionId).catch(() => null)
-        if (records && landedAnyway(item, records)) { get().discardFailed(sessionId, id); void get().pollSession(sessionId); return }
+      const target = targetForSession(sessionId)
+      const valid = () => !!item.scope && sessionTargetScope(targetForSession(sessionId)) === item.scope &&
+        get().failedBySession[sessionId]?.includes(item)
+      if (item.review || !valid()) return
+      if (item.uncertain || item.reason === 'offline') {
+        const accepted = item.requestId ? await checkRunReceipt(target, sessionId, item.requestId, item.retryOf) : null
+        if (!valid()) return
+        if (accepted === null) { get().toast(translate('chat.retryUnknown'), true); return }
+        if (accepted) { get().discardFailed(sessionId, id); void get().pollSession(sessionId); return }
       }
-      // 送出去了才摘掉这条;又没成会再落一条新的(sendNow 的 catch)、也摘掉这条;被别的闸拦下(false)就留着,字不丢
-      if (await get().send(item.text, item.attachments, item.workspaceFiles, item.skillIds, item.mentions, sessionId, false, true)) get().discardFailed(sessionId, id)
+      if (get().runningBySession[sessionId] || queueBusy(get(), sessionId) ||
+          (get().messagesBySession[sessionId] || []).some(m => !item.known.includes(m.id))) {
+        set(st => ({ failedBySession: { ...st.failedBySession, [sessionId]: st.failedBySession[sessionId].map(f =>
+          f === item ? { ...f, review: true } : f) } }))
+        return
+      }
+      if (await get().send(item.text, item.attachments, item.workspaceFiles, item.skillIds, item.mentions, sessionId, false, true,
+        { requestId: item.uncertain ? item.requestId : undefined, retryOf: item.retryOf, scope: item.scope })) get().discardFailed(sessionId, id)
     } finally { retrying.delete(id) }
   },
 
@@ -4727,6 +4867,7 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
     const rs = s.runStatsBySession[sessionId]
     return {
       runningBySession: next,
+      ...(s.uiRunCheckBySession[sessionId] === 'pending' ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sessionId]: undefined } } : {}),
       // Poll/confirmed stop can finish without an SSE terminal. Retire the pending action too.
       ...((s.messagesBySession[sessionId] || []).some(m => m.compaction?.runId === runId && m.compaction.status === 'running') ? {
         messagesBySession: { ...s.messagesBySession, [sessionId]: s.messagesBySession[sessionId].map(m =>
@@ -4762,9 +4903,10 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
 }
 
 type SetFn = (fn: (s: AppState) => Partial<AppState>) => void
-export type QueueItem = { id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
+export type QueueItem = { requestId?: string; scope?: string; pin?: RetryTarget; id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
 
 /** drainQueued 发出的 send 还在途(startRun 未回,running 还没置上)的会话:这段时间新来的也得排队,不许抢跑。 */
+const queueDispatchingRetry = new Set<string>()
 const queueDispatching = new Map<string, object>()
 const QUEUE_DISPATCH_VALVE_MS = 30_000
 
@@ -4807,16 +4949,28 @@ function drainQueued(get: () => AppState, set: SetFn, sessionId: string): void {
   // ponytail: startRun 没有超时;挂死的一次请求不许把整条队卡住 —— 30s 未回就放开闸接着取(不中止它,
   // 晚到的成功照常接上;引擎按会话串行 run)。要更紧就给 startRun 加 opt-in timeoutMs。
   const valve = setTimeout(() => { if (release()) drainQueued(get, set, sessionId) }, QUEUE_DISPATCH_VALVE_MS)
-  const dispatch = item.kind === 'retry'
-    ? get().retry(sessionId, true)
-    : get().send(item.text, item.attachments || [], undefined, undefined, undefined, sessionId, true)
+  if (item.pin) queueDispatchingRetry.add(sessionId)
+  const requestId = item.requestId || newRequestId()
+  const scope = item.scope || sessionTargetScope(targetForSession(sessionId))
+  const dispatchMessage = async () => {
+    if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+    if (item.requestId) {
+      const accepted = await checkRunReceipt(targetForSession(sessionId), sessionId, requestId)
+      if (scope !== sessionTargetScope(targetForSession(sessionId)) || accepted == null) return false
+      if (accepted) { await get().pollSession(sessionId); return true }
+      if (get().runningBySession[sessionId] || queueDispatching.get(sessionId) !== token) return false
+    }
+    return get().send(item.text, item.attachments || [], undefined, undefined, undefined, sessionId, true, false, { requestId, scope })
+  }
+  const dispatch = item.kind === 'retry' ? get().retry(sessionId, item.pin) : dispatchMessage()
   void dispatch
     .catch(() => false)
     .then((ok) => {
+      if (item.pin) queueDispatchingRetry.delete(sessionId)
       clearTimeout(valve)
       release()
       // 没发出去(网络 / 额度;send 已 toast):放回队首,后面的不越过它。下一次发送 / 压缩会连它一起重试,也可 × 掉。
-      if (!ok) queueAfterRun(set, sessionId, { text: item.text, attachments: item.attachments, kind: item.kind }, true)
+      if (!ok) queueAfterRun(set, sessionId, { text: item.text, attachments: item.attachments, kind: item.kind, pin: item.pin, requestId, scope }, true)
       // 发出去了:run 已起,endRun 再取下一条;这里再 drain 一次只为兜住「在途期间 run 已经结束」
       else drainQueued(get, set, sessionId)
     })

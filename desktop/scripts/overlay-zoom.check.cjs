@@ -178,8 +178,9 @@ async function appOverlay(browser, z) {
 
   // E:拖 view tab 时的落点提示(.wb-drop-zone / .wb-drop-line)。没有「唯一真值 API」可比,
   // 用**缩放不变量**:提示相对目标组矩形的归一化位置/尺寸,在各 zoom 下必须与 zoom=1 一致。
-  const e = await page.evaluate(() => {
-    const tab = document.querySelector('.wb-tab')
+  // Use the closable tab opened above. Dropping the only tab back on its
+  // own group (often the first sidebar) is intentionally rejected by dropAllowed.
+  const e = await menuTab.evaluate((tab) => {
     const group = tab.closest('.dv-groupview')
     const gr = group.getBoundingClientRect()
     const dt = new DataTransfer()

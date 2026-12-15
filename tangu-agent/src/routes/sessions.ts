@@ -1,3 +1,4 @@
+import { deliveriesFor } from '../services/deliveryHistory.js';
 import { acknowledgeSessionRead } from '../services/sessionRead.js';
 /**
  * 会话 CRUD + 历史消息 + 会话级 agent 配置(桌面/多端客户端用;handler 自带 authMiddleware)。
@@ -16,6 +17,7 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  */
 import { Router, type Response } from 'express';
 import { createHash } from 'node:crypto';
+import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
@@ -179,6 +181,41 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     })) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'list sessions failed' });
+  }
+});
+
+// Resolve only matching metadata from the local SQLite catalog. This does not list
+// other conversations or read their messages, and is unavailable on cloud engines.
+router.post('/agent/sessions/usage-matches', authMiddleware, async (req: AuthRequest, res) => {
+  if (getDbType() !== 'sqlite' || !deps().profile.capabilities.hostExec) return res.sendStatus(404);
+  if (parseRemoteOrigin(req.headers)) return res.status(403).json({ detail: 'Usage matches are available only on the host', code: 'LOCAL_ONLY' });
+  const keys = req.body?.keys;
+  if (!Array.isArray(keys) || keys.length === 0 || keys.length > 100
+    || keys.some((key) => typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key))) {
+    return res.status(400).json({ detail: 'Invalid usage keys' });
+  }
+  const profile = resolveProfile(typeof req.body?.app_id === 'string' ? req.body.app_id : undefined);
+  if (!profile) return res.status(400).json({ detail: 'Unknown app' });
+  try {
+    const scope = [req.user!.userId, profile.appId];
+    const candidates = await query<Array<{ id: string }>>(
+      "SELECT id FROM chat_sessions WHERE user_id = ? AND app_id = ? AND kind = 'user'", scope);
+    const wanted = new Set<string>(keys);
+    const matches = new Map<string, string>();
+    for (const { id } of candidates) {
+      const key = usageSessionKeyOf(id);
+      if (key && wanted.has(key)) matches.set(id, key);
+    }
+    const ids = [...matches.keys()];
+    res.set('Cache-Control', 'private, no-store');
+    if (ids.length === 0) return res.json({ sessions: [] });
+    const rows = await query<Array<{ id: string; title: string | null; project_path: string | null; project_name: string | null; projectless: boolean | number }>>(
+      `SELECT id, title, project_path, project_name, projectless FROM chat_sessions
+        WHERE user_id = ? AND app_id = ? AND kind = 'user' AND id IN (${ids.map(() => '?').join(', ')})`,
+      [...scope, ...ids]);
+    res.json({ sessions: rows.map((row) => ({ ...row, projectless: !!row.projectless, key: matches.get(row.id) })) });
+  } catch {
+    res.status(500).json({ detail: 'Cannot resolve local usage matches' });
   }
 });
 
@@ -573,6 +610,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       beforeId: idParam('before_id'), afterId: idParam('after_id'), aroundId: idParam('around_id'), known,
     }) : undefined;
     const rows = window ? window.rows : req.query.view === 'cards' ? await chatCardRows(req.params.id, limit) : await listMessagesPage(req.params.id, limit, before);
+    const deliveries = window ? undefined : await deliveriesFor(req.params.id, rows);
     const body = JSON.stringify({
       ...(window && { page: window.page }),
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
@@ -580,6 +618,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       ui_state_seen: window ? window.uiStateSeen : await uiStateSeenFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
+        ...(deliveries?.has(r.id) && { delivery: deliveries.get(r.id) }),
         tool_calls: parseMaybeJson(r.tool_calls),
         tool_results: parseMaybeJson(r.tool_results),
         attachments: parseMaybeJson(r.attachments),

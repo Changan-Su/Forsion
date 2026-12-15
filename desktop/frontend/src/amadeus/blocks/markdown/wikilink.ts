@@ -17,6 +17,8 @@ import { WIKILINK_RE, linkTarget } from '@amadeus-shared/links'
 import { isPdfLinkInner, parseBlockSubpath, parseMediaLinkInner, splitLinkInner } from '@amadeus-shared/pdfLink'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { buildBlockString } from './mathLivePreview'
+import { inlinePreviewMarks, marksKey } from './inlinePreviewMarks'
+import { scanObsidian } from './inlineTextSpans'
 import { embedSourceKey } from './embedSource'
 import { editorFocused } from './editorFocus'
 import { attachSourceButton, revealSource } from './sourceToggle'
@@ -186,6 +188,8 @@ function buildDecorations(
     const cs = pos + 1
     const s = buildBlockString(node) // offset i ↔ 文档位 cs+i;内联 code 抹成空格、硬换行→'\n'(与公式共用)
     if (s.indexOf('[[') === -1) return false
+    // ==…== 是纯文本装饰，和 schema 标记分开处理。每段只扫一次。
+    const highlights = s.includes('==') ? scanObsidian(s).filter(span => span.kind === 'hl') : []
     // 只有选区两端都在本块时才按所在行露源码。跨块拖字经过双链时要保留渲染体,
     // 否则被选中的链接突然变回 [[源码]],与其它已渲染内容的选区反馈不一致。
     let lineFrom = -1
@@ -388,6 +392,8 @@ function buildDecorations(
       const pageRow = !bang && ok && !!target && !anchor && !kind && node.type.name === 'paragraph'
         && !s.slice(0, spFrom).trim() && !s.slice(spTo).trim() && !inTableCell(state, pos)
       if (pageRow) decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'amx-pagerow' }))
+      const marks = inlinePreviewMarks(node, spFrom, spTo)
+      const highlighted = highlights.some(span => span.from + 2 <= spFrom && spTo <= span.to - 2)
       decos.push(Decoration.inline(from, to, { class: 'wikilink-src-hidden' }))
       decos.push(
         Decoration.widget(
@@ -395,6 +401,7 @@ function buildDecorations(
           (view, getPos) => {
             const el = document.createElement('span')
             el.className = ok ? (pageRow ? 'wikilink wikilink-page' : 'wikilink') : 'wikilink wikilink-unresolved' // 未解析 → 黯淡,点击询问创建
+            if (highlighted) el.classList.add('amx-obs-hl')
             el.setAttribute('role', 'link') // 读屏认得是链接(L-20;键盘跟随走 Alt+Enter,不给 tabindex —— 焦点留在正文里)
             el.setAttribute('data-wiki', target)
             registerSpan(view, el, getPos, spTo - spFrom)
@@ -431,7 +438,10 @@ function buildDecorations(
           // key 带解析态与 emoji:同 key 的 widget DOM 会被 ProseMirror 复用,状态翻转必须换 key 才会重建。
           // ⚠️ key **不带位置**(评审 P-04):带 from 的话在上方打一个字,下游 240 条双链每键整批重建。
           //    闭包里只留与位置无关的东西(openArg / label);位置戳由 syncPicked 刷新。
-          { side: -1, ignoreSelection: true, key: `w:${m[0]}:${ok ? 1 : 0}:${emoji ?? ''}:${pageRow ? 1 : 0}` },
+          {
+            side: -1, ignoreSelection: true, marks,
+            key: `w:${m[0]}:${ok ? 1 : 0}:${emoji ?? ''}:${pageRow ? 1 : 0}:${highlighted ? 1 : 0}:${marksKey(marks)}`,
+          },
         ),
       )
       if (!img && to === cs + node.content.size) decos.push(inlinePreviewCaret(from, to, `wiki:${m[0]}`))

@@ -17,7 +17,7 @@
  *   SHOT_DIR=… 指定截图目录;LANG_EN=1 拍英文;DARK=1 拍深色
  */
 const path = require('path')
-const { launch, boot, enterSpace, makeReporter, shotDir } = require('./lib/uiux-electron.cjs')
+const { launch, boot, enterSpace, openTanguChats, makeReporter, shotDir } = require('./lib/uiux-electron.cjs')
 
 const MUSE = '5e0d7c11-7a2b-4c1e-9d10-0000000000a1'
 const LIB = '/tmp/forsion-musecards-lib'
@@ -286,7 +286,8 @@ async function main() {
 
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
-    await enterSpace(win, 'tangu')
+    // R8 的「改一下」在 Tangu 里开了自动化(左栏下钻到规则列表),重载后恢复的是那一档:先回会话列表。
+    await openTanguChats(win)
     await row.click()
     await win.waitForSelector('#tocmsg-p1 [data-muse-feedback]', { timeout: 10_000 }).catch(() => {})
     r.check('R1c 刷新后还是回执,不再出按钮', (await state()).fb === 'down', JSON.stringify(await state()))

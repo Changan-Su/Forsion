@@ -118,4 +118,13 @@ describe('parseAddonRebaseResult', () => {
     expect(parseAddonRebaseResult('`Result: cannot adapt - `export` is gone`')).toEqual({ outcome: 'cannot', text: '`export` is gone' })
     expect(parseAddonRebaseResult('Result: adapted - kept `a` and `b`  ')).toEqual({ outcome: 'adapted', text: 'kept `a` and `b`' })
   })
+
+  it('先剥整行的反引号再截原因:恰好 300 字、包在反引号里的 cannot adapt 照样认得出(R3 P2-10;负对照:限长算上收尾反引号 → null)', () => {
+    const reason = 'x'.repeat(300)
+    expect(parseAddonRebaseResult(`\`Result: cannot adapt - ${reason}\``)).toEqual({ outcome: 'cannot', text: reason })
+    expect(parseAddonRebaseResult(`Result: cannot adapt - ${reason}`)).toEqual({ outcome: 'cannot', text: reason })
+    // 原因更长:结论照认,原因截到 300 字(不因为原因太长就把「做不到」丢掉,让作业接着去核验)
+    expect(parseAddonRebaseResult(`\`Result: cannot adapt - ${'y'.repeat(400)}\``)).toEqual({ outcome: 'cannot', text: 'y'.repeat(300) })
+    expect(parseAddonRebaseResult(`Result: adapted - ${'z'.repeat(301)}`)).toEqual({ outcome: 'adapted', text: 'z'.repeat(300) })
+  })
 })

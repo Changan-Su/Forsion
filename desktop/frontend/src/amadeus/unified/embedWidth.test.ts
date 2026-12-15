@@ -4,14 +4,16 @@
  *  的跨笔记别名、`![[x.db|2024]]` 的视图名就会被吃掉。所以宽度只在判成 web/file 之后才读,
  *  这里正面钉住。 */
 import { describe, it, expect } from 'vitest'
-import { classifyEmbed } from './embedLayer'
-import { embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl } from '@amadeus-shared/pdfLink'
+import { classifyEmbed, isPlainEmbedText } from './embedLayer'
+import { embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, embedHeightOf, withEmbedSize } from '@amadeus-shared/pdfLink'
 import { hostLabel } from '../blocks/markdown/MarkdownBlock'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 
-/** classifyEmbed 只读 type.name / textContent / attrs.language —— 够用的假节点。 */
-const para = (text: string): ProseNode =>
-  ({ type: { name: 'paragraph' }, textContent: text, attrs: {} }) as unknown as ProseNode
+/** classifyEmbed 只读 type.name / textContent / attrs.language(白板段另看子节点:isPlainEmbedText)—— 够用的假节点。
+ *  缺省一个无 marks 的文本子节点;kids 传别的形态(行内图片、带 marks 的文本)。 */
+type Kid = { isText: boolean; marks: unknown[] }
+const para = (text: string, kids: Kid[] = [{ isText: true, marks: [] }]): ProseNode =>
+  ({ type: { name: 'paragraph' }, textContent: text, attrs: {}, childCount: kids.length, forEach: (f: (k: Kid) => void) => kids.forEach(f) }) as unknown as ProseNode
 
 describe('embedWidthOf / withEmbedWidth', () => {
   it('读末段纯数字', () => {
@@ -33,6 +35,40 @@ describe('embedWidthOf / withEmbedWidth', () => {
     expect(withEmbedWidth('a.mp4#t=95', 600)).toBe('a.mp4#t=95|600')
     expect(withEmbedWidth('x.db|看板', 600)).toBe('x.db|看板|600')
     expect(withEmbedWidth('a.mp4|400', null)).toBe('a.mp4')
+  })
+})
+
+describe('embedHeightOf / withEmbedSize(白板卡片 `|宽x高`)', () => {
+  it('只读 `|WxH` 的 H;`|W`(Obsidian 的宽)不当高度', () => {
+    expect(embedHeightOf('板.excalidraw.md|720x420')).toBe(420)
+    expect(embedHeightOf('板.excalidraw.md|720')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md|别名')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md|720x5')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md|720x12345')).toBeUndefined()
+  })
+  it('回写:补尺寸 / 换掉老的 `|宽` 或 `|宽x高`,前面的段不动', () => {
+    expect(withEmbedSize('板.excalidraw.md', 720, 420)).toBe('板.excalidraw.md|720x420')
+    expect(withEmbedSize('板.excalidraw.md|600', 720, 420)).toBe('板.excalidraw.md|720x420')
+    expect(withEmbedSize('板.excalidraw.md|720x300', 704.4, 512.6)).toBe('板.excalidraw.md|704x513')
+    expect(withEmbedSize('板.excalidraw.md|别名', 720, 420)).toBe('板.excalidraw.md|别名|720x420')
+  })
+  it('embedWidthOf 不认 `WxH`(web / 文件的宽度口径不受影响)', () => {
+    expect(embedWidthOf('板.excalidraw.md|720x420')).toBeUndefined()
+  })
+  it('classifyEmbed:带尺寸仍判成白板,路径不含尺寸,h 只取 `WxH`', () => {
+    expect(classifyEmbed(para('![[板.excalidraw.md|720x420]]'))).toEqual({ k: 'draw', target: '板.excalidraw.md', h: 420 })
+    expect(classifyEmbed(para('![[板.excalidraw.md|720]]'))).toEqual({ k: 'draw', target: '板.excalidraw.md' })
+    expect(classifyEmbed(para('![[板.excalidraw|720x420]]'))).toEqual({ k: 'draw', target: '板.excalidraw', h: 420 })
+    // 段里还有行内图片 / 别名带格式:照样是白板卡片,但标 fixed(改高要整段换文本,会删图片、抹格式 —— 不给把手)
+    const text = { isText: true, marks: [] }
+    const image = { isText: false, marks: [] }
+    const em = { isText: true, marks: [{ type: { name: 'emphasis' } }] }
+    expect(classifyEmbed(para(' ![[板.excalidraw.md]]', [image, text]))).toEqual({ k: 'draw', target: '板.excalidraw.md', fixed: true })
+    expect(classifyEmbed(para('![[板.excalidraw.md|Diagram]]', [text, em, text]))).toEqual({ k: 'draw', target: '板.excalidraw.md', fixed: true })
+    expect(isPlainEmbedText(para('![[板.excalidraw.md|720x420]]'))).toBe(true)
+    expect(isPlainEmbedText(para(' ![[板.excalidraw.md]]', [image, text]))).toBe(false)
+    expect(isPlainEmbedText(para('', []))).toBe(false)
   })
 })
 

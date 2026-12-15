@@ -4,6 +4,7 @@
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { enterSpace } = require('./lib/uiux-electron.cjs')
+const { reducedCheckboxMotion } = require('./lib/intelligent-ui-probes.cjs')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto')
 const ROOT = path.resolve(__dirname, '..'), OUT = path.join(ROOT, 'outputs/intelligent-ui')
 const fixtures = require('./fixtures/intelligent-ui.json')
@@ -11,8 +12,9 @@ const DEMO = process.argv.includes('--demo')
 const PREVIEW = process.argv.includes('--preview')
 const RETRY_ONLY = process.argv.includes('--retry-only')
 /** Card actions todo.add / compose (#1086 03b) run in their own launch (own home, vault and stub calendar) after the main flow.
- *  --todo-only runs just that launch. IUI_TODO_NEGCTL=append|probe is the negative control: it patches the built executor's
- *  "already in the calendar" check out of out/renderer for one run (restored afterwards) and lists which checks went red. */
+ *  --todo-only runs just that launch. IUI_TODO_NEGCTL=append|probe|pin is the negative control: it patches one check out of
+ *  the built executor in out/renderer for one run (restored afterwards) and lists which checks went red — append / probe: the
+ *  "already in the calendar" check; pin: a pressed card ignores its pinned table and follows the star again (⑦–⑨). */
 const TODO_ONLY = process.argv.includes('--todo-only')
 const NEGCTL = process.env.IUI_TODO_NEGCTL || ''
 // A leftover ELECTRON_RENDERER_URL would make Electron load whatever dev server it names instead of this checkout's build.
@@ -26,10 +28,14 @@ async function send(win, text) {
   await ta.waitFor({ timeout: 15000 }); await ta.fill(text); await ta.press('Enter')
 }
 async function openSession(win) {
-  await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+  await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
   await enterSpace(win, 'tangu')
-  if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
-  await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })
+  const row = win.locator('.t2s-srow[data-sel-id="s1"]:visible').first()
+  const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+  await closed.or(row).first().waitFor({ timeout: 15000 })
+  if (await closed.isVisible() && !(await row.isVisible())) await closed.click()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  await row.click({ timeout: 15000 })
 }
 async function reveal(win, target) {
   const box = await win.locator('.t2-asst-col').first().boundingBox()
@@ -113,6 +119,12 @@ const twoItemCard = (id, title, items) => ({ version: 1, id, title, inputs: [], 
   { id: 'acts', kind: 'actions', items: [{ id: 'todo', label: '存成待办', kind: 'command', command: 'todo.add', checklist: 'list' }] }] })
 const RETRY_DOC = twoItemCard('todo-retry', '下周要办的事', [{ id: 'bank', label: '去银行' }, { id: 'gift', label: '买礼物' }])
 const LOST_DOC = twoItemCard('todo-lost', '月底要办的事', [{ id: 'rent', label: '交房租' }, { id: 'plant', label: '给花浇水' }])
+/** ⑦–⑨ (desktop pin): a card's to-dos stay with the first calendar they went to, here a vault table found by its tableId. */
+const PIN_DOC = twoItemCard('todo-pin', '项目要办的事', [{ id: 'spec', label: '写需求' }, { id: 'review', label: '约评审' }, { id: 'ship', label: '发版本' }])
+const PIN_GONE = '这张卡之前存进的日历已经不在了，不会改存到别的日历。' // iui.todo.gone (zh)
+const vaultTable = (name, seed) => ({ version: 2, name, columns: [
+  { id: 'name', name: '名称', type: 'text' }, { id: 'date', name: '日期', type: 'calendarDate' }, { id: 'done', name: '完成', type: 'checkbox' }],
+rows: [{ id: 'seed', cells: { name: seed, date: localDay(), done: false } }] })
 /** Row ids are 'iui-' + 20 hex chars of a SHA-256 over the card's identity (session, call, document and its content) and the
  *  item key; the exact derivation is unit-tested (intelligentUiCommands.test.ts). Here: the shape, and that they stay put. */
 const TODO_ID = /^iui-[0-9a-f]{20}$/
@@ -148,6 +160,7 @@ function calendarStub() {
 const NEG_PATCHES = {
   append: [['if (have.has(r.id)) continue;', 'if (false) continue;']], // addTodos: the dedupe inside the replayed append
   probe: [['const found = [...ids].filter((id) => have.has(id)).length;', 'const found = 0;']], // probeTodos: what a card finds on load
+  pin: [['if (pin) return addToPin(pin, key, items, input, deadline, valid);', 'if (false) return addToPin(pin, key, items, input, deadline, valid);']], // addLocked: a press ignores the pin and resolves the star
 }
 function patchExecutor(mode) {
   const swaps = NEG_PATCHES[mode]
@@ -329,6 +342,111 @@ async function todoRun() {
       check('⑥b the card then reports the two rows as saved', ['已加进「我的日历」：2 条待办', '这张卡的 2 条待办在「我的日历」里'].includes(said), said)
       notes.push(`⑥b line: ${said}`)
     })
+    // ⑦–⑨ Desktop pin: the first press tags the starred vault table (tableId in the file) and pins the card to it. A new star,
+    // a rename, a trash and a new table under the old name never move the card's to-dos anywhere else.
+    // The tables arrive now (the vault was empty for ①–⑥b), as does the card; the reload brings it in from history.
+    const pinCard = win.locator('.intelligent-ui[data-document-id="todo-pin"]'), pinAdd = pinCard.getByRole('button', { name: '存成待办', exact: true }), pinLine = pinCard.locator('.iui-action-result')
+    const pinBox = label => pinCard.locator('.iui-check-rows label').filter({ hasText: label }).getByRole('checkbox')
+    const disk = rel => { try { return fs.readFileSync(path.join(vault, rel), 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw e } }
+    const table = rel => { const t = disk(rel); return t === null ? null : JSON.parse(t) }
+    const iuiRows = rel => (table(rel)?.rows || []).filter(r => String(r.id).startsWith('iui-'))
+    /** Star a calendar the way a user does: Calendar space → the calendar list → ⋯ → 设为默认日历. Then back to the chat. */
+    const starCalendar = async name => {
+      assert.ok(await enterSpace(win, 'calendar'), 'the Calendar space opens')
+      const row = win.locator('.amx-calcfg-row', { hasText: name })
+      await win.getByText('其他表', { exact: true }).or(row).first().waitFor({ timeout: 30000 })
+      if (!(await row.isVisible())) await win.getByText('其他表', { exact: true }).click() // the fold stays open once opened
+      await row.waitFor({ timeout: 15000 })
+      await row.hover(); await row.locator('.amx-calcfg-more').click()
+      await win.getByRole('button', { name: '设为默认日历', exact: true }).click()
+      await row.locator('.amx-calcfg-default').waitFor({ timeout: 5000 }).catch(() => {})
+      const starred = await win.locator('.amx-calcfg-row:has(.amx-calcfg-default)').allInnerTexts()
+      const stored = await win.evaluate(v => { try { return JSON.parse(localStorage.getItem('amadeus.calendar.cfg'))?.[v]?.defaultDbPath ?? null } catch { return 'unreadable' } }, vault)
+      await openSession(win)
+      await pinCard.waitFor({ timeout: 15000 })
+      return { starred: starred.map(s => s.split('\n')[0]), stored }
+    }
+    let pinTable, firstPinIds, homeBytes, puts0
+    await step('⑦ first press on a vault table', async () => {
+      fs.writeFileSync(path.join(vault, 'Work.db'), JSON.stringify(vaultTable('工作', '周会')))
+      fs.writeFileSync(path.join(vault, 'Home.db'), JSON.stringify(vaultTable('家里', '交水费')))
+      stub.state.messages = [...stub.state.messages, record('todo-pin-msg', 'ui-todo-pin', PIN_DOC)]
+      await win.reload(); await openSession(win)
+      await pinCard.waitFor({ timeout: 15000 })
+      // No reload between starring and pressing: the calendar settings are read into this window when a calendar view opens.
+      const star = await starCalendar('工作')
+      check('⑦ 工作 is starred in the Calendar list (default calendar = Work.db)', star.starred.join() === '工作' && star.stored === 'Work.db', star)
+      homeBytes = disk('Home.db'); puts0 = cal.puts.length
+      await reveal(win, pinCard)
+      await poll(() => pinAdd.isEnabled(), 15000)
+      await pinBox('发版本').check()
+      check('⑦ ticking one item leaves two to add', await pinAdd.getAttribute('title') === '把 2 条加进你的待办', await pinAdd.getAttribute('title'))
+      await pinAdd.click()
+      await pinLine.filter({ hasText: '已加进' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await settled(pinCard)
+      check('⑦ the result line names the starred table', await lineText(pinLine) === '已加进「工作」：2 条待办', await lineText(pinLine))
+      const work = table('Work.db'), rows = iuiRows('Work.db')
+      pinTable = work?.tableId
+      check('⑦ Work.db on disk holds the two unticked rows (iui- ids, today, not done) next to its own row', rows.length === 2 && work.rows.length === 3 && work.rows.some(r => r.id === 'seed')
+        && rows.map(r => r.cells.name).sort().join() === ['写需求', '约评审'].sort().join() && rows.every(r => TODO_ID.test(r.id) && r.cells.date === localDay() && !r.cells.done), work?.rows)
+      check('⑦ Work.db now carries a tableId', typeof pinTable === 'string' && pinTable.length > 0, work && Object.keys(work))
+      firstPinIds = Object.fromEntries(rows.map(r => [r.cells.name, r.id]))
+      const pins = await win.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('forsion_iui_todo_pin:')).map(k => localStorage.getItem(k)))
+      const mine = pins.map(p => { try { return JSON.parse(p) } catch { return null } }).filter(p => p && p.table !== 'human')
+      check('⑦ the card is pinned to that tableId at Work.db', mine.length === 1 && mine[0].table === pinTable && mine[0].path === 'Work.db', pins)
+      check('⑦ nothing went to My calendar or 家里', cal.puts.length === puts0 && disk('Home.db') === homeBytes, { puts: [puts0, cal.puts.length] })
+    })
+    await step('⑧ new star + rename', async () => {
+      const star = await starCalendar('家里')
+      check('⑧ the star moved to 家里 (default calendar = Home.db)', star.starred.join() === '家里' && star.stored === 'Home.db', star)
+      // The main process's rename called straight from this window's bridge, as another window would: this window is never told
+      // (no dropByPath, no calendar migratePath), so it still holds Work.db as ok and must find the table again by its id.
+      const renamed = await win.evaluate(() => window.amadeus.renameDbFile('Work.db', '项目'))
+      check('⑧ Work.db is renamed to 项目.db on disk', renamed?.newPath === '项目.db' && disk('Work.db') === null && table('项目.db')?.tableId === pinTable, renamed)
+      await reveal(win, pinCard)
+      await poll(() => pinAdd.isEnabled(), 15000)
+      await pinBox('发版本').uncheck()
+      check('⑧ all three are unticked now', await pinAdd.getAttribute('title') === '把 3 条加进你的待办', await pinAdd.getAttribute('title'))
+      await pinAdd.click()
+      await pinLine.filter({ hasText: '原本就在' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await settled(pinCard)
+      check('⑧ the result line names the renamed table, not the new star', await lineText(pinLine) === '已加进「项目」1 条，另有 2 条原本就在', await lineText(pinLine))
+      const moved = table('项目.db'), rows = iuiRows('项目.db')
+      check('⑧ the new row lands in the renamed file; the earlier two keep their ids; same tableId', moved?.tableId === pinTable && rows.length === 3 && moved.rows.length === 4
+        && new Set(moved.rows.map(r => r.id)).size === 4 && TODO_ID.test(rows.find(r => r.cells.name === '发版本')?.id || '')
+        && rows.find(r => r.cells.name === '写需求')?.id === firstPinIds?.['写需求'] && rows.find(r => r.cells.name === '约评审')?.id === firstPinIds?.['约评审'], moved?.rows)
+      check('⑧ nothing reached the star 家里 or My calendar, and Work.db was not recreated', disk('Home.db') === homeBytes && cal.puts.length === puts0 && disk('Work.db') === null,
+        { home: disk('Home.db') === homeBytes, puts: [puts0, cal.puts.length], work: disk('Work.db') !== null })
+    })
+    await step('⑨ trashed, then a new table under the old name', async () => {
+      // The pinned table goes to the trash (the main-process trash, called straight from the bridge); new tables, no tableId, take the name it
+      // had (the pin's last known path, the hard case) and its first name.
+      await win.evaluate(() => window.amadeus.trashEntry('项目.db'))
+      const trashDir = path.join(vault, '.trash')
+      const trashed = (fs.existsSync(trashDir) ? fs.readdirSync(trashDir) : []).map(f => path.join(trashDir, f)).filter(f => fs.statSync(f).isFile())
+        .map(f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }).filter(t => t && Array.isArray(t.rows))
+      check('⑨ 项目.db is in the trash, rows and tableId intact', disk('项目.db') === null && trashed.some(t => t?.tableId === pinTable && t.rows.length === 4), trashed.map(t => t?.tableId))
+      fs.writeFileSync(path.join(vault, '项目.db'), JSON.stringify(vaultTable('项目', '新表的第一行')))
+      fs.writeFileSync(path.join(vault, 'Work.db'), JSON.stringify(vaultTable('工作', '另一张新表')))
+      const fresh = { p: disk('项目.db'), w: disk('Work.db') }
+      const untouched = () => disk('项目.db') === fresh.p && disk('Work.db') === fresh.w && disk('Home.db') === homeBytes && cal.puts.length === puts0
+      const detail = () => ({ project: disk('项目.db') === fresh.p, work: disk('Work.db') === fresh.w, home: disk('Home.db') === homeBytes, puts: [puts0, cal.puts.length] })
+      await win.waitForTimeout(1000) // the vault watcher sees the new files
+      await reveal(win, pinCard)
+      await poll(() => pinAdd.isEnabled(), 10000)
+      await pinAdd.click()
+      await pinLine.filter({ hasText: '不在了' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await settled(pinCard)
+      check('⑨ pressing says the calendar is gone and disables the button', await lineText(pinLine) === PIN_GONE && !(await pinAdd.isEnabled()), await lineText(pinLine))
+      check('⑨ the press wrote nothing: not the same-name tables, not the star 家里, not My calendar', untouched(), detail())
+      await win.reload(); await openSession(win)
+      await pinCard.waitFor({ timeout: 15000 })
+      await pinLine.filter({ hasText: '不在了' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await win.waitForTimeout(800)
+      check('⑨ after a reload the card finds the calendar gone: status line and a disabled button', await lineText(pinLine) === PIN_GONE && !(await pinAdd.isEnabled()), { line: await lineText(pinLine), enabled: await pinAdd.isEnabled() })
+      check('⑨ loading the card wrote nothing anywhere', untouched(), detail())
+      await shot(pinCard, 'todo-gone.png')
+    })
     check('the seeded calendar row survived every write', cal.seedKept())
     fs.writeFileSync(path.join(OUT, NEGCTL ? `todo-negctl-${NEGCTL}.json` : 'todo-results.json'), JSON.stringify({ checks, reds, notes, puts: cal.puts.map(p => p.status), gets: cal.gets }, null, 2))
     if (NEGCTL) {
@@ -391,6 +509,112 @@ async function main() {
       }
       fs.writeFileSync(path.join(OUT, 'reading-results.json'), JSON.stringify({ checks }, null, 2));
       return;
+    }
+    // #1088: real transcript hydration, keyboard input and local confirmation. No live provider.
+    if (process.argv.includes('--inputs-only')) {
+      const options = [{ id: 'walk', label: '徒步' }, { id: 'art', label: '看展' }, { id: 'music', label: '听音乐' }]
+      const url = 'https://example.org/guide'
+      const inputs = record('preferences', 'input-call', {
+        version: 2, id: 'preferences', title: '周末行程', resources: [],
+        inputs: [{ id: 'likes', kind: 'choice', label: '活动偏好', multiple: true, min: 1, max: 2, options }],
+        blocks: [{ id: 'controls', kind: 'controls', inputIds: ['likes'] },
+          { id: 'form', kind: 'form', fields: [
+            { id: 'place', kind: 'text', label: '目的地', maxLength: 60, required: true },
+            { id: 'size', kind: 'number', label: '同行人数', min: 1, max: 8, step: 1, required: true },
+            { id: 'day', kind: 'date', label: '出发日期', required: true },
+            { id: 'first', kind: 'choice', label: '第一站', options },
+          ] }],
+      })
+      const research = record('research', 'source-call', {
+        version: 2, id: 'references', title: '活动参考', inputs: [],
+        resources: [{ id: 's', kind: 'source', title: 'Supplied', url, sourceRef: 'search' },
+          { id: 'other', kind: 'source', title: '另一条参考链接', url: 'https://example.org/other' }],
+        blocks: [{ id: 'plot', kind: 'chart', chart: 'bar', basis: 'retrieved', sourceIds: ['s'], data: [{ label: '展览', value: 3 }] },
+          { id: 'refs', kind: 'sources', resourceIds: ['s', 'other'] }],
+      })
+      research.tool_calls.unshift({ id: 'search', type: 'function', function: { name: 'web_search', arguments: '{}' }, ui_content_offset: 0 })
+      research.tool_results.unshift({ tool_call_id: 'search', name: 'web_search', content: 'Results', metadata: {
+        sources: [{ url, title: 'Weekend guide', retrievedAt: Date.UTC(2026, 9, 21) }],
+      } })
+      stub.state.messages = [inputs, research]
+      await win.reload(); await openSession(win)
+      const card = win.locator('[data-document-id="preferences"]'), refs = win.locator('[data-document-id="references"]')
+      const boxes = card.locator('input[type=checkbox]'), fields = card.locator('form input')
+      const submit = card.locator('button[type=submit]')
+      await card.waitFor()
+      const sent = stub.seen.runs.length
+      // This launch has a fresh, isolated profile. Simulate an unreadable record for this card only.
+      const storageKey = await boxes.first().evaluate(el => {
+        if (!el.name.endsWith(':likes')) throw new Error('Missing multi-select state key')
+        const key = 'forsion_iui_state:' + el.name.slice(0, -':likes'.length)
+        if (localStorage.getItem(key) !== null) throw new Error('Expected a new test card')
+        localStorage.setItem(key, '{incomplete')
+        return key
+      })
+      await boxes.nth(0).press('Space')
+      const unsaved = card.locator('.iui-choice [role=alert]')
+      await unsaved.waitFor()
+      check('failed save keeps the edit and labels it unsaved', await boxes.first().isChecked() &&
+        (await unsaved.innerText()).includes('尚未保存') && await win.evaluate(k => localStorage.getItem(k) === '{incomplete', storageKey))
+      await reveal(win, card); await win.screenshot({ path: path.join(OUT, 'inputs-unsaved.png') })
+      await win.evaluate(k => { if (localStorage.getItem(k) === '{incomplete') localStorage.removeItem(k) }, storageKey)
+      // Hold this card's real origin lock as a competing view while the keyboard retry queues.
+      const release = await win.evaluateHandle(k => new Promise((resolve, reject) => {
+        navigator.locks.request(k, () => new Promise(unlock => resolve(unlock))).catch(reject)
+      }), storageKey)
+      try {
+        await unsaved.getByRole('button').press('Enter')
+        await card.locator('.iui-choice[aria-busy=true]').waitFor()
+        check('retry waits for the card lock', await win.evaluate(k => localStorage.getItem(k) === null, storageKey))
+      } finally {
+        await release.evaluate(unlock => unlock())
+        await release.dispose()
+      }
+      await card.locator('.iui-choice[aria-busy=true]').waitFor({ state: 'detached' })
+      check('retry saves the selection and clears the warning', !await unsaved.count() &&
+        await win.evaluate(k => JSON.parse(localStorage.getItem(k))?.sem.values.likes.join() === 'walk', storageKey))
+      await boxes.nth(1).press('Space')
+      await card.locator('.iui-choice[aria-busy=true]').waitFor({ state: 'detached' })
+      check('keyboard multi-select stops at max', await boxes.nth(2).isDisabled())
+      await fields.nth(0).fill('Work'); await fields.nth(1).fill('0'); await fields.nth(2).fill('2026-02-29')
+      await submit.press('Enter')
+      check('focus and errors stay local, typed text stays put', await card.locator('form [role=alert]').count() === 2 &&
+        await fields.nth(1).evaluate(el => el === document.activeElement) && await fields.nth(0).inputValue() === 'Work')
+      await reveal(win, card); await win.screenshot({ path: path.join(OUT, 'inputs-errors.png') })
+      await fields.nth(1).fill('3'); await fields.nth(2).fill('2028-02-29'); await card.locator('select').selectOption('art')
+      await submit.press('Enter')
+      check('confirmation starts no run', stub.seen.runs.length === sent && !await card.locator('form [role=alert]').count())
+      check('metadata wins over supplied title on both surfaces', await refs.getByText('Weekend guide', { exact: true }).count() === 2 &&
+        (await refs.locator('.iui-source').first().innerText()).includes('2026'))
+      check('unmatched resource is a link only', (await refs.locator('.iui-source small').last().innerText()).includes('链接'))
+      for (const theme of ['light', 'dark']) {
+        const dark = theme === 'dark'
+        await win.evaluate(({ theme, dark }) => { localStorage.setItem('forsion_theme_pref', theme); localStorage.setItem('tangu_locale', dark ? 'en' : 'zh') }, { theme, dark })
+        await win.emulateMedia({ reducedMotion: dark ? 'reduce' : 'no-preference' })
+        await win.reload(); await openSession(win)
+        await card.waitFor()
+        check(`confirmed inputs survive reload (${theme})`, await fields.nth(2).inputValue() === '2028-02-29' &&
+          await card.locator('select').inputValue() === 'art' && await card.locator('input:checked').count() === 2)
+        if (dark) check('reduced motion removes checkbox transitions that move or scale', await boxes.evaluateAll(reducedCheckboxMotion))
+        for (const width of [320, 375, 768]) {
+          for (const [name, c] of [['form', card], ['sources', refs]]) {
+            const fits = await c.evaluate((el, { width, dark }) => {
+              el.style.width = `${width}px`; el.style.maxWidth = 'none'
+              if (dark) for (const k of ['body', 'meta', 'heading']) {
+                const token = `--ui-font-${k}`
+                el.style.removeProperty(token)
+                el.style.setProperty(token, `calc(${getComputedStyle(el).getPropertyValue(token)} * 1.25)`)
+              }
+              return el.clientWidth === width && el.scrollWidth <= el.clientWidth + 1
+            }, { width, dark })
+            check(`${name} fits ${width}px (${theme})`, fits)
+            await reveal(win, c)
+            await win.screenshot({ path: path.join(OUT, `inputs-${name}-${theme}-${width}.png`) })
+          }
+        }
+      }
+      fs.writeFileSync(path.join(OUT, 'inputs-results.json'), JSON.stringify({ checks }, null, 2))
+      return
     }
     // #1088 原生数据视图:预算(滑块 + 读数 + 条形图 + 同源表格)、存钱曲线(折线)、备考时间线。亮 / 暗 × 375 / 720 截图,
     // 拖滑块后图表、表格、读数同步重算(0 次模型调用),超支画成负条。
@@ -700,12 +924,12 @@ async function main() {
       await new Promise(resolve => app.on('close', resolve))
     }
   } catch (error) {
-    if (win) await win.screenshot({ path: path.join(OUT, 'failure.png') }).catch(() => {})
+    if (win) await win.screenshot({ path: path.join(OUT, process.argv.includes('--inputs-only') ? 'inputs-failure.png' : 'failure.png') }).catch(() => {})
     throw error
   } finally { await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true }) }
 }
 // The todo / compose case runs after the full flow (its own launch); --todo-only and the negative control run it alone.
-const FULL = !PREVIEW && !RETRY_ONLY && !DEMO && !process.argv.includes('--reading-only')
+const FULL = !process.argv.includes('--inputs-only') && !PREVIEW && !RETRY_ONLY && !DEMO && !process.argv.includes('--reading-only')
 // A red in the main flow still lets the independent todo launch run; the main error is reported after it.
 ;(async () => {
   let failed

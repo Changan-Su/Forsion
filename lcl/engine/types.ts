@@ -110,6 +110,8 @@ export interface ViewDefinition {
   singleton?: boolean
   /** 默认可关。主区视图通常可关;侧栏固定视图设 false。 */
   closable?: boolean
+  /** 用户关这个标签之前问一句:返回 false = 不关(如自动化画布有没保存的修改)。强关(force)不问。 */
+  closeGuard?: () => boolean
   /** 视图分类,缺省 'page'。deep link 白名单与「最近使用」按它分流。 */
   kind?: ViewKind
   /** entity 类:身份参数名(如 'notePath' / 'sessionId')——params[idParam] 即该实例的身份。 */
@@ -207,6 +209,8 @@ export interface Command {
 /** ribbon 竖条上的一个图标(≈ Obsidian addRibbonIcon)。 */
 export interface RibbonItem {
   id: string
+  /** Default desktop navigation may group a Space under another live Space. Keep explicit orders and folders. */
+  defaultParentSpace?: string
   /** 普通项:图标钮(component 缺省时必填)。 */
   icon?: LucideIcon
   /** 图标钮的悬浮名;ribbon 展开时也作为图标右侧的名称。 */

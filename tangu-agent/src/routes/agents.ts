@@ -1,3 +1,6 @@
+import { protectedPersona } from '../contracts/personaMigration.js';
+import { personaPlan, confirmPersonas } from '../agents/personaMigration.js';
+import { suggestAgentName } from '../contracts/agentNames.js';
 /**
  * Normal Agent CRUD。handler 自带 authMiddleware。
  *   GET    /agent/agents                列出全部 agent 定义
@@ -115,6 +118,22 @@ function sealedLocalBody(b: Record<string, any>, cloud: boolean): Record<string,
   return rest;
 }
 
+router.get('/agent/persona-migration', authMiddleware, async (req: AuthRequest, res) => {
+  if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.json({ plan: null });
+  if (!ensureLocal(res)) return;
+  try { return res.json({ plan: await personaPlan() }); }
+  catch { return res.status(409).json({ detail: 'Could not read local agents' }); }
+});
+
+router.post('/agent/persona-migration', authMiddleware, async (req: AuthRequest, res) => {
+  if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.sendStatus(403);
+  if (!ensureLocal(res)) return;
+  try {
+    const moved = await confirmPersonas(req.body?.token, req.body?.choices);
+    return res.json({ ok: true, moved });
+  } catch { return res.status(409).json({ detail: 'Migration pending. Check the agents and retry.' }); }
+});
+
 router.get('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
   try {
     if (cloudAgentsEnabled()) return void res.json({ agents: await cloudListAgents(req.user!.userId) });
@@ -166,9 +185,15 @@ router.post('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
   if (!cloud && !ensureLocal(res)) return;
   try {
     const b = sealedLocalBody(parseRemoteOrigin(req.headers) ? remoteAgentBody(req.body || {}, true) : (req.body || {}), cloud);
-    const name = String(b.name || b.nameZh || b.nameEn || '');
-    if (!name || !b.systemPrompt) return res.status(400).json({ detail: 'name 与 systemPrompt 必填' });
     const uid = req.user!.userId;
+    if (!b.systemPrompt) return res.status(400).json({ detail: 'systemPrompt required' });
+    let name = [b.name, b.nameZh, b.nameEn].map(n => String(n ?? '').trim()).find(Boolean);
+    if (!name) {
+      const picked = suggestAgentName(cloud ? await cloudListAgents(uid) : await listAgents());
+      b.nameZh = picked.nameZh;
+      b.nameEn = picked.nameEn;
+      name = picked.nameZh;
+    }
     const scope = cloud ? null : agentSyncScope(deps().brain.agentFiles, uid);
     if (!cloud && b.cloudSync && !scope) return res.status(400).json({ detail: 'Sign in to a Forsion account before enabling cloud sync' });
     const getDef = (s: string): Promise<unknown> => (cloud ? cloudGetAgent(uid, s) : getAgent(s));
@@ -176,10 +201,10 @@ router.post('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
     // 不唯一化会**静默覆盖**既有 agent)。全中文推不出来:让用户填,不转拼音。想更新请走 PATCH /agent/agents/:slug。
     const explicit = b.slug != null && b.slug !== '';
     if (explicit && (typeof b.slug !== 'string' || !isValidSlug(b.slug))) return res.status(400).json({ detail: 'Invalid agent id', error: 'invalid_slug' });
-    if (explicit && (await getDef(b.slug))) return res.status(409).json({ detail: 'An agent with this id already exists', error: 'exists' });
+    if (explicit && (protectedPersona(b.slug) || await getDef(b.slug))) return res.status(409).json({ detail: 'An agent with this id already exists', error: 'exists' });
     let slug: string = explicit ? b.slug : slugFromNames(b.nameEn, name);
     if (!slug) return res.status(400).json({ detail: 'A Chinese-only name needs an explicit agent id', error: 'slug_required' });
-    if (!explicit && (await getDef(slug))) {
+    if (!explicit && (protectedPersona(slug) || await getDef(slug))) {
       const base = slug.slice(0, 60);
       let n = 2;
       while (await getDef(`${base}-${n}`)) n++;
@@ -239,13 +264,19 @@ router.patch('/agent/agents/:slug', authMiddleware, async (req: AuthRequest, res
     if (!cur) return res.status(404).json({ detail: 'Agent not found' });
     const remote = !!parseRemoteOrigin(req.headers);
     const b = sealedLocalBody(remote ? remoteAgentBody(req.body || {}, false) : (req.body || {}), cloud);
+    if (protectedPersona(slug)) {
+      for (const key of ['name','nameZh','nameEn','description','systemPrompt','soul'] as const) {
+        if (b[key] != null && b[key] !== (cur[key] ?? '')) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
+        delete b[key]; // a stale editor must never restore an older version
+      }
+    }
     const scope = cloud ? null : agentSyncScope(deps().brain.agentFiles, req.user!.userId);
     if (!cloud && b.cloudSync && !scope) return res.status(400).json({ detail: 'Sign in to a Forsion account before enabling cloud sync' });
     if (Number(b.maxIterations) > 0 && Number(b.maxIterations) < AGENT_MAX_ITERATIONS_MIN) return res.status(400).json({ detail: `max_iterations must be at least ${AGENT_MAX_ITERATIONS_MIN}` });
     // 停用:默认 Agent 不许(同「删不掉」那条规则);Muse 由后台 Agent 开关管,不在这里停
     if (b.disabled === true) {
       if (slug === MUSE_AGENT_SLUG) return res.status(400).json({ detail: 'Turn Muse off in the background agent settings instead' });
-      if (!cloud && agentUndeletableReason(slug) === 'default') return res.status(400).json({ detail: 'The default agent cannot be disabled' });
+      if (!cloud && readAgentsMeta().defaultSlug === slug) return res.status(400).json({ detail: 'The default agent cannot be disabled' });
     }
     // 只放**提交了的**字段(undefined = 未提交 → 保留现值)。「算不算提交」逐字段沿用旧口径:
     // name / nameZh / nameEn / namePref / description / model / thinkingLevel / approvalMode / systemPrompt / soul 与三个开关按 != null(传 null = 没提交);
@@ -316,6 +347,7 @@ router.get('/agent/agents/:slug/builtin-update', authMiddleware, async (req: Aut
 /** 用户拍板:{ action: 'keep' | 'adopt', token }(token = GET 回的那份,核对用户看到的就是现在的样子)。
  *  200 { agent } / 409 { detail, update }(现状变了,带上现在的提示)/ 404 / 403 远端 / 400 云端或参数不对。 */
 router.post('/agent/agents/:slug/builtin-update', authMiddleware, async (req: AuthRequest, res) => {
+  if (protectedPersona(req.params.slug)) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
   if (cloudAgentsEnabled()) return void res.status(400).json({ detail: 'Cloud agents have no built-in updates' });
   if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Built-in instructions can only be changed on this computer' });
   if (!ensureLocal(res)) return;
@@ -387,6 +419,7 @@ router.post('/agent/agents/:slug/rename', authMiddleware, async (req: AuthReques
 
 // 头像:base64 上传(≤1MB,写进该 agent 的 Library/ 并由 config.avatar 引用)/ 二进制读取。
 router.post('/agent/agents/:slug/avatar', authMiddleware, async (req: AuthRequest, res) => {
+  if (protectedPersona(req.params.slug)) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
   const cloud = cloudAgentsEnabled();
   if (!cloud && !ensureLocal(res)) return;
   try {
@@ -416,6 +449,7 @@ router.get('/agent/agents/:slug/avatar', authMiddleware, async (req: AuthRequest
 });
 
 router.delete('/agent/agents/:slug/avatar', authMiddleware, async (req: AuthRequest, res) => {
+  if (protectedPersona(req.params.slug)) return res.status(409).json({ detail: 'Built-in identity is read-only', error: 'builtin' });
   const cloud = cloudAgentsEnabled();
   if (!cloud && !ensureLocal(res)) return;
   try {

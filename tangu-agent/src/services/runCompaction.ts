@@ -1,6 +1,8 @@
 /** A detached summary candidate cannot mutate context or checkpoints until it wins commit.
  * running -> committing/skipped is synchronous; late provider results have no write authority. */
 import { randomUUID } from 'node:crypto';
+import { currentRunSessionId } from '../seams/runContext.js';
+import { historyRevision } from './historyRevision.js';
 export type RunCompactionReason = 'idle' | 'threshold' | 'overflow';
 export type RunCompactionState = 'running' | 'committing' | 'completed' | 'skipped' | 'failed' | 'aborted';
 interface Operation { id: string; reason: RunCompactionReason; state: RunCompactionState; controller: AbortController }
@@ -32,6 +34,8 @@ export async function runCompactionOperation<T>(opts: {
   /** Only commit may mutate live context or persist a checkpoint. */
   commit(prepared: T): Promise<CompactionCommitResult>;
 }): Promise<boolean> {
+  const session = currentRunSessionId();
+  const revision = session && historyRevision(session);
   const existing = operations.get(opts.runId);
   if (existing && (existing.state === 'running' || existing.state === 'committing')) throw new Error('Compaction already active');
   opts.signal.throwIfAborted();
@@ -65,6 +69,11 @@ export async function runCompactionOperation<T>(opts: {
       opts.signal.throwIfAborted();
       // Epoch and terminal guard immediately before claiming exclusive commit authority.
       if (!prepared.cancelled && operations.get(opts.runId) === op && op.state === 'running') {
+        if (session && historyRevision(session) !== revision) {
+          op.state = 'failed';
+          await terminal({ phase: 'compaction_failed', changed: false, stale: true });
+          return false;
+        }
         op.state = 'committing';
         const result = await opts.commit(prepared.value);
         op.state = result.phase === 'compacted' ? 'completed' : 'failed';

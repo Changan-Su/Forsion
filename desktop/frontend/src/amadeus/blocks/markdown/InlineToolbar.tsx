@@ -9,6 +9,7 @@ import { AlignCenter, AlignLeft, AlignRight, Languages, MessageCircle } from 'lu
 import { SelectionBarActions, SelectionBarMoreList, type SelectionBarAction, type SelectionBarMoreNotice } from '@lcl/components'
 import { useSelectionBarLive } from '../../../components/selectionBar/barModel'
 import { ColorPalettePopover } from './ColorPalette'
+import { highlightAppearance, textColorName } from './marks'
 import { rectAnchor } from '@lcl/engine'
 import { OverlayAt } from '../../lib/clampMenu'
 import { registerMessages, useI18n } from '../../../i18n'
@@ -133,6 +134,16 @@ const TURN_INTO: Array<{ k: ToolbarAction; labelKey: string }> = [
 ]
 /** 「转换为」各项的文案键(宿主转换失败的提示里要说「转换为 X」)。 */
 export const TURN_LABEL_KEYS: Partial<Record<ToolbarAction, string>> = Object.fromEntries(TURN_INTO.map((it) => [it.k, it.labelKey]))
+
+/** Reuse the editor's palette rules instead of previewing the literal light-mode Markdown colors. */
+function ColorPreview({ fg, bg, link }: { fg?: string; bg?: string; link?: boolean }) {
+  const { name, ink } = bg ? highlightAppearance(bg) : {}
+  const color = fg || (link ? 'var(--signal)' : bg ? 'var(--text)' : undefined)
+  return <span data-amx-fg={fg || undefined} data-hlc={fg ? textColorName(fg) : undefined} style={{ color }}>
+    {bg ? <mark className="itb-color-cur" data-hl={name} style={{ background: bg, '--amx-mark-ink': ink } as React.CSSProperties}>A</mark>
+      : <span className="itb-color-cur">A</span>}
+  </span>
+}
 
 export function InlineToolbar({
   left,
@@ -333,7 +344,7 @@ export function InlineToolbar({
         {shape.color && (
           // A 字本身染上选区的当前文字色 / 背景色(处处相同时;I-19:此前看不出选中的字是什么颜色)。
           <button className="itb-btn itb-color" title={t('itb.colorMenu')} aria-label={t('itb.colorMenu')} data-fg={fg || undefined} data-bg={bg || undefined} {...toggle('color')}>
-            <span className="itb-color-cur" style={{ color: fg || undefined, background: bg || undefined }}>A</span> ▾
+            <ColorPreview fg={fg} bg={bg} link={active?.includes('link')} /> ▾
           </button>
         )}
         <button className="itb-btn" title={t('itb.clear')} aria-label={t('itb.clear')} data-act="clear" {...act(() => onAct('clear'))}>T×</button>

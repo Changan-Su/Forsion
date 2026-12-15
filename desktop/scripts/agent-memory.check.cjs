@@ -115,19 +115,9 @@ async function main() {
       await win.locator('.cmd-item', { hasText: command }).click()
       await win.waitForTimeout(250)
     }
-    const enterAgentsSpace = async () => {
-      const slot = win.locator('.rb-slot[data-id="space:agents"] .rb-space').first()
-      if (await slot.count()) await slot.click()
-      else {
-        await win.locator('.rb-top .rb-more').first().click() // 「…」= 展开
-        await win.waitForTimeout(300)
-        await win.locator('.rb-top .rb-space[aria-label="Agents"]').first().click()
-        await win.evaluate(() => document.querySelector('.rb-open-top .rb-more')?.click()) // 收起:展开时命令区让出来,后续步骤要用
-      }
-      await win.locator('.agents-roster').first().waitFor({ timeout: 15000 })
-    }
+    const { openAgents } = require('./lib/uiux-electron.cjs')
     const openAgent = async (slug) => {
-      await enterAgentsSpace()
+      await openAgents(win)
       await win.locator('.agents-roster-item').filter({ hasText: `Memory ${slug}` }).first().click()
       await win.locator('.agent-section-nav [role="tab"][id$="-growth"]').first().click() // 成长 / Growth(按 id,不按文案)
       await win.locator('.profile-segment button').first().click() // 记忆 / Memory

@@ -83,12 +83,14 @@ async function drive(cfg: Parameters<typeof run.subscribeRunEvents>[0], total: n
   const seqs: number[] = []
   let settled: unknown = 'pending'
   const ac = new AbortController()
-  const p = run.subscribeRunEvents(cfg, 'r-renew', (ev) => { seqs.push(ev.seq) }, ac.signal)
+  let replayAfter: number | undefined
+  const p = run.subscribeRunEvents(cfg, 'r-renew', (ev) => { seqs.push(ev.seq) }, ac.signal,
+    undefined, undefined, () => { replayAfter ??= seqs.length })
   p.then(() => { settled = 'ok' }, (e) => { settled = e })
   for (let i = 0; i < 40 && settled === 'pending'; i++) await vi.advanceTimersByTimeAsync(900)
   ac.abort() // 没到终态的(失败时)收掉,别让它挂到下一条用例
   const fromSeqs = calls.filter((u) => u.includes('/events')).map((u) => Number(/fromSeq=(\d+)/.exec(u)?.[1]))
-  return { settled, seqs, fromSeqs }
+  return { settled, seqs, fromSeqs, replayAfter }
 }
 
 describe('subscribeRunEvents × hub 半截断流(P1-K9)', () => {
@@ -113,6 +115,7 @@ describe('subscribeRunEvents × hub 半截断流(P1-K9)', () => {
   it('M1B:续订时从更早处回放(fromSeq 被改回 0)→ 按 seq 丢掉已见过的事件,回调 1..N 各一次', async () => {
     const r = await drive(T.connectionTarget(home), 36, 4, engineReplayingFromZero)
     expect(r.settled).toBe('ok')
+    expect(r.replayAfter).toBe(4)
     expect(r.fromSeqs).toEqual([0, 4, 8, 12, 16, 20, 24, 28, 32])
     expect(r.seqs).toEqual(Array.from({ length: 36 }, (_, i) => i + 1))
   })

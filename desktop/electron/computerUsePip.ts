@@ -57,7 +57,7 @@ export interface PipWindowLike {
 
 export interface PipControllerDeps {
   /** 起一扇**隐藏**的窗(show:false),并开始载入 ?window=pip。closed 时调 onClosed。 */
-  create(bounds: Rectangle, onClosed: () => void): PipWindowLike
+  create(bounds: Rectangle, onClosed: () => void, runId?: string): PipWindowLike
   primaryWorkArea(): Rectangle
   readyTimeoutMs?: number
   setTimer?: (fn: () => void, ms: number) => unknown
@@ -68,7 +68,7 @@ export interface PipControllerDeps {
 
 export interface PipController {
   /** 已开着 → 叫到原处(不挪位置)回 true;加载中 → 等同一个结果;否则起窗,渲染层报 ready 才上屏。 */
-  open(): Promise<boolean>
+  open(runId?: string): Promise<boolean>
   close(): void
   isOpen(): boolean
   /** 这条 IPC 是不是 pip 窗口发的(只认当前这扇)。 */
@@ -84,6 +84,7 @@ export function createComputerUsePip(deps: PipControllerDeps): PipController {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>))
   let win: PipWindowLike | null = null
+  let boundRun: string | undefined
   let shown = false
   let pending: { promise: Promise<boolean>; resolve: (ok: boolean) => void; timer: unknown } | null = null
 
@@ -101,7 +102,10 @@ export function createComputerUsePip(deps: PipControllerDeps): PipController {
   const live = (): PipWindowLike | null => (win && !win.isDestroyed() ? win : null)
 
   return {
-    open() {
+    open(runId) {
+      // Never reuse a pending or visible window for a different run.
+      if (boundRun !== runId) drop()
+      boundRun = runId
       const w = live()
       if (w && shown) {
         // 叫到原处:不重摆位置(用户可能拖走了),只保证在最上面且看得见;仍不抢焦点
@@ -130,7 +134,7 @@ export function createComputerUsePip(deps: PipControllerDeps): PipController {
         if (created && !created.isDestroyed()) created.destroy()
         if (current) deps.onGone?.()
       }
-      created = deps.create(pipInitialBounds(deps.primaryWorkArea()), finish)
+      created = deps.create(pipInitialBounds(deps.primaryWorkArea()), finish, runId)
       win = created
       end = finish
       return promise

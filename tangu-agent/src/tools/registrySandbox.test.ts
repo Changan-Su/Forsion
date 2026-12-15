@@ -3,7 +3,7 @@ import type { ToolContext } from './toolTypes.js';
 import { createTanguProfile } from '../profiles/tangu.js';
 const effects = vi.hoisted(() => ({ execute: vi.fn(), snapshot: vi.fn(), custom: vi.fn(), mcp: vi.fn() }));
 vi.mock('../core/config.js', () => ({ configExists: () => true, loadRawConfig: () => ({ hostSandbox: { mode: 'read-only', network: 'deny' } }), getRawSection: () => undefined }));
-vi.mock('./hostExec.js', () => ({ hostExecProvider: {
+vi.mock('./hostExec.js', () => ({ documentRevisionProvider: { id: 'builtin:document-revision', tools: () => [] }, hostExecProvider: {
   id: 'builtin:host-exec', tools: () => ['read_file', 'write_file'].map(name => ({
     name, mode: 'host', definition: { type: 'function', function: { name, parameters: {}, description: '' } },
     execute: effects.execute,

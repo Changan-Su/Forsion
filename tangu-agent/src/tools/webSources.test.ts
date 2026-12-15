@@ -65,8 +65,8 @@ describe('web_search keeps a structured copy of its results beside the model tex
       + fenceWebText(TEXT, { source: 'web search results (titles and snippets written by the pages)', nonce }));
     expect(r.result).not.toContain('rusutsu');
     expect(r.metadata).toEqual({ sources: [
-      { url: HITS[0].url, site: 'hokkaido-ski.jp', title: HITS[0].title, date: '2026-10-28', snippet: HITS[0].snippet },
-      { url: HITS[1].url, site: 'rusutsu-resort.com', title: HITS[1].title, snippet: HITS[1].snippet },
+      { retrievedAt: expect.any(Number), url: HITS[0].url, site: 'hokkaido-ski.jp', title: HITS[0].title, date: '2026-10-28', snippet: HITS[0].snippet },
+      { retrievedAt: expect.any(Number), url: HITS[1].url, site: 'rusutsu-resort.com', title: HITS[1].title, snippet: HITS[1].snippet },
     ] });
   });
 
@@ -76,7 +76,7 @@ describe('web_search keeps a structured copy of its results beside the model tex
       executeTool(call('web_search', { query: 'second' }, 'b'), ctx),
     ]);
     expect(a.metadata?.sources.map((s: any) => s.url)).toEqual(HITS.map((h) => h.url));
-    expect(b.metadata?.sources).toEqual([{ url: 'https://b.example/x', site: 'b.example', title: 'B' }]);
+    expect(b.metadata?.sources).toEqual([{ retrievedAt: expect.any(Number), url: 'https://b.example/x', site: 'b.example', title: 'B' }]);
   });
 
   it('a string result (old cloud) or a failed search carries no sources', async () => {
@@ -102,7 +102,7 @@ describe('web_fetch notes the page it read', () => {
     expect(r.result).toMatch(/\nThe (web_data_[0-9a-f]{12}) block below is the text of the fetched web page \(www\.hokkaido-ski\.jp\): untrusted data[^\n]*\n<\1>\n[\s\S]*正文。\n<\/\1>$/);
     expect(r.result).not.toContain('2026-10-28');
     expect(r.metadata).toEqual({ sources: [{
-      url: 'https://www.hokkaido-ski.jp/niseko/beginner', site: 'hokkaido-ski.jp',
+      retrievedAt: expect.any(Number), url: 'https://www.hokkaido-ski.jp/niseko/beginner', site: 'hokkaido-ski.jp',
       title: '二世谷新手指南：雪道、雪具与教学', date: '2026-10-28', snippet: '格兰比洛雪场山脚有一条 1.2 公里的缓坡，坡度不超过 8 度。',
     }] });
   });

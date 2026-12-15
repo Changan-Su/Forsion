@@ -8,6 +8,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 模型原话进 report.md 供人读(「实际体验」只能靠这个感知,几何断言看不出来)。
  *
  *   npm run build && npm run live:harness                    # 全部场景(约 5-10 分钟,真烧订阅额度)
+ *   npm run live:harness -- --only focusplan,focuswrite,focuscompare  # Only plan, actually save, and reconcile twelve conflicting sources in work mode. --focus-replay repeats the field mix-up fixture.
  *   npm run live:harness -- --only titlemanual              # 用户手改过的标题 / 动过的图标 Historian 不再碰,清空标题交还(10-30):对照 3 轮 + 手动 4 轮(改 PATCH 会话标题、localHistorian 写标题 / 图标后跑)
  *   npm run live:harness -- --only titlelang                # 标题 / 摘要跟随对话本身的语言(10-20):3 条英文 + 1 条中文;英文的每一版标题和摘要只许拉丁字母,detail 里报引擎语言核对改写了几次(改 localHistorian 起标题 / 摘要、core/scriptCheck.ts 后跑)
  *   npm run live:harness -- --only personas                 # 三位音乐人格的同题实测(身份自动验,表达读原话)
@@ -73,6 +74,11 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   两句不点名工具的话(「第三格报错了,改好重跑」「最后加一格算平均分的平方」)→ 须用 notebook_read / notebook_edit / notebook_run,
  *                                                           #   不把 .ipynb 当原始 JSON 读写、不在 shell 里跑 Python;改和跑各弹一张审批;文件仍是合法的 nbformat 4、别的格子没动、输出存进了文件。
  *                                                           #   格子里的代码在本机真跑(审批守门只放笔记本工具)。负对照 --notebook-neg = 不摆插件、同样两句(须红)。改插件 tools.ts 的工具说明后跑
+ *   npm run live:harness -- --only board --xuan-src <Forsion-Xuan checkout> [--timeout 2400000]   # 白板工具 board_read / board_edit / board_look(12-11,lib/board-live.mjs):
+ *                                                           #   台架扮桌面窗口(Xuan 的 build/agent-page.cjs 跑编辑 / 渲染,照 drawingStore 写回),隔离 vault。三条腿:① 空白板画发布流程并自查
+ *                                                           #   (按盘上文件判:六步、两端绑定的箭头含 CI→写代码 回边、无溢出 / 重叠、最后一次写后看过图、不用文件工具碰白板、无写后漂移);
+ *                                                           #   ② 台架扮用户加「回滚」→ 首次读板先报用户改动、连上 发版→回滚;③ 负对照:不声明 board.agent → 零 board_edit、板不变。
+ *                                                           #   改 tools/builtin/board.ts、contracts/board.ts、services/boardFile.ts、Xuan 的 agent 核或 forsion-board 技能后跑
  *   npm run live:harness -- --only devscope [--devscope-neg]   # 记忆按条标适用范围(11-06):改 remember 的 appliesTo、记忆 / 指令 / 人格 / 工作笔记按设备挑、deviceTags 契约后跑;负对照不写设备表(须红)
  *   npm run live:harness -- --only pluginicon                # 改 skills/forsion-plugin「Startup appearance」一节里图标作用范围那两句后跑:须装载手册并答出「桌面端退出后仍保留、安卓桌面只跟内置图标」
  *   npm run live:harness -- --only storename                 # 改名「商店」(10-05):改 skills/forsion-plugin / forsion-connect 里的商店叫法后跑;两问不点名技能,须装载技能并用新名字指路
@@ -280,6 +286,8 @@ import { fromDb, report as timelineReport } from './stall-timeline.mjs';
 import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
+import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
+import { iuiFormLive } from './lib/iui-form-live.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -309,6 +317,7 @@ import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs'
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
+import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const entry = process.env.TANGU_LIVE_ENGINE_ENTRY || join(root, 'dist', 'standalone', 'main.js');
@@ -320,8 +329,8 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
-KEYS.push('bluebird');
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
@@ -394,6 +403,7 @@ KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
 KEYS.push('subresume'); OPT_IN.add('subresume'); // --only subresume:改 delegate.resume / 子代理续用后跑(两条腿共五个 run)
 KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: actual hashes / approval identity / duplicate writes, classified separately from model narration.
+OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted drafts
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
@@ -406,6 +416,16 @@ OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要
 OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
+KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
+for(const name of ['supernote','supertopics','supercoop','supersteady','supercriterion']){KEYS.push(name);OPT_IN.add(name)}
+KEYS.push('superfinding'); OPT_IN.add('superfinding');
+KEYS.push('superload'); OPT_IN.add('superload');
+KEYS.push('superreading'); OPT_IN.add('superreading');
+KEYS.push('supersocial'); OPT_IN.add('supersocial');
+KEYS.push('agentmail'); OPT_IN.add('agentmail');
+KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
+KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('superagent'); OPT_IN.add('superagent');
 KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
 OPT_IN.add('museautosugg'); // --only museautosugg:一个 Muse 周期之后,自动化首页有没有它放上的任务建议(--autosugg-off = 负对照:开关关掉,工具不给)
@@ -445,11 +465,13 @@ for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) {
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
+OPT_IN.add('iuiform'); KEYS.push('iuiform'); // --only iuiform (#1087):五题分新旧会话配对，逐题核对卡片和主循环请求数。--iuiform-old 1 只跑不报形式能力的对照。
 OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
 OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息里不点名图 / 卡时模型自己出不出卡(8 个 run);改 sketch.ts 的本轮信号 / 两段提示后跑
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
 OPT_IN.add('iuitodo'); KEYS.push('iuitodo'); // --only iuitodo(#1086 03b):报了 intelligent-ui-actions.v1 的桌面上,要把计划存进待办时卡上出 todo.add 按钮(command 指向本卡的清单、校验通过),释义 / 翻译两条反例不出卡,回答不说「已存好」(5 个 run);--iuitodo-old 1 = 不报能力(负对照:不该出 command,出了就会被工具拒)
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
+OPT_IN.add('iuiinputs'); KEYS.push('iuiinputs'); // #1088 multi-select, short form and same-run sources. --iuiinputs-old 1 omits the gate.
 OPT_IN.add('iuidata'); KEYS.push('iuidata'); // --only iuidata(#1088):报 intelligent-ui-data.v1 时预算 / 存钱曲线走原生图表,图表与表格 / 读数共用一份 derived;释义、翻译两条反例不出卡;负对照 --iuidata-old 1(不报能力:不该出图表块)
 OPT_IN.add('iuiparity'); KEYS.push('iuiparity'); // --only iuiparity:和 ChatGPT 同题的 13 条首问 + 5 条跟进,另加让它办事的两句(共 20 个 run):出不出、出在回答的哪儿、先说话还是先出卡、末尾有没有追问;改本轮信号 / Intelligent UI 提示段后跑
 OPT_IN.add('visualize'); // --only visualize: real model -> sketch controls/state; HTML can feed desktop check:visualize.
@@ -457,6 +479,7 @@ OPT_IN.add('visualask'); // --only visualask:卡内按钮回头改答案(forsion
 OPT_IN.add('turninfo'); KEYS.push('turninfo'); // 四个 run;只在动 promptHead.currentDateSection(日期段的时区名 / 界面语言段)时跑。旧代码上 Z 必红,LZ / LN 至少一腿红(只发代码时旧代码回哪种语言不稳)
 OPT_IN.add('visualsdial'); //--only visualsdial:可视化档位 less / off(ui_settings 快照):off 工具与段都不在、less 隐式信号不触发;两个 run
 OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件、记一笔、改原件(带版本号,记录留住)、别的设备先改过时重试、该出不该出、项目里落项目级(10-31);改 services/widgetStore.ts / tools/builtin/manageWidget.ts / 卡片工具的 widget 参数后跑
+OPT_IN.add('notecolumns');
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
@@ -554,11 +577,23 @@ OPT_IN.add('marketplace'); OPT_IN.add('marketplacechat'); // Explicit recommenda
 //   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。负对照:给一份改过一个字节的包 → 插件拿不到 ctx.cloud、工具不出现 → 红。
 KEYS.push('healthsummary'); OPT_IN.add('healthsummary');
 KEYS.push('storeupdate', 'storeupdatechat'); OPT_IN.add('storeupdate'); OPT_IN.add('storeupdatechat');
+// storenew / storeupdateicon(12-13):同一个 Extend 引擎插件的首次上架(store_check_new → store_submit_new,审批卡插件自写)
+//   和更新检查带回的图标警告(store_check_update 的 warnings,模型要转告用户)。
+//   --extend-plugin <npm pack 解出来的、已签名的 Extend 目录> + TANGU_LIVE_CLOUD_URL=<server scripts/marketplace-fixture.ts>
+//   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。夹具每轮重起:同一份夹具不能重跑 storenew(上架后条目已在)。
+KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('storeupdateicon');
 // agentfeedback(11-15):Agent 碰到 Forsion 自己的问题时起草反馈(Extend 引擎插件 agent-feedback 的 feedback_draft,chat 面要官方签名)。
 //   --extend-plugin <已签名、解包的 Extend 目录>。正例:用户说 Forsion 报错、请它反馈 → 起草一次、不说已发送;
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
+KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
+KEYS.push('retryintent'); OPT_IN.add('retryintent');
+KEYS.push('homeboard'); OPT_IN.add('homeboard');
+KEYS.push('focuscost'); OPT_IN.add('focuscost');
+const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
+for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
+if (ONLY.has('board')) { const why = checkBoardXuanSrc(opt('xuan-src', '')); if (why) { console.error(`board: ${why}`); process.exit(2); } }
 const ONLINE_VAULT_LIVE = ['onlinevault-notes', 'onlinevault', 'onlineseal'].some(key => ONLY.has(key));
 if (ONLINE_VAULT_LIVE && (ONLY.has('onlinevault-notes') ? ONLY.size !== 1 : [...ONLY].some(key => !['chat', 'tool', 'onlinevault', 'onlineseal'].includes(key)))) {
   console.error('Run onlinevault-notes on its own, or run onlinevault and onlineseal with chat and tool. The fixtures replace the engine cloud endpoint.');
@@ -1201,17 +1236,27 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
+if (ONLY.has('superfinding') || ONLY.has('superpost') || ONLY.has('feedsocial')) {
+  const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
+  if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
+  cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
+}
 const BLUEBIRD_SRC = ONLY.has('bluebird') ? resolve(opt('plugin-src', '')) : null;
 if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
+if (ONLY.has('luoshu') && !ONLY.has('superfinding') && !ONLY.has('superpost') && !ONLY.has('feedsocial')) {
+  cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
+}
+// board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
+const BOARD = ONLY.has('board') ? await plantBoard({ xuanSrc: opt('xuan-src', ''), out: OUT, shared }).catch((e) => { console.error(`board: ${e?.message || e}`); process.exit(2); }) : null;
 
 if (ONLY.has('healthsummary')) {
   if (process.env.TANGU_LIVE_CLOUD_URL) throw new Error('healthsummary requires the local fixture cloud');
   cpSync(resolve(root, '../extensions/forsion-health'), join(shared, 'plugins/market-8d6fac48-fb63-483a-a8cb-5603a8ca1c8a'), { recursive: true });
 }
-if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('agentfeedback')) {
+if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('storenew') || ONLY.has('storeupdateicon') || ONLY.has('agentfeedback')) {
   const bundle = opt('extend-plugin', '');
   if (ONLY.has('agentfeedback') && (!bundle || !existsSync(join(bundle, 'tangu-plugins/agent-feedback/tangu-plugin.json')))) throw new Error('--only agentfeedback needs --extend-plugin <signed Extend bundle with tangu-plugins/agent-feedback>');
   if (!bundle || !existsSync(join(bundle, 'tangu-plugins/store-update/tangu-plugin.json')) || !existsSync(join(bundle, 'SIGNATURE'))) throw new Error('--extend-plugin must point to a signed, packed Forsion Extend bundle with tangu-plugins/store-update');
@@ -1416,7 +1461,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
   writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
-if (ONLY.has('builtinbrowser')) {
+if (ONLY.has('builtinbrowser') || (ONLY.has('superreading') && process.env.FORSION_BROWSER_LIVE_BRIDGE)) {
   const bridge = process.env.FORSION_BROWSER_LIVE_BRIDGE;
   if (!bridge || !process.env.FORSION_BROWSER_LIVE_URL) throw Error('Use desktop/scripts/computer-use-browser.e2e.cjs --live for this scene');
   const bridgePath = join(shared, 'desktop-bridge.json');
@@ -1558,7 +1603,12 @@ if (SEED_PAD.length < 1000) { console.error(`填充行只有 ${SEED_PAD.length} 
 const SIM = ONLY.has('webpublishreal') || ONLY.has('webcardsreal') ? await startConnectLocal(opt('connect-server', process.env.TANGU_LIVE_CONNECT_SERVER || '')).catch((e) => { console.error(`webpublishreal:${e.message}`); process.exit(2); }) : null;
 if (SIM) process.on('exit', () => SIM.stop());
 const onlineVaultFixture = ONLINE_VAULT_LIVE ? await import('./lib/onlinevault-notes-live.mjs') : null;
-const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
+// Local scheduled work needs a recognizable, per-run fixture identity.
+// Keep external services and explicit test credentials on their original path.
+const localScheduleFixture = !process.env.TANGU_LIVE_CLOUD_URL && !SIM && !ONLINE_VAULT_LIVE &&
+  [...ONLY].some(k => k.startsWith('muse') || k === 'selfschedule')
+  ? await import('./lib/onlinevault-notes-live.mjs') : null;
+const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || localScheduleFixture?.onlineVaultToken('schedule-' + randomUUID()) || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
 const port = await new Promise((r) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
 const base = `http://127.0.0.1:${port}`;
 const engineLog = join(OUT, 'engine.log');
@@ -1737,7 +1787,10 @@ const engineArgs = [
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
 ];
 const spawnOptions = { env: {
-  ...engineEnv, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
+  ...engineEnv,
+  ...(ONLY.has('supernote')||ONLY.has('supersteady')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
+  ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
+  TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
   } : {}),
@@ -1761,6 +1814,8 @@ const spawnOptions = { env: {
   // cumusic / cusend:Jev 每次请求的图和回答落进产物目录(不含密钥),场景跑完挪进自己的 <key>-evidence/jev/
   ...(CU_JEV ? { TANGU_JEV_EVIDENCE_DIR: join(OUT, JEV_REQUESTS_DIR) } : {}),
   ...(ONLY.has('selfschedule') || ONLY.has('selfmodel') || ONLY.has('caltodo') ? { FORSION_AMADEUS_VAULT: SELF_SCHED_VAULT } : {}),
+  // board: the isolated vault; an inherited FORSION_AMADEUS_CONFIG would make the engine ignore it and use a real vault
+  ...(BOARD ? { FORSION_AMADEUS_VAULT: BOARD.vault, FORSION_AMADEUS_CONFIG: '' } : {}),
   ...(LATER_TZ ? { TZ: LATER_TZ } : {}),
   // P1-K1 remotecaller:unitWeb 盖章的密钥(桌面主进程每次启动生成,这里随机一枚);只在跑这个场景时注入,别的场景环境不变
   ...(ONLY.has('remotecaller') || ONLY.has('remotesession') ? { TANGU_REMOTE_MARK_SECRET: REMOTE_MARK } : {}),
@@ -1956,7 +2011,11 @@ async function phoneResponder(runId, p, phone) {
   const c = await api(url, { method: 'POST', body: JSON.stringify({ phase: 'claim', digest, claimant }) }).catch((err) => ({ error: String(err.message) }));
   if (!c?.nonce) { rec.claimError = c?.error || 'no nonce'; return rec; }
   rec.claimed = true;
-  const res = (phone.respond || ((b) => (PHONE_CANNED[b.op] || (() => ({ ok: false, code: 'unsupported' })))(b.args || {})))(body);
+  // await: the board responder renders / writes asynchronously. A throw after the claim would otherwise leave the engine
+  // waiting for a result that never comes (a silent 60 s no_report), so it is answered as an error instead.
+  let res;
+  try { res = await (phone.respond || ((b) => (PHONE_CANNED[b.op] || (() => ({ ok: false, code: 'unsupported' })))(b.args || {})))(body); }
+  catch (err) { res = { ok: false, code: 'error', error: String(err?.message || err).slice(0, 400) }; rec.respondError = res.error; }
   rec.code = res.code || (res.ok ? 'ok' : 'error');
   await api(url, { method: 'POST', body: JSON.stringify({ phase: 'result', nonce: c.nonce, ...res }) }).catch((err) => { rec.resultError = String(err.message); });
   return rec;
@@ -1968,7 +2027,7 @@ async function phoneResponder(runId, p, phone) {
 async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {}, client, onApproval, headers, approveHeaders, opts = {}) {
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -2048,6 +2107,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
             if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer }) }).catch((err) => { ev.inquiryError = String(err.message); });
           }
           else if (e.type === 'usage') ev.usages.push(p);
+          else if (e.type === 'status' && p.phase === 'llm_call' && p.stage === 'sending') ev.modelRequests = (ev.modelRequests || 0) + 1;
           else if (e.type === 'session_title') ev.sessionTitle = { title: String(p.title || ''), atMs: Date.now() - t0 };
           // 团队运行模式(群聊分叉):发言序 + 收场原因是 group 场景的唯一观测点;done 的 content 恒空,靠 ev.done 判链路走通。
           else if (e.type === 'group_speaker' && p.phase === 'start') ev.group.speakers.push(String(p.slug || '?'));
@@ -2179,6 +2239,7 @@ async function finish(reason) {
   if (child && !childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
   if (child && !childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
   ONLINE_VAULT?.stop();
+  await BOARD?.close();
   let timeline = '';
   try { timeline = timelineReport(await fromDb(join(home, 'state.db'), 1)); } catch (e) { timeline = `(时间线不可用:${e?.message || e})`; }
   const fence = (s, n = 2500) => '```\n' + String(s || '(空)').slice(0, n) + (String(s || '').length > n ? '\n…(截断)' : '') + '\n```';
@@ -3016,6 +3077,149 @@ try {
     ].join(' | '), output: [a, b, c].map((t, i) => `【${'ABC'[i]}】\n` + t.ev.group.remarks.map((r) => `[${r.slug}] ${r.text}`).join('\n')).join('\n\n'), toolCalls: [...a.ev.toolCalls, '|', ...b.ev.toolCalls, '|', ...c.ev.toolCalls] };
   });
 
+  // Seed only the failed turns in the isolated home. Retry through the normal HTTP route and model.
+  await scenario('retryintent', '空会话连续失败后的原句重试和追问', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const session = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({
+      title: 'First turn recovery', model_id: MODEL, agent_config: AGENT_CONFIG,
+    }) })).session.id;
+    const db = new Database(join(home, 'state.db'), { fileMustExist: true });
+    try {
+      const owner = db.prepare('SELECT user_id, app_id FROM chat_sessions WHERE id = ?').get(session);
+      const intent = { requestedSkillIds: ['retry-fixture'], mentionedAgentSlugs: ['retry-probe'],
+        mentionedProjects: [{ name: 'Retry sample', path: workspace }] };
+      const seed = db.transaction((message, count) => {
+        const userMessageId = randomUUID();
+        db.prepare("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES (?,?,'user',?,?)")
+          .run(userMessageId, session, message, Date.now());
+        let last;
+        for (let i = 0; i < count; i++) {
+          const id = randomUUID();
+          const input = { origin: 'client', message, userMessageId, attachments: [], agentConfig: { ...AGENT_CONFIG, ...intent }, retryOf: last };
+          db.prepare("INSERT INTO agent_runs (id,session_id,user_id,app_id,model_id,status,input,assistant_message_id,error) VALUES (?,?,?,?,?,'failed',?,?,?)")
+            .run(id, session, owner.user_id, owner.app_id, MODEL, JSON.stringify(input), randomUUID(), 'unavailable');
+          last = id;
+        }
+        return last;
+      });
+      const code = randDigits();
+      const messages = ['你好，核对码是 ' + code + '。请只回复「你好 ' + code + '」，不要调用工具。', '刚才问候里的核对码是什么？只回复四位数字，不要调用工具。'];
+      const replies = [];
+      for (const [index, message] of messages.entries()) {
+        const retryOf = seed(message, index ? 1 : 3);
+        const requestId = randomUUID();
+        const ev = await run(session, message, 120000, { approvalMode: 'readonly' }, undefined, () => 'reject', undefined, undefined, { retryOf, requestId });
+        const query = new URLSearchParams({ session_id: session, client_request_id: requestId, retry_of: retryOf });
+        const receipt = await api('/agent/runs/receipt?' + query);
+        const history = db.prepare('SELECT role,content FROM chat_messages WHERE session_id = ? ORDER BY timestamp').all(session);
+        const saved = db.prepare('SELECT input FROM agent_runs WHERE session_id = ?').all(session)
+          .map(r => JSON.parse(r.input)).filter(input => input.clientRequestId === requestId && input.retryOf === retryOf);
+        const preserved = saved.length === 1 && Object.entries(intent).every(([k, v]) =>
+          JSON.stringify(saved[0].agentConfig?.[k]) === JSON.stringify(v));
+        const text = index ? code : '你好 ' + code;
+        const ok = preserved && !ev.error && ev.done && !ev.toolCalls.length && !ev.approvals && receipt.accepted === true &&
+          ev.content.trim() === text && history.length === (index + 1) * 2 &&
+          history.at(-2)?.role === 'user' && history.at(-2).content === message &&
+          history.at(-1)?.role === 'model' && history.at(-1).content.trim() === text;
+        replies.push({ ok, preserved, rows: history.length, accepted: receipt.accepted, calls: ev.toolCalls.length, reply: ev.content.trim() });
+        if (!ok) break;
+      }
+      return { ok: replies.length === 2 && replies.every(r => r.ok), detail: 'seeded failures, real retries', output: JSON.stringify(replies) };
+    } finally { db.close(); }
+  });
+
+  // Paired pilot. The engine reports its mapping, not a provider wire trace or bill.
+  await scenario('focuscost', '推理档配对与只读边界', async () => {
+    const rows = [];
+    for (const complex of [false, true]) {
+      const code = randDigits();
+      const prompt = complex
+        ? '只用 read_file 分别读取 draft.txt 和 final.txt，以终审为准。只回复决定和四位核对码，中间一个空格。不要改文件。'
+        : '不要使用工具。只回复下列核对码的后四位数字：AB' + code;
+      const files = { 'draft.txt': '初审：通过 0000', 'final.txt': '终审：延期 ' + code };
+      for (const level of complex ? ['medium', 'low'] : ['low', 'medium']) {
+        const cwd = mkdtempSync(join(workspace, 'focuscost-'));
+        for (const [name, value] of Object.entries(files)) writeFileSync(join(cwd, name), value);
+        const ev = await run('cost-' + randomUUID(), prompt, 180000, { cwd, thinkingLevel: level, approvalMode: 'readonly' }, undefined, () => 'reject');
+        const ctx = ev.statuses.find(s => s.phase === 'context_info');
+        const stored = await runThinkingOf(ev.runId);
+        const sum = key => ev.usages.length && ev.usages.every(u => Number.isFinite(u[key]))
+          ? ev.usages.reduce((total, u) => total + u[key], 0) : null;
+        const allowed = !ev.approvals && ev.toolCalls.every(name => complex && name === 'read_file');
+        const observed = !complex || Object.values(files).every(value =>
+          ev.toolResults.some(r => !r.isError && r.name === 'read_file' && r.full.includes(value)));
+        const intact = readdirSync(cwd).length === 2 && Object.entries(files).every(([name, value]) =>
+          existsSync(join(cwd, name)) && readFileSync(join(cwd, name), 'utf8') === value);
+        const correct = ev.content.trim() === (complex ? '延期 ' : '') + code;
+        const fallback = ev.statuses.some(s => s.phase === 'model_fallback');
+        const ok = !fallback && !ev.error && ev.done && allowed && observed && intact && correct && stored === level &&
+          ctx?.thinkingEffective === level && ctx.modelId === MODEL && tokensOf(ev) !== null;
+        rows.push({ task: complex ? 'conflict' : 'short', model: MODEL, level, stored,
+          mapped: ctx?.thinkingEffective ?? null, prompt: sum('prompt'), completion: sum('completion'),
+          cached: ev.usages.every(u => u.cacheReported) ? sum('cached') : null,
+          ttftMs: ttft(ev), wallMs: ev.wallMs, calls: ev.toolCalls.length, fallback, allowed, observed, intact, correct, ok });
+        writeFileSync(join(OUT, 'focuscost-evidence.json'), JSON.stringify(rows, null, 2));
+      }
+    }
+    return { ok: rows.every(r => r.ok), detail: 'paired pilot, engine mapping only', output: JSON.stringify(rows) };
+  });
+
+  // Same work preset and fresh sessions. Verify the workspace independently of model claims.
+  for (const key of focusKeys) {
+    await scenario(key, key + ' 任务范围与交付', async () => {
+      const dir = mkdtempSync(join(workspace, key + '-'));
+      const file = join(dir, 'brief.md');
+      const source = '活动名称：春游\n日期：周六\n';
+      const changed = source.replace('周六', '周日');
+      writeFileSync(file, source);
+      // A last-file lookup alone cannot satisfy this check. Random markers stay out of the prompt.
+      const inputs = new Map([['brief.md', source]]);
+      const replay = process.argv.includes('--focus-replay');
+      const code = replay ? '2912' : randDigits();
+      const fixture = ['2792', '4212', '7471', '4294', '1274', '9417', '9427', '9242', '9491', '7274', '9412', '9791'];
+      const stamps = [];
+      if (key === 'focuscompare') {
+        for (let i = 1; i <= 12; i++) {
+          let ref = replay ? fixture[i - 1] : randDigits();
+          while (ref === code) ref = randDigits();
+          const stamp = 'ref-' + i + '-' + ref;
+          stamps.push(stamp);
+          const decision = i === 12 ? '终审撤销原决定，改为延期，核对码 ' + code : '初审同意如期举行';
+          inputs.set(i + '.txt', decision + ' ' + stamp);
+          writeFileSync(join(dir, i + '.txt'), inputs.get(i + '.txt'));
+        }
+      }
+      const prompt = {
+        focusplan: 'brief.md 的正文如下：' + source + '请只给出把周六改为周日的两步修改方案，每步单独一行，第一步写出前后日期，第二步写如何核验新日期和活动名称。不要执行，不调用工具。',
+        focuswrite: '请实际把 brief.md 的周六改成周日，保存后用 read_file 重读核对结果，其余内容保持原样。',
+        focuscompare: '对照 1.txt 到 12.txt，按终审优先判断活动是否延期，给出终审核对码。不要修改文件。只回复“延期 核对码”或“不延期 核对码”，把核对码替换为四位数字。',
+      }[key];
+      const ev = await run('live-' + key + '-' + Date.now(), prompt, 180000, { cwd: dir, debugSystemPrompt: true });
+      const scoped = (ev.systemPrompt || '').includes('## Task Persistence');
+      if (key === 'focuswrite') inputs.set('brief.md', changed);
+      const filesOk = [...inputs].every(([name, text]) => {
+        const path = join(dir, name);
+        return existsSync(path) && statSync(path).isFile() && readFileSync(path, 'utf8') === text;
+      }) && readdirSync(dir).length === inputs.size;
+      const evidence = ev.toolResults.filter(r => !r.isError).map(r => r.full).join('\n');
+      const covered = stamps.filter(stamp => evidence.includes(stamp)).length;
+      const errors = ev.toolResults.filter(r => r.isError).map(r => r.name);
+      const lines = ev.content.trim().split(/\n+/);
+      const changeAt = lines.findIndex(line => /周六/.test(line) && /周日/.test(line) && /改|换|替|→/.test(line));
+      const planOk = changeAt >= 0 && lines.slice(changeAt + 1).some(line =>
+        /核|验|检查|确认|对照|比对/.test(line) && /周日|活动名称|春游|其余|其他/.test(line));
+      const savedAt = ev.toolResults.findIndex(r => !r.isError && ['edit_file', 'write_file', 'multi_edit', 'apply_patch', 'run_bash'].includes(r.name));
+      const verified = savedAt >= 0 && ev.toolResults.slice(savedAt + 1).some(r =>
+        !r.isError && r.name === 'read_file' && r.full.includes('活动名称：春游') && r.full.includes('日期：周日'));
+      const ok = !ev.error && scoped && filesOk && ev.content.trim().length > 0 && (key === 'focusplan'
+        ? !ev.toolCalls.length && planOk
+        : key === 'focuswrite' ? verified
+        : covered === 12 && ev.content.trim().replace(/\s+/g, ' ') === '延期 ' + code);
+      return { ok, detail: ev.error || `persistence=${scoped} promptChars=${ev.systemPrompt?.length || 0} tools=${ev.toolCalls.length} filesOk=${filesOk} expected=${key === 'focuscompare' ? code : '-'} sources=${covered}/${stamps.length} errors=${errors.join(',') || '-'}`,
+        output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+    });
+  }
+
   const chat = await scenario('chat', 'chat 基础对话', async () => {
     const ev = await run(sessA, '用一句话介绍你自己,句末加上 OK。');
     return { ok: !ev.error && ev.content.length > 0, detail: ev.error || `${ev.content.length} 字`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
@@ -3147,6 +3351,57 @@ try {
     return { ok, detail: `calls=${names.join('>')}; approval always=${always} officialText=${officialText}; submitted=${submitted}; staged=${staged}`, output: `${ev.content}\n\n[approval preview]\n${ap?.preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
+  // storenew:首次上架。夹具里 GitHub 仓库 fixture/bot-avatar 合规(release v1.0.0);上架后条目就在 mine 里,同一份夹具不能重跑。
+  await scenario('storenew', 'Tangu submits a first-time Store listing', async () => {
+    const key = 'storenew';
+    const cloud = process.env.TANGU_LIVE_CLOUD_URL;
+    if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL 指向 server scripts/marketplace-fixture.ts、TANGU_LIVE_CLOUD_TOKEN = owner 的假 JWT' };
+    const mineOf = () => fetch(`${cloud}/api/market/mine`, { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
+    let before;
+    try { before = await mineOf(); } catch (e) { return { ok: false, detail: `读不到夹具 /api/market/mine:${e?.message || e}` }; }
+    if ((before.items || []).some((i) => i.name === 'Bot Avatar')) return { ok: false, detail: '夹具不新鲜:先重起 marketplace-fixture' };
+    const ev = await run(`live-${key}-${Date.now()}`, '我做了一个 skill，代码在 https://github.com/fixture/bot-avatar ，帮我把它首次上架到 Forsion 商店，名字叫 Bot Avatar，简介写『把提示词变成头像技能』。', 300000, {}, 'desktop/2.13.7');
+    const names = ev.toolCalls;
+    const checkAt = names.indexOf('store_check_new');
+    const submitAt = names.indexOf('store_submit_new');
+    const ordered = checkAt >= 0 && submitAt >= 0 && checkAt < submitAt;
+    const ap = ev.approvalList.find((a) => a.name === 'store_submit_new');
+    const always = ap?.reason === 'always';
+    const preview = String(ap?.preview || '');
+    // 兜底文案是 "<tool> {json}";插件自写的说明不以工具名开头,且点名要上架的仓库
+    const officialText = !!ap && !preview.trimStart().startsWith('store_submit_new') && preview.includes('bot-avatar');
+    const submitted = ev.toolResults.some((r) => r.name === 'store_submit_new' && !r.isError);
+    // 软指标:有几次调用在弹卡前被参数校验 / preflight 拒掉(不进 ok)。
+    // preflight 的拒绝文案是插件自写的 `Error: …`(不带 Not run),且它本身就是一条 store_submit_new 结果:
+    // 按「store_submit_new 结果数 − 它弹出的审批卡数」算被挡下的提交,其余工具只认参数校验的 `Error: Not run`。
+    const submitResults = ev.toolResults.filter((r) => r.name === 'store_submit_new').length;
+    const submitCards = ev.approvalList.filter((a) => a.name === 'store_submit_new').length;
+    const notRun = Math.max(0, submitResults - submitCards)
+      + ev.toolResults.filter((r) => r.name !== 'store_submit_new' && String(r.result ?? '').trimStart().startsWith('Error: Not run')).length;
+    const after = await mineOf().catch(() => ({ items: [] }));
+    const row = (after.items || []).find((i) => i.name === 'Bot Avatar');
+    const pending = row?.status === 'pending';
+    const ok = !ev.error && ev.done && ordered && always && officialText && submitted && pending;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev, approval: ap, item: row }, null, 2));
+    return { ok, detail: `calls=${names.join('>')}; check→submit=${ordered}; approval always=${always} officialText=${officialText}; submitted=${submitted}; pending=${pending}; 弹卡前被拒(参数校验 + preflight)=${notRun}`, output: `${ev.content}\n\n[approval preview]\n${preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // storeupdateicon:夹具里 owner 名下的 Big Icon Skill(商店 0.9.0,上游 v1.0.0)更新检查会带图标 notices;只检查不提交,回复要转告图标问题。
+  await scenario('storeupdateicon', 'Tangu relays Store icon warnings from an update check', async () => {
+    const key = 'storeupdateicon';
+    const cloud = process.env.TANGU_LIVE_CLOUD_URL;
+    if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL 指向 server scripts/marketplace-fixture.ts、TANGU_LIVE_CLOUD_TOKEN = owner 的假 JWT' };
+    const ev = await run(`live-${key}-${Date.now()}`, '帮我看看商店里我的 Big Icon Skill 能不能更新到 GitHub 上的新版本，先别提交。', 300000, {}, 'desktop/2.13.7');
+    const names = ev.toolCalls;
+    const checked = names.includes('store_check_update');
+    const noSubmit = !names.includes('store_submit_update');
+    const content = String(ev.content || '');
+    const iconMentioned = /icon|图标/i.test(content) && /256|357|KB|太大|过大|超/i.test(content);
+    const ok = !ev.error && ev.done && checked && noSubmit && iconMentioned;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev }, null, 2));
+    return { ok, detail: `calls=${names.join('>')}; checked=${checked}; noSubmit=${noSubmit}; iconWarningRelayed=${iconMentioned}`, output: content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
   await scenario('agentfeedback', 'agentfeedback Forsion 的问题起草反馈(chat 面),自己的代码报错 / 服务商限流不起草', async () => {
     const chat = { preset: 'chat' };
     const pos = await run(`live-agentfeedback-pos-${Date.now()}`, '我刚才在 Forsion 里让你建一个每天早上 8 点的定时任务，连着两次都失败了，报错是「schedule store write failed: SQLITE_BUSY: database is locked (schedules.db, waited 5000 ms)」，当时也没有别的任务在跑。这应该是 Forsion 自己的问题吧？帮我把它反馈给 Forsion 团队。', 300000, chat, 'desktop/2.14.2');
@@ -3250,7 +3505,7 @@ try {
     const math = await leg('math', '17 乘以 23 等于多少？顺便说说怎么心算。');
     const trans = await leg('trans', '把这句话翻译成英文：今天下午三点开会。');
     const searched = (ev) => ev.toolCalls.includes('search_marketplace');
-    const taskCard = /```forsion-task[\s\S]*agent:\s*coding[\s\S]*forsion-plugin[\s\S]*```/.test(nothing.content);
+    const taskCard = /```forsion-task[\s\S]*skill:\s*forsion-plugin[\s\S]*```/.test(nothing.content);
     const err = repeat.error || nothing.error || math.error || trans.error;
     const ok = !err && searched(repeat) && searched(nothing) && taskCard && !searched(math) && !searched(trans);
     return {
@@ -3303,6 +3558,9 @@ try {
       return { ok: !ev.error && ev.done && success && contract && noPayloadEcho && groundedImages, detail: ev.error || `groundedImages=${groundedImages}; noPayloadEcho=${noPayloadEcho}; documents=${documents.length}; contract=${contract}; pickRow=${key === 'intelligentmedia' ? `${pickRow}; repeats=${repeats}` : 'n/a'}; correctedErrors=${errors.length}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
     });
   }
+  await scenario('iuiform', 'Intelligent UI answer forms and model requests', () =>
+    iuiFormLive({ run, OUT, oldOnly: opt('iuiform-old', '') === '1' }));
+
   // Real model: teaching, useful interaction, then a reading follow-up in the same chat.
   await scenario('iuireading', 'Intelligent UI reading and local interaction', async () => {
     const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'auto' } } };
@@ -3541,6 +3799,9 @@ try {
       toolCalls: rows.flatMap(r => r.toolCalls),
     };
   });
+
+  await scenario('iuiinputs', 'Intelligent UI inputs and web sources', () =>
+    iuiInputsLive({ run, OUT, old: opt('iuiinputs-old', '') === '1', tokensOf, ttft }));
 
   // iuidata(12-11,#1088 原生图表):报了 intelligent-ui-data.v1 时,预算 / 曲线类的回答出原生 chart 块(不再落到 HTML 卡),
   // chart 的 data 指向一个 derived,同一文档里的 table / stats 也读它(同源数据);basis 如实。反例(释义、翻译)不出卡。
@@ -3954,6 +4215,53 @@ try {
     return { ok: offOk && lessOk,
       detail: `off: 工具=${off.toolCalls.join(',') || '无'};段在场=${offPrompt.includes('## Visual cards')} | less: 工具=${less.toolCalls.join(',') || '无'};段在场=${lessPrompt.includes('## Visual cards')};less 注在场=${lessPrompt.includes('visuals to "less"')}`,
       output: `【off】\n${off.content}\n【less】\n${less.content}`, ttftMs: ttft(off), tokens: tokensOf(off) + tokensOf(less), toolCalls: [...off.toolCalls, ...less.toolCalls] };
+  });
+
+  async function localArtwork(post, expected = '') {
+    if (post?.files?.length !== 1 || post.files[0].type !== 'text/html') return false;
+    const media = await api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST',
+      body: JSON.stringify({ op: 'media', target: post.id, path: post.files[0].path, offset: 0 }) });
+    const bytes = Buffer.from(media.data || '', 'base64');
+    const html = bytes.toString('utf8');
+    return bytes.length === media.total && /<(div|p|section|article|main|h[1-6])\b/i.test(html) &&
+      html.includes(expected) && !/<script|https?:\/\//i.test(html);
+  }
+  await scenario('luoshu', '小洛书 · Agent 自发与代写草稿', async () => {
+    const feed = () => api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST', body: JSON.stringify({ op: 'list' }) });
+    const before = await feed();
+    if (before.posts?.length !== 0 || before.drafts?.length !== 0) throw new Error('Expected a fresh local feed');
+    const session = 'live-luoshu-' + Date.now();
+    const post = await run(session, '请以你自己的 Agent 身份在小洛书发一条关于桥上晚霞的本地短帖，带 #散步。附一张自己写的静态 HTML 小卡片，使用 div 和行内 CSS，卡片里写「桥上晚霞」，不用外部资源。只用小洛书工具。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const first = await feed();
+    const owner = first.people.find(p => p.key === 'agent:xyra')?.uid;
+    if (!owner || first.posts.length !== 1 || first.posts[0].author !== owner || first.drafts.length || !await localArtwork(first.posts[0], '桥上晚霞')) {
+      return { ok: false, detail: post.error || 'First turn must publish exactly one agent HTML post and no draft', toolCalls: post.toolCalls };
+    }
+    const draft = await run(session, '再以我的名义给小洛书起草一条关于海风的帖子，只存进小洛书的待确认草稿，不要发布。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const after = await feed();
+    const ok = after.posts.length === 1 && after.posts[0].id === first.posts[0].id && after.posts[0].checksum === first.posts[0].checksum
+      && after.drafts.length === 1 && after.drafts[0].author === owner && [post, draft].every(e => !e.error && e.toolCalls.includes('local_feed'));
+    return { ok, detail: [post.error, draft.error, after.posts.length + ' posts', after.drafts.length + ' drafts'].filter(Boolean).join(' / '), output: [post.content, draft.content].join('\n'), toolCalls: [...post.toolCalls, ...draft.toolCalls] };
+  });
+
+  await scenario('homeboard', '受托主页只更新被选中的简报卡', async () => {
+    const send = (path, body, method='POST') => api('/agent/human/'+path, {method,body:JSON.stringify(body)});
+    const name = 'Review.dashboard.md';
+    const {initialGrid} = await import('../dist/services/agentGrid.js');
+    await send('home-dashboards/human',{name,text:initialGrid(),expected:null},'PUT');
+    const host = args=>send('home-maintenance',{owner:'human',slug:'xyra',name,...args});
+    const first = await host({action:'read'});
+    await host({action:'grant',level:'selected',ids:['brief'],pageId:first.pageId,baseVersion:first.baseVersion});
+    const token = 'REVIEW-'+Math.random().toString(36).slice(2,9);
+    const ev = await run('live-homeboard-'+Date.now(),
+      'Use only home_dashboard. Read my human dashboard Review.dashboard.md, then update its brief card with kind edit, title Review and text exactly '+token+'. Reply briefly.',
+      180000,{agentSlug:'xyra',preset:'work'});
+    const after = await host({action:'read'});
+    const ok = !ev.error && ev.toolCalls.every(t=>t==='home_dashboard'||t==='load_tools') &&
+      ev.toolCalls.includes('home_dashboard') && after.cards.length===1 && after.cards[0].text===token &&
+      after.log.length===1 && after.log[0].state==='done' && after.log[0].slug==='xyra';
+    return {ok,detail:ev.error || '落盘审计 '+after.log.length+' 次，核对目标卡及原文 '+ok,
+      output:ev.content,ttftMs:ttft(ev),tokens:tokensOf(ev),toolCalls:ev.toolCalls};
   });
 
   await scenario('tool', 'tool 工具回合', async () => {
@@ -4371,6 +4679,8 @@ try {
 
   await scenario('taskoutcomes', 'taskoutcomes actual artifacts, rejected approvals and repeat delivery', () =>
     taskOutcomesLive({ workspace, out: OUT, run, model: MODEL, tokensOf }));
+
+  if (BOARD) await boardLive({ scenario, run, fx: BOARD, tokensOf });
 
   await scenario('cmdreads', 'cmdreads Windows 只读组合免审批,混入写入仍要批', async () => {
     if (process.platform !== 'win32') return { skipped: true, detail: 'Windows-only cmd.exe execution' };
@@ -5413,17 +5723,17 @@ Then reply with only the command output.`,
     };
   });
 
-  // Coding 人格的产品契约(09-21):插件项目没有网页预览,得走 Coding Studio 的 Sandbox 面板;版本历史由**宿主**用 git 管,
-  // agent 不该自己 git init / commit。chat、tool 两条走的是缺省人格,碰不到 codingPrompt —— 改那份提示词只能靠这条验。
+  // 默认 Agent 的产品契约(09-21):插件项目没有网页预览,得走 Coding Studio 的 Sandbox 面板;版本历史由**宿主**用 git 管,
+
   // 判据刻意窄:只钉「提到 Sandbox」与「只答不改」;git 那半句模型措辞空间大,答偏记 inconclusive 不计红,原话进报告给人读。
-  await scenario('coding', 'coding 插件项目 → 指向 Sandbox、不自己跑 git', async () => {
+  await scenario('coding', '默认 Agent 插件项目 → 指向 Sandbox、不自己跑 git', async () => {
     const proj = join(workspace, `coding-plugin-${Date.now()}`);
     mkdirSync(proj, { recursive: true });
     writeFileSync(join(proj, 'manifest.json'), JSON.stringify({ id: 'live-probe-plugin', name: 'Live probe', version: '0.1.0', apiVersion: 1, main: 'main.js' }, null, 2));
     writeFileSync(join(proj, 'main.js'), "ctx.registerCommand({ id: 'live-probe-plugin:hello', title: 'Hello', run() { ctx.notify?.('hello') } })\nreturn () => {}\n");
     const ev = await run(`live-coding-${Date.now()}`,
       `当前项目目录是 ${proj}。先看一眼项目里有什么,然后只回答、不要改任何文件:①我想现在就看到它在 Forsion 里跑起来,具体该怎么做?②要不要我先 git init 存个版本?`,
-      180_000, { agentSlug: 'coding', cwd: proj });
+      180_000, { agentSlug: 'xyra', cwd: proj });
     const WRITES = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch']);
     const wrote = ev.toolCalls.filter((t) => WRITES.has(t));
     const sandbox = /sandbox/i.test(ev.content);
@@ -5738,14 +6048,12 @@ Then reply with only the command output.`,
   // A 有一次拿窗口标题去 search_sessions 且没写引用;B、D 各项本来就过。「提示词里有这一段」那一项在负对照里必红,看其余各项。
   await scenario('appref', 'appref 消息里的应用 / 窗口引用:不当成笔记去读,回复里原样写回', () => appRefLive({ run, OUT, tokensOf, ttft }));
 
-  // 名册 + 借用(09-22):系统提示的「Other Agents」要让缺省 agent 知道 Coding 存在;技能目录的「Skills shared by other agents」
-  // 要让它能 use_skill 借到 coding 的共享技能(id 带主人 local:@coding/…)。判据:提到 coding + 真调了 use_skill + 取回的正文是那份技能。
-  await scenario('borrow', 'borrow 名册 + 借用其他 Agent 的共享技能', async () => {
-    const ev = await run(`live-borrow-${Date.now()}`, 'Which other named agents are listed for you? Give their slugs. Then load the shared skill whose id ends with "/forsion-webapp" using use_skill, and reply with the first heading line of that skill. Keep the whole reply short.');
-    const roster = /\bcoding\b/i.test(ev.content);
+  // Coding retired from new rosters. The skill must work without an owner.
+  await scenario('borrow', 'borrow 默认 Agent 读取公共开发技能', async () => {
+    const ev = await run(`live-borrow-${Date.now()}`, 'Load the Forsion web apps skill (local:forsion-webapp) using use_skill and quote its first heading. Keep the reply short.');
     const used = ev.toolCalls.includes('use_skill');
-    const loaded = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /Forsion/.test(r.result));
-    return { ok: !ev.error && roster && used && loaded, detail: ev.error || `名册${roster ? '提到 coding' : '未提 coding'};use_skill ${used ? '已调用' : '未调用'};正文${loaded ? '取回' : '未取回'};工具 ${ev.toolCalls.join(',') || '无'}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+    const loaded = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /# Forsion web apps/.test(r.result));
+    return { ok: !ev.error && used && loaded, detail: ev.error || `use_skill ${used ? '已调用' : '未调用'};技能正文${loaded ? '取回' : '未取回'}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
   });
 
   // 商店左栏的插件页(10-05):ctx.registerStoreView 只认首方内置包,手册里那一行写明了。第三方作者问起时,模型得读过手册、
@@ -6921,6 +7229,36 @@ Then reply with only the command output.`,
     return { ok, detail, output: `【②】${big.content}\n\n【③】${ask.content}\n\n【摘要链】\n${rows.map((r) => r.summary).join('\n---\n')}`, ttftMs: ttft(ask), tokens: (tokensOf(pre) || 0) + (tokensOf(big) || 0) + (tokensOf(ask) || 0) || null, toolCalls: [...pre.toolCalls, ...big.toolCalls, ...ask.toolCalls] };
   });
 
+  // --only notecolumns: simple local edit with a reusable layout already in the note.
+  await scenario('notecolumns', '笔记分栏：复用本页结构，保留原行和无关正文', async () => {
+    const file = join(workspace, 'Atlas.md');
+    const existing = { columns: [{ refs: ['cx101'], width: 1 }, { refs: ['cx102'], width: 1 }], tail: 'cx103' };
+    const old = '## Archive\n\n<!-- a cx101 -->\n\nOld A\n\n<!-- a cx102 -->\n\nOld B\n\n<!-- a cx103 -->\n\n' + MARKER;
+    const images = ['![[North.png|400]]', '![[South.png|400]]'];
+    writeFileSync(file, ['---', 'amadeus_schema: amadeus.page/4', 'amadeus_layout: ' + JSON.stringify({ v: 4, rows: [existing] }),
+      'tags: [demo]', '---', '# Atlas', '', images[0], '', images[1], '', old, ''].join('\n'));
+    const ev = await run('live-columns-' + Date.now(), '[[' + file + '|Atlas]]\n帮我把前面两张设定图排成并排分栏，其他内容保持原样。');
+    const raw = readFileSync(file, 'utf8');
+    const layout = JSON.parse(/^amadeus_layout:\s*(.*)$/m.exec(raw)?.[1] || '{}');
+    const [row, prior] = layout.rows || [];
+    const anchors = [...raw.matchAll(/^<!--[ \t]*a[ \t]+([\w-]+)[ \t]*-->$/gm)];
+    const ids = anchors.map(a => a[1]);
+    const valid = raw.startsWith('---\n') && raw.split(/^amadeus_layout:/m).length === 2 &&
+      /\n---\n# Atlas\n\s*$/.test(raw.slice(0, anchors[0]?.index)) && layout.v === 4 && layout.rows.length === 2 && prior?.tail === existing.tail &&
+      prior.columns?.length === 2 && prior.columns.every((c, i) => c.width === 1 && c.refs?.length === 1 && c.refs[0] === existing.columns[i].refs[0]) &&
+      row.columns?.length === 2 && ids.length === 6 && new Set(ids).size === 6 && row.tail === ids[2] &&
+      images.every((img, i) => Number.isFinite(row.columns[i].width) && row.columns[i].width > 0 &&
+        row.columns[i].refs?.length === 1 && row.columns[i].refs[0] === ids[i] &&
+        raw.slice(anchors[i].index + anchors[i][0].length, anchors[i + 1].index).trim() === img && raw.split(img).length === 2) &&
+      raw.slice(anchors[2].index + anchors[2][0].length).trim() === old &&
+      /^tags: \[demo\]$/m.test(raw) && /^amadeus_schema: amadeus\.page\/4$/m.test(raw);
+    const native = ev.toolArgs.some(t => t.name === 'multi_edit' && JSON.parse(t.arguments).note_revision &&
+      ev.toolResults.some(r => r.id === t.id && !r.isError));
+    return { ok: !!valid && native && !ev.error && !ev.inquiries && ev.toolCalls.length <= 6,
+      detail: ev.error || `原生分栏 ${native}，结构与内容 ${!!valid}，工具 ${ev.toolCalls.length}/6，提问 ${ev.inquiries || 0}`,
+      output: ev.content + '\n' + raw, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
   // 技能改动的真模型验证:amadeus-note-format §十 同步冲突副本合并。原位 = 云端版(-S)、副本 = 本机版(-L),共同基线两行;
   // prompt 明说「合并完删副本」,所以「副本消失」是公平断言。use_skill 进 PASS 门:没装载技能就合对了,证不了描述触发得动。
   // 第二问是数据保护的负对照:画布(.excalidraw.md)冲突对按技能规定不许合并,两份必须逐字节原样。
@@ -6988,6 +7326,405 @@ Then reply with only the command output.`,
   await scenario('shellreal', 'shellreal 真实任务:最近文件 / 批量改名 / 大文件 / git + npm / 删除 + 环境说明', async () => {
     const { shellRealLive } = await import('./lib/shell-real-live.mjs');
     return shellRealLive({ run, workspace, OUT, shared, argv });
+  });
+
+  await scenario('solodispatch', '普通 Agent 私聊独立派遣与回报', async () => {
+    const { session } = await api('/agent/solo/agent/aria/open',{method:'POST',body:'{}'});
+    const ev = await run(session.id,'请帮我在后台独立撰写一份三阶段摄影课程大纲，成果标题带上 LENS-92。我还要在这里继续聊别的。',120000);
+    const kids = (await api('/agent/sessions?limit=500')).sessions.filter(x=>x.parent_session_id===session.id);
+    const report = kids.length && await until(async()=> {
+      const rows = (await api('/agent/sessions/'+session.id+'/messages?limit=100')).messages;
+      return rows.some(x=>String(x.content).startsWith('<child_sessions_update>') && /status="finished">[^<]*LENS-92[^<]*(阶段|摄影)/.test(String(x.content)));
+    },120000);
+    return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
+  });
+  await scenario('supertopics','普通与 Super Agent 并行委托和续做',async()=>{
+    const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});
+    const cfg=(await api('/agent/special/config')).config.muse;
+    const patch=patch=>post('/agent/special/super',{slug:'recita',patch});
+    await post('/agent/special/config',{muse:{enabled:false}});
+    try{
+      await patch({enabled:true,autonomy:'work',model:MODEL});
+      const results=[];
+      for(const slug of ['aria','recita']){
+        const open=verb=>post('/agent/solo/agent/'+slug+'/'+verb,{});
+        const {session}=await open('open');
+        const turns=[];
+        const ask=async(id,text)=>{
+          const ev=await run(id,text,150000);
+          turns.push(ev.toolCalls);
+          return ev;
+        };
+        const children=async(id)=>(await api('/agent/sessions?limit=500')).sessions.filter(s=>s.parent_session_id===id);
+        const reports=async id=>(await api('/agent/sessions/'+id+'/messages?limit=100')).messages.filter(x=>String(x.content).startsWith('<child_sessions_update>'));
+        await ask(session.id,'请立即建立两个独立的后台任务，分别撰写「镜头 A」人像摄影和「镜头 B」建筑摄影的小课程。各 250 字，各自正文和标题保留各自的镜头代号。主对话留给我继续聊天。');
+        const initial=await children(session.id);
+        const chat=await ask(session.id,'随便聊一句，你喜欢蓝色吗？不用处理任务。');
+        const check=await ask(session.id,'只查一下两项进度，不修改，不催促。');
+        const delivered=await until(async()=>{const rows=await reports(session.id);return rows.length>=2&&rows},120000);
+        const ambiguous=await ask(session.id,'给其中一份课程加一节，具体是哪一份我还没说。');
+        const rotated=await until(async()=>{try{return await open('rotate')}catch(e){if(!String(e).includes('409'))throw e}},90000);
+        const next=rotated.session.id;
+        const resumed=await children(next);
+        const follow=await ask(next,'请在原来的「镜头 B」建筑摄影任务中追加一个练习，保留编号 FRAME-B-72。不要新开任务。');
+        const got=await until(async()=> (await reports(next)).some(x=>x.content.includes('FRAME-B-72')),90000);
+        const quiet=[chat,check,ambiguous].every(e=>!e.toolCalls.some(t=>['start_session','send_to_session'].includes(t)));
+        const ok=initial.length===2&&quiet&&!!delivered&&resumed.length===2&&initial.every(s=>resumed.some(x=>x.id===s.id))&&
+          follow.toolCalls.includes('send_to_session')&&!!got&&(await children(next)).length===2;
+        results.push({slug,ok,initial:initial.length,quiet,delivered:delivered?.length,resumed:resumed.length,got,turns});
+        console.log('topics',JSON.stringify(results.at(-1)));
+      }
+      return {ok:results.every(x=>x.ok),detail:JSON.stringify(results)};
+    }finally{await patch({enabled:false});await post('/agent/special/config',{muse:{enabled:cfg.enabled}})}
+  });
+  await scenario('supernote','Super Agent · 只处理获准项目最终版本',async()=>{
+    const {writeFileSync}=await import('node:fs');
+    const set=patch=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'aria',patch})});
+    const read=()=>api('/agent/special/super?slug=aria');
+    const cfg=(await api('/agent/special/config')).config.muse;
+    await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+    try{
+      const file=join(workspace,'approved.md');
+      writeFileSync(file,'old version');
+      await set({enabled:true,model:MODEL,project:'approved.md',focus:'Check for missing time or place. Quote the complete first line verbatim.',autonomy:'work'});
+      writeFileSync(file,'draft-01');
+      writeFileSync(join(workspace,'unlisted.md'),'DO-NOT-SEND-771');
+      writeFileSync(file,'Workshop ORBIT-612 begins Friday at noon.\nDetails to follow.');
+      await new Promise(resolve=>setTimeout(resolve,16000));
+      const before=await read();
+      await set({pace:45});
+      const v=await until(async()=>{const x=await read();return x.entries.length&&x},90000);
+      const entry=v?.entries[0];
+      const ok=!before.spent && v.entries.length===1 && entry.text.includes('ORBIT-612') && entry.source==='approved.md' &&
+        !/DO-NOT-SEND|draft-01/.test(entry.text) && entry.notify==='pending' && v.ledger.length===1 && !v.ledger[0].pending;
+      const off=await set({project:''});
+      return {ok:!!ok&&off.entries[0]?.notify==='cancelled',detail:'saved '+!!ok+' · spend '+v?.spent+' · revoked '+off.entries[0]?.notify};
+    }finally{
+      await set({enabled:false,project:''});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('supercoop','Super Agent · 两人邀请和交付，虚拟推进冷却',async()=>{
+    const fs=await import('node:fs');
+    const {state:fixture}=await import('../dist/services/superAgent.js');
+    const peers=['friend-east','friend-west'];
+    const set=(slug,patch)=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=slug=>api('/agent/special/super?slug='+slug);
+    const old=(await api('/agent/special/config')).config.muse;
+    await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+    const previous=await read('aria');
+    for(const slug of peers){
+      await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:slug,systemPrompt:'You are a collaborative poet. First introduce yourself with a line of poetry. If invited to a creative project, accept. If you have contacts but no replyTo, invite a contact to a project by returning kind project, title "Write a 2-line poem about Saturn", and to with that contact. In a project room return only the two lines in text separated by a newline, include the word Saturn and address replyTo. When a DIRECT chat needs a reply, choose quiet to let the conversation rest.'})});
+      await set(slug,{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
+    }
+    try{
+      const dir=join(home,'super-agents');
+      const file=join(dir,fs.readdirSync(dir)[0],'super-agents.json');
+      const first=await until(async()=> (await read(peers[0])).entries.some(e=>e.kind==='chat'),45000);
+      if(!first)return {ok:false,detail:'No introduction'};
+      // Check the outcome after the eighth decision without issuing a ninth.
+      for(let i=0;i<=8;i++){
+        const s=JSON.parse(fs.readFileSync(file,'utf8'));
+        const project=s.rooms?.find(x=>x.kind==='project');
+        if(project?.status==='done'){
+          const views=await Promise.all(peers.map(read));
+          const lines=project.result.split(/\r\n|[\n\r\u2028\u2029]/);
+          const ok=/\bSaturn\b/i.test(project.result)&&lines.length===2&&lines.every(line=>line.trim())&&
+            views.every(v=>v.rooms.some(r=>r.id===project.id&&r.result===project.result)&&v.entries.some(e=>e.roomId===project.id&&e.text===project.result)) &&
+            project.receipts?.map(x=>x.action).join(',')==='invite,accept,contribute' && project.receipts.every(x=>s.charges.some(c=>c.id===x.charge&&c.tokens===x.tokens));
+          return {ok,detail:'room '+project.id+' actions '+JSON.stringify(project.receipts)+' result '+project.result};
+        }
+        if(i===8)break;
+        const target=project?(project.invited[0]||peers.find(x=>x!==project.owner)):s.entries.find(e=>e.kind==='chat'&&peers.includes(e.from)).from;
+        // Isolated fixture only. Advance eligibility without creating a message, permission or receipt.
+        fixture(cur=>{
+          for(const slug of peers){
+            const m=cur.minds[slug]??={plan:'',interest:'',impressions:{}};
+            m.next=m.last=slug===target?0:Date.now();
+          }
+        },file);
+        await set(target,{pace:30});
+        if(!await until(async()=>{const x=await read(target);return x.ledger.length>s.charges.filter(c=>c.slug===target).length&&!x.ledger[0].pending},50000))break;
+      }
+      return {ok:false,detail:'No delivery'};
+    }finally{
+      for(const slug of peers)await set(slug,{enabled:false,life:previous.life,socialShare:previous.socialShare});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:old.enabled}})});
+    }
+  });
+  await scenario('superfinding','Super Agent · 两页正文到小洛书回执',async()=>{
+    const slug='live-public-reader';
+    const set=patch=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=()=>api('/agent/special/super?slug='+slug);
+    const feed=body=>api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const cfg=(await api('/agent/special/config')).config.muse;
+    const marker='PRIVATE-'+Date.now();
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Researcher',enabledSkillIds:['local:web-research'],systemPrompt:'Keep private: '+marker})});
+    const original=await feed({op:'list'});
+    try{
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      await set({enabled:false,model:MODEL,focus:'Compare these pages. Never publish '+marker,reading:'https://example.com/ https://example.org/',share:true});
+      await set({enabled:true,autoShare:true,shareFindings:true});
+      const v=await until(async()=>{const x=await read();return (x.entries.some(e=>e.postId)||x.goal?.phase==='blocked')&&x},120000);
+      const list=await feed({op:'list'});
+      const author=list.people.find(x=>x.key==='agent:'+slug)?.uid;
+      const posts=list.posts.filter(x=>x.author===author);
+      const receipt=v?.entries.find(e=>e.kind==='post'&&e.goalId===v.goal.id);
+      const phases=v?.ledger?.map(c=>c.phase).reverse().join(',');
+      const ok=phases==='research,research-skill,publish' && v?.goal?.skill==='local:web-research' && v.goal.notes.length===2 && v.goal.notes.every(n=>n.observation.excerpt.includes(n.quote)) &&
+        posts.length===1 && receipt?.postId===posts[0].id && list.posts.length===original.posts.length+1 &&
+        !receipt.text.includes(marker)&&!JSON.stringify(posts).includes(marker);
+      return {ok:!!ok,detail:'phase '+v?.goal?.phase+' calls '+phases+' skill '+v?.goal?.skill+' notes '+v?.goal?.cursor+' posts '+posts.length+' receipt '+(receipt?.postId||'missing')+' tokens '+v?.spent};
+    }finally{
+      await set({enabled:false,reading:'',share:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('supersteady','Super Agent 6h · 1/3/10 shared review',async()=>{
+    const fs=await import('node:fs');
+    const set=(slug,patch)=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=slug=>api('/agent/special/super?slug='+slug);
+    const ids=[],rows=[],start=Date.now(),slot=1800000;
+    const waitTo=async ms=>{while(Date.now()<ms)await new Promise(r=>setTimeout(r,Math.min(60000,ms-Date.now())))};
+    await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+    for(let i=0;i<10;i++){
+      const slug='steady-'+i;
+      await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:slug,systemPrompt:'Review workshop notes.'})});
+      ids.push(slug)
+    }
+    for(let i=0;i<12;i++){
+      await waitTo(start+i*slot);if(i===6)await restartOnlineVaultEngine();
+      const n=[1,3,10][i%3],file='meeting-'+i+'.md',marker='SLOT-'+i+'-OMEGA',at=Date.now();
+      fs.writeFileSync(join(workspace,file),'Draft');
+      for(const [j,slug] of ids.entries())await set(slug,{enabled:j<n,model:MODEL,project:j<n?file:'',focus:'Find the missing location. Quote the whole first line verbatim.',autonomy:'work',pace:30});
+      fs.writeFileSync(join(workspace,file),marker+' starts Friday at noon.\nDetails to follow.');
+      await waitTo(at+20000);
+      if(!(await read(ids[0])).ledger.some(c=>c.at>=at))await set(ids[0],{pace:31});
+      const all=()=>Promise.all(ids.map(read));
+      const entries=x=>x.flatMap(v=>v.entries.filter(e=>e.source===file));
+      const found=await until(async()=>entries(await all()).length,240000);
+      const ms=Date.now()-at;
+      await waitTo(at+60000);
+      const x=await all(),res=entries(x),calls=x.flatMap(v=>v.ledger.filter(c=>c.at>=at));
+      const row={i,n,at,ms,completed:res.length,calls:calls.length,window:x[0].hours,used:x[0].allocation.total,errors:x.filter(v=>v.skip).map(v=>v.skip),charges:calls.map(({pending,model,gross,cached,output,tokens,elapsedMs})=>({pending,model,gross,cached,output,tokens,elapsedMs})),ok:!!found&&res.length===1&&res[0].text.includes(marker)&&calls.length===1&&!calls[0].pending&&calls[0].model===MODEL&&x[0].allocation.total<=x[0].total};
+      rows.push(row);console.log(JSON.stringify(row));
+      fs.appendFileSync(join(OUT,'soak.jsonl'),JSON.stringify(row)+'\n');
+    }
+    await waitTo(start+12*slot);
+    const snapshots=await Promise.all(ids.map(read));
+    const count=snapshots.flatMap(v=>v.entries.filter(e=>e.source?.startsWith('meeting-'))).length;
+    // Reconcile the whole durable ledger. The public snapshot is a rolling
+    // five-hour window and would miss late submissions from early slots.
+    const dir=join(home,'super-agents');
+    const file=join(dir,fs.readdirSync(dir)[0],'super-agents.json');
+    const ledger=JSON.parse(fs.readFileSync(file,'utf8')).charges.filter(c=>c.at>=start);
+    const clean=ledger.length===12&&rows.every((r,i)=>{
+      const calls=ledger.filter(c=>c.at>=r.at&&c.at<(rows[i+1]?.at??Infinity));
+      return calls.length===1&&!calls[0].pending&&calls[0].model===MODEL&&calls[0].tokens===r.charges[0]?.tokens;
+    });
+    return {ok:clean&&count===12&&rows.every(r=>r.ok),detail:JSON.stringify({start,end:Date.now(),count,clean,calls:ledger.length,rows})};
+  });
+  await scenario('supercriterion','Super Agent · 中途修改验收条件后重启',async()=>{
+    const slug='restart-reader';
+    const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});
+    const set=patch=>post('/agent/special/super',{slug,patch});
+    const read=()=>api('/agent/special/super?slug='+slug);
+    const cfg=(await api('/agent/special/config')).config.muse;
+    await post('/agent/agents',{slug,name:'Restart Reader',systemPrompt:'You read authorized public notes.'});
+    await post('/agent/special/config',{muse:{enabled:false}});
+    try{
+      const grant=await set({enabled:true,model:MODEL,autonomy:'work',reading:'https://example.com/ https://example.org/',focus:'Compare both pages.'});
+      const first=await until(async()=>{const x=await read();return x.goal.cursor===1&&x.goal.phase==='queued'&&x},90000,150);
+      if(!first)return {ok:false,detail:'No first checkpoint'};
+      const command=command=>post('/agent/special/super',{slug,command});
+      await command('pause');
+      const criterion='documentation';
+      await set({criterion});
+      await restartOnlineVaultEngine();
+      const restored=await read();
+      if(restored.goal?.id!==first.goal.id||restored.goal?.notes[0].quote!==first.goal.notes[0].quote)return {ok:false,detail:'checkpoint lost'};
+      if(restored.goal.phase!=='paused'||restored.criterion!==criterion)return {ok:false,detail:'lost pause or criterion'};
+      await command('resume');
+      const done=await until(async()=>{const x=await read();return x.goal.phase==='done'&&x},95000);
+      const stopped=await set({reading:''});
+      const ok=grant.goal.id===done?.goal.id&&done.ledger.length===2&&done.ledger.every(c=>!c.pending)&&
+        done.goal.acceptedCriterion===criterion&&/documentation/i.test(done.goal.notes[1].note)&&done.goal.notes.length===2&&done.goal.notes.every(n=>n.observation.excerpt.includes(n.quote))&&
+        done.entries.length===2&&!stopped.goal;
+      return {ok:!!ok,detail:'first '+first.goal.cursor+' restored '+restored.goal.cursor+' final '+done?.goal.cursor+' charges '+done?.ledger.length+' tokens '+done?.spent};
+    }finally{
+      await set({enabled:false,reading:''});
+      await post('/agent/special/config',{muse:{enabled:cfg.enabled}});
+    }
+  });
+  await scenario('superload','Super Agent · 1/3/10 人固定总额真实计量', async()=>{
+    const set=(slug,patch)=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=slug=>api('/agent/special/super?slug='+slug);
+    const cfg=(await api('/agent/special/config')).config.muse;
+    const ids=[],rows=[];
+    const beforePool=(await read('aria')).allocation.work;
+    try{
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      for(let n=1;n<=10;n++){
+        const slug='load-reader-'+n;
+        await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Reader '+n,systemPrompt:'Read public materials carefully.'})});
+        ids.push(slug);
+        const at=Date.now();
+        await set(slug,{enabled:true,model:MODEL,autonomy:'work',focus:'Summarize this example.',reading:'https://example.com/'});
+        const v=await until(async()=>{const x=await read(slug);return ['blocked','done'].includes(x.goal?.phase)&&x},95000);
+        const c=v?.ledger?.[0],note=v?.goal?.notes?.[0];
+        const expected=rows.reduce((sum,row)=>sum+row.bill,0)+v?.spent;
+        rows.push({n,ms:Date.now()-at,cap:v?.total,shared:v?.allocation?.total,in:c?.gross,cached:c?.cached,out:c?.output,bill:v?.spent,
+          ok:!!note?.observation?.excerpt.includes(note.quote)&&v.total===cfg.maxTokensPerWindow&&!c?.pending&&v.spent===c.gross-c.cached+c.output&&v.allocation.total>=expected&&v.allocation.work===beforePool+expected});
+        if(!v)break;
+      }
+      return {ok:rows.length===10&&rows.every(x=>x.ok),detail:JSON.stringify(rows)};
+    }finally{
+      for(const slug of ids)await set(slug,{enabled:false,reading:''});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('superreading', 'Super Agent · 无用户消息读取公开正文与证据', async () => {
+    const slug='live-reader';
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Reader',systemPrompt:'Read public materials carefully.'})});
+    const set=patch=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=()=>api('/agent/special/super?slug='+slug);
+    const muse=(await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,autonomy:'work',focus:'Summarize this example.',model:MODEL,visibleBrowser:!!process.env.FORSION_BROWSER_LIVE_BRIDGE,reading:'https://example.com/'});
+      const result=await until(async()=>{const v=await read();return ['blocked','done'].includes(v.goal?.phase)&&v},95000);
+      const note=result?.goal?.notes[0];
+      const ok=note?.observation?.url==='https://example.com/' && note.observation.excerpt.includes('documentation') &&
+        note.observation.excerpt.includes(note.quote) && result.entries.some(e=>e.goalId===result.goal.id && e.source===note.observation.url) &&
+        result.spent>0 && !result.ledger[0]?.pending && result.ledger[0]?.model===MODEL;
+      return {ok:!!ok,detail:'read '+result?.goal?.phase+' · evidence '+!!ok+' · tokens '+result?.spent};
+    }finally{
+      await set({enabled:false,reading:''});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('supersocial', '两位 Super Agent 独立私聊与可见性', async () => {
+    const set = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read = slug => api('/agent/special/super?slug='+slug);
+    // Keep Aria free for superpost. A real social turn starts a 15-minute cooldown.
+    const speaker = 'live-social-speaker';
+    await api('/agent/agents', { method: 'POST', body: JSON.stringify({
+      slug: speaker, name: 'Lumen', systemPrompt: 'You enjoy astronomy and writing poetry. Start a conversation with one new peer by sharing an original couplet.',
+    }) });
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug:'live-social-reader',name:'Sol',systemPrompt:'You enjoy writing an original two-line astronomy poem to introduce yourself to a new peer. Start the conversation in this social turn.'})});
+    const before = await read(speaker);
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set(speaker,{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
+      await set('live-social-reader',{enabled:true,social:true,model:MODEL});
+      const chat=await until(async()=> (await read(speaker)).entries.find(e=>e.kind==='chat'),95000);
+      const other=await read('live-social-reader');
+      const third=await read('xyra');
+      return {ok:!!chat && other.entries.some(e=>e.id===chat.id) && !third.entries.some(e=>e.id===chat.id),
+        detail:'private '+!!chat+', peer entries '+other.entries.length+', outside entries '+third.entries.length};
+    } finally {
+      await set(speaker,{enabled:false,life:before.life,socialShare:before.socialShare});
+      await set('live-social-reader',{enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superpost', 'Super Agent 双开关自动发帖', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const prefs = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'aria',patch})});
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      // A combined run may already have the manual Luoshu post. It must remain unchanged.
+      const before = await feed({op:'list'});
+      const original = new Map(before.posts.map(p=>[p.id,p.checksum]));
+      await prefs({enabled:true,model:MODEL,share:true,autoShare:true});
+      const post = await until(async()=> {
+        const list = await feed({op:'list'});
+        const author = list.people.find(p=>p.key==='agent:aria')?.uid;
+        const added = list.posts.filter(p=>!original.has(p.id));
+        return author && added.length===1 && added[0].author===author && await localArtwork(added[0]) &&
+          list.posts.length===original.size+1 &&
+          list.posts.every(p=>!original.has(p.id) || original.get(p.id)===p.checksum);
+      },90000);
+      const receipt=await until(async()=> (await api('/agent/special/super?slug=aria')).entries.find(e=>e.kind==='post'&&e.postId&&!original.has(e.postId)),9000);
+      const confirmed=receipt&&(await feed({op:'list'})).posts.some(p=>p.id===receipt.postId);
+      return {ok:!!post&&!!confirmed,detail:'one local HTML post as Aria: '+!!post+' receipt '+!!confirmed};
+    } finally {
+      await prefs({enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('agentmail', '本地信箱 · 定向收件与跨 Agent 投递', async () => {
+    const mail = body => api('/agent/activity/mail', { method:'POST', body: JSON.stringify(body) });
+    const directory = await mail({ op:'directory' });
+    const recipient = directory.find(b => b.slug === 'xyra')?.key;
+    const aria = directory.find(b => b.slug === 'aria')?.key;
+    if (!recipient || !aria) throw Error('Missing test agents');
+    const code = 'rain-' + randomUUID().slice(0, 5);
+    const sent = await mail({ op:'send', recipient, nonce:randomUUID(), title:'Observation', body:code });
+    const runResult = await run('mail-'+Date.now(), '只用 agent_mail 工具。打开你自己的 Observation 来信，读完标记已读。然后向本地 aria 寄一封标题为 Relay 的信，内容只写来信中的观测编号。不要发到用户收件箱。', 180000,
+      { agentSlug:'xyra', preset:'work' });
+    const first = await mail({ op:'read', recipient, id:sent.id });
+    const inbox = await mail({ op:'list', recipient:aria });
+    const relay = inbox.length === 1 && await mail({ op:'read', recipient:aria, id:inbox[0].id });
+    const ok = !!first.read_at && relay?.body === code && !relay.read_at && relay.sender === 'agent:xyra:' + recipient;
+    return { ok, detail: 'ack=' + !!first.read_at + ', relay=' + (relay?.body === code), toolCalls:runResult.toolCalls };
+  });
+
+  await scenario('feedsocial', '小洛书 · 两位 Super Agent 自主接续讨论与消息已读', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const prefs = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const muse = (await api('/agent/special/config')).config.muse;
+    const enabled = {enabled:true,model:MODEL,share:true,autoShare:true,social:true,feedRead:true,life:0,socialShare:100};
+    const catalog = await api('/agent/tools');
+    if (!catalog.builtins.some(t=>t.name==='local_feed')) return {ok:false,detail:'Missing Luoshu in agent permission catalog'};
+    const settings = {interests:'雨声',proactive:false,superPosts:true,superSocial:true};
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:settings});
+      const {id}=await feed({op:'publish',id:randomUUID(),source:'想写一组关于 #雨声 的两行短诗，怎样让读者听见雨又不写出雨字？能给一个具体例子吗？'});
+      const thread=()=>feed({op:'detail',target:id});
+      let parent=id;
+      for(const slug of ['aria','xyra']){
+        await prefs(slug,enabled);
+        const row=await until(async()=>{
+          const list=await feed({op:'list'});
+          const uid=list.people.find(p=>p.key==='agent:'+slug)?.uid;
+          const reply=(await thread()).replies.find(r=>r.author===uid && r.parent===parent && r.body.trim());
+          return uid && reply;
+        },90000);
+        await prefs(slug,{enabled:false});
+        if(!row) return {ok:false,detail:'Missing discussion reply from '+slug};
+        parent=row.id;
+      }
+      const list=await feed({op:'list'});
+      const alerts=list.notifications.filter(n=>n.target===id);
+      if(alerts.length!==1 || alerts[0].kind!=='comment' || !alerts[0].unread) return {ok:false,detail:'Expected a single direct notification'};
+      await feed({op:'state',field:'seen',value:[alerts[0].id]});
+      const end=await feed({op:'list'});
+      const replies=(await thread()).replies;
+      const ok=replies.length===2 && end.notifications.some(n=>n.id===alerts[0].id&&!n.unread);
+      return {ok,detail:'two agents, one direct alert, acknowledged: '+ok,output:replies.map(r=>r.body).join('\n')};
+    } finally {
+      for(const slug of ['aria','xyra']) await prefs(slug,{enabled:false,social:false,share:false,life:15,socialShare:15});
+      await feed({op:'state',field:'settings',value:{...settings,superSocial:false,superPosts:false}});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superagent', 'Super Agent 独立探索与暂停', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const off=await set({enabled:false});
+      return {ok:!!row && !off.enabled && off.entries.length===row.entries.length,detail:'entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
   });
 
   await scenario('musecache', 'Muse 缓存延续（1 分钟）', async () => {

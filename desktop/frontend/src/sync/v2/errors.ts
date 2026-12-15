@@ -1,4 +1,5 @@
 /** 智库同步 v2 的错误码 → 一句人话(设置 › 同步、入口、汇总卡共用)。E 的码见 Extend src/desktop/sync/{ipc,pair,bindings}.ts。 */
+import { failureCodeKey } from '../vaultSyncText'
 import { ipcErrorText } from '../../ipcError'
 import '../../components/syncSettingsMessages'
 import { TARGET_ERROR_CODES, targetErrorKey } from './targets'
@@ -12,6 +13,7 @@ const OVERLAP = new Set(['root_nested', 'primary_exists', 'mirror_root'])
  *  takeover:占着的那条是接手旧同步时建的,用户停不掉(E-19 第 4 件),不叫人去停它。 */
 export function syncErrorText(err: string, t: T, name = '', inUseBy?: { name: string; source?: string; takeover?: boolean; uncovered?: string[] | 'all' }): string {
   const code = /([a-z][a-z0-9_-]+)\s*$/.exec(err)?.[1] ?? err
+  if (code === 'legacy_held_reserved') return t('vsync.code.legacyReserved')
   if (code === 'not_signed_in') return t('ssync.err.signedOut')
   if (code === 'reserved') return t('ssync.err.reserved', { name })
   if (code === 'invalid_name') return t('ssync.err.invalidName')
@@ -68,4 +70,13 @@ export function syncErrorText(err: string, t: T, name = '', inUseBy?: { name: st
   // 网盘 / 本地文件夹去处的宿主码(预演 open() 时抛上来的):同一套人话
   if ((TARGET_ERROR_CODES as readonly string[]).includes(code)) return t(targetErrorKey(code))
   return t('ssync.err.generic', { error: ipcErrorText(err) })
+}
+
+export function humanSyncError(error: string, t: T): string {
+  const code = /([a-z][a-z0-9_-]+)\s*$/.exec(error)?.[1] ?? error
+  const key = failureCodeKey(code)
+  if (key) return t(key)
+  if (code === 'not_found') return t('vsync.code.originalChanged')
+  if (code === 'unsupported_path' || code === 'invalid_lost') return t('vsync.code.recoveryUnreadable')
+  return syncErrorText(error, t, t('ssync.human.name'))
 }

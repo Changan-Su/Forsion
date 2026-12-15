@@ -183,6 +183,12 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
     const config = saveSpecialAgentsConfig(patch);
+    if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {
+      const {state}=await import('../services/superAgent.js');
+      if(state().profiles.muse) state(s=>{
+        if (s.profiles.muse) Object.assign(s.profiles.muse,{enabled:config.muse.enabled,model:config.muse.modelId});
+      });
+    }
     if (!config.muse.enabled || !config.muse.cacheKeepalive || !config.muse.heartbeatMinutes ||
         patch.muse?.modelId !== undefined || patch.memory?.remember !== undefined) clearMuseCache();
     // 刚启用 Muse → 立即播种其系统 agent 文件夹(名册马上可见)并催一次巡检,免得等满一个周期。
@@ -478,6 +484,75 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
     res.status(kicked ? 200 : 202).json({ status: await museStatus() });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'wake failed' });
+  }
+});
+
+async function superView(req:AuthRequest,slug:string,before?:string) {
+  const { snapshot,statePath }=await import('../services/superAgent.js');
+  const file=statePath();
+  const cfg=loadSpecialAgentsConfig().muse;
+  const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
+  if(file!==statePath())throw Error('Account changed');
+  return snapshot(slug,cfg,before,legacy?.billable??null);
+}
+router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
+  try {
+    res.json(await superView(req,String(req.query.slug), typeof req.query.before === 'string' ? req.query.before : undefined));
+  } catch {
+    res.sendStatus(503);
+  }
+});
+router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
+  try {
+    const { slug, patch, approve, command } = req.body;
+    const { state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
+    if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))
+      return void res.sendStatus(400);
+    if(typeof command==='string' && !patch && !approve) {
+      const { control }=await import('../services/superAgent.js');
+      const {changeRoom}=await import('../services/superRooms.js');
+      state(s=>{
+        const [op,id]=command.split('/');
+        if(id)changeRoom(s,slug,id,op);
+        else control(s,slug,command);
+      });
+      (await import('../services/superRuntime.js')).cancelSuper(slug);
+      kickMuse();
+      return void res.json(await superView(req,slug));
+    }
+    if (typeof approve === 'string' && !patch) {
+      await (await import('../services/superRuntime.js')).approveActivity(req.user!.userId, slug, approve);
+      return void res.json(await superView(req,slug));
+    }
+    const cfg = loadSpecialAgentsConfig().muse;
+    const { total, ...prefs } = patch;
+    if (total !== undefined && (!Number.isInteger(total) || total < 0 || total > 100000000))
+      return void res.sendStatus(400);
+    const scope=typeof prefs.project==='string' && prefs.project ?
+      (await import('../services/superProject.js')).projectScope((await import('../tools/builtin/amadeus.js')).amadeusVaultPath(),prefs.project).scope:undefined;
+    const next = state((s) => {
+      bindIdentity(s,slug);
+      updatePreferences(s, slug, slug === 'muse' ? { enabled: cfg.enabled, model: cfg.modelId, ...prefs } : prefs);
+      if(scope)s.minds[slug].scope=scope;
+    });
+    const p = next.profiles[slug];
+    if (slug === 'muse' || total !== undefined)
+      saveSpecialAgentsConfig({
+        muse: {
+          ...(slug === 'muse' ? { enabled: p.enabled, modelId: p.model } : {}),
+          ...(total !== undefined ? { maxTokensPerWindow: total } : {}),
+        },
+      });
+    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) clearMuseCache();
+    (await import('../services/superRuntime.js')).cancelSuper(total!==undefined || prefs.life!==undefined || prefs.socialShare!==undefined ? undefined:slug);
+    kickMuse();
+    res.json(await superView(req,slug));
+  } catch {
+    res.sendStatus(400);
   }
 });
 

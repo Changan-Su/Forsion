@@ -1,3 +1,4 @@
+import { OperationCard } from './OperationCard'
 import { PluginSettingsCard, pluginSettingsReport } from './PluginSettingsCard'
 import { CompactionNotice } from './CompactionNotice'
 import { BtwRelayTag } from './BtwRelayTag'
@@ -15,7 +16,7 @@ import { ChangeReceipt } from './ChangeReceipt'
  */
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
 import { useStreamReveal } from './streamReveal'
-import { Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
+import { Link2, Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
 import { ArrowUpRight, FileInput, Gauge, StepForward } from 'lucide-react'
 import { isInterruptedRunError, isLatestAnswer, isLatestRow, turnHasOutput } from './continueTurn'
 import { isInflightTool } from '../../tangu/inflightTool'
@@ -36,12 +37,13 @@ import { splitLeadingQuotes } from './quotes'
 import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
-import { InlineFiles } from '../../components/InlineFiles'
+import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
 import { ChatIntelligentUi } from '../../components/WidgetHost'
 import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { SketchCards } from '../../components/SketchCard'
 import { PluginToolCard, useToolCardOf, type ToolCardClaim } from '../../components/PluginToolCard'
 import { HostWebCard, LocalWebCard, isHtmlFile, planWebCards, useSessionCwd, webCardsHere, type WebCardSpec } from './WebCards'
+import { BoardCard, planBoardCards, type BoardCardSpec } from './BoardCards'
 import { sketchFence } from '../../amadeus/blocks/sketch/format'
 import { streamingArgString } from '../streamingWrite'
 import { SystemPromptBlock } from '../../components/SystemPromptBlock'
@@ -53,6 +55,13 @@ import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSource
 import { CITE_HOVER } from './citeHover'
 
 registerMessages({
+  'delivery.captureMissing': { zh: '客户端实拍和结果尚未核实。请打开目标窗口，核对输入和结果后同屏截图。', en: 'Capture and outcome unverified. Open the client, check the input and result, and capture them together.' },
+  'delivery.fileMissing': { zh: '未记录文件展示，请确认交付位置。', en: 'No file display recorded. Check the delivery location.' },
+  'delivery.checkFile': { zh: '已展示文件，请打开核对内容。', en: 'File shown. Open it to check the contents.' },
+  'delivery.limit': { zh: '已到轮数上限（{count} 轮）', en: 'Turn limit reached ({count} turns)' },
+  'delivery.cut': { zh: '输出被截断', en: 'Output truncated' },
+  'delivery.repeated': { zh: '工具连续失败', en: 'Repeated tool failures' },
+  'delivery.recovery': { zh: '窗口恢复次数已用尽', en: 'Window recovery attempts exhausted' },
   'pc.openProfile': { zh: '查看 {name} 的资料', en: 'Open {name}\'s profile' },
   'pc.openMine': { zh: '查看我的资料', en: 'Open my profile' },
   'chat.team.working': { zh: '工作中 · {activity}', en: 'Working · {activity}' },
@@ -99,6 +108,8 @@ import { playSendFlight } from './sendFlight'
 import { InquiryCard, PlanCard, TodoList } from '../../components/InquiryCard'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
+import { activityLink } from '../../amadeus/plugins/tanguSeam'
+import { desktopActivityAvailable } from '../../features/runtime'
 import { usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { agentName, agentNames } from '../../agentName'
 import { isHtmlCardTool } from '../../tangu/store/tanguSlice'
@@ -143,6 +154,7 @@ export type OrderedToolPart =
   | { t: 'pluginSettings'; event: ToolEvent }
   | { t: 'pluginCard'; event: ToolEvent; claim: ToolCardClaim }
   | { t: 'web'; event: ToolEvent; spec: WebCardSpec }
+  | { t: 'board'; event: ToolEvent; spec: BoardCardSpec }
   | { t: 'git'; events: ToolEvent[] }
 
 /** 直播中还没收口的 sketch 调用 → 草稿卡(10-09,对标 ChatGPT Intelligent UI 边生成边渲染):tool_stream 已把参数增量
@@ -179,8 +191,9 @@ const failedIntelligentUi = (ev: ToolEvent): boolean => ev.name === 'intelligent
  * 前后的工具各成一组;没认领的(运行中、出错、插件停用 / 重载)照旧是通用记录。
  * webOf=本地网页卡 / 服务卡(WebCards.planWebCards):工具行留着,卡排在这一段工具的最后 —— 不切开工具组,
  * 卡自己判定不画时(文件在 Vite 项目里、地址还没认出、不是本机会话)不留下两截工具组。
+ * boardOf=白板卡(BoardCards.planBoardCards):同网页卡,排在这一段工具的最后。
  */
-export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[], live = false, cardOf?: (ev: ToolEvent) => ToolCardClaim | undefined, webOf?: (ev: ToolEvent) => WebCardSpec | undefined): OrderedToolPart[] {
+export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[], live = false, cardOf?: (ev: ToolEvent) => ToolCardClaim | undefined, webOf?: (ev: ToolEvent) => WebCardSpec | undefined, boardOf?: (ev: ToolEvent) => BoardCardSpec | undefined): OrderedToolPart[] {
   const sketchByCall = new Map((sketches || []).map((item) => [item.callId, item]))
   const parts: OrderedToolPart[] = []
   const webs: OrderedToolPart[] = []
@@ -225,6 +238,8 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
     if (isMarketplaceTool(ev) && ev.done && !ev.isError) { flushTools(); parts.push({ t: 'marketplace', event: ev }); continue }
     const web = webOf?.(ev)
     if (web) webs.push({ t: 'web', event: ev, spec: web })
+    const board = boardOf?.(ev)
+    if (board) webs.push({ t: 'board', event: ev, spec: board })
     const sketch = sketchByCall.get(ev.id) ?? (live ? draftSketchOf(ev) : undefined)
     if (!sketch) continue
     flushTools()
@@ -250,6 +265,8 @@ const SUB_EXPIRED_RE = /provided authentication token is expired|try signing in 
 const ERR_RULES: Array<[RegExp, string]> = [
   // 引擎自家错误码(agentLoop publish 的 error 字段是裸码):精确规则放前面
   [SUB_EXPIRED_RE, 'chat.err.subExpired'], // 比下面通用的 401 更具体,必须排在它前面
+  [/\b(?:invalid_model|model_not_found|model_not_available|unsupported_model)\b/i, 'chat.err.retryModel'],
+  [/\b(?:content_policy_violation|policy_violation|content_filter|safety_violation)\b/i, 'chat.err.retryPolicy'],
   [/token_quota_exceeded/i, 'chat.err.quota'],
   [/model_tier_locked/i, 'chat.err.tierLocked'], // 会员档位用不了这个模型(服务端 403);必须排在通用 401/403 前面
   [/masking_failed/, 'chat.err.maskFailed'], // 引擎 llm/outboundMask.ts:开着却跑不了 → 这一轮不发
@@ -346,6 +363,8 @@ registerMessages({
     zh: 'AI 额度用完了，积分也用完了：可以充值积分、使用重置卡立即恢复，或升级会员提高上限',
     en: 'Your AI quota and points are both used up — top up points, use a reset card to restore it now, or upgrade your plan',
   },
+  'chat.err.retryModel': { zh: '当前模型不可用，请检查模型名称或切换模型', en: 'This model is unavailable. Check its name or switch models.' },
+  'chat.err.retryPolicy': { zh: '服务商因内容政策拒绝了请求，请修改后再发送', en: 'The provider declined this request under its content policy. Revise it before sending.' },
   'chat.retry': { zh: '重试', en: 'Retry' },
   'chat.continue': { zh: '继续生成', en: 'Continue' },
   'chat.continueTip': { zh: '保留已生成的内容，从断开处接着写', en: 'Keep what was generated and pick up where it stopped' },
@@ -590,7 +609,7 @@ function RunErrorRow({ msg, sessionId, modelId, handlers }: { msg: UiMessage; se
       {(canRetry || (handlers?.onCopy && msg.error)) && (
         <div className="t2-retry-row">
           {canContinue && <button type="button" className="t2-retry-btn lead" data-testid="msg-continue" title={t('chat.continueTip')} onClick={() => handlers!.onContinue!()}><StepForward size={13} />{t('chat.continue')}</button>}
-          {canRetry && <button type="button" className={canContinue ? 't2-retry-btn' : 't2-retry-btn lead'} data-testid="msg-retry" title={canContinue ? t('chat.regenerateTip') : undefined} onClick={() => handlers!.onRetry!()}><RotateCcw size={13} />{t(canContinue ? 'chat.action.regenerate' : 'chat.retry')}</button>}
+          {canRetry && <button type="button" className={canContinue ? 't2-retry-btn' : 't2-retry-btn lead'} data-testid="msg-retry" title={canContinue ? t('chat.regenerateTip') : undefined} onClick={() => handlers!.onRetry!()}><RotateCcw size={13} />{t(canContinue ? 'chat.action.regenerate' : 'chat.retryOriginal')}</button>}
           {handlers?.onCopy && msg.error && <button type="button" className="t2-retry-btn" onClick={() => handlers.onCopy!(msg.error!)}><Copy size={13} />{t('chat.copyError')}</button>}
         </div>
       )}
@@ -762,6 +781,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // shell 代码块「运行」的回传:结果作为用户消息发回**这条消息所在**的会话(run 活着自动变 steer)。
   // cwd 跟会话走(agent 的工作目录),没有就家目录。对象按会话 memo,别每次渲染新造一个(Markdown 是 React.memo)。
   const runSid = fileCtx?.sessionId
+  const creation = useCreationEntry(runSid || '')
+  const imageEdit = creation && !pending ? { sessionId: creation.sid, canvas: creation.images } : undefined
   const runCtx = useMemo(() => runSid ? {
     cwd: useApp.getState().configBySession[runSid]?.cwd || useApp.getState().sessions.find((s) => s.id === runSid)?.project_path || undefined,
     onRun: (r: RunResult) => { void useApp.getState().send(runResultText(r), [], undefined, undefined, undefined, runSid) },
@@ -793,6 +814,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     return new Map([...planWebCards(msg.toolEvents, webCwd)].filter(([, w]) => w.kind !== 'local' || !shown.has(w.path)))
   }, [webHere, msg.toolEvents, msg.displayFiles, webCwd])
   const webOf = useCallback((ev: ToolEvent) => webPlan.get(ev.id), [webPlan])
+  // 白板卡:每块被写过的板一张,挂在对它的最后一次成功写之后
+  const boardPlan = useMemo(() => planBoardCards(msg.toolEvents), [msg.toolEvents])
+  const boardOf = useCallback((ev: ToolEvent) => boardPlan.get(ev.id), [boardPlan])
   // 待办清单的「进行中」只在这一段还在流式、且会话的 run 还活着时转圈:停止 / 出错 / 断流后的孤儿气泡都不转。
   // steer 切段时 turn_boundary 把清单带进新段,跑着的那份在新段上转;旧段已 done,只留快照。
   const todoLive = useApp((s) => msg.status === 'streaming' && !!msg.todos?.length && (!runSid || !!s.runningBySession[runSid]))
@@ -1011,9 +1035,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               )}
               {[atts.filter(isImageAtt), atts.filter((a) => !isImageAtt(a))].map((row, r) => row.length > 0 && (
                 // 图片超过 3 张叠成一摞(ImageStack.tsx);3 张以内照旧平铺
-                r === 0 && stackable(row.length) ? <ImageStack key={r} files={row} /> :
+                r === 0 && stackable(row.length) ? <ImageStack key={r} files={row} edit={imageEdit} /> :
                 <div key={r} className="t2-user-atts-row">
-                  {row.map((a, i) => <AttachmentTile key={`${a.name}-${i}`} file={a} view />)}
+                  {row.map((a, i) => <AttachmentTile key={`${a.name}-${i}`} file={a} view edit={imageEdit} />)}
                 </div>
               ))}
             </div>
@@ -1055,6 +1079,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           ) : footer ?? (
           <div className="t2-actions">
             <MsgTime at={msg.timestamp} />
+            {runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function' && handlers?.onCopy &&
+              <button className="t2-iconbtn" title={t('activity.copyRef')} data-activity-reference=""
+                onClick={() => handlers.onCopy?.(activityLink({ session:runSid, message:msg.id }))}><Link2 size={14}/></button>}
             <button className="t2-iconbtn" title={t('chat.action.copy')} onClick={() => handlers?.onCopy?.(msg.content)}><Copy size={14} /></button>
             <button className="t2-iconbtn" title={t('chat.action.edit')} onClick={() => handlers?.onEdit?.()}><Pencil size={14} /></button>
             {handlers?.onRewind && (
@@ -1144,7 +1171,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const firstIdx = msg.segments.findIndex((s2) => s2.t === 'tools' || !!s2.text.trim())
             const evsOf = (ids: string[]) => ids.map((id) => msg.toolEvents?.find((e) => e.id === id)).filter(Boolean) as ToolEvent[]
             const first = msg.segments[firstIdx]
-            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf) : []
+            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf) : []
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
             const nodes = msg.segments.map((seg, i) => {
               if (seg.t === 'text') {
@@ -1157,7 +1184,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                   : null
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
-              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf)).slice(skip)
+              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf)).slice(skip)
               return parts.length ? (
                 <Fragment key={i}>
                   {parts.map((part, k) => part.t === 'tools'
@@ -1170,12 +1197,14 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                       ? <PluginSandboxCard key={`sandbox-${part.event.id}`} event={part.event} />
                     : part.t === 'web'
                       ? <HostWebCard key={`web-${part.event.id}`} spec={part.spec} sessionId={runSid} onAsk={handlers?.onSuggest} />
+                    : part.t === 'board'
+                      ? <BoardCard key={`board-${part.event.id}`} spec={part.spec} />
                     : part.t === 'git'
                       ? (gitStatusSuperseded(part.events, msg.toolEvents) ? null : <GitToolCard key={`git-${part.events[0].id}`} events={part.events} sessionId={runSid} />)
                     : part.t === 'pluginCard'
                       ? <PluginToolCard key={`ptc-${part.event.id}`} event={part.event} claim={part.claim} onQuote={handlers?.onQuote} fallback={<ToolGroup evidence={procEvidence} events={[part.event]} context={msg.toolEvents} />} />
                     : part.t === 'intelligent'
-                      ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>
+                      ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>
                     : <SketchCards key={`sketch-${part.item.callId}`} items={[part.item]} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />)}
                 </Fragment>
               ) : null
@@ -1285,9 +1314,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <MarketPluginCards key={`market-${ev.id}`} event={ev} />)}
         {(msg.toolEvents || []).filter(ev => isSandboxCardTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSandboxCard key={`sandbox-${ev.id}`} event={ev} />)}
         {(() => { const gitEvs = (msg.toolEvents || []).filter(ev => isGitTool(ev) && ev.done && !inlineToolIds.has(ev.id)); return gitEvs.length ? splitGitRuns(gitEvs).map((run) => <GitToolCard key={`git-${run[0].id}`} events={run} sessionId={runSid} />) : null })()}
-        {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
+        {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
         {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}
+        {runSid && msg.operation ? <OperationCard msg={msg} sessionId={runSid} /> : null}
         {trailingCards.map(({ ev, claim }) => <PluginToolCard key={`ptc-${ev.id}`} event={ev} claim={claim} onQuote={handlers?.onQuote} fallback={<ToolGroup evidence={procEvidence} events={[ev]} context={msg.toolEvents} />} />)}
         {/* 审批卡在托盘里批(ApprovalTray);托盘在输入框上方的视图(预览 / 画布)流里留一行指路,对话末尾有卡片堆的不留(卡就在下面)。已兑现的不留痕 —— 结局看工具卡。
             团队成员的占位气泡已有「等待你的审批」那行,不重复。 */}
@@ -1308,6 +1338,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {msg.inquiries?.filter((q) => q !== planInq && q.status !== 'pending').map((q) => (q.status === 'expired' && handlers?.onJumpDeck
           ? <div key={q.inquiryId} className="t2-dim t2-apv-pointer" data-inquiry-expired={q.inquiryId}><CircleX size={12} /><span>{t('chat.inquiry.expiredLine', { q: q.question })}</span></div>
           : <InquiryCard key={q.inquiryId} req={q} onAnswer={() => {}} />))}
+        {msg.status === 'done' && msg.delivery?.v === 1 && Array.isArray(msg.delivery.items) && (
+          <div className="t2-dim">
+            {msg.delivery.limit && t('delivery.limit', { count: msg.delivery.limit.turns })}
+            {msg.delivery.stopReason === 'output_limit' && !msg.truncated && t('delivery.cut')}
+            {msg.delivery.stopReason === 'repeated_failure' && t('delivery.repeated')}
+            {msg.delivery.stopReason === 'recovery_exhausted' && t('delivery.recovery')}
+            {msg.delivery.items.map(item => <div key={item.id}>{item.missingCode === 'capture_unverified'
+              ? t('delivery.captureMissing') : item.missingCode === 'file_missing' ? t('delivery.fileMissing') : t('delivery.checkFile')}</div>)}
+          </div>
+        )}
         {msg.status === 'done' && msg.refused && <div className="t2-dim" data-halt="refused">{t('chat.refused')}</div>}
         {msg.status === 'error' && <RunErrorRow msg={msg} sessionId={runSid} modelId={msg.fallback?.to ?? modelId} handlers={handlers} />}
         <HaltRow msg={msg} sessionId={runSid} handlers={handlers} />
@@ -1316,6 +1356,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {footer}
         {(msg.status === 'done' || msg.status === 'stopped') && (
           <div className="t2-actions">
+            {runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function' && handlers?.onCopy &&
+              <button className="t2-iconbtn" title={t('activity.copyRef')} data-activity-reference=""
+                onClick={() => handlers.onCopy?.(activityLink({ session:runSid, message:msg.id }))}><Link2 size={14}/></button>}
             <button className="t2-iconbtn" title={t('chat.action.copy')} onClick={() => handlers?.onCopy?.(museCard ? body : replyText(msg, fenceKinds))}><Copy size={14} /></button>
             {handlers?.onSpeak && !!body && (
               <button className="t2-iconbtn" title={t(speakState ? 'chat.action.stopSpeak' : 'chat.action.speak')} onClick={() => handlers.onSpeak?.(body)}>

@@ -208,11 +208,12 @@ Common commands:
 | `desktop/` | `npm run dev` | Start the desktop dev environment. |
 | `desktop/` | `npm run typecheck` | Check desktop types. |
 | `desktop/` | `npm test` | Run desktop unit tests. |
-| `desktop/` | `npm run bench:vault` | Measure local vault indexing and link queries on temporary notes. Set `NOTES` and `ROUNDS` to vary the workload. |
+| `desktop/` | `npm run bench:vault` | Measure indexing, backlinks across 16 notes and a 250-attachment sync preview in temporary vaults. Compare the first call (`firstMs`) separately from warmed medians. Set `NOTES` and `ROUNDS` to vary the note count and sample count. |
 | `desktop/` | `npm run build` | Build the Electron main process, preload and renderer. |
 | `desktop/` | `npm run dist` | Produce an installer for the current platform. |
 | `desktop/` | `node scripts/dmg-layout-preview.cjs` | macOS only. Build a tiny DMG around an empty app shell to check the installer window (background, icon positions) in Finder without a full build. |
 | `desktop/` | `npm run e2e:editor` | Run the Amadeus editor end-to-end tests. |
+| `desktop/` | `npm run e2e:humanhost` | Test the first Human migration with and without existing V2 ownership using real host and engine routes. Set `EXTEND_DIR` for another Extend source checkout and `EXTEND_VERSION=0.10.22` to simulate the loaded version. Use `HUMAN_HOST_NEG=drop-drained`, `ignore-owned` or `skip-fold` to reproduce failures. |
 | `desktop/` | `npm run build && npm run check:floatinglatency` | Compare direct-click latency and first contentful paint for Settings, Store, Space and detached view windows in Electron. |
 | `desktop/` | `npm run check:toggle` / `npm run check:toggleenter:electron` | Regress toggle ownership after two Enter presses; build first for the Electron check, which also verifies disk persistence and app restart. |
 

@@ -15,7 +15,9 @@ import { compactSession } from '../services/compaction.js';
 import { resolveCompactionSettings, globalCompactionLayer } from '../services/compactionSettings.js';
 import { branchSession } from '../services/sessionBranch.js';
 import { effectiveContextWindowInfo } from '../services/contextBudget.js';
-import { listAgents, getAgent, saveAgent, deleteAgent } from '../agents/agentRegistry.js';
+import { protectedPersona } from '../contracts/personaMigration.js';
+import { suggestAgentName } from '../contracts/agentNames.js';
+import { listAgents, getAgent, saveAgent, deleteAgent, isValidSlug } from '../agents/agentRegistry.js';
 import { agentsDir } from '../core/tanguHome.js';
 import { discoverPlugins } from '../plugins/loader.js';
 import { loadSpecialAgentsConfig, saveSpecialAgentsConfig } from '../services/specialAgentsConfig.js';
@@ -902,10 +904,15 @@ export function App({ boot, storage }: { boot: TuiConfig; storage: string }): Re
         const sub = parts[0] || '';
         const arg = parts.slice(1).join(' ').trim();
         // CRUD 子命令:agent 定义即 ~/.tangu/agents/<slug>/config.toml 文件,编辑=直接开文件(mtime 缓存即时热加载)。
+        if ((sub === 'new' || sub === 'edit') && protectedPersona(arg)) {
+          notice(L('内置身份只读，请新建个人 Agent。', 'Built-in identities are read-only. Create a personal agent.'), 'warn');
+          return;
+        }
         if (sub === 'new') {
-          if (!arg) { notice('用法：/agent new <slug>（随后用 $EDITOR 编辑 config.toml）', 'warn'); return; }
+          if (arg && !isValidSlug(arg)) { notice(L('请输入有效的 Agent ID。', 'Enter a valid agent ID.'), 'warn'); return; }
           try {
-            const def = await saveAgent({ slug: arg, name: arg, systemPrompt: 'You are a helpful assistant.' });
+            const names = arg ? { slug:arg, name:arg } : suggestAgentName(await listAgents());
+            const def = await saveAgent({ ...names, name: 'nameZh' in names ? names.nameZh : arg, mustNotExist:true, systemPrompt: 'You are a helpful assistant.' });
             notice(`已创建 agent「${def.slug}」,打开 config.toml 编辑…`);
             await editFile(path.join(agentsDir(), def.slug, 'config.toml'));
             notice(`agent「${def.slug}」已保存(改动即时生效);/agent ${def.slug} 启用。`, 'success');

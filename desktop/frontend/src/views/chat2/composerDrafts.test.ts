@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NEW_CHAT_DRAFT, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
 let host: HTMLDivElement
@@ -100,4 +100,74 @@ describe('发送后的收尾', () => {
     moveDraft(NEW_CHAT_DRAFT, NEW_CHAT_DRAFT) // 主页:输入框一直对着新对话
     expect(useComposerDrafts.getState()[NEW_CHAT_DRAFT].text).toBe('又一句')
   })
+})
+
+it('preserves a PR request added after the sent snapshot', () => {
+  setDraftField('A', 'text', 'sent\n\nreview #128')
+  clearDraft('A', false, 'sent')
+  expect(useComposerDrafts.getState().A.text).toBe('review #128')
+  setDraftField('A','text','replacement')
+  clearDraft('A', false, 'earlier')
+  expect(useComposerDrafts.getState().A.text).toBe('replacement')
+  clearDraft('A', false, 'replacement')
+  expect(useComposerDrafts.getState().A).toBeUndefined()
+})
+
+it('leaves history recall before appending a private review', () => {
+  setDraftField('A', 'text', 'old message')
+  const stop = bindDraftRecall('A', () => setDraftField('A','text','pending'))
+  appendReviewDraft('A', 'review')
+  stop()
+  appendReviewDraft('A', 'review')
+  expect(useComposerDrafts.getState().A.text).toBe('pending\n\nreview')
+})
+
+it('keeps the quote and note with their session across composer remounts', async () => {
+  const quote = { sid: 'A', list: ['128'], notes: { '128': 'appendix' } }
+  setDraftField('A', 'quoteDraft', quote)
+  await show('A')
+  await show('B')
+  expect(useComposerDrafts.getState().B).toBeUndefined()
+  await show('A')
+  expect(useComposerDrafts.getState().A.quoteDraft).toEqual(quote)
+  await act(async () => clearDraft('A'))
+  expect(useComposerDrafts.getState().A).toBeUndefined()
+})
+
+it('serializes Activity submits by session through rejection and retry', async () => {
+  let resolve!: (v: boolean) => void
+  const first = sendReplyOnce('A', () => new Promise<boolean>(done => { resolve = done }))
+  expect(await sendReplyOnce('A', async () => true)).toBe(false)
+  expect(await sendReplyOnce('B', async () => true)).toBe(true)
+  resolve(false)
+  expect(await first).toBe(false)
+  expect(await sendReplyOnce('A', async () => true)).toBe(true)
+})
+
+it('keeps only new or re-edited picks when an older send settles, scoped to its draft', async () => {
+  const pick = { id: 'one', url: '/site/index.html', host: 'index.html', title: 'Site', tag: 'a', text: 'Home', selector: '#home', image: null, note: '' }
+  const restore = () => setDraftField('A', 'text', 'stashed')
+  const off = bindDraftRecall('A', restore)
+  appendCreationPick('A', pick)
+  off()
+  expect(useComposerDrafts.getState().A.text).toBe('stashed')
+  const sent = useComposerDrafts.getState().A.elements
+  const updated = { ...pick, note: 'new note' }
+  setDraftField('A', 'elements', [updated])
+  appendCreationPick('A', { ...pick, id: 'two' })
+  appendCreationPick('B', pick)
+  clearDraft('A', false, 'stashed', sent)
+  expect(useComposerDrafts.getState().A.elements.map(e => e.note)).toEqual(['new note', ''])
+  expect(useComposerDrafts.getState().B.elements).toEqual([pick])
+  clearDraft('A', false, '', useComposerDrafts.getState().A.elements)
+  expect(useComposerDrafts.getState().A).toBeUndefined()
+})
+
+it('restores the draft before appending a canvas reference during recall', () => {
+  setDraftField('A', 'text', 'history')
+  const off = bindDraftRecall('A', () => setDraftField('A', 'text', 'unfinished'))
+  const file = { name: 'poster.png', data: 'AA==', size: 1, mimeType: 'image/png' }
+  appendCanvasReferences('A', [file])
+  off()
+  expect(useComposerDrafts.getState().A).toMatchObject({ text: 'unfinished', attachments: [file] })
 })

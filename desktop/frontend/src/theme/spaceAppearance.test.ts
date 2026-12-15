@@ -135,9 +135,15 @@ describe('persistent global settings versus rendered Space settings', () => {
     expect(useVisualTheme.getState().mode).toBe('dark')
     expect(useTheme.getState().modePref).toBe('light') // 全局偏好没被动
   })
-  it('content-tinted chrome stays off until the user turns it on, follows another window, and survives a restart', async () => {
+  it('content tint defaults on without writing and honors explicit choices across windows and restarts', async () => {
     const { useTheme, useVisualTheme } = await import('../stores/themeStore')
+    expect(useTheme.getState().ambient).toBe(true)
+    expect(document.documentElement.dataset.ambient).toBe('on')
+    expect(localStorage.getItem('forsion_theme_ambient')).toBeNull()
+    localStorage.setItem('forsion_theme_ambient', 'off')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'forsion_theme_ambient' }))
     expect(useTheme.getState().ambient).toBe(false)
+    useTheme.getState().setAmbient(false)
     expect(document.documentElement.dataset.ambient).toBe('off')
     useTheme.getState().setAmbient(true)
     expect(document.documentElement.dataset.ambient).toBe('on')
@@ -152,13 +158,19 @@ describe('persistent global settings versus rendered Space settings', () => {
     expect(useTheme.getState().ambient).toBe(true)
     // 开关本身不排那条异步路:消息一到就落(否则晚到的旧重放会盖掉更新的选择)。
     s.syncFromWindow({ theme: { ...axes, lang: 'disk-theme-not-here', ambient: true } })
+    localStorage.setItem('forsion_theme_ambient', 'off') // written by the settings window
     s.syncFromWindow({ theme: { ...axes, ambient: false } })
+    s.syncFromWindow({ theme: { ...axes, ambient: true } }) // delayed older notification
     expect(document.documentElement.dataset.ambient).toBe('off')
     expect(useVisualTheme.getState().ambient).toBe(false)
     await new Promise((r) => setTimeout(r, 30)) // 让两条延后的重放都跑完
     expect(useTheme.getState().ambient).toBe(false)
     expect(localStorage.getItem('forsion_theme_ambient')).toBe('off')
-    localStorage.setItem('forsion_theme_ambient', 'on')
+    vi.resetModules()
+    const disabled = await import('../stores/themeStore')
+    expect(disabled.useTheme.getState().ambient).toBe(false)
+    expect(document.documentElement.dataset.ambient).toBe('off')
+    disabled.useTheme.getState().setAmbient(true)
     vi.resetModules()
     delete document.documentElement.dataset.ambient
     const again = await import('../stores/themeStore')

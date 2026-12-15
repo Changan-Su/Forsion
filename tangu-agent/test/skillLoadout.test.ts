@@ -122,7 +122,7 @@ describe('loadSkillLoadout — 指定清单与「全部」只差列哪些,列法
 
   it('清单只收窄目录:没点名的不列、不放行', async () => {
     const { enabledSkillIds, sections } = await loadSkillLoadout('u', 'tangu', { execMode: 'host', enabledSkillIds: ['local:foo', 'local:gone'] });
-    expect(enabledSkillIds).toEqual(['local:foo', 'local:gone']);
+    expect(enabledSkillIds).toEqual(['local:foo']); // missing records must not expose a loader
     expect(sections).toHaveLength(1);
     expect(sections[0]).toContain('- Foo (id: `local:foo`) — foo skill');
     expect(sections[0]).not.toContain('local:bar');

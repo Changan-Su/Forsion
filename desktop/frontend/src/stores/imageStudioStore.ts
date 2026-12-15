@@ -20,6 +20,7 @@ interface ImageStudioState {
   generationTools: Record<string, string[]>
   pending: { sessionId: string; text: string; attachments: Attachment[]; seq: number } | null
   hydrate(): Promise<void>
+  refresh(): Promise<boolean>
   create(name: string): string
   open(id: string): void
   /** Back to the project list. The board stays saved; only the "last open" pointer is cleared. */
@@ -39,9 +40,12 @@ interface ImageStudioState {
 let hydration: Promise<void> | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let sequence = 0
+const persisted = new Map<string, number>()
+let revision = 0
 const dirty = new Set<string>()
 let writing: Promise<void> | undefined
 function schedule(id: string): void {
+  revision++
   dirty.add(id)
   useImageStudio.setState({ saving: true })
   clearTimeout(timer)
@@ -52,12 +56,38 @@ export const useImageStudio = create<ImageStudioState>((set, get) => ({
   hydrate: () => hydration ??= (async () => {
     try {
       const boards = await loadBoards()
+      for (const board of boards) persisted.set(board.id, board.updatedAt)
       let activeId: string | null = null
       try { activeId = localStorage.getItem('image-studio.active') } catch { /* optional preference */ }
       // Reopen only what was open when the app closed. No pointer (first run, or the user went back to the list) = the project list.
       set({ boards: Object.fromEntries(boards.map(b => [b.id, b])), activeId: boards.find(b => b.id === activeId)?.id || null, ready: true, error: '' })
     } catch (e) { set({ error: String(e), ready: false }); hydration = undefined }
   })(),
+  refresh: async () => {
+    if (!get().ready) {
+      await get().hydrate()
+      return get().ready
+    }
+    if (dirty.size || writing) await get().flush()
+    if (dirty.size || writing) return false
+    const before = revision
+    try {
+      const fresh = await loadBoards()
+      if (before !== revision) return false
+      const { boards, past, future } = get()
+      const next = { ...boards }, undo = { ...past }, redo = { ...future }
+      for (const board of fresh) {
+        if (persisted.get(board.id) === board.updatedAt) continue
+        next[board.id] = board
+        persisted.set(board.id, board.updatedAt)
+        delete undo[board.id]
+        delete redo[board.id]
+      }
+      revision++
+      set({ boards: next, past: undo, future: redo, error: '' })
+      return true
+    } catch (e) { set({ error: String(e) }); return false }
+  },
   create: name => {
     if (!get().ready) return ''
     const board = newBoard(name)
@@ -80,7 +110,7 @@ export const useImageStudio = create<ImageStudioState>((set, get) => ({
     if (!board) return
     const next = edit(board)
     if (next === board) return
-    set(s => ({ boards: { ...s.boards, [id]: { ...next, updatedAt: Date.now() } },
+    set(s => ({ boards: { ...s.boards, [id]: { ...next, updatedAt: Math.max(Date.now(), board.updatedAt + 1) } },
       ...(history ? { past: { ...s.past, [id]: [...(s.past[id] || []).slice(-29), board] }, future: { ...s.future, [id]: [] } } : {}) }))
     schedule(id)
   },
@@ -89,7 +119,7 @@ export const useImageStudio = create<ImageStudioState>((set, get) => ({
     const stack = get()[from][id] || [], old = get().boards[id], next = stack.at(-1)
     if (!old || !next) return
     // Session ownership and acknowledged outputs are durable facts, never editor history.
-    set(s => ({ boards: { ...s.boards, [id]: { ...next, sessionId: old.sessionId, collected: old.collected, updatedAt: Date.now() } },
+    set(s => ({ boards: { ...s.boards, [id]: { ...next, sessionId: old.sessionId, collected: old.collected, updatedAt: Math.max(Date.now(), old.updatedAt + 1) } },
       [from]: { ...s[from], [id]: stack.slice(0, -1) }, [to]: { ...s[to], [id]: [...(s[to][id] || []), old] }, selection: [] }))
     schedule(id)
   },
@@ -102,7 +132,15 @@ export const useImageStudio = create<ImageStudioState>((set, get) => ({
           const id = dirty.values().next().value!
           const board = get().boards[id]
           dirty.delete(id)
-          try { if (board) await saveBoard(board) } catch (e) { dirty.add(id); throw e }
+          try {
+            if (board) {
+              await saveBoard(board, persisted.get(id))
+              persisted.set(id, board.updatedAt)
+            }
+          } catch (e) {
+            dirty.add(id)
+            throw e
+          }
         }
         set({ saving: false, error: '' })
       } catch (e) { set({ saving: false, error: String(e) }) }

@@ -29,7 +29,7 @@ import { autoResumeMarker, interruptedNoticeMarker } from '../contracts/turnResu
 import { SHUTDOWN_INTENT_FILE, parseShutdownIntent } from '../contracts/shutdownIntent.js';
 import { markRecoveryHost, CALL_NOT_STARTED_RESULT } from './runProgress.js';
 import { setCloudTokenSource, accountOfToken } from './cloudAccount.js';
-import { derivedId } from './runResume.js';
+import { derivedId, commitResume, resumeBlocker, repairDanglingResumes } from './runResume.js';
 
 // #6:回写工作区(flush → snapshotSession)排在终稿 + done 的事务之前。其余原样。
 const order: string[] = [];
@@ -445,3 +445,86 @@ describe('D5 D10 restart status counts only this process', () => {
   });
 });
 
+
+describe('resume authority follows the original user turn', () => {
+  it.each(['<turn_resume>', '<background_update>', '<approval_update>', '[User]'])('a newer user row starting with %s blocks even if a late model row follows', async prefix => {
+    await seedSession('Z'); await seedRun({ id: 'z', session: 'Z', status: 'interrupted', reason: 'app_update' });
+    await query(`INSERT INTO chat_messages(id,session_id,role,content,timestamp) VALUES
+      ('correction','Z','user',?,123), ('late','Z','model','previous result',123)`, [prefix + '\nStop. Do not send.']);
+    await recoverQueuedRuns();
+    expect(await resumesOf('z')).toHaveLength(0);
+    expect(streamCalls).toBe(0);
+  });
+
+  it('cannot repair a dangling claim after the original request changed', async () => {
+    await seedSession('Z'); await seedRun({ id: 'z', session: 'Z', status: 'interrupted', reason: 'app_update' });
+    await query("UPDATE agent_runs SET resumed_by='never' WHERE id='z'");
+    await query("UPDATE chat_messages SET content='Do not continue' WHERE id='z-u'");
+    await recoverQueuedRuns();
+    expect(await resumesOf('z')).toHaveLength(0);
+    expect(streamCalls).toBe(0);
+  });
+
+  it('checks for cancellation again after model resolution', async () => {
+    await seedSession('Z', 'user', 'other'); await seedRun({ id: 'z', session: 'Z', status: 'interrupted', reason: 'app_update' });
+    probe = async () => { probe = null; await query("UPDATE agent_runs SET cancel_requested='user' WHERE id='z'"); };
+    await recoverQueuedRuns();
+    expect(await resumesOf('z')).toHaveLength(0);
+    expect(streamCalls).toBe(0);
+  });
+});
+
+describe('upgrade after a first auto-resume without resumeSourceId', () => {
+  async function legacyRun(between = false) {
+    await seedRun({ id: 'parent', session: 'S', status: 'interrupted', reason: 'app_update' });
+    if (between) await query("INSERT INTO chat_messages(id,session_id,role,content,timestamp) VALUES ('stop','S','user','Stop.',1)");
+    const marker = autoResumeMarker('app_update');
+    const userMessageId = derivedId('marker', 'legacy');
+    await query("UPDATE agent_runs SET resumed_by = 'legacy' WHERE id = 'parent'");
+    await seedRun({ id: 'legacy', session: 'S', status: 'interrupted', input: {
+      trigger: 'recovery', resumeOf: 'parent', resumeAttempt: 1, resumeQuery: 'task of parent', message: marker, userMessageId,
+    } });
+    await query("UPDATE chat_messages SET id = ?, content = ? WHERE id = 'legacy-u'", [userMessageId, marker]);
+    return runRow('legacy');
+  }
+  const check = (run: any) => resumeBlocker(run, 'app_quit', { over2h: false, over24h: false }, 'user');
+  const commit = (run: any) => commitResume({ run, reason: 'app_quit', modelId: 'm1', resumeRunId: 'next' });
+
+  it('recovers the original row through the parent claim and carries it into the final attempt', async () => {
+    const run = await legacyRun();
+    expect(await check(run)).toBeNull();
+    expect(await commit(run)).toBe('ok');
+    expect(JSON.parse((await runRow('next')).input)).toMatchObject({
+      resumeSourceId: 'parent-u', resumeQuery: 'task of parent', resumeAttempt: 2, resumeOf: 'legacy',
+    });
+    expect(await check(await runRow('next'))).toBe('attempts');
+    expect(JSON.parse((await runRow('legacy')).input)).not.toHaveProperty('resumeSourceId');
+  });
+
+  it.each([
+    "UPDATE agent_runs SET resumed_by='other' WHERE id='parent'",
+    "UPDATE agent_runs SET session_id='other' WHERE id='parent'",
+    "UPDATE chat_messages SET content='Stop now' WHERE id='parent-u'",
+    "DELETE FROM chat_messages WHERE id='parent-u'",
+    "INSERT INTO chat_messages(id,session_id,role,content,timestamp) VALUES ('stop','S','user','<approval_update> stop',1)",
+  ])('rechecks origin and corrections on commit: %s', async sql => {
+    const run = await legacyRun();
+    expect(await check(run)).toBeNull();
+    await query(sql);
+    expect(await commit(run)).toBe('newer_message');
+    expect(await resumesOf('legacy')).toHaveLength(0);
+  });
+
+  it('keeps the original source when repairing a partially committed second attempt', async () => {
+    await legacyRun();
+    await query("UPDATE agent_runs SET resumed_by='next' WHERE id='legacy'");
+    await query("INSERT INTO chat_messages(id,session_id,role,content,timestamp) VALUES (?,'S','user',?,1)",
+      [derivedId('marker', 'next'), autoResumeMarker('app_quit')]);
+    expect(await repairDanglingResumes(async () => 'm1')).toEqual([{ sessionId: 'S', runId: 'next' }]);
+    expect(JSON.parse((await runRow('next')).input).resumeSourceId).toBe('parent-u');
+  });
+
+  it('does not skip a correction between the original and the legacy marker', async () => {
+    expect(await check(await legacyRun(true))).toBe('newer_message');
+  });
+});

@@ -7,7 +7,7 @@
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-body); line-height: 1.45; text-align: left;
   -webkit-app-region: no-drag;
 }
@@ -40,7 +40,7 @@
 .pc-menu {
   position: absolute; right: 0; top: 32px; min-width: 168px; padding: var(--menu-shell-padding);
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
-  border: var(--border-width) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md); box-shadow: var(--card-shadow);
+  border: var(--border-width) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md); box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .pc-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 9px; border-radius: var(--radius-sm); text-align: left; white-space: nowrap; }
 .pc-menu button svg { flex: none; color: var(--text-muted); }

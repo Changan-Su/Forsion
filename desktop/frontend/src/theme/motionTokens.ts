@@ -4,10 +4,10 @@
  *    el.animate(kf, { duration: motion.ms('base'), easing: motion.css('surface') })
  *    transition={{ duration: motion.s('collapse'), ease: motion.bezier('drawer') }} */
 
-export type MotionDuration = 'instant' | 'fast' | 'base' | 'slow' | 'collapse'
+export type MotionDuration = 'instant' | 'fast' | 'base' | 'slow' | 'collapse' | 'phone-tray'
 export type MotionEase = 'surface' | 'exit' | 'calm' | 'drawer' | 'collapse'
 
-const DURATION_FALLBACK: Record<MotionDuration, number> = { instant: 100, fast: 150, base: 200, slow: 250, collapse: 200 }
+const DURATION_FALLBACK: Record<MotionDuration, number> = { instant: 100, fast: 150, base: 200, slow: 250, collapse: 200, 'phone-tray': 260 }
 const EASE_FALLBACK: Record<MotionEase, [number, number, number, number]> = {
   surface: [0.22, 1, 0.36, 1],
   exit: [0.4, 0, 1, 1],

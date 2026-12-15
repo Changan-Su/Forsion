@@ -7,8 +7,11 @@ import type { ActiveWindowSample } from '../../shared/activeWindow'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../../shared/desktopPermissions'
 import type { ComputerHistoryApi } from '../../shared/computerHistory'
 import type { LocalUnitsApi } from '../../shared/localUnits'
+import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../../shared/addonDataAccess'
+import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../../shared/addonRebaseIpc'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
+import type { UIStateSeen } from '../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
 export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
@@ -53,7 +56,7 @@ export interface StartRunResult {
   assistantMessageId: string
   userMessageId: string
   /** 引擎真写进本轮上下文的卡片状态(#1086 03a);老引擎不回这个字段。 */
-  uiStateSeen?: { callId: string; documentId: string }[]
+  uiStateSeen?: UIStateSeen[]
 }
 
 // ── Special Agents（Historian / Muse;本地）──────────────────────────────────
@@ -259,6 +262,7 @@ export interface MuseTriggerUpsert {
   n?: number
   match?: string
   time?: string
+  time_zone?: string
   datetime?: string
   interval?: string
   event?: 'row_added' | 'cell_changed'
@@ -303,7 +307,7 @@ export interface AutomationExecutionInfo {
   trigger_id: string
   origin: 'auto' | 'manual' | string
   status: string
-  steps: { type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
+  steps: { executionRunId?: string; executionStatus?: string; type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
   error: string | null
   created_at: string
 }
@@ -779,8 +783,10 @@ declare global {
       /** 后台额度用尽后改用主额度继续(开关;POST /api/token-quota/background/auto-main)。 */
       accountBgAutoMain?(enabled: boolean, entry?: string): Promise<{ status: number; json: any }>
       /** 以当前用户身份调 Forsion 云端 API(只收相对路径,主进程拼 cloudUrl 并盖 token;token 不下发渲染层)。
-       *  返回 { status, json } 或 { status: 0, error }(0 = 没发出去:未登录 / 地址非法 / 网络断)。timeoutMs 缺省 15s,上限 120s。 */
-      cloudFetch?(req: { path: string; method?: string; body?: unknown; timeoutMs?: number }): Promise<{ status: number; json?: any; error?: string }>
+       *  返回 { status, json } 或 { status: 0, error }(0 = 没发出去:未登录 / 地址非法 / 网络断)。timeoutMs 缺省 15s,上限 120s。
+       *  expectAccountId(口径 = authStatus().accountId):用这次请求的同一份凭据核账号,对不上 → { status: 0, error: 'account_changed' }、没出网;
+       *  核过的回包带 accountChecked: true(没有 = 旧 Extend 没核)。 */
+      cloudFetch?(req: { path: string; method?: string; body?: unknown; timeoutMs?: number; expectAccountId?: string }): Promise<{ status: number; json?: any; error?: string; accountChecked?: true }>
       /** 网页版专用(webShim):协议更新状态 GET /api/auth/terms 与确认 POST /api/auth/terms/agree。
        *  桌面 / Android 走 cloudFetch;网页版不给 cloudFetch(有它会顺带打开只给桌面的成就 / 插件数据同步)。见 components/TermsUpdateDialog。 */
       termsStatus?(): Promise<{ status: number; json?: any }>
@@ -874,6 +880,7 @@ declare global {
        *  两个都在时,Chat Box 的原生「＋」半屏把「添加文件」拆成 拍照 / 相册 / 文件 三行。 */
       pickPhotos?(): Promise<File[]>
       takePhoto?(): Promise<File[]>
+      pickNewFile?(name: string): Promise<string | null>
       /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
       saveTextFile?(defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }>
       /** 用户活动日志埋点(fire-and-forget;拼行/消毒在 main 侧 activityLog.ts)。 */
@@ -887,10 +894,14 @@ declare global {
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>
+      /** 「已并入原版」(插件拓展 C5):主进程现读两份 manifest、现算拓展的文件夹摘要。回 AbsorbCheck(electron/addonAbsorbs.ts),只有主窗调。 */
+      addonsAbsorbs?(req: { base: string; addon: string }): Promise<unknown>
       /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
-      addonDataAccess?: {
+      addonDataAccess?: GrantOperations & {
         get(): Promise<unknown>
         set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
+        /** 比较后写:expect = 原插件包名 → 此刻应是的值(null = 没设过);不等回 changed + current、读不出回 unreadable,都不写。 */
+        set(addonId: string, patch: Record<string, boolean | null> | null, expect: AddonDataExpect): Promise<AddonDataSetResult>
         onChanged(cb: (r: unknown) => void): () => void
       }
       /** 让 Tangu 适配(插件拓展第 2 期第 6 步):形状见 amadeus/plugins/addons/rebase.ts。 */
@@ -904,6 +915,11 @@ declare global {
         report(id: string, patch: unknown): Promise<unknown>
         dismiss(id: string): Promise<unknown>
         diff(id: string): Promise<unknown>
+        /** list 条目带 stuck: 'digest-unreadable' 时的「就用现在这份」(只收主窗;shared/addonRebaseIpc.ts)。 */
+        releaseStuck(id: string): Promise<AddonRebaseReleaseResult>
+        /** 商店同版本重装时要写回的本机记录;写回后 ackPendingRecords(jobId)(收主窗和商店窗)。 */
+        pendingRecords(): Promise<AddonRebasePendingRecords[]>
+        ackPendingRecords(id: string): Promise<AddonRebaseAckResult>
         onChanged(cb: (jobs: unknown) => void): () => void
       }
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
@@ -1042,7 +1058,7 @@ declare global {
         onExit(id: string, cb: (code: number) => void): () => void
       }
       listProviders?(): Promise<DirectProviderConfig[]>
-      saveProvider?(provider: DirectProviderConfig): Promise<DirectProviderConfig[]>
+      saveProvider?(provider: DirectProviderConfig, expected?: DirectProviderConfig | null): Promise<DirectProviderConfig[]>
       /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(electron/discovery/providers.ts;只有 key 末 4 位)。 */
       scanLocalProviders?(force?: boolean): Promise<LocalProviderCandidate[]>
       importLocalProviders?(ids: string[]): Promise<DirectProviderConfig[]>
@@ -1068,7 +1084,7 @@ declare global {
       computerUseLiveView?(opts?: { maxDimension?: number; quality?: number; activeWithinMs?: number; image?: boolean; sinceFrame?: string }): Promise<CuLiveFrame>
       /** Computer Use 悬浮小画面(宿主私有桥,不是公开插件 API;只有 Electron 桌面有)。
        *  open() 只在用户点「移到悬浮窗」时调:已开着就叫到原处回 true,插件没装 / 没启用回 false 且不开窗。 */
-      computerUsePip?: { open(): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
+      computerUsePip?: { open(run?: string): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
       /** pip 窗自己用:视图挂上了(带内容高)/ 插件不在;之后内容高变了再报。 */
       pipReady?(ok: boolean, height?: number): void
       pipResize?(height: number): void

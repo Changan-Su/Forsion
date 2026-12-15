@@ -3,7 +3,7 @@
  * inputs, state and derived values, and a widget's saved records; it cannot reach the network, the clock, randomness, the DOM or any
  * object it was not handed. Runs in the app's renderer process (not a sandbox), hence the own-property
  * reads and the caps on every value it produces. */
-import type { UIDocument, UISetStep } from './intelligentUi.js'
+import type { UIDocument, UIInputValue, UISetStep } from './intelligentUi.js'
 
 export type UIValue = null | boolean | number | string | UIValue[] | { [key: string]: UIValue }
 export const EXPR_LIMITS = { chars: 300, steps: 20_000, list: 200, text: 10_000, nest: 2, rows: 50 } as const
@@ -429,7 +429,7 @@ export function documentScope(doc: Pick<UIDocument, 'inputs' | 'state' | 'derive
 /** Values for one render: inputs as the user set them, state as stored, derived computed lazily once.
  * One step budget covers the whole render. records: the widget's data.db rows when the host has them
  * (bound: they win over a declared records); undefined = not bound, a declared records reads as before. */
-export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, inputs: Record<string, string | number>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): DocumentEnv {
+export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): DocumentEnv {
   const scope = documentScope(doc)
   const derived = new Map((doc.derived || []).map(d => [d.id, d.expr]))
   const memo = new Map<string, UICell>(), busy = new Set<string>()
@@ -500,7 +500,7 @@ export function uiChartRows(value: UIValue): { label: string; value: number }[] 
  * any failing step throws and the caller keeps the old state. records: as in documentEnv.
  * ponytail: with records bound, a step targeting a declared records state still writes that state, but
  * records keeps reading the rows; the button looks like it does nothing. */
-export function applyUISteps(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, steps: UISetStep[], inputs: Record<string, string | number>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): Map<string, UIValue> {
+export function applyUISteps(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, steps: UISetStep[], inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): Map<string, UIValue> {
   const next = new Map(vars), initial = new Map((doc.state || []).map(s => [s.id, s.initial]))
   for (const step of steps) {
     const env = documentEnv(doc, inputs, next, locale, records)

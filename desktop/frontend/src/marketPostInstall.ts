@@ -16,7 +16,11 @@ export async function afterMarketInstall(
   type: string, res: { id?: string } | undefined, wasInstalled: boolean, say: (text: string, error?: boolean) => void,
 ): Promise<{ restart: boolean; fresh: AmadeusPlugin[] }> {
   const none = { restart: false, fresh: [] as AmadeusPlugin[] }
-  if (type === 'plugin') return { restart: await useApp.getState().onPluginInstalled(say, wasInstalled), fresh: [] }
+  if (type === 'plugin') {
+    const restart = await useApp.getState().onPluginInstalled(say, wasInstalled)
+    announceExtensionsChanged('plugin-runtime')
+    return { restart, fresh: [] }
+  }
   if (type === 'space') { await loadUserSpaces(); announceExtensionsChanged('space'); return none }
   if (type === 'theme') { await useTheme.getState().reloadThemes(); announceExtensionsChanged('theme'); return none }
   if (type === 'skill' || type === 'agent') { window.tangu?.requestMainAction?.(type === 'skill' ? 'skills-changed' : 'agents-changed'); return none }
@@ -29,6 +33,7 @@ export async function afterMarketInstall(
   const had = engineOf(before), has = engineOf(after)
   // 捆绑包内嵌引擎插件:新的靠重扫即时生效;装之前就有的(升级 / 重装 / 这一版删掉了)旧代码还在引擎里,要重启。
   const restart = had.length || has.length ? await useApp.getState().onPluginInstalled(say, had.length > 0) : false
+  if (had.length || has.length) announceExtensionsChanged('plugin-runtime')
   // 捆绑包里的 Agent:引擎只在启动或重扫时播种,并给 Agent 技能做指纹自愈(用户没改过的副本跟着包更新)。
   // 上面只在带引擎插件时才重扫 —— 只带 agents/ 的包(青鸟)装上或升级后,Agent 一直跑旧技能脚本到下次重启(11-09 实翻:
   // 2.4.0 的下载修复整版没生效)。这里补一次静默重扫;失败不拦安装,重启照样会自愈。

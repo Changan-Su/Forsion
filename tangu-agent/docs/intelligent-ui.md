@@ -63,6 +63,10 @@
 真模型回归 `--only iuireading` 覆盖五段式教学→微观态交互→教材阅读→主动即时计算→五段式推导；
 `visualauto` 记录可选卡片使用情况，不再要求至少 4/6 出卡。
 
+报了 `intelligent-ui-form.v1` 的客户端在 `resolveTools` 确认可用的工具范围内沿用 `sketchTurnSignalFor`。只有明确的文字请求（释义、翻译、改写、简答或指定文字格式）且没有图、卡或小组件交付要求时才提示本轮禁卡。续跑、条件变化示意、数值图和意图不确定的消息保留原提醒。同批插话以最后一条明确的形式要求为准。续排时，只有上一答唯一成功的原生卡与本轮 `ui_state` 的 `callId`、`documentId` 都吻合，才在已有的行动建议后补一句沿用进度的提醒。
+
+在 `tangu-agent` 构建后运行 `npm run live:harness -- --only iuiform --model codex/gpt-6-luna`。五题各开一对独立会话，仅切换形式能力。逐题检查文字回答没有调用卡片工具、正例有对应工具的成功回执、主循环发送次数与完成回合数均不增加。`--iuiform-old 1` 单跑旧路径，明细见 `iuiform-evidence.json`。
+
 ### 文档 JSON 写进了正文
 
 模型偶尔把文档 JSON 当正文写出来、不调用工具,用户看到的是回答里夹一大段 JSON、没有卡。agentLoop 在收尾前认这种正文
@@ -103,7 +107,19 @@ desktop `intelligentUiCatalog.test.ts`（每个块 / 动作种类真渲染出东
 客户端以 `data: true` 验证、推「Data views」段(段内组件行从目录生成)、工具描述里图表改归原生;没报的提示逐字不变。
 图表自带同一组行的数据表和来源性质一行;算不出来的不画零、显示原因并保留输入;越界的精确输入原样留着、提示范围,卡片值不变。
 真 Electron 验证:`node desktop/scripts/intelligent-ui.e2e.cjs --data-only`(先构建 desktop);真模型:`--only iuidata`(负对照 `--iuidata-old 1`)。
-已知限制:已发布的客户端打开带新块的历史卡会整卡显示无效(它们的 validator 不认);多选与短表单、散点图、来源回链到网页来源记录尚未做。
+已知限制:已发布的客户端打开带新块的历史卡会整卡显示无效(它们的 validator 不认);散点图尚未做。
+
+### 多选、短表单和网页出处 / Native inputs and web sources (#1088)
+
+- `intelligent-ui-inputs.v1` 独立开启 `inputs: true`。多选仍是 `controls` 里的 `choice`，加 `multiple:true`、整数 `min` / `max`。初值为选项 ID 数组，缺省或空数组表示尚未作答。未选够时保留选择，不把不完整的答案带进续问。
+- 每份文档可有一个常显 `form` 块，内联 1–6 个字段。单行 `text` 的 `maxLength` 缺省 160、上限 500。`number` 可指定上下界和步进，`choice` 单选，`date` 填写 YYYY-MM-DD。空的非必填项省略。草稿留在当前视图，确认后才按字段存入本地语义状态，随下条消息的 `ui_state.inputs` 传递。确认本身不发消息。
+- 来源列表和图表复用 `source` 资源。按同一条回答里卡片之前成功的网页工具记录精确匹配 URL。可选 `sourceRef` 指定调用 ID，指定后也要核对 URL。无匹配时只标「链接」。取回时间来自引擎，不拿发布日期代替。
+- 多个窗口按选项合并勾选和取消，再检查选择上限。保存失败会提示「尚未保存」，可在原处重试。短表单只能放在对话卡片中，不支持存成小组件。表单和被裁剪的输入通过 `uiStateSeen[].inputIds` 确认实际送达的字段。若答案未改，下一条消息只补送遗漏的输入。
+- The inputs capability adds multi-select choices and one form of up to six fields. Each option merges independently across windows. You can retry unsaved edits. Short forms are available in chat cards only. Confirmed answers travel with a follow-up. Field receipts list the included input IDs. Missing answers go with the next message. Chart and source links use structured web results from earlier in this answer. An explicit call ID also has to match the URL. A link alone is labelled as such.
+- 多选保存按卡片取得 Web Lock，在锁内重读、合并并核对存档版本。拿不到锁或合并超限时，保留当前窗口的草稿。小组件调低上限后，超限旧值仅在用户重新选择时替换。
+- Multi-select saves use a Web Lock per card. The host reads and merges the latest choices under the lock and checks the stored version before writing. If locking fails or the merged selection exceeds the limit, the draft stays in the current view. Lowering a widget’s limit preserves its old selections until the user makes a new choice.
+- Regression checks in `desktop` / 桌面回归：`npx vitest run --no-cache frontend/src/components/intelligentUi{Commands,Persist,Inputs,Snapshot}.test.ts`，`npm run check:intelligent-ui -- --inputs-only`（含锁竞争与键盘重试 / lock contention and keyboard retry）。
+- 验收 / Checks — `npm run check:intelligent-ui -- --inputs-only` (desktop), `--only iuiinputs` and `--only iuiinputs --iuiinputs-old 1` (live).
 
 ## 内容、状态与流式
 

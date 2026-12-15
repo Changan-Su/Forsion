@@ -335,7 +335,7 @@ async function main() {
         && (await page.locator('.dash3-card[data-interact]').count()) === 0)
 
     await page.locator('.dash3-card[data-key="2"] .dash3-card-more').click({ force: true })
-    const sizeLabels = await page.locator('.dash-add-menu button:not(.dash-danger)').allTextContents()
+    const sizeLabels = await page.locator('.dash-add-menu button:not(.dash-danger,.wl-edit)').allTextContents()
     check('G5 尺寸菜单只列这类卡真正支持的档(clock 只有小/宽)，不会给出任意矩形',
       sizeLabels.length === 2 && sizeLabels.some((text) => text.includes('小')) && sizeLabels.some((text) => text.includes('宽')),
       JSON.stringify(sizeLabels))
@@ -552,8 +552,9 @@ async function main() {
     // G20 快捷加卡:添加菜单「图表(多维表)…」→ 快速查找挑 .db → 落一张 db 卡并复用已有图表视图
     await page.locator('.amx-toolbar button[title^="编辑布局"]').click()
     await page.waitForTimeout(250)
-    await page.locator('.amx-toolbar button[title="添加卡片"]').click()
-    await page.locator('.dash-add-menu button', { hasText: '图表（多维表）' }).click()
+    await page.locator('.amx-toolbar .wl-trigger').click()
+    await page.locator('.wl-quick input').fill('图表')
+    await page.locator('.wl-quick [data-widget="chart"]').click()
     await page.waitForTimeout(250)
     await page.locator('.amx-qf-row').first().click()
     await page.waitForTimeout(400)
@@ -596,18 +597,30 @@ async function main() {
         && (await page.locator('[data-act="editor-save"]').getAttribute('data-saved')) === '2')
 
     await page.locator('.dash-add-wrap > button').click()
-    const addMenu = page.locator('.dash-add-menu')
+    const addMenu = page.locator('.wl-quick')
+    await addMenu.locator('input').fill('笔记编辑器')
+    await addMenu.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+    const triggerBox = await page.locator('.wl-trigger').boundingBox()
+    const menuBox = await addMenu.boundingBox()
+    check('G18 搜索后快选菜单仍贴住添加组件按钮的右下边缘',
+      !!menuBox && !!triggerBox && Math.abs(menuBox.x + menuBox.width - triggerBox.x - triggerBox.width) < 2
+        && Math.abs(menuBox.y - triggerBox.y - triggerBox.height - 6) < 2, JSON.stringify({ triggerBox, menuBox }))
     const menuContract = await addMenu.evaluate((el) => {
       const style = getComputedStyle(el)
       return { animationName: style.animationName, duration: style.animationDuration, text: el.textContent }
     })
     check('G17 添加菜单有真实入场动画，不再瞬间闪现',
-      menuContract.animationName.includes('dash3-menu-in') && menuContract.duration !== '0s', JSON.stringify(menuContract))
+      menuContract.animationName.includes('ui-menu-enter') && menuContract.duration !== '0s', JSON.stringify(menuContract))
     check('G18 添加菜单能看到原生笔记编辑器入口', menuContract.text.includes('笔记编辑器'), menuContract.text)
-    await page.locator('.dash-menu-scrim').click({ position: { x: 2, y: 2 } })
+    check('G18 没有消费数据的卡片时隐藏筛选栏', await page.locator('.dash-filterbar').count() === 0)
+    await addMenu.locator('.wl-browse').click()
+    const library = page.locator('.wl-gallery')
+    check('G18 进入组件库保留搜索词和笔记编辑器入口', await library.locator('input').inputValue() === '笔记编辑器'
+      && await library.locator('[data-widget="amadeus-editor"]').count() === 1)
+    await library.locator('header button').click()
 
     await page.locator('.dash3-card[data-key="1"] .dash3-card-more').click({ force: true })
-    const sizeLabels = await page.locator('.dash-add-menu button:not(.dash-danger)').allTextContents()
+    const sizeLabels = await page.locator('.dash-add-menu button:not(.dash-danger,.wl-edit)').allTextContents()
     check('G18 编辑器只给大/整行/工作区三档，工作区档真实可选',
       sizeLabels.length === 3 && sizeLabels.some((text) => text.includes('工作区')), JSON.stringify(sizeLabels))
     const beforeH = (await card.boundingBox()).height

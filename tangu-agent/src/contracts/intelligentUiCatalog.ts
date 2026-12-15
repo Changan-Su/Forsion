@@ -9,6 +9,7 @@
 /** Native charts, timelines and slider inputs (#1088 IUI-04). Renderers that draw them announce it; the engine then reads
  *  them (validateUIDocument `data: true`) and adds the data section to the prompt. */
 export const UI_DATA_CAPABILITY = 'intelligent-ui-data.v1'
+export const UI_INPUTS_CAPABILITY = 'intelligent-ui-inputs.v1'
 
 export type UICatalogSlot = 'input' | 'resource' | 'block' | 'action'
 /** What a client must announce before a model may use the component. version 2 = intelligent-ui.v2; appCards = the run
@@ -23,6 +24,8 @@ export type UICatalogEntry = {
   gate: UICatalogGate
   /** Schema text exactly as the model reads it (no leading "- "; blocks are shown as `- kind: contract`). */
   contract: string
+  /** Extra schema for an existing kind, only in the named capability's separate section. */
+  extension?: { capability: string; contract: string }
   /** When the component helps the task. */
   use: string
   /** When it does not: these stay prose or a Markdown table. */
@@ -49,12 +52,14 @@ export const UI_CATALOG: readonly UICatalogEntry[] = [
     example: { inputs: [NUMBER], blocks: [controls('n')] } },
   { slot: 'input', kind: 'choice', gate: { version: 1 },
     contract: '{id,kind:"choice",label,initial:optionId,options:[{id,label,description?:string,imageId?:imageId}]}: local radio\n  selection. imageId goes on all options or none; with it the options are picture cards. Options\n  that stand for pictures MUST carry imageId.',
+    extension: { capability: UI_INPUTS_CAPABILITY, contract: 'For several preferences use a choice in inputs with multiple:true, min and max counts, initial:optionId[] (omit initial to start unanswered), and the usual options. Show it in controls.' },
     use: 'An assumption that changes the answer (audience, level, taste), or picking one candidate, including among pictures.',
     avoid: 'A yes/no the user already answered; options that do not change anything on the card.',
     host: 'Radio semantics, picture cards with expandable originals, keyboard selection.',
     example: { inputs: [CHOICE], blocks: [controls('c')] } },
   { slot: 'resource', kind: 'source', gate: { version: 1 },
     contract: '{id,kind:"source",url,title,description?:string}',
+    extension: { capability: UI_INPUTS_CAPABILITY, contract: 'For research use web_search or web_fetch first. Copy each exact HTTPS result URL into a source resource, list its id in sources.resourceIds and cite it in chart sourceIds when applicable. Optional sourceRef is the matching web tool call id in this answer only. Omit if unknown. Unmatched URLs are links only.' },
     use: 'A real, supplied or retrieved page the answer rests on, shown as a linked summary.',
     avoid: 'Invented or unverified citations; a live embedded website.',
     host: 'Opens through the host link route; public HTTPS only.',
@@ -141,6 +146,13 @@ export const UI_CATALOG: readonly UICatalogEntry[] = [
     avoid: 'Steps the user ticks off (checklist) or an unordered list (prose).',
     host: 'Ordered list semantics, markers and wrapping.',
     example: { blocks: [{ id: 'tl', kind: 'timeline', items: [{ id: 'a', label: 'Start', at: 'Week 1' }, { id: 'b', label: 'Review', at: 'Week 2' }] }] } },
+
+  { slot: 'block', kind: 'form', gate: { version: 1, capability: UI_INPUTS_CAPABILITY },
+    contract: 'fields:[{id,label,required?:boolean,kind:"text"|"number"|"choice"|"date",...}] (1-6 fields). Single-line text: maxLength?:1-500. Number: min?,max?,step? (step from min or 0). Choice: options:[{id,label}] (one pick). Date: YYYY-MM-DD.',
+    use: 'Collect a few related details the user wants to fill in, such as a trip or registration.',
+    avoid: 'Secrets, payment details or a long questionnaire.',
+    host: 'Local drafts, validation, one confirmation and confirmed values with the next message.',
+    example: { blocks: [{ id: 'trip', kind: 'form', fields: [{ id: 'start', kind: 'date', label: 'Departure', required: true }] }] } },
 
   { slot: 'action', kind: 'model', gate: { version: 1 },
     contract: '{id,label,kind:"model",prompt:string}',

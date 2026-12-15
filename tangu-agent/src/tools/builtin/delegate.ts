@@ -121,10 +121,11 @@ export const delegateProvider: ToolProvider = {
             // 但 deferred 那一半已经可取回:子代理有自己的解锁集 + 目录段(subAgent.ts),故这里要说清楚。
             description:
               `Delegate an independent subtask to a subagent (its own context, a reduced tool set that it can extend with load_tools, up to ${SUB_MAX_ITERATIONS} turns per call) and return its final report. ` +
-              'For long intermediate work — broad searches, batch file analysis — that should not fill your context, since you get only the conclusion. ' +
-              'Several calls in one turn run in parallel (keep their write scopes disjoint). ' +
-              'The task must be self-contained: the subagent cannot see this conversation unless forkContext is set. ' +
-              'Each report ends with a subagent id. A delegate call without resume starts a blank subagent that knows nothing of earlier ones, so whenever you or the user follow up on a subagent\'s work ("ask it…", "also have it check…"), pass that id as resume: it continues with everything it already read and did. Start a new subagent only for unrelated work. ' +
+              'Check existing work first. Delegate only when requested or when independent work can materially improve the result and outweighs coordination cost. Do a single lookup directly. Respect any instruction against delegation. ' +
+              'Parallel calls need disjoint write scopes, including generated files and formatting. Give one owner to each shared edit. ' +
+              'Give a self-contained goal, deliverable, scope, acceptance checks and reusable evidence. The subagent cannot see this conversation unless forkContext is set. ' +
+              'Resume a local subagent by its report id for missing work. Use separate agents for requested independent reviews. External engines cannot resume. ' +
+              'Verify required artifacts and checks yourself. Reconcile conflicting reports or state what remains disputed. ' +
               'For multi-round deliberation with a peer, use start_discussion instead. '
               + 'For work the user should see as its own session in their list (e.g. they ask you to open child sessions), use start_session instead.',
             parameters: {
@@ -191,6 +192,7 @@ export const delegateProvider: ToolProvider = {
             }
           }
           try {
+            if (ctx.userTurnSignal?.aborted) return 'Error: Not run. New user input arrived before delegation.';
             return await runSubAgent({
               task,
               context: args.context ? String(args.context) : undefined,

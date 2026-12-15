@@ -1,3 +1,5 @@
+import { amadeus } from '@amadeus/api'
+import { Library } from './Library'
 import { vaultKindOf } from '@amadeus/store/vaultKind'
 /** 共享与发布总览 —— 集中管理用户共享、发布和收到的内容：
  *   1. Amadeus 协作共享的页面（window.amadeusCollab.listAllShares → pageShares，含 30 天内已到期的）
@@ -5,7 +7,7 @@ import { vaultKindOf } from '@amadeus/store/vaultKind'
  *   3. Amadeus 公开发布的笔记只读链接（listAllShares → publishes）
  *   4. Forsion Connect 托管的网页应用（window.tangu.connectList / connectUnpublish）
  *  纯渲染端：每段独立加载，宿主能力缺失（Tangu Web 等）时降级为「不可用」占位，不崩。 */
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Rocket, Globe, FileText, Users, RotateCw, ExternalLink, Copy, Check, Trash2, Loader2, Store, CircleMinus, LogIn, LogOut, ChevronDown, Share2 } from 'lucide-react'
 import type { ViewProps } from '@lcl/engine'
 import { askString } from '@amadeus/components/askString'
@@ -53,6 +55,7 @@ registerMessages({
 })
 
 interface Row {
+  note?: { vaultId: string; path: string; account?: string | null }
   key: string
   title: string
   sub: string
@@ -225,7 +228,37 @@ function Section(props: {
   )
 }
 
-export function PublicView(_: ViewProps) {
+function NotePreview({ note }: { note: Row['note'] }) {
+  const { t } = useI18n()
+  const mount = usePageStore(s => s.onlineVault)
+  const [body, setBody] = useState<string | null>(null)
+  useEffect(() => {
+    setBody(null)
+    if (!note) return
+    let closed = false
+    const read = async () => {
+      const collab = window.amadeusCollab
+      const path = collab?.fileViewPath
+        ? collab.fileViewPath(note.vaultId, note.path)
+        : mount && mount.vaultId === note.vaultId && mount.libraryId === note.vaultId && mount.prefix === 'Amadeus/' ? note.path : null
+      if (path && usePageStore.getState().pages.includes(path)) return amadeus.readTextFile(path)
+      // Fetch the wire location directly. Preview must never switch the active vault or read the same path in a local vault.
+      if (!note.account || !window.tangu?.cloudFetch || !/^[a-zA-Z0-9_-]+$/.test(note.vaultId)) return null
+      const r = await window.tangu.cloudFetch({
+        path: `/amadeus/vaults/${encodeURIComponent(note.vaultId)}/file?path=${encodeURIComponent(note.path)}`,
+        expectAccountId: note.account,
+      })
+      return r.accountChecked && r.status === 200 && typeof r.json?.content === 'string' ? r.json.content : null
+    }
+    const timer = setTimeout(() => void read().then(text => {
+      if (!closed && usePageStore.getState().onlineVault === mount) setBody(text)
+    }).catch(() => {}), 120)
+    return () => { closed = true; clearTimeout(timer) }
+  }, [mount, note])
+  return <div className="lib-preview">{body ?? t('library.preview')}</div>
+}
+
+export function PublicView({ library, leaf }: ViewProps & { library?: boolean }) {
   const { t } = useI18n()
   const [copiedKey, onCopy] = useCopied()
 
@@ -239,6 +272,8 @@ export function PublicView(_: ViewProps) {
   const [expired, setExpired] = useState<Row[] | null>(null)
   const [received, setReceived] = useState<Row[] | null>(null)
   const [tab, setTab] = useState<'all' | 'mine' | 'received' | 'published' | 'expired'>('all')
+  const generation = useRef(0)
+  const [failed, setFailed] = useState(false)
   const [collabLoading, setCollabLoading] = useState(false)
   const [needLogin, setNeedLogin] = useState(false)
 
@@ -300,10 +335,20 @@ export function PublicView(_: ViewProps) {
 
   const loadCollab = useCallback(async () => {
     if (!window.amadeusCollab?.listAllShares) { setPubs([]); setShares([]); setExpired([]); setReceived([]); return }
+    const seq = ++generation.current
     setCollabLoading(true)
+    setFailed(false)
     try {
+      const auth = library ? await window.tangu?.authStatus?.().catch(() => undefined) : undefined
+      if (seq !== generation.current) return
+      if (auth?.loggedIn === false) {
+        setNeedLogin(true)
+        setPubs([]); setShares([]); setExpired([]); setReceived([])
+        return
+      }
       const collab = window.amadeusCollab
-      const [r, mine, active] = await Promise.all([collab.listAllShares(), collab.sharedWithMe().catch(() => [] as AmadeusSharedItem[]), collab.activeVaultId().catch(() => '')])
+      const [r, mine, active] = await Promise.all([collab.listAllShares(), collab.sharedWithMe().catch(() => { if (seq === generation.current) setFailed(true); return [] as AmadeusSharedItem[] }), collab.activeVaultId().catch(() => '')])
+      if (seq !== generation.current) return
       window.dispatchEvent(new Event('amadeus:shares-changed'))
       const linkBase = r.linkBase || ''
       // 笔记在应用里打开:Web 上别的库切过去直达,桌面按同步映射找到当前库里的文件。
@@ -333,8 +378,8 @@ export function PublicView(_: ViewProps) {
         if (days <= 1) return { text: t(days <= 0 ? 'publicview.dueToday' : 'publicview.dueTomorrow'), soon: true }
         return { text: t('publicview.dueDays', { n: days }), soon: days <= 2 }
       }
-      const rowOf = (s: AmadeusPageShare & { vaultId: string }): Pick<Row, 'key' | 'title' | 'plainSub' | 'avatars' | 'onOpen' | 'detail'> => ({
-        key: `share:${s.id}`,
+      const rowOf = (s: AmadeusPageShare & { vaultId: string }): Pick<Row, 'note' | 'key' | 'title' | 'plainSub' | 'avatars' | 'onOpen' | 'detail'> => ({
+        key: `share:${s.vaultId}:${s.id}`, note: { vaultId: s.vaultId, path: s.path, account: auth?.accountId },
         title: pageTitle(s.path),
         plainSub: true,
         avatars: s.participants.map((p) => (p.username ?? '?').slice(0, 1)),
@@ -342,7 +387,7 @@ export function PublicView(_: ViewProps) {
         detail: <ShareDetail share={s} onChange={loadCollab} />,
       })
       setPubs((r.publishes || []).map((p) => ({
-        key: `pub:${p.token}`,
+        key: `pub:${p.token}`, note: { vaultId: p.vaultId, path: p.path, account: auth?.accountId },
         title: pageTitle(p.path),
         sub: p.vaultName || p.path,
         url: linkBase ? `${linkBase}/share/${p.token}` : null,
@@ -367,7 +412,7 @@ export function PublicView(_: ViewProps) {
       })))
       setReceived(mine.map((s) => ({
         key: `received:${s.vaultId}:${s.path}`,
-        title: s.title,
+        title: s.title, note: { vaultId: s.vaultId, path: s.path, account: auth?.accountId },
         plainSub: true,
         sub: [s.ownerName, t(s.role === 'viewer' ? 'publicview.roleViewer' : 'publicview.roleEditor')].filter(Boolean).join(' · '),
         url: null,
@@ -385,11 +430,21 @@ export function PublicView(_: ViewProps) {
         removeTitle: t('publicview.leave'),
         onRemove: s.shareId ? async () => { await collab.leaveShare(s.shareId!, s.vaultId); await refreshAfterLeave(s.vaultId); await loadCollab() } : undefined,
       })))
-    } catch { setPubs([]); setShares([]); setExpired([]); setReceived([]) } finally { setCollabLoading(false) }
-  }, [t])
+    } catch {
+      if (seq !== generation.current) return
+      setFailed(true); setPubs([]); setShares([]); setExpired([]); setReceived([])
+    } finally { if (seq === generation.current) setCollabLoading(false) }
+  }, [t, library])
 
-  const refresh = useCallback(() => { setNeedLogin(false); void loadSites(); void loadCollab() }, [loadSites, loadCollab])
-  useEffect(() => { refresh() }, [refresh])
+  const refresh = useCallback(() => { setNeedLogin(false); if (!library) void loadSites(); void loadCollab() }, [library, loadSites, loadCollab])
+  useEffect(() => {
+    refresh()
+    const off = library ? window.tangu?.onAuthChanged?.(() => {
+      setPubs([]); setShares([]); setExpired([]); setReceived([])
+      refresh()
+    }) : undefined
+    return () => { generation.current++; off?.() }
+  }, [library, refresh])
 
   const mineN = shares?.length ?? 0, receivedN = received?.length ?? 0, pubN = (pubs?.length ?? 0) + (sites?.length ?? 0), expiredN = expired?.length ?? 0
   const tabs = [
@@ -399,6 +454,20 @@ export function PublicView(_: ViewProps) {
     ['published', 'publicview.tabPublished', pubN],
     ['expired', 'publicview.tabExpired', expiredN],
   ] as const
+
+  if (library) {
+    const groups = { mine: shares ?? [], received: received ?? [], published: pubs ?? [], expired: expired ?? [] }
+    const rows = tab === 'all' ? [...groups.mine, ...groups.received, ...groups.published] : groups[tab]
+    return <Library empty={needLogin ? t('publicview.signedOutTitle') : failed ? t('library.error') : undefined} leaf={leaf} rows={rows} filter={tab} change={id => setTab(id as typeof tab)}
+      filters={tabs.map(([id, label, n]) => [id, t(label, { n })])} refresh={refresh} loading={collabLoading}
+      footer={needLogin && <button className="t2s-special" onClick={() => useApp.getState().openSettings('forsion')}>{t('publicview.signIn')}</button>}>
+      {r => <>
+        <div className="pv"><Section icon={<Share2 size={15}/>} title={t('library.share')} loading={false} unavailable={!hasCollab}
+          rows={[r]} copiedKey={copiedKey} onCopy={onCopy}/></div>
+        <NotePreview note={r.note}/>
+      </>}
+    </Library>
+  }
 
   return (
     <div className="pv">

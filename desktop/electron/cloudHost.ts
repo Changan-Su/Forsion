@@ -45,7 +45,7 @@ export interface CloudHost {
     /** 2.13.8 起:Agent 文件夹(agents/、human/)的墓碑投影与旧同步影子(contentSyncHost.agentContentHooks)。老宿主没有 → 没有投影、没有基线。 */
     agentFiles?: {
       prepare(): Promise<void>
-      baseline(path:string): Promise<{seq:number;hash:string;base?:string;pending:boolean}|null>
+      baseline(path:string): Promise<import('./contentSyncHost').AgentFileBaseline|null>
       /** 12-09 起(可选,卡三 §6.4 / §10.2a):B 的两份影子严格读,只回 {seq, hash, pending}(contentSyncHost.HumanShadowVersions)。
        *  scope 不是当前账号的 → settings 为 null;任一份读坏抛 shadow_unreadable:human / shadow_unreadable:settings。老宿主没有 → 不迁。 */
       shadowVersions?(scope:string): Promise<import('./contentSyncHost').HumanShadowVersions>
@@ -55,17 +55,20 @@ export interface CloudHost {
       widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
     }
     /** 12-09 起(可选,卡三 §5 D8):在写锁下把合并换掉的格逐条放回。account 给了要等于当前账号。 */
-    recoverRows?(o:{path:string;lost:import('./contentSyncHost').HumanLost[];account?:string}): Promise<{restored:number;skipped:number}>
+    recoverRowsCapabilities?: { expectSettingsIdentity: true }
+    recoverRows?(o:import('./contentSyncHost').HumanRecoveryRequest): Promise<{restored:number;skipped:number}>
     /** 12-09 起(可选,卡三 §10.2a):小组件数据的删除意图;同 agentFiles.widgetPurgeIntents。 */
     widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
+    /** 卡三起:宿主声明交给 Extend 新同步的库(现在是 ['human'],即「我的资料」)。老宿主没有 → Extend 不接手 human/。 */
+    libraryKinds?: readonly string[]
     /** 12-09 起(可选,卡三 §7 D7):发布 Human 库之前记下最低能跟上的 Extend 版本;之后低于它的 Extend 拿到的 roots() 为空、claim / changed 被拒。 */
     retireLegacyHuman?(o:{minExtend:string}): Promise<void>
     /** 智库同步第 2 步起(可选):按库根的认领(契约 §3.7、实现期修订 H-1 第 5 条;contentSyncHost.contentSyncOwnershipV2)。
      *  有它 → 新 Extend 不再调 claim / changed;老宿主没有 → Extend 进兼容模式。claim / changed 原样留给老 Extend。 */
     ownership?: {
-      /** 没有 syncOwnershipV2 时按老的全局认领推:认领了 = 全部条目根 / 镜像停 / human 归 content;没认领 = 什么都没接手。读不了就抛。 */
+      /** 只读。全局认领时在内存中合并全部旧条目根、镜像停。保留 V2 的 human 归属和代次,无 V2 时归 content。读不了就抛。 */
       get(account:string): Promise<SyncOwnership>
-      /** 先撤后给、读回核对、失败回滚再抛;human 没变不碰引擎;沿用盘上的 mirrorRetired,最后按新遮罩重建旧引擎。 */
+      /** 先撤后给、读回核对、失败回滚再抛;human 没变不碰引擎;保留盘上的 mirror:'off'、mirrorRetired 和交接代次,最后按新遮罩重建旧引擎。 */
       set(o:SyncOwnership,account:string): Promise<void>
       /** 在账号配置写队列里严格复核退役前提，落盘前检查 canCommit，只改退役位，出队后重启旧引擎。
        *  前提不满足回 false，配置读失败抛错。 */
@@ -73,12 +76,25 @@ export interface CloudHost {
       /** 只通知「新同步动过盘」,不写 owner(替代老 changed())。 */
       touched(account:string): Promise<void>
       /** 12-09 起(可选,卡三 §6.2 / §10.2a):把 human 交给新同步的 Human 库。每次都写引擎那位和 V2(代次 +1)并读回,不中止旧通道在途的请求、不跑镜像;
-       *  uncertain = 旧通道发出了写云请求、影子没跟上的 human/… 路径(按「两边都动过」处理)。读回对不上 / 回包丢了就抛。get() 从此带 humanGeneration。 */
-      handoverHuman?(account:string): Promise<{generation:number;uncertain:string[]}>
+       *  drained 为 false 时旧通道仍有轮次未结束,须重试交接。uncertain = 旧通道发出了写云请求、影子没跟上的 human/… 路径(按「两边都动过」处理)。
+       *  读回对不上 / 回包丢了就抛。get() 从此带 humanGeneration。 */
+      handoverHuman?(account:string): Promise<{generation:number;uncertain:string[];drained:boolean}>
     }
     /** 智库同步第 3 步起(可选,H3 定稿第 1 节;contentSyncHost.MIRROR_RETIRE):宿主认 Ownership.mirrorRetired(只停镜像)。
      *  退役位只经 patchMirrorRetired 写。get 只在退役时带 mirrorRetired:true;遮罩给旧引擎 cloudSync.mirror:false、enabled 不动。 */
     mirrorRetire?: { readonly version: 1 }
+    /** 12-13 起(可选):旧同步退役交接(legacyCutoverHost)。allowNewTransactions:false = 本版只恢复 / 续做已有事务,不新建。
+     *  宿主 reserve / begin 也按同一个值拒新 txId。pending(account) 列出该账号未提交的事务(含只有 Q 预留、没有交接记录的)。
+     *  engine:local = 本机托管引擎;external = 外部 tangu-server,宿主拒 begin / drain / commit(没有离线交接)。
+     *  read 带实时 ownerRevision(未知 = null),begin 的 expectedOwnerRevision 原样转给 Tangu,不等抛 owner-revision-mismatch。
+     *  Forsion-Extend 仓 src/desktop/host.d.ts 是镜像,两边同改。 */
+    legacyCutover?: {
+      protocol: 1
+      allowNewTransactions: boolean
+      readonly engine: import('./legacyCutoverHost').LegacyCutoverEngine
+      /** Strict W03 facts for the active account and its existing reservation. */
+      retirementFacts?(txId: string, account: string): Promise<import('./legacyRetirementFacts').RetirementFacts>
+    } & Pick<import('./legacyCutoverHost').LegacyCutoverHost,'reserve'|'begin'|'pending'|'drain'|'commit'|'release'|'read'|'exitProof'|'revision'>
   }
   /** 智库同步第 2 步起(可选):「同步到哪」(契约 §3.4、§3.8 D、实现期修订 H-1 第 1–4 条;syncTargets.ts)。凭据留在宿主,Extend 只拿句柄。 */
   syncTargets?: import('./syncTargets').SyncTargetsSeam

@@ -72,6 +72,7 @@ export type ThinkingFormat =
   | 'qwen'
   | 'qwen-chat-template'
   | 'zai'
+  | 'deepseek-messages'
   | 'deepseek'
   | 'openrouter'
   | 'none'
@@ -222,9 +223,9 @@ const EFFORT_LHM: LevelMap = {
 
 /**
  * DeepSeek V4 / V4.1:`thinking:{type}` 开关 + `reasoning_effort`,官方只认 low/high/max
- * (deepseek-flash 即 V4.1 Flash 三档齐全;v4-pro 目前把 low 当 high、xhigh 当 max —— 发 low 安全,不会 400)。
+ * (官方 thinking_mode 的兼容映射: minimal → low, medium / xhigh → high)。
  */
-const DEEPSEEK_EFFORT: LevelMap = { ...EFFORT_LHM, off: false };
+const DEEPSEEK_EFFORT: LevelMap = { ...EFFORT_LHM, off: false, xhigh: 'high' };
 
 /**
  * GLM-5.2 的 effort 词表是各家里最全的(none/minimal/low/medium/high/xhigh/max,缺省 **max**),
@@ -366,6 +367,18 @@ const GPT6_CAP: Omit<ModelCapability, 'rule'> = { ...ASTRA_CAP, levels: EFFORT_G
 
 /** 首条命中即生效 —— 特例在前,族规则居中,兜底在后。 */
 const RULES: Rule[] = [
+  // The official Messages endpoint ignores budget_tokens. Other hosts can
+  // implement different semantics, even for an identically named model.
+  {
+    id: 'deepseek-messages', host: /^api\.deepseek\.com$/, protocol: /^anthropic-messages$/,
+    model: /^deepseek-(v4|flash)/i,
+    cap: { format: 'deepseek-messages', levels: DEEPSEEK_EFFORT, maxTokensField: 'max_tokens' },
+  },
+  {
+    id: 'deepseek-responses', host: /^api\.deepseek\.com$/, protocol: /^openai-responses$/,
+    model: /^deepseek-(v4|flash)/i,
+    cap: { format: 'openai-effort', levels: { ...DEEPSEEK_EFFORT, off: 'none' }, maxTokensField: 'max_tokens' },
+  },
   // ── 订阅登录(协议已定,不看 host)────────────────────────────────────────
   {
     // 6.1 Sol 与 Astra 同为强制思考;不能复用旧 Sol 的 none 档(10-01 后端 400 实测)。6.1 Terra 反而认 none,走 codex-gpt6。
@@ -779,6 +792,13 @@ const RULES: Rule[] = [
 
   // ── 族规则(仅在已知宽松网关上生效)────────────────────────────────────
   {
+    // Generic gateway support is not evidence of a reasoning knob on Qwen2.5-VL.
+    id: 'gateway-qwen25-vl',
+    host: KNOWN_GATEWAY,
+    model: /(^|\/)qwen2\.5-vl(?:-|$)/i,
+    cap: { format: 'none', levels: FIXED, maxTokensField: 'max_tokens' },
+  },
+  {
     id: 'gateway-qwen38',
     host: KNOWN_GATEWAY,
     model: /qwen-?3\.8/i,
@@ -992,6 +1012,11 @@ export function applyThinking(
 
     case 'openrouter':
       if (typeof wire === 'string') payload.reasoning = { effort: wire };
+      break;
+
+    case 'deepseek-messages':
+      payload.thinking = { type: on ? 'enabled' : 'disabled' };
+      if (on) payload.output_config = { effort: wire };
       break;
 
     case 'anthropic-effort':

@@ -52,7 +52,7 @@ describe('localSkills agent/project 作用域', () => {
     expect(ids).toContain('local:legacy-skill'); // ⚠️旧位置的技能不能因为改名就消失
     expect(all.find((s) => s.id === 'local:moved')?.name).toBe('From Tangu'); // 同 id 新位置赢
     expect(all.find((s) => s.id === 'local:shared')?.name).toBe('From Agent');
-    // coding 激活 → 包内置 agent-skills/coding/ 的默认技能也应加载(随包发布,不在 temp home)
+    // 公共网页技能(随包发布,不在 temp home)
     expect(ids).toContain('local:forsion-webapp');
   });
 
@@ -61,7 +61,7 @@ describe('localSkills agent/project 作用域', () => {
     const { listLocalSkills } = await import('./localSkills.js');
     await rc.runWithAgentSlug('xyra', async () => {
       const ids = (await listLocalSkills()).map((s) => s.id);
-      expect(ids).not.toContain('local:forsion-webapp'); // coding 专属,xyra 看不到
+      expect(ids).toContain('local:forsion-webapp');
       expect(ids).not.toContain('local:agent-skill');
     });
   });

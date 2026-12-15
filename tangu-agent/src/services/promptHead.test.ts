@@ -80,9 +80,9 @@ describe('currentDateSection(借鉴 chat-demo ③)', () => {
   const sat = new Date(2026, 10, 15, 9, 30); // 本地时钟 2026-11-15 周日
 
   it('日期按天、带时区名与 UTC 偏移;同一天不同时刻字节一致(护前缀缓存)', () => {
-    const a = currentDateSection(sat, { timeZone: 'Asia/Shanghai' });
+    const a = currentDateSection(new Date('2026-11-15T01:30Z'), { timeZone: 'Asia/Shanghai' });
     expect(a).toMatch(/^## Current Date\nToday is Sunday, 2026-11-15 \(time zone Asia\/Shanghai, UTC[+-]\d{2}:\d{2}\)\. For the precise current time, call get_datetime\.$/);
-    expect(currentDateSection(new Date(2026, 10, 15, 22, 5), { timeZone: 'Asia/Shanghai' })).toBe(a);
+    expect(currentDateSection(new Date('2026-11-15T14:05:00Z'), { timeZone: 'Asia/Shanghai' })).toBe(a);
     expect(a).not.toMatch(/09:30|9:30/);
   });
 
@@ -111,4 +111,34 @@ describe('currentDateSection(借鉴 chat-demo ③)', () => {
   it('给模型看的这段是英文', () => {
     expect(currentDateSection(sat, { timeZone: 'Asia/Shanghai', uiLocale: 'zh' })).not.toMatch(/[\u4e00-\u9fff]/);
   });
+});
+
+it('separates UTF-8 system bytes, tool schema bytes and history without logging prompt contents', () => {
+  const inputs = [
+    { name: 'system:persona', text: '私密' },
+    { name: 'system:skills', text: '' },
+    { name: 'system:deferred', text: 'loadable' },
+    { name: 'tools', text: '[]' },
+    { name: 'messages:head', text: 'private message' },
+  ];
+  const probe = buildProbe(inputs);
+  expect(probe.systemBytes).toBe(Buffer.byteLength('私密\n\nloadable'));
+  expect(probe.toolBytes).toBe(2);
+  expect(probe.segments[2]).toMatchObject({ owner: 'toolRegistry', when: 'loadable tools', withdraw: 'tool or loader removed' });
+  expect(JSON.stringify(probe)).not.toMatch(/私密|private message/);
+  const next = buildProbe(inputs.slice(0, 2), probe.segments);
+  expect(next.toolBytes).toBe(0);
+  expect(next.changedSegments).toEqual(['system:deferred', 'tools', 'messages:head']);
+  expect(currentDateSection(new Date(), { clockAvailable: false })).not.toContain('get_datetime');
+});
+
+it('withdraws only provider-owned slots and leaves an identical persona untouched', async () => {
+  const { promptSlots } = await import('./promptHead.js');
+  const parts = ['identity', 'browser_tabs'];
+  const slots = promptSlots(parts, true);
+  slots.add(enabled => enabled ? 'browser_tabs' : '');
+  parts.push('policy');
+  expect(slots.refresh(true)).toBeUndefined();
+  expect(slots.refresh(false)).toBe('identity\n\nbrowser_tabs\n\npolicy');
+  expect(slots.refresh(false)).toBeUndefined();
 });

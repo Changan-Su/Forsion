@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { BrowserWindow } from 'electron'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -14,7 +15,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: (key: string, cb: any) => mock.listeners.set(key, cb), handle: (key: string, cb: any) => mock.handlers.set(key, cb) },
   systemPreferences: { getAnimationSettings: mock.animation },
   shell: { tag: 'shell' },
-  BrowserWindow: { getAllWindows: vi.fn(() => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }]) },
+  BrowserWindow: { fromWebContents: vi.fn(), getAllWindows: vi.fn(() => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }]) },
   nativeImage: {
     createFromPath: () => ({ isEmpty: () => false, tag: 'default' }),
     createFromDataURL: (url: string) => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), tag: url, toBitmap: () => Object.assign(Buffer.from([255, 255, 255, 255]), { tag: url }) }),
@@ -48,6 +49,21 @@ afterEach(async () => {
 const update = (patch: unknown, owner?: string) => mock.handlers.get('appearance:update')!({ trusted: true }, patch, owner)
 const initial = () => { const event = { returnValue: undefined }; mock.listeners.get('appearance:initial')!(event); return event.returnValue as any }
 describe('desktop appearance persistence and OS icon', () => {
+  it.each([true, false])('checks visibility after paint without assuming a hidden launch is shown (%s)', async (visible) => {
+    await registerStartupAppearance(() => true)
+    const win = Object.assign(new EventEmitter(), { isVisible: vi.fn(() => false), isDestroyed: () => false })
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(win as unknown as BrowserWindow)
+    const ack = mock.handlers.get('appearance:shown')!({ sender: {} })
+    const resolved = vi.fn()
+    void ack.then(resolved)
+    win.emit('ready-to-show')
+    win.isVisible.mockReturnValue(visible)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(resolved).toHaveBeenCalledTimes(visible ? 1 : 0)
+    expect(win.listenerCount('show')).toBe(visible ? 0 : 1)
+    if (!visible) win.emit('show')
+    expect(await ack).toBeGreaterThan(0)
+  })
   it('reconciles packaged Windows shortcuts before startup continues', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     mock.packaged = true

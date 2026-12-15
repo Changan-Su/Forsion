@@ -11,12 +11,14 @@
 // Only intercepts navigation keys (Arrow/Enter/Tab/Esc) in the capture phase — letters
 // and Backspace fall through to ProseMirror so the in-document query keeps updating.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OverlayAt } from '../../lib/clampMenu'
 import { pickWikiResults, type Cand } from './wikiRank'
 import { isFileRef, resolveFileLink } from '../../lib/vaultFiles'
 import { useVaultUnresolvedLinks } from '../../lib/vaultUnresolvedLinks'
-import { pageKey, resolvePageName } from '@amadeus-shared/links'
+import { pageKey } from '@amadeus-shared/links'
+import { resolveSnapshotPage } from '@amadeus-shared/pageLookup'
+import { getRecentPages } from '../../lib/recents'
 import { AttachmentIcon, DatabaseTableViewIcon } from '../../components/icons'
 import { dateCandidates } from './dateQuery'
 import { usePageStore } from '../../store/pageStore'
@@ -146,6 +148,8 @@ function dirOf(p: string): string {
 
 /** 重名判定 key:页面剥 .md 小写(pageKey),文件含扩展名小写 —— 两命名空间天然分立。 */
 const candKey = (c: Cand): string => (c.file ? c.base.toLowerCase() : pageKey(c.base))
+const emptyPaths: string[] = []
+const pathsOrEmpty = (paths?: string[]) => paths?.length ? paths : emptyPaths
 
 export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, anchorTop, getPageNames, getFiles, onPick, onPickRaw, onClose, editorFocused, caretMidWord, sourcePath, agents = [], onPickAgent, allowCreate = true, dates = false, undatedTask = false }: Props) {
   const [activeKey, setActiveKey] = useState<string | null>(null)
@@ -158,32 +162,55 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
   const { aliases: aliasMap, pending: aliasesPending } = useVaultAliases()
   const { lookup, pending } = useNameDictionary()
 
-  const pageNames = getPageNames()
-  const files = getFiles?.() ?? []
+  // Keep the ordered snapshot stable across keystrokes, hover and late window/app results.
+  const pages = pathsOrEmpty(getPageNames())
+  const recent = pathsOrEmpty(getRecentPages())
+  const files = pathsOrEmpty(getFiles?.())
+  const pageNames = useMemo(() => {
+    if (!recent.length) return pages
+    const inVault = new Set(pages)
+    const first = recent.filter(p => inVault.has(p))
+    const seen = new Set(first)
+    return [...first, ...pages.filter(p => !seen.has(p))]
+  }, [pages, recent])
   // 全库还没建的笔记名(12-04 用户:「参考 Obsidian,用了 [[Forsion]] 却没有 Forsion.md,依旧全局可以候选」)。
   // 只在笔记库宿主的 `[[` 面板里给(@ 提及 / 锚点补全不给)。三种不列:现在已经解析得到的(索引晚一拍)、文件类名字
   // (`x.pdf` 那是附件,没有就是没有)、只出现在本篇里的 —— `[[` 会自动补上 `]]`,打字途中一存盘,正在敲的半截名字
   // 就成了一条「链接」,不排掉它自己会冒成候选。
   const unresolved = useVaultUnresolvedLinks(!dates && allowCreate && !!getFiles)
-  const ghosts: Cand[] = unresolved
-    .filter((u) => !(u.count === 1 && u.from[0] === sourcePath) && !isFileRef(u.name)
-      && !resolvePageName(u.name, pageNames, sourcePath) && !resolveFileLink(u.name, files, sourcePath))
-    .map((u) => ({ path: u.name, base: u.name, file: false, ghost: true }))
-  const cands: Cand[] = [
-    ...pageNames.map((p) => ({ path: p, base: baseName(p), file: false })),
-    ...files.map((p) => ({ path: p, base: fileBase(p), file: true })),
-    // 别名只挂在本候选池里有的笔记上(非笔记库宿主传空页面表 → 一条别名也不会串进来)
-    ...pageNames.flatMap((p) => (aliasMap[p] ?? []).map((a) => ({ path: p, base: a, file: false, alias: a }))),
-    ...ghosts, // 放最后:同档同分排在真笔记后面(见 wikiRank)
-  ]
-  const dupes = new Map<string, number>()
-  for (const c of cands) if (!c.alias && !c.ghost) dupes.set(candKey(c), (dupes.get(candKey(c)) ?? 0) + 1)
+  const { real, dupes } = useMemo(() => {
+    const real: Cand[] = [
+      ...pageNames.map(p => ({ path: p, base: baseName(p), file: false })),
+      ...files.map(p => ({ path: p, base: fileBase(p), file: true })),
+    ]
+    const dupes = new Map<string, number>()
+    for (const c of real) {
+      const key = candKey(c)
+      dupes.set(key, (dupes.get(key) ?? 0) + 1)
+    }
+    return { real, dupes }
+  }, [pageNames, files])
+  const cands = useMemo(() => {
+    const out = real.slice()
+    // Only aliases of pages in this picker, then unresolved names in their original order.
+    for (const path of pageNames) {
+      for (const alias of aliasMap[path] ?? []) out.push({ path, base: alias, file: false, alias })
+    }
+    for (const u of unresolved) {
+      if ((u.count === 1 && u.from[0] === sourcePath) || isFileRef(u.name)
+        || resolveSnapshotPage(u.name, pageNames, sourcePath) || resolveFileLink(u.name, files, sourcePath)) continue
+      out.push({ path: u.name, base: u.name, file: false, ghost: true })
+    }
+    return out
+  }, [real, pageNames, files, aliasMap, unresolved, sourcePath])
   const q = query.trim()
 
   // `[[名#标题` / `[[名#^块`(L-13):目标 = 按链接所在笔记就近解析;`[[#…` = 本篇。
   const sub = dates ? null : parseSubQuery(query) // @ 提及不做锚点补全
-  const subTarget = sub ? (sub.name ? resolvePageName(sub.name, pageNames, sourcePath) : sourcePath || null) : null
+  const subTarget = sub ? (sub.name ? resolveSnapshotPage(sub.name, pageNames, sourcePath) : sourcePath || null) : null
   const subItems = useSubItems(subTarget, sub ? sub.kind : null)
+  const isSub = !!sub
+  const results = useMemo(() => isSub ? [] : pickWikiResults(cands, query, undefined, lookup), [isSub, cands, query, lookup])
 
   /** 「唯一即最短」:basename 全库唯一 → 裸名;重名 → `dir/Name|Name`(路径解析 + 别名显示)。
    *  别名候选 → `名|别名`(名同样按唯一即最短)。 */
@@ -193,7 +220,7 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
     if ((dupes.get(candKey(original)) ?? 0) <= 1) return c.alias ? `${original.base}|${c.alias}` : c.base
     const path = c.path.replace(/\\/g, '/')
     let target = c.file ? path : path.replace(/\.md$/i, '')
-    if (!c.file && !target.includes('/') && resolvePageName(target, pageNames, sourcePath) !== c.path) target = '/' + target
+    if (!c.file && !target.includes('/') && resolveSnapshotPage(target, pageNames, sourcePath) !== c.path) target = '/' + target
     return `${target}|${c.base}`
   }
 
@@ -215,7 +242,7 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
     const dateCands = dates ? dateCandidates(query, undefined, { undatedTask }) : []
     for (const d of dateCands) rows.push({ key: `d:${d.insert}`, name: d.label, hint: d.hint, section: 'date', pick: () => onPickRaw?.(d.insert) })
     // 排序 + 文件保底名额见 ./wikiRank(附件/数据库曾被页面整页挤掉,单测钉在 wikiRank.test.ts)。
-    for (const c of pickWikiResults(cands, query, undefined, lookup)) {
+    for (const c of results) {
       rows.push({
         key: (c.file ? 'f:' : c.alias ? `a:${c.alias}:` : c.ghost ? 'g:' : 'p:') + c.path,
         name: (
@@ -243,9 +270,10 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
     // 查询串本身像文件名([[xxx.db]])时不给「新建链接」:createWikiPage 会造出 xxx.db.md 怪胎。
     // 带 `#` `|` `^`(锚点 / 别名 / 块)也不给:回车会插出 `[[Alpha#]]` 这类空锚点链接(L-13)。
     // 手写到一半的 `[[app://…` / `[[window://…` 是应用 / 窗口引用,不是笔记名:同样不给。
+    const lower = q.toLowerCase(), key = pageKey(q)
     const showCreate =
       allowCreate && q.length > 0 && !isFileRef(q) && !/[#|^]/.test(q) && !isAppRefQuery(q)
-      && !cands.some((c) => (c.alias ? c.alias.toLowerCase() === q.toLowerCase() : candKey(c) === pageKey(q)))
+      && !dupes.has(key) && !cands.some(c => c.alias ? c.alias.toLowerCase() === lower : c.ghost && candKey(c) === key)
     if (showCreate) rows.push({ key: 'create', name: t('wiki.create', { q }), create: true, pick: () => onPick(q) })
   }
 

@@ -12,6 +12,7 @@
  * 某个目标回 404(云端 worker / 老引擎)→ 标 disabled,本次启动不再拉;离线 / 5xx → 保留旧值、下一轮再拉。
  * 会话键 = 裸会话 id(uuid,R-20 删掉了 sessionKeyOf)。
  */
+import { desktopActivityAvailable } from '../features/runtime'
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { engineFetch, homeTarget, knownTargets, targetForSession } from '../services/engine/targets'
@@ -229,7 +230,10 @@ function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, 
       event: newWait ? 'dm.waiting' : 'dm.message', level: 'info', dedupeKey: `dm:${id}:${sig[id] || 'waiting'}`,
       urgent: newWait || undefined, // 它停着在等人:手机上不受节流
       title: x.title || '', text: st.tr(newWait ? 'ntf.dmWaiting' : 'ntf.dmMessage'),
-      action: { label: st.tr('ntf.view'), run: () => { setActiveSpace('tangu'); void import('../sessionNav').then((m) => m.openSession(id)) } },
+      action: { label: st.tr('ntf.view'),
+        reply: newMessage && desktopActivityAvailable()
+          ? () => window.dispatchEvent(new CustomEvent('activity-reply', { detail: id })) : undefined,
+        run: () => { setActiveSpace('tangu'); void import('../sessionNav').then((m) => m.openSession(id)) } },
     })
   }
 }

@@ -1,11 +1,16 @@
 // Local vault preferences belong to this device. Cloud bindings belong to one
 // stable Forsion account at one cloud origin, independent of token renewal.
-import { promises as fs, lstatSync, realpathSync, renameSync } from 'node:fs'
+import { promises as fs, lstatSync, readFileSync, readdirSync, realpathSync, renameSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
+import { canonRoot, contentSyncOwnedStrict, legacySyncOwnership } from '../legacySyncOwnership'
+import {
+  legacyCutoverRootsPath, hasUnlocatedReservation, overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, type LegacyCutoverReservation,
+} from '../legacyCutoverRoots'
+import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
@@ -47,6 +52,9 @@ export interface SyncOwnershipV2 {
   /** 卡三 §6.2:human 交给新同步 Human 库的交接代次(≥1),只经 bumpSyncOwnershipHumanGeneration(ownership.handoverHuman)写,只增。
    *  别的写(writeSyncOwnershipV2)一律保留盘上的值,不看调用方传来的。Human 库每轮开头、每批写之前核它和 human 那一位。 */
   humanGeneration?: number
+  /** G1 legacy cutover transaction that sealed this account's legacy roots. writeSyncOwnershipV2 keeps a value already on disk
+   *  (callers can't change or clear it; a caller value is taken only when the disk has none). Not enforced to one writer yet. */
+  cutoverTxId?: string
 }
 
 export interface MirrorRetirementPatch {
@@ -113,10 +121,12 @@ function configFile(): string {
 
 const corruptConfigPrefix = (file: string): string => `${file}.corrupt-`
 
-async function missingConfig(file: string): Promise<StoredConfig> {
+function missingConfig(file: string): StoredConfig {
   try {
+    // readFile 也会对悬空链接报 ENOENT。目录项还在就不能用空配置替换它。
+    if (lstatSync(file, { throwIfNoEntry: false })) throw new Error('amadeus-config-unreadable')
     const prefix = path.basename(corruptConfigPrefix(file))
-    const names = await fs.readdir(path.dirname(file))
+    const names = readdirSync(path.dirname(file))
     // Startup can be interrupted between quarantining the file and writing the replacement.
     return names.some((name) => name.startsWith(prefix)) ? { vaultRegistryRecoveryPending: true } : {}
   } catch (e) {
@@ -191,11 +201,15 @@ async function storedConfigStrict(normalize = true): Promise<StoredConfig> {
     if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return missingConfig(file)
     throw new Error('amadeus-config-unreadable')
   }
+  const stored = parseStoredConfig(raw)
+  return normalize ? normalizeStored(stored) : stored
+}
+
+function parseStoredConfig(raw: string): StoredConfig {
   let parsed: unknown
   try { parsed = JSON.parse(raw) } catch { throw new Error('amadeus-config-unparseable') }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('amadeus-config-malformed')
-  const stored = parsed as StoredConfig
-  return normalize ? normalizeStored(stored) : stored
+  return parsed as StoredConfig
 }
 
 const isOwnership = (v: unknown): v is SyncOwnershipV2 => {
@@ -204,6 +218,7 @@ const isOwnership = (v: unknown): v is SyncOwnershipV2 => {
     && (o.mirror === 'keep' || o.mirror === 'off') && (o.human === 'engine' || o.human === 'content')
     && (o.mirrorRetired === undefined || typeof o.mirrorRetired === 'boolean') // 不是 boolean = 读不出,不当成没退役
     && (o.humanGeneration === undefined || (Number.isSafeInteger(o.humanGeneration) && o.humanGeneration >= 1)) // 形状不对 = 读不出,不当成没交接过
+    && (o.cutoverTxId === undefined || (typeof o.cutoverTxId === 'string' && o.cutoverTxId.length > 0)) // malformed = unreadable, not "no cutover"
 }
 
 function storedOwnership(account: CloudAccountConfig | undefined): SyncOwnershipV2 | undefined {
@@ -220,10 +235,11 @@ export async function readSyncOwnershipV2(accountId: string | null): Promise<Syn
   return structuredClone(storedOwnership(own) ?? null)
 }
 
-/** 写 / 删这个账号的按根认领。严格读盘后保留退役位和 human 交接代次，包括回滚到无认领的情况(调用方传来的这两项一律不看)。 */
+/** 写 / 删这个账号的按根认领。普通写和回滚都不能重启已停的旧引擎,退役位和 human 交接代次也只认盘上的值。 */
 export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | null): Promise<void> {
   const claim = next === null ? null : { ...next }
-  if (claim) { delete claim.mirrorRetired; delete claim.humanGeneration }
+  // Only the cutover commit writes cutoverTxId; an ordinary write keeps the one on disk (below) and never adds one.
+  if (claim) { delete claim.mirrorRetired; delete claim.humanGeneration; delete claim.cutoverTxId }
   if (claim !== null && !isOwnership(claim)) return Promise.reject(new Error('invalid syncOwnershipV2'))
   const snapshot = structuredClone(claim)
   const work = writes.then(async () => {
@@ -233,8 +249,11 @@ export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | 
     const account: CloudAccountConfig = { ...accounts[key] }
     const stored = storedOwnership(account)
     const kept = {
+      // Older Extend builds send 'keep' when sealing a root and count rejected writes as takeover failures.
+      ...(stored?.mirror === 'off' ? { mirror: 'off' as const } : {}),
       ...(stored?.mirrorRetired !== undefined ? { mirrorRetired: stored.mirrorRetired } : {}),
       ...(stored?.humanGeneration !== undefined ? { humanGeneration: stored.humanGeneration } : {}),
+      ...(stored?.cutoverTxId !== undefined ? { cutoverTxId: stored.cutoverTxId } : {}),
     }
     if (Object.keys(kept).length) account.syncOwnershipV2 = { ...(snapshot ?? defaultSyncOwnership()), ...kept }
     else if (snapshot) account.syncOwnershipV2 = snapshot
@@ -246,8 +265,83 @@ export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | 
   return work
 }
 
+/** Raw disk proof for the G1 cutover: what the file says, never the .owned fold (foldLegacySyncOwnership / ownership.get). */
+export interface SyncOwnershipDisk {
+  /** syncOwnershipV2 exactly as stored for this account (null = none). */
+  v2: SyncOwnershipV2 | null
+  /** This account's legacy entry-sync roots, in disk order. */
+  legacyEntryRoots: string[]
+  cutoverTxId: string | null
+  /** sha256 of the stable JSON of { v2, legacyEntryRoots, cutoverTxId }: changes only when this proof changes,
+   *  not on unrelated config writes (lastPage, other accounts). */
+  digest: string
+}
+
+const stableJson = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`
+  return JSON.stringify(v ?? null)
+}
+
+/** Queued strict read of the raw file (not normalized, not folded). Unreadable / malformed throws (unknown, never "none"). */
+export function readSyncOwnershipDisk(accountId: string): Promise<SyncOwnershipDisk> {
+  const work = writes.then(async () => syncOwnershipDisk(await storedConfigStrict(false), accountId))
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
+/** ExitProof.current reads in the same turn as archive authorization. */
+export function readSyncOwnershipDiskNow(accountId: string): SyncOwnershipDisk {
+  const file = configFile()
+  let raw: string
+  try { raw = readFileSync(file, 'utf8') } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return syncOwnershipDisk(missingConfig(file), accountId)
+    throw new Error('amadeus-config-unreadable')
+  }
+  return syncOwnershipDisk(parseStoredConfig(raw), accountId)
+}
+
+function syncOwnershipDisk(disk: StoredConfig, accountId: string): SyncOwnershipDisk {
+  if (!accountId) throw new Error('invalid-account')
+  const account = strictCloudAccounts(disk)[cloudAccountNamespace(accountId)]
+  const v2 = structuredClone(storedOwnership(account) ?? null)
+  const roots = legacyEntryRoots(disk, account)
+  const cutoverTxId = v2?.cutoverTxId ?? null
+  const digest = createHash('sha256').update(stableJson({ v2, legacyEntryRoots: roots, cutoverTxId })).digest('hex')
+  return { v2, legacyEntryRoots: roots, cutoverTxId, digest }
+}
+
+function legacyEntryRoots(disk: StoredConfig, account: CloudAccountConfig | undefined): string[] {
+  if (disk.vaultRegistryRecoveryPending) throw new Error('amadeus-config-unreadable')
+  const roots = entrySyncListStrict(account?.entrySync).map(entry => entry.vaultRoot)
+  if (roots.some(root => !path.isAbsolute(root) || root.includes('\0'))) throw new Error('amadeus-config-malformed')
+  return roots
+}
+
+/** 只读旧条目根。认领和交接在配置队列内直接用 legacyEntryRoots,不能等自己的写。 */
+export async function readLegacyEntryRoots(accountId: string): Promise<string[]> {
+  await writes
+  const disk = await storedConfigStrict()
+  return legacyEntryRoots(disk, strictCloudAccounts(disk)[cloudAccountNamespace(accountId)])
+}
+
+/** Read V2 and the registry from one queued snapshot. The legacy mask lasts only while .owned is true. */
+export function foldLegacySyncOwnership(accountId: string): Promise<SyncOwnershipV2 | null> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    const disk = await storedConfigStrict(false)
+    const account = strictCloudAccounts(disk)[cloudAccountNamespace(accountId)]
+    const stored = storedOwnership(account)
+    // The ledger may already have moved. Never include roots registered after that move.
+    if (!contentSyncOwnedStrict(accountId)) return stored ?? null
+    return legacySyncOwnership(legacyEntryRoots(disk, account), stored)
+  })
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
 /** 卡三 §6.2 第 3 步(ownership.handoverHuman):human 记成 content、交接代次 +1,一次落盘;回新代次。
- *  在写队列里严格读盘(读不出 / 形状不对就抛、不写);别的字段(库根、镜像、退役位)原样。不是当前账号就抛 account_changed。 */
+ *  在写队列里严格读盘(读不出 / 形状不对就抛、不写),把仍生效的全局遮罩并入 V2。不是当前账号就抛 account_changed。 */
 export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<number> {
   const work = writes.then(async () => {
     if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
@@ -255,11 +349,90 @@ export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<num
     const key = cloudAccountNamespace(accountId)
     const accounts = strictCloudAccounts(disk)
     const account: CloudAccountConfig = { ...accounts[key] }
-    const cur = storedOwnership(account) ?? defaultSyncOwnership()
+    // 和 ownership.get 同一个旧认领,但根从写队列里这份底稿取,不能重读缓存或等自己的写。
+    const stored = storedOwnership(account)
+    const cur = contentSyncOwnedStrict(accountId)
+      ? legacySyncOwnership(legacyEntryRoots(disk, account), stored)
+      : stored ?? defaultSyncOwnership()
     const generation = (cur.humanGeneration ?? 0) + 1
     account.syncOwnershipV2 = { ...cur, human: 'content', humanGeneration: generation }
     await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })
     return generation
+  })
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
+/**
+ * G1 cutover commit (legacyCutoverHost.commit): human → 'content', humanGeneration + 1, mirror → 'off' (written explicitly)
+ * and cutoverTxId = txId, all in ONE config write through the write queue. Idempotent on the marker written by that same rename:
+ * the disk already carrying cutoverTxId === txId answers with its stored generation and writes nothing.
+ * Another txId on disk → legacy-cutover-tx-conflict. CAS: the disk generation must still be expectedGeneration
+ * (else generation_conflict). Strict read; unreadable / malformed throws without writing. Not the current account → account_changed.
+ */
+export function commitLegacyCutoverOwnership(
+  accountId: string,
+  txId: string,
+  opts: { expectedGeneration: number; entryRoots: readonly string[] },
+): Promise<number> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    if (typeof txId !== 'string' || !txId) throw new Error('legacy-cutover-invalid-tx')
+    const disk = await storedConfigStrict()
+    const key = cloudAccountNamespace(accountId)
+    const accounts = strictCloudAccounts(disk)
+    const account: CloudAccountConfig = { ...accounts[key] }
+    const stored = storedOwnership(account)
+    if (stored?.cutoverTxId === txId) {
+      if (stored.human !== 'content' || stored.mirror !== 'off' || !stored.humanGeneration) throw new Error('legacy-cutover-marker-inconsistent')
+      return stored.humanGeneration
+    }
+    if (stored?.cutoverTxId !== undefined) throw new Error('legacy-cutover-tx-conflict')
+    const cur = contentSyncOwnedStrict(accountId)
+      ? legacySyncOwnership(legacyEntryRoots(disk, account), stored)
+      : stored ?? defaultSyncOwnership()
+    if ((cur.humanGeneration ?? 0) !== opts.expectedGeneration) throw new Error('generation_conflict')
+    if (opts.entryRoots.some((r) => typeof r !== 'string' || !path.isAbsolute(r))) throw new Error('invalid syncOwnershipV2')
+    const entryRoots = [...new Set([...cur.entryRoots, ...opts.entryRoots.map(canonRoot)])]
+    const generation = (cur.humanGeneration ?? 0) + 1
+    account.syncOwnershipV2 = { ...cur, entryRoots, human: 'content', mirror: 'off', humanGeneration: generation, cutoverTxId: txId }
+    await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })
+    return generation
+  })
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
+/** Settle the off path while preserving the effective legacy masks and the existing Human claim. */
+export function markLegacyCutoverRelease(accountId: string, txId: string): Promise<void> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    if (!txId) throw new Error('legacy-cutover-invalid-tx')
+    const disk = await storedConfigStrict(false)
+    const accounts = strictCloudAccounts(disk)
+    const key = cloudAccountNamespace(accountId)
+    const account = { ...accounts[key] }
+    const stored = storedOwnership(account)
+    if (stored?.cutoverTxId === txId) {
+      if (stored.mirror !== 'off') throw new Error('legacy-cutover-marker-inconsistent')
+    } else {
+      if (stored?.cutoverTxId !== undefined) throw new Error('legacy-cutover-tx-conflict')
+      if (!contentSyncOwnedStrict(accountId)) throw new Error('legacy-cutover-release-unclaimed')
+      account.syncOwnershipV2 = { ...legacySyncOwnership(legacyEntryRoots(disk, account), stored), cutoverTxId: txId }
+      const written = await replaceStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } },
+        () => currentCloudAccountId() === accountId && contentSyncOwnedStrict(accountId))
+      if (!written) throw new Error('legacy-cutover-release-stale')
+    }
+    // The ledger can only be rewritten after the marker survives a restart.
+    const file = configFile()
+    const fd = await fs.open(file, 'r+')
+    try { await fd.sync() } finally { await fd.close() }
+    try {
+      const dir = await fs.open(path.dirname(file), 'r')
+      try { await dir.sync() } finally { await dir.close() }
+    } catch (error) {
+      if (process.platform !== 'win32') throw error
+    }
   })
   writes = work.then(() => {}, () => {})
   return work
@@ -396,6 +569,22 @@ function allEntrySyncFrom(stored: StoredConfig, accounts = strictCloudAccounts(s
     throw new Error('amadeus-config-malformed')
   }
   return [stored, legacy, ...extras, ...Object.values(accounts)].flatMap((owner) => entrySyncListStrict(owner?.entrySync))
+}
+
+// Recovery must use the raw registry, before account selection, masking,
+// removal of missing vaults or realpath de-duplication.
+export function recoveryVaultRoots(raw: unknown): { roots: string[]; contentVault?: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('amadeus-config-malformed')
+  const stored = raw as StoredConfig
+  if (stored.vaultRegistryRecoveryPending || !validVaultRegistry(stored)) throw Error('amadeus-config-unreadable')
+  const accounts = strictCloudAccounts(stored)
+  const roots = allEntrySyncFrom(stored, accounts).map(e => e.vaultRoot)
+  for (const owner of [stored, stored.legacyCloudState, ...legacyExtras(stored)!, ...Object.values(accounts)]) {
+    if (owner) roots.push(...(storedOwnership(owner)?.entryRoots ?? []))
+  }
+  for (const v of stored.vaults ?? []) roots.push(v.root)
+  for (const root of [stored.lastVault, stored.localVault, stored.syncVault]) if (root !== undefined) roots.push(root)
+  return { roots, contentVault: syncVaultRoot(stored) }
 }
 
 /** 一次严格读的快照(旧 remotesync 用,H3):当前账号那份配置(同 readConfig 的形状),加上盘上**所有**条目同步登记 ——
@@ -550,6 +739,8 @@ export function adoptLegacyCloudState(
       }
       const [entry] = normalized
       if (!entry || !normalized.every((candidate) => isDeepStrictEqual(candidate, entry))) continue
+      // The config write below would be refused for a Q-reserved root: decide before moving the shadow, not after.
+      if (legacyCutoverWouldRefuse(key, root, stored)) continue
       if (shadow === 'matching') {
         if (!renameShadow) continue
         const from = `amadeus-sync-entry-${hash}`
@@ -637,6 +828,69 @@ async function writeStored(out: StoredConfig): Promise<void> {
   await replaceStored(out)
 }
 
+/** G1 admission: entry-sync registrations as (owner, canonical root). Owner = the cloudAccounts key, or one account-less owner
+ *  for the top-level fields, legacyCloudState and legacyCloudStateExtra. Lenient: shapes it can't read contribute nothing
+ *  (on the disk side that means "not existing yet" = the strict direction). */
+function entryRegistrations(stored: unknown): Array<{ key: string; root: string }> {
+  const out: Array<{ key: string; root: string }> = []
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return out
+  const s = stored as StoredConfig
+  const add = (owner: string, account: unknown) => {
+    const list = (account as CloudAccountConfig | null | undefined)?.entrySync
+    if (!Array.isArray(list)) return
+    for (const row of list) {
+      const root = (row as { vaultRoot?: unknown } | null)?.vaultRoot
+      if (typeof root === 'string' && root) out.push({ key: JSON.stringify([owner, canonRoot(root)]), root })
+    }
+  }
+  add('none', s)
+  add('none', s.legacyCloudState)
+  if (Array.isArray(s.legacyCloudStateExtra)) for (const extra of s.legacyCloudStateExtra) add('none', extra)
+  const accounts = s.cloudAccounts
+  if (accounts && typeof accounts === 'object' && !Array.isArray(accounts)) for (const [k, a] of Object.entries(accounts)) add(`account:${k}`, a)
+  return out
+}
+
+/** Q present? lstat only; an lstat error other than "no entry" counts as present (the Q read then fails closed). */
+function legacyCutoverQPresent(): boolean {
+  try { return !!lstatSync(legacyCutoverRootsPath(), { throwIfNoEntry: false }) } catch { return true }
+}
+
+/** Synchronous (no await): reject a write that adds an entry-sync registration overlapping a root reserved in Q, or naming the
+ *  same directory by identity under another path, compared with the config on disk right now. Rows already on disk stay
+ *  allowed (bump / cutover commit must still write).
+ *  Unreadable Q throws legacy-cutover-roots-unreadable (never treated as empty). */
+function admitLegacyCutoverReservations(out: StoredConfig, file: string): void {
+  const reserved = readLegacyCutoverRoots()?.roots ?? []
+  if (!reserved.length) return
+  // Only a missing file counts as empty; any other read / parse failure refuses the write (a failed read is not "no rows").
+  let disk: unknown = {}
+  try { disk = JSON.parse(readFileSync(file, 'utf8')) } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error('legacy-cutover-config-unreadable')
+  }
+  const existing = new Set(entryRegistrations(disk).map((r) => r.key))
+  for (const r of entryRegistrations(out)) {
+    if (refusedRegistration(r, existing, reserved)) throw new Error('legacy-cutover-root-reserved')
+  }
+}
+
+/** The admission rule itself: a registration not already on disk that overlaps a Q-reserved root, or is (or sits in) a reserved
+ *  directory by identity, is refused. */
+function refusedRegistration(r: { key: string; root: string }, existing: Set<string>, reserved: readonly LegacyCutoverReservation[]): boolean {
+  return !existing.has(r.key) && (hasUnlocatedReservation(reserved) || overlapsReserved(r.root, reserved.map((x) => x.root)) || sameReservedDirectory(r.root, reserved))
+}
+
+/** Pre-check for adoptLegacyCloudState: would replaceStored refuse registering `root` under account `key`, against `disk`?
+ *  Same rule as admitLegacyCutoverReservations; an unreadable Q counts as refused (fail closed). */
+function legacyCutoverWouldRefuse(key: string, root: string, disk: unknown): boolean {
+  if (!legacyCutoverQPresent()) return false
+  let reserved: LegacyCutoverReservation[]
+  try { reserved = readLegacyCutoverRoots()?.roots ?? [] } catch { return true }
+  if (!reserved.length) return false
+  const existing = new Set(entryRegistrations(disk).map((r) => r.key))
+  return refusedRegistration({ key: JSON.stringify([`account:${key}`, canonRoot(root)]), root }, existing, reserved)
+}
+
 async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Promise<boolean> {
   const cached = canCommit ? normalizeStored({ ...out }) : out
   const file = configFile()
@@ -645,16 +899,24 @@ async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Prom
   let committed = false
   try {
     await fs.writeFile(tmp, JSON.stringify(out, null, 2), 'utf8')
-    if (canCommit) {
+    return await publishSyncRootConfig(async () => {
+      // Q present: admission, the caller's final check and the rename in one synchronous stretch (no await between them).
+      // Admission runs before canCommit so a callback with side effects never sees "true" for a write that is then refused.
+      const qPresent = legacyCutoverQPresent()
+      if (qPresent) admitLegacyCutoverReservations(out, file)
       // No event-loop gap between the final check and the guarded commit.
-      if (!canCommit()) return false
-      renameSync(tmp, file)
-    } else {
-      await fs.rename(tmp, file)
-    }
-    committed = true
-    commitCache(cached)
-    return true
+      if (canCommit && !canCommit()) return false
+      if (qPresent) {
+        renameSync(tmp, file)
+      } else if (canCommit) {
+        renameSync(tmp, file)
+      } else {
+        await fs.rename(tmp, file)
+      }
+      committed = true
+      commitCache(cached)
+      return true
+    })
   } finally {
     if (!committed) await fs.rm(tmp, { force: true }).catch(() => {})
   }
@@ -840,7 +1102,7 @@ export function quarantineCorruptConfig(): Promise<string | null> {
     try { raw = await fs.readFile(file, 'utf8') } catch { return null } // 读不了 / 没有:不是「内容坏了」
     if (!brokenContent(raw)) return null
     const to = `${corruptConfigPrefix(file)}${new Date().toISOString().replace(/[:.]/g, '-')}`
-    try { await fs.rename(file, to) } catch { return null }
+    try { await publishSyncRootConfig(() => fs.rename(file, to)) } catch { return null }
     commitCache({ vaultRegistryRecoveryPending: true })
     return path.basename(to)
   })

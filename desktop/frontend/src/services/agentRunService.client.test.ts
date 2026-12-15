@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startRun } from './agentRunService'
+import { checkRunReceipt, startRun } from './agentRunService'
 import { connectionTarget } from './engine/targets'
 import { __resetClientSurfacesForTest, registerClientSurface } from './clientSurfaces'
 import { uiRendererCapabilities } from './uiRendererCapabilities'
@@ -17,7 +17,7 @@ const cfg = {
 
 async function sentBody(): Promise<any> {
   await startRun(connectionTarget(cfg), { sessionId: 's', message: 'hello' })
-  const init = vi.mocked(fetch).mock.calls[0]?.[1]
+  const init = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/agent/runs'))?.[1]
   return JSON.parse(String(init?.body || '{}'))
 }
 
@@ -30,6 +30,16 @@ describe('startRun client tag', () => {
   })
 
   afterEach(() => { vi.unstubAllGlobals(); __resetClientSurfacesForTest() })
+
+  it('includes retry_of only when looking up a retry receipt', async () => {
+    await checkRunReceipt(connectionTarget(cfg), 's', 'id', 'failed-run')
+    await checkRunReceipt(connectionTarget(cfg), 's', 'id')
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter(url => url.includes('/runs/receipt?'))
+    expect(urls).toEqual([
+      expect.stringContaining('session_id=s&client_request_id=id&retry_of=failed-run'),
+      expect.stringMatching(/session_id=s&client_request_id=id$/),
+    ])
+  })
 
   it.each([
     [{ cloudWeb: true }, 'web/'],
@@ -55,7 +65,7 @@ describe('startRun client tag', () => {
   it('移动端只报原生卡能力:不报 HTML 卡库与小组件，也不发 app 卡目录(#1085)', async () => {
     vi.stubGlobal('window', { tangu: { mobile: true } })
     const body = await sentBody()
-    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', ...uiRendererCapabilities('mobile')])
     expect(body).not.toHaveProperty('ui_cards')
   })
 

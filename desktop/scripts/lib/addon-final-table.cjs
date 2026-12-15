@@ -66,10 +66,13 @@ const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:�
 const ADAPTER_IDS = range('AD', 1, 7)
 
 /** 第 2 期第 6 步(2026-12-11):让 Tangu 适配那一段(`--only rebase`,整套也跑)。整套时核用例集合用。 */
-const REBASE_IDS = [...range('RB', 1, 14), 'RBO1']
+const REBASE_IDS = [...range('RB', 1, 14), 'RBO1', 'RBG1', 'RBG2']
 
 /** 12-11:引擎晚起时的汇总信那一段(`--only letter`,整套也跑;LT0 是夹具)。整套时核用例集合用。 */
 const LETTER_IDS = range('LT', 0, 3)
+
+/** 第 3 期 C5(2026-12-11):已并入原版那一段(`--only absorbs`,整套也跑;AB0 是夹具,ABE 是英文界面那一遍)。整套时核用例集合用。 */
+const ABSORBS_IDS = [...range('AB', 0, 8), ...range('ABE', 1, 3), ...range('ABE', 6, 8)]
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -96,6 +99,7 @@ const UNIT_FILES = {
   // 第 2 期第 3 步(2026-12-09):换版前先查(渲染层)、「先别更新」的落盘与换上(主进程商店更新器)
   preswap: ['desktop', 'frontend/src/amadeus/plugins/addons/preswap.test.ts'],
   marketUpdates: ['desktop', 'electron/marketPluginUpdates.test.ts'],
+  marketUpdateFaults: ['desktop', 'electron/marketPluginUpdates.faults.test.ts'],
   // 第 2 期第 4 步(2026-12-09):拓展自带的样例 —— 格式与比对、命令的返回值(共用)、主进程的运行器、样例自己的沙箱槽位、渲染层的先扣着再启用、plugin_sandbox 工具
   samplesShared: ['desktop', 'shared/addonSamples.test.ts'],
   samplesRunner: ['desktop', 'electron/addonSamples.test.ts'],
@@ -116,6 +120,9 @@ const UNIT_FILES = {
   sampleStep: ['desktop', 'frontend/src/sandbox/sandboxSampleStep.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
+  // 第 3 期 C5(2026-12-11):已并入原版 —— 主进程的判定(读 absorbs、算摘要)、渲染层的停 / 恢复 / 信
+  absorbsMain: ['desktop', 'electron/addonAbsorbs.test.ts'],
+  absorbs: ['desktop', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts'],
 }
 /** 单测匹配:文件 + describe 里的一段字(d)+ 测试标题里的一段字(t);至少 min 条、条条 passed。 */
 const u = (f, t, opts = {}) => ({ f, t, d: opts.d ?? null, min: opts.min ?? 1 })
@@ -290,7 +297,7 @@ const CLAUSES = [
   ] },
   { n: 18, text: '(第 2 期第 3 步)换版前先查,和按插件的「有拓展对不上时先别更新」', parts: [
     { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
-      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
+      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本的同一结论只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
         u('preswap', '这一轮没落定'), u('preswap', '暂存了更新的版本'), u('preswap', '换上了'), u('preswap', '暂存包这次读不到'), u('preswap', '设置页那行提示'),
         u('marketUpdates', 'stagedPlugin reads only the package staged'), u('marketUpdates', 'stagedPlugin reports the app gate')] },
     { text: '(第 2 期第 3 步)按插件「有拓展对不上时先别更新」(缺省关):开着且有会停 → 记进 state.json、下次启动不换上,只认记下的那一版;不再有会停自动放行、「不知道」不放;「仍然更新」;退回不挡;插件拓展关着时什么都不挡',
@@ -318,19 +325,29 @@ const CLAUSES = [
     { text: '(第 2 期第 4 步补)样例子进程里的系统对话框、页面 alert / confirm / prompt 与 <input type=file> 当场按「用户取消」答,不等、不显示',
       smoke: ['V32'], units: [u('sandboxChild', '消息框按「用户取消」答')] },
   ] },
+  { n: 20, text: '(第 3 期 C5)已并入原版:原插件新版的 absorbs 按摘要认本机那份拓展', parts: [
+    { text: '(第 3 期 C5)没改过(摘要相同)→ 宿主停用它(不卸、不删、不拨开关),设置页「已并入原版」+「移除」「仍然启用」,汇总信说一句;再启动一开始就不起来、不再发信',
+      smoke: ['AB1', 'AB3', 'AB4', 'ABE1', 'ABE3'], units: [u('absorbs', '相同 → 停用'), u('absorbs', '「仍然启用」'), ud('absorbsMain', 'checkAddonAbsorbed', 4)] },
+    { text: '(第 3 期 C5)改过(摘要不同)→ 不动,只提示「原版这一版已经有类似的功能」;算不出来 / 前缀不认识 / 清单读不到 / 问不到 = 不知道:什么都不做',
+      smoke: ['AB2', 'ABE2'], units: [u('absorbs', '不同(本机改过)'), u('absorbs', '不知道'), u('absorbs', '这次问不到'), u('absorbsMain', 'unknown')] },
+    { text: '(第 3 期 C5)退回不带 absorbs 的旧版自动恢复(只恢复宿主停的,用户自己关的照旧关着);适配拓展任一边声明并入就停、写明是哪一边;汇总信不为同一次换版发两封',
+      smoke: ['AB5'], units: [u('absorbs', '退回不带 absorbs'), ud('absorbs', '④ 适配拓展', 1), u('absorbs', '同一次换版不再发一封')] },
+  ] },
 ]
 
 // ───────────────────────────── 单测执行 ─────────────────────────────
 function runVitest(cwd, files, outFile) {
   const bin = path.join(cwd, 'node_modules', 'vitest', 'vitest.mjs') // 用 node 跑入口:Windows 上 .bin/vitest 是 shell 垫片,不能直接 spawn
   fs.rmSync(outFile, { force: true })
-  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
+  // Windows 上这些测试会并行操作真实目录、链接和压缩包。限制文件并发，避免文件系统拥堵吃掉用例的超时窗口。
+  const workers = process.platform === 'win32' ? ['--maxWorkers=2'] : []
+  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...workers, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
   fs.writeFileSync(`${outFile}.log`, `${r.stdout || ''}\n${r.stderr || ''}`)
   let json
   try { json = JSON.parse(fs.readFileSync(outFile, 'utf8')) } catch (e) { return { error: `vitest 没写出 JSON(退出码 ${r.status}${r.error ? ' / ' + r.error.message : ''}),见 ${outFile}.log`, tests: [] } }
   const tests = []
   for (const tr of json.testResults || []) {
-    const rel = path.relative(cwd, tr.name)
+    const rel = path.relative(cwd, tr.name).split(path.sep).join('/')
     if (!tr.assertionResults?.length && tr.status === 'failed') tests.push({ file: rel, title: '(文件没跑起来)', d: '', status: 'failed', message: String(tr.message || '').slice(0, 300) })
     for (const a of tr.assertionResults || []) tests.push({ file: rel, title: a.title, d: (a.ancestorTitles || []).join(' > '), status: a.status })
   }
@@ -578,7 +595,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...LETTER_IDS, ...Object.values(V_SLOTS).flat()])]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...LETTER_IDS, ...ABSORBS_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -661,7 +678,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, LETTER_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, LETTER_IDS, ABSORBS_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(

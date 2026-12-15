@@ -47,6 +47,7 @@ export async function createEmbeddedHost(cfg: EmbeddedHostConfig): Promise<{ hos
       return r.rows as unknown as T;
     },
     getDbType: () => 'postgres',
+    isPGlite: true,
     getNowSql: () => 'CURRENT_TIMESTAMP',
     getDateSql: (column: string) => `DATE(${column})`,
     getDateSubSql: (days: number) => `CURRENT_DATE - INTERVAL '${days} days'`,

@@ -1,7 +1,19 @@
 /* 沙箱窗口的标识与操作(SandboxChrome.tsx)。只在插件沙箱那份 Forsion 里挂。
  * 一行标识 + 按钮进右上角浮钮组(引擎 .dv-edge-accessory,标签头按整宽让位);宽度压到 ~220px:插件名截断、重置 / 报告只留图标。 */
 .sbx-chrome-row { display: flex; align-items: center; gap: 4px; height: 24px; font-family: var(--font-ui); font-size: var(--ui-font-meta); }
-.sbx-float { position: fixed; top: 4px; right: 12px; z-index: var(--z-window-float, 60); -webkit-app-region: no-drag; } /* 只在手机界面预览里(没有浮钮组) */
+/* 手机预览没有桌面的停靠区。给 24px 工具条和上下各 4px 单独留一行，
+   让单列壳的标签、更多按钮和视图一起下移。设备框和裸壳都使用同级的浮条。 */
+.shell-host:has(~ .sbx-float) .mb-shell { top: 32px; }
+.sbx-float {
+  position: fixed;
+  top: 4px;
+  right: 12px;
+  max-width: calc(100% - 24px);
+  z-index: var(--z-window-float, 60);
+  -webkit-app-region: no-drag;
+}
+.sbx-float .sbx-pill, .sbx-float .sbx-pill > span { min-width: 0; }
+.sbx-float :is(.sbx-pill > svg, .sbx-ibtn, .sbx-cbtn) { flex-shrink: 0; }
 .sbx-pill {
   display: inline-flex;
   align-items: center;
@@ -56,6 +68,7 @@
   animation: ui-menu-enter var(--menu-enter-duration) var(--menu-enter-ease);
   -webkit-app-region: no-drag;
 }
+.sc-device .sbx-pop { overflow: auto; }
 .sbx-pop textarea {
   min-height: 72px;
   resize: vertical;
@@ -76,7 +89,7 @@
 .sbx-rcpt-head > svg { flex: none; }
 .sbx-rcpt-head > svg.ok { color: var(--accent-ink, var(--accent)); }
 .sbx-rcpt-head > svg.bad { color: var(--danger); }
-.sbx-rcpt-body { color: var(--text-muted); line-height: 1.55; }
+.sbx-rcpt-body { color: var(--text-muted); line-height: 1.55; overflow-wrap: anywhere; }
 .sbx-linkbtn { margin-right: auto; padding: 0 2px; border: none; background: none; color: var(--text-faint, var(--text-muted)); font: inherit; cursor: pointer; }
 .sbx-linkbtn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .sbx-cbtn.is-on { background: var(--menu-hover, var(--bg-hover)); }

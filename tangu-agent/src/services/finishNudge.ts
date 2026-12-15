@@ -30,3 +30,17 @@ export function completionAuditNotice(todosText: string): string {
     '\n</completion_audit>'
   );
 }
+
+// Ordered like the existing finish gates. Only the shadow comparison shares a
+// budget. It never appends a prompt or consumes a live gate's one-shot flag.
+export type FinishCheck = 'audit' | 'plan' | 'visual' | 'action' | 'creation';
+export type FinishCandidates = Partial<Record<FinishCheck, boolean>>;
+
+export function finishCandidates(checks: FinishCandidates): FinishCheck[] {
+  return (['audit', 'plan', 'visual', 'action', 'creation'] as const).filter(key => checks[key]);
+}
+
+/** A reply can justify stopping. It cannot certify an effect or authorize more work. */
+export function waitingForUser(reply: string): boolean {
+  return /(?:待|等待|等你|请你?|需要你|等您|需要您).{0,12}(?:批准|审批|确认|授权|选择|点击|点卡|同意)|(?:权限|授权|审批).{0,6}(?:被拒|拒绝|不足)|\b(?:awaiting|waiting for|pending|needs?|requires?|please)\s+(?:(?:the|your|user|you to)\s+){0,2}(?:approval|permission|authorization|confirmation|approve|confirm|choose|click)\b|\b(?:permission|access|approval) denied\b/i.test(reply);
+}

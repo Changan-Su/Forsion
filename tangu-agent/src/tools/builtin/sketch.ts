@@ -190,7 +190,7 @@ export type SketchTurnSignal = {
   section: string;
 };
 
-const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
+export const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
 const SKETCH_EXPLICIT_RE = /(?:画|绘制|生成|做|给我|用)[^。！？\n]{0,48}(?:图|图表|示意图|架构图|流程图|时序图|关系图|时间线|看板|可视化|sketch)|(?:请|帮我)?可视化|\b(?:draw|visuali[sz]e|make|create|render|show)\b.{0,32}\b(?:chart|diagram|flowchart|timeline|wireframe|mockup|visual|sketch)\b|\b(?:diagram|flowchart|wireframe)\s+(?:this|it|the)\b/i;
 // A changing condition plus an outcome question is a presentation cue. Neither a subject
 // name nor a change verb alone decides whether there is anything spatial to display.
@@ -208,6 +208,19 @@ const SKETCH_ACTIONABLE_RE = /(?:行程|攻略|日程|安排|清单|采购|准�
 const SKETCH_ACTIONABLE_SKIP_RE = /(?:修复|改代码|重构|编译|报错|调试|翻译|译成|润色|改写|校对|总结|概括|摘要)|(?:解释|讲解|分析|看看|读)[^。！？\n]{0,12}(?:代码|函数|脚本)|\b(?:fix|refactor|compile|typecheck|unit test|bug|debug|translate|proofread|rewrite|rephrase|paraphrase|summari[sz]e)\b|\b(?:explain|review|walk me through|go through)\b[^.?!\n]{0,40}\b(?:code|function|class|script|diff|commit)\b|\.(?:[cm]?[jt]sx?|py|rs|go|java|swift)\b/i;
 const SKETCH_CODE_FOCUS_RE = /(?:修复|改代码|重构|实现|写代码|编译|测试|报错)|\b(?:fix|refactor|implement|code|function|class|compile|typecheck|unit test|bug)\b|\.(?:[cm]?[jt]sx?|py|rs|go|java|swift)\b/i;
 
+export function changingConditions(text: string): boolean {
+  return VARY_CONDITION_RE.test(text) && ASK_EFFECT_RE.test(text) && !SPECIFIC_FORMAT_RE.test(text) && !SKETCH_ACTIONABLE_SKIP_RE.test(text) && !SKETCH_CODE_FOCUS_RE.test(text);
+}
+
+/** Both generations of turn hints ignore code samples before matching the request. */
+export function sketchRequestText(message: string): string {
+  return String(message || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * 本轮视觉信号:常驻段负责通识,这里用很窄的语义启发式给当前请求一次额外提醒。
  * 不返回用户原文,不做 LLM 分类器,不因文中单个数字或代码里的 compare 误触发。
@@ -218,11 +231,7 @@ const SKETCH_CODE_FOCUS_RE = /(?:修复|改代码|重构|实现|写代码|编译
 export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false, html = true, data = false): SketchTurnSignal | undefined {
   if (!html && !nativeUi) return undefined;
   const tool = nativeUi ? '`intelligent_ui` or `intelligent_ui_html`' : '`intelligent_ui_html`';
-  const text = String(message || '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`\n]+`/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const text = sketchRequestText(message);
   if (!text || SKETCH_OPTOUT_RE.test(text)) return undefined;
 
   if (SKETCH_EXPLICIT_RE.test(text)) {
@@ -237,7 +246,7 @@ export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'aut
   // less:只认明确要求;隐式信号(比较 / 流程 / 数据形状)不再提醒,收尾补催也随之缺席(它只看这个信号)。
   if (visuals === 'less') return undefined;
 
-  if (html && VARY_CONDITION_RE.test(text) && ASK_EFFECT_RE.test(text) && !SPECIFIC_FORMAT_RE.test(text) && !SKETCH_ACTIONABLE_SKIP_RE.test(text) && !SKETCH_CODE_FOCUS_RE.test(text)) {
+  if (html && changingConditions(text)) {
     return {
       kind: 'implicit',
       section: '## Changing conditions in this question\n' +

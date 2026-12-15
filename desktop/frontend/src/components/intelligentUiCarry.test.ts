@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { cardCarryOf, continues } from './intelligentUiCarry'
+import { cardCarryOf, changedBlockIds, continues } from './intelligentUiCarry'
 import { forgetUICardsSent, markUICardsSent, pendingUICards, uiCardSignature, uiCardState } from './intelligentUiSnapshot'
 import { emptyUIState, uiStateKey, writeUIState } from './intelligentUiState'
 import { withUICarry } from '../tangu/store/tanguSlice'
@@ -23,6 +23,77 @@ const chat = (answer: Partial<UiMessage>[], carry: UiMessage['uiCarry'] = { card
 ]
 const old = (l: UiMessage[]) => cardCarryOf(l, 'a1', 'c1', WEEK)
 const fresh = (l: UiMessage[], d = REST, call = 'c2') => cardCarryOf(l, 'a2-0', call, d)
+
+describe('confirmed chat versions (#1097 step 3)', () => {
+  it('compares block content by id, ignoring position, removed blocks and object property order', () => {
+    const revised = doc('next', [list('day3', ['Mock exam']), list('day2', ['Diagonalise', 'Review again']), list('extra', ['Practice'])])
+    const reordered = { ...revised, blocks: revised.blocks.map(({ id, ...b }) => ({ ...b, id })) }
+    expect(changedBlockIds(WEEK, reordered)).toEqual(['day2', 'extra'])
+    expect(changedBlockIds(WEEK, WEEK)).toEqual([])
+    expect(changedBlockIds(WEEK, doc('swap', [{ kind: 'text', id: 'day2', markdown: 'Review' }]))).toEqual(['day2'])
+  })
+  it('folds only the superseded key even with identical call and document ids', () => {
+    const rows = chat([{ status: 'done', toolEvents: [ev('c1', WEEK)] }, { status: 'done', content: 'Finished' }])
+    const a = cardCarryOf(rows, 'a1', 'c1', WEEK, 's')
+    expect(a?.version).toEqual({ revision: 1, latest: { key: uiStateKey('s:a2-0', 'c1', 'week'), messageId: 'a2-0', revision: 2 } })
+    expect(fresh(rows, WEEK, 'c1')?.version).toEqual({ revision: 2, changed: [] })
+  })
+  it('targets the latest version from both older cards, comparing only to the direct base', () => {
+    const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }])
+    const third = doc('next', [list('tomorrow', ['Summary', 'Quick review']), list('day2', ['Updated']), list('day3', ['Mock exam'])])
+    rows.push(
+      { id: 'u3', role: 'user', content: 'revise', timestamp: 5, uiCarry: { cards: [{ ...receipt, callId: 'c2', documentId: REST.id, done: 0, doneLabels: [] }] } },
+      { id: 'a3', role: 'assistant', content: '', timestamp: 6, status: 'done', toolEvents: [ev('c3', third)] },
+    )
+    const latest = { key: uiStateKey(':a3', 'c3', third.id), messageId: 'a3', revision: 3 }
+    expect(old(rows)?.version).toEqual({ revision: 1, latest })
+    expect(fresh(rows)?.version).toEqual({ revision: 2, latest })
+    expect(cardCarryOf(rows, 'a3', 'c3', third)).toMatchObject({ version: { revision: 3, changed: ['day2'] }, from: { done: 0 } })
+    const cut = [...rows.slice(0, -1), { ...rows.at(-1)!, status: 'stopped' as const }]
+    expect(old(cut)?.version?.latest?.revision).toBe(2)
+    expect(fresh(cut)?.version?.latest).toBeUndefined()
+  })
+  it('keeps the previous checks editable on an unfinished or failed turn even after a successful draw', () => {
+    const success = { status: 'done' as const, toolEvents: [ev('c2', REST)] }
+    for (const rows of [
+      ...(['streaming', 'stopped', 'error'] as const).map(status => chat([{ ...success, status }])),
+      chat([success, { role: 'user', content: '<turn_interrupted>' }]),
+      chat([{ status: 'done', toolEvents: [ev('c2', REST, { isError: true })] }]),
+      chat([success], { cards: [], unconfirmed: [receipt] }),
+      chat([success], { cards: [] }),
+      chat([{ ...success, toolEvents: [ev('c2', REST), ev('c3', REST)] }]),
+    ]) {
+      expect(old(rows)?.version).toBeUndefined()
+      expect(fresh(rows)?.version).toBeUndefined()
+    }
+  })
+  it('can show the version without claiming a tick count for an inputs-only receipt', () => {
+    const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }], { cards: [{ ...receipt, lists: 0, done: 0, total: 0, doneLabels: [] }] })
+    expect(fresh(rows)?.version).toEqual({ revision: 2, changed: ['tomorrow'] })
+    expect(fresh(rows)?.from?.messageId).toBe('a1')
+    expect(fresh(rows)?.from?.done).toBeUndefined()
+  })
+  it('does not lock a plan after a refused done, even with a successful tool result', () => {
+    for (const rows of [
+      chat([{ status: 'done', refused: true, toolEvents: [ev('c2', REST)] }]),
+      chat([{ status: 'done', toolEvents: [ev('c2', REST)] }, { status: 'done', refused: true }]),
+    ]) {
+      expect(old(rows)?.version).toBeUndefined()
+      expect(fresh(rows)?.version).toBeUndefined()
+    }
+  })
+  it('keeps a desktop plan editable when the new version is a saved widget without a chat anchor', () => {
+    const result = 'Rendered. Saved widget "Plan" (id w_plan, rev 1, saved to you)'
+    const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST, { result })] }])
+    expect(old(rows)?.status?.continued).toBe(true)
+    expect(old(rows)?.version).toBeUndefined()
+    expect(fresh(rows)?.version).toBeUndefined()
+  })
+  it('does not fall back to a message-only link for a missing card address', () => {
+    const rows = chat([{ id: '', status: 'done', toolEvents: [ev('c2', REST)] }])
+    expect(old(rows)?.version).toBeUndefined()
+  })
+})
 
 describe('carried card state (#1097 step 2)', () => {
   it('follows the answer on the carried card: pending, then continued below', () => {

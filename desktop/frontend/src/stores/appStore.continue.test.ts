@@ -70,6 +70,8 @@ describe('continue after a failed turn', () => {
       { id: 'r1', role: 'user', content: TURN_RESUME_MARKER, timestamp: 3, status: 'done' },
       { id: 'a2', role: 'assistant', content: '', timestamp: 4, status: 'error', error: 'boom' },
     ] } })
+    service.list.mockResolvedValue(failed)
+    service.branch.mockResolvedValue({ id: 'backup', title: 'Previous' })
     await useApp.getState().retry('s')
     await vi.advanceTimersByTimeAsync(0)
     expect(service.del).toHaveBeenCalledWith(expect.anything(), 's', ['u1', 'a1', 'r1', 'a2'])

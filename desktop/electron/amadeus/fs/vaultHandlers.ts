@@ -4,7 +4,7 @@
 import { promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { IPC, type DbReadResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
+import { IPC, type DbFindResult, type DbReadResult, type DbWriteCasResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
 import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
@@ -33,6 +33,12 @@ import type { WorkFolderMigration } from '@amadeus-shared/ipc'
 const nowIso = (): string => new Date().toISOString()
 function dbVersion(text: string): string {
   return createHash('sha1').update(text).digest('hex').slice(0, 16)
+}
+/** The table a `db:write-cas` is bound to (4th argument `{ table }`), or null for an ordinary CAS. The queueing wrapper
+ *  and the handler read it through this one function, so they can never disagree about which writes are bound. */
+const boundTable = (opts: unknown): string | null => {
+  const table = (opts as { table?: unknown } | null | undefined)?.table
+  return typeof table === 'string' && table ? table : null
 }
 
 /** Unit 设备页(unitWeb /vault/*)拿到的本地 vault 面:同一套 handler,HTTP RPC 起源。 */
@@ -112,7 +118,11 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   const handle: VaultHandlerDependencies['handle'] = (channel, fn) => {
     deps.handle(channel, (event, ...args) => {
       const invoke = () => fn(event, ...args)
-      if (structureChannels.has(channel) || (channel === IPC.writeTextFile && args[2]?.strictExisting)) {
+      // A table-bound CAS and the lookup by table id run in the same library-wide queue as renames, moves, deletes and trash
+      // operations: the identity check and the write then see one consistent tree (no write lands on a path being renamed).
+      // An ordinary CAS stays out of the queue (a folder rename can hold it for seconds).
+      if (structureChannels.has(channel) || (channel === IPC.writeTextFile && args[2]?.strictExisting) ||
+          (channel === IPC.dbWriteCas && boundTable(args[3]) !== null) || channel === IPC.dbFindByTableId) {
         const root = vault.getRoot()
         return serializeStructure(async () => {
           if (vault.getRoot() !== root) throw new Error('Vault changed before queued operation')
@@ -336,9 +346,21 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       : { status: 'corrupt', path: rel, message: r.error }
   })
 
+  /** DbFile.tableId is host-owned (a card's to-do target is bound to it): a full-file write whose payload has no tableId keeps
+   *  the one the file on disk carries, so a writer rebuilding the table cannot make it look deleted. A payload that sets one
+   *  keeps its own. cur = the file's current text ('' = none / unreadable: nothing to keep). */
+  const keepTableId = (parsed: ReturnType<typeof dbFileSchema.parse>, cur: string): ReturnType<typeof dbFileSchema.parse> => {
+    if (parsed.tableId !== undefined || !cur) return parsed
+    let id: unknown
+    try { id = (JSON.parse(cur) as { tableId?: unknown } | null)?.tableId } catch { return parsed }
+    return typeof id === 'string' && id ? { ...parsed, tableId: id } : parsed
+  }
+
   handle(IPC.dbWrite, async (_e, dbPath: string, data: unknown) => {
     const parsed = dbFileSchema.parse(data) // 防御性校验:坏数据拒写,绝不落半截文件
-    await vault.writeTextFile(dbPath, serializeDb(parsed))
+    // Unconditional write, no lock (as before): read the file only to keep its identity.
+    const cur = parsed.tableId === undefined ? await fs.readFile(vault.absPath(dbPath), 'utf8').catch(() => '') : ''
+    await vault.writeTextFile(dbPath, serializeDb(keepTableId(parsed, cur)))
   })
 
   // 比对交换写:baseVersion 与磁盘现状不符就**不写**,把最新 version 回给渲染端去重载+重放。
@@ -348,15 +370,59 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   // 「读→比对→写」这三步**在本进程内**是原子的(单线程,中间没有 await 让给别的 handler),
   // 但引擎是另一个进程 —— 它完全可以插在比对与写之间。所以整段再裹一层跨进程锁,
   // 与引擎 `mutateDb` 用的是同一个锁文件(见 dbLock.ts 里的路径约定)。
-  handle(IPC.dbWriteCas, async (_e, dbPath: string, data: unknown, baseVersion: string) => {
+  /** A .db file for an identity check. Only ENOENT is missing; any other read error, or text that is not a JSON object, is
+   *  unreadable (could not tell), never "not there". tableId is read from the raw JSON, so a file the schema rejects still
+   *  tells which table it is. */
+  type DbOnDisk = { kind: 'missing' } | { kind: 'unreadable'; text?: string } | { kind: 'ok'; text: string; tableId: unknown }
+  const readDbOnDisk = async (rel: string): Promise<DbOnDisk> => {
+    let text: string
+    try { text = await fs.readFile(vault.absPath(rel), 'utf8') }
+    catch (err) { return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable' } }
+    let raw: unknown
+    try { raw = JSON.parse(text) } catch { return { kind: 'unreadable', text } }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { kind: 'unreadable', text }
+    return { kind: 'ok', text, tableId: Object.prototype.hasOwnProperty.call(raw, 'tableId') ? (raw as { tableId: unknown }).tableId : undefined }
+  }
+
+  /** CAS bound to a table identity (#1086 desktop to-do target). Runs inside the structure queue (see `handle`), then under the
+   *  cross-process db lock: the file must exist at this exact path and carry this tableId (claim: or none yet), and only then
+   *  is the version compared. Refusals never write and never create the file. */
+  const boundDbWriteCas = async (dbPath: string, parsed: ReturnType<typeof dbFileSchema.parse>, baseVersion: string, table: string, claim: boolean): Promise<DbWriteCasResult> => {
+    if (parsed.tableId !== table) return { ok: false, version: '', table: 'mismatch' }
+    const abs = vault.absPath(dbPath)
+    let entered = false
+    try {
+      return await withDbLock(abs, async (): Promise<DbWriteCasResult> => {
+        entered = true
+        const disk = await readDbOnDisk(dbPath)
+        if (disk.kind === 'missing') return { ok: false, version: '', table: 'missing' }
+        if (disk.kind === 'unreadable') return { ok: false, version: disk.text ? dbVersion(disk.text) : '', table: 'unreadable' }
+        const curVersion = dbVersion(disk.text)
+        if (claim ? disk.tableId !== undefined && disk.tableId !== table : disk.tableId !== table) return { ok: false, version: curVersion, table: 'mismatch' }
+        if (curVersion !== baseVersion) return { ok: false, version: curVersion }
+        const text = serializeDb(parsed)
+        await vault.writeTextFile(dbPath, text)
+        return { ok: true, version: dbVersion(text) }
+      })
+    } catch (e) {
+      if (entered) throw e // failed inside the lock (the write itself): the caller cannot tell whether it landed
+      // No lock: an ordinary conflict, nothing written (the caller re-reads, re-checks the identity and retries).
+      console.warn('[amadeus] bound db:write-cas could not take the cross-process lock; treated as a conflict:', (e as Error)?.message)
+      return { ok: false, version: '' }
+    }
+  }
+
+  handle(IPC.dbWriteCas, async (_e, dbPath: string, data: unknown, baseVersion: string, opts?: unknown) => {
     const parsed = dbFileSchema.parse(data)
+    const table = boundTable(opts)
+    if (table !== null) return boundDbWriteCas(dbPath, parsed, baseVersion, table, (opts as { claim?: unknown }).claim === true)
     try {
       return await withDbLock(vault.absPath(dbPath), async () => {
         let cur = ''
         try { cur = Buffer.from(await vault.readVaultBytes(dbPath)).toString('utf8') } catch { cur = '' } // 文件不在=新建,视为无冲突
         const curVersion = cur ? dbVersion(cur) : ''
         if (cur && curVersion !== baseVersion) return { ok: false, version: curVersion }
-        const text = serializeDb(parsed)
+        const text = serializeDb(keepTableId(parsed, cur)) // under the lock, against the text just compared
         await vault.writeTextFile(dbPath, text)
         return { ok: true, version: dbVersion(text) }
       })
@@ -368,6 +434,26 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       try { cur = Buffer.from(await vault.readVaultBytes(dbPath)).toString('utf8') } catch { cur = '' }
       return { ok: false, version: cur ? dbVersion(cur) : '' }
     }
+  })
+
+  // Which table carries this tableId now (it follows renames and moves). Queued like the bound CAS, so it sees one tree.
+  // "none" only when every .db in the vault was read and none carries it; any folder or file that could not be read = unknown.
+  handle(IPC.dbFindByTableId, async (_e, tableId: unknown, hintPath?: unknown): Promise<DbFindResult> => {
+    if (typeof tableId !== 'string' || !tableId || !vault.getRoot()) return { status: 'unknown' }
+    let files: string[]
+    try { files = (await vault.listFiles(true)).filter((f) => /\.db$/i.test(f)) } catch { return { status: 'unknown' } }
+    const hits: string[] = []
+    let unreadable = false
+    for (const f of files) {
+      const disk = await readDbOnDisk(f).catch((): DbOnDisk => ({ kind: 'unreadable' }))
+      if (disk.kind !== 'ok') unreadable = true // listed a moment ago and gone now also counts: it may have moved elsewhere
+      else if (disk.tableId === tableId) hits.push(f)
+    }
+    const hint = typeof hintPath === 'string' ? hintPath.replace(/\\/g, '/') : null
+    if (hint && hits.includes(hint)) return { status: 'found', path: hint } // a copy carries the id too: the known path wins
+    if (unreadable) return { status: 'unknown' }
+    if (hits.length === 1) return { status: 'found', path: hits[0] }
+    return hits.length ? { status: 'ambiguous' } : { status: 'none' }
   })
 
   // Excalidraw 画板(`.excalidraw.md`,Obsidian 插件同款格式;裸 `.excalidraw` 也认)。

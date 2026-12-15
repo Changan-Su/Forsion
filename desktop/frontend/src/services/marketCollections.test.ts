@@ -4,7 +4,7 @@ import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
 import type { ContentHere } from './marketContent'
 import {
-  AccountMovedError, collectionRecords, createCollection, editCollectionText, forgetCollection, getCollection, listCollections, newEntries, parseCollectionDetail,
+  AccountMovedError, collectionRecords, createCollection, DataChoiceNotSavedError, editCollectionText, forgetCollection, getCollection, listCollections, newEntries, parseCollectionDetail,
   listSubscribedCollections, parseOneClick, parseSubscribedCollections, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, retryLater, runCollectionPlan,
   seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, subscribeCollection, unsubscribeCollection,
   type CollectionEntry, type OneClickAnswer, type PlanContext, type RunEnv,
@@ -210,6 +210,15 @@ describe('running it', () => {
     expect(out4.results.map((r) => [r.addonId, r.outcome])).toEqual([['had', 'installed'], ['n1', 'installed']])
   })
 
+  it('R2 P0-4 a "no" on the card that could not be kept here: that entry is subscribed but not installed; any other failed save still installs', async () => {
+    const plan = planCollection([entry('a1'), entry('a2')], ctx())
+    const e = env({ serverSays: [['a1', 'subscribed'], ['a2', 'subscribed']], saveDataAccess: vi.fn(async (c: MarketCard) => { if (c.id === 'a1') throw new DataChoiceNotSavedError(); throw new Error('offline') }) })
+    const out = await runCollectionPlan(plan, e)
+    expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['a1', 'dataNotSaved'], ['a2', 'installed']])
+    expect(e.log).toEqual(['POST', 'install:a2'])
+    expect(retryLater(out.results[0])).toBe(false) // subscribed: offered under Subscribed add-ons, not as new
+  })
+
   it('content add-ons (C7): placed in the vault, never installed as a plugin; already there = only subscribed; a failed placement keeps the others', async () => {
     const c = (id: string) => entry(id, {}, { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } })
     const plan = planCollection([entry('a1'), c('c-new'), c('c-there'), c('c-fail')], ctx({ content: (id) => (id === 'c-there' ? 'there' : 'absent') }))
@@ -349,7 +358,15 @@ describe('S9: the capability bit', () => {
     resetSubscriptionsForTest()
     routes['GET /market/mine'] = () => ({ status: 500, json: {} })
     expect(await collectionSubsKnown('acc-1')).toBeNull() // not known, which is not "no"
-    expect(await collectionSubsNow()).toBe(false) // right before the one click: the old way
+    expect(await collectionSubsNow()).toBeNull() // R3 P1-4: right before the one click too (not the old way)
+    // A5: a 200 whose body could not be read (the account bridge answers json: null) is not known either, not "no"
+    for (const json of [null, 'oops', [1]]) {
+      resetSubscriptionsForTest()
+      routes['GET /market/mine'] = () => ({ status: 200, json })
+      expect(await collectionSubsKnown('acc-1')).toBeNull()
+      expect(await myItemIdsKnown('acc-1')).toBeNull()
+      expect(await collectionSubsNow()).toBeNull()
+    }
   })
   it('right before the one click it is read again (a remembered "yes" is not trusted)', async () => {
     let on = true
@@ -418,6 +435,18 @@ describe('S9: the one click with a skip list', () => {
     const e = serverEnv('S9', { takesSkip: async () => true }, { ...says, late: 'subscribed' })
     await runCollectionPlan(planOf(), e)
     expect(e.log).toEqual(['POST', 'DELETE:late', 'install:a1', 'install:had'])
+  })
+
+  it('R3 P1-4 whether the server takes one cannot be told right before (not known): nothing is subscribed or taken off; asked again it goes', async () => {
+    const e = serverEnv('S9', { takesSkip: async () => null }, says)
+    await expect(runCollectionPlan(planOf(), e)).rejects.toThrow()
+    expect(e.subscribeAll).not.toHaveBeenCalled()
+    expect(e.unsubscribe).not.toHaveBeenCalled()
+    expect(e.install).not.toHaveBeenCalled()
+    const again = serverEnv('S9', { takesSkip: async () => true }, says)
+    const out = await runCollectionPlan(planOf(), again)
+    expect(again.sent).toEqual([['own', 'new', 'gone']])
+    expect(out.skipSent).toBe(true)
   })
 
   it('a skipped entry the server no longer has (skipIgnored) says so after the run; the capability is asked once, only for the one click', async () => {

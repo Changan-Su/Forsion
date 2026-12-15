@@ -184,6 +184,12 @@ export async function synthesizeTts(
 export const listSessions = (t: EngineTarget, archived = false) =>
   request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
 
+export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
+  request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
+    target, '/agent/sessions/usage-matches', {
+      method: 'POST', body: JSON.stringify({ app_id: AGENT_APP_ID, keys }),
+    }).then((result) => result.sessions)
+
 export const createSession = (
   t: EngineTarget,
   init?: { title?: string; model_id?: string; emoji?: string; project_path?: string; project_name?: string; projectless?: boolean; agent_config?: AgentConfig },
@@ -1324,6 +1330,19 @@ export const getMuseStatus = (t: EngineTarget) =>
 /** 面板「叫醒」(2026-11-08):下一次巡检当作到点,回最新状态。旧引擎 404;Muse 关着 409。 */
 export const wakeMuse = (t: EngineTarget): Promise<MuseStatusInfo> =>
   request<{ status: MuseStatusInfo }>(t, '/agent/special/muse/wake', { method: 'POST', body: '{}' }).then((r) => r.status)
+export const importHomeWidget = (t: EngineTarget, content: string, token:string) =>
+  request<{ id: string }>(t,'/agent/human/home-template-widget',{ method:'POST',body:JSON.stringify({content,token}) })
+export const previousHome = (t: EngineTarget, name: string) =>
+  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name)).then(r => r.previous ? r.file : null)
+export type HomeOwner = 'human' | 'muse'
+export type HomeFile = { text: string; version: string }
+export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
+  request<{ names: string[] }>(t, '/agent/human/home-dashboards/' + owner).then(r => r.names)
+export const readHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string) =>
+  request<{ file: HomeFile | null }>(t, '/agent/human/home-dashboards/' + owner + '?name=' + encodeURIComponent(name)).then(r => r.file)
+export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null) =>
+  request<{ version: string }>(t, '/agent/human/home-dashboards/' + owner, { method: 'PUT', body: JSON.stringify({ name, text, expected }) })
+
 /** Muse Space「今日简报」的布局(2026-11-08,方案 D):合成好的那份。旧引擎 404(主区照画内置卡,只是没有那句话 / 备好的)。 */
 export const getMuseSpace = (t: EngineTarget): Promise<MuseSpaceView> =>
   request<{ view: MuseSpaceView }>(t, '/agent/special/muse/space').then((r) => r.view)
@@ -1666,13 +1685,13 @@ const importedInboxState = new WeakMap<object, Set<string>>()
 const cloudInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
 const cloudUnreadSnapshots = new WeakMap<InboxChannel, { count: number; latestId: string | null; revision?: string; latestCreatedAt?: string | null }>()
 const nativeInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
-const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<InboxMessage[]> => {
+const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
   if (usesClientInbox()) return legacyClientInbox() && !readInboxChannel() ? localInbox.list(filter) : []
   const channel = readInboxChannel()
   const messages: InboxMessage[] = []
   let offset = 0
   try { do {
-    const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${offset ? `&offset=${offset}` : ''}`)
+    const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${!channel && include ? '&include=' + encodeURIComponent(include) : ''}${offset ? `&offset=${offset}` : ''}`)
     messages.push(...page.messages)
     if (!channel || page.messages.length < 200) break
     offset += page.messages.length
@@ -1687,8 +1706,8 @@ const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter): Promi
   }
   return messages
 }
-const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<InboxMessage[]> => {
-  const messages = await fetchEngineInboxList(t, filter)
+const engineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
+  const messages = await fetchEngineInboxList(t, filter, include)
   const channel = readInboxChannel()
   if (!usesClientInbox() && channel?.importLegacy) {
     const done = importedInboxState.get(channel) ?? new Set<string>()
@@ -1734,9 +1753,30 @@ function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxM
 }
 /** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
 export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
-export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
+// Passive database views must not trigger receipt migration, flag mirroring,
+// lazy archiving, or fall back to a previous user's cached list.
+export async function readInboxHeaders(t: EngineTarget, live: () => boolean) {
   const channel = readInboxChannel()
-  const native = await engineInboxList(t, filter)
+  const check = () => { if (!live() || readInboxChannel() !== channel) throw Error('Inbox scope changed') }
+  const native = new Map<string,InboxMessage>()
+  for (let offset = 0; ; offset += 200) {
+    check()
+    const page = await request<{messages:InboxMessage[]}>(t, '/agent/inbox?projection=headers&filter=all&limit=200&offset=' + offset)
+    check()
+    const before = native.size
+    for (const m of page.messages) native.set(m.id,m)
+    if (page.messages.length < 200) break
+    if (native.size === before) throw Error('Invalid inbox page')
+  }
+  const cloud = channel ? await channel.list('all') : []
+  check()
+  return [...localMessages([...native.values()],!!channel), ...cloud].map(m => localizeInboxMessage(m))
+    .sort((a,b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+}
+
+export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', include?: string): Promise<InboxMessage[]> => {
+  const channel = readInboxChannel()
+  const native = await engineInboxList(t, filter, include)
   let cloud: InboxMessage[] = []
   if (channel) {
     try {
@@ -1802,7 +1842,7 @@ export const claimOnEngine = (t: EngineTarget, id: string, client?: string) =>
 export const claimInboxAttachment = async (t: EngineTarget, id: string, client?: string) =>
   cloudId(id) ? requiredInboxChannel().claim(id, client)
     : usesClientInbox() ? Promise.reject(new Error('Cloud inbox unavailable')) : claimOnEngine(t, id, client)
-export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string }) =>
+export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) =>
   usesClientInbox() ? Promise.resolve({ ok: false, id: '' })
     : request<{ ok: boolean; id: string }>(t, '/agent/inbox', { method: 'POST', body: JSON.stringify(msg) })
 
@@ -2062,3 +2102,33 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
     return URL.createObjectURL(await response.blob())
   } catch { return null }
 }
+
+export interface SuperSettings {
+  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
+  portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
+  milestones?:Array<{id:string;at:number;text:string;kind:string;source?:string}>
+  connections?:Array<{peer:string;since:number;last?:number;messages:number;projects:string[]}>
+  repeatHours?:number; localOnly?:boolean
+  rooms?:Array<{id:string;title:string;members:string[];owner:string;invited:string[];former:string[];muted:string[];following?:string[];status:string;kind:string;result?:string;receipts?:Array<{slug:string;action:string;charge:string;tokens:number}>}>
+  project:string;criterion:string;reviewSkill:string;feedRead:boolean; discover:boolean; exchange:boolean; visibleBrowser:boolean; reading:string; shareFindings:boolean; freezeGrowth:boolean; more?:boolean
+  goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
+  growth?:Array<{before:string;after:string;at:number;evidence:string[];reverted?:boolean}>
+  skip?:string
+  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;failure?:'quota'|'auth'|'rate'}>
+  enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
+  total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
+  interest:string; plan:string; next:number; impressions:Record<string,string>
+  entries:Array<{id:string; source?:string; postId?:string; notify?:string; roomId?:string; from:string; to:string[]; text:string; at:number; kind:string}>
+}
+export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
+  request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
+    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {})
+
+export const homeMaintenance = <T,>(t: EngineTarget, args: Record<string,unknown>) =>
+  request<T>(t,'/agent/human/home-maintenance',{method:'POST',body:JSON.stringify(args)})
+
+import type { PersonaPlan, PersonalChoice } from '../../../../tangu-agent/src/contracts/personaMigration'
+export const readPersonaPlan = (t: EngineTarget) =>
+  request<{ plan: PersonaPlan | null }>(t, '/agent/persona-migration').then(r => r.plan)
+export const confirmPersonaPlan = (t: EngineTarget, token: string, choices: PersonalChoice[]) =>
+  request<{ ok: true; moved: Record<string,string[]> }>(t, '/agent/persona-migration', { method: 'POST', body: JSON.stringify({ token, choices }) })

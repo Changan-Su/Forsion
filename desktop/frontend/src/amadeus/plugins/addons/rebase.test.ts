@@ -94,9 +94,9 @@ describe('③ 结局 → 信', () => {
     expect(rebaseNotice(job({ phase: 'ready', verify: verify(changes()) }), 'ready').title).toBe('「Review boost」适配好了')
   })
   it('没适配成:写原因(Tangu 说做不到 / 核对没过 / 超时)', () => {
-    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'cannot', tangu: 'the feature is gone' } }), 'failed').body).toContain('the feature is gone')
+    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'cannot', tangu: 'the feature is gone' } }), 'failed').body).toContain('Tangu 没能适配')
     expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'timeout' } }), 'failed').body).toContain('30')
-    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'checks', detail: 'hook x: mismatch' } }), 'failed').body).toContain('hook x: mismatch')
+    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'checks', detail: 'hook x: mismatch' } }), 'failed').body).toContain('核对')
   })
 })
 
@@ -121,6 +121,67 @@ describe('④ 换上 / 换回时的本机记录', () => {
     expect(localStorage.getItem('amadeus.secret')).toBeNull()
     // 适配拓展的数据确认按 <拓展>~<原插件> 记:这一种收
     expect(localStorage.getItem('forsion.pluginAddons.dataOk.v1.review-boost~market-1')).toBe('{"v":1}')
+  })
+
+  it('商店同版本重装(R1 P0-5):只写回从重装开始到现在没被别处改过的键;下载期间另一个窗口点的「仍然启用」留着', () => {
+    const a = addon()
+    const OK = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    const RES = 'forsion.pluginAddons.samples.v1.review-boost'
+    const HOLD = 'forsion.pluginAddons.hold.review-boost'
+    // 重装开始那一刻(适配过的那份在用):样例结论是适配副本的,没放行过
+    localStorage.setItem(RES, 'adapted results')
+    localStorage.setItem(HOLD, 'adapted hold')
+    const since = snapshotAddonRebaseRecords(a)!
+    // 下载期间:另一个窗口点了样例没过那一行的「仍然启用」,还删了熔断那条
+    localStorage.setItem(OK, 'waived during download')
+    localStorage.removeItem(HOLD)
+    // 主进程交回来的:换上适配副本之前的原文
+    const back = { [OK]: null, [RES]: 'store results', [HOLD]: 'store hold' }
+    restoreAddonRebaseRecords(a, back, { reinstall: true, since })
+    expect(localStorage.getItem(OK)).toBe('waived during download') // 别处改过:不拿旧记录盖掉
+    expect(localStorage.getItem(HOLD)).toBeNull() // 别处删了:不写回来
+    expect(localStorage.getItem(RES)).toBe('store results') // 没人动过:照旧写回换上前的原文
+  })
+
+  it('商店同版本重装(F2 返修第二轮第 5 条):没拍到 since,或 since 里没有这把 key → 此刻有值的不覆盖,只补空的', () => {
+    const a = addon()
+    const OK = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    const RES = 'forsion.pluginAddons.samples.v1.review-boost'
+    const HOLD = 'forsion.pluginAddons.hold.review-boost'
+    const PAIR = 'forsion.pluginAddons.dataOk.v1.review-boost~flashcards'
+    const back = { [OK]: 'store waiver', [RES]: 'store results', [HOLD]: null, [PAIR]: 'store pair' }
+    // ① 没拍到 since(重装开始时读不了存储):此刻有值的(用户设过的)留着,空的补上
+    localStorage.setItem(OK, 'user waived')
+    localStorage.setItem(HOLD, 'current hold')
+    restoreAddonRebaseRecords(a, back, { reinstall: true })
+    expect(localStorage.getItem(OK)).toBe('user waived')
+    expect(localStorage.getItem(HOLD)).toBe('current hold') // 交回来的是「删掉」也不删此刻有的
+    expect(localStorage.getItem(RES)).toBe('store results')
+    expect(localStorage.getItem(PAIR)).toBe('store pair')
+    // ② since 拍到了,但里头没有这把 key(这一对 dataOk 是重装开始后才出现的):有值不覆盖
+    localStorage.clear()
+    const since = { [OK]: null, [RES]: null, [HOLD]: null }
+    localStorage.setItem(PAIR, 'set after the reinstall began')
+    restoreAddonRebaseRecords(a, back, { reinstall: true, since })
+    expect(localStorage.getItem(PAIR)).toBe('set after the reinstall began')
+    expect(localStorage.getItem(OK)).toBe('store waiver') // since 里是空、此刻也空:没人动过,写回
+  })
+
+  it('不带 since(退回适配前 / 换上后没过自动换回):照旧整份写回', () => {
+    const a = addon()
+    const OK = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    localStorage.setItem(OK, 'changed after the swap')
+    restoreAddonRebaseRecords(a, { [OK]: null })
+    expect(localStorage.getItem(OK)).toBeNull()
+  })
+
+  it('requires an observed snapshot value to restore a record during Undo reinstall', () => {
+    const a = addon()
+    const hold = 'forsion.pluginAddons.hold.review-boost'
+    const waiver = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    restoreAddonRebaseRecords(a, { [hold]: 'old pause', [waiver]: 'old waiver' }, { since: { [waiver]: null } })
+    expect(localStorage.getItem(hold)).toBeNull()
+    expect(localStorage.getItem(waiver)).toBe('old waiver')
   })
 })
 
@@ -182,7 +243,7 @@ describe('⑤ 模型够不到「换上」(静态核对)', () => {
   it('渲染层里只有收件箱卡调「换上」(定义在 rebase.ts,桥的类型在 types.ts);插件的 ctx、命令表、沙箱窗口都没有', () => {
     const src = join(GENESIS, 'desktop/frontend/src')
     const hits = walk(src).filter((f) => reachesSwap(readFileSync(f, 'utf8'))).map((f) => relative(src, f)).sort()
-    expect(hits).toEqual(['amadeus/plugins/addons/rebase.ts', 'components/AddonRebaseCard.tsx'])
+    expect(hits).toEqual([join('amadeus', 'plugins', 'addons', 'rebase.ts'), join('components', 'AddonRebaseCard.tsx')])
     const rebase = readFileSync(join(src, 'amadeus/plugins/addons/rebase.ts'), 'utf8')
     // rebase.ts 里「换上」只经桥的 swap 这一处
     expect((rebase.match(/\.swap\(/g) ?? []).length).toBe(1)
@@ -274,6 +335,23 @@ describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才�
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, () => true)).toEqual([])
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, (id) => id === 'flashcards')).toEqual(['review-boost'])
   })
+  it('等着的原插件这一趟 setup 失败了(R3 P1-8):拓展跟着停成 base-off、自己没有报错,也判没过、写明是哪个原插件', async () => {
+    const f = io((t) => (t < 4_000 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: 'base-off' }))
+    const r = await postCheckAddon('review-boost', { ...f, setupError: (id) => (id === 'flashcards' && f.t() >= 4_000 ? 'base exploded' : undefined) })
+    expect(r.pass).toBe(false)
+    expect(r.detail).toContain('base exploded')
+    expect(r.detail).toContain('Review boost') // 假读口里每个 id 都叫这个名字
+  })
+  it('换上之前就开始等、头一眼就没落定的原插件(sleep 之前)失败了:同样判没过', async () => {
+    const f = io((t) => (t === 0 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: 'base-off' }))
+    const r = await postCheckAddon('review-boost', { ...f, setupError: (id) => (id === 'flashcards' && f.t() > 0 ? 'base exploded' : undefined) })
+    expect(r.pass).toBe(false)
+    expect(r.detail).toContain('base exploded')
+  })
+  it('原插件不是这一趟在等的(之前就带着报错 / 用户自己关的):照旧按 base-off 判过(负对照:不看「这一趟等过」就会误判)', async () => {
+    const f = io(() => ({ state: 'base-off' }))
+    expect(await postCheckAddon('review-boost', { ...f, setupError: (id) => (id === 'flashcards' ? 'old error' : undefined) })).toEqual({ pass: true, detail: 'base-off' })
+  })
   it('留着(第 2 期第 7 步记下,没改):拓展换上后停在关着 / 原插件关着 / 只跑原版 / 原插件没装,再体检照旧判过 —— 钉住现状,改这条要连同说明一起改', async () => {
     for (const state of ['off', 'base-off', 'original-only', 'base-missing']) {
       const r = await postCheckAddon('review-boost', io(() => ({ state })))
@@ -350,4 +428,73 @@ describe('⑨ 卡上「Tangu：」那句(12-11 走查)', () => {
     expect(rebaseNoteText('Hooked 不算')).toBe('Hooked 不算')
     expect(rebaseNoteText('改了 ctx.base.hooks 和 pre-hook 的写法')).toBe('改了 ctx.base.hooks 和 pre-hook 的写法')
   })
+})
+
+describe('G2 B10 reinstall recovery after the plugin inventory loaded', () => {
+  const key = 'forsion.pluginAddons.hold.review-boost'
+  const row = { jobId: '0123456789abcdef', addonId: 'review-boost', records: { [key]: 'original' }, since: { [key]: null } }
+  const ack = vi.fn(async (_id: string) => ({ ok: false }))
+  beforeEach(() => {
+    localStorage.clear()
+    ack.mockClear()
+    ;(window as any).tangu = { addonsRebase: { pendingRecords: async () => [row, { ...row, addonId: 'gone', jobId: '1111111111111111' }], ackPendingRecords: ack } }
+  })
+  afterEach(() => { vi.restoreAllMocks(); delete (window as any).tangu; localStorage.clear() })
+
+  it.each(['undone', 'unreadable'])('G3 C2 skips a job %s while awaiting the previous ACK', async (state) => {
+    const { recoverPendingAddonRecords } = await import('./rebaseState')
+    const first = { ...row, addonId: 'gone', jobId: '1111111111111111' }
+    let pending = true
+    ;(window as any).tangu.addonsRebase.pendingRecords = async () => {
+      if (pending) return [first, row]
+      if (state === 'unreadable') throw Error('read failed')
+      return []
+    }
+    ack.mockImplementationOnce(async () => {
+      pending = false
+      localStorage.removeItem(key) // undo restored the blank value
+      return { ok: true }
+    })
+    await recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(ack.mock.calls.flat()).toEqual([first.jobId])
+  })
+
+  it('G2 B10 failed ack and a later user deletion: ack again without replay, also acknowledge absent plugins', async () => {
+    const m = await import('./rebaseState')
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBe('original')
+    localStorage.removeItem(key)
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(ack.mock.calls.flat()).toEqual([row.jobId, '1111111111111111', row.jobId, '1111111111111111'])
+  })
+
+  it('G2 B10 a failed local write stays pending and does not block the next job', async () => {
+    const m = await import('./rebaseState')
+    const save = localStorage.setItem.bind(localStorage)
+    vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => { if (k === key) throw Error('full'); save(k, v) })
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(ack.mock.calls.flat()).toEqual(['1111111111111111'])
+    vi.restoreAllMocks()
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBe('original')
+  })
+
+  it('G2 B10 immediate store restore also prevents a later startup replay', async () => {
+    const m = await import('./rebaseState')
+    const pending = m.applyReinstallRecords(addon(), row)
+    expect(localStorage.getItem(key)).toBe('original')
+    localStorage.removeItem(key)
+    await pending
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(ack.mock.calls.flat()).toEqual([row.jobId, row.jobId, '1111111111111111'])
+  })
+})
+
+it('G2 B registers both recovery probes and the update fault suite', () => {
+  const table = require('../../../../../scripts/lib/addon-final-table.cjs')
+  expect.soft(table.REBASE_IDS).toEqual(expect.arrayContaining(['RBG1', 'RBG2']))
+  expect(Object.values(table.UNIT_FILES)).toContainEqual(['desktop', 'electron/marketPluginUpdates.faults.test.ts'])
 })

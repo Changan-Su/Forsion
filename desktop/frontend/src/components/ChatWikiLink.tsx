@@ -5,7 +5,8 @@ import { UI_MODE, getView } from '@lcl/engine'
 import { resolveRenderPage } from '../amadeus/lib/renderPageLink'
 import { linkTarget } from '@amadeus-shared/links'
 import { isHostPath, mediaLabel, parseBlockSubpath, parseLineSubpath, parseMediaLinkInner, parsePdfLinkInner, splitLinkInner, webCiteKey, withTextFragment, type LineLoc, type MediaLoc } from '@amadeus-shared/pdfLink'
-import { resolveFileName } from '@amadeus/lib/vaultFiles'
+import { resolveFileName, resolveVaultPath } from '@amadeus/lib/vaultFiles'
+import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../i18n'
 import { splitWiki, wikiLabel } from './wikiChat'
@@ -141,8 +142,10 @@ function NoteWikiLink({ inner }: { inner: string }) {
     if (sessionId) return null
     const target = linkTarget(inner)
     const rel = root && target.startsWith(root + '/') ? target.slice(root.length + 1) : target
-    return resolveRenderPage(rel, pages)
-  }, [inner, root, pages, sessionId])
+    // 白板不在 pages 里(listPages 不收画板,在 files 里):按文件找,点开走 openNote → 白板视图。
+    // 白板右键「发给 Tangu」的引用首行 `[[x.excalidraw.md]]`、模型提到的白板都靠这条可点。
+    return resolveRenderPage(rel, pages) ?? (isDrawingPath(rel) ? resolveVaultPath(rel, files) : null)
+  }, [inner, root, pages, files, sessionId])
   if (sessionId) {
     return (
       <a className="wikilink" onClick={(e) => { const nt = newTabOf(e); void import('../sessionNav').then((m) => m.openSession(sessionId, nt)) }}>

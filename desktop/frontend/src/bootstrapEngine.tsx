@@ -1,3 +1,7 @@
+import { installActivitySources } from './views/activity/databaseSources'
+import { Bell as ActivityIcon } from 'lucide-react'
+import { ActivityButton, ActivityView } from './views/activity/ActivityView'
+import { activityEnabled, openActivity, useActivity } from './views/activity/activity'
 import { navigationParams, navigationSig } from '@lcl/engine/navigationTarget'
 import { openMiniWindow } from './mini/openMiniWindow'
 import { registerAmadeusViews } from './features/amadeus'
@@ -8,7 +12,7 @@ import { registerMiniViews } from './mini/miniViews'
 /** 真实引擎装配:注册视图(会话/对话)+ ribbon + 命令 + 默认布局。替代 demoBootstrap。 */
 import { Folder, Plus, Command as CommandIcon, Moon, Languages, Store, Settings, FileText, ListTree, Search, Inbox, Mail, PanelLeft, PanelRight, PanelBottom, Code2, Trophy, Activity, AppWindow, Sun, TextCursorInput } from 'lucide-react'
 import type { LucideIcon, LucideProps } from 'lucide-react'
-import { registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpaceCold, setActiveSpace, openRedirectType, adoptSpaceLayoutCold, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
+import { registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
 import { toggleSpaceOrganizer } from './views/SpaceOrganizer'
 import { requestHomeEdit } from './views/homeWidgets'
 import type { ViewProps } from '@lcl/engine'
@@ -21,7 +25,8 @@ import { useQuickFind } from './quickFind'
 import { findSupported, openFindBar } from './findInPage'
 import { useRecentViews } from './recentViews'
 import { planChatRestore, planSpaceSwitch } from './sessionOpenPlan'
-import { registerSpaces, LAST_EXIT_SPACE, startupSpacePref, resolveStartupTarget, awaitedStartupSpace } from './spaces'
+import { registerSpaces, applyStartupLanding } from './spaces'
+import { resolveSpaceLanding } from './spaceLanding'
 import { loadUserSpaces, settleAsyncStartupSpace, parkOnStartupFallback, saveCurrentAsSpace, createBlankSpace } from './userSpaces'
 import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
@@ -57,11 +62,13 @@ import { ActivityLogView } from './views/ActivityLogView'
 import { ActiveWindowView } from './views/ActiveWindowView'
 import { ActivityDashboardCard, InboxDashboardCard } from './views/DashboardCompactViews'
 import { hasClaimable, initCloudAchievements, track, useAchievements } from './achievements/store'
-import { installDeepLinks } from './deepLinkInstall'
+import { openLetterReference } from './views/activity/letterReference'
+import { installDeepLinks, registerDeepLinkOpener } from './deepLinkInstall'
 import { installOpenFiles } from './openFileInstall'
 import { FILE_VIEW_PARAM } from './viewFileMatch'
 import { presentResetCardCeremony } from './components/ResetCardCeremony'
 import type { AccountQuotaView } from './services/accountQuota'
+import { trackChatActivations } from './views/agentProfileNav'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 import { iconForPath } from './services/fileKinds'
 
@@ -183,6 +190,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
 
   // Space:注册(注册序 = ribbon 顶部默认序,排在商店等功能图标之上;每个 Space 贡献一个可拖动的 ribbon 顶部图标)。
   // 同时按当前活动 Space 设侧栏默认,使恢复的非 Tangu Space 在首次 toggle 前即正确。
+  trackChatActivations()
   registerMiniViews()
   registerSpaces()
   // 启动策略(仅主窗、非移动端)。「设置 → Spaces → 启动时进入」:
@@ -199,16 +207,9 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   if (windowKind() === 'main' && UI_MODE !== 'mobile') {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
-    const lastExit = BOOT_ACTIVE_SPACE_ID
-    const target = resolveStartupTarget(lastExit)
-    // 用户 L0 Space 作目标:此刻尚未异步装载 → setActiveSpaceCold 认不出会自己放过,下面 loadUserSpaces 完再补定位
-    // 点名的 Space(固定档 / 主位槽里的插件 Space)还没注册 → target 只是回落值:只改内存、不落盘(口径同 registerSpaces 的归一)。
-    // 落了盘,补定位没赶上的那一程(下面)盘上就留着「上次退出 = 回落 Space」。人先停在回落 Space 上等它(parkOnStartupFallback)。
-    const parked = awaitedStartupSpace() !== null
-    // 委托管理员恒落 Agent 管理:不把它写成「上次退出在哪」(那把键是设备主人的)
-    setActiveSpaceCold(target, !parked && !isDelegatedAdmin())
-    adoptSpaceLayoutCold(lastExit, target)
-    if (parked) parkOnStartupFallback()
+    if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
+  } else if (windowKind() === 'main' && UI_MODE === 'mobile' && resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page) {
+    applyStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
   }
   // Space 窗口(整个 Space 开在自己的窗口里):第一次打开照这个 Space 存着的布局摆,之后记自己的。须在 Dockview 就绪之前。
   seedSpaceWindowLayout()
@@ -425,6 +426,14 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
   moveModeLastOnce() // 老存档里明暗还在旧默认位(紧跟商店)→ 挪到最后,只一次(11-02 那版默认;下一行再接着换成 11-07 的)
   reorderCommandsOnce() // 老存档还是 11-02 默认(反馈在商店上、明暗最后)→ 换成 11-07 默认,只一次
+  if (!delegatedAdmin && activityEnabled()) {
+    registerView({ type: 'activity', kind: 'page', displayName: () => translate('activity.title'), icon: ActivityIcon,
+      factory: p => <ActivityView {...p}/>, copyParams: () => ({ letter: useActivity.getState().recipient || useActivity.getState().discussion ? null : useActivity.getState().mail }) })
+    registerDeepLinkOpener('activity', openLetterReference)
+    installActivitySources()
+    addRibbonIcon({ id: 'rb-activity', side: 'bottom', pinned: true, component: ActivityButton })
+    addCommand({ id: 'activity', icon: ActivityIcon, title: () => translate('activity.title'), keywords: 'inbox 收件箱', run: () => { void openActivity() } })
+  }
   if (window.tangu?.restartForUpdate) addRibbonIcon({ id: 'rb-restart-update', side: 'bottom', pinned: true, component: RestartUpdateButton })
   // 账号卡随 Forsion Extend 出现:登录 / 登出 / 切号 / 状态那五个通道都住在 Extend(authStatus 是它们的桥键);
   // 没装 Extend(验签失败 / 缺包)连卡都不画,引擎重启入口仍在设置 → 连接。Unit 网页投射装了账号提供方时照旧(tangu.account)。
@@ -436,6 +445,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     pinned: true, // 账号卡钉死最底:不参与拖拽/收纳/溢出
     component: ({ expanded }) => (
       <AccountCard
+        weeklyRing={UI_MODE !== 'mobile' && !window.tangu?.mobile}
         compact={!expanded}
         onToast={app().toast}
         onAuthChange={PRODUCT.agentBackend ? () => setTimeout(() => void app().connect(app().cfg), 1500) : undefined}

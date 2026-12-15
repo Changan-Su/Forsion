@@ -1,4 +1,4 @@
-import { UI_DOCUMENT_LIMIT, validateUIDocument, type UIDocument } from './intelligentUi.js'
+import { UI_DOCUMENT_LIMIT, UI_READ_MODES, validateUIDocument, type UIDocument } from './intelligentUi.js'
 
 /**
  * One stream of cumulative document strings. Only scan the suffix. A draft can change at the opening of
@@ -9,7 +9,7 @@ import { UI_DOCUMENT_LIMIT, validateUIDocument, type UIDocument } from './intell
 export function createUIDraftParser({ actions = true }: { actions?: boolean } = {}): (text: string) => UIDocument | undefined {
   const encoder = new TextEncoder()
   let previous = '', bytes = 0, draft: UIDocument | undefined
-  let hasDataDraft = false
+  let bestMode = UI_READ_MODES.length - 1
   let quoted = false, escaped = false, depth = 0, blocks = false, closed = false
   return text => {
     if (text === previous) return draft
@@ -17,7 +17,7 @@ export function createUIDraftParser({ actions = true }: { actions?: boolean } = 
     if (text.slice(0, previous.length) !== previous) {
       previous = ''
       draft = undefined
-      hasDataDraft = false
+      bestMode = UI_READ_MODES.length - 1
       bytes = depth = 0
       quoted = escaped = blocks = closed = false
     }
@@ -49,14 +49,12 @@ export function createUIDraftParser({ actions = true }: { actions?: boolean } = 
         if (blocks && depth === 1) { closed = true; break }
       }
     }
-    // readUIDraft prefers *any* data-valid prefix over even a longer legacy prefix.
-    // Once there is one, later failures can only fall back to that data draft.
-    for (const data of [true, false]) {
-      if (!data && hasDataDraft) break
+    // Like readUIDraft, prefer any newer valid prefix over even a longer legacy prefix.
+    for (let mode = 0; mode <= bestMode; mode++) {
       for (let i = ends.length - 1; i >= 0; i--) {
         try {
-          draft = validateUIDocument(JSON.parse(text.slice(0, ends[i] + 1) + ']}'), { actions, data, draft: true })
-          hasDataDraft = data
+          draft = validateUIDocument(JSON.parse(text.slice(0, ends[i] + 1) + ']}'), { actions, ...UI_READ_MODES[mode], draft: true })
+          bestMode = mode
           return draft
         } catch { /* Try an earlier new boundary, then fall back to the previous draft. */ }
       }

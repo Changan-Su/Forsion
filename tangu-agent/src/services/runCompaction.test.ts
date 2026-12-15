@@ -58,3 +58,17 @@ describe('run summary lifecycle', () => {
   });
 
 });
+
+it('withdraws commit authority if the session history changed during preparation', async () => {
+  const { enterRunContext, setRunSessionContext } = await import('../seams/runContext.js');
+  const { bumpHistoryRevision } = await import('./historyRevision.js');
+  enterRunContext('u', 'r');
+  setRunSessionContext('edited', false);
+  const f = fixture('threshold');
+  await f.started;
+  bumpHistoryRevision('edited');
+  f.prepared.resolve('stale summary');
+  expect(await f.run).toBe(false);
+  expect(f.commit).not.toHaveBeenCalled();
+  expect(f.events.at(-1)).toMatchObject({ phase: 'compaction_failed', changed: false, stale: true });
+});

@@ -1,4 +1,6 @@
+import { pluginHostIdentity } from '../pluginHostIdentity'
 import { contentSyncOwned, contentSyncOwnedStrict, readMaskedAmadeusConfig } from '../contentSyncHost'
+import { readLegacyCutoverRoots } from '../legacyCutoverRoots'
 import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
 import { constants as fsConstants, promises as fs, readdirSync, readFileSync } from 'node:fs'
@@ -8,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { IPC, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
@@ -47,6 +49,7 @@ import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
 import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
+import { engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
@@ -332,8 +335,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     watcher.start(root)
     // 只有默认库是我们种过的;失败不挡开库,下次再试
     if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
-    const pages = await vault.listPages()
-    const folders = await vault.listFolders()
+    const { pages, folders } = await vault.listPageTree()
+    // Take a fresh listing for the index: the watcher can still be discovering
+    // initial files and suppress an addition made during the tree traversal.
     await index.build()
     const stored = (await readConfig()).lastPage
     const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
@@ -488,7 +492,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const root = reuseActive === true ? vault.getRoot() : null
     const account = currentCloudAccountId()
     if (root && (!isManagedCloudVault(root) || (account && root === cloudVaultDir(account)))) {
-      const [pages, folders] = await Promise.all([vault.listPages(), vault.listFolders()])
+      const { pages, folders } = await vault.listPageTree()
       return { root, pages, folders, strictExistingWrites: true }
     }
     const atBoot = !bootRestoreDone
@@ -676,52 +680,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   }
   ipcMain.handle(IPC.pluginFileExtensions, () => registeredPluginExts)
 
-  // 捆绑包(bundle)内嵌内容清点:标志文件识别,manifest 无新增字段。引擎插件取 tangu-plugin.json 的真 id
-  // (目录名可与 id 不同;启停级联/引擎列表去重都按 id 对齐),其余三类取目录名 slug。
-  const collectBundleInfo = async (pdir: string): Promise<PluginBundleInfo | undefined> => {
-    const subDirs = async (sub: string): Promise<string[]> => {
-      try {
-        return (await fs.readdir(path.join(pdir, sub), { withFileTypes: true }))
-          .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-          .map((e) => e.name)
-      } catch {
-        return [] // 子目录不存在 = 该类内容为空
-      }
-    }
-    const withMarker = async (sub: string, marker: string): Promise<string[]> => {
-      const out: string[] = []
-      for (const name of await subDirs(sub)) {
-        try { await fs.access(path.join(pdir, sub, name, marker)); out.push(name) } catch { /* 无标志文件跳过 */ }
-      }
-      return out.sort()
-    }
-    const enginePlugins: string[] = []
-    for (const name of await subDirs('tangu-plugins')) {
-      try {
-        const m = JSON.parse(await fs.readFile(path.join(pdir, 'tangu-plugins', name, 'tangu-plugin.json'), 'utf8')) as { id?: string }
-        enginePlugins.push(m.id || name)
-      } catch { /* 无/坏 manifest 跳过(引擎侧同样不认) */ }
-    }
-    enginePlugins.sort()
-    const [agents, skills, spaces] = await Promise.all([
-      withMarker('agents', 'config.toml'),
-      withMarker('skills', 'SKILL.md'),
-      withMarker('spaces', 'space.json'),
-    ])
-    return enginePlugins.length || agents.length || skills.length || spaces.length
-      ? { dir: path.basename(pdir), enginePlugins, agents, skills, spaces }
-      : undefined
-  }
-  /** 拓展包带没带引擎那一半:顶层有 tangu-plugins/、skills/、agents/(不分大小写)就算 —— 按顶层名判、不按 collectBundleInfo
-   *  的认法,因为引擎还认点开头的技能目录、跟符号链接。带了就拒:已发布的旧引擎不看 extends,会照跑。
-   *  读不到目录 = 不知道,按带着处理(拒)。spaces/ 是主进程读的,不算。 */
-  const engineHalfIn = async (pdir: string): Promise<boolean> => {
-    try {
-      return (await fs.readdir(pdir)).some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))
-    } catch {
-      return true
-    }
-  }
+  // 捆绑包(bundle)内嵌内容清点:marketInstall.ts 的 readPluginBundle,商店更新器认「是不是捆绑包」用同一个(12-12 返修 E 第二轮第 9 条,A7)。
+  const collectBundleInfo = readPluginBundle
+  // 拓展包带没带引擎那一半(engineHalfIn)、已安装的门禁(gateInstalledPlugin)、入口可省(pluginEntryOptional)在 marketInstall.ts:
+  // 商店更新器暂存 / 换上 / 回退用同一份(12-12 返修 E,R1 P1-4)。按顶层名判、不按 collectBundleInfo 的认法,因为引擎还认点开头的技能目录、跟符号链接。
   /** 拓展没写 main 时 main.js 可以没有;只有「文件不存在」算没有,别的读失败照样报错(读失败 ≠ 空)。 */
   const missingFile = (err: unknown): boolean => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT'
 
@@ -947,7 +909,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
    *  opts.agents:附带 agent 自建 Space 插件;opts.dev:附带开发态来源(**只有桌面 IPC 传 true**)。 */
-  const readExternalPlugins = async (opts: { agents?: boolean; dev?: boolean; addons?: boolean } = {}): Promise<ExternalPluginSource[]> => {
+  const readExternalPlugins = async (opts: { agents?: boolean; dev?: boolean; addons?: boolean; inspect?: boolean } = {}): Promise<ExternalPluginSource[]> => {
     // 「插件拓展」本次启动的值(运行中拨开关不变,渲染层同一个值)。只有本机桌面 IPC 传 addons: true;
     // Unit 的 /__unit/plugins 等其它调用方不传 → 拓展一律列成 blocked 'api'、代码不读不发。
     const addonsOn = opts.addons === true && pluginAddonsEnabled()
@@ -957,11 +919,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const devSources = opts.dev ? await readDevPlugins(seen, addonsOn) : []
     const devById = new Map(devSources.map((s) => [s.id, s]))
     out.push(...devSources)
+    let inventoryIncomplete = false
     let entries: import('node:fs').Dirent[] = []
     try {
       entries = await fs.readdir(globalPluginsDir(), { withFileTypes: true })
     } catch {
-      // 全局插件目录还不存在(一个插件都没装):开发态来源照样要发出去,不能在这里整条返回。
+      // 仍返回能读到的开发来源。目录没读到，不能用这次扫描确认卸载。
+      inventoryIncomplete = true
     }
     // 同一个包的普通目录 + 商店安装:只列商店那份(引擎扫捆绑包、readSpacesList、手机同一条规则)。
     const replaced = await supersededPluginDirs(globalPluginsDir(), entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name))
@@ -992,6 +956,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         }
         const id = pluginIdOf(e.name, m.id)
         if (!id) {
+          inventoryIncomplete = true
           console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
           continue
         }
@@ -1000,13 +965,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 商店安装按 market-<UUID> 跑、包 id 记在 manifest 里:开发副本的 id 等于这个包 id 也算遮住它(插件作者开发自己已上架的插件),
         // 否则两份同跑、随包 Space 同 id 先到先得 —— 和本地包 + 商店版并存是同一个病。
         const shadowed = devById.get(id) ?? (MARKET_INSTALL_DIR.test(e.name) && typeof m.id === 'string' ? devById.get(m.id) : undefined)
-        if (shadowed) { shadowed.shadowsInstalled = true; continue }
+        if (shadowed) {
+          shadowed.shadowsInstalled = true
+          if (shadowed.id !== id) inventoryIncomplete = true
+          continue
+        }
         if (seen.has(id)) continue
         // 门禁:apiVersion 不匹配 / 应用太旧 → 列出但不可加载(blocked 徽章),code 不读不发。
         // 拓展包(extends,2026-12-05+)只在「插件拓展」开着时收,且只叠一个原插件、不带引擎那一半(gateDesktopPlugin)。
         const bundle = await collectBundleInfo(pdir)
-        const isAddon = declaresExtends(m)
-        const gate = gateDesktopPlugin(m, app.getVersion(), { addons: addonsOn, selfId: id, engineHalf: isAddon && await engineHalfIn(pdir) })
+        const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), { addons: addonsOn, selfId: id })
         const blocked = gate.blocked
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
@@ -1016,7 +984,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           try {
             code = await fs.readFile(path.join(pdir, m.main || 'main.js'), 'utf8')
           } catch (err) {
-            if (m.main || !(bundle || (isAddon && missingFile(err)))) throw err
+            if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
           }
         }
         // README 给设置详情页;blocked 也读(无害,帮用户了解这插件是什么)。CHANGELOG 同款,渲染成「更新日志」段。
@@ -1050,21 +1018,28 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           ...(lockedPluginIds().has(id) ? { locked: true, bundleOff: bundleOff(id), restartPending: bundleRestartPending(id) } : {}),
         })
       } catch {
-        /* skip malformed plugin */
+        inventoryIncomplete = true
       }
     }
     // 主进程 listPages 排除的扩展名 → 用独立的 manifest 预扫(不依赖各插件 main.js 是否可读,Codex #3),
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
-    refreshPluginExts()
-    if (opts.dev) {
+    if (!opts.inspect) refreshPluginExts()
+    if (opts.dev && !opts.inspect) {
       netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
           : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
     }
     if (opts.agents) out.push(...(await readAgentSpacePlugins(seen))) // 主根之后:同 id 主根先赢
+    if (addonsOn && inventoryIncomplete) {
+      // Keep the array IPC contract. The context bridge copies elements, not custom properties on an array.
+      if (!out.length) throw new Error(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)
+      out[0].inventoryIncomplete = true
+    }
     return out
   }
-  handle(IPC.listPlugins, () => readExternalPlugins({ agents: true, dev: true, addons: true }))
+  handle(IPC.listPlugins, (e, mode?: unknown) => mode === 'inspect'
+    ? readExternalPlugins({ dev: true, addons: true, inspect: true })
+    : pluginHostIdentity.list(e, () => readExternalPlugins({ agents: true, dev: true, addons: true })))
 
   handle(IPC.openPluginsFolder, async (_e, sub?: unknown) => {
     const dir = globalPluginsDir()
@@ -1117,7 +1092,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 同一个文件的写排队:两次写挤在同一毫秒时临时文件 / 备份名会撞,后一次要么写坏前一次的临时文件、要么被拒
   const pluginDataWrites = new Map<string, Promise<void>>()
   let pluginDataSeq = 0
-  handle(IPC.pluginDataRead, async (_e, id: string): Promise<string | null> => {
+  handle(IPC.pluginDataRead, pluginHostIdentity.observe(IPC.pluginDataRead, async (_e, id: string): Promise<string | null> => {
     const f = pluginDataFile(id)
     if (!f) return null
     let text: string
@@ -1131,14 +1106,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 不是合法 JSON(零字节、写到一半、被手改坏):原文照回,由渲染层判成读失败;这里只记下来,写之前先另存原件
     try { JSON.parse(text) } catch { unreadablePluginData.add(f) }
     return text
-  })
+  }))
 
   // 插件拓展读原插件那份(addons/data.ts,2026-12-05):只读快照,**不碰 unreadablePluginData** —— 拓展读到坏文件不该让
   // 原插件下一次保存先另存原件(另存不成那次保存就被拒,原本能成的写变成失败)。坏 JSON 原文照回,由渲染层判成读失败。
   // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到),只在「插件拓展」开着时(启动快照)。
   // 那份文件是符号链接的不读(12-05 Codex 终审:别让一份能读的 JSON 指到封存插件那份上)。
   // C3(12-11):带上代哪个拓展读(addonId),主进程自己按用户选择(addon-data-access.json)和封存名单再判一次(addonDataAccess.ts),不信渲染层的结论。
-  handle(IPC.pluginDataPeek, async (_e, id: string, addonId?: unknown): Promise<string | null> => {
+  handle(IPC.pluginDataPeek, pluginHostIdentity.observe(IPC.pluginDataPeek, async (_e, id: string, addonId?: unknown): Promise<string | null> => {
     if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
     const f = pluginDataFile(id)
     if (!f) return null
@@ -1150,11 +1125,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
       throw e
     }
-  }, true)
+  }), true)
 
   // opts.backup(渲染层同步拉云端那份、盖「读失败后插件按默认值存下的」本机数据时要):写之前把现有那份另存成
   // <id>.json.replaced-<时间>,读失败之后用户在默认值上做的修改不随这次覆盖消失;拷不出来同样拒写。
-  handle(IPC.pluginDataWrite, async (_e, id: string, text: string, opts?: { backup?: boolean }): Promise<void> => {
+  handle(IPC.pluginDataWrite, pluginHostIdentity.observe(IPC.pluginDataWrite, async (_e, id: string, text: string, opts?: { backup?: boolean }): Promise<void> => {
     const f = pluginDataFile(id)
     if (!f) throw new Error('非法插件 id')
     const backupFirst = opts?.backup === true
@@ -1180,7 +1155,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const next = (pluginDataWrites.get(f) ?? Promise.resolve()).then(run, run)
     pluginDataWrites.set(f, next)
     try { await next } finally { if (pluginDataWrites.get(f) === next) pluginDataWrites.delete(f) }
-  })
+  }))
 
   // ── 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/,与同 ID 引擎插件的 paths.dataDir 同一个。
   // 智库外,不需要打开的库;库那一层(vaults/<库标识>/)按当前库核。实现与纪律见 ./pluginStorage.ts。
@@ -1192,14 +1167,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     onlineRoot: currentOnlineRoot,
   })
   // 代拓展读原插件的数据文件夹(addons/data.ts 带 addon;只读 readText / list):主进程同样按用户选择再判一次。不带 addon 的是插件读自己那份,照旧。
-  handle(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
+  // 代读只给跟应用的那一层(ctx.base.storage 的契约):带 vault 一律拒。只传 id / op / path,由存储宿主再核真实路径。
+  handle(IPC.pluginStorage, pluginHostIdentity.observe(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
     if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'addon')) {
       if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
       if (req.op !== 'readText' && req.op !== 'list') throw new Error('addon-data-denied: read-only')
+      if (req.vault !== undefined) throw new Error('addon-data-denied: app-layer-only')
       await assertAddonMayRead((req as { addon?: unknown }).addon, req.id)
+      return pluginStorage.readForAddon(req.id, req.op, req.path)
     }
     return pluginStorage.handle(req)
-  })
+  }))
 
   handle(IPC.revealInFileManager, async (_e, targetPath: string) => {
     // Clamp to the vault, then select the item in the OS file manager. showItemInFolder
@@ -1425,6 +1403,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       looseReadFailed: looseConfigReadFailed,
       readV2: readSyncOwnershipV2,
       legacyOwned: contentSyncOwnedStrict,
+      reservedRoots: () => readLegacyCutoverRoots()?.roots ?? null,
     }),
     // Extend 取得写入 Promise,由它的 IPC / 引擎调用方处理失败;宿主不吞掉失败。
     writeConfig, updateConfig, adoptLegacyCloudState,

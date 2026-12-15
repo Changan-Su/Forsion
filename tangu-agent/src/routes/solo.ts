@@ -77,14 +77,22 @@ async function hasActiveRun(sessionId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-async function createSolo(userId: string, appId: string, r: NonNullable<Awaited<ReturnType<typeof resolveSolo>>>): Promise<any> {
+async function createSolo(userId: string, appId: string, r: NonNullable<Awaited<ReturnType<typeof resolveSolo>>>,previous?:string): Promise<any> {
   try { mkdirSync(r.cwd, { recursive: true }); } catch { /* 目录建不了也让会话建起来:cwd 缺失时 fs 工具会按越界/不存在报错,可见可修 */ }
   const id = uuidv4();
-  await query(
-    `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, emoji, project_path, project_name, projectless, agent_config)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, userId, appId, r.title.slice(0, 200), r.modelId || deps().profile.defaultModelId || null, null, null, null, true, JSON.stringify(r.agentConfig)],
-  );
+  const sql=`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, emoji, project_path, project_name, projectless, agent_config)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  const args=[id, userId, appId, r.title.slice(0, 200), r.modelId || deps().profile.defaultModelId || null, null, null, null, true, JSON.stringify(r.agentConfig)];
+  if(previous){
+    const host=deps().host;
+    const {continueTopics}=await import('../services/childSessions.js');
+    if(!host.transactionSync)throw Error('Local transaction unavailable');
+    host.transactionSync(run=>{
+      run('UPDATE chat_sessions SET archived = ? WHERE id = ? AND user_id=?',[true,previous,userId]);
+      run(sql,args);
+      if(r.kind==='agent')continueTopics(previous,id,userId,run);
+    });
+  }else await query(sql,args);
   const rows = await query<any[]>(`SELECT ${SESSION_COLS} FROM chat_sessions WHERE id = ?`, [id]);
   return rowToSession(rows[0]);
 }
@@ -144,8 +152,8 @@ router.post('/agent/solo/:kind/:id/rotate', authMiddleware, async (req: AuthRequ
       memory = started ? 'queued' : 'skipped';
       if (started) void started.then((ran) => { if (ran) startMemoryDream(userId, r.memSlug!, { trigger: 'archive' }); }).catch(() => {});
     }
-    if (cur) await query(`UPDATE chat_sessions SET archived = ? WHERE id = ?`, [true, cur.id]);
-    res.json({ session: await createSolo(userId, appId, r), memory });
+    const session=await createSolo(userId,appId,r,cur?.id);
+    res.json({ session, memory });
     });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'solo rotate failed' });

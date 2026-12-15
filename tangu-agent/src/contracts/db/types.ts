@@ -40,4 +40,6 @@ export interface DbFile {
   columns: DbColumn[];
   rows: DbRow[];
   views?: unknown[];
+  /** Stable table identity (desktop schema DbFile.tableId); host-owned, keep it as read. */
+  tableId?: string;
 }

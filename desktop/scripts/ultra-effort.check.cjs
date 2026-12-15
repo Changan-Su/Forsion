@@ -1,7 +1,7 @@
 /**
  * 思考档位 Ultra(对标 Codex Ultra:max + 主动并行派子代理)的真 Electron 台架:真组件 / store × 可编剧假引擎。
  * 钉的是单测够不着的接线与观感:
- *   U1 本机 work 会话:滑杆第 8 格是 Ultra;U2 sandbox 会话:没有这一格(Ultra 入口只给 host 会话,云端 / chat 都是 sandbox)
+ *   U1 本机 work 会话:滑杆最后一格是 Ultra;U2 sandbox 会话:没有这一格(Ultra 入口只给 host 会话,云端 / chat 都是 sandbox)
  *   U3 拖到 Ultra 先弹确认框(09-27 用户要求:说清 token 代价、推荐「完全放行」、「以后不再显示」):
  *      U3e Esc 取消 → 一个 PATCH 都没发、模型菜单还开着;U3f 再拖、勾「同时切到完全放行」确认 → PATCH 审批档 full-auto 与
  *      { thinkingLevel:'max', ultra:true },菜单原地切进 Ultra(皮 + 冲击波放一次)
@@ -103,7 +103,7 @@ async function main() {
     await openSession(win, '沙箱会话')
     await openPill(win)
     const sandboxMax = await win.locator('.cm-effort-input').first().getAttribute('max').catch(() => null)
-    check('U2 sandbox 会话:滑杆只有七档(max=6),没有 Ultra 格', sandboxMax === '6', `max=${sandboxMax}`)
+    check('U2 sandbox 会话:滑杆只有五档(max=4),没有 Ultra 格', sandboxMax === '4', `max=${sandboxMax}`)
     await closePill(win)
 
     // ── U1 / U3:本机会话拖到 Ultra
@@ -111,7 +111,7 @@ async function main() {
     await openPill(win)
     const input = win.locator('.cm-effort-input').first()
     const localMax = await input.getAttribute('max').catch(() => null)
-    check('U1 本机 work 会话:滑杆第 8 格是 Ultra(max=7)', localMax === '7', `max=${localMax}`)
+    check('U1 本机 work 会话:滑杆第 6 格是 Ultra(max=5)', localMax === '5', `max=${localMax}`)
     const dialog = win.locator('[data-ultra-confirm] .dialog')
     const patchesBefore = stub.seen.configs.filter((c) => c.sessionId === 'local').length
     await input.focus()
@@ -131,7 +131,7 @@ async function main() {
       focusBack: await win.evaluate(() => !!document.activeElement?.classList.contains('cm-effort-input')),
     }
     check('U3e 拖到 Ultra 先弹确认框(带「推荐完全放行」勾选项);Esc 取消 → 不发 PATCH、滑杆没动、模型菜单还开着',
-      askShown === 1 && offer === 1 && afterEsc.dialog === 0 && afterEsc.menuOpen === 1 && afterEsc.patches === 0 && afterEsc.value !== '7' && afterEsc.focusBack,
+      askShown === 1 && offer === 1 && afterEsc.dialog === 0 && afterEsc.menuOpen === 1 && afterEsc.patches === 0 && afterEsc.value !== '5' && afterEsc.focusBack,
       JSON.stringify({ askShown, offer, ...afterEsc }))
     await win.locator('.cm-effort-input').first().focus()
     await win.keyboard.press('End')
@@ -170,14 +170,26 @@ async function main() {
       const m = document.querySelector('.t2c-row .model-pill-btn .pill-marquee')
       if (!m) return null
       m.style.maxWidth = '24px'
-      await new Promise((r) => setTimeout(r, 250))
-      const out = { over: m.classList.contains('is-over'), shift: m.style.getPropertyValue('--marquee-shift'), overflow: m.scrollWidth - m.clientWidth }
+      // ModelNameLabel measures on pointer entry, then animates the inner text via WAAPI.
+      const trigger = m.closest('button')
+      trigger.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
+      await new Promise((r) => setTimeout(r, 550))
+      const measure = () => {
+        const end = m.firstElementChild.getAnimations()[0]?.effect.getKeyframes().at(-1)?.transform
+        return { over: m.classList.contains('is-scrolling'), end, overflow: m.scrollWidth - m.clientWidth }
+      }
+      const before = measure()
+      m.style.maxWidth = '30px'
+      await new Promise((r) => setTimeout(r, 150))
+      const after = measure()
       m.style.maxWidth = ''
       await new Promise((r) => setTimeout(r, 250))
-      return { ...out, overAfter: m.classList.contains('is-over') }
+      trigger.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      return { before, after, overAfter: m.classList.contains('is-scrolling') }
     })
-    check('U3h 名字被挤窄时跑马灯重新量:进溢出态、位移等于实际溢出,放宽后复原', !!marquee && marquee.over && marquee.shift === `${marquee.overflow}px` && marquee.overflow > 0 && !marquee.overAfter,
-      JSON.stringify(marquee))
+    const fits = (m) => m.over && m.end === `translateX(-${m.overflow}px)` && m.overflow > 0
+    check('U3h 名字被挤窄时跑马灯重新量:位移等于实际溢出,放宽后复原', !!marquee && fits(marquee.before) && fits(marquee.after)
+      && marquee.before.overflow > marquee.after.overflow && !marquee.overAfter, JSON.stringify(marquee))
     check('U3d 滑杆经 aria-describedby 关联说明行(读屏念得到 Ultra 的作用)', ui.describedBy.length > 0 && ui.describedBy === ui.note, JSON.stringify(ui.describedBy))
     await win.screenshot({ path: path.join(SHOTS, 'ultra-menu.png') })
 
@@ -219,9 +231,9 @@ async function main() {
       run?.agentConfig?.ultra === true && run?.agentConfig?.thinkingLevel === 'max' && run?.agentConfig?.approvalMode === 'full-auto',
       JSON.stringify({ ultra: run?.agentConfig?.ultra, thinkingLevel: run?.agentConfig?.thinkingLevel, approvalMode: run?.agentConfig?.approvalMode }))
 
-    // ── U6:显式改回「深」(index 4)
+    // ── U6:显式改回「深」(index 2)
     await openPill(win)
-    await win.locator('.cm-effort-input').first().fill('4')
+    await win.locator('.cm-effort-input').first().fill('2')
     await win.waitForTimeout(500)
     const back = lastPatch(stub, 'local')
     const offUi = await win.evaluate(() => ({
@@ -265,7 +277,7 @@ async function main() {
 
     // ── U8:勾过「以后不再显示」,再开 Ultra 不弹、直接生效
     await openPill(win)
-    await win.locator('.cm-effort-input').first().fill('4')
+    await win.locator('.cm-effort-input').first().fill('2')
     await win.waitForTimeout(400)
     await win.locator('.cm-effort-input').first().focus()
     await win.keyboard.press('End')
@@ -279,7 +291,7 @@ async function main() {
 
     // ── U11–U13(09-27 Ultra 拉满上下文):上一轮 context_info 是按「不开 Ultra」算的(272k 封顶),切进 Ultra 后
     //    进度环分母与模型菜单「上下文上限」行立刻按拉满后的 1M 显示,不等下一轮;切回 Max 又对得上那份 272k。
-    const setMax = async () => { await openPill(win); await win.locator('.cm-effort-input').first().fill('6'); await win.waitForTimeout(400); await closePill(win) }
+    const setMax = async () => { await openPill(win); await win.locator('.cm-effort-input').first().fill('4'); await win.waitForTimeout(400); await closePill(win) }
     const ringDenominator = async () => {
       const btn = win.locator('.t2c-ctxring-btn').first()
       await btn.click()

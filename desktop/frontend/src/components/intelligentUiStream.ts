@@ -1,11 +1,22 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { readUIDraft, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { readUIDocument, readUIDraft, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { createUIDraftParser } from '../../../../tangu-agent/src/contracts/intelligentUiDraft'
 import { intelligentDocOf } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 import { streamingArgString } from '../views/streamingWrite'
 
 type Reading = { doc?: UIDocument; complete: boolean }
+/** Only sourceRef can change the normalized representation of a previously valid command card. */
+export function uiActionIdentity(scope: string, ev: ToolEvent, doc: UIDocument): string | undefined {
+  let identityDoc = doc
+  if (doc.resources.some(r => r.kind === 'source' && r.sourceRef)) {
+    if (!ev.arguments) return undefined
+    try { identityDoc = readUIDocument(JSON.parse(JSON.parse(ev.arguments).document), 'actionIdentity') }
+    catch { return undefined }
+  }
+  return JSON.stringify([scope, ev.id, doc.id, JSON.stringify(identityDoc)])
+}
+
 export function intelligentDocumentOf(ev: ToolEvent, live: boolean, parse?: ReturnType<typeof createUIDraftParser>): Reading {
   if (ev.name !== 'intelligent_ui' || !ev.arguments) return { complete: false }
   const doc = intelligentDocOf(ev)

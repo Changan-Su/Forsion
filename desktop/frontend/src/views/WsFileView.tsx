@@ -1,3 +1,4 @@
+import { accountStorageId, onAccountStorageChanged } from '../services/engine/targets'
 /** 工作区文件预览标签页(主区多实例视图;替代 chatbox 上方的浮层预览)。
  *  params: {path,name}(本机,随布局持久化,重启恢复)或 {tkey,name}(瞬态:云沙箱/对话内联)。
  *  渲染复用 WorkspaceFilePreview 的导出渲染器;markdown(本机)默认 Amadeus Milkdown 编辑、
@@ -248,7 +249,16 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   )
 }
 
-export function WsFileView({ leaf }: ViewProps) {
+export function WsFileView(props: ViewProps) {
+  const { t } = useI18n()
+  const account = React.useSyncExternalStore(onAccountStorageChanged, accountStorageId)
+  const key = props.leaf.params.tkey
+  const expected = typeof key === 'string' ? getTransientTarget(key)?.accountScope : undefined
+  if (expected !== undefined && expected !== account) return <div className="wsfile-body">{t('preview.expired')}</div>
+  return <WsFileContent {...props}/>
+}
+
+function WsFileContent({ leaf }: ViewProps) {
   const { t } = useI18n()
   const desk = useContext(DeskChromeContext)
   const path = typeof leaf.params.path === 'string' ? leaf.params.path : null

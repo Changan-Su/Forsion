@@ -18,6 +18,93 @@ const withInputs = (doc: UIDocument, inputs: unknown[], state?: unknown[], noLis
 const key = uiStateKey('s1:m1', 'call', 'dinner')
 
 describe('two views or windows changing one card', () => {
+  const picks = validateUIDocument({ version: 1, id: 'card', title: 'Plan', resources: [],
+    inputs: [{ id: 'pick', kind: 'choice', multiple: true, label: 'Pick', max: 2,
+      options: ['a', 'b', 'c'].map(id => ({ id, label: id })) }],
+    blocks: [{ id: 'in', kind: 'controls', inputIds: ['pick'] }] }, { inputs: true })
+  const picked = (...items: string[]) => user({ values: { pick: items } })
+  it('rejects a stale conditional write when another window takes the last slot after the read', () => {
+    const storage = memory(), key = 'pick-conditional', slot = UI_STATE_PREFIX + key
+    const doc = validateUIDocument({ ...picks, inputs: [{ ...picks.inputs[0], max: 1 }] }, { inputs: true })
+    const previous = emptyUIState()
+    const get = storage.getItem
+    let raced = false
+    storage.getItem = k => {
+      const value = get(k)
+      if (k === slot && !raced) {
+        raced = true
+        expect(writeUIState(key, picked('a'), storage, 'A', { doc, previous })).toBe(true)
+      }
+      return value
+    }
+    expect(writeUIState(key, picked('b'), storage, 'B', { doc, previous })).toBe(false)
+    expect(readUIState(key, storage, doc).values.pick).toEqual(['a'])
+  })
+  it('replaces out-of-range picks only on an explicit edit after a widget lowers max', () => {
+    const storage = memory(), key = 'widget-lower-max'
+    const widget = (max: number) => validateUIDocument({ ...picks, inputs: [{ ...picks.inputs[0], max,
+      options: ['a', 'b', 'c', 'd'].map(id => ({ id, label: id })) }] }, { inputs: true })
+    const old = widget(3), doc = widget(2)
+    expect(writeUIState(key, picked('a', 'b', 'c'), storage, undefined, { doc: old, previous: emptyUIState(), contentRevision: 1 })).toBe(true)
+    const raw = storage.getItem(UI_STATE_PREFIX + key)
+    const previous = readUIState(key, storage, doc)
+    expect(inputValues(doc, previous).pick).toEqual([])
+    expect(storage.getItem(UI_STATE_PREFIX + key)).toBe(raw)
+    expect(writeUIState(key, picked('d'), storage, undefined, { doc, previous, contentRevision: 2 })).toBe(true)
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(readUIState(key, storage, doc).values.pick).toEqual(['d'])
+    expect(writeUIState(key, picked('d', 'a'), storage, undefined, { doc, previous: picked('d') })).toBe(true)
+    expect(readUIState(key, storage, doc).values.pick).toEqual(['d', 'a'])
+  })
+  it.each(['toString', 'valueOf', 'hasOwnProperty'])('treats %s as an own multi-select field from the first click', id => {
+    const storage = memory(), key = 'own-' + id
+    const doc = validateUIDocument({ ...picks, inputs: [{ ...picks.inputs[0], id }],
+      blocks: [{ id: 'in', kind: 'controls', inputIds: [id] }] }, { inputs: true })
+    const previous = readUIState(key, storage, doc)
+    expect(inputValues(doc, previous)[id]).toEqual([])
+    expect(inputValues(doc, user({ values: Object.create({ [id]: ['c'] }) }))[id]).toEqual([])
+    const next = user({ values: { [id]: ['a'] } })
+    expect(writeUIState(key, next, storage, undefined, { doc, previous })).toBe(true)
+    expect(readUIState(key, storage, doc).values[id]).toEqual(['a'])
+    expect(writeUIState(key, user({ values: { [id]: ['b'] } }), storage, undefined, { doc, previous })).toBe(true)
+    expect(readUIState(key, storage, doc).values[id]).toEqual(['a', 'b'])
+    // A record predating per-field shapes must not inherit a shape from Object.prototype.
+    const record = JSON.parse(storage.getItem(UI_STATE_PREFIX + key)!)
+    record.shape.values = {}
+    storage.setItem(UI_STATE_PREFIX + key, JSON.stringify(record))
+    expect(readUIState(key, storage, doc).values[id]).toEqual(['a', 'b'])
+  })
+  it('merges two windows checking and cancelling different options before storage events arrive', () => {
+    const storage = memory(), key = 'pick-two-windows'
+    const save = (previous: UIUserState, ...items: string[]) =>
+      writeUIState(key, picked(...items), storage, undefined, { doc: picks, previous })
+    const a = readUIState(key, storage, picks), b = readUIState(key, storage, picks)
+    expect(save(a, 'a')).toBe(true)
+    expect(save(b, 'b')).toBe(true)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['a', 'b'])
+    // B never saw A's choice. B's cancellation leaves A's selection alone.
+    expect(save(picked('b'))).toBe(true)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['a'])
+    expect(save(picked('a'), 'a', 'c')).toBe(true)
+    expect(save(picked('a'), 'a', 'b')).toBe(false)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['a', 'c'])
+    expect(save(picked('a', 'c'), 'b', 'c')).toBe(true)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['c', 'b'])
+  })
+  it('repairs a stale whole-record write per option and honours a later explicit uncheck', () => {
+    const storage = memory(), key = 'pick-repair'
+    writeUIState(key, picked('a'), storage, 'A', { doc: picks, previous: emptyUIState() })
+    const remote = JSON.parse(storage.getItem(UI_STATE_PREFIX + key)!)
+    remote.sem.values.pick = ['b']
+    remote.by = { ['values\u0000pick\u0000b']: 'other-b' }
+    storage.setItem(UI_STATE_PREFIX + key, JSON.stringify(remote))
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['b', 'a'])
+    remote.by['values\u0000pick\u0000a'] = 'unchecked-a'
+    storage.setItem(UI_STATE_PREFIX + key, JSON.stringify(remote))
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['b'])
+  })
   it('interleaved edits from two views on stale snapshots both stay', () => {
     const storage = memory()
     const a0 = readUIState(key, storage, dinner), b0 = readUIState(key, storage, dinner)

@@ -26,7 +26,8 @@
  * one-click call records the collection and subscribes. A server that takes a skip list (S9, asked right before the call)
  * gets the entries this device skips and never subscribes them; an older one subscribes them too, and they are taken off
  * the account again (never ones that were subscribed before; anything the server subscribed that the card did not show
- * is taken off on either kind). Then each entry installs through the Store, one by one, the account checked before each
+ * is taken off on either kind). When that question cannot be answered right then, nothing is subscribed and the card stays
+ * to try again. Then each entry installs through the Store, one by one, the account checked before each
  * (a content add-on: its files go into the vault the card showed, C7; one already in this vault is only subscribed). A
  * failed entry does not undo the others.
  *
@@ -41,13 +42,13 @@ import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
 import type { ContentHere } from './marketContent'
 import {
-  accountCall, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
+  accountCall, SubscriptionError, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
   type AddonParentRef, type BaseRead,
 } from './marketSubscriptions'
 
 export type CollectionStatus = 'pending' | 'approved' | 'rejected'
 /** A card in an entry: the add-on as listed now, or its last public snapshot (no `addon`) once it was taken down. */
-export type CollectionCard = MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
+export type CollectionCard = MarketCard & { digest?: string | null; addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
 export interface CollectionSummary { id: string; name: string; summary: string; owner: string; items: number; available: number; subscribers: number }
 export interface CollectionEntry {
   addonId: string; note: string | null; available: boolean; reason: string | null; item: CollectionCard | null
@@ -154,30 +155,31 @@ export const listCollections = async (parentId: string) => parseCollectionList(a
 export const getCollection = async (id: string) => parseCollectionDetail(await accountCall<unknown>(`/market/collections/${enc(id)}`))
 export const myCollections = async () => parseMyCollections(await accountCall<unknown>('/market/mine/collections'))
 export interface CollectionText { name: string; summary: string; description: string }
-export const createCollection = async (parentId: string, text: CollectionText, items: string[]) =>
-  parseCollectionDetail(await accountCall<unknown>('/market/collections', 'POST', { parentId, ...text, items: items.map((addonId) => ({ addonId })) }))
+export const createCollection = async (parentId: string, text: CollectionText, items: string[], account?: string) =>
+  parseCollectionDetail(await accountCall<unknown>('/market/collections', 'POST', { parentId, ...text, items: items.map((addonId) => ({ addonId })) }, account))
 /** Only the fields given (an empty change is refused by the server, so the caller sends none then). */
-export const editCollectionText = async (id: string, text: Partial<CollectionText>, rev: number) =>
-  parseCollectionDetail(await accountCall<unknown>(`/market/collections/${enc(id)}`, 'PATCH', { ...text, rev }))
+export const editCollectionText = async (id: string, text: Partial<CollectionText>, rev: number, account?: string) =>
+  parseCollectionDetail(await accountCall<unknown>(`/market/collections/${enc(id)}`, 'PATCH', { ...text, rev }, account))
 /** Notes are not sent: the server keeps an entry's note when the entry stays. */
-export const replaceCollectionItems = async (id: string, items: string[], rev: number) =>
-  parseCollectionDetail(await accountCall<unknown>(`/market/collections/${enc(id)}/items`, 'PUT', { items: items.map((addonId) => ({ addonId })), rev }))
-export const deleteCollection = (id: string) => accountCall<unknown>(`/market/collections/${enc(id)}`, 'DELETE')
+export const replaceCollectionItems = async (id: string, items: string[], rev: number, account?: string) =>
+  parseCollectionDetail(await accountCall<unknown>(`/market/collections/${enc(id)}/items`, 'PUT', { items: items.map((addonId) => ({ addonId })), rev }, account))
+export const deleteCollection = (id: string, account?: string) => accountCall<unknown>(`/market/collections/${enc(id)}`, 'DELETE', undefined, account)
 /** `skip` (S9) only when the server said it takes one (`collectionSubsNow`): an older server ignores it and subscribes them too. */
-export const subscribeCollection = async (id: string, skip?: readonly string[] | null) => {
+export const subscribeCollection = async (id: string, skip?: readonly string[] | null, account?: string) => {
   const path = `/market/collections/${enc(id)}/subscribe`
-  return parseOneClick(await (skip ? accountCall<unknown>(path, 'POST', { skip: [...skip] }) : accountCall<unknown>(path, 'POST')))
+  return parseOneClick(await accountCall<unknown>(path, 'POST', skip ? { skip: [...skip] } : undefined, account))
 }
 /** The same reasons as reporting an add-on (server ADDON_REPORT_REASONS). */
 export const REPORT_REASONS = ['spam', 'malicious', 'broken', 'misleading', 'infringement', 'other'] as const
 export const REPORT_DETAIL_MAX = 2000
-export const reportCollection = (parentId: string, id: string, reason: typeof REPORT_REASONS[number], detail: string) =>
-  accountCall<{ duplicate?: boolean }>(`/market/mine/${enc(parentId)}/collections/${enc(id)}/report`, 'POST', { reason, ...(detail.trim() ? { detail: detail.trim() } : {}) })
+export const reportCollection = (parentId: string, id: string, reason: typeof REPORT_REASONS[number], detail: string, account?: string) =>
+  accountCall<{ duplicate?: boolean }>(`/market/mine/${enc(parentId)}/collections/${enc(id)}/report`, 'POST', { reason, ...(detail.trim() ? { detail: detail.trim() } : {}) }, account)
 
 // ── The account's subscribed collections (S9) ──
 /** Why a subscribed collection cannot be used now (server `followReason`). */
 export const SUBSCRIBED_GONE = ['deleted', 'parent_gone', 'parent_unavailable', 'parent_closed', 'unlisted', 'rejected'] as const
 export interface SubscribedCollection {
+  caps?: string[]
   id: string
   subscribedAt: string
   available: boolean
@@ -211,11 +213,27 @@ export function parseSubscribedCollections(json: unknown): SubscribedCollection[
     }]
   })
 }
-export const listSubscribedCollections = async () => parseSubscribedCollections(await accountCall<unknown>('/market/subscriptions/collections'))
-/** Replaces the whole seen list (the server keeps only ids still in the collection). */
-export const setCollectionSeen = (id: string, seen: readonly string[]) => accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', { seen: [...new Set(seen)] })
+// Keep capabilities with the list that supplied them, including an empty list.
+// Opening a detail or confirming a card must not trigger a discovery GET.
+let loaded: { account: string; caps: string[] } | undefined
+export const collectionCaps = (account: string) => loaded?.account === account ? loaded.caps : []
+export const listSubscribedCollections = async (account?: string) => {
+  loaded = undefined
+  const raw = await accountCall<unknown>('/market/subscriptions/collections')
+  const list = parseSubscribedCollections(raw)
+  const caps = ids(obj(raw)?.caps)
+  if (account) loaded = { account, caps }
+  return caps.length ? list.map((s) => ({ ...s, caps })) : list
+}
+export const setCollectionSeen = (id: string, seen: readonly string[], account?: string, action: 'seen' | 'add' | 'remove' = 'seen') =>
+  accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', { [action]: [...new Set(seen)] }, account)
+
+export function seenRemovals(answer: OneClickAnswer, results: RunResult[]): string[] {
+  const temporary = new Set(results.filter((r) => r.skip === 'baseUnreadable' || r.skip === 'contentUnknown').map((r) => r.addonId))
+  return answer.items.filter((r) => r.result === 'skipped' && temporary.has(r.addonId)).map((r) => r.addonId)
+}
 /** The collection only: the add-ons in it stay subscribed. */
-export const unsubscribeCollection = (id: string) => accountCall<unknown>(`/market/collections/${enc(id)}/subscription`, 'DELETE')
+export const unsubscribeCollection = (id: string, account?: string) => accountCall<unknown>(`/market/collections/${enc(id)}/subscription`, 'DELETE', undefined, account)
 /** "Not now" on a collection's new entries: everything in it now is seen. */
 export const seenAll = (s: SubscribedCollection): string[] => [...(s.items ?? [])]
 /** After subscribing to its new entries one by one: what was seen before plus the ones handled now (not those left to
@@ -388,6 +406,7 @@ export type RunOutcome =
   | 'unavailable' // not subscribed: the server found it unavailable now
   | 'accountMoved' // subscribed, but the signed-in account changed before installing it here
   | 'movedBefore' // not subscribed: the signed-in account changed before its turn (entry by entry, or a limit retry)
+  | 'dataNotSaved' // subscribed, but the card's "no" (read the original's data) could not be kept here: not installed
   | 'skipped' // the plan skipped it
 export interface RunResult {
   addonId: string; outcome: RunOutcome; skip: PlanSkip | null; error?: string
@@ -403,8 +422,9 @@ export interface RunEnv {
   plugins: () => readonly AmadeusPlugin[]
   /** all = the one-click call (records the collection); each = entry by entry (new entries of a subscribed collection). */
   mode: 'all' | 'each'
-  /** S9: does the server take a skip list? Asked once, right before the one click; absent = no (the old way). */
-  takesSkip?: () => Promise<boolean>
+  /** S9: does the server take a skip list? Asked once, right before the one click; absent = no (the old way). null = could
+   *  not be told: nothing is subscribed (`SkipUnknownError`), the card stays to try again. */
+  takesSkip?: () => Promise<boolean | null>
   /** `skip` = the entries this device skips; null = none sent. */
   subscribeAll: (skip: string[] | null) => Promise<OneClickAnswer>
   subscribeOne: (addonId: string) => Promise<unknown>
@@ -415,10 +435,15 @@ export interface RunEnv {
   /** Place a content add-on's files in the vault the card showed (C7); absent = content is never placed. */
   placeContent?: (card: MarketCard) => Promise<{ ok: boolean; error?: string }>
   /** C3: keep the card's data choice for a code add-on this run just subscribed (on this device + on the account), before it
-   *  is installed. Not for entries the account already had (their choice stays as it was). Absent = nothing written. */
+   *  is installed. Not for entries the account already had (their choice stays as it was). Absent = nothing written. Throws
+   *  `DataChoiceNotSavedError` when a "no" could not be kept here: that entry is not installed (any other failure: it is). */
   saveDataAccess?: (card: CollectionCard) => Promise<void>
 }
 export class AccountMovedError extends Error { constructor() { super('account moved') } }
+/** Whether the server takes a skip list could not be told right before the one click: nothing was subscribed. */
+export class SkipUnknownError extends Error { constructor() { super('skip list support unknown') } }
+/** A "no" on the card (read the original's data) could not be kept on this device, where a "yes" may still be kept. */
+export class DataChoiceNotSavedError extends Error { constructor() { super('data choice not saved') } }
 
 /**
  * Carry out a plan (see the header). Throws before anything is subscribed when the account moved or the one-click call
@@ -444,8 +469,14 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
   const blocked = (e: PlanEntry) => e.action === 'install' && (e.needs.some((n) => failedBases.has(n)) || notReady(e, now))
   const take = plan.entries.filter((e) => e.action !== 'skip' && !blocked(e))
   const wanted = new Set(take.map((e) => e.addonId))
-  // S9: the skip list only to a server that says it takes one (an older one would subscribe them all the same)
-  const skip = env.mode === 'all' && env.takesSkip && (await env.takesSkip()) ? plan.entries.filter((e) => !wanted.has(e.addonId)).map((e) => e.addonId) : null
+  // S9: the skip list only to a server that says it takes one (an older one would subscribe them all the same). Not known
+  // (the read failed) is not "no": the old way would subscribe the skipped ones first, so nothing is subscribed now.
+  let skip: string[] | null = null
+  if (env.mode === 'all' && env.takesSkip) {
+    const takes = await env.takesSkip()
+    if (takes === null) throw new SkipUnknownError()
+    if (takes) skip = plan.entries.filter((e) => !wanted.has(e.addonId)).map((e) => e.addonId)
+  }
   if (!(await same())) throw new AccountMovedError()
 
   const server = new Map<string, { result: OneClickResult | 'error' | 'moved'; error?: string }>()
@@ -457,7 +488,10 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
     for (const e of list) {
       if (moved || !(await same())) { moved = true; server.set(e.addonId, { result: 'moved' }); continue }
       // the server says whether this PUT made the subscription (`created`): one the account already had is not "subscribed by this run"
-      try { const made = await env.subscribeOne(e.addonId); server.set(e.addonId, { result: (made as { created?: unknown } | null)?.created === false ? 'already' : 'subscribed' }) } catch (err) { server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) }) }
+      try { const made = await env.subscribeOne(e.addonId); server.set(e.addonId, { result: (made as { created?: unknown } | null)?.created === false ? 'already' : 'subscribed' }) } catch (err) {
+        if (err instanceof SubscriptionError && err.code === 'account_changed') throw new AccountMovedError()
+        server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) })
+      }
     }
   }
   if (env.mode === 'all') {
@@ -471,7 +505,10 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
     for (const [id, r] of server) {
       if (r.result !== 'subscribed' || wanted.has(id)) continue
       if (moved || !(await same())) { moved = true; undoFailed.push(id); continue }
-      try { await env.unsubscribe(id); freed++ } catch { undoFailed.push(id) }
+      try { await env.unsubscribe(id); freed++ } catch (err) {
+        if (err instanceof SubscriptionError && err.code === 'account_changed') throw new AccountMovedError()
+        undoFailed.push(id)
+      }
     }
     // a skipped entry earlier in the list may have taken the place a wanted one needed: now freed, try those in order
     if (freed > 0) await putEach(take.filter((e) => server.get(e.addonId)?.result === 'limit'))
@@ -502,8 +539,15 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
       continue
     }
     const slug = e.card?.installSlug || `market-${e.addonId}`
-    // just subscribed by this run (not one the account had): the card's data choice goes with it, before it installs
-    if (env.saveDataAccess && e.card && r.result === 'subscribed' && !moved && (await same())) await env.saveDataAccess(e.card).catch(() => {})
+    // just subscribed by this run (not one the account had): the card's data choice goes with it, before it installs; a "no"
+    // that could not be kept here stops this one (a "yes" kept here from before would let it read)
+    if (env.saveDataAccess && e.card && r.result === 'subscribed' && !moved && (await same())) {
+      const blocked = await env.saveDataAccess(e.card).then(() => false, (err: unknown) => {
+        if (err instanceof SubscriptionError && err.code === 'account_changed') throw new AccountMovedError()
+        return err instanceof DataChoiceNotSavedError
+      })
+      if (blocked) { results.push({ addonId: e.addonId, outcome: 'dataNotSaved', skip: null }); continue }
+    }
     if (env.installed(slug)) { env.markHere(e.addonId); results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }
     // the card said "already here" (its copy went meanwhile), or an original went meanwhile: not installed without asking again
     if (e.action === 'here' || notReady(e, env.plugins())) { results.push({ addonId: e.addonId, outcome: 'notInstalled', skip: null }); continue }
@@ -517,5 +561,5 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
 
 /** The live pieces for a run from the Store. */
 export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode' | 'placeContent' | 'saveDataAccess' | 'takesSkip'> & { collectionId: string }): RunEnv {
-  return { ...o, subscribeAll: (skip) => subscribeCollection(o.collectionId, skip), subscribeOne: (id) => subscribeAddon(id), unsubscribe: (id) => unsubscribeAddon(id) }
+  return { ...o, subscribeAll: (skip) => subscribeCollection(o.collectionId, skip, o.account), subscribeOne: (id) => subscribeAddon(id, undefined, o.account), unsubscribe: (id) => unsubscribeAddon(id, o.account) }
 }

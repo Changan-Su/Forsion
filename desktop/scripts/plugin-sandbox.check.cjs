@@ -357,7 +357,8 @@ async function main() {
       b?.click()
     })
     await win.waitForTimeout(1500)
-    if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) { await win.click('.dv-edge-left').catch(() => {}); await win.waitForTimeout(700) }
+    const leftToggle = win.locator('.dv-edge-toggle.dv-edge-left')
+    if (await leftToggle.getAttribute('aria-pressed') === 'false') await leftToggle.click()
     await win.locator('.t2s-srow', { hasText: 'Sandbox check' }).first().click()
     await win.waitForTimeout(900)
     const embedded = (st) => `Running: plugin "Sandbox fixture" 0.0.3.\n<sandbox-status>${JSON.stringify(st)}</sandbox-status>`

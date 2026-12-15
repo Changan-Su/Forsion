@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { pickRecoveryDestination } from './recoveryDestination'
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import type { BuiltinSource } from './builtinPlugins'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
@@ -152,5 +153,30 @@ describe('loadBuiltinDesktopEntries', () => {
     const { desktop: _d, ...cu } = source()
     expect(await loadBuiltinDesktopEntries({ pluginsRoot: root, sources: [cu], appVersion: '2.11.5', host, tempRoot: tmp, log: (m) => logs.push(m) })).toEqual([])
     expect(logs).toEqual([])
+  })
+})
+
+describe('recovery destination picker', () => {
+  it('returns a new path without creating it and ignores canceled selections', async () => {
+    const file = path.join(tmp, 'notes.db')
+    expect(await pickRecoveryDestination('notes.db', async name => {
+      expect(name).toBe('notes.db')
+      return { canceled: false, filePath: file }
+    })).toBe(file)
+    await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await pickRecoveryDestination('../notes.db', async name => {
+      expect(name).toBe('original')
+      return { canceled: true, filePath: file }
+    })).toBeNull()
+  })
+  it('refuses existing files and dangling links without changing them', async () => {
+    const file = path.join(tmp, 'profile.md')
+    await fs.writeFile(file, 'existing')
+    const choose = () => pickRecoveryDestination('profile.md', async () => ({ canceled: false, filePath: file }))
+    await expect(choose()).rejects.toThrow('destination_exists')
+    expect(await fs.readFile(file, 'utf8')).toBe('existing')
+    await fs.rename(file, file + '.old')
+    await fs.symlink(file + '.missing', file, 'file')
+    await expect(choose()).rejects.toThrow('destination_exists')
   })
 })

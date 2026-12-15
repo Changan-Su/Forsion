@@ -17,9 +17,11 @@ import { registerMessages, useI18n } from '../i18n'
 import { windowKind } from '../windowKind'
 import { POPUP_PRIORITY, usePopupTurn } from '../stores/popupQueue'
 import { Markdown } from './Markdown'
+import { OverlayAt, rectAnchor, type TextAnchor } from '@lcl/engine'
 import { useNativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { isPrerelease, parseReleaseVersion } from '../../../shared/updateVersion'
 import { UpdateFooter, type UpdateLayer } from './UpdateFooter'
+import { useFocusTrap } from '../hooks/useFocusTrap'
 import type { UpdaterStatusInfo } from '../types'
 import './whatsNew.css'
 
@@ -119,7 +121,31 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
   const installed = upd.installedVersion || desktopVersion
   const [picked, setPicked] = useState<string | null>(null)
   const [layer, setLayer] = useState<UpdateLayer>(null)
+  // 「更多操作」菜单锚在 ⋯ 按钮下方、右缘对齐(OverlayAt alignEnd)。锚点 owner = 弹窗:滚动、窗口尺寸、界面缩放、
+  // 弹窗自己变尺寸(官网请求回来切成紧凑版)都会现量按钮重摆,不停在打开那一刻的坐标。
+  const moreBtn = useRef<HTMLButtonElement>(null)
+  const modalRef = useRef<HTMLDivElement>(null)
+  const [moreAt, setMoreAt] = useState<{ x: number; y: number; top: number; anchor: TextAnchor | null } | null>(null)
+  const openMore = (): void => {
+    const btn = moreBtn.current
+    const r = btn?.getBoundingClientRect()
+    if (!btn || !r) return
+    const owner = modalRef.current ?? btn
+    setMoreAt({ x: r.right, y: r.bottom + 6, top: r.top - 6, anchor: rectAnchor(owner, () => btn.isConnected ? btn.getBoundingClientRect() : null) })
+    setLayer('more')
+  }
+  // 菜单收起而弹窗还开着(Esc、点菜单外):焦点回到 ⋯ 按钮,不掉到 body。
+  const wasMore = useRef(false)
+  useEffect(() => {
+    if (wasMore.current && layer !== 'more') moreBtn.current?.focus()
+    wasMore.current = layer === 'more'
+  }, [layer])
   useNativeChromeClaim(hiddenChrome)
+  // aria-modal 的焦点陷阱:Tab 在遮罩层(面板 + 菜单)里转,菜单开着就只在菜单里转;关掉弹窗焦点还给打开它的按钮。
+  const backdropRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null) // 打开时焦点落在正文滚动区:键盘直接能翻页,遮罩本身不可聚焦
+  useFocusTrap(backdropRef, { scope: menuRef, initial: scrollRef })
   // Discovering a second APK may finish while the user is reading history.
   useEffect(() => {
     setLayer(open => open === 'history' ? open : null)
@@ -175,16 +201,18 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
   )
 
   return (
-    <div className="u-backdrop wn-backdrop" onMouseDown={onClose}>
-      <div className={`modal wn-modal${compact ? ' wn-compact' : ''}${window.tangu?.mobile ? ' wn-phone' : ''}`}
-        role="dialog" aria-modal="true" aria-label={t('whatsNew.title')} onMouseDown={e => e.stopPropagation()}>
+    // 对话框语义挂在遮罩这一层:它同时包住面板和下面的「更多操作」菜单,菜单里的「跳过」仍在 aria-modal 范围内。
+    <div ref={backdropRef} className="u-backdrop wn-backdrop" onMouseDown={onClose}
+      role="dialog" aria-modal="true" aria-label={t('whatsNew.title')}>
+      <div ref={modalRef} className={`modal wn-modal${compact ? ' wn-compact' : ''}${window.tangu?.mobile ? ' wn-phone' : ''}`}
+        onMouseDown={e => e.stopPropagation()}>
         <div className="wn-head">
           <b>{t(hasUpdate ? 'wn.title' : 'whatsNew.title')}</b>
           <span className="grow" />
           <button className="btn ghost sm wn-history" aria-expanded={layer === 'history'}
             onClick={() => setLayer(layer === 'history' ? null : 'history')}>{t('wn.history')}</button>
-          {canSkip && <button className="icon-btn wn-more" aria-label={t('wn.more')} aria-expanded={layer === 'more'}
-            onClick={() => setLayer('more')}><Ellipsis size={18} /></button>}
+          {canSkip && <button ref={moreBtn} className="icon-btn wn-more" aria-label={t('wn.more')} aria-expanded={layer === 'more'}
+            onClick={openMore}><Ellipsis size={18} /></button>}
           <button className="icon-btn" aria-label={t('whatsNew.close')} onClick={onClose}><X size={18} /></button>
         </div>
         <div className="wn-body">
@@ -194,7 +222,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
             {history.length > 0 && <div className="wn-group">{t('whatsNew.groupHistory')}</div>}
             {history.map(item)}
           </nav>
-          <div className="wn-scroll" key={current?.version}>
+          <div ref={scrollRef} tabIndex={-1} className="wn-scroll" key={current?.version}>
             {website === null && <div className="wn-note">{t('whatsNew.offline')}</div>}
             {target && target !== current && <button className="btn ghost sm wn-return" onClick={() => select(target.version)}>{t('wn.return', { version: target.version })}</button>}
             {current && <WhatsNewArticle entry={current} installed={installed} loading={website === undefined} />}
@@ -202,10 +230,15 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         <UpdateFooter key={upd.version} upd={upd} layer={layer} setLayer={setLayer} onClose={onClose} />
-        {layer === 'more' && canSkip && <div className="wn-shade wn-dismiss" onClick={() => setLayer(null)}>
-          <div className="ui-popover wn-menu"><button autoFocus onClick={skip}>{t('whatsNew.skip')} · {upd.version}</button></div>
-        </div>}
       </div>
+      {/* 菜单挂在弹窗遮罩里、排在弹窗之后(同一层叠上下文,盖在弹窗上),不放进 .modal:主题给 .modal 的 backdrop-filter
+          会变成 fixed 浮层的包含块并把它裁掉。点菜单外只收菜单:mousedown 不冒泡到遮罩的「关弹窗」;Esc 由上面的捕获监听收。 */}
+      {layer === 'more' && canSkip && moreAt && <div ref={menuRef} className="ui-popover-backdrop" onMouseDown={e => e.stopPropagation()}
+        onClick={e => { if (e.target === e.currentTarget) setLayer(null) }}>
+        <OverlayAt x={moreAt.x} y={moreAt.y} anchorTop={moreAt.top} anchor={moreAt.anchor} gap={6} alignEnd className="ui-popover wn-menu">
+          <button autoFocus onClick={skip}>{t('whatsNew.skip')} · {upd.version}</button>
+        </OverlayAt>
+      </div>}
     </div>
   )
 }

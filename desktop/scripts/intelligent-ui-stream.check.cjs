@@ -54,7 +54,7 @@ async function main() {
     await win.reload()
     for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) await b.first().click().catch(() => {}) }
     const openSession = async () => {
-      await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+      await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
       await enterSpace(win, 'tangu')
       if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
       await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })

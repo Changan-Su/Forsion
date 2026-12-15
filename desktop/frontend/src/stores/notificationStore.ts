@@ -36,7 +36,9 @@ export interface NotifyInput {
   sticky?: boolean
   /** 无视开关强制弹出(仅设置页「发送测试通知」用,预览位置/样式)。 */
   force?: boolean
-  action?: { label: string; run(): void }
+  /** 不看这一类(event)自己的开关,总开关照旧管。只给「每个 id 认领成功后必须说一次」的提示用(旧同步已停,用户 12-13 定)。 */
+  ignoreEventPref?: boolean
+  action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(ms,>0 才生效);缺省按 level。带撤销钮的提示用它留够反应时间(U-06:约 8 秒)。sticky 优先。 */
   durationMs?: number
   /** 只在应用内显示,不跟发系统通知。给「用户刚在本应用里点出来的即时反馈」用 —— 比如从设置浮窗触发的
@@ -77,7 +79,7 @@ export interface AppNotification {
   sticky: boolean
   count: number
   dedupeKey?: string
-  action?: { label: string; run(): void }
+  action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(见 NotifyInput.durationMs);缺省按 level。补位 / 去重重置停留时都用它。 */
   durationMs?: number
   onClose?: () => void
@@ -487,7 +489,7 @@ export const useNotifications = create<NtfState>((set, get) => {
       const st = get()
       if (!input.force && !input.receipt) {
         if (!st.prefs.enabled) return null
-        if (!(st.prefs.events[event] ?? eventDefaultOn(event))) return null
+        if (!input.ignoreEventPref && !(st.prefs.events[event] ?? eventDefaultOn(event))) return null
       }
       const sticky = input.sticky ?? level === 'error'
       const durationMs = customDuration(input.durationMs)

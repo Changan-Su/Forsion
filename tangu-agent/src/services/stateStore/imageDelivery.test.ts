@@ -15,8 +15,17 @@ it('persisted image receipts survive a new store and are scoped to the account a
     const receipt = { id: 'job1', receipt: 'hash1' };
     expect(await deps().state.hasImageDelivery!('owner', 's1', receipt)).toBe(false);
     await deps().state.finalizeAssistantMessage({ messageId: 'm1', sessionId: 's1', modelId: 'm', content: '', reasoning: '', toolCalls: [], toolResults: [],
-      displayFiles: [{ name: 'image.gif', dataUrl: 'data:image/gif;base64,R0lGODlh', imageDelivery: receipt }] });
+      displayFiles: [
+        { name: 'image.gif', dataUrl: 'data:image/gif;base64,R0lGODlh', imageDelivery: receipt, source: 'recover_image' },
+        { name: 'old.png', path: 'old.png', source: 'edit_image', sha256: 'old-hash' },
+        { name: 'old.png', path: 'old.png' },
+      ] });
     const restarted = createSqlStateStore();
+    const [resent, old, recovered] = await restarted.listSessionDisplayFiles!('s1', 10);
+    expect(resent.source).toBeUndefined();
+    expect(old).toMatchObject({ source: 'edit_image', sha256: 'old-hash' });
+    expect(recovered).toMatchObject({ source: 'recover_image', imageDelivery: receipt });
+    expect(await restarted.listSessionDisplayFiles!('other-session', 10)).toEqual([]);
     expect(await restarted.hasImageDelivery!('owner', 'new-session', receipt)).toBe(true);
     expect(await restarted.hasImageDelivery!('another-account', 's1', receipt)).toBe(false);
     expect(await restarted.hasImageDelivery!('owner', 's1', { ...receipt, receipt: 'wrong' })).toBe(false);

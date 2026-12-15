@@ -16,7 +16,8 @@ import { actionsText, condText, isFinishedTrigger, ruleState, triggerToUpsert, t
 import './messages'
 import { homeTarget } from '../../services/engine/targets'
 
-export const AUTOMATION_WORKSPACE_MODE = 'plugin:automation:rules' as const
+import { AUTOMATION_WORKSPACE_MODE } from '../workspaceMode'
+export { AUTOMATION_WORKSPACE_MODE }
 const keyOf = (sel: AutomationSel | null): string | null => sel ? JSON.stringify(sel) : null
 const openDetail = () => useWorkspace.getState().openView('automation-detail', {}, 'main')
 /** 回首页:取消选中、关掉画布(setSel 自带离开闸:有没保存的修改先问,答「否」就留在画布)。 */

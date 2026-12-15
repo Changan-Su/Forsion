@@ -11,8 +11,13 @@
  *
  * Default (switch on): walks the tab — rows and marks, kind chips, sort, paging, empty, closed, a failed load and its
  * retry, opening an add-on's own page, a narrow window — with screenshots.
+ * --collections-shots --compact: check both dialog action rows in a 720 × 520 Store window.
+ * --release-stuck: G6 — keep the current copy from Settings after an interrupted swap. Uses the B1 fixtures.
  * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
+ * --grants: the review fixes on that choice and on collection subscriptions (unreadable / unwritable choices, restore,
+ * a choice that did not reach the account, an unreadable skip-list bit); see its section.
+ * --keep-failed: G-ui ⑦ — a reinstall the main process refuses in English: the toast says it in the UI language; see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -67,6 +72,7 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'PA
 const C2_MODE = flag('subscribe') || flag('restore-only') ? 'subscribe' : flag('subscribe-shots') ? 'shots' : flag('switch-off') ? 'switchoff' : arg('restore-neg') ? 'neg' : ''
 const NEG_ADDONS = arg('restore-neg') === 'on'
 const NARROW = flag('narrow')
+const COMPACT = flag('compact')
 const C2 = C2_MODE && fs.existsSync(path.join(FIX, 'ids-c2.json')) ? read('ids-c2.json') : {}
 const S = LANG === 'en'
   ? { subscribe: 'Subscribe', subscribed: 'Subscribed', own: 'You made this', installedNav: 'Installed', withBase: 'Install "Tally", then subscribe', restored: 'Installed 1 subscribed add-ons on this device.', here: 'Installed here', delisted: 'Delisted; the copy here keeps working', unsub: 'Unsubscribe', notHere: 'Not on this device yet', installHere: 'Install here' }
@@ -100,6 +106,7 @@ async function c2Launch(home, stubUrl, logs) {
   await app.evaluate(({ session }, server) => {
     globalThis.addonsBlocked = []; globalThis.addonsCalls = []; globalThis.addonsFail = false
     globalThis.addonsWrites = [] // C6b: every write's body as sent (and the one click's answer), to tell what the server was asked
+    globalThis.addonsInject = [] // --grants: { method, re, status, left } answers a matching request with that status, unsent (left -1 = until removed)
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*.forsion.net/*', '*://forsion.net/*'] }, (d, cb) => { globalThis.addonsBlocked.push(d.url); cb({ cancel: true }) })
     session.defaultSession.webRequest.onCompleted({ urls: [`${server}/*`] }, (d) => { try { const x = new URL(d.url); globalThis.addonsCalls.push(`R ${d.method} ${x.pathname}${x.search} ${d.statusCode}`) } catch { /* */ } })
     const f = globalThis.fetch
@@ -108,6 +115,13 @@ async function c2Launch(home, stubUrl, logs) {
       let host = ''
       try { host = new URL(url).hostname } catch { /* relative */ }
       if (/(^|\.)forsion\.net$/.test(host)) { globalThis.addonsBlocked.push(url); return Promise.reject(new Error('blocked by the check')) }
+      const m0 = String(o?.method || 'GET').toUpperCase()
+      const inj = globalThis.addonsInject.find((x) => x.left !== 0 && x.method === m0 && new RegExp(x.re).test(url))
+      if (inj) {
+        if (inj.left > 0) inj.left--
+        globalThis.addonsCalls.push(`${m0} ${new URL(url).pathname} ${inj.status}*`)
+        return Promise.resolve(new Response('{"detail":"injected"}', { status: inj.status, headers: { 'Content-Type': 'application/json' } }))
+      }
       const p = f(u, o)
       p.then((r) => { try { const x = new URL(url); globalThis.addonsCalls.push(`${String(o?.method || 'GET').toUpperCase()} ${x.pathname}${x.search} ${r.status}`) } catch { /* not a URL */ } }, () => {})
       const method = String(o?.method || 'GET').toUpperCase()
@@ -448,8 +462,46 @@ const S6 = LANG === 'en'
   : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 4 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', placeFiles: '订阅并放 2 个文件', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
 async function c6Shot(sp, name) {
   await sp.waitForTimeout(350)
-  const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c6-${name}.png`)
+  const f = path.join(OUT, `${LANG}-${MODE}${COMPACT ? '-compact' : NARROW ? '-narrow' : ''}-c6-${name}.png`)
   await sp.screenshot({ path: f })
+  if (name === '4-confirm' || name === '5-editor') {
+    const dialog = sp.locator('.mk-coll-confirm, .mk-coll-editor')
+    const visible = await dialog.evaluate((el) => {
+      const inside = (node) => {
+        const r = node?.getBoundingClientRect()
+        return !!r && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+      }
+      const buttons = [...el.querySelectorAll('.dialog-actions button')]
+      const content = el.querySelector('.mk-coll-form-scroll, .mk-coll-form, .un-list')
+      const footer = el.querySelector('.mk-coll-ed-hint, .dialog-actions')
+      const names = [...el.querySelectorAll('.dialog-title, .mk-coll-pick-name, .un-tx')]
+      const fits = (node) => node.scrollWidth <= node.clientWidth + 1
+      const reachable = (button) => {
+        const r = button.getBoundingClientRect()
+        return inside(button) && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      }
+      return [el, content, ...names].every(fits) &&
+        inside(el.querySelector('.dialog-title')) && inside(content) &&
+        content.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top &&
+        buttons.length === 2 && buttons.every(reachable)
+    })
+    check(`${name}: readable content and reachable actions`, visible)
+    if (COMPACT) {
+      // Stress unbroken identifiers without mutating the shared Store fixture.
+      const wrap = await dialog.evaluate((el) => {
+        const labels = [...el.querySelectorAll('.mk-coll-confirm .dialog-title, .un-tx, .mk-coll-pick-name')]
+        const probe = document.createTextNode('W'.repeat(64))
+        try {
+          return labels.every((label) => {
+            label.append(probe)
+            return label.scrollWidth <= label.clientWidth + 1
+          })
+        } finally { probe.remove() }
+      })
+      check(`${name}: unbroken names wrap`, wrap)
+      await dialog.locator('.dialog-actions button[data-primary]').click({ trial: true, timeout: 5000 })
+    }
+  }
   const wide = await sp.evaluate(() => { const vw = document.documentElement.clientWidth; return [...document.querySelectorAll('.mk-addons *, .mk-subs *, .mk-addon-confirm *, .mk-coll-editor *, .mk-card *')].filter((e) => e.getBoundingClientRect().right > vw + 1).length })
   console.log('shot', f, wide ? `overflow in ${wide} element(s)` : '')
   return wide
@@ -501,7 +553,7 @@ async function runC6() {
       const L = await c2Launch(home, stub.url, logs); app = L.app
       await settle(app, L.win)
       let got = await ledgerCard(app, L.win); sp = got.sp; watch(sp)
-      await c2Resize(app, sp, NARROW ? 390 : 1280, NARROW ? 844 : 900)
+      await c2Resize(app, sp, COMPACT ? 720 : NARROW ? 390 : 1280, COMPACT ? 520 : NARROW ? 844 : 900)
       got = await ledgerCard(app, L.win); sp = got.sp
       check('card: "N add-ons" fits', await c6Shot(sp, '0-card') === 0)
       await got.card.locator('[data-addon-count]').click()
@@ -516,7 +568,7 @@ async function runC6() {
       await sp.locator('[data-collection-confirm]').waitFor()
       await waitUntil(async () => await sp.locator('[data-collection-confirm-base="checking"]').count() === 0 && await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go') !== null, 15_000)
       check('the confirm card: nothing sticks out sideways', await c6Shot(sp, '4-confirm') === 0)
-      await sp.keyboard.press('Escape')
+      await sp.locator('.mk-coll-confirm .dialog-actions button:not([data-primary])').click()
       await sp.locator('[data-collection-back]').click()
       await sp.locator('[data-collection-new]').click()
       await sp.locator('[data-collection-editor]').waitFor()
@@ -524,7 +576,7 @@ async function runC6() {
       await sp.locator(`[data-collection-add="${C6.labels}"]`).click()
       await sp.locator(`[data-collection-add="${C6.log}"]`).click()
       check('the editor: nothing sticks out sideways', await c6Shot(sp, '5-editor') === 0)
-      await sp.keyboard.press('Escape')
+      await sp.locator('.mk-coll-editor .dialog-actions button:not([data-primary])').click()
       if (LANG === 'en') check('English: no Chinese in the Add-ons tab', !CJK.test(await sp.locator('[data-market-collections]').innerText()))
     } else {
       // ── part one: lin ──
@@ -684,7 +736,7 @@ async function runC6() {
       await close()
       // ── C6b, device two: lin on a fresh home (nothing remembered here). S9: the account's collection follows, with its
       // "1 new" (kai's "Ledger late"); "Not now" → 0 on the screen and on the server; then (the harness un-sees it again
-      // over the API) "Review" subscribes it alone and sends the whole seen list; unsubscribing from the collection
+      // over the API) "Review" subscribes it alone and marks it seen; unsubscribing from the collection
       // leaves every add-on subscription. An older server: no collection listed here (only device one remembers it). ──
       {
         const homeB = c2Home(stub.url); homes.push(homeB)
@@ -703,7 +755,11 @@ async function runC6() {
           check('device two: "Not now" → 0 here and on the server (newItems)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
           const now = ((await api('lin', 'GET', `/market/collections/${C6.collection}`)).json?.items || []).map((e) => e.addonId)
           const dismissPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf)
-          check('"Not now" sent the whole seen list = everything in the collection now', dismissPut.length === 1 && JSON.stringify(dismissPut[0]?.seen) === JSON.stringify(now), JSON.stringify(dismissPut))
+          const caps = (await api('lin', 'GET', '/market/subscriptions/collections')).json?.caps
+          const delta = Array.isArray(caps) && caps.includes('seen-delta')
+          const expected = delta ? { add: [C6.late] } : { seen: now }
+          check(delta ? '"Not now" adds only the new entry' : '"Not now" sends the whole seen list',
+            JSON.stringify(dismissPut) === JSON.stringify([expected]), JSON.stringify(dismissPut))
           await c6Shot(sp, '13-device2-dismissed')
           // the harness un-sees "Ledger late" (as if it had just been added) to walk "Review" on this device
           check('(harness) un-see "Ledger late" over the API', (await api('lin', 'PUT', `/market/collections/${C6.collection}/seen`, { seen: now.filter((x) => x !== C6.late) })).status === 200)
@@ -715,9 +771,9 @@ async function runC6() {
           check('device two: "Review" lists only the new one', JSON.stringify(await sp.locator('[data-collection-confirm-entry]').evaluateAll((els) => els.map((e) => e.getAttribute('data-collection-confirm-entry')))) === JSON.stringify([C6.late]))
           await sp.locator('[data-collection-confirm-go]').click()
           await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000)
-          const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).at(-1)
-          check('device two: the new one subscribed alone (no one click), installed here, and the seen list sent whole (seen before + it)', (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
-            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut?.seen) === JSON.stringify(now), JSON.stringify(reviewPut))
+          const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).slice(dismissPut.length)
+          check('device two: the new one subscribed alone, installed here and marked seen using ' + (delta ? 'add' : 'seen'), (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
+            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut) === JSON.stringify([expected]), JSON.stringify(reviewPut))
           await sp.locator('[data-collection-confirm-done]').click()
           check('device two: then nothing new (here and on the server)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
           // unsubscribe from the collection: its add-ons stay subscribed
@@ -1567,6 +1623,255 @@ async function runC3() {
   process.exit(failed ? 1 : 0)
 }
 
+// ───────────────────────── F1: review fixes on the data choice and on collection subscriptions (--grants) ─────────────────────────
+// Self-seeding like --data-access (needs only tokens.json; signed in as lin, "Plugin add-ons" on, an S9 server). Every
+// step starts on a fresh home with Abacus installed through the Store IPC; each fails on a build without the fix:
+//   G1 (R2 P1-3) addon-data-access.json can't be read and the account has no answer → the card's row is "Your call"
+//      (unticked); subscribing untouched sends no choice and leaves the file as it was
+//   G2 (R2 P0-4) the file keeps "yes" for the add-on but can't be written (chflags uchg) → unticking and subscribing stops:
+//      the card says why; nothing subscribed, nothing installed
+//   G3 (R2 P1-2) this device has "no"; the account subscribes with no answer → the restore round installs it and the "no"
+//      stays in the file
+//   G4 (R2 P1-4) a collection's one click, the card unticked, and the PUT that carries the choice fails (injected) → next
+//      start either replays the old cell (S9) or asks for confirmation without inventing an instance (grant-patch)
+//   G6 (R2 P0-4, the collection half) the file keeps "yes" for a collection's add-on and can't be written → the card
+//      unticked, the one click subscribes it, no grant PUT, it is not installed here and the card says why;
+//      the previous choice stays unchanged on disk
+//   G5 (R3 P1-4) right before the one click GET /market/mine fails (injected) → no POST, the card stays and says why;
+//      once it reads again the one click goes with its skip list
+// G5 runs last: on a build without the fix its one click goes the old way and the run stops there.
+// Screenshots: <out>/<lang>-<mode>-f1-*.png (G1's, G2's, G6's and G5's cards). Leaves the bed's subscriptions as it found them.
+const F1_MODE = flag('grants')
+async function runF1() {
+  fs.mkdirSync(OUT, { recursive: true })
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  if ((await api('lin', 'GET', '/market/mine')).json?.collectionSubscriptions !== true) throw new Error('needs an S9 server (GET /market/mine says collectionSubscriptions)')
+  const ids = await c3Seed()
+  const { P } = ids
+  const t = C3T.tag
+  const M = (id) => `market-${id}`
+  const reads = (k) => c3Read(k).replace('READ', 'ctx.base.data.read()') + `c3.${k}Up = 1\n`
+  ids.readerB = await c3Publish('kai', `Abacus reader B ${t}`, { id: `abacus-reader-b-${t}`, name: `Abacus reader B ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerB'), { [P.abacus]: ids.abacus })
+  ids.readerC = await c3Publish('kai', `Abacus reader C ${t}`, { id: `abacus-reader-c-${t}`, name: `Abacus reader C ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerC'), { [P.abacus]: ids.abacus })
+  ids.readerD = await c3Publish('kai', `Abacus reader D ${t}`, { id: `abacus-reader-d-${t}`, name: `Abacus reader D ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerD'), { [P.abacus]: ids.abacus })
+  ids.own = await c3Publish('lin', `Abacus mine ${t}`, { id: `abacus-mine-${t}`, name: `Abacus mine ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('own'), { [P.abacus]: ids.abacus })
+  const collection = async (name, items) => {
+    const c = await api('kai', 'POST', '/market/collections', { parentId: ids.abacus, name, summary: name, description: '', items: items.map((addonId) => ({ addonId })) })
+    if (c.status !== 200 && c.status !== 201) throw new Error(`collection ${name} → ${c.status} ${JSON.stringify(c.json)}`)
+    const ok = await api('admin', 'POST', `/admin/market/collections/${c.json.id}/review`, { action: 'approve', rev: c.json.rev })
+    if (ok.status !== 200) throw new Error(`approve collection ${name} → ${ok.status} ${JSON.stringify(ok.json)}`)
+    return c.json.id
+  }
+  ids.k4 = await collection(`F1 pending ${t}`, [ids.readerB])
+  ids.k5 = await collection(`F1 skip ${t}`, [ids.readerC, ids.own])
+  ids.k6 = await collection(`F1 not kept ${t}`, [ids.readerD])
+  console.log('fixtures', JSON.stringify(ids))
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = []
+  const logs = []
+  const errors = []
+  let app = null, sp = null, win = null, home = null
+  const close = async () => { if (app) await app.close().catch(() => {}); app = null; sp = null }
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const file = () => path.join(home, 'addon-data-access.json')
+  const fileChoices = () => { try { return JSON.parse(fs.readFileSync(file(), 'utf8')).choices || {} } catch { return null } }
+  const cell = async (id) => ((await api('lin', 'GET', '/market/subscriptions')).json?.items || []).find((x) => x.itemId === id)?.dataAccess
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const shot = async (w, name) => { await w.waitForTimeout(350); const f = path.join(OUT, `${LANG}-${MODE}-f1-${name}.png`); await w.screenshot({ path: f }); console.log('shot', f) }
+  const inject = (x) => app.evaluate((_, y) => { globalThis.addonsInject.push(y) }, x)
+  const unInject = () => app.evaluate(() => { globalThis.addonsInject.length = 0 })
+  const freshHome = async (before) => {
+    home = c2Home(stub.url); homes.push(home)
+    if (before) before()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+    await win.evaluate((id) => window.tangu.marketInstall(id), ids.abacus)
+    check('(Abacus installed here)', await waitUntil(async () => (await installedHere(win)).includes(M(ids.abacus)), 60_000))
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+  }
+  const openCard = async (addonId) => {
+    sp = await detailOf(app, win, ids.abacus, `Abacus ${t}`); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    await addonsTab(sp)
+    await row(sp, addonId).locator('[data-addon-subscribe]').click()
+    await sp.locator('[data-addon-confirm]').waitFor()
+    const r = sp.locator(`[data-addon-confirm] [data-addon-data-row="${P.abacus}"]`)
+    await r.waitFor({ timeout: 10_000 })
+    return r
+  }
+  const openCollectionCard = async (id) => {
+    sp = await detailOf(app, win, ids.abacus, `Abacus ${t}`); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    await addonsTab(sp)
+    await collectionsView(sp)
+    await openCollection(sp, id)
+    await sp.locator(`[data-collection-subscribe="${id}"]`).click()
+    await sp.locator('[data-collection-confirm]').waitFor()
+    await waitUntil(async () => !(await sp.locator('[data-collection-confirm-go]').isDisabled()), 30_000)
+  }
+  const subWrites = async (id) => (await writes(app)).filter((w) => w.path === `/api/market/items/${id}/subscription` && w.method === 'PUT')
+  try {
+    // ── G1 (R2 P1-3): this device's choices can't be read, the account has no answer ──
+    await freshHome(() => fs.writeFileSync(path.join(home, 'addon-data-access.json'), '{ "v": 1, "choices": { broken'))
+    let r = await openCard(ids.reader)
+    check('G1 card: the row is "Your call", unticked', await r.getAttribute('data-addon-data-on') === 'undecided' && !(await r.locator('input[type="checkbox"]').isChecked()) && await r.locator('[data-addon-data-undecided]').count() === 1, `${await r.getAttribute('data-addon-data-on')}`)
+    await shot(sp, 'g1-card-undecided')
+    await sp.locator('[data-addon-confirm-go]').click()
+    check('G1 subscribed and installed', await waitUntil(async () => (await installedHere(win)).includes(M(ids.reader)), 60_000))
+    const g1 = await subWrites(ids.reader)
+    check('G1 the subscribe PUT carries no choice', g1.length === 1 && g1[0].body === null, JSON.stringify(g1))
+    check('G1 the account has no answer for it', same((await cell(ids.reader)) ?? {}, {}), JSON.stringify(await cell(ids.reader)))
+    check('G1 the unreadable file is left as it was', fs.readFileSync(file(), 'utf8') === '{ "v": 1, "choices": { broken')
+    await close()
+    await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
+
+    // ── G2 (R2 P0-4): "yes" kept here, the file can't be written ──
+    await freshHome(() => {
+      fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.reader)]: { [P.abacus]: true } } }, null, 2))
+      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
+    })
+    try {
+      r = await openCard(ids.reader)
+      check('G2 card: starts from this device\'s "yes"', await r.getAttribute('data-addon-data-on') === 'on')
+      await r.locator('input[type="checkbox"]').click()
+      await sp.locator('[data-addon-confirm-go]').click()
+      const note = sp.locator('[data-addon-confirm] [data-addon-confirm-note="error"]')
+      check('G2 the card says the "no" could not be kept, and stays', await waitUntil(async () => await note.count() === 1, 30_000), await note.count() ? await note.innerText() : '(no error note)')
+      if (await note.count()) console.log('G2 note:', await note.innerText())
+      await shot(sp, 'g2-card-not-saved')
+      await sp.waitForTimeout(3000)
+      check('G2 not installed', !(await installedHere(win)).includes(M(ids.reader)))
+      check('G2 not subscribed', !(await subscribedIds()).includes(ids.reader))
+      check('G2 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
+    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    await close()
+    await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
+
+    // ── G3 (R2 P1-2): "no" here, the account subscribes with no answer ──
+    check('(G3 account: subscribed to the reader, no answer)', (await api('lin', 'PUT', `/market/items/${ids.reader}/subscription`, { dataAccess: {} })).status === 200 && same(await cell(ids.reader), {}))
+    await freshHome(() => fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.reader)]: { [P.abacus]: false } } }, null, 2)))
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    check('G3 restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.reader)), 90_000))
+    await settle(app, win)
+    check('G3 this device\'s "no" stays (not cleared to no answer)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    await close()
+    await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
+
+    // ── G4 (R2 P1-4): the PUT with the card's choice fails after the one click ──
+    await freshHome()
+    await openCollectionCard(ids.k4)
+    await sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"] input[type="checkbox"]`).click()
+    await inject({ method: 'PUT', re: `/api/market/items/${ids.readerB}/subscription$`, status: 503, left: 1 })
+    await sp.locator('[data-collection-confirm-go]').click()
+    check('G4 done; installed', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1 && (await installedHere(win)).includes(M(ids.readerB)), 60_000))
+    check('G4 "no" kept here', same(fileChoices()?.[M(ids.readerB)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    check('G4 the account did not get it (the PUT failed)', same((await cell(ids.readerB)) ?? {}, {}), JSON.stringify(await cell(ids.readerB)))
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    const caps = (await api('lin', 'GET', '/market/subscriptions')).json?.caps
+    const modern = Array.isArray(caps) && caps.includes('grant-patch')
+    if (modern) {
+      await settle(app, win)
+      const slug = M(ids.readerB)
+      const review = () => Object.values(JSON.parse(fs.readFileSync(file(), 'utf8')).records || {}).some((row) => row[slug]?.[P.abacus]?.state === 'review')
+      check('G4 missing instance becomes review after restart without a PUT', review() && !(await subWrites(ids.readerB)).length)
+      await win.evaluate((tab) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab, nonce: Date.now() } }), `fplugin:${M(ids.abacus)}`)
+      const selector = `[data-addon-data="${slug}"][data-addon-data-state="review"]`
+      let settings
+      await waitUntil(async () => {
+        for (const w of app.windows()) if (await w.locator(selector).count()) { settings = w; return true }
+        return false
+      }, 20_000)
+      check('G4 Settings has both decisions', !!settings && await settings.locator(selector + ' [data-grant-allow], ' + selector + ' [data-grant-deny]').count() === 2)
+      if (settings) {
+        await settings.locator(selector).scrollIntoViewIfNeeded()
+        await shot(settings, 'g4-review-settings')
+      }
+      sp = await installedTab(app, win)
+      const action = sp.locator(`[data-grant-confirm="${ids.readerB}"]`)
+      await action.waitFor({ timeout: 15_000 })
+      check('G4 subscribed list asks for a decision', await sp.locator(`[data-grant-review="${ids.readerB}"]`).count() === 1)
+      await action.scrollIntoViewIfNeeded()
+      await shot(sp, 'g4-review-list')
+      await action.click()
+      await sp.locator('[data-addon-confirm-go="install"]').click()
+      check('G4 explicit confirmation settles', await waitUntil(async () => !review() && same(await cell(ids.readerB), { [ids.abacus]: false }), 20_000))
+      const body = JSON.parse((await subWrites(ids.readerB))[0]?.body || '{}')
+      check('G4 confirmed against displayed instance', !!body.expect?.subscriptionId && body.ifSubscribed === true && body.dataAccessPatch?.[ids.abacus] === false)
+    } else {
+      check('G4 next start: the account has "no"', await waitUntil(async () => same(await cell(ids.readerB), { [ids.abacus]: false }), 60_000), JSON.stringify(await cell(ids.readerB)))
+    }
+    await close()
+
+    // ── G6 (R2 P0-4, collection): "yes" kept here for a collection's add-on, the file can't be written ──
+    await freshHome(() => {
+      fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.readerD)]: { [P.abacus]: true } } }, null, 2))
+      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
+    })
+    try {
+      await openCollectionCard(ids.k6)
+      const r6 = sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"]`)
+      check('G6 card: starts from this device\'s "yes"', await r6.getAttribute('data-addon-data-on') === 'on', `${await r6.getAttribute('data-addon-data-on')}`)
+      await r6.locator('input[type="checkbox"]').click()
+      await sp.locator('[data-collection-confirm-go]').click()
+      check('G6 done', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000))
+      const out6 = await sp.locator(`[data-collection-confirm-entry="${ids.readerD}"]`).getAttribute('data-collection-confirm-outcome')
+      check('G6 the card says it was subscribed but not installed here', out6 === 'dataNotSaved', String(out6))
+      console.log('G6 row:', await sp.locator(`[data-collection-confirm-entry="${ids.readerD}"]`).innerText())
+      await shot(sp, 'g6-collection-not-saved')
+      await sp.waitForTimeout(3000)
+      check('G6 not installed', !(await installedHere(win)).includes(M(ids.readerD)))
+      check('G6 subscribed, no grant PUT after failed commit', (await subWrites(ids.readerD)).length === 0 && same(await cell(ids.readerD), {}), JSON.stringify(await cell(ids.readerD)))
+      check('G6 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
+    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+    check('G6 next start: failed denial requires manual installation', !(await installedHere(win)).includes(M(ids.readerD)) &&
+      await win.evaluate((id) => Object.keys(localStorage).some(k => k.startsWith('forsion.addon.manual-install.') && k.includes(id)), ids.readerD))
+    check('G6 next start: no invented decision', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
+    await close()
+
+    // ── G5 (R3 P1-4): the bit can't be read right before the one click ──
+    await freshHome()
+    await openCollectionCard(ids.k5)
+    await inject({ method: 'GET', re: '/api/market/mine$', status: 503, left: -1 })
+    await sp.locator('[data-collection-confirm-go]').click()
+    const err5 = sp.locator('[data-collection-confirm] [data-addon-confirm-note="error"]')
+    check('G5 the card says why and stays', await waitUntil(async () => await err5.count() === 1, 30_000), await err5.count() ? await err5.innerText() : '(no error note)')
+    if (await err5.count()) await shot(sp, 'g5-collection-skip-unknown')
+    await sp.waitForTimeout(2000)
+    let w5 = (await writes(app)).filter((w) => /\/collections\/[^/]+\/subscribe$/.test(w.path))
+    check('G5 no one click was sent', w5.length === 0, JSON.stringify(w5))
+    check('G5 nothing of it subscribed', !(await subscribedIds()).some((x) => x === ids.readerC || x === ids.own))
+    await unInject()
+    if (await sp.locator('[data-collection-confirm-done]').count()) throw new Error('G5: the one click already ran the old way; nothing to try again')
+    await sp.locator('[data-collection-confirm-go]').click()
+    check('G5 again: done', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000))
+    w5 = (await writes(app)).filter((w) => /\/collections\/[^/]+\/subscribe$/.test(w.path))
+    check('G5 again: one click with the skip list', w5.length === 1 && same(bodyOf(w5[0]), { skip: [ids.own] }), JSON.stringify(w5.map((w) => w.body)))
+    check('G5 your own one never subscribed', !(await subscribedIds()).includes(ids.own))
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+    if (sp) await sp.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-f1-FAIL.png`) }).catch(() => {})
+  } finally {
+    await close()
+    await stub.close?.()
+    for (const k of ['reader', 'readerB', 'readerC', 'readerD', 'own']) await api('lin', 'DELETE', `/market/items/${ids[k]}/subscription`).catch(() => {})
+    for (const k of ['k4', 'k5', 'k6']) await api('lin', 'DELETE', `/market/collections/${ids[k]}/subscription`).catch(() => {})
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
 // ───────────────────────── B1: Store reinstall of a locally adapted add-on (--reinstall) ─────────────────────────
 // Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the
 // real Store IPC, then forges what step 6 ("Let Tangu adapt") leaves after a swap, without a model: a swapped job in
@@ -1576,7 +1881,8 @@ async function runC3() {
 //   exactly the Store package (the extra file is gone), the notice says so, the pre-swap local records are written back →
 //   Settings › Tally › the add-on's row: no badge, "Undo reinstall" → the adapted copy is back (badge again, records back).
 // Screenshots: <out>/<lang>-<mode>-b1-*.png. Against a build without the fix the same run goes red (kept / clean / undo).
-const B1_MODE = flag('reinstall')
+const G6_MODE = flag('release-stuck')
+const B1_MODE = flag('reinstall') || G6_MODE
 const B1T = LANG === 'en'
   ? { reinstall: 'Reinstall', kept: 'Undo reinstall', adapted: 'Adapted here' }
   : { reinstall: '重新安装', kept: '退回重装前', adapted: '本机适配过' }
@@ -1640,13 +1946,17 @@ async function runB1() {
       verify: { at: swapAt, copyDigest: await addonFolderDigest(folder), pass: true, problems: [], check: null, samples: { source: 'none', result: 'none' }, changes: { baseline: 'unknown', lost: [], demoted: [], added: [], retargeted: [], declarations: [], samplesChanged: 0 } },
       swap: { at: swapAt, storeOrigin: { version: m.version, digest: await addonFolderDigest(path.join(jd, 'backup')) } }, inbox: [],
     }, null, 2))
+    if (G6_MODE) {
+      // Same interruption as RBG1. The folder loads normally, but its digest cannot be computed.
+      const file = path.join(jd, 'job.json')
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+      raw.txn = { op: 'restore', at: Date.now() }
+      fs.writeFileSync(file, JSON.stringify(raw))
+      fs.symlinkSync(path.join(jd, 'backup'), path.join(folder, 'unreadable-link'))
+    }
     // 3) next launch: "Adapted here"; the adapted state has a local record of its own
     ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
     await settle(app, win)
-    const rA = JSON.stringify({ v: 1, base: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, versions: { [`${m.version}@1.2.0`]: { at: 1 } } })
-    await win.evaluate(([k, v]) => localStorage.setItem(k, v), [okKey, rA])
-    const sw0 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
-    check('before: the forged swap is "Adapted here"', sw0?.adapted === true && sw0?.jobId === job, JSON.stringify(sw0))
     const settingsAt = async () => {
       await win.evaluate((t) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: t, nonce: Date.now() } }), `fplugin:market-${C2x.tally}`)
       let st = null
@@ -1654,44 +1964,88 @@ async function runB1() {
       if (st) { watch(st); await st.emulateMedia({ colorScheme: MODE }); await st.waitForTimeout(600) }
       return st
     }
-    let st = await settingsAt()
-    check('before: the row says "Adapted here"', !!st && await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 15_000))
-    if (st) await shot(st, '1-before-settings')
-    // 4) Store › Tally extra › Reinstall
-    let sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
-    await c2Resize(app, sp, 1280, 900)
-    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
-    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === B1T.reinstall, await btn.innerText())
-    await shot(sp, '2-before-store')
-    const jobsBefore = new Set(fs.readdirSync(path.join(home, 'addon-rebase')))
-    await btn.click()
-    const noticed = await waitUntil(async () => (await sp.locator('body').innerText()).includes(B1T.kept), 30_000)
-    check('after reinstall: the notice says the adapted copy was kept and how to put it back', noticed)
-    await shot(sp, '3-after-store')
-    const fresh = fs.readdirSync(path.join(home, 'addon-rebase')).filter((n) => !jobsBefore.has(n) && /^[a-f0-9]{16}$/.test(n))
-    const kept = fresh.map((n) => JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', n, 'job.json'), 'utf8'))).find((j) => j.origin === 'store-reinstall')
-    check('kept: one new job holds the adapted copy as its backup', !!kept && same(treeOf(path.join(home, 'addon-rebase', kept.id, 'backup')), adapted), fresh.join(','))
-    check('clean: the folder is exactly the Store package (the adapted-only file is gone)', same(treeOf(folder), store), Object.keys(treeOf(folder)).join(','))
-    check('the folder\'s ft1 = the Store package\'s', (await addonFolderDigest(folder)) === (await addonFolderDigest(path.join(jd, 'backup'))))
-    check('no stage folder left next to it', !fs.readdirSync(path.join(home, 'plugins')).some((n) => n.startsWith('.')))
-    const recordsKept = kept ? JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', kept.id, 'records.json'), 'utf8')) : {}
-    check('the local records of the adapted state went with the backup', recordsKept[okKey] === rA, JSON.stringify(recordsKept))
-    check('the pre-swap local records are written back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === null, 10_000))
-    const sw1 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
-    check('"Adapted here" is gone; "Undo reinstall" is possible', sw1?.adapted === false && sw1?.reinstalled === true && sw1?.canRestore === true && !sw1?.storeOrigin, JSON.stringify(sw1))
-    // 5) Settings › Tally › the row: "Undo reinstall"
-    st = await settingsAt()
-    const undo = st?.locator(`[data-addon-rebase-undo-reinstall="${addon}"]`)
-    check('the row: no badge, "Undo reinstall"', !!st && await waitUntil(async () => await undo.count() === 1, 15_000) && await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 0)
-    if (st) await shot(st, '4-after-settings')
-    if (st && await undo.count()) {
-      check('its label', (await undo.innerText()).trim() === B1T.kept)
-      await undo.click()
-      check('undo: the adapted copy is back', await waitUntil(async () => same(treeOf(folder), adapted), 30_000))
-      check('undo: "Adapted here" again', await waitUntil(async () => (await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]?.adapted === true), addon)), 15_000))
-      check('undo: the adapted state\'s local records are back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === rA, 10_000))
+    if (G6_MODE) {
+      const st = await settingsAt()
+      const button = st.locator(`[data-addon-rebase-release="${addon}"]`)
+      await button.waitFor({ state: 'visible', timeout: 15_000 })
+      const note = await st.locator(`[data-addon-rebase-stuck="${addon}"]`).innerText()
+      check('the row explains the interruption in the UI language', note.includes(LANG === 'en' ? 'the original is still kept' : '原来那份一直留着'))
+      check('the action is localized', (await button.innerText()).trim() === (LANG === 'en' ? 'Keep current copy' : '就用现在这份'))
+      await button.scrollIntoViewIfNeeded()
+      await shot(st, 'g6-stuck')
+      await button.click()
+      check('Settings → main window → release: dismissed, marker gone, backup kept', await waitUntil(async () => {
+        const j = JSON.parse(fs.readFileSync(path.join(jd, 'job.json'), 'utf8'))
+        return j.phase === 'dismissed' && !j.txn && fs.existsSync(path.join(jd, 'backup')) && !await button.count()
+      }, 15_000))
+    } else {
+      const rA = JSON.stringify({ v: 1, base: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, versions: { [`${m.version}@1.2.0`]: { at: 1 } } })
+      await win.evaluate(([k, v]) => localStorage.setItem(k, v), [okKey, rA])
+      const sw0 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+      check('before: the forged swap is "Adapted here"', sw0?.adapted === true && sw0?.jobId === job, JSON.stringify(sw0))
+      let st = await settingsAt()
+      check('before: the row says "Adapted here"', !!st && await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 15_000))
+      if (st) await shot(st, '1-before-settings')
+      // 4) Store › Tally extra › Reinstall
+      let sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+      await c2Resize(app, sp, 1280, 900)
+      const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+      check('the Store offers "Reinstall"', (await btn.innerText()).trim() === B1T.reinstall, await btn.innerText())
+      await shot(sp, '2-before-store')
+      const jobsBefore = new Set(fs.readdirSync(path.join(home, 'addon-rebase')))
+      await btn.click()
+      const noticed = await waitUntil(async () => (await sp.locator('body').innerText()).includes(B1T.kept), 30_000)
+      check('after reinstall: the notice says the adapted copy was kept and how to put it back', noticed)
+      await shot(sp, '3-after-store')
+      const fresh = fs.readdirSync(path.join(home, 'addon-rebase')).filter((n) => !jobsBefore.has(n) && /^[a-f0-9]{16}$/.test(n))
+      const kept = fresh.map((n) => JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', n, 'job.json'), 'utf8'))).find((j) => j.origin === 'store-reinstall')
+      check('kept: one new job holds the adapted copy as its backup', !!kept && same(treeOf(path.join(home, 'addon-rebase', kept.id, 'backup')), adapted), fresh.join(','))
+      check('clean: the folder is exactly the Store package (the adapted-only file is gone)', same(treeOf(folder), store), Object.keys(treeOf(folder)).join(','))
+      check('the folder\'s ft1 = the Store package\'s', (await addonFolderDigest(folder)) === (await addonFolderDigest(path.join(jd, 'backup'))))
+      check('no stage folder left next to it', !fs.readdirSync(path.join(home, 'plugins')).some((n) => n.startsWith('.')))
+      const recordsKept = kept ? JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', kept.id, 'records.json'), 'utf8')) : {}
+      check('the local records of the adapted state went with the backup', recordsKept[okKey] === rA, JSON.stringify(recordsKept))
+      check('the pre-swap local records are written back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === null, 10_000))
+      check('the records are acknowledged after writeback', !!kept && await waitUntil(async () =>
+        !(await win.evaluate(() => window.tangu.addonsRebase.pendingRecords())).some((p) => p.jobId === kept.id), 10_000))
+      const sw1 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+      check('"Adapted here" is gone; "Undo reinstall" is possible', sw1?.adapted === false && sw1?.reinstalled === true && sw1?.canRestore === true && !sw1?.storeOrigin, JSON.stringify(sw1))
+      if (kept) {
+        // Reopen the same committed job at both crash boundaries, before writeback and before acknowledgement.
+        const file = path.join(home, 'addon-rebase', kept.id, 'job.json')
+        const restartPending = async () => {
+          await app.close(); app = null
+          const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+          raw.pendingRecords = { records: { [okKey]: rA }, since: null }
+          fs.writeFileSync(file, JSON.stringify(raw))
+          ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+          await settle(app, win)
+          check('startup acknowledged the pending records on disk', await waitUntil(async () =>
+            !JSON.parse(fs.readFileSync(file, 'utf8')).pendingRecords, 10_000))
+        }
+        await restartPending()
+        check('startup restored the pending record', await win.evaluate((k) => localStorage.getItem(k), okKey) === rA)
+        await win.evaluate(([key, id]) => {
+          localStorage.setItem(`forsion.pluginAddons.reinstalled.v1.${id}`, id)
+          localStorage.removeItem(key) // a later user deletion must survive
+        }, [okKey, kept.id])
+        await restartPending()
+        check('a receipt prevents replay over a later deletion', await win.evaluate((k) => localStorage.getItem(k), okKey) === null)
+      }
+      // 5) Settings › Tally › the row: "Undo reinstall"
       st = await settingsAt()
-      if (st) { await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 10_000); await shot(st, '5-undone-settings') }
+      const undo = st?.locator(`[data-addon-rebase-undo-reinstall="${addon}"]`)
+      check('the row: no badge, "Undo reinstall"', !!st && await waitUntil(async () => await undo.count() === 1, 15_000) && await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 0)
+      if (st) await shot(st, '4-after-settings')
+      if (st && await undo.count()) {
+        check('its label', (await undo.innerText()).trim() === B1T.kept)
+        await undo.click()
+        check('undo: the adapted copy is back', await waitUntil(async () => same(treeOf(folder), adapted), 30_000))
+        check('undo: "Adapted here" again', await waitUntil(async () => (await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]?.adapted === true), addon)), 15_000))
+        check('undo: the adapted state\'s local records are back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === rA, 10_000))
+        st = await settingsAt()
+        if (st) { await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 10_000); await shot(st, '5-undone-settings') }
+      }
     }
     check('no page errors', errors.length === 0, errors.join(' | '))
   } catch (e) {
@@ -1708,7 +2062,85 @@ async function runB1() {
   process.exit(failed ? 1 : 0)
 }
 
-if (C3_MODE) void runC3()
+// ───────────────────────── G-ui ⑦: a main-process English original never reaches the toast (--keep-failed) ─────────────────────────
+// Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the real
+// Store IPC; then, closed, leaves an add-on job record that can't be read (whether the folder was ever swapped is not known)
+// and a file in the add-on's folder that can't be read (the installed copy can't be fingerprinted, so no backup can be kept).
+// Next launch: Store › Tally extra › Reinstall → the main process refuses with its English original (ADDON_KEEP_FAILED);
+// the toast says in the UI language that nothing was reinstalled and the installed copy is unchanged, with no English
+// original in it; the folder is untouched. Screenshot: <out>/<lang>-<mode>-g7-toast.png.
+// Negative control: the same run against a build without the fix (--app=<that build>) shows the original (red).
+const G7_MODE = flag('keep-failed')
+const G7T = LANG === 'en'
+  ? { reinstall: 'Reinstall', said: 'couldn’t keep a backup of the installed copy first, so nothing was reinstalled. The installed copy is unchanged' }
+  : { reinstall: '重新安装', said: '没能先给装着的那份留一份底，所以没有重装。装着的那份原样没动' }
+const G7_ORIGINAL = 'the installed copy could not be kept'
+
+async function runG7() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const C2x = read('ids-c2.json')
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  let app = null
+  let locked = null
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const mainOf = async (a) => a.windows().find((w) => !w.url().includes('window=')) || a.firstWindow()
+  try {
+    const home = c2Home(stub.url); homes.push(home)
+    const addon = `market-${C2x.extra}`
+    const folder = path.join(home, 'plugins', addon)
+    ;({ app } = await c2Launch(home, stub.url, logs))
+    let win = await mainOf(app)
+    await settle(app, win)
+    for (const id of [C2x.tally, C2x.extra]) await win.evaluate((x) => window.tangu.marketInstall(x), id)
+    check('installed Tally and Tally extra', (await installedHere(win)).includes(addon) && (await installedHere(win)).includes(`market-${C2x.tally}`))
+    await app.close(); app = null
+    // an add-on job whose record can't be read, and a file the fingerprint can't read
+    const jd = path.join(home, 'addon-rebase', require('crypto').randomBytes(8).toString('hex'))
+    fs.mkdirSync(jd, { recursive: true })
+    fs.writeFileSync(path.join(jd, 'job.json'), '{"v":1,')
+    locked = path.join(folder, 'notes.txt')
+    fs.writeFileSync(locked, 'kept as it is\n')
+    fs.chmodSync(locked, 0o000)
+    const before = fs.readdirSync(folder).filter((n) => n !== 'notes.txt').map((n) => [n, fs.readFileSync(path.join(folder, n), 'utf8')])
+    ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+    await settle(app, win)
+    const sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === G7T.reinstall, await btn.innerText())
+    await btn.click()
+    let text = ''
+    const said = await waitUntil(async () => { text = await sp.locator('body').innerText(); return text.includes(G7T.said) }, 30_000)
+    check('the toast says it in the UI language: nothing reinstalled, the installed copy unchanged', said, said ? '' : text.slice(-600))
+    check('no English original from the main process in it', !text.includes(G7_ORIGINAL) && !/install: /.test(text))
+    if (LANG === 'zh') {
+      const line = text.split('\n').find((l) => l.includes(G7T.said)) || ''
+      check('the zh line has no English word (the add-on\'s name aside)', !/[A-Za-z]{4,}/.test(line.replaceAll('Tally extra', '')), line)
+    } else check('the en toast has no Chinese', !CJK.test(text.split('\n').find((l) => l.includes(G7T.said)) || ''))
+    const f = path.join(OUT, `${LANG}-${MODE}-g7-toast.png`); await sp.waitForTimeout(300); await sp.screenshot({ path: f }); console.log('shot', f)
+    const after = fs.readdirSync(folder).filter((n) => n !== 'notes.txt').map((n) => [n, fs.readFileSync(path.join(folder, n), 'utf8')])
+    check('the installed copy is untouched', JSON.stringify(after) === JSON.stringify(before) && fs.existsSync(locked))
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally {
+    if (app) await app.close().catch(() => {})
+    await stub.close?.()
+    if (locked) try { fs.chmodSync(locked, 0o644) } catch { /* gone */ }
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+if (G7_MODE) void runG7()
+else if (F1_MODE) void runF1()
+else if (C3_MODE) void runC3()
 else if (B1_MODE) void runB1()
 else if (C7_MODE) void runC7()
 else if (C6_MODE) void runC6()

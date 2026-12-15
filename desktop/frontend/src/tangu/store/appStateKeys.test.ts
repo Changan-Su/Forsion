@@ -35,7 +35,7 @@ const EXPECTED = [
   'settingsSkillKey', 'settingsTab', 'skillsList', 'specialEnabled', 'steerNow', 'steerPendingBySession',
   'steerRestoreBySession', 'steerSentBySession', 'stop', 'stoppingBySession', 'subChatsBySession', 'subscribeRun',
   'takePendingShare', 'teamAvatars', 'teamWorkBySession', 'teams', 'toast', 'toggleOpenWorkspace', 'tr',
-  'truncateAndResend', 'unread', 'updateAvailable', 'updateDismissed', 'usageBySession', 'voiceOnByAgent',
+  'truncateAndResend', 'uiRunCheckBySession', 'unread', 'updateAvailable', 'updateDismissed', 'usageBySession', 'voiceOnByAgent',
   'voiceRunParams', 'withdrawSteer', 'workspaces',
 ]
 

@@ -5,7 +5,7 @@
  *  - 回报挂起:子会话里 input.fromParent 的那一轮**起跑**时 → chat_sessions.report_run_id = 那一轮(起跑就记:退出 / 崩溃时 finally 不跑,
  *    重启后 deliverPendingChildReports 照样认得);那一轮到终态后送达,送达落库后按 (id, run) 比对清空。
  *    用户自己点进子会话聊的轮次不回报(那是用户在驱动,主会话不该被它叫醒)。摘要只取挂起那一轮自己的回答(assistant_message_id)。
- *  - 送达(deliverChildReports):主会话空闲 + 名下没有子会话在跑 → 一条 `<child_sessions_update>` 用户行(界面画成系统行)+ 起一轮。
+ *  - 送达(deliverChildReports):主会话空闲 + (私聊或名下没有子会话在跑) → 一条 `<child_sessions_update>` 用户行(界面画成系统行)+ 起一轮。
  *    连续自动接着做 AUTO_CONTINUE_MAX 次后只写行不起轮,等用户下一句;主会话或子会话有远程污点(remoteTaint.sessionRemoteTainted)
  *    而这批回报又没有可抄的 input.remote 时也只写行(不替用户在本机无污点地自动起轮);重启补送一律只写行。
  *  - 等你:交互 / 父子派生的一轮正常收尾、最后一句以问号结尾 → awaiting_user(markIfAsked;起初是模型调 wait_for_user 声明,
@@ -29,12 +29,12 @@
  * 唯一触发点 = agentLoop.startRun 的 finally(onRunSettled):子会话收尾试着送给主会话,主会话收尾试着收它名下积着的回报。
  */
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
-import { query } from '../core/db.js';
+import { getDbType, query } from '../core/db.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, getRun } from './runStore.js';
 import { clampApprovalMode, minCapMode, remoteOriginMarker, type RemoteInfo } from './remoteOrigin.js';
-import { sessionRemoteTainted } from './remoteTaint.js';
+import { notRemoteTaintedSql, sessionRemoteTainted } from './remoteTaint.js';
 import { buildTranscript } from './compaction.js';
 import { modelContextWindow } from './contextBudget.js';
 import { clearChildQuestions, peekChildQuestions } from './inquiries.js';
@@ -81,7 +81,17 @@ export function autoContinueEnabled(): boolean {
 const autoRuns = new Map<string, number>();
 
 /** 在主会话下开一个子会话并起它的第一轮。错误抛英文串(工具原样回给模型)。 */
+// A request to edit an existing topic never grants permission to fork it.
+// Only use the user's actual message and local, owner-scoped metadata.
+export function existingTopic(message:string,topics:{id:string;title:string}[]) {
+  if(!/(?:不要|别|无需|不必|不准|禁止)(?:另|再|重新)?(?:新开|新建|另开|创建)(?:一个)?(?:新)?(?:任务|会话|主题)|(?:do not|don't|never) (?:start|open|create) (?:a |another )?(?:new )?(?:task|session|topic)/iu.test(message))return;
+  const labels=Array.from(message.matchAll(/[「“"《]([^」”"》\n]{2,100})[」”"》]/gu),m=>m[1].trim()).filter(Boolean);
+  const matches=topics.filter(t=>labels.some(label=>t.title.includes(label)));
+  return matches.length===1?matches[0].id:null;
+}
+
 export async function startChildSession(p: {
+  dispatchRun?: string;
   parentId: string; userId: string; modelId: string; title: string; message: string; remote?: RemoteInfo;
   /** 指定交给哪个 Agent(任务卡的 `agent:`,路由核过它存在);缺省跟主会话。 */
   agentSlug?: string;
@@ -123,17 +133,33 @@ export async function startChildSession(p: {
   // 远程污点的调用方开出的子会话:存值盖远程标记(同 dispatchProjectSession / 远程 POST /agent/sessions),首个 run 抄 input.remote。
   const marked = p.handoff ? { ...runConfig, handoffFrom: p.handoff.fromId } : runConfig;
   const stored = p.remote ? { ...marked, remoteOrigin: remoteOriginMarker(p.remote) } : marked;
-  const sessionId = uuidv4();
+  const replayable = cfg.soloAgentSlug && p.dispatchRun && !p.remote && !p.handoff;
+  const [origin]=replayable ? await query<any[]>('SELECT input FROM agent_runs WHERE id=? AND session_id=? AND user_id=?',[p.dispatchRun,p.parentId,p.userId]):[];
+  const original=decode(origin?.input);
+  if(replayable && original.origin==='client'){
+    const match=existingTopic(String(original.message||''),await directTopics(p.parentId,p.userId));
+    if(match!==undefined)throw Error(match?
+      'The user requested an existing task. Load send_to_session and use that exact topic id: '+match:
+      'The user ruled out a new session. Use list_linked_sessions and send_to_session, or clarify the intended topic.');
+  }
+  const source=original.resumeSourceId||original.userMessageId||p.dispatchRun;
+  const sessionId = replayable ? uuidv5(JSON.stringify([p.parentId,source,p.title.trim(),p.message.trim(),p.model,p.fork]),uuidv5.URL) : uuidv4();
+  if(replayable){
+    const [prior]=await query<any[]>(`SELECT r.id,s.title FROM agent_runs r JOIN chat_sessions s ON r.session_id=s.id
+      WHERE s.id=? AND s.user_id=? AND s.parent_session_id=? ORDER BY r.created_at LIMIT 1`,[sessionId,p.userId,p.parentId]);
+    if(prior)return {sessionId,runId:prior.id,title:prior.title,forked:false};
+  }
   const title = p.title.replace(/\s+/g, ' ').trim().slice(0, 80) || p.message.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New Chat';
   const modelId = p.model || p.modelId || parent.model_id || deps().profile.defaultModelId || '';
-  await query(
+  const [orphan]=replayable?await query<any[]>('SELECT id FROM chat_sessions WHERE id=? AND user_id=? AND parent_session_id=?',[sessionId,p.userId,p.parentId]):[];
+  if(!orphan) await query(
     `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, project_path, project_name, projectless, agent_config, parent_session_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [sessionId, p.userId, parent.app_id, title, modelId || null, parent.project_path, parent.project_name, !!parent.projectless, JSON.stringify(stored), p.parentId],
   );
   const src = p.handoff ? { id: p.handoff.fromId, title: p.handoff.fromTitle } : { id: p.parentId, title: String(parent.title || '') };
-  const forked = p.fork || p.handoff ? await seedForkContext(sessionId, src.id, src.title, modelId, p.parentMessages, !!p.handoff).catch(() => false) : false;
-  const runId = await queueFromParent({ sessionId, userId: p.userId, appId: parent.app_id, modelId, message: p.message, agentConfig: runConfig, remote: p.remote, handoff: !!p.handoff, approvalCap: p.approvalCap });
+  const forked = !orphan && (p.fork || p.handoff) ? await seedForkContext(sessionId, src.id, src.title, modelId, p.parentMessages, !!p.handoff).catch(() => false) : false;
+  const runId = await queueFromParent({ initial:!!replayable,sessionId, userId: p.userId, appId: parent.app_id, modelId, message: p.message, agentConfig: runConfig, remote: p.remote, handoff: !!p.handoff, approvalCap: p.approvalCap });
   return { sessionId, runId, title, forked };
 }
 
@@ -356,8 +382,41 @@ export async function listLinkedSessions(sessionId: string, userId: string): Pro
   return out;
 }
 
-async function queueFromParent(p: { sessionId: string; userId: string; appId: string; modelId: string; message: string; agentConfig: Record<string, unknown>; remote?: RemoteInfo; handoff?: boolean; approvalCap?: CapMode }): Promise<string> {
-  const runId = uuidv4();
+// Durable index for direct chat. Titles are untrusted data, never task instructions.
+// Use the actual latest run, not the report pointer (cleared on delivery).
+export function continueTopics(parentId:string,next:string,userId:string,run:(sql:string,params?:any[])=>any[]){
+ const rows=run(`SELECT s.id,s.agent_config FROM chat_sessions s
+   WHERE s.parent_session_id=? AND s.user_id=? AND s.fork_message_id IS NULL AND s.kind='user'
+    AND COALESCE(s.archived,FALSE)=FALSE AND ${notRemoteTaintedSql("s")}`,[parentId,userId]);
+ for(const row of rows){
+   if(isHandoffRow(row))continue;
+   run('UPDATE chat_sessions SET parent_session_id=? WHERE id=? AND user_id=? AND parent_session_id=?',[next,row.id,userId,parentId]);
+ }
+}
+
+export async function directTopics(parentId: string, userId: string) {
+  const rows = await query<any[]>(
+    `SELECT s.id, s.title, s.awaiting_user, s.agent_config,
+      (SELECT r.status FROM agent_runs r WHERE r.session_id = s.id AND r.user_id = s.user_id
+       ORDER BY r.created_at DESC, ${getDbType() === 'sqlite' ? 'r.rowid' : 'r.id'} DESC LIMIT 1) AS latest
+     FROM chat_sessions s
+     WHERE s.parent_session_id = ? AND s.user_id = ? AND s.kind = 'user'
+       AND s.fork_message_id IS NULL AND COALESCE(s.archived, FALSE) = FALSE AND ${notRemoteTaintedSql("s")}
+     ORDER BY s.updated_at DESC, s.id DESC LIMIT 12`, [parentId, userId]);
+  const topics = [];
+  for (const row of rows) {
+    if (isHandoffRow(row)) continue;
+    topics.push({
+      id: String(row.id),
+      title: String(row.title ?? '').slice(0, 100),
+      status: row.awaiting_user ? 'waiting_for_user' : row.latest || 'unknown',
+    });
+  }
+  return topics;
+}
+
+async function queueFromParent(p: { initial?:boolean;sessionId: string; userId: string; appId: string; modelId: string; message: string; agentConfig: Record<string, unknown>; remote?: RemoteInfo; handoff?: boolean; approvalCap?: CapMode }): Promise<string> {
+  const runId = p.initial?uuidv5(p.sessionId,uuidv5.URL):uuidv4();
   await createRun({
     id: runId, sessionId: p.sessionId, userId: p.userId, appId: p.appId, modelId: p.modelId, assistantMessageId: uuidv4(),
     // 挪出去那一轮不是 fromParent:用户只是在别处聊,它的 ask_user 照常挂起等用户,不短路给原会话(那边已经在聊别的)
@@ -507,17 +566,33 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     `SELECT id, title, awaiting_user, report_run_id, agent_config FROM chat_sessions WHERE parent_session_id = ? AND kind = 'user' AND fork_message_id IS NULL`,
     [parentId],
   )).filter((k) => !isHandoffRow(k));
-  if (!kids.length || kids.some((k) => busy.has(String(k.id)))) return; // 还有子会话在跑:等最后一个
+  if (!kids.length) return;
   const [parent] = await query<any[]>(`SELECT id, user_id, app_id, model_id, agent_config, kind FROM chat_sessions WHERE id = ?`, [parentId]);
   if (!parent || parent.kind !== 'user') return;
+  // Direct chat topics can finish independently. Keep bundled reports for other sessions.
+  const direct = !!decode(parent.agent_config).soloAgentSlug;
+  if (!direct && kids.some((k) => busy.has(String(k.id)))) return;
+  const receipt = (id:string,run:string) => uuidv5(JSON.stringify([parentId,id,run]),uuidv5.URL);
   const parts: string[] = [];
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
-    if (!k.report_run_id) continue;
+    if (!k.report_run_id || busy.has(String(k.id))) continue;
     const run = await reportRunOf(String(k.report_run_id));
     if (!reportReady(run)) continue; // 还没到终态(别的引擎进程持有 / 等认领 / 被停下等续跑):下次再送
+    if (direct) {
+      const key = receipt(String(k.id), String(k.report_run_id));
+      const prior = await query<any[]>(
+        'SELECT id FROM agent_runs WHERE session_id = ? AND id = ? UNION ALL SELECT id FROM chat_messages WHERE session_id = ? AND id = ?',
+        [parentId, key, parentId, key]);
+      if (prior.length) {
+        await query('UPDATE chat_sessions SET report_run_id = NULL WHERE id = ? AND report_run_id = ?', [k.id,k.report_run_id]);
+        clearChildQuestions(String(k.report_run_id));
+        continue;
+      }
+      if (delivered.length) continue;
+    }
     delivered.push([String(k.id), String(k.report_run_id)]);
     const input = decode(run?.input);
     if (input.remote) remote = remote || input.remote;
@@ -538,7 +613,8 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   }
   if (!delivered.length) return;
   // 送达先落库(行 / run),再按 (id, run) 比对清挂起,最后才入队:清早了一失败就永久漏送;按 id 清会吞掉链外新记下的回报(Codex 10-17 #3/#4)。
-  // ponytail: 落库与清挂起不在一个事务里,两步之间崩溃 → 重启后补送一行重复的回报;要零重复得包事务。
+  // One durable receipt per direct topic. A restart can replay the marker safely.
+  const receiptId = direct ? receipt(...delivered[0]) : uuidv4();
   const clear = async (): Promise<void> => {
     for (const [id, run] of delivered) {
       await query(`UPDATE chat_sessions SET report_run_id = NULL WHERE id = ? AND report_run_id = ?`, [id, run]);
@@ -552,19 +628,25 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
     CHILD_UPDATE_CLOSE,
   ].join('\n');
-  const modelId = String(parent.model_id || deps().profile.defaultModelId || '');
+  // Direct chats can select a model per turn without persisting it on the session.
+  const cfg = decode(parent.agent_config);
+  const [last] = cfg.soloAgentSlug && !parent.model_id ? await query<any[]>(
+    `SELECT model_id FROM agent_runs WHERE session_id = ? AND user_id = ? AND model_id <> '' ORDER BY created_at DESC LIMIT 1`,
+    [parentId, parent.user_id],
+  ) : [];
+  const modelId = String(parent.model_id || last?.model_id || deps().profile.defaultModelId || '');
   const n = autoRuns.get(parentId) || 0;
   if (opts.rowOnly || n >= AUTO_CONTINUE_MAX || (tainted && !remote) || !autoContinueEnabled()) {
     // 只写行不起轮:用户下一句那一轮的历史里看得到它。
-    await deps().state.insertUserMessage({ id: uuidv4(), sessionId: parentId, content: text, modelId, attachments: null });
+    await deps().state.insertUserMessage({ id: receiptId, sessionId: parentId, content: text, modelId, attachments: null });
     await query(`UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [parentId]);
     await clear();
+    if(direct && kids.filter(k=>k.report_run_id).length>1)await deliverNow(parentId,opts);
     return;
   }
   autoRuns.set(parentId, n + 1);
-  const cfg = decode(parent.agent_config);
   delete cfg.remoteOrigin;
-  const runId = uuidv4();
+  const runId = receiptId;
   await createRun({
     id: runId, sessionId: parentId, userId: parent.user_id, appId: parent.app_id, modelId, assistantMessageId: uuidv4(),
     input: { message: text, userMessageId: uuidv4(), attachments: [], agentConfig: cfg, childReport: true, ...(remote ? { remote } : {}) },

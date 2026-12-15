@@ -77,7 +77,9 @@ export function pluginDbStep(d: DbFile, fn: (db: DbFile) => DbFile | null): DbFi
   })
   // 新行逐条盖章:每次都看已经盖好的那些行,编号才不撞
   rows.forEach((r, i) => { if (!before.has(r.id)) rows[i] = { ...r, cells: { ...newRowCells({ ...next, rows }), ...r.cells } } })
-  const result: DbFile = { ...next, version: Math.max(d.version, next.version), rows }
+  // tableId is host-owned (a card's to-do target is bound to it): a plugin can neither drop nor change it. Last key, as zod orders it.
+  const { tableId: _pluginTableId, ...rest } = next
+  const result: DbFile = { ...rest, version: Math.max(d.version, next.version), rows, ...(d.tableId !== undefined ? { tableId: d.tableId } : {}) }
   // 内容上没变(克隆 + 解析总是新对象)就原样返回 d:不排队,免得重放时在别人的新数据上做了调用时没做的事
   const norm = dbFileSchema.safeParse(d)
   return norm.success && JSON.stringify(norm.data) === JSON.stringify(result) ? d : result
@@ -99,15 +101,17 @@ export function createDatabasesApi(scope: DataScope, includeHumanCalendar = fals
     return out
   }
   return {
-    subscribe: (cb) => {
+    subscribe: (cb, paths) => {
       if (!scope.alive() || typeof cb !== 'function') return () => {}
-      const humanOff = includeHumanCalendar ? watchHumanCal() : () => {}
+      const selected = Array.isArray(paths) ? new Set<string>(paths) : undefined
+      const withHuman = includeHumanCalendar && (!selected || selected.has(HUMAN_CAL))
+      const humanOff = withHuman ? watchHumanCal() : () => {}
       const off = watchAllDatabases((dbs, ready) => {
         if (!scope.alive()) return
-        const human = includeHumanCalendar ? getAggDb(HUMAN_CAL) : null
+        const human = withHuman ? getAggDb(HUMAN_CAL) : null
         const status = useDbStore.getState().entries[HUMAN_CAL]?.status
-        try { cb({ ready: ready && (!includeHumanCalendar || !!status && status !== 'loading'), databases: (human ? [human, ...dbs] : dbs).map(toDb) }) } catch (e) { console.error('[amadeus] ctx.databases 回调抛错', e) }
-      })
+        try { cb({ ready: ready && (!withHuman || !!status && status !== 'loading'), databases: (human ? [human, ...dbs] : dbs).map(toDb) }) } catch (e) { console.error('[amadeus] ctx.databases 回调抛错', e) }
+      }, selected)
       return scope.own(() => { off(); humanOff() })
     },
     setCell: (path, rowId, colId, value, expected) => {

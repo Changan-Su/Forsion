@@ -131,7 +131,15 @@ export function mutateProvider(providerId: string, fn: (cur: DirectProviderConfi
     if (fallback && found) throw new Error('provider-exists')
     const cur = found ?? fallback
     if (!cur) throw new Error('provider-gone')
-    return api.saveProvider(fn(cur))
+    const expected = found ? structuredClone(found) : null
+    try {
+      return await api.saveProvider(fn(cur), expected)
+    } catch (e) {
+      const msg = String(e)
+      if (msg.endsWith('provider-stale')) throw new Error('stale')
+      if (msg.endsWith('provider-exists')) throw new Error('provider-exists')
+      throw e
+    }
   })
   writeChain = run.catch(() => undefined)
   return run
@@ -171,4 +179,34 @@ export function writeProviderStatus(id: string, status: ProviderStatus | null): 
   try { localStorage.setItem(STATUS_KEY, JSON.stringify(all)) } catch { /* 存不了:这次会话里照样显示 */ }
   try { window.dispatchEvent(new CustomEvent(STATUS_EVENT)) } catch { /* 非浏览器环境 */ }
   return all
+}
+
+/** IDs are case sensitive. An upstream namespace is part of the ID. */
+export function parseModelIds(input: string, exclude: ReadonlySet<string>) {
+  const rows = input.split(/[\r\n,，;；]+/).map(row => row.trim()).filter(Boolean)
+  const ids = [...new Set(rows.filter(id => !/\s/.test(id) && !exclude.has(id)))]
+  return { ids, skipped: rows.length - ids.length }
+}
+
+export interface ModelAddition {
+  before: DirectProviderConfig
+  after: DirectProviderConfig
+  count: number
+}
+
+export function sameConnection(a: DirectProviderConfig, b: DirectProviderConfig) {
+  return a.providerId === b.providerId && a.baseUrl === b.baseUrl && a.apiKey === b.apiKey && a.protocol === b.protocol
+}
+
+/** Undo only this addition. Keep unrelated settings and reject stale model lists. */
+export function restoreModelLists(cur: DirectProviderConfig, { before, after }: ModelAddition): DirectProviderConfig {
+  if (!sameConnection(cur, after)) throw new Error('stale')
+  const next = { ...cur }
+  for (const field of Object.values(FIELD)) {
+    if (JSON.stringify(before[field]) === JSON.stringify(after[field])) continue
+    if (JSON.stringify(cur[field]) !== JSON.stringify(after[field])) throw new Error('stale')
+    if (before[field] === undefined) delete next[field]
+    else next[field] = before[field]
+  }
+  return next
 }

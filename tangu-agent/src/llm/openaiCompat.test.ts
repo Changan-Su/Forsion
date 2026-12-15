@@ -341,6 +341,12 @@ describe('compatWireMessages(providerItems 无条件剥除)', () => {
 describe('streamOpenAiCompat(usage 解析 / wire 面)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('rejects redirects when requested by a local-only worker', async () => {
+    const send=vi.fn().mockResolvedValue(new Response('data: [DONE]\n\n'));
+    vi.stubGlobal('fetch',send);
+    await streamOpenAiCompat({apiKey:'',baseUrl:'http://127.0.0.1:11434/v1',payload:{model:'local',messages:[]},rejectRedirects:true});
+    expect(send.mock.calls[0][1].redirect).toBe('error');
+  });
   it.each([false, true])('recognizes premature EOF when DONE is absent (DONE=%s)', async (done) => {
     const text = 'data: {"choices":[{"delta":{"content":"Your train departs at"}}]}\n\n' + (done ? 'data: [DONE]\n\n' : '');
     vi.stubGlobal('fetch', () => Promise.resolve(new Response(text)));
