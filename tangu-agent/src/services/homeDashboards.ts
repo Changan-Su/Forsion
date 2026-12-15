@@ -83,6 +83,17 @@ export function readHomeDashboard(owner: unknown, name: unknown) {
   return readAt(path, path, owner, name);
 }
 
+function previousPath(dir: string, name: string) {
+  return join(dir, '.last-' + createHash('sha256').update(name).digest('hex') + '.md');
+}
+export function readPreviousHome(name: unknown) {
+  if (!valid(name)) throw Error('Invalid name');
+  const dir = directory('human');
+  if (!dir) return null;
+  const path = previousPath(dir,name);
+  return readAt(path,path,'human',name);
+}
+
 function readAt(path: string, original: string, owner: unknown, name: string) {
   let fd: number;
   try {
@@ -125,11 +136,33 @@ export async function saveHomeDashboard(owner: unknown, name: unknown, text: unk
         const previous = temp + '.previous';
         renameSync(dest, previous);
         let published = false;
+        const backup = previousPath(dir,name);
+        const priorBackup = temp + '.prior';
+        let moved = false;
+        let replaced = false;
         try {
           if (readAt(previous, dest, owner, name)?.version !== expected) return null;
+          if (owner === 'human') {
+            const last = readPreviousHome(name);
+            if (directory(owner) !== dir) throw Error('Changed directory');
+            const staging = temp + '.backup';
+            try {
+              writeFileSync(staging, current!.text, {flag:'wx',mode:0o600});
+              if (last) { renameSync(backup,priorBackup); moved = true; }
+              linkSync(staging,backup);
+              replaced = true;
+            } finally {
+              try { unlinkSync(staging); } catch (e) { if (!missing(e)) throw e; }
+            }
+          }
           linkSync(temp, dest);
           published = true;
         } finally {
+          if (!published) {
+            if (replaced) unlinkSync(backup);
+            if (moved) linkSync(priorBackup,backup);
+          }
+          if (moved) unlinkSync(priorBackup);
           if (!published) linkSync(previous, dest);
           unlinkSync(previous);
         }

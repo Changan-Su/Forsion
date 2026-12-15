@@ -58,3 +58,8 @@
   width: 3px; border-radius: var(--radius-pill); background: var(--signal-mark); pointer-events: none;
 }
 .home-nav input:focus-visible, .home-nav select:focus-visible { outline: 2px solid var(--signal-line); }
+.home-transfer header strong, .home-transfer footer, .home-transfer section { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.home-transfer footer { justify-content: space-between; }
+.home-transfer :is(small,pre,a) { font-size: var(--ui-font-meta); }
+.home-transfer pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.home-transfer a { color: var(--accent-ink); }

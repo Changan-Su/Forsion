@@ -123,3 +123,28 @@ describe('single widget catalog', () => {
     expect(patchViewFields(src, { db: 'x\ntype: invalid' })).toBe(src)
   })
 })
+
+describe('portable home packages', () => {
+  it('exports a layout without paths, private text, filters or grants and imports with new identity', async () => {
+    const { describeTemplate, inspectTemplate, packageOf, instantiate } = await import('./homePortable')
+    const home = homeTemplate('project', 'oldpage', {project:'Only for me',dbPath:'Private/trip.db',vaultTag:'a'.repeat(64)})
+    const raw = JSON.stringify(packageOf(describeTemplate(home).map(row=>row.card)))
+    for (const key of ['Private','trip.db','Only for me','oldpage','a'.repeat(64)]) expect(raw).not.toContain(key)
+    const pack = await inspectTemplate(raw)
+    const next = instantiate(pack)
+    expect(next).not.toContain('oldpage')
+    expect(next).toContain('dashUnbound: yes')
+    expect(Object.keys(decodeHome(next,'New.dashboard.md',false).blocks)).toHaveLength(pack.cards.length)
+    await expect(inspectTemplate(raw.replace('"version":1','"version":3'))).rejects.toThrow()
+    await expect(inspectTemplate(JSON.stringify({...pack, grants:['all']}))).rejects.toThrow()
+    await expect(inspectTemplate(JSON.stringify({...pack,dependencies:[]}))).rejects.toThrow()
+  })
+  it('checks definitions and creates new references without copying records', async () => {
+    const { digest, inspectTemplate, packageOf, instantiate } = await import('./homePortable')
+    const content = 'public'
+    const data = packageOf([{kind:'widget',w:4,h:3,definition:{content,sha256:await digest(content)}}])
+    await expect(inspectTemplate(JSON.stringify(data).replace('public','private'))).rejects.toThrow()
+    expect(instantiate(data,new Map([[0,'w_new']]))).toContain('id: w_new')
+    expect(instantiate(data)).toContain('home-slot')
+  })
+})

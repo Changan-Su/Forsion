@@ -11,6 +11,8 @@ import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { scheduleAgentFilesSync } from '../services/agentFileSync.js';
 import { ledger } from '../services/telemetryLedger.js';
 import { createHash } from 'node:crypto';
+import { portableWidget } from '../contracts/portableWidget.js';
+import { createWidget, readWidgetContent } from '../services/widgetStore.js';
 import { join } from 'node:path';
 import { agentsDir, defaultCalendarFile, ensureHumanFolder, humanDir, tanguHome } from '../core/tanguHome.js';
 import { atomicSyncWrite, readSyncBytes } from '../services/agentSyncPaths.js';
@@ -24,7 +26,7 @@ import { pinPortraitEntry, portraitOrganizeHistory, undoPortraitOrganize } from 
 import { agentOrganizeHistory, pinAgentEntry, readAgentLayers, undoAgentOrganize } from '../services/agentMemoryLayers.js';
 import { lastOrganize, organizeAvailable, organizeRunning, runOrganize, type OrganizeTarget } from '../services/memoryOrganize.js';
 
-import { listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
+import { readPreviousHome, listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
 
 const router = Router();
 function fail(res: Response, e: any) {
@@ -203,12 +205,25 @@ function humanLocal(req: AuthRequest, res: Response): boolean {
   if (parseRemoteOrigin(req.headers)) { res.status(403).json({ error: 'HUMAN_REMOTE_DENIED', detail: 'Manage this on the host computer.' }); return false; }
   return true;
 }
+router.post('/agent/human/home-template-widget', authMiddleware, async (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  try {
+    const content = portableWidget(req.body?.content);
+    const token = req.body?.token;
+    if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) throw Error('Invalid import');
+    const result = await createWidget({agentSlug: ''}, {scope:'user', entry:'widget.json',
+      name:'home-' + token, title:JSON.parse(content).title,content});
+    if (!result.created && (result.widget.manifest.deletedAt || readWidgetContent(result.widget)!==content)) throw Error('Name in use');
+    res.json({id:result.widget.manifest.id});
+  } catch { res.status(400).json({ error:'HOME_WIDGET_IMPORT_FAILED' }); }
+});
 router.get('/agent/human/home-dashboards/:owner', authMiddleware, (req: AuthRequest, res) => {
   if (!humanLocal(req, res)) return;
   try {
     const owner = req.params.owner;
     res.set('Cache-Control', 'no-store');
-    if (req.query.name === undefined) res.json({ names: listHomeDashboards(owner) });
+    if (req.query.previous === '1' && owner === 'human') res.json({ previous:true, file: readPreviousHome(req.query.name) });
+    else if (req.query.name === undefined) res.json({ names: listHomeDashboards(owner) });
     else res.json({ file: readHomeDashboard(owner, req.query.name) });
   } catch { res.status(400).json({ error: 'HOME_READ_FAILED' }); }
 });

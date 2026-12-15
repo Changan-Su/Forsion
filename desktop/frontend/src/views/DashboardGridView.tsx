@@ -42,7 +42,8 @@ import { askString } from '@amadeus/components/askString'
 import { dashBaseName, parseWidget, webviewUrlAllowed, widgetSource } from '@amadeus-shared/dashboard'
 import { parseWidgetRef } from '@amadeus-shared/widgetBoard'
 import { WidgetHost } from '../components/WidgetHost'
-import { useWidgets } from '../services/widgetClient'
+import { HomeWidgetPicker } from './HomeWidgetPicker'
+import { useWidgets, invalidateWidgets } from '../services/widgetClient'
 import {
   DASH3_COLS, DASH3_DEFAULT, DASH3_DEFAULT_MINI, DASH3_DEFAULT_TEXT, DASH3_GAP_PX,
   DASH3_MAX_ROWS, DASH3_ROW_PX, DASH3_SIZES, colsForWidth, dash3BucketOf, dash3MinCell, dash3Size,
@@ -146,6 +147,10 @@ registerMessages({
   // 卡片外壳
   'dashgrid.viewUnavailable': { zh: '视图「{type}」不可用', en: 'View "{type}" is unavailable' },
   'dashgrid.viewNotEmbeddable': { zh: '视图「{type}」不支持嵌入卡片', en: 'View "{type}" cannot be embedded in a card' },
+  'dashgrid.nativeWidget': {zh:'原生小组件', en:'Native widget'},
+  'dashgrid.relink': {zh:'重新关联', en:'Reconnect'},
+  'dashgrid.reload': {zh:'重新检查原件', en:'Check original again'},
+  'dashgrid.upgrade': { zh: '需要更新 Forsion 才能使用此组件。配置已保留。', en: 'Update Forsion to use this widget. Its settings are preserved.' },
   'dashgrid.reconnect': { zh: '来源未连接，请在卡片菜单中重新关联。', en: 'Source unavailable. Reconnect from the card menu.' },
   'dashgrid.bindHere': { zh: '数据源与联动', en: 'Source and linked cards' },
   'dashgrid.openInTab': { zh: '在标签页里打开', en: 'Open in a tab' },
@@ -324,9 +329,14 @@ function GridInner({ leaf }: ViewProps) {
 
   const [directory, setDirectory] = useState<boolean | string>(false)
   const homeVault = useContext(HomeVault)
+  const [widgetPicker, chooseOriginal] = useState<string>()
   const [point, pick] = useState<Drill>()
-  useEffect(() => pick(undefined), [dashPath])
-  const boundOptions = (id: string) => parseWidget(blocks[id]?.content || '')?.opts
+  useEffect(() => { pick(undefined); chooseOriginal(undefined) }, [dashPath,locked])
+  const supported = (opts: Record<string,string>) => !opts.dashVersion || opts.dashVersion === '1'
+  const boundOptions = (id: string) => {
+    const opts = parseWidget(blocks[id]?.content || '')?.opts
+    return opts && supported(opts) ? opts : undefined
+  }
   const rebind = typeof directory === 'string' ? directory : ''
   const databaseCore = useDatabaseCore(s => s.context)
   const [addMenu, setAddMenu] = useState<TextAnchor | null>(null)
@@ -861,17 +871,17 @@ function GridInner({ leaf }: ViewProps) {
         if (id) {
           const st = store.getState()
           const before = st.blocks[id]?.content
-          if (!before || st.activePage !== dashPath || !freshLayout() || parseWidget(before)?.opts.type !== type) return
+          if (!before || !supported(parseWidget(before)?.opts ?? {}) || st.activePage !== dashPath || !freshLayout() || parseWidget(before)?.opts.type !== type) return
           const changed = canExpand && display !== mode
           const currentOpts = parseWidget(before)!.opts
-          const next = configureView(before, currentOpts, changed ? mode : modeOf(currentOpts.dashMode), filters)
+          const next = configureView(before, currentOpts, changed ? mode : modeOf(currentOpts.dashMode), filters?.src ? { ...filters,dashUnbound:'',dashVault:filters.db && homeVault ? homeVault : '' } : filters)
           if (next !== before) st.setBlockContent(id, next)
           if (size || (changed && mode !== 'auto')) setCardSize(id, initial.w, initial.h)
           return
         }
         const defaults = type === 'home-tasks' ? { view: 'today' } : undefined
         const add = (params: Record<string, string>) =>
-          insertCard(widgetSource('view', { type, ...defaults, ...params, ...filters, ...(mode !== 'summary' ? { dashMode: mode } : {}) }), initial)
+          insertCard(widgetSource('view', { type, dashVersion:'1', ...defaults, ...params, ...filters, ...(filters?.db && homeVault ? {dashVault:homeVault} : {}), ...(mode !== 'summary' ? { dashMode: mode } : {}) }), initial)
         if (!spec) { add({}); return }
         useQuickFind.getState().openPicker({
           title: t('dashgrid.pickFileFor', { name }), accept: spec.accept,
@@ -882,6 +892,8 @@ function GridInner({ leaf }: ViewProps) {
   }
   const libraryItems = (): LibraryItem[] => {
     const items = viewItems.map(v => viewItem(v))
+    items.push({id:'native-widget',title:t('dashgrid.nativeWidget'),group:'agent',Icon:LayoutGrid,
+      next:'choose',apply:() => chooseOriginal('')})
     // One tile per family. Existing native faces remain selectable and searchable.
     for (const item of [...items]) {
       const target = item.presentation?.workspace
@@ -907,7 +919,7 @@ function GridInner({ leaf }: ViewProps) {
   const configFor = (id: string | null) => {
     if (!id) return
     const widget = parseWidget(blocks[id]?.content ?? '')
-    if (widget?.kind !== 'view') return
+    if (widget?.kind !== 'view' || !supported(widget.opts)) return
     const item = viewItems.find(v => v.type === widget.opts.type)
     return item && viewItem(item, id)
   }
@@ -974,6 +986,7 @@ function GridInner({ leaf }: ViewProps) {
     }
     const widget = parseWidget(blocks[id]?.content ?? '')
     if (widget?.kind !== 'view') return { widget, title: null, Icon: null, openable: null }
+    if (!supported(widget.opts)) return { widget, title: t('widget.kind'), Icon: LayoutGrid, openable:null }
     const vt = widget.opts.type ?? ''
     const def = getView(vt)
     if (!def) return { widget, title: t('dashgrid.viewUnavailable', { type: vt }), Icon: LayoutGrid, openable: null }
@@ -997,10 +1010,23 @@ function GridInner({ leaf }: ViewProps) {
 
   const renderBody = (id: string, size: DashboardCardSize, width: number, height: number, open: (() => void) | null): ReactNode => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
-    if (ref) return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} onRemove={() => removeCard(id)} /></div>
+    if (ref) {
+      const state = refStates[refIds.indexOf(ref.id)]
+      const raw = blocks[id]?.content || ''
+      const owner = /^homeOwner: (.+)$/m.exec(raw)?.[1]
+      const rev = Number(/^homeRev: (.+)$/m.exec(raw)?.[1] || 0)
+      if (state && state.status !== 'loading' && (state.status !== 'ok' || (owner &&
+        (owner !== state.widget.scope+'/'+(state.widget.agentSlug || state.widget.scope) || state.widget.rev < rev)))) {
+        return <div className="dash-widget"><button onClick={() => invalidateWidgets()}>{t('dashgrid.reload')}</button></div>
+      }
+      return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} onRemove={() => removeCard(id)} /></div>
+    }
     const widget = parseWidget(blocks[id]?.content ?? '')
     if (widget?.kind === 'view') {
       const vt = widget.opts.type ?? ''
+      if (!supported(widget.opts)) return <div className="dash-widget-note">{t('dashgrid.upgrade')}</div>
+      if (vt === 'home-slot') return <div className="dash-widget"><button disabled={locked}
+        onClick={() => chooseOriginal(id)}>{t('dashgrid.relink')}</button></div>
       // ⚠️ 白名单必须在**渲染入口**复查:卡片源码是 md 文本,同步/共享/手写都能塞任意注册键。
       const def = getView(vt)
       if (!def || EMBED_DENY.has(vt) || !def.embeddable) {
@@ -1177,7 +1203,7 @@ function GridInner({ leaf }: ViewProps) {
               binding={boundOptions(rebind) ?? {}}
               choose={(dbPath, _, view, config) => {
                 if (isObject && !homeVault) return
-                const patch = { dbPath, view, ...config, ...(homeVault ? {dashVault: homeVault} : {}) }
+                const patch = { dbPath, view, dashVersion:'1', ...config, ...(homeVault ? {dashVault: homeVault} : {}) }
                 if (!rebind) {
                   insertCard(widgetSource('view', { type: 'amadeus-db', ...Object.fromEntries(Object.entries(patch).filter(([,v]) => !!v)) }),
                     cellForSize(config?.dashFace === 'native' ? 'lg' : 'md'))
@@ -1185,7 +1211,7 @@ function GridInner({ leaf }: ViewProps) {
                 }
                 const st = store.getState()
                 const old = st.blocks[rebind]?.content
-                if (!freshLayout() || !old || st.activePage !== dashPath || parseWidget(old)?.opts.type !== 'amadeus-db') return
+                if (!freshLayout() || !old || !supported(parseWidget(old)?.opts ?? {}) || st.activePage !== dashPath || parseWidget(old)?.opts.type !== 'amadeus-db') return
                 st.setBlockContent(rebind, patchViewFields(old, { ...patch, dashUnbound: '' }))
               }}/>}
           </motion.div>
@@ -1323,12 +1349,19 @@ function GridInner({ leaf }: ViewProps) {
 
       {addMenu && !locked &&
         <WidgetLibrary items={libraryItems()} anchor={addMenu} dismiss={() => setAddMenu(null)}/>}
+      {widgetPicker !== undefined && !locked && <HomeWidgetPicker close={() => chooseOriginal(undefined)} choose={content => {
+        if (!freshLayout() || store.getState().activePage !== dashPath) return
+        if (!widgetPicker) insertCard(content,cellForSize('lg'))
+        else if (store.getState().blocks[widgetPicker]) store.getState().setBlockContent(widgetPicker,content)
+      }}/>}
       {editingItem && !locked &&
         <WidgetLibrary items={[]} editing={editingItem} dismiss={() => setConfigure(null)}/>}
       {cardMenu && !locked && (
         <>
           <div className="dash-menu-scrim" onClick={() => setCardMenu(null)} />
           <div ref={cardMenuFix.ref} className="dash-add-menu" style={{ position: 'fixed', left: cardMenu.x, top: cardMenu.y, ...cardMenuFix.style }}>
+            {(boundOptions(cardMenu.id)?.type === 'home-slot' || parseWidgetRef(blocks[cardMenu.id]?.content || '')) &&
+              <button onClick={() => { chooseOriginal(cardMenu.id);setCardMenu(null) }}>{t('dashgrid.relink')}</button>}
             {databaseCore && boundOptions(cardMenu.id)?.type === 'amadeus-db' && <button onClick={() => {
               setDirectory(cardMenu.id); setCardMenu(null)
             }}><LayoutGrid size={14}/>{t('dashgrid.bindHere')}</button>}

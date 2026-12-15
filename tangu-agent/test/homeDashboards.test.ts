@@ -45,3 +45,33 @@ it('rejects unknown owners, missing preconditions, invalid names and directory l
   await expect(saveHomeDashboard('human', name, text, null)).rejects.toThrow();
   expect(existsSync(join(home, 'forsion-home'))).toBe(false);
 });
+
+it('retains the previous valid file as a separate restorable copy, ignoring stale writers', async () => {
+  const { readPreviousHome } = await import('../src/services/homeDashboards.js');
+  const first = await saveHomeDashboard('human',name,text,null);
+  const second = text.replace('pg_test','pg_new');
+  await saveHomeDashboard('human',name,second,first!.version);
+  expect(await saveHomeDashboard('human',name,text,first!.version)).toBeNull();
+  expect(readPreviousHome(name)?.text).toBe(text);
+  expect(readHomeDashboard('human',name)?.text).toBe(second);
+  expect(listHomeDashboards('human')).toEqual([name]);
+});
+it('limits portable widget copies to independent plain documents without actions or records', async () => {
+  const { portableWidget } = await import('../src/contracts/portableWidget.js');
+  const raw = { version:1,id:'demo',title:'Hello',inputs:[],resources:[],blocks:[{id:'intro',kind:'text',markdown:'Welcome'}] };
+  const content = portableWidget(JSON.stringify(raw));
+  expect(portableWidget(content)).toBe(content);
+  expect(() => portableWidget(JSON.stringify({...raw,blocks:[{kind:'app-card',id:'abc',cardId:'notes'}]}))).toThrow();
+  const { createWidget } = await import('../src/services/widgetStore.js');
+  const one = await createWidget({agentSlug:''},{scope:'user',entry:'widget.json',content,name:'home-first'});
+  const two = await createWidget({agentSlug:''},{scope:'user',entry:'widget.json',content,name:'home-second'});
+  expect(one.widget.manifest.id).not.toBe(two.widget.manifest.id);
+});
+it('documents sync coverage for private pages, agent definitions and user records',async () => {
+  const { agentContentSyncable } = await import('../src/contracts/agentSyncRules.js');
+  expect(agentContentSyncable('human/plugins/forsion-home/Home.dashboard.md')).toBe(false);
+  expect(agentContentSyncable('human/Widgets/demo/widget.json')).toBe(false);
+  expect(agentContentSyncable('agents/sample/Library/Widgets/demo/widget.json')).toBe(true);
+  expect(agentContentSyncable('human/WidgetData/w_1/data.db')).toBe(true);
+  expect(agentContentSyncable('agents/muse/Library/Widgets/demo/widget.json')).toBe(false);
+});

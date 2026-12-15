@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { create } from 'zustand'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useBuiltins } from '../builtins'
+import { HomeTransfer } from './HomeTransfer'
+import { copyRaw } from './homePortable'
+import { previousHome } from '../services/backendService'
 import { HomeVault } from '@amadeus/blocks/database/linkedCards'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { getView, useWorkspace } from '@lcl/engine'
@@ -26,6 +29,8 @@ registerMessages({
   'homeFiles.DownloadCopy': { zh: '下载副本', en: 'Download copy' },
   'homeFiles.SetAsDefaultOn': { zh: '设为本机默认主页', en: 'Set as default on this device' },
   'homeFiles.Agents': { zh: 'Agent 主页', en: 'Agent dashboards' },
+  'homeFiles.export': { zh: '导出模板或备份', en: 'Export template or backup' },
+  'homeFiles.previous': { zh: '将上一版恢复为副本', en: 'Restore previous as a copy' },
   'homeFiles.New': { zh: '新建主页', en: 'New home' },
   'homeFiles.Unavailable': { zh: '引擎未连接，恢复后会自动加载主页。', en: 'Homes will load when the engine reconnects.' },
   'homeFiles.Refresh': { zh: '刷新主页列表', en: 'Refresh homes' },
@@ -207,6 +212,7 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
   const { current, muse } = useDestination(scope, pref)
   const [saved, star] = useState(() => readDefault(pref))
   const [creating, edit] = useState(false)
+  const [transfer, openTransfer] = useState<{file?:File;name?:string}>()
   const [revision, refresh] = useState(0)
   const mounted = useRef(true)
   useLayoutEffect(() => {
@@ -260,6 +266,22 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
     if (muse) void listHomeDashboards(target, 'muse').then(v => { if (live) available(v.includes(museFile)) }).catch(() => { if (live) report(true) })
     return () => { live = false }
   }, [revision, muse, connection, write])
+  const availableName = (label: string) => !!names && mounted.current && !busy &&
+    /^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,63}$/u.test(label) && !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(label) &&
+    !names.some(n => n.toLowerCase() === label.toLowerCase()+'.dashboard.md') &&
+    account === useApp.getState().authInfo?.accountId && identity === vaultScopeKey(usePageStore.getState())
+  const copy = async (label: string, text: string) => {
+    const name = label + '.dashboard.md'
+    if (!mounted.current || busy || !names || names.includes(name) ||
+      account !== useApp.getState().authInfo?.accountId || identity !== vaultScopeKey(usePageStore.getState())) throw Error('Invalid destination')
+    decodeHome(text,name,false)
+    mark('busy')
+    try {
+      await saveHomeDashboard(homeTarget(),'human',name,text,null)
+      mark('done')
+      if (mounted.current) go({owner:'human',name})
+    } catch (e) { mark('failed'); throw e }
+  }
   const create = async (owner: HomeOwner, imported?: File) => {
     const base = (creating && title.trim()) || imported?.name.replace(/(?:\.dashboard)?\.md$/i, '') || suggestedName
     const name = owner === 'muse' ? museFile : base + '.dashboard.md'
@@ -272,7 +294,7 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
       if (owner === 'human' && !imported && !suggested) throw Error('Missing template')
       if (owner === 'human' && !imported && template === 'project' && !databases.includes(dbPath)) throw Error('Project database unavailable')
       if (imported && imported.size > 1024 * 1024) throw Error('Too large')
-      const text = imported ? new TextDecoder('utf-8', { fatal: true }).decode(await imported.arrayBuffer()) : homeTemplate(owner === 'muse' ? 'muse' : template, undefined, {
+      const text = imported ? copyRaw(new TextDecoder('utf-8', { fatal: true }).decode(await imported.arrayBuffer())) : homeTemplate(owner === 'muse' ? 'muse' : template, undefined, {
         vaultTag: template === 'project' && owner === 'human' ? await projectVaultTag(identity) : undefined,
         calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief'), project: base, dbPath,
       })
@@ -347,11 +369,25 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
         </button>)}
       </details>}
     </div>
+    {transfer && <HomeTransfer {...transfer} available={availableName} close={() => openTransfer(undefined)} create={copy}/>}
     <footer>
+      {current?.owner === 'human' && <>
+        <button disabled={busy} onClick={() => openTransfer({name:current.name})}><LayoutTemplate size={16}/>{t('homeFiles.export')}</button>
+        <button disabled={busy} onClick={() => {
+          void previousHome(homeTarget(),current.name).then(file => {
+            if (!file) throw Error()
+            const base = current.name.replace(/\.dashboard\.md$/i,'').slice(0,52)
+            let n = 1
+            while (names?.includes(base+'-'+n+'.dashboard.md')) n++
+            return copy(base+'-'+n,copyRaw(file.text))
+          }).catch(() => report(true))
+        }}><RefreshCw size={16}/>{t('homeFiles.previous')}</button>
+      </>}
       <button disabled={!names || busy} onClick={() => picker.current?.click()}><FileInput size={16}/>{t('homeFiles.ImportCopy')}</button>
-      <input ref={picker} type="file" hidden accept=".md" onChange={e => {
+      <input ref={picker} type="file" hidden accept=".md,.json" onChange={e => {
         const file = e.target.files?.[0]
-        if (file) void create('human', file)
+        if (file?.name.endsWith('.json')) openTransfer({file})
+        else if (file) void create('human', file)
         e.target.value = ''
       }}/>
     </footer>

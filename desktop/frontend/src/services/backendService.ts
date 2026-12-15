@@ -1330,6 +1330,10 @@ export const getMuseStatus = (t: EngineTarget) =>
 /** 面板「叫醒」(2026-11-08):下一次巡检当作到点,回最新状态。旧引擎 404;Muse 关着 409。 */
 export const wakeMuse = (t: EngineTarget): Promise<MuseStatusInfo> =>
   request<{ status: MuseStatusInfo }>(t, '/agent/special/muse/wake', { method: 'POST', body: '{}' }).then((r) => r.status)
+export const importHomeWidget = (t: EngineTarget, content: string, token:string) =>
+  request<{ id: string }>(t,'/agent/human/home-template-widget',{ method:'POST',body:JSON.stringify({content,token}) })
+export const previousHome = (t: EngineTarget, name: string) =>
+  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name)).then(r => r.previous ? r.file : null)
 export type HomeOwner = 'human' | 'muse'
 export type HomeFile = { text: string; version: string }
 export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
