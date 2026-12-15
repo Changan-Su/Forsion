@@ -24,6 +24,40 @@ import type { TextAnchor } from './textAnchor'
  *  由 app 的 uiZoom.apply() 派发(引擎不反向依赖 app,只约定事件名)。 */
 export const UI_ZOOM_EVENT = 'forsion:uizoom'
 
+// getBoundingClientRect uses layout viewport coordinates. A keyboard or pinch
+// zoom can move and shrink the visible rectangle without resizing the window.
+function visibleMenuRect() {
+  const vv = window.visualViewport
+  const css = getComputedStyle(document.body)
+  const inset = (key: string) => parseFloat(css.getPropertyValue(key)) || 0
+  return menuViewport(window.innerWidth, window.innerHeight, vv, {
+    left: inset('--menu-safe-left'), right: inset('--menu-safe-right'),
+    top: Math.max(inset('--menu-safe-top'), inset('--nc-top')),
+    bottom: Math.max(inset('--menu-safe-bottom'), inset('--nc-bottom')),
+  })
+}
+
+export function menuViewport(width: number, height: number,
+  vv: Pick<VisualViewport, 'offsetTop' | 'offsetLeft' | 'width' | 'height'> | null,
+  insets: { left: number; top: number; right: number; bottom: number },
+) {
+  const x = vv?.offsetLeft ?? 0, y = vv?.offsetTop ?? 0
+  const left = Math.max(x, insets.left), top = Math.max(y, insets.top)
+  const right = Math.max(left, Math.min(width - insets.right, x + (vv?.width ?? width)))
+  const bottom = Math.max(top, Math.min(height - insets.bottom, y + (vv?.height ?? height)))
+  return { left, top, right, bottom, width: right - left, height: bottom - top }
+}
+
+function watchViewport(resize: () => void, scroll = resize) {
+  const vv = window.visualViewport
+  vv?.addEventListener('resize', resize)
+  vv?.addEventListener('scroll', scroll)
+  return () => {
+    vv?.removeEventListener('resize', resize)
+    vv?.removeEventListener('scroll', scroll)
+  }
+}
+
 /** 元素的累计 CSS zoom(自身 + 全部祖先)。浮层自己不设 zoom,故 = 祖先累计缩放。 */
 export function zoomOf(el: Element | null | undefined): number {
   return (el as (Element & { currentCSSZoom?: number }) | null | undefined)?.currentCSSZoom || 1
@@ -128,6 +162,7 @@ export function fitAnchored(
  */
 export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchoredOpts = {}): () => void {
   let last = ''
+  let lastWidth = -1
   // 封宽时调用方原来的内联 max / min-width 与自己写进去的值;null = 当前没封。
   // 撤掉时只还原仍是自己写的那条:封宽期间调用方自己改过的留它的,不拿旧快照盖回去(Codex 评审 12-08)。
   let ownW: { max: string; min: string; setMax: string; setMin: string | null } | null = null
@@ -159,9 +194,11 @@ export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchored
     // 比窗口还宽(固定 380 宽的双链悬停卡 × 窄窗口,12-08):fitAnchored 只能把左缘夹进来,右边照样出窗 → 封宽。
     // 先撤掉自己上一轮的封宽再量自然宽:带着上限量会判「放得下」→ 撤掉 → 又放不下,来回翻(同 useClampedMenu)。
     // 宽度先定,高度在它之后量(折行会变高)。
-    if (remeasureWidth) releaseWidth()
     const margin = (opts.margin ?? 8) * z
-    const availW = Math.max(0, window.innerWidth - 2 * margin)
+    const view = visibleMenuRect()
+    const availW = Math.max(0, view.width - 2 * margin)
+    if (remeasureWidth || lastWidth !== availW) releaseWidth()
+    lastWidth = availW
     if (!ownW && el.offsetWidth * z > availW + 0.5) {
       // content-box 下 max-width 不含左右内边距和边框,同上面 maxHeight 的 chrome
       const chromeW = cs.boxSizing === 'content-box'
@@ -181,11 +218,16 @@ export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchored
     }
     const h = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, cap) * z
     const r = anchor.getBoundingClientRect()
-    const v = fitAnchored(r, el.offsetWidth * z, h, window.innerWidth, window.innerHeight, {
+    const v = fitAnchored({
+      left: r.left - view.left, right: r.right - view.left,
+      top: r.top - view.top, bottom: r.bottom - view.top,
+    }, el.offsetWidth * z, h, view.width, view.height, {
       ...opts,
       gap: (opts.gap ?? 4) * z,
       margin,
     })
+    v.left += view.left
+    v.top += view.top
     // 开在锚点上方时钉**底边**:内容再长高(编辑器异步渲染、列表加载)是往上长、离开锚点;钉顶边的话,在 ResizeObserver
     // 重落之前那一帧会往下盖住锚点 —— 悬停预览就会「盖住链接 → 链接 mouseleave 关卡 → 再弹」来回闪(2026-11-08 实测)。
     const bottom = v.top + Math.min(h, v.maxHeight)
@@ -206,11 +248,13 @@ export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchored
   ro.observe(el)
   window.addEventListener('resize', placeAll)
   window.addEventListener(UI_ZOOM_EVENT, placeAll)
+  const unwatch = watchViewport(placeAll, placeOnScroll)
   document.addEventListener('scroll', placeOnScroll, true)
   return () => {
     ro.disconnect()
     window.removeEventListener('resize', placeAll)
     window.removeEventListener(UI_ZOOM_EVENT, placeAll)
+    unwatch()
     document.removeEventListener('scroll', placeOnScroll, true)
     // 同一个浮层换锚点重跟(悬停卡在相邻链接间接力)时,下一份 followAnchor 会把留下的封宽当成调用方的值,窗口放宽也撤不掉
     releaseWidth()
@@ -273,16 +317,13 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       const z = zoomOf(el)
       // offsetWidth/Height = 未缩放局部 px(且不含 pop-in 的 scale 动画)→ ×z 换到视口 px 再比。
       const rect = boundary?.getBoundingClientRect()
-      const left = Math.max(0, rect?.left ?? 0), top = Math.max(0, rect?.top ?? 0)
-      const right = Math.min(window.innerWidth, rect?.right ?? window.innerWidth)
-      const bottom = Math.min(window.innerHeight, rect?.bottom ?? window.innerHeight)
+      const view = visibleMenuRect()
+      const left = Math.max(view.left, rect?.left ?? 0), top = Math.max(view.top, rect?.top ?? 0)
+      const right = Math.min(view.right, rect?.right ?? view.right)
+      const bottom = Math.min(view.bottom, rect?.bottom ?? view.bottom)
       const vw = Math.max(0, right - left), vh = Math.max(0, bottom - top)
       const availableWidth = Math.max(0, vw - 2 * margin)
       // 上限先留在视口 px 里比:除以 z 再乘回来会多出浮点尾数,offsetHeight 又是取整的 —— 都会让「刚好放得下」判成放不下
-      const maxHeightV = boundary
-        ? Math.max(0, Math.min(vh - 2 * margin, Math.max((anchorTop ?? y) - top - margin, bottom - y - margin)))
-        : undefined
-      const maxHeight = maxHeightV === undefined ? undefined : maxHeightV / z
       // 宽度先撤掉本钩子上一轮写的上下限再量自然宽(同 useEdgeNudge):带着上一轮的 maxWidth 量,量到的是收窄后的宽 →
       // 判「放得下」→ 撤掉上限 → 变宽又放不下,ResizeObserver 每帧来回翻(12-08 窄窗口里 `@` 面板忽宽忽窄、右边被裁)。
       el.style.maxWidth = ''
@@ -303,7 +344,27 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       el.style.maxWidth = maxWidth === undefined ? '' : `${maxWidth}px`
       el.style.minWidth = minWidth === undefined ? '' : `${minWidth}px`
       const wV = Math.min(el.offsetWidth * z, availableWidth)
-      const hV = Math.min(el.offsetHeight * z, maxHeightV ?? Infinity)
+      // Keep a shorter author-provided CSS cap. Without a boundary use the
+      // whole visible height; point menus can overlap their invocation point.
+      const previousHeight = el.style.maxHeight
+      el.style.maxHeight = ''
+      const cssHeight = cw.maxHeight
+      el.style.maxHeight = previousHeight
+      const chromeH = cw.boxSizing === 'content-box'
+        ? ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((sum, key) => sum + (parseFloat(cw[key as 'paddingTop']) || 0), 0)
+        : 0
+      const limit = Math.max(0, vh - 2 * margin)
+      const room = boundary ? Math.max(0, Math.min(limit, Math.max((anchorTop ?? y) - top - margin, bottom - y - margin))) : limit
+      const cssCap = cssHeight.endsWith('px') ? parseFloat(cssHeight) : Infinity
+      const available = Math.max(0, room / z - chromeH)
+      // Menus with out-of-flow subpanels rely on overflow:visible.
+      const plainMenu = el.classList.contains('ctx-menu') && !el.querySelector('.cm-sub, .add-menu-sub')
+      const scrollable = plainMenu || cw.overflowY === 'auto' || cw.overflowY === 'scroll'
+      const maxHeight = boundary || (scrollable && available < cssCap && el.scrollHeight > available)
+        ? Math.min(available, cssCap) : undefined
+      el.toggleAttribute('data-menu-capped', plainMenu && maxHeight !== undefined)
+      el.style.maxHeight = maxHeight === undefined ? '' : maxHeight + 'px'
+      const hV = el.offsetHeight * z
       const place = { anchorTop: anchorTop === undefined ? undefined : anchorTop - top, prefer, flip, center, alignEnd, margin, boundLeft: bL === undefined ? undefined : bL - left, boundRight: bR === undefined ? undefined : bR - left }
       const v = clampMenu(x - left, y - top, wV, hV, vw, vh, place)
       // keep:按钉住那一截的高度贴锚点,其余往远离锚点的一侧长(⋯ 展开时那一行不跳,方案 B §7.5)
@@ -335,7 +396,6 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       }
       el.style.left = `${next.left}px`
       el.style.top = `${next.top}px`
-      el.style.maxHeight = maxHeight === undefined ? '' : `${maxHeight}px`
       setPos((prev) => (prev.left === next.left && prev.top === next.top && prev.maxWidth === next.maxWidth && prev.minWidth === next.minWidth && prev.maxHeight === next.maxHeight ? prev : next))
     }
     apply()
@@ -345,12 +405,14 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
     ro.observe(el)
     if (boundary) ro.observe(boundary)
     document.addEventListener('scroll', apply, true)
+    const unwatch = watchViewport(apply)
     const unfollow = anchor?.subscribe(apply) // 视图尺寸 / 内容 / 摘下挂回:锚点自己会报
     return () => {
       window.removeEventListener('resize', apply)
       window.removeEventListener(UI_ZOOM_EVENT, apply)
       ro.disconnect()
       document.removeEventListener('scroll', apply, true)
+      unwatch()
       unfollow?.()
     }
   }, [xOpt, yOpt, anchorTopOpt, prefer, flip, center, alignEnd, margin, boundLeft, boundRight, boundary, boundaryIsContainingBlock, anchor, gap, keep, bounds])
@@ -389,7 +451,7 @@ export function edgeNudge(
   // 白推一个 margin/zoom 的偏移进去,一显示就整体歪掉(`.t2c-ctxring-pop` 就是 display:none + hover 显示)。
   // 显示的那一刻尺寸从 0 变真,useEdgeNudge 的 ResizeObserver 会再夹一次,不会漏夹。
   if (width <= 0) return { dx: 0 }
-  const avail = vw - 2 * margin
+  const avail = Math.max(0, vw - 2 * margin)
   const tooWide = width > avail
   const w = tooWide ? avail : width
   let dx = 0
@@ -469,15 +531,20 @@ export function edgeVertical(
     const down = !up && top >= anchor.bottom - 2
     if (up || down) {
       const gap = Math.max(0, up ? anchor.top - bottom : top - anchor.bottom)
-      const roomUp = anchor.top - gap - lo
-      const roomDown = hi - (anchor.bottom + gap)
+      // A panned viewport can leave the trigger behind the keyboard. Pin the
+      // chosen edge to the visible rectangle before comparing the two sides.
+      const upShift = Math.min(0, hi - (anchor.top - gap))
+      const downShift = Math.max(0, lo - (anchor.bottom + gap))
+      const roomUp = anchor.top - gap + upShift - lo
+      const roomDown = hi - (anchor.bottom + gap + downShift)
       const pref: 'up' | 'down' = up ? 'up' : 'down'
       const other: 'up' | 'down' = up ? 'down' : 'up'
       const roomPref = up ? roomUp : roomDown, roomOther = up ? roomDown : roomUp
-      if (height <= roomPref + 0.5) return { dy: 0 }
-      if (height <= roomOther + 0.5) return { dy: 0, side: other, gap }
+      const shift = up ? upShift : downShift, otherShift = up ? downShift : upShift
+      if (height <= roomPref + 0.5) return { dy: shift }
+      if (height <= roomOther + 0.5) return { dy: otherShift, side: other, gap }
       const flip = roomOther > roomPref
-      return { dy: 0, side: flip ? other : undefined, gap, maxHeight: Math.max(0, flip ? roomOther : roomPref) }
+      return { dy: flip ? otherShift : shift, side: flip ? other : undefined, gap, maxHeight: Math.max(0, flip ? roomOther : roomPref) }
     }
   }
   if (height > hi - lo) return { dy: lo - top, maxHeight: Math.max(0, hi - lo) }
@@ -488,8 +555,8 @@ export function edgeVertical(
 
 /** 真正会裁到浮层的纵向边界(视口 px):视口 ∩ 它的包含块往上每个 overflow-y 非 visible 的祖先(碰到 fixed 祖先为止)。
  *  absolute 浮层从 offsetParent 起算:夹在它和包含块之间、没定位的 overflow 祖先裁不到它。 */
-export function verticalClip(el: HTMLElement): { top: number; bottom: number } {
-  let top = 0, bottom = window.innerHeight
+export function verticalClip(el: HTMLElement, view = visibleMenuRect()): { top: number; bottom: number } {
+  let { top, bottom } = view
   const position = getComputedStyle(el).position
   if (position === 'fixed') return { top, bottom }
   let n: Element | null = position === 'absolute' ? el.offsetParent : el.parentElement
@@ -567,7 +634,8 @@ export function useEdgeNudge(
       const op = cs.position === 'absolute' ? (el.offsetParent as HTMLElement | null) : null
       const opRect = op?.getBoundingClientRect()
       const top = op && opRect ? opRect.top + (op.clientTop + el.offsetTop) * z : r.top
-      const clip = verticalClip(el)
+      const view = visibleMenuRect()
+      const clip = verticalClip(el, view)
       const chrome = cs.boxSizing === 'content-box'
         ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
         : 0
@@ -583,8 +651,8 @@ export function useEdgeNudge(
       // 真实宽(局部 px,×zoom 换到视口 px);pop 只有 translateY,缩放中心横向不动,故用 rect 中线还原左缘。
       const w = ow * z
       const boundary = boundarySelector ? el.closest(boundarySelector)?.getBoundingClientRect() : undefined
-      const boundaryLeft = boundary?.left ?? 0
-      const boundaryRight = boundary?.right ?? window.innerWidth
+      const boundaryLeft = Math.max(view.left, boundary?.left ?? view.left)
+      const boundaryRight = Math.min(view.right, boundary?.right ?? view.right)
       const localLeft = (r.left + r.right) / 2 - w / 2 - boundaryLeft
       const { dx, maxWidth } = edgeNudge(localLeft, w, boundaryRight - boundaryLeft, z, margin)
       const trigger = overlapUntil?.current
@@ -622,7 +690,9 @@ export function useEdgeNudge(
     ro.observe(el)
     const boundaryEl = boundarySelector ? el.closest(boundarySelector) : null
     if (boundaryEl) ro.observe(boundaryEl, { box: 'border-box' })
+    const unwatch = watchViewport(apply)
     return () => {
+      unwatch()
       window.removeEventListener('resize', apply)
       window.removeEventListener(UI_ZOOM_EVENT, apply)
       ro.disconnect()

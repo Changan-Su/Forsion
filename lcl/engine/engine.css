@@ -3,6 +3,14 @@
  * 默认「扁平纸张 Lovable」;soft 语言(data-theme=soft)由 theme.css 给浮卡观感 + Dockview gap。
  */
 
+/* menuAnchor reads viewport pixels before applying each surface's CSS zoom. */
+:root {
+  --menu-safe-top: env(safe-area-inset-top, 0px);
+  --menu-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --menu-safe-left: env(safe-area-inset-left, 0px);
+  --menu-safe-right: env(safe-area-inset-right, 0px);
+}
+
 /* ===== 外壳骨架 ===== */
 .shell {
   display: flex;

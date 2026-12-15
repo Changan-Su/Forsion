@@ -1,3 +1,4 @@
+import { Surfaces } from './uiFitSurfaces'
 import './src/styles/layers.css'
 import './src/styles/base.css'
 import './src/amadeus-host.css'
@@ -34,4 +35,4 @@ function Fixture() {
       initial={'w'.repeat(64)} onConfirm={setResult} onClose={close} />}
   </div>
 }
-createRoot(document.getElementById('root')!).render(<LocaleProvider><Fixture /></LocaleProvider>)
+createRoot(document.getElementById('root')!).render(<LocaleProvider>{location.search.includes('surfaces') ? <Surfaces /> : <Fixture />}</LocaleProvider>)
