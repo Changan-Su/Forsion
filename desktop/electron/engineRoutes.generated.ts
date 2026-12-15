@@ -110,6 +110,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'PUT', path: '/agent/human/CALENDAR.db', access: 'deny-remote', src: 'routes/human.ts', why: 'host default calendar write' },
   { method: 'GET', path: '/agent/human/home-dashboards/:owner', access: 'deny-remote', src: 'routes/human.ts', why: 'host-only homepage dashboard files' },
   { method: 'PUT', path: '/agent/human/home-dashboards/:owner', access: 'deny-remote', src: 'routes/human.ts', why: 'host-only homepage dashboard write' },
+  { method: 'POST', path: '/agent/human/home-maintenance', access: 'deny-remote', src: 'routes/human.ts', why: 'host-only homepage grants and dashboard operations' },
+  { method: 'POST', path: '/agent/human/home-template-widget', access: 'deny-remote', src: 'routes/human.ts', why: 'host-only creation of private widget originals' },
   { method: 'GET', path: '/agent/human/Settings/:file', access: 'deny-remote', src: 'routes/human.ts', why: 'host settings files that follow the account (human/Settings/<name>.db)' },
   { method: 'PUT', path: '/agent/human/Settings/:file', access: 'deny-remote', src: 'routes/human.ts', why: 'host settings file write' },
   { method: 'GET', path: '/agent/human/SOUL.md/entries', access: 'deny-remote', src: 'routes/human.ts', why: 'host portrait entries (human/SOUL.md; the route itself also refuses remote origin)' },

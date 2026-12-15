@@ -91,6 +91,8 @@ export const CLASSIFICATION = {
   'GET /agent/project-context/human': [D, 'host collaboration configuration'],
   'PUT /agent/project-context/human': [D, 'host collaboration configuration write'],
   'POST /agent/project-context/human/undo': [D, 'host collaboration configuration undo'],
+  'POST /agent/human/home-maintenance': [D, 'host-only homepage grants and dashboard operations'],
+  'POST /agent/human/home-template-widget': [D, 'host-only creation of private widget originals'],
   'GET /agent/human/home-dashboards/:owner': [D, 'host-only homepage dashboard files'],
   'PUT /agent/human/home-dashboards/:owner': [D, 'host-only homepage dashboard write'],
   'GET /agent/human/CALENDAR.db': [D, 'host default calendar (human/CALENDAR.db)'],
