@@ -179,7 +179,8 @@ async function visualReview() {
   }
   const dismissMenu = async () => {
     await win.keyboard.press('Escape')
-    if (await win.locator('.amx-db-pop').count()) {
+    // Escape may leave an inert exit animation. Clicking through it opens the directory.
+    if (await win.locator('.amx-db-popwrap .amx-db-pop:not([data-lcl-exit])').count()) {
       const head = table.locator('.amx-db-head')
       const box = await head.boundingBox()
       await win.mouse.click(box.x + 5, box.y + box.height / 2)

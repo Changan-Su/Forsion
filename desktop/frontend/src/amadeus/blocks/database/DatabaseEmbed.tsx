@@ -1561,7 +1561,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
       )}
 
       {combined ? databaseCore ? (
-        <CombinedView key={JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
+        <CombinedView Menu={PopShell} key={JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
           self={{ path: dbPath, name: db.name, kind: isNoteView ? 'notes' : 'table',
             columns: db.columns.map(c => ({ ...c, base: resolveBaseType(c.type) })),
             rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })) }}
@@ -2797,7 +2797,7 @@ function PendingFileChip({ file }: { file: PendingFile }) {
 
 // ── 弹层(fixed;点外关闭) ────────────────────────────────────────────────────
 
-function PopShell({ x, y, anchorTop, onClose, children }: { x: number; y: number; anchorTop?: number; onClose: () => void; children: ReactNode }) {
+function PopShell({ x, y, anchorTop, alignEnd, onClose, children }: { x: number; y: number; anchorTop?: number; alignEnd?: boolean; onClose: () => void; children: ReactNode }) {
   const trigger = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
   useEffect(() => () => {
     const target = trigger.current?.closest<HTMLElement>('[data-db-cell]') ?? trigger.current
@@ -2825,7 +2825,7 @@ function PopShell({ x, y, anchorTop, onClose, children }: { x: number; y: number
           }
         }
       }}>
-        <OverlayAt className="amx-db-pop" x={x} y={y} anchorTop={anchorTop} onMouseDown={(e) => e.stopPropagation()}>
+        <OverlayAt className="amx-db-pop" alignEnd={alignEnd} x={x} y={y} anchorTop={anchorTop} onMouseDown={(e) => e.stopPropagation()}>
           {children}
         </OverlayAt>
       </div>

@@ -76,3 +76,101 @@
 .cv-directory section button:first-child { flex: 1; }
 .cv-directory button:hover, .cv-directory input { background: var(--overlay-light); }
 .cv .cv-settings { max-height: 310px; overflow: auto; }
+
+/* Use the database popover surface. Only the choices scroll, even with many inboxes. */
+.amx-db-pop:not(.amx-coverpick):has(> .cv-picker) {
+  width: calc(var(--menu-select-width) + 11 * var(--menu-item-pad-inline));
+  max-height: min(calc(17 * var(--menu-item-min-height)), max(calc(6 * var(--menu-item-min-height)), calc(100vh / var(--uiz, 1) - 6 * var(--menu-item-min-height))));
+}
+.amx-db-pop:not(.amx-coverpick) > .cv-picker {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex-shrink: 1;
+}
+.cv-source-list {
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-block: var(--menu-shell-padding);
+}
+.cv-source-search, .cv-source-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--menu-item-pad-inline);
+  padding: var(--menu-shell-padding) var(--menu-item-pad-inline);
+  color: var(--text-muted);
+  font-size: var(--db-text-size);
+}
+.cv-source-search { border-bottom: var(--border-width) solid var(--border); }
+.cv-source-search svg { width: 16px; height: 16px; }
+.amx-db-pop .cv-source-search input[type=search] {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--db-control-height);
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+.cv-source-search:focus-within { border-color: var(--sel-line); }
+.cv-source-list .amx-db-pop-sec { display: flex; justify-content: space-between; }
+.cv-source-list [role=group] + [role=group] { margin-top: var(--menu-shell-padding); }
+.cv-source-list .amx-db-opt span, .cv-source-list small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-source-list small { display: block; font-size: var(--db-meta-size); color: var(--text-muted); }
+.cv-source-list .amx-db-opt .amx-db-opt-check svg { color: var(--accent-ink); }
+.cv-source-actions {
+  padding-top: var(--menu-item-pad-inline);
+  border-top: var(--border-width) solid var(--border);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  font-size: var(--db-meta-size);
+}
+.cv-source-actions span { margin-inline-end: auto; }
+.cv-source-actions .btn { padding: var(--db-control-pad-block) var(--menu-item-pad-inline); font-size: var(--db-text-size); }
+
+.cv[data-activity-view] .cv-layout:empty { display: none; }
+.cv[data-activity-view] .cv-toolbar { gap: var(--menu-shell-padding); font-size: var(--db-text-size); }
+.cv[data-activity-view] .cv-manage { color: var(--text); }
+.cv[data-activity-view] .cv-toolbar select {
+  width: auto;
+  field-sizing: content;
+  background: transparent;
+}
+.cv[data-activity-view] .cv-toolbar select:hover, .cv .cv-search:focus-within { background: var(--overlay-light); }
+.cv .cv-search {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--menu-shell-padding);
+  min-width: 0;
+  margin-inline-start: auto;
+  border-radius: var(--radius-sm);
+  padding-inline: var(--db-cell-pad-inline);
+}
+.cv .cv-search input[type=search] { background: transparent; padding-inline: 0; width: clamp(5em,16cqi,10em); min-width: 0; cursor: text; }
+.cv[data-activity-view] .cv-pane { max-height: max(440px, 60vh); }
+.cv[data-activity-view] .cv-list .cv-row { padding: var(--db-cell-pad-block) var(--db-cell-pad-inline); gap: var(--db-cell-pad-inline); }
+.cv[data-activity-view] .cv-list .cv-row > svg { width: 17px; height: 17px; }
+.cv-message { display: flex; align-items: center; min-width: 0; flex: 1; flex-wrap: wrap; border-radius: var(--radius-sm); }
+.cv .cv-message .cv-title { flex: 1 1 min(8em,100%); background: transparent; }
+.cv-list .cv-row:has(.cv-message:is(:hover, :focus-within, [data-selected=true])),
+.cv-pane :not(.cv-list) > .cv-row > .cv-message:is(:hover, :focus-within, [data-selected=true]),
+.cv-lanes .cv-message:is(:hover, :focus-within, [data-selected=true]) { background: var(--overlay-light); }
+.cv-original-actions { display: flex; padding-inline-end: var(--menu-shell-padding); }
+.cv-message:not(:hover, :focus-within, [data-selected=true]) .cv-original-actions { opacity: 0; pointer-events: none; }
+.cv-message .cv-activity small i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  vertical-align: middle;
+  background: var(--signal-mark);
+  border-radius: 50%;
+  margin-inline-end: var(--menu-item-pad-block);
+}
