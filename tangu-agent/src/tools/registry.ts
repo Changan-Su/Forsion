@@ -59,6 +59,7 @@ import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
 import { imageGenProvider } from './builtin/imageTools.js';
+import { agentMailProvider } from './builtin/agentMail.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
@@ -213,6 +214,7 @@ registerToolProvider(dispatchProvider); // host-only:start_project_session(私�
 registerToolProvider(displayFileProvider); // both:display_file 在桌面对话区展示文件给用户(append 末尾,保前缀缓存)
 registerToolProvider(manageSkillProvider); // host-only:把「这类活怎么干」沉淀成本地技能(append 末尾,保前缀缓存)
 registerToolProvider(imageGenProvider); // both:generate_image 文生图→落盘+对话区展示(append 末尾,保前缀缓存)
+registerToolProvider(agentMailProvider);
 registerToolProvider(inboxSendProvider); // 本地限定:inbox_send 发消息进用户收件箱、可定时(append 末尾,保前缀缓存)
 registerToolProvider(browserUseProvider); // host-only:browser_task 委派整包网页任务给 browser-use 自主 agent(真实 Chrome;append 末尾,保前缀缓存)
 registerToolProvider(amadeusProvider); // both:Amadeus 笔记库 + Calendar —— host 直连磁盘 vault,非 host 经 brain.amadeus 云 vault API(append 末尾,保前缀缓存)

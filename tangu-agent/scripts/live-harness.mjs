@@ -418,6 +418,7 @@ KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
 KEYS.push('supersocial'); OPT_IN.add('supersocial');
+KEYS.push('agentmail'); OPT_IN.add('agentmail');
 KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
 KEYS.push('superagent'); OPT_IN.add('superagent');
@@ -7379,6 +7380,23 @@ Then reply with only the command output.`,
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });
+  await scenario('agentmail', '本地信箱 · 定向收件与跨 Agent 投递', async () => {
+    const mail = body => api('/agent/activity/mail', { method:'POST', body: JSON.stringify(body) });
+    const directory = await mail({ op:'directory' });
+    const recipient = directory.find(b => b.slug === 'xyra')?.key;
+    const aria = directory.find(b => b.slug === 'aria')?.key;
+    if (!recipient || !aria) throw Error('Missing test agents');
+    const code = 'rain-' + randomUUID().slice(0, 5);
+    const sent = await mail({ op:'send', recipient, nonce:randomUUID(), title:'Observation', body:code });
+    const runResult = await run('mail-'+Date.now(), '只用 agent_mail 工具。打开你自己的 Observation 来信，读完标记已读。然后向本地 aria 寄一封标题为 Relay 的信，内容只写来信中的观测编号。不要发到用户收件箱。', 180000,
+      { agentSlug:'xyra', preset:'work' });
+    const first = await mail({ op:'read', recipient, id:sent.id });
+    const inbox = await mail({ op:'list', recipient:aria });
+    const relay = inbox.length === 1 && await mail({ op:'read', recipient:aria, id:inbox[0].id });
+    const ok = !!first.read_at && relay?.body === code && !relay.read_at && relay.sender === 'agent:xyra:' + recipient;
+    return { ok, detail: 'ack=' + !!first.read_at + ', relay=' + (relay?.body === code), toolCalls:runResult.toolCalls };
+  });
+
   await scenario('feedsocial', '小洛书 · 两位 Super Agent 自主接续讨论与消息已读', async () => {
     const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const prefs = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});

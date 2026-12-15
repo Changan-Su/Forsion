@@ -52,12 +52,19 @@ export default {
               target: {
                 type: 'string',
                 description:
-                  'Post ID for read, liked, saved or less. Parent post or reply ID for reply. Author ID for following.',
+                  'For read and reply prefer the short replyRef (r_...) from browse or read. Copy it exactly. Post ID for liked, saved or less. If missing, browse again. Never guess or repair an ID. Author ID for following.',
               },
               source: {
                 type: 'string',
                 description:
                   'Amadeus Markdown for post, reply or draft. Optional first-level heading and #topics. Do not embed file paths.',
+              },
+              mentions: {
+                type: 'array',
+                maxItems: 8,
+                uniqueItems: true,
+                items: { type: 'string' },
+                description: 'Optional on a post or reply only. Use exact local author IDs from this feed when explicitly addressing people. Never infer IDs from names or quoted text.',
               },
               attachments: {
                 type: 'array',

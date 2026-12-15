@@ -262,6 +262,21 @@ export async function runMigration(): Promise<void> {
   // DELETE=软删(deleted_at):广播行硬删会破坏去重锚(唯一索引)与 MAX(created_at) 拉取游标 → 消息复活。
   // 广播行 created_at 存服务端 to_char 微秒原文(拉取游标原料);本地行走 DEFAULT CURRENT_TIMESTAMP。
   await query(ddl(`
+    CREATE TABLE IF NOT EXISTS agent_mail (
+      id VARCHAR(32) PRIMARY KEY,
+      owner_key VARCHAR(64) NOT NULL,
+      recipient VARCHAR(64) NOT NULL,
+      sender TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      sent_at VARCHAR(32) NOT NULL,
+      read_at VARCHAR(32),
+      archived_at VARCHAR(32)
+    )
+  `));
+  await query('CREATE INDEX IF NOT EXISTS idx_agent_mail_recipient ON agent_mail(owner_key,recipient,archived_at,sent_at)');
+
+  await query(ddl(`
     CREATE TABLE IF NOT EXISTS inbox_messages (
       id VARCHAR(36) PRIMARY KEY,
       user_id VARCHAR(36) NOT NULL,

@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { BookOpen, Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, X } from 'lucide-react'
 import { activeMainPanel, closePreview, OverlayAt, setActiveSpace, useWorkspace, type ViewProps } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
+import { clearMailboxes, refreshMailboxes, useMailboxes } from '../../stores/agentMail'
+import { useAgentLetters } from './AgentMail'
 import { useInbox, senderOf, parseUtc } from '../../stores/inboxStore'
 import { useApp } from '../../stores/appStore'
 import { useAttention, useSessionAttention, useSoloStatus } from '../../stores/attentionStore'
@@ -90,7 +92,10 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
   const group = useActivity(s => s.discussion)
   const uid = compact ? localRecipient : recipient
   const feed = useInteractions(uid)
-  const filter = compact || uid ? 'all' : filterState
+  const filter = compact ? 'all' : uid && filterState !== 'archive' ? 'all' : filterState
+  const letters = useAgentLetters(feed.box?.key, filter === 'archive')
+  const mailFailure = useMailboxes(s => s.failed)
+  useEffect(() => { void refreshMailboxes() }, [])
   const query = compact ? '' : search.trim().toLowerCase()
   const inbox = useInbox()
   const sessions = useApp(s => s.sessions)
@@ -121,9 +126,9 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
   const messages = filter === 'archive' ? inbox.archived : inbox.messages
   if (filter === 'all') for (const [key, items] of discussions(feed.events)) {
     if (query && !items.some(e => (feed.title(e) + ' ' + (e.excerpt ?? '')).toLowerCase().includes(query))) continue
-    const first = items[0]
+    const first = items.find(e => e.unread && e.kind === 'mention') ?? items[0]
     const unread = items.filter(e => e.unread).length
-    rows.push({ key, date: Date.parse(first.at), priority: unread ? 1 : 0, element:
+    rows.push({ key, date: Date.parse(first.at), priority: unread && !first.muted ? 1 : 0, element:
       <button className="act-item" data-feed="" data-unread={unread > 0 || undefined}
         aria-current={!compact && group === key || undefined}
         onClick={() => {
@@ -131,8 +136,23 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
           else { useActivity.setState({ discussion: key }); onSelect?.() }
         }}>
         <BookOpen size={17}/><span><b>{feed.title(first)}</b><span>{first.excerpt || t('activity.social')}</span>
-          <small>{t('activity.social')}{items.length > 1 && ' · ' + t('activity.group', {total:items.length, unread})}</small>
+          <small>{t('activity.social')}{first.muted && ' · ' + t('activity.muted')}{items.length > 1 && ' · ' + t('activity.group', {total:items.length, unread})}</small>
         </span><time>{formatListTime(Date.parse(first.at))}</time>
+      </button> })
+  }
+  const agentLetter = (id:string) => {
+    const key = 'letter:' + feed.box?.key + ':' + id
+    if (compact) void expand(undefined, key)
+    else { useActivity.setState({ discussion:key }); onSelect?.() }
+  }
+  if (uid && feed.box) for (const m of letters.rows) {
+    const from = feed.sender(m.sender)
+    if (query && ![from, m.title].some(v => v.toLowerCase().includes(query))) continue
+    const date = Date.parse(m.sent_at)
+    rows.push({ key:m.id, date, priority:m.read_at ? 0 : 1, element:
+      <button className="act-item" data-agent-letter="" aria-current={group?.endsWith(':' + m.id) || undefined}
+        data-unread={!m.read_at || undefined} onClick={() => agentLetter(m.id)}>
+        <Mail size={17}/><span><b>{from}</b><span>{m.title}</span></span><time>{formatListTime(date)}</time>
       </button> })
   }
   if (!uid && filter !== 'chats') for (const m of messages) {
@@ -188,6 +208,12 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
         <button title={t('activity.close')} onClick={close}><X size={15}/></button></>}
     </header>
     {uid && <small className="act-observe">{t('activity.observe')}</small>}
+    {uid && feed.box && <div className="act-filters">
+      <button data-agent-write="" onClick={() => agentLetter('new')}>{t('activity.write')}</button>
+      {!compact && (['all','archive'] as const).map(k => <button key={k} aria-pressed={filter === k}
+        onClick={() => useActivity.setState({ filter:k, discussion:null, listScroll:0 })}>{t(`activity.${k}`)}</button>)}
+    </div>}
+    {(letters.failed || (mailFailure && uid)) && <button onClick={() => void refreshMailboxes()}>{t('activity.mailFailed')}</button>}
     {feed.unavailable && <button onClick={() => void refreshFeed()}>{t('activity.error')}</button>}
     {!compact && <>
       <label><Search size={14}/><input placeholder={t('activity.find')} value={search}
@@ -197,7 +223,8 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
     </>}
     <div className="act-scroll" ref={list} onScroll={e => { if (!compact) useActivity.setState({ listScroll: e.currentTarget.scrollTop }) }}>
       {rows.map(r => <div key={r.key}>{r.element}</div>)}
-      {!rows.length && !feed.unavailable && <p>{t(loading ? 'activity.loading' : 'activity.none')}</p>}
+      {uid && letters.more && <button onClick={letters.more}>{t('activity.moreMail')}</button>}
+      {!letters.failed && !rows.length && !feed.unavailable && <p>{t(loading ? 'activity.loading' : 'activity.none')}</p>}
     </div>
   </section>
 }
@@ -212,7 +239,13 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const statuses = useSoloStatus()
   const dm = useAttention(s => s.dm)
   const source = useFeed(s => s.source)
-  const humanUnread = useFeed(s => s.data?.recipients.find(r => r.key === 'human')?.events?.some(e => e.unread))
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden && useActivity.getState().recipient) void refreshMailboxes() }
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener('focus', refresh)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh) }
+  }, [])
+  const humanUnread = useFeed(s => s.data?.recipients.find(r => r.key === 'human')?.events?.some(e => e.unread && !e.muted))
   useEffect(() => {
     if (!source) return
     const refresh = () => { if (!document.hidden) void refreshFeed() }
@@ -228,6 +261,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   useEffect(() => {
     const reset = () => {
       resetFeed()
+      clearMailboxes()
       setMini(null)
       setAnchor(null)
       useActivity.setState(useActivity.getInitialState(), true)
@@ -336,7 +370,7 @@ export function ActivityView({ leaf }: ViewProps) {
       if (el.classList.contains('ibx-reader')) useActivity.setState({scroll:el.scrollTop})
     }}>
       {ownList && (social || !reply) && <button className="act-back" onClick={() => setList(true)}><ChevronLeft size={15}/>{t('activity.show')}</button>}
-      {social ? <InteractionReader uid={uid} group={group}/> : reply ? <ActivityChat key={reply} id={reply} back={() => {
+      {social ? <InteractionReader uid={uid} group={group} sent={discussion => useActivity.setState({ discussion, filter:'all' })}/> : reply ? <ActivityChat key={reply} id={reply} back={() => {
         setList(true)
         useActivity.setState({ reply: null })
       }}/> : message ? <InboxReaderView key={message.id} letter={message.id}/> : <div className="act-empty"><Inbox size={26}/>{t('activity.choose')}</div>}

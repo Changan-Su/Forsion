@@ -1685,13 +1685,13 @@ const importedInboxState = new WeakMap<object, Set<string>>()
 const cloudInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
 const cloudUnreadSnapshots = new WeakMap<InboxChannel, { count: number; latestId: string | null; revision?: string; latestCreatedAt?: string | null }>()
 const nativeInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
-const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<InboxMessage[]> => {
+const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
   if (usesClientInbox()) return legacyClientInbox() && !readInboxChannel() ? localInbox.list(filter) : []
   const channel = readInboxChannel()
   const messages: InboxMessage[] = []
   let offset = 0
   try { do {
-    const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${offset ? `&offset=${offset}` : ''}`)
+    const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${!channel && include ? '&include=' + encodeURIComponent(include) : ''}${offset ? `&offset=${offset}` : ''}`)
     messages.push(...page.messages)
     if (!channel || page.messages.length < 200) break
     offset += page.messages.length
@@ -1706,8 +1706,8 @@ const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter): Promi
   }
   return messages
 }
-const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<InboxMessage[]> => {
-  const messages = await fetchEngineInboxList(t, filter)
+const engineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
+  const messages = await fetchEngineInboxList(t, filter, include)
   const channel = readInboxChannel()
   if (!usesClientInbox() && channel?.importLegacy) {
     const done = importedInboxState.get(channel) ?? new Set<string>()
@@ -1753,9 +1753,30 @@ function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxM
 }
 /** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
 export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
-export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
+// Passive database views must not trigger receipt migration, flag mirroring,
+// lazy archiving, or fall back to a previous user's cached list.
+export async function readInboxHeaders(t: EngineTarget, live: () => boolean) {
   const channel = readInboxChannel()
-  const native = await engineInboxList(t, filter)
+  const check = () => { if (!live() || readInboxChannel() !== channel) throw Error('Inbox scope changed') }
+  const native = new Map<string,InboxMessage>()
+  for (let offset = 0; ; offset += 200) {
+    check()
+    const page = await request<{messages:InboxMessage[]}>(t, '/agent/inbox?projection=headers&filter=all&limit=200&offset=' + offset)
+    check()
+    const before = native.size
+    for (const m of page.messages) native.set(m.id,m)
+    if (page.messages.length < 200) break
+    if (native.size === before) throw Error('Invalid inbox page')
+  }
+  const cloud = channel ? await channel.list('all') : []
+  check()
+  return [...localMessages([...native.values()],!!channel), ...cloud].map(m => localizeInboxMessage(m))
+    .sort((a,b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+}
+
+export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', include?: string): Promise<InboxMessage[]> => {
+  const channel = readInboxChannel()
+  const native = await engineInboxList(t, filter, include)
   let cloud: InboxMessage[] = []
   if (channel) {
     try {

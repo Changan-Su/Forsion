@@ -3525,7 +3525,9 @@ export interface PluginContext {
     bing(locale?: 'zh' | 'en'): Promise<PluginBingWallpaper[]>
   }
   inbox?: {
-    post(msg: { title: string; body?: string }): Promise<string | null>
+    /** Resolve once and retain the opaque key for retries. A reused slug is a different recipient. */
+    agentRecipients?(): Promise<{ slug:string; key:string }[]>
+    post(msg: { title: string; body?: string; agentRecipient?: string; idempotencyKey?: string }): Promise<string | null>
     archive(id: string): Promise<void>
     registerCard(card: { sender?: () => string; mount?(el: HTMLElement, msg: { id: string }): (() => void) | void }): void
   }

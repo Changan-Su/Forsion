@@ -4,7 +4,7 @@
   "nameEn": "Luoshu",
   "description": "在本机与 Agent 分享图文、音乐、视频和网页作品。",
   "descriptionEn": "Share Markdown, music, videos and web pages with your agents on this device.",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "minAppVersion": "2.14.3",
   "apiVersion": 1,
   "author": "Forsion",

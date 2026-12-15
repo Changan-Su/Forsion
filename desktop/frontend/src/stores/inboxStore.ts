@@ -28,6 +28,8 @@ let pollTimer: number | null = null
 let unsubConn: (() => void) | null = null
 let unsubLocale: (() => void) | null = null
 let inboxGeneration = 0
+let referencedLetter: string | undefined
+export function pinInboxReference(id: string) { referencedLetter = id }
 /** refreshList 的序号:只让最后发起的那次落地(12-06,Codex 评审:慢的旧请求晚回来会把刚标的已读盖回未读)。 */
 let listSeq = 0
 let lastRevision: string | undefined
@@ -124,7 +126,7 @@ export const useInbox = create<InboxState>((set, get) => ({
     try {
       for (let tries = 0; ; tries++) {
         const held = get().messages
-        const messages = await listInbox(homeTarget(), 'all')
+        const messages = await (referencedLetter ? listInbox(homeTarget(), 'all', referencedLetter) : listInbox(homeTarget(), 'all'))
         if (generation !== inboxGeneration || seq !== listSeq) return // 账号换了,或后面又发起了一次:交给它
         // 拉的这会儿本地又动过(点开即已读 / 标记 / 删除):这份快照可能早于那次改动,盖回去会把已读改回未读 —— 再拉一次
         if (get().messages !== held && tries < 2) continue
@@ -151,7 +153,7 @@ export const useInbox = create<InboxState>((set, get) => ({
       if (lastLatestId !== undefined && (latestChanged || r.count !== had || r.revision !== lastRevision)) {
         try {
           const held = get().messages
-          const msgs = await listInbox(homeTarget(), 'all')
+          const msgs = await (referencedLetter ? listInbox(homeTarget(), 'all', referencedLetter) : listInbox(homeTarget(), 'all'))
           // 拉列表这会儿本地又动过(点开 / 标记 / 删除,或别处刚刷过):这份快照是旧的,盖回去会吃掉那次改动 —— 丢掉,重跑一遍。
           if (generation !== inboxGeneration) return
           if (get().messages !== held) { unreadAgain = true; return }
@@ -190,7 +192,7 @@ export const useInbox = create<InboxState>((set, get) => ({
 
   refreshArchived: async () => {
     const generation = inboxGeneration
-    try { const archived = await listInbox(homeTarget(), 'archived'); if (generation === inboxGeneration) set({ archived, archivedLoaded: true }) } catch { /* 静默:同 refreshList */ }
+    try { const archived = await (referencedLetter ? listInbox(homeTarget(), 'archived', referencedLetter) : listInbox(homeTarget(), 'archived')); if (generation === inboxGeneration) set({ archived, archivedLoaded: true }) } catch { /* 静默:同 refreshList */ }
   },
 
   // 选中即乐观标已读(Gmail 语义);PATCH 失败以服务器为准回收。
@@ -338,6 +340,7 @@ export const useInbox = create<InboxState>((set, get) => ({
     })
     unsubChannel = subscribeInboxChannel(() => {
       inboxGeneration++
+      referencedLetter = undefined
       lastLatestId = undefined
       lastRevision = undefined
       set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })

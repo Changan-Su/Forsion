@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { provideInboxChannel, type InboxChannel } from './inboxChannel'
-import { listInbox, getInboxUnreadCount, patchInboxMessage, claimInboxAttachment } from './backendService'
+import { readInboxHeaders, listInbox, getInboxUnreadCount, patchInboxMessage, claimInboxAttachment } from './backendService'
 
 const h = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock('./http', () => ({ authFetch: h.fetch }))
@@ -14,6 +14,24 @@ const channel = (): InboxChannel => ({ list: vi.fn(async () => [message('cloud:o
 afterEach(() => { provideInboxChannel('test', null); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('official/native inbox transport', () => {
+  it('reads headers without importing or mirroring flags and rejects late or offline snapshots', async () => {
+    vi.stubGlobal('window', { tangu:{backendStatus: async () => ({})} })
+    const cloud = channel()
+    provideInboxChannel('test',cloud)
+    const old = {...message('old',true),read_at:'2026-11-01 00:00:00'}
+    h.fetch.mockImplementation(async () => new Response(JSON.stringify({messages:[old,message('local')]})))
+    expect((await readInboxHeaders(target,()=>true)).map(m=>m.id)).toEqual(['local','cloud:official'])
+    expect(h.fetch).toHaveBeenCalledTimes(1)
+    expect(h.fetch.mock.calls[0][0]).toContain('projection=headers')
+    expect(cloud.importLegacy).not.toHaveBeenCalled()
+    expect(cloud.patch).not.toHaveBeenCalled()
+    let live=true
+    const pending=readInboxHeaders(target,()=>live)
+    live=false
+    await expect(pending).rejects.toThrow()
+    h.fetch.mockRejectedValueOnce(Error('offline'))
+    await expect(readInboxHeaders(target,()=>true)).rejects.toThrow()
+  })
   it('Web uses the Extend channel without requesting engine inbox endpoints', async () => {
     vi.stubGlobal('window', { tangu: { cloudWeb: true, unitPage: true, unitPublicEntry: true } })
     const cloud = channel(); provideInboxChannel('test', cloud)
