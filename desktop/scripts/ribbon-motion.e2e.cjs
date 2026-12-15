@@ -48,18 +48,34 @@ async function film(win, ms) {
       while (el && el !== document.body) { if (el.contains(rb)) break; if (el.getBoundingClientRect().left >= r.right - 0.5) col = el; el = el.parentElement }
       return col ? col.getBoundingClientRect().left : null
     }
-    const t0 = performance.now()
+    let t0
     const frame = () => ({
       t: Math.round(performance.now() - t0), rbw: rb.getBoundingClientRect().width, rbr: rb.getBoundingClientRect().right, side: side(),
       ic: pick().map((e) => { if (!e?.isConnected) return null; const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.width] }),
       rot: tog ? parseFloat(getComputedStyle(tog).rotate) || 0 : null,
     })
-    window.__rbFilm = { names: els.map(name), frames: [frame()] }
-    const raf = () => new Promise((r) => requestAnimationFrame(r))
-    window.__rbDone = (async () => { while (performance.now() - t0 < ms) { await raf(); window.__rbFilm.frames.push(frame()) } })()
+    // Exclude Playwright's actionability wait from the film. Capture the
+    // initial geometry on the real click before React toggles the button.
+    window.__rbDone = null
+    const start = event => {
+      if (!event.isTrusted || !event.target.closest('.rb .rb-toggle')) return
+      window.removeEventListener('click', start, true)
+      t0 = performance.now()
+      window.__rbFilm = { names: els.map(name), frames: [frame()] }
+      window.__rbDone = (async () => {
+        while (performance.now() - t0 < ms) {
+          await new Promise(resolve => requestAnimationFrame(resolve))
+          window.__rbFilm.frames.push(frame())
+        }
+      })()
+    }
+    window.addEventListener('click', start, true)
   }, ms)
   await win.locator('.rb .rb-toggle').click({ noWaitAfter: true })
-  await win.evaluate(() => window.__rbDone)
+  await win.evaluate(() => {
+    if (!window.__rbDone) throw new Error('Missing Ribbon toggle click')
+    return window.__rbDone
+  })
   filming = false
   await cdp.send('LayerTree.disable').catch(() => {})
   await cdp.detach().catch(() => {})
@@ -117,7 +133,8 @@ function judge(tag, f) {
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.locator('.rb .rb-toggle').waitFor({ timeout: 40000 })
-    await win.waitForTimeout(1500)
+    // Keep startup animation layers out of the Ribbon layer count.
+    await win.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 15000 })
     // 从收起开始
     if (await win.locator('.rb.rb-expanded').count()) { await win.locator('.rb .rb-toggle').click(); await win.waitForTimeout(600) }
     const open = await film(win, 520)
