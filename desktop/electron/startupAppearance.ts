@@ -95,8 +95,19 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
   // The window is created hidden and shown after its first paint; the splash counts its minimum stay from then.
   ipcMain.handle('appearance:shown', (event) => new Promise<number>((resolve) => {
     const win = BrowserWindow.fromWebContents(event.sender)
-    if (!win || win.isVisible()) resolve(0)
-    else win.once('show', () => resolve(Date.now()))
+    if (!win || win.isVisible()) return resolve(0)
+    const shown = () => {
+      win.removeListener('show', shown)
+      win.removeListener('ready-to-show', afterPaint)
+      resolve(Date.now())
+    }
+    // An occluded macOS window can become visible via showInactive without a show event.
+    // Check after the main window's ready listeners run. A hidden launch still waits for show.
+    const afterPaint = () => setImmediate(() => {
+      if (!win.isDestroyed() && win.isVisible()) shown()
+    })
+    win.once('show', shown)
+    win.once('ready-to-show', afterPaint)
   }))
   const serialize = createSerialQueue()
   ipcMain.handle('appearance:update', (event, patch, clearPlugin?: string) => {

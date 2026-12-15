@@ -153,6 +153,12 @@ async function main() {
     await page.setViewportSize({ width: 1280, height: 720 })
     await open(html())
     const sheet = page.locator('.crane')
+    check(mode + ': Genesis 2.0 background', await sheet.evaluate(el => getComputedStyle(el).backgroundColor) ===
+      (mode === 'dark' ? 'rgb(26, 26, 26)' : 'rgb(248, 247, 246)'))
+    check(mode + ': half-speed wordmark', await sheet.evaluate(el => {
+      const timing = el.querySelector('.fts-brand').getAnimations()[0].effect.getTiming()
+      return timing.delay === 100 && timing.duration === 690
+    }))
     const seek = ms => sheet.evaluate((el, ms) => {
       for (const a of el.getAnimations({ subtree: true })) { a.pause(); a.currentTime = ms }
       const feather = el.querySelector('.feather')
@@ -163,10 +169,10 @@ async function main() {
       const feather = el.querySelector('.feather')
       const timing = feather.getAnimations()[0].effect.getComputedTiming()
       return getComputedStyle(feather).maskImage.startsWith('linear-gradient(90deg,') &&
-        timing.endTime <= 1300 && [...el.querySelectorAll('.crane-part:not(.feather)')].every(part =>
+        timing.delay === 1970 && timing.duration === 580 && [...el.querySelectorAll('.crane-part:not(.feather)')].every(part =>
           part.getAnimations()[0].effect.getComputedTiming().endTime <= timing.delay)
     }))
-    const before = await seek(960), during = await seek(1120), after = await seek(1300)
+    const before = await seek(1920), during = await seek(2240), after = await seek(2600)
     check(mode + ': feather reveals left to right last, in place', before[0] === '100% 100%' && after[0] === '0% 0%' &&
       during[0] !== before[0] && during[0] !== after[0] && [before, during, after].every(v => v[1] === 'none' && v[2] === before[2]))
     check(mode + ': selected print and dynamic version', await sheet.evaluate((el, plate) =>
@@ -235,12 +241,17 @@ async function main() {
   check('守满之后撤走', await page.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 1500 }).then(() => true, () => false))
   await open(hiddenWindow().replace('done(Date.now())', 'done(Date.now()-850)'))
   await firstFrame()
-  await page.waitForTimeout(900)
+  await page.waitForTimeout(8500) // The original watchdog would cut off the half-speed feather.
   check('hidden crane waits for the window before drawing', await page.locator('.feather').evaluate(el => el.getAnimations()[0].playState === 'paused'))
   await page.evaluate(() => window.__show())
-  await page.waitForTimeout(1080)
+  await page.waitForTimeout(2200)
   check('late show acknowledgement leaves time for the feather', await page.locator('.feather').evaluate(el =>
     !el.closest('#tangu-splash').classList.contains('out') && el.getAnimations()[0].playState === 'running'))
+  await leaving()
+  check('animated crane fades at half speed after the feather', await page.locator('#tangu-splash').evaluate(el =>
+    getComputedStyle(el).animationDuration === '0.76s' && el.querySelector('.feather').getAnimations()[0].playState === 'finished'))
+  await page.waitForTimeout(520)
+  check('fade survives the former 450ms cleanup timer', await page.locator('#tangu-splash.out').count() === 1)
   check('crane exits after the first frame and minimum display', await page.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 1600 }).then(() => true, () => false))
   await open(hiddenWindow({ scene: 'treeShadow' }))
   await firstFrame()
