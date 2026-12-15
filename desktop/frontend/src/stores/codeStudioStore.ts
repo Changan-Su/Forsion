@@ -106,7 +106,7 @@ export const useCodeStudio = create<CodeStudioState>((set, get) => ({
     const existing = app.sessions.filter(s => normPath(s.project_path || '') === normPath(path)).sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0]
     if (existing) app.setActiveId(existing.id)
     else {
-      app.selectNewChatAgent(app.newChatCfg.agentSlug || app.defaultAgentSlug)
+      app.selectNewChatAgent(app.newChatCfg?.agentSlug || app.defaultAgentSlug)
       app.setNewChatWs({ key: path, name, kind: 'local', path })
       app.setActiveId(null)
     }

@@ -32,7 +32,7 @@ function ProjectIcon({ project }: { project: Project }) {
 export function ProjectLaunchpad({ root, recentProjects, onOpen, onCreate }: ProjectLaunchpadProps) {
   const { t, locale } = useI18n()
   const id = useId()
-  const [selection, setSelection] = useChatBoxSelection(useApp(s => s.newChatCfg.agentSlug || s.defaultAgentSlug))
+  const [selection, setSelection] = useChatBoxSelection(useApp(s => s.newChatCfg?.agentSlug || s.defaultAgentSlug))
   const [idea, setIdea] = useState('')
   const [audience, setAudience] = useState('')
   const [constraints, setConstraints] = useState('')
