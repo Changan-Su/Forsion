@@ -23,6 +23,7 @@ export interface LocalVaultOptions {
 }
 
 export interface LocalVault extends RuntimeVault {
+  guardedTextWrite(args: unknown[], check: () => Promise<void>): Promise<unknown>
   setPluginFileExtensions(extensions: string[]): Promise<void>
   close(): Promise<void>
 }
@@ -93,7 +94,10 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   await trashSeedCalendar(vault).catch(report)
   await index.build()
   const handle = (channel: string, handler: (event: unknown, ...args: any[]) => unknown): void => { handlers.set(channel, handler) }
+  // The queue scopes this callback to a single invocation. Never take it from RPC arguments.
+  let commitCheck: (() => Promise<void>) | undefined
   registerVaultHandlers({
+    get beforeTextCommit() { return commitCheck },
     vault, index, handle,
     rememberPage: async (page) => { await writeState('last-page.json', JSON.stringify(page)); lastPage = page },
     notifyAll: emit,
@@ -129,17 +133,22 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   watcher.start(root)
   try { await watcher.ready() } catch (error) { await watcher.close(); throw error }
 
-  return {
-    call: (channel, args, origin) => run(async () => {
+  const invoke = (channel: string, args: unknown[], origin?: string | null, check?: () => Promise<void>) =>
+    run(async () => {
       const handler = handlers.get(channel)
       if (!handler) throw new Error(`Unknown local vault channel: ${channel}`)
-      const result = await handler(null, ...args)
+      commitCheck = check
+      let result: unknown
+      try { result = await handler(null, ...args) } finally { commitCheck = undefined }
       const event = VAULT_WRITE_EVENTS[channel]?.(args, (rel) => vault.isPagePath(rel))
       // A failed CAS did not write; it must not prompt another editor to reload.
       // writeTextFile with a base is a CAS too, and page writes now map to externalChange (editors reload on it).
       if (event && !casRejected(channel, result)) emit(event[0], event[1], origin ?? null)
       return result
-    }),
+    })
+  return {
+    call: (channel, args, origin) => invoke(channel, args, origin),
+    guardedTextWrite: (args, check) => invoke(IPC.writeTextFile, args, null, check),
     root: () => closed ? null : root,
     absPath: (rel) => { if (closed) throw new Error('Local vault is closed'); return vault.absPath(rel) },
     assetAbs: async (page, ref) => closed ? null : vault.resolveAttachment(page ?? '', ref),

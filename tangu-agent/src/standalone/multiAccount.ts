@@ -371,6 +371,13 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
   app.use((req, res, next) => {
     const who = checkAccountIdentity(req.headers, opts.localToken);
     if (!who.ok) return void res.status(who.status).json({ detail: who.detail });
+    // A dedicated path keeps managed calls out of a single-account service even if the port is reused.
+    // Probe before allocating a database. All other requests still pass the standard route and account gates.
+    if (req.method === 'GET' && req.url === '/_member/health') {
+      res.json({ ok: true, mode: 'multi-account' });
+      return;
+    }
+    if (req.url.startsWith('/_member/agent/')) req.url = req.url.slice('/_member'.length);
     (req as any).accountId = who.accountId;
     (req as any).user = { userId: who.accountId, username: who.accountId, role: 'USER' };
     // 宿主带来的模型票:从请求上摘掉(后面谁都看不到),是这个账号的就存下(standalone/modelTickets.ts)

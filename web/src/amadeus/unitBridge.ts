@@ -33,6 +33,7 @@ export interface UnitBridgeCfg {
   base: string
   /** Published websites keep each visitor's plugin state in their own browser tab. */
   browserStorage?: string
+  memberNotes?: (channel: string, args: unknown[]) => Promise<unknown>
   pluginData?: { read(id: string): Promise<string | null>; write(id: string, data: string): Promise<void> }
   /** 本页令牌;占位值 / 空串不会被当令牌发出(services/unitToken)。 */
   getToken(): string
@@ -75,6 +76,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
         sessionStorage.setItem(key, String(args[1]))
         return undefined as T
       }
+      if (cfg.memberNotes) return await cfg.memberNotes(ch, args) as T
       if (ch === IPC.restoreVault) return null as T
       if ([IPC.listPages, IPC.listFiles, IPC.listFolders].includes(ch as never)) return [] as T
       if (ch === IPC.pageIcons) return {} as T

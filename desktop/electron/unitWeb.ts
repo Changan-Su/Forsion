@@ -296,6 +296,9 @@ export interface UnitWebDeps {
      *  null = go on; otherwise that reply is sent (an account that must be restored first and could not be, …). Never throws. */
     prepare?: (bearer: string, account: string, signal: AbortSignal) => Promise<{ status: number; code: string; detail: string } | null>
   }
+  memberEngine?: (ticket: string, user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response | null>
+  memberData?: ReturnType<typeof import('../../unit/memberData').memberData>
+  memberCatalog?: (ticket: string, user: string, requested?: string, signal?: AbortSignal) => Promise<unknown>
   /** 委托管理员档的本机开关(独立 Unit 的 unit.json cloud.delegatedAdmin;每请求现读)。缺省 / false = 关:
    *  隧道断言里的操作者声明一律无视,按今天的隧道档。桌面不传。 */
   delegatedAdmin?: () => boolean
@@ -786,6 +789,40 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     }
     if (delegated) {
       if (!(delegatedPath === '/engine' || delegatedPath.startsWith('/engine/')) && !delegatedNonEngineAllowed(req.method || 'GET', delegatedPath)) { json(res, 403, LOCAL_ONLY_BODY); return }
+    } else if ((req.url === '/unit/member-data' || req.url === '/unit/member-catalog' || req.url === '/unit/member-engine') && deps.memberCatalog) {
+      if (req.method !== 'POST' || authInfo(req).via !== 'tunnel') { json(res, 403, LOCAL_ONLY_BODY); return }
+      const stop = new AbortController()
+      const cancel = () => stop.abort()
+      res.once('close', cancel)
+      try {
+        const body = JSON.parse(await readBody(req, req.url === '/unit/member-data' ? 1100 * 1024 : req.url === '/unit/member-engine' ? 128 * 1024 : 4096))
+        if (typeof body?.ticket !== 'string' || typeof body.user !== 'string' ||
+            (body.requested !== undefined && typeof body.requested !== 'string')) {
+          json(res, 400, { error: 'Invalid catalog request' }); return
+        }
+        if (req.url === '/unit/member-data') {
+          const result = await deps.memberData?.(body, stop.signal)
+          res.setHeader('Cache-Control', 'private, no-store')
+          json(res, result?.status ?? 403, result?.body ?? LOCAL_ONLY_BODY)
+          return
+        }
+        if (req.url === '/unit/member-engine') {
+          const result = typeof body.path === 'string' && await deps.memberEngine?.(body.ticket, body.user, body.path, stop.signal, body.payload)
+          res.setHeader('Cache-Control', 'private, no-store')
+          if (!result) json(res, 403, LOCAL_ONLY_BODY)
+          else if (result.ok && result.body && result.headers.get('content-type')?.startsWith('text/event-stream')) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
+            const { pipeline } = await import('node:stream/promises')
+            await pipeline(result.body as unknown as AsyncIterable<Uint8Array>, res, { signal: stop.signal })
+          } else json(res, result.status, await result.json())
+          return
+        }
+        const catalog = await deps.memberCatalog(body.ticket, body.user, body.requested, stop.signal)
+        res.setHeader('Cache-Control', 'private, no-store')
+        json(res, catalog ? 200 : 403, catalog || LOCAL_ONLY_BODY)
+      } catch { if (res.headersSent) res.destroy(); else if (!res.destroyed) json(res, 503, { error: 'Member service unavailable' }) }
+      finally { res.off('close', cancel) }
+      return
     } else if (await deps.routeRequest?.(req, res)) return
     let url = req.url || '/'
     if (deps.projection) {

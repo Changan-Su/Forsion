@@ -234,3 +234,22 @@ describe('standalone local Amadeus capability', () => {
     expect(stdout.trim()).toBe('no-server-required')
   })
 })
+
+it('checks a queued member save after the text lock and drops it on revocation', async () => {
+  const vault = await open('queued')
+  const file = vault.absPath('Held.md')
+  let release!: () => void
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  const held = withTextWriteLock(file, () => barrier)
+  const check = vi.fn(async () => { throw Error('revoked') })
+  const save = vault.guardedTextWrite(['Held.md', 'content', { create: true }], check)
+  await new Promise(resolve => setImmediate(resolve))
+  const early = check.mock.calls.length
+  release()
+  await held
+  await expect(save).rejects.toThrow('revoked')
+  expect(early).toBe(0)
+  expect(check).toHaveBeenCalledTimes(1)
+  await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await vault.call(IPC.writeTextFile, ['Held.md', 'new', { create: true }])).toEqual({ ok: true })
+})

@@ -48,6 +48,11 @@ const overlaps = (a: string, b: string) => {
   const inside = (outer: string, inner: string) => { const rel = relative(outer, inner); return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) }
   return inside(a, b) || inside(b, a)
 }
+export async function assertMemberWorkspace(dataDir: string, workspace: string) {
+  if (overlaps(await realOrNearest(workspace), await realOrNearest(join(dataDir, 'accounts', 'members')))) {
+    throw Error('Member data must be outside the workspace')
+  }
+}
 /** Folders under the data directory that an install folder must stay clear of. */
 const PROTECTED = ['plugins', 'accounts', 'releases', 'release-uploads']
 /**

@@ -176,3 +176,51 @@ export function createRemoteAccount(options: RemoteAccountOptions): Required<Pic
   refusalReaders.set(account, (token, purpose) => refusals.get(keyOf(token, purpose === 'administration' ? 'administration' : undefined)) ?? null)
   return account
 }
+
+/** A single operation, never an owner login, plugin credential or reusable account session. */
+export interface MemberAuthority {
+  origin: string
+  unitId: string
+  credential: (signal: AbortSignal) => Promise<{ unitId: string; unitSecret: string } | null>
+}
+export const MEMBER_ACCESS_FEATURE = 'member-access-v1'
+
+export function createMemberResolver({ origin, unitId, credential }: MemberAuthority) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(unitId) || typeof credential !== 'function') throw new Error('Invalid member authority')
+  const url = new URL(`/api/units/${unitId}/member-identity`, validateRemoteAccount({ origin }).origin)
+  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) => {
+    if (typeof ticket !== 'string' || !/^[a-f0-9]{64}$/.test(ticket) ||
+        typeof expectedUser !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(expectedUser) ||
+        (access !== 'read' && access !== 'write')) return null
+    signal?.throwIfAborted()
+    const deadline = AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])])
+    try {
+      // Stop waiting even if a storage adapter has no native cancellation.
+      let abort!: () => void
+      const cancelled = new Promise<never>((_, reject) => { abort = () => reject(deadline.reason) })
+      deadline.addEventListener('abort', abort, { once: true })
+      const device = await Promise.race([Promise.resolve().then(() => credential(deadline)), cancelled])
+        .finally(() => deadline.removeEventListener('abort', abort))
+      deadline.throwIfAborted()
+      if (!device || device.unitId !== unitId || !device.unitSecret) throw new RemoteAccountUnavailable()
+      const response = await fetch(url, {
+        method: 'POST', redirect: 'error', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', 'X-Unit-Secret': device.unitSecret },
+        body: JSON.stringify({ ticket }),
+        signal: deadline,
+      })
+      if (response.status !== 200) {
+        await response.body?.cancel()
+        if (response.status === 401 || response.status === 403) return null
+        throw new RemoteAccountUnavailable()
+      }
+      const body = await response.json() as Record<string, unknown>
+      deadline.throwIfAborted()
+      if (body.version !== 1 || body.unit !== unitId || body.userId !== expectedUser || body.access !== access) return null
+      return { userId: expectedUser, access }
+    } catch {
+      signal?.throwIfAborted()
+      throw new RemoteAccountUnavailable('Member authority unavailable')
+    }
+  }
+}
