@@ -75,3 +75,38 @@ function Read-TaskManagerVisualRow([string]$picture, [int]$targetPid, [string]$e
         pidSample=[int](($pidCell.right+$header.left)/2)
     }
 }
+
+function Read-TaskManagerInlineConfirmation([string]$picture, [int]$targetPid, $selected, [string]$evidencePath) {
+    $words = @(Read-TaskManagerWords $picture)
+    $prompts = @($words | Where-Object { $_.text -ceq 'Forsion.exe?' -and $_.top -gt ($selected.image.bottom + 28) })
+    if ($prompts.Count -ne 1) { throw 'The exact inline Forsion.exe confirmation did not appear.' }
+    $prompt = $prompts[0]
+    $sentence = (@($words | Where-Object { [Math]::Abs($_.y-$prompt.y) -le 7 } |
+        Sort-Object left | ForEach-Object text) -join ' ')
+    if ($sentence -cne 'Do you want to end Forsion.exe?') { throw 'The inline dialog wording was not the exact Forsion.exe confirmation.' }
+
+    $statusHeader = @($words | Where-Object { $_.text -ceq 'Status' -and $_.top -lt $selected.image.top })
+    if ($statusHeader.Count -ne 1) { throw 'The confirmed Details table header was not visible behind the dialog.' }
+    $cells = @($words | Where-Object { $_.top -gt ($statusHeader[0].bottom+4) -and $_.right -lt $statusHeader[0].left -and
+        $_.left -ge ($selected.title.left-12) -and $_.bottom -lt ($prompt.top-18) })
+    $images = @($cells | Where-Object { $_.text -ceq 'Forsion.exe' -and [Math]::Abs($_.y-$selected.image.y) -le 2 -and
+        [Math]::Abs($_.x-$selected.image.x) -le 3 })
+    $pids = @($cells | Where-Object { $_.text -ceq [string]$targetPid -and [Math]::Abs($_.y-$selected.pidCell.y) -le 2 -and
+        [Math]::Abs($_.x-$selected.pidCell.x) -le 3 })
+    if ($cells.Count -ne 2 -or $images.Count -ne 1 -or $pids.Count -ne 1) {
+        throw 'The same unique renderer row was not visible behind the inline confirmation.'
+    }
+
+    $cancel = @($words | Where-Object { $_.text -ceq 'Cancel' -and $_.top -gt ($prompt.bottom+35) })
+    if ($cancel.Count -ne 1) { throw 'A unique Cancel control was not visible in the inline confirmation.' }
+    $end = @($words | Where-Object { $_.text -ceq 'End' -and [Math]::Abs($_.y-$cancel[0].y) -le 6 -and $_.right -lt $cancel[0].left })
+    $processWords = @($words | Where-Object { $_.text -ceq 'process' -and $end.Count -eq 1 -and
+        [Math]::Abs($_.y-$end[0].y) -le 6 -and $_.left -gt $end[0].right -and $_.left -lt ($end[0].right+12) })
+    if ($end.Count -ne 1 -or $processWords.Count -ne 1) { throw 'A unique End process control was not visible beside Cancel.' }
+
+    $action = [pscustomobject]@{ x=(($end[0].left+$processWords[0].right)/2); y=(($end[0].y+$processWords[0].y)/2);
+        left=$end[0].left; right=$processWords[0].right; cancelX=$cancel[0].x }
+    [ordered]@{ prompt=$sentence; image=$images[0]; pid=$pids[0]; action=$action; cancel=$cancel[0] } |
+        ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $evidencePath
+    $action
+}

@@ -134,6 +134,23 @@ public static class TaskManagerProbeNative {
         }
     }
 
+    static bool IsBlue(Color c) { return c.B > 105 && c.B-c.R >= 65 && c.G-c.R >= 35; }
+    public static bool InlineControlsMatch(string file, int xName, int xPid, int rowY, int left, int right, int buttonY, int cancelX) {
+        using (var bitmap = new Bitmap(file)) {
+            if (xName < 3 || xPid <= xName || xPid > bitmap.Width-3 || rowY < 2 || rowY+21 >= buttonY ||
+                left < 20 || right <= left || right+20 >= cancelX || cancelX >= bitmap.Width ||
+                buttonY < 5 || buttonY+5 >= bitmap.Height) return false;
+            if (!IsBlue(bitmap.GetPixel(left-18,buttonY)) || !IsBlue(bitmap.GetPixel(right+18,buttonY)) ||
+                IsBlue(bitmap.GetPixel(cancelX,buttonY-5))) return false;
+            foreach (int x in new int[]{xName, xPid}) {
+                var a = bitmap.GetPixel(x,rowY);
+                var b = bitmap.GetPixel(x,rowY+20);
+                if (Math.Abs(a.R-b.R) < 6 && Math.Abs(a.G-b.G) < 6 && Math.Abs(a.B-b.B) < 6) return false;
+            }
+            return true;
+        }
+    }
+
     static bool OwnsVisibleWindow(IntPtr hwnd, uint pid) {
         uint process;
         return GetWindowThreadProcessId(hwnd, out process) != 0 && process == pid &&
@@ -415,8 +432,33 @@ function Invoke-RendererFromVisualProof($searchValue) {
     }
     Write-Output "SELECTED visual exact Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
     Write-Output "END TASK native click x=$([int]$after.toolbar.x) y=$([int]$after.toolbar.y)"
-    Start-Sleep -Milliseconds 180
+    Start-Sleep -Milliseconds 300
     Save-EndActionForeground 'action-immediate' $handle ([uint32]$taskMgr.Id)
+    if (!(Get-Process -Id $RendererId -ErrorAction SilentlyContinue)) { return }
+    if (![TaskManagerProbeNative]::IsOwnedForeground($handle, [uint32]$taskMgr.Id)) {
+        throw 'The expected inline confirmation is no longer in the same foreground Task Manager.'
+    }
+    $dialogFile = Join-Path $PictureDir 'action-immediate-foreground-client.png'
+    $confirm = Read-TaskManagerInlineConfirmation $dialogFile $RendererId $after (Join-Path $PictureDir 'ocr-inline-confirmation.json')
+    if (![TaskManagerProbeNative]::InlineControlsMatch($dialogFile, $after.nameSample, $after.pidSample, [int]$after.image.y,
+        [int]$confirm.left, [int]$confirm.right, [int]$confirm.y, [int]$confirm.cancelX)) {
+        throw 'The same selected row and blue End process control were not independently visible.'
+    }
+    $dialogPoint = [TaskManagerProbeNative+Point]::new()
+    if (![TaskManagerProbeNative]::ClientPoint($handle, [uint32]$taskMgr.Id, [int]$confirm.x, [int]$confirm.y, [ref]$dialogPoint)) {
+        throw 'The inline End process confirmation point did not hit the owned Task Manager.'
+    }
+    $exactFocus = $ae::FocusedElement
+    if (!$exactFocus -or $exactFocus.Current.ProcessId -ne $taskMgr.Id) {
+        throw 'The inline End process confirmation lost Task Manager focus.'
+    }
+    Assert-IsolatedRenderer
+    if (![TaskManagerProbeNative]::ClickClientPoint($handle, [uint32]$taskMgr.Id, [int]$confirm.x, [int]$confirm.y)) {
+        throw 'The verified inline confirmation moved before its one native click.'
+    }
+    Write-Output "CONFIRMED inline exact Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
+    Start-Sleep -Milliseconds 180
+    Save-EndActionForeground 'action-after-confirm' $handle ([uint32]$taskMgr.Id)
 }
 
 Assert-IsolatedRenderer
@@ -560,7 +602,8 @@ try {
         Write-Output "SELECTED Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
         (Try-Pattern $end $invoke).Invoke()
     }
-    $confirmed = $false
+    # The visual route already handled its exact inline dialog. Never confirm it twice.
+    $confirmed = [bool]$VerifyVisualEnd
     $limit = (Get-Date).AddSeconds(12)
     do {
         if (!(Get-Process -Id $RendererId -ErrorAction SilentlyContinue)) {
