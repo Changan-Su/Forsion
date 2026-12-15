@@ -2079,8 +2079,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   }
   const sessionMaxIterations: number | null = agentConfig.maxIterations ?? null;
   // Capture before loading the persona. Tool execution checks this exact directory again.
-  const mailSlug = agentConfig.agentSlug || DEFAULT_AGENT_SLUG;
-  const agentMailboxKey = profile.capabilities.hostExec && !inlineMemberDef && runCategory(input) === 'local' && !remote
+  const mailSlug = agentConfig.agentSlug;
+  const agentMailboxKey = mailSlug && profile.capabilities.hostExec && !inlineMemberDef && runCategory(input) === 'local' && !remote
     ? await import('./agentMailbox.js').then(m => m.mailboxKey(userId, mailSlug)).catch(() => undefined)
     : undefined;
   const { activeAgentSlug, memScopeSlug, profile: agentProfile, agentApprovalMode, agentReadFailed, engine: agentEngine } = await applyAgentActivation(
