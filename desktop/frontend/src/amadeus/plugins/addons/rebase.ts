@@ -208,7 +208,12 @@ async function cancelJob(job: RebaseJobView): Promise<void> {
   const b = rebaseBridge()
   if (!b || !REBASE_ACTIVE.includes(job.phase)) return
   if (job.sessionId && useApp.getState().runningBySession[job.sessionId]) await useApp.getState().stop(job.sessionId).catch(() => false)
-  await b.dismiss(job.id)
+  try {
+    await b.dismiss(job.id)
+  } catch (e) {
+    console.warn(`[amadeus] add-on rebase cancellation cleanup failed (${job.id}):`, e)
+    toast(translate('addonRebase.cancelCleanupFailed', { discard: translate('addonRebase.card.discard') }), true)
+  }
 }
 
 async function openJobSession(job: RebaseJobView): Promise<void> {
