@@ -17,7 +17,7 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
-import { accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
 import { assertInstallDir } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
@@ -60,7 +60,7 @@ interface RecordState { package: InstalledPackage; installation: PluginInstallat
 const matches = (path: string, prefix: string) => prefix === '/' || path === prefix || path.startsWith(prefix + '/')
 const pathname = (url: string | undefined) => (url || '/').split('?')[0]
 
-export async function startBasicUnit(config: UnitConfig, managementOptions: { execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown> } = {}) {
+export async function startBasicUnit(config: UnitConfig, managementOptions: { memberAuthority?: MemberAuthority; execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown> } = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
   await readFile(resolve(config.webDist, 'index.html'))
   const dataDir = resolve(config.dataDir || resolve(homedir(), '.forsion', 'units', config.instanceId))
@@ -71,6 +71,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   if (local && (config.remoteAccount || config.visitorEngine)) throw new Error('remoteAccount and visitorEngine require a public Unit')
   // Packages copied by install / update land here; refuse a folder that overlaps plugin or visitor data before anything starts.
   if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
+  // Host-only opt-in. Neither the owner engine nor the public account provider can resolve member requests.
+  if (managementOptions.memberAuthority && !local) throw new Error('Member authority requires a local Unit')
+  const members = managementOptions.memberAuthority ? createMemberResolver(managementOptions.memberAuthority) : undefined
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
   if (config.visitorEngine && (typeof visitorEnginePlugin !== 'string' || !visitorEnginePlugin)) throw new Error('visitorEngine.plugin must name an installed plugin')
@@ -252,7 +255,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (local && cloudBundle(id)) {
         runtime = await createCloudRuntime({ packageDir: rec.package.root, dataDir, workspaceDir, version: config.version,
           relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vault: () => runtimeVault(), engine: () => runtimeEngine(),
-          capsFeatures: () => delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : [],
+          capsFeatures: () => [
+            ...(delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : []),
+            ...(members ? [MEMBER_ACCESS_FEATURE] : []),
+          ],
           web: () => ({ url: `http://${localHost}:${web.port}`, internalSecret: web.internalSecret, proxyCallerKey: web.proxyCallerKey }),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
       }
@@ -433,7 +439,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     await Promise.allSettled([...records.values()].map(async (rec) => { try { await rec.runtime?.close() } finally { await rec.backend?.stop() } }))
     throw error
   }
+  const memberLifetime = new AbortController()
   return { ...web,
+    resolveMember: members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) =>
+      members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal) : undefined,
     closeManagement: management.close,
     status: () => [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state })),
     account: () => {
@@ -538,7 +547,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (!rec.package.backendEntry) throw new Error('Plugin has no backend migration')
       await migrateBackend(options(id, rec))
     }),
-    close: async () => { await management.close(); return serialize(async () => {
+    close: async () => { memberLifetime.abort(); await management.close(); return serialize(async () => {
       if (closing) return
       closing = true
       await web.close()
