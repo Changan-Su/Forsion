@@ -5,7 +5,7 @@ import { it, expect, vi, afterEach } from 'vitest'
 import { CloudServiceRoutes } from './cloudServiceRoutes'
 import { fetchCloudRoute, canonicalCloud, serviceEdge, selectNode, serviceStatus, routedService, type ServiceRouteState } from '../../tangu-agent/src/contracts/cloudServiceRoutes'
 
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 const ready = () => Response.json({ node:'hong-kong', ready:true }, {headers:{'X-Forsion-Service-Relay':'hk-api-v1'}})
 const measured = {direct:400,hk:200,pairs:10,hkWins:7}
 it('requires a meaningful paired advantage and keeps manual preferences when availability changes', () => {
@@ -52,8 +52,8 @@ it('preserves concurrent preferences across probes and restarts, and sends only 
     await Promise.all([routes.refresh(),routes.refresh(),routes.set('market','hk'),routes.set('vault','direct')])
     const persisted=JSON.parse(await readFile(file,'utf8'))
     expect(persisted.preferences).toEqual({market:'hk',vault:'direct'})
-    for(const id of ['chat','tts','catalog']) expect(persisted.readings[id]).toMatchObject({pairs:2,hkWins:0})
-    for(const id of ['market','connect']) expect(persisted.readings[id]).toMatchObject({pairs:6})
+    for(const id of ['chat','tts','catalog','market','connect']) expect(persisted.readings[id]).toMatchObject({pairs:2,hkWins:0})
+    expect(send.mock.calls.filter(([,init]) => init?.method === 'HEAD')).toHaveLength(20)
     expect(Object.keys(persisted.readings)).toHaveLength(5)
     expect(send.mock.calls.filter(([url]) => String(url).includes('/api/models'))).toHaveLength(12)
     for(const [url,init] of send.mock.calls){
@@ -85,20 +85,84 @@ it('recovers pinned HK after a missed probe and retries only ordinary reads',asy
 
 it('keeps filtered probes independent and collects all six pairs when HK can win', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'route-isolation-'))
-  let call = 0
-  // Two starts followed by direct and relay completion for each pair.
-  vi.spyOn(performance, 'now').mockImplementation(() => [0, 0, 200, 50][call++ % 4])
-  const send: typeof fetch = async url => url === serviceStatus ? ready() : new Response(null, {
-    status: url === canonicalCloud + '/api/models' ? 503 : 200,
-    headers: { 'Content-Type':'application/json', 'X-Forsion-Relay-Edge':'hk-api-v1' },
-  })
+  let elapsed = 0
+  let marketRelayAttempts = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  const send: typeof fetch = async url => {
+    if (url === serviceStatus) return ready()
+    if (url === serviceEdge + '/api/market/items' && ++marketRelayAttempts === 1) return new Response(null, { status: 503 })
+    if (String(url).startsWith(canonicalCloud)) {
+      // Finish the relay first, even when a failed direct response has no timing.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      elapsed += 200
+    }
+    return new Response(null, {
+      status: url === canonicalCloud + '/api/models' ? 503 : 200,
+      headers: { 'Content-Type':'application/json', 'X-Forsion-Relay-Edge':'hk-api-v1' },
+    })
+  }
   try {
     const routes = new CloudServiceRoutes(join(dir, 'routes.json'), () => true, send)
     const { readings } = await routes.refresh()
     expect(readings.catalog?.direct).toBeNull()
     expect(selectNode('direct', readings.chat)).toBe('direct')
     expect(selectNode('direct', readings.tts)).toBe('direct')
-    expect(readings.chat?.pairs).toBe(6)
+    expect(marketRelayAttempts).toBe(2)
+    expect(readings.market).toMatchObject({ pairs: 1, hkWins: 1 })
+    expect(selectNode('auto', readings.market)).toBe('direct')
+    for (const id of ['chat', 'tts', 'connect'] as const) expect(readings[id]?.pairs).toBe(6)
     expect(selectNode('auto', readings.chat)).toBe('hk')
   } finally { await rm(dir, { recursive:true, force:true }) }
+})
+
+it('only schedules automatic probes for ordinary installed profiles, and keeps manual refresh available', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'route-scheduler-'))
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    const normal = { isPackaged: true, harness: false, sandbox: false, customProfile: false }
+    const routes = new CloudServiceRoutes(join(dir, 'routes.json'), () => false)
+    const refresh = vi.spyOn(routes, 'refresh')
+    for (const overrides of [{ isPackaged: false }, { harness: true }, { sandbox: true }, { customProfile: true }]) {
+      routes.startAutomatic({ ...normal, ...overrides })
+    }
+    vi.advanceTimersByTime(240_000)
+    expect(refresh).not.toHaveBeenCalled()
+    await routes.refresh()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    const stop = routes.startAutomatic(normal)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(120_000)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    stop?.()
+    vi.advanceTimersByTime(120_000)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    await Promise.all(refresh.mock.results.map(r => r.value))
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it.each(['direct', 'hk'])('stops on a %s 429 without replacing the last complete measurements', async side => {
+  const dir = await mkdtemp(join(tmpdir(), 'route-limited-'))
+  const file = join(dir, 'routes.json')
+  let limited = false
+  const send = vi.fn<typeof fetch>(async url => {
+    if (url === serviceStatus) return ready()
+    const node = String(url).startsWith(serviceEdge) ? 'hk' : 'direct'
+    return new Response(null, {
+      status: limited && side === node && String(url).endsWith('?type=tts') ? 429 : 200,
+      headers: { 'Content-Type': 'application/json', 'X-Forsion-Relay-Edge': 'hk-api-v1' },
+    })
+  })
+  try {
+    const routes = new CloudServiceRoutes(file, () => true, send)
+    await routes.set('market', 'hk')
+    const before = await routes.refresh()
+    limited = true
+    send.mockClear()
+    expect(await routes.refresh()).toBe(before)
+    expect(send.mock.calls.filter(([url]) => String(url).endsWith('?type=tts'))).toHaveLength(2)
+    expect(send.mock.calls.every(([url]) => String(url).includes('?type='))).toBe(true)
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(before)
+    limited = false
+    expect(await routes.refresh()).not.toBe(before)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

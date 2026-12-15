@@ -89,6 +89,30 @@ describe('LCL real Dockview coordination', () => {
     expect(c.visible('right')).toBe(true)
   })
 
+  it('lays out moving groups without recommitting every split until the final frame', () => {
+    const { a, b, l, viewport } = host()
+    let frame: FrameRequestCallback
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frame = fn; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    const commits = [a, b, l].map(p => vi.spyOn(p.group.api, 'setSize'))
+    vi.spyOn(performance, 'now').mockReturnValue(1000)
+    useWorkspace.getState().toggleSidebar('left')
+    c.refresh(true, { duration: 200, ease: x => x })
+    const now = performance.now()
+    for (const t of [50, 100, 150]) {
+      frame!(now + t)
+      expect(l.group.api.width).toBeGreaterThan(0)
+      expect(l.group.api.width).toBeLessThan(240)
+      expect(a.group.api.width + b.group.api.width + l.group.api.width).toBeCloseTo(1500, 0)
+      for (const commit of commits) expect(commit).not.toHaveBeenCalled()
+    }
+    frame!(now + 220)
+    for (const commit of commits) expect(commit).toHaveBeenCalledTimes(1)
+    expect(viewport.dataset.layoutPhase).toBe('settled')
+    api.layout(1500, 800, true)
+    expect(l.group.api.isVisible).toBe(false)
+    expect(a.group.api.width + b.group.api.width).toBeCloseTo(1500, 0)
+  })
   it('finishes a cancelled transition after clicking a sash without saving its intermediate size', () => {
     const { l, viewport } = host()
     let frame: FrameRequestCallback | undefined
