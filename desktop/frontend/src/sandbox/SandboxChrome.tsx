@@ -143,6 +143,7 @@ export function SandboxChrome() {
   // 手机界面预览(UI_MODE 'mobile',整窗重载才切)走单列壳、没有浮钮组 → 照旧自己浮在右上角。
   // data-sbx-host:这几块是给人的,agent 的 read / 找目标都跳过它们(sandboxWindow.ts 的 HOST_ONLY),免得点到宿主的「重置」清掉数据。
   const docked = UI_MODE !== 'mobile'
+  const boundedAddonHelp = docked && pop?.kind === 'addon'
   const row = !self ? null : (
     <div className="sbx-chrome-row" data-sbx-host="" data-testid="sandbox-chrome">
       <span ref={pillRef} className={`sbx-pill${idle ? ' is-idle' : ''}`} title={`${self.name} ${self.version}\n${t('sandbox.note')}`}>
@@ -196,8 +197,8 @@ export function SandboxChrome() {
         </SandboxOverlay>
       )}
       {pop && (
-        <SandboxOverlay frame={frame} trigger={installRef} x={popAt.x} y={popAt.y} alignEnd boundToViewport={pop.kind === 'addon'}
-          className={`sbx-pop sbx-rcpt ui-popover${pop.kind === 'addon' ? ' sbx-addon-how' : ''}`} data-sbx-host=""
+        <SandboxOverlay frame={frame} trigger={installRef} x={popAt.x} y={popAt.y} alignEnd boundToViewport={boundedAddonHelp}
+          className={`sbx-pop sbx-rcpt ui-popover${boundedAddonHelp ? ' sbx-addon-how' : ''}`} data-sbx-host=""
           data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
           {pop.kind === 'addon' ? <>
             <div className="sbx-rcpt-head"><Info size={15} />{t('sandbox.addonHowTitle')}</div>
