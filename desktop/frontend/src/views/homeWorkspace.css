@@ -44,3 +44,33 @@
 @media (hover:hover) {
   .home-nav-item:not(:hover,:focus-within,:has([aria-current])) .home-more[aria-expanded=false] { opacity:0; }
 }
+
+.home-portable-picker {
+  align-self: flex-start;
+  max-width: calc(100% - 24px);
+  margin: 8px 12px;
+  padding: 6px 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.home-progress {
+  margin: 8px 12px 0;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border-radius: var(--radius-md);
+  max-height: 40%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.home-progress summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.home-progress[open] summary svg { transform: rotate(90deg); }
+.home-progress summary span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-progress small, .home-progress summary span { color: var(--text-muted); }
+.home-workspace.home-portable {
+  box-sizing: border-box;
+  padding-top: calc(var(--nc-top, 0) * 1px / var(--uiz, 1));
+  padding-bottom: calc(var(--nc-bottom, 0) * 1px / var(--uiz, 1));
+}

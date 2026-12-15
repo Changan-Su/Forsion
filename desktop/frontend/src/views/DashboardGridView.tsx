@@ -441,7 +441,9 @@ function GridInner({ leaf }: ViewProps) {
     setGridW(el.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0'))
     return () => ro.disconnect()
   }, [])
-  const cols = colsForWidth(gridW)
+  // Reflow only the narrow Home surface. Keep the saved grid intact on other devices.
+  const homeSurface = leaf.id.startsWith('plugin:portable-home:') || leaf.id.startsWith('home-vault-')
+  const cols = homeSurface && gridW < 520 ? 1 : colsForWidth(gridW)
   const cellW = cols > 0 ? (gridW - DASH3_GAP_PX * (cols - 1)) / cols : 0
 
   const ordered = useMemo(() => orderedIds(layout, ids), [layout, ids])

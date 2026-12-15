@@ -154,3 +154,32 @@ it('opens an empty editable note without sample text in a blank home',()=>{
  expect(Object.keys(blocks)).toEqual(['note'])
  expect(blocks.note.content.trim()).toBe('')
 })
+
+it('only opens a listed dashboard relative to the current vault',async()=>{
+  const {knownHome}=await import('./homeFile')
+  const path='Boards/Today.dashboard.md'
+  expect(knownHome(path,[],[path])).toBe(true)
+  expect(knownHome(path,[],[])).toBe(false)
+  for(const bad of ['../x.dashboard.md','/x.dashboard.md','C:/x.dashboard.md','x.md','dir\\x.dashboard.md'])
+    expect(knownHome(bad,[bad])).toBe(false)
+})
+
+it('copies only explicitly included static widget content as inert vault text',async()=>{
+  const {vaultCopy,digest,packageOf}=await import('./homePortable')
+  const {portableWidget}=await import('../../../../tangu-agent/src/contracts/portableWidget')
+  const content=portableWidget(JSON.stringify({version:1,id:'test',title:'Tasks',inputs:[],resources:[],blocks:[{kind:'text',id:'t',markdown:'Read later'}]}))
+  const pack=packageOf([{kind:'widget',w:4,h:3,definition:{content,sha256:await digest(content)}},{kind:'widget',w:4,h:3}])
+  const raw=await vaultCopy(JSON.stringify(pack))
+  expect(raw).toContain('message: Read%20later')
+  expect(raw).toContain('type: home-slot')
+  expect(raw).not.toContain('link:')
+  await expect(vaultCopy(JSON.stringify(pack).replace('Read later','Changed'))).rejects.toThrow()
+})
+
+it('keeps private Super Agent activity out of the live board',async()=>{
+  const {homeActivity}=await import('./homeActivity')
+  const items=['chat','dm','journal','draft','post','dispatched','proposal'].map((kind,i)=>({kind,from:'owner',at:i,id:kind,text:kind,to:[]}))
+  const data={enabled:true,entries:[...items,{...items[4],from:'peer'},{...items[4],roomId:'private'}]} as unknown as import('../services/backendService').SuperSettings
+  expect(homeActivity('owner',data)?.entries.map(e=>e.text)).toEqual(['dispatched','post'])
+  expect(homeActivity('owner',{...data,enabled:false})).toBeNull()
+})

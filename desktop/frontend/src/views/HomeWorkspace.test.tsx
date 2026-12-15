@@ -26,7 +26,7 @@ vi.mock('@amadeus/store/pageStore', () => ({
   pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
 }))
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath }: { dashPath: string }) => <main>{dashPath}</main> }))
-vi.mock('./homeFile', () => ({ homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('../services/backendService', () => ({
   previousHome: async () => null,
   saveHomeDashboard: state.save,
@@ -307,5 +307,28 @@ it('defers an automatic home to a plugin even after unpinning it', async () => {
     state.detached = false
     state.claimed = false
     localStorage.removeItem(key)
+  }
+})
+
+it('starts portable Home on today and remembers classic per account without the local engine', async () => {
+  const {default:PortableHome} = await import('./PortableHome')
+  const el = document.createElement('div')
+  const root = createRoot(el)
+  const render = (account:string) => act(async()=>root.render(<PortableHome account={account}>classic</PortableHome>))
+  state.save.mockClear()
+  try {
+    await render('web-a')
+    expect(el.textContent).toContain('Today.dashboard.md')
+    const select = el.querySelector('select')!
+    await act(async()=>{select.value='classic';select.dispatchEvent(new Event('change',{bubbles:true}))})
+    expect(el.querySelector('.home-content')?.textContent).toBe('classic')
+    await render('web-b')
+    expect(el.textContent).toContain('Today.dashboard.md')
+    await render('web-a')
+    expect(el.querySelector('.home-content')?.textContent).toBe('classic')
+    expect(state.save).not.toHaveBeenCalled()
+  } finally {
+    await act(async()=>root.unmount())
+    for (const key of Object.keys(localStorage)) if(key.startsWith('forsion.home.portable.'))localStorage.removeItem(key)
   }
 })

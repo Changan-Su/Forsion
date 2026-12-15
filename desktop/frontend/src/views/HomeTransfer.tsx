@@ -14,12 +14,17 @@ import {
   digest,
   inspectTemplate,
   instantiate,
+  vaultCopy,
   packageOf,
   type TemplateCard,
 } from './homePortable'
 import { portableWidget } from '../../../../tangu-agent/src/contracts/portableWidget'
 
 registerMessages({
+  'homeTransfer.genericName':{zh:'主页',en:'Home'},
+  'homeTransfer.store':{zh:'存入当前智库',en:'Save to current vault'},
+  'homeTransfer.sync':{zh:'创建独立仪表盘。启用同步后，其他设备及智库成员也能看到副本和勾选的静态文本。数据源需重新关联。',en:'Create a separate dashboard. With sync enabled, other devices and vault members can see this copy and any selected static text. Reconnect data sources.'},
+  'homeTransfer.storeFailed':{zh:'无法确认写入，请先检查当前智库中的文件。',en:'Could not confirm the save. Check your vault files first.'},
   'homeTransfer.PositionOnlyReconnectAfterImport': {
     zh: '仅保留位置，需重新关联',
     en: 'Position only. Reconnect after import.',
@@ -180,6 +185,7 @@ export function HomeTransfer({
   databases,
   names,
   vault,
+  storeCopy,
   muse,
   close,
   create,
@@ -193,6 +199,7 @@ export function HomeTransfer({
   databases: string[]
   names: string[] | null
   vault: string
+  storeCopy?: (base:string,text:string)=>Promise<void>
   muse: boolean
   close: () => void
   available: (title: string) => boolean
@@ -208,7 +215,9 @@ export function HomeTransfer({
   const [error, fail] = useState(false)
   const [busy, mark] = useState(false)
   const [raw, remember] = useState('')
-  const [backup, privateCopy] = useState(false)
+  const [output,setOutput] = useState<'share'|'vault'|'backup'>('share')
+  const backup = output==='backup'
+  const syncing = output==='vault'
   const [edited, rename] = useState<string>()
   const [revision, retry] = useState(0)
   const [checking, check] = useState(false)
@@ -345,7 +354,17 @@ export function HomeTransfer({
       /* private backup remains available */
     }
   }
-  const filename = backup ? name : 'Home.forsion-home.json'
+  const copyName = t('homeTransfer.genericName')
+  const store = async () => {
+    if (!storeCopy || !data || saving.current) return
+    saving.current=true
+    mark(true)
+    try {
+      await storeCopy(copyName,await vaultCopy(data))
+      close()
+    } catch { fail(true) } finally { saving.current=false; mark(false) }
+  }
+  const filename = syncing ? copyName+'.dashboard.md' : backup ? name : 'Home.forsion-home.json'
   const heading = exporting
     ? t('homeTransfer.Export') + '「' + base + '」'
     : restore
@@ -405,7 +424,7 @@ export function HomeTransfer({
       }
       action={
         exporting ? (
-          data && !checking ? (
+          syncing ? <button className="home-primary" disabled={!data || checking || busy} onClick={()=>void store()}>{t('homeTransfer.store')}</button> : data && !checking ? (
             <a
               className="home-primary"
               href={'data:application/octet-stream;charset=utf-8,' + encodeURIComponent(data)}
@@ -428,25 +447,27 @@ export function HomeTransfer({
     >
       {error && (
         <p role="alert">
-          {t('homeFiles.CheckTheEngineFile')}{' '}
+          {t(syncing?'homeTransfer.storeFailed':'homeFiles.CheckTheEngineFile')}{' '}
           {!rows && <button onClick={() => retry((n) => n + 1)}>{t('homeFiles.Refresh')}</button>}
         </p>
       )}
       {!rows && !error && ready && <small>…</small>}
       {exporting && rows ? (
-        <fieldset disabled={checking}>
+        <fieldset disabled={checking || busy}>
           {!!rows.length && (
             <HomeOption
-              selected={!backup}
-              onClick={() => privateCopy(false)}
+              selected={output==='share'}
+              onClick={() => setOutput('share')}
               icon={<LayoutTemplate size={16} />}
               title={t('homeTransfer.ShareTemplate')}
               detail={t('homeTransfer.KeepsTheLayoutAndDisplaySettings')}
             />
           )}
+          {storeCopy && !!rows.length && <HomeOption selected={syncing} icon={<FolderOpen size={16}/>}
+            title={t('homeTransfer.store')} detail={t('homeTransfer.sync')} onClick={()=>setOutput('vault')}/>}
           <HomeOption
             selected={backup}
-            onClick={() => privateCopy(true)}
+            onClick={() => setOutput('backup')}
             icon={<Archive size={16} />}
             title={t('homeTransfer.PrivateBackup')}
             detail={t('homeTransfer.IncludesOriginalSettingsAndPathsKeep')}

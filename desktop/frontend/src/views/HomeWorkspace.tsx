@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useHomepageClaimed } from '../builtins/homepage'
@@ -23,10 +23,11 @@ import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/stor
 import { generatePageId } from '@amadeus-shared/compiler/names'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
-import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
+import { vaultHomes, knownHome, decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 import './homeWorkspace.css'
 
 registerMessages({
+  'homeFiles.savedAs': {zh:'已保存为「{name}」。请刷新智库并确认文件后缀。',en:'Saved as “{name}”. Refresh the vault and check the file extension.'},
   'homeFiles.blank': {zh:'新建空白主页',en:'New blank home'},
   'homeFiles.from': {zh:'从内置模板新建',en:'Use a built-in template'},
   'homeFiles.import': {zh:'导入文件…',en:'Import file…'},
@@ -73,7 +74,9 @@ registerMessages({
   'homeFiles.CheckTheEngineFile': { zh: '操作失败。请检查引擎、文件名、重名和原生网格格式。', en: 'Check the engine, file name, duplicates and native grid format.' },
 })
 
-type Destination = { automatic?: boolean; owner: HomeOwner; name: string; slug?:string }
+const SuperProgress = lazy(() => import('./SuperProgress'))
+const VaultHome = lazy(() => import('./VaultHome'))
+type Destination = { vault?:boolean; automatic?: boolean; owner: HomeOwner; name: string; slug?:string }
 // A debounced save can fail after the grid has unmounted. Keep each editor's
 // latest failed revision available in the workspace, isolated by account.
 type Recovery = { account?: string | null; name: string; text: string }
@@ -170,6 +173,7 @@ function ObjectGrid({ owner, name, slug, fallback, onMissing }: Destination & { 
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
   if (!scope) return null
   return <div className="home-grid">
+    {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
     <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked /></HomeVault.Provider></div>
   </div>
 }
@@ -210,7 +214,7 @@ const useSelection = create<{ scope: string; value: Destination | null }>(() => 
 // A write may outlive its sidebar. Each completion also invalidates a remounted list.
 type WriteState = { status: 'busy' | 'failed' | 'done' }
 const useWrites = create<Record<string, WriteState>>(() => ({}))
-const same = (a: Destination | null, b: Destination | null) => a?.owner === b?.owner && a?.name === b?.name
+const same = (a: Destination | null, b: Destination | null) => !!a?.vault === !!b?.vault && a?.owner === b?.owner && a?.name === b?.name
 
 function useHomeScope(account: string) {
   const vault = usePageStore(s => s.vaultRoot)
@@ -310,7 +314,7 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
     </details>}
     <div className="home-content">
       {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
-      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} onMissing={current.automatic ? missing : undefined}/>}
+      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>
 }
@@ -338,7 +342,7 @@ function Panel({
     blank?: boolean
   }>()
   const [previous, setPrevious] = useState<string | null>()
-  const targetName = menu?.dest?.owner === 'human' ? menu.dest.name : undefined
+  const targetName = menu?.dest?.owner === 'human' && !menu.dest.vault ? menu.dest.name : undefined
   useEffect(() => {
     if (!targetName) return
     let active = true
@@ -373,6 +377,7 @@ function Panel({
   const [names, list] = useState<string[] | null>(null)
   const [agent, available] = useState<boolean | null>(null)
   const files = usePageStore((s) => s.files)
+  const [savedAs, setSavedAs] = useState('')
   const [error, report] = useState(false)
   const write = useWrites((s) => s[scope])
   const busy = write?.status === 'busy'
@@ -390,7 +395,8 @@ function Panel({
   if (databases.length && getView('amadeus-db'))
     templates.push({ id: 'project', name: t('homeFiles.Project') })
   const picker = useRef<HTMLInputElement>(null)
-  const dashboards = files.filter((path) => /\.dashboard\.md$/i.test(path))
+  const pages = usePageStore(s=>s.pages)
+  const dashboards = useMemo(() => vaultHomes(files,pages), [files,pages])
   const go = (value: Destination | null) => {
     useSelection.setState({ scope, value })
     if (mounted.current && !IS_VIEW_WINDOW) useWorkspace.getState().openView('homepage', {}, 'main')
@@ -509,7 +515,7 @@ function Panel({
         <button
           aria-current={same(current, dest) ? 'page' : undefined}
           title={label}
-          onClick={() => go(dest)}
+          onClick={() => dest.vault ? openDashboard(dest.name) : go(dest)}
         >
           <Icon size={16} />
           <span>{label}</span>
@@ -598,7 +604,7 @@ function Panel({
           {(menu.dest || error) && (
             <button
               disabled={busy}
-              onClick={() => (write?.status === 'failed' ? mark('done') : refresh((n) => n + 1))}
+              onClick={() => menu?.dest?.vault ? void usePageStore.getState().refreshStructure().catch(()=>report(true)) : (write?.status === 'failed' ? mark('done') : refresh((n) => n + 1))}
             >
               <RefreshCw size={16} />
               {t('homeFiles.Refresh')}
@@ -607,6 +613,8 @@ function Panel({
         </HomeMenu>
       )}
       <div className="home-nav-scroll">
+        {savedAs && <p role="status">{t('homeFiles.savedAs',{name:savedAs})}
+          <button aria-label={t('homeFiles.Close')} onClick={()=>setSavedAs('')}><X size={14}/></button></p>}
         {connection === 'err' && <p role="alert">{t('homeFiles.Unavailable')}</p>}
         {(error || (!transfer && write?.status === 'failed')) && (
           <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>
@@ -676,10 +684,7 @@ function Panel({
               {t('homeFiles.VaultLinkedFiles')}
             </summary>
             {dashboards.map((path) => (
-              <button key={path} title={path} onClick={() => openDashboard(path)}>
-                <LayoutDashboard size={16} />
-                <span>{path.replace(/\.dashboard\.md$/i, '')}</span>
-              </button>
+              row({owner:'human',vault:true,name:path},path.replace(/\.dashboard\.md$/i,''))
             ))}
           </details>
         )}
@@ -698,6 +703,31 @@ function Panel({
           databases={databases}
           names={names}
           vault={identity}
+          storeCopy={usePageStore.getState().vaultRoot ? async (seed,text) => {
+            const { amadeus } = await import('@amadeus/api')
+            const current = () => mounted.current && vaultScopeKey(usePageStore.getState())===identity &&
+              (useApp.getState().authInfo?.accountId ?? '') === (account ?? '')
+            if (!current()) throw Error('Home scope changed')
+            const state = usePageStore.getState()
+            const paths = new Set([...state.files,...state.pages].map(p=>p.toLowerCase()))
+            let name = seed + '.dashboard.md'
+            for (let i=2; paths.has(name.toLowerCase()); i++) name=seed+' '+i+'.dashboard.md'
+            const result = await amadeus.saveAttachment('',name,new TextEncoder().encode(text),{mode:'vault',folder:''})
+            if (!current()) return
+            // The attachment already exists. A collision or refresh error must
+            // never invite a second write or open the other window's file.
+            try {
+              await state.refreshStructure()
+              if (!current()) return
+              const latest = usePageStore.getState()
+              if (knownHome(result.base,latest.files,latest.pages)) {
+                setSavedAs('')
+                openDashboard(result.base)
+                return
+              }
+            } catch { /* report the actual saved name below */ }
+            if (current()) setSavedAs(result.base)
+          } : undefined}
           muse={muse}
           available={availableName}
           close={() => openTransfer(undefined)}
