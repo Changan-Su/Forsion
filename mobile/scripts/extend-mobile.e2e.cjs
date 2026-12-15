@@ -73,6 +73,7 @@ function executable() {
       if (p === '/api/market/items') return json({ items: [] })
       if (p === '/api/market/types') return json({ types: ['amadeus-plugin'] })
       if (p === '/api/token-quota/my') return json({ dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 1000, weeklyRemaining: 900 })
+      if (p === '/api/usage/stats') return json({ byModel: [], byProject: [], successRate: 1 })
       if (p === '/api/usage/analytics') {
         const start = Number(url.searchParams.get('days')) === 90 ? '2026-09-14' : '2026-11-13'
         return json({ start, end: usageDate, timeZone: 'UTC', byDay: [{ ...usageSlice, date: usageDate }],
@@ -154,7 +155,14 @@ function executable() {
     await page.waitForTimeout(350)
     await geometry('[data-fx-page="account-details"]', 'account-layout')
     await page.screenshot({ path: path.join(shots, 'account.png') })
-    if (bundle.code.includes('/usage/analytics/day')) {
+    if (!bundle.code.includes('/usage/analytics/day')) {
+      // Signed 0.10.23 still serves the range report. Exercise it on every release build.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
+      const usage = page.locator('[data-fx-page="usage"]')
+      await tap(usage.getByText(zh ? '90 天' : '90 days', { exact: true }))
+      await geometry('[data-fx-page="usage"]', 'usage-range')
+      assert.ok(requests.filter(r => r.p === '/api/usage/stats').length >= 2)
+    } else {
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
       const usage = page.locator('[data-fx-page="usage"]')
       await tap(usage.getByRole('radio', { name: zh ? '90 天' : '90 days', exact: true }))

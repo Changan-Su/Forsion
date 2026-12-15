@@ -457,7 +457,7 @@ export function useDrawerDrag(
       // `.amx-stage-off`(文档模式那份 `display: contents` 的空壳仍在 DOM 里,认它 = 普通笔记也
       // 划不出抽屉)。屏幕边缘 24px 起手仍抢得回来,见下面的 edgeStart。
       // 列表的一行(.pl-swipe)也是:左滑出操作是它自己的手势(10-14 起它不再是横向滚动器,下面那条认不出它)。
-      let exempt = !!target?.closest?.('.amx-draw, .pdfa-container, .amx-stage:not(.amx-stage-off), .pl-swipe')
+      let exempt = !!target?.closest?.('.amx-draw, .pdfa-container, .amx-stage:not(.amx-stage-off), .pl-swipe, .ims-stage, .creation-markup')
       if (!exempt) {
         for (let el = target; el && el !== body; el = el.parentElement) {
           const cs = getComputedStyle(el)
@@ -510,7 +510,9 @@ export function useDrawerDrag(
       d = null
       if (!cur || !cur.side) return
       const sign = cur.side === 'left' ? 1 : -1
-      const p = cur.p
+      // WebView may coalesce the last moves. Only finish an already locked gesture.
+      const end = e.type === 'touchend' ? e.changedTouches[0] : undefined
+      const p = end ? clamp((cur.opening ? 0 : 1) + sign * (end.clientX - cur.x0) / cur.w) : cur.p
       // 正 = 朝「开」的方向甩;手指停住再抬起不算甩(vx 是最后一次移动时的速度)
       const v = e.timeStamp - cur.lastT > 100 ? 0 : sign * cur.vx
       const wantOpen = v > FLING ? true : v < -FLING ? false : p > 0.5

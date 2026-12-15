@@ -818,7 +818,7 @@ const tabCountText = (list) => {
     await pageItem((await cdp.eval(`!!${pageRowExpr(id)}`)) ? 'apps' : 'me', id)
   }
   /** The Apps page's Spaces in the order drawn: the frequent row, then the rest. */
-  const appsTiles = () => cdp.eval("[...document.querySelectorAll('.mb-phonepage .pp-tile')].map((t) => t.dataset.space)")
+  const appsTiles = () => cdp.eval("[...document.querySelectorAll('.mb-phonepage .pp-tile[data-space]')].map((t) => t.dataset.space)")
   /** Ids of every Space, the dock's first (list order), then the Apps page's. Ends on Home when it had to open that page. */
   async function allSpaceIds() {
     const list = await waitDock()
@@ -1429,8 +1429,16 @@ const tabCountText = (list) => {
     await tapEl(rowExpr('E2E Session One'))
     assert.ok(await h.waitPage(cdp, `(${nav}) === 'detail'`, 8000), 'the session did not reopen')
     await h.pause(600)
+    await cdp.eval(`(() => {
+      window.__swipeTrace = []
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+        window.addEventListener(type, e => window.__swipeTrace.push([type, e.changedTouches[0]?.clientX, e.target.tagName, document.querySelector('.mb-body')?.dataset.drag]), { capture: true, passive: true, once: true })
+      }
+    })()`)
     h.adb('shell', 'input', 'swipe', String(wv.left + 150), String(wv.cy), String(wv.right - 100), String(wv.cy), '200')
-    assert.ok(await h.waitPage(cdp, `(${nav}) === 'list'`, 5000), 'swiping right on the main view did not return to the list')
+    const returned = await h.waitPage(cdp, `(${nav}) === 'list'`, 5000)
+    if (!returned) console.log('swipe trace', await cdp.eval('JSON.stringify(window.__swipeTrace)'))
+    assert.ok(returned, 'swiping right on the main view did not return to the list')
     await h.pause(600)
     // system back on the list = the first level of a Space that is not Home: it leads Home, the app stays in front
     h.key(4)
@@ -1500,6 +1508,19 @@ const tabCountText = (list) => {
     h.key(4)
     assert.ok(await h.waitPage(cdp, "!document.querySelector('[data-units-sheet]')", 5000), 'the Unit sheet did not close')
     assert.ok((await h.waitNodes((l) => h.byId(l, 'nativeChrome.bar'), { timeout: 6000 })).hit, 'the bar did not return after the Unit sheet')
+  })
+
+  await check('quick access: Projects and native Back preserve the Apps page', async () => {
+    await goHome()
+    await openPhonePage('apps')
+    await tapEl("document.querySelector('[data-quick=projects]')")
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('dialog[open][data-quick-page=projects] input')", 8000), 'Projects did not open')
+    await h.pause(600)
+    shot('quick-projects')
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-phonepage [data-quick=projects]') && !document.querySelector('dialog[open]')", 5000), 'Back did not return to Apps')
+    await waitDock()
+    await goHome()
   })
 
   await check('keyboard: the focused composer stays visible above the keyboard', async () => {
@@ -1673,7 +1694,7 @@ const tabCountText = (list) => {
     const places = (l) => dockCells(l).map((n) => n.bounds).join(' ')
     const homePlaces = places(ui())
     const others = ids.filter((id) => !['home', 'tangu', 'amadeus'].includes(id))
-    const sections = () => cdp.eval("JSON.stringify([...document.querySelectorAll('.mb-phonepage .pp-section')].map((s) => ({ title: s.querySelector('.pp-section-title')?.textContent || '', tiles: [...s.querySelectorAll('.pp-tile')].map((t) => t.dataset.space) })).filter((s) => s.tiles.length))").then(JSON.parse)
+    const sections = () => cdp.eval("JSON.stringify([...document.querySelectorAll('.mb-phonepage .pp-section')].map((s) => ({ title: s.querySelector('.pp-section-title')?.textContent || '', tiles: [...s.querySelectorAll('.pp-tile[data-space]')].map((t) => t.dataset.space) })).filter((s) => s.tiles.length))").then(JSON.parse)
     await openPhonePage('apps')
     list = ui()
     assert.equal(textOf(list, 'nativeChrome.title'), '应用')

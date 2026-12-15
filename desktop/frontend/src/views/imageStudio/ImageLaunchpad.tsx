@@ -3,7 +3,7 @@ import { FolderOpen, Image as ImageIcon, Images, Plus, Search, SearchX } from 'l
 import { useI18n } from '../../i18n'
 import { EmptyState } from '../../components/EmptyState'
 import { formatListTime } from '../../format/time'
-import { useImageStudio } from '../../stores/imageStudioStore'
+import { restoreStudioProject, useImageStudio } from '../../stores/imageStudioStore'
 import { ImageThumbnail } from './LayerPreview'
 import { importProject } from './files'
 import { boardItems, coverImages, imageSize, type ImageBoard } from './model'
@@ -37,9 +37,7 @@ export function ImageLaunchpad() {
   const restore = async (file: File) => {
     setBusy(true); setError('')
     try {
-      const imported = await importProject(file)
-      const id = useImageStudio.getState().create(imported.name)
-      useImageStudio.getState().update(id, board => ({ ...imported, id: board.id }))
+      await restoreStudioProject(() => importProject(file))
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
   return <div className="csl-launchpad ims-launch"><div className="csl-inner"><main className="csl-catalog">

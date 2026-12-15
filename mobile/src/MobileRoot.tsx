@@ -16,6 +16,7 @@ import { App as CapApp } from '@capacitor/app'
 import { useApp } from '@/stores/appStore'
 import { useTheme, useVisualTheme } from '@/stores/themeStore'
 import { useBootstrap } from '@/stores/bootstrap'
+import { QuickHost } from './quickAccess'
 import { SettingsModal } from '@/components/SettingsModal'
 import { MarketModal } from '@/components/MarketModal'
 import { PluginOnboardingHost } from '@/components/PluginOnboardingModal'
@@ -318,6 +319,7 @@ export function MobileRoot() {
           返回键也不归它管 —— 挂断只走条上的按钮。设置 / 商店这类整屏页(z 50)盖在它上面,电话不断。 */}
       {callLayer && <VoiceCallBar params={callLayer} onClose={() => openCallLayer(null)} />}
 
+      <QuickHost />
       <AnimatePresence>
         {a.achievementsOpen && (
           <motion.div

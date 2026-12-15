@@ -224,6 +224,12 @@ async function stubApi(page, unknown) {
     if (m === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } })
     if (p.endsWith('/auth/me')) return json({ username: 'stage', id: 'stage' })
     if (p.endsWith('/health')) return json({ ok: true, sandbox: 'stage' })
+    // The cloud engine rejects host-only APIs. Only the explicit phone fixture answers them.
+    if (p.endsWith('/agent/special/muse/triggers') || p.endsWith('/agent/special/automation/executions')) {
+      if (!p.includes('/units/00000000-0000-4000-8000-000000000001/proxy/engine/') || m !== 'GET') return route.fulfill({ status: 404, body: '{}' })
+      return p.endsWith('/triggers') ? json({ triggers: [{ id: 'stage', desc: '周报', enabled: true, cond: { type: 'manual' } }] })
+        : json({ executions: [{ id: 'run', trigger_id: 'stage', status: 'done', steps: [{ type: 'notify', ok: true, summary: '已发送' }] }] })
+    }
     if (p.endsWith('/agent/special/config')) return json({})
     if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: AGENTS })
     if (p.endsWith('/agent/projects') && m === 'GET') return json({ projects: PROJECTS })
@@ -489,6 +495,153 @@ const SCENES = {
       ['the Chats cell is Tangu: its list level is called 对话 and the cell is selected there', atChats.title === '对话' && cells(atChats).includes('tangu:对话*'), `${atChats.title} | ${cells(atChats)}`],
       ['a Space reached through Apps (calendar) lights the Apps cell', calSpace === 'calendar' && cells(atCal).includes('@apps:应用*'), `${calSpace} | ${cells(atCal)}`],
     ]
+  },
+  'quick-links': async (page) => {
+    const rows = []
+    await stage.space(page, 'amadeus')
+    await seedInbox(page)
+    const quick = async key => {
+      await stage.space(page, '@apps')
+      await page.locator('[data-quick=' + key + ']').tap({ timeout: 5000 })
+      await page.locator('dialog[open] .pp-section').first().waitFor({ timeout: 5000 })
+    }
+    await quick('projects')
+    await page.locator('dialog input').fill('发版')
+    await page.locator('dialog [data-row=st-1]').tap({ timeout: 5000 })
+    await page.waitForTimeout(950)
+    const session = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    rows.push(['project → correct chat', session === 'st-1' && await stage.nav(page) === 'detail', session])
+    await quick('activity')
+    await page.locator('dialog [data-row=letter]').first().tap({ timeout: 5000 })
+    await page.waitForTimeout(950)
+    const id = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useInbox.getState().selectedId, moduleUrl('../desktop/frontend/src/stores/inboxStore.ts'))
+    rows.push(['mail → detail', !!id && await shellSpace(page) === 'inbox' && await stage.nav(page) === 'detail', id])
+    await quick('creations')
+    await page.locator('dialog [data-row=luoshu-draft]').tap({ timeout: 5000 })
+    await page.waitForTimeout(1700)
+    const found = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).usePageStore.getState().pages.filter(p => p.startsWith('Luoshu-')), moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
+    rows.push(['only one new Luoshu note, in editor', found.length === 1 && await stage.nav(page) === 'detail', JSON.stringify(found)])
+    await quick('creations')
+    rows.push(['Luoshu draft returns to list', await page.locator('dialog [data-row=draft]').count() === 1, 'draft list'])
+    await page.locator('.pp-quick header button').first().tap()
+    await stage.space(page, 'home')
+    return rows
+  },
+  'quick-wide': async (page) => {
+    const rows = []
+    try {
+      for (const viewport of [{ width: 914, height: 411 }, { width: 1280, height: 800 }, { width: 320, height: 680 }]) {
+        await page.setViewportSize(viewport)
+        await page.waitForTimeout(350)
+        const start = Date.now()
+        await page.evaluate(async url => { (await import(/* @vite-ignore */ url)).useCommandStore.getState().run('mobile-quick-projects') }, moduleUrl('../lcl/engine/commandRegistry.ts'))
+        const panel = page.locator('dialog[data-quick-page=projects]')
+        await panel.locator('input').waitFor({ timeout: 5000 })
+        const elapsed = Date.now() - start
+        await panel.evaluate(d => Promise.allSettled(d.getAnimations().map(a => a.finished)))
+        const fit = await panel.evaluate(d => d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().right <= innerWidth + 1)
+        await page.screenshot({ path: path.join(OUT, 'quick-' + viewport.width + '.png') })
+        await panel.locator('header button').first().tap()
+        rows.push(['command opens Projects at ' + viewport.width, fit, elapsed + ' ms to input'])
+      }
+    } finally { await page.setViewportSize(SCREEN) }
+    return rows
+  },
+  'quick-canvas': async (page) => {
+    await openChat(page, '发版说明草稿')
+    await page.evaluate(async url => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = '#568275'
+      ctx.fillRect(0, 0, 300, 150)
+      const file = { name: 'stage.png', mime: 'image/png', dataUrl: c.toDataURL() }
+      useApp.setState(s => ({ messagesBySession: { ...s.messagesBySession, 'st-1': [...s.messagesBySession['st-1'], {
+        id: 'canvas-stage', role: 'assistant', content: '图片', status: 'done', displayFiles: [file],
+      }] } }))
+    }, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    await page.locator('.inline-set-link').last().tap({ timeout: 5000 })
+    const board = page.locator('[data-creation=full] .creation-board')
+    await board.locator('.ims-layer').waitFor({ timeout: 6000 })
+    const rect = await board.locator('.ims-stage').boundingBox()
+    const tools = await board.locator('.ims-toolbar').first().boundingBox()
+    if (tools.y < 80) throw Error('canvas tools hidden under native chrome: ' + JSON.stringify(tools))
+    await board.locator('.ims-toolbar').last().locator('button').first().tap()
+    await page.screenshot({ path: path.join(OUT, 'quick-edit.png') })
+    await board.locator('.ims-primary').tap()
+    await page.waitForFunction(() => document.querySelector('.mb-shell')?.dataset.space === 'image-studio', null, { timeout: 5000 })
+    await stage.space(page, '@apps')
+    await page.locator('[data-quick=creations]').tap()
+    await page.locator('[data-row=board]').filter({ hasText: 'stage' }).first().waitFor({ timeout: 4000 })
+    const stored = await page.evaluate(async ([storeUrl, storageUrl, targetUrl]) => {
+      const { useImageStudio, switchMobileStudio } = await import(/* @vite-ignore */ storeUrl)
+      const { boardStorage } = await import(/* @vite-ignore */ storageUrl)
+      const { accountStorageId } = await import(/* @vite-ignore */ targetUrl)
+      const account = accountStorageId()
+      await useImageStudio.getState().flush()
+      const id = useImageStudio.getState().activeId
+      switchMobileStudio('stage-other')
+      await useImageStudio.getState().hydrate()
+      const hidden = !Object.keys(useImageStudio.getState().boards).length
+      switchMobileStudio(account)
+      await useImageStudio.getState().hydrate()
+      return !!account && hidden && useImageStudio.getState().boards[id]?.images[0]?.rotation === 90 &&
+        !(await boardStorage(undefined).loadBoards()).some(b => b.id === id)
+    }, [moduleUrl('../desktop/frontend/src/stores/imageStudioStore.ts'), moduleUrl('../desktop/frontend/src/views/imageStudio/storage.ts'), moduleUrl('../desktop/frontend/src/services/engine/targets.ts')])
+    if (!stored) throw Error('rotation not saved or board crossed an account boundary')
+    await page.locator('.pp-quick header button').first().tap()
+    await stage.space(page, 'home')
+    return [['canvas: rotate a local image, collect, find it again', rect.height > 100 && rect.width <= SCREEN.width + 1, JSON.stringify(rect)]]
+  },
+  'quick-access': async (page) => {
+    await stage.space(page, 'home')
+    await stage.space(page, '@apps')
+    const rows = []
+    await seedInbox(page)
+    for (const key of ['projects', 'activity', 'creations', 'automation']) {
+      await page.locator('[data-quick="' + key + '"]').tap({ timeout: 5000 })
+      const dialog = page.locator('dialog[data-quick-page="' + key + '"]')
+      await dialog.locator('.pp-section, select').first().waitFor({ timeout: 5000 })
+      if (key === 'automation') {
+        await dialog.getByText(/云端不提供自动化/).waitFor({ timeout: 3000 })
+        const phoneId = await page.evaluate(async url => {
+          const phone = await import(/* @vite-ignore */ url)
+          window.__stage.prevHost = window.tangu.localEngine
+          window.__stage.prevEngine = phone.usePhoneEngine.getState().state
+          window.tangu.localEngine = {}
+          phone.setPhoneEngineState({ available: true, configured: true, installed: true, engine: 'running' })
+          return phone.PHONE_ENGINE_ID
+        }, moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts'))
+        await dialog.locator('select').selectOption(phoneId, { timeout: 3000 })
+        await dialog.getByText(/周报.*已完成/).tap({ timeout: 5000 })
+        await dialog.getByText('已发送').waitFor({ timeout: 3000 })
+      }
+      if (key === 'activity') await dialog.locator('input[type=checkbox]').tap()
+      if (key === 'projects') {
+        await dialog.locator('input').fill('发版')
+        await dialog.getByText('发版说明草稿').waitFor({ timeout: 3000 })
+      }
+      if (key === 'activity') await dialog.locator('[data-row=letter]').first().waitFor({ timeout: 3000 })
+      await dialog.evaluate(d => Promise.allSettled(d.getAnimations().map(a => a.finished)))
+      const fits = await dialog.evaluate(d => d.scrollWidth <= d.clientWidth + 1)
+      await page.screenshot({ path: path.join(OUT, 'quick-' + key + '.png') })
+      if (key === 'automation') {
+        await dialog.locator('select').selectOption('')
+        if (await dialog.getByText('已发送').count()) throw Error('previous device visible')
+        await page.evaluate(async url => {
+          const phone = await import(/* @vite-ignore */ url)
+          window.tangu.localEngine = window.__stage.prevHost
+          phone.setPhoneEngineState(window.__stage.prevEngine)
+        }, moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts'))
+      }
+      const taken = await page.evaluate(() => !window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe: true } })))
+      const stayed = await dialog.isVisible()
+      await page.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
+      await dialog.waitFor({ state: 'hidden', timeout: 3000 })
+      rows.push([key + ': fits, probe leaves it open and Back returns to Apps', fits && taken && stayed && await page.locator('[data-page=apps]').isVisible(), String(fits)])
+    }
+    await stage.space(page, 'home')
+    return rows
   },
   'apps-page': async (page) => {
     await stage.space(page, 'home')
@@ -1268,6 +1421,7 @@ const SCENES = {
     return rows
   },
   'notes-list': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
     await stage.space(page, 'tangu'); await chip(page, 'all')
     await stage.space(page, 'amadeus')
     await seedNotes(page)
@@ -2229,7 +2383,7 @@ async function main() {
     await ctx.addInitScript((dark) => {
       try {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
-        localStorage.setItem('forsion_token', 'stage')
+        localStorage.setItem('forsion_token', 'stage.' + btoa(JSON.stringify({ sub: 'stage' })) + '.fixture')
         localStorage.setItem('amadeus_vault_mode', 'local')
         if (dark) localStorage.setItem('forsion_theme', 'dark')
       } catch { /* private mode */ }

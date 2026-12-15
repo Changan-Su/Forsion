@@ -6,6 +6,7 @@ import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contrac
 import { appendReviewDraft, setDraftField, useDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
+import { isPhoneRef } from '../services/engine/phoneEngine'
 import { useCreationDesk } from './chat2/useCreationDesk'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
@@ -398,7 +399,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 否则 appStore 本身没变化时 React 不会重渲染选择器。
   const amadeusRoot = usePageStore((state) => state.vaultRoot)
   // 会话在别的电脑上(桌面作为调用方):这台电脑的笔记库 / 文件夹都不属于它的工作范围,也不许把本机路径写进那台的会话配置
-  const sessionElsewhere = useComposerRef(activeId).kind === 'unit'
+  const sessionRef = useComposerRef(activeId)
+  const sessionElsewhere = sessionRef.kind === 'unit'
 
   // 主区划线后交给侧栏的引用可能先于 chat-panel 挂载；目标承载一出现就消费，其他 ChatView 不碰。
   useEffect(() => {
@@ -987,11 +989,12 @@ export function ChatView({ leaf, params }: ViewProps) {
     toggle: () => setExpandedRun(expandedRun === activeRun ? undefined : activeRun),
   } : null, [canExpand, activeRun, expandedRun])
   useEffect(() => { if (!operation?.expanded) setExpandedRun(undefined) }, [operation])
-  const creation = useCreationDesk(deskTakesFiles && !activityChat && followActive && leaf.loc === 'main' && !params.miniSurface && !params.readOnly
-    && !canvasOn && !sessionElsewhere && !window.tangu?.remoteCaller && !window.tangu?.mobile && activeId
+  const phoneCanvas = !!window.tangu?.mobile && !params.childSurface && !studioChat && ownerSpace === 'tangu' && isActiveSpace
+  const creation = useCreationDesk((window.tangu?.mobile ? phoneCanvas : deskTakesFiles) && !activityChat && followActive && leaf.loc === 'main' && !params.miniSurface && !params.readOnly
+    && !canvasOn && (!sessionElsewhere || (phoneCanvas && isPhoneRef(sessionRef))) && !window.tangu?.remoteCaller && activeId
     && !childSelections[activeId] && !showReview && !operation?.expanded ? activeId : null)
   const occupied = deskOpenNow || !!humanOpen
-  const full = !!creation.current && (creation.expanded || !creationFits || occupied)
+  const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
@@ -1452,7 +1455,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       </div>}
       </div>
       {creation.current && <ErrorBoundary key={'creation:' + creation.current.key}>
-        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={creationFits && !occupied} /></Suspense>
+        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={!phoneCanvas && creationFits && !occupied} /></Suspense>
       </ErrorBoundary>}
       {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
       {deskEnabled && (!creation.current || occupied) && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (

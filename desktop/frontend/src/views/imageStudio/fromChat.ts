@@ -1,4 +1,5 @@
-import { getView, useSpaceStore, WINDOW_SPACE_ID } from '@lcl/engine'
+import { chatCanvasAvailable } from '../../useCanvasEntry'
+import { setActiveSpace, getView, useSpaceStore, WINDOW_SPACE_ID } from '@lcl/engine'
 import { imageInTangu } from '../../spaceLanding'
 import { useApp } from '../../stores/appStore'
 import { useImageStudio } from '../../stores/imageStudioStore'
@@ -24,7 +25,7 @@ export async function saveChatCanvas(sid: string, images: StudioImage[], active:
 
 async function openChatBoard(sessionId: string, source: Input[] | { images: StudioImage[]; active(): boolean }): Promise<boolean> {
   const inputs = Array.isArray(source) ? source : source.images
-  if (!inputs.length || !imageInTangu()) return false
+  if (!inputs.length || !chatCanvasAvailable()) return false
   const owner = useSpaceStore.getState().activeSpaceId
   try {
     const studio = useImageStudio.getState()
@@ -52,7 +53,7 @@ async function openChatBoard(sessionId: string, source: Input[] | { images: Stud
         const item = await makeImage(blob, inputs[i].name, 'import')
         images.push({ ...item, ...imageBox(item.width, item.height, images) })
       }
-    if ((canvas && !canvas.active()) || !imageInTangu() || !getView('image-studio') || owner !== useSpaceStore.getState().activeSpaceId) return false
+    if (studio.create !== useImageStudio.getState().create || (canvas && !canvas.active()) || !chatCanvasAvailable() || !getView('image-studio') || owner !== useSpaceStore.getState().activeSpaceId) return false
     let id = find()?.id
     if (!id) {
       id = studio.create(inputs[0].name.replace(/\.[^.]+$/, '') || translate('imageStudio.untitled'))
@@ -65,7 +66,8 @@ async function openChatBoard(sessionId: string, source: Input[] | { images: Stud
       return true
     }
     studio.open(id)
-    openTanguPage('image-studio')
+    if (imageInTangu()) openTanguPage('image-studio')
+    else setActiveSpace('image-studio')
     return true
   } catch {
     useApp.getState().toast(translate('viewer.canvasFailed'), true)
