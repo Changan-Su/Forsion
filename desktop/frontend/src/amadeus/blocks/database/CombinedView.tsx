@@ -93,12 +93,15 @@ export function CombinedView({ placement, Menu, embedded, context, self, spec, s
   const { card, point, mine } = useBinding()
   const today = useBoundDay(!!card?.opts.dashRange)
   const config = card || shared ? spec : { ...spec, ...local }
-  const input = useInputs(context, config.sources, !!draft)
-  const tables = new Map(input.databases.map(db => ['db:' + db.path, db]))
+  // Looking up source names must not reset live rows, selection or scroll.
+  const input = useInputs(context, config.sources, false)
+  const directory = useInputs(context, [], !!draft)
+  const databases = draft ? directory.databases : input.databases
+  const tables = new Map(databases.map(db => ['db:' + db.path, db]))
   const labels = new Map<string, string>([
     ['self', self.name || self.path], ['tasks', t('待办', 'Tasks')], ['calendar', t('日历', 'Calendar')],
   ])
-  for (const db of input.databases) if (db.path !== self.path) labels.set('db:' + db.path, db.name || db.path)
+  for (const db of databases) if (db.path !== self.path) labels.set('db:' + db.path, db.name || db.path)
   for (const [id, feed] of providers) labels.set(id, feed.title)
   const discover = !!draft || config.sources.some(id => id.startsWith('plugin:core-activity:agent-'))
   useEffect(() => {
@@ -278,34 +281,34 @@ export function CombinedView({ placement, Menu, embedded, context, self, spec, s
     inspect('')
   }
   const sourceDetails = (id: string) => {
-        const db = id === 'self' ? self : tables.get(id)
-        const checked = draft?.includes(id)
-        const mapping = fields.find(m => m.source === id)
-        const hint = db ? db.path + ' · ' + db.rows.length + (db.kind === 'notes' ? t(' 条 · 笔记只读',' rows · notes read-only') : t(' 条 · 表格',' rows · table'))
-          : id === 'tasks' ? t('待办表及带 @todo 或 @日期 的任务，普通复选框不计入','Task tables and tasks tagged @todo or @date. Plain checkboxes excluded.')
-          : id === 'calendar' ? t('可见日历和带日期的笔记事项，订阅只读','Visible calendars and dated notes. Subscriptions read-only.')
-          : id.startsWith('plugin:') ? t('插件 · 只读','Plugin · read-only') : id
-        return <>
-          <small>{hint}</small>
-          {db && checked && <details>
-            <summary>{t('字段映射','Field mapping')}</summary>
-            {(['title','date','done'] as const).map(role => {
-              const choices = fieldChoices(db, role)
-              const value = mapping?.[role] ?? ''
-              return <label key={role}>{role === 'title' ? t('标题','Title') : role === 'date' ? t('日期','Date') : t('完成','Done')}
-                <select value={value} onChange={e => {
-                  const next = { ...mapping, source: id, [role]: e.target.value || undefined }
-                  mapFields([...fields.filter(m => m.source !== id), next])
-                }}>
-                  <option value="">{t('自动','Automatic')}</option>
-                  {value && !choices.some(c => c.id === value) && <option value={value}>{t('字段不可用','Missing field')}</option>}
-                  {choices.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
-                </select>
-              </label>
-            })}
-            <small>{db.kind === 'table' && t('合并待办或日历时优先使用其原始字段。','Merged tasks and calendar entries use their original fields first.')}</small>
-          </details>}
-        </>
+    const db = id === 'self' ? self : tables.get(id)
+    const checked = draft?.includes(id)
+    const mapping = fields.find(m => m.source === id)
+    const hint = db ? db.path + ' · ' + db.rows.length + (db.kind === 'notes' ? t(' 条 · 笔记只读',' rows · notes read-only') : t(' 条 · 表格',' rows · table'))
+      : id === 'tasks' ? t('待办表及带 @todo 或 @日期 的任务，普通复选框不计入','Task tables and tasks tagged @todo or @date. Plain checkboxes excluded.')
+      : id === 'calendar' ? t('可见日历和带日期的笔记事项，订阅只读','Visible calendars and dated notes. Subscriptions read-only.')
+      : id.startsWith('plugin:') ? t('插件 · 只读','Plugin · read-only') : id
+    return <>
+      <small>{hint}</small>
+      {db && checked && <details>
+        <summary>{t('字段映射','Field mapping')}</summary>
+        {(['title','date','done'] as const).map(role => {
+          const choices = fieldChoices(db, role)
+          const value = mapping?.[role] ?? ''
+          return <label key={role}>{role === 'title' ? t('标题','Title') : role === 'date' ? t('日期','Date') : t('完成','Done')}
+            <select value={value} onChange={e => {
+              const next = { ...mapping, source: id, [role]: e.target.value || undefined }
+              mapFields([...fields.filter(m => m.source !== id), next])
+            }}>
+              <option value="">{t('自动','Automatic')}</option>
+              {value && !choices.some(c => c.id === value) && <option value={value}>{t('字段不可用','Missing field')}</option>}
+              {choices.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
+            </select>
+          </label>
+        })}
+        <small>{db.kind === 'table' && t('合并待办或日历时优先使用其原始字段。','Merged tasks and calendar entries use their original fields first.')}</small>
+      </details>}
+    </>
   }
   const warning = draft && (shared && fields.some(m => draft.includes(m.source) && (m.title || m.date || m.done)) &&
         <small>{t('共享字段映射需要 v4，旧版无法打开此表。','Shared field mappings require v4. Older clients cannot open the file.')}</small>)

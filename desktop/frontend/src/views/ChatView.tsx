@@ -864,13 +864,18 @@ export function ChatView({ leaf, params }: ViewProps) {
     readReceiptCleanup.current = el && activeId && !params.readOnly ? trackChatReadReceipt(el, activeId) : null
   }, [activeId, params.readOnly])
   const chatColRef = useRef<HTMLDivElement>(null)
-  // The sidebar tween changes the width every frame. Only crossing the Desk
-  // breakpoint can change card placement; keep pixel values out of ChatView state.
+  // The sidebar tween changes the width every frame. Only crossing a layout
+  // breakpoint changes placement; keep pixel values out of ChatView state.
   const [deskFits, setDeskFits] = useState(true)
+  const [creationFits, setCreationFits] = useState(true)
   useEffect(() => {
     const el = chatViewRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(([entry]) => setDeskFits(toolCardDeskFits(entry.contentRect.width)))
+    const ro = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      setDeskFits(toolCardDeskFits(width))
+      setCreationFits(Math.round(width) >= 940)
+    })
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
@@ -986,7 +991,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     && !canvasOn && !sessionElsewhere && !window.tangu?.remoteCaller && !window.tangu?.mobile && activeId
     && !childSelections[activeId] && !showReview && !operation?.expanded ? activeId : null)
   const occupied = deskOpenNow || !!humanOpen
-  const full = !!creation.current && (creation.expanded || chatViewW < 940 || occupied)
+  const full = !!creation.current && (creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
@@ -1447,7 +1452,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       </div>}
       </div>
       {creation.current && <ErrorBoundary key={'creation:' + creation.current.key}>
-        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={chatViewW >= 940 && !occupied} /></Suspense>
+        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={creationFits && !occupied} /></Suspense>
       </ErrorBoundary>}
       {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
       {deskEnabled && (!creation.current || occupied) && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
