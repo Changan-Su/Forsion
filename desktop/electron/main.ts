@@ -147,6 +147,7 @@ import { createAppRefs } from './appRefs'
 import { createAppRefHotkey, frontToAppRef, hotkeyToAccelerator, HOTKEY_GESTURES } from './appRefHotkey'
 import { normalizeAppRef, type AppRef } from '../shared/appRefs'
 import { focusWinWindowFromOwner, winAppIdOf, type WinRunOpts } from './appRefsWin'
+import { createWinHotkeyActivation } from './appRefsWinHotkey'
 import { appIconDataUrls } from './appIcons'
 import { chooseSide, makeRoom, panelRectFor, startDockFollow, DOCK_PANEL_WIDTH, DOCK_PANEL_MIN_WIDTH, DOCK_PANEL_MIN_HEIGHT, normalizeProbe } from './appDock'
 import { normalizeDockCandidates, normalizeDockSelection, normalizeDockWindow, type DockState, type DockWindow } from '../shared/appDock'
@@ -2049,6 +2050,11 @@ function present(win: BrowserWindow): void {
   else { win.show(); win.focus() }
 }
 
+function restoreAndPresent(win: BrowserWindow): void {
+  if (win.isMinimized()) win.restore()
+  present(win)
+}
+
 /** 台架的大窗(主窗 / 独立窗)压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
  *  窗口照样盖在用户正在用的 App 上面;压下去之后它仍然可见,isVisible / 截图 / 点击 / 动画帧照常
  *  (仪器 npm run check:quietfocus 读系统窗口列表里的层级)。子窗(浮动面板)跟随父窗;Mini / App Dock /
@@ -2246,7 +2252,7 @@ function setWholeUnitMinimumWidth(win: BrowserWindow, wholeUnit: boolean): void 
   if (!wholeUnit) fitMainWindowToMinimumWidth(win)
 }
 
-function createWindow(): void {
+function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // Windows/Linux 默认会渲染 File/Edit/View/Window 菜单条;macOS 菜单在系统栏(不在窗口内)。
   // 置空菜单让 Windows/Linux 与 macOS 观感一致(无窗口内菜单条);文本框的复制/粘贴等由 Chromium 原生处理,不依赖菜单。
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
@@ -2277,11 +2283,14 @@ function createWindow(): void {
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
-  mainWindow.once('ready-to-show', () => {
+  const created = mainWindow
+  // An explicit shortcut has a short-lived Windows foreground source. Hand it off once the HWND exists.
+  presentEarly?.(created)
+  created.once('ready-to-show', () => {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
-    if (mainWindow && !mainWindow.isDestroyed()) present(mainWindow)
+    if (!presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
   })
 
   {
@@ -2387,6 +2396,7 @@ function loadRendererWith(win: BrowserWindow, params: Record<string, string>): v
 // 启动流程建主窗之前不建窗:那时 IPC 还没登记完、内置包可能还没播种(首次启动的 npm 预取最多等 10 秒,
 // 用户这时多半会再点一次图标 → second-instance)。主窗由启动流程自己建,唤起请求那时自然满足。
 let startupWindowGate = true
+let startupMainPresentation: ((win: BrowserWindow) => void) | undefined
 /** 召回主窗:隐藏则显示、最小化则还原、销毁则重建。托盘/通知/单实例/activate 共用。 */
 /** before-quit fired since the unattended install's commit point (beginQuit resets it): its hand-off watchdog reads it.
  *  A flag, not a listener added afterwards: quitAndInstall may call app.quit() synchronously, before anyone could subscribe. */
@@ -2427,13 +2437,16 @@ async function readVoiceCallActive(): Promise<boolean | null> {
   } catch { return null } finally { if (timer) clearTimeout(timer) }
 }
 
-function showMainWindow(): void {
+function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
   mainRequested = true
   hideMainOnLaunch = false
-  if (!mainWindow || mainWindow.isDestroyed()) { if (!startupWindowGate) createWindow(); return }
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  present(mainWindow)
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (startupWindowGate) startupMainPresentation = presentEarly
+    else createWindow(presentEarly)
+    return
+  }
+  (presentEarly ?? restoreAndPresent)(mainWindow)
 }
 
 // ══ 卫星窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ════════
@@ -5530,6 +5543,10 @@ app.whenReady().then(async () => {
     // 问到一半用户换了键:那次作废(新手势要的版本可能更高,换键时已重置,会按新的再问)
     void desktopPermissions.updateHelperForHotkey(mainLocale(), g.version, () => appRefGesture === g).then((r) => { if (r === 'busy' && appRefGesture === g) appRefHelperAsked = false })
   }
+  const winHotkeyActivation = process.platform === 'win32' && MACHINE_OWNER && !QUIET_WINDOWS
+    ? createWinHotkeyActivation({ ownPid: process.pid })
+    : null
+  app.once('will-quit', () => winHotkeyActivation?.setEnabled(false))
   const appRefHotkey = createAppRefHotkey({
     target: async () => {
       if (process.platform === 'darwin') return { path: helperSocketPath() } // 只连已经在听的,绝不为这个拉起助手(会带出权限框)
@@ -5539,29 +5556,40 @@ app.whenReady().then(async () => {
     },
     ownPid: process.pid,
     onOutdated: () => { appRefHelperOutdated = true; askAppRefHelperUpdate() },
-    onFire: (front) => fireAppRef(front),
+    onFire: fireAppRef,
   })
   /** front = 助手报的最前面的窗口;null = 没有(普通组合键那条路,或助手判断不出来)→ 自己问一次「Forsion 后面最前的是谁」。 */
-  function fireAppRef(front: Record<string, unknown> | null): void {
+  function fireAppRef(front: Record<string, unknown> | null, firedAt?: number | null): void {
     void (async () => {
       const win = process.platform === 'win32'
-      // Windows 的标识由 exe 路径算;算不出来(商店应用挂在外框进程名下)或助手没报出窗口 → 趁自己还没到前台,问一次「最前面是谁」
+      const windowsGesture = win && firedAt !== undefined
+      // Windows 助手的标识由 exe 路径算。商店应用等无法直接解析时，仍按事件中的原句柄查找。
       const hit = front ? frontToAppRef(front, win ? (f) => winAppIdOf(String(f.path || f.exe || '')) : undefined) : null
-      const ref = hit?.ref ?? await appRefs.frontmost(false).catch(() => null)
+      const ref = hit?.ref ?? (windowsGesture && 'observedWindow' in appRefs
+        ? await appRefs.observedWindow(front)
+        : await appRefs.frontmost(false).catch(() => null))
       if (!ref) return
       if (hit && ref.kind === 'window') appRefs.remember(ref.id, ref.name, hit.pid, hit.windowId)
-      if (!QUIET_WINDOWS) app.focus({ steal: true })
+      // Registered accelerators receive a Windows hotkey message. The helper's modifier gesture does not,
+      // so Windows only gets the guarded native request to activate Forsion while the same source is foreground.
+      let presentWindow: ((window: BrowserWindow) => void) | undefined
+      if (windowsGesture && !QUIET_WINDOWS) {
+        presentWindow = (window) => {
+          const handle = window.getNativeWindowHandle()
+          const hwnd = handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE()
+          void winHotkeyActivation?.focus(hwnd, front, firedAt)
+        }
+      } else if (!QUIET_WINDOWS) app.focus({ steal: true })
       // 送到用户最后在用的那个 Forsion 窗口,只认放得下输入框的(独立窗 / Mini / App Dock);设置浮窗之类回主窗
       const w = lastFocusedWindow
       const last = w && !w.isDestroyed() && (isMiniWindow(w) || w === dockWindow || [...detachedWindows.values()].includes(w)) ? w : null
       if (last) {
-        if (last.isMinimized()) last.restore()
-        present(last)
+        (presentWindow ?? restoreAndPresent)(last)
         last.webContents.send('appRefs:hotkey', ref)
         return
       }
       const fresh = !mainWindow || mainWindow.isDestroyed()
-      showMainWindow()
+      showMainWindow(presentWindow)
       // 主窗关着:页面还没起来,先存着,渲染层装好快捷键时来取(取的时候没有输入框就开新会话)
       if (fresh) pendingAppRefHotkey = { ref, at: Date.now() }
       else mainWindow?.webContents.send('appRefs:hotkey', ref)
@@ -5584,6 +5612,7 @@ app.whenReady().then(async () => {
     const next = Object.hasOwn(HOTKEY_GESTURES, hk) ? HOTKEY_GESTURES[hk] : null
     if (next !== appRefGesture) { appRefHelperAsked = false; appRefHelperOutdated = false }
     appRefGesture = next
+    winHotkeyActivation?.setEnabled(next !== null)
     appRefHotkey.setGesture(next?.gesture ?? null)
     appRefWantedAccel = next ? null : hotkeyToAccelerator(hk)
     syncAppRefAccelerator()
@@ -6863,7 +6892,8 @@ app.whenReady().then(async () => {
   }
   startupWindowGate = false
   hideMainOnLaunch = (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
-  createWindow()
+  createWindow(startupMainPresentation)
+  startupMainPresentation = undefined
   if (MACHINE_OWNER) restoreMiniWindows()
   if (SANDBOX) {
     startSandboxChild(SANDBOX, {
