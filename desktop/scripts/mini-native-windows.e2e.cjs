@@ -705,7 +705,7 @@ async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,
   const unstable=active.filter(frame=>!frame.stableGeometry)
   const unstablePaint=unstable.filter(frame=>frame.roundedCorners!==4||frame.filledSides!==4||frame.lightInterior<23)
   fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({
-    product:'3aa8e040113b8157f8b8904de9cf514eec56f30a',
+    product:'565ab91099edbae93ab14858905b5f3ff0ba7169',
     before,initial,after,final,expectedLeft,measuredLeft,oldRight,actualBackingRight,titleDx,titleDy,titleDxActual,titleDyActual,
     edgeDx:trace.eastDx,backdrop,events,gapMs,settledMs,trace,settledDom,
     first,beforeEast,resizeFrames,hitMisses,badPaint,unstable,unstablePaint,
