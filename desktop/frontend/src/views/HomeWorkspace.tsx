@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { MuseIcon } from '../components/HomeAgentIcon'
+import { useHomepageClaimed } from '../builtins/homepage'
 import { useBuiltins } from '../builtins'
 import HomeMaintenance, { boardEvent, boardSource } from './HomeMaintenance'
 import { HomeTransfer } from './HomeTransfer'
@@ -19,6 +20,7 @@ import { museAvailable } from '../features/runtime'
 import { homeTarget } from '../services/engine/targets'
 import { listHomeDashboards, readHomeDashboard, saveHomeDashboard, type HomeOwner } from '../services/backendService'
 import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/store/pageStore'
+import { generatePageId } from '@amadeus-shared/compiler/names'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
 import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
@@ -32,6 +34,7 @@ registerMessages({
   'homeFiles.manage': {zh:'管理主页…',en:'Manage home…'},
   'homeFiles.noVersion': {zh:'暂无上一版',en:'No previous version'},
   'homeFiles.failedVersion': {zh:'无法读取上一版',en:'Previous version unavailable'},
+  'homeFiles.startFailed': {zh:'未能打开今日安排，已保留原有主页。',en:'Could not open the daily planner. Your existing homes are unchanged.'},
   'homeFiles.CannotOpenThisHome': { zh: '无法打开此主页，原文件未改动。', en: 'Cannot open this home. The original file is unchanged.' },
   'homeFiles.SaveFailedDownloadA': { zh: '未保存，请在离开前下载副本。', en: 'Save failed. Download a copy before leaving.' },
   'homeFiles.DownloadCopy': { zh: '下载副本', en: 'Download copy' },
@@ -70,7 +73,7 @@ registerMessages({
   'homeFiles.CheckTheEngineFile': { zh: '操作失败。请检查引擎、文件名、重名和原生网格格式。', en: 'Check the engine, file name, duplicates and native grid format.' },
 })
 
-type Destination = { owner: HomeOwner; name: string; slug?:string }
+type Destination = { automatic?: boolean; owner: HomeOwner; name: string; slug?:string }
 // A debounced save can fail after the grid has unmounted. Keep each editor's
 // latest failed revision available in the workspace, isolated by account.
 type Recovery = { account?: string | null; name: string; text: string }
@@ -84,7 +87,7 @@ function useHomeConnection() {
 }
 
 let instance = 0
-function ObjectGrid({ owner, name, slug, fallback }: Destination & { fallback?: ReactNode }) {
+function ObjectGrid({ owner, name, slug, fallback, onMissing }: Destination & { fallback?: ReactNode; onMissing?: () => void }) {
   const { t } = useI18n()
   const [tag, setTag] = useState('')
   const [scope, show] = useState('')
@@ -108,6 +111,7 @@ function ObjectGrid({ owner, name, slug, fallback }: Destination & { fallback?: 
     let timer:ReturnType<typeof setInterval>|undefined
     void (slug ? boardSource(slug,name) : readHomeDashboard(target, owner, name)).then(async file => {
       if (!active) return
+      if (!file && onMissing) { onMissing(); return }
       if (!file) throw Error('Missing dashboard')
       const page = decodeHome(file.text, name, !slug && owner === 'muse')
       const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
@@ -160,7 +164,7 @@ function ObjectGrid({ owner, name, slug, fallback }: Destination & { fallback?: 
       active = false
       if (mounted) disposePageStoreScope(id)
     }
-  }, [name, owner, account, path, vault, canRead,slug,revision])
+  }, [name, owner, account, path, vault, canRead,slug,revision,onMissing])
   if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
@@ -174,11 +178,29 @@ export function MuseDashboard({ fallback }: { fallback: ReactNode }) {
   return <ObjectGrid owner="muse" name={museFile} fallback={fallback}/>
 }
 
-function readDefault(key: string): Destination | null {
+// Missing is the only state eligible for initialization. An explicit classic
+// choice, an unreadable preference and an unavailable provider must never seed.
+const defaultEvent = 'forsion-home-default'
+function subscribeDefault(update: () => void) {
+  window.addEventListener(defaultEvent, update)
+  window.addEventListener('storage', update)
+  return () => {
+    window.removeEventListener(defaultEvent, update)
+    window.removeEventListener('storage', update)
+  }
+}
+function preference(key: string) {
+  try { return localStorage.getItem(key) } catch { return undefined }
+}
+function writeDefault(key: string, value: Destination | null) {
+  localStorage.setItem(key, JSON.stringify(value))
+  window.dispatchEvent(new Event(defaultEvent))
+}
+function readDefault(raw: string | null | undefined): Destination | null {
   try {
-    const d = JSON.parse(localStorage.getItem(key) || 'null')
+    const d = JSON.parse(raw || 'null')
     if (typeof d?.name === 'string' && (d.owner === 'human' || (d.owner === 'muse' && d.name === museFile && museAvailable()))) return d
-  } catch { /* The classic home remains available. */ }
+  } catch { /* Keep the invalid preference untouched. */ }
   return null
 }
 
@@ -200,10 +222,14 @@ function useHomeScope(account: string) {
 }
 
 function useDestination(scope: string, pref: string) {
-  const [initial] = useState(() => readDefault(pref))
-  const selected = useSelection(s => s.scope === scope ? s.value : initial)
+  const raw = useSyncExternalStore(subscribeDefault, () => preference(pref))
+  const claimed = useHomepageClaimed()
+  const saved = readDefault(raw)
+  const local = useSelection(s => s.scope === scope ? s.value : undefined)
+  const choice = local !== undefined ? local : saved
+  const selected = claimed && choice?.automatic ? null : choice
   const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
-  return { muse, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
+  return { muse, saved, needsDefault: raw === null && !claimed && local === undefined, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
 }
 
 export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
@@ -213,7 +239,63 @@ export function HomeWorkspace({ account, children }: { account: string; children
 
 function Workspace({ children, pref, account, scope }: { children: ReactNode; pref: string; account: string; scope: string }) {
   const { t } = useI18n()
-  const { current } = useDestination(scope, pref)
+  const { current, needsDefault, muse } = useDestination(scope, pref)
+  // A confirmed deletion is not a request to recreate the dashboard.
+  // Keep the preference so the reset action remains available.
+  const missing = useCallback(() => useSelection.setState({scope,value:null}), [scope])
+  const connection = useHomeConnection()
+  const accountReady = useApp(s => s.authInfo !== null)
+  const [failed, fail] = useState(false)
+  const [retry, refresh] = useState(0)
+  const title = t('homeFiles.Today')
+  useEffect(() => {
+    if (!needsDefault || connection !== 'ok' || !accountReady) return
+    let active = true
+    const valid = () => active && preference(pref) === null &&
+      useSelection.getState().scope !== scope &&
+      JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())]) === scope
+    fail(false)
+    const target = homeTarget()
+    void (async () => {
+      const names = await listHomeDashboards(target, 'human')
+      if (!valid()) return
+      // Human files share a directory. Only reuse an ID this account created,
+      // never another user's document that happens to have the template title.
+      const starterKey = 'forsion.home.starter.' + JSON.stringify(account)
+      const starter = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
+      if (starter && names.includes(starter.name)) {
+        const file = await readHomeDashboard(target, 'human', starter.name)
+        if (!valid()) return
+        if (!file) throw Error('Home changed')
+        if (file.text.startsWith('---\namadeus_page: ' + starter.id + '\n')) {
+          decodeHome(file.text, starter.name, false)
+          writeDefault(pref, {owner:'human', name:starter.name, automatic:true})
+          return
+        }
+      }
+      let name = title + '.dashboard.md'
+      for (let n = 2; names.some(v => v.toLowerCase() === name.toLowerCase()); n++) name = title + ' ' + n + '.dashboard.md'
+      const id = generatePageId()
+      const text = homeTemplate('today', id, { calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief') })
+      decodeHome(text, name, false)
+      if (!valid()) return
+      try {
+        await saveHomeDashboard(target, 'human', name, text, null)
+      } catch (error) {
+        // A second window can win create-only. Never overwrite its file.
+        if (!valid()) return
+        const winner = await readHomeDashboard(target, 'human', name)
+        const other = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
+        if (!winner || other?.name !== name || !winner.text.startsWith('---\namadeus_page: ' + other.id + '\n')) throw error
+        decodeHome(winner.text, name, false)
+        if (valid()) writeDefault(pref, {owner:'human', name, automatic:true})
+        return
+      }
+      localStorage.setItem(starterKey, JSON.stringify({id,name}))
+      if (valid()) writeDefault(pref, { owner: 'human', name, automatic: true })
+    })().catch(() => { if (valid()) fail(true) })
+    return () => { active = false }
+  }, [connection, accountReady, account, needsDefault, scope, pref, title, muse, retry])
   const recoveries = useRecoveries()
   return <div className="home-workspace">
     {Object.entries(recoveries).filter(([, r]) => (r.account ?? '') === account).map(([id, r]) =>
@@ -227,7 +309,8 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
       <HomePanel/>
     </details>}
     <div className="home-content">
-      {!current ? children : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug}/>}
+      {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
+      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>
 }
@@ -245,8 +328,7 @@ function Panel({
   identity,
 }: ReturnType<typeof useHomeScope> & { account?: string | null }) {
   const { t } = useI18n()
-  const { current, muse } = useDestination(scope, pref)
-  const [saved, star] = useState(() => readDefault(pref))
+  const { current, muse, saved } = useDestination(scope, pref)
   const [menu, popup] = useState<{ anchor: HTMLElement; dest?: Destination }>()
   const [manage, settings] = useState<string>()
   const [transfer, openTransfer] = useState<{
@@ -316,10 +398,8 @@ function Panel({
   const setDefault = (dest: Destination) => {
     try {
       const next = same(saved, dest) ? null : dest
-      if (next) localStorage.setItem(pref, JSON.stringify(next))
-      else localStorage.removeItem(pref)
+      writeDefault(pref, next)
       useSelection.setState({ scope, value: current })
-      star(next)
     } catch {
       report(true)
     }
@@ -350,7 +430,7 @@ function Panel({
     return () => {
       live = false
     }
-  }, [revision, muse, connection, write])
+  }, [revision, muse, connection, write, saved?.automatic, saved?.name])
   const availableName = (label: string) =>
     !!names &&
     mounted.current &&
@@ -534,7 +614,12 @@ function Panel({
         <button
           className="home-nav-classic"
           aria-current={!current ? 'page' : undefined}
-          onClick={() => go(null)}
+          onClick={() => {
+            if (saved?.automatic || preference(pref) === null) {
+              try { writeDefault(pref, null) } catch { report(true) }
+            }
+            go(null)
+          }}
         >
           <House size={16} />
           {t('homeFiles.ClassicHome')}
