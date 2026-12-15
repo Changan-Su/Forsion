@@ -7,6 +7,7 @@
  * 找不到 / 对不上的整行变灰、只能从列表移除;名册读不出就写一行「读不出」。底部「添加 Unit…」开对话框(LocalUnitDialogs)。
  * 只在真桌面的主窗出现(unitPanelAvailable):网页、手机壳、Android 原生半屏、独立窗都不画。
  */
+import { cloudApiBaseOf } from '../services/engine/cloudBase'
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AppWindow, ArrowUpRight, Check, ChevronDown, ChevronRight, FolderSearch, Globe, Laptop, MonitorDown, Pencil, Plus, Settings2, SmilePlus, Trash2, Users } from 'lucide-react'
@@ -39,6 +40,8 @@ registerMessages({
   'unit.panel.changeIcon': { zh: '改图标', en: 'Change icon' },
   'unit.panel.renameAsk': { zh: '设备名字', en: 'Device name' },
   'unit.panel.editFailed': { zh: '没改成：{error}', en: "Couldn't save: {error}" },
+  'unit.panel.workspace': { zh: '在浏览器打开工作区', en: 'Open workspace in browser' },
+  'unit.panel.workspaceFailed': { zh: '无法打开工作区，请重试', en: 'Could not open the workspace. Try again.' },
   'unit.panel.openWindow': { zh: '在新窗口打开', en: 'Open in new window' },
   'unit.panel.addToDesktop': { zh: '添加到桌面', en: 'Add to desktop' },
   'unit.panel.sleeping': { zh: '休眠中', en: 'Asleep' },
@@ -202,7 +205,13 @@ export function AccountUnitSection({ onClose, onToast }: {
     if (row.current) { onClose(); return }
     const a = row.action
     if (!a) return
-    if (a.kind === 'frame') openSharedUnit(row.unit)
+    if (a.kind === 'workspace') {
+      const base = cloudApiBaseOf(useApp.getState().desktopConfig)
+      if (!base) { sayUnit(t('unit.panel.workspaceFailed')); return }
+      const target = base + a.url
+      if (window.tangu?.openExternal) void window.tangu.openExternal(target).catch(() => sayUnit(t('unit.panel.workspaceFailed')))
+      else window.open(target, '_blank', 'noopener,noreferrer')
+    } else if (a.kind === 'frame') openSharedUnit(row.unit)
     else {
       if (useUnitRemote.getState().active) leaveUnitRemote() // 正看着别的设备:先回来,不然 Space 在远程面底下悄悄换了
       switchSpace(a.spaceId)
@@ -397,6 +406,7 @@ export function AccountUnitSection({ onClose, onToast }: {
         className={`ap-item ap-unit${row.current ? ' ap-unit--current' : ''}`}
         data-unit-id={u.id}
         data-unit-shared=""
+        title={row.action?.kind === 'workspace' ? t('unit.panel.workspace') : undefined}
         aria-current={row.current || undefined}
         onClick={() => openShared(row)}
         // 右键只有「切换到这台」(能进的行);打开 Space 的行没有菜单

@@ -1418,6 +1418,8 @@ export interface UnitSharedLabel { zh?: string; en?: string }
 
 /** 共享过来的 Unit 在名册里多带的那一段。 */
 export interface UnitSharedInfo {
+  /** Independent member login. Takes precedence over legacy shared actions. */
+  workspacePath?: string
   /** 面板里按它分组;title = 组标题。 */
   group: { id: string; title: UnitSharedLabel }
   /** 行尾的灰字。 */
