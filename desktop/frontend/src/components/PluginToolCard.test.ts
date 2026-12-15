@@ -19,7 +19,7 @@ const { setTanguProbe } = await import('../amadeus/plugins/tanguSeam')
 const { useEngineTools, cardStateHandle, __resetToolCards } = await import('../amadeus/plugins/toolResultCards')
 const { useApp } = await import('../stores/appStore')
 await import('../tangu/store/standalone')
-const { PluginToolCard, ToolCardDeskContext, placeLiveToolCard, returnToolCardToChat, toolCardDeskFor, __resetToolCardPlacement } = await import('./PluginToolCard')
+const { PluginToolCard, ToolCardDeskContext, placeLiveToolCard, returnToolCardToChat, toolCardDeskFor, toolCardDeskFits, __resetToolCardPlacement } = await import('./PluginToolCard')
 const { DeskToolCardPane } = await import('../views/chat2/DeskToolCardPane')
 type Contribution = import('../amadeus/plugins/types').ToolResultRendererContribution
 type Call = import('../amadeus/plugins/types').ToolResultCall
@@ -165,7 +165,12 @@ describe('③ 没有 Desk', () => {
 })
 
 describe('③b ChatView 的 Desk 判定(toolCardDeskFor)', () => {
-  const base = { sessionId: SID, takesFiles: true, canvas: false, width: 1100, childOpen: false, deskOpen: false }
+  const base = { sessionId: SID, takesFiles: true, canvas: false, fits: toolCardDeskFits(1100), childOpen: false, deskOpen: false }
+  it('only changes placement on crossing the CSS breakpoint in either direction', () => {
+    const widths = [1100, 966.2, 760, 759.9, 759.5, 720, 0, 759, 760, 965]
+    expect(widths.map(width => toolCardDeskFor({ ...base, fits: toolCardDeskFits(width) })))
+      .toEqual([SID, SID, SID, null, null, null, null, null, SID, SID])
+  })
   it('Desk 看得见才给会话 id', () => {
     expect(toolCardDeskFor(base)).toBe(SID)
     expect(toolCardDeskFor({ ...base, deskOpen: true })).toBe(SID)
@@ -173,7 +178,7 @@ describe('③b ChatView 的 Desk 判定(toolCardDeskFor)', () => {
   })
   it('子会话面板顶掉展开的 Desk / 窄于 760 / 画布 / Desk 收不下 / 没会话 → null(画卡片)', () => {
     expect(toolCardDeskFor({ ...base, childOpen: true, deskOpen: true })).toBeNull()
-    expect(toolCardDeskFor({ ...base, width: 759 })).toBeNull()
+    expect(toolCardDeskFor({ ...base, fits: toolCardDeskFits(759) })).toBeNull()
     expect(toolCardDeskFor({ ...base, canvas: true })).toBeNull()
     expect(toolCardDeskFor({ ...base, takesFiles: false })).toBeNull()
     expect(toolCardDeskFor({ ...base, sessionId: null })).toBeNull()
