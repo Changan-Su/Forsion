@@ -26,6 +26,7 @@ import { pinPortraitEntry, portraitOrganizeHistory, undoPortraitOrganize } from 
 import { agentOrganizeHistory, pinAgentEntry, readAgentLayers, undoAgentOrganize } from '../services/agentMemoryLayers.js';
 import { lastOrganize, organizeAvailable, organizeRunning, runOrganize, type OrganizeTarget } from '../services/memoryOrganize.js';
 
+import { maintain } from '../services/homeMaintenance.js';
 import { readPreviousHome, listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
 
 const router = Router();
@@ -205,6 +206,12 @@ function humanLocal(req: AuthRequest, res: Response): boolean {
   if (parseRemoteOrigin(req.headers)) { res.status(403).json({ error: 'HUMAN_REMOTE_DENIED', detail: 'Manage this on the host computer.' }); return false; }
   return true;
 }
+router.post('/agent/human/home-maintenance', authMiddleware, async (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  res.set('Cache-Control','no-store');
+  try { res.json(await maintain(req.body)); }
+  catch { res.status(409).json({error:'HOME_CHANGED_OR_UNAVAILABLE'}); }
+});
 router.post('/agent/human/home-template-widget', authMiddleware, async (req: AuthRequest, res) => {
   if (!humanLocal(req, res)) return;
   try {

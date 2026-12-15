@@ -22,7 +22,7 @@ import { DatabaseDirectory } from '@amadeus/blocks/database/DatabaseDirectory'
 import { useDatabaseCore } from '@amadeus/plugins/databaseCore'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
-  BarChart3, Check, Clock, CloudSun, ExternalLink, Hash, Heading, LayoutGrid,
+  BarChart3, Check, Clock, CloudSun, ExternalLink, Hash, Heading, LayoutGrid, FileText, Link2,
   MoreHorizontal, Pencil, Pin, Plus, Trash2, Type,
 } from 'lucide-react'
 import type { DashboardCardSize, DashboardCardSurface, ViewProps } from '@lcl/engine'
@@ -63,6 +63,7 @@ import { readDashFilters, setDashFiltersInFm, type DashFilter } from '@amadeus-s
 import { EMBED_DENY, ViewCard, ensureChartView, pickSpecOf, viewCardTitle } from './dashboardViewCard'
 import { WidgetLibrary, type LibraryItem } from './WidgetLibrary'
 import { availableSizes, modeOf, orderLibrary, presentations, fullSizes } from '../builtins/widgetCatalog'
+import { BriefText, caption } from './HomeMaintenance'
 import { fullViewFor, configureView, defaultTaskView } from './widgetModes'
 import { DashFilterBar } from './dashFilterBar'
 import '@amadeus/blocks'
@@ -253,6 +254,7 @@ function profileOf(content: string): CardProfile {
   if (parseWidgetRef(content)) return WIDGET_REF_PROFILE
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
+    if (widget.opts.type === 'home-agent-note') return { sizes:['md','wide','lg','full'], defaultSize:'md', surface:'summary', min:{w:3,h:2} }
     if (widget.opts.type === 'amadeus-db' && ['list','number','chart'].includes(widget.opts.dashFace)) {
       return { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'md', surface: 'summary', min: VIEW_MIN }
     }
@@ -317,7 +319,7 @@ function GridInner({ leaf }: ViewProps) {
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
   const isObject = dashPath.startsWith('plugin:')
-  const isMuse = dashPath === 'plugin:forsion-home/muse/Muse.dashboard.md'
+  const isMuse = dashPath.startsWith('plugin:forsion-home/agent/') || dashPath === 'plugin:forsion-home/muse/Muse.dashboard.md'
   const locked = isMuse || leaf.params.locked !== false
   const mode = useTheme((s) => s.mode)
   const manifest = usePageStore((s) => s.manifest)
@@ -988,6 +990,7 @@ function GridInner({ leaf }: ViewProps) {
     if (widget?.kind !== 'view') return { widget, title: null, Icon: null, openable: null }
     if (!supported(widget.opts)) return { widget, title: t('widget.kind'), Icon: LayoutGrid, openable:null }
     const vt = widget.opts.type ?? ''
+    if (vt==='home-agent-note') return {widget,title:caption(widget.opts.caption),Icon:widget.opts.link?Link2:FileText,openable:null}
     const def = getView(vt)
     if (!def) return { widget, title: t('dashgrid.viewUnavailable', { type: vt }), Icon: LayoutGrid, openable: null }
     const { type: _t, ...params } = widget.opts
@@ -1025,6 +1028,7 @@ function GridInner({ leaf }: ViewProps) {
     if (widget?.kind === 'view') {
       const vt = widget.opts.type ?? ''
       if (!supported(widget.opts)) return <div className="dash-widget-note">{t('dashgrid.upgrade')}</div>
+      if (vt === 'home-agent-note') return <BriefText opts={widget.opts} local={dashPath.startsWith('plugin:forsion-home/human/')}/>
       if (vt === 'home-slot') return <div className="dash-widget"><button disabled={locked}
         onClick={() => chooseOriginal(id)}>{t('dashgrid.relink')}</button></div>
       // ⚠️ 白名单必须在**渲染入口**复查:卡片源码是 md 文本,同步/共享/手写都能塞任意注册键。

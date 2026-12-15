@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { create } from 'zustand'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useBuiltins } from '../builtins'
+import HomeMaintenance, { boardEvent, boardSource } from './HomeMaintenance'
 import { HomeTransfer } from './HomeTransfer'
 import { copyRaw } from './homePortable'
 import { previousHome } from '../services/backendService'
@@ -11,7 +12,7 @@ import { getView, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
-import { CalendarDays, Check, ChevronRight, Clock, FileInput, House, LayoutDashboard, LayoutTemplate, NotebookPen, Plus, Sun, Table2, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
+import { Settings2, CalendarDays, Check, ChevronRight, Clock, FileInput, House, LayoutDashboard, LayoutTemplate, NotebookPen, Plus, Sun, Table2, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { museAvailable } from '../features/runtime'
@@ -30,6 +31,7 @@ registerMessages({
   'homeFiles.SetAsDefaultOn': { zh: '设为本机默认主页', en: 'Set as default on this device' },
   'homeFiles.Agents': { zh: 'Agent 主页', en: 'Agent dashboards' },
   'homeFiles.export': { zh: '导出模板或备份', en: 'Export template or backup' },
+  'homeFiles.agentSettings': {zh:'Agent 主页与授权',en:'Agent dashboards & access'},
   'homeFiles.previous': { zh: '将上一版恢复为副本', en: 'Restore previous as a copy' },
   'homeFiles.New': { zh: '新建主页', en: 'New home' },
   'homeFiles.Unavailable': { zh: '引擎未连接，恢复后会自动加载主页。', en: 'Homes will load when the engine reconnects.' },
@@ -61,7 +63,7 @@ registerMessages({
   'homeFiles.CheckTheEngineFile': { zh: '操作失败。请检查引擎、文件名、重名和原生网格格式。', en: 'Check the engine, file name, duplicates and native grid format.' },
 })
 
-type Destination = { owner: HomeOwner; name: string }
+type Destination = { owner: HomeOwner; name: string; slug?:string }
 // A debounced save can fail after the grid has unmounted. Keep each editor's
 // latest failed revision available in the workspace, isolated by account.
 type Recovery = { account?: string | null; name: string; text: string }
@@ -75,7 +77,7 @@ function useHomeConnection() {
 }
 
 let instance = 0
-function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string; fallback?: ReactNode }) {
+function ObjectGrid({ owner, name, slug, fallback }: Destination & { fallback?: ReactNode }) {
   const { t } = useI18n()
   const [tag, setTag] = useState('')
   const [scope, show] = useState('')
@@ -85,7 +87,8 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
   const connection = useHomeConnection()
   // A transient reconnect must not dispose an already open editor.
   const canRead = !!scope || connection === 'ok'
-  const path = 'plugin:forsion-home/' + owner + '/' + name
+  const path = 'plugin:forsion-home/' + (slug ? 'agent/'+slug : owner) + '/' + name
+  const [revision,refresh]=useState(0)
   const account = useApp(s => s.authInfo?.accountId)
   useLayoutEffect(() => {
     if (!canRead) return
@@ -94,10 +97,12 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
     let active = true
     let mounted = false
     show(''); fail(false); mismatch(false)
-    void readHomeDashboard(target, owner, name).then(async file => {
+    let reload: (()=>void)|undefined
+    let timer:ReturnType<typeof setInterval>|undefined
+    void (slug ? boardSource(slug,name) : readHomeDashboard(target, owner, name)).then(async file => {
       if (!active) return
       if (!file) throw Error('Missing dashboard')
-      const page = decodeHome(file.text, name, owner === 'muse')
+      const page = decodeHome(file.text, name, !slug && owner === 'muse')
       const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
       if (!active) return
       if (!matches) { mismatch(true); return }
@@ -121,15 +126,34 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
           }
         },
       })
+      reload = () => {
+        void store.getState().flushSave(true).then(()=>{ if (active) refresh(n=>n+1) }).catch(()=>{})
+      }
+      if (slug || (owner==='human' && file.text.includes('type: home-agent-note'))) {
+        timer=setInterval(()=>{
+          if (!active || document.hidden || store.getState().hasPendingSave()) return
+          const known=expected
+          void (slug ? boardSource(slug,name) : readHomeDashboard(target,owner,name)).then(latest=>{
+            if (active && latest && expected===known && latest.version!==known && !store.getState().hasPendingSave()) reload?.()
+          }).catch(()=>{})
+        },30000)
+      }
       mounted = true
       store.setState({ ...page, activePage: path, pendingPage: null, status: 'ready', error: null })
       show(id)
     }).catch(() => { if (active) fail(true) })
+    const changed = (event:Event) => {
+      const d = (event as CustomEvent).detail
+      if (d?.name===name && d?.slug===slug) reload?.()
+    }
+    window.addEventListener(boardEvent,changed)
     return () => {
+      clearInterval(timer)
+      window.removeEventListener(boardEvent,changed)
       active = false
       if (mounted) disposePageStoreScope(id)
     }
-  }, [name, owner, account, path, vault, canRead])
+  }, [name, owner, account, path, vault, canRead,slug,revision])
   if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
@@ -172,7 +196,7 @@ function useDestination(scope: string, pref: string) {
   const [initial] = useState(() => readDefault(pref))
   const selected = useSelection(s => s.scope === scope ? s.value : initial)
   const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
-  return { muse, current: !muse && selected?.owner === 'muse' ? null : selected }
+  return { muse, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
 }
 
 export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
@@ -196,7 +220,7 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
       <HomePanel/>
     </details>}
     <div className="home-content">
-      {!current ? children : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name}/>}
+      {!current ? children : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug}/>}
     </div>
   </div>
 }
@@ -212,6 +236,7 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
   const { current, muse } = useDestination(scope, pref)
   const [saved, star] = useState(() => readDefault(pref))
   const [creating, edit] = useState(false)
+  const [manage,settings]=useState(false)
   const [transfer, openTransfer] = useState<{file?:File;name?:string}>()
   const [revision, refresh] = useState(0)
   const mounted = useRef(true)
@@ -320,6 +345,7 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
   }
   return <nav className="home-nav" aria-label={t('homeFiles.HomeWorkspace')}>
     <header><strong>{t('homeFiles.HomeWorkspace')}</strong>
+      <button title={t('homeFiles.agentSettings')} aria-label={t('homeFiles.agentSettings')} onClick={()=>settings(true)} disabled={!names || busy}><Settings2 size={15}/></button>
       <button title={t('homeFiles.Refresh')} aria-label={t('homeFiles.Refresh')} disabled={busy}
         onClick={() => write?.status === 'failed' ? mark('done') : refresh(n => n + 1)}><RefreshCw size={14}/></button>
       <button title={t('homeFiles.New')} aria-label={t('homeFiles.New')} aria-expanded={creating} onClick={() => edit(!creating)}><Plus size={18}/></button>
@@ -369,6 +395,7 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
         </button>)}
       </details>}
     </div>
+    {manage && <HomeMaintenance initial={current?.owner==='human'?current.name:undefined} open={(slug,name)=>go({slug,name,owner:'muse'})} close={()=>settings(false)}/>}
     {transfer && <HomeTransfer {...transfer} available={availableName} close={() => openTransfer(undefined)} create={copy}/>}
     <footer>
       {current?.owner === 'human' && <>

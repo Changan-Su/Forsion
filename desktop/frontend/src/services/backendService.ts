@@ -2091,3 +2091,6 @@ export interface SuperSettings {
 export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string) =>
   request<SuperSettings>(t, '/agent/special/super' + (patch||approve?'':'?slug='+encodeURIComponent(slug)),
     patch||approve ? {method:'POST',body:JSON.stringify({slug,patch,approve})} : {})
+
+export const homeMaintenance = <T,>(t: EngineTarget, args: Record<string,unknown>) =>
+  request<T>(t,'/agent/human/home-maintenance',{method:'POST',body:JSON.stringify(args)})

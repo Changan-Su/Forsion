@@ -1,5 +1,5 @@
 import { parse } from 'yaml';
-import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants, fsyncSync, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { agentsDir, humanDir } from '../core/tanguHome.js';
@@ -52,10 +52,17 @@ function validate(owner: unknown, name: string, text: string) {
     layout !== 'amadeus_layout: {"type":"stack","children":[{"type":"row","id":"row_1","columns":[{"id":"col_1","width":1,"children":[{"ref":"brief"}]}]}]}')) invalid();
 }
 
+// Object capability. JSON received by the generic routes cannot mint this owner.
+export class AgentHome {
+  constructor(readonly slug: string) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug)) throw Error('Invalid agent');
+  }
+  toString() { return this.slug; }
+}
 function directory(owner: unknown, create = false): string | null {
-  if (owner !== 'human' && owner !== 'muse') throw Error('Invalid owner');
+  if (owner !== 'human' && owner !== 'muse' && !(owner instanceof AgentHome)) throw Error('Invalid owner');
   let dir = owner === 'human' ? humanDir() : agentsDir();
-  for (const segment of owner === 'human' ? ['', 'plugins', 'forsion-home'] : ['', 'muse', 'plugins', 'forsion-home']) {
+  for (const segment of owner === 'human' ? ['', 'plugins', 'forsion-home'] : ['', owner instanceof AgentHome ? owner.slug : 'muse', 'plugins', 'forsion-home']) {
     if (segment) dir = join(dir, segment);
     // Never provision an agent. Only create its plugin directory under an existing home.
     if (create && (owner === 'human' || segment === 'plugins' || segment === 'forsion-home')) {
@@ -72,11 +79,12 @@ function directory(owner: unknown, create = false): string | null {
 
 export function listHomeDashboards(owner: unknown) {
   const dir = directory(owner);
-  return dir ? readdirSync(dir, { withFileTypes: true }).filter(e => e.isFile() && valid(e.name) && (owner !== 'muse' || e.name === 'Muse.dashboard.md')).map(e => e.name).sort() : [];
+  return dir ? readdirSync(dir, { withFileTypes: true }).filter(e => e.isFile() && valid(e.name) && (owner !== 'muse' || e.name === 'Muse.dashboard.md') && (!(owner instanceof AgentHome) || e.name.startsWith('Board-'))).map(e => e.name).sort() : [];
 }
 
 export function readHomeDashboard(owner: unknown, name: unknown) {
   if (!valid(name)) throw Error('Invalid name');
+  if (owner instanceof AgentHome && !name.startsWith('Board-')) throw Error('Reserved dashboard');
   const dir = directory(owner);
   if (!dir) return null;
   const path = join(dir, name);
@@ -112,12 +120,19 @@ function readAt(path: string, original: string, owner: unknown, name: string) {
 }
 
 export async function saveHomeDashboard(owner: unknown, name: unknown, text: unknown, expected: unknown) {
+  if (owner !== 'human' && owner !== 'muse') throw Error('Invalid owner');
+  return withKeyLock('home-dashboard:' + owner, async () => saveHomeNow(owner,name,text,expected));
+}
+
+// Synchronous CAS for the maintenance transaction. No await between checking
+// the current grant and publishing the new bytes.
+export function saveHomeNow(owner: unknown, name: unknown, text: unknown, expected: unknown) {
   if (!valid(name) || typeof text !== 'string' || Buffer.byteLength(text) > LIMIT ||
       !/^---\namadeus_page: [\w-]+\namadeus_schema: amadeus\.page\/3\namadeus_layout: /.test(text)
       || !(expected === null || typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected))) throw Error('Invalid dashboard');
-  if (owner !== 'human' && owner !== 'muse') throw Error('Invalid owner');
+  if (owner !== 'human' && owner !== 'muse' && !(owner instanceof AgentHome)) throw Error('Invalid owner');
   validate(owner, name, text);
-  return withKeyLock('home-dashboard:' + owner, async () => {
+  {
     const current = readHomeDashboard(owner, name);
     if ((current?.version ?? null) !== expected) return null;
     const dir = directory(owner, expected === null);
@@ -126,7 +141,7 @@ export async function saveHomeDashboard(owner: unknown, name: unknown, text: unk
     const temp = join(dir, '.' + randomUUID() + '.tmp');
     const fd = openSync(temp, 'wx', 0o600);
     try {
-      try { writeFileSync(fd, text); } finally { closeSync(fd); }
+      try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
       if (directory(owner) !== dir || (readHomeDashboard(owner, name)?.version ?? null) !== expected) return null;
       if (expected === null) linkSync(temp, dest);
       else {
@@ -167,9 +182,13 @@ export async function saveHomeDashboard(owner: unknown, name: unknown, text: unk
           unlinkSync(previous);
         }
       }
+      if(process.platform!=='win32'){
+        const parent=openSync(dir,'r');
+        try{ fsyncSync(parent); }finally{closeSync(parent);}
+      }
       return { version: versionOf(dest, text) };
     } finally {
       try { unlinkSync(temp); } catch (e) { if (!missing(e)) throw e; }
     }
-  });
+  }
 }

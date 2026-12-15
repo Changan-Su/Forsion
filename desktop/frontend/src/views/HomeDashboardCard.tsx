@@ -6,6 +6,8 @@ import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { readTanguNewChat } from '@amadeus/plugins/tanguSeam'
 import { InlineMarkdownText } from '@amadeus/blocks/database/todoTitle'
+import { lazyRetry } from '../lazyRetry'
+import { Suspense } from 'react'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useAmadeusPrefs } from '../amadeusPrefs'
 import { useRecentViews } from '../recentViews'
@@ -206,6 +208,7 @@ function Resume() {
   </>
 }
 
+const MuseReview = lazyRetry(()=>import('./HomeMaintenance').then(m=>({default:m.MuseReview})))
 function Brief() {
   const { t } = useI18n()
   const { view, failed } = useMuseSpaceView()
@@ -215,6 +218,7 @@ function Brief() {
     <header><button onClick={() => showView('muse-library')}><MuseIcon size={24}/>{t('space.muse')}
       {hero && hero.at > 0 && <small>{formatDayTime(hero.at)}</small>}<ArrowUpRight size={16}/>
     </button></header>
+    <Suspense fallback={null}><MuseReview/></Suspense>
     <article>{hero ? <HeroText text={hero.text} root={view?.libraryRoot}/> : t(failed ? 'homeCard.failed' : view === undefined ? 'dashcompact.loading' : 'homeCard.noBrief')}</article>
     {file && view?.libraryRoot
       ? <button className="hc-ready" onClick={() => openLibraryFile(view.libraryRoot, file.path)}><FileText size={16}/><span>{file.title || file.path}</span><ArrowUpRight size={15}/></button>

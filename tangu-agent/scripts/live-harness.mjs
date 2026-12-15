@@ -583,6 +583,7 @@ KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('st
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
 KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
 KEYS.push('retryintent'); OPT_IN.add('retryintent');
+KEYS.push('homeboard'); OPT_IN.add('homeboard');
 KEYS.push('focuscost'); OPT_IN.add('focuscost');
 const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
 for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
@@ -4235,6 +4236,26 @@ try {
     const ok = after.posts.length === 1 && after.posts[0].id === first.posts[0].id && after.posts[0].checksum === first.posts[0].checksum
       && after.drafts.length === 1 && after.drafts[0].author === owner && [post, draft].every(e => !e.error && e.toolCalls.includes('local_feed'));
     return { ok, detail: [post.error, draft.error, after.posts.length + ' posts', after.drafts.length + ' drafts'].filter(Boolean).join(' / '), output: [post.content, draft.content].join('\n'), toolCalls: [...post.toolCalls, ...draft.toolCalls] };
+  });
+
+  await scenario('homeboard', '受托主页只更新被选中的简报卡', async () => {
+    const send = (path, body, method='POST') => api('/agent/human/'+path, {method,body:JSON.stringify(body)});
+    const name = 'Review.dashboard.md';
+    const {initialGrid} = await import('../dist/services/agentGrid.js');
+    await send('home-dashboards/human',{name,text:initialGrid(),expected:null},'PUT');
+    const host = args=>send('home-maintenance',{owner:'human',slug:'xyra',name,...args});
+    const first = await host({action:'read'});
+    await host({action:'grant',level:'selected',ids:['brief'],pageId:first.pageId,baseVersion:first.baseVersion});
+    const token = 'REVIEW-'+Math.random().toString(36).slice(2,9);
+    const ev = await run('live-homeboard-'+Date.now(),
+      'Use only home_dashboard. Read my human dashboard Review.dashboard.md, then update its brief card with kind edit, title Review and text exactly '+token+'. Reply briefly.',
+      180000,{agentSlug:'xyra',preset:'work'});
+    const after = await host({action:'read'});
+    const ok = !ev.error && ev.toolCalls.every(t=>t==='home_dashboard'||t==='load_tools') &&
+      ev.toolCalls.includes('home_dashboard') && after.cards.length===1 && after.cards[0].text===token &&
+      after.log.length===1 && after.log[0].state==='done' && after.log[0].slug==='xyra';
+    return {ok,detail:ev.error || '落盘审计 '+after.log.length+' 次，核对目标卡及原文 '+ok,
+      output:ev.content,ttftMs:ttft(ev),tokens:tokensOf(ev),toolCalls:ev.toolCalls};
   });
 
   await scenario('tool', 'tool 工具回合', async () => {

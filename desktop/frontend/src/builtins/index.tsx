@@ -38,10 +38,12 @@ import { artificialAvailable, installArtificialSpace, installArtificialViews, re
 
 // 懒载:xterm(约 300KB)只在真开终端时才解析;顺带让这个模块能被 node 环境的单测导入
 // (xterm 的 UMD 包在模块顶层就摸 `self`)。
+const HomeMaintenance = lazyRetry(() => import('../views/HomeMaintenance'))
 const BrowserView = lazyRetry(() => import('./browserView').then((m) => ({ default: m.BrowserView })))
 const TerminalView = lazyRetry(() => import('./terminalView').then((m) => ({ default: m.TerminalView })))
 
 registerMessages({
+  'home.manageDashboards':{zh:'Agent 主页与授权',en:'Agent dashboards & access'},
   // 小节标题与说明已上移到插件页统一的「内置插件」区(settings.amadeusPlugins.builtinTitle/builtinHint),
   // 那一区同时管宿主原生能力和编辑器内置插件,不能只说宿主这一半。
   'browser.title': { zh: '浏览器', en: 'Browser' },
@@ -330,6 +332,7 @@ export const BuiltinPluginsSection: React.FC = () => {
   const inAppLinks = useBuiltins((s) => s.inAppLinks)
   const calendarClaimed = usePluginStore((s) => !!claimedHostView(s, 'calendar'))
   const homeClaimed = useHomepageClaimed()
+  const [manage,settings]=React.useState(false)
   const toggle = useBuiltins((s) => s.toggle)
   const setInAppLinks = useBuiltins((s) => s.setInAppLinks)
   const list = BUILTINS.filter((b) => b.available() && (b.id !== 'calendar' || PRODUCT.nativeFeatures === undefined && !calendarClaimed))
@@ -347,6 +350,10 @@ export const BuiltinPluginsSection: React.FC = () => {
             </div>
             <SettingsSwitch checked={!!enabled[b.id]} label={b.name()} onChange={(on) => toggle(b.id, on)} />
           </div>
+          {b.id === 'home' && enabled.home && !homeClaimed && <>
+            <button className="btn ghost sm" onClick={()=>settings(true)}>{t('home.manageDashboards')}</button>
+            {manage && <Suspense fallback={null}><HomeMaintenance close={()=>settings(false)}/></Suspense>}
+          </>}
           {b.id === 'home' && enabled.home && homeClaimed && (
             <div style={{ marginTop: 8, fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-muted)' }}>{t('home.claimed')}</div>
           )}

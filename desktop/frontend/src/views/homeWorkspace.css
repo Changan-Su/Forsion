@@ -63,3 +63,19 @@
 .home-transfer :is(small,pre,a) { font-size: var(--ui-font-meta); }
 .home-transfer pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .home-transfer a { color: var(--accent-ink); }
+.home-nav footer { flex-direction: column; align-items: stretch; gap: 0; }
+.home-maint { width: min(560px, 94vw); }
+.home-maint header strong { flex: 1; }
+.home-maint fieldset { border: none; padding: 0; margin: 0; min-width: 0; }
+.home-maint label, .home-maint article, .home-maint section .home-maint-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
+.home-maint label { margin-block: 8px; }
+.home-maint img { width: 28px; height: 28px; border-radius: var(--radius-pill); object-fit: cover; }
+.home-maint :is(input:not([type=checkbox]),select,textarea) { font: inherit; color: inherit; background: var(--overlay-light); border: none; border-radius: var(--radius-sm); padding: 8px; min-width: 0; max-width: 100%; flex: 1; }
+.home-maint textarea { display: block; width: 100%; min-height: 90px; margin-block: 6px; }
+.home-maint :is(button,pre,small,p,summary) { font: var(--ui-font-meta)/1.6 var(--font-ui); }
+.home-maint :is(summary,button) { cursor: pointer; }
+.home-maint button[aria-pressed=true] { background: var(--signal-tint, var(--overlay-light)); }
+.home-maint button:disabled { opacity: .5; cursor: default; }
+.home-maint pre, .home-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.home-maint h3 { font: 600 var(--ui-font-heading)/1.6 var(--font-ui); }
+.home-note { padding: 12px 16px; overflow: auto; line-height: 1.65; color: var(--text); }
