@@ -12,7 +12,7 @@ import { calendarScope } from './eventActions'
 import { useCardPlacement, type Anchor } from './EventCard'
 import { draftValue, pickDraftDb } from './draft'
 import { eventTimeSummary, addMinutes, toLocalDate, wallDiffMin } from './dateUtils'
-import { useCalendarNav } from '../../amadeus/store/calendarNavStore'
+import { useCardNavigation } from '../widgetSession'
 import { useCalendarMembers } from '../../amadeus/store/calendarMembers'
 import { useCalendarConfig, colorForDb, defaultDbPath } from '../../amadeus/store/calendarConfigStore'
 import { usePageStore } from '../../amadeus/store/pageStore'
@@ -33,6 +33,7 @@ const W = 300 // 与 .amx-cal-draftcard 的 CSS 宽同步(横向翻面用;高度
 /** rootRef = 日历主区:卡片放不下时翻到草稿块左边,不盖右栏。 */
 export function DraftCard({ rootRef, onPasted }: { rootRef: RefObject<HTMLElement | null>; onPasted?: (key: string) => void }) {
   const { t } = useI18n()
+  const useCalendarNav = useCardNavigation()
   const draft = useCalendarNav((s) => s.draft)
   const clip = useCalendarClipboard((s) => s.clip)
   const mobile = UI_MODE === 'mobile' || !!window.tangu?.mobile

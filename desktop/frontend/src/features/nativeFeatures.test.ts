@@ -124,6 +124,8 @@ describe('native package contribution boundary', () => {
     expect(state.views.has('dashboard')).toBe(true)
     expect(state.views.has('calendar')).toBe(true)
     expect(state.views.has('todo-list')).toBe(true)
+    expect(state.views.has('home-week')).toBe(true)
+    expect(state.views.has('home-tasks')).toBe(true)
     expect(state.views.has('chat')).toBe(false)
     state.views.clear()
     state.profile.nativeFeatures = ['amadeus']
@@ -131,6 +133,8 @@ describe('native package contribution boundary', () => {
     expect(state.views.has('amadeus-editor')).toBe(true)
     expect(state.views.has('calendar')).toBe(false)
     expect(state.views.has('calendar-config')).toBe(false)
+    expect(state.views.has('home-week')).toBe(false)
+    expect(state.views.has('home-tasks')).toBe(false)
   })
 
   it('requires the Amadeus bridge and contribution before Calendar can activate', () => {

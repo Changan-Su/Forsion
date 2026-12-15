@@ -166,6 +166,22 @@
 
 /* 尺寸感知的 built-in 卡片面：保留同一数据源与关键动作，去掉整页工具栏和嵌套滚动。 */
 .dash-viewcard--compact { overflow: hidden; }
+.dash-viewcard--compact:has(> .dash3-open-full) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+}
+.dash3-open-full {
+  justify-self: end;
+  min-height: 36px;
+  padding-inline: 14px;
+  border: 0;
+  background: transparent;
+  font-size: var(--ui-font-body, 13px);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.dash3-open-full:hover { color: var(--text); }
 .dash-viewcard--interactive { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
 .dash-viewcard--interactive > .am-app { width: 100%; height: 100%; min-height: 0; }
 /* ── 排版台(解锁)。与画布同一套拖拽语汇:整卡罩层起拖,双击进入卡片(dash2-shield 同款)。 ── */

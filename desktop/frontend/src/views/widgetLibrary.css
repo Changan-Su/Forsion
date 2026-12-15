@@ -1,0 +1,124 @@
+.dash3 .wl-trigger { gap: 5px; color: var(--text); background: var(--accent-wash); }
+.wl-gallery, .wl-quick { font: var(--ui-font-body)/1.45 var(--font-ui); text-align: start; color: var(--text); }
+.wl-gallery *, .wl-quick * { box-sizing: border-box; }
+.wl-gallery button, .wl-quick button {
+  display: flex; align-items: center; gap: 8px; text-align: start; font: inherit;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; cursor: pointer;
+  padding: 7px 10px; min-width: 0;
+}
+.wl-gallery button:hover, .wl-quick button:hover { background: var(--overlay-light); }
+.wl-gallery button:focus-visible, .wl-quick button:focus-visible, .wl-search:focus-within {
+  outline: 2px solid var(--signal-line); outline-offset: -2px;
+}
+.wl-gallery small, .wl-quick small { display: block; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.wl-quick.ui-popover {
+  position: fixed; z-index: var(--z-menu); padding: 6px;
+  display: flex; flex-direction: column; gap: 4px; width: min(298px, 85vw); max-height: min(65vh, 440px);
+  background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
+  box-shadow: var(--card-shadow); border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.wl-quick small { padding: 6px 10px 0; }
+.wl-quick button { width: 100%; gap: 10px; min-height: 34px; }
+.wl-quick button span { flex: 1; }
+.wl-quick button svg:last-child { color: var(--text-muted); }
+.wl-quick .wl-browse { font-weight: 550; }
+.wl-results { border-bottom: 1px solid var(--border); overflow-y: auto; padding-bottom: 4px; }
+.wl-search {
+  display: flex; align-items: center; gap: 8px; padding: 0 10px; min-height: 34px; background: var(--overlay-light);
+  border-radius: var(--radius-sm); color: var(--text-muted); min-width: 0;
+}
+.wl-search input { padding: 0; font: inherit; background: transparent; border: 0; outline: none; color: var(--text); flex: 1; min-width: 0; }
+.wl-gallery {
+  margin: auto; width: min(896px, 95vw); height: min(620px, 88vh); padding: 0;
+  background: var(--bg-card); border-radius: var(--radius-lg); border: 1px solid var(--border); box-shadow: var(--card-shadow);
+}
+.wl-gallery::backdrop { background: rgb(0 0 0 / .21); }
+.wl-window { height: 100%; display: flex; flex-direction: column; }
+.wl-window > header { display: flex; gap: 18px; align-items: center; padding: 16px 16px 12px 22px; }
+.wl-window > header > strong { font-size: var(--ui-font-title); flex: 1; }
+.wl-window > header > label { width: 42%; }
+.wl-tabs { display: flex; gap: 4px; padding: 2px 18px 12px; overflow-x: auto; flex: none; }
+.wl-tabs button { white-space: nowrap; padding: 5px 12px; color: var(--text-muted); }
+.wl-tabs button[aria-pressed=true], .wl-pills button[aria-pressed=true] {
+  background: var(--accent-tint); color: var(--text); font-weight: 550;
+}
+.wl-body { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border); }
+.wl-tiles {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 16px; display: grid; align-content: start; gap: 9px;
+  grid-template-columns: repeat(auto-fit, minmax(min(148px,100%), 1fr));
+}
+.wl-tiles > button { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 8px; border-radius: var(--radius-md); }
+.wl-tiles > button[aria-pressed=true] { background: var(--accent-wash); box-shadow: inset 0 0 0 1.5px var(--signal-line); }
+.wl-tiles > button > span { display: flex; align-items: center; gap: 7px; font-weight: 500; padding: 0 3px 3px; overflow-wrap: anywhere; }
+.wl-body > section { width: 284px; border-inline-start: 1px solid var(--border); display: flex; flex-direction: column; }
+.wl-config { padding: 22px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1; overflow-wrap: anywhere; }
+.wl-config strong { font-size: var(--ui-font-title); }
+.wl-config label { color: var(--text-muted); margin-top: 8px; font-size: var(--ui-font-meta); }
+.wl-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+.wl-pills button { background: var(--overlay-light); padding: 6px 10px; }
+.wl-gallery .wl-confirm {
+  justify-content: center; color: var(--on-action); background: var(--action-fill);
+  padding: 10px; margin: 8px 22px 20px; font-weight: 550;
+}
+.wl-gallery .wl-confirm:hover { background: var(--action-fill-hover); }
+.wl-gallery[data-edit] { width: min(390px, 93vw); height: min(550px, 85vh); }
+.wl-gallery[data-edit] section { width: 100%; border: 0; }
+.wl-preview {
+  height: 88px; display: flex; flex: none; justify-content: center; align-items: center; gap: 11px;
+  background: var(--bg); border-radius: var(--radius-sm); color: var(--accent-ink);
+}
+.wl-config .wl-preview { height: 136px; margin-bottom: 6px; }
+.wl-preview strong { font: 400 2em/1 var(--font-ui); letter-spacing: -.05em; }
+.wl-lines { display: grid; gap: 7px; width: 46%; }
+.wl-lines i, .wl-table i, .wl-bars i { display: block; height: 5px; background: var(--accent-tint); border-radius: var(--radius-xs); }
+.wl-lines i:first-child { width: 65%; }
+.wl-lines i:last-child { width: 78%; }
+.wl-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; width: 88%; }
+.wl-days i { font-style: normal; font-size: var(--ui-font-caption); text-align: center; padding-block: 3px; }
+.wl-days i:nth-child(3) { background: var(--accent-tint); border-radius: var(--radius-xs); font-weight: 650; }
+.wl-table { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 5px; width: 75%; }
+.wl-table i:nth-child(-n+3) { background: var(--text-muted); }
+.wl-bars { height: 60%; width: 64%; display: flex; gap: 6px; align-items: end; }
+.wl-bars i { flex: 1; }
+.wl-bars i:nth-child(4) { background: var(--signal-mark); }
+@media (max-width: 645px) {
+  .wl-window > header { gap: 5px; padding: 10px; }
+  .wl-tiles { padding: 6px; }
+  .wl-body > section { width: 48%; }
+  .wl-config { padding: 12px; }
+  .wl-config .wl-preview { height: 88px; }
+  .wl-gallery .wl-confirm { margin: 8px; }
+  .wl-days { gap: 0; }
+}
+.wl-gallery .wl-search input:focus-visible, .wl-quick .wl-search input:focus-visible { outline: none; box-shadow: none; }
+.wl-preview[data-shape=tasks] { flex-direction: column; gap: 7px; }
+.wl-check { width: 68%; display: flex; align-items: center; gap: 7px; }
+.wl-check i { height: 5px; border-radius: var(--radius-xs); background: var(--accent-tint); }
+.wl-check i:first-child { flex: none; width: 9px; height: 9px; border: 1px solid var(--text-muted); background: transparent; border-radius: 50%; }
+.wl-check i:last-child { width: 13%; margin-left: auto; }
+.wl-preview[data-shape=row] { gap: 5px; }
+.wl-preview[data-shape=row] > i {
+  width: 25%; height: 44%; display: grid; place-items: center; background: var(--bg-card);
+  color: var(--text-muted); border-radius: var(--radius-xs); border: 1px solid var(--border);
+}
+.wl-preview[data-shape=week] { flex-direction: column; }
+.wl-preview[data-shape=week] .wl-check { width: 83%; }
+.wl-preview[data-shape=week] .wl-check i:first-child { border: 0; background: var(--signal-mark); width: 3px; height: 11px; }
+.wl-preview[data-shape=metric] strong { font-weight: 550; }
+.wl-preview[data-shape=metric] i { color: var(--text-muted); font-style: normal; }
+.wl-preview[data-shape=book] .wl-lines { padding: 12px 8px; background: var(--bg-card); border-radius: var(--radius-xs); }
+.wl-preview[data-shape=agent] { flex-direction: column; align-items: start; padding-inline: 16%; gap: 8px; }
+.wl-preview[data-shape=agent] .wl-lines { width: 100%; }
+.wl-preview[data-shape=page] .wl-lines i:first-child { background: var(--text-muted); }
+.wl-config .wl-source { display: grid; gap: 6px; min-width: 0; }
+.wl-source select {
+  min-width: 0; width: 100%; padding: 7px 8px; border: 1px solid var(--border);
+  background: var(--bg-card); color: var(--text); font: var(--ui-font-body)/1.4 var(--font-ui); border-radius: var(--radius-sm);
+}
+.wl-source select:focus-visible { outline: 2px solid var(--signal-line); }
+/* The gallery already shows a preview in its tile. Give source, mode and
+   sizing controls the full inspector height when configuring a task list. */
+.wl-gallery .wl-config:has(.wl-source) { padding: 15px 18px; gap: 6px; }
+.wl-gallery .wl-config:has(.wl-source) > .wl-preview { display: none; }
+.wl-gallery .wl-config:has(.wl-source) > label { margin-top: 4px; }
+.wl-gallery .wl-config:has(.wl-source) .wl-pills button { padding: 5px 8px; }

@@ -654,6 +654,7 @@ export const BlockHost = memo(function BlockHost({
         {embedSrcLine}
         <div className="block-body">
           <DatabaseEmbed
+            placement={blockId}
             target={embedDb.name}
             pagePath={pagePath}
             initialView={embedDb.view}

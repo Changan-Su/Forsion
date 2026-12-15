@@ -1,6 +1,10 @@
 import { DatabaseDirectory } from './DatabaseDirectory'
 import { useWorkspace } from '@lcl/engine'
 import { CombinedView } from './CombinedView'
+import { writePinnedDb } from '../../store/dbStore'
+import { cellText, Projection, scopedRows, useBinding } from './linkedCards'
+import { DashFiltersCtx, useDashFields } from '../../dashboard/dashFiltersCtx'
+import { resolveDashFilters } from '@amadeus-shared/dashboardData'
 import { basePair } from './combinedRows'
 import { InDashboardCard, useDatabaseCore } from '../../plugins/databaseCore'
 import { propagateDbViewRename } from '../../lib/dbViewRename'
@@ -531,6 +535,7 @@ const MEM_REF = '__mem__'
 
 /** 内存源 / 只读 / 行点击 等「宿主挂载面」用的可选 prop(4 个既有消费者一个都不传 → 零破坏)。 */
 interface DbSurfaceProps {
+  placement?: string
   /** 内存源:给了就整段绕过 dbStore(不 load、不查 entries、不 mutate),行列由 props 给,视图态存本地。 */
   db?: DbFile
   /** 只读闸,**UI 层**:写口在函数体首行 return,绝不指望 store 自己 no-op(合成 ref 的 mutate 是静默失败的)。 */
@@ -633,7 +638,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -645,7 +650,11 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
   const { t } = useI18n()
   // 本地数据:内存源自不必说;真文件**只读挂载**也走本地 —— 排序/筛选/隐藏列/列宽这些「视图手势」在
   // 现行实现里全是落盘配置(patchView→m),只读挂载下它们必须可用又绝不能改到别人的文件。
-  const localMode = !!memory || !!readOnly
+  const { card, point, mine } = useBinding()
+  const opts = card?.opts
+  const revision = useDbStore(s => opts?.dashRevision ? s.entries[dbRef]?.version : undefined)
+  const [writeFailed, setWriteFailed] = useState(false)
+  const localMode = !!memory || !!readOnly || !!opts?.dashRevision
   const [local, setLocal] = useState<DbFile>(() => applyInitialSort(dbProp, initialSort))
   const lastProp = useRef(dbProp)
   if (lastProp.current !== dbProp) {
@@ -677,7 +686,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
 
   const m = (fn: (d: DbFile) => DbFile): void => {
     if (localMode) { setLocal(fn); return } // 内存源 / 只读挂载:视图态写本地,永不落盘
-    useDbStore.getState().mutate(dbRef, fn)
+    useDbStore.getState().mutate(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? fn(d) : d : fn)
   }
   const dbPath = useDbStore((s) => (memory ? undefined : s.entries[dbRef]?.path)) ?? dbRef // 规范文件路径(= 日历成员键 / openDb 用)
   const vault = usePageStore((s) => s.vaultRoot) ?? ''
@@ -705,9 +714,15 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
   const selected = resolveViewSelector(views, initialView)
   const upgraded = selected && initialView && selected.previousNames?.includes(initialView) ? selectorForView(views, selected) : undefined
   useEffect(() => {
-    if (!localMode && upgraded && upgraded !== initialView) onViewChange?.(upgraded)
-  }, [localMode, initialView, upgraded, onViewChange])
-  const view = views.find((v) => v.id === viewId) ?? views[0]
+    if (!localMode && upgraded && upgraded !== initialView && !card?.opts.dashViewId) onViewChange?.(upgraded)
+  }, [localMode, initialView, upgraded, onViewChange, card?.opts.dashViewId])
+  const bound = opts?.dashViewId ? views.find(v => v.id === opts.dashViewId) : undefined
+  const view = bound ?? views.find((v) => v.id === viewId) ?? views[0]
+  const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
+    || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
+    || (initialView && !selected && !bound)
+  const pageFilters = useContext(DashFiltersCtx)
+  const { locale: cardLocale } = useI18n()
   const inCard = useContext(InDashboardCard)
   const databaseCore = useDatabaseCore(state => state.context)
   const combined = view.type === 'combined' && !memory
@@ -1169,12 +1184,24 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
   // 树序更是如此(父子交错),把落点当数组下标会把整棵树打散。
   // 笔记视图的行是文件夹里的笔记,没有数组序可言,一并排除。
   const [drag, setDrag] = useState<{ id: string; overId: string; after: boolean } | null>(null)
-  const canReorder = !readOnly && !isNoteView && !sorts.length && !q.trim() && !(view.filters ?? []).length && !tableGroupCol && !treeCol && !foldRule
+  const canReorder = !opts && !readOnly && !isNoteView && !sorts.length && !q.trim() && !(view.filters ?? []).length && !tableGroupCol && !treeCol && !foldRule
   // 列拖拽:与行不同,**不受排序/筛选/分组影响** —— 列序是 db.columns 的数组序,和呈现出来的行没关系。
   const [colDrag, setColDrag] = useState<{ id: string; overId: string; after: boolean } | null>(null)
 
+  const placementKey = vault && !readOnly ? JSON.stringify([vault, inCard ? 'card' : 'note', inCard || pagePath, placement, dbPath, view.id]) : ''
+  const projected = !!opts && opts.dashFace !== 'native'
+  const field = opts?.dashField || db.columns[0]?.id
+  const invalidField = !combined && opts && !db.columns.some(c => c.id === field)
+  useDashFields(opts && !combined && !invalidBinding && !invalidField && (projected || view.type !== 'chart') ? db.columns : undefined)
+  const combinedSelf = useMemo(() => combined ? {
+    path: dbPath, name: db.name, kind: isNoteView ? 'notes' as const : 'table' as const,
+    columns: db.columns.map(c => ({ ...c, base: resolveBaseType(c.type) })),
+    rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })),
+  } : null, [combined, dbPath, db.name, db.columns, isNoteView, compRows, t])
   const rows = useMemo(() => {
-    const af = applyFilters(compRows, view.filters, kindOf, view.filterMode)
+    const base = applyFilters(compRows, view.filters, kindOf, view.filterMode)
+    const af = opts && !combined ? scopedRows(applyFilters(base, resolveDashFilters(pageFilters, db.columns), kindOf), db, opts,
+      mine ? undefined : point) : base
     const needle = q.trim().toLowerCase()
     const filtered = needle ? af.filter((row) => db.columns.some((col) => {
       if (col.type === 'rowlink' || isLinksProjection(col)) {
@@ -1222,7 +1249,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     })
     return applySorts(heads, sorts, keyOf).flatMap((h) => applySorts(unitOf.get(h.id)!.rows, sorts, keyOf))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- kindOf/rowTitle/groupKind 只依赖 db.columns,targetOf 只依赖 refPaths/refDbs(都已在列)
-  }, [compRows, db.columns, sorts, view.filters, view.filterMode, q, refDbs, refPaths, foldRule])
+  }, [compRows, db.columns, sorts, view.filters, view.filterMode, q, refDbs, refPaths, foldRule, pageFilters, combined, opts, mine, point])
 
   const tableGroups = tableGroupCol ? groupRows(rows, tableGroupCol, groupKind(tableGroupCol), view, compRows) : []
   const shownGroups = visibleGroups(tableGroups, view)
@@ -1462,13 +1489,38 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
   // 从合成后的 rows 找(而非 db.rows):笔记视图的行 id = 笔记路径,db.rows 恒空,
   // 旧写法让笔记视图的 select 选项弹层永远开不出来。
   const popRow = pop?.rowId ? compRows.find((r) => r.id === pop.rowId) : undefined
+  if (invalidBinding || invalidField) return <div className="amx-db-state" role="status">
+    {cardLocale === 'zh' ? '来源未连接，请重新选择多维表与视图。' : 'Source unavailable. Choose a database and view again.'}
+  </div>
+  if (opts && isNoteView && !nvProps) return <div className="amx-db-state">{t('dbembed.loading')}</div>
+  if (projected && !combined) {
+    const check = !localMode && db.columns.find(c => c.id === opts?.dashCheck && c.type === 'checkbox')
+    return <>{writeFailed && <div role="alert">{cardLocale === 'zh' ? '写入未确认，请刷新后重试。' : 'Write not confirmed. Refresh and retry.'}</div>}
+      <Projection name={view.name} field={field} toggle={item => item.toggle?.()}
+      rows={rows.map(r => ({ key: r.id, title: rowTitle(r), group: cellText(r.cells[field]),
+        item: check ? { key: r.id, title: rowTitle(r), source: dbPath, via: [], day: '', time: '',
+          done: r.cells[check.id] === true, toggle: () => {
+            const expected = r.cells[check.id]
+            const table = opts!.dashTableId
+            void writePinnedDb(dbPath, original => {
+              const target = original.rows.find(x => x.id === r.id)
+              if (!table || original.tableId !== table || !target || target.cells[check.id] !== expected ||
+                !original.columns.some(c => c.id === check.id && c.type === 'checkbox')) return null
+              const cells = {...target.cells}
+              if (expected === true) delete cells[check.id]
+              else cells[check.id] = true
+              return {table,next:{...original, rows:original.rows.map(x => x === target ? {...target,cells} : x)}}
+            }, Date.now()+8000).then(result => setWriteFailed(result.status !== 'ok'), () => setWriteFailed(true))
+            return true
+          } } : undefined }))}/></>
+  }
   const popView = pop?.viewId ? views.find((v) => v.id === pop.viewId) : undefined
 
   return (
     <PopHostCtx.Provider value={popHost ?? null}><MarkdownTitleColCtx.Provider value={mdTitleCol}>
     <div className="amx-db" ref={tableRef}>
       {/* hideHead:插件面板自己有标题栏,再顶一行库名 + 行数只是重复(筛选/搜索/视图菜单照留,那才是用原生表的理由)。 */}
-      {!hideHead && (
+      {!hideHead && !projected && (
       <div className="amx-db-head">
         {databaseCore && !memory && !readOnly ? (
           <button className="amx-db-linkbtn" title={t('dbembed.directory')} aria-label={t('dbembed.directory')} onClick={() => setDirectory(true)}>
@@ -1498,7 +1550,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
       </div>
       )}
 
-      {!hideTools && (
+      {!hideTools && !opts && (
       <div className="amx-db-viewbar">
         <div className="amx-db-viewtabs" role="tablist">
         {/* 只读且只有一个视图:tab 条只剩一枚假 tab,不如不占一行 */}
@@ -1561,12 +1613,10 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
       )}
 
       {combined ? databaseCore ? (
-        <CombinedView key={JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
-          self={{ path: dbPath, name: db.name, kind: isNoteView ? 'notes' : 'table',
-            columns: db.columns.map(c => ({ ...c, base: resolveBaseType(c.type) })),
-            rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })) }}
+        <CombinedView key={placementKey || JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
+          placement={placementKey} self={combinedSelf!}
           reference={'![[' + dbPath + '|' + selectorForView(views, view) + ']]'}
-          embedded={pagePath !== dbPath || inCard}
+          embedded={pagePath !== dbPath || !!inCard}
           spec={view.combined ?? basePair}
           save={localMode ? undefined : patch => m(d => ({ ...d, views: viewsOf(d).map(v =>
             v.id === view.id && v.type === 'combined' ? { ...v, combined: { ...(v.combined ?? basePair), ...patch } } : v) }))}

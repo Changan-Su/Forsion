@@ -211,6 +211,7 @@ export const SUB_AGENT_GRANTABLE_TOOLS: readonly string[] = [
  *  子代理发起、用户事后批准的那一笔会落到父代理身上(2026-09-15 抓到的目标漂移)。
  *  参数里带显式目标的工具(manage_automation / manage_schedule / write_file …)不在此列,重放无歧义。 */
 export const AGENT_SCOPED_TOOLS: ReadonlySet<string> = new Set<string>([
+  'home_dashboard',
   'manage_human',
   'manage_harness', 'manage_skill', 'manage_agent',
 ]);

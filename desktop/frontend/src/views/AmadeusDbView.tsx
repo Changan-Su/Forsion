@@ -20,6 +20,11 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   const viewName = typeof leaf.params.view === 'string' && leaf.params.view ? leaf.params.view : null
   const { t } = useI18n()
   const mode = useTheme((s) => s.mode)
+  const wrongTable = useDbStore(s => {
+    const entry = s.entries[dbPath]
+    return entry?.status === 'ok' && (!!leaf.params.requiredTable && leaf.params.requiredTable !== entry.data?.tableId ||
+      !!leaf.params.requiredRevision && leaf.params.requiredRevision !== entry.version)
+  })
   const name = useDbStore((s) => (dbPath ? s.entries[dbPath]?.data?.name : undefined))
   const gen = useDbStore((s) => s.gen) // 缓存整片作废后重读(见 dbStore 的 gen)
   useEffect(() => {
@@ -29,6 +34,7 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   useEffect(() => {
     if (dbPath) leaf.setTitle(name || dbBase(dbPath))
   }, [dbPath, name]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (wrongTable) return <div className="amx-db amx-db-state">{t('dbembed.missing')}{dbPath}</div>
   if (!dbPath) return <div className="amx-db amx-db-state">{t('amxdbview.noFile')}</div>
   return (
     /* 编辑器同款契约域(.am-app+bridge 取色,镜像 mode/flat),外层滚动由 .amx-dbview 管 */
