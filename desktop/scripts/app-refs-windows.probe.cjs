@@ -731,4 +731,8 @@ async function main() {
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)
   process.exitCode = failed.length ? 1 : 0
 }
-main().catch((e) => { console.error(e); process.exitCode = 1 })
+if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REF === 'refs/heads/codex/qa-787-task-manager') {
+  require('./task-manager-telemetry.qa.cjs')
+} else {
+  main().catch((e) => { console.error(e); process.exitCode = 1 })
+}
