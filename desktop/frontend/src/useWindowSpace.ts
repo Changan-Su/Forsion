@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { useWorkspace, useSpaceStore, subscribeViews, savedLayoutRestorable, label, WINDOW_SPACE_ID, type SpaceDefinition } from '@lcl/engine'
 import { registerMessages } from './i18n'
 import { reloadWindow } from './reloadWindow'
@@ -22,7 +22,7 @@ const SPACE_WAIT_MS = 6000
  *  返回 'plain' = 普通独立窗(没带 space);'wait' / 'stuck' = 还在等(stuck = 等久了);'ready' = 可以挂了。 */
 export function useWindowSpace(): 'plain' | 'wait' | 'stuck' | 'ready' {
   const [state, setState] = useState<'plain' | 'wait' | 'stuck' | 'ready'>(WINDOW_SPACE_ID ? 'wait' : 'plain')
-  useEffect(() => {
+  useLayoutEffect(() => {
     const id = WINDOW_SPACE_ID
     if (!id) return
     const t0 = Date.now()

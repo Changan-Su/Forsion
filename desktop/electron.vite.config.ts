@@ -26,8 +26,11 @@ export default defineConfig({
     define: DEFINE,
     plugins: [externalizeDepsPlugin()],
     // p2pPreload = 扶桑根 P2P 隐藏窗专用(RTCPeerConnection 住 renderer 侧,主进程没有);
-    // 多入口下产物名跟 entry 键走:out/preload/preload.mjs + out/preload/p2pPreload.mjs。
-    build: { lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts') } } },
+    // 多入口下产物名跟 entry 键走:out/preload/preload.cjs + out/preload/p2pPreload.cjs。
+    build: {
+      rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } },
+      lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts') } },
+    },
     resolve: { alias: { '@amadeus-shared': resolve('shared/amadeus') } },
   },
   renderer: {
@@ -40,6 +43,7 @@ export default defineConfig({
     // 端口避开 Amadeus(5173)/老 desktop dev。
     server: { port: 5273, strictPort: false, fs: { allow: [resolve('.'), resolve('../lcl')] } },
     build: {
+      minify: 'esbuild',
       // dictation.html = 语音输入胶囊(桌面作用域浮层)的轻量入口:不起引擎、不装插件(electron/dictation/capsuleWindow.ts)。
       rollupOptions: { input: { index: resolve('frontend/index.html'), dictation: resolve('frontend/dictation.html') } },
     },

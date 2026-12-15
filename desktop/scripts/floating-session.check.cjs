@@ -10,6 +10,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
+const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const ROOT = path.resolve(__dirname, '..')
 let checks = 0
 function check(name, condition) { assert.ok(condition, name); console.log(`PASS ${name}`); checks++ }
@@ -52,9 +53,18 @@ async function main() {
     await win.waitForSelector('#root')
     await win.evaluate(() => { localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('tangu_locale', 'zh') })
     await win.reload({ waitUntil: 'domcontentloaded' })
-    for (const label of ['跳过引导', 'Skip']) {
-      const b = win.locator(`button:text-is("${label}")`).first()
-      if (await b.isVisible().catch(() => false)) { await b.click(); break }
+    assert(await skipOnboarding(win))
+    // Match the requested native window even when another opens concurrently.
+    const panelFor = async (id) => {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        const page = app.windows().find(p => {
+          const query = new URL(p.url() || 'about:blank').searchParams
+          return query.get('window') === 'floating' && query.get('id') === id
+        })
+        if (page) return page
+        await win.waitForTimeout(20)
+      }
+      assert.fail('Missing floating window ' + id)
     }
     const input = win.locator('.t2c-ta').first()
     await input.waitFor({ timeout: 30000 })
@@ -63,9 +73,8 @@ async function main() {
     await win.waitForTimeout(400)
     await input.fill('/feedback')
     await win.locator('button').filter({ hasText: /^\/feedback/ }).first().waitFor({ timeout: 10000 })
-    const opened = app.waitForEvent('window')
     await input.press('Enter')
-    const panel = await opened
+    const panel = await panelFor('feedback')
     await panel.waitForLoadState('domcontentloaded')
     const modal = panel.locator('.feedback-modal')
     await modal.waitFor({ timeout: 30000 })
@@ -90,9 +99,8 @@ async function main() {
     // ── 设置浮窗:「导出会话日志」导的必须是主窗那条会话(导错是静默的,只能看落盘文件) ──
     const exported = path.join(home, 'exported-session.json')
     await app.evaluate(({ dialog }, target) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: target }) }, exported)
-    const settingsOpened = app.waitForEvent('window')
     await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Comma' : 'Control+Comma')
-    const settings = await settingsOpened
+    const settings = await panelFor('settings')
     await settings.waitForLoadState('domcontentloaded')
     await settings.locator('.settings-nav').waitFor({ timeout: 30000 })
     check('设置也开在独立浮窗里', settings !== win)
