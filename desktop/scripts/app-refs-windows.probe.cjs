@@ -731,4 +731,43 @@ async function main() {
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)
   process.exitCode = failed.length ? 1 : 0
 }
-main().catch((e) => { console.error(e); process.exitCode = 1 })
+function runHostedNativeHotkey() {
+  const { execFileSync } = require('node:child_process')
+  const assert = require('node:assert/strict')
+  assert.equal(process.platform, 'win32')
+  assert.equal(process.env.GITHUB_ACTIONS, 'true')
+  assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+  assert.equal(process.env.GITHUB_WORKFLOW, 'probe-app-refs-windows')
+  assert.equal(process.env.GITHUB_JOB, 'app-refs')
+
+  const repo = path.dirname(ROOT)
+  const base = '892b1339fe11b529d83f970f64d1de1852cf8690'
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
+  assert.equal(git('rev-parse', 'HEAD^'), base)
+  assert.deepEqual(git('diff', '--name-only', base, 'HEAD').split(/\r?\n/), [
+    'desktop/scripts/app-refs-native-hotkey.check.cjs',
+    'desktop/scripts/app-refs-windows.probe.cjs',
+  ])
+  const output = path.join(OUT, 'real-helper')
+  fs.mkdirSync(output, { recursive: true })
+  fs.writeFileSync(path.join(output, 'source.json'), JSON.stringify({
+    productBase: base, qaRevision: git('rev-parse', 'HEAD'), os: os.release(),
+    runner: process.env.RUNNER_OS, image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
+  }, null, 2))
+  const options = { cwd: repo, stdio: 'inherit', windowsHide: true }
+  execFileSync(process.env.ComSpec, ['/d', '/s', '/c', 'npm ci --prefix tangu-agent --no-audit --no-fund'], options)
+  execFileSync(process.env.ComSpec, ['/d', '/s', '/c', 'npm run build --prefix desktop'], options)
+  execFileSync(process.execPath, [path.join(__dirname, 'app-refs-native-hotkey.check.cjs')], {
+    ...options, cwd: ROOT, env: { ...process.env, SHOT_DIR: output },
+  })
+}
+
+if (process.env.GITHUB_REF_NAME === 'codex/qa-25-real-helper-892b1339') {
+  try { runHostedNativeHotkey() }
+  catch (error) {
+    console.error('Hosted native helper probe failed:', error.status ?? error.message)
+    process.exitCode = error.status || 1
+  }
+} else {
+  main().catch((e) => { console.error(e); process.exitCode = 1 })
+}
