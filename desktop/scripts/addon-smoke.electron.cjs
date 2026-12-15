@@ -3686,7 +3686,8 @@ async function rebaseScenario(root) {
       const j = await runJob('honest', /适配好了/)
       r.honest = j
       const id = j.disk?.id
-      const c = await openCard(j.letter ? j.letter.title : '适配好了', id)
+      const title = j.letter ? j.letter.title : '适配好了'
+      const c = await openCard(title, id)
       j.card = c.card
       await shot(win, 'card-ready')
       await rbAct(win, id, 'diff').click().catch(() => {})
@@ -3715,6 +3716,8 @@ async function rebaseScenario(root) {
       j.restored = await waitFor(() => hashDir(addonDir) === original, 30000)
       await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
       j.rowRestored = await readRbRow(fl)
+      // Running the command can replace the Activity preview, so reopen the same letter if needed.
+      if (!(await rbCard(win, id))) await openCard(title, id)
       // 「退回适配前」点得比换上后的再体检还快:等那一趟落定再换回,卡上不该冒「没换上」、也不该多一封「换上后没过」
       await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
       await win.waitForTimeout(3000)
