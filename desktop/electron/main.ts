@@ -36,6 +36,7 @@ import { confirmDesktopWindow } from './pluginDesktopDialog'
 import { createMacDriver } from './dictation/macDriver'
 import { DESKTOP_WINDOW_CHANNELS } from '../shared/desktopWindow'
 import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARGIN, PIP_WIDTH, type PipAgentHost } from './computerUsePip'
+import { installLocalPluginZip, matchesLocalZip } from './localPluginZip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
@@ -5892,6 +5893,58 @@ app.whenReady().then(async () => {
     const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
+  })
+
+  // A real installation requires a native decision even when command approval is automatic.
+  let pendingZip: { sender: Electron.WebContents; runId: string; controller: AbortController } | undefined
+  ipcMain.on('pluginSandbox:cancelZip', (e, runId: string) => {
+    if (pendingZip?.sender === e.sender && pendingZip.runId === runId) pendingZip.controller.abort()
+  })
+  ipcMain.handle('pluginSandbox:matchesZip', (e, id: string, digest: string) =>
+    MACHINE_OWNER && isTrustedSender(e) && e.senderFrame === e.sender.mainFrame && matchesLocalZip(forsionHomeDir(), id, digest))
+  ipcMain.handle('pluginSandbox:installZip', async (e, file: string, runId: string, deadline: number) => {
+    const parent = BrowserWindow.fromWebContents(e.sender)
+    if (!parent || !MACHINE_OWNER || !isTrustedSender(e) || e.senderFrame !== e.sender.mainFrame
+      || !runId || typeof runId !== 'string' || !Number.isFinite(deadline)) return { ok: false, code: 'unsupported' }
+    if (pendingZip) return { ok: false, code: 'busy' }
+    const controller = new AbortController()
+    pendingZip = { sender: e.sender, runId, controller }
+    const until = Math.min(deadline, Date.now() + 110_000)
+    const abort = () => controller.abort()
+    const timer = setTimeout(abort, Math.max(0, until - Date.now()))
+    e.sender.once('did-start-loading', abort)
+    parent.once('closed', abort)
+    try {
+      return await installLocalPluginZip(file, until, {
+        signal: controller.signal,
+        builtinRoot: app.isPackaged ? join(process.resourcesPath, 'tangu-server', 'plugins') : join(app.getAppPath(), '..', 'tangu-agent', 'plugins'),
+        home: forsionHomeDir(), appVersion: app.getVersion(), platform: marketPlatform(),
+        protectedIds: new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map(x => x.id)]),
+        exclusive: fn => marketPluginUpdater.exclusive(fn), lock: pluginFolderLock,
+        available: async () => (await loadConfig()).mode === 'managed' && !controller.signal.aborted && !parent.isDestroyed(),
+        confirm: async ({ id, version, file, engines, network, reused }) => {
+          if (controller.signal.aborted) return false
+          const answer = await dialog.showMessageBox(parent, {
+            type: 'warning', title: mt('main.pluginSandbox.installTitle'),
+            message: reused ? mt('main.pluginSandbox.zipReload', { id, version }) : mt('main.pluginSandbox.installMessage', { name: id, version }),
+            detail: [
+              mt('main.pluginSandbox.zipWarning'), mt('main.pluginSandbox.zipFile', { file }),
+              engines.length && mt('main.pluginSandbox.zipEngines', { ids: engines.join(', ') }),
+              network.length && mt('main.pluginSandbox.installNetwork', { domains: network.join(', ') }),
+            ].filter(Boolean).join('\n\n'),
+            buttons: [mt('main.pluginSandbox.cancel'), mt(reused ? 'main.pluginSandbox.reload' : 'main.pluginSandbox.install')],
+            defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
+          })
+          return answer.response === 1 && !controller.signal.aborted
+        },
+      })
+    } catch { return { ok: false, code: 'io_error' } }
+    finally {
+      clearTimeout(timer)
+      parent.removeListener('closed', abort)
+      e.sender.removeListener('did-start-loading', abort)
+      pendingZip = undefined
+    }
   })
 
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,

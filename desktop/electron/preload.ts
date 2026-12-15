@@ -1151,6 +1151,11 @@ if (sandboxSelf) {
   }
 } else {
   (api as Record<string, unknown>).pluginSandbox = {
+    ...(hostRole?.machineOwner === true ? {
+      matchesZip: (id: string, digest: string) => ipcRenderer.invoke('pluginSandbox:matchesZip', id, digest),
+      installZip: (file: string, runId: string, deadline: number) => ipcRenderer.invoke('pluginSandbox:installZip', file, runId, deadline),
+      cancelZip: (runId: string) => ipcRenderer.send('pluginSandbox:cancelZip', runId),
+    } : {}),
     exec: (op: string, args: Record<string, unknown>, origin: unknown) => ipcRenderer.invoke('pluginSandbox:exec', op, args, origin),
     state: () => ipcRenderer.invoke('pluginSandbox:state'),
     lastShot: (sessionId: string) => ipcRenderer.invoke('pluginSandbox:lastShot', sessionId),

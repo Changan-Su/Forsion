@@ -67,6 +67,8 @@ export interface ToolDef extends ToolImpl {
   deferGroup?: string;
   /** 目录行文案(英文一句话,带典型触发意图;缺省取 description 首行截断)。 */
   deferHint?: string;
+  /** Match the catalog to a capability-dependent definitionFor without loading its full schema. */
+  deferHintFor?(ctx: ToolContext): string;
   /** 客户端能力(如 'phone.intents'):本工具靠发起端原生层执行(ctx.requestClientAction)。声明了就过
    *  clientCapabilityAllowed 中央闸(default-deny),且工具名必须以 `<ns>_` 开头。契约 tangu-agent/docs/phone-control.md §2。 */
   clientCapability?: string;
@@ -484,6 +486,7 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
       if (ctx.toolsMode === 'deny' ? listed : !listed) return;
     }
     if (t.isEnabledFor && !t.isEnabledFor(profile, enabledForCtx)) return;
+    if (!fromPlugin && t.deferHintFor) t = { ...t, deferHint: t.deferHintFor(enabledForCtx) };
     // Make the online note descriptions visible to the deferred catalog and tool bridge as well as the main loop.
     if (ctx.amadeusVault?.kind === 'online' && t.name.startsWith('amadeus_') && t.definitionFor && !fromPlugin) {
       t = { ...t, definition: t.definitionFor(enabledForCtx), definitionFor: undefined };

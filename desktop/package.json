@@ -372,6 +372,7 @@
     "check:addons": "node scripts/addon-smoke.electron.cjs",
     "check:addon-proposals": "node scripts/addon-proposals.check.cjs",
     "check:pluginsync": "node scripts/plugin-install-sync.check.cjs",
+    "check:pluginzip": "node scripts/plugin-zip.check.cjs",
     "check:first-run": "node scripts/onboarding.check.cjs",
     "stage:calendar": "node scripts/calendar.stage.cjs",
     "stage:first-run": "node scripts/onboarding.stage.cjs",

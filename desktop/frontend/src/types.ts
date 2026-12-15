@@ -586,6 +586,9 @@ export interface PluginSandboxApi {
   reset(): Promise<PluginSandboxResult>
   /** 「安装到我的 Forsion」:主进程先弹确认框;用户取消 = cancelled。code 见 PluginSandboxInstallResult。 */
   install(): Promise<PluginSandboxInstallResult>
+  matchesZip?(id: string, digest: string): Promise<boolean>
+  installZip?(file: string, runId: string, deadline: number): Promise<import('../../shared/localPluginZip').LocalZipInstall>
+  cancelZip?(runId: string): void
   /** 这份插件目录装没装进用户那份(沙箱停了的卡片用;不是插件目录 = null)。 */
   installedOf(dir: string): Promise<SandboxInstalled | null>
   /** 主窗切到插件的 Space,没有就开它的设置页(settings = 直接开设置页)。 */

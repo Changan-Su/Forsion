@@ -14,6 +14,8 @@ export const PLUGIN_SANDBOX_CAPABILITY = 'plugin.sandbox'
 export const PLUGIN_SANDBOX_V2_CAPABILITY = 'plugin.sandbox-v2'
 /** 12-09 起的桌面多声明这一个:认得 samples 动作(跑被测拓展自带的样例)。command 带回返回值不需要它(老桌面不带就不报)。 */
 export const PLUGIN_SANDBOX_SAMPLES_CAPABILITY = 'plugin.sandbox-samples'
+/** Real installation is a separate host action. Never dispatch it as a SandboxOp. */
+export const PLUGIN_INSTALL_ZIP_CAPABILITY = 'plugin.install-zip'
 export const PLUGIN_SANDBOX_NS = 'plugin'
 
 /** plugin_sandbox(起停,要审批)的动作。 */

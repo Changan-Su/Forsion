@@ -30,7 +30,7 @@ class Unknown extends Error {}
 const excluded = (seg: string, isFile: boolean): boolean => EXCLUDED.has(seg.toLowerCase()) || (isFile && seg.startsWith('._'))
 
 /** 递归列文件(跳过排除表与 skip 里的目录名)。链接 / 特殊文件 / 超上限 → Unknown。 */
-async function listTree(root: string, skip: ReadonlySet<string>): Promise<Ft1File[]> {
+async function listTree(root: string, skip: ReadonlySet<string>, exact = false): Promise<Ft1File[]> {
   const out: Ft1File[] = []
   let total = 0
   const walk = async (dir: string, rel: string[]): Promise<void> => {
@@ -42,12 +42,12 @@ async function listTree(root: string, skip: ReadonlySet<string>): Promise<Ft1Fil
       try { st = await lstat(full) } catch { throw new Unknown('unreadable entry') }
       if (st.isSymbolicLink()) throw new Unknown('link')
       if (st.isDirectory()) {
-        if (excluded(name, false) || skip.has(name)) continue
+        if ((!exact && excluded(name, false)) || skip.has(name)) continue
         await walk(full, [...rel, name])
         continue
       }
       if (!st.isFile()) throw new Unknown('special file')
-      if (excluded(name, true)) continue
+      if (!exact && excluded(name, true)) continue
       if (out.length + 1 > FT1_MAX_FILES) throw new Unknown('too many files')
       total += st.size
       if (total > FT1_MAX_BYTES) throw new Unknown('too large')
@@ -98,4 +98,9 @@ export async function projectTreeDigest(dir: string, skip: readonly string[] = [
 /** 列出参与摘要的那组文件(副本对比、逐文件前后用;和摘要同一套规则)。认不准 = undefined。 */
 export async function digestFiles(dir: string, skip: readonly string[] = []): Promise<Ft1File[] | undefined> {
   try { return await listTree(dir, new Set(skip)) } catch { return undefined }
+}
+
+/** Local installation compares every file, including metadata names omitted by the FT1 contract. */
+export async function exactPluginDigest(dir: string): Promise<string | undefined> {
+  try { return ft1OfFiles(await listTree(dir, new Set(), true), 'local') } catch { return undefined }
 }
