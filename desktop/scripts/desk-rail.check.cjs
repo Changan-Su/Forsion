@@ -235,6 +235,30 @@ async function at(p, width, tsumCls, cardCls = 't2-card agent-desk-card', cardOp
   const narrow = await at(p, 700, 't2-tsum show')
   check('窄容器整栈收掉', !narrow.tsumShown, `display=${narrow.tsumShown ? 'flex' : 'none'}`)
 
+  // 展开的 Desk 是外层 Chat View 的直接子元素,宽度由 ChatView 的 ResizeObserver 读取。
+  const breakpoint = await p.evaluate(async (widths) => {
+    const view = document.getElementById('view')
+    const desk = view.appendChild(document.createElement('aside'))
+    desk.className = 'agent-desk open'
+    const points = []
+    for (const width of widths) {
+      view.style.width = `${width}px`
+      const measuredWidth = await new Promise((resolve) => {
+        const observer = new ResizeObserver(([entry]) => {
+          observer.disconnect()
+          resolve(entry.contentRect.width)
+        })
+        observer.observe(view)
+      })
+      points.push({ width, measuredWidth, visible: getComputedStyle(desk).display !== 'none' })
+    }
+    desk.remove()
+    return points
+  }, [759.9, 759.984375, 760, 759.984375])
+  check('Desk 在不足 760px 时隐藏,达到 760px 时显示',
+    breakpoint.every(({ width, measuredWidth, visible }) => Math.abs(width - measuredWidth) < 1 / 64 && visible === (width >= 760)),
+    JSON.stringify(breakpoint))
+
   // ⑥ 伴随面撑满(卡片正文 .companion → zoom 1;挂载槽铺满正文内容盒)
   const fill = await companionFill(p, true)
   check('⚠️伴随面正文 zoom 归 1(文件末尾覆盖块压过 0.75 缩镜)', fill.zoom === 1, `currentCSSZoom=${fill.zoom}`)
