@@ -8,6 +8,7 @@ import { connectionKey, accountStorageId, homeVia, homeTarget } from '../service
 import { openAgentProfile } from '../views/agentProfileNav'
 import { validPersonalId, type PersonaPlan, type PersonalChoice } from '../../../../tangu-agent/src/contracts/personaMigration'
 import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
+import './PersonaMigration.css'
 
 registerMessages({
   'personaMove.title': { zh: '更新内置 Agent', en: 'Update built-in agents' },
@@ -93,6 +94,7 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
   const [reload, retry] = useState(0)
   const owner = useRef(Symbol())
   const dialog = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const close = () => {
     if (busy) return
     if (plan) deferred.add(plan.token)
@@ -119,6 +121,55 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
     dialog.current?.focus()
     return () => previous?.focus()
   }, [open])
+  useEffect(() => {
+    const overlay = dialog.current?.parentElement
+    const viewport = window.visualViewport
+    if (!open || !overlay || !viewport) return
+    // Mobile browsers may resize only the visual viewport when the keyboard opens.
+    const fit = () => {
+      overlay.style.setProperty('--move-top', viewport.offsetTop + 'px')
+      overlay.style.setProperty('--move-height', viewport.height + 'px')
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+    }
+  }, [open])
+  useEffect(() => {
+    const body = list.current
+    const panel = dialog.current
+    if (!open || !body || !panel) return
+    // Keep the input and its explanation together as the keyboard or a validation
+    // message changes the space available. A very short viewport scrolls the panel.
+    const reveal = () => {
+      const field = document.activeElement
+      if (!(field instanceof HTMLInputElement) || !body.contains(field)) return
+      const group = field.closest<HTMLElement>('.persona-move-id')
+      if (!group) return
+      const space = Math.min(panel.clientHeight, body.clientHeight)
+      const target = group.offsetHeight <= space ? group : field
+      target.scrollIntoView({ block: 'nearest' })
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(panel)
+    observer.observe(body)
+    body.querySelectorAll('.persona-move-id').forEach(group => observer.observe(group))
+    body.addEventListener('focusin', reveal)
+    return () => {
+      observer.disconnect()
+      body.removeEventListener('focusin', reveal)
+    }
+  }, [open])
+  useEffect(() => {
+    if (dialog.current && list.current && (done || error)) {
+      dialog.current.scrollTop = 0
+      list.current.scrollTop = 0
+      list.current.focus({ preventScroll: true })
+    }
+  }, [done, error])
   if (!open || !plan) return manual && (plan || error) ? <button type="button" className="agent-profile-link" onClick={() => retry(n => n+1)}>{t(error ? 'personaMove.retry' : 'personaMove.title')}</button> : null
   const updated = plan.stock?.map(a => (locale === 'en' ? a.nameEn : a.name)+' ('+a.slug+')').join(locale === 'en' ? ', ' : '、')
   const blocked = plan.items.some(x => x.blocked)
@@ -138,22 +189,22 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
     finally { setBusy(false) }
   }
   const row = (name: string, tag: string, content: ReactNode) => <div className="un-row" style={{ paddingBlock: 12 }}>
-    <div className="un-tx"><div style={{ display:'flex', justifyContent:'space-between', gap:8, marginBottom:5 }}>
-      <strong style={{ overflowWrap:'anywhere' }}>{name}</strong><span className="un-pill">{tag}</span></div>{content}</div></div>
+    <div className="un-tx"><div className="persona-move-heading">
+      <strong>{name}</strong><span className="un-pill">{tag}</span></div>{content}</div></div>
   return createPortal(<div className="am-app tangu-lovable" style={{ display: 'contents' }}>
-    <div className={phone ? 'dialog-overlay un-sheet' : 'dialog-overlay'}>
+    <div className={phone ? 'dialog-overlay persona-move un-sheet' : 'dialog-overlay persona-move'}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="persona-title" className="dialog un-dlg"
-        style={{ maxHeight:phone ? '77dvh' : '92dvh', gap:14, paddingBottom:phone ? 98 : undefined }}
         onKeyDown={e => {
           if (e.key === 'Escape') { e.stopPropagation(); close() }
           if (e.key !== 'Tab') return
-          const controls = e.currentTarget.querySelectorAll<HTMLElement>('input:enabled,button:enabled')
+          const controls = e.currentTarget.querySelectorAll<HTMLElement>('[tabindex="0"],input:enabled,button:enabled')
           const first = controls[0], last = controls[controls.length-1]
           if (e.shiftKey && (e.target === first || e.target === dialog.current)) { e.preventDefault(); last?.focus() }
           if (!e.shiftKey && e.target === last) { e.preventDefault(); first?.focus() }
         }}>
         <div className="dialog-title" id="persona-title">{t(done ? (blocked ? 'personaMove.partialDone' : 'personaMove.done') : 'personaMove.title')}</div>
-        <div className="un-tx" style={{ overflow:'auto', flex:'0 1 auto' }}>
+        <div className="un-tx" ref={list} tabIndex={0} role="region" aria-labelledby="persona-title">
+          {error && <div className="agent-profile-error" role="alert">{t('personaMove.failed')}</div>}
           {!done && <div className="dialog-msg">{t(plan.resume ? 'personaMove.resume' : 'personaMove.intro')}</div>}
           {plan.items.map((item,i) => {
             const name = locale === 'en' ? item.nameEn : item.name
@@ -167,13 +218,13 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
               {row(done ? name+' · '+c.id : name, t('personaMove.copy'), <>
                 <div className="dialog-msg">{t('personaMove.old')}</div>
                 {item.cloud && <div className="dialog-msg" style={{marginTop:6}}>{t(item.slug === 'muse' ? 'personaMove.local' : item.cloud === 'history' ? 'personaMove.history' : 'personaMove.preference')}</div>}
-                {!!item.standIns && <div className="dialog-msg" style={{marginTop:6, overflowWrap:'anywhere'}}>{t('personaMove.standIns',{count:item.standIns,name})}</div>}
-                {done ? <button className="agent-profile-link" onClick={() => { close(); openAgentProfile(c.id) }}>{t('personaMove.view',{name})}</button> : <>
+                {!!item.standIns && <div className="dialog-msg" style={{marginTop:6}}>{t('personaMove.standIns',{count:item.standIns,name})}</div>}
+                {done ? <button className="agent-profile-link" onClick={() => { close(); openAgentProfile(c.id) }}>{t('personaMove.view',{name})}</button> : <div className="persona-move-id">
                   <label style={{ display:'flex', gap:12, alignItems:'center', marginTop:11 }}>{t('personaMove.id')}
                     <input className="dialog-input" style={{ flex:1, minWidth:0, fontFamily:'var(--font-mono)' }} spellCheck={false}
-                      aria-invalid={!ok} value={c.id} disabled={busy || plan.resume} maxLength={64} onChange={e => update({id:e.target.value})} /></label>
-                  <small style={{ marginTop:6, color: ok ? undefined : 'var(--danger)' }}>{ok ? t('personaMove.hint',{from:item.slug,to:c.id}) :
-                    t(/^[a-z0-9][a-z0-9-]{0,63}$/.test(c.id) ? 'personaMove.used' : 'personaMove.invalid')}</small></>}
+                      aria-describedby={`persona-id-hint-${item.slug}`} aria-invalid={!ok} value={c.id} disabled={busy || plan.resume} maxLength={64} onChange={e => update({id:e.target.value})} /></label>
+                  <small id={`persona-id-hint-${item.slug}`} style={{ marginTop:6, color: ok ? undefined : 'var(--danger)' }}>{ok ? t('personaMove.hint',{from:item.slug,to:c.id}) :
+                    t(/^[a-z0-9][a-z0-9-]{0,63}$/.test(c.id) ? 'personaMove.used' : 'personaMove.invalid')}</small></div>}
               </>)}
               {row(original+' · '+item.slug,t('personaMove.stock'),<>
                 {!done && <div className="dialog-msg">{t('personaMove.keep')}</div>}
@@ -188,7 +239,6 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
           <div className="dialog-msg">{t(plan.coding ? 'personaMove.coding' : 'personaMove.skill')}</div>
           <small>{t('personaMove.once')}</small>
         </div>
-        {error && <div className="agent-profile-error" role="alert">{t('personaMove.failed')}</div>}
         <div className="dialog-actions">
           {!done && <button className="dialog-btn" disabled={busy} onClick={close}>{t('personaMove.later')}</button>}
           <button className="dialog-btn" data-primary disabled={busy || (!done && !error && !valid)}
