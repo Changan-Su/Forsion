@@ -144,13 +144,23 @@ describe('Windows hotkey foreground handoff', () => {
   it('skips invalid, stale, future and self-origin events before starting a native process', async () => {
     const { deps, calls } = fake()
     for (const [from, at] of [
-      [source, null], [source, 998_500], [source, 1_000_001], [source, NaN], [null, 1_000_000],
+      [source, null], [source, 998_500], [source, 1_000_017], [source, NaN], [null, 1_000_000],
       [{ ...source, windowId: 0 }, 1_000_000], [{ ...source, pid: 1 }, 1_000_000],
       [{ ...source, windowId: 100 }, 1_000_000], [{ ...source, pid: '61' }, 1_000_000],
     ] as const) {
       expect(await focusWinWindowFromHotkey(deps, 100, from, at)).toBe(false)
     }
     expect(calls).toHaveLength(0)
+  })
+
+  it.each([3, 10, 16])('accepts an event %j ms ahead without extending its activation deadline', async (offset) => {
+    const { deps, calls } = fake()
+    expect(await focusWinWindowFromHotkey(deps, 100, source, 1_000_000 + offset)).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      req: { op: 'hotkey-focus', origin: 200, originPid: 61, deadline: 1_001_500 },
+      timeoutMs: 1500,
+    })
   })
 
 })
