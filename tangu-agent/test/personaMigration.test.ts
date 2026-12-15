@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -92,6 +92,12 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     invalidateAgentCache();
     expect((await listAgents()).some(a=>a.slug==='coding')).toBe(false);
     expect(existsSync(file('coding','config.toml'))).toBe(true);
+    const child = 'coding-standin-wechat';
+    await saveAgent({slug:child,name:'Copy',systemPrompt:'child',standInOf:'coding',standInChannel:'wechat'});
+    expect((await listAgents()).some(a=>a.slug==='coding')).toBe(true);
+    rmSync(file(child,''),{recursive:true});
+    invalidateAgentCache();
+    expect((await listAgents()).some(a=>a.slug==='coding')).toBe(false);
     expect((await post('/agent/solo/agent/coding/open')).status).toBe(200);
     expect((await listAgents()).some(a=>a.slug==='coding')).toBe(true);
   });
@@ -184,6 +190,163 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(await personaPlan()).toBeNull();
   });
 
+  it('retains account-specific consent and history, resumes with the same peer identities and never gives their files to the built-in', async () => {
+    const {agentSyncPermission, setAgentSyncPermission} = await import('../src/services/cloudSyncAccount.js');
+    const {ensureStandIn,resolveRunIdentity,getAgentForRun} = await import('../src/agents/standIn.js');
+    const {channelSettings,saveChannelSettings} = await import('../src/channels/config.js');
+    const {listStandIns} = await import('../src/agents/agentRegistry.js');
+    const {personaCloudHolds} = await import('../src/agents/personaCloud.js');
+    const {registerPlugin} = await import('../src/plugins/registry.js');
+    const {getScopeSettings,setScopeSettings} = await import('../src/plugins/settingsStore.js');
+    registerPlugin({id:'demo-settings',name:'Demo',description:'',scopes:['agent'],settings:{fields:[
+      {type:'toggle',key:'compact',label:'Compact'},{type:'text',key:'private',label:'Private',secret:true},
+    ]}});
+    await setScopeSettings('demo-settings',{agentSlug:'aria'},{compact:true,private:'personal-only'});
+    expect(getScopeSettings('demo-settings',{agentSlug:'aria'}).private).toBe('personal-only');
+    const on = 'a'.repeat(64), off = 'b'.repeat(64);
+    const baseline = JSON.stringify({files:{'MEMORY.md':{seq:20,base:'old cloud memory',pending:{}}}});
+    const shadow = '.cloudsync-'+on+'.json';
+    const channel = {kind:'wecom',multiPeer:true,accountId:'work',peerId:'one'};
+    const other = {...channel,peerId:'two'};
+    const one = await resolveRunIdentity('aria',channel);
+    const two = await resolveRunIdentity('aria',other);
+    if (one.kind !== 'standin' || two.kind !== 'standin') throw new Error('missing identity');
+    await ensureStandIn(one);
+    await ensureStandIn(two);
+    writeFileSync(file(one.slug,'MEMORY.md'),'peer one only');
+    writeFileSync(file(two.slug,'MEMORY.md'),'peer two only');
+    setAgentSyncPermission('aria',on,true,true);
+    setAgentSyncPermission('aria',off,false);
+    writeFileSync(file('aria',shadow),baseline);
+    // Having history and stand-ins alone does not require a copy.
+    expect(await personaPlan()).toBeNull();
+    await saveAgent({slug:'aria',name:'Skiff',systemPrompt:'private instructions',cloudSync:true,
+      standInOff:['plugin'],standInLibrary:['doc.md'],standInAgentMd:true});
+    for (const kind of ['wecom','demo-channel']) saveChannelSettings(kind,{agentSlug:'aria',enabled:false});
+    saveChannelSettings('qq',{agentSlug:'xyra'});
+    const prior = read(one.slug,'config.toml');
+    writeFileSync(file(one.slug,'config.toml'),'invalid = [');
+    const corrupt = (await personaPlan())!;
+    expect(corrupt.items[0].blocked).toBe(true);
+    await expect(confirmPersonas(corrupt.token,[])).rejects.toThrow();
+    expect(read(one.slug,'config.toml')).toBe('invalid = [');
+    writeFileSync(file(one.slug,'config.toml'),prior);
+    const stale = (await personaPlan())!;
+    expect(stale.items).toMatchObject([{slug:'aria',cloud:'history',standIns:2,memory:true,skills:true}]);
+    expect(JSON.stringify(stale)).not.toContain(on);
+    expect(JSON.stringify(stale)).not.toContain(one.slug);
+    writeFileSync(file('aria',shadow),JSON.stringify({files:{}}));
+    await expect(confirmPersonas(stale.token,stale.items)).rejects.toThrow('Stale');
+    writeFileSync(file('aria',shadow),baseline);
+    const plan = (await personaPlan())!;
+    const id = 'little-boat';
+    const chat = (await post('/agent/solo/agent/aria/open')).body.session.id;
+    await query("INSERT INTO chat_messages (id,session_id,role,agent_slug) VALUES ('pre-cloud',?,'assistant','aria')",[chat]);
+    await query("CREATE TRIGGER stop_once BEFORE UPDATE ON chat_messages BEGIN SELECT RAISE(ABORT, 'interrupt'); END");
+    try { await expect(confirmPersonas(plan.token,[{...plan.items[0],id}])).rejects.toThrow('Reference migration incomplete'); }
+    finally { await query('DROP TRIGGER stop_once'); }
+    await expect(resolveRunIdentity(one.slug,channel)).rejects.toThrow(/migration/);
+    const pending = (await personaPlan())!;
+    expect(pending.resume).toBe(true);
+    expect(pending.items[0].id).toBe(id);
+    await confirmPersonas(pending.token,pending.items);
+    expect(getScopeSettings('demo-settings',{agentSlug:id})).toMatchObject({compact:true,private:'personal-only'});
+    expect(getScopeSettings('demo-settings',{agentSlug:'aria'})).toEqual({compact:true});
+    expect((await getAgent(id))?.cloudSync).toBe(true);
+    expect((await getAgent('aria'))?.cloudSync).toBe(false);
+    expect(agentSyncPermission(id,on)).toMatchObject({enabled:true,shared:true});
+    expect(agentSyncPermission(id,off).enabled).toBe(false);
+    expect(agentSyncPermission('aria',on).enabled).toBe(false);
+    expect(agentSyncPermission(id,'c'.repeat(64)).enabled).toBe(false);
+    expect(await personaCloudHolds()).toEqual(new Set(['aria',id]));
+    const root = join(home,'agents');
+    const records = readdirSync(root).filter(f=>f.startsWith('.persona-cloud-'));
+    expect(records).toHaveLength(1);
+    const record = JSON.parse(readFileSync(join(root,records[0]),'utf8'));
+    expect(record).toMatchObject({slug:'aria',id,memory:true,skills:true,status:'pending',accounts:[{scope:on,enabled:true},{scope:off,enabled:false}]});
+    expect(readFileSync(join(root,record.backup,'aria-original',shadow),'utf8')).toBe(baseline);
+    for (const target of ['aria',id]) expect(existsSync(file(target,shadow))).toBe(false);
+    for (const kind of ['wecom','demo-channel']) expect(channelSettings(kind)).toMatchObject({agentSlug:id,enabled:false});
+    expect(channelSettings('qq').agentSlug).toBe('xyra');
+    expect(await getAgent(id)).toMatchObject({standInOff:['plugin'],standInLibrary:['doc.md'],standInAgentMd:true});
+    expect((await getAgent('aria'))?.standInLibrary).toBeUndefined();
+    expect((await getAgent('aria'))?.standInAgentMd).toBeUndefined();
+    expect((await getAgent('aria'))?.standInOff).toBeUndefined();
+    expect(await listStandIns('aria')).toHaveLength(0);
+    expect(await listStandIns(id)).toHaveLength(2);
+    expect(await resolveRunIdentity(id,channel)).toEqual({...one,bodySlug:id});
+    expect(await resolveRunIdentity(one.slug,other)).toEqual({...two,bodySlug:id});
+    expect(await getAgentForRun(one.slug)).toMatchObject({standInOf:id,cloudSync:false,shareDefaultMemory:false,systemPrompt:'private instructions'});
+    const firstConfig = read(one.slug,'config.toml');
+    rmSync(file(one.slug,'config.toml'));
+    invalidateAgentCache();
+    const orphan = await resolveRunIdentity('aria',channel);
+    if (orphan.kind !== 'standin') throw new Error('expected stand-in');
+    await expect(ensureStandIn(orphan)).rejects.toThrow();
+    expect(existsSync(file(one.slug,'config.toml'))).toBe(false);
+    expect(read(one.slug,'MEMORY.md')).toBe('peer one only');
+    writeFileSync(file(one.slug,'config.toml'),firstConfig);
+    invalidateAgentCache();
+    const fresh = await resolveRunIdentity('aria',channel);
+    if (fresh.kind !== 'standin') throw new Error('missing fresh stand-in');
+    expect(fresh.slug).not.toBe(one.slug);
+    await ensureStandIn(fresh);
+    expect(existsSync(file(fresh.slug,'MEMORY.md'))).toBe(false);
+    expect(read(one.slug,'MEMORY.md')).toBe('peer one only');
+    expect(read(two.slug,'MEMORY.md')).toBe('peer two only');
+    expect(await personaPlan()).toBeNull();
+  });
+
+  it('defers only damaged identities and protects dependent shared memory until the data can be read', async () => {
+    await saveAgent({slug:'xyra',name:'Source',systemPrompt:'source'});
+    await saveAgent({slug:'recita',name:'Writer',systemPrompt:'private',shareDefaultMemory:true});
+    await saveAgent({slug:'aria',name:'Other',systemPrompt:'other'});
+    writeFileSync(file('xyra','.sync.json'),JSON.stringify({memory:{localUpdatedAt:50,lastCloudUpdatedAt:25},logs:{}}));
+    const broken = file('recita','.cloudsync-'+'d'.repeat(64)+'.json');
+    writeFileSync(broken,'{bad');
+    const plan = (await personaPlan())!;
+    expect(plan.items.filter(c=>c.blocked).map(c=>c.slug)).toEqual(['xyra','recita']);
+    await expect(confirmPersonas(plan.token,plan.items)).rejects.toThrow();
+    await confirmPersonas(plan.token,plan.items.filter(c=>!c.blocked));
+    expect((await getAgent('aria'))?.systemPrompt).toBe(builtinAgentDef('aria')!.systemPrompt);
+    expect((await getAgent('xyra'))?.systemPrompt).toBe('source');
+    expect((await getAgent('recita'))?.systemPrompt).toBe('private');
+    expect(readFileSync(broken,'utf8')).toBe('{bad');
+    writeFileSync(broken,JSON.stringify({files:{}}));
+    const next = (await personaPlan())!;
+    expect(next.items.every(c=>!c.blocked)).toBe(true);
+    expect(next.items[0].cloud).toBe('history');
+    expect(next.items.map(c=>c.slug)).toEqual(['xyra','recita']);
+    await confirmPersonas(next.token,next.items);
+    expect((await getAgent(next.items[1].id))?.cloudSync).toBe(false);
+    expect(await personaPlan()).toBeNull();
+  });
+
+  it('never activates dormant Muse sharing and isolates broken plugin preferences from other profiles', async () => {
+    const {agentSyncPermission, setAgentSyncPermission} = await import('../src/services/cloudSyncAccount.js');
+    const {registerPlugin} = await import('../src/plugins/registry.js');
+    registerPlugin({id:'prefs',name:'Test',description:'',scopes:['agent'],settings:{fields:[{key:'flag',type:'toggle',label:'Flag'}]}});
+    const scope = 'f'.repeat(64);
+    await saveAgent({slug:'muse',name:'Private Muse',systemPrompt:'mine',cloudSync:true});
+    setAgentSyncPermission('muse',scope,true,true);
+    await saveAgent({slug:'recita',name:'Private writer',systemPrompt:'mine'});
+    mkdirSync(file('recita','plugins'),{recursive:true});
+    writeFileSync(file('recita','plugins/prefs.json'),'{broken');
+    const plan = (await personaPlan())!;
+    expect(plan.items.filter(c=>c.blocked).map(c=>c.slug)).toEqual(['recita']);
+    const muse = plan.items.find(c=>c.slug==='muse')!;
+    await confirmPersonas(plan.token,[muse]);
+    for (const slug of [muse.id,'muse']) {
+      expect(agentSyncPermission(slug,scope,'human')).toMatchObject({enabled:false,shared:false});
+      expect((await getAgent(slug))?.cloudSync).toBe(false);
+    }
+    expect(read('recita','plugins/prefs.json')).toBe('{broken');
+    writeFileSync(file('recita','plugins/prefs.json'),'{"flag":true}');
+    const retry = (await personaPlan())!;
+    expect(retry.items.map(c=>c.slug)).toEqual(['recita']);
+    await confirmPersonas(retry.token,retry.items);
+  });
+
   it('stops before moving a directory when a team cannot be read', async () => {
     await saveAgent({slug:'muse',name:'Custom Muse',systemPrompt:'mine'});
     const plan = (await personaPlan())!;
@@ -192,6 +355,6 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     writeFileSync(join(bad,'config.toml'),'bad = [');
     await expect(confirmPersonas(plan.token,plan.items)).rejects.toThrow();
     expect((await getAgent('muse'))?.systemPrompt).toBe('mine');
-    expect(await getAgent('muse-personal')).toBeNull();
+    expect(await getAgent(plan.items.find(c=>c.slug==='muse')!.id)).toBeNull();
   });
 });

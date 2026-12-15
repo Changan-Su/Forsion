@@ -12,7 +12,8 @@
  *   通道设置的都当「本体」输入 —— 插件不能借钉一个分身 slug 把 A 的话送进 B 的分身。
  */
 import { createHash } from 'node:crypto';
-import { AgentExistsError, getAgent, isValidSlug, saveAgent, type NormalAgentDef } from './agentRegistry.js';
+import { AgentExistsError, getAgent, isValidSlug, saveAgent, listStandIns, withAgentLock, type NormalAgentDef } from './agentRegistry.js';
+import { pendingPlan } from './personaJournal.js';
 import { isStandInSlugShape } from '../contracts/agentSyncRules.js';
 
 export { isStandInSlugShape };
@@ -101,32 +102,59 @@ export async function bodySlugOf(slug: string): Promise<string> {
   return def?.standInOf && isValidSlug(def.standInOf) ? def.standInOf : slug;
 }
 
+async function requireStableBody(body: string) {
+  const migration = await pendingPlan();
+  if (migration?.plan.items.some(item => item.slug === body || item.id === body))
+    throw new Error('Agent migration is in progress. Retry after the update.');
+}
+
+function matches(own: NormalAgentDef, id: Extract<RunIdentity, { kind: 'standin' }>) {
+  return own.standInOf === id.bodySlug && own.standInChannel === id.channel && own.standInPeer === id.peerKey;
+}
+
 /**
  * 唯一的解析器:这次运行是谁。通道 run(channel 有值)按本体的开关决定给本体还是分身;不是通道的 run,选中的是分身就仍是分身
  * (分身身份是持久的:主人在桌面上打开分身的会话接着聊,照样是分身的权限域),否则是自己。不建文件夹(建在 ensureStandIn)。
  */
 export async function resolveRunIdentity(selectedSlug: string, channel?: ChannelSource | null): Promise<RunIdentity> {
-  const selected = await getAgent(selectedSlug).catch(() => null);
+  const selected = await getAgent(selectedSlug);
+  if (!selected && isStandInSlugShape(selectedSlug)) throw new Error('Stand-in unavailable');
+  if (channel?.kind || selected?.standInOf) await requireStableBody(selected?.standInOf || selectedSlug);
   if (!channel?.kind) {
-    return selected?.standInOf ? { kind: 'standin', slug: selectedSlug, bodySlug: selected.standInOf, channel: selected.standInChannel } : { kind: 'self', slug: selectedSlug };
+    return selected?.standInOf ? { kind: 'standin', slug: selectedSlug, bodySlug: selected.standInOf, channel: selected.standInChannel, peerKey: selected.standInPeer } : { kind: 'self', slug: selectedSlug };
   }
   const bodySlug = selected?.standInOf || selectedSlug;
-  const body = bodySlug === selectedSlug ? selected : await getAgent(bodySlug).catch(() => null);
+  const body = bodySlug === selectedSlug ? selected : await getAgent(bodySlug);
+  if (selected?.standInOf && (!body || body.standInOf)) throw new Error('Stand-in owner unavailable');
   // 本体不在(被删了 / 坏了):不换,交给 agentLoop 照旧报「选中的 Agent 激活不了」
   if (!body || body.standInOf || !standInEnabled(body, channel.kind)) return { kind: 'self', slug: bodySlug };
   const peerKey = channel.multiPeer && channel.peerId ? standInPeerKey(String(channel.accountId || ''), String(channel.peerId)) : undefined;
-  let slug = standInSlugFor(bodySlug, channel.kind, peerKey);
-  const taken = await getAgent(slug).catch(() => null);
-  // 撞上一个不是这位本体分身的同名 Agent(形状保留之前手建的):换一个带哈希的,不借别人的文件夹
-  if (taken && taken.standInOf !== bodySlug) slug = standInSlugFor(`${bodySlug}-${sha(`${slug}\u0000alt`).slice(0, 6)}`, channel.kind, peerKey);
-  return { kind: 'standin', slug, bodySlug, channel: channel.kind, ...(peerKey ? { peerKey } : {}) };
+  // The persisted owner, channel and peer are authoritative. The conventional
+  // slug is only an allocation rule for a contact without an existing binding.
+  const id = {kind:'standin' as const, bodySlug, channel:channel.kind, ...(peerKey ? {peerKey} : {})};
+  const slug = standInSlugFor(bodySlug, channel.kind, peerKey);
+  const bound = (await listStandIns(bodySlug)).filter(own => matches(own, {...id,slug}));
+  if (bound.length > 1) throw new Error('Ambiguous stand-in binding');
+  if (bound.length) return {...id, slug:bound[0].slug};
+  const taken = await getAgent(slug);
+  if (!taken || matches(taken,{...id,slug})) return {...id,slug};
+  const alt = bodySlug + '-' + sha(slug+'\u0000alt').slice(0,6);
+  return {...id,slug:standInSlugFor(alt,channel.kind,peerKey)};
 }
 
 /** 第一次用到时建分身(文件夹 + config.toml,stand_in_of = 本体)。并发两条同时建:后到的吃 AgentExistsError,用先建好的。 */
 export async function ensureStandIn(id: Extract<RunIdentity, { kind: 'standin' }>, channelName?: { zh: string; en: string }): Promise<NormalAgentDef> {
+  if (id.slug === id.bodySlug || !isStandInSlugShape(id.slug)) throw new Error('Invalid stand-in');
+  return withAgentLock(id.bodySlug, async () => {
+    await requireStableBody(id.bodySlug);
+    return ensureLocked(id,channelName);
+  });
+}
+
+async function ensureLocked(id: Extract<RunIdentity, { kind: 'standin' }>, channelName?: { zh: string; en: string }): Promise<NormalAgentDef> {
   const existing = await getAgent(id.slug);
   if (existing) {
-    if (existing.standInOf !== id.bodySlug) throw new Error(`Agent "${id.slug}" exists but is not a stand-in of "${id.bodySlug}".`);
+    if (!matches(existing,id)) throw new Error(`Agent "${id.slug}" exists but is not a stand-in of "${id.bodySlug}".`);
     return existing;
   }
   const body = await getAgent(id.bodySlug);
@@ -153,7 +181,7 @@ export async function ensureStandIn(id: Extract<RunIdentity, { kind: 'standin' }
   } catch (e) {
     if (e instanceof AgentExistsError) {
       const now = await getAgent(id.slug);
-      if (now?.standInOf === id.bodySlug) return now;
+      if (now && matches(now,id)) return now;
     }
     throw e;
   }

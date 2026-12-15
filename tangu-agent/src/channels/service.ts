@@ -37,6 +37,8 @@ import { resolveInquiry } from '../services/inquiries.js';
 import { patchSessionAgentConfig, readSessionSettings, requestRunThinking, setSessionModelId } from '../services/sessionSettings.js';
 import { chatModels, listModelCatalog } from '../services/modelCatalog.js';
 import { readAgentsMeta, listAgents, getAgent, agentCapOf, isValidSlug, probeAgentApprovalMode } from '../agents/agentRegistry.js';
+import { protectedPersona } from '../contracts/personaMigration.js';
+import { isLegacyChannelPin } from '../agents/personaStandIns.js';
 import { isStandInSlugShape, resolveRunIdentity } from '../agents/standIn.js';
 import { resolveReplySegment, splitMessage, segmentDelayMs } from '../services/replySegment.js';
 import { resolveVoiceMessage, synthesizeVoiceWav, VOICE_MESSAGE_PLUGIN_ID } from '../services/voiceMessage.js';
@@ -890,7 +892,14 @@ export class ChannelService {
     const firstSession = rows[0];
     if (!firstSession) return channelMsg(L, 'sessionMissing');
     // 分身(11-09):这次是谁先按同一个解析器算一遍;会话里存的是另一个身份、又已经聊过 → 开新的会话历史、绑定改指它(见 standInSession)
-    const runSessionId = await this.standInSession(binding, msg, parseJson(firstSession.agent_config) || {}, firstSession.model_id, channelGone);
+    const initialCfg = parseJson(firstSession.agent_config) || {};
+    const pin = pinnedAgent(msg.agentSlug);
+    const stored = initialCfg.agentSlug;
+    if (pin && protectedPersona(pin) && typeof stored === 'string' && stored !== pin && isValidSlug(stored)) {
+      const owner = isStandInSlugShape(stored) ? (await getAgent(stored))?.standInOf : stored;
+      if (owner && await isLegacyChannelPin(owner,pin,binding)) msg = {...msg,agentSlug:owner};
+    }
+    const runSessionId = await this.standInSession(binding, msg, initialCfg, firstSession.model_id, channelGone);
     if (runSessionId === null || channelGone()) return '';
     const session = runSessionId === binding.session_id ? firstSession
       : (await query<any[]>(`SELECT model_id, agent_config, project_path FROM chat_sessions WHERE id = ? AND user_id = ? LIMIT 1`, [runSessionId, binding.user_id]))[0];

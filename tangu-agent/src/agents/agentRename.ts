@@ -15,7 +15,8 @@ import { query } from '../core/db.js';
 import { getAgent, libDirOf, listStandIns, isValidSlug, builtinAgentDef, readAgentsMeta, writeAgentsMeta, type NormalAgentDef } from './agentRegistry.js';
 import { listTeams, saveTeam } from './teamRegistry.js';
 import { loadTriggers, saveTriggers, triggersFile, type MuseTrigger } from '../services/museTriggers.js';
-import { channelSettings, saveChannelSettings } from '../channels/config.js';
+import { getRawSection, updateSection } from '../core/config.js';
+import { personaCloudHolds } from './personaCloud.js';
 import { BUNDLE_ORIGIN_FILE } from '../plugins/bundles.js';
 import { sessionHasActiveRun } from '../services/agentLoop.js';
 import { withKeyLock } from '../core/keyLock.js';
@@ -51,7 +52,8 @@ export async function renameAgent(oldSlug: string, newSlug: string): Promise<{ a
   if (existsSync(to)) throw new AgentRenameError('exists', 409);
   const entries = readdirSync(from);
   // `.cloudsync-<scope>.json` 是跑过一次同步才落的 prev-state;只开过开关没同步过的不算(云端没有它)。
-  if (cur.cloudSync || entries.some((f) => /^\.cloudsync-.+\.json$/.test(f) && f !== '.cloudsync-accounts.json')) throw new AgentRenameError('cloud_synced', 409);
+  const held = await personaCloudHolds();
+  if (held.has(oldSlug) || held.has(newSlug) || cur.cloudSync || entries.some((f) => /^\.cloudsync-.+\.json$/.test(f) && f !== '.cloudsync-accounts.json')) throw new AgentRenameError('cloud_synced', 409);
   if (entries.includes(BUNDLE_ORIGIN_FILE)) throw new AgentRenameError('plugin_seeded', 409);
   // 分身(agents/standIn.ts)的 slug 由本体 slug 推出、stand_in_of 也指着它:改本体名会让分身全变孤儿(通道里换上全新的空分身)。
   // 第一期不跟着搬,先拒;分身自己也不能改名(改了解析器就找不到它)。
@@ -99,7 +101,13 @@ async function strictTeam(slug: string) {
   return {file,data};
 }
 
-const channelKinds = ['wechat','telegram','qq'] as const;
+// Include disabled and uninstalled plugin channels as well as built-in IM.
+// Compare again under the config write lock. Never capture channel secrets.
+function boundChannels(slug: string): string[] {
+  return Object.entries(getRawSection('channels') ?? {})
+    .filter(([,value]) => typeof (value as any)?.agentSlug === 'string' && (value as any).agentSlug.trim() === slug)
+    .map(([kind]) => kind);
+}
 const references = {
   chat_messages: ['agent_slug','agent_slug = ?'],
   pending_approvals: ['agent_slug','agent_slug = ?'],
@@ -127,10 +135,22 @@ export async function captureReferences(old: string, next: string): Promise<Refe
   const meta = readAgentsMeta();
   return {
     sessions: await affectedSessions(old,next), teams, triggers,
-    channels: channelKinds.filter(k=>channelSettings(k).agentSlug === old),
+    channels: boundChannels(old),
     chat_messages: await ids('chat_messages'), pending_approvals: await ids('pending_approvals'),
     inbox_messages: await ids('inbox_messages'), defaultAgent: meta.defaultSlug === old, ordered: meta.order.includes(old),
   };
+}
+
+export async function busyPersonaSlugs(): Promise<Set<string>> {
+  const active = new Set<string>();
+  const rows = await query<Array<{ id: string; agent_config: any }>>('SELECT id, agent_config FROM chat_sessions WHERE agent_config IS NOT NULL');
+  for (const row of rows) {
+    if (!sessionHasActiveRun(row.id)) continue;
+    const cfg = typeof row.agent_config === 'string' ? JSON.parse(row.agent_config) : row.agent_config;
+    for (const slug of [cfg?.agentSlug,cfg?.soloAgentSlug,cfg?.delegateAgentSlug,cfg?.delegatedBy,...(cfg?.groupAgents ?? [])])
+      if (typeof slug === 'string') active.add(slug);
+  }
+  return active;
 }
 
 async function affectedSessions(oldSlug: string, newSlug: string) {
@@ -214,7 +234,17 @@ export async function prepareReferenceMove(oldSlug: string, newSlug: string, sco
       if (touched) await saveTriggers(triggers);
     });
     await step('channels', async () => {
-      for (const kind of channelKinds) if ((!scope || scope.channels.includes(kind)) && channelSettings(kind).agentSlug === oldSlug) saveChannelSettings(kind, { agentSlug: newSlug });
+      const kinds = scope?.channels ?? boundChannels(oldSlug);
+      if (kinds.length) updateSection('channels', (current: any) => {
+        const next = {...current};
+        let changed = false;
+        for (const kind of kinds) {
+          if (!Object.hasOwn(next,kind) || typeof next[kind]?.agentSlug !== 'string' || next[kind].agentSlug.trim() !== oldSlug) continue;
+          next[kind] = {...next[kind], agentSlug:newSlug};
+          changed = true;
+        }
+        return changed ? next : undefined;
+      });
     });
     return warnings;
   };

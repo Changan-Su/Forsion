@@ -35,7 +35,14 @@ registerMessages({
   'personaMove.view': { zh: '查看{name}', en: 'View {name}' },
   'personaMove.close': { zh: '完成', en: 'Done' },
   'personaMove.failed': { zh: '未能完成更新。请检查 ID，等正在运行的任务结束后重新核对。', en: 'Update incomplete. Check the IDs and review again after active tasks finish.' },
-  'personaMove.blocked': { zh: '此 Agent 有云同步记录或分身，暂时保留原配置。', en: 'This agent has sync history or stand-ins. Its current configuration is preserved.' },
+  'personaMove.blocked': { zh: '暂时无法核对数据，或有任务正在运行。原配置和数据保持不变，稍后可在 Agent 资料页重试。', en: 'Some data could not be verified or a task is still running. Nothing has changed. Retry later from the agent profile.' },
+  'personaMove.pending': { zh: '暂缓更新', en: 'On hold' },
+  'personaMove.partial': { zh: '更新其余 Agent', en: 'Update available agents' },
+  'personaMove.partialDone': { zh: '部分 Agent 已更新', en: 'Some agents updated' },
+  'personaMove.local': { zh: '原同步记录仅在本机保留。副本不会沿用卜算子未生效的共享授权。', en: 'Previous sync records stay on this device. The copy will not activate dormant sharing permissions from Muse.' },
+  'personaMove.history': { zh: '云同步历史留在本机待核对。原同步选择由副本沿用，云端数据不变。', en: 'Sync history is saved locally for review. The copy keeps your sync preferences. Cloud data stays unchanged.' },
+  'personaMove.preference': { zh: '副本沿用原同步设置。Agent 同步仍暂停，暂不上传。', en: 'The copy keeps your sync settings. Agent sync remains paused. Nothing will be uploaded.' },
+  'personaMove.standIns': { zh: '{count} 个分身跟随{name}。各自保留联系人、对话和记忆，不复制给内置 Agent。', en: '{count} stand-in(s) stay with {name}. Their contacts, chats and memories stay separate from the built-in agent.' },
   'personaMove.retry': { zh: '重新核对', en: 'Review again' },
   'personaMove.resume': { zh: '上次更新未完成。已保留你的选择，请继续完成迁移。', en: 'Your previous choices are saved. Resume the interrupted update.' },
 })
@@ -115,16 +122,18 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
   if (!open || !plan) return manual && (plan || error) ? <button type="button" className="agent-profile-link" onClick={() => retry(n => n+1)}>{t(error ? 'personaMove.retry' : 'personaMove.title')}</button> : null
   const updated = plan.stock?.map(a => (locale === 'en' ? a.nameEn : a.name)+' ('+a.slug+')').join(locale === 'en' ? ', ' : '、')
   const blocked = plan.items.some(x => x.blocked)
-  const valid = choices.every(c => validPersonalId(c.id, plan, choices))
+  const available = choices.filter((_,i) => !plan.items[i].blocked)
+  const waiting = blocked && !available.length
+  const valid = available.every(c => validPersonalId(c.id, plan, available))
   const confirm = async () => {
-    if (busy || !valid || blocked) return
+    if (busy || !valid || waiting) return
     setBusy(true)
     try {
-      const { moved } = await confirmPersonaPlan(homeTarget(), plan.token, choices)
+      const { moved } = await confirmPersonaPlan(homeTarget(), plan.token, available)
       const current = useApp.getState().cfg
       if (!current || connectionKey(current) !== connection || accountStorageId() !== account) return
       setDone(true)
-      refresh(choices,moved,!!plan.resume)
+      refresh(available,moved,!!plan.resume)
     } catch { setError(true) }
     finally { setBusy(false) }
   }
@@ -143,18 +152,22 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
           if (e.shiftKey && (e.target === first || e.target === dialog.current)) { e.preventDefault(); last?.focus() }
           if (!e.shiftKey && e.target === last) { e.preventDefault(); first?.focus() }
         }}>
-        <div className="dialog-title" id="persona-title">{t(done ? 'personaMove.done' : 'personaMove.title')}</div>
+        <div className="dialog-title" id="persona-title">{t(done ? (blocked ? 'personaMove.partialDone' : 'personaMove.done') : 'personaMove.title')}</div>
         <div className="un-tx" style={{ overflow:'auto', flex:'0 1 auto' }}>
           {!done && <div className="dialog-msg">{t(plan.resume ? 'personaMove.resume' : 'personaMove.intro')}</div>}
           {plan.items.map((item,i) => {
             const name = locale === 'en' ? item.nameEn : item.name
             const original = locale === 'en' ? item.originalEn : item.original
+            if (item.blocked) return <Fragment key={item.slug}>{row(original+' · '+item.slug,t('personaMove.pending'),
+              <div className="dialog-msg">{t('personaMove.blocked')}</div>)}</Fragment>
             const c = choices[i]
             const update = (patch: Partial<PersonalChoice>) => setChoices(old => old.map((x,j) => j === i ? { ...x, ...patch } : x))
-            const ok = validPersonalId(c.id, plan, choices)
+            const ok = validPersonalId(c.id, plan, available)
             return <Fragment key={item.slug}>
               {row(done ? name+' · '+c.id : name, t('personaMove.copy'), <>
                 <div className="dialog-msg">{t('personaMove.old')}</div>
+                {item.cloud && <div className="dialog-msg" style={{marginTop:6}}>{t(item.slug === 'muse' ? 'personaMove.local' : item.cloud === 'history' ? 'personaMove.history' : 'personaMove.preference')}</div>}
+                {!!item.standIns && <div className="dialog-msg" style={{marginTop:6, overflowWrap:'anywhere'}}>{t('personaMove.standIns',{count:item.standIns,name})}</div>}
                 {done ? <button className="agent-profile-link" onClick={() => { close(); openAgentProfile(c.id) }}>{t('personaMove.view',{name})}</button> : <>
                   <label style={{ display:'flex', gap:12, alignItems:'center', marginTop:11 }}>{t('personaMove.id')}
                     <input className="dialog-input" style={{ flex:1, minWidth:0, fontFamily:'var(--font-mono)' }} spellCheck={false}
@@ -167,7 +180,7 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
                 {(['memory','skills'] as const).map(k => done ? <div key={k}>{t(c[k] ? (k === 'memory' ? 'personaMove.memory' : 'personaMove.skills') : k === 'memory' ? 'personaMove.clean' : 'personaMove.reset')}</div> :
                   <label key={k} className="dialog-check" style={{ display:'flex', gap:8, alignItems:'center', marginTop:9, fontSize:'var(--ui-font-body)' }}>
                     <input type="checkbox" disabled={busy || plan.resume} checked={c[k]} onChange={e => update({ [k]:e.target.checked })} />{t((k === 'memory' ? 'personaMove.memory' : 'personaMove.skills'))}</label>)}
-                {!done && <small style={{marginTop:8}}>{t(item.blocked ? 'personaMove.blocked' : 'personaMove.independent')}</small>}
+                {!done && <small style={{marginTop:8}}>{t('personaMove.independent')}</small>}
               </>)}
             </Fragment>
           })}
@@ -178,8 +191,8 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
         {error && <div className="agent-profile-error" role="alert">{t('personaMove.failed')}</div>}
         <div className="dialog-actions">
           {!done && <button className="dialog-btn" disabled={busy} onClick={close}>{t('personaMove.later')}</button>}
-          <button className="dialog-btn" data-primary disabled={busy || (!done && !error && (blocked || !valid))}
-            onClick={done ? close : error ? () => retry(n=>n+1) : confirm}>{t(done ? 'personaMove.close' : error ? 'personaMove.retry' : 'personaMove.confirm')}</button>
+          <button className="dialog-btn" data-primary disabled={busy || (!done && !error && !valid)}
+            onClick={done ? close : error || waiting ? () => retry(n=>n+1) : confirm}>{t(done ? 'personaMove.close' : error || waiting ? 'personaMove.retry' : blocked ? 'personaMove.partial' : 'personaMove.confirm')}</button>
         </div>
       </div>
     </div>

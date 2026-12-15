@@ -2,57 +2,73 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { parse, stringify } from 'smol-toml';
+import { agentSlugLocalOnly } from '../contracts/agentSyncRules.js';
 import { agentsDir } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { protectedPersonas, validPersonalId, type PersonalChoice, type PersonaPlan } from '../contracts/personaMigration.js';
 import { atomicWriteText } from './builtinBaseline.js';
 import { builtinAgentAvatar } from './builtinAvatars.js';
-import { builtinAgentDef, getAgent, invalidateAgentCache, listAgents, listStandIns, withAgentLock } from './agentRegistry.js';
-import { prepareReferenceMove, captureReferences, type ReferenceScope } from './agentRename.js';
+import { builtinAgentDef, getAgent, invalidateAgentCache, listAgents, withAgentLock } from './agentRegistry.js';
+import { busyPersonaSlugs, prepareReferenceMove, captureReferences, type ReferenceScope } from './agentRename.js';
 
 import { exists, identity } from './personaIdentity.js';
 import { pendingPlan, publishFolders, journalPath, scheduleFile, linkedFiles } from './personaJournal.js';
-const marker = () => path.join(agentsDir(), '.persona-v2');
+import { inspectCloud, personaCloudHolds, stageCloud } from './personaCloud.js';
+import { inspectStandIns, stageStandIns, stageChannelPins, type StandInMove } from './personaStandIns.js';
 
-async function blocked(slug: string) {
-  const entries = await fs.readdir(path.join(agentsDir(),slug));
-  return entries.some(k => /^\.cloudsync-.+\.json$/.test(k) && k !== '.cloudsync-accounts.json') ||
-    (await listStandIns(slug)).length > 0;
-}
+const marker = () => path.join(agentsDir(), '.persona-v2');
 
 export async function personaPlan(): Promise<PersonaPlan | null> {
   const agents = await listAgents();
   const pending = await pendingPlan();
   if (pending) return pending.plan;
   const root = agentsDir();
-  const taken = [...new Set([...(await fs.readdir(root)).map(x => x.replace(/\.md$/, '')), ...protectedPersonas, 'coding','dsh','general-assistant','code-reviewer','writing-polish'])];
+  const reserved = await personaCloudHolds();
+  const taken = [...new Set([...(await fs.readdir(root)).map(x => x.replace(/\.md$/, '')), ...reserved, ...protectedPersonas, 'coding','dsh','general-assistant','code-reviewer','writing-polish'])];
   const items: PersonaPlan['items'] = [];
   const unchanged: PersonaPlan['stock'] = [];
   const hash = createHash('sha256').update(root);
+  const linked = new Set<string>();
+  let busy: Set<string> | undefined;
   for (const slug of protectedPersonas) {
     const stock = builtinAgentDef(slug)!;
+    const original = stock.nameZh || stock.name, originalEn = stock.nameEn || stock.name;
     const a = await getAgent(slug);
-    if (!a) {
-      if (await exists(path.join(root, slug, 'config.toml'))) throw new Error('Unreadable agent');
-      continue;
-    }
-    const state = await identity(a, stock);
-    hash.update(slug).update(state.hash);
-    if (!state.custom) {
-      unchanged.push({slug,name:stock.nameZh || stock.name,nameEn:stock.nameEn || stock.name});
+    if (!a && !await exists(path.join(root,slug,'config.toml')).catch(() => true)) continue;
+    if (!a || a.shareDefaultMemory) linked.add(slug);
+    const state = a && await identity(a, stock).catch(() => null);
+    hash.update(slug).update(state?.hash ?? 'unknown');
+    if (state && !state.custom) {
+      unchanged.push({slug,name:original,nameEn:originalEn});
       continue;
     }
     let id = slug + '-personal';
     for (let i = 2; taken.includes(id); i++) id = slug + '-personal-' + i;
-    const name = a.nameZh || a.name;
-    const nameEn = a.nameEn || a.name;
-    items.push({ slug, id, blocked: !!a.cloudSync || !!a.standInOf || await blocked(slug), name: name === stock.nameZh ? name + '（个人）' : name,
-      nameEn: nameEn === stock.nameEn ? nameEn + ' (personal)' : nameEn, original: stock.nameZh || stock.name,
-      originalEn: stock.nameEn || stock.name, memory: true, skills: true });
+    const name = a?.nameZh || a?.name || original;
+    const nameEn = a?.nameEn || a?.name || originalEn;
+    const item: PersonaPlan['items'][number] = {slug, id, name: name === original ? name + '（个人）' : name,
+      nameEn: nameEn === originalEn ? nameEn + ' (personal)' : nameEn, original, originalEn, memory:true, skills:true};
+    try {
+      if (!state || !a || a.standInOf) throw new Error('Unknown identity');
+      const children = await inspectStandIns(slug);
+      const sync = await inspectCloud(slug, !!a.cloudSync);
+      const plugins = await pluginPreferences(path.join(root,slug));
+      hash.update(JSON.stringify([children,sync,plugins]));
+      if (children.length) item.standIns = children.length;
+      if (sync.pending) item.cloud = sync.history ? 'history' : 'preference';
+      busy ??= await busyPersonaSlugs();
+      if (busy.has(slug) || children.some(c => busy!.has(c.slug))) item.blocked = true;
+    } catch { item.blocked = true; }
+    items.push(item);
+  }
+  // A deferred copy that reads xyra must get its snapshot before xyra can be reset.
+  if (items.some(c => c.blocked && linked.has(c.slug))) {
+    const shared = items.find(c => c.slug === 'xyra');
+    if (shared) shared.blocked = true;
   }
   if (!items.length && await exists(marker())) return null;
   hash.update(JSON.stringify(items));
-  return { items, stock:unchanged, token: hash.digest('hex'), coding: agents.some(a => a.slug === 'coding'), taken: taken.filter(id => /^[a-z0-9-]+$/.test(id)) };
+  return { items, stock:unchanged, token: hash.digest('hex'), coding: agents.some(a => a.slug === 'coding'), taken: taken.filter(id => !id.includes('-standin-') && /^[a-z0-9-]+$/.test(id)) };
 }
 
 async function copyTree(src: string, dest: string, top: (key: string) => boolean) {
@@ -63,19 +79,46 @@ async function copyTree(src: string, dest: string, top: (key: string) => boolean
 }
 
 
+// Only declared, non-secret settings can be shared with a second identity.
+// Credentials, opaque plugin files and unrecognized settings stay with the owner.
+async function pluginPreferences(backup: string) {
+  const entries: Array<[string,string]> = [];
+  const dir = path.join(backup,'plugins');
+  if (!await exists(dir)) return entries;
+  const {getPluginMeta} = await import('../plugins/registry.js');
+  for (const name of (await fs.readdir(dir)).sort()) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}\.json$/.test(name)) continue;
+    const plugin = getPluginMeta(name.slice(0,-5));
+    if (!plugin?.scopes?.includes('agent') || !plugin.settings) continue;
+    if (!await exists(path.join(dir,name))) throw new Error('Missing plugin settings');
+    const source = JSON.parse(await fs.readFile(path.join(dir,name),'utf8'));
+    if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('Invalid plugin preferences');
+    const values: Record<string,unknown> = Object.create(null);
+    for (const field of plugin.settings.fields) {
+      if (!Object.hasOwn(source,field.key) || ('secret' in field && field.secret) || field.type === 'image-list') continue;
+      const value = source[field.key];
+      const type = field.type === 'toggle' ? 'boolean' : field.type === 'number' ? 'number' : 'string';
+      if (typeof value === type) values[field.key] = value;
+    }
+    if (!Object.keys(values).length) continue;
+    entries.push([name,JSON.stringify(values)]);
+  }
+  return entries;
+}
+
 const memoryFiles = new Set(['MEMORY.md','LOG','Library','HUMAN.md','HARNESS.md','.memory-tombstones.json']);
 
 
 /** Stage both folders on the same volume. The original remains recoverable in
  * a hidden, non-syncing folder. Never replace an existing personal agent. */
-async function stage(item: PersonaPlan['items'][number], work: string) {
+async function stage(item: PersonaPlan['items'][number], work: string, children: StandInMove[]) {
   const { slug, id, memory, skills } = item;
   const root = agentsDir();
   const src = path.join(root, slug);
   const dst = path.join(root, id);
-  if (await exists(dst) || await exists(dst + '.md') || (await listStandIns(slug)).length) throw new Error('Agent in use');
+  if (await exists(dst) || await exists(dst + '.md')) throw new Error('Agent in use');
   const a = await getAgent(slug);
-  if (!a || a.standInOf || a.cloudSync) throw new Error('Agent unavailable or syncing');
+  if (!a || a.standInOf) throw new Error('Agent unavailable');
   const stock = builtinAgentDef(slug)!;
 
   const backup = path.join(work, slug + '-original');
@@ -83,12 +126,24 @@ async function stage(item: PersonaPlan['items'][number], work: string) {
 
   const meta = parse(await fs.readFile(path.join(src,'config.toml'),'utf8'));
   await copyTree(src, backup, () => true);
-  const custom: Record<string,unknown> = { ...meta, name: a.name === a.nameEn ? item.nameEn : item.name, name_zh: item.name, name_en: item.nameEn, created_by:'user', cloud_sync:false };
+  const custom: Record<string,unknown> = { ...meta, name: a.name === a.nameEn ? item.nameEn : item.name, name_zh: item.name, name_en: item.nameEn, created_by:'user' };
   // Keep the original directory (and thus its Super Agent identity) with the
   // personal copy. The stock folder gets only the selected categories.
   if (a.shareDefaultMemory) custom.share_default_memory = false;
+  if (agentSlugLocalOnly(slug)) delete custom.cloud_sync;
   await atomicWriteText(path.join(work,slug+'-personal.toml'), stringify(custom));
   await copyTree(backup, fresh, k => scheduleFile(k) || (memory && memoryFiles.has(k)) || (skills && (k === 'skills' || k === '.disabled-inherited-skills.json')));
+  if (skills) for (const [name,raw] of await pluginPreferences(backup)) {
+    await fs.mkdir(path.join(fresh,'plugins'),{recursive:true});
+    await atomicWriteText(path.join(fresh,'plugins',name),raw);
+  }
+  const cloud = await inspectCloud(slug, !!a.cloudSync);
+  if (cloud.pending !== !!item.cloud) throw new Error('Sync settings changed');
+  await stageCloud(work, item, cloud);
+  await stageStandIns(work, slug, id, children);
+  await stageChannelPins(work, slug, children);
+  // Consent to share files and bypass a stand-in belongs to the original body only.
+  for (const key of ['cloud_sync','stand_in_off','stand_in_library','stand_in_agent_md']) delete meta[key];
   const lib = path.join(fresh,'Library');
   await fs.mkdir(lib, { recursive:true });
   if (a.avatar) await fs.rm(path.join(lib,path.basename(a.avatar)),{force:true});
@@ -134,15 +189,21 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
   const root = agentsDir();
   return withKeyLock('personas:' + root, async () => {
     const plan = await personaPlan();
-    if (!plan || plan.token !== token || !Array.isArray(choices) || choices.length !== plan.items.length) throw new Error('Stale plan');
-    const items = plan.items.map(item => {
+    if (!plan || plan.token !== token || !Array.isArray(choices)) throw new Error('Stale plan');
+    const available = plan.items.filter(item => !item.blocked);
+    if (choices.length !== available.length || (plan.items.length && !available.length)) throw new Error('Invalid selection');
+    const items = available.map(item => {
       const c = choices.find(x => x.slug === item.slug);
-      if (item.blocked || (plan.resume && (c?.id !== item.id || c?.skills !== item.skills || c?.memory !== item.memory))) throw new Error('Invalid migration');
+      if (plan.resume && (c?.id !== item.id || c?.skills !== item.skills || c?.memory !== item.memory)) throw new Error('Invalid migration');
       if (!c || typeof c.id !== 'string' || !validPersonalId(c.id,plan,choices) ||
           typeof c.skills !== 'boolean' || typeof c.memory !== 'boolean') throw new Error('Invalid migration choice');
       return {...item,id:c.id,skills:c.skills,memory:c.memory};
     });
-    const keys = items.flatMap(a => [a.slug,a.id]).sort();
+    const pending = await pendingPlan();
+    const children: Record<string, StandInMove[]> = pending?.children ?? {};
+    if (!pending) for (const item of items) children[item.slug] = await inspectStandIns(item.slug);
+    const keys = [...new Set([...items.flatMap(a => [a.slug,a.id]).sort(),
+      ...Object.values(children).flat().map(c => c.slug).sort()])];
     const moved:Record<string,string[]> = {};
     const locked = async (i: number): Promise<void> => {
       if (i < keys.length) return withAgentLock(keys[i], () => locked(i+1));
@@ -152,7 +213,7 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
         const meta = JSON.parse(await fs.readFile(metaPath,'utf8'));
         if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error('Invalid agent preferences');
       }
-      const scopes:Record<string,ReferenceScope> = (await pendingPlan())?.scopes ?? {};
+      const scopes:Record<string,ReferenceScope> = pending?.scopes ?? {};
       for (const item of items) {
         const scope = scopes[item.slug] ??= await captureReferences(item.slug,item.id);
         moved[item.slug] = scope.sessions;
@@ -163,11 +224,11 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
         const work = path.join(root,dir);
         await fs.mkdir(work,{mode:0o700});
         try {
-          for (const item of items) await stage(item, work);
+          for (const item of items) await stage(item, work, children[item.slug]);
           if ((await personaPlan())?.token !== token) throw new Error('Changed during migration');
           // Persist the validated choices before the first rename. A restart
           // can complete the same batch, without allocating any more IDs.
-          const journal = {dir,scopes,plan:{...plan,items,resume:true}};
+          const journal = {dir,scopes,children,plan:{...plan,items,resume:true}};
           const staged = path.join(work,'plan.json');
           await atomicWriteText(staged,JSON.stringify(journal));
           await fs.link(staged,journalPath());
@@ -179,6 +240,8 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
       if (items.length) {
         await publishFolders();
         invalidateAgentCache();
+        const {invalidateAgentPluginSettings} = await import('../plugins/settingsStore.js');
+        invalidateAgentPluginSettings(keys);
         for (const move of moves) if ((await move()).length) throw new Error('Reference migration incomplete');
       }
       await atomicWriteText(marker(),JSON.stringify({version:2,items:items.map(({slug,id}) => ({slug,id}))}));

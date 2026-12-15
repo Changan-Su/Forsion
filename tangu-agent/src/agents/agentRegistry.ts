@@ -1013,7 +1013,7 @@ export async function writeAgentsMeta(patch: Partial<AgentsMeta>): Promise<Agent
 async function roster(defs: NormalAgentDef[]): Promise<NormalAgentDef[]> {
   const visible = defs.filter(a => !a.standInOf);
   const coding = visible.find(a => a.slug === 'coding');
-  if (!coding) return visible;
+  if (!coding || defs.some(a => a.standInOf === 'coding')) return visible;
   const stock = builtinAgentDef('coding')!;
   const raw = serializeAgentConfig({ ...stock, createdAt: coding.createdAt });
   return await keepLocalCoding(raw, stock.soul!) ? visible : visible.filter(a => a !== coding);
@@ -1330,7 +1330,10 @@ async function writeAgentLocked(slug: string, existing: NormalAgentDef | null, i
   // 多账号模式:目标(agents/、Agent 文件夹、config.toml、SOUL.md)已存在且是软链 → 拒,不经它写到别处
   const linked = isMultiAccount() ? firstLink(agentsDir(), adir, path.join(adir, 'config.toml'), path.join(adir, 'SOUL.md')) : null;
   if (linked) throw new Error(`Refusing to write agent "${slug}": ${linked} is a symbolic link.`);
-  if (!existing) mkdirSync(adir, { recursive: true });
+  // A missing/broken config is not a free stand-in ID. Never adopt a
+  // directory that may still contain another contact's private history.
+  if (!existing && input.standInOf) mkdirSync(adir);
+  else if (!existing) mkdirSync(adir, { recursive: true });
   else if (!existsSync(path.join(adir, 'config.toml'))) throw new AgentNotFoundError(slug);
   await fs.writeFile(path.join(adir, 'config.toml'), serializeAgentConfig(def), 'utf-8');
   await fs.writeFile(path.join(adir, 'SOUL.md'), def.soul || '', 'utf-8');
