@@ -37,7 +37,7 @@ import { fmtStamp, startOfDay } from '../views/calendar/dateUtils'
 import { dropTodoPin, moveTodoPin, prepareTodoAdd, readTodoPin, settleTodoAdd, TODO_PIN_HUMAN, todoPinKey, todoReplayKey, todoRowId, writeTodoPin, type TodoPin } from './todoCommandState'
 
 export { todoRowId }
-export type UITodoItem = { id: string; label: string; itemId?: string }
+export type UITodoItem = { id: string; label: string; itemId?: string; sourceLink?: string }
 export type UITodoSource = TodoSource
 type CommandInput = { identity: string; source?: UITodoSource; items: UITodoItem[]; date?: string; path?: string; receiptKey?: string }
 /** gone: the calendar this card first wrote to no longer exists (desktop pin); nothing is written anywhere else. */
@@ -237,7 +237,9 @@ function normalizeItems(items: UITodoItem[]): UITodoItem[] {
     const label = Array.from(String(it.label ?? '').replace(/[\u0000-\u001F\u007F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, LABEL_MAX).join('').trim()
     if (!label) continue
     seen.add(it.id)
-    out.push({ id: it.id, label })
+    const sourceLink = typeof it.sourceLink === 'string' && /^\[(?:查看原信|View original letter)\]\(forsion:\/\/open\?view=activity&letter=[a-zA-Z0-9_.:%-]{1,480}\)$/.test(it.sourceLink)
+      ? it.sourceLink : undefined
+    out.push({ id: it.id, label, sourceLink })
   }
   return out
 }
@@ -263,7 +265,7 @@ async function confirmWritten(ref: string, gen: number, ids: string[], deadline:
  *  check must live inside it: it is replayed on the latest disk data after a CAS conflict (another device may already have
  *  written these rows) and after an external change. added is counted inside and reset on every run: its last run is the one
  *  applied to what is on disk, and the card must not claim rows another device added. */
-function appender(rows: { id: string; label: string }[], day: string, dateCol: string, nameCol: DbColumn | undefined) {
+function appender(rows: { id: string; label: string; sourceLink?: string }[], day: string, dateCol: string, nameCol: DbColumn | undefined) {
   let added = 0
   const fn = (d: DbFile): DbFile => {
     added = 0
@@ -278,7 +280,7 @@ function appender(rows: { id: string; label: string }[], day: string, dateCol: s
       added++
       const cells: Record<string, CellValue> = { [dateCol]: day }
       if (nameCol && !(nameCol.id in cells)) cells[nameCol.id] = r.label
-      out = { ...out, rows: [...out.rows, { id: r.id, cells: { ...cells, ...newRowCells(out) } }] }
+      out = { ...out, rows: [...out.rows, { id: r.id, ...(r.sourceLink ? { body:r.sourceLink } : {}), cells: { ...cells, ...newRowCells(out) } }] }
     }
     return out
   }
@@ -289,7 +291,7 @@ type Cols = { dateCol: string; nameCol?: DbColumn }
 
 /** Through dbStore's own write path (debounce, CAS, re-read and replay on conflict), then wait for it to be confirmed. For My
  *  calendar (cannot be renamed or deleted) and for a vault table on a bridge without bound writes (online vault). */
-async function appendViaStore(ref: string, gen: number, root: string, cols: Cols, rows: { id: string; label: string }[], day: string,
+async function appendViaStore(ref: string, gen: number, root: string, cols: Cols, rows: { id: string; label: string; sourceLink?: string }[], day: string,
   target: UICommandTarget, deadline: number, valid: () => boolean): Promise<UICommandResult> {
   // Nothing has been handed over yet: past the deadline, after a vault switch or with the table gone, stop without writing.
   const st = useDbStore.getState()
@@ -415,7 +417,7 @@ async function addToPin(pin: TodoPin, key: string, items: UITodoItem[], input: C
   let target = targetOf(loc)
   if (!items.length) return { status: 'success', added: 0, kept: 0, target }
   const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
-  const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))
+  const rows = items.map((it, i) => ({ id: ids[i], label: it.label, sourceLink:it.sourceLink }))
   const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
   if (pin.table === TODO_PIN_HUMAN) {
     const cols = pinnedColumns(root, HUMAN_CAL, loc.data)
@@ -465,7 +467,7 @@ async function addLocked(input: CommandInput, key: string, deadline: number, val
   if (ref !== HUMAN_CAL && !pinnedWritesSupported()) {
     // A bridge without bound writes (online vault): no pin; the To-do list's own write, as before pins existed.
     const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
-    const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))
+    const rows = items.map((it, i) => ({ id: ids[i], label: it.label, sourceLink:it.sourceLink }))
     const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
     return appendViaStore(ref, gen, root, { dateCol: member.dateCol, nameCol: member.db.columns[0] }, rows, day, target, deadline, valid)
   }

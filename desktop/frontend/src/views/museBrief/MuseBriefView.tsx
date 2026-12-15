@@ -10,13 +10,14 @@
  */
 import React, { useRef, useState } from 'react'
 import {
-  BookOpen, Check, Ellipsis, Eye, EyeOff, FileText, FolderOpen, GripVertical, House, LayoutGrid, ListTodo, NotebookPen, Pause, PanelRight, Pencil, Plus, Radar, Settings, Sparkles, Activity,
+  BookOpen, Check, Ellipsis, Eye, EyeOff, FileText, FolderOpen, GripVertical, House, LayoutGrid, ListTodo, NotebookPen, Pause, PanelRight, Pencil, Plus, Radar, Settings, TriangleAlert, Activity,
 } from 'lucide-react'
 import { createDropIndicator, useWorkspace, type ViewProps } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { panelToast } from '../../components/PanelNotice'
+import { MuseIcon } from '../../components/HomeAgentIcon'
 import { EmptyState } from '../../components/EmptyState'
 import { WidgetHost, useWidgetTitle } from '../../components/WidgetHost'
 import { listWidgets, type WidgetListItem } from '../../services/widgetClient'
@@ -81,13 +82,13 @@ registerMessages({
   'museBrief.openLibrary': { zh: '打开 Library', en: 'Open the Library' },
   'museBrief.settings': { zh: '卜算子设置', en: 'Muse settings' },
   'museBrief.failed': { zh: '没办成：{e}', en: "Couldn't do that: {e}" },
-  'museBrief.offTitle': { zh: 'Muse 还没开', en: 'Muse is off' },
+  'museBrief.offTitle': { zh: '卜算子尚未开启', en: 'Muse is off' },
   'museBrief.offLine': { zh: '开启后，它会在后台读你的笔记和对话，写草稿、提待办，每天留一份工作日志。', en: 'Once on, it reads your notes and chats in the background, drafts, suggests to-dos and keeps a daily log.' },
-  'museBrief.turnOnMuse': { zh: '开启 Muse', en: 'Turn on Muse' },
+  'museBrief.turnOnMuse': { zh: '开启卜算子', en: 'Turn on Muse' },
   'museBrief.loadFailed': { zh: '暂时读不到简报的布局，下面先画内置卡。', en: "Couldn't load the brief's layout right now. Showing the built-in cards." },
 })
 
-const BUILTIN_ICON: Record<string, typeof Sparkles> = { todos: ListTodo, tracking: Radar, today: NotebookPen, status: Activity }
+const BUILTIN_ICON: Record<string, typeof Activity> = { todos: ListTodo, tracking: Radar, today: NotebookPen, status: Activity }
 const BUILTIN_TITLE: Record<string, string> = { todos: 'museBrief.card.todos', tracking: 'museBrief.card.tracking', today: 'museBrief.card.today', status: 'museBrief.card.status' }
 const BUILTIN_ORDER = ['todos', 'tracking', 'today', 'status'] as const
 /** 旧引擎 / 读不到布局时的格子:和第一轮之前一样的缺省三张。 */
@@ -103,14 +104,14 @@ const greetingKey = (h = new Date().getHours()): string =>
 const baseName = (p: string): string => (p.split('/').pop() || p).replace(/\.md$/i, '')
 const dirName = (p: string): string => (p.includes('/') ? p.split('/').slice(0, -1).join('/') : 'Library')
 
-function openLibraryFile(root: string | undefined, rel: string): void {
+export function openLibraryFile(root: string | undefined, rel: string): void {
   if (!root) return
   useWorkspace.getState().openView('wsfile', { path: `${root}/${rel}`, name: rel.split('/').pop() || rel }, 'main', { newTab: true })
 }
 const openMuseSettings = (): void => useApp.getState().openSettings('agents/ag-special/muse')
 
 /** 那句话:把 [[Library 路径]] 画成链接,点了在主区新标签打开。 */
-function HeroText({ text, root }: { text: string; root?: string }): React.JSX.Element {
+export function HeroText({ text, root }: { text: string; root?: string }): React.JSX.Element {
   const parts: React.ReactNode[] = []
   const re = /\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]/g
   let at = 0
@@ -135,7 +136,7 @@ function Hero({ view, status, off }: { view: MuseSpaceView | null | undefined; s
   if (hero) {
     return (
       <div className="msb-hero" data-hero="">
-        <div className="msb-by"><Sparkles size={13} /><span>{hero.at > 0 ? t('museBrief.by', { time: formatDayTime(hero.at) }) : t('museBrief.byUnknown')}</span></div>
+        <div className="msb-by"><MuseIcon size={20} /><span>{hero.at > 0 ? t('museBrief.by', { time: formatDayTime(hero.at) }) : t('museBrief.byUnknown')}</span></div>
         <h1 className="msb-h1">{t(greetingKey())}</h1>
         <p className="msb-lede"><HeroText text={hero.text} root={view?.libraryRoot} /></p>
       </div>
@@ -144,7 +145,7 @@ function Hero({ view, status, off }: { view: MuseSpaceView | null | undefined; s
   const never = !status?.lastCycleAt
   return (
     <div className="msb-hero" data-hero="empty">
-      <div className="msb-by"><Sparkles size={13} /><span>{t(never ? 'museBrief.byNever' : 'museBrief.byNone')}</span></div>
+      <div className="msb-by"><MuseIcon size={20} /><span>{t(never ? 'museBrief.byNever' : 'museBrief.byNone')}</span></div>
       <h1 className="msb-h1">{t(greetingKey())}</h1>
       <p className="msb-lede muted">{t(never ? 'museBrief.firstLede' : 'museBrief.noneLede')}</p>
       {!off && (
@@ -215,7 +216,7 @@ function CardShell({ card, editing, off, proposal, onHide, onGrip, onAccept, onR
     <section className={`msb-card${proposal ? ' msb-proposed' : ''}`} data-card-key={card.key} data-card-kind={builtin ?? 'widget'}>
       {proposal && (
         <div className="msb-prop" data-proposal={proposal.key}>
-          <Sparkles size={12} />
+          <MuseIcon size={16} />
           <span className="msb-prop-t" title={proposal.why || undefined}>{t('museBrief.propose')}{proposal.why ? ` · ${proposal.why}` : ''}</span>
           <button type="button" className="msb-pill solid" disabled={off} onClick={onAccept}>{t('museBrief.accept')}</button>
           <button type="button" className="msb-pill ghost" disabled={off} onClick={onReject}>{t('museBrief.reject')}</button>
@@ -322,7 +323,7 @@ export function MuseBriefView(_props: ViewProps): React.JSX.Element {
     setMenu({
       x: r.right, y: r.bottom + 4, anchorTop: r.top,
       items: [
-        ...(problems.length ? [{ label: t('museBrief.problems'), icon: <Sparkles size={14} />, detail: problems.map((p) => p.message).join('\n').slice(0, 200), run: () => panelToast(t('museBrief.problemsTitle', { msg: problems.map((p) => p.message).join('; ') }), true) }] : []),
+        ...(problems.length ? [{ label: t('museBrief.problems'), icon: <TriangleAlert size={14} />, detail: problems.map((p) => p.message).join('\n').slice(0, 200), run: () => panelToast(t('museBrief.problemsTitle', { msg: problems.map((p) => p.message).join('; ') }), true) }] : []),
         { label: t('museBrief.openLibrary'), icon: <FolderOpen size={14} />, separatorBefore: problems.length > 0, run: () => useWorkspace.getState().openView('muse-files', {}, 'main', { newTab: true }) },
         { label: t('museBrief.settings'), icon: <Settings size={14} />, run: openMuseSettings },
       ],
@@ -333,11 +334,11 @@ export function MuseBriefView(_props: ViewProps): React.JSX.Element {
   // 两条读口都回来之前(失败 = null,也算回来了)先空着:否则每次进来都先闪一下「还没醒过」再换成真的那句话
   if ((view === undefined && !failed) || status === undefined) return <div className="msb-root" data-muse-brief="" data-state="loading" aria-busy="true" />
 
-  // 从没开过(关着、没留下那句话、也没醒过):没有「停下前留的」可看,中间放公共空态 + 「开启 Muse」(10-25 第四轮 4.1 的口径)
+  // 从没开过(关着、没留下那句话、也没醒过):没有「停下前留的」可看,中间放公共空态 + 「开启卜算子」(10-25 第四轮 4.1 的口径)
   if (off && !view?.hasDoc && !status?.lastCycleAt) {
     return (
       <div className="msb-root msb-root-empty" data-muse-brief="" data-state="off">
-        <EmptyState icon={Sparkles} title={t('museBrief.offTitle')} line={t('museBrief.offLine')} data-state="off"
+        <EmptyState icon={MuseIcon} title={t('museBrief.offTitle')} line={t('museBrief.offLine')} data-state="off"
           action={{ label: t('museBrief.turnOnMuse'), icon: Settings, action: 'muse-settings', onClick: openMuseSettings }} />
       </div>
     )

@@ -74,6 +74,16 @@
   padding-left: max(var(--t2-pad), calc(var(--lcl-ftoc-gutter) - max(0px, (100% - 820px) / 2)));
 }
 
+/* During a sidebar resize the masked viewport changes width while the centered
+   transcript often just moves. Let Windows reuse both surfaces. An opacity
+   hint doesn't introduce a containing block for fixed menus as transform does. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform='win']:not([data-motion-fade='on']) .dv-render-overlay[data-lcl-loc='main'][data-lcl-visible='true'] .t2-stream,
+  :root[data-platform='win']:not([data-motion-fade='on']) .dv-render-overlay[data-lcl-loc='main'][data-lcl-visible='true'] .t2-stream-inner {
+    will-change: opacity;
+  }
+}
+
 /* ====== 助手消息(纸面流动) ====== */
 .t2-asst { display: flex; gap: 12px; align-items: flex-start; }
 .t2-avatar {
@@ -1313,7 +1323,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
  * 阈值与卡片的 760 对齐:错开会出现「侧板已藏、卡片又因 mode=open 不渲染」的内容消失带(Codex #3)。 */
 /* 子会话 / 顺便问面板借了 .agent-desk 的壳,但不跟 Desk 一起藏:窄了由 childChat.css 让它顶掉聊天列(≤700),
  * 一起藏就是「开右栏后主区整块空白」(10-26)。 */
-@container (max-width: 759.9px) { .agent-desk:not(.child-chat-panel) { display: none; } }
+@container (width < 760px) { .agent-desk:not(.child-chat-panel) { display: none; } }
 
 /* ====== 卡片一律不描边(2026-08-14 用户要求)—— 必须留在文件最末 ==================
  * 输入卡(在 composer2.css 里就地改了)/ 任务概览 / Agent Desk / 工具调用等折叠块:

@@ -36,7 +36,7 @@ vi.mock('./automationKick', () => ({ kickAutomation: () => {}, setAutomationKick
 vi.mock('../../amadeusPlugins', () => ({ ensureAmadeusReady: () => {} }))
 
 const { useDbStore } = await import('./dbStore')
-const { createAggEvent, deleteAggRow, duplicateAggRow, restoreAggRow, setAggCell, firstDateCol, isDateCol, useAllDatabases } = await import('./dbAggregateStore')
+const { createAggEvent, deleteAggRow, duplicateAggRow, restoreAggRow, setAggCell, firstDateCol, isDateCol, useAllDatabases, watchAllDatabases } = await import('./dbAggregateStore')
 const { usePageStore } = await import('./pageStore')
 const { useNoteViewStore } = await import('./noteViewStore')
 type AggDb = import('./dbAggregateStore').AggDb
@@ -297,4 +297,18 @@ describe('deleteAggRow / restoreAggRow:同文件自引用随撤销回来', () =>
     restoreAggRow(agg(), src, removed)
     expect(row('r3').cells).toEqual({ c1: '丙', deps: ['r1'] })
   })
+})
+
+it('a named database subscription loads only selected existing tables', () => {
+  const files = usePageStore.getState().files
+  const load = vi.spyOn(useDbStore.getState(), 'load').mockResolvedValue(undefined)
+  try {
+    usePageStore.setState({ files: ['A.db', 'B.db', 'Note.md'] })
+    const stop = watchAllDatabases(() => {}, new Set(['B.db', 'absent.db']))
+    stop()
+    expect(load.mock.calls).toEqual([['B.db', 'B.db']])
+  } finally {
+    load.mockRestore()
+    usePageStore.setState({ files })
+  }
 })

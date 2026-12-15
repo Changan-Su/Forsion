@@ -51,6 +51,9 @@ interface Props {
   compact: boolean
   initial?: Mark[]
   /** send = 直接发出去(单张);collect = 标完交回给总览(多张一起改) */
+  collectLabel?: string
+  collectHint?: string
+  embedded?: { remember: (marks: Mark[]) => void }
   mode: 'send' | 'collect'
   onCancel: () => void
   onSubmit?: (marks: Mark[], overall: string) => Promise<boolean>
@@ -66,7 +69,7 @@ type Draft = { kind: MarkKind; x0: number; y0: number; pts: Array<[number, numbe
 const PW = 280, GAP = 24, DOCK = 50, MAX_ZOOM = 6
 const TOOLS: Array<{ k: MarkKind; icon: typeof Circle }> = [{ k: 'ellipse', icon: Circle }, { k: 'pin', icon: MapPin }, { k: 'stroke', icon: Brush }]
 
-export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel, onSubmit, onCollect, backRef }: Props) {
+export function ImageMarkup({ src, name, w, h, compact, initial, mode, embedded, collectLabel, collectHint, onCancel, onSubmit, onCollect, backRef }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
@@ -84,6 +87,9 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
   const [space, setSpace] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
+  useLayoutEffect(() => {
+    embedded?.remember?.(pop ? marks.map(m => m.id === pop.id ? { ...m, text: pop.text } : m) : marks)
+  }, [embedded, marks, pop])
 
   useLayoutEffect(() => {
     const el = bodyRef.current
@@ -196,7 +202,12 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     if (busy) return
     const final = pop ? marks.map((m) => (m.id === pop.id ? { ...m, text: pop.text.trim() } : m)) : marks
     setPop(null)
-    if (mode === 'collect') { onCollect?.(final); return }
+    if (mode === 'collect') {
+      // The owner may close while rendering the marked copy. Retain the last open note.
+      setMarks(final)
+      onCollect?.(final)
+      return
+    }
     if (!final.length || !onSubmit) return
     setBusy(true)
     const ok = await onSubmit(final, overall).catch(() => false)
@@ -209,6 +220,7 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
   keyRef.current = (e: KeyboardEvent): void => {
     if (e.isComposing || e.keyCode === 229) return
     const t = e.target as HTMLElement | null
+    if (embedded && (!rootRef.current?.contains(t) || e.key === 'Tab')) return
     // 只认这一层里的输入框:焦点若跑到底下的聊天输入框,回车不能当成这里的「发送」
     const typing = !!t && rootRef.current?.contains(t) === true && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
     const mod = e.metaKey || e.ctrlKey
@@ -396,7 +408,7 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     popPos = { left: Math.max(8, Math.min(box.W - 290, sx - 140)), top: sy + 14 > box.H - 90 ? Math.max(8, sy - 96) : sy + 14 }
   }
 
-  const sendLabel = busy ? tr('markup.sending') : mode === 'collect' ? tr('markup.done') : tr('markup.send', { count: marks.length })
+  const sendLabel = busy ? tr('markup.sending') : mode === 'collect' ? collectLabel || tr('markup.done') : tr('markup.send', { count: marks.length })
   const canSend = mode === 'collect' || (marks.length > 0 && !busy)
   const noteRow = (m: Mark) => (
     <div key={m.id} className={`imk-note${hover === m.id || pop?.id === m.id ? ' is-on' : ''}`}
@@ -422,13 +434,13 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     <>
       {mode === 'send'
         ? <input className="imk-overall" value={overall} placeholder={tr('markup.overallPh')} onChange={(e) => setOverall(e.target.value)} />
-        : <span className="imk-collect-hint">{tr('markup.collectHint')}</span>}
+        : <span className="imk-collect-hint">{collectHint || tr('markup.collectHint')}</span>}
       <button type="button" className="imk-send" disabled={!canSend} onClick={() => void submit()}>{mode === 'send' && !busy && <ArrowUp size={15} />}{sendLabel}</button>
     </>
   )
 
   return (
-    <div ref={rootRef} tabIndex={-1} className={`imk${compact ? ' is-compact' : ''}${busy ? ' is-busy' : ''}`} role="dialog" aria-modal="true" aria-label={`${tr('markup.title')} ${name}`}>
+    <div ref={rootRef} tabIndex={-1} className={`imk${compact ? ' is-compact' : ''}${busy ? ' is-busy' : ''}`} role="dialog" aria-modal={!embedded} aria-label={`${tr('markup.title')} ${name}`}>
       <div className="iv-bar imk-bar">
         <div className="iv-title"><b>{tr('markup.title')}</b><span title={name}>{name}</span></div>
         <div className="imk-tools" role="toolbar">

@@ -1,3 +1,4 @@
+import { suggestDelegateName } from '../contracts/agentNames.js';
 /**
  * delegate 子代理:在父 run 内开一个独立上下文的小 loop,完整记录保存在关联的隐藏子会话中,
  * 把可并行/可隔离的子任务(大范围搜索、批量文件分析)外包出去,只把**结论**带回父上下文,
@@ -32,7 +33,7 @@ import { publishBackgroundUsage } from './backgroundUsage.js';
 import { assistantTurnOf, compactContext, compactionThreshold, estimateMessagesTokens, modelContextWindow } from './contextBudget.js';
 import { compactWorkingMessages, messageSource } from './compaction.js';
 import { compactionSettingsFor } from './compactionSettings.js';
-import { agentEngineHereError, agentEngineOf, getAgent, resolveActiveSlug, resolveMemorySlug } from '../agents/agentRegistry.js';
+import { agentEngineHereError, agentEngineOf, getAgent, listAgents, resolveActiveSlug, resolveMemorySlug } from '../agents/agentRegistry.js';
 import { getAgentForRun } from '../agents/standIn.js';
 import { agentIdentitySection } from './agentActivation.js';
 import { runWithAgentSlug, currentAgentSlug } from '../seams/runContext.js';
@@ -263,12 +264,31 @@ export function createEngineEventTranslator(subId: string): (type: string, paylo
  * Tangu 只给 cwd、审批中继、子聊天区回灌。agentSlug 人格不适用(引擎自带人格),instructions 前置进正文。
  * 审批:引擎的权限请求一律中继到父 run 的审批弹窗(与 externalEngineLoop 一致,不受 approvalMode 档位影响)。
  */
+// Reserve names synchronously after reading the roster. Parallel calls share
+// the parent run ID, even when the tool context itself has been cloned.
+const delegateNames = new Map<string, Set<string>>();
+async function delegateName(ctx: ToolContext, task: string, explicit?: string): Promise<string> {
+  const key = JSON.stringify([ctx.userId, ctx.sessionId, ctx.runId]);
+  const roster = explicit ? [] : await listAgents().catch(() => []);
+  let used = delegateNames.get(key);
+  if (!used) {
+    if (delegateNames.size >= 256) delegateNames.delete(delegateNames.keys().next().value!);
+    used = new Set();
+    delegateNames.set(key, used);
+  }
+  const locale = String(ctx.uiSettings?.locale?.value || '');
+  const english = /^en/i.test(locale) || (!/^zh/i.test(locale) && !/\p{Script=Han}/u.test(task));
+  const name = explicit || suggestDelegateName(english, [...used, ...roster.flatMap(a => [a.name, a.nameEn || '', a.nameZh || ''])]);
+  used.add(name);
+  return name;
+}
+
 async function runEngineSubAgent(p: SubAgentParams, engineId: string): Promise<string> {
   const { parentCtx } = p;
   const engines = deps().engines!;
   const runId = parentCtx.runId || '';
   const subId = uuidv4();
-  const label = p.name || engines.list().find((e) => e.id === engineId)?.name || engineId;
+  const label = await delegateName(parentCtx, p.task, p.name?.trim());
   const translate = createEngineEventTranslator(subId);
   const taskBody = await buildTaskBody(p);
   const transcript = await createDelegateTranscript(subId, parentCtx, label, p.modelId, taskBody, { engineId, systemPrompt: p.instructions || SUB_SYSTEM_PROMPT });
@@ -479,7 +499,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     ? await resumedMessages(subId, systemMessage, taskMessage, effModelId, model, thinking, parentCtx)
     : [systemMessage, taskMessage];
 
-  const label = def?.name || p.name || 'Subagent';
+  const label = await delegateName(parentCtx, p.task, (p.resume && p.name) || def?.name || p.name?.trim());
   const rowAgentSlug = p.agentSlug || parentCtx.agentSlug || currentAgentSlug();
   const transcript = p.resume
     ? await openDelegateTurn(subId, `delegate:${subId}:${uuidv4()}`, effModelId, taskBody, rowAgentSlug)

@@ -89,15 +89,15 @@ export function approvalOptions(t: Translate, opts: { knownDefault?: boolean } =
     ...APPROVAL_MODE_ORDER.map((mode) => ({ value: mode, label: t(MODE_KEY[mode]) }))]
 }
 
-export function ProfileTextEditor({ label, value, onChange, rows = 8, maxLength, hint, placeholder }: {
-  label: string; value: string; onChange: (value: string) => void; rows?: number; maxLength?: number; hint?: string; placeholder?: string
+export function ProfileTextEditor({ label, value, onChange, rows = 8, maxLength, hint, placeholder, readOnly }: {
+  label: string; value: string; onChange: (value: string) => void; readOnly?: boolean; rows?: number; maxLength?: number; hint?: string; placeholder?: string
 }) {
   const { t } = useI18n()
   const [preview, setPreview] = useState(false)
   const id = useId()
   return <div className="profile-text-editor">
     <div className="profile-editor-heading"><label htmlFor={id}>{label}</label><button type="button" className="profile-text-action" aria-pressed={preview} onClick={() => setPreview(!preview)}>{t(preview ? 'agentProfile.edit' : 'agentProfile.preview')}</button></div>
-    {preview ? <div className="md-body profile-text-preview" role="region" aria-label={label}>{value ? <Markdown content={value} /> : <p className="agent-profile-muted">{t('agentProfile.emptyText')}</p>}</div> : <textarea id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={rows} maxLength={maxLength} placeholder={placeholder} />}
+    {preview ? <div className="md-body profile-text-preview" role="region" aria-label={label}>{value ? <Markdown content={value} /> : <p className="agent-profile-muted">{t('agentProfile.emptyText')}</p>}</div> : <textarea readOnly={readOnly} id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={rows} maxLength={maxLength} placeholder={placeholder} />}
     <small className="profile-editor-hint">{hint}<span>{t('agentProfile.characters', { count: value.length })}</span></small>
   </div>
 }

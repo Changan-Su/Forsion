@@ -1,0 +1,43 @@
+.am-app dialog.dialog-overlay.dialog-frame {
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
+  color: inherit;
+  overflow: hidden;
+  container: dialog-frame / size;
+}
+.dialog-frame::backdrop { background: transparent; }
+.am-app .dialog-overlay.dialog-frame > .dialog {
+  box-sizing: border-box;
+  width: min(420px, 100% - 24px);
+  max-height: calc(100% - 16px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.am-app .dialog-frame.dialog-overlay > .dialog.un-dlg { width: min(520px, 100% - 24px); }
+.am-app .dialog-frame.dialog-overlay.un-sheet > .dialog { width: 100%; padding-bottom: 20px; }
+.dialog-frame .dialog-title, .dialog-frame .dialog-footer { flex: none; }
+.dialog-frame .dialog-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+.dialog-frame .dialog-content { display: flex; flex-direction: column; gap: 12px; }
+.dialog-frame .dialog-content > * { min-width: 0; }
+.dialog-frame .dialog[data-scroll-panel] { overflow-y: auto; overscroll-behavior: contain; }
+.dialog-frame .dialog[data-scroll-panel] > .dialog-body { flex: none; overflow: visible; }
+.am-app .dialog-frame .dialog-actions { min-width: 0; flex-wrap: wrap; }
+.am-app .dialog-frame .dialog-btn, .am-app .dialog-frame .un-pill { max-width: 100%; white-space: normal; }
+.am-app .dialog-frame .un-note { min-width: 0; flex-basis: 160px; }
+.am-app .dialog-frame .un-pill { max-width: 45%; }
+@container dialog-frame (max-width: 380px) or (max-height: 400px) {
+  .am-app .dialog-frame.dialog-overlay > .dialog { padding: 12px; gap: 8px; }
+}
+@container dialog-frame (max-width: 380px) {
+  .am-app .dialog-frame .un-row { flex-wrap: wrap; gap: 6px; }
+  .am-app .dialog-frame .un-row .un-tx { flex-basis: 80%; }
+  .am-app .dialog-frame .un-pill { max-width: 100%; }
+}

@@ -4,7 +4,9 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
+    'test/personaMigration.test.ts',
     'src/services/dbRowMerge.test.ts',
+    'test/agentMail.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
     'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
@@ -20,7 +22,7 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
-    'src/services/superAgent.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
+    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
@@ -33,11 +35,13 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
+    'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
-    'frontend/src/windowsType.test.ts',
+    'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
     'electron/luoshu.test.ts',
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
@@ -45,7 +49,8 @@ const suites = {
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
-    'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts',
+    'frontend/src/views/chat2/elementPick.test.ts',
+    'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
     'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'frontend/src/views/artificial/recentCreations.test.ts', 'frontend/src/views/imageStudio/fromChat.test.ts',
     'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
@@ -58,6 +63,7 @@ const suites = {
     'frontend/src/stores/notificationWiring.sync.test.ts',
     '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     'frontend/src/views/chat2/ApprovalTray.test.ts',
+    'frontend/src/components/PluginToolCard.test.ts', 'frontend/src/views/chat2/chatReadingPosition.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',
@@ -90,8 +96,10 @@ const suites = {
     'frontend/src/amadeusNav.fileViewRef.test.ts', 'frontend/src/workspaceOpen.test.ts', 'frontend/src/amadeus/plugins/workspaceOpenCtx.test.ts',
     'frontend/src/services/workbookParser.test.ts', 'frontend/src/services/workbookBudget.review.test.ts', 'frontend/src/services/workbookPreview.test.ts',
     // Agent-facing invariants: each failure message states the rule.
+    'frontend/src/dialogFrame.guard.test.ts', '../lcl/engine/menuAnchor.test.ts',
     'frontend/src/reloadGuard.test.ts', 'frontend/src/scrollbarGuard.test.ts', 'frontend/src/reducedMotionGuard.test.ts',
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
+    'electron/appRefHotkey.test.ts', 'electron/appRefsWin.test.ts', 'electron/appRefsWinHotkey.test.ts',
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
     'frontend/src/components/OnboardingWizard.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',

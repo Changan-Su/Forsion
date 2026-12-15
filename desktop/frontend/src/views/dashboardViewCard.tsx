@@ -10,10 +10,14 @@ import { setActivePageScope, useScopedPageStore } from '@amadeus/store/pageStore
 import { useDbStore } from '@amadeus/store/dbStore'
 import { dbId, viewsOf, type DbView } from '@amadeus-shared/db/schema'
 import { InDashboardCard } from '@amadeus/plugins/databaseCore'
-import { widgetSource } from '@amadeus-shared/dashboard'
+import { WidgetSession, createWidgetSession } from './widgetSession'
+import { faceFor, modeOf } from '../builtins/widgetCatalog'
+import { defaultTaskView, embeddedType, fullViewFor, viewOptions, patchViewFields } from './widgetModes'
+import { parseWidget, widgetSource } from '@amadeus-shared/dashboard'
 import { registerMessages, useI18n } from '../i18n'
 
 registerMessages({
+  'viewcard.openFull': { zh: '打开完整视图', en: 'Open full view' },
   'viewcard.missingType': { zh: '卡片源码里缺 `type:`（视图注册键）', en: 'The card source is missing `type:` (the view registration key)' },
   'viewcard.unavailable': { zh: '视图「{type}」不可用 —— 可能来自未启用的插件', en: 'View "{type}" is unavailable — it may come from a plugin that is not enabled' },
 })
@@ -27,17 +31,31 @@ registerMessages({
  *    卡片不是 tab,不该去抢活动作用域(如 setActivePageScope)、也不该被当成导航目标。
  *  · setParams 写回卡片源码 → 随笔记落盘、重启还原;**只落标量**(源码是给人读的纯文本)。
  *  · 不认 singleton:那是「开 tab」的约束;一份仪表盘里放两张日历是合理需求。 */
-export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, onClose }: {
+export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, frame, onClose }: {
   dashLeafId: string
   dashPath: string
   blockId: string
   opts: Record<string, string>
   size?: DashboardCardSize
+  frame?: { width: number; height: number; moving: boolean; open: (() => void) | null }
   onClose: () => void
 }) {
   const store = useScopedPageStore()
   const { t } = useI18n()
-  const type = opts.type ?? ''
+  const source = opts.type
+  const mode = modeOf(opts.dashMode)
+  const session = useMemo(() => createWidgetSession(fullViewFor(source)), [dashLeafId, dashPath, blockId, source])
+  const desired = faceFor(source, mode, frame?.width ?? 0, frame?.height ?? 0)
+  const [settled, setSettled] = useState(desired)
+  // Use final grid geometry. Resizing or sorting must not mount an app on every pointer move.
+  useEffect(() => {
+    if (!frame?.moving) setSettled(desired)
+  }, [desired, frame?.moving])
+  const face = frame?.moving ? settled : desired
+  const target = fullViewFor(source)
+  const canEmbed = target && getView(target)?.embeddable && !EMBED_DENY.has(target)
+  const full = !!canEmbed && (face === 'full' || face === 'list')
+  const type = full ? embeddedType(opts, true) : source
   const [, force] = useState(0)
   // 插件视图可能晚于本卡片注册(插件在运行期 registerView)→ 订阅注册表,否则永远停在「不可用」。
   useEffect(() => subscribeViews(() => force((n) => n + 1)), [])
@@ -49,9 +67,13 @@ export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, onClose }:
   const optsKey = JSON.stringify(opts)
   const params = useMemo(() => {
     const { type: _t, ...rest } = JSON.parse(optsKey) as Record<string, string>
+    if (fullViewFor(_t)) delete rest.dashMode
+    if (_t === 'home-tasks' && !rest.view) rest.view = defaultTaskView(_t, opts.dashMode)
     return rest as Record<string, unknown>
-  }, [optsKey])
+  }, [optsKey, opts.dashMode])
 
+  const live = useRef({ type, full, mode })
+  live.current = { type, full, mode }
   const leaf = useMemo<Leaf>(() => ({
     id: `${dashLeafId}::${blockId}`,
     type,
@@ -61,37 +83,44 @@ export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, onClose }:
     setParams: (p) => {
       const st = store.getState()
       if (st.activePage !== dashPath) return // 换页/已删 → 绝不写进别人的笔记
-      const next: Record<string, string> = { type }
-      for (const [k, v] of Object.entries(p)) {
-        // ponytail: 只落标量。视图想存复杂状态自己找地方(它本来就有自己的 store)。
-        if (k !== 'type' && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) next[k] = String(v)
-      }
-      const src = widgetSource('view', next)
+      const current = parseWidget(st.blocks[blockId]?.content ?? '')
+      if (current?.kind !== 'view' || current.opts.type !== source || live.current.type !== type ||
+        live.current.full !== full || live.current.mode !== mode || modeOf(current.opts.dashMode) !== mode) return
+      const next = viewOptions(current.opts, p)
+      const changes = Object.fromEntries(Object.entries(next).filter(([key, v]) => v !== current.opts[key]))
+      if (target && !Object.keys(changes).length) return
+      const src = target ? patchViewFields(st.blocks[blockId].content, changes) : widgetSource('view', next)
       if ((st.blocks[blockId]?.content ?? '').trim() === src) return // 没变就不写(堵住写盘自激)
       st.setBlockContent(blockId, src)
     },
     close: () => closeRef.current(),
-  }), [dashLeafId, dashPath, blockId, type, params, store])
+  }), [dashLeafId, dashPath, blockId, type, params, store, source, full, mode, target])
 
   if (!type) return <div className="dash-widget"><div className="dash-widget-note">{t('viewcard.missingType')}</div></div>
   const def = getView(type)
-  if (!def) return <div className="dash-widget"><div className="dash-widget-note">{t('viewcard.unavailable', { type })}</div></div>
+  if (!def || !def.embeddable || EMBED_DENY.has(type)) return <div className="dash-widget"><div className="dash-widget-note">{t('viewcard.unavailable', { type })}</div></div>
   const cardSize = size ?? def.dashboard?.defaultSize ?? 'lg'
-  const body = def.dashboard?.factory
-    ? def.dashboard.factory({ leaf, params }, { size: cardSize })
+  const compact = !full && def.dashboard?.factory
+  const body = compact
+    ? compact({ leaf, params }, { size: cardSize })
     : def.factory({ leaf, params })
   // 有专用卡片面就渲染摘要；没有时只会由 Dashboard 尺寸契约放进 lg/full，再复用完整 view。
   return (
     <div
-      className={`wb-view dash-viewcard${def.dashboard?.factory ? ' dash-viewcard--compact' : ' dash-viewcard--interactive'}`}
+      className={`wb-view dash-viewcard${compact ? ' dash-viewcard--compact' : ' dash-viewcard--interactive'}`}
       data-view-type={type}
+      data-widget-face={full ? face : compact ? (face === 'metric' ? 'metric' : 'summary') : 'full'}
       onPointerDownCapture={() => {
         // Dashboard 外层先恢复自己的 scope；进入笔记编辑器时再把活动作用域交给这张卡，
         // 这样斜杠菜单、全局编辑命令和保存都作用在卡内文档，而不是 Dashboard 文件。
         if (type === 'amadeus-editor') setActivePageScope(leaf.id)
       }}
     >
-      <InDashboardCard.Provider value={true}>{body}</InDashboardCard.Provider>
+      {compact && face === 'narrow' && canEmbed && frame?.open &&
+        <button type="button" className="dash3-open-full" onClick={frame.open}>{t('viewcard.openFull')}</button>}
+      <InDashboardCard.Provider value={JSON.stringify([dashPath, blockId])}>
+        <WidgetSession.Provider value={session}>{body}</WidgetSession.Provider>
+      </InDashboardCard.Provider>
     </div>
   )
 }

@@ -42,7 +42,7 @@ export function setDraftField<K extends keyof ComposerDraft>(key: string, field:
 }
 
 /** 发出去了 → 清掉那一份。keepText:这次发的不是输入框里的字(实时转写),字留着。 */
-export function clearDraft(key: string, keepText = false, sentText?: string): void {
+export function clearDraft(key: string, keepText = false, sentText?: string, sentElements?: readonly ElementPick[]): void {
   useComposerDrafts.setState((all) => {
     const cur = all[key]
     if (!cur) return all
@@ -51,7 +51,8 @@ export function clearDraft(key: string, keepText = false, sentText?: string): vo
     const text = keepText ? cur.text : sentText !== undefined && cur.text !== sentText
       ? (cur.text.startsWith(sentText) ? cur.text.slice(sentText.length).replace(/^\n\n/, '') : cur.text)
       : ''
-    return text ? { ...rest, [key]: { ...EMPTY, text } } : rest
+    const elements = sentElements ? cur.elements.filter(el => !sentElements.includes(el)) : []
+    return text || elements.length ? { ...rest, [key]: { ...EMPTY, text, elements } } : rest
   }, true)
 }
 
@@ -87,6 +88,16 @@ export function bindDraftRecall(key: string, restore: () => void) {
   recalls.set(key, set)
   return () => { set.delete(restore); if (!set.size) recalls.delete(key) }
 }
+export function appendCanvasReferences(key: string, files: Attachment[]) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'attachments', prev => [...prev, ...files])
+}
+
+export function appendCreationPick(key: string, pick: ElementPick) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'elements', prev => [...prev, pick])
+}
+
 export function appendReviewDraft(key: string, text: string) {
   for (const restore of recalls.get(key) ?? []) restore()
   setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))

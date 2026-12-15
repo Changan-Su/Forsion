@@ -147,6 +147,7 @@ import { createAppRefs } from './appRefs'
 import { createAppRefHotkey, frontToAppRef, hotkeyToAccelerator, HOTKEY_GESTURES } from './appRefHotkey'
 import { normalizeAppRef, type AppRef } from '../shared/appRefs'
 import { focusWinWindowFromOwner, winAppIdOf, type WinRunOpts } from './appRefsWin'
+import { createWinHotkeyActivation } from './appRefsWinHotkey'
 import { appIconDataUrls } from './appIcons'
 import { chooseSide, makeRoom, panelRectFor, startDockFollow, DOCK_PANEL_WIDTH, DOCK_PANEL_MIN_WIDTH, DOCK_PANEL_MIN_HEIGHT, normalizeProbe } from './appDock'
 import { normalizeDockCandidates, normalizeDockSelection, normalizeDockWindow, type DockState, type DockWindow } from '../shared/appDock'
@@ -162,7 +163,7 @@ import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
 import { makeCallerHeaders } from './unitCaller'
-import { newPairStore, startUnitWeb, type UnitWebHandle, type PairedDevice, startClipEntrance, CLIP_ENTRANCE_PORTS, type ClipEntranceHandle } from './unitWeb'
+import { finishDoorbellApproval, newPairStore, startUnitWeb, type UnitWebHandle, type PairedDevice, startClipEntrance, CLIP_ENTRANCE_PORTS, type ClipEntranceHandle } from './unitWeb'
 import { createRemoteSessions, lookupRosterUnit, registerRemoteSessionsIpc, REMOTE_SESSIONS_FILE, withRemoteCap } from './remoteSessions' // P1-K4
 import { normalizeCap } from '../shared/remoteSessions' // P1-K4
 import { createRemoteSafety } from './remoteSafety' // P1-K2
@@ -1320,7 +1321,13 @@ let unitDoorbell: UnitWebHandle | null = null
 /** 互联开着、互联口又不在 Clip 的固定口上时,回环固定口上的转发入口(startClipEntrance);门铃 / 互联口本身就在固定口上时不开。 */
 let unitEntrance: ClipEntranceHandle | null = null
 /** Forsion Clip 的本机固定口(安装版 8791 / 8793,开发版 8792 / 8794;Clip 四个都探)。FORSION_CLIP_ENTRANCE=0 关掉(台架缺省关)。 */
-const clipEntrancePorts = (): readonly number[] => (app.isPackaged ? CLIP_ENTRANCE_PORTS.packaged : CLIP_ENTRANCE_PORTS.dev)
+const clipEntrancePorts = (): readonly number[] => {
+  // Keep automatic approval fixtures invisible to real browser profiles.
+  const testPort = Number(process.env.FORSION_CLIP_TEST_PORT)
+  if (!app.isPackaged && process.env.FORSION_UNIT_BIND_LOOPBACK === '1' && process.env.TANGU_HARNESS_QUIET === '1'
+    && Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535) return [testPort]
+  return app.isPackaged ? CLIP_ENTRANCE_PORTS.packaged : CLIP_ENTRANCE_PORTS.dev
+}
 const clipEntranceOn = (): boolean => process.env.FORSION_CLIP_ENTRANCE !== '0'
 /** 配对在途表:门铃收下的请求,打开互联后由正式服务交出令牌(两者共用这一份)。 */
 const unitPairStore = newPairStore()
@@ -1617,7 +1624,7 @@ async function askPair(info: { name: string; code: string; ip: string }, doorbel
   // 少了它同网段任何设备都能无验证接管本机(引擎执行 + 读写库)。打包版 isPackaged 恒 true,
   // 后门天然失效;env 需人显式设,不会误触。
   if (!app.isPackaged && process.env.FORSION_UNIT_AUTO_PAIR === '1') {
-    console.log(`[unit-web] AUTO-PAIR(dev 后门):自动批准「${info.name}」(${info.ip}) 码=${info.code}`)
+    console.log(`[unit-web] AUTO-PAIR(dev 后门):自动批准「${info.name}」(${info.ip})`)
     return true
   }
   showMainWindow()
@@ -1641,14 +1648,13 @@ async function askPair(info: { name: string; code: string; ip: string }, doorbel
 /** 门铃上点了「允许并打开」:打开互联(落盘 + 引擎常驻 + 重建 Unit 口),等正式服务起来才返回。返回 false = 不批准这次配对:
  *  请求快过期了(先不开互联,Clip 会重新请求)/ 正式服务没在 Clip 找的那个口上起来(被挤到别的端口、期间又被关掉)。
  *  和设置里拨开关不同:引擎已就绪就不重启(backend.start 恒先停再起 —— 会断掉在跑的会话,Clip 紧接着领连接码也会扑空)。 */
-async function enableUnitHostFromDoorbell(expires: number, port: number): Promise<boolean> {
-  if (Date.now() > expires - 10_000) return false
+async function enableUnitHostFromDoorbell(port: number): Promise<boolean> {
   await saveConfig({ unitHostEnabled: true })
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('config:changed') // 开着的设置页跟着翻成「开」
   if (backend.getStatus().state !== 'ready') await ensureBackend('engine_restart') // 没起 / 崩了才拉起(外部引擎模式下本机引擎也要常驻)
   await refreshUnitHost()
   // Clip 在门铃那个固定口上等:互联口就落在它上面,或固定口上已换成转发入口,都算接上了
-  return (unitWeb?.port === port || unitEntrance?.port === port) && Date.now() < expires
+  return unitWeb?.port === port || unitEntrance?.port === port
 }
 async function doRefreshUnitHost(): Promise<void> {
   const stored = await loadConfig()
@@ -1687,13 +1693,14 @@ async function doRefreshUnitHost(): Promise<void> {
       const st = backend.getStatus()
       return { url: st.state === 'ready' ? (st.url ?? null) : null, token: backend.getToken(), remoteMark: backend.remoteMarkSecret() }
     }, unitSessionRootsSource()),
-    confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean> => {
+    confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean | 'expired' | 'unavailable'> => {
       // 门铃实际开在的固定口(第一个被占会落到第二个):Clip 在这个口上等令牌。先记下 —— 打开互联会关掉门铃
       const bellPort = unitDoorbell?.port ?? want
       if (!(await askPair(info, doorbell))) return false
       // 门铃上点了「允许并打开」:先打开互联、等正式服务(或转发入口)在门铃那个口上起来,再放行批准 ——
       // 令牌经共用的 unitPairStore 由正式服务交出,Clip 拿到令牌后紧接着的 /unit/meta、/unit/browser-control 不会撞上换服务的空档
-      return doorbell ? enableUnitHostFromDoorbell(info.expires, bellPort) : true
+      if (!doorbell) return true
+      return finishDoorbellApproval(info.expires, () => enableUnitHostFromDoorbell(bellPort))
     },
     browserControlCode: () => browserControlCode(localEngineRef),
     pairedDevices: {
@@ -2049,6 +2056,11 @@ function present(win: BrowserWindow): void {
   else { win.show(); win.focus() }
 }
 
+function restoreAndPresent(win: BrowserWindow): void {
+  if (win.isMinimized()) win.restore()
+  present(win)
+}
+
 /** 台架的大窗(主窗 / 独立窗)压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
  *  窗口照样盖在用户正在用的 App 上面;压下去之后它仍然可见,isVisible / 截图 / 点击 / 动画帧照常
  *  (仪器 npm run check:quietfocus 读系统窗口列表里的层级)。子窗(浮动面板)跟随父窗;Mini / App Dock /
@@ -2246,7 +2258,7 @@ function setWholeUnitMinimumWidth(win: BrowserWindow, wholeUnit: boolean): void 
   if (!wholeUnit) fitMainWindowToMinimumWidth(win)
 }
 
-function createWindow(): void {
+function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // Windows/Linux 默认会渲染 File/Edit/View/Window 菜单条;macOS 菜单在系统栏(不在窗口内)。
   // 置空菜单让 Windows/Linux 与 macOS 观感一致(无窗口内菜单条);文本框的复制/粘贴等由 Chromium 原生处理,不依赖菜单。
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
@@ -2277,11 +2289,14 @@ function createWindow(): void {
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
-  mainWindow.once('ready-to-show', () => {
+  const created = mainWindow
+  // An explicit shortcut has a short-lived Windows foreground source. Hand it off once the HWND exists.
+  presentEarly?.(created)
+  created.once('ready-to-show', () => {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
-    if (mainWindow && !mainWindow.isDestroyed()) present(mainWindow)
+    if (!presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
   })
 
   {
@@ -2387,6 +2402,7 @@ function loadRendererWith(win: BrowserWindow, params: Record<string, string>): v
 // 启动流程建主窗之前不建窗:那时 IPC 还没登记完、内置包可能还没播种(首次启动的 npm 预取最多等 10 秒,
 // 用户这时多半会再点一次图标 → second-instance)。主窗由启动流程自己建,唤起请求那时自然满足。
 let startupWindowGate = true
+let startupMainPresentation: ((win: BrowserWindow) => void) | undefined
 /** 召回主窗:隐藏则显示、最小化则还原、销毁则重建。托盘/通知/单实例/activate 共用。 */
 /** before-quit fired since the unattended install's commit point (beginQuit resets it): its hand-off watchdog reads it.
  *  A flag, not a listener added afterwards: quitAndInstall may call app.quit() synchronously, before anyone could subscribe. */
@@ -2427,13 +2443,16 @@ async function readVoiceCallActive(): Promise<boolean | null> {
   } catch { return null } finally { if (timer) clearTimeout(timer) }
 }
 
-function showMainWindow(): void {
+function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
   mainRequested = true
   hideMainOnLaunch = false
-  if (!mainWindow || mainWindow.isDestroyed()) { if (!startupWindowGate) createWindow(); return }
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  present(mainWindow)
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (startupWindowGate) startupMainPresentation = presentEarly
+    else createWindow(presentEarly)
+    return
+  }
+  (presentEarly ?? restoreAndPresent)(mainWindow)
 }
 
 // ══ 卫星窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ════════
@@ -3810,7 +3829,6 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
 app.whenReady().then(async () => {
   deviceRoutes = new CloudServiceRoutes(join(app.getPath('userData'), 'cloud-service-routes.json'),
     async () => ((await loadConfig()).cloudUrl || loadTanguCreds().cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '') === canonicalCloud)
-  const refreshRoutes = () => deviceRoutes.refresh().catch(err => console.warn('[cloud-routes]', String(err)))
   ipcMain.handle('cloudRoutes:get', (event, refresh) => {
     if (!isTrustedSender(event)) throw new Error('forbidden')
     return (refresh === true ? deviceRoutes.refresh() : deviceRoutes.get()).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
@@ -5530,6 +5548,10 @@ app.whenReady().then(async () => {
     // 问到一半用户换了键:那次作废(新手势要的版本可能更高,换键时已重置,会按新的再问)
     void desktopPermissions.updateHelperForHotkey(mainLocale(), g.version, () => appRefGesture === g).then((r) => { if (r === 'busy' && appRefGesture === g) appRefHelperAsked = false })
   }
+  const winHotkeyActivation = process.platform === 'win32' && MACHINE_OWNER && !QUIET_WINDOWS
+    ? createWinHotkeyActivation({ ownPid: process.pid })
+    : null
+  app.once('will-quit', () => winHotkeyActivation?.setEnabled(false))
   const appRefHotkey = createAppRefHotkey({
     target: async () => {
       if (process.platform === 'darwin') return { path: helperSocketPath() } // 只连已经在听的,绝不为这个拉起助手(会带出权限框)
@@ -5539,29 +5561,40 @@ app.whenReady().then(async () => {
     },
     ownPid: process.pid,
     onOutdated: () => { appRefHelperOutdated = true; askAppRefHelperUpdate() },
-    onFire: (front) => fireAppRef(front),
+    onFire: fireAppRef,
   })
   /** front = 助手报的最前面的窗口;null = 没有(普通组合键那条路,或助手判断不出来)→ 自己问一次「Forsion 后面最前的是谁」。 */
-  function fireAppRef(front: Record<string, unknown> | null): void {
+  function fireAppRef(front: Record<string, unknown> | null, firedAt?: number | null): void {
     void (async () => {
       const win = process.platform === 'win32'
-      // Windows 的标识由 exe 路径算;算不出来(商店应用挂在外框进程名下)或助手没报出窗口 → 趁自己还没到前台,问一次「最前面是谁」
+      const windowsGesture = win && firedAt !== undefined
+      // Windows 助手的标识由 exe 路径算。商店应用等无法直接解析时，仍按事件中的原句柄查找。
       const hit = front ? frontToAppRef(front, win ? (f) => winAppIdOf(String(f.path || f.exe || '')) : undefined) : null
-      const ref = hit?.ref ?? await appRefs.frontmost(false).catch(() => null)
+      const ref = hit?.ref ?? (windowsGesture && 'observedWindow' in appRefs
+        ? await appRefs.observedWindow(front)
+        : await appRefs.frontmost(false).catch(() => null))
       if (!ref) return
       if (hit && ref.kind === 'window') appRefs.remember(ref.id, ref.name, hit.pid, hit.windowId)
-      if (!QUIET_WINDOWS) app.focus({ steal: true })
+      // Registered accelerators receive a Windows hotkey message. The helper's modifier gesture does not,
+      // so Windows only gets the guarded native request to activate Forsion while the same source is foreground.
+      let presentWindow: ((window: BrowserWindow) => void) | undefined
+      if (windowsGesture && !QUIET_WINDOWS) {
+        presentWindow = (window) => {
+          const handle = window.getNativeWindowHandle()
+          const hwnd = handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE()
+          void winHotkeyActivation?.focus(hwnd, front, firedAt)
+        }
+      } else if (!QUIET_WINDOWS) app.focus({ steal: true })
       // 送到用户最后在用的那个 Forsion 窗口,只认放得下输入框的(独立窗 / Mini / App Dock);设置浮窗之类回主窗
       const w = lastFocusedWindow
       const last = w && !w.isDestroyed() && (isMiniWindow(w) || w === dockWindow || [...detachedWindows.values()].includes(w)) ? w : null
       if (last) {
-        if (last.isMinimized()) last.restore()
-        present(last)
+        (presentWindow ?? restoreAndPresent)(last)
         last.webContents.send('appRefs:hotkey', ref)
         return
       }
       const fresh = !mainWindow || mainWindow.isDestroyed()
-      showMainWindow()
+      showMainWindow(presentWindow)
       // 主窗关着:页面还没起来,先存着,渲染层装好快捷键时来取(取的时候没有输入框就开新会话)
       if (fresh) pendingAppRefHotkey = { ref, at: Date.now() }
       else mainWindow?.webContents.send('appRefs:hotkey', ref)
@@ -5584,6 +5617,7 @@ app.whenReady().then(async () => {
     const next = Object.hasOwn(HOTKEY_GESTURES, hk) ? HOTKEY_GESTURES[hk] : null
     if (next !== appRefGesture) { appRefHelperAsked = false; appRefHelperOutdated = false }
     appRefGesture = next
+    winHotkeyActivation?.setEnabled(next !== null)
     appRefHotkey.setGesture(next?.gesture ?? null)
     appRefWantedAccel = next ? null : hotkeyToAccelerator(hk)
     syncAppRefAccelerator()
@@ -6863,7 +6897,8 @@ app.whenReady().then(async () => {
   }
   startupWindowGate = false
   hideMainOnLaunch = (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
-  createWindow()
+  createWindow(startupMainPresentation)
+  startupMainPresentation = undefined
   if (MACHINE_OWNER) restoreMiniWindows()
   if (SANDBOX) {
     startSandboxChild(SANDBOX, {
@@ -6935,10 +6970,11 @@ app.whenReady().then(async () => {
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc() // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
   if (cloudChannels.has('cloud:fetch')) {
-    void refreshRoutes()
-    const timer = setInterval(refreshRoutes, 120_000)
-    timer.unref()
-    app.once('will-quit', () => clearInterval(timer))
+    const stop = deviceRoutes.startAutomatic({
+      isPackaged: app.isPackaged, harness: QUIET_WINDOWS || !!process.env.TANGU_HARNESS_QUIET,
+      sandbox: !!SANDBOX, customProfile: !!USER_DATA_DIR_SWITCH,
+    })
+    if (stop) app.once('will-quit', stop)
   }
   registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
   app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建

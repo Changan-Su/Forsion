@@ -3432,7 +3432,7 @@ export interface PluginContext {
    *  ⚠️日期值的写法:`YYYY-MM-DD`、`YYYY-MM-DDTHH:mm`,区间用 `/` 连两头。
    *  旧宿主没有:`if (ctx.databases) …`。 */
   databases?: {
-    subscribe(cb: (snapshot: { ready: boolean; databases: PluginDatabase[] }) => void): () => void
+    subscribe(cb: (snapshot: { ready: boolean; databases: PluginDatabase[] }) => void, paths?: readonly string[]): () => void
     setCell(path: string, rowId: string, colId: string, value: PluginCellValue | undefined, expected?: { value: PluginCellValue | undefined }): boolean
     addRow(path: string, cells?: Record<string, PluginCellValue>, name?: string): Promise<string | null>
     duplicateRow(path: string, rowId: string): Promise<string | null>
@@ -3525,7 +3525,9 @@ export interface PluginContext {
     bing(locale?: 'zh' | 'en'): Promise<PluginBingWallpaper[]>
   }
   inbox?: {
-    post(msg: { title: string; body?: string }): Promise<string | null>
+    /** Resolve once and retain the opaque key for retries. A reused slug is a different recipient. */
+    agentRecipients?(): Promise<{ slug:string; key:string }[]>
+    post(msg: { title: string; body?: string; agentRecipient?: string; idempotencyKey?: string }): Promise<string | null>
     archive(id: string): Promise<void>
     registerCard(card: { sender?: () => string; mount?(el: HTMLElement, msg: { id: string }): (() => void) | void }): void
   }

@@ -58,6 +58,12 @@ function cacheKey(id: string, scope: Scope): string {
 // 多账号模式按账号分(core/accountScope.ts);单人模式一张表,行为不变。
 const cacheOf = perAccount(() => new Map<string, Record<string, any>>());
 
+export function invalidateAgentPluginSettings(slugs: string[]): void {
+  for (const key of cacheOf().keys()) {
+    if (slugs.some(slug => key.endsWith(':'+slug))) cacheOf().delete(key);
+  }
+}
+
 // 全局插件设置(含 __enabled)→ config.json 的 plugins.global[id](唯一真源);per-agent 留 agent 文件夹。
 // 惰性迁移:某 id 未入 config → 回落 legacy ~/.tangu/plugins-config/<id>/settings.json,写时落 config。
 function globalFrom(id: string, fromCfg: unknown): Record<string, any> {

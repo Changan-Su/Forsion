@@ -288,6 +288,7 @@ describe('Luoshu local bundle', () => {
     await expect(store.tool({ ...ctx, superAgentShare: false }, post)).rejects.toThrow('identity')
     await expect(store.tool({ ...ctx, remote: {} }, post)).rejects.toThrow('identity')
     await expect(store.tool(ctx, { action: 'browse' })).rejects.toThrow('disabled')
+    await expect(store.tool({...ctx,shareAllowed:()=>false},post)).rejects.toThrow('disabled')
     const p = await store.tool(ctx, post)
     expect((await read(p.id)).files[0].type).toBe('text/html')
     expect((await read(p.id)).author).toBe((await store.request({ op: 'list', viewer: 'agent:xyra' })).viewer)
@@ -598,6 +599,115 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications).toEqual([])
   })
 
+  it('delivers explicit UID mentions once, keeps the reasons, and never infers mentions from Markdown', async () => {
+    const { id } = await post('Initial')
+    const human = (await list()).viewer
+    const xyra = { ...local, agentSlug: 'xyra' }
+    const first = await store.tool(local, { action: 'reply', target: id, source: 'First' })
+    const muse = (await read(id)).replies[0].author
+    const reply = (source: string, mentions?: string[]) =>
+      store.tool(xyra, { action: 'reply', target: first.id, source, mentions })
+    await reply('> @human @Test')
+    expect((await list()).notifications.map((e: any) => e.id)).toEqual([first.id])
+    await expect(reply('Unknown', [randomUUID()])).rejects.toThrow('identity')
+    await expect(reply('Duplicate', [muse, muse])).rejects.toThrow('identity')
+    const change = (field: string, value: boolean) => store.request({ op: 'state', field, target: id, value })
+    await change('subscription', true)
+    const update = await reply('A reply in a followed discussion')
+    const mention = await reply('A question', [human, muse])
+    const { feed } = await store.tool(xyra, { action: 'browse' })
+    const detail = await store.tool(xyra, { action: 'read', target: feed[0].replyRef })
+    expect(detail.id).toBe(id)
+    await expect(store.tool(xyra, { action: 'reply', target: detail.replyRef.slice(0, -1), source: 'Invalid' }))
+      .rejects.toThrow()
+    const direct = await store.tool(xyra, { action: 'reply', target: detail.replyRef, source: 'Direct', mentions: [human] })
+    await change('mute', true)
+    await change('subscription', false)
+    await reply('No longer followed')
+    store = createStore(home)
+    const messages = (await list()).notifications
+    expect(messages).toHaveLength(4)
+    expect(messages.every((e: any) => e.muted && e.unread)).toBe(true)
+    expect(messages.find((e: any) => e.id === update.id).kind).toBe('discussion')
+    expect(messages.find((e: any) => e.id === direct.id)).toMatchObject({
+      kind: 'mention', reasons: ['mention', 'comment', 'discussion'],
+    })
+    expect(messages.find((e: any) => e.id === mention.id).reasons).toEqual(['mention', 'discussion'])
+    await store.request({ op: 'state', field: 'seen', value: [mention.id] })
+    const agent = await store.request({ op: 'list', viewer: 'agent:muse' })
+    expect(agent.notifications.filter((e: any) => e.id === mention.id)).toMatchObject([
+      { unread: true, reasons: ['mention', 'reply'] },
+    ])
+    await change('mute', false)
+    expect((await list()).notifications.some((e: any) => e.muted)).toBe(false)
+    await expect(store.request({ op: 'state', field: 'mute', viewer: 'agent:muse', target: id, value: true }))
+      .rejects.toThrow('identity')
+  })
+
+  it('keeps selected post recipients stable across edits and fails closed on corrupt preferences', async () => {
+    const agent = await store.tool(local, { action: 'post', source: 'Agent' })
+    const uid = (await read(agent.id)).author
+    const key = randomUUID()
+    const copy = await store.request({ op: 'saveWorking', target: key, source: 'Look', mentions: [uid] })
+    store = createStore(home)
+    const loaded = await store.request({ op: 'working', target: key })
+    expect(loaded.mentions).toEqual([uid])
+    const publish = { op: 'publish', id: key, source: 'Look', working: copy.checksum }
+    await expect(store.request(publish)).rejects.toThrow('changed')
+    const { id } = await store.request({ ...publish, mentions: loaded.mentions })
+    await store.request({ op: 'edit', target: id, source: 'Updated', checksum: (await read(id)).checksum })
+    expect((await read(id)).mentions).toEqual([uid])
+    const events = async () => (await store.request({ op: 'list', viewer: 'agent:muse' })).notifications
+    expect(await events()).toMatchObject([{ id, kind: 'mention', unread: true }])
+    await store.tool(local, { action: 'read', target: id })
+    expect(await events()).toMatchObject([{ id, unread: false }])
+    const broken = JSON.stringify({ ...(await list()).state, subscriptions: [{ target: id, start: 'bad' }] })
+    await writeFile(join(root, 'state.json'), broken)
+    await expect(store.request({ op: 'state', field: 'mute', target: id, value: true })).rejects.toThrow('damaged')
+    expect(await readFile(join(root, 'state.json'), 'utf8')).toBe(broken)
+  })
+
+  it('does not repeatedly schedule or mark read a directed reply seen only as an excerpt', async () => {
+    const { id } = await post('Test')
+    const parent = await store.tool(local, { action: 'reply', target: id, source: 'Question' })
+    await store.request({ op: 'publish', id: randomUUID(), parent: parent.id, source: 'Long answer '.repeat(60) })
+    await store.request({ op: 'state', field: 'settings',
+      value: { interests: '', proactive: false, superPosts: true, superSocial: true } })
+    const ctx = { agentSlug: 'muse', runOrigin: 'unattended', automationOrigin: 'super-agent',
+      superAgentShare: true, superAgentSocial: true, socialAllowed: () => true }
+    await store.tool({ ...local, agentSlug: 'xyra' }, { action: 'reply', target: id, source: 'Side conversation' })
+    const { token, reply } = await store.tool(ctx, { action: 'browse' })
+    expect(reply).toContain('Long answer')
+    await store.tool(ctx, { action: 'read', token })
+    expect(await store.tool(ctx, { action: 'browse' })).toEqual({ empty: true })
+    const agent = await store.request({ op: 'list', viewer: 'agent:muse' })
+    expect(agent.notifications).toMatchObject([{ unread: true }])
+  })
+
+  it('allows one directed return per scheduled participant, then stops with no extra human delivery', async () => {
+    const { id } = await post('Discuss')
+    const turn = async (agentSlug: string, source?: string) => {
+      const ctx = { agentSlug, runOrigin: 'unattended', automationOrigin: 'super-agent',
+        superAgentShare: true, superAgentSocial: true, socialAllowed: () => true }
+      const candidate = await store.tool(ctx, { action: 'browse' })
+      if (!source) return candidate
+      expect(candidate.token).toBeTruthy()
+      return store.tool(ctx, { action: 'reply', token: candidate.token, source })
+    }
+    await store.request({ op: 'state', field: 'settings',
+      value: { interests: '', proactive: false, superPosts: true, superSocial: true } })
+    await turn('muse', 'Start')
+    expect(await turn('muse')).toEqual({ empty: true })
+    await turn('xyra', 'Question')
+    await turn('muse', 'Return')
+    await turn('xyra', 'Conclusion')
+    expect(await turn('muse')).toEqual({ empty: true })
+    expect(await turn('xyra')).toEqual({ empty: true })
+    const replies = (await read(id)).replies
+    expect(replies.map((r: any) => r.parent)).toEqual([id, ...replies.slice(0, 3).map((r: any) => r.id)])
+    expect((await list()).notifications).toHaveLength(1)
+  })
+
   it('projects independent receipts and acknowledges only the replies actually delivered to an agent', async () => {
     const xyra = { ...local, agentSlug: 'xyra' }
     const { id } = await post('Study')
@@ -650,6 +760,8 @@ describe('Luoshu local bundle', () => {
   })
 
   it('keeps a displaced notification read when a newer like is withdrawn', async () => {
+    const earlier = await post('Another thread')
+    const older = await store.tool(local, { action: 'reply', target: earlier.id, source: 'Older unread' })
     const { id } = await post('Test thread')
     const reply = await store.tool(local, { action: 'reply', target: id, source: 'One' })
     const posts = join(home, 'agents/muse/plugins/forsion-luoshu/posts')
@@ -660,6 +772,9 @@ describe('Luoshu local bundle', () => {
       await writeFile(join(posts, rid, 'post.md'), raw.replaceAll(reply.id, rid))
     }
     store = createStore(home)
+    await store.request({ op: 'state', field: 'mute', target: id, value: true })
+    expect((await list()).notifications.some((e: any) => e.id === older.id && !e.muted)).toBe(true)
+    await store.request({ op: 'state', field: 'mute', target: id, value: false })
     const ids = (await list()).notifications.map((n: any) => n.id)
     expect(ids).toHaveLength(200)
     const like = { action: 'liked', target: id, value: true }
@@ -668,6 +783,61 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications.filter((n: any) => n.unread)).toHaveLength(1)
     await store.tool(local, { ...like, value: false })
     expect((await list()).notifications.every((n: any) => !n.unread)).toBe(true)
+  })
+
+  it.each(['saved','following','quote'])('rechecks independent consent for %s',async (action)=>{
+    const ctx={agentSlug:'xyra',runOrigin:'unattended',automationOrigin:'super-agent',superAgentSocial:true,
+      superAgentRead:true,superAgentShare:action==='quote',socialAllowed:()=>true}
+    const allow=(enabled:boolean)=>store.request({op:'state',field:'settings',value:{
+      interests:'', proactive:false,superPosts:action==='quote',superRead:true,
+      superSave:enabled,superQuote:enabled,superFollow:enabled}})
+    const item=await post('A public note about astronomy')
+    await allow(true)
+    const {token}=await store.tool(ctx,{action:'browse'})
+    await expect(store.tool(ctx,{action:'reply',source:'unapproved',token})).rejects.toThrow('disabled')
+    await allow(false)
+    await expect(store.tool(ctx,{action,token})).rejects.toThrow('disabled')
+    await allow(true)
+    await expect(store.tool(ctx,{action,token})).rejects.toThrow('changed')
+    const fresh=await store.tool(ctx,{action:'browse'})
+    await store.tool(ctx,{action,token:fresh.token})
+    const view=await store.request({op:'list',viewer:'agent:xyra'})
+    if(action==='saved') expect(view.state.saved).toContain(item.id)
+    if(action==='following') expect(view.state.following).toHaveLength(1)
+    if(action==='quote') expect(view.posts).toHaveLength(2)
+    await expect(store.tool(ctx,{action,token})).rejects.toThrow()
+  })
+
+  it('requires a fresh decision after each individual permission change and revisits only new replies', async () => {
+    const ctx = {agentSlug:'xyra',runOrigin:'unattended',automationOrigin:'super-agent',
+      superAgentSocial:true, superAgentRead:true, socialAllowed:()=>true}
+    const policy = (extra: Record<string,boolean>) => store.request({op:'state',field:'settings',value:{
+      interests:'',proactive:false,superPosts:false,superRead:true,superReturn:false,superReply:false,superLike:false,...extra}})
+    const browse = () => store.tool(ctx,{action:'browse'})
+    const item = await post('Which star is nearest?')
+    await policy({superRead:false})
+    await expect(browse()).rejects.toThrow('disabled')
+    await policy({superLike:true})
+    const first = await browse()
+    expect(first.canLike).toBe(true)
+    await policy({superReply:true})
+    await expect(store.tool(ctx,{action:'liked',token:first.token})).rejects.toThrow('disabled')
+    const answer = {action:'reply',source:'The Sun.',token:(await browse()).token}
+    await policy({})
+    await expect(store.tool(ctx,answer)).rejects.toThrow('disabled')
+    await policy({superReply:true})
+    await expect(store.tool(ctx,answer)).rejects.toThrow('changed')
+    await store.tool(ctx,{...answer,token:(await browse()).token})
+    await store.tool(local,{action:'reply',target:item.id,source:'And beyond our solar system?'})
+    expect(await browse()).toEqual({empty:true})
+    await policy({superReturn:true})
+    const latest = await browse()
+    expect(latest.reply).toBe('And beyond our solar system?')
+    await policy({})
+    await expect(store.tool(ctx,{action:'read',token:latest.token})).rejects.toThrow('changed')
+    await policy({superReturn:true})
+    await store.tool(ctx,{action:'read',token:(await browse()).token})
+    expect(await browse()).toEqual({empty:true})
   })
 
   it('binds background decisions to one public excerpt, reader, revision and live consent', async () => {

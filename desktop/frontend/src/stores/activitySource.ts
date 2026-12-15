@@ -7,7 +7,9 @@ export interface Interaction {
   author: string
   at: string
   target: string
-  kind: 'comment' | 'reply' | 'liked' | 'following'
+  muted?: boolean
+  reasons?: string[]
+  kind: 'mention' | 'discussion' | 'comment' | 'reply' | 'liked' | 'following'
   unread: boolean
   excerpt?: string
 }

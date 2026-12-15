@@ -17,6 +17,8 @@ import { useApp } from '../../stores/appStore'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useInbox, inboxDeleteConfirm, senderOf, parseUtc, type InboxMessage } from '../../stores/inboxStore'
 import { useWorkspace, setActiveSpace, type Leaf } from '@lcl/engine'
+import { LetterActions } from '../activity/LetterActions'
+import { desktopActivityAvailable } from '../../features/runtime'
 import { InboxBody } from './InboxBody'
 import { SenderGlyph } from './SenderGlyph'
 import { FeedbackThread, feedbackThreadAvailable } from './FeedbackThread'
@@ -144,6 +146,7 @@ export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string
               </span>
             </span>
             <span className="ibx-reader-actions">
+              {desktopActivityAvailable() && <LetterActions key={msg.id} id={msg.id} title={msg.title} body={msg.body ?? ''}/>}
               {senderAgent && (
                 <button className="ibx-iconbtn" title={t('inbox.action.chat', { name: agentName(senderAgent) })} onClick={chatWithSender}>
                   <MessageCircle size={14} />

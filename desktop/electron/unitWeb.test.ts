@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { IPC } from '@amadeus-shared/ipc'
 import type { VaultFace } from './amadeus/ipc'
-import { newPairStore, startUnitWeb, VAULT_RPC_ALLOW, VAULT_RPC_LOCAL_ONLY, engineRouteAccess, engineTarget, normalizeEnginePath, type PairStore, type PairedDevice, type UnitWebDeps, startClipEntrance } from './unitWeb'
+import { finishDoorbellApproval, newPairStore, startUnitWeb, VAULT_RPC_ALLOW, VAULT_RPC_LOCAL_ONLY, engineRouteAccess, engineTarget, normalizeEnginePath, type PairStore, type PairedDevice, type UnitWebDeps, startClipEntrance } from './unitWeb'
 import { ENGINE_ROUTES } from './engineRoutes.generated'
 import { PRODUCT } from './product'
 import { signProxyCaller, type ProxyCaller, type UnitCaller } from './unitCaller'
@@ -217,6 +217,23 @@ describe('unitWeb', () => {
       const dp = await (await fetch(`${b.base}/unit/pair/poll?id=${d1.requestId}`)).json() as any
       expect(dp.status).toBe('denied')
     } finally { b.close() }
+  })
+
+  it('distinguishes a late approval and host startup failure from a user refusal', async () => {
+    for (const result of ['expired', 'unavailable'] as const) {
+      let starts = 0
+      const b = await boot(null, undefined, undefined, {
+        confirmPair: async ({ expires }) => finishDoorbellApproval(result === 'expired' ? Date.now() + 9000 : expires, async () => { starts++; return false }),
+      })
+      try {
+        const req = await (await fetch(`${b.base}/unit/pair/request`, { method: 'POST', body: '{}' })).json() as any
+        await tick()
+        const poll = await (await fetch(`${b.base}/unit/pair/poll?id=${req.requestId}`)).json()
+        expect(starts).toBe(result === 'expired' ? 0 : 1)
+        expect(poll).toEqual(result === 'expired' ? { status: 'expired' } : { status: 'expired', code: 'PAIR_START_FAILED' })
+        expect(b.paired).toHaveLength(0)
+      } finally { b.close() }
+    }
   })
 
   it('互联关着时的门铃:只开配对流、只认 Clip 的 Origin;门铃收下的请求在打开互联后由正式服务交出令牌', async () => {
@@ -646,6 +663,7 @@ describe('unitWeb', () => {
     for (const k of [
       'GET /agent/plugins/:id/runtime', 'POST /agent/plugins/install', 'PUT /agent/engines/:id', 'PUT /agent/channels/:kind/config', 'POST /agent/channels/:kind/connect',
       'POST /agent/wechat/login/start', 'PUT /agent/approval-rules', 'PUT /agent/hooks', 'PUT /agent/websearch', 'POST /agent/providers/fetch-models',
+      'GET /agent/persona-migration', 'POST /agent/persona-migration',
       'PUT /agent/models/overrides', 'POST /agent/agents', 'PATCH /agent/agents/:slug', 'PUT /agent/agents/:slug/memory',
       'POST /agent/agents/:slug/memory/entries', 'POST /agent/agents/:slug/harness/rollback', 'PUT /agent/project-context/doc',
       'POST /agent/skills/catalog/import', 'POST /agent/skills/upload', 'POST /agent/sessions/:id/checkpoints/restore',

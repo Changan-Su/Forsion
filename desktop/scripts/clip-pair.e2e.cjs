@@ -8,7 +8,7 @@
  * 跑:cd ../tangu-agent && npm run build;npm run build;Clip worktree 里 `FORSION_GENESIS_ROOT=<Genesis> npx wxt build`;
  *    CLIP_BUILD=<那份 .output/chrome-mv3> node scripts/clip-pair.e2e.cjs     (HEADED=1 看着跑;SHOTS=<目录> 存侧栏截图)
  * 隔离:Unit 口只听回环(FORSION_UNIT_BIND_LOOPBACK=1 —— 自动批准配对时绝不能露到局域网);扩展桥另找空闲端口,不碰在跑的引擎;
- * Chrome 用临时配置。开发版的固定口是 8792 / 8794(安装版 8791 / 8793),要 8792 空着 —— 别的开发版 Forsion 开着就先关掉。
+ * Chrome 用临时配置。台架独占随机回环入口，只改测试副本的发现端口，避免向用户实例请求配对。
  */
 const fs = require('fs')
 const os = require('os')
@@ -21,7 +21,7 @@ const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const CLIP_ID = 'gpajikakdmhjebadgcbmhidkkajclfoi'
-const UNIT_PORT = 8792 // 开发版构建的第一个固定口(main.ts clipEntrancePorts)
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const CFT = process.env.CFT_EXE || (() => {
   const root = path.join(os.homedir(), 'Library/Caches/ms-playwright')
@@ -32,11 +32,10 @@ const CFT = process.env.CFT_EXE || (() => {
   throw new Error('找不到 Chrome for Testing(npx playwright install chromium,或设 CFT_EXE)')
 })()
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
-const portFree = (p) => new Promise((r) => { const s = net.createServer().once('error', () => r(false)).once('listening', () => s.close(() => r(true))); s.listen(p, '127.0.0.1') })
 
 let checks = 0
 function check(name, ok, detail) {
-  if (!ok) throw new Error(`${name}: ${JSON.stringify(detail)}`)
+  if (!ok) throw new Error(name)
   checks++
   console.log(`PASS ${name}`)
 }
@@ -54,11 +53,16 @@ async function main() {
   const src = process.env.CLIP_BUILD
   if (!src || !fs.existsSync(path.join(src, 'manifest.json'))) throw new Error('设 CLIP_BUILD=<Clip 构建出的 chrome-mv3 目录>')
   if (!fs.existsSync(path.join(ROOT, 'out', 'main'))) throw new Error('先跑 npm run build')
-  if (!(await portFree(UNIT_PORT))) throw new Error(`${UNIT_PORT} 被占(有开发版 Forsion 开着?)—— 台架要在这个固定口上开门铃`)
+  const UNIT_PORT = await freePort()
   const drifted = await freePort() // 用户现场:互联口撞过一次后退到随机口,一直记着
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-clippair-'))
   const clipDir = path.join(home, 'Forsion Clip') // 和装好的用户一样:Chrome 从这份加载(下面改它的版本号测重载)
   fs.cpSync(src, clipDir, { recursive: true })
+  const background = path.join(clipDir, 'background.js')
+  const js = fs.readFileSync(background, 'utf8')
+  const ports = /\[8791,\s*8792,\s*8793,\s*8794\]/
+  if (!ports.test(js)) throw new Error('Cannot isolate extension discovery')
+  fs.writeFileSync(background, js.replace(ports, JSON.stringify([UNIT_PORT])))
   const version = JSON.parse(fs.readFileSync(path.join(clipDir, 'manifest.json'), 'utf8')).version
   const userData = path.join(home, 'userdata')
   for (const dir of [userData, `${userData}-dev`]) {
@@ -72,17 +76,15 @@ async function main() {
   let ctx = null
   let articleServer = null
   try {
-    app = await electron.launch({
+    const launch = async () => electron.launch({
       ...(process.env.STAGE_ELECTRON ? { executablePath: process.env.STAGE_ELECTRON } : {}),
       args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT], cwd: ROOT,
       env: {
-        ...process.env, TANGU_HOME: home, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1',
-        FORSION_UNIT_AUTO_PAIR: '1', FORSION_UNIT_BIND_LOOPBACK: '1', FORSION_CLIP_ENTRANCE: '1', TANGU_BROWSER_EXTENSION_PORT: String(await freePort()),
+        ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: home + '-workspace', TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1',
+        FORSION_CLIP_TEST_PORT: String(UNIT_PORT), FORSION_UNIT_AUTO_PAIR: '1', FORSION_UNIT_BIND_LOOPBACK: '1', FORSION_CLIP_ENTRANCE: '1', TANGU_BROWSER_EXTENSION_PORT: String(await freePort()),
       },
     })
-    const mainLog = []
-    app.process().stdout?.on('data', (d) => mainLog.push(...String(d).split('\n')))
-    app.process().stderr?.on('data', (d) => mainLog.push(...String(d).split('\n')))
+    app = await launch()
     const win = await app.firstWindow()
     await win.waitForSelector('#root', { timeout: 40000 })
     if (!(await skipOnboarding(win))) throw new Error('主窗没离开首启引导')
@@ -95,10 +97,12 @@ async function main() {
     await win.evaluate(() => { window.tangu.onConfigChanged(() => { window.__cfgChanged = (window.__cfgChanged || 0) + 1 }) })
     check('装之前:引擎没见过扩展(设置页显示「未安装」)', (await engine('/agent/browser-extension')).lastClient === null)
 
-    ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), 'clippair-chrome-')), {
+    const launchBrowser = () => chromium.launchPersistentContext(path.join(home, 'chrome-profile'), {
       executablePath: CFT, headless: process.env.HEADED !== '1', locale: 'zh-CN',
-      args: [`--disable-extensions-except=${clipDir}`, `--load-extension=${clipDir}`, '--no-first-run'],
+      args: [...(process.env.HEADED === '1' ? [] : ['--headless=new']), `--disable-extensions-except=${clipDir}`, `--load-extension=${clipDir}`, '--no-first-run'],
     })
+    ctx = await launchBrowser()
+    console.log('Browser', ctx.browser()?.version())
     const isExtPage = (p) => p.url().startsWith(`chrome-extension://${CLIP_ID}/`)
     const worker = ctx.serviceWorkers().find((w) => w.url().includes(CLIP_ID)) || await ctx.waitForEvent('serviceworker', { timeout: 30000 })
     const integration = () => worker.evaluate(async () => (await chrome.storage.local.get('forsion_integration')).forsion_integration?.desktop || null)
@@ -116,9 +120,8 @@ async function main() {
     const live = await waitFor(async () => { const s = await engine('/agent/browser-extension'); return s.connected ? s : null }, 60000, 'Clip 用领到的连接码连上浏览器控制').catch(async (e) => {
       // 现场倒出来:侧栏上写了什么、Clip 存了什么、主进程记了什么
       console.log('PANEL', (await panel.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 1200))
-      console.log('SUMMARY', JSON.stringify(await rpc('desktop-summary').catch((err) => String(err))))
+      console.log('SUMMARY', await rpc('desktop-summary').then(r => r?.data?.state).catch(() => 'unavailable'))
       console.log('BRIDGE', JSON.stringify(await engine('/agent/browser-extension').then((x) => ({ listening: x.listening, error: x.error, port: x.port })).catch((err) => String(err))))
-      console.log('LOG', mainLog.filter((l) => /unit|pair|配对|entrance|入口/i.test(l)).slice(-20).join('\n'))
       throw e
     })
     check('第一次打开侧栏就连上:自动发请求、批准后领到连接码、连上 Tangu 浏览器控制', live.clients.at(-1)?.version === version, live.clients)
@@ -135,7 +138,7 @@ async function main() {
     check('智库请求经固定口转发到了 Forsion(拿到智库,或 Forsion 回「没开智库」)', vault?.ok ? typeof vault.data.root === 'string' : vault?.code === 'VAULT_NOT_READY', vault)
     const look = await worker.evaluate(async () => (await chrome.storage.local.get('forsion_appearance_last')).forsion_appearance_last || null)
     check('外观跟着 Forsion(连上后取到并缓存)', !!look && ['light', 'dark'].includes(look.mode) && look.locale === 'zh', look)
-    const capsule = await waitFor(async () => { const t = await panel.locator('body').innerText(); return /本机 Forsion/.test(t) ? t : null }, 15000, '侧栏胶囊写「本机 Forsion」')
+    const capsule = await waitFor(async () => { const t = await panel.locator('body').innerText(); return /本机 Forsion|Forsion 开发版|Forsion \(dev\)/.test(t) ? t : null }, 15000, '侧栏胶囊写「本机 Forsion」')
     check('侧栏胶囊写「本机 Forsion」', !!capsule)
 
     // ③ 用户每天走的路:剪一篇网页 → 侧栏里点保存 → 文件真的落在 Forsion 当前智库的「Forsion Clip」文件夹里
@@ -181,6 +184,55 @@ async function main() {
       await panel.screenshot({ path: path.join(process.env.SHOTS, 'e2e-connected-sage-dark.png') })
     }
 
+    // Discard one acknowledgement at the panel boundary after real disk delivery.
+    const countFiles = () => fs.readdirSync(clipsDir).filter(f => f.endsWith('.md')).length
+    const count = countFiles()
+    await panel.evaluate(() => {
+      const original = chrome.runtime.sendMessage.bind(chrome.runtime)
+      chrome.runtime.sendMessage = async (...args) => {
+        const response = await original(...args)
+        if (args[0]?.method === 'save' && response?.data?.ok) {
+          chrome.runtime.sendMessage = original
+          throw new Error('Simulated lost acknowledgement')
+        }
+        return response
+      }
+    })
+    await panel.locator('button.cl-save').click()
+    await panel.getByText(/Simulated lost acknowledgement/).waitFor({ timeout: 15000 })
+    check('Lost reply occurred after writing the file', countFiles() === count + 1)
+    await panel.reload()
+    await waitFor(async () => (await panel.locator('body').innerText()).includes('让收藏回到每天用的地方'), 15000, 'panel restored after lost receipt')
+    await panel.locator('button.cl-save').click()
+    await waitFor(async () => /已保存|Saved/.test(await panel.locator('body').innerText()), 10000, 'idempotent retry')
+    check('Retrying a lost reply after panel reload does not duplicate the clip', countFiles() === count + 1)
+
+    // Change vault after the panel has captured its destination, before dispatch.
+    await panel.evaluate(() => {
+      const original = chrome.runtime.sendMessage.bind(chrome.runtime)
+      chrome.runtime.sendMessage = async (...args) => {
+        if (args[0]?.method === 'save') {
+          chrome.runtime.sendMessage = original
+          await new Promise(resolve => { window.continueSave = resolve })
+        }
+        return original(...args)
+      }
+    })
+    await panel.locator('button.cl-save').click()
+    await panel.waitForFunction(() => typeof window.continueSave === 'function')
+    const second = await win.evaluate(() => window.amadeus.createVault('Clip Second'))
+    if (!second?.root || !second.root.startsWith(home)) throw new Error('Expected an isolated second vault')
+    await panel.evaluate(() => window.continueSave())
+    const confirm = panel.getByRole('button', { name: /确认存入|Confirm save to/ })
+    await confirm.waitFor({ timeout: 15000 })
+    const secondDir = path.join(second.root, 'Forsion Clip')
+    const files = () => fs.existsSync(secondDir) ? fs.readdirSync(secondDir).filter(f => f.endsWith('.md')) : []
+    check('Vault change blocks both writes until confirmed', files().length === 0 && countFiles() === count + 1)
+    if (process.env.SHOTS) await panel.screenshot({ path: path.join(process.env.SHOTS, 'e2e-vault-change.png') })
+    await confirm.click()
+    await waitFor(async () => files().length === 1, 10000, 'confirmed destination')
+    check('Confirmation writes only in the new vault', countFiles() === count + 1 && fs.readFileSync(path.join(secondDir, files()[0]), 'utf8').includes('让收藏回到每天用的地方'))
+
     // ② Forsion 换了扩展文件夹里的版本 → 引擎叫连着的 Clip 重载 → 读进新版本、连回来;重载是 update,不再弹欢迎页
     // 真用户是开着开发者模式拖进去的;开发者模式关着时 Chrome 会以 unsupportedDeveloperExtension 停掉重载后的未打包扩展(实测)
     const ext = await ctx.newPage()
@@ -203,11 +255,92 @@ async function main() {
     check('重载后读进扩展文件夹里的新版本并连回来(不用重新拖)', !!back)
     await sleep(1500)
     check('重载不算新装:不弹任何扩展页', welcomesAfter === 0, { welcomesAfter })
+    let reopened = await ctx.newPage()
+    await reopened.setViewportSize({ width: 420, height: 760 })
+    await reopened.goto(`chrome-extension://${CLIP_ID}/sidepanel.html`)
+    const state = () => reopened.evaluate(async () => (await chrome.storage.local.get('forsion_integration')).forsion_integration.desktop)
+    const beforeRestart = await state()
+    check('Reload retained the same desktop', beforeRestart.current === instanceId && !!beforeRestart.instances[instanceId].token)
+    await app.close()
+    app = null
+    await waitFor(async () => !(await state()).online.includes(instanceId), 35000, 'automatic offline detection')
+    check('Desktop stop retains pairing', !!(await state()).instances[instanceId].token)
+    if (process.env.SHOTS) await reopened.screenshot({ path: path.join(process.env.SHOTS, 'e2e-offline.png') })
+    app = await launch()
+    await app.firstWindow({ timeout: 40000 })
+    await waitFor(async () => {
+      const d = await state()
+      return d.online.includes(instanceId) && !d.verifyingError && d.verifiedAt > beforeRestart.verifiedAt
+    }, 60000, 'automatic reconnect without manual refresh')
+    const after = await state()
+    check('Reconnected without another approval', !after.pair && after.instances[instanceId].token === beforeRestart.instances[instanceId].token)
+    await waitFor(() => reopened.evaluate(async () => (await chrome.storage.session.get('tanguStatus')).tanguStatus === 'connected'), 60000, 'browser control restored')
+    check('Browser control recovered after engine restart', true)
+    if (process.env.SHOTS) await reopened.screenshot({ path: path.join(process.env.SHOTS, 'e2e-recovered.png') })
+    const control = (enabled) => reopened.evaluate(enabled => chrome.runtime.sendMessage({ type: 'forsion-rpc', method: 'desktop-control', params: { enabled } }), enabled)
+    await control(false)
+    const reselect = await reopened.evaluate(instanceId => chrome.runtime.sendMessage({ type: 'forsion-rpc', method: 'desktop-connect', params: { instanceId } }), instanceId)
+    check('Desktop reconnect respects disabled browser control', reselect?.data?.state === 'connected' && !reselect.data.tangu)
+    check('Explicitly enabling browser control binds it again', (await control(true))?.data?.tangu)
+    // A full browser restart must retain the user's choice, even when the worker was stopped.
+    await ctx.close()
+    ctx = await launchBrowser()
+    reopened = await ctx.newPage()
+    await reopened.goto(`chrome-extension://${CLIP_ID}/sidepanel.html`)
+    const discover = () => reopened.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'forsion-rpc', method: 'desktop-discover' })).data)
+    await waitFor(async () => (await discover()).state === 'connected', 30000, 'full browser restart')
+    check('Browser restart retained the original pairing', (await state()).instances[instanceId].token === beforeRestart.instances[instanceId].token)
+    const activeWindow = await app.firstWindow()
+    await activeWindow.evaluate(async () => { await window.tangu.setConfig({ unitHostEnabled: false }) })
+    const off = await waitFor(async () => {
+      const s = await discover()
+      return s.error === 'HOST_OFF' && s
+    }, 30000, 'device connection off')
+    check('Host off is not a revocation or a new pairing', off.state === 'offline' && off.current.paired && !off.pair)
+    await activeWindow.evaluate(async () => { await window.tangu.setConfig({ unitHostEnabled: true }) })
+    await waitFor(async () => (await discover()).state === 'connected', 45000, 'device connection on')
+    check('Host on recovered without prompting', (await state()).instances[instanceId].token === beforeRestart.instances[instanceId].token)
+    await activeWindow.evaluate(async () => {
+      const devices = await window.tangu.unitsPairedList()
+      if (devices.length !== 1) throw new Error('Expected one isolated test device')
+      await window.tangu.unitsPairedRemove(devices[0].id)
+    })
+    const revoked = await waitFor(async () => {
+      const s = await discover()
+      return s.error === 'UNPAIRED' && s
+    }, 20000, 'revocation')
+    check('Explicit revocation stops automatic control and pairing', !revoked.current?.paired && !revoked.tangu && !revoked.pair && !revoked.canAutoPair)
+    await reopened.evaluate(instanceId => chrome.runtime.sendMessage({ type: 'forsion-rpc', method: 'desktop-connect', params: { instanceId } }), instanceId)
+    await waitFor(async () => (await discover()).state === 'connected', 30000, 'explicit pairing after revocation')
+    check('Explicit new pairing works after revocation', (await state()).instances[instanceId].token !== beforeRestart.instances[instanceId].token)
+    const options = await ctx.newPage()
+    await options.setViewportSize({ width: 1080, height: 820 })
+    await options.goto(`chrome-extension://${CLIP_ID}/options.html?section=connection`)
+    const clipOnly = options.getByRole('button', { name: /仅断开剪藏|Disconnect clipping/ })
+    const both = options.getByRole('button', { name: /全部断开|Disconnect both/ })
+    await clipOnly.waitFor({ timeout: 20000 })
+    check('Settings show last verification and separate disconnect choices', await both.isVisible() && /上次验证|Last verified/.test(await options.locator('body').innerText()))
+    if (process.env.SHOTS) await options.screenshot({ path: path.join(process.env.SHOTS, 'e2e-options.png') })
+    await clipOnly.click()
+    await waitFor(async () => {
+      const s = await discover()
+      return !s.current && s.tangu && s.manualControl
+    }, 15000, 'keep independent browser control')
+    check('Disconnect clipping keeps browser control only by explicit choice', true)
+    await reopened.evaluate(instanceId => chrome.runtime.sendMessage({ type: 'forsion-rpc', method: 'desktop-connect', params: { instanceId } }), instanceId)
+    await both.click({ timeout: 20000 })
+    await waitFor(async () => {
+      const s = await discover()
+      return !s.current && !s.tangu && s.controlDisabled
+    }, 15000, 'disconnect both')
+    check('Disconnect both clears the binding and disables control', true)
     console.log(`\n${checks} checks passed`)
   } finally {
     try { await ctx?.close() } catch { /* ignore */ }
     try { articleServer?.close() } catch { /* ignore */ }
     if (app) { await Promise.race([app.close().catch(() => {}), sleep(5000)]); try { app.process().kill('SIGKILL') } catch { /* ignore */ } }
+    fs.rmSync(home + '-workspace', { recursive: true, force: true, maxRetries: 3 })
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 

@@ -4,7 +4,8 @@ import { z } from 'zod'
 
 // v2 adds record page content. Older clients reject it instead of stripping unknown body fields on save.
 // v3 protects combined view definitions. Keep ordinary new databases compatible with v2 clients.
-export const DB_VERSION = 3
+// v4 protects source-to-column mappings from v3 writers.
+export const DB_VERSION = 4
 export const DEFAULT_DB_VERSION = 2
 
 export type ColumnType = 'text' | 'number' | 'checkbox' | 'date' | 'select' | 'multiselect' | 'url' | 'page'
@@ -85,7 +86,13 @@ export interface DbViewFilter {
 
 /** 命名视图(AFFiNE/Notion 式):同一数据的多种呈现,嵌入块顶部 tab 切换。 */
 const combinedLayout = z.enum(['list', 'table', 'week', 'board', 'timeline', 'gallery', 'chart'])
-const combinedSchema = z.object({
+export const combinedSchema = z.object({
+  mappings: z.array(z.object({
+    source: z.string().min(1),
+    title: z.string().min(1).optional(),
+    date: z.string().min(1).optional(),
+    done: z.string().min(1).optional(),
+  })).optional(),
   sources: z.array(z.string().min(1)).min(1),
   left: combinedLayout,
   right: combinedLayout.optional(),
@@ -404,6 +411,7 @@ export function parseDb(text: string): DbParseResult {
 
 /** Legacy tables remain v1 until they contain page content; promotion is deliberately one-way. */
 export function withDbFormatVersion(db: DbFile): DbFile {
+  if (db.version < 4 && db.views?.some(view => view.combined?.mappings?.length)) return { ...db, version: 4 }
   if (db.version < 3 && db.views?.some(view => view.combined || view.type === 'combined')) return { ...db, version: 3 }
   return db.version < 2 && db.rows.some((row) => row.body !== undefined) ? { ...db, version: 2 } : db
 }

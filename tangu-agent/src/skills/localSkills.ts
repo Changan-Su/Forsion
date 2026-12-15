@@ -529,7 +529,14 @@ export async function listLocalSkills(): Promise<SkillRecord[]> {
 export async function getLocalSkill(id: string): Promise<SkillRecord | null> {
   if (!id.startsWith(LOCAL_SKILL_PREFIX)) return null;
   if (id.startsWith(PLUGIN_SKILL_PREFIX)) return getPluginSkill(id, currentRunCwd());
-  if (SHARED_SKILL_ID_RE.test(id)) return (await listSharedAgentSkills(null)).find((s) => s.id === id) || null;
+  if (SHARED_SKILL_ID_RE.test(id)) {
+    const shared = (await listSharedAgentSkills(null)).find((s) => s.id === id);
+    if (shared) return shared;
+    const legacy = /^local:@coding\/(forsion-webapp|frontend-code-review|react-webapp-patterns|responsive-accessible-ui|web-debugging)$/.exec(id);
+    if (!legacy) return null;
+    const current = await getLocalSkill(LOCAL_SKILL_PREFIX + legacy[1]);
+    return current?.is_builtin ? { ...current, id } : null;
+  }
   const all = await listFilesystemSkills();
   return all.find((s) => s.id === id) || null;
 }

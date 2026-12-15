@@ -16,7 +16,7 @@ import { ChangeReceipt } from './ChangeReceipt'
  */
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
 import { useStreamReveal } from './streamReveal'
-import { Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
+import { Link2, Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
 import { ArrowUpRight, FileInput, Gauge, StepForward } from 'lucide-react'
 import { isInterruptedRunError, isLatestAnswer, isLatestRow, turnHasOutput } from './continueTurn'
 import { isInflightTool } from '../../tangu/inflightTool'
@@ -37,7 +37,7 @@ import { splitLeadingQuotes } from './quotes'
 import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
-import { InlineFiles } from '../../components/InlineFiles'
+import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
 import { ChatIntelligentUi } from '../../components/WidgetHost'
 import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { SketchCards } from '../../components/SketchCard'
@@ -108,6 +108,8 @@ import { playSendFlight } from './sendFlight'
 import { InquiryCard, PlanCard, TodoList } from '../../components/InquiryCard'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
+import { activityLink } from '../../amadeus/plugins/tanguSeam'
+import { desktopActivityAvailable } from '../../features/runtime'
 import { usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { agentName, agentNames } from '../../agentName'
 import { isHtmlCardTool } from '../../tangu/store/tanguSlice'
@@ -779,6 +781,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // shell 代码块「运行」的回传:结果作为用户消息发回**这条消息所在**的会话(run 活着自动变 steer)。
   // cwd 跟会话走(agent 的工作目录),没有就家目录。对象按会话 memo,别每次渲染新造一个(Markdown 是 React.memo)。
   const runSid = fileCtx?.sessionId
+  const creation = useCreationEntry(runSid || '')
+  const imageEdit = creation && !pending ? { sessionId: creation.sid, canvas: creation.images } : undefined
   const runCtx = useMemo(() => runSid ? {
     cwd: useApp.getState().configBySession[runSid]?.cwd || useApp.getState().sessions.find((s) => s.id === runSid)?.project_path || undefined,
     onRun: (r: RunResult) => { void useApp.getState().send(runResultText(r), [], undefined, undefined, undefined, runSid) },
@@ -1031,9 +1035,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               )}
               {[atts.filter(isImageAtt), atts.filter((a) => !isImageAtt(a))].map((row, r) => row.length > 0 && (
                 // 图片超过 3 张叠成一摞(ImageStack.tsx);3 张以内照旧平铺
-                r === 0 && stackable(row.length) ? <ImageStack key={r} files={row} /> :
+                r === 0 && stackable(row.length) ? <ImageStack key={r} files={row} edit={imageEdit} /> :
                 <div key={r} className="t2-user-atts-row">
-                  {row.map((a, i) => <AttachmentTile key={`${a.name}-${i}`} file={a} view />)}
+                  {row.map((a, i) => <AttachmentTile key={`${a.name}-${i}`} file={a} view edit={imageEdit} />)}
                 </div>
               ))}
             </div>
@@ -1075,6 +1079,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           ) : footer ?? (
           <div className="t2-actions">
             <MsgTime at={msg.timestamp} />
+            {runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function' && handlers?.onCopy &&
+              <button className="t2-iconbtn" title={t('activity.copyRef')} data-activity-reference=""
+                onClick={() => handlers.onCopy?.(activityLink({ session:runSid, message:msg.id }))}><Link2 size={14}/></button>}
             <button className="t2-iconbtn" title={t('chat.action.copy')} onClick={() => handlers?.onCopy?.(msg.content)}><Copy size={14} /></button>
             <button className="t2-iconbtn" title={t('chat.action.edit')} onClick={() => handlers?.onEdit?.()}><Pencil size={14} /></button>
             {handlers?.onRewind && (
@@ -1349,6 +1356,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {footer}
         {(msg.status === 'done' || msg.status === 'stopped') && (
           <div className="t2-actions">
+            {runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function' && handlers?.onCopy &&
+              <button className="t2-iconbtn" title={t('activity.copyRef')} data-activity-reference=""
+                onClick={() => handlers.onCopy?.(activityLink({ session:runSid, message:msg.id }))}><Link2 size={14}/></button>}
             <button className="t2-iconbtn" title={t('chat.action.copy')} onClick={() => handlers?.onCopy?.(museCard ? body : replyText(msg, fenceKinds))}><Copy size={14} /></button>
             {handlers?.onSpeak && !!body && (
               <button className="t2-iconbtn" title={t(speakState ? 'chat.action.stopSpeak' : 'chat.action.speak')} onClick={() => handlers.onSpeak?.(body)}>

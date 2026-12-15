@@ -3,6 +3,14 @@
  * 默认「扁平纸张 Lovable」;soft 语言(data-theme=soft)由 theme.css 给浮卡观感 + Dockview gap。
  */
 
+/* menuAnchor reads viewport pixels before applying each surface's CSS zoom. */
+:root {
+  --menu-safe-top: env(safe-area-inset-top, 0px);
+  --menu-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --menu-safe-left: env(safe-area-inset-left, 0px);
+  --menu-safe-right: env(safe-area-inset-right, 0px);
+}
+
 /* ===== 外壳骨架 ===== */
 .shell {
   display: flex;
@@ -1172,9 +1180,10 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 /* 展开:条宽那一项不变,只换 --rb-ink 那一项的时长 / 曲线 / 延迟(晚 60ms 淡入;收起 80ms 先淡掉)。顺序与上面 transition 的两项一致 */
 .rb.rb-expanded {
   --rb-ink: 1;
+  --rb-ink-delay: calc(var(--duration-fast, 0.15s) * 0.4);
   transition-duration: var(--duration-base, 0.2s), var(--duration-fast, 0.15s);
   transition-timing-function: var(--ease-surface, ease), var(--ease-calm, ease);
-  transition-delay: 0s, calc(var(--duration-fast, 0.15s) * 0.4);
+  transition-delay: 0s, var(--rb-ink-delay);
 }
 .rb > :is(.rb-head, .rb-group) { align-items: stretch; padding: 0 6px; }
 .rb > .rb-group :is(.rb-slot, .rb-recent-slot, .rb-cell) { width: 100%; justify-content: stretch; }
@@ -1208,6 +1217,19 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 .rb.rb-expanded > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
   visibility: visible;
   transition: visibility 0s, opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
+}
+/* The Windows raster path can apply the same ink alpha in the existing
+   edge mask. Leave the separate calm-mode opacity transition intact. */
+[data-platform='win'] .rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
+  filter: none;
+  mask-image: linear-gradient(to right, rgb(0 0 0 / var(--rb-ink)) calc(100% - 12px), transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Keep fully transparent masks out of the first width frames. The second
+     transition is calm-mode opacity, which must still respond immediately. */
+  [data-platform='win'] .rb.rb-expanded > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
+    transition-delay: var(--rb-ink-delay), 0s;
+  }
 }
 /* 折叠钮:一枚 »,展开转 180° 成 «,跟条宽同一只表。特异性压过 calm.css 的 `.rb .rb-btn > *`(它的 transition 只写 opacity,会把旋转吞成一跳),
  * 所以它那条 opacity 过渡也一并带上。 */

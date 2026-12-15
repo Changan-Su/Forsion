@@ -1,6 +1,6 @@
 {
   "name": "forsion-desktop",
-  "version": "2.14.7",
+  "version": "2.15.0",
   "description": "Forsion Desktop — AI 驱动的应用生态系统的桌面端(Electron):Tangu Agent 引擎 + LCL 可停靠工作区框架 + 可插拔功能空间(对话/笔记/日历/收件箱/编码),按产品档案裁出全家桶与单品发行版",
   "author": "Forsion",
   "private": true,
@@ -270,6 +270,7 @@
     "check:boot": "node scripts/boot-replay.check.cjs",
     "shot:dashgrid": "node scripts/e2e-editor.cjs --check=dashgrid --shot",
     "check:overlay": "node scripts/overlay-zoom.check.cjs",
+    "check:ui-fit": "node scripts/ui-fit.check.cjs",
     "check:menuedge": "node scripts/e2e-editor.cjs --check=menu-edge",
     "check:followanchor": "node scripts/follow-anchor.check.cjs",
     "check:anchoredoverlay": "node scripts/anchored-overlay.check.cjs",
@@ -358,6 +359,7 @@
     "check:windows-apprefs-desktop": "node scripts/app-refs-windows-desktop.e2e.cjs",
     "probe:windows-audio-clock": "node scripts/windows-audio-clock.probe.cjs",
     "check:mini-resize-video": "node scripts/mini-resize-video.check.cjs",
+    "e2e:clip-pair": "node scripts/clip-pair.e2e.cjs",
     "e2e:windows-clip": "node scripts/windows-clip.e2e.cjs",
     "e2e:windows-clip-browser": "node scripts/windows-clip-browser.check.cjs",
     "e2e:windows-legacy": "node scripts/windows-legacy-state.e2e.cjs",
@@ -607,7 +609,7 @@
     "@fontsource-variable/hanken-grotesk": "^5.3.0",
     "@fontsource-variable/nunito": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
-    "@forsion/calendar": "0.1.15",
+    "@forsion/calendar": "0.1.16",
     "@forsion/extend": "0.10.23",
     "@forsion/tangu-computer-use": "0.7.10",
     "@forsion/translation": "0.2.0",
@@ -666,7 +668,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3",
     "zustand": "^5.0.2",
-    "@forsion/xuan": "0.2.2"
+    "@forsion/xuan": "0.2.3"
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.1",

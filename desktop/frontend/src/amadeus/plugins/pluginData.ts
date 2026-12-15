@@ -101,15 +101,17 @@ export function createDatabasesApi(scope: DataScope, includeHumanCalendar = fals
     return out
   }
   return {
-    subscribe: (cb) => {
+    subscribe: (cb, paths) => {
       if (!scope.alive() || typeof cb !== 'function') return () => {}
-      const humanOff = includeHumanCalendar ? watchHumanCal() : () => {}
+      const selected = Array.isArray(paths) ? new Set<string>(paths) : undefined
+      const withHuman = includeHumanCalendar && (!selected || selected.has(HUMAN_CAL))
+      const humanOff = withHuman ? watchHumanCal() : () => {}
       const off = watchAllDatabases((dbs, ready) => {
         if (!scope.alive()) return
-        const human = includeHumanCalendar ? getAggDb(HUMAN_CAL) : null
+        const human = withHuman ? getAggDb(HUMAN_CAL) : null
         const status = useDbStore.getState().entries[HUMAN_CAL]?.status
-        try { cb({ ready: ready && (!includeHumanCalendar || !!status && status !== 'loading'), databases: (human ? [human, ...dbs] : dbs).map(toDb) }) } catch (e) { console.error('[amadeus] ctx.databases 回调抛错', e) }
-      })
+        try { cb({ ready: ready && (!withHuman || !!status && status !== 'loading'), databases: (human ? [human, ...dbs] : dbs).map(toDb) }) } catch (e) { console.error('[amadeus] ctx.databases 回调抛错', e) }
+      }, selected)
       return scope.own(() => { off(); humanOff() })
     },
     setCell: (path, rowId, colId, value, expected) => {

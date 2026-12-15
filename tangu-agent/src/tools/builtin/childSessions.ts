@@ -69,6 +69,7 @@ export const childSessionsProvider: ToolProvider = {
           const picked = typeof args.model === 'string' && args.model.trim() ? await resolveChildModel(args.model) : {};
           const level = typeof args.thinking_level === 'string' ? childThinkingLevel(args.thinking_level) : undefined;
           const r = await startChildSession({
+            dispatchRun:ctx.runId,
             parentId: ctx.sessionId, userId: ctx.userId, modelId: ctx.modelId || ctx.profile?.defaultModelId || '',
             title: String(args.title ?? ''), message, remote: effectiveRemote(ctx), fork: args.context === 'fork',
             parentMessages: args.context === 'fork' ? ctx.getWorkingMessages?.() : undefined,

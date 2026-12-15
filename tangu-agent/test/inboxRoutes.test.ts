@@ -72,6 +72,24 @@ describe('/agent/inbox', () => {
     expect(messages.map((m: any) => m.id)).toEqual(['m6', 'm2', 'm1']);
   });
 
+  it('includes an older referenced letter only in its own visible folder', async () => {
+    const ids = async (id:string) => (await api('/agent/inbox?filter=all&limit=1&include='+id)).messages.map((m:any) => m.id);
+    expect(await ids('m1')).toEqual(['m6','m1']);
+    for (const id of ['m3','m4','m5','m6']) expect(await ids(id)).toEqual(['m6']);
+  });
+
+  it('passive header projection excludes expired letters without archiving and omits message bodies', async () => {
+    await seed('passive',{created_at:utc(-1000)});
+    try {
+      await query("UPDATE inbox_messages SET body='secret',expires_at=? WHERE id='passive'", [utc(-100)]);
+      const {messages} = await api('/agent/inbox?projection=headers');
+      expect(messages.map((m:any)=>m.id)).toEqual(['m6','m2','m1']);
+      expect(await query("SELECT archived_at FROM inbox_messages WHERE id='passive'")).toEqual([{archived_at:null}]);
+      await query("UPDATE inbox_messages SET expires_at=NULL WHERE id='passive'");
+      expect((await api('/agent/inbox?projection=headers&limit=1')).messages[0]).toMatchObject({id:'passive',body:''});
+    } finally { await query("DELETE FROM inbox_messages WHERE id='passive'"); }
+  });
+
   it('filter=unread', async () => {
     const { messages } = await api('/agent/inbox?filter=unread');
     expect(messages.map((m: any) => m.id)).toEqual(['m6', 'm1']);

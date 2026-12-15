@@ -330,6 +330,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders(sessionMark || runMark));
 
   const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetch(`${baseUrl}/chat/completions`, {
+    ...(opts.rejectRedirects ? { redirect: 'error' as const } : {}),
     method: 'POST',
     headers,
     body: stringifyWellFormed(wire),

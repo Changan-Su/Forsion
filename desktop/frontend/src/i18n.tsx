@@ -1705,7 +1705,7 @@ const zh: Dict = {
 
   // 侧栏 Special Agents 入口 + 工作视图
   'sidebar.special.title': '后台 Agent',
-  'special.muse.title': 'Muse 工作区',
+  'special.muse.title': '卜算子 工作区',
   'special.muse.thinking': '当前思考',
   'special.muse.idle': 'Muse 空闲中',
   'special.muse.running': 'Muse 思考中…',
@@ -1740,13 +1740,13 @@ const zh: Dict = {
   'special.muse.trackDelete': '停止追踪',
   'special.muse.modeLabel': '权限档',
   'special.muse.pending': '{n} 项待批',
-  'space.muse': 'Muse',
+  'space.muse': '卜算子',
   'muse.builtinDesc': 'Muse Space：Muse 自建的 Space（它自己写的 Forsion 插件，逐周期迭代），右栏批准它的越界操作；还没搭建时显示它的工作区。',
-  'view.museLibrary': 'Muse 工作区',
-  'view.museHome': 'Muse',
+  'view.museLibrary': '卜算子 工作区',
+  'view.museHome': '卜算子',
   'muse.openLibrary': '打开 Muse 工作区',
   'muse.settings': 'Muse 设置',
-  'view.musePanel': 'Muse',
+  'view.musePanel': '卜算子',
   'muse.lib.empty': 'Muse 还没写任何东西。开启 Muse 后，它的笔记、草稿和每日工作日志会出现在这里。',
   'muse.lib.refresh': '刷新',
   'special.muse.actionFail': '操作失败：{e}',
@@ -3887,6 +3887,10 @@ export function __dictSnapshot(): Record<Locale, Dict> {
  * (builtinAgentDescriptions)。
  */
 const LEGACY_VALUES: Record<string, readonly string[]> = {
+  'agent.builtin.arioso': ['克制温柔，清醒理智，记得对你重要的事', 'Quiet warmth and clear judgment, with memory of what matters to you'],
+  'agent.builtin.aria': ['细腻洞察情绪，以想象力陪你表达与创作', 'Emotional insight, expressive writing, and imaginative collaboration'],
+  'agent.builtin.recita': ['理智审视假设，依据事实判断，让建议落到实处', 'Critical thinking, grounded decisions, and practical next steps'],
+  'agent.builtin.muse': ['安静的后台观察者，发现值得推进的下一步', 'A quiet background observer that finds worthwhile next steps'],
   // 09-26 起「工作区」这个文件夹对象改叫「项目」(UI/UX 评审 W-09);老会话落盘的 project_name 仍是旧名。
   'app.defaultWorkspace': ['Tangu Default Workspace', 'Tangu 默认工作区', 'Tangu default workspace'],
   'app.cloudWorkspace': ['Cloud Workspace', 'Cloud 工作区', 'Cloud workspace'],

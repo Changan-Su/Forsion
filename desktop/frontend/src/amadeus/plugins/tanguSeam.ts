@@ -723,3 +723,6 @@ export function claimComposerPrefill(t: ComposerPrefillTarget): ComposerPrefill[
 // Tangu 界面(Agent 配置页、对话侧栏)经这条缝读 —— 它在 check:tanguboundary 的基线里,不另开新的宿主依赖。
 export { collectHarnessRows, engineRailViewType, engineSessionActions, subscribeEngineHarness, useEngineHarnessVersion, type HostEngineHarness } from './engineHarness'
 export { pluginText } from './pluginText'
+
+// Shared URI builder. Navigation and target validation stay on the desktop host.
+export { activityLink } from '../../views/activity/references'

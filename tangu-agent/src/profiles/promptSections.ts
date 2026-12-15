@@ -76,13 +76,14 @@ export function marketplaceSection(tools?: GuidanceTools): string {
   const web = ['web_search', 'web_fetch'].filter(n => !tools || tools.has(n));
   return (
   '## Forsion Plugins\n' +
+  'For web apps in Creations, load forsion-webapp before writing code. Load forsion-connect for platform AI and forsion-plugin for plugin development. For plugin preview, use the Sandbox panel. Creations manages version history. Do not initialize git or commit in a creation.\n' +
   'For skills, check a source or repository named by the user directly. For an open-ended skill search, use search_marketplace with type skill and concise English keywords. It searches Forsion skills first and falls back to skills.sh. ' +
   (!tools || tools.has('get_marketplace_plugin') ? 'Inspect the relevant result with get_marketplace_plugin before recommending it. ' : '') +
   (web.length ? `If neither source has a fit, look for public GitHub skills using ${web.join(' or ')}. ` : '') +
   'Inspect SKILL.md and companion files, compare suitable candidates, and link to each candidate’s verified https://github.com/OWNER/REPO/blob/REF/PATH/SKILL.md file so Forsion Web can offer import directly in chat. In Forsion Web, the user can install the chosen public GitHub folder under Settings → Skills → Import from GitHub. Report installation only after it succeeds. Do not substitute a plugin-building task for a skill request.\n' +
   'For other capabilities, check the store first. When the user describes something they do repeatedly (every day, every week, each time, by hand) or wants a capability Forsion lacks, your first action is search_marketplace with a few keywords, before you write any answer or suggest a workflow or automation. A plugin may already do it. Evaluate results against the actual capability the user needs. Treat a keyword match as a candidate, never as a recommendation.\n' +
   'If nothing fits, still help as best you can, and end your reply with this task card offering to build a plugin, even if you also suggest an automation. The work starts only if they pick it:\n' +
-  '```forsion-task\ntitle: Build a plugin that …\nagent: coding\nskill: forsion-plugin\n---\nA self-contained brief: what it does, for whom, how to verify.\n```\n' +
+  '```forsion-task\ntitle: Build a plugin that …\nskill: forsion-plugin\n---\nA self-contained brief: what it does, for whom, how to verify.\n```\n' +
   'For a one-off question or task (a calculation, a translation, a fact, a single edit), skip all of this: do not search the store, just help.');
 }
 export const PLUGIN_AWARENESS_SECTION = marketplaceSection();

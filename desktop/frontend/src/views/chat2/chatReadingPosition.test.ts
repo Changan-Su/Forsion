@@ -9,12 +9,73 @@ function stream(prefixHeight = 0) {
   for (let i = 0; i < 4; i++) {
     const message = root.appendChild(document.createElement('div'))
     message.id = `tocmsg-m${i}`
-    message.getBoundingClientRect = () => ({ top: prefixHeight + i * 400 - root.scrollTop, bottom: prefixHeight + (i + 1) * 400 - root.scrollTop } as DOMRect)
+    message.getBoundingClientRect = () => ({ top: prefixHeight + i * 400 - root.scrollTop, bottom: prefixHeight + (i + 1) * 400 - root.scrollTop, height: 400 } as DOMRect)
   }
   return root
 }
-afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals() })
+afterEach(() => { document.body.replaceChildren(); delete document.documentElement.dataset.theme; vi.unstubAllGlobals() })
 describe('conversation reading position', () => {
+  it('finds the first visible row in a long chat without measuring the preceding transcript', () => {
+    document.documentElement.dataset.theme = 'lovable'
+    const root = stream()
+    const column = document.createElement('div')
+    column.className = 't2-stream-inner'
+    root.replaceChildren(column)
+    const heights = Array.from({ length: 1024 }, (_, i) => 40 + i % 73)
+    let reads = 0, y = 0
+    const starts = heights.map((height, i) => {
+      const top = y
+      y += height + 26
+      const el = column.appendChild(document.createElement('div'))
+      el.id = 'tocmsg-' + i
+      el.getBoundingClientRect = () => {
+        reads++
+        return { top: top - root.scrollTop, bottom: top + height - root.scrollTop, height } as DOMRect
+      }
+      return top
+    })
+    column.appendChild(document.createElement('div')).className = 't2-thread-quota-slot'
+    for (const i of [0, 715, 1023, 42, 1]) {
+      for (const delta of [-27, -4, 0, 14]) {
+        if (i === 0 && delta < 0) continue
+        root.scrollTop = starts[i] + delta
+        reads = 0
+        const saved = captureChatPosition(root, false)
+        expect(saved.messageId).toBe('tocmsg-' + i)
+        expect(saved.offset).toBe(-delta || 0)
+        expect(reads).toBeLessThanOrEqual(11)
+      }
+    }
+    root.scrollTop = y
+    expect(captureChatPosition(root, false).messageId).toBeUndefined()
+    reads = 0
+    captureChatPosition(root, true)
+    expect(reads).toBe(0)
+  })
+  it('keeps DOM scan semantics when a disk theme reorders messages visually', () => {
+    document.documentElement.dataset.theme = 'disk-theme'
+    const root = stream(), column = document.createElement('div')
+    column.className = 't2-stream-inner'
+    column.append(...Array.from(root.children).reverse())
+    root.append(column)
+    root.scrollTop = 800
+    expect(captureChatPosition(root, false)).toMatchObject({ messageId: 'tocmsg-m2', offset: 0 })
+  })
+  it('retains the visible message around history controls and replacement rows', () => {
+    document.documentElement.dataset.theme = 'genesis-2'
+    const root = stream(), column = document.createElement('div')
+    column.className = 't2-stream-inner'
+    column.append(...Array.from(root.children))
+    root.append(column)
+    const edit = document.createElement('div')
+    column.insertBefore(edit, column.children[2])
+    root.scrollTop = 805
+    expect(captureChatPosition(root, false)).toMatchObject({ messageId: 'tocmsg-m2', offset: -5 })
+    edit.remove()
+    column.prepend(document.createElement('button'))
+    root.scrollTop = 12
+    expect(captureChatPosition(root, false)).toMatchObject({ messageId: 'tocmsg-m0', offset: -12 })
+  })
   it('a remounted Space returns to the same message and offset after content above changes', () => {
     const key = chatReadingKey('reading', 'chat#1', 'session-1'), original = stream()
     original.scrollTop = 450

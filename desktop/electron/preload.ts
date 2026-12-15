@@ -735,6 +735,7 @@ const api = {
       return () => { ipcRenderer.removeListener('browserControl:change', listener) }
     },
     attach: (id: string, guestId: number): Promise<boolean> => ipcRenderer.invoke('browserControl:attach', id, guestId),
+    take: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:take', id),
     resume: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:resume', id),
   },
   browserPick: {

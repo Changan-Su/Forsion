@@ -84,6 +84,8 @@ export interface StreamResult {
 }
 
 export interface StreamOpts {
+  /** Strict local Chat Completions requests must not leave the selected endpoint. */
+  rejectRedirects?: boolean;
   apiKey: string;
   baseUrl: string;
   payload: any;

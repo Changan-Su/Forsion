@@ -1,3 +1,4 @@
+import { installActivitySources } from './views/activity/databaseSources'
 import { Bell as ActivityIcon } from 'lucide-react'
 import { ActivityButton, ActivityView } from './views/activity/ActivityView'
 import { activityEnabled, openActivity, useActivity } from './views/activity/activity'
@@ -61,7 +62,8 @@ import { ActivityLogView } from './views/ActivityLogView'
 import { ActiveWindowView } from './views/ActiveWindowView'
 import { ActivityDashboardCard, InboxDashboardCard } from './views/DashboardCompactViews'
 import { hasClaimable, initCloudAchievements, track, useAchievements } from './achievements/store'
-import { installDeepLinks } from './deepLinkInstall'
+import { openLetterReference } from './views/activity/letterReference'
+import { installDeepLinks, registerDeepLinkOpener } from './deepLinkInstall'
 import { installOpenFiles } from './openFileInstall'
 import { FILE_VIEW_PARAM } from './viewFileMatch'
 import { presentResetCardCeremony } from './components/ResetCardCeremony'
@@ -427,6 +429,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   if (!delegatedAdmin && activityEnabled()) {
     registerView({ type: 'activity', kind: 'page', displayName: () => translate('activity.title'), icon: ActivityIcon,
       factory: p => <ActivityView {...p}/>, copyParams: () => ({ letter: useActivity.getState().recipient || useActivity.getState().discussion ? null : useActivity.getState().mail }) })
+    registerDeepLinkOpener('activity', openLetterReference)
+    installActivitySources()
     addRibbonIcon({ id: 'rb-activity', side: 'bottom', pinned: true, component: ActivityButton })
     addCommand({ id: 'activity', icon: ActivityIcon, title: () => translate('activity.title'), keywords: 'inbox 收件箱', run: () => { void openActivity() } })
   }

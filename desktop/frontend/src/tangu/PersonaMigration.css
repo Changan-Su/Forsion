@@ -1,0 +1,63 @@
+/* The app scales the body. Bound the dialog to the overlay's content box after
+   zoom, native chrome and the on-screen keyboard have taken their space. */
+.am-app .dialog-overlay.persona-move {
+  container: persona-move / size;
+  box-sizing: border-box;
+  top: calc(var(--move-top, 0px) / var(--uiz, 1));
+  bottom: auto;
+  height: calc(var(--move-height, 100dvh) / var(--uiz, 1));
+  padding-top: max(env(safe-area-inset-top), calc(var(--nc-top, 0) * 1px / var(--uiz, 1)));
+  padding-bottom: max(env(safe-area-inset-bottom), calc(var(--nc-bottom, 0) * 1px / var(--uiz, 1)));
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+.am-app .persona-move > .dialog.un-dlg {
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(520px, 100% - 24px);
+  max-height: min(92%, 100% - 16px);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.am-app .dialog-overlay.persona-move.un-sheet > .dialog {
+  width: 100%;
+  max-height: 92%;
+  padding-bottom: 20px;
+}
+.am-app .persona-move .dialog-title,
+.am-app .persona-move .dialog-actions { flex: none; }
+.am-app .persona-move .dialog-actions { flex-wrap: wrap; }
+.am-app .persona-move .dialog-btn { min-width: 0; white-space: normal; }
+.am-app .persona-move .dialog > .un-tx {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+}
+.persona-move-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.am-app .persona-move-heading .un-pill { max-width: 100%; white-space: normal; }
+@container persona-move (max-width: 380px) {
+  .persona-move-heading { flex-direction: column; gap: 4px; }
+  .am-app .persona-move .dialog-btn { padding-inline: 10px; }
+}
+@container persona-move (max-height: 400px) or (max-width: 380px) {
+  .am-app .dialog-overlay.persona-move > .dialog.un-dlg { padding: 12px; gap: 8px; }
+}
+
+/* If the keyboard leaves less than a field below the header and actions,
+   use one scrollable panel instead of shrinking the list out of existence. */
+@container persona-move (max-height: 190px) {
+  .am-app .dialog-overlay.persona-move > .dialog.un-dlg {
+    max-height: 100%;
+    padding-block: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .am-app .persona-move .dialog > .un-tx { flex: none; overflow: visible; }
+}

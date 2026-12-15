@@ -37,6 +37,10 @@
 .cv-pane { min-width: 0; max-height: 440px; overflow: auto; border-top: 1px solid var(--border); padding-top: 6px; }
 .cv-row { display: flex; align-items: center; gap: 3px; min-height: var(--db-cell-height); border-bottom: 1px solid var(--border); }
 .cv .cv-title { flex: 1; min-width: 0; }
+.cv .cv-activity { display: grid; min-width: 0; text-align: start; gap: 2px; }
+.cv .cv-activity > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv .cv-activity small { color: var(--text-muted); font-size: var(--db-meta-size); }
+.cv .cv-activity[data-unread=true] > span { font-weight: 600; }
 .cv [data-done=true] .cv-title { text-decoration: line-through; color: var(--text-muted); }
 .cv-row > button:last-child { color: var(--text-muted); font-size: var(--db-meta-size); }
 .cv-table .cv-row { display: grid; grid-template-columns: 28px minmax(110px,1fr) minmax(85px,25%) 104px; }
@@ -72,3 +76,135 @@
 .cv-directory section button:first-child { flex: 1; }
 .cv-directory button:hover, .cv-directory input { background: var(--overlay-light); }
 .cv .cv-settings { max-height: 310px; overflow: auto; }
+
+:is(.cv, .cv-picker) .cv-source { padding-block: 7px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+:is(.cv, .cv-picker) .cv-source details small, .cv .cv-settings > b { display: block; margin-bottom: 5px; }
+:is(.cv, .cv-picker) .cv-source summary { cursor: pointer; font-size: var(--db-meta-size); color: var(--text-muted); }
+:is(.cv, .cv-picker) .cv-source details label { display: inline-flex; margin-inline-end: 10px; }
+.cv .cv-apply { position: sticky; bottom: -10px; background: var(--bg); padding-block: 6px; }
+.cv .cv-more { display: none; }
+@container (width < 460px) {
+  .cv .cv-more { display: inline-flex; }
+  .cv .cv-secondary[data-expanded=false] { display: none; }
+  .cv .cv-chart { min-width: 0; gap: 2px; }
+  .cv .cv-chart > div { min-width: 0; }
+  .cv .cv-chart button { padding-inline: 0; white-space: normal; overflow-wrap: anywhere; }
+}
+
+.cv-binding { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px; background: var(--overlay-light); border-radius: var(--radius-md); }
+.cv-binding label { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: var(--db-meta-size); color: var(--text-muted); max-width: 100%; }
+.cv-binding select { max-width: 100%; font: inherit; color: var(--text); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; }
+.cv-projection { width: 100%; height: 100%; overflow: auto; padding: 12px 16px; color: var(--text); font-size: var(--ui-font-body,13px); }
+.cv-projection header, .cv-prow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cv-projection button { text-align: start; padding-block: 5px; border: none; background: transparent; color: var(--text-muted); font: inherit; }
+.cv-projection button:enabled { cursor: pointer; }
+.cv-projection button:enabled:hover, .cv-projection button[aria-pressed=true] { color: var(--accent-ink); }
+.cv-projection strong { display: block; font-size: var(--ui-font-display,20px); padding-block: 12px; }
+.cv-projection .cv-segment { display: grid; width: 100%; grid-template-columns: minmax(0, 32%) 1fr auto; align-items: center; gap: 10px; min-height: 32px; }
+.cv-segment i { display: block; background: var(--overlay-light); border-radius: var(--radius-xs); height: 10px; }
+.cv-segment i i { background: var(--accent-ink); }
+.cv-prow { min-height: 34px; border-bottom: 1px solid var(--border); }
+.cv-prow span { flex: 1; min-width: 0; }
+.cv-prow small { max-width: 45%; color: var(--text-muted); }
+.cv-projection :is(span, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-directory .cv-apply { background: var(--text); color: var(--bg); padding-inline: 12px; margin-block: 8px; }
+.cv-directory article button[aria-pressed=true] { font-weight: 600; }
+.cv-projection .cv-segment[aria-pressed=true] { font-weight: 600; background: var(--overlay-light); }
+.cv-projection[data-face=number] strong { font-size: 2.2em; font-variant-numeric: tabular-nums; }
+/* Use the database popover surface. Only the choices scroll, even with many inboxes. */
+.amx-db-pop:not(.amx-coverpick):has(> .cv-picker) {
+  width: calc(var(--menu-select-width) + 11 * var(--menu-item-pad-inline));
+  max-height: min(calc(17 * var(--menu-item-min-height)), max(calc(6 * var(--menu-item-min-height)), calc(100vh / var(--uiz, 1) - 6 * var(--menu-item-min-height))));
+}
+.amx-db-pop:not(.amx-coverpick) > .cv-picker {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex-shrink: 1;
+}
+.cv-source-list {
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-block: var(--menu-shell-padding);
+}
+.cv-source-search, .cv-source-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--menu-item-pad-inline);
+  padding: var(--menu-shell-padding) var(--menu-item-pad-inline);
+  color: var(--text-muted);
+  font-size: var(--db-text-size);
+}
+.cv-source-search { border-bottom: var(--border-width) solid var(--border); }
+.cv-source-search svg { width: 16px; height: 16px; }
+.amx-db-pop .cv-source-search input[type=search] {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--db-control-height);
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+.cv-source-search:focus-within { border-color: var(--sel-line); }
+.cv-source-list .amx-db-pop-sec { display: flex; justify-content: space-between; }
+.cv-source-list [role=group] + [role=group] { margin-top: var(--menu-shell-padding); }
+.cv-source-list .amx-db-opt span, .cv-source-list small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-source-list small { display: block; font-size: var(--db-meta-size); color: var(--text-muted); }
+.cv-source-list .amx-db-opt .amx-db-opt-check svg { color: var(--accent-ink); }
+.cv-source-actions {
+  padding-top: var(--menu-item-pad-inline);
+  border-top: var(--border-width) solid var(--border);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  font-size: var(--db-meta-size);
+}
+.cv-source-actions span { margin-inline-end: auto; }
+.cv-source-actions .btn { padding: var(--db-control-pad-block) var(--menu-item-pad-inline); font-size: var(--db-text-size); }
+
+.cv[data-activity-view] .cv-layout:empty { display: none; }
+.cv[data-activity-view] .cv-toolbar { gap: var(--menu-shell-padding); font-size: var(--db-text-size); }
+.cv[data-activity-view] .cv-manage { color: var(--text); }
+.cv[data-activity-view] .cv-toolbar select {
+  width: auto;
+  field-sizing: content;
+  background: transparent;
+}
+.cv[data-activity-view] .cv-toolbar select:hover, .cv .cv-search:focus-within { background: var(--overlay-light); }
+.cv .cv-search {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--menu-shell-padding);
+  min-width: 0;
+  margin-inline-start: auto;
+  border-radius: var(--radius-sm);
+  padding-inline: var(--db-cell-pad-inline);
+}
+.cv .cv-search input[type=search] { background: transparent; padding-inline: 0; width: clamp(5em,16cqi,10em); min-width: 0; cursor: text; }
+.cv[data-activity-view] .cv-pane { max-height: max(440px, 60vh); }
+.cv[data-activity-view] .cv-list .cv-row { padding: var(--db-cell-pad-block) var(--db-cell-pad-inline); gap: var(--db-cell-pad-inline); }
+.cv[data-activity-view] .cv-list .cv-row > svg { width: 17px; height: 17px; }
+.cv-message { display: flex; align-items: center; min-width: 0; flex: 1; flex-wrap: wrap; border-radius: var(--radius-sm); }
+.cv .cv-message .cv-title { flex: 1 1 min(8em,100%); background: transparent; }
+.cv-list .cv-row:has(.cv-message:is(:hover, :focus-within, [data-selected=true])),
+.cv-pane :not(.cv-list) > .cv-row > .cv-message:is(:hover, :focus-within, [data-selected=true]),
+.cv-lanes .cv-message:is(:hover, :focus-within, [data-selected=true]) { background: var(--overlay-light); }
+.cv-original-actions { display: flex; padding-inline-end: var(--menu-shell-padding); }
+.cv-message:not(:hover, :focus-within, [data-selected=true]) .cv-original-actions { opacity: 0; pointer-events: none; }
+.cv-message .cv-activity small i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  vertical-align: middle;
+  background: var(--signal-mark);
+  border-radius: 50%;
+  margin-inline-end: var(--menu-item-pad-block);
+}

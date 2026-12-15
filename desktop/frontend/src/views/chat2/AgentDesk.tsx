@@ -3,6 +3,10 @@
  *  白板/插件文件/.db),任意注册视图(item.view,含插件注册)按 LCL 注册表挂载,其余走 WsFileView
  *  通用预览。状态在 appStore.deskBySession(会话级快照落 localStorage)。宽度=size 档位或用户
  *  拖出的 fraction —— 一律比例制,对 body 端级 zoom 免疫(px 会被 zoom 缩放,% 不会)。 */
+import { targetForSession } from '../../services/engine/targets'
+import { superSettings, type SuperSettings } from '../../services/backendService'
+import { ForkBlock } from './ChildSessions'
+import '../agentProfileMessages'
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, Sparkles, SquarePen, X } from 'lucide-react'
 import { getView, subscribeViews, useWorkspace } from '@lcl/engine'
@@ -36,6 +40,8 @@ registerMessages({
   'desk.collapse': { zh: '收起为卡片', en: 'Collapse to card' },
   'desk.empty': { zh: 'Agent 会在这里展示成果', en: 'Agent will present work here' },
   'desk.idle': { zh: '空着', en: 'Empty' },
+  'desk.topics': { zh: '委托与自主任务', en: 'Delegated and autonomous tasks' },
+  'desk.none': { zh: '暂无进行中的任务', en: 'No active tasks' },
   'desk.clear': { zh: '清空 Desk', en: 'Clear Desk' },
   'desk.more': { zh: '更多', en: 'More' },
   'desk.switch': { zh: '切换 Desk 上的内容', en: 'Switch Desk item' },
@@ -73,14 +79,18 @@ const clearDesk = (sessionId: string, keepOpen = false): void => {
 const MUSE_HOME_VIEW = 'muse-library'
 export function useDeskHome(sessionId: string | null | undefined): DeskItem | null {
   const { t } = useI18n()
-  const muse = useApp((s) => !!sessionId && s.configBySession[sessionId]?.soloAgentSlug === 'muse')
+  const slug = useApp((s) => sessionId && s.configBySession[sessionId]?.soloAgentSlug)
+  const muse = slug === 'muse'
+  const local = !!slug && !!sessionId && targetForSession(sessionId).via === 'local'
+  const taskTitle = t('desk.topics')
   const [, bump] = useReducer((x: number) => x + 1, 0)
   useEffect(() => (muse ? subscribeViews(bump) : undefined), [muse])
   const registered = muse && !!getView(MUSE_HOME_VIEW)
   const name = t('view.museHome')
   const home = useMemo<DeskItem | null>(
-    () => (registered ? { key: 'home:muse', path: '', name, at: 0, view: { type: MUSE_HOME_VIEW } } : null),
-    [registered, name],
+    () => (registered ? { key: 'home:muse', path: '', name, at: 0, view: { type: MUSE_HOME_VIEW } } :
+      local ? { key:'home:topics', path:'', name:taskTitle, at:0, view:{type:'direct-topics'} } : null),
+    [registered, name,local,taskTitle],
   )
   // 缺省是右侧车道里的一张小卡(用户 10-14 定;起初做成第一次进来自动展开成侧板,被改回):展开 / 收起全由用户点。
   return home
@@ -90,6 +100,39 @@ export function useDeskHome(sessionId: string | null | undefined): DeskItem | nu
 const shimLeaf = (id: string, type: string, params: Record<string, unknown>): ViewProps['leaf'] => ({
   id, type, loc: 'main', params, setTitle: () => {}, setParams: () => {}, close: () => {},
 })
+
+function TopicPanel({sessionId}:{sessionId:string}) {
+  const {t}=useI18n()
+  const slug=useApp(s=>s.configBySession[sessionId]?.soloAgentSlug)
+  const sessions=useApp(s=>s.sessions)
+  const ids=sessions.filter(x=>x.parent_session_id===sessionId && !x.fork_message_id).map(x=>x.id)
+  const [data,set]=useState<SuperSettings>()
+  const [error,fail]=useState(false)
+  const [revision,refresh]=useReducer(x=>x+1,0)
+  useEffect(()=>{
+    set(undefined)
+    if(!slug || targetForSession(sessionId).via!=='local')return
+    let disposed=false
+    const target=targetForSession(sessionId)
+    const load=()=>void superSettings(target,slug).then(v=>{
+      if(!disposed && targetForSession(sessionId)===target){set(v);fail(false)}
+    }).catch(()=>{if(!disposed){set(undefined);fail(true)}})
+    load()
+    const timer=window.setInterval(()=>{if(!document.hidden)load()},30000)
+    return ()=>{disposed=true;window.clearInterval(timer)}
+  },[slug,sessionId,revision])
+  if(!slug || targetForSession(sessionId).via!=='local')return null
+  return <div style={{padding:12,overflow:'auto',maxHeight:'100%',overflowWrap:'anywhere'}}>
+    <strong>{t('desk.topics')}</strong>
+    <ForkBlock sessionId={sessionId} messageId={'desk-'+sessionId} childIds={ids}/>
+    {error && <button className="btn" onClick={refresh}>{t('super.retry')}</button>}
+    {data?.enabled && data.goal && <details open>
+      <summary>{t('super.research')} · {t(`super.phase.${data.goal.phase}`)} · {data.goal.cursor}/{data.goal.sources.length}</summary>
+      {data.goal.notes.map(n=><p key={n.observation.url}>{n.observation.title} · {n.note}</p>)}
+    </details>}
+    {!ids.length && data && (!data.enabled || !data.goal) && <p>{t('desk.none')}</p>}
+  </div>
+}
 
 function DeskPane({ item }: { item: DeskItem }) {
   const leaf = useMemo<ViewProps['leaf']>(
@@ -682,6 +725,7 @@ export function AgentDesk({ sessionId, onQuote, humanPanel, switcher }: { sessio
                 <DeskCaps key={it.key} sessionId={sessionId} item={it} slot={slot} panel={i === 0 ? panelBtns : null} lead={i === 0 ? switcher : undefined}>
                   {it.live ? <DeskLivePane sessionId={sessionId} item={it} />
                     : it.tool ? <DeskToolCardPane sessionId={sessionId} callId={it.tool.callId} onQuote={onQuote} />
+                    : it.key==='home:topics' ? <TopicPanel key={sessionId} sessionId={sessionId} />
                     : it.view ? <DeskViewPane item={it} />
                       : <DeskFilePane item={it} allowNative={it.key === claimKey && !humanClaims} />}
                 </DeskCaps>
@@ -818,6 +862,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
               <div className="agent-desk-pane" key={it.key} style={items.length === 2 && i === 0 ? splitStyle(desk?.split) : undefined}>
                 {it.live ? <DeskLivePane sessionId={sessionId} item={it} />
                   : it.tool ? <DeskToolCardPane sessionId={sessionId} callId={it.tool.callId} />
+                  : it.key==="home:topics" ? <TopicPanel key={sessionId} sessionId={sessionId} />
                   : it.view ? <DeskViewPane item={it} />
                     : <DeskFilePane item={it} allowNative={it.key === claimKey && !humanClaims} />}
               </div>

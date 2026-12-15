@@ -1,3 +1,4 @@
+import { codingHistory } from '../services/codingUsageSql.js';
 /**
  * 云端多租户(hostExec=false)的 per-user Normal Agents 存储。
  * 底座 = brain.agentFiles seam(服务端 tangu_agent_files 表,键 user_id+slug+rel_path);文件形状与本地
@@ -84,6 +85,11 @@ export async function cloudListAgents(userId: string): Promise<NormalAgentDef[]>
     if (d) defs.push(d);
   }
   const meta = await cloudReadAgentsMeta(userId);
+  // A previously virtual Coding agent may have history without a config file.
+  if (!live.has('coding') && !tombstoned.has('coding') &&
+      (meta.defaultSlug === 'coding' || meta.order.includes('coding') || await codingHistory(userId))) {
+    defs.push(builtinAgentDef('coding')!);
+  }
   return sortAgentDefs(defs.filter((a) => !isRetiredBuiltin(a)), meta.order);
 }
 
@@ -262,7 +268,7 @@ export async function cloudDeleteAgent(userId: string, slug: string): Promise<bo
     }
     // 从未物化的虚拟预设:也要「删得掉」——落一个 config.toml 墓碑(deleteFile 对不存在行是 upsert),
     // 列表按 tombstoned 不再合成;Brain 数据页按「有未墓碑文件才显示」滤掉孤儿墓碑,不会出现空壳。
-    if (DEFAULT_AGENTS.some((a) => a.slug === slug)) {
+    if (slug === 'coding' || DEFAULT_AGENTS.some((a) => a.slug === slug)) {
       await files().deleteFile(userId, slug, 'config.toml', t, DEVICE_ID).catch(() => { /* ignore */ });
     }
     return true;

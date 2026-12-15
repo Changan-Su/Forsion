@@ -1081,6 +1081,7 @@ a:hover { color: var(--accent-ink); }
   animation: fade-up var(--duration-fast) var(--ease-out);
 }
 /* 项数不定的菜单(插件的 ctx.ui.contextMenu):限高自己滚,同内置主页的 .hp-cards-menu */
+.ctx-menu[data-menu-capped] { overflow-y: auto; overscroll-behavior: contain; }
 .ctx-menu-scroll { max-height: min(70vh, 520px); overflow-y: auto; }
 .ctx-menu button {
   display: flex;
@@ -3512,7 +3513,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .settings-control-row + .settings-control-row,
 .settings-font-row + .settings-font-row { border-top: var(--border-width) solid var(--border); }
 .settings-control-copy { min-width: 0; flex: 1; display: flex; align-items: flex-start; gap: 9px; color: var(--text-faint); }
-.settings-control-copy > span { min-width: 0; }
+.settings-control-copy > span { min-width: 0; overflow-wrap: anywhere; }
 .settings-control-copy strong { display: block; color: var(--text); font-size: var(--ui-font-meta, 12px); font-weight: 620; }
 .settings-control-copy small { display: block; max-width: 45ch; margin-top: 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: 1.4; }
 .settings-control-row .seg { flex: 0 0 auto; }
@@ -6181,7 +6182,38 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
 .mode-normal-row[data-inline] { flex-wrap: wrap; }
 .mode-normal-row[data-inline] > .cm-sub--inline { flex-basis: 100%; }
 
-/* 设置面板里的选择卡在窄屏(手机设置、窄窗)两张一行,撑满。放文件末尾:同特异性覆盖块必须在基础规则之后(DESIGN §7)。 */
+/* Keep the desktop card width until the actual pane becomes narrow.
+   The media rule also covers settings mounted outside a workbench view. */
+.settings-theme-language, .settings-motion-theme { container: choice-panel / inline-size; }
+.settings-panel-head strong, .settings-panel-head p, .theme-card .theme-name { overflow-wrap: anywhere; }
+.settings-control-row[data-fit] .settings-row-control { max-width: 100%; }
+.settings-control-row[data-fit] .settings-inline-actions { align-items: stretch; }
+.settings-control-row[data-fit] .seg[role=radiogroup] { max-width: 100%; flex-wrap: wrap; }
+.settings-control-row[data-fit] .seg[role=radiogroup] button {
+  flex: 1 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.settings-control-row[data-fit] .settings-inline-actions > .btn,
+.settings-control-row[data-fit] .settings-row-control > .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: var(--settings-control-h);
+}
+@media (pointer: coarse) {
+  .settings-control-row[data-fit] .settings-inline-actions > .btn,
+  .settings-control-row[data-fit] .settings-row-control > .btn { min-height: max(36px, var(--settings-control-h)); }
+}
+@container choice-panel (max-width: 480px) {
+  .settings-panel .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 480px) {
   .settings-panel .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container choice-panel (max-width: 259px) {
+  .settings-panel .theme-grid { grid-template-columns: minmax(0, 1fr); }
 }

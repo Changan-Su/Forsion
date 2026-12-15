@@ -1,7 +1,7 @@
 ---
 name: Forsion Creations
 description: Use when the user asks you to build something they will open and use again — a web app, page, small tool, game or Forsion plugin — and this conversation's working folder is not already a creation, or when they ask to put something built here into Creations (造物). Proposes it with a forsion-creation card the user clicks, so it lands in Creations with a stable preview, desktop shortcut, publishing and automatic version history. Not for scripts, documents, data analysis or the user's existing codebases.
-version: 1.0.0
+version: 1.1.0
 author: Forsion
 category: Forsion
 ---
@@ -43,4 +43,4 @@ Then stop and wait. The user sees a card with one button:
 - Keep `name` short and human: it becomes the folder name and the title in Creations. No slashes.
 - Only the card creates or adds a creation. Do not make folders in, or copy files into, the Forsion projects folder yourself. Once this conversation works in a creation, build there normally.
 - Never create `.forsion-product.json`, and never run `git init` or commit in a creation. Forsion creates its identity and owns its version history.
-- For a web app, keep `index.html` at the creation's root so Creations can open it. For a Forsion plugin, load the Forsion plugin skill before writing it.
+- For a web app, load forsion-webapp before writing code and keep `index.html` at the creation's root so Creations can open it. For a Forsion plugin, load the Forsion plugin skill before writing it.

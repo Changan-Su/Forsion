@@ -25,10 +25,8 @@ import { PageScopeCtx, disposePageStoreScope, pageStoreFor } from '../store/page
 import { mountHostReact } from './blockSurface'
 import { compileDashboardRecipe, type DashboardRecipe } from '@amadeus-shared/dashboardRecipe'
 import { compile } from '@amadeus-shared/compiler/compile'
-import { parseBody } from '@amadeus-shared/compiler/markers'
-import { parseLayout } from '@amadeus-shared/compiler/manifest'
-import { extractFrontmatterExtra, parseFrontmatter, stripFrontmatter } from '@amadeus-shared/compiler/split'
-import { COMPILER_VERSION, PAGE_SCHEMA, type PageManifest } from '@amadeus-shared/compiler/types'
+import { pageStateFromText } from './dashboardPage'
+export { pageStateFromText } from './dashboardPage'
 import { registerMessages, translate } from '../../i18n'
 
 registerMessages({
@@ -45,36 +43,7 @@ export interface PluginDashboardOptions {
   locked?: boolean
 }
 
-/** 页字节 → pageStore 状态(与 harness/dashrecipe 同一套真解码器,别再各写各的)。 */
-export function pageStateFromText(text: string, title: string): {
-  manifest: PageManifest
-  blocks: Record<string, { id: string; type: string; content: string }>
-} {
-  const fm = parseFrontmatter(text)
-  const parsed = parseBody(stripFrontmatter(text))
-  const ids: string[] = []
-  const blocks: Record<string, { id: string; type: string; content: string }> = {}
-  for (const b of parsed) {
-    if (!b.id) continue
-    ids.push(b.id)
-    blocks[b.id] = { id: b.id, type: 'markdown', content: b.content }
-  }
-  const now = new Date().toISOString()
-  const manifest: PageManifest = {
-    schema: PAGE_SCHEMA,
-    id: fm.amadeus_page || 'plugin-dashboard',
-    title,
-    createdAt: now,
-    updatedAt: now,
-    compiler: { version: COMPILER_VERSION },
-    root: parseLayout(fm.amadeus_layout),
-    blocks: Object.fromEntries(ids.map((id) => [id, { type: 'markdown' }])),
-    fmExtra: extractFrontmatterExtra(text),
-  }
-  return { manifest, blocks }
-}
-
-function Surface({ scope, dashPath, locked }: { scope: string; dashPath: string; locked: boolean }) {
+export function Surface({ scope, dashPath, locked }: { scope: string; dashPath: string; locked: boolean }) {
   const [params, setParams] = useState<Record<string, unknown>>({ dashPath, locked })
   // ⚠️ leaf.id 必须 = 内存作用域名:GridView 内部按 leaf.id 再套一层 PageScopeCtx.Provider
   //    (DashboardGridView.tsx:174),给别的 id 就会解析到一份**空**store → 恒显示「从模板开始」。
