@@ -69,7 +69,8 @@ function Read-TaskManagerVisualRow([string]$picture, [int]$targetPid, [string]$e
         [Math]::Abs($_.y-$endWords[0].y) -le 3 -and $_.left -gt $endWords[0].right -and $_.left -le ($endWords[0].right+9) })
     if ($endWords.Count -ne 1 -or $taskWords.Count -ne 1) { throw 'The End task toolbar label was not unambiguous in the real image.' }
     [pscustomobject]@{
-        image=$image; pidCell=$pidCell; title=$title; toolbar=$endWords[0];
+        image=$image; pidCell=$pidCell; title=$title
+        toolbar=[pscustomobject]@{x=(($endWords[0].left+$taskWords[0].right)/2); y=(($endWords[0].y+$taskWords[0].y)/2)}
         nameSample=[int](($image.right+$pidCell.left)/2)
         pidSample=[int](($pidCell.right+$header.left)/2)
     }

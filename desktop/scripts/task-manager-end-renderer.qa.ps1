@@ -47,6 +47,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class TaskManagerProbeNative {
     [StructLayout(LayoutKind.Sequential)]
     public struct Point { public int X, Y; }
@@ -88,14 +89,29 @@ public static class TaskManagerProbeNative {
         return actual != IntPtr.Zero && GetAncestor(actual, 2) == hwnd;
     }
 
-    public static bool SelectClientPoint(IntPtr hwnd, uint pid, int x, int y, int leaveX, int leaveY) {
-        Point row, leave, check;
-        if (!ClientPoint(hwnd, pid, x, y, out row) || !ClientPoint(hwnd, pid, leaveX, leaveY, out leave) ||
-            !SetCursorPos(row.X, row.Y) || !ClientPoint(hwnd, pid, x, y, out check) ||
-            row.X != check.X || row.Y != check.Y) return false;
+    public static bool ClickClientPoint(IntPtr hwnd, uint pid, int x, int y) {
+        Point previous, current;
+        if (!ClientPoint(hwnd, pid, x, y, out previous) || !SetCursorPos(previous.X, previous.Y) ||
+            !ClientPoint(hwnd, pid, x, y, out current) || previous.X != current.X || previous.Y != current.Y) return false;
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-        return ClientPoint(hwnd, pid, leaveX, leaveY, out leave) && SetCursorPos(leave.X, leave.Y);
+        return true;
+    }
+
+    public static bool SelectClientPoint(IntPtr hwnd, uint pid, int x, int y, int leaveX, int leaveY) {
+        Point leave;
+        return ClientPoint(hwnd, pid, leaveX, leaveY, out leave) && ClickClientPoint(hwnd, pid, x, y) &&
+            ClientPoint(hwnd, pid, leaveX, leaveY, out leave) && SetCursorPos(leave.X, leave.Y);
+    }
+
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int length);
+    public static string DescribeWindow(IntPtr hwnd) {
+        uint owner;
+        GetWindowThreadProcessId(hwnd, out owner);
+        var className = new StringBuilder(96);
+        GetClassName(hwnd, className, className.Capacity);
+        return String.Format("hwnd={0}; pid={1}; class={2}; ownerRoot={3}",
+            hwnd.ToInt64(), owner, className, GetAncestor(hwnd, 3).ToInt64());
     }
 
     static int PixelDifference(Bitmap before, Bitmap after, int x, int y) {
@@ -141,7 +157,7 @@ public static class TaskManagerProbeNative {
     public static string Capture(IntPtr hwnd, uint pid, string file, bool foregroundCrop) {
         if (!OwnsVisibleWindow(hwnd, pid)) return "not-owned-or-visible";
         Rect size;
-        if (!GetClientRect(hwnd, out size) || size.Right < 200 || size.Bottom < 200 ||
+        if (!GetClientRect(hwnd, out size) || size.Right < 80 || size.Bottom < 50 ||
             size.Right > 4096 || size.Bottom > 4096) return "invalid-client-size";
         using (var bitmap = new Bitmap(size.Right, size.Bottom, PixelFormat.Format32bppRgb))
         using (var graphics = Graphics.FromImage(bitmap)) {
@@ -336,6 +352,19 @@ function Find-VisualEndButton($visual, [bool]$enabled) {
     if ($matchingButtons.Count -eq 1) { return $matchingButtons[0] }
 }
 
+function Save-EndActionForeground([string]$phase, [IntPtr]$main, [uint32]$processId) {
+    $front = [TaskManagerProbeNative]::GetForegroundWindow()
+    $description = [TaskManagerProbeNative]::DescribeWindow($front)
+    Write-Output "ACTION WINDOW phase=$phase $description"
+    $ownMain = $front -eq $main -and [TaskManagerProbeNative]::IsOwnedForeground($front, $processId)
+    if (!$ownMain -and ![TaskManagerProbeNative]::IsOwnedForegroundDialog($front, $main, $processId)) { return }
+    foreach ($method in @('foreground-client', 'print-window')) {
+        $image = Join-Path $PictureDir "$phase-$method.png"
+        $capture = [TaskManagerProbeNative]::Capture($front, $processId, $image, ($method -eq 'foreground-client'))
+        Write-Output "ACTION CAPTURE phase=$phase method=$method $capture"
+    }
+}
+
 function Invoke-RendererFromVisualProof($searchValue) {
     if (!$searchValue -or $searchValue.Current.IsReadOnly) { throw 'No Details filter input was available; no selection was sent.' }
     Save-TaskManagerView 'details-initial'
@@ -376,13 +405,18 @@ function Invoke-RendererFromVisualProof($searchValue) {
     }
     $button = Find-VisualEndButton $after $true
     $action = Try-Pattern $button $invoke
-    if (!$action) { throw 'The verified End task control is no longer enabled.' }
+    if (!$action -or !$button.Current.IsEnabled) { throw 'The verified End task control is no longer enabled.' }
     Assert-IsolatedRenderer
     if (![TaskManagerProbeNative]::IsOwnedForeground($handle, [uint32]$taskMgr.Id)) {
         throw 'The verified foreground was lost before the End task action.'
     }
+    if (![TaskManagerProbeNative]::ClickClientPoint($handle, [uint32]$taskMgr.Id, [int]$after.toolbar.x, [int]$after.toolbar.y)) {
+        throw 'The OCR End task center did not hit the owned foreground button.'
+    }
     Write-Output "SELECTED visual exact Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
-    $action.Invoke()
+    Write-Output "END TASK native click x=$([int]$after.toolbar.x) y=$([int]$after.toolbar.y)"
+    Start-Sleep -Milliseconds 180
+    Save-EndActionForeground 'action-immediate' $handle ([uint32]$taskMgr.Id)
 }
 
 Assert-IsolatedRenderer
@@ -541,9 +575,10 @@ try {
                     ($_.Current.ClassName -eq '#32770' -and $_.Current.Name -eq 'Task Manager'))
             } |
             Select-Object -First 1
-        if ($modal) {
+        if ($modal -and !$confirmed) {
+            if ($VerifyVisualEnd) { Save-EndActionForeground 'action-confirmation' $ownedTaskMgrHandle ([uint32]$taskMgr.Id) }
             $modalLabels = @(Descendants $modal | ForEach-Object { $_.Current.Name })
-            if ($confirmed -or !($modalLabels -match '(?i)(?<![\w.])Forsion\.exe(?![\w.])')) {
+            if (!($modalLabels -match '(?i)(?<![\w.])Forsion\.exe(?![\w.])')) {
                 throw 'The exact Task Manager confirmation was not unambiguous. No confirmation was sent.'
             }
             if ($VerifyVisualEnd -and ![TaskManagerProbeNative]::IsOwnedForegroundDialog(
@@ -562,6 +597,11 @@ try {
         }
         Start-Sleep -Milliseconds 250
     } while ((Get-Date) -lt $limit)
+    if ($VerifyVisualEnd) {
+        Save-EndActionForeground 'action-timeout' $ownedTaskMgrHandle ([uint32]$taskMgr.Id)
+        Assert-IsolatedRenderer
+        Write-Output 'END TASK target remained the same isolated renderer at timeout'
+    }
     throw 'Task Manager did not end the isolated renderer.'
 } finally {
     $taskMgr.Refresh()
