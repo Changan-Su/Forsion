@@ -5,20 +5,23 @@ param(
     [long]$Since, [long]$TargetHandle, [uint32]$TargetOwner
 )
 $ErrorActionPreference = 'Stop'
+$qaScope = "$env:GITHUB_WORKFLOW/$env:GITHUB_JOB/$env:GITHUB_REF_NAME"
+$allowedScope = @('probe-windows-plugin-desktop/native-plugin/codex/qa-535-capsule-native', 'probe-app-refs-windows/app-refs/codex/qa-535-capsule-win-v')
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:GITHUB_WORKFLOW -ne 'probe-windows-plugin-desktop' -or $env:GITHUB_JOB -ne 'native-plugin' -or
-    $env:GITHUB_REF_NAME -ne 'codex/qa-535-capsule-native' -or $env:FORSION_DICTATION_NATIVE_PROBE -ne '1' -or
+    $qaScope -notin $allowedScope -or $env:FORSION_DICTATION_NATIVE_PROBE -ne '1' -or
     ![Environment]::UserInteractive) {
     throw 'Clipboard history can be observed only on the dedicated GitHub Windows desktop.'
 }
 
-$null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
-$null = [Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetParameters().Length -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-} | Select-Object -First 1
+if ($Mode -in 'enable','query') {
+    $null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+    $null = [Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetParameters().Length -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    } | Select-Object -First 1
+}
 
 function Await-Operation($Operation, [type]$ResultType) {
     $task = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
@@ -76,9 +79,40 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class DictationHistoryPanel {
+    [StructLayout(LayoutKind.Sequential)] struct Keyboard {
+        public ushort key, scan;
+        public uint flags, time;
+        public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Mouse {
+        public int x,y;
+        public uint data,flags,time;
+        public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Explicit)] struct Union {
+        [FieldOffset(0)] public Keyboard key;
+        [FieldOffset(0)] public Mouse mouse;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Input {
+        public uint type;
+        public Union value;
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count,Input[] input,int size);
+    static Input Key(ushort key,uint flags) {
+        return new Input{type=1,value=new Union{key=new Keyboard{key=key,flags=flags}}};
+    }
+    public static uint Open() {
+        var chord=new[]{Key(0x5B,1),Key(0x56,0),Key(0x56,2),Key(0x5B,3)};
+        var size=Marshal.SizeOf(typeof(Input));
+        var accepted=SendInput(4,chord,size);
+        if(accepted!=4) SendInput(2,new[]{Key(0x56,2),Key(0x5B,3)},size);
+        return accepted;
+    }
+    public static void Dismiss() {
+        SendInput(2,new[]{Key(0x1B,0),Key(0x1B,2)},Marshal.SizeOf(typeof(Input)));
+    }
 }
 '@
 [uint32]$targetPid = 0
@@ -87,31 +121,47 @@ if (!$TargetOwner -or $targetPid -ne $TargetOwner -or [DictationHistoryPanel]::G
     @{ observed = $false; cause = 'owned editor is not foreground' } | ConvertTo-Json -Compress
     exit
 }
-[DictationHistoryPanel]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
-[DictationHistoryPanel]::keybd_event(0x56, 0, 0, [UIntPtr]::Zero)
-[DictationHistoryPanel]::keybd_event(0x56, 0, 2, [UIntPtr]::Zero)
-[DictationHistoryPanel]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
+$accepted = [DictationHistoryPanel]::Open()
+if ($accepted -ne 4) {
+    @{ observed = $false; acceptedInputs = $accepted; cause = 'Win+V did not enter the isolated desktop input stream' } |
+        ConvertTo-Json -Compress
+    exit
+}
 Start-Sleep -Milliseconds 850
 
-$panelFacts = [ordered]@{ observed = $false; positive = $false; protected = $false }
-$shellNames = @('TextInputHost','ShellExperienceHost','WindowsInternal.ComposableShell.Experiences.TextInput.InputApp')
+$panelFacts = [ordered]@{ observed = $false; positive = $false; protected = $false; acceptedInputs = $accepted;
+    foregroundBefore = $TargetHandle; shellRoots = 0; visibleNodes = 0; sawTurnOn = $false }
+$shellNames = @('TextInputHost','ShellExperienceHost','WindowsInternal.ComposableShell.Experiences.TextInput.InputApp','explorer')
+$shellPids = @()
 for ($attempt=0; $attempt-lt 8; $attempt++) {
-  foreach ($shell in @(Get-Process -Name $shellNames -ErrorAction SilentlyContinue)) {
-    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$shell.Id)
-    $roots = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
-    foreach ($root in $roots) {
-        foreach ($element in $root.FindAll([System.Windows.Automation.TreeScope]::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
-            $caption = $element.Current.Name
-            if ($caption -eq 'Clipboard' -and !$element.Current.IsOffscreen) { $panelFacts.observed = $true }
-            if ($caption -and $caption.Contains($Positive) -and !$element.Current.IsOffscreen) { $panelFacts.positive = $true; $panelFacts.observed = $true }
-            if ($caption -and $caption.Contains($Protected) -and !$element.Current.IsOffscreen) { $panelFacts.protected = $true; $panelFacts.observed = $true }
+    $shells = @(Get-Process -Name $shellNames -ErrorAction SilentlyContinue)
+    $shellPids = @($shells.Id)
+    foreach ($shell in $shells) {
+        $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$shell.Id)
+        $roots = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
+        foreach ($root in $roots) {
+            if ($root.Current.IsOffscreen) { continue }
+            $panelFacts.shellRoots++
+            foreach ($element in $root.FindAll([System.Windows.Automation.TreeScope]::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
+                if ($element.Current.IsOffscreen) { continue }
+                $panelFacts.visibleNodes++
+                $caption = $element.Current.Name
+                if ($caption -eq 'Clipboard') { $panelFacts.observed = $true }
+                if ($caption -eq 'Turn on') { $panelFacts.sawTurnOn = $true }
+                if ($caption -and $Positive -and $caption.Contains($Positive)) { $panelFacts.positive = $true; $panelFacts.observed = $true }
+                if ($caption -and $Protected -and $caption.Contains($Protected)) { $panelFacts.protected = $true; $panelFacts.observed = $true }
+            }
         }
     }
-  }
-  if ($panelFacts.positive) { break }
-  Start-Sleep -Milliseconds 250
+    if ($panelFacts.positive) { break }
+    Start-Sleep -Milliseconds 250
 }
-if ($panelFacts.observed) {
+$after = [DictationHistoryPanel]::GetForegroundWindow()
+[uint32]$afterPid = 0
+[void][DictationHistoryPanel]::GetWindowThreadProcessId($after, [ref]$afterPid)
+$panelFacts.foregroundAfter = $after.ToInt64()
+$panelFacts.foregroundIsKnownShell = $afterPid -in $shellPids
+try {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $rect = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $bitmap = New-Object System.Drawing.Bitmap $rect.Width,$rect.Height
@@ -120,7 +170,9 @@ if ($panelFacts.observed) {
         try { $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size) } finally { $graphics.Dispose() }
         $bitmap.Save((Join-Path $Evidence '535-win-v-panel.png'),[System.Drawing.Imaging.ImageFormat]::Png)
     } finally { $bitmap.Dispose() }
-    [DictationHistoryPanel]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
-    [DictationHistoryPanel]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+} finally {
+    if ($panelFacts.foregroundIsKnownShell -or $after.ToInt64() -eq $TargetHandle) {
+        if ([DictationHistoryPanel]::GetForegroundWindow() -eq $after) { [DictationHistoryPanel]::Dismiss() }
+    }
 }
 $panelFacts | ConvertTo-Json -Compress

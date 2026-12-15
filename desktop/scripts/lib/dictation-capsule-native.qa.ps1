@@ -2,9 +2,10 @@ param([ValidateSet('fixture','activate','foreground','dictation-hotkey','dictati
   [string]$Window, [int]$X, [int]$Y, [string]$Path, [uint32]$OwnerPid, [long]$ForegroundWindow,
   [ValidateRange(0,6500)][int]$HoldShiftMs)
 $ErrorActionPreference='Stop'
+$qaScope = "$env:GITHUB_WORKFLOW/$env:GITHUB_JOB/$env:GITHUB_REF_NAME"
+$allowedScope = @('probe-windows-plugin-desktop/native-plugin/codex/qa-535-capsule-native', 'probe-app-refs-windows/app-refs/codex/qa-535-capsule-win-v')
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:GITHUB_WORKFLOW -ne 'probe-windows-plugin-desktop' -or $env:GITHUB_JOB -ne 'native-plugin' -or
-    $env:GITHUB_REF_NAME -ne 'codex/qa-535-capsule-native' -or $env:FORSION_DICTATION_NATIVE_PROBE -ne '1' -or
+    $qaScope -notin $allowedScope -or $env:FORSION_DICTATION_NATIVE_PROBE -ne '1' -or
     ![Environment]::UserInteractive) { throw 'Dictation native input requires the disposable Windows QA session' }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing

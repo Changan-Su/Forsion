@@ -23,8 +23,11 @@ const winNative = process.platform === 'win32' && process.env.FORSION_DICTATION_
 if (winNative) {
   assert.equal(process.env.GITHUB_ACTIONS, 'true')
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
-  assert.equal(process.env.GITHUB_WORKFLOW, 'probe-windows-plugin-desktop')
-  assert.equal(process.env.GITHUB_JOB, 'native-plugin')
+  const scope = [process.env.GITHUB_WORKFLOW, process.env.GITHUB_JOB, process.env.GITHUB_REF_NAME].join('/')
+  assert.ok([
+    'probe-windows-plugin-desktop/native-plugin/codex/qa-535-capsule-native',
+    'probe-app-refs-windows/app-refs/codex/qa-535-capsule-win-v',
+  ].includes(scope))
 }
 if (process.platform !== 'darwin' && !winNative) { console.log('SKIP: run Windows native dictation only in the hosted CI probe'); process.exit(0) }
 
@@ -169,9 +172,10 @@ async function verifyWindows({ app, capsule, electronPid, registered, ctl, capsu
     assert.equal(await readClip(), positive)
     ok('actual Finish click keeps Notepad in front throughout and pastes the synthetic transcript')
 
-    if (report.history.setting?.enabled) {
+    if (report.history.setting?.enabled || process.env.FORSION_DICTATION_WINV_ONLY === '1') {
       try {
-        report.history.api = await history('query', ...clipboardMarkers)
+        if (report.history.setting?.enabled) report.history.api = await history('query', ...clipboardMarkers)
+        await snapshot('535-before-win-v')
         report.history.panel = await history('panel', ...clipboardMarkers, '-TargetHandle', fixture.hwnd, '-TargetOwner', String(fixture.pid))
         if (report.history.panel.positive && report.history.panel.observed) {
           assert.equal(report.history.panel.protected, false, 'protected transcript must be absent from the actual recalled-history panel')
@@ -183,6 +187,7 @@ async function verifyWindows({ app, capsule, electronPid, registered, ctl, capsu
       }
     }
     console.log(JSON.stringify({ event: 'windows-clipboard-history', ...report.history }))
+    if (process.env.FORSION_DICTATION_WINV_ONLY === '1') return
 
     const cancelled = await begin('cancel')
     await waitPreview()

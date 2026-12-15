@@ -732,4 +732,21 @@ async function main() {
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)
   process.exitCode = failed.length ? 1 : 0
 }
-main().catch((e) => { console.error(e); process.exitCode = 1 })
+if (process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    process.env.GITHUB_WORKFLOW === 'probe-app-refs-windows' && process.env.GITHUB_JOB === 'app-refs' &&
+    process.env.GITHUB_REF_NAME === 'codex/qa-535-capsule-win-v' && process.env.ImageOS !== 'win22') {
+  const root = path.resolve(ROOT, '..')
+  const build = spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command',
+    'npm ci --prefix tangu-agent --no-audit --no-fund; if ($LASTEXITCODE) { exit $LASTEXITCODE }; npm run build --prefix desktop; exit $LASTEXITCODE',
+  ], { cwd: root, windowsHide: true, stdio: 'inherit' })
+  build.once('exit', code => {
+    if (code !== 0) { process.exitCode = code ?? 1; return }
+    const test = spawn(process.execPath, [path.join(__dirname, 'dictation.e2e.cjs')], {
+      cwd: ROOT, windowsHide: true, stdio: 'inherit',
+      env: { ...process.env, FORSION_DICTATION_NATIVE_PROBE: '1', FORSION_DICTATION_WINV_ONLY: '1', SHOT_DIR: OUT },
+    })
+    test.once('exit', code => { process.exitCode = code ?? 1 })
+  })
+} else {
+  main().catch((e) => { console.error(e); process.exitCode = 1 })
+}
