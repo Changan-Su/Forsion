@@ -33,6 +33,7 @@ export interface RuntimeVault extends VaultFace {
   settled(): Promise<void>
 }
 export interface LocalRuntime {
+  memberNotes?(dir: string, channel: string, args: unknown[], guard: () => Promise<void>): Promise<unknown>
   vault?: RuntimeVault
   engine?: {
     /** multiAccount: the engine confirmed multi-account mode (required before a public Unit lets visitors in). */

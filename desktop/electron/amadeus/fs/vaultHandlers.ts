@@ -96,6 +96,8 @@ export function casRejected(channel: string, result: unknown): boolean {
 }
 
 export interface VaultHandlerDependencies {
+  /** Optional host check, after acquiring the file lock and before committing a text write. */
+  beforeTextCommit?: () => Promise<void>
   vault: VaultManager
   index: VaultIndex
   handle: (channel: string, fn: (event: unknown, ...args: any[]) => unknown) => void
@@ -506,6 +508,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
         // 仅新建(Codex 复核返修 P1-1,优先于 base):`wx` 独占创建,已存在 → 不写,交回现文(调用方据此打开它 / 换下一个名字);
         // 现文读不出来 → current:null,调用方按「没建成」提示,绝不当成已存在。
         try {
+          if (deps.beforeTextCommit) { await deps.beforeTextCommit(); checkRoot() }
           await vault.createTextFile(filePath, text)
           checkRoot()
         } catch (err) {
@@ -536,6 +539,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       }
       // ⚠️ 必须走 writeVaultText:这是 **v4/unified 笔记唯一的落盘通道**,只写盘不更索引的话
       //    图标/搜索/反链/tags 全部停在上次启动时的样子(见 pageWrite.ts 顶注)。
+      if (deps.beforeTextCommit) await deps.beforeTextCommit()
       checkRoot()
       if (expectedRoot !== null) {
         // The vault resolves its absolute target synchronously before awaiting disk IO.
