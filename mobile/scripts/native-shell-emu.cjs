@@ -2023,7 +2023,7 @@ const tabCountText = (list) => {
   // take the user's task down with the old entry (scripts/launcher-icon-upgrade-emu.cjs starts the app the way a
   // launcher does and shows that; here the app was started by its activity name, which survives either way).
   await check('app icon: a built-in pick changes the mark in the app at once and the home screen icon once the app is left; anything else keeps the default entry; shortcuts move along', async () => {
-    const KEY = 'forsion_startup_appearance_v1'
+    const KEY = 'forsion_startup_appearance_v2'
     const select = "document.querySelector('.settings-page--mobile #startup-icon')"
     const toggle = "[...document.querySelectorAll('.settings-page--mobile .startup-appearance [role=switch]')].find((e) => e.getAttribute('aria-label') === '同步到桌面图标')"
     const saved = () => cdp.eval(`(() => { const v = JSON.parse(localStorage.getItem('${KEY}') || 'null'); return v ? { icon: v.icon && v.icon.id, native: v.nativeIcon } : null })()`)

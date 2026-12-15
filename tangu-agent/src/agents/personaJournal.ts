@@ -1,25 +1,36 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import {parse, stringify} from 'smol-toml';
+import {atomicWriteText} from './builtinBaseline.js';
 import { agentsDir } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
-import { protectedPersona, validPersonalId, type PersonaPlan } from '../contracts/personaMigration.js';
+import { validInPlace, protectedPersona, validPersonalId, type PersonaPlan } from '../contracts/personaMigration.js';
 import type { ReferenceScope } from './agentRename.js';
 import { publishCloud } from './personaCloud.js';
 import { publishStandIns, type StandInMove } from './personaStandIns.js';
+import { builtinAgentAvatar } from './builtinAvatars.js';
 import { exists } from './personaIdentity.js';
 
 export const scheduleFile = (k: string) => /^(?:CALENDAR|SCHEDULE)\.db(?:-wal|-shm|-journal)?$/.test(k) || k === 'triggers.json';
-export const journalPath = () => path.join(agentsDir(), '.persona-migration.json');
+// 2.15.0 aborts startup on an embedded built-in destination. Keep that
+// format for copy-only batches, and isolate batches it cannot resume.
+export const journalPath = (direct = false) => path.join(agentsDir(), direct ? '.persona-update-v3.json' : '.persona-migration.json');
 
 type Journal = {children?: Record<string,StandInMove[]>; dir:string; plan:PersonaPlan; scopes:Record<string,ReferenceScope>};
 export const linkedFiles = ['MEMORY.md','LOG','Library/memory','.memory-tombstones.json'];
 export async function pendingPlan(): Promise<Journal | null> {
-  if (!await exists(journalPath())) return null;
-  const {dir,plan,scopes,children} = JSON.parse(await fs.readFile(journalPath(),'utf8')) as Journal;
+  const direct = await exists(journalPath(true));
+  const legacy = await exists(journalPath());
+  if (!direct && !legacy) return null;
+  if (direct && legacy) throw new Error('Conflicting persona updates');
+  const {dir,plan,scopes,children} = JSON.parse(await fs.readFile(journalPath(direct),'utf8')) as Journal;
   if (!/^\.persona-backup-[a-f0-9-]{36}$/.test(dir) || !plan.resume || !Array.isArray(plan.items) ||
+      direct !== plan.items.some(i => i.inPlace === true) ||
       new Set(plan.items.map(i => i.slug)).size !== plan.items.length ||
-      !plan.items.every(c => scopes?.[c.slug] && protectedPersona(c.slug) && !protectedPersona(c.id) && typeof c.id === 'string' &&
-        validPersonalId(c.id,plan,plan.items))) throw new Error('Invalid migration journal');
+      !plan.items.every(c => protectedPersona(c.slug) && (c.inPlace !== undefined
+        ? plan.supportsInPlace && validInPlace(c)
+        : scopes?.[c.slug] && !protectedPersona(c.id) && typeof c.id === 'string' &&
+        validPersonalId(c.id,plan,plan.items)))) throw new Error('Invalid migration journal');
   return {dir,plan,scopes,children};
 }
 
@@ -32,7 +43,7 @@ export async function publishFolders() {
     const root = agentsDir();
     const work = path.join(root,pending.dir);
     if (!await exists(work)) throw new Error('Missing migration backup');
-    for (const {slug,id,cloud,standIns} of pending.plan.items) {
+    for (const {slug,id,cloud,standIns,inPlace} of pending.plan.items) {
       const src = path.join(root,slug);
       const dst = path.join(root,id);
       const config = path.join(work,slug+'-personal.toml');
@@ -45,6 +56,39 @@ export async function publishFolders() {
       if ([stat.dev,stat.ino,stat.birthtimeNs].join(':') !== original) throw new Error('Agent identity changed');
       const children = pending.children?.[slug] ?? [];
       if (!Array.isArray(children) || children.length !== (standIns ?? 0)) throw new Error('Incomplete stand-in migration');
+      if (inPlace) {
+        // A consumed staged file is already published, including after a crash.
+        const backup = path.join(work,slug+'-original');
+        const lib = path.join(src,'Library');
+        if (!await exists(fresh) || !await exists(backup)) throw new Error('Incomplete direct update');
+        if (!await exists(lib)) await fs.mkdir(lib);
+        const stagedConfig = path.join(fresh,'config.toml');
+        if (await exists(stagedConfig)) {
+          // Settings can still change after an interrupted publish. Re-read
+          // the owner's config and apply only the fields the user confirmed.
+          const current = path.join(src,'config.toml');
+          if (!await exists(current)) throw new Error('Missing agent settings');
+          const readConfig = async (file: string) => parse(new TextDecoder('utf-8',{fatal:true}).decode(await fs.readFile(file)));
+          const live = await readConfig(current);
+          const replacement = await readConfig(stagedConfig);
+          for (const key of ['name','name_zh','name_en','name_pref','avatar','description','developer_instructions','version','created_by']) {
+            if (key in replacement) live[key] = replacement[key];
+            else delete live[key];
+          }
+          await atomicWriteText(stagedConfig,stringify(live));
+          for (const file of await fs.readdir(backup)) {
+            if (/^avatar\.(jpg|jpeg|png|webp|gif)$/i.test(file) && (file !== 'avatar.jpg' || !builtinAgentAvatar(slug))) {
+              await fs.rm(path.join(lib,file),{force:true});
+            }
+          }
+          await fs.rm(path.join(src,'.avatar-removed'),{force:true});
+        }
+        for (const file of ['Library/avatar.jpg','SOUL.md','config.toml','.builtin-baseline.json']) {
+          const staged = path.join(fresh,file);
+          if (await exists(staged)) await fs.rename(staged,path.join(src,file));
+        }
+        continue;
+      }
       if (cloud) await publishCloud(work, slug);
       if (!moved) {
         if (!await exists(fresh) || await exists(dst+'.md')) throw new Error('Incomplete staging');

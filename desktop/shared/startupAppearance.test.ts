@@ -24,12 +24,23 @@ describe('startup appearance storage boundary', () => {
     const stored = JSON.parse(JSON.stringify(reset))
     expect(stored).not.toHaveProperty('scene')
     expect(readAppearance(stored).icon).toEqual(oldChoice.icon)
-    expect(readAppearance({ version: 1, scene: 'treeShadow' }).scene).toBe('treeShadow')
+    expect(readAppearance({ version: 1, scene: 'treeShadow' }).scene).toBeUndefined()
     expect(patchAppearance(DEFAULT_APPEARANCE, { scene: 'treeShadow' }).scene).toBe('treeShadow')
     expect(readAppearance({ version: 1, showSplash: true, animation: 'spin', icon: null, splash: null, nativeIcon: false }))
       .toEqual({ ...DEFAULT_APPEARANCE, animation: 'spin', nativeIcon: false })
-    expect(readAppearance({ version: 1, scene: 'classic' }).scene).toBe('classic')
+    expect(readAppearance({ version: 1, scene: 'classic' }).scene).toBeUndefined()
     expect(patchAppearance({ ...DEFAULT_APPEARANCE, scene: 'classic' }, { showSplash: false }).scene).toBe('classic')
+  })
+  it('replaces old artwork but keeps new choices across restarts', () => {
+    const asset = { id: 'upload', label: 'Mine', image }
+    const old = { version: 1, scene: 'classic', splash: asset, icon: asset, nativeIcon: false, animation: 'none', showSplash: false }
+    const upgraded = readAppearance(old)
+    expect(upgraded).toEqual({ ...DEFAULT_APPEARANCE, icon: asset, nativeIcon: false, animation: 'none', showSplash: false })
+    expect(old.splash).toBe(asset)
+    for (const choice of [{ scene: 'treeShadow' }, { scene: 'classic' }, { splash: asset }]) {
+      const next = patchAppearance(upgraded, choice)
+      expect(readAppearance(JSON.parse(JSON.stringify(next)))).toEqual(next)
+    }
   })
   it('invalid or unknown persisted versions boot with defaults', () => {
     expect(readAppearance({ version: 2, showSplash: false })).toEqual(DEFAULT_APPEARANCE)

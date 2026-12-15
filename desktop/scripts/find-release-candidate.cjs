@@ -46,7 +46,7 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
 } else if (require.main === module) {
   const {GITHUB_REPOSITORY: repo, SOURCE_BRANCH: branch} = process.env
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
-  const api = url => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + url], {encoding:'utf8'}))
+  const api = (url, ...args) => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + url, ...args], {encoding:'utf8'}))
   const q = new URLSearchParams({event:'workflow_dispatch', branch, head_sha:commit, status:'success', per_page:'100'})
   const tag = process.env.GITHUB_EVENT_NAME === 'push'
   const pinnedRun = tag ? require('./check-staged-release.cjs').stagedCandidate(repo, process.env.GITHUB_REF_NAME, commit) : null
@@ -57,7 +57,9 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
       // A tag (including its reruns) must never ship an APK with a versionCode above
       // its own run number, or below one already distributed by an intervening tag.
       target.currentRun = Number(process.env.GITHUB_RUN_NUMBER)
-      const pushes = api('workflows/build-desktop.yml/runs?event=push&per_page=100').workflow_runs
+      // A full page of runs can exceed the child process output buffer.
+      const pushes = api('workflows/build-desktop.yml/runs?event=push&per_page=100',
+        '--jq', '[.workflow_runs[] | {id, run_number}]')
       target.previousTag = Math.max(0, ...pushes.filter(r => String(r.id) !== process.env.GITHUB_RUN_ID).map(r => r.run_number))
     }
     const runs = pinnedRun ? [api('runs/' + pinnedRun)] : api('workflows/build-desktop.yml/runs?' + q).workflow_runs

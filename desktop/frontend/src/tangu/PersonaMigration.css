@@ -61,3 +61,27 @@
   }
   .am-app .persona-move .dialog > .un-tx { flex: none; overflow: visible; }
 }
+.persona-move .persona-mode {
+  min-width: 0;
+  margin: 16px 0 0;
+  border: 0;
+  padding: 0;
+}
+.persona-mode legend { padding: 0; max-width: 100%; font-weight: 600; }
+.persona-mode legend span { color: var(--text-muted); font-weight: 400; }
+.persona-mode > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.persona-mode label {
+  flex: 1 1 165px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  cursor: pointer;
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  color: var(--text-sec);
+}
+.persona-mode label:has(:checked) { background: var(--menu-hover); color: var(--text); font-weight: 600; }
+.persona-mode input { flex: none; margin: 0; accent-color: var(--accent-ink); }
+.persona-replace { margin-top: 12px; color: var(--text-sec); }
+.persona-replace strong { color: var(--danger); }
