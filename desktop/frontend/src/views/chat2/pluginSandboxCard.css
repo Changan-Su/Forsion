@@ -1,4 +1,5 @@
-/* 对话里的沙箱卡(PluginSandboxCard.tsx;外壳是任务卡 .t2-taskcard,这里只补状态签与事实行) */
+/* 对话里的沙箱卡(PluginSandboxCard.tsx;外壳是任务卡 .t2-taskcard,这里只补状态签、事实行与提示) */
+.sbx-card .t2-taskcard-note { overflow-wrap: anywhere; }
 .sbx-tag-run { color: var(--accent-ink, var(--accent)); background: var(--accent-light); }
 .sbx-tag-bad { color: var(--danger); background: var(--danger-light); }
 .sbx-facts { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
