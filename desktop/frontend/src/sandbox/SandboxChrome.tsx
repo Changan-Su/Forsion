@@ -56,15 +56,17 @@ const NOTE_KEY = 'forsion_sandbox_note_seen'
 
 // .sc-device 的 transform 使 fixed 子元素从设备框内缘起算。浮层留在框内原来的层级，
 // 引擎按设备框夹取并换算坐标，切换设备尺寸时重新量按钮。
-function SandboxOverlay({ frame, trigger, ...props }: ComponentProps<typeof OverlayAt> & {
+function SandboxOverlay({ frame, trigger, boundToViewport = false, ...props }: ComponentProps<typeof OverlayAt> & {
   frame: HTMLElement | null
+  boundToViewport?: boolean
   trigger: RefObject<HTMLElement | null>
 }) {
-  const anchor = useMemo(() => frame ? rectAnchor(frame, () => trigger.current?.getBoundingClientRect()) : undefined, [frame, trigger])
-  if (!frame) return <OverlayAt {...props} />
+  const boundary = frame ?? (boundToViewport ? document.documentElement : null)
+  const anchor = useMemo(() => boundary ? rectAnchor(boundary, () => trigger.current?.getBoundingClientRect()) : undefined, [boundary, trigger])
+  if (!boundary) return <OverlayAt {...props} />
   // textarea 的 autoFocus 早于浮层的布局测量。首帧也不能把视口坐标直接写入框内，
   // 否则浏览器会为输入框横滚整个设备框，随后按钮已出框，跟随定位找不到锚点。
-  return <OverlayAt {...props} x={0} y={0} boundary={frame} boundaryIsContainingBlock anchor={anchor} gap={6} />
+  return <OverlayAt {...props} x={0} y={0} boundary={boundary} boundaryIsContainingBlock={!!frame} anchor={anchor} gap={6} />
 }
 
 export function SandboxChrome() {
@@ -194,7 +196,9 @@ export function SandboxChrome() {
         </SandboxOverlay>
       )}
       {pop && (
-        <SandboxOverlay frame={frame} trigger={installRef} x={popAt.x} y={popAt.y} alignEnd className="sbx-pop sbx-rcpt ui-popover" data-sbx-host="" data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
+        <SandboxOverlay frame={frame} trigger={installRef} x={popAt.x} y={popAt.y} alignEnd boundToViewport={pop.kind === 'addon'}
+          className={`sbx-pop sbx-rcpt ui-popover${pop.kind === 'addon' ? ' sbx-addon-how' : ''}`} data-sbx-host=""
+          data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
           {pop.kind === 'addon' ? <>
             <div className="sbx-rcpt-head"><Info size={15} />{t('sandbox.addonHowTitle')}</div>
             <div className="sbx-rcpt-body">{addonBase ? `${t('sandbox.addonHowOn', { base: addonBase })}${locale === 'zh' ? '' : ' '}` : ''}{t('sandbox.addonHowBody', { load: t('studio.sandbox.load') })}</div>
