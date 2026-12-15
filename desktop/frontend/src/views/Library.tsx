@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import { ArrowLeft, Cloud, FileText, FolderOpen, RefreshCw, Search, Share2 } from 'lucide-react'
+import { ArrowLeft, Cloud, FileText, FolderOpen, RefreshCw, Search, Rocket, Share2 } from 'lucide-react'
 import { getView, setActiveSpace, useSpaceStore, useWorkspace, WINDOW_SPACE_ID, type Leaf } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { useActiveMainType } from './activeMainType'
@@ -38,6 +38,7 @@ export function LibraryLinks() {
   const links = [
     { id: 'forsion-penzor', title: t('library.cloud'), Icon: Cloud, show: !WINDOW_SPACE_ID && spaces.some(s => s.id === 'forsion-penzor') },
     { id: 'library-shared', title: t('library.share'), Icon: Share2, show: window.amadeusCollab?.listAllShares && getView('library-shared') },
+    { id: 'public-view', title: t('public.sites'), Icon: Rocket, show: window.tangu?.connectList && getView('public-view') },
     { id: 'library-work', title: t('library.work'), Icon: FolderOpen, show: getView('library-work') },
   ]
   return <>{links.map(({ id, title, Icon, show }) => show ? <button key={id} className="t2s-special" onClick={() => {

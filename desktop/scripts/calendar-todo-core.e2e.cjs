@@ -13,6 +13,15 @@ const pad = (n) => String(n).padStart(2, '0')
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}` }
 const columns = [{ id: 'name', name: '事项', type: 'text' }, { id: 'date', name: '日期', type: 'calendarDate' }, { id: 'done', name: '完成', type: 'checkbox' }]
 async function space(win, id) {
+  if (id === 'forsion-todo') {
+    return win.evaluate(() => {
+      const a = document.createElement('a')
+      a.href = 'forsion://space/forsion-todo'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    })
+  }
   const button = win.locator(`button.rb-space[data-space-id="${id}"]`)
   if (!await button.isVisible().catch(() => false)) {
     await win.locator('[data-rb-more="top"]').click()
@@ -82,7 +91,7 @@ async function main() {
     await space(win, 'forsion-todo')
     const root = win.locator('.fc-view-todo .amx-todo')
     await root.locator('[data-task="db:Tasks.db:one"]').waitFor()
-    pass('Independent Tasks Space opens the same new renderer')
+    pass('The legacy Tasks link opens the same new renderer')
     const input = root.getByRole('textbox', { name: '添加待办', exact: true })
     await input.fill('记录一个想法'); await input.press('Enter')
     await root.getByText('记录一个想法', { exact: true }).waitFor()
@@ -113,7 +122,10 @@ async function main() {
     const seg = root.locator('.amx-todo-seg')
     if (await seg.count()) await seg.getByRole('button', { name: '今天', exact: true }).click()
     else { await root.getByRole('button', { name: '待办选项', exact: true }).click(); await win.getByRole('menuitemcheckbox', { name: '今天', exact: true }).click() }
-    await space(win, 'calendar'); await space(win, 'forsion-todo')
+    await space(win, 'tangu')
+    await root.waitFor({ state: 'hidden' })
+    await space(win, 'forsion-todo')
+    await root.waitFor()
     const todayOn = await seg.count() ? await seg.getByRole('button', { name: '今天', exact: true }).getAttribute('aria-pressed') === 'true' : (await root.locator('.amx-todo-title').innerText()).trim() === '今天'
     pass('Filters survive Space navigation', todayOn)
     pass('No renderer exceptions', !f.errors.length)

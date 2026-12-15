@@ -20,7 +20,8 @@ import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, Rot
 import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
-import { setActiveSpace, useSpaceStore, useRibbonStore, WINDOW_SPACE_ID, linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
+import { openLandingPage } from '../views/tanguPageNav'
+import { getView, useSpaceStore, WINDOW_SPACE_ID, linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
 import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
 import { testConnection } from '../services/agentRunService'
 import { listClientSurfaces } from '../services/clientSurfaces'
@@ -3587,24 +3588,10 @@ function ConfigRecoveryNotice() {
 
 function NoteNavigationSettings() {
   const { t } = useI18n()
-  const ribbonItems = useRibbonStore(s => s.items)
-  const ribbonOrder = useRibbonStore(s => s.order)
-  const ribbonFolders = useRibbonStore(s => s.folders)
-  const sharingSpace = useSpaceStore(s => s.spaces.some(space => space.id === 'public'))
+  const sharingSpace = useSpaceStore(s => s.spaces.some(space => space.id === 'amadeus')) && getView('public-view')
   return <>
     {sharingSpace && !WINDOW_SPACE_ID && <SettingsRow anchor="notes-sharing" label={t('public.title')} description={t('public.subtitle')} control={
-      <button className="btn ghost sm" onClick={() => { useApp.getState().closeSettings(); setActiveSpace('public') }}>{t('public.open')}</button>
+      <button className="btn ghost sm" onClick={() => { useApp.getState().closeSettings(); openLandingPage('public') }}>{t('public.open')}</button>
     } />}
-    {ribbonItems.filter(i => i.defaultParentSpace === 'amadeus' && i.side === 'top' &&
-      !ribbonFolders.some(f => f.items.includes(i.id))).map(i => {
-      const label = t('library.ribbon', { name: t(i.id === 'space:public' ? 'public.title' : 'library.cloud') })
-      return <SettingsRow key={i.id} anchor={`notes-ribbon-${i.id.slice(6)}`} label={label} control={
-        <SettingsSwitch label={label} checked={ribbonOrder.includes(i.id)} onChange={on => {
-          const state = useRibbonStore.getState()
-          const order = state.order.filter(id => id !== i.id)
-          state.setZoneOrder('top', on ? [...order, i.id] : order)
-        }}/>
-      }/>
-    })}
   </>
 }

@@ -3839,6 +3839,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 插件在 setup 里自注册同 key 会覆盖本行,见 registerSetting 的去重)。拆 / 失败按 pluginId 一并收走。
     set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
     const ctx = makeContext(id)
+    // Bundled Extend through 0.10.23 uses this optional editor only in Guide.
+    // Its own capability gate skips the entire obsolete feature, including timers and inbox cards.
+    if (id === 'forsion-extend' && /^0\.(?:[0-9]|10)\.\d+$/.test(plugin.version) &&
+        (Number(plugin.version.split('.')[1]) < 10 || Number(plugin.version.split('.')[2]) <= 23)) {
+      delete ctx.ui?.mountMarkdownEditor
+    }
     const scope = liveScopes.get(id)!
     registerGuideTips(id, plugin.guide?.tips, plugin) // 上手提示(manifest guide):teardown 里撤
     const fail = (e: unknown): void => {

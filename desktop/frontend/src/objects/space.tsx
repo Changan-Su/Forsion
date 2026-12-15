@@ -16,7 +16,7 @@ import {
 import { SPACE_ID_RE } from '../../../shared/spaceAppearance'
 import { deleteUserSpace, isUserSpace } from '../userSpaces'
 import { homeSlotRequest, resolveSpaceLanding } from '../spaceLanding'
-import { openTanguPage } from '../views/tanguPageNav'
+import { openLandingPage } from '../views/tanguPageNav'
 import { registerMessages, translate } from '../i18n'
 
 registerMessages({
@@ -52,8 +52,8 @@ export function openSpace(requested: string, how: OpenMode, animate = false): vo
     return
   }
   if (WINDOW_SPACE_ID && WINDOW_SPACE_ID !== id) throw new Error(OBJECT_REASON.unavailable) // 锁着又开不了窗:不悄悄切走
-  if (animate) switchSpace(id, page ? () => openTanguPage(page) : undefined)
-  else if (page) openTanguPage(page)
+  if (animate) switchSpace(id, page ? () => openLandingPage(page) : undefined)
+  else if (page) openLandingPage(page)
   else setActiveSpace(id)
 }
 
