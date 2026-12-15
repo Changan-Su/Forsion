@@ -104,6 +104,41 @@ describe('Windows Mini free resize surface', () => {
     expect(resize.bounds()).toEqual(wide)
   })
 
+  it('keeps the native viewport stationary during the first resize after a same-display move', () => {
+    const { surface } = resizeFixture()
+    const original = { x: 536, y: 77, width: 420, height: 444 }
+    const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+    let backing = workArea
+    surface.setBounds.mockImplementation(rect => { backing = rect; return rect })
+    const resize = createMiniFreeResize({ ...surface, readBacking: () => backing })
+    const ack = () => resize.painted(surface.send.mock.lastCall![0].id)
+
+    expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+    const show = vi.fn()
+    resize.waitForInitialPaint(show)
+    ack()
+    expect(show).toHaveBeenCalledOnce()
+
+    // The native draggable titlebar translates the entire HWND. At the same
+    // scale and away from docking edges, main keeps the retained layout.
+    backing = { ...workArea, x: -90 }
+    const moved = resize.bounds()!
+    expect(moved).toEqual({ x: 446, y: 77, width: 420, height: 444 })
+    const envelope = miniFreeResizeEnvelope(moved, 'e', min, max, workArea)!
+    const widened = resizeFromEdge(moved, 'e', 150, 0, min, max, workArea)
+    expect(widened).toEqual({ x: 446, y: 77, width: 570, height: 444 })
+
+    const callsBeforeGrip = surface.setBounds.mock.calls.length
+    resize.start(moved, envelope, 16, 'e')
+    expect(resize.request(widened)).toBe(true)
+    ack()
+    expect(resize.release()).toBe(true)
+    ack()
+    expect(resize.bounds()).toEqual(widened)
+    expect(resize.active()).toBe(false)
+    expect(surface.setBounds.mock.calls.slice(callsBeforeGrip)).toEqual([])
+  })
+
   it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
     const { gesture, envelope, surface, ack } = resizeFixture()
     const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
