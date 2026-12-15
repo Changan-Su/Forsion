@@ -194,6 +194,7 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
         <SettingsRow label={t('settings.browserExt.status')} control={<span className="hint" data-testid="browser-extension-status">{status}</span>} />
         {(unavailable || !info) && clipApi && clipError && !clipCopy && (
           <SettingsRow
+            anchor="browser-extension-recovery"
             label={t('settings.browserExt.install')}
             description={<span data-testid="browser-extension-copy-error">{t('settings.browserExt.copyFailed', { error: clipError })}</span>}
             control={fallbackDir ? (

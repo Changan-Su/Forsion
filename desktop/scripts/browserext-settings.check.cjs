@@ -137,7 +137,7 @@ async function main() {
   check('副本准备失败:退回打开随包目录,不给拖拽把手', openedFail[0]?.endsWith('/tangu-server/browser-extension') && (await page.locator('[data-testid="browser-extension-drag"]').count()) === 0, openedFail)
 
   await open('?copyfail&offline')
-  await page.locator('[data-testid="browser-extension-copy-error"]').waitFor()
+  await page.locator('[data-setting-anchor="browser-extension-recovery"] [data-testid="browser-extension-copy-error"]').waitFor()
   await panel.getByRole('button', { name: '打开扩展文件夹' }).click()
   check('副本损坏且引擎离线仍可定位随包目录', (await page.evaluate(() => window.__extHarness.opened))[0]?.endsWith('/tangu-server/browser-extension'))
 
