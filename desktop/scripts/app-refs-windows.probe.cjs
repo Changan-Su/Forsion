@@ -382,15 +382,33 @@ async function checkElectronHandoff() {
       ctx = await launch({ tag: 'appref-foreground', overrideHome: true })
       const { app, win } = ctx
       await boot(app, win, { space: 'tangu', width: 900, height: 620 })
-      await app.evaluate(() => {
+      await app.evaluate(({ BrowserWindow }) => {
         const child = process.mainModule.require('node:child_process')
         const sync = process.mainModule.require('node:module').syncBuiltinESMExports
+        const telemetry = globalThis.__probeHotkeyTelemetry = { handles: [], workers: [] }
+        const nativeHandle = BrowserWindow.prototype.getNativeWindowHandle
+        Object.defineProperty(BrowserWindow.prototype, 'getNativeWindowHandle', {
+          configurable: true, writable: true,
+          value: function (...args) {
+            const handle = Reflect.apply(nativeHandle, this, args)
+            telemetry.handles.push({ at: Date.now(), hwnd: handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE() })
+            return handle
+          },
+        })
         const spawn = child.spawn
         child.spawn = function (file, args, options) {
           const worker = spawn.apply(this, arguments)
           if (options?.env?.FSN_APPREF_HOTKEY_OWNER !== String(process.pid)) return worker
-          const receipt = { ready: false, responses: [], exit: null }
+          const started = Date.now()
+          const receipt = { pid: worker.pid, started, ready: false, readyMs: null, writes: [], responses: [], exit: null }
+          telemetry.workers.push(receipt)
           globalThis.__probeHotkeyWorker = receipt
+          const write = worker.stdin.write
+          worker.stdin.write = function (line, ...rest) {
+            const [target, origin, originPid, deadline] = String(line).trim().split('\t').map(Number)
+            receipt.writes.push({ at: Date.now(), target, origin, originPid, deadline })
+            return Reflect.apply(write, this, [line, ...rest])
+          }
           let output = ''
           worker.stdout.setEncoding('utf8')
           worker.stdout.on('data', (chunk) => {
@@ -398,11 +416,14 @@ async function checkElectronHandoff() {
             for (let newline; (newline = output.indexOf('\n')) >= 0;) {
               const line = output.slice(0, newline).replace(/\r$/, '')
               output = output.slice(newline + 1)
-              if (line === 'ready') receipt.ready = true
-              else receipt.responses.push({ step: line.split('\t')[1], focused: line.startsWith('1\t') })
+              if (line === 'ready') {
+                receipt.ready = true
+                receipt.readyMs = Date.now() - started
+              }
+              else receipt.responses.push({ step: line.split('\t')[1], focused: line.startsWith('1\t'), at: Date.now() })
             }
           })
-          worker.once('close', (code, signal) => { receipt.exit = { code, signal } })
+          worker.once('close', (code, signal) => { receipt.exit = { code, signal, ms: Date.now() - started } })
           return worker
         }
         sync()
@@ -417,13 +438,18 @@ async function checkElectronHandoff() {
         window.__probeRefs = []
         window.tangu.appRefs.onHotkey((ref) => window.__probeRefs.push(ref))
         window.tangu.appRefs.setGlobalHotkey('')
-        window.tangu.appRefs.setGlobalHotkey('mod+mod')
       })
+      if (!await until(() => !subscribed || subscribed.socket.destroyed, 3000, 50)) {
+        throw new Error('The previous helper subscription did not turn off')
+      }
+      subscribed = undefined
+      await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey('mod+mod'))
       const connection = await until(() => !subscribed?.socket.destroyed &&
         subscribed?.req.excludePids?.includes(desktop.pid) && subscribed, 15_000, 100)
       if (!connection) throw new Error('Isolated desktop did not subscribe to the fixture hotkey pipe')
       if (!await until(() => app.evaluate(() => globalThis.__probeHotkeyWorker?.ready), 15_000, 100)) {
-        throw new Error('Isolated desktop did not start its resident foreground worker')
+        const observed = await app.evaluate(() => globalThis.__probeHotkeyWorker)
+        throw new Error('No ready resident worker observed: ' + JSON.stringify(observed ?? null))
       }
       await app.evaluate(({ BrowserWindow }, url) => {
         BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)?.hide()
@@ -435,15 +461,19 @@ async function checkElectronHandoff() {
       }, 6_000, 150)
       if (!source) throw new Error('Neither owned source fixture received foreground; no hotkey event sent')
       const earlier = candidates.find(candidate => candidate !== source)
-      const send = (source, title) => connection.socket.write(JSON.stringify({
-        ev: { t: Date.now(), kind: 'hotkey', gesture: 'modPair', front: {
-          pid: source.pid, windowId: source.hwnd, app: 'Forsion QA Reference',
-          exe: 'ForsionQAReference.exe', path: path.join(tmp, 'ForsionQAReference.exe'),
-          title,
-        } },
-      }) + '\n')
+      const sent = []
+      const send = (source, title, t, role) => {
+        sent.push({ at: t, sentAt: Date.now(), hwnd: source.hwnd, pid: source.pid, role })
+        connection.socket.write(JSON.stringify({
+          ev: { t, kind: 'hotkey', gesture: 'modPair', front: {
+            pid: source.pid, windowId: source.hwnd, app: 'Forsion QA Reference',
+            exe: 'ForsionQAReference.exe', path: path.join(tmp, 'ForsionQAReference.exe'),
+            title,
+          } },
+        }) + '\n')
+      }
       const ref = (role) => `fsn-appref-electron-${role}-${TOKEN}`
-      send(earlier, ref('earlier'))
+      send(earlier, ref('earlier'), await app.evaluate(() => Date.now()), 'stale')
       const oldRef = await until(async () => {
         const refs = await win.evaluate(() => window.__probeRefs)
         return refs.length === 1 && refs[0]?.name === ref('earlier')
@@ -451,23 +481,52 @@ async function checkElectronHandoff() {
       await sleep(1600)
       if (!check('a stale source keeps the original ref but leaves the newer foreground in place',
         !!oldRef && observe(0).fg === source.hwnd)) return
+
+      async function checkRejectedTime(role, offset) {
+        await win.evaluate(() => { window.__probeRefs = [] })
+        const before = await app.evaluate(() => globalThis.__probeHotkeyWorker?.writes.length)
+        send(source, ref(role), Date.now() + offset, role)
+        const delivered = await until(async () => {
+          const refs = await win.evaluate(() => window.__probeRefs)
+          return refs.length === 1 && refs[0]?.name === ref(role)
+        }, 2500, 40)
+        const after = await app.evaluate(() => globalThis.__probeHotkeyWorker?.writes.length)
+        const current = observe(desktop.hwnd)
+        return check(role + ' event preserves its sole reference and never sends a worker request',
+          !!delivered && before === after && current.fg === source.hwnd && !current.visible,
+          { delivered: !!delivered, before, after })
+      }
+      const expired = await checkRejectedTime('expired', -1600)
+      const future = await checkRejectedTime('far-future', 120)
+      if (!expired || !future) return
+
       await win.evaluate(() => { window.__probeRefs = [] })
-      send(source, ref('source'))
+      const eventTime = await app.evaluate(() => Date.now()) + 15
+      send(source, ref('source'), eventTime, 'near-future')
       const focused = !!(await until(() => observe(desktop.hwnd).fg === desktop.hwnd, 4_000, 150))
       const refs = await win.evaluate(() => window.__probeRefs)
       const application = observe(desktop.hwnd)
       const worker = await app.evaluate(() => globalThis.__probeHotkeyWorker)
-      check('the hidden desktop receives exactly one fixture hotkey reference and reaches native foreground',
+      const handles = await app.evaluate(() => globalThis.__probeHotkeyTelemetry.handles)
+      const receive = handles.findLast(handle => handle.hwnd === desktop.hwnd && Math.abs(handle.at - eventTime) <= 50)
+      const observedLead = receive ? eventTime - receive.at : null
+      check('a helper timestamp leading Electron still delivers one reference and activates the real HWND',
         focused && worker?.ready && worker.responses.length === 2 && refs.length === 1 &&
           worker.responses[0].step === 'source-changed' && !worker.responses[0].focused &&
           ['direct', 'attached'].includes(worker.responses[1].step) &&
+          observedLead > 0 && observedLead <= 16 &&
+          worker.writes.length === 2 && worker.writes[1].deadline >= receive.at + 1500 &&
+          worker.writes[1].deadline < eventTime + 1500 && worker.writes[1].deadline <= worker.writes[1].at + 1500 &&
           refs[0]?.kind === 'window' && refs[0]?.name === ref('source'),
         { references: refs.length, targetForeground: focused, targetVisible: application.visible,
           endingForeground: application.fg === desktop.hwnd ? 'target' : application.fg === source.hwnd ? 'source' : 'other',
-          worker })
+          observedLead, eventTime, receive, worker })
       await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey(''))
       check('disabling the modifier pair stops its resident foreground worker',
         !!await until(() => app.evaluate(() => globalThis.__probeHotkeyWorker?.exit), 4000, 50))
+      const telemetry = await app.evaluate(() => globalThis.__probeHotkeyTelemetry)
+      fs.writeFileSync(path.join(OUT, 'modifier-electron-telemetry.json'),
+        JSON.stringify({ desktop, sent, telemetry }, null, 2))
     } finally {
       if (ctx) await ctx.close()
       for (const socket of clients) socket.destroy()
@@ -731,4 +790,58 @@ async function main() {
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)
   process.exitCode = failed.length ? 1 : 0
 }
-main().catch((e) => { console.error(e); process.exitCode = 1 })
+const HOSTED_REF = 'codex/windows-appref-hotkey-clock-proof'
+const hostedElectron = process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REF_NAME === HOSTED_REF &&
+  !process.argv.includes('--modifier-electron')
+
+function runHostedElectron() {
+  if (process.platform !== 'win32' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      process.env.GITHUB_WORKFLOW !== 'probe-app-refs-windows' || process.env.GITHUB_JOB !== 'app-refs') {
+    throw new Error('The hosted Electron foreground probe needs the existing isolated Windows job')
+  }
+  const repo = path.dirname(ROOT)
+  const base = '892b1339fe11b529d83f970f64d1de1852cf8690'
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
+  const head = git('rev-parse', 'HEAD')
+  git('fetch', '--no-tags', '--depth=1', 'origin', base)
+  if (head !== process.env.GITHUB_SHA || git('diff', '--name-only', base, head) !== 'desktop/scripts/app-refs-windows.probe.cjs') {
+    throw new Error('Expected the exact main source with only this instrument changed')
+  }
+  fs.mkdirSync(OUT, { recursive: true })
+  const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  const runNpm = (cwd, args) => execFileSync(process.execPath, [npm, ...args], { cwd, stdio: 'inherit', windowsHide: true, timeout: 420_000 })
+  runNpm(path.join(repo, 'tangu-agent'), ['ci', '--no-audit', '--no-fund'])
+  runNpm(ROOT, ['run', 'build'])
+  const main = fs.readFileSync(path.join(ROOT, 'out/main/main.js'))
+  if (!main.includes('FSN_APPREF_HOTKEY_PARENT') || main.includes('FSN_HOTKEY_ASSEMBLY')) {
+    throw new Error('Expected the current resident worker in the exact Electron bundle')
+  }
+  const provenance = { base, head, productMerge: '6fd468b3d09cdc3073f13d8925b30a64101ecc17',
+    electron: require('electron/package.json').version,
+    mainSha256: crypto.createHash('sha256').update(main).digest('hex'),
+    productBlobs: Object.fromEntries(['appRefsWin.ts', 'appRefsWinHotkey.ts', 'main.ts']
+      .map((name) => [name, git('rev-parse', `HEAD:desktop/electron/${name}`)])) }
+  fs.writeFileSync(path.join(OUT, 'hosted-electron-provenance.json'), JSON.stringify(provenance, null, 2))
+  const attempts = []
+  for (let number = 1; number <= 2; number++) {
+    const proof = path.join(OUT, 'modifier-electron.json')
+    const telemetry = path.join(OUT, 'modifier-electron-telemetry.json')
+    if (fs.existsSync(proof)) fs.unlinkSync(proof)
+    if (fs.existsSync(telemetry)) fs.unlinkSync(telemetry)
+    const run = require('node:child_process').spawnSync(process.execPath, [__filename, '--modifier-electron'], {
+      cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 150_000,
+    })
+    console.log(`Owned Electron attempt ${number}`)
+    if (run.stdout) process.stdout.write(run.stdout)
+    if (run.stderr) process.stderr.write(run.stderr)
+    fs.writeFileSync(path.join(OUT, `electron-${number}.log`), (run.stdout ?? '') + (run.stderr ?? ''))
+    const receipt = fs.existsSync(proof) ? JSON.parse(fs.readFileSync(proof, 'utf8')) : null
+    const trace = fs.existsSync(telemetry) ? JSON.parse(fs.readFileSync(telemetry, 'utf8')) : null
+    attempts.push({ number, status: run.status, signal: run.signal, error: run.error?.message, receipt, trace })
+    fs.writeFileSync(path.join(OUT, 'hosted-electron-results.json'), JSON.stringify({ provenance, attempts }, null, 2))
+  }
+  if (attempts.some((attempt) => attempt.status !== 0 || !attempt.receipt)) process.exitCode = 1
+}
+
+Promise.resolve().then(hostedElectron ? runHostedElectron : main)
+  .catch((e) => { console.error(e); process.exitCode = 1 })
