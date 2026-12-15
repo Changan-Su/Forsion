@@ -104,7 +104,7 @@ async function main() {
       }))
       check(`${label}: 菜单项目与顺序`, JSON.stringify(items.map(item => item.name)) === JSON.stringify(expected), items)
       check(`${label}: 每一行在视口内且中心可命中`, items.every(item => item.reachable), items)
-      return items.map(({ name, x, y }) => ({ name, x, y }))
+      return items.map(({ x, y }, index) => ({ name: `menu-${index + 1}`, x, y }))
     }
     const checkMenuEscape = async (label) => {
       await win.keyboard.press('Escape')
