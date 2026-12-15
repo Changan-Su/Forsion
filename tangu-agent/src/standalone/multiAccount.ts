@@ -46,7 +46,7 @@ import { clearAccountScratch } from '../services/pluginScripts.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
 import type { StandaloneConfig } from './config.js';
 import { LlmError } from '../core/types.js';
-import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket } from './modelTickets.js';
+import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket, withMemberGrant } from './modelTickets.js';
 import { createAccountBackup, HOST_CONTROL_ENV, type AccountBackup } from './accountBackup.js';
 import { announceReady } from './readyLine.js';
 
@@ -377,10 +377,16 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
       res.json({ ok: true, mode: 'multi-account' });
       return;
     }
-    if (req.url.startsWith('/_member/agent/')) req.url = req.url.slice('/_member'.length);
+    const managed = req.url.startsWith('/_member/agent/');
+    if (managed) req.url = req.url.slice('/_member'.length);
     (req as any).accountId = who.accountId;
     (req as any).user = { userId: who.accountId, username: who.accountId, role: 'USER' };
     // 宿主带来的模型票:从请求上摘掉(后面谁都看不到),是这个账号的就存下(standalone/modelTickets.ts)
+    if (managed) {
+      const scope = req.method === 'GET' && req.path === '/agent/models' ? 'member-model-list' :
+        req.method === 'POST' && req.path === '/agent/runs' ? 'model-ticket' : null;
+      return withMemberGrant(req, who.accountId, scope, next, () => { res.status(403).json(NOT_AVAILABLE); });
+    }
     takeModelTicket(req as any, who.accountId);
     next();
   });

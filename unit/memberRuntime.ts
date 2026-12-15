@@ -37,11 +37,14 @@ export async function memberRuntime(file: string | undefined, instanceId: string
   return {
     memberAuthority: { origin: config.origin, unitId: config.unitId, credential },
     memberSpaces: (unit: string, user: string): MemberSpacePolicy | null =>
-      unit === config.unitId && Object.hasOwn(config.members, user) ? config.members[user] : null,
-    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown) => {
+      unit !== config.unitId ? null : Object.hasOwn(config.members, user) ? config.members[user] : config.defaultMemberPolicy ?? null,
+    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string) => {
+      if (config.requireModelTicket && ((path === '/agent/runs' && body !== undefined) || path.split('?')[0] === '/agent/models') && !modelTicket) {
+        throw Error('Member model authorization unavailable')
+      }
       return fetch(root + path, {
         method: body === undefined ? 'GET' : 'POST', signal, redirect: 'error', body: JSON.stringify(body),
-        headers: headers(user),
+        headers: { ...headers(user), ...(modelTicket && { 'X-Forsion-Model-Ticket': modelTicket }) },
       })
     },
   }

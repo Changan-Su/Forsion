@@ -66,7 +66,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   memberAuthority?: MemberAuthority
   memberSpaces?: MemberSpaceProvider
   /** Separate multi-account runtime supplied by the host. Never use the local engine as fallback. */
-  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response>
+  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string) => Promise<Response>
   execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
 } = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
@@ -379,13 +379,13 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   // The Server Admin package owns this workspace. Its browser branding is independent of the Unit's device name.
   const adminPanel = config.defaultSpace === 'server-admin' && records.get('server-admin')?.package.spaceIds.has('server-admin')
   const memberLifetime = new AbortController()
-  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) =>
-    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal) : undefined
+  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void) =>
+    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal, onModel) : undefined
   const spaceProvider = managementOptions.memberSpaces
   const unitId = managementOptions.memberAuthority?.unitId
   const readMemberSpaces = resolveMember && spaceProvider && unitId
-      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read') => {
-        const identity = await resolveMember(ticket, expectedUser, access, signal)
+      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read', onModel?: (ticket: string) => void) => {
+        const identity = await resolveMember(ticket, expectedUser, access, signal, onModel)
         if (!identity) return null
         signal?.throwIfAborted()
         memberLifetime.signal.throwIfAborted()
@@ -413,9 +413,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         for (const key of params.keys()) if (!allowed.includes(key)) return null
         path = route + (params.size ? '?' + params : '')
       }
-      const catalog = await readMemberSpaces(ticket, user, 'tangu', signal, write ? 'write' : 'read')
+      let modelTicket: string | undefined
+      const catalog = await readMemberSpaces(ticket, user, 'tangu', signal, write ? 'write' : 'read',
+        (write && route === '/agent/runs') || (!write && route === '/agent/models') ? value => { modelTicket = value } : undefined)
       if (!catalog?.spaces.some(row => row.id === 'tangu' && row.plugin === 'tangu')) return null
-      return managementOptions.memberEngine!(catalog.userId, path, AbortSignal.any([memberLifetime.signal, signal]), body)
+      return managementOptions.memberEngine!(catalog.userId, path, AbortSignal.any([memberLifetime.signal, signal]), body, modelTicket)
     } : undefined,
     delegatedAdmin,
     account: local ? undefined : { metadata: accountMetadata, handle: accountHttp },

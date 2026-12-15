@@ -45,6 +45,21 @@ it('checks the current device, account and operation on every request, without g
       expect(seen).toEqual([])
       expect(await resolve(ticket, 'alice', 'read')).toEqual({ userId: 'alice', access: 'read' })
       expect(seen).toEqual([['POST', '/api/units/device/member-identity', 'fixture', undefined, { ticket }]])
+      const supplied: string[] = []
+      const make = (userId: string, exp = Math.ceil(Date.now()/1000) + 120) =>
+        'a.' + Buffer.from(JSON.stringify({ userId, unit: 'device', exp, scope: 'model-ticket', aud: 'forsion:model-ticket', memberSession: 's' })).toString('base64url') + '.b'
+      const valid = make('alice')
+      for (const modelTicket of ['broken', make('bob'), make('alice', 1)]) {
+        reply = Object.assign({}, identity, { modelTicket, access: 'write' })
+        await resolve(ticket, 'alice', 'write', undefined, value => supplied.push(value))
+      }
+      reply = Object.assign({}, identity, { modelTicket: valid, access: 'write' })
+      expect(await resolve(ticket, 'alice', 'write', undefined, value => supplied.push(value))).toEqual({ userId: 'alice', access: 'write' })
+      expect(await resolve(ticket, 'bob', 'write', undefined, value => supplied.push(value))).toBeNull()
+      reply = Object.assign({}, identity, { modelTicket: 'read' })
+      await resolve(ticket, 'alice', 'read', undefined, value => supplied.push(value))
+      expect(supplied).toEqual([valid])
+      reply = identity
       status = 401
       expect(await resolve(ticket, 'alice', 'read')).toBeNull()
       status = 403
@@ -59,7 +74,7 @@ it('checks the current device, account and operation on every request, without g
       }
       device = { unitId: 'other', unitSecret: 'other' }
       await expect(resolve(ticket, 'alice', 'read')).rejects.toBeInstanceOf(RemoteAccountUnavailable)
-      expect(seen).toHaveLength(9)
+      expect(seen).toHaveLength(15)
     } finally { await host.close() }
     await expect(resolve(ticket, 'alice', 'read')).rejects.toMatchObject({ name: 'AbortError' })
   } finally {

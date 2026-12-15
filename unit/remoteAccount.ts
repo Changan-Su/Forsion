@@ -188,7 +188,7 @@ export const MEMBER_ACCESS_FEATURE = 'member-access-v1'
 export function createMemberResolver({ origin, unitId, credential }: MemberAuthority) {
   if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(unitId) || typeof credential !== 'function') throw new Error('Invalid member authority')
   const url = new URL(`/api/units/${unitId}/member-identity`, validateRemoteAccount({ origin }).origin)
-  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) => {
+  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void) => {
     if (typeof ticket !== 'string' || !/^[a-f0-9]{64}$/.test(ticket) ||
         typeof expectedUser !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(expectedUser) ||
         (access !== 'read' && access !== 'write')) return null
@@ -217,6 +217,14 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
       const body = await response.json() as Record<string, unknown>
       deadline.throwIfAborted()
       if (body.version !== 1 || body.unit !== unitId || body.userId !== expectedUser || body.access !== access) return null
+      if (onModel && typeof body.modelTicket === 'string' && body.modelTicket.length <= 8192 &&
+          /^[\w-]+\.[\w-]+\.[\w-]+$/.test(body.modelTicket)) {
+        // The authenticated authority supplies the ticket. Reject mismatched envelopes before dispatch.
+        const grant = JSON.parse(Buffer.from(body.modelTicket.split('.')[1], 'base64url').toString())
+        if (grant.userId === expectedUser && grant.unit === unitId && grant.memberSession &&
+            grant.aud === 'forsion:model-ticket' && grant.scope === (access === 'write' ? 'model-ticket' : 'member-model-list') &&
+            Number.isSafeInteger(grant.exp) && grant.exp * 1000 > Date.now() + 5000) onModel(body.modelTicket)
+      }
       return { userId: expectedUser, access }
     } catch {
       signal?.throwIfAborted()
