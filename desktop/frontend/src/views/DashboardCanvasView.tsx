@@ -1,3 +1,4 @@
+import {useDashboardBackground} from './DashboardBackground'
 /**
  * 画布版 Dashboard(View 基座 P3a,2026-08-25 拍板:直接画布、抛弃旧网格版)。
  *
@@ -231,6 +232,7 @@ function CanvasInner({ leaf }: ViewProps) {
   const { t } = useI18n()
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
+  const art = useDashboardBackground(dashPath)
   const locked = leaf.params.locked !== false // 缺席即锁(旧版同款):锁上=不能拖/加/删,双击看内容照旧
   const mode = useTheme((s) => s.mode)
   const manifest = usePageStore((s) => s.manifest)
@@ -670,6 +672,7 @@ function CanvasInner({ leaf }: ViewProps) {
             <Maximize2 size={14} />
           </button>
         )}
+        {art.button}
         <button
           className={`amx-mode-btn dash2-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashcanvas.toolbar.unlock') : t('dashcanvas.toolbar.lock')}
@@ -742,6 +745,8 @@ function CanvasInner({ leaf }: ViewProps) {
         </div>
       )}
 
+      <div className="da-scene">
+      {art.layer}
       <DndContext sensors={noSensors}>
         {/* 宿主恒在场,ResizeObserver 才能让窄屏卡片流在窗口重新变宽后回到画板。 */}
         <div
@@ -816,6 +821,8 @@ function CanvasInner({ leaf }: ViewProps) {
           )}
         </div>
       </DndContext>
+      {art.panel}
+      </div>
 
       {/* 舞台右键 / 触屏长按菜单(与 Amadeus 画布同一手势入口,canvasKit 统一分派)。 */}
       {menu && !locked && (

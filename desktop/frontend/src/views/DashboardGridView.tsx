@@ -1,3 +1,4 @@
+import {useDashboardBackground} from './DashboardBackground'
 /**
  * 结构化网格版 Dashboard(2026-08-27 拍板:「用户能简单拼凑出一个统一、美观的复合 view」)。
  *
@@ -334,6 +335,7 @@ function GridInner({ leaf }: ViewProps) {
 
   const [directory, setDirectory] = useState<boolean | string>(false)
   const homeVault = useContext(HomeVault)
+  const art = useDashboardBackground(dashPath,homeVault??'')
   const [widgetPicker, chooseOriginal] = useState<string>()
   const [point, pick] = useState<Drill>()
   useEffect(() => { pick(undefined); chooseOriginal(undefined) }, [dashPath,locked])
@@ -1186,6 +1188,7 @@ function GridInner({ leaf }: ViewProps) {
         >
           <Pin size={14} />
         </button></>}
+        {art.button}
         <button
           className={`amx-mode-btn dash3-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashgrid.editLayoutTip') : t('dashgrid.done')}
@@ -1260,6 +1263,8 @@ function GridInner({ leaf }: ViewProps) {
       <LinkedCards.Provider value={{point,pick}}>
       <DashFieldsCtx.Provider value={fields.register}>
       <DashFiltersCtx.Provider value={dashFilters}>
+      <div className="da-scene">
+      {art.layer}
       <div ref={hostRef} className="dash3-host" data-locked={locked || undefined} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp}>
         <DndContext
           sensors={sensors}
@@ -1354,6 +1359,8 @@ function GridInner({ leaf }: ViewProps) {
             </div>
           </div>
         )}
+      </div>
+      {art.panel}
       </div>
       </DashFiltersCtx.Provider>
       </DashFieldsCtx.Provider></LinkedCards.Provider>

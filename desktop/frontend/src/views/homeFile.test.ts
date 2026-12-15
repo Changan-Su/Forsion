@@ -223,3 +223,32 @@ it('keeps dynamic definitions live across devices without synchronizing widget r
   await expect(publishWidget(io,'vault',{...next,rev:3},second,()=>true)).rejects.toThrow()
   expect(disk).toBeNull()
 })
+
+describe('page background', () => {
+  it('keeps the banner, layout and body when changing framing, hiding or removing', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
+    const original = homeTemplate('today').replace('dashboard3:', 'cover: media/image.png\ncover_y: 17\ncustom: keep\ndashboard3:')
+    const {fmText,body} = splitFm(original)
+    const extra = foreignFmText(fmText)
+    const banner = readBackground(extra)
+    expect(banner.y).toBe(17)
+    const edit = applyBackground(extra, {...banner,fit:'crop',zoom:170,y:45,fade:false})!
+    const roundTrip = composeFm(setForeignFm(fmText,edit),body)
+    expect(splitFm(roundTrip).body).toBe(body)
+    expect(decodeHome(roundTrip,'Page.dashboard.md',false).blocks).toEqual(decodeHome(original,'Page.dashboard.md',false).blocks)
+    expect(edit).toContain('cover_y: 17')
+    expect(edit).toContain('custom: keep')
+    const current = readBackground(edit)
+    expect(current).toMatchObject({fit:'crop',zoom:170,y:45,fade:false})
+    expect(applyBackground(edit,{...current,hidden:true})).toContain('cover: media/image.png')
+    expect(applyBackground(edit,{...current,cover:''})).not.toMatch(/^cover:|^dashboard_background:/m)
+    expect(applyBackground(edit,banner)).toBeNull()
+  })
+  it('does not overwrite unknown settings or malformed metadata', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    for (const text of ['bad: [','dashboard_background: {version: 9}', 'cover: [one, two]']) {
+      expect(applyBackground(text,{...readBackground(text),cover:'new.png'})).toBeNull()
+    }
+  })
+})
