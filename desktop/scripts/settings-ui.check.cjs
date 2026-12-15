@@ -41,15 +41,15 @@ function check(name, ok, detail) {
 
 const SRC = path.join(__dirname, '../frontend/src')
 const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
-// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Glass / Soft)。
+// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Genesis 2.0 / Soft)。
 // 任意用户主题天然管不到。
-const LANGS = ['lovable', 'genesis-glass', 'soft']
+const LANGS = ['lovable', 'genesis-2', 'soft']
 const CSS = [
   read('styles/base.css'),
   read('theme/skins.css'),
   ...LANGS.map((id) => read(`theme/themes/${id}/theme.css`)),
 ].join('\n')
-const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink']
+const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2']
 // custom 配色没有 CSS 块 —— 它的 accent/bg 族由 customSkinVars(seed) 运行时内联到 :root。
 // 必须一起扫:seed 直接改写 --accent-ink,而 --sel-line 就建在它上面。极端 seed(纯白/纯黑)专门
 // 用来验 customSkinVars 里那两条可读性守卫(暗底提亮过深 seed、亮底压深过浅 seed)确实兜住了。
@@ -97,7 +97,7 @@ body { margin: 0; }
       <label>设计语言</label>
       <div class="theme-grid">
         <button class="theme-card active"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Genesis</div></div></button>
-        <button class="theme-card"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Glass</div></div></button>
+        <button class="theme-card"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Genesis 2.0</div></div></button>
       </div>
     </div>
     <div class="field">

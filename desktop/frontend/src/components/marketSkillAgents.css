@@ -4,7 +4,7 @@
 .mk-agents-trigger:disabled { opacity: .5; cursor: default; }
 .mk-agents-trigger > span { overflow: hidden; text-overflow: ellipsis; }
 .mk-agents-trigger > svg { flex: none; }
-.mk-agent-initial { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: var(--overlay-medium); color: var(--text-muted); font-size: 9px; font-weight: 600; line-height: 1; }
+.mk-agent-initial { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: var(--overlay-medium); color: var(--text-muted); font-size: var(--ui-font-caption, 11px); font-weight: 600; line-height: 1; }
 .mk-agents-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .mk-agents-hint { margin: 0; padding: 0 8px; color: var(--text-faint); font-size: var(--ui-font-caption); line-height: 1.5; }
 .mk-chat-card-actions .mk-agents-trigger { margin-right: auto; margin-left: -8px; }

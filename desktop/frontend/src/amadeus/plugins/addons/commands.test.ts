@@ -506,6 +506,10 @@ describe('G 「命令还在不在」与 manifest 消毒', () => {
       'start-review': { hidden: true },
       gone: { hotkey: null },
     } })
+    // 第 2 期第 2 步:optional 只认字面 true,只跟着有改法的那条走(光有 optional 的那条照旧丢掉)
+    expect(sanitizeAddonOverlay({ commands: {
+      a: { hidden: true, optional: true }, b: { hidden: true, optional: 'yes' }, c: { optional: true },
+    } })).toEqual({ commands: { a: { hidden: true, optional: true }, b: { hidden: true } } })
     const overlay = { commands: { a: { hidden: true } } }
     expect(addonOverlayOf({ apiVersion: 2, extends: { id: 'fc' }, overlay })).toEqual(overlay)
     expect(addonOverlayOf({ apiVersion: 1, overlay })).toBeUndefined()

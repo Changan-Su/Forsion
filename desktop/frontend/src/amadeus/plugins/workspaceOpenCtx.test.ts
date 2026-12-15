@@ -34,6 +34,15 @@ beforeEach(() => {
   usePluginStore.getState().setViewOpener(() => {}, ['main', 'left', 'right', 'bottom'])
 })
 
+it('forwards link intent and the user gesture without escaping the plugin namespace', async () => {
+  const ctx = ctxOf('probe')
+  for (const mode of ['preview', 'current', 'split', 'newTab', 'newWindow'] as const) {
+    const event = { metaKey: true }
+    await ctx.workspace!.open({ view: 'board', params: { card: 3 } }, { mode, event })
+    expect(open).toHaveBeenLastCalledWith({ type: 'plugin:probe:board', params: { card: 3 } }, expect.objectContaining({ mode, event }))
+  }
+})
+
 describe('old entry points forward to workspace.open', () => {
   it('openView 照旧经宿主的打开器(壳层的打开器再转 workspace.open,见 workspaceOpenHost.test);没有工作台的宿主照旧 no-op', () => {
     const opener = vi.fn()

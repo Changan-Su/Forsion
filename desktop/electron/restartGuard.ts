@@ -189,19 +189,22 @@ export function createIdleInstall(deps: {
   voiceCall(): Promise<boolean | null>
   /** quitGuards.peek(): true = unfinished work or unknown. */
   extendBusy(): boolean
-  /** Folder Units (local multi-Unit) on this machine: true = one is running, or the registry / a run state cannot be read.
-   *  Synchronous; re-checked right before the point of no return. Absent = none can exist (not the machine owner). */
-  otherInstancesRunning?(): boolean
+  /** True if a folder Unit is running or its state is unknown. */
+  otherInstancesRunning?(): boolean | Promise<boolean>
+  /** Cheap, synchronous check between taking the engine hold and stopping the engine. */
+  otherInstancesMayBeRunning?(): boolean
+  /** Check for Units under the registry lock and block new launches through installer hand-off. */
+  reserveInstall?(): Promise<{ release(): void } | null>
   /** Engine restart status; throws = unknown. */
   engine(): Promise<EngineCheck>
   /** Atomic engine idle check + hold of new runs (POST /agent/remote/restart-hold). */
   holdEngine(ttlMs: number): Promise<EngineHold>
-  /** mac Squirrel staging (updater.prepareInstall); true elsewhere. */
-  prepare(): Promise<boolean>
+  /** macOS only. Once Squirrel stages the package, the next ordinary quit can install it. */
+  prepare?(): Promise<boolean>
   /** contentFlush.quit() / contentFlush.reset(). true = every flush hook finished; false = gave up waiting. */
   flush(): Promise<boolean>
   resetFlush(): void
-  /** Point of no return, synchronous: isQuitting = true, quitGuards.pass(), cancel the deferred engine restart. */
+  /** Mark the engine shutdown intentional and block an automatic engine restart. */
   beginQuit(): void
   /** backend.stop('app_update'): writes the shutdown intent and signals the engine before its first await. */
   stopEngine(): Promise<void>
@@ -213,7 +216,7 @@ export function createIdleInstall(deps: {
   abortQuit(): void
   log?(m: string): void
 }) {
-  /** Synchronous checks that are repeated right before the point of no return. */
+  /** Fast synchronous presence checks, including one immediately before staging / hand-off. */
   const presence = (needIdle: number): IdleInstallReason | null => {
     let idle: number | null
     try { idle = deps.osIdleSeconds() } catch { idle = null }
@@ -221,10 +224,13 @@ export function createIdleInstall(deps: {
     if (idle < needIdle) return 'os_active'
     let busy = true
     try { busy = deps.extendBusy() } catch { busy = true }
-    if (busy) return 'extend_busy'
-    let others = true
-    try { others = deps.otherInstancesRunning?.() ?? false } catch { others = true }
-    return others ? 'engine_busy' : null
+    return busy ? 'extend_busy' : null
+  }
+  const instancesBusy = async (): Promise<IdleInstallReason | null> => {
+    try { return (await deps.otherInstancesRunning?.()) ? 'engine_busy' : null } catch { return 'engine_busy' }
+  }
+  const instancesMayBeBusy = (): IdleInstallReason | null => {
+    try { return deps.otherInstancesMayBeRunning?.() ? 'engine_busy' : null } catch { return 'engine_busy' }
   }
   const voice = async (): Promise<IdleInstallReason | null> => {
     const v = await deps.voiceCall().catch(() => null)
@@ -252,6 +258,7 @@ export function createIdleInstall(deps: {
     let flushed = false
     let committed = false
     let keepLock = false
+    let launchLease: { release(): void } | null = null
     const refuse = (reason: IdleInstallReason): IdleInstallResult => {
       deps.log?.(`[idle-install] ${version}: ${reason}`)
       return { ok: false, reason }
@@ -260,11 +267,11 @@ export function createIdleInstall(deps: {
       const why = deps.pin(version)
       if (why) return refuse(why)
       pinned = true
-      // Everything that can refuse runs before Squirrel staging: a busy machine never gets a staged package.
-      const first = presence(needIdle) ?? await voice() ?? await engine()
+      const first = presence(needIdle) ?? await instancesBusy() ?? await voice() ?? await engine()
       if (first) return refuse(first)
-      if (!(await deps.prepare())) return refuse('prepare_failed')
-      // prepare() is unbounded on mac: everything checked before it is stale now, so the rest re-checks.
+      // The existing macOS preparation keeps the engine available during native
+      // signature verification. Windows has no corresponding preparation phase.
+      if (deps.prepare && !(await deps.prepare())) return refuse('prepare_failed')
       flushed = true
       // A flush that timed out may still be pushing, and Extend's sync guard stays quiet while it does: refuse
       if (!(await deps.flush())) return refuse('extend_busy')
@@ -275,7 +282,7 @@ export function createIdleInstall(deps: {
       // From here to stopEngine() there is no await: nothing can start or change in between.
       let holdOk = false
       try { holdOk = hold.valid ? hold.valid() : true } catch { holdOk = false }
-      const last = presence(needIdle) ?? (deps.pinValid(version) ? null : 'version_mismatch' as const)
+      const last = presence(needIdle) ?? instancesMayBeBusy() ?? (deps.pinValid(version) ? null : 'version_mismatch' as const)
         ?? (deps.quitting() ? 'in_progress' as const : null) ?? (holdOk ? null : 'engine_unknown' as const)
       if (last) { void hold.release().catch(() => {}); return refuse(last) }
       committed = true
@@ -287,6 +294,14 @@ export function createIdleInstall(deps: {
         void hold.release().catch(() => {})
         deps.abortQuit()
         return { ok: false, reason: 'install_failed' }
+      }
+      if (deps.reserveInstall) {
+        // Windows engine drain can take several seconds. Respect Units launched
+        // during the wait, and hold the registry lock through installer hand-off.
+        launchLease = await deps.reserveInstall().catch(() => null)
+        if (!launchLease) { deps.abortQuit(); return refuse('engine_busy') }
+        const late = await voice() ?? presence(needIdle) ?? (deps.pinValid(version) ? null : 'version_mismatch')
+        if (late) { deps.abortQuit(); return refuse(late) }
       }
       if (!deps.install(version)) { deps.abortQuit(); return refuse('install_failed') }
       // quitAndInstall may fail without quitting (e.g. the installer cannot be launched): nobody is there to notice a stopped
@@ -306,6 +321,7 @@ export function createIdleInstall(deps: {
         // abortQuit ran: the package stays downloaded; let the next attempt pin it again
         deps.unpin(version)
       }
+      if (!keepLock) launchLease?.release()
       if (!keepLock) deps.lock.release('idle-install')
     }
   }

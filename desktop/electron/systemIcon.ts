@@ -92,18 +92,55 @@ export interface WindowsIconTarget {
   appId?: string
   /** Where the .ico is written (userData). */
   dir: string
+  refreshShortcuts?: (links: string[]) => Promise<void>
 }
+
+const windowsPowerShell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
 
 /** Windows can redirect Programs independently of Roaming AppData. */
 export async function windowsProgramsFolders(roaming: string): Promise<string[]> {
   const relative = 'Microsoft/Windows/Start Menu/Programs'
   const fallback = [join(roaming, relative), ...(process.env.ProgramData ? [join(process.env.ProgramData, relative)] : [])]
-  const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
   const command = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath('Programs'); [Environment]::GetFolderPath('CommonPrograms')"
-  const paths = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+  const paths = await promisify(execFile)(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', command], {
     windowsHide: true, timeout: 2000,
   }).then(({ stdout }) => stdout.split(/\r?\n/).filter(isAbsolute), () => [])
   return paths.length ? paths : fallback
+}
+
+export async function windowsTaskbarFolders(roaming: string): Promise<string[]> {
+  const pinned = join(roaming, 'Microsoft/Internet Explorer/Quick Launch/User Pinned')
+  const implicit = join(pinned, 'ImplicitAppShortcuts')
+  const groups = await readdir(implicit, { withFileTypes: true }).catch(() => [])
+  return [join(pinned, 'TaskBar'), ...groups.filter(entry => entry.isDirectory()).map(entry => join(implicit, entry.name))]
+}
+
+// Updating the .lnk through Chromium only invalidates the global icon cache. Explorer's live
+// taskbar groups and folder views also need an update for the actual item whose icon changed.
+const NOTIFY_SHORTCUTS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ForsionShortcutIcons {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  private static extern void SHChangeNotify(int eventId, uint flags, string path, IntPtr unused);
+  public static void Refresh(string path) {
+    const int SHCNE_UPDATEITEM = 0x00002000;
+    const uint SHCNF_PATHW = 0x0005, SHCNF_FLUSH = 0x1000;
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, path, IntPtr.Zero);
+  }
+}
+'@
+foreach ($link in (ConvertFrom-Json $env:FORSION_ICON_REFRESH_LINKS)) {
+  [ForsionShortcutIcons]::Refresh($link)
+}
+`
+
+async function refreshWindowsShortcuts(links: string[]): Promise<void> {
+  await promisify(execFile)(windowsPowerShell(), [
+    '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(NOTIFY_SHORTCUTS, 'utf16le').toString('base64'),
+  ], { windowsHide: true, timeout: 5000, env: { ...process.env, FORSION_ICON_REFRESH_LINKS: JSON.stringify(links) } })
 }
 
 const ICO = /^app-icon-[0-9a-f]+\.ico$/
@@ -112,8 +149,10 @@ const LEGACY_APP_ID = 'com.forsion.tangu'
 const KEPT_ICONS = 8
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
-export async function keepWindowsIcon(target: WindowsIconTarget, key: string | null, png: () => Buffer, size: number): Promise<void> {
-  const { shell, folders, exe, dir, appId } = target
+export async function keepWindowsIcon(
+  target: WindowsIconTarget, key: string | null, png: () => Buffer, size: number, refreshExisting = false,
+): Promise<void> {
+  const { shell, folders, exe, dir, appId, refreshShortcuts = refreshWindowsShortcuts } = target
   // Explorer caches icons by path: every picture gets its own file name.
   const file = key ? join(dir, `app-icon-${digest(key)}.ico`) : null
   if (file && !existsSync(file)) {
@@ -122,26 +161,39 @@ export async function keepWindowsIcon(target: WindowsIconTarget, key: string | n
     await writeFile(`${file}.tmp`, icoFromPng(png(), size))
     await rename(`${file}.tmp`, file)
   }
+  const refresh = new Set<string>()
   for (const folder of folders) for (const name of await readdir(folder).catch(() => [] as string[])) {
     if (!/\.lnk$/i.test(name)) continue
     const link = join(folder, name)
     try {
       const now = shell.readShortcutLink(link)
       if (!same(now.target, exe)) continue
+      const id = now.appUserModelId
+      const legacyId = !!id && same(id, LEGACY_APP_ID)
+      // Space and Unit shortcuts also launch this exe, with their own IDs and artwork.
+      if (appId && id && !legacyId && !same(id, appId)) continue
       const ours = !!now.icon && same(dirname(now.icon), dir) && ICO.test(basename(now.icon).toLowerCase())
       // Without a picture only our own icon is taken back: one the user set on a shortcut stays.
-      const changeIcon = file ? !same(now.icon ?? '', file) : ours
+      const changeIcon = file ? !same(now.icon ?? '', file) || (now.iconIndex ?? 0) !== 0 : ours
       // NSIS can keep existing links on upgrade. Reconcile the former shared runtime ID,
       // including on taskbar links, while preserving per-window IDs and custom icons.
-      const changeAppId = appId && now.appUserModelId === LEGACY_APP_ID && now.appUserModelId !== appId
-      if (!changeIcon && !changeAppId) continue
-      shell.writeShortcutLink(link, 'update', {
+      const changeAppId = appId && legacyId && !same(appId, LEGACY_APP_ID)
+      if (!changeIcon && !changeAppId) {
+        // Existing links may already point to this ICO when upgrading or after an earlier notification failed.
+        if (refreshExisting && file) refresh.add(link)
+        continue
+      }
+      const written = shell.writeShortcutLink(link, 'update', {
         target: now.target,
         ...(changeIcon ? { icon: file ?? exe, iconIndex: 0 } : {}),
         ...(changeAppId ? { appUserModelId: appId } : {}),
       })
+      if (written) refresh.add(link)
     } catch { /* unreadable, or an all-users shortcut this account cannot write: left as it is */ }
   }
+  if (refresh.size) await refreshShortcuts([...refresh]).catch(error => {
+    console.warn('[appearance] Windows shortcut icon refresh failed', error)
+  })
   const old: { path: string; at: number }[] = []
   for (const name of await readdir(dir).catch(() => [] as string[])) {
     const path = join(dir, name)

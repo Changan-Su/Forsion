@@ -20,8 +20,10 @@ function findResources(dir, depth = 0) {
     e.isDirectory() && !['node_modules', 'app.asar.unpacked', 'tangu-server', 'bundled-plugins'].includes(e.name)
       ? findResources(path.join(dir, e.name), depth + 1) : [])
 }
+// The synchronous manifest walk hashes thousands of small files; reuse its I/O buffer.
+const buffer = Buffer.allocUnsafe(1024 * 1024)
 function digest(file) {
-  const hash = createHash('sha256'), fd = fs.openSync(file, 'r'), buffer = Buffer.allocUnsafe(1024 * 1024)
+  const hash = createHash('sha256'), fd = fs.openSync(file, 'r')
   try { let n; while ((n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n)) }
   finally { fs.closeSync(fd) }
   return hash.digest('hex')
@@ -76,11 +78,22 @@ async function finalInstaller(dist, temp, output) {
   if (process.platform === 'darwin') {
     const mount = path.join(temp, 'mount'); fs.mkdirSync(mount)
     run('hdiutil', ['attach', installer, '-readonly', '-nobrowse', '-mountpoint', mount])
+    let installedApp
     try {
       const apps = fs.readdirSync(mount).filter(name => name.endsWith('.app'))
       assert.equal(apps.length, 1, 'DMG must contain one application')
-      run('ditto', [path.join(mount, apps[0]), path.join(installed, apps[0])])
-    } finally { run('hdiutil', ['detach', mount]) }
+      installedApp = path.join(installed, apps[0])
+      run('ditto', [path.join(mount, apps[0]), installedApp])
+    } finally {
+      // Background macOS services can keep this private, read-only CI mount busy.
+      const detach = spawnSync('hdiutil', ['detach', mount], {stdio: 'inherit', timeout: 60000})
+      if (detach.error) throw detach.error
+      if (detach.status === 16) run('hdiutil', ['detach', mount, '-force'])
+      else assert.equal(detach.status, 0, 'Failed to detach the test DMG')
+    }
+    if (process.env.VERIFY_MAC_DMG_SIGNATURE === '1') {
+      run('bash', [path.join(__dirname, 'verify-mac-app.sh'), installedApp])
+    }
   } else if (process.platform === 'win32') {
     await inspectNsisPayload(installer, temp, output)
     const isolatedEnv = { HOME: temp, USERPROFILE: temp, APPDATA: path.join(temp, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(temp, 'AppData', 'Local') }

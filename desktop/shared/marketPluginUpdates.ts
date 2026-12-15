@@ -19,6 +19,61 @@ export interface MarketPluginUpdate {
   pendingRollback?: boolean
   keptVersions?: KeptPluginVersion[]
   error?: string
+  /** The user's per-plugin choice "Hold updates when an add-on won't match" (plugin add-ons phase 2 step 3, 2026-12-09).
+   *  Absent = off (the default: updates go ahead, add-ons that no longer match pause). Only `true` turns it on. */
+  holdOnAddonMismatch?: boolean
+  /** The renderer's pre-swap check found add-ons that will stop on the staged version, and the switch above is on:
+   *  don't swap that version in at the next launch. Written by the main window, honoured by `init()` only while
+   *  `version` is still the staged `pendingVersion` (a newer staged version voids it). Never set for a rollback. */
+  addonHold?: MarketAddonHold
+  /** The user clicked "Update anyway" for this staged version: no hold for it any more; it swaps in at the next launch. */
+  addonHoldWaived?: string
+}
+
+/** Is this item's staged version held by "Hold updates when an add-on won't match"? (`init()` and the store's restart buttons agree.)
+ *  `addonsOn` = the "Plugin add-ons" switch of this launch: with add-ons off nothing is held (no add-on runs, the user can't see why). */
+export function marketItemAddonHeld(x: Pick<MarketPluginUpdate, 'holdOnAddonMismatch' | 'pendingVersion' | 'pendingRollback' | 'addonHold' | 'addonHoldWaived'>, addonsOn: boolean): boolean {
+  return addonsOn && x.holdOnAddonMismatch === true && !!x.pendingVersion && !x.pendingRollback && x.addonHold?.version === x.pendingVersion && x.addonHoldWaived !== x.pendingVersion
+}
+
+/** Why an add-on will stop once the staged version swaps in (the only conclusions a manifest can support before the swap). */
+export type MarketAddonHoldReason = 'event-gone' | 'base-gate' | 'too-old'
+export interface MarketAddonHoldEntry { id: string; name: string; reason: MarketAddonHoldReason; detail?: string }
+export interface MarketAddonHold { version: string; at: number; addons: MarketAddonHoldEntry[] }
+export const MARKET_ADDON_HOLD_MAX = 20
+const HOLD_REASONS: readonly MarketAddonHoldReason[] = ['event-gone', 'base-gate', 'too-old']
+const holdText = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v && v.length <= max ? v : undefined)
+/** A hold as stored / sent over IPC; anything malformed is "no hold" (old builds ignore the field entirely). */
+export function parseMarketAddonHold(raw: unknown): MarketAddonHold | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  const version = holdText(r.version, 64)
+  if (!version || compareMarketVersions(version, version) !== 0 || typeof r.at !== 'number' || !Number.isFinite(r.at) || !Array.isArray(r.addons)) return undefined
+  const addons: MarketAddonHoldEntry[] = []
+  for (const a of r.addons.slice(0, MARKET_ADDON_HOLD_MAX)) {
+    const o = a && typeof a === 'object' ? a as Record<string, unknown> : {}
+    const id = holdText(o.id, 128), name = holdText(o.name, 120)
+    if (!id || !name || !HOLD_REASONS.includes(o.reason as MarketAddonHoldReason)) return undefined
+    const detail = holdText(o.detail, 120)
+    addons.push({ id, name, reason: o.reason as MarketAddonHoldReason, ...(detail ? { detail } : {}) })
+  }
+  return addons.length ? { version, at: r.at, addons } : undefined
+}
+
+/** What `market:stagedPlugin` hands the renderer about a staged Forsion plugin: its manifest through the same sanitizer as
+ *  installed plugins (only the fields that can be judged before the swap), the app gate on this machine, and the head of
+ *  the package's CHANGELOG.md. Read-only; only the one package staged for this store item. */
+export interface StagedPluginInfo {
+  id: string
+  slug: string
+  version: string
+  rollback: boolean
+  /** The manifest's own id (may differ from the install folder, e.g. `market-<uuid>`). */
+  manifestId?: string
+  /** Would this machine refuse to load it (`gatePluginManifest` / marketplace requirements)? null = loads. */
+  gate: 'api' | 'minApp' | 'requirements' | null
+  manifest: Pick<import('./amadeus/ipc').ExternalPluginSource, 'apiVersion' | 'minAppVersion' | 'requiresPlugins' | 'events' | 'fileExtensions' | 'capabilities'>
+  changelog?: string
 }
 /** A plugin folder that is not a marketplace install (copied in by hand). Old versions are kept, never updated. */
 export interface LocalPluginVersions { type: MarketPluginType; slug: string; id: string; version: string; keptVersions: KeptPluginVersion[]; pendingVersion?: string }

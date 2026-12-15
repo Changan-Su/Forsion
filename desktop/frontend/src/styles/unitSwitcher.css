@@ -18,7 +18,7 @@
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui);
   display: flex;
   flex-direction: column;

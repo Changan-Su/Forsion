@@ -8,12 +8,13 @@
  * ⚠️ 不能只在退到后台那一下存:WebView 的 localStorage 隔几秒才落盘,刚切走就被杀(模拟器 am kill 实测)这一下就丢了。
  * 所以三样东西一变就存(1s 节流),切走时再补一次。
  */
-import { listFirstNow, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { listFirstNow, WINDOW_SPACE_ID, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { contentStorageKey } from '@lcl/engine/contentStorageScope'
 import { launchRestored } from '@/spaces'
 import { useApp } from '@/stores/appStore'
 import { readTanguDrafts } from '@/amadeus/plugins/tanguSeam'
 
-const KEY = 'forsion_restore_v1'
+const KEY = WINDOW_SPACE_ID ? contentStorageKey(`forsion_restore_v1_space_${WINDOW_SPACE_ID}`) : 'forsion_restore_v1'
 
 interface Snapshot { activeId: string | null; drafts: Record<string, string>; pastes?: Record<string, string[]>; onMain?: boolean }
 

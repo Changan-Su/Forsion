@@ -20,7 +20,7 @@ export const loadToolsProvider: ToolProvider = {
         function: {
           name: 'load_tools',
           description:
-            'Load the full definitions of tools listed in the "Additional Tools (load on demand)" section. Call once with ALL the tool names you need, wait for the result, then call those tools normally. Already-loaded or unknown names are harmless.',
+            'Call already declared tools directly. Load all needed names from Additional Tools in one call. Wait for the next request and use only definitions actually supplied. If unavailable, use a visible alternative or explain the missing capability.',
           parameters: {
             type: 'object',
             properties: {

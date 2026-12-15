@@ -9,6 +9,7 @@
 
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
+import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -251,8 +252,8 @@ export interface MuseTriggerInfo {
   cond:
     | { type: 'file_chars_gte'; path: string; n: number }
     | { type: 'event_seen'; match: string }
-    | { type: 'daily_at'; time: string }
-    | { type: 'at'; datetime: string }
+    | { type: 'daily_at'; time: string; timeZone?: string }
+    | { type: 'at'; datetime: string; timeZone?: string }
     | { type: 'every'; interval: string }
     /** 手动:巡检永不命中,只能由 Amadeus 按钮块点击(origin=button)或面板试跑起跑。 */
     | { type: 'manual' }
@@ -290,6 +291,7 @@ export interface MuseTriggerInfo {
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */
 export interface AgentScheduleEntry {
+  timeZone?: string
   id: string
   name: string
   /** calendarDate 编码 `start[/end]`;''=无日期。 */
@@ -558,6 +560,7 @@ export const sessionWorkspaceKey = (
 }
 
 export interface MessageRecord {
+  delivery?: import('./delivery.js').Delivery
   id: string
   /** Same-timestamp order on a paged transcript. */
   history_order?: number | string
@@ -576,6 +579,7 @@ export interface MessageRecord {
 
 /** 消息接口一并带出的失败轮(services/failedRuns.ts):用户那一句还在、run 以 failed 收尾的那几轮。老引擎不带这一项。 */
 export interface FailedRunRecord {
+  failedRunId?: string;
   /** 这一轮回答的行 id(与在线时的气泡同一个);可能有半截回答落了库,也可能没有。 */
   assistant_message_id: string
   user_message_id: string
@@ -583,6 +587,13 @@ export interface FailedRunRecord {
   error: string
   /** 没有回答行时这一行的排序时间:用户那一句的时间 + 1。 */
   timestamp: number
+}
+
+/** 消息接口一并带出的卡片回执(#1097,services/uiStateSeen.ts):这条用户消息随发带给模型的卡片勾选,发出那一刻的样子。
+ *  老引擎不带这一项(缺席 ≠ 没有:客户端缺席时什么都不说)。 */
+export interface UIStateSeenRecord {
+  user_message_id: string
+  cards: UIStateReceiptCard[]
 }
 
 export interface ModelInfo {
@@ -610,8 +621,11 @@ export interface ModelInfo {
   defaultContextWindow?: number
   /** 能不能直接「看」图。黑名单制:缺省/true=能;false=遇图自动转交「辅助模型 · 图像识别」。 */
   supportsVision?: boolean
-  /** 该模型真正支持的思考档(引擎能力表下发;仅 llm)。思考菜单据此把不支持的档标灰。缺省=不知道,全可选。 */
+  /** 兼容旧引擎的可接受档位。展示时按 thinkingAliases 去重，不改写请求偏好。 */
   thinkingLevels?: string[]
+  thinkingAliases?: Partial<Record<ThinkingLevel, ThinkingLevel>>
+  thinkingMode?: 'native' | 'prefix' | 'none'
+  thinkingControl?: 'toggle' | 'fixed'
   /** Fast 档说明原文:Codex `/models` 的 service_tiers(如「1.5x speed」「2x speed, increased usage」),
    *  或官方 API 的单价倍数(「2x price」,见 providerRegistry OFFICIAL_FAST)。
    *  缺席 = 这个模型没有 Fast 档,界面不露开关。 */
@@ -963,7 +977,8 @@ export interface DisplayFile {
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
-  source?: 'generate_image' | 'edit_image'
+  source?: 'generate_image' | 'edit_image' | 'recover_image'
+  sha256?: string
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────
@@ -1023,6 +1038,8 @@ export interface ToolEvent {
  *  回放逐字不变。渲染层拿它给正文里指向它的链接编号、出来源卡、在右栏「来源」里列结果。 */
 export interface WebSource {
   url: string
+  /** Engine retrieval time (Unix ms), distinct from the page publication date. Absent in old history. */
+  retrievedAt?: number
   title?: string
   /** 主机名,去掉 www.。 */
   site?: string
@@ -1170,6 +1187,9 @@ export interface RunCompactionNotice {
 }
 
 export interface UiMessage {
+  /** Transient renderer binding only. Never persist window frames or control handles. */
+  operation?: { runId: string; computer?: boolean; hidden?: boolean; previousBrowser?: boolean; startedAt?: number }
+  delivery?: import('./delivery.js').Delivery
   id: string
   /** system=客户端本地通知行(斜杠命令反馈等;不持久化,reload 会消失)。 */
   role: 'user' | 'assistant' | 'system'
@@ -1207,6 +1227,9 @@ export interface UiMessage {
    *  activity = 当前工具一行动态(team_activity),waiting = 等审批 / 询问。end 即清。 */
   work?: TeamWork
   status?: 'streaming' | 'done' | 'error' | 'stopped'
+  /** 用户消息随发带给模型的卡片状态(#1097):cards = 引擎回执写进了上下文的卡(发出那一刻的样子);
+   *  unconfirmed = 这条消息带了、引擎却没回执的卡(老引擎 / 超长没放进去),下一条会再带。重载后只剩 cards(引擎带回)。 */
+  uiCarry?: { cards: UIStateReceiptCard[]; unconfirmed?: { callId: string; documentId: string; title: string; lists: number }[] }
   error?: string
   /** 失败的类别(引擎 error 事件带,contracts/runErrorKind.ts):按它出文案,原文收进「看原文」。旧引擎 / 回放的行没有 → 按原文认。 */
   errorKind?: RunErrorKind

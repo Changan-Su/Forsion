@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { catAt, contentNeedle, debouncedSearch, hitSlices, lastTurns, posOnArrow } from './quickFind'
+import { catAt, contentNeedle, debouncedSearch, hitSlices, lastTurns, posOnArrow, previewOf } from './quickFind'
 
 // 用户给的心智模型(2026-08-20 原话):**分类就像正文后面那几个字** —— 光标是一条线,
 // `1 2 3 |笔记 文件 会话`。这组用例逐字钉那条线怎么走。
@@ -127,5 +127,25 @@ describe('lastTurns', () => {
       m('u3', 'user', 'q3'), m('a3', 'model', 'r3'), m('u4', 'user', 'q4'), m('x', 'tool', 'out'), m('a4', 'model', 'r4')]
     expect(lastTurns(msgs).map((x) => x.id)).toEqual(['u2', 'a2', 'u3', 'a3', 'u4', 'a4'])
     expect(lastTurns(msgs.slice(0, 2)).map((x) => x.id)).toEqual(['u1', 'a1'])
+  })
+})
+
+// 12-11:右栏对笔记 / 多维表 / 文件也出预览。哪种行出哪种预览,画不了的一律 none(栏留着写「暂不支持」)。
+describe('previewOf', () => {
+  it('会话 / 笔记 / 多维表按行的种类走', () => {
+    expect(previewOf('session', 'abc')).toBe('session')
+    expect(previewOf('note', 'folder/a.md')).toBe('note')
+    expect(previewOf('db', 'folder/tasks.db')).toBe('db')
+  })
+  it('库内文件按后缀走;Chromium 画不了的 heic、音视频、二进制都是 none', () => {
+    expect(previewOf('file', 'img/photo.PNG')).toBe('image')
+    expect(previewOf('file', 'img/photo.heic')).toBe('none')
+    expect(previewOf('file', 'docs/paper.pdf')).toBe('pdf')
+    expect(previewOf('file', 'src/main.ts')).toBe('text')
+    expect(previewOf('file', 'data/table.csv')).toBe('text')
+    expect(previewOf('file', 'notes/readme.txt')).toBe('text')
+    expect(previewOf('file', 'media/clip.mp4')).toBe('none')
+    expect(previewOf('file', 'boards/plan.excalidraw')).toBe('none')
+    expect(previewOf('file', 'archive.zip')).toBe('none')
   })
 })

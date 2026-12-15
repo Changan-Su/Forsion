@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { amadeusProvider, amadeusVaultPath, pastStartNote } from './amadeus.js';
+import { amadeusPromptSection, amadeusProvider, amadeusVaultPath, pastStartNote, structuredRefusal } from './amadeus.js';
 import { configureTangu } from '../../seams/runtime.js';
 import { createTanguProfile } from '../../profiles/index.js';
 import { AmadeusConflictError, AmadeusNotFoundError, HumanCalendarConflictError, type AmadeusBrain } from '../../seams/cloudBrain.js';
@@ -577,9 +577,33 @@ describe('note tools', () => {
     await expect(
       Promise.resolve(tool.execute({ path: 'a.mindmap.md', content: '# 覆盖' }, { execMode: 'sandbox' } as any)),
     ).rejects.toThrow(/structured Amadeus file/);
+    // 白板另指一条路:board_read 读、board_edit 改(12-11 起;云端写白板第一期照旧拒)
     await expect(
       Promise.resolve(tools['amadeus_read_note'].execute({ path: 'b.excalidraw.md' }, { execMode: 'sandbox' } as any)),
-    ).rejects.toThrow(/structured Amadeus file/);
+    ).rejects.toThrow(/whiteboard.*board_read.*board_edit/);
+    await expect(
+      Promise.resolve(tool.execute({ path: 'b.excalidraw.md', content: '# 覆盖' }, { execMode: 'sandbox' } as any)),
+    ).rejects.toThrow(/whiteboard.*board_read/);
+  });
+
+  it('⚠️脑图 / 数据库的拒绝文案逐字不变(白板拆出去之后)', async () => {
+    const old = (rel: string) => `"${rel}" is a structured Amadeus file (mind map / whiteboard / database): its content lives in frontmatter `
+      + 'and inline block markers that these note tools strip and overwrite. There is no lossless cloud API for it yet, '
+      + 'so this would destroy the file. Ask the user to edit it in the app, or open it on a machine where the vault is '
+      + 'a real directory and use the ordinary file tools.';
+    expect(structuredRefusal('a.mindmap.md')).toBe(old('a.mindmap.md'));
+    expect(structuredRefusal('Data/x.db')).toBe(old('Data/x.db'));
+    const thrown = await Promise.resolve(tools['amadeus_read_note'].execute({ path: 'a.mindmap.md' }, { execMode: 'sandbox' } as any))
+      .then(() => '', (e: Error) => e.message);
+    expect(thrown).toBe(old('a.mindmap.md'));
+    expect(structuredRefusal('B.excalidraw.md')).toBe('"B.excalidraw.md" is a whiteboard: these note tools would strip and overwrite its drawing data. '
+      + 'Read it with board_read and change it with board_edit where those tools are available; otherwise ask the user to change it in the app.');
+  });
+
+  it('本机提示词:白板走 board_* 工具、别手改 JSON;数据库那句照旧', () => {
+    const section = amadeusPromptSection()!;
+    expect(section).toContain('`.excalidraw.md` (whiteboard) — never edit its JSON by hand: read it with `board_read` and change it with `board_edit` (load the `forsion-board` skill first); where `board_edit` is not available, ask the user to change it in the app;');
+    expect(section).toContain('`.db` (database) — do not hand-edit at all, ask the user to change them in the app.');
   });
 
   it('查找仍然可用(list 不受影响,它给的是路径)', async () => {
@@ -629,6 +653,10 @@ describe('cloud default calendar (brain.amadeus → /agent/human/CALENDAR.db)', 
   const runCloud = (name: string, args: Record<string, any> = {}, ctx: Record<string, unknown> = {}): Promise<string> =>
     Promise.resolve(tools[name].execute(args, { execMode: 'sandbox', ...ctx } as any));
   const calendarsListed = async (): Promise<string[]> => JSON.parse(await runCloud('amadeus_list_calendars')).map((c: any) => c.path);
+  const localCalendar = () => fs.readFile(path.join(humanDir(), 'CALENDAR.db'), 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
 
   beforeEach(() => {
     vault = new Map();
@@ -637,6 +665,75 @@ describe('cloud default calendar (brain.amadeus → /agent/human/CALENDAR.db)', 
     writes = [];
     beforeWrite = () => {};
     configureTangu({ host: {} as any, brain: { amadeus: facet } as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'docker' }) });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['host', '1'], ['host', '0'], ['sandbox', '1'], ['sandbox', '0'],
+  ])('phone %s uses the cloud default with human sync %s', async (execMode, humanSync) => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    vi.stubEnv('TANGU_PHONE_HUMAN_SYNC', humanSync);
+    const before = await localCalendar();
+    const ctx = { execMode };
+    await runCloud('amadeus_create_event', { title: 'Account event', start: '2099-01-01' }, ctx);
+    expect(await runCloud('amadeus_list_events', { calendar: 'human://CALENDAR.db' }, ctx)).toContain('Account event');
+    expect(writes).toHaveLength(1);
+    expect(await localCalendar()).toBe(before);
+  });
+
+  it('keeps phone host vault calendars local and refuses default writes while offline', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'phone-calendar-vault-'));
+    const name = 'Project.db';
+    const project = path.join(root, name);
+    const localBefore = await localCalendar();
+    try {
+      const content = JSON.stringify(cloudCal());
+      await fs.writeFile(project, content);
+      const ctx = { execMode: 'host', amadeusVault: { kind: 'local', root } };
+      human = { data: { ...cloudCal(), name }, version: 'v0', legacy: null };
+      await runCloud('amadeus_create_event', { title: 'At the vault path', start: '2099-01-01', calendar: name }, ctx);
+      expect(writes).toHaveLength(0);
+      const localProject = await fs.readFile(project, 'utf8');
+      readError = new Error('offline');
+      await expect(runCloud('amadeus_create_event', { title: 'Default event', start: '2099-01-01' }, ctx))
+        .rejects.toThrow('The cloud calendar is temporarily unavailable');
+      expect(await fs.readFile(project, 'utf8')).toBe(localProject);
+      expect(await localCalendar()).toBe(localBefore);
+      await runCloud('amadeus_create_event', { title: 'Project event', start: '2099-01-01', calendar: name }, ctx);
+      expect(await runCloud('amadeus_list_events', { calendar: name }, ctx)).toContain('Project event');
+      expect(writes).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a phone sandbox vault unchanged when the account calendar is offline', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    vault.set('Calendar.db', { content: JSON.stringify(cloudCal()), seq: 1 });
+    readError = new Error('offline');
+    await expect(runCloud('amadeus_create_event', { title: 'Should not land in the mirror', start: '2099-01-01', calendar: 'Calendar.db' }))
+      .rejects.toThrow('The cloud calendar is temporarily unavailable');
+    expect(JSON.parse(vault.get('Calendar.db')!.content).rows).toEqual([]);
+  });
+
+  it('leaves phone validation errors intact and skips a cloud write after cancellation', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    await expect(runCloud('amadeus_create_event', { title: 'Invalid date', start: 'nonsense' }, { execMode: 'host' }))
+      .rejects.not.toThrow('The cloud calendar is temporarily unavailable');
+    const abort = new AbortController();
+    let reads = 0;
+    configureTangu({
+      host: {} as any,
+      brain: { amadeus: { ...facet, readHumanCalendar: async () => {
+        if (++reads === 2) abort.abort(new Error('tool canceled'));
+        return human;
+      } } } as any,
+      billing: {} as any, profile: createTanguProfile({ sandboxMode: 'docker' }),
+    });
+    await expect(runCloud('amadeus_create_event', { title: 'Canceled', start: '2099-01-01' }, { execMode: 'host', signal: abort.signal }))
+      .rejects.toThrow('tool canceled');
+    expect(writes).toEqual([]);
   });
 
   it('a new user has no calendar file: the first event creates it with the fixed column ids, the vault stays empty', async () => {

@@ -74,6 +74,65 @@ async function main() {
   check('卜算子页保存只发 muse 段', musePosts.length === 1 && JSON.stringify(Object.keys(musePosts[0])) === '["muse"]' && musePosts[0].muse.enabled === false, musePosts)
   check('卜算子关了:那一行写明补记照跑', (await fillLink.textContent()).includes('卜算子关着也照跑'))
 
+  await open()
+  const cache = page.locator('[data-setting-anchor="muse-cache-keepalive"]')
+  const cacheSwitch = cache.getByRole('switch')
+  const interval = cache.getByRole('spinbutton')
+  check('旧配置默认关，间隔 20 分钟且输入禁用', (await cacheSwitch.getAttribute('aria-checked')) === 'false' && await interval.isDisabled() && await interval.inputValue() === '20')
+  await cacheSwitch.click()
+  await interval.fill('120')
+  await interval.press('Enter')
+  check('间隔不短于心跳时说明暂停原因', (await cache.textContent()).includes('已暂停'))
+  await interval.fill('7')
+  await interval.blur()
+  await page.locator('.special-save .btn.primary').click()
+  await page.locator('.special-save').getByText('已保存').waitFor()
+  const savedCache = (await harness()).posts[0]?.muse
+  check('续缓存只保存开关和间隔', savedCache?.cacheKeepalive === true && savedCache.cacheKeepaliveMinutes === 7 && Object.keys(savedCache).length === 2 && !(await cache.textContent()).includes('已暂停'), savedCache)
+  for (const en of [false, true]) {
+    await open(en ? '?lang=en&dark&w=375' : '')
+    if (!en) await cacheSwitch.click()
+    await cache.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await cache.locator('.special-cache-help').hover()
+    const tip = page.locator('.lcl-tip-head').filter({ hasText: en ? 'stable prefix' : '固定前缀' })
+    await tip.waitFor({ timeout: 3500 })
+    check(en ? '英文窄屏提示' : '悬停显示前缀和费用说明', (await tip.textContent()).includes(en ? 'cost' : '计费') && await cache.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    check('提示全文可见，不能省略费用说明', await tip.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    if (shot) { await page.waitForTimeout(250); await page.screenshot({ path: path.join(out, en ? 'muse-cache-en.png' : 'muse-cache-zh.png') }) }
+  }
+
+  for (const en of [false, true]) {
+    await open(en ? '?lang=en&dark&w=375' : '')
+    const panel = page.locator('[data-muse-log]')
+    await panel.locator('summary').first().click()
+    const log = panel.locator('.muse-log')
+    await log.locator('details').first().locator('summary').click()
+    await log.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    const rates = await log.locator('tbody tr:first-child td:last-child').allTextContents()
+    check('运行日志按可计输入加权，区分零命中和未报告', rates.join() === '60.0%,90.0%,0.0%,—', rates)
+    await page.waitForTimeout(250)
+    check('日志显示当轮设置、续缓存命中，窄屏不挤出页面', (await log.innerText()).includes('97.5%') &&
+      (await log.innerText()).includes(en ? 'Refresh every 20 min' : '每 20 分钟续缓存') &&
+      await panel.evaluate(el => el.scrollWidth <= el.clientWidth), [await log.innerText(), await panel.evaluate(el => [el.scrollWidth, el.clientWidth])])
+    if (shot) { await page.waitForTimeout(240); await panel.screenshot({ path: path.join(out, en ? 'muse-log-en.png' : 'muse-log-zh.png') }) }
+  }
+  await page.goto(base.toString() + '?page=activity')
+  await page.getByRole('button', { name: 'Muse 运行日志' }).click()
+  await page.getByRole('button', { name: '刷新' }).click()
+  await page.locator('.muse-log details').first().waitFor()
+  await page.getByRole('button', { name: '应用活动' }).click()
+  check('活动日志可以往返 Muse 页', await page.locator('input').isVisible())
+  await open('?empty')
+  await page.locator('[data-muse-log] summary').click()
+  await page.locator('.muse-log').getByText(/还没有 Muse/).waitFor()
+  await open('?legacy')
+  await page.locator('[data-muse-log] summary').click()
+  await page.locator('.muse-log').getByText(/无法读取日志/).waitFor()
+  await cacheSwitch.click()
+  await page.locator('.special-save .btn.primary').click()
+  await page.locator('.special-save').getByText(/更新引擎/).waitFor({ timeout: 3500 })
+  check('旧引擎未保存时保留开关草稿并提示更新', (await cacheSwitch.getAttribute('aria-checked')) === 'true')
+
   await open('?other')
   check('卜算子显式选了别的模型 → 提示会走 AI 额度', (await page.locator('.special-bgquota').textContent()).includes('Muse 当前用的是 Opus 5.5，不计入后台额度'))
   // 11-09 方案 A:模型格换成引导 / 设置 → 模型同一个分组选择器;计入后台额度的模型和「跟随云端 · 它」贴「后台额度」,别的不贴,按钮里也不贴

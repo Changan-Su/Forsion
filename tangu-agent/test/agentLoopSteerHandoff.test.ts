@@ -8,7 +8,7 @@
  *   ④ 移交后到上限 → 停掉,起一轮告诉模型 [timed_out]
  *   ⑤ 停掉那一轮 → 被移交的命令一并停,不起轮
  *   ⑥ run_background 起的进程结束 → 不唤醒
- *   ⑦ 同一批两条串行命令:一条插话只移交正在跑的那条,后一条照常前台跑完(不并发)
+ *   ⑦ 同一批两条串行命令:一条插话只移交正在跑的那条,后一条须先看插话再决定(不并发)
  *   ⑧ 远端发来的插话不移交本机前台命令
  *   ⑨ 交回那一轮的审批跟那一轮同口径(TUI 快照档不被换成会话档、发方上限照抄),Agent 跟会话此刻选着的
  */
@@ -257,7 +257,7 @@ describe('长命令不挡插话', () => {
     expect(payloads.length).toBe(2);
   });
 
-  it('⑦ 同一批两条串行命令:插话只移交正在跑的那条,后一条照常前台跑完', async () => {
+  it('⑦ 同一批两条串行命令:插话只移交正在跑的那条,后一条须先看插话再决定', async () => {
     script = [
       () => ({
         content: '', reasoning: '', finishReason: 'stop', usage,
@@ -266,6 +266,7 @@ describe('长命令不挡插话', () => {
           { id: 'c-b', type: 'function', function: { name: 'run_bash', arguments: JSON.stringify({ command: 'sleep 1.5; echo B-DONE' }) } },
         ],
       }),
+      bash('fresh-b', 'echo B-DONE'),
       finalStep('Port 22.'),
       finalStep('A finished too.'),
     ];
@@ -273,9 +274,8 @@ describe('长命令不挡插话', () => {
     expect((await r.settled()).status).toBe('done');
     const tools = toolMsgs(payloads[1]);
     expect(tools[0]).toMatch(/Moved to the background/);
-    // 后一条没被同一句插话挤进后台:前台跑完、带退出码
-    expect(tools[1]).toContain('B-DONE');
-    expect(tools[1]).toMatch(/exit_code: 0/);
+    expect(tools[1]).toMatch(/not run/i);
+    expect(toolMsgs(payloads[2]).at(-1)).toContain('B-DONE');
     expect(tools[1]).not.toMatch(/Moved to the background/);
     expect(listProcesses('S').filter((p) => p.handoff).map((p) => p.handoff!.toolCallId)).toEqual(['c-a']);
     const [proc] = listProcesses('S');

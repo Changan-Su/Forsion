@@ -8,7 +8,7 @@ import {
   addExistingLocalUnit, clearLocalUnitRunRecord, createLocalUnit, dropStaleLocalUnitRunRecord, defaultUserDataDir, listLocalUnits, localUnitDisplayPath,
   localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
   mutateLocalUnitRegistry, parseLocalUnitArgs, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit,
-  resolveLocalUnitLaunch, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
+  resolveLocalUnitLaunch, registerLocalUnitRun, reserveLocalUnitInstall, localUnitsRunning, writeLocalUnitMarker, writeLocalUnitRunRecord, type LocalUnitsContext,
   localUnitGuard, localUnitRunState, withRegistryLock, localUnitEnvOutside, localUnitEnvFile, parseTanguEnvText,
   LOCAL_UNIT_SHORTCUT, localUnitAppUserModelId, macAppBundleOf, quitLocalUnitsForInstall,
 } from './localUnits'
@@ -45,6 +45,60 @@ function denyMarkerRead(marker: string): () => void {
   setAcl(['/deny', `${account}:(R)`])
   return () => setAcl(['/remove:d', account])
 }
+
+describe('Unit startup and unattended install', () => {
+  async function resolveUnit() {
+    expect((await create()).ok).toBe(true)
+    const options = { registryFile, id: ID(1), channel: ctx.channel }
+    const unit = resolveLocalUnitLaunch(options)
+    if (!unit.ok) throw new Error(unit.reason)
+    return { ...options, paths: unit.paths }
+  }
+
+  it('a failed removal/startup interleaving cannot leave a running Unit missing from the registry', async () => {
+    const startup = await resolveUnit()
+    expect(await removeLocalUnit({ ...ctx, id: startup.id })).toEqual({ ok: true })
+    expect(registerLocalUnitRun(startup)).toBe('not_found')
+    expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
+  })
+
+  it('a published Unit blocks both roster removal and the unattended install lease', async () => {
+    const startup = await resolveUnit()
+    expect(registerLocalUnitRun(startup)).toBeNull()
+    expect(await removeLocalUnit({ ...ctx, id: startup.id })).toMatchObject({ ok: false })
+    expect(await reserveLocalUnitInstall(registryFile)).toBeNull()
+  })
+
+  it('excludes a Unit while the installer hand-off owns the roster, then permits it after release', async () => {
+    const startup = await resolveUnit()
+    const lease = await reserveLocalUnitInstall(registryFile)
+    expect(lease).not.toBeNull()
+    try {
+      expect(registerLocalUnitRun(startup)).toBe('registry_busy')
+      expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
+    } finally { lease?.release() }
+    expect(registerLocalUnitRun(startup)).toBeNull()
+  })
+
+  it('clears a record if the real process with that PID did not start as a Unit', async () => {
+    const startup = await resolveUnit()
+    writeLocalUnitRunRecord(startup.paths.appData, process.pid, 1000)
+    expect(await localUnitsRunning(registryFile)).toBe(false)
+    expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
+  }, 15_000)
+
+  it('preserves a replacement record written during a PID probe and fails closed if probing fails', async () => {
+    const startup = await resolveUnit()
+    writeLocalUnitRunRecord(startup.paths.appData, process.pid, 1000)
+    expect(await localUnitsRunning(registryFile, async () => null)).toBe(true)
+    expect(await localUnitsRunning(registryFile, async () => `Forsion.exe --forsion-unit="${startup.id}"`)).toBe(true)
+    expect(await localUnitsRunning(registryFile, async () => {
+      expect(registerLocalUnitRun(startup)).toBeNull()
+      return 'other-process.exe'
+    })).toBe(true)
+    expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'running', pid: process.pid })
+  })
+})
 
 describe('启动参数', () => {
   it('只认 --forsion-unit=<id>;写法不对 / 两个不同 id = 出现了但 id 为空(拒绝,不回落成默认那台)', () => {

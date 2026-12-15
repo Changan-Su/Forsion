@@ -7,7 +7,7 @@
 //  M2 文件链接(PDF 带页码)右键 → 多一项「用系统程序打开」;「复制路径」写进剪贴板的是库内路径(不带 #page)
 //  M3 「在新标签页打开」→ 走 openWikiLink 的 newTab(PDF 的打开事件带 newTab、带页码)
 //  M4 「在文件管理器中显示」「用系统程序打开」→ 用解析出来的库内路径调桥
-//  M5 库里没有的链接 → 只有「创建笔记」和「编辑链接」;点「创建笔记」进询问创建
+//  M5 库里没有的链接 → 创建、复制和编辑;点「创建笔记」进询问创建
 //  M6 外链 `[[https://…]]` → 不接(不出菜单、不拦系统菜单)
 //  M7 「编辑链接」→ 光标进到那条 `[[…]]` 源码里(那一行露出源码)
 //  M8 点菜单外 / 按 Esc → 收起
@@ -119,7 +119,7 @@ async function main() {
     a = await acts(p)
     await pick(p, 'create')
     const pending = await p.evaluate(() => window.__upage.pageStore.getState().pendingWikiCreate)
-    record('M5 库里没有的链接 → 只有「创建笔记 / 编辑链接」;创建进询问', JSON.stringify(a) === JSON.stringify(['create', 'edit']) && pending?.name === 'Missing Note', `${JSON.stringify(a)} pending=${JSON.stringify(pending)}`)
+    record('M5 库里没有的链接 → 创建、复制和编辑;创建进询问', JSON.stringify(a) === JSON.stringify(['create', 'copywikilink', 'edit']) && pending?.name === 'Missing Note', `${JSON.stringify(a)} pending=${JSON.stringify(pending)}`)
     await p.evaluate(() => window.__upage.pageStore.setState({ pendingWikiCreate: null }))
 
     // M6

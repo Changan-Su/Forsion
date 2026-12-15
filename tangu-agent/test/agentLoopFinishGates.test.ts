@@ -131,7 +131,7 @@ describe('Sketch 主动触发交付闸', () => {
     // 2026-09-15 起本轮信号随 TANGU_MEMORY_VOLATILE(缺省 tail)落在最后一条 user 消息,不再进系统提示。
     expect(userTexts(llmPayloads[0])).toContain('Visual-first note for this turn');
     expect(userTexts(llmPayloads[1])).toContain('<visual_delivery_check>');
-    expect((llmPayloads[2].messages as any[]).some((m) => m.role === 'tool' && String(m.content).includes('HTML card rendered'))).toBe(true);
+    expect((llmPayloads[2].messages as any[]).some((m) => m.role === 'tool' && String(m.content).includes('HTML card accepted'))).toBe(true);
     const rows = await query<any[]>(`SELECT content, tool_calls FROM chat_messages WHERE session_id = 'S'`);
     expect(rows.some((r) => String(r.content).includes('visual_delivery_check'))).toBe(false);
     const persisted = rows.find((r) => r.tool_calls);
@@ -156,7 +156,7 @@ describe('Sketch 主动触发交付闸', () => {
     const sent = (llmPayloads[1].messages as any[]).flatMap((m) => m.tool_calls ?? []);
     expect(sent.map((c: any) => c.function.name)).toEqual(['intelligent_ui_html']);
     expect(sent[0].function.arguments).toContain('window.forsionIntelligentUi.ask');
-    expect((llmPayloads[1].messages as any[]).some((m) => m.role === 'tool' && String(m.content).includes('HTML card rendered'))).toBe(true);
+    expect((llmPayloads[1].messages as any[]).some((m) => m.role === 'tool' && String(m.content).includes('HTML card accepted'))).toBe(true);
   }, 20_000);
 
   it('没有要求画图的比较可直接用正文收尾', async () => {
@@ -230,14 +230,14 @@ describe('商店卡片之后不再重画(10-17 live:6 次里 2 次 sketch 把插
     script = [marketStep(true), sketchStep(), finalStep('图里是商店的候选。')];
     const run = await runToSettled({}, '在商店找 PDF 笔记插件,画一张对比图给我', 'desktop/2.13.4', ['marketplace-cards.v2']);
     expect(run.status).toBe('done');
-    expect(toolText(llmPayloads[2], 'sk1')).toContain('HTML card rendered');
+    expect(toolText(llmPayloads[2], 'sk1')).toContain('HTML card accepted');
   }, 20_000);
   it('仅搜索不算展示卡片', async () => {
     configureTangu({ ...configured, brain: { ...configured.brain, marketplace: { list: async () => [entry('a1', 'Alice')], detail: async () => null } } });
     script = [marketStep(), sketchStep(), finalStep('已画图。')];
     const run = await runToSettled({}, '帮我搜一搜 PDF 笔记插件', 'desktop/2.13.4', ['marketplace-cards.v2']);
     expect(run.status).toBe('done');
-    expect(toolText(llmPayloads[2], 'sk1')).toContain('HTML card rendered');
+    expect(toolText(llmPayloads[2], 'sk1')).toContain('HTML card accepted');
   }, 20_000);
 });
 

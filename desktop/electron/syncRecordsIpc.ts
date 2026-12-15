@@ -45,3 +45,8 @@ export function registerSyncRecordsIpc(): void {
 export function flushSyncRecords(): Promise<void> {
   return store?.flush() ?? Promise.resolve()
 }
+
+/** Lets the native quit handler wait only when the store has unfinished work. */
+export function flushPendingSyncRecords(): Promise<void> | null {
+  return store?.flushPending() ?? null
+}

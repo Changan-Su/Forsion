@@ -2,7 +2,7 @@
  *  一个引擎视图类型(amadeus-plugin-file)服务所有插件文件类型 —— 挂载时按 params.filePath 反查已
  *  注册的 FileTypeContribution,调它的 mount(el, { filePath }) 把编辑器画进容器。插件晚于 boot 加载
  *  也没关系(挂载/重渲即查表;fileTypes 变化会触发重挂)。与 AmadeusDrawingView 同一套契约域包裹。 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { amadeus } from '../amadeus/api'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { scopeFileExtension } from '../amadeus/plugins/fileExtension'
@@ -47,6 +47,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
   // 插件按新库重读(不存在则显示错误态,不会用旧内容写坏新库);也自愈「库未就绪时先挂 → 读到 null」的启动态(Codex #1)。
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     if (filePath && ft) leaf.setTitle(fileTypeBaseName(filePath, ft.extensions) || ft.title || filePath)
@@ -106,7 +107,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       if (initialGoto) {
         initialGoto = null
         // The link has been handed to the plugin. Space snapshots should restore its tab without replaying it.
-        leaf.setParams({ ...leaf.params, page: undefined, q: undefined })
+        if (!leaf.preview) leaf.setParams({ ...leaf.params, page: undefined, q: undefined })
       }
       for (const cb of [...gotoSubs]) {
         try { cb(target) } catch (e) { console.error('[amadeus] 插件 onGoto 回调抛错', e) }
@@ -129,7 +130,20 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     } catch (e) {
       console.error('[amadeus] 插件文件视图挂载失败', e)
     }
+    const preview = leaf.preview
+    // File contributions are allowed to finish their save in async cleanup. Wait while
+    // their surface is still live. Do not call a successful cleanup twice on unmount.
+    if (preview) preview.beforeLeave = async () => {
+      await pageStoreFor(`plug:${leaf.id}`).getState().flushSave(true)
+      const finish = cleanup
+      if (!finish) return
+      await finish()
+      cleanup = undefined
+      // A successful cleanup can dismantle the view. Remount if the destination fails.
+      return () => setRetry(n => n + 1)
+    }
     return () => {
+      if (preview) delete preview.beforeLeave
       extension?.dispose()
       let saving: void | Promise<void> = undefined
       try { saving = cleanup?.() } catch { /* ignore */ }
@@ -145,7 +159,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       // 已摘除的节点上,历史上会抛 removeChild 错)。
       queueMicrotask(() => queueMicrotask(() => el.remove()))
     }
-  }, [filePath, ft, vaultRoot]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filePath, ft, vaultRoot, retry]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!filePath) return <div className="amx-draw-state">{t('pluginfile.noFile')}</div>
   if (!ft) {

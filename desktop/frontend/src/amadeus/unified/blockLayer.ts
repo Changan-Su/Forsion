@@ -3159,9 +3159,54 @@ export function createBlockLayer(hooks: BlockLayerHooks): BlockLayer {
     collect(state.doc, 0)
     return hits
   }
+  // 块选中连片(2026-12-08 方案 A):相邻的选中块连成一片 —— 每块标出它在连续段里的位置
+  // (data-selrun = solo / first / mid / last,CSS 按它只给整片的外角留圆角),非首块再带上它和上一块之间
+  // 实测的缝(--amx-sel-gap,CSS 用 ::after 把缝填平)。段距随块型 / 主题 / 折叠而变(p 10.5、h2 上 42、
+  // 表格下 26…),按固定值伸会叠色或留缝,所以量。量 DOM 只在 DOM 与这份 doc 对得上时做(纯选区变化);
+  // doc 变了(整块搬动后仍按块选呈现)先不带缝,DOM 更新后下一帧补一次(见下面 view.update)。
+  let selDecoView: EditorView | null = null
+  // 已画到 DOM 上的那份 doc。decorations() 在视图换 state 之后、重绘 DOM 之前就被调,view.state 已是新的,
+  // 所以「DOM 对得上」不能拿 view.state.doc 比,要拿插件 view.update(DOM 画完才回调)记下的这份比。
+  let selDecoDomDoc: ProseNode | null = null
+  const selRunAttrs = (state: EditorState, hits: Array<[number, number, boolean]>): Array<Record<string, string>> => {
+    const domOk = !!selDecoView && selDecoDomDoc === state.doc
+    let prevBottom: number | null = null
+    return hits.map(([f], i) => {
+      const joinPrev = i > 0 && hits[i - 1][1] === f
+      const joinNext = i < hits.length - 1 && hits[i + 1][0] === hits[i][1]
+      const run = joinPrev ? (joinNext ? 'mid' : 'last') : (joinNext ? 'first' : 'solo')
+      const attrs: Record<string, string> = { 'data-selrun': run }
+      if (!domOk) return attrs
+      const el = selDecoView!.nodeDOM(f)
+      if (!(el instanceof HTMLElement)) { prevBottom = null; return attrs }
+      const r = el.getBoundingClientRect()
+      if (r.height === 0) return attrs // 折叠藏起来的块:不量,缝按上一块可见的算
+      if (joinPrev && prevBottom != null) {
+        const gap = Math.max(0, (r.top - prevBottom) / (zoomOf(el) || 1))
+        attrs.style = `--amx-sel-gap: ${Math.round(gap * 100) / 100}px`
+      }
+      prevBottom = r.bottom
+      return attrs
+    })
+  }
   const blockSelDeco = $prose(() =>
     new Plugin({
       key: blockSelectionKey,
+      view: (v) => {
+        selDecoView = v
+        selDecoDomDoc = v.state.doc
+        return {
+          update: (view, prev) => {
+            selDecoDomDoc = view.state.doc
+            if (prev.doc === view.state.doc || !blockSelectionKey.getState(view.state)) return
+            requestAnimationFrame(() => {
+              if (view.isDestroyed || !blockSelectionKey.getState(view.state)) return
+              view.dispatch(view.state.tr.setMeta(blockSelectionKey, true).setMeta('addToHistory', false))
+            })
+          },
+          destroy: () => { if (selDecoView === v) { selDecoView = null; selDecoDomDoc = null } },
+        }
+      },
       state: {
         init: () => false,
         apply: (tr, blockMode, oldState) => {
@@ -3174,8 +3219,9 @@ export function createBlockLayer(hooks: BlockLayerHooks): BlockLayer {
         decorations: (state) => {
           const hits = selectedRanges(state)
           if (!hits.length) return null
-          return DecorationSet.create(state.doc, hits.map(([f, t, block]) =>
-            Decoration.node(f, t, { class: block ? 'amx-block-selected' : 'amx-rendered-selected' })))
+          const runs = selRunAttrs(state, hits)
+          return DecorationSet.create(state.doc, hits.map(([f, t, block], i) =>
+            Decoration.node(f, t, { class: block ? 'amx-block-selected' : 'amx-rendered-selected', ...runs[i] })))
         },
         // 只有真正的整块手势才压掉原生文字高亮;普通跨块拖字必须看见真实端点。
         attributes: (state): Record<string, string> =>

@@ -1,20 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle, ArrowLeftRight, ArrowUpRight, Coins, RotateCcw, Settings2, X } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import {
+  accountQuotaEpoch,
   backgroundAdvisoryFor,
+  claimPointsContinuationNotice,
+  clearPointsContinuationNotice,
   formatRemaining,
   mergeQuotaView,
-  notePointsConfirmed,
   pickQuotaAdvisory,
   pointsBalanceOf,
+  pointsContinuationPeriod,
   pointsReadToken,
   reconcilePointsRead,
   subscribeAccountQuotaScope,
   publishAccountQuota,
   quotaAdvisoryFor,
+  quotaOverdraftFor,
+  remainingPercent,
   subscribeAccountQuota,
   type AccountQuotaView,
+  type QuotaAdvisory,
 } from '../services/accountQuota'
 import { pointsAutoDeductAvailable, pointsPhaseBusy, pointsPhaseUnknown, pointsWritePhase, recoverPointsState, setPointsAutoDeduct, settlePointsFromRead, subscribePointsWritePhase } from '../tangu/pointsAutoDeduct'
 import { museAvailable } from '../features/runtime'
@@ -36,6 +43,12 @@ registerMessages({
   'quota.banner.near': { zh: '{period}即将用尽，仅剩 {percent}', en: '{period} is almost used up, with {percent} remaining' },
   'quota.banner.critical': { zh: '{period}严重不足，仅剩 {percent}', en: '{period} is critically low, with {percent} remaining' },
   'quota.banner.exhausted': { zh: '{period}已用尽', en: '{period} is exhausted' },
+  'quota.banner.overdraftUsed': { zh: '{period}已用尽，已使用预支额度', en: '{period} is exhausted. Overdraft was used.' },
+  'quota.banner.overdraftCapped': { zh: '{period}已用尽，预支已达上限', en: '{period} is exhausted. Overdraft limit reached.' },
+  'quota.banner.overdraftBefore.daily': { zh: '生成途中额度用尽时可预支 {percent}，从下日额度扣回', en: 'A reply in progress can borrow {percent} from the next daily quota' },
+  'quota.banner.overdraftBefore.weekly': { zh: '生成途中额度用尽时可预支 {percent}，从下周额度扣回', en: 'A reply in progress can borrow {percent} from the next weekly quota' },
+  'quota.banner.overdraftAfter.daily': { zh: '已预支 {used} / {limit} 点（上限 {percent}），从下日额度扣回', en: 'Borrowed {used} of {limit} quota units ({percent} limit) from the next daily quota' },
+  'quota.banner.overdraftAfter.weekly': { zh: '已预支 {used} / {limit} 点（上限 {percent}），从下周额度扣回', en: 'Borrowed {used} of {limit} quota units ({percent} limit) from the next weekly quota' },
   'quota.banner.upgrade': { zh: '升级会员', en: 'Upgrade membership' },
   'quota.banner.useReset': { zh: '使用额度重置卡（{n}）', en: 'Use a quota reset card ({n})' },
   'quota.banner.confirmReset': { zh: '再次点击确认', en: 'Click again to confirm' },
@@ -44,7 +57,7 @@ registerMessages({
   'quota.banner.confirmPoints': { zh: '确认用积分继续', en: 'Confirm: continue with points' },
   'quota.banner.usePointsTip': { zh: '打开后，额度用完时用积分继续；可随时在「额度与积分」里关掉', en: 'When your quota runs out, keep going with points. You can turn this off anytime in Quota & points.' },
   'quota.banner.recharge': { zh: '充值积分', en: 'Buy points' },
-  'quota.banner.pointsOn': { zh: '{period}已用完，正在用积分继续', en: '{period} is used up; continuing with points' },
+  'quota.banner.pointsOn': { zh: '{period}已用完，已开启「用积分继续」', en: '{period} is used up. Continue with points is on.' },
   'quota.banner.pointsOut': { zh: '{period}已用完，积分也用完了', en: '{period} is used up, and so are your points' },
   'quota.banner.pointsBalance': { zh: '积分余额 {n}', en: 'Balance: {n} points' },
   'quota.banner.pointsFail': { zh: '没能打开积分继续', en: "Couldn't turn on continuing with points" },
@@ -66,12 +79,19 @@ registerMessages({
 
 interface Props {
   loggedIn: boolean
+  account?: string | null
+  messageAnchor?: string | null
+  visible?: boolean
+  atTail?: boolean
+  blocked?: boolean
+  tailHost?: HTMLDivElement | null
   onToast?: (text: string, error?: boolean) => void
 }
 
-export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
+export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = null, visible = true, atTail = true, blocked = false, tailHost, onToast }: Props) {
   const { t, locale } = useI18n()
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
+  const [pointsNotice, setPointsNotice] = useState<{ anchor: string; period: QuotaAdvisory['period']; balance: number } | null>(null)
   const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
@@ -82,6 +102,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
   /** 写开关在途 / 结果不确定是账号级共享状态(tangu/pointsAutoDeduct):分栏里每条提醒条看到的都是同一份 */
   const pointsPhase = useSyncExternalStore(subscribePointsWritePhase, pointsWritePhase, pointsWritePhase)
   const pointsBusy = pointsPhaseBusy(pointsPhase)
+  const quotaScope = useSyncExternalStore(subscribeAccountQuotaScope, accountQuotaEpoch)
   const quotaRequest = useRef(0)
   const resetRequest = useRef(0)
   /** 积分开关自己的请求号:与用卡 / 转入分开,谁也别把对方的结果当旧的丢掉 */
@@ -99,13 +120,11 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
         if (id !== quotaRequest.current) return
         // 发出之后开关被写过:用已确认的值,别让这份旧读取盖掉
         const next = reconcilePointsRead(response?.status === 200 && response.json ? response.json as AccountQuotaView : null, token)
-        notePointsConfirmed(next, token)
         // 写的结果不确定时,这份读取若是在那之后发出的,就是服务端确认:清掉「状态未知」(所有提醒条一起)
         settlePointsFromRead(next, token)
-        setQuota(next)
-        if (next) publishAccountQuota(next)
+        if (next) publishAccountQuota(next, token)
       })
-      .catch(() => { if (id === quotaRequest.current) setQuota(null) })
+      .catch(() => {})
   }, [loggedIn])
 
   useEffect(() => {
@@ -113,6 +132,8 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       ++quotaRequest.current
       ++resetRequest.current
       setQuota(null)
+      setPointsNotice(null)
+      setDismissedKey(null)
       setResetting(false)
       setConfirmReset(false)
       setConverting(false)
@@ -130,35 +151,62 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       ++resetRequest.current
       window.removeEventListener('focus', onFocus)
     }
-  }, [loggedIn, refresh])
+  }, [loggedIn, account, quotaScope, refresh])
 
   // 换号(登出 / 切号):上个账号的请求都作废,按新账号重读
   useEffect(() => subscribeAccountQuotaScope(() => {
+    ++quotaRequest.current
     ++resetRequest.current
     ++pointsRequest.current
+    setPointsNotice(null)
+    setDismissedKey(null)
     setConfirmReset(false)
+    setResetting(false)
+    setConfirmConvert(false)
+    setConverting(false)
     setConfirmPoints(false)
-    refresh()
-  }), [refresh])
+    setCeremony(null)
+  }), [])
 
   useEffect(() => subscribeAccountQuota((next) => {
     if (loggedIn) setQuota(next)
   }), [loggedIn])
 
-  // 一个提醒位两个桶:主额度 vs 后台额度(Muse 只在桌面本地引擎跑,别的端不提后台桶)。
-  const picked = useMemo(
-    () => pickQuotaAdvisory(quotaAdvisoryFor(quota), museAvailable() ? backgroundAdvisoryFor(quota) : null),
-    [quota],
-  )
+  const main = useMemo(() => quotaAdvisoryFor(quota), [quota])
+  const balance = pointsBalanceOf(quota)
+  const pointsUnknown = pointsPhaseUnknown(pointsPhase)
+  const pointsContinuing = !blocked && main?.exhausted && !pointsUnknown && quota?.pointsAutoDeduct === true && balance !== null && balance > 0
+  // 额度恢复、积分用尽或关掉开关，下一段积分续用再提醒。读失败、部分回包不会重置这次提醒。
+  useEffect(() => {
+    if (!loggedIn || !quota || pointsUnknown) return
+    const daily = remainingPercent(quota.dailyLimit, quota.dailyRemaining, quota.dailyPercent)
+    const weekly = remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent)
+    const recovered = (quota.dailyLimit < 0 || (daily !== null && daily > 0))
+      && (quota.weeklyLimit < 0 || (weekly !== null && weekly > 0))
+    if (quota.pointsAutoDeduct === false || balance === 0 || recovered) {
+      clearPointsContinuationNotice(account)
+      setPointsNotice(null)
+    } else if (visible && atTail && messageAnchor && pointsContinuing && claimPointsContinuationNotice(account, pointsContinuationPeriod(quota))) {
+      setPointsNotice({ anchor: messageAnchor, period: main.period, balance })
+    }
+  }, [loggedIn, quota, account, balance, pointsUnknown, pointsContinuing, main, visible, atTail, messageAnchor])
+  useEffect(() => {
+    setPointsNotice((notice) => notice?.anchor === messageAnchor ? notice : null)
+  }, [messageAnchor])
+
+  // 一个提醒位两个桶；积分续用已经确认时，仍保留独立的后台额度提示。
+  const picked = pickQuotaAdvisory(pointsContinuing ? null : main, museAvailable() ? backgroundAdvisoryFor(quota) : null)
   const advisory = picked?.advisory ?? null
   const isBg = picked?.bucket === 'background'
-  // 主额度用尽后的三态:没开积分 / 正在用积分 / 积分也用完了。开关状态进 key:关掉过「已用尽」,之后打开了积分照样提示一次
-  const balance = pointsBalanceOf(quota)
+  const overdraft = advisory && !isBg ? quotaOverdraftFor(quota, advisory.period) : null
+  const overdraftState = advisory?.exhausted && overdraft && overdraft.borrowed > 0
+    ? overdraft.capped ? 'capped' : 'used'
+    : null
   const pointsState = !picked || isBg || !picked.advisory.exhausted ? null
-    : pointsPhaseUnknown(pointsPhase) ? 'unknown'
+    : pointsUnknown ? 'unknown'
     : !quota?.pointsAutoDeduct ? 'off'
-      : balance === 0 ? 'out' : 'on'
-  const advisoryKey = picked ? `${picked.bucket}:${picked.advisory.period}:${picked.advisory.threshold}${pointsState ? `:${pointsState}` : ''}` : null
+    : balance === 0 ? 'out' : null
+  const advisoryKey = picked ? [picked.bucket, picked.advisory.period, picked.advisory.threshold, pointsState, overdraftState].filter((value) => value !== null).join(':') : null
   useEffect(() => {
     setConfirmReset(false)
     setConfirmConvert(false)
@@ -166,25 +214,57 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     if (!advisoryKey) setDismissedKey(null)
   }, [advisoryKey])
   // 匿名遥测 v3:「从不显示变成显示」计一次露出(分栏里几条同时挂着、重渲染都不重复计;等级变了算新的一次)
-  const shownKey = loggedIn && quota && advisoryKey && dismissedKey !== advisoryKey ? advisoryKey : null
+  const shownPointsNotice = pointsNotice?.anchor === messageAnchor && (!quota || pointsContinuing) ? pointsNotice : null
+  const shownKey = loggedIn && visible
+    ? shownPointsNotice ? 'main:points-on' : dismissedKey !== advisoryKey ? advisoryKey : null
+    : null
   useEffect(() => (shownKey ? tanguQuotaPromptVisible(ENTRY, shownKey) : undefined), [shownKey])
 
+  const inTail = (notice: ReactElement) => tailHost ? createPortal(notice, tailHost) : notice
   const ceremonyEl = ceremony && <ResetCardCeremony result={ceremony} onClose={() => setCeremony(null)} returnFocusSelector=".t2c-ta" />
-  if (!loggedIn || !quota || !advisory) return ceremonyEl
-  if (dismissedKey === advisoryKey) return ceremonyEl
+  if (!loggedIn || !visible) return ceremonyEl
+  const quotaNumber = new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 4 }).format
+  if (shownPointsNotice) {
+    const period = t(`quota.banner.period.${shownPointsNotice.period}`)
+    return <>
+      {ceremonyEl}
+      {inTail(<div className="t2-quota-advisory t2-thread-quota" data-level="info" data-bucket="main" data-points="on" role="status">
+        <span className="t2-quota-advisory-copy">
+          <Coins size={14} aria-hidden="true" />
+          <span className="t2-quota-advisory-text">
+            <span>{t('quota.banner.pointsOn', { period })}</span>
+            <span className="t2-quota-advisory-sub">{t('quota.banner.pointsBalance', { n: quotaNumber(shownPointsNotice.balance) })}</span>
+          </span>
+        </span>
+        <button className="t2-quota-dismiss" title={t('quota.banner.close')} aria-label={t('quota.banner.close')} onClick={() => { tanguQuotaPrompt(ENTRY, 'dismiss'); setPointsNotice(null) }}>
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>)}
+    </>
+  }
+  if (!quota || !advisory || dismissedKey === advisoryKey) return ceremonyEl
 
   const period = t(isBg ? `quota.banner.bg.period.${advisory.period}` : `quota.banner.period.${advisory.period}`)
   const percent = formatRemaining(advisory.remainingPercent, '')
   const messageKey = advisory.exhausted
     ? (isBg
       ? (quota.background?.autoMain ? 'quota.banner.bg.autoMain' : 'quota.banner.bg.exhausted')
-      : pointsState === 'on' ? 'quota.banner.pointsOn' : pointsState === 'out' ? 'quota.banner.pointsOut'
-        : pointsState === 'unknown' ? 'quota.banner.pointsUnknown' : 'quota.banner.exhausted')
+      : pointsState === 'out' ? 'quota.banner.pointsOut'
+        : pointsState === 'unknown' ? 'quota.banner.pointsUnknown'
+          : overdraftState === 'capped' ? 'quota.banner.overdraftCapped'
+            : overdraftState === 'used' ? 'quota.banner.overdraftUsed' : 'quota.banner.exhausted')
     : advisory.threshold === 5 ? 'quota.banner.critical'
       : advisory.threshold === 10 ? 'quota.banner.near'
         : 'quota.banner.low'
   const resetCards = Math.max(0, Number(quota.resetCards) || 0)
-  const balanceText = balance === null ? '' : balance.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')
+  const willUsePoints = quota.pointsAutoDeduct === true && balance !== null && balance > 0
+  const overdraftText = overdraft && (overdraftState
+    ? t(`quota.banner.overdraftAfter.${advisory.period}`, {
+      used: quotaNumber(overdraft.borrowed), limit: quotaNumber(overdraft.allowance), percent: `${overdraft.percent}%`,
+    })
+    : advisory.critical && !willUsePoints
+      ? t(`quota.banner.overdraftBefore.${advisory.period}`, { percent: `${overdraft.percent}%` })
+      : null)
   const canPay = !!window.tangu?.openPayCenter
 
   const redeemResetCard = async (): Promise<void> => {
@@ -203,7 +283,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       const response = await window.tangu.accountUseResetCard('both', ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = reconcilePointsRead(mergeQuotaView(quota, response.json.quota, { resetCards: response.json.resetCards }), token)
+        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token), { resetCards: response.json.resetCards })
         setQuota(next)
         publishAccountQuota(next)
         setCeremony({ scope: 'both', before: quota, after: next, remainingCards: response.json.resetCards })
@@ -230,11 +310,12 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     setConverting(true)
     tanguQuotaPrompt(ENTRY, 'bgConvert')
     const id = ++resetRequest.current
+    const token = pointsReadToken()
     try {
       const response = await window.tangu.accountBgConvert(BANNER_CONVERT_PERCENT, ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = mergeQuotaView(quota, response.json.quota)
+        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token))
         setQuota(next)
         publishAccountQuota(next)
         onToast?.(t('quota.banner.bg.convertDone', { percent: String(BANNER_CONVERT_PERCENT) }))
@@ -251,7 +332,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     }
   }
 
-  /** 打开「额度用完后用积分继续」(两击确认,与用卡同一姿势)。成功后横幅自己变成「正在用积分继续」。
+  /** 打开「额度用完后用积分继续」(两击确认,与用卡同一姿势)。成功后横幅显示已开启。
    *  在途与不确定是共享状态:按钮在所有提醒条上一起禁用 / 变成「状态未知 + 重试」。 */
   const enablePoints = async (): Promise<void> => {
     if (pointsBusy || resetting || !pointsAutoDeductAvailable(quota)) return
@@ -289,7 +370,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     if (recovered.ok && id === pointsRequest.current) setQuota(recovered.quota)
   }
 
-  const level = pointsState === 'on' ? 'info' : advisory.critical ? 'critical' : advisory.threshold === 10 ? 'near' : 'low'
+  const level = advisory.critical ? 'critical' : advisory.threshold === 10 ? 'near' : 'low'
   const upgradeButton = canPay && (
     <button className="t2-quota-action upgrade" onClick={() => { tanguQuotaPrompt(ENTRY, 'upgrade'); void window.tangu?.openPayCenter?.({ entry: ENTRY }) }}>
       {t('quota.banner.upgrade')} <ArrowUpRight size={12} aria-hidden="true" />
@@ -314,18 +395,21 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
 
   return <>
     {ceremonyEl}
-    <div
-      className="t2-quota-advisory"
+    {inTail(<div
+      className="t2-quota-advisory t2-thread-quota"
       data-level={level}
       data-bucket={isBg ? 'background' : 'main'}
       data-points={pointsState || undefined}
+      data-overdraft={overdraftState || undefined}
       role="status"
       aria-live="polite"
     >
       <span className="t2-quota-advisory-copy">
-        {pointsState === 'on' ? <Coins size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
-        <span>{t(messageKey, { period, percent })}</span>
-        {pointsState === 'on' && balanceText && <span className="t2-quota-advisory-sub">{t('quota.banner.pointsBalance', { n: balanceText })}</span>}
+        <AlertTriangle size={14} aria-hidden="true" />
+        <span className="t2-quota-advisory-text">
+          <span>{t(messageKey, { period, percent })}</span>
+          {overdraftText && <span className="t2-quota-advisory-overdraft">{overdraftText}</span>}
+        </span>
       </span>
       {isBg ? <span className="t2-quota-advisory-actions">
         {!!window.tangu?.accountBgConvert && (
@@ -361,6 +445,6 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       <button className="t2-quota-dismiss" title={t('quota.banner.close')} aria-label={t('quota.banner.close')} onClick={() => { tanguQuotaPrompt(ENTRY, 'dismiss'); setDismissedKey(advisoryKey) }}>
         <X size={13} aria-hidden="true" />
       </button>
-    </div>
+    </div>)}
   </>
 }

@@ -336,6 +336,12 @@ export async function installUnitShim(): Promise<boolean> {
       forsionLogout: async () => { await visitor.account.logout(); return { ok: true } },
       onAuthChanged: visitor.capability.subscribe,
       onAuthWillChange: visitor.onAuthWillChange,
+      // Public Unit directory of this operator (account panel). Fixed read-only path, like accountQuota.
+      ...(published ? { unitWebEntries: async () => {
+        if (!visitor.account.getIdentity()) return { status: 401, json: null }
+        const response = await visitor.capability.request('/units/web-entries', { signal: AbortSignal.timeout(8000) })
+        return { status: response.status, json: await response.json().catch(() => null) }
+      } } : {}),
     } : {}),
     ...(local && !delegated ? { backendStatus: async () => {
       const response = await fetch(new URL('unit/meta', base()))

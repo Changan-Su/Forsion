@@ -11,7 +11,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal } from '../i18n'
-import { usePluginStore } from '@amadeus/plugins/pluginStore'
+import { usePluginStore, verifiedPluginSwitch } from '@amadeus/plugins/pluginStore'
 import { pluginsWithSettingsPanel } from '../amadeus/plugins/display'
 import type { AmadeusPlugin, PluginContext, PluginSettingsPageSurface } from '../amadeus/plugins/types'
 import type { PluginSettingsPageSchema } from '../../../shared/settingsPage'
@@ -137,7 +137,33 @@ describe('旧接口落到同一页', () => {
     expect(viewMount).toHaveBeenCalledTimes(1)
     await act(async () => { host.querySelector<HTMLElement>('.settings-control-row [role="switch"]')!.click() })
     expect(localStorage.getItem('plugin.legacy.dark')).toBe('true')
+    expect(host.querySelector('[data-plugin-feature-check]')?.textContent).toContain('已验证「暗色」开关保存和回读')
     expect(host.querySelector('.settings-control-row [role="switch"]')?.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('only records a changed switch after readback, never from shared preferences or a previous activation', async () => {
+    const id = 'switch-example'
+    const key = 'plugin.switch-example.new'
+    localStorage.setItem(key, 'true')
+    const store = usePluginStore.getState()
+    store.init([{ id, name: 'Example', version: '2', setup(ctx) {
+      ctx.registerSetting({ key: 'new', type: 'boolean', label: 'New switch', default: false })
+    } }])
+    await render(current(id))
+    const click = () => act(async () => { host.querySelector<HTMLElement>('.settings-control-row [role="switch"]')!.click() })
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    const expectedError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const noWrite = vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(() => {})
+    await click()
+    noWrite.mockRestore()
+    expectedError.mockRestore()
+    expect(host.querySelector('.settings-control-row [role="switch"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    await click()
+    expect(verifiedPluginSwitch(id)).toBe('New switch')
+    await act(async () => { store.disable(id); store.enable(id) })
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    expect(host.querySelector('[data-plugin-feature-check]')?.textContent).toContain('功能未验证')
   })
 
   it('身份卡:来源 = 内置 / 商店 / 本地;「打开插件」只在有去处时出', async () => {

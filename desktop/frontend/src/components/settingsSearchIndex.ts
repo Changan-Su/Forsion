@@ -37,6 +37,7 @@ export interface SettingsSearchEntry {
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'workspace-dir', tab: 'general', sub: 'g-basic', anchor: 'workspace-dir', labelKey: 'settings.workspace.label', keywords: '工作目录 工作区 目录 workspace folder directory', needs: ['stored'] },
   { id: 'keep-awake', tab: 'general', sub: 'g-basic', anchor: 'keep-awake', labelKey: 'settingsmodal.keepAwake.title', keywords: '休眠 睡眠 唤醒 sleep awake', needs: ['stored'] },
+  { id: 'muse-cache-keepalive', tab: 'agents', sub: 'ag-special', anchor: 'muse-cache-keepalive', labelKey: 'specialUi.cacheKeepalive', keywords: '卜算子 心跳 续缓存 提示词 前缀 频率 间隔 muse cache keepalive heartbeat prefix', needs: ['host'] },
   { id: 'auto-resume', tab: 'agents', sub: 'ag-roster', anchor: 'auto-resume', labelKey: 'settingsmodal.autoResume.title', keywords: '续跑 接着做 中断 重启 恢复 resume interrupted restart', needs: ['stored', 'desktop'] },
   { id: 'close-action', tab: 'general', sub: 'g-basic', anchor: 'close-action', labelKey: 'settingsmodal.closeAction.title', keywords: '关闭 退出 托盘 后台 close quit tray background', needs: ['stored'] },
   { id: 'cloud-routes', tab: 'general', sub: 'g-conn', anchor: 'cloud-routes', labelKey: 'cloudRoutes.title', keywords: '云服务 后端连接 线路 香港 北京 中转 自动 cloud service routes relay Hong Kong Beijing', needs: ['desktop', 'cloud'] },
@@ -91,7 +92,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'motion-theme', tab: 'theme', anchor: 'motion-theme', labelKey: 'settings.motionTheme.title', keywords: '动效主题 动画 动效 水滴 拉伸 平移 液滴 风格 motion theme animation droplet stretch glide genesis' },
   { id: 'motion-fade', tab: 'theme', anchor: 'motion-fade', labelKey: 'settings.motionTheme.fadeOnly', keywords: '只淡入淡出 减少动态效果 淡入 淡出 晕动 无障碍 fade only reduce motion accessibility' },
   { id: 'ribbon-auto-home', tab: 'spaces', anchor: 'ribbon-auto-home', labelKey: 'settings.theme.ribbonAutoHome', keywords: '归位 Ribbon 滚动 复位 滚轮 scroll reset', needs: ['wide'] },
-  { id: 'fonts', tab: 'theme', anchor: 'fonts', labelKey: 'settings.theme.typographyTitle', keywords: '字体 font typography' },
+  { id: 'fonts', tab: 'theme', anchor: 'fonts', labelKey: 'settings.theme.typographyTitle', keywords: '字体 font typography 小字增强 字重 dpi weight' },
   { id: 'notes-attachments', tab: 'notes', anchor: 'notes-attachments', labelKey: 'settings.notes.modeLabel', keywords: '附件 图片 attachment image', needs: ['stored'] },
   { id: 'daily-notes', tab: 'notes', anchor: 'daily-notes', labelKey: 'settings.notes.dailyLabel', keywords: '日记 每日 daily journal', needs: ['stored'] },
   { id: 'agent-browser', tab: 'browser', anchor: 'agent-browser', labelKey: 'settings.browser.agentBrowser', keywords: '浏览器 browser chrome', needs: ['stored'] },

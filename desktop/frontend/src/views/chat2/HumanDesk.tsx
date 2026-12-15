@@ -138,7 +138,7 @@ function installHumanDeskPathFollow(): void {
     if (!root) return
     const abs = (rel: string): string => `${root.replace(/[\\/]+$/, '')}/${rel.replace(/^[\\/]+/, '')}`
     const app = useApp.getState()
-    for (const sid of Object.keys(app.humanDeskBySession)) {
+    for (const sid of Object.keys(app.humanDeskBySession ?? {})) {
       app.humanDeskAct(sid, { type: 'retarget', from: abs(from), to: to ? abs(to) : null, prefix: kind === 'prefix' })
     }
   })
@@ -273,7 +273,7 @@ function installHumanOutWatch(): void {
     const closed = tabItem({ type: leaf.type, params: leaf.params })
     if (!closed) return
     const app = useApp.getState()
-    for (const [sid, h] of Object.entries(app.humanDeskBySession)) {
+    for (const [sid, h] of Object.entries(app.humanDeskBySession ?? {})) {
       if (!h?.out || !h.item || itemAbs(h.item) !== itemAbs(closed)) continue
       if (humanTabsOf(h.item).some((t) => t.id !== leaf.id)) continue // 还有别的标签装着它
       app.humanDeskAct(sid, { type: 'remove' })
@@ -284,7 +284,7 @@ function installHumanOutWatch(): void {
   const run = (): void => {
     const app = useApp.getState()
     let want: { sid: string; leaf: string; key: string; keep: boolean } | null = null
-    for (const [sid, h] of Object.entries(app.humanDeskBySession)) {
+    for (const [sid, h] of Object.entries(app.humanDeskBySession ?? {})) {
       if (!h?.out || !h.item) continue
       const front = humanTabsOf(h.item).find((t) => t.front)
       if (!!h.tabHere !== !!front) app.humanDeskAct(sid, { type: 'tabHere', here: !!front })

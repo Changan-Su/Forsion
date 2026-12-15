@@ -552,7 +552,13 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
     CHILD_UPDATE_CLOSE,
   ].join('\n');
-  const modelId = String(parent.model_id || deps().profile.defaultModelId || '');
+  // Direct chats can select a model per turn without persisting it on the session.
+  const cfg = decode(parent.agent_config);
+  const [last] = cfg.soloAgentSlug && !parent.model_id ? await query<any[]>(
+    `SELECT model_id FROM agent_runs WHERE session_id = ? AND user_id = ? AND model_id <> '' ORDER BY created_at DESC LIMIT 1`,
+    [parentId, parent.user_id],
+  ) : [];
+  const modelId = String(parent.model_id || last?.model_id || deps().profile.defaultModelId || '');
   const n = autoRuns.get(parentId) || 0;
   if (opts.rowOnly || n >= AUTO_CONTINUE_MAX || (tainted && !remote) || !autoContinueEnabled()) {
     // 只写行不起轮:用户下一句那一轮的历史里看得到它。
@@ -562,7 +568,6 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     return;
   }
   autoRuns.set(parentId, n + 1);
-  const cfg = decode(parent.agent_config);
   delete cfg.remoteOrigin;
   const runId = uuidv4();
   await createRun({

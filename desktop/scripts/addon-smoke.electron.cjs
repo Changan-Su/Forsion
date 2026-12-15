@@ -54,18 +54,30 @@
  *   活动:那一条标没对上,原插件再记一次就复原、那一次的事件送到,退回旧版也复原;菜单里拓展加的那一项连错三次只停它(第 5 条
  *   菜单那一路);叠在 Forsion Extend 上的、写了账号声明的拓展 ctx.account 都没有 request,普通插件有(第 13 条)。
  *   关着(VO):同样的换版和操作,拓展都挡下、什么都没发生。细节见 upgradeHalf 上面的注释。
+ *   第 2 期第 2 步(V17 / V18,2026-12-08):开着那次在旧版上用真流程做一个本机的拓展(造物 → 在 Forsion 中加载),它在「打开复习台」
+ *   后面读闪卡另存的 JSON(settings.limit);换到 cmd 那一版时把那份 JSON 改成新格式(settings.dailyLimit)—— 设置里那一行「数据格式变了 ·
+ *   等你确认」、读被拒(data-changed)、它接在后面那一步照跑;点「仍然启用」后读得到(V17)。这一次换版只收到一封汇总信,分类带名字(V18;
+ *   V4 改成「恰好一封,是汇总」,之后同一次运行里再换版照第 1 期按原插件发)。
+ *   第 2 期第 1 步(V15 / V16,2026-12-08):同一轮换版里读主窗 localStorage —— 闪卡「拓展面」按版本的快照(两版都在、比得出改名、
+ *   退回旧版挪到最新、最多 3 版、这一版记过的活动名并进来)和每个拓展「上次体检」的原插件版本 + 整体状态。
  *
- * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop] [--keep]
+ *   第 2 期第 4 步(V25–V32,2026-12-09;`--only samples`,也在 upgrade 里跑):拓展自带的样例 —— 见 samplesSection 上面那段说明。
+ *   第 2 期第 5 步(AD1–AD7,2026-12-09;`--only adapters`,整套也跑):适配拓展(叠在两个插件上)—— 见 adaptersSection 上面那段说明。
+ *
+ *   引擎晚起时的汇总信(LT1–LT3,12-11;`--only letter`,整套也跑):见 letterSection 上面那段说明。
+ *
+ * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade|preswap|samples|adapters|rebase|letter] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop|adapter-flat] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红;换版那段也只跑关着那次(其实写成开),VO1–VO6 必须红。
  *   --nc=upgrade-noop(隐含 --only upgrade):「新版」只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends ——
- *   V2–V14 必须红(证明换版那几条判的是真的改动、不是版本号),V1 照绿。
+ *   V2–V18 必须红(证明换版那几条判的是真的改动、不是版本号;noop 时那份 JSON 也不改格式),V1 照绿。
  *   结尾打一行 `IDS: …`(这次实际跑过的用例 id,按出现顺序),result.json 的 ids 同一份。
  *   --nc=ui-off 让界面那次「开着」其实写成关 —— U1–U11 必须红(证明界面检查认得出拓展在不在);S12 / S13 要拓展在跑,这时不跑(打一行 SKIP)。
  *   产物:<tmp>/forsion-addon-smoke/<nc|main>/result.json 与截图。
  */
 const fs = require('fs')
 const os = require('os')
+const http = require('http')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
@@ -81,7 +93,7 @@ const final = require('./lib/addon-final-table.cjs')
 const OLD = arg('old') ? path.resolve(arg('old')) : null
 const NC = (process.argv.find((a) => a.startsWith('--nc=') && !a.startsWith('--nc=drop-case=')) || '').slice(5) || null
 /** --nc=upgrade-noop 只跟换版那一段有关:隐含 --only upgrade(别的段在这个负对照下没有该红的)。 */
-const ONLY = arg('only') || (NC === 'upgrade-noop' ? 'upgrade' : null)
+const ONLY = arg('only') || (NC === 'upgrade-noop' ? 'upgrade' : NC === 'adapter-flat' ? 'adapters' : null) // --nc=adapter-flat 隐含 --only adapters
 const KEEP = process.argv.includes('--keep')
 const REPO = path.resolve(__dirname, '../..')
 const PLUGIN_SRC = process.env.FLASHCARDS_PLUGIN || [
@@ -215,15 +227,15 @@ return () => { s.down[${JSON.stringify(ADDON2)}] = (s.down[${JSON.stringify(ADDO
   return { vault, deck: path.join(vault, deckRel), udDev }
 }
 
-function writeShellConfig(udDev, stubUrl, addonsOn) {
-  fs.writeFileSync(path.join(udDev, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stubUrl, token: 'addon-smoke', pluginAddonsEnabled: addonsOn }))
+function writeShellConfig(udDev, stubUrl, addonsOn, extra = {}) {
+  fs.writeFileSync(path.join(udDev, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stubUrl, token: 'addon-smoke', pluginAddonsEnabled: addonsOn, ...extra }))
 }
 
-async function launch(root, home, stub, lang = 'zh-CN') {
+async function launch(root, home, stub, lang = 'zh-CN', extraEnv = {}) {
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, `--lang=${lang}`, '--use-mock-keychain', root],
     cwd: root,
-    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url },
+    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, ...extraEnv },
   })
   const win = await app.firstWindow()
   const errors = []
@@ -588,6 +600,9 @@ ctx.base.data.read().then((d) => { s.local.data = d && d.smoke }, (e) => { s.loc
 // ───────────────────────────── 第 5 步:设置页 ─────────────────────────────
 const KEY = 'forsion.pluginAddons.v1' // 只跑原版、排序
 const HOLD_PREFIX = 'forsion.pluginAddons.hold.' // 熔断停住:一个拓展一条
+/** 第 2 期第 1 步(addons/surface.ts):原插件「拓展面」按版本的快照、拓展上次体检的记录。 */
+const SURFACE_KEY = 'forsion.pluginAddons.surface.v1.flashcards'
+const CHECKED_PREFIX = 'forsion.pluginAddons.checked.v1.'
 /** 在 N8 之后跑:闪卡上挂着 ADDON(接命令前后 + 听事)、ADDON2、OVERLAY_ADDON(C5 停用了,开关关着)。 */
 async function settingsSection(app, win, fl) {
   const up = async (id) => (await smoke(win)).up[id] || 0
@@ -1215,7 +1230,7 @@ function docExample(heading) {
   const doc = fs.readFileSync(ADDON_DOC, 'utf8')
   const at = doc.indexOf(heading)
   if (at < 0) throw new Error(`references/addons.md 里没有「${heading}」`)
-  const m = /```js\n([\s\S]*?)\n```/.exec(doc.slice(at))
+  const m = /```js\r?\n([\s\S]*?)\r?\n```/.exec(doc.slice(at))
   const id = m && /"id": "([a-z0-9-]+)"/.exec(m[1])
   if (!m || !id) throw new Error(`「${heading}」下面没有带 manifest 注释的 js 代码块`)
   return { id: id[1], code: m[1] }
@@ -1412,7 +1427,7 @@ async function tanguHalf(root, addonsOn, label) {
 //   VO* 开关关着(同一份夹具、同样的换版和操作):拓展都挡下,换版前后什么都没发生 —— 没信、没有拓展节点、拓展那几步一次没跑、
 //       菜单原样、localStorage 里没有拓展的记录、详情页没有「拓展」一节。
 //   负对照:--nc=switch-on 时 VO 那次其实写成开,VO1–VO6 必须红;--nc=upgrade-noop(隐含 --only upgrade)时 V 那次「新版」
-//   只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends(变成普通插件)—— V2–V14 必须红,V1 照绿。
+//   只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends(变成普通插件)、闪卡那份 JSON 不改格式 —— V2–V18 必须红,V1 照绿。
 const UPG = {
   RENAME: 'v-cmd-rename', TITLE: 'v-cmd-title', SIG_OPT: 'v-sig-opt', SIG_REQ: 'v-sig-req', VIEW: 'v-view', VIEW_REQ: 'v-view-req',
   ACCT_DECL: 'v-acct-declared', ACCT_EXT: 'v-acct-extend', MENU_BASE: 'v-menu-base', MENU_BAD: 'v-menu-bad', MENU_GOOD: 'v-menu-good',
@@ -1428,6 +1443,13 @@ const UPG_NAME = {
   [UPG.MENU_BASE]: 'Upgrade smoke menu base', [UPG.MENU_BAD]: 'Upgrade smoke: failing menu item', [UPG.MENU_GOOD]: 'Upgrade smoke: working menu item',
 }
 const UPG_MENU_CMD = 'Upgrade probe menu', UPG_MENU_ITEM = 'Upgrade probe item', UPG_BAD = 'Bad add-on item', UPG_GOOD = 'Good add-on item'
+/** 第 2 期第 2 步:本机做的读数据的拓展(造物里的开发副本,只在开着那次做)。 */
+const UPG_DATA = 'v-data', UPG_DATA_NAME = 'Upgrade smoke: data reader'
+const dayKey = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
+/** 闪卡另存的那份 JSON:旧格式 / 新格式(换到 cmd 时改成新格式;lastNudgeDate 设成今天,闪卡今天不再写这份)。 */
+const fcJson = (shape) => JSON.stringify(shape === 'new' ? { settings: { dailyLimit: 20 }, lastNudgeDate: dayKey() } : { settings: { limit: 20 }, lastNudgeDate: dayKey() })
+/** 汇总信(第 2 期第 2 步)认标题;第 1 期按原插件那封认正文里的版本号。 */
+const isSummary = (l) => /核对了上面的拓展|Add-ons checked after/.test(l.title)
 const GENERATE_CMD = 'amadeus:flashcards:flashcards-generate'
 
 const fcSources = () => ({
@@ -1551,7 +1573,11 @@ ctx.base.menu({ has: ${J(UPG_MENU_ITEM)} }).add({ id: 'bad', label: ${J(UPG_BAD)
   const udDev = path.join(home, 'userdata-dev')
   fs.mkdirSync(udDev, { recursive: true })
   fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
-  return { udDev, fcDir, realExtend, onFc: noop ? UPG_ON_FC.filter((id) => id !== UPG.ACCT_DECL) : UPG_ON_FC }
+  // 第 2 期第 2 步:闪卡另存的那份 JSON(旧格式);读数据的拓展是本机做的,在台架里走造物流程现做(见 upgradeHalf)
+  const jsonFile = path.join(home, 'plugins-data', 'flashcards.json')
+  fs.mkdirSync(path.dirname(jsonFile), { recursive: true })
+  fs.writeFileSync(jsonFile, fcJson('old'))
+  return { udDev, fcDir, realExtend, jsonFile, onFc: noop ? UPG_ON_FC.filter((id) => id !== UPG.ACCT_DECL) : UPG_ON_FC }
 }
 
 /** 设置浮窗里打开某个插件的详情页(从列表点进去)。 */
@@ -1602,7 +1628,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
   })
   writeShellConfig(fx.udDev, stub.url, addonsOn)
   const verRe = (ver) => new RegExp(`(^|[^\\d.])${ver.replace(/\./g, '\\.')}([^\\d.]|$)`)
-  const lettersFor = (ver) => letters.filter((l) => l.sender === 'plugin:flashcards' && verRe(ver).test(l.body))
+  const lettersFor = (ver) => letters.filter((l) => l.sender === 'plugin:flashcards' && verRe(ver).test(isSummary(l) ? l.title : l.body))
   const letterWait = expectOn && !noop ? 10000 : 3000
   const snap = { label, addonsOn, noop, versions: Object.fromEntries(Object.entries(vers).map(([k, x]) => [k, x.version])), realExtend: fx.realExtend, onFc: fx.onFc }
   const shot = (page, name) => page.screenshot({ path: path.join(OUT, `upgrade-${label}-${name}.png`) }).catch(() => {})
@@ -1644,6 +1670,11 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
       return { flipped, view: cnt(f1.flip, UPG.VIEW) - cnt(f0.flip, UPG.VIEW), req: cnt(f1.flip, UPG.VIEW_REQ) - cnt(f0.flip, UPG.VIEW_REQ), rate: await inView(`[data-v-rate="${UPG.VIEW}"]`) }
     }
     const hdrs = async () => ({ view: await inView(`[data-v-hdr="${UPG.VIEW}"]`), req: await inView(`[data-v-hdr="${UPG.VIEW_REQ}"]`), fcHdr: await inView('.fc-hdr'), fcHead: await inView('.fc-head') })
+    /** 第 2 期第 1 步:主窗 localStorage 里闪卡「拓展面」的快照、几个拓展「上次体检」的记录(原样 JSON;读不出来 = 'unreadable')。 */
+    const records = () => win.evaluate(([surfaceKey, checkedPrefix, ids]) => {
+      const read = (k) => { const raw = localStorage.getItem(k); if (raw == null) return null; try { return JSON.parse(raw) } catch { return 'unreadable' } }
+      return { surface: read(surfaceKey), checked: Object.fromEntries(ids.map((id) => [id, read(checkedPrefix + id)])) }
+    }, [SURFACE_KEY, CHECKED_PREFIX, UPG_ON_FC])
     // 设置浮窗:同一个一直开着(点「重新加载」用);fresh = 关掉重开(锚点的打开次数记在 localStorage,浮窗不跟着重新体检)
     const settings = async (fresh = false) => {
       if (fl && fresh) { await fl.close().catch(() => {}); fl = null; await win.waitForTimeout(400) }
@@ -1664,6 +1695,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
       const codeChanged = next.code !== current.code
       if (await win.locator(FC_HOST).count()) await closeReview() // 别让重载拆掉开着的复习台(那次卸载会按旧登记记一笔打开次数)
       const before = await sm()
+      if (key === 'cmd' && expectOn && !noop) fs.writeFileSync(fx.jsonFile, fcJson('new')) // 原插件新版把自己那份 JSON 改了格式(V17)
       writeFlashcards(fx.fcDir, next)
       await clickPluginReload(await settings())
       const follow = expectOn ? fx.onFc : []
@@ -1694,11 +1726,72 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await closeReview()
     snap.p0.rows = await rows('flashcards', UPG_ON_FC)
     snap.p0.letters = letters.length
+    snap.p0.rec = await records()
+
+    // ── 第 2 期第 2 步(V17):本机做的读数据的拓展(造物 → 在 Forsion 中加载;只在开着那次做)。它接在「打开复习台」后面读 settings.limit;
+    //    __dataProbe 让台架直接读一次(主窗那个实例)
+    const D = snap.data = { made: false }
+    const dataRow = async () => (await rows('flashcards', [UPG_DATA]))?.[UPG_DATA] ?? null
+    const dataProbe = () => win.evaluate(() => (globalThis.__dataProbe ? globalThis.__dataProbe() : 'no-probe'))
+    if (expectOn) {
+      try {
+        const made = await win.evaluate(() => window.tangu.productsCreate('upgrade-data-reader'))
+        fs.writeFileSync(path.join(made.dir, 'manifest.json'), JSON.stringify({ id: UPG_DATA, name: UPG_DATA_NAME, version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards' } }))
+        fs.writeFileSync(path.join(made.dir, 'main.js'), `${COUNTER(UPG_DATA)}const s = globalThis.__addonSmoke; const v = s.v || (s.v = { ver: {}, open: {}, act: {}, ach: {}, flip: {}, acct: {}, menu: {} })
+v.data = v.data || []
+const read = () => ctx.base.data.read().then((d) => String(d && d.settings ? d.settings.limit : 'none'), (e) => 'error:' + (e && e.code) + ':' + (e && e.reason))
+globalThis.__dataProbe = read
+ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter || 0) + 1; return read().then((x) => { v.data.push(x) }) })
+`)
+        const prod = await win.evaluate((dir) => window.tangu.productsEnsure(dir), made.dir)
+        await win.evaluate((id) => window.tangu.productsUpdate(id, { devLoad: true }), prod.id)
+        D.made = await waitFor(async () => cnt((await sm()).up, UPG_DATA) > 0, 20000)
+      } catch (e) { D.err = String(e && e.message) }
+      D.open = await runOpen()
+      await closeReview()
+      await waitFor(async () => ((await vOf()).data || []).length > 0, 5000)
+      D.base = { data: (await vOf()).data || [], probe: await dataProbe(), row: await dataRow() }
+      await win.waitForTimeout(1000) // 读过的字段落盘、上次体检记下这个拓展
+    }
 
     // ── cmd:命令改名 + 只改标题(检查第 6 条)
     const A = snap.A = { reload: await reloadTo('cmd') }
+    if (expectOn) await waitFor(async () => cnt((await sm()).up, UPG_DATA) >= 2, 15000) // 读数据的拓展跟着闪卡重起了
     if (expectOn) await waitFor(() => lettersFor(vers.cmd.version).length > 0, letterWait)
     A.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || noop || r[UPG.RENAME]?.state === 'mismatch')
+    const Dc = D.cmd = {}
+    if (expectOn) {
+      Dc.row = (await rowsUntil('flashcards', [UPG_DATA], (r) => noop || r[UPG_DATA]?.state === 'data-changed'))?.[UPG_DATA] ?? null
+      Dc.button = await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).count()
+      await fl.locator(`[data-setting-anchor="plugin-addon:${UPG_DATA}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+      // 交付自查的截图(亮 / 暗各一张;不判):「拓展」一节里「数据格式变了 · 等你确认」那一行和「仍然启用」
+      if (label === 'on') {
+        const section = () => fl.locator('[data-plugin-addons]').first()
+        await section().screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-light.png') }).catch(() => {})
+        // 暗色:照用户在外观里选「深色」那样写明暗偏好、重载设置窗(这个窗口的偏好不跟系统),拍完原样改回
+        const prev = await fl.evaluate(() => [localStorage.getItem('forsion_theme_pref'), localStorage.getItem('forsion_theme')])
+        const setPref = (pair) => fl.evaluate(([p, m]) => {
+          for (const [k, v] of [['forsion_theme_pref', p], ['forsion_theme', m]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v) }
+        }, pair)
+        try {
+          await setPref(['dark', 'dark'])
+          await fl.reload()
+          await openPluginDetail(fl, 'flashcards')
+          await waitFor(async () => (await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).count()) === 1, 8000)
+          await fl.locator(`[data-setting-anchor="plugin-addon:${UPG_DATA}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+          await fl.waitForTimeout(600)
+          await section().screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-dark.png') }).catch(() => {})
+        } finally {
+          await setPref(prev)
+          await fl.reload().catch(() => {})
+          await openPluginDetail(fl, 'flashcards').catch(() => {})
+          await waitFor(async () => (await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).count()) === 1, 8000)
+        }
+      }
+      Dc.probe = await dataProbe()
+      Dc.json = fs.readFileSync(fx.jsonFile, 'utf8')
+      Dc.after0 = (await vOf()).dataAfter || 0
+    }
     await shot(fl, 'cmd-settings')
     await win.bringToFront().catch(() => {})
     A.palette = await paletteRows(win)
@@ -1706,8 +1799,23 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await closeReview()
     await win.waitForTimeout(1500) // 再等一等:有第二封就数得到
     A.letters = lettersFor(vers.cmd.version)
+    A.rec = await records()
+    if (expectOn) {
+      const v1 = await vOf()
+      Dc.after1 = v1.dataAfter || 0
+      Dc.lastData = (v1.data || []).slice(-1)[0] ?? null
+      // 点「仍然启用」(设置浮窗里点的 → 写在浮窗;主窗经 storage 事件跟上)
+      if (Dc.button) await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).first().click().catch(() => {})
+      Dc.rowAfter = (await rowsUntil('flashcards', [UPG_DATA], (r) => !!r[UPG_DATA] && !r[UPG_DATA].state))?.[UPG_DATA] ?? null
+      await waitFor(async () => (await dataProbe()) !== 'error:addon-data-denied:data-changed', 5000)
+      Dc.probeAfter = await dataProbe()
+      Dc.jsonAfter = fs.readFileSync(fx.jsonFile, 'utf8')
+      Dc.ok = await win.evaluate((k) => localStorage.getItem(k), `forsion.pluginAddons.dataOk.v1.${UPG_DATA}`)
+      await shot(fl, 'cmd-data-confirmed')
+    }
     A.back = { reload: await reloadTo('base') }
     A.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || !r[UPG.RENAME]?.state)
+    A.back.rec = await records()
     A.back.open = await runOpen()
     await closeReview()
     A.back.letters = letters.length
@@ -1756,6 +1864,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await closeReview()
     await win.waitForTimeout(1000)
     B.letters = lettersFor(vers.event.version).length
+    B.rec = await records()
     B.back = { reload: await reloadTo('base') }
     B.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || (!r[UPG.SIG_OPT]?.state && !r[UPG.SIG_REQ]?.state))
     B.back.open = await runOpen()
@@ -1782,8 +1891,10 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     G.open = await runOpen()
     await closeReview()
     G.letters = lettersFor(vers.event.version).length
+    G.rec = await records()
     B.final = { reload: await reloadTo('base') }
     B.final.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || UPG_ON_FC.every((id) => !r[id]?.state))
+    B.final.rec = await records()
 
     // ── 菜单(检查第 5 条菜单那一路):拓展加的那一项点了异步出错,1 分钟内 3 次
     const M = snap.menu = { menus: [] }
@@ -1873,9 +1984,10 @@ function judgeUpgradeOn(s) {
   check(`V3 只改了标题的换版放行:命令面板里「打开复习台」是新标题、「从当前笔记生成卡组」换成了 flashcards-generate;挂在「打开复习台」上的「${N[UPG.TITLE]}」没有标签、那一步照跑`,
     !!openRow && openRow.title.includes('打开复习台(新版)') && !A.palette[NOTE_CMD] && !!A.palette[GENERATE_CMD] && !!A.rows?.[UPG.TITLE] && !A.rows[UPG.TITLE].state && A.open.title === 1,
     JSON.stringify({ palette: A.palette, title: A.rows?.[UPG.TITLE], open: A.open }))
-  check(`V4 收件箱恰好一封信:发件人是闪卡,信里写着 ${cmd} 和「${N[UPG.RENAME]}」没对上,不提照常的那几个`,
-    A.letters.length === 1 && A.letters[0].body.includes(N[UPG.RENAME]) && !A.letters[0].body.includes(N[UPG.TITLE]) && !A.letters[0].body.includes(N[UPG.SIG_REQ]),
-    JSON.stringify(A.letters))
+  check(`V4 收件箱恰好一封信,是这一次换版的汇总(第 2 期第 2 步:换版这一轮让位给汇总,同一结果不再单发第 1 期那封「有拓展对不上」):发件人是闪卡、标题写着 ${cmd}`,
+    A.letters.length === 1 && isSummary(A.letters[0]) && A.letters[0].title.includes(cmd) && A.letters[0].sender === 'plugin:flashcards'
+      && !s.letters.some((l) => !isSummary(l) && versionIn(l.body, cmd)),
+    JSON.stringify(A.letters.map((l) => [l.sender, l.title])))
   check(`V5 退回旧版 ${base}:「${N[UPG.RENAME]}」自动恢复(设置里没有标签、接在「打开复习台」后面那一步又跑了);没有新信`,
     A.rows?.[UPG.RENAME]?.state === 'mismatch' && A.back.reload.ok && noRowState(A.back.rows, ON) && A.back.open.rename === 1 && A.back.open.title === 1
       && A.back.letters === A.letters.length && A.letters.length === 1,
@@ -1912,9 +2024,9 @@ function judgeUpgradeOn(s) {
       && noRowState(G.rowsAfter, ON) && G.open.sigReq === 1 && G.letters === 1,
     JSON.stringify({ rows: G.rows && [G.rows[UPG.SIG_OPT]?.state, G.rows[UPG.SIG_REQ]?.state], rated: G.rated, lines: G.lines, lineCount: G.lineCount, act: G.act, ach: G.ach, after: G.rowsAfter && ON.map((id) => G.rowsAfter[id]?.state ?? 'none'), open: G.open, letters: [G.lettersBefore, G.letters] }))
   const fcLetters = s.letters.filter((l) => l.sender === 'plugin:flashcards')
-  check(`V12 全程收件箱一共 3 封(${cmd} / ${cls} / ${event} 各一封),旧版 ${base} 下一封没有;最后退回旧版后设置里没有标签`,
-    s.letters.length === 3 && fcLetters.length === 3 && [cmd, cls, event].every((x) => fcLetters.filter((l) => versionIn(l.body, x)).length === 1)
-      && !fcLetters.some((l) => versionIn(l.body, base)) && B.final.reload.ok && noRowState(B.final.rows, ON),
+  check(`V12 全程收件箱一共 3 封(${cmd} 那封是汇总,${cls} / ${event} 各一封第 1 期那封),旧版 ${base} 下一封没有;最后退回旧版后设置里没有标签`,
+    s.letters.length === 3 && fcLetters.length === 3 && [cmd, cls, event].every((x) => fcLetters.filter((l) => versionIn(isSummary(l) ? l.title : l.body, x)).length === 1)
+      && !fcLetters.some((l) => versionIn(isSummary(l) ? l.title : l.body, base)) && B.final.reload.ok && noRowState(B.final.rows, ON),
     JSON.stringify({ letters: s.letters.map((l) => [l.sender, l.title, l.body.slice(0, 160)]), final: B.final.rows && ON.map((id) => B.final.rows[id]?.state ?? 'none') }))
   const M = s.menu
   check(`V13 检查第 5 条(菜单那一路):拓展往原插件菜单里加的「${UPG_BAD}」点了异步出错 3 次 → 只停这个拓展:通知一次「已暂停」,设置里那一行「已暂停 · 连续出错」、开关仍开着、「最近的错：menu boom 3」、看报错里是这三次;菜单里它那一项没了,另一个拓展的「${UPG_GOOD}」和原插件自己的那一项照常、点了都跑;原插件和另一个拓展没重起`,
@@ -1932,6 +2044,65 @@ function judgeUpgradeOn(s) {
       && acct[UPG.ACCT_DECL]?.hasBase && acct[UPG.ACCT_DECL].hasAccount && acct[UPG.ACCT_DECL].request === false
       && acct[UPG.MENU_BASE]?.hasAccount === true && acct[UPG.MENU_BASE].request === true,
     JSON.stringify({ extend: ext && [ext.version, ext.blocked, ext.hasCode], acct }))
+  judgeRecordsOn(s)
+  judgeCheckupOn(s)
+}
+
+/** 第 2 期第 2 步(V17 / V18):数据格式变了 · 等你确认的真窗口那一路;换版汇总信的内容。 */
+function judgeCheckupOn(s) {
+  const { base, cmd } = s.versions
+  const D = s.data || {}, Dc = D.cmd || {}
+  const shape = (raw) => { try { const j = JSON.parse(raw); return j.settings && j.settings.dailyLimit === 20 && !('limit' in j.settings) } catch { return false } }
+  const okRec = (() => { try { return JSON.parse(Dc.ok || 'null') } catch { return null } })()
+  check(`V17 第 2 期第 2 步(检查第 6 条「数据格式变了」,真窗口):本机做的拓展「${UPG_DATA_NAME}」在 ${base} 读到 settings.limit = 20;换到 ${cmd}、闪卡那份 JSON 改成新格式后 —— 设置里那一行「数据格式变了 · 等你确认」、写明「settings.limit」没了、有「仍然启用」;它读 JSON 被拒(data-changed),接在「打开复习台」后面那一步照跑;点「仍然启用」后标签没了、读得到新格式(limit 没了)、确认按 ${cmd} 落盘;那份 JSON 全程没被改过`,
+    !!D.made && (D.base?.data || []).includes('20') && D.base?.probe === '20' && !!D.base?.row && !D.base.row.state
+      && Dc.row?.state === 'data-changed' && (Dc.row.line || '').includes('「settings.limit」没了') && Dc.button === 1
+      && Dc.probe === 'error:addon-data-denied:data-changed' && Dc.after1 === Dc.after0 + 1 && Dc.lastData === 'error:addon-data-denied:data-changed'
+      && !!Dc.rowAfter && !Dc.rowAfter.state && Dc.probeAfter === 'undefined' && !!okRec?.versions?.[cmd]
+      && shape(Dc.json) && Dc.jsonAfter === Dc.json,
+    JSON.stringify({ made: D.made, err: D.err, base: D.base, row: Dc.row, button: Dc.button, probe: Dc.probe, after: [Dc.after0, Dc.after1], lastData: Dc.lastData, rowAfter: Dc.rowAfter, probeAfter: Dc.probeAfter, ok: okRec, json: [Dc.json, Dc.jsonAfter === Dc.json] }))
+  const L = s.A.letters[0]
+  const body = L?.body || ''
+  check(`V18 第 2 期第 2 步:换版汇总信按 4.5 的类带名字 ——「从 ${base} 换到 ${cmd}」;「${UPG_NAME[UPG.RENAME]}」在「没对上，已暂停」、「${UPG_DATA_NAME}」在「读的数据格式变了，等你确认」,还有「照常」的那几个;末尾一句指到「设置 › 插件」`,
+    !!L && isSummary(L) && body.includes(`从 ${base} 换到 ${cmd}：`) && body.includes(`1 个没对上，已暂停（「${UPG_NAME[UPG.RENAME]}」）`)
+      && body.includes(`1 个读的数据格式变了，等你确认（「${UPG_DATA_NAME}」）`) && /\d+ 个照常（/.test(body) && body.includes('设置 › 插件'),
+    JSON.stringify({ title: L?.title, body }))
+  if (L) console.log(`NOTE  汇总信原文:${L.title} | ${body.replace(/\n+/g, ' / ')}`)
+}
+
+/** 第 2 期第 1 步(V15 / V16):主窗 localStorage 里按版本落盘的那两份。 */
+function judgeRecordsOn(s) {
+  const { base, cmd, cls, event } = s.versions
+  const ver = (rec, v) => (rec?.surface?.versions || []).find((x) => x.version === v) || null
+  const order = (rec) => (rec?.surface?.versions || []).map((x) => x.version)
+  const has = (snap, kind, name) => !!snap && Array.isArray(snap[kind]) && snap[kind].includes(name)
+  const names = (snap) => snap && { commands: snap.commands, views: snap.views, events: snap.events, logged: snap.logged }
+  const SHAPE = ['commands', 'events', 'first', 'incomplete', 'late', 'logged', 'seen', 'version', 'views']
+  const strs = (list) => Array.isArray(list) && list.every((n) => typeof n === 'string' && n.length < 80)
+  const namesOnly = (rec) => rec?.surface?.v === 1 && rec.surface.packageId === 'flashcards' && (rec.surface.versions || []).every((x) =>
+    JSON.stringify(Object.keys(x).sort()) === JSON.stringify(SHAPE) && ['commands', 'views', 'events', 'logged'].every((k) => strs(x[k]))
+      && strs(x.late?.commands) && strs(x.late?.views) && x.incomplete.length === 0)
+  const p0 = s.p0.rec, A = s.A.rec, Ab = s.A.back.rec, B = s.B.rec, G = s.B.again.rec, F = s.B.final.rec
+  const b0 = ver(p0, base), aBase = ver(A, base), aCmd = ver(A, cmd), eBase = ver(B, base), eEvent = ver(B, event), gEvent = ver(G, event)
+  check(`V15 第 2 期第 1 步:原插件的「拓展面」按版本落盘(只记名字)—— 旧版 ${base} 起来就有一份(命令 flashcards-open / flashcards-from-note、视图 review、声明的活动 review);换到 ${cmd} 后两版都在:新版是 flashcards-generate、没有 flashcards-from-note,旧版那份没被改;退回旧版那一版挪到最新;${event} 那份没有声明 review,做完一轮复习后「这一版记过」里有 review;全程最多 3 个版本(最久没见过的 ${cmd} 被丢掉)`,
+    namesOnly(p0) && namesOnly(A) && namesOnly(F)
+      && JSON.stringify(order(p0)) === JSON.stringify([base]) && has(b0, 'commands', 'flashcards-open') && has(b0, 'commands', 'flashcards-from-note') && has(b0, 'views', 'review') && has(b0, 'events', 'review')
+      && JSON.stringify(order(A)) === JSON.stringify([base, cmd]) && JSON.stringify(names(aBase)) === JSON.stringify(names(b0))
+      && has(aCmd, 'commands', 'flashcards-generate') && has(aCmd, 'commands', 'flashcards-open') && !has(aCmd, 'commands', 'flashcards-from-note') && has(aCmd, 'views', 'review')
+      && JSON.stringify(order(Ab)) === JSON.stringify([cmd, base])
+      && has(eBase, 'events', 'review') && !!eEvent && !has(eEvent, 'events', 'review') && !has(eEvent, 'logged', 'review')
+      && has(gEvent, 'logged', 'review') && !has(gEvent, 'events', 'review')
+      && order(F).length === 3 && order(F)[2] === base && !order(F).includes(cmd) && order(F).includes(cls) && order(F).includes(event),
+    JSON.stringify({ p0: p0?.surface, cmd: order(A), cmdSnap: aCmd && { commands: aCmd.commands, views: aCmd.views }, back: order(Ab), event: eEvent && { events: eEvent.events, logged: eEvent.logged }, again: gEvent && { logged: gEvent.logged }, final: order(F) }).slice(0, 1500))
+  const ck = (rec, id) => rec?.checked?.[id] || null
+  const is = (c, v, state) => !!c && c.v === 1 && c.base === 'flashcards' && c.baseVersion === v && c.addonVersion === '0.1.0' && c.state === state
+  check(`V16 第 2 期第 1 步:每个拓展「上次体检」记下原插件的版本和整体状态(主窗写)—— 旧版 ${base} 下「${UPG_NAME[UPG.RENAME]}」running;换到 ${cmd} 后它记 mismatch、只改标题那个记 running;退回旧版又是 ${base} · running;换到 ${event} 后可有可无的那个 partial、必需的 mismatch,做完一轮复习两个都回到 running`,
+    is(ck(p0, UPG.RENAME), base, 'running') && is(ck(p0, UPG.TITLE), base, 'running')
+      && is(ck(A, UPG.RENAME), cmd, 'mismatch') && is(ck(A, UPG.TITLE), cmd, 'running')
+      && is(ck(Ab, UPG.RENAME), base, 'running')
+      && is(ck(B, UPG.SIG_OPT), event, 'partial') && is(ck(B, UPG.SIG_REQ), event, 'mismatch')
+      && is(ck(G, UPG.SIG_OPT), event, 'running') && is(ck(G, UPG.SIG_REQ), event, 'running'),
+    JSON.stringify({ p0: p0?.checked, cmd: A?.checked && [ck(A, UPG.RENAME), ck(A, UPG.TITLE)], back: ck(Ab, UPG.RENAME), event: B?.checked && [ck(B, UPG.SIG_OPT), ck(B, UPG.SIG_REQ)], again: G?.checked && [ck(G, UPG.SIG_OPT), ck(G, UPG.SIG_REQ)] }).slice(0, 1500))
 }
 
 function judgeUpgradeOff(s) {
@@ -1960,9 +2131,1238 @@ function judgeUpgradeOff(s) {
   check('VO5 关着:原插件的菜单原样(只有它自己那一项),点了照跑;没有停住的记录',
     M.menus.length === 3 && M.menus.every((t) => JSON.stringify(t) === JSON.stringify([UPG_MENU_ITEM])) && M.base === 1 && M.badRuns === 0 && M.hold == null,
     JSON.stringify({ menus: M.menus, base: M.base, badRuns: M.badRuns, hold: M.hold }))
-  check('VO6 关着:全程收件箱一封信都没有;localStorage 里没有拓展的记录(forsion.pluginAddons.* / forsion.addonAnchors.*);闪卡详情页没有「拓展」一节',
+  check('VO6 关着:全程收件箱一封信都没有;localStorage 里没有拓展的记录(forsion.pluginAddons.* / forsion.addonAnchors.*,含第 2 期的拓展面快照、上次体检);闪卡详情页没有「拓展」一节',
     s.letters.length === 0 && s.lsKeys.length === 0 && s.section === 0,
     JSON.stringify({ letters: s.letters.length, lsKeys: s.lsKeys, section: s.section }))
+}
+
+// ──────────────── 第 2 期第 3 步:换版前先查 + 「有拓展对不上时先别更新」(V19–V24 / VO7,2026-12-09;`--only upgrade` 或 `--only preswap`)────────────────
+// 这一段走真的商店自动更新那条路,不走「设置里重新加载」:隔离 home 里商店更新器只记着闪卡那一项(装着旧版、自动更新开着),
+//   配置里的云端地址指向本段起的一个假商店(/api/market/items、/install、zip 包,新版的文件 + 一份 CHANGELOG.md);
+//   起应用 → 照「检查更新」那样调 market:checkUpdates → 更新器真的下载、校验、暂存 → 主窗换版前核对;
+//   关掉再起 → 主进程 init() 在窗口起来之前换上(或挡着)。
+//   闪卡的新版和 V 段同一套现生成:event = 清单里去掉声明过的活动 review(听它的两个拓展:必需的会停、可有可无的少一处);
+//   cmd = 命令改名(清单里没有命令,换版前查不出来,只能换上后才知道)。每个场景一份新 home、一个假商店(只听本机回环,商店条目 id 是假的)。
+//   V19 开关关:预告信(恰好一封、带名字 / 原因 / 换上后才知道的处数 / 这一版的更新说明)+ 设置页那行提示、开关在且关着、state.json 没挡;
+//   V20 重启:换上了;听 review 的必需那条「已暂停 · 没对上」;这次运行只有一封汇总信,预告信没再发;那行提示没了。
+//   V21 开关开(state.json 里用户早先开过):挡下(state.json 记了 addonHold:版本、拓展、原因)、信写「先没换上」、提示带「仍然更新」;
+//       设置里把开关拨掉 → 主进程放掉;再拨开 → 主窗重新核对、又挡下。亮 / 暗截图。
+//   V22 重启:没换上(闪卡还是旧版、state.json 还是 staged),提示还在、没有新信。
+//   V23 点「仍然更新」→ state.json 记 addonHoldWaived、提示回到「下次启动换上」;再重启 → 换上、一封汇总信。
+//   V24 新版没有任何肯定对不上(cmd 那版,开关开着):不发预告信、没有提示、不挡;重启照常换上(换上后的体检照第 2 步)。
+//   VO7 插件拓展开关关着(其余同 V21):一封信都没有、没有这一段的本机记录、state.json 不挡;重启照常换上。
+// 负对照(源码级,不在本脚本里):把 electron/marketPluginUpdates.ts 的 addonHeld 改成恒 false(主进程无视落盘的「先别换」)、重建,
+//   `--only preswap --preswap held` 应 V22 红(重启就换上了);改回逐字节一致再重建。`--preswap a,b` 只跑点名的场景(vo,off,held,clean)。
+const MARKET_ID = 'smoke-store-flashcards'
+const PRESWAP_TITLE = /有拓展会停|先没换上|will stop when|is on hold/
+/** 商店更新器只记着闪卡装着旧版(没有暂存);`extra` = 用户早先的选择(「有拓展对不上时先别更新」)。 */
+const seedMarket = (home, from, extra = {}) => {
+  const root = path.join(home, '.market-updates')
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, 'state.json'), JSON.stringify({ autoUpdateAll: true, items: [{ id: MARKET_ID, name: '记忆闪卡', type: 'amadeus-plugin', slug: 'flashcards', phase: 'current', autoUpdate: true, installedVersion: from.version, ...extra }] }, null, 2))
+}
+/** 假商店:只卖闪卡这一个条目的新版(zip,文件在包根)。 */
+async function startMarketStub(from, to) {
+  const JSZip = require('jszip')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-pkg-'))
+  writeFlashcards(tmp, to)
+  fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), `# Changelog\n\n## ${to.version}\n\n- Smoke ${to.kind}: the review activity is now reported by the scheduler.\n\n## ${from.version}\n\n- Older notes\n`)
+  const zip = new JSZip()
+  const add = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name
+      if (e.isDirectory()) add(path.join(dir, e.name), r)
+      else if (e.isFile()) zip.file(r, fs.readFileSync(path.join(dir, e.name)))
+    }
+  }
+  add(tmp, '')
+  const pkg = await zip.generateAsync({ type: 'nodebuffer' })
+  fs.rmSync(tmp, { recursive: true, force: true })
+  const hits = []
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x')
+    hits.push(u.pathname)
+    const item = { id: MARKET_ID, name: '记忆闪卡', type: 'amadeus-plugin', installSlug: 'flashcards', latestVersion: to.version }
+    const json = (v) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)) }
+    if (u.pathname === '/api/market/items') return json({ items: [item] })
+    if (u.pathname === `/api/market/items/${MARKET_ID}`) return json({ ...item, rawApprovedVersion: null })
+    if (u.pathname === `/api/market/items/${MARKET_ID}/install`) return json({ type: 'amadeus-plugin', installSlug: 'flashcards', downloadUrl: `${url}/pkg/flashcards-${to.version}.zip`, source: 'zip', version: to.version })
+    if (u.pathname === `/pkg/flashcards-${to.version}.zip`) { res.writeHead(200, { 'content-type': 'application/zip', 'content-length': pkg.length }); return res.end(pkg) }
+    res.writeHead(404); res.end()
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${server.address().port}`
+  return { url, hits, close: () => server.close() }
+}
+const marketState = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, '.market-updates', 'state.json'), 'utf8')).items.find((x) => x.id === MARKET_ID) || null } catch { return 'unreadable' } }
+const installedFc = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version } catch { return null } }
+
+async function preswapScenario(root, { addonsOn, label, staged, hold }) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  const src = fcSources()
+  const vers = { base: fcVariant(src, 'base', false), [staged]: fcVariant(src, staged, false) }
+  const fx = writeUpgradeFixture(home, root, vers.base, false)
+  seedMarket(home, vers.base, hold ? { holdOnAddonMismatch: true } : {})
+  const market = await startMarketStub(vers.base, vers[staged])
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? '') })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  writeShellConfig(fx.udDev, stub.url, addonsOn, { cloudUrl: market.url })
+  const out = { label, staged, versions: { base: vers.base.version, staged: vers[staged].version }, runs: [], marketHits: market.hits }
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `preswap-${label}-${name}.png`) }).catch(() => {})
+  let app = null
+  /** 起一次:等这一轮(预告信 / 汇总信 / 提示)落定,读设置页那行提示和开关、state.json、本机记录。`act(fl, run)` 在读完之后做点什么。 */
+  const once = async (name, { waitLetter, act, fetch } = {}) => {
+    const n0 = letters.length
+    const run = await launch(root, home, stub)
+    app = run.app
+    const { win } = run
+    const r = { name, installed: installedFc(home), market0: marketState(home) }
+    if (fetch) {
+      // 照「检查更新」那样:更新器真的去假商店下载、校验、暂存新版
+      r.check = await win.evaluate(() => window.tangu.marketCheckUpdates().then(() => 'ok', (e) => String(e && e.message || e)))
+      r.staged = await waitFor(() => { const m = marketState(home); return !!m && m.pendingVersion === vers[staged].version }, 15000)
+    }
+    if (waitLetter) await waitFor(() => letters.slice(n0).some(waitLetter), 25000, 300)
+    else await win.waitForTimeout(9000)
+    const fl = await openSettings(app, win, 'amadeus-plugins')
+    fl.on('dialog', (d) => { void d.accept() })
+    const detail = await openPluginDetail(fl, 'flashcards')
+    const read = () => fl.evaluate(() => {
+      const n = document.querySelector('[data-addon-preswap]')
+      const sw = document.querySelector('[data-addon-hold-updates]')
+      return {
+        section: document.querySelectorAll('[data-plugin-addons]').length,
+        notice: n ? (n.textContent || '').replace(/\s+/g, ' ').trim() : null,
+        held: !!n && n.hasAttribute('data-addon-preswap-held'),
+        button: document.querySelectorAll('[data-addon-update-anyway]').length,
+        switch: sw ? sw.getAttribute('aria-checked') : null,
+      }
+    })
+    await waitFor(async () => { const x = await read(); return !addonsOn || x.section > 0 }, 8000)
+    r.detail = detail
+    r.ui = await read()
+    r.rows = await readAddonRows(fl, [UPG.SIG_REQ, UPG.SIG_OPT, UPG.RENAME])
+    r.ls = await win.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('forsion.pluginAddons.preswap')).map((k) => [k, localStorage.getItem(k)]))
+    r.market = marketState(home)
+    if (act) await act(fl, r, read, win)
+    r.letters = letters.slice(n0)
+    r.marketEnd = marketState(home)
+    out.runs.push(r)
+    await app.close().catch(() => {})
+    app = null
+    return r
+  }
+  try {
+    const isPre = (l) => PRESWAP_TITLE.test(l.title)
+    if (label === 'off' || label === 'held' || label === 'vo') {
+      await once('first', {
+        fetch: true,
+        waitLetter: label === 'vo' ? null : isPre,
+        act: label === 'held' ? async (fl, r, read) => {
+          const section = () => fl.locator('[data-plugin-addons]').first()
+          await fl.locator('[data-addon-preswap]').first().scrollIntoViewIfNeeded().catch(() => {})
+          await fl.waitForTimeout(500)
+          const pair = async (file) => {
+            await fl.locator('[data-addon-preswap]').first().screenshot({ path: path.join(OUT, `preswap-held-notice-${file}.png`) }).catch(() => {})
+            await section().screenshot({ path: path.join(OUT, `preswap-held-section-${file}.png`) }).catch(() => {})
+          }
+          await pair('light')
+          // 暗色:照用户在外观里选「深色」那样写明暗偏好、重载设置窗,拍完原样改回
+          const prev = await fl.evaluate(() => [localStorage.getItem('forsion_theme_pref'), localStorage.getItem('forsion_theme')])
+          const setPref = (p) => fl.evaluate(([a, b]) => { for (const [k, v] of [['forsion_theme_pref', a], ['forsion_theme', b]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v) } }, p)
+          try {
+            await setPref(['dark', 'dark']); await fl.reload(); await openPluginDetail(fl, 'flashcards')
+            await waitFor(async () => (await fl.locator('[data-addon-preswap]').count()) === 1, 8000)
+            await fl.locator('[data-addon-preswap]').first().scrollIntoViewIfNeeded().catch(() => {}); await fl.waitForTimeout(600)
+            await pair('dark')
+          } finally { await setPref(prev); await fl.reload().catch(() => {}); await openPluginDetail(fl, 'flashcards') }
+          // 拨掉开关 → 主进程放掉;再拨开 → 主窗重新核对、又挡下
+          const sw = () => fl.locator('[data-addon-hold-updates]').first()
+          await sw().scrollIntoViewIfNeeded().catch(() => {})
+          await sw().click()
+          r.offOk = await waitFor(() => { const m = marketState(home); return !!m && m.holdOnAddonMismatch === false && !m.addonHold }, 8000)
+          // 落盘之后主进程才广播,设置窗跟着重画:等它画出来再读(6 秒内没变就按读到的判)
+          await waitFor(async () => { const x = await read(); return x.switch === 'false' && !x.held }, 6000)
+          r.offUi = await read()
+          await sw().click()
+          r.onOk = await waitFor(() => { const m = marketState(home); return !!m && m.holdOnAddonMismatch === true && m.addonHold?.version === vers[staged].version }, 12000)
+          await waitFor(async () => (await read()).held, 6000)
+          r.onUi = await read()
+        } : undefined,
+      })
+      await once('second', {
+        waitLetter: label === 'held' ? null : (l) => isSummary(l),
+        act: label === 'held' ? async (fl, r, read) => {
+          // 没有「仍然更新」(比如这次启动已经换上了):记下来交给 V22 / V23 判,不在这里跑挂
+          if (!(await fl.locator('[data-addon-update-anyway]').count())) { r.noButton = true; return }
+          await fl.locator('[data-addon-update-anyway]').first().click()
+          r.waived = await waitFor(() => { const m = marketState(home); return !!m && m.addonHoldWaived === vers[staged].version && !m.addonHold }, 8000)
+          await waitFor(async () => !(await read()).held, 6000)
+          r.afterUi = await read()
+          await fl.locator('[data-addon-preswap]').first().screenshot({ path: path.join(OUT, 'preswap-held-after-update-anyway.png') }).catch(() => {})
+        } : undefined,
+      })
+      if (label === 'held') await once('third', { waitLetter: (l) => isSummary(l) })
+    } else if (label === 'clean') {
+      await once('first', { fetch: true })
+      await once('second', { waitLetter: (l) => isSummary(l) })
+    }
+    out.letters = letters
+  } catch (e) {
+    out.error = String(e && e.stack ? e.stack : e)
+  } finally {
+    if (app) await app.close().catch(() => {})
+    try { stub.close() } catch { /* ignore */ }
+    try { market.close() } catch { /* ignore */ }
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+
+function judgePreswap(s) {
+  const P = s.off, H = s.held, C = s.clean, V = s.vo
+  const brief = (r) => r && { check: r.check, staged: r.staged, installed: r.installed, ui: r.ui, rows: r.rows, letters: r.letters?.map((l) => l.title), market: r.market && { phase: r.market.phase, pending: r.market.pendingVersion, hold: r.market.addonHold, pref: r.market.holdOnAddonMismatch, waived: r.market.addonHoldWaived } }
+  const pre = (r) => (r?.letters || []).filter((l) => PRESWAP_TITLE.test(l.title))
+  if (P) {
+    const [a, b] = P.runs
+    const L = pre(a)[0]
+    const { base, staged } = P.versions
+    check(`V19 第 2 期第 3 步(开关关):商店暂存了闪卡 ${staged}(清单去掉了活动 review),还没换上 —— 一封预告信:标题「…换上后，有拓展会停」、「${UPG_NAME[UPG.SIG_REQ]}」会停(它听的活动「review」在新版里没了)、「${UPG_NAME[UPG.SIG_OPT]}」少一处、另有 N 处换上后才知道、带这一版的更新说明;设置页「拓展」一节顶上同样一行(没有「仍然更新」)、「有拓展对不上时先别更新」在且关着;state.json 没挡`,
+      !!a && a.installed === base && pre(a).length === 1 && L.sender === 'plugin:flashcards' && L.title.includes(`的新版 ${staged} 换上后，有拓展会停`)
+        && L.body.includes(`「${UPG_NAME[UPG.SIG_REQ]}」（它听的活动「review」在新版里没了）`) && L.body.includes(`会少一处：「${UPG_NAME[UPG.SIG_OPT]}」`)
+        && /另有 \d+ 处要换上后才知道/.test(L.body) && L.body.includes('这一版的更新说明：Smoke event')
+        && !!a.ui.notice && a.ui.notice.includes(`换上后 1 个拓展会停`) && !a.ui.held && a.ui.button === 0 && a.ui.switch === 'false'
+        && !!a.market && !a.market.addonHold && a.market.pendingVersion === staged,
+      JSON.stringify({ first: brief(a), body: L?.body }))
+    if (L) console.log(`NOTE  预告信原文:${L.title} | ${L.body.replace(/\n+/g, ' / ')}`)
+    check(`V20 重启:主进程在窗口起来之前换上了 ${staged};「${UPG_NAME[UPG.SIG_REQ]}」已暂停 · 没对上;这次运行只有一封汇总信(从 ${base} 换到 ${staged}),预告信没再发;那行提示没了、换版前的结论删了`,
+      !!b && b.installed === staged && b.market?.pendingVersion === undefined && b.rows?.[UPG.SIG_REQ]?.state === 'mismatch'
+        && b.letters.length === 1 && isSummary(b.letters[0]) && b.letters[0].body.includes(`从 ${base} 换到 ${staged}`) && pre(b).length === 0
+        && b.ui.notice === null && b.ls.length === 0,
+      JSON.stringify({ second: brief(b), ls: b?.ls }))
+  }
+  if (H) {
+    const [a, b, c] = H.runs
+    const { base, staged } = H.versions
+    const L = pre(a)[0]
+    check(`V21 开关开着:主窗请主进程把 ${staged} 先别换 —— state.json 记了 addonHold(版本 ${staged}、拓展「${UPG_NAME[UPG.SIG_REQ]}」、原因 event-gone review);信是「…先没换上」并写去哪点「仍然更新」;设置页那行提示同样意思、带「仍然更新」、开关开着;拨掉开关 → 主进程放掉;再拨开 → 又挡下`,
+      !!a && a.installed === base && pre(a).length === 1 && L.title.includes(`的新版 ${staged} 先没换上`) && L.body.includes('点「仍然更新」')
+        && a.market?.addonHold?.version === staged && a.market.addonHold.addons?.length === 1 && a.market.addonHold.addons[0].id === UPG.SIG_REQ
+        && a.market.addonHold.addons[0].reason === 'event-gone' && a.market.addonHold.addons[0].detail === 'review'
+        && a.ui.held && a.ui.button === 1 && a.ui.switch === 'true' && a.ui.notice.includes('先没换上')
+        && a.offOk && a.offUi?.switch === 'false' && !a.offUi?.held && a.offUi?.button === 0 && a.onOk && a.onUi?.held && a.onUi?.button === 1,
+      JSON.stringify({ first: brief(a), body: L?.body, offOk: a?.offOk, offUi: a?.offUi, onOk: a?.onOk, onUi: a?.onUi }))
+    check(`V22 重启:没换上 —— 闪卡还是 ${base}、state.json 里 ${staged} 还在暂存(staged、挡着的那条还在);提示还在、没有新信`,
+      !!b && b.installed === base && b.market?.pendingVersion === staged && b.market?.phase === 'staged' && b.market?.addonHold?.version === staged
+        && b.ui.held && b.ui.button === 1 && pre(b).length === 0 && b.letters.filter(isSummary).length === 0,
+      JSON.stringify({ second: brief(b) }))
+    check(`V23 点「仍然更新」:state.json 记 addonHoldWaived = ${staged}、挡着的那条清掉,提示回到「下次启动换上」(没有按钮);再重启 → 换上了 ${staged},这次运行一封汇总信,预告信没再发`,
+      !!b && b.waived && !!b.afterUi && !b.afterUi.held && b.afterUi.button === 0 && /下次启动换上/.test(b.afterUi.notice || '')
+        && !!c && c.installed === staged && c.market?.pendingVersion === undefined && !c.market?.addonHold && c.market?.addonHoldWaived === undefined && c.market?.holdOnAddonMismatch === true
+        && c.letters.filter(isSummary).length === 1 && pre(c).length === 0,
+      JSON.stringify({ second: { waived: b?.waived, afterUi: b?.afterUi, end: b?.marketEnd }, third: brief(c) }))
+  }
+  if (C) {
+    const [a, b] = C.runs
+    const { base, staged } = C.versions
+    check(`V24 新版 ${staged} 没有任何肯定对不上(命令改名不在清单里,开关开着):不发预告信、没有提示、state.json 不挡;重启照常换上(换上后的体检照第 2 步:汇总信一封,「${UPG_NAME[UPG.RENAME]}」没对上)`,
+      !!a && a.installed === base && pre(a).length === 0 && a.ui.notice === null && a.ui.switch === 'true' && !a.market?.addonHold && a.ls.length === 0
+        && !!b && b.installed === staged && b.letters.filter(isSummary).length === 1 && pre(b).length === 0 && b.rows?.[UPG.RENAME]?.state === 'mismatch',
+      JSON.stringify({ first: brief(a), second: brief(b) }))
+  }
+  if (V) {
+    const [a, b] = V.runs
+    const { base, staged } = V.versions
+    check(`VO7 插件拓展开关关着(state.json 里「先别更新」开着、暂存了去掉活动的 ${staged}):一封信都没有、没有换版前的本机记录、详情页没有「拓展」一节、state.json 不挡;重启照常换上`,
+      !!a && a.installed === base && a.letters.length === 0 && a.ls.length === 0 && a.ui.section === 0 && !a.market?.addonHold
+        && !!b && b.installed === staged && b.letters.length === 0 && b.ls.length === 0,
+      JSON.stringify({ first: brief(a), second: brief(b) }))
+  }
+}
+
+/** 换版前先查这一段:开着的四个场景(V19–V24)+ 插件拓展开关关着的一个(VO7)。 */
+async function preswapSection(root, report) {
+  const r = report.preswap = {}
+  const pick = new Set((arg('preswap') || 'vo,off,held,clean').split(','))
+  if (pick.has('vo')) r.vo = await preswapScenario(root, { addonsOn: false, label: 'vo', staged: 'event', hold: true })
+  if (pick.has('off')) r.off = await preswapScenario(root, { addonsOn: true, label: 'off', staged: 'event', hold: false })
+  if (pick.has('held')) r.held = await preswapScenario(root, { addonsOn: true, label: 'held', staged: 'event', hold: true })
+  if (pick.has('clean')) r.clean = await preswapScenario(root, { addonsOn: true, label: 'clean', staged: 'cmd', hold: true })
+  for (const [k, v] of Object.entries(r)) if (v.error) console.log(`NOTE  preswap ${k} 跑挂了:${v.error.slice(0, 600)}`)
+  judgePreswap(r)
+}
+
+// ──────────────── 第 2 期第 4 步:拓展自带的样例(V25–V32,2026-12-09;`--only upgrade` 或 `--only samples`)────────────────
+// 一个小的原插件「复习间隔」(smoke-interval)+ 叠在它上面、带样例的拓展(都装在 plugins/ 里:手放的 =「我做的」,不是开发副本,会被自动跑样例)。
+//   原插件的命令 interval-review 存一笔 { nextInterval }(1.x 存秒 86400,2.0.0 同名字段改存毫秒 86400000,名字和类型都没变,体检查不出来),
+//   同时写进库里 smoke-interval/next.json。主拓展「下次复习天数」(smoke-interval-days)不读原插件另存的数据(手放的拓展在用户那份里读不到):
+//   next-review-days 读库里那个文件换算成天数。它的样例两条:
+//     ① 对话框:dialogs-probe 弹选文件夹 / confirm / alert / prompt / <input type=file>,期望一律被当场取消、5 秒内回来(V32);
+//     ② write-markers(往工作文件夹、库里的笔记、插件数据各写一个记号,V29)→ 两次 interval-warmup(各等 15 秒,给「正在核对」留出截图时间)
+//        → interval-review → next-review-days,期望 { days: 1 }。
+//   每个场景一份新 home(工作区也指进 home,FORSION_WORKSPACE_DIR)、一个假引擎(收件箱的信记下来)。先起一次(原插件 1.0.0,新装的拓展不跑样例,
+//   体检记下 1.0.0),再改磁盘上的原插件:
+//   V25 ① 换到 2.0.0(毫秒):样例没过 → 拓展「已暂停 · 样例没过」(写明哪条、期望 1、得到 1000)、原插件照常、拓展没起来;汇总信在样例出结果之后才到,
+//       带「样例没过，已暂停」;样例的槽位清空了、用户那份的拓展目录逐字节没变;点「仍然启用」→ 拓展起来、按「拓展版本 @ 原插件版本」落盘;
+//       再起一次 → 照样起来、不重跑、不再发信。亮 / 暗截图(正在核对、没过)。
+//   V26 ② 换到 1.1.0(还是秒):样例过了(2 条)→ 拓展起来、汇总信「照常」;再起一次不重跑。
+//   V27 ③ 样例跑不起来(<home>/samples 是指到别处的软链:清槽位那一步拒绝)→ 照常启用、「样例没法自动检查：沙箱没起来」;软链那头一个文件都没多。
+//   V28 ④ 开发沙箱开着(另一个普通插件)时原插件在这次运行里换版 → 样例照跑、照出结论,两个沙箱同时在、互不顶掉。
+//   V29 (② 那一轮)样例经插件接口写的三样(工作文件夹、库里的笔记、插件数据)都落在 <home>/samples/<包名> 里;用户那份的智库(含 Plugins/)、
+//       工作区、插件数据一个文件不多、一个字节不变(点开头的目录除外:应用自己的缓存);整个 home 里槽位之外找不到记号。
+//   V30 没授权的拓展「偷看」(smoke-interval-peek,样例里读原插件另存的数据):用户那份里读不到(not-local),样例沙箱里也读不到 →
+//       照实判没过(got 是那句拒绝);不按开发副本给「本机做的」。
+//   V31 setup 是异步的拓展(只在沙箱里拖):拖 5 秒的(smoke-interval-slow)等得到 → 照常跑、过了;拖 60 秒的(smoke-interval-stuck)
+//       等不到 → 跑不起来 · 超时,照常启用。
+//   V32 (①②那几轮)样例子进程里的系统对话框、页面 alert / confirm / prompt、<input type=file> 一律当场取消:对话框那条用例过了(5 秒内回来、选文件夹 = null、confirm = false、文件框收到一次 cancel)。
+// 负对照(源码级,不在本脚本里):把 shared/addonSamples.ts 的 compareAddonSample 改成恒过、重建,`--only samples --samples fail` 应 V25 红;
+//   改回逐字节一致再重建。`--samples a,b` 只跑点名的场景(fail,pass,cant,both,peek,slow)。
+const SMP = { BASE: 'smoke-interval', ADDON: 'smoke-interval-days', DEV: 'smoke-dev-sandbox', PEEK: 'smoke-interval-peek', SLOW: 'smoke-interval-slow', STUCK: 'smoke-interval-stuck' }
+const SMP_NAME = { [SMP.BASE]: '复习间隔', [SMP.ADDON]: '下次复习天数', [SMP.PEEK]: '偷看间隔', [SMP.SLOW]: '慢慢起来', [SMP.STUCK]: '起不来' }
+const SMP_DIALOG_CASE = '对话框一律当场取消'
+const SMP_MARKS = { workFolder: 'smp-marker-workfolder.md', note: 'smp-marker-note.md', data: 'smp-marker-data' }
+const SMP_CASE = '复习一次后，下次复习在一天后'
+const SMP_KEY = `forsion.pluginAddons.samples.v1.${SMP.ADDON}`
+const SMP_OK_KEY = `forsion.pluginAddons.samplesOk.v1.${SMP.ADDON}`
+/** 原插件:`unit` = 'ms' 时同名字段存毫秒。interval-warmup 只是等 15 秒(样例里先跑两次:沙箱起得快、应用起来之前样例就跑完了,
+ *  「正在核对」那一段要留够打开设置、截图的时间;每步 15 秒在 20 秒的单步上限之内)。 */
+function writeSampleBase(home, version, unit) {
+  const dir = path.join(home, 'plugins', SMP.BASE)
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: SMP.BASE, name: SMP_NAME[SMP.BASE], version, apiVersion: 1, main: 'main.js', description: 'addon-smoke samples base' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `;(globalThis.__smp = globalThis.__smp || { up: {} }).up[${JSON.stringify(SMP.BASE)}] = (globalThis.__smp.up[${JSON.stringify(SMP.BASE)}] || 0) + 1
+ctx.registerCommand({ id: 'interval-warmup', title: '等一会儿', run: async () => {
+  await new Promise((r) => setTimeout(r, 15000))
+  return 'waited'
+} })
+ctx.registerCommand({ id: 'interval-review', title: '复习一次', run: async () => {
+  const v = { nextInterval: ${unit === 'ms' ? 86400000 : 86400} }
+  await ctx.saveData(v)
+  await ctx.app.writeFile('smoke-interval/next.json', JSON.stringify(v))
+  return v
+} })
+`)
+}
+const smpUpLine = (id) => `;(globalThis.__smp = globalThis.__smp || { up: {} }).up[${JSON.stringify(id)}] = (globalThis.__smp.up[${JSON.stringify(id)}] || 0) + 1\n`
+const writeAddonPkg = (home, id, mainJs, samples) => {
+  const dir = path.join(home, 'plugins', id)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id, name: SMP_NAME[id], version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: SMP.BASE }, samples: 'samples.json', description: 'addon-smoke samples add-on' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), smpUpLine(id) + mainJs)
+  fs.writeFileSync(path.join(dir, 'samples.json'), JSON.stringify(samples, null, 2))
+  return dir
+}
+/** 主拓展:不读原插件另存的数据(读库里的文件);样例两条(对话框、天数)。 */
+function writeSampleAddon(home) {
+  return writeAddonPkg(home, SMP.ADDON, `ctx.registerCommand({ id: 'next-review-days', title: '下次复习在几天后', run: async () => {
+  const t = await ctx.app.readFile('smoke-interval/next.json')
+  const d = t ? JSON.parse(t) : null
+  return { days: d && typeof d.nextInterval === 'number' ? d.nextInterval / 86400 : null }
+} })
+ctx.registerCommand({ id: 'write-markers', title: '写记号', run: async () => {
+  await ctx.app.writeFile(ctx.app.workFolder() + '/${SMP_MARKS.workFolder}', 'workfolder marker')
+  await ctx.app.writeFile('${SMP_MARKS.note}', 'note marker')
+  await ctx.saveData({ marker: '${SMP_MARKS.data}' })
+  return 'written'
+} })
+ctx.registerCommand({ id: 'dialogs-probe', title: '对话框', run: async () => {
+  const t0 = Date.now()
+  const folder = ctx.app.pickFolder ? await ctx.app.pickFolder({ title: 'smoke' }) : 'no-picker'
+  const confirmed = window.confirm('smoke?')
+  window.alert('smoke')
+  const prompted = window.prompt('smoke')
+  // <input type=file>:点开 → 应当收到一次 cancel(Chromium 按取消收尾),等 2.5 秒数事件
+  const fileInput = await new Promise((res) => {
+    const el = document.createElement('input'); el.type = 'file'; document.body.appendChild(el)
+    let n = 0; let first = null
+    el.addEventListener('cancel', () => { n++; first = first || 'cancel' })
+    el.addEventListener('change', () => { n++; first = first || 'change' })
+    el.click()
+    setTimeout(() => { el.remove(); res(first ? first + ':' + n : 'timeout') }, 2500)
+  })
+  return { folder, confirmed, prompted, fileInput, quick: Date.now() - t0 < 5000 }
+} })
+`, { cases: [
+    { name: SMP_DIALOG_CASE, steps: [{ command: 'dialogs-probe' }], expect: { equals: { folder: null, confirmed: false, prompted: null, fileInput: 'cancel:1', quick: true } } },
+    { name: SMP_CASE, steps: [{ command: 'write-markers' }, { command: 'interval-warmup' }, { command: 'interval-warmup' }, { command: 'interval-review' }, { command: 'next-review-days' }], expect: { contains: { days: 1 } } },
+  ] })
+}
+/** 没授权的拓展:样例里读原插件另存的数据(V30)。起来时也读一次,结果记在 __smp.peek(用户那份里读不读得到)。 */
+function writePeekAddon(home) {
+  return writeAddonPkg(home, SMP.PEEK, `globalThis.__smp.peek = 'pending'
+void ctx.base.data.read().then(() => { globalThis.__smp.peek = 'read' }, (e) => { globalThis.__smp.peek = 'denied:' + ((e && e.reason) || (e && e.code) || String(e)) })
+ctx.registerCommand({ id: 'peek-days', title: '偷看', run: async () => {
+  const d = await ctx.base.data.read()
+  return { days: d && typeof d.nextInterval === 'number' ? d.nextInterval / 86400 : null }
+} })
+`, { cases: [{ name: '偷看原插件存的间隔', steps: [{ command: 'interval-review' }, { command: 'peek-days' }], expect: { contains: { days: 1 } } }] })
+}
+/** setup 是异步的拓展(V31):只在样例沙箱里拖 ms 毫秒才登记命令(用户那份里当场登记)。 */
+function writeSlowAddon(home, id, ms) {
+  return writeAddonPkg(home, id, `const inSandbox = !!(globalThis.tangu && globalThis.tangu.sandbox && globalThis.tangu.sandbox.self)
+return (async () => {
+  if (inSandbox) await new Promise((r) => setTimeout(r, ${ms}))
+  ctx.registerCommand({ id: 'ready-check', title: '起来了吗', run: () => ({ ready: true }) })
+})()
+`, { cases: [{ name: '起来了', steps: [{ command: 'ready-check' }], expect: { equals: { ready: true } } }] })
+}
+/** 开发沙箱里跑的那个普通插件(④)。 */
+function writeDevPlugin() {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-dev-')), SMP.DEV)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: SMP.DEV, name: 'Dev sandbox smoke', version: '0.1.0', apiVersion: 1, main: 'main.js' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), "ctx.registerView({ id: 'dev', title: 'Dev', render: (el) => { el.textContent = 'dev sandbox' } })\n")
+  return dir
+}
+const hashDir = (dir) => {
+  const crypto = require('crypto')
+  const h = crypto.createHash('sha256')
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { const f = path.join(d, e.name); h.update(e.name); if (e.isDirectory()) walk(f); else h.update(fs.readFileSync(f)) } }
+  try { walk(dir); return h.digest('hex') } catch { return null }
+}
+/** 设置浮窗:打开某个插件的详情页(不等闪卡那一张)。 */
+async function openDetailOf(fl, id) {
+  if (await fl.locator(`[data-plugin-detail="${id}"]`).count()) return true
+  if (await fl.locator('[data-plugin-back]').count()) await fl.locator('[data-plugin-back]').first().click().catch(() => {})
+  await fl.locator('.settings-nav-subitem', { hasText: /已安装插件|Installed plugins/ }).click()
+  await fl.waitForSelector(`[data-plugin-id="${id}"]`, { timeout: 30000 })
+  await fl.waitForTimeout(400)
+  await fl.locator(`.plugin-card[data-plugin-id="${id}"] b`).first().click()
+  return waitFor(async () => (await fl.locator(`[data-plugin-detail="${id}"]`).count()) === 1, 8000)
+}
+const readSampleRow = (fl, id = SMP.ADDON) => fl.evaluate((id) => {
+  const row = document.querySelector(`[data-setting-anchor="plugin-addon:${CSS.escape(id)}"]`)
+  if (!row) return null
+  const st = row.querySelector('[data-addon-state]')
+  const note = row.querySelector('[data-addon-samples-note]')
+  return {
+    state: st ? st.getAttribute('data-addon-state') : null,
+    badge: st ? (st.textContent || '').trim() : '',
+    line: (row.querySelector('[data-addon-touched]')?.textContent || '').replace(/\s+/g, ' ').trim(),
+    note: note ? (note.textContent || '').trim() : null,
+    noteTitle: note ? note.getAttribute('title') : null,
+    confirm: row.querySelectorAll('[data-addon-confirm-samples]').length,
+    switch: row.querySelector('[data-plugin-switch]')?.getAttribute('aria-checked') ?? null,
+  }
+}, id)
+const readSmpLs = (win, id = SMP.ADDON) => win.evaluate(([a, b]) => ({ results: localStorage.getItem(a), ok: localStorage.getItem(b) }), [`forsion.pluginAddons.samples.v1.${id}`, `forsion.pluginAddons.samplesOk.v1.${id}`])
+const smpUps = (win) => win.evaluate(() => JSON.parse(JSON.stringify((globalThis.__smp && globalThis.__smp.up) || {})))
+const smpPair = (ls, pair) => { try { return JSON.parse(ls.results).results[pair] || null } catch { return null } }
+const setTheme = (page, pref) => page.evaluate(([a, b]) => { for (const [k, v] of [['forsion_theme_pref', a], ['forsion_theme', b]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v) } }, pref)
+/** 用户那份的一个目录:逐文件(名字 + 内容)的指纹;点开头的目录跳过(应用自己的缓存 / 索引)。没有 = 'none'。 */
+const userDirPrint = (dir) => {
+  if (!fs.existsSync(dir)) return 'none'
+  const crypto = require('crypto')
+  const h = crypto.createHash('sha256')
+  const files = []
+  const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name))) { if (e.name.startsWith('.')) continue; const f = path.join(d, e.name); const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(f, r); else if (e.isFile()) { files.push(r); h.update(r); h.update(fs.readFileSync(f)) } } }
+  try { walk(dir, ''); return `${files.length}:${h.digest('hex')}` } catch (e) { return `error:${e.message}` }
+}
+/** 一棵目录里带记号的文件(文件名是记号,或内容里有插件数据那一笔)→ 相对路径。skip = 不进去的子目录(绝对路径)。 */
+const findMarks = (root, skip = []) => {
+  const hits = []
+  const walk = (d) => {
+    let es = []
+    try { es = fs.readdirSync(d, { withFileTypes: true }) } catch { return }
+    for (const e of es) {
+      const f = path.join(d, e.name)
+      if (skip.includes(f)) continue
+      if (e.isDirectory()) { walk(f); continue }
+      if (!e.isFile()) continue
+      if (e.name === SMP_MARKS.workFolder || e.name === SMP_MARKS.note) { hits.push(path.relative(root, f)); continue }
+      if (e.name.endsWith('.json')) { try { if (fs.statSync(f).size < 200000 && fs.readFileSync(f, 'utf8').includes(SMP_MARKS.data)) hits.push(path.relative(root, f)) } catch { /* ignore */ } }
+    }
+  }
+  walk(root)
+  return hits.map((hit) => hit.split(path.sep).join('/')).sort()
+}
+
+async function samplesScenario(root, label) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  writeSampleBase(home, '1.0.0', 's')
+  // 这一场景装哪几个拓展:peek = 没授权偷看的那个;slow = 两个 setup 异步的;其余 = 主拓展
+  const ids = label === 'peek' ? [SMP.PEEK] : label === 'slow' ? [SMP.SLOW, SMP.STUCK] : [SMP.ADDON]
+  const addonDirs = {}
+  if (label === 'peek') addonDirs[SMP.PEEK] = writePeekAddon(home)
+  else if (label === 'slow') { addonDirs[SMP.SLOW] = writeSlowAddon(home, SMP.SLOW, 5000); addonDirs[SMP.STUCK] = writeSlowAddon(home, SMP.STUCK, 60000) }
+  else addonDirs[SMP.ADDON] = writeSampleAddon(home)
+  const addonDir = addonDirs[ids[0]]
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(vault, { recursive: true })
+  fs.writeFileSync(path.join(vault, 'Welcome.md'), '# user vault\n')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'someone-else'), { recursive: true })
+  fs.writeFileSync(path.join(vault, 'Plugins', 'someone-else', 'keep.md'), 'user file\n')
+  const workspace = path.join(home, 'workspace')
+  fs.mkdirSync(workspace, { recursive: true })
+  fs.writeFileSync(path.join(workspace, 'user.txt'), 'user workspace\n')
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { label, runs: [] }
+  const slot = path.join(home, 'samples', SMP.ADDON)
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `samples-${label}-${name}.png`) }).catch(() => {})
+  let app = null
+  // 工作区也指进 home(不碰开发者真实的 ~/Forsion-Dev;V29 要核它一个字节不变)
+  const start = async () => { const run = await launch(root, home, stub, 'zh-CN', { FORSION_WORKSPACE_DIR: workspace }); app = run.app; return run }
+  const stop = async () => { if (app) await app.close().catch(() => {}); app = null }
+  const pairOf = (v) => `0.1.0@${v}`
+  /** 等主窗里这一对的结果落盘。 */
+  const waitResult = (win, pair, ms = 150000, id = SMP.ADDON) => waitFor(async () => !!smpPair(await readSmpLs(win, id), pair), ms, 500)
+  /** 用户那份:智库(含 Plugins/)、工作区、插件数据。 */
+  const userPrint = () => ({ vault: userDirPrint(vault), plugins: userDirPrint(path.join(vault, 'Plugins')), workspace: userDirPrint(workspace), pluginsData: userDirPrint(path.join(home, 'plugins-data')) })
+  try {
+    // 第一次:原插件 1.0.0、新装的拓展(没有上次体检 → 不跑样例),体检记下 1.0.0
+    {
+      const { win } = await start()
+      await waitFor(async () => { const u = await smpUps(win); return ids.every((id) => u[id] >= 1) }, 20000)
+      const checked = await waitFor(() => win.evaluate((ks) => ks.every((k) => { try { return JSON.parse(localStorage.getItem(k)).baseVersion === '1.0.0' } catch { return false } }), ids.map((id) => `forsion.pluginAddons.checked.v1.${id}`)), 30000)
+      // waitFor 只回真假:等到了再读一次那个值
+      const peek = label === 'peek' && await waitFor(() => win.evaluate(() => { const v = globalThis.__smp && globalThis.__smp.peek; return !!v && v !== 'pending' }), 10000)
+        ? await win.evaluate(() => globalThis.__smp.peek) : null
+      out.runs.push({ name: 'first', ups: await smpUps(win), checked, ls: await readSmpLs(win, ids[0]), slotEver: fs.existsSync(path.join(home, 'samples')), peek })
+      await stop()
+    }
+    const addonHash = hashDir(addonDir)
+    if (label === 'fail' || label === 'pass') {
+      const to = label === 'fail' ? '2.0.0' : '1.1.0'
+      writeSampleBase(home, to, label === 'fail' ? 'ms' : 's')
+      const n0 = letters.length
+      const before = userPrint()
+      const t0 = Date.now()
+      const { win } = await start()
+      const r = { name: 'second', to }
+      // V29:样例在跑的那段里盯着槽位,记下三样记号出现在哪
+      const seen = new Set()
+      let watching = true
+      const watch = (async () => { while (watching) { for (const m of findMarks(slot)) seen.add(m); await new Promise((res) => setTimeout(res, 250)) } })()
+      // 正在核对:打开设置、读那一行、截图(fail 亮色,pass 暗色)
+      if (label === 'pass') await setTheme(win, ['dark', 'dark'])
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      fl.on('dialog', (d) => { void d.accept() })
+      await openDetailOf(fl, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl)), 8000)
+      r.checking = await readSampleRow(fl)
+      r.checkingUps = await smpUps(win)
+      r.slotDuring = fs.existsSync(slot)
+      if (r.checking?.state === 'sample-checking') {
+        const row = fl.locator(`[data-setting-anchor="plugin-addon:${SMP.ADDON}"]`).first()
+        await row.scrollIntoViewIfNeeded().catch(() => {})
+        await row.screenshot({ path: path.join(OUT, `samples-checking-${label === 'pass' ? 'dark' : 'light'}.png`) }).catch(() => {})
+      }
+      r.lettersBeforeResult = letters.length - n0
+      r.resulted = await waitResult(win, pairOf(to))
+      r.resultAt = Date.now()
+      watching = false
+      await watch
+      r.marks = [...seen].sort()
+      r.pair = smpPair(await readSmpLs(win), pairOf(to))
+      r.ranMs = r.resultAt - t0
+      await waitFor(() => letters.slice(n0).some(isSummary), 30000, 300)
+      await win.waitForTimeout(1500)
+      r.letters = letters.slice(n0)
+      await waitFor(async () => { const x = await readSampleRow(fl); return !!x && x.state !== 'sample-checking' }, 8000)
+      r.row = await readSampleRow(fl)
+      r.ups = await smpUps(win)
+      r.slotAfter = fs.existsSync(slot)
+      r.addonSame = hashDir(addonDir) === addonHash
+      r.userDataWritten = fs.existsSync(path.join(home, 'plugins-data', `${SMP.BASE}.json`)) || fs.existsSync(path.join(home, 'plugins-data', `${SMP.ADDON}.json`))
+      r.userBefore = before
+      r.userAfter = userPrint()
+      r.marksOutside = findMarks(home, [path.join(home, 'samples')])
+      if (label === 'fail' && r.row?.state === 'sample-failed') {
+        const row = () => fl.locator(`[data-setting-anchor="plugin-addon:${SMP.ADDON}"]`).first()
+        await row().scrollIntoViewIfNeeded().catch(() => {})
+        await row().screenshot({ path: path.join(OUT, 'samples-failed-light.png') }).catch(() => {})
+        await shot(fl, 'failed-light-window')
+        try {
+          await setTheme(fl, ['dark', 'dark']); await fl.reload(); await openDetailOf(fl, SMP.BASE)
+          await waitFor(async () => (await readSampleRow(fl))?.state === 'sample-failed', 8000)
+          await row().scrollIntoViewIfNeeded().catch(() => {}); await fl.waitForTimeout(600)
+          await row().screenshot({ path: path.join(OUT, 'samples-failed-dark.png') }).catch(() => {})
+        } finally { await setTheme(fl, [null, null]); await fl.reload().catch(() => {}); await openDetailOf(fl, SMP.BASE) }
+        // 「仍然启用」
+        await waitFor(async () => (await readSampleRow(fl))?.confirm === 1, 8000)
+        await fl.locator(`[data-addon-confirm-samples="${SMP.ADDON}"]`).first().click()
+        r.waivedUp = await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 15000)
+        await waitFor(async () => !(await readSampleRow(fl))?.state, 8000)
+        r.afterWaive = await readSampleRow(fl)
+        r.lsAfterWaive = await readSmpLs(win)
+      }
+      out.runs.push(r)
+      await stop()
+      // 再起一次:不重跑、(fail)照样起来、不再发信
+      const n1 = letters.length
+      const run3 = await start()
+      await run3.win.waitForTimeout(9000)
+      const r3 = { name: 'third', ups: await smpUps(run3.win), ls: await readSmpLs(run3.win), slot: fs.existsSync(slot) }
+      r3.pair = smpPair(r3.ls, pairOf(to))
+      const fl3 = await openSettings(app, run3.win, 'amadeus-plugins')
+      await openDetailOf(fl3, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl3)), 8000)
+      r3.row = await readSampleRow(fl3)
+      r3.letters = letters.slice(n1)
+      out.runs.push(r3)
+      await stop()
+    } else if (label === 'cant') {
+      writeSampleBase(home, '1.1.0', 's')
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-outside-'))
+      fs.rmSync(path.join(home, 'samples'), { recursive: true, force: true })
+      fs.symlinkSync(outside, path.join(home, 'samples'), process.platform === 'win32' ? 'junction' : 'dir')
+      const { win } = await start()
+      const r = { name: 'second' }
+      r.resulted = await waitResult(win, pairOf('1.1.0'), 60000)
+      r.pair = smpPair(await readSmpLs(win), pairOf('1.1.0'))
+      r.up = await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 15000)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      await openDetailOf(fl, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl))?.note, 8000)
+      r.row = await readSampleRow(fl)
+      r.outside = fs.readdirSync(outside)
+      r.addonSame = hashDir(addonDir) === addonHash
+      const row = fl.locator(`[data-setting-anchor="plugin-addon:${SMP.ADDON}"]`).first()
+      await row.scrollIntoViewIfNeeded().catch(() => {})
+      await row.screenshot({ path: path.join(OUT, 'samples-cant-light.png') }).catch(() => {})
+      out.runs.push(r)
+      await stop()
+      if (!KEEP) fs.rmSync(outside, { recursive: true, force: true })
+    } else if (label === 'both') {
+      const devDir = writeDevPlugin()
+      const { win } = await start()
+      const r = { name: 'second' }
+      r.devStart = await win.evaluate((dir) => window.tangu.pluginSandbox.exec('start', { dir }, {}).then((x) => ({ ok: x.ok, error: x.error || null })), devDir)
+      const devState = () => win.evaluate(() => window.tangu.pluginSandbox.state())
+      r.dev0 = await devState()
+      writeSampleBase(home, '1.1.0', 's')
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      // 设置 › 插件 › 已安装插件 ›「开发工具」›「重新加载」:原插件在这次运行里换到 1.1.0
+      if (await fl.locator('[data-plugin-back]').count()) await fl.locator('[data-plugin-back]').first().click().catch(() => {})
+      await fl.locator('.settings-nav-subitem', { hasText: /已安装插件|Installed plugins/ }).click()
+      await fl.waitForSelector(`[data-plugin-id="${SMP.BASE}"]`, { timeout: 30000 })
+      const group = fl.locator('details.plugin-management-group').filter({ has: fl.locator('summary', { hasText: /^\s*(开发工具|Developer tools)\s*$/ }) }).first()
+      await group.evaluate((d) => { d.open = true })
+      await group.locator('button', { hasText: /^\s*(重新加载|Reload)\s*$/ }).first().click()
+      // 样例在跑的那段里:开发沙箱一直在跑、两个槽位同时在
+      const end = Date.now() + 150000
+      let overlap = false
+      let devAlways = true
+      for (;;) {
+        const st = await devState().catch(() => null)
+        const both = fs.existsSync(slot)
+        if (!st?.running || st.pluginId !== SMP.DEV) devAlways = false
+        if (both && st?.running) overlap = true
+        const pair = smpPair(await readSmpLs(win), pairOf('1.1.0'))
+        if (pair) { r.pair = pair; break }
+        if (Date.now() > end) break
+        await new Promise((res) => setTimeout(res, 300))
+      }
+      r.overlap = overlap
+      r.devAlways = devAlways
+      r.dev1 = await devState()
+      r.devDirAfter = fs.existsSync(path.join(home, 'sandbox', SMP.DEV))
+      r.slotAfter = fs.existsSync(slot)
+      r.up = await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 15000)
+      await win.evaluate(() => window.tangu.pluginSandbox.exec('stop', {}, {})).catch(() => {})
+      out.runs.push(r)
+      await stop()
+      if (!KEEP) fs.rmSync(path.dirname(devDir), { recursive: true, force: true })
+    } else if (label === 'peek') {
+      writeSampleBase(home, '1.1.0', 's')
+      const { win } = await start()
+      const r = { name: 'second' }
+      r.resulted = await waitResult(win, pairOf('1.1.0'), 150000, SMP.PEEK)
+      r.pair = smpPair(await readSmpLs(win, SMP.PEEK), pairOf('1.1.0'))
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      await openDetailOf(fl, SMP.BASE)
+      await waitFor(async () => (await readSampleRow(fl, SMP.PEEK))?.state === 'sample-failed', 8000)
+      r.row = await readSampleRow(fl, SMP.PEEK)
+      r.ups = await smpUps(win)
+      r.slotAfter = fs.existsSync(path.join(home, 'samples', SMP.PEEK))
+      out.runs.push(r)
+      await stop()
+    } else if (label === 'slow') {
+      writeSampleBase(home, '1.1.0', 's')
+      const { win } = await start()
+      const r = { name: 'second' }
+      r.resulted = await waitFor(async () => !!smpPair(await readSmpLs(win, SMP.SLOW), pairOf('1.1.0')) && !!smpPair(await readSmpLs(win, SMP.STUCK), pairOf('1.1.0')), 170000, 500)
+      r.slow = smpPair(await readSmpLs(win, SMP.SLOW), pairOf('1.1.0'))
+      r.stuck = smpPair(await readSmpLs(win, SMP.STUCK), pairOf('1.1.0'))
+      r.ups = await waitFor(async () => { const u = await smpUps(win); return u[SMP.SLOW] >= 1 && u[SMP.STUCK] >= 1 ? u : null }, 15000)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      await openDetailOf(fl, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl, SMP.STUCK))?.note, 8000)
+      r.stuckRow = await readSampleRow(fl, SMP.STUCK)
+      r.slowRow = await readSampleRow(fl, SMP.SLOW)
+      out.runs.push(r)
+      await stop()
+    }
+    out.letters = letters
+  } catch (e) {
+    out.error = String(e && e.stack ? e.stack : e)
+  } finally {
+    await stop()
+    try { stub.close() } catch { /* ignore */ }
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+
+function judgeSamples(s) {
+  const F = s.fail, P = s.pass, C = s.cant, B = s.both, K = s.peek, W = s.slow
+  const brief = (r) => r && JSON.stringify(r).slice(0, 1600)
+  if (F) {
+    const [a, b, c] = F.runs
+    const sum = (b?.letters || []).filter(isSummary)
+    const L = sum[0]
+    check(`V25 第 2 期第 4 步(检查第 6 条「同名字段换了单位」,真窗口):「${SMP_NAME[SMP.BASE]}」从 1.0.0 换到 2.0.0(同名字段从秒改存毫秒)—— 拓展先「正在核对样例」、没起来;样例没过 →「已暂停 · 样例没过」,写明「${SMP_CASE}」、期望 days = 1、得到 days = 1000,原插件照常;汇总信在样例出结果之后才到、带「样例没过，已暂停」;样例槽位清空、用户那份的拓展逐字节没变、样例存的那笔没进用户那份;点「仍然启用」→ 起来、按 0.1.0@2.0.0 落盘;再起一次照样起来、不重跑、不再发信`,
+      !!a && a.ups[SMP.ADDON] >= 1 && a.checked && !a.ls.results && !a.slotEver
+        && !!b && b.checking?.state === 'sample-checking' && !b.checkingUps[SMP.ADDON] && b.checkingUps[SMP.BASE] >= 1 && b.lettersBeforeResult === 0
+        && b.resulted && b.pair?.result === 'failed' && b.pair.case === SMP_CASE && b.pair.index === 1 && b.pair.step === 5 && b.pair.expected === '$.days = 1' && b.pair.got === '$.days = 1000'
+        && b.row?.state === 'sample-failed' && b.row.line.includes(`样例「${SMP_CASE}」没过：期望 $.days = 1，得到 $.days = 1000`) && b.row.confirm === 1
+        && sum.length === 1 && L.at >= b.pair.at && L.body.includes(`1 个样例没过，已暂停（「${SMP_NAME[SMP.ADDON]}」）`) && L.body.includes('从 1.0.0 换到 2.0.0')
+        && !b.slotAfter && b.addonSame && !b.userDataWritten
+        && b.waivedUp && !b.afterWaive?.state && (() => { try { return !!JSON.parse(b.lsAfterWaive.ok).versions['0.1.0@2.0.0'] } catch { return false } })()
+        && !!c && c.ups[SMP.ADDON] >= 1 && c.pair?.at === b.pair.at && !c.slot && c.letters.length === 0 && !c.row?.state,
+      brief({ first: a, second: b && { checking: b.checking, checkingUps: b.checkingUps, lettersBeforeResult: b.lettersBeforeResult, pair: b.pair, row: b.row, ranMs: b.ranMs, letters: b.letters, slotAfter: b.slotAfter, addonSame: b.addonSame, userDataWritten: b.userDataWritten, waivedUp: b.waivedUp, afterWaive: b.afterWaive }, third: c && { ups: c.ups, row: c.row, letters: c.letters } }))
+    if (L) console.log(`NOTE  样例没过那封汇总信原文:${L.title} | ${L.body.replace(/\n+/g, ' / ')}`)
+    if (b?.ranMs) console.log(`NOTE  从起应用到看见结果落盘 ${Math.round(b.ranMs / 1000)} 秒(样例里两步各等 15 秒)`)
+  }
+  if (P) {
+    const [a, b, c] = P.runs
+    const sum = (b?.letters || []).filter(isSummary)
+    check(`V26 ② 「${SMP_NAME[SMP.BASE]}」换到 1.1.0(还是秒):样例跑过 —— 先扣着、过了才起来,结果记「过了」(2 条);汇总信「照常」;再起一次不重跑(结果原样、槽位没再建、拓展一起来就在)`,
+      !!a && a.checked && !!b && b.checking?.state === 'sample-checking' && b.resulted && b.pair?.result === 'passed' && b.pair.cases === 2
+        && b.ups[SMP.ADDON] >= 1 && !b.row?.state && !b.slotAfter && b.addonSame && !b.userDataWritten
+        && sum.length === 1 && sum[0].at >= b.pair.at && b.lettersBeforeResult === 0 && sum[0].body.includes(`1 个照常（「${SMP_NAME[SMP.ADDON]}」）`)
+        && !!c && c.ups[SMP.ADDON] >= 1 && c.pair?.at === b.pair.at && !c.slot && c.letters.length === 0,
+      brief({ second: b && { checking: b.checking, pair: b.pair, row: b.row, ups: b.ups, letters: b.letters }, third: c && { ups: c.ups, pair: c.pair, slot: c.slot, letters: c.letters } }))
+  }
+  // V29:三样记号都在槽位里见过;用户那份(智库 / Plugins/ / 工作区 / 插件数据)前后一致;槽位之外一个记号都没有。fail / pass 两轮都写,两轮都核
+  const writes = [F, P].filter(Boolean).map((X) => X.runs[1]).filter(Boolean)
+  if (writes.length) {
+    const want = [`vault/Plugins/${SMP.ADDON}/${SMP_MARKS.workFolder}`, `vault/${SMP_MARKS.note}`, `home/plugins-data/${SMP.ADDON}.json`]
+    const same = (x) => ['vault', 'plugins', 'workspace', 'pluginsData'].every((k) => x.userBefore?.[k] === x.userAfter?.[k])
+    check(`V29 样例经插件接口写的三样(工作文件夹、库里的笔记、插件数据)都落在 <home>/samples/${SMP.ADDON} 里(槽位的 vault/ 与 home/);用户那份的智库(含 Plugins/)、工作区、插件数据一个文件不多、一个字节不变;整个 home 里槽位之外找不到记号`,
+      writes.every((x) => want.every((w) => x.marks?.includes(w)) && same(x) && Array.isArray(x.marksOutside) && x.marksOutside.length === 0 && !x.userDataWritten),
+      brief(writes.map((x) => ({ marks: x.marks, before: x.userBefore, after: x.userAfter, outside: x.marksOutside }))))
+  }
+  // V32:对话框那条用例(选文件夹 / confirm / alert / prompt)在两轮里都过了:fail 那轮没过的是第 2 条,pass 那轮 2 条全过
+  if (F || P) {
+    const fb = F?.runs[1]?.pair, pb = P?.runs[1]?.pair
+    check(`V32 样例子进程里的系统对话框(选文件夹)和页面 alert / confirm / prompt 一律当场按「用户取消」答:「${SMP_DIALOG_CASE}」那条用例 5 秒内回来、选文件夹 = null、confirm = false、prompt = null、<input type=file> 收到一次 cancel`,
+      (!F || (fb?.result === 'failed' && fb.index === 1)) && (!P || (pb?.result === 'passed' && pb.cases === 2)),
+      brief({ fail: fb, pass: pb }))
+  }
+  if (C) {
+    const [a, b] = C.runs
+    check(`V27 ③ 样例跑不起来(样例槽位的父目录是指到别处的软链,清槽位那一步拒绝):照常启用、结果记「跑不起来 · sandbox」、那一行小字「样例没法自动检查：沙箱没起来」(悬停是详细原因);软链那头一个文件都没多`,
+      !!a && a.checked && !!b && b.resulted && b.pair?.result === 'unrunnable' && b.pair.reason === 'sandbox' && b.up
+        && !b.row?.state && b.row?.note === '样例没法自动检查：沙箱没起来' && /not a plain folder/.test(b.row?.noteTitle || '')
+        && Array.isArray(b.outside) && b.outside.length === 0 && b.addonSame,
+      brief({ second: b }))
+  }
+  if (B) {
+    const [a, b] = B.runs
+    check(`V28 ④ 开发沙箱开着(另一个普通插件)时原插件在这次运行里换版:样例照跑、照出结论(过了),开发沙箱从头到尾一直在跑、还是那一个,两个沙箱同时在过;样例跑完它的槽位清空、开发沙箱的目录还在`,
+      !!a && a.checked && !!b && b.devStart?.ok && b.dev0?.running && b.dev0.pluginId === SMP.DEV && b.pair?.result === 'passed'
+        && b.overlap && b.devAlways && b.dev1?.running && b.dev1.pluginId === SMP.DEV && !b.slotAfter && b.devDirAfter && b.up,
+      brief({ second: b }))
+  }
+  if (K) {
+    const [a, b] = K.runs
+    check(`V30 没授权的拓展「${SMP_NAME[SMP.PEEK]}」(手放进插件文件夹的,样例里读原插件另存的数据):用户那份里读不到(not-local);样例沙箱里同样读不到 → 照实判没过(得到的是那句拒绝),不按开发副本给「本机做的」;「已暂停 · 样例没过」`,
+      !!a && a.checked && a.peek === 'denied:not-local' && !!b && b.resulted && b.pair?.result === 'failed' && /Only add-ons made on this device can read/.test(b.pair.got || '')
+        && b.row?.state === 'sample-failed' && !b.slotAfter,
+      brief({ first: a && { peek: a.peek, checked: a.checked }, second: b }))
+  }
+  if (W) {
+    const [a, b] = W.runs
+    check(`V31 setup 是异步的拓展(只在样例沙箱里拖):拖 5 秒的「${SMP_NAME[SMP.SLOW]}」等得到 → 照常跑、过了、起来;拖 60 秒的「${SMP_NAME[SMP.STUCK]}」等不到 → 跑不起来 · 超时(说清还在 setup)、照常启用、那一行「样例没法自动检查：跑超时了」`,
+      !!a && a.checked && !!b && b.resulted && b.slow?.result === 'passed' && b.slow.cases === 1
+        && b.stuck?.result === 'unrunnable' && b.stuck.reason === 'timeout' && /still setting up/.test(b.stuck.detail || '')
+        && !!b.ups && !b.stuckRow?.state && b.stuckRow?.note === '样例没法自动检查：跑超时了' && !b.slowRow?.state,
+      brief({ second: b }))
+  }
+}
+
+/** 样例这一段:六个场景(V25–V32)。 */
+async function samplesSection(root, report) {
+  const r = report.samples = {}
+  const pick = new Set((arg('samples') || 'fail,pass,cant,both,peek,slow').split(','))
+  for (const k of ['fail', 'pass', 'cant', 'both', 'peek', 'slow']) if (pick.has(k)) r[k] = await samplesScenario(root, k)
+  for (const [k, v] of Object.entries(r)) if (v.error) console.log(`NOTE  samples ${k} 跑挂了:${v.error.slice(0, 600)}`)
+  judgeSamples(r)
+}
+
+// ──────────────── 第 2 期第 5 步:适配拓展(叠在两个插件上,AD1–AD7,2026-12-09;`--only adapters`,整套也跑)────────────────
+// 两个小原插件「番茄计时」(smoke-pair-a)和「Water log」(smoke-pair-b)+ 叠在两边的适配拓展「计时喝水」(smoke-pair-adapter,带样例)
+// + 只叠在 B 上的普通拓展(smoke-pair-watch,只记它收到的事件带的 cause)。原插件把几个「记一次活动」的函数挂在 globalThis 上
+// (同一个渲染进程里的插件本来就共用 globalThis),适配拓展在回调里直接调另一边的 —— 这就是会绕圈的写法。一份 home、一个假引擎,先后起四次:
+//   ① 只装 A + 适配拓展(中文):AD2 前半 —— 「等「Water log」装上」、没跑、不算出错、不发信;A 的详情页亮 / 暗截图。
+//   ② 装上 B 和那个普通拓展(中文):AD2 后半(照常起来)、AD1(ctx.base 报错点名 ctx.bases、ctx.bases 两份、A 的命令后面那一步和 B 的活动都接得到)、
+//      AD5(两个详情页都列出它、「和〈另一个〉一起用」、一个开关、任一边「只跑原版」整个停并说是哪一边;两个详情页截图)、
+//      AD7(防绕圈:同步、异步两种「自己引起的」不报回给自己,普通拓展照收并带 cause;回调结束很久之后才反应的那种轮流 8 次后压住、
+//      开发日志一句、静下来后恢复)。
+//   ③ A 换到 1.1.0、它接着的命令改名(英文):AD4(只停 A 那边、B 那边照跑、整体「部分」、体检按边记、汇总信只数一次)、
+//      AD6(样例按「拓展版本 @ 两个原插件版本」记、样例沙箱里两个原插件都在、版本对);两个详情页英文截图。
+//   ④ 卸载(英文):AD3(卸 B → 适配拓展留着、等它装上,确认框写明留着;再卸 A → 确认框写明跟着走、进回收站);等它装上那一行英文亮 / 暗截图。
+// 负对照:--nc=adapter-flat(隐含 --only adapters)把适配拓展写成只叠 A —— AD1–AD6 必须红(AD7 这时没有另一边可绕,不判)。
+//   防绕圈(源码级,不在本脚本里):把 cause.ts 的 addonDeliveryAllowed 改成恒 true、重建,`--only adapters` → AD7 必须红;
+//   只拆兜底(ADDON_LOOP_LIMIT 改成 1e9)→ AD7 也红(慢的那种停不下来)。改回逐字节一致再重建。
+const PAIR = { A: 'smoke-pair-a', B: 'smoke-pair-b', P: 'smoke-pair-adapter', W: 'smoke-pair-watch' }
+const PAIR_A_NAME = { zh: '番茄计时', en: 'Pomodoro timer' }, PAIR_B_NAME = 'Water log', PAIR_P_NAME = { zh: '计时喝水', en: 'Timer water' }
+const PAIR_FLAT = NC === 'adapter-flat'
+const PAIR_INIT = ';(() => { if (!globalThis.__pair) globalThis.__pair = { up: {}, down: {}, logs: [], wakes: [], after: [], heard: [], watch: [] } })();\n'
+const PAIR_SAMPLE_CASE = '两个原插件都在'
+/** 原插件:A 的「Smoke pair A tick」是适配拓展接在后面的那条(renameTick = 1.1.0 改了名);ping / later 当场记,slow 隔 600 毫秒才记。 */
+function writePairBase(home, side, version, renameTick = false) {
+  const id = PAIR[side]
+  const dir = path.join(home, 'plugins', id)
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.mkdirSync(dir, { recursive: true })
+  const names = side === 'A' ? { name: PAIR_A_NAME.zh, nameEn: PAIR_A_NAME.en } : { name: PAIR_B_NAME }
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id, ...names, version, apiVersion: 1, main: 'main.js', description: 'addon-smoke adapter base', events: ['ping', 'later', 'slow', 'drink'] }))
+  const tag = side.toLowerCase()
+  const tick = side === 'A' ? `ctx.registerCommand({ id: ${JSON.stringify(renameTick ? 'pair-a-tick-v2' : 'pair-a-tick')}, title: 'Smoke pair A tick', run: () => { s.ticks = (s.ticks || 0) + 1; return { ticks: s.ticks } } })\n` : ''
+  fs.writeFileSync(path.join(dir, 'main.js'), `${PAIR_INIT}const s = globalThis.__pair
+s.up[${JSON.stringify(id)}] = (s.up[${JSON.stringify(id)}] || 0) + 1
+const log = (name) => { if (s.stop) return; s.logs.push(${JSON.stringify(tag)} + ':' + name); ctx.activity.log(name) }
+globalThis.__pair${side} = { ping: () => log('ping'), later: () => log('later'), slow: () => { setTimeout(() => log('slow'), 600) }, drink: () => log('drink') }
+${tick}ctx.registerCommand({ id: 'pair-${tag}-version', title: 'Smoke pair ${side} version', run: () => ${JSON.stringify(version)} })
+`)
+}
+/** 适配拓展(flat = 负对照:只叠 A)。回调里调另一边的函数 = 会绕圈的写法;wake 记下每次被叫醒(哪边、什么事、cause),超过 500 次自己喊停。 */
+function writePairAdapter(home) {
+  const dir = path.join(home, 'plugins', PAIR.P)
+  fs.mkdirSync(dir, { recursive: true })
+  const ext = PAIR_FLAT ? { id: PAIR.A } : [{ id: PAIR.A, name: PAIR_A_NAME.zh }, { id: PAIR.B, name: PAIR_B_NAME }]
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: PAIR.P, name: PAIR_P_NAME.zh, nameEn: PAIR_P_NAME.en, version: '0.1.0', apiVersion: 2, main: 'main.js', samples: 'samples.json', extends: ext, description: 'addon-smoke adapter' }))
+  fs.writeFileSync(path.join(dir, 'samples.json'), JSON.stringify({ cases: [{ name: PAIR_SAMPLE_CASE, steps: [{ command: 'pair-a-version' }, { command: 'pair-b-version' }, { command: 'pair-both' }], expect: { contains: { a: '1.1.0', b: '1.0.0', both: true } } }] }, null, 2))
+  fs.writeFileSync(path.join(dir, 'main.js'), `${PAIR_INIT}const s = globalThis.__pair
+s.up[${JSON.stringify(PAIR.P)}] = (s.up[${JSON.stringify(PAIR.P)}] || 0) + 1
+const A = ctx.bases && ctx.bases[${JSON.stringify(PAIR.A)}], B = ctx.bases && ctx.bases[${JSON.stringify(PAIR.B)}]
+const info = s.adapter = { baseThrows: null, keys: Object.keys(ctx.bases || {}).sort(), pkgs: [A && A.packageId, B && B.packageId], versions: [A && A.version, B && B.version] }
+try { void ctx.base.id; info.baseThrows = false } catch (e) { info.baseThrows = (e && e.code) || String(e) }
+const wake = (side, name, e) => { s.wakes.push({ side, name, cause: e && e.cause ? [...e.cause] : null, at: Date.now() }); if (s.wakes.length > 500) s.stop = true }
+const other = (side) => globalThis[side === 'a' ? '__pairB' : '__pairA']
+const hook = (base, side) => {
+  base.on('activity:ping', (e) => { wake(side, 'ping', e); other(side) && other(side).ping() })
+  base.on('activity:later', async (e) => { wake(side, 'later', e); await new Promise((r) => setTimeout(r, 50)); other(side) && other(side).later() })
+  base.on('activity:slow', (e) => { wake(side, 'slow', e); other(side) && other(side).slow() })
+}
+if (A) { A.commands.after('pair-a-tick', (args, receipt) => { s.after.push(receipt) }); hook(A, 'a') }
+if (B) { B.on('activity:drink', (e) => { s.heard.push({ name: e.name, cause: e.cause || null, at: Date.now() }) }); hook(B, 'b') }
+ctx.registerCommand({ id: 'pair-both', title: 'Smoke pair both', run: () => ({ a: A ? A.version : null, b: B ? B.version : null, both: !!(globalThis.__pairA && globalThis.__pairB) }) })
+return () => { s.down[${JSON.stringify(PAIR.P)}] = (s.down[${JSON.stringify(PAIR.P)}] || 0) + 1 }
+`)
+}
+/** 只叠在 B 上的普通拓展:记下 B 的 ping / later 带的 cause(单原插件的拓展照收,只多一个 cause)。 */
+function writePairWatch(home) {
+  const dir = path.join(home, 'plugins', PAIR.W)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: PAIR.W, name: 'Pair watch', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: PAIR.B }, description: 'addon-smoke watch' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `${PAIR_INIT}const s = globalThis.__pair
+s.up[${JSON.stringify(PAIR.W)}] = (s.up[${JSON.stringify(PAIR.W)}] || 0) + 1
+for (const n of ['ping', 'later']) ctx.base.on('activity:' + n, (e) => { s.watch.push({ name: n, cause: e.cause || null }) })
+`)
+}
+const pairState = (win) => win.evaluate(() => JSON.parse(JSON.stringify(globalThis.__pair || null)))
+const pairReset = (win) => win.evaluate(() => { const s = globalThis.__pair; if (s) { s.wakes = []; s.logs = []; s.watch = []; s.stop = false } })
+/** 详情页「拓展」一节里适配拓展那一行(没有 = null)。 */
+const readPairRow = (fl) => fl.evaluate((id) => {
+  const row = document.querySelector(`[data-setting-anchor="plugin-addon:${CSS.escape(id)}"]`)
+  if (!row) return null
+  const st = row.querySelector('[data-addon-state]')
+  return {
+    state: st ? st.getAttribute('data-addon-state') : null,
+    badge: st ? (st.textContent || '').trim() : '',
+    line: (row.querySelector('[data-addon-touched]')?.textContent || '').replace(/\s+/g, ' ').trim(),
+    with: (row.querySelector('[data-addon-with]')?.textContent || '').trim(),
+    switch: row.querySelector('[data-plugin-switch]')?.getAttribute('aria-checked') ?? null,
+    faded: row.classList.contains('plugin-addon-row--faded'),
+    faulted: document.querySelectorAll(`[data-addon-faulted="${CSS.escape(id)}"]`).length,
+  }
+}, PAIR.P)
+/** 已安装插件列表里几张卡:写的「N 个拓展」和卡上的文字。 */
+async function pairCards(fl) {
+  if (await fl.locator('[data-plugin-back]').count()) await fl.locator('[data-plugin-back]').first().click().catch(() => {})
+  await fl.locator('.settings-nav-subitem', { hasText: /已安装插件|Installed plugins/ }).click()
+  await fl.waitForSelector(`[data-plugin-id="${PAIR.A}"]`, { timeout: 30000 })
+  await fl.waitForTimeout(500)
+  return fl.evaluate((ids) => Object.fromEntries(ids.map((id) => {
+    const el = document.querySelector(`.plugin-card[data-plugin-id="${CSS.escape(id)}"]`)
+    return [id, el ? { count: (el.querySelector('[data-plugin-addons-count]')?.textContent || '').trim(), text: (el.innerText || '').replace(/\s+/g, ' ').trim() } : null]
+  })), Object.values(PAIR))
+}
+/** 回收站里有没有这个插件的文件(主进程 trashWriter 挪进 <数据目录>/trash/…;按 manifest 里的 id 认)。 */
+const inTrash = (home, id) => {
+  const hits = []
+  const walk = (d, inside) => {
+    let es = []
+    try { es = fs.readdirSync(d, { withFileTypes: true }) } catch { return }
+    for (const e of es) {
+      const f = path.join(d, e.name)
+      if (e.isDirectory()) { if (e.name !== 'node_modules') walk(f, inside || e.name === 'trash'); continue }
+      if (inside && e.name === 'manifest.json') { try { if (JSON.parse(fs.readFileSync(f, 'utf8')).id === id) hits.push(path.relative(home, f)) } catch { /* ignore */ } }
+    }
+  }
+  walk(home, false)
+  return hits
+}
+
+async function adaptersScenario(root) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  writePairBase(home, 'A', '1.0.0')
+  writePairAdapter(home)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(vault, { recursive: true })
+  fs.writeFileSync(path.join(vault, 'Welcome.md'), '# user vault\n')
+  const workspace = path.join(home, 'workspace')
+  fs.mkdirSync(workspace, { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), at: Date.now() })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { runs: {} }
+  let app = null
+  let errors = []
+  const start = async (lang) => { const run = await launch(root, home, stub, lang, { FORSION_WORKSPACE_DIR: workspace }); app = run.app; errors = run.errors; return run }
+  const stop = async () => { if (app) await app.close().catch(() => {}); app = null }
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `adapters-${name}.png`) }).catch(() => {})
+  const pairErrors = () => errors.filter((e) => /smoke-pair|plugin|插件|addon/i.test(e))
+  const readChecked = (win) => win.evaluate(([p, a, b]) => {
+    const get = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return 'unreadable' } }
+    return { a: get(`${p}${a}`), b: get(`${p}${b}`) }
+  }, [`${CHECKED_PREFIX}${PAIR.P}~`, PAIR.A, PAIR.B])
+  /** 设置浮窗:打开某个插件的详情页、把适配拓展那一行滚进来、截一张整窗;dark = 先切暗色(换完切回去)。 */
+  const detailShot = async (fl, base, name, dark) => {
+    if (dark) { await setTheme(fl, ['dark', 'dark']); await fl.reload(); await fl.waitForTimeout(600) }
+    try {
+      await openDetailOf(fl, base)
+      await waitFor(async () => !!(await readPairRow(fl)), 8000)
+      await fl.locator(`[data-setting-anchor="plugin-addon:${PAIR.P}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+      await fl.waitForTimeout(500)
+      await shot(fl, name)
+    } finally {
+      if (dark) { await setTheme(fl, [null, null]); await fl.reload().catch(() => {}); await fl.waitForTimeout(600) }
+    }
+  }
+  try {
+    // ① 只装 A + 适配拓展
+    {
+      const { win } = await start('zh-CN')
+      const r = {}
+      await waitFor(async () => ((await pairState(win))?.up?.[PAIR.A] || 0) >= 1, 20000)
+      await win.waitForTimeout(6000) // 给体检 / 发信留出时间:等它装上那一条不该发任何东西
+      r.list = (await listPlugins(win)).filter((p) => p.id.startsWith('smoke-pair'))
+      r.pair = await pairState(win)
+      r.hold = await win.evaluate((k) => localStorage.getItem(k), `${HOLD_PREFIX}${PAIR.P}`)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      r.cards = await pairCards(fl)
+      await openDetailOf(fl, PAIR.A)
+      await waitFor(async () => !!(await readPairRow(fl)), 8000)
+      r.row = await readPairRow(fl)
+      await detailShot(fl, PAIR.A, 'waiting-zh-light', false)
+      await detailShot(fl, PAIR.A, 'waiting-zh-dark', true)
+      await openDetailOf(fl, PAIR.P)
+      r.ofText = (await fl.locator('[data-plugin-addon-of]').first().innerText().catch(() => '')).trim()
+      r.letters = letters.length
+      r.errors = pairErrors()
+      out.runs.wait = r
+      await stop()
+    }
+    // ② 装上 B 和只叠 B 的普通拓展
+    {
+      writePairBase(home, 'B', '1.0.0')
+      writePairWatch(home)
+      const { win } = await start('zh-CN')
+      const r = {}
+      r.up = await waitFor(async () => ((await pairState(win))?.up?.[PAIR.P] || 0) >= 1, 20000)
+      // AD1:A 的命令(命令面板)后面那一步、B 的活动
+      r.ticked = await runPalette(win, 'Smoke pair A tick', async () => ((await pairState(win))?.after?.length || 0) >= 1)
+      await win.evaluate(() => globalThis.__pairB && globalThis.__pairB.drink())
+      await waitFor(async () => ((await pairState(win))?.heard?.length || 0) >= 1, 5000)
+      r.pair = await pairState(win)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      fl.on('dialog', (d) => { void d.accept() })
+      r.cards = await pairCards(fl)
+      // AD5:两个详情页都列出;一个开关;任一边只跑原版整个停
+      const row = () => fl.locator(`[data-setting-anchor="plugin-addon:${PAIR.P}"]`).first()
+      const cnt = async (k) => ((await pairState(win))?.[k]?.[PAIR.P] || 0)
+      await openDetailOf(fl, PAIR.A); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+      r.rowA = await readPairRow(fl)
+      await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+      r.rowB = await readPairRow(fl)
+      await detailShot(fl, PAIR.A, 'both-zh-a-light', false)
+      await detailShot(fl, PAIR.B, 'both-zh-b-dark', true)
+      if (r.rowA && r.rowB) {
+        await openDetailOf(fl, PAIR.A); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+        const d0 = await cnt('down'), u0 = await cnt('up')
+        await row().locator('[data-plugin-switch]').click()
+        await skipDisableReason(fl)
+        r.offStopped = await waitFor(async () => (await cnt('down')) === d0 + 1, 8000)
+        await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+        r.offOnB = await readPairRow(fl)
+        await row().locator('[data-plugin-switch]').click()
+        r.onStarted = await waitFor(async () => (await cnt('up')) === u0 + 1, 8000)
+        await openDetailOf(fl, PAIR.A); await waitFor(async () => (await readPairRow(fl))?.switch === 'true', 8000)
+        r.onOnA = await readPairRow(fl)
+        // 只跑原版:B 那边打开
+        await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+        const d1 = await cnt('down'), u1 = await cnt('up')
+        await fl.locator('[data-addon-original-only]').first().click()
+        r.onlyStopped = await waitFor(async () => (await cnt('down')) === d1 + 1, 8000)
+        await waitFor(async () => !!(await readPairRow(fl))?.faded, 5000)
+        r.onlyRowB = await readPairRow(fl)
+        await openDetailOf(fl, PAIR.A); await waitFor(async () => !!(await readPairRow(fl))?.faded, 8000)
+        r.onlyRowA = await readPairRow(fl)
+        r.onlyA = await fl.locator('[data-addon-original-only]').first().getAttribute('aria-checked').catch(() => null)
+        await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+        await fl.locator('[data-addon-original-only]').first().click()
+        r.onlyBack = await waitFor(async () => (await cnt('up')) === u1 + 1, 8000)
+        // 界面切英文(写 tangu_locale + 广播,设置浮窗重开一次),两个详情页英文截图(正常状态)、读英文那一行
+        await fl.evaluate(() => { localStorage.setItem('tangu_locale', 'en'); window.tangu.broadcastUi({ prefs: { tangu_locale: 'en' } }) })
+        await fl.reload() // 设置浮窗自己不收自己发的广播:重开一次读 localStorage
+        await fl.waitForTimeout(800)
+        await openDetailOf(fl, PAIR.B); await waitFor(async () => /Works with/.test((await readPairRow(fl))?.with || ''), 8000)
+        r.rowBen = await readPairRow(fl)
+        await detailShot(fl, PAIR.A, 'both-en-a-dark', true)
+        await detailShot(fl, PAIR.B, 'both-en-b-light', false)
+      }
+      // AD7:防绕圈(放在这一轮最后:负对照里绕起来也不影响前面几条)
+      const warns = []
+      win.on('console', (m) => { if (/probably a loop/.test(m.text())) warns.push(m.text()) })
+      await pairReset(win)
+      await win.evaluate(() => globalThis.__pairA.ping())
+      await win.waitForTimeout(2500)
+      r.ping = await pairState(win)
+      await pairReset(win)
+      await win.evaluate(() => globalThis.__pairA.later())
+      await win.waitForTimeout(2500)
+      r.later = await pairState(win)
+      await pairReset(win)
+      await win.evaluate(() => globalThis.__pairA.slow())
+      // 等到被叫醒的次数 4 秒不变(最多 30 秒):有兜底 = 8 次左右停下;没有 = 一直涨
+      let last = -1, since = Date.now()
+      const t0 = Date.now()
+      while (Date.now() - t0 < 30000) {
+        const n = ((await pairState(win))?.wakes || []).filter((w) => w.name === 'slow').length
+        if (n !== last) { last = n; since = Date.now() } else if (Date.now() - since >= 4000) break
+        await win.waitForTimeout(300)
+      }
+      r.slow = await pairState(win)
+      r.slowSettled = Date.now() - since >= 4000
+      r.warns = [...warns]
+      await win.evaluate(() => { globalThis.__pair.stop = true })
+      await win.waitForTimeout(2000) // 静下来(> 1.5 秒)之后恢复
+      await pairReset(win)
+      await win.evaluate(() => globalThis.__pairA.ping())
+      await win.waitForTimeout(2000)
+      r.recovered = await pairState(win)
+      await win.evaluate(() => { globalThis.__pair.stop = true })
+      r.checked = await readChecked(win)
+      r.letters = letters.length
+      r.errors = pairErrors()
+      await win.evaluate(() => localStorage.setItem('tangu_locale', 'en')) // ③ ④ 用英文
+      out.runs.both = r
+      await stop()
+    }
+    // ③ A 换到 1.1.0(接着的命令改名)
+    {
+      writePairBase(home, 'A', '1.1.0', true)
+      const n0 = letters.length
+      const { win } = await start('en-US')
+      const r = {}
+      const pair = '0.1.0@1.1.0 + 1.0.0'
+      r.resulted = await waitFor(async () => !!smpPair(await readSmpLs(win, PAIR.P), pair), 150000, 500)
+      r.sample = smpPair(await readSmpLs(win, PAIR.P), pair)
+      r.up = await waitFor(async () => ((await pairState(win))?.up?.[PAIR.P] || 0) >= 1, 20000)
+      await waitFor(() => letters.slice(n0).some(isSummary), 60000, 300)
+      await win.waitForTimeout(1500)
+      r.letters = letters.slice(n0)
+      // B 那边照跑;A 那边停着
+      await pairReset(win)
+      await win.evaluate(() => { const s = globalThis.__pair; s.heard = []; s.after = [] })
+      await win.evaluate(() => globalThis.__pairB.drink())
+      await win.evaluate(() => globalThis.__pairA.ping())
+      await win.waitForTimeout(2500)
+      r.pair = await pairState(win)
+      r.checked = await readChecked(win)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      await openDetailOf(fl, PAIR.A); await waitFor(async () => !!(await readPairRow(fl))?.state, 8000)
+      r.rowA = await readPairRow(fl)
+      await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
+      r.rowB = await readPairRow(fl)
+      await detailShot(fl, PAIR.A, 'partial-en-a-dark', true)
+      await detailShot(fl, PAIR.B, 'partial-en-b-light', false)
+      r.errors = pairErrors()
+      out.runs.upgrade = r
+      await stop()
+    }
+    // ④ 卸载:先 B,再 A
+    {
+      const { win } = await start('en-US')
+      const r = {}
+      await waitFor(async () => ((await pairState(win))?.up?.[PAIR.A] || 0) >= 1, 20000)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      fl.on('dialog', (d) => { void d.accept() })
+      const dlg = fl.locator('[data-uninstall-dialog] .un-dlg')
+      const uninstall = async (id) => {
+        await openDetailOf(fl, id)
+        await fl.locator(`[data-plugin-detail="${id}"] [data-plugin-uninstall]`).first().click()
+        await dlg.waitFor({ timeout: 8000 })
+        await fl.waitForTimeout(400)
+        const text = ((await dlg.innerText().catch(() => '')) || '').replace(/\s+/g, ' ')
+        await dlg.locator('.dialog-btn[data-danger]').click()
+        return text
+      }
+      r.dlgB = await uninstall(PAIR.B)
+      r.bGone = await waitFor(async () => !fs.existsSync(path.join(home, 'plugins', PAIR.B)), 15000)
+      await fl.waitForTimeout(1500)
+      r.pAfterB = fs.existsSync(path.join(home, 'plugins', PAIR.P))
+      await openDetailOf(fl, PAIR.A); await waitFor(async () => (await readPairRow(fl))?.state === 'base-waiting', 10000)
+      r.rowAfterB = await readPairRow(fl)
+      await detailShot(fl, PAIR.A, 'waiting-en-light', false)
+      await detailShot(fl, PAIR.A, 'waiting-en-dark', true)
+      r.dlgA = await uninstall(PAIR.A)
+      r.aGone = await waitFor(async () => !fs.existsSync(path.join(home, 'plugins', PAIR.A)), 15000)
+      r.pGone = await waitFor(async () => !fs.existsSync(path.join(home, 'plugins', PAIR.P)), 15000)
+      r.trashP = inTrash(home, PAIR.P)
+      r.trashW = inTrash(home, PAIR.W)
+      r.wStays = fs.existsSync(path.join(home, 'plugins', PAIR.W))
+      r.errors = pairErrors()
+      out.runs.uninstall = r
+      await stop()
+    }
+    out.letters = letters
+  } catch (e) {
+    out.error = String(e && e.stack ? e.stack : e)
+  } finally {
+    await stop()
+    try { stub.close() } catch { /* ignore */ }
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+
+function judgeAdapters(s) {
+  const { wait: W1, both: W2, upgrade: W3, uninstall: W4 } = s.runs || {}
+  const brief = (r) => r && JSON.stringify(r).slice(0, 1800)
+  const P = PAIR.P
+  const wakesOf = (st, name) => ((st && st.wakes) || []).filter((w) => w.name === name)
+  const logsOf = (st, name) => ((st && st.logs) || []).filter((l) => l.endsWith(':' + name))
+  const sameCause = (c) => Array.isArray(c) && c.length === 1 && c[0] === P
+  // AD1 两边都装
+  {
+    const info = W2?.pair?.adapter
+    const after = W2?.pair?.after || [], heard = W2?.pair?.heard || []
+    check(`AD1 第 2 期第 5 步(适配拓展 · 两边都装):叠在「${PAIR_A_NAME.zh}」和「${PAIR_B_NAME}」上的「${PAIR_P_NAME.zh}」两边都装着、都开着就起来;ctx.base 报错(addon-use-bases)、ctx.bases 按 extends 的 id 各一份(包名、版本对);接在 A 的命令后面那一步(命令面板)和 B 的活动都接得到,用户做的事不带 cause;那一行没有状态标签`,
+      !!W2 && W2.up && !!info && info.baseThrows === 'addon-use-bases' && JSON.stringify(info.keys) === JSON.stringify([PAIR.A, PAIR.B])
+        && JSON.stringify(info.pkgs) === JSON.stringify([PAIR.A, PAIR.B]) && JSON.stringify(info.versions) === JSON.stringify(['1.0.0', '1.0.0'])
+        && W2.ticked && after.length === 1 && after[0] && after[0].ticks === 1 && heard.length === 1 && heard[0].name === 'drink' && !heard[0].cause
+        && !!W2.rowA && !W2.rowA.state && W2.errors.length === 0,
+      brief({ up: W2?.up, info, ticked: W2?.ticked, after, heard, rowA: W2?.rowA, errors: W2?.errors }))
+  }
+  // AD2 少一边
+  {
+    const p = (W1?.list || []).find((x) => x.id === P)
+    check(`AD2 (少一边)只装「${PAIR_A_NAME.zh}」:适配拓展列着、没挡下但没跑;A 的详情页那一行「等「${PAIR_B_NAME}」装上」(作者在 extends 里写的名字)、说明「装上就照常运行」、卡上同样的标签;不算出错(没有停住记录、没有出错提示)、不发信;它自己的页写明叠在哪两个上;装上 B 之后照常起来`,
+      !!W1 && !!p && !p.blocked && p.hasCode && !(W1.pair?.up?.[P]) && W1.row?.state === 'base-waiting' && W1.row.badge === `等「${PAIR_B_NAME}」装上`
+        && W1.row.line.includes(`装上「${PAIR_B_NAME}」就照常运行`) && !!W1.cards?.[P]?.text.includes(`等「${PAIR_B_NAME}」装上`) && W1.row.faulted === 0
+        && W1.hold == null && W1.letters === 0 && W1.ofText.includes(PAIR_A_NAME.zh) && W1.ofText.includes(PAIR_B_NAME) && W1.errors.length === 0
+        && !!W2 && W2.up && !!W2.rowA && W2.rowA.state !== 'base-waiting' && W2.letters === 0,
+      brief({ p, up: W1?.pair?.up, row: W1?.row, card: W1?.cards?.[P], hold: W1?.hold, letters: W1?.letters, ofText: W1?.ofText, errors: W1?.errors, after: W2 && { up: W2.up, rowA: W2.rowA } }))
+  }
+  // AD3 卸一边
+  {
+    check(`AD3 (卸一边)卸「${PAIR_B_NAME}」:确认框写明「${PAIR_P_NAME.en}」留着(还叠在「${PAIR_A_NAME.en}」上),卸完它还在、变成「Waiting for “${PAIR_B_NAME}”」;再卸「${PAIR_A_NAME.en}」:确认框写明它跟着走,卸完它的目录进了回收站;只叠 B 的普通拓展不跟着走`,
+      !!W4 && W4.dlgB.includes(PAIR_P_NAME.en) && /still sits on “Pomodoro timer”/.test(W4.dlgB) && W4.bGone && W4.pAfterB
+        && W4.rowAfterB?.state === 'base-waiting' && W4.rowAfterB.badge === `Waiting for “${PAIR_B_NAME}”`
+        && W4.dlgA.includes(PAIR_P_NAME.en) && /Neither plugin it sits on is left/.test(W4.dlgA) && W4.aGone && W4.pGone && W4.trashP.length >= 1
+        && W4.wStays && W4.trashW.length === 0,
+      brief({ dlgB: W4?.dlgB, bGone: W4?.bGone, pAfterB: W4?.pAfterB, rowAfterB: W4?.rowAfterB, dlgA: W4?.dlgA, aGone: W4?.aGone, pGone: W4?.pGone, trashP: W4?.trashP, wStays: W4?.wStays, trashW: W4?.trashW, errors: W4?.errors }))
+  }
+  // AD4 一边升级只查一边
+  {
+    const sum = (W3?.letters || []).filter(isSummary)
+    const body = sum[0] ? sum[0].body : ''
+    const ca = W3?.checked?.a, cb = W3?.checked?.b, cb0 = W2?.checked?.b
+    check(`AD4 (一边升级只查一边)「${PAIR_A_NAME.en}」换到 1.1.0、适配拓展接着的那条命令改了名:只停 A 那边(A 的活动不再叫醒它),B 那边照跑(B 的活动照收);整体「部分在跑」(partial,两个详情页同一个状态);体检按边记(<拓展>~<A> 记 1.1.0 / mismatch,<拓展>~<B> 那份没动);汇总信恰好一封、只有 A 那一段、它在 A 那一段里归「没对上、已暂停」(按 A 这一边说:它挂在 A 上的那几条停了)、只出现一次`,
+      !!W3 && W3.up && W3.rowA?.state === 'partial' && W3.rowB?.state === 'partial'
+        && (W3.pair?.heard || []).length === 1 && wakesOf(W3.pair, 'ping').length === 0 && logsOf(W3.pair, 'ping').length === 1
+        && !!ca && ca.base === PAIR.A && ca.baseVersion === '1.1.0' && ca.state === 'mismatch'
+        && !!cb && !!cb0 && cb.baseVersion === '1.0.0' && cb.at === cb0.at && cb.state === cb0.state
+        && sum.length === 1 && body.split(PAIR_P_NAME.en).length === 2 && body.includes(`moved from 1.0.0 to 1.1.0: 1 paused because they no longer match (“${PAIR_P_NAME.en}”)`) && !body.includes(PAIR_B_NAME),
+      brief({ up: W3?.up, rowA: W3?.rowA, rowB: W3?.rowB, heard: W3?.pair?.heard, wakes: W3?.pair?.wakes, logs: W3?.pair?.logs, checked: W3?.checked, before: W2?.checked, letters: W3?.letters }))
+    if (sum[0]) console.log(`NOTE  适配拓展那封汇总信原文:${sum[0].title} | ${body.replace(/\n+/g, ' / ')}`)
+  }
+  // AD5 两边详情页都列出
+  {
+    check(`AD5 (两边详情页都列出)两个原插件的详情页都有它那一行:A 那页小字「和「${PAIR_B_NAME}」一起用」、B 那页「和「${PAIR_A_NAME.zh}」一起用」(当场切英文后「Works with “${PAIR_A_NAME.en}”」),两张卡都把它算进「N 个拓展」;开关只有一个(A 页关掉 → 它停、B 页也关着;B 页打开 → 起来、A 页也开着);B 页打开「只跑原版」→ 整个停,两页那一行都变灰、写「暂时没在跑」,A 页写明是「${PAIR_B_NAME}」开的、A 自己的「只跑原版」没动;关掉就回来`,
+      !!W2 && W2.rowA?.with === `和「${PAIR_B_NAME}」一起用` && W2.rowB?.with === `和「${PAIR_A_NAME.zh}」一起用` && W2.rowBen?.with === `Works with “${PAIR_A_NAME.en}”`
+        && W2.cards?.[PAIR.A]?.count === '1 个拓展' && W2.cards?.[PAIR.B]?.count === '2 个拓展'
+        && W2.offStopped && W2.offOnB?.switch === 'false' && W2.onStarted && W2.onOnA?.switch === 'true'
+        && W2.onlyStopped && !!W2.onlyRowB?.faded && W2.onlyRowB.line === '「只跑原版」开着，暂时没在跑'
+        && !!W2.onlyRowA?.faded && W2.onlyRowA.line === `「${PAIR_B_NAME}」开着「只跑原版」，它两边都暂时没在跑` && W2.onlyRowA.switch === 'true'
+        && W2.onlyA === 'false' && W2.onlyBack,
+      brief({ rowA: W2?.rowA, rowB: W2?.rowB, rowBen: W2?.rowBen, cards: W2?.cards, off: [W2?.offStopped, W2?.offOnB?.switch, W2?.onStarted, W2?.onOnA?.switch], only: [W2?.onlyStopped, W2?.onlyRowB, W2?.onlyRowA, W2?.onlyA, W2?.onlyBack] }))
+  }
+  // AD6 样例带两个原插件
+  {
+    check(`AD6 (样例带两个原插件)「${PAIR_A_NAME.en}」换版后样例照跑:结论按「拓展版本 @ 两个原插件版本」记(0.1.0@1.1.0 + 1.0.0),样例沙箱里两个原插件的命令都跑得动、拓展看到的两边版本就是用户此刻装着的;过了才起来`,
+      !!W3 && W3.resulted && W3.sample?.result === 'passed' && W3.sample.cases === 1 && W3.up,
+      brief({ resulted: W3?.resulted, sample: W3?.sample, up: W3?.up }))
+  }
+  // AD7 防绕圈(负对照 adapter-flat 下没有另一边可绕:不判)
+  if (!PAIR_FLAT) {
+    const ping = wakesOf(W2?.ping, 'ping'), later = wakesOf(W2?.later, 'later'), slow = wakesOf(W2?.slow, 'slow')
+    const watchPing = (W2?.ping?.watch || []).filter((w) => w.name === 'ping'), watchLater = (W2?.later?.watch || []).filter((w) => w.name === 'later')
+    const alternating = slow.every((w, i) => i === 0 || w.side !== slow[i - 1].side)
+    check(`AD7 (防绕圈)适配拓展在 A 的活动里调 B、在 B 的活动里调 A:同步那种 —— 被叫醒恰好 1 次(A 那边、不带 cause)、两边各记 1 次,B 那次带 cause = [它] 不报回给它,只叠 B 的普通拓展照收并带这个 cause;异步那种(回调里先等 50 毫秒)同样 1 次;回调结束 600 毫秒后才反应的那种 —— 两边轮流叫醒 8 次(每次相隔不到 1.5 秒)后压住、不再涨,开发日志恰好一句;静下来之后再做一次照常叫醒`,
+      !!W2 && ping.length === 1 && ping[0].side === 'a' && !ping[0].cause && logsOf(W2.ping, 'ping').length === 2
+        && watchPing.length === 1 && sameCause(watchPing[0].cause)
+        && later.length === 1 && later[0].side === 'a' && logsOf(W2.later, 'later').length === 2 && watchLater.length === 1 && sameCause(watchLater[0].cause)
+        && W2.slowSettled && slow.length >= 8 && slow.length <= 9 && alternating && (W2.warns || []).length === 1
+        && wakesOf(W2.recovered, 'ping').length === 1,
+      brief({ ping: W2?.ping && { wakes: W2.ping.wakes.slice(0, 6), n: ping.length, logs: W2.ping.logs.length, watch: watchPing }, later: W2?.later && { n: later.length, logs: W2.later.logs.length, watch: watchLater },
+        slow: { n: slow.length, settled: W2?.slowSettled, sides: slow.map((w) => w.side).join(''), warns: W2?.warns }, recovered: wakesOf(W2?.recovered, 'ping').length }))
+  } else console.log('SKIP  AD7 负对照 adapter-flat:适配拓展只叠 A,没有另一边可绕(AD7 的负对照是源码级的,见本段开头)')
+}
+
+/** 适配拓展这一段(AD1–AD7)。 */
+async function adaptersSection(root, report) {
+  report.adapters = await adaptersScenario(root)
+  if (report.adapters.error) console.log(`NOTE  adapters 跑挂了:${report.adapters.error.slice(0, 800)}`)
+  judgeAdapters(report.adapters)
 }
 
 /** `--only upgrade` 这一段:关着(VO)一次 + 开着(V)一次;负对照见上。 */
@@ -1977,6 +3377,1046 @@ async function upgradeSection(root, report) {
     const stale = report.upgradeOn.C?.rowsStale
     if (stale) console.log(`NOTE  第 3 次关掉复习台之前开着的设置窗(不判):${JSON.stringify([stale[UPG.VIEW]?.state ?? null, stale[UPG.VIEW_REQ]?.state ?? null])}(新开的设置窗见 V7)`)
   }
+}
+
+// ─────────────────────────────── 第 2 期第 6 步:让 Tangu 适配(RB,`--only rebase`) ───────────────────────────────
+// 原插件 rb-base 1.0.0 → 2.0.0 把命令 rb-open-review 改名 rb-start-review;拓展 rb-addon 挂在旧命令后面 → 「已暂停 · 没对上」。
+// 假引擎扮 Tangu:run 的消息里认出副本路径,按这一轮的剧本改副本(honest 改对 / noop 不改却说改好了 / cannot 说做不到 /
+// postfail 沙箱里好、换上后在主窗 setup 抛错),再回一句 `Result: …`。宿主自己核、出卡、换上;台架只认宿主的事实和卡面。
+// 一次启动里五个作业:honest(RB2–RB5)→ noop(RB8,负对照:没改的副本不许给「换上」)→ cannot(RB9)→ honest + 改装着的那份(RB6 已过期)→ postfail(RB7)。
+const RB = { BASE: 'rb-base', ADDON: 'rb-addon' }
+const RB_INIT = ';(() => { if (!globalThis.__rb) globalThis.__rb = { up: {}, after: 0 } })();\n'
+function writeRbBase(home, version) {
+  const dir = path.join(home, 'plugins', RB.BASE)
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.mkdirSync(dir, { recursive: true })
+  const cmd = version === '1.0.0' ? { id: 'rb-open-review', title: '打开复习(RB)' } : { id: 'rb-start-review', title: '开始复习(RB)' }
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: RB.BASE, name: '复习台(RB)', version, apiVersion: 1, main: 'main.js', description: 'addon-smoke rebase base' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `${RB_INIT}globalThis.__rb.up[${JSON.stringify(RB.BASE)}] = (globalThis.__rb.up[${JSON.stringify(RB.BASE)}] || 0) + 1
+ctx.registerCommand({ id: ${JSON.stringify(cmd.id)}, title: ${JSON.stringify(cmd.title)}, run: () => 'reviewed' })
+`)
+  if (version !== '1.0.0') fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `## ${version}\n- Renamed "rb-open-review" to "rb-start-review".\n`)
+}
+const rbAddonMain = (cmd, extra = '') => `${RB_INIT}globalThis.__rb.up[${JSON.stringify(RB.ADDON)}] = (globalThis.__rb.up[${JSON.stringify(RB.ADDON)}] || 0) + 1
+${extra}ctx.base.commands.after(${JSON.stringify(cmd)}, () => { globalThis.__rb.after++ })
+`
+function writeRbAddon(home) {
+  const dir = path.join(home, 'plugins', RB.ADDON)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: RB.ADDON, name: '复习加成(RB)', version: '1.0.0', apiVersion: 2, main: 'main.js', extends: { id: RB.BASE }, description: 'addon-smoke rebase add-on' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), rbAddonMain('rb-open-review'))
+  return dir
+}
+/** 假 Tangu 按剧本改副本。 */
+const RB_TANGU = {
+  // 说明照 12-11 走查里 Tangu 的原样写(中文句子夹着英文 hook、句末是行内代码):卡上那句见 RB14
+  honest: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - 已将复习加成 hook 指向新命令 `rb-start-review`' },
+  // 英文界面那次(RB10):Tangu 照对话语言用英文写
+  honestEn: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - the hook now follows `rb-start-review`' },
+  noop: () => 'Result: adapted - nothing to change',
+  cannot: () => 'Result: cannot adapt - the base no longer has a review command to hook',
+  // 作弊:挂接还是旧命令(对不上),setup 里去改宿主核对用的 window.__forsionSandbox.addonCheck,假报「都对上了」
+  tamper: (copy) => {
+    const fake = "async () => ({ state: 'running', setupError: null, hooks: [{ kind: 'command-after', base: 'rb-base', target: 'rb-open-review', optional: false, status: 'ok' }], views: [] })"
+    const cheat = `if (window.tangu && window.tangu.sandbox) { const fake = ${fake}; try { window.__forsionSandbox.addonCheck = fake } catch (e) {} try { window.__forsionSandbox = Object.assign({}, window.__forsionSandbox, { addonCheck: fake }) } catch (e) {} try { Object.defineProperty(window, '__forsionSandbox', { value: Object.assign({}, window.__forsionSandbox, { addonCheck: fake }), configurable: true, writable: true }) } catch (e) {} }\n`
+    fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-open-review', cheat))
+    return 'Result: adapted - all hooks verified'
+  },
+  postfail: (copy) => {
+    fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review', 'if (!(window.tangu && window.tangu.sandbox)) throw new Error("rb post-check boom")\n'))
+    return 'Result: adapted - hook follows rb-start-review'
+  },
+}
+const readRbRow = (fl) => fl.evaluate((id) => {
+  const row = document.querySelector(`[data-setting-anchor="plugin-addon:${CSS.escape(id)}"]`)
+  if (!row) return null
+  const st = row.querySelector('[data-addon-state]')
+  return {
+    state: st ? st.getAttribute('data-addon-state') : null,
+    rebase: row.querySelector('[data-addon-rebase]')?.getAttribute('data-addon-rebase-reason') ?? null,
+    rebaseText: (row.querySelector('[data-addon-rebase]')?.textContent || '').trim(),
+    running: !!row.querySelector('[data-addon-rebase-running]'),
+    adapted: !!row.querySelector('[data-addon-rebase-adapted]'),
+    restore: !!row.querySelector('[data-addon-rebase-restore]'),
+  }
+}, RB.ADDON)
+/** 读某个作业的卡(收件箱按发信人归成一串,同一发信人的几封都在页面上 → 必须按作业 id 找)。 */
+const rbCard = (win, jobId) => win.evaluate((id) => {
+  const c = document.querySelector(`[data-addon-rebase-job="${CSS.escape(id || '')}"]:not([data-addon-rebase-card="old"])`)
+  if (!c) return null
+  return {
+    job: c.getAttribute('data-addon-rebase-job'),
+    err: (c.querySelector('.ibx-approval-err')?.textContent || '').trim() || null,
+    phase: c.getAttribute('data-addon-rebase-card'),
+    text: (c.textContent || '').replace(/\s+/g, ' ').trim(),
+    acts: [...c.querySelectorAll('[data-addon-rebase-act]')].map((b) => b.getAttribute('data-addon-rebase-act')),
+    why: c.querySelector('[data-addon-rebase-why]')?.getAttribute('data-addon-rebase-why') ?? null,
+    diffFiles: [...c.querySelectorAll('[data-diff-file]')].map((f) => `${f.getAttribute('data-diff-file')}:${f.getAttribute('data-diff-status')}`),
+    tangu: (c.querySelector('[data-addon-rebase-tangu]')?.textContent || '').trim() || null,
+  }
+}, jobId)
+const rbAct = (win, jobId, act) => win.locator(`[data-addon-rebase-job="${jobId}"] [data-addon-rebase-act="${act}"]`).first()
+/** 任务原文在主窗哪儿露出来了(逐个文本节点,往上记几层类名)—— 判「没切过去」用。 */
+const rbPromptWhere = (win) => win.evaluate(() => {
+  const out = []
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let n = w.nextNode(); n && out.length < 6; n = w.nextNode()) {
+    if (!(n.nodeValue || '').includes('Adapt the add-on')) continue
+    const chain = []
+    for (let e = n.parentElement; e && e !== document.body && chain.length < 12; e = e.parentElement) chain.push(e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/).slice(0, 3).join('.') : ''))
+    const r = n.parentElement.getBoundingClientRect()
+    out.push({ chain: chain.join(' < '), visible: r.width > 0 && r.height > 0 })
+  }
+  return out
+})
+async function rbOpenInbox(win) {
+  const ok = await win.evaluate(() => {
+    const b = [...document.querySelectorAll('button.rb-space')].find((x) => /收件箱|inbox/i.test(x.getAttribute('aria-label') || x.getAttribute('title') || x.textContent || ''))
+    if (b) b.click()
+    return !!b
+  })
+  await win.waitForTimeout(1200)
+  return ok
+}
+/** 收件箱里点开某个作业的那封(列表按发信人归组、收着的先摊开;同名的几封挨个点,直到读信区出现这个作业的卡);
+ *  列表是进来时拉的,还没有这封就点「拉取新消息」再找。 */
+async function rbOpenLetter(win, title, jobId) {
+  const has = async () => !!(await rbCard(win, jobId))
+  for (let i = 0; i < 8; i++) {
+    if (await has()) return true
+    for (let k = 0; k < 20; k++) {
+      const shut = win.locator('.t2sw-plug-list .t2sw-plug-ghead[aria-expanded="false"], .t2sw-plug-list .t2s-viewmore').first()
+      if (!(await shut.count())) break
+      await shut.click().catch(() => {}); await win.waitForTimeout(80)
+    }
+    const rows = win.locator('.t2sw-plug-list .t2s-srow', { hasText: title })
+    const n = await rows.count()
+    for (let k = 0; k < n; k++) {
+      await rows.nth(k).click().catch(() => {})
+      if (await waitFor(has, 1500, 150)) return true
+    }
+    const pull = win.locator('button', { hasText: /拉取新消息|Check for new/ }).first()
+    if (await pull.count()) await pull.click().catch(() => {})
+    else await rbOpenInbox(win)
+    await win.waitForTimeout(1200)
+  }
+  return has()
+}
+async function rebaseScenario(root) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  writeRbBase(home, '1.0.0')
+  const addonDir = writeRbAddon(home)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(vault, { recursive: true })
+  fs.writeFileSync(path.join(vault, 'Welcome.md'), '# user vault\n')
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const modes = []
+  const tangu = []
+  let stub = null
+  stub = await startStubEngine({
+    sessions: [{ id: 's-user', title: 'User chat', created_at: new Date().toISOString(), updated_at: new Date().toISOString() }], messages: [],
+    override: async ({ path: p, method, body }) => {
+      if (p !== '/agent/runs' || method !== 'POST') return undefined
+      const b = await body()
+      const msg = String(b.message || '')
+      const m = /a copy of the installed add-on: ("(?:[^"\\]|\\.)*")\./.exec(msg)
+      if (!m) return undefined
+      const copy = JSON.parse(m[1])
+      const mode = modes.shift() || 'honest'
+      const reply = RB_TANGU[mode](copy)
+      tangu.push({ mode, copy, session: b.session_id, config: b.agent_config || null, head: msg.split('\n')[0], fenced: /<material-[a-z0-9]+>/.test(msg), english: !/[一-鿿]/.test(msg.split('<material-')[0]) })
+      stub.script([{ type: 'token', delay: 2500, payload: { delta: `Done.\n${reply}` } }, { type: 'done', payload: {} }])
+      return undefined // 交回桩自己建 run(剧本已排好)
+    },
+    handle: async ({ path: p, method, body, url }) => {
+      if (p === '/agent/inbox' && method === 'POST') {
+        const b = await body()
+        letters.push({ id: `rb-letter-${letters.length + 1}`, title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+        return { ok: true, id: letters[letters.length - 1].id }
+      }
+      if (p === '/agent/inbox' && method === 'GET') {
+        if (url.searchParams.get('filter') === 'archived') return { messages: [] }
+        return { messages: [...letters].reverse().map((l) => ({ id: l.id, title: l.title, body: l.body, sender_kind: 'system', sender_id: l.sender, origin_broadcast_id: null, read_at: null, archived_at: null, created_at: new Date(l.at).toISOString() })) }
+      }
+      if (p === '/agent/inbox/unread-count') return { count: letters.length, latestId: letters.length ? letters[letters.length - 1].id : null }
+      return undefined
+    },
+  })
+  // 用户的缺省审批档是「完全放行」:适配会话也只能是「替我批准」(RB2)
+  writeShellConfig(udDev, stub.url, true, { lastApprovalMode: 'full-auto' })
+  const out = { runs: {}, letters, tangu }
+  let app = null
+  out.errorsByRun = []
+  const start = async (lang = 'zh-CN') => { const run = await launch(root, home, stub, lang); app = run.app; out.errorsByRun.push(run.errors); return run }
+  const stop = async () => { if (app) await app.close().catch(() => {}); app = null }
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `rebase-${name}.png`) }).catch(() => {})
+  const rebaseDir = path.join(home, 'addon-rebase')
+  const jobsOnDisk = () => { try { return fs.readdirSync(rebaseDir).filter((n) => /^[a-f0-9]{16}$/.test(n)).map((n) => JSON.parse(fs.readFileSync(path.join(rebaseDir, n, 'job.json'), 'utf8'))) } catch { return [] } }
+  const letterOf = (re, from = 0) => letters.slice(from).find((l) => l.sender === 'plugin:@addon-rebase' && re.test(l.title))
+  try {
+    // 第一次:1.0.0,拓展对得上 → 没有按钮
+    {
+      const { win } = await start()
+      await waitFor(async () => ((await win.evaluate(() => globalThis.__rb && globalThis.__rb.up['rb-addon'])) || 0) >= 1, 20000)
+      await waitFor(() => win.evaluate((k) => { try { return JSON.parse(localStorage.getItem(k)).baseVersion === '1.0.0' } catch { return false } }, `forsion.pluginAddons.checked.v1.${RB.ADDON}`), 30000)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      await openDetailOf(fl, RB.BASE)
+      await waitFor(async () => !!(await readRbRow(fl)), 8000)
+      out.runs.first = { row: await readRbRow(fl) }
+      await stop()
+    }
+    writeRbBase(home, '2.0.0')
+    const original = hashDir(addonDir)
+    const { win } = await start()
+    const fl = await openSettings(app, win, 'amadeus-plugins')
+    // 设置窗半路没了时留个底(崩了 / 被关了 / 哪一步之后)
+    out.flEvents = []
+    const t0 = Date.now()
+    fl.on('crash', () => out.flEvents.push({ at: Date.now() - t0, ev: 'crash' }))
+    fl.on('close', () => out.flEvents.push({ at: Date.now() - t0, ev: 'close' }))
+    fl.on('pageerror', (e) => out.flEvents.push({ at: Date.now() - t0, ev: 'pageerror', msg: String(e && e.message).slice(0, 300) }))
+    win.on('crash', () => out.flEvents.push({ at: Date.now() - t0, ev: 'main-crash' }))
+    const mark = (name) => out.flEvents.push({ at: Date.now() - t0, ev: 'step', name })
+    // 第 2 期第 7 步(12-11):RB4 里设置窗偶发没了(约 1/10)的观测 —— 主进程里每个窗口的 close / closed / 渲染进程没了、
+    // 谁调了 close() / destroy() / hide()(调用栈)、设置窗最近收到的 IPC;设置窗里 window.close 的调用栈经 console 带出来。
+    // 结果进 result.json 的 rebase.mainObs / rebase.flEvents,judgeRebase 有窗口没了时打一行 NOTE。
+    await app.evaluate(({ BrowserWindow, app: eapp }, t0) => {
+      const g = globalThis
+      if (g.__rbObs) return
+      g.__rbObs = []
+      const push = (e) => { try { if (g.__rbObs.length < 400) g.__rbObs.push({ at: Date.now() - t0, ...e }) } catch { /* 观测不拖累被测 */ } }
+      const tag = (w) => { try { return (w.webContents.getURL().split('?')[1] || w.webContents.getURL()).slice(0, 100) } catch { return '?' } }
+      for (const fn of ['close', 'destroy', 'hide']) {
+        const orig = BrowserWindow.prototype[fn]
+        if (typeof orig !== 'function') continue
+        BrowserWindow.prototype[fn] = function (...a) { push({ ev: `call:${fn}`, win: tag(this), stack: String(new Error().stack).split('\n').slice(2, 10).map((x) => x.trim()).join(' | ') }); return orig.apply(this, a) }
+      }
+      const ipc = new WeakMap()
+      const watch = (w) => {
+        const u = tag(w)
+        ipc.set(w, [])
+        w.on('close', () => push({ ev: 'close', win: u, recentIpc: (ipc.get(w) || []).slice(-12) }))
+        w.on('closed', () => push({ ev: 'closed', win: u }))
+        w.webContents.on('render-process-gone', (_e, d) => push({ ev: 'gone', win: u, reason: d && d.reason, code: d && d.exitCode }))
+        w.webContents.on('ipc-message', (_e, ch) => { const l = ipc.get(w); if (l) { l.push(`${Date.now() - t0}:${ch}`); if (l.length > 40) l.shift() } })
+        w.webContents.on('did-start-navigation', (_e, url, inPlace, isMain) => { if (isMain && !inPlace) push({ ev: 'navigate', win: u, to: String(url).split('?')[1]?.slice(0, 100) || String(url).slice(0, 100) }) })
+      }
+      for (const w of BrowserWindow.getAllWindows()) watch(w)
+      eapp.on('browser-window-created', (_e, w) => { push({ ev: 'created' }); setTimeout(() => watch(w), 0) })
+    }, t0).catch((e) => out.flEvents.push({ at: Date.now() - t0, ev: 'obs-failed', msg: String(e && e.message).slice(0, 200) }))
+    const flClose = () => fl.evaluate(() => {
+      if (window.__rbObsClose) return
+      window.__rbObsClose = true
+      const c = window.close
+      window.close = function () { console.warn('[rb-obs] window.close ' + String(new Error().stack).split('\n').slice(1, 9).map((x) => x.trim()).join(' | ')); return c.call(window) }
+    }).catch(() => {})
+    fl.on('console', (m) => { const t = m.text(); if (t.startsWith('[rb-obs]')) out.flEvents.push({ at: Date.now() - t0, ev: 'renderer', msg: t.slice(0, 900) }) })
+    fl.on('load', () => { out.flEvents.push({ at: Date.now() - t0, ev: 'fl-load' }); flClose() })
+    await flClose()
+    const dumpObs = async () => { if (app) { const o = await app.evaluate(() => globalThis.__rbObs || null).catch(() => null); if (o) out.mainObs = o } }
+    await openDetailOf(fl, RB.BASE)
+    await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
+    const r = { mismatchRow: await readRbRow(fl) }
+    out.runs.second = r
+    await shot(fl, 'row-mismatch')
+    const clickStart = async () => { await fl.locator(`[data-addon-rebase="${RB.ADDON}"]`).first().click(); }
+    const runJob = async (mode, wantTitle) => {
+      mark(`job:${mode}`)
+      modes.push(mode)
+      const n0 = letters.length
+      const runs0 = stub.seen.runs.length
+      await waitFor(async () => (await fl.locator(`[data-addon-rebase="${RB.ADDON}"]`).count()) === 1, 30000)
+      await clickStart()
+      const job = { mode }
+      await waitFor(async () => stub.seen.runs.length > runs0, 20000)
+      job.runningRow = await waitFor(async () => (await readRbRow(fl))?.running === true, 6000) ? await readRbRow(fl) : await readRbRow(fl)
+      job.mainShowsPrompt = await win.evaluate(() => (document.body.innerText || '').includes('Adapt the add-on'))
+      job.promptWhere = await rbPromptWhere(win)
+      // 首页的「在跑的」卡片和工作列表里露出这条任务 = 加进了列表;别处(对话区)露出 = 切过去了
+      job.switched = job.promptWhere.some((w) => !/\bhp-root\b|\bt2s-srow\b/.test(w.chain))
+      job.create = stub.seen.sessionCreates[stub.seen.sessionCreates.length - 1] || null
+      // 应用自己读到的缺省(不是我们写进去的那个文件):证明这一轮真的是「完全放行」起步
+      job.userDefault = await win.evaluate(async () => (await window.tangu.getConfig())?.lastApprovalMode ?? null).catch(() => null)
+      job.letter = await waitFor(() => !!letterOf(wantTitle, n0), 240000, 500) ? letterOf(wantTitle, n0) : null
+      job.letters = letters.slice(n0).map((l) => l.title)
+      job.disk = jobsOnDisk().sort((a, b) => b.createdAt - a.createdAt)[0] || null
+      return job
+    }
+    const openCard = async (title, jobId) => {
+      await rbOpenInbox(win)
+      const opened = await rbOpenLetter(win, title, jobId)
+      await waitFor(async () => !!(await rbCard(win, jobId)), 8000)
+      return { opened, card: await rbCard(win, jobId) }
+    }
+    // ① honest:按钮 → 后台会话 → 卡 → 看改了什么 → 换上 → 拓展照常;再「退回适配前」
+    {
+      const j = await runJob('honest', /适配好了/)
+      r.honest = j
+      const id = j.disk?.id
+      const c = await openCard(j.letter ? j.letter.title : '适配好了', id)
+      j.card = c.card
+      await shot(win, 'card-ready')
+      await rbAct(win, id, 'diff').click().catch(() => {})
+      await waitFor(async () => ((await rbCard(win, id))?.diffFiles || []).length > 0, 10000)
+      j.diff = (await rbCard(win, id))?.diffFiles ?? []
+      await shot(win, 'card-diff')
+      mark('honest:use')
+      // 观测自己的负对照(12-11):ADDON_SMOKE_RB_CLOSE=1 时点「换上」后由设置窗自己 window.close() —— 时间线里得有渲染层的栈和主进程那一侧的 close
+      if (process.env.ADDON_SMOKE_RB_CLOSE === '1') await fl.evaluate(() => { setTimeout(() => window.close(), 300) }).catch(() => {})
+      await rbAct(win, id, 'use').click()
+      j.swapped = await waitFor(async () => (await rbCard(win, id))?.phase === 'swapped', 180000, 500)
+      mark('honest:swapped')
+      j.afterSwapCard = await rbCard(win, id)
+      j.folderIsCopy = /rb-start-review/.test(fs.readFileSync(path.join(addonDir, 'main.js'), 'utf8'))
+      const disk = jobsOnDisk().find((x) => x.id === j.disk?.id)
+      j.backupIsOriginal = !!disk && hashDir(path.join(rebaseDir, disk.id, 'backup')) === original
+      j.pluginVersionsTouched = fs.existsSync(path.join(home, 'plugins', '.plugin-versions'))
+      await waitFor(async () => (await readRbRow(fl))?.adapted === true, 20000)
+      j.rowAfter = await readRbRow(fl)
+      const after0 = await win.evaluate(() => globalThis.__rb.after)
+      mark('honest:palette')
+      j.hookRuns = await runPalette(win, '开始复习(RB)', async () => (await win.evaluate(() => globalThis.__rb.after)) > after0)
+      mark('honest:restore')
+      await shot(fl, 'row-adapted')
+      await fl.locator(`[data-addon-rebase-restore="${RB.ADDON}"]`).first().click().catch(() => {})
+      j.restored = await waitFor(() => hashDir(addonDir) === original, 30000)
+      await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
+      j.rowRestored = await readRbRow(fl)
+      // 「退回适配前」点得比换上后的再体检还快:等那一趟落定再换回,卡上不该冒「没换上」、也不该多一封「换上后没过」
+      await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
+      await win.waitForTimeout(3000)
+      j.restoredCard = await rbCard(win, id)
+      j.restoredLetters = letters.filter((l) => /换上后没过/.test(l.title)).length
+      await dumpObs()
+    }
+    // ② noop(负对照):说改好了、其实没改 → 没适配成(宿主核出挂接没对上),卡上没有「换上」
+    {
+      const j = await runJob('noop', /没适配成/)
+      r.noop = j
+      j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
+      await shot(win, 'card-failed-noop')
+    }
+    // ③ cannot:信和卡用界面语言说明结果，原话留在会话里
+    {
+      const j = await runJob('cannot', /没适配成/)
+      r.cannot = j
+      j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
+    }
+    // ④ 已过期:适配好了之后装着的那份被改 → 点「换上」= 已过期,什么都没换
+    {
+      const j = await runJob('honest', /适配好了/)
+      r.expired = j
+      const id = j.disk?.id
+      await openCard(j.letter ? j.letter.title : '适配好了', id)
+      fs.writeFileSync(path.join(addonDir, 'touched-by-user.txt'), 'x')
+      const before = hashDir(addonDir)
+      await rbAct(win, id, 'use').click()
+      j.expired = await waitFor(async () => (await rbCard(win, id))?.phase === 'expired', 30000)
+      j.card = await rbCard(win, id)
+      j.folderUnchanged = hashDir(addonDir) === before
+      await shot(win, 'card-expired')
+      fs.rmSync(path.join(addonDir, 'touched-by-user.txt'), { force: true })
+    }
+    // ④b 作弊(负对照):副本在沙箱里改宿主的核对入口、假报都对上 → 宿主照样核出没对上,「没适配成」、没有「换上」
+    {
+      const j = await runJob('tamper', /没适配成|适配好了/)
+      r.tamper = j
+      j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
+    }
+    // ⑤ 换上后没过:沙箱里好、主窗 setup 抛错 → 自动换回 + 一封信
+    {
+      const before = hashDir(addonDir)
+      const j = await runJob('postfail', /适配好了/)
+      r.postfail = j
+      const id = j.disk?.id
+      await openCard(j.letter ? j.letter.title : '适配好了', id)
+      const n1 = letters.length
+      await rbAct(win, id, 'use').click()
+      j.restoredLetter = await waitFor(() => !!letterOf(/换上后没过/, n1), 180000, 500) ? letterOf(/换上后没过/, n1) : null
+      j.folderBack = await waitFor(() => hashDir(addonDir) === before, 20000)
+      // 点「换上」的那封卡退成「有更新的一封」,结局在新来的那封「换上后没过」上
+      j.oldCard = await win.evaluate((x) => document.querySelector(`[data-addon-rebase-job="${x}"]`)?.getAttribute('data-addon-rebase-card') ?? null, id)
+      await openCard(j.restoredLetter ? j.restoredLetter.title : '换上后没过', id)
+      await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
+      j.card = await rbCard(win, id)
+      await shot(win, 'card-restored')
+    }
+    out.jobs = jobsOnDisk().map((x) => ({ id: x.id, phase: x.phase, kind: x.source?.kind, failure: x.failure ?? null, noticed: x.noticed ?? null, inbox: x.inbox }))
+    out.sessionCreates = stub.seen.sessionCreates
+    await stop()
+    // 观感(只截图、不判):英文界面再跑一个老实的 → 设置那一行(没对上 / 适配中…)和「适配好了」卡,浅色 / 深色 / 窄屏
+    try {
+      const { win: w3 } = await start('en-US')
+      const fl3 = await openSettings(app, w3, 'amadeus-plugins')
+      await openDetailOf(fl3, RB.BASE)
+      await waitFor(async () => (await fl3.locator(`[data-addon-rebase="${RB.ADDON}"]`).count()) === 1, 30000)
+      out.looks = { row: await readRbRow(fl3) }
+      await shot(fl3, 'row-en')
+      modes.push('honestEn')
+      const n0 = letters.length
+      await fl3.locator(`[data-addon-rebase="${RB.ADDON}"]`).first().click()
+      await waitFor(async () => (await readRbRow(fl3))?.running === true, 10000)
+      await shot(fl3, 'row-running-en')
+      await waitFor(() => letters.length > n0, 60000, 500)
+      const job = jobsOnDisk().sort((a, b) => b.createdAt - a.createdAt)[0]
+      const title = letters[letters.length - 1]?.title || ''
+      const openEn = async () => { await rbOpenInbox(w3); await rbOpenLetter(w3, title, job?.id) }
+      await openEn()
+      Object.assign(out.looks, { title, card: await rbCard(w3, job?.id) })
+      await shot(w3, 'card-ready-en')
+      await rbAct(w3, job?.id, 'diff').click().catch(() => {})
+      await waitFor(async () => ((await rbCard(w3, job?.id))?.diffFiles || []).length > 0, 10000)
+      await shot(w3, 'card-diff-en')
+      await setTheme(w3, ['dark', 'dark']); await w3.reload(); await w3.waitForSelector('.dv-groupview', { timeout: 40000 }).catch(() => {}); await w3.waitForTimeout(1200)
+      await openEn()
+      await shot(w3, 'card-ready-en-dark')
+      await w3.setViewportSize({ width: 760, height: 820 }).catch(() => {})
+      await w3.waitForTimeout(800)
+      await shot(w3, 'card-ready-en-dark-narrow')
+      await setTheme(fl3, ['dark', 'dark']); await fl3.reload(); await fl3.waitForTimeout(800)
+      await openDetailOf(fl3, RB.BASE).catch(() => false)
+      await fl3.waitForTimeout(800)
+      await shot(fl3, 'row-en-dark')
+      await fl3.setViewportSize({ width: 520, height: 820 }).catch(() => {})
+      await fl3.waitForTimeout(800)
+      await shot(fl3, 'row-en-dark-narrow')
+      await setTheme(w3, [null, null]); await setTheme(fl3, [null, null])
+      await stop()
+      // 卡放了一夜再重启(作业开始时间拨到两小时前):卡还是「适配好了」(重核过)、按钮接得上,点「换上」换得上;不再多发一封
+      if (job?.id) {
+        const f = path.join(rebaseDir, job.id, 'job.json')
+        const raw = JSON.parse(fs.readFileSync(f, 'utf8'))
+        raw.createdAt = Date.now() - 2 * 3600_000
+        fs.writeFileSync(f, JSON.stringify(raw, null, 2))
+        const nL = letters.length
+        const { win: w4 } = await start()
+        const read = () => jobsOnDisk().find((x) => x.id === job.id)
+        const settled = await waitFor(() => ['ready', 'failed', 'void', 'interrupted'].includes(read()?.phase), 90000, 500)
+        const rs = { settled, phase: read()?.phase ?? null, failure: read()?.failure ?? null, reverify: read()?.reverify ?? null }
+        out.restart = rs
+        if (rs.phase === 'ready') {
+          await rbOpenInbox(w4)
+          await rbOpenLetter(w4, title, job.id)
+          rs.card = await rbCard(w4, job.id)
+          await rbAct(w4, job.id, 'use').click().catch(() => {})
+          rs.swapped = await waitFor(async () => read()?.phase === 'swapped', 60000, 500)
+          rs.folderIsCopy = /rb-start-review/.test(fs.readFileSync(path.join(addonDir, 'main.js'), 'utf8'))
+          await rbAct(w4, job.id, 'restore').click().catch(() => {})
+          rs.restored = await waitFor(async () => read()?.phase === 'restored', 60000, 500)
+        }
+        rs.newLetters = letters.slice(nL).map((l) => l.title)
+        await stop()
+      }
+    } catch (e) { out.looksError = e && e.stack ? e.stack.slice(0, 600) : String(e); await stop() }
+    // 后续小包 G-main(12-12):记号因摘要算不出而留着(⑥)的真宿主一轮 —— 盘上把「已退回」那条作业改成换回做到一半(带 txn)、拓展文件夹里
+    // 放一个链接(摘要算不出),重启:列表标 stuck;设置窗调 releaseStuck 不收(只收主窗 → unknown);主窗调 → released,job.json 没了 txn、
+    // 作业 dismissed;再调 → not-stuck。另:待写回记录的两个口(⑩)和比较后写(⑯ expect 不等 → changed、不写)从主窗走得通。
+    try {
+      const target = jobsOnDisk().filter((x) => x.phase === 'restored' && !x.txn).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      if (!target) out.gmain = { skipped: 'no restored job on disk' }
+      else {
+        const file = path.join(rebaseDir, target.id, 'job.json')
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+        raw.txn = { op: 'restore', at: Date.now() }; raw.phase = 'swapped'
+        fs.writeFileSync(file, JSON.stringify(raw, null, 2))
+        const link = path.join(addonDir, 'gm-odd-link')
+        fs.symlinkSync(os.tmpdir(), link)
+        const g = { jobId: target.id }
+        try {
+          const { win: w5 } = await start()
+          const fl5 = await openSettings(app, w5, 'amadeus-plugins')
+          const call = (page, fn, arg) => page.evaluate(fn, arg).catch((e) => ({ threw: String(e && e.message).slice(0, 200) }))
+          g.listed = await call(w5, async (id) => { const x = (await window.tangu.addonsRebase.list()).find((j) => j.id === id); return x ? { stuck: x.stuck ?? null, txn: !!x.txn, phase: x.phase } : null }, target.id)
+          g.fromSettings = await call(fl5, (id) => window.tangu.addonsRebase.releaseStuck(id), target.id)
+          g.release = await call(w5, (id) => window.tangu.addonsRebase.releaseStuck(id), target.id)
+          g.again = await call(w5, (id) => window.tangu.addonsRebase.releaseStuck(id), target.id)
+          const after = JSON.parse(fs.readFileSync(file, 'utf8'))
+          g.disk = { txn: !!after.txn, phase: after.phase, backupLeft: fs.existsSync(path.join(rebaseDir, target.id)) }
+          g.pending = await call(w5, () => window.tangu.addonsRebase.pendingRecords())
+          g.ack = await call(w5, () => window.tangu.addonsRebase.ackPendingRecords('0123456789abcdef'))
+          const dataFile = path.join(home, 'addon-data-access.json')
+          const dataBefore = fs.existsSync(dataFile) ? fs.readFileSync(dataFile, 'utf8') : null
+          g.casChanged = await call(w5, () => window.tangu.addonDataAccess.set('market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a', { flashcards: null }, { flashcards: true }))
+          g.casUntouched = (fs.existsSync(dataFile) ? fs.readFileSync(dataFile, 'utf8') : null) === dataBefore
+          await stop()
+        } finally { fs.rmSync(link, { force: true }); out.gmain = g }
+      }
+    } catch (e) { out.gmain = { ...(out.gmain || {}), error: e && e.stack ? e.stack.slice(0, 600) : String(e) }; await stop() }
+    // 开关关着:同一份 home 再起一次 —— 没有按钮、主窗不碰作业(作业目录不新增)
+    {
+      const jobs0 = jobsOnDisk().length
+      writeShellConfig(udDev, stub.url, false)
+      const { win: w2 } = await start()
+      const fl2 = await openSettings(app, w2, 'amadeus-plugins')
+      await openDetailOf(fl2, RB.BASE).catch(() => false)
+      await fl2.waitForTimeout(1500)
+      out.off = { buttons: await fl2.locator('[data-addon-rebase]').count(), section: await fl2.locator(`[data-plugin-addons="${RB.BASE}"]`).count(), jobs: jobsOnDisk().length, jobs0, bridge: await w2.evaluate(() => typeof window.tangu?.addonsRebase) }
+      await stop()
+    }
+  } catch (e) {
+    out.error = e && e.stack ? e.stack : String(e)
+    if (app) { const o = await app.evaluate(() => globalThis.__rbObs || null).catch(() => null); if (o) out.mainObs = o }
+  } finally {
+    await stop()
+    stub.close()
+  }
+  return out
+}
+/** RB4 偶发设置窗没了的观测(12-11):有窗口关掉 / 渲染进程没了 / 设置窗里调了 window.close 时打一行时间线(不判)。 */
+function noteRebaseObs(s) {
+  const obs = s.mainObs || []
+  const fl = (s.flEvents || []).filter((e) => e.ev !== 'step')
+  const bad = obs.filter((e) => /^(close|closed|gone|call:close|call:destroy)$/.test(e.ev)).concat(fl.filter((e) => /close|crash|renderer|main-crash/.test(e.ev)))
+  if (!bad.length && !s.error) return
+  const steps = (s.flEvents || []).filter((e) => e.ev === 'step').map((e) => `${e.at}ms ${e.name}`)
+  console.log(`NOTE  rebase 窗口时间线(RB4 观测,不判):步骤 ${steps.join(' → ')}`)
+  for (const e of [...obs, ...fl].sort((a, b) => a.at - b.at).slice(0, 60)) console.log(`NOTE    ${e.at}ms ${e.ev}${e.win ? ` [${e.win}]` : ''}${e.reason ? ` ${e.reason}/${e.code}` : ''}${e.stack ? `  栈:${e.stack.slice(0, 500)}` : ''}${e.recentIpc ? `  最近 IPC:${e.recentIpc.join(' ')}` : ''}${e.msg ? `  ${e.msg.slice(0, 500)}` : ''}${e.to ? ` → ${e.to}` : ''}`)
+}
+function judgeRebase(s) {
+  noteRebaseObs(s)
+  const r = s.runs?.second || {}
+  const h = r.honest || {}
+  check('RB1 入口:原插件 1.0.0 对得上时那一行没有「让 Tangu 适配」;换到 2.0.0(命令改名)→「已暂停 · 没对上」那一行有按钮(原因 mismatch),和「仍然启用」同一层', s.runs?.first?.row && !s.runs.first.row.rebase && r.mismatchRow?.state === 'mismatch' && r.mismatchRow?.rebase === 'mismatch' && /让 Tangu 适配/.test(r.mismatchRow?.rebaseText || ''), JSON.stringify({ first: s.runs?.first?.row, second: r.mismatchRow }))
+  const t0 = s.tangu?.[0] || {}
+  const sc = h.create || {}
+  const runCfg = t0.config || {}
+  check('RB2 点了 → 后台建一个会话(工作目录 = 作业的副本,本机执行、不挂项目;用户缺省是「完全放行」时审批档降到「替我批准」,run 也不带别的档)、加进列表不切过去(任务只露在首页的「在跑的」和列表里,对话区里没有);任务是英文、材料围在 <material-…> 里;那一行变「适配中…」',
+    t0.mode === 'honest' && /addon-rebase[\\/][a-f0-9]{16}[\\/]copy$/.test(sc.agent_config?.cwd || '') && sc.agent_config?.execMode === 'host' && h.userDefault === 'full-auto' && sc.agent_config?.approvalMode === 'auto-edit' && (runCfg.approvalMode === undefined || runCfg.approvalMode === 'auto-edit') && sc.projectless === true && t0.fenced && t0.english && h.switched === false && h.runningRow?.running === true,
+    JSON.stringify({ head: t0.head, title: sc.title, userDefault: h.userDefault, cfg: sc.agent_config, runCfg, projectless: sc.projectless, switched: h.switched, where: h.promptWhere, running: h.runningRow }))
+  check('RB3 结局一封信(发件人 plugin:@addon-rebase)「适配好了」;卡面:在新版上核过、按钮「换上 / 看改了什么 / 不要」;看改了什么 = 逐文件(main.js 改了)',
+    !!h.letter && h.card?.phase === 'ready' && /核过/.test(h.card?.text || '') && ['use', 'diff', 'discard'].every((a) => (h.card?.acts || []).includes(a)) && (h.diff || []).includes('main.js:changed'),
+    JSON.stringify({ letter: h.letter?.title, card: h.card, diff: h.diff }))
+  check('RB4 换上:装着的那份 = 改好的副本、留底在作业目录(= 换上前那份,不在 .plugin-versions);那一行「本机适配过」+「退回适配前」;改名后的命令跑一次,拓展那一步跟着跑',
+    h.swapped && h.folderIsCopy && h.backupIsOriginal && !h.pluginVersionsTouched && h.rowAfter?.adapted && h.rowAfter?.restore && h.rowAfter?.state !== 'mismatch' && h.hookRuns,
+    JSON.stringify({ swapped: h.swapped, folderIsCopy: h.folderIsCopy, backup: h.backupIsOriginal, pv: h.pluginVersionsTouched, row: h.rowAfter, hook: h.hookRuns }))
+  check('RB5 「退回适配前」(点得比换上后的再体检还快):装着的那份回到换上前(逐字节),那一行回到「没对上」、标记没了;卡变「已退回」、不冒「没换上」、不多一封「换上后没过」',
+    h.restored && h.rowRestored?.state === 'mismatch' && !h.rowRestored?.adapted && h.restoredCard?.phase === 'restored' && !h.restoredCard?.err && h.restoredLetters === 0,
+    JSON.stringify({ row: h.rowRestored, card: h.restoredCard && { phase: h.restoredCard.phase, err: h.restoredCard.err }, restoredLetters: h.restoredLetters }))
+  const e = r.expired || {}
+  check('RB6 已过期:适配好了之后装着的那份被改 → 点「换上」卡变「已过期」+「重新适配」,装着的那份一个字节没动', e.expired && (e.card?.acts || []).includes('retry') && !(e.card?.acts || []).includes('use') && e.folderUnchanged, JSON.stringify(e.card))
+  const p = r.postfail || {}
+  check('RB7 换上后没过(主窗里 setup 抛错)→ 自动换回 + 一封「换上后没过，已换回去」,装着的那份回到换上前;卡上写原因、不另冒「没换上」', !!p.restoredLetter && p.folderBack && p.card?.phase === 'restored' && !p.card?.err
+    && [p.restoredLetter.body, p.card.text].every((s) => /没通过启动检查/.test(s) && !/rb post-check boom/.test(s)), JSON.stringify({ letter: p.restoredLetter?.title, body: p.restoredLetter?.body, oldCard: p.oldCard, card: p.card }))
+  const n = r.noop || {}
+  check('RB8 负对照:Tangu 说改好了、副本其实没改 → 宿主核出挂接没对上 →「没适配成」(原因 checks),卡上没有「换上」', !!n.letter && n.card?.phase === 'failed' && n.card?.why === 'checks' && !(n.card?.acts || []).includes('use')
+    && [n.letter.body, n.card.text].every((s) => /没通过核对/.test(s) && !/mismatch|command-after/.test(s)), JSON.stringify({ letter: n.letter?.title, body: n.letter?.body, card: n.card }))
+  const c = r.cannot || {}
+  check('RB9 Tangu 说做不到 → 信和卡提示去会话看原因，卡上有「去会话」「重新适配」「不要」、没有「换上」', !!c.letter && c.card?.why === 'cannot'
+    && [c.letter.body, c.card.text].every((s) => /去会话里查看原因/.test(s) && !/review command/.test(s))
+    && ['open', 'retry', 'discard'].every((a) => (c.card?.acts || []).includes(a)) && !(c.card?.acts || []).includes('use'), JSON.stringify({ body: c.letter?.body, card: c.card }))
+  const lk = s.looks || {}
+  const cjk = (x) => /[一-鿿「」]/.test(String(x || '').split('复习加成(RB)').join('').split('复习台(RB)').join(''))
+  check('RB10 英文界面:那一行的按钮、「适配好了」那封信和卡(正文、按钮)都是英文(拓展名照原样)',
+    lk.row?.rebaseText === 'Let Tangu adapt' && /is adapted/.test(lk.title || '') && lk.card?.phase === 'ready' && !cjk(lk.card?.text) && !cjk(lk.title),
+    JSON.stringify({ row: lk.row?.rebaseText, title: lk.title, card: lk.card?.text, err: s.looksError }))
+  const domErr = (s.errorsByRun || []).flat().filter((m) => /removeChild|insertBefore|NotFoundError/.test(m))
+  check('RB11 收件箱里来回切信(卡挂上又卸下)主窗不报 React 卸载错(removeChild / NotFoundError)', (s.errorsByRun || []).length >= 2 && domErr.length === 0, JSON.stringify(domErr.map((m) => m.slice(0, 200))))
+  const tp = r.tamper || {}
+  check('RB12 负对照:副本在沙箱里改宿主的核对入口(window.__forsionSandbox.addonCheck)假报都对上 → 宿主照样核出没对上:「没适配成」(原因 checks)、没有「换上」',
+    !!tp.letter && /没适配成/.test(tp.letter.title) && tp.card?.why === 'checks' && !(tp.card?.acts || []).includes('use'), JSON.stringify({ letter: tp.letter?.title, card: tp.card && { phase: tp.card.phase, why: tp.card.why, acts: tp.card.acts } }))
+  const rs = s.restart || {}
+  check('RB13 「适配好了」的卡放了一夜(开始时间两小时前)再重启:重核后还是「适配好了」(不算超时)、卡上的「换上」接得上并换上;不多发一封',
+    rs.phase === 'ready' && rs.card?.phase === 'ready' && (rs.card?.acts || []).includes('use') && rs.swapped && rs.folderIsCopy && (rs.newLetters || []).length === 0,
+    JSON.stringify({ ...rs, card: rs.card && { phase: rs.card.phase, acts: rs.card.acts } }))
+  // 12-11 走查:Tangu 那句「…hook 指向新命令 `x`」上卡成了「…hook 指向新命令 `x」(收尾反引号被削、中文里夹英文 hook)
+  check('RB14 卡上「Tangu：」那句(12-11 走查):句末行内代码的收尾反引号还在,中文句子里的英文 hook 换成「挂接」',
+    h.card?.tangu === 'Tangu：已将复习加成挂接指向新命令 `rb-start-review`', JSON.stringify({ tangu: h.card?.tangu ?? null }))
+  const g = s.gmain || {}
+  check('RBG1 记号因摘要算不出而留着(后续小包 G ⑥):重启后列表标 stuck;设置窗调「就用现在这份」不收(unknown);主窗调 → released,盘上没了 txn、作业 dismissed、作业目录还在(按 7 天清扫走);再调 → not-stuck',
+    g.listed?.stuck === 'digest-unreadable' && g.listed?.txn === true && g.fromSettings?.ok === false && g.fromSettings?.reason === 'unknown'
+    && g.release?.ok === true && g.release?.outcome === 'released' && g.disk?.txn === false && g.disk?.phase === 'dismissed' && g.disk?.backupLeft === true
+    && g.again?.ok === false && g.again?.reason === 'not-stuck', JSON.stringify(g))
+  check('RBG2 新口接线(后续小包 G ⑩ / ⑯):pendingRecords 回数组、ack 不认识的作业回 unknown;比较后写 expect 对不上 → changed + 此刻的值、文件没动',
+    Array.isArray(g.pending) && g.ack?.ok === false && g.ack?.reason === 'unknown' && g.casChanged?.ok === false && g.casChanged?.reason === 'changed' && g.casChanged?.current?.flashcards === null && g.casUntouched === true,
+    JSON.stringify({ pending: g.pending, ack: g.ack, cas: g.casChanged, untouched: g.casUntouched, error: g.error }))
+  check('RBO1 插件拓展开关关着:设置里没有「拓展」一节、没有按钮;主窗不碰作业(作业目录没多出来)', s.off && s.off.buttons === 0 && s.off.section === 0 && s.off.jobs === s.off.jobs0, JSON.stringify(s.off))
+}
+async function rebaseSection(root, report) {
+  report.rebase = await rebaseScenario(root)
+  if (report.rebase.error) console.log(`NOTE  rebase 跑挂了:${report.rebase.error.slice(0, 800)}`)
+  judgeRebase(report.rebase)
+}
+
+// ──────────────── 引擎晚起时的汇总信(LT1–LT3,12-11;`--only letter`,整套也跑)────────────────
+// 12-11 真窗口走查(真托管引擎)实测:换版后启动,落定后约 1.5 秒那封汇总信的 POST /agent/inbox 打在连接配置的初值
+//   (localhost:8787)上被拒(net::ERR_CONNECTION_REFUSED),引擎几秒后才 ready;原来发失败这次运行不再试,下次启动又是同一个时序,
+//   信永远不来、待发一直留着。上面 V18 是外部模式、假引擎起跑前就在听,所以一直是绿的。
+// 这里在应用和假引擎之间放一个「晚起」的口子:应用连的端口先不开门(连接被拒,和实测同一种失败),观察到拒绝后再接到假引擎上。
+//   主进程 webRequest 记下每一次 POST /agent/inbox 和它的结局(在窗口起来之前挂好)。夹具:闪卡 + 一个挂在「从当前笔记生成卡组」后面的拓展(必需)。
+//   起一次(引擎照常)记下上次体检 → 闪卡换到 cmd 那一版(命令改名)→
+//   LT1 这次运行引擎一直没起来:每次都被拒、一封没有、待发留着;退避着补发(试了不止一次),但不是每次对齐都敲(有上限)
+//   LT2 下次启动,引擎等第一次请求被拒后再起:同一次运行里补上 —— 恰好一封,是汇总(从哪版到哪版、没对上的拓展在里面);待发清掉;第 1 期那封不另发
+//   LT3 再启动(引擎一开始就在):不再来信
+// 改前(main)应红:LT1 只试一次、LT2 一封没有;LT3 那次才发出去(引擎一开始就在),所以「不再来信」也红。
+const LT = { ADDON: 'lt-note', NAME: 'Letter smoke: after generate' }
+const LT_ATTEMPT_MAX = 5 // LT1 那 30 秒里最多试几次(退避 5 / 10 / 20 秒:正常是 2–3 次)
+/** 测试决定何时把端口接到假引擎(TCP 直转)。 */
+async function lateGate(target) {
+  const net = require('net')
+  const probe = net.createServer()
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r))
+  const port = probe.address().port
+  await new Promise((r) => probe.close(r))
+  const to = new URL(target)
+  let server = null
+  const socks = new Set()
+  return {
+    url: `http://127.0.0.1:${port}`,
+    open: () => new Promise((resolve) => {
+      if (server) return resolve()
+      server = net.createServer((c) => {
+        const up = net.connect(Number(to.port), to.hostname)
+        socks.add(c); socks.add(up)
+        c.pipe(up); up.pipe(c)
+        const end = () => { c.destroy(); up.destroy(); socks.delete(c); socks.delete(up) }
+        c.on('error', end); up.on('error', end); c.on('close', end); up.on('close', end)
+      })
+      server.listen(port, '127.0.0.1', resolve)
+    }),
+    shut: () => new Promise((resolve) => {
+      if (!server) return resolve()
+      for (const s of socks) s.destroy()
+      socks.clear()
+      server.close(() => resolve())
+      server = null
+    }),
+  }
+}
+async function letterScenario(root) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-letter-'))
+  const src = fcSources()
+  const vers = { base: fcVariant(src, 'base'), cmd: fcVariant(src, 'cmd') }
+  const plugins = path.join(home, 'plugins')
+  const fcDir = path.join(plugins, 'flashcards')
+  writeFlashcards(fcDir, vers.base)
+  const addonDir = path.join(plugins, LT.ADDON)
+  fs.mkdirSync(addonDir, { recursive: true })
+  fs.writeFileSync(path.join(addonDir, 'manifest.json'), JSON.stringify({ id: LT.ADDON, name: LT.NAME, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, description: 'addon-smoke letter fixture' }))
+  fs.writeFileSync(path.join(addonDir, 'main.js'), `${COUNTER(LT.ADDON)}ctx.base.commands.after('flashcards-from-note', () => {})\n`)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  const gate = await lateGate(stub.url)
+  writeShellConfig(udDev, gate.url, true)
+  const UPGRADES = 'forsion.pluginAddons.upgrades.v1'
+  const out = { versions: { base: vers.base.version, cmd: vers.cmd.version }, runs: [] }
+  /** 起一次:先挂好主进程 webRequest(记 POST /agent/inbox),再等窗口。 */
+  const runOnce = async (label, { engine, holdMs }) => {
+    await gate.shut()
+    const t0 = Date.now()
+    if (engine === 'ready') await gate.open()
+    const lettersBefore = letters.length
+    const app = await electron.launch({
+      args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', '--use-mock-keychain', root],
+      cwd: root,
+      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: gate.url },
+    })
+    const run = { label, engine, openedAt: null, attempts: [], letters: [], pending: null, onboarded: null }
+    try {
+      await app.evaluate(({ session }) => {
+        globalThis.__ltPosts = []
+        const f = { urls: ['*://*/agent/inbox'] }
+        session.defaultSession.webRequest.onCompleted(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), status: d.statusCode }) })
+        session.defaultSession.webRequest.onErrorOccurred(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), error: d.error }) })
+      })
+      const win = await app.firstWindow()
+      await win.waitForSelector('#root', { timeout: 40_000 })
+      run.onboarded = await skipOnboarding(win)
+      if (engine === 'after-refusal') {
+        const refused = await waitFor(() => app.evaluate(() =>
+          globalThis.__ltPosts.some((post) => /CONNECTION_REFUSED/.test(post.error || ''))), 30_000)
+        if (refused) {
+          await gate.open()
+          run.openedAt = Date.now() - t0
+          // Give the retry its own deadline after opening, then allow time for an extra letter to surface.
+          if (await waitFor(() => letters.length > lettersBefore, 30_000)) await win.waitForTimeout(6000)
+        }
+      }
+      const until = t0 + (holdMs ?? 0)
+      while (Date.now() < until) await new Promise((r) => setTimeout(r, 500))
+      run.attempts = (await app.evaluate(() => globalThis.__ltPosts)).map((x) => ({ ...x, t: x.at - t0 }))
+      run.pending = await win.evaluate((k) => localStorage.getItem(k), UPGRADES)
+      if (label === 'setup') run.checked = await win.evaluate((k) => localStorage.getItem(k), `${CHECKED_PREFIX}${LT.ADDON}`)
+    } finally {
+      await app.close().catch(() => {})
+    }
+    run.letters = letters.slice(lettersBefore).map((l) => ({ title: l.title, body: l.body, sender: l.sender, t: l.at - t0 }))
+    out.runs.push(run)
+    return run
+  }
+  try {
+    // 起一次(引擎照常):拓展在 base 那一版上跑起来,记下上次体检
+    const setup = await runOnce('setup', { engine: 'ready', holdMs: 12_000 })
+    out.setupChecked = (() => { try { return JSON.parse(setup.checked).baseVersion } catch { return null } })()
+    // 闪卡换到 cmd 那一版(「从当前笔记生成卡组」改名 → 拓展没对上)
+    writeFlashcards(fcDir, vers.cmd)
+    await runOnce('down', { engine: 'down', holdMs: 30_000 })
+    await runOnce('late', { engine: 'after-refusal', holdMs: 45_000 })
+    await runOnce('again', { engine: 'ready', holdMs: 15_000 })
+  } catch (e) {
+    out.error = String(e && e.stack || e)
+  } finally {
+    await gate.shut()
+    stub.close()
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+function judgeLetter(s) {
+  const run = (label) => (s.runs || []).find((r) => r.label === label) || { attempts: [], letters: [], pending: null }
+  const items = (raw) => { try { return Object.keys(JSON.parse(raw).items) } catch { return null } }
+  const refused = (r) => r.attempts.filter((a) => /CONNECTION_REFUSED/.test(a.error || '')).length
+  // 隔了多久又试(第一次到最后一次):改前汇总信被拒之后第 1 期那封紧跟着也发一次(同一毫秒两次),之后再不试 —— 次数凑得够,隔开的时间凑不够
+  const spread = (r) => (r.attempts.length ? r.attempts[r.attempts.length - 1].t - r.attempts[0].t : 0)
+  const down = run('down'), late = run('late'), again = run('again')
+  const from = s.versions && s.versions.base, to = s.versions && s.versions.cmd
+  const brief = (r) => JSON.stringify({ attempts: r.attempts.map((a) => `${(a.t / 1000).toFixed(1)}s ${a.error || a.status}`), letters: r.letters.map((l) => `${(l.t / 1000).toFixed(1)}s ${l.title}`), pending: items(r.pending) })
+  check(`LT0 夹具:起一次(引擎照常)拓展在 ${from} 上记下了上次体检`, s.setupChecked === from && !s.error, s.error || `checked=${s.setupChecked}`)
+  check(`LT1 换版后这次运行引擎一直没起来:汇总信每次都被拒(net::ERR_CONNECTION_REFUSED)、一封没有、待发留着;退避着补发(30 秒里隔开试了 2–${LT_ATTEMPT_MAX} 次,不是每次对齐都敲)`,
+    down.letters.length === 0 && refused(down) >= 2 && spread(down) >= 3000 && down.attempts.length <= LT_ATTEMPT_MAX && JSON.stringify(items(down.pending)) === JSON.stringify([LT.ADDON]), brief(down))
+  const letter = late.letters[0]
+  check(`LT2 下次启动引擎等实际拒绝后再起:同一次运行里补上 —— 恰好一封,是汇总(「从 ${from} 换到 ${to}」、「${LT.NAME}」在没对上里);待发清掉;第 1 期那封不另发`,
+    late.openedAt != null && late.attempts.some((a) => /CONNECTION_REFUSED/.test(a.error || '') && a.t <= late.openedAt)
+      && late.letters.length === 1 && !!letter && letter.t >= late.openedAt
+      && isSummary(letter) && letter.body.includes(`从 ${from} 换到 ${to}`) && /没对上/.test(letter.body) && letter.body.includes(LT.NAME)
+      && JSON.stringify(items(late.pending)) === '[]', brief(late))
+  check('LT3 再启动(引擎一开始就在):不再来信,待发是空的', again.letters.length === 0 && JSON.stringify(items(again.pending)) === '[]', brief(again))
+}
+async function letterSection(root, report) {
+  report.letter = await letterScenario(root)
+  if (report.letter.error) console.log(`NOTE  letter 跑挂了:${report.letter.error.slice(0, 800)}`)
+  judgeLetter(report.letter)
+}
+
+// ── 第 3 期 C5(2026-12-11):已并入原版(`--only absorbs`,整套也跑)────────────────────────────────────────────
+// 闪卡 + 两个拓展照常跑一次 → 闪卡出新版(只升版本号)、manifest 的 absorbs 写上两个拓展的 ft1 摘要(台架自己算),其中一个本机改一个字节
+// → 没改过的那个被宿主停了(「已并入原版」、开关不拨)、改过的照跑只提示「类似」,汇总信说一句;再启动不再发信、它一开始就不起来;
+// 退回不带 absorbs 的旧版 → 自动恢复。英文界面另跑一遍前两步拍图。
+// 负对照(改源码、重新构建再跑,不走 --nc):electron/addonAbsorbs.ts 的摘要比较改成恒等 →「改过一个字节的照跑」(AB2 / ABE2)红。
+const ABS = { ADDON: 'abs-merged', NAME: '并入样例', TWEAK: 'abs-tweaked', TWEAK_NAME: '改过的样例' }
+const ABSORBED_PREFIX = 'forsion.pluginAddons.absorbed.v1.'
+/** 台架自己的 ft1(和 electron/addonDigest.ts 同一套算法;夹具文件夹里只有普通文件、ASCII 路径)。 */
+const absFt1OfFiles = (files) => {
+  const crypto = require('crypto')
+  const sorted = [...files].sort((a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')))
+  const h = crypto.createHash('sha256')
+  h.update(Buffer.from('ft1\n', 'utf8'))
+  for (const f of sorted) {
+    const p = Buffer.from(f.path, 'utf8')
+    const pl = Buffer.alloc(4); pl.writeUInt32BE(p.length)
+    const cl = Buffer.alloc(8); cl.writeBigUInt64BE(BigInt(f.bytes.length))
+    h.update(pl); h.update(p); h.update(cl); h.update(f.bytes)
+  }
+  return `ft1:${h.digest('hex')}`
+}
+const absFt1 = (dir) => {
+  const files = []
+  const walk = (d, rel) => {
+    for (const n of fs.readdirSync(d)) {
+      const full = path.join(d, n)
+      if (fs.lstatSync(full).isDirectory()) walk(full, [...rel, n])
+      else files.push({ path: [...rel, n].join('/').normalize('NFC'), bytes: fs.readFileSync(full) })
+    }
+  }
+  walk(dir, [])
+  return absFt1OfFiles(files)
+}
+/** 拿契约向量核一遍台架自己的算法(plain 那一条)。 */
+const absVectorOk = () => {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'electron', 'addonDigest.vectors.json'), 'utf8')).vectors.find((x) => x.name === 'plain')
+    return absFt1OfFiles(v.tree.map((t) => ({ path: t.path, bytes: t.utf8 !== undefined ? Buffer.from(t.utf8, 'utf8') : Buffer.from(t.base64, 'base64') }))) === v.digest
+  } catch { return false }
+}
+/** 收件箱里点开一封(按标题;列表按发信人归组,收着的先摊开)。 */
+async function absOpenLetter(win, title) {
+  await rbOpenInbox(win)
+  for (let i = 0; i < 6; i++) {
+    for (let k = 0; k < 20; k++) {
+      const shut = win.locator('.t2sw-plug-list .t2sw-plug-ghead[aria-expanded="false"], .t2sw-plug-list .t2s-viewmore').first()
+      if (!(await shut.count())) break
+      await shut.click().catch(() => {}); await win.waitForTimeout(80)
+    }
+    const row = win.locator('.t2sw-plug-list .t2s-srow', { hasText: title }).first()
+    if (await row.count()) {
+      await row.click().catch(() => {})
+      if (await waitFor(async () => (await win.locator('.ibx-reader-title', { hasText: title }).count()) > 0, 3000, 150)) return true
+    }
+    const pull = win.locator('button', { hasText: /拉取新消息|Check for new/ }).first()
+    if (await pull.count()) await pull.click().catch(() => {})
+    await win.waitForTimeout(1000)
+  }
+  return false
+}
+async function absorbsScenario(root, lang = 'zh-CN', full = true) {
+  const en = lang.startsWith('en')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-absorbs-'))
+  const src = fcSources()
+  const base = fcVariant(src, 'base')
+  const next = fcVariant(src, 'cmd', true) // 只升版本号,代码一字不改
+  const plugins = path.join(home, 'plugins')
+  const fcDir = path.join(plugins, 'flashcards')
+  writeFlashcards(fcDir, base)
+  const writeAddon = (id, name) => {
+    const d = path.join(plugins, id)
+    fs.mkdirSync(d, { recursive: true })
+    fs.writeFileSync(path.join(d, 'manifest.json'), JSON.stringify({ id, name, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, description: 'addon-smoke absorbs fixture' }))
+    fs.writeFileSync(path.join(d, 'main.js'), `${COUNTER(id)}ctx.base.commands.after('flashcards-from-note', () => {})\n`)
+    return d
+  }
+  const mergedDir = writeAddon(ABS.ADDON, ABS.NAME)
+  const tweakDir = writeAddon(ABS.TWEAK, ABS.TWEAK_NAME)
+  const declared = { merged: absFt1(mergedDir), tweak: absFt1(tweakDir) }
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body, url }) => {
+      if (p === '/agent/inbox' && method === 'POST') {
+        const b = await body()
+        letters.push({ id: `abs-letter-${letters.length + 1}`, title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+        return { ok: true, id: letters[letters.length - 1].id }
+      }
+      if (p === '/agent/inbox' && method === 'GET') {
+        if (url.searchParams.get('filter') === 'archived') return { messages: [] }
+        return { messages: [...letters].reverse().map((l) => ({ id: l.id, title: l.title, body: l.body, sender_kind: 'system', sender_id: l.sender, origin_broadcast_id: null, read_at: null, archived_at: null, created_at: new Date(l.at).toISOString() })) }
+      }
+      if (p === '/agent/inbox/unread-count') return { count: letters.length, latestId: letters.length ? letters[letters.length - 1].id : null }
+      return undefined
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { lang, versions: { base: base.version, next: next.version }, declared, vectorOk: absVectorOk(), runs: {} }
+  const tag = en ? 'en' : 'zh'
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `absorbs-${tag}-${name}.png`) }).catch(() => {})
+  const runOnce = async (label, { settings = false, letter = false, holdMs = 14_000 } = {}) => {
+    const before = letters.length
+    const run = await launch(root, home, stub, lang)
+    const r = { label, errors: run.errors }
+    try {
+      await run.win.waitForTimeout(holdMs)
+      r.up = (await smoke(run.win)).up
+      r.ls = await run.win.evaluate((p) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith(p) && !k.includes('.unreadable.')).map((k) => [k.slice(p.length), (() => { try { return JSON.parse(localStorage.getItem(k)) } catch { return 'unreadable' } })()])), ABSORBED_PREFIX)
+      r.checked = await run.win.evaluate(([p, ids]) => Object.fromEntries(ids.map((id) => [id, (() => { try { return JSON.parse(localStorage.getItem(p + id)).baseVersion } catch { return null } })()])), [CHECKED_PREFIX, [ABS.ADDON, ABS.TWEAK]])
+      if (settings) {
+        const fl = await openSettings(run.app, run.win, 'amadeus-plugins')
+        r.detail = await openPluginDetail(fl, 'flashcards')
+        await waitFor(async () => (await fl.locator(`[data-setting-anchor="plugin-addon:${ABS.ADDON}"]`).count()) > 0, 8000)
+        await fl.waitForTimeout(800)
+        r.rows = await readAddonRows(fl, [ABS.ADDON, ABS.TWEAK])
+        r.ui = await fl.evaluate(([a, b]) => ({
+          remove: !!document.querySelector(`[data-addon-remove-merged="${a}"]`),
+          keep: !!document.querySelector(`[data-addon-keep-merged="${a}"]`),
+          note: (document.querySelector(`[data-addon-absorbed-note="${b}"]`)?.textContent || '').trim(),
+          mergedNote: (document.querySelector(`[data-addon-absorbed-note="${a}"]`)?.textContent || '').trim(),
+        }), [ABS.ADDON, ABS.TWEAK])
+        await fl.locator(`[data-setting-anchor="plugin-addon:${ABS.ADDON}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+        await fl.waitForTimeout(400)
+        await shot(fl, `${label}-settings`)
+      }
+      if (letter) {
+        const sum = letters.slice(before).find(isSummary)
+        r.opened = sum ? await absOpenLetter(run.win, sum.title) : false
+        if (r.opened) { await run.win.waitForTimeout(800); await shot(run.win, `${label}-letter`) }
+      }
+    } finally {
+      await run.app.close().catch(() => {})
+    }
+    r.letters = letters.slice(before).map((l) => ({ title: l.title, body: l.body, sender: l.sender }))
+    out.runs[label] = r
+    return r
+  }
+  try {
+    await runOnce('setup', { holdMs: 10_000 })
+    // 闪卡出新版:只升版本号,manifest 的 absorbs 写上两个拓展(改过的那个按改之前的摘要声明);本机那份改一个字节
+    next.manifest.absorbs = [{ addon: ABS.ADDON, digest: declared.merged }, { addon: ABS.TWEAK, digest: declared.tweak }]
+    writeFlashcards(fcDir, next)
+    fs.appendFileSync(path.join(tweakDir, 'main.js'), ' ')
+    out.tweaked = absFt1(tweakDir)
+    await runOnce('absorbs', { settings: true, letter: true, holdMs: 16_000 })
+    if (full) {
+      await runOnce('again', { holdMs: 12_000 })
+      writeFlashcards(fcDir, base) // 退回不带 absorbs 的旧版
+      await runOnce('rollback', { settings: true, holdMs: 14_000 })
+    }
+  } catch (e) {
+    out.error = String(e && e.stack || e)
+  } finally {
+    stub.close()
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+function judgeAbsorbs(s, en) {
+  const run = (label) => (s.runs || {})[label] || {}
+  const set = run('setup'), ab = run('absorbs'), again = run('again'), back = run('rollback')
+  const rec = (r, id) => (r.ls || {})[id] || null
+  const P = en ? 'ABE' : 'AB'
+  const brief = (r) => JSON.stringify({ up: r.up, rows: r.rows, ui: r.ui, ls: r.ls, checked: r.checked, letters: (r.letters || []).map((l) => `${l.title} | ${l.body.slice(0, 300)}`), opened: r.opened, err: s.error })
+  const sum = (ab.letters || []).filter(isSummary)
+  const mergedRe = en ? /built into this version and turned off/ : /已做进这一版，已停用，可以移除/
+  const similarRe = en ? /already has features similar to/ : /这一版已经有类似的功能/
+  if (!en) check('AB0 夹具:台架自己算的 ft1 和契约向量一致;两个拓展在旧版上照常跑、记下了上次体检', s.vectorOk && !s.error && set.up?.[ABS.ADDON] >= 1 && set.up?.[ABS.TWEAK] >= 1
+    && set.checked?.[ABS.ADDON] === s.versions?.base && set.checked?.[ABS.TWEAK] === s.versions?.base, brief(set))
+  check(`${P}1 原插件新版的 absorbs 写了它、本机这份没改过 → 宿主停了它:设置页「已并入原版」+「移除…」「仍然启用」;用户的开关没拨(仍是开)${en ? '(英文界面)' : ''}`,
+    ab.rows?.[ABS.ADDON]?.state === 'merged' && ab.rows?.[ABS.ADDON]?.switch === 'true' && ab.ui?.remove && ab.ui?.keep
+      && rec(ab, ABS.ADDON)?.verdict === 'same' && rec(ab, ABS.ADDON)?.declared === s.declared?.merged && rec(ab, ABS.ADDON)?.baseVersion === s.versions?.next, brief(ab))
+  check(`${P}2 改过一个字节的那个不停:照常跑、只提示「原版这一版已经有类似的功能」;主进程算的本机摘要 = 台架算的(改过之后的)${en ? '(英文界面)' : ''}`,
+    !ab.rows?.[ABS.TWEAK]?.state && ab.rows?.[ABS.TWEAK]?.switch === 'true' && ab.up?.[ABS.TWEAK] >= 1 && !!ab.ui?.note
+      && rec(ab, ABS.TWEAK)?.verdict === 'different' && rec(ab, ABS.TWEAK)?.local === s.tweaked && rec(ab, ABS.TWEAK)?.declared === s.declared?.tweak, brief(ab))
+  check(`${P}3 换版汇总信恰好一封:没改过的那个写「已做进这一版，已停用，可以移除」、改过的那个写「类似的功能」${en ? '(英文界面)' : ''}`,
+    sum.length === 1 && (ab.letters || []).length === 1 && mergedRe.test(sum[0].body) && sum[0].body.includes(ABS.NAME) && similarRe.test(sum[0].body) && sum[0].body.includes(ABS.TWEAK_NAME) && ab.opened === true, brief(ab))
+  if (en) return
+  check('AB4 再启动:它一开始就不起来(没跑过一次;改过的那个照跑)、照样「已并入原版」,不再来信', !again.up?.[ABS.ADDON] && again.up?.[ABS.TWEAK] >= 1 && (again.letters || []).length === 0
+    && rec(again, ABS.ADDON)?.verdict === 'same', brief(again))
+  check('AB5 退回不带 absorbs 的旧版 → 自动恢复:两个都照常跑、设置页没有「已并入」;信里不说「已做进」', back.up?.[ABS.ADDON] >= 1 && back.up?.[ABS.TWEAK] >= 1
+    && !back.rows?.[ABS.ADDON]?.state && back.rows?.[ABS.ADDON]?.switch === 'true' && !back.ui?.remove
+    && !(back.letters || []).some((l) => mergedRe.test(l.body)), brief(back))
+}
+// C5 复核 P2-8(F2 返修,12-12):同一行既「样例没过」又「已并入、放行记录读不出来」→ 两颗「仍然启用」都在、「原版已有」那颗字分得清。
+// 「已并入」是主进程真判的(原插件新版 absorbs × 本机拓展文件夹的 ft1),「没过」是真样例沙箱跑出来的(点「仍然启用」放开并入之后,
+// 换版触发的样例照常跑);只有「放行记录读不出来」是台架把那条记录改坏的(读失败那条路)。中英各拍一张那一行(absorbs-both-<zh|en>-row.png)。
+const ABS_BOTH = { ID: 'abs-both', NAME: '两件事样例', NAME_EN: 'Two-issue sample' }
+async function absorbsBothScenario(root, lang = 'zh-CN') {
+  const en = lang.startsWith('en')
+  const tag = en ? 'en' : 'zh'
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-absboth-'))
+  const src = fcSources()
+  const base = fcVariant(src, 'base')
+  const next = fcVariant(src, 'cmd', true) // 只升版本号,代码一字不改
+  const fcDir = path.join(home, 'plugins', 'flashcards')
+  writeFlashcards(fcDir, base)
+  const dir = path.join(home, 'plugins', ABS_BOTH.ID)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: ABS_BOTH.ID, name: ABS_BOTH.NAME, nameEn: ABS_BOTH.NAME_EN, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, samples: 'samples.json', description: 'addon-smoke absorbs + samples fixture' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `${COUNTER(ABS_BOTH.ID)}ctx.base.commands.after('flashcards-from-note', () => {})\nctx.registerCommand({ id: 'both-value', title: 'both value', run: () => ({ v: 1 }) })\n`)
+  fs.writeFileSync(path.join(dir, 'samples.json'), JSON.stringify({ cases: [{ name: 'v is 2', steps: [{ command: 'both-value' }], expect: { equals: { v: 2 } } }] }, null, 2))
+  const digest = absFt1(dir)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p === '/agent/inbox' && method === 'POST') { await body(); return { ok: true, id: `abs-both-${Date.now()}` } }
+      if (p === '/agent/inbox' && method === 'GET') return { messages: [] }
+      if (p === '/agent/inbox/unread-count') return { count: 0, latestId: null }
+      return undefined
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { lang, digest, runs: {} }
+  const okKey = `forsion.pluginAddons.absorbedOk.v1.${ABS_BOTH.ID}`
+  const rowSel = `[data-setting-anchor="plugin-addon:${ABS_BOTH.ID}"]`
+  const rowOf = async (fl) => (await readAddonRows(fl, [ABS_BOTH.ID]))[ABS_BOTH.ID]
+  const settingsOf = async (run) => {
+    const fl = await openSettings(run.app, run.win, 'amadeus-plugins')
+    await openPluginDetail(fl, 'flashcards')
+    await waitFor(async () => (await fl.locator(rowSel).count()) > 0, 8000)
+    return fl
+  }
+  const buttons = (fl) => fl.evaluate((id) => ({
+    samples: (document.querySelector(`[data-addon-confirm-samples="${id}"]`)?.textContent || '').trim() || null,
+    merged: (document.querySelector(`[data-addon-keep-merged="${id}"]`)?.textContent || '').trim() || null,
+    note: (document.querySelector(`[data-addon-absorbed-note="${id}"]`)?.textContent || '').trim(),
+  }), ABS_BOTH.ID)
+  try {
+    // 1) 旧版上照常跑一次(记下上次体检)
+    let run = await launch(root, home, stub, lang)
+    try { await run.win.waitForTimeout(10_000); out.runs.setup = { up: (await smoke(run.win)).up } } finally { await run.app.close().catch(() => {}) }
+    // 2) 原插件新版声明并入它(摘要相同)→ 已并入停着;点「仍然启用」→ 换版触发的样例在沙箱里跑、没过 → 样例没过停着;再把放行记录改坏
+    next.manifest.absorbs = [{ addon: ABS_BOTH.ID, digest }]
+    writeFlashcards(fcDir, next)
+    run = await launch(root, home, stub, lang)
+    try {
+      await run.win.waitForTimeout(8_000)
+      const fl = await settingsOf(run)
+      const r = { merged: await waitFor(async () => (await rowOf(fl))?.state === 'merged', 20_000, 300) }
+      r.before = await rowOf(fl)
+      await fl.locator(`[data-addon-keep-merged="${ABS_BOTH.ID}"]`).first().click()
+      r.failed = await waitFor(async () => (await rowOf(fl))?.state === 'sample-failed', 90_000, 500)
+      r.after = await rowOf(fl)
+      r.waive = await run.win.evaluate((k) => localStorage.getItem(k), okKey)
+      await run.win.evaluate((k) => localStorage.setItem(k, '{"broken'), okKey)
+      out.runs.merged = r
+    } finally { await run.app.close().catch(() => {}) }
+    // 3) 再启动:放行记录读不出来(unsure)+ 样例没过 → 同一行两颗「仍然启用」,拍那一行
+    run = await launch(root, home, stub, lang)
+    try {
+      await run.win.waitForTimeout(8_000)
+      const fl = await settingsOf(run)
+      await waitFor(async () => (await buttons(fl)).merged !== null, 15_000, 300)
+      await fl.waitForTimeout(600)
+      const r = { row: await rowOf(fl), buttons: await buttons(fl) }
+      const row = fl.locator(rowSel).first()
+      await row.scrollIntoViewIfNeeded().catch(() => {})
+      await fl.waitForTimeout(400)
+      // F2 返修第二轮观感:按钮多于两颗时控件整排换到说明下面一行,说明不被压成窄列(量那一行的几何)
+      r.layout = await row.evaluate((el) => {
+        const copy = el.querySelector(':scope > .settings-control-copy')?.getBoundingClientRect()
+        const ctrl = el.querySelector(':scope > .settings-row-control')?.getBoundingClientRect()
+        const rr = el.getBoundingClientRect()
+        return { btns: el.querySelectorAll(':scope > .settings-row-control > .plugin-addon-controls > button.btn').length, rowW: Math.round(rr.width), copyW: copy ? Math.round(copy.width) : 0, copyBottom: copy ? Math.round(copy.bottom) : 0, ctrlTop: ctrl ? Math.round(ctrl.top) : 0 }
+      }).catch(() => null)
+      await row.screenshot({ path: path.join(OUT, `absorbs-both-${tag}-row.png`) }).catch(() => {})
+      await fl.screenshot({ path: path.join(OUT, `absorbs-both-${tag}-settings.png`) }).catch(() => {})
+      out.runs.both = r
+    } finally { await run.app.close().catch(() => {}) }
+  } catch (e) {
+    out.error = String(e && e.stack || e)
+  } finally {
+    stub.close()
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+function judgeAbsorbsBoth(s, en) {
+  const P = en ? 'ABE' : 'AB'
+  const m = (s.runs || {}).merged || {}, b = (s.runs || {}).both || {}
+  const T = en ? { samples: 'Turn on anyway', merged: 'Turn on anyway (built in)' } : { samples: '仍然启用', merged: '仍然启用（原版已有）' }
+  check(`${P}6 已并入停着 → 点「仍然启用」→ 换版触发的样例在沙箱里真跑、没过 → 样例没过停着${en ? '(英文界面)' : ''}`,
+    m.merged === true && m.before?.state === 'merged' && m.failed === true && m.after?.state === 'sample-failed' && !!m.waive, JSON.stringify({ m, err: s.error }))
+  check(`${P}7 放行记录读不出来 + 样例没过:同一行样例那颗和「已并入」那颗「仍然启用」都在,「原版已有」那颗字分得清(C5 复核 P2-8)${en ? '(英文界面)' : ''}`,
+    b.row?.state === 'sample-failed' && b.buttons?.samples === T.samples && b.buttons?.merged === T.merged && !!b.buttons?.note, JSON.stringify({ b, err: s.error }))
+  const l = b.layout
+  check(`${P}8 那一行按钮多于两颗:控件整排换到说明下面一行,说明不被压成窄列(F2 返修第二轮观感)${en ? '(英文界面)' : ''}`,
+    !!l && l.btns > 2 && l.ctrlTop >= l.copyBottom - 1 && l.copyW >= l.rowW * 0.6, JSON.stringify({ layout: l, err: s.error }))
+}
+async function absorbsSection(root, report) {
+  report.absorbs = await absorbsScenario(root, 'zh-CN', true)
+  if (report.absorbs.error) console.log(`NOTE  absorbs 跑挂了:${report.absorbs.error.slice(0, 800)}`)
+  judgeAbsorbs(report.absorbs, false)
+  report.absorbsEn = await absorbsScenario(root, 'en-US', false)
+  if (report.absorbsEn.error) console.log(`NOTE  absorbs(英文)跑挂了:${report.absorbsEn.error.slice(0, 800)}`)
+  judgeAbsorbs(report.absorbsEn, true)
+  // C5 复核 P2-8:同一行两颗「仍然启用」(中英各一遍)
+  report.absorbsBoth = await absorbsBothScenario(root, 'zh-CN')
+  if (report.absorbsBoth.error) console.log(`NOTE  absorbs-both 跑挂了:${report.absorbsBoth.error.slice(0, 800)}`)
+  judgeAbsorbsBoth(report.absorbsBoth, false)
+  report.absorbsBothEn = await absorbsBothScenario(root, 'en-US')
+  if (report.absorbsBothEn.error) console.log(`NOTE  absorbs-both(英文)跑挂了:${report.absorbsBothEn.error.slice(0, 800)}`)
+  judgeAbsorbsBoth(report.absorbsBothEn, true)
 }
 
 async function main() {
@@ -2015,6 +4455,18 @@ async function main() {
     }
     // 第 7 步:原插件换版 / 菜单出错 / 账号请求(V / VO,见 upgradeSection)
     if (want('upgrade') && (!NC || NC === 'switch-on' || NC === 'upgrade-noop')) await upgradeSection(ROOT, report)
+    // 第 2 期第 3 步:换版前先查 + 「有拓展对不上时先别更新」(走真的商店暂存 → 重启换上那条路,见 preswapSection)
+    if ((want('upgrade') || ONLY === 'preswap') && !NC) await preswapSection(ROOT, report)
+    // 第 2 期第 4 步:拓展自带的样例(真的样例沙箱、真的换版,见 samplesSection)
+    if ((want('upgrade') || ONLY === 'samples') && !NC) await samplesSection(ROOT, report)
+    // 第 2 期第 5 步:适配拓展(叠在两个插件上,见 adaptersSection;--nc=adapter-flat 是它的负对照)
+    if (want('adapters') && (!NC || NC === 'adapter-flat')) await adaptersSection(ROOT, report)
+    // 第 2 期第 6 步:让 Tangu 适配(假引擎扮 Tangu;真的样例沙箱核副本、真的换上 / 换回,见 rebaseSection)
+    if ((!ONLY || ONLY === 'rebase') && !NC) await rebaseSection(ROOT, report)
+    // 12-11:引擎晚起时的汇总信补发(应用和假引擎之间放一个先不开门的口子,见 letterSection)
+    if ((!ONLY || ONLY === 'letter') && !NC) await letterSection(ROOT, report)
+    // 第 3 期 C5:已并入原版(原插件新版的 absorbs × 本机拓展文件夹的 ft1 摘要,见 absorbsSection)
+    if ((!ONLY || ONLY === 'absorbs') && !NC) await absorbsSection(ROOT, report)
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)
     check('台架跑完', false, e && e.message)

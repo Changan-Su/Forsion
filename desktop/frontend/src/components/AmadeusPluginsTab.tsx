@@ -1,3 +1,5 @@
+import { LocalPluginCheck } from './LocalPluginCheck'
+import { dataFor, legacyNotice, useHostUsage } from '../amadeus/plugins/hostRuntime'
 import { isCorePlugin } from '../../../shared/corePlugins'
 import { CorePluginUpdates, EngineVersionHint } from './CorePluginUpdates'
 import { APP_VERSION } from '../changelog'
@@ -12,7 +14,7 @@ import { NativeFeaturesSection } from '../features/NativeFeaturesSection'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Bot, CalendarDays, Cloud, Info, Languages, NotebookText, type LucideIcon } from 'lucide-react'
 import { useSpaceStore } from '@lcl/engine'
-import { pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore, writePluginSetting } from '@amadeus/plugins/pluginStore'
 import { PluginUninstallDialog, SupersededCleanupDialog } from './UninstallDialog'
 import { cleanupSupersededCopy, supersededVaultFolder, uninstallForsionPlugin } from './pluginUninstall'
 import { amadeus } from '@amadeus/api'
@@ -58,7 +60,7 @@ import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
 import { addonCommandRows } from '../amadeus/plugins/addons/host'
-import { addonUserEnabled } from '../amadeus/plugins/addons/control'
+import { adapterUninstallPlan, addonUserEnabled } from '../amadeus/plugins/addons/control'
 
 registerMessages({
   // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
@@ -319,16 +321,25 @@ const RunBadge: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
 
 /** 只有本机托管引擎才放行的接口:外部引擎模式下给带引擎半身的插件注明一句,另列这个插件被宿主拒掉的请求(hostDenials.ts)。
  *  拒绝的记录各窗口共用(设置是独立浮窗,插件多半跑在主窗)。请求后来成功了记录自己会撤掉。 */
-const HostAccess: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
+export const HostAccess: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   const { t } = useI18n()
   useApp((s) => s.desktopConfig?.mode) // 切引擎模式时重算下面的判定
   const refused = liveHostDenials(useHostDenials((s) => s.byPlugin[p.id]))
   const external = !!p.bundle?.enginePlugins?.length && readTangu()?.hostExecutionBlock?.() === 'external-engine'
-  if (!external && !refused.length) return null
+  const legacy = useHostUsage(s => s.rows.get(p.id))
+  let visible = !!p.dev
+  try { visible ||= localStorage.getItem('forsion_tangu_dev_mode') === '1' } catch { /* unavailable */ }
+  const notices = visible ? legacy : undefined
+  if (!external && !refused.length && !notices?.length) return null
   const card = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--ui-font-meta, 12px)' } as const
   return (
     <div data-plugin-host-access style={{ display: 'contents' }}>
       {external && <div className="plugin-card" data-plugin-engine-needs-managed style={{ ...card, color: 'var(--warn, #b8860b)' }}>{t('settings.amadeusPlugins.engineNeedsManaged')}</div>}
+      {!!notices?.length && (
+        <div className="plugin-card" style={card} data-plugin-host-legacy>
+          {notices.map(row => <div key={row.operation} data-host-operation={row.operation}>{legacyNotice(row)}</div>)}
+        </div>
+      )}
       {refused.length > 0 && (
         <>
           <div className="hint">{t('settings.amadeusPlugins.hostRefusedTitle')}</div>
@@ -488,11 +499,8 @@ export const SettingRow: React.FC<{ pluginId: string; def: SettingContribution }
     return raw === null ? String(def.default) : raw
   })
   const write = (next: string): void => {
+    if (!writePluginSetting(pluginId, def, next)) return
     setVal(next)
-    try {
-      if (next === String(def.default)) localStorage.removeItem(lsKey) // 回到默认=清键,插件端 || default 兜底
-      else localStorage.setItem(lsKey, next)
-    } catch { /* 配额满等,忽略 */ }
     // 前置条件里可能有这一项(setting 类):徽标 / 检查卡的对勾要跟着这一笔走。非闸插件 evaluate 直接返回。
     void usePluginOnboarding.getState().evaluate(pluginId)
   }
@@ -892,7 +900,7 @@ function useStorageUsage(pluginId: string): [PluginStorageUsage | null, (u: Plug
   useEffect(() => {
     let live = true
     if (!amadeus?.pluginStorage || window.tangu?.unitPage) return
-    void amadeus.pluginStorage({ id: pluginId, op: 'usage' })
+    void dataFor(amadeus).pluginStorage!({ id: pluginId, op: 'usage' })
       .then((u) => { if (live) setUsage(u as PluginStorageUsage) })
       .catch(() => { if (live) setUsage(null) })
     return () => { live = false }
@@ -924,7 +932,7 @@ const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage 
   const revealLabel = t(IS_MAC ? 'settings.amadeusPlugins.superseded.reveal' : 'settings.amadeusPlugins.superseded.revealWin')
   const clearCache = (): void => {
     setBusy(true)
-    void amadeus.pluginStorage!({ id: p.id, op: 'clearCache' })
+    void dataFor(amadeus).pluginStorage!({ id: p.id, op: 'clearCache' })
       .then((u) => { setUsage(u as PluginStorageUsage); panelToast(t('settings.amadeusPlugins.data.cleared', { name: pluginDisplayName(p, locale) })) })
       .catch((e) => panelToast(ipcErrorText(e), true))
       .finally(() => setBusy(false))
@@ -946,7 +954,7 @@ const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage 
           t('settings.amadeusPlugins.data.title', { size: fmtBytes(usage!.bytes) }),
           t(mobile ? 'settings.amadeusPlugins.data.subMobile' : 'settings.amadeusPlugins.data.sub'),
           <>
-            {canReveal && <button className="btn ghost sm" data-plugin-data-reveal onClick={() => void amadeus.pluginStorage!({ id: p.id, op: 'reveal' }).catch(() => {})}>{revealLabel}</button>}
+            {canReveal && <button className="btn ghost sm" data-plugin-data-reveal onClick={() => void dataFor(amadeus).pluginStorage!({ id: p.id, op: 'reveal' }).catch(() => {})}>{revealLabel}</button>}
             {!mobile && usage!.cacheBytes > 0 && <button className="btn ghost sm" data-plugin-data-clear disabled={busy} onClick={clearCache}>{t('settings.amadeusPlugins.data.clearCache', { size: fmtBytes(usage!.cacheBytes) })}</button>}
           </>,
           { 'data-plugin-data-row': 'storage' },
@@ -965,6 +973,7 @@ const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage 
 
 const PluginDetail: React.FC<{
   plugin: AmadeusPlugin
+  grantAccount?: string | null
   onBack: () => void
   /** 从卡片列表点进来的(非受控):原生顶栏在场时 Web「返回列表」钮让位给顶栏的返回(base.css 按这个标记藏)。 */
   fromList?: boolean
@@ -972,7 +981,7 @@ const PluginDetail: React.FC<{
   onEngineReload?: () => void
   enginePlugins?: PluginInfo[] | null
   onOpenSettings?: (id: string) => void
-}> = ({ plugin: p, onBack, fromList, cfg, onEngineReload, enginePlugins, onOpenSettings }) => {
+}> = ({ plugin: p, grantAccount, onBack, fromList, cfg, onEngineReload, enginePlugins, onOpenSettings }) => {
   const { t, locale } = useI18n()
   const activeIds = usePluginStore((s) => s.activeIds)
   const commands = addonCommandRows(usePluginStore((s) => s.commands).filter((o) => o.pluginId === p.id)) // 拓展改了标题 / 隐藏的命令这里也跟着(插件拓展;关着原样)
@@ -990,8 +999,10 @@ const PluginDetail: React.FC<{
   // 库里的工作文件夹缺省留着(可勾「一并移到回收站」);删完 6 秒内可撤销。
   const [askUninstall, setAskUninstall] = useState(false)
   const [storageUsage, setStorageUsage] = useStorageUsage(p.id)
+  // 叠在它上面的适配拓展(第 2 期第 5 步):确认框里列出各自去留,跟着进回收站的那几个交给卸载那一半
+  const adapterPlan = askUninstall ? adapterUninstallPlan(p, usePluginStore.getState().plugins) : []
   const uninstall = (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: string }): Promise<boolean> =>
-    uninstallForsionPlugin(p, pluginDisplayName(p, locale), opts, { engine: !!cfg, onGone: onBack, onEngineReload })
+    uninstallForsionPlugin(p, pluginDisplayName(p, locale), { ...opts, adapters: adapterPlan.filter((x) => x.goes).map((x) => x.addon.id) }, { engine: !!cfg, onGone: onBack, onEngineReload })
 
   /** 撤下开发副本:关掉产物的 devLoad 开关,再只重载这一个 id —— 有安装版的话它会在同一拍回来。
    *  刻意不走 amadeus.uninstallPlugin:开发副本在用户自己的项目目录里,宿主绝不去删它。 */
@@ -1062,6 +1073,7 @@ const PluginDetail: React.FC<{
         )}
         {askUninstall && <PluginUninstallDialog
           name={pluginDisplayName(p, locale)}
+          adapters={adapterPlan.map((x) => ({ name: pluginDisplayName(x.addon, locale), goes: x.goes, ...(x.other ? { other: pluginDisplayName(x.other, locale) } : {}) }))}
           warning={runningDependents(p.id).length ? t('settings.amadeusPlugins.uninstallDependents', { name: pluginDisplayName(p, locale), list: runningDependents(p.id).map((x) => pluginDisplayName(x, locale)).join(t('common.listSep')) }) : undefined}
           vaultFolder={pluginVaultFolder(p.id, p.name)}
           cloudData={pluginDataSyncOn(p)}
@@ -1077,6 +1089,8 @@ const PluginDetail: React.FC<{
           ? window.tangu?.setBundleEnabled && <BundleSwitch p={p} />
           : <PluginSwitch p={p} onFlip={toggleHere} />}
       </div>
+      {!p.builtin && !p.agent && !p.dev && !window.tangu?.unitPage && window.amadeus?.inspectLocalPlugins &&
+        <LocalPluginCheck key={p.id} slug={p.dir ?? p.id} />}
       {!p.dev && !p.builtin && !p.preinstalled && !p.locked && !p.agent && (
         <LocalPluginVersions type="amadeus-plugin" pluginId={p.id} name={pluginDisplayName(p, locale)} say={panelToast}
           onRolledBack={async (res) => ({ restart: (await afterMarketInstall('amadeus-plugin', res, true, panelToast)).restart })} />
@@ -1109,7 +1123,7 @@ const PluginDetail: React.FC<{
       )}
       {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
       <PluginAddonOf addon={p} />
-      <PluginAddonsSection base={p} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
+      <PluginAddonsSection base={p} grantAccount={grantAccount} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
         <PluginSwitch p={a} onFlip={(reason, want) => flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)} />
       )} />
       <SupersededSection p={p} />
@@ -1172,6 +1186,7 @@ const PluginDetail: React.FC<{
 export const AmadeusPluginsTab: React.FC<{
   /** 引擎连接配置:捆绑包启停级联内嵌引擎插件用(缺省 = 不级联,仅本地启停)。 */
   cfg?: TanguDesktopConfig | null
+  grantAccount?: string | null
   section?: 'core' | 'installed'
   /** 级联改动引擎插件启用态后刷新引擎插件清单(SettingsModal 的 reloadPlugins)。 */
   onEngineReload?: () => void
@@ -1183,7 +1198,7 @@ export const AmadeusPluginsTab: React.FC<{
   controlledDetail?: { id: string; onBack: () => void }
   /** 详情页的「设置」直达(插件有设置时才出):落到它在「设置 › 插件设置」里的那一页。不给 = 不出这颗按钮。 */
   onOpenSettings?: (id: string) => void
-}> = ({ cfg, onEngineReload, enginePlugins, controlledDetail, onOpenSettings, section = 'installed' }) => {
+}> = ({ cfg, grantAccount, onEngineReload, enginePlugins, controlledDetail, onOpenSettings, section = 'installed' }) => {
   const { t, locale } = useI18n()
   const plugins = usePluginStore((s) => s.plugins)
   const activeIds = usePluginStore((s) => s.activeIds)
@@ -1213,7 +1228,7 @@ export const AmadeusPluginsTab: React.FC<{
   }, [listDetailOpen])
   if (detailPlugin) {
     const back = controlled && controlledDetail ? controlledDetail.onBack : () => setDetail(null)
-    return <PluginDetail plugin={detailPlugin} onBack={back} fromList={!controlled} cfg={cfg} onEngineReload={onEngineReload} enginePlugins={enginePlugins} onOpenSettings={onOpenSettings} />
+    return <PluginDetail plugin={detailPlugin} grantAccount={grantAccount} onBack={back} fromList={!controlled} cfg={cfg} onEngineReload={onEngineReload} enginePlugins={enginePlugins} onOpenSettings={onOpenSettings} />
   }
 
   // 核心独立一页；已安装页把编辑器扩展、宿主内置能力与开发操作折叠收纳。

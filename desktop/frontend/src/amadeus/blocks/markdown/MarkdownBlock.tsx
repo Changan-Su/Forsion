@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 // The markdown BlockType: a per-block Milkdown (WYSIWYG) editor.
 // Milkdown is built on ProseMirror + remark, so a block's content serializes back to
 // markdown through the SAME AST the compiler speaks — no lossy export into main.md.
@@ -74,7 +75,8 @@ import { joinRel, toAssetUrl, toDisplayMarkdown, toStoredMarkdown, fromAssetUrl 
 import { ATTACHMENT_CLIP_MIME, recentAttachmentCopy, rememberAttachmentCopy } from '../../lib/attachmentClipboard'
 import { writeImageToClipboard } from '../../../lib/imageClipboard'
 import { tabsToEntities, entitiesToTabs } from '@amadeus-shared/indentIo'
-import { linkTarget, resolvePageName, unescapeWikiOutsideFences, normalizeUrlLiterals } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../../lib/renderPageLink'
+import { linkTarget, unescapeWikiOutsideFences, normalizeUrlLiterals } from '@amadeus-shared/links'
 import { resolveFileLink } from '../../lib/vaultFiles'
 import { wikiFilesEnabled } from '../../lib/wikiFiles'
 import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
@@ -112,7 +114,7 @@ import { useCapsuleSlide } from '../../../components/capsuleTabs'
 import { openAppRef } from '../../../components/appRefs'
 import { readTangu } from '../../plugins/tanguSeam'
 import { OverlayPortal } from '../../lib/overlayPortal'
-import { OverlayAt } from '../../lib/clampMenu'
+import { OverlayAt, UI_ZOOM_EVENT } from '../../lib/clampMenu'
 import { getRecentPages } from '../../lib/recents'
 import { fdDirOf } from '../../lib/fd'
 import { fuzzyScore } from '../../lib/fuzzy'
@@ -142,6 +144,8 @@ import { useBlockSelection } from '../../store/blockSelection'
 import { unescapeTagAtLineStart } from './tagEscape' // R-25:行首 #标签落盘不带反斜杠(I-17 行首 ==高亮== 在 text handler 里,见 textSafe.ts)
 import { mathLivePreviewPlugin, unescapeMathSource } from './mathLivePreview' // LaTeX 实况预览:公式常驻纯文本,离行才渲染(见该文件）
 import { pluginEditorExtensions } from '../../plugins/editorExtensions'
+import { DatabaseDirectory } from '../database/DatabaseDirectory'
+import { useDatabaseCore } from '../../plugins/databaseCore'
 import { registerMessages, subscribeLocale, translate, useI18n } from '../../../i18n'
 import { track } from '../../../achievements/store'
 
@@ -225,6 +229,7 @@ registerMessages({
   'mdblock.slash.page': { zh: '页面', en: 'Page' },
   'mdblock.slash.database': { zh: '多维表', en: 'Database' },
   'mdblock.slash.drawing': { zh: '画板', en: 'Drawing' },
+  'mdblock.linkView': { zh: '选择命名视图…', en: 'Choose a named view…' },
   'mdblock.slash.linkdb': { zh: '链接多维表', en: 'Link database' },
   'mdblock.slash.noteview': { zh: '笔记视图', en: 'Note view' },
   'mdblock.slash.template': { zh: '模板', en: 'Template' },
@@ -1122,7 +1127,7 @@ export function MilkdownInner({
       const kind = hrefKind(t.href)
       if (kind === 'note') return wikiRef.current(noteLinkTarget(t.href, pagePathRef.current, pageNamesRef.current()), o)
       if (kind === 'file') {
-        if (pagePathRef.current) void amadeus.openAttachment(pagePathRef.current, t.href)
+        if (pagePathRef.current && !requestLink({ inner: t.href, src: pagePathRef.current, attachment: true, newTab })) void amadeus.openAttachment(pagePathRef.current, t.href)
         return
       }
       const href = normalizeHref(t.href)
@@ -2385,9 +2390,9 @@ export function MarkdownBlock({
           onSlashPick={applySlash}
           getFiles={() => (wikiFilesEnabled() ? ps.getState().files : [])}
           isWikiResolved={(n) =>
-            !!resolvePageName(n, getPageNames(), pagePath) || !!resolveFileLink(n, ps.getState().files, pagePath)}
+            !!resolveRenderPage(n, getPageNames(), pagePath) || !!resolveFileLink(n, ps.getState().files, pagePath)}
           wikiIcon={(n) => {
-            const p = resolvePageName(n, getPageNames(), pagePath)
+            const p = resolveRenderPage(n, getPageNames(), pagePath)
             return p ? ps.getState().icons[p] : undefined
           }}
           focusPlace={focusPlace}
@@ -2421,7 +2426,7 @@ export function MarkdownBlock({
 /** 插件视图里点双链:笔记开在旁边那半屏(⌘/Ctrl → 新标签页),别就地换掉插件那个标签;文件 / PDF / 未解析交 openWikiLink(同样开在旁边)。 */
 function openVaultWiki(name: string, o?: { newTab?: boolean }): void {
   const ps = usePageStore.getState()
-  const note = resolvePageName(linkTarget(name), ps.pages)
+  const note = resolveRenderPage(linkTarget(name), ps.pages)
   if (note) {
     const where = o?.newTab ? { newTab: true } : { split: true }
     const { subpath } = splitLinkInner(name)
@@ -2429,7 +2434,7 @@ function openVaultWiki(name: string, o?: { newTab?: boolean }): void {
     const heading = subpath && !block && !subpath.startsWith('^') ? subpath : null // 同 ChatWikiLink:块锚 → 标题 → 只开笔记
     void import('../../../amadeusNav').then((m) => block ? m.openNoteAtBlock(note, block, where) : heading ? m.openNoteAtHeading(note, heading, where) : m.openNote(note, where))
   }
-  else ps.openWikiLink(name, undefined, { newTab: o?.newTab, split: !o?.newTab })
+  else ps.openWikiLink(name, undefined, { newTab: o?.newTab, legacySplit: !o?.newTab })
 }
 
 /** Immediate editors hold emits during IME composition at most this long (a lost compositionend). */
@@ -2646,11 +2651,11 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
           getFiles={vault ? () => (wikiFilesEnabled() ? usePageStore.getState().files : []) : undefined}
           isWikiResolved={vault ? (n) => {
             const { pages, files } = usePageStore.getState()
-            return !!resolvePageName(n, pages) || !!resolveFileLink(n, files)
+            return !!resolveRenderPage(n, pages) || !!resolveFileLink(n, files)
           } : undefined}
           wikiIcon={vault ? (n) => {
             const { pages, icons } = usePageStore.getState()
-            const p = resolvePageName(n, pages)
+            const p = resolveRenderPage(n, pages)
             return p ? icons[p] : undefined
           } : undefined}
           focusPlace={null}
@@ -3085,6 +3090,19 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
   // 悬停预览卡(A2):只认真鼠标悬停;键盘上下、换页、滚动、打字都收起。手机块面板 / 带搜索框的选择器不出。
   const [preview, setPreview] = useState<{ key: string; top: number; menu: DOMRect; w: number } | null>(null)
   useEffect(() => { setPreview(null) }, [query, category])
+  // 卡的横向位置按悬停那一刻的菜单矩形和窗口宽算(previewX):开着卡缩窗口 / 改界面缩放后那份就旧了,窄到放不下时会压回菜单 → 收起,
+  // 鼠标再移过一项按新尺寸重算(Codex 评审 12-08)。
+  const previewOpen = preview !== null
+  useEffect(() => {
+    if (!previewOpen) return
+    const close = (): void => setPreview(null)
+    window.addEventListener('resize', close)
+    window.addEventListener(UI_ZOOM_EVENT, close)
+    return () => {
+      window.removeEventListener('resize', close)
+      window.removeEventListener(UI_ZOOM_EVENT, close)
+    }
+  }, [previewOpen])
   const colorTip = all.some((it) => it.key === 'bg-blue') // 整块颜色的斜杠命令在才提(A1)
 
   // 切类别不许挪菜单:同一个 query 内只长不缩。菜单开在光标上方时底边贴着光标,一缩顶上的类别胶囊
@@ -3179,6 +3197,12 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
   )
 
   const previewItem = preview ? items.find((x) => x.key === preview.key) : undefined
+  // 卡片宽 264(CSS px,乘上 body zoom 才是视口宽):右边放得下放右边,放不下翻到菜单左边;两边都放不下就不出(Notion 同此)——
+  // 原来夹到 x=8,窄窗口里整张盖在菜单上(12-08 Windows 小窗录屏)。
+  const previewX = !preview ? null
+    : preview.menu.right + 8 + preview.w <= window.innerWidth - 8 ? preview.menu.right + 8
+      : preview.menu.left - 8 - preview.w >= 8 ? preview.menu.left - 8 - preview.w
+        : null
   // Browsing (no query) → grouped with section labels; filtering → flat list.
   const grouped: Array<{ name: string; rows: Array<{ it: SlashItem; idx: number }> }> = []
   items.forEach((it, idx) => {
@@ -3227,11 +3251,9 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
             <span>{t('mdblock.foot.close')}</span>
         </div>
       </OverlayAt>
-      {previewItem && preview && (
-        // 卡片宽 264(CSS px,乘上 body zoom 才是视口宽):右边放得下放右边,放不下翻到菜单左边;纵向由 OverlayAt 夹进视口。
-        // 不吃指针,不挡菜单。
-        <OverlayAt className="slash-preview" aria-hidden y={preview.top - 6}
-          x={preview.menu.right + 8 + preview.w <= window.innerWidth - 8 ? preview.menu.right + 8 : Math.max(8, preview.menu.left - 8 - preview.w)}>
+      {previewItem && preview && previewX !== null && (
+        // 横向位置见上面的 previewX;纵向由 OverlayAt 夹进视口。不吃指针,不挡菜单。
+        <OverlayAt className="slash-preview" aria-hidden y={preview.top - 6} x={previewX}>
           <SlashPreviewBody item={previewItem} t={t} colorTip={colorTip} />
         </OverlayAt>
       )}
@@ -3247,6 +3269,8 @@ export function DbLinkPicker({ onPick, onClose }: { onPick: (inner: string) => v
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const [directory, setDirectory] = useState(false)
+  const databaseCore = useDatabaseCore(s => s.context)
   // 响应式订阅(getState 快照在 files 异步补齐前打开会一直空列表)+ 挂载强制刷一次结构兜底。
   const files = usePageStore((s) => s.files)
   useEffect(() => {
@@ -3278,6 +3302,7 @@ export function DbLinkPicker({ onPick, onClose }: { onPick: (inner: string) => v
   }, [query])
 
   useEffect(() => {
+    if (directory) return
     const stop = (e: KeyboardEvent): void => {
       e.preventDefault()
       e.stopPropagation()
@@ -3307,13 +3332,19 @@ export function DbLinkPicker({ onPick, onClose }: { onPick: (inner: string) => v
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [items, active, onPick, onClose])
+  }, [items, active, onPick, onClose, directory])
+
+  if (directory) return <DatabaseDirectory note close={onClose}
+    choose={(path, _, selector) => onPick(inner(path) + '|' + selector)}/>
 
   return (
     <>
       <div className="slash-backdrop" onMouseDown={onClose} />
       <div className="slash-menu" role="menu">
         {query && <div className="slash-query">{query}</div>}
+        {databaseCore && <button className="slash-item" role="menuitem" onClick={() => setDirectory(true)}>
+          <span className="slash-icon"><DatabaseTableViewIcon /></span>{t('mdblock.linkView')}
+        </button>}
         {all.length === 0 && <div className="slash-empty">{t('mdblock.menu.noDatabase')}</div>}
         {all.length > 0 && items.length === 0 && <div className="slash-empty">{t('mdblock.menu.noMatch')}</div>}
         <div className="slash-scroll">

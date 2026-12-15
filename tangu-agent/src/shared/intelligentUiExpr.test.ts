@@ -68,7 +68,8 @@ describe('Intelligent UI skill examples', () => {
     const skill = readFileSync(new URL('../../skills/intelligent-ui/SKILL.md', import.meta.url), 'utf8')
     const examples = [...skill.matchAll(/```json\n([\s\S]*?)\n```/g)].map(m => JSON.parse(m[1]))
     expect(examples.length).toBeGreaterThanOrEqual(2)
-    for (const doc of examples) expect(uiDocumentIssues(validateUIDocument(doc), 'zh')).toEqual([])
+    // 数据视图的示例(#1088)要 data 开关,与报了 intelligent-ui-data.v1 的客户端同口径
+    for (const doc of examples) expect(uiDocumentIssues(validateUIDocument(doc, { data: true }), 'zh')).toEqual([])
     expect(examples).toContainEqual(gallery.loan)
   })
 })

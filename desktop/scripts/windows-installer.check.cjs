@@ -96,7 +96,11 @@ async function main() {
       const productName = `Forsion fixture ${fixtureId}`;
       fs.mkdirSync(project);
       fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: fixtureId, version: '1.0.0', description: 'Isolated installer fixture', author: 'Forsion', main: 'index.js' }));
-      fs.writeFileSync(path.join(payload, `${productName}.exe`), 'fixture; never launched');
+      const launched = path.join(dir, 'restart.txt');
+      const stub = path.join(dir, 'launcher.cs');
+      fs.writeFileSync(stub, 'class Launcher { static void Main(string[] args) { System.IO.File.WriteAllText(@"' + launched.replaceAll('"', '""') + '", string.Join(" ", args)); } }');
+      const csc = path.join(process.env.SystemRoot, 'Microsoft.NET/Framework/v4.0.30319/csc.exe');
+      execFileSync(csc, ['/nologo', '/target:winexe', '/out:' + path.join(payload, productName + '.exe'), stub], { windowsHide: true });
       fs.mkdirSync(path.join(payload, 'resources'), { recursive: true });
       const { build, Platform, Arch } = require('electron-builder');
       const artifacts = await build({
@@ -123,6 +127,26 @@ async function main() {
         if (phase === 'fresh') assert.notEqual(fs.statSync(target, { bigint: true }).ino, previousDirectoryId, 'Real builder must use directory promotion');
         console.log(`Real ${phase} installation: exact payload, obsolete files removed`);
       }
+      // Exercise the actual --updated entry, including restart and repair of
+      // equal-length edits whose timestamp was restored.
+      const unchanged = path.join(target, 'binary.dat');
+      const identity = fs.statSync(unchanged, { bigint: true }).ino;
+      const damaged = path.join(target, 'nested', '1.js');
+      const before = fs.statSync(damaged);
+      fs.writeFileSync(damaged, Buffer.alloc(before.size, 42));
+      fs.utimesSync(damaged, before.atime, before.mtime);
+      fs.unlinkSync(path.join(target, 'nested', '2.js'));
+      fs.mkdirSync(path.join(target, 'obsolete'));
+      fs.writeFileSync(path.join(target, 'obsolete', '旧.txt'), 'old only');
+      const started = Date.now();
+      execFileSync(installer, ['--updated', '--force-run', '/currentuser', `/D=${target}`], { windowsHide: true, timeout: 120000, stdio: 'pipe' });
+      for (let i = 0; i < 100 && !fs.existsSync(launched); i++) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(fs.readFileSync(launched, 'utf8'), '--updated');
+      assert.equal(fs.statSync(unchanged, { bigint: true }).ino, identity, 'An unchanged file must survive the fast path');
+      assert.deepEqual(manifest(target).filter(([name]) => name !== uninstallName), builtPayload);
+      assert.equal(fs.existsSync(path.join(target, 'obsolete')), false);
+      console.log(`Real differential install and relaunch: ${Math.round(fs.statSync(launched).mtimeMs - started)} ms`);
+      await require('./windows-payload-rollback.check.cjs')(dir, sevenZip, csc);
       execFileSync(path.join(target, uninstallName), ['/S', '--updated'], { windowsHide: true, timeout: 120000, stdio: 'pipe' });
       for (let i = 0; i < 60 && fs.existsSync(target); i++) await new Promise(resolve => setTimeout(resolve, 500));
       assert.equal(fs.existsSync(target), false, 'Fixture uninstaller completed');

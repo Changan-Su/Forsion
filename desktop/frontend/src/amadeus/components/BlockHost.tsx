@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 import { Suspense, createContext, memo, useContext, useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { lazyRetry } from '../../lazyRetry'
 import { Columns2, Copy, Link2, Maximize2, Trash2 } from 'lucide-react'
@@ -745,7 +746,7 @@ export const BlockHost = memo(function BlockHost({
                 // 先试 wiki 解析:插件声明的文件类型(如 .mindmap.md)会在应用内开它自己的视图 ——
                 // 直接丢给系统默认程序等于用 TextEdit 打开一张思维导图。
                 if (/\.[a-z0-9]+\.md$/i.test(embedFile.name)) openWikiLink(embedFile.name, pagePath)
-                else if (pagePath) void amadeus.openAttachment(pagePath, embedFile.name)
+                else if (pagePath && !requestLink({ inner: embedFile.name, src: pagePath })) void amadeus.openAttachment(pagePath, embedFile.name)
               }}
               title={/\.[a-z0-9]+\.md$/i.test(embedFile.name) ? t('blockhost.openInTab') : t('blockhost.openWithSystem')}
             >
@@ -771,7 +772,7 @@ export const BlockHost = memo(function BlockHost({
                   onClick={() => {
                     // PDF 在应用内新 tab 打开阅读器(openWikiLink 的 .pdf 分支);音视频仍交给系统播放器。
                     if (embedFile.kind === 'pdf') openWikiLink(embedFile.name, pagePath)
-                    else if (pagePath) void amadeus.openAttachment(pagePath, embedFile.name)
+                    else if (pagePath && !requestLink({ inner: embedFile.name, src: pagePath })) void amadeus.openAttachment(pagePath, embedFile.name)
                   }}
                 >
                   {t('blockhost.open')}
@@ -909,7 +910,7 @@ export const BlockHost = memo(function BlockHost({
             focusAnchor={focusAnchor}
             onFocused={() => consumeFocus(blockId)}
             requestSelfFocus={(place) => requestFocus(blockId, place)}
-            onOpenWiki={(name, o) => openWikiLink(name, pagePath, o ?? { split: true })} // 文件类目标开在旁边那半屏,同 v4
+            onOpenWiki={(name, o) => openWikiLink(name, pagePath, o ?? { legacySplit: true })} // 文件类目标开在旁边那半屏,同 v4
             // 宿主接管时,`/嵌入块引用` 也必须交给宿主:store.insertEmbed 会把嵌入块追加到页尾,
             // 在导图里那是一个游离的新中心,而不是当前节点下的一条(Codex)。
             onInsertEmbed={(t) => (surface ? surface.insertAfter(blockId, `![[${t}]]`) : ps.getState().insertEmbed(t))}

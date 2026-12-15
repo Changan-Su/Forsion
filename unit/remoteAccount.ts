@@ -18,7 +18,23 @@ export interface RemoteAccountOptions extends RemoteAccountConfig {
   maxEntries?: number
   fetch?: typeof fetch
   now?: () => number
+  /** The Unit's device credential (the one model tickets use), when it has one: identity lookups then also carry
+   *  X-Unit-Id / X-Unit-Secret, so the account service knows which Unit asks. reload re-reads it (after a 401). Never throws. */
+  deviceCredential?: (options?: { reload?: boolean }) => Promise<{ unitId: string; unitSecret: string } | null>
 }
+
+/** Why the last lookup of a token answered "no identity", when the account service said more than "signed out". */
+export type AccessRefusal = 'ACCESS_STOPPED'
+const refusalReaders = new WeakMap<object, (token: string, purpose?: 'administration') => AccessRefusal | null>()
+/**
+ * Only for a token whose resolve() just returned null: 'ACCESS_STOPPED' when the account service answered that this
+ * account's access to this Unit is stopped (403 `{ code: "ACCESS_STOPPED" }`), else null. Kept beside resolve() so the
+ * BackendAccount contract plugins implement stays as it is; other authorities never report a refusal.
+ */
+export function accessRefusal(account: unknown, token: string, purpose?: 'administration'): AccessRefusal | null {
+  return account && typeof account === 'object' ? refusalReaders.get(account)?.(token, purpose) ?? null : null
+}
+const STOPPED = Symbol('access stopped')
 
 /** Thrown when the account service cannot answer. Callers must not treat it as "signed out". */
 export class RemoteAccountUnavailable extends Error {}
@@ -68,27 +84,49 @@ export function createRemoteAccount(options: RemoteAccountOptions): Required<Pic
   const now = options.now ?? Date.now
   const cache = new Map<string, { identity: BackendIdentity; expires: number }>()
   const pending = new Map<string, Promise<BackendIdentity | null>>()
+  // The refusal behind the latest null answer per lookup key. Bounded like the cache; replaced by every later answer.
+  const refusals = new Map<string, AccessRefusal>()
+  const keyOf = (token: string, purpose: 'administration' | undefined) => createHash('sha256').update(`${purpose || ''}\0${token}`).digest('hex')
+  const credentialOf = async (reload = false) => {
+    try { return await options.deviceCredential?.({ reload }) ?? null } catch { return null }
+  }
 
   // One lookup may serve several callers, so it runs under its own deadline, not any one caller's signal.
-  async function ask(token: string, purpose: 'administration' | undefined): Promise<BackendIdentity | null> {
+  async function ask(token: string, purpose: 'administration' | undefined): Promise<BackendIdentity | null | typeof STOPPED> {
     const url = new URL('/api/auth/unit-identity', origin)
     if (purpose) url.searchParams.set('purpose', purpose)
+    const send = (credential: { unitId: string; unitSecret: string } | null) => doFetch(url, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json',
+        ...(credential ? { 'X-Unit-Id': credential.unitId, 'X-Unit-Secret': credential.unitSecret } : {}) },
+      redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
     let response: Response
     try {
-      response = await doFetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-        redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
+      const credential = await credentialOf()
+      response = await send(credential)
+      if (response.status === 401 && credential) {
+        // The host may have rotated the credential since it was read: once, and only with a changed one.
+        const again = await credentialOf(true)
+        if (again && (again.unitId !== credential.unitId || again.unitSecret !== credential.unitSecret)) {
+          await response.body?.cancel().catch(() => {})
+          response = await send(again)
+        }
+      }
     } catch (error) {
       throw new RemoteAccountUnavailable(`Account service unreachable: ${error instanceof Error ? error.message : String(error)}`)
     }
     // Only an explicit refusal means "not signed in". Anything else keeps the visitor's login intact.
-    if (response.status === 401 || response.status === 403) { await response.body?.cancel(); return null }
+    if (response.status === 403) {
+      const body = await response.json().catch(() => null) as { code?: unknown } | null
+      return body?.code === 'ACCESS_STOPPED' ? STOPPED : null
+    }
+    if (response.status === 401) { await response.body?.cancel(); return null }
     if (response.status !== 200) { await response.body?.cancel(); throw new RemoteAccountUnavailable(`Account service answered ${response.status}`) }
     const identity = parseIdentity(await response.json().catch(() => null))
     if (!identity) throw new RemoteAccountUnavailable('Account service sent an unreadable identity')
     return identity
   }
 
-  return {
+  const account: Required<Pick<BackendAccount, 'metadata'>> & BackendAccount & { loginVia?: string } = {
     metadata: { apiBase: '/api', loginPath: '/auth' },
     ...(loginVia ? { loginVia } : {}),
     async resolve(token, opts = {}) {
@@ -96,7 +134,7 @@ export function createRemoteAccount(options: RemoteAccountOptions): Required<Pic
       // Bearer values are header-safe by construction; anything else is not a Forsion token.
       if (!/^[\x21-\x7e]{1,8192}$/.test(token)) return null
       const purpose = opts.purpose === 'administration' ? 'administration' : undefined
-      const key = createHash('sha256').update(`${purpose || ''}\0${token}`).digest('hex')
+      const key = keyOf(token, purpose)
       const hit = cache.get(key)
       if (hit && hit.expires > now() && !opts.fresh) return structuredClone(hit.identity)
       if (hit) cache.delete(key)
@@ -104,7 +142,14 @@ export function createRemoteAccount(options: RemoteAccountOptions): Required<Pic
       // A fresh re-check never joins a lookup that started before it.
       let job = opts.fresh ? undefined : pending.get(key)
       if (!job) {
-        job = ask(token, purpose).then((identity) => {
+        job = ask(token, purpose).then((answer) => {
+          refusals.delete(key)
+          if (answer === STOPPED) {
+            if (refusals.size >= maxEntries) refusals.delete(refusals.keys().next().value!)
+            refusals.set(key, 'ACCESS_STOPPED')
+            return null
+          }
+          const identity = answer
           if (identity && cacheMs > 0) {
             if (cache.size >= maxEntries) cache.delete(cache.keys().next().value!)
             cache.set(key, { identity, expires: now() + cacheMs })
@@ -128,4 +173,6 @@ export function createRemoteAccount(options: RemoteAccountOptions): Required<Pic
       return result ? structuredClone(result) : null
     },
   }
+  refusalReaders.set(account, (token, purpose) => refusals.get(keyOf(token, purpose === 'administration' ? 'administration' : undefined)) ?? null)
+  return account
 }

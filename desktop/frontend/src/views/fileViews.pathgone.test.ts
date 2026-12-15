@@ -77,10 +77,17 @@ function dockApi(seed: Array<{ id: string; type: string; loc?: string; params?: 
 async function boot(kind: 'dock' | 'single', files: string[]) {
   vi.resetModules()
   // 桌面 Dockview store 还是单列(移动 / mini)store —— 与 workspaceStore 选择器同一个二选一
-  vi.doMock('@lcl/engine', async () => {
+  // 部分 mock:真模块的其余导出照常(main 上 @lcl/engine 每多一个导出、被测模块图里新 import 一个,整份替换式 mock 就红一次 ——
+  // 12-12 一天红了三回:linkPreviewEnabled / usePhoneForm / useNativeChromeExtras),只换下面这几个跟 store 二选一有关的。
+  vi.doMock('@lcl/engine', async (importOriginal) => {
+    const real = await importOriginal<typeof import('@lcl/engine')>()
     const { useWorkspace } = kind === 'single' ? await import('@lcl/engine/singleColumnStore') : await import('@lcl/engine/dockviewStore')
     const { remapNav } = await import('@lcl/engine/navStore') // 页内历史一起跟(followPathGone 的 followNavHistory)
-    return { Skeleton: () => null, useWorkspace, remapNav }
+    const { remapPreview } = await import('@lcl/engine/linkPreview')
+    // inSingleColumnShell 同真实现按 store 认(只有单列 store 有 activeMainId);UI_ZOOM_EVENT 同 menuAnchor 的值
+    const inSingleColumnShell = (): boolean => 'activeMainId' in useWorkspace.getState()
+    // usePhoneForm:这里是桌面卡片宿主,不是手机形态(真实现 = 宿主画 Space 栏且不宽)
+    return { ...real, Skeleton: () => null, useWorkspace, remapNav, remapPreview, inSingleColumnShell, usePhoneForm: () => false, UI_ZOOM_EVENT: 'forsion:uizoom' }
   })
   const disk = new Set(files)
   const under = (x: string, p: string): boolean => x === p || x.startsWith(`${p}/`)
@@ -273,6 +280,23 @@ describe('多窗口:别的窗口转来的路径广播', () => {
 })
 
 describe('多维表:树上 / 标题改名走 renameDb', () => {
+  it('locks the original table while the move is pending and restores editing if it fails', async () => {
+    await boot('dock', ['1.md', 'Old.db'])
+    const { amadeus } = await import('@amadeus/api')
+    const { useDbStore } = await import('@amadeus/store/dbStore')
+    const { renameDb } = await import('@amadeus/lib/dbFileOps')
+    await useDbStore.getState().load('1.md', 'Old.db')
+    let rejectMove!: (error: Error) => void
+    vi.spyOn(amadeus, 'renameDbFile').mockImplementationOnce(() => new Promise((_, reject) => { rejectMove = reject }))
+    const result = renameDb('Old.db', 'New')
+    await vi.waitFor(() => expect(rejectMove).toBeTypeOf('function'))
+    expect(() => useDbStore.getState().mutate('Old.db', d => d)).toThrow()
+    rejectMove(new Error('move failed'))
+    await expect(result).rejects.toThrow('move failed')
+    expect(useDbStore.getState().renaming.size).toBe(0)
+    expect(useDbStore.getState().entries['Old.db'].status).toBe('ok')
+  })
+
   it('标签跟到新名,正在看的视图(view 参数)不丢', async () => {
     const { ws } = await boot('dock', ['1.md', '资料/表.db'])
     const { api, panels } = dockApi([{ id: 'front', type: 'x' }, { id: 'db', type: 'amadeus-db', params: { dbPath: '资料/表.db', view: '表格' } }])

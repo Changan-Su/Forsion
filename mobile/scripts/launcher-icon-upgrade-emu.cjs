@@ -5,7 +5,7 @@
  * What an update must not break is on people's home screens, so this installs the old build first:
  *   1. the old build pins a Space shortcut (its intent names `.MainActivity`);
  *   2. the new build goes on top: the entry keeps its component name (the icon stays where it is), and the pinned
- *      shortcut's intent is rewritten to `AppActivity` even though it is not in the long-press list;
+ *      shortcut's intent is rewritten to `SpaceShortcutActivity` even though it is not in the long-press list;
  *   3. the built-in icon is picked with the app in front (started through the entry, like a launcher does): the app
  *      is not closed and nothing is switched; once the app is left the old entry goes — the pinned shortcut stays on
  *      the home screen (shortcuts hang on an entry; they are moved to the new one first) and still opens the app.
@@ -83,7 +83,7 @@ async function main() {
   assert.equal(entry(), `${PKG}/.MainActivity`, 'the home screen entry changed its name with the update (the icon would leave the home screen)')
   console.log('PASS update: the home screen entry is still .MainActivity')
   cdp = await start('MainActivity')
-  const moved = await until(probe, (p) => !!p && /\.AppActivity$/.test(p.target), 'the pinned shortcut still names the old entry after the update')
+  const moved = await until(probe, (p) => !!p && /\.SpaceShortcutActivity$/.test(p.target), 'the pinned shortcut still names the old entry after the update')
   assert.ok(moved.pinned && !moved.off, `the pinned shortcut was lost or switched off (${JSON.stringify(moved)})`)
   console.log(`PASS update: pinned ${ID} → ${moved.target}`)
 
@@ -104,8 +104,7 @@ async function main() {
     assert.ok(kept && kept.pinned && !kept.off, `the pinned shortcut did not survive the switch (${JSON.stringify(kept)})`)
     const left = open(`${PKG}/.MainActivity`)
     assert.ok(/Error/.test(left), `control: the old entry still opens while the built-in icon is on (${left.trim()})`)
-    const opened = open(kept.target)
-    assert.ok(!/Error/.test(opened), `the pinned shortcut's target does not open: ${opened.trim()}`)
+    await h.tapLauncherShortcut('Probe')
     await until(front, Boolean, 'the app did not come to the front')
     console.log('PASS after leaving: the built-in icon is the entry, the pinned shortcut stays and opens the app')
   } finally {

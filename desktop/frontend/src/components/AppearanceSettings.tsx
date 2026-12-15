@@ -25,8 +25,9 @@ import { isCalmOn, setCalmOn, type CalmKey } from '../theme/calm'
 import { useTheme } from '../stores/themeStore'
 import { UI_ZOOM_EVENT } from '@lcl/engine'
 import { getUiZoom, setUiZoom } from '../uiZoom'
-import { applyUiFonts, readFont, writeFont, type FontSlot } from '../uiFont'
+import { applyUiFonts, readFont, subscribeAppliedFonts, writeFont, type FontSlot } from '../uiFont'
 import { listFonts, getFont } from '../fontPresets'
+import { canAdjustFont, getStrength, setStrength, subscribeStrength, supportsWindowsType } from '../windowsType'
 import { isSmoothCaretOn, setSmoothCaret as persistSmoothCaret } from '../smoothCaret'
 import { loadHomepageWallpaperPrefs, onHomepageWallpaperPrefsChange, setHomepageWallpaperMotion } from '../views/homepageWallpaper'
 import { selectionBarOrder, setSelectionBarOrder } from '../selectionActions'
@@ -80,8 +81,14 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   const toggleCalm = (k: CalmKey, on: boolean): void => { setCalmOn(k, on); setCalm((c) => ({ ...c, [k]: on })) }
   const hoverCapable = !!window.matchMedia?.('(hover: hover)').matches
   // 界面字体三档(空 = 跟随主题;uiFont.ts 注入 <style> 即刻生效)
-  const [fonts, setFonts] = useState<Record<FontSlot, string>>(() => ({ ui: readFont('ui'), body: readFont('body'), mono: readFont('mono') }))
-  const setFont = (slot: FontSlot, v: string): void => { setFonts((f) => ({ ...f, [slot]: v })); writeFont(slot, v); applyUiFonts() }
+  const fonts = {
+    ui: React.useSyncExternalStore(subscribeAppliedFonts, () => readFont('ui')),
+    body: React.useSyncExternalStore(subscribeAppliedFonts, () => readFont('body')),
+    mono: React.useSyncExternalStore(subscribeAppliedFonts, () => readFont('mono')),
+  }
+  const strength = React.useSyncExternalStore(subscribeStrength, getStrength)
+  const adjustable = canAdjustFont(fonts.ui, p.themeLang)
+  const setFont = (slot: FontSlot, v: string): void => { writeFont(slot, v); applyUiFonts() }
   // 界面缩放与快捷键 / 命令面板共用 uiZoom 单一真源;面板开着时按 ⌘/Ctrl +/- 也能当场刷新百分比与预设选中态
   const [uiZoom, setUiZoomState] = useState<number>(getUiZoom)
   useEffect(() => {
@@ -138,7 +145,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   }
 
   // ── 配色与明暗:明暗是第一根轴,其后主题色 / 背景色 / 强调色(三根独立的轴,见 theme/skins.css) ──
-  const forced = forcedSchemeForLanguage(p.themeLang) // 主题锁了 colorScheme(如 Glass 固定 system):高亮强制值 + 禁用
+  const forced = forcedSchemeForLanguage(p.themeLang) // 主题锁了 colorScheme(磁盘主题的 manifest 可写,如固定 system):高亮强制值 + 禁用
   const activeMode = forced ?? p.themeModePref
   const modeAxis = (
     <div className="settings-palette-axis" data-setting-anchor="color-mode">
@@ -205,7 +212,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
     const accent = p.themeSkin === 'custom' || !skinInfo ? p.themeSeed : skinSwatch(skinInfo, dark, 'accent')
     // 「跟随」圆点:左上主题色、右下它带的强调色(单色配色带柔蓝;自定义取 loader 同一个 --signal-skin)
     const follows = p.themeSkin === 'custom' ? customAccentVars(p.themeSeed, dark)['--signal-skin']
-      : tone(p.themeSkin === 'cream' || p.themeSkin === 'ink' ? 'blue' : p.themeSkin) || accent
+      : tone(p.themeSkin === 'cream' || p.themeSkin === 'ink' || p.themeSkin === 'genesis2' ? 'blue' : p.themeSkin) || accent
     const chips = [
       { id: '', label: t('settings.theme.signalFollow'), dot: `linear-gradient(135deg, ${accent} 0 50%, ${follows} 50% 100%)` },
       ...SIGNALS.map((x) => ({ id: x.id, label: x.id === 'blue' ? t('settings.theme.signalBlue') : t(`settings.theme.skin.${x.id}`), dot: dark ? x.dark : x.light })),
@@ -337,6 +344,18 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
           </label>
         )
       })}
+      {supportsWindowsType() && (
+        <div className="settings-font-row win-type-row">
+          <label htmlFor="win-type-strength">
+            {t('settings.theme.typeStrength')}
+            <small id="win-type-help">{t(adjustable ? 'settings.theme.typeStrengthHint' : 'settings.theme.typeStrengthUnavailable')}</small>
+          </label>
+          <input id="win-type-strength" type="range" min={0} max={160} step={5} disabled={!adjustable}
+            value={strength} aria-describedby="win-type-help" aria-valuetext={strength + '%'}
+            onChange={e => setStrength(e.currentTarget.valueAsNumber)} />
+          <output htmlFor="win-type-strength">{adjustable ? strength + '%' : '—'}</output>
+        </div>
+      )}
     </div>
   )
   const typography: HostSettingsGroup = {

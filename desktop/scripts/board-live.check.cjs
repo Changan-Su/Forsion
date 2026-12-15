@@ -648,7 +648,11 @@ async function probes(p, pts) {
   const tb = await p.evaluate(() => ({
     inIsland: !!document.querySelector('.excalidraw .App-toolbar .amx-toolbar'),
     segs: ['left', 'mid', 'right'].map((s) => [...document.querySelectorAll(`.amx-toolbar [data-seg="${s}"] [data-tool]`)].map((b) => b.dataset.tool)),
-    keys: [...document.querySelectorAll('.amx-toolbar [data-seg="mid"] .amx-tool-key')].map((k) => k.textContent),
+    // 12-11 Xuan 方案 A:数字角标去掉了,键位写进悬停提示;按钮上的 data-digit 是稳定钩子
+    keys: [...document.querySelectorAll('.amx-toolbar [data-seg="mid"] [data-tool]')].map((k) => k.dataset.digit),
+    badges: document.querySelectorAll('.amx-toolbar .amx-tool-key').length,
+    tip: document.querySelector('.amx-toolbar [data-tool="shape"]')?.title,
+    strip: (() => { const c = getComputedStyle(document.querySelector('.excalidraw .amx-toolbar')); return { bg: c.backgroundColor, pos: c.position } })(),
     seps: document.querySelectorAll('.amx-toolbar .amx-toolbar-sep').length,
     engineBtns: [...document.querySelectorAll('.excalidraw .App-toolbar [data-testid^="toolbar-"]')].filter((e) => e.offsetParent !== null).length,
     hint: !!document.querySelector('.excalidraw .App-toolbar > .HintViewer'),
@@ -664,6 +668,8 @@ async function probes(p, pts) {
   check('L17 形状/线各合并成一颗', tb.segs[1].includes('shape') && tb.segs[1].includes('line') &&
     !tb.segs[1].some((t) => ['rectangle', 'diamond', 'ellipse', 'arrow'].includes(t)), tb.segs[1].join(','))
   check('L17 中段按位置编号 1..n(左右段没有数字)', JSON.stringify(tb.keys) === JSON.stringify(['1', '2', '3', '4', '5', '6', '7']), tb.keys.join(''))
+  check('L17 不画数字角标,键位在悬停提示里(「矩形 R · 2」)', tb.badges === 0 && /R · 2$/.test(tb.tip || ''), `${tb.badges} 个角标 | ${tb.tip}`)
+  check('L17 工具条不再铺宿主笔记头行那块方角底(透明、不 sticky)', tb.strip.bg === 'rgba(0, 0, 0, 0)' && tb.strip.pos !== 'sticky', JSON.stringify(tb.strip))
 
   // ⚠️ 「按钮画出来了」≠「按钮能用」。fork 把图片插入整个改道给了 Obsidian 宿主,`setActiveTool({type:'image'})`
   //    在它这儿是**死的**(不弹文件选择器、activeTool 当场退回 selection)—— 所以 image 已从工具表移除。

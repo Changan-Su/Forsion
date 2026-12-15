@@ -2,6 +2,7 @@
  *
  * 完整 Todo / Calendar / Inbox / Activity 都是为整页操作设计的；直接缩进卡片会同时保留工具栏、
  * 多层滚动与侧栏密度。这里保留同一数据源和关键动作，只把信息层级收敛成一眼能扫完的摘要。 */
+import { desktopActivityAvailable } from '../features/runtime'
 import './DashboardCompactViews.css'
 import { useEffect, useMemo, useState } from 'react'
 import { CalendarDays, Circle, Inbox, Pause, Play } from 'lucide-react'
@@ -165,6 +166,15 @@ export function InboxDashboardCard({ size }: { size: DashboardCardSize }) {
   useEffect(() => { void refreshList(); void refreshUnread() }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const shown = messages.slice(0, limitFor(size, 4))
   const open = (message: InboxMessage): void => {
+    if (desktopActivityAvailable()) {
+      void import('./activity/activity').then(async ({openActivity}) => {
+        if (!await openActivity(message.id)) {
+          select(message.id)
+          useWorkspace.getState().openView('inbox-reader', {}, 'main')
+        }
+      })
+      return
+    }
     select(message.id)
     useWorkspace.getState().openView('inbox-reader', {}, 'main')
   }

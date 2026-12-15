@@ -225,10 +225,13 @@ export function isSubAgentDenied(ctx: Pick<ToolContext, 'subAgentDepth' | 'subAg
 }
 
 /** 客户端能力工具只给**发起端自己**的 run,按能力的命名空间认端:缺省 = 手机端(phone.* 与插件挂的别的命名空间,
- *  远程驱动阶段再放宽);列在 CLIENT_FOR_NS 里的另认 —— plugin.*(插件沙箱,契约 tangu-agent/docs/plugin-sandbox.md)= 桌面端。
+ *  远程驱动阶段再放宽);列在 CLIENT_FOR_NS 里的另认 —— plugin.*(插件沙箱,契约 tangu-agent/docs/plugin-sandbox.md)= 桌面端,
+ *  board.*(白板)= 桌面与手机。
  *  按命名空间而不是放宽成「手机或桌面」:桌面端带着 phone.* 能力来的 run 照旧一个 phone_* 都看不到。 */
 const MOBILE_CLIENT_RE = /^mobile\//;
-const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\// };
+// board.*(白板 board_edit / board_look,契约 contracts/board.ts)= 跑 Forsion-Xuan 的渲染端:桌面与手机(web 暂不认:它连的是云端 worker,
+// 写白板第一期只在本机 vault 上做)。
+const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\//, board: /^(desktop|mobile)\// };
 
 /**
  * 客户端能力工具(ToolDef.clientCapability)的中央闸,default-deny。四条同时满足才可见:
@@ -296,8 +299,16 @@ const providerIndex = new Map<string, number>();
 
 /** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately. */
 function providerTools(p: ToolProvider): ToolDef[] {
-  const raw = p.tools();
   const source = `${p.origin || 'provider'}:${p.id}`;
+  let raw: ReturnType<ToolProvider['tools']>;
+  try {
+    raw = p.tools();
+  } catch (error) {
+    const failure = error as { name?: string; code?: string } | null;
+    if (p.origin !== 'plugin' || failure?.name === 'AbortError' || failure?.code === 'ABORT_ERR') throw error;
+    warnInvalidTool(source, '(provider)', 'plugin tool enumeration failed');
+    return [];
+  }
   if (!Array.isArray(raw)) {
     warnInvalidTool(source, '(provider)', 'tools() must return an array');
     return [];
@@ -391,9 +402,11 @@ export function listToolProviders(): ToolProvider[] {
  * 后者已被 ① 滤掉,故 host 工具按注册序追加在末尾,对齐原「HOST_TOOLS 末尾叠加」行为)。
  */
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
-export interface ToolPluginOwner { ownerPlugin?: string; official: boolean }
+export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean }
 
-export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>): Map<string, ToolDef> {
+export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
+  sources?: Map<string, ToolProvider>): Map<string, ToolDef> {
+  sources?.clear();
   origins?.clear();
   owners?.clear();
   const host = ctx.execMode === 'host';
@@ -401,7 +414,8 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
   const sandboxRestricted = isHostSandboxRestricted(sandboxCtx);
   // 工具自己的 isEnabledFor 拿不到 run 级 requestClientAction:可见性判定用不着它,而插件在这里存下闭包,
   // 之后就能绕过 executeTool 的按工具收窄(bindClientActionToTool)直调。
-  const enabledForCtx: ToolContext = ctx.requestClientAction ? { ...ctx, requestClientAction: undefined } : ctx;
+  const enabledForCtx: ToolContext = ctx.requestClientAction || ctx.reportComputerUseOutcome
+    ? { ...ctx, requestClientAction: undefined, reportComputerUseOutcome: undefined } : ctx;
   let builtins = profile.toolLoadout.builtins;
   if (builtins !== 'all') builtins = builtins.map(canonicalToolName); // 代码里写死的白名单也可能还写着旧名(sketch)
   // 部署级白名单(TANGU_TOOL_BUILTINS 等)含 deferred 工具却漏列 load_tools → 自动补上:
@@ -413,7 +427,10 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
   }
   const out = new Map<string, ToolDef>();
   const standIn = standInOf(ctx);
-  const add = (t: ToolDef, isBuiltin: boolean, fromPlugin = false, official = false, ownerPlugin?: string): void => {
+  const add = (t: ToolDef, isBuiltin: boolean, provider: ToolProvider): void => {
+    const fromPlugin = provider.origin === 'plugin';
+    const official = isBuiltin && fromPlugin && provider.official === true;
+    const ownerPlugin = provider.ownerPlugin;
     // 多账号模式(tools/multiAccountTools.ts):工具名白名单,缺省拒绝 —— 放在一切闸之前,defs / 目录 / load_tools / 执行四处同时生效。
     if (!multiAccountToolAllowed(t.name, t.mode)) return;
     // 分身闸(11-09)和子代理硬闸一样放在**最前**:内置只给白名单,插件只给注册这个通道的那个插件的,一处拒 = 四处都没有。
@@ -471,11 +488,12 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
       t = { ...t, definition: t.definitionFor(enabledForCtx), definitionFor: undefined };
     }
     out.set(t.name, t);
+    sources?.set(t.name, provider);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
-    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official }); else owners.delete(t.name); }
+    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin }); else owners.delete(t.name); }
   };
-  for (const p of providers) for (const t of providerTools(p)) add(t, true, p.origin === 'plugin', p.origin === 'plugin' && p.official === true, p.ownerPlugin);
-  for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p.origin === 'plugin', false, p.ownerPlugin);
+  for (const p of providers) for (const t of providerTools(p)) add(t, true, p);
+  for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p);
   return out;
 }
 
@@ -551,6 +569,40 @@ export function declaredApprovalPreview(name: string, ...profiles: Array<Pick<Ap
   return found;
 }
 
+/** 插件自己写的审批前自检(capabilities.preflight)。判定与 declaredApprovalPreview 逐行一致:只认官方插件,
+ *  同名工具只要有一份来自非官方 provider 就不给。 */
+export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string | null | undefined) | undefined {
+  let found: ((args: any) => string | null | undefined) | undefined;
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name !== name) continue;
+      if (p.origin !== 'plugin' || p.official !== true || !providers.includes(p)) return undefined;
+      if (typeof t.capabilities?.preflight === 'function') found = t.capabilities.preflight;
+    }
+  }
+  return found;
+}
+
+/**
+ * 审批前参数校验用:只取全由插件提供的同名工具的静态参数 schema。
+ * 任一匹配的 provider 不是插件、定义随 ctx 变化、parameters 不是对象或没有匹配 → 跳过校验。
+ */
+export function declaredToolSchemas(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<Record<string, any>> | null {
+  const out: Array<Record<string, any>> = [];
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name !== name) continue;
+      if (p.origin !== 'plugin') return null;
+      const impl = t as Partial<ToolImpl>;
+      if (typeof impl.definitionFor === 'function') return null;
+      const params = (impl.definition as any)?.function?.parameters;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+      out.push(params);
+    }
+  }
+  return out.length ? out : null;
+}
+
 /** 工具自声明的自动化可用性(capabilities.automationSafe)。与 declaredApproval 同款遍历语义。 */
 export function declaredAutomationSafe(name: string): boolean {
   let found = false;
@@ -568,3 +620,48 @@ export function computerUseHiddenNames(profile: AppProfile, ctx: ToolContext, na
   const full = resolveTools(profile, { ...ctx, computerUseUnavailable: undefined });
   return names.filter((n) => { const t = full.get(n); return !!t && isComputerUseTool(t); });
 }
+
+/** Run-local routing hints. Only the winning built-in can advertise a built-in workflow.
+ * A deferred schema may already be present via history or load_tools. Its catalog entry
+ * stays stable, and the current request's schema always takes precedence. */
+export function resolvePromptTools(profile: AppProfile, ctx: ToolContext) {
+  const sources = new Map<string, ToolProvider>();
+  const tools = resolveTools(profile, ctx, undefined, undefined, sources);
+  const core = new Set([...sources].filter(([, p]) => p.origin !== 'plugin' && providers.includes(p)).map(([name]) => name));
+  const toolPlugins = new Set(providers.flatMap(p => p.origin === 'plugin' && p.ownerPlugin ? [p.ownerPlugin] : []));
+  const project = (bindings?: ReadonlyMap<string, { source: object }>, catalog?: ReadonlySet<string>) => {
+    const direct = (name: string) => bindings ? bindings.get(name)?.source === sources.get(name) && bindings.has(name)
+      : !isDeferredIn(ctx, name, tools.get(name)?.deferred) || ctx.muse || ctx.automationOrigin || ctx.unlockedTools?.has(name);
+    const canLoad = core.has('load_tools') && !!direct('load_tools');
+    const available = new Set<string>();
+    const plugins = new Set<string>();
+    const pluginTools = new Set<string>();
+    const deferred = new Set<string>();
+    let computerUse = false;
+    for (const [name, tool] of tools) {
+      const provider = sources.get(name)!;
+      if (name === 'use_skill' && ctx.enabledSkillIds?.length === 0) continue;
+      if (!direct(name)) {
+        if (!canLoad || !(catalog ? catalog.has(name) : isDeferredIn(ctx, name, tool.deferred))) continue;
+        if (bindings && provider.origin === 'plugin' && !providers.includes(provider)) continue;
+        deferred.add(name);
+      }
+      if (provider.origin === 'plugin') {
+        plugins.add(provider.id);
+        if (provider.ownerPlugin) pluginTools.add(provider.ownerPlugin);
+      }
+      if (isComputerUseTool(tool)) computerUse = true;
+      if (core.has(name)) available.add(name);
+    }
+    return {
+      plugins, computerUse, canLoad,
+      pluginAvailable: (id: string) => !toolPlugins.has(id) || pluginTools.has(id),
+      has: (name: string) => available.has(name),
+      route: (name: string) => !available.has(name) ? 'unavailable' as const
+        : deferred.has(name) ? 'deferred' as const : 'direct' as const,
+    };
+  };
+  return { ...project(), tools, forStep: project };
+}
+
+export type PromptTools = ReturnType<ReturnType<typeof resolvePromptTools>['forStep']>;

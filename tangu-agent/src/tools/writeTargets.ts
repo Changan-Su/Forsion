@@ -6,7 +6,7 @@ import type { ToolCall } from '../core/types.js';
 import { fromShellPath } from './hostShell.js';
 
 /** 写类工具名(args.path 直给 / apply_patch 从补丁文本抽)。 */
-export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch', 'move_path', 'copy_path', 'delete_path']);
+export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch', 'move_path', 'copy_path', 'delete_path', 'save_document_revision']);
 
 // 补丁路径抽取(不必整体解析补丁):匹配 File: / Move to: 行。
 const PATCH_PATH_RE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm;
@@ -29,6 +29,9 @@ function rawWriteTargets(call: ToolCall): string[] {
     return args.path ? [String(args.path)] : [];
   }
   // 文件操作三件(hostFileOps.ts):挪动 = 原处 + 新处都变,复制 = 新处,删除 = 原处。
+  if (name === 'save_document_revision') {
+    return Array.isArray(args.items) ? args.items.flatMap((item: any) => typeof item?.to === 'string' ? [item.to] : []) : [];
+  }
   if (name === 'move_path') return [args.from, args.to].filter(Boolean).map(String);
   if (name === 'copy_path') return args.to ? [String(args.to)] : [];
   if (name === 'delete_path') return args.path ? [String(args.path)] : [];

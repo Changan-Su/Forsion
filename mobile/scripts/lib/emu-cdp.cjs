@@ -153,6 +153,26 @@ function tapNode(node) { tapAt(node.rect.cx, node.rect.cy) }
 function longPress(node, ms = 900) {
   adb('shell', 'input', 'swipe', String(node.rect.cx), String(node.rect.cy), String(node.rect.cx), String(node.rect.cy), String(ms))
 }
+async function tapLauncherShortcut(label) {
+  key(3)
+  const size = [...adb('shell', 'wm', 'size').matchAll(/(\d+)x(\d+)/g)].pop()
+  const [width, height] = size.slice(1).map(Number)
+  const swipe = (left) => {
+    const near = String(Math.round(width * .12))
+    const far = String(Math.round(width * .88))
+    const y = String(Math.round(height * .45))
+    adb('shell', 'input', 'swipe', left ? far : near, y, left ? near : far, y, '300')
+  }
+  await pause(450)
+  for (const left of [true, true, true, false, false, false, false]) {
+    const tile = nodes().find((n) => n.text === label && n.package === 'com.google.android.apps.nexuslauncher')
+    if (tile) { tapNode(tile); return }
+    swipe(left)
+    await pause(300)
+  }
+  throw new Error('pinned icon not found on launcher: ' + label)
+}
+
 /** Keep a finger down at one point for `ms` without blocking: resolves when it lifts (lets the caller sample the pressed state). */
 function holdAt(x, y, ms) {
   return new Promise((resolve, reject) => execFile(ADB, ['shell', 'input', 'swipe', String(x), String(y), String(x), String(y), String(ms)], (e) => (e ? reject(e) : resolve())))
@@ -218,7 +238,7 @@ class Cdp {
 }
 
 /** Attach to the app's WebView page over the devtools socket. Only `attached` pages (see live-island-emu.cjs). */
-async function connect(pkg, port = 9343, timeout = 20000) {
+async function connect(pkg, port = 9343, timeout = 20000, matchPage = () => true) {
   const end = Date.now() + timeout
   let lastErr = null
   while (Date.now() < end) {
@@ -227,7 +247,7 @@ async function connect(pkg, port = 9343, timeout = 20000) {
       if (!pid) throw new Error('app not running')
       adb('forward', `tcp:${port}`, `localabstract:webview_devtools_remote_${pid}`)
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      const page = list.find((t) => t.type === 'page' && JSON.parse(t.description || '{}').attached)
+      const page = list.find((t) => t.type === 'page' && JSON.parse(t.description || '{}').attached && matchPage(t))
       if (!page) throw new Error('no attached WebView page')
       const ws = new WebSocket(page.webSocketDebuggerUrl)
       await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
@@ -253,4 +273,4 @@ async function waitPage(cdp, expression, timeout = 10000) {
 
 /** For scripts/uitree-compare.cjs: the two readers one at a time. */
 const tree = { old: () => adb('shell', OLD_DUMP), start: startReader, stop: stopReader, ask, parse: parseTree }
-module.exports = { adb, adbBuffer, nodes, byId, byIdPrefix, tapAt, tapNode, longPress, holdAt, key, screenshot, waitNodes, connect, waitPage, pause, timing, tree, Cdp }
+module.exports = { adb, adbBuffer, nodes, byId, byIdPrefix, tapAt, tapNode, tapLauncherShortcut, longPress, holdAt, key, screenshot, waitNodes, connect, waitPage, pause, timing, tree, Cdp }

@@ -1,0 +1,11 @@
+{
+  "id": "flashcards-read-aloud",
+  "name": "闪卡朗读",
+  "nameEn": "Read Aloud for Flashcards",
+  "description": "在复习台朗读题面或翻面后的答案。使用本机语音。",
+  "descriptionEn": "Read the question or revealed answer on the review board using a local voice.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "extends": { "id": "flashcards", "minVersion": "1.3.1" }
+}

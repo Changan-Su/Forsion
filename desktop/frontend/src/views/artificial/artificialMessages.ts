@@ -11,6 +11,21 @@
 import { registerMessages } from '../../i18n'
 
 registerMessages({
+  'artificial.recent': { zh: '按最近编辑时间排列', en: 'Sorted by last edit' },
+  'artificial.filter.all': { zh: '全部', en: 'All' },
+  'artificial.filter.web': { zh: '应用', en: 'Apps' },
+  'artificial.filter.plugin': { zh: '插件', en: 'Plugins' },
+  'artificial.filter.image': { zh: '图像', en: 'Images' },
+  'artificial.edit': { zh: '编辑', en: 'Edit' },
+  'artificial.search': { zh: '搜索作品', en: 'Search creations' },
+  'artificial.new': { zh: '新建', en: 'New' },
+  'artificial.app': { zh: '新建应用', en: 'New app' },
+  'artificial.plugin': { zh: '新建插件', en: 'New plugin' },
+  'artificial.canvas': { zh: '新建画布', en: 'New canvas' },
+  'artificial.folder': { zh: '打开本地文件夹', en: 'Open local folder' },
+  'artificial.restore': { zh: '打开图像项目文件', en: 'Open image project file' },
+  'artificial.noMatch': { zh: '没有匹配的作品', en: 'No matching creations' },
+  'artificial.start': { zh: '点击「新建」开始创作。', en: 'Select New to start creating.' },
   'artificial.builtinDesc': {
     zh: '造物 Space：集中管理这台电脑上做出来的网页应用与插件 —— 启动、加到桌面，或回编码工作室继续改。',
     en: 'Creations Space: everything you have built on this machine in one place — launch it, add it to the desktop, or reopen it in the studio.',

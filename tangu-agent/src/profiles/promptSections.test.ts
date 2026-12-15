@@ -15,8 +15,60 @@ import {
   chatMemoryGuidance,
   CODING_CONTRACT_SECTION,
   AUTONOMY_SECTION,
+  PERSISTENCE_SECTION,
+  responseStyleSection,
+  efficiencySection,
   APP_REF_SECTION,
 } from './promptSections.js';
+
+describe('Task Persistence · 按用户要求的结果收尾', () => {
+  it('keeps progress narration out of exact replies and silent surfaces', () => {
+    expect(responseStyleSection()).toContain('omit all progress text');
+    expect(responseStyleSection(true)).not.toContain('announce long work');
+    expect(responseStyleSection(false, { noPreamble: true })).not.toContain('announce long work');
+  });
+
+  it('只要方案或诊断时可以直接交付，要求执行时还要做完并核验', () => {
+    expect(PERSISTENCE_SECTION).toContain('only an answer, diagnosis, draft or plan');
+    expect(PERSISTENCE_SECTION).toContain('Do not execute proposed steps unless authorized');
+    expect(PERSISTENCE_SECTION).toContain('make the change and verify its effect before claiming success');
+    expect(PERSISTENCE_SECTION).not.toMatch(/re-read your last paragraph|carry the work through implementation/i);
+  });
+
+  it('按证据缺口继续查，简单任务跳过清单，旧清单不能重启工作', () => {
+    expect(PERSISTENCE_SECTION).toContain('missing fact or required check');
+    expect(PERSISTENCE_SECTION).toContain('When the evidence is sufficient, deliver');
+    expect(PERSISTENCE_SECTION).toContain('match each value to its requested field in the source');
+    expect(PERSISTENCE_SECTION).toContain('Keep a checklist when requested or useful');
+    expect(PERSISTENCE_SECTION).toContain('Skip bookkeeping for a direct answer or a single straightforward action');
+    expect(PERSISTENCE_SECTION).toContain('A stale checklist never authorizes work');
+    expect(PERSISTENCE_SECTION).not.toMatch(/todo_write|for multi-step tasks/i);
+  });
+
+  it('插话保留原任务，暂停或改目标时停手，打断后先核现场', () => {
+    expect(PERSISTENCE_SECTION).toContain('corrections and constraints');
+    expect(PERSISTENCE_SECTION).toContain('answer briefly, then continue the unfinished authorized task');
+    expect(PERSISTENCE_SECTION).toMatch(/unrelated topic.*hand_off_task.*if available.*otherwise/i);
+    expect(PERSISTENCE_SECTION).toContain('Stop affected work if the user pauses, cancels or redirects it');
+    expect(PERSISTENCE_SECTION).toMatch(/<turn_interrupted>.*verify current state with tools before resuming/);
+    expect(PERSISTENCE_SECTION).toContain('Do not quietly shrink the task');
+    expect(PERSISTENCE_SECTION).toContain('explain the blocker and what remains');
+  });
+
+  it('无执行环境时不能把 Markdown 当作用户指定的 xlsx 交付', () => {
+    const env = efficiencySection(false);
+    expect(env).toContain('required format');
+    expect(env).toContain('clearly labeled alternative');
+    expect(env).not.toContain('write the content as markdown instead');
+    expect(PERSISTENCE_SECTION).toContain('Never count a substitute as the requested deliverable');
+    expect(efficiencySection(true)).toContain('write the target file in one step');
+  });
+
+  it('两个常驻段各自不超过改前长度', () => {
+    expect(PERSISTENCE_SECTION.length).toBeLessThanOrEqual(1726);
+    expect(efficiencySection(false).length).toBeLessThanOrEqual(503);
+  });
+});
 
 describe('defaultPromptSections × preset=coding', () => {
   it('coding:guidance 清空,host 环境段无浏览器引导行、无 amadeus 段', () => {
@@ -183,5 +235,56 @@ describe('记忆指引 × 记住你 / 过去的对话 两个开关', () => {
     expect(defaultPromptSections({ execMode: 'host', cwd: '/w', memoryOff: true }).guidance).toEqual([memoryLogGuidance({ memoryOff: true })]);
     expect(defaultPromptSections({ execMode: 'sandbox', preset: 'chat', pastSessionsOff: true }).guidance).toEqual([chatMemoryGuidance({ pastSessionsOff: true })]);
     expect(defaultPromptSections({ execMode: 'host', cwd: '/w', preset: 'coding', memoryOff: true }).guidance).toEqual([]);
+  });
+});
+
+it('requires consent and a blocked screenshot handoff even on plain text channels', async () => {
+  const { responseStyleSection } = await import('./promptSections.js');
+  for (const channel of [false, true]) {
+    expect(responseStyleSection(channel)).toMatch(/actual client.*Never prefill success.*wait for consent.*shortest handoff/);
+  }
+});
+
+describe('runtime tool guidance', () => {
+  const view = (...names: string[]) => ({ has: (name: string) => names.includes(name), computerUse: false });
+  it('keeps planning read only, including after an edited approval, and cannot invent a channel', async () => {
+    const { planModeSection, presetContractSection } = await import('./promptSections.js');
+    const full = planModeSection(view('read_file', 'ask_user', 'exit_plan_mode'));
+    expect(full).toMatch(/read-only, even after approval/);
+    expect(full).toContain('approved revision');
+    expect(full).toContain('new run only');
+    expect(full).toContain('exit_plan_mode as the only call');
+    expect(full).not.toMatch(/browser_|web_search|todo_write|write_file/);
+    const noChannel = planModeSection(view('web_fetch'));
+    expect(noChannel).toContain('approval channel is unavailable');
+    expect(noChannel).not.toMatch(/ask_user|exit_plan_mode|read_file/);
+    expect(presetContractSection('coding', { planMode: true, pyExec: false, workspace: false })).toBeNull();
+    expect(presetContractSection('coding', { pyExec: false, workspace: false })).toBe(CODING_CONTRACT_SECTION);
+  });
+
+  it('does not advertise disabled tools in the chat contract, marketplace or execution environment', async () => {
+    const { capabilityGuidance, marketplaceSection, chatContractSection } = await import('./promptSections.js');
+    const tools = view('read_file');
+    const chat = chatContractSection({ pyExec: true, workspace: true, tools });
+    const host = hostEnvSection('/w', [], { machine: '', tools });
+    expect(chat + host).not.toMatch(/web_search|web_fetch|run_python|browser_|display_file|write_file|run_bash/);
+    expect(host).toContain('read_file');
+    expect(marketplaceSection(tools)).toBe('');
+    expect(marketplaceSection(view('search_marketplace'))).not.toMatch(/web_search|web_fetch|get_marketplace_plugin/);
+    expect(capabilityGuidance(view('web_search', 'display_file'), { chat: true })).toBe('');
+    expect(responseStyleSection(false, { tools })).not.toContain('Report scheduling');
+  });
+
+  it('projects only active web, device, document and timer routes and preserves refusal limits', async () => {
+    const { capabilityGuidance } = await import('./promptSections.js');
+    const text = capabilityGuidance(view('web_fetch', 'computer_use_browser', 'read_document', 'manage_schedule'));
+    expect(text).toContain('web_fetch');
+    expect(text).toContain('Forsion task tab');
+    expect(text).toContain('Stop on denial');
+    expect(text).toContain('read_document');
+    expect(text).toContain('manage_schedule');
+    expect(text).not.toMatch(/web_search|browser_tabs|browser_task|manage_automation/);
+    expect(capabilityGuidance(view())).toBe('');
+    expect(capabilityGuidance(view('manage_schedule'), { planMode: true })).toBe('');
   });
 });

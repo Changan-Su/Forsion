@@ -45,7 +45,7 @@ const models: ModelInfo[] = [
   { id: 'sample-deep', name: 'Claude Opus', provider: 'Anthropic', tags: [{ text: locale === 'zh' ? '深入推理' : 'Deep reasoning', color: 'blue' }] },
   { id: 'sample-gpt', name: 'GPT', provider: 'OpenAI', tags: [{ text: locale === 'zh' ? '分析与创作' : 'Analysis and creativity', color: 'green' }] },
   { id: 'sample-gemini', name: 'Gemini', provider: 'Google', tags: [{ text: locale === 'zh' ? '长文档与多模态' : 'Long documents and multimodal', color: 'green' }] },
-].map(m => ({ ...m, tags: m.tags.map(tag => ({ ...tag, color: 'blue' as const })), source: 'forsion' as const, modelType: 'llm' as const, thinkingLevels: ['low', 'medium', 'high'], multiplier: 1 }))
+].map(m => ({ ...m, tags: m.tags.map(tag => ({ ...tag, color: 'blue' as const })), source: 'forsion' as const, modelType: 'llm' as const, thinkingLevels: m.id === 'sample-balanced' ? ['off', 'minimal', 'low', 'medium', 'high'] : ['low', 'medium', 'high'], multiplier: 1 }))
 useApp.setState({ modelsResp: { models, directProviders: [], defaultModelId: models[0].id } })
 installNativeModelPicker()
 const evidence = { chat: { modelId: models[0].id, thinkingLevel: 'medium' } as ChatBoxSelection, plugin: null as unknown, submitted: null as unknown }

@@ -5,8 +5,12 @@
  * mode 'both':host 会话发绝对路径(桌面经 readHostFile 读字节;手机 / 设备页经 unitWeb 的 /unit/hostfile 预览、/unit/hostfile/download 下载);
  * sandbox 发工作区相对路径(经 /agent/workspace/read 读)。
  */
+import { deliveryHook, digest, openedDigest } from '../../services/deliveryArtifacts.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { getSessionDir } from '../../sandbox/sessionSandbox.js';
+import { readConfined } from '../../sandbox/confinedFs.js';
+import { readWorkspaceFileRaw, scopeOf, splitPath } from '../fileWorkspace.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import { checkReadPath } from '../fsPolicy.js';
 
@@ -31,12 +35,10 @@ export const displayFileProvider: ToolProvider = {
         function: {
           name: 'display_file',
           description:
-            'Show a workspace file to the USER inline in the chat (NOT for you to read it). ' +
-            'Images render as a clickable thumbnail the user can click to enlarge/zoom; other file types render as a clickable file card that opens a preview. ' +
-            'Use this when you want the user to see a file you created or found (an image, a generated chart, a document, etc.). ' +
-            'This is also how you hand a file to the user: the card lets them open or download it, including from their phone. ' +
-            'Put deliverables under the working directory. ' +
-            'To read/analyze an image yourself, use view_image instead.',
+            'Hand a requested final file to the user in this turn as a clickable file card or image preview for opening or download, including on mobile. ' +
+            'Use the working directory. Reopen the final output and check its format, content and count first. ' +
+            'A card request does not prove capture, execution, correct content or download. Label renders, illustrations and unverified results. ' +
+            'Do not present temporary conversions or source edits as deliverables.',
           parameters: {
             type: 'object',
             properties: {
@@ -49,8 +51,10 @@ export const displayFileProvider: ToolProvider = {
       execute: async (args, ctx): Promise<string> => {
         const rawPath = String(args.path ?? '').trim();
         if (!rawPath) return 'Error: path is required';
-        if (!ctx.displayFile) return 'Error: 当前运行环境不支持在对话区展示文件(缺少展示通道)。';
+        if (!ctx.displayFile) return 'Error: file cards are unavailable in this session.';
+        ctx.signal?.throwIfAborted();
 
+        let sha256: string | undefined;
         if (ctx.execMode === 'host') {
           const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(ctx.cwd || process.cwd(), rawPath);
           // 契约 C4:展示 = 把文件交给用户(手机上还能下载)。凭据文件(按 realpath,软链改名同样拦)与 read_file 同一道硬拒,卡片都不发。
@@ -58,20 +62,52 @@ export const displayFileProvider: ToolProvider = {
           if (!readGuard.ok) return `Error: ${readGuard.reason}`;
           try {
             const st = await fs.stat(abs);
-            if (!st.isFile()) return `Error: 不是文件:${rawPath}`;
+            if (!st.isFile()) return 'Error: expected a regular file.';
+            const file = await fs.open(abs, 'r');
+            try {
+              const opened = await file.stat();
+              if (st.dev !== opened.dev || st.ino !== opened.ino || !opened.isFile()) return 'Error: file changed during verification.';
+              if (opened.size && !(await file.read(Buffer.alloc(1), 0, 1, 0)).bytesRead) return 'Error: file unreadable.';
+              if (deliveryHook(ctx)?.digest) {
+                sha256 = await openedDigest(file);
+                const current = await fs.stat(abs);
+                if (current.dev !== opened.dev || current.ino !== opened.ino) return 'Error: file changed during verification.';
+              }
+            } finally { await file.close(); }
           } catch {
-            return `Error: file not found: ${rawPath}`;
+            return 'Error: file missing or unreadable. No card requested.';
           }
+          ctx.signal?.throwIfAborted();
           const name = path.basename(abs);
-          ctx.displayFile({ name, mime: mimeForName(name), path: abs });
-          return `已在对话区展示文件「${name}」。`;
+          ctx.displayFile({ name, mime: mimeForName(name), path: abs, ...(sha256 && { sha256 }) });
+          return `Local file opened for reading. Card requested for ${JSON.stringify(name)}. Download unconfirmed.`;
         }
 
-        // sandbox:工作区相对路径(去掉前导 ./ 或 /),前端经 /agent/workspace/read 拉字节。
-        const rel = rawPath.replace(/^\.?\/+/, '');
-        const name = rel.split('/').pop() || rel;
-        ctx.displayFile({ name, mime: mimeForName(name), path: rel });
-        return `已在对话区展示文件「${name}」。`;
+        // Use the same workspace and aliases as read_file. A failed local read must never
+        // fall through to a stale cloud copy. No workspace-wide sync side effect here.
+        if (rawPath.includes('\\') || rawPath.includes('\0') || rawPath.split('/').some(part => part.trim() === '..')) {
+          return 'Error: invalid workspace path.';
+        }
+        const parts = splitPath(rawPath);
+        const name = parts.at(-1);
+        const rel = parts.join('/');
+        if (!name || splitPath(rel).join('/') !== rel) return 'Error: expected an unambiguous workspace file path.';
+        let bytes: number | undefined;
+        try {
+          const dir = await getSessionDir(ctx).catch(() => null);
+          ctx.signal?.throwIfAborted();
+          const data = dir ? await readConfined(dir, rel)
+            : (await readWorkspaceFileRaw(ctx.userId, ctx.appId, scopeOf(ctx), rel, ctx.signal))?.content;
+          bytes = data?.length;
+          if (data?.length && deliveryHook(ctx)?.digest) sha256 = digest(data);
+        } catch (error) {
+          ctx.signal?.throwIfAborted();
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+        }
+        ctx.signal?.throwIfAborted();
+        if (bytes === undefined) return 'Error: workspace file missing or unreadable. No card requested.';
+        ctx.displayFile({ name, mime: mimeForName(name), path: rel, ...(sha256 && { sha256 }) });
+        return `Workspace readback: ${bytes} bytes. Card requested for ${JSON.stringify(rel)}. Client access and download unconfirmed.`;
       },
     },
   ],

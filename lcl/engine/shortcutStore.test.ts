@@ -75,6 +75,25 @@ describe('左右修饰键同按(mod+mod / shift+shift / alt+alt)', () => {
     trackPair(down, key('keydown', 'MetaLeft', meta), false)
     expect(trackPair(down, key('keydown', 'MetaRight', meta), false)).toBe(null)
   })
+  it.each([['ControlLeft', 'ControlRight'], ['ControlRight', 'ControlLeft']])(
+    'Windows Chromium can mark the first %s or %s chord as a repeat on the second side',
+    (first, second) => {
+      const down = new Set<string>()
+      const ctrl = { ctrlKey: true }
+      const repeat = { ...ctrl, repeat: true }
+      expect(trackPair(down, key('keydown', first, ctrl), false)).toBeNull()
+      expect(trackPair(down, key('keydown', first, repeat), false)).toBeNull()
+      expect(trackPair(down, key('keydown', second, repeat), false)).toBe(MOD_PAIR)
+      expect(trackPair(down, key('keydown', first, repeat), false)).toBeNull()
+      expect(trackPair(down, key('keydown', second, repeat), false)).toBeNull()
+      trackPair(down, key('keyup', second, ctrl), false)
+      trackPair(down, key('keyup', first), false)
+      trackPair(down, key('keydown', first, ctrl), false)
+      trackPair(down, key('keydown', 'KeyC', ctrl), false)
+      expect(trackPair(down, key('keydown', second, repeat), false)).toBeNull()
+      expect(trackPair(down, key('keydown', first, repeat), false)).toBeNull()
+    },
+  )
   it('两个 Shift / 两个 Alt 各是一对;按着别的修饰键不算,换一族从头数', () => {
     const down = new Set<string>()
     trackPair(down, key('keydown', 'ShiftLeft', { shiftKey: true }), true)

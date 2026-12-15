@@ -78,7 +78,9 @@ export interface DiscoveredPlugin {
   bundled: boolean;
   /** 消毒后的前置插件(kebab id、去重、≤8;字符串与对象两种写法归一,其余键忽略)。 */
   requiresPlugins: PluginRequirement[];
-  /** 代码指纹:manifest 版本 + 入口路径 + 包内代码文件的 mtime/size 摘要。重扫时据此判「同 id 换了新代码」→ 原地升级。 */
+  /** Keep resolution separate: Node caches package scopes even across generation URLs. */
+  resolutionDigest?: string;
+  codeDigest?: string;
   fingerprint: string;
 }
 
@@ -107,13 +109,14 @@ export function compareVersions(a: string, b: string): number {
   return cmpVersion(String(a ?? ''), String(b ?? ''));
 }
 
-const CODE_EXT = new Set(['.js', '.mjs', '.cjs', '.node', '.wasm']);
+const CODE_EXT = new Set(['.js', '.mjs', '.cjs', '.node', '.wasm', '.json']);
 // ponytail: 最多看这么多个代码文件;更大的包只按前这些算指纹,热升级判定直接按「需重启」处理。
 const MAX_FINGERPRINT_FILES = 2000;
 
 interface PackageScan {
   /** 包内代码文件(绝对路径,按路径排序;点目录也看,只跳过 .git 与 node_modules)。指纹与热升级判定同一口径。 */
   files: string[];
+  manifests: string[];
   /** 任一层有 node_modules 目录。 */
   nodeModules: boolean;
   /** 有软链或文件数到顶:模块图看不全。 */
@@ -121,34 +124,81 @@ interface PackageScan {
 }
 
 function scanPackage(dir: string): PackageScan {
-  const scan: PackageScan = { files: [], nodeModules: false, opaque: false };
+  const scan: PackageScan = { files: [], manifests: [], nodeModules: false, opaque: false };
   const walk = (d: string): void => {
     let ents;
-    try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    try { ents = readdirSync(d, { withFileTypes: true }); } catch { scan.opaque = true; return; }
     for (const ent of ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (scan.files.length >= MAX_FINGERPRINT_FILES) { scan.opaque = true; return; }
+      if (scan.files.length + scan.manifests.length >= MAX_FINGERPRINT_FILES) { scan.opaque = true; return; }
       if (ent.name === '.git') continue;
       if (ent.name === 'node_modules') { scan.nodeModules = true; continue; }
       if (ent.isSymbolicLink()) { scan.opaque = true; continue; }
       const abs = path.join(d, ent.name);
       if (ent.isDirectory()) walk(abs);
-      else if (ent.isFile() && CODE_EXT.has(path.extname(ent.name))) scan.files.push(abs);
+      else if (ent.isFile() && ent.name === 'package.json') scan.manifests.push(abs);
+      // Imported JSON belongs to the module graph, including imports from helpers.
+      // Keep plugin metadata and Node package resolution on their separate paths.
+      else if (ent.isFile() && !(d === dir && ent.name === MANIFEST) && CODE_EXT.has(path.extname(ent.name))) scan.files.push(abs);
     }
   };
   walk(dir);
   return scan;
 }
 
-/** 指纹覆盖整个包的代码文件,不只入口:只改了 dist/helper.js 也要判成「变了」,
- *  否则重扫当它没变、老 helper 照跑还报 needsRestart:false(Codex 10-02)。 */
-function fingerprintOf(version: string, entryPath: string, dir: string): string {
-  const parts: string[] = [];
-  for (const f of scanPackage(dir).files) {
-    try { const st = statSync(f); parts.push(`${path.relative(dir, f)}:${st.mtimeMs}:${st.size}`); } catch { /* 刚被删:不计 */ }
+/** Hash only Node resolution fields. Conditional exports/imports retain their key order. */
+function packageResolution(dir: string, scan: PackageScan): string | undefined {
+  const hash = createHash('sha256');
+  const add = (file: string) => {
+    if (statSync(file).size > 1024 * 1024) throw new Error('Large package manifest');
+    const { name, type, main, exports, imports } = JSON.parse(readFileSync(file, 'utf8'));
+    hash.update(JSON.stringify([path.relative(dir, file), name, type, main, exports, imports]));
+  };
+  try {
+    for (const file of scan.manifests) add(file);
+    // A bundle can supply the nearest package scope for its embedded engine.
+    if (!scan.manifests.includes(path.join(dir, 'package.json'))) {
+      for (let d = path.dirname(dir); path.basename(d) !== 'node_modules'; d = path.dirname(d)) {
+        try { add(path.join(d, 'package.json')); break; }
+        catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
+        if (path.dirname(d) === d) break;
+      }
+    }
+    return hash.digest('hex');
+  } catch { return undefined; }
+}
+
+function fingerprintOf(version: string, entryPath: string, dir: string) {
+  const scan = scanPackage(dir);
+  const resolutionDigest = packageResolution(dir, scan);
+  const hash = createHash('sha256').update(entryPath);
+  // Bound synchronous discovery. Keep the stat fallback for large packages, but
+  // never present partial evidence as a successful code comparison.
+  let budget = 32 * 1024 * 1024;
+  let complete = !scan.opaque && scan.files.includes(entryPath);
+  for (const file of scan.files) {
+    hash.update(JSON.stringify(path.relative(dir, file)));
+    try {
+      const st = statSync(file);
+      // Preserve timestamp detection for opaque installs (e.g. updated dependencies).
+      if (scan.opaque || scan.nodeModules) hash.update(String(st.mtimeMs));
+      budget -= st.size;
+      if (budget >= 0) hash.update(createHash('sha256').update(readFileSync(file)).digest());
+      else { complete = false; hash.update(`${st.mtimeMs}:${st.size}`); }
+    } catch { complete = false; hash.update('missing'); }
   }
-  let entry: string;
-  try { const st = statSync(entryPath); entry = `${st.mtimeMs}|${st.size}`; } catch { entry = 'missing'; }
-  return `${version}|${entryPath}|${entry}|${createHash('sha1').update(parts.join('\n')).digest('hex')}`;
+  const digest = hash.digest('hex');
+  return { fingerprint: JSON.stringify([version, digest, resolutionDigest]), resolutionDigest,
+    codeDigest: complete && !scan.nodeModules ? digest : undefined };
+}
+
+/** Read only the host-discovered directory. No import, rescan, or plugin callbacks. */
+export function inspectPluginDisk(d: DiscoveredPlugin) {
+  try {
+    const m = JSON.parse(readFileSync(path.join(d.dir, MANIFEST), 'utf8'));
+    if (m.id !== (d.packageId ?? d.manifest.id) || m.apiVersion !== TANGU_PLUGIN_API || !m.entry) return;
+    const version = String(m.version ?? '');
+    return { version, ...fingerprintOf(version, path.resolve(d.dir, m.entry), d.dir) };
+  } catch { return undefined; }
 }
 
 /**
@@ -227,7 +277,7 @@ export function discoverPlugins(): DiscoveredPlugin[] {
       found.push({
         manifest, dir, ...(manifest.id !== packageId ? { packageId } : {}), iconUrl: pluginIconDataUrl(dir), entryUrl: pathToFileURL(entryPath).href, bundled: bundleRoots.includes(root),
         requiresPlugins: sanitizeRequires(manifest.requiresPlugins, manifest.id),
-        fingerprint: fingerprintOf(String(manifest.version ?? ''), entryPath, dir),
+        ...fingerprintOf(String(manifest.version ?? ''), entryPath, dir),
       });
     }
   }
@@ -319,8 +369,10 @@ export function cannotHotSwap(d: DiscoveredPlugin): boolean {
   } catch {
     return false; // 读不到入口 → 升级时 import 会自己报错(lastError),不在这里拦
   }
-  if (!loadsOtherFiles(src)) return false; // 单文件:只破入口就够
-  if (!canSwapWholeGraph() || scan.opaque || !scopeIsModule(entryFile)) return true;
+  // A query string cannot evict even a single CommonJS entry from require.cache.
+  if (entryFile.endsWith('.cjs') || !scopeIsModule(entryFile)) return true;
+  if (!loadsOtherFiles(src)) return false;
+  if (!canSwapWholeGraph() || scan.opaque) return true;
   for (const f of scan.files) {
     if (f.endsWith('.cjs') || f.endsWith('.node')) return true;
     if (!/\.m?js$/.test(f)) continue;

@@ -51,6 +51,8 @@ const SOLID_BY_DESIGN: Record<string, { file: string; why: string }> = {
   '.csp-inspect-hint': { file: 'desktop/frontend/src/views/coding/studio.css', why: '编码工作室检查提示' },
   '.pdfa-bottombar': { file: 'desktop/frontend/src/amadeus/pdf/pdfAnnotator.css', why: 'PDF 标注底栏,压在页面图上' },
   '.guide-tip-line': { file: 'desktop/frontend/src/amadeus/plugins/guideSpotlight.css', why: '圈注线,不是面' },
+  // 遮罩:铺满窗口的压暗层(scrim),不是面;读 --surface-* 会把整屏刷成卡面色
+  '.lcl-preview-mask': { file: 'lcl/engine/linkPreview.css', why: '链接预览面板后面的遮罩(scrim),面板 .lcl-preview 自己画卡面' },
   '.quota-harness-toast': { file: 'desktop/frontend/src/quotaHarness.css', why: '仪器页' },
   // 11-08 检修时已有、这轮没审的(保持原样,改到它们时顺手判一下)
   '.chat-pick-held': { file: 'desktop/frontend/src/components/compactChatPicker.css', why: '未审' },

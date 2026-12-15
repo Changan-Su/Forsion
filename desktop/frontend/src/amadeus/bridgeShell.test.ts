@@ -172,3 +172,36 @@ it('uninstalls the local plugin while online without touching a same-named folde
   await expect(w.amadeus!.uninstallPlugin?.('notes-format', { keepSettings: false, vaultFolder: 'Plugins/Notes' })).resolves.toEqual({ dirName: 'notes-format', trashId: 'trash' })
   expect(uninstallPlugin).toHaveBeenCalledExactlyOnceWith('notes-format', { keepSettings: false })
 })
+
+it('holds and drains private plugin calls without exposing the issuer on the proxy', async () => {
+  const w: Win = { amadeusLocal: fakeLocal().api }
+  installBridgeShell(w)
+  const shell = getBridgeShell(w)!
+  expect('takePluginHost' in w.amadeus!).toBe(false)
+  let resolve!: () => void
+  const pending = new Promise<void>(done => { resolve = done })
+  expect(shell.runLocal(() => pending)).toBe(pending)
+  const release = shell.hold()
+  const call = vi.fn()
+  expect(() => shell.runLocal(call)).toThrow('vault-scope-changed')
+  expect(call).not.toHaveBeenCalled()
+  const drained = vi.fn()
+  const wait = shell.drain().then(drained)
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(drained).not.toHaveBeenCalled()
+  resolve()
+  await wait
+  release()
+  shell.runLocal(call)
+  expect(call).toHaveBeenCalledOnce()
+})
+
+it('keeps installation inspection on the local host while an online vault is open', async () => {
+  const inspectLocalPlugins = vi.fn(async () => [])
+  const w: Win = { amadeusLocal: { ...fakeLocal().api, inspectLocalPlugins } }
+  installBridgeShell(w)
+  getBridgeShell(w)!.replace(fakeLocal().api)
+  await w.amadeus!.inspectLocalPlugins!()
+  expect(inspectLocalPlugins).toHaveBeenCalledOnce()
+})

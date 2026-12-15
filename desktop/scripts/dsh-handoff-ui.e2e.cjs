@@ -26,7 +26,7 @@ const http = require('http')
 const { execFileSync } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { enterSpace } = require('./lib/uiux-electron.cjs')
+const { openAgents, openTanguChats } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
@@ -127,13 +127,6 @@ const agentDirs = (slug) => [path.join(HOME, 'agents', slug), path.join(HOME, 't
 const memoryOf = (slug) => agentDirs(slug).map((d) => path.join(d, 'MEMORY.md')).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n')
 
 async function shot(win, name) { await win.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => {}) }
-async function openAgents(win) {
-  const btn = win.locator('[data-ribbon-id="space:agents"], [data-id="space:agents"] .rb-space, [data-id="space:agents"], button[title="Agents"]').first()
-  if (await btn.count()) await btn.click()
-  else await win.getByRole('button', { name: 'Agents', exact: true }).first().click()
-  await win.locator('.agents-roster').waitFor({ timeout: 20_000 })
-  await sleep(800)
-}
 const rosterRow = (win, name) => win.locator('.agents-roster-list .agents-roster-item').filter({ hasText: name }).first()
 const rowEngineTag = (win, name) => rosterRow(win, name).locator('[data-agent-engine]')
 async function pickAgent(win, name) {
@@ -191,7 +184,7 @@ async function main() {
     check('① 写明截图类怎么交(浏览器 / 电脑控制、模型要能看图)和还交不过去的(手机控制、定时和自动化、团队和 @)', ['浏览器', '看图', '手机控制', '定时', '团队'].every((w) => limitsText.includes(w)), limitsText)
 
     // ② 新对话里选它,让它记住一件事
-    check('前置:进 Tangu', await enterSpace(win, 'tangu'))
+    check('前置:进 Tangu', await openTanguChats(win))
     await sleep(1200)
     await win.getByText('新会话', { exact: true }).first().click(); await sleep(1200)
     await (await pickAgent(win, AGENT)).click(); await sleep(900)
@@ -226,7 +219,7 @@ async function main() {
 
     // ④ 重载后工具卡还在
     await win.reload(); await win.waitForSelector('.dv-groupview', { timeout: 40_000 }); await sleep(2500)
-    await enterSpace(win, 'tangu'); await sleep(1500)
+    await openTanguChats(win); await sleep(1500)
     const title = win.locator('aside, nav, [class*="sidebar"], [class*="side"]').getByText(/^Please remember that I d/).first()
     if (await title.count()) { await title.click(); await sleep(1800) }
     const headsAfter = await toolHeads(win)

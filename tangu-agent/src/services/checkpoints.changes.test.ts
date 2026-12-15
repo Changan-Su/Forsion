@@ -420,3 +420,16 @@ describe('recordPostWrite / restoreCodeSince 选项', () => {
     expect(readFileSync(f('a.txt'), 'utf8')).toBe('a0');
   });
 });
+
+it('keepEdited protects an editor save between a column commit and checkpoint recording', async () => {
+  const path = f('Atlas.md');
+  write('Atlas.md', 'before');
+  await snapshotBeforeWrite('s1', 'r1', [path]);
+  write('Atlas.md', 'columns');
+  write('Atlas.md', 'columns + user tags');
+  await recordPostWrite('s1', 'r1', [path], { path, text: 'columns' });
+  const at = (await listCheckpoints('s1'))[0].at;
+  const result = await restoreCodeSince('s1', at, { keepEdited: true });
+  expect(result.conflicts).toEqual([path]);
+  expect(readFileSync(path, 'utf8')).toBe('columns + user tags');
+});

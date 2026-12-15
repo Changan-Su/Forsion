@@ -21,6 +21,8 @@ export interface SyncRunResult {
   /** 这一轮新出的冲突副本(Agent 文件夹和 human/ 里的 `… (conflict …)`),蓬洲云同步页据此提示 */
   conflicts: number;
   memory: SyncResult['memory']; logs: SyncResult['logs']; error?: string;
+  /** 本机的同步记录读不懂、这一轮整个跳过的槽(见 AgentFileSyncResult.unreadable);没有就不带 */
+  unreadable?: string[];
 }
 export interface SyncStatus { available: boolean; running: boolean; lastAt: number | null; lastResult: SyncRunResult | null }
 export function getSyncStatus(userId = 'local'): SyncStatus {
@@ -43,7 +45,7 @@ export function syncNow(userId: string, opts: { signal?: AbortSignal } = {}): Pr
     try {
       guard();
       const af = active.agentFiles ? await runAgentFilesSync(active.agentFiles, userId, { signal, assertActive: guard }) : { ok: true, agents: 0, pushed: 0, pulled: 0, deleted: 0, skipped: 0, conflicts: 0, error: undefined };
-      result = { ok: af.ok, agents: af.agents, pushed: af.pushed, pulled: af.pulled, deleted: af.deleted, skipped: af.skipped, conflicts: af.conflicts, memory: 'skipped', logs: [], error: af.error };
+      result = { ok: af.ok, agents: af.agents, pushed: af.pushed, pulled: af.pulled, deleted: af.deleted, skipped: af.skipped, conflicts: af.conflicts, memory: 'skipped', logs: [], error: af.error, ...('unreadable' in af && af.unreadable?.length ? { unreadable: af.unreadable } : {}) };
       guard();
       const permission = agentSyncPermission(DEFAULT_AGENT_SLUG, scope);
       // 默认 Agent 记忆的旧全局同步也是 Agent 同步:封着(AGENT_SYNC_SEALED)不跑;human/ 在上面 runAgentFilesSync 里照常

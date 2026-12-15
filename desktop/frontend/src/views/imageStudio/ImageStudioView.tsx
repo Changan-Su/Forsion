@@ -1,6 +1,9 @@
+import { useStudioSidebar } from '../useStudioSidebar'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Upload, Download, Undo2, Redo2, LayoutGrid, SlidersHorizontal, Layers, Trash2, Loader2, ArrowUpRight, FileDown, Type, Square, Circle, Frame, MousePointer2, Hand, Copy, Sparkles, X, MessageCircle, MessageSquarePlus } from 'lucide-react'
-import { useSpaceStore, type ViewProps } from '@lcl/engine'
+import { useActiveMainType } from "../activeMainType"
+import { openCreationsPage } from "../tanguPageNav"
+import { getView, useSpaceStore, type ViewProps } from '@lcl/engine'
 import { windowKind } from '../../windowKind'
 import { CanvasChrome, CanvasMiniMap, useCanvasViewport, useCanvasGestures, hostSize, zoomAt, gridLayerStyle, type ResizeEdge } from '../../amadeus/unified/canvasKit'
 import { useI18n } from '../../i18n'
@@ -41,6 +44,11 @@ export function ImageStudioView(_props: ViewProps) {
   // 只在图像工作室这个 Space 里做 —— 别的 Space 里开着这个视图时,那里的侧栏不归它管。
   // 摆位是这个 Space 的事,只在主窗做:分离窗读到的是同一个「当前 Space」,却不承载这套布局(没有固定 View、没有侧栏默认)。
   const inSpace = useSpaceStore(s => s.activeSpaceId === 'image-studio') && windowKind() === 'main'
+  const inTangu = useSpaceStore(s=>s.activeSpaceId==='tangu')
+  const title=useImageStudio(s=>id?s.boards[id]?.name:undefined)
+  const front=useActiveMainType(true)==='image-studio' && inTangu && !!id
+  useEffect(()=>{if(inTangu)_props.leaf.setTitle(title||t('imageStudio.title'))},[title,inTangu,_props.leaf,t])
+  useStudioSidebar(front)
   const open = !!id, wasOpen = useRef(false)
   useEffect(() => {
     if (!ready || !inSpace) return
@@ -177,7 +185,7 @@ function ImageCanvas() {
   }} onKeyUpCapture={e => { if (e.key === ' ') { setSpaceHand(false); e.preventDefault(); e.stopPropagation() } }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) { setSpaceHand(false); pan.current = null } }}>
     <header className="ims-header">
       {/* 页头不再写「图像工作室」:标签已经是这个名字(10-02 用户拍板 v6)。切项目走左栏导航或启动台,这里只留「← 项目名」回去(同 Coding)。 */}
-      <button className="ims-back" title={t('imageStudio.back')} onClick={() => useImageStudio.getState().close()}><ArrowLeft size={15} /><span>{board?.name}</span></button>
+      <button className="ims-back" title={t('imageStudio.back')} onClick={() => useSpaceStore.getState().activeSpaceId==='tangu' && getView('artificial') ? openCreationsPage() : useImageStudio.getState().close()}><ArrowLeft size={15} /><span>{board?.name}</span></button>
       <div className="ims-head-actions">{board && <button disabled={busy} title={t('imageStudio.backup')} aria-label={t('imageStudio.backup')} onClick={() => void run(() => exportProject(board))}><FileDown size={16} /></button>}<button className="ims-primary" disabled={!visible.length || busy} onClick={() => setExporting(!exporting)}><Download size={14} /><span>{t('imageStudio.exportOptions')}</span></button></div>
     </header>
     <div className="ims-toolbar" role="toolbar" aria-label={t('imageStudio.title')}>
@@ -195,7 +203,7 @@ function ImageCanvas() {
       {([[STUDIO_CHAT, MessageCircle, 'imageStudio.chat'], [STUDIO_LAYERS, Layers, 'imageStudio.layers'], [STUDIO_INSPECTOR, SlidersHorizontal, 'imageStudio.inspector']] as const).map(([type, Icon, key]) => <button key={type} title={t(key)} aria-label={t(key)} onClick={() => revealStudioPanel(type)}><Icon size={16} /></button>)}
     </div>
     {exporting && board && <ExportPanel board={board} selection={selection} onClose={() => setExporting(false)} />}
-    {saveError && <div className="ims-error" role="alert">{t('imageStudio.saveError')}<button onClick={() => void useImageStudio.getState().flush()}>{t('imageStudio.retry')}</button></div>}
+    {saveError && <div className="ims-error" role="alert">{t(saveError.includes('IMAGE_BOARD_CONFLICT') ? 'imageStudio.conflict' : 'imageStudio.saveError')}<button onClick={() => void useImageStudio.getState().flush()}>{t('imageStudio.retry')}</button></div>}
     {error && <div className="ims-error" role="alert">{t('imageStudio.error', { error })}<button onClick={() => { setError(''); setRetry(n => n + 1) }}>{t('imageStudio.retry')}</button></div>}
     <div ref={host} className={`ims-stage${hand || spaceHand ? ' is-panning' : ''}`} tabIndex={0}
       onContextMenu={e => e.stopPropagation()}

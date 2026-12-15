@@ -88,6 +88,16 @@ export function builtinBundleSources(o: BuiltinSourceOpts): BuiltinSource[] {
   }))
 }
 
+// Shipped from this checkout, versioned with the shell. Never resolve these on npm.
+export function sourceBundles(o: BuiltinSourceOpts): BuiltinSource[] {
+  if (!o.agentBackend) return []
+  const id = 'forsion-luoshu'
+  return [{
+    id, pkg: id, platforms: ['darwin', 'win32', 'linux'], requires: 'agentBackend',
+    dir: o.isPackaged ? path.join(o.resourcesPath, 'bundled-plugins', id) : path.resolve(o.appPath, '../extensions', id),
+  }]
+}
+
 const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 const builtinIds = new Set<string>()

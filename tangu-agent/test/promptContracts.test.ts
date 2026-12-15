@@ -31,8 +31,10 @@ describe('responseStyleSection', () => {
   });
 
   it('进度播报指引只进气泡变体(通道纯文本会话不鼓励碎片旁白)', () => {
-    expect(responseStyleSection(false)).toContain('say in one short sentence what you are about to do');
-    expect(responseStyleSection(true)).not.toContain('say in one short sentence what you are about to do');
+    expect(responseStyleSection(false)).toContain('briefly announce long work');
+    expect(responseStyleSection(false)).toMatch(/exact format, omit all progress text, including before tools/);
+    expect(responseStyleSection(true)).not.toContain('omit all progress text');
+    expect(responseStyleSection(true)).not.toContain('briefly announce long work');
   });
 
   it('契约段不进可覆盖的 guidance(per-app 整段替换不得丢契约,由 agentLoop 直接注入)', () => {
@@ -109,7 +111,7 @@ describe('responseStyleSection × noPreamble(coding 预设:旁白并入终稿与
   it('noPreamble:true 去掉进度播报行,其余骨架不变', async () => {
     const { responseStyleSection } = await import('../src/profiles/promptSections.js');
     const s = responseStyleSection(false, { noPreamble: true });
-    expect(s).not.toContain('say in one short sentence what you are about to do');
+    expect(s).not.toContain('briefly announce long work');
     expect(s).toContain('Lead with the answer');
     expect(s).toContain('GitHub-flavored');
   });

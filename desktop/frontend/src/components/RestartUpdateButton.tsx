@@ -8,6 +8,8 @@ import type { UpdaterStatusInfo } from '../types'
 import type { CorePluginUpdates } from '../../../shared/corePlugins'
 import { useCorePluginUpdates } from './CorePluginUpdates'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
+import { marketItemAddonHeld } from '../../../shared/marketPluginUpdates'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import './restartUpdate.css'
 
 registerMessages({
@@ -35,7 +37,8 @@ export function RestartUpdateButton({ expanded }: { expanded: boolean }) {
   const notified = useRef(new Set<string>())
   const notice = useRef<string | null>(null)
   useEffect(() => window.tangu?.onUpdaterStatus?.(setApp), [])
-  const updates = [...readyUpdateNames(core, app), ...market.items.filter((x) => !!x.pendingVersion).map((x) => `${x.name} ${x.pendingVersion}`)].sort()
+  // 被「有拓展对不上时先别更新」挡着的暂存版本重启也不换,不算在内
+  const updates = [...readyUpdateNames(core, app), ...market.items.filter((x) => !!x.pendingVersion && !marketItemAddonHeld(x, addonsEnabled())).map((x) => `${x.name} ${x.pendingVersion}`)].sort()
   const key = updates.join(' · ')
   const restart = async () => {
     if (requesting.current) return

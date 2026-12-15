@@ -6,6 +6,7 @@ import { join, relative, resolve } from 'node:path'
 import { randomUUID, type KeyObject } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { build } from 'esbuild'
+import JSZip from 'jszip'
 import { sendControl } from '../../unit/control'
 import { packageDigest } from '../../unit/releases'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
@@ -340,3 +341,47 @@ it('installs only trusted releases, refuses protected or required plugins, and k
   expect((await (await request('releases')).json()).releases.find((item: { releaseId: string }) => item.releaseId === service).installed).toBe(true)
   await stop(child)
 }, 60_000)
+
+it('installs a package uploaded as a ZIP into management.installDir, from the bundled Unit', async () => {
+  await cli('install', file, await fixture('authority', '1.0.0'))
+  const config = await enableManagement()
+  config.management.installDir = '../packages'
+  config.management.maxUploadMB = 2
+  await writeFile(file, JSON.stringify(config))
+  await start()
+  const port = (await status()).port
+  const request = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}/api/admin/unit/${path}`, {
+    ...init, headers: { Authorization: 'Bearer admin', ...(init.headers as Record<string, string> | undefined) } })
+  const dir = await signed(await fixture('service', '1.0.0'))
+  const zip = new JSZip()
+  for (const name of await readdir(dir)) zip.file(name, await readFile(join(dir, name)))
+  const uploaded = await request('releases', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: new Uint8Array(await zip.generateAsync({ type: 'uint8array' })) })
+  const release = await uploaded.json()
+  expect([uploaded.status, release.detail]).toEqual([201, undefined])
+  expect(release).toMatchObject({ pluginId: 'service', version: '1.0.0', signature: 'trusted' })
+  // An operator token without unit.stage may read releases but not upload.
+  expect((await fetch(`http://127.0.0.1:${port}/api/admin/unit/releases`, { method: 'POST', headers: { Authorization: 'Bearer operator', 'Content-Type': 'application/zip' }, body: 'x' })).status).toBe(403)
+  const accepted = await request('operations', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'install', pluginId: 'service', releaseId: release.releaseId, requestId: randomUUID(), confirm: true }) })
+  expect(accepted.status).toBe(202)
+  const { id } = await accepted.json()
+  await expect.poll(async () => (await (await request('operations/' + id)).json()).state, { timeout: 12_000 }).toBe('succeeded')
+  const saved = JSON.parse(await readFile(file, 'utf8'))
+  expect(relative(join(scratch, 'packages/service'), saved.plugins[1].path)).toMatch(/^1\.0\.0-/)
+  expect((await (await fetch(`http://127.0.0.1:${port}/api/service`)).json()).version).toBe('1.0.0')
+  await expect(readdir(join(scratch, 'state/plugins/service'))).rejects.toThrow('ENOENT')
+})
+
+it('refuses to start with an installDir that overlaps plugin data', async () => {
+  const config = await enableManagement()
+  config.management.installDir = 'data/plugins/packages'
+  await writeFile(file, JSON.stringify(config))
+  const child = spawn(process.execPath, [main, 'run', file], { cwd: scratch, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  children.add(child)
+  let output = ''
+  child.stderr!.on('data', (chunk) => { output += chunk })
+  const code = await new Promise<number | null>((done) => child.once('exit', done))
+  children.delete(child)
+  expect(code).toBe(1)
+  expect(output).toContain('must not overlap')
+})

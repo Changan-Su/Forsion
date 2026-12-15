@@ -15,7 +15,7 @@ import type {
   DecisionResult,
   AmadeusNotes,
 } from '../../seams/cloudBrain.js';
-import { fimUnsupportedError, FIM_UNSUPPORTED } from '../../seams/cloudBrain.js';
+import { fimUnsupportedError, FIM_UNSUPPORTED, copyCloudMultipart } from '../../seams/cloudBrain.js';
 import {
   AMADEUS_MAX_FILE_BYTES,
   AgentFileConflictError,
@@ -313,11 +313,11 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     // 回落:老两步。描述符在这里才真正物化(build-payload 的请求体与老链路逐字段相同)。
     let payload = opts.payload;
     if (lazy) {
-      const { [LAZY_MARK]: _mark, ...body } = lazy;
+      const { [LAZY_MARK]: _mark, usageSessionKey: _usageKey, ...body } = lazy;
       payload = (await postJson<{ payload: any }>('/api/brain/llm/build-payload', body, opts.signal)).payload;
     }
     const modelId = String((payload as any)?.__forsion_model_id ?? lazy?.modelId ?? '');
-    return await brainStream('/api/brain/llm/stream', { modelId, payload }, opts, false) as StreamResult;
+    return await brainStream('/api/brain/llm/stream', { modelId, payload, usageSessionKey: lazy?.usageSessionKey }, opts, false) as StreamResult;
   }
 
   // ── FIM(行内补全):POST /api/brain/llm/fim-stream,帧与 /llm/stream 相同,读法复用 brainStream ──
@@ -760,8 +760,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       ...amadeusNotes('default'),
       accountNamespace: cfg.amadeusToken?.accountNamespace ?? (() => forsionAccountNamespace(base, amadeusToken())),
       library: onlineAmadeusLibrary,
-      readHumanCalendar: async () => {
-        const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal() });
+      readHumanCalendar: async (opts) => {
+        const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal(opts?.signal) });
         // 401/403/404 = 旧云端(没这条路由、派发票没登记):worker 先于 server 上线那段窗口,退回库里的日历。422 = 文件坏了,同本机跳过
         if ([401, 403, 404, 422].includes(r.status)) return null;
         if (!r.ok) throw new Error(`human calendar read ${r.status}: ${await r.text().catch(() => '')}`);
@@ -769,10 +769,10 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         const legacy = typeof j?.legacy === 'string' ? j.legacy : null;
         return j?.status === 'ok' ? { data: j.data, version: String(j.version), legacy } : { data: null, version: null, legacy };
       },
-      writeHumanCalendar: async (data: unknown, version: string | null) => {
+      writeHumanCalendar: async (data: unknown, version: string | null, opts) => {
         const body = JSON.stringify({ data, version });
         if (Buffer.byteLength(body, 'utf-8') > AMADEUS_MAX_FILE_BYTES) throw new AmadeusTooLargeError('human/CALENDAR.db');
-        const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { method: 'PUT', headers: authHeaders(), body, signal: reqSignal() });
+        const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { method: 'PUT', headers: authHeaders(), body, signal: reqSignal(opts?.signal) });
         if (r.status === 409) throw new HumanCalendarConflictError();
         if (r.status === 413) throw new AmadeusTooLargeError('human/CALENDAR.db');
         if (!r.ok) throw new Error(`human calendar write ${r.status}: ${await r.text().catch(() => '')}`);
@@ -894,23 +894,38 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         || lower === '/api/git/credential' || lower === '/api/github/credential') {
         return { status: 0, error: 'path_not_allowed' };
       }
+      // multipart 上传只开给首次上架(POST /api/market/submit),与 body 互斥;校验并拷贝后再发,任何不合都在发请求之前返回。
+      let form: FormData | undefined;
+      if (req.multipart !== undefined) {
+        if (req.body !== undefined) return { status: 0, error: 'body_and_multipart' };
+        if (method !== 'POST' || rawPath !== '/api/market/submit') return { status: 0, error: 'multipart_not_allowed' };
+        const copied = copyCloudMultipart(req.multipart);
+        if (!copied.ok) return { status: 0, error: copied.error };
+        form = new FormData();
+        for (const [k, v] of Object.entries(copied.value.fields)) form.append(k, v);
+        const f = copied.value.file;
+        if (f) form.append(f.field, new Blob([f.data as Uint8Array<ArrayBuffer>], { type: f.type || 'application/zip' }), f.name);
+      }
       const token = bindingToken();
-      const health = rawPath === '/api/wellness/agent/summary';
-      const binding = health ? runCloudAccount() : undefined;
-      if (health && binding !== bindingOf(token)) return {status:403, error:'account_changed'};
+      const accountBound = rawPath === '/api/wellness/agent/summary' || (method === 'POST' && (
+        rawPath === '/api/market/submit' || /^\/api\/market\/mine\/[^/]+\/update$/.test(rawPath)
+      ));
+      const binding = accountBound ? runCloudAccount() : undefined;
+      if (accountBound && binding !== bindingOf(token)) return { status: 403, error: 'account_changed' };
       if (!token) return { status: 401, json: null, error: 'not_signed_in' };
       const timeout = AbortSignal.timeout(Math.max(1_000, Number(req.timeoutMs) || CLOUD_REQUEST_TIMEOUT_MS));
       try {
         const r = await fetch(url, {
           method,
-          headers: { ...origin, 'Content-Type':'application/json', Authorization:'Bearer ' + token },
-          ...(req.body === undefined || method === 'GET' ? {} : { body: JSON.stringify(req.body) }),
+          // multipart 不写 Content-Type:由 fetch 按 FormData 补上带 boundary 的那一个。
+          headers: form ? { ...origin, Authorization:'Bearer ' + token } : { ...origin, 'Content-Type':'application/json', Authorization:'Bearer ' + token },
+          ...(form ? { body: form } : req.body === undefined || method === 'GET' ? {} : { body: JSON.stringify(req.body) }),
           // 不跟重定向:同源的 3xx 会带着身份落到路径闸没看过的地址(比如 /api/auth/refresh),3xx 原样交回(Codex 10-10 #4)。
           redirect: 'manual',
           signal: req.signal ? AbortSignal.any([req.signal, timeout]) : timeout,
         });
         const json = await r.json().catch(() => null);
-        if (health && binding !== bindingOf(bindingToken())) return {status:403, error:'account_changed'};
+        if (accountBound && binding !== bindingOf(bindingToken())) return { status: 403, error: 'account_changed' };
         return { status: r.status, json };
       } catch (e: any) {
         return { status: 0, error: e?.name === 'TimeoutError' ? 'timeout' : e?.name === 'AbortError' ? 'aborted' : String(e?.message || e) };

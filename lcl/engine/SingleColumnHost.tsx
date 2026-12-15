@@ -12,6 +12,7 @@
  *   带 `detail.probe` 的那一种只是问「你接不接」:preventDefault 作答,**不许动手**(新加监听方照这个写)。
  * mobile 构建直接渲染它(MobileRoot);desktop/web 由 Shell 在 UI_MODE==='mobile' 时套「手机框」渲染。
  */
+import { WINDOW_SPACE_ID } from './uiMode'
 import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { PanelLeft, PanelRight, X, MoreHorizontal, Plus, Zap, SlidersHorizontal } from 'lucide-react'
@@ -34,7 +35,7 @@ import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
 import { useWorkspace, restoreSingleColumnLayout, presentDrawerExtension, setAfterLayoutHook, setBeforeMainOpenHook, mainOpenCount } from './singleColumnStore'
-import { listFirstNarrow, listFirstNow } from './listFirst'
+import { listFirstNarrow, listFirstNow, singleColumnTabsAllowed } from './listFirst'
 import { installListTrips, returnTripOrigin, endReturnTrip } from './listTrips'
 import { onePageLanding } from './pinnedViews'
 import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
@@ -686,7 +687,7 @@ useWorkspace.subscribe((s, p) => { if (s.activeMainId !== p.activeMainId) closeP
 /** 手机:宿主画底部导航栏 × 竖屏单列。平板横屏(并排左栏)、抽屉形态的网页 / 手机框都不算。 */
 const phoneNow = (): boolean => nativeChromeDrawsSpaces() && !useWorkspace.getState().wideMode
 /** 手机上 Dock 是固定五格(主页 · 对话 · 笔记 · 应用 · 我,phoneDock.ts):平台装了「应用」「我」两页才是。 */
-const phoneDockOn = (): boolean => phoneNow() && phonePagesInstalled()
+const phoneDockOn = (): boolean => !WINDOW_SPACE_ID && phoneNow() && phonePagesInstalled()
 /** 「应用」「我」那一页此刻盖在壳上(横过来时不画,不算)。系统返回(mobile 的 planBack)据此先收它。 */
 export const phonePageShown = (): boolean => phoneDockOn() && !!usePhonePage.getState().page
 /** 「⋯」里的全局项此刻各归哪里(moreSheet.ts 的 MoreSeats)。Dock 有没有「全部」那一格 = Space 比它的格数多(同 spaceDock / Kotlin 的 dock)。 */
@@ -694,7 +695,7 @@ const seatsOf = (phone: boolean, spaceCount: number): MoreSeats => ({ phone, all
 const seatsNow = (): MoreSeats => seatsOf(phoneNow(), useSpaceStore.getState().spaces.length)
 /** 这个 Space 里有没有「新建标签页」:一页式 Space 没有;手机上哪儿都没有(一页一件事,已有的多个标签照旧能切、能关,
  *  只是不再给新开的入口)。「⋯」、标签页面板两处的那一行都看它。 */
-const tabsAllowed = (): boolean => !getActiveSpace()?.onePage && !phoneNow()
+const tabsAllowed = (): boolean => singleColumnTabsAllowed(phoneNow())
 /** 「⋯」此刻装的东西,原生半屏、网页版、「画不画这颗钮」三处同一份。
  *  page = 屏上那个视图自己声明的(useNativeChromeExtras 的 more),只有手机认;ribbon = 没别处可去的 ribbon 项;
  *  groups = 命令组(手机上只留这一页自己的,见 moreCommandGroups)。 */
@@ -1214,28 +1215,30 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
       const atList = listFirst && ws.leftVisible
       const toList = listFirst && !atList
       const extras = nativeChromeExtras(atList ? 'list' : 'main')
+      const nestedList = atList ? extras?.nestedList : undefined
+      const hasBack = toList || !!nestedList
       setNativeChromeShell({
         // 手机五格 Dock 上 Tangu 那格叫「对话」:它的列表层标题也跟着叫「对话」。
-        title: atList ? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : ws.mainTabs.find((t) => t.active)?.title ?? '',
-        left: listFirst ? toList : ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0 || (!drawsSpaces && footAliveNow()),
-        ...(toList ? { leftBack: true } : {}),
+        title: atList ? nestedList?.title ?? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : ws.mainTabs.find((t) => t.active)?.title ?? '',
+        left: listFirst ? hasBack : ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0 || (!drawsSpaces && footAliveNow()),
+        ...(hasBack ? { leftBack: true } : {}),
         right: !atList && (ws.rightLeaves.length > 0 || ws.sidebarDefaults.right.length > 0),
         tabCount: ws.mainTabs.length || 1,
-        labels: toList ? { ...labels, left: back } : labels,
+        labels: hasBack ? { ...labels, left: back } : labels,
         // 底栏只在每个 Space 的第一层:列表层,或没有列表层的 Space(主页 / 日历…)的主区。
-        ...(drawsSpaces && !toList ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
+        ...(drawsSpaces && !WINDOW_SPACE_ID && !hasBack ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
         // 当前这一层的视图给顶栏加的东西(搜索钮、标题的第二段、左胶囊的宽度上限),见 useNativeChromeExtras。
         ...(extras?.search ? { search: extras.search.label } : {}),
         ...(extras?.title ? { titleSub: extras.title.sub, ...(extras.title.run ? { titleTap: true } : {}) } : {}),
         ...(moreDotLabel !== null ? { moreDot: { label: moreDotLabel } } : {}),
         // 手机:这一页没有自己的事就没有「⋯」;「全部」半屏里有亮着红点的入口,点挂在 Dock「全部」那一格上(只在画 Dock 的那一层)。
         ...(moreShown() ? {} : { more: false as const }),
-        ...(drawsSpaces && !toList && allDotLabel !== null ? { allDot: { label: allDotLabel } } : {}),
+        ...(drawsSpaces && !hasBack && allDotLabel !== null ? { allDot: { label: allDotLabel } } : {}),
         ...(sideInset ? { leftInset: sideInset } : {}),
         ...(extras?.capLeftMax ? { capLeftMax: extras.capLeftMax } : {}),
       }, {
         // 从主页「继续」点进来的那一页:返回回主页(returnFromTrip);别的照旧回这个 Space 的列表。
-        left: () => { if (!returnFromTrip()) useWorkspace.getState().toggleSidebar('left') },
+        left: nestedList?.onBack ?? (() => { if (!returnFromTrip()) useWorkspace.getState().toggleSidebar('left') }),
         right: () => useWorkspace.getState().toggleSidebar('right'),
         tabs: () => chromeActions.current.tabs(),
         more: () => chromeActions.current.more(),

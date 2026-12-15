@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { helperSocketPath } from './computerUse'
+import { windowsCuHelperPath } from './windowsCuLink'
 
 export interface Point { x: number; y: number }
 export interface Bounds extends Point { width: number; height: number }
@@ -16,9 +17,10 @@ export function foregroundSignalActive(raw: unknown, now: number): boolean {
 /** Reads only the helper's short-lived input signal; never launches it or requests a screenshot. */
 export interface ForegroundLease { runId: string | null; targetPid: number | null; id?: string }
 export async function readComputerUseForeground(): Promise<ForegroundLease | null> {
-  if (process.platform !== 'darwin') return null
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return null
   try {
-    const raw = JSON.parse(await readFile(path.join(path.dirname(helperSocketPath()), 'foreground.json'), 'utf8'))
+    const endpoint = process.platform === 'win32' ? windowsCuHelperPath() : helperSocketPath()
+    const raw = JSON.parse(await readFile(path.join(path.dirname(endpoint), 'foreground.json'), 'utf8'))
     if (!foregroundSignalActive(raw, Date.now())) return null
     try { process.kill(raw.helperPid, 0) } catch { return null }
     return { id: `${raw.helperPid}/${Number.isSafeInteger(raw.takeId) ? raw.takeId : raw.updatedAt}`, runId: typeof raw.runId === 'string' ? raw.runId : null, targetPid: Number.isSafeInteger(raw.targetPid) && raw.targetPid > 0 ? raw.targetPid : null }

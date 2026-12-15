@@ -149,6 +149,29 @@ describe('v3 note moved while typing', () => {
     return { ...(await import('./pageStore')), disk, io, savePage, moving: () => !!finishMove, finish: () => finishMove!(), fail: () => failMove!() }
   }
 
+  it.each(['tree', 'note view'])('%s rename keeps typing during the move on the new path', async entry => {
+    const m = await setupDisk()
+    const store = m.pageStoreFor('rename-while-typing')
+    await store.getState().loadPage('A.md')
+    let finish!: () => void
+    window.amadeus.renamePageFile = vi.fn(async () => {
+      m.disk.set('Renamed.md', m.disk.get('A.md')!)
+      m.disk.delete('A.md')
+      await new Promise<void>(resolve => { finish = resolve })
+      return 'Renamed.md'
+    })
+    const rename = entry === 'tree'
+      ? (await import('../lib/noteRename')).renameNoteFile('A.md', 'Renamed')
+      : (await import('./noteViewStore')).useNoteViewStore.getState().renameNote('', 'A.md', 'Renamed')
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    store.getState().setBlockContent('1', 'Typed while the rename was in flight')
+    await store.getState().flushSave()
+    finish()
+    expect(await rename).toBe('Renamed.md')
+    expect(m.disk.has('A.md')).toBe(false)
+    expect(m.disk.get('Renamed.md')).toContain('Typed while the rename was in flight')
+  })
+
   it('rebases keystrokes made while a cross-note replacement is in flight into the saved revision', async () => {
     const m = await setupDisk()
     const store = m.pageStoreFor('editing')

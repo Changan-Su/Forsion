@@ -54,6 +54,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const path = new URL(url).pathname
   if (path === '/agent/browser-extension/sites') {
     if (params.has('sitesbroken')) return new Response(JSON.stringify({ detail: 'browser-sites.json is not valid JSON', unreadable: true }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+    if (params.has('sitesodd')) return json({ ok: true })
     if ((init?.method || 'GET') === 'DELETE') {
       const origin = new URL(url).searchParams.get('origin') || ''
       harness.revoked.push(origin)

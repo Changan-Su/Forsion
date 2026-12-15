@@ -62,8 +62,9 @@ export interface AddonCommandsApi {
   before(commandId: string, step: AddonBeforeStep, opts?: AddonCommandStepOptions): () => void
   /** 在原插件命令 `commandId` 后面接一步。返回撤销函数。 */
   after(commandId: string, step: AddonAfterStep, opts?: AddonCommandStepOptions): () => void
-  /** 改标题 / 默认键 / 隐藏。返回撤销函数(撤了之后那条命令和装拓展之前逐项相同)。 */
-  overlay(commandId: string, patch: AddonCommandOverlay): () => void
+  /** 改标题 / 默认键 / 隐藏。返回撤销函数(撤了之后那条命令和装拓展之前逐项相同)。
+   *  `{ optional: true }`(第 2 期第 2 步补上这一扇):原插件新版没了这条命令,只跳过这一条,不停整个拓展。 */
+  overlay(commandId: string, patch: AddonCommandOverlay, opts?: { optional?: boolean }): () => void
 }
 
 export interface AddonCommandsMembers {
@@ -137,8 +138,8 @@ export function createCommandsMembers(env: AddonFacadeEnv): AddonCommandsMembers
       fn('after', step)
       return register(env, 'command-after', commandId, opts, { kind: 'after', step })
     },
-    overlay(commandId, patch) {
-      return register(env, 'command-overlay', commandId, undefined, { kind: 'overlay', patch: cleanOverlay(patch) })
+    overlay(commandId, patch, opts) {
+      return register(env, 'command-overlay', commandId, opts?.optional === true ? { optional: true } : undefined, { kind: 'overlay', patch: cleanOverlay(patch) })
     },
   }
   return { commands: Object.freeze(commands) }
@@ -149,7 +150,7 @@ export function createCommandsMembers(env: AddonFacadeEnv): AddonCommandsMembers
 export function registerManifestOverlay(addonId: string, baseId: string, overlay: AddonManifestOverlay | undefined, scope: EffectScope): void {
   const env: AddonFacadeEnv = { addonId, base: { id: baseId, packageId: '', version: '' }, scope }
   for (const [commandId, raw] of Object.entries(overlay?.commands ?? {})) {
-    const spec: Record<string, unknown> = { ...raw }
+    const { optional, ...spec }: Record<string, unknown> = { ...raw } // optional 不是改法,是这一条的登记选项(清单那扇门的「可有可无」)
     if (typeof spec.hotkey === 'string' && !pluginDefaultHotkey(spec.hotkey)) {
       // 主进程只核了形状;按不出来的键只丢这一项(原插件的默认键照旧),标题 / 隐藏照登。只警告、不记错:
       // 清单写错不是运行时出错,记进错账会让熔断(60 秒 3 次)在每次启动时把拓展停掉(原插件写错默认键也只是警告)
@@ -157,7 +158,7 @@ export function registerManifestOverlay(addonId: string, baseId: string, overlay
       delete spec.hotkey
     }
     try {
-      register(env, 'command-overlay', commandId, undefined, { kind: 'overlay', patch: cleanOverlay(spec) })
+      register(env, 'command-overlay', commandId, optional === true ? { optional: true } : undefined, { kind: 'overlay', patch: cleanOverlay(spec) })
     } catch (e) {
       console.warn(`[amadeus] add-on "${addonId}": manifest overlay "${commandId}" ignored`, e)
     }

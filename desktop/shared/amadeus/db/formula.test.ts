@@ -1,11 +1,34 @@
 import { describe, expect, it } from 'vitest'
-import { FormulaError, computeLookup, evalFormula, evalRowFormulas } from './formula'
+import { FormulaError, computeLookup, evalFormula, evalRowFormulas, renameColumnAndFormulas } from './formula'
 import type { CellValue, DbColumn } from './schema'
 
 const get = (cells: Record<string, CellValue>) => (name: string): CellValue => {
   if (!(name in cells)) throw new FormulaError(`未知列 {${name}}`)
   return cells[name]
 }
+
+it('keeps formulas bound to renamed columns across literals, functions and duplicate labels', () => {
+  const cols: DbColumn[] = [
+    { id: 'cost', name: '价格', type: 'number' }, { id: 'qty', name: '数量', type: 'number' },
+    { id: 'calc', name: 'Total', type: 'formula', formula: '{价格} * 数量 + len("价格")' },
+  ]
+  const changed = renameColumnAndFormulas(cols, 'cost', '数量')
+  expect(changed[2].formula).toBe('{数量} * {qty} + len("价格")')
+  expect(evalRowFormulas(changed, { cost: 4, qty: 5 })).toEqual(evalRowFormulas(cols, { cost: 4, qty: 5 }))
+  const moved = renameColumnAndFormulas(cols, 'qty', 'New key', 'New key')
+  expect(moved[2].formula).toBe('{价格} * {New key} + len("价格")')
+  expect(evalRowFormulas(moved, { cost: 4, 'New key': 5 }).calc).toBe(22)
+})
+
+it('can still address a column when both its label and ID are shadowed by labels', () => {
+  const cols: DbColumn[] = [
+    { id: 'a', name: 'Amount', type: 'number' }, { id: 'b', name: 'Amount', type: 'number' },
+    { id: 'c', name: 'Third', type: 'number' }, { id: 'x', name: 'Result', type: 'formula', formula: '{b}' },
+  ]
+  const updated = renameColumnAndFormulas(cols, 'c', 'b')
+  expect(updated[3].formula).toBe('{@id/b}')
+  expect(evalRowFormulas(updated, { a: 1, b: 2, c: 3 }).x).toBe(2)
+})
 
 describe('evalFormula', () => {
   it('算术与优先级', () => {

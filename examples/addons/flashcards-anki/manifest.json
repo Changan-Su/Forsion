@@ -1,0 +1,11 @@
+{
+  "id": "flashcards-anki",
+  "name": "闪卡导出到 Anki",
+  "nameEn": "Export Flashcards to Anki",
+  "description": "将智库中所有可读卡组的问答导出为 Anki 文本，不包含复习进度。",
+  "descriptionEn": "Export questions and answers from all readable decks in this vault to Anki text files without review history.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "extends": { "id": "flashcards", "minVersion": "1.3.1" }
+}

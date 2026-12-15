@@ -31,6 +31,7 @@ export const REMOTE_BASE_TIER_NON_GET: ReadonlyArray<readonly [method: string, p
   ['POST', '/agent/inbox/:id/claim'],
   ['POST', '/agent/inbox/pull'],
   ['POST', '/agent/inbox/read-all'],
+  ['POST', '/agent/inbox/mirror'], // 云端收件箱的已读 / 归档抄到本机那份(12-06),同 read-all
   ['PATCH', '/agent/special/muse/todos/:id'], // 只改卡片状态(落点 / 忽略);`…/approve` 起自主执行,在会话档
   ['POST', '/agent/reply-segments'], // 只读辅助
   ['POST', '/agent/commands/:name/expand'],

@@ -564,6 +564,26 @@ describe('appStore.reduceEvent', () => {
     expect(useApp.getState().runningBySession.s1).toBeUndefined()
   })
 
+  it('额度拦截发生在旧读取在途时，读完后再刷新一次预支状态', async () => {
+    const quota = (weeklyUsed: number) => ({ status: 200, json: { dailyLimit: -1, weeklyLimit: 2000, weeklyRemaining: 0, weeklyUsed } })
+    let finishFirst!: (value: ReturnType<typeof quota>) => void
+    const first = new Promise<ReturnType<typeof quota>>((resolve) => { finishFirst = resolve })
+    const accountQuota = vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce(quota(2400))
+    const dispatchEvent = vi.fn()
+    vi.stubGlobal('window', { tangu: { accountQuota }, dispatchEvent })
+    try {
+      const ref = { current: 'a1' }
+      useApp.getState().reduceEvent('s1', 'r1', ref, { seq: 1, type: 'done', payload: { content: 'done' } })
+      useApp.setState({ messagesBySession: { s1: [assistant()] }, runningBySession: { s1: 'r2' } })
+      useApp.getState().reduceEvent('s1', 'r2', ref, { seq: 2, type: 'error', payload: { error: 'token_quota_exceeded' } })
+      expect(accountQuota).toHaveBeenCalledTimes(1)
+      finishFirst(quota(2399))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(accountQuota).toHaveBeenCalledTimes(2)
+      expect(dispatchEvent).toHaveBeenLastCalledWith(expect.objectContaining({ detail: quota(2400).json }))
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('done 带 toolOffsets:引擎丢掉的流式正文撤下、收尾提示补上;旧引擎不带锚点则直播段不动', () => {
     // 复现 09-15 截图:两轮工具后末轮不带 tools,DeepSeek 把 read_session 手写成 DSML 流上屏,引擎丢弃后只落停止说明。
     const dsml = '<｜｜DSML｜｜tool_calls> <｜｜DSML｜｜invoke name="read_session"> <｜｜DSML｜｜parameter name="session_id" string="true">x</｜｜DSML｜｜parameter> </｜｜DSML｜｜invoke> </｜｜DSML｜｜tool_calls>'

@@ -1,5 +1,15 @@
 # Plugin data folder: `ctx.storage` (2026-11-26+)
 
+## Use your activation’s storage
+
+Use `ctx.host.data.storage` (the same object as `ctx.storage`) for plugin files and
+`ctx.host.data.loadData` / `ctx.host.data.saveData` for small JSON settings. Use `ctx.host.data.app.workFolder()`
+for vault files the user keeps. Avoid global bridge calls with a self-reported ID.
+If desktop cannot issue an identity, `ctx.host` remains available and storage calls work as usual.
+They use the legacy bridge and may appear in legacy access records.
+Treat a failed read as unknown, preserve the original and never write defaults over it.
+Choose an available method before calling it. Never retry a failed write through the other spelling.
+
 Type contract: `PluginStorage` / `PluginStorageEntry` / `PluginStorageImportOptions` and the `storage` member of `PluginContext` in `desktop/frontend/src/amadeus/plugins/types.ts`; shared constants in `desktop/shared/amadeus/pluginStorage.ts`.
 
 Until now a plugin had one private JSON blob (`ctx.loadData` / `saveData`), so images, drafts, caches, indexes, snapshots, renders and bundled scripts ended up in the user's vault under `Plugins/<plugin ID>/`. That bloats the vault and syncs junk with the notes. `ctx.storage` is a folder of the plugin's own, **outside the vault**, for text or binary files of any size.

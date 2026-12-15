@@ -19,8 +19,8 @@ export interface AppearanceAsset {
 export interface StartupAppearance {
   version: 1
   showSplash: boolean
-  /** Files saved before this field existed read as the default. */
-  scene: StartupScene
+  /** Absence selects Fusang. Keep v1 files readable by older versions that reject unknown scenes. */
+  scene?: StartupScene
   animation: StartupAnimation
   icon: AppearanceAsset | null
   splash: AppearanceAsset | null
@@ -28,7 +28,7 @@ export interface StartupAppearance {
 }
 export type AppearancePatch = Partial<Omit<StartupAppearance, 'version'>>
 export const DEFAULT_APPEARANCE: StartupAppearance = {
-  version: 1, showSplash: true, scene: 'treeShadow', animation: 'default', icon: null, splash: null, nativeIcon: true,
+  version: 1, showSplash: true, scene: undefined, animation: 'default', icon: null, splash: null, nativeIcon: true,
 }
 export interface AppearancePreset {
   id: string
@@ -60,7 +60,11 @@ export function patchAppearance(current: StartupAppearance, input: unknown): Sta
   const next = { ...current }
   if ('showSplash' in p) { if (typeof p.showSplash !== 'boolean') throw new Error('Invalid splash switch'); next.showSplash = p.showSplash }
   if ('nativeIcon' in p) { if (typeof p.nativeIcon !== 'boolean') throw new Error('Invalid icon switch'); next.nativeIcon = p.nativeIcon }
-  if ('scene' in p) { if (!SCENES.includes(p.scene!)) throw new Error('Invalid scene'); next.scene = p.scene! }
+  // An explicit undefined resets the picker. A patch without this key leaves it alone.
+  if ('scene' in p) {
+    if (p.scene !== undefined && !SCENES.includes(p.scene)) throw new Error('Invalid scene')
+    next.scene = p.scene
+  }
   if ('animation' in p) { if (!ANIMATIONS.includes(p.animation!)) throw new Error('Invalid animation'); next.animation = p.animation! }
   if ('icon' in p) next.icon = asset(p.icon, true)
   if ('splash' in p) next.splash = asset(p.splash, false)

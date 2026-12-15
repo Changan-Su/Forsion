@@ -3,9 +3,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { appendReviewDraft, setDraftField, useDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
-import { setDraftField } from './chat2/composerDrafts'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
 import { agentEngineOf, agentEnginePlaceholder, agentEngineState, chatEngineOf } from '../tangu/agentEngine'
@@ -53,6 +53,8 @@ import { MuseStarters } from './chat2/MuseStarters'
 import { freshCenterOn, startersPlace } from './chat2/freshLayout'
 import { NEW_CHAT_DRAFT } from './chat2/composerDrafts'
 import { FloatingToc } from './chat2/FloatingToc'
+import { PullReview, ReviewContext } from './chat2/PullReview'
+import type { ReviewTarget } from './chat2/pullReviewModel'
 import { TaskSummary } from './chat2/TaskSummary'
 import { useChatPageMenu } from './chat2/chatPageMenu'
 import { useChangeTrailDriver } from './chat2/changeTrail'
@@ -66,6 +68,7 @@ import { hasChatRef, readChatRefs } from '../components/chatDragRef'
 import { useWorkspace, useSpaceStore, UI_MODE, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
 import { useTranscriptWindow } from './chat2/useTranscriptWindow'
 import { useTailFirst } from './chat2/useTailFirst'
+import { OperationContext, OperationPanel } from './chat2/OperationCard'
 import { AgentDesk, DeskCard, useDeskHome } from './chat2/AgentDesk'
 import { DeskSwitch, HumanDeskCard, HumanDeskPanel, HumanDeskSideCard, useHumanLiveChip } from './chat2/HumanDesk'
 import { HistorianStatus } from './chat2/HistorianStatus'
@@ -78,7 +81,7 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { accountStorageId, focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
 import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
@@ -159,14 +162,14 @@ function selectedCanvasSessionId(): string | undefined {
  *  会排两次 /retry,第二次把第一次的回答删掉重跑(Codex 评审)。run 起来或 30 秒后放开。
  *  「继续生成」共用这一把闸:续写和重试同时点下去,后到的那个不许再发。没发出去(返回 false)当场放开。 */
 const retrying = new Set<string>()
-function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = 'retry', reason?: TurnResumeReason): void {
+function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = 'retry', reason?: TurnResumeReason, expectedTail?: string): void {
   if (!sid || retrying.has(sid)) return
   retrying.add(sid)
   const done = (): void => { retrying.delete(sid); off(); clearTimeout(timer) }
   const off = useApp.subscribe((s) => { if (s.runningBySession[sid]) done() })
   const timer = setTimeout(done, 30_000)
   const st = useApp.getState()
-  void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid)).then((ok) => { if (!ok) done() }, done)
+  void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid, undefined, expectedTail)).then((ok) => { if (!ok) done() }, done)
 }
 
 export function ChatView({ leaf, params }: ViewProps) {
@@ -175,12 +178,21 @@ export function ChatView({ leaf, params }: ViewProps) {
   const childSelections = useChildChat((state) => state.selected)
   const [raiseTeam, setRaiseTeam] = useState(false)
   const chatScrollRef = useRef<HTMLDivElement>(null)
+  const [quotaTailHost, setQuotaTailHost] = useState<HTMLDivElement | null>(null)
   const streamingNodeRef = useRef<HTMLDivElement | null>(null)
   const stickToBottom = useRef(true)
+  // Following pauses while the user presses anything in the transcript or works inside a card that opts in
+  // ([data-follow-hold], e.g. Intelligent UI): what they are operating must not slide away under them (#1090 07a).
+  // A pause never turns following off; only an upward gesture does. It ends on release, when focus leaves the card
+  // (a card's own follow-up button lets go of it), or when the window loses focus, and then catches up.
+  const followHold = useRef({ pointer: false, focus: false })
   const readingPosition = useRef<ChatReadingController | null>(null)
   const ownerSpace = useRef(useSpaceStore.getState().activeSpaceId).current
+  const isActiveSpace = useSpaceStore(state => state.activeSpaceId === ownerSpace)
+  const tabInFront = useWorkspace(state => state.mainTabs.find(tab => tab.id === leaf.id)?.front ?? true)
   const pendingCountRef = useRef(0)
   const globalActiveId = useApp((state) => state.activeId)
+  const activityChat = leaf.type === 'activity-chat'
   const followActive = params.followActive !== false
   // Saved Coding layouts predate the studio param; the active Space supplies the same scope.
   const inCodingSpace = useSpaceStore(state => state.activeSpaceId === 'coding')
@@ -188,7 +200,10 @@ export function ChatView({ leaf, params }: ViewProps) {
   const studioChat = followActive && (!!params.studio || inCodingSpace)
   const studioRoot = useCodeStudio(state => state.activeProject)
   const pinnedSessionId = typeof params.sessionId === 'string' ? params.sessionId : null
-  const activeId = followActive ? globalActiveId : pinnedSessionId
+  const behindCode = useWorkspace(state=>state.mainTabs.some(tab=>tab.active && tab.type==='code-studio'))
+  const preceding = useRef(globalActiveId)
+  if(!behindCode || studioChat) preceding.current=globalActiveId
+  const activeId = followActive ? preceding.current : pinnedSessionId
   // 手机的「⋯」只装这一页的事:主区的对话页把这条对话的动作交给外壳(右栏里的对话面板、子会话没有)
   useChatPageMenu(leaf.loc === 'main' && leaf.type !== 'chat-panel' && !params.childSurface && !params.readOnly ? activeId : null)
   // P1-K6:输入框对着的那台是「我的电脑」且没连上 → 「等待那台连上」;S4 起按本会话所在的那台(空白新对话 = 焦点)
@@ -287,9 +302,15 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editText, setEditText] = useState('')
   const jumpSetter = useRef<(show: boolean) => void>(() => {})
-  const setShowJump = useCallback((show: boolean): void => jumpSetter.current(show), [])
+  const [quotaTailInView, setQuotaTailInView] = useState(true)
+  const setShowJump = useCallback((show: boolean): void => {
+    jumpSetter.current(show)
+    setQuotaTailInView(!show)
+  }, [])
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
-  const [quoteDraft, setQuoteDraft] = useState(NO_QUOTE_DRAFT)
+  const localQuotes = useState(NO_QUOTE_DRAFT)
+  const sessionQuotes = useDraftField(activeId ?? NEW_CHAT_DRAFT, 'quoteDraft')
+  const [quoteDraft, setQuoteDraft] = activityChat ? sessionQuotes : localQuotes
   const quoteSid = activeId ?? null
   const quotes = quotesFor(quoteDraft, quoteSid)
   const quoteNotes = notesFor(quoteDraft, quoteSid)
@@ -526,14 +547,15 @@ export function ChatView({ leaf, params }: ViewProps) {
   }, [])
 
   useEffect(() => {
-    if (activeId) void useApp.getState().loadSessionHistory(activeId)
-  }, [activeId])
+    if (activeId) void useApp.getState().loadSessionHistory(activeId, { preserveUnread: activityChat })
+  }, [activeId, activityChat])
 
   const soloAgentSlug = activeSession?.agent_config?.soloAgentSlug
   const soloAgent = soloAgentSlug ? s.agentDefs.find((a) => a.slug === soloAgentSlug) : undefined
   // 每个 leaf 维护自己的标题，避免分屏时误改第一块 Chat tab。会话清单尚未加载但 sessionId 已从
   // Mini handoff 到达时用稳定占位；不能再另挂一段「新对话」标题 effect 与本段来回改名(React #185)。
   useEffect(() => {
+    if (params.studio && !inCodingSpace) return
     leaf.setTitle(activeSession?.title ? soloSessionTitle(activeSession.title, soloAgent, t) : (activeId ? 'Tangu Agent' : t('sidebar.newChat')))
   }, [activeId, activeSession?.title, soloAgent, leaf, t])
 
@@ -606,6 +628,9 @@ export function ChatView({ leaf, params }: ViewProps) {
     let pointerDown = false
     let resumeOnDown = false
     const release = (): void => { readingPosition.current?.cancel(); stickToBottom.current = false; resumeOnDown = false; setShowJump(true) }
+    const hold = followHold.current
+    hold.pointer = hold.focus = false
+    const holding = (): boolean => hold.pointer || hold.focus
     const update = (): void => {
       const top = el.scrollTop
       const atBottom = el.scrollHeight - top - el.clientHeight < 40
@@ -615,7 +640,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       }
       if (atBottom && resumeOnDown && !el.querySelector('[data-history-newer]')) stickToBottom.current = true
       previousTop = top
-      setShowJump((!atBottom || !!el.querySelector('[data-history-newer]')) && !stickToBottom.current)
+      setShowJump((!atBottom || !!el.querySelector('[data-history-newer]')) && (!stickToBottom.current || holding()))
     }
     const onWheel = (e: WheelEvent): void => { if (e.deltaY < 0) release(); else if (e.deltaY > 0) resumeOnDown = true }
     let touchY = 0
@@ -625,23 +650,29 @@ export function ChatView({ leaf, params }: ViewProps) {
       if (y > touchY) release(); else if (y < touchY) resumeOnDown = true
       touchY = y
     }
-    const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop }
-    const up = (): void => { pointerDown = false }
+    const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop; hold.pointer = true }
+    const up = (): void => { pointerDown = false; if (hold.pointer) { hold.pointer = false; follow() } }
+    // A release in another app never reaches this window.
+    const away = (): void => { up() }
+    const inCard = (n: EventTarget | null): boolean => n instanceof Element && el.contains(n) && !!n.closest('[data-follow-hold]')
+    const focusIn = (e: FocusEvent): void => { hold.focus = inCard(e.target) }
+    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget)) { hold.focus = false; follow() } }
     const onKey = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || (e.target as HTMLElement)?.isContentEditable) return
       if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) release()
       else if (['ArrowDown', 'PageDown', 'End', ' '].includes(e.key)) resumeOnDown = true
     }
-    const follow = (): void => {
+    function follow(): void {
       if (readingPosition.current?.restoring) return
-      if (stickToBottom.current && el.isConnected && el.clientHeight > 0) {
-        el.scrollTop = el.scrollHeight
-        setShowJump(false)
-      }
+      if (!stickToBottom.current || !el!.isConnected || el!.clientHeight <= 0) return
+      // Paused: stay put, and offer the way down once new content has gone past the bottom.
+      if (holding()) { if (el!.scrollHeight - el!.scrollTop - el!.clientHeight >= 40) setShowJump(true); return }
+      el!.scrollTop = el!.scrollHeight
+      setShowJump(false)
     }
     // 高度在排版后变化时当帧贴底。再排一个 rAF 会让一帧先按旧的滚动位置画出来。
     const ro = new ResizeObserver(follow)
-    ro.observe(content)
+    ro.observe(content, { box: 'border-box' }) // includes the space reserved above the composer
     ro.observe(el)
     // ResizeObserver handles the first delivered size and later changes; no duplicate
     // synchronous follow here while React is still committing the new page.
@@ -651,23 +682,30 @@ export function ChatView({ leaf, params }: ViewProps) {
     el.addEventListener('touchmove', onTouchMove, { passive: true })
     el.addEventListener('pointerdown', down)
     el.addEventListener('keydown', onKey)
+    el.addEventListener('focusin', focusIn)
+    el.addEventListener('focusout', focusOut)
     el.addEventListener(SCROLL_TO_ELEMENT_EVENT, release)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', away)
     return () => {
       ro.disconnect()
       el.removeEventListener('scroll', update); el.removeEventListener('wheel', onWheel)
       el.removeEventListener('touchstart', onTouchStart); el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('pointerdown', down); el.removeEventListener('keydown', onKey)
+      el.removeEventListener('focusin', focusIn); el.removeEventListener('focusout', focusOut)
+      hold.pointer = hold.focus = false
       el.removeEventListener(SCROLL_TO_ELEMENT_EVENT, release)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', away)
     }
   }, [activeId])
 
   const compactingOn = s.compacting !== undefined
   useLayoutEffect(() => {
-    if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !readingPosition.current?.restoring) scrollToBottom()
+    const held = followHold.current.pointer || followHold.current.focus
+    if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !readingPosition.current?.restoring && !held) scrollToBottom()
   }, [activeMessages, historyLoading, waitingForTail, scrollToBottom, compactingOn])
 
   // 新计划待拍板时强制定位到底部:拍板区在输入框上方的托盘里,但计划正文在流里,得让人看得到。
@@ -677,7 +715,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     for (const m of activeMessages) {
       pending += m.planProposal ? m.inquiries?.filter((q) => q.status === 'pending' && q.kind === 'plan').length || 0 : 0
     }
-    if (pending > pendingCountRef.current && stickToBottom.current) scrollToBottom(true)
+    if (pending > pendingCountRef.current && stickToBottom.current && !followHold.current.pointer && !followHold.current.focus) scrollToBottom(true)
     pendingCountRef.current = pending
   }, [activeMessages, scrollToBottom])
 
@@ -736,7 +774,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         e.s.regenerate(id, e.activeId)
         if (e.transcript.browsing) { e.transcript.reset(); e.scrollToBottom() }
       }),
-      onRetry: readOnly ? undefined : () => retryOnce(env().activeId),
+      onRetry: readOnly ? undefined : () => retryOnce(env().activeId, 'retry', undefined, id),
       onContinue: readOnly ? undefined : (reason) => retryOnce(env().activeId, 'continue', reason),
       onBranch: childSurface ? undefined : () => void env().s.branchFromMessage(id, env().activeId),
       // 顺便问(挂在这条回答上):开在右边那块面板,不进对话
@@ -757,6 +795,13 @@ export function ChatView({ leaf, params }: ViewProps) {
       onInsertNote: canInsertNote ? (text) => void insertReplyToNote(text, askOriginOf(env().transcript.rows, id)) : undefined,
       // 插件结果卡片的 call.quote:同划线「引用」,挂进这块输入框
       onQuote: (text) => { const sid = env().activeId ?? null; setQuoteDraft((prev) => quoteAdded(prev, sid, text)) },
+      // 原生卡的 compose 动作(#1086 03b):接在已写的字后面、不发送,光标落进输入框。卡片改过的状态由发送时的 ui_state 带(03a),这里不重复写进字里。
+      onCompose: readOnly ? undefined : (text) => {
+        const sid = env().activeId
+        if (!sid) return
+        setDraftField(sid, 'text', (previous) => [previous, text].filter(Boolean).join('\n\n'))
+        requestAnimationFrame(() => { const el = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+      },
       ...(ttsEnabled ? { onSpeak: (text: string) => env().speak(id, text) } : {}),
     }
     handlerCache.set(id, h)
@@ -778,8 +823,17 @@ export function ChatView({ leaf, params }: ViewProps) {
   const hadMessagesRef = useRef(false)
   const freshRise = hadMessagesRef.current && !hasMessages && !activeId
   useEffect(() => { hadMessagesRef.current = hasMessages }, [hasMessages])
-  /** 流里有画出来的消息(系统消息、列表里隐藏的不算):决定底对齐的排法,也决定手机上整列跟不跟键盘走。 */
-  const anyShown = (hasMessages && shownMessages.some((m) => m.role !== 'system' && !isHiddenInList(m))) || s.failedSends.length > 0
+  // 系统消息和隐藏的占位不影响底对齐，也不算积分提示之后的一条新消息。
+  const lastShownMessage = useMemo(() => {
+    for (let index = shownMessages.length - 1; index >= 0; index--) {
+      const message = shownMessages[index]
+      if (message.role !== 'system' && !isHiddenInList(message)) return message
+    }
+    return null
+  }, [shownMessages])
+  const lastFailedSend = s.failedSends.at(-1)?.id
+  const anyShown = (hasMessages && lastShownMessage !== null) || s.failedSends.length > 0
+  const quotaMessageAnchor = JSON.stringify([activeId, lastShownMessage?.id, pendingSend.msgs.at(-1)?.id, lastFailedSend])
   // Agent Desk 只在会话开始后显示:草稿与已建 ID 但未发消息的新会话都不挂载,也不占右侧车道。
   // 例外(10-13):Muse 私聊一进来就挂 —— 它的 Desk 空闲时演 Muse Space(见 useDeskHome),不必等第一条消息。
   // 桌面端默认开(移动端没有);用户可在设置→高级关掉,窄容器由 CSS 容器查询兜底隐藏。
@@ -904,7 +958,20 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (refs.length) s.appendRefs(refs)
   }
 
+  const [review, setReview] = useState<ReviewTarget>()
+  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
+  const [expandedRun, setExpandedRun] = useState<string>()
+  const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
+  const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
+  const canExpand = !!toolCardDesk && !deskOpenNow && !humanOpen && !childSelections[toolCardDesk] && !showReview
+  const operation = useMemo(() => canExpand && activeRun ? {
+    run: activeRun, expanded: expandedRun === activeRun,
+    toggle: () => setExpandedRun(expandedRun === activeRun ? undefined : activeRun),
+  } : null, [canExpand, activeRun, expandedRun])
+  useEffect(() => { if (!operation?.expanded) setExpandedRun(undefined) }, [operation])
   return (
+    <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
+    <OperationContext.Provider value={operation}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}
@@ -1012,10 +1079,16 @@ export function ChatView({ leaf, params }: ViewProps) {
                 fileCtx={fileCtx}
                 footer={
                   <div className="t2-failed" role="status">
-                    <span className="t2-failed-why" title={f.detail}><CircleAlert size={13} />{t(`chat.failed.${f.reason}`)}</span>
+                    <span className="t2-failed-why" title={f.detail}><CircleAlert size={13} />{t(f.review ? 'chat.retryReview' : f.uncertain ? 'chat.retryUnknown' : `chat.failed.${f.reason}`)}</span>
                     {f.reason === 'quota' && <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().openSettings('forsion')}>{t('chat.failed.credits')}</button>}
                     <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().discardFailed(activeId!, f.id)}>{t('chat.failed.discard')}</button>
-                    <button type="button" className="t2-failed-btn primary" onClick={() => { void useApp.getState().retryFailed(activeId!, f.id) }}>{t('chat.failed.retry')}</button>
+                    {(f.review || f.uncertain) && <button type="button" className="t2-failed-btn" onClick={() => {
+                      appendReviewDraft(activeId!, f.text)
+                      setDraftField(activeId!, 'attachments', old => [...old, ...f.attachments])
+                      if (f.workspaceFiles?.length) setDraftField(activeId!, 'wsFiles', old => [...old, ...f.workspaceFiles!])
+                      useApp.getState().discardFailed(activeId!, f.id)
+                    }}>{t('chat.retryEdit')}</button>}
+                    {!f.review && <button type="button" className="t2-failed-btn primary" onClick={() => { void useApp.getState().retryFailed(activeId!, f.id) }}>{t(f.uncertain ? 'chat.retryCheck' : 'chat.failed.retry')}</button>}
                   </div>
                 }
               />
@@ -1045,6 +1118,7 @@ export function ChatView({ leaf, params }: ViewProps) {
                 {deck}
               </div>
             )}
+            {!params.childSurface && <div ref={setQuotaTailHost} className="t2-thread-quota-slot" />}
             </div>
           </div>
           <JumpToBottom key={activeId || ''} setter={jumpSetter} title={t('chat.jumpToBottom')} replies={replyCount} onClick={() => { transcript.reset(); scrollToBottom(true) }} />
@@ -1080,6 +1154,19 @@ export function ChatView({ leaf, params }: ViewProps) {
           )}
         </div>
       </ErrorBoundary>
+      {/* 会话换页时正文重挂，额度操作与回包仍留在同一个视图。 */}
+      {!params.childSurface && (
+        <QuotaAdvisoryBanner
+          loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
+          account={s.authInfo?.accountId ?? accountStorageId()}
+          messageAnchor={quotaMessageAnchor}
+          tailHost={quotaTailHost}
+          atTail={quotaTailInView}
+          blocked={lastShownMessage?.status === 'error' && /\btoken_quota_exceeded\b/i.test(lastShownMessage.error ?? '')}
+          visible={!!quotaTailHost && anyShown && tabInFront && isActiveSpace && !canvasOn && !historyLoading && !waitingForTail && !transcript.hasNewer}
+          onToast={s.toast}
+        />
+      )}
       {/* 画布盖在对话流上(流照旧挂着、只是藏起来:切回来滚动位置还在);按树根挂,点到别的支时舞台不重挂。
           ⚠️ key 带前缀:和上面正文的 key={activeId} 是兄弟,在主线上两者同为会话 id → React 认重,
           画布开着换会话时旧正文删不掉,回到对话就上下叠两份(10-20 用户报) */}
@@ -1137,27 +1224,18 @@ export function ChatView({ leaf, params }: ViewProps) {
         </AnimatePresence>
         <Composer2
           sessionId={activeId}
+          activityReply={activityChat}
           // 卡片堆在对话末尾时这里只放「↓ N 件等你」药丸(滚出视野才露);画布模式下卡片堆本身回到这里。
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
           approvalTray={canvasOn ? (deck ?? undefined) : (
             <div className="t2-deckpill-row">
-              {deck && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
+              {deck && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} composerRef={composerRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
           )}
-          advisory={!params.childSurface ? (
-            // P1-K6:焦点在「我的电脑」且连不上时,顶上这一段换成连接态提示(同一段语汇,两条不叠放)。
-            // ⚠️ 本文件的状态条 / disabled 归 K7(INTEGRATION §2.2,合入顺序 K6-S4 → K7):K7 的 RemoteSessionStrip(§3.8)落地时
-            //    接管这一格 —— 要么收编 TargetHealthNotice(读同一张 useTargetHealth、同一个 retryFocusTarget),要么换成自己的条并把
-            //    这里还原成裸 QuotaAdvisoryBanner;下面 disabledPlaceholder 的 targetPlaceholder 随 K7 的 remoteBlocked 一起并过去。
-            <TargetHealthNotice sessionId={activeId} fallback={
-              <QuotaAdvisoryBanner
-                loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
-                onToast={s.toast}
-              />
-            } />
-          ) : undefined}
+          advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话
+          draftScope={studioChat && studioRoot ? 'studio:'+studioRoot : undefined}
           liveOwner={followActive && leaf.loc === 'main'}
           liveSessionKey={activeId}
           disabled={!!params.readOnly || !composerTargetReady || (studioChat && !studioRoot) || agentEngineHere !== 'ready'}
@@ -1249,7 +1327,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               if (!target) return false
               return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, target.sessionId, false, true, opts)
             }
-            return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, true, opts)
+            return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, !activityChat, opts)
           }}
           onStop={() => s.stop(activeId)}
           quotes={quotes}
@@ -1259,7 +1337,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             const list = quotesFor(prev, quoteSid)
             return quoteNoted({ sid: quoteSid, list: list.filter((_, i) => i !== index), notes: notesFor(prev, quoteSid) }, quoteSid, list[index] ?? '', '')
           })}
-          onClearQuote={() => setQuoteDraft({ sid: quoteSid, list: [] })}
+          onClearQuote={() => setQuoteDraft(NO_QUOTE_DRAFT)}
           // /btw [问题]:带本会话上下文旁聊(会话级浮窗);输入框挂着的引用一并带过去
           onBtw={activeId ? (question, quote) => openBtw({ sessionId: activeId, title: activeSession?.title, question, quote, modelId: mvModelId || undefined }) : undefined}
           // 引擎 context_info 报的窗口是真实预算口径(覆盖表/族兜底),优先于模型列表值——两边可能不一致
@@ -1298,7 +1376,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         * 锚在整列(.t2-chat-col,含输入框区);滚动条仍在最右缘(卡片右侧留 --tsum-gut 让 thumb 落位)。
         * 够宽才显示(容器查询),见 chat2.css .t2-rail */}
       {/* 画布模式下右侧车道收起,舞台铺满(刚切过去那 450ms 留着播卡片往右收);切回对话原样回来 */}
-      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn ? '' : undefined}>
+      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn || showReview ? '' : undefined}>
         {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧) */}
         {activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
         <TaskSummary
@@ -1348,13 +1426,17 @@ export function ChatView({ leaf, params }: ViewProps) {
         />
       </div>}
       </div>
-      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn ? (
+      {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
+      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
+        operation?.expanded ? <OperationPanel key={operation.run} sid={activeId} /> :
         <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
           humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
       ) : null}
       {!params.childSurface && activeId ? <ChildChatPanel key={activeId} parentId={activeId} /> : null}
     </div>
     </ToolCardDeskContext.Provider>
+    </OperationContext.Provider>
+    </ReviewContext.Provider>
   )
 }
 

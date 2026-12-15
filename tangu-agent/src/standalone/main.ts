@@ -19,6 +19,7 @@ import { resolveSandboxMode, setupHost, buildBrain, buildMultiAccountBaseBrain, 
 import { startMultiAccountServer } from './multiAccount.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { phoneMode } from '../core/phoneMode.js';
+import { createPhoneHumanSync } from './phoneHumanSync.js';
 import { createMcpManager } from '../mcp/manager.js';
 import { bindPluginMcp } from '../mcp/pluginServers.js';
 import { createEngineManager } from '../engines/index.js';
@@ -181,6 +182,8 @@ async function main(): Promise<void> {
   // Phone mode: the app's native shell stops an idle engine after 10 minutes, but never while a run is going
   // (it reads activeRuns here; the count is not sensitive, the route stays unauthenticated like the rest of /health).
   const phone = phoneMode();
+  const phoneHuman = phone ? createPhoneHumanSync(cfg) : null;
+  if (phoneHuman) app.put('/agent/phone/human-sync', phoneHuman.setPreference);
   app.get('/health', (_req, res) =>
     res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
   app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
@@ -196,6 +199,7 @@ async function main(): Promise<void> {
     if (process.send) process.send({ type: 'tangu:ready', host: cfg.host, port, version });
     // Hosts without IPC (the Android app under PRoot) take the port from this line, never from the wording below.
     announceReady({ host: cfg.host, port, version });
+    phoneHuman?.ready();
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
@@ -226,8 +230,9 @@ async function main(): Promise<void> {
     const drained = drainRunsForExit(3000, intent?.reason ?? 'engine_stop');
     const flush = (explicit || !!intent) && intent?.reason !== 'account_change';
     const work = amadeusWorkLifecycle()?.shutdown(drained, flush);
+    const phoneSync = phoneHuman?.shutdown(intent?.reason !== 'account_change' && process.env.TANGU_PHONE_SYNC_SAFE_SHUTDOWN === '1');
     try { mod.dispose(); } catch { /* ignore */ }
-    void Promise.allSettled([drained, mcp.dispose(), work]).then(() => process.exit(0));
+    void Promise.allSettled([drained, mcp.dispose(), work, phoneSync]).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref?.();
   };
   shutdownFromHost = () => shutdown(true);

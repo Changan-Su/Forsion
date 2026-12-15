@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { icoFromPng, keepMacIcon, keepWindowsIcon, setFinderIcon } from './systemIcon'
+import { icoFromPng, keepMacIcon, keepWindowsIcon, setFinderIcon, windowsTaskbarFolders } from './systemIcon'
 
 const PNG = readFileSync(join(__dirname, '../build/icon.png'))
 let dir = ''
@@ -91,11 +91,13 @@ describe('keepWindowsIcon', () => {
   it('points only this install\'s shortcuts at the picture, and back', async () => {
     const data = join(dir, 'data'), folder = join(dir, 'desktop')
     await mkdir(folder)
-    const links: Record<string, { target: string; icon?: string }> = {
+    const links: Record<string, Electron.ShortcutDetails> = {
       'Forsion.lnk': { target: exe.toUpperCase(), icon: exe },
       'Other.lnk': { target: 'C:\\Other\\other.exe', icon: 'C:\\Other\\other.exe' },
       'Mine.lnk': { target: exe, icon: 'C:\\Users\\me\\own.ico' },
       'Locked.lnk': { target: exe },
+      'ReadOnly.lnk': { target: exe },
+      'Space.lnk': { target: exe, icon: 'C:\\Users\\me\\Space.ico', appUserModelId: 'Forsion.Space.probe' },
     }
     for (const name of [...Object.keys(links), 'Broken.lnk', 'notes.txt']) await writeFile(join(folder, name), '')
     const name = (path: string) => path.slice(folder.length + 1)
@@ -104,19 +106,27 @@ describe('keepWindowsIcon', () => {
       writeShortcutLink: vi.fn((path: string, _op: 'update', options: Electron.ShortcutDetails) => {
         expect(options.target).toBe(links[name(path)].target) // only the icon changes
         if (name(path) === 'Locked.lnk') throw new Error('Access is denied')
+        if (name(path) === 'ReadOnly.lnk') return false
         links[name(path)].icon = options.icon
         return true
       }),
     }
-    const target = { shell, folders: [folder, join(dir, 'missing')], exe, dir: data }
+    const refreshShortcuts = vi.fn(async (_links: string[]) => {})
+    const target = { shell, folders: [folder, join(dir, 'missing')], exe, dir: data, appId: 'com.forsion.tangu-desktop2', refreshShortcuts }
     await keepWindowsIcon(target, 'a', () => PNG, 256)
     const first = links['Forsion.lnk'].icon!
     expect(readFileSync(first).subarray(22).equals(PNG)).toBe(true)
     expect(links['Mine.lnk'].icon).toBe(first)
     expect(links['Other.lnk'].icon).toBe('C:\\Other\\other.exe')
+    expect(links['Space.lnk'].icon).toBe('C:\\Users\\me\\Space.ico')
+    expect(refreshShortcuts).toHaveBeenCalledExactlyOnceWith([join(folder, 'Forsion.lnk'), join(folder, 'Mine.lnk')])
+    refreshShortcuts.mockClear()
     const writes = shell.writeShortcutLink.mock.calls.length
     await keepWindowsIcon(target, 'a', () => { throw new Error('nothing to write') }, 256)
-    expect(shell.writeShortcutLink.mock.calls.length).toBe(writes + 1) // only the locked one is tried again
+    expect(shell.writeShortcutLink.mock.calls.length).toBe(writes + 2)
+    expect(refreshShortcuts).not.toHaveBeenCalled()
+    await keepWindowsIcon(target, 'a', () => { throw new Error('nothing to write') }, 256, true)
+    expect(refreshShortcuts).toHaveBeenCalledExactlyOnceWith([join(folder, 'Forsion.lnk'), join(folder, 'Mine.lnk')])
 
     // Explorer caches by path: a new picture is a new file. The old one stays — a shortcut that could not be rewritten may still use it.
     await keepWindowsIcon(target, 'b', () => PNG, 256)
@@ -127,6 +137,14 @@ describe('keepWindowsIcon', () => {
     await keepWindowsIcon(target, null, () => PNG, 256)
     expect(links['Forsion.lnk'].icon).toBe(exe)
     expect(links['Mine.lnk'].icon).toBe('C:\\Users\\me\\own.ico')
+    expect(refreshShortcuts).toHaveBeenLastCalledWith([join(folder, 'Forsion.lnk')])
+  })
+  it('finds the explicit pin directory and the groups of implicit taskbar shortcuts', async () => {
+    const pinned = join(dir, 'Microsoft/Internet Explorer/Quick Launch/User Pinned')
+    const group = join(pinned, 'ImplicitAppShortcuts', 'shell-group')
+    await mkdir(group, { recursive: true })
+    await writeFile(join(pinned, 'ImplicitAppShortcuts', 'desktop.ini'), '')
+    expect(await windowsTaskbarFolders(dir)).toEqual([join(pinned, 'TaskBar'), group])
   })
   it('never hands out a half-written icon, and keeps only the latest few', async () => {
     const data = join(dir, 'data')

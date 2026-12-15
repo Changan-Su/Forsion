@@ -714,7 +714,7 @@ export function createStoreSources(o: {
     if (pkg.commit && (comment ? got !== pkg.commit : strict)) throw new Error('install: package commit mismatch')
     return pkg.commit ?? got
   }
-  async function downloadPackage(pkg: StorePackage, type: string, onProgress: (p: DownloadProgress) => void, allowLocal: boolean): Promise<{ buf: Buffer; url: string; commit?: string | null }> {
+  async function downloadPackage(pkg: StorePackage, type: string, onProgress: (p: DownloadProgress) => void, opts: { allowLocal: boolean; githubDirect: boolean }): Promise<{ buf: Buffer; url: string; commit?: string | null }> {
     const mirror = await o.mirror()
     const fetchFn = (u: string, init: { signal: AbortSignal }) => o.fetchFor(u)(u, init)
     if (pkg.kind === 'forsion-git') {
@@ -738,7 +738,9 @@ export function createStoreSources(o: {
     }
     if (pkg.kind === 'github') {
       const url = `https://github.com/${pkg.repo}/archive/${pkg.commit ?? pkg.ref}.zip`
-      const list = downloadCandidates(url, mirror, o.githubProxy?.() || '')
+      // Built-in skills are audited at a Git commit. A third-party mirror can forge
+      // the ZIP comment, so those archives must come directly from GitHub.
+      const list = opts.githubDirect ? [url] : downloadCandidates(url, mirror, o.githubProxy?.() || '')
       if (!pkg.commit) {
         const zip = await downloadZip(list, fetchFn, onProgress, ZIP_MAGIC)
         return { buf: pkg.path ? await subtreeZip(zip, pkg.path) : zip, url, commit: checkCommit(pkg, await archiveComment(zip), true) }
@@ -758,7 +760,7 @@ export function createStoreSources(o: {
       throw failure
     }
     if (pkg.kind === 'url') {
-      const zip = await downloadZip([pkg.url], guardedFetch(allowLocal), onProgress, ZIP_MAGIC)
+      const zip = await downloadZip([pkg.url], guardedFetch(opts.allowLocal), onProgress, ZIP_MAGIC)
       if (createHash('sha256').update(zip).digest('hex') !== pkg.sha256) throw new Error('install: package checksum mismatch')
       return { buf: zip, url: pkg.url }
     }
@@ -799,7 +801,7 @@ export function createStoreSources(o: {
     if (it.package.kind === 'github' || it.package.kind === 'forsion-git') {
       if (sameVersionOtherCommit(it.package.commit)) throw new Error('resolve: source-package-moved')
     }
-    const { buf, url, commit } = await downloadPackage(it.package, it.type, opts.onProgress ?? (() => {}), !isBuiltin(s) && localSource(refOf(s)))
+    const { buf, url, commit } = await downloadPackage(it.package, it.type, opts.onProgress ?? (() => {}), { allowLocal: !isBuiltin(s) && localSource(refOf(s)), githubDirect: isBuiltin(s) })
     if (sameVersionOtherCommit(commit)) throw new Error('resolve: source-package-moved')
     const path = packagePath(it.package)
     return {

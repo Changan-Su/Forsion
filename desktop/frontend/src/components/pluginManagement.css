@@ -42,12 +42,18 @@
  * 行与行之间细分隔线(零件自带),控件在右。卡本身不再加内衬,内衬交给行。状态小标签和页头「外部」同一种(细描边、小圆角)。 */
 .plugin-card.plugin-addons { padding: 0; overflow: hidden; }
 .plugin-addons .settings-control-row { min-height: 52px; padding: 9px 14px; }
-.plugin-addons .settings-row-control { flex: 0 0 auto; }
+/* 窄窗时控件那一格换到下一行:按行宽封顶,里面的按钮 / 标签 / 开关再自己换行(不然开关被卡片切掉) */
+.plugin-addons .settings-row-control { flex: 0 0 auto; max-width: 100%; min-width: 0; }
 .plugin-addons-only { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
 .plugin-addon-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 500; }
 .plugin-addons .settings-control-copy strong { font-weight: 400; }
 .plugin-addons .settings-control-copy small { max-width: none; }
-.plugin-addon-controls { display: inline-flex; align-items: center; gap: 10px; }
+.plugin-addon-controls { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; max-width: 100%; }
+/* 拓展那一行(F2 返修第二轮):按钮多于两颗、或控件那一格和说明并排放不下时,控件整排换到说明下面一行(靠右),
+ * 不把左边说明压成一条窄列。说明那一格至少留 20em 才和控件并排(flex-basis 参与换行判断);只管这一行,不动别的设置行。 */
+.plugin-addons .settings-control-row.plugin-addon-row { flex-wrap: wrap; row-gap: 8px; }
+.plugin-addons .plugin-addon-row > .settings-control-copy { flex: 1 1 20em; }
+.plugin-addons .plugin-addon-row:has(> .settings-row-control > .plugin-addon-controls > button.btn:nth-of-type(3)) > .settings-row-control { flex: 1 1 100%; }
 .plugin-addon-badge { font-size: var(--ui-font-caption); font-weight: 400; color: var(--text-faint); border: var(--border-width) solid var(--overlay-medium, rgba(127, 127, 127, 0.12)); border-radius: var(--radius-xs); padding: 0 4px; white-space: nowrap; line-height: 1.5; }
 .plugin-addon-badge--warn { color: var(--warn, #b8860b); border-color: var(--warn, #b8860b); }
 .plugin-addon-badge--danger { color: var(--danger, #c0392b); border-color: var(--danger, #c0392b); }
@@ -67,3 +73,7 @@
 .plugin-addons-notice-icon--warn { color: var(--warn, #b8860b); }
 .plugin-addons-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 22px; }
 .plugin-addons-errors { margin: 0 0 0 22px; padding: 8px 10px; max-height: 160px; overflow: auto; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); white-space: pre-wrap; word-break: break-word; }
+/* 第 2 期第 3 步:「有拓展对不上时先别更新」没存上时那行说明换成原因 */
+.plugin-addons-hold-error { color: var(--danger, #c0392b); }
+/* 样例没法自动检查(插件拓展第 2 期第 4 步):「它碰了什么」下面另起一行小字 */
+.plugin-addon-note { display: block; margin-top: 2px; font-size: var(--ui-font-caption); color: var(--text-faint); }

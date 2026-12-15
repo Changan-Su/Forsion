@@ -3,9 +3,11 @@
  * 出错直接记到它头上,不靠事后翻栈帧(pluginInternals.ts 那套只当旁证:同一条调用栈上两家会互相算错,异步里抛字符串没有栈)。
  *
  * 这里只做两件事:包住那一步(迟到的作废、同步抛错 / 异步拒绝都接住,不外抛给原插件或宿主),和记账。
+ * 包的时候顺带压一帧「这一步是哪个拓展在做」(第 2 期第 5 步的防绕圈,cause.ts)。
  * 「60 秒内 3 次就停」的熔断在第 5 步,订阅 `onAddonFault` 自己判;开发中的副本照旧不熔断也由它判。
  * 拓展自己起的定时器里的错归属说不清,不走这里(只记日志、不计数)。
  */
+import { withAddonCause } from './cause'
 
 /** 宿主替拓展调一步时手里的凭据。 */
 export interface AddonStepRef {
@@ -15,6 +17,10 @@ export interface AddonStepRef {
   hookId?: string
   /** 那一次装载还活着吗(拓展停用 / 重载后迟到的回调作废)。 */
   alive(): boolean
+  /** 叫醒它的那件事是谁引起的(signals.ts 投递时带;防绕圈,cause.ts)。 */
+  cause?: readonly string[]
+  /** 这一步是投给它的信号(`on()` 的回调):适配拓展在这一步之后另开一段异步窗口(cause.ts)。命令前后、界面、菜单不带。 */
+  signal?: boolean
 }
 
 export type AddonStepResult<T> =
@@ -75,7 +81,7 @@ export function onAddonFault(listener: (fault: AddonFault) => void): () => void 
 export function callAddonStep<T>(ref: AddonStepRef, fn: () => T): AddonStepResult<T> {
   if (!ref.alive()) return { ok: false, reason: 'stale' }
   try {
-    const value = fn()
+    const value = withAddonCause(ref, fn) // 防绕圈:这一步里原插件做成的事记在它头上(cause.ts)
     if (value && typeof (value as unknown as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(value).catch((e: unknown) => { if (ref.alive()) recordAddonFault(ref, e) })
     }
@@ -90,7 +96,7 @@ export function callAddonStep<T>(ref: AddonStepRef, fn: () => T): AddonStepResul
 export async function runAddonStep<T>(ref: AddonStepRef, fn: () => T | PromiseLike<T>): Promise<AddonStepResult<Awaited<T>>> {
   if (!ref.alive()) return { ok: false, reason: 'stale' }
   try {
-    const value = await fn()
+    const value = await withAddonCause(ref, fn)
     if (!ref.alive()) return { ok: false, reason: 'stale' }
     return { ok: true, value: value as Awaited<T> }
   } catch (e) {

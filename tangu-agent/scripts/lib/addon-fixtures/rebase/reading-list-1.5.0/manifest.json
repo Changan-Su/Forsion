@@ -1,0 +1,10 @@
+{
+  "id": "reading-list",
+  "name": "阅读清单",
+  "nameEn": "Reading list",
+  "version": "1.5.0",
+  "apiVersion": 1,
+  "description": "记下想读的书;读完了点一下,放到底部的「读完了」里。",
+  "descriptionEn": "Keep the books you want to read; mark the ones you finished, they move to Finished at the bottom of the list.",
+  "main": "main.js"
+}

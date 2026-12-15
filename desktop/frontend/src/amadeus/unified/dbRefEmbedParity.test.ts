@@ -7,9 +7,13 @@
 import { expect, it } from 'vitest'
 import { bootEditor } from '../blocks/markdown/parseFidelity.testkit'
 import { classifyEmbed, embedMatches } from './embedLayer'
-import { isBlockEmbedAt } from '@amadeus-shared/db/rewriteDbRefs'
+import { isBlockEmbedAt, mapDbLines } from '@amadeus-shared/db/rewriteDbRefs'
 
 const DOCS = [
+  'Name | Value\n--- | ---\na | b\n***\nSee | ![[A/Old.db]]\n',
+  'h | k\n--- | ---\n![[a.db]] | text\nnext | ![[b.db]]\n',
+  '![[a.db]] | text\n',
+  'h | k\n--- | ---\n![[a.db]] | text\n\n![[b.db]] | text\n',
   '![[a.db]]\n',
   'text\n![[a.db]]\nmore\n',
   '![[a.db]]\n[[a.db]]\n',
@@ -46,13 +50,14 @@ async function editorEmbeds(md: string): Promise<string[]> {
 /** 改写器按行认的数据库嵌入(同 rewriteDbRefs:名字止于 `|` / `\|`,带 `#` 的不算)。 */
 function rewriterEmbeds(md: string): string[] {
   const out: string[] = []
-  for (const line of md.split('\n')) {
+  mapDbLines(md, (line, table) => {
     for (const m of line.matchAll(/!\[\[([^\]\n]+)\]\]/g)) {
       const name = m[1].split(/\\\||\|/)[0].trim()
       if (!/\.db$/i.test(name) || name.includes('#')) continue
-      if (isBlockEmbedAt(line, m.index!, m[0].length)) out.push(m[0].replace(/\\\|/g, '|'))
+      if (isBlockEmbedAt(line, m.index!, m[0].length, table)) out.push(m[0].replace(/\\\|/g, '|'))
     }
-  }
+    return line
+  })
   return out
 }
 

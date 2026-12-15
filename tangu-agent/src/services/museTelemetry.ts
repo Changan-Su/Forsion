@@ -3,7 +3,29 @@
  * 单独一个文件:museDm / museCards / 工具都要用,而它们不能 import muse.ts(成环)。
  */
 import { currentRunId } from '../seams/runContext.js';
-import { ledger } from './telemetryLedger.js';
+import { ledger, recordMuseUsage } from './telemetryLedger.js';
+
+// Normalize both live usage events and historical rows. Legacy positive hits are
+// unambiguous, but a legacy zero can also mean that no usage detail was provided.
+export function museUsage(p: any) {
+  const tokens = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const prompt = tokens(p?.prompt);
+  const output = tokens(p?.completion);
+  if (!prompt && !output) return null;
+  const hit = p?.cached;
+  // Same invariant as server totalInputTokens. A few compatible gateways report only
+  // uncached prompt tokens. Never add cache twice when it's already part of the total.
+  const cachedAndWritten = tokens(hit) + tokens(p?.cacheWritten);
+  const input = !p.promptEstimated && cachedAndWritten > prompt ? prompt + cachedAndWritten : prompt;
+  const known = !p.promptEstimated && input > 0 && hit === tokens(hit) && hit <= input &&
+    (p.cacheReported === true || (p.cacheReported == null && hit > 0));
+  return { input, output, cached: known ? hit as number : null };
+}
+
+export function noteMuseUsage(payload: unknown, kind: 'run' | 'keepalive'): void {
+  const usage = museUsage(payload);
+  if (usage) recordMuseUsage(kind, usage);
+}
 
 /** 正在跑的 Muse 周期 run → 这个周期产出了几样(卡 / 私信 / 待办 / 开场建议)。进程重启即丢,同 pendingJournal。 */
 const cycleOutput = new Map<string, number>();

@@ -30,6 +30,8 @@ export interface BuildPayloadOpts {
   /** 记账归因(api_usage_logs.project_source),与提示词分层解耦:后台任务(压缩/Historian)传 appId
    *  归进应用桶而 projectSource 留空保持指令干净。缺省时云端盖印回退 projectSource。 */
   usageSource?: string;
+  /** Opaque key for personal usage analytics, sent only to the Forsion billing relay. */
+  usageSessionKey?: string;
   /** 客户端面标识 `<desktop|web|mobile>/<版本>`(api_usage_logs.client,与 projectSource 正交)。
    *  来自 run 的 input.client(已过 /agent/runs 的白名单闸);runtime 接缝会让压缩/Historian/vision/
    *  子代理等派生调用自动继承。仅无用户 run 来源的服务端定时任务保持为空。 */
@@ -71,7 +73,7 @@ export interface StreamResult {
   /** cached_tokens/cache_write_tokens:prompt 缓存命中/写入量(provider 上报,brain 归一化;未上报为 0/缺省)。
    *  cache_write_long_tokens:写入里长档(Claude 1h / GPT-5.6+ 12h)那部分,server #209 起给出,计费接缝按它分档。
    *  reasoning_tokens:completion 里的隐藏思考量(Responses output_tokens_details;计量拆账用)。 */
-  usage: { prompt_tokens: number; completion_tokens: number; cached_tokens?: number; cache_write_tokens?: number; cache_write_long_tokens?: number; reasoning_tokens?: number };
+  usage: { prompt_tokens: number; prompt_estimated?: boolean; completion_tokens: number; cached_tokens?: number; cache_write_tokens?: number; cache_write_long_tokens?: number; reasoning_tokens?: number };
   finishReason?: string;
   /** A direct provider stream reached EOF without a terminal event. */
   streamEndedEarly?: true;
@@ -213,7 +215,7 @@ export interface ModelsBrain {
    * 本地直连 provider 列表(BYO-key,桌面/TUI 模型选择器用;绝不含 apiKey,baseUrl 仅供 UI 展示)。
    * 可选:仅 standalone 的 multiBrain 实现;forsionSeams/httpBrain 不实现 → 调用方跳过。
    */
-  listDirectProviders?(): Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; noVisionModelIds?: string[]; fastTiers?: Record<string, string>; ultrafastTiers?: Record<string, string> }>;
+  listDirectProviders?(): Array<{ providerId: string; protocol?: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; noVisionModelIds?: string[]; fastTiers?: Record<string, string>; ultrafastTiers?: Record<string, string> }>;
   /**
    * modelId 是否命中本地直连 provider(`<providerId>/<模型>` 或 modelIds 精确匹配)。
    * 可选:仅 standalone 的 multiBrain 实现。agentLoop 据此在云端不可达(未登录 Forsion)时
@@ -502,9 +504,9 @@ export interface AmadeusBrain extends AmadeusNotes {
   library?(ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal): Promise<AmadeusNotes | null>;
   /** 读默认日历 human/CALENDAR.db(对端 /api/agent/human/CALENDAR.db)。data=null = 还没有这个文件;legacy = 它的旧位置
    *  (`cloud://<vault>/Calendar.db`)。返回 null = 用不了(旧云端 / 文件坏了);其余失败抛错,不当成没有。 */
-  readHumanCalendar?(): Promise<{ data: unknown; version: string | null; legacy: string | null } | null>;
+  readHumanCalendar?(opts?: { signal?: AbortSignal }): Promise<{ data: unknown; version: string | null; legacy: string | null } | null>;
   /** 比对交换写;version=null = 新建。409 → HumanCalendarConflictError。 */
-  writeHumanCalendar?(data: unknown, version: string | null): Promise<void>;
+  writeHumanCalendar?(data: unknown, version: string | null, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
 /** cloud.request 的一次请求。path 以 /api/ 开头(可带查询串);body 按 JSON 发。 */
@@ -512,9 +514,40 @@ export interface CloudRequest {
   path: string;
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
+  /** multipart/form-data 上传;只对 POST /api/market/submit,与 body 互斥,文件 ≤ CLOUD_MULTIPART_MAX_BYTES。 */
+  multipart?: CloudMultipart;
   /** 缺省 15s。 */
   timeoutMs?: number;
   signal?: AbortSignal;
+}
+/** 一次 multipart 上传:fields 逐个作为文本字段,file 作为文件字段(type 缺省 application/zip)。 */
+export interface CloudMultipart {
+  fields: Record<string, string>;
+  file?: { field: string; name: string; data: Uint8Array; type?: string };
+}
+export const CLOUD_MULTIPART_MAX_BYTES = 50 * 1024 * 1024;
+/** 校验并拷贝一份 multipart(字段值必须是字符串,文件 data 是 Uint8Array 且不超上限);返回的是新对象,data 也拷贝。 */
+export function copyCloudMultipart(m: unknown): { ok: true; value: CloudMultipart } | { ok: false; error: 'invalid_multipart' | 'file_too_large' } {
+  const bad = { ok: false as const, error: 'invalid_multipart' as const };
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return bad;
+  const src = m as { fields?: unknown; file?: unknown };
+  if (!src.fields || typeof src.fields !== 'object' || Array.isArray(src.fields)) return bad;
+  const fields: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(src.fields as Record<string, unknown>)) {
+    if (!k || typeof v !== 'string') return bad;
+    fields[k] = v;
+  }
+  const value: CloudMultipart = { fields: { ...fields } };
+  if (src.file !== undefined) {
+    const f = src.file as { field?: unknown; name?: unknown; data?: unknown; type?: unknown } | null;
+    if (!f || typeof f !== 'object') return bad;
+    if (typeof f.field !== 'string' || !f.field || typeof f.name !== 'string' || !f.name) return bad;
+    if (!(f.data instanceof Uint8Array)) return bad;
+    if (f.type !== undefined && typeof f.type !== 'string') return bad;
+    if (f.data.byteLength > CLOUD_MULTIPART_MAX_BYTES) return { ok: false, error: 'file_too_large' };
+    value.file = { field: f.field, name: f.name, data: new Uint8Array(f.data), ...(f.type ? { type: f.type } : {}) };
+  }
+  return { ok: true, value };
 }
 /** status 0 = 没发出去或没收到(error 写原因);401 + error:'not_signed_in' = 本机没有云端凭据,请求根本没发。json 解不出给 null。 */
 export interface CloudResponse { status: number; json?: any; error?: string }

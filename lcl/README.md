@@ -18,6 +18,10 @@ Genesis 当前使用这份 LCL。`apps/Archived/Forsion-LCL` 是早期组合引�
 4. 对插件开放采用现有 `ctx.ui` 的 DOM 挂载协议，返回 `update` / `focus` / `dispose`；插件拿不到宿主的 React 实例和组件，`@lcl/components` 不对外发包(走查续八 8.22 定 A):宿主零件一律经 `ctx.ui.*` / 带类型的 `ctx.ui.mount(name, el, props)` 挂进插件给的元素，插件只传数据；插件不打包宿主组件的替身(菜单、浮层、对话框、图标、i18n),自己的画面若用框架画，React 留给它自己那块，不 import 宿主内部路径。禁用、重载、setup 失败由宿主统一清理。挂载一律走 `mountHostReact`,它返回句柄 `{ render, dispose }`,所有权跟着句柄走:树挂在宿主自己加进 `el` 的一层里(`display:contents`),`dispose` 同步摘掉这一层,`el` 立刻归还插件;原地更新调句柄的 `render`;同一个 `el` 上一份没 dispose 就再挂,前一份被收掉、它的句柄此后无效。挂在树外面的资源收在 `mountHostReact` 的 `onDispose` 里;真正挂载要等动态 import 的入口,调用时先 `claimHostMount(el)`,落地时确认还归自己。
 5. 公共接口变更必须同步类型、作者手册、真实消费者与生命周期测试。CSS 同源，并覆盖明暗、窄容器、输入法和菜单。
 
+## Surface
+
+`@lcl/components` 导出 `Surface`。独立信息用 `<Surface type="card">`，长列表用 `<Surface type="group"><div>{rows}</div></Surface>`，普通平铺用 `list`。只有分组为内层容器的直接子元素加行间距和分隔线。层级参数 `elevation` 可选 `flat`、`low`、`raised`。卡片默认 low，其他默认 flat。前景菜单和提起的拖动项由引擎和宿主决定。插件通过 `ctx.ui.mountSurface` 使用同一实现，见 [组件文档](../docs/customization/ui-components.md)。
+
 ## Chat Box
 
 - `@lcl/components`：`ChatBox`、`ChatBoxSurface`、`ChatBoxInput`、`ChatBoxToolbar`、`ChatBoxSubmit`。受控输入、伸缩、键盘提交与插槽；没有会话副作用。
@@ -94,6 +98,16 @@ Chat 的阅读位置按 Space / View / 会话 / 引擎分开记消息 ID、消�
 - 插件:`ctx.ui.float`;详见 [公共契约](../docs/customization/ui-components.md)「浮层」。宿主自己的第一个用户:蓬洲云传输卡(Extend,Space 作用域)。
 - 上手提示不是浮层:宿主自己的一次性提示(如通话键首次提示)走 `guideTips.ts` 的 `registerHostTip`,和插件提示同一套节奏。
 - Mini 多开(第二期)在主进程;桌面级浮层(第四期,`desktop/electron/desktopFloat.ts`)只给宿主。
+
+## 链接预览和打开方式
+
+`workspace.open({ type, params }, { event })` 让链接跟随用户的「先预览链接」偏好，默认在当前工作台的可编辑浮层中显示已注册的主视图。`event` 传点击事件，⌘／Ctrl 点击优先开新标签。插件通过 `ctx.workspace.open({ view, params }, options)` 使用同一入口。
+
+`mode` 可以直接指定 `preview`、`current`、`newTab`、`split` 或 `newWindow`。它和底层布局参数 `layer`、`form`、`dock` 互斥。只有支持 `main` 的视图能预览。单栏不分屏，网页和手机没有独立窗口。点名不可用的位置时返回 `ok: false`。没有指定去向时沿用宿主回落规则。
+
+预览工具栏的「新标签页」会保留发起预览的标签，在同一分栏打开并激活预览中的内容。桌面应用内可按 `⌘/Ctrl + T`，网页端保留浏览器的快捷键。单栏布局沿用标签切换器的规则。
+
+`SpaceFloatLayer` 统一挂载 `LinkPreview`，同一窗口内复用一个临时历史栈，切换 Space 时清理，布局存档不记录。内容复用注册工厂，正常用 `leaf.setParams` 更新参数。需要在离开时确认保存的编辑器可注册 `leaf.preview.beforeLeave`，拒绝时保留当前预览。
 
 ## 统一打开入口 `workspace.open`(第三期,2026-11-08)
 

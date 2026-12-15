@@ -1,22 +1,32 @@
 name: unit-tests
 
-# 发版门禁里的「全量单测」那半,单独成一个可复用 workflow(11-08):
-#   - build-desktop 的 release 门禁经 workflow_call 调它(tag 与手动预跑都一样),定义只此一份;
-#   - main 上每次合并也跑一轮:PR 快检查不跑全量 vitest,v2.13.8-beta.4 推 tag 才发现 AccountCard.test.ts 早已红在 main 上,
-#     修完挪 tag 多花了约一小时。合并后跑,红了合并的人十分钟内收到邮件。
-# push 只认 main(仓根 CLAUDE.md 约定);刻意**不**挂 pull_request —— 这两个 job 合计 ~10 分钟,PR 快检查要保持轻。
-# 引擎与桌面拆成两个并行 job:以前串在一个 job 里约 12 分钟,和 Windows 打包一起卡发版墙钟。
+# 引擎 + 桌面全量单测,定义只此一份(11-08 抽出):
+#   - 每个 PR 都跑(12-12 起,不按路径过滤、文档 PR 也跑):合并前看的是 PR 上这份全量结果,不再靠本地补跑;
+#     以前只在合并后跑,main 上的红会悄悄攒起来(12-11 起连红四十多次没人看见)。
+#   - main 上每次合并也跑一轮(同一份,合并结果再核一遍);
+#   - build-desktop 的发版门禁经 workflow_call 调它(tag 与手动预跑都一样)。
+# 三个并行 job:engine(先构建引擎,断言 dist 测试真跑了)、desktop、macos(只在 macOS 上才执行的那批用例)。
+# push 只认 main(仓根 CLAUDE.md 约定),PR 交给 pull_request。
 
 on:
   workflow_call:
   workflow_dispatch:
+  pull_request:
   push:
     branches: [main]
     paths:
       - 'desktop/**'
       - 'lcl/**'
       - 'tangu-agent/**'
+      - 'scripts/assert-vitest-report.mjs'
       - '.github/workflows/unit-tests.yml'
+
+# PR 按 PR 号成组、新提交取消旧的;main / 发版 / 手动用 run_id,各跑各的,不会被 PR 挤掉,也不会互相挤
+# (同组里排队等的那一轮会被下一轮挤掉,与 cancel-in-progress 无关)。组名用字面前缀:被 build-desktop 经
+# workflow_call 调用时 github.workflow 是调用方的名字。
+concurrency:
+  group: unit-tests-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -38,7 +48,15 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
-      - run: npm test
+      # dist 测试(test/*.dist.test.ts)跑的是构建产物,没有 dist/ 就自己跳过 —— 先构建,跑完再断言它们真跑了。
+      - run: npm run build
+      - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      # 预期名单独立于报告列出(git ls-files):哪份 dist 测试被 include / exclude 漏掉、或自己跳过,都红。
+      - name: Dist tests actually ran
+        run: |
+          git ls-files -- 'src/*.dist.test.*' 'test/*.dist.test.*' > "$RUNNER_TEMP/dist-tests.txt"
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
+            --expect-files "$RUNNER_TEMP/dist-tests.txt"
 
       # 三端功能同步闸:mobile 重写了一份 desktop 的 main.tsx/Root.tsx,desktop 那边新加一行
       # 移动端不会自动跟上(typecheck 与 boot smoke 都抓不到——不是类型错、也不崩,只是静默少功能)。纯 fs 读文件。
@@ -77,3 +95,66 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+
+  # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):上面两个 job 在 Ubuntu 上会把它们跳过。
+  # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单)。跑完逐个核对:选中的每个文件都在报告里、至少一条通过
+  # (整文件跳过的要进 --allow-skip-file 并写理由),再按完整用例名各钉一条只在 macOS 跑的(引擎 hostSandbox 的
+  # Seatbelt、桌面 tray.test.ts)。本机才跑的 macOS 用例(这里照样跳过):electron/appRefs.real.test.ts 要本机 Computer Use
+  # 助手 + TextEdit、会抢前台,只在 `APPREF_REAL=1`(`npm run check:apprefs-real`)跑;electron/systemIcon.test.ts 那条真改
+  # Finder 图标的在 CI 上自己跳过(process.env.CI)。
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: |
+            tangu-agent/package-lock.json
+            desktop/package-lock.json
+
+      - name: Install engine deps
+        working-directory: tangu-agent
+        run: npm ci --no-audit --no-fund
+      - name: Install desktop deps
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      # 名单一行一个路径(相对各自的包;lcl 写成 ../lcl/…)。git grep 没挑到任何文件会以 1 退出,pipefail 让这一步红。
+      # 除了提到 darwin 的,再挑按「卷大小写不敏感」开关的(CASE_INSENSITIVE_VOLUME:macOS 缺省 APFS 是,Ubuntu 不是)。
+      - name: Pick macOS-specific test files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git grep -l -e darwin -e CASE_INSENSITIVE_VOLUME -- 'tangu-agent/src/*.test.ts' 'tangu-agent/test/*.test.ts' 'tangu-agent/test/*.test.mjs' \
+            | sed 's#^tangu-agent/##' > "$RUNNER_TEMP/mac-engine.txt"
+          git grep -l -e darwin -e CASE_INSENSITIVE_VOLUME -- 'desktop/*.test.ts' 'lcl/engine/*.test.ts' 'lcl/spaces/*.test.ts' \
+            | sed -e 's#^desktop/##' -e 's#^lcl/#../lcl/#' > "$RUNNER_TEMP/mac-desktop.txt"
+          wc -l "$RUNNER_TEMP/mac-engine.txt" "$RUNNER_TEMP/mac-desktop.txt"
+
+      # 逐行读进数组再传给 vitest(路径里有空格也不拆);vitest 的位置参数按子串筛,所以去掉 ../ 前缀。
+      # 不用 mapfile:macOS 自带的 bash 3.2 没有它。
+      - name: Engine (macOS-specific)
+        working-directory: tangu-agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(); while IFS= read -r f; do files+=("${f#../}"); done < "$RUNNER_TEMP/mac-engine.txt"
+          npx vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json=vitest-report.json
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine macOS tests' --min 1 \
+            --expect-files "$RUNNER_TEMP/mac-engine.txt" \
+            --test 'src/sandbox/hostSandbox\.test\.ts$::protects git metadata reached through a case variant (.GIT)'
+
+      - name: Desktop (macOS-specific)
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(); while IFS= read -r f; do files+=("${f#../}"); done < "$RUNNER_TEMP/mac-desktop.txt"
+          npx vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json=vitest-report.json
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'desktop macOS tests' --min 1 \
+            --expect-files "$RUNNER_TEMP/mac-desktop.txt" --allow-skip-file 'electron/appRefs\.real\.test\.ts$' \
+            --test 'electron/tray\.test\.ts$::setTraySessions 与远程指示各改各的那段,拼进同一个菜单栏标题;同一份清单不重建菜单' \
+            --test 'electron/productsRegistry\.test\.ts$::大小写不敏感的卷上,`<root>/DEMO` 找得到磁盘上的 demo'

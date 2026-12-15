@@ -13,7 +13,7 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react'
 import { ArrowRight, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
-import { pluginWanted, usePluginStore, type HostSettingsPage } from '@amadeus/plugins/pluginStore'
+import { pluginWanted, usePluginStore, writePluginSetting, type HostSettingsPage } from '@amadeus/plugins/pluginStore'
 import { AUTO_WORK_FOLDER_KEY, isPlacedSettingsView, pluginDisplayName } from '../amadeus/plugins/display'
 import { mountPluginSettingsPage } from '../amadeus/plugins/settingsPageSurface'
 import type { AmadeusPlugin, SettingContribution, SettingsViewContribution } from '../amadeus/plugins/types'
@@ -24,11 +24,13 @@ import { windowKind } from '../windowKind'
 import { registerMessages, useI18n } from '../i18n'
 import { setPluginEnabled, type PluginInfo } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
+import { announcePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import type { NormalAgentDef, TanguDesktopConfig } from '../types'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import type { PluginSettingsPageSchema, PluginSettingsState } from '../../../shared/settingsPage'
 import { PluginEnableSwitch, canTurnOnPlugin, turnOnPlugin } from './AmadeusPluginsTab'
 import { PluginLogo } from './PluginLogo'
+import { PluginFeatureCheck } from './LocalPluginCheck'
 import { PluginSettingsPage } from './PluginSettingsPage'
 import { SettingsPage } from './SettingsPage'
 import { SettingsPanel, SettingsRow } from './SettingsPrimitives'
@@ -160,10 +162,7 @@ function readSetting(pluginId: string, def: SettingContribution): string {
   } catch { return String(def.default) }
 }
 function writeSetting(pluginId: string, def: SettingContribution, next: string): void {
-  try {
-    if (next === String(def.default)) localStorage.removeItem(settingKey(pluginId, def.key)) // 回到默认 = 清键,插件端 || default 兜底
-    else localStorage.setItem(settingKey(pluginId, def.key), next)
-  } catch { /* 配额满等,忽略 */ }
+  if (!writePluginSetting(pluginId, def, next)) throw new Error('Plugin setting was not saved')
   // 前置条件里可能有这一项(setting 类):徽标 / 检查卡的对勾要跟着这一笔走
   void usePluginOnboarding.getState().evaluate(pluginId)
 }
@@ -228,7 +227,7 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   const general = forsionSettingsGroup(rows, {
     generalTitle: t('plugsettings.general'),
     read: (def) => readSetting(p.id, def),
-    write: (def, next) => { writeSetting(p.id, def, next); bump() },
+    write: (def, next) => { try { writeSetting(p.id, def, next) } finally { bump() } },
   }, AUTO_WORK_FOLDER_KEY)
   const viewGroups = settingsViewGroups(views, {
     fallbackTitle: t('plugsettings.viewFallback'),
@@ -238,6 +237,7 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   return (
     <div className="plugin-settings-host" data-plugin-settings={p.id}>
       {identity}
+      {!p.builtin && !p.agent && <PluginFeatureCheck id={p.id} />}
       {pages.map((pg) => <RegisteredSettingsPage key={`${pg.id}#${generationOf(pg)}`} pluginId={p.id} page={pg} />)}
       {general && <SettingsPage schema={{ groups: [general] }} />}
       {viewGroups.length > 0 && <div className="plugin-settings-views"><SettingsPage schema={{ groups: viewGroups }} /></div>}
@@ -272,6 +272,7 @@ export function EnginePluginSettingsHostPage({ plugin: pl, plugins, agents, cfg,
     setBusy(true)
     try {
       await setPluginEnabled(homeTarget(), pl.id, !pl.enabled)
+      announcePluginRuntimeChanged()
       reportEnginePluginToggle(pl, !pl.enabled, reason) // 匿名遥测 plugin_lifecycle(v3 补漏)
       onReload()
     } catch (e) { panelToast(e instanceof Error ? e.message : String(e), true) } finally { setBusy(false) }

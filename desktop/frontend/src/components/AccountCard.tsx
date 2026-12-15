@@ -18,7 +18,9 @@ import { registerMessages, useI18n } from '../i18n'
 import { TierBadge } from './TierBadge'
 import { track } from '../achievements/store'
 import { AccountSwitcher, accountSwitcherModel } from './AccountSwitcher'
-import { formatRemaining, mergeQuotaView, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, type AccountQuotaView } from '../services/accountQuota'
+import { attachTooltip } from '@lcl/components'
+import { useAccountQuota } from '../services/useAccountQuota'
+import { weeklyResetTime, formatRemaining, mergeQuotaView, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, type AccountQuotaView } from '../services/accountQuota'
 import { loadAccountRewards, emptyAccountRewards, ACCOUNT_REWARDS_CHANGED, type AccountRewards } from '../services/accountRewards'
 import { accountChip, publishAccountChip, type AccountChip } from '../services/accountChip'
 import { useApp } from '../stores/appStore'
@@ -26,6 +28,7 @@ import { accountBridgeAvailable, museAvailable } from '../features/runtime'
 import { presentResetCardCeremony } from './ResetCardCeremony'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { AccountUnitSection, unitPanelAvailable, unitPanelForcesMenu } from './AccountUnitSection'
+import { AccountWebEntrySection, useWebEntryPanel, webEntrySheetSection } from './AccountWebEntrySection'
 import { quotaPromptTelemetry } from '../telemetrySend'
 import { LocalUnitIcon, useLocalUnits } from './localUnits'
 import { LocalUnitDialogHost } from './LocalUnitDialogs'
@@ -34,6 +37,9 @@ registerMessages({
   'sidebar.account.notSignedIn': { zh: '未登录', en: 'Not signed in' },
   'sidebar.account.loginLink': { zh: '登录链接', en: 'Sign-in link' },
   'sidebar.account.menu.quota': { zh: 'AI 额度', en: 'AI quota' },
+  'sidebar.account.weekLeft': { zh: '本周剩余 {pct}', en: '{pct} left this week' },
+  'sidebar.account.weekReset': { zh: '{n} 天后重置', en: 'Resets in {n} days' },
+  'sidebar.account.weekResetSoon': { zh: '24 小时内重置', en: 'Resets within 24 hours' },
   'sidebar.account.menu.quotaToday': { zh: '今日 {pct}', en: 'Today {pct}' },
   'sidebar.account.menu.quotaWeek': { zh: '本周 {pct}', en: 'This week {pct}' },
   'sidebar.account.menu.pointsLabel': { zh: '积分', en: 'Points' },
@@ -83,8 +89,9 @@ export const AccountCard: React.FC<{
   onToast?: (text: string, error?: boolean) => void
   onAuthChange?: () => void
   /** ribbon 紧凑态:只渲染头像钮(点击→个人中心/登录),无昵称/徽章/登出行。 */
+  weeklyRing?: boolean
   compact?: boolean
-}> = ({ onToast, onAuthChange, compact }) => {
+}> = ({ onToast, onAuthChange, compact, weeklyRing }) => {
   const { t, locale } = useI18n()
   const [auth, setAuth] = useState<AuthStatusInfo | null>(null)
   const [loggingIn, setLoggingIn] = useState(false)
@@ -330,7 +337,7 @@ export const AccountCard: React.FC<{
       ++quotaRequest.current // 在途的额度 GET 作废:它可能比用卡早读到旧张数
       setMenu(null)
       if (r?.status === 200 && r.json?.success) {
-        const next = reconcilePointsRead(mergeQuotaView(before, r.json.quota, { resetCards: r.json.resetCards }), pointsToken)
+        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards })
         setQuota(next)
         publishAccountQuota(next)
         presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards })
@@ -419,6 +426,7 @@ export const AccountCard: React.FC<{
     setQuotaErr(false)
     setQuota(null)
     const request = ++quotaRequest.current
+    const pointsToken = pointsReadToken()
     const within = <T,>(p: Promise<T>, fallback: T): Promise<T> => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), 3000))])
     const quotaP = auth?.loggedIn && window.tangu?.accountQuota
       ? within(window.tangu.accountQuota().then(
@@ -431,13 +439,17 @@ export const AccountCard: React.FC<{
       : Promise.resolve({ accounts: [], failed: false, loaded: false })
     clearRewards()
     const rewardsP = auth?.loggedIn ? within(refreshRewards(), emptyAccountRewards()) : Promise.resolve(emptyAccountRewards())
-    return Promise.all([quotaP, accountsP, rewardsP]).then(([qr, ar, rr]) => {
+    // Public web entry on a phone (「我」 page): the operator's other entries, same rows as the panel's top section
+    const entriesP = loggedIn && !unitPanelAvailable() ? within(webEntrySheetSection(locale === 'en' ? 'en' : 'zh').catch(() => null), null) : Promise.resolve(null)
+    return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
       if (request !== quotaRequest.current) return null // 期间登录态变了 / 又点了一次:这一份作废
-      if (qr.q) { setQuota(qr.q); publishAccountQuota(qr.q) } else if (qr.failed) setQuotaErr(true)
-      const it = accountItems(qr.q, qr.failed, rr)
+      const quota = reconcilePointsRead(qr.q, pointsToken)
+      if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
+      const it = accountItems(quota, qr.failed, rr)
       const switcher = accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t })
       const sections: SheetMenuSection[] = [
         { items: [it.head, it.login, it.restart, it.quota, it.backpack, it.invite, it.upgrade].filter((x): x is SheetMenuItem => !!x) },
+        ...(entries ? [entries] : []),
         { items: accountMenuRows() }, // Android 原生外壳:设置、互联设备(左栏没有底部那一排,见 lcl 的 accountMenuRows);其余宿主为空
         ...(switcher ? [{ title: switcher.title, items: switcher.items, ...(switcher.failedNote ? { footer: switcher.failedNote } : {}) }] : []),
         { items: it.logout ? [it.logout] : [] },
@@ -484,7 +496,25 @@ export const AccountCard: React.FC<{
   // 头像的宿主接缝(services/accountChip.ts):Android 原生顶栏把账号入口画成头像,点它 = 点这张卡。
   const stateLabel = engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.login') : t('sidebar.account.notSignedIn')
   const picture = loggedIn && auth?.avatar && !imgError ? auth.avatar : undefined
+  // 菜单每次打开会先清掉自己的快照。常驻环独立订阅同一份账号广播，避免开菜单时闪烁。
+  const settingsOpen = useApp((s) => !!weeklyRing && s.settingsOpen)
+  const ringEnabled = !!weeklyRing && loggedIn && hasQuota && !expired && !engineDown && !engineStarting && !loggingIn
+  const ringQuota = useAccountQuota(ringEnabled, { settingsOpen })
+  const pct = ringQuota ? remainingPercent(ringQuota.weeklyLimit, ringQuota.weeklyRemaining, ringQuota.weeklyPercent ?? undefined) : null
+  const ringLabel = pct == null ? '' : t('sidebar.account.weekLeft', { pct: formatRemaining(pct, '') })
+  const resetAt = ringQuota?.weeklyResetAt
+  const ringHint = useCallback((): string => {
+    const reset = weeklyResetTime(resetAt)
+    const days = reset && Math.ceil((reset.getTime() - Date.now()) / 86400e3)
+    const when = days && days > 0 ? (days === 1 ? t('sidebar.account.weekResetSoon') : t('sidebar.account.weekReset', { n: days })) : ''
+    return [display, ringLabel, when].filter(Boolean).join(' · ')
+  }, [display, resetAt, ringLabel, t])
   const anchorRef = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!ringLabel || !anchorRef.current || menu) return
+    const tip = attachTooltip(anchorRef.current, ringHint, { side: 'right' })
+    return () => tip.dispose()
+  }, [compact, ringHint, ringLabel, menu])
   const activateRef = useRef(toggleFrom)
   activateRef.current = toggleFrom
   const sectionsRef = useRef(loadSections)
@@ -519,10 +549,19 @@ export const AccountCard: React.FC<{
   )
   // 文件夹 Unit 里(本机多 Unit):左下角头像右下角叠这台 Unit 的图标(同远端 Unit 的角标 .unitfr-badge);默认那台不画。
   // 只叠在侧栏 / Ribbon 那枚上,面板头部那枚是账号本身,不叠。
-  const badgedAvatarEl = localSelf?.kind === 'folder' ? (
-    <span className="account-avatar-slot" data-local-badge="">
+  const folder = localSelf?.kind === 'folder' ? localSelf : null
+  const badgedAvatarEl = folder || pct != null ? (
+    <span className="account-avatar-slot" data-local-badge={folder ? '' : undefined}>
       {avatarEl}
-      <span className="unitfr-badge" aria-hidden="true"><LocalUnitIcon icon={localSelf.icon} size={9} /></span>
+      {pct != null && (
+        <svg className="account-week-ring" aria-hidden="true" width="38" height="38" viewBox="0 0 38 38" fill="none" strokeWidth="2">
+          <circle cx="19" cy="19" r="18" stroke="var(--text)" opacity=".15" />
+          <circle cx="19" cy="19" r="18" pathLength="100" transform="rotate(-90 19 19)"
+            stroke={pct <= 5 ? 'var(--danger)' : pct <= 15 ? 'var(--warning)' : 'var(--signal-mark)'}
+            strokeDasharray={pct + ' 100'} />
+        </svg>
+      )}
+      {folder && <span className="unitfr-badge" aria-hidden="true"><LocalUnitIcon icon={folder.icon} size={9} /></span>}
     </span>
   ) : avatarEl
 
@@ -530,10 +569,14 @@ export const AccountCard: React.FC<{
   // Unit 段(只在真桌面主窗,排在最上面):面板加宽到 320,Unit 多了会比窗口还高 → OverlayAt 带上 boundary(整个窗口),
   // 按锚点上下两侧里空间大的那侧封顶 max-height(既不出窗口、也不压头像),多出来的只滚 Unit 那一段(base.css .account-pop--units)。
   const units = !!menu && unitPanelAvailable()
+  // 网页公开入口:同一运营方的公共 Unit 名册(AccountWebEntrySection),同样排在最上面;和设备的 Unit 段互斥(桌面主窗才有那段)
+  const entryRows = useWebEntryPanel(!!menu && !units && loggedIn, locale === 'en' ? 'en' : 'zh')
+  const unitsTop = units || !!entryRows
   // Keep a single fade target, including rows that mount while the panel is animating.
-  const menuContent = menu && <div className={units ? 'ap-body' : undefined}>
+  const menuContent = menu && <div className={unitsTop ? 'ap-body' : undefined}>
       {/* Unit 段在最上面(方案图 ②):这台电脑 / 我的设备 / 管理 Unit…,分隔线以下才是账号头部和账号项 */}
       {units && <AccountUnitSection onClose={() => setMenu(null)} onToast={onToast} />}
+      {entryRows && <AccountWebEntrySection rows={entryRows} />}
       {/* 头部 = 进「Forsion 云端 → 账号」(资料、会员、安全都在那);没有那几页的宿主只是个标题 */}
       <div
         className={`ap-head${webItems.head ? ' ap-head--link' : ''}`}
@@ -637,7 +680,7 @@ export const AccountCard: React.FC<{
   </div>
   const menuEl = menu ? createPortal(
     <OverlayAt
-      className={`account-pop${units ? ' account-pop--units' : ''}`}
+      className={`account-pop${unitsTop ? ' account-pop--units' : ''}`}
       innerRef={(el) => { popRef.current = el }}
       x={menu.x}
       y={menu.y}
@@ -645,7 +688,7 @@ export const AccountCard: React.FC<{
       anchor={menu.anchor}
       gap={4}
       prefer="below"
-      boundary={units ? document.documentElement : undefined}
+      boundary={unitsTop ? document.documentElement : undefined}
       margin={8}
       onPointerDown={(e) => e.stopPropagation()}
     >
@@ -660,7 +703,8 @@ export const AccountCard: React.FC<{
         <button
           ref={(el) => { anchorRef.current = el }}
           className={`ribbon-account${stateClass}`}
-          title={stateLabel}
+          title={ringLabel ? undefined : stateLabel}
+          aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
           onClick={activate}
         >
           {badgedAvatarEl}
@@ -678,7 +722,8 @@ export const AccountCard: React.FC<{
         className={`account-card${stateClass}`}
         role="button"
         tabIndex={0}
-        title={engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.loginHint') : t('sidebar.account.notSignedIn')}
+        aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
+        title={ringLabel ? undefined : engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.loginHint') : t('sidebar.account.notSignedIn')}
         onClick={activate}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e) } }}
       >

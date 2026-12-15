@@ -59,6 +59,8 @@ export const IPC = {
   deleteFolder: 'folder:delete',
   moveFolder: 'folder:move',
   trashEntry: 'trash:put',
+  /** 主进程专用(内容拓展退订,C7):每个文件还是给的摘要才进回收站;不进渲染层的桥,也不给远端。 */
+  trashIfSame: 'trash:putIfSame',
   listTrash: 'trash:list',
   restoreTrash: 'trash:restore',
   deleteTrashEntry: 'trash:delete',
@@ -91,6 +93,8 @@ export const IPC = {
   dbRead: 'db:read',
   dbWrite: 'db:write',
   dbWriteCas: 'db:write-cas',
+  /** Find the table that carries a DbFile.tableId (read only; desktop only, not in the Unit RPC allow list). */
+  dbFindByTableId: 'db:find-by-table-id',
   dbChange: 'db:external-change',
   drawingRead: 'drawing:read',
   drawingWrite: 'drawing:write',
@@ -110,6 +114,7 @@ export const IPC = {
   setPageFrontmatter: 'page:set-frontmatter',
   listPageProps: 'vault:page-props',
   renamePageFile: 'page:rename-file',
+  renameAttachmentFile: 'vault:rename-attachment',
   renameDbFile: 'db:rename-file',
   /** 页面版本历史(评审 C-20):快照存在库外(主进程 tanguDataDir()/amadeus-history),只有桌面主进程实现。 */
   listPageHistory: 'page:history-list',
@@ -467,6 +472,9 @@ export interface PluginExtendsBase {
   market?: string
   /** Lowest acceptable base version, compared with cmpVersion. */
   minVersion?: string
+  /** The base's display name, written by the author (2026-12-09+; same as `requiresPlugins[].name`). Only shown while the
+   *  base is not installed ("Waiting for <name>" on an add-on that extends two plugins). */
+  name?: string
 }
 
 /** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
@@ -474,9 +482,9 @@ export function declaresExtends(m: { extends?: unknown } | null | undefined): bo
   return !!m && typeof m === 'object' && m.extends !== undefined && m.extends !== null
 }
 
-/** 拓展最多叠几个原插件:manifest 与挂接表按两个设计(「适配拓展」,方案 11.3),第 1 期只收一个。 */
+/** 拓展最多叠几个原插件:manifest 与挂接表按两个设计(「适配拓展」,方案 11.3),第 1 期只收一个;第 2 期第 5 步(12-09)起收两个。 */
 export const ADDON_MAX_BASES = 2
-export const ADDON_ACCEPTED_BASES = 1
+export const ADDON_ACCEPTED_BASES = 2
 
 /** Parse manifest `extends`: one object `{ id, market?, minVersion? }`, or an array of up to two of them.
  *  `bases` = what parsed (also returned for a package that is then refused, so the settings page can still file it
@@ -499,9 +507,11 @@ export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginE
     if (market && /^[a-z0-9][a-z0-9-]*$/.test(market)) base.market = market
     const minVersion = str(o?.minVersion, 32)
     if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) base.minVersion = minVersion
+    const name = str(o?.name, 80)
+    if (name) base.name = name
     bases.push(base)
   }
-  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: 'add-ons on two plugins are not supported yet: list one plugin in "extends"' }
+  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: `an add-on extends at most ${ADDON_ACCEPTED_BASES} plugins: list one or two in "extends"` }
   return { bases }
 }
 
@@ -515,6 +525,10 @@ export interface AddonCommandOverlaySpec {
   hotkey?: string | null
   /** Take the command out of the command palette, its keys, the Ribbon, the phone "⋯" and the Agent's command list. */
   hidden?: boolean
+  /** Optional hook (2026-12-08, plugin add-ons phase 2 step 2): if a later base version drops this command, only this
+   *  overlay is skipped ("1 not matched") instead of pausing the whole add-on. Literal `true` only; on its own (no
+   *  title / hotkey / hidden) the entry still changes nothing and is dropped. */
+  optional?: boolean
 }
 /** What an add-on changes without code (manifest `overlay`). Step 2 reads `commands`; the plan's `style` file belongs in
  *  this same object when it lands (don't add a second top-level field). */
@@ -546,6 +560,7 @@ export function sanitizeAddonOverlay(raw: unknown): AddonManifestOverlay | undef
     else { const hk = str(o.hotkey, 64); if (hk) spec.hotkey = hk }
     if (o.hidden === true) spec.hidden = true
     if (!Object.keys(spec).length) continue
+    if (o.optional === true) spec.optional = true
     out[id] = spec
     n++
   }
@@ -574,6 +589,9 @@ export function hasEngineHalf(relPaths: readonly string[]): boolean {
 }
 /** 拓展包第 1 期不带引擎那一半:已发布的旧引擎扫包不看 extends,装上就会跑它的引擎代码(方案 4.10、检查第 9 条)。 */
 export const ADDON_ENGINE_HALF_REASON = 'add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet'
+/** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:
+ *  `ctx.bases["<包名>"].commands.overlay(…)`。 */
+export const ADDON_ADAPTER_OVERLAY_REASON = 'add-ons on two plugins cannot use manifest "overlay": call ctx.bases["<plugin id>"].commands.overlay(...) in code instead'
 
 /** 门禁挡下的拓展包说一句为什么(blocked 'api' 时;界面那行仍是「接口版本不兼容」,这句给开发者、沙箱和 Tangu 看)。 */
 export function addonGateReason(m: { apiVersion?: unknown }, addonsOn: boolean): string {
@@ -636,8 +654,13 @@ export type PluginNetIpcResult =
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
+/** A scan with no usable sources and at least one read failure. There is no result row to carry the flag. */
+export const EMPTY_INCOMPLETE_PLUGIN_INVENTORY = 'EMPTY_INCOMPLETE_PLUGIN_INVENTORY'
+
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
 export interface ExternalPluginSource {
+  /** Desktop list metadata. If set on a source, the scan skipped an installed plugin and absence proves nothing. */
+  inventoryIncomplete?: true
   id: string
   /** 安装目录名(`plugins/<dir>/`)。商店老条目按 install_slug 落目录,可以和插件 id 不同;匿名遥测靠它把已装插件认回商店条目。
    *  只有本机装好的来源带(开发副本 / 远端宿主 / 旧主进程不带)。 */
@@ -668,6 +691,9 @@ export interface ExternalPluginSource {
   extends?: PluginExtendsBase[]
   /** An add-on's code-free changes to its base (manifest `overlay`, add-ons only; `sanitizeAddonOverlay`). */
   overlay?: AddonManifestOverlay
+  /** An add-on's own samples file (manifest `samples`, a relative path inside the package; add-ons only, 2026-12-09+).
+   *  Only its presence matters here: the main process reads and runs it (shared/addonSamples.ts). */
+  samples?: string
   /** Account entitlement this plugin declares (manifest `requires.entitlement`). Informational: the plugin still activates. */
   entitlement?: string
   /** 插件声明要用的宿主敏感能力(manifest `capabilities`,白名单外的一律丢)。宿主只给声明过的
@@ -705,6 +731,9 @@ export interface ExternalPluginSource {
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android). */
   blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
   blockedReason?: string
+  /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
+   *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */
+  manifestUnreadable?: boolean
   /** Manifest `isDesktopOnly` (Obsidian-style platform flag, 2026-10-02): the plugin relies on desktop-only host
    *  APIs (Electron bridges, local engine, OS shell). Desktop lists and runs it as usual (informational only);
    *  mobile hosts list it as `blocked: 'desktopOnly'`, never evaluate its code and refuse to install it. */
@@ -775,18 +804,21 @@ export function gatePluginManifest(
 }
 
 /** 桌面主进程插件装载器(已安装 + 开发副本)对一份 manifest 的门禁结论:`gatePluginManifest` 之外再判拓展包那几条 ——
- *  extends 写得对、第 1 期只叠一个原插件、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)。
+ *  extends 写得对、最多叠两个原插件(第 1 期只收一个,12-09 起收两个)、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)、
+ *  叠两个的不写 manifest `overlay`。
  *  被拒的拓展都带一句英文原因(blockedReason)。`addons` = 「插件拓展」开关(本次启动的值)。 */
 export function gateDesktopPlugin(
-  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown },
+  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
   appVersion: string | null,
   opts: { addons: boolean; selfId?: string; engineHalf?: boolean },
 ): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
   const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
   if (!declaresExtends(m)) return { blocked: gate }
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
-  const problem = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId).problem
+  const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
+  const problem = ext.problem
     ?? (opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
+    ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
   return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }
 }
 
@@ -879,6 +911,17 @@ export type DbReadResult =
   | { status: 'ok'; path: string; data: DbFile; version?: string } // path = 解析后的 vault 相对路径,后续写回用它
   | { status: 'missing' }
   | { status: 'corrupt'; path: string; message: string }
+
+/** 4th argument of `db:write-cas`. With `table`, the write only goes to the file at that exact path while it is still that
+ *  table (DbFile.tableId), checked in the same critical section as renames, moves and deletes; the file is never created.
+ *  `claim`: the file may also carry no tableId yet (the write tags it). The data written must carry `tableId === table`. */
+export interface DbWriteCasOptions { table?: string; claim?: boolean }
+/** `table` = refused on identity, nothing written: missing (no file at the path), mismatch (another table or no id there),
+ *  unreadable (the file could not be read or parsed). Without `table`, ok:false is an ordinary version conflict. */
+export interface DbWriteCasResult { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
+/** `db:find-by-table-id`. none = every .db read and none carries the id; unknown = some could not be read (or no vault);
+ *  ambiguous = more than one carries it (a copy) and the hint is not one of them. */
+export type DbFindResult = { status: 'found'; path: string } | { status: 'none' } | { status: 'ambiguous' } | { status: 'unknown' }
 
 /** `writeTextFile(…, { base })` 的比对交换结果(仅支持 CAS 的宿主、且调用方传了 base 时才有)。
  *  ok:false = 盘上已不是调用方的基线(别的实例 / 窗口 / 外部写者刚写过),本次**没写**;current 是盘上现文。
@@ -1267,7 +1310,7 @@ export interface AmadeusApi {
   readPluginData?(pluginId: string): Promise<string | null>
   /** 只读快照(插件拓展读原插件那份,2026-12-05):不存在 → null,读错误照实抛;和 readPluginData 不同,读到坏文件不记账
    *  (那份记账会让原插件下一次 saveData 先另存原件、另存不成就拒写)。可选:只有本机桌面。 */
-  peekPluginData?(pluginId: string): Promise<string | null>
+  peekPluginData?(pluginId: string, addonId?: string): Promise<string | null>
   /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
    *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
    *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */
@@ -1279,6 +1322,7 @@ export interface AmadeusApi {
   pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
+  inspectLocalPlugins?(): Promise<ExternalPluginSource[]>
   pluginFileExtensions?(): Promise<string[]>
   onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
   /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:
@@ -1315,7 +1359,10 @@ export interface AmadeusApi {
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
   /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
    *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
-  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string): Promise<{ ok: boolean; version: string }>
+  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
+  /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
+   *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */
+  findDatabaseByTableId?(tableId: string, hintPath?: string): Promise<DbFindResult>
   /** Excalidraw 画板(`.excalidraw.md` / 裸 `.excalidraw`)读原文;ref 与附件同一 basename 语义。 */
   readDrawing(pagePath: string, ref: string): Promise<DrawingReadResult>
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
@@ -1345,6 +1392,8 @@ export interface AmadeusApi {
   setPageFrontmatter(pagePath: string, patch: Record<string, unknown>, strict?: boolean): Promise<void>
   /** 同目录纯重命名笔记文件(不加载/不落 v3,外来 .md 不被收编);返回新 vault 相对路径。 */
   renamePageFile(oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string>
+  /** Rename a non-note, non-database file in place, preserving its extension. */
+  renameAttachmentFile?(oldPath: string, newName: string): Promise<{ newPath: string; rewriteError?: string }>
   /** 同目录重命名 .db 文件:同步回写内部 name(=新 basename)并重写全 vault 的 [[/![[ 引用。
    *  rewrittenPages = 被改写的笔记(主进程已逐页发 externalChange,渲染端对 activePage 仍须显式 reconcile)。 */
   renameDbFile(oldPath: string, newBaseName: string): Promise<{ newPath: string; rewrittenPages: string[] }>

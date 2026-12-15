@@ -3,12 +3,16 @@
  * 只依赖 jszip + fs/path(不 import electron),便于单测路径穿越 / 剥顶层;不碰 I/O 的校验规则在 shared/marketPackage.ts。
  */
 import JSZip from 'jszip'
-import { mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
+import { createHash } from 'crypto'
+import { access, mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
 import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
+import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
+import type { FolderLock, StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
+import type { KeepBeforeResult } from './marketPluginUpdates'
+import { compareMarketVersions } from '../shared/marketPluginUpdates'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
   detectMarketTypeFromNames, toArchiveUrl, downloadCandidates, ZIP_MAGIC, GZIP_MAGIC, hasMagic, ZipPlanError,
@@ -171,6 +175,201 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string):
   }
 }
 
+/**
+ * 拓展包顶层带没带引擎那一半(tangu-plugins/、skills/、agents/,不分大小写)。按顶层名判:已发布的旧引擎不看 extends,
+ * 文件一落进插件目录就照跑。读不到目录 = 不知道,按带着处理(拒)。spaces/ 是主进程读的,不算。
+ * 桌面装载器(amadeus/ipc.ts)和商店更新器(marketPluginUpdates.ts)共用这一个。
+ */
+export async function engineHalfIn(dir: string, opts: { strict?: boolean } = {}): Promise<boolean> {
+  try {
+    return (await readdir(dir)).some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))
+  } catch (e) {
+    // 恢复时需区分读失败和确实带引擎目录。装载器沿用默认拒载。
+    if (opts.strict) throw e
+    return true
+  }
+}
+
+/** 判断副本能否被替换或清扫时，仅有路径缺失能当作「没有」。解析和校验失败没有 errno。 */
+export function pluginReadFailed(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' && code !== 'ENOENT' && code !== 'ENOTDIR'
+}
+
+/**
+ * 桌面装载器对一个装着的 Forsion 插件文件夹的门禁:gateDesktopPlugin(api / 最低版本 / extends 写得对、最多两个原插件、
+ * 叠两个的不写 overlay)+ 拓展包顶层不带引擎那一半(engineHalfIn)。已安装装载器、开发副本装载器(amadeus/ipc.ts)和商店更新器的
+ * 暂存 / 换上 / 回退(marketPluginUpdates.ts)都走这一个,别各写一份(12-12 返修 E,R1 P1-4)。`addons` = 本次启动的「插件拓展」开关。
+ */
+export async function gateInstalledPlugin(
+  dir: string,
+  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
+  appVersion: string | null,
+  opts: { addons: boolean; selfId?: string; strict?: boolean },
+): Promise<ReturnType<typeof gateDesktopPlugin>> {
+  return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engineHalf: declaresExtends(m) && await engineHalfIn(dir, { strict: opts.strict }) })
+}
+
+/**
+ * 捆绑包(bundle)内嵌内容清点:标志文件识别,manifest 无新增字段。引擎插件取 tangu-plugin.json 的真 id
+ * (目录名可与 id 不同;启停级联/引擎列表去重都按 id 对齐),其余三类取目录名 slug。点开头的子目录不算。
+ * 桌面已安装装载器(amadeus/ipc.ts)和商店更新器认「是不是捆绑包」都用这一个,别各写一份:更新器以前另有一套认法(认点开头的子目录),
+ * 会把装载器拒载的包换上去(12-12 返修 E 第二轮第 9 条,A7)。
+ */
+export async function readPluginBundle(pdir: string, opts: { strict?: boolean } = {}): Promise<PluginBundleInfo | undefined> {
+  const checkRead = (e: unknown) => { if (opts.strict && pluginReadFailed(e)) throw e }
+  const subDirs = async (sub: string): Promise<string[]> => {
+    try {
+      return (await readdir(join(pdir, sub), { withFileTypes: true }))
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => e.name)
+    } catch (e) {
+      checkRead(e)
+      return [] // 子目录不存在 = 该类内容为空
+    }
+  }
+  const withMarker = async (sub: string, marker: string): Promise<string[]> => {
+    const out: string[] = []
+    for (const name of await subDirs(sub)) {
+      try { await access(join(pdir, sub, name, marker)); out.push(name) } catch (e) { checkRead(e) }
+    }
+    return out.sort()
+  }
+  const enginePlugins: string[] = []
+  for (const name of await subDirs('tangu-plugins')) {
+    try {
+      const m = JSON.parse(await readFile(join(pdir, 'tangu-plugins', name, 'tangu-plugin.json'), 'utf8')) as { id?: string }
+      enginePlugins.push(m.id || name)
+    } catch (e) { checkRead(e) } // 无/坏 manifest 跳过(引擎侧同样不认)
+  }
+  enginePlugins.sort()
+  const [agents, skills, spaces] = await Promise.all([
+    withMarker('agents', 'config.toml'),
+    withMarker('skills', 'SKILL.md'),
+    withMarker('spaces', 'space.json'),
+  ])
+  return enginePlugins.length || agents.length || skills.length || spaces.length
+    ? { dir: basename(pdir), enginePlugins, agents, skills, spaces }
+    : undefined
+}
+
+/**
+ * 代码入口可以没有(读出来是空代码,setup 什么都不做):没写 main,且是捆绑包,或是拓展、入口文件确实不存在(只有「不存在」算没有,
+ * 别的读失败照样是读失败)。写了 main 的读不到一律不行。桌面装载器和商店更新器同一条(R1 P1-4)。
+ */
+export function pluginEntryOptional(m: { main?: unknown; extends?: unknown }, o: { bundle: boolean; missing: boolean }): boolean {
+  return !m.main && (o.bundle || (declaresExtends(m) && o.missing))
+}
+
+/**
+ * 插件家族装完之后:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),消除双份。
+ * 只在「对方类型的清单确实不存在(ENOENT)」时删:读到 = 恰好同 slug 的另一个合法插件,保留;别的读错(EACCES / EIO / 锁定)= 不知道,保留。
+ * 判定和删除包在对方文件夹那把锁里(键 `<对方目录>/<slug>`,和「让 Tangu 适配」的换上 / 换回、商店重装、回退、卸载同一把):
+ * 不拿锁时,对方正被挪开换新的那一刻读到 ENOENT,等删的时候新的已经落进来,合法插件就被删了(12-12 返修 E,R1 P1-1)。
+ * 返回删没删。
+ */
+export async function removeStaleCrossTypeCopy(home: string, effType: string, slug: string, lock: FolderLock): Promise<boolean> {
+  if ((effType !== 'plugin' && effType !== 'amadeus-plugin') || !isSafeSlug(slug)) return false
+  const otherType = effType === 'plugin' ? 'amadeus-plugin' : 'plugin'
+  const otherDir = join(home, MARKET_SUBDIR[otherType], slug)
+  return lock(`${MARKET_SUBDIR[otherType]}/${slug}`, async () => {
+    const stale = await readFile(join(otherDir, MARKET_MANIFEST[otherType][0]), 'utf8')
+      .then(() => false, (e: NodeJS.ErrnoException) => e?.code === 'ENOENT')
+    if (stale) await rm(otherDir, { recursive: true, force: true }).catch(() => {})
+    return stale
+  })
+}
+
+/** 「让 Tangu 适配」那一面(addonRebase.ts)里商店安装要用的两样。 */
+export interface StoreAddonRebase {
+  storeRecord(folder: string): Promise<StoreRecord>
+  storeReinstall(req: StoreReinstallRequest): Promise<StoreReinstallResult>
+}
+
+/**
+ * 手动安装交给 writeStorePlugin 的 keepBefore:incoming = writeStorePlugin 拿来比过的包内清单版本(给了就用它,和比的是同一个);
+ * 没给(没比过:开关关着 / 不是拓展)= 照以前用商店目录里的版本。
+ */
+export function storeKeepBefore<R>(keep: (type: string, slug: string, incoming: string | null | undefined, replace: boolean) => Promise<R>, type: string, slug: string, listed: string | null | undefined) {
+  return (replace: boolean, incoming?: string): Promise<R> => keep(type, slug, incoming === undefined ? listed : incoming, replace)
+}
+
+/** 记录读不全(不知道有没有换上过)时同版本重装留不了底:这次不装、装着的那份一字不动(R1 P0-1)。渲染层照原文显示;这一句是给它认的码。 */
+export const ADDON_KEEP_FAILED = 'install: the installed copy could not be kept, so nothing was replaced'
+/** 手动安装的两种插件共用此错误前缀。按规则无需留版的结果仍允许解压。 */
+export const PLUGIN_KEEP_FAILED = 'install: the installed version could not be kept, so nothing was replaced'
+export function assertKeptBefore(result: KeepBeforeResult | void): void {
+  if (result && !result.kept && (result.why === 'unreadable' || result.why === 'failed')) {
+    throw new Error(`${PLUGIN_KEEP_FAILED} (${result.why})`)
+  }
+}
+
+/**
+ * 商店装 Forsion 插件写目录这一步(插件拓展,商店那一侧第 1 件,2026-12-11)。调用方拿着这个文件夹的锁
+ * (和「让 Tangu 适配」的换上 / 换回排同一个队,addonRebase.ts folderLock)。
+ * rebase 不给(插件拓展关着 / 没有那一面)、来的包或装着的不是拓展、这个文件夹没换上过(作业记录读得全、一条都没有)
+ * → keepBefore(false) 把装着的那一版留进版本库,留版失败时停止,否则原地解压。
+ * 有换上过的作业(或记录读不全 = 不知道,宁可多留一份底):
+ *  - 同版本(重新安装;装着的读不出版本、或版本号比不了也算 = 不知道)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
+ *    留底失败一律不回落原地解压:记录读不全时(这个文件夹不是 market-、认不准摘要、换到一半挪回了原样都算)报 ADDON_KEEP_FAILED,
+ *    读得全时原样报 storeReinstall 的错;目录都不动(12-12 返修 E,R1 P0-1:以前 unknown 时回落原地解压,本机改过的文件被盖掉);
+ *  - 不同版本(手动更新)→ 照常原地解压,装着的那份进旧版;它此刻正是换上的副本('adapted')时,版本库里同版本号已有的那份换成它
+ *    (本机适配的进旧版;不是副本时不换,别拿商店原版盖掉版本库里留着的适配那份)。
+ * records = 渲染层此刻的本机记录原文(调用方已按这个拓展筛过),只跟着留底走。
+ * keepBefore 的第二个参数 = 比过的包内清单版本(只在比过时给;storeKeepBefore 据此判「同版本不留」,和这里比的是同一个)。
+ */
+export async function writeStorePlugin(o: {
+  buf: Buffer
+  dest: string
+  slug: string
+  keepBefore(replace: boolean, incoming?: string): Promise<KeepBeforeResult | void>
+  rebase?: StoreAddonRebase | null
+  records?: Record<string, string | null> | null
+  isBuiltin(id: string): boolean
+}): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
+  const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
+  const plain = async (replace: boolean, incoming?: string): Promise<{ files: number }> => {
+    assertKeptBefore(await o.keepBefore(replace, incoming))
+    return { files: await installMarketZip(o.buf, o.dest, manifests) }
+  }
+  if (!o.rebase) return plain(false)
+  const zip = await JSZip.loadAsync(o.buf)
+  const entry = planZipFiles(Object.values(zip.files), manifests).find((f) => f.rel === 'manifest.json')
+  let incoming: Record<string, unknown> | null = null
+  try { const v = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null; incoming = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { /* 清单好坏 checkMarketPackage 判过 */ }
+  let installed: Record<string, unknown> | null = null
+  try { const v = JSON.parse(await readFile(join(o.dest, 'manifest.json'), 'utf8')); installed = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { /* 没装 / 读不出:assertAddonInstallTarget 已经挡过读不出的 */ }
+  if (!incoming || !installed || !declaresExtends(incoming) || !declaresExtends(installed)) return plain(false)
+  const record = await o.rebase.storeRecord(o.slug)
+  if (record === 'no') return plain(false)
+  const version = normVer(incoming.version)
+  const before = normVer(installed.version)
+  // 同版本按商店更新器的口径比(1.0 = 1.0.0),和 keepBeforeInstall 判「同版本不留」的那一处一致;
+  // 比不了(如 1.0.0.1)= 不知道是不是同版本:和读不出版本一样走留底重装,不按字面判成不同版本后原地盖
+  const cmp = version && before ? compareMarketVersions(version, before) : null
+  if (version && before && cmp !== null && cmp !== 0) return plain(record === 'adapted', version)
+  const addonId = effectivePluginId(o.slug, incoming.id)
+  if (!addonId || o.isBuiltin(addonId)) throw new Error('install: builtin')
+  if (typeof incoming.id !== 'string' || !version) throw new Error('install: invalid manifest')
+  let files = 0
+  let r: StoreReinstallResult
+  try {
+    r = await o.rebase.storeReinstall({
+      folder: o.slug, addonId, packageId: incoming.id, name: typeof incoming.name === 'string' ? incoming.name : incoming.id, version,
+      extract: async (dir) => { files = await extractZipToDir(o.buf, dir, manifests) },
+      records: o.records ?? null,
+    })
+  } catch (e) {
+    // 不回落原地解压:记录读不全 = 不知道这份是不是本机适配过的,原地解压会把它盖掉(读失败 ≠ 空)。storeReinstall 报错时目录没动
+    // ('source' / 'digest' 在动目录之前、'untouched' 挪回了原样、'slot' 留底槽写不进),只有 'moved' 例外:装着的那份挪开了、
+    // 正在作业的留底里(下次启动挪回)—— 那条不包「什么都没换」,原样报(返修 E 第二轮第 8 条)。code 照带着,渲染层认 message 里的码
+    const code = (e as { code?: unknown })?.code
+    if (record === 'unknown' && code !== 'moved') throw Object.assign(new Error(`${ADDON_KEEP_FAILED}: ${(e as Error)?.message ?? String(e)}`), { code })
+    throw e
+  }
+  return r.kept ? { files, kept: { jobId: r.jobId, records: r.records, adapted: r.adapted } } : { files }
+}
+
 /** 解压 zip 到 destRoot(manifest 感知重定根 + 防穿越)。返回写入文件数。遇到穿越 / 绝对路径条目直接抛错(写盘之前)。
  *  计划按包里的**原名**判(planZipFiles 看 jszip 的 unsafeOriginalName):jszip 读包时会把 `../main.js`、`/main.js`
  *  规整成 `main.js`,只看规整名就会把它当普通文件照装。 */
@@ -276,13 +475,36 @@ function hostOf(url: string): string {
   try { return new URL(url).host } catch { return url.slice(0, 60) }
 }
 
+/**
+ * SRI(`sha256-<base64>` 等,可多值空格分隔)校验:任一对上即可;一个都不认识的算法 → false(拒装,不退到不校验)。
+ * 商店给锁版 GitHub 条目下发过审那份包的哈希(服务端 `pinned_integrity`),同手机端 mobileMarket.ts 的 matchesIntegrity。
+ */
+export function matchesIntegrity(bytes: Buffer, integrity: string): boolean {
+  for (const token of integrity.trim().split(/\s+/)) {
+    const m = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/.exec(token)
+    if (m && createHash(m[1]).update(bytes).digest('base64') === m[2]) return true
+  }
+  return false
+}
+/**
+ * 商店 /install 回包里要核的过审哈希:非 npm 来源(锁版 GitHub 直连,或大陆镜像回的 `source: 'zip'`)带了字符串 integrity 就核。
+ * npm 的 integrity 在 npmTarballToZip 里对 .tgz 核,这里不重复;没给(老服务端 / 存量条目)= null,照旧不核。
+ */
+export function packageIntegrityOf(info: { source?: unknown; integrity?: unknown }): string | null {
+  return info.source !== 'npm' && typeof info.integrity === 'string' && info.integrity.trim() ? info.integrity : null
+}
+/** 有候选下到了、却和服务端给的哈希对不上时,downloadZip 抛的原因码(界面层套文案,见 marketSourceErrors.ts)。 */
+export const INTEGRITY_MISMATCH = 'install: package integrity mismatch'
+
 /** 依次尝试候选,返回第一个完整下载到的归档(缺省 zip;传 GZIP_MAGIC 下 .tgz)。每个候选:响应头超时 + 断流超时 +
- *  大小上限 + 魔数(代理站被限流时常回 200 的 HTML 页面,不认魔数就会拿它去解压、把能用的下一个候选错过)。 */
+ *  大小上限 + 魔数(代理站被限流时常回 200 的 HTML 页面,不认魔数就会拿它去解压、把能用的下一个候选错过)。
+ *  `integrity`:服务端给的 SRI。给了就逐个核对,对不上换下一个候选;都没过且至少一个是对不上 → 抛 INTEGRITY_MISMATCH(不当成网络问题)。 */
 export async function downloadZip(
   urls: string[],
   fetchFn: FetchFn,
   onProgress: (p: DownloadProgress) => void = () => {},
   magic: readonly number[] = ZIP_MAGIC,
+  integrity?: string | null,
 ): Promise<Buffer> {
   const failed: Array<{ host: string; reason: string }> = []
   for (const [i, url] of urls.entries()) {
@@ -314,6 +536,7 @@ export async function downloadZip(
       }
       const buf = Buffer.concat(chunks)
       if (!hasMagic(buf, magic)) throw new Error(magic === ZIP_MAGIC ? 'not a zip' : 'unexpected content')
+      if (integrity && !matchesIntegrity(buf, integrity)) throw new Error('integrity mismatch')
       return buf
     } catch (e) {
       const cause = (e as { cause?: { code?: string; message?: string } })?.cause // Node fetch 把真原因(ECONNRESET 等)藏在 cause 里
@@ -324,5 +547,7 @@ export async function downloadZip(
       clearTimeout(timer)
     }
   }
+  // 下到了却不是商店审过的那份:安全拒装,不报成「网络不通」(界面不该再附开代理 / 开镜像那条指引)。
+  if (failed.some((f) => f.reason === 'integrity mismatch')) throw new Error(INTEGRITY_MISMATCH)
   throw new DownloadFailed(failed)
 }

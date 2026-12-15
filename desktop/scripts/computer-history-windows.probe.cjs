@@ -60,16 +60,14 @@ async function main() {
     check('The actual key is sealed by Windows DPAPI', keyEntry.enc === 'os' && keyEntry.backend === 'dpapi')
     check('Timeline can still decrypt the migrated window title',
       await win.evaluate(async title => (await window.tangu.computerHistory.recent(1)).some(x => x.title === title), legacyTitle))
-    check('App Dock IPC gated', (await win.evaluate(() => window.tangu.appDockOpen())).error === 'unsupported_platform')
-    await win.keyboard.press('Control+k')
-    await win.locator('.cmd-input').waitFor()
-    for (const query of ['把对话贴到应用旁边', 'Dock a chat']) {
-      await win.locator('.cmd-input').fill(query)
-      await sleep(150)
-      const commands = await win.locator('.cmd-item').evaluateAll(xs => xs.map(x => x.dataset.commandId))
-      check(`App Dock command absent: ${query}`, commands.every(id => !/dock/i.test(id)))
-    }
-    await win.keyboard.press('Escape')
+    check('Windows advertises App Dock support', await win.evaluate(() => window.tangu.appDockSupported === true))
+    const [dock, dockReply] = await Promise.all([
+      app.waitForEvent('window', { predicate: page => new URL(page.url()).searchParams.get('dock') === '1', timeout: 20000 }),
+      win.evaluate(() => window.tangu.appDockOpen()),
+    ])
+    check('App Dock opens its own window through Windows IPC', dockReply.ok === true && dock !== win)
+    const dockWindow = await app.browserWindow(dock)
+    await dockWindow.evaluate(window => window.close())
     await win.evaluate(apps => window.tangu.computerHistory.setExclude({ apps, domains: [] }), [...apps, 'electron.exe', 'powershell.exe', 'pwsh.exe'])
     const opened = app.waitForEvent('window', { timeout: 10000 })
     await win.getByRole('button', { name: '设置', exact: true }).click()

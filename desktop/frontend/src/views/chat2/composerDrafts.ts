@@ -2,12 +2,14 @@ import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
+import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
 import type { ElementPick } from './elementPick'
 
 /** 一个会话里写了还没发出去的那份输入:输入框里的字,连同挂在它上面的附件 / 引用 / 技能和 @ 选出来的绑定。
  *  它们是一份东西 —— 只按会话存文字的话,切走再回来 `@某人` 三个字还在,绑定却已经被别的会话里的打字清掉了。 */
 export interface ComposerDraft {
   text: string
+  quoteDraft: QuoteDraft
   attachments: Attachment[]
   wsFiles: Attachment[]
   /** 显式加的引用芯片(自动那条是主区当前文件的派生量,不存)。 */
@@ -22,7 +24,7 @@ export interface ComposerDraft {
   elements: ElementPick[]
 }
 
-const EMPTY: ComposerDraft = { text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
+const EMPTY: ComposerDraft = { quoteDraft: NO_QUOTE_DRAFT, text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
 
 /** 还没有会话的「新对话」那一份:主页、主区的空白对话、侧栏聊天共用。会话 id 是 UUID,撞不上。 */
 export const NEW_CHAT_DRAFT = 'new'
@@ -40,17 +42,21 @@ export function setDraftField<K extends keyof ComposerDraft>(key: string, field:
 }
 
 /** 发出去了 → 清掉那一份。keepText:这次发的不是输入框里的字(实时转写),字留着。 */
-export function clearDraft(key: string, keepText = false): void {
+export function clearDraft(key: string, keepText = false, sentText?: string): void {
   useComposerDrafts.setState((all) => {
     const cur = all[key]
     if (!cur) return all
     const { [key]: _sent, ...rest } = all
-    return keepText && cur.text ? { ...rest, [key]: { ...EMPTY, text: cur.text } } : rest
+    // A review or another view may append text while the send is pending.
+    const text = keepText ? cur.text : sentText !== undefined && cur.text !== sentText
+      ? (cur.text.startsWith(sentText) ? cur.text.slice(sentText.length).replace(/^\n\n/, '') : cur.text)
+      : ''
+    return text ? { ...rest, [key]: { ...EMPTY, text } } : rest
   }, true)
 }
 
 const isBlank = (d: ComposerDraft | undefined): boolean =>
-  !d || (!d.text && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
+  !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
 
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
 export function moveDraft(from: string, to: string): void {
@@ -70,4 +76,27 @@ export function useDraftField<K extends keyof ComposerDraft>(key: string, field:
   keyRef.current = key
   const set = useRef<Dispatch<SetStateAction<ComposerDraft[K]>>>((v) => setDraftField(keyRef.current, field, v)).current
   return [value, set]
+}
+
+// A recalled message is a temporary preview, not the user's draft. Restore the stash
+// before an external review action edits the session, even with two views open.
+const recalls = new Map<string, Set<() => void>>()
+export function bindDraftRecall(key: string, restore: () => void) {
+  const set = recalls.get(key) ?? new Set()
+  set.add(restore)
+  recalls.set(key, set)
+  return () => { set.delete(restore); if (!set.size) recalls.delete(key) }
+}
+export function appendReviewDraft(key: string, text: string) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
+}
+
+// A pending Activity send outlives its popover and can overlap a second view of the same draft.
+const pendingReplies = new Set<string>()
+export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined): Promise<boolean> {
+  if (pendingReplies.has(key)) return false
+  pendingReplies.add(key)
+  try { return (await send()) ?? false }
+  finally { pendingReplies.delete(key) }
 }

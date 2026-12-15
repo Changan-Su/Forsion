@@ -1,3 +1,4 @@
+import { singleColumnKey } from './singleColumnKey'
 import { navigationSig } from './navigationTarget'
 /**
  * 单列 workspace store：桌面 Dockview store(./dockviewStore)的**单列替身**,住在引擎里。
@@ -12,7 +13,7 @@ import { navigationSig } from './navigationTarget'
  */
 import { create } from 'zustand'
 import { routeMiniView } from './miniPanel'
-import { IS_MINI_PANEL, IS_TRANSIENT_MINI_PANEL } from './uiMode'
+import { IS_MINI_PANEL, IS_TRANSIENT_MINI_PANEL, WINDOW_SPACE_ID } from './uiMode'
 import type { ExtendViewPresenter } from './extendView'
 import { nativeExtendTargets } from './nativeExtendView'
 import type { Leaf, ViewLocation, SidebarDefaults } from './types'
@@ -58,14 +59,18 @@ function makeId(type: string, existing: Iterable<string>): string {
  *  同一套语义。不隔离的话:主窗切到 mobile UI 预览时和 mini 卡共用一份存档,两个 realm 各 200ms
  *  节流写同一个键,后写的整份盖掉前一个(Codex 评审抓的 Medium)。同 origin 开两个普通标签页仍共用
  *  —— 那和桌面 LAYOUT_KEY 的天花板一样(没有可区分的窗口 id),不另造。 */
-function scKey(base: string): string {
-  try {
-    const w = new URLSearchParams(location.search).get('window')
-    return w && w !== 'main' ? `${base}_${w}` : base
-  } catch { return base } // node 测试无 location
+const SC_LAYOUT_KEY = contentStorageKey(singleColumnKey('lcl_sc_layout_v1'))
+const SC_NAMED_KEY = contentStorageKey(singleColumnKey('lcl_sc_named_layouts_v1'))
+
+/** Seed a new document from the main window once, using its current layout only if it belongs
+ * to this Space. Subsequent launches restore the document’s own layout. */
+export function seedSingleColumnSpaceWindow(): void {
+  if (!WINDOW_SPACE_ID || readJSON(SC_LAYOUT_KEY)) return
+  const live = readJSON<unknown>(contentStorageKey('lcl_sc_layout_v1'))
+  const named = readJSON<Record<string, unknown>>(contentStorageKey('lcl_sc_named_layouts_v1'))
+  const source = isBlob(live) && live.space === WINDOW_SPACE_ID ? live : named?.[`space:${WINDOW_SPACE_ID}`]
+  if (isBlob(source)) writeJSON(SC_LAYOUT_KEY, { ...source, space: WINDOW_SPACE_ID })
 }
-const SC_LAYOUT_KEY = contentStorageKey(scKey('lcl_sc_layout_v1'))
-const SC_NAMED_KEY = contentStorageKey(scKey('lcl_sc_named_layouts_v1'))
 
 interface SCBlob {
   v: 1
@@ -330,11 +335,18 @@ export function onLeafClose(_fn: (leaf: { id: string; type: string; params: Reco
 export function namedLayoutRestorable(name: string): boolean {
   const b = (readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name]
   if (!isBlob(b)) return false
+  return allViewsRegistered(b)
+}
+function allViewsRegistered(b: SCBlob): boolean {
   const all = [...b.main, ...b.left, ...b.right]
   return knownLeaves(all).length === all.length
 }
-/** 桌面 Space 窗口挂 Dockview 前用;单列壳没有这种窗口。保留导出以满足 barrel。 */
-export function savedLayoutRestorable(): boolean { return true }
+/** Give plugins a chance to register saved tabs before the window restores its layout. */
+export function savedLayoutRestorable(): boolean {
+  const b = readJSON<unknown>(SC_LAYOUT_KEY)
+  return !isBlob(b) || [...b.main, ...b.left, ...b.right].every((leaf) =>
+    !leaf || typeof leaf.type !== 'string' || !!getView(aliasViewType(leaf.type) ?? leaf.type))
+}
 
 interface WS {
   api: null
@@ -370,7 +382,7 @@ interface WS {
   syncPanelState(): void
   refreshTabs(): void
   /** opts.split:单列壳没有分屏,不认(照旧就地打开);签名与 dockviewStore 对齐。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean; sourceId?: string }): Leaf | null
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
   getActiveSideLeaf(side: 'left' | 'right'): Leaf | null
@@ -609,8 +621,16 @@ export const useWorkspace = create<WS>((set, get) => {
       // 可能同步换了 Space(moved):下面一律现读 get()
       const moved = loc === 'main' && !IS_MINI_PANEL && beforeMainOpen?.(type) === true
       const def = getView(type)
+      // A link handoff may have awaited an editor save. Only a deliberate Space redirect
+      // may change its destination. Never replace a different tab that happened to get focus.
+      if (loc === 'main' && opts?.sourceId && !moved && !opts.newTab) {
+        const origin = find(opts.sourceId)
+        if (origin?.loc !== 'main') return null
+        setActive('main', origin.id)
+        return get().navigateLeaf(origin.id, type, params)
+      }
       // singleton 复用(跨桶;reuseKey 语义对齐桌面)
-      if (def?.singleton) {
+      if (def?.singleton && !(opts?.sourceId && opts.newTab)) {
         const reuseKey = params.reuseKey
         const existing = allRecs().find((r) => {
           if (r.type !== type) return false
@@ -641,7 +661,7 @@ export const useWorkspace = create<WS>((set, get) => {
       }
       // 新建 leaf
       const rec: LeafRec = {
-        id: def?.singleton ? type : makeId(type, allRecs().map((r) => r.id)),
+        id: def?.singleton && !find(type) ? type : makeId(type, allRecs().map((r) => r.id)),
         type, loc, params, title: def ? label(def.displayName) : type,
       }
       set((s) => ({ [bucketOf(loc)]: [...s[bucketOf(loc)], rec] } as Partial<WS>))
@@ -719,6 +739,7 @@ export const useWorkspace = create<WS>((set, get) => {
     closeLeaf(id, force) {
       const rec = find(id)
       if (!rec) return
+      if (!force && getView(rec.type)?.closeGuard?.() === false) return // 同桌面版:视图自己拦
       if (rec.type === '__extend') {
         const lease = drawerExtensions[rec.loc as 'left' | 'right']
         lease?.dismiss(); lease?.dispose(); return

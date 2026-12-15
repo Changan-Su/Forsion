@@ -24,10 +24,10 @@
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
-import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
+import { resolveAddonBases } from './adapter'
 import { addonHoldReason, attachAddonStoreHost, startAddonControl, type AddonStoreHost } from './control'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -42,7 +42,7 @@ export function addonCommandEntry<T extends CommandContribution>(pluginId: strin
 
 /**
  * ctx 建好后、register 活性闸循环之前。**每个**插件都过(原插件先起,它那一侧的信号要在那一刻接出来);
- * 是拓展的(带 extends、不在门禁外)再装上 `ctx.base`、收走 `account.request`。关着:什么都不做。
+ * 是拓展的(带 extends、不在门禁外)再装上 `ctx.base` / `ctx.bases`、收走 `account.request`。关着:什么都不做。
  * `plugins` = 此刻的插件表(按别名表把 extends.id 对到原插件的运行身份)。
  */
 export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: EffectScope, plugins: readonly AmadeusPlugin[]): void {
@@ -50,11 +50,12 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
   noteCommandScope(pluginId, scope) // 命令:登记这条命令的那次装载还在不在(第 2 步)
   tapBaseContext(pluginId, ctx, scope)
   const self = plugins.find((p) => p.id === pluginId)
-  const ext = self?.extends?.[0]
-  if (!self || !ext || self.blocked) return
-  const base = pluginDependencyIndex(plugins).get(ext.id)
-  decorateAddonContext(ctx, pluginId, { id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }, scope)
-  registerManifestOverlay(pluginId, base?.id ?? ext.id, self.overlay, scope) // 不写代码的改动(manifest overlay.commands,第 2 步)
+  if (!self || !self.extends?.length || self.blocked) return
+  // 每个原插件一份门面(适配拓展两份,第 2 期第 5 步;两边都装着、都在跑它才起得来,这里按别名表对到运行身份)
+  const bases = resolveAddonBases(self, plugins).map(({ ext, base }) => ({ id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }))
+  decorateAddonContext(ctx, pluginId, bases, scope)
+  // 不写代码的改动(manifest overlay.commands,第 2 步):只有单原插件的拓展有(适配拓展写了 overlay 在门禁就拒了)
+  if (bases.length === 1) registerManifestOverlay(pluginId, bases[0].id, self.overlay, scope)
 }
 
 /** ctx.app.writeFile。关着:原样返回 `write`。 */

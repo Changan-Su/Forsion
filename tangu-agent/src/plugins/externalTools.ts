@@ -41,7 +41,11 @@ export async function callPluginExternalTool(userId:string,name:string,args:Reco
         if(decision.argsOverride)approved={...approved,function:{...approved.function,arguments:JSON.stringify(decision.argsOverride)}};
       }
       runSignal.throwIfAborted();
-      if(decision.action==='reject'){await updateRunStatus(runId,'aborted',{error:'User declined Desktop MCP request'});return {isError:true,result:'The user declined this request.'};}
+      if(decision.action==='reject'){
+        // Schema / preflight rejection is not the user's decision: surface the reason and record a failure.
+        if(decision.invalidArgs){const reason=decision.rejectReason||'Invalid tool arguments.';await updateRunStatus(runId,'failed',{error:`Invalid arguments: ${reason}`});return {isError:true,result:reason};}
+        await updateRunStatus(runId,'aborted',{error:'User declined Desktop MCP request'});return {isError:true,result:'The user declined this request.'};
+      }
       // Plugin disable/removal while approval was open revokes the call.
       if(!pluginExternalTools(userId).some(t=>t.name===name))throw new Error('Plugin tool is no longer available');
       const result=await executeTool(approved,{...context(userId),sessionId,runId,signal:runSignal});

@@ -208,10 +208,12 @@ Common commands:
 | `desktop/` | `npm run dev` | Start the desktop dev environment. |
 | `desktop/` | `npm run typecheck` | Check desktop types. |
 | `desktop/` | `npm test` | Run desktop unit tests. |
+| `desktop/` | `npm run bench:vault` | Measure local vault indexing and link queries on temporary notes. Set `NOTES` and `ROUNDS` to vary the workload. |
 | `desktop/` | `npm run build` | Build the Electron main process, preload and renderer. |
 | `desktop/` | `npm run dist` | Produce an installer for the current platform. |
 | `desktop/` | `node scripts/dmg-layout-preview.cjs` | macOS only. Build a tiny DMG around an empty app shell to check the installer window (background, icon positions) in Finder without a full build. |
 | `desktop/` | `npm run e2e:editor` | Run the Amadeus editor end-to-end tests. |
+| `desktop/` | `npm run e2e:humanhost` | Test the first Human migration with and without existing V2 ownership using real host and engine routes. Set `EXTEND_DIR` for another Extend source checkout and `EXTEND_VERSION=0.10.22` to simulate the loaded version. Use `HUMAN_HOST_NEG=drop-drained`, `ignore-owned` or `skip-fold` to reproduce failures. |
 | `desktop/` | `npm run check:toggle` / `npm run check:toggleenter:electron` | Regress toggle ownership after two Enter presses; build first for the Electron check, which also verifies disk persistence and app restart. |
 
 If an Electron harness hangs at launch with no output and no renderer process, run `sample <electron-pid> 1`. A main thread stuck in `NSAlert runModal` under `promptToIgnorePersistentStateWithCrashHistory:` is macOS asking to reopen windows after the shared dev `Electron.app` crashed. Playwright-launched instances skip that prompt: `electron/main.ts` registers `ApplePersistenceIgnoreState` in memory only. Harnesses spawned without Playwright must set `TANGU_HARNESS_QUIET=1`. `npm run check:persistignore` (add `-- --control` for the negative control) verifies that AppKit reads the key.

@@ -11,7 +11,7 @@
  */
 
 import type { TanguSliceModule } from '../../stores/appStore'
-import { createContext, createElement, type ComponentProps, type ComponentType, type ReactElement } from 'react'
+import { createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
@@ -220,7 +220,16 @@ export interface TanguImportSessionResult {
 }
 export type TanguImportSessionsResult = { ok: true; results: TanguImportSessionResult[] } | { ok: false; error: string; results: TanguImportSessionResult[] }
 
+export interface UsageChatMatch {
+  key: string
+  sessionId: string
+  title: string | null
+  projectKey: string | null
+  projectName: string | null
+}
+
 export interface TanguProbe {
+  usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>
   /** 建 Agent / 导入会话(2026-11-16+):写进**本端**的引擎(桌面 = 本机引擎,手机 / 网页 = 云端)。 */
   createAgent?(input: TanguCreateAgentInput, alive: () => boolean): Promise<TanguCreateAgentResult>
   importSessions?(input: TanguImportSessionsInput, alive: () => boolean): Promise<TanguImportSessionsResult>
@@ -239,6 +248,7 @@ export interface TanguProbe {
   /** 用户的 Agent 名册(给「把某个东西绑给某个 Agent」的选择器用)。可选:旧宿主 / 台架假探针不给 →
    *  插件退回「只认当前会话的 Agent」。 */
   agents?(): TanguAgentInfo[]
+  localPortrait?(slug: string | null): string | undefined
   /** Native roster consumers; separate from the model/Space-only subscription. */
   subscribeAgents?(cb: () => void): () => void
   /** 当前 Space id(`tangu` / `home` / 用户 Space …);无 Space 时 null。 */
@@ -571,11 +581,13 @@ export function readTanguNewChat(): TanguNewChat | null {
   return newChat
 }
 
-/** 工作区侧栏的两种会话模式(核心插件化 2e-5,方案第 5 节 8 号接缝 `registerWorkspaceMode` 的仓内版):轨道(orbits)与
- *  会话列表(sessions)由 Tangu 在激活时交出,宿主的 WorkspaceView 只管放。**宿主内部接缝**。没交 → 这两种模式是空的。 */
+/** 工作区侧栏的会话列表与名册由 Tangu 在激活时交出,宿主的 WorkspaceView 只管放。宿主内部接缝。 */
 export interface TanguSidebarModes {
   Orbits: ComponentType<{ sideFilter?: 'local' | 'cloud' }>
   Sessions: ComponentType<{ sideFilter?: 'local' | 'cloud' }>
+  Agents?: ComponentType
+  /** 自动化下钻的「← 自动化」头;列表体由宿主放进 children(原生列表源 PluginListBody)。 */
+  Automation?: ComponentType<{ children: ReactNode }>
 }
 
 let sidebarModes: TanguSidebarModes | null = null
@@ -614,6 +626,7 @@ export const DeskChromeContext = createContext<DeskChrome | null>(null)
 /** Tangu 的对话视图(核心插件化 2e-7):宿主嵌固定会话的地方(图像工作室、插件聊天 pluginChat、mini 卡片)和
  *  外观预览窗口(#preview)用。Tangu 在激活时交出,**宿主内部接缝**。没交 → 这几处不画对话。 */
 export interface TanguChatViews {
+  OperationPreview?: ComponentType<{ sid: string; run: string; pip: boolean }>
   /** 就是注册成 `chat` 的那个视图;props 同注册视图(leaf + params,嵌固定会话传 followActive: false + sessionId)。 */
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */

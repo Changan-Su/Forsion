@@ -64,6 +64,13 @@ router.post('/agent/plugins/external-tools/call',authMiddleware,async(req:AuthRe
   catch(e:any){if(!res.headersSent)res.status(400).json({detail:e.message});}finally{clearTimeout(timer);}
 });
 
+router.get('/agent/plugins/:id/runtime', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (req.headers['x-forsion-remote']) return res.sendStatus(403);
+  const { pluginRuntime } = await lifecycle();
+  res.set('Cache-Control', 'no-store').json({ runtime: pluginRuntime(String(req.params.id)) });
+});
+
 router.get('/agent/plugins', authMiddleware, async (_req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   try {

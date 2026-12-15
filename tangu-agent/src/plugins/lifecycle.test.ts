@@ -8,7 +8,7 @@
  * 插件把 activate/deactivate 记进 globalThis.__lc,测试直接读。
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync, cpSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, utimesSync, writeFileSync, rmSync, realpathSync, symlinkSync, cpSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -461,6 +461,7 @@ describe('限时、隔离与归属(Codex 10-02)', () => {
     };
     const single = "import fs from 'node:fs'; await import('node:path'); console.log(import.meta.url)";
     expect(probe(single)).toBe(false);
+    expect(probe('module.exports = { activate() {} }', { esm: false })).toBe(true);
     expect(probe("import { a } from /* c */ './h.js'", { files: { 'h.js': 'export const a = 1' } })).toBe(!GRAPH); // 有钩子整图换代
     expect(probe("import { a } from './h.js'", { esm: false, files: { 'h.js': 'exports.a = 1' } })).toBe(true); // 非 module 作用域
     expect(probe("import h from './h.cjs'", { files: { 'h.cjs': 'module.exports = 1' } })).toBe(true);
@@ -616,6 +617,7 @@ describe('捆绑包里的引擎插件:通道归属按发现目录记', () => {
     configureTangu({ host: hostStub, brain: stub, billing: stub, profile: createTanguProfile({ sandboxMode: 'none' }) });
     await h.boot.activateAllPlugins();
     const { channelHub } = await import('../channels/hub.js');
+    expect(h.boot.pluginRuntime('lc-chan')).toMatchObject({ source: 'bundle', slug: 'acme-chat', state: 'active' });
     expect(channelHub.has('lcchan')).toBe(true);
     const st = (await channelHub.statusAll('u1')).find((c) => c.kind === 'lcchan');
     expect(st.plugin.owner).toEqual({ engine: 'lc-chan', bundle: 'acme-chat' });
@@ -667,6 +669,93 @@ describe('捆绑包里的引擎插件:scoped 路由挂在安装目录名下', ()
     } finally {
       await new Promise((r) => server.close(r));
     }
+  });
+});
+
+describe('local market runtime evidence', () => {
+  it('does not count in-flight, failed or disabled activations as loaded', async () => {
+    writePlugin('lc-pending', { hangActivateOnce: true });
+    writePlugin('lc-fail', { throwInActivate: true });
+    const { boot } = await host();
+    const ready = boot.activateAllPlugins();
+    await vi.waitFor(() => expect((globalThis as any).__release['lc-pending']).toBeTypeOf('function'), { timeout: 5000 });
+    expect(boot.pluginRuntime('lc-pending')).toMatchObject({ state: 'pending' });
+    expect(boot.pluginRuntime('lc-pending')).not.toHaveProperty('loadedVersion');
+    (globalThis as any).__release['lc-pending']();
+    await ready;
+    expect(boot.pluginRuntime('lc-fail')).toMatchObject({ state: 'failed' });
+    expect(boot.pluginRuntime('lc-fail')).not.toHaveProperty('loadedVersion');
+    expect(boot.pluginRuntime('lc-pending')).toMatchObject({ state: 'active', loadedVersion: '1.0.0' });
+    await boot.setPluginEnabledLive('lc-pending', false);
+    expect(boot.pluginRuntime('lc-pending')).not.toHaveProperty('loadedVersion');
+    expect(boot.pluginRuntime('absent')).toBeNull();
+  });
+
+  it('compares bytes across equal timestamps and separates manifest-only updates', async () => {
+    const id = 'lc-check';
+    const file = path.join(pluginsRoot, id, 'dist/index.js');
+    writePlugin(id);
+    utimesSync(file, 1000, 1000);
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    const read = () => h.boot.pluginRuntime(id);
+    writePlugin(id, { tag: 'v2' });
+    utimesSync(file, 1000, 1000);
+    expect(read()).toMatchObject({ comparison: 'different', loadedVersion: '1.0.0' });
+    expect(await execTool(h, 'lc_check_tool')).toBe('v1');
+    expect((await h.boot.rescanPlugins()).reloadedIds).toEqual([id]);
+    expect(await execTool(h, 'lc_check_tool')).toBe('v2');
+    expect(read()?.comparison).toBe('same');
+    writePlugin(id, { tag: 'v2', version: '3' });
+    expect(read()).toMatchObject({ comparison: 'manifest', loadedVersion: '1.0.0', diskVersion: '3' });
+    await h.boot.rescanPlugins();
+    expect(read()).toMatchObject({ comparison: 'manifest', loadedVersion: '3' });
+    expect(await execTool(h, 'lc_check_tool')).toBe('v2');
+  });
+
+  it('invalidates same-version static JSON imports even with unchanged size and timestamps', async () => {
+    const id = 'lc-json';
+    writePlugin(id, { relative: true });
+    const dist = path.join(pluginsRoot, id, 'dist');
+    const file = path.join(dist, 'tag.json');
+    writeFileSync(path.join(dist, 'helper.js'), `import tag from './tag.json' with { type: 'json' }; export const helperTag = tag.value;`);
+    const replace = (value: string) => {
+      writeFileSync(file, JSON.stringify({ value }));
+      utimesSync(file, 1000, 1000);
+    };
+    replace('v1');
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    expect(await execTool(h, 'lc_json_tool')).toBe('v1');
+    replace('v2');
+    expect(h.boot.pluginRuntime(id)?.comparison).toBe('different');
+    const scan = await h.boot.rescanPlugins();
+    expect(scan.needsRestart).toBe(!GRAPH);
+    expect(await execTool(h, 'lc_json_tool')).toBe(GRAPH ? 'v2' : 'v1');
+    expect(h.boot.pluginRuntime(id)?.comparison).toBe(GRAPH ? 'same' : 'different');
+  });
+
+  it('retains old code for package resolution changes, clears restart on rollback and fails closed on unreadable scopes', async () => {
+    const id = 'lc-scope';
+    writePlugin(id);
+    const file = path.join(pluginsRoot, id, 'package.json');
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    writeFileSync(file, '{"description":"new","type":"module"}');
+    expect(await h.boot.rescanPlugins()).toMatchObject({ needsRestart: false, reloadedIds: [] });
+    writeFileSync(file, '{"type":"module","imports":{"#a":"./dist/a.js"}}');
+    expect((await h.boot.rescanPlugins()).needsRestart).toBe(true);
+    expect(h.boot.pluginRuntime(id)).toMatchObject({ loadedVersion: '1.0.0', comparison: 'different', needsRestart: true });
+    writePlugin(id, { version: '2', tag: 'v2' });
+    writeFileSync(file, '{"type":"module","exports":"./dist/index.js"}');
+    expect((await h.boot.rescanPlugins()).needsRestart).toBe(true);
+    expect(h.boot.pluginRuntime(id)).toMatchObject({ loadedVersion: '1.0.0', diskVersion: '2' });
+    expect(await execTool(h, 'lc_scope_tool')).toBe('v1');
+    writeFileSync(file, '{');
+    expect(h.boot.pluginRuntime(id)?.comparison).toBe('unknown');
+    writePlugin(id);
+    expect((await h.boot.rescanPlugins()).needsRestart).toBe(false);
+    expect(h.boot.pluginRuntime(id)).toMatchObject({ needsRestart: false, comparison: 'same' });
   });
 });
 
@@ -792,6 +881,10 @@ describe('HTTP 面(routes/plugins.ts)', () => {
       return res.json();
     };
     try {
+      const runtime = await call('GET', '/agent/plugins/lc-dep/runtime');
+      expect(runtime.runtime).toMatchObject({ id: 'lc-dep', slug: 'lc-dep', state: 'active', loadedVersion: '1.0.0' });
+      expect(JSON.stringify(runtime)).not.toContain(tmp);
+      expect((await fetch(base + '/agent/plugins/lc-dep/runtime', { headers: { 'x-forsion-remote': '1' } })).status).toBe(403);
       const list = await call('GET', '/agent/plugins');
       const dep = list.plugins.find((p: any) => p.id === 'lc-dep');
       expect(dep).toMatchObject({ enabled: true, needsRestart: false, active: true, version: '1.0.0', requiresPlugins: [{ id: 'lc-base', minVersion: '1.0.0' }], source: 'folder', tools: ['lc_dep_tool'] });

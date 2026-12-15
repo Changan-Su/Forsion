@@ -1104,6 +1104,26 @@ if (new URLSearchParams(location.search).has('dock')) {
         delete w.tangu!.unitsList
         delete w.tangu!.unitHostStatus
         w.tangu!.unitPublicEntry = true
+        // &entries[=asleep|offline|unlisted|one|fail]:运营方的公共 Unit 名册(window.tangu.unitWebEntries,AccountWebEntrySection)。
+        // 本页假装在第一个入口里(__unitEntryHere:harness.html 不在任何入口路径下);unlisted = 本页不在名册里;one = 只有一个入口;
+        // fail = 名册接口回 500(从没读到过 → 不画)。调用次数记在 window.__entryCalls。
+        const entriesQ = panelQ.get('entries')
+        if (entriesQ !== null) {
+          const home = 'https://app.example.com/web/', other = 'https://other.example.com/web/'
+          const ew = window as unknown as { __unitEntryHere?: string; __entryCalls: number }
+          ew.__unitEntryHere = entriesQ === 'unlisted' ? 'https://elsewhere.example.com/web/' : `${home}deep/link`
+          ew.__entryCalls = 0
+          const rows = [
+            { id: 'home', url: home, name: { zh: '默认', en: 'Default' }, place: { zh: '主站', en: 'Main' }, status: null },
+            { id: 'other', url: other, name: { zh: '另一个入口', en: 'Other entry' }, place: { zh: '远方', en: 'Far' },
+              status: entriesQ === 'asleep' || entriesQ === 'offline' ? entriesQ : 'online' },
+          ]
+          w.tangu!.unitWebEntries = async () => {
+            ew.__entryCalls++
+            if (entriesQ === 'fail') return { status: 500, json: null }
+            return { status: 200, json: { entries: entriesQ === 'one' ? rows.slice(0, 1) : rows } }
+          }
+        }
       }
       // &local[=self|unreadable|failed]:本机多 Unit 的桥桩(window.tangu.localUnits;主进程那半由 e2e:localunits 真跑)。
       // 名册四行:跑着的、没跑的(路径很长,考省略)、找不到的、对不上的。self = 当前进程就是第一行那台文件夹 Unit;
@@ -1242,7 +1262,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   // 模型 / Effort 菜单:真组件裸挂,肉眼/截图核对三行结构与 Max 特效(几何契约由 scripts/model-menu.check.cjs 钉)。
   const modelPillParams = new URLSearchParams(location.search)
   const modelPillMode = modelPillParams.has('dark') ? 'dark' : 'light'
-  if (modelPillParams.has('glass')) applyRealTheme('genesis-glass', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
+  if (modelPillParams.has('glass')) applyRealTheme('genesis-2', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
   else if (modelPillMode === 'dark') {
     document.documentElement.dataset.mode = 'dark'
     document.documentElement.classList.add('dark')
@@ -1766,7 +1786,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   const foldMode = new URLSearchParams(location.search).has('tablefold')
   // ?tablemount&tablewidth:自适应列宽对着真字体复核 —— 主内容就是 autoColumnWidth.test.ts 里那份实测样本
   // (数字多 / 全大写 / 全角标点 / m、w 多),第一格带头像。加 &sysfont 把界面字体换成系统字体
-  // (genesis-glass 主题的那一套)。两套字体下都不许有主内容被截。
+  // (-apple-system / system-ui,macOS 上是 SF)。两套字体下都不许有主内容被截。
   // ⚠️ 一个样本一列:列宽取同列各行的最大值,样本竖着排在一列里,最长的那条会把别的全盖住 ——
   //    负对照实跑过,估算退回旧版照样全绿。
   const widthMode = new URLSearchParams(location.search).has('tablewidth')
@@ -1944,6 +1964,12 @@ if (new URLSearchParams(location.search).has('dock')) {
   </div></LocaleProvider>)
   Object.assign(window, { closeBoard: () => root.render(null) })
   mount()
+} else if (new URLSearchParams(location.search).has('board-shell')) {
+  // 白板文件视图那条路(外壳 B + D 的宿主那半);?board 走的是不传 registerShell 的无外壳路径。见 harness/boardShell.tsx。
+  void import('./harness/boardShell').then(({ installBoardShellHarness, BoardShellHarness }) => {
+    installBoardShellHarness()
+    createRoot(document.getElementById('root')!).render(<LocaleProvider><BoardShellHarness /></LocaleProvider>)
+  })
 } else if (new URLSearchParams(location.search).has('board')) {
   // 真 LocaleProvider:没有它 useI18n 恒回中文,英文界面的排版量不到(check:boardlive L31)
   createRoot(document.getElementById('root')!).render(<LocaleProvider><BoardHarness /></LocaleProvider>)
@@ -2417,6 +2443,39 @@ if (new URLSearchParams(location.search).has('dock')) {
     })
     void usePageStore.getState().refreshStructure()
   }
+  // `&udraw[=<JSON>]`:笔记里的白板卡片要的画板面(scripts/board-embed-card.check.cjs)。内存里的 `.excalidraw.md`:
+  // 不带值 = 一块 `Board.excalidraw.md`(两个框 + 一个椭圆);带值 = `{ "<路径>": <场景对象> }`。`![[x.excalidraw]]` 照 Obsidian
+  // 惯例补 `.md` 解析。写回进 `__upage.drawWrites`({path, source, at})并更新内存文件。
+  // ⚠️ 只在这个开关下设 vaultRoot:别的 ?upage 仪器依赖它为空(双链一律未解析是它们的基线)。
+  const drawings = new Map<string, string>()
+  const drawWrites: Array<{ path: string; source: string; at: number }> = []
+  const udraw = new URLSearchParams(location.search).get('udraw')
+  if (udraw != null) {
+    const el = (id: string, o: Record<string, unknown>): Record<string, unknown> => ({
+      id, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 1,
+      opacity: 100, groupIds: [], frameId: null, seed: id.length * 97, version: 1, versionNonce: 1, isDeleted: false, boundElements: null,
+      updated: 1, link: null, locked: false, roundness: null, ...o,
+    })
+    const sample = { type: 'excalidraw', version: 2, source: 'harness', appState: { viewBackgroundColor: '#ffffff' }, elements: [
+      el('box-a', { type: 'rectangle', x: 0, y: 0, width: 260, height: 140, backgroundColor: '#a5d8ff' }),
+      el('box-b', { type: 'rectangle', x: 380, y: 40, width: 220, height: 120, backgroundColor: '#b2f2bb' }),
+      el('oval-c', { type: 'ellipse', x: 160, y: 220, width: 300, height: 120, backgroundColor: '#ffec99' }),
+    ] }
+    const seeded = udraw ? (JSON.parse(udraw) as Record<string, unknown>) : { 'Board.excalidraw.md': sample }
+    for (const [p, sc] of Object.entries(seeded)) drawings.set(p, blankDrawing(JSON.stringify(sc)))
+    const resolve = (ref: string): string | null => (drawings.has(ref) ? ref : drawings.has(`${ref}.md`) ? `${ref}.md` : null)
+    Object.assign(window.amadeus!, {
+      readDrawing: async (_page: string, ref: string) => {
+        const p = resolve(ref)
+        return p ? { status: 'ok', path: p, source: drawings.get(p)! } : { status: 'missing' }
+      },
+      writeDrawing: async (p: string, source: string) => {
+        drawings.set(p, source)
+        drawWrites.push({ path: p, source, at: Date.now() })
+      },
+    })
+    usePageStore.setState({ vaultRoot: '/harness', status: 'ready' })
+  }
   // 生产里 activeNotePath 由编辑器 leaf 写(v4 不设 activePage,只读面板与插件块表面全靠它取路径)。
   // 台架站它的位 —— 不写的话块表面在 ?upage 下恒报「没打开笔记」,仪器验的就成了另一回事。
   usePageStore.getState().setActiveNotePath('Unified.md')
@@ -2428,6 +2487,9 @@ if (new URLSearchParams(location.search).has('dock')) {
   ;(window as unknown as { __upage: unknown }).__upage = {
     vault,
     writes,
+    /** `&udraw`:内存画板文件与写回记录。 */
+    drawings,
+    drawWrites,
     casRejects,
     history,
     /** `&utp`:进了回收站的路径(按顺序)。 */

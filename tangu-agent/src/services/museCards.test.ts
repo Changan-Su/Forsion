@@ -24,7 +24,7 @@ const h = vi.hoisted(() => ({
 vi.mock('../core/db.js', async () => {
   const { default: Database } = await import('better-sqlite3');
   h.db = new Database(':memory:');
-  h.db.exec(`CREATE TABLE inbox_messages (id TEXT, user_id TEXT, title TEXT, body TEXT, sender_kind TEXT, sender_id TEXT, thread TEXT, attachments TEXT, expires_at TEXT, read_at TEXT, broadcast_kind TEXT, archived_at TEXT, deleted_at TEXT, deliver_at TEXT)`);
+  h.db.exec(`CREATE TABLE inbox_messages (id TEXT, user_id TEXT, title TEXT, body TEXT, sender_kind TEXT, sender_id TEXT, thread TEXT, attachments TEXT, expires_at TEXT, read_at TEXT, read_by TEXT, broadcast_kind TEXT, archived_at TEXT, deleted_at TEXT, deliver_at TEXT, origin_broadcast_id TEXT)`);
   h.db.exec(`CREATE TABLE chat_sessions (id TEXT, user_id TEXT)`);
   h.db.exec(`CREATE TABLE chat_messages (id TEXT, session_id TEXT, content TEXT, origin TEXT)`);
   h.db.exec(`CREATE TABLE muse_cards (id TEXT PRIMARY KEY, user_id TEXT, kind TEXT, target_key TEXT, payload TEXT, status TEXT DEFAULT 'pending', result TEXT, created_at BIGINT, decided_at BIGINT)`);
@@ -61,7 +61,7 @@ vi.mock('./museTriggers.js', () => ({
   upsertTrigger: async (v: any, _id: unknown, opts: any) => { if (h.upsert instanceof Error) throw h.upsert; h.upserts.push({ v, opts }); return h.upsert; },
 }));
 
-import { applyOnboardingIntro, cleanFocusText, decideMuseCard, getMuseCard, inboxAskBlocked, inboxListBlocked, inboxHint, listMuseCards, pickMuseSettings, postIntroCard, postMuseCard, postSummaryCard, proposalStats, recommendBlocked, recommendHint, recordMessageFeedback } from './museCards.js';
+import { applyOnboardingIntro, cleanFocusText, decideMuseCard, getMuseCard, inboxAskBlocked, inboxListBlocked, inboxListItems, inboxHint, listMuseCards, pickMuseSettings, postIntroCard, postMuseCard, postSummaryCard, proposalStats, recommendBlocked, recommendHint, recordMessageFeedback } from './museCards.js';
 
 const DAY = 86_400_000;
 const plugin = (id = 'better-pdf') => ({ kind: 'plugin' as const, key: `plugin:${id}`, payload: { item: { id, name: 'Better PDF' } }, text: '你这周开了 9 份 PDF。' });
@@ -159,8 +159,15 @@ describe('decideMuseCard', () => {
 
 describe('收件箱卡', () => {
   const ask = () => postMuseCard('u', { kind: 'inbox-ask', key: 'inbox-ask:muse', payload: { category: 'muse', question: '这类以后帮你直接标已读？' }, text: '这类以后帮你直接标已读？' });
-  const mail = (id: string, m: Record<string, unknown> = {}) => h.db.prepare(`INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, attachments) VALUES (?, 'u', ?, ?, ?, ?, ?)`)
-    .run(id, id, '', m.kind ?? 'agent', m.sender ?? 'muse', m.attachments ?? null);
+  const mail = (id: string, m: Record<string, unknown> = {}) => h.db.prepare(`INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, attachments, thread, expires_at, read_at, origin_broadcast_id) VALUES (?, 'u', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, id, '', m.kind ?? 'agent', m.sender ?? 'muse', m.attachments ?? null, m.thread ?? null, m.expires ?? null, m.read ?? null, m.broadcast ?? null);
+  const unclaimed = JSON.stringify({ items: [{}], claimed: false });
+  const feedback = (id: string) => mail(id, { kind: 'server', sender: 'forsion', thread: '{"kind":"feedback","ticketId":"t"}' });
+  const readAt = (id: string) => h.db.prepare('SELECT read_at, read_by FROM inbox_messages WHERE id = ?').get(id);
+  /** 直接落一张清单卡(跳过私聊),created_at 可往前拨。 */
+  const listed = (ids: string[], at = Date.now(), status = 'done') => h.db.prepare(`INSERT INTO muse_cards (id, user_id, kind, target_key, payload, status, created_at) VALUES (?, 'u', 'inbox-list', 'inbox-list', ?, ?, ?)`)
+    .run(`c-${Math.random()}`, JSON.stringify({ items: ids.map((id) => ({ id })) }), status, at);
+  const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
   beforeEach(() => { h.db.exec('DELETE FROM inbox_messages'); });
 
   it('问一次:只能问点头过才能自动标的类别;问过、答过都不再问', async () => {
@@ -210,6 +217,105 @@ describe('收件箱卡', () => {
     expect(hint).toContain('inbox_list');
     expect(await inboxHint('u', { ...h.muse, inboxIgnored: ['muse', 'reward'] })).toBe('');
     expect(await inboxHint('u', { ...h.muse, inboxAutoRead: ['muse'] })).toContain('mark muse mail as read');
+  });
+  it('12-06 按信去重:进过清单的信(不管那张卡点了什么)不再进下一张,也不再计进简报', async () => {
+    feedback('refund-like'); feedback('fresh');
+    listed(['refund-like'], Date.now() - 5 * DAY, 'done'); // 五天前提过、用户点了「知道了」以外的任何结局
+    const items = await inboxListItems('u', [{ id: 'refund-like', note: '再提一次' }, { id: 'fresh', note: '新的' }]);
+    expect(items.map((i) => i.id)).toEqual(['fresh']);
+    expect(items.listed).toBe(1);
+    const only = await inboxListItems('u', [{ id: 'refund-like' }]);
+    expect(only).toHaveLength(0);
+    expect(only.listed).toBe(1);
+    // 简报:只剩没提过的那封计数;都提过就整段不出现(没有由头再提)
+    expect(await inboxHint('u', h.muse)).toContain('Unread: feedback 1');
+    listed(['fresh'], Date.now() - 2 * DAY, 'pending');
+    expect(await inboxHint('u', h.muse)).not.toContain('feedback');
+  });
+  it('还挂着的清单卡里的信也算提过;已读的、已归档的本来就不提', async () => {
+    feedback('a');
+    listed(['a'], Date.now() - 2 * DAY, 'pending');
+    expect(await inboxListItems('u', [{ id: 'a' }])).toHaveLength(0);
+  });
+  it('没领的奖励:到期前最后 24 小时、这段时间还没提过,能再提一次;提过就不再提', async () => {
+    const now = Date.now();
+    mail('rw', { kind: 'server', sender: 'forsion', attachments: JSON.stringify({ items: [{}], claimed: false }), expires: utc(now + 10 * 3_600_000) });
+    listed(['rw'], now - 3 * DAY);
+    expect((await inboxListItems('u', [{ id: 'rw' }], now)).map((i) => i.id)).toEqual(['rw']);
+    expect(await inboxHint('u', h.muse, now)).toContain('reward 1');
+    listed(['rw'], now - 3_600_000); // 最后一天里提过了
+    expect(await inboxListItems('u', [{ id: 'rw' }], now)).toHaveLength(0);
+    // 离到期还早:提过就不提
+    mail('rw2', { kind: 'server', sender: 'forsion', attachments: JSON.stringify({ items: [{}], claimed: false }), expires: utc(now + 5 * DAY) });
+    listed(['rw2'], now - 3 * DAY);
+    expect(await inboxListItems('u', [{ id: 'rw2' }], now)).toHaveLength(0);
+  });
+  it('退款 / 会员 / 商业版群聊这类带 thread 的告知信不进清单,也不触发清单规矩', async () => {
+    mail('refund', { kind: 'server', sender: 'forsion', thread: '{"kind":"subscription","subscriptionId":"s"}' });
+    mail('biz', { kind: 'server', sender: 'forsion', thread: '{"kind":"business","orgId":"o"}' });
+    expect(await inboxListItems('u', [{ id: 'refund' }, { id: 'biz' }])).toHaveLength(0);
+    const hint = await inboxHint('u', h.muse);
+    expect(hint).toContain('official 2');
+    expect(hint).not.toContain('inbox_list');
+  });
+  it('今天发过清单:简报改说「留到下一张、别在纯文字里提」,不再催发卡', async () => {
+    feedback('a'); feedback('b');
+    await postMuseCard('u', { kind: 'inbox-list', key: 'inbox-list', payload: { items: [{ id: 'a' }] }, text: 'x' });
+    const hint = await inboxHint('u', h.muse);
+    expect(hint).toContain('Unread: feedback 1');
+    expect(hint).toMatch(/already sent an inbox list.*not bring it up in a plain message/);
+    expect(hint).not.toContain('card {type:"inbox_list"');
+  });
+  it('「知道了」:卡上没处理的信一并标已读(算用户自己读的),处理过的、早就读过的不动', async () => {
+    feedback('a'); feedback('b'); mail('c', { read: '2026-12-01 00:00:00' }); feedback('other');
+    const r = await postMuseCard('u', { kind: 'inbox-list', key: 'inbox-list', payload: { items: [{ id: 'a' }, { id: 'b', handled: true }, { id: 'c' }] }, text: 'x' });
+    if (!r.ok) throw new Error('x');
+    expect(await decideMuseCard('u', r.id, 'ack')).toMatchObject({ ok: true });
+    expect(readAt('a').read_at).toBeTruthy();
+    expect(readAt('a').read_by).toBeNull();
+    expect(readAt('b').read_at).toBeNull(); // 逐条处理过的(打开 / 领取)由那条路径负责
+    expect(readAt('c').read_at).toBe('2026-12-01 00:00:00');
+    expect(readAt('other').read_at).toBeNull();
+    expect(h.logs.at(-1)).toMatch(/acknowledged.*do not bring them up again/);
+  });
+  it('「知道了」不标没领的奖励(它还要靠到期前最后一天那次提醒)', async () => {
+    mail('rw', { kind: 'server', sender: 'forsion', attachments: unclaimed }); feedback('f');
+    const r = await postMuseCard('u', { kind: 'inbox-list', key: 'inbox-list', payload: { items: [{ id: 'rw', claimable: true }, { id: 'f' }] }, text: 'x' });
+    if (!r.ok) throw new Error('x');
+    await decideMuseCard('u', r.id, 'ack');
+    expect(readAt('rw').read_at).toBeNull();
+    expect(readAt('f').read_at).toBeTruthy();
+  });
+  it('「知道了」标信失败:卡放回待处理、报错,不在日志里说标了', async () => {
+    feedback('f');
+    const r = await postMuseCard('u', { kind: 'inbox-list', key: 'inbox-list', payload: { items: [{ id: 'f' }] }, text: 'x' });
+    if (!r.ok) throw new Error('x');
+    h.db.exec('ALTER TABLE inbox_messages RENAME TO inbox_gone');
+    try {
+      await expect(decideMuseCard('u', r.id, 'ack')).rejects.toThrow();
+    } finally { h.db.exec('ALTER TABLE inbox_gone RENAME TO inbox_messages'); }
+    expect((await getMuseCard('u', r.id))?.status).toBe('pending');
+    expect(h.logs.some((l) => /acknowledged/.test(l))).toBe(false);
+    expect(await decideMuseCard('u', r.id, 'ack')).toMatchObject({ ok: true });
+    expect(readAt('f').read_at).toBeTruthy();
+  });
+  it('升级前进过清单的退款信(现在算 official)也算提过,不进简报', async () => {
+    mail('refund', { kind: 'server', sender: 'forsion', thread: '{"kind":"subscription"}' });
+    expect(await inboxHint('u', h.muse)).toContain('official 1');
+    listed(['refund'], Date.now() - 3 * DAY);
+    expect(await inboxHint('u', h.muse)).toBe('');
+  });
+  it('清单条目带 broadcastId(Extend 接管收件箱时界面按它找云端那份)', async () => {
+    mail('fb', { kind: 'server', sender: 'forsion', thread: '{"kind":"feedback"}', broadcast: 'b-123' });
+    expect((await inboxListItems('u', [{ id: 'fb' }]))[0]).toMatchObject({ id: 'fb', broadcastId: 'b-123' });
+  });
+  it('连通道只看最近一张清单:更早一张还挂着、最近一张处理过 → 不提', async () => {
+    feedback('x');
+    listed(['old'], Date.now() - 5 * DAY, 'pending');
+    listed(['newer'], Date.now() - 3 * DAY, 'done');
+    expect(await inboxHint('u', h.muse)).not.toContain('channel');
+    listed(['newest'], Date.now() - 2 * DAY - 1000, 'pending');
+    expect(await inboxHint('u', h.muse)).toContain('card {type:"channel"}');
   });
   it('清单挂了两天没人理,简报才提连通道;提过不再提', async () => {
     mail('r', { kind: 'server', sender: null, attachments: JSON.stringify({ items: [{}], claimed: false }) });

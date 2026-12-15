@@ -1,3 +1,9 @@
+import { DatabaseDirectory } from './DatabaseDirectory'
+import { useWorkspace } from '@lcl/engine'
+import { CombinedView } from './CombinedView'
+import { basePair } from './combinedRows'
+import { InDashboardCard, useDatabaseCore } from '../../plugins/databaseCore'
+import { propagateDbViewRename } from '../../lib/dbViewRename'
 import { fileReferenceKey } from '../../store/fileIdentity'
 /** Database 嵌入(![[xxx.db]]):Notion 式可编辑表格,数据存 vault 内独立 .db JSON 文件。
  *  数据经 dbStore 按 ref 共享 → 同一 db 的多处嵌入(同页多块/多标签)实时互通、写穿防抖落盘。
@@ -12,6 +18,9 @@ import {
   dbId,
   sortsOf,
   viewsOf,
+  resolveViewSelector,
+  selectorForView,
+  patchDbView,
   type CellValue,
   type ColumnType,
   type DbColumn,
@@ -24,8 +33,8 @@ import {
   type DbViewType,
 } from '@amadeus-shared/db/schema'
 import { FILTER_OPS, OP_LABEL, STAT_LABEL, UNARY_OPS, applyFilters, applySorts, computeStat, statOptionsFor } from '@amadeus-shared/db/viewQuery'
-import { evalRowFormulas, todayStr } from '@amadeus-shared/db/formula'
-import { computeRowLookups, isBackLookup } from '@amadeus-shared/db/lookup'
+import { evalRowFormulas, renameColumnAndFormulas, todayStr } from '@amadeus-shared/db/formula'
+import { computeRowsLookups, isBackLookup } from '@amadeus-shared/db/lookup'
 import { backLinkEdit, backLinkSet, isLinksProjection, projectionIssue } from '@amadeus-shared/db/backlink'
 import { orderColumns } from '@amadeus-shared/db/viewCols'
 import { formatNumber, hasNumberFormat, PRECISION_MAX, PRECISION_MIN } from '@amadeus-shared/db/numberFormat'
@@ -92,6 +101,10 @@ import { firstBodyImage } from './galleryCover'
 import { resolveFileLink } from '../../lib/vaultFiles'
 
 registerMessages({
+  'dbembed.directory': { zh: '切换多维表与视图', en: 'Open database view' },
+  'dbembed.v3': { zh: '文件将升级至 v3，旧版无法打开', en: 'Upgrades file to v3. Older clients cannot open it.' },
+  'dbembed.combined': { zh: '组合视图', en: 'Combined view' },
+  'dbembed.inactive': { zh: '请启用多维表组合视图插件', en: 'Enable the combined database views plugin' },
   // 列类型 / 视图类型 / 聚合:模块级表只存**键**,文案在渲染时求值(写死字面量会冻在模块加载那一刻)
   'dbembed.type.text': { zh: '文本', en: 'Text' },
   'dbembed.type.number': { zh: '数字', en: 'Number' },
@@ -126,6 +139,7 @@ registerMessages({
   'dbembed.chartAgg.avg': { zh: '平均', en: 'Average' },
   // 加载 / 损坏态
   'dbembed.loading': { zh: '读取多维表…', en: 'Loading database…' },
+  'dbembed.renaming': { zh: '正在重命名多维表…', en: 'Renaming database…' },
   'dbembed.missing': { zh: '多维表文件缺失：', en: 'Database file is missing: ' },
   'dbembed.retry': { zh: '重试', en: 'Retry' },
   'dbembed.corrupt': { zh: '多维表文件已损坏，已进入只读保护。', en: 'This database file is corrupted — it is now read-only.' },
@@ -569,10 +583,12 @@ function StoreDatabaseEmbed({ target, pagePath, initialView, onViewChange, ...su
   const entry = useDbStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   // gen:缓存被整片作废(切库 / 启动时 vault 落地)后重读 —— 见 dbStore 的 gen 注释。
   const gen = useDbStore((s) => s.gen)
+  const renaming = useDbStore((s) => !!entry?.path && s.renaming.has(entry.path))
   useEffect(() => {
     void useDbStore.getState().load(pagePath, target)
   }, [pagePath, target, gen])
 
+  if (renaming) return <div className="amx-db amx-db-state">{t('dbembed.renaming')}</div>
   if (!entry || entry.status === 'loading') {
     return <div className="amx-db amx-db-state">{t('dbembed.loading')}</div>
   }
@@ -638,6 +654,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     if (localMode) setLocal((prev) => mergeIncoming(dbProp, prev, prevProp))
   }
   const db = localMode ? local : dbProp
+  const [directory, setDirectory] = useState(false)
   const [pop, setPop] = useState<Pop | null>(null)
   const tableRef = useRef<HTMLDivElement>(null)
   const scopedPages = useScopedPageStore()
@@ -677,17 +694,35 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
 
   // 视图:激活项是本嵌入的局部态(同 db 多处嵌入各看各的,切 tab 不写盘);视图定义存 .db。
   // 激活视图初值:从嵌入语法的视图名(initialView)按名字解析;找不到=null(回退首个视图)。
-  const [viewId, setViewId] = useState<string | null>(() => viewsOf(db).find((v) => v.name === initialView)?.id ?? null)
+  const [viewId, setViewId] = useState<string | null>(() => resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
   // External embed changes (including undo) update the view without remounting its React root.
   useEffect(() => {
-    setViewId(viewsOf(db).find((candidate) => candidate.name === initialView)?.id ?? null)
+    setViewId(resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
     // View/data edits must not reset a local tab selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialView])
   const views = viewsOf(db)
+  const selected = resolveViewSelector(views, initialView)
+  const upgraded = selected && initialView && selected.previousNames?.includes(initialView) ? selectorForView(views, selected) : undefined
+  useEffect(() => {
+    if (!localMode && upgraded && upgraded !== initialView) onViewChange?.(upgraded)
+  }, [localMode, initialView, upgraded, onViewChange])
   const view = views.find((v) => v.id === viewId) ?? views[0]
+  const inCard = useContext(InDashboardCard)
+  const databaseCore = useDatabaseCore(state => state.context)
+  const combined = view.type === 'combined' && !memory
+  const addCombined = () => {
+    if (localMode || !databaseCore) return
+    const title = t('dbembed.combined')
+    let name = title
+    for (let i = 2; views.some(v => v.name === name); i++) name = title + ' ' + i
+    const next: DbView = { id: dbId(), name, type: 'combined', combined: basePair }
+    m(d => ({ ...d, views: [...viewsOf(d), next] }))
+    pickView(next)
+    setPop(null)
+  }
   // 用户显式切/建视图:置激活 + 把视图名回写进笔记的嵌入块 md(持久化,每处嵌入各记各的)。
-  const pickView = (v: DbView): void => { setViewId(v.id); onViewChange?.(v.name) }
+  const pickView = (v: DbView): void => { setViewId(v.id); onViewChange?.(selectorForView(views.some(existing => existing.id === v.id) ? views : [...views, v], v)) }
   const addView = (type: DbViewType): void => {
     if (readOnly) return
     const v: DbView = { id: dbId(), name: t(VIEW_META[type].labelKey), type }
@@ -701,14 +736,21 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     let name = baseName
     let suffix = 2
     while (views.some((candidate) => candidate.name === name)) name = `${baseName} ${suffix++}`
-    const copy: DbView = { ...structuredClone(source), id: dbId(), name }
+    const copy: DbView = { ...structuredClone(source), previousNames: undefined, id: dbId(), name }
     m((d) => ({ ...d, views: [...viewsOf(d), copy] }))
     pickView(copy)
     setPop(null)
   }
   const patchView = (id: string, patch: Partial<DbView>): void => {
-    m((d) => ({ ...d, views: viewsOf(d).map((v) => (v.id === id ? { ...v, ...patch } : v)) }))
-    if (id === view.id && patch.name) onViewChange?.(patch.name) // 改名活动视图 → 同步嵌入引用,免下次重挂失配
+    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, patch) }))
+    const previous = views.find(v => v.id === id)
+    if (!patch.name || !previous || previous.name === patch.name) return
+    const updated = patchDbView(views, id, patch)
+    const selector = selectorForView(updated, updated.find(v => v.id === id)!)
+    if (id === view.id) onViewChange?.(selector)
+    if (!localMode && vault && resolveViewSelector(views, previous.name)?.id === id) {
+      void propagateDbViewRename(vault, dbPath, id, previous.name)
+    }
   }
   const delView = (id: string): void => {
     if (readOnly) return
@@ -749,13 +791,13 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     const d = refDbs[refPaths.indexOf(col.refDb)]
     return d ? { path: col.refDb, db: d } : null
   }
-  /** 按路径取目标库(computeRowLookups 的 getDb 契约;未收进 refPaths / 未加载 → null)。 */
+  /** 按路径取目标库(computeRowsLookups 的 getDb 契约;未收进 refPaths / 未加载 → null)。 */
   const refDbByPath = (p: string): DbFile | null => {
     const i = refPaths.indexOf(p)
     return i < 0 ? null : (refDbs[i] ?? null)
   }
 
-  const isTableLike = !['list', 'kanban', 'calendar', 'gallery', 'chart', 'form', 'gantt'].includes(view.type)
+  const isTableLike = !combined && !['list', 'kanban', 'calendar', 'gallery', 'chart', 'form', 'gantt'].includes(view.type)
   // 层级树(2.9):view.treeCol 指本表的自指关联列时,表格体按父子缩进渲染。判据单源在 rowLink.resolveTreeCol
   // (列还在且仍是 rowlink+refDb 指回本表);按 db.columns 解析而不是 visCols —— 把父列隐藏只看缩进是常见用法。
   const treeCol = isTableLike ? resolveTreeCol(db.columns, view.treeCol, [dbPath, dbRef]) : null
@@ -924,9 +966,9 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     if (isNoteView && col.type !== 'page' && name !== col.id) {
       if (db.columns.some((c) => c.id === name)) return // 目标键已是某列,避免撞键覆盖 + 重复列 id
       void nv().renameProp(noteFolder as string, col.id, name)
-      m((d) => ({ ...d, columns: d.columns.map((c) => (c.id === col.id ? { ...c, id: name, name } : c)) }))
+      m((d) => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name, name) }))
     } else {
-      patchCol(col.id, { name })
+      m(d => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name) }))
     }
   }
   /**
@@ -1113,8 +1155,9 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     if (!lookupCols.length && !db.columns.some((c) => c.type === 'formula')) return baseRows
     // 正向/多值/反向三种 lookup 都在 shared/db/lookup.ts(引擎物化同一份);这里只负责喂目标库。
     const opts = { today: dayKey }
-    return baseRows.map((r) => {
-      const cells = { ...r.cells, ...computeRowLookups(db, r, refDbByPath, opts) }
+    const lookups = lookupCols.length ? computeRowsLookups(db, baseRows, refDbByPath, opts) : null
+    return baseRows.map((r, i) => {
+      const cells = { ...r.cells, ...lookups?.[i] }
       return { ...r, cells: { ...cells, ...evalRowFormulas(db.columns, cells, opts) } }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refDbByPath 只依赖 refPaths/refDbs(已在列)
@@ -1427,7 +1470,16 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
       {/* hideHead:插件面板自己有标题栏,再顶一行库名 + 行数只是重复(筛选/搜索/视图菜单照留,那才是用原生表的理由)。 */}
       {!hideHead && (
       <div className="amx-db-head">
-        <span className="amx-db-headicon" aria-hidden>{isNoteView ? <DatabaseListViewIcon /> : <DatabaseTableViewIcon />}</span>
+        {databaseCore && !memory && !readOnly ? (
+          <button className="amx-db-linkbtn" title={t('dbembed.directory')} aria-label={t('dbembed.directory')} onClick={() => setDirectory(true)}>
+            {isNoteView ? <DatabaseListViewIcon /> : <DatabaseTableViewIcon />} ▾
+          </button>
+        ) : <span className="amx-db-headicon" aria-hidden>{isNoteView ? <DatabaseListViewIcon /> : <DatabaseTableViewIcon />}</span>}
+        {directory && databaseCore && <DatabaseDirectory current={dbPath} close={() => setDirectory(false)}
+          choose={(path, target, selector) => {
+            if (path === dbPath) pickView(target)
+            else useWorkspace.getState().openView('amadeus-db', { dbPath: path, view: selector }, 'main', { newTab: true })
+          }}/>}
         <input
           className="amx-db-name"
           value={db.name}
@@ -1442,7 +1494,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
             <FolderIcon /> {noteFolder || t('dbembed.wholeVault')}
           </button>
         )}
-        <span className="amx-db-count">{t('dbembed.rowCount', { n: displayRows.length })}</span>
+        {!combined && <span className="amx-db-count">{t('dbembed.rowCount', { n: displayRows.length })}</span>}
       </div>
       )}
 
@@ -1461,7 +1513,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
             onContextMenu={(e) => { e.preventDefault(); pickView(v); openPop(e, { kind: 'viewmenu', viewId: v.id }) }}
             title={v.id === view.id ? t('dbembed.viewTabHint') : v.name}
           >
-            {viewMeta(v.type).icon}
+            {v.type === 'combined' ? dbIcon('kanban') : viewMeta(v.type).icon}
             <span>{v.name}</span>
           </button>
         ))}
@@ -1471,7 +1523,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
           </button>
         )}
         </div>
-        <div className="amx-db-viewtools">
+        {!combined && <div className="amx-db-viewtools">
         <button
           className="amx-db-filterbtn"
           data-on={(view.filters?.length ?? 0) > 0 || undefined}
@@ -1504,11 +1556,25 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
         <button className="amx-db-iconbtn" onClick={(e) => openPop(e, { kind: 'viewmenu', viewId: view.id })} title={t('dbembed.viewSettings')} aria-label="view settings"><Settings2 size={15} /></button>
         {/* 表单视图没有通用「新建」:直接 addRow() 会绕过表单的必填与默认值,建行只走 FormBody 的提交(Codex 评审抓的) */}
         {view.type !== 'form' && !readOnly && <button className="amx-db-newbtn" onClick={() => addRow()} title={t('dbembed.new')}><Plus size={14} /> {t('dbembed.new')}</button>}
-        </div>
+        </div>}
       </div>
       )}
 
-      {db.columns.length === 0 ? (
+      {combined ? databaseCore ? (
+        <CombinedView key={JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
+          self={{ path: dbPath, name: db.name, kind: isNoteView ? 'notes' : 'table',
+            columns: db.columns.map(c => ({ ...c, base: resolveBaseType(c.type) })),
+            rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })) }}
+          reference={'![[' + dbPath + '|' + selectorForView(views, view) + ']]'}
+          embedded={pagePath !== dbPath || inCard}
+          spec={view.combined ?? basePair}
+          save={localMode ? undefined : patch => m(d => ({ ...d, views: viewsOf(d).map(v =>
+            v.id === view.id && v.type === 'combined' ? { ...v, combined: { ...(v.combined ?? basePair), ...patch } } : v) }))}
+          open={rowId => {
+            const r = tableRef.current?.getBoundingClientRect()
+            setPop({ kind: 'row', rowId, x: r?.left ?? 0, y: r?.top ?? 0 })
+          }} />
+      ) : <div className="amx-db-state">{t('dbembed.inactive')}</div> : db.columns.length === 0 ? (
         <div className="amx-db-state">
           {t('dbembed.noColumns')}
           {!readOnly && <button className="amx-db-linkbtn" onClick={addCol}>{t('dbembed.addColumn')}</button>}
@@ -1982,6 +2048,10 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
         <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
           <div className="amx-db-pop-sec">{t('dbembed.addView')}</div>
           <div className="amx-db-pop-list">
+            {databaseCore && !localMode && <button className="amx-db-opt" onClick={addCombined}>
+              <span className="amx-db-th-icon">{dbIcon('kanban')}</span>
+              <span>{t('dbembed.combined')}{db.version < 3 && <small className="cv-version">{t('dbembed.v3')}</small>}</span>
+            </button>}
             {(Object.keys(VIEW_META) as DbViewType[]).map((vt) => (
               <button key={vt} className="amx-db-opt" onClick={() => addView(vt)}>
                 <span className="amx-db-th-icon" aria-hidden>{VIEW_META[vt].icon}</span>
@@ -3352,6 +3422,7 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
         onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
       />
       )}
+      {view.type !== 'combined' && <>
       {['table', 'list'].includes(view.type) && <>
         <div className="amx-db-pop-sec">{t('dbembed.layout')}</div>
         <div className="amx-db-pop-list">
@@ -3567,6 +3638,7 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
       </div>
       <button className="amx-db-opt" onClick={onOpenFilters}>{dbIcon('filter')}{t('dbembed.filterMore')}{(view.filters?.length ?? 0) > 0 && <span className="amx-db-opt-check">{view.filters!.length}</span>}</button>
       {!readOnly && <button className="amx-db-opt" onClick={onOpenCalendar}>{dbIcon('calendar')}{calendarActive ? t('dbembed.calendarSettings') : t('dbembed.addToCalendar')}</button>}
+      </>}
       {!readOnly && <button className="amx-db-opt" onClick={onDuplicate}>{dbIcon('duplicate')}{t('dbembed.duplicateView')}</button>}
       {onDelete ? (
         <button className="amx-db-opt amx-db-opt-danger" onClick={onDelete}>{dbIcon('delete')}{t('dbembed.deleteView')}</button>

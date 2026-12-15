@@ -291,6 +291,8 @@ OUT=/absolute/out npm run emu:nativeshell   # ONLY=tabs,prompt 只跑子集
    于是两级导航、列表层、让位都按真机那样生效。逐屏量尺寸并截图（`OUT=` 指定目录，`ONLY=home,tangu-list` 只跑几屏，`THEME=dark`）。
    收件箱也在里面（`inbox-list` / `inbox-swipe` / `inbox-search` / `inbox-open` / `inbox-reward`：手机版式的列表、左滑出已读 / 归档 / 删除、搜索、信、带领取条件的奖励信；信是按手机本地收件箱的存法种进去的）。
    收件箱走的是宿主的列表源,所以这几屏也就是「平铺的列表源在手机上怎么画」的验收。
+   主页用 `ONLY=home,home-tray,home-open,home-closed,continue-trip npm run stage:phone`，覆盖三档面板、拖动中返回、组字、草稿和最近记录往返。
+   原生底栏和键盘再用 `ONLY='phone Home:,dock droplet:' npm run emu:nativeshell` 复核。
    它没有真手指：左滑、长按、下拉、键盘这些在第 3 步的模拟器上测。
 3. **受影响的那一组**（一两分钟到几分钟）：`ONLY='…' npm run emu:nativeshell`，写法见上。
    手机列表这一组：`ONLY='phone list,phone notes list,phone inbox list,notification card'`（后两条 2026-10-13 加：收件箱 =

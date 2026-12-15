@@ -28,11 +28,12 @@ import { usePageStore } from '@/amadeus/store/pageStore'
 import type { UnitInfo } from '@/types'
 import { cloudApiBase, focusRef, onFocusChange } from '@/services/engine/targets'
 import { installRunLocationChooser, setDraftLocation } from '@/stores/runLocationStore' // P1-K7a
-import { clearDeviceSticky, noteDeviceProbe, noteDeviceSticky } from '@/services/deviceMarks' // P1-K7a
+import { beginDeviceAttempt, endDeviceAttempts, noteDeviceAttempt, noteDeviceProbe, resetDeviceMarks, useDeviceMarks } from '@/services/deviceMarks' // P1-K7a
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
-import { beginAttempt, endAttempts, isRunnableUnit, noteAttempt, NO_MARKS, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RowMarks, type RunOnOutcome, type RunRow } from './unitsSheetModel'
+import { isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
+import { EXISTING_RELAY_CALLER } from '../../desktop/shared/remoteSessions'
 import { isPhoneRef, PHONE_REF, phoneEngineName } from '@/services/engine/phoneEngine'
 import './unitsSheet.css'
 
@@ -58,7 +59,7 @@ export function setRunRoster(units: UnitInfo[]): void {
 
 export interface RunOnUnitHooks {
   /** runOn 的过程(「请在 X 上允许」等)落到调用方自己那一行的标记上。 */
-  progress(p: { probe?: ProbeResult; sticky?: StickyRefusal }): void
+  progress?(p: { probe?: ProbeResult; sticky?: StickyRefusal }): void
   /** 懒登记刚完成(调用方据此刷新「本机」一行)。 */
   onSelfRegistered?(): void
 }
@@ -70,6 +71,7 @@ export interface RunOnUnitHooks {
  * 每行的标记(探针 / 粘滞)仍由调用方自己经 beginAttempt / noteAttempt / endAttempts 管。
  */
 export function runOnUnit(unitId: string, signal: AbortSignal, hooks: RunOnUnitHooks): Promise<RunOnOutcome> {
+  beginDeviceAttempt(unitId)
   return runOn(cloudApiBase(), unitId, {
     // 懒登记一完成就刷新「本机」一行(M1B):runOn 接下来可能在「请在那台电脑上允许」里等上几十秒,
     // 等它整个结束才刷新 = 这段时间一直写着「尚未登记」,而本机其实已经登记好了
@@ -84,15 +86,17 @@ export function runOnUnit(unitId: string, signal: AbortSignal, hooks: RunOnUnitH
       try { json = await r.json() } catch { /* 空体 / 非 JSON */ }
       return { status: r.status, json }
     },
+    observedCapsAt: () => lastRoster.find(u => u.id === unitId)?.capsAt,
     select: selectRunLocation,
     sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
     now: () => Date.now(),
-    progress: hooks.progress,
+    progress: p => {
+      if (!signal.aborted) { noteDeviceAttempt(unitId, p); hooks.progress?.(p) }
+    },
   }, signal).then((out) => {
     if (signal.aborted || out.kind === 'cancelled') return out
     // P1-K7a:结果同步进共享的设备状态表
-    if (out.kind === 'selected') { noteDeviceProbe(unitId, { ok: true }); clearDeviceSticky(unitId) }
-    else if (out.kind === 'device') { if (out.probe) noteDeviceProbe(unitId, out.probe); if (out.sticky) noteDeviceSticky(unitId, out.sticky) }
+    if (out.kind === 'device') noteDeviceAttempt(unitId, out)
     return out
   })
 }
@@ -148,6 +152,9 @@ registerMessages({
   'unitm.vault': { zh: '智库', en: 'Vault' },
   'unitm.vaultLocalDesc': { zh: '笔记存在这台手机上', en: 'Notes are stored on this phone' },
   'unitm.vaultCloudDesc': { zh: '笔记存在云端，各设备都能打开', en: 'Notes are stored in the cloud for all your devices' },
+  'unitm.autoRoute': { zh: '自动', en: 'Auto' },
+  'unitm.autoOpen': { zh: '优先直连，连不上时自动通过中转打开', en: 'Connect directly, then use the relay if needed' },
+  'unitm.openFailed': { zh: '设备页打开失败，请重试。', en: 'Could not open this device. Try again.' },
   'unitm.openScreen': { zh: '打开设备界面', en: 'Open device screen' },
   'unitm.thisPhone': { zh: '本机', en: 'This phone' },
   'unitm.registeredAs': { zh: '已登记为「{name}」', en: 'Registered as "{name}"' },
@@ -230,14 +237,15 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   /** null=未登录(401);undefined=加载中。 */
   const [units, setUnits] = useState<UnitInfo[] | null | undefined>(undefined)
   const [self, setSelf] = useState<Self | null>(null)
-  // 每行的探针 / 粘滞拒绝:只经 beginAttempt / noteAttempt / endAttempts 改(谁新听谁,P1-KF 评审;组件关弹层时不卸载,表会留着)
-  const [marks, setMarks] = useState<RowMarks>(NO_MARKS)
+  const marks = useDeviceMarks()
   const [busy, setBusy] = useState<string | null>(null)
+  const [pageError, setPageError] = useState(false)
   const [issue, setIssue] = useState<PhoneIssue | null>(null)
   const [devicesOpen, setDevicesOpen] = useState(false)
   const [offlineOpen, setOfflineOpen] = useState(false)
   const [confirmForget, setConfirmForget] = useState(false)
   const [addr, setAddr] = useState('')
+  const visibleRoster = useRef<UnitInfo[]>([])
   const flight = useRef<AbortController | null>(null)
   const sideNow = usePageStore(vaultRouteSide)
   const [vaultBusy, setVaultBusy] = useState(false)
@@ -254,19 +262,68 @@ export function MobileUnitsSheet(): React.ReactElement | null {
 
   useEffect(() => {
     if (!open) return
+    visibleRoster.current = []
     setUnits(undefined)
+    setPageError(false)
     setIssue(null)
     setConfirmForget(false)
-    void window.tangu?.unitsList?.()
+    let closed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const refresh = () => void window.tangu?.unitsList?.()
       .then((r) => {
-        const list = r?.status === 200 ? ((r.json as { units?: UnitInfo[] } | null)?.units ?? []) : r?.status === 401 ? null : []
-        if (list) lastRoster = list
+        if (closed) return
+        if (r?.status === 401) { visibleRoster.current = []; lastRoster = []; setUnits(null); return }
+        if (r?.status !== 200) { setUnits(old => old === undefined ? [] : old); return }
+        const list = (r.json as { units?: UnitInfo[] } | null)?.units ?? []
+        visibleRoster.current = list
+        lastRoster = list
         setUnits(list)
       })
-      .catch(() => setUnits([]))
+      .catch(() => { if (!closed) setUnits(old => old === undefined ? [] : old) })
+      .finally(() => { if (!closed) timer = setTimeout(refresh, lastRoster.some(u => u.online && u.caps?.engine === 'starting') ? 5000 : 30000) })
+    refresh()
     loadSelf()
-    return () => { flight.current?.abort(); flight.current = null; setBusy(null); setMarks(endAttempts) } // 没人轮询了:不留「请允许」
+    return () => { closed = true; clearTimeout(timer); flight.current?.abort(); flight.current = null; setBusy(null); endDeviceAttempts() } // 没人轮询了:不留「请允许」
   }, [open])
+
+  // 已登记手机才在列表打开时复查启动中的引擎。只读会话探针，不发起信任确认、不切换运行位置。
+  useEffect(() => {
+    if (!open || !self?.registered || busy) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const check = async () => {
+      for (const u of visibleRoster.current) {
+        if (controller.signal.aborted) return
+        if (!isRunnableUnit(u, self.unitId) || !u.online) continue
+        const { probes, sticky } = useDeviceMarks.getState()
+        const previous = probes[u.id]
+        const engine = u.capsLive ? u.caps?.engine : null
+        if (engine === 'stopped' || engine === 'external') continue
+        const recentlyStarting = previous && !previous.ok && previous.code === 'ENGINE_NOT_READY'
+        if (!(engine === 'starting' && u.capsAt) && !recentlyStarting) continue
+        if (sticky[u.id] || (previous?.ok && previous.observedCapsAt === u.capsAt)
+          || (previous && !previous.ok && [401, 403, 404].includes(previous.status))) continue
+        try {
+          const base = `${cloudApiBase()}/units/${encodeURIComponent(u.id)}/proxy`
+          const opts = { signal: controller.signal, [EXISTING_RELAY_CALLER]: true } as const
+          const access = await fetch(`${base}/unit/remote-access`, opts)
+          if (access.status !== 404) {
+            if (!access.ok) continue
+            const { remoteSessions, caller } = await access.json()
+            if (!remoteSessions || (caller !== 'trusted' && caller !== 'paired')) continue
+          }
+          const r = await fetch(`${base}/engine/agent/sessions?limit=1`, opts)
+          if (r.ok && Array.isArray((await r.json())?.sessions) && !controller.signal.aborted &&
+              visibleRoster.current.some(latest => latest.id === u.id && latest.online && latest.capsAt === u.capsAt) &&
+              !useDeviceMarks.getState().sticky[u.id] && useDeviceMarks.getState().probes[u.id] === previous)
+            noteDeviceProbe(u.id, { ok: true, observedCapsAt: u.capsAt })
+        } catch { /* The next roster refresh can retry while the sheet is open. */ }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void check(), 5000)
+    }
+    timer = setTimeout(() => void check(), 500)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [open, self?.registered, self?.unitId, busy])
 
   // Android 系统返回:弹层开着时接管并关闭(同 SingleColumnHost 两个 sheet 的语义,事件可取消),
   // 否则全局返回把底下视图切走/最小化 App 而弹层还悬着(Codex 四轮 P2)。
@@ -293,16 +350,9 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     flight.current = ac
     setBusy(row.id)
     setIssue(null)
-    setMarks((m) => beginAttempt(m, row.id)) // 上一轮的「连不上」不许盖住这一轮的回答(评审 P2)
-    const note = (p: Parameters<typeof noteAttempt>[2]): void => {
+    void runOnUnit(row.id, ac.signal, { onSelfRegistered: loadSelf }).then((out) => {
+      if (!ac.signal.aborted && out.kind === 'phone') setIssue(out.issue)
       if (ac.signal.aborted) return
-      setMarks((m) => noteAttempt(m, row.id, p))
-    }
-    // 流程本体(含共享设备状态表的同步)在 runOnUnit,手机引导那屏也走它
-    void runOnUnit(row.id, ac.signal, { progress: note, onSelfRegistered: loadSelf }).then((out) => {
-      if (ac.signal.aborted || out.kind === 'cancelled') return
-      if (out.kind === 'phone') setIssue(out.issue)
-      else if (out.kind === 'device') note(out)
       loadSelf() // 首次选电脑会顺带登记本机:「本机」段跟着刷新
     }).finally(() => {
       if (flight.current === ac) { flight.current = null; setBusy(null) }
@@ -313,7 +363,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     flight.current?.abort()
     flight.current = null
     setBusy(null)
-    setMarks(endAttempts)
+    endDeviceAttempts()
     void selectRunLocation(HOME_REF)
   }
 
@@ -321,7 +371,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     flight.current?.abort()
     flight.current = null
     setBusy(null)
-    setMarks(endAttempts)
+    endDeviceAttempts()
     // 与电脑同一个出口;引擎由 testConnection 拉起(先 start 等健康再探),起不来 localEngine.ts 会切回云端
     void selectRunLocation(PHONE_REF)
   }
@@ -337,7 +387,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
       select: selectRunLocation,
       forget: () => window.tangu?.unitForgetSelf?.() ?? Promise.resolve({ ok: false }),
     }).catch(() => ({ ok: false })).then(() => {
-      setMarks(NO_MARKS)
+      resetDeviceMarks()
       loadSelf()
     })
   }
@@ -442,6 +492,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         </button>
         {devicesOpen && (
           <>
+            {pageError && <div className="us-empty" role="alert">{t('unitm.openFailed')}</div>}
             {devices.flatMap((u) => {
               const lanUrl = u.lanUrl
               const vias: Array<'lan' | 'tunnel'> = lanUrl ? ['lan', 'tunnel'] : ['tunnel']
@@ -452,16 +503,26 @@ export function MobileUnitsSheet(): React.ReactElement | null {
                     key={`${u.id}:${via}`}
                     className="mb-sheet-row us-row"
                     aria-disabled={dim || undefined}
-                    onClick={() => openUrl(via === 'lan' ? withSlash(lanUrl!) : guideUrl(u.id))}
+                    disabled={dim}
+                    onClick={() => {
+                      setPageError(false)
+                      const open = window.tangu?.openOwnUnitPage
+                      const openLegacy = () => openUrl(via === 'lan' ? withSlash(lanUrl!) : guideUrl(u.id))
+                      if (!open) { openLegacy(); return }
+                      void open({ unitId: u.id, name: u.name, lanUrl: via === 'lan' ? lanUrl : null }).catch((e) => {
+                        if (e?.code === 'UNIMPLEMENTED') openLegacy()
+                        else setPageError(true)
+                      })
+                    }}
                   >
                     <span className="us-row-icon">{rowIcon(u)}</span>
                     <span className="us-row-main">
                       <span className="us-row-title">
                         <span className="us-row-name">{u.name}</span>
-                        <em className="us-pill muted">{t(via === 'lan' ? 'unit.viaLan' : 'unit.viaTunnel')}</em>
+                        <em className="us-pill muted">{t(via === 'lan' ? (window.tangu?.openOwnUnitPage ? 'unitm.autoRoute' : 'unit.viaLan') : 'unit.viaTunnel')}</em>
                         {dim && <em className="us-pill muted">{t('unit.offline')}</em>}
                       </span>
-                      <span className="us-row-sub">{t(via === 'lan' ? 'unit.deviceLanDesc' : 'unit.mobileTunnel')}</span>
+                      <span className="us-row-sub">{t(via === 'lan' ? (window.tangu?.openOwnUnitPage ? 'unitm.autoOpen' : 'unit.deviceLanDesc') : 'unit.mobileTunnel')}</span>
                     </span>
                     <span className="us-row-end"><ArrowRight size={15} /></span>
                   </button>

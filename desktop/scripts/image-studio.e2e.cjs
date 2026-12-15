@@ -69,7 +69,11 @@ async function main() {
   }
   try {
     app = await electron.launch({ args: [`--user-data-dir=${userdata}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' }, timeout: 45000 })
-    win = await app.firstWindow(); win.setDefaultTimeout(15000)
+    win = await app.firstWindow()
+    // Exercise standalone layouts on hosts with Creations switched off.
+    await win.waitForSelector('#root', { state: 'attached' })
+    await win.evaluate(() => localStorage.setItem('builtin.artificial.enabled', '0'))
+    await win.reload(); win.setDefaultTimeout(15000)
     await app.evaluate(({ session }, directory) => {
       process.imageStudioDownloads = []
       session.defaultSession.on('will-download', (_event, item) => {

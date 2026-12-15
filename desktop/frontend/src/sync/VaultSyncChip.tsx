@@ -49,26 +49,33 @@ function shortLabel(short: VaultSyncShort): string {
   }
 }
 
-/** 整句放不放得下:库名的完整宽度 + 整句小字 + 图标 / 箭头 / 间距 > 这一行的宽 → 收短。只用布局宽度(offset / scroll),缩放下不混坐标系。 */
+/** 整句放不放得下:库名的完整宽度 + 整句小字 + 图标 / 箭头 / 间距 > 这一行的宽 → 收短。在同一视口坐标里量文字、控件和行宽。 */
 function useCompact(rowRef: RefObject<HTMLElement | null>, fullRef: RefObject<HTMLElement | null>, deps: unknown[]): boolean {
   const [compact, setCompact] = useState(false)
   useLayoutEffect(() => {
     const row = rowRef.current
     if (!row || typeof ResizeObserver === 'undefined') return
+    const titleText = row.ownerDocument.createRange()
     const measure = (): void => {
       const full = fullRef.current
       const title = row.querySelector<HTMLElement>('.t2s-special-title')
-      if (!full || !title) return
+      const width = row.getBoundingClientRect().width
+      if (!full || !title || !width) return
+      // The title flex item can fill the row even if the title itself is short.
+      // Use fractional viewport widths and scale only the CSS spacing values.
+      titleText.selectNodeContents(title)
       const cs = getComputedStyle(row)
-      const gap = parseFloat(cs.columnGap) || 7
-      const fixed = [...row.children].reduce((a, el) => {
-        const e = el as HTMLElement
-        if (e.contains(title) || e.contains(full)) return a
-        return a + e.offsetWidth + gap
+      const zoom = row.currentCSSZoom || 1
+      const gap = (parseFloat(cs.columnGap) || 7) * zoom
+      const insets = (parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
+        + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth)) * zoom
+      const fixed = [...row.children].reduce((sum, child) => {
+        if (child.contains(title) || child.contains(full)) return sum
+        return sum + child.getBoundingClientRect().width + gap
       }, 0)
-      const icon = row.querySelector<HTMLElement>('.t2s-special-ic')?.offsetWidth ?? 0
-      const need = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + icon + gap + title.scrollWidth + gap + full.offsetWidth + fixed
-      setCompact(need > row.clientWidth + 0.5)
+      const icon = row.querySelector('.t2s-special-ic')?.getBoundingClientRect().width ?? 0
+      const need = insets + icon + gap + titleText.getBoundingClientRect().width + gap + full.getBoundingClientRect().width + fixed
+      setCompact(need > width + 0.5 * zoom)
     }
     const ro = new ResizeObserver(measure)
     ro.observe(row)

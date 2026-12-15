@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -107,6 +107,8 @@ export interface SyncRunResult {
   memory: 'pushed' | 'pulled' | 'in-sync' | 'skipped'
   logs: Array<{ date: string; pushed: number; pulled: number }>
   error?: string
+  /** 本机同步记录读不懂、这一轮整个跳过的槽(引擎 #1105):'USER.md' / 'human/' / 'human/Settings/' / 'human/.legacy-mirror.json' / 'agents/<slug>/'。没有就不带。 */
+  unreadable?: string[]
 }
 export interface SyncStatusResult {
   available: boolean
@@ -181,6 +183,12 @@ export async function synthesizeTts(
 // 与 run/用量(tangu)分叉。存量误标行由引擎 runMigration 按 run 证据归位(db/migrate.ts)。
 export const listSessions = (t: EngineTarget, archived = false) =>
   request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
+
+export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
+  request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
+    target, '/agent/sessions/usage-matches', {
+      method: 'POST', body: JSON.stringify({ app_id: AGENT_APP_ID, keys }),
+    }).then((result) => result.sessions)
 
 export const createSession = (
   t: EngineTarget,
@@ -348,9 +356,10 @@ export interface ChatPage {
   missing: boolean
 }
 
-type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; page?: ChatPage }
-const decodeHistory = (r: HistoryResponse) =>
-  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], page: r.page })
+type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; ui_state_seen?: UIStateSeenRecord[]; page?: ChatPage }
+// ui_state_seen: absent = an engine without card receipts (#1097), which is not the same as none.
+const decodeHistory = (r: HistoryResponse): { messages: MessageRecord[]; failedRuns: FailedRunRecord[]; uiStateSeen?: UIStateSeenRecord[]; page?: ChatPage } =>
+  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], ...(Array.isArray(r.ui_state_seen) ? { uiStateSeen: r.ui_state_seen } : {}), page: r.page })
 
 function historyPath(sessionId: string, limit: number, before?: number, cursor?: ChatPageCursor) {
   const q = new URLSearchParams({ limit: String(limit) })
@@ -1327,6 +1336,9 @@ export const getMuseSpace = (t: EngineTarget): Promise<MuseSpaceView> =>
 /** 你在页上的一下(挪 / 隐藏 / 添加 / 接受或拒绝提议 / 恢复默认)。带 expectedRev:别处刚改过 → 409,调用方重读再说。 */
 export const postMuseSpacePlacement = (t: EngineTarget, expectedRev: number, op: MusePlacementOp): Promise<MuseSpaceView> =>
   request<{ view: MuseSpaceView }>(t, '/agent/special/muse/space/placement', { method: 'POST', body: JSON.stringify({ expectedRev, op }) }).then((r) => r.view)
+export const getMuseRuntime = (t: EngineTarget): Promise<MuseRuntimeRound[]> =>
+  request<{ rounds: MuseRuntimeRound[] }>(t, '/agent/special/muse/runtime').then((r) => r.rounds)
+
 /** 面板「最近几轮」(2026-11-08)。旧引擎 404(调用方当「不支持」,整块不画)。 */
 export const getMuseRounds = (t: EngineTarget, limit = 3): Promise<MuseRoundInfo[]> =>
   request<{ rounds: MuseRoundInfo[] }>(t, `/agent/special/muse/rounds?limit=${limit}`).then((r) => r.rounds)
@@ -1689,7 +1701,8 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
     // Read both legacy folders before any cloud row can receive a newer decision.
     // Otherwise an archived legacy letter could reappear unread until that folder opens.
     const archived = !done.has('__archived') && filter !== 'archived' ? await fetchEngineInboxList(t, 'archived') : []
-    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && !done.has(m.id))
+    // read_by='cloud' = 从云端抄回来的已读(/agent/inbox/mirror):本机收件箱各账号共用,别把别的账号读过的导进这个账号的云端
+    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
     try { if (legacy.length) await channel.importLegacy(legacy) } catch { return messages }
     legacy.forEach((m) => done.add(m.id))
     if (nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
@@ -1697,6 +1710,36 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
   }
   return messages
 }
+/** 12-06:Extend 接管收件箱后,用户读 / 归档的是云端那份(cloud:<X>),引擎里同一封(origin_broadcast_id = X)被藏起来、永远未读 ——
+ *  卜算子读的正是引擎这张表,于是把早读过的信一遍遍当「待你查看」。每次拉列表时对一下:云端已读或已归档、引擎那份还未读的,
+ *  让引擎标已读(POST /agent/inbox/mirror,记 read_by='cloud',只进不退,不抄归档)。
+ *  已抄过的按「引擎 × 渠道」记,每次最多 500 封、只记真发出去的;某个引擎没有这条路由(404)就本次启动不再问它。 */
+const mirroredReads = new WeakMap<InboxChannel, Map<string, Set<string>>>()
+const mirrorUnsupported = new Set<string>()
+function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxMessage[]): void {
+  if (usesClientInbox() || mirrorUnsupported.has(t.key)) return
+  const handled = new Set<string>()
+  for (const rows of cloudInboxSnapshots.get(channel)?.values() ?? []) {
+    for (const m of rows) {
+      const bid = m.origin_broadcast_id || (cloudId(m.id) ? m.id.slice(6) : '')
+      if (bid && (m.read_at || m.archived_at)) handled.add(bid)
+    }
+  }
+  const byTarget = mirroredReads.get(channel) ?? new Map<string, Set<string>>()
+  mirroredReads.set(channel, byTarget)
+  const done = byTarget.get(t.key) ?? new Set<string>()
+  byTarget.set(t.key, done)
+  const ids = [...new Set(native.filter((n) => n.origin_broadcast_id && !n.read_at && handled.has(n.origin_broadcast_id) && !done.has(n.origin_broadcast_id))
+    .map((n) => n.origin_broadcast_id as string))].slice(0, 500)
+  if (!ids.length) return
+  ids.forEach((id) => done.add(id)) // 先占上:并发的两次拉列表别各抄一遍;失败再放开
+  void request(t, '/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: ids.map((broadcastId) => ({ broadcastId })) }) }).catch((e: any) => {
+    ids.forEach((id) => done.delete(id))
+    if (e?.status === 404) mirrorUnsupported.add(t.key)
+  })
+}
+/** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
+export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
 export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
   const channel = readInboxChannel()
   const native = await engineInboxList(t, filter)
@@ -1711,6 +1754,7 @@ export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): P
       if (usesClientInbox()) throw error
       cloud = cloudInboxSnapshots.get(channel)?.get(filter) ?? []
     }
+    mirrorCloudFlags(t, channel, native)
   }
   return [...localMessages(native, !!channel), ...cloud].map((m) => localizeInboxMessage(m))
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
@@ -1764,7 +1808,7 @@ export const claimOnEngine = (t: EngineTarget, id: string, client?: string) =>
 export const claimInboxAttachment = async (t: EngineTarget, id: string, client?: string) =>
   cloudId(id) ? requiredInboxChannel().claim(id, client)
     : usesClientInbox() ? Promise.reject(new Error('Cloud inbox unavailable')) : claimOnEngine(t, id, client)
-export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string }) =>
+export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) =>
   usesClientInbox() ? Promise.resolve({ ok: false, id: '' })
     : request<{ ok: boolean; id: string }>(t, '/agent/inbox', { method: 'POST', body: JSON.stringify(msg) })
 
@@ -2024,3 +2068,13 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
     return URL.createObjectURL(await response.blob())
   } catch { return null }
 }
+
+export interface SuperSettings {
+  enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
+  total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
+  interest:string; plan:string; next:number; impressions:Record<string,string>
+  entries:Array<{id:string; from:string; to:string[]; text:string; at:number; kind:string}>
+}
+export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string) =>
+  request<SuperSettings>(t, '/agent/special/super' + (patch||approve?'':'?slug='+encodeURIComponent(slug)),
+    patch||approve ? {method:'POST',body:JSON.stringify({slug,patch,approve})} : {})

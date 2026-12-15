@@ -5,7 +5,7 @@
  *  证据(setup 抛错 / 视图 mount 抛错 / 这个插件自己的 console)收在这里,一键带回对话。 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, AppWindow, Download, FlaskConical, Loader2, Play, RefreshCw, RotateCcw, RotateCw, Settings, ShieldAlert, Square, SquareArrowOutUpRight, Trash2 } from 'lucide-react'
-import { addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, setDevLoad, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, setDevLoad, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
 import { sandboxUiStorage } from '../../services/pluginSandboxSurface'
 import { clearDevPluginLogs, reloadDevPlugin, useDevPluginState } from '@amadeus/plugins/devSandbox'
 import { useI18n } from '../../i18n'
@@ -75,7 +75,9 @@ function IsolatedSandbox({ root, product, onPrompt, onProductChanged, tiers }: S
   // 给「在 Forsion 中加载」—— 和沙箱卡片同一份 useAddonLoad / setDevLoad(= 「我的 Forsion」那一档的加载)。
   // 找不到原插件:那一行已经说了不会启动,加载这一整块都不摆。
   const addon = mine ? live?.status?.addon ?? null : null
-  const load = useAddonLoad(root, pluginId ?? '', !!addon && addon.found, t)
+  // 适配拓展(12-09)两个原插件:逐个出事实行;任一个没找到就不给加载
+  const addons = mine ? statusAddons(live?.status) : []
+  const load = useAddonLoad(root, pluginId ?? '', !!addon && addons.every((a) => a.found), t)
   const loadAddon = async () => {
     await load.load()
     if (normPath(useCodeStudio.getState().activeProject || '') === normPath(root)) onProductChanged()
@@ -111,7 +113,7 @@ function IsolatedSandbox({ root, product, onPrompt, onProductChanged, tiers }: S
       {tiers}
       <p className="csu-sandbox-status" role="status"><strong data-sandbox-state-label><FlaskConical size={12} /> {label}</strong>
         <span>{other ? t('studio.sandbox.isoOther', { name: other }) : t(mine ? 'studio.sandbox.isoRunningHint' : 'studio.sandbox.isoIdleHint')}</span></p>
-      {addon && addonFacts(addon, t).map((f) => <p key={f.kind} className={f.kind === 'bad' ? 'csu-error' : 'csu-hint'} role="status" data-sandbox-addon={f.kind === 'ok' ? 'base' : f.kind === 'bad' ? 'no-base' : 'switch'}>{f.text}</p>)}
+      {addon && addonFacts(addons, t).map((f, i) => <p key={`${f.kind}-${i}`} className={f.kind === 'bad' ? 'csu-error' : 'csu-hint'} role="status" data-sandbox-addon={f.kind === 'ok' ? 'base' : f.kind === 'bad' ? 'no-base' : 'switch'}>{f.text}</p>)}
       {state === 'active' && st && (!addon || st.views.length > 0) && <p className="csu-hint" role="status" data-sandbox-views={st.views.length}>
         {st.views.length ? t('plugins.registeredViews', { list: st.views.join(t('common.listSep')) }) : t('plugins.registeredViewsNone')}
       </p>}

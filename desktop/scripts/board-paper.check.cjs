@@ -11,7 +11,7 @@
  *  D clip-path(evenodd)真的改命中测试:纸外点中遮罩(= 越界不可画),纸内穿到画布(照常画)。
  *  (深色 screen 与紧凑面板已迁去 board-live.check.cjs 的 L15 / L6,理由见文末。)
  *
- * 改 amadeus-host.css 的 .amx-* / 升级 @excalidraw/excalidraw 后必跑:node scripts/board-paper.check.cjs
+ * 改 amadeus-host.css 的 .amx-* / 升级 @forsion/xuan 后必跑:node scripts/board-paper.check.cjs
  */
 const fs = require('fs')
 const os = require('os')

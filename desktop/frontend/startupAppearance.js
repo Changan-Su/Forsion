@@ -16,6 +16,8 @@
   if (reduce) splash.dataset.reducedMotion = '';
   var softwareRendering = !!(window.tangu && window.tangu.startupAppearance && window.tangu.startupAppearance.softwareRendering);
   var animation = ['default', 'pulse', 'spin', 'none'].indexOf(value.animation) !== -1 ? value.animation : 'default';
+  // Scale the full Fusang timeline, including staggered starts and the exit.
+  var craneTimeScale = 2;
   var style = document.createElement('style');
   style.textContent = '\
     #tangu-splash { animation: none; }\
@@ -51,6 +53,24 @@
     #tangu-splash .fts-verse p { margin:0; animation:fts-in 900ms 300ms both; }\
     #tangu-splash .fts-verse p + p { margin-block-start:1.05em; padding-inline-start:1.5em; animation-delay:600ms; }\
     #tangu-splash .fts-verse .fts-src { font-size:.5em; letter-spacing:.3em; opacity:.72; margin-block-start:2.4em; padding:0; text-align:end; animation-delay:1000ms; }\
+    #tangu-splash .crane-sheet { position:absolute; inset:0; margin:auto; width:min(100vw,177.68vh); height:min(56.28vw,100vh); }\
+    #tangu-splash .crane .fts-brand { animation:fts-in ' + (345 * craneTimeScale) + 'ms ' + (50 * craneTimeScale) + 'ms both; }\
+    #tangu-splash .crane-part { position:absolute; background-image:var(--print); background-repeat:no-repeat; }\
+    #tangu-splash .crane-inscription { position:absolute; inset:0; }\
+    @media (max-aspect-ratio:1/1) {\
+      #tangu-splash .crane-sheet { transform:translate(-24%,28%) scale(1.24); transform-origin:0 0; }\
+      #tangu-splash .crane-inscription { transform:translate(16%,-64%) scale(1.25); transform-origin:0 0; }\
+    }\
+    @supports (mask-image:linear-gradient(black,transparent)) {\
+      #tangu-splash:not([data-still]):not([data-performance-still]) .crane-part {\
+        mask-image:linear-gradient(var(--direction,170deg),black 42%,transparent 58%); mask-size:240% 240%; mask-repeat:no-repeat;\
+        animation:ink-reveal linear both;\
+      }\
+      #tangu-splash .bird { --direction:57deg; --from:100% 0%; --to:0% 100%; }\
+      #tangu-splash .feather { --direction:90deg; }\
+      @keyframes ink-reveal { from {mask-position:var(--from,100% 100%)} to {mask-position:var(--to,0% 0%)} }\
+    }\
+    #tangu-splash[data-waiting] .crane * { animation-play-state:paused !important; }\
     @keyframes fts-sway { from {transform:rotate(-.7deg)} to {transform:rotate(.9deg)} }\
     @keyframes fts-sway-far { from {transform:rotate(.6deg)} to {transform:rotate(-.8deg)} }\
     @keyframes fts-drift { from {transform:translateX(-14px)} to {transform:translateX(16px)} }\
@@ -61,7 +81,7 @@
     #tangu-splash[data-still] .fts *, #tangu-splash[data-reduced-motion] *, #tangu-splash[data-performance-still] * { animation:none !important; }\
     @media(prefers-reduced-motion:reduce) { #tangu-splash .fts * { animation:none; } }';
   document.head.appendChild(style);
-  // Tree shadow, the built-in default scene: window light on a wall, branch shadows and one Fusang verse.
+  // Tree shadow, the previous built-in scene: window light on a wall, branch shadows and one Fusang verse.
   // Painted once into three canvases; afterwards only transform and opacity animate.
   var VERSES = [
     ['汤谷上有扶桑', '十日所浴', '《山海经》'],
@@ -71,6 +91,68 @@
     ['暾将出兮东方', '照吾槛兮扶桑', '《楚辞·九歌》']
   ];
   var original = splash.firstElementChild;
+  var mark = original.querySelector('#tree-mark');
+  // Stamped by whoever inlines this runtime (build plugin / settings preview); it goes into innerHTML, so only a plain version passes.
+  var stamp = window.FORSION_APP_VERSION;
+  var version = typeof stamp === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(stamp) ? stamp : '';
+  function brand(W, H) {
+    return '<div class="fts-brand" style="font-size:' + Math.max(9, Math.min(13, Math.min(W, H) * .02)) + 'px"><svg viewBox="210.585 128.215 588.13 706.57"><path d="' + (mark ? mark.getAttribute('d') : '') + '"/></svg><span' + (version ? ' style="height:2.1em"' : '') + '>FORSION' + (version ? '<small class="fts-ver">' + version + '</small>' : '') + '</span></div>';
+  }
+  function alignBrand(scene) {
+    if (version) return;
+    var w = document.createElement('canvas').getContext('2d');
+    if (!w) return;
+    // Centre the actual capital-letter ink, not its line box. Segoe UI and the macOS fonts have different baselines.
+    var word = scene.querySelector('.fts-brand span'), font = getComputedStyle(word);
+    w.font = font.fontWeight + ' ' + font.fontSize + ' ' + font.fontFamily;
+    var metrics = w.measureText('FORSION');
+    var shift = -(metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent - metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent) / 2;
+    if (Number.isFinite(shift)) word.style.transform = 'translateY(' + shift + 'px)';
+  }
+
+  // The approved print has one fixed coordinate system. Reveal each region in place,
+  // keeping the signature and the final feather independent of the crane's sweep.
+  function crane(target) {
+    var dark = document.documentElement.dataset.mode === 'dark';
+    var plate = window.FORSION_CRANE && window.FORSION_CRANE[dark ? 1 : 0];
+    if (!plate) return false;
+    var scene = document.createElement('div');
+    scene.className = 'fts crane';
+    scene.style.backgroundColor = dark ? '#1a1a1a' : '#f8f7f6';
+    scene.style.setProperty('--fts-word', dark ? '#d6d6d3' : '#354254');
+    scene.style.setProperty('--print', 'url("data:image/webp;base64,' + plate + '")');
+    var sheet = document.createElement('div');
+    sheet.className = 'crane-sheet';
+    var inscription = document.createElement('div');
+    inscription.className = 'crane-inscription';
+    sheet.appendChild(inscription);
+    function part(parent, name, x, y, width, height, delay, duration) {
+      var piece = document.createElement('div');
+      piece.className = 'crane-part ' + name;
+      piece.style.left = x / 1672 * 100 + '%';
+      piece.style.top = y / 941 * 100 + '%';
+      piece.style.width = width / 1672 * 100 + '%';
+      piece.style.height = height / 941 * 100 + '%';
+      piece.style.backgroundSize = 1672 / width * 100 + '% ' + 941 / height * 100 + '%';
+      piece.style.backgroundPosition = x / (1672 - width) * 100 + '% ' + y / (941 - height) * 100 + '%';
+      piece.style.animationDelay = delay * craneTimeScale + 'ms';
+      piece.style.animationDuration = duration * craneTimeScale + 'ms';
+      parent.appendChild(piece);
+    }
+    part(inscription, 'title-top', 167, 150, 220, 171, 35, 325);
+    part(inscription, 'title-bottom', 167, 321, 220, 200, 210, 320);
+    part(inscription, 'signature', 100, 300, 67, 245, 480, 410);
+    part(sheet, 'bird', 395, 80, 943, 590, 10, 930);
+    part(sheet, 'feather', 1350, 670, 250, 115, 985, 290);
+    scene.innerHTML = '<div class="fts-grain"></div>' + brand(innerWidth, innerHeight);
+    scene.appendChild(sheet);
+    if (softwareRendering) splash.dataset.performanceStill = 'software';
+    if (reduce || animation === 'none') splash.dataset.still = '';
+    splash.dataset.scene = 'crane';
+    target.replaceWith(scene);
+    alignBrand(scene);
+    return true;
+  }
   function treeShadow(target) {
     try {
       // Without GPU compositing the layers would be animated on the CPU: paint a smaller, complete still instead.
@@ -91,10 +173,6 @@
       pick = Math.floor(Math.random() * (VERSES.length - (last < 0 ? 0 : 1)));
       if (last >= 0 && pick >= last) pick++;
       try { localStorage.setItem('forsion_startup_verse', String(pick)); } catch (_) { /* preview */ }
-      var mark = original.querySelector('#tree-mark');
-      // Stamped by whoever inlines this runtime (build plugin / settings preview); it goes into innerHTML, so only a plain version passes.
-      var stamp = window.FORSION_APP_VERSION;
-      var version = typeof stamp === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(stamp) ? stamp : '';
       var scene = document.createElement('div');
       scene.className = 'fts';
       scene.style.cssText = '--fts-lit:' + look.lit + ';--fts-near:' + look.near + ';--fts-far:' + look.far + ';--fts-bloom:' + look.bloom
@@ -102,7 +180,7 @@
         + ';--fts-root:' + rootX / W * 100 + '% ' + rootY / H * 100 + '%';
       scene.innerHTML = '<div class="fts-view"><div class="fts-lit"></div><canvas class="fts-far"></canvas><canvas class="fts-near"></canvas><canvas class="fts-wall"></canvas><div class="fts-bloom"></div><div class="fts-grain"></div></div><div class="fts-cloud"></div>'
         + '<div class="fts-verse" style="font-size:' + Math.max(17, Math.min(34, Math.min(W, H) * .031)) + 'px"><p>' + VERSES[pick][0] + '</p><p>' + VERSES[pick][1] + '</p><p class="fts-src">' + VERSES[pick][2] + '</p></div>'
-        + '<div class="fts-brand" style="font-size:' + Math.max(9, Math.min(13, Math.min(W, H) * .02)) + 'px"><svg viewBox="210.585 128.215 588.13 706.57"><path d="' + (mark ? mark.getAttribute('d') : '') + '"/></svg><span' + (version ? ' style="height:2.1em"' : '') + '>FORSION' + (version ? '<small class="fts-ver">' + version + '</small>' : '') + '</span></div>';
+        + brand(W, H);
       var layers = scene.getElementsByTagName('canvas');
       // WebKit has no canvas filter: blur the finished layer with CSS instead.
       var blur = function (canvas, context, px) {
@@ -144,14 +222,7 @@
       w.translate(48 + cx, 48 + cy); w.rotate(-.04); w.transform(1, 0, -.34, 1, 0, 0);
       for (var sx = -1; sx <= 1; sx += 2) for (var sy = -1; sy <= 1; sy += 2) w.fillRect(sx > 0 ? gap / 2 : -gap / 2 - pw, sy > 0 ? gap / 2 : -gap / 2 - ph, pw, ph);
       target.replaceWith(scene);
-      if (!version) {
-        // Centre the actual capital-letter ink, not its line box. Segoe UI and the macOS fonts have different baselines.
-        var word = scene.querySelector('.fts-brand span'), font = getComputedStyle(word);
-        w.font = font.fontWeight + ' ' + font.fontSize + ' ' + font.fontFamily;
-        var metrics = w.measureText('FORSION');
-        var shift = -(metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent - metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent) / 2;
-        if (Number.isFinite(shift)) word.style.transform = 'translateY(' + shift + 'px)';
-      }
+      alignBrand(scene);
       splash.dataset.scene = 'tree-shadow';
       if (reduce || animation === 'none') splash.dataset.still = '';
       return true;
@@ -160,14 +231,15 @@
   var IMAGE = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/;
   var usable = function (item) { return !!item && typeof item.image === 'string' && item.image.length <= 2000000 && IMAGE.test(item.image); };
   var classic = value.scene === 'classic';
-  // Classic keeps its original rule: artwork, else the app icon. The tree shadow yields only to chosen
-  // startup artwork and never follows the app icon, so reduced motion gets the artwork's still poster,
-  // a still format as it is, or the still tree shadow.
+  // Only the classic logo follows the app icon. Explicit artwork takes precedence.
+  function builtIn(target) {
+    return (value.scene !== 'treeShadow' && crane(target)) || treeShadow(target);
+  }
   var asset = classic ? (!reduce && value.splash) || value.icon : value.splash;
   if (!classic && reduce && asset && !asset.poster && !/^data:image\/(png|jpeg);/.test(asset.image)) asset = null;
   var usesIcon = asset && asset === value.icon;
   if ((animation === 'none' || (reduce && !classic)) && asset && asset.poster) asset = { image: asset.poster };
-  if (!classic && !usable(asset) && treeShadow(original)) { /* default scene mounted */ }
+  if (!classic && !usable(asset) && builtIn(original)) { /* default scene mounted */ }
   else if (usable(asset)) {
     var img = document.createElement('img');
     img.className = 'forsion-startup-image';
@@ -175,7 +247,7 @@
     img.alt = '';
     img.onerror = function () {
       splash.removeAttribute('data-custom-motion');
-      if (classic || !treeShadow(img)) img.replaceWith(original);
+      if (classic || !builtIn(img)) img.replaceWith(original);
     };
     img.src = asset.image;
     original.replaceWith(img);
@@ -189,21 +261,39 @@
   var whenShown = window.tangu && window.tangu.startupAppearance && window.tangu.startupAppearance.whenShown;
   if (typeof whenShown === 'function') {
     hidden = true;
-    var onShown = function (at) { if (hidden) { hidden = false; shown = Math.max(start, +at || 0); } };
+    splash.dataset.waiting = '';
+    var onShown = function (at) {
+      if (!hidden) return;
+      hidden = false;
+      delete splash.dataset.waiting;
+      // If first paint blocked the renderer, the one-shot reveal only starts now.
+      shown = splash.dataset.scene === 'crane' ? Date.now() : Math.max(start, +at || 0);
+    };
     // No timer of its own: a slow machine can take seconds to show the window, and leaving before it does is
     // the very flash this prevents. A reply that never comes ends at the ceiling below.
-    try { whenShown().then(onShown, onShown); } catch (_) { hidden = false; }
+    try { whenShown().then(onShown, onShown); } catch (_) { onShown(); }
   }
-  var ceiling = setTimeout(fade, 10000);
+  var ceiling = setTimeout(function () {
+    // Preserve the watchdog for a missing acknowledgement. If the reveal has just
+    // started, let it finish even when the app itself never becomes ready.
+    var remaining = !hidden && timeScale() > 1 ? 1300 * timeScale() - (Date.now() - shown) : 0;
+    if (remaining > 0) ceiling = setTimeout(fade, remaining);
+    else fade();
+  }, 10000);
   // Every mode leaves the same way. A still scene (reduced motion, software rendering) that vanished the
   // instant the app was ready read as a flash; its descendants do not animate, so only the opacity fades.
+  function timeScale() {
+    return splash.dataset.scene === 'crane' && !reduce && !softwareRendering && animation !== 'none' ? craneTimeScale : 1;
+  }
   function fade() {
     if (done) return;
     done = true;
     clearTimeout(ceiling);
     cancelAnimationFrame(frame);
+    var fadeMs = 380 * timeScale();
+    splash.style.animationDuration = fadeMs + 'ms';
     splash.classList.add('out');
-    setTimeout(function () { splash.remove(); style.remove(); }, 450);
+    setTimeout(function () { splash.remove(); style.remove(); }, fadeMs + 70);
   }
   splash.addEventListener('animationend', function (event) {
     if (event.animationName === 'tangu-splash-out') splash.remove();
@@ -215,8 +305,8 @@
     frame = requestAnimationFrame(function () {
       var now = Date.now(), elapsed = now - start, seen = now - shown;
       // The classic mark leaves at a loop seam, the first one that has kept it on screen for most of a loop.
-      // A scene without a loop (the tree shadow, any still) keeps a short minimum instead.
-      var duration = reduce || splash.dataset.scene === 'tree-shadow' ? Math.max(0, 1300 - seen)
+      // A scene without a loop (Fusang, tree shadow, any still) keeps a short minimum instead.
+      var duration = reduce || splash.dataset.scene ? Math.max(0, 1300 * timeScale() - seen)
         : Math.ceil((elapsed + Math.max(0, 900 - seen) + 300) / 1600) * 1600 - 300 - elapsed;
       setTimeout(fade, duration);
     });

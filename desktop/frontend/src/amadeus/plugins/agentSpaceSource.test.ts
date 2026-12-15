@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * agent 自建 Space 的 sourceURL(2026-09-27):只给 agent Space 的代码打、带加载序号;其它已安装插件求值路径逐字不变。
+ * agent 自建 Space 的 sourceURL(2026-09-27):保留 Agent 专用地址和加载序号，普通插件使用独立的宿主访问地址。
  * 走真实的「外置源 → toPlugin → setup」路径(IPC 桩与 devSandbox.test 同一套;环境必须是 happy-dom,理由见那边)。
  * builtins/agentSpaceSync 靠这个地址把挂载之后没接住的错误认领回 Muse,重载后旧版漏清的定时器不算新版的。
  */
@@ -45,7 +45,7 @@ beforeEach(async () => {
 })
 
 describe('agent Space 的 sourceURL', () => {
-  it('栈帧带当前这一版的地址(函数体第 1 行 = 源第 3 行);普通已安装插件不打;重载后序号变、新栈帧用新地址', async () => {
+  it('栈帧带当前这一版的地址(函数体第 1 行 = 源第 3 行);普通插件使用独立地址;重载后序号变、新栈帧用新地址', async () => {
     env.sources = [
       source({ id: 'agent-muse', agent: 'muse', code: agentCode }),
       source({ id: 'plain', code: 'globalThis.__plainThrow = () => { null.boom = 1 }' }),
@@ -56,6 +56,8 @@ describe('agent Space 的 sourceURL', () => {
     expect(stackOf(g.__agentThrow)).toContain(`${url1}:3:`)
     expect(stackOf(g.__plainThrow)).toMatch(/TypeError/)
     expect(stackOf(g.__plainThrow)).not.toContain('forsion-agent-space')
+    expect(stackOf(g.__plainThrow)).toMatch(/forsion-host\/\d+\/main\.js:3:/)
+    expect(stackOf(g.__agentThrow)).not.toContain('forsion-host/')
 
     env.sources = [source({ id: 'agent-muse', agent: 'muse', code: `${agentCode}\n// v2` })] // 代码变了才真重载
     await usePluginStore.getState().reloadOne('agent-muse')

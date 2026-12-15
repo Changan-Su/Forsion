@@ -4,22 +4,11 @@
 //
 // 用法:npm run check:followanchor(不需要起 dev server:esbuild 现打一个只含 menuAnchor 的页面)
 // 负对照:FOLLOW_ANCHOR_NEG=1 换成「打开后 rAF 量一次」的旧写法,必须红。
-const fs = require('fs')
-const os = require('os')
 const path = require('path')
 const { build } = require('esbuild')
 const { chromium } = require('playwright-core')
 
-function findChromium() {
-  if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
-  const root = path.join(os.homedir(), 'Library/Caches/ms-playwright')
-  for (const d of fs.readdirSync(root).filter((x) => x.startsWith('chromium-')).sort().reverse())
-    for (const app of ['Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'Chromium.app/Contents/MacOS/Chromium']) {
-      const p = path.join(root, d, 'chrome-mac-arm64', app)
-      if (fs.existsSync(p)) return p
-    }
-  throw new Error('找不到 chromium,设 CHROMIUM_EXE 环境变量')
-}
+const { findChromium } = require('./lib/find-chromium.cjs')
 
 const NEG = process.env.FOLLOW_ANCHOR_NEG === '1'
 const results = []
@@ -39,26 +28,34 @@ function onceAfterOpen(p, anchor) {
   return () => {}
 }
 const follow = ${NEG ? 'onceAfterOpen' : 'followAnchor'}
-window.openPop = ({ anchorTop, rows, lateRows, cap }) => {
+window.openPop = ({ anchorTop, rows, lateRows, cap, width, minWidth, inlineMax, boxes = 0, anchorLeft = 600 }) => {
   document.body.innerHTML = ''
   const a = document.createElement('button')
   a.textContent = 'anchor'
-  a.style.cssText = 'position:fixed;left:600px;width:28px;height:28px;top:' + anchorTop + 'px'
+  a.style.cssText = 'position:fixed;left:' + anchorLeft + 'px;width:28px;height:28px;top:' + anchorTop + 'px'
   const p = document.createElement('div')
   p.setAttribute('popover', 'auto')
   p.style.cssText = 'position:fixed;inset:auto;margin:0;width:260px;padding:6px;overflow:auto;border:1px solid #888'
   if (cap) { const st = document.createElement('style'); st.textContent = '.capped{max-height:' + cap + '}'; document.head.append(st); p.className = 'capped' } // 上限来自样式表(内联值会被 followAnchor 当成上一轮写的清掉)
+  // 横向:固定宽(笔记双链悬停卡 .amx-hoverprev 是 width:380px)/ 样式表 min-width / 调用方自己的内联 max-width
+  if (width) p.style.width = width
+  if (minWidth) { const st = document.createElement('style'); st.textContent = '.minw{min-width:' + minWidth + '}'; document.head.append(st); p.classList.add('minw') }
+  if (inlineMax) p.style.maxWidth = inlineMax
   document.body.append(a, p)
   p.showPopover()
   window.stop = follow(p, a)
   // 内容在 toggle 之后才到(React 的 {shown && children}),再过一会儿异步长高(笔记列表)
-  setTimeout(() => { for (let i = 0; i < rows; i++) p.append(Object.assign(document.createElement('div'), { textContent: 'row ' + i, style: 'height:30px' })) }, 30)
+  setTimeout(() => {
+    for (let i = 0; i < rows; i++) p.append(Object.assign(document.createElement('div'), { textContent: 'row ' + i, style: 'height:30px' }))
+    // 随宽度折行的内容:170 宽的块,380 宽时一行两块、封到 330 后一行一块 → 封宽前后高度差一倍
+    for (let i = 0; i < boxes; i++) p.append(Object.assign(document.createElement('span'), { textContent: 'box ' + i, style: 'display:inline-block;vertical-align:top;width:170px;height:40px' }))
+  }, 30)
   setTimeout(() => { for (let i = 0; i < lateRows; i++) p.append(Object.assign(document.createElement('div'), { textContent: 'late ' + i, style: 'height:30px' })) }, 200)
 }
 window.measure = () => {
   const p = document.querySelector('[popover]'), a = document.querySelector('button')
   const r = p.getBoundingClientRect(), b = a.getBoundingClientRect()
-  return { top: r.top, bottom: r.bottom, h: r.height, scroll: p.scrollHeight > p.clientHeight + 1, aTop: b.top, aBottom: b.bottom, vh: innerHeight }
+  return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: r.width, h: r.height, scroll: p.scrollHeight > p.clientHeight + 1, aTop: b.top, aBottom: b.bottom, vh: innerHeight, vw: innerWidth, inlineMax: p.style.maxWidth }
 }
 `
 
@@ -97,6 +94,40 @@ async function main() {
       await page.waitForTimeout(400)
       const g = await page.evaluate(() => window.measure())
       check(`zoom ${z}: viewport-relative CSS cap follows a window resize`, g.h > 0.7 * 900 - 4 - 2 && g.bottom <= g.vh - 7.5, `h ${g.h.toFixed(1)} of ${g.vh}`)
+      // 比窗口还宽(12-08 窄窗口):原来只把左缘夹进来,固定宽的浮层右边照样伸出窗口 → 要封宽;
+      // 样式表 min-width 比窗口还大时一并放开(否则 max-width 被它压过);窗口放宽后撤掉上限,调用方自己的内联 max-width 原样回来
+      const narrow = async (name, o) => {
+        await page.setViewportSize({ width: 360, height: 720 })
+        await page.evaluate((x) => window.openPop(x), o)
+        await page.waitForTimeout(400)
+        const m = await page.evaluate(() => window.measure())
+        // 宽度要正好封到可用宽(窗口 − 两侧 8px × zoom):只看「没出窗」会放过地板放成 0、面板缩回内容宽的写法
+        const avail = m.vw - 16 * z
+        check(`zoom ${z}: ${name} → fits a 360px window at the full available width`, m.left >= 7.5 && m.right <= m.vw - 7.5 && Math.abs(m.w - avail) < 1.5, `left ${m.left.toFixed(1)} right ${m.right.toFixed(1)} w ${m.w.toFixed(1)} (avail ${avail.toFixed(1)}) of ${m.vw}`)
+        return m
+      }
+      await narrow('fixed 380px width', { anchorTop: 60, anchorLeft: 40, rows: 3, lateRows: 0, width: '380px' })
+      await narrow('stylesheet min-width 380px', { anchorTop: 60, anchorLeft: 40, rows: 3, lateRows: 0, width: 'auto', minWidth: '380px' })
+      await narrow("caller's inline max-width 500px", { anchorTop: 60, anchorLeft: 40, rows: 3, lateRows: 0, width: '380px', inlineMax: '500px' })
+      await page.setViewportSize({ width: 1200, height: 720 })
+      await page.waitForTimeout(400)
+      const back = await page.evaluate(() => window.measure())
+      check(`zoom ${z}: window widened again → natural 380px width and the caller's inline max-width are back`, Math.abs(back.w - (380 + 14) * z) < 2 && back.inlineMax === '500px', `w ${back.w.toFixed(1)} inline max-width ${back.inlineMax || '(none)'}`)
+      // 封宽期间调用方自己把 max-width 收到 250:立刻生效(不被这里压的地板顶住),停止跟随时也不被旧快照盖回去(Codex 评审 12-08)
+      await narrow('fixed 380px width, before the caller narrows it', { anchorTop: 60, anchorLeft: 40, rows: 3, lateRows: 0, width: '380px' })
+      await page.evaluate(() => { document.querySelector('[popover]').style.maxWidth = '250px' })
+      await page.waitForTimeout(300)
+      const c = await page.evaluate(() => { const m = window.measure(); window.stop(); return { ...m, after: document.querySelector('[popover]').style.maxWidth } })
+      check(`zoom ${z}: caller narrows max-width to 250px while capped → takes effect and survives stopping`, Math.abs(c.w - (250 + 14) * z) < 2 && c.after === '250px', `w ${c.w.toFixed(1)} inline max-width after stop ${c.after || '(none)'}`)
+      // 封宽后在浮层里滚到底:滚动触发的落位不许撤掉上限重量 —— 按自然宽布局一次内容只有一半高,scrollTop 被夹回 0(Codex 评审 12-08)
+      await narrow('fixed 380px width with wrapping content', { anchorTop: 20, anchorLeft: 40, rows: 0, lateRows: 0, width: '380px', cap: '300px', boxes: 12 })
+      const sc = await page.evaluate(async () => {
+        const p = document.querySelector('[popover]')
+        p.scrollTop = p.scrollHeight
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        return { top: p.scrollTop, max: p.scrollHeight - p.clientHeight }
+      })
+      check(`zoom ${z}: scrolled to the bottom of a width-capped popover → stays at the bottom`, sc.max > 50 && sc.top >= sc.max - 1.5, `scrollTop ${sc.top.toFixed(1)} of ${sc.max.toFixed(1)}`)
       await page.close()
     }
   } finally { await browser.close() }

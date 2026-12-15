@@ -274,7 +274,7 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
       ...httpBrain.models,
       // 直连 provider 目录(模型选择器/Providers 页用;剥掉 apiKey,baseUrl 仅供 UI 展示)。
       listDirectProviders: () =>
-        registry.list().map((p) => ({ providerId: p.providerId, baseUrl: p.baseUrl, modelIds: p.modelIds, imageModelIds: p.imageModelIds, ttsModelIds: p.ttsModelIds, noVisionModelIds: p.noVisionModelIds, ...(p.fastTiers ? { fastTiers: p.fastTiers } : {}), ...(p.ultrafastTiers ? { ultrafastTiers: p.ultrafastTiers } : {}) })),
+        registry.list().map((p) => ({ providerId: p.providerId, protocol: p.protocol, baseUrl: p.baseUrl, modelIds: p.modelIds, imageModelIds: p.imageModelIds, ttsModelIds: p.ttsModelIds, noVisionModelIds: p.noVisionModelIds, ...(p.fastTiers ? { fastTiers: p.fastTiers } : {}), ...(p.ultrafastTiers ? { ultrafastTiers: p.ultrafastTiers } : {}) })),
       hasDirectModel: (modelId: string) => registry.has(modelId),
       providerQuota: async (modelId: string) => {
         const pid = registry.resolve(modelId)?.model.provider;

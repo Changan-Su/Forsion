@@ -1,7 +1,9 @@
+import { deliveriesFor } from './deliveryHistory.js';
 // Read a bounded transcript window in the same order in both directions. An anchor
 // belongs to this session, including when two sessions contain the same timestamp.
 import { getDbType, query } from '../core/db.js';
 import { failedRunsFor } from './failedRuns.js';
+import { uiStateSeenFor } from './uiStateSeen.js';
 
 const fields = 'id, role, content, reasoning, tool_calls, tool_results, attachments, display_files, agent_slug, origin, timestamp, model_id, is_error';
 export interface PageOptions {
@@ -47,6 +49,8 @@ export async function chatHistoryPage(sid: string, limit: number, options: PageO
       if (!forward) rows.reverse();
     }
   }
+  const deliveries = await deliveriesFor(sid, rows);
+  for (const row of rows) if (deliveries.has(row.id)) row.revision += ':delivery1';
   const versions: Record<string, string> = Object.fromEntries(rows.map(r => [r.id, String(r.revision)]));
   // A known id can leave the tail by deletion or simply by aging onto the next
   // page. Only report actual deletions; keep already-read earlier pages intact.
@@ -60,6 +64,7 @@ export async function chatHistoryPage(sid: string, limit: number, options: PageO
   const details = changed.length ? await query<any[]>(
     `SELECT ${fields}, ${tie} AS history_order FROM chat_messages WHERE session_id = ? AND id IN (${changed.map(() => '?').join(',')})`,
     [sid, ...changed.map(r => r.id)]) : [];
+  for (const row of details) if (deliveries.has(row.id)) row.delivery = deliveries.get(row.id);
   const byId = new Map(details.map(row => [row.id, row]));
   const boundary = rows[0];
   // A tail or search window can start on the answer of a failed turn. The run
@@ -79,7 +84,9 @@ export async function chatHistoryPage(sid: string, limit: number, options: PageO
   }
   const visible = new Set(rows.map(r => r.id));
   const failed = (await failedRunsFor(sid, failureRows)).filter(f => visible.has(f.user_message_id) || visible.has(f.assistant_message_id));
-  return { rows: changed.flatMap(r => byId.has(r.id) ? [byId.get(r.id)] : []), failed,
+  // Receipts for every user row in the window, unchanged rows included: the client keeps those rows but merges receipts by id.
+  const uiStateSeen = await uiStateSeenFor(sid, rows);
+  return { rows: changed.flatMap(r => byId.has(r.id) ? [byId.get(r.id)] : []), failed, uiStateSeen,
     page: { removed, ids: rows.map(r => String(r.id)), versions, older, newer, missing: !!anchorId && !anchor } };
 }
 

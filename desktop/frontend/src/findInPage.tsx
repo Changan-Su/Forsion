@@ -571,6 +571,14 @@ function FindBarBody(): React.ReactElement {
     return () => { window.removeEventListener('resize', place); mo?.disconnect() }
   }, [root])
 
+  // Find also searches the text of zero-height colored callouts. Let the
+  // scanner see their complete inline markup while this search scope is open.
+  useLayoutEffect(() => {
+    if (!root) return
+    root.classList.add('amx-find-scope')
+    return () => root.classList.remove('amx-find-scope')
+  }, [root])
+
   // 条开着期间给搜索根里的 provider 挂准备工作(textarea 铺镜像)。面换了(切源码模式)跟着换。
   // ⚠️ 必须声明在下面的重扫之前:镜像要先在场,第一次扫描才看得见 textarea 里的字。
   useLayoutEffect(() => {

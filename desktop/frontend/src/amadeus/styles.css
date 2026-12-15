@@ -1010,9 +1010,10 @@
   position: fixed;
   z-index: 50;
   pointer-events: none;
-  background: color-mix(in srgb, var(--primary, var(--accent-ink)) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--primary, var(--accent-ink)) 55%, transparent);
-  border-radius: 2px;
+  /* 跟块选中同色(强调色):主题色 55% 的边在经典 / 墨色深色下是一圈白框。 */
+  background: color-mix(in srgb, var(--signal) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
+  border-radius: var(--radius-xs);
 }
 body.amx-marquee-active,
 body.amx-marquee-active * {
@@ -1235,7 +1236,9 @@ body.amx-marquee-active * {
   transition:
     height var(--collapse-duration) var(--collapse-ease),
     opacity var(--collapse-duration) var(--collapse-ease),
-    margin-block var(--collapse-duration) var(--collapse-ease);
+    margin-block var(--collapse-duration) var(--collapse-ease),
+    content-visibility var(--collapse-duration) var(--collapse-ease);
+  transition-behavior: normal, normal, normal, allow-discrete;
 }
 /* 统一编辑器里上面这条被「块选中淡底」那条 .am-app .unified-body .ProseMirror :is(p, …) 的 background-color 过渡
    以 (0,4,0) 压掉了,折叠一直是硬切(10-26 实测,main 上同样);这里再高一档,把那条淡底过渡一并带上。 */
@@ -1244,13 +1247,30 @@ body.amx-marquee-active * {
     height var(--collapse-duration) var(--collapse-ease),
     opacity var(--collapse-duration) var(--collapse-ease),
     margin-block var(--collapse-duration) var(--collapse-ease),
-    background-color var(--duration-slow) var(--ease-calm);
+    background-color var(--duration-slow) var(--ease-calm),
+    content-visibility var(--collapse-duration) var(--collapse-ease);
+  transition-behavior: normal, normal, normal, normal, allow-discrete;
 }
 .am-app .callout.callout-collapsed > *:not(:first-child) {
   height: 0;
   opacity: 0;
   margin-block: 0;
   pointer-events: none;
+}
+/* Keep the zero-height box for the existing transition, and skip layout of
+   its contents once it finishes. Print and the display:none fold variant
+   keep their own rules. */
+@media screen {
+  @supports (transition-behavior: allow-discrete) {
+    .am-app .callout.callout-collapsed:not(.callout-fold) > :not(:first-child):not(:where(.amx-find-scope *)) {
+      content-visibility: hidden;
+    }
+    /* The first query can run before the next frame. Reveal the text tree
+       immediately when opening Find, keeping the zero-height presentation. */
+    .amx-find-scope .callout.callout-collapsed:not(.callout-fold) > :not(:first-child) {
+      transition-behavior: normal;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .am-app .callout > *:not(:first-child) { transition: none; }
@@ -1371,30 +1391,9 @@ body.amx-marquee-active * {
   color: var(--text-muted);
   opacity: 0.8;
 }
-/* 页面行(wikilink.ts 的 amx-pagerow / wikilink-page):一段里只有一条指向笔记的双链 → 一行页面入口(Notion 子页面行)。
-   只用现有 token:图标 --text-muted、悬停底 --bg-hover、页名正文色 + 22% 下划线;不带主题色,换配色不跟着变。
-   整段左右各让出 6px 内距再用负外距拉回,页名仍和正文左缘对齐。 */
-.am-app .milkdown .ProseMirror p.amx-pagerow {
-  margin-left: -6px;
-  margin-right: -6px;
-  padding-left: 6px;
-  padding-right: 6px;
-  border-radius: var(--radius-sm);
-}
-.am-app .milkdown .ProseMirror p.amx-pagerow:hover {
-  background: var(--bg-hover);
-}
-.am-app .milkdown .ProseMirror .wikilink.wikilink-page {
-  color: var(--text);
-  font-weight: 500;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--text) 22%, transparent);
-  text-underline-offset: 4px;
-  text-decoration-thickness: 1px;
-}
-.am-app .milkdown .ProseMirror .wikilink.wikilink-page .wikilink-ic {
-  color: var(--text-muted);
-  margin-right: 0.35em;
+/* 双链默认保留链接色。指定字色或固定底色时，源码和渲染态都沿用外层的字色。 */
+.am-app .milkdown .ProseMirror :is([data-amx-fg], mark[data-amx-contrast]) :is(.wikilink[data-wiki], .wikilink-src) {
+  color: inherit;
 }
 /* 应用 / 窗口引用芯片(wikilink.ts 的 appRefWidget):外壳带 .wikilink 只为沿用行内部件的选区 / 点击判定,
    观感全归里层的 .app-ref(components/appRefs.css)—— 这里把双链的强调色、下划线、悬停底摘掉,字色跟所在行走。 */
@@ -1572,8 +1571,8 @@ body.amx-marquee-active * {
 .am-app .slash-preview .sp-h[data-level='h3'] { font-size: var(--ui-font-heading); }
 .am-app .slash-preview .sp-h[data-level='hn'] { font-size: var(--ui-font-body); }
 /* 标注预览是预览卡里的一块样张,不是浮层:底取实色 --surface-2(= 预览卡在 Genesis 下的回落,颜色与之前逐字一样,
-   也盖住样张框的 --overlay-light 那层淡底)。别拿 --surface-menu 当混色底 —— Glass 下它是「高光渐变, 底色」
-   两层背景列表,color-mix 整条失效、底色丢掉(11-23)。 */
+   也盖住样张框的 --overlay-light 那层淡底)。别拿 --surface-menu 当混色底 —— 主题可以把它写成「高光渐变, 底色」
+   两层背景列表(当时的玻璃主题就是),color-mix 整条失效、底色丢掉(11-23)。 */
 .am-app .slash-preview .sp-callout { margin: -2px -4px; padding: 8px 10px; border-radius: var(--radius-sm); background: color-mix(in srgb, #448aff 10%, var(--surface-2)); }
 .am-app .slash-preview .sp-callout-title { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .am-app .slash-preview .sp-callout-icon { display: inline-flex; color: #448aff; }
@@ -1793,10 +1792,11 @@ body.amx-marquee-active * {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-/* 字色跟正文走:浏览器给 <mark> 的缺省字色是纯黑(MarkText),暗色下无色高亮(强调色兜底底)里的字就成了黑字。
-   只放过「无色」与「色板色」两种 —— 这两种的底色都随明暗切换;手写的色板外背景(盘上 `<mark style>`)不随明暗,
-   保留黑字才读得出。 */
-.am-app .ProseMirror mark:is(:not([style]), [data-hl]) { color: inherit; }
+/* 色板与强调色淡底继承正文。固定底色自配对比色，避免暗色主题将色板字调亮后落在亮底上。
+   两种颜色均为用户指定的固定值时保留原配色。工具栏的 A 使用相同的嵌套顺序。 */
+.am-app :is(.ProseMirror, .itb-color) mark { color: var(--amx-mark-ink, MarkText); }
+.am-app :is(.ProseMirror, .itb-color) mark:is(:not([style]), [data-hl]),
+.am-app :is(.ProseMirror, .itb-color) [data-amx-fg]:not([data-hlc], [data-amx-fg^="var("]) mark { color: inherit; }
 /* 高亮暗色对齐 AFFiNE **v1** 编辑器真值(--affine-text-highlight-* 的 [data-theme=dark] 段;
    2026-08-13 第4振:此前误取 v2 design token 整片过暗)。落盘是字面亮色 hex(Obsidian 可渲染),
    in-app 暗色下按 data-hl/data-hlc 语义名覆盖(!important 压过内联 style)。
@@ -3226,24 +3226,74 @@ body.amx-marquee-active * {
 ) {
   transition: background-color 250ms var(--ease-apple, ease-out);
 }
+/* 块选中观感(2026-12-08 用户选方案 A,方案页 docs/ToBeImproved/块选中效果方案_2026-12-08):
+   · 着色用强调色 --signal(DESIGN「选中框归强调色」),不再用 --primary —— 经典 / 墨色深色下主题色近白,14% 就是一条条灰胶囊;
+   · 左右各外扩 --amx-sel-bleed(两枚只朝左右偏的 box-shadow,不占布局,字不再贴着底色边);
+   · 相邻选中块连成一片:blockLayer 的 blockSelDeco 标 data-selrun(solo/first/mid/last),只给整片外角留 --radius-xs,
+     块间那道缝由 ::after 按实测的 --amx-sel-gap 填平(不叠色)。 */
+.am-app .unified-body .ProseMirror {
+  --amx-sel-fill: color-mix(in srgb, var(--signal) 14%, transparent);
+  --amx-sel-bleed: 6px;
+}
+:root.dark .am-app .unified-body .ProseMirror {
+  --amx-sel-fill: color-mix(in srgb, var(--signal) 24%, transparent);
+}
 .am-app .unified-body .ProseMirror-selectednode {
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--amx-sel-fill);
+  box-shadow: calc(-1 * var(--amx-sel-bleed)) 0 0 0 var(--amx-sel-fill), var(--amx-sel-bleed) 0 0 0 var(--amx-sel-fill);
   outline: none;
 }
 /* 独占段图片用 paragraph NodeSelection 承载块操作;图片自己已有精细描边,外层淡底会显得像两层选框。 */
 .am-app .unified-body .ProseMirror p.ProseMirror-selectednode:has(> .wiki-inline-img-wrap) {
   background: transparent;
+  box-shadow: none;
 }
 /* 空白框选/把手子树整块着色;文字跨块拖选仍显示浏览器的真实字符范围。
    普通文字选区穿过列表、数据库、图片等渲染结构时,该结构可整体着色。 */
 .am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected) {
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--amx-sel-fill);
+  box-shadow: calc(-1 * var(--amx-sel-bleed)) 0 0 0 var(--amx-sel-fill), var(--amx-sel-bleed) 0 0 0 var(--amx-sel-fill);
+}
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='first'], [data-selrun='mid']) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='mid'], [data-selrun='last']) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* 缝的填充:只在量到了缝(带 --amx-sel-gap)的非首块上。::after 而不是 ::before —— p / h 的空行占位、引用竖线、
+   卡片选中环都占着 ::before;::after 只让开折叠代码块的渐隐尾巴和标题结构前缀两处。 */
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='mid'], [data-selrun='last'])[style*='--amx-sel-gap']:not(.amx-ucard, .amx-code-collapsed, .is-empty:has(> .amx-struct-prefix)) {
+  position: relative;
+}
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='mid'], [data-selrun='last'])[style*='--amx-sel-gap']:not(.amx-ucard, .amx-code-collapsed, .is-empty:has(> .amx-struct-prefix))::after {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--amx-sel-bleed));
+  right: calc(-1 * var(--amx-sel-bleed));
+  bottom: 100%;
+  height: var(--amx-sel-gap);
+  background: var(--amx-sel-fill);
+  pointer-events: none;
+}
+/* hr 的 UA 缺省是 overflow:hidden,会把填缝的 ::after 裁掉。 */
+.am-app .unified-body .ProseMirror hr:is(.amx-block-selected, .amx-rendered-selected) {
+  overflow: visible;
+}
+/* 卡片块有自己的选中环(::before,向外 2px):不再往两侧外扩,免得底色探出环外。 */
+.am-app .unified-body:not(.amx-canvas) .ProseMirror .amx-ucard:is(.amx-block-selected, .ProseMirror-selectednode) {
+  box-shadow: none;
 }
 .am-app .unified-body .ProseMirror .wikilink[data-range-selected] {
   border-radius: 3px;
   background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+/* ==高亮== 与选区在同一个元素上，叠加两层 18% 的底色。 */
+.am-app .unified-body .ProseMirror .wikilink.amx-obs-hl[data-range-selected] {
+  background: color-mix(in srgb, var(--primary) 33%, transparent);
 }
 .am-app .unified-body .ProseMirror[data-blocksel='true']::selection,
 .am-app .unified-body .ProseMirror[data-blocksel='true'] *::selection {
@@ -3256,7 +3306,9 @@ body.amx-marquee-active * {
 }
 .am-app .unified-body .ProseMirror[data-dragging='true'] :is(.ProseMirror-selectednode, .amx-block-selected) {
   animation: amx-drag-source-fade 85ms cubic-bezier(0.2, 0, 0, 1) both;
-  /* 拖动期间原位只淡到 0.58、不叠选中底色(页面编辑手感方案第 3 条);落下后块照旧选中。 */
+  /* 拖动期间原位只淡到 0.58、不叠选中底色(页面编辑手感方案第 3 条);落下后块照旧选中。
+     连带两侧外扩和块间缝的填充都读 --amx-sel-fill,一并清掉。 */
+  --amx-sel-fill: transparent;
   background: transparent;
 }
 /* 原生文字选区的蓝底同理收掉(灰底撤了以后它就露出来了)。只在整块拖动期间、只在被拖的块里。 */
@@ -3407,8 +3459,8 @@ body.amx-marquee-active * {
 .unified-body .ProseMirror[contenteditable='false'] .amx-sec-tb-host,
 .unified-body .ProseMirror[data-dragging='true'] .amx-sec-tb-host { display: none; }
 /* 材质(底色 + 磨砂 + 描边)画在无子节点的 ::before 上,条自己透明:展开的 .amx-sec-pop 是条的后代,
-   条自己读 --surface-blur 就成了弹层的 backdrop root,弹层在 Glass 下只能糊到条里那点像素 = 半透又不糊
-   (同 genesis-glass 的输入卡 .t2c-card;isolation 只把负 z-index 留在条内,不截 backdrop)。
+   条自己读 --surface-blur 就成了弹层的 backdrop root,弹层在有磨砂的主题(如开着毛玻璃的 Genesis 2.0)下只能糊到条里那点像素 = 半透又不糊
+   (同主页输入卡 .hp-composer .t2c-card::before 的做法;isolation 只把负 z-index 留在条内,不截 backdrop)。
    条上留一圈透明边占住原来 1px 描边的位置,::before 用 inset:-1px 盖住整个边框盒,看上去和画在条上一样。 */
 .unified-body .amx-sec-tb {
   position: relative;

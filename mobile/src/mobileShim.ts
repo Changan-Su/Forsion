@@ -13,7 +13,7 @@
  * 共享 UI(bootstrap 的启动静默检查→自动弹「更新」页、设置-关于的按钮)全靠可选链探测,移动端缺席
  * = 装了旧版也永远没有任何提示。安装仍由系统完成(下载 APK 手动安装),故不实现 installUpdate。
  */
-import { registerPlugin } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
 import { InAppBrowser, ToolbarPosition, iOSViewStyle, iOSAnimation } from '@capacitor/inappbrowser'
@@ -23,7 +23,7 @@ import { isNewer, isPrerelease } from '../../desktop/shared/updateVersion'
 import { parseMainland, parseWebsiteInstallers, selectGitHubRelease, sourceOrder } from '../../desktop/shared/updateSource'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
 import { clearCloudAccountCache, syncCloudAccountCache } from '@/services/cloudAccountCache'
-import { isNative, apiBase, forsionWebOrigin, getStoredToken, clearStoredToken, startNativeLogin, bindDeepLinkAuth, refreshStoredToken, clientTag } from './capacitorAuth'
+import { isNative, apiBase, forsionWebOrigin, getStoredToken, clearStoredToken, startNativeLogin, bindDeepLinkAuth, NATIVE_AUTH_CHANGE, refreshStoredToken, clientTag } from './capacitorAuth'
 import { createUnitBridge, type ForsionUnitPlugin } from './unitBridge'
 import { NATIVE_DOWNLOAD_MAX_BYTES } from '@/services/nativeDownload'
 import { cloudVoiceInput } from '@/services/voiceInputStream'
@@ -81,7 +81,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   const origFetch = window.fetch.bind(window)
   // P1-K8:手机作为 Unit —— 远端引擎请求经原生中继(调用方票只在原生)+ 本机登记三件。启动即握手:断言原生 apiBase === cloudApiBase、
   // 并让原生收掉上一个页面遗留的在途中继。web 路径(dev / preview)不装中继(没有原生身份,同 Genesis web 走原 fetch)。
-  const unit = createUnitBridge(cloudApiBase, native ? registerPlugin<ForsionUnitPlugin>('ForsionUnit') : null, location.origin)
+  const nativeUnit = native ? registerPlugin<ForsionUnitPlugin>('ForsionUnit') : null
+  const unit = createUnitBridge(cloudApiBase, nativeUnit, location.origin)
   syncCloudAccountCache(cloudApiBase, token)
   const authListeners = new Set<() => void>()
 
@@ -102,12 +103,12 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   }
 
   const login = async (): Promise<void> => { if (native) await startNativeLogin(true); else gotoWebLogin(true) }
-  const logout = async (): Promise<void> => {
+  const logout = async (expected?: string): Promise<void> => {
+    if (native && !await clearStoredToken(expected)) { location.reload(); return }
     token = ''
     clearCloudAccountCache()
     authListeners.forEach((listener) => { try { listener() } catch { /* isolated */ } })
-    if (native) await clearStoredToken()
-    else { try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ } }
+    if (!native) { try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ } }
     await login()
   }
 
@@ -192,10 +193,21 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   // releases/latest(build-android 失败时 release 里可能压根没有 APK → 必须核到资产才算数)。
   // **安装包从哪儿下按地区**:中国大陆 / 查不出 → 官网;其他地区 → GitHub 同一 tag 的 APK(没有就还是官网)。
   // 全程不抛:bootstrap 用 `void checkForUpdates()`,抛出去就是 unhandledrejection(移动端 e2e 直接红)。
-  type UpdStatus = { phase: string; version?: string; error?: string; source?: 'website' | 'github' }
+  type UpdStatus = { installedVersion?: string; phase: string; version?: string; error?: string; source?: 'website' | 'github'; canSwitch?: boolean }
   const updListeners = new Set<(st: UpdStatus) => void>()
   let updStatus: UpdStatus = { phase: 'idle' }
-  let apkUrl = ''
+  type ApkSource = 'website' | 'github'
+  let apk: { version: string; source: ApkSource; urls: Partial<Record<ApkSource, string>> } | undefined
+  const openApkUpdate = async (version: string, source: ApkSource | 'auto'): Promise<boolean> => {
+    if (!apk || version !== apk.version || updStatus.phase !== 'available') return false
+    const url = apk.urls[source === 'auto' ? apk.source : source]
+    if (!url) return false
+    try {
+      if (native) await Browser.open({ url })
+      else window.open(url, '_blank', 'noopener')
+      return true
+    } catch { return false }
+  }
   const emitUpd = (st: UpdStatus): UpdStatus => {
     updStatus = st
     for (const cb of updListeners) { try { cb(st) } catch { /* 一个订阅者炸了不连累别人 */ } }
@@ -222,12 +234,13 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   }
   /** 一个 GitHub release 里的安卓本体 APK(伴随包 Hands 不算)。 */
   const apkAsset = (rel: any): string => {
-    const asset = (rel?.assets || []).find((a: any) => /-android(-debug)?\.apk$/i.test(String(a?.name || '')) && !/hands/i.test(String(a?.name || '')))
+    const asset = (Array.isArray(rel?.assets) ? rel.assets : []).find((a: any) => /-android(-debug)?\.apk$/i.test(String(a?.name || '')) && !/hands/i.test(String(a?.name || '')))
     return String(asset?.browser_download_url || '')
   }
 
   let updInflight: Promise<UpdStatus> | null = null
   const runCheck = async (): Promise<UpdStatus> => {
+    apk = undefined
     emitUpd({ phase: 'checking' })
     try {
       const current = await installedVersion()
@@ -249,10 +262,6 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
             version = pre.version; url = apkAsset(pre.release); source = 'github'
           }
         }
-        if (source === 'website' && version && isNewer(version, current) && sourceOrder('auto', parseMainland(await getJson(`${cloudApiBase}/auth/region`, 3000)))[0] === 'github') {
-          const gh = apkAsset(await getJson(`${GH}/tags/v${version}`))
-          if (gh) { url = gh; source = 'github' }
-        }
       } else {
         const body = await getJson(beta ? GH : `${GH}/latest`)
         // **两个源都没答上**(离线 / 网关挂了 + GitHub 在大陆不可达)不能报「已是最新版」——
@@ -265,8 +274,28 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
         source = 'github'
       }
       if (version && isNewer(version, current)) {
-        apkUrl = url
-        return emitUpd({ phase: 'available', version, source })
+        const urls: Partial<Record<ApkSource, string>> = { [source]: url }
+        // Only offer another APK for this exact version. A blocked GitHub request
+        // must not delay the website-first prompt or overwrite a later check.
+        const alternate = async (): Promise<string> => {
+          const rel = await getJson(`${GH}/tags/v${version}`)
+          return rel?.tag_name === `v${version}` && !rel.draft ? apkAsset(rel) : ''
+        }
+        if (source === 'website') {
+          const region = parseMainland(await getJson(`${cloudApiBase}/auth/region`, 3000))
+          if (sourceOrder('auto', region)[0] === 'github') {
+            const gh = await alternate()
+            if (gh) { urls.github = gh; source = 'github' }
+          } else {
+            void alternate().then(gh => {
+              if (!gh || apk?.urls !== urls || updStatus.phase !== 'available') return
+              urls.github = gh
+              emitUpd({ ...updStatus, canSwitch: true })
+            })
+          }
+        }
+        apk = { version, source, urls }
+        return emitUpd({ phase: 'available', version, source, installedVersion: current, canSwitch: !!urls.website && !!urls.github })
       }
       return emitUpd({ phase: 'not-available' })
     } catch (e) {
@@ -335,6 +364,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     cloudFetch: createCloudFetch({ cloudApiBase: () => cloudApiBase, token: () => token, fetch: (input, init) => origFetch(input, init) }),
     openExternal,
     openUnitPage,
+    ...(nativeUnit && Capacitor.getPlatform() === 'android' ? { openOwnUnitPage: (opts: Parameters<NonNullable<ForsionUnitPlugin['openOwnPage']>>[0]) => nativeUnit.openOwnPage!(opts) } : {}),
     checkForUpdates,
     // 订阅即补发最近一次状态:设置-关于只在挂载时 subscribe(不重新检查),不补发就永远停在 idle。
     onUpdaterStatus: (cb: (st: UpdStatus) => void) => {
@@ -344,7 +374,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     },
     // 安装交给系统:开系统浏览器下载 APK(网关那条会 302 到 dl.forsion.net),用户点一下安装。
     // 刻意不实现 installUpdate —— 应用内安装要 REQUEST_INSTALL_PACKAGES + FileProvider,另立项。
-    downloadUpdate: async () => { await openExternal(apkUrl || 'https://github.com/Changan-Su/Forsion/releases/latest') },
+    openApkUpdate,
+    downloadUpdate: async () => { if (apk) await openApkUpdate(apk.version, 'auto') },
     // 账号名下设备名册(Forsion Unit):互联入口 UnitsSheet 的数据面;与桌面 units:list IPC 同形 {status,json}。
     unitsList: () => cloudJson('GET', '/units'),
     // P1-K8 手机本机的 Unit 身份(懒登记:首次选电脑 / 首个中继请求时才登记;web 路径回「仅安卓 App」)。
@@ -401,12 +432,12 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     const res = await origFetch(input, init)
     try {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      if (requestToken && requestToken === token && res.status === 401 && (url.includes('/api/agent/') || url.includes('/api/amadeus/'))) { void logout() }
+      if (requestToken && requestToken === token && res.status === 401 && (url.includes('/api/agent/') || url.includes('/api/amadeus/'))) { void logout(requestToken) }
     } catch { /* ignore */ }
     return res
   }
-  if (!native) window.addEventListener('storage', (event) => {
-    if (event.key !== TOKEN_KEY || event.oldValue === event.newValue) return
+  window.addEventListener('storage', (event) => {
+    if (event.key !== (native ? NATIVE_AUTH_CHANGE : TOKEN_KEY) || event.oldValue === event.newValue) return
     token = ''
     clearCloudAccountCache()
     authListeners.forEach((listener) => { try { listener() } catch { /* isolated */ } })
@@ -425,7 +456,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
 async function showSignInWelcome(): Promise<void> {
   const keys = readPhoneGuideKeys()
   const returning = keys === null || keys.done
-  if (returning) await startNativeLogin()
+  const autoLogin = returning && !new URLSearchParams(location.search).has('space') && !document.hidden
+  if (autoLogin) await startNativeLogin()
   try {
     const el = document.getElementById('root')
     if (!el) throw new Error('#root missing')
@@ -442,7 +474,7 @@ async function showSignInWelcome(): Promise<void> {
     })
   } catch (err) {
     console.error('[tangu-mobile] sign-in welcome failed:', err)
-    if (!returning) await startNativeLogin()
+    if (!autoLogin && !document.hidden) await startNativeLogin()
   }
 }
 
@@ -452,7 +484,12 @@ export async function installMobileShim(): Promise<boolean> {
     // 深链回跳:拿到 token 后 reload,本函数再跑一遍即带 token 挂载。
     bindDeepLinkAuth(() => { location.reload() })
     const token = await getStoredToken()
-    if (!token) { await showSignInWelcome(); return false }
+    if (!token) {
+      // Login callbacks always return to the main Activity, including logins begun in a Space.
+      window.addEventListener('storage', (event) => { if (event.key === NATIVE_AUTH_CHANGE) location.reload() })
+      await showSignInWelcome()
+      return false
+    }
     // 滑动续期(2 周窗口):不阻塞启动——本次仍用手上这枚(还有效,续期不吊销旧的),换来的下次启动吃到。
     void refreshStoredToken()
     setWindowTangu(apiBase(), token, true)

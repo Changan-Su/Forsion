@@ -12,12 +12,14 @@ vi.mock('@lcl/engine', () => ({
   registerSpace: vi.fn(), unregisterSpace: vi.fn(), addRibbonIcon: vi.fn(), removeRibbonIcon: vi.fn(),
   setActiveSpace: vi.fn(), useSpaceStore: { getState: () => ({ spaces: [] }) }, useWorkspace: { getState: () => ({}) },
   Skeleton: () => null,
+  // features/amadeus picks the whiteboard's right companions by shell form at registration; desktop is not single-column.
+  inSingleColumnShell: () => false,
 }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ tr: (key: string) => key }), subscribe: () => () => {} } }))
 vi.mock('../components/SpaceButton', () => ({ SpaceButton: () => null }))
 vi.mock('../views/DashboardCompactViews', () => ({ CalendarDashboardCard: () => null, TodoDashboardCard: () => null }))
 vi.mock('../views/ChatView', () => ({ ChatView: () => null }))
-vi.mock('../views/OrbitsView', () => ({ OrbitsView: () => null }))
+vi.mock('../views/OrbitsView', () => ({ OrbitsView: () => null, AgentsSidebar: () => null, AutomationSidebar: () => null }))
 vi.mock('../views/SessionsView', () => ({ SessionsView: () => null }))
 vi.mock('../views/newChatComposer', () => ({ NewChatComposer: () => null, mountNewChatComposer: vi.fn(), sendFromNewChat: vi.fn(), startNewChatCall: vi.fn() }))
 vi.mock('../views/RightViews', () => ({ MemoryPanelView: () => null, SubchatsView: () => null, SessionFilesView: () => null, TocView: () => null }))
@@ -79,6 +81,8 @@ describe('native package contribution boundary', () => {
     expect(state.views.has('calendar')).toBe(false)
     expect(state.views.has('automation-detail')).toBe(false)
     expect(state.views.has('public-view')).toBe(false)
+    expect(state.views.has('library-work')).toBe(false)
+    expect(state.views.has('library-shared')).toBe(false)
     expect(sessionsAvailable()).toBe(true)
   })
 
@@ -153,6 +157,8 @@ describe('native package contribution boundary', () => {
     expect(state.views.has('amadeus-editor')).toBe(true)
     expect(state.views.has('calendar')).toBe(true)
     expect(state.views.has('public-view')).toBe(true)
+    expect(state.views.has('library-work')).toBe(true)
+    expect(state.views.has('library-shared')).toBe(true)
     expect(sessionsAvailable()).toBe(true)
     expect(miniFeatureAvailable('amadeus')).toBe(true)
   })

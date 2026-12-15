@@ -134,13 +134,14 @@ export const listFoldPlugins: MilkdownPlugin[] = [
         state: {
           init: () => ({ folded: [], decos: DecorationSet.empty }),
           apply: (tr, prev) => {
+            const meta = tr.getMeta(listFoldKey) as { toggle?: number; set?: number[] } | undefined
+            if (!meta && (!tr.docChanged || !prev.folded.length)) return prev
             let folded = prev.folded
             if (tr.docChanged)
               folded = folded
                 .map((p) => tr.mapping.mapResult(p))
                 .filter((r) => !r.deleted || foldableAt(tr.doc, r.pos) != null)
                 .map((r) => r.pos)
-            const meta = tr.getMeta(listFoldKey) as { toggle?: number; set?: number[] } | undefined
             if (meta?.set) folded = meta.set.slice() // 整组定死(全部折叠 / 全部展开 / 本机记忆复原)
             if (meta?.toggle != null) {
               const p = meta.toggle
@@ -148,7 +149,6 @@ export const listFoldPlugins: MilkdownPlugin[] = [
             }
             // 只留「仍是带子列表的列表项」的锚:子项被删光 = 自动展开,不留幽灵折叠态。
             folded = [...new Set(folded)].filter((p) => foldableAt(tr.doc, p) != null)
-            if (!tr.docChanged && !meta && folded === prev.folded) return prev
             return { folded, decos: build(tr.doc, folded) }
           },
         },
