@@ -2,12 +2,14 @@ import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
+import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
 import type { ElementPick } from './elementPick'
 
 /** 一个会话里写了还没发出去的那份输入:输入框里的字,连同挂在它上面的附件 / 引用 / 技能和 @ 选出来的绑定。
  *  它们是一份东西 —— 只按会话存文字的话,切走再回来 `@某人` 三个字还在,绑定却已经被别的会话里的打字清掉了。 */
 export interface ComposerDraft {
   text: string
+  quoteDraft: QuoteDraft
   attachments: Attachment[]
   wsFiles: Attachment[]
   /** 显式加的引用芯片(自动那条是主区当前文件的派生量,不存)。 */
@@ -22,7 +24,7 @@ export interface ComposerDraft {
   elements: ElementPick[]
 }
 
-const EMPTY: ComposerDraft = { text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
+const EMPTY: ComposerDraft = { quoteDraft: NO_QUOTE_DRAFT, text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
 
 /** 还没有会话的「新对话」那一份:主页、主区的空白对话、侧栏聊天共用。会话 id 是 UUID,撞不上。 */
 export const NEW_CHAT_DRAFT = 'new'
@@ -54,7 +56,7 @@ export function clearDraft(key: string, keepText = false, sentText?: string): vo
 }
 
 const isBlank = (d: ComposerDraft | undefined): boolean =>
-  !d || (!d.text && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
+  !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
 
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
 export function moveDraft(from: string, to: string): void {
@@ -88,4 +90,13 @@ export function bindDraftRecall(key: string, restore: () => void) {
 export function appendReviewDraft(key: string, text: string) {
   for (const restore of recalls.get(key) ?? []) restore()
   setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
+}
+
+// A pending Activity send outlives its popover and can overlap a second view of the same draft.
+const pendingReplies = new Set<string>()
+export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined): Promise<boolean> {
+  if (pendingReplies.has(key)) return false
+  pendingReplies.add(key)
+  try { return (await send()) ?? false }
+  finally { pendingReplies.delete(key) }
 }

@@ -10,6 +10,31 @@ The Chat Box's card surface, input, action bar and submit button are maintained 
 
 ## Using it in plugins
 
+### Cards and grouped rows with ctx.ui.mountSurface
+
+Open Settings → Developer options → Component gallery in developer mode to preview colors, motion and component options, and copy examples. Preview settings stay local. Feature-detect the method on older hosts.
+
+Provide an empty mount point and one detached HTML element as `content`. Choose `card` for an individual item (low by default), `group` for a long list (each direct child of `content` is a row), or `list` for a transparent stack. Groups and lists default to flat. Optional `elevation` accepts `flat`, `low`, or `raised`. The user's flat mode takes priority.
+
+```js
+function mountRows(ctx, root, labels) {
+  const content = document.createElement('div')
+  for (const label of labels) {
+    const row = document.createElement('div')
+    row.textContent = label
+    content.append(row)
+  }
+  if (!ctx.ui?.mountSurface) {
+    root.append(content)
+    return () => content.remove()
+  }
+  const surface = ctx.ui.mountSurface(root, { type: 'group', content })
+  return () => surface.dispose()
+}
+```
+
+Use `handle.update({ elevation: 'low' })` to keep the current rows and listeners or supply a new detached `content` to replace them. Call `dispose()` and clean up your own listeners on view teardown. Replacement at the same mount point and plugin disable also release the old surface. Use the host APIs for menus, dialogs and drag feedback so the host manages their temporary elevation.
+
 `ctx.ui?.mountChatBox` mounts into your plugin's own View and needs no React. It currently supports text input, model selection, thinking level and keyboard submission, plus three slots: a toolbar, suggestions and text insertion. Attachments, commands, approvals and run controls belong to the session orchestrator; behaviour that isn't wired up is not shown.
 
 For the whole "new chat" composer (the Home one: attachments, mode, project bar, run location, voice, calls), use `ctx.tangu?.mountComposer`. The host component is `NewChatComposer` in `desktop/frontend/src/views/newChatComposer.tsx`; the built-in Home and plugin mounts use the same one, and sending always has the host create the session and switch to Tangu.
@@ -559,7 +584,7 @@ Plugins can't get the host's React components (one React instance isn't shared a
 | API | Host component | Contract |
 | --- | --- | --- |
 | `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` shell + `OverlayAt` (Android: `runNativeSheetMenu`) | Rows `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`, `{ separator: true }`, `{ section }`; if any row has an icon, rows without one keep an empty slot of the same width; leading / trailing / adjacent separators and empty sections are removed automatically; `opts.keepOpen` + handle `update(entries)`; `opts.onClose`. |
-| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | Native `<dialog>` + `showModal`, looking like the notes ConfirmDialog (420 / 560px, `--radius-lg`, card background, `--card-shadow`); Android confirmations use `presentNativeConfirm` | Primary button on the right; with `danger` it is red and focus lands on "Cancel"; Enter = primary button; Esc / backdrop = cancel; `run` returning `false` keeps it open; the cleanup from `mount(el)` runs on close. |
+| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | Native `<dialog>` + `showModal`, looking like the notes ConfirmDialog (420 / 560px, `--radius-lg`, card background, `--card-shadow-front`); Android confirmations use `presentNativeConfirm` | Primary button on the right; with `danger` it is red and focus lands on "Cancel"; Enter = primary button; Esc / backdrop = cancel; `run` returning `false` keeps it open; the cleanup from `mount(el)` runs on close. |
 | `ctx.ui.mountControl(el, { type, size: 'toolbar', … })` | Segmented = `ViewModeSwitch` (the view-mode capsule); dropdown = a 28px text button + `.ctx-menu` listbox (native drawer on Android) | Segmented takes 2–5 items; dropdowns with 6 or more items get search; a click moves the selection first, then calls `onChange`, and `update({ value })` makes the plugin's value win. |
 | `ctx.ui.popover(anchor, { mount, side, align })` | `.ui-popover` shell, placed with `clampMenu` + `zoomOf` | Anchored, clamped to edges, interface-zoom aware; closes on Esc / outside click / blur; one at a time. |
 | `ctx.ui.icon(name, { size })` | The `PLUGIN_ICONS` vocabulary (the 30 Space names are merged in) | Returns a new `<svg>`; a name outside the vocabulary → null plus one console warning (plugin id + name, with close matches); Spaces / lists fall back as before (stacked squares / file). The first call for a name returns the element sized but empty and fills its paths in a microtask, before the next paint (2026-11-15+): append it as it is; for more copies call it again instead of `cloneNode` / reading `outerHTML` in the same tick. |

@@ -7,11 +7,11 @@
  * 无 Electron 依赖(纯 node fs/path/crypto),宿主只负责 IPC 信任;containment 在这里,
  * 渲染层给的目录参数一律先过 `containedName`,落盘 entry 一律先过 `insideProject`。
  */
-import { existsSync, promises as fs, type Dirent, type Stats } from 'node:fs'
+import { existsSync, promises as fs, type Dirent } from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { PRODUCT_SIDECAR_NEW, PRODUCT_SIDECAR_PATHS, effectivePluginId, type ProductKind, type ProductSummary } from '../shared/products'
-import { dirIdToken, dirIdentity, sameDirIdentity, type DirIdentity } from './dirIdentity'
+import { dirIdToken, dirIdentity, dirIdentityFromStat, sameDirIdentity, statTimeMs, type DirIdentity } from './dirIdentity'
 
 /** 本机登记过的外部造物(调用方从 productTrust 取:真实路径 + 登记时的目录身份)。 */
 export interface ExternalRoot { root: string; dir: DirIdentity }
@@ -43,7 +43,6 @@ const isKind = (v: unknown): v is ProductKind => KINDS.includes(v as ProductKind
 const newId = (): string => `p_${randomBytes(6).toString('hex')}`
 
 /** 目录出生时间;有的文件系统不给 birthtime(0),退回 ctime。 */
-const birthOf = (st: Stats): number => (Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs)
 
 /** 含控制字符(含 NUL)。用 charCodeAt 判而不是写 \u 转义 —— 源码里不留真控制字节。 */
 const hasControl = (v: string): boolean => [...v].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
@@ -171,8 +170,8 @@ async function writeSidecar(dir: string, sidecar: Sidecar, at: string): Promise<
  *           它本来就能往任何地方写;这里防的是不可信的目录**内容**(克隆 / 解压来的),不是并发的恶意进程。
  */
 async function writeInto(r: { root: string; dir: DirIdentity }, sidecar: Sidecar, rel: string): Promise<boolean> {
-  const now = await fs.lstat(r.root).catch(() => null)
-  if (!now || now.isSymbolicLink() || !sameDirIdentity(r.dir, { dev: now.dev, ino: now.ino, birth: now.birthtimeMs })) return false
+  const now = await fs.lstat(r.root, { bigint: true }).catch(() => null)
+  if (!now?.isDirectory() || !sameDirIdentity(r.dir, dirIdentityFromStat(now))) return false
   await writeSidecar(r.root, sidecar, rel)
   return true
 }
@@ -305,14 +304,16 @@ async function index(rootReal: string | null, externals: readonly ExternalRoot[]
   const found: Found[] = []
   const add = async (root: string, name: string, external: boolean, expect?: DirIdentity): Promise<void> => {
     try {
-      const st = await fs.lstat(root)
+      const st = await fs.lstat(root, { bigint: true })
       if (st.isSymbolicLink() || !st.isDirectory()) return // 软链项目一律不认,绝不跟随
+      const dir = dirIdentityFromStat(st)
       // 外部造物:用它之前再核一次目录身份 —— 调用方核过之后这个路径被换成了别的目录,就不收(更不往里写 sidecar)
-      if (expect && !sameDirIdentity(expect, { dev: st.dev, ino: st.ino, birth: st.birthtimeMs })) return
+      if (expect && !sameDirIdentity(expect, dir)) return
       const { raw, files } = await readRaw(root)
       // ⚠️先 stat 再补 sidecar:写 sidecar 会顶起目录 mtime,updatedAt 要的是补写**之前**那个,
       //   否则首次扫描会把整个栅格按「刚才补了谁」重排。
-      found.push({ root, name, raw, sidecar: identified(raw) ? raw : null, files, updatedAt: st.mtimeMs, birth: birthOf(st), external, dir: { dev: st.dev, ino: st.ino, birth: st.birthtimeMs } })
+      const birth = st.birthtimeNs > 0n ? st.birthtimeNs : st.ctimeNs
+      found.push({ root, name, raw, sidecar: identified(raw) ? raw : null, files, updatedAt: statTimeMs(st.mtimeNs), birth: statTimeMs(birth), external, dir })
     } catch { /* 单个项目坏掉(权限/竞态删除)不拖垮整张表 */ }
   }
   // 托管根读不了(权限)只少了托管的那部分,外部造物照样列

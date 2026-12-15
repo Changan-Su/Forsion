@@ -248,6 +248,7 @@ export interface TanguProbe {
   /** 用户的 Agent 名册(给「把某个东西绑给某个 Agent」的选择器用)。可选:旧宿主 / 台架假探针不给 →
    *  插件退回「只认当前会话的 Agent」。 */
   agents?(): TanguAgentInfo[]
+  localPortrait?(slug: string | null): string | undefined
   /** Native roster consumers; separate from the model/Space-only subscription. */
   subscribeAgents?(cb: () => void): () => void
   /** 当前 Space id(`tangu` / `home` / 用户 Space …);无 Space 时 null。 */
@@ -625,6 +626,7 @@ export const DeskChromeContext = createContext<DeskChrome | null>(null)
 /** Tangu 的对话视图(核心插件化 2e-7):宿主嵌固定会话的地方(图像工作室、插件聊天 pluginChat、mini 卡片)和
  *  外观预览窗口(#preview)用。Tangu 在激活时交出,**宿主内部接缝**。没交 → 这几处不画对话。 */
 export interface TanguChatViews {
+  OperationPreview?: ComponentType<{ sid: string; run: string; pip: boolean }>
   /** 就是注册成 `chat` 的那个视图;props 同注册视图(leaf + params,嵌固定会话传 followActive: false + sessionId)。 */
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */

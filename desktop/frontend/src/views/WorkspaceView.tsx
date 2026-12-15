@@ -1,3 +1,4 @@
+import { ActivitySide } from './activity/ActivityView'
 import { LibraryBack, LibraryColumn } from './Library'
 import { setActiveSpace, WINDOW_SPACE_ID } from '@lcl/engine'
 import { vaultKindOf, workspaceVaultFilter } from '@amadeus/store/vaultKind'
@@ -143,7 +144,16 @@ function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir
   )
 }
 
-export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?: WorkspaceModeEx }) {
+export function WorkspaceView(props: ViewProps & { defaultMode?: WorkspaceModeEx }) {
+  const main = useActiveMainType()
+  const show = props.leaf.loc === 'left' && main === 'activity' && !props.defaultMode
+  return <>
+    {show && <ActivitySide />}
+    <div style={{ display: show ? 'none' : 'contents' }}><WorkspaceContent {...props}/></div>
+  </>
+}
+
+function WorkspaceContent({ leaf, defaultMode }: ViewProps & { defaultMode?: WorkspaceModeEx }) {
   const { t } = useI18n()
   const hasNotes = amadeusAvailable()
   // 轨道 / 会话列表两种模式是 Tangu 交出来的(核心插件化 2e-5)。老档案(products/amadeus.json)上 sessionsAvailable() 缺省为真、

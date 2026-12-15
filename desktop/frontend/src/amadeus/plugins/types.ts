@@ -2215,6 +2215,17 @@ export interface PluginDialogHandle {
 }
 
 export interface PluginControlOption { value: string; label: PluginText; icon?: PluginIconName | (string & {}) }
+export interface PluginSurfaceOptions {
+  type: 'card' | 'list' | 'group'
+  elevation?: 'flat' | 'low' | 'raised'
+  /** A plugin-owned, detached wrapper. A group treats its children as rows. */
+  content: HTMLElement
+}
+export interface PluginSurfaceHandle {
+  update(patch: Partial<PluginSurfaceOptions>): void
+  dispose(): void
+}
+
 /** `ctx.ui.mountControl` (2026-10-26+): a control sized for a toolbar or a view head (28px), not a settings row. */
 export type PluginToolbarControl = {
   /** 'segmented' = the same switch as view modes (2–5 options); 'select' = a text button + ▾ that opens a list in the
@@ -2670,6 +2681,8 @@ export interface PluginContext {
   /** Contribute a list source to the unified workspace sidebar (2026-08-25+). Old hosts lack it:
    *  always call as `ctx.registerListSource?.(…)`. See ListSourceContribution. */
   registerListSource?(src: ListSourceContribution): void
+  /** Offer a read-only feed in combined database views. Called only when selected. */
+  registerDatabaseSource?(source: DatabaseSourceContribution): void
   /** What this host's list can do beyond flat rows (2026-10-10+): 'tree' = `ListItem.parent` and
    *  folder rows, 'items' = dragging rows onto rows, 'rename' = in-place rename, 'group' = group heads
    *  (`folderStyle: 'group'`, `defaultOpen`; 2026-10-14+). Older hosts lack the field — treat a missing
@@ -2901,6 +2914,8 @@ export interface PluginContext {
      *  in `mount(el)`, buttons at the bottom right with the main one rightmost. The host owns centering, the backdrop,
      *  Escape, the focus trap, and the open / close motion. Closed on disable / reload. Feature-detect: `ctx.ui?.openDialog`. */
     openDialog?(opts: PluginDialogOptions): PluginDialogHandle
+    /** Theme-aware container. The host disposes it on disable or reload. */
+    mountSurface?(el: HTMLElement, options: PluginSurfaceOptions): PluginSurfaceHandle
     /** A segmented switch or a select sized for a toolbar / view head (2026-10-26+) — the settings parts are rows (56px)
      *  and don't belong in a toolbar. See PluginToolbarControl. Feature-detect: `ctx.ui?.mountControl`. */
     mountControl?(el: HTMLElement, control: PluginToolbarControl): PluginControlHandle
@@ -3943,4 +3958,17 @@ export interface AmadeusPlugin {
    *  resolves to is installed then (or run at once if the plugin was stopped meanwhile), and a rejection
    *  rolls the whole activation back exactly like a synchronous throw. */
   setup(ctx: PluginContext): void | (() => void) | Promise<void | (() => void)>
+}
+
+/** IDs are stable within the providing plugin. null signals unavailable, [] means empty. */
+export interface DatabaseSourceContribution {
+  id: string
+  title: string
+  subscribe(publish: (rows: readonly DatabaseSourceRecord[] | null) => void): () => void
+}
+export interface DatabaseSourceRecord {
+  id: string
+  title: string
+  date?: string
+  done?: boolean
 }

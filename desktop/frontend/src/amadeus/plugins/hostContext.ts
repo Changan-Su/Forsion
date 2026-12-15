@@ -13,7 +13,7 @@ export const hostMembers = {
     'registerNoteRenderer', 'registerTheme', 'registerAppearance', 'registerFont', 'registerPanel', 'registerStatusItem',
     'registerView', 'registerFileType', 'registerEmbedRenderer', 'registerToolResultRenderer', 'registerToolLabel',
     'openView', 'viewLocations', 'closeView', 'replaceView', 'openFloatingPanel', 'openMiniPanel', 'workspace',
-    'registerListSource', 'listCapabilities', 'notify', 'i18n', 'addStyle', 'registerSetting', 'registerSettingsView',
+    'registerListSource', 'registerDatabaseSource', 'listCapabilities', 'notify', 'i18n', 'addStyle', 'registerSetting', 'registerSettingsView',
     'registerSettingsPage', 'registerStoreView', 'registerReadiness', 'registerEngineHarness', 'registerEditorExtension',
     'dashboard', 'registerPropertyType', 'guide', 'widgets', 'home', 'tts', 'desk', 'summary', 'table', 'spaces', 'stage',
   ],

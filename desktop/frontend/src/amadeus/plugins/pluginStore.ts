@@ -56,6 +56,7 @@ import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
 import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSource'
+import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
 import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
@@ -105,6 +106,8 @@ import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
+import { desktopActivityAvailable } from '../../features/runtime'
+import { connectFeed, refreshFeed, resetFeed, useFeed, type FeedSource } from '../../stores/activitySource'
 import { clearSpaceProgressOf, setSpaceDot, setSpaceProgress } from '../../stores/spaceProgress'
 import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync, syncKindSealed } from '../../services/syncSetup'
 import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQueue'
@@ -2004,6 +2007,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
         dispose,
       }
     }
+    const uiMountSurface = (el: HTMLElement, options: import('./types').PluginSurfaceOptions): import('./types').PluginSurfaceHandle => {
+      if (!ctxAlive()) return { update() {}, dispose() {} }
+      if (!(el instanceof HTMLElement)) throw new TypeError('mountSurface needs an HTMLElement')
+      const validate = (o: typeof options, previous?: HTMLElement): typeof options => {
+        if (!o || !['card', 'group', 'list'].includes(o.type) ||
+          (o.elevation !== undefined && !['flat', 'low', 'raised'].includes(o.elevation))) {
+          throw new TypeError('mountSurface needs a valid type and elevation')
+        }
+        if (!(o.content instanceof HTMLElement) || o.content.contains(el) || (o.content !== previous && o.content.parentNode)) {
+          throw new TypeError('mountSurface needs a detached content element')
+        }
+        return { type: o.type, elevation: o.elevation, content: o.content }
+      }
+      let current = validate(options)
+      let disposed = false
+      const h = mountPart('surface', el, current, (m, v) => m.mountPluginSurface(el, v))
+      return {
+        update(patch) {
+          if (disposed || !ctxAlive() || !patch) return
+          current = validate({ ...current, ...patch }, current.content)
+          h.update(current)
+        },
+        dispose() { disposed = true; h.dispose() },
+      }
+    }
     const uiMountControl = (el: HTMLElement, c: import('./types').PluginToolbarControl): import('./types').PluginControlHandle => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountControl needs an HTMLElement')
@@ -2388,6 +2416,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
     registerView: (view) => set((s) => ({ views: [...s.views, { pluginId, item: view }] })),
     // 文本字段包成 getter(8.20):切语言时工作区重画就拿到新语言;empty(8.18)登记成宿主空态,侧栏 / 手机列表照内置源处理
+    registerDatabaseSource: (feed) => {
+      if (ctxAlive()) scope.own('subscription', registerFeed(pluginId, feed), 'databaseSource')
+    },
     registerListSource: (src) => {
       const item = hostListSource(src)
       const empty = src?.empty
@@ -2810,6 +2841,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       contextMenu: uiContextMenu as NonNullable<PluginContext['ui']>['contextMenu'],
       confirm: uiConfirm,
       openDialog: uiOpenDialog,
+      mountSurface: uiMountSurface,
       mountControl: uiMountControl,
       popover: uiPopover,
       icon: uiIcon,
@@ -3351,6 +3383,22 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // Agent 名册(2026-09-20):同 agentStatus 的姿势 —— 调用时才读探针,探针缺这条(旧宿主 /
             // 台架假探针)给空数组,插件据此退回「只认当前会话的 Agent」。
             agents: () => readTangu()?.agents?.() ?? [],
+            // Only the bundled local feed can display the same portraits as Chat.
+            ...(pluginId === 'forsion-luoshu' && owner.preinstalled ? {
+              // Private adapter for the bundled desktop feed only. Dispose the
+              // projection with this exact activation, including in-flight reads.
+              connectActivity: (source: FeedSource) => {
+                if (ctxAlive() && windowKind() === 'main' && desktopActivityAvailable()) {
+                  scope.own('subscription', connectFeed(source), 'local feed')
+                  return () => {
+                    if (!ctxAlive() || useFeed.getState().source !== source) return
+                    resetFeed()
+                    void refreshFeed()
+                  }
+                }
+              },
+              localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
+            } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,
             session: () => readTangu()?.session?.() ?? null,
             subscribe: (cb: () => void) => scope.own('subscription', readTangu()?.subscribe(cb) ?? (() => {}), 'tangu'),
@@ -4283,4 +4331,13 @@ export function windowPluginStatus(id: string, source?: ExternalPluginSource) {
   if (!sameRuntime(plugin, source))
     return { status: 'different', loaded } as const
   return { status: loaded === source.version ? 'same' : 'manifest', loaded } as const
+}
+
+/** Host-only lookup for active engine contributions. Uses the same ownership
+ * check as the plugin transport, including custom install directory names. */
+export function activePluginRoute(pluginId: string, engine: string, path: string): string | undefined {
+  const { plugins, activeIds } = usePluginStore.getState()
+  const bundle = plugins.find(p => p.id === pluginId)?.bundle
+  if (!bundle || !activeIds.includes(pluginId)) return
+  return pluginRequestPath(bundle.dir ?? pluginId, engine, path, bundle.enginePlugins ?? [])
 }

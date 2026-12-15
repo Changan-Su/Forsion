@@ -1,3 +1,4 @@
+import { activityEnabled } from './views/activity/activity'
 import { AUTOMATION_WORKSPACE_MODE } from './views/automation/automationListSource'
 import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/runtime'
 /** 具体的 Space 定义 + 注册入口。Space = 取代「App」的功能组合(见 engine/types.SpaceDefinition)。
@@ -376,6 +377,8 @@ export function registerSpaces(): void {
   const spaces = builtInSpaces()
   for (const sp of spaces) {
     registerSpace(sp)
+    // Keep legacy Space links and saved layouts resolvable.
+    if (sp.id === 'inbox' && activityEnabled()) continue
     const grouped = sp.id === 'public' && !WINDOW_SPACE_ID && window.amadeusCollab?.listAllShares && !window.tangu?.mobile
     addRibbonIcon({ id: `space:${sp.id}`, side: 'top', defaultParentSpace: grouped ? 'amadeus' : undefined, component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
   }

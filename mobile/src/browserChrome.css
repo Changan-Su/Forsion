@@ -31,7 +31,7 @@ body:has([data-browser-mobile-chrome][data-mode='page']) .settings-page[data-nat
 .bmc-sheet-dialog { position: fixed; inset: 0; width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); overflow: hidden; }
 .bmc-sheet-dialog[open] { display: flex; align-items: flex-end; justify-content: center; }
 .bmc-sheet-dialog::backdrop { background: var(--overlay-scrim); }
-.bmc-sheet { width: 100%; max-width: 560px; max-height: min(85%, calc(100% - env(safe-area-inset-top))); padding: 0 12px calc(12px + env(safe-area-inset-bottom)); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: var(--card-shadow); font-family: var(--font-ui); font-size: var(--ui-font-body); display: flex; flex-direction: column; min-height: 0; animation: ui-menu-enter var(--menu-enter-duration) var(--menu-enter-ease); }
+.bmc-sheet { width: 100%; max-width: 560px; max-height: min(85%, calc(100% - env(safe-area-inset-top))); padding: 0 12px calc(12px + env(safe-area-inset-bottom)); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: var(--card-shadow-front, var(--card-shadow)); font-family: var(--font-ui); font-size: var(--ui-font-body); display: flex; flex-direction: column; min-height: 0; animation: ui-menu-enter var(--menu-enter-duration) var(--menu-enter-ease); }
 .bmc-sheet-head { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .bmc-sheet-head > strong { flex: 1; min-width: 0; font-size: var(--ui-font-heading); font-weight: 500; overflow-wrap: anywhere; }
 .bmc-sheet-body { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }

@@ -559,7 +559,7 @@ const api = {
     ipcRenderer.invoke('fs:move', srcPath, destDir),
   // ── 直连 provider 管理(~/.tangu/providers.json;managed 模式保存后自动重启后端加载)──
   listProviders: (): Promise<any[]> => ipcRenderer.invoke('providers:list'),
-  saveProvider: (provider: Record<string, any>): Promise<any[]> => ipcRenderer.invoke('providers:save', provider),
+  saveProvider: (provider: Record<string, any>, expected?: Record<string, any> | null): Promise<any[]> => ipcRenderer.invoke('providers:save', provider, expected),
   /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(只有 key 末 4 位)。 */
   scanLocalProviders: (force?: boolean): Promise<any[]> => ipcRenderer.invoke('providers:scanLocal', force),
   importLocalProviders: (ids: string[]): Promise<any[]> => ipcRenderer.invoke('providers:importLocal', ids),
@@ -794,7 +794,7 @@ const api = {
   // 不是公开插件 API,不写进插件作者手册;契约见 electron/computerUsePip.ts。open() 只在用户点了「移到悬浮窗」时调:
   // 已开着就叫到原处回 true;插件没装 / 没启用回 false、不开窗。
   computerUsePip: {
-    open: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open'),
+    open: (run?: string): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open', run),
     close: (): Promise<void> => ipcRenderer.invoke('computerUsePip:close'),
     isOpen: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:isOpen'),
   },

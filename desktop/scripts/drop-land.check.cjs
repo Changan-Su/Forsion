@@ -62,7 +62,7 @@ const INSTALL_SAMPLER = () => {
       const tick = () => {
         const head = document.querySelector(sel)
         if (!head) return
-        const kids = head.nextElementSibling?.querySelector(':scope > .t2s-group-sessions') ? head.nextElementSibling : null
+        const kids = head.nextElementSibling?.querySelector(':scope > * > .t2s-group-sessions') ? head.nextElementSibling : null
         const cs = getComputedStyle(head)
         const kr = kids?.getBoundingClientRect()
         // 自己的布局位置(不含 transform):offsetTop 是局部 px,换成视口用 zoom;直接比 transform 的 ty 更直观
@@ -94,7 +94,7 @@ async function dragLastOntoProject(win) {
   // 落在排在最前的那个项目组的会话块里靠下处(组内会话行也认这一组的落点 = 顶掉它的位置):松手处离新位置七八十 px,飞行看得清
   const target = names.find((n) => PROJECTS.includes(n) && n !== last)
   const head = win.locator('.t2s-side .t2s-group[data-workspace-key]', { has: win.locator('.t2s-group-label', { hasText: new RegExp(`^${target}$`) }) })
-  const sessions = head.locator('xpath=following-sibling::*[1]').locator(':scope > .t2s-group-sessions')
+  const sessions = head.locator('xpath=following-sibling::*[1]').locator(':scope > * > .t2s-group-sessions')
   const box = await sessions.boundingBox()
   await src.dragTo(sessions, { targetPosition: { x: 60, y: Math.round(box.height * 0.85) } })
   await sleep(500)

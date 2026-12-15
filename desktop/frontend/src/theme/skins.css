@@ -17,7 +17,7 @@
 /* 2026-07-10 四改(终稿):配色=强调+背景两个自由度——经典 = 炭黑强调 × #f8f7f6 中性背景族。
  * 此前把 #f8f7f6 整体当 custom seed 定格(三改)使 accent 变纸白,选中/按钮全线对比崩坏,已回炉。
  * base.css :root 同步;暗侧=石墨底+纸白强调(用户确认可读)不动。 */
-:root[data-skin='cream'] {
+:root[data-skin='cream'], .lcl-gallery-preview[data-skin='cream'] {
   --signal-skin: #2c5f9e;
   --accent: #1c1c1c;
   --accent-ink: #1c1c1c;
@@ -29,7 +29,7 @@
   --action-fill: #383837;
   --action-fill-hover: #1c1c1c;
 }
-:root[data-bg='cream'] {
+:root[data-bg='cream'], .lcl-gallery-preview[data-bg='cream'] {
   --bg: #f8f7f6;
   --bg-card: #fdfdfc;
   --bg-glass: rgba(248, 247, 246, 0.9);
@@ -52,7 +52,7 @@
   --tool-text: #5f5f5d;
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(191, 188, 182, 0.14), transparent 56%);
 }
-:root.dark[data-skin='cream'] {
+:root.dark[data-skin='cream'], .lcl-gallery-preview.dark[data-skin='cream'] {
   --signal-skin: #8fb4e3;
   --accent: #f8f7f6;
   --accent-ink: #f8f7f6;
@@ -66,7 +66,7 @@
   --action-fill: #d4d2ce;
   --action-fill-hover: #e2e0dc;
 }
-:root.dark[data-bg='cream'] {
+:root.dark[data-bg='cream'], .lcl-gallery-preview.dark[data-bg='cream'] {
   /* 10-03 用户定 d3:主区 #2a292b 不动,侧栏压暗一档、卡片提一档 —— 层次靠底色小台阶,与亮色同一种淡层次。 */
   --bg: #2a292b;
   --bg-card: #323134;
@@ -98,7 +98,7 @@
 }
 
 /* ── 陶土 Clay(id 沿用 coral;10-17 色彩体系重做:原「珊瑚」高彩粉橙整组换成低彩陶土,OKLCH 生成)── */
-:root[data-skin='coral'] {
+:root[data-skin='coral'], .lcl-gallery-preview[data-skin='coral'] {
   --accent: #b36c46;
   --accent-ink: #8c4e2c;
   --accent-hover: #8c4e2c;
@@ -108,7 +108,7 @@
   --on-accent-ink: #ffffff;
   --user-bg: rgba(179, 108, 70, 0.08);
 }
-:root[data-bg='coral'] {
+:root[data-bg='coral'], .lcl-gallery-preview[data-bg='coral'] {
   --bg: #f6ede6;
   --bg-card: #fefaf8;
   --sidebar-bg: #f1e6dc;
@@ -131,7 +131,7 @@
   --danger-light: rgba(155, 74, 58, 0.08);
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(179, 108, 70, 0.12), transparent 56%);
 }
-:root.dark[data-skin='coral'] {
+:root.dark[data-skin='coral'], .lcl-gallery-preview.dark[data-skin='coral'] {
   --accent: #dea182;
   --accent-ink: #dea182;
   --accent-hover: #dea182;
@@ -141,7 +141,7 @@
   --on-accent-ink: #1e1916;
   --user-bg: rgba(222, 161, 130, 0.12);
 }
-:root.dark[data-bg='coral'] {
+:root.dark[data-bg='coral'], .lcl-gallery-preview.dark[data-bg='coral'] {
   --bg: #2b2520;
   --sidebar-bg: #251f1b;
   --bg-card: #352e2a;
@@ -168,7 +168,7 @@
 
 
 /* ── 柔青 Teal(= 原 qbird 配色)──────────────────────────────────────── */
-:root[data-skin='teal'] {
+:root[data-skin='teal'], .lcl-gallery-preview[data-skin='teal'] {
   --accent: #4d8794;
   --accent-ink: #38636d;
   --accent-hover: #6295a1;
@@ -178,7 +178,7 @@
   --on-accent-ink: #ffffff;
   --user-bg: rgba(77, 135, 148, 0.09);
 }
-:root[data-bg='teal'] {
+:root[data-bg='teal'], .lcl-gallery-preview[data-bg='teal'] {
   --bg: #dff1ea;
   --bg-card: #f4faf8;
   --bg-glass: rgba(244, 250, 248, 0.86);
@@ -201,7 +201,7 @@
   --tool-text: #545d5c;
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(95, 163, 178, 0.22), transparent 56%);
 }
-:root.dark[data-skin='teal'] {
+:root.dark[data-skin='teal'], .lcl-gallery-preview.dark[data-skin='teal'] {
   --accent: #5fa3b2;
   --accent-ink: #72b4c1;
   --accent-hover: #72aebb;
@@ -211,7 +211,7 @@
   --on-accent-ink: #102126;
   --user-bg: rgba(95, 163, 178, 0.13);
 }
-:root.dark[data-bg='teal'] {
+:root.dark[data-bg='teal'], .lcl-gallery-preview.dark[data-bg='teal'] {
   --bg: #272a2a;
   --bg-card: #333636;
   --bg-glass: rgba(39, 42, 42, 0.9);
@@ -236,7 +236,7 @@
 }
 
 /* ── 暮紫 Dusk(id 沿用 lavender;10-17 重做:原「薰衣草」换成低彩灰紫)──────────────── */
-:root[data-skin='lavender'] {
+:root[data-skin='lavender'], .lcl-gallery-preview[data-skin='lavender'] {
   --accent: #8177af;
   --accent-ink: #615889;
   --accent-hover: #615889;
@@ -246,7 +246,7 @@
   --on-accent-ink: #ffffff;
   --user-bg: rgba(129, 119, 175, 0.08);
 }
-:root[data-bg='lavender'] {
+:root[data-bg='lavender'], .lcl-gallery-preview[data-bg='lavender'] {
   --bg: #f1edf7;
   --bg-card: #fcfafe;
   --sidebar-bg: #eae5f2;
@@ -269,7 +269,7 @@
   --danger-light: rgba(155, 74, 58, 0.08);
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(129, 119, 175, 0.12), transparent 56%);
 }
-:root.dark[data-skin='lavender'] {
+:root.dark[data-skin='lavender'], .lcl-gallery-preview.dark[data-skin='lavender'] {
   --accent: #b1a9dd;
   --accent-ink: #b1a9dd;
   --accent-hover: #b1a9dd;
@@ -279,7 +279,7 @@
   --on-accent-ink: #1b1a1f;
   --user-bg: rgba(177, 169, 221, 0.12);
 }
-:root.dark[data-bg='lavender'] {
+:root.dark[data-bg='lavender'], .lcl-gallery-preview.dark[data-bg='lavender'] {
   --bg: #26252b;
   --sidebar-bg: #211f26;
   --bg-card: #302f35;
@@ -306,7 +306,7 @@
 
 
 /* ── 雾蓝 Mist(id 沿用 zhi;10-17 重做:原「晴蓝」饱和天蓝换成低彩雾蓝)──────────────── */
-:root[data-skin='zhi'] {
+:root[data-skin='zhi'], .lcl-gallery-preview[data-skin='zhi'] {
   --accent: #5485b0;
   --accent-ink: #38648a;
   --accent-hover: #38648a;
@@ -316,7 +316,7 @@
   --on-accent-ink: #ffffff;
   --user-bg: rgba(84, 133, 176, 0.08);
 }
-:root[data-bg='zhi'] {
+:root[data-bg='zhi'], .lcl-gallery-preview[data-bg='zhi'] {
   --bg: #eaf3f9;
   --bg-card: #f8fcfe;
   --sidebar-bg: #e0ecf4;
@@ -339,7 +339,7 @@
   --danger-light: rgba(155, 74, 58, 0.08);
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(84, 133, 176, 0.12), transparent 56%);
 }
-:root.dark[data-skin='zhi'] {
+:root.dark[data-skin='zhi'], .lcl-gallery-preview.dark[data-skin='zhi'] {
   --accent: #8db6db;
   --accent-ink: #8db6db;
   --accent-hover: #8db6db;
@@ -349,7 +349,7 @@
   --on-accent-ink: #171b1f;
   --user-bg: rgba(141, 182, 219, 0.12);
 }
-:root.dark[data-bg='zhi'] {
+:root.dark[data-bg='zhi'], .lcl-gallery-preview.dark[data-bg='zhi'] {
   --bg: #21272c;
   --sidebar-bg: #1c2126;
   --bg-card: #2b3136;
@@ -376,7 +376,7 @@
 
 
 /* ── 苔绿 Sage(10-17 新增)──────────────────────────────────────────── */
-:root[data-skin='sage'] {
+:root[data-skin='sage'], .lcl-gallery-preview[data-skin='sage'] {
   --accent: #638c6d;
   --accent-ink: #466a50;
   --accent-hover: #466a50;
@@ -386,7 +386,7 @@
   --on-accent-ink: #ffffff;
   --user-bg: rgba(99, 140, 109, 0.08);
 }
-:root[data-bg='sage'] {
+:root[data-bg='sage'], .lcl-gallery-preview[data-bg='sage'] {
   --bg: #ecf3e9;
   --bg-card: #fafcf8;
   --sidebar-bg: #e4ecdf;
@@ -409,7 +409,7 @@
   --danger-light: rgba(155, 74, 58, 0.08);
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(99, 140, 109, 0.12), transparent 56%);
 }
-:root.dark[data-skin='sage'] {
+:root.dark[data-skin='sage'], .lcl-gallery-preview.dark[data-skin='sage'] {
   --accent: #93bd9d;
   --accent-ink: #93bd9d;
   --accent-hover: #93bd9d;
@@ -419,7 +419,7 @@
   --on-accent-ink: #181c18;
   --user-bg: rgba(147, 189, 157, 0.12);
 }
-:root.dark[data-bg='sage'] {
+:root.dark[data-bg='sage'], .lcl-gallery-preview.dark[data-bg='sage'] {
   --bg: #232723;
   --sidebar-bg: #1d221d;
   --bg-card: #2c312c;
@@ -449,7 +449,7 @@
  * 暗色:侧栏 #1b1a19 → 主区 #201f1d → 卡片 #282624,每层只差一小档;字与底同一暖色相。
  * 亮色:只比经典略暖一点 —— 身份在暗色;浅色与经典/珊瑚之间没有能同时拉开 3 的暖纸面(theme-contrast 已显式豁免)。
  *   强调色是暖墨,不是经典那支炭黑。 */
-:root[data-skin='ink'] {
+:root[data-skin='ink'], .lcl-gallery-preview[data-skin='ink'] {
   --signal-skin: #2c5f9e;
   --accent: #2b2723;
   --accent-ink: #2b2723;
@@ -461,7 +461,7 @@
   --action-fill: #45423e;
   --action-fill-hover: #2b2723;
 }
-:root[data-bg='ink'] {
+:root[data-bg='ink'], .lcl-gallery-preview[data-bg='ink'] {
   --bg: #f7f6f3;
   --bg-card: #fdfcfa;
   --bg-glass: rgba(247, 246, 243, 0.9);
@@ -484,7 +484,7 @@
   --tool-text: #615d57;
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(196, 184, 166, 0.14), transparent 56%);
 }
-:root.dark[data-skin='ink'] {
+:root.dark[data-skin='ink'], .lcl-gallery-preview.dark[data-skin='ink'] {
   --signal-skin: #8fb4e3;
   --accent: #ecebe7;
   --accent-ink: #ecebe7;
@@ -496,7 +496,7 @@
   --action-fill: #cfcdc7;
   --action-fill-hover: #dddbd5;
 }
-:root.dark[data-bg='ink'] {
+:root.dark[data-bg='ink'], .lcl-gallery-preview.dark[data-bg='ink'] {
   --bg: #201f1d;
   --bg-card: #282624;
   --bg-glass: rgba(27, 26, 25, 0.9);
@@ -527,7 +527,7 @@
  *   纯中性灰(彩度 0);描边 = 白 8% 细线;正文三档是白 92% / 60% / 54% 叠在主区上的实色
  *   (--text 有地方当实心填充,如 mini/voiceCall.css 静音键,不能半透)。
  * 亮色:照抄经典(cream)。 */
-:root[data-skin='genesis2'] {
+:root[data-skin='genesis2'], .lcl-gallery-preview[data-skin='genesis2'] {
   --signal-skin: #2c5f9e;
   --accent: #1c1c1c;
   --accent-ink: #1c1c1c;
@@ -539,7 +539,7 @@
   --action-fill: #383837;
   --action-fill-hover: #1c1c1c;
 }
-:root[data-bg='genesis2'] {
+:root[data-bg='genesis2'], .lcl-gallery-preview[data-bg='genesis2'] {
   --bg: #f8f7f6;
   --bg-card: #fdfdfc;
   --bg-glass: rgba(248, 247, 246, 0.9);
@@ -562,7 +562,7 @@
   --tool-text: #5f5f5d;
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(191, 188, 182, 0.14), transparent 56%);
 }
-:root.dark[data-skin='genesis2'] {
+:root.dark[data-skin='genesis2'], .lcl-gallery-preview.dark[data-skin='genesis2'] {
   --signal-skin: #8fb4e3;
   --accent: #f1f1f1;
   --accent-ink: #f1f1f1;
@@ -575,7 +575,7 @@
   --action-fill: #dcdcdc;
   --action-fill-hover: #eaeaea;
 }
-:root.dark[data-bg='genesis2'] {
+:root.dark[data-bg='genesis2'], .lcl-gallery-preview.dark[data-bg='genesis2'] {
   /* 12-11 用户定:纯中性灰(彩度 0,同 Claude)。第一版取 #1a1a19 / #edede8 这类「蓝少 1」的值,色相落在约 107°(黄绿),
    * 侧栏 / 卡片又是约 68° 的暖,近黑处读出来发绿、不干净。这里所有灰都必须 R=G=B,叠加层用纯白。 */
   --bg: #1a1a1a;

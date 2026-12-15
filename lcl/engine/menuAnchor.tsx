@@ -325,6 +325,14 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       const next = { left: (v.left + left - originX) / z, top: (v.top + top - originY) / z, maxWidth, minWidth, maxHeight }
       // 同步写进 DOM:setPos 要等下一次渲染才落到元素上,而父组件的 layout effect 在这之前跑(子先父后)——
       // 量浮层矩形的调用方(账号卡的液滴从头像流出,DESIGN §3)会量到没夹过的初始位置。下一次渲染写的是同值。
+      if (el.classList.contains('ctx-menu') && (anchor || anchorTopOpt !== undefined || alignEnd)) {
+        const above = v.top + hV <= y - top + 1
+        el.dataset.menuEdge = above ? 'above' : 'below'
+        el.style.setProperty('--menu-origin', `${alignEnd ? 'right' : center ? 'center' : 'left'} ${above ? 'bottom' : 'top'}`)
+      } else {
+        delete el.dataset.menuEdge
+        el.style.removeProperty('--menu-origin')
+      }
       el.style.left = `${next.left}px`
       el.style.top = `${next.top}px`
       el.style.maxHeight = maxHeight === undefined ? '' : `${maxHeight}px`
@@ -504,6 +512,8 @@ interface EdgeNudgeOptions {
   /** 浮层里有绝对定位到它外面的二级面板(.cm-sub):必须 overflow:visible,封顶加滚动会把面板裁掉 → 只翻面不封顶。
    *  面板是悬停后才挂上的,挂上那一刻浮层尺寸不变、不会重量,所以要调用方声明,不能等量的时候去找。 */
   subPanels?: boolean
+  /** A bottom-anchored panel may cover its container in a short pane, down to this trigger. */
+  overlapUntil?: RefObject<HTMLElement | null>
 }
 
 /** @param active 假值 = 关闭(清零);真值同时**兼作重算依赖** —— 调用方把会挪动浮层的状态编进去
@@ -523,9 +533,11 @@ export function useEdgeNudge(
 ): {
   ref: RefObject<HTMLDivElement | null>
   style: CSSProperties
+  shiftY: number
 } {
   const margin = typeof options === 'number' ? options : (options.margin ?? 8)
   const boundarySelector = typeof options === 'number' ? undefined : options.boundary
+  const overlapUntil = typeof options === 'number' ? undefined : options.overlapUntil
   const subPanels = typeof options === 'number' ? false : !!options.subPanels
   const ref = useRef<HTMLDivElement>(null)
   const [fix, setFix] = useState<EdgeFix>({ dx: 0, dy: 0 })
@@ -575,7 +587,19 @@ export function useEdgeNudge(
       const boundaryRight = boundary?.right ?? window.innerWidth
       const localLeft = (r.left + r.right) / 2 - w / 2 - boundaryLeft
       const { dx, maxWidth } = edgeNudge(localLeft, w, boundaryRight - boundaryLeft, z, margin)
-      const v = hidden ? { dy: 0 } as ReturnType<typeof edgeVertical> : edgeVertical(top, oh * z, clip.top, clip.bottom, opRect ? { top: opRect.top, bottom: opRect.bottom } : null, margin)
+      const trigger = overlapUntil?.current
+      let v: ReturnType<typeof edgeVertical>
+      if (hidden) v = { dy: 0 }
+      else if (trigger && op && canScroll) {
+        // Keep the CSS bottom edge until the panel would clip. Then slide it down
+        // over the draft, leaving the toolbar usable. A height cap also changes
+        // offsetTop, so account for it before calculating the translation.
+        const limit = Math.min(clip.bottom, trigger.getBoundingClientRect().top - 6 * z)
+        const available = Math.max(0, limit - clip.top - 2 * margin)
+        const height = Math.min(oh * z, available)
+        const bottom = top + oh * z
+        v = { dy: Math.max(0, clip.top + margin + height - bottom), maxHeight: height < oh * z ? height : undefined }
+      } else v = edgeVertical(top, oh * z, clip.top, clip.bottom, opRect ? { top: opRect.top, bottom: opRect.bottom } : null, margin)
       const capped = v.maxHeight !== undefined && canScroll
       const next: EdgeFix = {
         dx,
@@ -597,13 +621,13 @@ export function useEdgeNudge(
     const ro = new ResizeObserver(apply) // 内容异步长出来(模型列表拉完)后重量
     ro.observe(el)
     const boundaryEl = boundarySelector ? el.closest(boundarySelector) : null
-    if (boundaryEl) ro.observe(boundaryEl)
+    if (boundaryEl) ro.observe(boundaryEl, { box: 'border-box' })
     return () => {
       window.removeEventListener('resize', apply)
       window.removeEventListener(UI_ZOOM_EVENT, apply)
       ro.disconnect()
     }
-  }, [active, margin, boundarySelector, subPanels])
+  }, [active, margin, boundarySelector, subPanels, overlapUntil])
   const style: CSSProperties = {
     translate: fix.dx || fix.dy ? `${fix.dx}px ${fix.dy}px` : undefined,
     maxWidth: fix.maxWidth,
@@ -617,7 +641,7 @@ export function useEdgeNudge(
         : {}),
   }
   owned.current = new Set(EDGE_OWNED.filter((k) => style[k] !== undefined))
-  return { ref, style }
+  return { ref, style, shiftY: fix.dy }
 }
 
 /**

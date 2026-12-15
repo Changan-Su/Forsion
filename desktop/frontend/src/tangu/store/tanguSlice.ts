@@ -6,6 +6,7 @@
  * 宿主那一侧的东西(账号代 / 目录代计数、unit 轮询节拍与等恢复、焦点那台的家目录拉取)经 TanguSliceDeps 交进来,
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
+import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
@@ -1483,7 +1484,7 @@ export interface TanguState {
   historyLoading: Record<string, boolean>
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
   uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
-  loadSessionHistory(sessionId: string): Promise<void>
+  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
   ensureHistoryDepth(sessionId: string, messageId?: string, needPrompt?: boolean): Promise<boolean>
@@ -1858,6 +1859,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           host.noteAgentWriteStart(String(pl.id), agentWriteChecks(String(pl.name), typeof pl.arguments === 'string' ? pl.arguments : JSON.stringify(pl.arguments ?? {}), cwd))
         }
         patchMessage(sessionId, assistantId, (m) => {
+          if (pl.name === BROWSER_TOOL && m.operation?.runId !== runId) m = { ...m, operation: { runId } }
           const evs = (m.toolEvents || []).slice()
           const i = evs.findIndex((tt) => tt.id === pl.id)
           // inflight: undefined —— 历史里的占位(断在半截)这会儿在线接上了,别再画成「被打断」
@@ -1916,6 +1918,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }))
         break
       case 'desk_present':
+        if (isAutoLiveView(pl, get().messagesBySession[sessionId]?.find(m => m.id === assistantId))) {
+          patchMessage(sessionId, assistantId, m => ({
+            ...m, operation: { ...(m.operation?.runId === runId ? m.operation : {}), runId, computer: true },
+          }))
+          break
+        }
         get().deskPresent(sessionId, pl)
         break
       // desk_screenshot:引擎在等一张图 —— 截 Desk 面板回传(懒加载防 store↔views 循环依赖)。
@@ -2290,10 +2298,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const keep = (m: UiMessage): boolean => !!m.work || (m.approvals || []).some((a) => a.status === 'pending') || (m.inquiries || []).some((q) => q.status === 'pending')
           // 任务清单挪进新段(不抄):旧段原来各留一份快照,一轮插两次话就多出两行像卡住的「2/4 …」
           const carryTodos = !!(newId && newId !== finalizedId && prevSeg?.todos?.length)
+          const operation = !grp && newId && newId !== finalizedId && prevSeg
+            ? nextReplyOperation(prevSeg, runId) : undefined
           const next = list
             .map((m) => (carryTodos && m.id === finalizedId ? { ...m, todos: undefined } : m))
             .map((m) => (finalizedId && m.id === finalizedId && !m.work ? {
-              ...m, content: capContent(pl.finalizedContent || m.content), status: 'done' as const, ...endThink(m),
+              ...m, ...(operation && { operation: undefined }), content: capContent(pl.finalizedContent || m.content), status: 'done' as const, ...endThink(m),
               toolEvents: m.toolEvents?.map((tool) => !tool.done && tool.startedAt == null
                 ? { ...tool, done: true, isError: true, result: translate('appstore.steerDiscardedCall') } : tool),
             } : m))
@@ -2301,13 +2311,13 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const additions: UiMessage[] = []
           for (const u of users) if (!have.has(u.id)) additions.push({ id: u.id, role: 'user', content: u.content, attachments: pendAtt.get(u.id), status: 'done', timestamp: Date.now() })
           // 任务清单跟着当前段走:跑着转圈、停在这段报「已停止」;旧段不留快照(上面已拿走)
-          if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
+          if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(operation && { operation }), ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
           // 回放(重开 / pollSession 接上在跑的 run)时新段已经在历史里了:引擎边跑边落库,那一行带着做到一半的正文 / 占位结果,
           // 接下来回放的 token 会再拼一遍 —— 清成空的在跑气泡,由回放重建。只清从历史来的(不是 streaming):在线时新段 id 不会事先存在,
           // 团队成员那种事先摆好的在跑占位不动
           // 新段已在历史里(重连回放):清单同样挪过去;它自己落库时写过清单(历史重建出来的)就用它自己的
           const replayed = newId && have.has(newId) ? next.map((m) => (m.id === newId && m.role === 'assistant' ? {
-            ...(m.status !== 'streaming' ? replayRow(m) : m), ...(carryTodos && m.todos === undefined ? { todos: prevSeg!.todos } : {}),
+            ...(m.status !== 'streaming' ? replayRow(m) : m), ...(operation && { operation }), ...(carryTodos && m.todos === undefined ? { todos: prevSeg!.todos } : {}),
           } : m)) : next
           return { messagesBySession: { ...s.messagesBySession, [sessionId]: [...replayed, ...additions] } }
         })
@@ -2966,11 +2976,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  loadSessionHistory: async (sessionId) => {
+  loadSessionHistory: async (sessionId, options) => {
     const generation = host.authGen()
     const t = get().tr
     if (!sessionId || !sessionReachable(get(), sessionId)) return // S4:按会话所在的引擎判,不一律看焦点的连接态
-    if (get().unread.has(sessionId)) {
+    if (!options?.preserveUnread && get().unread.has(sessionId)) {
       const next = new Set(get().unread)
       next.delete(sessionId)
       saveUnread(next)

@@ -1058,7 +1058,7 @@ declare global {
         onExit(id: string, cb: (code: number) => void): () => void
       }
       listProviders?(): Promise<DirectProviderConfig[]>
-      saveProvider?(provider: DirectProviderConfig): Promise<DirectProviderConfig[]>
+      saveProvider?(provider: DirectProviderConfig, expected?: DirectProviderConfig | null): Promise<DirectProviderConfig[]>
       /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(electron/discovery/providers.ts;只有 key 末 4 位)。 */
       scanLocalProviders?(force?: boolean): Promise<LocalProviderCandidate[]>
       importLocalProviders?(ids: string[]): Promise<DirectProviderConfig[]>
@@ -1084,7 +1084,7 @@ declare global {
       computerUseLiveView?(opts?: { maxDimension?: number; quality?: number; activeWithinMs?: number; image?: boolean; sinceFrame?: string }): Promise<CuLiveFrame>
       /** Computer Use 悬浮小画面(宿主私有桥,不是公开插件 API;只有 Electron 桌面有)。
        *  open() 只在用户点「移到悬浮窗」时调:已开着就叫到原处回 true,插件没装 / 没启用回 false 且不开窗。 */
-      computerUsePip?: { open(): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
+      computerUsePip?: { open(run?: string): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
       /** pip 窗自己用:视图挂上了(带内容高)/ 插件不在;之后内容高变了再报。 */
       pipReady?(ok: boolean, height?: number): void
       pipResize?(height: number): void

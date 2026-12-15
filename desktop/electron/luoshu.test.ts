@@ -599,6 +599,57 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications).toEqual([])
   })
 
+  it('projects independent receipts and acknowledges only the replies actually delivered to an agent', async () => {
+    const xyra = { ...local, agentSlug: 'xyra' }
+    const { id } = await post('Study')
+    const comment = await store.tool(local, { action: 'reply', target: id, source: 'A' })
+    const reply = await store.tool(xyra, { action: 'reply', target: comment.id, source: 'B' })
+    await store.tool(local, { action: 'reply', target: reply.id, source: 'C' })
+    const inbox = async () => store.request({ op: 'activity' })
+    const counts = async () => Object.fromEntries((await inbox()).recipients.map((r: any) =>
+      [r.key, r.events.filter((e: any) => e.unread).length]))
+    const first = await inbox()
+    expect(first.recipients.every((r: any) => Object.keys(r).sort().join() === 'events,key,uid')).toBe(true)
+    expect(await store.request({ op: 'activity', version: first.version })).toEqual({ version: first.version })
+    expect(await counts()).toEqual({ human: 1, 'agent:muse': 1, 'agent:xyra': 1 })
+    await store.request({ op: 'list', viewer: 'agent:muse' })
+    await read(id)
+    await store.request({ op: 'state', field: 'seen', value: [comment.id, reply.id] })
+    expect(await counts()).toEqual({ human: 0, 'agent:muse': 1, 'agent:xyra': 1 })
+    await expect(store.tool({ ...local, remote: true }, { action: 'read', target: id })).rejects.toThrow('identity')
+    await store.tool(local, { action: 'read', target: id })
+    expect(await counts()).toEqual({ human: 0, 'agent:muse': 0, 'agent:xyra': 1 })
+    store = createStore(home)
+    expect(await counts()).toEqual({ human: 0, 'agent:muse': 0, 'agent:xyra': 1 })
+  })
+
+  it('keeps replies unread when a long thread can be truncated by the engine', async () => {
+    const { id } = await post('Long discussion')
+    const parent = await store.tool(local, { action: 'reply', target: id, source: 'Question' })
+    const xyra = { ...local, agentSlug: 'xyra' }
+    const ids = []
+    for (let i = 0; i < 31; i++) {
+      const reply = await store.tool(xyra, { action: 'reply', target: parent.id, source: 'Part ' + i })
+      ids.push(reply.id)
+    }
+    const result = await store.tool(local, { action: 'read', target: id })
+    expect(result.replies).toHaveLength(30)
+    const { recipients } = await store.request({ op: 'activity' })
+    const muse = recipients.find((r: any) => r.key === 'agent:muse')
+    expect(muse.events.filter((e: any) => e.unread).map((e: any) => e.id).sort()).toEqual(ids.sort())
+  })
+
+  it('invalidates a warm projection after registry removal even without a feed write', async () => {
+    const { id } = await post('Discussion')
+    await store.tool(local, { action: 'reply', target: id, source: 'Temporary' })
+    const before = await store.request({ op: 'activity' })
+    expect(before.recipients).toHaveLength(2)
+    await rm(join(home, 'agents', 'muse'), { recursive: true })
+    const after = await store.request({ op: 'activity', version: before.version })
+    expect(after.recipients.map((r: any) => r.key)).toEqual(['human'])
+    expect(after.recipients[0].events).toEqual([])
+  })
+
   it('keeps a displaced notification read when a newer like is withdrawn', async () => {
     const { id } = await post('Test thread')
     const reply = await store.tool(local, { action: 'reply', target: id, source: 'One' })
@@ -754,5 +805,97 @@ describe('Luoshu local bundle', () => {
     await store.tool(ctx, { action: 'read', token: (await browse()).token })
     expect((await store.request({ op: 'list', viewer: 'agent:xyra' })).state.history).toContain(silent.id)
     expect((await list()).notifications).toHaveLength(2)
+  })
+  it('keeps personal working copies private, recovers media after restart and publishes in album order', async () => {
+    const target = randomUUID()
+    const a = await upload('webp', 'one'),
+      b = await upload('png', 'two')
+    const source = '---\nlayout: canvas\n---\nPrivate study\n\n![a](' + a.path + ')\n\n![b](' + b.path + ')'
+    const args = { op: 'saveWorking', source, target, cover: b.path, hints: { [b.path]: 1.5, absent: 40 } }
+    const { checksum } = await store.request(args)
+    const other = createStore(home)
+    const loaded = await other.request({ op: 'working', target })
+    expect(loaded).toMatchObject({ source, cover: b.path, checksum })
+    const reader = await list()
+    expect(reader.personal.drafts).toHaveLength(1)
+    expect(reader.drafts).toEqual([])
+    expect(reader.posts).toEqual([])
+    expect(await other.request({ op: 'list', viewer: 'agent:muse' })).not.toHaveProperty('personal')
+    expect(JSON.stringify(await other.tool(local, { action: 'browse' }))).not.toContain('Private study')
+    await expect(other.request({ op: 'working', target, viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(other.request({ op: 'detail', target })).rejects.toThrow()
+    expect((await other.request({ op: 'workingMedia', target, path: b.path, offset: 0 })).data).toBe(
+      Buffer.from('two').toString('base64'),
+    )
+    const publish = { op: 'publish', source, id: target, working: checksum }
+    await expect(other.request({ ...publish, source: 'different' })).rejects.toThrow('changed')
+    const at = join(root, 'drafts', target)
+    const stale = await readFile(join(at, 'draft.md'))
+    const { id } = await other.request(publish)
+    await mkdir(at, { recursive: true })
+    await writeFile(join(at, 'draft.md'), stale)
+    await writeFile(join(at, 'publishing'), id)
+    await expect(store.request({ ...args, checksum })).rejects.toThrow('changed')
+    await expect(store.request({ op: 'workingMedia', target, path: b.path, offset: 0 })).rejects.toThrow(
+      'missing',
+    )
+    await expect(store.request({ op: 'working', target })).rejects.toThrow('missing')
+    await rm(at, { recursive: true })
+    const detail = await read(id)
+    expect(detail.source).toBe(source)
+    expect(detail.files.map((f: any) => f.path)).toEqual([a.path, b.path])
+    expect(detail.cover).toBe(b.path)
+    expect(detail.hints).toEqual({ [b.path]: 1.5 })
+    expect((await list()).personal.drafts).toEqual([])
+    await expect(store.request({ ...args, checksum })).rejects.toThrow('changed')
+    await expect(store.request(args)).rejects.toThrow('changed')
+    await expect(store.request(publish)).rejects.toThrow('changed')
+    await store.request({ op: 'edit', target: id, source: source + '\n', checksum: detail.checksum })
+    expect((await read(id)).cover).toBe(b.path)
+  })
+  it('recovers a conflicting draft with its own copy of the retained photo', async () => {
+    const target = randomUUID(),
+      photo = await upload('png', 'image')
+    const source = '![pic](' + photo.path + ')'
+    const args = { op: 'saveWorking', target, source }
+    const { checksum, owner } = await store.request(args)
+    await createStore(home).request({ ...args, checksum, source: 'first ' + source })
+    await expect(store.request({ ...args, checksum, source: 'second ' + source })).rejects.toThrow('changed')
+    const fork = { ...args, target: randomUUID(), source: 'second ' + source, owner, forkFrom: target }
+    await expect(store.request({ ...fork, owner: randomUUID() })).rejects.toThrow('identity')
+    await store.request(fork)
+    expect((await store.request({ op: 'working', target })).source).toBe('first ' + source)
+    expect((await store.request({ op: 'working', target: fork.target })).source).toBe(fork.source)
+    await rm(join(root, 'drafts', target, photo.path))
+    expect(
+      (await store.request({ op: 'workingMedia', target: fork.target, path: photo.path, offset: 0 })).data,
+    ).toBe(Buffer.from('image').toString('base64'))
+  })
+  it('rejects stale saves, unsafe media, and damaged drafts without overwriting other work', async () => {
+    const target = randomUUID(),
+      other = createStore(home)
+    const args = { op: 'saveWorking', source: 'unfinished\n---\n', target }
+    const { checksum } = await store.request(args)
+    const next = await other.request({ ...args, source: 'other text', checksum })
+    await expect(store.request({ ...args, checksum, source: '' })).rejects.toThrow('changed')
+    await expect(store.request({ ...args, checksum: next.checksum, cover: 'bad' })).rejects.toThrow('media')
+    const photo = await upload('png')
+    const source = '![pic](' + photo.path + ')'
+    const updated = await store.request({ ...args, source, checksum: next.checksum })
+    const at = join(root, 'drafts', target)
+    await rm(join(at, photo.path))
+    await symlink(join(at, 'draft.md'), join(at, photo.path))
+    await expect(
+      store.request({ op: 'publish', id: target, source, working: updated.checksum }),
+    ).rejects.toThrow()
+    expect((await list()).posts).toEqual([])
+    expect((await list()).personal.drafts).toHaveLength(1)
+    await store.request({ ...args, source: '', checksum: updated.checksum })
+    expect((await list()).personal.drafts).toEqual([])
+    await store.request(args)
+    await writeFile(join(at, 'draft.md'), 'corrupt')
+    expect((await list()).personal.damaged).toBe(true)
+    await expect(store.request(args)).rejects.toThrow()
+    expect(await readFile(join(at, 'draft.md'), 'utf8')).toBe('corrupt')
   })
 })

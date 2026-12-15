@@ -70,7 +70,11 @@ export function useBootstrap(): void {
 
   // 系统通知点击 → 聚焦窗口后回跳 Inbox Space(main 进程 webContents.send('inbox:open'))。
   useEffect(() => {
-    const off = window.tangu?.onInboxOpen?.(() => setActiveSpace('inbox'))
+    const off = window.tangu?.onInboxOpen?.(() => {
+      void import('../views/activity/activity').then(async ({openActivity}) => {
+        if (!await openActivity()) setActiveSpace('inbox')
+      })
+    })
     return () => off?.()
   }, [])
 

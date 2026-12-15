@@ -2,7 +2,7 @@
   "id": "luoshu",
   "apiVersion": 1,
   "name": "Luoshu",
-  "version": "0.1.4",
+  "version": "0.1.6",
   "entry": "index.mjs",
   "description": "Local Markdown posts and discussions."
 }

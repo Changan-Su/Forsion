@@ -297,7 +297,7 @@ const CLAUSES = [
   ] },
   { n: 18, text: '(第 2 期第 3 步)换版前先查,和按插件的「有拓展对不上时先别更新」', parts: [
     { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
-      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
+      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本的同一结论只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
         u('preswap', '这一轮没落定'), u('preswap', '暂存了更新的版本'), u('preswap', '换上了'), u('preswap', '暂存包这次读不到'), u('preswap', '设置页那行提示'),
         u('marketUpdates', 'stagedPlugin reads only the package staged'), u('marketUpdates', 'stagedPlugin reports the app gate')] },
     { text: '(第 2 期第 3 步)按插件「有拓展对不上时先别更新」(缺省关):开着且有会停 → 记进 state.json、下次启动不换上,只认记下的那一版;不再有会停自动放行、「不知道」不放;「仍然更新」;退回不挡;插件拓展关着时什么都不挡',
@@ -339,7 +339,9 @@ const CLAUSES = [
 function runVitest(cwd, files, outFile) {
   const bin = path.join(cwd, 'node_modules', 'vitest', 'vitest.mjs') // 用 node 跑入口:Windows 上 .bin/vitest 是 shell 垫片,不能直接 spawn
   fs.rmSync(outFile, { force: true })
-  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
+  // Windows 上这些测试会并行操作真实目录、链接和压缩包。限制文件并发，避免文件系统拥堵吃掉用例的超时窗口。
+  const workers = process.platform === 'win32' ? ['--maxWorkers=2'] : []
+  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...workers, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
   fs.writeFileSync(`${outFile}.log`, `${r.stdout || ''}\n${r.stderr || ''}`)
   let json
   try { json = JSON.parse(fs.readFileSync(outFile, 'utf8')) } catch (e) { return { error: `vitest 没写出 JSON(退出码 ${r.status}${r.error ? ' / ' + r.error.message : ''}),见 ${outFile}.log`, tests: [] } }

@@ -46,6 +46,8 @@ async function main() {
   const { createStore } = await import(
     join(process.cwd(), 'extensions/forsion-luoshu/tangu-plugins/luoshu/store.mjs')
   )
+  fs.mkdirSync(join(home, 'agents', 'xyra'), { recursive: true })
+  fs.writeFileSync(join(home, 'agents', 'xyra', 'config.toml'), 'name = "Xyra"')
   const store = createStore(home)
   const seed = async (source, path) => {
     if (path) {
@@ -67,6 +69,12 @@ async function main() {
     }
     return await store.request({ op: 'publish', source, id: crypto.randomUUID() })
   }
+  const extra = process.argv.slice(3)
+  for (const [i, file] of extra.entries())
+    await seed(
+      '# ' + ['日落前，河边的十分钟', '把雨声写成两行诗', '杯底的小月亮', '读完一页，茶还热着'][i],
+      file,
+    )
   await seed('# 水墨留白的练习\n\n早晨的竹影，晚上看像一封信。\n\n#画画', sample)
   const custom = await seed(
     '---\ncustom: keep\n---\n# 今天重听了第一张唱片\n\n起风的时候，从门口听见落针的声音。 #音乐',
@@ -121,16 +129,16 @@ async function main() {
   await press('发帖')
   const pending = win.locator('.ls-editor [contenteditable="true"]').first()
   await pending.click()
-  await win.keyboard.insertText('一行还没有发出去的笔记')
+  await win.keyboard.insertText('想把一天画成三张小画')
   const { viewer } = await feed()
   await store.tool(testing, { action: 'liked', target: original.id, value: true })
   await store.tool(testing, { action: 'following', target: viewer, value: true })
   await win.waitForFunction(() => document.querySelector('.ls-badge')?.textContent === '3', null, {
     timeout: 10000,
   })
-  assert.match(await pending.innerText(), /没有发出去/)
+  assert.match(await pending.innerText(), /一天画成/)
   await press('返回')
-  await win.getByRole('button', { name: '放弃', exact: true }).last().click({ timeout: 5000 })
+  assert.equal((await feed()).personal.drafts.length, 1)
   await sleep(500)
   await press('消息')
   assert.equal(await win.locator('.ls-event.ls-unread').count(), 3)
@@ -142,6 +150,79 @@ async function main() {
   assert.equal(await win.locator('.ls-event.ls-unread').count(), 2)
   await press('全部已读')
   assert((await feed()).notifications.every((n) => !n.unread))
+  await press('我的草稿')
+  assert.equal(await win.locator('.ls-draft').count(), 1)
+  await win.locator('.ls-draft').click()
+  await win.waitForSelector('.ls-editor [contenteditable="true"]')
+  assert.match(await pending.innerText(), /一天画成/)
+  const paths = [sample, extra[0] || sample, extra[1] || sample]
+  await win.locator('.ls-actions input[type=file]').setInputFiles(paths)
+  await win.waitForFunction(() => document.querySelectorAll('.ls-photo').length === 3)
+  await sleep(750)
+  const photos = win.locator('.ls-photo')
+  const order = () => photos.evaluateAll((els) => els.map((e) => e.dataset.path))
+  const before = await order()
+  await photos.nth(1).locator('.ls-pick').click()
+  await photos.nth(0).dragTo(photos.nth(2))
+  assert.deepEqual(await order(), [before[1], before[2], before[0]])
+  await photos.nth(0).focus()
+  await win.keyboard.press('ArrowRight')
+  const after = [before[2], before[1], before[0]]
+  assert.deepEqual(await order(), after)
+  await shot('composer')
+  await press('返回')
+  await win.locator('.ls-draft').click()
+  await win.waitForFunction(() => document.querySelectorAll('.ls-thumb[src^="blob:"]').length === 3)
+  assert.deepEqual(await order(), after)
+  await press('发布')
+  const fresh = await feed()
+  assert.equal(fresh.personal.drafts.length, 0)
+  const published = fresh.posts.find((p) => p.summary.includes('一天画成'))
+  assert.equal(published.cover, before[1])
+  assert(published.hints[published.cover] > 0)
+  assert.deepEqual(
+    published.files.map((f) => f.path),
+    after,
+  )
+  await shot('flow')
+  await win.locator('article[data-post="' + published.id + '"] .ls-open').click()
+  await win.waitForSelector('.ls-gallery .ls-stage img[src^="blob:"]')
+  await press('下一张')
+  await press('查看大图')
+  await win.keyboard.press('Escape')
+  await win.waitForSelector('.ls-lightbox[open]', { state: 'hidden' })
+  const comment = win.locator('.ls-respond textarea')
+  await comment.fill('我想把第二张\n留在中间。')
+  const first = await store.tool(testing, {
+    action: 'reply',
+    target: published.id,
+    source: '第二张的月色很安静。',
+  })
+  await store.tool(
+    { ...testing, agentSlug: 'xyra' },
+    { action: 'reply', target: first.id, source: '放在日落之后，像是过了一夜。' },
+  )
+  await win.waitForSelector('.ls-incoming:not([hidden])', { timeout: 12000 })
+  await win.locator('.ls-incoming').click()
+  await win.waitForSelector('.ls-branch .ls-reply')
+  assert.equal(await comment.inputValue(), '我想把第二张\n留在中间。')
+  await press('收起回复')
+  assert.equal(await win.locator('.ls-branch:visible').count(), 0)
+  await win.locator('.ls-fold').click()
+  await win.locator('.ls-branch [aria-label="回复"]').first().click()
+  assert.equal(await win.locator('.ls-mini[aria-pressed="true"] img').getAttribute('data-path'), before[1])
+  await shot('thread')
+  const box = async (selector) => win.locator(selector).boundingBox()
+  assert((await box('.ls-gallery')).x < (await box('.ls-reading')).x)
+  await win.setViewportSize({ width: 960, height: 760 })
+  await sleep(500)
+  await win.waitForSelector('.ls-reading .ls-gallery')
+  await shot('narrow')
+  assert.match(await comment.inputValue(), /第二张/)
+  await win.setViewportSize({ width: 1440, height: 900 })
+  await sleep(400)
+  await press('返回')
+
   await press('动态')
   await press('刷新')
   const open = async (id) => {
@@ -177,6 +258,8 @@ async function main() {
   await open(original.id)
   assert.match(await win.locator('.ls-reply').innerText(), /山水画/)
   await press('返回')
+  await win.locator('.ls-top').getByText('推荐', { exact: true }).click({ timeout: 4000 })
+  await sleep(350)
   await open(other.id)
   assert.match(await win.locator('.ls-narrow .ls-hint').innerText(), /感兴趣的话题.*画画/)
   await press('点赞')
@@ -212,7 +295,7 @@ async function main() {
   await press('保存修改')
   await win.waitForSelector('.ls-reply', { timeout: 3500 })
   assert.equal((await store.request({ op: 'detail', target: original.id })).revision, 5)
-  await win.locator('.ls-line input').fill('试一下回复。')
+  await win.locator('.ls-respond textarea').fill('试一下回复。')
   await press('发送')
   await press('编辑回复')
   await sleep(350)
