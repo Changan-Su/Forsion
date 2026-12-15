@@ -115,3 +115,11 @@
   .hc-book section { gap: 4px; }
   .hc-book .hc-go { padding: 6px 12px; }
 }
+.dash-viewcard[data-widget-face=metric] .hc[data-card=tasks] { justify-content: center; }
+.dash-viewcard[data-widget-face=metric] .hc[data-card=tasks] .hc-list { display: none; }
+.dash-viewcard[data-widget-face=metric] .hc[data-card=tasks] header button {
+  display: grid; grid-template-columns: 1fr auto; text-align: start; gap: 6px;
+}
+.dash-viewcard[data-widget-face=metric] .hc[data-card=tasks] header small {
+  grid-row: 2; margin: 0; font-size: var(--ui-font-display); color: var(--text);
+}

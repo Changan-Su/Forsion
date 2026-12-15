@@ -1,4 +1,5 @@
-import { embeddedType, viewOptions, withViewMode } from './widgetModes'
+import { availableSizes, createCatalog, faceFor, modeOf, orderLibrary, presentations } from '../builtins/widgetCatalog'
+import { configureView, patchViewFields, embeddedType, viewOptions, withViewMode } from './widgetModes'
 import { parseWidget } from '@amadeus-shared/dashboard'
 import { describe, expect, it } from 'vitest'
 import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
@@ -27,9 +28,9 @@ describe('native homepage files', () => {
   })
   it('changes only the presentation of paired native views', () => {
     const source = '```view\ntype: home-week\nsource: personal\ntitle: Agenda\n```'
-    const full = withViewMode(source, true)
+    const full = withViewMode(source, 'full')
     expect(embeddedType(parseWidget(full)!.opts)).toBe('calendar')
-    expect(withViewMode(full, false)).toBe(source)
+    expect(withViewMode(full, 'summary')).toBe(source)
     expect(embeddedType({ type: 'not-registered', dashMode: 'full' })).toBe('not-registered')
     expect(embeddedType({ type: 'home-brief', dashMode: 'full' })).toBe('muse-brief')
   })
@@ -64,5 +65,61 @@ describe('native homepage files', () => {
     expect(decodeHome(text, museFile, true).blocks.brief.content).toContain('muse-brief')
     expect(() => decodeHome(text.replace('muse-brief', 'calendar'), museFile, true)).toThrow()
     expect(() => decodeHome(homeTemplate('today'), museFile, true)).toThrow()
+  })
+})
+
+
+describe('single widget catalog', () => {
+  it('offers each pair through a declared compact view and still supports old aliases', () => {
+    expect([...presentations.keys()]).toEqual(['home-tasks', 'todo-list', 'home-week', 'calendar', 'home-brief'])
+    expect(embeddedType({ type: 'calendar', dashMode: 'full' })).toBe('calendar')
+    const sample = { view: 'sample', workspace: 'sample-view', group: 'views', preview: 'week', minWorkspace: [300, 300] } as const
+    expect(createCatalog([sample]).get(sample.view)?.workspace).toBe('sample-view')
+    expect(() => createCatalog([sample, sample])).toThrow(/Duplicate/)
+    expect(orderLibrary([{id:'sample'}, {id:'home-week'}])[0].id).toBe('home-week')
+  })
+  it('keeps old and unrelated view blocks independent of adaptive rendering', () => {
+    expect(modeOf(undefined)).toBe('summary')
+    expect(modeOf('unknown')).toBe('summary')
+    expect(faceFor('home-tasks', 'summary', 1200, 850)).toBe('summary')
+    expect(faceFor('unknown', 'auto', 1200, 850)).toBe('summary')
+    expect(availableSizes('auto', ['md'], 'unknown')).toEqual(['md'])
+    expect(availableSizes('auto', ['wide'], 'home-tasks')).toEqual(['sm', 'wide', 'lg', 'full', 'workspace'])
+  })
+  it('uses both dimensions, keeps full and full-width separate and honors overrides', () => {
+    expect(faceFor('home-tasks', 'auto', 240, 156)).toBe('metric')
+    expect(faceFor('home-tasks', 'auto', 480, 240)).toBe('summary')
+    expect(faceFor('home-tasks', 'auto', 480, 400)).toBe('list')
+    expect(faceFor('home-week', 'auto', 1200, 330)).toBe('summary')
+    expect(faceFor('home-week', 'auto', 390, 710)).toBe('summary')
+    for (const type of ['home-week','home-tasks','home-brief']) {
+      expect(faceFor(type, 'auto', 780, 660)).toBe('full')
+      expect(faceFor(type, 'full', 500, 350)).toBe('full')
+      expect(faceFor(type, 'full', 345, 720)).toBe('narrow')
+      expect(faceFor(type, 'full', 0, 0)).toBe('full')
+      expect(embeddedType({type, dashMode: 'auto'}, true)).toBe(presentations.get(type)?.workspace)
+      expect(embeddedType({type, dashMode: 'auto'}, false)).toBe(type)
+    }
+  })
+  it('resolves implicit scope before changing modes, without rewriting unchanged cards', () => {
+    const source = ['```view', 'type: home-tasks', '# note', 'db: work.db', '```'].join('\r\n')
+    const full = withViewMode(source, 'full')
+    const change = (src: string, mode: 'full' | 'summary' | 'auto') =>
+      configureView(src, parseWidget(src)!.opts, mode, { db: 'work.db' })
+    expect(change(full, 'full')).toBe(full)
+    expect(change(source, 'summary')).toBe(source)
+    expect(parseWidget(change(full, 'auto'))?.opts.view).toBe('all')
+    expect(parseWidget(change(source, 'full'))?.opts.view).toBe('today')
+    expect(change(full, 'summary')).toContain('# note\r\ndb: work.db')
+  })
+  it('round trips modes, params and comments while clearing a source explicitly', () => {
+    const src = ['```view','type: home-tasks','# personal','db: books.db','src: db','title: Study','```'].join('\r\n')
+    const auto = withViewMode(src, 'auto')
+    const full = withViewMode(auto, 'full')
+    expect(withViewMode(full, 'summary')).toBe(src)
+    const updated = patchViewFields(auto, { db:'', src:'md', view:'plan' })
+    expect(updated).toContain('# personal\r\ntitle: Study')
+    expect(parseWidget(updated)?.opts).toEqual({type:'home-tasks', src:'md', view:'plan', title:'Study', dashMode:'auto'})
+    expect(patchViewFields(src, { db: 'x\ntype: invalid' })).toBe(src)
   })
 })

@@ -23,7 +23,7 @@ import {
   MoreHorizontal, Pencil, Pin, Plus, Trash2, Type,
 } from 'lucide-react'
 import type { DashboardCardSize, DashboardCardSurface, ViewProps } from '@lcl/engine'
-import { allViews, getView, label, rectAnchor, type TextAnchor, useEdgeNudge, useWorkspace } from '@lcl/engine'
+import { allViews, getView, subscribeViews, label, rectAnchor, type TextAnchor, useEdgeNudge, useWorkspace } from '@lcl/engine'
 import {
   DndContext, DragOverlay, MouseSensor, TouchSensor, pointerWithin, useSensor, useSensors,
   type Announcements, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type UniqueIdentifier,
@@ -58,7 +58,8 @@ import { WidgetCard, localTimeZone } from '@amadeus/dashboard/widgets'
 import { readDashFilters, setDashFiltersInFm, type DashFilter } from '@amadeus-shared/dashboardData'
 import { EMBED_DENY, ViewCard, ensureChartView, pickSpecOf, viewCardTitle } from './dashboardViewCard'
 import { WidgetLibrary, type LibraryItem } from './WidgetLibrary'
-import { fullViewFor, withViewMode } from './widgetModes'
+import { availableSizes, modeOf, orderLibrary, presentations, fullSizes } from '../builtins/widgetCatalog'
+import { fullViewFor, configureView, defaultTaskView } from './widgetModes'
 import { DashFilterBar } from './dashFilterBar'
 import '@amadeus/blocks'
 import './dashGrid.css'
@@ -243,11 +244,11 @@ function profileOf(content: string): CardProfile {
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
     if (widget.opts.dashMode === 'full' && fullViewFor(widget.opts.type)) {
-      return { ...DEFAULT_VIEW_PROFILE, sizes: ['lg', 'full', 'workspace'], defaultSize: 'workspace' }
+      return { ...DEFAULT_VIEW_PROFILE, sizes: fullSizes, defaultSize: 'workspace' }
     }
     const card = getView(widget.opts.type ?? '')?.dashboard
     return card
-      ? { sizes: card.sizes, defaultSize: card.defaultSize, surface: card.surface ?? 'workspace', min: card.min ?? VIEW_MIN }
+      ? { sizes: availableSizes(modeOf(widget.opts.dashMode), card.sizes, widget.opts.type), defaultSize: card.defaultSize, surface: card.surface ?? 'workspace', min: card.min ?? VIEW_MIN }
       : DEFAULT_VIEW_PROFILE
   }
   return WIDGET_PROFILES[widget?.kind ?? 'text'] ?? WIDGET_PROFILES.text
@@ -812,12 +813,14 @@ function GridInner({ leaf }: ViewProps) {
   }
 
   /** 可嵌视图清单:宿主 `embeddable` 白名单(插件自声明不足信 → 插件 view 目前恒不在列)。 */
+  const [registryVersion, setRegistryVersion] = useState(0)
+  useEffect(() => subscribeViews(() => setRegistryVersion(v => v + 1)), [])
   const viewItems = useMemo(
     () => allViews()
       .filter((v) => v.embeddable && !EMBED_DENY.has(v.type))
       .map((v) => ({ type: v.type, name: label(v.displayName), Icon: v.icon ?? LayoutGrid, spec: pickSpecOf(v, fileMatchViewType) }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    [addMenu, configure, cardMenu, locale], // eslint-disable-line react-hooks/exhaustive-deps
+    [addMenu, configure, cardMenu, locale, registryVersion], // eslint-disable-line react-hooks/exhaustive-deps
   )
 
   const viewItem = (item: (typeof viewItems)[number], id?: string): LibraryItem => {
@@ -827,32 +830,35 @@ function GridInner({ leaf }: ViewProps) {
     const target = fullViewFor(type)
     const canExpand = !!target && !!getView(target)?.embeddable && !EMBED_DENY.has(target)
     const profile = def?.dashboard ?? DEFAULT_VIEW_PROFILE
-    const full = !!canExpand && opts?.dashMode === 'full'
+    const presentation = presentations.get(type)
+    const display = canExpand && !id ? 'auto' : modeOf(opts?.dashMode)
     const current = id && layout[id]
     return {
-      id: type, title: name, Icon, canExpand, full, sizes: profile.sizes, summarySize: profile.defaultSize,
+      id: type, title: name, Icon, canExpand, display, presentation, opts, sizes: profile.sizes, summarySize: profile.defaultSize,
       initial: current ? DASH3_SIZES.find(v => v.w === current.w && v.h === current.h)?.key : profile.defaultSize,
       source: (spec && opts?.[spec.param]) || opts?.db || undefined,
-      group: type.includes('muse') || type === 'home-brief' ? 'agent'
-        : type.startsWith('home-') ? 'daily' : type === 'amadeus-db' ? 'data' : 'views',
+      group: presentation?.group ?? (type.includes('muse') ? 'agent'
+        : type.startsWith('home-') ? 'daily' : type === 'amadeus-db' ? 'data' : 'views'),
       next: spec && !id ? 'choose' : undefined,
-      apply(size, expand) {
+      apply(size, requested, filters) {
         if (!getView(type)?.embeddable || EMBED_DENY.has(type)) return
-        const mode = expand && canExpand ? 'full' : ''
-        const initial = cellForSize(size ?? (mode ? 'workspace' : profile.defaultSize))
+        const mode = canExpand ? requested ?? display : 'summary'
+        if (mode !== 'summary' && (!target || !getView(target)?.embeddable || EMBED_DENY.has(target))) return
+        const initial = cellForSize(size ?? (mode === 'full' ? 'workspace' : profile.defaultSize))
         if (id) {
           const st = store.getState()
           const before = st.blocks[id]?.content
           if (!before || st.activePage !== dashPath || !freshLayout() || parseWidget(before)?.opts.type !== type) return
-          const changed = full !== !!mode
-          if (changed) {
-            st.setBlockContent(id, withViewMode(before, !!mode))
-          }
-          if (size || changed) setCardSize(id, initial.w, initial.h)
+          const changed = canExpand && display !== mode
+          const currentOpts = parseWidget(before)!.opts
+          const next = configureView(before, currentOpts, changed ? mode : modeOf(currentOpts.dashMode), filters)
+          if (next !== before) st.setBlockContent(id, next)
+          if (size || (changed && mode !== 'auto')) setCardSize(id, initial.w, initial.h)
           return
         }
+        const defaults = type === 'home-tasks' ? { view: 'today' } : undefined
         const add = (params: Record<string, string>) =>
-          insertCard(widgetSource('view', { type, ...params, ...(mode ? { dashMode: mode } : {}) }), initial)
+          insertCard(widgetSource('view', { type, ...defaults, ...params, ...filters, ...(mode !== 'summary' ? { dashMode: mode } : {}) }), initial)
         if (!spec) { add({}); return }
         useQuickFind.getState().openPicker({
           title: t('dashgrid.pickFileFor', { name }), accept: spec.accept,
@@ -863,6 +869,16 @@ function GridInner({ leaf }: ViewProps) {
   }
   const libraryItems = (): LibraryItem[] => {
     const items = viewItems.map(v => viewItem(v))
+    // One tile per family. Existing native faces remain selectable and searchable.
+    for (const item of [...items]) {
+      const target = item.presentation?.workspace
+      if (!target || target === item.id) continue
+      const index = items.findIndex(other => other.id === target)
+      if (index < 0) continue
+      const [other] = items.splice(index, 1)
+      item.alias = other.title + ' ' + other.id
+      if (item.presentation?.alternate) item.alternate = other
+    }
     if (databaseCore && items.some(item => item.id === 'amadeus-db')) {
       items.push({ id: 'directory', title: t('dashgrid.dbViews').replace(/…$/, ''), group: 'data', Icon: LayoutGrid,
         next: 'choose', apply: () => setDirectory(true) })
@@ -873,10 +889,7 @@ function GridInner({ leaf }: ViewProps) {
         next: key === 'stat' || key === 'chart' ? 'choose' : key === 'text' || key === 'clock' ? undefined : 'setup',
         apply: () => addCard(key) })
     }
-    const priority = ['home-tasks', 'home-week', 'home-resume', 'home-brief', 'directory', 'text',
-      'home-welcome', 'home-recent', 'home-clock', 'chart', 'stat', 'amadeus-db', 'calendar', 'todo-list']
-    const rank = (i: LibraryItem) => priority.includes(i.id) ? priority.indexOf(i.id) : priority.length
-    return items.sort((a,b) => rank(a) - rank(b))
+    return orderLibrary(items)
   }
   const configFor = (id: string | null) => {
     if (!id) return
@@ -954,6 +967,7 @@ function GridInner({ leaf }: ViewProps) {
     const { type: _t, ...params } = widget.opts
     const openType = fullViewFor(vt)
     if (openType) delete params.dashMode
+    if (vt === 'home-tasks' && !params.view) params.view = defaultTaskView(vt, widget.opts.dashMode)
     return {
       widget,
       title: viewCardTitle(widget.opts, label(def.displayName)),
@@ -962,7 +976,7 @@ function GridInner({ leaf }: ViewProps) {
     }
   }
 
-  const renderBody = (id: string, size: DashboardCardSize): ReactNode => {
+  const renderBody = (id: string, size: DashboardCardSize, width: number, height: number, open: (() => void) | null): ReactNode => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
     if (ref) return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} onRemove={() => removeCard(id)} /></div>
     const widget = parseWidget(blocks[id]?.content ?? '')
@@ -973,7 +987,7 @@ function GridInner({ leaf }: ViewProps) {
       if (!def || EMBED_DENY.has(vt) || !def.embeddable) {
         return <div className="dash-widget"><div className="dash-widget-note">{t('dashgrid.viewNotEmbeddable', { type: vt })}</div></div>
       }
-      return <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} onClose={() => removeCard(id)} />
+      return <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} frame={{ width, height, open, moving: !!sizing || !!dragId }} onClose={() => removeCard(id)} />
     }
     if (widget) return <WidgetCard widget={widget} filters={dashFilters} />
     // 布局锁只控制排版控件；内容在两态里都可编辑。拖拽只从专用把手开始，不再覆盖正文。
@@ -1221,7 +1235,7 @@ function GridInner({ leaf }: ViewProps) {
                         onMenu={(x, y) => setCardMenu({ x, y, id })}
                         onGripDown={(e) => onGripDown(e, id)}
                       >
-                        {renderBody(id, size)}
+                        {renderBody(id, size, colSpan * stepX - DASH3_GAP_PX, rowSpan * stepY - DASH3_GAP_PX, meta.openable)}
                       </GridCard>
                     )
                   })}

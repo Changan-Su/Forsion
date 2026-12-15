@@ -20,7 +20,8 @@
  *  · 新建框可选落到哪张表(≥ 2 张可写表才出现);点开的浮卡贴着标题文字,不按整行算(整行算右边永远放不下)。
  *  · 拖一行到「今天 / 明天 / 未排期」组头 = 改日期,只换日子不换钟点,带撤销;键盘 N / ↑↓ / 空格 / 回车。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { WidgetSession } from './widgetSession'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu'
 import { Check, ChevronRight, Clock, ExternalLink, FileText, List, Plus } from 'lucide-react'
@@ -132,6 +133,7 @@ function useWide(ref: RefObject<HTMLElement | null>): boolean {
 
 export function TodoListView({ params, leaf }: { params?: Record<string, unknown>; leaf?: Leaf } = {}) {
   const opts = readTodoParams(params)
+  const cardSession = useContext(WidgetSession)
   const { t } = useI18n()
   const members = useCalendarMembers()
   const mdMarks = useMdMarks()
@@ -148,14 +150,14 @@ export function TodoListView({ params, leaf }: { params?: Record<string, unknown
   useEffect(() => { setViewState(opts.view) }, [opts.view])
   useEffect(() => {
     setListState((l) => (l.db === opts.db && l.src === opts.src ? l : { db: opts.db, src: opts.src }))
-    setAddTo(null)
-  }, [opts.db, opts.src])
-  const setList = (l: { db?: string; src: TodoParams['src'] }): void => { setListState(l); setAddTo(null); leaf?.setParams({ db: l.db ?? '', src: l.src }) }
+    if (!cardSession?.draft) setAddTo(null)
+  }, [opts.db, opts.src, cardSession])
+  const setList = (l: { db?: string; src: TodoParams['src'] }): void => { setListState(l); if (!cardSession?.draft) setAddTo(null); leaf?.setParams({ db: l.db ?? '', src: l.src }) }
 
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set([...COLLAPSED_BY_DEFAULT, DONE_KEY]))
   const [card, setCard] = useState<{ dbPath: string; rowId: string; at: Anchor } | null>(null)
-  const [draft, setDraft] = useState('')
-  const [addTo, setAddTo] = useState<string | null>(null)
+  const [draft, setDraft] = useState(() => cardSession?.draft ?? '')
+  const [addTo, setAddTo] = useState<string | null>(() => cardSession?.destination ?? null)
   const [dropAt, setDropAt] = useState<TodoBucket | null>(null)
   const dragRow = useRef<Row | null>(null)
   /** 拖起时指针在行里的位置:换组之后那一行从松手处滑进新组(LCL land),不是在新位置凭空出现。 */
@@ -263,9 +265,16 @@ export function TodoListView({ params, leaf }: { params?: Record<string, unknown
   // 缺省:手选的 > 当前筛到的那张 > 左栏标星的默认日历 > 第一张。
   const addTargets = useMemo(() => sources.filter((m) => !m.db.readonly && !m.db.isNoteView), [sources])
   const addTarget = useMemo(() => {
+    if (cardSession && draft && addTo) return addTargets.find(m => m.db.path === addTo)
     const def = defaultDbPath(vault, byVault)
     return addTargets.find((m) => m.db.path === addTo) ?? addTargets.find((m) => m.db.path === list.db) ?? addTargets.find((m) => m.db.path === def) ?? addTargets[0]
-  }, [addTargets, addTo, list.db, vault, byVault])
+  }, [addTargets, addTo, list.db, vault, byVault, cardSession, draft])
+  useLayoutEffect(() => {
+    if (!cardSession) return
+    cardSession.draft = draft
+    cardSession.destination = draft ? addTo ?? addTarget?.db.path ?? null : null
+    if (draft && !addTo && addTarget) setAddTo(addTarget.db.path)
+  }, [cardSession, draft, addTo, addTarget])
   // 打字时就认日期:认出来的写在输入框下面(连同会加到哪张表);没认出 = 今天(原来的缺省)。
   const parsed = useMemo(() => (draft.trim() ? parseQuickAdd(draft) : null), [draft])
   const submitDraft = (): void => {

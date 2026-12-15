@@ -110,3 +110,15 @@
 .wl-preview[data-shape=agent] { flex-direction: column; align-items: start; padding-inline: 16%; gap: 8px; }
 .wl-preview[data-shape=agent] .wl-lines { width: 100%; }
 .wl-preview[data-shape=page] .wl-lines i:first-child { background: var(--text-muted); }
+.wl-config .wl-source { display: grid; gap: 6px; min-width: 0; }
+.wl-source select {
+  min-width: 0; width: 100%; padding: 7px 8px; border: 1px solid var(--border);
+  background: var(--bg-card); color: var(--text); font: var(--ui-font-body)/1.4 var(--font-ui); border-radius: var(--radius-sm);
+}
+.wl-source select:focus-visible { outline: 2px solid var(--signal-line); }
+/* The gallery already shows a preview in its tile. Give source, mode and
+   sizing controls the full inspector height when configuring a task list. */
+.wl-gallery .wl-config:has(.wl-source) { padding: 15px 18px; gap: 6px; }
+.wl-gallery .wl-config:has(.wl-source) > .wl-preview { display: none; }
+.wl-gallery .wl-config:has(.wl-source) > label { margin-top: 4px; }
+.wl-gallery .wl-config:has(.wl-source) .wl-pills button { padding: 5px 8px; }

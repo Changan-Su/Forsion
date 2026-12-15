@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, ChevronRight, FileText, LayoutGrid, ListTodo, Plus, SquarePen, Search, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { OverlayAt, type DashboardCardSize, type TextAnchor } from '@lcl/engine'
+import { availableSizes, type WidgetMode, type WidgetPresentation } from '../builtins/widgetCatalog'
+import { useCalendarMembers } from '../amadeus/store/calendarMembers'
+import { defaultTaskView } from './widgetModes'
+import { readTodoParams } from './calendar/todoParams'
 import './widgetLibrary.css'
 
 registerMessages({
@@ -21,6 +25,16 @@ registerMessages({
   'widgets.configure': { zh: '配置组件', en: 'Configure widget' },
   'widgets.save': { zh: '应用', en: 'Apply' },
   'widgets.mode': { zh: '显示方式', en: 'Display' },
+  'widgets.auto': { zh: '自动', en: 'Auto' },
+  'widgets.adapt': { zh: '随卡片大小显示摘要或完整视图', en: 'Adapt the view to the space available' },
+  'widgets.face': { zh: '组件样式', en: 'Card style' },
+  'widgets.todos': { zh: '全部待办', en: 'All tasks' },
+  'widgets.notes': { zh: '笔记任务', en: 'Note tasks' },
+  'widgets.tables': { zh: '所有任务表', en: 'All task tables' },
+  'widgets.range': { zh: '时间范围', en: 'Time range' },
+  'widgets.today': { zh: '今天', en: 'Today' },
+  'widgets.plan': { zh: '计划', en: 'Planned' },
+  'widgets.unavailable': { zh: '来源未连接', en: 'Source unavailable' },
   'widgets.full': { zh: '完整视图', en: 'Full view' },
   'widgets.summary': { zh: '摘要', en: 'Summary' },
   'widgets.source': { zh: '来源', en: 'Source' },
@@ -42,21 +56,25 @@ export type LibraryItem = {
   initial?: DashboardCardSize
   summarySize?: DashboardCardSize
   canExpand?: boolean
-  full?: boolean
+  display?: WidgetMode
+  presentation?: WidgetPresentation
+  opts?: Record<string, string>
+  alias?: string
+  alternate?: LibraryItem
   source?: string
   next?: 'choose' | 'setup'
-  apply: (size?: DashboardCardSize, full?: boolean) => void
+  apply: (size?: DashboardCardSize, display?: WidgetMode, filters?: Record<string, string>) => void
 }
-const match = (item: LibraryItem, query: string) => (item.title + ' ' + item.id).toLowerCase().includes(query.trim().toLowerCase())
+const match = (item: LibraryItem, query: string) => [item.title, item.id, item.alias].join(' ').toLowerCase().includes(query.trim().toLowerCase())
 
 // Never mount a second live view for a thumbnail. Editors and plugin views can
 // own file handles, polling timers and keyboard scopes.
 function Preview({ item, full }: { item: LibraryItem; full?: boolean }) {
   const id = item.id
-  const shape = /week|calendar/.test(id) ? 'week' : /todo|tasks/.test(id) ? 'tasks'
+  const shape = item.presentation?.preview ?? (/week|calendar/.test(id) ? 'week' : /todo|tasks/.test(id) ? 'tasks'
     : id === 'stat' ? 'metric' : id === 'chart' ? 'chart' : /clock/.test(id) ? 'clock'
     : id === 'home-resume' ? 'book' : item.group === 'agent' ? 'agent'
-    : /db|directory/.test(id) ? 'table' : /welcome|recent/.test(id) ? 'row' : 'page'
+    : /db|directory/.test(id) ? 'table' : /welcome|recent/.test(id) ? 'row' : 'page')
   return <div aria-hidden="true" className="wl-preview" data-shape={shape} data-full={full || undefined}>
     {shape === 'clock' ? <strong>09:41</strong>
       : shape === 'metric' ? <><strong>24</strong><i> / 36</i></>
@@ -76,6 +94,34 @@ function Preview({ item, full }: { item: LibraryItem; full?: boolean }) {
   </div>
 }
 
+function TaskSettings({ item, patch, change }: {
+  item: LibraryItem
+  patch?: Record<string, string>
+  change: (fields: Record<string, string>) => void
+}) {
+  const { t } = useI18n()
+  const choices = useCalendarMembers().filter(m => m.checkboxCol && !/[\r\n]/.test(m.db.path))
+  const { db, src, view } = readTodoParams({ view: defaultTaskView(item.id, item.opts?.dashMode), ...item.opts, ...patch })
+  const key = db ? 'file:' + db : src
+  return <>
+    <label className="wl-source">{t('widgets.source')}
+      <select value={key} onChange={e => {
+        const value = e.target.value
+        change(value.startsWith('file:') ? { db: value.slice(5), src: 'db' } : { src: value, db: '' })
+      }}>
+        <option value="all">{t('widgets.todos')}</option>
+        <option value="md">{t('widgets.notes')}</option>
+        <option value="db">{t('widgets.tables')}</option>
+        {db && !choices.some(m => m.db.path === db) && <option disabled value={key}>{t('widgets.unavailable')} · {db}</option>}
+        {choices.map(({ db }) => <option key={db.path} value={'file:' + db.path}>{db.name} · {db.path}</option>)}
+      </select>
+    </label>
+    <label>{t('widgets.range')}</label>
+    <div className="wl-pills">{['today', 'plan', 'all'].map(value =>
+      <button key={value} aria-pressed={view === value} onClick={() => change({ view: value })}>{t(`widgets.${value}`)}</button>)}</div>
+  </>
+}
+
 export function WidgetLibrary({ items, editing, anchor, dismiss }: {
   items: LibraryItem[]; editing?: LibraryItem; anchor?: TextAnchor; dismiss: () => void
 }) {
@@ -84,17 +130,34 @@ export function WidgetLibrary({ items, editing, anchor, dismiss }: {
   const [query, search] = useState('')
   const [group, filter] = useState<Group>('all')
   const [picked, pick] = useState<string>()
-  const [size, resize] = useState<DashboardCardSize | undefined>(editing?.initial)
-  const [full, expand] = useState(!!editing?.full)
+  const [size, resize] = useState<DashboardCardSize>()
+  const [mode, setMode] = useState<WidgetMode>()
+  const [patch, setPatch] = useState<Record<string, string>>()
+  const [variant, setVariant] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
-  const visible = items.filter(item => (group === 'all' || item.group === group) && match(item, query))
-  const selected = editing ?? visible.find(item => item.id === picked) ?? visible[0]
-  const displayedSize = size ?? (editing && editing.full === full ? editing.initial
+  const visible = items.map(item => group === 'views' && item.alternate ? item.alternate : item)
+    .filter(item => (group === 'all' || item.group === group) && match(item, query))
+  const primary = editing ?? visible.find(item => item.id === picked) ?? visible[0]
+  const selected = variant && primary?.alternate ? primary.alternate : primary
+  const display = mode ?? selected?.display ?? 'summary'
+  const full = display === 'full'
+  const displayedSize = size ?? (editing && (display === editing.display || display === 'auto') ? editing.initial
     : full ? 'workspace' : selected?.summarySize ?? selected?.initial)
-  const select = (item?: LibraryItem) => { pick(item?.id); resize(undefined); expand(false) }
+  const select = (item?: LibraryItem) => {
+    pick(item?.id); resize(undefined); setMode(undefined); setVariant(false); setPatch(undefined)
+  }
+  const switchVariant = (item: LibraryItem) => {
+    if (!selected || item === selected) return
+    if (selected.presentation?.settings === 'tasks' && !patch?.view) {
+      setPatch(prev => ({ ...prev, view: defaultTaskView(selected.id) }))
+    }
+    if (size && item.sizes && !availableSizes(display, item.sizes, item.id).includes(size)) resize(undefined)
+    setVariant(item !== primary)
+  }
   const apply = (item: LibraryItem) => {
     dismiss()
-    item.apply(editing && full === editing.full && size === editing.initial ? undefined : size, full)
+    const sameSize = editing && display === editing.display && size === editing.initial
+    item.apply(sameSize ? undefined : size, item.canExpand ? display : undefined, patch)
   }
   useEffect(() => {
     const el = dialog.current
@@ -132,7 +195,7 @@ export function WidgetLibrary({ items, editing, anchor, dismiss }: {
         <button key={g} aria-pressed={group === g} onClick={() => { filter(g); select() }}>{t(`widgets.${g}`)}</button>)}</div>}
       <div className="wl-body">
         {!editing && <div className="wl-tiles">
-          {visible.map(item => <button key={item.id} data-widget={item.id} aria-pressed={selected === item}
+          {visible.map(item => <button key={item.id} data-widget={item.id} aria-pressed={primary === item}
             onClick={() => select(item)}>
             <Preview item={item}/><span><item.Icon size={15}/>{item.title}</span>
           </button>)}
@@ -140,17 +203,24 @@ export function WidgetLibrary({ items, editing, anchor, dismiss }: {
         </div>}
         {selected && <section>
           <div className="wl-config">
-            <Preview item={selected} full={full}/>
+            <Preview item={selected} full={full || (display === 'auto' && displayedSize === 'workspace')}/>
             <strong>{selected.title}</strong>
-            {selected.source && <small>{t('widgets.source')} · {selected.source}</small>}
+            {primary?.alternate && <>
+              <label>{t('widgets.face')}</label>
+              <div className="wl-pills">{[primary, primary.alternate].map(item => <button key={item.id} aria-pressed={item === selected}
+                onClick={() => switchVariant(item)}>{item.title}</button>)}</div>
+            </>}
+            {selected.presentation?.settings === 'tasks'
+              ? <TaskSettings item={selected} patch={patch} change={fields => setPatch(prev => ({ ...prev, ...fields }))}/>
+              : selected.source && <small>{t('widgets.source')} · {selected.source}</small>}
             {selected.canExpand && <>
               <label>{t('widgets.mode')}</label>
-              <div className="wl-pills">{[false, true].map(mode => <button key={String(mode)} aria-pressed={full === mode}
-                onClick={() => { expand(mode); resize(undefined) }}>{t(mode ? 'widgets.full' : 'widgets.summary')}</button>)}</div>
-              <small>{t(full ? 'widgets.detail' : 'widgets.compact')}</small>
+              <div className="wl-pills">{(['auto', 'summary', 'full'] as const).map(value => <button key={value} aria-pressed={display === value}
+                onClick={() => { if (display !== value) { setMode(value); resize(undefined) } }}>{t(`widgets.${value}`)}</button>)}</div>
+              <small>{t(display === 'auto' ? 'widgets.adapt' : full ? 'widgets.detail' : 'widgets.compact')}</small>
             </>}
             {selected.sizes && <><label>{t('dashgrid.menuSize')}</label>
-              <div className="wl-pills">{(full ? ['lg','full','workspace'] as const : selected.sizes).map(key =>
+              <div className="wl-pills">{availableSizes(display, selected.sizes, selected.id).map(key =>
                 <button key={key} aria-pressed={displayedSize === key} onClick={() => resize(key)}>
                   {t(`dashgrid.size.${key}`)}
                 </button>)}</div>

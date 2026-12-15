@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { WidgetSession } from './widgetSession'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { getView, useSpaceStore, useWorkspace, type ViewProps } from '@lcl/engine'
 import { ArrowRight, ArrowUpRight, Circle, FileText, SquarePen } from 'lucide-react'
 import { amadeus } from '@amadeus/api'
@@ -23,6 +24,9 @@ import { HeroText, openLibraryFile } from './museBrief/MuseBriefView'
 import './homeCards.css'
 
 registerMessages({
+  'homeCard.allTasks': { zh: '全部待办', en: 'All tasks' },
+  'homeCard.planned': { zh: '计划待办', en: 'Planned tasks' },
+  'homeCard.emptyList': { zh: '当前范围内没有待办', en: 'No tasks in this selection' },
   'homeCard.write': { zh: '写笔记', en: 'Write a note' },
   'homeCard.add': { zh: '记待办', en: 'Add a task' },
   'homeCard.ask': { zh: '问 Agent', en: 'Ask Agent' },
@@ -103,7 +107,8 @@ function Week() {
   useWeekStart()
   const now = useMinute()
   const start = startOfWeek(now)
-  const [selected, select] = useState<Date>()
+  const session = useContext(WidgetSession)
+  const [selected, select] = useState<Date | undefined>(session?.day)
   const day = selected && sameDay(startOfWeek(selected), start) ? selected : now
   const items = useAgendaItems(start.getTime())
   const events = items.filter(item => onDay(item, day))
@@ -113,7 +118,7 @@ function Week() {
     <header><button onClick={() => showView('calendar')}>{t('homeCard.week')}{Calendar && <Calendar size={16}/>}</button></header>
     <div className="hc-week">{days.map(d =>
       <button key={d.getTime()} aria-label={formatLongDate(d)} aria-pressed={sameDay(d, day)} aria-current={sameDay(d, now) ? 'date' : undefined}
-        onClick={() => select(d)}>
+        onClick={() => { if (session) session.day = d; select(d) }}>
         <small>{formatDateName(d, 'weekdayNarrow')}</small><b>{d.getDate()}</b>
         <i data-scheduled={items.some(item => onDay(item, d)) || undefined}/>
       </button>)}</div>
@@ -127,10 +132,11 @@ function Week() {
 
 function Tasks({ params }: Pick<ViewProps, 'params'>) {
   const { t } = useI18n()
-  const rows = todayTasks(usePendingTasks(startOfDay(useMinute()).getTime(), params))
+  const rows = usePendingTasks(startOfDay(useMinute()).getTime(), { view: 'today', ...params })
+  const title = params.view === 'plan' ? 'homeCard.planned' : params.view === 'all' ? 'homeCard.allTasks' : 'homeCard.tasks'
   const Todo = getView('todo-list')?.icon
   return <>
-    <header><button onClick={() => useWorkspace.getState().openView('todo-list', params, 'main', { newTab: true })}>{t('homeCard.tasks')}<small>{rows.length}</small>{Todo && <Todo size={16}/>}</button></header>
+    <header><button onClick={() => useWorkspace.getState().openView('todo-list', params, 'main', { newTab: true })}>{t(title)}<small>{rows.length}</small>{Todo && <Todo size={16}/>}</button></header>
     <div className="hc-list">{rows.map(row =>
       <div key={row.key} className="hc-row hc-task">
         <button type="button" aria-label={t('homeCard.taskDone', { name: row.name || t('dashcompact.untitled') })}
@@ -138,7 +144,7 @@ function Tasks({ params }: Pick<ViewProps, 'params'>) {
         <span>{row.md ? <InlineMarkdownText md={row.name}/> : row.name || t('dashcompact.untitled')}</span>
         <small className={row.due.tone}>{row.due.label}</small>
       </div>)}
-      {!rows.length && <p>{t('homeCard.noTasks')}</p>}
+      {!rows.length && <p>{t(title === 'homeCard.tasks' ? 'homeCard.noTasks' : 'homeCard.emptyList')}</p>}
     </div>
   </>
 }

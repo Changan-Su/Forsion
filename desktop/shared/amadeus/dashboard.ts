@@ -226,7 +226,7 @@ export function parseWidget(content: string): Widget | null {
   const m = WIDGET_RE.exec(src)
   if (!m) return null
   const opts: Record<string, string> = {}
-  for (const line of m[2].split('\n')) {
+  for (const line of m[2].split(/\r?\n/)) {
     const kv = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line)
     if (kv) opts[kv[1]] = kv[2].trim()
   }
