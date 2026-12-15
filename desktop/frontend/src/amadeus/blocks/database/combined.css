@@ -37,6 +37,10 @@
 .cv-pane { min-width: 0; max-height: 440px; overflow: auto; border-top: 1px solid var(--border); padding-top: 6px; }
 .cv-row { display: flex; align-items: center; gap: 3px; min-height: var(--db-cell-height); border-bottom: 1px solid var(--border); }
 .cv .cv-title { flex: 1; min-width: 0; }
+.cv .cv-activity { display: grid; min-width: 0; text-align: start; gap: 2px; }
+.cv .cv-activity > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv .cv-activity small { color: var(--text-muted); font-size: var(--db-meta-size); }
+.cv .cv-activity[data-unread=true] > span { font-weight: 600; }
 .cv [data-done=true] .cv-title { text-decoration: line-through; color: var(--text-muted); }
 .cv-row > button:last-child { color: var(--text-muted); font-size: var(--db-meta-size); }
 .cv-table .cv-row { display: grid; grid-template-columns: 28px minmax(110px,1fr) minmax(85px,25%) 104px; }

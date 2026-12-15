@@ -16,7 +16,7 @@ import { ChangeReceipt } from './ChangeReceipt'
  */
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
 import { useStreamReveal } from './streamReveal'
-import { Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
+import { Link2, Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
 import { ArrowUpRight, FileInput, Gauge, StepForward } from 'lucide-react'
 import { isInterruptedRunError, isLatestAnswer, isLatestRow, turnHasOutput } from './continueTurn'
 import { isInflightTool } from '../../tangu/inflightTool'
@@ -108,6 +108,8 @@ import { playSendFlight } from './sendFlight'
 import { InquiryCard, PlanCard, TodoList } from '../../components/InquiryCard'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
+import { activityLink } from '../../amadeus/plugins/tanguSeam'
+import { desktopActivityAvailable } from '../../features/runtime'
 import { usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { agentName, agentNames } from '../../agentName'
 import { isHtmlCardTool } from '../../tangu/store/tanguSlice'
@@ -1075,6 +1077,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           ) : footer ?? (
           <div className="t2-actions">
             <MsgTime at={msg.timestamp} />
+            {runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function' && handlers?.onCopy &&
+              <button className="t2-iconbtn" title={t('activity.copyRef')} data-activity-reference=""
+                onClick={() => handlers.onCopy?.(activityLink({ session:runSid, message:msg.id }))}><Link2 size={14}/></button>}
             <button className="t2-iconbtn" title={t('chat.action.copy')} onClick={() => handlers?.onCopy?.(msg.content)}><Copy size={14} /></button>
             <button className="t2-iconbtn" title={t('chat.action.edit')} onClick={() => handlers?.onEdit?.()}><Pencil size={14} /></button>
             {handlers?.onRewind && (
@@ -1349,6 +1354,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {footer}
         {(msg.status === 'done' || msg.status === 'stopped') && (
           <div className="t2-actions">
+            {runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function' && handlers?.onCopy &&
+              <button className="t2-iconbtn" title={t('activity.copyRef')} data-activity-reference=""
+                onClick={() => handlers.onCopy?.(activityLink({ session:runSid, message:msg.id }))}><Link2 size={14}/></button>}
             <button className="t2-iconbtn" title={t('chat.action.copy')} onClick={() => handlers?.onCopy?.(museCard ? body : replyText(msg, fenceKinds))}><Copy size={14} /></button>
             {handlers?.onSpeak && !!body && (
               <button className="t2-iconbtn" title={t(speakState ? 'chat.action.stopSpeak' : 'chat.action.speak')} onClick={() => handlers.onSpeak?.(body)}>

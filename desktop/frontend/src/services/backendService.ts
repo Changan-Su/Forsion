@@ -1740,6 +1740,27 @@ function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxM
 }
 /** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
 export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
+// Passive database views must not trigger receipt migration, flag mirroring,
+// lazy archiving, or fall back to a previous user's cached list.
+export async function readInboxHeaders(t: EngineTarget, live: () => boolean) {
+  const channel = readInboxChannel()
+  const check = () => { if (!live() || readInboxChannel() !== channel) throw Error('Inbox scope changed') }
+  const native = new Map<string,InboxMessage>()
+  for (let offset = 0; ; offset += 200) {
+    check()
+    const page = await request<{messages:InboxMessage[]}>(t, '/agent/inbox?projection=headers&filter=all&limit=200&offset=' + offset)
+    check()
+    const before = native.size
+    for (const m of page.messages) native.set(m.id,m)
+    if (page.messages.length < 200) break
+    if (native.size === before) throw Error('Invalid inbox page')
+  }
+  const cloud = channel ? await channel.list('all') : []
+  check()
+  return [...localMessages([...native.values()],!!channel), ...cloud].map(m => localizeInboxMessage(m))
+    .sort((a,b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+}
+
 export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', include?: string): Promise<InboxMessage[]> => {
   const channel = readInboxChannel()
   const native = await engineInboxList(t, filter, include)

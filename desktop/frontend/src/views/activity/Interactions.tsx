@@ -6,6 +6,7 @@ import { agentName } from '../../agentName'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { discussions, refreshFeed, useFeed, type Interaction } from '../../stores/activitySource'
 import { useMailboxes } from '../../stores/agentMail'
+import { ReferenceButton } from './ReferenceButton'
 import { AgentLetter } from './AgentMail'
 import { useApp } from '../../stores/appStore'
 import { formatListTime } from '../../format/time'
@@ -117,6 +118,7 @@ export function InteractionReader({ uid, group, sent }: { uid: string | null; gr
       <time>{formatListTime(Date.parse(e.at))}</time>
       {e.excerpt && <p>{e.excerpt}</p>}
       <button className="btn ghost sm" disabled={opening} onClick={() => void open(e)}>{t('activity.original')} <ExternalLink size={13}/></button>
+      <ReferenceButton target={{ recipient:person.uid, event:e.id }}/>
     </article>)}
   </section>
 }

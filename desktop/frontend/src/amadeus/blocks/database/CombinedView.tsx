@@ -4,6 +4,7 @@ import type { CombinedSpec } from '@amadeus-shared/db/schema'
 import { localDayKey } from '@amadeus-shared/db/viewQuery'
 import { useI18n } from '../../../i18n'
 import { findMdMark } from '../../store/mdMarkStore'
+import { getNativeRecord, isNativeSource, type NativeRecord } from '../../plugins/nativeRecords'
 import { useDatabaseCore } from '../../plugins/databaseCore'
 import type { DatabaseSourceRecord, PluginContext, PluginDatabase } from '../../plugins/types'
 import { collectRows, type Inputs, type Item, type Layout } from './combinedRows'
@@ -81,6 +82,26 @@ type Props = {
   open: (id: string) => void
   reference: string
 }
+// Keep collection memoized independently of the local activity controls.
+// Expose plain searchable text to the normal view filter, but render the
+// original title and metadata separately. No metadata is written to a DbRow.
+function useActivityRows(filter: string, lookup: (r:Item) => NativeRecord | undefined,
+  build: () => ReturnType<typeof collectRows>, dependencies: React.DependencyList) {
+  const result = useMemo(build, dependencies)
+  if (!filter && !result.items.some(item => item.source.startsWith('plugin:core-activity:'))) return result
+  const items: Item[] = []
+  for (const item of result.items) {
+    if (!item.source.startsWith('plugin:core-activity:')) {
+      if (!filter) items.push(item)
+      continue
+    }
+    const row = lookup(item)
+    if (!row || (filter === 'unread' && !row.unread) || (filter === 'reports' && !row.report)) continue
+    items.push({ ...item, title: [row.title,row.from,row.to,row.category].join(' · ') })
+  }
+  return { ...result, items }
+}
+
 function week(offset: number) {
   const date = new Date(Date.now())
   date.setHours(12, 0, 0, 0)
@@ -98,6 +119,7 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
   const [draft, edit] = useState<string[] | null>(null)
   const [search, searchFor] = useState('')
   const [pick, select] = useState<Pick>()
+  const [activityFilter, filterActivity] = useState('')
   const [detail, inspect] = useState('')
   const [offset, shift] = useState(0)
   const [message, notify] = useState('')
@@ -114,9 +136,20 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
   ])
   for (const db of input.databases) if (db.path !== self.path) labels.set('db:' + db.path, db.name || db.path)
   for (const [id, feed] of providers) labels.set(id, feed.title)
-  for (const id of config.sources) if (!labels.has(id)) labels.set(id, id)
+  const discover = !!draft || config.sources.some(id => id.startsWith('plugin:core-activity:agent-'))
+  useEffect(() => {
+    if (!discover || !providers.has('plugin:core-activity:mail')) return
+    const refresh = () => { if (!document.hidden) window.dispatchEvent(new Event('activity-discover')) }
+    refresh()
+    const timer = window.setInterval(refresh, 30000)
+    return () => window.clearInterval(timer)
+  }, [discover, providers.has('plugin:core-activity:mail')])
+  for (const id of config.sources) if (!labels.has(id)) labels.set(id,
+    id.startsWith('plugin:core-activity:') ? t('动态来源不可用','Activity source unavailable') : id)
   const name = (id: string) => labels.get(id) || id
-  const { items, duplicates, unavailable } = useMemo(() =>
+  const meta = (r: Item) => getNativeRecord(providers.get(r.source),r.key)
+  const hasActivity = config.sources.some(id => isNativeSource(providers.get(id)))
+  const { items, duplicates, unavailable } = useActivityRows(hasActivity ? activityFilter : '', meta, () =>
     collectRows(config, input, context, self.path, self, open, note => {
       const current = findMdMark(note.id)
       return !!current && current.text === note.text && current.due === note.due &&
@@ -125,6 +158,8 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
   const dates = week(offset)
   const visible = items.filter(r => (!source || r.via.includes(source)) && r.title.toLowerCase().includes(search.trim().toLowerCase()))
   const selected = items.find(r => r.key === detail)
+  const original = selected && meta(selected)
+  const failed = () => notify(t('原消息不可用，请检查来源和账号','Original message unavailable. Check the source and account.'))
   const update = (patch: Partial<CombinedSpec>) => {
     if (save && shared) save(patch)
     else setLocal(prev => ({ ...prev, ...patch }))
@@ -141,7 +176,15 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
       {side === 'right' && <option value="">{t('单视图', 'Single view')}</option>}
       {Object.entries(layouts).map(([id, text]) => <option key={id} value={id}>{t(...text)}</option>)}
     </select>
-  const title = (r: Item) => <button className="cv-title" onClick={() => inspect(r.key)}>{r.title || t('无标题', 'Untitled')}</button>
+  const title = (r: Item) => {
+    const row = meta(r)
+    return <button className="cv-title" onClick={() => inspect(r.key)}>
+      {row ? <span className="cv-activity" data-unread={row.unread}>
+        <span>{row.title || t('无标题','Untitled')}</span>
+        <small>{row.unread && t('未读 · ','Unread · ')}{row.from} → {row.to} · {row.category}</small>
+      </span> : r.title || t('无标题','Untitled')}
+    </button>
+  }
   const check = (r: Item) => r.toggle && save ? <button aria-label={t('切换完成状态', 'Toggle completion')} onClick={() => run(r.toggle!)}>{r.done ? <CircleCheck/> : <Circle/>}</button> : r.done ? <CircleCheck/> : <LockKeyhole/>
   const pane = (style: Layout, side: number) => {
     const linked = config.right && config.linked
@@ -205,6 +248,12 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
         <option value="">{t('全部来源', 'All sources')}</option>
         {Array.from(new Set([...config.sources, ...items.map(r => r.source), ...(source ? [source] : [])])).map(id => <option key={id} value={id}>{name(id)}</option>)}
       </select>
+      {hasActivity && <select aria-label={t('动态筛选','Activity filter')} value={activityFilter}
+        onChange={e => { filterActivity(e.target.value); select(undefined); inspect('') }}>
+        <option value="">{t('全部记录','All records')}</option>
+        <option value="unread">{t('未读消息','Unread messages')}</option>
+        <option value="reports">{t('Agent 来信','Agent letters')}</option>
+      </select>}
       <input type="search" placeholder={t('仅此处搜索', 'Local search')} value={search} onChange={e => searchFor(e.target.value)}/>
       <button onClick={() => compact(!summary)}>{summary ? t('完整视图','Full view') : t('摘要','Summary')}</button>
       <button onClick={async () => {
@@ -246,7 +295,18 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
     </div>}
     {message && <button role="status" onClick={() => notify('')}>{message}<X/></button>}
     {selected && <div className="cv-bar cv-settings">
-      <b>{selected.title}</b> {selected.via.map(name).join(' · ')} {selected.time}
+      <b>{original?.title ?? selected.title}</b> {selected.via.map(name).join(' · ')} {selected.time}
+      {original && <>
+        <span>{original.from} → {original.to} · {original.category}</span>
+        <button data-open-original="" onClick={() => {
+          void original.open().then(ok => { if (!ok) failed() },failed)
+        }}>{t('打开原消息','Open original')}</button>
+        <button data-copy-original="" onClick={() => {
+          void navigator.clipboard.writeText(original.link).then(
+            () => notify(t('已复制消息链接','Message link copied')),
+            () => notify(t('未能复制链接','Could not copy link')))
+        }}>{t('复制消息链接','Copy message link')}</button>
+      </>}
       {check(selected)}
       {selected.move && save ? <form key={selected.key + selected.day} onSubmit={e => {
         e.preventDefault()

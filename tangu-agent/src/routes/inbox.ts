@@ -261,6 +261,14 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 50), 200));
     const offset = Math.floor(Math.max(0, Number(req.query.offset) || 0));
     const now = nowUtc();
+    // Combined views read headers only. Never archive or download letter bodies on passive display.
+    if (req.query.projection === 'headers') {
+      const rows = await query<any[]>(`SELECT id,title,title_en,sender_kind,sender_id,origin_broadcast_id,read_at,created_at
+        FROM inbox_messages WHERE user_id=? AND deleted_at IS NULL AND archived_at IS NULL
+        AND (deliver_at IS NULL OR deliver_at<=?) AND (expires_at IS NULL OR expires_at>?)
+        ORDER BY created_at DESC,id DESC LIMIT ${limit} OFFSET ${offset}`, [userId,now,now]);
+      return res.json({messages: rows.map(serialize)});
+    }
     await archiveExpired(userId, now);
     let where: string;
     let order: string;

@@ -8,9 +8,20 @@ const letter = { id:'letter-1', sender_kind:'agent', sender_id:'muse', title:'�
 const cfg = { soloAgentSlug:'qin',agentSlug:'qin',execMode:'host',cwd:null }
 const session = {id:'dm-qin', title:'秦澈',agent_config:cfg,archived:false,model_id:'m1',projectless:true,updated_at:'2026-12-14 14:36:00',created_at:'2026-12-14 13:50:00'}
 const fixtures={agents:[{name:'秦澈',slug:'qin',createdBy:'user'},{name:'Muse',slug:'muse',createdBy:'system'}],sessions:[session,{...session,id:'dm-muse',title:'Muse',agent_config:{...cfg,soloAgentSlug:'muse',agentSlug:'muse'}}]}
+const combined = !!process.env.CHECK_ACTIVITY_DATABASE
+const boxKey = 'a'.repeat(64)
+const observerLetter = { id:'b'.repeat(32),sender:'human',read_at:null,sent_at:'2026-12-14T15:30:00Z',title:'核对路径积分的边界条件' }
 let tempVault, agedOut = false
 let reads=0, rejectNext=false, attempts=0, expansions=0
-function stubOverride({path:p,method,url}){
+function stubOverride({path:p,method,url,body}){
+  if(combined && p==='/agent/approvals/pending')return {rev:'one',sessions:[{sessionId:'dm-muse',approvals:1},{sessionId:'older',inquiries:2}]}
+  if(combined && p==='/agent/activity/mail')return body().then(body=>{
+    if(body.op==='directory')return [{slug:'qin',key:boxKey,unread:1}]
+    if(body.recipient!==boxKey)throw Error('wrong recipient')
+    if(body.op==='list')return [observerLetter]
+    if(body.op==='read')return {...observerLetter,body:'请核对边界条件。'}
+    throw Error('observer changed receipts')
+  })
   if(p==='/agent/commands')return {custom:[{name:'reviewdraft',description:'Review draft'}]}
   if(p==='/agent/commands/reviewdraft/expand'){expansions++;return {__code:500,body:{detail:'offline'}}}
   if(p==='/agent/runs' && method==='POST'){
@@ -38,6 +49,11 @@ function stubOverride({path:p,method,url}){
 ;(async()=>{
   const ctx=await launch({tag:'activity',overrideHome:true,fixtures,stubOverride,beforeLaunch:({vault,projectDir})=>{
     tempVault=vault
+    if(combined) fs.writeFileSync(path.join(vault,'课题组动态.db'),JSON.stringify({
+      version:3,name:'课题组动态',columns:[{id:'title',name:'主题',type:'text'}],rows:[],
+      views:[{id:'live',name:'动态',type:'combined',combined:{left:'list',linked:true,
+        sources:['plugin:core-activity:mail','plugin:core-activity:chats','plugin:core-activity:requests','plugin:core-activity:agent-'+boxKey]}}],
+    }))
     if (process.env.CHECK_LETTER_REFERENCE) fs.writeFileSync(path.join(vault,'研究项目.db'),JSON.stringify({
       version:1,name:'研究项目',columns:[{id:'title',name:'主题',type:'text'}],rows:[],
       views:[{id:'table',name:'表格',type:'table'}],
@@ -55,6 +71,64 @@ function stubOverride({path:p,method,url}){
     await boot(app,win,{space:'amadeus',width:1512,height:950})
     await win.evaluate(()=>localStorage.setItem('forsion_ui_zoom','1.1'))
     await win.reload()
+    if(combined){
+      win.setDefaultTimeout(15000)
+      await win.evaluate(()=>Object.defineProperty(navigator.clipboard,'writeText',{value:async v=>{window.testLink=v}}))
+      await win.locator('.t2s-srow:visible',{hasText:'课题组动态'}).first().click()
+      const choose=async title=>win.locator('.cv-title',{hasText:title}).first().click()
+      const filter=win.locator('.cv select[aria-label="动态筛选"]').first()
+      await win.locator('.cv-title',{hasText:observerLetter.title}).first().waitFor()
+      await win.locator('.cv-activity',{hasText:'待处理 · 1'}).first().waitFor()
+      await win.locator('.cv-activity',{hasText:'待处理 · 2'}).first().waitFor()
+      await choose(letter.title)
+      await shot('combined')
+      assert.equal(reads,0)
+      await click('.cv [data-copy-original]')
+      assert.equal(await win.evaluate(()=>window.testLink),'forsion://open?view=activity&letter=letter-1')
+      await filter.selectOption('reports')
+      assert.equal(await win.locator('.cv-title').count(),1)
+      await filter.selectOption('unread')
+      await choose(observerLetter.title)
+      await shot('agent-source')
+      await click('.cv [data-open-original]')
+      await win.locator('.act-letter h2',{hasText:observerLetter.title}).waitFor()
+      assert.equal(reads,0)
+      await win.keyboard.press('Escape')
+      await choose(letter.title)
+      await click('.cv [data-open-original]')
+      await win.waitForSelector('.ibx-reader-title:visible')
+      await win.keyboard.press('Escape')
+      await win.locator('.cv-title',{hasText:letter.title}).waitFor({state:'hidden'})
+      assert.equal(reads,1)
+      await filter.selectOption('')
+      await click('.cv button:has-text("管理数据源")')
+      await shot('sources')
+      await win.locator('.cv-settings label',{hasText:'私聊'}).locator('input').uncheck()
+      await click('.cv button:has-text("更新共享视图")')
+      await win.locator('.cv-title').getByText(session.title,{exact:true}).waitFor({state:'hidden'})
+      await sleep(1200)
+      const raw=fs.readFileSync(path.join(tempVault,'课题组动态.db'),'utf8')
+      for(const value of [letter.title,observerLetter.title,letter.body,'forsion://',session.title])assert(!raw.includes(value))
+      assert(!JSON.parse(raw).views[0].combined.sources.includes('plugin:core-activity:chats'))
+      await click('.cv button:has-text("管理数据源")')
+      await win.locator('.cv-settings label',{hasText:'私聊'}).locator('input').check()
+      await click('.cv button:has-text("更新共享视图")')
+      await win.locator('.cv-title').getByText(session.title,{exact:true}).click()
+      await click('.cv [data-open-original]')
+      await win.waitForSelector('#tocmsg-m1')
+      await win.locator('#tocmsg-m1').first().hover()
+      await click('#tocmsg-m1 [data-activity-reference]')
+      assert.equal(await win.evaluate(()=>window.testLink),'forsion://open?view=activity&session=dm-qin&message=m1')
+      await win.evaluate(()=>{
+        const a=document.createElement('a')
+        a.href=window.testLink;document.body.append(a);a.click();a.remove()
+      })
+      await win.waitForSelector('#tocmsg-m1.t2-jump-flash')
+      await shot('jump')
+      assert.deepEqual(errors,[])
+      console.log('PASS combined view, agent observer, live human receipt, exact chat reference, no snapshot persisted')
+      return
+    }
     await win.locator('.t2s-srow:visible',{hasText:'路径积分的离散化'}).first().click()
     await sleep(1300)
     await click('[data-activity]')
