@@ -764,8 +764,10 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
 }
 
 function SuperAgentPanel({ slug, models, target }: { slug: string; models: ModelInfo[]; target: EngineTarget }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const number = new Intl.NumberFormat(locale).format
   const [data, set] = useState<SuperSettings>()
+  const [template, preview] = useState<SuperSettings['portable']>()
   const [busy, lock] = useState(false)
   const [error, fail] = useState(false)
   useEffect(() => {
@@ -781,11 +783,12 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       live = false
     }
   }, [slug, target])
-  const save = async (patch?: Partial<SuperSettings>, approve?: string) => {
+  const save = async (patch?: Partial<SuperSettings>, approve?: string, command?:string, before?:string) => {
     if (busy) return
     lock(true)
     try {
-      set(await superSettings(target, slug, patch, approve))
+      const result = await superSettings(target, slug, patch, approve, command, before)
+      set(before && data ? {...result, entries:[...data.entries,...result.entries]} : result)
       fail(false)
     } catch {
       fail(true)
@@ -795,11 +798,11 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   }
   if (!data)
     return error ? (
-      <button type="button" onClick={() => void save()}>
+      <button className="btn ghost sm" type="button" onClick={() => void save()}>
         {t('super.retry')}
       </button>
     ) : null
-  const toggle = (key: 'enabled' | 'social' | 'share' | 'autoShare') => (
+  const toggle = (key: 'localOnly' | 'enabled' | 'social' | 'share' | 'autoShare' | 'shareFindings' | 'freezeGrowth' | 'feedRead' | 'visibleBrowser' | 'discover' | 'exchange') => (
     <label className="super-toggle">
       <input
         type="checkbox"
@@ -810,13 +813,13 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       {t(`super.${key}`)}
     </label>
   )
-  const field = (key: 'focus' | 'total' | 'cap' | 'life' | 'socialShare' | 'pace') => (
+  const field = (key: 'criterion' | 'focus' | 'total' | 'cap' | 'life' | 'socialShare' | 'pace') => (
     <label className="super-field" key={key + data[key]}>
       {t(`super.${key}`)}
       <input
-        type={key === 'focus' ? 'text' : 'number'}
+        type={(key === 'focus' || key === 'criterion') ? 'text' : 'number'}
         min={key === 'pace' ? 15 : 0}
-        maxLength={800}
+        maxLength={key==='criterion'?160:800}
         disabled={busy}
         defaultValue={data[key]}
         onKeyDown={(e) => {
@@ -826,7 +829,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           const v = e.target.value
           if (v !== String(data[key])) {
             e.currentTarget.value = String(data[key])
-            if (key === 'focus' || v) void save({ [key]: key === 'focus' ? v : Number(v) })
+            if ((key === 'focus' || key === 'criterion') || v) void save({ [key]: (key === 'focus' || key === 'criterion') ? v : Number(v) })
           }
         }}
       />
@@ -835,6 +838,47 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   return (
     <ProfileGroup title="Super Agent" hint={t('super.hint')}>
       {toggle('enabled')}
+      {data.overview && <details className="super-study super-overview" onToggle={e=>{if(e.currentTarget.open) void save()}}>
+        <summary>{t('super.overview',{hours:data.hours})}</summary>
+        <p>{t('super.pool',{value:data.overview.remaining===null?'∞':number(data.overview.remaining)})}</p>
+        {data.overview.agents.map(row=><article key={row.slug} className="super-entry">
+          <strong>{row.slug}</strong> · {t(`super.status.${row.status}`)}
+          {row.lane && <> · {t(`super.lane.${row.lane}`)}</>}
+          {row.wake && <div>{t('super.check',{at:formatDateTime(row.wake)})}</div>}
+          {row.due && <div>{t('super.revisit',{at:formatDateTime(row.due)})}</div>}
+          <div>{t('super.tally',{used:number(row.used),pending:number(row.pending),left:row.left===null?'∞':number(row.left)})}</div>
+          <small>{t('super.estimate',{cached:number(row.cached),gross:number(row.gross),projected:number(row.projected)})}</small>
+        </article>)}
+        <small>{t('super.formula')}</small>
+        <div><button type="button" disabled={busy} className="btn ghost sm" onClick={()=>void save()}>{t('super.refresh')}</button></div>
+        {data.portable && <a download="super-agent-schedule.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data.portable,null,2))}>{t('super.portable')}</a>}
+        {!data.enabled && data.portable && <div>
+          <label>{t('super.importSchedule')}
+            <input type="file" accept=".json" disabled={busy} style={{maxWidth:'100%'}} onChange={async e=>{
+              const file=e.currentTarget.files?.[0]
+              preview(undefined)
+              if(!file)return
+              try{
+                if(file.size>2048)throw Error()
+                const v=JSON.parse(await file.text())
+                if(v.version!==1||v.enabled!==false||!['work','guided','independent'].includes(v.autonomy)||
+                   !Number.isInteger(v.pace)||v.pace<15||v.pace>1440||!Number.isInteger(v.cap)||v.cap<0||v.cap>100000000||
+                   typeof v.freezeGrowth!=='boolean')throw Error()
+                preview(v)
+                fail(false)
+              }catch{fail(true)}
+            }}/>
+          </label>
+          {template && <>
+            <p>{t('super.previewSchedule',{pace:template.pace,cap:template.cap||'∞',mode:t(`super.${template.autonomy}`),growth:template.freezeGrowth?t('super.frozen'):t('super.evolving')})}</p>
+            <button type="button" className="btn ghost sm" disabled={busy} onClick={()=>{
+              const {pace,cap,autonomy,freezeGrowth}=template
+              void save({enabled:false,pace,cap,autonomy,freezeGrowth})
+              preview(undefined)
+            }}>{t('super.applySchedule')}</button>
+          </>}
+        </div>}
+      </details>}
       {error && <p role="alert">{t('super.error')}</p>}
       {data.enabled && (
         <>
@@ -844,8 +888,9 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             disabled={busy}
             models={models}
             value={data.model}
-            onChange={(model) => void save({ model })}
+            onChange={(model) => void save(model?{model}:{model,localOnly:false})}
           />
+          {slug!=='muse' && data.model && toggle('localOnly')}
           <ProfileSelectField
             field="autonomy"
             label={t('super.autonomy')}
@@ -854,11 +899,70 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             options={['work', 'guided', 'independent'].map((value) => ({ value, label: t(`super.${value}`) }))}
             onChange={(autonomy) => void save({ autonomy })}
           />
+          {(data.skip==='rate'||data.skip==='auth'||data.skip==='quota') && <p>{t(`super.${data.skip}`)}</p>}
           {field('focus')}
           {field('pace')}
+          <details className="super-study">
+            <summary>{t('super.project')}</summary>
+            <p>{t('super.projectHint')}</p>
+            <label>{t('super.method')}
+              <select value={data.reviewSkill||''} disabled={busy} onChange={event=>void save({reviewSkill:event.currentTarget.value})}>
+                <option value="">{t('super.basic')}</option>
+                {['document-writing-cn','code-review','debugging-methodology','amadeus-note-format'].map(id=><option key={id} value={'local:'+id}>{id}</option>)}
+              </select>
+            </label>
+            {data.skip==='skill' && <p>{t('super.needSkill')}</p>}
+            <form key={data.project} onSubmit={event=>{
+              event.preventDefault()
+              void save({project:String(new FormData(event.currentTarget).get('project')||'').trim()})
+            }}>
+              <input name="project" aria-label={t('super.project')} defaultValue={data.project} maxLength={400} disabled={busy}/>
+              <button className="btn ghost sm" disabled={busy}>{t('super.watch')}</button>
+              {data.project && <button type="button" className="btn ghost sm" disabled={busy} onClick={()=>void save({project:''})}>{t('super.unwatch')}</button>}
+            </form>
+          </details>
+          <details className="super-study">
+            <summary>{t('super.research')}</summary>
+            <p className="agent-profile-muted">{t('super.readingHint')}</p>
+            {toggle('visibleBrowser')}
+            {field('criterion')}
+            <form key={data.reading} onSubmit={(event)=>{
+              event.preventDefault()
+              const reading=String(new FormData(event.currentTarget).get('reading') || '').trim()
+              void save({reading})
+            }}>
+              <textarea rows={3} maxLength={4000} disabled={busy} name="reading" aria-label={t('super.research')} defaultValue={data.reading} placeholder="https://example.com/" />
+              <button className="btn ghost sm" disabled={busy} type="submit">{t('super.grant')}</button>
+              {data.reading && <button className="btn ghost sm" type="button" disabled={busy} onClick={()=>void save({reading:''})}>{t('super.clear')}</button>}
+            </form>
+            {data.reading && !data.shareFindings && !data.discover && !data.visibleBrowser &&
+              <label className="super-field">{t('super.repeat')}
+                <select disabled={busy} value={data.repeatHours||0} onChange={e=>void save({repeatHours:Number(e.target.value)})}>
+                  {[0,6,24,168].map(n=><option key={n} value={n}>{n?t('super.every',{n}):t('super.once')}</option>)}
+                </select>
+              </label>}
+            {data.goal && <>
+              <p>{t(`super.phase.${data.goal.phase}`)} · {data.goal.cursor} / {data.goal.sources.length}</p>
+              {data.goal.acceptedCriterion && <p>✓ {data.goal.acceptedCriterion}</p>}
+              {data.goal.skill && <small>{t('super.researchMethod')}</small>}
+              {data.goal.question && <p>{data.goal.question}</p>}
+              {data.goal.reason && <p>{t(`super.reason.${data.goal.reason}`)}</p>}
+              {(['reading','queued'].includes(data.goal.phase)?['pause','stop']:['paused','blocked'].includes(data.goal.phase)?['resume','stop']:['restart']).map(cmd=><button className="btn ghost sm" key={cmd} disabled={busy} onClick={()=>void save(undefined,undefined,cmd)}>{t(`super.${cmd}`)}</button>)}
+              <button className="btn ghost sm" disabled={busy} onClick={()=>void save()}>{t('super.refresh')}</button>
+              {data.goal.notes.map(({observation:o,note,quote})=><article className="super-entry" key={o.url}>
+                <strong>{o.title}</strong><p>{o.url}</p>
+                <small>{formatDateTime(o.at)} · {t(o.partial?'super.partial':'super.read')}</small>
+                <p>{note}</p><q>{quote}</q>
+              </article>)}
+              {!data.visibleBrowser && toggle('discover')}
+              {!data.discover && data.social && data.autonomy!=='work' && toggle('exchange')}
+              {!data.discover && data.share && data.autonomy!=='work' && toggle('shareFindings')}
+            </>}
+          </details>
           {data.autonomy !== 'work' && (
             <>
               {toggle('social')}
+              {data.social && toggle('feedRead')}
               {toggle('share')}
               {data.share && toggle('autoShare')}
             </>
@@ -879,29 +983,75 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         }}
       >
         <summary>{t('super.activity', { tokens: data.spent })}</summary>
-        <button type="button" disabled={busy} onClick={() => void save()}>
+        <button className="btn ghost sm" type="button" disabled={busy} onClick={() => void save()}>
           {t('super.refresh')}
         </button>
+        {!!data.milestones?.length && <details className="super-study">
+          <summary>{t('super.timeline')}</summary>
+          {data.milestones.map(m=><article key={m.id} className="super-entry">
+            <small>{formatDateTime(m.at)} · {t(`super.moment.${m.kind}`)}</small>
+            <div>{m.text}</div>{m.source&&<small>{m.source}</small>}
+          </article>)}
+        </details>}
+        {!!data.connections?.length && <details className="super-study">
+          <summary>{t('super.connections')}</summary>
+          {data.connections.map(row=><article key={row.peer} className="super-entry">
+            <strong>{row.peer}</strong> · {t('super.since',{at:formatDateTime(row.since),n:row.messages})}
+            {row.last && <div>{t('super.lastChat',{at:formatDateTime(row.last)})}</div>}
+            {row.projects.map((title,i)=><div key={i}>{title}</div>)}
+          </article>)}
+        </details>}
         {data.interest && <p>{data.interest}</p>}
         {data.plan && <p>{data.plan}</p>}
+        <details className="super-study">
+          <summary>{t('super.growth')}</summary>
+          {toggle('freezeGrowth')}
+          {data.growth?.map(change=><article key={change.at} className="super-entry">
+            <small>{formatDateTime(change.at)} {change.reverted && t('super.reverted')}</small>
+            <p>{change.before} → {change.after}</p>
+            {data.entries.filter(e=>change.evidence.includes(e.id)).map(e=><p key={e.id}>{e.text}</p>)}
+          </article>)}
+          {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
+        </details>
+        {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
+        <details>
+          <summary>{t('super.ledger')}</summary>
+          {data.ledger?.map(c=><article key={c.id} className="super-entry">
+            <small>{formatDateTime(c.at)} · {c.model} · {t(`super.lane.${c.lane}`)}</small>
+            <p>{t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})} {c.pending&&t('super.pending')} {c.failure&&t(`super.failure.${c.failure}`)}</p>
+          </article>)}
+        </details>
         {Object.entries(data.impressions).map(([peer, note]) => (
           <p key={peer}>
             {peer} · {note}
           </p>
         ))}
+        {data.rooms?.map(room=><details className="super-study" key={room.id}>
+          <summary>{t(`super.room.${room.kind}`)} · {room.title || room.members.join(' / ')}</summary>
+          <p>{t(`super.room.${room.status}`)} · {[...room.members,...room.invited].join(' / ')}</p>
+          {room.result && <p>{room.result}</p>}
+          {room.receipts?.map(c=><p key={c.charge}>{c.slug} · {t(`super.room.${c.action}`)} · {c.tokens} tokens</p>)}
+          {room.status==='open' && room.members.includes(slug) &&
+            [...(room.kind==='direct' && room.members.length===2 && !room.muted.includes(slug)?[room.following?.includes(slug)?'unfollow':'follow']:[]),room.muted.includes(slug)?'unmute':'mute',room.owner===slug?'close':'leave',...(room.members.length===2?['block']:[])].map(op=>
+              <button className="btn ghost sm" key={op} disabled={busy} onClick={()=>void save(undefined,undefined,op+'/'+room.id)}>{t(`super.room.${op}`)}</button>)}
+          {data.entries.filter(e=>e.roomId===room.id).map(e=><article key={e.id} className="super-entry"><small>{formatDateTime(e.at)} · {e.from}</small><p>{e.text}</p></article>)}
+        </details>)}
         {data.entries.map((e) => (
           <article key={e.id} className="super-entry">
             <small>
               {formatDateTime(e.at)} · {e.from} {e.to.length ? '→ ' + e.to.join(', ') : t(`super.${e.kind}`)}
             </small>
             <p>{e.text}</p>
+            {(e.source || e.postId) && <small>{[e.source,e.postId].filter(Boolean).join(' · ')}</small>}
+            {e.notify && <small>{t(`super.notify.${e.notify}`)}</small>}
             {(e.kind === 'draft' || e.kind === 'proposal') && (
-              <button type="button" disabled={busy} onClick={() => void save(undefined, e.id)}>
+              <button className="btn ghost sm" type="button" disabled={busy} onClick={() => void save(undefined, e.id)}>
                 {t(e.kind === 'draft' ? 'super.publish' : 'super.dispatch')}
               </button>
             )}
           </article>
         ))}
+        {data.more && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,undefined,data.entries[data.entries.length-1]?.id)}>{t('super.more')}</button>}
       </details>
     </ProfileGroup>
   )

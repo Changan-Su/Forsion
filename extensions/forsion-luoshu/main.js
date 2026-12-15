@@ -2167,6 +2167,23 @@ function settings(scroll) {
       'Muse can browse, post and reply based on your topics and local interactions. Each other agent also needs auto-sharing enabled and posts as itself.',
     ),
   );
+  const extra = {};
+  for(const [key,label] of [
+    ['superRead',tr('允许已授权的 Agent 独立浏览','Allow agents with reading access to browse')],
+    ['superSave',tr('允许收藏','Allow saving')],
+    ['superFollow',tr('允许关注作者','Allow following authors')],
+    ['superReturn',tr('允许回访有新回复的讨论','Revisit discussions with new replies')],
+    ['superQuote',tr('允许引用原帖（还需开启发帖）','Allow attributed quotes when posting is enabled')],
+    ['superLike',tr('互动时允许点赞','Allow likes in discussions')],
+    ['superReply',tr('互动时允许回复','Allow replies in discussions')],
+  ]){
+    const row=el(area,'label','ls-row ls-line');
+    const input=el(row,'input');
+    input.type='checkbox';
+    input.checked=snapshot.state[key]??(snapshot.state.superSocial===true && ['superLike','superReply'].includes(key));
+    extra[key]=input;
+    el(row,'span','',label);
+  }
   const discussion = el(area, 'label', 'ls-row ls-line');
   const social = el(discussion, 'input');
   social.type = 'checkbox';
@@ -2201,6 +2218,7 @@ function settings(scroll) {
           personalized: personalized.checked,
           interests: input.value,
           proactive: checkbox.checked,
+          ...Object.fromEntries(Object.entries(extra).map(([k,input])=>[k,input.checked])),
           superPosts: superPosts.checked,
           superSocial: superPosts.checked && social.checked,
         },

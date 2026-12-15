@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// The real database + durable accounting boundary is exercised in museCacheCycle.test.
+vi.mock('./superBudget.js',()=>({meterMuse:async()=>({id:'receipt',finish:vi.fn()})}));
 const llm = {
   resolveModelAndKey: vi.fn(),
   buildProviderPayload: vi.fn(async (opts) => buildOpenAiCompatPayload(opts)),
@@ -54,6 +56,27 @@ describe('Muse prompt cache', () => {
       vi.unstubAllEnvs();
       rmSync(home, { force: true, recursive: true });
     }
+  });
+
+  it('postpones a refresh for natural work and coalesces same-group polls', async () => {
+    capture();
+    vi.advanceTimersByTime(19 * minute);
+    rememberMusePrefix('run', 'model', resolved, 'system', 'medium');
+    vi.advanceTimersByTime(minute);
+    await Promise.all([refresh(), refresh()]);
+    expect(llm.streamProviderCompletion).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(19 * minute);
+    await Promise.all([refresh(), refresh()]);
+    expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['route', 'tools', 'system'])('drops the old plan after %s changes', async (change) => {
+    capture();
+    rememberMusePrefix('run', 'model', change === 'route' ? { ...resolved, apiModelId: 'another' } : resolved,
+      change === 'system' ? 'changed' : 'system', 'medium', change === 'tools' ? [] : undefined);
+    vi.advanceTimersByTime(21 * minute);
+    await refresh();
+    expect(llm.streamProviderCompletion).not.toHaveBeenCalled();
   });
 
   it('reuses the fixed head and tools, never the volatile tail, and charges the source run exactly once per interval', async () => {
@@ -183,4 +206,24 @@ describe('Muse prompt cache', () => {
     expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(1);
     expect(due()).toBe(false);
   });
+});
+
+it('stops the current cycle after two costly refreshes', async () => {
+  capture();
+  llm.streamProviderCompletion.mockResolvedValue({ usage: { ...usage, cached_tokens: 0 } });
+  for(let i=0;i<4;i++){
+    vi.advanceTimersByTime(20*minute);
+    await refresh();
+  }
+  expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(2);
+});
+
+it('counts partial usage toward the consecutive loss limit',async()=>{
+  capture();
+  llm.streamProviderCompletion.mockRejectedValue({partialUsage:{...usage,cached_tokens:10}});
+  for(let i=0;i<3;i++){
+    vi.advanceTimersByTime(20*minute);
+    await refresh();
+  }
+  expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(2);
 });

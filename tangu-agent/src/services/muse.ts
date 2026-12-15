@@ -442,7 +442,7 @@ const GROSS_TOKENS_FACTOR = 6;
  *  9 轮周期 20.9 万(计费 6.1 万);且它只在 done/超额时写,失败·中止的 run 记 0。
  *  窗口按事件时间(花钱的时刻)。单 run 失控另由 TANGU_MAX_RUN_COST 兜底,此处只算「一段时间反复唤醒」的累计。
  *  ponytail: 缓存读并非免费(约标价 1/10);要计它就在 billableTokens 里给 cached 加权。 */
-export async function tokensInWindow(userId: string, windowHours: number): Promise<{ billable: number; gross: number }> {
+export async function tokensInWindow(userId: string, windowHours: number, legacyOnly=false): Promise<{ billable: number; gross: number }> {
   // NOT(older than) = 落在窗口内;created_at 有默认值不为空。方言经 getOlderThanSql(限定列名原样内插)。
   const within = `NOT (${getOlderThanSql('e.created_at', Math.round(windowHours * 60))})`;
   const rows = await query<any[]>(
@@ -454,6 +454,7 @@ export async function tokensInWindow(userId: string, windowHours: number): Promi
   return rows.reduce(
     (acc, row) => {
       const u = usageOf(row.payload);
+      if(legacyOnly && u?.superReceipt)return acc;
       acc.billable += billableTokens(u);
       acc.gross += num(u?.prompt);
       return acc;
@@ -1181,17 +1182,17 @@ async function tickOutsideRun(): Promise<void> {
     const { sharedUsage } = await import('./superRuntime.js');
     const pool = sharedUsage(Date.now()-cfg.tokenBudgetWindowHours*3600000);
     if (cfg.maxTokensPerWindow > 0 || pool.cap) {
-      spent = await tokensInWindow(userId, cfg.tokenBudgetWindowHours);
+      spent = await tokensInWindow(userId, cfg.tokenBudgetWindowHours,true);
       if (pool.blocked(spent.billable,cfg.maxTokensPerWindow)) {
         dropWake('budget');
         ledger.inc('daily_muse', 'skipBudgetBillable');
-        log(`token 预算用尽(近 ${cfg.tokenBudgetWindowHours}h 计费 ${spent.billable}/${cfg.maxTokensPerWindow},未缓存 prompt+completion),本轮跳过`);
+        log(`token 预算用尽(近 ${cfg.tokenBudgetWindowHours}h 计费 ${spent.billable+pool.total}/${cfg.maxTokensPerWindow},未缓存 prompt+completion),本轮跳过`);
         return;
       }
       if (grossCap && spent.gross + pool.gross >= grossCap) {
         dropWake('budget');
         ledger.inc('daily_muse', 'skipBudgetGross');
-        log(`毛 prompt 预算用尽(近 ${cfg.tokenBudgetWindowHours}h 毛量 ${spent.gross}/${grossCap}),本轮跳过`);
+        log(`毛 prompt 预算用尽(近 ${cfg.tokenBudgetWindowHours}h 毛量 ${spent.gross+pool.gross}/${grossCap}),本轮跳过`);
         return;
       }
     }
@@ -1208,7 +1209,7 @@ async function tickOutsideRun(): Promise<void> {
             await resolveBackgroundModelId(fresh.modelId) !== cfg.modelId) return false;
         const latest = sharedUsage(Date.now()-fresh.tokenBudgetWindowHours*3600000);
         if (fresh.maxTokensPerWindow > 0 || latest.cap) {
-          const used = await tokensInWindow(userId, fresh.tokenBudgetWindowHours);
+          const used = await tokensInWindow(userId, fresh.tokenBudgetWindowHours,true);
           if (latest.blocked(used.billable,fresh.maxTokensPerWindow) ||
               (fresh.maxTokensPerWindow && used.gross + latest.gross >= fresh.maxTokensPerWindow * GROSS_TOKENS_FACTOR)) return false;
         }
@@ -1220,7 +1221,7 @@ async function tickOutsideRun(): Promise<void> {
     }
     if (restartsThisWindow >= cfg.maxRestartsPerWindow) { dropWake('restartCap'); ledger.inc('daily_muse', 'skipRestartCap'); log(`本窗口预算用尽(${restartsThisWindow}/${cfg.maxRestartsPerWindow})`); return; }
     restartsThisWindow += 1;
-    log(`启动第 ${restartsThisWindow}/${cfg.maxRestartsPerWindow} 个思考周期(模型 ${cfg.modelId},档位 ${cfg.mode},触发 ${trigger},计费 ${spent.billable}/${cfg.maxTokensPerWindow},毛量 ${spent.gross}/${grossCap})`);
+    log(`启动第 ${restartsThisWindow}/${cfg.maxRestartsPerWindow} 个思考周期(模型 ${cfg.modelId},档位 ${cfg.mode},触发 ${trigger},计费 ${spent.billable+pool.total}/${cfg.maxTokensPerWindow},毛量 ${spent.gross+pool.gross}/${grossCap})`);
     const cycleRunId = await startCycle(cfg, (manual ? MANUAL_WAKE_NOTE : '') + buildTriggerKickoff(museFired), trigger, quietSince, dueMuse, tickAt);
     if (manual) {
       // 起跑的异步准备期间被急停 → agentLoop 把这轮标成 remote_locked 拒跑:叫醒留着,解锁后照办
@@ -1244,7 +1245,7 @@ async function tickOutsideRun(): Promise<void> {
         if (remoteLocked()) throw Error('Locked');
         const {runSuper}=await import('./superRuntime.js');
         const user=museUserId();
-        await runSuper(user,()=>tokensInWindow(user,loadSpecialAgentsConfig().muse.tokenBudgetWindowHours),
+        await runSuper(user,()=>tokensInWindow(user,loadSpecialAgentsConfig().muse.tokenBudgetWindowHours,true),
           async()=>!!timer && !pendingKick && !wakeRequestedAt && !deferForWake() && !await anyUserRunActive() && !await anyMuseRunActive(user));
       } catch { log('Super Agent activity unavailable'); }
     }

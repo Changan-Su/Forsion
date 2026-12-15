@@ -3,3 +3,15 @@
 .browser-fail { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; background: var(--bg-card, var(--bg)); }
 .browser-fail-code { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: var(--ui-font-caption); color: var(--text-faint); }
 @media (prefers-reduced-motion: reduce) { .browser-fail[data-loading] .empty-state-icon { animation: none; } }
+
+.browser-toolbar { flex-wrap: wrap; }
+.browser-toolbar input:not(:focus) { text-align: center; }
+.browser-toolbar input { min-width: 110px !important; }
+.browser-actor span:first-child { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-split { display: flex; flex: 1; min-height: 0; container-type: inline-size; }
+.browser-split .browser-stage { min-width: 0; }
+.browser-task { width: min(260px, 32%); padding: 16px; box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; background: var(--bg-card); border-left: 1px solid var(--border); font-size: var(--ui-font-meta, 12px); line-height: 1.55; }
+.browser-task header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+.browser-task small { color: var(--text-muted); }
+.browser-task ol { padding-left: 18px; }
+@container (max-width: 560px) { .browser-task { width: 42%; padding: 8px; } }

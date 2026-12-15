@@ -10,3 +10,12 @@ describe('发送失败留在原地', () => {
     expect(failReason('boom')).toBe('offline')
   })
 })
+
+it('blocks sending until the engine confirms every workspace file', async () => {
+  const { requireUploaded } = await import('./failedSend')
+  const failed = { success: true, saved: 0, total: 1, errors: ['docker ps: timeout'] }
+  expect(() => requireUploaded(failed, 1)).toThrow('docker ps: timeout')
+  expect(() => requireUploaded({ ...failed, saved: 1, total: 2 }, 2)).toThrow()
+  expect(() => requireUploaded({ ...failed, saved: 1, errors: [] }, 2)).toThrow()
+  expect(() => requireUploaded({ ...failed, saved: 1, errors: [] }, 1)).not.toThrow()
+})

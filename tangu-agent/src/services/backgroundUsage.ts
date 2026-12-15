@@ -43,7 +43,7 @@ export async function publishBackgroundUsage(
   phase: UsagePhase,
   modelId: string,
   usage: BackgroundUsageInput | undefined,
-  opts?: { runId?: string; model?: any; iteration?: number },
+  opts?: { runId?: string; model?: any; iteration?: number; superReceipt?:string },
 ): Promise<number> {
   let cost = 0;
   try {
@@ -57,6 +57,7 @@ export async function publishBackgroundUsage(
       cost = (await deps().billing.calculateCost(modelId, prompt, completion, opts?.model, cached, ...cacheWriteArg(cacheWriteOf(usage)))) || 0;
     } catch { /* 计价失败按 0 上报,事件本身不能丢 */ }
     const payload = {
+      ...(opts?.superReceipt?{superReceipt:opts.superReceipt}:{}),
       phase,
       prompt,
       completion,

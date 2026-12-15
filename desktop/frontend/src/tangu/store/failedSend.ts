@@ -34,3 +34,10 @@ export function failReason(e: unknown): FailReason {
   if (status === 402 || /quota|credit|insufficient|余量|额度|积分不足/i.test(msg)) return 'quota'
   return typeof status === 'number' ? 'refused' : 'offline'
 }
+
+// The upload endpoint reports individual write failures in an HTTP 200 response.
+export function requireUploaded(result: { success: boolean; saved: number; total: number; errors?: string[] }, count: number) {
+  if (!result.success || result.saved !== count || result.total !== count || result.errors?.length) {
+    throw new Error(result.errors?.[0] || `${result.saved}/${count}`)
+  }
+}

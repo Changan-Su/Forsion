@@ -2104,14 +2104,25 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
+  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
+  portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
+  milestones?:Array<{id:string;at:number;text:string;kind:string;source?:string}>
+  connections?:Array<{peer:string;since:number;last?:number;messages:number;projects:string[]}>
+  repeatHours?:number; localOnly?:boolean
+  rooms?:Array<{id:string;title:string;members:string[];owner:string;invited:string[];former:string[];muted:string[];following?:string[];status:string;kind:string;result?:string;receipts?:Array<{slug:string;action:string;charge:string;tokens:number}>}>
+  project:string;criterion:string;reviewSkill:string;feedRead:boolean; discover:boolean; exchange:boolean; visibleBrowser:boolean; reading:string; shareFindings:boolean; freezeGrowth:boolean; more?:boolean
+  goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
+  growth?:Array<{before:string;after:string;at:number;evidence:string[];reverted?:boolean}>
+  skip?:string
+  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;failure?:'quota'|'auth'|'rate'}>
   enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
   total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
   interest:string; plan:string; next:number; impressions:Record<string,string>
-  entries:Array<{id:string; from:string; to:string[]; text:string; at:number; kind:string}>
+  entries:Array<{id:string; source?:string; postId?:string; notify?:string; roomId?:string; from:string; to:string[]; text:string; at:number; kind:string}>
 }
-export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string) =>
-  request<SuperSettings>(t, '/agent/special/super' + (patch||approve?'':'?slug='+encodeURIComponent(slug)),
-    patch||approve ? {method:'POST',body:JSON.stringify({slug,patch,approve})} : {})
+export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
+  request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
+    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {})
 
 export const homeMaintenance = <T,>(t: EngineTarget, args: Record<string,unknown>) =>
   request<T>(t,'/agent/human/home-maintenance',{method:'POST',body:JSON.stringify(args)})

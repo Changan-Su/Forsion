@@ -10,7 +10,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, GlobeLock, Loader2, MousePointerClick, RotateCw, X } from 'lucide-react'
-import type { ViewProps } from '@lcl/engine'
+import { useWorkspace, type ViewProps } from '@lcl/engine'
 import { BROWSER_PARTITION } from '../../../shared/browser'
 import { taskBrowserPartition } from '../../../shared/browserControl'
 import { registerMessages, useI18n } from '../i18n'
@@ -20,6 +20,13 @@ import { EmptyState } from '../components/EmptyState'
 import './browserView.css'
 
 registerMessages({
+  'browser.assistant.agent': { zh: '助手', en: 'Assistant' },
+  'browser.assistant.task': { zh: '浏览任务', en: 'Browser task' },
+  'browser.assistant.working': { zh: '助手操作中', en: 'Assistant in control' },
+  'browser.assistant.observed': { zh: '已读取', en: 'Read' },
+  'browser.assistant.close': { zh: '收起详情', en: 'Hide details' },
+  'browser.assistant.site': { zh: '授权网站', en: 'Authorized site' },
+  'browser.assistant.take': { zh: '接管此标签', en: 'Take over tab' },
   'browser.assistant.handoff': { zh: '助手已暂停，登录后可交还这个标签。', en: 'Assistant paused. You can return this tab after signing in.' },
   'browser.assistant.tab': { zh: '待接手 · {title}', en: 'Ready for you · {title}' },
   'browser.assistant.resume': { zh: '交还给助手', en: 'Return to assistant' },
@@ -144,6 +151,11 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
   const barRef = useRef<HTMLDivElement>(null)
   const controlId = typeof params.browserControlId === 'string' ? params.browserControlId : undefined
   const [handoff, setHandoff] = useState(false)
+  const [details, setDetails] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [observed, setObserved] = useState<string[]>([])
+  const actor = typeof params.browserAgent === 'string' ? params.browserAgent : t('browser.assistant.agent')
+  const compactUrl = (() => { try { const u = new URL(addr); return u.protocol === 'https:' && !u.username ? u.host : addr } catch { return addr } })()
   const handoffActive = useRef(false)
   const setTitle = useCallback((title: string) => {
     leaf.setTitle(handoffActive.current ? t('browser.assistant.tab', { title }) : title)
@@ -157,6 +169,11 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       try { void control.attach(controlId, el.getWebContentsId()).catch(() => {}) } catch { /* guest not mounted */ }
     }
     const off = control.onChange(event => {
+      if (event.id === controlId && event.phase === 'observed' && event.title) {
+        const title = event.title
+        setObserved(prev => [...prev.filter(x => x !== title), title].slice(-8))
+      }
+      if (event.id === controlId && event.phase === 'closed') { useWorkspace.getState().closeLeaf(leaf.id); return }
       if (event.id === controlId && (event.phase === 'handoff' || event.phase === 'resume')) {
         setResumeError(false)
         handoffActive.current = event.phase === 'handoff'
@@ -166,7 +183,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
     })
     el.addEventListener('dom-ready', attach)
     return () => { el.removeEventListener('dom-ready', attach); off() }
-  }, [controlId, setTitle])
+  }, [controlId, setTitle, leaf])
   // 送进输入框那一步可能要等对话面板摆出来:视图卸载了就别再送
   const delivery = useRef<AbortController | null>(null)
   useEffect(() => () => delivery.current?.abort(), [])
@@ -322,7 +339,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
 
   return (
     <div ref={rootRef} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, position: 'relative' }}>
-      <div ref={barRef} style={bar}>
+      <div ref={barRef} className="browser-toolbar" style={bar}>
         <button className="btn ghost sm" data-press="back" disabled={!nav.back} onClick={() => ref.current?.goBack()} title={t('browser.back')}><ArrowLeft size={14} /></button>
         <button className="btn ghost sm" data-press="forward" disabled={!nav.forward} onClick={() => ref.current?.goForward()} title={t('browser.forward')}><ArrowRight size={14} /></button>
         <button
@@ -335,10 +352,13 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
         </button>
         <input
           ref={input}
-          value={addr}
+          value={editing ? addr : compactUrl}
+          title={addr}
+          aria-label={t('browser.placeholder')}
+          onBlur={() => { setEditing(false); setAddr(url === HOME_URL ? '' : url) }}
           onChange={(e) => setAddr(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go(addr) } }}
-          onFocus={(e) => e.currentTarget.select()}
+          onFocus={() => { setEditing(true); requestAnimationFrame(() => input.current?.select()) }}
           placeholder={t('browser.placeholder')}
           spellCheck={false}
           style={{
@@ -361,15 +381,20 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
           </button>
         )}
         <button className="btn ghost sm" onClick={() => window.tangu?.openExternal?.(err?.url ?? url)} title={t('browser.openExternal')}><ExternalLink size={14} /></button>
+        {controlId && <>
+          <button className="btn ghost sm browser-actor" aria-expanded={details} title={t('browser.assistant.task')} onClick={() => setDetails(!details)}>
+            <span>{actor}</span><span aria-hidden="true">{details ? '▴' : '▾'}</span>
+          </button>
+          <button type="button" key={handoff ? 'resume' : 'take'} className="btn primary sm" onClick={async () => {
+            const api = window.tangu?.browserControl
+            try {
+              const ok = handoff ? await api?.resume(controlId) : await api?.take(controlId)
+              setResumeError(!ok)
+              if (!ok) setDetails(true)
+            } catch { setResumeError(true); setDetails(true) }
+          }}>{t(handoff ? 'browser.assistant.resume' : 'browser.assistant.take')}</button>
+        </>}
       </div>
-      {handoff && controlId && (
-        <div role="status" style={{ ...bar, justifyContent: 'space-between' }}>
-          <span>{t(resumeError ? 'browser.assistant.resumeError' : 'browser.assistant.handoff')}</span>
-          <button className="btn ghost sm" onClick={() => {
-            void window.tangu?.browserControl?.resume(controlId).then(ok => { if (!ok) setResumeError(true) }).catch(() => setResumeError(true))
-          }}>{t('browser.assistant.resume')}</button>
-        </div>
-      )}
       {picking !== null && (
         <div
           className="browser-pick-hint"
@@ -384,6 +409,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
         </div>
       )}
       {pickMsg && !err && <div role="status" style={{ padding: '6px 10px', fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-muted)' }}>{pickMsg}</div>}
+      <div className="browser-split">
       <div className="browser-stage">
       <Webview
         ref={ref as unknown as React.Ref<HTMLElement>}
@@ -408,6 +434,15 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
               />}
         </div>
       )}
+      </div>
+      {details && controlId && <aside className="browser-task">
+        <header><strong>{t('browser.assistant.task')}</strong><button className="btn ghost sm" aria-label={t('browser.assistant.close')} onClick={() => setDetails(false)}><X size={14}/></button></header>
+        <strong>{actor}</strong>
+        <p role="status">{t(resumeError ? 'browser.assistant.resumeError' : handoff ? 'browser.assistant.handoff' : 'browser.assistant.working')}</p>
+        <small>{t('browser.assistant.site')}</small>
+        <p>{String(params.browserOrigin || '')}</p>
+        {!!observed.length && <><small>{t('browser.assistant.observed')}</small><ol>{observed.map(title => <li key={title}>{title}</li>)}</ol></>}
+      </aside>}
       </div>
     </div>
   )

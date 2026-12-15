@@ -9,6 +9,7 @@ export interface BrowserControlEvent {
 export interface BrowserControlClient {
   onChange(cb: (event: BrowserControlEvent) => void): () => void
   attach(id: string, guestId: number): Promise<boolean>
+  take(id: string): Promise<boolean>
   resume(id: string): Promise<boolean>
 }
 

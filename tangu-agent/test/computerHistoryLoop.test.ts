@@ -174,6 +174,8 @@ describe('Muse 电脑历史摘要:只进 wire,不落库', () => {
   });
 
   it('引擎内部 background=muse 的 run:wire 尾部有摘要,agent_runs.input 与 chat_messages 里都没有', async () => {
+    const {saveSpecialAgentsConfig}=await import('../src/services/specialAgentsConfig.js');
+    saveSpecialAgentsConfig({muse:{enabled:true}});
     const run = await runToSettled('M1', 'Start this round.', { background: 'muse', client: 'muse/1.0', ephemeralHint: 'HINT-ONLY' });
     expect(run.status).toBe('done');
     const tail = tailOf(llmPayloads[0]);
