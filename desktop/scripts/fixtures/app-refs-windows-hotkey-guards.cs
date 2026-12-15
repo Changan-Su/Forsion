@@ -31,7 +31,13 @@ public static class HotkeyGuards {
     showingTarget = true;
     return true;
   }
-  static IntPtr GetAncestor(IntPtr window, uint command) { return command == 2 ? window : IntPtr.Zero; }
+  static IntPtr GetAncestor(IntPtr window, uint command) {
+    if (command != 2) return IntPtr.Zero;
+    if (scenario == "reparent-after-direct" && directRequests > 0 && window.ToInt64() == Target) {
+      return new IntPtr(Other);
+    }
+    return window;
+  }
   static uint GetCurrentThreadId() { return WorkerThread; }
 
   static IntPtr GetForegroundWindow() {
