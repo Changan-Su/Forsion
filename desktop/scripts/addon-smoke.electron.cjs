@@ -3469,7 +3469,18 @@ const rbPromptWhere = (win) => win.evaluate(() => {
   }
   return out
 })
+const activityInboxButton = (win) => win.locator('button[data-activity]:visible').first()
+const activityInboxList = (win) => win.locator('.act-pop:visible, .act-side:visible, .lcl-preview .act-list:visible').first()
+const hasActivityInbox = async (win) => await activityInboxList(win).isVisible() || await activityInboxButton(win).isVisible()
+
 async function rbOpenInbox(win) {
+  if (await activityInboxList(win).isVisible()) return true
+  const activity = activityInboxButton(win)
+  if (await activity.isVisible()) {
+    await activity.click({ timeout: 10000 })
+    await win.locator('.act-pop:visible').first().waitFor({ timeout: 10000 })
+    return true
+  }
   const ok = await win.evaluate(() => {
     const b = [...document.querySelectorAll('button.rb-space')].find((x) => /收件箱|inbox/i.test(x.getAttribute('aria-label') || x.getAttribute('title') || x.textContent || ''))
     if (b) b.click()
@@ -3478,10 +3489,29 @@ async function rbOpenInbox(win) {
   await win.waitForTimeout(1200)
   return ok
 }
+
+/** The desktop Activity list opens the same reader as the legacy Inbox Space. */
+async function openActivityLetter(win, title, hasLetter) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await hasLetter()) return true
+    await rbOpenInbox(win)
+    const rows = activityInboxList(win).locator('button.act-item:visible', { hasText: title })
+    if (!await waitFor(async () => (await rows.count()) > 0, 7000)) continue
+    const count = await rows.count()
+    for (let index = 0; index < count; index++) {
+      await rbOpenInbox(win)
+      await rows.nth(index).click({ timeout: 5000 })
+      if (await waitFor(hasLetter, 5000)) return true
+    }
+  }
+  return hasLetter()
+}
+
 /** 收件箱里点开某个作业的那封(列表按发信人归组、收着的先摊开;同名的几封挨个点,直到读信区出现这个作业的卡);
  *  列表是进来时拉的,还没有这封就点「拉取新消息」再找。 */
 async function rbOpenLetter(win, title, jobId) {
   const has = async () => !!(await rbCard(win, jobId))
+  if (await hasActivityInbox(win)) return openActivityLetter(win, title, has)
   for (let i = 0; i < 8; i++) {
     if (await has()) return true
     for (let k = 0; k < 20; k++) {
@@ -3656,7 +3686,8 @@ async function rebaseScenario(root) {
       const j = await runJob('honest', /适配好了/)
       r.honest = j
       const id = j.disk?.id
-      const c = await openCard(j.letter ? j.letter.title : '适配好了', id)
+      const title = j.letter ? j.letter.title : '适配好了'
+      const c = await openCard(title, id)
       j.card = c.card
       await shot(win, 'card-ready')
       await rbAct(win, id, 'diff').click().catch(() => {})
@@ -3685,6 +3716,8 @@ async function rebaseScenario(root) {
       j.restored = await waitFor(() => hashDir(addonDir) === original, 30000)
       await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
       j.rowRestored = await readRbRow(fl)
+      // Running the command can replace the Activity preview, so reopen the same letter if needed.
+      if (!(await rbCard(win, id))) await openCard(title, id)
       // 「退回适配前」点得比换上后的再体检还快:等那一趟落定再换回,卡上不该冒「没换上」、也不该多一封「换上后没过」
       await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
       await win.waitForTimeout(3000)
@@ -4145,6 +4178,10 @@ const absVectorOk = () => {
 }
 /** 收件箱里点开一封(按标题;列表按发信人归组,收着的先摊开)。 */
 async function absOpenLetter(win, title) {
+  if (await hasActivityInbox(win)) {
+    const readerTitle = win.locator('.ibx-reader-title:visible').and(win.getByRole('heading', { name: title, exact: true })).first()
+    return openActivityLetter(win, title, () => readerTitle.isVisible())
+  }
   await rbOpenInbox(win)
   for (let i = 0; i < 6; i++) {
     for (let k = 0; k < 20; k++) {
