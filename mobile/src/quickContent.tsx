@@ -52,9 +52,13 @@ registerMessages({
   'quick.incomplete': { zh: '交付待核对', en: 'Check delivery' },
   'quick.untitled': { zh: '未命名对话', en: 'Untitled chat' },
 })
-function Note({ id }: { id: string }) {
+const noteKeys = {
+  empty: 'quick.empty', hostOnly: 'quick.hostOnly', loading: 'quick.loading', offline: 'quick.offline',
+  publish: 'quick.publish', read: 'quick.read', unavailable: 'quick.unavailable', failed: 'quick.failed',
+} as const
+function Note({ id }: { id: keyof typeof noteKeys }) {
   const { t } = useI18n()
-  return <p role="status" className="pp-note">{t('quick.' + id)}</p>
+  return <p role="status" className="pp-note">{t(noteKeys[id])}</p>
 }
 function go(space: string) { leaveQuick(); setActiveSpace(space) }
 function failed() { useApp.getState().toast(translate('quick.unavailable'), true) }
@@ -175,7 +179,7 @@ function Activity() {
 function Boards() {
   const { t } = useI18n()
   const boards = useImageStudio(s => s.boards)
-  const [state, set] = useState('loading')
+  const [state, set] = useState<'loading' | 'ready' | 'failed'>('loading')
   useEffect(() => { void useImageStudio.getState().refresh().then(ok => set(ok ? 'ready' : 'failed'), () => set('failed')) }, [])
   const recent = Object.values(boards).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12)
   return <Section title={t('quick.boards')}>
@@ -279,7 +283,14 @@ function Rules({ targetRef: ref }: { targetRef: TargetRef }) {
   function status(run: AutomationExecutionInfo) {
     const phase = executionPhase(run)
     if (phase === 'unverified') return t('delivery.unverified')
-    return ['done', 'failed', 'running', 'queued', 'observed'].includes(phase) ? t('automation.ux.' + phase) : t('delivery.unknown')
+    switch (phase) {
+      case 'done': return t('automation.ux.done')
+      case 'failed': return t('automation.ux.failed')
+      case 'running': return t('automation.ux.running')
+      case 'queued': return t('automation.ux.queued')
+      case 'observed': return t('automation.ux.observed')
+      default: return t('delivery.unknown')
+    }
   }
   return <><Note id="read" />
     {!ready || !data ? <Note id={!ready ? 'unavailable' : data === null ? 'failed' : 'loading'}/> : <>

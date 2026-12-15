@@ -21,6 +21,9 @@ registerMessages({
 })
 const icons = { projects: FolderOpen, activity: Bell, creations: Boxes, automation: Workflow }
 export type QuickPage = keyof typeof icons
+const pageKeys: Record<QuickPage, string> = {
+  projects: 'quick.projects', activity: 'quick.activity', creations: 'quick.creations', automation: 'quick.automation',
+}
 const pages = Object.keys(icons) as QuickPage[]
 const useQuick = create<{ page: QuickPage | null }>(() => ({ page: null }))
 export function closeQuick() { useQuick.setState({ page: null }) }
@@ -37,7 +40,7 @@ export function installQuickCommands() {
   installMobileCanvas(() => !!accountStorageId() && supported() && useSpaceStore.getState().spaces.some(s => s.id === 'image-studio'))
   useSpaceStore.subscribe((s, prev) => { if (s.spaces !== prev.spaces) refreshCanvasEntry() })
   for (const page of pages) addCommand({
-    id: 'mobile-quick-' + page, icon: icons[page], title: () => translate('quick.title') + ' · ' + translate('quick.' + page),
+    id: 'mobile-quick-' + page, icon: icons[page], title: () => translate('quick.title') + ' · ' + translate(pageKeys[page]),
     run: () => { if (available(page, useSpaceStore.getState().spaces)) useQuick.setState({ page }) },
   })
 }
@@ -50,7 +53,7 @@ export function QuickTiles() {
     <div className="pp-grid">{shown.map(page => {
       const Icon = icons[page]
       return <button key={page} type="button" className="pp-tile" data-quick={page} onClick={() => useQuick.setState({ page })}>
-        <span className="pp-tile-icon"><Icon size={26} /></span><span className="pp-tile-name">{t('quick.' + page)}</span>
+        <span className="pp-tile-icon"><Icon size={26} /></span><span className="pp-tile-name">{t(pageKeys[page])}</span>
       </button>
     })}</div></section>
 }
@@ -73,7 +76,7 @@ function QuickDialog({ page }: { page: QuickPage }) {
   }, [])
   return <dialog className="pp-quick" ref={ref} data-quick-page={page} onCancel={closeQuick} aria-labelledby="quick-title">
     <header><button type="button" aria-label={t('quick.back')} onClick={closeQuick}><ArrowLeft /></button>
-      <strong id="quick-title">{t('quick.' + page)}</strong>
+      <strong id="quick-title">{t(pageKeys[page])}</strong>
       <button type="button" onClick={() => reload(v => v + 1)}>↻<span>{t('quick.refresh')}</span></button></header>
     <div className="pp-page"><Suspense fallback={<p role="status">{t('quick.loading')}</p>}><Content key={page === 'automation' ? page : revision} revision={revision} page={page}/></Suspense></div>
   </dialog>
