@@ -183,3 +183,43 @@ it('keeps private Super Agent activity out of the live board',async()=>{
   expect(homeActivity('owner',data)?.entries.map(e=>e.text)).toEqual(['dispatched','post'])
   expect(homeActivity('owner',{...data,enabled:false})).toBeNull()
 })
+
+it('keeps dynamic definitions live across devices without synchronizing widget records or overwriting changes', async () => {
+  const {publishWidget,parseSharedWidget,serializeWidget,widgetFile}=await import('./homeWidgetSync')
+  const {vaultCopy,packageOf}=await import('./homePortable')
+  const files=new Map<string,string>()
+  let disk:string|null=null
+  const io:import('./homeWidgetSync').WidgetIO={
+    readTextFile:async()=>disk,
+    writeTextFile:async(path,value,opts)=>{
+      if(!opts.create || files.has(path) || opts.expectedRoot!=='vault')return {ok:false}
+      files.set(path,value)
+      disk=value; return {ok:true}
+    }
+  }
+  const doc={version:2,id:'goal',title:'Goal',inputs:[{id:'amount',kind:'number',label:'Amount',control:'slider',initial:4,min:1,max:10,step:1}],resources:[],blocks:[{id:'control',kind:'controls',inputIds:['amount']}]}
+  const w:import('../services/widgetClient').WidgetOriginal={id:'w_example',createdAt:'2026',scope:'user',rev:1,name:'goal',entry:'widget.json',title:'Goal',content:JSON.stringify(doc),records:{status:'ok',rows:[{id:'secret',cells:{}}]}}
+  const first=await publishWidget(io,'vault',w,undefined,()=>true)
+  const shared=await vaultCopy(JSON.stringify(packageOf([{kind:'widget',w:6,h:3}])),new Map([[0,first.key]]))
+  expect(shared).toContain('type: home-widget-file')
+  expect(shared).not.toContain(w.id)
+  expect(disk).not.toContain('secret')
+  expect(parseSharedWidget(disk!,first.key).doc.inputs[0].initial).toBe(4)
+  const next={...w,rev:2,content:JSON.stringify({...doc,title:'Progress'})}
+  await expect(publishWidget(io,'vault',next,first,()=>false)).rejects.toThrow()
+  const second=await publishWidget(io,'vault',next,first,()=>true)
+  expect(second.key).toBe(first.key)
+  const {latestRevision}=await import('./homeWidgetSync')
+  expect(files.size).toBe(2)
+  expect(latestRevision([...files.keys()].reverse(),first.key)).toBe(2)
+  expect(parseSharedWidget(disk!,first.key).doc.title).toBe('Progress')
+  expect(()=>widgetFile('../local',1)).toThrow()
+  expect(()=>serializeWidget({...w,entry:'widget.html'},first.key)).toThrow()
+  expect(()=>serializeWidget({...w,content:JSON.stringify({...doc,blocks:[...doc.blocks,{id:'action',kind:'actions',items:[{kind:'model',id:'send',label:'Go',prompt:'run'}]}]})},first.key)).toThrow()
+  disk='external edit'
+  await expect(publishWidget(io,'vault',{...next,rev:3},second,()=>true)).rejects.toThrow()
+  expect(disk).toBe('external edit')
+  disk=null
+  await expect(publishWidget(io,'vault',{...next,rev:3},second,()=>true)).rejects.toThrow()
+  expect(disk).toBeNull()
+})

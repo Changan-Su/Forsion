@@ -425,6 +425,8 @@ KEYS.push('supersocial'); OPT_IN.add('supersocial');
 KEYS.push('agentmail'); OPT_IN.add('agentmail');
 KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('superboard'); OPT_IN.add('superboard');
+KEYS.push('superhome'); OPT_IN.add('superhome');
 KEYS.push('superagent'); OPT_IN.add('superagent');
 KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
@@ -7714,6 +7716,60 @@ Then reply with only the command output.`,
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });
+  await scenario('superboard', 'Super Agent 整页托管：实际工作后改写简报并新增下一步', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    const board = (action,extra={}) => api('/agent/human/home-maintenance',{method:'POST',body:JSON.stringify({
+      owner:'agent',slug:'xyra',name:'Board-Lunar.dashboard.md',action,...extra})});
+    await board('create');
+    const control = async action => {
+      const {pageId,baseVersion}=await board('read');
+      await board(action,{id:'brief',pageId,baseVersion});
+    };
+    await control('managePage');
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT. Complete one concrete exposure exercise and maintain your dashboard with two separate cards. Edit brief with one finding and add auto_next with the next exposure to try.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const updated=await until(async()=>{const b=await board('read');return b.log.length ? b : null},12000);
+      await control('take');
+      const after=await board('read');
+      const off=await set({enabled:false});
+      const ok=!!updated && updated.log.length>=2 && updated.cards.length>=2 && updated.log.some(e=>e.op.kind==='add') && updated.log.some(e=>e.op.kind==='edit') && updated.log[0].state==='done' && updated.log[0].slug==='xyra' &&
+        updated.source.includes('message: '+encodeURIComponent(updated.cards[0].text)) && updated.cards[0].text.trim().length>0 &&
+        after.managedPage && after.taken.includes('brief');
+      return {output:updated?.cards.map(c=>c.text).join("\n"),ok:ok && !!row && !off.enabled && off.entries.length===row.entries.length,detail:'原件及接管核验 '+ok+', entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
+  });
+
+  await scenario('superhome', 'Super Agent 后台独立工作写入受托主页，用户接管后停止', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    const board = (action,extra={}) => api('/agent/human/home-maintenance',{method:'POST',body:JSON.stringify({
+      owner:'agent',slug:'xyra',name:'Board-Moon.dashboard.md',action,...extra})});
+    await board('create');
+    const control = async action => {
+      const {pageId,baseVersion}=await board('read');
+      await board(action,{id:'brief',pageId,baseVersion});
+    };
+    await control('follow');
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT. Complete one concrete exposure exercise and maintain your dashboard with two separate cards. Edit brief with one finding and add auto_next with the next exposure to try.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const updated=await until(async()=>{const b=await board('read');return b.log.length ? b : null},12000);
+      await control('take');
+      const after=await board('read');
+      const off=await set({enabled:false});
+      const ok=!!updated && updated.log.length===1 && updated.log[0].state==='done' && updated.log[0].slug==='xyra' &&
+        updated.source.includes('message: '+encodeURIComponent(updated.cards[0].text)) && updated.cards[0].text.trim().length>0 &&
+        !after.followed && after.taken.includes('brief');
+      return {output:updated?.cards[0].text,ok:ok && !!row && !off.enabled && off.entries.length===row.entries.length,detail:'原件及接管核验 '+ok+', entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
+  });
+
   await scenario('superagent', 'Super Agent 独立探索与暂停', async () => {
     const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
     const read = () => api('/agent/special/super?slug=xyra');

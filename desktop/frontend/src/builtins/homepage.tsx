@@ -39,6 +39,7 @@ import { SpaceButton } from '../components/SpaceButton'
 const HomepageView = lazyRetry(() => import('../views/HomepageView').then((m) => ({ default: m.HomepageView })))
 
 registerMessages({
+  'homeSync.paused':{zh:'组件同步暂时失败，已保留智库中的版本。请在原主页的导出菜单检查同步。',en:'Widget sync failed. The vault version was kept. Check sync in the original home’s Export menu.'},
   'homeFiles.portableToday': {zh:'今日安排',en:'Daily planner'},
   'homeFiles.portableClassic': {zh:'经典主页',en:'Classic home'},
   'homeFiles.localFailure': {zh:'无法读取或保存本机布局，请检查浏览器存储或重新加载。',en:'Cannot read or save the local layout. Check browser storage or reload.'},
