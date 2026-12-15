@@ -37,7 +37,7 @@ async function bootstrap(): Promise<void> {
   if ((window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) {
     const meta = (window as unknown as { __FORSION_UNIT_PAGE__: {
       instanceId: string; capabilities?: UnitCloudCapabilities; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }
-      inheritWebAccount?: boolean; member?: { management?: string }
+      inheritWebAccount?: boolean; services?: { manageAgents?: boolean }
     } }).__FORSION_UNIT_PAGE__
     const projectionBase = new URL('.', document.baseURI)
     const route = unitProjectionRoute(new URL(location.href), projectionBase)
@@ -71,27 +71,13 @@ async function bootstrap(): Promise<void> {
         try {
           uiMobile = (new URLSearchParams(location.search).get('ui') || localStorage.getItem('lcl.uiMode')) === 'mobile'
         } catch { /* private mode → 桌面布局 */ }
-        await loadApp(uiMobile)
-        if (meta.member && (uiMobile || new URLSearchParams(location.search).has('space'))) {
+        const space = new URLSearchParams(location.search).get('space')
+        if (!target && space && window.tangu) {
           const { PRODUCT } = await import('@/product')
-          const { setActiveSpace, useSpaceStore } = await import('@lcl/engine')
-          const id = PRODUCT.defaultSpace
-          const select = () => {
-            const state = useSpaceStore.getState()
-            if (!state.spaces.some(space => space.id === id)) return false
-            if (state.activeSpaceId !== id) setActiveSpace(id)
-            return true
-          }
-          if (!select()) {
-            const off = useSpaceStore.subscribe(state => {
-              if (!state.spaces.some(space => space.id === id)) return
-              off()
-              queueMicrotask(select)
-            })
-            setTimeout(off, 12000)
-          }
+          if (space === PRODUCT.defaultSpace) window.tangu.unitLaunchSpace = space
         }
-        if (meta.member?.management === '../../proxy/web/') {
+        await loadApp(uiMobile)
+        if (meta.services?.manageAgents === true) {
           const { addRibbonAction } = await import('@/amadeus/plugins/ribbonAction')
           addRibbonAction({
             id: 'member-agents', icon: 'bot',

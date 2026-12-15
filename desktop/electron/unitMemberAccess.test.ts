@@ -314,6 +314,7 @@ it('projects published member adapters and exact packaged UI without a host pack
   bundle.plugin.version = '4.0.0'
   expect(projectWebCatalog(live(), [bundle]).plugins).toHaveLength(1)
   extra.spaceIds.add('unreviewed')
+  expect(projectWebCatalog(live(), [{ ...bundle, spaces: [...bundle.spaces, ...bundle.spaces] }]).plugins).toEqual([])
   expect(projectWebCatalog(live(), [bundle])).toMatchObject({
     plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
   })
@@ -340,7 +341,8 @@ it('requires the native service for every projected feature, including automatio
 })
 
 it('persists only rule references and rechecks live policy and original membership on every wake', async () => {
-  const { memberScheduler } = await import('../../unit/memberScheduler')
+  const { accountScheduler } = await import('../../unit/accountScheduler')
+  const { remoteScheduleGrant } = await import('../../unit/remoteAccount')
   const root = await mkdtemp(join(tmpdir(), 'unit-member-'))
   const calls: unknown[] = []
   let admitted = true, active = false
@@ -352,10 +354,10 @@ it('persists only rule references and rechecks live policy and original membersh
     res.writeHead(active && ref.user === 'alice' && ref.stamp === stamp ? 204 : 403).end()
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
-  const open = (stop: AbortController) => memberScheduler(root, {
+  const open = (stop: AbortController) => accountScheduler(root, 'device', stop.signal, remoteScheduleGrant({
     unitId: 'device', origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
     credential: async () => ({ unitId: 'device', unitSecret: 'test' }),
-  }, stop.signal, () => admitted, async (user, token) => {
+  }), () => admitted, async (user, token) => {
     calls.push([user, token])
     return Response.json({ ok: true })
   })
@@ -395,14 +397,18 @@ it('requires a fresh operator grant and exact staged bytes before changing a sha
     await signDir(source, keys.privateKey)
     const staged = await stageRelease(dir, source, '2.15.0')
     let version = '1.0.0'
-    const market = memberMarket({ dataDir: dir, version: '2.15.0', keys: [keys.publicKeyPem],
-      items: { time: { plugin: 'clock', digests: { '2.0.0': staged.sha256 } } }, installed: () => version, available: () => true,
-      authorize: async ticket => ticket === 'operator',
+    const { createManagement } = await import('../../unit/management')
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [{ id: 'clock', version, state: 'active', requires: [] }] }),
       execute: async (command, commit) => {
         expect(command.action).toBe('update')
         await commit()
         version = '2.0.0'
       } })
+    const market = memberMarket({ releases: management.releases,
+      items: { time: { plugin: 'clock', digests: { '2.0.0': staged.sha256 } } }, installed: () => version, available: () => true,
+      authorize: async ticket => ticket === 'operator',
+    })
     const apply = (commit: string, previous = '1.0.0') => market('market.apply',
       ['time', 'clock', '2.0.0', staged.releaseId, previous], 'alice', 'operator', commit, new AbortController().signal)
     const alternate = join(dir, 'other')
@@ -418,9 +424,18 @@ it('requires a fresh operator grant and exact staged bytes before changing a sha
     expect(version).toBe('1.0.0')
     await apply('operator')
     expect(version).toBe('2.0.0')
+    const log = JSON.parse(await readFile(join(dir, 'management-jobs.json'), 'utf8'))
+    expect(log.map((job: { state: string }) => job.state)).toEqual(['failed', 'succeeded'])
     await expect(apply('operator', version)).rejects.toThrow('Stale')
     version = '1.0.0'
+    const inspected = await management.releases.inspect(staged.releaseId, 'clock')
     await writeFile(join(dir, 'releases', staged.releaseId, 'package', 'main.js'), 'changed')
+    let committed = false
+    await expect(management.releases.apply('alice', inspected, version, new AbortController().signal,
+      async () => { committed = true })).rejects.toThrow()
+    expect(committed).toBe(false)
+    const failed = JSON.parse(await readFile(join(dir, 'management-jobs.json'), 'utf8')).at(-1)
+    expect(failed).toMatchObject({ phase: 'verifying-release', state: 'failed' })
     await expect(apply('operator')).rejects.toThrow()
     expect(version).toBe('1.0.0')
   } finally { await rm(dir, { recursive: true, force: true }) }

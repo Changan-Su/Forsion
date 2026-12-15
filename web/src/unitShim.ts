@@ -28,9 +28,8 @@ interface MemberPage {
   releases?: boolean
   userId: string
   account: PluginAccount
-  spaces: unknown[]
 }
-interface UnitMeta { services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
+interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
 const base = (): URL => new URL('.', document.baseURI)
 
@@ -157,7 +156,7 @@ export async function installUnitShim(): Promise<boolean> {
   if (member) {
     if (meta.projection !== 'public' || meta.account || meta.visitorEngine || meta.capabilities ||
         !/^[a-z0-9_-]{1,128}$/.test(meta.instanceId) || !/^[a-z0-9_-]{1,64}$/.test(member.userId) ||
-        !Array.isArray(member.spaces) || !member.account?.request) throw new Error('Invalid member page')
+        !Array.isArray(meta.inventory?.spaces) || !member.account?.request) throw new Error('Invalid member page')
     const scope = 'member:' + meta.instanceId + ':' + member.userId
     if (!installScopedStorage(scope + ':')) throw new Error('Member storage unavailable')
     // The initial viewport script ran before the member storage boundary was installed.
@@ -539,7 +538,7 @@ export async function installUnitShim(): Promise<boolean> {
     // Space 配方(只读):loadUserSpaces 按本方法存在性门控 —— 缺了它插件 Space 全不装,
     // Ribbon 上一个插件图标都没有(2026-08-24 实测)。spacesSave/Delete 刻意不给:设备页不写对方布局。
     ...(delegated ? {} : { spacesList: async () => {
-      if (member) return structuredClone(member.spaces)
+      if (meta.inventory) return structuredClone(meta.inventory.spaces)
       const r = await fetch(new URL('unit/spaces', base()), {
         headers: authHeaders(),
       })

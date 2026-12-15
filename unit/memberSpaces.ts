@@ -1,3 +1,4 @@
+import { selectPackages } from './packageProjection'
 import { canServeFeature, isNativeFeatureId, type UnitService } from '../desktop/shared/nativeFeatures'
 import type { InstalledPackage } from './packages'
 
@@ -29,7 +30,7 @@ export function memberSpaces(published: InstalledPackage[], policy: MemberSpaceP
     approved.set(item.id, item)
   }
   // Installers can replace a package without changing its version. Pin the approved Space set and entitlement too.
-  const allowed = new Map(published.filter(p => {
+  const allowed = selectPackages(published, p => {
     if (p.entitlement && !policy.entitlements.includes(p.entitlement)) return false
     // A plugin identifier alone cannot confer a native service. This applies to pins too.
     const features = p.manifest.frontend?.features
@@ -42,23 +43,12 @@ export function memberSpaces(published: InstalledPackage[], policy: MemberSpaceP
       return !!features || !!p.entitlement
     }
     const grant = approved.get(p.manifest.id)
-    return grant && grant.version === p.manifest.version && grant.entitlement === p.entitlement &&
+    return !!grant && grant.version === p.manifest.version && grant.entitlement === p.entitlement &&
       grant.spaceIds.length === p.spaceIds.size && grant.spaceIds.every(id => p.spaceIds.has(id))
-  }).map(p => [p.manifest.id, p]))
-  // Filter dependencies too, including transitive ones. Never revive a disabled or unpublished dependency.
-  const selected = new Set<string>()
-  const spaces: Array<{ id: string; plugin: string; version: string }> = []
-  for (let previous = -1; selected.size !== previous;) {
-    previous = selected.size
-    for (const [id, p] of allowed) {
-      if (selected.has(id) || (p.manifest.requires ?? []).some(dep => !selected.has(dep))) continue
-      selected.add(id)
-    }
-  }
-  for (const [plugin, p] of allowed) {
-    if (!selected.has(plugin)) continue
-    for (const id of p.spaceIds) spaces.push({ id, plugin, version: p.manifest.version })
-  }
+  })
+  const spaces = allowed.flatMap(p => [...p.spaceIds].map(id => ({
+    id, plugin: p.manifest.id, version: p.manifest.version,
+  })))
   const ids = new Set(spaces.map(space => space.id))
   // An inaccessible deep link must not expose metadata for the target.
   const fallback = policy.preferredSpace === undefined ? policy.defaultSpace : policy.preferredSpace

@@ -203,12 +203,13 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // 卫星窗(detached/mini)有各自隔离的布局键 → 跳过,各恢复自身布局。
   // 手机 App 也走这里(UI_MODE 在那里是 'desktop'):它的单列存档由 adoptSpaceLayoutCold 一并交接(singleColumnStore 同名导出),
   // 赶在 SingleColumnHost 还原之前。UI_MODE === 'mobile'(网页版的单列壳)不介入:那里不认「启动时进入」,
-  // 一律回上次退出的 Space,在用的那份本来就是它的。
+  // 除显式 Unit 目标和旧入口迁移外，恢复上次退出的 Space。
   if (windowKind() === 'main' && UI_MODE !== 'mobile') {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
     if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
-  } else if (windowKind() === 'main' && UI_MODE === 'mobile' && resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page) {
+  } else if (windowKind() === 'main' && UI_MODE === 'mobile' &&
+      (resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page || (window.tangu?.unitPage && window.tangu.unitLaunchSpace))) {
     applyStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
   }
   // Space 窗口(整个 Space 开在自己的窗口里):第一次打开照这个 Space 存着的布局摆,之后记自己的。须在 Dockview 就绪之前。

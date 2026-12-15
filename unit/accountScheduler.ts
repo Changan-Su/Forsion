@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { validateRemoteAccount, type MemberAuthority } from './remoteAccount'
 
 type Entry = { user: string; stamp: string }
 const valid = (r: Entry) => typeof r.user === 'string' && /^[a-z0-9_-]{1,64}$/.test(r.user) &&
@@ -9,11 +8,10 @@ const valid = (r: Entry) => typeof r.user === 'string' && /^[a-z0-9_-]{1,64}$/.t
 
 // Register an account BEFORE saving any clocks. The engine atomically stores the membership
 // stamp alongside each rule. A crash can leave an empty registration, never an orphan clock.
-export function memberScheduler(root: string, authority: MemberAuthority, lifetime: AbortSignal,
+export function accountScheduler(root: string, unitId: string, lifetime: AbortSignal,
+  authorize: (user: string, stamp: string, signal: AbortSignal) => Promise<boolean>,
   admitted: (user: string) => boolean, kick: (user: string, stamp: string, signal: AbortSignal) => Promise<Response>) {
-  const { unitId, origin, credential } = authority
   const dir = join(root, 'member-schedules')
-  const url = new URL('/api/units/' + unitId + '/member-schedule', validateRemoteAccount({ origin }).origin)
   const name = (user: string, stamp: string) => createHash('sha256').update(JSON.stringify([unitId, user, stamp])).digest('hex')
   // Wake times are disposable. Restart consults the engine's authoritative last-fired state.
   const wake = new Map<string, number>()
@@ -33,13 +31,8 @@ export function memberScheduler(root: string, authority: MemberAuthority, lifeti
           const { user, stamp } = item
           const signal = AbortSignal.any([lifetime, AbortSignal.timeout(10000)])
           if (!admitted(user)) continue
-          const device = await credential(signal)
-          if (!device?.unitSecret || device.unitId !== unitId) continue
-          const reply = await fetch(url, { method: 'POST', signal, redirect: 'error', credentials: 'omit',
-            headers: { 'Content-Type': 'application/json', 'X-Unit-Secret': device.unitSecret },
-            body: JSON.stringify({ user, stamp }) })
-          await reply.body?.cancel()
-          if (reply.status !== 204 || !admitted(user)) continue
+          if (!await authorize(user, stamp, signal) || !admitted(user)) continue
+          signal.throwIfAborted()
           const result = await kick(user, stamp, signal)
           if (!result.ok) { await result.body?.cancel(); continue }
           const { next, idle } = await result.json()

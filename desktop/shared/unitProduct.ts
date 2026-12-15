@@ -46,8 +46,10 @@ export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string 
   for (const entry of bundled) {
     const { id, version } = entry.plugin
     const rows = catalog.spaces.filter(row => row.plugin === id)
-    if (!rows.length || rows.length !== entry.spaces.length || !entry.spaces.every(space =>
-      space.plugin === id && rows.some(row => row.version === version && row.id === JSON.parse(space.json).id))) continue
+    if (!rows.length || rows.length !== entry.spaces.length) continue
+    const ids = new Set(entry.spaces.map(space => JSON.parse(space.json).id))
+    if (ids.size !== rows.length || entry.spaces.some(space => space.plugin !== id) ||
+        rows.some(row => row.version !== version || !ids.has(row.id))) continue
     plugins.push(entry.plugin)
     spaces.push(...entry.spaces)
     packages.push({ ids: rows.map(row => row.id) })

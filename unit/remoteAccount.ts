@@ -234,3 +234,17 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
     }
   }
 }
+
+/** Validate a stored schedule with its issuing authority before each dispatch. */
+export function remoteScheduleGrant({ unitId, origin, credential }: MemberAuthority) {
+  const url = new URL('/api/units/' + unitId + '/member-schedule', validateRemoteAccount({ origin }).origin)
+  return async (user: string, stamp: string, signal: AbortSignal) => {
+    const device = await credential(signal)
+    if (!device?.unitSecret || device.unitId !== unitId) return false
+    const reply = await fetch(url, { method: 'POST', signal, redirect: 'error', credentials: 'omit',
+      headers: { 'Content-Type': 'application/json', 'X-Unit-Secret': device.unitSecret },
+      body: JSON.stringify({ user, stamp }) })
+    await reply.body?.cancel()
+    return reply.status === 204
+  }
+}

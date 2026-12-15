@@ -246,3 +246,28 @@ it('routes legacy studios through Creations and restores standalone access on to
   localStorage.setItem('builtin.image-studio.enabled', '0')
   expect(resolveSpaceLanding('image-studio').page).toBeNull()
 })
+
+it('opens the requested Unit Space before narrow layout restore without changing startup preferences', () => {
+  localStorage.setItem(DEFAULT_SPACE_KEY, LAST_EXIT_SPACE)
+  vi.stubGlobal('tangu', { unitPage: true, unitLaunchSpace: 'amadeus' })
+  const { spaces } = useSpaceStore.getState()
+  if (!spaces.some(s => s.id === 'amadeus')) {
+    expect(resolveStartupLanding('tangu', true).waitingFor).toBe('amadeus')
+    useSpaceStore.setState({ spaces: [...spaces, { ...spaces[0], id: 'amadeus' }] })
+  }
+  expect(applyStartupLanding('tangu', true)).toMatchObject({ id: 'amadeus', waitingFor: null })
+  expect(useSpaceStore.getState().activeSpaceId).toBe('amadeus')
+  expect(startupSpacePref()).toBe(LAST_EXIT_SPACE)
+  vi.stubGlobal('tangu', { unitPage: true })
+  expect(resolveStartupLanding('tangu', true).id).toBe('tangu')
+})
+
+it('keeps the current narrow layout owner until a delayed plugin registers', () => {
+  vi.stubGlobal('tangu', { unitPage: true, unitLaunchSpace: 'waiting-plugin' })
+  const { spaces } = useSpaceStore.getState()
+  useSpaceStore.setState({ activeSpaceId: 'current', spaces: [...spaces, { ...spaces[0], id: 'current' }] })
+  localStorage.setItem('forsion_tangu_active_space', 'current')
+  expect(applyStartupLanding('current', true).waitingFor).toBe('waiting-plugin')
+  expect(useSpaceStore.getState().activeSpaceId).toBe('current')
+  expect(localStorage.getItem('forsion_tangu_active_space')).toBe('current')
+})

@@ -56,7 +56,8 @@ export const launchRestored = (): boolean => (window as { __forsionRestored?: bo
  *  解析本身不写盘。主位和启动偏好始终保留原值。 */
 export function resolveStartupLanding(lastExit: string, restore = launchRestored()) {
   if (isDelegatedAdmin()) return { id: agentsSpace.id, page: null, waitingFor: null }
-  const pref = restore ? LAST_EXIT_SPACE : startupSpacePref()
+  const requested = window.tangu?.unitPage && window.tangu.unitLaunchSpace
+  const pref = requested || (restore ? LAST_EXIT_SPACE : startupSpacePref())
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
   const landing = named && resolveSpaceLanding(named)
@@ -68,11 +69,12 @@ export function resolveStartupLanding(lastExit: string, restore = launchRestored
 }
 
 /** 活动键记录实际布局的主人,不是启动偏好。只有等异步注册的临时回落和委托管理员不落盘。
- *  窄屏网页只认上次退出,且只交接单列布局。手机 App 经引擎替换走常规交接。 */
+ *  窄屏网页优先使用明确的 Unit 目标，其余恢复上次退出,且只交接单列布局。手机 App 经引擎替换走常规交接。 */
 export function applyStartupLanding(lastExit: string, narrowWeb = false) {
   const landing = resolveStartupLanding(lastExit, narrowWeb || launchRestored())
   const { id, page, waitingFor } = landing
-  if (narrowWeb && !page) return landing
+  // Keep the live single-column layout until an asynchronous plugin can own it.
+  if (narrowWeb && (waitingFor || (!page && !(window.tangu?.unitPage && window.tangu.unitLaunchSpace)))) return landing
   setActiveSpaceCold(id, waitingFor === null && !isDelegatedAdmin())
   if (narrowWeb) adoptSingleColumnLayoutCold(lastExit, id, id)
   else adoptSpaceLayoutCold(lastExit, id)

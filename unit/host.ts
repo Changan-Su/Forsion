@@ -1,3 +1,4 @@
+import { selectPackages } from './packageProjection'
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
@@ -22,8 +23,8 @@ import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './clou
 import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
 import { memberMarket } from './memberMarket'
-import { memberScheduler } from './memberScheduler'
-import { createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { accountScheduler } from './accountScheduler'
+import { remoteScheduleGrant, createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
 import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
@@ -179,9 +180,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const usable = (rec: RecordState): boolean => rec.state === 'active'
     && (rec.package.manifest.requires || []).every((id) => usable(mustGet(id)))
   // On a local Unit the account bundle is a host service: its pages need account channels the owner's page does not have.
-  const visible = (rec: RecordState): boolean => usable(rec) && rec.installation.publish !== false && !(local && cloudBundle(rec.package.manifest.id))
-    && (rec.package.manifest.requires || []).every((id) => !mustGet(id).package.manifest.frontend || visible(mustGet(id)))
-  const published = () => [...records.values()].filter(visible)
+  const published = () => selectPackages([...records.values()].map(r => r.package), pack => {
+    const record = mustGet(pack.manifest.id)
+    return usable(record) && record.installation.publish !== false && !(local && cloudBundle(pack.manifest.id))
+  }, pack => (pack.manifest.requires ?? []).filter(id => mustGet(id).package.manifest.frontend))
+    .map(pack => mustGet(pack.manifest.id))
   const product = resolveProduct(undefined, { ...basic, market: false, onboarding: false, nativeFeatures: [] })
   // Read once from unit.json at start; there is no runtime path that changes it, so the relay caps never need capsChanged().
   const delegatedAdmin = () => local && config.cloud?.delegatedAdmin === true
@@ -384,22 +387,32 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal, onModel) : undefined
   const spaceProvider = managementOptions.memberSpaces
   const unitId = managementOptions.memberAuthority?.unitId
+  const catalogFor = (user: string, scheduled: boolean, requested?: string) => {
+    const policy = unitId && spaceProvider?.(unitId, user)
+    if (!policy) return null
+    const memberNotesAvailable = !!memberNotes()?.memberNotes
+    const engine = !!managementOptions.memberEngine
+    const clock = engine && managementOptions.memberScheduler === true && scheduled
+    const services = seatServices(memberNotesAvailable, engine, clock)
+    return { ...memberSpaces(published().map(r => r.package), policy, requested, services),
+      memberNotes: memberNotesAvailable, memberEngine: engine, memberScheduler: clock }
+  }
   const scheduler = managementOptions.memberScheduler && managementOptions.memberEngine && managementOptions.memberAuthority && spaceProvider
-    ? memberScheduler(dataDir, managementOptions.memberAuthority, memberLifetime.signal, user => {
-      const policy = spaceProvider(unitId!, user)
-      if (!policy) return false
-      const { spaces } = memberSpaces(published().map(r => r.package), policy, undefined, seatServices(!!memberNotes()?.memberNotes, true, true))
+    ? accountScheduler(dataDir, managementOptions.memberAuthority.unitId, memberLifetime.signal,
+      remoteScheduleGrant(managementOptions.memberAuthority), user => {
+      const spaces = catalogFor(user, true)?.spaces
+      if (!spaces) return false
       return ['automation', 'tangu'].every(id => spaces.some(s => s.id === id && s.plugin === id))
     }, (user, stamp, signal) => managementOptions.memberEngine!(user, '/agent/special/automation/kick', signal, { stamp }))
     : undefined
   const market = config.management?.enabled && config.management.memberPlugins && delegatedAdmin() && managementOptions.execute && members
-    ? memberMarket({ dataDir, version: config.version, keys: config.management.trustedKeys ?? [], items: config.management.memberPlugins,
+    ? memberMarket({ releases: management.releases, items: config.management.memberPlugins,
       installed: id => records.get(id)?.package.manifest.version,
       available: id => id !== accountProvider()?.id && (!records.has(id) || records.get(id)?.state === 'active'),
       authorize: async (proof, user, signal, selection) => {
         const identity = await members(proof, user, selection ? 'write' : 'read', signal, undefined, selection)
         return !!identity?.operator && !!spaceProvider?.(unitId!, user)
-      }, execute: managementOptions.execute })
+      } })
     : undefined
   const readMemberSpaces = resolveMember && spaceProvider && unitId
       ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read', onModel?: (ticket: string) => void, onSchedule?: (stamp: string) => void) => {
@@ -408,14 +421,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         if (identity.schedule) onSchedule?.(identity.schedule)
         signal?.throwIfAborted()
         memberLifetime.signal.throwIfAborted()
-        const policy = spaceProvider(unitId, identity.userId)
-        if (!policy) throw new Error('Member space policy unavailable')
-        const notes = !!memberNotes()?.memberNotes
-        const engine = !!managementOptions.memberEngine
-        const scheduler = engine && managementOptions.memberScheduler === true && !!identity.schedule
-        const catalog = memberSpaces(published().map(r => r.package), policy, requested, seatServices(notes, engine, scheduler))
+        const catalog = catalogFor(identity.userId, !!identity.schedule, requested)
+        if (!catalog) throw new Error('Member space policy unavailable')
         return { version: config.version, unitId, userId: identity.userId, memberData: true,
-          memberMarket: !!market && !!identity.operator, memberNotes: notes, memberEngine: engine, memberScheduler: scheduler, ...catalog }
+          memberMarket: !!market && !!identity.operator, ...catalog }
       } : undefined
   const memberNotes = () => {
     const record = records.get('amadeus')
