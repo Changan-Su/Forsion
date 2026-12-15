@@ -12,6 +12,7 @@
  *
  * 用法(仅 Windows):node scripts/app-refs-windows.probe.cjs
  * --compile-only checks the native helper and resident worker lifecycle. It opens no windows.
+ * --hotkey-guards-only runs the C# foreground handoff with deterministic Win32 and clock substitutes.
  * --modifier-focus-only runs the handoff checks with only disposable WinForms windows.
  * Add --cold-control to compare the same WinForms checks without the resident worker.
  * Add --require-attached on a desktop whose foreground policy denies the direct route.
@@ -56,6 +57,37 @@ function loadBackend() {
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', src)(mod, mod.exports, require)
   return mod.exports
+}
+
+function checkHotkeyGuards(nativeTypes) {
+  const foreground = nativeTypes.match(/  static bool IsFront\([\s\S]*?(?=  static bool WaitFront\()/)[0]
+  const handoff = nativeTypes.match(/  static uint HotkeySourceThread\([\s\S]*?(?=  public static string Focus\()/)[0]
+  const methods = (foreground + handoff)
+    .replaceAll('DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()', 'clock')
+    .replaceAll('Thread.Sleep(', 'Sleep(')
+  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures', 'app-refs-windows-hotkey-guards.cs'), 'utf8')
+    .replace('  // PRODUCTION_HANDOFF_METHODS', methods)
+  const expected = {
+    attached: 'True|attached|1|1|1|80',
+    'newer-foreground': 'False|direct|1|0|0|-1',
+    'deadline-boundary': 'False|direct|1|1|1|-1',
+    'store-expiry': 'False|direct|1|1|1|-1',
+    'revealed-owner-changed': 'False|invalid-target|0|0|0|-1',
+  }
+  const script = [
+    "$ErrorActionPreference = 'Stop'", "Add-Type -TypeDefinition @'", fixture, "'@",
+    ...Object.keys(expected).map((name) => `[HotkeyGuards]::Run('${name}')`),
+  ].join('\n').replace(/\r?\n/g, '\r\n')
+  const output = execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true, timeout: 20_000 })
+  const actual = new Map(output.trim().split(/\r?\n/).map(line => {
+    const [name, ...fields] = line.split('|')
+    return [name, fields.join('|')]
+  }))
+  for (const [name, value] of Object.entries(expected)) {
+    const receipt = actual.get(name)
+    check(`mocked Win32 hotkey guard: ${name}`, receipt === value, { expected: value, actual: receipt })
+  }
 }
 
 // ── 和 main.ts 里那个 run 同款的选项(windowsHide、环境变量并进去、不经 shell);多记一份耗时和失败时的 stderr ──
@@ -396,11 +428,13 @@ async function checkElectronHandoff() {
       await app.evaluate(({ BrowserWindow }, url) => {
         BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)?.hide()
       }, win.url())
-      const earlier = await start('electron-earlier')
-      const source = await start('electron-source')
-      if (!(await until(() => observe(0).fg === source.hwnd, 6_000, 300))) {
-        throw new Error('The source fixture did not receive foreground; no hotkey event sent')
-      }
+      const candidates = [await start('electron-first'), await start('electron-second')]
+      const source = await until(() => {
+        const { fg } = observe(0)
+        return candidates.find(candidate => candidate.hwnd === fg)
+      }, 6_000, 150)
+      if (!source) throw new Error('Neither owned source fixture received foreground; no hotkey event sent')
+      const earlier = candidates.find(candidate => candidate !== source)
       const send = (source, title) => connection.socket.write(JSON.stringify({
         ev: { t: Date.now(), kind: 'hotkey', gesture: 'modPair', front: {
           pid: source.pid, windowId: source.hwnd, app: 'Forsion QA Reference',
@@ -446,7 +480,7 @@ async function main() {
   if (process.platform !== 'win32') { console.error('This probe requires Windows'); process.exit(2) }
   fs.mkdirSync(OUT, { recursive: true })
   const backend = loadBackend()
-  const { PS_NATIVE, PS_SHELL, parseWinFocus, parseWinInstalled, parseWinSnapshot, resolveWinView, buildWinIndex, canonWinId,
+  const { NATIVE_WINDOW_TYPES, PS_NATIVE, PS_SHELL, parseWinFocus, parseWinInstalled, parseWinSnapshot, resolveWinView, buildWinIndex, canonWinId,
     createWinAppRefs, focusWinWindowFromHotkey, createWinHotkeyActivation, unframe } = backend
   if (process.argv.includes('--hotkey-worker-parent-fixture') && process.send) {
     const resident = startResidentWorker(createWinHotkeyActivation, process.pid)
@@ -457,6 +491,12 @@ async function main() {
   const refs = createWinAppRefs({ ownPid: process.pid, run, fileIcon: async (p) => (fs.existsSync(p) ? 'data:probe' : null) })
   const ps = (script, req, timeoutMs) => run(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script.replace(/\r?\n/g, '\r\n')],
     { env: { FSN_APPREFS_IN: Buffer.from(JSON.stringify(req), 'utf8').toString('base64') }, timeoutMs })
+  if (process.argv.includes('--hotkey-guards-only') || process.argv.includes('--compile-only') ||
+      !(process.argv.includes('--modifier-electron') || process.argv.includes('--modifier-focus-only'))) {
+    checkHotkeyGuards(NATIVE_WINDOW_TYPES)
+    if (results.some((result) => !result.ok)) process.exitCode = 1
+    if (process.argv.includes('--hotkey-guards-only')) return
+  }
   if (process.argv.includes('--compile-only')) {
     const result = parseWinFocus(await ps(PS_NATIVE, { op: 'hotkey-focus', hwnd: 0, origin: 0 }, 20_000))
     if (!check('PowerShell compiles the Windows helper and rejects null window handles', result?.focused === false, result)) process.exitCode = 1

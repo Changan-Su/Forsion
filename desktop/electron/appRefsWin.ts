@@ -356,7 +356,10 @@ public static class FsnAppRefs {
   }
 
   static bool IsFront(IntPtr h) {
-    IntPtr fg = GetForegroundWindow();
+    return IsFront(h, GetForegroundWindow());
+  }
+
+  static bool IsFront(IntPtr h, IntPtr fg) {
     if (fg == IntPtr.Zero) return false;
     return fg == h || GetAncestor(fg, 3) == h;
   }
@@ -368,7 +371,7 @@ public static class FsnAppRefs {
 
   // A Store app can supply its content PID while ApplicationFrameHost owns the foreground HWND.
   static uint HotkeySourceThread(IntPtr source, uint pid, long deadline) {
-    if (GetForegroundWindow() != source || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > deadline) return 0;
+    if (GetForegroundWindow() != source || !HotkeyLeaseLive(deadline)) return 0;
     uint owner;
     uint thread = GetWindowThreadProcessId(source, out owner);
     if (thread == 0 || owner == pid) return thread;
@@ -381,16 +384,29 @@ public static class FsnAppRefs {
     };
     EnumChildWindows(source, findApp, IntPtr.Zero);
     GC.KeepAlive(findApp);
-    return matches && GetForegroundWindow() == source ? thread : 0;
+    return matches && GetForegroundWindow() == source && HotkeyLeaseLive(deadline) ? thread : 0;
   }
 
-  static bool ObserveHotkeyFocus(IntPtr target, IntPtr source, long deadline) {
-    for (int i = 0; i < 8; i++) {
-      if (IsFront(target)) return true;
-      if (GetForegroundWindow() != source || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > deadline) return false;
+  static bool HotkeyLeaseLive(long deadline) {
+    return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < deadline;
+  }
+
+  static bool IsOwnedHotkeyTarget(IntPtr target, uint pid) {
+    uint owner;
+    return GetAncestor(target, 2) == target && GetWindowThreadProcessId(target, out owner) != 0 && owner == pid;
+  }
+
+  enum HotkeyObservation { Focused, Unconfirmed, Stop }
+
+  static HotkeyObservation ObserveHotkeyFocus(IntPtr target, IntPtr source, long deadline) {
+    for (int i = 0; ; i++) {
+      IntPtr foreground = GetForegroundWindow();
+      if (IsFront(target, foreground)) return HotkeyObservation.Focused;
+      // A newer real foreground ends the handoff, even if the original source reappears before the retry.
+      if (!HotkeyLeaseLive(deadline) || (foreground != source && foreground != IntPtr.Zero)) return HotkeyObservation.Stop;
+      if (foreground == IntPtr.Zero || i == 8) return HotkeyObservation.Unconfirmed;
       Thread.Sleep(10);
     }
-    return IsFront(target);
   }
 
   public static bool FocusFromHotkey(long hwnd, int pid, long origin, int originPid, long deadline, out string step) {
@@ -399,12 +415,13 @@ public static class FsnAppRefs {
     uint targetPid;
     step = "invalid-target";
     if (hwnd <= 0 || origin <= 0 || pid <= 0 || originPid <= 0 || pid == originPid || target == source ||
-        GetAncestor(target, 2) != target || GetWindowThreadProcessId(target, out targetPid) == 0 || targetPid != (uint)pid)
+        !IsOwnedHotkeyTarget(target, (uint)pid))
       return false;
     if (IsFront(target)) { step = "already-front"; return true; }
     step = "source-changed";
     if (HotkeySourceThread(source, (uint)originPid, deadline) == 0) return false;
     if (IsIconic(target) || !IsWindowVisible(target)) {
+      if (!HotkeyLeaseLive(deadline)) return false;
       ShowWindowAsync(target, 4); // SW_SHOWNOACTIVATE: expose the actual target before requesting focus.
       for (int i = 0; i < 8 && (IsIconic(target) || !IsWindowVisible(target)); i++) {
         if (HotkeySourceThread(source, (uint)originPid, deadline) == 0) return false;
@@ -414,23 +431,27 @@ public static class FsnAppRefs {
     }
     uint sourceThread = HotkeySourceThread(source, (uint)originPid, deadline);
     if (sourceThread == 0) return false;
+    // A hidden window can disappear or be replaced while the asynchronous show is in flight.
+    if (!IsOwnedHotkeyTarget(target, (uint)pid)) { step = "invalid-target"; return false; }
+    if (GetForegroundWindow() != source || !HotkeyLeaseLive(deadline)) return false;
     step = "direct";
     SetForegroundWindow(target);
-    if (ObserveHotkeyFocus(target, source, deadline)) return true;
+    HotkeyObservation observation = ObserveHotkeyFocus(target, source, deadline);
+    if (observation != HotkeyObservation.Unconfirmed) return observation == HotkeyObservation.Focused;
     uint current = GetCurrentThreadId();
     FsnMessage msg;
     PeekMessageW(out msg, IntPtr.Zero, 0, 0, 0); // Create this worker's input queue.
     if (current != sourceThread && HotkeySourceThread(source, (uint)originPid, deadline) == sourceThread &&
-        AttachThreadInput(current, sourceThread, true)) {
+        HotkeyLeaseLive(deadline) && AttachThreadInput(current, sourceThread, true)) {
       try {
         if (HotkeySourceThread(source, (uint)originPid, deadline) == sourceThread &&
-            GetWindowThreadProcessId(target, out targetPid) != 0 && targetPid == (uint)pid) {
+            GetWindowThreadProcessId(target, out targetPid) != 0 && targetPid == (uint)pid && HotkeyLeaseLive(deadline)) {
           step = "attached";
           BringWindowToTop(target);
         }
       } finally { AttachThreadInput(current, sourceThread, false); }
     }
-    return ObserveHotkeyFocus(target, source, deadline);
+    return ObserveHotkeyFocus(target, source, deadline) == HotkeyObservation.Focused;
   }
 
   public static string Focus(long hwnd, int pid, int sourcePid) {
