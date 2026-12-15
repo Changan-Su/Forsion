@@ -13,10 +13,17 @@ const { fetchOffice } = require('./fetch-office.cjs');
 const { fetchGit } = require('./fetch-git.cjs');
 
 exports.default = async function beforeBuild(context) {
-  const productId = process.env.FORSION_PRODUCT || 'forsion';
-  const product = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'products', `${productId}.json`), 'utf8'));
-  if (!product.agentBackend) return true; // 本变体不捆后端 → 不拉内置运行时;true=保留默认依赖处理
   const platformName = context.platform.nodeName; // 'darwin' | 'win32' | 'linux'
+  // Vite has already copied the build host's public assets. Select fonts by
+  // package target, including desktop variants without an agent backend.
+  const { join } = require('node:path');
+  require('node:child_process').execFileSync(process.execPath, [
+    join(__dirname, 'gen-fonts.cjs'), '--desktop-target', platformName,
+    '--out', join(__dirname, '..', 'out', 'renderer', 'fonts'),
+  ], { stdio: 'inherit' });
+  const productId = process.env.FORSION_PRODUCT || 'forsion';
+  const product = JSON.parse(require('fs').readFileSync(join(__dirname, '..', 'products', `${productId}.json`), 'utf8'));
+  if (!product.agentBackend) return true; // 本变体不捆后端 → 不拉内置运行时;true=保留默认依赖处理
   const archName = context.arch;                   // 'x64' | 'arm64' | 'armv7l'
   if (platformName === 'darwin' && archName === 'arm64' && process.env.GITHUB_RUN_ID &&
       process.env.GITHUB_RUN_ATTEMPT && process.env.FORSION_PREPARED_MAC_RUNTIMES ===
