@@ -164,6 +164,14 @@ describe('addTodos', () => {
     expect(human.rows.map((x) => [x.cells.name, x.cells.date])).toEqual([['x'.repeat(200), '2026-12-24'], ['Wrap gifts', '2026-12-24']])
   })
 
+  it('carries an inbox reference into the task body once without accepting arbitrary markdown', async () => {
+    const sourceLink = '[View original letter](forsion://open?view=activity&letter=one)'
+    const input = { identity: 'inbox/one', items: [{ id:'one', label:'Mail', sourceLink }, { id:'two', label:'Bad', sourceLink:'![embed](url)' }] }
+    await addTodos(input)
+    await addTodos(input)
+    expect(human.rows.map(r => r.body)).toEqual([sourceLink, undefined])
+  })
+
   it('no items: success with nothing added and no write', async () => {
     expect(await addTodos({ identity: ID, items: [{ id: 'a', label: '   ' }] })).toEqual({ status: 'success', added: 0, kept: 0, target: { path: H, name: 'My calendar' } })
     expect(humanWrite).not.toHaveBeenCalled()

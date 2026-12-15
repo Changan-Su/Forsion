@@ -101,6 +101,7 @@ export interface ToolContext {
   chargeRunCost?: (cost: number) => void;
   runCostExceeded?: () => boolean;
   /** 本 run 激活的 Normal Agent 定义 slug(start_discussion 的「分身」据此取主 agent 人设;缺省=默认 agent)。 */
+  agentMailboxKey?: string;
   agentSlug?: string;
   /** 讨论 run 标记:start_discussion 起的后台群聊 run 内,start_discussion/wait_discussion 不可见(防递归)。 */
   inDiscussion?: boolean;

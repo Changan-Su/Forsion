@@ -56,3 +56,8 @@
 .act-discussion strong { display: inline-flex; align-items: center; gap: 6px; }
 .act-discussion time { margin-inline-start: 10px; }
 .act-discussion p { margin: 12px 0; line-height: 1.6; }
+.act-letter { display:flex; flex-direction:column; gap:12px; }
+.act-letter p { white-space:pre-wrap; }
+.act-letter input, .act-letter textarea { font:inherit; color:inherit; background:transparent; border:1px solid var(--border); border-radius:var(--radius-sm); padding:10px; }
+.act-letter textarea { min-height:100px; flex:1; resize:none; line-height:1.6; }
+.act-letter button { align-self:flex-end; }

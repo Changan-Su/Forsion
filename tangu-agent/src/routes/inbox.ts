@@ -16,6 +16,8 @@
  * `deliver_at IS NULL OR <= now` 过滤兜历史行——存量未到期定时消息按原时刻优雅日落,不提前冒出。
  * DELETE=软删,理由见 migrate.ts。
  */
+import { localMail } from '../services/agentMailbox.js';
+import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { Router } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { authMiddleware, AuthRequest } from '../core/http.js';
@@ -229,6 +231,28 @@ async function archiveExpired(userId: string, now: string): Promise<void> {
   );
 }
 
+// Local human inspection never changes an agent's receipts. Only the tool
+// running as that agent has the acknowledgement and archive operations.
+router.post('/agent/activity/mail', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? ''))
+    return res.status(403).json({ detail: 'local only' });
+  try {
+    const mail = await localMail(req.user!.userId);
+    const { op, recipient, id, title, body, nonce, archived, offset, plugin } = req.body || {};
+    if (op === 'directory') return res.json(await mail.directory());
+    if (op === 'list') return res.json(await mail.list(recipient, archived === true, offset));
+    if (op === 'read' && typeof id === 'string') return res.json(await mail.read(recipient, id));
+    if (op === 'send') {
+      if (plugin !== undefined && (typeof plugin !== 'string' || !/^[a-z0-9_.-]{1,80}$/i.test(plugin))) throw Error('invalid');
+      return res.json(await mail.send(recipient, plugin ? 'plugin:' + plugin : 'human', title, body, nonce));
+    }
+    return res.status(400).json({ detail: 'invalid' });
+  } catch (e) {
+    return res.status(400).json({ detail: e instanceof Error && e.message === 'limit' ? 'limit' : 'unavailable' });
+  }
+});
+
 router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   try {
@@ -256,6 +280,13 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
       `SELECT ${COLS} FROM inbox_messages WHERE ${where} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`,
       params,
     );
+    // A saved reference may have aged out of the first page. Keep all folder,
+    // visibility and owner predicates for the extra row.
+    const include = req.query.include;
+    if (!offset && typeof include === 'string' && include.length <= 160 && include && !rows.some(r => r.id === include)) {
+      const [letter] = await query<any[]>(`SELECT ${COLS} FROM inbox_messages WHERE ${where} AND id=? LIMIT 1`, [...params, include]);
+      if (letter) rows.push(letter);
+    }
     res.json({ messages: (rows || []).map(serialize) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'inbox list failed' });

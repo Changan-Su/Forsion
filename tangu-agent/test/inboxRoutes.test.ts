@@ -72,6 +72,12 @@ describe('/agent/inbox', () => {
     expect(messages.map((m: any) => m.id)).toEqual(['m6', 'm2', 'm1']);
   });
 
+  it('includes an older referenced letter only in its own visible folder', async () => {
+    const ids = async (id:string) => (await api('/agent/inbox?filter=all&limit=1&include='+id)).messages.map((m:any) => m.id);
+    expect(await ids('m1')).toEqual(['m6','m1']);
+    for (const id of ['m3','m4','m5','m6']) expect(await ids(id)).toEqual(['m6']);
+  });
+
   it('filter=unread', async () => {
     const { messages } = await api('/agent/inbox?filter=unread');
     expect(messages.map((m: any) => m.id)).toEqual(['m6', 'm1']);

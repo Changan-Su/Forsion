@@ -8,6 +8,7 @@ const letter = { id:'letter-1', sender_kind:'agent', sender_id:'muse', title:'�
 const cfg = { soloAgentSlug:'qin',agentSlug:'qin',execMode:'host',cwd:null }
 const session = {id:'dm-qin', title:'秦澈',agent_config:cfg,archived:false,model_id:'m1',projectless:true,updated_at:'2026-12-14 14:36:00',created_at:'2026-12-14 13:50:00'}
 const fixtures={agents:[{name:'秦澈',slug:'qin',createdBy:'user'},{name:'Muse',slug:'muse',createdBy:'system'}],sessions:[session,{...session,id:'dm-muse',title:'Muse',agent_config:{...cfg,soloAgentSlug:'muse',agentSlug:'muse'}}]}
+let tempVault, agedOut = false
 let reads=0, rejectNext=false, attempts=0, expansions=0
 function stubOverride({path:p,method,url}){
   if(p==='/agent/commands')return {custom:[{name:'reviewdraft',description:'Review draft'}]}
@@ -19,7 +20,14 @@ function stubOverride({path:p,method,url}){
       return sleep(400).then(()=>({__code:500,body:{detail:'rejected'}}))
     }
   }
-  if(p==='/agent/inbox')return {messages:url.searchParams.get('filter')==='archived'?[]:[letter]}
+  if(p==='/agent/inbox'){
+    if(url.searchParams.get('filter')==='archived')return {messages:[]}
+    if(!agedOut)return {messages:[letter]}
+    if(url.searchParams.get('offset')==='200')return {messages:[letter]}
+    const messages=Array.from({length:200},(_,i)=>({...letter,id:'recent-'+i,title:'Recent '+i,body:''}))
+    if(url.searchParams.get('include')===letter.id)messages.push(letter)
+    return {messages}
+  }
   if(p==='/agent/inbox/unread-count')return {count:letter.read_at?0:1,latestId:letter.id}
   if(p==='/agent/inbox/letter-1'&&method==='PATCH'){reads++;letter.read_at='2026-12-14 15:00:00';return {ok:true}}
   if(p==='/agent/sessions/dm-muse/config')return {agent_config:fixtures.sessions[1].agent_config}
@@ -29,6 +37,11 @@ function stubOverride({path:p,method,url}){
 }
 ;(async()=>{
   const ctx=await launch({tag:'activity',overrideHome:true,fixtures,stubOverride,beforeLaunch:({vault,projectDir})=>{
+    tempVault=vault
+    if (process.env.CHECK_LETTER_REFERENCE) fs.writeFileSync(path.join(vault,'研究项目.db'),JSON.stringify({
+      version:1,name:'研究项目',columns:[{id:'title',name:'主题',type:'text'}],rows:[],
+      views:[{id:'table',name:'表格',type:'table'}],
+    }))
     fs.writeFileSync(path.join(vault,'路径积分的离散化.md'),'## 从连续路径到时间切片\n\n固定起点和终点，将时间区间分成 N 个等长的小段。')
     cfg.cwd=fixtures.agents[0].libraryDir=projectDir
   }})
@@ -78,6 +91,34 @@ function stubOverride({path:p,method,url}){
     assert.equal(await win.locator('.lcl-preview [data-mode=split]').count(),1)
     await win.locator('.lcl-preview .act-item',{hasText:letter.title}).click()
     await win.waitForSelector('.lcl-preview .ibx-reader-title')
+    if (process.env.CHECK_LETTER_REFERENCE) {
+      const menu = '.lcl-preview [aria-label="引用与保存"]'
+      await click(menu)
+      await shot('save-menu')
+      const db = () => JSON.parse(fs.readFileSync(path.join(tempVault,'研究项目.db'),'utf8'))
+      await win.getByText('加入多维表 · 研究项目.db',{exact:true}).click()
+      await sleep(1000)
+      assert.equal(db().rows.length,1)
+      assert.equal(db().rows[0].cells.title,letter.title)
+      assert(db().rows[0].body.includes('forsion://open?view=activity&letter=letter-1'))
+      assert(!db().rows[0].body.includes('64 个切片'))
+      await click(menu)
+      await win.getByText('加入多维表 · 研究项目.db',{exact:true}).click()
+      await sleep(600)
+      assert.equal(db().rows.length,1)
+      await click(menu)
+      await win.getByText('另存为笔记',{exact:true}).click()
+      await sleep(1400)
+      const copy=fs.readFileSync(path.join(tempVault,letter.title+'.md'),'utf8')
+      assert(copy.includes(letter.body) && copy.includes('letter=letter-1'))
+      await shot('saved-note')
+      agedOut = true
+      await win.getByText('查看原信',{exact:true}).first().click({modifiers:['Meta']})
+      await win.waitForSelector('.ibx-reader-title:visible')
+      assert.equal(reads,1)
+      console.log('PASS reference, database CAS, deduplication, note and backlink')
+      return
+    }
     await win.locator('.lcl-preview .act-session',{hasText:session.title}).locator('button').click()
     assert.equal(await composer.inputValue(),draft)
     await click('.lcl-preview [data-mode=newTab]')

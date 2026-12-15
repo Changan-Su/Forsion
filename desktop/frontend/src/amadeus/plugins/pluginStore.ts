@@ -3186,9 +3186,22 @@ export const usePluginStore = create<PluginState>((set, get) => {
     ...(get().plugins.find((p) => p.id === pluginId)?.locked
       ? {
           inbox: {
-            post: async (msg: { title: string; body?: string }): Promise<string | null> => {
+            agentRecipients: async () => {
+              if (!ctxAlive() || !desktopActivityAvailable()) return []
+              const { mailRequest } = await import('../../stores/agentMail')
+              const boxes = await mailRequest<{ slug:string; key:string }[]>({ op:'directory' })
+              return ctxAlive() ? boxes.map(({ slug, key }) => ({ slug, key })) : []
+            },
+            post: async (msg: { title: string; body?: string; agentRecipient?: string; idempotencyKey?: string }): Promise<string | null> => {
               if (!ctxAlive() || !msg?.title) return null
               try {
+                if (msg.agentRecipient !== undefined) {
+                  if (!desktopActivityAvailable() || !msg.agentRecipient) return null
+                  const { postAgentLetter } = await import('../../stores/agentMail')
+                  if (!ctxAlive() || !/^[a-f0-9]{64}$/.test(msg.agentRecipient)) return null
+                  return await postAgentLetter(msg.agentRecipient, String(msg.title), String(msg.body ?? ''),
+                    msg.idempotencyKey ?? crypto.randomUUID(), pluginId)
+                }
                 const r = await postInboxMessage(homeTarget(), { title: String(msg.title), body: String(msg.body ?? ''), sender_id: `plugin:${pluginId}` })
                 void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
                 return r?.id ?? null

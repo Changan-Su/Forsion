@@ -65,7 +65,7 @@ export const CODING_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'browser_task', 'browser_tabs', 'web_search', 'web_fetch',
   'amadeus_list_notes', 'amadeus_list_calendars', 'amadeus_list_events',
   'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event',
-  'inbox_send', 'display_file', 'read_session', 'search_sessions', 'read_document',
+  'inbox_send', 'agent_mail', 'display_file', 'read_session', 'search_sessions', 'read_document',
   'remember', 'log_event', 'read_log', 'read_computer_history',
   // 10-04 起 manage_harness 在 work 面常驻;coding 面保持按需(与此前逐字节一致):同一份取证里 log_event 被反射式调了 80 次,
   // 且默认 agent 在 coding 预设下不注入工作笔记段(人格抑制),常驻一个写它的工具只会带偏任务。

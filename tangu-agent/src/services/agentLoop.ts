@@ -2078,6 +2078,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     else delete agentConfig.maxIterations;
   }
   const sessionMaxIterations: number | null = agentConfig.maxIterations ?? null;
+  // Capture before loading the persona. Tool execution checks this exact directory again.
+  const mailSlug = agentConfig.agentSlug || DEFAULT_AGENT_SLUG;
+  const agentMailboxKey = profile.capabilities.hostExec && !inlineMemberDef && runCategory(input) === 'local' && !remote
+    ? await import('./agentMailbox.js').then(m => m.mailboxKey(userId, mailSlug)).catch(() => undefined)
+    : undefined;
   const { activeAgentSlug, memScopeSlug, profile: agentProfile, agentApprovalMode, agentReadFailed, engine: agentEngine } = await applyAgentActivation(
     agentConfig,
     userId,
@@ -3214,6 +3219,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         subAgentGrants: agentConfig.delegatedFrom ? new Set<string>(agentConfig.subAgentGrants || []) : undefined,
         subAgentDelegator: agentConfig.delegatedBy,
         agentSlug: activeAgentSlug,
+        agentMailboxKey: !agentReadFailed && mailSlug === activeAgentSlug ? agentMailboxKey : undefined,
         amadeusVault, amadeusWork,
         standIn, // 分身的权限域(工具面 / 读写根 / 委派 / 画像),子代理随 ctx 继承
         thinkingLevel,
