@@ -8,7 +8,7 @@ registerMessages({
   "startupAppearance.default": { zh: "默认", en: "Default" },
   "startupAppearance.scene.crane": { zh: "默认 · 扶桑", en: "Default · Fusang" },
   "startupAppearance.scene.treeShadow": { zh: "树影", en: "Tree shadow" },
-  "startupAppearance.scene.savedTreeShadow": { zh: "树影（原有设置）", en: "Tree shadow (previous setting)" },
+  "startupAppearance.scene.savedTreeShadow": { zh: "已保存的树影", en: "Saved tree shadow" },
   "startupAppearance.reviewSavedScene": { zh: "默认开屏已更新为「扶桑」。可在设置中切换到扶桑或保留树影。", en: "Fusang is the new default startup artwork. Choose Fusang or keep Tree shadow in Settings." },
   "startupAppearance.reviewAction": { zh: "开屏设置", en: "Startup settings" },
   "startupAppearance.scene.classic": { zh: "经典图标", en: "Classic logo" },
