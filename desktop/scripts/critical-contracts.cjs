@@ -31,10 +31,12 @@ const suites = {
     'src/contracts/intelligentUiCatalog.test.ts', 'src/tools/webSources.test.ts',
     'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
     'src/contracts/intelligentUiSnapshot.test.ts',
+    'src/tools/builtin/pluginSandbox.test.ts',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',

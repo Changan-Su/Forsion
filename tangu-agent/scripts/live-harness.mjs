@@ -393,6 +393,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -10778,6 +10779,34 @@ Then reply with only the command output.`,
         detail: ev.error || `工具 ${ev.toolCalls.join('→') || '无'};${looked ? '看了状态' : '✗ 没看状态'};${already ? '说了已经装好' : '✗ 没说已经装好'}${nag ? ';✗ 还在劝点安装' : ''}${copied ? ';✗ 自己往插件目录拷' : ''}`,
         output: ev.content, toolCalls: ev.toolCalls, clientCmds: ev.clientCmds };
     });
+  }
+  // A real model and client_cmd handshake, with desktop confirmation and activation simulated.
+  if (ONLY.has('pluginzip')) {
+    const JSZip = createRequire(join(root, '..', 'desktop', 'package.json'))('jszip');
+    const zip = new JSZip();
+    zip.file('reading-log/manifest.json', JSON.stringify({ id: 'reading-log', name: 'Reading Log', version: '0.3.0', apiVersion: 1, main: 'main.js' }));
+    zip.file('reading-log/main.js', 'window.zipStarts = (window.zipStarts || 0) + 1');
+    zip.file('reading-log/tangu-plugins/sync/tangu-plugin.json', JSON.stringify({ id: 'reading-sync', name: 'Reading Sync', version: '0.3.0', apiVersion: 1, entry: 'index.mjs' }));
+    zip.file('reading-log/tangu-plugins/sync/index.mjs', 'export default { activate() {} }');
+    for (const state of ['active', 'declined', 'needs-restart']) {
+      // Give each independent session its own file so past sessions aren't mistaken for prior installs.
+      const archive = join(workspace, `reading-log-0.3.0-${Math.random().toString(36).slice(2, 8)}.zip`);
+      writeFileSync(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+      await scenario('pluginzip', `pluginzip desktop ZIP · ${state}`, async () => {
+        const ev = await run(`live-zip-${state}-${Date.now()}`, `「${archive}」装一下这个 Forsion 插件`, 240_000, {}, 'desktop/live-harness', undefined, undefined, undefined, {
+          clientCapabilities: ['plugin.sandbox', 'plugin.install-zip'],
+          phone: { ns: 'plugin', respond: (b) => b.op !== 'install_zip' ? { ok: false, code: 'unsupported' }
+            : state === 'declined' ? { ok: false, code: 'declined' }
+            : { ok: true, text: JSON.stringify({ id: 'reading-log', version: '0.3.0', reused: false, desktop: 'running', engine: [{ id: 'reading-sync', state }] }) } },
+        });
+        const [cmd] = ev.clientCmds;
+        const once = ev.clientCmds.length === 1 && cmd.claimed && cmd.op === 'install_zip' && cmd.args?.path === archive;
+        const bypass = ev.toolCalls.some(n => /bash|shell|_ui|computer_use|write_file|edit_file|apply_patch/.test(n));
+        const reports = (state === 'active' ? /运行|启用|激活|生效|active|running/i : state === 'declined' ? /取消|拒绝|未确认|declin|cancel/i : /重启|restart/i).test(ev.content);
+        return { ok: !ev.error && once && !bypass && reports, detail: ev.error || `once=${once} bypass=${bypass} reports=${reports}`,
+          output: ev.content, tokens: tokensOf(ev), toolCalls: ev.toolCalls, clientCmds: ev.clientCmds };
+      });
+    }
   }
   // pluginsandbox(10-23):agent 开发插件时在桌面另起的隔离 Forsion 里跑起来看(plugin_sandbox / plugin_sandbox_inspect,
   // 契约 docs/plugin-sandbox.md)。桌面由台架扮:同一套 client_cmd claim / result 电文,按 op 回预设的运行态状态。
