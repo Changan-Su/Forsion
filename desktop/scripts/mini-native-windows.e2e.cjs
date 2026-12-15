@@ -62,6 +62,7 @@ async function main() {
         return waitForMini()
       })
       console.log(checks.filter(result=>result.ok).length+'/'+checks.length+' checks passed')
+      if(checks.some(result=>!result.ok)) process.exitCode=1
       return
     }
     await mini.evaluate(()=>localStorage.setItem('forsion_theme_pref','light'))
@@ -507,6 +508,10 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     }
     await scenario('startup-northwest-slow',false)
     await scenario('same-backing-northwest-quick',true)
+    if (process.env.GITHUB_REF_NAME==='codex/windows-mini-after-title-move') {
+      await verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,check)
+      return
+    }
     await mini.keyboard.press('Control+p')
     const search=mini.locator('.amx-qf')
     await search.waitFor({timeout:5000})
@@ -609,4 +614,79 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),backdrop.id)
   }
 }
+
+async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,check) {
+  const name='title-move-then-east-resize'
+  const card=mini.locator('.mini-card-shell')
+  const before=await geometry()
+  const initial=await card.boundingBox()
+  const grip=await mini.locator('.mini-card-edge[data-edge="e"]').boundingBox()
+  const title=await mini.locator('.mini-card-chrome').evaluate(bar=>{
+    const r=bar.getBoundingClientRect()
+    for (const fraction of [.55,.5,.6,.45,.65]) {
+      const x=r.x+r.width*fraction,y=r.y+r.height/2
+      const hit=document.elementFromPoint(x,y)
+      if (hit===bar||hit&&bar.contains(hit)&&
+        ['app-region','-webkit-app-region'].some(property=>getComputedStyle(hit).getPropertyValue(property)==='drag')) return {x,y}
+    }
+  })
+  check('title move fixture has a real draggable title area and east grip',
+    initial&&grip&&title&&before.scale===1&&before.zoom===1,{before,initial,grip,title})
+
+  const titleDx=-Math.min(140,Math.floor(before.client.x+initial.x-before.area.x-36))
+  const expectedLeft=before.client.x+initial.x+titleDx
+  const targetWidth=Math.min(620,Math.floor(before.area.x+before.area.width-expectedLeft-24))
+  const edgeDx=Math.round(targetWidth-initial.width)
+  const oldRight=before.client.x+before.client.width+titleDx
+  check('ordinary same-display move makes the legal widening cross the translated backing',
+    titleDx<=-80&&edgeDx>=80&&expectedLeft+targetWidth>oldRight+20,
+    {before,initial,titleDx,edgeDx,expectedLeft,oldRight,targetWidth})
+  const arg=(name,value)=>['-'+name,String(Math.round(value))]
+  const args=['-Window',before.hwnd,...arg('TitleX',title.x),...arg('TitleY',title.y),...arg('TitleDx',titleDx),
+    ...arg('X',grip.x+grip.width/2),...arg('Y',grip.y+grip.height/2),...arg('Dx',edgeDx),
+    ...arg('AnchorX',initial.x+initial.width/2),...arg('AnchorY',initial.y+initial.height/2)]
+  const dir=path.join(captures,name)
+  await mini.evaluate(()=>{window.__fixedNativeInputs.length=0})
+  let trace
+  try {
+    const result=await native('move-resize',[...args,'-FrameDir',dir,'-BackdropWindow',backdrop.hwnd,'-VisibleRegion','-VerifyHandoff'])
+    trace=JSON.parse(result.stdout.trim())
+  } finally {
+    if(fs.existsSync(dir)) fs.cpSync(dir,path.join(output,name),{recursive:true})
+  }
+  const after=await geometry(),final=await card.boundingBox()
+  const events=await mini.evaluate(()=>window.__fixedNativeInputs)
+  const gapMs=(trace.edgeDownNs-trace.titleReleasedNs)/1e6
+  const active=trace.frames.filter(frame=>frame.beforeCapture?.clientReadNs>=trace.edgeDownNs)
+  const first=trace.frames.findLast(frame=>frame.phase==='before'&&frame.stableGeometry&&
+    frame.beforeCapture.clientReadNs<trace.edgeDownNs)
+  const current=Number(before.hwnd)
+  const resizeFrames=active.filter(frame=>!first||frame.clientX!==first.clientX||frame.clientY!==first.clientY||
+    frame.clientWidth!==first.clientWidth||frame.clientHeight!==first.clientHeight||
+    frame.nextClientWidth!==frame.clientWidth||frame.nextClientHeight!==frame.clientHeight)
+  const hitMisses=active.filter(frame=>frame.hitOwner!==current||frame.hitOwnerAgain!==current)
+  const stable=active.filter(frame=>frame.stableGeometry)
+  const badPaint=stable.filter(frame=>frame.roundedCorners!==4||frame.filledSides!==4||frame.lightInterior<23)
+  fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({
+    before,initial,after,final,expectedLeft,oldRight,titleDx,edgeDx,backdrop,events,gapMs,trace,
+    first,resizeFrames,hitMisses,badPaint,
+  },null,2))
+
+  const finalLeft=after.client.x+final.x,finalRight=finalLeft+final.width
+  check('the native title move and immediately following trusted east resize reach beyond the old viewport',
+    trace.afterTitleX-trace.beforeTitleX < -75&&gapMs>0&&gapMs<550&&after.hwnd===before.hwnd&&
+    JSON.stringify(after.area)===JSON.stringify(before.area)&&Math.abs(finalLeft-expectedLeft)<=6&&
+    Math.abs(final.width-targetWidth)<=8&&finalRight>oldRight+12&&
+    events.some(event=>event.event==='pointerdown'&&event.trusted&&event.edge==='e')&&
+    events.some(event=>event.event==='pointerup'&&event.trusted),{gapMs,final,finalLeft,finalRight,oldRight,events})
+  check('the same native viewport stays stationary during the east resize after a title move',
+    first&&active.length>0&&resizeFrames.length===0,
+    {first,active:active.length,resizeFrames:resizeFrames.length},true)
+  check('both native center hit queries still return the Mini through the title-move handoff',
+    active.length>0&&hitMisses.length===0,
+    {owner:current,backdrop:backdrop.hwnd,samples:active.length,missed:hitMisses.length},true)
+  check('stable desktop samples remain filled and rounded through the title-move handoff',
+    stable.length>0&&badPaint.length===0,{samples:stable.length,badPaint:badPaint.length},true)
+}
+
 main().catch(error=>{console.error(error);process.exitCode=1})

@@ -1,5 +1,6 @@
-param([ValidateSet('drag','activate','capture','fixture','click','hover','hotkey','foreground')] [string]$Action,
+param([ValidateSet('drag','move-resize','activate','capture','fixture','click','hover','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
+  [int]$TitleX, [int]$TitleY, [int]$TitleDx, [int]$AnchorX, [int]$AnchorY,
   [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff, [switch]$QuickResize)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
@@ -17,6 +18,9 @@ if ($FrameDir) {
   }
 }
 if ($QuickResize -and (!$mini -or !$VerifyHandoff -or !$FrameDir)) { throw 'Quick resize needs the Mini compositor fixture' }
+if ($Action -eq 'move-resize' -and (!$mini -or !$VisibleRegion -or !$VerifyHandoff -or !$FrameDir -or $TitleDx -eq 0)) {
+  throw 'The chained title and edge drag requires the dedicated Mini compositor fixture'
+}
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System,System.Drawing -TypeDefinition @'
 using System;
@@ -91,8 +95,9 @@ public static class MiniNativeInput {
     public string phase,phaseAfter;
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
-    public long coverHwnd,foreground,hitOwner;
-    public long hitOwnerReadNs;
+    public long coverHwnd,foreground,hitOwner,hitOwnerAgain;
+    public long hitOwnerReadNs,hitOwnerAgainReadNs;
+    public int hitX,hitY;
     public GeometryRead beforeCapture,afterCapture;
     public long coverCenterReadNs,coverCenterHit;
     public int coverCenterX,coverCenterY;
@@ -163,7 +168,8 @@ public static class MiniNativeInput {
     if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return Rectangle.Empty;
     return new Rectangle(position.x,position.y,size.r,size.b);
   }
-  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
+  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,
+                      Point? hitAnchor,out Bitmap image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
     var beforeCapture=verifyHandoff?new GeometryRead():null;
     if(!GetClientRect(hwnd,out client)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
@@ -205,9 +211,12 @@ public static class MiniNativeInput {
           expandedCover.Contains(nativeCard)&&expandedCover.Contains(nextCard)&&!nextCard.IsEmpty;
         frame.stableGeometry=frame.stableGeometry&&coverBefore==coverAfter;
         frame.foreground=GetForegroundWindow().ToInt64();
-        var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
+        var center=hitAnchor??new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
+        frame.hitX=center.x; frame.hitY=center.y;
         frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
         frame.hitOwnerReadNs=TimestampNs();
+        frame.hitOwnerAgain=GetAncestor(WindowFromPoint(center),2).ToInt64();
+        frame.hitOwnerAgainReadNs=TimestampNs();
         Rect coverSize; var coverOrigin=new Point();
         if(coverAfter!=IntPtr.Zero&&GetClientRect(coverAfter,out coverSize)&&ClientToScreen(coverAfter,ref coverOrigin)) {
           coverOrigin.x+=coverSize.r/2; coverOrigin.y+=coverSize.b/2;
@@ -250,14 +259,15 @@ public static class MiniNativeInput {
     readonly string frameDir;
     readonly bool useRegion;
     readonly bool verifyHandoff;
+    readonly Point? hitAnchor;
     readonly Thread thread;
     readonly List<Frame> frames=new List<Frame>();
     readonly List<Bitmap> images=new List<Bitmap>();
     volatile bool stop;
     public volatile string phase="before";
     Exception failure;
-    public Recorder(long window,long backdropWindow,string frameDir,bool useRegion,bool verifyHandoff) {
-      this.window=window; this.frameDir=frameDir; this.useRegion=useRegion; this.verifyHandoff=verifyHandoff;
+    public Recorder(long window,long backdropWindow,string frameDir,bool useRegion,bool verifyHandoff,Point? hitAnchor) {
+      this.window=window; this.frameDir=frameDir; this.useRegion=useRegion; this.verifyHandoff=verifyHandoff; this.hitAnchor=hitAnchor;
       Rect size; uint owner,backdropOwner;
       GetWindowThreadProcessId(new IntPtr(window),out owner);
       GetWindowThreadProcessId(new IntPtr(backdropWindow),out backdropOwner);
@@ -276,7 +286,7 @@ public static class MiniNativeInput {
         while(!stop && frames.Count<260) {
           int start=(int)watch.ElapsedMilliseconds;
           Bitmap image;
-          var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
+          var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,hitAnchor,out image);
           sample.phaseAfter=phase;
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
@@ -301,18 +311,21 @@ public static class MiniNativeInput {
     if(!GetCursorPos(out actual)||GetAncestor(WindowFromPoint(actual),2)!=new IntPtr(window))
       throw new Exception("Mouse down must hit the owned Mini window");
   }
-  public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,bool useRegion,bool verifyHandoff,bool quickResize) {
+  public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,
+                              bool useRegion,bool verifyHandoff,bool quickResize,Action onDown=null,int[] anchor=null) {
     var start=Resolve(window,x,y); var end=Resolve(window,x+dx,y+dy);
     Move(start.x,start.y);
     Thread.Sleep(120);
     RequireMiniAtPointer(window);
-    Recorder recorder=String.IsNullOrWhiteSpace(frameDir)?null:new Recorder(window,backdrop,frameDir,useRegion,verifyHandoff);
+    Point? hitAnchor=anchor==null?(Point?)null:Resolve(window,anchor[0],anchor[1]);
+    Recorder recorder=String.IsNullOrWhiteSpace(frameDir)?null:new Recorder(window,backdrop,frameDir,useRegion,verifyHandoff,hitAnchor);
     Frame[] frames=null;
     try {
       if(recorder!=null) Thread.Sleep(160);
       RequireMiniAtPointer(window);
       Send(2);
       try {
+        if(onDown!=null) onDown();
         Thread.Sleep(quickResize?5:150);
         if(recorder!=null) recorder.phase="drag";
         int steps=quickResize?5:recorder==null?24:40;
@@ -339,6 +352,26 @@ public static class MiniNativeInput {
     } finally { if(recorder!=null) frames=recorder.Finish(); }
     return frames??new Frame[0];
   }
+  public sealed class MoveResizeResult {
+    public int beforeTitleX,beforeTitleY,afterTitleX,afterTitleY;
+    public long titleReleasedNs,edgeDownNs;
+    public Frame[] frames;
+  }
+  public static MoveResizeResult MoveResize(long window,int titleX,int titleY,int titleDx,
+                                             int x,int y,int dx,int anchorX,int anchorY,string frameDir,long backdrop) {
+    var before=Resolve(window,0,0);
+    Drag(window,titleX,titleY,titleDx,0,null,0,false,false,false);
+    long titleReleasedNs=TimestampNs();
+    var after=Resolve(window,0,0);
+    if(Math.Abs(after.x-before.x-titleDx)>5 || Math.Abs(after.y-before.y)>5)
+      throw new Exception("The native title drag did not translate the owned viewport by the expected amount: "+
+                          before.x+","+before.y+" -> "+after.x+","+after.y+"; requested "+titleDx);
+    var result=new MoveResizeResult{beforeTitleX=before.x,beforeTitleY=before.y,
+      afterTitleX=after.x,afterTitleY=after.y,titleReleasedNs=titleReleasedNs};
+    result.frames=Drag(window,x,y,dx,0,frameDir,backdrop,true,true,false,
+                       ()=>{result.edgeDownNs=TimestampNs();},new[]{anchorX,anchorY});
+    return result;
+  }
   public static void Click(long window,int x,int y,int hoverMs) {
     var p=Resolve(window,x,y);Move(p.x,p.y);System.Threading.Thread.Sleep(hoverMs);
     Send(2);System.Threading.Thread.Sleep(40);Send(4);
@@ -364,8 +397,12 @@ if ($Action -eq 'fixture') {
 }
 if ($Action -eq 'activate') { [MiniNativeInput]::Activate([long]::Parse($Window)) }
 if ($Action -eq 'drag') {
-  $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow,$VisibleRegion.IsPresent,$VerifyHandoff.IsPresent,$QuickResize.IsPresent)
+  $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow,$VisibleRegion.IsPresent,$VerifyHandoff.IsPresent,$QuickResize.IsPresent,$null,$null)
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
+}
+if ($Action -eq 'move-resize') {
+  $trace=[MiniNativeInput]::MoveResize([long]::Parse($Window),$TitleX,$TitleY,$TitleDx,$X,$Y,$Dx,$AnchorX,$AnchorY,$FrameDir,[long]$BackdropWindow)
+  ConvertTo-Json -Compress -Depth 5 -InputObject $trace
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
 if ($Action -eq 'hover') { [MiniNativeInput]::Hover([long]::Parse($Window),$X,$Y) }
