@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { promises as fs } from 'node:fs';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
 import { mkdtempSync, readdirSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -103,7 +104,19 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
   });
   it('offers review for an existing installation and never writes a copy without confirmation', async () => {
     rmSync(join(home,'agents','.persona-v2'));
-    expect((await personaPlan())?.items).toEqual([]);
+    expect(await personaPlan()).toBeNull();
+    expect((await send('GET','persona-migration')).data).toEqual({plan:null});
+    expect(existsSync(join(home,'agents','.persona-v2'))).toBe(false);
+    const avatar = file('aria','Library/avatar.jpg');
+    const photo = readFileSync(avatar);
+    writeFileSync(avatar,'changed portrait only');
+    expect((await personaPlan())?.items.map(i=>i.changed)).toEqual([['avatar']]);
+    writeFileSync(avatar,photo);
+    const soul = read('aria','SOUL.md');
+    writeFileSync(file('aria','SOUL.md'),'changed personality only');
+    expect((await personaPlan())?.items.map(i=>i.changed)).toEqual([['soul']]);
+    writeFileSync(file('aria','SOUL.md'),soul);
+    expect(await personaPlan()).toBeNull();
     await saveAgent({slug:'aria-personal',name:'Taken',systemPrompt:'original'});
     await saveAgent({slug:'aria',name:'Skiff',nameZh:'小舟',nameEn:'Skiff',systemPrompt:'Custom',soul:'My personality',enabledSkillIds:['local:mine'],approvalMode:'readonly'});
     await writeAgentsMeta({defaultSlug:'aria'});
@@ -345,6 +358,96 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     const retry = (await personaPlan())!;
     expect(retry.items.map(c=>c.slug)).toEqual(['recita']);
     await confirmPersonas(retry.token,retry.items);
+  });
+
+  it('keeps the original owner, references, memory and plugin files when replacing only the identity', async () => {
+    const { resolveRunIdentity,ensureStandIn } = await import('../src/agents/standIn.js');
+    const channel = {kind:'wecom',multiPeer:true,accountId:'local',peerId:'keep'};
+    const peer = await resolveRunIdentity('aria',channel);
+    if (peer.kind !== 'standin') throw new Error('missing peer');
+    await ensureStandIn(peer);
+    writeFileSync(file(peer.slug,'MEMORY.md'),'peer');
+    await saveAgent({slug:'aria',name:'Skiff',nameZh:'小舟',systemPrompt:'personal',soul:'personal soul',model:'mine',enabledSkillIds:['mine'],enabledMcpServers:['local']});
+    writeFileSync(file('aria','Library/avatar.jpg'),'my portrait');
+    writeFileSync(file('aria','MEMORY.md'),'stay');
+    writeFileSync(file('aria','Library/research.md'),'library');
+    mkdirSync(file('aria','plugins'),{recursive:true});
+    writeFileSync(file('aria','plugins/private.json'),'{"local":true}');
+    await writeAgentsMeta({defaultSlug:'aria'});
+    const chat = (await post('/agent/solo/agent/aria/open')).body.session.id;
+    const cfg = (await row(chat)).agent_config;
+    await saveTeam({slug:'keep',name:'Keep',members:[{slug:'aria'},{slug:'xyra'}],lead:'aria'});
+    const plan = (await personaPlan())!;
+    expect(plan.supportsInPlace).toBe(true);
+    expect(plan.items[0].changed).toEqual(expect.arrayContaining(['name','systemPrompt','soul','avatar']));
+    const direct = {slug:'aria',id:'aria',memory:true,skills:true,inPlace:true};
+    for (const patch of [{inPlace:undefined},{id:'aria-copy'},{memory:false},{skills:false},{inPlace:'yes'}]) {
+      expect((await send('POST','persona-migration',{token:plan.token,choices:[{...direct,...patch}]})).status).toBe(409);
+    }
+    expect(read('aria','SOUL.md')).toBe('personal soul');
+    expect((await send('POST','persona-migration',{token:plan.token,choices:[direct]})).data).toEqual({ok:true,moved:{}});
+    const stock = builtinAgentDef('aria')!;
+    expect(await getAgent('aria')).toMatchObject({name:stock.name,systemPrompt:stock.systemPrompt,soul:stock.soul,
+      model:'mine',enabledSkillIds:['mine'],enabledMcpServers:['local']});
+    expect(existsSync(file(plan.items[0].id,'config.toml'))).toBe(false);
+    expect(read('aria','MEMORY.md')).toBe('stay');
+    expect(read('aria','Library/research.md')).toBe('library');
+    expect(read('aria','plugins/private.json')).toBe('{"local":true}');
+    expect((await resolveRunIdentity('aria',channel)).slug).toBe(peer.slug);
+    expect(read(peer.slug,'MEMORY.md')).toBe('peer');
+    expect((await row(chat)).agent_config).toEqual(cfg);
+    expect((await getTeam('keep'))?.lead).toBe('aria');
+    expect(readAgentsMeta().defaultSlug).toBe('aria');
+    expect(await personaPlan()).toBeNull();
+    await expect(confirmPersonas(plan.token,[direct])).rejects.toThrow();
+  });
+
+  it('resumes before config publication without undoing settings or breaking old journal readers', async () => {
+    await saveAgent({slug:'recita',name:'Before',systemPrompt:'custom',approvalMode:'full-auto'});
+    const plan = (await personaPlan())!;
+    const direct = {slug:'recita',id:'recita',memory:true,skills:true,inPlace:true};
+    const config = file('recita','config.toml');
+    const rename = fs.rename.bind(fs);
+    const fault = vi.spyOn(fs,'rename').mockImplementation(async (src,dst) => {
+      if (String(dst) === config) throw new Error('stop before config');
+      return rename(src,dst);
+    });
+    try { await expect(confirmPersonas(plan.token,[direct])).rejects.toThrow('stop before config'); }
+    finally { fault.mockRestore(); }
+    expect(existsSync(join(home,'agents','.persona-migration.json'))).toBe(false);
+    expect(existsSync(join(home,'agents','.persona-update-v3.json'))).toBe(true);
+    const pending = (await personaPlan())!;
+    expect(pending.resume).toBe(true);
+    await saveAgent({slug:'recita',name:'Before',systemPrompt:'custom',approvalMode:'readonly',model:'after-interruption'});
+    await confirmPersonas(pending.token,pending.items);
+    expect(await getAgent('recita')).toMatchObject({approvalMode:'readonly',model:'after-interruption',systemPrompt:builtinAgentDef('recita')!.systemPrompt});
+    expect(await personaPlan()).toBeNull();
+  });
+
+  it('locks the direct choice across interruption in a mixed batch and preserves shared memory', async () => {
+    await saveAgent({slug:'xyra',name:'Root',systemPrompt:'custom'});
+    await saveAgent({slug:'recita',name:'Writer',systemPrompt:'private',shareDefaultMemory:true});
+    writeFileSync(file('xyra','MEMORY.md'),'shared');
+    const plan = (await personaPlan())!;
+    const direct = {slug:'recita',id:'recita',memory:true,skills:true,inPlace:true};
+    const copy = plan.items.find(c=>c.slug==='xyra')!;
+    await expect(confirmPersonas(plan.token,[{...copy,memory:false},direct])).rejects.toThrow();
+    const chat = (await post('/agent/solo/agent/xyra/open')).body.session.id;
+    await query("INSERT INTO chat_messages (id,session_id,role,agent_slug) VALUES ('mixed',?,'assistant','xyra')",[chat]);
+    await query("CREATE TRIGGER interrupt_mixed BEFORE UPDATE ON chat_messages BEGIN SELECT RAISE(ABORT, 'interrupt'); END");
+    try { await expect(confirmPersonas(plan.token,[copy,direct])).rejects.toThrow(); }
+    finally { await query('DROP TRIGGER interrupt_mixed'); }
+    const pending = (await personaPlan())!;
+    expect(pending.resume).toBe(true);
+    await expect(confirmPersonas(pending.token,plan.items)).rejects.toThrow();
+    writeFileSync(file('recita','Library/after.md'),'kept');
+    const moved = await confirmPersonas(pending.token,pending.items);
+    expect(moved.recita).toBeUndefined();
+    expect(moved.xyra).toContain(chat);
+    expect(read('recita','Library/after.md')).toBe('kept');
+    expect((await getAgent('recita'))?.shareDefaultMemory).toBe(true);
+    expect(read('xyra','MEMORY.md')).toBe('shared');
+    expect(await personaPlan()).toBeNull();
   });
 
   it('stops before moving a directory when a team cannot be read', async () => {
