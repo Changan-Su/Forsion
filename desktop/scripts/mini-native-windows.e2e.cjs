@@ -508,7 +508,7 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     }
     await scenario('startup-northwest-slow',false)
     await scenario('same-backing-northwest-quick',true)
-    if (process.env.GITHUB_REF_NAME==='codex/qa-23-title-move-settle') {
+    if (process.env.GITHUB_REF_NAME==='codex/qa-23-title-rebase-candidate') {
       await verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,check)
       return
     }
@@ -695,6 +695,7 @@ async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,
   const first=trace.frames.findLast(frame=>frame.phase==='before'&&frame.stableGeometry&&
     frame.beforeCapture.clientReadNs<trace.edgeDownNs)
   const current=Number(before.hwnd)
+  const beforeEast=trace.frames.filter(frame=>frame.beforeCapture?.clientReadNs<trace.edgeDownNs)
   const resizeFrames=active.filter(frame=>!first||frame.clientX!==first.clientX||frame.clientY!==first.clientY||
     frame.clientWidth!==first.clientWidth||frame.clientHeight!==first.clientHeight||
     frame.nextClientWidth!==frame.clientWidth||frame.nextClientHeight!==frame.clientHeight)
@@ -704,10 +705,10 @@ async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,
   const unstable=active.filter(frame=>!frame.stableGeometry)
   const unstablePaint=unstable.filter(frame=>frame.roundedCorners!==4||frame.filledSides!==4||frame.lightInterior<23)
   fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({
-    product:'d1b3f8a6de406d9a3ccb99631a0ac67182993572',
+    product:'0484c416d9394ac0f7971639c46df57e186f563e',
     before,initial,after,final,expectedLeft,measuredLeft,oldRight,actualBackingRight,titleDx,titleDy,titleDxActual,titleDyActual,
     edgeDx:trace.eastDx,backdrop,events,gapMs,settledMs,trace,settledDom,
-    first,resizeFrames,hitMisses,badPaint,unstable,unstablePaint,
+    first,beforeEast,resizeFrames,hitMisses,badPaint,unstable,unstablePaint,
   },null,2))
 
   const finalLeft=after.client.x+final.x,finalRight=finalLeft+final.width
@@ -722,6 +723,13 @@ async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,
     events.some(event=>event.event==='pointerdown'&&event.trusted&&event.edge==='e')&&
     events.some(event=>event.event==='pointerup'&&event.trusted),
     {gapMs,settledMs,final,finalLeft,finalRight,oldRight,actualBackingRight,eastEndX:trace.eastEndX,events},true)
+  check('the same Mini is back on its working-area viewport before pressing the east grip',
+    first&&first.clientX===before.client.x&&first.clientY===before.client.y&&
+    first.clientWidth===before.client.width&&first.clientHeight===before.client.height,
+    {before:before.client,first,anchorX:trace.anchorX,anchorY:trace.anchorY},true)
+  check('pre-press capture keeps the moved card hit owned during the title handoff',
+    beforeEast.length>0&&beforeEast.every(frame=>frame.hitOwner===current&&frame.hitOwnerAgain===current),
+    {owner:current,samples:beforeEast.length,misses:beforeEast.filter(frame=>frame.hitOwner!==current||frame.hitOwnerAgain!==current).length},true)
   check('the same native viewport stays stationary during the east resize after a title move',
     first&&active.length>0&&resizeFrames.length===0,
     {first,active:active.length,resizeFrames:resizeFrames.length},true)

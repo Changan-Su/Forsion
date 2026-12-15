@@ -329,13 +329,21 @@ public static class MiniNativeInput {
   public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,
                               bool useRegion,bool verifyHandoff,bool quickResize,Action onDown=null,int[] anchor=null) {
     var start=Resolve(window,x,y); var end=Resolve(window,x+dx,y+dy);
-    Move(start.x,start.y);
-    Thread.Sleep(120);
-    RequireMiniAtPointer(window);
     Point? hitAnchor=anchor==null?(Point?)null:Resolve(window,anchor[0],anchor[1]);
-    Recorder recorder=String.IsNullOrWhiteSpace(frameDir)?null:new Recorder(window,backdrop,frameDir,useRegion,verifyHandoff,hitAnchor);
+    return DragAtScreen(window,start,end,frameDir,backdrop,useRegion,verifyHandoff,quickResize,onDown,hitAnchor,false);
+  }
+  static Frame[] DragAtScreen(long window,Point start,Point end,string frameDir,long backdrop,
+                             bool useRegion,bool verifyHandoff,bool quickResize,Action onDown,Point? hitAnchor,
+                             bool recordBeforeHover) {
+    Recorder recorder=null;
     Frame[] frames=null;
     try {
+      if(recordBeforeHover) recorder=new Recorder(window,backdrop,frameDir,useRegion,verifyHandoff,hitAnchor);
+      Move(start.x,start.y);
+      Thread.Sleep(120);
+      RequireMiniAtPointer(window);
+      if(recorder==null&&!String.IsNullOrWhiteSpace(frameDir))
+        recorder=new Recorder(window,backdrop,frameDir,useRegion,verifyHandoff,hitAnchor);
       if(recorder!=null) Thread.Sleep(160);
       RequireMiniAtPointer(window);
       Send(2);
@@ -369,7 +377,7 @@ public static class MiniNativeInput {
   }
   public sealed class MoveResizeResult {
     public int beforeTitleX,beforeTitleY,afterTitleX,afterTitleY,backingRight,translatedBackingRight,
-      eastEndX,eastDx,targetWidth,titleHit;
+      eastStartX,eastEndX,eastY,eastDx,targetWidth,titleHit,anchorX,anchorY;
     public long titleSettledUtcMs,edgeDownUtcMs,anchorOwner;
     public long titleReleasedNs,titleSettledNs,edgeDownNs;
     public TitleSample titleBefore,titleAfter;
@@ -451,27 +459,31 @@ public static class MiniNativeInput {
         after.x+","+after.y+"; card "+before.cardX+","+before.cardY+" -> "+after.cardX+","+after.cardY+
         "; requested "+titleDx+","+titleDy+"; client "+after.width+"x"+after.height+
         "; foreground "+after.foreground+"; move-loop HWND "+after.moveSize+"; flags "+after.flags);
-    int localShiftX=(after.cardX-after.x)-(before.cardX-before.x);
-    int localShiftY=(after.cardY-after.y)-(before.cardY-before.y);
-    Point anchor=Resolve(window,anchorX+localShiftX,anchorY+localShiftY);
+    int movedX=after.cardX-before.cardX;
+    int movedY=after.cardY-before.cardY;
+    // Capture screen points once. The product can rebase its native origin
+    // without moving either the logical grip or the observer's hit anchor.
+    var anchor=new Point{x=before.x+anchorX+movedX,y=before.y+anchorY+movedY};
+    var edgeStart=new Point{x=before.x+x+movedX,y=before.y+y+movedY};
     long anchorOwner=GetAncestor(WindowFromPoint(anchor),2).ToInt64();
     if(anchorOwner!=window) throw new Exception("The moved card's independent center hit did not belong to the Mini");
     int backingRight=after.x+after.width;
     int translatedBackingRight=before.x+before.width+(after.cardX-before.cardX);
     int targetWidth=Math.Min(620,areaRight-after.cardX-24);
     int eastDx=targetWidth-after.cardWidth;
-    int eastEndX=Resolve(window,x+localShiftX+eastDx,y+localShiftY).x;
+    int eastEndX=edgeStart.x+eastDx;
     if(eastDx<80||eastEndX<=translatedBackingRight+20||eastEndX>=areaRight)
       throw new Exception("The proposed east gesture would not cover the former translated viewport boundary");
     var result=new MoveResizeResult{beforeTitleX=before.x,beforeTitleY=before.y,
       afterTitleX=after.x,afterTitleY=after.y,titleReleasedNs=titleReleasedNs,titleSettledNs=after.readNs,
       titleSettledUtcMs=after.utcMs,anchorOwner=anchorOwner,titleBefore=before,titleAfter=after,
-      backingRight=backingRight,translatedBackingRight=translatedBackingRight,eastEndX=eastEndX,eastDx=eastDx,
+      backingRight=backingRight,translatedBackingRight=translatedBackingRight,eastStartX=edgeStart.x,eastEndX=eastEndX,eastY=edgeStart.y,
+      anchorX=anchor.x,anchorY=anchor.y,eastDx=eastDx,
       targetWidth=targetWidth,titleHit=titleHit,titleSamples=titleSamples.ToArray()};
     SaveSettledTitle(frameDir);
-    result.frames=Drag(window,x+localShiftX,y+localShiftY,eastDx,0,frameDir,backdrop,true,true,false,
+    result.frames=DragAtScreen(window,edgeStart,new Point{x=eastEndX,y=edgeStart.y},frameDir,backdrop,true,true,false,
                        ()=>{result.edgeDownNs=TimestampNs();result.edgeDownUtcMs=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();},
-                       new[]{anchorX+localShiftX,anchorY+localShiftY});
+                       anchor,true);
     return result;
   }
   public static void Click(long window,int x,int y,int hoverMs) {
