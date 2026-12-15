@@ -90,6 +90,9 @@
 .sbx-rcpt-head > svg.ok { color: var(--accent-ink, var(--accent)); }
 .sbx-rcpt-head > svg.bad { color: var(--danger); }
 .sbx-rcpt-body { color: var(--text-muted); line-height: 1.55; overflow-wrap: anywhere; }
+.sbx-addon-how { overflow-y: auto; }
+.sbx-addon-how > :is(.sbx-rcpt-head, .sbx-pop-actions) { flex: none; }
+.sbx-addon-how > .sbx-rcpt-body { min-height: 0; overflow-y: auto; }
 .sbx-linkbtn { margin-right: auto; padding: 0 2px; border: none; background: none; color: var(--text-faint, var(--text-muted)); font: inherit; cursor: pointer; }
 .sbx-linkbtn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .sbx-cbtn.is-on { background: var(--menu-hover, var(--bg-hover)); }
