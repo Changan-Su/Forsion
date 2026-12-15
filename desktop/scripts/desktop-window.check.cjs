@@ -16,6 +16,17 @@
  *  授权预置在 userData(探针 = 允许、denied 探针 = 不允许),dw-ask 不预置;mac 点击交还前台要真鼠标,不在这里量(见方案页第六节)。
  *  npx electron-vite build && node ../../.claude/hooks/devlock.cjs run --vehicle=e2e -- npm run check:desktopwindow
  *  隔离的假引擎 / 笔记库 / 插件;不往别的应用发任何输入(鼠标事件是页面里合成的)。 */
+if (process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    process.env.GITHUB_WORKFLOW === 'probe-windows-plugin-desktop' && process.env.GITHUB_JOB === 'native-plugin' &&
+    process.env.GITHUB_REF_NAME === 'codex/qa-535-capsule-native') {
+  const path = require('node:path')
+  const run = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'dictation.e2e.cjs')], {
+    stdio: 'inherit', windowsHide: true,
+    env: { ...process.env, FORSION_DICTATION_NATIVE_PROBE: '1', SHOT_DIR: path.resolve(__dirname, '../outputs/desktop-window-native') },
+  })
+  if (run.error) throw run.error
+  process.exit(run.status ?? 1)
+}
 const fs = require('fs'), os = require('os'), path = require('path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
