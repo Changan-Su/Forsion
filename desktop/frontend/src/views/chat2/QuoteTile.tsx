@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ClipboardList, MessageSquarePlus, MousePointerClick, Quote, X } from 'lucide-react'
+import { ClipboardList, Images, MessageSquarePlus, MousePointerClick, Quote, X } from 'lucide-react'
 import { OverlayAt, useExitGhost } from '@lcl/engine'
 import { WikiText } from '../../components/ChatWikiLink'
 import { registerMessages, useI18n } from '../../i18n'
@@ -222,20 +222,20 @@ export function ReplyPopover({ text, rect, onAdd, onClose }: {
 /** 网页元素磁贴(内置浏览器点选,elementPick.ts):和引用、粘贴磁贴同一副身材。标题 = 元素文字前 20 字(没字用标签名),
  *  副行「网页元素 · 选择器 · 域名」。截图只给模型,磁贴上只放图标;点一下看发给模型的那段。 */
 export function ElementTile({ pick, onOpen, onRemove, removeTitle }: {
-  pick: Pick<ElementPick, 'text' | 'tag' | 'selector' | 'host' | 'url'>
+  pick: Pick<ElementPick, 'text' | 'tag' | 'selector' | 'host' | 'url' | 'note' | 'canvas'>
   onOpen: () => void
   onRemove: () => void
   removeTitle: string
 }) {
   const { t } = useI18n()
-  const excerpt = tileExcerpt(pick.text)
+  const excerpt = tileExcerpt(pick.note || pick.text)
   return (
     <span className="att-tile att-tile--file att-tile--quote att-tile--element">
       <button type="button" className="att-tile-open" title={`${pick.selector}\n${pick.url}\n${t('element.tile.open')}`} onClick={onOpen}>
-        <span className="att-tile-badge" data-kind="element" aria-hidden><MousePointerClick size={16} /></span>
+        <span className="att-tile-badge" data-kind="element" aria-hidden>{pick.canvas ? <Images size={16} /> : <MousePointerClick size={16} />}</span>
         <span className="att-tile-meta">
           <span className="att-tile-name"><span className="att-tile-head">{excerpt ? t('element.tile.title', { text: excerpt }) : pick.tag}</span></span>
-          <span className="att-tile-sub">{t('element.tile.sub', { selector: selectorTail(pick.selector), host: pick.host })}</span>
+          <span className="att-tile-sub">{pick.canvas ? pick.host : t('element.tile.sub', { selector: selectorTail(pick.selector), host: pick.host })}</span>
         </span>
       </button>
       <button type="button" className="att-tile-x" title={removeTitle} aria-label={removeTitle} onClick={onRemove}>

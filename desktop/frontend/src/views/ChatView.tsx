@@ -1,11 +1,12 @@
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { appendReviewDraft, setDraftField, useDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
+import { useCreationDesk } from './chat2/useCreationDesk'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
 import { agentEngineOf, agentEnginePlaceholder, agentEngineState, chatEngineOf } from '../tangu/agentEngine'
@@ -15,7 +16,7 @@ import { ProjectSelector } from '../components/ProjectSelector'
 import { RunLocationPicker, useRunPickerVisible } from '../components/RunLocationPicker' // P1-K7a
 import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { WorkspaceFilePreview } from '../components/WorkspaceFilePreview'
-import { targetFor } from '../components/InlineFiles'
+import { CreationContext, targetFor } from '../components/InlineFiles'
 import { openWsFile } from './wsFileNav'
 import { openNewChat, openSession, rotateSolo } from '../sessionNav'
 import { TeamEditor } from '../components/TeamEditor'
@@ -533,13 +534,13 @@ export function ChatView({ leaf, params }: ViewProps) {
 
   // 输入卡悬浮在正文之上(不占布局)→ 它的实高得回传给 CSS:正文底部留白、底部渐隐止点、
   // 「回到底」按钮三处都按 --t2-composer-h 让位。高度随芯片行/多行草稿/steer 队列实时变,
-  // 只能量不能算;写在 .t2-chat-col 上(= 悬浮的定位祖先),整列共享。
+  // 只能量不能算;写在 .t2-chat-view 上,对话列和展开的作品共用。
   const composerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = composerRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const col = el.parentElement
-    const apply = (): void => col?.style.setProperty('--t2-composer-h', `${el.offsetHeight}px`)
+    const apply = (): void => col?.parentElement?.style.setProperty('--t2-composer-h', `${el.offsetHeight}px`)
     apply()
     const ro = new ResizeObserver(apply)
     ro.observe(el)
@@ -969,13 +970,20 @@ export function ChatView({ leaf, params }: ViewProps) {
     toggle: () => setExpandedRun(expandedRun === activeRun ? undefined : activeRun),
   } : null, [canExpand, activeRun, expandedRun])
   useEffect(() => { if (!operation?.expanded) setExpandedRun(undefined) }, [operation])
+  const creation = useCreationDesk(deskTakesFiles && !activityChat && followActive && leaf.loc === 'main' && !params.miniSurface && !params.readOnly
+    && !canvasOn && !sessionElsewhere && !window.tangu?.remoteCaller && !window.tangu?.mobile && activeId
+    && !childSelections[activeId] && !showReview && !operation?.expanded ? activeId : null)
+  const occupied = deskOpenNow || !!humanOpen
+  const full = !!creation.current && (creation.expanded || chatViewW < 940 || occupied)
   return (
+    <CreationContext.Provider value={creation.entry}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <OperationContext.Provider value={operation}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}
       className={`t2-chat-view${refDrop ? ' refdrop' : ''}`}
+      data-creation={creation.current ? full ? 'full' : 'side' : undefined}
       data-chat-surface={leaf.type}
       data-canvas={canvasOn ? '' : undefined}
       data-session-id={activeId || undefined}
@@ -1426,8 +1434,11 @@ export function ChatView({ leaf, params }: ViewProps) {
         />
       </div>}
       </div>
+      {creation.current && <ErrorBoundary key={'creation:' + creation.current.key}>
+        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={chatViewW >= 940 && !occupied} /></Suspense>
+      </ErrorBoundary>}
       {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
-      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
+      {deskEnabled && (!creation.current || occupied) && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
         operation?.expanded ? <OperationPanel key={operation.run} sid={activeId} /> :
         <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
           humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
@@ -1437,7 +1448,10 @@ export function ChatView({ leaf, params }: ViewProps) {
     </ToolCardDeskContext.Provider>
     </OperationContext.Provider>
     </ReviewContext.Provider>
+    </CreationContext.Provider>
   )
 }
 
 /** 本地时刻 → 日程锚点串 `YYYY-MM-DDTHH:mm`(与 agentSchedule 的 calendarDate 编码同款;绝不走 toISOString=UTC)。 */
+
+const CreationDesk = lazy(() => import('./chat2/CreationDesk'))
