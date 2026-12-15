@@ -36,7 +36,7 @@ describe('Windows hotkey foreground worker', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(clock) })
   afterEach(() => vi.useRealTimers())
 
-  it('starts only when enabled, waits for ready, and reuses the worker with the original event time', async () => {
+  it('starts only when enabled, waits for ready, and reuses the worker with the original deadline', async () => {
     const { controller, children, spawn } = setup()
     expect(await controller.focus(target, source, clock)).toBe(false)
     expect(spawn).not.toHaveBeenCalled()
@@ -52,7 +52,7 @@ describe('Windows hotkey foreground worker', () => {
     child.stdout.write('re')
     expect(child.requests).toEqual([])
     child.stdout.write('ady\r\n')
-    expect(child.requests).toEqual([`${target}\t${source.windowId}\t${source.pid}\t${clock - 100}\n`])
+    expect(child.requests).toEqual([`${target}\t${source.windowId}\t${source.pid}\t${clock + 1400}\n`])
     child.stdout.write('1\tdirect\r\n')
     expect(await pending).toBe(true)
     const denied = controller.focus(target, source, clock)
@@ -76,6 +76,21 @@ describe('Windows hotkey foreground worker', () => {
     controller.setEnabled(false)
   })
 
+  it('forwards a near-future event using the deadline fixed at receipt', async () => {
+    const { controller, children } = setup()
+    controller.setEnabled(true)
+    const [child] = children
+    expect(await controller.focus(target, source, clock + 17)).toBe(false)
+    const pending = controller.focus(target, source, clock + 10)
+    await vi.advanceTimersByTimeAsync(1400)
+    child.stdout.write('ready\n')
+    expect(child.requests).toEqual([`${target}\t${source.windowId}\t${source.pid}\t${clock + 1500}\n`])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await pending).toBe(false)
+    expect(child.kill).toHaveBeenCalledOnce()
+    controller.setEnabled(false)
+  })
+
   it('retains only the latest waiting event and matches each response to its sent request', async () => {
     const { controller, children } = setup()
     controller.setEnabled(true)
@@ -86,10 +101,10 @@ describe('Windows hotkey foreground worker', () => {
     const latest = controller.focus(target + 1, source, clock)
     expect(await superseded).toBe(false)
     expect(await controller.focus(target, source, clock - 50)).toBe(false)
-    expect(child.requests).toEqual([`${target}\t200\t61\t${clock - 200}\n`])
+    expect(child.requests).toEqual([`${target}\t200\t61\t${clock + 1300}\n`])
     child.stdout.write('0\tsource-changed\n')
     expect(await first).toBe(false)
-    expect(child.requests).toEqual([`${target}\t200\t61\t${clock - 200}\n`, `${target + 1}\t200\t61\t${clock}\n`])
+    expect(child.requests).toEqual([`${target}\t200\t61\t${clock + 1300}\n`, `${target + 1}\t200\t61\t${clock + 1500}\n`])
     child.stdout.write('1\tdirect\n')
     expect(await latest).toBe(true)
     controller.setEnabled(false)
@@ -110,7 +125,7 @@ describe('Windows hotkey foreground worker', () => {
     child.stdout.write('1\tdirect\n')
     child.emit('close')
     children[1].stdout.write('ready\n')
-    expect(children[1].requests).toEqual([`${target + 1}\t200\t61\t${clock + 500}\n`])
+    expect(children[1].requests).toEqual([`${target + 1}\t200\t61\t${clock + 2000}\n`])
     children[1].stdout.write('1\tdirect\n')
     expect(await next).toBe(true)
     expect(spawn).toHaveBeenCalledTimes(2)

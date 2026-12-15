@@ -862,6 +862,8 @@ export async function focusWinWindowFromOwner(deps: WinAppRefDeps, hwnd: number,
 }
 
 export const WIN_HOTKEY_LEASE_MS = 1500
+// The Windows helper and Electron can read the same UTC clock up to one timer tick apart.
+export const WIN_HOTKEY_CLOCK_SKEW_MS = 16
 
 export function winHotkeyRequest(
   ownPid: number,
@@ -875,8 +877,8 @@ export function winHotkeyRequest(
       typeof originPid !== 'number' || !Number.isSafeInteger(originPid) || originPid <= 0 || originPid > 0x7fffffff ||
       originPid === ownPid || !Number.isSafeInteger(hwnd) || hwnd <= 0 ||
       firedAt === null || !Number.isSafeInteger(firedAt) || firedAt <= 0) return null
-  const deadline = firedAt + WIN_HOTKEY_LEASE_MS
-  if (firedAt > now || now >= deadline) return null
+  const deadline = Math.min(firedAt, now) + WIN_HOTKEY_LEASE_MS
+  if (firedAt - now > WIN_HOTKEY_CLOCK_SKEW_MS || now >= deadline) return null
   return { hwnd, wpid: ownPid, origin, originPid, firedAt, deadline }
 }
 

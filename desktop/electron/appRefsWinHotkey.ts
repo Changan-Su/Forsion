@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessByStdio, type SpawnOptionsWithStdioTuple } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
-import { NATIVE_WINDOW_TYPES, WIN_HOTKEY_LEASE_MS, winHotkeyRequest } from './appRefsWin'
+import { NATIVE_WINDOW_TYPES, WIN_HOTKEY_CLOCK_SKEW_MS, WIN_HOTKEY_LEASE_MS, winHotkeyRequest } from './appRefsWin'
 
 // This worker has no commands other than a focus request on the parent's private stdin.
 const POWERSHELL_WORKER = String.raw`
@@ -39,19 +39,20 @@ public static class FsnHotkeyWorker {
     string line;
     while ((line = ReadRequest()) != null) {
       string[] values = line.Split('\t');
-      long target, origin, firedAt;
+      long target, origin, deadline;
       int originPid;
       if (values.Length != 4 ||
           !long.TryParse(values[0], out target) || target <= 0 ||
           !long.TryParse(values[1], out origin) || origin <= 0 || origin == target ||
           !int.TryParse(values[2], out originPid) || originPid <= 0 || originPid == ownerPid ||
-          !long.TryParse(values[3], out firedAt) || firedAt <= 0) return;
+          !long.TryParse(values[3], out deadline) || deadline <= 0) return;
 
       long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+      long remaining = deadline - now;
       string step = "expired";
       bool focused = false;
-      if (firedAt <= now && now - firedAt < ${WIN_HOTKEY_LEASE_MS}) {
-        focused = FsnAppRefs.FocusFromHotkey(target, ownerPid, origin, originPid, firedAt + ${WIN_HOTKEY_LEASE_MS}, out step);
+      if (remaining > 0 && remaining <= ${WIN_HOTKEY_LEASE_MS + WIN_HOTKEY_CLOCK_SKEW_MS}) {
+        focused = FsnAppRefs.FocusFromHotkey(target, ownerPid, origin, originPid, deadline, out step);
       }
       Console.WriteLine((focused ? "1" : "0") + "\t" + step);
       Console.Out.Flush();
@@ -111,11 +112,11 @@ export function createWinHotkeyActivation(deps: {
   function dispatch(worker: Worker): void {
     const pending = waiting
     if (worker.stopped || !worker.ready || !pending || worker.inFlight) return
-    const { hwnd, origin, originPid, firedAt, deadline } = pending.request
+    const { hwnd, origin, originPid, deadline } = pending.request
     if (now() >= deadline) { clearWaiting(); return }
     waiting = undefined
     worker.inFlight = pending
-    worker.child.stdin.write(`${hwnd}\t${origin}\t${originPid}\t${firedAt}\n`)
+    worker.child.stdin.write(`${hwnd}\t${origin}\t${originPid}\t${deadline}\n`)
   }
 
   function readReply(worker: Worker, chunk: string): void {
