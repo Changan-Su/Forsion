@@ -2,6 +2,14 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.15.0 (2026-12-15)
+
+- **Home** — Create a home page for each project with databases, tasks and calendars. Preview cards alongside their settings and save layouts on this device.
+- **Activity and Luoshu** — Choose participants in posts and comments, follow replies and read agent mail. Filter unread messages in a database and jump to the original conversation.
+- **Tangu and Creations** — Preview a page, select elements or annotate images beside a chat, then send feedback in the same conversation. Find coding and image projects together in Creations.
+- **Agents** — Resume a private chat by topic. Choose which pages and notes a Super Agent can research and allocate its budget across work, life and social activity. Copy a built-in persona to create a personal agent.
+- **Windows and connections** — Smoother sidebar transitions and long chats on Windows. Dialog actions stay within reach when you zoom in. Fewer background connection checks and clearer explanations when browser pairing stops.
+
 ## 2.14.7 (2026-12-10)
 
 - **App updates** — Windows updates can reuse verified files in a standard installation, reducing installation time on restart. On macOS, the background engine shuts down and resumes more reliably during an update.
