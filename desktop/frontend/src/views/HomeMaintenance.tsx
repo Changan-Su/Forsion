@@ -13,6 +13,18 @@ import { museAvailable } from '../features/runtime'
 import './homeWorkspace.css'
 
 registerMessages({
+  'homeBoard.autoPage': { zh: '托管此页', en: 'Manage this dashboard automatically' },
+  'homeBoard.stopPage': { zh: '停止整页托管', en: 'Stop dashboard management' },
+  'homeBoard.pageHint': {
+    zh: 'Super Agent 在工作后可更新空白简报，新增、调整和移除自己的卡片。你编辑、固定、接管或撤销的卡片会退出托管。每个 Agent 只托管一页或一张卡。',
+    en: 'After working, Super Agent may fill the blank brief and add, rearrange or remove its own cards. Editing, pinning, taking over or undoing a card excludes it. One dashboard or one card per agent.',
+  },
+  'homeBoard.follow': { zh: '让 Super Agent 主动维护', en: 'Let Super Agent maintain this card' },
+  'homeBoard.pause': { zh: '停止主动维护', en: 'Stop automatic updates' },
+  'homeBoard.followHint': {
+    zh: '此 Agent 每次只维护一张简报卡。启用后，后台工作有新成果时会改写此卡，包含结果和下一步。手动编辑、固定、接管或撤销都会停止维护。',
+    en: 'One briefing card per agent. Enabled Super Agents write results and next steps here after substantive background work. Editing, pinning, taking over or undoing stops updates.',
+  },
   'homeMaintenance.Widgets': { zh: '组件', en: 'Widgets' },
   'homeMaintenance.AgentAccess': { zh: 'Agent 授权', en: 'Agent access' },
   'homeMaintenance.Pending': { zh: '待确认', en: 'Pending' },
@@ -101,7 +113,7 @@ registerMessages({
 })
 
 type Agent = { slug: string; name: string }
-type Card = { id: string; title: string; text: string; ref?: string; place: number[] }
+type Card = { uid: string; id: string; title: string; text: string; ref?: string; place: number[] }
 type Level = 'own' | 'suggest' | 'selected' | 'page'
 type Entry = {
   key: string
@@ -110,6 +122,8 @@ type Entry = {
   op: Partial<Card> & { kind: 'add' | 'edit' | 'remove' | 'move'; id: string }
 }
 type Board = {
+  managedPage?: boolean
+  followed?: string
   name: string
   pageId: string
   baseVersion: string
@@ -308,10 +322,26 @@ export default function HomeMaintenance({
   }, [account, slug, source, home, rev])
   const run = async (action: string, own: boolean, opts: Record<string, unknown> = {}) => {
     if (loading || busy || account !== useApp.getState().authInfo?.accountId) return
-    const board = own ? agent : personal
+    let board = own ? agent : personal
     lock(true)
     fail(false)
     try {
+      if (own && board && ['managePage', 'follow', 'pin', 'take'].includes(action)) {
+        const fresh = await send<Board>({ action: 'read', owner: 'agent', name: board.name, slug })
+        const id = String(opts.id ?? '')
+        if (
+          account !== useApp.getState().authInfo?.accountId ||
+          fresh.pageId !== board.pageId ||
+          fresh.managedPage !== board.managedPage ||
+          fresh.followed !== board.followed ||
+          (id &&
+            (fresh.cards.find((c) => c.id === id)?.uid !== board.cards.find((c) => c.id === id)?.uid ||
+              fresh.pins.includes(id) !== board.pins.includes(id) ||
+              fresh.taken.includes(id) !== board.taken.includes(id)))
+        )
+          throw Error()
+        board = fresh
+      }
       await send({
         action,
         owner: own ? 'agent' : 'human',
@@ -326,11 +356,10 @@ export default function HomeMaintenance({
         pick(String(opts.name))
         rename('')
       }
-      window.dispatchEvent(
-        new CustomEvent(boardEvent, { detail: { name: board?.name, slug: own ? slug : undefined } }),
-      )
+      window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name: board?.name, slug: own ? slug : undefined } }))
       bump((n) => n + 1)
     } catch {
+      bump((n) => n + 1)
       fail(true)
     } finally {
       lock(false)
@@ -363,9 +392,7 @@ export default function HomeMaintenance({
                 onChange={(e) => edit({ own, card: { ...draft, text: e.target.value } })}
               />
             )}
-            <button
-              onClick={() => void run('local', own, { id: c.id, title: draft.title, text: draft.text })}
-            >
+            <button onClick={() => void run('local', own, { id: c.id, title: draft.title, text: draft.text })}>
               {t('homeBoard.Save')}
             </button>
             <button onClick={() => edit(undefined)}>{t('homeBoard.Cancel')}</button>
@@ -377,8 +404,13 @@ export default function HomeMaintenance({
             <button aria-pressed={pinned} onClick={() => void run('pin', own, { id: c.id })}>
               {pinned ? t('homeBoard.Unpin') : t('homeBoard.PinLayout')}
             </button>
-            {!taken && (
-              <button onClick={() => void run('take', own, { id: c.id })}>{t('homeBoard.TakeOver')}</button>
+            {!taken && <button onClick={() => void run('take', own, { id: c.id })}>{t('homeBoard.TakeOver')}</button>}
+            {own && !board.managedPage && !taken && !pinned && !c.ref && (
+              <>
+                <button aria-pressed={board.followed === c.id} onClick={() => void run('follow', true, { id: c.id })}>
+                  {t(board.followed === c.id ? 'homeBoard.pause' : 'homeBoard.follow')}
+                </button>
+              </>
             )}
             {own && personal && (
               <div className="home-maint-actions">
@@ -422,25 +454,18 @@ export default function HomeMaintenance({
                 {formatDateTime(e.when)} · {states[e.state]}
               </small>
               <p>
-                {actions[e.op.kind]} ·{' '}
-                {e.op.title || board.cards.find((c) => c.id === e.op.id)?.title || e.op.id}{' '}
+                {actions[e.op.kind]} · {e.op.title || board.cards.find((c) => c.id === e.op.id)?.title || e.op.id}{' '}
                 {e.op.place?.join(' / ')}
               </p>
               {e.op.text && <pre>{e.op.text}</pre>}
               {e.state === 'pending' && (
                 <>
-                  <button onClick={() => void run('accept', own, { key: e.key })}>
-                    {t('homeBoard.Apply')}
-                  </button>
-                  <button onClick={() => void run('reject', own, { key: e.key })}>
-                    {t('homeBoard.Reject')}
-                  </button>
+                  <button onClick={() => void run('accept', own, { key: e.key })}>{t('homeBoard.Apply')}</button>
+                  <button onClick={() => void run('reject', own, { key: e.key })}>{t('homeBoard.Reject')}</button>
                 </>
               )}
               {e.state === 'done' && (
-                <button onClick={() => void run('undo', own, { key: e.key })}>
-                  {t('homeBoard.UndoChange')}
-                </button>
+                <button onClick={() => void run('undo', own, { key: e.key })}>{t('homeBoard.UndoChange')}</button>
               )}
             </section>
           ))}
@@ -485,13 +510,7 @@ export default function HomeMaintenance({
           <RefreshCw size={15} />
         </button>
       }
-      hint={
-        grant
-          ? saved
-            ? t('homeMaintenance.AccessSaved')
-            : t('homeMaintenance.AppliesToThisAgentAndHome')
-          : null
-      }
+      hint={grant ? (saved ? t('homeMaintenance.AccessSaved') : t('homeMaintenance.AppliesToThisAgentAndHome')) : null}
       action={
         grant && (
           <button
@@ -511,13 +530,7 @@ export default function HomeMaintenance({
     >
       <div className="home-tabs">
         {Object.entries(tabs).map(([id, text]) => (
-          <button
-            key={id}
-            data-tab={id}
-            disabled={busy}
-            aria-pressed={tab === id}
-            onClick={() => switchTo(id)}
-          >
+          <button key={id} data-tab={id} disabled={busy} aria-pressed={tab === id} onClick={() => switchTo(id)}>
             {text}
           </button>
         ))}
@@ -596,10 +609,9 @@ export default function HomeMaintenance({
                     </label>
                   ))}
 
-              {level === 'selected' &&
-                !personal.cards.some((c) => !c.ref && !personal.taken.includes(c.id)) && (
-                  <p>{t('homeBoard.CopyABriefingCardBelow')}</p>
-                )}
+              {level === 'selected' && !personal.cards.some((c) => !c.ref && !personal.taken.includes(c.id)) && (
+                <p>{t('homeBoard.CopyABriefingCardBelow')}</p>
+              )}
             </>
           ) : (
             !loading && <p>{t('homeBoard.CreateAPersonalDashboardTo')}</p>
@@ -634,6 +646,13 @@ export default function HomeMaintenance({
                     </button>
                   )}
                 </label>
+                <section>
+                  <button aria-pressed={!!agent.managedPage} onClick={() => void run('managePage', true, {})}>
+                    {t(agent.managedPage ? 'homeBoard.stopPage' : 'homeBoard.autoPage')}
+                  </button>
+                  <small>{t('homeBoard.pageHint')}</small>
+                </section>
+                {!agent.managedPage && <small>{t('homeBoard.followHint')}</small>}
                 {agent.cards.map((c) => row(agent, c, true))}
               </>
             )}
@@ -660,11 +679,7 @@ export default function HomeMaintenance({
             {personal && history(personal, false)}
             {agent && history(agent, true)}
             {!loading && !error && !(tab === 'pending' ? count : records.length - count) && (
-              <p>
-                {tab === 'pending'
-                  ? t('homeMaintenance.NoPendingChanges')
-                  : t('homeMaintenance.NoChangesYet')}
-              </p>
+              <p>{tab === 'pending' ? t('homeMaintenance.NoPendingChanges') : t('homeMaintenance.NoChangesYet')}</p>
             )}
           </>
         )}

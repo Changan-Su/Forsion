@@ -92,6 +92,7 @@ async function main() {
       try {
         localStorage.setItem('forsion_token', 'e2e-homeback')
         localStorage.setItem('amadeus_vault_mode', 'local')
+        localStorage.setItem('forsion_default_space', 'home')
         for (const [k, v] of Object.entries(s || {})) localStorage.setItem(k, v)
       } catch { /* 隐私模式 */ }
     }, seed || {})
@@ -111,7 +112,7 @@ async function main() {
   }
   const view = (page) => page.evaluate(() => ({
     type: document.querySelector('.mb-view')?.getAttribute('data-view') ?? null,
-    hp: !!document.querySelector('.hp-root'),
+    hp: !!document.querySelector('.home-portable .hc'),
     empty: !!document.querySelector('.wb-home'),
   }))
   /** 打真返回键:走 Capacitor web 插件的 notifyListeners,命中 MobileRoot 注册的那个监听。
@@ -172,7 +173,7 @@ async function main() {
     // 区内最后一个关不掉)→ closeLeaf 是空操作,返回必须继续走到链底「挂起 app」。
     // 固定 View 进来之前这一条判的是「关成空态」;合进来之后处理器停在那个空操作上 = 返回键按了什么都不发生(2026-10-04)。
     {
-      const { ctx, page, seen } = await backSession({ forsion_home_slot_space: 'tangu' })
+      const { ctx, page, seen } = await backSession({ forsion_default_space: 'tangu' })
       const start = await view(page)
       ok('2a 起点:落在 Tangu Space(主区不是主页)', start.type === 'chat', JSON.stringify(start))
       if (start.type === 'chat') {

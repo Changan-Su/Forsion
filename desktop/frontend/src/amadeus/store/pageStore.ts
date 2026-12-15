@@ -460,6 +460,8 @@ function hydrate(page: LoadedPage): {
  *  (dashboardSurface)用它把「渲染仪表盘」与「住在库里」解耦:没有打开的笔记库也能开,手排的布局
  *  由插件自己持久化。有 sink 的作用域**绝不**碰 amadeus.savePage/loadPage。 */
 export interface PageStoreOptions {
+  /** A stale listing must never recreate a deleted home on mobile. */
+  existingOnly?: boolean
   sink?: (path: string, manifest: PageManifest, contents: Record<string, string>) => Promise<void> | void
 }
 
@@ -928,7 +930,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
       checkCancelled()
       if (seq !== loadSeq || get().pendingPage !== path) return
       try {
-        const page = await amadeus.loadPage(path)
+        const page = await (opts.existingOnly ? amadeus.readPage(path) : amadeus.loadPage(path))
         checkCancelled()
         if (seq !== loadSeq || get().pendingPage !== path) return // 新导航或路径变更已经取代本次读取
         set({ activePage: path, pendingPage: null, ...hydrate(page), status: 'ready' })
@@ -2396,7 +2398,7 @@ export function pageStoreFor(scope: string, opts?: PageStoreOptions): PageStoreA
     pendingDispose.delete(scope) // 重领养:取消在途摘表,旧 finalizer 作废
     return s
   }
-  s = makePageStore(opts) // opts 只在首次建店时生效(内存作用域由挂载方先建、再被子树 useScopedPageStore 领用)
+  s = makePageStore(scope.startsWith('home-vault-') ? { ...opts, existingOnly: true } : opts) // opts 只在首次建店时生效(内存作用域由挂载方先建、再被子树 useScopedPageStore 领用)
   const seed = stores.values().next().value // 任取一个已有的:仓库级字段在它们之间恒等
   if (seed) s.setState(vaultSlice(seed.getState()))
   stores.set(scope, s)

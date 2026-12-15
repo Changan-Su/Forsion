@@ -1,3 +1,4 @@
+import { feedActions } from './combinedInputs'
 import type { DatabaseSourceRecord, PluginCalendarSnapshot, PluginContext, PluginDatabase, PluginNoteTask } from '../../plugins/types'
 import type { CombinedSpec } from '@amadeus-shared/db/schema'
 
@@ -16,8 +17,8 @@ export interface Item {
   day: string
   time: string
   done?: boolean
-  toggle?: () => boolean
-  move?: (date: string) => boolean
+  toggle?: () => boolean | Promise<boolean>
+  move?: (date: string) => boolean | Promise<boolean>
   open?: () => void
 }
 export interface Inputs {
@@ -130,7 +131,7 @@ export function collectRows(
     if (!rows) { unavailable.add(source); continue }
     for (const row of rows) add({
       key: JSON.stringify([source, row.id]), title: row.title,
-      ...dateFields(row.date), done: row.done, source, via: [source],
+      ...dateFields(row.date), done: row.done, source, via: [source], ...feedActions(row),
     })
   }
   return { items: [...result.values()].filter(r => !spec.unfinished || !r.done), duplicates, unavailable }

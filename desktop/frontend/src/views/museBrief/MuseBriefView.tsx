@@ -261,7 +261,7 @@ function AddPopover({ view, widgets, onAdd, onClose }: { view: MuseSpaceView; wi
   )
 }
 
-export function MuseBriefView(_props: ViewProps): React.JSX.Element {
+export function MuseBriefView({ previewOnly = false }: Partial<ViewProps> & { previewOnly?: boolean } = {}): React.JSX.Element {
   const { t } = useI18n()
   const { view, unsupported, failed, apply } = useMuseSpaceView()
   const status = useMuseStatusLive()
@@ -272,15 +272,16 @@ export function MuseBriefView(_props: ViewProps): React.JSX.Element {
   const [menu, setMenu] = useState<CtxMenu>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const off = view ? !view.enabled : status ? !status.enabled : false
-  const canEdit = !!view && !off
+  const canEdit = !previewOnly && !!view && !off
   const cards = view?.cards ?? FALLBACK_CARDS
-  const proposed = view?.proposed ?? []
+  const proposed = previewOnly ? [] : view?.proposed ?? []
   const sections = view?.sections ?? { prepared: true, today: true }
   const problems = view?.problems ?? []
   // 旧引擎没有布局读口(view = null)时 Library 根从状态里拿,手记 / 卡里的链接照样能打开
   const libRoot = view?.libraryRoot || status?.libraryDir || undefined
 
   const run = (op: MusePlacementOp): void => {
+    if (previewOnly) return
     void apply(op).catch((e) => panelToast(t('museBrief.failed', { e: e instanceof Error ? e.message : String(e) }), true))
   }
   const openAdd = (): void => {
@@ -325,6 +326,7 @@ export function MuseBriefView(_props: ViewProps): React.JSX.Element {
       items: [
         ...(problems.length ? [{ label: t('museBrief.problems'), icon: <TriangleAlert size={14} />, detail: problems.map((p) => p.message).join('\n').slice(0, 200), run: () => panelToast(t('museBrief.problemsTitle', { msg: problems.map((p) => p.message).join('; ') }), true) }] : []),
         { label: t('museBrief.openLibrary'), icon: <FolderOpen size={14} />, separatorBefore: problems.length > 0, run: () => useWorkspace.getState().openView('muse-files', {}, 'main', { newTab: true }) },
+        { label: t('view.musePanel'), icon: <PanelRight size={14} />, run: () => useWorkspace.getState().openView('muse-panel', {}, 'right') },
         { label: t('museBrief.settings'), icon: <Settings size={14} />, run: openMuseSettings },
       ],
     })

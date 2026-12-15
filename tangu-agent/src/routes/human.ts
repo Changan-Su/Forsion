@@ -209,7 +209,7 @@ function humanLocal(req: AuthRequest, res: Response): boolean {
 router.post('/agent/human/home-maintenance', authMiddleware, async (req: AuthRequest, res) => {
   if (!humanLocal(req, res)) return;
   res.set('Cache-Control','no-store');
-  try { res.json(await maintain(req.body)); }
+  try { res.json(await maintain(req.body, undefined, (await import('../services/superAgent.js')).statePath())); }
   catch { res.status(409).json({error:'HOME_CHANGED_OR_UNAVAILABLE'}); }
 });
 router.post('/agent/human/home-template-widget', authMiddleware, async (req: AuthRequest, res) => {

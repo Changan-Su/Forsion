@@ -262,3 +262,37 @@ describe('dashboard views', () => {
     expect(inRange('2026-12-14','today','2026-12-15')).toBe(false)
   })
 })
+
+it('writes only advertised fields with the observed revision and drops stale or repeated clicks', async () => {
+  const key = 'plugin:demo:write'
+  const store = combinedInputs(ctx, [key], false)
+  let publish!: (rows: DatabaseSourceRecord[]) => void
+  const update = vi.fn(async () => true)
+  const off = registerFeed('demo', {
+    id: 'write', title: 'Write', writable: ['done', 'date'], update,
+    subscribe(fn) { publish = fn; return () => {} },
+  })
+  const stop = store.subscribe(vi.fn())
+  const item = () => run([key], store.read()).items[0]
+  try {
+    await Promise.resolve()
+    const row = { id: 'a', title: 'A', done: false, date: '2026-10-01T17:20' }
+    publish([row])
+    expect(item().toggle).toBeUndefined()
+    publish([{ ...row, revision: '1' }])
+    const stale = item()
+    publish([{ ...row, revision: '2' }])
+    expect(await stale.toggle!()).toBe(false)
+    const current = item()
+    expect(await Promise.all([current.toggle!(), current.toggle!()])).toEqual([true, false])
+    expect(update).toHaveBeenCalledWith('a', '2', { done: true })
+    publish([{ ...row, revision: '3' }])
+    update.mockResolvedValueOnce(false)
+    expect(await item().move!('2026-10-03')).toBe(false)
+    expect(update).toHaveBeenLastCalledWith('a', '3', { date: '2026-10-03T17:20' })
+    const last = item()
+    off()
+    expect(await last.toggle!()).toBe(false)
+    expect(update).toHaveBeenCalledTimes(2)
+  } finally { stop(); off() }
+})

@@ -122,6 +122,10 @@ async function main() {
     const pad = await openShell(browser, dev.url, { width: 1180, height: 820 }, stub)
     await pad.boot()
     await pad.tapSpace('home')
+    // Measure the legacy composer on its own surface, after checking today's default.
+    await pad.page.waitForSelector('.home-portable .hc')
+    await pad.page.locator('.home-portable-picker').selectOption('classic')
+    await pad.page.waitForSelector('.hp-root.hp-phone')
     await pad.page.screenshot({ path: path.join(OUT, 'home-1180.png') })
     await check(pad.page, '1180 主页那一列左右留白相等', async () => {
       const g = await stackGaps(pad.page)
@@ -150,6 +154,10 @@ async function main() {
     const phone = await openShell(browser, dev.url, { width: 390, height: 844 }, stub)
     await phone.boot()
     await phone.tapSpace('home')
+    // Measure the legacy composer on its own surface, after checking today's default.
+    await phone.page.waitForSelector('.home-portable .hc')
+    await phone.page.locator('.home-portable-picker').selectOption('classic')
+    await phone.page.waitForSelector('.hp-root.hp-phone')
     await phone.page.screenshot({ path: path.join(OUT, 'home-390.png') })
     await check(phone.page, '390 主页那一列左右留白相等(改前:2.35 / 2.35,宽 354)', async () => {
       const g = await stackGaps(phone.page)
