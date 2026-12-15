@@ -182,7 +182,8 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
   const releaseAndCheckExit = (win) => win.evaluate(releaseAndObserveStartup)
   const captureScene = async (win, label) => {
     // Capture the compositor directly while the initial scene is still mounted and the app is held.
-    await win.waitForTimeout(1800)
+    await win.waitForTimeout(1800) // Keep the original font and frame sampling interval for static scenes.
+    await win.locator('#tangu-splash .feather').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)).then(() => true))
     assert.ok(await win.locator('#tangu-splash .fts').count(), 'Capture must contain the startup scene')
     assert.equal(await win.evaluate(() => !!document.querySelector('#root')?.firstChild), false, 'Capture must precede application mount')
     const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.fromId(globalThis.__startupProbe.windowId).webContents.capturePage()).toPNG().toString('base64'))
