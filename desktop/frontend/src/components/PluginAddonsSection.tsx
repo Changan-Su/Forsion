@@ -30,7 +30,7 @@ import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
-  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, originalOnly,
+  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
   reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
 import { useApp } from '../stores/appStore'
@@ -170,7 +170,7 @@ function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChan
     line: t('settings.amadeusPlugins.addons.touch.dataChanged', { fields: dataChangeLine(t, changes), version: base.version, base: baseName }),
     action: (
       <button type="button" className="btn ghost sm" data-addon-confirm-data={a.id} title={t('settings.amadeusPlugins.addons.confirmDataHint')}
-        onClick={() => { confirmAddonDataChange(a, shown) }}>
+        onClick={() => editAddonRecords(a.id, () => { confirmAddonDataChange(a, shown) })}>
         {t('settings.amadeusPlugins.addons.confirmData')}
       </button>
     ),
@@ -279,7 +279,7 @@ function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string
         line: f ? t('settings.amadeusPlugins.addons.touch.sampleFailed', { base: pair.name, version: pair.version, case: f.case, expected: f.expected, got: f.got }) : '',
         action: (
           <button type="button" className="btn ghost sm" data-addon-confirm-samples={a.id} title={t('settings.amadeusPlugins.addons.confirmSamplesHint')}
-            onClick={() => { waiveAddonSampleFailure(a) }}>
+            onClick={() => editAddonRecords(a.id, () => { waiveAddonSampleFailure(a) })}>
             {t('settings.amadeusPlugins.addons.confirmData')}
           </button>
         ),
