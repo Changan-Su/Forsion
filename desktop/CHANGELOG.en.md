@@ -4,7 +4,7 @@
 
 ## 2.15.1 (2026-12-16)
 
-- **Appearance and onboarding** — New and returning users start with Genesis 2.0 and the Fusang splash screen. During the upgrade tour, you can restore your previous appearance and choose whether to update built-in Agent profiles.
+- **Appearance and onboarding** — New users start with Genesis 2.0. The first appearance upgrade applies Genesis 2.0 and the Fusang splash screen. During this one-time tour, you can restore your previous appearance and choose whether to update built-in Agent profiles.
 - **Navigation** — Home keeps its own slot. Tangu, Notes, Calendar, Luoshu and Penzor Cloud appear below it by default. Your custom order and folders are preserved.
 - **Home backgrounds** — Ink tide and Paper light adapt to light and dark themes. Adjust framing and fade without changing existing pages.
 - **Notes and Calendar** — Manage sharing and published sites in Notes and see all tasks in Calendar. Existing shortcuts open the corresponding pages. Press Enter to save a task and start typing the next one.
