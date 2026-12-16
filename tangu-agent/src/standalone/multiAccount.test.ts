@@ -86,6 +86,28 @@ describe('createMultiAccountApp', () => {
     expect(tools).not.toContain('run_bash');
   });
 
+  it('opens the selected Agent once per account and reuses the session on both transports', async () => {
+    const open = (as: string, slug: string, prefix = '') =>
+      call('POST', prefix + '/agent/solo/agent/' + slug + '/open', { as, body: {} });
+    for (const as of ['solo-a', 'solo-b']) {
+      const created = await call('POST', '/agent/agents', { as, body: { slug: 'orbit', name: 'Orbit', systemPrompt: 'Hello ' + as } });
+      expect(created.status).toBe(200);
+    }
+    const [first, again, second] = await Promise.all([
+      open('solo-a', 'orbit'), open('solo-a', 'orbit', '/_member'), open('solo-b', 'orbit'),
+    ]);
+    expect([first.status, again.status, second.status]).toEqual([200, 200, 200]);
+    expect([first.json.created, again.json.created].sort()).toEqual([false, true]);
+    expect(again.json.session.id).toBe(first.json.session.id);
+    expect(second.json.session.id).not.toBe(first.json.session.id);
+    expect(first.json.session.agent_config).toMatchObject({ soloAgentSlug: 'orbit', agentSlug: 'orbit' });
+    expect(first.json.session.agent_config.cwd).toContain(join('accounts', 'solo-a', 'agents', 'orbit', 'Library'));
+    expect((await call('GET', '/agent/sessions/' + first.json.session.id + '/detail', { as: 'solo-b' })).status).toBe(404);
+    expect((await open('solo-b', 'missing')).status).toBe(404);
+    expect((await call('POST', '/agent/solo/engine/orbit/open', { as: 'solo-a', body: {} })).status).toBe(403);
+    expect((await call('POST', '/agent/solo/agent/orbit/rotate', { as: 'solo-a', body: {} })).status).toBe(403);
+  });
+
   it('checks managed probes and uses the same account gates for managed requests', async () => {
     expect((await call('GET', '/_member/health', { token: 'wrong' })).status).toBe(401);
     expect((await call('GET', '/_member/health', { as: 'runtime-check' })).status).toBe(200);

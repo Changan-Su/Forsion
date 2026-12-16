@@ -30,6 +30,7 @@ export const ROUTE_ALLOWLIST: ReadonlyArray<RouteRule> = [
   { method: 'POST', path: '/agent/runs/:runId/approvals/:approvalId', own: [{ kind: 'run', param: 'runId' }], why: 'run looked up in this account DB first; the approval registry checks the approval belongs to that run' },
   { method: 'POST', path: '/agent/runs/:runId/inquiries/:inquiryId', own: [{ kind: 'run', param: 'runId' }], why: 'run looked up in this account DB first; inquiry / ui / client-action registries check the id belongs to that run' },
   // ── 对话:会话 ──
+  { method: 'POST', path: '/agent/solo/agent/:id/open', why: 'account-local Agent and Library; under the solo lock, reuse the session or check storage before creating and claiming a new one' },
   { method: 'GET', path: '/agent/sessions', why: 'SELECT from this account DB; busy flag from activeSessionIds() filtered by account' },
   { quota: true, method: 'POST', path: '/agent/sessions', clamp: 'session', why: 'server-generated UUID claimed for this account; row in this account DB; project_path / agent_config.cwd clamped' },
   { method: 'GET', path: '/agent/sessions/:id/detail', own: [{ kind: 'session', param: 'id' }], why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404)' },

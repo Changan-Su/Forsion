@@ -27,7 +27,7 @@ import { createTanguProfile } from '../profiles/index.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { AssetsBrain, CloudBrainServices, StorageBrain } from '../seams/cloudBrain.js';
 import { accountHome, accountWorkspaceDir, currentAccountId, isMultiAccount, runWithAccount, setSessionClaimer } from '../core/accountScope.js';
-import { assertAccountStorage, lastTotalUsage, markAccountUsageDirty, newAccountsAllowed, StorageLimitError } from '../services/accountStorage.js';
+import { assertAccountWrite, lastTotalUsage, newAccountsAllowed, StorageLimitError } from '../services/accountStorage.js';
 import { checkAccountIdentity, createMultiAccountSqliteHost, type MultiAccountHost } from '../adapters/standalone/multiAccountSqliteHost.js';
 import { createLocalAssets } from '../adapters/standalone/localAssetsBrain.js';
 import { createLocalMemoryBrain } from '../adapters/standalone/localMemoryBrain.js';
@@ -206,13 +206,7 @@ function storageGuard(quota: true | undefined): RequestHandler {
   return (req, res, next) => {
     if (!quota) return next();
     const incoming = Number(req.headers['content-length']) || 0;
-    assertAccountStorage((req as any).accountId as string, incoming).then(async () => {
-      if (!(await newAccountsAllowed())) {
-        return void res.status(507).json({ code: 'ENGINE_STORAGE_FULL', detail: 'This engine is out of space. Delete files or conversations to continue.' });
-      }
-      markAccountUsageDirty((req as any).accountId as string);
-      next();
-    }).then(undefined,
+    assertAccountWrite((req as any).accountId as string, incoming).then(() => next()).then(undefined,
       (e) => {
         if (res.headersSent) return;
         if (e instanceof StorageLimitError) return void res.status(507).json({ code: e.code, detail: e.message });
