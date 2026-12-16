@@ -60,7 +60,8 @@ export function resolveStartupLanding(lastExit: string, restore = launchRestored
   const pref = restore ? LAST_EXIT_SPACE : startupSpacePref()
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
-  if (named === 'forsion-guide') return { id: has('home') ? 'home' : PRODUCT.defaultSpace, page: null, waitingFor: null }
+  // A user recipe can still own this ID. Keep the fallback temporary until recipes arrive.
+  if (named === 'forsion-guide' && !has(named)) return { id: has('home') ? 'home' : PRODUCT.defaultSpace, page: null, waitingFor: named }
   if (named === 'muse' && !has('muse') && has('home')) return { id: 'home', page: null, waitingFor: null }
   const landing = named && resolveSpaceLanding(named)
   if (landing && landing.page && has(landing.id)) return { ...landing, waitingFor: null }

@@ -269,7 +269,7 @@ function ShareApp({ base, meta, tree, onCurrentChange }: ShareViewerProps): Reac
 
 export function mountShareViewer(props: ShareViewerProps): void {
   // 主题:与 desktop main.tsx 同一次调用(语言 × 主题色 × 背景 × 明暗,读访客自己的偏好;没用过 Forsion 的访客
-  // 拿到缺省 lovable/cream + 跟随系统明暗)。
+  // 拿到缺省 Genesis 2.0(genesis-2 / genesis2 配色)+ 跟随系统明暗)。
   applyTheme(resolveInitialLang(), resolveInitialSkin(), resolveInitialBg(), resolveInitialEffectiveMode())
   // 名册进 pageStore:wikilink 的「已解析/未解析」判定与悬停预览按 pages 找;vaultRoot 只是 localStorage 记忆
   // (画布/文档模式、滚动位置)的命名空间,按 token 隔开,别和登录后的云库串键。
