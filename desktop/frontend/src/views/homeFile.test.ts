@@ -225,6 +225,22 @@ it('keeps dynamic definitions live across devices without synchronizing widget r
 })
 
 describe('page background', () => {
+  it('seeds Ink tide only on new Today dashboards and respects removal', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
+    const file = homeTemplate('today', 'today', { calendar: false, muse: false })
+    const page = decodeHome(file, 'Today.dashboard.md', false)
+    const saved = readBackground(page.manifest.fmExtra!)
+    expect(saved).toMatchObject({ cover: 'forsion://cover/ink-tide', fit: 'contain', x: 0, y: 0,
+      fade: true, start: 20, end: 80, hidden: false, unsupported: false })
+    const { fmText, body } = splitFm(file)
+    const cleared = applyBackground(foreignFmText(fmText), { ...saved, cover: '' })!
+    const reopened = decodeHome(composeFm(setForeignFm(fmText, cleared), body), 'Today.dashboard.md', false)
+    expect(readBackground(reopened.manifest.fmExtra!).cover).toBe('')
+    for (const template of ['blank', 'writing', 'clock', 'planner', 'muse'] as const) {
+      expect(homeTemplate(template)).not.toMatch(/^cover:|^dashboard_background:/m)
+    }
+  })
   it('restores custom framing after switching between print previews', async () => {
     const { readBackground, switchFraming, applyBackground } = await import('./dashboardArt')
     const custom = { ...readBackground('cover: https://example.org/a.png'), x: 14, y: 18, start: 12, end: 68 }
@@ -262,7 +278,7 @@ describe('page background', () => {
   it('keeps the banner, layout and body when changing framing, hiding or removing', async () => {
     const { readBackground, applyBackground } = await import('./dashboardArt')
     const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
-    const original = homeTemplate('today').replace('dashboard3:', 'cover: media/image.png\ncover_y: 17\ncustom: keep\ndashboard3:')
+    const original = homeTemplate('writing').replace('dashboard3:', 'cover: media/image.png\ncover_y: 17\ncustom: keep\ndashboard3:')
     const {fmText,body} = splitFm(original)
     const extra = foreignFmText(fmText)
     const banner = readBackground(extra)

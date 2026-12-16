@@ -4,8 +4,9 @@ import { toAssetUrl } from '@amadeus-shared/assets'
 import './builtinCovers.css'
 
 // Persist stable names in the shared cover field, never the bundler's hashed URL.
+export const inkTide = { id: 'ink', cover: 'forsion://cover/ink-tide', src: ink } as const
 export const builtinCovers = [
-  { id: 'ink', cover: 'forsion://cover/ink-tide', src: ink },
+  inkTide,
   { id: 'paper', cover: 'forsion://cover/paper-light', src: paper },
 ] as const
 

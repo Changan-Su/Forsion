@@ -3,6 +3,8 @@ import { compile } from '@amadeus-shared/compiler/compile'
 import { parseFrontmatter } from '@amadeus-shared/compiler/split'
 import { PAGE_SCHEMA } from '@amadeus-shared/compiler/types'
 import { readDash3Layout, readDash3Pins, readDashMode } from '@amadeus-shared/dashboard3'
+import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
+import { builtinFraming, inkTide } from '../amadeus/chrome/builtinCovers'
 import { pageStateFromText } from '../amadeus/plugins/dashboardPage'
 
 export const museFile = 'Muse.dashboard.md'
@@ -69,6 +71,11 @@ export function homeTemplate(template: HomeTemplate, pageId?: string, options: O
   const cards: DashboardRecipe['cards'] = template === 'muse' ? [brief] : workspaceCards(template, options)
   const file = compileDashboardRecipe({ cards }, { pageId })
   if (!file.ok) throw Error(file.error)
+  // Seed once at creation. An absent cover on a saved page may be an intentional removal.
+  if (template === 'today') return setFmExtraOnSource(file.text, {
+    cover: inkTide.cover,
+    dashboard_background: { version: 1, ...builtinFraming },
+  })
   if (template !== 'project') return file.text
   if (!options.vaultTag || !/^[0-9a-f]{64}$/.test(options.vaultTag)) throw Error('Missing project vault')
   return file.text.replace(/^dashboard3:/m, 'home_project_vault: ' + options.vaultTag + '\ndashboard3:')
