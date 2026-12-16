@@ -5,9 +5,13 @@ import './builtinCovers.css'
 
 // Persist stable names in the shared cover field, never the bundler's hashed URL.
 export const builtinCovers = [
-  { id: 'ink', cover: 'forsion://cover/ink-tide', src: ink, x: 100, y: 98, zoom: 121 },
-  { id: 'paper', cover: 'forsion://cover/paper-light', src: paper, x: 72, y: 98, zoom: 127 },
+  { id: 'ink', cover: 'forsion://cover/ink-tide', src: ink },
+  { id: 'paper', cover: 'forsion://cover/paper-light', src: paper },
 ] as const
+
+export const builtinFraming = {
+  fit: 'contain', x: 0, y: 0, zoom: 100, fade: true, start: 20, end: 80,
+} as const
 
 export function builtinCover(cover: string) {
   return builtinCovers.find(item => item.cover === cover)
