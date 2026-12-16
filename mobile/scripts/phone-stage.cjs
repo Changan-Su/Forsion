@@ -145,8 +145,8 @@ const AGENTS = [
 const TEAMS = [{ slug: 'weekly', name: '周报小组', description: '', lead: '', avatar: '', members: [{ slug: 'researcher', role: '' }, { slug: 'editor', role: '' }], createdAt: iso(30 * DAY), doc: '', libraryDir: '' }]
 const PROJECTS = [{ name: 'Forsion-Genesis' }, { name: 'server' }, { name: 'Forsion-Website' }, { name: 'rust-notes' }]
 const MODELS = [
-  { id: 'stage-model-a', name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
-  { id: 'stage-model-b', name: 'Stage Model B', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'stage-model-b', name: 'Stage Model B with a very long display name 1214', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], provider: 'Stage', source: 'forsion', modelType: 'llm' },
 ]
 
 // The phone's inbox is the account's cloud inbox (2026-11-12, ca809c648): the bundled Extend provides the channel
@@ -1076,6 +1076,25 @@ const SCENES = {
     await pick({ id: 'plan-mode' }); const plan = await look()
     await pick({ id: 'plan-mode' })
     await pick({ id: 'model:0:1' }); const other = await look()
+    // A narrow keyboard-sized viewport with a name wider than its button.
+    await page.setViewportSize({ width: 360, height: 504 })
+    await page.waitForTimeout(400)
+    const narrow = await page.evaluate((q) => {
+      const chip = document.querySelector(q + ' .model-pill-btn')
+      const name = chip.querySelector('.pill-marquee')
+      const effort = chip.querySelector('.pill-model-effort')
+      return {
+        add: document.querySelector(q + ' .add-pill-btn').getBoundingClientRect().right,
+        left: chip.getBoundingClientRect().left, start: name.getBoundingClientRect().left,
+        right: chip.getBoundingClientRect().right, mic: document.querySelector(q + ' .t2c-mic-control').getBoundingClientRect().left,
+        effortFits: effort.scrollWidth <= effort.clientWidth + 1,
+        cut: name.scrollWidth > name.clientWidth, effort: effort.getBoundingClientRect().right,
+        arrow: chip.querySelector('svg:last-child').getBoundingClientRect().left,
+      }
+    }, CHAT)
+    await shoot('chat-card-long-model')
+    await page.setViewportSize(SCREEN)
+    await page.waitForTimeout(400)
     await pick({ id: 'model:0:0' }); const back = await look()
     // a host that cannot present: the mode key comes back (the mode is never out of reach) and the same touch goes on
     // to the model menu the app had before
@@ -1091,7 +1110,10 @@ const SCENES = {
       ['the row below is + · model · microphone: keys 44 dp, the model key 40 dp to the eye in a 48 dp box', rest.add.x < rest.chip.x && rest.chip.right <= rest.mic.x && rest.add.w >= 43.5 && rest.add.h >= 43.5 && rest.mic.w >= 43.5 && rest.mic.h >= 43.5 && rest.chip.h >= 47.5, d({ add: rest.add, chip: rest.chip, mic: rest.mic })],
       ['each key of the row takes a touch 23 dp above and below its middle', rest.touch.add && rest.touch.chip && rest.touch.mic, d(rest.touch)],
       ['the model key opens one menu: model, thinking effort, mode — each a row with its current value', menu?.kind === 'menu' && ids(root).slice(0, 3).join() === 'field:model,field:thinking,mode' && root[0].detail === 'Stage Model A' && !!root[1].detail && modeRow?.detail === '替我批准', d({ title: menu?.title, rows: root.map((i) => [i.id, i.label, i.detail]) })],
-      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === 'Stage Model A,Stage Model B' && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === MODELS.map((m) => m.name).join() && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['hosted rows lead with the multiplier and omit routing IDs, including default models', ['field:model', 'field:backgroundModelId'].every(id => MODELS.every((m, i) =>
+        page2(id).find(item => item.label === m.name)?.detail === ['0.30x', '2.00x · new'][i])), d(page2('field:model').map(i => i.detail))],
+      ['a long name ellipsizes inside the key and effort stays clear of the arrow', narrow.cut && narrow.add <= narrow.left && narrow.start >= narrow.left && narrow.effortFits && narrow.effort <= narrow.arrow && narrow.right <= narrow.mic, d(narrow)],
       ['full access picked there turns the model key red; plan mode tints it; both go back', full.danger && !full.plan && plan.plan && !plan.danger && !back.danger && !back.plan, d({ full: [full.danger, full.plan], plan: [plan.danger, plan.plan], back: [back.danger, back.plan] })],
       ['a model picked there is the one in use', other.name.includes('Stage Model B') && back.name.includes('Stage Model A'), d({ other: other.name, back: back.name })],
       ['a host that cannot present the menu: the mode key is back, and that touch opened the model menu instead', refused.modeKey && refused.modelMenu, d({ modeKey: refused.modeKey, modelMenu: refused.modelMenu })],

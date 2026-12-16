@@ -16,6 +16,8 @@ export interface SheetMenuItem {
   id: string
   label: string
   detail?: string
+  /** Additional search terms, never rendered. */
+  searchText?: string
   icon?: ReactNode
   checked?: boolean
   danger?: boolean
@@ -51,6 +53,7 @@ const toNative = (sections: SheetMenuSection[]): NativeMenuSection[] => sections
         id: it.id,
         label: it.label,
         ...(it.detail ? { detail: it.detail } : {}),
+        ...(it.searchText ? { searchText: it.searchText } : {}),
         ...(it.icon != null && it.icon !== false ? { icon: it.icon } : {}),
         ...(it.checked ? { checked: true } : {}),
         ...(it.danger ? { danger: true } : {}),

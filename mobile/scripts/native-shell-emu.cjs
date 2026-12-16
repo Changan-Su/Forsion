@@ -109,8 +109,8 @@ const quietMessages = [
 ]
 // Model catalog for the composer's model pill (the native model sheet needs something to list).
 const MODELS = [
-  { id: 'e2e-model-alpha', name: 'E2E Model Alpha', provider: 'E2E', source: 'forsion', modelType: 'llm' },
-  { id: 'e2e-model-beta', name: 'E2E Model Beta', provider: 'E2E', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'E2E Model Alpha', provider: 'E2E', source: 'forsion', modelType: 'llm' },
+  { id: 'e2e-model-beta', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], name: 'E2E Model Beta', provider: 'E2E', source: 'forsion', modelType: 'llm' },
 ]
 
 // ── Android plugin flow: a fake market (CDP-stubbed API) + a REAL host HTTP server for the package download, so the
@@ -4949,7 +4949,14 @@ const tabCountText = (list) => {
     const { page } = await hubPage('field:model', (l) => l.some((n) => n.text === 'E2E Model Beta'))
     assert.equal(await cdp.eval("!!document.querySelector('.cm-advanced-reveal')"), false, 'web model menu rendered as well')
     shot(name)
-    await tapId('nativeSheet.back', page)
+    const text = page.map(n => n.text).join(' ')
+    assert.ok(text.includes('0.30x') && text.includes('2.00x · new'), 'missing model rates or tags: ' + text)
+    assert.ok(!text.includes(MODELS[0].id) && !text.includes(MODELS[1].id), 'model IDs leaked into the sheet')
+    await tapId('nativeSheet.search', page)
+    h.adb('shell', 'input', 'text', 'pr-aaaa')
+    const filtered = await h.waitNodes(l => l.some(n => n.text === MODELS[0].name) && !l.some(n => n.text === MODELS[1].name) ? l : null, { timeout: 4000 })
+    assert.ok(filtered.hit, 'search by routing ID did not filter the sheet')
+    await tapId('nativeSheet.back', filtered.nodes)
     assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.field:model') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
     h.key(4)
     await waitSheet(false)

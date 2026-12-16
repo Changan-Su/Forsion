@@ -37,12 +37,14 @@ export interface NativeSheetTheme {
 }
 
 export interface NativeMenuTrailing<I = NativeIconSource> { id: string; label: string; icon?: I }
-/** Native-side filtering (label + detail, case-insensitive) of one page. */
+/** Native-side filtering (label + detail + searchText, case-insensitive) of one page. */
 export interface NativeMenuSearch { placeholder: string; empty: string }
 export interface NativeMenuItem<I = NativeIconSource> {
   id: string
   label: string
   detail?: string
+  /** Additional search terms, never rendered. */
+  searchText?: string
   icon?: I
   checked?: boolean
   danger?: boolean
@@ -398,6 +400,7 @@ async function serializeMenu(req: NativeMenuRequest): Promise<NativeMenuRequest<
       const trailingIcon = icons[i++]
       const out: NativeMenuItem<NativeIcon> = { id: it.id, label: clipNativeText(it.label, MAX_TEXT) }
       if (it.detail) out.detail = clipNativeText(it.detail, MAX_DETAIL)
+      if (it.searchText) out.searchText = clipNativeText(it.searchText, MAX_DETAIL)
       if (icon) out.icon = icon
       if (it.checked) out.checked = true
       if (it.danger) out.danger = true
