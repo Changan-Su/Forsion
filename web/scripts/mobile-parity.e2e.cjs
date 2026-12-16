@@ -304,10 +304,13 @@ async function main() {
         assert.equal(await page.locator(notesList).count(), 1, 'Back closed the search and stayed on the notes list')
       })
       // Home's Continue opens a conversation straight at its page; Back from there is Home again, not that Space's list.
-      await check('Home Continue opens the conversation; browser Back returns Home, not to the list', async () => {
+      await check('Today is the default and Classic Home Continue returns to Home on Back', async () => {
         await page.locator('.bmc-dock [data-space="home"]').click()
+        const picker = page.locator('.mb-shell[data-space="home"] .home-portable-picker')
+        assert.equal(await picker.inputValue(), 'today')
+        await picker.selectOption('classic')
         await page.waitForSelector('.mb-shell[data-space="home"] .hp-continue-row[data-continue^="chat:"]')
-        assert.equal(await page.locator('.hp-card').count(), 0, 'no cards on a phone home any more')
+        assert.equal(await page.locator('.hp-card').count(), 0, 'no cards on the classic phone home')
         await page.locator('.hp-continue-row[data-continue^="chat:"]').first().click()
         await page.waitForSelector('.mb-shell[data-space="tangu"][data-nav="detail"]')
         await guardSettled(true)
