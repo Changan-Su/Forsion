@@ -153,7 +153,7 @@ private fun MenuContent(p: SheetPayload.Menu, sheet: SheetState, onPick: (String
     val search = if (page != null) page.search else p.search
     val q = if (search != null) query.trim() else ""
     val shown = if (q.isEmpty()) sections else sections.map { s ->
-        s.copy(items = s.items.filter { it.label.contains(q, ignoreCase = true) || it.detail.contains(q, ignoreCase = true) })
+        s.copy(items = s.items.filter { it.label.contains(q, ignoreCase = true) || it.detail.contains(q, ignoreCase = true) || it.searchText.contains(q, ignoreCase = true) })
     }.filter { it.items.isNotEmpty() }
     val tall = search != null
     Column(Modifier.fillMaxWidth().then(if (tall) Modifier.fillMaxHeight(.92f) else Modifier)) {
