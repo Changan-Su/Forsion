@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { Bot } from 'lucide-react'
 import { useListFirst } from '@lcl/engine'
 import { useI18n, registerMessages } from '../i18n'
 import { useApp } from '../stores/appStore'
@@ -31,8 +32,25 @@ registerMessages({
   'personaMove.refs': { zh: '默认选择、团队和自动化仍用原 ID。', en: 'Defaults, teams and automations keep using this ID.' },
   'personaMove.data': { zh: '对话、记忆、资料、技能及插件设置', en: 'Chats, memories, files, skills and plugin settings' },
   'personaMove.kept': { zh: '留在原 ID', en: 'Kept on the original ID' },
-  'personaMove.direct': { zh: '不迁移，直接更新', en: 'Update without a copy' },
-  'personaMove.make': { zh: '迁移到个人副本', en: 'Create a personal copy' },
+  'personaMove.direct': { zh: '直接更新', en: 'Update without a copy' },
+  'personaMove.make': { zh: '保留为个人副本', en: 'Keep a personal copy' },
+  'personaMove.reason': {
+    zh: '今后，内置 Agent 的名称、人格和提示词等设定会随 Forsion 更新。你改过其中一些设定，我们会先请你确认，以免覆盖你的修改。也可以稍后在 Agent 资料页处理。',
+    en: 'Built-in agents now get their names, personalities and instructions from Forsion updates. We’ll ask before replacing your changes. You can also decide later from the agent’s profile.',
+  },
+  'personaMove.options': { zh: '查看两种更新方式', en: 'Compare update options' },
+  'personaMove.choose': {
+    zh: '内置 Agent 会随版本更新。你可以分别决定是否保留自己的修改。',
+    en: 'Built-in agents change with app updates. Choose whether to keep your customizations for each agent.',
+  },
+  'personaMove.copyEffect': {
+    zh: '副本保留你的定制、对话和记忆，可以继续编辑。',
+    en: 'Your editable copy keeps your changes, chats and memories.',
+  },
+  'personaMove.directEffect': {
+    zh: '新版设定会覆盖你的定制，对话和记忆留在原 Agent 中。',
+    en: 'The new defaults replace your changes. Chats and memories stay with the original agent.',
+  },
   'personaMove.title': { zh: '更新内置 Agent', en: 'Update built-in agents' },
   'personaMove.standard': { zh: '以下内置 Agent 保留原 ID 和已有资料，身份随版本更新。', en: 'These built-ins keep their IDs and existing data and receive identity updates.' },
   'personaMove.continue': { zh: '继续更新', en: 'Resume update' },
@@ -199,7 +217,19 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
       list.current.focus({ preventScroll: true })
     }
   }, [done, error, review, open])
-  if (!open || !plan) return manual && (plan || (error && (!onboarding || reload > 0))) ? <button type="button" className={onboarding ? "ob3-link ob-migration" : "agent-profile-link"} onClick={() => retry(n => n+1)}>{t(error ? 'personaMove.retry' : 'personaMove.title')}</button> : null
+  const canChoose = plan?.supportsInPlace && !plan.resume && plan.items.some(item => !item.blocked)
+  if (!open || !plan) {
+    if (!manual || (!plan && !(error && (!onboarding || reload > 0)))) return null
+    const launch = <button type="button" className={onboarding ? 'ob3-link ob-migration' : 'agent-profile-link'} onClick={() => retry(n => n+1)}>
+      {t(error ? 'personaMove.retry' : onboarding && canChoose ? 'personaMove.options' : 'personaMove.title')}
+    </button>
+    if (!onboarding || !plan || plan.resume) return launch
+    return <div className="ob-news"><Bot size={19} aria-hidden="true" /><div>
+      <strong>{t('personaMove.title')}</strong>
+      <p>{t('personaMove.reason')}</p>
+      {launch}
+    </div></div>
+  }
   const updated = done && plan.stock?.map(a => (locale === 'en' ? a.nameEn : a.name)+' ('+a.slug+')').join(locale === 'en' ? ', ' : '、')
   const blocked = plan.items.some(x => x.blocked)
   const shared = plan.items.some((item,i) => item.linked && choices[i].inPlace)
@@ -246,7 +276,13 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
         <div className="dialog-title" id="persona-title">{t(review ? 'personaMove.warn' : done ? (blocked ? 'personaMove.partialDone' : 'personaMove.done') : 'personaMove.title')}</div>
         <div className="un-tx" ref={list} tabIndex={0} role="region" aria-labelledby="persona-title">
           {error && <div className="agent-profile-error" role="alert">{t('personaMove.failed')}</div>}
-          {!done && !review && <div className="dialog-msg">{t(plan.resume ? 'personaMove.resume' : 'personaMove.intro')}</div>}
+          {!done && !review && <div className="dialog-msg">
+            {plan.resume ? t('personaMove.resume') : canChoose ? <>
+              <div>{t('personaMove.choose')}</div>
+              <div><strong>{t('personaMove.make')}</strong> · {t('personaMove.copyEffect')}</div>
+              <div><strong>{t('personaMove.direct')}</strong> · {t('personaMove.directEffect')}</div>
+            </> : t('personaMove.intro')}
+          </div>}
           {plan.items.map((item,i) => {
             const name = locale === 'en' ? item.nameEn : item.name
             const original = locale === 'en' ? item.originalEn : item.original
