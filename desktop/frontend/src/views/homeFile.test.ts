@@ -302,3 +302,35 @@ describe('page background', () => {
     }
   })
 })
+
+it('identifies the original planner by its exact bytes and ID across provider sets', async () => {
+  const { originalPlanner } = await import('./homeFile')
+  const { setFmExtraOnSource } = await import('@amadeus-shared/db/pageFrontmatter')
+  for (const calendar of [false, true]) for (const muse of [false, true]) {
+    const current = homeTemplate('today', 'pg_old', { calendar, muse })
+    const old = setFmExtraOnSource(current, { cover: undefined, dashboard_background: undefined })
+    expect(originalPlanner(old, 'pg_old')).toBe(current)
+    expect(originalPlanner(old, 'pg_other')).toBeUndefined()
+    expect(originalPlanner(old + 'changed', 'pg_old')).toBeUndefined()
+    expect(originalPlanner(current, 'pg_old')).toBeUndefined()
+  }
+})
+
+it('carries only known prints through templates and vault copies, with and without pins', async () => {
+  const { templatePrint, describeTemplate, packageOf, instantiate, inspectTemplate, vaultCopy } = await import('./homePortable')
+  const { readBackground } = await import('./dashboardArt')
+  const source = homeTemplate('today').replace('ink-tide', 'paper-light')
+  const print = templatePrint(source)!
+  expect(print).toMatchObject({ id: 'paper', x: 0, y: 0, fit: 'contain' })
+  const cards = describeTemplate(source).map(row => row.card)
+  const frame = { ...print, hidden: true, y: 32, start: 5, end: 64 }
+  for (const pin of [undefined, { row: 0, col: 0 }]) {
+    const raw = JSON.stringify(packageOf([{ ...cards[0], pin }], frame))
+    for (const text of [instantiate(await inspectTemplate(raw)), await vaultCopy(raw)]) expect(templatePrint(text)).toEqual(frame)
+    await expect(inspectTemplate(raw.replace('"paper"', '"https://example.org/image"'))).rejects.toThrow()
+  }
+  expect(templatePrint(source.replace('forsion://cover/paper-light', 'media/private.png'))).toBeUndefined()
+  expect(templatePrint(source.replace('forsion://cover/paper-light', 'https://example.org/private'))).toBeUndefined()
+  expect(readBackground('cover: forsion://cover/ink-tide\ncover_y: 30')).toMatchObject({ fit: 'contain', x: 0, y: 30 })
+  expect(templatePrint(instantiate(packageOf(cards)))).toBeUndefined()
+})

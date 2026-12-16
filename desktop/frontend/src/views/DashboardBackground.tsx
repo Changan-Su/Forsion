@@ -14,9 +14,6 @@ import './dashboardBackground.css'
 
 registerMessages({
   'dashArt.title': { zh: '页面背景', en: 'Page background' },
-  'dashArt.ink': { zh: '水墨流韵', en: 'Ink tide' },
-  'dashArt.paper': { zh: '宣纸浮光', en: 'Paper light' },
-  'dashArt.builtins': { zh: '内置背景 · 随明暗切换', en: 'Built-in backgrounds · Follow light and dark mode' },
   'dashArt.file': { zh: '选择图片', en: 'Choose image' },
   'dashArt.url': { zh: '图片链接', en: 'Image URL' },
   'dashArt.share': {

@@ -81,6 +81,15 @@ export function homeTemplate(template: HomeTemplate, pageId?: string, options: O
   return file.text.replace(/^dashboard3:/m, 'home_project_vault: ' + options.vaultTag + '\ndashboard3:')
 }
 
+// Only a byte-identical, automatically created planner is eligible. Use its
+// original card set even if the user has since enabled or disabled providers.
+export function originalPlanner(text: string, id: string) {
+  if (!id || !text.startsWith('---\namadeus_page: ' + id + '\n') || /^cover:|^dashboard_background:/m.test(text)) return
+  const options = { calendar: text.includes('type: home-week'), muse: text.includes('type: home-brief') }
+  const original = compileDashboardRecipe({ cards: workspaceCards('today', options) }, { pageId: id })
+  if (original.ok && original.text === text) return homeTemplate('today', id, options)
+}
+
 // Only accept the native grid format we can round-trip without discarding bytes.
 // Agent-owned files initially have one fixed live surface, never arbitrary embeds.
 export function decodeHome(text: string, name: string, muse: boolean) {
