@@ -267,7 +267,7 @@ describe('限时开放(2026-11-15)', () => {
     expect(onSelect).toHaveBeenCalledWith('pricey')
   })
 
-  it('原生合并菜单:说明段打头「限时体验 · 至 …」,角标只剩倍率,选得上', async () => {
+  it('原生合并菜单:说明先列倍率,再列限时体验和标签;试用模型选得上', async () => {
     ;(window.tangu as any).accountQuota = vi.fn().mockResolvedValue(trialQuota(Date.now() + 10 * 86_400_000))
     const seen: NativeSheetPayload[] = []
     let answer: unknown = { id: 'model:0:1' }
@@ -277,7 +277,7 @@ describe('限时开放(2026-11-15)', () => {
       await act(async () => { el.querySelector<HTMLButtonElement>('.model-pill-btn')!.click() })
       await tick()
       const models = seen[0].kind === 'menu' ? seen[0].sections[0].items[0].children!.flatMap((s) => s.items) : []
-      expect(models[1].detail).toMatch(/^限时体验 · 至 \d+月\d+日 · new · 5\.00x$/)
+      expect(models[1].detail).toMatch(/^5\.00x · 限时体验 · 至 \d+月\d+日 · new$/)
       expect(models[2].detail).toContain('升级后可用')
       expect(onSelect).toHaveBeenCalledWith('pricey')
     } finally { off() }
