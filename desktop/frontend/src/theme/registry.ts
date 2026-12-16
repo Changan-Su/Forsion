@@ -210,7 +210,9 @@ export function isLanguageUnchosen(): boolean {
   migrateRetiredLanguages();
   try {
     // Completed profiles with missing keys still need the previous default for upgrade rollback.
-    if (localStorage.getItem('forsion_theme_lang') || localStorage.getItem('forsion_tangu_onboarding_done') !== null) return false;
+    if (localStorage.getItem('forsion_theme_lang')) return false;
+    if (localStorage.getItem('forsion_tangu_onboarding_done') !== null &&
+        localStorage.getItem('forsion.onboarding.genesis2.v1') === null) return false;
   } catch { return false; }
   return !legacyPreset();
 }

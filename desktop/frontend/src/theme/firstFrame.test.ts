@@ -72,6 +72,7 @@ const L = 'forsion_theme_lang', S = 'forsion_theme_skin', B = 'forsion_theme_bg'
 /** [说明, 存储状态, 期望(theme / skin / bg)] —— 期望写死,三份脚本与 registry 都要等于它。 */
 const CASES: Array<[string, Record<string, string>, { theme: string; skin: string; bg: string }]> = [
   ['old profile without theme keys retains its pre-upgrade default for rollback', { forsion_tangu_onboarding_done: '1' }, { theme: 'lovable', skin: 'cream', bg: 'cream' }],
+  ['theme reset after upgrade', { forsion_tangu_onboarding_done: '1', 'forsion.onboarding.genesis2.v1': 'null' }, { theme: 'genesis-2', skin: 'genesis2', bg: 'genesis2' }],
   ['fresh profile', {}, { theme: 'genesis-2', skin: 'genesis2', bg: 'genesis2' }],
   ['fresh, only a dark mode preference', { forsion_theme_pref: 'dark' }, { theme: 'genesis-2', skin: 'genesis2', bg: 'genesis2' }],
   ['fresh, empty-string language key', { [L]: '' }, { theme: 'genesis-2', skin: 'genesis2', bg: 'genesis2' }],

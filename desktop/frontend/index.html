@@ -105,7 +105,7 @@
           // 从没选过语言(新键没存、也没旧 preset)= 出厂缺省 Genesis 2.0,配色跟它落 genesis2;
           // 存着的语言一律照旧(含 lovable;退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
           var storedLang = retired || langRaw;
-          var unchosen = !storedLang && !legacy && localStorage.getItem('forsion_tangu_onboarding_done') === null;
+          var unchosen = !storedLang && !legacy && (localStorage.getItem('forsion_tangu_onboarding_done') === null || localStorage.getItem('forsion.onboarding.genesis2.v1') !== null);
           var lang = storedLang || (legacy ? legacy[0] : (unchosen ? 'genesis-2' : 'lovable'));
           // 磁盘主题(soft/用户主题)的结构 CSS 首屏尚未注入 → data-theme 先乐观设上(skin/明暗/底色仍正确),
           // registry 启动后合并并重应用其结构;只挡明显非法 id。
