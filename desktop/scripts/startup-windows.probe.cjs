@@ -183,7 +183,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
   const captureScene = async (win, label) => {
     // Capture the compositor directly while the initial scene is still mounted and the app is held.
     await win.waitForTimeout(1800) // Keep the original font and frame sampling interval for static scenes.
-    await win.locator('#tangu-splash .feather').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)).then(() => true))
+    await win.locator('#tangu-splash .feather').evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)).then(() => true))
     assert.ok(await win.locator('#tangu-splash .fts').count(), 'Capture must contain the startup scene')
     assert.equal(await win.evaluate(() => !!document.querySelector('#root')?.firstChild), false, 'Capture must precede application mount')
     const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.fromId(globalThis.__startupProbe.windowId).webContents.capturePage()).toPNG().toString('base64'))
@@ -261,7 +261,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
       const reduced = await win.evaluate(() => {
         const scene = document.querySelector('#tangu-splash .fts')
         return { reduce: document.querySelector('#tangu-splash').hasAttribute('data-reduced-motion'), animations: scene.getAnimations({ subtree: true }).length,
-          complete: [...scene.querySelectorAll('.crane-part')].every(part => getComputedStyle(part).maskImage === 'none') }
+          complete: !scene.querySelector('.ink-wipe') }
       })
       check(`${mode}: ${process.env.STARTUP_SYSTEM_REDUCED === '1' ? 'OS' : 'emulated'} reduced motion paints a complete still scene`, reduced.reduce && reduced.animations === 0 && reduced.complete)
       await captureScene(win, `${mode}-reduced`)
