@@ -18,6 +18,7 @@ import './views/agentProfileMessages'
 import { SpaceButton } from './components/SpaceButton'
 import { builtinEnabled, useBuiltins } from './builtins'
 import { calendarAvailable, calendarSpace, calendarSidesAreOld } from './builtins/calendar'
+import { standaloneMuse } from './builtins/musePreference'
 import { museAvailable, museSpace } from './builtins/muse'
 
 import { homepageAvailable, homepageSpace } from './builtins/homepage'
@@ -60,6 +61,7 @@ export function resolveStartupLanding(lastExit: string, restore = launchRestored
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
   if (named === 'forsion-guide') return { id: has('home') ? 'home' : PRODUCT.defaultSpace, page: null, waitingFor: null }
+  if (named === 'muse' && !has('muse') && has('home')) return { id: 'home', page: null, waitingFor: null }
   const landing = named && resolveSpaceLanding(named)
   if (landing && landing.page && has(landing.id)) return { ...landing, waitingFor: null }
   if (pref === LAST_EXIT_SPACE) return { id: lastExit, page: null, waitingFor: null }
@@ -329,7 +331,7 @@ const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFe
   // 同上:有 Tangu 时并进 Tangu 下钻;只装了自动化没装 Tangu 的 Unit 仍是独立 Space。
   ...(hasNativeFeature('automation') && window.tangu?.backendStatus && !automationInTangu() ? [automationSpace] : []),
   // Muse 也是**内置插件**(builtins/muse:Space + 两个视图随插件启停;本地后端特性)。同 Calendar 的槽位纪律。
-  ...(museAvailable() && builtinEnabled('muse') ? [museSpace] : []),
+  ...(museAvailable() && builtinEnabled('muse') && standaloneMuse() ? [museSpace] : []),
 
 ]
 

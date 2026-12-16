@@ -4,7 +4,7 @@
  */
 import JSZip from 'jszip'
 import { createHash } from 'crypto'
-import { access, mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
+import { access, lstat, mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
 import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
@@ -550,4 +550,21 @@ export async function downloadZip(
   // 下到了却不是商店审过的那份:安全拒装,不报成「网络不通」(界面不该再附开代理 / 开镜像那条指引)。
   if (failed.some((f) => f.reason === 'integrity mismatch')) throw new Error(INTEGRITY_MISMATCH)
   throw new DownloadFailed(failed)
+}
+
+/** Caller holds the marketplace queue and the destination folder lock. No replace or repair in onboarding. */
+export async function assertNewPluginFolder(home: string, slug: string): Promise<void> {
+  if (!isSafeSlug(slug)) throw new Error('install: invalid plugin slug')
+  for (const type of ['amadeus-plugin', 'plugin']) {
+    const parent = join(home, MARKET_SUBDIR[type])
+    const names = type === 'amadeus-plugin' && isHealthSlug(slug) ? [slug, '.' + slug + '.previous'] : [slug]
+    for (const name of names) {
+      try { await lstat(join(parent, name)) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      throw new Error('install: already present')
+    }
+  }
 }

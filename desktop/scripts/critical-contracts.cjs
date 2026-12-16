@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
-    'test/personaMigration.test.ts',
+    'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
     'src/services/dbRowMerge.test.ts',
     'test/agentMail.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
@@ -31,10 +31,12 @@ const suites = {
     'src/contracts/intelligentUiCatalog.test.ts', 'src/tools/webSources.test.ts',
     'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
     'src/contracts/intelligentUiSnapshot.test.ts',
+    'src/tools/builtin/pluginSandbox.test.ts',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',
@@ -101,6 +103,7 @@ const suites = {
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
     'electron/appRefHotkey.test.ts', 'electron/appRefsWin.test.ts', 'electron/appRefsWinHotkey.test.ts',
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
+    'electron/marketInstall.test.ts',
     'frontend/src/components/OnboardingWizard.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
     'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',

@@ -266,3 +266,20 @@ it('keeps the address of a legacy Calendar recipe without the integrated rail', 
     expect(resolveSpaceLanding('forsion-todo')).toEqual({ id: 'forsion-todo', page: null })
   } finally { pluginSpaceOwner.delete('forsion-todo') }
 })
+
+it('keeps Muse available as a dashboard without restoring its standalone Space by default', async () => {
+  const { standaloneMuse, MUSE_SPACE_KEY } = await import('./builtins/musePreference')
+  vi.stubGlobal('tangu', { backendStatus: vi.fn() })
+  localStorage.setItem('builtin.muse.enabled', '1')
+  localStorage.setItem(DEFAULT_SPACE_KEY, LAST_EXIT_SPACE)
+  expect(standaloneMuse()).toBe(false)
+  registerSpaces()
+  expect(useSpaceStore.getState().spaces.some(s=>s.id==='muse')).toBe(false)
+  expect(resolveStartupLanding('muse').id).toBe('home')
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'muse')
+  expect(standaloneMuse()).toBe(true)
+  localStorage.setItem(MUSE_SPACE_KEY, '0')
+  expect(standaloneMuse()).toBe(false)
+  localStorage.setItem(MUSE_SPACE_KEY, '1')
+  expect(standaloneMuse()).toBe(true)
+})

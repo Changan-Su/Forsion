@@ -52,7 +52,7 @@ describe('GET /agent/widgets/:id', () => {
     expect(res.status).toBe(200);
     expect(res.body.widget).toEqual({
       id: widget.manifest.id, rev: 1, name: 'ledger', title: 'Tokyo', entry: 'widget.json', scope: 'agent', agentSlug: 'tester',
-      updatedAt: widget.manifest.updatedAt, summary: 'first', sizes: ['md'], rail: true, content: doc,
+      createdAt: widget.manifest.createdAt, updatedAt: widget.manifest.updatedAt, summary: 'first', sizes: ['md'], rail: true, content: doc,
       records: { status: 'ok', rows: [{ id: r.id, cells: { item: 'lunch', amount: 38 } }] },
     });
   });

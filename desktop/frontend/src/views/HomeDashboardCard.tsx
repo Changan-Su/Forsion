@@ -8,6 +8,7 @@ import { readTanguNewChat } from '@amadeus/plugins/tanguSeam'
 import { InlineMarkdownText } from '@amadeus/blocks/database/todoTitle'
 import { lazyRetry } from '../lazyRetry'
 import { Suspense } from 'react'
+import { openMuseHome } from './openMuseHome'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useAmadeusPrefs } from '../amadeusPrefs'
 import { useRecentViews } from '../recentViews'
@@ -215,14 +216,14 @@ function Brief() {
   const hero = view?.hero
   const file = view?.sections?.prepared !== false && view?.prepared[0]
   return <>
-    <header><button onClick={() => showView('muse-library')}><MuseIcon size={24}/>{t('space.muse')}
+    <header><button onClick={() => void openMuseHome()}><MuseIcon size={24}/>{t('space.muse')}
       {hero && hero.at > 0 && <small>{formatDayTime(hero.at)}</small>}<ArrowUpRight size={16}/>
     </button></header>
     <Suspense fallback={null}><MuseReview/></Suspense>
     <article>{hero ? <HeroText text={hero.text} root={view?.libraryRoot}/> : t(failed ? 'homeCard.failed' : view === undefined ? 'dashcompact.loading' : 'homeCard.noBrief')}</article>
     {file && view?.libraryRoot
       ? <button className="hc-ready" onClick={() => openLibraryFile(view.libraryRoot, file.path)}><FileText size={16}/><span>{file.title || file.path}</span><ArrowUpRight size={15}/></button>
-      : <button className="hc-ready" onClick={() => showView('muse-library')}>{t(hero ? 'homeCard.full' : 'homeCard.workspace')}<ArrowUpRight size={15}/></button>}
+      : <button className="hc-ready" onClick={() => void openMuseHome()}>{t(hero ? 'homeCard.full' : 'homeCard.workspace')}<ArrowUpRight size={15}/></button>}
   </>
 }
 

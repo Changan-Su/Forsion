@@ -9,8 +9,8 @@
  */
 import { registerClientSurface } from './clientSurfaces'
 import { postClientAction } from './agentRunService'
-import { targetForSession } from './engine/targets'
-import { PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, isSandboxOp } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { homeVia, hostDesktopMode, targetForSession } from './engine/targets'
+import { PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, isSandboxOp } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import { registerMessages, translate } from '../i18n'
 
 registerMessages({
@@ -45,9 +45,17 @@ export function installPluginSandboxSurface(): void {
       useApp.getState().setPendingDraft(translate('sandbox.reportDraft', { name: r.name, note: r.note }))
     })
   })
+  const local = () => !!api.installZip && hostDesktopMode() === 'managed' && homeVia() === 'local'
+    && !window.tangu?.mobile && !window.tangu?.unitPage && !('__FORSION_UNIT_PAGE__' in window)
+  const pending = new Set<string>()
+  const cancel = (runId: string) => {
+    if (pending.delete(runId)) api.cancelZip?.(runId)
+  }
   registerClientSurface(PLUGIN_SANDBOX_NS, {
+    onRunEnd: cancel,
+    onReset: () => pending.forEach(cancel),
     // v2(11-15):settings 动作、window 参数、command 的 allowPending;引擎看到它才发这几样。samples(12-09):跑被测拓展自带的样例
-    capabilities: () => [PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, PLUGIN_SANDBOX_SAMPLES_CAPABILITY],
+    capabilities: () => [PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, ...(local() ? [PLUGIN_INSTALL_ZIP_CAPABILITY] : [])],
     async exec({ runId, ackId, body }) {
       let cmd: { runId?: unknown; sessionId?: unknown; ackId?: unknown; ns?: unknown; op?: unknown; args?: unknown }
       try { cmd = JSON.parse(body) } catch { return }
@@ -55,6 +63,27 @@ export function installPluginSandboxSurface(): void {
       if (cmd.runId !== runId || cmd.ackId !== ackId || cmd.ns !== PLUGIN_SANDBOX_NS) return
       const sessionId = typeof cmd.sessionId === 'string' ? cmd.sessionId : undefined
       const target = targetForSession(sessionId)
+      if (cmd.op === 'install_zip') {
+        if (!sessionId || !local() || target.ref.kind !== 'home' || target.via !== 'local' || pending.has(runId)) return
+        pending.add(runId)
+        try {
+          const claim = await postClientAction(target, runId, ackId, { phase: 'claim', digest: await sha256Hex(body), claimant: claimantId() })
+          if (typeof claim?.nonce !== 'string' || !claim.nonce || !pending.has(runId)) return
+          const deadline = Date.now() + Math.min(typeof claim.execMs === 'number' ? claim.execMs : 20_000, 120_000)
+          const file = (cmd.args as { path?: unknown } | null)?.path
+          const reply = async () => {
+            if (!local() || !api.installZip || typeof file !== 'string' || targetForSession(sessionId).ref.kind !== 'home') return { ok: false, code: 'unsupported' }
+            const pkg = await api.installZip(file, runId, deadline - 5000)
+            if (!pkg.ok) return pkg
+            const status = await import('./localPluginZip').then(m => m.activateLocalZip(pkg, deadline))
+              .catch(() => ({ id: pkg.id, version: pkg.version, desktop: 'unknown', engine: 'unknown' }))
+            return { ok: true, text: JSON.stringify(status) }
+          }
+          const result = await reply().catch(() => ({ ok: false, code: 'io_error' }))
+          if (pending.has(runId) && Date.now() < deadline) await postClientAction(target, runId, ackId, { phase: 'result', nonce: claim.nonce, ...result })
+        } finally { pending.delete(runId) }
+        return
+      }
       const claim = await postClientAction(target, runId, ackId, { phase: 'claim', digest: await sha256Hex(body), claimant: claimantId() })
       const nonce = typeof claim?.nonce === 'string' ? claim.nonce : ''
       if (!nonce) return

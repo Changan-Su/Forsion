@@ -197,3 +197,77 @@ it('recovers a lock abandoned by a terminated process and keeps older suggestion
     );
   expect((await read()).log.filter((e) => e.state === 'pending')).toHaveLength(31);
 });
+
+it('publishes a scheduled card through the audited writer and respects manual intervention', async () => {
+  const {prepareHomeTurn,publishHomeTurn}=await import('../src/services/homeMaintenance.js')
+  const account='account'
+  const run=async(action:string,extra={})=>{
+    const current=await maintain({...own,action:'read'},undefined,account)
+    if (!('cards' in current)) throw Error()
+    return maintain({...own,action,id:'brief',pageId:current.pageId,baseVersion:current.baseVersion,...extra},undefined,account)
+  }
+  await maintain({...own,action:'create'})
+  const turn=()=>prepareHomeTurn(own.slug,account)
+  expect(turn()).toBeUndefined()
+  await run('follow')
+  expect(prepareHomeTurn(own.slug,'other')).toBeUndefined()
+  const first=turn()!
+  const draft={dashboard:{title:'Plan',text:'Inspect today'}}
+  await publishHomeTurn(first,'task',draft,()=>false)
+  await publishHomeTurn(first,'task',{text:'private'},()=>true)
+  expect((await read(own)).log).toHaveLength(0)
+  await publishHomeTurn(first,'task',draft,()=>true)
+  expect((await read(own)).cards[0].text).toBe('Inspect today')
+  await expect(publishHomeTurn(first,'stale',draft,()=>true)).rejects.toThrow()
+  const second=turn()!
+  await run('undo',{key:(await read(own)).log[0].key})
+  expect(turn()).toBeUndefined()
+  await run('follow')
+  await expect(publishHomeTurn(second,'late',draft,()=>true)).rejects.toThrow()
+  await run('local',{title:'Mine',text:'Manual'})
+  expect(turn()).toBeUndefined()
+  await run('follow')
+  const beforeTake=turn()!
+  await run('take')
+  expect(turn()).toBeUndefined()
+  await expect(publishHomeTurn(beforeTake,'other',draft,()=>true)).rejects.toThrow()
+  expect((await read(own)).cards[0].text).toBe('Manual')
+})
+
+it('manages the board autonomously while leaving edited, pinned and taken cards alone',async()=>{
+ const {prepareHomeTurn,publishHomeTurn}=await import('../src/services/homeMaintenance.js')
+ const account='account'
+ const run=async(action:string,id?:string,extra={})=>{
+   const current=await maintain({...own,action:'read'},undefined,account)
+   if(!('cards' in current))throw Error()
+   return maintain({...own,action,id,pageId:current.pageId,baseVersion:current.baseVersion,...extra},undefined,account)
+ }
+ await maintain({...own,action:'create'})
+ await run('managePage')
+ const turn=()=>prepareHomeTurn(own.slug,account)!
+ const publish=(event:string,...changes:unknown[])=>publishHomeTurn(turn(),event,{dashboard:{changes}},()=>true)
+ expect(turn().owned).toEqual(['brief'])
+ const next={...add,id:'auto_next'}
+ await publish('one',edit,next)
+ expect((await read(own)).cards.map(c=>c.id)).toEqual(['brief','auto_next'])
+ await run('managePage')
+ expect(turn()).toBeUndefined()
+ await run('managePage')
+ expect(turn().owned).toEqual(['brief','auto_next'])
+ await publish('two',{...move,id:'auto_next',place:[0,6,3]})
+ expect((await read(own)).cards.find(c=>c.id==='auto_next')?.place).toEqual([0,6,3])
+ await publish('three',{kind:'remove',id:'auto_next'})
+ expect((await read(own)).cards).toHaveLength(1)
+ await publish('four',next)
+ await run('local','brief',{title:'Mine',text:'Do not edit'})
+ await expect(publish('five',edit)).rejects.toThrow()
+ await run('pin','auto_next')
+ await expect(publish('six',{...edit,id:'auto_next'})).rejects.toThrow()
+ await run('take','auto_next')
+ expect(turn().owned).toEqual([])
+ const stale=turn()
+ await run('managePage')
+ expect(turn()).toBeUndefined()
+ await expect(publishHomeTurn(stale,'late',{dashboard:{changes:[{...add,id:'auto_more'}]}},()=>true)).rejects.toThrow()
+ expect((await read(own)).cards[0].text).toBe('Do not edit')
+})

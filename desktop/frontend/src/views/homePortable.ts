@@ -1,3 +1,4 @@
+import { portableWidget } from '../../../../tangu-agent/src/contracts/portableWidget'
 import { z } from 'zod'
 import { parseWidget } from '@amadeus-shared/dashboard'
 import { compileDashboardRecipe, type RecipeCard } from '@amadeus-shared/dashboardRecipe'
@@ -75,9 +76,26 @@ export async function inspectTemplate(raw: string) {
   }
   return data
 }
-export function instantiate(data: Package, copies: Map<number,string> = new Map()) {
+// Vault copies have no local widget IDs or live Agent links. Only explicitly
+// included, canonical static definitions become plain, inert native text cards.
+export async function vaultCopy(raw:string, linked=new Map<number,string>()) {
+  return instantiate(await inspectTemplate(raw),linked,true)
+}
+export function instantiate(data: Package, copies: Map<number,string> = new Map(), snapshot=false) {
   const cards = data.cards.map((c,i): RecipeCard => {
     const size = {id:'card_'+(i+1),w:c.w,h:c.h}
+    const link = copies.get(i)
+    if(snapshot && link && c.kind==='widget' && /^[0-9a-f]{32}$/.test(link)) {
+      return {...size,kind:'view',type:'home-widget-file',params:{key:link,dashVersion:'1'}}
+    }
+    if (snapshot && c.definition) {
+      const safe = portableWidget(c.definition.content)
+      if (safe !== c.definition.content) throw Error('Noncanonical widget')
+      const doc = JSON.parse(safe) as { title:string; blocks:{markdown:string}[] }
+      return {...size,kind:'view',type:'home-agent-note',params:{
+        caption:encodeURIComponent(doc.title),message:encodeURIComponent(doc.blocks.map(b=>b.markdown).join('\n\n')),
+      }}
+    }
     const id = copies.get(i)
     if (c.kind === 'widget' && id && /^w_[a-zA-Z0-9_-]{1,64}$/.test(id)) return { ...size,kind:'text',md:widgetRefSource({id}) }
     const params: Record<string,string> = {dashVersion:'1'}

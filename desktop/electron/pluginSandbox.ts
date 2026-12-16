@@ -34,6 +34,14 @@ import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
 
 /** 「安装到我的 Forsion」确认框(main.ts 弹)。 */
 export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
+  'main.pluginSandbox.zipWarning': {
+    zh: '请只安装来源可信的 ZIP。这个插件未经商店审核，能访问你的智库。捆绑的引擎代码可以读写本机文件并联网。',
+    en: 'Only install a ZIP you trust. This plugin has not been reviewed by the Store and can access your vault. Bundled engine code can read and write local files and access the network.',
+  },
+  'main.pluginSandbox.zipFile': { zh: '本地文件：{file}', en: 'Local file: {file}' },
+  'main.pluginSandbox.zipEngines': { zh: '引擎插件：{ids}', en: 'Engine plugins: {ids}' },
+  'main.pluginSandbox.zipReload': { zh: '已安装相同的「{id}」{version}。重新加载它？', en: 'The same copy of “{id}” {version} is installed. Reload it?' },
+  'main.pluginSandbox.reload': { zh: '重新加载', en: 'Reload' },
   'main.pluginSandbox.installTitle': { zh: '安装插件', en: 'Install plugin' },
   'main.pluginSandbox.installMessage': { zh: '把「{name}」{version} 安装到你的 Forsion？', en: 'Install "{name}" {version} in your Forsion?' },
   'main.pluginSandbox.installDetail': {

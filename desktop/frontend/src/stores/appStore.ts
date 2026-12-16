@@ -29,7 +29,6 @@ import { getClientSurface, notifyClientSurfaces } from '../services/clientSurfac
 import { windowKind } from '../windowKind'
 import type { SettingsTarget as SettingsTab } from '../components/SettingsModal'
 import { ONBOARDING_DISMISS_KEY, ONBOARDING_VERSION_KEY } from '../components/OnboardingWizard'
-import { needsFullGuide } from '../components/onboardingFlow'
 import { phoneGuide, phoneGuidePlan, readPhoneGuideKeys } from '../components/onboarding/phoneGuide'
 import { act } from '../activity/log'
 import { notifyApp } from './notificationStore'
@@ -197,7 +196,7 @@ export interface HostState {
   achievementsOpen: boolean
   onboarding: boolean
   /** 这次引导是版本更新后弹的短引导(只在开机的版本检查里置上;手动重开、首启都是完整引导)。 */
-  onboardingUpdate: boolean
+  onboardingUpdate: boolean | 'replay'
   updateAvailable: { version?: string } | null
   updateDismissed: boolean
 
@@ -638,13 +637,13 @@ export const useApp = create<AppState>((set, get) => ({
     if (guideAllowed) void window.tangu?.appVersion?.().then((ver) => {
       if (!ver) return
       let seen: string | null = null
-      try { seen = localStorage.getItem(ONBOARDING_VERSION_KEY) } catch { seen = null }
+      try { seen = localStorage.getItem(ONBOARDING_VERSION_KEY) } catch { return }
       if (seen === ver) return
       // 走完 / 跳过过引导的人只看「更新了什么」+ 这一版新增的步骤(OnboardingWizard 的 updateMode);没走过的照常走完整引导。
       let dismissed = false
-      try { dismissed = !!localStorage.getItem(ONBOARDING_DISMISS_KEY) } catch { dismissed = false }
-      // 11-05 用户定:上次看引导早于 2.13.8(或没记录)的老用户,新引导完整走一遍(第一屏写「欢迎回来」);之后才按更新内容。
-      set({ onboarding: true, onboardingUpdate: dismissed && !needsFullGuide(seen) })
+      try { dismissed = !!localStorage.getItem(ONBOARDING_DISMISS_KEY) } catch { return }
+      // 已走过的桌面用户只看升级内容，即使旧版本没有记录版本号。
+      set({ onboarding: true, onboardingUpdate: dismissed })
     }).catch(() => {})
     // 登录态变化(含 CLI tangu login 等外部来源,主进程 auth.json watcher 广播)→ 刷新 authInfo。
     // managed 后端的重连由上面 onBackendStatus 的 ready 分支承接(登录变化会触发后端带新 token 重启)。
