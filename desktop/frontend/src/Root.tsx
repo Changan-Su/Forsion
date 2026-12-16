@@ -18,7 +18,7 @@ import { FindBar } from './findInPage'
 import { MarketModal } from './components/MarketModal'
 import { revealHere } from './services/marketContent'
 import { PluginOnboardingHost } from './components/PluginOnboardingModal'
-import { OnboardingWizard, ONBOARDING_DISMISS_KEY } from './components/OnboardingWizard'
+import { OnboardingWizard } from './components/OnboardingWizard'
 import { FeedbackModal, draftInMainChat } from './components/FeedbackModal'
 import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
@@ -68,6 +68,13 @@ function MobilePreviewFrame({ children }: { children: ReactNode }) {
 }
 
 export function Root() {
+  useEffect(()=>{
+    if (!window.tangu?.platform || !window.tangu.backendStatus) return
+    let active=true
+    let stop:(()=>void)|undefined
+    void import('./views/homeWidgetPublisher').then(m=>{if(active)stop=m.installPublisher()})
+    return ()=>{active=false;stop?.()}
+  },[])
   useBootstrap()
   useEffect(() => installFileDropGuard(), []) // 全局 OS 文件拖放守卫:未被任何视图接手的拖放不再把 SPA 导航冲掉
   useEffect(() => { installStatusBarItems(); installNotificationWiring() }, []) // 状态栏内置项 + 通知事件接线(幂等)
@@ -221,7 +228,6 @@ export function Root() {
             onReconnect={(patch) => void a.connect({ ...a.cfg, ...(patch || {}) })}
             onRelaunchOnboarding={() => {
               a.closeSettings()
-              try { localStorage.removeItem(ONBOARDING_DISMISS_KEY) } catch { /* ignore */ }
               a.setOnboarding(true)
             }}
           />

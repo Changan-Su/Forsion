@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { loadNamedLayout, saveLayout, saveNamedLayout, type LayoutBlob } from '@lcl/engine/layoutPersist'
 import { useBuiltins } from './builtins'
+import { pluginSpaceOwner } from './stores/spaceProgress'
 import { resolveSpaceLanding } from './spaceLanding'
 import { SpacesTab } from './components/SpacesTab'
 import { setLocaleGlobal } from './i18n'
@@ -270,4 +271,42 @@ it('keeps the current narrow layout owner until a delayed plugin registers', () 
   expect(applyStartupLanding('current', true).waitingFor).toBe('waiting-plugin')
   expect(useSpaceStore.getState().activeSpaceId).toBe('current')
   expect(localStorage.getItem('forsion_tangu_active_space')).toBe('current')
+})
+
+it('retires legacy shortcuts while retaining the destination page and user preferences', () => {
+  expect(useSpaceStore.getState().spaces.some(s => s.id === 'public')).toBe(false)
+  expect(resolveSpaceLanding('public')).toEqual({ id: 'amadeus', page: 'public' })
+  expect(resolveSpaceLanding('forsion-todo')).toEqual({ id: 'calendar', page: 'forsion-todo' })
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'forsion-guide')
+  expect(resolveStartupLanding('forsion-guide').waitingFor).toBe('forsion-guide')
+  expect(resolveStartupTarget('forsion-guide')).not.toBe('forsion-guide')
+  expect(localStorage.getItem(DEFAULT_SPACE_KEY)).toBe('forsion-guide')
+  useSpaceStore.setState(s => ({ spaces: [...s.spaces, { ...s.spaces[0], id: 'forsion-guide' }] }))
+  expect(resolveStartupTarget('home')).toBe('forsion-guide')
+  localStorage.setItem('builtin.calendar.enabled', '0')
+  expect(resolveSpaceLanding('forsion-todo').page).toBeNull()
+})
+
+it('keeps the address of a legacy Calendar recipe without the integrated rail', () => {
+  pluginSpaceOwner.set('forsion-todo', 'forsion-calendar')
+  try {
+    expect(resolveSpaceLanding('forsion-todo')).toEqual({ id: 'forsion-todo', page: null })
+  } finally { pluginSpaceOwner.delete('forsion-todo') }
+})
+
+it('keeps Muse available as a dashboard without restoring its standalone Space by default', async () => {
+  const { standaloneMuse, MUSE_SPACE_KEY } = await import('./builtins/musePreference')
+  vi.stubGlobal('tangu', { backendStatus: vi.fn() })
+  localStorage.setItem('builtin.muse.enabled', '1')
+  localStorage.setItem(DEFAULT_SPACE_KEY, LAST_EXIT_SPACE)
+  expect(standaloneMuse()).toBe(false)
+  registerSpaces()
+  expect(useSpaceStore.getState().spaces.some(s=>s.id==='muse')).toBe(false)
+  expect(resolveStartupLanding('muse').id).toBe('home')
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'muse')
+  expect(standaloneMuse()).toBe(true)
+  localStorage.setItem(MUSE_SPACE_KEY, '0')
+  expect(standaloneMuse()).toBe(false)
+  localStorage.setItem(MUSE_SPACE_KEY, '1')
+  expect(standaloneMuse()).toBe(true)
 })

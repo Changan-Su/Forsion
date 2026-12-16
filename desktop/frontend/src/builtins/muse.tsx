@@ -90,13 +90,18 @@ export function installMuseViews(): void {
 
 export function installMuseSpace(): void {
   if (useSpaceStore.getState().spaces.some((s) => s.id === museSpace.id)) return
-  registerSpace(museSpace)
+  // registerSpace notifies the home-slot subscriber. The icon must already exist.
   addRibbonIcon({ id: `space:${museSpace.id}`, side: 'top', component: ({ expanded }) => <SpaceButton space={museSpace} expanded={expanded} /> })
+  registerSpace(museSpace)
 }
 
 /** 撤下 Space:停在里面就先切走。**不删命名布局**(重新启用即原样回来,同 calendar)。 */
 export function removeMuseSpace(): void {
-  if (useSpaceStore.getState().activeSpaceId === museSpace.id) setActiveSpace(PRODUCT.defaultSpace)
+  if (useSpaceStore.getState().activeSpaceId === museSpace.id) {
+    const remaining = useSpaceStore.getState().spaces.filter(s => s.id !== museSpace.id)
+    const next = remaining.find(s => s.id === 'home') ?? remaining.find(s => s.id === PRODUCT.defaultSpace) ?? remaining[0]
+    if (next) setActiveSpace(next.id)
+  }
   unregisterSpace(museSpace.id)
   removeRibbonIcon(`space:${museSpace.id}`)
 }

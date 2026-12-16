@@ -27,6 +27,7 @@ const SUB_HINTS: Record<string, string> = { codex: 'ob3.channels.sub.codex', xai
 const errText = (e: unknown): string => String((e as Error)?.message || e).replace(/^Error invoking remote method '[^']+': Error: /, '')
 
 export interface StartProps {
+  welcomed?: boolean
   /** 现读主机连接(外壳给;登录 / 加渠道后 token 可能刚换过)。 */
   resolveTarget: () => Promise<EngineTarget>
   returning: boolean
@@ -180,8 +181,8 @@ export function StartScreen(p: StartProps): React.ReactNode {
   </section>
 
   return <div className={`ob3-col ${canForsion ? 'mid' : 'narrow'}`}>
-    <div className="ob3-head"><div className="ob3-brand" aria-hidden="true">Forsion is All You Need</div>
-      <h1 tabIndex={-1} data-ob-title="">{t(p.returning ? 'ob3.start.titleBack' : 'ob3.start.title')}</h1>
+    <div className="ob3-head">{!p.welcomed && <div className="ob3-brand" aria-hidden="true">Forsion is All You Need</div>}
+      <h1 tabIndex={-1} data-ob-title="">{t(p.welcomed ? 'guide.connect' : p.returning ? 'ob3.start.titleBack' : 'ob3.start.title')}</h1>
       <p>{t(p.returning ? 'ob3.start.descBack' : canForsion ? 'ob3.start.desc' : 'ob3.start.descNoExt')}</p></div>
     {canForsion ? <div className="ob3-two">{accountCard}{channelsCard}</div> : channelsCard}
     {msg && <div className="ob3-feedback" role="status">{msg}</div>}

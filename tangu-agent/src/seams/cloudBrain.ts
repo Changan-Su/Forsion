@@ -499,6 +499,8 @@ export interface AmadeusNotes {
 }
 
 export interface AmadeusBrain extends AmadeusNotes {
+  /** Legacy host integration only. Providing work for recovery never mounts a library in a new turn. */
+  readonly mountOnlineWorkspace?: true;
   /** Account namespace for the credential used by this adapter. */
   /** undefined means the selected account could not be read. */
   accountNamespace?(): string | null | undefined;

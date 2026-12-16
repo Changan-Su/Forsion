@@ -134,6 +134,7 @@ export function Ribbon() {
   const items = useRibbonStore((s) => s.items)
   const dotted = useDotted(items)
   const expanded = useRibbonStore((s) => s.expanded)
+  const defaults = useRibbonStore(s => s.defaultTopOrder)
   const order = useRibbonStore((s) => s.order)
   const bottomOrder = useRibbonStore((s) => s.bottomOrder)
   const folders = useRibbonStore((s) => s.folders)
@@ -437,7 +438,7 @@ export function Ribbon() {
     }
     for (const f of folders) if (f.zone === zone) list.push({ kind: 'folder', id: f.id, folder: f })
     for (const e of list) byId.set(e.id, e)
-    const ranked = rankIds(list.map((e) => e.id), zone === 'top' ? order : bottomOrder)
+    const ranked = rankIds(list.map((e) => e.id), zone === 'top' ? [...new Set([...order, ...defaults])] : bottomOrder)
     return ranked.map((id) => byId.get(id)!).filter((e) => !inFolder.has(e.id))
   }
   const topE = zoneList('top')

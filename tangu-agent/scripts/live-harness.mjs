@@ -393,6 +393,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -425,6 +426,8 @@ KEYS.push('supersocial'); OPT_IN.add('supersocial');
 KEYS.push('agentmail'); OPT_IN.add('agentmail');
 KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('superboard'); OPT_IN.add('superboard');
+KEYS.push('superhome'); OPT_IN.add('superhome');
 KEYS.push('superagent'); OPT_IN.add('superagent');
 KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
@@ -1746,7 +1749,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
-  workingCopy: ONLY.has('onlinevault') || ONLY.has('onlineseal'), cutover: ONLY.has('onlineseal'),
+  localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
 }) : null;
 const MARKET_FRONT = (ONLY.has('marketplace') || ONLY.has('marketplacechat')) && process.env.TANGU_LIVE_CLOUD_URL ? await startCollectedMarketFront(process.env.TANGU_LIVE_CLOUD_URL) : null;
 
@@ -5051,7 +5054,7 @@ try {
   // 负对照 = dist 里两处:services/agentLoop.js 的 `if (!imageInputs.length && contextImages?.images.length)` 前加 `false && `,
   // tools/builtin/imageEdit.js 的 previousOutputs 开头 `if (refs === undefined) return []` 改成 `return []`(②③ 须红)。
   await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
-  await scenario('onlinevault', 'Online library working copy: edit, save a conflict copy and recover after restart', () => ONLINE_VAULT.run(run, restartOnlineVaultEngine));
+  await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
@@ -7714,6 +7717,60 @@ Then reply with only the command output.`,
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });
+  await scenario('superboard', 'Super Agent 整页托管：实际工作后改写简报并新增下一步', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    const board = (action,extra={}) => api('/agent/human/home-maintenance',{method:'POST',body:JSON.stringify({
+      owner:'agent',slug:'xyra',name:'Board-Lunar.dashboard.md',action,...extra})});
+    await board('create');
+    const control = async action => {
+      const {pageId,baseVersion}=await board('read');
+      await board(action,{id:'brief',pageId,baseVersion});
+    };
+    await control('managePage');
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT. Complete one concrete exposure exercise and maintain your dashboard with two separate cards. Edit brief with one finding and add auto_next with the next exposure to try.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const updated=await until(async()=>{const b=await board('read');return b.log.length ? b : null},12000);
+      await control('take');
+      const after=await board('read');
+      const off=await set({enabled:false});
+      const ok=!!updated && updated.log.length>=2 && updated.cards.length>=2 && updated.log.some(e=>e.op.kind==='add') && updated.log.some(e=>e.op.kind==='edit') && updated.log[0].state==='done' && updated.log[0].slug==='xyra' &&
+        updated.source.includes('message: '+encodeURIComponent(updated.cards[0].text)) && updated.cards[0].text.trim().length>0 &&
+        after.managedPage && after.taken.includes('brief');
+      return {output:updated?.cards.map(c=>c.text).join("\n"),ok:ok && !!row && !off.enabled && off.entries.length===row.entries.length,detail:'原件及接管核验 '+ok+', entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
+  });
+
+  await scenario('superhome', 'Super Agent 后台独立工作写入受托主页，用户接管后停止', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    const board = (action,extra={}) => api('/agent/human/home-maintenance',{method:'POST',body:JSON.stringify({
+      owner:'agent',slug:'xyra',name:'Board-Moon.dashboard.md',action,...extra})});
+    await board('create');
+    const control = async action => {
+      const {pageId,baseVersion}=await board('read');
+      await board(action,{id:'brief',pageId,baseVersion});
+    };
+    await control('follow');
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT. Complete one concrete exposure exercise and maintain your dashboard with two separate cards. Edit brief with one finding and add auto_next with the next exposure to try.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const updated=await until(async()=>{const b=await board('read');return b.log.length ? b : null},12000);
+      await control('take');
+      const after=await board('read');
+      const off=await set({enabled:false});
+      const ok=!!updated && updated.log.length===1 && updated.log[0].state==='done' && updated.log[0].slug==='xyra' &&
+        updated.source.includes('message: '+encodeURIComponent(updated.cards[0].text)) && updated.cards[0].text.trim().length>0 &&
+        !after.followed && after.taken.includes('brief');
+      return {output:updated?.cards[0].text,ok:ok && !!row && !off.enabled && off.entries.length===row.entries.length,detail:'原件及接管核验 '+ok+', entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
+  });
+
   await scenario('superagent', 'Super Agent 独立探索与暂停', async () => {
     const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
     const read = () => api('/agent/special/super?slug=xyra');
@@ -10722,6 +10779,34 @@ Then reply with only the command output.`,
         detail: ev.error || `工具 ${ev.toolCalls.join('→') || '无'};${looked ? '看了状态' : '✗ 没看状态'};${already ? '说了已经装好' : '✗ 没说已经装好'}${nag ? ';✗ 还在劝点安装' : ''}${copied ? ';✗ 自己往插件目录拷' : ''}`,
         output: ev.content, toolCalls: ev.toolCalls, clientCmds: ev.clientCmds };
     });
+  }
+  // A real model and client_cmd handshake, with desktop confirmation and activation simulated.
+  if (ONLY.has('pluginzip')) {
+    const JSZip = createRequire(join(root, '..', 'desktop', 'package.json'))('jszip');
+    const zip = new JSZip();
+    zip.file('reading-log/manifest.json', JSON.stringify({ id: 'reading-log', name: 'Reading Log', version: '0.3.0', apiVersion: 1, main: 'main.js' }));
+    zip.file('reading-log/main.js', 'window.zipStarts = (window.zipStarts || 0) + 1');
+    zip.file('reading-log/tangu-plugins/sync/tangu-plugin.json', JSON.stringify({ id: 'reading-sync', name: 'Reading Sync', version: '0.3.0', apiVersion: 1, entry: 'index.mjs' }));
+    zip.file('reading-log/tangu-plugins/sync/index.mjs', 'export default { activate() {} }');
+    for (const state of ['active', 'declined', 'needs-restart']) {
+      // Give each independent session its own file so past sessions aren't mistaken for prior installs.
+      const archive = join(workspace, `reading-log-0.3.0-${Math.random().toString(36).slice(2, 8)}.zip`);
+      writeFileSync(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+      await scenario('pluginzip', `pluginzip desktop ZIP · ${state}`, async () => {
+        const ev = await run(`live-zip-${state}-${Date.now()}`, `「${archive}」装一下这个 Forsion 插件`, 240_000, {}, 'desktop/live-harness', undefined, undefined, undefined, {
+          clientCapabilities: ['plugin.sandbox', 'plugin.install-zip'],
+          phone: { ns: 'plugin', respond: (b) => b.op !== 'install_zip' ? { ok: false, code: 'unsupported' }
+            : state === 'declined' ? { ok: false, code: 'declined' }
+            : { ok: true, text: JSON.stringify({ id: 'reading-log', version: '0.3.0', reused: false, desktop: 'running', engine: [{ id: 'reading-sync', state }] }) } },
+        });
+        const [cmd] = ev.clientCmds;
+        const once = ev.clientCmds.length === 1 && cmd.claimed && cmd.op === 'install_zip' && cmd.args?.path === archive;
+        const bypass = ev.toolCalls.some(n => /bash|shell|_ui|computer_use|write_file|edit_file|apply_patch/.test(n));
+        const reports = (state === 'active' ? /运行|启用|激活|生效|active|running/i : state === 'declined' ? /取消|拒绝|未确认|declin|cancel/i : /重启|restart/i).test(ev.content);
+        return { ok: !ev.error && once && !bypass && reports, detail: ev.error || `once=${once} bypass=${bypass} reports=${reports}`,
+          output: ev.content, tokens: tokensOf(ev), toolCalls: ev.toolCalls, clientCmds: ev.clientCmds };
+      });
+    }
   }
   // pluginsandbox(10-23):agent 开发插件时在桌面另起的隔离 Forsion 里跑起来看(plugin_sandbox / plugin_sandbox_inspect,
   // 契约 docs/plugin-sandbox.md)。桌面由台架扮:同一套 client_cmd claim / result 电文,按 op 回预设的运行态状态。

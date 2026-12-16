@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createTanguProfile } from '../../profiles/index.js';
-import { listDeferredTools, getToolCapabilities, executeTool, type ToolContext } from '../registry.js';
+import { getToolDefinitions, listDeferredTools, getToolCapabilities, executeTool, type ToolContext } from '../registry.js';
 import type { ClientActionRequest, ClientActionResult } from '../toolTypes.js';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,6 +57,48 @@ describe('执行', () => {
     };
     return { ctx, seen, images };
   };
+
+  const zipCaps = ['plugin.sandbox', 'plugin.install-zip'];
+  const install = { action: 'install_zip', path: 'reading-log.zip' };
+  it('offers ZIP only on supporting desktops, in the existing deferred command', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true, text: JSON.stringify({ id: 'reading-log', desktop: 'running', engine: [{ id: 'sync', state: 'active' }] }) }));
+    const local = { ...ctx, clientCapabilities: zipCaps };
+    expect(getToolDefinitions(local)).toEqual(getToolDefinitions(ctx));
+    expect(deferred(local)).toEqual(deferred(ctx));
+    const hint = (c: ToolContext) => listDeferredTools(c).find(t => t.name === 'plugin_sandbox')?.hint;
+    expect(hint(local)).toContain('install_zip');
+    expect(hint(ctx)).not.toContain('install_zip');
+    expect(hint(local)!.length).toBeLessThanOrEqual(hint(ctx)!.length);
+    const loaded = (c: ToolContext) => JSON.stringify(getToolDefinitions({ ...c, unlockedTools: new Set(['plugin_sandbox']) }));
+    expect(loaded(ctx)).not.toContain('install_zip');
+    expect(loaded(local)).toContain('install_zip');
+    expect(loaded(local).length).toBeLessThanOrEqual(loaded(ctx).length);
+    const r = await call('plugin_sandbox', install, local);
+    expect(r.result).toMatch(/running.*active/);
+    expect(seen).toEqual([{ ns: 'plugin', op: 'install_zip', args: { path: path.join(projectDir, install.path) } }]);
+  });
+
+  it('never forwards installation to unsupported, remote or unattended contexts or the inspect tool', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true }));
+    const local = { ...ctx, clientCapabilities: zipCaps };
+    for (const c of [ctx, { ...local, subAgentDepth: 1 }, { ...local, remote: {} as ToolContext['remote'] },
+      { ...local, automationOrigin: 'timer' }, { ...local, runOrigin: 'unattended' as const }]) {
+      expect((await call('plugin_sandbox', install, c)).isError).toBe(true);
+    }
+    await call('plugin_sandbox_inspect', install, local);
+    for (const file of ['x.json', 'a'.repeat(1100) + '.zip', '//server/share/x.zip']) await call('plugin_sandbox', { ...install, path: file }, local);
+    expect(seen).toEqual([]);
+  });
+
+  it('distinguishes a cancelled install from an unconfirmed result and stops', async () => {
+    for (const code of ['declined', 'no_report']) {
+      const { ctx, seen } = fake(() => ({ ok: false, code }));
+      const r = await call('plugin_sandbox', install, { ...ctx, clientCapabilities: zipCaps });
+      expect(r.result).toMatch(code === 'declined' ? /declined/ : /unknown/);
+      expect(r.result).toMatch(/Do not retry/);
+      expect(seen).toHaveLength(1);
+    }
+  });
 
   it('start:相对路径按工作目录解析;回状态 + 截图,结果末尾挂卡片用的状态', async () => {
     const { ctx, seen, images } = fake(() => ({ ok: true, text: JSON.stringify(status()), image: 'data:image/png;base64,AAAA' }));

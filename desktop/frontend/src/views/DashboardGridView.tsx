@@ -1,3 +1,4 @@
+import {useDashboardBackground} from './DashboardBackground'
 /**
  * 结构化网格版 Dashboard(2026-08-27 拍板:「用户能简单拼凑出一个统一、美观的复合 view」)。
  *
@@ -15,7 +16,7 @@
  *
  * 落盘防线与前两版同源:换页不写 / 坏 YAML 冻结 / 布局与块全不相交停手 / 迁移绝不自动跑。
  */
-import { useContext } from 'react'
+import { lazy, Suspense, useContext } from 'react'
 import { LinkedCards, HomeVault, Binding, type Drill } from '@amadeus/blocks/database/linkedCards'
 import { patchViewFields } from './widgetModes'
 import { DatabaseDirectory } from '@amadeus/blocks/database/DatabaseDirectory'
@@ -70,7 +71,10 @@ import '@amadeus/blocks'
 import './dashGrid.css'
 import { useVaultRelParam } from './vaultRelParam'
 
+const SharedHomeWidget = lazy(()=>import('./SharedHomeWidget'))
 registerMessages({
+  'homeSync.missing':{zh:'未找到可用的组件原件。请检查智库同步或原件版本。',en:'Widget unavailable. Check vault sync and the original version.'},
+  'homeSync.title':{zh:'同步组件',en:'Synced widget'},
   // 7.25 拖卡片的读屏提示(dnd-kit accessibility;界面上看不见)
   'dashgrid.a11y.instructions': { zh: '按空格拿起这张卡片。拿起后用方向键移动，再按空格放下；按 Esc 取消。', en: 'Press Space to pick up this card. Use the arrow keys to move it, then Space to drop it, or Esc to cancel.' },
   'dashgrid.a11y.pickedUp': { zh: '已拿起「{card}」。', en: 'Picked up “{card}”.' },
@@ -254,7 +258,7 @@ function profileOf(content: string): CardProfile {
   if (parseWidgetRef(content)) return WIDGET_REF_PROFILE
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
-    if (widget.opts.type === 'home-agent-note') return { sizes:['md','wide','lg','full'], defaultSize:'md', surface:'summary', min:{w:3,h:2} }
+    if (widget.opts.type === 'home-agent-note' || widget.opts.type === 'home-widget-file') return { sizes:['md','wide','lg','full'], defaultSize:'md', surface:'summary', min:{w:3,h:2} }
     if (widget.opts.type === 'amadeus-db' && ['list','number','chart'].includes(widget.opts.dashFace)) {
       return { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'md', surface: 'summary', min: VIEW_MIN }
     }
@@ -331,6 +335,7 @@ function GridInner({ leaf }: ViewProps) {
 
   const [directory, setDirectory] = useState<boolean | string>(false)
   const homeVault = useContext(HomeVault)
+  const art = useDashboardBackground(dashPath, homeVault ?? '')
   const [widgetPicker, chooseOriginal] = useState<string>()
   const [point, pick] = useState<Drill>()
   useEffect(() => { pick(undefined); chooseOriginal(undefined) }, [dashPath,locked])
@@ -441,7 +446,9 @@ function GridInner({ leaf }: ViewProps) {
     setGridW(el.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0'))
     return () => ro.disconnect()
   }, [])
-  const cols = colsForWidth(gridW)
+  // Reflow only the narrow Home surface. Keep the saved grid intact on other devices.
+  const homeSurface = leaf.id.startsWith('plugin:portable-home:') || leaf.id.startsWith('home-vault-')
+  const cols = homeSurface && gridW < 520 ? 1 : colsForWidth(gridW)
   const cellW = cols > 0 ? (gridW - DASH3_GAP_PX * (cols - 1)) / cols : 0
 
   const ordered = useMemo(() => orderedIds(layout, ids), [layout, ids])
@@ -990,6 +997,7 @@ function GridInner({ leaf }: ViewProps) {
     if (widget?.kind !== 'view') return { widget, title: null, Icon: null, openable: null }
     if (!supported(widget.opts)) return { widget, title: t('widget.kind'), Icon: LayoutGrid, openable:null }
     const vt = widget.opts.type ?? ''
+    if (vt==='home-widget-file') return {widget,title:t('homeSync.title'),Icon:Link2,openable:null}
     if (vt==='home-agent-note') return {widget,title:caption(widget.opts.caption),Icon:widget.opts.link?Link2:FileText,openable:null}
     const def = getView(vt)
     if (!def) return { widget, title: t('dashgrid.viewUnavailable', { type: vt }), Icon: LayoutGrid, openable: null }
@@ -1028,6 +1036,7 @@ function GridInner({ leaf }: ViewProps) {
     if (widget?.kind === 'view') {
       const vt = widget.opts.type ?? ''
       if (!supported(widget.opts)) return <div className="dash-widget-note">{t('dashgrid.upgrade')}</div>
+      if (vt==='home-widget-file') return <div className="dash-widget wgt-dash-body"><Suspense fallback={null}><SharedHomeWidget token={widget.opts.key||''}/></Suspense></div>
       if (vt === 'home-agent-note') return <BriefText opts={widget.opts} local={dashPath.startsWith('plugin:forsion-home/human/')}/>
       if (vt === 'home-slot') return <div className="dash-widget"><button disabled={locked}
         onClick={() => chooseOriginal(id)}>{t('dashgrid.relink')}</button></div>
@@ -1179,6 +1188,7 @@ function GridInner({ leaf }: ViewProps) {
         >
           <Pin size={14} />
         </button></>}
+        {art.button}
         <button
           className={`amx-mode-btn dash3-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashgrid.editLayoutTip') : t('dashgrid.done')}
@@ -1253,6 +1263,8 @@ function GridInner({ leaf }: ViewProps) {
       <LinkedCards.Provider value={{point,pick}}>
       <DashFieldsCtx.Provider value={fields.register}>
       <DashFiltersCtx.Provider value={dashFilters}>
+      <div className="da-scene">
+      {art.layer}
       <div ref={hostRef} className="dash3-host" data-locked={locked || undefined} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp}>
         <DndContext
           sensors={sensors}
@@ -1347,6 +1359,8 @@ function GridInner({ leaf }: ViewProps) {
             </div>
           </div>
         )}
+      </div>
+      {art.panel}
       </div>
       </DashFiltersCtx.Provider>
       </DashFieldsCtx.Provider></LinkedCards.Provider>

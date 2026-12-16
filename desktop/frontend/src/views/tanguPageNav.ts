@@ -1,7 +1,7 @@
 /** 自动化 / 造物并入 Tangu(12-12):各处跳转都走这里,进 Tangu 在主区开对应的页。
  *  闸不通(这台装的 Unit 没有 Tangu、只有自动化)时退回原来的独立 Space。 */
-import { getDetachApi, mainOpensBeside, setActiveSpace, useWorkspace, WINDOW_SPACE_ID } from '@lcl/engine'
-import { resolveSpaceLanding, type TanguPage } from '../spaceLanding'
+import { getView, useSpaceStore, getDetachApi, mainOpensBeside, setActiveSpace, useWorkspace, WINDOW_SPACE_ID } from '@lcl/engine'
+import { resolveSpaceLanding, type LandingPage, type TanguPage } from '../spaceLanding'
 // Tangu 界面(OrbitsView 的入口行)只经这一个宿主模块拿闸和跳转,不再直连 spaceLanding(tangu-boundary 接缝面)。
 export { artificialHostAvailable, automationInTangu } from '../spaceLanding'
 import { useAutomation, type AutomationSel } from '../stores/automationStore'
@@ -37,6 +37,20 @@ export function openAutomationSelection(sel: AutomationSel): void {
 export function openCreationsPage(): void {
   if (resolveSpaceLanding('artificial').page) openInTangu('artificial', 'artificial')
   else setActiveSpace('artificial')
+}
+
+export function openLandingPage(page: LandingPage): void {
+  if (page !== 'public' && page !== 'forsion-todo') return openTanguPage(page)
+  const id = resolveSpaceLanding(page).id
+  const type = page === 'public' ? 'public-view' : 'todo-list'
+  if (!useSpaceStore.getState().spaces.some(s => s.id === id) || !getView(type)) return
+  setActiveSpace(id)
+  const ws = useWorkspace.getState()
+  const params = page === 'public' ? {} : { filter: 'all', legacyTasks: true }
+  const existing = ws.mainTabs.find(tab => tab.type === type &&
+    (page === 'public' || ws.leafById(tab.id)?.params.legacyTasks === true))
+  if (existing) ws.activateLeaf(existing.id)
+  else ws.openView(type, params, 'main', { newTab: true })
 }
 
 export function openTanguPage(page: TanguPage): void {

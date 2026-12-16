@@ -159,9 +159,11 @@ export function CombinedView({ placement, Menu, embedded, context, self, spec, s
     else setLocal(prev => ({ ...prev, ...patch }))
     select(undefined)
   }
-  const run = (action: () => boolean) => {
-    notify(action() ? '' : t('记录已变化或不可写，请重新打开。', 'Record changed or is read-only. Reopen it.'))
-    inspect('')
+  const run = async (action: () => boolean | Promise<boolean>) => {
+    let ok = false
+    try { ok = await action() } catch { /* stale or disconnected source */ }
+    notify(ok ? '' : t('记录已变化或不可写，请重新打开。', 'Record changed or is read-only. Reopen it.'))
+    if (ok) inspect('')
   }
   const day = (key: string) => key ? key.slice(5) : t('未排期', 'Unscheduled')
   const layout = (side: 'left' | 'right') =>

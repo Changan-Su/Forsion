@@ -69,7 +69,7 @@ function HomeSlotButton({ space, expanded }: { space: SpaceDefinition; expanded:
   })
   return (
     <span className="rb-homeslot" onContextMenu={menu.onContextMenu}>
-      <SpaceButton space={space} expanded={expanded} onOpen={space.id === 'tangu'
+      <SpaceButton space={space} expanded={expanded} onOpen={homeSlotRequest(space.id) !== space.id || space.id === 'tangu'
         ? how => openSpace(homeSlotRequest(space.id), how, true)
         : undefined} />
     </span>
@@ -102,5 +102,7 @@ export function installHomeSlot(): void {
   syncHomeSlot()
   if (installed) return
   installed = true
+  // Plugin spaces arrive asynchronously. Rank defaults before applying user order and folders.
+  useRibbonStore.setState({ defaultTopOrder: ['tangu', 'amadeus', 'calendar', 'luoshu', 'forsion-penzor'].map(id => 'space:' + id) })
   useSpaceStore.subscribe((s, p) => { if (s.spaces !== p.spaces) syncHomeSlot() })
 }

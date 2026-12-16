@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useDatabaseCore } from '../../plugins/databaseCore'
-import type { DatabaseSourceContribution, DatabaseSourceRecord, PluginContext } from '../../plugins/types'
+import type { DatabaseSourceChange, DatabaseSourceContribution, DatabaseSourceRecord, PluginContext } from '../../plugins/types'
 import type { Inputs } from './combinedRows'
 
 const empty: Inputs = { databases: [], notes: [], feeds: new Map(), ready: false, notesReady: false }
@@ -91,7 +91,33 @@ function connect(context: PluginContext, ids: string[], managing: boolean, updat
         const snapshot = readRecords(rows)
         if (!alive || active.get(id) !== link) return
         feeds = new Map(feeds)
-        if (snapshot) feeds.set(id, snapshot)
+        if (snapshot) {
+          const updateRow = feed.update
+          const fields = Array.isArray(feed.writable) ? [...feed.writable] : []
+          if (typeof updateRow === 'function') for (const row of snapshot) {
+            const revision = row.revision
+            if (!revision) continue
+            let busy = false
+            const write = async (change: DatabaseSourceChange) => {
+              if (busy || !alive || feeds.get(id) !== snapshot || active.get(id) !== link ||
+                  useDatabaseCore.getState().feeds.get(id) !== feed) return false
+              busy = true
+              try {
+                const ok = await updateRow.call(feed, row.id, revision, change)
+                // A successful version must not be submitted again while awaiting publish.
+                if (ok === true) return true
+              } catch { /* keep the published value on errors */ }
+              busy = false
+              return false
+            }
+            writes.set(row, {
+              toggle: fields.includes('done') && row.done !== undefined ? () => write({done: !row.done}) : undefined,
+              move: fields.includes('date') && row.date && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(row.date)
+                ? (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && write({date: day + row.date!.slice(10)}) : undefined,
+            })
+          }
+          feeds.set(id, snapshot)
+        }
         else feeds.delete(id)
         update({ feeds })
       }
@@ -117,14 +143,20 @@ function connect(context: PluginContext, ids: string[], managing: boolean, updat
   }
 }
 
+const writes = new WeakMap<DatabaseSourceRecord, {
+  toggle?: () => Promise<boolean>
+  move?: (day: string) => false | Promise<boolean>
+}>()
+export const feedActions = (record: DatabaseSourceRecord) => writes.get(record)
+
 function readRecords(rows: readonly DatabaseSourceRecord[] | null) {
   if (!Array.isArray(rows)) return
   try {
     const keys = new Set<string>()
-    return rows.map(({ id, title, date, done }) => {
+    return rows.map(({ id, title, date, done, revision }) => {
       if (typeof id !== 'string' || !id || keys.has(id) || typeof title !== 'string') throw Error()
       keys.add(id)
-      return { id, title, date: typeof date === 'string' ? date : undefined, done: typeof done === 'boolean' ? done : undefined }
+      return { id, title, revision: typeof revision === 'string' ? revision : undefined, date: typeof date === 'string' ? date : undefined, done: typeof done === 'boolean' ? done : undefined }
     })
   } catch { return undefined }
 }

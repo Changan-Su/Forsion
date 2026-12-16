@@ -149,6 +149,14 @@ export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [
   window.tangu?.requestMainAction?.('extensions-changed', payload)
 }
 
+export function reloadInstalledPlugin(id: string): Promise<void> {
+  installAmadeusPlugins()
+  return enqueueReconcile(async () => {
+    await usePluginStore.getState().reloadOne(id, { strict: true, force: true })
+    announceExtensionsChanged('amadeus-plugin', [id])
+  })
+}
+
 /** 本窗全量重载外置插件,并把「新装 / 版本变了 / 没了」的 id 广播出去。同版本换了代码比不出来,所以
  *  `also` = 调用方明确知道动过的 id(市场装的那个,同版本重装也算);`all` = 全部点名(设置页「重新加载」:
  *  用户可能原地改了代码没改版本)。收方 reloadOne 对没变的 id 是空转,多点名无害。 */

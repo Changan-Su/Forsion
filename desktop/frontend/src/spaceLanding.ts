@@ -1,4 +1,5 @@
 import { nativeFeatureEnabled } from '../../shared/nativeFeatures'
+import { pluginSpaceOwner } from './stores/spaceProgress'
 import { PRODUCT } from './product'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 
@@ -22,13 +23,21 @@ export const imageInTangu = () => {
   try { return localStorage.getItem('builtin.image-studio.enabled') !== '0' } catch { return true }
 }
 
+export type LandingPage = TanguPage | 'public' | 'forsion-todo'
+
 const PAGE_GATES: Record<TanguPage, () => boolean> = { agents: tanguHere, automation: automationInTangu, artificial: artificialInTangu, coding: codingInTangu, 'image-studio': imageInTangu }
 const isTanguPage = (id: string): id is TanguPage => Object.prototype.hasOwnProperty.call(PAGE_GATES, id)
 
 /** Keep the requested id across the OS window boundary. Only the destination
  * resolves it into a Space and an optional page, including restored shortcuts.
  * 闸不通(插件关了 / 没有本机引擎)就原样返回,交给「Space 没注册」那条老回落。 */
-export function resolveSpaceLanding(requested: string): { id: string; page: TanguPage | null } {
+export function resolveSpaceLanding(requested: string): { id: string; page: LandingPage | null } {
+  if (requested === 'public' && nativeFeatureEnabled(PRODUCT, 'public')) return { id: 'amadeus', page: requested }
+  if (requested === 'forsion-todo' && !pluginSpaceOwner.has(requested) && nativeFeatureEnabled(PRODUCT, 'calendar')) {
+    try {
+      if (PRODUCT.nativeFeatures !== undefined || localStorage.getItem('builtin.calendar.enabled') !== '0') return { id: 'calendar', page: requested }
+    } catch { /* fall through to the original address */ }
+  }
   const page = isTanguPage(requested) && PAGE_GATES[requested]() ? requested : null
   return { id: page ? 'tangu' : requested, page }
 }
@@ -42,5 +51,6 @@ export function homeSlotChoice(): string | null {
 // 主位从旧 Agents / 自动化 / 造物改选 Tangu 时按钮不会重挂,普通点击和对象菜单都在执行时读。
 export function homeSlotRequest(id: string): string {
   const choice = homeSlotChoice()
-  return id === 'tangu' && choice && resolveSpaceLanding(choice).page ? choice : id
+  const landing = choice && resolveSpaceLanding(choice)
+  return choice && landing && landing.id === id && landing.page ? choice : id
 }

@@ -35,7 +35,7 @@ export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext 
   const fallback = !cwd || oldVaultCwd;
   const paths = toolPaths(call, args);
   const relative = !paths.length || paths.some(p => !path.isAbsolute(p));
-  if (!copy) return oldVaultCwd && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
+  if (!copy) return (oldVaultCwd || (!cwd && ctx.amadeusVault.kind === 'online')) && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
   const inCopy = paths.some(p => (path.isAbsolute(p) || cwd) && pathWithin(path.resolve(cwd ?? copy.root, p), copy.root));
   const command = typeof args.command === 'string' ? args.command : '';
   const usesCopy = shell ? fallback || !!cwd && pathWithin(cwd, copy.root) || command.includes(copy.root) ||

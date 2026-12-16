@@ -36,6 +36,7 @@ import { confirmDesktopWindow } from './pluginDesktopDialog'
 import { createMacDriver } from './dictation/macDriver'
 import { DESKTOP_WINDOW_CHANNELS } from '../shared/desktopWindow'
 import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARGIN, PIP_WIDTH, type PipAgentHost } from './computerUsePip'
+import { installLocalPluginZip, matchesLocalZip } from './localPluginZip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
@@ -134,7 +135,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { assertNewPluginFolder, installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -5894,10 +5895,62 @@ app.whenReady().then(async () => {
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
   })
 
+  // A real installation requires a native decision even when command approval is automatic.
+  let pendingZip: { sender: Electron.WebContents; runId: string; controller: AbortController } | undefined
+  ipcMain.on('pluginSandbox:cancelZip', (e, runId: string) => {
+    if (pendingZip?.sender === e.sender && pendingZip.runId === runId) pendingZip.controller.abort()
+  })
+  ipcMain.handle('pluginSandbox:matchesZip', (e, id: string, digest: string) =>
+    MACHINE_OWNER && isTrustedSender(e) && e.senderFrame === e.sender.mainFrame && matchesLocalZip(forsionHomeDir(), id, digest))
+  ipcMain.handle('pluginSandbox:installZip', async (e, file: string, runId: string, deadline: number) => {
+    const parent = BrowserWindow.fromWebContents(e.sender)
+    if (!parent || !MACHINE_OWNER || !isTrustedSender(e) || e.senderFrame !== e.sender.mainFrame
+      || !runId || typeof runId !== 'string' || !Number.isFinite(deadline)) return { ok: false, code: 'unsupported' }
+    if (pendingZip) return { ok: false, code: 'busy' }
+    const controller = new AbortController()
+    pendingZip = { sender: e.sender, runId, controller }
+    const until = Math.min(deadline, Date.now() + 110_000)
+    const abort = () => controller.abort()
+    const timer = setTimeout(abort, Math.max(0, until - Date.now()))
+    e.sender.once('did-start-loading', abort)
+    parent.once('closed', abort)
+    try {
+      return await installLocalPluginZip(file, until, {
+        signal: controller.signal,
+        builtinRoot: app.isPackaged ? join(process.resourcesPath, 'tangu-server', 'plugins') : join(app.getAppPath(), '..', 'tangu-agent', 'plugins'),
+        home: forsionHomeDir(), appVersion: app.getVersion(), platform: marketPlatform(),
+        protectedIds: new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map(x => x.id)]),
+        exclusive: fn => marketPluginUpdater.exclusive(fn), lock: pluginFolderLock,
+        available: async () => (await loadConfig()).mode === 'managed' && !controller.signal.aborted && !parent.isDestroyed(),
+        confirm: async ({ id, version, file, engines, network, reused }) => {
+          if (controller.signal.aborted) return false
+          const answer = await dialog.showMessageBox(parent, {
+            type: 'warning', title: mt('main.pluginSandbox.installTitle'),
+            message: reused ? mt('main.pluginSandbox.zipReload', { id, version }) : mt('main.pluginSandbox.installMessage', { name: id, version }),
+            detail: [
+              mt('main.pluginSandbox.zipWarning'), mt('main.pluginSandbox.zipFile', { file }),
+              engines.length && mt('main.pluginSandbox.zipEngines', { ids: engines.join(', ') }),
+              network.length && mt('main.pluginSandbox.installNetwork', { domains: network.join(', ') }),
+            ].filter(Boolean).join('\n\n'),
+            buttons: [mt('main.pluginSandbox.cancel'), mt(reused ? 'main.pluginSandbox.reload' : 'main.pluginSandbox.install')],
+            defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
+          })
+          return answer.response === 1 && !controller.signal.aborted
+        },
+      })
+    } catch { return { ok: false, code: 'io_error' } }
+    finally {
+      clearTimeout(timer)
+      parent.removeListener('closed', abort)
+      e.sender.removeListener('did-start-loading', abort)
+      pendingZip = undefined
+    }
+  })
+
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,
   // 全局通知在那里不渲染,按钮上的阶段/字节 + 市场自己的提示条是用户唯一看得见的反馈。
   // expect.ack = the scripts / audit warning the user confirmed for a source skill (counted again here from the package).
-  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
+  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { createOnlySlug?: string; addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     let lastSent = 0
     const report = (phase: 'resolve' | 'download' | 'install', p?: DownloadProgress): void => {
@@ -5912,6 +5965,10 @@ app.whenReady().then(async () => {
     // 后端 category 对插件家族可能误标(Forsion 插件标成引擎 'plugin')→ 按包内 manifest 实测重定,
     // 否则装进错误目录后两边加载器都不认。返回 effType 让渲染层走对应的装后流程(引擎重扫 / amadeus 重载)。
     const effType = await detectMarketType(downloaded, info.type)
+    const createOnly = extra?.createOnlySlug !== undefined
+    if (createOnly && (effType !== 'amadeus-plugin' || info.type !== effType || info.installSlug !== extra?.createOnlySlug)) {
+      throw new Error('install: listing changed')
+    }
     let buf = downloaded
     const dest = join(tanguHomeDir(), MARKET_SUBDIR[effType], info.installSlug)
     // 内置包(播种进 plugins/<id>)不许从市场再装:解压是原地覆盖,所以要在写入**之前**拒 —— 目标目录就是已播种的那份
@@ -5963,6 +6020,8 @@ app.whenReady().then(async () => {
     if (rebase) await rebase.ready() // 头一次载入会收拾中断的换上 / 换回(拿同一把锁):先载完再排队
     const { files, kept: addonKept } = await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, async () => {
       if (effType === 'amadeus-plugin') {
+        // A second window may have installed the selected package while it was downloading.
+        if (createOnly) await assertNewPluginFolder(tanguHomeDir(), info.installSlug)
         return writeStorePlugin({
           buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
           records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
@@ -5979,7 +6038,7 @@ app.whenReady().then(async () => {
     // 绝不删 —— 宁可留一份陈旧也不误删他人插件(install_slug 无全局唯一约束,跨类型可能撞名)。
     // 仅当「对方类型 manifest 确实不存在(ENOENT)」才删;其它读错 = 不确定,保留(codex R3)。
     // 判定和删除在对方文件夹那把锁里(本目录的锁上面已经放了,不嵌套):对方正被「让 Tangu 适配」换上 / 换回时不会把刚落进来的删掉(R1 P1-1)
-    if (effType === 'plugin' || effType === 'amadeus-plugin') await removeStaleCrossTypeCopy(tanguHomeDir(), effType, info.installSlug, pluginFolderLock)
+    if (!createOnly && (effType === 'plugin' || effType === 'amadeus-plugin')) await removeStaleCrossTypeCopy(tanguHomeDir(), effType, info.installSlug, pluginFolderLock)
     // Forsion 插件带回装载器认的那个 id(manifest id 不合法时回落目录名,与 listPlugins 同一条规则):
     // 渲染层要按 id 通知别的窗口重载 —— 同版本重装比不出版本差,只能点名。
     const pluginId = effType === 'amadeus-plugin'

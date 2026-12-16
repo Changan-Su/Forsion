@@ -11,7 +11,7 @@ import { applyTheme, removeInjectedThemeStyles, syncWindowMaterial } from '../th
 import {
   resolveInitialLang, resolveInitialSkin, resolveInitialBg, resolveInitialEffectiveMode, resolveInitialModePref, systemMode,
   forcedSchemeForLanguage, listSkins, listLanguages, hasLanguage, hasSkin, mergeDiskThemes, clearDiskThemes, getLanguage,
-  DEFAULT_SEED, DEFAULT_LANG,
+  DEFAULT_SEED, FALLBACK_LANG,
 } from '../theme/registry'
 import { settingTelemetry } from '../telemetrySend'
 import type { ThemeAxes, UiSyncPayload } from '../../../shared/uiSync'
@@ -94,6 +94,8 @@ interface ThemeState {
   /** 磁盘主题合并/重载后自增,驱动设置面板/引导/Shell 重渲染。 */
   themesVersion: number
   setLang(lang: string): void
+  /** One-time desktop migration. No user action, achievement or setting telemetry. */
+  applyWelcomeLanguage(): void
   setSkin(skin: string): void
   setBg(bg: string): void
   /** 设明暗偏好(light|dark|system);主题锁定 colorScheme 时忽略。resolve = 已真正落地(store 与 DOM 都写完)。 */
@@ -278,6 +280,12 @@ export const useTheme = create<ThemeState>((set, get) => {
     ambient: readAmbient(),
     themesVersion: 0,
     // 换语言时顺手切 / 还原语言自带的配色(manifest.palette,Genesis 2.0;见 theme/languagePalette.ts)。只在这两个用户动作里。
+    applyWelcomeLanguage: () => {
+      const { lang, skin, bg, seed, modePref } = get()
+      const next = paletteForLanguageSwitch(lang, 'genesis-2', skin, bg)
+      apply('genesis-2', next.skin, next.bg, modePref, seed)
+      notify()
+    },
     setLang: (lang) => {
       if (lang !== get().lang) markLanguageChosen()
       const { skin, bg } = paletteForLanguageSwitch(get().lang, lang, get().skin, get().bg)
@@ -366,7 +374,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       removeInjectedThemeStyles() // 清掉旧注入,让编辑过的 CSS 能重建
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      const target = hasLanguage(get().lang) ? get().lang : DEFAULT_LANG // 当前语言被删 → 回退默认
+      const target = hasLanguage(get().lang) ? get().lang : FALLBACK_LANG // 当前语言被删 → 回退基底 Genesis(不是缺省 Genesis 2.0)
       // 同样走 apply:用户编辑了 theme.json 的 colorScheme 后重载即生效。
       apply(target, get().skin, get().bg, get().modePref, get().seed)
       set({ themesVersion: get().themesVersion + 1 })

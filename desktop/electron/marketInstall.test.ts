@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, ADDON_KEEP_FAILED, PLUGIN_KEEP_FAILED, type DownloadProgress } from './marketInstall'
+import { MARKET_SUBDIR, assertNewPluginFolder, HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, ADDON_KEEP_FAILED, PLUGIN_KEEP_FAILED, type DownloadProgress } from './marketInstall'
 import { createFolderLock, type FolderLock } from './addonRebase'
 
 async function zipOf(names: string[]): Promise<Buffer> {
@@ -691,4 +691,25 @@ describe('removeStaleCrossTypeCopy(R1 P1-1)', () => {
       expect(await removeStaleCrossTypeCopy(home, 'skill', 'odd', lock)).toBe(false)
     } finally { rmSync(home, { recursive: true, force: true }) }
   })
+})
+
+it('serializes create-only installs and leaves an intervening copy untouched', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'new-plugin-'))
+  const lock = createFolderLock()
+  const slug = 'sample'
+  const dest = join(home, MARKET_SUBDIR['amadeus-plugin'], slug)
+  try {
+    const first = lock(dest, async () => {
+      await assertNewPluginFolder(home, slug)
+      mkdirSync(dest, { recursive: true })
+      writeFileSync(join(dest, 'manifest.json'), 'first')
+    })
+    const second = lock(dest, async () => assertNewPluginFolder(home, slug))
+    await first
+    await expect(second).rejects.toThrow('already present')
+    expect(readFileSync(join(dest, 'manifest.json'), 'utf8')).toBe('first')
+    mkdirSync(join(home, MARKET_SUBDIR.plugin, 'other'), { recursive: true })
+    await expect(assertNewPluginFolder(home, 'other')).rejects.toThrow('already present')
+    await expect(assertNewPluginFolder(home, '../escape')).rejects.toThrow()
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })

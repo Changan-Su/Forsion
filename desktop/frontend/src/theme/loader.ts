@@ -4,7 +4,7 @@
  * 明暗 = data-mode + .dark。切换瞬间挂 theme-no-transition 抑制全树过渡抖动。
  */
 import './skins.css';
-import { themeRegistry, getLanguage, listSkins, skinSwatch, DEFAULT_LANG, DEFAULT_SEED, SIGNALS } from './registry';
+import { themeRegistry, getLanguage, listSkins, skinSwatch, FALLBACK_LANG, DEFAULT_SEED, SIGNALS } from './registry';
 import { customAccentVars, customBgVars, CUSTOM_ACCENT_VAR_KEYS, CUSTOM_BG_VAR_KEYS } from './lcl/lovableData';
 import { applyThemeSettings } from './themeSettings';
 
@@ -111,8 +111,9 @@ export function applyTheme(
 ): void {
   ensureThemeLinks();
 
-  const entry = getLanguage(langId) ?? Object.values(themeRegistry)[0];
-  const cssId = entry?.manifest.id ?? DEFAULT_LANG;
+  // 不认识的语言落到基底 Genesis(与 registry.resolveInitialLang 的「存着但不可用」同口径),不是缺省 Genesis 2.0。
+  const entry = getLanguage(langId) ?? getLanguage(FALLBACK_LANG) ?? Object.values(themeRegistry)[0];
+  const cssId = entry?.manifest.id ?? FALLBACK_LANG;
 
   const root = document.documentElement;
   const nextKey = `${cssId}/${skinId}/${bgId}/${mode}`;

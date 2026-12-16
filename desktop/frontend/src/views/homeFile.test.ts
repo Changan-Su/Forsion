@@ -154,3 +154,135 @@ it('opens an empty editable note without sample text in a blank home',()=>{
  expect(Object.keys(blocks)).toEqual(['note'])
  expect(blocks.note.content.trim()).toBe('')
 })
+
+it('only opens a listed dashboard relative to the current vault',async()=>{
+  const {knownHome}=await import('./homeFile')
+  const path='Boards/Today.dashboard.md'
+  expect(knownHome(path,[],[path])).toBe(true)
+  expect(knownHome(path,[],[])).toBe(false)
+  for(const bad of ['../x.dashboard.md','/x.dashboard.md','C:/x.dashboard.md','x.md','dir\\x.dashboard.md'])
+    expect(knownHome(bad,[bad])).toBe(false)
+})
+
+it('copies only explicitly included static widget content as inert vault text',async()=>{
+  const {vaultCopy,digest,packageOf}=await import('./homePortable')
+  const {portableWidget}=await import('../../../../tangu-agent/src/contracts/portableWidget')
+  const content=portableWidget(JSON.stringify({version:1,id:'test',title:'Tasks',inputs:[],resources:[],blocks:[{kind:'text',id:'t',markdown:'Read later'}]}))
+  const pack=packageOf([{kind:'widget',w:4,h:3,definition:{content,sha256:await digest(content)}},{kind:'widget',w:4,h:3}])
+  const raw=await vaultCopy(JSON.stringify(pack))
+  expect(raw).toContain('message: Read%20later')
+  expect(raw).toContain('type: home-slot')
+  expect(raw).not.toContain('link:')
+  await expect(vaultCopy(JSON.stringify(pack).replace('Read later','Changed'))).rejects.toThrow()
+})
+
+it('keeps private Super Agent activity out of the live board',async()=>{
+  const {homeActivity}=await import('./homeActivity')
+  const items=['chat','dm','journal','draft','post','dispatched','proposal'].map((kind,i)=>({kind,from:'owner',at:i,id:kind,text:kind,to:[]}))
+  const data={enabled:true,entries:[...items,{...items[4],from:'peer'},{...items[4],roomId:'private'}]} as unknown as import('../services/backendService').SuperSettings
+  expect(homeActivity('owner',data)?.entries.map(e=>e.text)).toEqual(['dispatched','post'])
+  expect(homeActivity('owner',{...data,enabled:false})).toBeNull()
+})
+
+it('keeps dynamic definitions live across devices without synchronizing widget records or overwriting changes', async () => {
+  const {publishWidget,parseSharedWidget,serializeWidget,widgetFile}=await import('./homeWidgetSync')
+  const {vaultCopy,packageOf}=await import('./homePortable')
+  const files=new Map<string,string>()
+  let disk:string|null=null
+  const io:import('./homeWidgetSync').WidgetIO={
+    readTextFile:async()=>disk,
+    writeTextFile:async(path,value,opts)=>{
+      if(!opts.create || files.has(path) || opts.expectedRoot!=='vault')return {ok:false}
+      files.set(path,value)
+      disk=value; return {ok:true}
+    }
+  }
+  const doc={version:2,id:'goal',title:'Goal',inputs:[{id:'amount',kind:'number',label:'Amount',control:'slider',initial:4,min:1,max:10,step:1}],resources:[],blocks:[{id:'control',kind:'controls',inputIds:['amount']}]}
+  const w:import('../services/widgetClient').WidgetOriginal={id:'w_example',createdAt:'2026',scope:'user',rev:1,name:'goal',entry:'widget.json',title:'Goal',content:JSON.stringify(doc),records:{status:'ok',rows:[{id:'secret',cells:{}}]}}
+  const first=await publishWidget(io,'vault',w,undefined,()=>true)
+  const shared=await vaultCopy(JSON.stringify(packageOf([{kind:'widget',w:6,h:3}])),new Map([[0,first.key]]))
+  expect(shared).toContain('type: home-widget-file')
+  expect(shared).not.toContain(w.id)
+  expect(disk).not.toContain('secret')
+  expect(parseSharedWidget(disk!,first.key).doc.inputs[0].initial).toBe(4)
+  const next={...w,rev:2,content:JSON.stringify({...doc,title:'Progress'})}
+  await expect(publishWidget(io,'vault',next,first,()=>false)).rejects.toThrow()
+  const second=await publishWidget(io,'vault',next,first,()=>true)
+  expect(second.key).toBe(first.key)
+  const {latestRevision}=await import('./homeWidgetSync')
+  expect(files.size).toBe(2)
+  expect(latestRevision([...files.keys()].reverse(),first.key)).toBe(2)
+  expect(parseSharedWidget(disk!,first.key).doc.title).toBe('Progress')
+  expect(()=>widgetFile('../local',1)).toThrow()
+  expect(()=>serializeWidget({...w,entry:'widget.html'},first.key)).toThrow()
+  expect(()=>serializeWidget({...w,content:JSON.stringify({...doc,blocks:[...doc.blocks,{id:'action',kind:'actions',items:[{kind:'model',id:'send',label:'Go',prompt:'run'}]}]})},first.key)).toThrow()
+  disk='external edit'
+  await expect(publishWidget(io,'vault',{...next,rev:3},second,()=>true)).rejects.toThrow()
+  expect(disk).toBe('external edit')
+  disk=null
+  await expect(publishWidget(io,'vault',{...next,rev:3},second,()=>true)).rejects.toThrow()
+  expect(disk).toBeNull()
+})
+
+describe('page background', () => {
+  it('restores custom framing after switching between print previews', async () => {
+    const { readBackground, switchFraming, applyBackground } = await import('./dashboardArt')
+    const custom = { ...readBackground('cover: https://example.org/a.png'), x: 14, y: 18, start: 12, end: 68 }
+    const ink = { ...custom, ...switchFraming(custom, false, true), x: 100, zoom: 121, fade: false, fit: 'crop' as const }
+    const paper = { ...ink, ...switchFraming(ink, true, true), x: 72, zoom: 127 }
+    const restored = { ...paper, ...switchFraming(paper, true, false) }
+    expect(restored).toMatchObject(custom)
+    expect(applyBackground('cover: https://example.org/a.png', restored)).not.toContain('customFrame')
+    expect(switchFraming({ ...paper, customFrame: undefined }, true, false)).toMatchObject({ fit: 'cover', x: 50, fade: true })
+  })
+
+  it('round-trips local prints without an upload and keeps regular cover sources intact', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    const { builtinCovers, builtinCover, coverSource } = await import('../amadeus/chrome/builtinCovers')
+    const { toAssetUrl } = await import('@amadeus-shared/assets')
+    const extra = 'cover: media/original.png\ncover_y: 24\nother: keep\n'
+    const original = readBackground(extra)
+    expect(builtinCovers.map(item => item.cover)).toEqual(['forsion://cover/ink-tide', 'forsion://cover/paper-light'])
+    for (const { cover, x, y, zoom, src } of builtinCovers) {
+      const saved = applyBackground(extra, { ...original, cover, x, y, zoom, fit: 'crop', fade: false })!
+      const restored = readBackground(saved)
+      expect(restored).toMatchObject({ cover, x, y, zoom, fade: false, fit: 'crop', vault: '' })
+      expect(saved).toContain('cover_y: 24')
+      expect(saved).not.toContain(src)
+      expect(coverSource(restored.cover)).toBe(src)
+      const hidden = applyBackground(saved, { ...restored, hidden: true })!
+      expect(readBackground(hidden)).toMatchObject({ cover, hidden: true })
+      expect(readBackground(applyBackground(saved, { ...restored, cover: '' })!).cover).toBe('')
+    }
+    expect(coverSource('')).toBe('')
+    expect(coverSource(original.cover)).toBe(toAssetUrl(original.cover))
+    expect(coverSource('https://example.org/test.webp')).toBe('https://example.org/test.webp')
+    expect(builtinCover('forsion://cover/unknown')).toBeUndefined()
+  })
+  it('keeps the banner, layout and body when changing framing, hiding or removing', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
+    const original = homeTemplate('today').replace('dashboard3:', 'cover: media/image.png\ncover_y: 17\ncustom: keep\ndashboard3:')
+    const {fmText,body} = splitFm(original)
+    const extra = foreignFmText(fmText)
+    const banner = readBackground(extra)
+    expect(banner.y).toBe(17)
+    const edit = applyBackground(extra, {...banner,fit:'crop',zoom:170,y:45,fade:false})!
+    const roundTrip = composeFm(setForeignFm(fmText,edit),body)
+    expect(splitFm(roundTrip).body).toBe(body)
+    expect(decodeHome(roundTrip,'Page.dashboard.md',false).blocks).toEqual(decodeHome(original,'Page.dashboard.md',false).blocks)
+    expect(edit).toContain('cover_y: 17')
+    expect(edit).toContain('custom: keep')
+    const current = readBackground(edit)
+    expect(current).toMatchObject({fit:'crop',zoom:170,y:45,fade:false})
+    expect(applyBackground(edit,{...current,hidden:true})).toContain('cover: media/image.png')
+    expect(applyBackground(edit,{...current,cover:''})).not.toMatch(/^cover:|^dashboard_background:/m)
+    expect(applyBackground(edit,banner)).toBeNull()
+  })
+  it('does not overwrite unknown settings or malformed metadata', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    for (const text of ['bad: [','dashboard_background: {version: 9}', 'cover: [one, two]']) {
+      expect(applyBackground(text,{...readBackground(text),cover:'new.png'})).toBeNull()
+    }
+  })
+})
