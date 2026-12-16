@@ -103,6 +103,7 @@ const suites = {
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
     'electron/appRefHotkey.test.ts', 'electron/appRefsWin.test.ts', 'electron/appRefsWinHotkey.test.ts',
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
+    'electron/marketInstall.test.ts',
     'frontend/src/components/OnboardingWizard.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
     'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',

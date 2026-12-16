@@ -241,6 +241,98 @@ function useDestination(scope: string, pref: string) {
   return { muse, saved, needsDefault: raw === null && !claimed && local === undefined, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
 }
 
+type Starter = 'today' | 'writing'
+const starterKeyFor = (account: string, template: Starter) =>
+  (template === 'today' ? 'forsion.home.starter.' : 'forsion.home.starter.writing.') + JSON.stringify(account)
+
+async function starterDashboard(account: string, template: Starter, title: string, muse: boolean, valid: () => boolean) {
+  const target = homeTarget()
+  const names = await listHomeDashboards(target, 'human')
+  if (!valid()) return
+  // Human files share a directory. Only reuse an ID this account created,
+  // never another user's document that happens to have the template title.
+  const starterKey = starterKeyFor(account, template)
+  const starter = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
+  if (starter && names.includes(starter.name)) {
+    const file = await readHomeDashboard(target, 'human', starter.name)
+    if (!valid()) return
+    if (!file) throw Error('Home changed')
+    if (file.text.startsWith('---\namadeus_page: ' + starter.id + '\n')) {
+      decodeHome(file.text, starter.name, false)
+      return starter.name
+    }
+  }
+  let name = title + '.dashboard.md'
+  for (let n = 2; names.some(v => v.toLowerCase() === name.toLowerCase()); n++) name = title + ' ' + n + '.dashboard.md'
+  const id = generatePageId()
+  const text = homeTemplate(template, id, { calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief') })
+  decodeHome(text, name, false)
+  if (!valid()) return
+  try {
+    await saveHomeDashboard(target, 'human', name, text, null)
+  } catch (error) {
+    // A second window can win create-only. Never overwrite its file.
+    if (!valid()) return
+    const winner = await readHomeDashboard(target, 'human', name)
+    const other = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
+    if (!winner || other?.name !== name || !winner.text.startsWith('---\namadeus_page: ' + other.id + '\n')) throw error
+    decodeHome(winner.text, name, false)
+    return valid() ? name : undefined
+  }
+  localStorage.setItem(starterKey, JSON.stringify({id,name}))
+  return valid() ? name : undefined
+}
+
+export function HomeStatus() {
+  const { t } = useI18n()
+  const account = useApp(s => s.authInfo?.accountId ?? '')
+  const { scope, pref } = useHomeScope(account)
+  const { saved, needsDefault } = useDestination(scope, pref)
+  const claimed = useHomepageClaimed()
+  const daily = !claimed && (needsDefault || saved?.automatic)
+  return <strong>{t(daily ? 'guide.default' : 'guide.saved')}</strong>
+}
+
+// An explicit pick uses the same create-only template path as automatic first launch.
+// Never reinterpret an existing file with a matching display title as a starter.
+export function HomeChoice({ commitRef }: { commitRef: React.MutableRefObject<(() => Promise<void | boolean>) | null> }) {
+  const { t } = useI18n()
+  const account = useApp(s => s.authInfo?.accountId)
+  const ready = useApp(s => s.authInfo !== null)
+  const { scope, pref } = useHomeScope(account ?? '')
+  const { saved, muse } = useDestination(scope, pref)
+  const raw = useSyncExternalStore(subscribeDefault, () => preference(pref))
+  const claimed = useHomepageClaimed()
+  const connection = useHomeConnection()
+  const canPick = ready && !claimed && connection === 'ok' && raw !== undefined
+  const [choice, setChoice] = useState<{ scope: string; pref: string; raw: string | null; value: Starter }>()
+  const selected = choice?.scope === scope && choice.pref === pref && choice.raw === raw ? choice.value : undefined
+  // Do not retarget a draft to another account, vault or newly saved preference.
+  useEffect(() => { if (choice && (!selected || !canPick)) setChoice(undefined) }, [choice, selected, canPick])
+  const initial = saved?.automatic || raw === null ? 'today' : 'keep'
+  useEffect(() => {
+    if (!selected || !canPick) return
+    let live = true
+    const valid = () => live && preference(pref) === raw && useApp.getState().authInfo?.accountId === account &&
+      JSON.stringify([account ?? '', vaultScopeKey(usePageStore.getState())]) === scope
+    commitRef.current = async () => {
+      const name = await starterDashboard(account ?? '', selected, t(`guide.${selected}`), muse, valid)
+      if (!name || !valid()) throw Error(t('guide.homeChanged'))
+      const dest = { owner: 'human' as const, name }
+      writeDefault(pref, dest)
+      useSelection.setState({ scope, value: dest })
+    }
+    return () => { live = false; commitRef.current = null }
+  }, [scope, pref, selected, raw, account, muse, canPick, commitRef, t])
+  if (!canPick) return <span className="ob3-note">{t(claimed ? 'guide.saved' : 'guide.homeWaiting')}</span>
+  return <div className="ob3-actions ob-home-choice" role="group" aria-label={t('guide.home')}>
+    <span>{t('guide.home')}</span>
+    {initial === 'keep' && <button type="button" className="ob3-pill" aria-pressed={!selected} onClick={() => setChoice(undefined)}>{t('guide.homeKeep')}</button>}
+    {(['today', 'writing'] as const).map(value => <button type="button" className="ob3-pill" key={value} data-ob-home={value}
+      aria-pressed={(selected ?? initial) === value} onClick={() => setChoice(value === initial ? undefined : { scope, pref, raw, value })}>{t(`guide.${value}`)}</button>)}
+  </div>
+}
+
 export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
   const context = useHomeScope(account)
   return <Workspace key={context.scope} {...context} account={account}>{children}</Workspace>
@@ -264,45 +356,9 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
       useSelection.getState().scope !== scope &&
       JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())]) === scope
     fail(false)
-    const target = homeTarget()
-    void (async () => {
-      const names = await listHomeDashboards(target, 'human')
-      if (!valid()) return
-      // Human files share a directory. Only reuse an ID this account created,
-      // never another user's document that happens to have the template title.
-      const starterKey = 'forsion.home.starter.' + JSON.stringify(account)
-      const starter = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
-      if (starter && names.includes(starter.name)) {
-        const file = await readHomeDashboard(target, 'human', starter.name)
-        if (!valid()) return
-        if (!file) throw Error('Home changed')
-        if (file.text.startsWith('---\namadeus_page: ' + starter.id + '\n')) {
-          decodeHome(file.text, starter.name, false)
-          writeDefault(pref, {owner:'human', name:starter.name, automatic:true})
-          return
-        }
-      }
-      let name = title + '.dashboard.md'
-      for (let n = 2; names.some(v => v.toLowerCase() === name.toLowerCase()); n++) name = title + ' ' + n + '.dashboard.md'
-      const id = generatePageId()
-      const text = homeTemplate('today', id, { calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief') })
-      decodeHome(text, name, false)
-      if (!valid()) return
-      try {
-        await saveHomeDashboard(target, 'human', name, text, null)
-      } catch (error) {
-        // A second window can win create-only. Never overwrite its file.
-        if (!valid()) return
-        const winner = await readHomeDashboard(target, 'human', name)
-        const other = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
-        if (!winner || other?.name !== name || !winner.text.startsWith('---\namadeus_page: ' + other.id + '\n')) throw error
-        decodeHome(winner.text, name, false)
-        if (valid()) writeDefault(pref, {owner:'human', name, automatic:true})
-        return
-      }
-      localStorage.setItem(starterKey, JSON.stringify({id,name}))
-      if (valid()) writeDefault(pref, { owner: 'human', name, automatic: true })
-    })().catch(() => { if (valid()) fail(true) })
+    void starterDashboard(account, 'today', title, muse, valid).then(name => {
+      if (name && valid()) writeDefault(pref, { owner: 'human', name, automatic: true })
+    }).catch(() => { if (valid()) fail(true) })
     return () => { active = false }
   }, [connection, accountReady, account, needsDefault, scope, pref, title, muse, retry])
   const recoveries = useRecoveries()

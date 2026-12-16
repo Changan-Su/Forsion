@@ -135,7 +135,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { assertNewPluginFolder, installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -5950,7 +5950,7 @@ app.whenReady().then(async () => {
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,
   // 全局通知在那里不渲染,按钮上的阶段/字节 + 市场自己的提示条是用户唯一看得见的反馈。
   // expect.ack = the scripts / audit warning the user confirmed for a source skill (counted again here from the package).
-  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
+  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { createOnlySlug?: string; addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     let lastSent = 0
     const report = (phase: 'resolve' | 'download' | 'install', p?: DownloadProgress): void => {
@@ -5965,6 +5965,10 @@ app.whenReady().then(async () => {
     // 后端 category 对插件家族可能误标(Forsion 插件标成引擎 'plugin')→ 按包内 manifest 实测重定,
     // 否则装进错误目录后两边加载器都不认。返回 effType 让渲染层走对应的装后流程(引擎重扫 / amadeus 重载)。
     const effType = await detectMarketType(downloaded, info.type)
+    const createOnly = extra?.createOnlySlug !== undefined
+    if (createOnly && (effType !== 'amadeus-plugin' || info.type !== effType || info.installSlug !== extra?.createOnlySlug)) {
+      throw new Error('install: listing changed')
+    }
     let buf = downloaded
     const dest = join(tanguHomeDir(), MARKET_SUBDIR[effType], info.installSlug)
     // 内置包(播种进 plugins/<id>)不许从市场再装:解压是原地覆盖,所以要在写入**之前**拒 —— 目标目录就是已播种的那份
@@ -6016,6 +6020,8 @@ app.whenReady().then(async () => {
     if (rebase) await rebase.ready() // 头一次载入会收拾中断的换上 / 换回(拿同一把锁):先载完再排队
     const { files, kept: addonKept } = await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, async () => {
       if (effType === 'amadeus-plugin') {
+        // A second window may have installed the selected package while it was downloading.
+        if (createOnly) await assertNewPluginFolder(tanguHomeDir(), info.installSlug)
         return writeStorePlugin({
           buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
           records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
@@ -6032,7 +6038,7 @@ app.whenReady().then(async () => {
     // 绝不删 —— 宁可留一份陈旧也不误删他人插件(install_slug 无全局唯一约束,跨类型可能撞名)。
     // 仅当「对方类型 manifest 确实不存在(ENOENT)」才删;其它读错 = 不确定,保留(codex R3)。
     // 判定和删除在对方文件夹那把锁里(本目录的锁上面已经放了,不嵌套):对方正被「让 Tangu 适配」换上 / 换回时不会把刚落进来的删掉(R1 P1-1)
-    if (effType === 'plugin' || effType === 'amadeus-plugin') await removeStaleCrossTypeCopy(tanguHomeDir(), effType, info.installSlug, pluginFolderLock)
+    if (!createOnly && (effType === 'plugin' || effType === 'amadeus-plugin')) await removeStaleCrossTypeCopy(tanguHomeDir(), effType, info.installSlug, pluginFolderLock)
     // Forsion 插件带回装载器认的那个 id(manifest id 不合法时回落目录名,与 listPlugins 同一条规则):
     // 渲染层要按 id 通知别的窗口重载 —— 同版本重装比不出版本差,只能点名。
     const pluginId = effType === 'amadeus-plugin'

@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import { HomePanel, HomeWorkspace } from './HomeWorkspace'
+import { HomeChoice, HomePanel, HomeWorkspace } from './HomeWorkspace'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const state = vi.hoisted(() => ({ open: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
@@ -330,5 +330,46 @@ it('starts portable Home on today and remembers classic per account without the 
   } finally {
     await act(async()=>root.unmount())
     for (const key of Object.keys(localStorage)) if(key.startsWith('forsion.home.portable.'))localStorage.removeItem(key)
+  }
+})
+
+it('onboarding preserves classic, rejects stale choices and creates an explicitly chosen starter only on continue', async () => {
+  Object.assign(state, { root: 'guide', account: 'guest', connState: 'ok', claimed: false, muse: false })
+  const key = 'forsion.home.default.["guest","guide"]'
+  localStorage.setItem(key, 'null')
+  state.save.mockClear()
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const ref = { current: null as (() => Promise<void | boolean>) | null }
+  const render = () => act(async () => root.render(<HomeChoice commitRef={ref} />))
+  const select = () => act(async () => host.querySelector<HTMLButtonElement>('[data-ob-home=writing]')!.click())
+  try {
+    await render()
+    expect(ref.current).toBeNull()
+    await select()
+    expect(state.save).not.toHaveBeenCalled()
+    state.account = 'other'
+    await expect(ref.current!()).rejects.toThrow('guide.homeChanged')
+    expect(state.save).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe('null')
+    state.account = 'guest'
+    localStorage.setItem(key, JSON.stringify({ owner: 'human', name: 'Other.dashboard.md' }))
+    await act(async () => { window.dispatchEvent(new Event('storage')) })
+    expect(ref.current).toBeNull()
+    expect(state.save).not.toHaveBeenCalled()
+    state.claimed = true
+    await render()
+    expect(host.querySelector('[data-ob-home]')).toBeNull()
+    expect(ref.current).toBeNull()
+    state.claimed = false
+    await render()
+    await select()
+    await act(async () => { await ref.current!() })
+    expect(state.save).toHaveBeenCalledWith('test', 'human', 'guide.writing.dashboard.md', 'test', null)
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ owner: 'human', name: 'guide.writing.dashboard.md' })
+  } finally {
+    await act(async () => root.unmount())
+    localStorage.removeItem(key)
+    localStorage.removeItem('forsion.home.starter.writing."guest"')
   }
 })
