@@ -2,13 +2,14 @@ import { lazy, Suspense, useState } from 'react'
 import { Feather, House, Palette } from 'lucide-react'
 import { useI18n } from '../../i18n'
 import { useTheme } from '../../stores/themeStore'
+import { readTanguShell } from '../../amadeus/plugins/tanguSeam'
 import { previousAppearance } from './appearanceUpgrade'
 
-const Migration = lazy(() => import('../../tangu/PersonaMigration').then(m => ({ default: m.PersonaMigration })))
 const HomeStatus = lazy(() => import('../../views/HomeWorkspace').then(m => ({ default: m.HomeStatus })))
 
 export function Upgrade({ version, notice, children }: { version: string; notice: React.ReactNode; children: React.ReactNode }) {
   const { t } = useI18n()
+  const Migration = readTanguShell()?.PersonaMigration
   const lang = useTheme(s => s.lang)
   const [restored, setRestored] = useState(false)
   const previous = previousAppearance()
@@ -29,7 +30,7 @@ export function Upgrade({ version, notice, children }: { version: string; notice
       <div className="ob-news"><House size={19}/><div><Suspense fallback={<strong>{t('guide.home')}</strong>}><HomeStatus /></Suspense>
         <p>{t('guide.todayInfo')}</p><details><summary>{t('guide.more')}</summary><p>{t('guide.extras')}</p></details></div></div>
       <div className="ob-news"><Feather size={19}/><div><strong>{t('guide.splash')}</strong><p>{t('guide.splashInfo')}</p></div></div>
-      <Suspense fallback={null}><Migration manual onboarding /></Suspense>
+      {Migration && <Migration manual onboarding />}
     </section>
     {notice}
     <details><summary>{t('guide.changes')}</summary>{children}</details>
