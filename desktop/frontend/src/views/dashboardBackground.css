@@ -177,3 +177,43 @@
 .amx-canvas-full:has(> .da-panel) .da-canvas-actions {
   visibility: hidden;
 }
+
+.da-prints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.da-prints small {
+  grid-column: 1 / -1;
+}
+.da-panel .da-prints button {
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  font-size: var(--ui-font-meta);
+}
+.da-prints img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 1;
+  border-radius: var(--radius-sm);
+}
+.da-panel .da-prints button[aria-pressed='true'] {
+  background: var(--accent-wash);
+  outline: 1px solid var(--signal-line);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+.da-image[data-print] {
+  background: var(--bg);
+}
+.home-grid .da-scene:has(> .da-image[data-print]) .dash3-card[data-surface='summary']:has(.hc),
+:where(.home-grid .da-scene:has(> .da-image[data-print])) .hc-files .hc-file:not(:hover) {
+  background: color-mix(in srgb, var(--bg-card) 76%, transparent);
+  backdrop-filter: var(--surface-blur, none);
+}
+.home-grid .da-scene:has(> .da-image[data-print]) .dash3-card[data-surface='summary']:has(.hc:is([data-card='welcome'], [data-card='recent'])) {
+  background: transparent;
+  backdrop-filter: none;
+}

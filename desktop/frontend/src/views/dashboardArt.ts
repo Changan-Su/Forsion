@@ -42,3 +42,18 @@ export function applyBackground(extra: string, d: Background) {
       : undefined,
   })
 }
+
+// Keep the user's framing while previewing a print. This is editor state only.
+function framing({ fit, x, y, zoom, fade, start, end }: Background) {
+  return { fit, x, y, zoom, fade, start, end }
+}
+export type BackgroundDraft = Background & { customFrame?: ReturnType<typeof framing> }
+export function switchFraming(
+  current: BackgroundDraft,
+  fromPrint: boolean,
+  toPrint: boolean,
+) {
+  if (fromPrint === toPrint) return {}
+  if (toPrint) return { customFrame: framing(current) }
+  return { ...(current.customFrame ?? framing(readBackground(''))), customFrame: undefined }
+}

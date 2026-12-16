@@ -225,6 +225,40 @@ it('keeps dynamic definitions live across devices without synchronizing widget r
 })
 
 describe('page background', () => {
+  it('restores custom framing after switching between print previews', async () => {
+    const { readBackground, switchFraming, applyBackground } = await import('./dashboardArt')
+    const custom = { ...readBackground('cover: https://example.org/a.png'), x: 14, y: 18, start: 12, end: 68 }
+    const ink = { ...custom, ...switchFraming(custom, false, true), x: 100, zoom: 121, fade: false, fit: 'crop' as const }
+    const paper = { ...ink, ...switchFraming(ink, true, true), x: 72, zoom: 127 }
+    const restored = { ...paper, ...switchFraming(paper, true, false) }
+    expect(restored).toMatchObject(custom)
+    expect(applyBackground('cover: https://example.org/a.png', restored)).not.toContain('customFrame')
+    expect(switchFraming({ ...paper, customFrame: undefined }, true, false)).toMatchObject({ fit: 'cover', x: 50, fade: true })
+  })
+
+  it('round-trips local prints without an upload and keeps regular cover sources intact', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    const { builtinCovers, builtinCover, coverSource } = await import('../amadeus/chrome/builtinCovers')
+    const { toAssetUrl } = await import('@amadeus-shared/assets')
+    const extra = 'cover: media/original.png\ncover_y: 24\nother: keep\n'
+    const original = readBackground(extra)
+    expect(builtinCovers.map(item => item.cover)).toEqual(['forsion://cover/ink-tide', 'forsion://cover/paper-light'])
+    for (const { cover, x, y, zoom, src } of builtinCovers) {
+      const saved = applyBackground(extra, { ...original, cover, x, y, zoom, fit: 'crop', fade: false })!
+      const restored = readBackground(saved)
+      expect(restored).toMatchObject({ cover, x, y, zoom, fade: false, fit: 'crop', vault: '' })
+      expect(saved).toContain('cover_y: 24')
+      expect(saved).not.toContain(src)
+      expect(coverSource(restored.cover)).toBe(src)
+      const hidden = applyBackground(saved, { ...restored, hidden: true })!
+      expect(readBackground(hidden)).toMatchObject({ cover, hidden: true })
+      expect(readBackground(applyBackground(saved, { ...restored, cover: '' })!).cover).toBe('')
+    }
+    expect(coverSource('')).toBe('')
+    expect(coverSource(original.cover)).toBe(toAssetUrl(original.cover))
+    expect(coverSource('https://example.org/test.webp')).toBe('https://example.org/test.webp')
+    expect(builtinCover('forsion://cover/unknown')).toBeUndefined()
+  })
   it('keeps the banner, layout and body when changing framing, hiding or removing', async () => {
     const { readBackground, applyBackground } = await import('./dashboardArt')
     const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
