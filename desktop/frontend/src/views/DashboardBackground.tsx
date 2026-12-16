@@ -3,16 +3,20 @@ import { Check, Image, Upload, X } from 'lucide-react'
 import { amadeus } from '@amadeus/api'
 import { useScopedPageStore, usePageStore } from '@amadeus/store/pageStore'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
-import { toAssetUrl, joinRel } from '@amadeus-shared/assets'
+import { builtinCover, builtinCovers, coverSource } from '@amadeus/chrome/builtinCovers'
+import { joinRel } from '@amadeus-shared/assets'
 import { useCoverImage } from '@amadeus/chrome/useCoverImage'
 import { getAttachmentPrefs } from '@amadeus/lib/attachments'
 import { oneSaveAtATime } from '../services/uploads'
 import { registerMessages, useI18n } from '../i18n'
-import { readBackground, applyBackground, type Background } from './dashboardArt'
+import { readBackground, applyBackground, switchFraming, type Background, type BackgroundDraft } from './dashboardArt'
 import './dashboardBackground.css'
 
 registerMessages({
   'dashArt.title': { zh: '页面背景', en: 'Page background' },
+  'dashArt.ink': { zh: '水墨流韵', en: 'Ink tide' },
+  'dashArt.paper': { zh: '宣纸浮光', en: 'Paper light' },
+  'dashArt.builtins': { zh: '内置背景 · 随明暗切换', en: 'Built-in backgrounds · Follow light and dark mode' },
   'dashArt.file': { zh: '选择图片', en: 'Choose image' },
   'dashArt.url': { zh: '图片链接', en: 'Image URL' },
   'dashArt.share': {
@@ -20,7 +24,7 @@ registerMessages({
     en: 'The note banner shares this image. Framing and fade apply only to the background.',
   },
   'dashArt.vault': {
-    zh: '图片会存入当前智库，切换智库后隐藏。',
+    zh: '上传的图片会存入当前智库，切换智库后隐藏。',
     en: 'Uploads are stored in this vault and hidden in other vaults.',
   },
   'dashArt.contain': { zh: '完整显示', en: 'Fit' },
@@ -53,7 +57,7 @@ registerMessages({
     en: 'Unrecognized background format. Existing settings are preserved.',
   },
 })
-type Draft = Background & { file?: File; preview?: string }
+type Draft = BackgroundDraft & { file?: File; preview?: string }
 type NoteBinding = { read: () => string; write: (yaml: string) => Promise<void> }
 export function NoteCanvasBackground({ page, binding }: { page: string; binding: NoteBinding }) {
   const art = useDashboardBackground(page, '', binding)
@@ -91,7 +95,8 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
   const d: Draft = draft ?? saved
   const object = page.startsWith('plugin:')
   const available = !object || !d.vault || tag === d.vault
-  const src = d.preview || (!available || !d.cover ? '' : /^https?:\/\//i.test(d.cover) ? d.cover : toAssetUrl(d.cover))
+  const preset = builtinCover(d.cover)
+  const src = d.preview || (available ? coverSource(d.cover) : '')
   const { src: image, failed, loaded } = useCoverImage(d.hidden ? '' : src)
   useEffect(
     () => () => {
@@ -101,7 +106,8 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
   )
   const patch = (next: Partial<Draft>) => {
     fail(false)
-    edit({ page, vault, nonce, draft: { ...d, ...next } })
+    const frame = next.cover === undefined ? {} : switchFraming(d, !!preset, !!builtinCover(next.cover))
+    edit({ page, vault, nonce, draft: { ...d, ...frame, ...next } })
   }
   const close = () => {
     if (!busy) {
@@ -167,7 +173,7 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
         const state = store.getState()
         const live = note ? note.read() : (state.manifest?.fmExtra ?? '')
         if (pending && pending.stamp === readBackground(live).stamp && (note || state.loadNonce === nonce)) {
-          edit({ page, vault, nonce, draft: pending })
+          edit({ page, vault, nonce, draft: { ...pending, customFrame: d.customFrame } })
         }
         fail(true)
       }
@@ -206,11 +212,12 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
       </button>
     ),
     layer: visible ? (
-      <div aria-hidden className="da-image" style={{ maskImage: mask }}>
+      <div aria-hidden className="da-image" data-print={preset?.id} style={{ maskImage: mask }}>
         <img
           alt=""
           draggable={false}
           src={image}
+          data-builtin-cover={preset?.id}
           style={{
             objectFit: d.fit === 'contain' ? 'contain' : 'cover',
             objectPosition: d.x + '% ' + d.y + '%',
@@ -239,6 +246,21 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
         </header>
         <fieldset disabled={busy || d.unsupported}>
           <small>{t(d.unsupported ? 'dashArt.unknown' : object ? 'dashArt.vault' : 'dashArt.share')}</small>
+          <div className="da-prints">
+            <small>{t('dashArt.builtins')}</small>
+            {builtinCovers.map(({ id, cover, src, x, y, zoom }) => (
+              <button
+                key={id}
+                aria-pressed={preset?.id === id}
+                onClick={() => patch(preset?.id === id ? { hidden: false } : {
+                  cover, x, y, zoom, fit: 'crop', fade: false, hidden: false, vault: '', file: undefined, preview: undefined,
+                })}
+              >
+                <img data-builtin-cover={id} src={src} alt="" />
+                <span>{t(`dashArt.${id}`)}</span>
+              </button>
+            ))}
+          </div>
           <input
             hidden
             type="file"

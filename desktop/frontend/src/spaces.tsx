@@ -4,7 +4,7 @@ import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/r
 /** 具体的 Space 定义 + 注册入口。Space = 取代「App」的功能组合(见 engine/types.SpaceDefinition)。
  *  每个 Space 贡献一个 ribbon 顶部图标(可拖动改序,默认排在折叠钮之下、商店之上),点击切换。
  *  Tangu Space = 会话/对话/Agent 管理/主体详情/文件/目录;独立 Agents Space 只给委托管理员。 */
-import { Bot, Inbox, NotebookText, Code2, Workflow, Rocket, Users } from 'lucide-react'
+import { Bot, Inbox, NotebookText, Code2, Workflow, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
 import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
@@ -27,9 +27,9 @@ import { artificialAvailable, artificialSpace } from './builtins/artificial'
 import { homeSlotChoice, homeSlotSpaceId, installHomeSlot } from './homeSlot'
 import { windowKind } from './windowKind'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
-import { artificialInTangu, automationInTangu, resolveSpaceLanding, type TanguPage } from './spaceLanding'
+import { artificialInTangu, automationInTangu, resolveSpaceLanding, type LandingPage } from './spaceLanding'
 import { spaceWindowLanding } from './spaceWindowLanding'
-import { openTanguPage } from './views/tanguPageNav'
+import { openLandingPage } from './views/tanguPageNav'
 
 const ws = () => useWorkspace.getState()
 const app = () => useApp.getState()
@@ -60,6 +60,8 @@ export function resolveStartupLanding(lastExit: string, restore = launchRestored
   const pref = restore ? LAST_EXIT_SPACE : startupSpacePref()
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
+  // A user recipe can still own this ID. Keep the fallback temporary until recipes arrive.
+  if (named === 'forsion-guide' && !has(named)) return { id: has('home') ? 'home' : PRODUCT.defaultSpace, page: null, waitingFor: named }
   if (named === 'muse' && !has('muse') && has('home')) return { id: 'home', page: null, waitingFor: null }
   const landing = named && resolveSpaceLanding(named)
   if (landing && landing.page && has(landing.id)) return { ...landing, waitingFor: null }
@@ -97,9 +99,9 @@ export function awaitedStartupSpace(): string | null {
 }
 
 /** 还原旧布局和首次构建都在壳挂载后才有主标签。等这一轮同步布局全部结束,只打开一次。 */
-export function openStartupPage(page: TanguPage): void {
+export function openStartupPage(page: LandingPage): void {
   const open = () => queueMicrotask(() => {
-    if (useSpaceStore.getState().activeSpaceId === tanguSpace.id && ws().mainTabs.length) openTanguPage(page)
+    if (useSpaceStore.getState().activeSpaceId === resolveSpaceLanding(page).id && ws().mainTabs.length) openLandingPage(page)
   })
   if (ws().mainTabs.length) return open()
   const off = useWorkspace.subscribe((s) => {
@@ -301,20 +303,6 @@ const automationSpace: SpaceDefinition = {
   },
 }
 
-/** Public Space:管理已发布网站(Forsion Connect)+ 已公开发布/协作共享的笔记。单视图铺满主区。 */
-const PUBLIC_SIDE_VIEWS: Record<'left' | 'right', PersistedPanel[]> = { left: [], right: [] }
-const publicSpace: SpaceDefinition = {
-  id: 'public',
-  name: () => app().tr('space.public'),
-  icon: Rocket,
-  sidebarDefaults: PUBLIC_SIDE_VIEWS,
-  pinned: { main: [{ type: 'public-view', params: {} }] },
-  build() {
-    ws().setSidebarDefaults(PUBLIC_SIDE_VIEWS)
-    ws().openView('public-view', {}, 'main')
-  },
-}
-
 /** 注册序 = ribbon 顶部默认序。在 installEngine 内、商店图标注册之前调用。
  * Amadeus 需要可用的文件桥；Unit 还必须由安装包显式声明该功能。
  * 没有安装清单的旧桌面/Web 档案保留原有能力判断。 */
@@ -346,8 +334,6 @@ const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFe
   // Muse 也是**内置插件**(builtins/muse:Space + 两个视图随插件启停;本地后端特性)。同 Calendar 的槽位纪律。
   ...(museAvailable() && builtinEnabled('muse') && standaloneMuse() ? [museSpace] : []),
 
-  // Public:管理已发布网站/笔记。需 Connect 发布桥或 Amadeus 协作桥其一(Tangu Web 两者皆无 → 不注册)。
-  ...(hasNativeFeature('public') && (window.tangu?.connectPublish || window.amadeusCollab) ? [publicSpace] : []),
 ]
 
 // When Creations is disabled the two studios still have independent entry points.
@@ -380,8 +366,7 @@ export function registerSpaces(): void {
     registerSpace(sp)
     // Keep legacy Space links and saved layouts resolvable.
     if (sp.id === 'inbox' && activityEnabled()) continue
-    const grouped = sp.id === 'public' && !WINDOW_SPACE_ID && window.amadeusCollab?.listAllShares && !window.tangu?.mobile
-    addRibbonIcon({ id: `space:${sp.id}`, side: 'top', defaultParentSpace: grouped ? 'amadeus' : undefined, component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
+    addRibbonIcon({ id: `space:${sp.id}`, side: 'top', component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
   }
   // 主位槽:把它指着的那个 Space 的图标从上区搬到中间的 home 槽(改 side,不动持久顺序)。
   // 必须在上面那轮 addRibbonIcon 之后 —— 它靠 upsert 覆盖刚注册的那一份。

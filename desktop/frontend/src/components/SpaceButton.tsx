@@ -2,7 +2,7 @@ import { activityEnabled } from '../views/activity/activity'
 /** Space 的 ribbon 顶部图标:复用 .rb-btn,当前空间加 .on 高亮(订阅 activeSpaceId 自动刷新)。
  *  原住 spaces.tsx —— 2026-08-27 独立成文件:spaces.tsx 顶层就读 `window`(SPACES 的能力门控),
  *  node 单测里导入即炸,而内置插件(builtins/calendar)与用户 Space(userSpaces)都要复用这个按钮。 */
-import { useRibbonStore, switchSpace, useSpaceStore, label, getDetachApi, landOnMainPage } from '@lcl/engine'
+import { switchSpace, useSpaceStore, label, getDetachApi, landOnMainPage } from '@lcl/engine'
 import type { SpaceDefinition } from '@lcl/engine'
 import type { CSSProperties } from 'react'
 import { useInbox } from '../stores/inboxStore'
@@ -20,19 +20,16 @@ export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinitio
   const solo = soloBadge(useSoloStatus(space.id === 'tangu'))
   const unread = activityEnabled() ? 0 : space.id === 'tangu' ? solo.n : inboxUnread
   // 插件挂的进度环(ctx.app.setSpaceProgress,如蓬洲云在传文件);有未读角标时让角标
-  const cloudGrouped = useRibbonStore(s => space.id === 'amadeus' && s.items.some(i => i.id === 'space:forsion-penzor' && i.defaultParentSpace === space.id && i.side === 'top') &&
-    !s.order.includes('space:forsion-penzor') && !s.folders.some(f => f.items.includes('space:forsion-penzor')))
-  const progressId = cloudGrouped ? 'forsion-penzor' : space.id
-  const progress = useSpaceProgress((s) => s.progress[progressId])
+  const progress = useSpaceProgress((s) => s.progress[space.id])
   const pct = progress == null ? null : Math.round(progress * 100)
   // 插件挂的提示红点(ctx.app.setSpaceDot,如服务器管理有没看过的反馈):让给未读角标,压过进度环
-  const dot = useSpaceProgress((s) => s.dot[progressId] === true)
+  const dot = useSpaceProgress((s) => s.dot[space.id] === true)
   const Icon = space.icon
   const name = label(space.name)
   // 可访问名:原来唯一的文本子节点是角标,读屏念出来就是「1」。名字 + 未读条数进 aria-label,角标对读屏隐藏。
   // 收起态的悬停名走 Ribbon 自绘浮签(data-rb-tip),不再挂原生 title(否则两层提示叠在一起)。
   const a11y = unread > 0 ? t(solo.wait ? 'ribbon.spaceWaiting' : 'ribbon.spaceUnread', { name, n: unread })
-    : dot ? t('ribbon.spaceDot', { name }) : pct != null ? t('ribbon.spaceProgress', { name: cloudGrouped ? t('library.cloud') : name, pct }) : name
+    : dot ? t('ribbon.spaceDot', { name }) : pct != null ? t('ribbon.spaceProgress', { name, pct }) : name
   return (
     <button
       className={`rb-btn rb-space${active ? ' on' : ''}`}
