@@ -238,15 +238,15 @@ describe('page background', () => {
 
   it('round-trips local prints without an upload and keeps regular cover sources intact', async () => {
     const { readBackground, applyBackground } = await import('./dashboardArt')
-    const { builtinCovers, builtinCover, coverSource } = await import('../amadeus/chrome/builtinCovers')
+    const { builtinCovers, builtinCover, builtinFraming, coverSource } = await import('../amadeus/chrome/builtinCovers')
     const { toAssetUrl } = await import('@amadeus-shared/assets')
     const extra = 'cover: media/original.png\ncover_y: 24\nother: keep\n'
     const original = readBackground(extra)
     expect(builtinCovers.map(item => item.cover)).toEqual(['forsion://cover/ink-tide', 'forsion://cover/paper-light'])
-    for (const { cover, x, y, zoom, src } of builtinCovers) {
-      const saved = applyBackground(extra, { ...original, cover, x, y, zoom, fit: 'crop', fade: false })!
+    for (const { cover, src } of builtinCovers) {
+      const saved = applyBackground(extra, { ...original, cover, ...builtinFraming })!
       const restored = readBackground(saved)
-      expect(restored).toMatchObject({ cover, x, y, zoom, fade: false, fit: 'crop', vault: '' })
+      expect(restored).toMatchObject({ cover, x: 0, y: 0, zoom: 100, fade: true, start: 20, end: 80, fit: 'contain', vault: '' })
       expect(saved).toContain('cover_y: 24')
       expect(saved).not.toContain(src)
       expect(coverSource(restored.cover)).toBe(src)

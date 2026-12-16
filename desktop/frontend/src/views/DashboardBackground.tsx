@@ -3,7 +3,7 @@ import { Check, Image, Upload, X } from 'lucide-react'
 import { amadeus } from '@amadeus/api'
 import { useScopedPageStore, usePageStore } from '@amadeus/store/pageStore'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
-import { builtinCover, builtinCovers, coverSource } from '@amadeus/chrome/builtinCovers'
+import { builtinCover, builtinCovers, builtinFraming, coverSource } from '@amadeus/chrome/builtinCovers'
 import { joinRel } from '@amadeus-shared/assets'
 import { useCoverImage } from '@amadeus/chrome/useCoverImage'
 import { getAttachmentPrefs } from '@amadeus/lib/attachments'
@@ -197,6 +197,8 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
   )
   const zoom = d.fit === 'crop' ? d.zoom : 100
   const mask = d.fade ? 'linear-gradient(to bottom, black ' + d.start + '%, transparent ' + d.end + '%)' : undefined
+  // Fade the actual print, including when the dashboard is taller than the image.
+  const fullPrint = preset && d.fit === 'contain'
   const visible = !!image && !d.hidden && !failed
   return {
     button: (
@@ -212,13 +214,20 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
       </button>
     ),
     layer: visible ? (
-      <div aria-hidden className="da-image" data-print={preset?.id} style={{ maskImage: mask }}>
+      <div aria-hidden className="da-image" data-print={preset?.id} style={{ maskImage: fullPrint ? undefined : mask }}>
         <img
           alt=""
           draggable={false}
           src={image}
           data-builtin-cover={preset?.id}
+          data-fit={d.fit}
           style={{
+            ...(fullPrint ? {
+              top: d.y + '%',
+              left: d.x + '%',
+              translate: '-' + d.x + '% -' + d.y + '%',
+              maskImage: mask && 'var(--print-edge, linear-gradient(black, black)), ' + mask,
+            } : {}),
             objectFit: d.fit === 'contain' ? 'contain' : 'cover',
             objectPosition: d.x + '% ' + d.y + '%',
             transformOrigin: d.x + '% ' + d.y + '%',
@@ -248,12 +257,12 @@ export function useDashboardBackground(page: string, tag = '', note?: NoteBindin
           <small>{t(d.unsupported ? 'dashArt.unknown' : object ? 'dashArt.vault' : 'dashArt.share')}</small>
           <div className="da-prints">
             <small>{t('dashArt.builtins')}</small>
-            {builtinCovers.map(({ id, cover, src, x, y, zoom }) => (
+            {builtinCovers.map(({ id, cover, src }) => (
               <button
                 key={id}
                 aria-pressed={preset?.id === id}
                 onClick={() => patch(preset?.id === id ? { hidden: false } : {
-                  cover, x, y, zoom, fit: 'crop', fade: false, hidden: false, vault: '', file: undefined, preview: undefined,
+                  cover, ...builtinFraming, hidden: false, vault: '', file: undefined, preview: undefined,
                 })}
               >
                 <img data-builtin-cover={id} src={src} alt="" />
