@@ -567,16 +567,29 @@
 .t2c-card--phone .add-pill-btn:not(.is-open) :is(.add-pill-label, .add-pill-chevron) { display: none; }
 .t2c-card--phone :is(.t2c-iconbtn, .add-pill-btn:not(.is-open))::after { content: ''; position: absolute; inset: -2px; }
 .t2c-card--phone .t2c-ctxring-btn::after { content: ''; position: absolute; inset: -9px -3px; }
-.t2c-card--phone .model-pill-wrap { flex: 0 1 auto; min-width: 0; }
+.t2c-card--phone .model-pill-wrap { flex: 0 1 var(--phone-model-basis, auto); min-width: 0; }
 .t2c-card--phone .t2c-row .model-pill-wrap .composer-chip.model-pill-btn,
 .t2c-card--phone .t2c-pill.mode-pill-btn {
-  box-sizing: border-box; height: 42px; margin-block: -2px; max-width: 100%; padding-inline: 11px;
+  box-sizing: border-box; height: 42px; margin-block: -2px; max-width: 100%; padding-inline: 9px;
   border-block: 3.5px solid transparent; background-clip: padding-box;
 }
 /* The centered grid item must shrink to its track before the model name can ellipsize. */
 .t2c-card--phone .t2c-row .composer-chip.model-pill-btn .pill-model-label { display: inline-flex; max-width: 100%; }
-.t2c-card--phone .pill-model-effort { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.t2c-card--phone .pill-model-effort { max-width: calc(100% - 3em); overflow: hidden; text-overflow: ellipsis; }
 .t2c-card--phone .t2c-row .composer-chip.model-pill-btn .pill-marquee { max-width: none; }
+/* Reserve the agent avatar and its chevron. On crowded cards keep model and mic
+   together on the next line, independent of keyboard height and model length. */
+.t2c-card--phone .agent-select-strip { flex: none; }
+@container (max-width: 240px) {
+  .t2c-card--phone .t2c-row:has(> .t2c-ctxring) { --phone-model-row: wrap; --phone-model-basis: calc(100% - 44px); }
+}
+@container (max-width: 300px) {
+  .t2c-card--phone .t2c-row:has(> .agent-select-strip) { --phone-model-row: wrap; --phone-model-basis: calc(100% - 44px); }
+}
+@container (max-width: 370px) {
+  .t2c-card--phone .t2c-row:has(> .mode-pill-wrap, > .t2c-upstatus, .chat-pick-stack) { --phone-model-row: wrap; --phone-model-basis: calc(100% - 44px); }
+}
+.t2c-card--phone .t2c-row { flex-wrap: var(--phone-model-row, nowrap); row-gap: 8px; }
 .t2c-card--phone .model-pill-wrap.is-plan .composer-chip.model-pill-btn:not(.is-max) { color: var(--accent-ink); background-color: color-mix(in srgb, var(--accent-ink) 16%, transparent); }
 .t2c-card--phone .model-pill-wrap.is-danger .composer-chip.model-pill-btn { color: var(--danger); background-color: var(--danger-light); }
 
