@@ -1,5 +1,5 @@
 import { groupPickerModels, useModelPickerPreferences } from '../modelPickerPreferences'
-import { ModelMetadata } from './ModelMetadata'
+import { formatModelMultiplier, ModelMetadata } from './ModelMetadata'
 import { ModelNameLabel } from './ModelNameLabel'
 import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type ModelPickerValues, type PickerField, type PickerGroup } from './modelPickerHost'
 /**
@@ -650,11 +650,20 @@ export const ModelPill: React.FC<{
 
   /** 原生呈现的两种形态(模型选择器 / 合并菜单)共用的一份字段:目录、当前值、可选项。 */
   const pickerFields = (): PickerField[] => {
-    const toGroups = (input: ModelPillGroup[]): PickerGroup[] => input.map(g => ({ label: g.label, options: g.options.map(m => ({
-      // 说明段:限时开放中的打头写「限时体验 · 至 11月30日」(原生菜单只有名字 / 说明 / 角标三段字,没地方画标签);旧版标签不显示
-      value: m.id, label: m.name, detail: [trialOf(m) != null ? t('pill.trialDetail', { date: formatDate(trialOf(m)!, { locale }) }) : '', visibleModelTags(m.tags).map(tag => tag.text).join(' · ')].filter(Boolean).join(' · ') || m.description,
-      ...(m.source === 'forsion' && m.multiplier != null ? { badge: `${m.multiplier.toFixed(2)}x${isModelTierLocked(m, multiplierCap, trials, trialNow) ? ` · ${lockedNote(m)}` : ''}` } : {}),
-    })) }))
+    const toGroups = (input: ModelPillGroup[]): PickerGroup[] => input.map(g => ({
+      label: g.label,
+      options: g.options.map(m => {
+        const trial = trialOf(m)
+        const multiplier = m.source === 'forsion' ? formatModelMultiplier(m.multiplier) : undefined
+        // Hosted descriptions are desktop diagnostics (provider · routing ID), not sheet subtitles.
+        const detail = [
+          trial != null && t('pill.trialDetail', { date: formatDate(trial, { locale }) }),
+          ...visibleModelTags(m.tags).map(tag => tag.text),
+        ].filter(Boolean).join(' · ') || (m.source === 'forsion' ? undefined : m.description)
+        const locked = multiplier && isModelTierLocked(m, multiplierCap, trials, trialNow)
+        return { value: m.id, label: m.name, detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
+      }),
+    }))
     const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', groups: toGroups(groups) }]
     if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
@@ -702,7 +711,8 @@ export const ModelPill: React.FC<{
         ...(g.label ? { title: g.label } : {}),
         // 条目 id 用序号:原生那边 id 最长 160 字符,模型 id 不保证;答回的 id 只在这份快照里找回条目
         items: g.options.map((o, oi): SheetMenuItem => ({
-          id: `${f.id}:${gi}:${oi}`, label: o.label, detail: [o.detail, o.badge].filter(Boolean).join(' · ') || undefined,
+          id: `${f.id}:${gi}:${oi}`, label: o.label, detail: [o.badge, o.detail].filter(Boolean).join(' · ') || undefined,
+          ...(f.id === 'model' ? { searchText: o.value } : {}),
           checked: o.value === f.value, run: () => applyChanges({ [f.id]: o.value }),
         })),
       })).filter((s) => s.items.length)

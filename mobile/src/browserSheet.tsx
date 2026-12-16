@@ -71,7 +71,7 @@ function SheetDialog({ request }: { request: Pending }) {
       if (!pending && previous?.isConnected) previous.focus({ preventScroll: true })
     }
   }, [])
-  const sections = page?.sections.map((section) => ({ ...section, items: section.items.filter((item) => !query || `${item.label} ${item.detail ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())) }))
+  const sections = page?.sections.map((section) => ({ ...section, items: section.items.filter((item) => !query || `${item.label} ${item.detail ?? ''} ${item.searchText ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())) }))
   const title = page?.title ?? payload.title
 
   // Native sheets live in a separate window. Keep DOM-sheet presses from the source view's outside-click
