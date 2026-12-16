@@ -93,7 +93,7 @@ export interface SharedPanelRow {
   /** 行尾灰字(按界面语言取好的)。 */
   role: string
   /** frame = 点了整窗切到这台;space = 点了打开那个插件的主 Space(spaceId);null = 点不动。 */
-  action: { kind: 'frame' } | { kind: 'space'; spaceId: string } | null
+  action: { kind: 'workspace'; url: string } | { kind: 'frame' } | { kind: 'space'; spaceId: string } | null
   sleeping: boolean
   current: boolean
 }
@@ -233,7 +233,7 @@ export function unitPanelModel(input: {
     const spaceId = s.enter === 'none' && s.open ? input.pluginSpace?.(s.open.plugin) ?? null : null
     const row: SharedPanelRow = {
       kind: 'shared', key: sharedTargetKey(u.id), unit: u, role: sharedLabel(s.roleLabel, lang),
-      action: s.enter === 'frame' ? { kind: 'frame' } : spaceId ? { kind: 'space', spaceId } : null,
+      action: s.workspacePath ? { kind: 'workspace', url: s.workspacePath } : s.enter === 'frame' ? { kind: 'frame' } : spaceId ? { kind: 'space', spaceId } : null,
       sleeping: !!u.sleeping, current: viewingShared && u.id === viewingId,
     }
     let g = groups.get(s.group.id)

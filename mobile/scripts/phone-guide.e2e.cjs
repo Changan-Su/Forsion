@@ -156,7 +156,7 @@ async function openPage({ path: p = '', seed = {}, units = 'ok', locale = 'zh-CN
     if (u.origin === origin && !/^\/(api|auth|account|shared|oauth|shop|pay|legal)(\/|$)/.test(u.pathname)) return route.continue()
     return route.fallback()
   })
-  await page.route('**/api/units', (route) => {
+  await page.route(/\/api\/units(?:\?shared=1)?$/, (route) => {
     if (route.request().method() !== 'GET') return route.fallback()
     net.unitsGets++
     net.unitsAt = [...(net.unitsAt || []), Date.now()]

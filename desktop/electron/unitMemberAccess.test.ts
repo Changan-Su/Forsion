@@ -45,6 +45,21 @@ it('checks the current device, account and operation on every request, without g
       expect(seen).toEqual([])
       expect(await resolve(ticket, 'alice', 'read')).toEqual({ userId: 'alice', access: 'read' })
       expect(seen).toEqual([['POST', '/api/units/device/member-identity', 'fixture', undefined, { ticket }]])
+      const supplied: string[] = []
+      const make = (userId: string, exp = Math.ceil(Date.now()/1000) + 120) =>
+        'a.' + Buffer.from(JSON.stringify({ userId, unit: 'device', exp, scope: 'model-ticket', aud: 'forsion:model-ticket', memberSession: 's' })).toString('base64url') + '.b'
+      const valid = make('alice')
+      for (const modelTicket of ['broken', make('bob'), make('alice', 1)]) {
+        reply = Object.assign({}, identity, { modelTicket, access: 'write' })
+        await resolve(ticket, 'alice', 'write', undefined, value => supplied.push(value))
+      }
+      reply = Object.assign({}, identity, { modelTicket: valid, access: 'write' })
+      expect(await resolve(ticket, 'alice', 'write', undefined, value => supplied.push(value))).toEqual({ userId: 'alice', access: 'write' })
+      expect(await resolve(ticket, 'bob', 'write', undefined, value => supplied.push(value))).toBeNull()
+      reply = Object.assign({}, identity, { modelTicket: 'read' })
+      await resolve(ticket, 'alice', 'read', undefined, value => supplied.push(value))
+      expect(supplied).toEqual([valid])
+      reply = identity
       status = 401
       expect(await resolve(ticket, 'alice', 'read')).toBeNull()
       status = 403
@@ -59,7 +74,7 @@ it('checks the current device, account and operation on every request, without g
       }
       device = { unitId: 'other', unitSecret: 'other' }
       await expect(resolve(ticket, 'alice', 'read')).rejects.toBeInstanceOf(RemoteAccountUnavailable)
-      expect(seen).toHaveLength(9)
+      expect(seen).toHaveLength(15)
     } finally { await host.close() }
     await expect(resolve(ticket, 'alice', 'read')).rejects.toMatchObject({ name: 'AbortError' })
   } finally {
@@ -262,5 +277,166 @@ it('isolates device member data, rejects stale or revoked saves and never resets
     await writeFile(file, '{')
     await expect(device(save, signal)).rejects.toThrow()
     expect(await readFile(file, 'utf8')).toBe('{')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('projects published member adapters and exact packaged UI without a host package list', async () => {
+  const { projectWebCatalog, unitProduct } = await import('../shared/unitProduct')
+  const native = (id: 'tangu' | 'automation') => ({ root: '', spaces: [], spaceIds: new Set([id]),
+    manifest: { id, version: '2.0.0', apiVersion: 1, frontend: { features: [id] } } })
+  const extra = { root: '', spaces: [], spaceIds: new Set(['reader']), entitlement: 'read',
+    manifest: { id: 'addon', version: '3.0.0', apiVersion: 1, requires: ['tangu'] } }
+  const packs = [native('tangu'), native('automation'), extra]
+  const policy = { packages: 'published' as const, entitlements: ['read'], defaultSpace: 'reader' }
+  const imitation = { ...extra, manifest: { id: 'tangu', version: '2.0.0', apiVersion: 1 }, spaceIds: new Set(['tangu']) }
+  expect(memberSpaces([imitation], policy, undefined, ['engine']).spaces).toEqual([])
+  const live = (config = policy as typeof policy & { preferredSpace?: string | null }) =>
+    ({ ...memberSpaces(packs, config, undefined, ['engine']), memberEngine: true })
+  expect(memberSpaces(packs, policy).spaces).toEqual([])
+  const catalog = live()
+  expect(catalog.spaces.map(s => s.id)).toEqual(['tangu', 'reader'])
+  const bundle = { plugin: { id: 'addon', version: '3.0.0', packagedSetup() {} },
+    spaces: [{ slug: 'reader', plugin: 'addon', json: '{"id":"reader"}' }] }
+  const projected = projectWebCatalog(catalog, [bundle])
+  expect(projected.product).toEqual(unitProduct([{ ids: ['tangu'], features: ['tangu'] }, { ids: ['reader'] }], 'reader'))
+  expect(projected.plugins).toEqual([bundle.plugin])
+  expect(memberSpaces([extra], policy).spaces).toEqual([])
+  expect(memberSpaces(packs, { ...policy, entitlements: [] }, undefined, ['engine']).spaces.map(s => s.id)).toEqual(['tangu'])
+  expect(memberSpaces(packs, { ...policy, packages: [] }, undefined, ['engine']).spaces).toEqual([])
+  expect(projectWebCatalog(live({ ...policy, preferredSpace: null }), [bundle]).product)
+    .toMatchObject({ defaultSpace: 'home', spaces: ['home'] })
+  expect(() => projectWebCatalog({ spaces: [], activeSpace: null }, [])).toThrow()
+  extra.manifest.version = '4.0.0'
+  expect(projectWebCatalog(live(), [bundle])).toMatchObject({
+    plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
+  })
+  expect(() => projectWebCatalog(live(), [bundle], 'reader')).toThrow()
+  bundle.plugin.version = '4.0.0'
+  expect(projectWebCatalog(live(), [bundle]).plugins).toHaveLength(1)
+  extra.spaceIds.add('unreviewed')
+  expect(projectWebCatalog(live(), [{ ...bundle, spaces: [...bundle.spaces, ...bundle.spaces] }]).plugins).toEqual([])
+  expect(projectWebCatalog(live(), [bundle])).toMatchObject({
+    plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
+  })
+  expect(() => projectWebCatalog(live(), [bundle], 'reader')).toThrow()
+})
+
+it('requires the native service for every projected feature, including automation', async () => {
+  const { canServeFeature } = await import('../shared/nativeFeatures')
+  const { projectWebCatalog } = await import('../shared/unitProduct')
+  expect(canServeFeature('automation', ['engine'])).toBe(false)
+  expect(canServeFeature('automation', ['engine', 'scheduler'])).toBe(true)
+  const empty = { spaces: [], activeSpace: null }
+  expect(projectWebCatalog(empty, [], undefined, { market: true })).toMatchObject({
+    plugins: [], spaces: [], product: { spaces: ['home'], defaultSpace: 'home', market: true, agentBackend: false },
+  })
+  expect(() => projectWebCatalog(empty, [], 'tangu', { market: true })).toThrow()
+  const spaces = ['tangu', 'amadeus', 'calendar', 'automation', 'public'].map(id => ({ id, plugin: id, version: '1' }))
+  const catalog = { spaces, activeSpace: 'tangu', memberNotes: true, memberEngine: false }
+  expect(projectWebCatalog(catalog, []).product).toMatchObject({
+    defaultSpace: 'home', nativeFeatures: ['amadeus', 'calendar'], agentBackend: false,
+  })
+  expect(projectWebCatalog({ ...catalog, memberEngine: true }, []).product.nativeFeatures)
+    .toEqual(['tangu', 'amadeus', 'calendar'])
+})
+
+it('persists only rule references and rechecks live policy and original membership on every wake', async () => {
+  const { accountScheduler } = await import('../../unit/accountScheduler')
+  const { remoteScheduleGrant } = await import('../../unit/remoteAccount')
+  const root = await mkdtemp(join(tmpdir(), 'unit-member-'))
+  const calls: unknown[] = []
+  let admitted = true, active = false
+  const stamp = 'd'.repeat(64)
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const ref = JSON.parse(body)
+    res.writeHead(active && ref.user === 'alice' && ref.stamp === stamp ? 204 : 403).end()
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const open = (stop: AbortController) => accountScheduler(root, 'device', stop.signal, remoteScheduleGrant({
+    unitId: 'device', origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    credential: async () => ({ unitId: 'device', unitSecret: 'test' }),
+  }), () => admitted, async (user, token) => {
+    calls.push([user, token])
+    return Response.json({ ok: true })
+  })
+  const a = new AbortController(), b = new AbortController()
+  try {
+    const first = open(a)
+    await first.save('alice', stamp, async () => Response.json({ ok: true }))
+    await first.tick()
+    a.abort()
+    const next = open(b)
+    active = true
+    admitted = false
+    await next.tick()
+    expect(calls).toEqual([])
+    admitted = true
+    await next.tick()
+    await next.save('alice', 'c'.repeat(64), async () => Response.json({ ok: true }))
+    await next.tick()
+    expect(calls).toEqual([['alice', stamp], ['alice', stamp]])
+  } finally {
+    a.abort(); b.abort(); server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('requires a fresh operator grant and exact staged bytes before changing a shared package', async () => {
+  const { memberMarket } = await import('../../unit/memberMarket')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const dir = await mkdtemp(join(tmpdir(), 'unit-market-'))
+  const keys = testKeyPair()
+  try {
+    const source = join(dir, 'fixture')
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: 'clock', version: '2.0.0', apiVersion: 1, backend: { apiVersion: 1, main: 'main.js' } }))
+    await writeFile(join(source, 'main.js'), 'export default () => ({})')
+    await signDir(source, keys.privateKey)
+    const staged = await stageRelease(dir, source, '2.15.0')
+    let version = '1.0.0'
+    const { createManagement } = await import('../../unit/management')
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [{ id: 'clock', version, state: 'active', requires: [] }] }),
+      execute: async (command, commit) => {
+        expect(command.action).toBe('update')
+        await commit()
+        version = '2.0.0'
+      } })
+    const market = memberMarket({ releases: management.releases,
+      items: { time: { plugin: 'clock', digests: { '2.0.0': staged.sha256 } } }, installed: () => version, available: () => true,
+      authorize: async ticket => ticket === 'operator',
+    })
+    const apply = (commit: string, previous = '1.0.0') => market('market.apply',
+      ['time', 'clock', '2.0.0', staged.releaseId, previous], 'alice', 'operator', commit, new AbortController().signal)
+    const alternate = join(dir, 'other')
+    await mkdir(alternate)
+    await writeFile(join(alternate, 'manifest.json'), await readFile(join(source, 'manifest.json')))
+    await writeFile(join(alternate, 'main.js'), 'export default () => ({ different: true })')
+    await signDir(alternate, keys.privateKey)
+    const other = await stageRelease(dir, alternate, '2.15.0')
+    await expect(market('market.apply', ['time', 'clock', '2.0.0', other.releaseId, '1.0.0'],
+      'alice', 'operator', 'operator', new AbortController().signal)).rejects.toThrow('Stale')
+    await expect(apply('demoted')).rejects.toThrow('permission changed')
+    await expect(apply('operator', '0.9.0')).rejects.toThrow('Stale')
+    expect(version).toBe('1.0.0')
+    await apply('operator')
+    expect(version).toBe('2.0.0')
+    const log = JSON.parse(await readFile(join(dir, 'management-jobs.json'), 'utf8'))
+    expect(log.map((job: { state: string }) => job.state)).toEqual(['failed', 'succeeded'])
+    await expect(apply('operator', version)).rejects.toThrow('Stale')
+    version = '1.0.0'
+    const inspected = await management.releases.inspect(staged.releaseId, 'clock')
+    await writeFile(join(dir, 'releases', staged.releaseId, 'package', 'main.js'), 'changed')
+    let committed = false
+    await expect(management.releases.apply('alice', inspected, version, new AbortController().signal,
+      async () => { committed = true })).rejects.toThrow()
+    expect(committed).toBe(false)
+    const failed = JSON.parse(await readFile(join(dir, 'management-jobs.json'), 'utf8')).at(-1)
+    expect(failed).toMatchObject({ phase: 'verifying-release', state: 'failed' })
+    await expect(apply('operator')).rejects.toThrow()
+    expect(version).toBe('1.0.0')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

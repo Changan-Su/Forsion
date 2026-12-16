@@ -18,6 +18,7 @@
  * - 模型调用:没有进程凭据。宿主随访客的请求带来这个账号的模型票(X-Forsion-Model-Ticket),每个账号存最新一张,发往 server 的模型请求
  *   一律用当前账号的票(standalone/modelTickets.ts);没有账号上下文 / 没票 / 票过期 → 401 报错,不回落。出站脱敏层包在这里面(注入的 brain 也包)。
  */
+import { registerAccountAutomation } from './accountAutomation.js';
 import express, { type Express, type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createTanguModule } from '../index.js';
@@ -26,7 +27,7 @@ import { createTanguProfile } from '../profiles/index.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { AssetsBrain, CloudBrainServices, StorageBrain } from '../seams/cloudBrain.js';
 import { accountHome, accountWorkspaceDir, currentAccountId, isMultiAccount, runWithAccount, setSessionClaimer } from '../core/accountScope.js';
-import { assertAccountStorage, lastTotalUsage, markAccountUsageDirty, newAccountsAllowed, StorageLimitError } from '../services/accountStorage.js';
+import { assertAccountWrite, lastTotalUsage, newAccountsAllowed, StorageLimitError } from '../services/accountStorage.js';
 import { checkAccountIdentity, createMultiAccountSqliteHost, type MultiAccountHost } from '../adapters/standalone/multiAccountSqliteHost.js';
 import { createLocalAssets } from '../adapters/standalone/localAssetsBrain.js';
 import { createLocalMemoryBrain } from '../adapters/standalone/localMemoryBrain.js';
@@ -46,7 +47,7 @@ import { clearAccountScratch } from '../services/pluginScripts.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
 import type { StandaloneConfig } from './config.js';
 import { LlmError } from '../core/types.js';
-import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket } from './modelTickets.js';
+import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket, withMemberGrant } from './modelTickets.js';
 import { createAccountBackup, HOST_CONTROL_ENV, type AccountBackup } from './accountBackup.js';
 import { announceReady } from './readyLine.js';
 
@@ -60,76 +61,10 @@ export interface MultiAccountAppOptions {
   hostControlToken?: string;
 }
 
-type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-/** 碰 id 之前的核对。run / session = 这个账号的库里查得到这条 run / 会话(查不到 404,别人的和不存在的一样;先于工作目录钳制,
- *  与 handler 自己「先查会话、再看请求体」的次序一致)。
- *  newSession = 会新建会话的接口里客户端给的会话 id:必须是 UUID(400);当场替当前账号认领,已被别的账号认领过 → 404(认领表见 multiAccountSqliteHost)。 */
-type Own = { kind: 'run'; param: string } | { kind: 'session'; param: string } | { kind: 'newSession'; body: string }
-  /** sessionRef = 只读 / 删除接口里客户端给的会话 id(查询串或请求体):必须是 UUID(400);不认领。属于别的账号 → 标 req.foreignSession,
-   *  handler 按「空的、没人用过的会话」回(与不存在的 id 一模一样)。 */
-  | { kind: 'sessionRef'; query?: string; body?: string };
+import { ROUTE_ALLOWLIST, type Clamp, type Own, type RouteRule } from '../contracts/accountRoutes.js';
+
 /** 客户端给的新会话 id 的格式:UUID(8-4-4-4-12 十六进制,大小写不限)。引擎内部建的会话一律 randomUUID,不受影响。 */
 const SESSION_ID_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** 客户端给的工作目录:必须在账号文件夹里。where = 'body'(建会话 / 改会话:project_path + agent_config.cwd / extraRoots)、
- *  'config'(会话配置:体本身就是 agent_config)、'run'(起 run:agent_config.cwd / extraRoots)。 */
-type Clamp = 'session' | 'config' | 'run';
-/** quota = 这条会往账号文件夹里写东西:账号磁盘已满(services/accountStorage.ts)时回 507,读和删不受影响。 */
-interface RouteRule { method: Method; path: string; own?: Own[]; clamp?: Clamp; quota?: true; why: string }
-
-/**
- * 接口白名单(第一段):对话(runs / SSE / 会话 / 审批)、Agent、记忆、技能。每条都读过 handler:
- * 只经按人分流的库(deps().host / deps().state → 当前账号的 state.db)、按人分流的路径(tanguHome() 派生)或已按人分的缓存拿数据。
- * 工作区文件路由(/agent/workspace/*)第一版不放:它落在会话沙箱目录 + 云端存储(进程那一份凭据)上,不是账号文件夹。
- */
-const ROUTE_ALLOWLIST: ReadonlyArray<RouteRule> = [
-  // ── 对话:run ──
-  { quota: true, method: 'POST', path: '/agent/runs', own: [{ kind: 'newSession', body: 'session_id' }], clamp: 'run', why: 'client session id must be a UUID; an id claimed by another account is 404 (session claim registry); the session is looked up / auto-created in this account DB; run row in this account DB; cwd clamped here and in runLoop' },
-  { method: 'GET', path: '/agent/runs', why: 'lists runs from this account DB only (another account session id = no runs, same as an unknown id)' },
-  { method: 'GET', path: '/agent/runs/:id/events', own: [{ kind: 'run', param: 'id' }], why: 'run looked up in this account DB first; replay from this account DB; live bus keyed by a run id that only exists here' },
-  { method: 'POST', path: '/agent/runs/:id/abort', own: [{ kind: 'run', param: 'id' }], why: 'run looked up in this account DB first; abortRun also refuses another account run' },
-  { method: 'POST', path: '/agent/runs/:id/steer', own: [{ kind: 'run', param: 'id' }], why: 'run looked up in this account DB first; enqueueSteer also refuses another account run' },
-  { method: 'DELETE', path: '/agent/runs/:id/steer/:messageId', own: [{ kind: 'run', param: 'id' }], why: 'run looked up in this account DB first; cancelSteer also refuses another account run' },
-  { method: 'POST', path: '/agent/runs/:id/compaction/skip', own: [{ kind: 'run', param: 'id' }], why: 'run looked up in this account DB first; operation id bound to that run' },
-  // ── 对话:审批 / 询问(ask_user)──
-  { method: 'POST', path: '/agent/runs/:runId/approvals/:approvalId', own: [{ kind: 'run', param: 'runId' }], why: 'run looked up in this account DB first; the approval registry checks the approval belongs to that run' },
-  { method: 'POST', path: '/agent/runs/:runId/inquiries/:inquiryId', own: [{ kind: 'run', param: 'runId' }], why: 'run looked up in this account DB first; inquiry / ui / client-action registries check the id belongs to that run' },
-  // ── 对话:会话 ──
-  { method: 'GET', path: '/agent/sessions', why: 'SELECT from this account DB; busy flag from activeSessionIds() filtered by account' },
-  { quota: true, method: 'POST', path: '/agent/sessions', clamp: 'session', why: 'server-generated UUID claimed for this account; row in this account DB; project_path / agent_config.cwd clamped' },
-  { method: 'GET', path: '/agent/sessions/:id/detail', own: [{ kind: 'session', param: 'id' }], why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404)' },
-  { method: 'PATCH', path: '/agent/sessions/:id', own: [{ kind: 'session', param: 'id' }], clamp: 'session', why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404); project_path clamped' },
-  { method: 'DELETE', path: '/agent/sessions/:id', own: [{ kind: 'session', param: 'id' }], why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404); cascade delete in this account DB + checkpoints under this account home' },
-  { method: 'GET', path: '/agent/sessions/:id/messages', own: [{ kind: 'session', param: 'id' }], why: 'session looked up in this account DB first (another account id = unknown id = 404); messages from this account DB' },
-  { method: 'GET', path: '/agent/sessions/:id/config', own: [{ kind: 'session', param: 'id' }], why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404)' },
-  { quota: true, method: 'PUT', path: '/agent/sessions/:id/config', own: [{ kind: 'session', param: 'id' }], clamp: 'config', why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404); cwd / extraRoots clamped' },
-  { quota: true, method: 'PATCH', path: '/agent/sessions/:id/config', own: [{ kind: 'session', param: 'id' }], clamp: 'config', why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404); cwd / extraRoots clamped' },
-  { method: 'GET', path: '/agent/sessions/:id/card-marks', own: [{ kind: 'session', param: 'id' }], why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404); card_marks column of that row' },
-  { quota: true, method: 'POST', path: '/agent/sessions/:id/card-marks', own: [{ kind: 'session', param: 'id' }], why: 'getOwnSession on this account DB (session looked up in this account DB before anything else: another account id = unknown id = 404); per-key add-only merge into card_marks of that row' },
-  // ── Agent ──
-  { method: 'GET', path: '/agent/agents', why: 'listAgents() over this account agents/ (roster cache per account); cloud sync scope absent (no agentFiles brain)' },
-  { quota: true, method: 'POST', path: '/agent/agents', why: 'saveAgent under this account agents/; cloud sync refused without an agentFiles brain' },
-  { quota: true, method: 'PATCH', path: '/agent/agents/:slug', why: 'patchAgent under this account agents/' },
-  { method: 'GET', path: '/agent/agents/:slug/memory', why: 'memory repository under this account agents/<slug>; cloud sync is a no-op without an agentFiles brain' },
-  { quota: true, method: 'PUT', path: '/agent/agents/:slug/memory', why: 'memory repository under this account agents/<slug>' },
-  // ── 记忆 / 日志(当前 Agent 的,本地记忆 brain 按路径走)──
-  { method: 'GET', path: '/agent/memory', why: 'local memory brain under this account agents/<slug>' },
-  { quota: true, method: 'POST', path: '/agent/memory', why: 'local memory brain under this account agents/<slug>' },
-  { method: 'GET', path: '/agent/log', why: 'local memory brain under this account agents/<slug>/LOG' },
-  { quota: true, method: 'POST', path: '/agent/log', why: 'local memory brain under this account agents/<slug>/LOG' },
-  // ── 技能 ──
-  { method: 'GET', path: '/agent/skills', why: 'local skills from this account skills/ + packaged / bundle skills (read-only); cloud skills off; ?sessionId= / ?projectPath= add that project\'s skills only for a session row in this account DB, and the folder must pass accountCwdDenied (services/projectSkillScope.ts)' },
-  // ── 会话的工作区文件 / 上传(routes/workspace.ts 的多账号分支:<accountHome>/uploads/<sessionId>/,不碰进程级会话沙箱与云端存储)──
-  { method: 'GET', path: '/agent/workspace/list', own: [{ kind: 'sessionRef', query: 'sessionId' }], why: 'lists <accountHome>/uploads/<sessionId> via confinedFs; another account session id answers like an unused id (empty)' },
-  { method: 'GET', path: '/agent/workspace/read', own: [{ kind: 'sessionRef', query: 'sessionId' }], why: 'reads inside <accountHome>/uploads/<sessionId> via confinedFs; another account session id answers like an unused id (404)' },
-  { method: 'GET', path: '/agent/workspace/download', own: [{ kind: 'sessionRef', query: 'sessionId' }], why: 'same as read, as a download' },
-  { method: 'POST', path: '/agent/workspace/delete', own: [{ kind: 'sessionRef', body: 'sessionId' }], why: 'unlinks inside <accountHome>/uploads/<sessionId> via confinedFs; another account session id answers like an unused id (ok:false)' },
-  { quota: true, method: 'POST', path: '/agent/workspace/upload', own: [{ kind: 'newSession', body: 'sessionId' }], why: 'client session id must be a UUID and is claimed for this account (taken by another account = 404); writes inside <accountHome>/uploads/<sessionId> via confinedFs; storage limit per file' },
-  // ── 模型目录:进程那一份(同一份目录给所有人看);多账号模式去掉直连 provider 的 baseUrl,不报覆盖可写 ──
-  { method: 'GET', path: '/agent/models', why: 'process model catalogue (the same for every account); direct provider baseUrl stripped in multi-account mode; per-model overrides read from this account config only' },
-  // ── 待处理的审批 / 询问计数(services/pendingPromptIndex.ts 按账号分:条目记属主、只列当前账号的、清理只看当前账号的、版本号按账号数)──
-  { method: 'GET', path: '/agent/approvals/pending', why: 'per-account view of the pending prompt index (entries tagged with their account; sweep and rev per account)' },
-];
-
 // ── brain:只留按人无关或按人本地的能力 ─────────────────────────────────────────────────────────────
 
 const unavailable = (what: string) => (): never => { throw new Error(`multi-account mode: ${what} is not available`); };
@@ -271,13 +206,7 @@ function storageGuard(quota: true | undefined): RequestHandler {
   return (req, res, next) => {
     if (!quota) return next();
     const incoming = Number(req.headers['content-length']) || 0;
-    assertAccountStorage((req as any).accountId as string, incoming).then(async () => {
-      if (!(await newAccountsAllowed())) {
-        return void res.status(507).json({ code: 'ENGINE_STORAGE_FULL', detail: 'This engine is out of space. Delete files or conversations to continue.' });
-      }
-      markAccountUsageDirty((req as any).accountId as string);
-      next();
-    }).then(undefined,
+    assertAccountWrite((req as any).accountId as string, incoming).then(() => next()).then(undefined,
       (e) => {
         if (res.headersSent) return;
         if (e instanceof StorageLimitError) return void res.status(507).json({ code: e.code, detail: e.message });
@@ -335,7 +264,16 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
   mod.startBackgroundTasks(); // 多账号分支只起睡眠检测(index.ts)
 
   const allowed = collectAllowedRoutes([mod.userRouter, mod.dataRouter], ROUTE_ALLOWLIST);
+  const inbox = await import('../routes/inbox.js');
+  allowed.push(...collectAllowedRoutes([inbox.default], [
+    { method: 'GET', path: '/agent/inbox', why: 'account-local messages only' },
+    { method: 'GET', path: '/agent/inbox/unread-count', why: 'account-local counter' },
+    { method: 'POST', path: '/agent/inbox/read-all', why: 'mark own messages read' },
+    { method: 'PATCH', path: '/agent/inbox/:id', why: 'own read and archive flags' },
+    { method: 'DELETE', path: '/agent/inbox/:id', why: 'soft delete own message' },
+  ]));
   const allowRouter = express.Router();
+  registerAccountAutomation(allowRouter, storageGuard(true));
   for (const { rule, handlers } of allowed) {
     (allowRouter as any)[rule.method.toLowerCase()](rule.path, ownershipGuard(mh, rule.own), cwdClamp(rule.clamp), storageGuard(rule.quota), ...handlers);
   }
@@ -374,13 +312,20 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     // A dedicated path keeps managed calls out of a single-account service even if the port is reused.
     // Probe before allocating a database. All other requests still pass the standard route and account gates.
     if (req.method === 'GET' && req.url === '/_member/health') {
-      res.json({ ok: true, mode: 'multi-account' });
+      res.json({ ok: true, mode: 'multi-account', scheduler: 'notifications-v1' });
       return;
     }
-    if (req.url.startsWith('/_member/agent/')) req.url = req.url.slice('/_member'.length);
+    const managed = req.url.startsWith('/_member/agent/');
+    if (!managed && /^\/agent\/(?:special|inbox)(?:[/?]|$)/i.test(req.path)) return void res.status(403).json(NOT_AVAILABLE);
+    if (managed) req.url = req.url.slice('/_member'.length);
     (req as any).accountId = who.accountId;
     (req as any).user = { userId: who.accountId, username: who.accountId, role: 'USER' };
     // 宿主带来的模型票:从请求上摘掉(后面谁都看不到),是这个账号的就存下(standalone/modelTickets.ts)
+    if (managed) {
+      const scope = req.method === 'GET' && req.path === '/agent/models' ? 'member-model-list' :
+        req.method === 'POST' && req.path === '/agent/runs' ? 'model-ticket' : null;
+      return withMemberGrant(req, who.accountId, scope, next, () => { res.status(403).json(NOT_AVAILABLE); });
+    }
     takeModelTicket(req as any, who.accountId);
     next();
   });

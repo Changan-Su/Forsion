@@ -171,6 +171,26 @@ afterAll(async () => {
 describe('multi-account: model tickets', () => {
   const aliceTicket = { value: '' };
 
+  it('keeps the member catalogue grant out of runs and sends the current browser grant to the brain', async () => {
+    const user = 'seated';
+    const read = ticket(user, 80, { memberSession: 'tab', scope: 'member-model-list' });
+    const write = ticket(user, 60, { memberSession: 'tab' });
+    const models = await c.call(user, 'GET', '/_member/agent/models', { headers: withTicket(read) });
+    expect(models.json.forsion.status).toBe('ok');
+    expect(seen.some(s => s.auth === 'Bearer ' + read)).toBe(true);
+    const denied = await c.call(user, 'POST', '/_member/agent/runs', {
+      body: { session_id: randomUUID(), model_id: MODEL, message: 'No' }, headers: withTicket(read) });
+    expect(denied.status).toBe(403);
+    const from = seen.length;
+    const resp = await c.call(user, 'POST', '/_member/agent/runs', {
+      body: { session_id: randomUUID(), model_id: MODEL, message: 'Hello' }, headers: withTicket(write) });
+    const result = await c.follow(user, resp.json.runId, { timeoutMs: 45000 });
+    expect(result.status).toBe('done');
+    expect(seen.slice(from).some(s => s.auth === 'Bearer ' + write)).toBe(true);
+    expect(seen.slice(from).some(s => s.auth === 'Bearer ' + read)).toBe(false);
+    await quiet();
+  }, 60000);
+
   it('alice: her run, her catalogue and her background calls all carry her ticket, never the process token', async () => {
     aliceTicket.value = ticket(ALICE);
     const from = seen.length;

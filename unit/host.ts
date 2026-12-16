@@ -1,3 +1,6 @@
+import { accountJsonRoute } from '../tangu-agent/src/contracts/accountRoutes'
+import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
+import { selectPackages } from './packageProjection'
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
@@ -5,6 +8,8 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startUnitWeb } from '../desktop/electron/unitWeb'
+import { seatServices } from '../desktop/shared/nativeFeatures'
+import { unitProduct } from '../desktop/shared/unitProduct'
 import { resolveProduct } from '../desktop/shared/product'
 import basic from '../desktop/products/basic.json'
 import { readPackage, type InstalledPackage, type CloudServices } from './packages'
@@ -19,7 +24,9 @@ import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
 import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
-import { createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { memberMarket } from './memberMarket'
+import { accountScheduler } from './accountScheduler'
+import { remoteScheduleGrant, createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
 import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
@@ -40,7 +47,7 @@ export interface UnitConfig {
    *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
    *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
    *  POST /api/admin/unit/releases (default 50). */
-  management?: { enabled: boolean; trustedKeys?: string[]; installDir?: string; maxUploadMB?: number }
+  management?: { enabled: boolean; memberPlugins?: Record<string, { plugin: string; digests: Record<string, string> }>; trustedKeys?: string[]; installDir?: string; maxUploadMB?: number }
   webEntries?: WebEntry[]
   /** Public Units only: verify Forsion logins with a Forsion server over HTTPS instead of a backend plugin authority. */
   remoteAccount?: RemoteAccountConfig
@@ -65,8 +72,9 @@ const pathname = (url: string | undefined) => (url || '/').split('?')[0]
 export async function startBasicUnit(config: UnitConfig, managementOptions: {
   memberAuthority?: MemberAuthority
   memberSpaces?: MemberSpaceProvider
+  memberScheduler?: boolean
   /** Separate multi-account runtime supplied by the host. Never use the local engine as fallback. */
-  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response>
+  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, method?: string) => Promise<Response>
   execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
 } = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
@@ -174,9 +182,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const usable = (rec: RecordState): boolean => rec.state === 'active'
     && (rec.package.manifest.requires || []).every((id) => usable(mustGet(id)))
   // On a local Unit the account bundle is a host service: its pages need account channels the owner's page does not have.
-  const visible = (rec: RecordState): boolean => usable(rec) && rec.installation.publish !== false && !(local && cloudBundle(rec.package.manifest.id))
-    && (rec.package.manifest.requires || []).every((id) => !mustGet(id).package.manifest.frontend || visible(mustGet(id)))
-  const published = () => [...records.values()].filter(visible)
+  const published = () => selectPackages([...records.values()].map(r => r.package), pack => {
+    const record = mustGet(pack.manifest.id)
+    return usable(record) && record.installation.publish !== false && !(local && cloudBundle(pack.manifest.id))
+  }, pack => (pack.manifest.requires ?? []).filter(id => mustGet(id).package.manifest.frontend))
+    .map(pack => mustGet(pack.manifest.id))
   const product = resolveProduct(undefined, { ...basic, market: false, onboarding: false, nativeFeatures: [] })
   // Read once from unit.json at start; there is no runtime path that changes it, so the relay caps never need capsChanged().
   const delegatedAdmin = () => local && config.cloud?.delegatedAdmin === true
@@ -196,13 +206,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const entryRecords = (entry: WebEntry) => [...records.entries()].filter(([id, r]) => entry.plugins.includes(id) && usable(r)).map(([, r]) => r)
   const entryProducts = new Map(webEntries.map((entry) => [entry, resolveProduct(undefined, { ...basic, market: false, onboarding: false, nativeFeatures: [] })]))
   const refreshOneProduct = (product: ReturnType<typeof resolveProduct>, visible: RecordState[], defaultSpace?: string) => {
-    const spaces = visible.flatMap((r) => [...r.package.spaceIds])
-    product.nativeFeatures = visible.flatMap((r) => r.package.manifest.frontend?.features || [])
-    product.agentBackend = product.nativeFeatures.includes('tangu')
-    product.spaces = spaces.length ? [] : ['home']
-    product.defaultSpace = spaces.includes(defaultSpace || '') ? defaultSpace! : spaces[0] || 'home'
-    // 网页主入口的商店只装首方包(Forsion Extend)提供的页:装了它才开商店入口,没装(如 /admin/)就没有空商店
-    product.market = visible.some((r) => !!r.package.ui?.locked)
+    Object.assign(product, unitProduct(visible.map(({ package: pack }) => ({
+      ids: [...pack.spaceIds], features: pack.manifest.frontend?.features, locked: pack.ui?.locked === true,
+    })), defaultSpace))
   }
   const refreshProduct = () => {
     refreshOneProduct(product, published(), config.defaultSpace)
@@ -379,50 +385,98 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   // The Server Admin package owns this workspace. Its browser branding is independent of the Unit's device name.
   const adminPanel = config.defaultSpace === 'server-admin' && records.get('server-admin')?.package.spaceIds.has('server-admin')
   const memberLifetime = new AbortController()
-  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) =>
-    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal) : undefined
+  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void) =>
+    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal, onModel) : undefined
   const spaceProvider = managementOptions.memberSpaces
   const unitId = managementOptions.memberAuthority?.unitId
+  const catalogFor = (user: string, scheduled: boolean, requested?: string) => {
+    const policy = unitId && spaceProvider?.(unitId, user)
+    if (!policy) return null
+    const memberNotesAvailable = !!memberNotes()?.memberNotes
+    const engine = !!managementOptions.memberEngine
+    const clock = engine && managementOptions.memberScheduler === true && scheduled
+    const services = seatServices(memberNotesAvailable, engine, clock)
+    return { ...memberSpaces(published().map(r => r.package), policy, requested, services),
+      memberNotes: memberNotesAvailable, memberEngine: engine, memberScheduler: clock }
+  }
+  const scheduler = managementOptions.memberScheduler && managementOptions.memberEngine && managementOptions.memberAuthority && spaceProvider
+    ? accountScheduler(dataDir, managementOptions.memberAuthority.unitId, memberLifetime.signal,
+      remoteScheduleGrant(managementOptions.memberAuthority), user => {
+      const spaces = catalogFor(user, true)?.spaces
+      if (!spaces) return false
+      return ['automation', 'tangu'].every(id => spaces.some(s => s.id === id && s.plugin === id))
+    }, (user, stamp, signal) => managementOptions.memberEngine!(user, '/agent/special/automation/kick', signal, { stamp }))
+    : undefined
+  const market = config.management?.enabled && config.management.memberPlugins && delegatedAdmin() && managementOptions.execute && members
+    ? memberMarket({ releases: management.releases, items: config.management.memberPlugins,
+      installed: id => records.get(id)?.package.manifest.version,
+      available: id => id !== accountProvider()?.id && (!records.has(id) || records.get(id)?.state === 'active'),
+      authorize: async (proof, user, signal, selection) => {
+        const identity = await members(proof, user, selection ? 'write' : 'read', signal, undefined, selection)
+        return !!identity?.operator && !!spaceProvider?.(unitId!, user)
+      } })
+    : undefined
   const readMemberSpaces = resolveMember && spaceProvider && unitId
-      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read') => {
-        const identity = await resolveMember(ticket, expectedUser, access, signal)
+      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read', onModel?: (ticket: string) => void, onSchedule?: (stamp: string) => void) => {
+        const identity = await resolveMember(ticket, expectedUser, access, signal, onModel)
         if (!identity) return null
+        if (identity.schedule) onSchedule?.(identity.schedule)
         signal?.throwIfAborted()
         memberLifetime.signal.throwIfAborted()
-        const policy = spaceProvider(unitId, identity.userId)
-        if (!policy) throw new Error('Member space policy unavailable')
-        return { unitId, userId: identity.userId, memberData: true, memberNotes: !!memberNotes()?.memberNotes, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
+        const catalog = catalogFor(identity.userId, !!identity.schedule, requested)
+        if (!catalog) throw new Error('Member space policy unavailable')
+        return { version: config.version, unitId, userId: identity.userId, memberData: true,
+          memberMarket: !!market && !!identity.operator, ...catalog }
       } : undefined
   const memberNotes = () => {
     const record = records.get('amadeus')
     return record && usable(record) ? record.runtime : undefined
   }
+  // The visitor authority and the member authority supply different proofs to one account runtime.
+  const visitorClocks = visitorEnginePlugin && remoteAccountConfig && modelTickets && remoteAccount
+    ? visitorTasks(dataDir, remoteAccountConfig.origin, () => modelTickets.credential({ reload: true }), memberLifetime.signal, () => {
+      const engine = runtimeEngine()?.endpoint()
+      if (!engine?.multiAccount || !engine.url || !engine.token || accountProvider()?.account !== remoteAccount) return null
+      const features = published().flatMap(r => r.package.manifest.frontend?.features ?? [])
+      return features.includes('automation') && features.includes('tangu') ? { url: engine.url, token: engine.token } : null
+    }, user => visitorBackups?.changed(user)) : undefined
   const web = await startUnitWeb({
-    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal) : undefined,
+    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal, market) : undefined,
     memberCatalog: readMemberSpaces,
-    memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body) => {
+    memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body, verb) => {
+      if (verb === 'DELETE' && body === undefined) body = {}
       const write = body !== undefined
       const [route, query] = path.split('?')
       if (path.length > 8192 || path.split('?').length > 2) return null
-      if (write) {
-        if (!/^\/agent\/runs(?:\/[\w-]{1,100}\/abort)?$/.test(path) || !body || typeof body !== 'object' || Array.isArray(body)) return null
+      const method = verb ?? (write ? 'POST' : 'GET')
+      if ((method !== 'GET') !== write || (write && (!body || typeof body !== 'object' || Array.isArray(body) || query !== undefined))) return null
+      const automation = taskPath(route)
+      if (automation) {
+        if (verb !== undefined || !scheduler || !validTaskRequest(path, body)) return null
       } else {
-        if (!/^\/(?:health|agent\/(?:agents|models|skills|runs(?:\/[\w-]{1,100}\/events)?|sessions(?:\/[\w-]{1,100}\/(?:messages|detail|config))?))$/.test(route)) return null
+        if (!accountJsonRoute(method, route)) return null
         const params = new URLSearchParams(query)
-        const allowed = ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known']
+        const allowed = ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known', 'slug', 'date', 'kind', 'rev']
         for (const key of params.keys()) if (!allowed.includes(key)) return null
         path = route + (params.size ? '?' + params : '')
       }
-      const catalog = await readMemberSpaces(ticket, user, 'tangu', signal, write ? 'write' : 'read')
+      let stamp = ''
+      let modelTicket: string | undefined
+      const catalog = await readMemberSpaces(ticket, user, automation ? 'automation' : 'tangu', signal, write ? 'write' : 'read',
+        (write && route === '/agent/runs') || (!write && route === '/agent/models') ? value => { modelTicket = value } : undefined, value => { stamp = value })
       if (!catalog?.spaces.some(row => row.id === 'tangu' && row.plugin === 'tangu')) return null
-      return managementOptions.memberEngine!(catalog.userId, path, AbortSignal.any([memberLifetime.signal, signal]), body)
+      if (automation && !catalog.spaces.some(row => row.id === 'automation' && row.plugin === 'automation')) return null
+      const dispatch = (payload: unknown) => managementOptions.memberEngine!(catalog.userId, path,
+        AbortSignal.any([memberLifetime.signal, signal]), payload, modelTicket, automation ? undefined : method)
+      if (automation && scheduler) return dispatchTask(scheduler, user, path, body, stamp, dispatch)
+      return dispatch(body)
     } : undefined,
     delegatedAdmin,
     account: local ? undefined : { metadata: accountMetadata, handle: accountHttp },
-    visitorEngine: visitorEnginePlugin ? { identify: async (bearer, signal) => {
+    visitorEngine: visitorEnginePlugin ? { tasks: visitorClocks, identify: async (bearer, signal, fresh) => {
       const provider = accountProvider()
       if (!provider) throw new Error('No account authority is active')
-      const identity = await provider.account.resolve(bearer, { signal })
+      const identity = await provider.account.resolve(bearer, { signal, fresh })
       // The account service stopped this visitor's access to this Unit: a refusal of its own, not "signed out".
       if (!identity) return accessRefusal(provider.account, bearer) === 'ACCESS_STOPPED' ? { stopped: true as const } : null
       if (accountProvider()?.account !== provider.account) throw new Error('Account provider changed')
@@ -487,7 +541,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     await Promise.allSettled([...records.values()].map(async (rec) => { try { await rec.runtime?.close() } finally { await rec.backend?.stop() } }))
     throw error
   }
-  return { ...web, resolveMember, readMemberSpaces,
+  await visitorClocks?.refresh()
+  return { ...web, resolveMember, readMemberSpaces, tickSchedules: scheduler?.tick ?? visitorClocks?.tick,
     closeManagement: management.close,
     status: () => [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state })),
     account: () => {

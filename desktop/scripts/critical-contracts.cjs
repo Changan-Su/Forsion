@@ -37,7 +37,7 @@ const suites = {
   ],
   desktop: [
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
-    'electron/unitMemberAccess.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
+    'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',

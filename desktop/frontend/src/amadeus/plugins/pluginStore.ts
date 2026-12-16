@@ -230,10 +230,10 @@ export async function resolveExternalSources(): Promise<ExternalPluginSource[]> 
   const unitPage = (window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__
   if (unitPage) {
     const token = (window as unknown as { __FORSION_UNIT_TOKEN__?: string }).__FORSION_UNIT_TOKEN__
-    const member = (unitPage as { member?: { plugins: ExternalPluginSource[] } }).member
-    const r = member ? null : await fetch(new URL('unit/plugins', document.baseURI), { headers: unitAuthHeader(token) })
+    const inventory = (unitPage as { inventory?: { plugins: ExternalPluginSource[] } }).inventory
+    const r = inventory ? null : await fetch(new URL('unit/plugins', document.baseURI), { headers: unitAuthHeader(token) })
     if (r && !r.ok) throw new Error(`unit plugins HTTP ${r.status}`)
-    const j = (r ? await r.json() : member) as { plugins?: ExternalPluginSource[] }
+    const j = (r ? await r.json() : inventory) as { plugins?: ExternalPluginSource[] }
     const { APP_VERSION } = await import('../../changelog')
     // CHANGELOG 顶部允许是 `Unreleased`，兼容门禁只能消费已解析的正式版本。
     // Unit meta 与实际运行包同源，优先采用；桥缺位时才回退 CHANGELOG 真源。

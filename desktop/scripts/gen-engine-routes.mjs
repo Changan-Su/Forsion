@@ -289,7 +289,8 @@ export const CLASSIFICATION = {
   'PUT /agent/user-profile': [D, 'user profile write (design appendix C)'],
 
   // ── solo.ts / teams.ts ──
-  'POST /agent/solo/:kind/:id/open': [A, 'open the Agent direct-chat session'],
+  'POST /agent/solo/agent/:id/open': [A, 'open the Agent direct-chat session'],
+  'POST /agent/solo/engine/:id/open': [A, 'open the external engine direct-chat session'],
   'POST /agent/solo/:kind/:id/rotate': [A, 'start a fresh Agent direct-chat session'],
   'GET /agent/teams': [A, 'team list'],
   'GET /agent/teams-meta': [A, 'team meta'],

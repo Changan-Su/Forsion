@@ -1,0 +1,46 @@
+// Install the profile before any imports that read PRODUCT. Session transport belongs to the host.
+import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitProduct'
+type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberData?: boolean; memberMarket?: boolean }
+const host = window as unknown as {
+  __FORSION_UNIT_PAGE__?: {
+    services?: { market?: boolean; quota?: boolean; manageAgents?: boolean }
+    inventory?: { plugins: PackagedUI['plugin'][]; spaces: unknown[] }
+    acceptInventory?: (plugins: PackagedUI['plugin'][]) => void
+    member?: { management?: string; spaces?: unknown[]; requested?: string; catalog?: Catalog; bundled?: PackagedUI[] }
+  }
+  __FORSION_PRODUCT_RUNTIME__?: ReturnType<typeof projectWebCatalog>['product']
+}
+const page = host.__FORSION_UNIT_PAGE__
+const member = page?.member
+export let unitEntryError: Error | undefined
+try {
+  if (page && member?.management === '../../proxy/web/') {
+    page.services = { ...page.services, manageAgents: true }
+  }
+  if (page && member?.catalog) {
+    const catalog = member.catalog
+    const { product, plugins, spaces } = projectWebCatalog(catalog, member.bundled || [], member.requested, page.services)
+    host.__FORSION_PRODUCT_RUNTIME__ = product
+    page.inventory = { plugins, spaces }
+    const accept = page.acceptInventory
+    delete page.acceptInventory
+    accept?.(plugins)
+    Object.assign(member, {
+      releases: catalog.memberMarket === true,
+      data: catalog.memberData === true && catalog.spaces.length > 0,
+      notes: catalog.memberNotes === true && product.nativeFeatures?.includes('amadeus'),
+      scheduler: catalog.memberScheduler === true && product.nativeFeatures?.includes('automation'),
+      engineAvailable: catalog.memberEngine === true && product.agentBackend,
+    })
+    delete member.bundled
+  } else if (page && member) {
+    // Existing gateways supply a precomputed profile and trusted plugin inventory.
+    const legacy = member as { plugins?: PackagedUI['plugin'][] }
+    if (!Array.isArray(member.spaces)) throw Error('Missing Unit Space inventory')
+    page.inventory = { plugins: legacy.plugins ?? [], spaces: member.spaces }
+  }
+  if (!member && page?.services?.market === true && host.__FORSION_PRODUCT_RUNTIME__) host.__FORSION_PRODUCT_RUNTIME__.market = true
+} catch (error) {
+  // Let bootstrap show the normal retry UI before any renderer or storage starts.
+  unitEntryError = error instanceof Error ? error : new Error('Invalid Unit catalog')
+}

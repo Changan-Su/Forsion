@@ -14,7 +14,7 @@ export const MANAGEMENT_PATH = '/api/admin/unit'
 const actions = ['enable', 'disable', 'restart', 'update', 'migrate', 'install', 'uninstall'] as const
 /** Remote install / update apply a staged release; both name it by releaseId. */
 const releaseActions: readonly string[] = ['update', 'install']
-interface PluginStatus { id: string; state: string; requires: string[]; protected?: boolean }
+interface PluginStatus { id: string; version?: string; state: string; requires: string[]; protected?: boolean }
 export type ManagementCommand = { action: typeof actions[number]; id: string; path?: string; releaseDigest?: string }
 interface Job {
   id: string; action: ManagementCommand['action']; pluginId: string; releaseId?: string
@@ -104,6 +104,52 @@ export async function createManagement(options: {
     return next
   }
   if (options.enabled && jobs.length) await save()
+  type Release = Awaited<ReturnType<typeof resolveRelease>>
+  // The HTTP endpoint can wait until its response is flushed. In-process callers await the same job.
+  const prepare = async (job: Job, release: Release | undefined, authorize: () => Promise<unknown>,
+    commit: () => Promise<void>, propagate = false) => {
+    const priorJobs = jobs
+    jobs = [...jobs.slice(-99), job]
+    try { await save() } catch (error) { jobs = priorJobs; throw error }
+    const run = async () => {
+      try {
+        await authorize()
+        job.state = 'running'; await save()
+        if (release) {
+          job.phase = 'verifying-release'; await save()
+          const verified = await resolveRelease(options.dataDir, job.releaseId!, job.pluginId, options.version)
+          if (verified.item.sha256 !== release.item.sha256) throw new Error('Staged release changed during installation')
+          await authorize()
+        }
+        job.phase = 'applying'; await save()
+        console.log(`[unit-management] ${job.id} ${job.action} ${job.pluginId} actor=${job.actor.userId}`)
+        await options.execute!({ action: job.action, id: job.pluginId, ...(release ? { path: release.path, releaseDigest: release.item.sha256 } : {}) }, commit)
+        job.state = 'succeeded'
+      } catch (error) {
+        job.state = 'failed'
+        const reason = error instanceof Error ? error.message : ''
+        job.error = error instanceof HttpError || error instanceof OperationError || ['Disable dependent plugins first', 'Disable the plugin before migrating',
+          'Unit is stopping', 'Staged release changed during installation'].includes(reason)
+          ? reason : 'Operation failed; inspect plugin status. Updates attempt to restore the previous package.'
+        if (propagate) throw error
+      } finally {
+        job.finishedAt = new Date().toISOString()
+        // Execution is finished. A client observing a terminal state may submit the next job;
+        // journal writes remain serialized even if that request arrives during this save.
+        busy = false
+        try { await save() } catch { console.error(`[unit-management] Could not persist result for ${job.id}`) }
+        console.log(`[unit-management] ${job.id} ${job.state}`)
+      }
+    }
+    return run
+  }
+  const trustedRelease = async (id: string, plugin: string, verify: boolean) => {
+    let release: Release
+    try { release = await resolveRelease(options.dataDir, id, plugin, options.version, verify) }
+    catch { throw new HttpError(400, 'Release is missing, incompatible, or its identity/content changed') }
+    if (await signatureOf(id, release.item.sha256, release.path) !== 'trusted') throw new HttpError(400, UNTRUSTED_RELEASE)
+    return release
+  }
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const controller = new AbortController()
     const cancel = () => { if (!res.writableEnded) controller.abort() }
@@ -200,9 +246,7 @@ export async function createManagement(options: {
         }
         let release: Awaited<ReturnType<typeof resolveRelease>> | undefined
         if (releaseActions.includes(input.action)) {
-          try { release = await resolveRelease(options.dataDir, input.releaseId, input.pluginId, options.version, false) }
-          catch { throw new HttpError(400, 'Release is missing, incompatible, or its identity/content changed') }
-          if (await signatureOf(input.releaseId, release.item.sha256, release.path) !== 'trusted') throw new HttpError(400, UNTRUSTED_RELEASE)
+          release = await trustedRelease(input.releaseId, input.pluginId, false)
           if (input.action === 'install') {
             const inactive = (release.manifest.requires || []).filter((id) => plugins.find((plugin) => plugin.id === id)?.state !== 'active')
             if (inactive.length) throw new HttpError(409, `Required plugins are not active: ${inactive.join(', ')}`)
@@ -212,38 +256,7 @@ export async function createManagement(options: {
         const job: Job = { id: input.requestId, action: input.action, pluginId: input.pluginId,
           ...(release ? { releaseId: input.releaseId } : {}), actor: { userId: actor.userId, username: actor.username },
           createdAt: new Date().toISOString(), state: 'queued' }
-        const priorJobs = jobs
-        jobs = [...jobs.slice(-99), job]
-        try { await save() } catch (error) { jobs = priorJobs; throw error }
-        const run = async () => {
-          try {
-            await authorize()
-            job.state = 'running'; await save()
-            if (release) {
-              job.phase = 'verifying-release'; await save()
-              const verified = await resolveRelease(options.dataDir, input.releaseId, input.pluginId, options.version)
-              if (verified.item.sha256 !== release.item.sha256) throw new Error('Staged release changed during installation')
-              await authorize()
-            }
-            job.phase = 'applying'; await save()
-            console.log(`[unit-management] ${job.id} ${job.action} ${job.pluginId} actor=${job.actor.userId}`)
-            await options.execute!({ action: job.action, id: job.pluginId, ...(release ? { path: release.path, releaseDigest: release.item.sha256 } : {}) }, async () => { await authorize() })
-            job.state = 'succeeded'
-          } catch (error) {
-            job.state = 'failed'
-            const reason = error instanceof Error ? error.message : ''
-            job.error = error instanceof HttpError || error instanceof OperationError || ['Disable dependent plugins first', 'Disable the plugin before migrating',
-              'Unit is stopping', 'Staged release changed during installation'].includes(reason)
-              ? reason : 'Operation failed; inspect plugin status. Updates attempt to restore the previous package.'
-          } finally {
-            job.finishedAt = new Date().toISOString()
-            // Execution is finished. A client observing a terminal state may submit the next job;
-            // journal writes remain serialized even if that request arrives during this save.
-            busy = false
-            try { await save() } catch { console.error(`[unit-management] Could not persist result for ${job.id}`) }
-            console.log(`[unit-management] ${job.id} ${job.state}`)
-          }
-        }
+        const run = await prepare(job, release, authorize, async () => { await authorize() })
         // Persist and flush the accepted response before replacing a worker hosting its MCP caller.
         let launched = false
         let done!: () => void
@@ -325,6 +338,30 @@ export async function createManagement(options: {
     }
   }
   return {
+    // A delegated caller may choose an approved release, never an arbitrary command or path.
+    releases: {
+      list: () => listReleases(options.dataDir),
+      inspect: (id: string, plugin: string) => trustedRelease(id, plugin, true),
+      apply: async (user: string, release: Release, previous: string | undefined, signal: AbortSignal, commit: () => Promise<void>) => {
+        if (!options.enabled || !options.execute || closing || busy) throw Error('Operation pending or unavailable')
+        const { pluginId, releaseId } = release.item
+        const plugins = options.status().plugins
+        const current = plugins.find(p => p.id === pluginId)
+        if (current?.protected || (current ? !current.version || current.version !== previous : previous !== undefined) ||
+            (release.manifest.requires ?? []).some(dep => !plugins.some(p => p.id === dep && p.state === 'active'))) throw Error('Stale release')
+        const check = async () => {
+          signal.throwIfAborted()
+          if (closing) throw Error('Unit is stopping')
+        }
+        const job: Job = { id: randomUUID(), action: current ? 'update' : 'install', pluginId, releaseId,
+          actor: { userId: user, username: user }, createdAt: new Date().toISOString(), state: 'queued' }
+        busy = true
+        const task = prepare(job, release, check, async () => { await check(); await commit() }, true)
+          .then(run => run(), error => { busy = false; throw error })
+        requests.add(task)
+        try { await task } finally { requests.delete(task) }
+      },
+    },
     route(req: IncomingMessage, res: ServerResponse): boolean {
       const path = (req.url || '/').split('?')[0]
       if (path !== MANAGEMENT_PATH && !path.startsWith(MANAGEMENT_PATH + '/')) return false

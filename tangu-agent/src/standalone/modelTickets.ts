@@ -15,6 +15,7 @@
  * nothing is sent. Never another account's ticket, never the process token (TANGU_TOKEN / --token / the engine .env).
  * Tickets live only in the map below: not in plugin script environments, not in log lines, not in run events.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { LlmError } from '../core/types.js';
 import { currentAccountId, isValidAccountId } from '../core/accountScope.js';
 import { createHttpBrain } from '../adapters/standalone/httpBrain.js';
@@ -72,6 +73,25 @@ export function forgetModelTicket(accountId: string, raw: string): boolean {
  * Request middleware step (after the host credential and X-Forsion-User were checked): take the ticket header off the
  * request — header and raw header list, so no handler, log or event can see it — and keep it for that account.
  */
+// Managed member requests use an individual session grant, never the public visitor cache.
+// Async work spawned by the handler retains the same grant, including when a second tab signs in.
+const member = new AsyncLocalStorage<{ id: string; raw: string; expires: number }>();
+export function withMemberGrant(req: { headers: Record<string, unknown>; rawHeaders?: string[] }, id: string, scope: string | null, next: () => void, reject: () => void) {
+  const raw = req.headers[MODEL_TICKET_HEADER];
+  delete req.headers[MODEL_TICKET_HEADER];
+  takeModelTicket(req, id);
+  let expires = 0;
+  if (typeof raw === 'string' && raw.length <= 8192 && TICKET_SHAPE.test(raw)) {
+    try {
+      const p = JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString());
+      if (p.memberSession && p.userId === id && scope && p.scope === scope && Number.isSafeInteger(p.exp))
+        expires = p.exp * 1000;
+    } catch { /* no grant */ }
+  }
+  if (raw !== undefined && expires <= Date.now() + EXPIRY_MARGIN_MS) return reject();
+  return member.run({ id, raw: expires ? raw as string : '', expires }, next);
+}
+
 export function takeModelTicket(req: { headers: Record<string, unknown>; rawHeaders?: string[] }, accountId: string): void {
   const raw = req.headers[MODEL_TICKET_HEADER];
   delete req.headers[MODEL_TICKET_HEADER];
@@ -93,6 +113,11 @@ export function takeModelTicket(req: { headers: Record<string, unknown>; rawHead
 export function currentModelTicket(now = Date.now()): string {
   const id = currentAccountId();
   if (!id) throw new LlmError(401, NO_ACCOUNT_FOR_MODEL_CALL);
+  const grant = member.getStore();
+  if (grant) {
+    if (id !== grant.id || grant.expires - now <= EXPIRY_MARGIN_MS) throw new LlmError(401, NO_MODEL_TICKET);
+    return grant.raw;
+  }
   const kept = tickets.get(id);
   if (!kept || kept.expMs - now <= EXPIRY_MARGIN_MS) throw new LlmError(401, NO_MODEL_TICKET);
   return kept.raw;

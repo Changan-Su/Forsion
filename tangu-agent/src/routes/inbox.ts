@@ -16,6 +16,7 @@
  * `deliver_at IS NULL OR <= now` 过滤兜历史行——存量未到期定时消息按原时刻优雅日落,不提前冒出。
  * DELETE=软删,理由见 migrate.ts。
  */
+import { isMultiAccount } from '../core/accountScope.js';
 import { localMail } from '../services/agentMailbox.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { Router } from 'express';
@@ -254,7 +255,7 @@ router.post('/agent/activity/mail', authMiddleware, async (req: AuthRequest, res
 });
 
 router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
+  if (!isMultiAccount() && !ensureLocal(res)) return;
   try {
     const userId = req.user!.userId;
     const filter = String(req.query.filter || 'all');
@@ -302,7 +303,7 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
+  if (!isMultiAccount() && !ensureLocal(res)) return;
   try {
     const userId = req.user!.userId;
     const now = nowUtc();
@@ -374,7 +375,7 @@ router.post('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
 });
 
 router.patch('/agent/inbox/:id', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
+  if (!isMultiAccount() && !ensureLocal(res)) return;
   try {
     const userId = req.user!.userId;
     const read = req.body?.read;
@@ -405,7 +406,7 @@ router.patch('/agent/inbox/:id', authMiddleware, async (req: AuthRequest, res) =
 });
 
 router.post('/agent/inbox/read-all', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
+  if (!isMultiAccount() && !ensureLocal(res)) return;
   try {
     const userId = req.user!.userId;
     const now = nowUtc();
@@ -447,7 +448,7 @@ router.post('/agent/inbox/mirror', authMiddleware, async (req: AuthRequest, res)
 });
 
 router.delete('/agent/inbox/:id', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
+  if (!isMultiAccount() && !ensureLocal(res)) return;
   try {
     const userId = req.user!.userId;
     const exist = await query<any[]>(

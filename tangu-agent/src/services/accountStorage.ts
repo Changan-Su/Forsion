@@ -15,9 +15,9 @@ import { mbBytes, multiAccountLimits } from '../core/multiAccountLimits.js';
 export const SCRATCH_DIR = '.scratch';
 
 export class StorageLimitError extends Error {
-  readonly code = 'STORAGE_LIMIT';
   readonly status = 507;
-  constructor(message = 'Storage limit reached for this account. Delete files or conversations to continue.') {
+  constructor(message = 'Storage limit reached for this account. Delete files or conversations to continue.',
+    readonly code: 'STORAGE_LIMIT' | 'ENGINE_STORAGE_FULL' = 'STORAGE_LIMIT') {
     super(message);
     this.name = 'StorageLimitError';
   }
@@ -113,6 +113,16 @@ export async function assertAccountStorage(id: string, incoming = 0): Promise<vo
     throw new StorageLimitError();
   }
   if (used + Math.max(0, incoming) > limit) throw new StorageLimitError();
+}
+
+/** Check both account and engine capacity immediately before a multi-account write. */
+export async function assertAccountWrite(id: string, incoming = 0): Promise<void> {
+  if (!isMultiAccount()) return;
+  await assertAccountStorage(id, incoming);
+  if (!(await newAccountsAllowed())) {
+    throw new StorageLimitError('This engine is out of space. Delete files or conversations to continue.', 'ENGINE_STORAGE_FULL');
+  }
+  markAccountUsageDirty(id);
 }
 
 let lastClosedWarn = 0;
