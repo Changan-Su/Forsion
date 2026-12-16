@@ -14,6 +14,7 @@ import { useTheme } from '../../stores/themeStore'
 import { ThemePreview } from '../ThemePreview'
 
 export interface ThemeProps {
+  homeChoice?: React.ReactNode
   themeLang: string; themeSkin: string; themeMode: 'light' | 'dark'; themeModePref: 'light' | 'dark' | 'system'; themeSeed: string
   onThemeChange: (lang: string, skin: string, pref: 'light' | 'dark' | 'system') => void
   onSeedChange: (hex: string) => void
@@ -74,5 +75,6 @@ export function ThemeScreen(p: ThemeProps): React.ReactNode {
       </section>
       {!phone && <section className="ob3-card ob3-preview"><ThemePreview tabLabel={t('ob3.theme.title')} /></section>}
     </div>
+    {p.homeChoice}
   </div>
 }

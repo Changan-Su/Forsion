@@ -18,7 +18,7 @@ import { FindBar } from './findInPage'
 import { MarketModal } from './components/MarketModal'
 import { revealHere } from './services/marketContent'
 import { PluginOnboardingHost } from './components/PluginOnboardingModal'
-import { OnboardingWizard, ONBOARDING_DISMISS_KEY } from './components/OnboardingWizard'
+import { OnboardingWizard } from './components/OnboardingWizard'
 import { FeedbackModal, draftInMainChat } from './components/FeedbackModal'
 import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
@@ -228,7 +228,6 @@ export function Root() {
             onReconnect={(patch) => void a.connect({ ...a.cfg, ...(patch || {}) })}
             onRelaunchOnboarding={() => {
               a.closeSettings()
-              try { localStorage.removeItem(ONBOARDING_DISMISS_KEY) } catch { /* ignore */ }
               a.setOnboarding(true)
             }}
           />

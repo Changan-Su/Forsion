@@ -3,6 +3,7 @@
  * 检测到新版时由 bootstrap 自动弹出(每版本一次);开发者模式按钮可强制弹出测试。
  */
 import { useEffect, useState } from 'react'
+import { useApp } from '../stores/appStore'
 import { CHANGELOG, changelogFor, changelogMarkdown } from '../changelog'
 import { Markdown } from '../components/Markdown'
 import { CorePluginUpdates } from '../components/CorePluginUpdates'
@@ -64,7 +65,8 @@ export function ChangelogView() {
             <Markdown content={releaseNotesFor(upd, locale)!} />
           </div>
         )}
-        <ChangelogEntries />
+        {!!window.tangu?.envCheck && !!window.tangu.appVersion && <button type="button" className="btn ghost" onClick={() => useApp.setState({ onboarding: true, onboardingUpdate: 'replay' })}>{t('guide.replay')}</button>}
+      <ChangelogEntries />
       </div>
     </div>
   )

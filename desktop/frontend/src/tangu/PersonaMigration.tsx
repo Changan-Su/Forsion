@@ -102,12 +102,12 @@ function refresh(choices: PersonalChoice[], moved: Record<string,string[]>, resu
   window.tangu?.requestMainAction?.('agents-changed')
 }
 
-export function PersonaMigration({ manual = false }: { manual?: boolean }) {
+export function PersonaMigration({ manual = false, onboarding = false }: { manual?: boolean; onboarding?: boolean }) {
   const { t, locale } = useI18n()
   const phone = useListFirst()
   const connection = useApp(s => s.cfg ? connectionKey(s.cfg) : '')
   const account = accountStorageId()
-  const ready = useApp(s => s.connState === 'ok')
+  const ready = useApp(s => s.connState === 'ok' && (onboarding || !s.onboarding))
   const [plan, setPlan] = useState<PersonaPlan | null>(null)
   const [choices, setChoices] = useState<PersonalChoice[]>([])
   const [open, setOpen] = useState(false)
@@ -134,14 +134,16 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
     if (!ready || homeVia() !== 'local') return
     void readPersonaPlan(homeTarget()).then(p => {
       if (!live || !p?.items.length) return
+      const verified = p.items.some(item => !item.unverified && (!item.blocked || !!item.changed?.length))
+      if (onboarding && !verified) return
       setPlan(p)
       setChoices(p.items.map(({ slug, id, memory, skills, inPlace }) => ({ slug, id, memory, skills, inPlace })))
       // Older engines cannot distinguish a busy profile from an unreadable one.
-      const confirmed = p.items.some(item => !item.unverified && (!item.blocked || !!item.changed?.length))
-      if (!showing && (reload || (!manual && confirmed && !deferred.has(p.token)))) { showing = key; setOpen(true) }
+      if (onboarding) deferred.add(p.token)
+      if (!showing && (reload || (!manual && verified && !deferred.has(p.token)))) { showing = key; setOpen(true) }
     }).catch(() => { if (live && manual) setError(true) })
     return () => { live = false; if (showing === key) showing = undefined }
-  }, [ready, connection, account, manual, reload])
+  }, [ready, connection, account, manual, reload, onboarding])
   useEffect(() => {
     if (!open) return
     const previous = document.activeElement as HTMLElement | null
@@ -197,7 +199,7 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
       list.current.focus({ preventScroll: true })
     }
   }, [done, error, review, open])
-  if (!open || !plan) return manual && (plan || error) ? <button type="button" className="agent-profile-link" onClick={() => retry(n => n+1)}>{t(error ? 'personaMove.retry' : 'personaMove.title')}</button> : null
+  if (!open || !plan) return manual && (plan || (error && (!onboarding || reload > 0))) ? <button type="button" className={onboarding ? "ob3-link ob-migration" : "agent-profile-link"} onClick={() => retry(n => n+1)}>{t(error ? 'personaMove.retry' : 'personaMove.title')}</button> : null
   const updated = done && plan.stock?.map(a => (locale === 'en' ? a.nameEn : a.name)+' ('+a.slug+')').join(locale === 'en' ? ', ' : '、')
   const blocked = plan.items.some(x => x.blocked)
   const shared = plan.items.some((item,i) => item.linked && choices[i].inPlace)

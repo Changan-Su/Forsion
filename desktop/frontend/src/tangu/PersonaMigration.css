@@ -85,3 +85,6 @@
 .persona-mode input { flex: none; margin: 0; accent-color: var(--accent-ink); }
 .persona-replace { margin-top: 12px; color: var(--text-sec); }
 .persona-replace strong { color: var(--danger); }
+
+/* The same confirmation can be opened from the full-screen upgrade guide. */
+html[data-ob-open] .am-app .dialog-overlay.persona-move { z-index: calc(var(--z-palette) + 1); }
