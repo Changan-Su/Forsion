@@ -171,6 +171,40 @@ afterAll(async () => {
 describe('multi-account: model tickets', () => {
   const aliceTicket = { value: '' };
 
+  it('uses only the clock ticket for a manual Agent action and never puts it into the public cache', async () => {
+    const user = 'clock-member';
+    const stamp = 'e'.repeat(64);
+    const grant = ticket(user, 300, { schedule: stamp });
+    const prefix = '/_member/agent/special/';
+    const create = await c.call(user, 'POST', '/agent/agents', { body: {
+      slug: 'orbit', name: 'Orbit', systemPrompt: 'Reply briefly.', model: MODEL,
+    } });
+    expect(create.status).toBe(200);
+    const save = await c.call(user, 'POST', prefix + 'muse/triggers', { body: {
+      requestId: randomUUID(), desc: 'Manual', cond_type: 'manual', enabled: true, paid: true, scheduleStamp: stamp,
+      actions: [{ type: 'agent_run', agentSlug: 'orbit', prompt: 'Clock says hello.' }],
+    } });
+    const fire = prefix + 'automation/triggers/' + save.json.trigger.id + '/fire';
+    const requestId = randomUUID();
+    const challenge = await c.call(user, 'POST', fire, { body: { requestId } });
+    expect(challenge.status).toBe(428);
+    const headers = withTicket(grant);
+    expect((await c.call(user, 'POST', fire, { headers, body: { requestId, expectedRev: 'stale' } })).status).toBe(409);
+    const start = seen.length;
+    const retry = () => c.call(user, 'POST', fire, { headers, body: { requestId, expectedRev: challenge.json.rev } });
+    const response = await retry();
+    expect(response.json.status).toBe('queued');
+    expect(response.json.ok).toBe(true);
+    await c.follow(user, response.json.steps[0].executionRunId, { timeoutMs: 8000 });
+    expect((await retry()).json.execId).toBe(response.json.execId);
+    const calls = seen.slice(start).filter(s => s.path === '/api/brain/llm/build-and-stream');
+    expect(calls.length).toBe(1);
+    expect(calls.every(s => s.auth === 'Bearer ' + grant && !s.body.includes(grant))).toBe(true);
+    const after = seen.length;
+    await c.call(user, 'GET', '/agent/models');
+    expect(seen.slice(after).some(s => s.auth === 'Bearer ' + grant)).toBe(false);
+  });
+
   it('keeps the member catalogue grant out of runs and sends the current browser grant to the brain', async () => {
     const user = 'seated';
     const read = ticket(user, 80, { memberSession: 'tab', scope: 'member-model-list' });

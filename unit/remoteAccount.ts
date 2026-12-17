@@ -227,6 +227,7 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
       }
       return { userId: expectedUser, access,
         ...(body.operator === true && (!selection || body.releaseApproved === true) && { operator: true }),
+        ...(access === 'write' && body.paid === true && { paid: true }),
         ...(typeof body.schedule === 'string' && /^[0-9a-f]{64}$/.test(body.schedule) && { schedule: body.schedule }) }
     } catch {
       signal?.throwIfAborted()
@@ -244,7 +245,16 @@ export function remoteScheduleGrant({ unitId, origin, credential }: MemberAuthor
     const reply = await fetch(url, { method: 'POST', signal, redirect: 'error', credentials: 'omit',
       headers: { 'Content-Type': 'application/json', 'X-Unit-Secret': device.unitSecret },
       body: JSON.stringify({ user, stamp }) })
-    await reply.body?.cancel()
-    return reply.status === 204
+    return scheduleGrant(reply, user, unitId, stamp)
   }
+}
+
+/** A notification grant is empty. Only accept model tickets for this exact clock. */
+export async function scheduleGrant(response: Response, user: string, unit: string, stamp: string): Promise<boolean | string> {
+  if (response.status !== 200) { await response.body?.cancel(); return response.status === 204 }
+  const raw = (await response.json())?.ticket
+  if (typeof raw !== 'string' || raw.length > 8192 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(raw)) return false
+  const p = JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString())
+  return p?.userId === user && p.unit === unit && p.schedule === stamp && p.aud === 'forsion:model-ticket' &&
+    p.scope === 'model-ticket' && Number.isSafeInteger(p.exp) && p.exp * 1000 > Date.now() + 5000 ? raw : false
 }

@@ -54,8 +54,9 @@ let dispose: () => Promise<void>;
 let routes: ReadonlyArray<{ method: string; path: string }>;
 let tools: ReadonlyArray<string>;
 
-const call = async (method: string, path: string, opts: { as?: string | null; token?: string; body?: unknown } = {}) => {
+const call = async (method: string, path: string, opts: { as?: string | null; token?: string; body?: unknown; ticket?: string } = {}) => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (opts.ticket) headers['X-Forsion-Model-Ticket'] = opts.ticket;
   if (opts.token !== '') headers.Authorization = `Bearer ${opts.token ?? TOKEN}`;
   if (opts.as !== null) headers['X-Forsion-User'] = opts.as ?? 'alice';
   const res = await fetch(base + path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
@@ -142,6 +143,57 @@ describe('createMultiAccountApp', () => {
     expect((await call('POST', path + '/' + id + '/remove', { body: {} })).status).toBe(200);
   });
 
+  it('isolates paid clock grants from both web sessions and the visitor ticket cache', async () => {
+    const user = 'clock-user';
+    const base = '/_member/agent/special/';
+    const stamp = 'a'.repeat(64);
+    const modelTicket = (userId: string, schedule = stamp) => 'a.' + Buffer.from(JSON.stringify({
+      scope: 'model-ticket', aud: 'forsion:model-ticket', userId, schedule, exp: Math.floor(Date.now() / 1000) + 120,
+    })).toString('base64url') + '.b';
+    const { acceptModelTicket } = await import('./modelTickets.js');
+    expect(acceptModelTicket(user, modelTicket(user))).toBe('invalid');
+    const { runWithAccount } = await import('../core/accountScope.js');
+    const { triggersFile } = await import('../services/museTriggers.js');
+    const { accountWriteDenied, accountReadDenied } = await import('../services/accessDomain.js');
+    runWithAccount(user, () => {
+      expect(accountWriteDenied(triggersFile())).toBeTruthy();
+      expect(accountReadDenied(triggersFile())).toBeTruthy();
+    });
+    const post = (path: string, body: unknown, ticket?: string) => call('POST', base + path, { as: user, body, ticket });
+    expect((await call('POST', '/agent/agents', { as: user, body: {
+      slug: 'orbit', name: 'Orbit', systemPrompt: 'Reply briefly.', model: 'test-model',
+    } })).status).toBe(200);
+    const draft = { requestId: '1'.repeat(32), desc: 'Clock', cond_type: 'at', time_zone: 'UTC',
+      datetime: new Date(Date.now() - 60000).toISOString().slice(0, 16), scheduleStamp: stamp,
+      enabled: true, actions: [{ type: 'agent_run', agentSlug: 'orbit', prompt: 'Give a short greeting.' }] };
+    expect((await post('muse/triggers', draft)).status).toBe(403);
+    expect((await post('muse/triggers', { ...draft, paid: true, actions: [...draft.actions, ...draft.actions] })).status).toBe(400);
+    const saved = await post('muse/triggers', { ...draft, paid: true });
+    expect(saved.status).toBe(200);
+    expect(saved.json.trigger.scheduleStamp).toBeUndefined();
+    const retried = await post('muse/triggers', { ...draft, paid: true });
+    expect(retried.json.trigger.id).toBe(saved.json.trigger.id);
+    expect(retried.json.created).toBe(false);
+    const { loadTriggers, saveTriggers } = await import('../services/museTriggers.js');
+    const snapshot = await runWithAccount(user, () => loadTriggers());
+    const kick = (ticket?: string) => post('automation/kick', { stamp }, ticket);
+    const before = seenAccounts.length;
+    expect((await kick()).status).toBe(403);
+    expect((await kick(modelTicket('bob'))).status).toBe(403);
+    expect((await kick(modelTicket(user, 'b'.repeat(64)))).status).toBe(403);
+    expect(seenAccounts.length).toBe(before);
+    expect((await kick(modelTicket(user))).status).toBe(200);
+    await vi.waitFor(() => expect(seenAccounts.slice(before)).toEqual([user]), { timeout: 5000 });
+    expect((await kick(modelTicket(user))).status).toBe(200);
+    // Simulate losing lastFiredAt after admission while the durable execution and run survived.
+    await runWithAccount(user, () => saveTriggers(snapshot));
+    expect((await kick(modelTicket(user))).status).toBe(200);
+    const runs = await call('GET', base + 'automation/executions', { as: user });
+    expect(runs.json.executions).toHaveLength(1);
+    expect(JSON.stringify(runs.json)).not.toContain(stamp);
+    expect(seenAccounts.slice(before)).toEqual([user]);
+  });
+
   it('retries only the missing clock delivery and never runs a prior membership', async () => {
     const base = '/_member/agent/special/';
     const stamp = 'a'.repeat(64);
@@ -168,6 +220,26 @@ describe('createMultiAccountApp', () => {
     expect((await tick()).status).toBe(200);
     await tick();
     expect((await inbox()).map((m: any) => m.title).sort()).toEqual(['First', 'Second']);
+
+    // The run ledger survives a lost lastFiredAt. Rechecking the same slot
+    // must not replay it, but the following slot must still be delivered.
+    const { runWithAccount } = await import('../core/accountScope.js');
+    const { loadTriggers, saveTriggers } = await import('../services/museTriggers.js');
+    const snapshot = await runWithAccount('scheduler', () => loadTriggers());
+    const anchor = Date.parse(every.createdAt);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(anchor + 16 * 60000);
+      expect((await tick()).status).toBe(200);
+      expect(await inbox()).toHaveLength(4);
+      await runWithAccount('scheduler', () => saveTriggers(snapshot));
+      expect((await tick()).status).toBe(200);
+      expect(await inbox()).toHaveLength(4);
+      await runWithAccount('scheduler', () => saveTriggers(snapshot));
+      vi.setSystemTime(anchor + 31 * 60000);
+      expect((await tick()).status).toBe(200);
+      expect(await inbox()).toHaveLength(6);
+    } finally { vi.useRealTimers(); }
   });
 
   it('answers /health without credentials', async () => {

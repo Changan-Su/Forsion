@@ -48,6 +48,7 @@ const listen = (server: http.Server) => new Promise<string>((done) => server.lis
 
 let grantActive = true
 const clockStamp = 'd'.repeat(64)
+const paidStamp = 'c'.repeat(64)
 const tasks: Array<{ path: string; body: any; method?: string }> = []
 beforeAll(async () => {
   accountServer = http.createServer(async (req, res) => {
@@ -62,9 +63,11 @@ beforeAll(async () => {
       if (req.headers['x-unit-id'] !== UNIT_ID || req.headers['x-unit-secret'] !== DEVICE_SECRET || !grantActive) return send(403, {})
       let raw = ''
       for await (const chunk of req) raw += chunk
-      const { user, stamp } = JSON.parse(raw)
+      const { user, stamp, paid } = JSON.parse(raw)
       if (user !== ALICE) return send(403, {})
-      return token === 'tok-alice' && stamp === undefined ? send(200, { stamp: clockStamp }) :
+      if (!token && stamp === paidStamp) return send(200, { ticket: jwt({ schedule: stamp, userId: ALICE,
+        unit: UNIT_ID, scope: 'model-ticket', aud: 'forsion:model-ticket', exp: Math.floor(Date.now()/1000) + 300 }) })
+      return token === 'tok-alice' && stamp === undefined ? send(200, paid ? { stamp: paidStamp, paid: true } : { stamp: clockStamp }) :
         !token && stamp === clockStamp ? send(204, {}) : send(403, {})
     }
     if (url.pathname === '/api/units/model-ticket' && req.method === 'POST') {
@@ -88,7 +91,7 @@ beforeAll(async () => {
     req.on('data', chunk => { raw += chunk })
     req.on('end', () => {
       if (req.url === '/_member/health') {
-        res.end(JSON.stringify({ mode: 'multi-account', scheduler: 'notifications-v1' }))
+        res.end(JSON.stringify({ mode: 'multi-account', scheduler: 'notifications-v1', modelAutomation: true }))
         return
       }
       if (req.url?.startsWith('/_member/')) tasks.push({ path: req.url, method: req.method, body: raw && JSON.parse(raw) })
@@ -477,8 +480,35 @@ it('uses one scoped clock interface after public login, and revalidates each wak
   } finally { grantActive = true; await handle.close(); await rm(root, { recursive: true, force: true }) }
 })
 
+it('obtains a fresh task-only grant for a public clock without keeping the browser bearer', async () => {
+  const { root, handle, base } = await fixture('good', true)
+  const headers = { Authorization: 'Bearer tok-alice', 'Content-Type': 'application/json' }
+  tasks.length = 0
+  try {
+    expect((await (await get(base, '/unit/meta')).json()).modelAutomation).toBe(true)
+    const save = await fetch(base + '/engine/agent/special/muse/triggers', { method: 'POST', headers,
+      body: JSON.stringify({ scheduleStamp: 'client', desc: 'clock', enabled: true, cond_type: 'daily_at',
+        actions: [{ type: 'agent_run', agentSlug: 'orbit', prompt: 'Say hello' }] }) })
+    expect(save.status).toBe(200)
+    expect(tasks[0].body).toMatchObject({ scheduleStamp: paidStamp, paid: true })
+    grantActive = false
+    await handle.tickSchedules!()
+    expect(tasks).toHaveLength(1)
+    grantActive = true
+    await handle.tickSchedules!()
+    expect(tasks.at(-1)).toMatchObject({ path: '/_member/agent/special/automation/kick', body: { stamp: paidStamp } })
+    const grant = String(engineCalls.at(-1)?.headers['x-forsion-model-ticket'])
+    expect(JSON.parse(Buffer.from(grant.split('.')[1], 'base64url').toString())).toMatchObject({ userId: ALICE, schedule: paidStamp })
+    expect(JSON.stringify(tasks)).not.toContain('tok-alice')
+  } finally { grantActive = true; await handle.close(); await rm(root, { recursive: true, force: true }) }
+})
+
 it('keeps only multi-account JSON operations on the relay', async () => {
-  const { accountJsonRoute } = await import('../../tangu-agent/src/contracts/accountRoutes')
+  const { accountJsonRoute, accountWorkspaceRoute } = await import('../../tangu-agent/src/contracts/accountRoutes')
+  expect(accountWorkspaceRoute('GET', '/agent/workspace/download')).toBe(true)
+  expect(accountWorkspaceRoute('POST', '/agent/workspace/upload')).toBe(true)
+  expect(accountWorkspaceRoute('GET', '/agent/workspace/upload')).toBe(false)
+  expect(accountWorkspaceRoute('POST', '/agent/workspace/delete/extra')).toBe(false)
   for (const [verb, route] of [
     ['POST', 'sessions'], ['PATCH', 'sessions/demo'], ['PUT', 'sessions/sample/config'],
     ['POST', 'agents'], ['PATCH', 'agents/reader'], ['PUT', 'agents/reader/memory'],
