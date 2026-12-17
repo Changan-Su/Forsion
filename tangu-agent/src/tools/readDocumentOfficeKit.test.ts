@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HOST_TOOLS } from './hostExec.js';
+import { DOCUMENT_REVISION_TOOLS, HOST_TOOLS } from './hostExec.js';
 import type { ToolContext } from './toolTypes.js';
 
 // 真 kit 要 Node ≥22.19,CI 的 vitest 跑在 Node 20 —— 这里用假 kit 钉住接线:
@@ -147,5 +147,61 @@ describe('read_document with Better PDF annotations', () => {
     const result = await HOST_TOOLS.read_document.execute({ path: 'direct.pdf' }, ctx);
     expect(result).toContain('Body text');
     expect(result).not.toContain('Another file');
+  });
+});
+
+describe('revision comparisons', () => {
+  async function revision(ctx: ToolContext, source: string) {
+    const read = await HOST_TOOLS.read_document.execute({ path: source }, ctx);
+    return JSON.parse(read.match(/^Source revision: (.+)$/m)![1]);
+  }
+
+  it('binds real PDF pages to the selected version and rechecks conflicting comments', async () => {
+    const { cwd, ctx } = await fixture('pdf');
+    const source = 'direct.pdf';
+    const pdf = path.join(cwd, source);
+    const sidecar = path.join(cwd, '.direct.pdf.annot.json');
+    const notes = (comment: string) => JSON.stringify({ version: 1, annots: [{ type: 'note', page: 1, comment }] });
+    await fs.writeFile(pdf, tinyPdf(['Summary', 'Approved']));
+    await fs.writeFile(sidecar, notes('Rejected'));
+    const { baseDigest } = await revision(ctx, source);
+    const changes = [{ page: 2, before: 'Approved', after: 'Recheck', basis: 'quote' },
+      { page: 2, before: 'Rejected', after: 'Clarify', basis: 'comment' }];
+    const item = { path: source, to: 'compare.txt', baseDigest, changes };
+    const preview = JSON.parse(await DOCUMENT_REVISION_TOOLS.preview_document_revision.execute({ items: [item,
+      { ...item, changes: [{ ...changes[0], page: 1 }] }] }, ctx)).results;
+    expect(preview[0].changes[1]).toMatchObject({ link: `[[${pdf}#page=2]]`, basis: 'comment' });
+    expect(preview[1].status).toBe('skipped');
+    await fs.writeFile(sidecar, notes('Revised'));
+    const save = await DOCUMENT_REVISION_TOOLS.save_document_revision.execute({ items: [{ ...item, previewId: preview[0].previewId }] },
+      { ...ctx, userConfirmedCall: true });
+    expect(JSON.parse(save).results[0].status).toBe('skipped');
+    expect(existsSync(path.join(cwd, item.to))).toBe(false);
+    const fixed = new Date('2020-01-01T00:00:00Z');
+    await fs.utimes(pdf, fixed, fixed);
+    await revision(ctx, source);
+    await fs.writeFile(pdf, tinyPdf(['Approved', 'Summary']));
+    await fs.utimes(pdf, fixed, fixed);
+    expect((await revision(ctx, source)).baseDigest).not.toBe(baseDigest);
+    expect((await HOST_TOOLS.read_document.execute({ path: source, pages: '1' }, ctx))).toContain('Approved');
+  });
+
+  it('offers a comparison with a verifiable extract for Office, never a fabricated page or rewritten container', async () => {
+    const { cwd, ctx } = await fixture('pdf');
+    await fs.writeFile(path.join(cwd, 'draft.docx'), 'fixture');
+    const { baseDigest } = await revision(ctx, 'draft.docx');
+    const change = { before: 'Hello page two', after: 'Proposal', basis: 'inference' };
+    const item = { path: 'draft.docx', to: 'review.txt', baseDigest, changes: [change] };
+    const preview = JSON.parse(await DOCUMENT_REVISION_TOOLS.preview_document_revision.execute({ items: [item,
+      { ...item, changes: [{ ...change, page: 2 }] }, { ...item, to: 'copy.docx' }] }, ctx)).results;
+    expect(preview.map((x: any) => x.status)).toEqual(['preview', 'skipped', 'skipped']);
+    expect(preview[0].changes[0].locator.extractedLine).toBeGreaterThan(0);
+    const result = await DOCUMENT_REVISION_TOOLS.save_document_revision.execute({ items: [{ ...item, previewId: preview[0].previewId }] },
+      { ...ctx, userConfirmedCall: true });
+    expect(JSON.parse(result).results[0].status).toBe('saved');
+    const review = await fs.readFile(path.join(cwd, item.to), 'utf8');
+    expect(review).toContain('Annotations and layout are not transferred');
+    expect(review).not.toContain('#page=');
+    expect(await fs.readFile(path.join(cwd, 'draft.docx'), 'utf8')).toBe('fixture');
   });
 });

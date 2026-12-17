@@ -33,6 +33,7 @@ import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
 import { isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
+import { parseSharedUnits, sharedLabel, type SharedUnit } from '../../desktop/shared/sharedUnits'
 import { EXISTING_RELAY_CALLER } from '../../desktop/shared/remoteSessions'
 import { isPhoneRef, PHONE_REF, phoneEngineName } from '@/services/engine/phoneEngine'
 import './unitsSheet.css'
@@ -117,6 +118,7 @@ const guideUrl = (unitId: string): string => {
 }
 
 registerMessages({
+  'unitm.noRunComputer': { zh: '没有可用于运行任务的个人电脑。共享工作区可在下方打开。', en: 'No personal computers available to run tasks. Open a shared workspace below.' },
   'unit.mobileNone': { zh: '名下还没有可连的设备：在电脑上登录同一 Forsion 账号，并开启「允许其他设备连接本机」', en: 'No devices yet — sign in with this Forsion account on a computer and enable "Allow other devices to connect".' },
   'unit.mobileTunnel': { zh: '经云端中转打开（自动使用本机登录态）', en: 'Opens via cloud relay (uses this device’s login automatically)' },
   'unitm.runOn': { zh: '在哪运行', en: 'Run on' },
@@ -231,10 +233,11 @@ const ISSUE_KEY: Record<PhoneIssue, string> = {
 }
 
 export function MobileUnitsSheet(): React.ReactElement | null {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const open = useUnitsSheet((s) => s.open)
   const setOpen = useUnitsSheet((s) => s.setOpen)
   /** null=未登录(401);undefined=加载中。 */
+  const [shared, setShared] = useState<SharedUnit[]>([])
   const [units, setUnits] = useState<UnitInfo[] | null | undefined>(undefined)
   const [self, setSelf] = useState<Self | null>(null)
   const marks = useDeviceMarks()
@@ -263,18 +266,25 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   useEffect(() => {
     if (!open) return
     visibleRoster.current = []
+    setShared([])
     setUnits(undefined)
     setPageError(false)
     setIssue(null)
     setConfirmForget(false)
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const refresh = () => void window.tangu?.unitsList?.()
+    const roster = async () => {
+      const result = await window.tangu?.unitsList?.({ shared: true }).catch(() => undefined)
+      if (closed || result?.status === 200 || result?.status === 401 || result?.status === 403) return result
+      return window.tangu?.unitsList?.()
+    }
+    const refresh = () => void roster()
       .then((r) => {
         if (closed) return
-        if (r?.status === 401) { visibleRoster.current = []; lastRoster = []; setUnits(null); return }
+        if (r?.status === 401 || r?.status === 403) { visibleRoster.current = []; lastRoster = []; setShared([]); setUnits(null); return }
         if (r?.status !== 200) { setUnits(old => old === undefined ? [] : old); return }
         const list = (r.json as { units?: UnitInfo[] } | null)?.units ?? []
+        setShared((parseSharedUnits(r.json) ?? []).filter(u => !!u.shared.workspacePath))
         visibleRoster.current = list
         lastRoster = list
         setUnits(list)
@@ -472,7 +482,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         <PhoneEngineRow selected={isPhoneRef(current)} onPick={pickPhone} />
         {units === undefined && <div className="us-empty">…</div>}
         {units === null && <div className="us-empty">{t('unit.notLoggedIn')}</div>}
-        {units && rows.length === 0 && <div className="us-empty">{t('unit.mobileNone')}</div>}
+        {units && rows.length === 0 && <div className="us-empty">{t(shared.length ? 'unitm.noRunComputer' : 'unit.mobileNone')}</div>}
         {/* 离线的电脑缺省折起(10-14 用户定:主要看在线的);当前运行位置那台掉线了也不折,「当前」标记不能跟着藏 */}
         {rows.filter((r) => !isFolded(r)).map(runRowEl)}
         {rows.some(isFolded) && (
@@ -493,6 +503,17 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         {devicesOpen && (
           <>
             {pageError && <div className="us-empty" role="alert">{t('unitm.openFailed')}</div>}
+            {shared.map(u => (
+              <button key={u.id} data-unit-shared={u.id} className="mb-sheet-row us-row"
+                onClick={() => openUrl(cloudApiBase() + u.shared.workspacePath!)}>
+                <span className="us-row-icon">{rowIcon(u)}</span>
+                <span className="us-row-main">
+                  <span className="us-row-title"><span className="us-row-name">{u.name}</span></span>
+                  <span className="us-row-sub">{sharedLabel(u.shared.group.title, locale === 'en' ? 'en' : 'zh')} · {sharedLabel(u.shared.roleLabel, locale === 'en' ? 'en' : 'zh')}</span>
+                </span>
+                <span className="us-row-end"><ArrowRight size={15} /></span>
+              </button>
+            ))}
             {devices.flatMap((u) => {
               const lanUrl = u.lanUrl
               const vias: Array<'lan' | 'tunnel'> = lanUrl ? ['lan', 'tunnel'] : ['tunnel']

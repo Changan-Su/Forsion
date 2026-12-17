@@ -3,7 +3,10 @@
 import { z } from 'zod'
 
 // v2 adds record page content. Older clients reject it instead of stripping unknown body fields on save.
-export const DB_VERSION = 2
+// v3 protects combined view definitions. Keep ordinary new databases compatible with v2 clients.
+// v4 protects source-to-column mappings from v3 writers.
+export const DB_VERSION = 4
+export const DEFAULT_DB_VERSION = 2
 
 export type ColumnType = 'text' | 'number' | 'checkbox' | 'date' | 'select' | 'multiselect' | 'url' | 'page'
 
@@ -82,7 +85,24 @@ export interface DbViewFilter {
 }
 
 /** 命名视图(AFFiNE/Notion 式):同一数据的多种呈现,嵌入块顶部 tab 切换。 */
+const combinedLayout = z.enum(['list', 'table', 'week', 'board', 'timeline', 'gallery', 'chart'])
+export const combinedSchema = z.object({
+  mappings: z.array(z.object({
+    source: z.string().min(1),
+    title: z.string().min(1).optional(),
+    date: z.string().min(1).optional(),
+    done: z.string().min(1).optional(),
+  })).optional(),
+  sources: z.array(z.string().min(1)).min(1),
+  left: combinedLayout,
+  right: combinedLayout.optional(),
+  linked: z.boolean(),
+  unfinished: z.boolean().optional(),
+})
+export type CombinedSpec = z.infer<typeof combinedSchema>
+
 export interface DbView {
+  combined?: CombinedSpec
   id: string
   name: string
   previousNames?: string[]
@@ -245,6 +265,7 @@ const dbRowSchema = z.object({
   body: z.string().optional(),
 })
 const dbViewSchema = z.object({
+  combined: combinedSchema.optional(),
   previousNames: z.array(z.string()).optional(),
   id: z.string().min(1),
   name: z.string(),
@@ -348,7 +369,7 @@ export const sortsOf = (v: DbView): Array<{ colId: string; dir: 'asc' | 'desc' }
 /** 新数据库种子:1 个文本列 + 1 个空行(创建即可打字,不是空壳)。 */
 export function emptyDb(name: string): DbFile {
   return {
-    version: DB_VERSION,
+    version: DEFAULT_DB_VERSION,
     name,
     // 默认「标题 + 文本」两列:只给一列身份列的话,新建的表第一件事永远是手动加一列
     // 才能记点东西。首列恒为身份列(columns[0]),第二列给正文。
@@ -364,7 +385,7 @@ export function emptyDb(name: string): DbFile {
  *  列(属性)在指向文件夹后按笔记 frontmatter 键的并集补全。 */
 export function emptyNoteView(name: string, folder: string): DbFile {
   return {
-    version: DB_VERSION,
+    version: DEFAULT_DB_VERSION,
     name,
     source: { folder },
     columns: [{ id: PAGE_NAME_KEY, name: 'Page Name', type: 'page' }],
@@ -390,6 +411,8 @@ export function parseDb(text: string): DbParseResult {
 
 /** Legacy tables remain v1 until they contain page content; promotion is deliberately one-way. */
 export function withDbFormatVersion(db: DbFile): DbFile {
+  if (db.version < 4 && db.views?.some(view => view.combined?.mappings?.length)) return { ...db, version: 4 }
+  if (db.version < 3 && db.views?.some(view => view.combined || view.type === 'combined')) return { ...db, version: 3 }
   return db.version < 2 && db.rows.some((row) => row.body !== undefined) ? { ...db, version: 2 } : db
 }
 

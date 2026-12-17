@@ -1,3 +1,7 @@
+import { installActivitySources } from './views/activity/databaseSources'
+import { Bell as ActivityIcon } from 'lucide-react'
+import { ActivityButton, ActivityView } from './views/activity/ActivityView'
+import { activityEnabled, openActivity, useActivity } from './views/activity/activity'
 import { navigationParams, navigationSig } from '@lcl/engine/navigationTarget'
 import { openMiniWindow } from './mini/openMiniWindow'
 import { registerAmadeusViews } from './features/amadeus'
@@ -58,7 +62,8 @@ import { ActivityLogView } from './views/ActivityLogView'
 import { ActiveWindowView } from './views/ActiveWindowView'
 import { ActivityDashboardCard, InboxDashboardCard } from './views/DashboardCompactViews'
 import { hasClaimable, initCloudAchievements, track, useAchievements } from './achievements/store'
-import { installDeepLinks } from './deepLinkInstall'
+import { openLetterReference } from './views/activity/letterReference'
+import { installDeepLinks, registerDeepLinkOpener } from './deepLinkInstall'
 import { installOpenFiles } from './openFileInstall'
 import { FILE_VIEW_PARAM } from './viewFileMatch'
 import { presentResetCardCeremony } from './components/ResetCardCeremony'
@@ -198,12 +203,13 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // 卫星窗(detached/mini)有各自隔离的布局键 → 跳过,各恢复自身布局。
   // 手机 App 也走这里(UI_MODE 在那里是 'desktop'):它的单列存档由 adoptSpaceLayoutCold 一并交接(singleColumnStore 同名导出),
   // 赶在 SingleColumnHost 还原之前。UI_MODE === 'mobile'(网页版的单列壳)不介入:那里不认「启动时进入」,
-  // 一律回上次退出的 Space,在用的那份本来就是它的。
+  // 除显式 Unit 目标和旧入口迁移外，恢复上次退出的 Space。
   if (windowKind() === 'main' && UI_MODE !== 'mobile') {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
     if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
-  } else if (windowKind() === 'main' && UI_MODE === 'mobile' && resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page) {
+  } else if (windowKind() === 'main' && UI_MODE === 'mobile' &&
+      (resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page || (window.tangu?.unitPage && window.tangu.unitLaunchSpace))) {
     applyStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
   }
   // Space 窗口(整个 Space 开在自己的窗口里):第一次打开照这个 Space 存着的布局摆,之后记自己的。须在 Dockview 就绪之前。
@@ -421,6 +427,14 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
   moveModeLastOnce() // 老存档里明暗还在旧默认位(紧跟商店)→ 挪到最后,只一次(11-02 那版默认;下一行再接着换成 11-07 的)
   reorderCommandsOnce() // 老存档还是 11-02 默认(反馈在商店上、明暗最后)→ 换成 11-07 默认,只一次
+  if (!delegatedAdmin && activityEnabled()) {
+    registerView({ type: 'activity', kind: 'page', displayName: () => translate('activity.title'), icon: ActivityIcon,
+      factory: p => <ActivityView {...p}/>, copyParams: () => ({ letter: useActivity.getState().recipient || useActivity.getState().discussion ? null : useActivity.getState().mail }) })
+    registerDeepLinkOpener('activity', openLetterReference)
+    installActivitySources()
+    addRibbonIcon({ id: 'rb-activity', side: 'bottom', pinned: true, component: ActivityButton })
+    addCommand({ id: 'activity', icon: ActivityIcon, title: () => translate('activity.title'), keywords: 'inbox 收件箱', run: () => { void openActivity() } })
+  }
   if (window.tangu?.restartForUpdate) addRibbonIcon({ id: 'rb-restart-update', side: 'bottom', pinned: true, component: RestartUpdateButton })
   // 账号卡随 Forsion Extend 出现:登录 / 登出 / 切号 / 状态那五个通道都住在 Extend(authStatus 是它们的桥键);
   // 没装 Extend(验签失败 / 缺包)连卡都不画,引擎重启入口仍在设置 → 连接。Unit 网页投射装了账号提供方时照旧(tangu.account)。
@@ -432,6 +446,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     pinned: true, // 账号卡钉死最底:不参与拖拽/收纳/溢出
     component: ({ expanded }) => (
       <AccountCard
+        weeklyRing={UI_MODE !== 'mobile' && !window.tangu?.mobile}
         compact={!expanded}
         onToast={app().toast}
         onAuthChange={PRODUCT.agentBackend ? () => setTimeout(() => void app().connect(app().cfg), 1500) : undefined}

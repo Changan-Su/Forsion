@@ -33,7 +33,7 @@ registerMessages({
   'museBrief.todos.handNew': { zh: '新会话', en: 'New session' },
   'museBrief.todos.handed': { zh: '已交给「{name}」', en: 'Handed to "{name}"' },
   'museBrief.todos.failed': { zh: '没办成：{e}', en: "Couldn't do that: {e}" },
-  'museBrief.tracking.empty': { zh: '它给自己排的提醒会出现在这里。在聊天里的任务卡上点「交给 Muse 追踪」也会进来。', en: 'Reminders Muse sets for itself show up here, and so do tasks you hand over with "Hand to Muse" on a task card.' },
+  'museBrief.tracking.empty': { zh: '这里会显示卜算子安排的提醒，以及你在聊天里交给它追踪的任务。', en: 'Reminders Muse sets for itself show up here, and so do tasks you hand over with "Hand to Muse" on a task card.' },
   'museBrief.today.empty': { zh: '今天还没有手记。', en: 'No journal entry today yet.' },
   'museBrief.today.open': { zh: '打开今天的手记', en: "Open today's journal" },
   'museBrief.status.running': { zh: '正在想', en: 'Thinking' },

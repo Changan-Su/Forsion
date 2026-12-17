@@ -41,9 +41,12 @@ export function usePhoneHomeTray(focused: boolean, hasRows: boolean, still: bool
     animation.current?.cancel()
     if (!moving && before !== null && !still && el.animate) {
       const after = el.offsetHeight
+      const distance = Math.min(1, Math.abs(after - before) / Math.max(1, middle.current))
+      const min = motion.ms('instant')
+      const duration = Math.round(min + (motion.ms('phone-tray') - min) * distance)
       if (before !== after) animation.current = el.animate(
         [{ height: before + 'px' }, { height: after + 'px' }],
-        { duration: motion.ms('phone-tray'), easing: motion.css('surface') },
+        { duration, easing: motion.css('surface') },
       )
     }
     return () => { home.removeAttribute('data-tray-open') }
@@ -83,6 +86,8 @@ export function usePhoneHomeTray(focused: boolean, hasRows: boolean, still: bool
     let frame = 0
     let height = 0
     const start = (y: number) => {
+      // Freeze at the displayed height when a new stroke takes over a settling tray.
+      if (animation.current?.playState === 'running' || animation.current?.pending) animation.current.pause()
       const zoom = stack.getBoundingClientRect().height / stack.offsetHeight || 1
       const min = el.offsetHeight - list.offsetHeight
       if (stop === 'mid' && !animation.current?.pending && animation.current?.playState !== 'running') middle.current = el.offsetHeight
@@ -106,6 +111,7 @@ export function usePhoneHomeTray(focused: boolean, hasRows: boolean, still: bool
     }
     const finish = (cancel: boolean) => {
       if (!drag) return
+      if (!drag.active && animation.current?.playState === 'paused') animation.current.play()
       if (drag.active) {
         blockClick.current = pointer !== undefined
         cancelAnimationFrame(frame)
@@ -139,8 +145,9 @@ export function usePhoneHomeTray(focused: boolean, hasRows: boolean, still: bool
     }
     const pull = (e: TouchEvent) => {
       if (!drag || pointer !== undefined) return
+      if (e.touches.length !== 1) return finish(true)
       const y = e.touches[0].clientY
-      if (e.touches.length !== 1 || !e.cancelable || (!drag.active && (y < drag.start || list.scrollTop > 0))) { finish(true); return }
+      if (!e.cancelable || (!drag.active && (y < drag.start || list.scrollTop > 0))) { finish(true); return }
       e.preventDefault()
       move(y)
     }

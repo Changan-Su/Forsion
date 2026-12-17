@@ -1230,7 +1230,7 @@ function docExample(heading) {
   const doc = fs.readFileSync(ADDON_DOC, 'utf8')
   const at = doc.indexOf(heading)
   if (at < 0) throw new Error(`references/addons.md 里没有「${heading}」`)
-  const m = /```js\n([\s\S]*?)\n```/.exec(doc.slice(at))
+  const m = /```js\r?\n([\s\S]*?)\r?\n```/.exec(doc.slice(at))
   const id = m && /"id": "([a-z0-9-]+)"/.exec(m[1])
   if (!m || !id) throw new Error(`「${heading}」下面没有带 manifest 注释的 js 代码块`)
   return { id: id[1], code: m[1] }
@@ -2583,7 +2583,7 @@ const findMarks = (root, skip = []) => {
     }
   }
   walk(root)
-  return hits.sort()
+  return hits.map((hit) => hit.split(path.sep).join('/')).sort()
 }
 
 async function samplesScenario(root, label) {
@@ -2727,7 +2727,7 @@ async function samplesScenario(root, label) {
       writeSampleBase(home, '1.1.0', 's')
       const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-outside-'))
       fs.rmSync(path.join(home, 'samples'), { recursive: true, force: true })
-      fs.symlinkSync(outside, path.join(home, 'samples'))
+      fs.symlinkSync(outside, path.join(home, 'samples'), process.platform === 'win32' ? 'junction' : 'dir')
       const { win } = await start()
       const r = { name: 'second' }
       r.resulted = await waitResult(win, pairOf('1.1.0'), 60000)
@@ -3469,7 +3469,18 @@ const rbPromptWhere = (win) => win.evaluate(() => {
   }
   return out
 })
+const activityInboxButton = (win) => win.locator('button[data-activity]:visible').first()
+const activityInboxList = (win) => win.locator('.act-pop:visible, .act-side:visible, .lcl-preview .act-list:visible').first()
+const hasActivityInbox = async (win) => await activityInboxList(win).isVisible() || await activityInboxButton(win).isVisible()
+
 async function rbOpenInbox(win) {
+  if (await activityInboxList(win).isVisible()) return true
+  const activity = activityInboxButton(win)
+  if (await activity.isVisible()) {
+    await activity.click({ timeout: 10000 })
+    await win.locator('.act-pop:visible').first().waitFor({ timeout: 10000 })
+    return true
+  }
   const ok = await win.evaluate(() => {
     const b = [...document.querySelectorAll('button.rb-space')].find((x) => /收件箱|inbox/i.test(x.getAttribute('aria-label') || x.getAttribute('title') || x.textContent || ''))
     if (b) b.click()
@@ -3478,10 +3489,29 @@ async function rbOpenInbox(win) {
   await win.waitForTimeout(1200)
   return ok
 }
+
+/** The desktop Activity list opens the same reader as the legacy Inbox Space. */
+async function openActivityLetter(win, title, hasLetter) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await hasLetter()) return true
+    await rbOpenInbox(win)
+    const rows = activityInboxList(win).locator('button.act-item:visible', { hasText: title })
+    if (!await waitFor(async () => (await rows.count()) > 0, 7000)) continue
+    const count = await rows.count()
+    for (let index = 0; index < count; index++) {
+      await rbOpenInbox(win)
+      await rows.nth(index).click({ timeout: 5000 })
+      if (await waitFor(hasLetter, 5000)) return true
+    }
+  }
+  return hasLetter()
+}
+
 /** 收件箱里点开某个作业的那封(列表按发信人归组、收着的先摊开;同名的几封挨个点,直到读信区出现这个作业的卡);
  *  列表是进来时拉的,还没有这封就点「拉取新消息」再找。 */
 async function rbOpenLetter(win, title, jobId) {
   const has = async () => !!(await rbCard(win, jobId))
+  if (await hasActivityInbox(win)) return openActivityLetter(win, title, has)
   for (let i = 0; i < 8; i++) {
     if (await has()) return true
     for (let k = 0; k < 20; k++) {
@@ -3656,7 +3686,8 @@ async function rebaseScenario(root) {
       const j = await runJob('honest', /适配好了/)
       r.honest = j
       const id = j.disk?.id
-      const c = await openCard(j.letter ? j.letter.title : '适配好了', id)
+      const title = j.letter ? j.letter.title : '适配好了'
+      const c = await openCard(title, id)
       j.card = c.card
       await shot(win, 'card-ready')
       await rbAct(win, id, 'diff').click().catch(() => {})
@@ -3685,6 +3716,8 @@ async function rebaseScenario(root) {
       j.restored = await waitFor(() => hashDir(addonDir) === original, 30000)
       await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
       j.rowRestored = await readRbRow(fl)
+      // Running the command can replace the Activity preview, so reopen the same letter if needed.
+      if (!(await rbCard(win, id))) await openCard(title, id)
       // 「退回适配前」点得比换上后的再体检还快:等那一趟落定再换回,卡上不该冒「没换上」、也不该多一封「换上后没过」
       await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
       await win.waitForTimeout(3000)
@@ -3944,18 +3977,16 @@ async function rebaseSection(root, report) {
 // 12-11 真窗口走查(真托管引擎)实测:换版后启动,落定后约 1.5 秒那封汇总信的 POST /agent/inbox 打在连接配置的初值
 //   (localhost:8787)上被拒(net::ERR_CONNECTION_REFUSED),引擎几秒后才 ready;原来发失败这次运行不再试,下次启动又是同一个时序,
 //   信永远不来、待发一直留着。上面 V18 是外部模式、假引擎起跑前就在听,所以一直是绿的。
-// 这里在应用和假引擎之间放一个「晚起」的口子:应用连的端口先不开门(连接被拒,和实测同一种失败),到点再接到假引擎上。
+// 这里在应用和假引擎之间放一个「晚起」的口子:应用连的端口先不开门(连接被拒,和实测同一种失败),观察到拒绝后再接到假引擎上。
 //   主进程 webRequest 记下每一次 POST /agent/inbox 和它的结局(在窗口起来之前挂好)。夹具:闪卡 + 一个挂在「从当前笔记生成卡组」后面的拓展(必需)。
 //   起一次(引擎照常)记下上次体检 → 闪卡换到 cmd 那一版(命令改名)→
 //   LT1 这次运行引擎一直没起来:每次都被拒、一封没有、待发留着;退避着补发(试了不止一次),但不是每次对齐都敲(有上限)
-//   LT2 下次启动,引擎晚起(LT_GATE_MS):那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(从哪版到哪版、没对上的拓展在里面);待发清掉;第 1 期那封不另发
+//   LT2 下次启动,引擎等第一次请求被拒后再起:同一次运行里补上 —— 恰好一封,是汇总(从哪版到哪版、没对上的拓展在里面);待发清掉;第 1 期那封不另发
 //   LT3 再启动(引擎一开始就在):不再来信
 // 改前(main)应红:LT1 只试一次、LT2 一封没有;LT3 那次才发出去(引擎一开始就在),所以「不再来信」也红。
 const LT = { ADDON: 'lt-note', NAME: 'Letter smoke: after generate' }
 const LT_ATTEMPT_MAX = 5 // LT1 那 30 秒里最多试几次(退避 5 / 10 / 20 秒:正常是 2–3 次)
-/** LT2 启动后多久开门:第一下发信实测在启动后 4–7.5 秒,留出余量,免得慢机器上第一下赶在开门之后(没有被拒的那一次,假红)。 */
-const LT_GATE_MS = 12_000
-/** 先不开门、到点再接到假引擎上的口子(TCP 直转)。 */
+/** 测试决定何时把端口接到假引擎(TCP 直转)。 */
 async function lateGate(target) {
   const net = require('net')
   const probe = net.createServer()
@@ -4017,19 +4048,18 @@ async function letterScenario(root) {
   writeShellConfig(udDev, gate.url, true)
   const UPGRADES = 'forsion.pluginAddons.upgrades.v1'
   const out = { versions: { base: vers.base.version, cmd: vers.cmd.version }, runs: [] }
-  /** 起一次:先挂好主进程 webRequest(记 POST /agent/inbox),再等窗口;`gateAt` = 启动后多少毫秒开门(null = 这次一直不开)。 */
-  const runOnce = async (label, { gateAt, holdMs }) => {
+  /** 起一次:先挂好主进程 webRequest(记 POST /agent/inbox),再等窗口。 */
+  const runOnce = async (label, { engine, holdMs }) => {
     await gate.shut()
     const t0 = Date.now()
-    const opener = gateAt == null ? null : setTimeout(() => { void gate.open() }, gateAt)
-    if (gateAt === 0) await gate.open()
+    if (engine === 'ready') await gate.open()
     const lettersBefore = letters.length
     const app = await electron.launch({
       args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', '--use-mock-keychain', root],
       cwd: root,
       env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: gate.url },
     })
-    const run = { label, gateAt, attempts: [], letters: [], pending: null, onboarded: null }
+    const run = { label, engine, openedAt: null, attempts: [], letters: [], pending: null, onboarded: null }
     try {
       await app.evaluate(({ session }) => {
         globalThis.__ltPosts = []
@@ -4040,13 +4070,22 @@ async function letterScenario(root) {
       const win = await app.firstWindow()
       await win.waitForSelector('#root', { timeout: 40_000 })
       run.onboarded = await skipOnboarding(win)
-      const until = t0 + holdMs
+      if (engine === 'after-refusal') {
+        const refused = await waitFor(() => app.evaluate(() =>
+          globalThis.__ltPosts.some((post) => /CONNECTION_REFUSED/.test(post.error || ''))), 30_000)
+        if (refused) {
+          await gate.open()
+          run.openedAt = Date.now() - t0
+          // Give the retry its own deadline after opening, then allow time for an extra letter to surface.
+          if (await waitFor(() => letters.length > lettersBefore, 30_000)) await win.waitForTimeout(6000)
+        }
+      }
+      const until = t0 + (holdMs ?? 0)
       while (Date.now() < until) await new Promise((r) => setTimeout(r, 500))
       run.attempts = (await app.evaluate(() => globalThis.__ltPosts)).map((x) => ({ ...x, t: x.at - t0 }))
       run.pending = await win.evaluate((k) => localStorage.getItem(k), UPGRADES)
       if (label === 'setup') run.checked = await win.evaluate((k) => localStorage.getItem(k), `${CHECKED_PREFIX}${LT.ADDON}`)
     } finally {
-      if (opener) clearTimeout(opener)
       await app.close().catch(() => {})
     }
     run.letters = letters.slice(lettersBefore).map((l) => ({ title: l.title, body: l.body, sender: l.sender, t: l.at - t0 }))
@@ -4055,13 +4094,13 @@ async function letterScenario(root) {
   }
   try {
     // 起一次(引擎照常):拓展在 base 那一版上跑起来,记下上次体检
-    const setup = await runOnce('setup', { gateAt: 0, holdMs: 12_000 })
+    const setup = await runOnce('setup', { engine: 'ready', holdMs: 12_000 })
     out.setupChecked = (() => { try { return JSON.parse(setup.checked).baseVersion } catch { return null } })()
     // 闪卡换到 cmd 那一版(「从当前笔记生成卡组」改名 → 拓展没对上)
     writeFlashcards(fcDir, vers.cmd)
-    await runOnce('down', { gateAt: null, holdMs: 30_000 })
-    await runOnce('late', { gateAt: LT_GATE_MS, holdMs: 45_000 })
-    await runOnce('again', { gateAt: 0, holdMs: 15_000 })
+    await runOnce('down', { engine: 'down', holdMs: 30_000 })
+    await runOnce('late', { engine: 'after-refusal', holdMs: 45_000 })
+    await runOnce('again', { engine: 'ready', holdMs: 15_000 })
   } catch (e) {
     out.error = String(e && e.stack || e)
   } finally {
@@ -4084,8 +4123,10 @@ function judgeLetter(s) {
   check(`LT1 换版后这次运行引擎一直没起来:汇总信每次都被拒(net::ERR_CONNECTION_REFUSED)、一封没有、待发留着;退避着补发(30 秒里隔开试了 2–${LT_ATTEMPT_MAX} 次,不是每次对齐都敲)`,
     down.letters.length === 0 && refused(down) >= 2 && spread(down) >= 3000 && down.attempts.length <= LT_ATTEMPT_MAX && JSON.stringify(items(down.pending)) === JSON.stringify([LT.ADDON]), brief(down))
   const letter = late.letters[0]
-  check(`LT2 下次启动引擎晚起 ${LT_GATE_MS / 1000} 秒:那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(「从 ${from} 换到 ${to}」、「${LT.NAME}」在没对上里);待发清掉;第 1 期那封不另发`,
-    refused(late) >= 1 && late.letters.length === 1 && !!letter && isSummary(letter) && letter.body.includes(`从 ${from} 换到 ${to}`) && /没对上/.test(letter.body) && letter.body.includes(LT.NAME)
+  check(`LT2 下次启动引擎等实际拒绝后再起:同一次运行里补上 —— 恰好一封,是汇总(「从 ${from} 换到 ${to}」、「${LT.NAME}」在没对上里);待发清掉;第 1 期那封不另发`,
+    late.openedAt != null && late.attempts.some((a) => /CONNECTION_REFUSED/.test(a.error || '') && a.t <= late.openedAt)
+      && late.letters.length === 1 && !!letter && letter.t >= late.openedAt
+      && isSummary(letter) && letter.body.includes(`从 ${from} 换到 ${to}`) && /没对上/.test(letter.body) && letter.body.includes(LT.NAME)
       && JSON.stringify(items(late.pending)) === '[]', brief(late))
   check('LT3 再启动(引擎一开始就在):不再来信,待发是空的', again.letters.length === 0 && JSON.stringify(items(again.pending)) === '[]', brief(again))
 }
@@ -4137,6 +4178,10 @@ const absVectorOk = () => {
 }
 /** 收件箱里点开一封(按标题;列表按发信人归组,收着的先摊开)。 */
 async function absOpenLetter(win, title) {
+  if (await hasActivityInbox(win)) {
+    const readerTitle = win.locator('.ibx-reader-title:visible').and(win.getByRole('heading', { name: title, exact: true })).first()
+    return openActivityLetter(win, title, () => readerTitle.isVisible())
+  }
   await rbOpenInbox(win)
   for (let i = 0; i < 6; i++) {
     for (let k = 0; k < 20; k++) {

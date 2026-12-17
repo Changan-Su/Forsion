@@ -159,3 +159,12 @@ it('a stale reservation is completed when hard links work again, and a non-empty
   await expect(deliverImages(result, f.ctx, 'generate_image')).rejects.toThrow();
   expect(await fs.readFile(target, 'utf8')).toBe('user content');
 });
+
+it('records recovery without inventing the original operation for an edit', async () => {
+  const { ctx } = await setup();
+  await deliverImages(result, ctx, 'edit_image');
+  await recoverImageTool.execute({ request_id: result.delivery.id }, ctx);
+  const [edit, recovered] = ctx.displayFile.mock.calls.map(([file]: any[]) => file);
+  expect(edit.source).toBe('edit_image');
+  expect(recovered).toMatchObject({ source: 'recover_image', sha256: edit.sha256 });
+});

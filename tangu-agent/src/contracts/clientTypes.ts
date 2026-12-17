@@ -252,8 +252,8 @@ export interface MuseTriggerInfo {
   cond:
     | { type: 'file_chars_gte'; path: string; n: number }
     | { type: 'event_seen'; match: string }
-    | { type: 'daily_at'; time: string }
-    | { type: 'at'; datetime: string }
+    | { type: 'daily_at'; time: string; timeZone?: string }
+    | { type: 'at'; datetime: string; timeZone?: string }
     | { type: 'every'; interval: string }
     /** 手动:巡检永不命中,只能由 Amadeus 按钮块点击(origin=button)或面板试跑起跑。 */
     | { type: 'manual' }
@@ -291,6 +291,7 @@ export interface MuseTriggerInfo {
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */
 export interface AgentScheduleEntry {
+  timeZone?: string
   id: string
   name: string
   /** calendarDate 编码 `start[/end]`;''=无日期。 */
@@ -559,6 +560,7 @@ export const sessionWorkspaceKey = (
 }
 
 export interface MessageRecord {
+  delivery?: import('./delivery.js').Delivery
   id: string
   /** Same-timestamp order on a paged transcript. */
   history_order?: number | string
@@ -577,6 +579,7 @@ export interface MessageRecord {
 
 /** 消息接口一并带出的失败轮(services/failedRuns.ts):用户那一句还在、run 以 failed 收尾的那几轮。老引擎不带这一项。 */
 export interface FailedRunRecord {
+  failedRunId?: string;
   /** 这一轮回答的行 id(与在线时的气泡同一个);可能有半截回答落了库,也可能没有。 */
   assistant_message_id: string
   user_message_id: string
@@ -621,6 +624,7 @@ export interface ModelInfo {
   /** 兼容旧引擎的可接受档位。展示时按 thinkingAliases 去重，不改写请求偏好。 */
   thinkingLevels?: string[]
   thinkingAliases?: Partial<Record<ThinkingLevel, ThinkingLevel>>
+  thinkingMode?: 'native' | 'prefix' | 'none'
   thinkingControl?: 'toggle' | 'fixed'
   /** Fast 档说明原文:Codex `/models` 的 service_tiers(如「1.5x speed」「2x speed, increased usage」),
    *  或官方 API 的单价倍数(「2x price」,见 providerRegistry OFFICIAL_FAST)。
@@ -973,7 +977,8 @@ export interface DisplayFile {
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
-  source?: 'generate_image' | 'edit_image'
+  source?: 'generate_image' | 'edit_image' | 'recover_image'
+  sha256?: string
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────
@@ -1182,6 +1187,9 @@ export interface RunCompactionNotice {
 }
 
 export interface UiMessage {
+  /** Transient renderer binding only. Never persist window frames or control handles. */
+  operation?: { runId: string; computer?: boolean; hidden?: boolean; previousBrowser?: boolean; startedAt?: number }
+  delivery?: import('./delivery.js').Delivery
   id: string
   /** system=客户端本地通知行(斜杠命令反馈等;不持久化,reload 会消失)。 */
   role: 'user' | 'assistant' | 'system'
@@ -1410,6 +1418,8 @@ export interface UnitSharedLabel { zh?: string; en?: string }
 
 /** 共享过来的 Unit 在名册里多带的那一段。 */
 export interface UnitSharedInfo {
+  /** Independent member login. Takes precedence over legacy shared actions. */
+  workspacePath?: string
   /** 面板里按它分组;title = 组标题。 */
   group: { id: string; title: UnitSharedLabel }
   /** 行尾的灰字。 */

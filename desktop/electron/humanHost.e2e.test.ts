@@ -183,7 +183,7 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
     dataDir: () => join(alias, 'tangu'), // Extend canonicalizes this path before committing.
     engineToken: () => localToken, backendStatus: () => ({ state: 'ready', url: engineUrl }),
     ensureBackend: async () => { throw Error('Unexpected restart') }, loadConfig: async () => ({ mode: 'managed' }),
-    stopSync: () => undefined, restartSync: () => undefined, trash: async () => { throw Error('Unexpected trash') },
+    cutoverEngine: () => 'local', stopSync: () => undefined, restartSync: () => undefined, trash: async () => { throw Error('Unexpected trash') },
   })
   if (release) {
     expect(legacy.contentSyncOwnedStrict(account)).toBe(true)

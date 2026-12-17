@@ -289,6 +289,23 @@ function PluginChatBox(props: BoxProps) {
     focus: () => host.input.current?.focus(),
     focused: () => !!host.input.current && document.activeElement === host.input.current,
   }
+  // Chromium drops focus when the inline editor becomes non-editable during a save.
+  const resumeInline = useRef(false)
+  useEffect(() => {
+    if (!resumeInline.current) return
+    const cancel = () => { resumeInline.current = false }
+    if (!busy) {
+      cancel()
+      if (!options.disabled && document.activeElement === document.body) host.editor.current?.focus()
+      return
+    }
+    document.addEventListener('pointerdown', cancel, true)
+    document.addEventListener('focusin', cancel, true)
+    return () => {
+      document.removeEventListener('pointerdown', cancel, true)
+      document.removeEventListener('focusin', cancel, true)
+    }
+  }, [busy, host, options])
   const suggest = useChatBoxSuggest(props, input)
   // insertText calls made before this first render: text, through the editor (the textarea path put them in the value).
   useLayoutEffect(() => { if (format) for (const t of host.early.splice(0)) host.insertText?.(t) }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -323,6 +340,7 @@ function PluginChatBox(props: BoxProps) {
       // options.value, not the render's `text`: the editor emits inside the keystroke, before React has re-rendered.
       const now = options.value ?? text
       if (sending.current || !now.trim() || !isAlive()) return
+      resumeInline.current = format === 'inline' && input.focused()
       sending.current = true; setBusy(true); setError(false)
       const submitted = { ...effective, text: now }
       void Promise.resolve().then(() => options.onSubmit(submitted)).then(accepted => {

@@ -7,12 +7,12 @@
  * (sandboxWindow 的 clearNote,同通知),人点「知道了」也收。闲置自停前一分钟(父进程推 idleWarn),胶囊换成「1 分钟后自动停」,
  * 同一个位置垂「继续用 / 停掉」(细节页第 4 条)。按钮只把意图转给父进程(window.tangu.sandbox.action),决定与确认框都在父进程那边。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { Check, CircleAlert, CircleCheck, Download, Flag, FlaskConical, Info, Play, RefreshCw, RotateCcw, Settings, SquareArrowOutUpRight, Timer } from 'lucide-react'
 import type { SandboxInstalled } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import type { PluginSandboxIdleWarn, PluginSandboxInstallResult } from '../types'
 import { installButton, installErrorText } from './sandboxInstall'
-import { OverlayAt, UI_MODE, setEdgeAccessory } from '@lcl/engine'
+import { OverlayAt, UI_MODE, rectAnchor, setEdgeAccessory } from '@lcl/engine'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { registerMessages, useI18n } from '../i18n'
@@ -54,10 +54,28 @@ registerMessages({
 
 const NOTE_KEY = 'forsion_sandbox_note_seen'
 
+// .sc-device 的 transform 使 fixed 子元素从设备框内缘起算。浮层留在框内原来的层级，
+// 引擎按设备框夹取并换算坐标，切换设备尺寸时重新量按钮。
+function SandboxOverlay({ frame, trigger, boundToViewport = false, ...props }: ComponentProps<typeof OverlayAt> & {
+  frame: HTMLElement | null
+  boundToViewport?: boolean
+  trigger: RefObject<HTMLElement | null>
+}) {
+  const boundary = frame ?? (boundToViewport ? document.documentElement : null)
+  const anchor = useMemo(() => boundary ? rectAnchor(boundary, () => trigger.current?.getBoundingClientRect()) : undefined, [boundary, trigger])
+  if (!boundary) return <OverlayAt {...props} />
+  // textarea 的 autoFocus 早于浮层的布局测量。首帧也不能把视口坐标直接写入框内，
+  // 否则浏览器会为输入框横滚整个设备框，随后按钮已出框，跟随定位找不到锚点。
+  return <OverlayAt {...props} x={0} y={0} boundary={boundary} boundaryIsContainingBlock={!!frame} anchor={anchor} gap={6} />
+}
+
 export function SandboxChrome() {
   const { t, locale } = useI18n()
   const self = sandboxSelf()
   const [note, setNote] = useState(() => { try { return !localStorage.getItem(NOTE_KEY) } catch { return true } })
+  const [frame, setFrame] = useState<HTMLElement | null>(null)
+  const findFrame = useCallback((el: HTMLDivElement | null) => setFrame(el?.closest<HTMLElement>('.sc-device') ?? null), [])
+  const reportRef = useRef<HTMLButtonElement | null>(null)
   const [reporting, setReporting] = useState(false)
   const [at, setAt] = useState({ x: 0, y: 0 })
   const [text, setText] = useState('')
@@ -125,13 +143,14 @@ export function SandboxChrome() {
   // 手机界面预览(UI_MODE 'mobile',整窗重载才切)走单列壳、没有浮钮组 → 照旧自己浮在右上角。
   // data-sbx-host:这几块是给人的,agent 的 read / 找目标都跳过它们(sandboxWindow.ts 的 HOST_ONLY),免得点到宿主的「重置」清掉数据。
   const docked = UI_MODE !== 'mobile'
+  const boundedAddonHelp = docked && pop?.kind === 'addon'
   const row = !self ? null : (
     <div className="sbx-chrome-row" data-sbx-host="" data-testid="sandbox-chrome">
       <span ref={pillRef} className={`sbx-pill${idle ? ' is-idle' : ''}`} title={`${self.name} ${self.version}\n${t('sandbox.note')}`}>
         {idle ? <Timer size={13} /> : <FlaskConical size={13} />}{t('sandbox.pill')}<span>· {idle ? t('sandbox.idle.pill') : self.name}</span>
       </span>
       <button type="button" className="sbx-ibtn" title={t('sandbox.resetTip')} aria-label={t('sandbox.reset')} onClick={() => act('reset')}><RotateCcw size={14} /></button>
-      <button type="button" className={`sbx-ibtn${reporting ? ' is-on' : ''}`} title={t('sandbox.reportTip')} aria-label={t('sandbox.report')} aria-expanded={reporting}
+      <button ref={reportRef} type="button" className={`sbx-ibtn${reporting ? ' is-on' : ''}`} title={t('sandbox.reportTip')} aria-label={t('sandbox.report')} aria-expanded={reporting}
         onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.right, y: r.bottom + 6 }); setReporting((v) => !v) }}><Flag size={14} /></button>
       {addonBase !== null
         ? <button ref={installRef} type="button" className={`sbx-cbtn${pop ? ' is-on' : ''}`} title={t('sandbox.addonHowTip')} aria-expanded={!!pop} data-sandbox-addon="how" onClick={onAddonHow}><Info size={12} />{t('sandbox.addonHow')}</button>
@@ -169,16 +188,18 @@ export function SandboxChrome() {
   const send = () => { act('report', text.trim()); setText(''); setReporting(false) }
   return (
     <>
-      {!docked && <div className="sbx-float">{row}</div>}
+      {!docked && <div ref={findFrame} className="sbx-float">{row}</div>}
       {reporting && (
-        <OverlayAt x={at.x} y={at.y} alignEnd className="sbx-pop ui-popover" data-sbx-host="">
+        <SandboxOverlay frame={frame} trigger={reportRef} x={at.x} y={at.y} alignEnd className="sbx-pop ui-popover" data-sbx-host="">
           <textarea autoFocus value={text} placeholder={t('sandbox.reportPlaceholder')} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); if (e.key === 'Escape') setReporting(false) }} />
           <div className="sbx-pop-actions"><button type="button" className="sbx-cbtn primary" onClick={send}>{t('sandbox.reportSend')}</button></div>
-        </OverlayAt>
+        </SandboxOverlay>
       )}
       {pop && (
-        <OverlayAt x={popAt.x} y={popAt.y} alignEnd className="sbx-pop sbx-rcpt ui-popover" data-sbx-host="" data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
+        <SandboxOverlay frame={frame} trigger={installRef} x={popAt.x} y={popAt.y} alignEnd boundToViewport={boundedAddonHelp}
+          className={`sbx-pop sbx-rcpt ui-popover${boundedAddonHelp ? ' sbx-addon-how' : ''}`} data-sbx-host=""
+          data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
           {pop.kind === 'addon' ? <>
             <div className="sbx-rcpt-head"><Info size={15} />{t('sandbox.addonHowTitle')}</div>
             <div className="sbx-rcpt-body">{addonBase ? `${t('sandbox.addonHowOn', { base: addonBase })}${locale === 'zh' ? '' : ' '}` : ''}{t('sandbox.addonHowBody', { load: t('studio.sandbox.load') })}</div>
@@ -199,21 +220,21 @@ export function SandboxChrome() {
               {pop.store && <button type="button" className="sbx-cbtn primary" onClick={() => { setPop(null); act('openHost', 'settings') }}><Settings size={12} />{t('sandbox.inst.openSettings')}</button>}
             </div>
           </>}
-        </OverlayAt>
+        </SandboxOverlay>
       )}
       {underPill && pillAt && (idle ? (
-        <OverlayAt x={pillAt.x} y={pillAt.y} className="sbx-pop sbx-rcpt sbx-under ui-popover" role="status" data-sbx-host="" data-testid="sandbox-idle-warn">
+        <SandboxOverlay frame={frame} trigger={pillRef} x={pillAt.x} y={pillAt.y} className="sbx-pop sbx-rcpt sbx-under ui-popover" role="status" data-sbx-host="" data-testid="sandbox-idle-warn">
           <div className="sbx-rcpt-body">{t('sandbox.idle.body', { idle: idle.idleMinutes })}</div>
           <div className="sbx-pop-actions">
             <button type="button" className="sbx-cbtn" onClick={() => { setIdle(null); act('close') }}>{t('sandbox.idle.stop')}</button>
             <button type="button" className="sbx-cbtn primary" onClick={() => { setIdle(null); act('keepAlive') }}><Play size={12} />{t('sandbox.idle.keep')}</button>
           </div>
-        </OverlayAt>
+        </SandboxOverlay>
       ) : (
-        <OverlayAt x={pillAt.x} y={pillAt.y} className="sbx-pop sbx-rcpt sbx-under ui-popover" role="status" data-sbx-host="" data-testid="sandbox-note">
+        <SandboxOverlay frame={frame} trigger={pillRef} x={pillAt.x} y={pillAt.y} className="sbx-pop sbx-rcpt sbx-under ui-popover" role="status" data-sbx-host="" data-testid="sandbox-note">
           <div className="sbx-note-row"><FlaskConical size={14} /><span className="sbx-rcpt-body">{t('sandbox.note')}</span></div>
           <div className="sbx-pop-actions"><button type="button" className="sbx-cbtn" onClick={closeNote}>{t('sandbox.noteOk')}</button></div>
-        </OverlayAt>
+        </SandboxOverlay>
       ))}
     </>
   )

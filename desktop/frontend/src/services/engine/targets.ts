@@ -42,6 +42,7 @@ import { translate } from './messages'
 import { isPhoneEngineId, phoneEngineHost, phoneEngineInstalled, usePhoneEngine } from './phoneEngine'
 import { assertTargetRef, HOME_REF, isEngineTarget, isTargetKey, mintTarget, sameRef, targetKeyOf, type EngineTarget, type TargetKey, type TargetRef, type TargetVia } from './target'
 
+export { isPhoneRef } from './phoneEngine'
 export type { EngineTarget, TargetKey, TargetRef, TargetVia } from './target'
 export { HOME_REF, isEngineTarget, isTargetKey, sameRef, targetKeyOf } from './target'
 export { isHomeSession } from '../../types'

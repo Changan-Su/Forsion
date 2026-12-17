@@ -248,6 +248,7 @@ export interface TanguProbe {
   /** 用户的 Agent 名册(给「把某个东西绑给某个 Agent」的选择器用)。可选:旧宿主 / 台架假探针不给 →
    *  插件退回「只认当前会话的 Agent」。 */
   agents?(): TanguAgentInfo[]
+  localPortrait?(slug: string | null): string | undefined
   /** Native roster consumers; separate from the model/Space-only subscription. */
   subscribeAgents?(cb: () => void): () => void
   /** 当前 Space id(`tangu` / `home` / 用户 Space …);无 Space 时 null。 */
@@ -625,6 +626,7 @@ export const DeskChromeContext = createContext<DeskChrome | null>(null)
 /** Tangu 的对话视图(核心插件化 2e-7):宿主嵌固定会话的地方(图像工作室、插件聊天 pluginChat、mini 卡片)和
  *  外观预览窗口(#preview)用。Tangu 在激活时交出,**宿主内部接缝**。没交 → 这几处不画对话。 */
 export interface TanguChatViews {
+  OperationPreview?: ComponentType<{ sid: string; run: string; pip: boolean }>
   /** 就是注册成 `chat` 的那个视图;props 同注册视图(leaf + params,嵌固定会话传 followActive: false + sessionId)。 */
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */
@@ -644,6 +646,7 @@ export function readTanguChatViews(): TanguChatViews | null {
 /** Tangu 交给宿主外壳的界面件(界面热更新 3d):宿主不再直引 Tangu 模块,Tangu 激活时交进来。不看档案一律交 ——
  *  这些以前是宿主静态 import 的,任何档案都有。**宿主内部接缝,不进 `ctx.tangu`**。没交(不走激活的台架页)→ 外壳不画旁聊 / 文件树。 */
 export interface TanguShell {
+  PersonaMigration?: ComponentType<{ manual?: boolean; onboarding?: boolean }>
   GithubSkillImport?: ComponentType<{ source?: string }>
   /** 旁聊:主窗 / 手机挂的宿主(page = 手机全屏页)、设置浮窗式的独立旁聊窗口、浮窗参数 → 种子、把回答投成主区对话的引用 */
   BtwHost: ComponentType<{ page?: boolean }>
@@ -721,3 +724,6 @@ export function claimComposerPrefill(t: ComposerPrefillTarget): ComposerPrefill[
 // Tangu 界面(Agent 配置页、对话侧栏)经这条缝读 —— 它在 check:tanguboundary 的基线里,不另开新的宿主依赖。
 export { collectHarnessRows, engineRailViewType, engineSessionActions, subscribeEngineHarness, useEngineHarnessVersion, type HostEngineHarness } from './engineHarness'
 export { pluginText } from './pluginText'
+
+// Shared URI builder. Navigation and target validation stay on the desktop host.
+export { activityLink } from '../../views/activity/references'

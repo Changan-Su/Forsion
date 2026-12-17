@@ -24,6 +24,7 @@ export interface CatalogModel {
   supportsVision: boolean;
   thinkingLevels?: ThinkingLevel[];
   thinkingAliases?: Partial<Record<ThinkingLevel, ThinkingLevel>>;
+  thinkingMode?: 'native' | 'prefix' | 'none';
   thinkingControl?: 'toggle' | 'fixed';
   /** Fast 档说明原文(只有 Codex 订阅目录给);缺席 = 没有 Fast 档。 */
   fastTier?: string;
@@ -93,6 +94,16 @@ export function thinkingCatalog(cap: ModelCapability): Pick<CatalogModel, 'think
 const thinkingFields = (provider: string | undefined, modelId: string, baseUrl?: string, hosted?: boolean) =>
   thinkingCatalog(resolveModelCapability({ provider, modelId, baseUrl, hosted }));
 
+/** Transport-neutral options only. Never copy arbitrary remote model keys. */
+export function hostedOptions(m: any) {
+  const o = m.thinkingOptions;
+  if (!Array.isArray(o?.thinkingLevels) || !o.thinkingLevels.length) {
+    return thinkingFields(m.provider, m.apiModelId || m.id, m.defaultBaseUrl ?? m.default_base_url, true);
+  }
+  return { thinkingLevels: o.thinkingLevels, thinkingAliases: o.thinkingAliases,
+    thinkingControl: o.thinkingControl, thinkingMode: o.thinkingMode };
+}
+
 /** 列出 profile 可用的全部模型(字段口径见 routes/models.ts 头注)。云端出错不抛,记进 forsion.status。 */
 export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalog> {
   const models: CatalogModel[] = [];
@@ -139,7 +150,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     const mType = m.modelType === 'image_gen' || m.modelType === 'asr' ? m.modelType : 'llm';
     const win = effectiveContextWindowInfo(m.id, m);
     // 思考档能力表按上游模型名匹配(目录导入的 id 是 pr-<hash>);与 agentLoop 里 clamp 用的 `apiModelId || modelId` 同口径。
-    models.push({ id: m.id, name: m.name || m.id, provider: m.provider || 'forsion', source: 'forsion', modelType: mType, groupId: m.groupId, groupName: m.groupName, groupSortOrder: m.groupSortOrder, sortOrder: m.sortOrder, tags: m.tags, multiplier: m.multiplier, contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(m.id, visionOverrideOf(m.supportsVision)), ...(mType === 'llm' ? thinkingFields(m.provider, m.apiModelId || m.id, m.defaultBaseUrl ?? m.default_base_url ?? undefined, true) : {}) });
+    models.push({ id: m.id, name: m.name || m.id, provider: m.provider || 'forsion', source: 'forsion', modelType: mType, groupId: m.groupId, groupName: m.groupName, groupSortOrder: m.groupSortOrder, sortOrder: m.sortOrder, tags: m.tags, multiplier: m.multiplier, contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(m.id, visionOverrideOf(m.supportsVision)), ...(mType === 'llm' ? hostedOptions(m) : {}) });
   }
 
   // 直连模型暴露为 `<providerId>/<模型>`:裸模型名与云端托管同名时曾被下方去重吞掉 —— 前缀化后永不相撞;
@@ -150,7 +161,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     for (const mid of p.modelIds ?? []) {
       const id = `${p.providerId}/${mid}`;
       const win = effectiveContextWindowInfo(id);
-      models.push({ id, name: mid, provider: p.providerId, source: 'direct', modelType: 'llm', contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(mid, noVision.has(mid) ? false : undefined), ...thinkingCatalog(resolveModelCapability({ provider: p.providerId, modelId: mid, baseUrl: p.baseUrl, protocol: p.protocol })), ...(p.fastTiers?.[mid] ? { fastTier: p.fastTiers[mid] } : {}), ...(p.ultrafastTiers?.[mid] ? { ultrafastTier: p.ultrafastTiers[mid] } : {}) });
+      const cap = resolveModelCapability({ provider: p.providerId, modelId: mid, baseUrl: p.baseUrl, protocol: p.protocol });
+      models.push({ id, name: mid, provider: p.providerId, source: 'direct', modelType: 'llm', contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(mid, noVision.has(mid) ? false : undefined), ...thinkingCatalog(cap), ...(cap.format === 'prefix' ? { thinkingMode: 'prefix' as const } : {}), ...(p.fastTiers?.[mid] ? { fastTier: p.fastTiers[mid] } : {}), ...(p.ultrafastTiers?.[mid] ? { ultrafastTier: p.ultrafastTiers[mid] } : {}) });
     }
     for (const mid of p.imageModelIds ?? []) {
       models.push({ id: `${p.providerId}/${mid}`, name: mid, provider: p.providerId, source: 'direct', modelType: 'image_gen', contextWindow: 0, contextWindowSource: 'default', supportsVision: false });

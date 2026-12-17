@@ -1,0 +1,442 @@
+import { memberData } from '../../unit/memberData'
+import { assertMemberWorkspace } from '../../unit/config'
+import { IPC } from '../shared/amadeus/ipc'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { memberSpaces } from '../../unit/memberSpaces'
+import { startBasicUnit } from '../../unit/host'
+import { createMemberResolver, RemoteAccountUnavailable } from '../../unit/remoteAccount'
+
+it('checks the current device, account and operation on every request, without granting an owner identity', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'unit-member-'))
+  const seen: unknown[] = []
+  const identity = { version: 1, unit: 'device', userId: 'alice', access: 'read', role: 'ADMIN', extra: true }
+  let reply = identity, status = 200
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    seen.push([req.method, req.url, req.headers['x-unit-secret'], req.headers.authorization, JSON.parse(body)])
+    res.writeHead(status, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(reply))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const config = { instanceId: 'test', name: 'Test', version: '1.0.0', port: 0, basePath: '/web/',
+    webDist: root, dataDir: join(root, 'data'), plugins: [], workspace: { mode: 'local' as const } }
+  let device = { unitId: 'device', unitSecret: 'fixture' }
+  const memberAuthority = { origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    unitId: 'device', credential: async () => device }
+  const ticket = 'a'.repeat(64)
+  try {
+    await writeFile(join(root, 'index.html'), '<html></html>')
+    await expect(startBasicUnit({ ...config, workspace: undefined }, { memberAuthority })).rejects.toThrow('local Unit')
+    const legacy = await startBasicUnit(config)
+    try { expect(legacy.resolveMember).toBeUndefined() } finally { await legacy.close() }
+    const host = await startBasicUnit(config, { memberAuthority })
+    const resolve = host.resolveMember!
+    try {
+      expect(await resolve('invalid', 'alice', 'read')).toBeNull()
+      expect(await resolve(ticket, 'Alice', 'read')).toBeNull()
+      expect(seen).toEqual([])
+      expect(await resolve(ticket, 'alice', 'read')).toEqual({ userId: 'alice', access: 'read' })
+      expect(seen).toEqual([['POST', '/api/units/device/member-identity', 'fixture', undefined, { ticket }]])
+      const supplied: string[] = []
+      const make = (userId: string, exp = Math.ceil(Date.now()/1000) + 120) =>
+        'a.' + Buffer.from(JSON.stringify({ userId, unit: 'device', exp, scope: 'model-ticket', aud: 'forsion:model-ticket', memberSession: 's' })).toString('base64url') + '.b'
+      const valid = make('alice')
+      for (const modelTicket of ['broken', make('bob'), make('alice', 1)]) {
+        reply = Object.assign({}, identity, { modelTicket, access: 'write' })
+        await resolve(ticket, 'alice', 'write', undefined, value => supplied.push(value))
+      }
+      reply = Object.assign({}, identity, { modelTicket: valid, access: 'write' })
+      expect(await resolve(ticket, 'alice', 'write', undefined, value => supplied.push(value))).toEqual({ userId: 'alice', access: 'write' })
+      expect(await resolve(ticket, 'bob', 'write', undefined, value => supplied.push(value))).toBeNull()
+      reply = Object.assign({}, identity, { modelTicket: 'read' })
+      await resolve(ticket, 'alice', 'read', undefined, value => supplied.push(value))
+      expect(supplied).toEqual([valid])
+      reply = identity
+      status = 401
+      expect(await resolve(ticket, 'alice', 'read')).toBeNull()
+      status = 403
+      expect(await resolve(ticket, 'alice', 'read')).toBeNull()
+      status = 503
+      await expect(resolve(ticket, 'alice', 'read')).rejects.toBeInstanceOf(RemoteAccountUnavailable)
+      status = 200
+      expect(await resolve(ticket, 'alice', 'write')).toBeNull()
+      for (const mismatch of [{ userId: 'bob' }, { unit: 'other' }, { version: 2 }, { access: 'write' }]) {
+        reply = { ...identity, ...mismatch }
+        expect(await resolve(ticket, 'alice', 'read')).toBeNull()
+      }
+      device = { unitId: 'other', unitSecret: 'other' }
+      await expect(resolve(ticket, 'alice', 'read')).rejects.toBeInstanceOf(RemoteAccountUnavailable)
+      expect(seen).toHaveLength(15)
+    } finally { await host.close() }
+    await expect(resolve(ticket, 'alice', 'read')).rejects.toMatchObject({ name: 'AbortError' })
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('refuses untrusted origins and malformed device paths before sending anything', () => {
+  const options = { origin: 'http://example.org', unitId: 'device', credential: async () => null }
+  expect(() => createMemberResolver(options)).toThrow('HTTPS')
+  expect(() => createMemberResolver({ ...options, origin: 'https://example.org', unitId: '../other' })).toThrow()
+})
+
+it('cancels a pending device read even when the credential adapter ignores cancellation', async () => {
+  const controller = new AbortController()
+  const resolve = createMemberResolver({
+    origin: 'https://example.org', unitId: 'device',
+    credential: async () => {
+      controller.abort()
+      return new Promise<null>(() => {})
+    },
+  })
+  await expect(resolve('a'.repeat(64), 'alice', 'read', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+})
+
+it('lists only live, approved member spaces and never falls back to the owner preference', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'unit-spaces-'))
+  const unitId = 'device'
+  const server = createServer((req, res) => {
+    req.resume()
+    res.end(JSON.stringify({ version: 1, unit: unitId, userId: 'alice', access: 'read' }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    await writeFile(join(root, 'index.html'), '<html></html>')
+    const plugins = []
+    for (const id of ['notes', 'pages', 'reader', 'owner', 'hidden']) {
+      const path = join(root, id)
+      const requires = id === 'notes' ? { entitlement: 'notes' } : id === 'pages' ? ['notes'] : id === 'reader' ? ['pages'] : []
+      await mkdir(join(path, 'spaces', id), { recursive: true })
+      await writeFile(join(path, 'main.js'), 'ctx.registerView({id:"v"})')
+      await writeFile(join(path, 'manifest.json'), JSON.stringify({ id, version: '1.0.0', apiVersion: 1, main: 'main.js', requires }))
+      await writeFile(join(path, 'spaces', id, 'space.json'), JSON.stringify({ id, name: 'private label' }))
+      plugins.push({ path, publish: id !== 'hidden' })
+    }
+    let available = true
+    let entitlements = ['notes']
+    let preferredSpace: string | null | undefined
+    const packages = ['notes', 'pages', 'reader', 'hidden'].map(id => ({ id, version: '1.0.0', spaceIds: [id], entitlement: id === 'notes' ? 'notes' : undefined }))
+    const host = await startBasicUnit({
+      instanceId: 'local', name: 'Test', version: '3.0.0', port: 0, basePath: '/web/', defaultSpace: 'owner',
+      webDist: root, dataDir: join(root, 'data'), plugins, workspace: { mode: 'local' },
+    }, {
+      memberAuthority: { origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+        unitId, credential: async () => ({ unitId, unitSecret: 'fixture' }) },
+      memberSpaces: (unit, user) => {
+        expect([unit, user]).toEqual([unitId, 'alice'])
+        return available ? { packages, entitlements, defaultSpace: 'notes', preferredSpace } : null
+      },
+    })
+    try {
+      const read = (requested?: string) => host.readMemberSpaces!('a'.repeat(64), 'alice', requested)
+      expect(await host.readMemberSpaces!('b'.repeat(64), 'bob')).toBeNull()
+      const catalog = (user: string, internal = true) => fetch('http://127.0.0.1:' + host.port + '/unit/member-catalog', {
+        method: 'POST', headers: internal ? { 'x-unit-internal': host.internalSecret } : {},
+        body: JSON.stringify({ ticket: 'a'.repeat(64), user, requested: 'pages' }),
+      })
+      expect((await catalog('alice', false)).ok).toBe(false)
+      expect((await catalog('bob')).status).toBe(403)
+      expect(await (await catalog('alice')).json()).toMatchObject({ activeSpace: 'pages' })
+      const initial = await read()
+      expect(initial?.spaces.map(s => s.id)).toEqual(['notes', 'pages', 'reader'])
+      expect(initial?.activeSpace).toBe('notes')
+      expect(JSON.stringify(initial)).not.toContain('private label')
+      preferredSpace = 'reader'
+      expect((await read())?.activeSpace).toBe('reader')
+      expect((await read('pages'))?.activeSpace).toBe('pages')
+      expect(await read('owner')).toMatchObject({ activeSpace: null, unavailable: true })
+      preferredSpace = null
+      expect(await read()).toMatchObject({ activeSpace: null, unavailable: false })
+      entitlements = []
+      expect((await read())?.spaces).toEqual([])
+      entitlements = ['notes']
+      packages[0].version = '0.9.0'
+      expect((await read())?.spaces).toEqual([])
+      packages[0].version = '1.0.0'
+      packages[0].spaceIds = []
+      expect((await read())?.spaces).toEqual([])
+      packages[0].spaceIds = ['notes']
+      packages[0].entitlement = undefined
+      expect((await read())?.spaces).toEqual([])
+      packages[0].entitlement = 'notes'
+      await host.disable('reader')
+      expect((await read())?.spaces.map(s => s.id)).toEqual(['notes', 'pages'])
+      available = false
+      expect((await catalog('alice')).status).toBe(503)
+      await expect(read()).rejects.toThrow('policy unavailable')
+    } finally { await host.close() }
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('withholds a same-version replacement that added a Space until approved', () => {
+  const pack = { root: '', manifest: { id: 'notes', apiVersion: 1, version: '1.0.0' },
+    spaces: [], spaceIds: new Set(['notes']) }
+  const policy = { packages: [{ id: 'notes', version: '1.0.0', spaceIds: ['notes'] }], entitlements: [] }
+  expect(memberSpaces([pack], policy).spaces).toHaveLength(1)
+  pack.spaceIds.add('extra')
+  expect(memberSpaces([pack], policy).spaces).toEqual([])
+  policy.packages[0].spaceIds.push('extra')
+  expect(memberSpaces([pack], policy).spaces.map(s => s.id)).toEqual(['notes', 'extra'])
+})
+
+it('opts in only for the configured device and a separate multi-account runtime', async () => {
+  const { memberRuntime } = await import('../../unit/memberRuntime')
+  expect(await memberRuntime(undefined, 'local')).toEqual({})
+  const dir = await mkdtemp(join(tmpdir(), 'member-runtime-'))
+  const credentialFile = join(dir, 'credential.json')
+  const file = join(dir, 'host.json')
+  let multi = false
+  const calls: unknown[] = []
+  const server = createServer((req, res) => {
+    if (!multi || req.headers.authorization !== 'Bearer ' + 'fixture'.repeat(4)) { res.writeHead(404).end(); return }
+    if (req.url === '/_member/health') { res.end(JSON.stringify({ mode: 'multi-account' })); return }
+    calls.push([req.method, req.url, req.headers['x-forsion-user']])
+    res.end('{}')
+  })
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    await writeFile(credentialFile, JSON.stringify({ unitId: 'device', unitSecret: 'fixture' }))
+    await writeFile(file, JSON.stringify({ instanceId: 'local', unitId: 'device', credentialFile,
+      origin: 'https://example.org', engine: { port: (server.address() as AddressInfo).port, token: 'fixture'.repeat(4) },
+      members: { alice: { packages: [], entitlements: [] } } }), { mode: 0o600 })
+    await expect(memberRuntime(file, 'other')).rejects.toThrow('host')
+    await expect(memberRuntime(file, 'local')).rejects.toThrow('unavailable')
+    multi = true
+    const runtime = await memberRuntime(file, 'local')
+    expect(runtime.memberSpaces!('device', 'bob')).toBeNull()
+    expect(runtime.memberSpaces!('device', 'alice')).toMatchObject({ packages: [] })
+    const signal = new AbortController().signal
+    await (await runtime.memberEngine!('alice', '/agent/models?app_id=tangu', signal)).json()
+    multi = false
+    expect((await runtime.memberEngine!('alice', '/agent/runs', signal, {})).status).toBe(404)
+    expect(calls).toEqual([['GET', '/_member/agent/models?app_id=tangu', 'alice']])
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('isolates device member data, rejects stale or revoked saves and never resets an unreadable record', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'member-records-'))
+  const open = (unit: string) => memberData(dir, unit, async ticket => ticket === 'expired' ? null :
+    { spaces: [{ id: 'notes', plugin: 'example' }] }, () => undefined)
+  const signal = new AbortController().signal
+  const read = { ticket: 'read', user: 'alice', channel: 'preferences.get', args: [] }
+  const device = open('one')
+  try {
+    await expect(assertMemberWorkspace(dir, join(dir, 'accounts'))).rejects.toThrow()
+    const first = await device(read, signal)
+    expect(first.body).toMatchObject({ exists: false, result: {} })
+    const save = { ...read, channel: 'preferences.patch', commit: 'fresh', ticket: 'write',
+      revision: (first.body as any).revision, args: [{ notesDailyFolder: 'Weekly', token: 'never' }] }
+    const pair = await Promise.all([device(save, signal), device(save, signal)])
+    expect(pair.map(x => x.status)).toEqual([200, 409])
+    const confirmed = await open('one')(read, signal)
+    expect((confirmed.body as any).result).toEqual({ notesDailyFolder: 'Weekly' })
+    expect((await device({ ...read, user: 'bob' }, signal)).body).toMatchObject({ exists: false })
+    expect((await open('two')(read, signal)).body).toMatchObject({ exists: false })
+    const clear = { ...save, revision: (confirmed.body as any).revision, args: [{ notesDailyFolder: '' }] }
+    expect((await device({ ...clear, commit: 'expired' }, signal)).status).toBe(403)
+    expect(await device(read, signal)).toEqual(confirmed)
+    expect((await device(clear, signal)).status).toBe(200)
+    expect((await open('one')(read, signal)).body).toMatchObject({ exists: true, result: { notesDailyFolder: '' } })
+    expect((await device({ ...read, channel: 'unknown' }, signal)).status).toBe(400)
+    expect((await device({ ...read, channel: IPC.pluginDataRead, args: ['other'] }, signal)).status).toBe(403)
+    const root = join(dir, 'accounts', 'members')
+    const memberDir = join(root, (await readdir(root))[0])
+    const file = join(memberDir, 'preferences.json')
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ notesDailyFolder: '' })
+    for (const channel of [IPC.savePage, IPC.renamePage, IPC.dbWriteCas]) {
+      expect((await device({ ...save, channel }, signal)).status).toBe(400)
+    }
+    const plugin = { ...read, channel: IPC.pluginDataRead, args: ['example'] }
+    const initial = await device(plugin, signal)
+    const store = { ...save, channel: IPC.pluginDataWrite, revision: (initial.body as any).revision }
+    expect((await device({ ...store, args: ['example', '{'] }, signal)).status).toBe(400)
+    expect((await device({ ...store, args: ['example', '{}'] }, signal)).status).toBe(200)
+    const pluginName = (await readdir(memberDir)).find(n => n !== 'preferences.json')!
+    const pluginFile = join(memberDir, pluginName)
+    await writeFile(pluginFile, JSON.stringify('{'))
+    await expect(device(plugin, signal)).rejects.toThrow()
+    await expect(device({ ...store, args: ['example', '{}'] }, signal)).rejects.toThrow()
+    expect(await readFile(pluginFile, 'utf8')).toBe(JSON.stringify('{'))
+    await writeFile(file, '{')
+    await expect(device(save, signal)).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe('{')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('projects published member adapters and exact packaged UI without a host package list', async () => {
+  const { projectWebCatalog, unitProduct } = await import('../shared/unitProduct')
+  const native = (id: 'tangu' | 'automation') => ({ root: '', spaces: [], spaceIds: new Set([id]),
+    manifest: { id, version: '2.0.0', apiVersion: 1, frontend: { features: [id] } } })
+  const extra = { root: '', spaces: [], spaceIds: new Set(['reader']), entitlement: 'read',
+    manifest: { id: 'addon', version: '3.0.0', apiVersion: 1, requires: ['tangu'] } }
+  const packs = [native('tangu'), native('automation'), extra]
+  const policy = { packages: 'published' as const, entitlements: ['read'], defaultSpace: 'reader' }
+  const imitation = { ...extra, manifest: { id: 'tangu', version: '2.0.0', apiVersion: 1 }, spaceIds: new Set(['tangu']) }
+  expect(memberSpaces([imitation], policy, undefined, ['engine']).spaces).toEqual([])
+  const live = (config = policy as typeof policy & { preferredSpace?: string | null }) =>
+    ({ ...memberSpaces(packs, config, undefined, ['engine']), memberEngine: true })
+  expect(memberSpaces(packs, policy).spaces).toEqual([])
+  const catalog = live()
+  expect(catalog.spaces.map(s => s.id)).toEqual(['tangu', 'reader'])
+  const bundle = { plugin: { id: 'addon', version: '3.0.0', packagedSetup() {} },
+    spaces: [{ slug: 'reader', plugin: 'addon', json: '{"id":"reader"}' }] }
+  const projected = projectWebCatalog(catalog, [bundle])
+  expect(projected.product).toEqual(unitProduct([{ ids: ['tangu'], features: ['tangu'] }, { ids: ['reader'] }], 'reader'))
+  expect(projected.plugins).toEqual([bundle.plugin])
+  expect(memberSpaces([extra], policy).spaces).toEqual([])
+  expect(memberSpaces(packs, { ...policy, entitlements: [] }, undefined, ['engine']).spaces.map(s => s.id)).toEqual(['tangu'])
+  expect(memberSpaces(packs, { ...policy, packages: [] }, undefined, ['engine']).spaces).toEqual([])
+  expect(projectWebCatalog(live({ ...policy, preferredSpace: null }), [bundle]).product)
+    .toMatchObject({ defaultSpace: 'home', spaces: ['home'] })
+  expect(() => projectWebCatalog({ spaces: [], activeSpace: null }, [])).toThrow()
+  extra.manifest.version = '4.0.0'
+  expect(projectWebCatalog(live(), [bundle])).toMatchObject({
+    plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
+  })
+  expect(() => projectWebCatalog(live(), [bundle], 'reader')).toThrow()
+  bundle.plugin.version = '4.0.0'
+  expect(projectWebCatalog(live(), [bundle]).plugins).toHaveLength(1)
+  extra.spaceIds.add('unreviewed')
+  expect(projectWebCatalog(live(), [{ ...bundle, spaces: [...bundle.spaces, ...bundle.spaces] }]).plugins).toEqual([])
+  expect(projectWebCatalog(live(), [bundle])).toMatchObject({
+    plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
+  })
+  expect(() => projectWebCatalog(live(), [bundle], 'reader')).toThrow()
+})
+
+it('requires the native service for every projected feature, including automation', async () => {
+  const { canServeFeature } = await import('../shared/nativeFeatures')
+  const { projectWebCatalog } = await import('../shared/unitProduct')
+  expect(canServeFeature('automation', ['engine'])).toBe(false)
+  expect(canServeFeature('automation', ['engine', 'scheduler'])).toBe(true)
+  const empty = { spaces: [], activeSpace: null }
+  expect(projectWebCatalog(empty, [], undefined, { market: true })).toMatchObject({
+    plugins: [], spaces: [], product: { spaces: ['home'], defaultSpace: 'home', market: true, agentBackend: false },
+  })
+  expect(() => projectWebCatalog(empty, [], 'tangu', { market: true })).toThrow()
+  const spaces = ['tangu', 'amadeus', 'calendar', 'automation', 'public'].map(id => ({ id, plugin: id, version: '1' }))
+  const catalog = { spaces, activeSpace: 'tangu', memberNotes: true, memberEngine: false }
+  expect(projectWebCatalog(catalog, []).product).toMatchObject({
+    defaultSpace: 'home', nativeFeatures: ['amadeus', 'calendar'], agentBackend: false,
+  })
+  expect(projectWebCatalog({ ...catalog, memberEngine: true }, []).product.nativeFeatures)
+    .toEqual(['tangu', 'amadeus', 'calendar'])
+})
+
+it('persists only rule references and rechecks live policy and original membership on every wake', async () => {
+  const { accountScheduler } = await import('../../unit/accountScheduler')
+  const { remoteScheduleGrant } = await import('../../unit/remoteAccount')
+  const root = await mkdtemp(join(tmpdir(), 'unit-member-'))
+  const calls: unknown[] = []
+  let admitted = true, active = false
+  const stamp = 'd'.repeat(64)
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const ref = JSON.parse(body)
+    res.writeHead(active && ref.user === 'alice' && ref.stamp === stamp ? 204 : 403).end()
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const open = (stop: AbortController) => accountScheduler(root, 'device', stop.signal, remoteScheduleGrant({
+    unitId: 'device', origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    credential: async () => ({ unitId: 'device', unitSecret: 'test' }),
+  }), () => admitted, async (user, token) => {
+    calls.push([user, token])
+    return Response.json({ ok: true })
+  })
+  const a = new AbortController(), b = new AbortController()
+  try {
+    const first = open(a)
+    await first.save('alice', stamp, async () => Response.json({ ok: true }))
+    await first.tick()
+    a.abort()
+    const next = open(b)
+    active = true
+    admitted = false
+    await next.tick()
+    expect(calls).toEqual([])
+    admitted = true
+    await next.tick()
+    await next.save('alice', 'c'.repeat(64), async () => Response.json({ ok: true }))
+    await next.tick()
+    expect(calls).toEqual([['alice', stamp], ['alice', stamp]])
+  } finally {
+    a.abort(); b.abort(); server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('requires a fresh operator grant and exact staged bytes before changing a shared package', async () => {
+  const { memberMarket } = await import('../../unit/memberMarket')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const dir = await mkdtemp(join(tmpdir(), 'unit-market-'))
+  const keys = testKeyPair()
+  try {
+    const source = join(dir, 'fixture')
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: 'clock', version: '2.0.0', apiVersion: 1, backend: { apiVersion: 1, main: 'main.js' } }))
+    await writeFile(join(source, 'main.js'), 'export default () => ({})')
+    await signDir(source, keys.privateKey)
+    const staged = await stageRelease(dir, source, '2.15.0')
+    let version = '1.0.0'
+    const { createManagement } = await import('../../unit/management')
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [{ id: 'clock', version, state: 'active', requires: [] }] }),
+      execute: async (command, commit) => {
+        expect(command.action).toBe('update')
+        await commit()
+        version = '2.0.0'
+      } })
+    const market = memberMarket({ releases: management.releases,
+      items: { time: { plugin: 'clock', digests: { '2.0.0': staged.sha256 } } }, installed: () => version, available: () => true,
+      authorize: async ticket => ticket === 'operator',
+    })
+    const apply = (commit: string, previous = '1.0.0') => market('market.apply',
+      ['time', 'clock', '2.0.0', staged.releaseId, previous], 'alice', 'operator', commit, new AbortController().signal)
+    const alternate = join(dir, 'other')
+    await mkdir(alternate)
+    await writeFile(join(alternate, 'manifest.json'), await readFile(join(source, 'manifest.json')))
+    await writeFile(join(alternate, 'main.js'), 'export default () => ({ different: true })')
+    await signDir(alternate, keys.privateKey)
+    const other = await stageRelease(dir, alternate, '2.15.0')
+    await expect(market('market.apply', ['time', 'clock', '2.0.0', other.releaseId, '1.0.0'],
+      'alice', 'operator', 'operator', new AbortController().signal)).rejects.toThrow('Stale')
+    await expect(apply('demoted')).rejects.toThrow('permission changed')
+    await expect(apply('operator', '0.9.0')).rejects.toThrow('Stale')
+    expect(version).toBe('1.0.0')
+    await apply('operator')
+    expect(version).toBe('2.0.0')
+    const log = JSON.parse(await readFile(join(dir, 'management-jobs.json'), 'utf8'))
+    expect(log.map((job: { state: string }) => job.state)).toEqual(['failed', 'succeeded'])
+    await expect(apply('operator', version)).rejects.toThrow('Stale')
+    version = '1.0.0'
+    const inspected = await management.releases.inspect(staged.releaseId, 'clock')
+    await writeFile(join(dir, 'releases', staged.releaseId, 'package', 'main.js'), 'changed')
+    let committed = false
+    await expect(management.releases.apply('alice', inspected, version, new AbortController().signal,
+      async () => { committed = true })).rejects.toThrow()
+    expect(committed).toBe(false)
+    const failed = JSON.parse(await readFile(join(dir, 'management-jobs.json'), 'utf8')).at(-1)
+    expect(failed).toMatchObject({ phase: 'verifying-release', state: 'failed' })
+    await expect(apply('operator')).rejects.toThrow()
+    expect(version).toBe('1.0.0')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})

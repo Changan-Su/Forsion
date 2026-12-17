@@ -238,12 +238,34 @@ export async function snapshotBeforeWrite(
 
 const hashOf = (b: Buffer): string => createHash('sha1').update(b).digest('hex');
 
+/** wx proves absence at creation. Publish the tombstone and writer's hash together,
+ * never a speculative deletion or the contents of a later user save. */
+export async function recordExclusiveCreate(sessionId: string, runId: string, abs: string, text: string): Promise<void> {
+  if (!sessionId || !runId || !path.isAbsolute(abs)) return;
+  const postHash = hashOf(Buffer.from(text, 'utf8'));
+  await serialize(sessionId, async () => {
+    const m: CpManifest = (await readManifest(sessionId, runId)) ??
+      { runId, at: Date.now(), order: await nextCheckpointOrder(sessionId), entries: [], next: 0 };
+    const previous = m.entries.find(e => e.path === abs);
+    if (previous) {
+      // Preserve the first pre-image if this run already touched the path.
+      previous.postHash = postHash;
+      delete previous.postAbsent;
+      delete previous.postUnknown;
+    } else {
+      m.entries.push({ path: abs, kind: 'created', postHash });
+    }
+    await writeManifest(sessionId, m);
+    if (!previous) await prune(sessionId);
+  });
+}
+
 /**
  * 工具**写成功之后**:给本 run 里写到的条目补写后状态(postHash / postAbsent)。
  * 有了它,恢复才分得清「删掉 agent 建的文件」(该删)与「删掉用户后来改过的文件」(不该删);
  * modified 条目的指纹供 editedLater / keepEdited 认「agent 写完之后又被人改过」。
  */
-export async function recordPostWrite(sessionId: string, runId: string, absPaths: string[]): Promise<void> {
+export async function recordPostWrite(sessionId: string, runId: string, absPaths: string[], committed?: { path: string; text: string }): Promise<void> {
   const paths = new Set(absPaths.filter((p) => p && path.isAbsolute(p)));
   if (!sessionId || !runId || !paths.size) return;
   await serialize(sessionId, async () => {
@@ -259,6 +281,15 @@ export async function recordPostWrite(sessionId: string, runId: string, absPaths
     };
     for (const e of m.entries) {
       if (!paths.has(e.path)) continue;
+      // An editor can save after the native column lock is released but before this queue
+      // runs. Never attribute that later save to the agent, even when the file was deleted.
+      if (committed?.path === e.path) {
+        e.postHash = hashOf(Buffer.from(committed.text, 'utf8'));
+        delete e.postAbsent;
+        delete e.postUnknown;
+        changed = true;
+        continue;
+      }
       // ⚠️ 每次写成功都刷新(**不能**见 postHash 就跳过):同一个 run 里「先 write_file 建、
       // 再 edit_file 改」是编码任务的常态,只记第一次的话回退会把 agent 自己的第二次改动
       // 误判成「用户改过」→ 该删的没删,还倒打一耙。

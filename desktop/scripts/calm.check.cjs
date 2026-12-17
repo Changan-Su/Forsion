@@ -8,7 +8,7 @@
 //   --baseline 只打印当前产物的度量(改 CSS 前后各跑一遍对数用),不断言
 //   --nc       负对照:启动前把三个开关都存成关,量「开着」的那几组必须红 —— 红了退出码才是 0
 //   --light    浅色下跑一遍(淡出的数与恢复都一样要成立)
-//   --lang=…   换一套设计语言跑(缺省 genesis-2;出厂缺省语言是 lovable,两套都要绿)
+//   --lang=…   换一套设计语言跑(缺省 genesis-2 = 12-12 起的出厂缺省语言;Genesis = lovable 仍可选,也要绿)
 // 截图落 SHOT_DIR(缺省系统临时目录),断言管数、观感自己看(DESIGN §8)。
 const fs = require('fs')
 const path = require('path')

@@ -5,6 +5,7 @@
  * 提示段级——Conversation Contract 按 D11 两形态分裁、chat 指引不提硬拒工具、「引擎直注段提到的工具 ∈ 常驻集」;
  * loop 级——preset 写一次进 chat_sessions.agent_config、跑过一轮后锁定(run 带别的值只警告不切)、空白会话跟 run。
  */
+import { ARIOSO_SYSTEM_PROMPT } from '../src/agents/personaPrompts.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -250,8 +251,7 @@ describe('提示段级:Conversation Contract 与一致性', () => {
   });
 
   it('§3.8 一致性:引擎直注段提到的每个工具 ∈ 常驻集;记忆操作与按需历史搜索必须可达', () => {
-    // 契约段里「不可达工具不适用」那一行刻意点名 remember/log_event/apply_patch/view_image(creview 09-07 E7 + 二轮 #1/#3:
-    // 默认人格明文要求调前两个,工具描述提到后两个);它必须住在引擎直注的契约段(profile 的 promptGuidance 覆盖不掉、且在人格之后),
+    // 无工具视图的兼容契约明确点名 apply_patch/view_image。实际 run 按本轮工具面覆盖人格要求(见 loop 用例)。
     // 判据:该行必须同时说 not available;其余直注文本提到的每个工具 ∈ 常驻集。
     const contract = chatContractSection({ pyExec: true, workspace: true });
     const overrides = contract.split('\n').filter((l) => l.includes('not available'));
@@ -266,8 +266,7 @@ describe('提示段级:Conversation Contract 与一致性', () => {
     for (const sec of direct) {
       for (const n of mentionedTools(sec)) expect(CHAT_PRESET_RESIDENT.has(n), `直注段提到了非常驻工具 ${n}`).toBe(true);
     }
-    // 记忆指引(可被 profile 覆盖的 guidance)只准提 deferred 的 search_sessions,绝不提 remember/log_event/read_log 工具名
-    // (自然语的 "do you remember" 不算);覆盖句不住这里(二轮 #1:promptGuidance 整段替换会把它丢掉)。
+    // 记忆指引只准提常驻或可加载的工具。覆盖句不住这里，避免被 profile 的 promptGuidance 整段替换。
     expect(CHAT_MEMORY_GUIDANCE).not.toContain('not available');
     for (const n of mentionedTools(CHAT_MEMORY_GUIDANCE)) {
       expect(CHAT_PRESET_RESIDENT.has(n) || CHAT_PRESET_DEFERRED.has(n), `记忆指引提到了 chat 够不到的 ${n}`).toBe(true);
@@ -357,12 +356,21 @@ describe('loop 级:preset 是会话事实(空白会话锁,替换 D9)', () => {
     expect(lastSystem()).toContain('## Conversation Contract');
     expect(lastSystem()).not.toContain(PERSISTENCE_SECTION.split('\n')[0]);
     expect(lastSystem().split('\n').filter((l) => l.includes('apply_patch')).every((l) => l.includes('not available'))).toBe(true); // 只准出现在覆盖句里
-    // 默认人格保留(persona:'keep'),其 systemPrompt 明文要求调 remember/log_event → 记忆指引里的「不适用」句必须在人格之后压过它
+    // 人格里的用工具要求不能扩张权限。契约必须在人格之后，且在可被 profile 替换的记忆指引之前。
     const sys = lastSystem();
-    const personaAt = sys.indexOf("the user's default assistant in Forsion");
-    const overrideAt = sys.indexOf('do not apply in this conversation');
+    const personaAt = sys.indexOf(ARIOSO_SYSTEM_PROMPT.trim());
+    const personaToolAt = sys.indexOf('Use available skills and tools within permissions');
+    const contractAt = sys.indexOf('## Conversation Contract');
+    const overrideAt = sys.indexOf('Use only tools listed for this conversation, even if other instructions mention more.');
     expect(personaAt).toBeGreaterThan(-1);
-    expect(overrideAt).toBeGreaterThan(personaAt);
+    expect(personaToolAt).toBeGreaterThan(personaAt);
+    expect(contractAt).toBeGreaterThan(personaToolAt);
+    expect(overrideAt).toBeGreaterThan(contractAt);
+    expect(sys.indexOf(CHAT_MEMORY_GUIDANCE)).toBeGreaterThan(overrideAt);
+    expect(lastTools()).not.toContain('log_event');
+    expect(lastTools()).toContain('load_tools');
+    expect(sys).toContain('\n- log_event: ');
+    expect(sys).not.toContain('\n- apply_patch: ');
     // creview E1:chat 会话(存值已锁)绝不委托外部引擎——run 不带 preset 也算
     expect(await chatPresetLocked('S', {})).toBe(true);
     expect(await chatPresetLocked('S', { preset: 'coding' })).toBe(true);

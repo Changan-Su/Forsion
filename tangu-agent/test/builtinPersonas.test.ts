@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { utimesSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
@@ -34,10 +34,10 @@ async function restart() {
 }
 
 describe('built-in roster and non-destructive upgrades', () => {
-  it('seeds exactly five agents in order, four portraits, and keeps Arioso as default', async () => {
+  it('seeds exactly four agents in order, four portraits, and keeps Arioso as default', async () => {
     const agents = await registry.listAgents();
-    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
-    expect(agents.map((a) => a.name)).toEqual(['Arioso', 'Aria', 'Recita', 'Coding', 'Muse']);
+    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
+    expect(agents.map((a) => a.name)).toEqual(['Arioso', 'Aria', 'Recita', 'Muse']);
     expect(registry.readAgentsMeta().defaultSlug).toBe('xyra');
     for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
       const avatar = await registry.readAgentAvatar(slug);
@@ -59,7 +59,7 @@ describe('built-in roster and non-destructive upgrades', () => {
     mkdirSync(join(dir, 'LOG'));
     writeFileSync(join(dir, 'LOG', '2026-09-01.md'), 'Keep this log');
     const agents = await registry.listAgents();
-    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
+    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
     const arioso = agents[0];
     expect(arioso.systemPrompt).toContain('quiet sensitivity');
     expect(arioso.soul).toContain('A steady presence');
@@ -78,7 +78,7 @@ describe('built-in roster and non-destructive upgrades', () => {
     writeFileSync(join(home, 'agents', '.meta.json'), JSON.stringify({ order: ['code-reviewer', 'aria'], defaultSlug: 'code-reviewer' }));
     const agents = await registry.listAgents();
     expect(agents.find((a) => a.slug === 'xyra')).toMatchObject({ name: 'My companion', systemPrompt: 'My instructions', soul: '# My persona' });
-    expect(agents.map((a) => a.slug).sort()).toEqual(['aria', 'coding', 'muse', 'recita', 'xyra']);
+    expect(agents.map((a) => a.slug).sort()).toEqual(['aria', 'muse', 'recita', 'xyra']);
     expect(registry.readAgentsMeta()).toEqual({ order: ['aria'], defaultSlug: 'xyra' });
     expect(await registry.writeAgentsMeta({ defaultSlug: 'general-assistant', order: ['writing-polish', 'recita'] }))
       .toEqual({ order: ['recita'], defaultSlug: 'xyra' });
@@ -113,6 +113,22 @@ describe('built-in roster and non-destructive upgrades', () => {
     expect(await registry.readAgentAvatar('recita')).toBeNull();
     expect((await registry.getAgent('recita'))?.avatar).toBe('avatar.png');
     expect(existsSync(join(home, 'agents', 'recita', '.avatar-removed'))).toBe(false);
+  });
+
+  it('shows a default on untouched legacy Muse scaffolds without rewriting them', async () => {
+    await registry.listAgents();
+    const dir = join(home, 'agents', 'muse');
+    const file = join(dir, 'config.toml');
+    const original = readFileSync(file, 'utf8').replace(/^avatar = .*\n/m, '');
+    writeFileSync(file, original);
+    const seeded = new Date(Date.now() - 60000);
+    utimesSync(file, seeded, seeded);
+    await restart();
+    expect((await registry.readAgentAvatar('muse'))?.mimeType).toBe('image/webp');
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    writeFileSync(join(dir, '.avatar-removed'), 'removed');
+    await restart();
+    expect(await registry.readAgentAvatar('muse')).toBeNull();
   });
 
   it('leaves a blank avatar on existing agents, including Muse on installations that did not record deletion', async () => {

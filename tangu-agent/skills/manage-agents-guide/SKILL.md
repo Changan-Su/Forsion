@@ -45,7 +45,7 @@ Agent 也可能来自**插件捆绑包(bundle)播种**:安装带 `agents/` 子�
 
 **名字**:每个 agent 可以有中文名和英文名(`name_zh` / `name_en`,界面按语言显示,模型也按 Identity 里写的用)。用户要两个名字就两个都传;只传 `name` 时它进中文名。英文名不能有汉字。**只有中文名时必须给 `slug`**(不转拼音)。
 
-**创建**(`name` 与 `system_prompt` 必填;**`slug` 请总是显式给**(小写字母数字与连字符);其余可省):
+**Create** requires system_prompt. Omit names and slug for automatic naming unless the user specified them. Supply an ID for a Chinese-only name.
 ```json
 {
   "action": "create",
@@ -102,7 +102,7 @@ Agent 也可能来自**插件捆绑包(bundle)播种**:安装带 `agents/` 子�
    会话在项目里时 `remember` 多一个 `scope`:只在这个项目成立的记 `"project"`(同项目的 agent 共用,不进 MEMORY.md),到哪都成立的记 `"agent"`。
 8. **四层各就各位,别互相串**:`developer_instructions`(用户定的职责)/ SOUL.md(用户定的人格)/ MEMORY.md(记住的事实,以及用户的纠正与要求)
    / HARNESS.md(agent 自己摸索出来的工作方法)。用户说「你以后别再这样了」→ 这是用户的纠正,归记忆,走 `remember`;
-   只有用户确实是要改某个 agent 的开发指令(职责 / 规则本身)时,才走 `manage_agent update`(用户主权;agent 改不了自己的开发指令,请用户去设置里改)。
+   内置 xyra、aria、recita、muse 的身份只读，要改时用新 ID 创建个人副本。只有用户确实是要改某个自建 agent 的开发指令(职责 / 规则本身)时,才走 `manage_agent update`(用户主权;agent 改不了自己的开发指令,请用户去设置里改)。
    **别写进进化记录**:`manage_harness` 只收 agent 自己总结出来的做法,用户说的话不算。一条只记一处,记进了记忆就别在进化记录里再写一遍。
    **成体系的可复用流程**(带步骤、可能带脚本)比进化记录条目更适合
    `manage_skill` 且传 `scope: "agent"` ——只在该 agent 激活时装载,不污染其他 agent。

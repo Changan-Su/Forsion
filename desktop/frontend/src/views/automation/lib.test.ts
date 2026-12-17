@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AutomationActionCatalogItem, MuseTriggerInfo, TriggerSourceInfo } from '../../types'
 import {
-  actionsText, condText, cooldownPayload, hasUnsupportedParts, initialCooldown, nextHeartbeatAt, noticeText, onlyDraftFrom, onlyDraftValid,
+  actionsText, condText, initialTimerDatetime, cooldownPayload, hasUnsupportedParts, initialCooldown, nextHeartbeatAt, noticeText, onlyDraftFrom, onlyDraftValid,
   onlyText, onlyToUpsert, stepsFrom, toSpec, triggerMenu, triggerToUpsert, WEEKDAYS, watchedColumnIds, whereDraftFrom, whereText, whereToUpsert,
 } from './lib'
 
@@ -238,5 +238,21 @@ describe('触发源目录与「只在」', () => {
     expect(noticeText(t, 'trigger:computer_history_off')).toBe('automation.notice.computerOff')
     expect(noticeText(t, 'trigger:source_missing')).toBe('automation.notice.sourceMissing')
     expect(noticeText(t, 'something else')).toBe('something else')
+  })
+})
+
+
+describe('editing a finished one-time rule', () => {
+  it.each([
+    ['Asia/Kathmandu', '2026-12-31T18:10:00Z', '2027-01-01T00:00'],
+    ['America/Los_Angeles', '2026-12-31T01:00:00Z', '2026-12-30T18:00'],
+    ['Europe/London', '2026-03-29T00:30:00Z', '2026-03-29T02:00'],
+    ['Europe/London', '2026-10-24T23:30:00Z', '2026-10-25T02:00'],
+    ['Invalid/Zone', '2026-12-31T01:00:00Z', ''],
+  ])('advances to the next unique full hour in %s at %s', (timeZone, now, expected) => {
+    const cond = { type: 'at' as const, datetime: '2025-01-01 07:15', timeZone }
+    expect(initialTimerDatetime(cond, true, Date.parse(now))).toBe(expected)
+    expect(initialTimerDatetime(cond, false, Date.parse(now))).toBe('2025-01-01T07:15')
+    expect(triggerToUpsert({ ...full, cond })).toMatchObject({ time_zone: timeZone })
   })
 })

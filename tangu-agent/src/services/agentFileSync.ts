@@ -17,6 +17,7 @@ import { migrateScheduleFile } from './agentSchedule.js';
 import { parseSyncShadow, type SyncShadowEntry } from '../contracts/agentSyncShadow.js';
 import { agentSlugLocalOnly, isReadableSettingsDb, isSettingsContentPath, logText, mergeAgentSyncContent, mergeSettingsDb, neverConflictCopy, serializeTombstones, SETTINGS_MAX_BYTES, type AgentMergeDeps } from '../contracts/agentSyncRules.js';
 import { AgentFileConflictError, type AgentFilesBrain, type AgentFileMeta, type AgentFileContent } from '../seams/cloudBrain.js';
+import { personaCloudHolds } from '../agents/personaCloud.js';
 import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncPermission, agentSyncIdentity, agentSyncScope, captureAgentSyncDefault, captureAgentSyncPermission, agentSyncOperationSignal, agentSyncConsentSignal, agentSyncDefaultSignal, pendingAgentRemovals, clearAgentRemoval, contentSyncOwnership } from './cloudSyncAccount.js';
 import { agentSyncDir, assertSyncPath, atomicSyncWrite, conflictCopyName, isConflictCopyPath, isSettingsPath, isWidgetDataPath, readSyncBytes, validSyncPath, validSyncSlug } from './agentSyncPaths.js';
 import { ledger } from './telemetryLedger.js';
@@ -258,7 +259,8 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
   const selected = onlySlug ? await getAgent(onlySlug) : null;
   const locals = onlySlug ? (selected ? [selected] : []) : await listAgents(); guard();
   // Muse、Historian 临时目录只在本机(contracts/agentSyncRules.ts,两套同步同一条边界):同意开着也不同步
-  const agents = locals.filter((a) => (!onlySlug || a.slug === onlySlug) && !agentSlugLocalOnly(a.slug) && agentSyncPermission(a.slug, scope).enabled);
+  const held = AGENT_SYNC_SEALED ? new Set<string>() : await personaCloudHolds();
+  const agents = locals.filter((a) => !held.has(a.slug) && (!onlySlug || a.slug === onlySlug) && !agentSlugLocalOnly(a.slug) && agentSyncPermission(a.slug, scope).enabled);
   agents.forEach((a) => watch(a.slug));
   // Existing unconsented local agents incur no network request, including the run hot path.
   if (onlySlug && existsSync(agentSyncDir(onlySlug)) && !agentSyncPermission(onlySlug, scope).enabled) return;
@@ -285,7 +287,7 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
   // 没删干净(断网、CAS 撞上别的设备刚写的一份)就留着记录,这一轮不拉它、不同步它,下次再来。
   const removing = new Set<string>();
   for (const slug of archived ? [] : pendingAgentRemovals(scope)) {
-    if (onlySlug && slug !== onlySlug) continue;
+    if (held.has(slug) || (onlySlug && slug !== onlySlug)) continue;
     try {
       for (const f of bySlug.get(slug) ?? []) {
         if (f.deleted || !validSyncPath(f.relPath)) continue;
@@ -296,7 +298,7 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
     } catch (e) { fail(result, e); guard(); removing.add(slug); known.add(slug); }
   }
   for (const [slug, files] of bySlug) {
-    if (archived || !validSyncSlug(slug) || agentSlugLocalOnly(slug) || (onlySlug && slug !== onlySlug) || known.has(slug)) continue;
+    if (archived || held.has(slug) || !validSyncSlug(slug) || agentSlugLocalOnly(slug) || (onlySlug && slug !== onlySlug) || known.has(slug)) continue;
     const dir = agentSyncDir(slug);
     // 11-05 Agent 逐个选:云端有、本机没有的 Agent 不再自动建出来开同步(原来 config.toml 带 cloud_sync = true 或账号总闸开着就建,
     // 等于一台设备的选择替所有设备做了;每个 Agent 的许可存在它自己的目录里,本机没有目录就不可能是这台选的)。
@@ -341,7 +343,7 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
     shared.push(captureAgentSyncPermission(agent.slug, scope, true, 'human'));
   }
   for (const [slug, bucket] of archived ? [] : buckets) {
-    if (removing.has(slug)) continue;
+    if (held.has(slug) || removing.has(slug)) continue;
     const check = (): void => { guard(); for (const consent of bucket.guards) consent(); agentSyncDir(slug); };
     check();
     await syncBucket(cloud, userId, slug, scope, bucket.cats, bySlug.get(slug) ?? [], { human, agentCalendar, widgetData }, signal, check, result);

@@ -1,20 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
-import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
-
-// Node does not expose renameat or directory sharing flags. Use the native
-// bridge shipped with the bundled engine, never a downloaded engine overlay.
-type Library = { func(signature: string): (...args: unknown[]) => number | bigint }
-function systemLibrary(): Library {
-  const load = createRequire(import.meta.url)
-  const app = process.versions.electron ? (load('electron') as typeof import('electron')).app : undefined
-  const root = !app ? '../../tangu-agent' : app.isPackaged
-    ? join(process.resourcesPath, 'tangu-server')
-    : join(app.getAppPath(), '..', 'tangu-agent')
-  const bridge = load(join(root, 'node_modules', 'koffi')) as { load(name: string | null): Library }
-  return bridge.load(process.platform === 'win32' ? 'kernel32.dll' : null)
-}
+import { systemLibrary, type Library } from './nativeFiles'
 
 type Verify = (directoryFd?: number) => void
 const changed = () => Error('settings_changed')

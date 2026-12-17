@@ -1,5 +1,5 @@
 /**
- * 内置插件「主页」= Home Space + `homepage` 一个视图。参照旧 `apps/Archived/Forsion-Desktop` 的桌面首页
+ * 内置插件「主页」= Home Space、主页和原生工作区左栏。参照旧 `apps/Archived/Forsion-Desktop` 的桌面首页
  * (壁纸 + 大时钟 + AI 输入区 + 底部 Dock)在 LCL 引擎里重写;旧版 Dock 上管的那排「app」,
  * 在 Genesis 里对应的概念就是 **Space**,所以坞直接列 spaceRegistry,不另存一份图标表。
  *
@@ -18,8 +18,9 @@
  * 视图走 lazyRetry:本模块被 builtins/index 静态引,而 index 要能在 node 单测里导入
  * (HomepageView 里的 useApp / engine store 在 node 里活不下来)。
  */
+import { installHomeCards } from './homeCards'
 import { Suspense, useState } from 'react'
-import { House } from 'lucide-react'
+import { FolderOpen, House } from 'lucide-react'
 import {
   registerView, registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon,
   setActiveSpace, useSpaceStore, useWorkspace, Skeleton,
@@ -38,9 +39,15 @@ import { SpaceButton } from '../components/SpaceButton'
 const HomepageView = lazyRetry(() => import('../views/HomepageView').then((m) => ({ default: m.HomepageView })))
 
 registerMessages({
+  'homeSync.paused':{zh:'组件同步暂时失败，已保留智库中的版本。请在原主页的导出菜单检查同步。',en:'Widget sync failed. The vault version was kept. Check sync in the original home’s Export menu.'},
+  'homeFiles.portableToday': {zh:'今日安排',en:'Daily planner'},
+  'homeFiles.portableClassic': {zh:'经典主页',en:'Classic home'},
+  'homeFiles.localFailure': {zh:'无法读取或保存本机布局，请检查浏览器存储或重新加载。',en:'Cannot read or save the local layout. Check browser storage or reload.'},
+  'homeFiles.missingVault': {zh:'当前智库中找不到这份主页。请检查同步状态或选择其他主页。',en:'Home missing in this vault. Check sync or select another home.'},
+  'homeFiles.HomeWorkspace': { zh: '主页工作区', en: 'Home workspace' },
   'home.builtinDesc': {
-    zh: '主页 Space：壁纸、时钟问候、Tangu 完整输入区，以及可收纳、排序的 Spaces。',
-    en: 'Home Space: wallpaper, a clock, the full Tangu composer, and an organized shelf for your Spaces.',
+    zh: '用仪表盘安排今天、继续工作或打开经典主页。',
+    en: 'Plan your day, resume work or switch to classic Home.',
   },
   'home.greet.morning': { zh: '早上好', en: 'Good morning' },
   'home.greet.afternoon': { zh: '下午好', en: 'Good afternoon' },
@@ -98,7 +105,20 @@ registerMessages({
 
 /** 主页视图芯(主页插件化 S1,2026-10-18):核心插件 forsion-home 开着且注册了 `home` 视图 → 画它;
  *  没装、关着、或这一版挂载抛错 → 画内置那份。Space、`homepage` 视图类型、Ribbon 槽位一律不动(见 shared/corePlugins 的 HOST_VIEW_CLAIMS)。 */
+const PortableHome = lazyRetry(() => import('../views/PortableHome'))
+const HomeWorkspace = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.HomeWorkspace })))
+const HomePanel = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.HomePanel })))
 function HomepageSlot(props: ViewProps) {
+  const account = useApp(s => s.authInfo?.accountId ?? '')
+  const content = <HomepageContent {...props} />
+  const claimed = useHomepageClaimed()
+  if (!window.tangu?.backendStatus || !window.tangu.platform) return claimed ? content :
+    <Suspense fallback={<Skeleton variant="document" />}><PortableHome account={account}>{content}</PortableHome></Suspense>
+  return <Suspense fallback={<Skeleton variant="document" />}>
+    <HomeWorkspace key={account} account={account}>{content}</HomeWorkspace>
+  </Suspense>
+}
+function HomepageContent(props: ViewProps) {
   const claim = usePluginStore((s) => claimedHostView(s, 'homepage'))
   // 只记「这一版」挂失败:插件重载出新的 item 就再试一次
   const [failed, setFailed] = useState<ViewContribution | null>(null)
@@ -118,15 +138,18 @@ export const useHomepageClaimed = (): boolean => usePluginStore((s) => !!claimed
 const ws = () => useWorkspace.getState()
 const app = () => useApp.getState()
 
-/** 主页不带侧栏:旧版首页也是整屏一块,侧栏在这儿只会把居中排版挤歪。 */
-const HOME_SIDE_VIEWS: Record<'left' | 'right', PersistedPanel[]> = { left: [], right: [] }
+// The file workspace needs the same local engine as HomepageSlot. Web and phone use the portable picker.
+const HOME_LEFT: PersistedPanel = { type: 'home-workspace', params: {} }
+const HOME_SIDE_VIEWS: Record<'left' | 'right', PersistedPanel[]> = {
+  left: typeof window !== 'undefined' && window.tangu?.backendStatus && window.tangu.platform ? [HOME_LEFT] : [], right: [],
+}
 
 export const homepageSpace: SpaceDefinition = {
   id: 'home',
   name: () => app().tr('space.home'),
   icon: House,
   sidebarDefaults: HOME_SIDE_VIEWS,
-  pinned: { main: [{ type: 'homepage', params: {} }] },
+  pinned: { main: [{ type: 'homepage', params: {} }], left: HOME_SIDE_VIEWS.left },
   // 进主页先看到主页本体:在主页里开了别的视图、切走再切回来,前台仍是主页(2026-10-18 用户定)。桌面也认,手机另有 onePage。
   mainPage: { type: 'homepage', params: {} },
   // 手机上主页就是主页这一页:不开标签,在它里面点开的对话 / 笔记去它们自己的 Space 开(2026-10-11 用户定:
@@ -138,6 +161,7 @@ export const homepageSpace: SpaceDefinition = {
   build() {
     ws().setSidebarDefaults(HOME_SIDE_VIEWS)
     ws().openView('homepage', {}, 'main')
+    if (HOME_SIDE_VIEWS.left.length) ws().openView(HOME_LEFT.type, {}, 'left')
   },
 }
 
@@ -147,6 +171,12 @@ export const homepageAvailable = (): boolean => PRODUCT.spaces.includes('home')
 
 /** 视图注册(启动 + 运行时开启共用)。 */
 export function installHomepageViews(): void {
+  installHomeCards('home')
+  if (HOME_SIDE_VIEWS.left.length) registerView({
+    type: HOME_LEFT.type, kind: 'aux', singleton: true,
+    displayName: () => app().tr('homeFiles.HomeWorkspace'), icon: FolderOpen,
+    factory: () => <Suspense fallback={<Skeleton variant="list" />}><HomePanel /></Suspense>,
+  })
   registerView({
     type: 'homepage',
     kind: 'page',

@@ -94,7 +94,7 @@ async function scenario(browser, { lang, mode, shot, full }) {
   page.on('pageerror', (e) => fail(`[${lang}/${mode}] 未捕获异常`, e.message))
   await page.route('**/api/**', (r) => r.abort())
   await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"u1","username":"e2e"}' }))
-  await page.route('**/api/units', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
+  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
   const cdp = await ctx.newCDPSession(page)
   const tapBox = async (b) => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] })
@@ -223,7 +223,7 @@ async function simScenario(browser, starting = false) {
   page.on('pageerror', (e) => fail('[sim] 未捕获异常', e.message))
   await page.route('**/api/**', (r) => r.abort())
   await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"u1","username":"e2e"}' }))
-  await page.route('**/api/units', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
+  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
   const cdp = await ctx.newCDPSession(page)
   const tap = async (locator) => {
     await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {}) // 弹层会滚:折叠线以下的行,坐标触摸打不到
@@ -430,7 +430,7 @@ async function refusalMatrix(browser, lang) {
   page.on('pageerror', (e) => fail(`${tag} 未捕获异常`, e.message))
   await page.route('**/api/**', (r) => r.abort())
   await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"u1","username":"e2e"}' }))
-  await page.route('**/api/units', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
+  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
   const cdp = await ctx.newCDPSession(page)
   const tap = async (locator) => {
     await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {}) // 弹层会滚:折叠线以下的行,坐标触摸打不到

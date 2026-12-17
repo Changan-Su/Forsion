@@ -19,8 +19,8 @@ function openProfile(params?: Record<string, unknown>): void {
 }
 
 /** Open the existing Agents creation form directly from another Space. */
-export function openAgentCreation(): void {
-  openProfile({ creating: true, me: false })
+export function openAgentCreation(copyFrom?: string): void {
+  openProfile({ creating: true, me: false, copyFrom })
 }
 
 /** 不带选人参数,切回上次正在看的资料或创建表单。 */

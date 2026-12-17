@@ -7,7 +7,7 @@ import type { ActiveWindowSample } from '../../shared/activeWindow'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../../shared/desktopPermissions'
 import type { ComputerHistoryApi } from '../../shared/computerHistory'
 import type { LocalUnitsApi } from '../../shared/localUnits'
-import type { AddonDataExpect, AddonDataSetResult } from '../../shared/addonDataAccess'
+import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../../shared/addonRebaseIpc'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
@@ -262,6 +262,7 @@ export interface MuseTriggerUpsert {
   n?: number
   match?: string
   time?: string
+  time_zone?: string
   datetime?: string
   interval?: string
   event?: 'row_added' | 'cell_changed'
@@ -306,7 +307,7 @@ export interface AutomationExecutionInfo {
   trigger_id: string
   origin: 'auto' | 'manual' | string
   status: string
-  steps: { type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
+  steps: { executionRunId?: string; executionStatus?: string; type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
   error: string | null
   created_at: string
 }
@@ -585,6 +586,9 @@ export interface PluginSandboxApi {
   reset(): Promise<PluginSandboxResult>
   /** 「安装到我的 Forsion」:主进程先弹确认框;用户取消 = cancelled。code 见 PluginSandboxInstallResult。 */
   install(): Promise<PluginSandboxInstallResult>
+  matchesZip?(id: string, digest: string): Promise<boolean>
+  installZip?(file: string, runId: string, deadline: number): Promise<import('../../shared/localPluginZip').LocalZipInstall>
+  cancelZip?(runId: string): void
   /** 这份插件目录装没装进用户那份(沙箱停了的卡片用;不是插件目录 = null)。 */
   installedOf(dir: string): Promise<SandboxInstalled | null>
   /** 主窗切到插件的 Space,没有就开它的设置页(settings = 直接开设置页)。 */
@@ -651,6 +655,8 @@ declare global {
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——
        *  插件清单走对方的 unit/plugins,无 vault 桥(本地 vault 面 = v2.1)。 */
       unitPage?: boolean
+      /** Explicit target accepted by the Unit projection, for this launch only. */
+      unitLaunchSpace?: string
       /** 服务器 Unit 自己的网页主入口(/web/ 这类 projection=public 的投射,unitShim 注入;与 unitPage 同在)。
        *  页面账号就是来访者本人,所以 Forsion Extend 的账号 / 商店页在这里放行;看别的设备的设备页没有这个标志,照旧挡住。 */
       unitPublicEntry?: boolean
@@ -896,7 +902,7 @@ declare global {
       /** 「已并入原版」(插件拓展 C5):主进程现读两份 manifest、现算拓展的文件夹摘要。回 AbsorbCheck(electron/addonAbsorbs.ts),只有主窗调。 */
       addonsAbsorbs?(req: { base: string; addon: string }): Promise<unknown>
       /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
-      addonDataAccess?: {
+      addonDataAccess?: GrantOperations & {
         get(): Promise<unknown>
         set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
         /** 比较后写:expect = 原插件包名 → 此刻应是的值(null = 没设过);不等回 changed + current、读不出回 unreadable,都不写。 */
@@ -1057,7 +1063,7 @@ declare global {
         onExit(id: string, cb: (code: number) => void): () => void
       }
       listProviders?(): Promise<DirectProviderConfig[]>
-      saveProvider?(provider: DirectProviderConfig): Promise<DirectProviderConfig[]>
+      saveProvider?(provider: DirectProviderConfig, expected?: DirectProviderConfig | null): Promise<DirectProviderConfig[]>
       /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(electron/discovery/providers.ts;只有 key 末 4 位)。 */
       scanLocalProviders?(force?: boolean): Promise<LocalProviderCandidate[]>
       importLocalProviders?(ids: string[]): Promise<DirectProviderConfig[]>
@@ -1083,7 +1089,7 @@ declare global {
       computerUseLiveView?(opts?: { maxDimension?: number; quality?: number; activeWithinMs?: number; image?: boolean; sinceFrame?: string }): Promise<CuLiveFrame>
       /** Computer Use 悬浮小画面(宿主私有桥,不是公开插件 API;只有 Electron 桌面有)。
        *  open() 只在用户点「移到悬浮窗」时调:已开着就叫到原处回 true,插件没装 / 没启用回 false 且不开窗。 */
-      computerUsePip?: { open(): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
+      computerUsePip?: { open(run?: string): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
       /** pip 窗自己用:视图挂上了(带内容高)/ 插件不在;之后内容高变了再报。 */
       pipReady?(ok: boolean, height?: number): void
       pipResize?(height: number): void
@@ -1153,6 +1159,11 @@ declare global {
       openSkillsDir?(): Promise<{ ok: boolean }>
       openPluginsDir?(): Promise<{ ok: boolean }>
       /** Forsion Market:浏览(公开)/ 详情含 README / 安装(下载+按类型解压到 ~/.tangu)/ 已装列表。 */
+      engineInbox?: boolean
+      automationActions?: readonly string[]
+      unitMarketReleases?: () => Promise<UnitMarketRelease[]>
+      unitMarketApply?: (release: UnitMarketRelease) => Promise<{ ok: boolean }>
+      marketBrowseOnly?: boolean
       marketList?(type?: string): Promise<{ items: MarketCard[] }>
       marketRead?(id: string, resource: string, offset?: number): Promise<any>
       marketDetail?(id: string): Promise<MarketDetail>
@@ -1170,7 +1181,7 @@ declare global {
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void
-      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }>
+      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }>
       /** 内容拓展(C7,只在桌面):当前本机智库里的样子 / 放进去 / 退之前看一眼 / 退掉 / 这一版不再提示。 */
       marketContentState?(items: Array<{ itemId: string; folder: string }>): Promise<import('../../shared/marketContent').ContentStateAnswer>
       marketContentInstall?(itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../../shared/marketContent').ContentInstallResult>
@@ -1626,6 +1637,13 @@ export interface AmadeusSyncStatus {
 }
 
 /** 市场卡片(浏览列表)。 */
+export interface UnitMarketRelease {
+  item: string
+  plugin: string
+  version: string
+  previous: string | null
+  releaseId: string
+}
 export interface MarketCard {
   description?: string
   minAppVersion?: string | null

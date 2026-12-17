@@ -1,3 +1,4 @@
+import { activityEnabled } from '../views/activity/activity'
 /** Space 的 ribbon 顶部图标:复用 .rb-btn,当前空间加 .on 高亮(订阅 activeSpaceId 自动刷新)。
  *  原住 spaces.tsx —— 2026-08-27 独立成文件:spaces.tsx 顶层就读 `window`(SPACES 的能力门控),
  *  node 单测里导入即炸,而内置插件(builtins/calendar)与用户 Space(userSpaces)都要复用这个按钮。 */
@@ -17,7 +18,7 @@ export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinitio
   // (10-18 Muse 私聊方案 B),有一条在等你就换警示色。
   const inboxUnread = useInbox((s) => (space.id === 'inbox' ? s.unreadCount : 0))
   const solo = soloBadge(useSoloStatus(space.id === 'tangu'))
-  const unread = space.id === 'tangu' ? solo.n : inboxUnread
+  const unread = activityEnabled() ? 0 : space.id === 'tangu' ? solo.n : inboxUnread
   // 插件挂的进度环(ctx.app.setSpaceProgress,如蓬洲云在传文件);有未读角标时让角标
   const progress = useSpaceProgress((s) => s.progress[space.id])
   const pct = progress == null ? null : Math.round(progress * 100)

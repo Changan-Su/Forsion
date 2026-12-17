@@ -73,6 +73,7 @@ function executable() {
       if (p === '/api/market/items') return json({ items: [] })
       if (p === '/api/market/types') return json({ types: ['amadeus-plugin'] })
       if (p === '/api/token-quota/my') return json({ dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 1000, weeklyRemaining: 900 })
+      if (p === '/api/usage/stats') return json({ byModel: [], byProject: [], successRate: 1 })
       if (p === '/api/usage/analytics') {
         const start = Number(url.searchParams.get('days')) === 90 ? '2026-09-14' : '2026-11-13'
         return json({ start, end: usageDate, timeZone: 'UTC', byDay: [{ ...usageSlice, date: usageDate }],
@@ -140,7 +141,8 @@ function executable() {
 
     await page.goto(preview.url, { waitUntil: 'domcontentloaded' })
     await page.locator('.mb-topbar [aria-label="more"]').waitFor({ timeout: 30000 })
-    await page.waitForTimeout(1800)
+    // The top bar mounts behind the startup animation. Wait for touch events to reach it.
+    await page.locator('#tangu-splash').waitFor({ state: 'hidden' })
     const bundle = await page.evaluate(async () => (await window.amadeus.listPlugins()).find((p) => p.id === 'forsion-extend'))
     assert(bundle && bundle.locked && bundle.preinstalled && bundle.code.length > 100000, 'actual Extend is loaded from app bundle')
     assert.equal(await page.evaluate(() => typeof window.tangu.cloudInvoke), 'undefined', 'private cloudInvoke is not exposed on host')
@@ -153,7 +155,14 @@ function executable() {
     await page.waitForTimeout(350)
     await geometry('[data-fx-page="account-details"]', 'account-layout')
     await page.screenshot({ path: path.join(shots, 'account.png') })
-    if (bundle.code.includes('/usage/analytics/day')) {
+    if (!bundle.code.includes('/usage/analytics/day')) {
+      // Signed 0.10.23 still serves the range report. Exercise it on every release build.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
+      const usage = page.locator('[data-fx-page="usage"]')
+      await tap(usage.getByText(zh ? '90 天' : '90 days', { exact: true }))
+      await geometry('[data-fx-page="usage"]', 'usage-range')
+      assert.ok(requests.filter(r => r.p === '/api/usage/stats').length >= 2)
+    } else {
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
       const usage = page.locator('[data-fx-page="usage"]')
       await tap(usage.getByRole('radio', { name: zh ? '90 天' : '90 days', exact: true }))
@@ -258,7 +267,7 @@ function executable() {
         await p2.goto(preview.url, { waitUntil: 'domcontentloaded' })
         await p2.locator('.mb-topbar [aria-label="more"]').waitFor({ timeout: 30000 })
         await p2.waitForFunction(() => typeof window.tangu?.submitFeedback === 'function', null, { timeout: 15000 })
-        await p2.waitForTimeout(1800) // same settle as the first load: the shell is still arranging itself
+        await p2.locator('#tangu-splash').waitFor({ state: 'hidden' })
         if (!slash) {
           const composer = p2.locator('textarea.t2c-ta:not([disabled])').first()
           await composer.waitFor({ timeout: 15000 })

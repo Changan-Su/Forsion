@@ -134,6 +134,7 @@ export function Ribbon() {
   const items = useRibbonStore((s) => s.items)
   const dotted = useDotted(items)
   const expanded = useRibbonStore((s) => s.expanded)
+  const defaults = useRibbonStore(s => s.defaultTopOrder)
   const order = useRibbonStore((s) => s.order)
   const bottomOrder = useRibbonStore((s) => s.bottomOrder)
   const folders = useRibbonStore((s) => s.folders)
@@ -420,9 +421,15 @@ export function Ribbon() {
   // ---- 数据整形:两区各自的顶层条目(收纳夹成员从条上隐藏,byId 供浮层反查) ----
   const inFolder = new Set(folders.flatMap((f) => f.items))
   const byId = new Map<string, Entry>()
+  const liveSpaces = useSpaceStore(s => s.spaces)
   const zoneList = (zone: RibbonZone): Entry[] => {
     const list: Entry[] = []
-    for (const i of items) if ((i.side ?? 'top') === zone && !i.pinned) list.push({ kind: 'item', id: i.id, item: i })
+    for (const i of items) {
+      if ((i.side ?? 'top') !== zone || i.pinned) continue
+      if (zone === 'top' && i.defaultParentSpace && !order.includes(i.id) && !inFolder.has(i.id) &&
+          liveSpaces.some(sp => sp.id === i.defaultParentSpace)) continue
+      list.push({ kind: 'item', id: i.id, item: i })
+    }
     if (zone === 'bottom') {
       for (const cid of commandItems) {
         const cmd = commands.find((c) => c.id === cid)
@@ -431,7 +438,7 @@ export function Ribbon() {
     }
     for (const f of folders) if (f.zone === zone) list.push({ kind: 'folder', id: f.id, folder: f })
     for (const e of list) byId.set(e.id, e)
-    const ranked = rankIds(list.map((e) => e.id), zone === 'top' ? order : bottomOrder)
+    const ranked = rankIds(list.map((e) => e.id), zone === 'top' ? [...new Set([...order, ...defaults])] : bottomOrder)
     return ranked.map((id) => byId.get(id)!).filter((e) => !inFolder.has(e.id))
   }
   const topE = zoneList('top')

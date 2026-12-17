@@ -1,3 +1,4 @@
+import { useAvailableViewport } from './availableViewport'
 import { Suspense, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Columns2, Expand, Plus, SquareArrowOutUpRight, X } from 'lucide-react'
@@ -36,6 +37,8 @@ function Content({ entry }: { entry: Entry }): ReactNode {
 
 function Panel({ stack }: { stack: Stack }): ReactElement {
   const { t } = useEngineI18n()
+  const mask = useRef<HTMLDivElement>(null)
+  useAvailableViewport(mask)
   const body = useRef<HTMLDivElement>(null)
   const pressed = useRef(false)
   const { entries, index, busy, error } = stack
@@ -121,7 +124,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
   }, [entry, tabShortcut, split, detach])
 
   return createPortal(
-    <div className="lcl-preview-mask" data-sheet={mobile || undefined}
+    <div ref={mask} data-viewport-layer="" className="lcl-preview-mask" data-sheet={mobile || undefined}
       onPointerDown={e => { pressed.current = e.target === e.currentTarget && e.button === 0 }}
       onClick={e => { if (pressed.current && e.target === e.currentTarget) closePreview(); pressed.current = false }}>
       <div ref={body} className="lcl-preview" role="dialog" aria-modal="true" aria-label={t('lcl.preview.label')} tabIndex={-1} aria-busy={busy}>

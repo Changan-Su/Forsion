@@ -71,8 +71,21 @@ describe('cloudAgentsEnabled', () => {
 });
 
 describe('cloudListAgents — 虚拟预设(零落库)', () => {
-  it('shows the five current presets and serves built-in portraits without storage writes', async () => {
-    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
+  it('handles unavailable storage without replacing custom portraits or writing defaults', async () => {
+    await cloudSaveAgentAvatar('u1', 'aria', Buffer.from('mine').toString('base64'), 'image/jpeg');
+    const getFile = agentFiles.getFile;
+    const before = [...agentFiles.store.entries()];
+    agentFiles.getFile = async (user, slug, rel) => {
+      if (rel.startsWith('Library/')) throw new Error('storage unavailable');
+      return getFile(user, slug, rel);
+    };
+    expect((await cloudReadAgentAvatar('u1', 'muse'))?.mimeType).toBe('image/webp');
+    expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
+    expect([...agentFiles.store.entries()]).toEqual(before);
+  });
+
+  it('shows the four current presets and serves built-in portraits without storage writes', async () => {
+    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
     for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
       expect((await cloudGetAgent('u1', slug))?.avatar).toBe('builtin-avatar.webp');
       expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/webp');
@@ -93,7 +106,7 @@ describe('cloudListAgents — 虚拟预设(零落库)', () => {
   it('retires stored preset identities regardless of customized fields or default selection, without deleting history', async () => {
     for (const old of LEGACY_PERSONAS.slice(1)) await cloudSaveAgent('u1', old.slug, old as any);
     const before = agentFiles.store.size;
-    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
+    expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
     expect(agentFiles.store.size).toBe(before);
     expect((await cloudGetAgent('u1', 'code-reviewer'))?.systemPrompt).toBe(LEGACY_PERSONAS[2].systemPrompt);
     await cloudSaveAgent('u1', 'code-reviewer', { ...LEGACY_PERSONAS[2], name: 'My reviewer' } as any);
@@ -170,7 +183,7 @@ describe('cloudDeleteAgent', () => {
     expect(agentFiles.store.size).toBe(0);
     // PATCH 路由语义:cur=cloudGetAgent(虚拟预设兜底命中),未传字段用 cur 回填
     const cur = await cloudGetAgent('u1', 'recita');
-    expect(cur?.systemPrompt).toContain('clear-eyed, critical, and pragmatic');
+    expect(cur?.systemPrompt).toBe(DEFAULT_AGENTS.find(a => a.slug === 'recita')!.systemPrompt);
     const updated = await cloudSaveAgent('u1', 'recita', {
       slug: 'recita', name: '我的审查员', systemPrompt: cur!.systemPrompt,
     });

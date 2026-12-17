@@ -60,9 +60,10 @@ import { appRefToken, type AppRef, type AppRefList } from '../../../../shared/ap
 import { AppRefIcon } from '../../components/appRefs'
 import { useCapsuleSlide } from '../../components/capsuleTabs'
 import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
+import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -138,6 +139,7 @@ registerMessages({
   'input.tip': { zh: '小贴士：{tip}', en: 'Tip: {tip}' },
   'input.placeholderCompact': { zh: '输入消息…', en: 'Message…' },
   'input.runningPlaceholder': { zh: '运行中，可继续输入…', en: 'Working… You can keep typing' },
+  'input.creationLimit': { zh: '图片过多或过大，请移除部分图片再发送', en: 'Remove some images to stay within the attachment limit' },
   'input.steer.queuedHint': { zh: '排队项在本轮结束后依次执行 · ↑ 取回编辑', en: 'Queued items run in order after this turn · ↑ to recall' },
   'input.tip.steer': { zh: '运行中也能继续发消息，会在下一步交给 Agent', en: 'You can send while it runs: the agent reads it at the next step' },
   'input.tip.switchChat': { zh: '可以先切去别的会话，运行不会中断，侧栏圆点标出运行中', en: 'Switch chats meanwhile; this run keeps going, marked by a sidebar dot' },
@@ -361,6 +363,8 @@ export function slashTokenAt(text: string, cursor: number): { start: number; tok
 
 export const Composer2: React.FC<{
   /** 缺省 = 跟随 appStore.activeId;`null` = 明确按新对话语义跑(主页复用时用)。 */
+  activityReply?: boolean
+  draftScope?: string
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
   advisory?: React.ReactNode
@@ -502,7 +506,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -524,7 +528,7 @@ export const Composer2: React.FC<{
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
-  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? NEW_CHAT_DRAFT
+  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
   const [draft, setDraft] = useDraftField(draftKey, 'text')
@@ -688,7 +692,7 @@ export const Composer2: React.FC<{
     const msgs = sid ? st.messagesBySession[sid] || [] : []
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
     if (!lastUser) { st.toast(t('input.slash.nothingToRetry'), true); return }
-    await st.retry(sid) // 运行中排到本轮结束后,到时重跑那时的最后一条用户消息
+    await st.retry(sid) // 运行中排到本轮结束后,保留点击时的原消息
   }
 
   // /export 高保真:经 REST 拉全量消息(含 tool_calls;内存 messagesBySession 只是渲染态切片),
@@ -886,7 +890,7 @@ export const Composer2: React.FC<{
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
-  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0 })
+  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
   // 底排按钮的菜单从按钮里流出来(11-16 Chat Box 水滴方案 A):再点 / 点空白 / Esc = 倒放,点了一行照旧直接收
   const modelPanelRef = useRef<HTMLDivElement | null>(null)
   const addPanelRef = useRef<HTMLDivElement | null>(null)
@@ -1578,11 +1582,15 @@ export const Composer2: React.FC<{
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
       const name = customMatch[1].toLowerCase()
       const args = customMatch[2] || ''
-      setDraft('')
-      void expandCustomCommand(homeTarget(), name, args)
+      if (activityReply && (disabled || uploadGate)) return
+      if (!activityReply) setDraft('')
+      return expandCustomCommand(homeTarget(), name, args)
         .then((expanded) => onSend(expanded, [], [], undefined, undefined, running && opts?.newTopic ? { newTopic: true } : undefined))
-        .catch((e: any) => setHint(String(e?.message || e)))
-      return
+        .then(accepted => {
+          if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
+          return accepted
+        })
+        .catch((e: any) => { setHint(String(e?.message || e)); return false })
     }
     if (disabled || uploadGate) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
     // 通话中:纯文字送进电话(实时模型听到、用语音回);带附件 / 引用 / 技能的照常交给 Tangu。
@@ -1602,7 +1610,13 @@ export const Composer2: React.FC<{
     // 句子里已经写了的引用不再进这一行(否则模型看到两遍、气泡也画两遍)。
     const leadChips = allRefChips.filter((c) => !(c.run && inlined?.used.has(c.run)))
     const refs = leadChips.length ? leadChips.map((c) => c.token).join(' ') + '\n' : ''
-    const outgoing = composeOutgoing(refs, quoted, composeElements(composePastes(text, pastes), elements))
+    const sentAtts = attachments.filter((a) => !isLeaving(a))
+    const allAttachments = [...sentAtts, ...elementImages(elements)]
+    if (elements.some(el => el.canvas) && (allAttachments.length > creationTools.MAX_ATTACHMENTS || allAttachments.reduce((n, a) => n + a.data.length, 0) > creationTools.TOTAL_B64_BUDGET)) {
+      setHint(t('input.creationLimit'))
+      return
+    }
+    const outgoing = composeOutgoing(refs, quoted, composeElements(composePastes(text, pastes), elements, sentAtts.length))
     if (outgoing.length > MAX_INPUT_CHARS) {
       setHint(t('input.tooLong', { len: outgoing.length.toLocaleString(), max: MAX_INPUT_CHARS.toLocaleString() }))
       return
@@ -1616,14 +1630,13 @@ export const Composer2: React.FC<{
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
     // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
     const sentKey = draftKey
-    const known = sentKey === NEW_CHAT_DRAFT ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
+    const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
-    const sentAtts = attachments.filter((a) => !isLeaving(a))
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    return onSend(outgoing, [...sentAtts, ...elementImages(elements)], toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
+    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1641,7 +1654,7 @@ export const Composer2: React.FC<{
       const cur = useComposerDrafts.getState()[sentKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override, draft) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      clearDraft(sentKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
       if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
       if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
@@ -1650,8 +1663,13 @@ export const Composer2: React.FC<{
       return true
     })
   }
-  const send = () => { void sendMessage() }
-  const sendNewTopic = () => { void sendMessage(undefined, { newTopic: true }) }
+  const submitDraft = (opts?: { newTopic: boolean }) => {
+    const submit = () => sendMessage(undefined, opts)
+    if (activityReply) void sendReplyOnce(draftKey, submit)
+    else void submit()
+  }
+  const send = () => submitDraft()
+  const sendNewTopic = () => submitDraft({ newTopic: true })
   // 菜单项点下去时要用那一刻的 sendMessage(附件读完了、草稿改过了),不是开菜单那一刻闭包里的(Codex 11-08)
   const sendLatest = useRef({ send, sendNewTopic })
   sendLatest.current = { send, sendNewTopic }
@@ -2001,6 +2019,21 @@ export const Composer2: React.FC<{
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
+  // Reserve space at the live edge only. ChatView owns following and releasing the tail.
+  const aboveCard = showContext && !layout.compact && openMenu === 'ctx'
+  useLayoutEffect(() => {
+    const panel = ctxPopFix.ref.current
+    const col = cardRef.current?.closest<HTMLElement>('.t2-chat-col')
+    if (!aboveCard || !panel || !col) return
+    const measure = () => col.style.setProperty('--t2-context-space', `${Math.max(0, panel.offsetHeight + 9 - ctxPopFix.shiftY)}px`)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => {
+      observer.disconnect()
+      col.style.removeProperty('--t2-context-space')
+    }
+  }, [aboveCard, ctxPopFix.ref, ctxPopFix.shiftY])
   const contextUsage = (
     <ContextUsagePop
       open={openMenu === 'ctx'}
@@ -2459,10 +2492,6 @@ export const Composer2: React.FC<{
                       <circle className="t2c-ctxring-fill" cx="12" cy="12" r={R} style={{ strokeDasharray: CIRC, strokeDashoffset: CIRC * (1 - pct / 100) }} />
                     </svg>
                   </button>
-                  {/* 点击详情(09-26 对标 Claude 的 Context window 面板):分段条 + 分项 + 登录后的 Forsion 额度,见 ContextUsagePop */}
-                  {!layout.compact && <span ref={ctxPopFix.ref} className="t2c-ctxring-pop" style={ctxPopFix.style}>
-                    {contextUsage}
-                  </span>}
                 </span>
               )
             })()}
@@ -2525,6 +2554,11 @@ export const Composer2: React.FC<{
             {!phoneCard && submitKeys}
             </>)}
           </ChatBoxToolbar>
+          {showContext && !layout.compact && openMenu === 'ctx' && (
+            <span ref={ctxPopFix.ref} className="t2c-ctxring-pop t2c-ctxring-above" data-cmenu style={ctxPopFix.style}>
+              {contextUsage}
+            </span>
+          )}
           {layout.compact && openMenu === 'ctx' && showContext && <ComposerMenuSurface portal
             anchorRef={layout.tight ? addAnchorRef : ctxAnchorRef} innerRef={el => { ctxPopFix.ref.current = el }} className="t2c-ctxring-pop t2c-pour">
             <ComposerMenuHeader title={t('input.ctxLabel')} onClose={() => { capsule.dismiss(); (layout.tight ? addAnchorRef : ctxAnchorRef).current?.querySelector('button')?.focus() }} />
@@ -2553,7 +2587,13 @@ export const Composer2: React.FC<{
         )}
         {(() => {
           const el = previewElement !== null ? elements.find((x) => x.id === previewElement) : undefined
-          return el ? <QuotePreview text={formatElementBlock(el)} paste title={t('element.preview.title')} onClose={() => setPreviewElement(null)} /> : null
+          if (el?.canvas && el.image) return <React.Suspense fallback={null}>
+            <creationTools.PickEditor key={el.id} pick={el} close={() => setPreviewElement(null)}
+              replace={next => setDraftField(draftKey, 'elements', prev => prev.flatMap(x => x !== el ? [x] : next ? [{ ...next, id: el.id }] : []))} />
+          </React.Suspense>
+          return el ? <QuotePreview text={formatElementBlock({ ...el, note: undefined })} paste
+            note={el.note} onNote={el.note === undefined ? undefined : note => setDraftField(draftKey, 'elements', prev => prev.map(x => x.id === el.id ? { ...x, note } : x))}
+            title={t('element.preview.title')} onClose={() => setPreviewElement(null)} /> : null
         })()}
         {previewQuote !== null && <QuotePreview text={previewQuote} note={noteOf(quoteNotes, previewQuote)} onNote={onQuoteNote ? (note) => onQuoteNote(previewQuote, note) : undefined} onClose={() => setPreviewQuote(null)} />}
       </div>

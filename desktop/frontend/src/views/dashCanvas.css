@@ -59,7 +59,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 12px);
   background: var(--bg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
 }
 /* ⚠️ `touch-action: none` **只给排版台的卡**。触控动作按「命中元素 → 滚动祖先」这条链求交集裁决,
    所以卡上写了 none,宿主写 auto 也救不回来 —— 成品页里长列表/笔记/嵌入视图会整个滚不动
@@ -81,7 +81,7 @@
   outline-offset: 5px;
   box-shadow: var(--card-shadow);
 }
-.dash2-card[data-dragging] { z-index: 5; opacity: 0.94; box-shadow: var(--card-shadow); }
+.dash2-card[data-dragging] { z-index: 5; opacity: 0.94; box-shadow: var(--card-shadow-lift, var(--card-shadow)); }
 /* 悬停给一点点提示光:卡片整片都是可拖面(与画布一致),不给提示就看不出来。 */
 .dash2-host:not([data-locked]) .dash2-card:not([data-interact]) { cursor: grab; }
 .dash2-host:not([data-locked]) .dash2-card[data-dragging] { cursor: grabbing; }

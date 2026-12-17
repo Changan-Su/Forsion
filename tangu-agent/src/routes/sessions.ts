@@ -1,3 +1,4 @@
+import { deliveriesFor } from '../services/deliveryHistory.js';
 import { acknowledgeSessionRead } from '../services/sessionRead.js';
 /**
  * 会话 CRUD + 历史消息 + 会话级 agent 配置(桌面/多端客户端用;handler 自带 authMiddleware)。
@@ -609,6 +610,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       beforeId: idParam('before_id'), afterId: idParam('after_id'), aroundId: idParam('around_id'), known,
     }) : undefined;
     const rows = window ? window.rows : req.query.view === 'cards' ? await chatCardRows(req.params.id, limit) : await listMessagesPage(req.params.id, limit, before);
+    const deliveries = window ? undefined : await deliveriesFor(req.params.id, rows);
     const body = JSON.stringify({
       ...(window && { page: window.page }),
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
@@ -616,6 +618,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       ui_state_seen: window ? window.uiStateSeen : await uiStateSeenFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
+        ...(deliveries?.has(r.id) && { delivery: deliveries.get(r.id) }),
         tool_calls: parseMaybeJson(r.tool_calls),
         tool_results: parseMaybeJson(r.tool_results),
         attachments: parseMaybeJson(r.attachments),

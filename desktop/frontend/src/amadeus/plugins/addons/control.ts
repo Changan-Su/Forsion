@@ -105,7 +105,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs, restoredMatch,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -117,6 +117,7 @@ const PREFIX = 'forsion.pluginAddons.'
 export const ADDON_CONTROL_KEY = `${PREFIX}v1`
 /** 一个拓展一条的熔断停住记录。 */
 export const ADDON_HOLD_PREFIX = `${PREFIX}hold.`
+const ADDON_ENABLE_INTENT_PREFIX = `${PREFIX}enableIntent.`
 const CHECKUP_LETTER_PREFIX = `${PREFIX}checkupLetter.v1.`
 const NOTIFIED_KEY = `${PREFIX}notified`
 /** 见过的活动名(体检判点名的活动信号用,见文件头)。 */
@@ -191,7 +192,7 @@ export interface AddonStoreHost {
   /** 发一封收件箱信;发成功了才 resolve true。`senderPluginId` = null:不是哪一个插件发的(跨原插件的汇总信)。 */
   inbox(senderPluginId: string | null, title: string, body: string, idempotencyKey: string): Promise<boolean>
   /** 重跑一个加载失败的插件的 setup(第 2 期第 2 步:用户对 setup 里读数据被停的拓展点了「仍然启用」)。 */
-  retry(id: string): void
+  retry(id: string, ifSetup?: AmadeusPlugin['setup']): void
 }
 
 const isStr = (x: unknown): x is string => typeof x === 'string'
@@ -482,7 +483,13 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
 /** addonHoldReason 去掉「换上前那一代」之后的那一段:按此刻的记录判。 */
 function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (originalOnlyBy(p, plugins)) return 'original-only'
-  if (addonMergedInto(p, plugins)) return 'merged'
+  const merged = addonMergedInto(p, plugins)
+  if (merged) {
+    if (host && !host.isMain() && host.snapshot().activeIds.includes(p.id) && restoredMatch(p, merged)) {
+      staleGens.set(p.id, { setup: p.setup, reason: 'merged' })
+    }
+    return 'merged'
+  }
   if (addonHold(p)) return 'faulted'
   if (!p.samples) return null // 快路(同 addonSampleHold):没带样例的不读样例那几把 key
   const sb = sampleBaseOf(p, plugins)
@@ -519,28 +526,61 @@ export function setOriginalOnly(baseId: string, on: boolean): void {
   host?.reconcile()
 }
 
-/** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。
- *  正在换上适配副本时不放开换上前那一代(staleGens 按 setup 认,重载换成新的才作罢):用户这一下解开的是记录,起来的是换上的那份。 */
-export function reenableAddon(addonId: string): void {
-  if (addonControlState().holds[addonId]) {
-    memHolds.delete(addonId)
-    setHold(addonId, null)
-    changed()
-  }
+/** 只锁本机记录的比较和写回。商店下载、磁盘换包和重载在锁外。 */
+export function withAddonRecordWrite<T>(id: string, write: () => T): T | Promise<T> {
+  return navigator.locks ? navigator.locks.request('addon-record:' + id, write) : write()
+}
+
+export function editAddonRecords(id: string, write: () => void): void {
+  const pending = withAddonRecordWrite(id, write)
+  if (pending) void pending.catch((error) => console.warn('[amadeus] add-on record edit failed', error))
+}
+
+/** null 是确知没有显式启用，undefined 是没能读取。 */
+export function addonEnableIntent(id: string): string | null | undefined {
+  try { return localStorage.getItem(ADDON_ENABLE_INTENT_PREFIX + id) } catch { return undefined }
+}
+
+function clearAddonPause(id: string): boolean {
+  if (!addonControlState().holds[id]) return false
+  memHolds.delete(id)
+  setHold(id, null)
+  cache = null
+  return true
+}
+
+function reconcileAddonEnable(addonId: string, changedHold: boolean, retry: boolean): void {
+  if (!addonsEnabled()) return
+  if (changedHold) changed()
   forgetFaults(addonId)
   // Keep the old setup pinned during the forced read, including on failure. Only a replacement setup can run.
-  if (canRetryStaleGen(addonId)) { host?.retry(addonId); return }
-  host?.reconcile()
+  if (retry && !retryStaleGen(addonId)) host?.reconcile()
+}
+
+/** 即使当前没有暂停，显式启用也能挡住另一个窗口正在退回的旧暂停。 */
+function enableAddonFromSettings(id: string, retry: boolean): void {
+  const write = withAddonRecordWrite(id, () => {
+    if (!addonsEnabled()) return null
+    cache = null
+    try { localStorage.setItem(ADDON_ENABLE_INTENT_PREFIX + id, crypto.randomUUID()) }
+    catch (error) { console.warn('[amadeus] add-on enable intent not saved', error) }
+    return clearAddonPause(id)
+  })
+  const finish = (cleared: boolean | null): void => { if (cleared !== null) reconcileAddonEnable(id, cleared, retry || cleared) }
+  if (write !== null && typeof write !== 'boolean') void write.then(finish, (error) => console.warn('[amadeus] add-on enable failed', error))
+  else finish(write)
+}
+
+export function reenableAddon(addonId: string): void {
+  enableAddonFromSettings(addonId, true)
 }
 
 /** 用户亲手打开一个插件(插件卡、详情页、「拓展」一节的开关都走 flipPlugin):是被熔断停住的拓展就一并解开。
  *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
 export function addonUserEnabled(p: AmadeusPlugin): void {
   if (!addonsEnabled() || !p.extends?.length) return
-  forgetFaults(p.id)
-  if (p.dev) return // 开发副本本来就不吃停住记录;别替它把同 id 安装版的那条解了
-  cache = null // 别的窗口可能刚写下停住、storage 事件还没到:重读一遍再判
-  if (addonControlState().holds[p.id]) reenableAddon(p.id)
+  if (p.dev) { forgetFaults(p.id); return } // 开发副本不替同 id 的安装版解开暂停
+  enableAddonFromSettings(p.id, false)
 }
 
 /** 拖动排序之后:`ids` 是 `baseId` 上拓展的新先后。 */
@@ -792,9 +832,20 @@ function swapInProgress(id: string): boolean {
     return mark?.restored !== true && mark?.aborted !== true
   } catch { return true }
 }
-function canRetryStaleGen(id: string): boolean {
+function retryStaleGen(id: string): boolean {
   const stale = staleGens.get(id)
-  return !!stale && host?.snapshot().plugins.find((p) => p.id === id)?.setup === stale.setup && !swapInProgress(id)
+  if (!stale || !host || host.snapshot().plugins.find((p) => p.id === id)?.setup !== stale.setup || swapInProgress(id)) return false
+  host.retry(id, stale.setup)
+  return true
+}
+
+/** A restored pause can reach a window before the restored code. Remember exactly
+ *  which setup saw the pause, including when the incoming runtime is the same version. */
+function pinPausedCopy(id: string, hold: AddonHold | undefined): void {
+  if (!hold || swapInProgress(id)) return
+  const p = host?.snapshot().plugins.find((p) => p.id === id)
+  if (!p?.extends?.length || p.dev || !p.setup || p.version !== hold.version) return
+  staleGens.set(id, { setup: p.setup, reason: 'faulted' })
 }
 /** 这个窗口里已经换成别的 setup(重载过了)/ 卸掉了的不再记着。 */
 function pruneStale(): void {
@@ -847,7 +898,7 @@ export function addonSwapStaleForTest(): string[] {
 /** 换上之后(本窗口重载成功、广播之后):解开熔断(新代码重新给机会);样例按宿主刚在沙箱里拿这份跑出来的结果记;
  *  用户在「数据格式变了」那张卡上点了「换上」= 确认这一版的数据(confirmData,两边都确认)。重载之前不改这些记录(见上)。 */
 export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
-  if (addonControlState().holds[a.id]) reenableAddon(a.id)
+  if (addonControlState().holds[a.id]) reconcileAddonEnable(a.id, clearAddonPause(a.id), true)
   const plugins = host?.snapshot().plugins ?? []
   // 同版本换了代码:「已并入」的旧结论立刻失效、在问的那一次不作数,下一轮按换上的这份重新判(第 3 期 C5;Codex 12-12)
   invalidateAddonAbsorbs(a.id, basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id)))
@@ -870,24 +921,49 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
  *  (beginAddonRebaseSwap)也写回、不让它失效 —— 换回来的就是换上前那份文件夹,旧包照旧按换上前的结论判,不在重新判出来之前先起一次;
  *  没拍到的(以后才点的「退回适配前」)照旧让它失效、重新判。都写进去了:内存里那一代(重载失败时还是换上前那份)和盘上、记录又对上了,
  *  按写回的记录判,不再按换上前记下的原因钉着(用户点「重新启用」照常管用);有没写进去的照旧钉着,等重载换成别的 setup。
- *  `reinstall`(商店同版本重装,R1 P0-5):文件夹换成了商店的包,不整份写回 —— `since`(重装开始那一刻拍的原文)里有的键,此刻还和它
- *  一样才写回(下载期间别处改过的留着此刻的值);since 里没有的键(没拍到 / 拍不了),此刻有值就不覆盖、只补空的。「已并入」照旧失效、重新判。 */
-export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>, opts?: { reinstall?: boolean; since?: Record<string, string | null> }): boolean {
+ *  商店同版本重装或手动退回重装前时，`since` 是操作开始时的快照。快照中值未变化的键才写回。
+ *  `reinstall` 是换成商店包的路径，没拍到的键只补空值，并重新判断「已并入」。 */
+export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>, opts?: {
+  reinstall?: boolean
+  since?: Record<string, string | null>
+  enableIntent?: string | null
+  deferReconcile?: boolean
+}): boolean {
   let ok = true
   // 只写回这个拓展的那几种 key(主进程交回来的也再筛一遍)
   const mine = new Set(addonRebaseRecordKeys(a))
   const pair = `${ADDON_DATA_OK_PREFIX}${a.id}~`
-  const since = opts?.reinstall ? opts.since : undefined
+  const since = opts?.since
+  const guardedUndo = !!since && !opts?.reinstall
+  const sinceIntent = opts?.enableIntent
+  const currentIntent = guardedUndo && sinceIntent !== undefined ? addonEnableIntent(a.id) : sinceIntent
+  const enabledElsewhere = currentIntent !== undefined && currentIntent !== sinceIntent
+  const holdKey = ADDON_HOLD_PREFIX + a.id
+  let holdForPin: string | null | undefined
+  let reconcileHold = false
   for (const [k, v] of Object.entries(snap)) {
     if (!mine.has(k) && !(k.startsWith(pair) && !/[.~/\\]/.test(k.slice(pair.length)))) continue
-    if (opts?.reinstall) {
+    if (opts?.reinstall || since) {
       let cur: string | null
       try { cur = localStorage.getItem(k) } catch { ok = false; continue }
-      if (since && hasOwn(since, k) ? cur !== since[k] : cur !== null) { console.info(`[amadeus] ${k} has a value set since the reinstall began; it is kept`); continue }
+      const observed = !!since && hasOwn(since, k)
+      const snapshotValue = since?.[k]
+      const changed = observed ? cur !== snapshotValue : guardedUndo || cur !== null
+      const skipHold = guardedUndo && k === holdKey && currentIntent !== sinceIntent
+      if (changed || skipHold) {
+        if (guardedUndo && k === holdKey && cur === null && (enabledElsewhere || (observed && snapshotValue !== null))) reconcileHold = true
+        console.info(`[amadeus] ${k} changed since the store operation began; the current value is kept`)
+        continue
+      }
     }
-    try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
+    if (!guardedUndo && k === holdKey) holdForPin = v
+    try {
+      if (v === null) localStorage.removeItem(k)
+      else localStorage.setItem(k, v)
+      if (guardedUndo && k === holdKey) { holdForPin = v; reconcileHold = true }
+    } catch { ok = false }
   }
-  memHolds.delete(a.id)
+  if (!guardedUndo || reconcileHold) memHolds.delete(a.id)
   forgetAddonSampleMemory(a.id)
   const plugins = host?.snapshot().plugins ?? []
   const pairs = basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id))
@@ -898,13 +974,22 @@ export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string,
     }
     forgetAddonAbsorbs(a.id) // 在问的那一次不作数、下一轮重新问;换回来的这一代装上时不当成「同版本换了代码」
   } else invalidateAddonAbsorbs(a.id, pairs)
-  if (!opts?.reinstall && ok) staleGens.delete(a.id)
+  if (!opts?.reinstall) {
+    const faultPin = staleGens.get(a.id)?.reason === 'faulted'
+    if (guardedUndo && faultPin ? reconcileHold : ok) staleGens.delete(a.id)
+    // A later write can fail after the pause was already restored.
+    if (holdForPin) pinPausedCopy(a.id, parseHold(holdForPin) ?? undefined)
+  }
   for (const k of pairs) probedAt.delete(k)
   cache = null
+  if (!opts?.deferReconcile) reconcileAddonRestore()
+  return ok
+}
+
+export function reconcileAddonRestore(): void {
   bumpViews()
   host?.reconcile()
   scheduleCheckup()
-  return ok
 }
 
 /** 「仍然启用」(设置页「样例没过」那一行):记下用户放行这个拓展在「拓展版本 @ 原插件版本」这一对上(samples.ts waiveAddonSamples,
@@ -925,7 +1010,10 @@ export function waiveAddonMerged(a: AmadeusPlugin): boolean {
   const base = v.kind === 'merged' || v.kind === 'unsure' ? v.base : undefined
   if (!base) return false
   const ok = waiveAddonAbsorbed(a, base)
-  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) {
+    if (staleGens.get(a.id)?.reason === 'merged') retryStaleGen(a.id)
+    bumpViews(); host?.reconcile(); scheduleCheckup()
+  }
   return ok
 }
 
@@ -1874,17 +1962,41 @@ function onStorage(e: StorageEvent): void {
   // 已并入原版的结论(只主窗写)/ 用户点「仍然启用」(第 3 期 C5):设置页重画、对齐(停或放开)、主窗再体检一次。另存的原文什么都不触发
   if (e.key?.startsWith(ADDON_ABSORBED_PREFIX) || e.key?.startsWith(ADDON_ABSORBED_OK_PREFIX)) {
     if (e.key.includes('.unreadable.')) return
+    // The main window can confirm a restored package before its reload IPC
+    // arrives. A waiver must not reactivate the replaced setup in this window.
+    const prefix = e.key.startsWith(ADDON_ABSORBED_PREFIX) ? ADDON_ABSORBED_PREFIX : ADDON_ABSORBED_OK_PREFIX
+    const id = addonIdOfPairKey(e.key.slice(prefix.length))
+    const snap = host?.snapshot()
+    const cur = snap?.plugins.find((p) => p.id === id)
+    if (cur && snap && !swapInProgress(id)) {
+      const base = addonMergedInto(cur, snap.plugins)
+      if (base) {
+        if (restoredMatch(cur, base)) staleGens.set(id, { setup: cur.setup, reason: 'merged' })
+      } else if (staleGens.get(id)?.reason === 'merged') retryStaleGen(id)
+    }
     bumpViews()
     host?.reconcile()
     scheduleCheckup()
     return
   }
+  if (e.key?.startsWith(ADDON_ENABLE_INTENT_PREFIX)) return // 此键只供写回时比较，界面仍按暂停记录重画
   if (e.key === ADDON_UPGRADES_KEY || e.key?.startsWith(`${ADDON_UPGRADES_KEY}.`)) return // 汇总信待写的:只主窗写、只主窗读
   if (e.key?.startsWith(ADDON_PRESWAP_PREFIX)) return // 换版前的结论:只主窗写;设置页自己订阅(preswap.ts subscribeAddonPreswap)
   const prev = addonControlState()
   changed()
   const next = addonControlState()
-  for (const id of Object.keys(prev.holds)) if (!next.holds[id]) forgetFaults(id) // 别的窗口点了「重新启用」
+  // Any storage event can be the first to observe a restored pause, or its
+  // removal. A third window can already have cleared it by the time its own
+  // event arrives. Compare the snapshots, not just the event key.
+  const changedHold = e.key?.startsWith(ADDON_HOLD_PREFIX) ? e.key.slice(ADDON_HOLD_PREFIX.length) : undefined
+  for (const [id, hold] of Object.entries(next.holds)) {
+    if (!prev.holds[id] || id === changedHold) pinPausedCopy(id, hold)
+  }
+  for (const id of Object.keys(prev.holds)) {
+    if (next.holds[id]) continue
+    forgetFaults(id)
+    if (staleGens.get(id)?.reason === 'faulted') retryStaleGen(id)
+  }
   host?.reconcile()
   if (e.key === null) { // 整个存储被清了:见过的活动名、拓展面快照、上次体检也在里面
     seenCache = readSeenEvents()

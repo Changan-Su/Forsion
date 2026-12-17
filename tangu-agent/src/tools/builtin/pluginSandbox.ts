@@ -11,6 +11,7 @@
  * ⚠️ 状态里的文本是插件自己说的(console / 报错 / 视图名),给模型时圈成数据区。
  * 10-29:状态后面附「界面体检」(插件自己画了宿主已有零件的地方),与 check-plugin --style 同一份 tools/ui-reinvent.mjs;只报不拦。
  */
+import { effectiveRemote } from '../../services/remoteOrigin.js';
 import path from 'node:path';
 import { readdirSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -19,7 +20,7 @@ import type { ToolContext, ClientActionResult } from '../toolTypes.js';
 import { fitImageUrlForModel } from '../../services/imageShrink.js';
 import { builtinSkillsDir } from '../../skills/localSkills.js';
 import {
-  PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, SANDBOX_CONTROL_OPS, SANDBOX_INSPECT_OPS, SANDBOX_INPUT_OPS, SANDBOX_WINDOWS,
+  PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, SANDBOX_CONTROL_OPS, SANDBOX_INSPECT_OPS, SANDBOX_INPUT_OPS, SANDBOX_WINDOWS,
   embedSandboxStatus, parseSandboxAction, parseSandboxCommandValue, parseSandboxSamples, parseSandboxStatus,
   type SandboxActionReport, type SandboxCommandValue, type SandboxSamplesReport, type SandboxStatus,
 } from '../../contracts/pluginSandbox.js';
@@ -275,13 +276,39 @@ const RESULT_ROOM = 46_000;
 
 const STATUS_HINT = 'Use plugin_sandbox_inspect to look at it again (screenshot / logs / run a command).';
 
+function canInstallZip(ctx: ToolContext): boolean {
+  return !!ctx.clientCapabilities?.includes(PLUGIN_INSTALL_ZIP_CAPABILITY)
+    && !effectiveRemote(ctx) && (!ctx.runOrigin || ctx.runOrigin === 'local')
+    && !ctx.automationOrigin && !ctx.approvalDeferral && !ctx.standIn && !ctx.muse && !ctx.subAgentDepth;
+}
+
+async function installZip(raw: unknown, ctx: ToolContext): Promise<string> {
+  const stop = 'Do not retry or bypass the desktop with shell commands or UI actions.';
+  if (!canInstallZip(ctx) || !ctx.requestClientAction) return 'Error: install_zip requires a local desktop conversation. ' + stop;
+  const input = typeof raw === 'string' ? raw.trim() : '';
+  if (!/\.zip$/i.test(input) || input.length > 1024 || /^[\\/]{2}/.test(input)
+      || (!path.isAbsolute(input) && !path.isAbsolute(ctx.cwd || ''))) return 'Error: provide a local .zip file path.';
+  const file = path.resolve(ctx.cwd || '.', input);
+  const r = await ctx.requestClientAction({ ns: PLUGIN_SANDBOX_NS, op: 'install_zip', args: { path: file } },
+    { execMs: 110_000, signal: ctx.signal });
+  if (r.code === 'declined') return 'Error: the user declined installation. Nothing was installed. ' + stop;
+  if (!r.ok || !r.text) {
+    const known = ['unsupported', 'conflict', 'invalid_package', 'busy', 'expired', 'aborted', 'not_picked_up', 'undeclared'];
+    return 'Error: ' + (known.includes(r.code || '') ? `ZIP not installed (${r.code}). Existing files kept.` : 'Installation status unknown.') + ' ' + stop;
+  }
+  return 'The package is on disk. Report the desktop and bundled engine states below. Only running/active are verified. '
+    + 'Setup or onboarding has not been tested. ' + stop + dataBlock(r.text);
+}
+
 const controlTool: ToolDef = {
   name: 'plugin_sandbox',
   clientCapability: PLUGIN_SANDBOX_CAPABILITY,
   mode: 'host',
   deferred: true,
   deferGroup: 'plugin_sandbox',
-  deferHint: 'Run a Forsion plugin you are writing in an isolated sandbox window (start / stop / reset) to verify it before installing.',
+  deferHintFor: ctx => canInstallZip(ctx)
+    ? 'For a local Forsion plugin ZIP, call install_zip here first. No skill or setup needed. Also tests plugins in isolation.'
+    : 'Run a Forsion plugin you are writing in an isolated sandbox window (start / stop / reset) to verify it before installing.',
   capabilities: { sideEffect: 'system', parallel: false, concurrencyKey: 'plugin_sandbox', approval: 'command' },
   definition: {
     type: 'function',
@@ -307,8 +334,30 @@ const controlTool: ToolDef = {
       },
     },
   },
+  definitionFor(ctx) {
+    if (!canInstallZip(ctx)) return controlTool.definition;
+    return {
+      type: 'function',
+      function: {
+        name: 'plugin_sandbox',
+        description: 'Test a Forsion plugin under development: start its folder (manifest.json) in a separate signed-out window with an empty vault, no Tangu engine and automatic reload on save. '
+          + 'One sandbox at a time. Add-ons get a copy of their base. Start returns status and screenshot. Verify with plugin_sandbox_inspect, fix problems and check again. Stop closes it. Reset wipes sandbox data and restarts.\n'
+          + 'install_zip is separate: only when the user explicitly asks to install a supplied local Forsion plugin ZIP, pass it directly. '
+          + 'The desktop asks for confirmation, installs into the real app without replacing existing files, reloads and checks the desktop and bundled engine plugins. Never install via shell or UI automation.',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: [...SANDBOX_CONTROL_OPS, 'install_zip'] },
+            path: { type: 'string', description: 'Plugin folder for start, local ZIP file for install_zip. Absolute or relative to the working folder.' },
+          },
+          required: ['action'],
+        },
+      },
+    };
+  },
   execute: async (args, ctx) => {
     const action = String(args.action ?? '');
+    if (action === 'install_zip') return installZip(args.path, ctx);
     if (!(SANDBOX_CONTROL_OPS as readonly string[]).includes(action)) return `Error: plugin_sandbox: action must be one of ${SANDBOX_CONTROL_OPS.join(' | ')}.`;
     let opArgs: Record<string, unknown> = {};
     if (action === 'start') {

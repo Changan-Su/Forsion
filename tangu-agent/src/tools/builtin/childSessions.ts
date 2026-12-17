@@ -45,7 +45,7 @@ export const childSessionsProvider: ToolProvider = {
             + 'If your brief relies on anything said or read here ("the conversation above", "what we discussed", a file you just read) and does not spell it out, you must use "fork" — a fresh child sees none of it and will guess. '
             + 'The child can message you back with send_to_session. '
             + 'Optionally pick a cheaper model for read-only work (research, counting, searching) with model; leave it out to use this session\'s model, and keep this session\'s model for writing code. '
-            + 'This is for pieces of the user\'s request that you split off yourself. When the user names a separate job that does not belong in this conversation, do not start it on your own: '
+            + 'This is for pieces of the user\'s request that you split off yourself. Outside direct chats, when the user names a separate job that does not belong in this conversation, do not start it on your own: '
             + 'offer it with an ask card and let them choose — ```forsion-task\ntitle: <short title>\nask: true\n---\n<complete brief>\n``` (buttons "New session" / "Do it here"; nothing starts until they pick).',
           parameters: {
             type: 'object',
@@ -69,6 +69,7 @@ export const childSessionsProvider: ToolProvider = {
           const picked = typeof args.model === 'string' && args.model.trim() ? await resolveChildModel(args.model) : {};
           const level = typeof args.thinking_level === 'string' ? childThinkingLevel(args.thinking_level) : undefined;
           const r = await startChildSession({
+            dispatchRun:ctx.runId,
             parentId: ctx.sessionId, userId: ctx.userId, modelId: ctx.modelId || ctx.profile?.defaultModelId || '',
             title: String(args.title ?? ''), message, remote: effectiveRemote(ctx), fork: args.context === 'fork',
             parentMessages: args.context === 'fork' ? ctx.getWorkingMessages?.() : undefined,

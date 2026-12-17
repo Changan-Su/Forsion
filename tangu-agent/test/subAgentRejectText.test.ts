@@ -168,10 +168,8 @@ it('keeps a delegated interactive approval bound to the originating turn', async
   await runSubAgent({
     task: 't', parentCtx: { ...parentCtx(), userTurnId: 'origin', userTurnSignal: turn.signal }, modelId: 'm1',
   });
-  const [, ctx] = spies.exec.mock.calls[0];
-  expect(ctx.userTurnId).toBe('origin');
-  expect(ctx.userTurnSignal?.aborted).toBe(true);
-  expect(ctx.userConfirmedCall).toBe(false);
+  expect(spies.exec).not.toHaveBeenCalled();
+  expect(toolResult()).toMatch(/not run.*new user input/i);
 }, 20_000);
 
 // PI-DSH 评审 R3:主循环的截断闸与有界重试铺到子代理循环。

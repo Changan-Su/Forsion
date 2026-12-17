@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,7 @@ import { startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWo
 import { AmadeusWorkingCopy } from './amadeusWorkingCopy.js';
 import { pinAmadeusVault } from '../core/amadeusVault.js';
 import { LlmError } from '../core/types.js';
+import { hostShell } from '../tools/hostShell.js';
 import { executeTool } from '../tools/registry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 
@@ -151,7 +152,8 @@ it('uses the pinned library for the prompt and tool execution after a mid-turn s
   expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'amadeus_read_note')?.payload.result).toBe('Online receipt');
 }, 12_000);
 
-function revisionCopyFixture() {
+function revisionCopyFixture(mount = true) {
+  if (mount) Object.assign(deps().brain.amadeus!, { mountOnlineWorkspace: true });
   shouldSwitch = false;
   const scope = { vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/' };
   const bytes = Buffer.from('online original');
@@ -275,7 +277,7 @@ it('P-19: writes back when the model stops normally on the last allowed iteratio
   await startTurn({ maxIterations: 2 });
   expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   const events = await listEventsFrom(runId, 0);
-  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(true);
+  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(false);
   expect(write).toHaveBeenCalledOnce();
   expect(events.find(event => event.type === 'done')?.payload.content).not.toContain(keptWorkNotice);
 }, 12_000);
@@ -555,6 +557,7 @@ it('review P1-11 external: runs a plain external engine without a library reques
 }, 12_000);
 
 it.each([true, false])('P0-3: only publishes a clean completion (quota stops the turn: %s)', async quotaStops => {
+  Object.assign(deps().brain.amadeus!, { mountOnlineWorkspace: true });
   shouldSwitch = false;
   const scope = { vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/' };
   const original = Buffer.from('online original');
@@ -718,4 +721,60 @@ it('G4c review 2 counts an external turn pinned to the vault until its bridge op
   await expect(manager.seal(vault.ref, 'host-lease', Date.now() + 10_000)).resolves.toMatchObject({
     state: 'sealed', receipts: [{ path: 'New.md', seq: 1, fileId: receipt.fileId, hash: receipt.hash }],
   });
+}, 12_000);
+
+it.each(['plugins', 'project', 'explicit project', 'no cwd'])('online notes and local shell stay independent: %s', async scenario => {
+  const { root, write, manager } = revisionCopyFixture(false);
+  await manager.ready();
+  const tree = vi.spyOn(work!, 'tree');
+  const download = vi.spyOn(work!, 'read');
+  const project = join(home, 'local-project');
+  const prior = join(local, 'Sessions');
+  for (const dir of [project, prior, join(home, '.forsion/tangu/plugins'), join(home, '.forsion/plugins')]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'fixture.txt'), 'fixture');
+  }
+  vi.stubEnv('HOME', home);
+  const command = hostShell().kind === 'cmd'
+    ? 'dir /b "' + (scenario === 'plugins' ? join(home, '.forsion', 'plugins') : project) + '"'
+    : scenario === 'plugins'
+    ? 'ls ~/.forsion/tangu/plugins/ 2>/dev/null; echo "---"; ls ~/.forsion/plugins/ 2>/dev/null'
+    : 'ls -la "' + project.replaceAll('\\', '/') + '/" 2>&1 | head -40';
+  firstCalls = [call('shell', 'run_bash', { command })];
+  followingCalls.push([call('note', 'amadeus_read_note', { path: 'Entry.md' })],
+    [call('local', 'write_file', { path: 'output.txt', content: 'local result' })],
+    [call('relative', 'run_bash', { command: hostShell().kind === 'cmd' ? 'type output.txt' : 'cat output.txt' })]);
+  await startTurn({ cwd: scenario === 'explicit project' ? project : scenario === 'no cwd' ? undefined : prior });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(tree).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  expect(existsSync(root)).toBe(false);
+  const shell = events.find(e => e.type === 'tool_result' && e.payload.name === 'run_bash')?.payload;
+  expect(shell?.result).toContain('fixture.txt');
+  expect(shell?.isError).toBe(false);
+  expect(events.find(e => e.type === 'tool_result' && e.payload.id === 'relative')?.payload.result).toContain('local result');
+  expect(shell?.elapsedMs).toBeLessThan(8000);
+  expect(read).toHaveBeenCalledExactlyOnceWith('Entry.md');
+  expect(existsSync(join(prior, 'output.txt'))).toBe(false);
+  const target = scenario === 'explicit project' ? project : join(home, 'session-work', readdirSync(join(home, 'session-work'))[0]);
+  expect(readFileSync(join(target, 'output.txt'), 'utf8')).toBe('local result');
+  expect(firstPayload!.messages.map(m => String(m.content)).join(' ')).not.toContain('temporary working copy');
+}, 12_000);
+
+it('keeps remote notes available when the previous library contains the entire host workspace', async () => {
+  const { manager } = revisionCopyFixture(false);
+  await manager.ready();
+  const tree = vi.spyOn(work!, 'tree');
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), lastVault: home }));
+  firstCalls = [call('note', 'amadeus_read_note', { path: 'Entry.md' })];
+  followingCalls.push([call('blocked', 'run_bash', { command: 'echo unsafe' })]);
+  await startTurn({ cwd: local });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(read).toHaveBeenCalledExactlyOnceWith('Entry.md');
+  expect(events.find(e => e.type === 'tool_result' && e.payload.id === 'blocked')?.payload.isError).toBe(true);
+  expect(tree).not.toHaveBeenCalled();
+  expect(existsSync(join(home, 'session-work'))).toBe(false);
 }, 12_000);

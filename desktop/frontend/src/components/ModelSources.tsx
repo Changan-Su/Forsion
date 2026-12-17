@@ -1,25 +1,48 @@
 /**
  * 设置 → 模型 → 模型与服务(2026-11-26 方案 C2 + 第一轮 C 的两个弹窗,方案页 docs/ToBeImproved/自定义模型添加与管理方案_2026-11-26/):
- *  - SourceChips:页顶一排「来源」胶囊(Forsion 云端 / 订阅账号 / 每条 API 连接 / 添加连接),带状态点,点开浮层管 Key、检测、删除。
+ *  - SourceChips:页顶一排「来源」胶囊(Forsion 云端 / 订阅账号 / 每条 API 连接),带状态点,点开浮层管 Key、检测、删除。
  *    取代原来「提供方」整页;连接名建好后不在这里改(改名 = 另存一条那套语义不再暴露)。
  *  - AddConnectionDialog:服务商胶囊 + Key,粘上自动拉取并检测;下一步交给 AddModelsDialog,选完模型才一起写盘。
- *  - AddModelsDialog:按连接挑模型(缺省「常用」),写回连接的名单。
+ *  - AddModelsDialog:按连接搜索、即时添加、多选或粘贴 ID。
  * 写盘一律走 window.tangu.saveProvider(整条连接,带原有的全部字段),和旧编辑器同一条路。
  */
+import { isImeKeyEvent } from '@lcl/engine/ime'
+import { ViewportLayer } from '../amadeus/components/Dialogs'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ExternalLink, Loader2, LogIn, Plus, RefreshCw, Search, Trash2, X, ChevronRight } from 'lucide-react'
+import { Check, ExternalLink, Loader2, LogIn, Plus, RefreshCw, Search, Trash2, X, ChevronRight, ArrowLeft, ClipboardList, MessagesSquare, AudioLines, Image, Undo2, SlidersHorizontal } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import type { DirectProviderConfig } from '../types'
 import type { EngineTarget } from '../services/engine/target'
 import { fetchProviderModels, testProviderConnection } from '../services/backendService'
 import { PROVIDER_PRESETS, presetProviderId } from './providerPresets'
-import { addModels, isCommonModel, LIST_KINDS, modelsIn, mutateProvider, scrubKey, pickKindOf, providerModelCount, readProviderStatus, STATUS_EVENT, writeProviderStatus, type ListKind, type ProviderStatus } from './providerModels'
-import { FETCH_ENABLE_LIMIT } from './modelKinds'
+import { addModels, parseModelIds, restoreModelLists, sameConnection, type ModelAddition, isCommonModel, LIST_KINDS, modelsIn, mutateProvider, scrubKey, pickKindOf, providerModelCount, readProviderStatus, STATUS_EVENT, writeProviderStatus, type ListKind, type ProviderStatus } from './providerModels'
 import './modelServices.css'
 
 registerMessages({
+  'msvc.done': { zh: '完成', en: 'Done' },
+  'msvc.back': { zh: '返回', en: 'Back' },
+  'msvc.edit': { zh: '编辑连接', en: 'Edit connection' },
+  'msvc.searchQuick': { zh: '搜索模型或粘贴模型 ID', en: 'Search or paste model IDs' },
+  'msvc.quickHint': { zh: '↑ ↓ 选择，回车添加，Esc 关闭', en: '↑ ↓ Select · Enter to add · Esc to close' },
+  'msvc.batch': { zh: '多选', en: 'Select multiple' },
+  'msvc.unbatch': { zh: '退出多选', en: 'Exit selection' },
+  'msvc.select': { zh: '全选结果（{n}）', en: 'Select all ({n})' },
+  'msvc.unselect': { zh: '取消全选', en: 'Deselect all' },
+  'msvc.paste': { zh: '按 ID 添加', en: 'Add by ID' },
+  'msvc.pasteHint': { zh: '每行一个模型 ID，或用逗号分隔。', en: 'Separate model IDs with commas or line breaks.' },
+  'msvc.skipped': { zh: '已跳过 {n} 项（重复、已有或含空格）', en: 'Skipped {n} duplicate, existing or invalid entries' },
+  'msvc.unverified': { zh: '清单外，未验证', en: 'Unlisted, unverified' },
+  'msvc.removePick': { zh: '移除', en: 'Remove' },
+  'msvc.pickN': { zh: '选中 {n} 个', en: 'Select {n}' },
+  'msvc.savedN': { zh: '已添加 {n} 个模型', en: 'Added {n} models' },
+  'msvc.undo': { zh: '撤销', en: 'Undo' },
+  'msvc.undone': { zh: '已撤销添加', en: 'Addition undone' },
+  'msvc.changed': { zh: '连接已更改，请重新打开模型列表。', en: 'Connection changed. Reopen the model list.' },
+  'msvc.undoOpen': { zh: '撤销后该连接将允许任意对话模型名。继续吗？', en: 'Undoing will allow any chat model ID on this connection. Continue?' },
+  'msvc.discard': { zh: '放弃未保存的选择？', en: 'Discard unsaved selections?' },
+  'msvc.more': { zh: '选择', en: 'Select' },
   'msvc.sources': { zh: '来源', en: 'Sources' },
   'msvc.cloud': { zh: 'Forsion 云端', en: 'Forsion Cloud' },
   'msvc.cloudIn': { zh: '已登录 · {count} 个模型由后台统一配置', en: 'Signed in · {count} models managed by Forsion' },
@@ -29,7 +52,7 @@ registerMessages({
   'msvc.subOut': { zh: '未登录', en: 'Signed out' },
   'msvc.signIn': { zh: '登录', en: 'Sign in' },
   'msvc.signInAgain': { zh: '重新登录', en: 'Sign in again' },
-  'msvc.addConnection': { zh: '添加连接', en: 'Add connection' },
+  'msvc.addConnection': { zh: '添加服务商', en: 'Add provider' },
   'msvc.address': { zh: '地址', en: 'Address' },
   'msvc.key': { zh: 'API Key', en: 'API key' },
   'msvc.keySaved': { zh: '已保存 · …{tail}', en: 'Saved · …{tail}' },
@@ -59,7 +82,7 @@ registerMessages({
   'msvc.found': { zh: '已连接 · {n} 个模型可选', en: 'Connected · {n} models available' },
   'msvc.foundNoList': { zh: '已连接 · 这个地址不给模型清单，下一步手动填模型名', en: 'Connected · this endpoint has no model list; enter model names next' },
   'msvc.listOnly': { zh: '拉到 {n} 个模型，但用这个 Key 调用失败：{msg}', en: 'Found {n} models, but a call with this key failed: {msg}' },
-  'msvc.next': { zh: '下一步：选模型', en: 'Next: choose models' },
+  'msvc.next': { zh: '连接并选模型', en: 'Connect and choose models' },
   'msvc.nextAnyway': { zh: '仍然下一步', en: 'Continue anyway' },
   'msvc.cancel': { zh: '取消', en: 'Cancel' },
   'msvc.nameTaken': { zh: '这个名称已经有连接了', en: 'A connection already uses this name' },
@@ -78,7 +101,7 @@ registerMessages({
   'msvc.added': { zh: '已添加', en: 'Added' },
   'msvc.kindHint': { zh: '类型按名字认，添加后可在 ⋯ 里改', en: 'Types are guessed from names; change them later under ⋯' },
   'msvc.manual': { zh: '手动填模型名', en: 'Enter a model name' },
-  'msvc.manualAdd': { zh: '加入', en: 'Add' },
+  'msvc.manualAdd': { zh: '添加', en: 'Add' },
   'msvc.noService': { zh: '没有想要的服务？添加连接…', en: 'Need another service? Add a connection…' },
   'msvc.picked': { zh: '已选 {n} 个', en: '{n} selected' },
   'msvc.addN': { zh: '添加 {n} 个', en: 'Add {n}' },
@@ -129,7 +152,7 @@ function Popover({ anchor, onClose, children, label }: { anchor: HTMLElement; on
       const next = rectOf()
       if (Math.abs(next.x - at.x) > 1 || Math.abs(next.y - at.y) > 1) setAt(next)
     }
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); anchor.focus() } }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !isImeKeyEvent(e)) { e.stopPropagation(); onClose(); anchor.focus() } }
     document.addEventListener('pointerdown', down)
     document.addEventListener('scroll', move, true)
     window.addEventListener('resize', move)
@@ -153,7 +176,6 @@ export interface SourceChipsProps {
   subs: Array<{ id: string; loggedIn: boolean }>
   subBusy: string | null
   onSubLogin: (id: string) => void
-  onAddConnection: () => void
   /** 浮层里点「N 个模型」:模型清单只看这条连接。 */
   onShowModels: (providerId: string) => void
 }
@@ -187,7 +209,6 @@ export function SourceChips(p: SourceChipsProps) {
       <span className={`msvc-dot${s.loggedIn ? ' is-ok' : ''}`} aria-hidden="true" />{s.id}</button>)}
     {conns.map((cp) => <button key={cp.providerId} type="button" className="msvc-chip" data-provider={cp.providerId} aria-expanded={open?.key === `conn:${cp.providerId}`} onClick={toggle(`conn:${cp.providerId}`)}>
       {dot(status[cp.providerId])}{cp.providerId}</button>)}
-    <button type="button" className="msvc-chip msvc-chip-add" onClick={() => { setOpen(null); p.onAddConnection() }}><Plus size={12} aria-hidden="true" />{t('msvc.addConnection')}</button>
     {open && <Popover anchor={open.el} onClose={() => setOpen(null)} label={open.key === 'cloud' ? t('msvc.cloud') : open.key.slice(open.key.indexOf(':') + 1)}>
       {open.key === 'cloud' && p.cloud && <div className="msvc-pop-body">
         <div className="msvc-pop-head"><span className={`msvc-dot${p.cloud.signedIn ? ' is-ok' : ''}`} />{t('msvc.cloud')}</div>
@@ -216,9 +237,9 @@ export function SourceChips(p: SourceChipsProps) {
   </div>
 }
 
-function ConnectionPanel({ cp, target, status, onStatus, onSaved, onDeleted, onShowModels }: {
+function ConnectionPanel({ cp, target, status, onStatus, onSaved, onDeleted, onShowModels, onBusy }: {
   cp: DirectProviderConfig; target: EngineTarget; status?: ProviderStatus
-  onStatus: (st: ProviderStatus) => void; onSaved: (list: DirectProviderConfig[]) => void; onDeleted: (list: DirectProviderConfig[]) => void; onShowModels: () => void
+  onStatus: (st: ProviderStatus) => void; onSaved: (list: DirectProviderConfig[]) => void; onDeleted: (list: DirectProviderConfig[]) => void; onShowModels: () => void; onBusy?: (busy: boolean) => void
 }) {
   const { t } = useI18n()
   const [key, setKey] = useState('')
@@ -233,7 +254,7 @@ function ConnectionPanel({ cp, target, status, onStatus, onSaved, onDeleted, onS
   const protocolEditable = !cp.protocol || cp.protocol === 'openai' || cp.protocol === 'anthropic-messages'
   const dirty = !!key.trim() || url.trim().replace(/\/+$/, '') !== cp.baseUrl || (protocolEditable && protocol !== (cp.protocol || 'openai'))
   const run = async (save: boolean) => {
-    setBusy(save ? 'save' : 'test'); setMsg('')
+    onBusy?.(true); setBusy(save ? 'save' : 'test'); setMsg('')
     try {
       let next = cp
       if (save && dirty) {
@@ -246,12 +267,12 @@ function ConnectionPanel({ cp, target, status, onStatus, onSaved, onDeleted, onS
         onSaved(list)
       }
       onStatus(await testConnection(target, next))
-    } catch (e) { setMsg(t('msvc.saveFailed', { msg: errText(e) })) } finally { setBusy(null) }
+    } catch (e) { setMsg(t('msvc.saveFailed', { msg: errText(e) })) } finally { setBusy(null); onBusy?.(false) }
   }
   const del = async () => {
     if (!confirmDel) { setConfirmDel(true); return }
-    setBusy('delete')
-    try { onDeleted(await window.tangu!.deleteProvider!(cp.providerId)) } catch (e) { setMsg(t('msvc.saveFailed', { msg: errText(e) })); setBusy(null) }
+    onBusy?.(true); setBusy('delete')
+    try { onDeleted(await window.tangu!.deleteProvider!(cp.providerId)) } catch (e) { setMsg(t('msvc.saveFailed', { msg: errText(e) })); setBusy(null); onBusy?.(false) }
   }
   const statusLine = busy === 'test' || busy === 'save'
     ? <span className="msvc-stat"><Loader2 size={12} className="spin" />{t('msvc.testing')}</span>
@@ -286,27 +307,44 @@ function ConnectionPanel({ cp, target, status, onStatus, onSaved, onDeleted, onS
 
 // ── 弹窗外壳 ──
 
-function Dialog({ title, size, onClose, children, foot, busy }: { title: string; size: 'sm' | 'md'; onClose: () => void; children: React.ReactNode; foot: React.ReactNode; busy?: boolean }) {
+function Dialog({ title, size, onClose, children, foot, busy, tools }: { tools?: React.ReactNode; title: string; size: 'sm' | 'md'; onClose: () => void; children: React.ReactNode; foot: React.ReactNode; busy?: boolean }) {
   const { t } = useI18n()
+  const dialog = useRef<HTMLDivElement>(null)
+  const [previous] = useState(() => document.activeElement)
+  useEffect(() => {
+    if (!dialog.current?.contains(previous)) dialog.current?.focus()
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }) }
+  }, [previous])
   return createPortal(
-    <div className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
-      <div className={`modal modal-${size} msvc-dialog`} role="dialog" aria-modal="true" aria-label={title}
-        onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.stopPropagation(); onClose() } }}>
-        <div className="modal-head"><span className="grow">{title}</span>
+    <ViewportLayer className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+      <div ref={dialog} tabIndex={-1} className={`modal modal-${size} msvc-dialog`} role="dialog" aria-modal="true" aria-label={title}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && !isImeKeyEvent(e)) { e.stopPropagation(); if (!busy) onClose() }
+          if (e.key !== 'Tab') return
+          const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled, textarea:enabled'))
+            .filter(node => !node.closest('[inert]') && node.getClientRects().length)
+          const first = nodes[0], last = nodes[nodes.length - 1]
+          if (!first || e.target === e.currentTarget || e.target === (e.shiftKey ? first : last)) {
+            e.preventDefault()
+            if (first) (e.shiftKey ? last : first).focus()
+          }
+        }}>
+        <div className="modal-head"><span className="grow">{title}</span>{tools}
           <button type="button" className="icon-btn" aria-label={t('msvc.cancel')} onClick={onClose} disabled={busy}><X size={15} /></button></div>
-        <div className="msvc-dialog-body">{children}</div>
+        <div className="msvc-dialog-body" inert={!!busy}>{children}</div>
         <div className="msvc-dialog-foot">{foot}</div>
       </div>
-    </div>, document.body)
+    </ViewportLayer>, document.body)
 }
 
 // ── 添加连接 ──
 
 /** fetched:undefined = 还没拉过(检测没跑完就点了下一步,添加模型弹窗自己拉);null = 拉失败。 */
-export interface ConnectionDraft { cp: DirectProviderConfig; fetched?: string[] | null; fetchError?: string }
+export interface ConnectionDraft { status?: ProviderStatus; cp: DirectProviderConfig; fetched?: string[] | null; fetchError?: string }
 
-export function AddConnectionDialog({ target, providers, onClose, onNext }: {
+export function AddConnectionDialog({ target, providers, onClose, onNext, onSaved }: {
   target: EngineTarget; providers: DirectProviderConfig[]; onClose: () => void; onNext: (draft: ConnectionDraft) => void
+  onSaved: (list: DirectProviderConfig[], id: string) => void
 }) {
   const { t } = useI18n()
   const [preset, setPreset] = useState('openai')
@@ -349,10 +387,23 @@ export function AddConnectionDialog({ target, providers, onClose, onNext }: {
   useEffect(() => () => { seq.current++ }, [sig])
   const current = probe?.sig === sig ? probe : null
   const openKey = (href: string) => { if (window.tangu?.openExternal) void window.tangu.openExternal(href); else window.open(href, '_blank', 'noopener') }
-  const next = () => {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const next = async (only: boolean) => {
     const cp: DirectProviderConfig = { providerId: pid, baseUrl: url, ...(key.trim() ? { apiKey: key.trim() } : {}), ...(protocol !== 'openai' ? { protocol } : {}) }
-    if (current?.state === 'ok' || current?.state === 'bad') writeProviderStatus(pid, { ok: current.state === 'ok', at: Date.now(), ...(current.message ? { message: current.message } : {}) })
-    onNext({ cp, fetched: current && current.state !== 'busy' ? current.fetched : undefined })
+    if (only) {
+      setSaving(true)
+      try {
+        const list = await mutateProvider(pid, cur => cur, cp)
+        if (current) writeProviderStatus(pid, { ok: current.state === 'ok', at: Date.now(), message: current.message })
+        onSaved(list, pid)
+      } catch (e) {
+        setError(errText(e) === 'provider-exists' ? t('msvc.nameTaken') : t('msvc.saveFailed', { msg: scrubKey(errText(e), key) }))
+        setSaving(false)
+      }
+      return
+    }
+    onNext({ cp, status: current ? { ok: current.state === 'ok', at: Date.now(), message: current.message } : undefined, fetched: current && current.state !== 'busy' ? current.fetched : undefined })
   }
   const canNext = !!pid && !!url && !taken && current?.state !== 'busy' && (custom || !!key.trim())
   const statusLine = !current ? null
@@ -367,12 +418,14 @@ export function AddConnectionDialog({ target, providers, onClose, onNext }: {
     {field(t('prov.protocol'), <select value={protocol} onChange={(e) => setProtoInput(e.target.value as 'openai' | 'anthropic-messages')}>
       <option value="openai">{t('prov.protocol.openai')}</option><option value="anthropic-messages">{t('prov.protocol.anthropic-messages')}</option></select>)}
   </>
-  return <Dialog title={t('msvc.addConnection')} size="sm" onClose={onClose} foot={<>
+  return <Dialog title={t('msvc.addConnection')} size="sm" busy={saving} onClose={onClose} foot={<>
     <span className="grow" />
-    <button type="button" className="btn ghost sm" onClick={onClose}>{t('msvc.cancel')}</button>
+    <button type="button" className="btn ghost sm" disabled={saving} onClick={onClose}>{t('msvc.cancel')}</button>
     {custom && !current && <button type="button" className="btn ghost sm" disabled={!url} onClick={() => void check()}><RefreshCw size={12} />{t('msvc.retest')}</button>}
-    <button type="button" className="btn primary sm" disabled={!canNext} onClick={next}>{t(current?.state === 'bad' ? 'msvc.nextAnyway' : 'msvc.next')}</button>
+    <button type="button" className="btn ghost sm" disabled={!canNext || saving} onClick={() => void next(true)}>{t('msvc.saveConnOnly')}</button>
+    <button type="button" className="btn primary sm" disabled={!canNext || saving} onClick={() => void next(false)}>{t(current?.state === 'bad' ? 'msvc.nextAnyway' : 'msvc.next')}</button>
   </>}>
+    {error && <span role="alert" className="msvc-pop-note is-bad">{error}</span>}
     <span className="msvc-label">{t('msvc.pickService')}</span>
     <div className="msvc-pick" role="group" aria-label={t('msvc.pickService')}>
       {PROVIDER_PRESETS.map((x) => <button key={x.id} type="button" className="msvc-chip" aria-pressed={preset === x.id}
@@ -391,113 +444,264 @@ export function AddConnectionDialog({ target, providers, onClose, onNext }: {
 
 // ── 添加模型 ──
 
-type Filter = 'common' | 'llm' | 'image' | 'voice' | 'all'
+type Filter = 'llm' | 'image' | 'voice' | 'all'
 const inFilter = (id: string, f: Filter): boolean => {
   const k = pickKindOf(id)
-  return f === 'all' ? true : f === 'common' ? k !== 'off' && isCommonModel(id) : f === 'voice' ? k === 'tts' || k === 'asr' : k === f
+  return f === 'all' ? true : f === 'voice' ? k === 'tts' || k === 'asr' : k === f
 }
 
-export function AddModelsDialog({ target, providers, draft, initialProviderId, onClose, onSaved, onAddConnection }: {
+interface AddModelProps {
+  onAddition: (change?: ModelAddition) => void
   target: EngineTarget
   providers: DirectProviderConfig[]
-  /** 刚在「添加连接」里填好、还没写盘的连接:选完模型和它一起保存。 */
-  draft?: ConnectionDraft | null
+  draft?: ConnectionDraft
   initialProviderId?: string | null
   onClose: () => void
-  onSaved: (list: DirectProviderConfig[]) => void
-  onAddConnection: () => void
+  onSaved: (list: DirectProviderConfig[], id: string) => void
+}
+
+export function AddModelsDialog(props: AddModelProps) {
+  const [src, setSrc] = useState(props.draft?.cp.providerId ?? props.initialProviderId)
+  const [created, setCreated] = useState(false)
+  const draft = created ? undefined : props.draft
+  const cp = draft?.cp ?? props.providers.find(x => x.providerId === src) ?? props.providers[0]
+  const { t } = useI18n()
+  if (!cp) return <Dialog size="sm" title={t('msvc.addModels')} onClose={props.onClose} foot={null}>{t('msvc.noConnections')}</Dialog>
+  return <ProviderCatalog key={cp.providerId} {...props} cp={cp} draft={draft} onSwitch={setSrc}
+    onSaved={(list, id) => { setCreated(true); props.onSaved(list, id) }} />
+}
+
+export function ModelUndoNotice({ change, onSaved, onDismiss }: {
+  change: ModelAddition; onSaved: (list: DirectProviderConfig[]) => void; onDismiss: () => void
 }) {
   const { t } = useI18n()
-  const sources = useMemo(() => (draft ? [draft.cp, ...providers.filter((x) => x.providerId !== draft.cp.providerId)] : providers), [draft, providers])
-  const [src, setSrc] = useState(() => draft?.cp.providerId || initialProviderId || sources[0]?.providerId || '')
-  const cp = sources.find((x) => x.providerId === src)
-  const [lists, setLists] = useState<Record<string, { state: 'busy' | 'ok' | 'bad'; ids: string[]; message?: string }>>(() =>
-    draft && draft.fetched !== undefined ? { [draft.cp.providerId]: { state: draft.fetched ? 'ok' : 'bad', ids: draft.fetched || [], message: draft.fetchError } } : {})
-  const [picks, setPicks] = useState<Record<string, string[]>>({})
-  const [filter, setFilter] = useState<Filter | null>(null)
-  const [query, setQuery] = useState('')
-  const [manual, setManual] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(() => {
-    if (!cp || lists[cp.providerId]) return
-    const id = cp.providerId
-    setLists((cur) => ({ ...cur, [id]: { state: 'busy', ids: [] } }))
-    fetchProviderModels(target, { baseUrl: cp.baseUrl, apiKey: cp.apiKey || undefined, protocol: cp.protocol })
-      .then((ms) => setLists((cur) => ({ ...cur, [id]: { state: 'ok', ids: ms.map((m) => m.id) } })))
-      .catch((e) => setLists((cur) => ({ ...cur, [id]: { state: 'bad', ids: [], message: errText(e) } })))
-  }, [cp, lists, target])
-  const list = cp ? lists[cp.providerId] : undefined
-  const existing = useMemo(() => new Set(cp ? LIST_KINDS.flatMap((k) => modelsIn(cp, k)) : []), [cp])
-  // 已登记、但上游清单里没有的(手填过的)也列出来,显示「已添加」
-  const all = useMemo(() => [...new Set([...(list?.ids || []), ...(cp ? (picks[cp.providerId] || []) : []), ...existing])], [list, cp, picks, existing])
-  const effective: Filter = filter ?? (all.length > FETCH_ENABLE_LIMIT ? 'common' : 'all')
-  const q = query.trim().toLowerCase()
-  const shown = all.filter((id) => inFilter(id, q ? 'all' : effective) && id.toLowerCase().includes(q))
-  const mine = cp ? picks[cp.providerId] || [] : []
-  const total = Object.values(picks).reduce((n, ids) => n + ids.length, 0)
-  const toggle = (id: string) => { if (!cp) return; const cur = picks[cp.providerId] || []; setPicks({ ...picks, [cp.providerId]: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] }) }
-  const addManual = () => {
-    const id = manual.trim()
-    if (!id || !cp) return
-    if (!existing.has(id) && !mine.includes(id)) setPicks({ ...picks, [cp.providerId]: [...mine, id] })
-    setManual(''); setQuery('')
-  }
-  const save = async () => {
-    setBusy(true); setError('')
+  const run = async () => {
+    if (!change.before.modelIds?.length && change.after.modelIds?.length && !window.confirm(t('msvc.undoOpen'))) return
+    setBusy(true)
     try {
-      let latest: DirectProviderConfig[] | null = null
-      const ids = new Set(Object.keys(picks).filter((k) => picks[k].length))
-      if (draft) ids.add(draft.cp.providerId)
-      for (const id of ids) {
-        const add = (picks[id] || []).map((m) => ({ id: m, ...(pickKindOf(m) === 'off' ? { kind: 'llm' as ListKind } : {}) }))
-        latest = await mutateProvider(id, (cur) => addModels(cur, add), draft?.cp.providerId === id ? draft.cp : undefined)
-      }
-      if (latest) onSaved(latest)
-      onClose()
-    } catch (e) { setError(errText(e) === 'provider-exists' ? t('msvc.nameTaken') : t('msvc.saveFailed', { msg: errText(e) })); setBusy(false) }
+      onSaved(await mutateProvider(change.after.providerId, cur => restoreModelLists(cur, change)))
+      onDismiss()
+    } catch (e) {
+      setError(errText(e) === 'stale' ? t('msvc.changed') : t('msvc.saveFailed', { msg: scrubKey(errText(e), change.after.apiKey) }))
+      setBusy(false)
+    }
   }
-  const kindLabel = (id: string) => { const k = pickKindOf(id); return t(`msvc.kind.${k}`) }
-  const draftOnly = !!draft && total === 0
-  return <Dialog title={t('msvc.addModels')} size="md" onClose={onClose} busy={busy} foot={<>
-    <span className="msvc-sub grow">{t('msvc.picked', { n: total })}</span>
-    <button type="button" className="btn ghost sm" disabled={busy} onClick={onClose}>{t('msvc.cancel')}</button>
-    <button type="button" className="btn primary sm" disabled={busy || (!total && !draft)} onClick={() => void save()}>
-      {busy && <Loader2 size={12} className="spin" />}{draftOnly ? t('msvc.saveConnOnly') : t('msvc.addN', { n: total })}</button>
-  </>}>
-    {!sources.length ? <p className="msvc-sub">{t('msvc.noConnections')}</p> : <>
-      <div className="msvc-toolbar">
-        <label className="msvc-search"><Search size={12} aria-hidden="true" /><input value={query} placeholder={t('msvc.searchModels')} aria-label={t('msvc.searchModels')} onChange={(e) => setQuery(e.target.value)} /></label>
+  return <div className="msvc-inline msvc-undo" role="status">
+    <span className="grow">{error || t('msvc.savedN', { n: change.count })}</span>
+    <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void run()}><Undo2 size={14}/>{t('msvc.undo')}</button>
+    <button type="button" className="icon-btn" disabled={busy} aria-label={t('msvc.done')} onClick={onDismiss}><X size={14}/></button>
+  </div>
+}
+
+function ProviderCatalog({ cp, onAddition, providers, target, draft, onSaved, onClose, onSwitch }: AddModelProps & {
+  cp: DirectProviderConfig; onSwitch: (id: string) => void
+}) {
+  const { t } = useI18n()
+  const [catalog, setCatalog] = useState<string[] | null>(draft?.fetched ?? null)
+  const [failure, setFailure] = useState('')
+  const [filter, setFilter] = useState<Filter | 'picked'>('all')
+  const [query, setQuery] = useState('')
+  const [paste, setPaste] = useState<string | null>(null)
+  const [batch, setBatch] = useState(false)
+  const [picks, setPicks] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [undo, setUndo] = useState<ModelAddition>()
+  const [editing, setEditing] = useState(false)
+  const [status, setStatus] = useState(() => draft?.status ?? readProviderStatus()[cp.providerId])
+  const [active, setActive] = useState(-1)
+  const scroll = useRef<HTMLDivElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const { providerId, baseUrl, apiKey, protocol } = cp
+
+  useEffect(() => {
+    if (catalog !== null) return
+    let cancelled = false
+    const load = async () => {
+      try {
+        const ms = await fetchProviderModels(target, { baseUrl, apiKey: apiKey || undefined, protocol })
+        if (!cancelled) setCatalog(ms.map(m => m.id))
+      } catch (e) {
+        if (cancelled) return
+        setFailure(t('msvc.fetchFailed', { msg: scrubKey(errText(e), apiKey) }))
+        setCatalog([])
+      }
+    }
+    void load()
+    return () => { cancelled = true }
+  }, [baseUrl, apiKey, protocol, target, catalog, t])
+
+  const existing = useMemo(() => new Set(LIST_KINDS.flatMap(k => modelsIn(cp, k))), [cp])
+  const selected = new Set(picks)
+  const all = [...new Set([...(catalog ?? []), ...existing, ...picks])]
+  const terms = query.trim().toLowerCase().split(/\s+/)
+  const shown = (filter === 'picked' ? picks : all.filter(id => inFilter(id, filter)))
+    .filter(id => terms.every(term => id.toLowerCase().includes(term)))
+  const literal = shown.indexOf(query.trim())
+  const exact = literal >= 0 ? literal : shown.findIndex(id => id.toLowerCase() === query.trim().toLowerCase())
+  if (exact > 0) shown.unshift(...shown.splice(exact, 1))
+  const enabled = (id: string) => !existing.has(id) && (selected.has(id) || pickKindOf(id) !== 'off')
+  const available = shown.filter(enabled)
+  const allSelected = available.length > 0 && available.every(id => selected.has(id))
+  const preview = parseModelIds(paste ?? '', new Set([...existing, ...picks]))
+  const incoming = new Set(catalog)
+  const back = () => { setPaste(null); setEditing(false); setError('') }
+  const discard = () => !(picks.length || paste?.trim()) || window.confirm(t('msvc.discard'))
+  const close = () => {
+    if (busy) return
+    if (editing || paste !== null) { back(); return }
+    if (discard()) onClose()
+  }
+  useEffect(() => {
+    setActive(-1)
+    if (scroll.current) scroll.current.scrollTop = 0
+  }, [query, filter, paste !== null])
+
+  const write = async (ids: string[], restoring?: ModelAddition) => {
+    if (busy) return
+    if (restoring && !restoring.before.modelIds?.length && restoring.after.modelIds?.length && !window.confirm(t('msvc.undoOpen'))) return
+    setBusy(true)
+    setError('')
+    try {
+      let change: ModelAddition | undefined
+      const latest = await mutateProvider(providerId, cur => {
+        if (restoring) return restoreModelLists(cur, restoring)
+        if (!sameConnection(cur, cp)) throw new Error('stale')
+        const after = addModels(cur, ids.map(id => ({ id, ...(pickKindOf(id) === 'off' ? { kind: 'llm' as ListKind } : {}) })))
+        change = { before: cur, after, count: providerModelCount(after) - providerModelCount(cur) }
+        return after
+      }, draft?.cp)
+      if (draft?.status) writeProviderStatus(providerId, draft.status)
+      onSaved(latest, providerId)
+      const count = change?.count ?? 0
+      setUndo(count ? change : undefined)
+      onAddition(count ? change : undefined)
+      setNotice(restoring ? t('msvc.undone') : count ? t('msvc.savedN', { n: count }) : t('msvc.added'))
+      setPicks([]); setBatch(false); setPaste(null); setActive(-1)
+      if (filter === 'picked') setFilter('all')
+      requestAnimationFrame(() => { search.current?.focus({ preventScroll: true }); search.current?.select() })
+    } catch (e) {
+      setError(errText(e) === 'provider-exists' ? t('msvc.nameTaken') : errText(e) === 'stale' ? t('msvc.changed')
+        : t('msvc.saveFailed', { msg: scrubKey(errText(e), apiKey) }))
+    } finally { setBusy(false) }
+  }
+  const choose = (id: string) => {
+    if (!enabled(id) || busy) return
+    if (!batch) { void write([id]); return }
+    setPicks(selected.has(id) ? picks.filter(x => x !== id) : [...picks, id])
+  }
+  const keyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return
+    if (e.key === 'Escape' && !isImeKeyEvent(e) && query) { e.stopPropagation(); setQuery(''); return }
+    if (e.key === 'Enter' && !isImeKeyEvent(e)) {
+      e.preventDefault()
+      const id = active >= 0 ? shown[active] : shown[0]
+      if (id) choose(id)
+      else if (query.trim()) setPaste(query)
+      return
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const step = e.key === 'ArrowDown' ? 1 : -1
+    let n = active < 0 && step < 0 ? shown.length - 1 : active + step
+    while (shown[n] && !enabled(shown[n])) n += step
+    if (!shown[n]) return
+    setActive(n)
+    scroll.current?.querySelectorAll('.msvc-model')[n]?.scrollIntoView({ block: 'nearest' })
+  }
+
+  if (editing) return <Dialog size="sm" title={t('msvc.edit')} onClose={back} busy={busy} foot={
+    <button type="button" className="btn ghost sm" onClick={back} disabled={busy}>{t('msvc.back')}</button>}>
+    <ConnectionPanel cp={cp} target={target} status={status} onStatus={setStatus} onBusy={setBusy}
+      onShowModels={back} onSaved={list => {
+        onSaved(list, providerId); onAddition(); setUndo(undefined); setNotice(''); setFailure(''); setCatalog(null)
+        setQuery(''); setFilter(picks.length ? 'picked' : 'all')
+      }} onDeleted={list => { writeProviderStatus(providerId, null); onAddition(); onSaved(list, providerId); onClose() }} />
+  </Dialog>
+  const title = paste !== null ? t('msvc.paste') : t('msvc.addModels')
+  const foot = paste !== null ? <>
+    <button type="button" className="btn ghost sm" disabled={busy} onClick={back}><ArrowLeft size={14}/>{t('msvc.back')}</button>
+    <span className="grow msvc-sub">{t('msvc.skipped', { n: preview.skipped })}</span>
+    <button type="button" className="btn primary sm" disabled={busy || !preview.ids.length} onClick={() => {
+      if (!batch) { void write(preview.ids); return }
+      setPicks([...picks, ...preview.ids]); setFilter('picked'); setQuery(''); back()
+    }}>{t(batch ? 'msvc.pickN' : 'msvc.addN', { n: preview.ids.length })}</button>
+  </> : batch ? <>
+    <button type="button" disabled={busy || !available.length} className="btn ghost sm" onClick={() => {
+      const result = new Set(picks)
+      available.forEach(id => allSelected ? result.delete(id) : result.add(id))
+      setPicks([...result])
+    }}>{t(allSelected ? 'msvc.unselect' : 'msvc.select', { n: available.length })}</button>
+    <span className="grow" />
+    <button type="button" className="msvc-link" disabled={busy} onClick={() => { setFilter('picked'); setQuery('') }}>{t('msvc.picked', { n: picks.length })}</button>
+    <button type="button" className="btn primary sm" disabled={busy || !picks.length} onClick={() => void write(picks)}>{t('msvc.addN', { n: picks.length })}</button>
+  </> : <>
+    <span className="grow msvc-sub" role="status">{notice || t('msvc.quickHint')}</span>
+    {undo && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void write([], undo)}><Undo2 size={14}/>{t('msvc.undo')}</button>}
+    <button type="button" className="btn ghost sm" disabled={busy} onClick={close}>{t(draft ? 'msvc.cancel' : 'msvc.done')}</button>
+  </>
+  return <Dialog size="md" title={title} onClose={close} busy={busy} tools={<>
+    <select className="msvc-provider" aria-label={t('msvc.sources')} disabled={busy || !!draft} value={providerId}
+      onChange={e => { if (discard()) onSwitch(e.target.value) }}>
+      {(draft ? [cp] : providers).map(x => <option key={x.providerId} value={x.providerId}>{x.providerId}</option>)}
+    </select>
+    <span className="grow" />
+    {!draft && paste === null && <button type="button" className="icon-btn" disabled={busy} title={t('msvc.edit')} aria-label={t('msvc.edit')}
+      onClick={() => setEditing(true)}><SlidersHorizontal size={16}/></button>}
+  </>} foot={<>{busy && <Loader2 className="spin" size={14}/>}{foot}</>}>
+    {error && <div className="msvc-pop-note is-bad" role="alert">{error}</div>}
+    {paste !== null ? <>
+      <textarea className="msvc-ids" autoFocus spellCheck={false} aria-label={t('msvc.pasteHint')} placeholder={t('msvc.pasteHint')}
+        value={paste} onChange={e => setPaste(e.target.value)} />
+      <div className="msvc-models">
+        {preview.ids.map(id => <div key={id} className="msvc-model">
+          <span className="msvc-model-name" title={id}>{id}<small>{!incoming.has(id) && t('msvc.unverified') + ' · '}{t(`msvc.kind.${pickKindOf(id) === 'off' ? 'llm' : pickKindOf(id)}`)}</small></span>
+          <button type="button" className="btn ghost sm" onClick={() => setPaste(preview.ids.filter(x => x !== id).join('\n'))}>{t('msvc.removePick')}</button>
+        </div>)}
+      </div>
+    </> : <>
+      <div className="msvc-search">
+        <Search size={16}/>
+        <input autoFocus ref={search} value={query} aria-label={t('msvc.searchQuick')} placeholder={t('msvc.searchQuick')}
+          onChange={e => setQuery(e.target.value)} onKeyDown={keyDown}
+          onPaste={e => {
+            const text = e.clipboardData.getData('text').trim()
+            if (/[\r\n,，;；]/.test(text)) { e.preventDefault(); setPaste(text) }
+          }}/>
+        {query && <button type="button" className="icon-btn" aria-label={t('market.clearSearch')} onClick={() => { setQuery(''); search.current?.focus() }}><X size={14}/></button>}
+        <button type="button" className="msvc-link" onClick={() => setPaste(query)}><ClipboardList size={15}/>{t('msvc.paste')}</button>
       </div>
       <div className="msvc-toolbar">
-        <div className="seg seg-sm" role="group" aria-label={t('msvc.sources')}>{sources.map((x) => <button key={x.providerId} type="button" aria-pressed={x.providerId === src} className={x.providerId === src ? 'active' : ''}
-          onClick={() => { setSrc(x.providerId); setFilter(null) }}>{x.providerId}{lists[x.providerId]?.state === 'ok' ? <span className="model-lib-count">{lists[x.providerId].ids.length}</span> : null}</button>)}</div>
+        <div className="msvc-filters">
+          {(['all', 'llm', 'image', 'voice'] as const).map(f => <button type="button" key={f} aria-pressed={filter === f}
+            onClick={() => setFilter(f)}>{t(`msvc.f.${f}`)}</button>)}
+        </div>
+        <span className="grow msvc-sub">{shown.length}</span>
+        <button type="button" className="msvc-link" onClick={() => {
+          if (batch && !discard()) return
+          setPicks([]); setFilter('all'); setBatch(!batch); setActive(-1)
+        }}>{t(batch ? 'msvc.unbatch' : 'msvc.batch')}</button>
       </div>
-      <div className="msvc-toolbar">
-        <div className="seg seg-sm" role="group">{(['common', 'llm', 'image', 'voice', 'all'] as Filter[]).map((f) => <button key={f} type="button" aria-pressed={f === effective} className={f === effective ? 'active' : ''} onClick={() => setFilter(f)}>{t(`msvc.f.${f}`)}</button>)}</div>
-        <span className="grow" /><span className="msvc-sub">{t('msvc.kindHint')}</span>
-      </div>
-      <div className="msvc-models" role="list">
-        {list?.state === 'busy' && <p className="msvc-sub msvc-models-note"><Loader2 size={12} className="spin" /> {t('msvc.loading')}</p>}
-        {list?.state === 'bad' && !all.length && <p className="msvc-sub msvc-models-note">{t('msvc.fetchFailed', { msg: (list.message || '').slice(0, 120) })}</p>}
-        {list?.state !== 'busy' && all.length > 0 && !shown.length && <p className="msvc-sub msvc-models-note">{t('msvc.emptyFilter')}</p>}
-        {shown.map((id) => {
-          const added = existing.has(id)
-          const off = pickKindOf(id) === 'off' && !mine.includes(id)
-          const on = added || mine.includes(id)
-          return <label key={id} role="listitem" className={`msvc-model${added || off ? ' is-disabled' : ''}`}>
-            <input type="checkbox" checked={on} disabled={added || off} onChange={() => toggle(id)} />
-            <span className="msvc-model-name" title={id}>{id}</span>
-            {added ? <span className="msvc-sub">{t('msvc.added')}</span> : <span className="model-tag">{kindLabel(id)}</span>}
-          </label>
+      <div ref={scroll} className="msvc-models">
+        {catalog === null && <p className="msvc-sub">{t('msvc.loading')}</p>}
+        {failure && <p className="msvc-sub">{failure}</p>}
+        {catalog && !shown.length && <div className="msvc-models-note"><span className="msvc-sub">{t('msvc.emptyFilter')}</span>
+          <button type="button" className="btn ghost sm" onClick={() => setPaste(query)}>{t('msvc.paste')}</button></div>}
+        {shown.map((id, index) => {
+          const kind = pickKindOf(id), added = existing.has(id), picked = selected.has(id)
+          const Icon = added || picked ? Check : kind === 'image' ? Image : kind === 'tts' || kind === 'asr' ? AudioLines : MessagesSquare
+          return <button type="button" key={id} title={id} className={'msvc-model' + (active === index ? ' active' : '')}
+            disabled={!enabled(id)} aria-pressed={batch ? picked : undefined} onClick={() => choose(id)}>
+            <span className="msvc-symbol"><Icon size={16}/></span>
+            <span className="msvc-model-name">{id.slice(id.lastIndexOf('/') + 1).replace(/-/g, ' ').replace(/\b(gpt|glm|tts|asr)\b/gi, x => x.toUpperCase()).replace(/^./, x => x.toUpperCase())}<small>{id}</small></span>
+            {added ? t('msvc.added') : !enabled(id) ? t('msvc.kind.off') : picked ? <Check size={15}/> :
+              <span className="msvc-sub"><Plus size={13}/>{t(batch ? 'msvc.more' : 'msvc.manualAdd')}</span>}
+          </button>
         })}
       </div>
-      <form className="msvc-toolbar" onSubmit={(e) => { e.preventDefault(); addManual() }}>
-        <label className="msvc-search"><Plus size={12} aria-hidden="true" /><input value={manual} placeholder={t('msvc.manual')} aria-label={t('msvc.manual')} onChange={(e) => setManual(e.target.value)} /></label>
-        <button type="submit" className="btn ghost sm" disabled={!manual.trim()}>{t('msvc.manualAdd')}</button>
-      </form>
     </>}
-    <button type="button" className="msvc-link msvc-more" onClick={onAddConnection}>{t('msvc.noService')}</button>
-    {error && <p className="msvc-pop-note is-bad" role="alert">{error}</p>}
   </Dialog>
 }

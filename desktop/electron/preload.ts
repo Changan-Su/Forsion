@@ -1,3 +1,4 @@
+import { installBlankWindowDrag } from './blankWindowDrag'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
  * Preload:contextBridge 暴露最小安全 API(配置读写 + 托管后端状态)。
@@ -11,7 +12,7 @@ import type { AppearancePatch, StartupAppearance } from '../shared/startupAppear
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
-import type { AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
+import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
@@ -390,11 +391,20 @@ const api = {
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
   /** 「已并入原版」(插件拓展第 3 期 C5,electron/addonAbsorbs.ts):原插件这一版的 absorbs 有没有本机这份拓展(按文件夹摘要)。只有主窗调,只交两个安装目录名。 */
   addonsAbsorbs: (req: { base: string; addon: string }): Promise<unknown> => ipcRenderer.invoke('addons:absorbs', req),
-  /** 拓展读原插件另存数据的用户选择(插件拓展 C3,electron/addonDataAccess.ts):get / onChanged 谁都能用;set 只收主窗和设置窗。
+  /** 拓展读原插件另存数据的用户选择(插件拓展 C3,electron/addonDataAccess.ts):get / onChanged 谁都能用;写入与摘要只收主窗、商店窗和设置窗。
    *  get / onChanged 回 { ok: true, choices: { 拓展: { 原插件包名: 布尔 } } } 或 { ok: false }(读不出 = 不知道)。set 的 patch:原插件包名 → 布尔 / null(删),null = 这个拓展全删。
    *  set 的 expect(可选,比较后写):原插件包名 → 此刻应是的值(null = 没设过);主进程同一次写盘里比对,回 AddonDataSetResult(shared/addonDataAccess.ts)。
    *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
   addonDataAccess: {
+    confirm: (...args: Parameters<GrantOperations['confirm']>) => hostPreload.grant('confirm', ...args),
+    queueSetting: (...args: Parameters<GrantOperations['queueSetting']>) => hostPreload.grant('queueSetting', ...args),
+    annotate: (...args: Parameters<GrantOperations['annotate']>) => hostPreload.grant('annotate', ...args),
+    settle: (...args: Parameters<GrantOperations['settle']>) => hostPreload.grant('settle', ...args),
+    retire: (...args: Parameters<GrantOperations['retire']>) => hostPreload.grant('retire', ...args),
+    fill: (...args: Parameters<GrantOperations['fill']>) => hostPreload.grant('fill', ...args),
+    unsubscribed: (...args: Parameters<GrantOperations['unsubscribed']>) => hostPreload.grant('unsubscribed', ...args),
+    importLegacy: (...args: Parameters<GrantOperations['importLegacy']>) => hostPreload.grant('importLegacy', ...args),
+    digest: (...args: Parameters<GrantOperations['digest']>) => ipcRenderer.invoke('addons:dataAccess:digest', ...args),
     get: (): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:get'),
     set: hostPreload.set as {
       (addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
@@ -549,7 +559,7 @@ const api = {
     ipcRenderer.invoke('fs:move', srcPath, destDir),
   // ── 直连 provider 管理(~/.tangu/providers.json;managed 模式保存后自动重启后端加载)──
   listProviders: (): Promise<any[]> => ipcRenderer.invoke('providers:list'),
-  saveProvider: (provider: Record<string, any>): Promise<any[]> => ipcRenderer.invoke('providers:save', provider),
+  saveProvider: (provider: Record<string, any>, expected?: Record<string, any> | null): Promise<any[]> => ipcRenderer.invoke('providers:save', provider, expected),
   /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(只有 key 末 4 位)。 */
   scanLocalProviders: (force?: boolean): Promise<any[]> => ipcRenderer.invoke('providers:scanLocal', force),
   importLocalProviders: (ids: string[]): Promise<any[]> => ipcRenderer.invoke('providers:importLocal', ids),
@@ -625,7 +635,7 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
     extra ? ipcRenderer.invoke('market:install', id, version, expect, extra) : ipcRenderer.invoke('market:install', id, version, expect),
   // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
   marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
@@ -725,6 +735,7 @@ const api = {
       return () => { ipcRenderer.removeListener('browserControl:change', listener) }
     },
     attach: (id: string, guestId: number): Promise<boolean> => ipcRenderer.invoke('browserControl:attach', id, guestId),
+    take: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:take', id),
     resume: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:resume', id),
   },
   browserPick: {
@@ -783,7 +794,7 @@ const api = {
   // 不是公开插件 API,不写进插件作者手册;契约见 electron/computerUsePip.ts。open() 只在用户点了「移到悬浮窗」时调:
   // 已开着就叫到原处回 true;插件没装 / 没启用回 false、不开窗。
   computerUsePip: {
-    open: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open'),
+    open: (run?: string): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open', run),
     close: (): Promise<void> => ipcRenderer.invoke('computerUsePip:close'),
     isOpen: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:isOpen'),
   },
@@ -1140,6 +1151,11 @@ if (sandboxSelf) {
   }
 } else {
   (api as Record<string, unknown>).pluginSandbox = {
+    ...(hostRole?.machineOwner === true ? {
+      matchesZip: (id: string, digest: string) => ipcRenderer.invoke('pluginSandbox:matchesZip', id, digest),
+      installZip: (file: string, runId: string, deadline: number) => ipcRenderer.invoke('pluginSandbox:installZip', file, runId, deadline),
+      cancelZip: (runId: string) => ipcRenderer.send('pluginSandbox:cancelZip', runId),
+    } : {}),
     exec: (op: string, args: Record<string, unknown>, origin: unknown) => ipcRenderer.invoke('pluginSandbox:exec', op, args, origin),
     state: () => ipcRenderer.invoke('pluginSandbox:state'),
     lastShot: (sessionId: string) => ipcRenderer.invoke('pluginSandbox:lastShot', sessionId),
@@ -1160,3 +1176,11 @@ if (sandboxSelf) {
 
 contextBridge.exposeInMainWorld('takePluginHost', hostPreload.take)
 contextBridge.exposeInMainWorld('tangu', api)
+
+if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
+  // Only the threshold crossing needs an immediate decision (click follows
+  // pointerup in the same task). Never block on individual move events.
+  if (phase === 'start') return ipcRenderer.sendSync('window:beginBlankDrag') === true
+  ipcRenderer.send('window:blankDrag', phase, dx, dy)
+  return true
+})

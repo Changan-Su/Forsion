@@ -411,7 +411,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   padding: 8px 14px; font-size: var(--ui-font-body, 13px); color: var(--text);
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow); pointer-events: none;
+  box-shadow: var(--card-shadow-front, var(--card-shadow)); pointer-events: none;
 }
 
 /* ── 插件状态条项(字数统计等):编辑器工具条右侧。 ── */
@@ -694,7 +694,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--duration-fast, 0.14s) ease;
@@ -779,7 +779,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-pill, 999px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .amx-img-sheet .amx-img-tb-btn { width: 40px; min-width: 30px; height: 40px; border-radius: var(--radius-pill, 999px); }
 .amx-img-sheet .amx-img-more--sheet { position: static; }
@@ -1272,7 +1272,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 /* 视图菜单里被隐藏的列淡显 */
 .amx-db-opt[data-dim] { opacity: 0.5; }
 /* 双链 hover 预览浮卡:只读渲染前段,可入卡滚动 */
-.amx-hoverprev { position: fixed; z-index: 90; width: 380px; max-height: 300px; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); overflow: hidden; }
+.amx-hoverprev { position: fixed; z-index: 90; width: 380px; max-height: 300px; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); overflow: hidden; }
 .amx-hoverprev-title { flex: 0 0 auto; padding: 8px 12px 4px; font-size: var(--ui-font-meta, 12px); font-weight: 600; color: var(--text-muted); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .amx-hoverprev-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 10px; font-size: 0.92em; }
 .amx-hoverprev-body .md-plain .milkdown { pointer-events: none; }
@@ -1346,7 +1346,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   border: 1px solid var(--surface-edge, var(--border));
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   z-index: 5;
 }
 .amx-mbar button {
@@ -1389,7 +1389,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   flex-direction: column;
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border-top: 1px solid var(--surface-edge, var(--border));
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: amx-bpick-up 0.2s var(--ease-out, ease-out);
 }
 @keyframes amx-bpick-up { from { transform: translateY(100%); } to { transform: none; } }
@@ -1452,7 +1452,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-trash-entry { margin-top: 10px; opacity: 0.65; }
 .amx-trash-entry:hover { opacity: 1; }
 .amx-trash-wrap { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, 0.18); display: grid; place-items: center; }
-.amx-trash-pop { width: min(460px, calc(100vw - 48px)); max-height: min(480px, 78vh); display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); overflow: hidden; }
+.amx-trash-pop { width: min(460px, calc(100vw - 48px)); max-height: min(480px, 78vh); display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); overflow: hidden; }
 .amx-trash-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; font-weight: 600; font-size: var(--ui-font-body, 13px); color: var(--text); }
 .amx-trash-clear { border: none; background: transparent; color: var(--danger, #e5484d); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; padding: 2px 6px; border-radius: var(--radius-sm, 8px); }
 .amx-trash-clear:hover { background: color-mix(in srgb, var(--danger, #e5484d) 10%, transparent); }
@@ -1479,7 +1479,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-db-lane-add { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); padding: 4px 6px; border-radius: var(--radius-sm, 8px); cursor: pointer; text-align: left; }
 .amx-db-lane-add:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); color: var(--text); }
 /* 卡片(看板/画廊共用)。与 Chat 浮卡同一配方(10-02 用户拍板 c3):细描边 + 统一淡阴影 + 浮层圆角;Genesis 主题里去描边。 */
-.amx-db-card { display: flex; flex-direction: column; gap: 5px; background: var(--bg-card, var(--bg)); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow); padding: 8px 10px; cursor: pointer; user-select: none; }
+.amx-db-card { display: flex; flex-direction: column; gap: 5px; background: var(--bg-card, var(--bg)); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-low, var(--card-shadow)); padding: 8px 10px; cursor: pointer; user-select: none; }
 .amx-db-card-title { font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); word-break: break-word; }
 .amx-db-card-prop { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 /* 卡片属性行的列名(走查续六 6.10):淡字、定宽 3.2em 让值对齐,过长省略;带列名的行不折行,值占剩下的宽。 */
@@ -1535,7 +1535,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-db-rowed-cell { border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: var(--radius-sm, 8px); padding: 1px 4px; min-height: 26px; display: flex; align-items: center; }
 /* 弹层(选项池 / 列菜单):fixed,免被 amx-db-scroll 裁剪;0.5px outline + 可清零高程,挂载纯 opacity 淡入 */
 .amx-db-popwrap { position: fixed; inset: 0; z-index: 80; -webkit-app-region: no-drag; }
-.amx-db-pop { position: fixed; width: 230px; max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); padding: 8px; transition: opacity 120ms ease-in; }
+.amx-db-pop { position: fixed; width: 230px; max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); padding: 8px; transition: opacity 120ms ease-in; }
 .amx-db-pop-sec { font-size: var(--ui-font-caption, 11px); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-faint, var(--text-muted)); padding: 4px 6px 2px; }
 .amx-db-pop-list { display: flex; flex-direction: column; gap: 1px; }
 /* 横排小档位(chart 视图的图形/聚合三选一):同一套 .amx-db-opt,只改排布 */
@@ -1746,12 +1746,12 @@ html.dark .amx-cal-chip-ev, html.dark .amx-cal-event {
 
 /* 月格溢出事件列表：保留格内密度，又让“还有 N 项”可操作。 */
 .amx-cal-agenda-overlay { position: fixed; inset: 0; z-index: 70; background: transparent; }
-.amx-cal-agenda { position: fixed; max-height: 344px; overflow: hidden; display: flex; flex-direction: column; padding: 6px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: 1px solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow); }
-.amx-cal-agenda > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 8px; font-size: var(--ui-font-body, 13px); }
+.amx-cal-agenda { position: fixed; max-height: 344px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; display: flex; flex-direction: column; padding: 6px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: 1px solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
+.amx-cal-agenda > header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 8px; font-size: var(--ui-font-body, 13px); }
 .amx-cal-agenda > header button { width: 28px; height: 28px; border: none; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text-muted); font-size: var(--ui-font-title, 16px); cursor: pointer; }
 .amx-cal-agenda > header button:hover { background: var(--bg-hover, var(--overlay-light)); color: var(--text); }
-.amx-cal-agenda-list { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-.amx-cal-agenda-list > button { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; width: 100%; min-height: 30px; border: none; border-radius: var(--radius-sm, 8px); background: color-mix(in srgb, var(--amx-event-color) 16%, transparent); box-shadow: inset 3px 0 0 var(--amx-event-color); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; padding: 5px 8px; cursor: pointer; }
+.amx-cal-agenda-list { min-height: 44px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.amx-cal-agenda-list > button { flex: none; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; align-items: center; width: 100%; min-height: 30px; border: none; border-radius: var(--radius-sm, 8px); background: color-mix(in srgb, var(--amx-event-color) 16%, transparent); box-shadow: inset 3px 0 0 var(--amx-event-color); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; padding: 5px 8px; cursor: pointer; }
 .amx-cal-agenda-list > button:hover { background: color-mix(in srgb, var(--amx-event-color) 24%, var(--bg-hover, var(--overlay-light))); }
 .amx-cal-agenda-time { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); font-variant-numeric: tabular-nums; }
 
@@ -1760,7 +1760,7 @@ html.dark .amx-cal-chip-ev, html.dark .amx-cal-event {
 /* 承载面 = app 自己的浮层主题(--bg-card + 0.5px 描边环 + 柔投影,与 .amx-db-pop 同一套 token),
  * 刻意不套 astryx Card/Scope —— 那会把整卡盖成 astryx 中性灰、与 app 暖色主题不搭。
  * 视觉对标 Notion Calendar 事件 peek:图标引导的行、时段大标题 + 时长徽章、值右对齐可就地编辑。 */
-.amx-cal-cardwrap { position: fixed; width: 360px; max-height: 80vh; overflow-y: auto; transform-origin: top left; animation: amx-cal-cardin 0.16s cubic-bezier(0.22, 0.61, 0.36, 1); background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); }
+.amx-cal-cardwrap { position: fixed; width: 360px; max-height: 80vh; overflow-y: auto; transform-origin: top left; animation: amx-cal-cardin 0.16s cubic-bezier(0.22, 0.61, 0.36, 1); background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 /* 关掉(Esc / 点外面)时卸载留下的替身(EventCard 的 useExitGhost)放菜单那一档退场(走查续八 8.4);手机底部抽屉只淡出。 */
 html:root .amx-cal-cardwrap[data-lcl-exit] { animation: ui-menu-exit var(--menu-exit-duration) var(--ease-exit) forwards; }
 html:root .amx-cal-cardwrap.amx-cal-drawer[data-lcl-exit] { animation-name: ui-fade-out; }
@@ -2073,7 +2073,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
   overflow-y: auto; padding: 10px 10px 14px;
   background: var(--surface-float, var(--bg-card, var(--surface))); backdrop-filter: var(--surface-blur, none); color: var(--text);
   border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-lg, 16px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui); font-size: var(--ui-font-body, 13px);
 }
 /* 手机两级导航(列表层就是左栏抽屉):抽屉体自带一层 zoom 1.15,body 又一层,卡片被放大两次、比屏幕还宽,关闭钮出屏
@@ -2130,7 +2130,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
   padding: 8px 12px 12px;
   background: var(--surface-float, var(--bg-card, var(--surface))); backdrop-filter: var(--surface-blur, none); color: var(--text);
   border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui); font-size: var(--ui-font-body, 13px);
 }
 .amxc-tabs { display: flex; align-items: center; gap: 2px; border-bottom: var(--border-width, 1px) solid var(--border); margin: 0 -4px 10px; padding: 0 4px 0; }
@@ -2292,7 +2292,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
   border: var(--border-width, 1px) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md, 12px);
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .dash-add-menu button {
   display: flex; align-items: center; gap: 7px; width: 100%;
@@ -2474,8 +2474,9 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 
 .amx-doc.amx-online-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
   padding: 8px 12px;
   margin-block: 8px 16px;
   border-radius: var(--radius-md);
@@ -2484,7 +2485,9 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
   font-size: var(--ui-font-meta);
 }
 .amx-online-notice > svg { flex: none; }
-.amx-online-copy { min-inline-size: 0; overflow-wrap: anywhere; }
+/* 窄栏(左右分屏、Windows 上右侧还让着系统按钮)里文字被挤成三行、按钮贴在右边像被截断(12-08 用户截图):
+ * 放不下一行 18em 的文字时,按钮换到下一行靠右,文字占满整行。 */
+.amx-online-copy { flex: 1 1 18em; min-inline-size: 0; overflow-wrap: anywhere; }
 .amx-online-copy small { display: block; color: var(--text-3); font-size: var(--ui-font-meta); }
 .amx-online-notice[data-landing-review] { align-items: flex-start; }
 .amx-online-notice[data-landing-review] > svg { margin-block-start: 2px; }

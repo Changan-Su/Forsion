@@ -14,7 +14,7 @@ import { getTriggerSources, saveMuseTrigger } from '../../services/backendServic
 import { currentLocale, useI18n } from '../../i18n'
 import {
   BUILTIN_EVENTS, MAX_WHERE, WEEKDAYS, WEEKEND, WHERE_OPS, blankStep, canObserve, cooldownPayload, hasUnsupportedParts, initialCooldown, isParamCond,
-  isFinishedTrigger, noticeText, onlyDraftFrom, onlyDraftValid, onlyToUpsert, parseLocalDatetime, stepsFrom, toSpec, triggerMenu, watchedColumnIds, whereDraftFrom, whereToUpsert,
+  initialTimerDatetime, isFinishedTrigger, noticeText, onlyDraftFrom, onlyDraftValid, onlyToUpsert, parseLocalDatetime, stepsFrom, toSpec, triggerMenu, watchedColumnIds, whereDraftFrom, whereToUpsert,
   type OnlyDraft, type StepDraft, type TriggerMenuItem, type WhereDraft,
 } from './lib'
 import { listPluginAutomationEvents } from '../../amadeus/plugins/pluginStore'
@@ -59,14 +59,6 @@ export interface AutomationBuilderProps {
 // 这里只留 React 与表单。hasUnsupportedParts 仍从本模块出口,老引用不断。
 export { hasUnsupportedParts }
 
-/** 本地 datetime-local 初值:整点下一小时。 */
-function defaultDatetime(): string {
-  const d = new Date(Date.now() + 3600_000)
-  d.setMinutes(0, 0, 0)
-  const p = (x: number): string => String(x).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`
-}
-
 export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, draft, suggestion, starter, fixedManual, onSaved, onCancel, extendView }) => {
   const { t } = useI18n()
   const agentDefs = useHomeAgentDefs() // 自动化是本端的(P1-K6)
@@ -80,9 +72,10 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const setSelected = (id: string): void => { setSelectedId(id); setInspectorOpen(true) }
   const [enabled, setEnabled] = useState(editing?.enabled ?? !!fixedManual)
+  const allowed = window.tangu?.automationActions
   const initCond = seed?.cond
   const [kind, setKind] = useState<TriggerKind>(
-    !initCond ? (fixedManual || starter === 'button' ? 'manual' : starter === 'table' ? 'db_changed' : 'timer')
+    !initCond ? (fixedManual || starter === 'button' ? 'manual' : !allowed && starter === 'table' ? 'db_changed' : 'timer')
     : initCond.type === 'event_seen' ? 'event_seen'
     : initCond.type === 'file_chars_gte' ? 'file_chars_gte'
     : initCond.type === 'manual' ? 'manual'
@@ -112,8 +105,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [time, setTime] = useState(initCond?.type === 'daily_at' ? initCond.time : '09:00')
   // 已结束的一次性规则重置为下一整点；是否启用由「保存与启用」节点显式选择。
   // 仅"时刻刚过但仍 enabled"(引擎 tick 未至,提醒还欠着)不算——那时重置时间会静默吞掉待补发的提醒。
-  const expiredAt = !!editing && isFinishedTrigger(editing)
-  const [datetime, setDatetime] = useState(initCond?.type === 'at' && !expiredAt ? initCond.datetime.replace(' ', 'T') : defaultDatetime())
+  const [expiredAt] = useState(() => !!editing && isFinishedTrigger(editing))
+  const [timerZone] = useState(() => initCond && 'timeZone' in initCond ? initCond.timeZone : undefined)
+  const [datetime, setDatetime] = useState(() => initialTimerDatetime(initCond, expiredAt))
   const initIvl = initCond?.type === 'every' ? /^(\d+)([mhd])$/.exec(initCond.interval) : null
   const [ivlN, setIvlN] = useState(initIvl ? initIvl[1] : '1')
   const [ivlUnit, setIvlUnit] = useState<'m' | 'h' | 'd'>(initIvl ? (initIvl[2] as 'm' | 'h' | 'd') : 'h')
@@ -148,7 +142,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const dbColsRaw = useDbStore((s) => (kind === 'db_changed' && dbPath ? s.entries[dbPath]?.data?.columns : undefined))
   // 计算列(公式/引用)不落盘,引擎游标比对永远看不见它变 —— 列出来 = 一条永不触发的规则。
   const dbCols = useMemo(() => dbColsRaw?.filter((c) => c.type !== 'formula' && c.type !== 'lookup'), [dbColsRaw])
-  const [steps, setSteps] = useState<StepDraft[]>(() => seed ? stepsFrom(seed) : starterSteps(starter, t))
+  const [steps, setSteps] = useState<StepDraft[]>(() => seed ? stepsFrom(seed) : allowed ? [blankStep('notify')] : starterSteps(starter, t))
   const [musePrompt, setMusePrompt] = useState(seed && !seed.actions?.length && !seed.agentSlug ? seed.prompt || '' : '')
   // 「叫醒 Muse」是没有动作链的规则:和步骤互斥,选了就把步骤清掉。
   const [wakeMuse, setWakeMuse] = useState(!!seed && !seed.actions?.length && !seed.agentSlug)
@@ -271,7 +265,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   if (showCooldown && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
     issues.push({ node: 'review', text: t('automation.ux.issue.cooldown') })
   }
-  const canSave = issues.length === 0
+  const canSave = issues.length === 0 && (!allowed || (steps.length > 0 && steps.every(s => allowed.includes(s.type))))
   const condType = (kind === 'timer' ? timerMode : kind === 'param' ? sourceId : kind) as MuseTriggerUpsert['cond_type']
   // 编辑观察中的规则:保存后还是观察,转成启用只走规则卡头的三段控件,不会被顺手转正。
   const keepsObserving = !!editing?.observe && enabled && canObserve(condType)
@@ -279,7 +273,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const save = async (mode?: 'observe', force = false): Promise<void> => {
     if (!canSave || busy) return
     // 预检:编辑器开久了 at 时刻悄悄过期(mount 时的 expiredAt 不会重算)——引擎同口径(5min 容忍)本地先拒
-    if (condType === 'at' && (parseLocalDatetime(datetime)?.getTime() ?? 0) < Date.now() - 5 * 60_000) {
+    if (condType === 'at' && !timerZone && (parseLocalDatetime(datetime)?.getTime() ?? 0) < Date.now() - 5 * 60_000) {
       setError(t('automation.builder.atPast'))
       return
     }
@@ -308,6 +302,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         params: kind === 'param' ? paramValues : undefined,
         ...onlyToUpsert(onlyDraft),
         time: condType === 'daily_at' ? time : undefined,
+        ...((condType === 'at' || condType === 'daily_at') && timerZone && { time_zone: timerZone }),
         datetime: condType === 'at' ? datetime : undefined,
         interval: condType === 'every' ? `${Math.floor(Number(ivlN))}${ivlUnit}` : undefined,
         match: condType === 'event_seen' ? match.trim() : undefined,
@@ -361,11 +356,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const additions = <>
     <CapabilityMenu label={t('automation.ux.addStep')} className="btn ghost sm" disabled={busy || steps.length >= 24}
       items={[
-        ...(['remind', 'notify', 'send_message', 'agent_run', 'db_row_add', 'db_row_edit', 'tool_call'] as const).map((type) => ({
+        ...(['remind', 'notify', 'send_message', 'agent_run', 'db_row_add', 'db_row_edit', 'tool_call'] as const).filter(type => !allowed || allowed.includes(type)).map((type) => ({
           id: type, label: t(`automation.step.${type}`), icon: stepIcon(type), disabled: type === 'tool_call' && !catalog.length,
           onSelect: () => addStep(type),
         })),
-        ...(kind !== 'manual' ? [{ id: 'wake', label: t('automation.step.wake'), icon: <Sparkles size={14} />, disabled: false, onSelect: chooseWakeMuse }] : []),
+        ...(!allowed && kind !== 'manual' ? [{ id: 'wake', label: t('automation.step.wake'), icon: <Sparkles size={14} />, disabled: false, onSelect: chooseWakeMuse }] : []),
       ]}><Plus size={14} />{t('automation.ux.addStep')}</CapabilityMenu>
     <button className="icon-btn" title={t('automation.ux.help')} onClick={() => setSelected('help')}><HelpCircle size={15} /></button>
   </>
@@ -393,7 +388,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         {!fixedManual && (
           <div className="field">
             <label>{t('automation.builder.condType')}</label>
-            {triggerMenu(sources).map(({ group, items }) => {
+            {triggerMenu(sources).map(({ group, items: all }) => {
+              const items = allowed ? all.filter(i => i.kind === 'timer' || i.kind === 'manual') : all
+              if (!items.length) return null
               const off = items.every((i) => i.source && !i.source.available)
               return (
                 <div className="auto-trigger-group" data-trigger-group={group} key={group}>
@@ -529,11 +526,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
               </div>
             </div>
             {timerMode === 'daily_at' && (
-              <div className="field"><label>{t('automation.builder.time')}</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
+              <div className="field"><label>{t('automation.builder.time')} {timerZone}</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
             )}
             {timerMode === 'at' && (
               <div className="field">
-                <label>{t('automation.builder.datetime')}</label>
+                <label>{t('automation.builder.datetime')} {timerZone}</label>
                 <input type="datetime-local" value={datetime} onChange={(e) => setDatetime(e.target.value)} />
                 <div className="auto-hint">{expiredAt ? t('automation.builder.expiredReset') : t('automation.builder.onceHint')}</div>
               </div>
@@ -577,7 +574,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
             </div>
           </>
         )}
-        {!fixedManual && kind !== 'manual' && (
+        {!allowed && !fixedManual && kind !== 'manual' && (
           <div className="field" data-rule-only>
             <label>{t('automation.only.title')}</label>
             <div className="auto-seg">
@@ -854,7 +851,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
           <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save(lastMode.current, true)}>{t('automation.builder.saveAnyway')}</button>
         </>}
         <button className="btn ghost sm" onClick={() => setSelected('review')}>{t('automation.ux.review')}</button>
-        {canObserve(condType) && !keepsObserving && <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save('observe')}>{t('automation.ux.saveObserve')}</button>}
+        {!allowed && canObserve(condType) && !keepsObserving && <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save('observe')}>{t('automation.ux.saveObserve')}</button>}
         <button className="btn sm" disabled={!canSave || busy} onClick={() => void save()}>{busy ? '…' : t(keepsObserving ? 'automation.ux.saveObserve' : enabled ? 'automation.ux.saveEnabled' : 'automation.ux.savePaused')}</button>
       </div>
     </div>

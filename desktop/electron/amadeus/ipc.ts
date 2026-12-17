@@ -335,8 +335,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     watcher.start(root)
     // 只有默认库是我们种过的;失败不挡开库,下次再试
     if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
-    const pages = await vault.listPages()
-    const folders = await vault.listFolders()
+    const { pages, folders } = await vault.listPageTree()
+    // Take a fresh listing for the index: the watcher can still be discovering
+    // initial files and suppress an addition made during the tree traversal.
     await index.build()
     const stored = (await readConfig()).lastPage
     const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
@@ -491,7 +492,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const root = reuseActive === true ? vault.getRoot() : null
     const account = currentCloudAccountId()
     if (root && (!isManagedCloudVault(root) || (account && root === cloudVaultDir(account)))) {
-      const [pages, folders] = await Promise.all([vault.listPages(), vault.listFolders()])
+      const { pages, folders } = await vault.listPageTree()
       return { root, pages, folders, strictExistingWrites: true }
     }
     const atBoot = !bootRestoreDone
@@ -908,7 +909,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
    *  opts.agents:附带 agent 自建 Space 插件;opts.dev:附带开发态来源(**只有桌面 IPC 传 true**)。 */
-  const readExternalPlugins = async (opts: { agents?: boolean; dev?: boolean; addons?: boolean } = {}): Promise<ExternalPluginSource[]> => {
+  const readExternalPlugins = async (opts: { agents?: boolean; dev?: boolean; addons?: boolean; inspect?: boolean } = {}): Promise<ExternalPluginSource[]> => {
     // 「插件拓展」本次启动的值(运行中拨开关不变,渲染层同一个值)。只有本机桌面 IPC 传 addons: true;
     // Unit 的 /__unit/plugins 等其它调用方不传 → 拓展一律列成 blocked 'api'、代码不读不发。
     const addonsOn = opts.addons === true && pluginAddonsEnabled()
@@ -1022,8 +1023,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     // 主进程 listPages 排除的扩展名 → 用独立的 manifest 预扫(不依赖各插件 main.js 是否可读,Codex #3),
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
-    refreshPluginExts()
-    if (opts.dev) {
+    if (!opts.inspect) refreshPluginExts()
+    if (opts.dev && !opts.inspect) {
       netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
           : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
@@ -1036,7 +1037,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     return out
   }
-  handle(IPC.listPlugins, e => pluginHostIdentity.list(e, () => readExternalPlugins({ agents: true, dev: true, addons: true })))
+  handle(IPC.listPlugins, (e, mode?: unknown) => mode === 'inspect'
+    ? readExternalPlugins({ dev: true, addons: true, inspect: true })
+    : pluginHostIdentity.list(e, () => readExternalPlugins({ agents: true, dev: true, addons: true })))
 
   handle(IPC.openPluginsFolder, async (_e, sub?: unknown) => {
     const dir = globalPluginsDir()
@@ -1400,7 +1403,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       looseReadFailed: looseConfigReadFailed,
       readV2: readSyncOwnershipV2,
       legacyOwned: contentSyncOwnedStrict,
-      reservedRoots: () => readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? null,
+      reservedRoots: () => readLegacyCutoverRoots()?.roots ?? null,
     }),
     // Extend 取得写入 Promise,由它的 IPC / 引擎调用方处理失败;宿主不吞掉失败。
     writeConfig, updateConfig, adoptLegacyCloudState,

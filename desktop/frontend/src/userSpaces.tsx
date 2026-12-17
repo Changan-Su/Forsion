@@ -366,6 +366,7 @@ async function loadUserSpacesOnce(): Promise<void> {
   for (const { slug, json, plugin, iconUrl: rawIcon } of list) {
     const iconUrl = typeof rawIcon === 'string' && ICON_URL_RE.test(rawIcon) ? rawIcon : undefined
     if (plugin && disabled.has(plugin)) continue
+    if (plugin === 'forsion-extend' && slug === 'guide') continue
     if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
     const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t), appVersion, reservedIds: BUILTIN_IDS })
     if (!r.ok) {
@@ -375,6 +376,10 @@ async function loadUserSpacesOnce(): Promise<void> {
       }
       continue
     }
+    // Only the integrated Calendar has both the task rail and native Mini.
+    if (plugin === 'forsion-calendar' && r.spec.id === 'forsion-todo' &&
+        r.spec.requires?.views?.includes('plugin:forsion-calendar:config') &&
+        useSpaceStore.getState().spaces.some(s => s.id === 'calendar')) continue
     if (!plugin && /^market-[0-9a-f-]{36}$/.test(slug)) r.spec.id = slug
     if (!wanted.has(r.spec.id)) wanted.set(r.spec.id, { spec: r.spec, dirSlug: slug, plugin, raw: json, iconUrl })
   }

@@ -1,3 +1,6 @@
+import { updateTaskTab } from './taskTabs'
+export { taskTabFor, useTaskTabs } from './taskTabs'
+import { refreshCanvasEntry } from '../useCanvasEntry'
 import { requestTerminalFocus } from './terminalFocus'
 import { hasNativeFeature } from '../features/runtime'
 import { PRODUCT } from '../product'
@@ -23,7 +26,10 @@ import { useApp } from '../stores/appStore'
 import { useUnitRemote } from '../components/UnitSwitcher'
 import { unitWindowId, windowKind } from '../windowKind'
 import { PluginLogo } from '../components/PluginLogo'
+import { cardTypes } from './homeCardTypes'
 import { calendarAvailable, installCalendarSpace, installCalendarViews, removeCalendarSpace } from './calendar'
+export { openMuseHome } from '../views/openMuseHome'
+import { MUSE_SPACE_KEY, standaloneMuse } from './musePreference'
 import { museAvailable, installMuseSpace, installMuseViews, removeMuseSpace } from './muse'
 
 import { homepageAvailable, installHomepageSpace, installHomepageViews, removeHomepageSpace, useHomepageClaimed } from './homepage'
@@ -34,10 +40,12 @@ import { artificialAvailable, installArtificialSpace, installArtificialViews, re
 
 // 懒载:xterm(约 300KB)只在真开终端时才解析;顺带让这个模块能被 node 环境的单测导入
 // (xterm 的 UMD 包在模块顶层就摸 `self`)。
+const HomeMaintenance = lazyRetry(() => import('../views/HomeMaintenance'))
 const BrowserView = lazyRetry(() => import('./browserView').then((m) => ({ default: m.BrowserView })))
 const TerminalView = lazyRetry(() => import('./terminalView').then((m) => ({ default: m.TerminalView })))
 
 registerMessages({
+  'home.manageDashboards':{zh:'Agent 主页与授权',en:'Agent dashboards & access'},
   // 小节标题与说明已上移到插件页统一的「内置插件」区(settings.amadeusPlugins.builtinTitle/builtinHint),
   // 那一区同时管宿主原生能力和编辑器内置插件,不能只说宿主这一半。
   'browser.title': { zh: '浏览器', en: 'Browser' },
@@ -49,6 +57,7 @@ registerMessages({
   'browser.stop': { zh: '停止', en: 'Stop' },
   'browser.placeholder': { zh: '输入网址或搜索词', en: 'Enter a URL or search' },
   'browser.openExternal': { zh: '用系统浏览器打开', en: 'Open in system browser' },
+  'muse.standalone': { zh: '显示独立的卜算子 Space', en: 'Show a separate Muse Space' },
   'browser.inAppLinks': { zh: '应用内链接用内置浏览器打开', en: 'Open in-app links in the built-in browser' },
   'terminal.title': { zh: '终端', en: 'Terminal' },
   'terminal.desc': { zh: '应用内的真终端（登录 shell，支持 vim/top/ssh）。', en: 'A real terminal inside the app (login shell; vim/top/ssh work).' },
@@ -130,7 +139,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'home', icon: House,
-    types: ['homepage'],
+    types: ['homepage', 'home-workspace', ...cardTypes('home')],
     name: () => tr('space.home'),
     description: () => tr('home.builtinDesc'),
     available: homepageAvailable,
@@ -140,7 +149,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'calendar', icon: CalendarDays,
-    types: ['calendar', 'todo-list', 'calendar-config', 'calendar-side'],
+    types: ['calendar', 'todo-list', 'calendar-config', 'calendar-side', ...cardTypes('calendar')],
     name: () => tr('space.calendar'),
     description: () => tr('calendar.builtinDesc'),
     available: calendarAvailable,
@@ -160,12 +169,16 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'muse', icon: Sparkles,
-    types: ['muse-library', 'muse-files', 'muse-panel'],
+    types: ['muse-library', 'muse-files', 'muse-panel', 'muse-brief', ...cardTypes('muse')],
     name: () => tr('space.muse'),
     description: () => tr('muse.builtinDesc'),
     available: museAvailable,
     install: installMuseViews,
-    installSpace: installMuseSpace,
+    installSpace: () => {
+      const separate = standaloneMuse()
+      useBuiltins.setState({ standaloneMuse: separate })
+      if (separate) installMuseSpace()
+    },
     removeSpace: removeMuseSpace,
   },
 ]
@@ -191,6 +204,7 @@ function applyBuiltin(def: BuiltinDef, on: boolean): void {
 interface BuiltinState {
   enabled: Record<string, boolean>
   /** 应用内 http(s) 链接是否走内置浏览器(缺省关 = 交给系统浏览器,见 linksOn)。 */
+  standaloneMuse: boolean
   inAppLinks: boolean
   toggle(id: string, on: boolean): void
   setInAppLinks(on: boolean): void
@@ -198,6 +212,7 @@ interface BuiltinState {
 
 export const useBuiltins = create<BuiltinState>((set, get) => ({
   enabled: Object.fromEntries(BUILTINS.map((b) => [b.id, builtinEnabled(b.id)])),
+  standaloneMuse: standaloneMuse(),
   inAppLinks: linksOn(),
   toggle: (id, on) => {
     if (id === 'calendar' && PRODUCT.nativeFeatures !== undefined) return
@@ -210,8 +225,17 @@ export const useBuiltins = create<BuiltinState>((set, get) => ({
   setInAppLinks: (on) => { writeFlag(LINKS_KEY, on); set({ inAppLinks: on }) },
 }))
 
+function setStandaloneMuse(on: boolean) {
+  const { enabled } = useBuiltins.getState()
+  useBuiltins.setState({ standaloneMuse: on })
+  if (!enabled.muse || !museAvailable()) return
+  if (on) installMuseSpace()
+  else removeMuseSpace()
+}
+
 function applyToggle(def: BuiltinDef, on: boolean): void {
   applyBuiltin(def, on)
+  if (def.id === 'image-studio' || def.id === 'artificial') refreshCanvasEntry()
 }
 
 /** 外链去哪:遵「应用内链接」开关 —— 开着走内置浏览器标签,否则交给系统浏览器。
@@ -288,18 +312,23 @@ export function installBuiltins(): void {
   // ⚠️外链路由**第一件事**就接上:主进程已经不再自己 openExternal 了,这个 listener 没装成
   // 就等于全应用外链失效。放在视图注册之前,任一 registerView 抛错也炸不到它。
   window.tangu?.onOpenUrl?.(routeExternalUrl)
-  window.tangu?.browserControl?.onChange(({ id, phase }) => {
+  window.tangu?.browserControl?.onChange((event) => {
+    const { id, phase } = event
+    const run = useApp.getState().runningBySession[event.owner]
+    if (phase !== 'open') { updateTaskTab(event, run); return }
     if (!getView('browser') || windowKind() !== 'main') return
     const workspace = useWorkspace.getState()
-    if (phase === 'open') {
-      workspace.openView('browser', { browserControlId: id, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
-    }
+    const browserAgent = /^research-[a-f0-9-]{36}-(.+)$/.exec(event.owner)?.[1]
+      ?? useApp.getState().sessions.find(s => s.id === event.owner)?.agent_config?.soloAgentSlug
+    const leaf = workspace.openView('browser', { browserControlId: id, browserOrigin: event.origin, browserAgent, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
+    if (leaf) updateTaskTab(event, run, leaf.id)
   })
   installed = true // listener 已就位才算装上(装失败允许下次重试)
 
   // 另一个窗口改了开关 → 本窗口跟着生效(每个渲染进程各有一份 store,只读 localStorage 快照
   // 会让 detached 窗继续用早已被关掉的内置能力)。
   window.addEventListener('storage', (e) => {
+    if (e.key === MUSE_SPACE_KEY) { setStandaloneMuse(standaloneMuse()); return }
     if (e.key === LINKS_KEY) { useBuiltins.setState({ inAppLinks: linksOn() }); return }
     const def = BUILTINS.find((b) => key(b.id) === e.key)
     if (!def || !def.available() || (def.id === 'calendar' && PRODUCT.nativeFeatures !== undefined)) return
@@ -320,9 +349,11 @@ export function installBuiltins(): void {
 export const BuiltinPluginsSection: React.FC = () => {
   const { t } = useI18n()
   const enabled = useBuiltins((s) => s.enabled)
+  const separate = useBuiltins(s => s.standaloneMuse)
   const inAppLinks = useBuiltins((s) => s.inAppLinks)
   const calendarClaimed = usePluginStore((s) => !!claimedHostView(s, 'calendar'))
   const homeClaimed = useHomepageClaimed()
+  const [manage,settings]=React.useState(false)
   const toggle = useBuiltins((s) => s.toggle)
   const setInAppLinks = useBuiltins((s) => s.setInAppLinks)
   const list = BUILTINS.filter((b) => b.available() && (b.id !== 'calendar' || PRODUCT.nativeFeatures === undefined && !calendarClaimed))
@@ -340,6 +371,19 @@ export const BuiltinPluginsSection: React.FC = () => {
             </div>
             <SettingsSwitch checked={!!enabled[b.id]} label={b.name()} onChange={(on) => toggle(b.id, on)} />
           </div>
+          {b.id === 'muse' && enabled.muse && (
+            <div className="plugin-card-subrow">
+              <span>{t('muse.standalone')}</span>
+              <SettingsSwitch checked={separate} label={t('muse.standalone')} onChange={on => {
+                writeFlag(MUSE_SPACE_KEY, on)
+                setStandaloneMuse(on)
+              }}/>
+            </div>
+          )}
+          {b.id === 'home' && enabled.home && !homeClaimed && <>
+            <button className="btn ghost sm" onClick={()=>settings(true)}>{t('home.manageDashboards')}</button>
+            {manage && <Suspense fallback={null}><HomeMaintenance close={()=>settings(false)}/></Suspense>}
+          </>}
           {b.id === 'home' && enabled.home && homeClaimed && (
             <div style={{ marginTop: 8, fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-muted)' }}>{t('home.claimed')}</div>
           )}

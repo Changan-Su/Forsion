@@ -1,6 +1,6 @@
 // Database 文件格式纯逻辑:round-trip / 拒读 / 类型折算。格式一旦锁定,改动必须过这里。
 import { describe, expect, it } from 'vitest'
-import { coerceForDisplay, emptyDb, parseDb, serializeDb, DB_VERSION, type DbFile } from './schema'
+import { coerceForDisplay, emptyDb, parseDb, serializeDb, DEFAULT_DB_VERSION, DB_VERSION, type DbFile } from './schema'
 
 const SAMPLE: DbFile = {
   version: 1,
@@ -61,7 +61,7 @@ describe('db schema', () => {
 
   it('emptyDb 种子:标题 + 文本两列 + 1 空行,当前版本号', () => {
     const db = emptyDb('未命名数据库')
-    expect(db.version).toBe(DB_VERSION)
+    expect(db.version).toBe(DEFAULT_DB_VERSION)
     expect(db.name).toBe('未命名数据库')
     // 只给一列身份列时,新建表的第一件事永远是手动加一列才能记东西 → 默认给到两列。
     expect(db.columns.map((c) => c.name)).toEqual(['标题', '文本'])

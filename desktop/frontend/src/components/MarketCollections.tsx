@@ -20,14 +20,14 @@ import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
 import { addonOfCard, contentFactsOf, forgetMarketAddonsSupport, listAllMarketAddons, type MarketAddon } from '../services/marketAddons'
 import {
-  AccountMovedError, collectionRecords, createCollection, DataChoiceNotSavedError, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections, listSubscribedCollections,
+  AccountMovedError, collectionCaps, seenRemovals, collectionRecords, createCollection, DataChoiceNotSavedError, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections, listSubscribedCollections,
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
   retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SkipUnknownError, SUBSCRIBED_GONE, unsubscribeCollection,
   type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult, type SubscribedCollection,
 } from '../services/marketCollections'
-import { collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
+import { collectionSubsKnown, collectionSubsNow, currentAccount, confirmGrant, isContentAddon, localBase, markInstalledHere, requireManualInstall, myItemIds, myItemIdsKnown, pluginBySlug, sendConfirmed, whileBindingGrant, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
-import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { addonDataChoicesOf, addonDataChoicesState, loadAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { CollectionContentNote, contentFailText, useContentState } from './MarketContent'
@@ -100,6 +100,7 @@ registerMessages({
   'market.coll.sub.inVault': { zh: '已在这个智库', en: 'Already in this vault' },
   'market.coll.out.placed': { zh: '已订阅，放进了智库', en: 'Subscribed and placed in the vault' },
   'market.coll.out.inVault': { zh: '已订阅，本来就在这个智库', en: 'Subscribed; it was already in this vault' },
+  'market.coll.out.placementFailed': { zh: '已订阅，内容没能放进智库。请稍后再试。', en: 'Subscribed, but the files couldn’t be placed in the vault. Try again later.' },
   'market.coll.out.notPlaced': { zh: '已订阅，没放进智库：{error}', en: 'Subscribed, but not placed: {error}' },
   'market.coll.sub.skip.mine': { zh: '跳过：你自己做的', en: 'Skipped: you made it' },
   'market.coll.sub.skip.version': { zh: '跳过：要更新的 Forsion', en: 'Skipped: needs a newer Forsion' },
@@ -128,7 +129,7 @@ registerMessages({
   'market.coll.out.unavailable': { zh: '没订阅：现在用不了', en: 'Not subscribed: not available now' },
   'market.coll.out.accountMoved': { zh: '已订阅，但登录的账号换了，没装', en: 'Subscribed, but the signed-in account changed, so it was not installed' },
   'market.coll.out.movedBefore': { zh: '没订阅：登录的账号换了', en: 'Not subscribed: the signed-in account changed' },
-  'market.coll.out.dataNotSaved': { zh: '已订阅，但这台没能存下「不读取数据」，先没装', en: 'Subscribed, but "don\'t read its data" could not be kept here, so it was not installed' },
+  'market.coll.out.dataNotSaved': { zh: '已订阅，但这台设备未能保存读取权限，暂未安装', en: 'Subscribed, but this device could not save the read permissions. The add-on was not installed.' },
   'market.coll.sub.skipUnknown': { zh: '没能向商店确认能不能跳过不订阅的那几个，这次什么都没订阅。稍后再试。', en: 'Could not check with the Store whether the skipped add-ons can be left out, so nothing was subscribed. Try again later.' },
   'market.coll.out.undoFailed': { zh: '这几个跳过的拓展被订阅上了，没能退掉：{names}。可以在「我订阅的」里退订。', en: 'These skipped add-ons got subscribed and could not be taken off again: {names}. Unsubscribe from them in Subscribed add-ons.' },
   'market.coll.sub.mineFail': { zh: '没读到哪些拓展是你自己的，先不订阅。稍后再试。', en: 'Could not check which add-ons are your own, so nothing is subscribed yet. Try again later.' },
@@ -213,7 +214,7 @@ function entryAddon(e: CollectionEntry, parentId: string, goneName: string): Mar
 const canEditHere = (): boolean => !window.tangu?.mobile && !!window.tangu?.cloudFetch
 const statusOf = (r: { status: string; textReview: { pending?: boolean; rejected?: boolean } | null }): string =>
   r.status !== 'approved' ? r.status : r.textReview?.pending ? 'textPending' : r.textReview?.rejected ? 'textRejected' : 'approved'
-const errText = (e: unknown): string => (e instanceof SubscriptionError ? e.message : ipcErrorText(e))
+const errText = (e: unknown): string => (e instanceof SubscriptionError ? e.localizedMessage : ipcErrorText(e))
 
 /** Dialogs open from the Store's own window: portal them with the app's scope (as the subscribe card does). */
 function Portal({ children, mark }: { children: ReactNode; mark?: Record<string, string> }) {
@@ -376,26 +377,29 @@ function CollectionReport({ account, parentId, c, onClose }: { account: string; 
   const [reason, setReason] = useState<typeof REPORT_REASONS[number]>('spam')
   const [detail, setDetail] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [done, setDone] = useState<string | null>(null)
+  const [error, setError] = useState<'required' | { cause: unknown } | null>(null)
+  const [done, setDone] = useState<'market.coll.reportDup' | 'market.coll.reported' | null>(null)
   const send = async (): Promise<void> => {
-    if (reason === 'other' && !detail.trim()) { setError(t('market.coll.detailRequired')); return }
-    setBusy(true); setError('')
-    try { const r = await reportCollection(parentId, c.id, reason, detail, account); setDone(t(r?.duplicate ? 'market.coll.reportDup' : 'market.coll.reported')) } catch (e) { setError(errText(e)) } finally { setBusy(false) }
+    if (reason === 'other' && !detail.trim()) { setError('required'); return }
+    setBusy(true); setError(null)
+    try {
+      const r = await reportCollection(parentId, c.id, reason, detail, account)
+      setDone(r?.duplicate ? 'market.coll.reportDup' : 'market.coll.reported')
+    } catch (e) { setError({ cause: e }) } finally { setBusy(false) }
   }
-  if (done) return <div className="mk-coll-report" data-collection-report-done><p role="status">{done}</p><button type="button" className="btn sm" onClick={onClose}>{t('market.coll.sub.done')}</button></div>
+  if (done) return <div className="mk-coll-report" data-collection-report-done><p role="status">{t(done)}</p><button type="button" className="btn sm" onClick={onClose}>{t('market.coll.sub.done')}</button></div>
   return <form className="mk-coll-report" data-collection-report-form={c.id} onSubmit={(e) => { e.preventDefault(); void send() }}>
     <strong>{t('market.coll.reportTitle', { name: c.name })}</strong>
     <fieldset disabled={busy}>
       <label htmlFor={`${id}-reason`}><span>{t('market.coll.reason')}</span>
-        <select id={`${id}-reason`} value={reason} onChange={(e) => { setReason(e.target.value as typeof REPORT_REASONS[number]); setError('') }}>
+        <select id={`${id}-reason`} value={reason} onChange={(e) => { setReason(e.target.value as typeof REPORT_REASONS[number]); setError(null) }}>
           {REPORT_REASONS.map((k) => <option key={k} value={k}>{t(`market.coll.reason.${k}`)}</option>)}
         </select></label>
       <label htmlFor={`${id}-detail`}><span>{t('market.coll.detail')}</span>
-        <textarea id={`${id}-detail`} rows={3} maxLength={REPORT_DETAIL_MAX} value={detail} aria-required={reason === 'other' || undefined} onChange={(e) => { setDetail(e.target.value); setError('') }} /></label>
+        <textarea id={`${id}-detail`} rows={3} maxLength={REPORT_DETAIL_MAX} value={detail} aria-required={reason === 'other' || undefined} onChange={(e) => { setDetail(e.target.value); setError(null) }} /></label>
       <p className="mk-muted">{t('market.coll.detailHint')}</p>
     </fieldset>
-    {!!error && <p role="alert" className="mk-addons-fail">{error}</p>}
+    {!!error && <p role="alert" className="mk-addons-fail">{error === 'required' ? t('market.coll.detailRequired') : errText(error.cause)}</p>}
     <div className="mk-coll-actions"><button type="submit" className="btn sm" disabled={busy}>{busy && <Loader2 size={13} className="mk-spin" />}{t('market.coll.reportSend')}</button><button type="button" className="btn sm ghost" disabled={busy} onClick={onClose}>{t('amdlg.cancel')}</button></div>
   </form>
 }
@@ -412,6 +416,8 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
   store: AddonStore; account: string; onClose: () => void; onDone: () => void
 }) {
   const { t, locale } = useI18n()
+  const [caps] = useState(() => sub?.caps ?? collectionCaps(account))
+  const delta = caps.includes('seen-delta')
   const titleId = useId()
   const appVersion = useMarketVersion()
   const loaded = usePluginsLoaded()
@@ -421,8 +427,11 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
   const [absorbed, setAbsorbed] = useState<Map<string, string | null>>(new Map())
   const [reads, setReads] = useState<Map<string, PlanBaseRead> | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [results, setResults] = useState<{ list: RunResult[]; undoFailed: string[] } | null>(null)
+  const [failure, setError] = useState<{ cause: unknown } | null>(null)
+  const error = failure?.cause instanceof AccountMovedError ? t('market.subs.accountMoved')
+    : failure?.cause instanceof SkipUnknownError ? t('market.coll.sub.skipUnknown') : failure ? errText(failure.cause) : ''
+  type PlacementFailure = Parameters<typeof contentFailText>[0] | 'unavailable'
+  const [results, setResults] = useState<{ list: RunResult[]; undoFailed: string[]; placementFailures: Map<string, PlacementFailure> } | null>(null)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
   useEscape(() => { if (!busy) onClose() })
@@ -452,7 +461,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
     if (!draft.bases.length) { setReads(new Map()); return }
     let on = true
     setReads(null)
-    void readPlanBases(draft, appVersion).then((r) => { if (on) setReads(r) }, (e) => { if (on) setError(errText(e)) })
+    void readPlanBases(draft, appVersion).then((r) => { if (on) setReads(r) }, (e) => { if (on) setError({ cause: e }) })
     return () => { on = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, mine, appVersion, baseKey])
@@ -477,9 +486,11 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
   const nameOf = (e: { addonId: string; card: { name?: string } | null }) => e.card?.name || goneName
 
   const go = async (): Promise<void> => {
-    setBusy(true); setError('')
+    setBusy(true); setError(null)
     try {
+      const visibleGrants = addonDataChoicesState()
       const placedFolders: string[] = []
+      const placementFailures = new Map<string, PlacementFailure>()
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
         // S9: the skip list goes only to a server that said so for this account and says so again now (an older server:
@@ -503,24 +514,33 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
             return [[p.packageId, yes && local?.[p.packageId] !== false]]
           })) as Record<string, boolean>
           if (!Object.keys(data).length) return
-          const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
-          // not kept: read what this device has now from the main process (this window's copy may be older)
-          const here = saved ? { ...data } : await dataChoicesNow(slug)
-          // a "no" that did not land where this device still keeps a "yes" (or can't tell): this one is not installed
-          const kept = saved || !Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (here === null || here[pkg] === true))
-          if (!saved && kept) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
-          // the account gets the card's choice either way (noted first: one that does not land is sent again later)
-          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])), { parents, slug, here })
-          if (!kept) throw new DataChoiceNotSavedError()
+          const c = { account, itemId: card.id, slug, parents, data, mode: 'collection' as const, caps, digest: card.digest,
+            seen: visibleGrants.status === 'ok' ? visibleGrants.gens?.[slug] ?? {} : {} }
+          await whileBindingGrant(card.id, async () => {
+            const saved = await confirmGrant(c).catch(() => { throw new DataChoiceNotSavedError() })
+            await sendConfirmed(c, saved).catch((e) => {
+              if (e instanceof SubscriptionError && e.code === 'account_changed') throw e
+              if (!(e instanceof SubscriptionError)) throw new DataChoiceNotSavedError()
+            })
+          })
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
         placeContent: async (card) => {
-          if (!cstate?.vault) return { ok: false, error: t('market.content.err.no-vault') }
-          const r = await placeContentFiles(card.id, cstate)
-          if (r.ok) placedFolders.push(r.folder)
-          return r.ok ? { ok: true } : { ok: false, error: contentFailText(r) }
+          const r = cstate?.vault
+            ? await placeContentFiles(card.id, cstate).catch(() => null)
+            : { ok: false, code: 'no-vault' } as const
+          if (r?.ok) placedFolders.push(r.folder)
+          else placementFailures.set(card.id, r ?? 'unavailable')
+          return { ok: !!r?.ok }
         },
       })
+      if (switchOn) {
+        for (const e of plan.entries) {
+          if (e.action !== 'install' || !e.card || isContentAddon(e.card)) continue
+          if (e.card.addon?.parents?.some(p => dataValue[p.packageId] === false))
+            requireManualInstall(account, e.addonId)
+        }
+      }
       const out = await runCollectionPlan(plan, env)
       // entries left to try again (not subscribed for a reason that may pass; an original that could not be read) are not
       // counted as seen: they come back as new in Subscribed collections
@@ -528,19 +548,24 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       if (mode === 'all') {
         // every other entry it has now counts as seen: only entries added later are "new" (only when the server recorded it)
         if (out.recorded) rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)].filter((id) => !again.has(id)))
-        // S9 (with or without the skip list: the server counts every entry as seen on any one click): the ones left to try
-        // again, and any the card did not show, are not. Written as this account only; a failure is said (they would
-        // drop out of every hint: not subscribed, and no longer new)
-        const seen = out.answer && (out.skipSent || (await collectionSubsKnown(account)) === true) ? seenAfterOneClick(out.answer, new Set(entries.map((x) => x.addonId)), again) : null
-        if (seen && (await currentAccount()) === account) await setCollectionSeen(c.id, seen, account).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
+        const seen = delta ? (out.answer && out.skipSent ? seenRemovals(out.answer, out.results) : null)
+          : out.answer && (out.skipSent || (await collectionSubsKnown(account)) === true) ? seenAfterOneClick(out.answer, new Set(entries.map((x) => x.addonId)), again) : null
+        if (seen && (!delta || seen.length) && (await currentAccount()) === account) {
+          await setCollectionSeen(c.id, seen, account, delta ? 'remove' : 'seen').catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
+        }
+        if (out.answer && (delta || caps.includes('grant-patch')) && (await currentAccount()) === account) {
+          await listSubscribedCollections(account).catch(() => panelToast(t('market.coll.loadFail'), true))
+        }
       } else {
         rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))
-        // S9: the whole seen list: what was seen before plus the ones handled now (left to try again: still new)
-        // (as this account only; not sent = the handled ones are offered again, nothing lost)
-        if (sub && (await currentAccount()) === account) await setCollectionSeen(c.id, seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))), account).catch(() => {})
+        if (sub && (await currentAccount()) === account) {
+          const handled = new Set(out.results.filter((r) => !again.has(r.addonId) && (!delta ||
+            ['here', 'installed', 'notInstalled', 'dataNotSaved', 'accountMoved'].includes(r.outcome))).map((r) => r.addonId))
+          if (!delta || handled.size) await setCollectionSeen(c.id, delta ? [...handled] : seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), handled), account, delta ? 'add' : 'seen').catch(() => {})
+        }
       }
       if (!alive.current) return
-      setResults({ list: out.results, undoFailed: out.undoFailed })
+      setResults({ list: out.results, undoFailed: out.undoFailed, placementFailures })
       const subscribedN = out.results.filter((r) => ['installed', 'here', 'notInstalled', 'accountMoved', 'dataNotSaved'].includes(r.outcome)).length
       const installedN = out.results.filter((r) => r.outcome === 'installed' || r.outcome === 'here').length
       const first = placedFolders[0]
@@ -549,7 +574,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       await store.refresh()
       onDone()
     } catch (e) {
-      if (alive.current) setError(e instanceof AccountMovedError ? t('market.subs.accountMoved') : e instanceof SkipUnknownError ? t('market.coll.sub.skipUnknown') : errText(e))
+      if (alive.current) setError({ cause: e })
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -563,9 +588,12 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
     const content = isContentAddon(e.card)
     const facts = content ? contentFactsOf((e.card as { content?: unknown } | null)?.content) : null
     if (r && r.outcome !== 'skipped') {
+      const failure = results?.placementFailures.get(e.addonId)
       const said = r.outcome === 'failed' ? t('market.coll.out.failed', { error: r.error || '' })
         : content && r.outcome === 'installed' ? t('market.coll.out.placed') : content && r.outcome === 'here' ? t('market.coll.out.inVault')
-        : content && r.outcome === 'notInstalled' && r.error ? t('market.coll.out.notPlaced', { error: r.error }) : t(`market.coll.out.${r.outcome}`)
+        : content && r.outcome === 'notInstalled' && failure
+          ? failure === 'unavailable' ? t('market.coll.out.placementFailed') : t('market.coll.out.notPlaced', { error: contentFailText(failure) })
+          : t(`market.coll.out.${r.outcome}`)
       return pill(said, r.outcome === 'installed' || r.outcome === 'here' ? 'keep' : 'del')
     }
     if (r?.notInCollection) return pill(t('market.coll.out.notInCollection'))
@@ -574,7 +602,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
     return pill(e.skip === 'unavailable' ? t('market.coll.sub.skip.unavailable', { why: unavailableText(t, e.detail) }) : t(`market.coll.sub.skip.${e.skip}`, { name: e.detail ?? '', version: e.storeOld?.version ?? '', need: e.storeOld?.need ?? '' }))
   }
   return <Portal mark={{ 'data-collection-confirm': c.id }}>
-    <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
+    <DialogOverlay trapFocus onMouseDown={() => { if (!busy) onClose() }}>
       <div className="dialog un-dlg mk-addon-confirm mk-coll-confirm" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title" id={titleId}>{t(mode === 'all' ? 'market.coll.sub.title' : 'market.coll.sub.titleNew', { name: c.name })}</div>
         <div className="dialog-msg">{t(mode === 'all' ? 'market.coll.sub.intro' : 'market.coll.sub.introNew')}</div>
@@ -610,7 +638,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
               ? <button className="dialog-btn" data-primary autoFocus data-collection-confirm-done onClick={onClose}><Check size={13} />{t('market.coll.sub.done')}</button>
               : <>
                 <button className="dialog-btn" disabled={busy} onClick={onClose}>{t('amdlg.cancel')}</button>
-                <button className="dialog-btn" data-primary autoFocus disabled={!ready || !switchOn || busy || takeN === 0} data-collection-confirm-go={takeN} onClick={() => void go()}>
+                <button className="dialog-btn" data-primary disabled={!ready || !switchOn || busy || takeN === 0} data-collection-confirm-go={takeN} onClick={() => void go()}>
                   {busy && <Loader2 size={13} className="mk-spin" />}{busy ? t('market.subs.working') : takeN === 1 ? t('market.coll.sub.goOne') : t('market.coll.sub.go', { n: takeN })}</button>
               </>}
           </div>
@@ -639,7 +667,9 @@ function CollectionEditor({ account, parentId, current: opened, onClose, onSaved
   const [all, setAll] = useState<MarketAddon[] | null>(null)
   const [loadFail, setLoadFail] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [problem, setError] = useState<'required' | { partial?: boolean; cause: unknown } | null>(null)
+  const error = problem === 'required' ? t('market.coll.ed.nameRequired')
+    : problem?.partial ? t('market.coll.ed.textSavedItemsNot', { error: errText(problem.cause).replace(/[.。]$/, '') }) : problem ? errText(problem.cause) : ''
   useEscape(() => { if (!busy) onClose() })
   useEffect(() => {
     let alive = true
@@ -651,8 +681,8 @@ function CollectionEditor({ account, parentId, current: opened, onClose, onSaved
   for (const x of all ?? []) known.set(x.id, { name: x.name, dim: false })
   const move = (i: number, by: number) => setPicked((l) => { const n = [...l]; const j = i + by; if (j < 0 || j >= n.length) return l; [n[i], n[j]] = [n[j], n[i]]; return n })
   const save = async (): Promise<void> => {
-    if (!name.trim()) { setError(t('market.coll.ed.nameRequired')); return }
-    setBusy(true); setError('')
+    if (!name.trim()) { setError('required'); return }
+    setBusy(true); setError(null)
     try {
       const text = { name: name.trim(), summary: summary.trim(), description: description.trim() }
       if (!current) { const d = await createCollection(parentId, text, picked, account); panelToast(t('market.coll.ed.saved', { name: d.name })); onSaved(d); return }
@@ -668,44 +698,46 @@ function CollectionEditor({ account, parentId, current: opened, onClose, onSaved
       if (before.length !== picked.length || before.some((x, i) => x !== picked[i])) {
         try { d = await replaceCollectionItems(current.id, picked, rev, account) } catch (e) {
           // the text went through: keep the editor (and its list) open on the new revision, say what did not
-          if (Object.keys(changed).length) { setCurrent(d); onPartial?.(d); setError(t('market.coll.ed.textSavedItemsNot', { error: errText(e) })); return }
+          if (Object.keys(changed).length) { setCurrent(d); onPartial?.(d); setError({ partial: true, cause: e }); return }
           throw e
         }
       }
       panelToast(t('market.coll.ed.saved', { name: d.name }))
       onSaved(d)
     } catch (e) {
-      setError(errText(e))
+      setError({ cause: e })
     } finally {
       setBusy(false)
     }
   }
   const rest = (all ?? []).filter((x) => !picked.includes(x.id))
   return <Portal mark={{ 'data-collection-editor': current?.id ?? 'new' }}>
-    <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
+    <DialogOverlay trapFocus onMouseDown={() => { if (!busy) onClose() }}>
       <div className="dialog mk-coll-editor" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title" id={titleId}>{t(current ? 'market.coll.ed.titleEdit' : 'market.coll.ed.titleNew')}</div>
-        <fieldset className="mk-coll-form" disabled={busy}>
-          <label htmlFor={`${fid}-n`}><span>{t('market.coll.ed.name')}</span><input id={`${fid}-n`} data-collection-field="name" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value.replace(/[\r\n]/g, ''))} /></label>
-          <label htmlFor={`${fid}-s`}><span>{t('market.coll.ed.summary')}</span><input id={`${fid}-s`} data-collection-field="summary" value={summary} maxLength={SUMMARY_MAX} onChange={(e) => setSummary(e.target.value.replace(/[\r\n]/g, ''))} /></label>
-          <label htmlFor={`${fid}-d`}><span>{t('market.coll.ed.description')}</span><textarea id={`${fid}-d`} data-collection-field="description" rows={3} value={description} maxLength={DESCRIPTION_MAX} onChange={(e) => setDescription(e.target.value)} /></label>
-          <div className="mk-coll-pick">
-            <span className="mk-coll-pick-head">{t('market.coll.ed.entries', { n: picked.length, max: ITEMS_MAX })}</span>
-            {!picked.length && <p className="mk-muted">{t('market.coll.ed.noneYet')}</p>}
-            <ol className="mk-coll-picked" data-collection-picked={picked.length}>{picked.map((id, i) => {
-              const k = known.get(id)
-              return <li key={id} data-collection-picked-item={id} data-dim={k?.dim ? '' : undefined}><span className="mk-coll-pick-name">{k?.name ?? id}</span>
-                <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.up')} title={t('market.coll.ed.up')} disabled={i === 0} data-collection-up={id} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
-                <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.down')} title={t('market.coll.ed.down')} disabled={i === picked.length - 1} data-collection-down={id} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
-                <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.remove')} title={t('market.coll.ed.remove')} data-collection-remove={id} onClick={() => setPicked((l) => l.filter((x) => x !== id))}><X size={13} /></button></li>
-            })}</ol>
-            <span className="mk-coll-pick-head">{t('market.coll.ed.pick')}</span>
-            {loadFail && <p className="mk-addons-fail">{t('market.coll.ed.loadFail')}</p>}
-            {!all && !loadFail && <p className="mk-muted">{t('market.loading')}</p>}
-            <ul className="mk-coll-candidates">{rest.map((x) => <li key={x.id} data-collection-candidate={x.id}><span className="mk-coll-pick-name">{x.name}</span>
-              <button type="button" className="btn sm ghost" disabled={picked.length >= ITEMS_MAX} data-collection-add={x.id} onClick={() => setPicked((l) => [...l, x.id])}><Plus size={13} />{t('market.coll.ed.add')}</button></li>)}</ul>
-          </div>
-        </fieldset>
+        <div className="mk-coll-form-scroll">
+          <fieldset className="mk-coll-form" disabled={busy}>
+            <label htmlFor={`${fid}-n`}><span>{t('market.coll.ed.name')}</span><input id={`${fid}-n`} data-collection-field="name" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value.replace(/[\r\n]/g, ''))} /></label>
+            <label htmlFor={`${fid}-s`}><span>{t('market.coll.ed.summary')}</span><input id={`${fid}-s`} data-collection-field="summary" value={summary} maxLength={SUMMARY_MAX} onChange={(e) => setSummary(e.target.value.replace(/[\r\n]/g, ''))} /></label>
+            <label htmlFor={`${fid}-d`}><span>{t('market.coll.ed.description')}</span><textarea id={`${fid}-d`} data-collection-field="description" rows={3} value={description} maxLength={DESCRIPTION_MAX} onChange={(e) => setDescription(e.target.value)} /></label>
+            <div className="mk-coll-pick">
+              <span className="mk-coll-pick-head">{t('market.coll.ed.entries', { n: picked.length, max: ITEMS_MAX })}</span>
+              {!picked.length && <p className="mk-muted">{t('market.coll.ed.noneYet')}</p>}
+              <ol className="mk-coll-picked" data-collection-picked={picked.length}>{picked.map((id, i) => {
+                const k = known.get(id)
+                return <li key={id} data-collection-picked-item={id} data-dim={k?.dim ? '' : undefined}><span className="mk-coll-pick-name">{k?.name ?? id}</span>
+                  <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.up')} title={t('market.coll.ed.up')} disabled={i === 0} data-collection-up={id} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
+                  <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.down')} title={t('market.coll.ed.down')} disabled={i === picked.length - 1} data-collection-down={id} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
+                  <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.remove')} title={t('market.coll.ed.remove')} data-collection-remove={id} onClick={() => setPicked((l) => l.filter((x) => x !== id))}><X size={13} /></button></li>
+              })}</ol>
+              <span className="mk-coll-pick-head">{t('market.coll.ed.pick')}</span>
+              {loadFail && <p className="mk-addons-fail">{t('market.coll.ed.loadFail')}</p>}
+              {!all && !loadFail && <p className="mk-muted">{t('market.loading')}</p>}
+              <ul className="mk-coll-candidates">{rest.map((x) => <li key={x.id} data-collection-candidate={x.id}><span className="mk-coll-pick-name">{x.name}</span>
+                <button type="button" className="btn sm ghost" disabled={picked.length >= ITEMS_MAX} data-collection-add={x.id} onClick={() => setPicked((l) => [...l, x.id])}><Plus size={13} />{t('market.coll.ed.add')}</button></li>)}</ul>
+            </div>
+          </fieldset>
+        </div>
         <p className="mk-muted mk-coll-ed-hint">{t(current ? 'market.coll.ed.hintEdit' : 'market.coll.ed.hintNew')}</p>
         {!!error && <p role="alert" className="mk-addon-confirm-note is-block" data-collection-editor-error>{error}</p>}
         <div className="dialog-actions">
@@ -800,7 +832,7 @@ function AccountCollections({ account, store, onChange }: { account: string; sto
   useEffect(() => { setAsking(null); setLeaving(null) }, [account]) // a card opened for another account
   useEffect(() => {
     let alive = true
-    listSubscribedCollections().then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }, (e) => {
+    listSubscribedCollections(account).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }, (e) => {
       if (!alive) return
       const status = (e as { status?: number } | null)?.status
       // the server switch went off meanwhile: nothing here (as the subscriptions above)
@@ -826,7 +858,8 @@ function AccountCollections({ account, store, onChange }: { account: string; sto
   if (!list?.length) return null
   const dismiss = async (s: SubscribedCollection): Promise<void> => {
     setBusy(s.id)
-    try { await setCollectionSeen(s.id, seenAll(s), account); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+    const delta = s.caps?.includes('seen-delta')
+    try { await setCollectionSeen(s.id, delta ? s.newItems : seenAll(s), account, delta ? 'add' : 'seen'); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
   }
   const leave = async (s: SubscribedCollection): Promise<void> => {
     setLeaving(null); setBusy(s.id)

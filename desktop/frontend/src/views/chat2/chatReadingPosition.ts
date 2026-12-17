@@ -10,17 +10,47 @@ export function rememberChatPosition(key: string, position: ChatReadingPosition)
   while (positions.size > LIMIT) positions.delete(positions.keys().next().value!)
 }
 
+// The chat stream is a single vertical flex column. Search its live top-level
+// boxes, never descendants of a content-visibility-skipped message. Mixed rows
+// (history controls, edit bubbles, cards) and other hosts keep the general scan.
+function firstVisibleMessage(root: HTMLElement, bounds: DOMRect): { id: string; top: number } | undefined {
+  const column = root.firstElementChild
+  // Disk themes may reorder rows with CSS, breaking the monotone bottom edges.
+  const theme = root.ownerDocument.documentElement.dataset.theme
+  const builtIn = theme === 'lovable' || theme === 'genesis-2' || theme === 'soft'
+  if (builtIn && column?.classList.contains('t2-stream-inner') && !column.nextElementSibling) {
+    const rows = column.children
+    let lo = 0, hi = rows.length
+    // The quota portal has display: contents and never hosts message rows.
+    if (column.lastElementChild?.classList.contains('t2-thread-quota-slot')) hi--
+    let hit: { id: string; top: number } | undefined
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      const row = rows[mid]
+      if (!row.id.startsWith('tocmsg-')) break
+      const rect = row.getBoundingClientRect()
+      if (!rect.height) break
+      if (rect.bottom <= bounds.top + 1) lo = mid + 1
+      else {
+        if (rect.top < bounds.bottom) hit = { id: row.id, top: rect.top }
+        hi = mid
+      }
+    }
+    if (lo === hi) return hit
+  }
+  for (const message of root.querySelectorAll<HTMLElement>('[id^="tocmsg-"]')) {
+    const rect = message.getBoundingClientRect()
+    if (rect.bottom > bounds.top + 1 && rect.top < bounds.bottom) return { id: message.id, top: rect.top }
+  }
+}
+
 /** Keep an element id plus an offset inside that message, rather than a document pixel position. */
 export function captureChatPosition(root: HTMLElement, follow: boolean): ChatReadingPosition {
   const top = root.scrollTop
   if (follow) return { follow, top, offset: 0 }
-  const bounds = root.getBoundingClientRect(), zoom = zoomOf(root)
-  for (const message of root.querySelectorAll<HTMLElement>('[id^="tocmsg-"]')) {
-    const rect = message.getBoundingClientRect()
-    if (rect.bottom > bounds.top + 1 && rect.top < bounds.bottom) {
-      return { follow, top, messageId: message.id, offset: (rect.top - bounds.top) / zoom }
-    }
-  }
+  const bounds = root.getBoundingClientRect()
+  const message = firstVisibleMessage(root, bounds)
+  if (message) return { follow, top, messageId: message.id, offset: (message.top - bounds.top) / zoomOf(root) }
   return { follow, top, offset: 0 }
 }
 export function restoreChatPosition(root: HTMLElement, position: ChatReadingPosition): boolean {

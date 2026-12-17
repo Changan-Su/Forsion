@@ -25,6 +25,10 @@ registerMessages({
   'addonRebase.running': { zh: '适配中…', en: 'Adapting…' },
   'addonRebase.runningHint': { zh: '打开适配的会话', en: 'Open the adaptation session' },
   'addonRebase.cancel': { zh: '取消', en: 'Cancel' },
+  'addonRebase.cancelCleanupFailed': {
+    zh: '没能清理这次适配的副本。可以稍后到「动态」打开这次适配的通知，点「{discard}」再试。',
+    en: 'Couldn’t clean up the adaptation copy. Open the adaptation notification in Activity and try {discard} again later.',
+  },
   'addonRebase.adapted': { zh: '本机适配过', en: 'Adapted here' },
   'addonRebase.adaptedHint': { zh: '这个拓展换上过 Tangu 在本机改的那份', en: 'This add-on runs a copy Tangu adapted on this device' },
   'addonRebase.restore': { zh: '退回适配前', en: 'Undo adaptation' },

@@ -18,7 +18,7 @@ import { FindBar } from './findInPage'
 import { MarketModal } from './components/MarketModal'
 import { revealHere } from './services/marketContent'
 import { PluginOnboardingHost } from './components/PluginOnboardingModal'
-import { OnboardingWizard, ONBOARDING_DISMISS_KEY } from './components/OnboardingWizard'
+import { OnboardingWizard } from './components/OnboardingWizard'
 import { FeedbackModal, draftInMainChat } from './components/FeedbackModal'
 import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
@@ -68,6 +68,13 @@ function MobilePreviewFrame({ children }: { children: ReactNode }) {
 }
 
 export function Root() {
+  useEffect(()=>{
+    if (!window.tangu?.platform || !window.tangu.backendStatus) return
+    let active=true
+    let stop:(()=>void)|undefined
+    void import('./views/homeWidgetPublisher').then(m=>{if(active)stop=m.installPublisher()})
+    return ()=>{active=false;stop?.()}
+  },[])
   useBootstrap()
   useEffect(() => installFileDropGuard(), []) // 全局 OS 文件拖放守卫:未被任何视图接手的拖放不再把 SPA 导航冲掉
   useEffect(() => { installStatusBarItems(); installNotificationWiring() }, []) // 状态栏内置项 + 通知事件接线(幂等)
@@ -103,6 +110,7 @@ export function Root() {
     // 设置 › 设备(浮窗)里选了去处:远程面 / vaultSide 在主窗,由主窗执行。
     if (action === 'unit-route' && payload) runUnitRoutePayload(payload)
     // 设置浮窗里「在蓬洲云中查看」:切到那个 Space(只认已注册的;选中哪个库由 Extend 自己接,见 RemoteSyncSection)
+    if (action === 'open-studio-item' && payload) void import('./views/tanguPageNav').then(m => m.openStudioItem(payload))
     if (action === 'open-space' && payload && useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)
@@ -220,7 +228,6 @@ export function Root() {
             onReconnect={(patch) => void a.connect({ ...a.cfg, ...(patch || {}) })}
             onRelaunchOnboarding={() => {
               a.closeSettings()
-              try { localStorage.removeItem(ONBOARDING_DISMISS_KEY) } catch { /* ignore */ }
               a.setOnboarding(true)
             }}
           />

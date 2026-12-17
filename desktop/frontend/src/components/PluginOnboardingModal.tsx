@@ -23,6 +23,7 @@ import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { requirementKey, type PluginOnboardingRecommend, type PluginRequirement } from '@amadeus-shared/ipc'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import type { MarketCard } from '../types'
+import { useEscape } from '../amadeus/components/Dialogs'
 import { DialogOverlay } from '../amadeus/components/DialogOverlay'
 
 /** 一条配套推荐:市场按 installSlug 解析 → 安装/已装/未上架三态;装完副作用与 MarketModal 同款。 */
@@ -165,9 +166,10 @@ const Card: React.FC<{ plugin: AmadeusPlugin }> = ({ plugin: p }) => {
   }
   const close = (): void => usePluginOnboarding.getState().close()
 
+  useEscape(skip)
   return (
-    <DialogOverlay onMouseDown={skip}>
-      <div className="dialog plugin-onboarding-card" style={{ width: 'min(520px, 92vw)' }} onMouseDown={(e) => e.stopPropagation()}>
+    <DialogOverlay trapFocus onMouseDown={skip}>
+      <div className="dialog plugin-onboarding-card" role="dialog" aria-modal="true" aria-label={t('plugin.onboarding.title', { name: pluginDisplayName(p, locale) })} style={{ width: 'min(520px, 92vw)' }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title">{t('plugin.onboarding.title', { name: pluginDisplayName(p, locale) })}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '64vh', overflowY: 'auto', padding: '2px 0' }}>
           {spec.intro && <div style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-faint)' }}>{spec.intro}</div>}

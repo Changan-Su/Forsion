@@ -377,7 +377,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     openApkUpdate,
     downloadUpdate: async () => { if (apk) await openApkUpdate(apk.version, 'auto') },
     // 账号名下设备名册(Forsion Unit):互联入口 UnitsSheet 的数据面;与桌面 units:list IPC 同形 {status,json}。
-    unitsList: () => cloudJson('GET', '/units'),
+    unitsList: (opts?: { shared?: boolean }) => cloudJson('GET', opts?.shared ? '/units?shared=1' : '/units'),
     // P1-K8 手机本机的 Unit 身份(懒登记:首次选电脑 / 首个中继请求时才登记;web 路径回「仅安卓 App」)。
     // 中继模式下刻意**没有** unitCallerHeaders(INTEGRATION R-05):调用方票不进 JS。
     unitSelf: unit.unitSelf,

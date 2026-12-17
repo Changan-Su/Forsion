@@ -149,6 +149,7 @@ const KNOWN_GATES = {
   'window.tangu?.account': '共享账号能力：Unit 网页投射安装账号提供方时也显示原生 AccountCard；desktop/mobile 常规产品由 window.tangu?.authStatus 显示相同组件。',
   'window.tangu?.authStatus': '账号卡 rb-account 随 Forsion Extend 出现(auth:* 五通道住在 Extend,authStatus 是桥键;缺包 / 验签失败就没有账号卡;桌面主窗有本机多 Unit 时没 Extend 也挂,见 AccountCard 的 accountCardWanted)。2026-11-14 判别式搬进 features/runtime.ts 的 accountBridgeAvailable。web / mobile 的 shim 都自带 authStatus,三端照常显示。',
   'window.amadeus': 'Amadeus Space 整体;desktop=IPC 桥 / web=云桥 / mobile=Capacitor 桥,三端都有',
+  'window.tangu?.engineInbox': 'Unit Web may expose an account-isolated engine mailbox. Native mobile continues using the client inbox.',
   'window.tangu?.backendStatus': '桌面壳语义(含 external 模式);2026-09-15 起 Inbox/Muse 的判定单源在 features/runtime.ts(inboxAvailable/museAvailable),bootstrapEngine 不再直接写它',
   'window.tangu?.mobile': '移动端标志',
   'window.tangu?.cloudWeb': 'web 云壳标志(cloudWeb shim 注入)— 端判定单源 services/agentRunService.ts 的 currentPlatform();web 有、desktop/mobile 天然无。新会话现已全端默认 Work，此标志用于工作区落点等端差异，不是功能门控',

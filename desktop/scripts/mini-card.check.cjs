@@ -35,7 +35,7 @@ async function main() {
   let app, mini
   try {
     app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT], cwd: ROOT,
-      env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
+      env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock'), PI_COMPUTER_USE_WINDOWS_HELPER_PATH: path.join(temp, 'windows-bridge.exe') } })
     const actualUserData = await app.evaluate(({ app }) => app.getPath('userData'))
     if (fs.realpathSync(actualUserData) !== fs.realpathSync(userData + '-dev')) throw new Error('Unexpected userData: ' + actualUserData)
     const win = await app.firstWindow(), errors = []
@@ -105,11 +105,11 @@ async function main() {
     const switchTo = async (name) => { await mini.locator('.mini-card-space').click(); await mini.locator('.mini-card-popover').getByRole('button', { name, exact: true }).click() }
     await mini.locator('.mini-card-space').click()
     const labels = await mini.locator('.mini-card-popover .mini-card-row:not(.mini-card-row-duplicate)').allTextContents()
-    check('only adapted native and plugin Spaces', labels.length === 5 && labels.includes('ToDo List') && labels.includes('待办') && labels.includes('Mini 探针'), JSON.stringify(labels))
+    check('only adapted native and plugin Spaces', labels.length === 4 && labels.includes('Tangu') && labels.some(x => /^(Amadeus|笔记)$/.test(x)) && labels.includes('ToDo List') && !labels.includes('待办') && labels.includes('Mini 探针'), JSON.stringify(labels))
     await mini.screenshot({ path: path.join(shots, 'spaces.png') }); await mini.keyboard.press('Escape')
-    await switchTo('待办')
-    await mini.locator('.fc-view-todo-mini .amx-todo').waitFor()
-    check('Tasks Space uses the shared Mini task renderer', true)
+    await switchTo('ToDo List')
+    await mini.locator('.mini-card-shell[data-space="calendar"] .mini-todo .amx-todo').waitFor()
+    check('Calendar owns the single Mini task renderer', true)
     await switchTo(labels.find((x) => /Amadeus|笔记/.test(x)))
     await mini.getByRole('button', { name: '选择笔记', exact: true }).click()
     await mini.locator('.mini-card-popover--picker').getByRole('button', { name: 'Mini note', exact: true }).click()
@@ -170,7 +170,7 @@ async function main() {
     await mini.waitForSelector('.mini-card-shell[data-space="tangu"]')
     await mini.locator('.mini-card-space').click()
     const afterDisable = await mini.locator('.mini-card-popover .mini-card-row:not(.mini-card-row-duplicate)').allTextContents()
-    check('disabling in main removes the active Mini plugin', afterDisable.length === 4 && afterDisable.includes('待办') && !afterDisable.includes('Mini 探针'), JSON.stringify(afterDisable))
+    check('disabling in main removes the active Mini plugin', afterDisable.length === 3 && afterDisable.includes('ToDo List') && !afterDisable.includes('待办') && !afterDisable.includes('Mini 探针'), JSON.stringify(afterDisable))
     check('cross-window sync preserves other disabled IDs', await mini.evaluate(() => JSON.parse(localStorage.getItem('amadeus.plugins.disabled')).includes('uninstalled-plugin')))
     await mini.keyboard.press('Escape')
     await win.evaluate(() => localStorage.setItem('amadeus.plugins.disabled', JSON.stringify(['uninstalled-plugin'])))
@@ -206,7 +206,7 @@ async function main() {
       const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=mini'))
       const area = screen.getDisplayMatching(w.getBounds()).workArea
       w.setContentBounds({ ...w.getContentBounds(), x: area.x + 40, y: area.y + 40 })
-      globalThis.__miniCursor = { x: area.x + 430, y: area.y + 220 }; screen.getCursorScreenPoint = () => ({ ...globalThis.__miniCursor }) // 同真接口:每次一个新对象
+      globalThis.__miniCursor = { x: w.getBounds().x - 20, y: area.y + 220 }; screen.getCursorScreenPoint = () => ({ ...globalThis.__miniCursor }) // 同真接口:每次一个新对象
       globalThis.__miniIgnore = []; const set = w.setIgnoreMouseEvents.bind(w)
       w.setIgnoreMouseEvents = (v) => { globalThis.__miniIgnore.push(v); set(v) }
     })
@@ -221,19 +221,28 @@ async function main() {
     }
     const lastIgnore = () => app.evaluate(() => globalThis.__miniIgnore.at(-1))
     const parked = await bounds()
+    // Following belongs to a live chat run. A foreground signal alone must not claim the Mini.
+    const runId = 'mini-foreground-probe'
     const signalTime = Date.now()
-    const signal = { v: 1, active: true, updatedAt: signalTime, expiresAt: signalTime + 2500, helperPid: process.pid }
-    fs.writeFileSync(path.join(temp, 'foreground.json'), JSON.stringify(signal)); await pause(600)
-    await app.evaluate(() => { globalThis.__miniCursor.x += 240 }); await pause(250)
+    const signal = { v: 1, runId, active: true, updatedAt: signalTime, expiresAt: signalTime + 2500, helperPid: process.pid }
+    const signalPath = path.join(temp, 'foreground.json')
+    fs.writeFileSync(signalPath, JSON.stringify(signal))
+    await win.evaluate(id => window.tangu.reportComputerUseChat('start', 'mini-latest', id), runId)
+    await pause(500)
     check('foreground Computer Use leaves Mini where the user put it', JSON.stringify(parked) === JSON.stringify(await bounds()))
-    const canFollow = process.platform === 'darwin'
+    const canFollow = process.platform === 'darwin' || process.platform === 'win32'
     check('clicks pass through only on platforms with foreground following', canFollow ? await lastIgnore() === true : await lastIgnore() === undefined)
     await app.evaluate((_, b) => { globalThis.__miniCursor = { x: b.x + 100, y: b.y + 20 } }, parked); await pause(200)
     check('the card is grabbable under the pointer', canFollow ? await lastIgnore() === false : await lastIgnore() === undefined)
-    await app.evaluate(() => { globalThis.__miniCursor.x += 600 }); await pause(200)
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('window=mini')); globalThis.__miniCursor.x = w.getBounds().x - 20 }); await pause(200)
     check('leaving the card respects platform foreground support', canFollow ? await lastIgnore() === true : await lastIgnore() === undefined)
-    fs.writeFileSync(path.join(temp, 'foreground.json'), JSON.stringify({ ...signal, active: false, updatedAt: Date.now(), expiresAt: Date.now() }))
+    check('moving the pointer out keeps Mini parked during the run', JSON.stringify(parked) === JSON.stringify(await bounds()))
+    // Keep the same observed signal live across the end of the run. Only the chat context changes.
+    await win.evaluate(id => window.tangu.reportComputerUseChat('end', 'mini-latest', id), runId)
     await pause(500)
+    check('the same live signal cannot keep Mini transparent without the run', !canFollow || (Date.now() < signal.expiresAt && await lastIgnore() === false))
+    fs.rmSync(signalPath, { force: true })
+    await pause(150)
     check('hit testing restored after Computer Use, still in place', (canFollow ? await lastIgnore() === false : await lastIgnore() === undefined) && JSON.stringify(parked) === JSON.stringify(await bounds()))
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getFocusedWindow = globalThis.__miniOriginalFocusedWindow })
 

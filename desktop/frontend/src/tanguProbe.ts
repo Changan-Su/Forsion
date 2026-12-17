@@ -577,6 +577,10 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     models: readModels,
     modelCatalog,
     agents: readAgents,
+    localPortrait: (slug) => {
+      const state = useApp.getState()
+      return (slug === null ? state.authInfo?.avatar : state.agentAvatars[slug]) || undefined
+    },
     subscribeAgents: (cb) => {
       let previous = useApp.getState().agentDefs
       return useApp.subscribe((state) => {

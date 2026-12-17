@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { ctxSegments, msToDailyReset, weeklyResetTime } from './ContextUsagePop'
+import { ctxSegments, msToDailyReset, paceEarlyText, paceNowText, weeklyResetTime } from './ContextUsagePop'
+import { quotaPace } from '../../services/accountQuota'
 import type { CtxInfo } from '../../types'
 
 const t = (k: string) => k
@@ -46,5 +47,23 @@ describe('ctxSegments 截断时不列子项', () => {
     const system = ctxSegments(1000, info(), t).find((s) => s.id === 'system')!
     expect(system.tokens).toBe(1000)
     expect(system.parts).toBeUndefined()
+  })
+})
+
+describe('节奏刻度「现在」那行', () => {
+  const tv = (k: string, v?: Record<string, unknown>) => `${k} ${JSON.stringify(v)}`
+  const end = Date.UTC(2026, 11, 15, 16)
+  it('每周按天数:过了 4.5 天写第 5 天', () => {
+    expect(paceNowText(quotaPace(50, end, 7 * 86400e3, end - 2.5 * 86400e3)!, tv)).toBe('ctx.pace.day {"n":5,"total":7}')
+  })
+  it('今日按小时,5 小时窗口不足 1 小时时按分钟', () => {
+    expect(paceNowText(quotaPace(50, end, 86400e3, end - 30 * 60e3)!, tv)).toBe('ctx.pace.hours {"h":23,"total":24}')
+    expect(paceNowText(quotaPace(5, end, 5 * 3600e3, end - 5 * 3600e3 + 51 * 60e3)!, tv)).toBe('ctx.pace.minutes {"m":51,"total":5}')
+  })
+  it('比重置早多久:满一天按天(1 天单数)、满一小时按小时、否则按分钟', () => {
+    expect(paceEarlyText(2.14 * 86400e3, tv)).toBe('ctx.pace.earlyDays {"n":2.1}')
+    expect(paceEarlyText(86400e3, tv)).toBe('ctx.pace.earlyDay undefined')
+    expect(paceEarlyText(3 * 3600e3, tv)).toBe('ctx.pace.earlyHours {"n":3}')
+    expect(paceEarlyText(13 * 60e3, tv)).toBe('ctx.pace.earlyMinutes {"n":13}')
   })
 })

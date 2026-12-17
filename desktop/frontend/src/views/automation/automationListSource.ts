@@ -106,7 +106,7 @@ export const automationListSource: HostListSource = {
         hint: t(en.auto ? 'automation.ux.on' : 'automation.ux.off') })
     }
     // 12-05 史官退场:「史官记忆维护」那一行并进卜算子(记忆补记归它,详情页里一起看);旧的 {kind:'historian'} 选中项落到同一张卡
-    rows.push({ key: keyOf({ kind: 'muse' })!, title: t('automation.muse.title'), icon: 'sparkles', category: 'system', hint: t(state.specialCfg?.muse.enabled ? 'automation.ux.on' : 'automation.ux.off') })
+    if (!globalThis.window?.tangu?.automationActions) rows.push({ key: keyOf({ kind: 'muse' })!, title: t('automation.muse.title'), icon: 'sparkles', category: 'system', hint: t(state.specialCfg?.muse.enabled ? 'automation.ux.on' : 'automation.ux.off') })
     return rows.filter((row) => !hiddenKey(row.key) && (!filter?.group ? q || row.category !== 'finished' : row.category === filter.group)
       && (!q || `${row.title} ${row.searchText || ''}`.toLowerCase().includes(q)))
   },
@@ -120,6 +120,7 @@ export const automationListSource: HostListSource = {
     { id: 'new', get label() { return t('automation.new') }, run() { goHome() } },
   ],
   itemMenu(item) {
+    if (globalThis.window?.tangu?.automationActions?.length === 0) return []
     const sel = JSON.parse(item.key) as AutomationSel, state = useAutomation.getState(), cfg = useApp.getState().cfg
     if (sel.kind === 'trigger') {
       const tr = state.triggers.find((r) => r.id === sel.triggerId)

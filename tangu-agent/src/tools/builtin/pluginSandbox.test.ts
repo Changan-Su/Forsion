@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createTanguProfile } from '../../profiles/index.js';
-import { listDeferredTools, getToolCapabilities, executeTool, type ToolContext } from '../registry.js';
+import { getToolDefinitions, listDeferredTools, getToolCapabilities, executeTool, type ToolContext } from '../registry.js';
 import type { ClientActionRequest, ClientActionResult } from '../toolTypes.js';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,14 +10,17 @@ import { describeAction, describeReturn, describeSamples, describeStatus, format
 import { SANDBOX_STATUS_BUDGET, embedSandboxStatus, extractSandboxStatus, parseSandboxAction, parseSandboxStatus, type SandboxStatus } from '../../contracts/pluginSandbox.js';
 
 const tangu = createTanguProfile({ sandboxMode: 'none' });
+const workDir = path.resolve(tmpdir(), 'work');
+const projectDir = path.join(workDir, 'proj');
+const readingLogDir = path.join(projectDir, 'reading-log');
 const host: ToolContext = {
-  userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: '/work/proj',
+  userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: projectDir,
   client: 'desktop/2.14.0', clientCapabilities: ['plugin.sandbox'], unlockTools: () => {},
 };
 const deferred = (ctx: ToolContext): string[] => listDeferredTools(ctx).map((d) => d.name);
 
 const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
-  v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: '/work/proj/reading-log',
+  v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: readingLogDir,
   views: ['shelf'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [],
   logs: [{ level: 'warn', text: 'workFolder() not granted' }], warnCount: 1, errorCount: 0, loads: 1, windowVisible: false,
   vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], ...over,
@@ -55,11 +58,53 @@ describe('执行', () => {
     return { ctx, seen, images };
   };
 
+  const zipCaps = ['plugin.sandbox', 'plugin.install-zip'];
+  const install = { action: 'install_zip', path: 'reading-log.zip' };
+  it('offers ZIP only on supporting desktops, in the existing deferred command', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true, text: JSON.stringify({ id: 'reading-log', desktop: 'running', engine: [{ id: 'sync', state: 'active' }] }) }));
+    const local = { ...ctx, clientCapabilities: zipCaps };
+    expect(getToolDefinitions(local)).toEqual(getToolDefinitions(ctx));
+    expect(deferred(local)).toEqual(deferred(ctx));
+    const hint = (c: ToolContext) => listDeferredTools(c).find(t => t.name === 'plugin_sandbox')?.hint;
+    expect(hint(local)).toContain('install_zip');
+    expect(hint(ctx)).not.toContain('install_zip');
+    expect(hint(local)!.length).toBeLessThanOrEqual(hint(ctx)!.length);
+    const loaded = (c: ToolContext) => JSON.stringify(getToolDefinitions({ ...c, unlockedTools: new Set(['plugin_sandbox']) }));
+    expect(loaded(ctx)).not.toContain('install_zip');
+    expect(loaded(local)).toContain('install_zip');
+    expect(loaded(local).length).toBeLessThanOrEqual(loaded(ctx).length);
+    const r = await call('plugin_sandbox', install, local);
+    expect(r.result).toMatch(/running.*active/);
+    expect(seen).toEqual([{ ns: 'plugin', op: 'install_zip', args: { path: path.join(projectDir, install.path) } }]);
+  });
+
+  it('never forwards installation to unsupported, remote or unattended contexts or the inspect tool', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true }));
+    const local = { ...ctx, clientCapabilities: zipCaps };
+    for (const c of [ctx, { ...local, subAgentDepth: 1 }, { ...local, remote: {} as ToolContext['remote'] },
+      { ...local, automationOrigin: 'timer' }, { ...local, runOrigin: 'unattended' as const }]) {
+      expect((await call('plugin_sandbox', install, c)).isError).toBe(true);
+    }
+    await call('plugin_sandbox_inspect', install, local);
+    for (const file of ['x.json', 'a'.repeat(1100) + '.zip', '//server/share/x.zip']) await call('plugin_sandbox', { ...install, path: file }, local);
+    expect(seen).toEqual([]);
+  });
+
+  it('distinguishes a cancelled install from an unconfirmed result and stops', async () => {
+    for (const code of ['declined', 'no_report']) {
+      const { ctx, seen } = fake(() => ({ ok: false, code }));
+      const r = await call('plugin_sandbox', install, { ...ctx, clientCapabilities: zipCaps });
+      expect(r.result).toMatch(code === 'declined' ? /declined/ : /unknown/);
+      expect(r.result).toMatch(/Do not retry/);
+      expect(seen).toHaveLength(1);
+    }
+  });
+
   it('start:相对路径按工作目录解析;回状态 + 截图,结果末尾挂卡片用的状态', async () => {
     const { ctx, seen, images } = fake(() => ({ ok: true, text: JSON.stringify(status()), image: 'data:image/png;base64,AAAA' }));
     const r = await call('plugin_sandbox', { action: 'start', path: 'reading-log' }, ctx);
     expect(r.isError).toBe(false);
-    expect(seen).toEqual([{ ns: 'plugin', op: 'start', args: { dir: '/work/proj/reading-log' } }]);
+    expect(seen).toEqual([{ ns: 'plugin', op: 'start', args: { dir: readingLogDir } }]);
     expect(images).toHaveLength(1);
     expect(r.result).toMatch(/Running: plugin "Reading log" 0\.1\.0/);
     expect(r.result).toMatch(/screenshot of the sandbox window is attached/i);
@@ -436,9 +481,10 @@ describe('契约', () => {
     expect(extractSandboxStatus(text)?.setupError).toBe(st.setupError);
   });
   it('路径:绝对路径原样(规整),相对路径按工作目录,没有工作目录就要绝对路径', () => {
-    expect(resolvePluginDir('/a/b/../c', undefined)).toBe('/a/c');
-    expect(resolvePluginDir('p', '/w')).toBe('/w/p');
+    const unnormalized = `${workDir}${path.sep}subdir${path.sep}..${path.sep}c`;
+    expect(resolvePluginDir(unnormalized, undefined)).toBe(path.join(workDir, 'c'));
+    expect(resolvePluginDir('p', workDir)).toBe(path.join(workDir, 'p'));
     expect(resolvePluginDir('p', undefined)).toEqual({ reject: expect.stringMatching(/absolute/) });
-    expect(resolvePluginDir('', '/w')).toEqual({ reject: expect.stringMatching(/required/) });
+    expect(resolvePluginDir('', workDir)).toEqual({ reject: expect.stringMatching(/required/) });
   });
 });

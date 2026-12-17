@@ -1,3 +1,4 @@
+import { PersonaMigration } from '../tangu/PersonaMigration'
 /**
  * 轨道侧栏(新档位 `orbits`)—— 方案 `docs/ToBeImproved/新工作区与轨道体系_方案_2026-09-16.md` §3。
  *
@@ -17,7 +18,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isRosterEngine } from '../tangu/agentEngine'
 import { Archive, ArrowLeft, Blocks, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
+import { museAvailable } from '../features/runtime'
+import { OverlayAt, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
 import { CtxMenuButtons } from '../components/CtxMenuButtons'
 import { SidebarPane, SpecialRow, sessionActivityAt } from './chat2/SidebarPane'
 import { SidebarRow } from '../components/SidebarRow'
@@ -50,7 +52,7 @@ import { onProjectRelinked } from './chat2/ProjectRelink'
 import './chat2/orbits.css'
 import { homeTarget, useRemoteCapability } from '../services/engine/targets'
 import { artificialHostAvailable, automationInTangu, openAutomationPage, openCreationsPage } from './tanguPageNav'
-import { useBuiltins } from '../builtins'
+import { useBuiltins, openMuseHome } from '../builtins'
 import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openPhoneAgentsRoster } from './agentProfileNav'
 import { askString } from '../amadeus/components/askString'
 import { agentName } from '../agentName'
@@ -78,7 +80,7 @@ registerMessages({
   'orbits.row.deleteTeam': { zh: '删除团队', en: 'Delete team' },
   'orbits.team.deleted': { zh: '团队已删除（历史会话保留，只读）', en: 'Team deleted (past sessions are kept, read-only)' },
   'orbits.team.confirmDelete': { zh: '删除团队「{name}」？会连同它的 TEAM.md 与 Library 一起删除，不可恢复。', en: 'Delete team "{name}"? Its TEAM.md and Library folder are deleted with it and cannot be recovered.' },
-  'orbits.row.openMuseSpace': { zh: '打开 Muse Space', en: 'Open the Muse Space' },
+  'orbits.row.openMuseDashboard': { zh: '打开卜算子主页', en: 'Open Muse dashboard' },
   'orbits.gone.agent': { zh: '该 Agent 已删除，只剩历史会话', en: 'This agent was deleted; only its past sessions remain' },
   'orbits.gone.engine': { zh: '该引擎已卸载，只剩历史会话', en: 'This engine is no longer installed; only its past sessions remain' },
   'orbits.gone.team': { zh: '该团队已删除，只剩历史会话', en: 'This team was deleted; only its past sessions remain' },
@@ -94,7 +96,7 @@ registerMessages({
   'orbits.badge.proactive': { zh: '主动式', en: 'Proactive' },
   'orbits.st.new': { zh: '有新消息', en: 'New messages' },
   'orbits.engine.needsSignin': { zh: '待登录', en: 'Needs sign-in' },
-  'orbits.muse.unavailable': { zh: 'Muse Space 尚未启用', en: 'The Muse Space is not enabled' },
+  'orbits.muse.unavailable': { zh: '卜算子插件尚未启用', en: 'The Muse plugin is disabled' },
   // 一级行悬停提示的类型词(评审 U-19 轻量版:不改 40px 单行,只在 hoverTip 里补「类型 · 相对时间」)。
   'orbits.tip.team': { zh: '团队', en: 'Team' },
   'orbits.tip.line': { zh: '{kind} · {when}', en: '{kind} · {when}' },
@@ -284,9 +286,13 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   useEffect(() => {
     if (!plusMenu && !rowMenu) return
     const close = (): void => { setPlusMenu(null); setRowMenu(null) }
+    // The + button and rows live inside the list scroller (12-13): a menu pinned at its open-time coordinates would
+    // detach from its anchor once the list scrolls, so scrolling closes it (scrolls inside the menu itself don't).
+    const onScroll = (e: Event): void => { if (!(e.target instanceof Element && e.target.closest('.ctx-menu'))) close() }
     window.addEventListener('click', close)
     window.addEventListener('contextmenu', close)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close) }
+    document.addEventListener('scroll', onScroll, true)
+    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close); document.removeEventListener('scroll', onScroll, true) }
   }, [plusMenu, rowMenu])
 
   // 侧过滤:会话的云/本地归属 = project_path 有无(appStore 同判据);工作区按 kind。
@@ -305,9 +311,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   // 本地 agent:排除 createdBy:'system'(historian 之类的内建),但 Muse 例外 —— 它有自己的一行。
   // 顺序照 agentDefs 已有的顺序(= agents/.meta.json 的 order),不在这里另排一遍。
   // 云端(web)的 agent 定义没有 libraryDir ⇒ 开不了私聊(引擎 solo 端点 404),但照样列出,点击改为「用该 Agent 开新对话」
-  // (09-27 用户报 web 看不到默认 Agent)。Muse 开的是 Space:web 上没注册它的 Space,只在本地(有 libraryDir)或 Space 已注册时列。
-  const hasMuseSpace = useSpaceStore((st) => st.spaces.some((x) => x.id === 'muse'))
-  const agents = useMemo(() => s.agentDefs.filter((a) => !a.disabled && (a.slug === 'muse' ? (hasMuseSpace || !!a.libraryDir) : a.createdBy !== 'system')), [s.agentDefs, hasMuseSpace])
+  // (09-27 用户报 web 看不到默认 Agent)。卜算子需本地 Library 或已启用的主页视图。
+  const hasMuseDashboard = useBuiltins(s => s.enabled.muse) && museAvailable()
+  const agents = useMemo(() => s.agentDefs.filter((a) => !a.disabled && (a.slug === 'muse' ? (hasMuseDashboard || !!a.libraryDir) : a.createdBy !== 'system')), [s.agentDefs, hasMuseDashboard])
   const cloudAgent = (slug: string): boolean => !agents.find((a) => a.slug === slug)?.libraryDir
   const installedEngines = useMemo(() => s.engines.filter((e) => e.status !== 'not-installed'), [s.engines])
   // 名册里有 Agent 形态的引擎(DSH,11-14):它以 Agent 的身份出现在上面那几行里,引擎行不再单列 ——
@@ -388,9 +394,8 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const showOrbitBlock = sideFilter !== 'cloud' && (agents.length > 0 || engineRows.length > 0 || teams.length > 0 || tombstones.length > 0)
 
   const openMuse = (): void => {
-    // ⚠️ Muse Space 只在 museAvailable() && 内建插件启用时注册;未注册就切等于点了个死按钮,如实告诉用户。
-    if (!hasMuseSpace) { s.toast(t('orbits.muse.unavailable'), true); return }
-    setActiveSpace('muse')
+    if (!hasMuseDashboard) { s.toast(t('orbits.muse.unavailable'), true); return }
+    void openMuseHome()
   }
 
   /** 项目下「团队模式」的二级会话行:只换前导图标,26.797px 行高与排版一个像素都不动(§3.5)。 */
@@ -458,18 +463,17 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     const entryKey = `row:agent:${slug}`
     const url = s.agentAvatars[slug]
     const isMuse = slug === 'muse'
-    // Muse 也能私聊(10-13 用户定,推翻 D18):本地(有 Library)点行 = 进它的私聊,聊天右侧的 Agent Desk 空闲时演 Muse Space
-    // (AgentDesk.useDeskHome)。没有本地 Library(web 上只注册了 Space)时照旧只开 Space。
-    const museSpaceOnly = isMuse && cloudAgent(slug)
+    // Local Muse retains private chat. Without a library, open its dashboard.
+    const museDashboardOnly = isMuse && cloudAgent(slug)
     const cloud = !isMuse && cloudAgent(slug)
-    const active = museSpaceOnly ? activeSpaceId === 'muse' : cloud ? false : activeCfg?.soloAgentSlug === slug
+    const active = museDashboardOnly ? activeSpaceId === 'muse' : cloud ? false : activeCfg?.soloAgentSlug === slug
     return orbitRow({
       rowKey: `agent:${slug}`, entryKey, kind: 'agent', slug, active,
       tip: rowTip(name || slug, isMuse ? 'orbits.badge.proactive' : 'agentSelect.direct', `agent:${slug}`),
       name: name || slug, sub: t(isMuse ? 'orbits.badge.proactive' : 'agentSelect.direct'), at: activityByIdent.get(`agent:${slug}`) || 0,
       status: soloMark(`agent:${slug}`), count: soloCount(`agent:${slug}`),
       onOpen: () => {
-        if (museSpaceOnly) openMuse()
+        if (museDashboardOnly) openMuse()
         else if (cloud) { openNewChat(); useApp.getState().selectNewChatAgent(slug) }
         else openSolo('agent', slug)
       },
@@ -546,9 +550,8 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     const pinned = isOrbitPinned(pinnedEntries, m.entryKey)
     items.push({ id: pinned ? 'unpin' : 'pin', label: t(pinned ? 'orbits.row.unpin' : 'orbits.row.pin'), icon: pinned ? <PinOff size={13} /> : <Pin size={13} />, run: () => { const key = m.entryKey; setRowMenu(null); togglePinned(key) } })
     if (m.kind === 'agent' && m.slug === 'muse') {
-      /* Muse:本地能私聊(10-13),所以也给「新会话(先总结记忆)」;整页的 Muse Space(带待批 / TODO 面板)留一个入口。 */
       if (!cloudAgent(m.slug)) items.push({ id: 'new-session-memory', label: t('orbits.row.newSessionMemory'), icon: <MessageSquarePlus size={13} />, run: () => { setRowMenu(null); rotateSolo('agent', 'muse') } })
-      if (hasMuseSpace) items.push({ id: 'open-muse', label: t('orbits.row.openMuseSpace'), icon: <SquarePen size={13} />, run: () => { setRowMenu(null); openMuse() } })
+      if (hasMuseDashboard) items.push({ id: 'open-muse', label: t('orbits.row.openMuseDashboard'), icon: <SquarePen size={13} />, run: () => { setRowMenu(null); openMuse() } })
       items.push({ id: 'muse-settings', label: t('muse.settings'), icon: <Settings size={13} />, run: () => { setRowMenu(null); s.openSettings('agents/ag-special/muse') } })
     }
     if (m.kind === 'agent' && m.slug !== 'muse') {
@@ -621,20 +624,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     project: { id: 'new-project', label: t('orbits.create.project'), run: createProject },
   }[filter]
 
-  return (
-    <div className="t2o">
-      {/* 手机的整屏列表:新建在悬浮主按钮上(见文末),这里只留分类胶囊。 */}
-      {phone && <ListChips label={t('orbits.filter.label')} items={FILTERS.map((id) => ({ id, label: t(`orbits.filter.${id}`) }))} value={filter} onChange={pickFilter} />}
-      {/* 格数 / 当前格走 --seg-n / --seg-i(同 ⌘P 四格),滑块按左右两条边定位 —— 别在滑块上写 transform / width。 */}
-      {!phone && <div className="t2o-filters t2s-vaultseg" role="tablist" aria-label={t('orbits.filter.label')}
-        style={{ '--seg-n': FILTERS.length, '--seg-i': filterAt } as React.CSSProperties}>
-        <div ref={filterThumb} className="t2s-vaultseg-thumb" data-dir={filterDir} />
-        {FILTERS.map((kind) => <button key={kind} role="tab" type="button"
-          data-filter={kind} aria-selected={filter === kind} className={filter === kind ? 'on' : undefined}
-          onClick={() => pickFilter(kind)}>{t(`orbits.filter.${kind}`)}</button>)}
-      </div>}
-      {/* The selected category controls the primary creation action; + keeps all three shortcuts. */}
-      {!phone && <div className="t2o-head">
+  // Desktop entry rows (new + Agents / Automation / Creations) live inside the list's scroller (12-13): they scroll away
+  // with the sessions while the filter chips above stay pinned. The selected category drives the primary action; + keeps all shortcuts.
+  const entryHead = phone ? null : <div className="t2o-head">
         <div className="t2s-special-group">
           <div className="t2s-special-row">
             {/* 尺寸由 `.t2o .t2s-special-ic > svg` 的 --t2s-icon 接管,故不传 size(传了也无效)。
@@ -660,15 +652,28 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
             <SpecialRow icon={<Blocks />} title={t('space.artificial')} active={creationsFront} act="artificial" onClick={openCreationsPage} />
           </div>}
         </div>
-      </div>}
+      </div>
 
+  return (
+    <div className="t2o">
+      {activeSpaceId === 'tangu' && sideFilter !== 'cloud' && <PersonaMigration />}
+      {/* 手机的整屏列表:新建在悬浮主按钮上(见文末),这里只留分类胶囊。 */}
+      {phone && <ListChips label={t('orbits.filter.label')} items={FILTERS.map((id) => ({ id, label: t(`orbits.filter.${id}`) }))} value={filter} onChange={pickFilter} />}
+      {/* 格数 / 当前格走 --seg-n / --seg-i(同 ⌘P 四格),滑块按左右两条边定位 —— 别在滑块上写 transform / width。 */}
+      {!phone && <div className="t2o-filters t2s-vaultseg" role="tablist" aria-label={t('orbits.filter.label')}
+        style={{ '--seg-n': FILTERS.length, '--seg-i': filterAt } as React.CSSProperties}>
+        <div ref={filterThumb} className="t2s-vaultseg-thumb" data-dir={filterDir} />
+        {FILTERS.map((kind) => <button key={kind} role="tab" type="button"
+          data-filter={kind} aria-selected={filter === kind} className={filter === kind ? 'on' : undefined}
+          onClick={() => pickFilter(kind)}>{t(`orbits.filter.${kind}`)}</button>)}
+      </div>}
       {/* 项目轨道 + 上面的轨道行:整段复用 SidebarPane(折叠持久化 / 多选 / 右键菜单全白拿;activity 排序下组拖拽禁用)。 */}
       <div className="t2o-projects">
         <SidebarPane
           collapsed={false}
           // 手机:「项目」之外的三档都是一条按时间排的两行列表;「项目」照旧按项目分组(项目级的操作都在组头上)。
           timeline={phone && filter !== 'project'}
-          listHead={phone && <>
+          listHead={entryHead || <>
             {filter !== 'project' && <ListHint id="tangu">{t('orbits.phone.hint')}</ListHint>}
             <div data-timeline={filter === 'project' ? '' : undefined}>
               <SidebarRow as="button" className="t2o-agents-entry" style={{ paddingLeft: undefined }} lead={<Users size={22} color="var(--text-muted)" />} onClick={openPhoneAgentsRoster}>
@@ -698,7 +703,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           modelId={activeSession?.model_id || s.cfg.modelId || s.modelsResp?.defaultModelId || ''}
           activeSession={activeSession}
           onSelect={(id, o) => openSession(id, o)}
-          // 「新对话」行由 .t2o-head 自己画(要挂胶囊与「+」菜单),这里关掉免得画两份。
+          // 「新对话」行由 entryHead(.t2o-head,经 listHead 进滚动区)自己画(要挂「+」菜单),这里关掉免得画两份。
           showSpecial={false}
           onNewChat={() => openNewChat()}
           rowIcon={teamIcon}

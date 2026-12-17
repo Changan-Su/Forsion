@@ -232,6 +232,46 @@ describe('first sign-in card', () => {
 })
 
 describe('sync feedback for agents and plugin data', () => {
+  it.each([true, false])('preserves unreadable records without changing engine ok=%s or counters', async (ok) => {
+    const unreadable = ['human/Settings/', 'human/.legacy-mirror.json']
+    request.mockImplementation(async (_t: unknown, path: string) => path === '/agent/sync/status'
+      ? { available: true, running: false, lastAt: 1000, lastResult: { ok, pushed: 3, pulled: 1, conflicts: 2, unreadable, error: ok ? undefined : 'cloud offline', memory: 'skipped', logs: [] } }
+      : { enabled: true, agents: 2, sealed: true })
+    const s = await fresh()
+    await s.refreshSync()
+    expect(s.getSync()?.agents.last).toEqual({ at: 1000, ok, pushed: 3, pulled: 1, conflicts: 2, unreadable, ...(ok ? {} : { error: 'cloud offline' }) })
+    expect(s.getSync()?.agents.last?.unreadable).not.toBe(unreadable)
+    expect(s.getSync()?.sealed?.agents).toBe(true)
+  })
+
+  it.each([{ unreadable: undefined }, { unreadable: [] as string[] }])('replaces an old unreadable warning after a clean status ($unreadable)', async ({ unreadable }) => {
+    let last = { ok: true, unreadable: ['human/'] as string[] | undefined, memory: 'skipped', logs: [] }
+    request.mockImplementation(async (_t: unknown, path: string) => path === '/agent/sync/status'
+      ? { available: true, running: false, lastAt: 1000, lastResult: last } : { enabled: true, agents: 2 })
+    const s = await fresh()
+    await s.refreshSync()
+    expect(s.getSync()?.agents.last?.unreadable).toEqual(['human/'])
+    last = { ...last, unreadable }
+    await s.refreshSync()
+    expect(s.getSync()?.agents.last).toEqual({ at: 1000, ok: true, pushed: 0, pulled: 0, conflicts: 0 })
+  })
+
+  it('does not carry another account’s unreadable records after signing out or switching accounts', async () => {
+    let last: { ok: boolean; unreadable: string[] } | null = { ok: true, unreadable: ['agents/private/'] }
+    request.mockImplementation(async (_t: unknown, path: string) => path === '/agent/sync/status'
+      ? { available: true, running: false, lastAt: last ? 1000 : null, lastResult: last } : { enabled: true, agents: 2 })
+    const s = await fresh()
+    await s.refreshSync()
+    expect(s.getSync()?.agents.last?.unreadable).toEqual(['agents/private/'])
+    ;(window as any).tangu.authStatus = async () => ({ loggedIn: false })
+    await s.refreshSync()
+    expect(s.getSync()?.agents.last).toBeNull()
+    ;(window as any).tangu.authStatus = async () => ({ loggedIn: true, accountId: 'https://c::u2' })
+    last = null // The engine scopes lastResult to the active account.
+    await s.refreshSync()
+    expect(s.getSync()?.agents.last).toBeNull()
+  })
+
   it('carries the last agent sync (with its conflict copies) and how many plugins still have unsent changes', async () => {
     request.mockImplementation(async (_t: unknown, path: string) => path === '/agent/sync/status'
       ? { available: true, running: false, lastAt: 1000, lastResult: { ok: false, pushed: 3, pulled: 1, conflicts: 2, error: 'cloud file hash mismatch', memory: 'skipped', logs: [] } }

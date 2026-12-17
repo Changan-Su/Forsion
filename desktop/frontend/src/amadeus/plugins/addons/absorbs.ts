@@ -53,6 +53,7 @@ export interface AbsorbedRecord {
   verdict: AbsorbedVerdict
   declared?: string
   local?: string
+  restored?: true
   sameBefore?: true
   told?: true
   at: number
@@ -77,6 +78,7 @@ export function parseAbsorbedRecord(v: unknown): AbsorbedRecord | null {
   return {
     v: 1, base: v.base, baseVersion: v.baseVersion, addonVersion: v.addonVersion, verdict, at: v.at,
     ...(isStr(v.declared) ? { declared: v.declared } : {}), ...(isStr(v.local) ? { local: v.local } : {}),
+    ...(v.restored === true && verdict === 'same' ? { restored: true as const } : {}),
     ...(v.sameBefore === true ? { sameBefore: true as const } : {}),
     ...(v.told === true ? { told: true as const } : {}),
   }
@@ -227,7 +229,7 @@ let absorbsTimeoutMs = ADDON_ABSORBS_TIMEOUT_MS
 /** 这次运行里判过的(记录 key → 判的那一对插件对象);同一对不再问。 */
 const probed = new Map<string, string>()
 /** 正在问主进程的(记录 key)。汇总信等它们回来(control.ts)。 */
-const inFlight = new Set<string>()
+const inFlight = new Map<string, symbol>()
 /** 换包代次(拓展 id → 次数):换上 / 换回适配副本时加一,在问的那一次回来时对不上就不作数。 */
 const gens = new Map<string, number>()
 /** 主进程回的「不知道」里这几种是确定的(文件不变就一直这样):这次运行里不再问。其余的(拿不到文件夹锁 'folder busy'、读不到清单 / 文件、
@@ -281,15 +283,16 @@ function parseCheck(r: unknown): { baseVersion: string; addonVersion: string; ve
  *  问不到(桥抛错、ADDON_ABSORBS_TIMEOUT_MS 内不回、回的形状不对、主进程读不到 manifest 回了空版本的 unknown)→ 按此刻装载的版本记 unknown
  *  (不知道 = 不停;上一次的 same 不能因为这一次没看成就一直停着)。
  *  记录变了 → `changed()`(control.ts:设置页重画、对齐);问完(不管结论)→ `done()`(再体检一次:汇总信在等它)。回 true = 这一次发起了。 */
-export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: { now: () => { a?: AmadeusPlugin; base?: AmadeusPlugin }; changed: () => void; done: () => void }): boolean {
+export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: { now: () => { a?: AmadeusPlugin; base?: AmadeusPlugin }; changed: () => void; done: () => void; restoring?: boolean }): boolean {
   if (!addonAbsorbsApply(a, base)) return false
   const ask = bridge()
   if (!ask) return false
   const key = addonPairKey(a, base.id)
   const sig = `${objId(a)}|${objId(base)}`
-  if (inFlight.has(key) || probed.get(key) === sig) return false
+  if (!opts.restoring && (inFlight.has(key) || probed.get(key) === sig)) return false
   probed.set(key, sig)
-  inFlight.add(key)
+  const request = Symbol()
+  inFlight.set(key, request)
   // 问的这一刻是哪一份:插件对象(重装 / 换版换新对象)、换包代次、这一对记录的时刻。回来时有一样变了 = 文件可能已经不是问的那份
   const gen0 = gens.get(a.id) ?? 0
   const at0 = effective(key)?.at ?? 0
@@ -301,6 +304,7 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
     over = true
     if (timer) clearTimeout(timer)
     try {
+      if (inFlight.get(key) !== request) return
       const now = opts.now()
       // 问的当中卸了 / 换了版 / 重装(新对象)/ 换上或换回了适配副本 / 别的窗口让旧结论失效了:这一次不作数,
       // 下一轮按此刻的文件重新问(Codex 12-12:同版本换包不能套用旧文件的结论)
@@ -311,13 +315,13 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
       // 主进程读到的不是此刻装载的那一版(读的当中换了版):这一次不记。没读到版本的 unknown(读不到 manifest)按此刻的版本记
       if (r && (r.baseVersion !== base.version || r.addonVersion !== a.version) && (r.verdict !== 'unknown' || (r.baseVersion && r.addonVersion))) return
       const verdict: AbsorbedVerdict = r?.verdict ?? 'unknown'
-      if (commitVerdict(key, { v: 1, base: base.id, baseVersion: base.version, addonVersion: a.version, verdict, ...(r?.declared ? { declared: r.declared } : {}), ...(r?.local ? { local: r.local } : {}), at: Date.now() })) {
+      if (commitVerdict(key, { v: 1, base: base.id, baseVersion: base.version, addonVersion: a.version, verdict, ...(opts.restoring && verdict === 'same' ? { restored: true as const } : {}), ...(r?.declared ? { declared: r.declared } : {}), ...(r?.local ? { local: r.local } : {}), at: Date.now() })) {
         opts.changed()
       }
       // 暂时性的「不知道」:记下了(不知道 = 不停),但不算这次运行判过,隔一阵再问
       if (verdict === 'unknown' && (thrown || (r !== null && !DEFINITE_UNKNOWN.has(r.reason ?? '')))) reaskLater(key, sig, opts.done)
     } finally {
-      inFlight.delete(key)
+      if (inFlight.get(key) === request) inFlight.delete(key)
       opts.done()
     }
   }
@@ -339,7 +343,7 @@ function commitVerdict(key: string, next: AbsorbedRecord): boolean {
   if (prev && prev.base === next.base && prev.baseVersion === next.baseVersion && prev.addonVersion === next.addonVersion) {
     if (next.verdict !== 'same' && (prev.verdict === 'same' || prev.sameBefore)) next.sameBefore = true
     if (prev.told) next.told = true
-    if (prev.verdict === next.verdict && prev.declared === next.declared && prev.local === next.local && !!prev.sameBefore === !!next.sameBefore) return false
+    if ((!next.restored || prev.restored) && prev.verdict === next.verdict && prev.declared === next.declared && prev.local === next.local && !!prev.sameBefore === !!next.sameBefore) return false
   }
   next.at = Math.max(next.at, (prev?.at ?? 0) + 1) // 谁新用谁按 at 比:同一毫秒里也要比旧的新
   save(key, next)
@@ -407,6 +411,58 @@ export function forgetAddonAbsorbs(addonId: string): void {
   for (const k of [...unsaved]) if (mine(k)) unsaved.delete(k)
   quietLoads.add(addonId)
 }
+// Manual restore can happen after restart. The old swap snapshot is gone.
+// Ask about the restored files before loading them, even if a probe of the
+// adapted copy is still outstanding. Never infer a match from history.
+export async function checkRestoredAbsorbs(a: AmadeusPlugin, plugins: () => readonly AmadeusPlugin[]): Promise<void> {
+  // Even a newly upgraded base can declare the digest of the original.
+  const bases = installedAddonBases(a, plugins())
+  if (!bases.length) return
+  await Promise.all(bases.map((base) => new Promise<void>((resolve) => {
+    const started = probeAddonAbsorbs(a, base, {
+      restoring: true,
+      now: () => {
+        const ps = plugins()
+        return { a: ps.find((p) => p.id === a.id), base: ps.find((p) => p.id === base.id) }
+      },
+      changed: () => {},
+      done: resolve,
+    })
+    if (!started) resolve()
+  })))
+  // The next setup is for the bytes just checked. The normal post-load probe
+  // still runs and can supersede the verdict.
+  if (plugins().includes(a) && addonMergedInto(a, plugins())) quietLoads.add(a.id)
+}
+
+// An ordinary check never requires a fresh load on waiver. Only a restore can
+// leave another window holding the adapted setup while the disk has changed.
+export function restoredMatch(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
+  return current(a, base)?.restored === true
+}
+
+// When local storage cannot be written, send only the matching hold alongside
+// the existing reload notification. The receiver never persists or grants it.
+export function pendingRestoreHolds(id: string): AbsorbedRecord[] {
+  const records: AbsorbedRecord[] = []
+  for (const key of unsaved) {
+    if (key !== id && !key.startsWith(`${id}~`)) continue
+    const rec = effective(key)
+    if (rec?.verdict === 'same' && rec.restored) records.push(rec)
+  }
+  return records
+}
+
+export function receiveRestoreHolds(a: AmadeusPlugin, raw: unknown): void {
+  if (!Array.isArray(raw) || !a.extends?.length) return
+  for (const entry of raw) {
+    const rec = parseAbsorbedRecord(entry)
+    if (!rec?.restored || rec.verdict !== 'same' || rec.addonVersion !== a.version) continue
+    const key = addonPairKey(a, rec.base)
+    if ((effective(key)?.at ?? 0) < rec.at) mem.set(key, rec)
+  }
+}
+
 /** 下一次换了代码的装载不让结论失效的拓展(forgetAddonAbsorbs;显式失效时作罢)。 */
 const quietLoads = new Set<string>()
 

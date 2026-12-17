@@ -168,7 +168,7 @@
   --duration-base: 0.2s; /* 8.11 新加的唯一一档:折叠、布局类补间 */
   --duration-slow: 0.25s;
   --duration-phone-input: 220ms;
-  --duration-phone-tray: 260ms;
+  --duration-phone-tray: 230ms;
   /* 弃用别名(8.11,DESIGN §3「动效 token」别名表):保留一个小版本后删,check:motion 禁新用。
      --ease-spring 没有回弹、名字误导;--ease-out 与 --ease-surface 肉眼分不出;--ease-apple / --dur-* 原来各处同名不同值。 */
   --ease-out: var(--ease-surface);
@@ -207,7 +207,7 @@
   color: var(--text);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui);
   font-size: var(--menu-text-size);
   line-height: var(--menu-line-height);
@@ -322,7 +322,9 @@ html[data-glass='off'] * {
 
 /* Raised uses one quiet elevation treatment, independent of language packages.
  * The html:root specificity also wins over older installed first-party theme CSS. */
-html:root[data-mode='light'] {
+html:root[data-mode='light'], .lcl-gallery-preview[data-mode='light'] {
+  --card-shadow-front: 0 1px 3px rgb(0 0 0 / .052), 0 9px 22px -6px rgb(0 0 0 / .124);
+  --card-shadow-lift: 0 2px 4px rgb(0 0 0 / .065), 0 12px 26px -6px rgb(0 0 0 / .135);
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.025), 0 8px 24px -6px rgba(0, 0, 0, 0.05);
   --droplet-shadow: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.03)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.06)); /* 液体的影子 ≈ --card-shadow,跟形状走 */
   /* 半浮:住在纸里、身下没有正文的卡(摘要栏卡片缺省)。影子收近收淡,让输入卡做唯一的主浮(2026-10-28 用户定) */
@@ -331,7 +333,10 @@ html:root[data-mode='light'] {
   --icon-shadow: none;
 }
 /* 暗色同一档「淡」:层次主要靠底色小台阶,阴影只在浮层边缘留一点(10-03 用户定 d3;.35/.6 + 顶边微光被否「太重」,别往重里调)。 */
-html:root[data-mode='dark'] {
+html:root[data-mode='dark'], .lcl-gallery-preview[data-mode='dark'] {
+  --front-paper: color-mix(in srgb, var(--bg-card), white 4%);
+  --card-shadow-front: 0 1px 2px rgb(0 0 0 / .12), 0 8px 22px -6px rgb(0 0 0 / .19);
+  --card-shadow-lift: 0 2px 4px rgb(0 0 0 / .14), 0 12px 26px -6px rgb(0 0 0 / .30);
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 8px 24px -6px rgba(0, 0, 0, 0.18);
   --droplet-shadow: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.12)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.2));
   --card-shadow-low: 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 10px -6px rgba(0, 0, 0, 0.22);
@@ -339,10 +344,21 @@ html:root[data-mode='dark'] {
   --icon-shadow: none;
 }
 
+/* Lift the menu face, keeping material themes and custom surface colors in charge. */
+html:root.dark[data-mode='dark'] :is(.ctx-menu, .ui-popover, .composer-menu, .t2c-ctxring-pop, .amx-db-pop) {
+  background-color: var(--surface-menu, var(--front-paper));
+  backdrop-filter: var(--surface-blur, none);
+}
+
 /* Flat only clears decorative elevation; focus, selection and menu motion stay intact. */
 html:root[data-mode][data-flat='1'] {
   --card-shadow: none;
   --card-shadow-low: none;
+  --card-shadow-front: none;
+  --card-shadow-lift: none;
+  --shadow-sm: none;
+  /* Combined with the goo filter, so this must be a valid filter function. */
+  --droplet-shadow: opacity(1);
   --btn-shadow: none;
   --icon-shadow: none;
   --seg-thumb-shadow: none;
@@ -537,6 +553,9 @@ a:hover { color: var(--accent-ink); }
   justify-content: center;
 }
 .ribbon-account .account-avatar { width: 30px; height: 30px; }
+/* 展开卡原先把外沿裁在 30px 内。只放开头像环，名字仍由 account-meta 截断。 */
+.rb > .rb-pinned .account-card:has(.account-week-ring) { overflow: visible; }
+.account-week-ring { position: absolute; inset: -4px; pointer-events: none; }
 /* 账号过期态:紧凑头像加红点角标 + 完整卡副标题转危险色(点击=重新登录)。 */
 .ribbon-account.expired { position: relative; }
 .ribbon-account.expired::after {
@@ -705,7 +724,7 @@ a:hover { color: var(--accent-ink); }
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   transform-origin: bottom left;
   animation: pop 0.16s var(--ease-spring);
 }
@@ -857,7 +876,7 @@ a:hover { color: var(--accent-ink); }
 .newtab-card.nt-pchip:hover { background: var(--overlay-light); border-color: var(--accent-ink); }
 
 .memv-modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--overlay-scrim); }
-.memv-modal-box { width: min(560px, 90vw); max-height: 70vh; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--card-shadow); }
+.memv-modal-box { width: min(560px, 90vw); max-height: 70vh; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 .memv-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: var(--border-width) solid var(--border); color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .memv-modal-body { padding: 16px; overflow-y: auto; white-space: pre-wrap; line-height: 1.6; font-size: var(--ui-font-body, 13px); color: var(--text-light); }
 /* 工作区拖拽排序:拖起的组半透明,落点组上方画一条 accent 插入线。 */
@@ -1058,10 +1077,11 @@ a:hover { color: var(--accent-ink); }
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: fade-up var(--duration-fast) var(--ease-out);
 }
 /* 项数不定的菜单(插件的 ctx.ui.contextMenu):限高自己滚,同内置主页的 .hp-cards-menu */
+.ctx-menu[data-menu-capped] { overflow-y: auto; overscroll-behavior: contain; }
 .ctx-menu-scroll { max-height: min(70vh, 520px); overflow-y: auto; }
 .ctx-menu button {
   display: flex;
@@ -1200,7 +1220,7 @@ a:hover { color: var(--accent-ink); }
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--border);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   color: var(--text-muted);
   z-index: 5;
   animation: fade-up var(--duration-slow) var(--ease-out);
@@ -1222,7 +1242,7 @@ a:hover { color: var(--accent-ink); }
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--border);
   border-radius: var(--radius-pill, 999px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   z-index: 6;
   animation: fade-up var(--duration-slow) var(--ease-out);
 }
@@ -1460,7 +1480,7 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
   border: var(--border-width) solid var(--border);
   background: var(--tool-bg);
   border-radius: var(--radius-chat-card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
   font-size: var(--ui-font-meta, 12px);
   overflow: hidden;
 }
@@ -1797,7 +1817,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   background: var(--bg-card);
   border-radius: var(--radius-md);
   padding: 10px 12px;
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
 }
 .inquiry-card.resolved { opacity: 0.75; box-shadow: none; }
 /* sketch 内容面:它属于消息正文,不是另一张实底浮卡。透明画布透出当前 Chat View(含 Side Panel),
@@ -2054,7 +2074,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   z-index: 40;
   transform-origin: bottom;
   animation: pop 0.16s var(--ease-spring);
@@ -2114,7 +2134,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   color: var(--text-light);
   font-size: var(--t2c-font-control, 12px);
   font-weight: 400;
@@ -2584,7 +2604,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: pop 0.16s var(--ease-spring);
 }
 .cm-sub.left { left: auto; right: calc(100% + 6px); }
@@ -2873,7 +2893,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   overflow: hidden;
 }
 .modal.modal-sm { --modal-w: 460px; --modal-h: 520px; } /* 选择/确认类小弹窗 */
@@ -3493,7 +3513,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .settings-control-row + .settings-control-row,
 .settings-font-row + .settings-font-row { border-top: var(--border-width) solid var(--border); }
 .settings-control-copy { min-width: 0; flex: 1; display: flex; align-items: flex-start; gap: 9px; color: var(--text-faint); }
-.settings-control-copy > span { min-width: 0; }
+.settings-control-copy > span { min-width: 0; overflow-wrap: anywhere; }
 .settings-control-copy strong { display: block; color: var(--text); font-size: var(--ui-font-meta, 12px); font-weight: 620; }
 .settings-control-copy small { display: block; max-width: 45ch; margin-top: 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: 1.4; }
 .settings-control-row .seg { flex: 0 0 auto; }
@@ -4724,6 +4744,9 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-wrap { top: calc(var(-
   z-index: var(--z-menu);
   pointer-events: none;
 }
+/* Web 胶囊与通话条也要留出触控区域。 */
+body:has(.mb-shell:not(.mini-shell):not([data-native-chrome])) .ntf-banner-wrap { top: calc(env(safe-area-inset-top, 0px) / var(--uiz, 1) + 64px); }
+body:has(.mb-shell:not(.mini-shell):not([data-native-chrome])):has(.vc-bar) .ntf-banner-wrap { top: calc(env(safe-area-inset-top, 0px) / var(--uiz, 1) + 134px); }
 body:has(.mb-shell[data-native-chrome]) .ntf-banner-wrap { top: calc(var(--nc-top, 0) * 1px / var(--uiz, 1) + 4px); }
 body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: calc(var(--nc-top, 0) * 1px / var(--uiz, 1) + 70px); }
 .ntf-banner {
@@ -4801,7 +4824,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   overflow: hidden;
 }
 .wsfile-panel.expanded { max-width: 1080px; max-height: 82vh; }
@@ -4925,7 +4948,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   /* 不在菜单进 / 退名单里:开合走液滴(2026-11-05,AccountCard.tsx 调 emergeDroplet,从头像里流出、倒放缩回) */
 }
 .account-pop .ap-head {
@@ -5169,6 +5192,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .mk-page .mk-main-head { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(220px, 360px) auto; align-items: center; gap: 12px; padding-bottom: 14px; }
 .mk-page .settings-main-title { max-width: none; margin: 0; font-size: var(--ui-font-display, 20px); }
 .mk-title-block { min-width: 0; }
+.mk-title-block .settings-main-title { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mk-title-subtitle { margin-top: 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mk-search { height: 36px; min-width: 0; padding: 0 11px; display: flex; align-items: center; gap: 8px; border: var(--border-width) solid transparent; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); color: var(--text-muted); transition: border-color var(--duration-fast), background var(--duration-fast); }
 .mk-search:focus-within { border-color: var(--accent-ink); background: var(--bg-card); }
@@ -5205,7 +5229,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 
 .mk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(285px, 1fr)); gap: 14px; }
 .mk-recent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.mk-card { min-width: 0; min-height: 168px; padding: 16px; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; cursor: pointer; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow); transition: transform var(--duration-fast), box-shadow var(--duration-fast), background var(--duration-fast); }
+.mk-card { min-width: 0; min-height: 168px; padding: 16px; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; cursor: pointer; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow-low, var(--card-shadow)); transition: transform var(--duration-fast), box-shadow var(--duration-fast), background var(--duration-fast); }
 .mk-card:hover { transform: translateY(-1px); box-shadow: var(--btn-shadow); background: var(--bg-card); }
 .mk-card:active { transform: translateY(0); }
 .mk-card.compact { min-height: 142px; padding: 14px; grid-template-columns: 36px minmax(0, 1fr); }
@@ -5242,14 +5266,14 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .mk-detail-icon { width: 70px; height: 70px; display: grid; place-items: center; flex: 0 0 auto; border-radius: var(--radius-lg); color: var(--accent-ink); background: var(--accent-light); }
 .mk-detail-intro { min-width: 0; }
 .mk-detail-kind { color: var(--accent-ink); font-size: var(--ui-font-caption, 11px); font-weight: 650; }
-.mk-detail-intro h2 { margin: 3px 0 0; color: var(--text); font-size: var(--ui-font-display, 20px); line-height: 1.2; }
+.mk-detail-intro h2 { overflow-wrap: anywhere; margin: 3px 0 0; color: var(--text); font-size: var(--ui-font-display, 20px); line-height: 1.2; }
 .mk-detail-intro p { max-width: 68ch; margin: 8px 0 0; color: var(--text-light); font-size: var(--ui-font-body, 13px); line-height: 1.6; }
 .mk-detail-byline { margin-top: 10px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
 .mk-detail-layout { display: grid; grid-template-columns: minmax(0, 1fr) 250px; align-items: start; gap: 22px; }
 .mk-detail-main { min-width: 0; padding: 4px 4px 24px; }
 .mk-detail-section-title { color: var(--text); font-size: var(--ui-font-heading, 14px); font-weight: 680; }
 .mk-readme { margin-top: 14px; }
-.mk-detail-sidebar { position: sticky; top: 0; padding: 16px; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: var(--card-shadow); }
+.mk-detail-sidebar { position: sticky; top: 0; padding: 16px; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: var(--card-shadow-low, var(--card-shadow)); }
 .mk-detail-actions { display: flex; flex-direction: column; gap: 8px; }
 .mk-detail-actions .btn { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .mk-wide-btn { width: 100%; }
@@ -5431,7 +5455,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--bg-card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
 }
 .settings-mobile-entry + .settings-mobile-entry { border-top: var(--border-width) solid var(--border); }
 .settings-mobile-row {
@@ -5581,7 +5605,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 
 /* ── Coding Space:Forsion Connect 发布对话框 ── */
 .csx-pub-overlay { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.42); display: grid; place-items: center; }
-.csx-pub-card { width: 380px; max-width: calc(100vw - 40px); max-height: calc(100vh - 60px); overflow: auto; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; box-shadow: var(--card-shadow); }
+.csx-pub-card { width: 380px; max-width: calc(100vw - 40px); max-height: calc(100vh - 60px); overflow: auto; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 .csx-pub-head { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .csx-pub-title { flex: 1; font-size: var(--ui-font-body, 13px); font-weight: 600; }
 .csx-pub-desc { font-size: var(--ui-font-meta, 12px); line-height: 1.6; color: var(--text-muted); margin: 8px 0 14px; }
@@ -5888,6 +5912,14 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 :root[data-motion-fade='on'] { --cap-open: 0s linear; --cap-close: 0s linear; }
 @media (prefers-reduced-motion: reduce) { :root { --cap-open: 0s linear; --cap-close: 0s linear; } }
 :root[data-motion-theme='droplet'] :is(.t2s-vaultseg-thumb, .lcl-vmode-thumb) { transition: none; }
+/* Anchor-aware menus only. Individual translate leaves the positioning transform intact. */
+@keyframes ui-anchored-in {
+  from { opacity: 0; scale: .985; translate: 0 var(--menu-rise); }
+  to { opacity: 1; scale: 1; translate: 0 0; }
+}
+@keyframes ui-anchored-out {
+  to { opacity: 0; scale: .99; translate: 0 var(--menu-rise); }
+}
 @keyframes ui-menu-enter {
   from { opacity: 0; scale: 0.985; }
   to { opacity: 1; scale: 1; }
@@ -5906,6 +5938,15 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
   transform-origin: top left;
 }
 html:root :is(.project-menu, .composer-menu, .t2c-menu) { transform-origin: bottom left; }
+html:root .ctx-menu[data-menu-edge] {
+  transform-origin: var(--menu-origin);
+  --menu-rise: -4px;
+}
+html:root .ctx-menu[data-menu-edge="above"] { --menu-rise: 4px; }
+@media (prefers-reduced-motion: no-preference) {
+  html:root:not([data-motion-fade='on']) .ctx-menu[data-menu-edge]:not([data-lcl-exit]) { animation-name: ui-anchored-in; }
+  html:root:not([data-motion-fade='on']) .ctx-menu[data-menu-edge][data-lcl-exit] { animation-name: ui-anchored-out; animation-duration: var(--duration-instant); }
+}
 /* Chat Box 底排按钮的菜单从按钮里流出来(11-16 Chat Box 水滴方案,views/chat2/useCapsuleDroplet):进场由 openPanel 自己放
    (液滴 / 拉伸 / 平移,跟动效主题),这里的淡入微缩撤掉,否则两种进场叠在一起。点了一行的退场替身照旧走下面的退场名单。 */
 html:root .t2c-pour:not([data-lcl-exit]) { animation: none; }
@@ -6025,7 +6066,7 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
   font-size: var(--ui-font-meta, 12px); color: var(--text-muted); font-variant-numeric: tabular-nums;
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   opacity: 0; translate: 0 6px; pointer-events: none;
   transition: opacity var(--toast-exit-duration, 140ms) var(--ease-exit, ease-in), translate var(--toast-exit-duration, 140ms) var(--ease-exit, ease-in);
 }
@@ -6144,7 +6185,38 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
 .mode-normal-row[data-inline] { flex-wrap: wrap; }
 .mode-normal-row[data-inline] > .cm-sub--inline { flex-basis: 100%; }
 
-/* 设置面板里的选择卡在窄屏(手机设置、窄窗)两张一行,撑满。放文件末尾:同特异性覆盖块必须在基础规则之后(DESIGN §7)。 */
+/* Keep the desktop card width until the actual pane becomes narrow.
+   The media rule also covers settings mounted outside a workbench view. */
+.settings-theme-language, .settings-motion-theme { container: choice-panel / inline-size; }
+.settings-panel-head strong, .settings-panel-head p, .theme-card .theme-name { overflow-wrap: anywhere; }
+.settings-control-row[data-fit] .settings-row-control { max-width: 100%; }
+.settings-control-row[data-fit] .settings-inline-actions { align-items: stretch; }
+.settings-control-row[data-fit] .seg[role=radiogroup] { max-width: 100%; flex-wrap: wrap; }
+.settings-control-row[data-fit] .seg[role=radiogroup] button {
+  flex: 1 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.settings-control-row[data-fit] .settings-inline-actions > .btn,
+.settings-control-row[data-fit] .settings-row-control > .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: var(--settings-control-h);
+}
+@media (pointer: coarse) {
+  .settings-control-row[data-fit] .settings-inline-actions > .btn,
+  .settings-control-row[data-fit] .settings-row-control > .btn { min-height: max(36px, var(--settings-control-h)); }
+}
+@container choice-panel (max-width: 480px) {
+  .settings-panel .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 480px) {
   .settings-panel .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container choice-panel (max-width: 259px) {
+  .settings-panel .theme-grid { grid-template-columns: minmax(0, 1fr); }
 }

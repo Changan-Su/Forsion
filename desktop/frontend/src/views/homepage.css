@@ -315,7 +315,7 @@ html.dark .hp-root { --hpw-grain-blend: screen; --hpw-halo: 16%; --hpw-halo-mid:
   background: var(--hp-glass-sheen), var(--hp-glass-tint);
   backdrop-filter: var(--hp-glass-filter);
   -webkit-backdrop-filter: var(--hp-glass-filter);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -569,7 +569,7 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   cursor: grabbing;
   background: var(--bg-card);
   border-color: var(--accent);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-lift, var(--card-shadow));
   opacity: 0.96;
   transform: rotate(1deg) scale(1.04);
 }
@@ -613,7 +613,7 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   position: relative;
   isolation: isolate;
   border-radius: var(--radius-chat-surface);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 /* 整面磨砂画在无子节点的伪元素上。定位容器不加 backdrop-filter,
  * 避免给 DnD 的 fixed overlay 引入新的包含块;正文/图标也不会被 filter 模糊。 */
@@ -864,7 +864,7 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   border: var(--border-width) solid var(--border);
   border-radius: calc(var(--radius-lg) + 4px);
   background: var(--bg-card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: hp-rise var(--duration-slow) var(--ease-surface) both;
 }
 .hp-wallpaper-head > div { min-width: 0; display: flex; flex-direction: column; }
@@ -1361,6 +1361,20 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
 }
 .hp-root.hp-phone.hp-composer-focused .hp-title { opacity: 1; transform: none; }
 
+/* Short landscape windows with a navigation row have room for only one
+ * recent item above the input. Put the handle beside it, not over it. */
+@media (orientation: landscape) and (max-height: 500px) {
+  [data-mobile-root] .mb-view[data-navrow] .hp-root.hp-phone {
+    --hp-padding-block: calc(5 * var(--hp-dp));
+  }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-wallpaper-button {
+    top: calc(var(--mb-top) + 2px);
+  }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-continue { flex-direction: row; gap: 12px; }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-continue-title { gap: 12px; }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-continue-list { min-width: 0; flex: 1 1 0; }
+}
+
 /* 字阵下关掉两样(须在文件末尾:与上面的聚焦虚化同特异性):四边的边缘模糊会把边上的字糊掉,且字一变就整屏重新取样;
  * 聚焦虚化后的字阵是一片灰。只管主题背景,换成照片 / 必应时(data-wallpaper)照旧。 */
 .hp-root[data-theme-preset='glyph']:not([data-wallpaper='true']) .hp-wallpaper-edge { display: none; }
@@ -1458,7 +1472,7 @@ button.hp-organizer-mark:hover { color: var(--text); background: var(--bg-hover)
   background: var(--hp-glass-sheen), var(--hp-glass-tint);
   backdrop-filter: var(--hp-glass-filter);
   -webkit-backdrop-filter: var(--hp-glass-filter);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
   color: var(--text);
   text-align: left;
 }
@@ -1493,7 +1507,7 @@ button.hp-organizer-mark:hover { color: var(--text); background: var(--bg-hover)
 .hp-wpop { position: absolute; top: 0; width: 256px; z-index: 7; }
 .hp-rail-left .hp-wpop { left: 44px; }
 .hp-rail-right .hp-wpop { right: 44px; }
-.hp-wpop .hp-wcard { box-shadow: var(--card-shadow), 0 12px 32px rgba(0, 0, 0, 0.1); }
+.hp-wpop .hp-wcard { box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 
 /* 编辑态 */
 .hp-edit-button { right: 58px; }
@@ -1589,7 +1603,7 @@ button.hp-organizer-mark:hover { color: var(--text); background: var(--bg-hover)
 }
 .hp-row .hp-slot-empty { min-height: 138px; }
 .hp-lifted { position: relative; z-index: 20; cursor: grabbing; }
-.hp-lifted .hp-wcard, .hp-lifted.hp-part-frame { box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.14); }
+.hp-lifted .hp-wcard, .hp-lifted.hp-part-frame { box-shadow: var(--card-shadow-lift, var(--card-shadow)); }
 
 /* 收纳:标签 + 小组件 / 主页组件两页 */
 .hp-organizer-tabs { flex: none; display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); }
@@ -1710,7 +1724,7 @@ button.hp-organizer-mark:hover { color: var(--text); background: var(--bg-hover)
   box-sizing: border-box;
   pointer-events: none;
   background: var(--bg-card);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--card-shadow-lift, var(--card-shadow));
   scale: 1.04;
   transition: opacity var(--duration-instant) ease-out;
 }

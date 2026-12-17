@@ -13,6 +13,7 @@ import os from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { denyFixtureReads } from '../fsPermissions.testutil'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false }))
 vi.mock('electron', () => ({
@@ -94,7 +95,7 @@ describe('A6 add-on storage', () => {
     await write(root, { 'app.json': 'app data' })
     await fs.symlink(path.join(layer, 'x.json'), path.join(root, 'file-link'), 'file')
     await fs.symlink(layer, path.join(root, 'dir-link'), 'dir')
-  })
+  }, 25_000)
 
   it('denies readText through a vault file link', async () => {
     await expect(storage('readText', 'file-link', { appLayerOnly: false })).rejects.toThrow(denied)
@@ -163,14 +164,15 @@ describe('A6 add-on storage', () => {
     await expect(storage('readText', 'outside')).rejects.toThrow(denied)
   })
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('denies realpath EACCES', async () => {
+  it.skipIf(process.getuid?.() === 0)('denies storage access when realpath reports a permission error', async () => {
     const locked = await write(path.join(root, 'locked'), { 'x.json': 'app data' })
-    await fs.chmod(locked, 0)
+    const restore = denyFixtureReads(locked)
     try {
-      await expect(fs.realpath(path.join(locked, 'x.json'))).rejects.toMatchObject({ code: 'EACCES' })
+      await expect(fs.realpath(path.join(locked, 'x.json'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
       await expect(storage('readText', 'locked/x.json')).rejects.toThrow(denied)
       await expect(storage('list', 'locked/sub')).rejects.toThrow(denied)
-    } finally { await fs.chmod(locked, 0o700) }
+    } finally { restore() }
+    expect(await storage('readText', 'locked/x.json')).toBe('app data')
   })
 
   it('denies realpath ELOOP', async () => {

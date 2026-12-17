@@ -109,8 +109,8 @@ const quietMessages = [
 ]
 // Model catalog for the composer's model pill (the native model sheet needs something to list).
 const MODELS = [
-  { id: 'e2e-model-alpha', name: 'E2E Model Alpha', provider: 'E2E', source: 'forsion', modelType: 'llm' },
-  { id: 'e2e-model-beta', name: 'E2E Model Beta', provider: 'E2E', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'E2E Model Alpha', provider: 'E2E', source: 'forsion', modelType: 'llm' },
+  { id: 'e2e-model-beta', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], name: 'E2E Model Beta', provider: 'E2E', source: 'forsion', modelType: 'llm' },
 ]
 
 // ── Android plugin flow: a fake market (CDP-stubbed API) + a REAL host HTTP server for the package download, so the
@@ -818,7 +818,7 @@ const tabCountText = (list) => {
     await pageItem((await cdp.eval(`!!${pageRowExpr(id)}`)) ? 'apps' : 'me', id)
   }
   /** The Apps page's Spaces in the order drawn: the frequent row, then the rest. */
-  const appsTiles = () => cdp.eval("[...document.querySelectorAll('.mb-phonepage .pp-tile')].map((t) => t.dataset.space)")
+  const appsTiles = () => cdp.eval("[...document.querySelectorAll('.mb-phonepage .pp-tile[data-space]')].map((t) => t.dataset.space)")
   /** Ids of every Space, the dock's first (list order), then the Apps page's. Ends on Home when it had to open that page. */
   async function allSpaceIds() {
     const list = await waitDock()
@@ -1227,8 +1227,11 @@ const tabCountText = (list) => {
     await goHome()
     const track = `(() => { const log = window.__plates = []; const t0 = performance.now(); const tick = () => { const el = document.querySelector('.nc-plate[data-plate="dock"]'); const s = el && getComputedStyle(el); log.push(el ? [Math.round(performance.now() - t0), +(+s.opacity).toFixed(2), s.transform] : [Math.round(performance.now() - t0), null]); if (performance.now() - t0 < 2500) requestAnimationFrame(tick) }; tick(); return true })()`
     await tanguDrawer()
+    // Already on the list. Re-entering it via openChat spends the frame
+    // recorder's window on setup rather than the actual transition.
     await cdp.eval(track)
-    await openChat('E2E Session One')
+    await tapEl(rowExpr('E2E Session One'))
+    assert.ok(await h.waitPage(cdp, `!(${drawerOpen}) && !!document.querySelector('.model-pill-btn')`, 8000), 'chat did not open')
     await h.pause(1800)
     const out = await cdp.eval('window.__plates')
     assert.ok(out.some((f) => f[1] !== null && f[1] > 0.04 && f[1] < 0.96), `the plate did not fade on its way out: ${JSON.stringify(out.slice(0, 12))}`)
@@ -1429,8 +1432,16 @@ const tabCountText = (list) => {
     await tapEl(rowExpr('E2E Session One'))
     assert.ok(await h.waitPage(cdp, `(${nav}) === 'detail'`, 8000), 'the session did not reopen')
     await h.pause(600)
+    await cdp.eval(`(() => {
+      window.__swipeTrace = []
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+        window.addEventListener(type, e => window.__swipeTrace.push([type, e.changedTouches[0]?.clientX, e.target.tagName, document.querySelector('.mb-body')?.dataset.drag]), { capture: true, passive: true, once: true })
+      }
+    })()`)
     h.adb('shell', 'input', 'swipe', String(wv.left + 150), String(wv.cy), String(wv.right - 100), String(wv.cy), '200')
-    assert.ok(await h.waitPage(cdp, `(${nav}) === 'list'`, 5000), 'swiping right on the main view did not return to the list')
+    const returned = await h.waitPage(cdp, `(${nav}) === 'list'`, 5000)
+    if (!returned) console.log('swipe trace', await cdp.eval('JSON.stringify(window.__swipeTrace)'))
+    assert.ok(returned, 'swiping right on the main view did not return to the list')
     await h.pause(600)
     // system back on the list = the first level of a Space that is not Home: it leads Home, the app stays in front
     h.key(4)
@@ -1500,6 +1511,19 @@ const tabCountText = (list) => {
     h.key(4)
     assert.ok(await h.waitPage(cdp, "!document.querySelector('[data-units-sheet]')", 5000), 'the Unit sheet did not close')
     assert.ok((await h.waitNodes((l) => h.byId(l, 'nativeChrome.bar'), { timeout: 6000 })).hit, 'the bar did not return after the Unit sheet')
+  })
+
+  await check('quick access: Projects and native Back preserve the Apps page', async () => {
+    await goHome()
+    await openPhonePage('apps')
+    await tapEl("document.querySelector('[data-quick=projects]')")
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('dialog[open][data-quick-page=projects] input')", 8000), 'Projects did not open')
+    await h.pause(600)
+    shot('quick-projects')
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-phonepage [data-quick=projects]') && !document.querySelector('dialog[open]')", 5000), 'Back did not return to Apps')
+    await waitDock()
+    await goHome()
   })
 
   await check('keyboard: the focused composer stays visible above the keyboard', async () => {
@@ -1673,7 +1697,7 @@ const tabCountText = (list) => {
     const places = (l) => dockCells(l).map((n) => n.bounds).join(' ')
     const homePlaces = places(ui())
     const others = ids.filter((id) => !['home', 'tangu', 'amadeus'].includes(id))
-    const sections = () => cdp.eval("JSON.stringify([...document.querySelectorAll('.mb-phonepage .pp-section')].map((s) => ({ title: s.querySelector('.pp-section-title')?.textContent || '', tiles: [...s.querySelectorAll('.pp-tile')].map((t) => t.dataset.space) })).filter((s) => s.tiles.length))").then(JSON.parse)
+    const sections = () => cdp.eval("JSON.stringify([...document.querySelectorAll('.mb-phonepage .pp-section')].map((s) => ({ title: s.querySelector('.pp-section-title')?.textContent || '', tiles: [...s.querySelectorAll('.pp-tile[data-space]')].map((t) => t.dataset.space) })).filter((s) => s.tiles.length))").then(JSON.parse)
     await openPhonePage('apps')
     list = ui()
     assert.equal(textOf(list, 'nativeChrome.title'), '应用')
@@ -1999,7 +2023,7 @@ const tabCountText = (list) => {
   // take the user's task down with the old entry (scripts/launcher-icon-upgrade-emu.cjs starts the app the way a
   // launcher does and shows that; here the app was started by its activity name, which survives either way).
   await check('app icon: a built-in pick changes the mark in the app at once and the home screen icon once the app is left; anything else keeps the default entry; shortcuts move along', async () => {
-    const KEY = 'forsion_startup_appearance_v1'
+    const KEY = 'forsion_startup_appearance_v2'
     const select = "document.querySelector('.settings-page--mobile #startup-icon')"
     const toggle = "[...document.querySelectorAll('.settings-page--mobile .startup-appearance [role=switch]')].find((e) => e.getAttribute('aria-label') === '同步到桌面图标')"
     const saved = () => cdp.eval(`(() => { const v = JSON.parse(localStorage.getItem('${KEY}') || 'null'); return v ? { icon: v.icon && v.icon.id, native: v.nativeIcon } : null })()`)
@@ -4925,7 +4949,14 @@ const tabCountText = (list) => {
     const { page } = await hubPage('field:model', (l) => l.some((n) => n.text === 'E2E Model Beta'))
     assert.equal(await cdp.eval("!!document.querySelector('.cm-advanced-reveal')"), false, 'web model menu rendered as well')
     shot(name)
-    await tapId('nativeSheet.back', page)
+    const text = page.map(n => n.text).join(' ')
+    assert.ok(text.includes('0.30x') && text.includes('2.00x · new'), 'missing model rates or tags: ' + text)
+    assert.ok(!text.includes(MODELS[0].id) && !text.includes(MODELS[1].id), 'model IDs leaked into the sheet')
+    await tapId('nativeSheet.search', page)
+    h.adb('shell', 'input', 'text', 'pr-aaaa')
+    const filtered = await h.waitNodes(l => l.some(n => n.text === MODELS[0].name) && !l.some(n => n.text === MODELS[1].name) ? l : null, { timeout: 4000 })
+    assert.ok(filtered.hit, 'search by routing ID did not filter the sheet')
+    await tapId('nativeSheet.back', filtered.nodes)
     assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.field:model') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
     h.key(4)
     await waitSheet(false)

@@ -54,7 +54,7 @@ afterEach(() => { delete process.env.TANGU_HOME; rmSync(home, { recursive: true,
 describe('同一毫秒落库的几行:认最后落库的那条', () => {
   it('/usage:中止后手动压缩 → 环按压缩后的数显示(检查点边界与「最后一行」认的是同一条)', async () => {
     await session('S');
-    await msg('u1', 'S', 'user', 'Explain the plan in detail', TS);
+    await msg('u1', 'S', 'user', 'Explain the plan in detail. ' + 'context '.repeat(50), TS);
     // 中止的那一轮:半截回答落库后紧跟一条打断标记,两行同一毫秒
     await msg('a1', 'S', 'model', 'The plan has three parts. First', TS + 50);
     await msg('m1', 'S', 'user', '[The previous turn was interrupted by the user]', TS + 50);

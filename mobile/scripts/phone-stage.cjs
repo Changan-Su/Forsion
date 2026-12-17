@@ -145,8 +145,8 @@ const AGENTS = [
 const TEAMS = [{ slug: 'weekly', name: '周报小组', description: '', lead: '', avatar: '', members: [{ slug: 'researcher', role: '' }, { slug: 'editor', role: '' }], createdAt: iso(30 * DAY), doc: '', libraryDir: '' }]
 const PROJECTS = [{ name: 'Forsion-Genesis' }, { name: 'server' }, { name: 'Forsion-Website' }, { name: 'rust-notes' }]
 const MODELS = [
-  { id: 'stage-model-a', name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
-  { id: 'stage-model-b', name: 'Stage Model B', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'stage-model-b', name: 'Stage Model B with a very long display name 1214', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], provider: 'Stage', source: 'forsion', modelType: 'llm' },
 ]
 
 // The phone's inbox is the account's cloud inbox (2026-11-12, ca809c648): the bundled Extend provides the channel
@@ -224,6 +224,12 @@ async function stubApi(page, unknown) {
     if (m === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } })
     if (p.endsWith('/auth/me')) return json({ username: 'stage', id: 'stage' })
     if (p.endsWith('/health')) return json({ ok: true, sandbox: 'stage' })
+    // The cloud engine rejects host-only APIs. Only the explicit phone fixture answers them.
+    if (p.endsWith('/agent/special/muse/triggers') || p.endsWith('/agent/special/automation/executions')) {
+      if (!p.includes('/units/00000000-0000-4000-8000-000000000001/proxy/engine/') || m !== 'GET') return route.fulfill({ status: 404, body: '{}' })
+      return p.endsWith('/triggers') ? json({ triggers: [{ id: 'stage', desc: '周报', enabled: true, cond: { type: 'manual' } }] })
+        : json({ executions: [{ id: 'run', trigger_id: 'stage', status: 'done', steps: [{ type: 'notify', ok: true, summary: '已发送' }] }] })
+    }
     if (p.endsWith('/agent/special/config')) return json({})
     if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: AGENTS })
     if (p.endsWith('/agent/projects') && m === 'GET') return json({ projects: PROJECTS })
@@ -452,7 +458,43 @@ async function seedTags(page) {
   await page.waitForTimeout(300)
 }
 
+async function installComposerSheet(page) {
+  await page.evaluate(async (url) => {
+    const st = window.__stage; st.menus = []; st.answer = null
+    st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
+      st.menus.push(payload)
+      const a = st.answer; st.answer = null
+      if (a === 'refuse') throw new Error('stage: the host cannot present')
+      return a
+    })
+  }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+}
+
 const SCENES = {
+  ...(ONLY.includes('paint') ? { paint: async page => {
+    await page.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 4000 })
+    await page.evaluate(() => {
+      const first = window.__firstPaint = []
+      const seen = new WeakSet()
+      window.__paintObserver = new MutationObserver(() => {
+        for (const view of document.querySelectorAll('.mb-main > .mb-view, .mb-drawer--left .mb-view')) {
+          if (seen.has(view)) continue
+          seen.add(view)
+          first.push([view.dataset.view || "list", Number(getComputedStyle(view).opacity)])
+        }
+      })
+      window.__paintObserver.observe(document.querySelector('.mb-shell'), { subtree: true, childList: true })
+    })
+    for (const space of ['tangu', 'calendar', 'home']) await stage.space(page, space)
+    const [covered, first] = await page.evaluate(() => {
+      window.__paintObserver.disconnect()
+      return [window.__covered, window.__firstPaint]
+    })
+    return [
+      ['empty shell stays covered during slow startup', covered === true, String(covered)],
+      ['new main and list views start opaque', ['chat', 'calendar', 'homepage', 'list'].every(id => first.some(([name]) => name === id)) && first.every(([, alpha]) => alpha === 1), JSON.stringify(first)],
+    ]
+  } } : {}),
   home: async (page) => {
     await stage.space(page, 'home')
     await seedNotes(page)
@@ -489,6 +531,170 @@ const SCENES = {
       ['the Chats cell is Tangu: its list level is called 对话 and the cell is selected there', atChats.title === '对话' && cells(atChats).includes('tangu:对话*'), `${atChats.title} | ${cells(atChats)}`],
       ['a Space reached through Apps (calendar) lights the Apps cell', calSpace === 'calendar' && cells(atCal).includes('@apps:应用*'), `${calSpace} | ${cells(atCal)}`],
     ]
+  },
+  'quick-links': async (page) => {
+    const rows = []
+    await stage.space(page, 'amadeus')
+    await seedInbox(page)
+    const quick = async key => {
+      await stage.space(page, '@apps')
+      await page.locator('[data-quick=' + key + ']').tap({ timeout: 5000 })
+      await page.locator('dialog[open] .pp-section').first().waitFor({ timeout: 5000 })
+    }
+    await quick('projects')
+    await page.locator('dialog input').fill('发版')
+    const refresh = async () => {
+      await page.locator('.pp-quick header button').last().tap()
+      await page.waitForTimeout(450)
+    }
+    await refresh()
+    rows.push(['project refresh keeps query', await page.locator('dialog input').inputValue() === '发版', 'search'])
+    await page.locator('dialog [data-row=st-1]').tap({ timeout: 5000 })
+    await page.waitForTimeout(950)
+    const session = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    rows.push(['project → correct chat', session === 'st-1' && await stage.nav(page) === 'detail', session])
+    await quick('activity')
+    const unread = page.locator('dialog input[type=checkbox]').first()
+    await unread.check()
+    await refresh()
+    rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+    await unread.uncheck()
+    await page.locator('dialog [data-row=letter]').first().tap({ timeout: 5000 })
+    await page.waitForTimeout(950)
+    const id = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useInbox.getState().selectedId, moduleUrl('../desktop/frontend/src/stores/inboxStore.ts'))
+    rows.push(['mail → detail', !!id && await shellSpace(page) === 'inbox' && await stage.nav(page) === 'detail', id])
+    await quick('creations')
+    await page.locator('dialog [data-row=luoshu-draft]').tap({ timeout: 5000 })
+    await page.waitForTimeout(1700)
+    const found = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).usePageStore.getState().pages.filter(p => p.startsWith('Luoshu-')), moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
+    rows.push(['only one new Luoshu note, in editor', found.length === 1 && await stage.nav(page) === 'detail', JSON.stringify(found)])
+    await quick('creations')
+    rows.push(['Luoshu draft returns to list', await page.locator('dialog [data-row=draft]').count() === 1, 'draft list'])
+    await page.locator('.pp-quick header button').first().tap()
+    await stage.space(page, 'home')
+    return rows
+  },
+  'quick-wide': async (page) => {
+    const rows = []
+    try {
+      for (const viewport of [{ width: 914, height: 411 }, { width: 1280, height: 800 }, { width: 320, height: 680 }]) {
+        await page.setViewportSize(viewport)
+        await page.waitForTimeout(350)
+        const start = Date.now()
+        await page.evaluate(async url => { (await import(/* @vite-ignore */ url)).useCommandStore.getState().run('mobile-quick-projects') }, moduleUrl('../lcl/engine/commandRegistry.ts'))
+        const panel = page.locator('dialog[data-quick-page=projects]')
+        await panel.locator('input').waitFor({ timeout: 5000 })
+        const elapsed = Date.now() - start
+        await panel.evaluate(d => Promise.allSettled(d.getAnimations().map(a => a.finished)))
+        const fit = await panel.evaluate(d => d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().right <= innerWidth + 1)
+        await page.screenshot({ path: path.join(OUT, 'quick-' + viewport.width + '.png') })
+        await panel.locator('header button').first().tap()
+        rows.push(['command opens Projects at ' + viewport.width, fit, elapsed + ' ms to input'])
+      }
+    } finally { await page.setViewportSize(SCREEN) }
+    return rows
+  },
+  'quick-canvas': async (page) => {
+    await page.evaluate(async ([targetsUrl, phoneUrl]) => {
+      const { isPhoneRef } = await import(/* @vite-ignore */ targetsUrl)
+      const { PHONE_ENGINE_ID } = await import(/* @vite-ignore */ phoneUrl)
+      if (!isPhoneRef({ kind: 'unit', unitId: PHONE_ENGINE_ID }) ||
+          isPhoneRef({ kind: 'unit', unitId: '00000000-0000-4000-8000-000000000002' })) throw Error('phone canvas target classification')
+    }, [moduleUrl('../desktop/frontend/src/services/engine/targets.ts'), moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts')])
+    await openChat(page, '发版说明草稿')
+    await page.evaluate(async url => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = '#568275'
+      ctx.fillRect(0, 0, 300, 150)
+      const file = { name: 'stage.png', mime: 'image/png', dataUrl: c.toDataURL() }
+      useApp.setState(s => ({ messagesBySession: { ...s.messagesBySession, 'st-1': [...s.messagesBySession['st-1'], {
+        id: 'canvas-stage', role: 'assistant', content: '图片', status: 'done', displayFiles: [file],
+      }] } }))
+    }, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    await page.locator('.inline-set-link').last().tap({ timeout: 5000 })
+    const board = page.locator('[data-creation=full] .creation-board')
+    await board.locator('.ims-layer').waitFor({ timeout: 6000 })
+    const rect = await board.locator('.ims-stage').boundingBox()
+    const tools = await board.locator('.ims-toolbar').first().boundingBox()
+    if (tools.y < 80) throw Error('canvas tools hidden under native chrome: ' + JSON.stringify(tools))
+    await board.locator('.ims-toolbar').last().locator('button').first().tap()
+    await page.screenshot({ path: path.join(OUT, 'quick-edit.png') })
+    await board.locator('.ims-primary').tap()
+    await page.waitForFunction(() => document.querySelector('.mb-shell')?.dataset.space === 'image-studio', null, { timeout: 5000 })
+    await stage.space(page, '@apps')
+    await page.locator('[data-quick=creations]').tap()
+    await page.locator('[data-row=board]').filter({ hasText: 'stage' }).first().waitFor({ timeout: 4000 })
+    const stored = await page.evaluate(async ([storeUrl, storageUrl, targetUrl]) => {
+      const { useImageStudio, switchMobileStudio } = await import(/* @vite-ignore */ storeUrl)
+      const { boardStorage } = await import(/* @vite-ignore */ storageUrl)
+      const { accountStorageId } = await import(/* @vite-ignore */ targetUrl)
+      const account = accountStorageId()
+      await useImageStudio.getState().flush()
+      const id = useImageStudio.getState().activeId
+      switchMobileStudio('stage-other')
+      await useImageStudio.getState().hydrate()
+      const hidden = !Object.keys(useImageStudio.getState().boards).length
+      switchMobileStudio(account)
+      await useImageStudio.getState().hydrate()
+      return !!account && hidden && useImageStudio.getState().boards[id]?.images[0]?.rotation === 90 &&
+        !(await boardStorage(undefined).loadBoards()).some(b => b.id === id)
+    }, [moduleUrl('../desktop/frontend/src/stores/imageStudioStore.ts'), moduleUrl('../desktop/frontend/src/views/imageStudio/storage.ts'), moduleUrl('../desktop/frontend/src/services/engine/targets.ts')])
+    if (!stored) throw Error('rotation not saved or board crossed an account boundary')
+    await page.locator('.pp-quick header button').first().tap()
+    await stage.space(page, 'home')
+    return [['canvas: rotate a local image, collect, find it again', rect.height > 100 && rect.width <= SCREEN.width + 1, JSON.stringify(rect)]]
+  },
+  'quick-access': async (page) => {
+    await stage.space(page, 'home')
+    await stage.space(page, '@apps')
+    const rows = []
+    await seedInbox(page)
+    for (const key of ['projects', 'activity', 'creations', 'automation']) {
+      await page.locator('[data-quick="' + key + '"]').tap({ timeout: 5000 })
+      const dialog = page.locator('dialog[data-quick-page="' + key + '"]')
+      await dialog.locator('.pp-section, select').first().waitFor({ timeout: 5000 })
+      if (key === 'automation') {
+        await dialog.getByText(/云端不提供自动化/).waitFor({ timeout: 3000 })
+        const phoneId = await page.evaluate(async url => {
+          const phone = await import(/* @vite-ignore */ url)
+          window.__stage.prevHost = window.tangu.localEngine
+          window.__stage.prevEngine = phone.usePhoneEngine.getState().state
+          window.tangu.localEngine = {}
+          phone.setPhoneEngineState({ available: true, configured: true, installed: true, engine: 'running' })
+          return phone.PHONE_ENGINE_ID
+        }, moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts'))
+        await dialog.locator('select').selectOption(phoneId, { timeout: 3000 })
+        await dialog.getByText(/周报.*已完成/).tap({ timeout: 5000 })
+        await dialog.getByText('已发送').waitFor({ timeout: 3000 })
+      }
+      if (key === 'activity') await dialog.locator('input[type=checkbox]').tap()
+      if (key === 'projects') {
+        await dialog.locator('input').fill('发版')
+        await dialog.getByText('发版说明草稿').waitFor({ timeout: 3000 })
+      }
+      if (key === 'activity') await dialog.locator('[data-row=letter]').first().waitFor({ timeout: 3000 })
+      await dialog.evaluate(d => Promise.allSettled(d.getAnimations().map(a => a.finished)))
+      const fits = await dialog.evaluate(d => d.scrollWidth <= d.clientWidth + 1)
+      await page.screenshot({ path: path.join(OUT, 'quick-' + key + '.png') })
+      if (key === 'automation') {
+        await dialog.locator('select').selectOption('')
+        if (await dialog.getByText('已发送').count()) throw Error('previous device visible')
+        await page.evaluate(async url => {
+          const phone = await import(/* @vite-ignore */ url)
+          window.tangu.localEngine = window.__stage.prevHost
+          phone.setPhoneEngineState(window.__stage.prevEngine)
+        }, moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts'))
+      }
+      const taken = await page.evaluate(() => !window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe: true } })))
+      const stayed = await dialog.isVisible()
+      await page.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
+      await dialog.waitFor({ state: 'hidden', timeout: 3000 })
+      rows.push([key + ': fits, probe leaves it open and Back returns to Apps', fits && taken && stayed && await page.locator('[data-page=apps]').isVisible(), String(fits)])
+    }
+    await stage.space(page, 'home')
+    return rows
   },
   'apps-page': async (page) => {
     await stage.space(page, 'home')
@@ -821,6 +1027,58 @@ const SCENES = {
       ['keyboard up: a short conversation still ends at the input, as at rest', near(up.gap, rest.gap, 2), detail],
     ]
   },
+  // A new conversation adds an agent selector. A known context window adds the usage ring.
+  'chat-model-fit': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+    await installComposerSheet(page)
+    await stage.space(page, 'tangu'); await chip(page, 'all')
+    await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
+    const key = page.locator(CHAT + ' .model-pill-btn')
+    await key.waitFor()
+    const name = 'DS 4.1 Flash 1214'
+    await page.evaluate(async ({ url, name }) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const modelsResp = useApp.getState().modelsResp
+      window.__stage.restoreModels = () => useApp.setState({ modelsResp })
+      useApp.setState({ modelsResp: { ...modelsResp, models: modelsResp.models.map(m =>
+        m.id === modelsResp.defaultModelId ? { ...m, name, contextWindow: 128000 } : m) } })
+    }, { url: moduleUrl('../desktop/frontend/src/stores/appStore.ts'), name })
+    const checks = []
+    try {
+      await page.locator(CHAT + ' .t2c-ta').tap()
+      for (const width of [411, 360, 320, 280]) {
+        await page.setViewportSize({ width, height: 480 })
+        await page.waitForTimeout(450)
+        await page.screenshot({ path: path.join(OUT, `model-${width}${DARK ? '-dark' : ''}.png`) })
+        const m = await page.evaluate(q => {
+          const root = document.querySelector(q)
+          const rect = sel => root.querySelector(sel).getBoundingClientRect()
+          const fits = sel => { const el = root.querySelector(sel); return el.scrollWidth <= el.clientWidth + 1 }
+          const buttons = ['.add-pill-btn', '.compact-chat-picker', '.t2c-ctxring', '.model-pill-btn', '.t2c-mic-control'].map(rect)
+          const clear = buttons.every((r, i) => r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+            buttons.slice(i + 1).every(b => r.right <= b.left || r.bottom <= b.top))
+          const label = rect('.pill-marquee'), effort = rect('.pill-model-effort')
+          const top = parseFloat(getComputedStyle(document.body).getPropertyValue('--nc-top'))
+          const title = root.querySelector('.t2-empty-title')
+          const mark = rect('.t2-empty-mark')
+          const welcome = getComputedStyle(title).visibility === 'visible' && title.getBoundingClientRect().top >= top &&
+            (mark.height ? mark.top >= top : innerWidth < 411)
+          return { clear, agent: fits('.compact-chat-picker'), name: label.width,
+            effort: fits('.pill-model-effort') && label.right <= effort.left + 1 && effort.right <= rect('.model-pill-btn > svg:last-child').left,
+            welcome }
+        }, CHAT)
+        checks.push([`agent, context, model and microphone fit at ${width}`, m.clear && m.agent && m.name >= 40 && m.effort && m.welcome, JSON.stringify(m)])
+      }
+      await key.tap()
+      await page.waitForFunction(() => window.__stage.menus.length > 0)
+      const detail = await page.evaluate(() => window.__stage.menus.at(-1).sections.flatMap(s => s.items).find(i => i.id === 'field:model')?.detail)
+      checks.push(['the model key still opens the full name', detail === name, detail])
+    } finally {
+      await page.setViewportSize(SCREEN)
+      await page.evaluate(() => { const st = window.__stage; st.restoreModels(); st.offSheet(); delete st.restoreModels; delete st.offSheet })
+    }
+    return checks
+  },
   // The input card on a phone: the send key sits beside the text; the row below holds + / model / microphone. The mode
   // key is gone — the model key opens ONE native menu where model, thinking effort and mode each have a page of their
   // own. The menu is native; a stand-in presenter takes its place here, for this scene only (with one installed every
@@ -828,15 +1086,7 @@ const SCENES = {
   // opened after the stand-in is in.
   'chat-card': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-    await page.evaluate(async (url) => {
-      const st = window.__stage; st.menus = []; st.answer = null
-      st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
-        st.menus.push(payload)
-        const a = st.answer; st.answer = null
-        if (a === 'refuse') throw new Error('stage: the host cannot present')
-        return a
-      })
-    }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+    await installComposerSheet(page)
     await openChat(page, '发版说明草稿')
     await page.waitForSelector(`${CHAT} .t2c-field`, { timeout: 10_000 })
     const look = () => page.evaluate((q) => {
@@ -882,6 +1132,25 @@ const SCENES = {
     await pick({ id: 'plan-mode' }); const plan = await look()
     await pick({ id: 'plan-mode' })
     await pick({ id: 'model:0:1' }); const other = await look()
+    // A narrow keyboard-sized viewport with a name wider than its button.
+    await page.setViewportSize({ width: 360, height: 504 })
+    await page.waitForTimeout(400)
+    const narrow = await page.evaluate((q) => {
+      const chip = document.querySelector(q + ' .model-pill-btn')
+      const name = chip.querySelector('.pill-marquee')
+      const effort = chip.querySelector('.pill-model-effort')
+      return {
+        add: document.querySelector(q + ' .add-pill-btn').getBoundingClientRect().right,
+        left: chip.getBoundingClientRect().left, start: name.getBoundingClientRect().left,
+        right: chip.getBoundingClientRect().right, mic: document.querySelector(q + ' .t2c-mic-control').getBoundingClientRect().left,
+        effortFits: effort.scrollWidth <= effort.clientWidth + 1,
+        cut: name.scrollWidth > name.clientWidth, effort: effort.getBoundingClientRect().right,
+        arrow: chip.querySelector('svg:last-child').getBoundingClientRect().left,
+      }
+    }, CHAT)
+    await shoot('chat-card-long-model')
+    await page.setViewportSize(SCREEN)
+    await page.waitForTimeout(400)
     await pick({ id: 'model:0:0' }); const back = await look()
     // a host that cannot present: the mode key comes back (the mode is never out of reach) and the same touch goes on
     // to the model menu the app had before
@@ -897,7 +1166,10 @@ const SCENES = {
       ['the row below is + · model · microphone: keys 44 dp, the model key 40 dp to the eye in a 48 dp box', rest.add.x < rest.chip.x && rest.chip.right <= rest.mic.x && rest.add.w >= 43.5 && rest.add.h >= 43.5 && rest.mic.w >= 43.5 && rest.mic.h >= 43.5 && rest.chip.h >= 47.5, d({ add: rest.add, chip: rest.chip, mic: rest.mic })],
       ['each key of the row takes a touch 23 dp above and below its middle', rest.touch.add && rest.touch.chip && rest.touch.mic, d(rest.touch)],
       ['the model key opens one menu: model, thinking effort, mode — each a row with its current value', menu?.kind === 'menu' && ids(root).slice(0, 3).join() === 'field:model,field:thinking,mode' && root[0].detail === 'Stage Model A' && !!root[1].detail && modeRow?.detail === '替我批准', d({ title: menu?.title, rows: root.map((i) => [i.id, i.label, i.detail]) })],
-      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === 'Stage Model A,Stage Model B' && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === MODELS.map((m) => m.name).join() && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['hosted rows lead with the multiplier and omit routing IDs, including default models', ['field:model', 'field:backgroundModelId'].every(id => MODELS.every((m, i) =>
+        page2(id).find(item => item.label === m.name)?.detail === ['0.30x', '2.00x · new'][i])), d(page2('field:model').map(i => i.detail))],
+      ['a long name ellipsizes inside the key and effort stays clear of the arrow', narrow.cut && narrow.add <= narrow.left && narrow.start >= narrow.left && narrow.effortFits && narrow.effort <= narrow.arrow && narrow.right <= narrow.mic, d(narrow)],
       ['full access picked there turns the model key red; plan mode tints it; both go back', full.danger && !full.plan && plan.plan && !plan.danger && !back.danger && !back.plan, d({ full: [full.danger, full.plan], plan: [plan.danger, plan.plan], back: [back.danger, back.plan] })],
       ['a model picked there is the one in use', other.name.includes('Stage Model B') && back.name.includes('Stage Model A'), d({ other: other.name, back: back.name })],
       ['a host that cannot present the menu: the mode key is back, and that touch opened the model menu instead', refused.modeKey && refused.modelMenu, d({ modeKey: refused.modeKey, modelMenu: refused.modelMenu })],
@@ -941,6 +1213,40 @@ const SCENES = {
   },
   // Two small keys a finger has to find: the "thinking" row (22 dp tall) and a code block's copy key (28 dp). They look
   // the same; a touch a little outside them still lands.
+  ...(ONLY.includes('interrupt') ? { interrupt: async page => {
+    await openChat(page, '发版说明草稿')
+    const rows = []
+    for (const [dx, reason] of [[82, 'cancel'], [260, 'cancel'], [260, 'second'], [260, 'end'], [82, 'fling']]) {
+      if (reason === 'fling') await openChat(page, '发版说明草稿')
+      const moved = await page.evaluate(async ({ dx, reason }) => {
+        const el = document.querySelector('.mb-body > .mb-main')
+        const fire = (type, xs, ended = false) => {
+          const points = xs.map((clientX, identifier) => new Touch({ identifier, target: el, clientX, clientY: 420 }))
+          const target = xs.length > 1 ? document.body : el
+          const event = new TouchEvent(type, { touches: ended ? [] : points, changedTouches: points, bubbles: true, cancelable: true })
+          if (reason === 'fling') Object.defineProperty(event, 'timeStamp', { value: { touchstart: 100, touchmove: 140, touchend: 150 }[type] })
+          target.dispatchEvent(event)
+        }
+        fire('touchstart', [50])
+        fire('touchmove', [50 + dx])
+        const moved = el.style.transform
+        if (reason === 'second') fire('touchstart', [50 + dx, 60 + dx])
+        await new Promise(resolve => setTimeout(resolve, 140))
+        fire(reason === 'cancel' ? 'touchcancel' : 'touchend', [50 + dx], true)
+        return moved
+      }, { dx, reason })
+      await page.waitForTimeout(800)
+      const state = await page.evaluate(() => {
+        const body = document.querySelector('.mb-body')
+        const el = body.querySelector(':scope > .mb-main')
+        return { drag: body.dataset.drag, inline: el.style.transform, x: Math.round(el.getBoundingClientRect().left) }
+      })
+      const done = reason === 'end' || reason === 'fling'
+      const ok = !!moved && !state.drag && !state.inline && (done || !state.x) && await stage.nav(page) === (done ? 'list' : 'detail')
+      rows.push([reason + ' after ' + dx + 'px', ok, JSON.stringify({ moved, state })])
+    }
+    return rows
+  } } : {}),
   'chat-touch': async (page) => {
     await openChat(page, '登录页验证码不显示')
     await page.waitForSelector(`${CHAT} .t2-asst .t2-content pre`, { timeout: 10_000 })
@@ -950,11 +1256,14 @@ const SCENES = {
       // the thinking is the head of the answer's process row since 10-17 (b16e945ed): one row for thinking and tools
       const heads = root.querySelectorAll('.t2-asst .tool-group-head'); const think = heads.length === 1 ? heads[0] : null
       const copy = root.querySelector('.t2-asst .t2-content pre ~ .icon-btn')
-      return { heads: heads.length, think: think && [takes(think, 0, -22), takes(think, 0, 22)], copy: copy && [takes(copy, 0, 23), takes(copy, -23, 0)] }
+      const reply = root.querySelector('#tocmsg-st-c4 .t2-actions .t2-iconbtn')
+      const hit = reply && [takes(reply, -21, 0), takes(reply, 21, 0), takes(reply, 0, 21)]
+      return { hit, heads: heads.length, think: think && [takes(think, 0, -22), takes(think, 0, 22)], copy: copy && [takes(copy, 0, 23), takes(copy, -23, 0)] }
     }, CHAT)
     const d = JSON.stringify(m)
     return [
       ['the thinking row (the process row\'s head) takes a touch 22 dp above and below its middle', !!m.think && m.think.every((x) => x.ok), d],
+      ['reply action owns the sides and lower edge of its touch target', !!m.hit && m.hit.every(x => x.ok), d],
       ['the copy key of a code block takes a touch 23 dp below and beside its middle', !!m.copy && m.copy.every((x) => x.ok), d],
     ]
   },
@@ -1101,7 +1410,11 @@ const SCENES = {
       await turn(true)
       const cont = page.locator('.mb-view[data-view="homepage"] .hp-continue-row[data-continue^="chat:"]').first()
       contKey = await cont.getAttribute('data-continue', { timeout: 4000 }).catch(() => null)
-      if (contKey) { await cont.tap(); await page.waitForTimeout(900) }
+      if (contKey) {
+        await page.screenshot({ path: path.join(OUT, 'rotate-home.png') })
+        await cont.tap({ timeout: 5000 })
+        await page.waitForTimeout(900)
+      }
       await turn(false)
       back4 = { ...(await where()), space: await page.evaluate(() => document.querySelector('.mb-shell')?.dataset.space) }
     } finally {
@@ -1268,6 +1581,7 @@ const SCENES = {
     return rows
   },
   'notes-list': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
     await stage.space(page, 'tangu'); await chip(page, 'all')
     await stage.space(page, 'amadeus')
     await seedNotes(page)
@@ -2229,7 +2543,7 @@ async function main() {
     await ctx.addInitScript((dark) => {
       try {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
-        localStorage.setItem('forsion_token', 'stage')
+        localStorage.setItem('forsion_token', 'stage.' + btoa(JSON.stringify({ sub: 'stage' })) + '.fixture')
         localStorage.setItem('amadeus_vault_mode', 'local')
         if (dark) localStorage.setItem('forsion_theme', 'dark')
       } catch { /* private mode */ }
@@ -2256,6 +2570,31 @@ async function main() {
     await stubApi(page, unknown)
     page.on('pageerror', (e) => fails.push(`uncaught: ${e.message}`))
     page.on('request', (r) => { const u = new URL(r.url()); if (/\.(tsx?|jsx?)$/.test(u.pathname)) loaded.set(u.pathname, u.pathname + u.search) })
+    if (ONLY.includes('paint')) {
+      // Hold the entry until the default crane scene would have finished fading over an empty host.
+      await page.route('**/src/windowEntry.ts*', async route => {
+        await page.waitForSelector('#root', { state: 'attached' })
+        await page.evaluate(() => {
+          document.querySelector('#root').innerHTML = '<div class="shell-host"><div class="mb-shell"></div></div>'
+        })
+        await page.waitForTimeout(3400)
+        await page.evaluate(() => {
+          document.querySelector('.mb-shell').innerHTML = '<main class="mb-main"><div class="mb-view"><div class="sk" style="opacity:0">Loading</div></div></main>'
+          window.__covered = true
+          function sample() {
+            const surface = document.querySelector('.mb-shell[data-nav="list"] .mb-drawer--left .mb-view, .mb-shell:not([data-nav="list"]) .mb-main > .mb-view')
+            if (surface && [...surface.children].some(el => el.getBoundingClientRect().height && Number(getComputedStyle(el).opacity))) return
+            const splash = document.querySelector('#tangu-splash')
+            if (!splash || getComputedStyle(splash).opacity !== '1' || splash.classList.contains('out')) window.__covered = false
+            else requestAnimationFrame(sample)
+          }
+          sample()
+        })
+        await page.waitForTimeout(400)
+        await page.evaluate(() => document.querySelector('#root').replaceChildren())
+        await route.continue()
+      }, { times: 1 })
+    }
     await page.goto(URL_, { waitUntil: 'domcontentloaded', timeout: 60_000 })
     // the first load after a dependency change re-bundles and reloads the page once or twice
     await page.waitForSelector('.mb-shell', { timeout: 180_000 })

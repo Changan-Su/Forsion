@@ -142,6 +142,8 @@ describe('cache-write usage reaches the billing seam', () => {
   }, 20_000);
 
   it('Muse records the interrupted attempt separately without billing it twice', async () => {
+    const {saveSpecialAgentsConfig}=await import('./specialAgentsConfig.js');
+    saveSpecialAgentsConfig({muse:{enabled:true}});
     const outage = new LlmError(502, 'upstream disconnected');
     outage.partialUsage = { prompt_tokens: 777, completion_tokens: 2 };
     script = [async () => { throw outage; }, reply({ prompt_tokens: 1000, completion_tokens: 20 })];
@@ -150,6 +152,11 @@ describe('cache-write usage reaches the billing seam', () => {
     const partial = rows.map(r => JSON.parse(r.payload)).filter(p => p.phase === 'muse-partial');
     expect(partial).toEqual([expect.objectContaining({ prompt: 777, completion: 2, cacheReported: false })]);
     expect(callsWithPrompt(calculateCost, 1, 777)).toHaveLength(1);
+    const {state}=await import('./superAgent.js');
+    const cycles=state().charges.filter(c=>c.phase==='cycle');
+    expect(cycles.map(c=>c.tokens)).toEqual([779,1020]);
+    expect(cycles[0].id).toBe(partial[0].superReceipt);
+    expect(cycles.every(c=>!c.pending)).toBe(true);
     // No supervisor in this fixture. A run recovered from the queue follows this same entry point.
     // recordMuseUsage 写台账是发出去不等的(void host.query):run 结束时第二笔可能还没落盘,等它到位再比(12-12 main 上见过 runCalls: 1)。
     await vi.waitFor(async () => {

@@ -1,0 +1,74 @@
+/* Only regular-weight chrome opts in. Never change the document, chat or
+   editor font stack, and release each role as soon as it needs no correction. */
+:root[data-win-face] {
+  --win-ui-font: 'Hanken Grotesk', 'Noto Sans SC Variable', var(--font-ui);
+}
+:root[data-win-face='soft'] {
+  --win-ui-font: 'Plus Jakarta Sans', 'Nunito', 'Noto Sans SC Variable', var(--font-ui);
+}
+:root[data-win-face='inter'] {
+  --win-ui-font: 'Inter Variable', 'Noto Sans SC Variable', var(--font-ui);
+}
+:root[data-win-face='noto-sans'] {
+  --win-ui-font: 'Noto Sans SC Variable', var(--font-ui);
+}
+
+:root[data-win-type~='caption'] :is(
+  .settings-panel-head p, .settings-control-copy small, .settings-panel > .hint, .win-type-row small,
+  .t2sf-size, .t2s-deep-snip, .t2s-deep-date, .t2s-deep-head, .t2s-branch-source,
+  .t2s-kids, .t2s-bg, .t2s-vaultseg-hint, .ctx-menu .ctx-detail, .cmd-hotkey, .cmd-foot,
+  .sb, .t2-toolbar-pill, .t2c-hint, .t2c-menu-sec, .t2c-menu-empty, .hp-folder-identity small,
+  .hp-organizer-head small, .hp-wallpaper-head span, .wsd-card-time, .agentsd-time
+) {
+  font-family: var(--win-ui-font);
+  font-weight: var(--win-weight-caption);
+}
+
+:root[data-win-type~='meta'] :is(
+  .settings-font-row > span, .win-type-row > label, .settings-nav-list .settings-nav-subitem:not(.active),
+  .wb-tab-name, .t2s-hint, .t2sw-empty, .t2sf-empty, .t2sf-loading, .t2sf-showall,
+  .t2s-srow-time, .t2-runstats, .t2c-reflabel, .hp-date, .hp-status-card-status,
+  .hp-spaces-empty, .rb-fly-empty
+) {
+  font-family: var(--win-ui-font);
+  font-weight: var(--win-weight-meta);
+}
+
+:root[data-win-type~='body'] :is(
+  .settings-nav-list button:not(.active,.settings-nav-subitem), .t2sf-name, .t2sf-input, .t2s-rename,
+  .t2s-srow:not(.active,.is-unread) .t2s-srow-title, .t2s-special:not(.active) .t2s-special-title,
+  .cmd-title, .hp-meta, .hp-greet
+) {
+  font-family: var(--win-ui-font);
+  font-weight: var(--win-weight-body);
+}
+
+:root[data-win-type~='heading'] :is(
+  .ctx-menu button, .rb-menu button, .account-pop .ap-item, .composer-menu .menu-item,
+  .project-menu .project-menu-item, .am-app .paste-as-item, .am-app .itb-menu-item,
+  .am-app .slash-item, .am-app .wiki-item, .am-app .ctx-item
+):not(.active,.selected,[aria-checked='true']) {
+  font-family: var(--win-ui-font);
+  font-weight: var(--win-weight-heading);
+}
+
+.settings-font-row.win-type-row {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--text-muted);
+  font-size: var(--ui-font-meta);
+}
+.win-type-row > label { flex: 1 1 230px; }
+.win-type-row small {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-faint);
+  font-size: var(--ui-font-caption);
+  line-height: 1.55;
+}
+.settings-font-row.win-type-row > input {
+  flex: 1 1 100px;
+  min-width: 0;
+  accent-color: var(--signal-mark);
+}
+.win-type-row > output { min-width: 5ch; text-align: right; font-variant-numeric: tabular-nums; }

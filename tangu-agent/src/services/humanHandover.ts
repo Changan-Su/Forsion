@@ -15,7 +15,8 @@ import { parseSyncShadow } from '../contracts/agentSyncShadow.js';
 import { agentsDir, humanDir, tanguHome } from '../core/tanguHome.js';
 import { markHumanLibrary } from '../agents/humanFolder.js';
 import { assertSyncPath, atomicSyncWrite, readSyncBytes } from './agentSyncPaths.js';
-import { contentSyncOwnerState, setContentSyncOwnership } from './cloudSyncAccount.js';
+import { withMemoryDirectoryLock } from './memoryRepository.js';
+import { claimHumanCutover, contentSyncOwnerState, readHumanCutoverFence } from './cloudSyncAccount.js';
 import { drainHumanSync } from './agentFileSync.js';
 import { readHumanWriteLedger } from './humanWriteTickets.js';
 import { settingsAccountDir } from './settingsAccountPartition.js';
@@ -29,6 +30,7 @@ export interface HandoverRecord {
   state: HandoverState;
   expectedOwnerRevision: number | null; ownerRevisionBefore: number;
   createdAt: number; updatedAt: number;
+  trackedFlip?: true;
   flip?: { at: number; ownerRevision: number; recovered?: true };
   drain?: { at: number; attempts: number; drained: boolean; uncertain: RiskTicket[] };
   bump?: { at: number; generation: number };
@@ -118,47 +120,84 @@ export interface HandoverIdentity { scope: string; account: string; settingsKey?
 export function beginHumanHandover(id: HandoverIdentity, txId: string, opts: { expectedOwnerRevision?: number; waitMs: number; now?: () => number }): Promise<HandoverRecord> {
   const now = opts.now ?? Date.now;
   return serialized(id.scope, async () => {
-    const file = readFile(id.scope);
-    let rec = file.records[txId];
-    if (rec && rec.account !== id.account) throw new HandoverError('account_changed', 'Handover belongs to another account');
-    const open = Object.values(file.records).find((r) => r.txId !== txId && r.state !== 'committed');
-    if (!rec && open) throw new HandoverError('handover_in_progress', 'Another handover is in progress', { txId: open.txId });
-    if (!rec) {
+    const openIntent = () => withMemoryDirectoryLock(agentsDir(), () => {
+      const file = readFile(id.scope);
+      const rec = file.records[txId];
+      if (rec && rec.account !== id.account) throw new HandoverError('account_changed', 'Handover belongs to another account');
+      const open = Object.values(file.records).find((r) => r.txId !== txId && r.state !== 'committed');
+      if (!rec && open) throw new HandoverError('handover_in_progress', 'Another handover is in progress', { txId: open.txId });
+      if (rec) return rec;
       const owner = contentSyncOwnerState(id.scope);
-      if (opts.expectedOwnerRevision !== undefined && opts.expectedOwnerRevision !== owner.revision) throw new HandoverError('owner_revision_conflict', 'Owner revision changed', { ownerRevision: owner.revision });
+      if (opts.expectedOwnerRevision !== undefined && opts.expectedOwnerRevision !== owner.revision) {
+        throw new HandoverError('owner_revision_conflict', 'Owner revision changed', { ownerRevision: owner.revision });
+      }
       const t = now();
-      rec = save(id.scope, file, { version: 1, txId, account: id.account, state: 'intent', expectedOwnerRevision: opts.expectedOwnerRevision ?? null, ownerRevisionBefore: owner.revision, createdAt: t, updatedAt: t }, t);
-    }
+      return save(id.scope, file, { version: 1, txId, account: id.account, state: 'intent', trackedFlip: true,
+        expectedOwnerRevision: opts.expectedOwnerRevision ?? null, ownerRevisionBefore: owner.revision, createdAt: t, updatedAt: t }, t);
+    });
+    let rec = openIntent();
     if (rec.state === 'intent') {
-      const owner = contentSyncOwnerState(id.scope);
-      let recovered = false;
-      if (owner.revision === rec.ownerRevisionBefore) {
-        await markHumanLibrary();
-        setContentSyncOwnership(id.scope, { human: true }, { abort: false });
-      } else if (owner.revision === rec.ownerRevisionBefore + 1 && owner.human) {
-        recovered = true; // the flip landed before a crash; the marker is idempotent and another writer may have done the +1
-        await markHumanLibrary();
-      } else throw new HandoverError('owner_revision_conflict', 'Owner revision changed since the handover intent', { ownerRevision: owner.revision });
-      const after = contentSyncOwnerState(id.scope);
-      if (!after.human) throw new HandoverError('owner_changed', 'Human owner bit did not flip');
-      rec = save(id.scope, file, { ...rec, state: 'owner-flipped', flip: { at: now(), ownerRevision: after.revision, ...(recovered ? { recovered: true as const } : {}) } }, now());
+      await markHumanLibrary();
+      rec = withMemoryDirectoryLock(agentsDir(), () => {
+        const file = readFile(id.scope);
+        const live = file.records[txId];
+        const owner = contentSyncOwnerState(id.scope);
+        if (!live || live.createdAt !== rec.createdAt || live.ownerRevisionBefore !== rec.ownerRevisionBefore) {
+          throw new HandoverError('owner_revision_conflict', 'Handover intent changed', { ownerRevision: owner.revision });
+        }
+        if (live.state !== 'intent') return live;
+        const fence = readHumanCutoverFence(id.scope);
+        const recovered = fence?.txId === txId && fence.mode === 'flip';
+        if (!claimHumanCutover(id.scope, live.ownerRevisionBefore, { txId, mode: 'flip' })) {
+          // Only a tracked, unflipped intent is safe to drop. The host reopens it after a fresh owner read.
+          if (live.trackedFlip && !recovered) {
+            delete file.records[txId];
+            atomicSyncWrite(agentsDir(), recordFile(id.scope), JSON.stringify(file, null, 2));
+          }
+          throw new HandoverError('owner_revision_conflict', 'Owner revision changed before the flip', { ownerRevision: owner.revision });
+        }
+        return save(id.scope, file, { ...live, state: 'owner-flipped',
+          flip: { at: now(), ownerRevision: contentSyncOwnerState(id.scope).revision, ...(recovered ? { recovered: true as const } : {}) } }, now());
+      });
     }
-    return drainLocked(id, file, rec, opts.waitMs, now);
+    return drainLocked(id, rec, opts.waitMs, now);
   });
 }
 
-async function drainLocked(id: HandoverIdentity, file: HandoverFile, rec: HandoverRecord, waitMs: number, now: () => number): Promise<HandoverRecord> {
+async function drainLocked(id: HandoverIdentity, rec: HandoverRecord, waitMs: number, now: () => number): Promise<HandoverRecord> {
   if (rec.state === 'drained' || rec.state === 'committed') return rec;
   if (!contentSyncOwnerState(id.scope).human) throw new HandoverError('owner_changed', 'Human owner bit changed during the handover');
   const { drained, uncertain: memory } = await drainHumanSync(id.scope, waitMs);
-  const risk = unionRisk(rec.drain?.uncertain ?? [], collectHumanRisk(id.scope, id.settingsKey, memory));
-  const t = now();
-  return save(id.scope, file, { ...rec, state: drained ? 'drained' : 'drain-unconfirmed', drain: { at: t, attempts: (rec.drain?.attempts ?? 0) + 1, drained, uncertain: risk } }, t);
+  const risk = collectHumanRisk(id.scope, id.settingsKey, memory);
+  return withMemoryDirectoryLock(agentsDir(), () => {
+    const file = readFile(id.scope);
+    const live = file.records[rec.txId];
+    if (!live || !contentSyncOwnerState(id.scope).human) throw new HandoverError('owner_changed', 'Human owner changed while draining');
+    if (live.state === 'drained' || live.state === 'committed') return live;
+    const t = now();
+    return save(id.scope, file, { ...live, state: drained ? 'drained' : 'drain-unconfirmed',
+      drain: { at: t, attempts: (live.drain?.attempts ?? 0) + 1, drained, uncertain: unionRisk(live.drain?.uncertain ?? [], risk) } }, t);
+  });
+}
+
+/** Release can certify a drain only while the existing owner bit already fences legacy Human writes. */
+export function drainHumanForRelease(id: HandoverIdentity, txId: string, expectedOwnerRevision: number, waitMs: number) {
+  return serialized(id.scope, async () => {
+    if (!claimHumanCutover(id.scope, expectedOwnerRevision, { txId, mode: 'release' })) {
+      const owner = contentSyncOwnerState(id.scope);
+      throw new HandoverError(owner.revision !== expectedOwnerRevision ? 'owner_revision_conflict' : 'owner_changed',
+        'Human writes are not fenced for release', { ownerRevision: owner.revision });
+    }
+    const { drained, uncertain } = await drainHumanSync(id.scope, waitMs);
+    const fence = readHumanCutoverFence(id.scope);
+    if (fence?.mode !== 'release' || fence.txId !== txId) throw new HandoverError('owner_changed', 'Human release fence changed');
+    return { drained, risk: collectHumanRisk(id.scope, id.settingsKey, uncertain) };
+  });
 }
 
 /** Record the host's committed Human generation (the bump). Refused unless the drain is durably confirmed. */
 export function commitHumanHandover(id: HandoverIdentity, txId: string, generation: number, now: () => number = Date.now): Promise<HandoverRecord> {
-  return serialized(id.scope, async () => {
+  return serialized(id.scope, async () => withMemoryDirectoryLock(agentsDir(), () => {
     const file = readFile(id.scope);
     const rec = file.records[txId];
     if (!rec) throw new HandoverError('not_found', 'Unknown handover');
@@ -171,7 +210,7 @@ export function commitHumanHandover(id: HandoverIdentity, txId: string, generati
     if (!contentSyncOwnerState(id.scope).human) throw new HandoverError('owner_changed', 'Human owner bit changed during the handover');
     const t = now();
     return save(id.scope, file, { ...rec, state: 'committed', bump: { at: t, generation } }, t);
-  });
+  }));
 }
 
 /** Strict read of the durable record plus the live owner state and live risk list. */

@@ -37,7 +37,7 @@ export const MOTION_TOKEN_RE = new RegExp('^--(?:' + [
   '(?:switch|seg)-edge-(?:duration|lag)',
   'pill-select-duration', 'pill-size-motion',
   'toast-(?:enter|exit)-duration', 'draw-duration', 'land-duration',
-  'view-enter-duration', 'frame-reveal-duration',
+  'view-enter-duration', 'frame-reveal-duration', 'rb-ink-delay',
   'mb-(?:dur|ease)', 'lcl-land', 'lcl-drop-(?:in|out|ease|enter|leave|fade)', 'space-ease', 'reset-stagger',
 ].join('|') + ')$')
 

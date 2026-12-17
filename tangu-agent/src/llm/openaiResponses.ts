@@ -10,10 +10,11 @@
  *
  * ⚠️ 私有契约,随官方变动易碎。account_id 缺失会 401(登录时从 id_token JWT 解出,见 providerOAuth)。
  */
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
-import { withRetryAfter } from './retry.js';
+import { providerErrorMessage, withRetryAfter } from './retry.js';
 import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { ACCOUNT_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
@@ -181,12 +182,12 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   // OpenCode Go 的 /responses 同样要求会话头(缺了 400,见 opencodeGo.ts):导入的 Codex 配置可能把它挂成 openai-responses。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders((payload as any)?.[SESSION_MARK] || runId));
 
-  const response = await fetch(`${baseUrl}/responses`, {
+  const response = await sendWithEffort('responses', baseUrl, apiKey, body, wire => fetch(`${baseUrl}/responses`, {
     method: 'POST',
     headers,
-    body: stringifyWellFormed(body),
+    body: stringifyWellFormed(wire),
     signal: guard.signal,
-  });
+  }));
   // 取证:这个头**在不在**永远记一行(不记取值——它是路由凭据)。否则「上游根本没这个头」与
   // 「回带了但没效果」在实验报表里长得一模一样,B4① 判不了。
   const turnState = accountId ? response.headers?.get?.(TURN_STATE_HEADER) : null;
@@ -215,8 +216,8 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         detail += ` (resets in ~${Math.max(1, Math.round((resetsAtMs - Date.now()) / 60_000))} min, at ${new Date(resetsAtMs).toISOString()})`;
       }
     } catch { /* keep empty */ }
-    const status = response.status === 401 || response.status === 403 ? 502 : response.status || 502;
-    throw withRetryAfter(Object.assign(new LlmError(status, detail || `Codex upstream error ${response.status}`), code ? { code } : {}, resetsAtMs ? { resetsAt: resetsAtMs } : {}), response.headers);
+    const status = response.status || 502;
+    throw withRetryAfter(Object.assign(new LlmError(status, providerErrorMessage(code, detail) || `Codex upstream error ${response.status}`), code ? { code } : {}, resetsAtMs ? { resetsAt: resetsAtMs } : {}), response.headers);
   }
 
   let content = '';
@@ -359,7 +360,7 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         // 超长(HTTP 200 的流里送来 context_length_exceeded,借 magpie #4040)按 400 抛:走 agentLoop 的压缩后重试、学真实上限;
         // 按 502 抛会被当成网关抖动原样重发 3 次。额度类带着 code 仍是 502(retry.ts 按 code 认),其余照旧 502。
         const overflow = isStreamContextOverflow(code, msg);
-        throw Object.assign(new LlmError(overflow ? 400 : 502, msg), { code }, resetsAt ? { resetsAt: resetsAt * 1000 } : {});
+        throw Object.assign(new LlmError(overflow ? 400 : 502, providerErrorMessage(code, msg)), { code }, resetsAt ? { resetsAt: resetsAt * 1000 } : {});
       }
     }
   }
@@ -375,5 +376,6 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   if (usage.completion_tokens === 0 && content) usage.completion_tokens = Math.ceil(content.length / 4);
 
   const orderedItems = outputItems.sort((a, b) => a.__idx - b.__idx).map((o) => o.item);
+  if (terminal) confirmEffort(response, finishReason, content, toolCalls.length);
   return { content, reasoning, toolCalls, usage, finishReason, ...(!terminal ? { streamEndedEarly: true } : {}), ...(filtered || incomplete || !orderedItems.length ? {} : { outputItems: orderedItems }) };
 }

@@ -9,3 +9,6 @@ extensions/forsion-health/manifest.json -text
 extensions/forsion-health/spaces/health/space.json -text
 extensions/forsion-health/tangu-plugins/health-reader/index.mjs -text
 extensions/forsion-health/tangu-plugins/health-reader/tangu-plugin.json -text
+
+# The add-on digest contract fixture is checked byte for byte.
+desktop/electron/addonDigest.vectors.json -text

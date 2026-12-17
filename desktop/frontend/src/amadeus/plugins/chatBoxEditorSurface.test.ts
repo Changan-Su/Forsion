@@ -46,6 +46,28 @@ const mount = async (opts: Parameters<typeof mountPluginChatBox>[1]) => {
 }
 
 describe('format: inline', () => {
+  it.each(['same', 'moved', 'unmounted'])('restores inline focus after saving unless focus moved (%s)', async scenario => {
+    let finish!: (ok: boolean) => void
+    const pending = new Promise<boolean>(resolve => { finish = resolve })
+    const ed = await mount({ submitOn: 'enter', value: 'A', onSubmit: () => pending })
+    const other = document.createElement('button')
+    el.after(other)
+    try {
+      await act(async () => {
+        ed.focus()
+        ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        ed.blur()
+        if (scenario !== 'same') other.focus()
+        if (scenario === 'unmounted') other.remove()
+        finish(true)
+      })
+      const expected = scenario === 'same' ? ed : scenario === 'moved' ? other : document.body
+      expect(document.activeElement === expected).toBe(true)
+    } finally { other.remove() }
+  })
+
   it('shows the stored formatting, and neither mounting nor update({ value }) echoes onChange', async () => {
     const onChange = vi.fn()
     const ed = await mount({ value: '**会前材料**：设计 [[评审议程]]', onChange, onSubmit: () => false })

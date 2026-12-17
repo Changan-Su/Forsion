@@ -84,6 +84,7 @@ interface RibbonState extends V2 {
   /** 展开 = 图标 + 名称(宽条);折叠 = 纯图标(默认)。 */
   expanded: boolean
   /** 上区图标的用户自定义顺序(item id);未列出的新图标按注册序追加在后。 */
+  defaultTopOrder: string[]
   order: string[]
   /** 中间最多露几个最近使用的 Space(0–5)。 */
   recentCount: number
@@ -131,6 +132,7 @@ export const useRibbonStore = create<RibbonState>((set) => {
   return {
     items: [],
     expanded: loadExpanded(),
+    defaultTopOrder: [],
     order: loadOrder(),
     recentCount: loadRecentCount(),
     setRecentCount: (n) => {

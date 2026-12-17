@@ -209,6 +209,15 @@ describe('select 一封还没拉到的信', () => {
 
 describe('refreshList 先后', () => {
   const mk = (id: string, read: boolean) => ({ id, title: id, body: '', sender_kind: 'server' as const, sender_id: 'forsion', origin_broadcast_id: null, read_at: read ? '2026-12-06 10:00:00' : null, archived_at: null, created_at: '2026-12-01 09:00:00' })
+  it('reading a letter in Activity preserves the Inbox selection', () => {
+    useInbox.setState({ messages: [mk('a', true), mk('b', false)], selectedId: 'a', unreadCount: 1 })
+    h.patch.mockClear()
+    useInbox.getState().select('b', { preserveSelection: true })
+    useInbox.getState().select('b', { preserveSelection: true })
+    expect(useInbox.getState().selectedId).toBe('a')
+    expect(useInbox.getState().unreadCount).toBe(0)
+    expect(h.patch).toHaveBeenCalledTimes(1)
+  })
   it('两次并发:先发起的晚回来,不盖掉后发起的那份', async () => {
     useInbox.setState({ messages: [], archived: [] })
     let releaseOld!: (v: unknown) => void

@@ -18,7 +18,9 @@ import { registerMessages, useI18n } from '../i18n'
 import { TierBadge } from './TierBadge'
 import { track } from '../achievements/store'
 import { AccountSwitcher, accountSwitcherModel } from './AccountSwitcher'
-import { formatRemaining, mergeQuotaView, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, type AccountQuotaView } from '../services/accountQuota'
+import { attachTooltip } from '@lcl/components'
+import { useAccountQuota } from '../services/useAccountQuota'
+import { weeklyResetTime, formatRemaining, mergeQuotaView, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, type AccountQuotaView } from '../services/accountQuota'
 import { loadAccountRewards, emptyAccountRewards, ACCOUNT_REWARDS_CHANGED, type AccountRewards } from '../services/accountRewards'
 import { accountChip, publishAccountChip, type AccountChip } from '../services/accountChip'
 import { useApp } from '../stores/appStore'
@@ -35,6 +37,9 @@ registerMessages({
   'sidebar.account.notSignedIn': { zh: '未登录', en: 'Not signed in' },
   'sidebar.account.loginLink': { zh: '登录链接', en: 'Sign-in link' },
   'sidebar.account.menu.quota': { zh: 'AI 额度', en: 'AI quota' },
+  'sidebar.account.weekLeft': { zh: '本周剩余 {pct}', en: '{pct} left this week' },
+  'sidebar.account.weekReset': { zh: '{n} 天后重置', en: 'Resets in {n} days' },
+  'sidebar.account.weekResetSoon': { zh: '24 小时内重置', en: 'Resets within 24 hours' },
   'sidebar.account.menu.quotaToday': { zh: '今日 {pct}', en: 'Today {pct}' },
   'sidebar.account.menu.quotaWeek': { zh: '本周 {pct}', en: 'This week {pct}' },
   'sidebar.account.menu.pointsLabel': { zh: '积分', en: 'Points' },
@@ -68,7 +73,7 @@ const shortDate = (d?: string): string => {
 }
 
 /** 「Forsion 云端」里 Extend 画的子页(registerSettingsView category 'forsion')。没有 Extend 的设备页 / 旧宿主不给跳。 */
-const openCloudPage = (id: 'account' | 'quota' | 'backpack' | 'points#invite'): void =>
+const openSettingsPage = (id: 'account' | 'quota' | 'backpack' | 'points#invite'): void =>
   useApp.getState().openSettings(`forsion/fx:forsion-extend:${id}` as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0])
 
 /** 账号卡(Ribbon 的 rb-account)挂不挂。bootstrapEngine 与界面台架共用这一份。
@@ -84,8 +89,9 @@ export const AccountCard: React.FC<{
   onToast?: (text: string, error?: boolean) => void
   onAuthChange?: () => void
   /** ribbon 紧凑态:只渲染头像钮(点击→个人中心/登录),无昵称/徽章/登出行。 */
+  weeklyRing?: boolean
   compact?: boolean
-}> = ({ onToast, onAuthChange, compact }) => {
+}> = ({ onToast, onAuthChange, compact, weeklyRing }) => {
   const { t, locale } = useI18n()
   const [auth, setAuth] = useState<AuthStatusInfo | null>(null)
   const [loggingIn, setLoggingIn] = useState(false)
@@ -354,8 +360,16 @@ export const AccountCard: React.FC<{
   const desktopCloud = !!window.tangu?.cloudInvoke
   const publicWeb = !!window.tangu?.unitPublicEntry
   const cloudPages = desktopCloud || (!!window.tangu?.cloudFetch && (pages.points || pages.backpack))
-  const hasAccountPage = cloudPages || (publicWeb && pages.account)
-  const hasQuotaPage = cloudPages || (publicWeb && pages.quota)
+  const externalCenter = publicWeb && window.tangu?.openAccountCenter
+  const hasAccountPage = cloudPages || (publicWeb && pages.account) || !!externalCenter
+  const hasQuotaPage = cloudPages || (publicWeb && pages.quota) || !!externalCenter
+  const openCloudPage = (id: Parameters<typeof openSettingsPage>[0]) => {
+    if (externalCenter && !cloudPages && (id === 'account' || id === 'quota') && !pages[id]) {
+      void externalCenter(id === 'account' ? 'profile' : 'usage')
+      return
+    }
+    openSettingsPage(id)
+  }
   const hasBackpackPage = (cloudPages || publicWeb) && pages.backpack
   const hasPointsPage = (cloudPages || publicWeb) && pages.points
   const openPayCenter = window.tangu?.openPayCenter
@@ -490,7 +504,25 @@ export const AccountCard: React.FC<{
   // 头像的宿主接缝(services/accountChip.ts):Android 原生顶栏把账号入口画成头像,点它 = 点这张卡。
   const stateLabel = engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.login') : t('sidebar.account.notSignedIn')
   const picture = loggedIn && auth?.avatar && !imgError ? auth.avatar : undefined
+  // 菜单每次打开会先清掉自己的快照。常驻环独立订阅同一份账号广播，避免开菜单时闪烁。
+  const settingsOpen = useApp((s) => !!weeklyRing && s.settingsOpen)
+  const ringEnabled = !!weeklyRing && loggedIn && hasQuota && !expired && !engineDown && !engineStarting && !loggingIn
+  const ringQuota = useAccountQuota(ringEnabled, { settingsOpen })
+  const pct = ringQuota ? remainingPercent(ringQuota.weeklyLimit, ringQuota.weeklyRemaining, ringQuota.weeklyPercent ?? undefined) : null
+  const ringLabel = pct == null ? '' : t('sidebar.account.weekLeft', { pct: formatRemaining(pct, '') })
+  const resetAt = ringQuota?.weeklyResetAt
+  const ringHint = useCallback((): string => {
+    const reset = weeklyResetTime(resetAt)
+    const days = reset && Math.ceil((reset.getTime() - Date.now()) / 86400e3)
+    const when = days && days > 0 ? (days === 1 ? t('sidebar.account.weekResetSoon') : t('sidebar.account.weekReset', { n: days })) : ''
+    return [display, ringLabel, when].filter(Boolean).join(' · ')
+  }, [display, resetAt, ringLabel, t])
   const anchorRef = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!ringLabel || !anchorRef.current || menu) return
+    const tip = attachTooltip(anchorRef.current, ringHint, { side: 'right' })
+    return () => tip.dispose()
+  }, [compact, ringHint, ringLabel, menu])
   const activateRef = useRef(toggleFrom)
   activateRef.current = toggleFrom
   const sectionsRef = useRef(loadSections)
@@ -525,10 +557,19 @@ export const AccountCard: React.FC<{
   )
   // 文件夹 Unit 里(本机多 Unit):左下角头像右下角叠这台 Unit 的图标(同远端 Unit 的角标 .unitfr-badge);默认那台不画。
   // 只叠在侧栏 / Ribbon 那枚上,面板头部那枚是账号本身,不叠。
-  const badgedAvatarEl = localSelf?.kind === 'folder' ? (
-    <span className="account-avatar-slot" data-local-badge="">
+  const folder = localSelf?.kind === 'folder' ? localSelf : null
+  const badgedAvatarEl = folder || pct != null ? (
+    <span className="account-avatar-slot" data-local-badge={folder ? '' : undefined}>
       {avatarEl}
-      <span className="unitfr-badge" aria-hidden="true"><LocalUnitIcon icon={localSelf.icon} size={9} /></span>
+      {pct != null && (
+        <svg className="account-week-ring" aria-hidden="true" width="38" height="38" viewBox="0 0 38 38" fill="none" strokeWidth="2">
+          <circle cx="19" cy="19" r="18" stroke="var(--text)" opacity=".15" />
+          <circle cx="19" cy="19" r="18" pathLength="100" transform="rotate(-90 19 19)"
+            stroke={pct <= 5 ? 'var(--danger)' : pct <= 15 ? 'var(--warning)' : 'var(--signal-mark)'}
+            strokeDasharray={pct + ' 100'} />
+        </svg>
+      )}
+      {folder && <span className="unitfr-badge" aria-hidden="true"><LocalUnitIcon icon={folder.icon} size={9} /></span>}
     </span>
   ) : avatarEl
 
@@ -670,7 +711,8 @@ export const AccountCard: React.FC<{
         <button
           ref={(el) => { anchorRef.current = el }}
           className={`ribbon-account${stateClass}`}
-          title={stateLabel}
+          title={ringLabel ? undefined : stateLabel}
+          aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
           onClick={activate}
         >
           {badgedAvatarEl}
@@ -688,7 +730,8 @@ export const AccountCard: React.FC<{
         className={`account-card${stateClass}`}
         role="button"
         tabIndex={0}
-        title={engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.loginHint') : t('sidebar.account.notSignedIn')}
+        aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
+        title={ringLabel ? undefined : engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.loginHint') : t('sidebar.account.notSignedIn')}
         onClick={activate}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e) } }}
       >

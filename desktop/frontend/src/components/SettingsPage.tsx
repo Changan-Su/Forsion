@@ -9,6 +9,7 @@
  *   两样都没有时退到 mb-sheet(singleColumn.css,手机壳里总在)。
  * - 状态归调用方,输入中的值归这里(useDraft):调用方 update 一次 = 以它为准;输入框 / 步进器不给 value 就保留用户输入的。
  */
+import { MobileSheet } from './MobileSheet'
 import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, Copy, Inbox, Loader2, Minus, Plus } from 'lucide-react'
@@ -239,23 +240,14 @@ function CodeControl({ item }: { item: Extract<PluginSettingsItem, { type: 'code
 }
 
 function ChoiceSheet({ title, options, onPick, onClose }: { title: string; options: PluginSettingsOption[]; onPick(v: string): void; onClose(): void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
   return (
-    <div className="mb-sheet-scrim settings-parts-sheet" onClick={onClose}>
-      <div className="mb-sheet" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <div className="mb-sheet-grip" />
-        <div className="mb-sheet-head">{title}</div>
-        {options.map((o) => (
-          <button key={o.value} type="button" className="mb-sheet-row" onClick={() => onPick(o.value)}>
-            <span>{o.label}</span>{o.detail && <small>{o.detail}</small>}
-          </button>
-        ))}
-      </div>
-    </div>
+    <MobileSheet title={title} onClose={onClose} scrimProps={{ className: 'settings-parts-sheet' }}>
+      {options.map((o) => (
+        <button key={o.value} type="button" className="mb-sheet-row" onClick={() => onPick(o.value)}>
+          <span>{o.label}</span>{o.detail && <small>{o.detail}</small>}
+        </button>
+      ))}
+    </MobileSheet>
   )
 }
 

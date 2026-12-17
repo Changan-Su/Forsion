@@ -1,3 +1,4 @@
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import { useEffect, useRef, useState } from 'react'
 import { RotateCcw, X } from 'lucide-react'
 import { useI18n } from '../i18n'
@@ -13,6 +14,7 @@ export function AppearanceImportDialog({ image, slot, onApply, onCancel }: {
 }) {
   const { t } = useI18n()
   const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => dialog.current ? observeViewport(dialog.current) : undefined, [])
   const preview = useRef<HTMLCanvasElement>(null)
   const thumbnail = useRef<HTMLCanvasElement>(null)
   const [framing, setFraming] = useState<ImageFraming>(DEFAULT_FRAMING)

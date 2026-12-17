@@ -577,16 +577,22 @@ describe('⑦ 评审补的几条', () => {
       if (k.startsWith(control.ADDON_HOLD_PREFIX)) throw new Error('quota')
       return setItem(k, v)
     })
+    const removeItem = localStorage.removeItem.bind(localStorage)
+    const remove = vi.spyOn(localStorage, 'removeItem').mockImplementation((k: string) => {
+      if (k === `${control.ADDON_HOLD_PREFIX}speak`) throw new Error('unavailable')
+      removeItem(k)
+    })
     try {
       for (let i = 0; i < 3; i++) await asyncFault('speak')
       await tick()
       expect(st().activeIds).not.toContain('speak')
       expect(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}speak`)).toBeNull()
+      control.reenableAddon('speak')
+      expect(st().activeIds).toContain('speak')
     } finally {
+      remove.mockRestore()
       spy.mockRestore()
     }
-    control.reenableAddon('speak')
-    expect(st().activeIds).toContain('speak')
   })
 
   it('收件箱信发失败:不记「发过」(下次运行还会发),这次运行不反复敲', async () => {

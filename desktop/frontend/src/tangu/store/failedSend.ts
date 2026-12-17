@@ -8,6 +8,11 @@ import type { Attachment } from '../../../../../tangu-agent/src/contracts/client
 export type FailReason = 'offline' | 'quota' | 'refused'
 
 export interface FailedSend {
+  requestId?: string
+  retryOf?: string
+  scope?: string
+  review?: boolean
+  uncertain?: boolean
   id: string
   text: string
   attachments: Attachment[]
@@ -19,7 +24,7 @@ export interface FailedSend {
   /** 错误原文,放悬停提示里 */
   detail: string
   at: number
-  /** 失败那一刻本地已经有的消息 id:「其实到了」只认这之后才冒出来的 */
+  /** 失败时本地的消息 id，仅用来检查是否有新问题，受理以请求号为准 */
   known: string[]
 }
 
@@ -30,10 +35,9 @@ export function failReason(e: unknown): FailReason {
   return typeof status === 'number' ? 'refused' : 'offline'
 }
 
-/** 断在半路的那种(offline):引擎那边是不是其实已经收下了 —— 失败那一刻本地还没有、现在却落了库的用户消息里,有一条字一样的。
- *  ponytail: 按正文认,不给 startRun 加请求号(那要同时改本机引擎和云端 worker);
- *  上限:失败之后又从别的窗口 / 设备发了一模一样的一句,会被当成这条已送达。 */
-export function landedAnyway(item: FailedSend, records: Array<{ id: string; role?: string; content?: string | null }>): boolean {
-  const known = new Set(item.known)
-  return records.some((r) => r.role === 'user' && !known.has(r.id) && (r.content ?? '').trim() === item.text.trim())
+// The upload endpoint reports individual write failures in an HTTP 200 response.
+export function requireUploaded(result: { success: boolean; saved: number; total: number; errors?: string[] }, count: number) {
+  if (!result.success || result.saved !== count || result.total !== count || result.errors?.length) {
+    throw new Error(result.errors?.[0] || `${result.saved}/${count}`)
+  }
 }

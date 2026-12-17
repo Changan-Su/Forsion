@@ -281,10 +281,15 @@ async function main() {
     const side = await page.evaluate(() => {
       const edge = document.querySelector('.dv-edge-actions').getBoundingClientRect()
       const header = [...document.querySelectorAll('.dv-tabs-and-actions-container.dv-under-edge')].sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left)[0]
-      const tabs = [...header.querySelectorAll('.dv-tab')].map(t => t.getBoundingClientRect().toJSON())
-      return { edge: edge.toJSON(), header: header.className, tabs, ok: tabs.length > 0 && tabs.every(r => r.width > 0 && (r.right <= edge.left + 2 || r.top >= edge.bottom - 2) && r.right <= innerWidth) }
+      const tabs = [...header.querySelectorAll('.dv-tab')].map(tab => {
+        const r = tab.getBoundingClientRect()
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        return { rect: r.toJSON(), hitTab: hit?.closest('.dv-tab') === tab, hitClass: hit?.getAttribute('class') }
+      })
+      return { edge: edge.toJSON(), header: header.className, tabs, ok: tabs.length > 0 && tabs.every(({ rect: r, hitTab }) =>
+        hitTab && r.width > 0 && (r.right <= edge.left + 2 || r.top >= edge.bottom - 2) && r.right <= innerWidth) }
     })
-    check('right sidebar tabs stay visible beside the caption', side.ok, side)
+    check('right sidebar tabs are visible and hit-testable beside the caption', side.ok, side)
     check('stacked sidebar header does not stretch the native caption', Math.abs((g = await geometry(page)).area.height - g.tabs.height) <= 2)
     native(meta.handle, [], '', path.join(output, 'main-right-sidebar.png'))
 

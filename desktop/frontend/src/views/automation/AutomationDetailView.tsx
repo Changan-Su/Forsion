@@ -160,7 +160,7 @@ const ScheduleEditor: React.FC<{ slug: string; en: AgentScheduleEntry; onDone: (
         <input type="text" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
       </div>
       <div className="field">
-        <label>{t('automation.sched.date')}</label>
+        <label>{t('automation.sched.date')} {en.timeZone}</label>
         <input type="text" value={date} placeholder="2026-08-01T09:00" onChange={(e) => setDate(e.target.value)} />
         <div className="auto-hint">{t('automation.sched.dateHint')}</div>
       </div>
@@ -207,7 +207,7 @@ const ScheduleDetail: React.FC<{ slug: string; rowId: string; onRuns: () => void
             <CapabilityMenu label={t('automation.ux.actions')} items={menu.map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run }))} />
           </div>
           <div className="auto-facts">
-            <span className="auto-fact"><b>{t('automation.fact.trigger')}</b>{en.date.replace('/', ' → ').replace(/T/g, ' ')}{en.repeat ? ` · ${formatRepeat(t, en.repeat)}` : ` · ${t('automation.schedule.once')}`}</span>
+            <span className="auto-fact"><b>{t('automation.fact.trigger')}</b>{en.date.replace('/', ' → ').replace(/T/g, ' ')} {en.timeZone}{en.repeat ? ` · ${formatRepeat(t, en.repeat)}` : ` · ${t('automation.schedule.once')}`}</span>
             <span className="auto-fact"><b>{t('automation.fact.runner')}</b>{sched.name}</span>
             {en.prompt && <span className="auto-fact"><b>{t('automation.fact.prompt')}</b>{en.prompt.slice(0, 80)}</span>}
             {en.description && <span className="auto-fact"><b>{t('automation.fact.desc')}</b>{en.description.slice(0, 80)}</span>}
@@ -303,15 +303,17 @@ const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns
         <div className="auto-card-head">
           <Zap size={17} />
           <div className="auto-card-title">{tr.desc}</div>
-          {canObserve(tr.cond.type)
+          {!window.tangu?.automationActions && canObserve(tr.cond.type)
             ? <div className="seg seg-sm" role="radiogroup" aria-label={t('automation.ux.stateGroup')}>
                 {([['off', 'automation.ux.pause'], ['observe', 'automation.ux.observe'], ['on', 'automation.ux.enable']] as const).map(([state, label]) => (
                   <button key={state} role="radio" aria-checked={ruleState(tr) === state} className={ruleState(tr) === state ? 'active' : ''} onClick={() => void saveRuleState(tr, state)}>{t(label)}</button>
                 ))}
               </div>
             : <span className={`auto-status-label ${tr.enabled ? 'on' : ''}`}>{t(tr.enabled ? 'automation.ux.on' : 'automation.ux.off')}</span>}
+          {window.tangu?.automationActions?.length !== 0 && <>
           <FireButton key={tr.id} tr={tr} onResult={onRuns} />
           <button className="btn ghost sm" onClick={() => st.openBuilder(tr.id)}>{t('common.edit')}</button>
+          </>}
           <button className="btn ghost sm" onClick={onRuns}><History size={13} />{t('automation.ux.runResults')}</button>
           <CapabilityMenu label={t('automation.ux.actions')} items={(automationListSource.itemMenu?.({ key: JSON.stringify({ kind: 'trigger', triggerId: tr.id }), title: tr.desc }) || [])
             .filter((a) => a.id !== 'edit').map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run }))} />
