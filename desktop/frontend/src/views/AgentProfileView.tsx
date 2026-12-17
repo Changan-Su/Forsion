@@ -1,9 +1,10 @@
+import { SuperOverview, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
 import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaMigration'
 import { suggestAgentName } from '../../../../tangu-agent/src/contracts/agentNames'
 import { agentDescription, isStockAgent } from '../components/builtinAgentDescriptions'
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { BookOpen, Bot, Dices, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, Loader2, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, Sparkles, Sprout, Star, Trash2, X } from 'lucide-react'
+import { Activity, BookOpen, Bot, Dices, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, Loader2, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, Sparkles, Sprout, Star, Trash2, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
@@ -13,7 +14,7 @@ import { useI18n } from '../i18n'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
-import { openAgentCreation, openAgentProfile, openHumanProfile } from './agentProfileNav'
+import { openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter } from './agentProfileNav'
 import { HumanProfile, useMeIdentity } from './HumanProfile'
 import { AgentMemoryPanel } from '../components/AgentMemoryPanel'
 import { AgentLogPanel } from '../components/AgentLogPanel'
@@ -125,6 +126,8 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const { t } = useI18n()
   const agents = useApp((s) => s.agentDefs)
   const creating = params.creating === true
+  const account = useSuperAccount()
+  const center = params.superCenter === true && !isDelegatedAdmin() && homeKind() !== 'cloud'
   const me = params.me === true
   const setCreating = (value: boolean) => leaf.setParams({ creating: value })
   // 共识那份更新卡的深链(openHumanProfile 带进来的 human):收进 state 再清掉参数,免得布局存盘后每次启动都再跳一次
@@ -208,7 +211,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
       {copyFrom && <label className="agent-field">{t('agentProfile.soul')}<textarea rows={5} value={newSoul} onChange={e => setNewSoul(e.target.value)} /></label>}
       {rosterError && <p className="agent-profile-error" role="alert">{rosterError}</p>}
       <div><button type="button" className="btn" disabled={rosterBusy} onClick={() => setCreating(false)}>{t('agentProfile.cancel')}</button><button type="submit" className="btn primary" disabled={rosterBusy || newEnHan || !!newSlugError || !newInstructions.trim()}>{rosterBusy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
-    </form> : me ? <HumanProfile jump={humanJump} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
+    </form> : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
 
@@ -220,7 +223,7 @@ export function AgentsRosterView() {
   const defaultSlug = useApp((s) => s.defaultAgentSlug)
   const selected = useWorkspace(useShallow((s) => {
     const profile = s.api?.panels.find((panel) => panel.params?.__type === 'agent-profile')
-    return { slug: profile?.params?.agentSlug, creating: profile?.params?.creating === true, me: profile?.params?.me === true }
+    return { center: profile?.params?.superCenter === true, slug: profile?.params?.agentSlug, creating: profile?.params?.creating === true, me: profile?.params?.me === true }
   }))
   const meIdentity = useMeIdentity()
   const [query, setQuery] = useState('')
@@ -230,7 +233,10 @@ export function AgentsRosterView() {
   const phone = useListFirst() // 手机的整屏列表:创建入口是右下角的主按钮(布局「二」)
   const agent = agents.find((a) => a.slug === selected.slug) || agents[0]
   const creating = selected.creating
-  const viewing = (slug: string) => !creating && !selected.me && agent?.slug === slug
+  const canManage = !isDelegatedAdmin() && homeKind() !== 'cloud'
+  const inCenter = canManage && !creating && !selected.me && selected.center
+  const superMembers = useSuperRoster(canManage, agents)
+  const viewing = (slug: string) => !creating && !selected.me && !inCenter && agent?.slug === slug
   const setCreating = openAgentCreation
   const selectAgent = (slug: string) => { setRosterError(''); openAgentProfile(slug) }
   const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
@@ -280,13 +286,17 @@ export function AgentsRosterView() {
       {!delegated && <div className="agents-roster-row" data-roster-me><button type="button" className={`agents-roster-item${!creating && selected.me ? ' selected' : ''}`} aria-pressed={!creating && selected.me} onClick={() => { setRosterError(''); openHumanProfile() }}>
         <span className="agent-portrait small"><AgentAvatar name={meIdentity.name} url={meIdentity.avatar} fill /></span><span><strong>{meIdentity.name}</strong><small>{t('human.me.rowHint')}</small></span>
       </button></div>}
+      {canManage && <button type="button" className="super-roster-entry" aria-pressed={inCenter}
+        onClick={() => { setRosterError(''); openSuperCenter() }}>
+        <Activity size={18} /><strong>Super Agent</strong><small>{superMembers?.size ?? '—'}</small>
+      </button>}
       <label className="agents-search"><Search size={14} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('agentProfile.search')} aria-label={t('agentProfile.search')} /></label>
       <div className={`agents-roster-list${phone ? ' pl-fab-room' : ''}`}>{filtered.map((a) => <Fragment key={a.slug}><div className={`agents-roster-row${dragSlug === a.slug ? ' dragging' : ''}`} draggable={!rosterBusy && !query && !delegated}
         onDragStart={(e) => { setDragSlug(a.slug); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.slug); startOpenDrag(e.dataTransfer, { open: () => selectAgent(a.slug) }) }} onDragEnd={() => setDragSlug(null)}
         onDragOver={(e) => { if (dragSlug && dragSlug !== a.slug) e.preventDefault() }} onDrop={(e) => { e.preventDefault(); if (dragSlug) void reorder(dragSlug, a.slug) }}>
         <button type="button" className={`agents-roster-item${viewing(a.slug) ? ' selected' : ''}`} onClick={() => selectAgent(a.slug)} aria-pressed={viewing(a.slug)}>
           <span className="agent-portrait small"><AgentAvatar name={agentName(a)} url={avatars[a.slug]} siblings={rosterNames} fill /></span><span>{(() => {
-            const name = <strong>{agentName(a)}{a.slug === defaultSlug && <Star size={12} aria-label={t('agentProfile.isDefault')} fill="currentColor" />}{a.disabled && <em className="agents-roster-off">{t('agentProfile.disabledTag')}</em>}</strong>
+            const name = <strong>{agentName(a)}{superMembers?.has(a.slug) && <span className="super-roster-tag">{t('orbits.badge.super')}</span>}{a.slug === defaultSlug && <Star size={12} aria-label={t('agentProfile.isDefault')} fill="currentColor" />}{a.disabled && <em className="agents-roster-off">{t('agentProfile.disabledTag')}</em>}</strong>
             const engine = agentEngineOf(a)
             // 跑在别的 harness 上的行尾小标(Tangu 上的不标);这台电脑上没装的再标「未安装」
             return engine ? <span className="agents-roster-name">{name}{agentEngineState(engine, engines) === 'not-installed' && <em className="agents-roster-off" data-engine-missing>{t('agentEngine.notInstalled')}</em>}<em className="agents-roster-off agents-roster-engine" data-agent-engine={engine}>{agentEngineLabel(engine)}</em></span> : name

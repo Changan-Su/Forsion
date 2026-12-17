@@ -1,3 +1,4 @@
+import { paused, validProtection, type Protection } from './superQuota.js';
 import { classifyRunError } from '../llm/runErrorKind.js';
 import { join } from 'node:path';
 import { readdirSync, statSync } from 'node:fs';
@@ -90,6 +91,8 @@ interface Charge {
   phase?: string;
 }
 export interface State {
+  protection?: Protection;
+  pauses?: Record<string, true>;
   version: 1;
   cooldowns?: Record<string, number>;
   rooms?: Room[];
@@ -254,6 +257,7 @@ export function reconcileIdentities(s: State, root: string) {
     for (const k of ['members', 'invited', 'muted', 'former'] as const) r[k] = r[k].map(name);
   }
   if (s.blocks) s.blocks = remap(Object.fromEntries(Object.entries(s.blocks).map(([k, v]) => [k, v.map(name)])));
+  if (s.pauses) s.pauses = remap(s.pauses);
   s.identities = remap(identities);
   s.profiles = remap(s.profiles);
   s.minds = remap(s.minds);
@@ -277,6 +281,9 @@ export function state(change?: (s: State) => void, file = statePath()): State {
     if (s.version !== 1 || !Array.isArray(s.charges) || !Array.isArray(s.entries) || !s.profiles || !s.minds)
       throw Error('Invalid state');
     if (
+      (s.protection !== undefined && !validProtection(s.protection)) ||
+      (s.pauses !== undefined && (!s.pauses || typeof s.pauses !== 'object' || Array.isArray(s.pauses) ||
+        Object.keys(s.pauses).some(k => !valid(k) || s.pauses![k] !== true))) ||
       !Number.isInteger(s.life) ||
       !Number.isInteger(s.social) ||
       s.life < 0 ||
@@ -464,7 +471,9 @@ export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0, l
     );
     const status = !enabled
       ? 'off'
-      : recent
+      : paused(s, slug)
+        ? 'suspended'
+        : recent
         ? 'request'
         : quiet
           ? 'quiet'
@@ -500,7 +509,7 @@ export function enabledSuperAgents(s: State, museEnabled: boolean) {
 // Muse's normal heartbeat runs outside the shared Super Agent scheduler.
 export function participatesInSuper(s: State, slug: string, museEnabled: boolean) {
   const p = s.profiles[slug];
-  return !!p?.enabled && (slug !== 'muse' ||
+  return !paused(s, slug) && !!p?.enabled && (slug !== 'muse' ||
     (museEnabled && !!(p.social || p.share || p.reading || p.project || p.focus)));
 }
 
@@ -610,7 +619,7 @@ export function choose(s: State, active: string[], now: number, events = new Map
   const due = active.flatMap((slug) => {
     const p = s.profiles[slug],
       m = mind(s, slug);
-    if (!p?.enabled || (m.retryAfter ?? 0) > now) return [];
+    if (paused(s, slug) || !p?.enabled || (m.retryAfter ?? 0) > now) return [];
     if (
       ((repeatAt(s, slug) ?? Infinity) <= now || (m.continuation === 'work' && m.goal?.phase === 'queued')) &&
       s.life + s.social < 100
@@ -705,7 +714,7 @@ export function reserve(
   active: string[] = Object.keys(s.profiles),
 ) {
   s.charges = s.charges.filter((c) => c.at >= now - 31 * 86400000);
-  if (!fitsBudget(s, slug, lane, since, total, muse, estimate, active)) return;
+  if (paused(s, slug) || !fitsBudget(s, slug, lane, since, total, muse, estimate, active)) return;
   const p = s.profiles[slug];
   const id = randomUUID();
   s.charges.push({ id, at: now, slug, lane, tokens: estimate, gross: estimate });

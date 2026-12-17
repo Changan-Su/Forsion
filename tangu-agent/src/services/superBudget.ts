@@ -1,3 +1,5 @@
+import { LlmError } from '../core/types.js';
+import { allowed, paused, unchanged } from './superQuota.js';
 import { randomUUID } from 'node:crypto';
 import { state, statePath, usage, type State } from './superAgent.js';
 import { loadSpecialAgentsConfig } from './specialAgentsConfig.js';
@@ -30,7 +32,9 @@ export function admitMuse(
   estimate: number,
   model: string,
   phase: string,
+  scheduledOnly = false,
 ) {
+  if (!(scheduledOnly && phase === 'cycle') && paused(s, 'muse')) return;
   const u = usage(s, since);
   const cap = s.profiles.muse?.cap;
   const own = s.charges.reduce((a, c) => a + (c.at >= since && c.slug === 'muse' ? c.tokens : 0), legacy.billable);
@@ -72,16 +76,19 @@ export function outputAllowance(prompt: number) {
   return Math.min(8192, Math.max(64, Math.floor(available - Math.ceil(prompt * 1.25) - 128)));
 }
 
-export async function meterMuse(model: string, estimate: number, phase: string, signal: AbortSignal) {
+export async function meterMuse(model: string, estimate: number, phase: string, signal: AbortSignal, route: import('../core/types.js').AgentModel, scheduledOnly = false) {
+  const schedule = scheduledOnly && phase === 'cycle';
   const file = statePath();
   const cfg = loadSpecialAgentsConfig().muse;
   const { tokensInWindow } = await import('./muse.js');
   const legacy = await tokensInWindow(process.env.TANGU_USER_ID || 'local', cfg.tokenBudgetWindowHours, true);
+  const before = state();
+  if (file !== statePath() || (!schedule && !(await allowed(before, 'muse', route, signal)))) throw new LlmError(409, 'Super Agent paused');
   const now = Date.now();
   let id: string | undefined;
   state((s) => {
     if (
-      signal.aborted ||
+      signal.aborted || (!schedule && !unchanged(before, s, 'muse')) ||
       statePath() !== file ||
       !cfg.enabled ||
       JSON.stringify(loadSpecialAgentsConfig().muse) !== JSON.stringify(cfg)
@@ -96,9 +103,10 @@ export async function meterMuse(model: string, estimate: number, phase: string, 
       estimate,
       model,
       phase,
+      schedule,
     );
   }, file);
-  if (!id) throw new Error('Muse background budget or permission unavailable');
+  if (!id) throw new LlmError(409, 'Muse background budget or permission unavailable');
   const key = id;
   return { id: key, finish: (u?: Receipt, failed = false) => state((s) => settle(s, key, u, failed), file) };
 }

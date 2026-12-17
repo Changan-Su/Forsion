@@ -549,6 +549,7 @@ export function buildTranscript(msgs: ChatMessage[], fileOps: FileOps, budgetTok
 
 // ── 摘要调用 ──────────────────────────────────────────────────────────────────
 export interface SummarizeContext {
+  beforeRequest?: (model: import('../core/types.js').AgentModel, signal?: AbortSignal) => Promise<void>;
   modelId: string;
   appId: string;
   settings: CompactionSettings;
@@ -701,7 +702,11 @@ async function summarizeWith(target: SummaryTarget, transcript: string, incremen
   signal?.throwIfAborted();
   // 与主循环同一套有界重试(秒级抖动可重试、慢失败一票否决):摘要不往客户端吐帧,重发安全(PI-DSH 评审 R3)。
   const res = await withLlmRetry(
-    () => deps().brain.llm.streamProviderCompletion({ apiKey: target.apiKey, baseUrl: target.baseUrl, payload, signal }),
+    async () => {
+      if (ctx.beforeRequest) await ctx.beforeRequest(target.model, signal);
+      signal?.throwIfAborted();
+      return deps().brain.llm.streamProviderCompletion({ apiKey: target.apiKey, baseUrl: target.baseUrl, payload, signal });
+    },
     undefined, signal,
   );
   signal?.throwIfAborted();
@@ -829,6 +834,7 @@ function computeBoundary(covered: ChatMessage[], kept: ChatMessage[]): CompactBo
 }
 
 export interface CompactWorkingOptions {
+  beforeRequest?: SummarizeContext['beforeRequest'];
   settings?: CompactionSettings;
   runThinking?: ThinkingLevel;
   focus?: string;
@@ -871,7 +877,7 @@ export async function compactWorkingMessages(
   while (cut > head && msgs[cut].role === 'user' && messageSource(msgs[cut])?.id
     && messageSource(msgs[cut])?.id === messageSource(msgs[cut - 1])?.id) cut--;
   const prefix = structuredClone(original.slice(head, cut));
-  const ctx: SummarizeContext = { modelId, appId, settings, runThinking: opts.runThinking, focus: opts.focus };
+  const ctx: SummarizeContext = { modelId, appId, settings, runThinking: opts.runThinking, focus: opts.focus, beforeRequest: opts.beforeRequest };
   try {
     const target = await resolveSummaryTarget(ctx, opts.windowTokens, signal);
     const { summary, replacement, count, entries } = await summarizeMessages(target, original.slice(head, cut), ctx, signal);

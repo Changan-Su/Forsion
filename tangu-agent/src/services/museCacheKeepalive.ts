@@ -140,7 +140,7 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
       });
       if (!(await allowed()) || signal.aborted) return;
       const {meterMuse}=await import('./superBudget.js');
-      const meter=await meterMuse(modelId,Buffer.byteLength(JSON.stringify(payload))+128,'keepalive',signal);
+      const meter=await meterMuse(modelId,Buffer.byteLength(JSON.stringify(payload))+128,'keepalive',signal,model);
       try {
         // 订阅协议可能不接受 max_tokens。超出简短应答或模型试图调工具时即中断流。
         let chars = 0;
