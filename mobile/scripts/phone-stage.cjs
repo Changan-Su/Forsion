@@ -145,8 +145,8 @@ const AGENTS = [
 const TEAMS = [{ slug: 'weekly', name: '周报小组', description: '', lead: '', avatar: '', members: [{ slug: 'researcher', role: '' }, { slug: 'editor', role: '' }], createdAt: iso(30 * DAY), doc: '', libraryDir: '' }]
 const PROJECTS = [{ name: 'Forsion-Genesis' }, { name: 'server' }, { name: 'Forsion-Website' }, { name: 'rust-notes' }]
 const MODELS = [
-  { id: 'stage-model-a', name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
-  { id: 'stage-model-b', name: 'Stage Model B', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'stage-model-b', name: 'Stage Model B with a very long display name 1214', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], provider: 'Stage', source: 'forsion', modelType: 'llm' },
 ]
 
 // The phone's inbox is the account's cloud inbox (2026-11-12, ca809c648): the bundled Extend provides the channel
@@ -456,6 +456,18 @@ async function seedTags(page) {
     usePageStore.setState((st) => ({ linkGraphVersion: (st.linkGraphVersion || 0) + 1 }))
   }, moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
   await page.waitForTimeout(300)
+}
+
+async function installComposerSheet(page) {
+  await page.evaluate(async (url) => {
+    const st = window.__stage; st.menus = []; st.answer = null
+    st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
+      st.menus.push(payload)
+      const a = st.answer; st.answer = null
+      if (a === 'refuse') throw new Error('stage: the host cannot present')
+      return a
+    })
+  }, moduleUrl('../lcl/engine/nativeSheet.ts'))
 }
 
 const SCENES = {
@@ -1015,6 +1027,58 @@ const SCENES = {
       ['keyboard up: a short conversation still ends at the input, as at rest', near(up.gap, rest.gap, 2), detail],
     ]
   },
+  // A new conversation adds an agent selector. A known context window adds the usage ring.
+  'chat-model-fit': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+    await installComposerSheet(page)
+    await stage.space(page, 'tangu'); await chip(page, 'all')
+    await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
+    const key = page.locator(CHAT + ' .model-pill-btn')
+    await key.waitFor()
+    const name = 'DS 4.1 Flash 1214'
+    await page.evaluate(async ({ url, name }) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const modelsResp = useApp.getState().modelsResp
+      window.__stage.restoreModels = () => useApp.setState({ modelsResp })
+      useApp.setState({ modelsResp: { ...modelsResp, models: modelsResp.models.map(m =>
+        m.id === modelsResp.defaultModelId ? { ...m, name, contextWindow: 128000 } : m) } })
+    }, { url: moduleUrl('../desktop/frontend/src/stores/appStore.ts'), name })
+    const checks = []
+    try {
+      await page.locator(CHAT + ' .t2c-ta').tap()
+      for (const width of [411, 360, 320, 280]) {
+        await page.setViewportSize({ width, height: 480 })
+        await page.waitForTimeout(450)
+        await page.screenshot({ path: path.join(OUT, `model-${width}${DARK ? '-dark' : ''}.png`) })
+        const m = await page.evaluate(q => {
+          const root = document.querySelector(q)
+          const rect = sel => root.querySelector(sel).getBoundingClientRect()
+          const fits = sel => { const el = root.querySelector(sel); return el.scrollWidth <= el.clientWidth + 1 }
+          const buttons = ['.add-pill-btn', '.compact-chat-picker', '.t2c-ctxring', '.model-pill-btn', '.t2c-mic-control'].map(rect)
+          const clear = buttons.every((r, i) => r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+            buttons.slice(i + 1).every(b => r.right <= b.left || r.bottom <= b.top))
+          const label = rect('.pill-marquee'), effort = rect('.pill-model-effort')
+          const top = parseFloat(getComputedStyle(document.body).getPropertyValue('--nc-top'))
+          const title = root.querySelector('.t2-empty-title')
+          const mark = rect('.t2-empty-mark')
+          const welcome = getComputedStyle(title).visibility === 'visible' && title.getBoundingClientRect().top >= top &&
+            (mark.height ? mark.top >= top : innerWidth < 411)
+          return { clear, agent: fits('.compact-chat-picker'), name: label.width,
+            effort: fits('.pill-model-effort') && label.right <= effort.left + 1 && effort.right <= rect('.model-pill-btn > svg:last-child').left,
+            welcome }
+        }, CHAT)
+        checks.push([`agent, context, model and microphone fit at ${width}`, m.clear && m.agent && m.name >= 40 && m.effort && m.welcome, JSON.stringify(m)])
+      }
+      await key.tap()
+      await page.waitForFunction(() => window.__stage.menus.length > 0)
+      const detail = await page.evaluate(() => window.__stage.menus.at(-1).sections.flatMap(s => s.items).find(i => i.id === 'field:model')?.detail)
+      checks.push(['the model key still opens the full name', detail === name, detail])
+    } finally {
+      await page.setViewportSize(SCREEN)
+      await page.evaluate(() => { const st = window.__stage; st.restoreModels(); st.offSheet(); delete st.restoreModels; delete st.offSheet })
+    }
+    return checks
+  },
   // The input card on a phone: the send key sits beside the text; the row below holds + / model / microphone. The mode
   // key is gone — the model key opens ONE native menu where model, thinking effort and mode each have a page of their
   // own. The menu is native; a stand-in presenter takes its place here, for this scene only (with one installed every
@@ -1022,15 +1086,7 @@ const SCENES = {
   // opened after the stand-in is in.
   'chat-card': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-    await page.evaluate(async (url) => {
-      const st = window.__stage; st.menus = []; st.answer = null
-      st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
-        st.menus.push(payload)
-        const a = st.answer; st.answer = null
-        if (a === 'refuse') throw new Error('stage: the host cannot present')
-        return a
-      })
-    }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+    await installComposerSheet(page)
     await openChat(page, '发版说明草稿')
     await page.waitForSelector(`${CHAT} .t2c-field`, { timeout: 10_000 })
     const look = () => page.evaluate((q) => {
@@ -1076,6 +1132,25 @@ const SCENES = {
     await pick({ id: 'plan-mode' }); const plan = await look()
     await pick({ id: 'plan-mode' })
     await pick({ id: 'model:0:1' }); const other = await look()
+    // A narrow keyboard-sized viewport with a name wider than its button.
+    await page.setViewportSize({ width: 360, height: 504 })
+    await page.waitForTimeout(400)
+    const narrow = await page.evaluate((q) => {
+      const chip = document.querySelector(q + ' .model-pill-btn')
+      const name = chip.querySelector('.pill-marquee')
+      const effort = chip.querySelector('.pill-model-effort')
+      return {
+        add: document.querySelector(q + ' .add-pill-btn').getBoundingClientRect().right,
+        left: chip.getBoundingClientRect().left, start: name.getBoundingClientRect().left,
+        right: chip.getBoundingClientRect().right, mic: document.querySelector(q + ' .t2c-mic-control').getBoundingClientRect().left,
+        effortFits: effort.scrollWidth <= effort.clientWidth + 1,
+        cut: name.scrollWidth > name.clientWidth, effort: effort.getBoundingClientRect().right,
+        arrow: chip.querySelector('svg:last-child').getBoundingClientRect().left,
+      }
+    }, CHAT)
+    await shoot('chat-card-long-model')
+    await page.setViewportSize(SCREEN)
+    await page.waitForTimeout(400)
     await pick({ id: 'model:0:0' }); const back = await look()
     // a host that cannot present: the mode key comes back (the mode is never out of reach) and the same touch goes on
     // to the model menu the app had before
@@ -1091,7 +1166,10 @@ const SCENES = {
       ['the row below is + · model · microphone: keys 44 dp, the model key 40 dp to the eye in a 48 dp box', rest.add.x < rest.chip.x && rest.chip.right <= rest.mic.x && rest.add.w >= 43.5 && rest.add.h >= 43.5 && rest.mic.w >= 43.5 && rest.mic.h >= 43.5 && rest.chip.h >= 47.5, d({ add: rest.add, chip: rest.chip, mic: rest.mic })],
       ['each key of the row takes a touch 23 dp above and below its middle', rest.touch.add && rest.touch.chip && rest.touch.mic, d(rest.touch)],
       ['the model key opens one menu: model, thinking effort, mode — each a row with its current value', menu?.kind === 'menu' && ids(root).slice(0, 3).join() === 'field:model,field:thinking,mode' && root[0].detail === 'Stage Model A' && !!root[1].detail && modeRow?.detail === '替我批准', d({ title: menu?.title, rows: root.map((i) => [i.id, i.label, i.detail]) })],
-      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === 'Stage Model A,Stage Model B' && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === MODELS.map((m) => m.name).join() && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['hosted rows lead with the multiplier and omit routing IDs, including default models', ['field:model', 'field:backgroundModelId'].every(id => MODELS.every((m, i) =>
+        page2(id).find(item => item.label === m.name)?.detail === ['0.30x', '2.00x · new'][i])), d(page2('field:model').map(i => i.detail))],
+      ['a long name ellipsizes inside the key and effort stays clear of the arrow', narrow.cut && narrow.add <= narrow.left && narrow.start >= narrow.left && narrow.effortFits && narrow.effort <= narrow.arrow && narrow.right <= narrow.mic, d(narrow)],
       ['full access picked there turns the model key red; plan mode tints it; both go back', full.danger && !full.plan && plan.plan && !plan.danger && !back.danger && !back.plan, d({ full: [full.danger, full.plan], plan: [plan.danger, plan.plan], back: [back.danger, back.plan] })],
       ['a model picked there is the one in use', other.name.includes('Stage Model B') && back.name.includes('Stage Model A'), d({ other: other.name, back: back.name })],
       ['a host that cannot present the menu: the mode key is back, and that touch opened the model menu instead', refused.modeKey && refused.modelMenu, d({ modeKey: refused.modeKey, modelMenu: refused.modelMenu })],

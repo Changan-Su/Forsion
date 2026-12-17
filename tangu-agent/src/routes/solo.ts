@@ -8,7 +8,7 @@
  * execMode:'host', cwd:<Library>, preset:null };轨道身份键由 routes/sessions.ts 的锁与 agentLoop 的条件绑定钉死。
  * 单点建会话:多窗口/多设备同时点头像也只会得到同一条活动会话(先查后建,与 open 同一条查询)。
  */
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { mkdirSync } from 'node:fs';
 import { authMiddleware, AuthRequest } from '../core/http.js';
@@ -20,6 +20,7 @@ import { engineLibDir } from '../core/tanguHome.js';
 import { SESSION_COLS, rowToSession } from './sessions.js';
 import { forceHistorianForSession } from '../services/localHistorian.js';
 import { startMemoryDream } from '../services/memoryDream.js';
+import { assertAccountWrite, StorageLimitError } from '../services/accountStorage.js';
 import { withKeyLock } from '../core/keyLock.js';
 
 const router = Router();
@@ -115,24 +116,34 @@ export async function withAgentSoloSession<T>(
   });
 }
 
-router.post('/agent/solo/:kind/:id/open', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
-  try {
-    const userId = req.user!.userId;
-    const appId = deps().profile.appId;
-    const r = await resolveSolo(req.params.kind, req.params.id);
-    if (!r) return res.status(404).json({ detail: 'unknown agent or engine' });
-    // 先查后建按 (user, kind, id) 串行:两个窗口同时点头像只得一条(creview 09-16 P1)。
-    const out = await withKeyLock(`solo:${userId}:${r.kind}:${req.params.id}`, async () => {
-      const cur = await activeSolo(userId, appId, r.kind, req.params.id);
-      if (cur) return { session: cur, created: false };
-      return { session: await createSolo(userId, appId, r), created: true };
-    });
-    res.json(out);
-  } catch (e: any) {
-    res.status(500).json({ detail: e?.message || 'solo open failed' });
-  }
-});
+// Separate route patterns let the multi-account router select Agent chats
+// without mounting the external engine endpoint or duplicating session logic.
+function openSolo(kind: SoloKind) {
+  return async (req: AuthRequest, res: Response) => {
+    if (!ensureLocal(res)) return;
+    try {
+      const userId = req.user!.userId;
+      const appId = deps().profile.appId;
+      const r = await resolveSolo(kind, req.params.id);
+      if (!r) return res.status(404).json({ detail: 'unknown agent or engine' });
+      // 先查后建按 (user, kind, id) 串行:两个窗口同时点头像只得一条(creview 09-16 P1)。
+      const out = await withKeyLock(`solo:${userId}:${r.kind}:${req.params.id}`, async () => {
+        const cur = await activeSolo(userId, appId, r.kind, req.params.id);
+        if (cur) return { session: cur, created: false };
+        // Reopening an existing conversation stays available at the storage limit.
+        await assertAccountWrite(userId, Number(req.headers['content-length']) || 0);
+        return { session: await createSolo(userId, appId, r), created: true };
+      });
+      res.json(out);
+    } catch (e: any) {
+      if (e instanceof StorageLimitError) return res.status(507).json({ code: e.code, detail: e.message });
+      res.status(500).json({ detail: e?.message || 'solo open failed' });
+    }
+  };
+}
+
+router.post('/agent/solo/agent/:id/open', authMiddleware, openSolo('agent'));
+router.post('/agent/solo/engine/:id/open', authMiddleware, openSolo('engine'));
 
 router.post('/agent/solo/:kind/:id/rotate', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;

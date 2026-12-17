@@ -1,3 +1,4 @@
+import { callAccountEngine } from './accountTasks'
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import type { MemberSpacePolicy } from './memberSpaces'
@@ -33,16 +34,19 @@ export async function memberRuntime(file: string | undefined, instanceId: string
     Authorization: 'Bearer ' + token, 'X-Forsion-User': user, 'Content-Type': 'application/json',
   })
   const health = await fetch(root + '/health', { headers: headers('runtime-check'), redirect: 'error', signal: AbortSignal.timeout(3000) })
-  if (!health.ok || (await health.json()).mode !== 'multi-account') throw Error('Member engine unavailable')
+  const features = health.ok && await health.json()
+  if (features?.mode !== 'multi-account') throw Error('Member engine unavailable')
   return {
+    memberScheduler: features.scheduler === 'notifications-v1',
+    memberModelAutomation: features.modelAutomation === true,
     memberAuthority: { origin: config.origin, unitId: config.unitId, credential },
     memberSpaces: (unit: string, user: string): MemberSpacePolicy | null =>
-      unit === config.unitId && Object.hasOwn(config.members, user) ? config.members[user] : null,
-    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown) => {
-      return fetch(root + path, {
-        method: body === undefined ? 'GET' : 'POST', signal, redirect: 'error', body: JSON.stringify(body),
-        headers: headers(user),
-      })
+      unit !== config.unitId ? null : Object.hasOwn(config.members, user) ? config.members[user] : config.defaultMemberPolicy ?? null,
+    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, method?: string) => {
+      if (config.requireModelTicket && ((path === '/agent/runs' && body !== undefined) || path.split('?')[0] === '/agent/models') && !modelTicket) {
+        throw Error('Member model authorization unavailable')
+      }
+      return callAccountEngine(root, token, user, path, signal, body, modelTicket, method)
     },
   }
 }

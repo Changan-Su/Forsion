@@ -73,7 +73,7 @@ const shortDate = (d?: string): string => {
 }
 
 /** 「Forsion 云端」里 Extend 画的子页(registerSettingsView category 'forsion')。没有 Extend 的设备页 / 旧宿主不给跳。 */
-const openCloudPage = (id: 'account' | 'quota' | 'backpack' | 'points#invite'): void =>
+const openSettingsPage = (id: 'account' | 'quota' | 'backpack' | 'points#invite'): void =>
   useApp.getState().openSettings(`forsion/fx:forsion-extend:${id}` as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0])
 
 /** 账号卡(Ribbon 的 rb-account)挂不挂。bootstrapEngine 与界面台架共用这一份。
@@ -360,8 +360,16 @@ export const AccountCard: React.FC<{
   const desktopCloud = !!window.tangu?.cloudInvoke
   const publicWeb = !!window.tangu?.unitPublicEntry
   const cloudPages = desktopCloud || (!!window.tangu?.cloudFetch && (pages.points || pages.backpack))
-  const hasAccountPage = cloudPages || (publicWeb && pages.account)
-  const hasQuotaPage = cloudPages || (publicWeb && pages.quota)
+  const externalCenter = publicWeb && window.tangu?.openAccountCenter
+  const hasAccountPage = cloudPages || (publicWeb && pages.account) || !!externalCenter
+  const hasQuotaPage = cloudPages || (publicWeb && pages.quota) || !!externalCenter
+  const openCloudPage = (id: Parameters<typeof openSettingsPage>[0]) => {
+    if (externalCenter && !cloudPages && (id === 'account' || id === 'quota') && !pages[id]) {
+      void externalCenter(id === 'account' ? 'profile' : 'usage')
+      return
+    }
+    openSettingsPage(id)
+  }
   const hasBackpackPage = (cloudPages || publicWeb) && pages.backpack
   const hasPointsPage = (cloudPages || publicWeb) && pages.points
   const openPayCenter = window.tangu?.openPayCenter

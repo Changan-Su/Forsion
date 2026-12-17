@@ -50,7 +50,7 @@ import { DeviceSessionSections, attentionBadge } from './chat2/DeviceSessionSect
 import { announceOrbitPins, isOrbitPinned, onOrbitPinsChanged, readOrbitPins, sameOrbitPins, toggleOrbitPin, touchOrbitPin, writeOrbitPins, type OrbitPinTimes } from './chat2/orbitPins'
 import { onProjectRelinked } from './chat2/ProjectRelink'
 import './chat2/orbits.css'
-import { homeTarget, useRemoteCapability } from '../services/engine/targets'
+import { accountStorageId, onAccountStorageChanged, useEngineFocus, homeKind, homeTarget, useRemoteCapability } from '../services/engine/targets'
 import { artificialHostAvailable, automationInTangu, openAutomationPage, openCreationsPage } from './tanguPageNav'
 import { useBuiltins, openMuseHome } from '../builtins'
 import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openPhoneAgentsRoster } from './agentProfileNav'
@@ -93,7 +93,9 @@ registerMessages({
   'orbits.row.details': { zh: '查看详情', en: 'View details' },
   'orbits.row.deleteAgent': { zh: '删除 Agent', en: 'Delete agent' },
   'orbits.badge.running': { zh: '运行中', en: 'Running' },
-  'orbits.badge.proactive': { zh: '主动式', en: 'Proactive' },
+  'orbits.badge.proactive': { zh: 'Super Agent · 已开启主动模式', en: 'Super Agent · Proactive mode enabled' },
+  'orbits.badge.home': { zh: '卜算子主页', en: 'Muse dashboard' },
+  'orbits.badge.super': { zh: 'Super', en: 'Super' },
   'orbits.st.new': { zh: '有新消息', en: 'New messages' },
   'orbits.engine.needsSignin': { zh: '待登录', en: 'Needs sign-in' },
   'orbits.muse.unavailable': { zh: '卜算子插件尚未启用', en: 'The Muse plugin is disabled' },
@@ -314,6 +316,29 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   // (09-27 用户报 web 看不到默认 Agent)。卜算子需本地 Library 或已启用的主页视图。
   const hasMuseDashboard = useBuiltins(s => s.enabled.muse) && museAvailable()
   const agents = useMemo(() => s.agentDefs.filter((a) => !a.disabled && (a.slug === 'muse' ? (hasMuseDashboard || !!a.libraryDir) : a.createdBy !== 'system')), [s.agentDefs, hasMuseDashboard])
+  // One local read per catalog generation. Neither private activity nor
+  // previously fetched badges may follow a user to another account or Unit.
+  const account = React.useSyncExternalStore(onAccountStorageChanged, accountStorageId, () => null)
+  const home = useEngineFocus(st => st.ref.kind === 'home')
+  const showFlags = home && sideFilter !== 'cloud' && homeKind() !== 'cloud' && agents.length > 0
+  const scope = useMemo(() => Symbol(), [account, agents, showFlags, s.cfg])
+  const [flags, setFlags] = useState<{ scope: symbol; enabled: Set<string> }>()
+  useEffect(() => {
+    setFlags(undefined)
+    if (!showFlags) return
+    let serial = 0
+    const refresh = () => {
+      const current = ++serial
+      void api.superFlags(homeTarget()).then(result => {
+        if (serial !== current) return
+        setFlags(Array.isArray(result.enabled) ? { scope, enabled: new Set(result.enabled) } : undefined)
+      }).catch(() => { if (serial === current) setFlags(undefined) })
+    }
+    refresh()
+    const off = api.onSuperChange(refresh)
+    window.addEventListener('focus', refresh)
+    return () => { serial++; off(); window.removeEventListener('focus', refresh) }
+  }, [showFlags, scope])
   const cloudAgent = (slug: string): boolean => !agents.find((a) => a.slug === slug)?.libraryDir
   const installedEngines = useMemo(() => s.engines.filter((e) => e.status !== 'not-installed'), [s.engines])
   // 名册里有 Agent 形态的引擎(DSH,11-14):它以 Agent 的身份出现在上面那几行里,引擎行不再单列 ——
@@ -408,9 +433,10 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
    *  (名字 + 类型,最近活动的时间在行尾;「⋯」让给长按)。两种形状共用同一套点击与菜单。 */
   const orbitRow = (o: {
     rowKey: string; entryKey: string; kind: RowMenu['kind']; slug: string; active: boolean; gone?: boolean
-    tip: Record<string, unknown>; leadClass?: string; lead: React.ReactNode; name: string; badge?: string; sub: string; at: number; onOpen: () => void
+    tip: Record<string, unknown>; leadClass?: string; lead: React.ReactNode; name: string; badge?: string; superAgent?: boolean; sub: string; at: number; onOpen: () => void
     status?: RowStatus; count?: number
   }): React.ReactElement => {
+    const superBadge = o.superAgent ? <span className="t2o-super">{t('orbits.badge.super')}</span> : null
     const mark = o.status ? <StatusMark status={o.status} count={o.count} title={o.status === 'done' ? t('orbits.st.new') : undefined} /> : null
     const pinned = isOrbitPinned(pinnedEntries, o.entryKey)
     const open = (): void => { activatePinned(o.entryKey); o.onOpen() }
@@ -418,7 +444,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       return (
         <SidebarRow
           key={o.rowKey} as="button" className={o.active ? 'active' : undefined} style={{ paddingLeft: undefined }}
-          lead={o.lead} trailing={o.at || mark ? <>{o.at ? <span className="t2s-srow-time">{formatRowTime(o.at)}</span> : null}{mark}</> : undefined}
+          lead={o.lead} trailing={o.at || mark || superBadge ? <>{superBadge}{o.at ? <span className="t2s-srow-time">{formatRowTime(o.at)}</span> : null}{mark}</> : undefined}
           onClick={open} onContextMenu={(e) => openRowMenuAtPointer(e, o.kind, o.slug, o.entryKey)}
         >
           <span className="t2s-srow-text">
@@ -440,6 +466,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       >
         <span className={`t2o-lead${o.leadClass ? ` ${o.leadClass}` : ''}`}>{o.lead}</span>
         <span className="t2o-name">{o.name}</span>
+        {superBadge}
         {o.badge && <span className="t2o-badge">{o.badge}</span>}
         {pinned && <Pin className="t2o-pin-mark" aria-hidden="true" />}
         {mark}
@@ -460,17 +487,21 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   }
 
   const agentRow = (slug: string, name: string): React.ReactElement => {
+    const proactive = showFlags && flags?.scope === scope && flags.enabled.has(slug)
     const entryKey = `row:agent:${slug}`
     const url = s.agentAvatars[slug]
     const isMuse = slug === 'muse'
     // Local Muse retains private chat. Without a library, open its dashboard.
     const museDashboardOnly = isMuse && cloudAgent(slug)
+    const destination = museDashboardOnly ? 'orbits.badge.home' : 'agentSelect.direct'
+    const kind = proactive ? 'orbits.badge.proactive' : destination
     const cloud = !isMuse && cloudAgent(slug)
     const active = museDashboardOnly ? activeSpaceId === 'muse' : cloud ? false : activeCfg?.soloAgentSlug === slug
     return orbitRow({
       rowKey: `agent:${slug}`, entryKey, kind: 'agent', slug, active,
-      tip: rowTip(name || slug, isMuse ? 'orbits.badge.proactive' : 'agentSelect.direct', `agent:${slug}`),
-      name: name || slug, sub: t(isMuse ? 'orbits.badge.proactive' : 'agentSelect.direct'), at: activityByIdent.get(`agent:${slug}`) || 0,
+      tip: rowTip(name || slug, kind, `agent:${slug}`),
+      superAgent: proactive,
+      name: name || slug, sub: t(destination), at: activityByIdent.get(`agent:${slug}`) || 0,
       status: soloMark(`agent:${slug}`), count: soloCount(`agent:${slug}`),
       onOpen: () => {
         if (museDashboardOnly) openMuse()

@@ -205,6 +205,11 @@ const decodeRpcArgs = (args: unknown[]): unknown[] =>
 const encodeRpcResult = (r: unknown): unknown =>
   r instanceof Uint8Array ? { __u8: Buffer.from(r).toString('base64') } : r
 
+const accountDownloadHeaders = {
+  'content-type': 'application/octet-stream', 'Content-Disposition': 'attachment',
+  'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox', 'cache-control': 'private, no-store',
+}
+
 function startsWorkspaceSession(path: string): boolean {
   return /^\/agent\/sessions(?:\/[^/]+\/(?:branch|children|team-members\/[^/]+))?$/i.test(path)
     || /^\/agent\/solo\/[^/]+\/[^/]+\/(?:open|rotate)$/i.test(path)
@@ -288,7 +293,8 @@ export interface UnitWebDeps {
    *  stopped = 账号服务停用了这个账号在本 Unit 的访问(403 ACCESS_STOPPED,浏览器据此显示停用页、不再送去登录);
    *  抛错 = 账号服务答不上来(503,渲染层不会因此清掉登录)。 */
   visitorEngine?: {
-    identify: (bearer: string, signal: AbortSignal) => Promise<{ account: string } | { forbidden: true } | { stopped: true } | null>
+    tasks?: ReturnType<typeof import('../../unit/accountTasks').visitorTasks>
+    identify: (bearer: string, signal: AbortSignal, fresh?: boolean) => Promise<{ account: string } | { forbidden: true } | { stopped: true } | null>
     /** 托管 Unit 的模型票(可缺省):身份验过之后取这个访客的票,随请求以 X-Forsion-Model-Ticket 转给引擎(引擎拿它当这个账号调模型的凭据)。
      *  null = 没有(请求照转,引擎那边的模型调用会报「重新登录」);不抛。票只进转给引擎的头,不回给浏览器、不进日志。 */
     modelTicket?: (bearer: string, account: string, signal: AbortSignal) => Promise<string | null>
@@ -296,7 +302,7 @@ export interface UnitWebDeps {
      *  null = go on; otherwise that reply is sent (an account that must be restored first and could not be, …). Never throws. */
     prepare?: (bearer: string, account: string, signal: AbortSignal) => Promise<{ status: number; code: string; detail: string } | null>
   }
-  memberEngine?: (ticket: string, user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response | null>
+  memberEngine?: (ticket: string, user: string, path: string, signal: AbortSignal, body?: unknown, method?: string) => Promise<Response | null>
   memberData?: ReturnType<typeof import('../../unit/memberData').memberData>
   memberCatalog?: (ticket: string, user: string, requested?: string, signal?: AbortSignal) => Promise<unknown>
   /** 委托管理员档的本机开关(独立 Unit 的 unit.json cloud.delegatedAdmin;每请求现读)。缺省 / false = 关:
@@ -589,6 +595,8 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
         const v = upRes.headers[k]
         if (typeof v === 'string') h[k] = v
       }
+      // Always download account content as inert bytes, even for HTML or SVG.
+      if (visitor && /^\/agent\/workspace\/download\/?$/i.test(route) && status === 200) Object.assign(h, accountDownloadHeaders)
       if (String(upRes.headers['content-type'] || '').includes('text/event-stream')) h['X-Accel-Buffering'] = 'no'
       res.writeHead(status, h)
       upRes.pipe(res)
@@ -607,14 +615,15 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     if (!target) { json(res, 400, { detail: 'Ambiguous engine path', code: 'BAD_PATH' }); return }
     // The engine's host-only routes are never reached through the visitors' door (they need another credential anyway).
     const lowered = target.path.toLowerCase()
-    if (lowered === '/_host' || lowered.startsWith('/_host/')) { json(res, 404, { detail: 'Not found' }); return }
+    if (/^\/_(?:host|member)(?:\/|$)/.test(lowered)) { json(res, 404, { detail: 'Not found' }); return }
     const bearer = /^Bearer (\S+)$/i.exec(String(req.headers.authorization || ''))?.[1]
     if (!bearer) { json(res, 401, { detail: 'Authentication required', code: 'AUTH_REQUIRED' }); return }
     const controller = new AbortController()
     const onClose = () => { if (!res.writableEnded) controller.abort() }
     res.once('close', onClose)
     let who: Awaited<ReturnType<NonNullable<UnitWebDeps['visitorEngine']>['identify']>>
-    try { who = await deps.visitorEngine!.identify(bearer, controller.signal) }
+    const task = /^\/agent\/(?:special|inbox)(?:\/|$)/.test(lowered)
+    try { who = await deps.visitorEngine!.identify(bearer, controller.signal, task) }
     catch {
       if (!res.headersSent && !res.destroyed) json(res, 503, { detail: 'Account service unavailable', code: 'ACCOUNT_UNAVAILABLE' })
       return
@@ -633,6 +642,30 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       try { refused = await deps.visitorEngine!.prepare(bearer, who.account, controller.signal) } catch { refused = { status: 503, code: 'ACCOUNT_UNAVAILABLE', detail: 'Try again in a moment' } } finally { res.off('close', onClose) }
       if (controller.signal.aborted || res.destroyed) return
       if (refused) { json(res, refused.status, { detail: refused.detail, code: refused.code }); return }
+    }
+    if (task) {
+      const tasks = deps.visitorEngine!.tasks
+      if (!tasks?.ready()) { json(res, 403, LOCAL_ONLY_BODY); return }
+      res.once('close', onClose)
+      res.setHeader('Cache-Control', 'private, no-store')
+      try {
+        let path = target.path + target.query
+        let payload: unknown
+        if (req.method === 'PATCH' && /^\/agent\/inbox\/[\w-]{1,100}$/.test(path)) path += '/patch'
+        else if (req.method === 'DELETE' && /^\/agent\/(?:inbox|special\/muse\/triggers)\/[\w-]{1,100}$/.test(path)) path += '/remove'
+        else if (req.method !== 'GET' && (req.method !== 'POST' || path.endsWith('/remove') || path.endsWith('/patch'))) {
+          json(res, 403, LOCAL_ONLY_BODY); return
+        }
+        if (req.method !== 'GET') {
+          try { payload = JSON.parse(await readBody(req, 128 * 1024) || '{}') }
+          catch { json(res, 400, { detail: 'Invalid task body' }); return }
+        }
+        const result = await tasks.request(bearer, who.account, path, payload, controller.signal)
+        if (!result) json(res, 403, LOCAL_ONLY_BODY)
+        else json(res, result.status, await result.json().catch(() => ({})))
+      } catch { if (!res.headersSent && !res.destroyed) json(res, 503, { detail: 'Account tasks unavailable' }) }
+      finally { res.off('close', onClose) }
+      return
     }
     // 身份验过才取票;取不到照转(身份的行为不变,只是模型调用会失败)。
     let ticket: string | null = null
@@ -665,7 +698,8 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (norm === 'index.html') {
         // 注入 unit 标记 + 元数据:同一份 web 构建两用,web/src/main.tsx 据此在登录跳转之前改装 unitShim。
         const encode = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
-        const meta = { ...deps.meta, ...(deps.projection ? { projection: deps.projection.mode, browserStorage: deps.projection.mode === 'public', inheritWebAccount: deps.projection.inheritWebAccount === true, account: deps.account?.metadata(), capabilities: deps.projection.capabilities?.(), localCapabilities: deps.projection.mode === 'local' ? deps.projection.localCapabilities?.() : undefined, ...(deps.projection.mode === 'public' && deps.visitorEngine ? { visitorEngine: true } : {}) } : {}) }
+        if (deps.projection?.mode === 'public') await deps.visitorEngine?.tasks?.refresh()
+        const meta = { ...deps.meta, ...(deps.projection ? { projection: deps.projection.mode, browserStorage: deps.projection.mode === 'public', inheritWebAccount: deps.projection.inheritWebAccount === true, account: deps.account?.metadata(), capabilities: deps.projection.capabilities?.(), localCapabilities: deps.projection.mode === 'local' ? deps.projection.localCapabilities?.() : undefined, ...(deps.projection.mode === 'public' && deps.visitorEngine ? { visitorEngine: true, ...(deps.visitorEngine.tasks?.ready() && { accountTasks: true, ...(deps.visitorEngine.tasks.modelAutomation?.() && { modelAutomation: true }) }) } : {}) } : {}) }
         const baseTag = deps.projection ? `<base href="${baseHref ?? deps.projection.basePath}">` : ''
         const inject = `${baseTag}<script>window.__FORSION_UNIT_PAGE__=${encode(meta)};window.__FORSION_PRODUCT_RUNTIME__=${encode(deps.projection?.product ?? PRODUCT)}</script>`
         let html = buf.toString('utf8').replace(/<head>/i, `<head>${inject}`)
@@ -795,7 +829,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       const cancel = () => stop.abort()
       res.once('close', cancel)
       try {
-        const body = JSON.parse(await readBody(req, req.url === '/unit/member-data' ? 1100 * 1024 : req.url === '/unit/member-engine' ? 128 * 1024 : 4096))
+        const body = JSON.parse(await readBody(req, req.url === '/unit/member-data' ? 1100 * 1024 : req.url === '/unit/member-engine' ? 10 * 1024 * 1024 : 4096))
         if (typeof body?.ticket !== 'string' || typeof body.user !== 'string' ||
             (body.requested !== undefined && typeof body.requested !== 'string')) {
           json(res, 400, { error: 'Invalid catalog request' }); return
@@ -807,11 +841,21 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
           return
         }
         if (req.url === '/unit/member-engine') {
-          const result = typeof body.path === 'string' && await deps.memberEngine?.(body.ticket, body.user, body.path, stop.signal, body.payload)
+          const route = typeof body.path === 'string' ? body.path.split('?')[0] : ''
+          // A composer sends inline images with the run, independently of workspace files.
+          const inline = route === '/agent/runs' && Array.isArray(body.payload?.attachments)
+          const envelope = inline ? { ...body, payload: { ...body.payload, attachments: [] } } : body
+          if (route !== '/agent/workspace/upload' && Buffer.byteLength(JSON.stringify(envelope)) > 128 * 1024) {
+            json(res, 413, { detail: 'Member request too large' }); return
+          }
+          const result = typeof body.path === 'string' && await deps.memberEngine?.(body.ticket, body.user, body.path, stop.signal, body.payload, body.method)
           res.setHeader('Cache-Control', 'private, no-store')
           if (!result) json(res, 403, LOCAL_ONLY_BODY)
-          else if (result.ok && result.body && result.headers.get('content-type')?.startsWith('text/event-stream')) {
-            res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
+          else if (result.ok && result.body && (route === '/agent/workspace/download' ||
+              route === '/agent/workspace/read' || result.headers.get('content-type')?.startsWith('text/event-stream'))) {
+            res.writeHead(200, route === '/agent/workspace/download' ? accountDownloadHeaders
+              : route === '/agent/workspace/read' ? { 'Content-Type': 'application/json' }
+              : { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
             const { pipeline } = await import('node:stream/promises')
             await pipeline(result.body as unknown as AsyncIterable<Uint8Array>, res, { signal: stop.signal })
           } else json(res, result.status, await result.json())
@@ -848,7 +892,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (path === '/unit/spaces') { json(res, 200, { spaces: await deps.readSpaces() }); return }
       if (path === '/unit/config') { json(res, 200, { config: {} }); return }
       if (path === '/unit/providers') { json(res, 200, { providers: [] }); return }
-      if (path === '/unit/meta') { json(res, 200, { ...deps.meta, pair: false, projection: 'public', account: deps.account?.metadata(), capabilities: deps.projection?.capabilities?.(), ...(deps.visitorEngine ? { visitorEngine: true } : {}) }); return }
+      if (path === '/unit/meta') { json(res, 200, { ...deps.meta, pair: false, projection: 'public', account: deps.account?.metadata(), capabilities: deps.projection?.capabilities?.(), ...(deps.visitorEngine ? { visitorEngine: true, ...(deps.visitorEngine.tasks?.ready() && { accountTasks: true, ...(deps.visitorEngine.tasks.modelAutomation?.() && { modelAutomation: true }) }) } : {}) }); return }
       if (/^\/(?:unit|vault|engine)(?:\/|$)/.test(path)) { json(res, 403, { detail: 'Host capability is not published' }); return }
     }
 

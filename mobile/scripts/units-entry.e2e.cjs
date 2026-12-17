@@ -115,9 +115,13 @@ async function main() {
     if (foot.unitIdx >= 0) {
       // 造一台带 lanUrl 的假设备,好让「直连 / 中转」两行都渲染出来(④ 要点它们)。
       // ⚠️ 后注册的 route 优先,所以这条压得住上面 `**/api/**` 的 abort。
-      await page.route('**/api/units', (r) => r.fulfill({
+      await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({
         status: 200, contentType: 'application/json',
-        body: JSON.stringify({ units: [{ id: 'u1', name: 'E2E Mac', platform: 'darwin', online: true, lanUrl: 'http://10.0.0.9:8791' }] }),
+        body: JSON.stringify({ shared: r.request().url().endsWith('?shared=1') ? [{
+          id: 'shared-unit-123', name: 'Shared studio', online: true,
+          shared: { group: { id: 'test', title: { en: 'Team' } }, roleLabel: { en: 'Member' }, enter: 'none',
+            workspacePath: '/units/shared-unit-123/open?member=1' },
+        }] : [], units: [{ id: 'u1', name: 'E2E Mac', platform: 'darwin', online: true, lanUrl: 'http://10.0.0.9:8791' }] }),
       }))
       // ③′ 生产垫片**真的**导出了这座桥 —— 必须先断言再覆盖。
       //    只覆盖不断言 = 仪器自己把桥现场补出来:把 mobileShim 里整段 InAppBrowser 实现删掉,
@@ -146,6 +150,10 @@ async function main() {
       //    行按 DOM 序取(vias = ['lan','tunnel']),不按文案,免得机器语言不同就假红。
       // P1-K8:直连 / 中转两行住在缺省折叠的「打开设备界面」段里,先展开;「在哪运行」段那一行不算
       await tap(page.locator('[data-open-screen] .us-section-toggle'))
+      await tap(page.locator('[data-unit-shared="shared-unit-123"]'))
+      const memberLinks = await page.evaluate(() => window.__unitOpened.splice(0))
+      if (memberLinks.length === 1 && new globalThis.URL(memberLinks[0]).pathname + new globalThis.URL(memberLinks[0]).search === '/api/units/shared-unit-123/open?member=1' && !new globalThis.URL(memberLinks[0]).hash) pass('共享工作区走独立登录页')
+      else fail('共享工作区走独立登录页', '未打开匹配的成员地址')
       const rows = page.locator('[data-open-screen] button').filter({ hasText: 'E2E Mac' })
       const rowCount = await rows.count()
       if (rowCount !== 2) {

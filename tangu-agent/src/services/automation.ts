@@ -1,3 +1,4 @@
+import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 /**
  * Agent 自动化 launcher —— 两类到期任务共用一条无人值守管道:
  *   ① manage_automation 规则(动作链 runActions,或旧式 agentSlug 单 run;triggerKey=规则 id);
@@ -43,6 +44,7 @@ import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { postMuseDm } from './museDm.js';
 import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../contracts/automationMessage.js';
 import { deliverAutomationMessage } from './automationMessage.js';
+import { hasScheduleGrant } from '../standalone/modelTickets.js';
 import { backgroundClientTag } from '../core/version.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { ledger } from './telemetryLedger.js';
@@ -51,6 +53,7 @@ function log(msg: string): void {
   try { deps().host.log(`[automation] ${msg}`); } catch { console.log(`[automation] ${msg}`); }
 }
 function automationUserId(): string {
+  if (isMultiAccount()) return requireAccountId('automation');
   return process.env.TANGU_USER_ID || 'local';
 }
 
@@ -151,6 +154,7 @@ export interface UnattendedSpec {
 /** 启动单个无人值守 run;true=已受理（含同一日程实例重放）(agent 缺失/无模型/在跑 → false,调用方不 mark)。让位闸由批量入口把守。 */
 export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean> {
   const def = await getAgent(spec.agentSlug);
+  if (isMultiAccount() && def?.engine?.trim()) return false;
   if (!def) { log(`${spec.triggerKey} 的 agent "${spec.agentSlug}" 不存在,跳过`); return false; }
   const modelId = def.model || (await resolveBackgroundModelId(''));
   if (!modelId) { log(`${spec.triggerKey} 无可用模型,跳过`); return false; }
@@ -168,7 +172,9 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
     const prior = await getRunForUser(runId, userId);
     if (prior) {
       const saved = parseAgentConfig(prior.input);
-      return !accountChanged(saved) && saved.automationClockId === spec.clockId;
+      if (accountChanged(saved) || saved.automationClockId !== spec.clockId) return false;
+      spec.onQueued?.(runId);
+      return true;
     }
   }
   // The origin is the editing run, not the identity of the accepted work.
@@ -327,16 +333,21 @@ export interface RunActionsResult {
   touched: TouchedDbs;
 }
 
-export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath()): Promise<RunActionsResult> {
-  if (inFlight.has(t.id)) {
+export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath(), accountRequest?: string): Promise<RunActionsResult> {
+  const key = isMultiAccount() ? JSON.stringify([automationUserId(), t.id]) : t.id;
+  if (isMultiAccount() && (!t.actions?.length || t.actions.some((a, i) =>
+    a.type !== 'notify' && !(a.type === 'agent_run' && i === t.actions!.length - 1 && hasScheduleGrant(t.scheduleStamp))))) {
+    throw Error('Unsupported account action');
+  }
+  if (inFlight.has(key)) {
     log(`规则 ${t.id} 上一次动作链仍在执行,本次忽略(单飞)`);
     return { execId: '', status: 'busy', steps: [], touched: {} };
   }
-  inFlight.add(t.id);
+  inFlight.add(key);
   try {
-    return await runActionsInner(t, origin, vaultRoot, ctx);
+    return await runActionsInner(t, origin, vaultRoot, ctx, accountRequest);
   } finally {
-    inFlight.delete(t.id);
+    inFlight.delete(key);
   }
 }
 
@@ -349,14 +360,18 @@ function clockExecutionId(t: MuseTrigger) {
   return uuidv5(JSON.stringify(['tangu:automation', deps().profile.appId, automationUserId(), t.id, triggerEpoch(t), due]), uuidv5.URL);
 }
 
-async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext): Promise<RunActionsResult> {
+async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext, accountRequest?: string): Promise<RunActionsResult> {
   const userId = automationUserId();
   const actions: ActionSpec[] = t.actions || [];
   const firstAgent = actions.find((a): a is Extract<ActionSpec, { type: 'agent_run' }> => a.type === 'agent_run');
-  const sessionId = await ensureAutomationSession(t.id, firstAgent?.agentSlug || '', String(t.desc), '');
+  const sessionId = isMultiAccount() ? '' : await ensureAutomationSession(t.id, firstAgent?.agentSlug || '', String(t.desc), '');
   const steps: ExecStepRecord[] = [];
   const touched: TouchedDbs = {};
-  const clockId = origin === 'auto' ? clockExecutionId(t) : undefined;
+  const clockId = origin === 'auto' ? clockExecutionId(t)
+    : isMultiAccount() && accountRequest && firstAgent
+      ? uuidv5(JSON.stringify(['manual-account-action', userId, t.id, origin, accountRequest]), uuidv5.URL) : undefined;
+  // A paid action must have a stable receipt before it can enqueue a run.
+  if (isMultiAccount() && firstAgent && !clockId) throw Error('Missing account execution identity');
   const execId = clockId ?? uuidv4();
   if (clockId) {
     // Claim before the first side effect. A lost lastFiredAt must not resend
@@ -365,8 +380,12 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
       VALUES (?, ?, ?, ?, 'running', '[]') ON CONFLICT (id) DO NOTHING RETURNING id`, [execId, userId, t.id, origin]);
     if (!claim.length) {
       const [prior] = await query<any[]>('SELECT status, steps FROM automation_executions WHERE id=? AND user_id=? AND trigger_id=?', [execId, userId, t.id]);
-      if (prior?.status !== 'done' && prior?.status !== 'failed') return { execId, status: 'busy', steps, touched };
-      return { execId, status: prior.status, steps: JSON.parse(prior.steps), touched };
+      // Account clock actions have stable per-step inbox IDs. A failed or interrupted delivery
+      // can repeat the insert safely, unlike a general tool or model action.
+      if (!isMultiAccount() || !prior || prior.status === 'done') {
+        if (prior?.status !== 'done' && prior?.status !== 'failed') return { execId, status: 'busy', steps, touched };
+        return { execId, status: prior.status, steps: JSON.parse(prior.steps), touched };
+      }
     }
   }
   let error: string | undefined;
@@ -384,7 +403,8 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         // 模板白名单之一:通知文本。展开在 automationTemplate 里做了消毒(块标记打断、单值截断)。
         const title = expandTemplate(a.title, tctx);
         const body = a.body ? expandTemplate(a.body, tctx) : undefined;
-        const r = await sendInboxMessage(userId, { title, body, senderId: `automation:${t.id}` });
+        const r = await sendInboxMessage(userId, { title, body, senderId: `automation:${t.id}`, ...(isMultiAccount() && { forward: false }) },
+          isMultiAccount() && clockId ? uuidv5('notice:' + steps.length, clockId) : undefined);
         steps.push({ type: 'notify', ok: r.ok, summary: r.ok ? `notified: ${title}` : String(r.error || 'failed').slice(0, 300) });
         if (!r.ok) { error = r.error || 'notify failed'; break; }
       } else if (a.type === 'remind') {
@@ -413,6 +433,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
       } else if (a.type === 'agent_run') {
         let executionRunId: string | undefined;
         const ok = await launchUnattendedRun({ onQueued: id => { executionRunId = id; },
+          ...(isMultiAccount() && clockId && { clockId }),
           timeZone: 'timeZone' in t.cond ? t.cond.timeZone : undefined, agentSlug: a.agentSlug, triggerKey: t.id, title: String(t.desc), message: automationMessage(t, a.prompt) });
         steps.push({ type: 'agent_run', ok, ...(executionRunId && { executionRunId }), summary: ok ? `queued (${a.agentSlug})` : `agent "${a.agentSlug}" busy/unavailable` });
         if (!ok) { error = 'agent_run not started'; break; }
@@ -464,6 +485,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         [status, JSON.stringify(steps), error || null, execId, userId])
     : query(`INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps, error)
         VALUES (?, ?, ?, ?, ?, ?, ?)`, [execId, userId, t.id, origin, status, JSON.stringify(steps), error || null]);
+  if (isMultiAccount()) { await persist; return { execId, status, steps, touched }; }
   await persist.catch((e: any) => log(`执行账本写入失败:${e?.message || e}`));
   // 人读投影:常驻会话里插一条 model 消息(桌面 Detail 的 transcript 白得展示;账本才是真源)。
   const lines = steps.map((s, i) => `${s.executionRunId ? '…' : s.ok ? '✓' : '✗'} ${i + 1}. ${s.type}${s.tool ? `(${s.tool})` : ''} — ${s.summary}`);

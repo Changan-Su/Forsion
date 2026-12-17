@@ -1,6 +1,7 @@
 import { AccountAccessStoppedError, AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
 import { contentStorageKey, setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import type { PluginAccount, PluginAccountStatus } from '../../desktop/frontend/src/amadeus/plugins/types'
+import { unitJsonReader, unitAccountQuota } from './unitWebServices'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
 
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (n) => n.toString(16).padStart(2, '0')).join('')
@@ -254,7 +255,7 @@ export async function installUnitAccount(meta: {
   // another entry of the same operator (loginVia) shares its accounts, so it shows the same picture and name.
   const accountPresentation = meta.inheritWebAccount ? {
     authStatus: profileStatus,
-    accountQuota: () => accountJson('/token-quota/my'),
+    accountQuota: unitAccountQuota(accountJson),
     // Fixed read-only endpoints; never expose a general cloud transport to Unit visitors.
     accountRewards: async () => {
       const results = await Promise.allSettled([
@@ -276,10 +277,10 @@ export async function installUnitAccount(meta: {
     membershipOfferings: () => accountJson('/payment/offerings'),
   } : meta.account.loginVia ? { authStatus: profileStatus } : undefined
 
+  const readJson = unitJsonReader(capability)
   async function accountJson(path: string, init?: RequestInit) {
     if (!account.getIdentity()) return { status: 401, json: null }
-    const response = await request(path, { ...init, signal: AbortSignal.timeout(15000) })
-    return { status: response.status, json: await response.json().catch(() => null) }
+    return readJson(path, init)
   }
   // Another entry of this operator asked for the visitor's login: sign in here if needed, then send it a
   // one-time code (never the token itself) and leave this page without opening it.

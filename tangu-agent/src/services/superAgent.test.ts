@@ -653,3 +653,52 @@ describe('shared dashboard and scoped recurrence', () => {
     });
   });
 });
+
+describe('workspace flags and channel cooldown display', () => {
+  const cfg = { enabled: false, modelId: '', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
+  it('uses the actual Muse switch and only returns slugs', async () => {
+    const { enabledSuperAgents } = await import('./superAgent.js');
+    const s = initial();
+    expect(enabledSuperAgents(s, true)).toEqual(['muse']);
+    updatePreferences(s, 'muse', { enabled: true });
+    updatePreferences(s, 'aria', { enabled: true, focus: 'private' });
+    updatePreferences(s, 'xyra', { enabled: false });
+    expect(enabledSuperAgents(s, false)).toEqual(['aria']);
+  });
+  it('shares the deadline across model IDs, follows a changed route and expires without writing peer errors', async () => {
+    const { withChannelHolds, coolChannel, mind } = await import('./superAgent.js');
+    const s = setup();
+    for (const slug of Object.keys(s.profiles)) updatePreferences(s, slug, { model: slug });
+    const until = coolChannel(s, 'common', now);
+    s.minds.aria = { ...mind(s, 'aria'), holdUntil: until, skip: 'rate' };
+    const before = JSON.stringify(s);
+    const routes = async (id: string) => id === 'xyra' ? 'other' : 'common';
+    const report = overview(await withChannelHolds(s, cfg, now, routes), cfg, now);
+    expect(report.agents.filter(a => a.status === 'hold').map(a => [a.slug,a.wake])).toEqual([['aria',until],['recita',until]]);
+    const moved = await withChannelHolds(s, cfg, now, async () => 'other');
+    expect(moved.minds.aria.skip).toBeUndefined();
+    expect(overview(moved, cfg, now).agents.some(a => a.status === 'hold')).toBe(false);
+    const expired = await withChannelHolds(s, cfg, until, routes);
+    expect(overview(expired, cfg, until).agents.some(a => a.status === 'hold')).toBe(false);
+    expect(JSON.stringify(s)).toBe(before);
+  });
+});
+
+it('keeps ordinary Muse heartbeats independent of shared holds and rejects other local protocols', async () => {
+  const { withChannelHolds, coolChannel } = await import('./superAgent.js');
+  const { usableLocalRoute } = await import('./superRuntime.js');
+  const { DIRECT_MARK, PROTOCOL_MARK } = await import('../llm/openaiCompat.js');
+  const s = initial();
+  const cfg = { enabled: true, modelId: 'same', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
+  coolChannel(s, 'common', now);
+  updatePreferences(s, 'muse', { enabled: true });
+  const report = async () => overview(await withChannelHolds(s, cfg, now, async () => 'common'), cfg, now);
+  expect((await report()).agents[0].status).not.toBe('hold');
+  updatePreferences(s, 'muse', { focus: 'review' });
+  expect((await report()).agents[0].status).toBe('hold');
+  const local = (protocol: string) => usableLocalRoute({
+    model: { [DIRECT_MARK]: true, [PROTOCOL_MARK]: protocol }, baseUrl: 'http://localhost:11434/v1'
+  } as unknown as Parameters<typeof usableLocalRoute>[0]);
+  expect(local('openai')).toBe(true);
+  expect(local('openai-responses')).toBe(false);
+});

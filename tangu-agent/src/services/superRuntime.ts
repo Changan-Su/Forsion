@@ -33,6 +33,7 @@ import {
   usage,
   visible,
   statePath,
+  participatesInSuper,
   type State,
   type Lane,
 } from './superAgent.js';
@@ -249,6 +250,24 @@ export function cancelSuper(slug?: string) {
   if (slug && slug !== activeSlug) return;
   active?.abort();
 }
+function channelBucket(channel: string) {
+  return createHash('sha256').update(channel).digest('hex');
+}
+
+export function usableLocalRoute({ model, baseUrl }: import('../core/types.js').ResolvedModel) {
+  return !!model[DIRECT_MARK] && localEndpoint(baseUrl) &&
+    ['', 'openai', 'openai-compatible', 'openai-chat', 'openai-completions'].includes(String(model[PROTOCOL_MARK] || ''));
+}
+
+export async function backgroundBucket(explicit: string, localOnly: boolean) {
+  const id = localOnly ? explicit : await resolveBackgroundModelId(explicit);
+  if (!id) return;
+  const route = await deps().brain.llm.resolveModelAndKey(id);
+  if (localOnly && !usableLocalRoute(route)) return;
+  const { model, baseUrl, apiKey } = route;
+  return channelBucket(channelKeyOf(model, baseUrl, apiKey, id));
+}
+
 export async function runSuper(
   userId: string,
   measured: () => Promise<{ billable: number; gross: number }>,
@@ -271,14 +290,7 @@ export async function runSuper(
         !a.disabled &&
         !a.engine &&
         !a.standInOf &&
-        s.profiles[a.slug]?.enabled &&
-        (a.slug !== 'muse' ||
-          (cfg.enabled &&
-            (s.profiles.muse.social ||
-              s.profiles.muse.share ||
-              s.profiles.muse.reading ||
-              s.profiles.muse.project ||
-              s.profiles.muse.focus))),
+        participatesInSuper(s, a.slug, cfg.enabled),
     );
     const names = eligible.map((a) => a.slug);
     const now = Date.now();
@@ -407,16 +419,7 @@ export async function runSuper(
       const llm = deps().brain.llm;
       const resolution = await llm.resolveModelAndKey(modelId).catch(() => undefined);
       if (!check()) continue;
-      if (
-        p.localOnly &&
-        (!resolution ||
-          modelId !== p.model ||
-          !resolution.model[DIRECT_MARK] ||
-          !localEndpoint(resolution.baseUrl) ||
-          !['', 'openai', 'openai-compatible', 'openai-chat', 'openai-completions'].includes(
-            String(resolution.model[PROTOCOL_MARK] || ''),
-          ))
-      ) {
+      if (p.localOnly && (!resolution || modelId !== p.model || !usableLocalRoute(resolution))) {
         if (s.minds[slug]?.skip !== 'route')
           state((cur) => {
             if (cur.profiles[slug]?.localOnly && cur.profiles[slug].model === p.model)
@@ -427,7 +430,7 @@ export async function runSuper(
       if (!resolution) continue;
       const { model, apiKey, apiModelId, baseUrl } = resolution;
       const channel = channelKeyOf(model, baseUrl, apiKey, modelId);
-      const bucket = createHash('sha256').update(channel).digest('hex');
+      const bucket = channelBucket(channel);
       if ((s.cooldowns?.[bucket] ?? 0) > now) continue;
       let observation: Observation | undefined;
       const board = !socialInput && !thread && !publicTurn && !finding ? prepareHomeTurn(slug,file) : undefined;

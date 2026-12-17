@@ -46,14 +46,29 @@ let engineServer: http.Server, engineUrl = ''
 const engineCalls: Array<{ url: string; headers: http.IncomingHttpHeaders }> = []
 const listen = (server: http.Server) => new Promise<string>((done) => server.listen(0, '127.0.0.1', () => done(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)))
 
+let grantActive = true
+const clockStamp = 'd'.repeat(64)
+const paidStamp = 'c'.repeat(64)
+const tasks: Array<{ path: string; body: any; method?: string }> = []
 beforeAll(async () => {
-  accountServer = http.createServer((req, res) => {
+  accountServer = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://x')
     const token = /^Bearer (\S+)$/.exec(String(req.headers.authorization || ''))?.[1] || ''
     const send = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
     if (url.pathname === '/api/auth/unit-identity') {
       identityCalls.push({ token, ...(req.headers['x-unit-id'] ? { unitId: String(req.headers['x-unit-id']) } : {}), secretOk: req.headers['x-unit-secret'] === DEVICE_SECRET })
       const r = identities[token] || { status: 401, body: {} }; send(r.status, r.body ?? {}); return
+    }
+    if (url.pathname === '/api/units/account-schedule') {
+      if (req.headers['x-unit-id'] !== UNIT_ID || req.headers['x-unit-secret'] !== DEVICE_SECRET || !grantActive) return send(403, {})
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const { user, stamp, paid } = JSON.parse(raw)
+      if (user !== ALICE) return send(403, {})
+      if (!token && stamp === paidStamp) return send(200, { ticket: jwt({ schedule: stamp, userId: ALICE,
+        unit: UNIT_ID, scope: 'model-ticket', aud: 'forsion:model-ticket', exp: Math.floor(Date.now()/1000) + 300 }) })
+      return token === 'tok-alice' && stamp === undefined ? send(200, paid ? { stamp: paidStamp, paid: true } : { stamp: clockStamp }) :
+        !token && stamp === clockStamp ? send(204, {}) : send(403, {})
     }
     if (url.pathname === '/api/units/model-ticket' && req.method === 'POST') {
       const who = identities[token]?.status === 200 ? (identities[token].body as any).userId as string : ''
@@ -72,8 +87,14 @@ beforeAll(async () => {
   })
   accountOrigin = await listen(accountServer)
   engineServer = http.createServer((req, res) => {
-    req.resume()
+    let raw = ''
+    req.on('data', chunk => { raw += chunk })
     req.on('end', () => {
+      if (req.url === '/_member/health') {
+        res.end(JSON.stringify({ mode: 'multi-account', scheduler: 'notifications-v1', modelAutomation: true }))
+        return
+      }
+      if (req.url?.startsWith('/_member/')) tasks.push({ path: req.url, method: req.method, body: raw && JSON.parse(raw) })
       engineCalls.push({ url: req.url || '', headers: req.headers })
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ user: req.headers['x-forsion-user'] ?? null }))
@@ -88,13 +109,13 @@ afterAll(async () => {
 beforeEach(() => { engineCalls.length = 0; mintCalls.length = 0; minted.length = 0; identityCalls.length = 0; for (const k of Object.keys(mintPlan)) delete mintPlan[k] })
 
 /** good / garbage = the file is there (valid / not); missing = declared but not written yet; none = not declared. */
-async function fixture(credential: 'good' | 'garbage' | 'missing' | 'none') {
+async function fixture(credential: 'good' | 'garbage' | 'missing' | 'none', clocks = false) {
   const root = await mkdtemp(join(tmpdir(), 'unit-model-tickets-'))
   await mkdir(join(root, 'web'), { recursive: true })
   await writeFile(join(root, 'web/index.html'), '<html><head></head><body></body></html>')
   const engine = join(root, 'engine')
   await mkdir(engine)
-  await writeFile(join(engine, 'manifest.json'), JSON.stringify({ id: 'visitor-engine', version: '1.0.0', apiVersion: 1, runtime: { apiVersion: 1, main: 'runtime.mjs' } }))
+  await writeFile(join(engine, 'manifest.json'), JSON.stringify({ id: 'visitor-engine', version: '1.0.0', apiVersion: 1, ...(clocks && { frontend: { features: ['tangu', 'automation'] } }), runtime: { apiVersion: 1, main: 'runtime.mjs' } }))
   // Records everything the Unit hands the engine runtime (the only way anything reaches the engine process).
   await writeFile(join(engine, 'runtime.mjs'), `import { writeFileSync } from 'node:fs'
     export function createRuntime(context) {
@@ -422,4 +443,79 @@ describe('visitor engine environment', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+})
+
+it('uses one scoped clock interface after public login, and revalidates each wake without a model ticket', async () => {
+  const { root, handle, base } = await fixture('good', true)
+  const headers = { Authorization: 'Bearer tok-alice', 'Content-Type': 'application/json' }
+  const engine = base + '/engine'
+  tasks.length = 0
+  const mints = mintCalls.length
+  try {
+    expect((await (await get(base, '/unit/meta')).json()).accountTasks).toBe(true)
+    const create = await fetch(engine + '/agent/special/muse/triggers', { method: 'POST', headers,
+      body: JSON.stringify({ scheduleStamp: 'client', desc: 'notify', enabled: true, cond_type: 'at', time_zone: 'UTC',
+        datetime: new Date(Date.now() - 60000).toISOString().slice(0, 16),
+        actions: [{ type: 'notify', title: 'notice', body: 'Private clock' }] }) })
+    expect(create.status).toBe(200)
+    expect(tasks[0].body.scheduleStamp).toBe(clockStamp)
+    expect(engineCalls.at(-1)?.headers['x-forsion-user']).toBe(ALICE)
+    expect((await fetch(engine + '/agent/inbox/item', { method: 'PATCH', headers, body: '{}' })).status).toBe(200)
+    expect(tasks.at(-1)).toMatchObject({ method: 'PATCH', path: '/_member/agent/inbox/item' })
+    expect((await get(engine, '/_member/agent/inbox', headers)).status).toBe(404)
+    expect((await fetch(engine + '/agent/special/automation/kick', { method: 'POST', headers, body: '{}' })).status).toBe(403)
+    expect(mintCalls.length).toBe(mints)
+    const saved = identities['tok-alice']
+    identities['tok-alice'] = { status: 401, body: {} }
+    try {
+      expect((await get(engine, '/agent/inbox', headers)).status).toBe(401)
+      expect((await fetch(engine + '/agent/inbox/item', { method: 'DELETE', headers })).status).toBe(401)
+    } finally { identities['tok-alice'] = saved }
+    grantActive = false
+    await handle.tickSchedules!()
+    expect(tasks).toHaveLength(2)
+    grantActive = true
+    await handle.tickSchedules!()
+    expect(tasks.at(-1)).toMatchObject({ path: '/_member/agent/special/automation/kick', body: { stamp: clockStamp } })
+  } finally { grantActive = true; await handle.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+it('obtains a fresh task-only grant for a public clock without keeping the browser bearer', async () => {
+  const { root, handle, base } = await fixture('good', true)
+  const headers = { Authorization: 'Bearer tok-alice', 'Content-Type': 'application/json' }
+  tasks.length = 0
+  try {
+    expect((await (await get(base, '/unit/meta')).json()).modelAutomation).toBe(true)
+    const save = await fetch(base + '/engine/agent/special/muse/triggers', { method: 'POST', headers,
+      body: JSON.stringify({ scheduleStamp: 'client', desc: 'clock', enabled: true, cond_type: 'daily_at',
+        actions: [{ type: 'agent_run', agentSlug: 'orbit', prompt: 'Say hello' }] }) })
+    expect(save.status).toBe(200)
+    expect(tasks[0].body).toMatchObject({ scheduleStamp: paidStamp, paid: true })
+    grantActive = false
+    await handle.tickSchedules!()
+    expect(tasks).toHaveLength(1)
+    grantActive = true
+    await handle.tickSchedules!()
+    expect(tasks.at(-1)).toMatchObject({ path: '/_member/agent/special/automation/kick', body: { stamp: paidStamp } })
+    const grant = String(engineCalls.at(-1)?.headers['x-forsion-model-ticket'])
+    expect(JSON.parse(Buffer.from(grant.split('.')[1], 'base64url').toString())).toMatchObject({ userId: ALICE, schedule: paidStamp })
+    expect(JSON.stringify(tasks)).not.toContain('tok-alice')
+  } finally { grantActive = true; await handle.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+it('keeps only multi-account JSON operations on the relay', async () => {
+  const { accountJsonRoute, accountWorkspaceRoute } = await import('../../tangu-agent/src/contracts/accountRoutes')
+  expect(accountWorkspaceRoute('GET', '/agent/workspace/download')).toBe(true)
+  expect(accountWorkspaceRoute('POST', '/agent/workspace/upload')).toBe(true)
+  expect(accountWorkspaceRoute('GET', '/agent/workspace/upload')).toBe(false)
+  expect(accountWorkspaceRoute('POST', '/agent/workspace/delete/extra')).toBe(false)
+  for (const [verb, route] of [
+    ['POST', 'sessions'], ['PATCH', 'sessions/demo'], ['PUT', 'sessions/sample/config'],
+    ['POST', 'agents'], ['PATCH', 'agents/reader'], ['PUT', 'agents/reader/memory'],
+    ['GET', 'agents/reader/memory'], ['GET', 'approvals/pending'],
+  ] as const) expect(accountJsonRoute(verb, '/agent/' + route)).toBe(true)
+  for (const [verb, route] of [
+    ['DELETE', 'agents/reader'], ['POST', 'workspace/upload'], ['GET', 'workspace/download'],
+    ['POST', 'special/automation/kick'], ['GET', 'plugins'], ['POST', 'models'],
+  ] as const) expect(accountJsonRoute(verb, '/agent/' + route)).toBe(false)
 })

@@ -19,7 +19,7 @@ export const tanguProbeAvailable = (): boolean => PRODUCT.nativeFeatures === und
  * tangu package. Muse needs a local engine. Ordinary Web/mobile also have a client inbox for cloud letters;
  * a cloud-only Unit still has no inbox transport. */
 const tanguLocalFace = (space: 'inbox' | 'muse'): boolean => nativeFeatureEnabled(PRODUCT, 'tangu', PRODUCT.spaces.includes(space))
-export const inboxAvailable = (): boolean => tanguLocalFace('inbox') && (!!window.tangu?.backendStatus || usesClientInbox())
+export const inboxAvailable = (): boolean => tanguLocalFace('inbox') && (!!window.tangu?.backendStatus || !!window.tangu?.engineInbox || usesClientInbox())
 export const desktopActivityAvailable = (): boolean => typeof window !== 'undefined' && !!window.tangu?.backendStatus
   && !window.tangu.mobile && !window.tangu.unitPage && window.navigator.userAgent.includes('Electron/') && inboxAvailable()
 export const museAvailable = (): boolean => tanguLocalFace('muse') && !!window.tangu?.backendStatus

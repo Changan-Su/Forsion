@@ -85,7 +85,7 @@ import { defineMessages, hostListSource, isPluginText, pluginText } from './plug
 import { checkPluginIcon, pluginIconElement } from './pluginIcon'
 import { pluginListEmpty, setHostListEmpty } from '../../views/hostListEmpty'
 import { createDropIndicator, land as landDrop, landCancel, landWhenMoved } from '@lcl/engine/dropIndicator'
-import { openObject, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
+import { openPanel, openObject, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
@@ -230,10 +230,10 @@ export async function resolveExternalSources(): Promise<ExternalPluginSource[]> 
   const unitPage = (window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__
   if (unitPage) {
     const token = (window as unknown as { __FORSION_UNIT_TOKEN__?: string }).__FORSION_UNIT_TOKEN__
-    const member = (unitPage as { member?: { plugins: ExternalPluginSource[] } }).member
-    const r = member ? null : await fetch(new URL('unit/plugins', document.baseURI), { headers: unitAuthHeader(token) })
+    const inventory = (unitPage as { inventory?: { plugins: ExternalPluginSource[] } }).inventory
+    const r = inventory ? null : await fetch(new URL('unit/plugins', document.baseURI), { headers: unitAuthHeader(token) })
     if (r && !r.ok) throw new Error(`unit plugins HTTP ${r.status}`)
-    const j = (r ? await r.json() : member) as { plugins?: ExternalPluginSource[] }
+    const j = (r ? await r.json() : inventory) as { plugins?: ExternalPluginSource[] }
     const { APP_VERSION } = await import('../../changelog')
     // CHANGELOG 顶部允许是 `Unreleased`，兼容门禁只能消费已解析的正式版本。
     // Unit meta 与实际运行包同源，优先采用；桥缺位时才回退 CHANGELOG 真源。
@@ -3414,6 +3414,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   }
                 }
               },
+              // Full-page Luoshu transitions use the same host liquid surface as the ribbon.
+              openFeedSurface: (source: HTMLElement, panel: HTMLElement) =>
+                ctxAlive() && source.isConnected && panel.isConnected ? openPanel(source, panel) : undefined,
               localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
             } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,

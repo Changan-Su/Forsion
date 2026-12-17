@@ -18,6 +18,7 @@ import { suggestDelegateName } from '../contracts/agentNames.js';
  * (claude-code/codex,复用 src/engines 的 ACP 管理器)。借 DSH 的 subagent-provider 思路,但不新建
  * 注册表——engines 管理器本来就是「一 run 一进程」的 provider 目录,这里只是把它接到子代理位上。
  */
+import { claimSessionForCurrentAccount, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { createDelegateTranscript, delegateHandle, openDelegateTurn } from './delegateTranscript.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_NOTICE, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -353,6 +354,13 @@ export function subAgentThinkingLevel(agentLevel?: string, parentLevel?: string)
 
 export async function runSubAgent(p: SubAgentParams): Promise<string> {
   const { parentCtx } = p;
+  if (isMultiAccount()) {
+    if (!parentCtx.sessionId || !parentCtx.runId || parentCtx.userId !== requireAccountId('delegate') ||
+        !claimSessionForCurrentAccount(parentCtx.sessionId)) throw new Error('Account parent unavailable');
+    if (p.engineId || p.grantTools?.length || parentCtx.subAgentDepth) {
+      throw new Error('External engines, management grants and recursive delegation are not available for account delegates');
+    }
+  }
   // engine × grantTools 在**入口**就拒(不只靠 delegate):直调本函数带上授予名,静默丢掉等于让调用方以为授出去了(Codex 09-15)。
   if (p.engineId && p.grantTools?.length) {
     throw new Error(`grantTools does not apply to engine delegation ('${p.engineId}' runs its own tools and never sees ${p.grantTools.join(', ')})`);
@@ -368,8 +376,10 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // 无 def 但带 instructions → 主 agent「自建」的临时子代理:用内联指令当人设(无文件夹 → 不写记忆日志)。
   const def = p.agentSlug ? await getAgentForRun(p.agentSlug).catch(() => null) : null; // 分身点名自己:人设同主循环从本体现读
   // 跑在外部引擎上的 Agent(11-14):这里是 Tangu 的子代理循环,载入它的人设替它干活就是悄悄换了 harness。委派给它还没接(多 Agent 那一步),明确拒。
+  if (isMultiAccount() && p.agentSlug && !def) throw new Error('Account agent unavailable');
   const defEngine = agentEngineOf(def);
   if (defEngine) throw new Error(agentEngineHereError(defEngine));
+  if (!claimSessionForCurrentAccount(subId)) throw new Error('Delegate session unavailable');
   const persona = def
     ? [def.systemPrompt, def.soul, def.name?.trim() ? agentIdentitySection({ name: def.name.trim(), description: String(def.description || '').trim() }) : '']
       .map((s) => String(s || '').trim()).filter(Boolean).map((s) => textForThisDevice(s, runTagContext(!!deps().profile.capabilities.hostExec))).join('\n\n') // 别台的段落折成一行(11-06)

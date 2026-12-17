@@ -57,6 +57,8 @@ export function parseSharedUnit(raw: unknown): SharedUnit | null {
   if (!title) return null
   const roleLabel = label(s.roleLabel, 60)
   if (!roleLabel) return null
+  // Resolve only against the client's cloud API. Rows never select a host or pass credentials.
+  if (s.workspacePath !== undefined && s.workspacePath !== '/units/' + id + '/open?member=1') return null
   const enter = s.enter
   if (enter !== 'frame' && enter !== 'none') return null
   // 能进的行必须带地址(真正的校验在主进程:validateSharedWebUrl)。不能进的行即使带了地址也原样留着 ——
@@ -73,8 +75,9 @@ export function parseSharedUnit(raw: unknown): SharedUnit | null {
     icon: typeof r.icon === 'string' && r.icon ? r.icon.slice(0, 8) : null,
     online: r.online === true,
     ...(r.sleeping === true ? { sleeping: true } : {}),
-    shared: { group: { id: groupId, title }, roleLabel, enter, ...(open && enter === 'none' ? { open } : {}) },
-    ...(webUrl ? { webUrl } : {}),
+    shared: { group: { id: groupId, title }, roleLabel,
+      ...(s.workspacePath ? { enter: 'none' as const, workspacePath: s.workspacePath } : { enter, ...(open && enter === 'none' ? { open } : {}) }) },
+    ...(!s.workspacePath && webUrl ? { webUrl } : {}),
   }
 }
 

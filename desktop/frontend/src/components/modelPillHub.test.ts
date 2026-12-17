@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NATIVE_MENU_MAX_ITEMS, installNativeSheetPresenter, type NativeSheetPayload } from '@lcl/engine'
 import { setLocaleGlobal } from '../i18n'
+import { installModelPickerPresenter, type ModelPickerRequest } from './modelPickerHost'
 import { ModelPill, type ModelPillGroup } from './ModelPill'
 
 const model = (id: string, name: string) => ({ id, name, provider: 'test', source: 'direct' as const })
@@ -49,6 +50,69 @@ describe('model key as one native menu (phone)', () => {
     expect(rows()[0].search).toBeTruthy()
     expect(el.querySelector('.composer-menu--model')).toBeNull() // the web menu stays shut
     expect(el.querySelector('.model-pill-btn svg.lucide-bot')).toBeNull()
+  })
+  it('keeps hosted routing IDs for selection and shows only valid rates, first, in the sheet', async () => {
+    const id = 'pr-' + 'a'.repeat(64)
+    const hosted = { id, name: 'Hosted', source: 'forsion' as const, description: `external · ${id}` }
+    const fn = await mount({ groups: [{ label: 'Test', options: [
+      { ...hosted, multiplier: 0.3 },
+      { ...hosted, id: 'tagged', multiplier: 2, tags: [{ text: 'new', color: 'blue' }] },
+      { ...hosted, id: 'zero', multiplier: 0 },
+      { ...hosted, id: 'missing' },
+      { ...hosted, id: 'negative', multiplier: -1 },
+      { ...hosted, id: 'invalid', multiplier: NaN },
+      { ...model('a', 'Direct'), description: 'Custom connection', multiplier: 3 },
+    ] }] })
+    answer = { id: 'model:0:0' }
+    await tap()
+    const choices = rows()[0].children!.flatMap(s => s.items)
+    expect(choices[0].searchText).toBe(id)
+    expect(choices.map(m => m.detail)).toEqual(['0.30x', '2.00x · new', '0.00x', undefined, undefined, undefined, 'Custom connection'])
+    expect(fn.onSelect).toHaveBeenCalledWith(id)
+  })
+  it('distinguishes unnamed entries without showing routing keys in the button or menu', async () => {
+    const id = 'pr-' + 'b'.repeat(64)
+    const hosted = { id, name: id, source: 'forsion' as const, multiplier: 0.2 }
+    const fn = await mount({ modelId: id, groups: [{ label: 'Test', options: [
+      hosted, { ...hosted, id: 'missing', name: '  ' }, { ...hosted, id: 'gpt-6', name: 'gpt-6' },
+    ] }] })
+    expect(el.querySelector('.model-pill-btn')?.getAttribute('aria-label')).toContain('未命名模型 1')
+    answer = { id: 'model:0:1' }
+    await tap()
+    expect(rows()[0].detail).toBe('未命名模型 1')
+    const items = rows()[0].children!.flatMap(s => s.items)
+    expect(items.map(m => m.label)).toEqual(['未命名模型 1', '未命名模型 2', 'gpt-6'])
+    expect(items[0]).toMatchObject({ searchText: id, detail: '0.20x' })
+    expect(fn.onSelect).toHaveBeenCalledWith('missing')
+  })
+  it('omits direct diagnostics but preserves the channel in custom groups and the full key for selection', async () => {
+    const code = 'pr-' + 'c'.repeat(48)
+    const direct = { ...model('test/my-model', 'my-model'), description: 'test · test/my-model' }
+    const fn = await mount({ groups: [
+      { label: 'test', options: [direct, model('test/' + code, code)] },
+      { label: 'Favorites', options: [{ ...model('test/b', 'B'), description: 'test · test/b' }] },
+    ] })
+    answer = { id: 'model:0:0' }
+    await tap()
+    const items = rows()[0].children!.flatMap(s => s.items)
+    expect(items.map(m => m.label)).toEqual(['my-model', code, 'B'])
+    expect(items.map(m => m.detail)).toEqual([undefined, undefined, 'test'])
+    expect(items[0].searchText).toBe(direct.id)
+    expect(fn.onSelect).toHaveBeenCalledWith(direct.id)
+  })
+  it('keeps the hosted rate separate and returns the model ID through the dedicated fallback picker', async () => {
+    const hosted = { id: 'pr-test', name: 'Hosted', source: 'forsion' as const, description: 'external · pr-test', multiplier: 1.2 }
+    const present = vi.fn(async (_request: ModelPickerRequest) => ({ model: hosted.id }))
+    const dispose = installModelPickerPresenter(present)
+    try {
+      const fn = await mount({ groups: [{ label: 'Test', options: [model('a', 'Direct'), hosted] }], onThinkingChange: undefined })
+      answer = 'refuse'
+      await tap()
+      const choice = present.mock.calls[0][0].fields[0].groups[0].options[1]
+      expect(choice).toMatchObject({ value: hosted.id, label: hosted.name, badge: '1.20x' })
+      expect(choice.detail).toBeUndefined()
+      expect(fn.onSelect).toHaveBeenCalledWith(hosted.id)
+    } finally { dispose() }
   })
   it('a pick goes to the same callbacks as the picker; the caller\'s row runs its own handler', async () => {
     const fn = await mount()

@@ -11,7 +11,7 @@ export type TanguPage = 'agents' | 'automation' | 'artificial' | 'coding' | 'ima
  *  加上内置插件开关(builtins/index 的 readFlag 口径:没存过 = 开)。 */
 const tanguHere = (): boolean => !isDelegatedAdmin() && nativeFeatureEnabled(PRODUCT, 'tangu')
 export const automationInTangu = (): boolean =>
-  tanguHere() && nativeFeatureEnabled(PRODUCT, 'automation') && !!window.tangu?.backendStatus
+  tanguHere() && nativeFeatureEnabled(PRODUCT, 'automation') && (!!window.tangu?.backendStatus || !!window.tangu?.automationActions)
 export const artificialHostAvailable = (): boolean =>
   PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('artificial') && !!window.tangu?.productsList
 const artificialSwitchOn = (): boolean => { try { return localStorage.getItem('builtin.artificial.enabled') !== '0' } catch { return true } }

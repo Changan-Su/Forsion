@@ -1,3 +1,5 @@
+import type { UnitMarketRelease } from '../../desktop/frontend/src/types'
+import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWebServices'
 /**
  * Unit 的网页投射:设备使用配对身份与远端文件桥;服务端投射使用既有 Account 的
  * tab 会话,按已安装插件声明装配云服务。两种形态共用 desktop renderer。
@@ -15,16 +17,20 @@ import { IPC } from '@amadeus-shared/ipc'
 import { memberDataAccess } from '../../desktop/shared/memberData'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
+import type { PluginAccount } from '../../desktop/frontend/src/amadeus/plugins/types'
+
 interface MemberPage {
   data?: boolean
   notes?: boolean
   readOnly?: boolean
   engineAvailable?: boolean
+  scheduler?: boolean
+  modelAutomation?: boolean
+  releases?: boolean
   userId: string
-  account: { status: () => Promise<unknown>; request: (path: string, init?: RequestInit) => Promise<Response> }
-  spaces: unknown[]
+  account: PluginAccount
 }
-interface UnitMeta { member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
+interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; accountTasks?: boolean; modelAutomation?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
 const base = (): URL => new URL('.', document.baseURI)
 
@@ -151,7 +157,7 @@ export async function installUnitShim(): Promise<boolean> {
   if (member) {
     if (meta.projection !== 'public' || meta.account || meta.visitorEngine || meta.capabilities ||
         !/^[a-z0-9_-]{1,128}$/.test(meta.instanceId) || !/^[a-z0-9_-]{1,64}$/.test(member.userId) ||
-        !Array.isArray(member.spaces) || !member.account?.request) throw new Error('Invalid member page')
+        !Array.isArray(meta.inventory?.spaces) || !member.account?.request) throw new Error('Invalid member page')
     const scope = 'member:' + meta.instanceId + ':' + member.userId
     if (!installScopedStorage(scope + ':')) throw new Error('Member storage unavailable')
     // The initial viewport script ran before the member storage boundary was installed.
@@ -395,10 +401,19 @@ export async function installUnitShim(): Promise<boolean> {
   }
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
+  const account = member?.account ?? visitor?.capability
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
+  const services = meta.services
   w.tangu = {
     /** 设备页标志:共享层据此知道「这是别的设备曝出来的面」(插件清单走 unit/plugins)。 */
     unitPage: true,
+    ...(member?.releases && !member.readOnly && services?.market ? {
+      unitMarketReleases: () => operation('market.releases', []) as Promise<UnitMarketRelease[]>,
+      unitMarketApply: (r: UnitMarketRelease) => operation('market.apply',
+        [r.item, r.plugin, r.version, r.releaseId, r.previous]) as Promise<{ ok: boolean }>,
+    } : {}),
+    ...((member?.scheduler || (visitorEngineReady && meta.accountTasks === true)) ? { engineInbox: true, automationActions: member?.readOnly ? [] :
+      (member ?? meta).modelAutomation ? ['notify', 'agent_run'] : ['notify'] } : {}),
     /** 服务器 Unit 的网页主入口(不是看别的设备):页面账号 = 来访者本人,Extend 的账号 / 商店页据此放行。 */
     ...(published ? { unitPublicEntry: true } : {}),
     /** 远端身份:unitWeb 给本页的 /engine 请求盖 x-forsion-remote(工作区主人的本地投影除外,那是直通)。
@@ -411,13 +426,16 @@ export async function installUnitShim(): Promise<boolean> {
     initialConfig: mergedConfig(),
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。
     // marketList 在这里只当商店入口(rb-market / open-market)的门控键,恒空。
-    ...(storePages ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
-    ...(member ? { account: member.account } : {}),
+    ...(storePages && !services?.market ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
+    ...(account ? {
+      account,
+      ...(typeof account.login === 'function' && typeof account.logout === 'function' ? {
+        forsionLogin: account.login,
+        forsionLogout: async () => { await account.logout(); return { ok: true } },
+      } : {}),
+      onAuthChanged: account.subscribe,
+    } : {}),
     ...(visitor ? {
-      account: visitor.capability,
-      forsionLogin: visitor.login,
-      forsionLogout: async () => { await visitor.account.logout(); return { ok: true } },
-      onAuthChanged: visitor.capability.subscribe,
       onAuthWillChange: visitor.onAuthWillChange,
       // Public Unit directory of this operator (account panel). Fixed read-only path, like accountQuota.
       ...(published ? { unitWebEntries: async () => {
@@ -476,7 +494,8 @@ export async function installUnitShim(): Promise<boolean> {
       } catch { remotePrefs = { ...remotePrefs, ...patch } } // 掉线:本地先并,下次 getConfig 对齐
       return liveConfig()
     },
-    authStatus: member?.account.status || visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    authStatus: account?.status || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    ...(published && account && services ? unitWebServices(unitJsonReader(account), services) : {}),
     ...visitor?.accountPresentation,
     ...(!published && !delegated ? {
     // 直连 provider 元数据(对方已剥 apiKey/baseUrl):模型选择器据此认出直连模型 ——
@@ -521,7 +540,7 @@ export async function installUnitShim(): Promise<boolean> {
     // Space 配方(只读):loadUserSpaces 按本方法存在性门控 —— 缺了它插件 Space 全不装,
     // Ribbon 上一个插件图标都没有(2026-08-24 实测)。spacesSave/Delete 刻意不给:设备页不写对方布局。
     ...(delegated ? {} : { spacesList: async () => {
-      if (member) return structuredClone(member.spaces)
+      if (meta.inventory) return structuredClone(meta.inventory.spaces)
       const r = await fetch(new URL('unit/spaces', base()), {
         headers: authHeaders(),
       })

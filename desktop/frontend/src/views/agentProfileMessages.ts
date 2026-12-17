@@ -28,6 +28,7 @@ registerMessages({
   'super.status.paused': { zh: '研究已暂停', en: 'Research paused' },
   'super.status.off': { zh: '已关闭', en: 'Off' },
   'super.status.quiet': { zh: '休息时段', en: 'Quiet hours' },
+  'super.channelResume': { zh: '后台模型通道冷却中，{at} 后可重试。', en: 'Background model channel cooling down. Retry after {at}.' },
   'super.status.hold': { zh: '模型冷却中', en: 'Model cooling down' },
   'super.status.request': { zh: '等待用量回执', en: 'Awaiting receipt' },
   'super.status.waiting': { zh: '等待下一轮', en: 'Between turns' },
