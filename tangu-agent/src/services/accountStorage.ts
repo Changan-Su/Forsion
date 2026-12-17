@@ -119,7 +119,7 @@ export async function assertAccountStorage(id: string, incoming = 0): Promise<vo
 export async function assertAccountWrite(id: string, incoming = 0): Promise<void> {
   if (!isMultiAccount()) return;
   await assertAccountStorage(id, incoming);
-  if (!(await newAccountsAllowed())) {
+  if (!(await newAccountsAllowed(incoming))) {
     throw new StorageLimitError('This engine is out of space. Delete files or conversations to continue.', 'ENGINE_STORAGE_FULL');
   }
   markAccountUsageDirty(id);
@@ -127,7 +127,7 @@ export async function assertAccountWrite(id: string, incoming = 0): Promise<void
 
 let lastClosedWarn = 0;
 /** 还接不接新账号:全部账号合计没到总量上限。量不出 → 不接(并告警)。到了上限时每小时最多记一条警告给管理员。 */
-export async function newAccountsAllowed(): Promise<boolean> {
+export async function newAccountsAllowed(incoming = 0): Promise<boolean> {
   const limit = multiAccountLimits().totalStorageGB * 1024 * 1024 * 1024;
   let used: number;
   try {
@@ -136,7 +136,7 @@ export async function newAccountsAllowed(): Promise<boolean> {
     console.warn(`[tangu] multi-account: measuring the total storage failed (${(e as Error)?.message || e}); not accepting new accounts`);
     return false;
   }
-  if (used < limit) return true;
+  if (used < limit) return used + Math.max(0, incoming) <= limit;
   if (Date.now() - lastClosedWarn > 3600_000) {
     lastClosedWarn = Date.now();
     console.warn(`[tangu] multi-account: accounts use ${(used / 1024 ** 3).toFixed(2)} GB of the ${multiAccountLimits().totalStorageGB} GB limit; new accounts are refused until space is freed or the limit is raised`);

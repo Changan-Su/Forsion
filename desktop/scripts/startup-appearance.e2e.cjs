@@ -86,7 +86,7 @@ async function main() {
     const sceneFrame = settings.frameLocator('.startup-appearance-preview iframe')
     await settings.locator('.startup-appearance').screenshot({ path: path.join(OUT, 'crane-settings-zh-light.png'), animations: 'disabled' })
     await settings.getByRole('button', { name: '预览开屏', exact: true }).click()
-    await sceneFrame.locator('#tangu-splash .crane .feather').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)).then(() => true))
+    await sceneFrame.locator('#tangu-splash .crane .feather').evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)).then(() => true))
     await settings.locator('.startup-appearance-preview').screenshot({ path: path.join(OUT, 'crane-preview.png') })
     await settings.getByRole('button', { name: '关闭预览', exact: true }).click()
     await settings.selectOption('#startup-splash', 'treeShadow')

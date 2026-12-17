@@ -433,7 +433,7 @@ async function main(): Promise<void> {
       await page.locator('.cmd-item').filter({ hasText: '反馈' }).first().click()
       await page.locator('.feedback-modal').waitFor()
       check('⑧ 命令面板的「反馈」打开反馈页', true)
-      await page.locator('.feedback-head .icon-btn').click()
+      await page.locator('.floating-panel-window:has(.feedback-modal) .floating-panel-chrome .icon-btn').click()
       await page.locator('.feedback-modal').waitFor({ state: 'detached' })
 
       // 输入框的 /feedback:这份夹具带不带聊天视图看产品配置,有输入框才测
@@ -445,7 +445,7 @@ async function main(): Promise<void> {
         await page.locator('.feedback-modal').waitFor()
         const prefilled = await page.locator('#feedback-description').inputValue()
         check('⑧ 输入框 /feedback 打开反馈页并带上描述', prefilled === '斜杠带来的描述', prefilled)
-        await page.locator('.feedback-head .icon-btn').click()
+        await page.locator('.floating-panel-window:has(.feedback-modal) .floating-panel-chrome .icon-btn').click()
         await page.locator('.feedback-modal').waitFor({ state: 'detached' })
       } else console.log('INFO  这份夹具没有聊天输入框(产品配置没开 Tangu):/feedback 由另一条台架测')
     }

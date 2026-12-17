@@ -1,3 +1,4 @@
+import { settle } from './superBudget.js';
 import { prepareHomeTurn, publishHomeTurn, homeInstruction, boardInstruction } from './homeMaintenance.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
 import { statSync } from 'node:fs';
@@ -7,6 +8,7 @@ import { channelKeyOf, withChannelSlot } from '../llm/channelGate.js';
 import { userInvokedOnly } from '../skills/invocation.js';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
+import { admissionPass, unchanged } from './superQuota.js';
 import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 import { projectEvents, readProject } from './superProject.js';
 import { MASKING_BLOCKED, MASKING_FAILED } from '../llm/outboundMask.js';
@@ -24,6 +26,7 @@ import {
   coolChannel,
   logFailure,
   naturalPlan,
+  requestGuardMs,
   digest,
   state,
   valid,
@@ -33,6 +36,7 @@ import {
   usage,
   visible,
   statePath,
+  participatesInSuper,
   type State,
   type Lane,
 } from './superAgent.js';
@@ -249,6 +253,24 @@ export function cancelSuper(slug?: string) {
   if (slug && slug !== activeSlug) return;
   active?.abort();
 }
+function channelBucket(channel: string) {
+  return createHash('sha256').update(channel).digest('hex');
+}
+
+export function usableLocalRoute({ model, baseUrl }: import('../core/types.js').ResolvedModel) {
+  return !!model[DIRECT_MARK] && localEndpoint(baseUrl) &&
+    ['', 'openai', 'openai-compatible', 'openai-chat', 'openai-completions'].includes(String(model[PROTOCOL_MARK] || ''));
+}
+
+export async function backgroundBucket(explicit: string, localOnly: boolean) {
+  const id = localOnly ? explicit : await resolveBackgroundModelId(explicit);
+  if (!id) return;
+  const route = await deps().brain.llm.resolveModelAndKey(id);
+  if (localOnly && !usableLocalRoute(route)) return;
+  const { model, baseUrl, apiKey } = route;
+  return channelBucket(channelKeyOf(model, baseUrl, apiKey, id));
+}
+
 export async function runSuper(
   userId: string,
   measured: () => Promise<{ billable: number; gross: number }>,
@@ -271,14 +293,7 @@ export async function runSuper(
         !a.disabled &&
         !a.engine &&
         !a.standInOf &&
-        s.profiles[a.slug]?.enabled &&
-        (a.slug !== 'muse' ||
-          (cfg.enabled &&
-            (s.profiles.muse.social ||
-              s.profiles.muse.share ||
-              s.profiles.muse.reading ||
-              s.profiles.muse.project ||
-              s.profiles.muse.focus))),
+        participatesInSuper(s, a.slug, cfg.enabled),
     );
     const names = eligible.map((a) => a.slug);
     const now = Date.now();
@@ -333,6 +348,7 @@ export async function runSuper(
     }
     if (!due.length) return;
     const spent = await measured();
+    const admit = admissionPass(ac.signal);
     for (const { slug, lane } of due) {
       activeSlug = slug;
       const p = s.profiles[slug];
@@ -407,16 +423,7 @@ export async function runSuper(
       const llm = deps().brain.llm;
       const resolution = await llm.resolveModelAndKey(modelId).catch(() => undefined);
       if (!check()) continue;
-      if (
-        p.localOnly &&
-        (!resolution ||
-          modelId !== p.model ||
-          !resolution.model[DIRECT_MARK] ||
-          !localEndpoint(resolution.baseUrl) ||
-          !['', 'openai', 'openai-compatible', 'openai-chat', 'openai-completions'].includes(
-            String(resolution.model[PROTOCOL_MARK] || ''),
-          ))
-      ) {
+      if (p.localOnly && (!resolution || modelId !== p.model || !usableLocalRoute(resolution))) {
         if (s.minds[slug]?.skip !== 'route')
           state((cur) => {
             if (cur.profiles[slug]?.localOnly && cur.profiles[slug].model === p.model)
@@ -427,8 +434,9 @@ export async function runSuper(
       if (!resolution) continue;
       const { model, apiKey, apiModelId, baseUrl } = resolution;
       const channel = channelKeyOf(model, baseUrl, apiKey, modelId);
-      const bucket = createHash('sha256').update(channel).digest('hex');
+      const bucket = channelBucket(channel);
       if ((s.cooldowns?.[bucket] ?? 0) > now) continue;
+      if (!(await admit(s, slug, model)) || !check()) continue;
       let observation: Observation | undefined;
       const board = !socialInput && !thread && !publicTurn && !finding ? prepareHomeTurn(slug,file) : undefined;
       let system = event
@@ -514,8 +522,9 @@ export async function runSuper(
       state((cur) => {
         if (
           !check() ||
+          !unchanged(s, cur, slug) ||
           (cur.cooldowns?.[bucket] ?? 0) > now ||
-          naturalPlan(cur, group, now - 90000).occupied ||
+          naturalPlan(cur, group, now - requestGuardMs).occupied ||
           (repeat && (cur.minds[slug]?.goal?.id !== goal?.id || (repeatAt(cur, slug) ?? Infinity) > now)) ||
           !choose(cur, names, now, projectEvents(cur, names, vault, Date.now(), true)).some(
             (row) => row.slug === slug && row.lane === lane,
@@ -555,12 +564,11 @@ export async function runSuper(
                     ? 'feed'
                     : lane;
         }
-        const m = cur.minds[slug];
-        if (m) {
-          m.skip = id ? undefined : 'budget';
-          delete m.holdUntil;
-          delete m.retryAfter;
-        }
+        const m = (cur.minds[slug] ??= mind(cur, slug));
+        m.skip = id ? undefined : 'budget';
+        m.denied = id ? undefined : { lane, estimate };
+        delete m.holdUntil;
+        delete m.retryAfter;
         if (reading && id && m?.goal?.id === reading.id) {
           m.goal.phase = 'reading';
           m.goal.checkedAt = now;
@@ -570,6 +578,7 @@ export async function runSuper(
       const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(60000)]);
       let submitted = false;
       let deferred = false;
+      let policyDeferred = false;
       let projectText = '';
       const submit = async () => {
         if (event) {
@@ -666,9 +675,17 @@ export async function runSuper(
           )
             return;
           const currentRoute = await llm.resolveModelAndKey(modelId);
+          // Web research or a queued channel may have outlived the initial reading.
+          if (signal.aborted) return;
+          if (!(await admit(s, slug, currentRoute.model, true))) {
+            policyDeferred = true;
+            return;
+          }
           const fresh = loadSpecialAgentsConfig().muse;
           const latest = state();
           if (
+            !unchanged(s, latest, slug) ||
+            currentRoute.model.id !== model.id ||
             fresh.maxTokensPerWindow !== cfg.maxTokensPerWindow ||
             fresh.tokenBudgetWindowHours !== cfg.tokenBudgetWindowHours ||
             fresh.enabled !== cfg.enabled ||
@@ -728,13 +745,7 @@ export async function runSuper(
             state((cur) => {
               const row = cur.charges.find((c) => c.id === id);
               const hold = logFailure(row, error, Date.now() - now);
-              if (row && partial?.prompt_tokens) {
-                row.pending = false;
-                row.gross = partial.prompt_tokens;
-                row.cached = partial.cached_tokens || 0;
-                row.output = partial.completion_tokens || 0;
-                row.tokens = Math.max(0, row.gross - (row.cached || 0)) + (row.output || 0);
-              }
+              if (row) settle(cur, row.id, partial, true);
               const m = cur.minds[slug];
               if (hold && m && cur.identities?.[slug] === s.identities?.[slug]) {
                 m.skip = hold;
@@ -760,7 +771,16 @@ export async function runSuper(
           if (submitted) return;
           state((cur) => {
             cur.charges = cur.charges.filter((c) => c.id !== id);
-            const working = cur.minds[slug]?.goal;
+            const held = cur.minds[slug];
+            const working = held?.goal;
+            // A channel wait can end without a submission. The reservation
+            // consumed no turn. Preserve queued work unless the owner edited it.
+            if (deferred && held?.last === now && !held.continuation &&
+                cur.identities?.[slug] === s.identities?.[slug] &&
+                JSON.stringify(cur.profiles[slug]) === JSON.stringify(p) &&
+                working?.id === s.minds[slug]?.goal?.id && working?.phase !== 'stopped' && working?.phase !== 'paused') {
+              held.continuation = s.minds[slug]?.continuation;
+            }
             if (reading && working?.id === reading.id && working.phase === 'reading') {
               if (deferred) {
                 working.phase = 'queued';
@@ -776,7 +796,7 @@ export async function runSuper(
             const m = cur.minds[slug];
             if (m?.last === now) {
               m.last = mind(s, slug).last;
-              m.next = now + 15 * 60000;
+              m.next = policyDeferred ? mind(s, slug).next : now + 15 * 60000;
             }
           }, file);
         });
@@ -798,14 +818,7 @@ export async function runSuper(
       state((cur) => {
         const charge = cur.charges.find((c) => c.id === id);
         if (!charge) return;
-        if (u?.prompt_tokens) {
-          charge.pending = false;
-          charge.elapsedMs = Date.now() - now;
-          charge.cached = u.cached_tokens || 0;
-          charge.output = u.completion_tokens || 0;
-          charge.gross = u.prompt_tokens;
-          charge.tokens = Math.max(0, u.prompt_tokens - (u.cached_tokens || 0)) + (u.completion_tokens || 0);
-        }
+        settle(cur, charge.id, u);
         if (
           !check() ||
           (slug === 'muse' && !loadSpecialAgentsConfig().muse.enabled) ||

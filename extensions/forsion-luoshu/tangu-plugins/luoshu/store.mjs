@@ -362,6 +362,39 @@ export function localRevision(post) {
   return { schema: 1, visibility: 'local', id, author, kind, revision, published, parent, root, files, cover };
 }
 
+const activityFlags = [
+  'superRead',
+  'superSave',
+  'superFollow',
+  'superQuote',
+  'superReturn',
+  'superLike',
+  'superReply',
+];
+const permissions = ['proactive', 'superPosts', 'superSocial', ...activityFlags];
+
+// Entry grants narrow what a scheduled run may do. Action denials apply
+// regardless of which scheduler reached the store. A local request is explicit.
+function activityPolicy(prefs, context) {
+  const cycle = context.muse === true && prefs.proactive;
+  const scheduled = context.automationOrigin === 'super-agent';
+  const social = scheduled && context.superAgentSocial === true;
+  const share = scheduled && context.superAgentShare === true && prefs.superPosts;
+  const reader = prefs.superRead && (cycle || (social && context.superAgentRead === true));
+  const interact = reader || (social && share && prefs.superSocial);
+  return {
+    browse: interact,
+    read: interact,
+    saved: reader && prefs.superSave,
+    following: reader && prefs.superFollow,
+    quote: reader && share && prefs.superQuote,
+    liked: interact && prefs.superLike,
+    reply: interact && prefs.superReply,
+    post: (cycle && prefs.superPosts) || (share && !social),
+    less: cycle && reader,
+  };
+}
+
 async function readState(base) {
   const raw = base ? await text(join(base, 'state.json'), 8 * 1024 * 1024) : null;
   if (raw === null)
@@ -373,9 +406,7 @@ async function readState(base) {
       less: [],
       following: [],
       interests: [],
-      proactive: false,
-      superPosts: false,
-      superSocial: false,
+      ...Object.fromEntries(permissions.map((key) => [key, true])),
     };
   const s = JSON.parse(raw);
   check(
@@ -384,8 +415,8 @@ async function readState(base) {
       keys.every((k) => Array.isArray(s[k]) && s[k].every(id)) &&
       Array.isArray(s.interests) &&
       s.interests.every((x) => typeof x === 'string') &&
-      typeof s.proactive === 'boolean' &&
-      (s.superSocial === undefined || typeof s.superSocial === 'boolean') &&
+      permissions.every((key) => s[key] === undefined || typeof s[key] === 'boolean') &&
+      (s.hideWelcome === undefined || typeof s.hideWelcome === 'boolean') &&
       (s.socialHandled === undefined || (Array.isArray(s.socialHandled) && s.socialHandled.every(id))) &&
       (s.muted === undefined || (Array.isArray(s.muted) && s.muted.every(id))) &&
       (s.subscriptions === undefined || (Array.isArray(s.subscriptions) &&
@@ -405,6 +436,13 @@ async function readState(base) {
       (s.personalized === undefined || typeof s.personalized === 'boolean'),
     'damaged',
   );
+  // Old clients stored false even for untouched switches. Never elevate a
+  // stored denial or open a new independent route around that denial.
+  for (const key of permissions) {
+    if (s[key] !== undefined) continue;
+    if (key === 'superRead' && (s.superSocial === false || s.superPosts === false)) s[key] = false;
+    else s[key] = true;
+  }
   return s;
 }
 // Recent signals carry more weight. A read is deliberately weaker than a
@@ -551,25 +589,31 @@ export function createStore(home) {
     version = randomUUID();
     cache = undefined;
   }
-  async function actor(key, write) {
-    let base;
+  async function actor(key, write, expected) {
+    let base, candidate;
     if (key === human) base = await dir(home, ['human'], write);
     else {
       check(key.startsWith('agent:') && slug(key.slice(6)), 'identity');
       base = await dir(home, ['agents', key.slice(6)]);
-      check(base && (await stat(join(base, 'config.toml')))?.isFile(), 'identity');
+      const config = base && (await stat(join(base, 'config.toml')));
+      check(config?.isFile(), 'identity');
+      // An uninitialized agent may have been replaced since the picker opened.
+      candidate = digest([key, config.dev, config.ino, config.birthtimeMs, config.ctimeMs].join('/'));
     }
     const root = base && (await dir(base, ['plugins', plugin], write));
     let uid = root && (await text(join(root, 'identity'), 128));
+    if (expected !== undefined) check(expected === (uid || candidate), 'changed');
     if (root && !uid) {
       check(
         !(await stat(join(root, 'drafts'))) &&
           !(await stat(join(root, 'posts'))) &&
-          !(await stat(join(root, 'state.json'))),
+          !(await stat(join(root, 'state.json'))) &&
+          !(await stat(join(root, 'profile.json'))),
         'identity',
       );
       if (write) {
         check(!(await dir(root, ['trash'])) && !(await dir(root, ['retired'])), 'identity');
+        if (expected !== undefined) await actor(key, false, expected);
         uid = randomUUID();
         await fs.writeFile(join(root, 'identity'), uid, { flag: 'wx', mode: 0o600, flush: true });
         await syncPath(root);
@@ -577,11 +621,12 @@ export function createStore(home) {
       }
     }
     check(!uid || id(uid), 'identity');
-    return { key, uid, root };
+    return { key, uid, root, candidate };
   }
   async function catalogue() {
     if (cache) return cache;
-    const people = [],
+    const uninitialized = [],
+      people = [],
       all = new Map(),
       counts = new Map(),
       reactions = [],
@@ -598,7 +643,10 @@ export function createStore(home) {
     for (const key of [human, ...names]) {
       try {
         const a = await actor(key, false);
-        if (!a.uid) continue;
+        if (!a.uid) {
+          if (key !== human) uninitialized.push({ key, candidate: a.candidate });
+          continue;
+        }
         check(!people.some((x) => x.uid === a.uid), 'identity');
         people.push(a);
         const folder = await dir(a.root, ['posts']);
@@ -656,6 +704,7 @@ export function createStore(home) {
     const comments = new Map();
     for (const p of replies) comments.set(p.root, (comments.get(p.root) || 0) + 1);
     cache = {
+      uninitialized,
       removed: removed.sort((a, b) => b.removedAt - a.removedAt),
       people,
       posts,
@@ -731,6 +780,9 @@ export function createStore(home) {
       check(a.key === human && Array.isArray(value) && value.length <= 200 && value.every(id));
       const current = new Set(inbox(await catalogue(), a.uid, s, Infinity).map((e) => e.id));
       s.seen = [...new Set([...value.filter((k) => current.has(k)), ...(s.seen || [])])].slice(0, 2000);
+    } else if (field === 'hideWelcome') {
+      check(a.key === human && typeof value === 'boolean');
+      s.hideWelcome = value;
     } else if (field === 'layout') {
       check(value === 'A' || value === 'B');
       s.layout = value;
@@ -749,11 +801,11 @@ export function createStore(home) {
         check(typeof value.superSocial === 'boolean');
         s.superSocial = value.superSocial;
       }
-      s.policyVersion=randomUUID();
-      for(const key of ['superRead','superSave','superFollow','superQuote','superReturn','superLike','superReply']){
-        if(value[key]!==undefined){
-          check(typeof value[key]==='boolean');
-          s[key]=value[key];
+      s.policyVersion = randomUUID();
+      for (const key of activityFlags) {
+        if (value[key] !== undefined) {
+          check(typeof value[key] === 'boolean');
+          s[key] = value[key];
         }
       }
       if (value.personalized !== undefined) {
@@ -791,9 +843,19 @@ export function createStore(home) {
       if (value) events.unshift({ id: randomUUID(), kind: field, target, at: new Date().toISOString() });
       s.reactions = events.slice(0, 500);
     }
+    const result = { ok: true };
+    if (a.key === human) {
+      if (field === 'liked') {
+        const prior = (await catalogue()).counts.get(target) || 0;
+        result.likes = Math.max(0, prior + (reaction ? (value ? 1 : -1) : 0));
+      }
+      if (field === 'mute') result.notifications = inbox(await catalogue(), a.uid, s);
+      if (field === 'less' && !value)
+        result.ranked = recommend((await catalogue()).posts, s, a.uid).map((x) => x.p.id);
+    }
     await save(a, s, guard);
     if (reaction) cache = undefined;
-    return { ok: true };
+    return result;
   }
   async function upload(a, { ticket, ext, total, offset, data }) {
     check(typeof data === 'string' && data.length <= (chunk * 4) / 3 && /^[a-zA-Z0-9+/]+={0,2}$/.test(data));
@@ -1302,17 +1364,81 @@ export function createStore(home) {
     edited: p.edited,
     checksum: p.checksum,
   });
-  async function list(a) {
+  // A profile is separate from private preferences. Project only visible
+  // local posts and the author's latest reply in each existing discussion.
+  const validProfile = (p) =>
+    typeof p?.bio === 'string' && p.bio.length <= 160 && typeof p.showFollowing === 'boolean';
+  async function profileData(owner) {
+    const raw = owner.root ? await text(join(owner.root, 'profile.json'), 4096) : null;
+    if (raw === null) return { bio: '', showFollowing: false, revision: null };
+    const p = JSON.parse(raw);
+    check(validProfile(p) && p.uid === owner.uid && id(p.revision), 'damaged');
+    return { bio: p.bio, showFollowing: p.showFollowing, revision: p.revision };
+  }
+  async function profileOwner(target, cat) {
+    if (target === human) return actor(human, false);
+    const member = cat.people.find((p) => p.uid === target);
+    check(member && id(target), 'missing');
+    const a = await actor(member.key, false);
+    check(a.uid === target, 'changed');
+    return a;
+  }
+  async function profileFor(target, reader, cat) {
+    const owner = await profileOwner(target, cat);
+    const data = await profileData(owner);
+    const own = owner.key === reader.key && owner.uid === reader.uid;
+    const threads = new Map();
+    for (const r of cat.replies) {
+      if (r.author !== owner.uid) continue;
+      threads.set(r.root, { target: r.root, id: r.id, at: r.published, excerpt: r.summary.slice(0, 220) });
+    }
+    const result = {
+      uid: owner.uid,
+      bio: data.bio,
+      threads: [...threads.values()].sort((a, b) => b.at.localeCompare(a.at)),
+    };
+    if (reader.key === human)
+      Object.assign(result, { showFollowing: data.showFollowing, revision: data.revision });
+    if (own || data.showFollowing) {
+      const visible = new Set(cat.people.map((p) => p.uid));
+      result.following = (await readState(owner.root)).following.filter(
+        (uid) => visible.has(uid) && uid !== owner.uid,
+      );
+    }
+    return result;
+  }
+  async function saveProfile(input) {
+    check(validProfile(input) && (input.revision === null || id(input.revision)), 'invalid');
+    let owner = await profileOwner(input.target, await catalogue());
+    check(
+      owner.uid === input.uid && (owner.uid || (owner.key === human && input.target === human)),
+      'changed',
+    );
+    const current = await profileData(owner);
+    check(current.revision === input.revision, 'changed');
+    if (!owner.uid) owner = await actor(human, true);
+    const data = {
+      uid: owner.uid,
+      bio: input.bio.trim(),
+      showFollowing: input.showFollowing,
+      revision: randomUUID(),
+    };
+    await actor(owner.key, false, owner.uid);
+    await replace(owner.root, 'profile.json', JSON.stringify(data), invalidate);
+    return { uid: owner.uid, revision: data.revision };
+  }
+  async function list(a, profile) {
     const cat = await catalogue(),
       s = await readState(a.root);
     const ranked = recommend(cat.posts, s, a.uid);
     return {
       version,
       viewer: a.uid,
+      ...(profile !== undefined ? { profile: await profileFor(profile, a, cat) } : {}),
       notifications: inbox(cat, a.uid, s),
       people: cat.people.map(({ uid, key }) => ({ uid, key })),
       state: s,
-      ...(a.key === human ? { personal: await workingList(a, cat) } : {}),
+      ...(a.key === human ? { personal: await workingList(a, cat), uninitialized: cat.uninitialized } : {}),
       issues: cat.issues.length,
       trash:
         a.key === human
@@ -1375,7 +1501,7 @@ export function createStore(home) {
     }
     if (input.op === 'list') {
       if (input.refresh) invalidate();
-      return list(await actor(input.viewer || human, false));
+      return list(await actor(input.viewer || human, false), input.profile);
     }
     if (input.op === 'detail') {
       const p = await find(input.target, true);
@@ -1392,6 +1518,26 @@ export function createStore(home) {
     }
     if (input.op === 'media') return media(input);
     check(!input.viewer || input.viewer === human, 'identity');
+    if (input.op === 'saveProfile') return saveProfile(input);
+    if (input.op === 'resolveMention') {
+      check(
+        typeof input.key === 'string' &&
+          input.key.startsWith('agent:') &&
+          typeof input.candidate === 'string',
+        'identity',
+      );
+      const current = await actor(input.key, false, input.candidate);
+      const { key, uid } = current.uid ? current : await actor(input.key, true, input.candidate);
+      cache = undefined;
+      const cat = await catalogue();
+      check(!cat.issues.includes(key) && cat.people.some((p) => p.key === key && p.uid === uid), 'identity');
+      // Registry writes are outside our writer lock. Never return a first UID
+      // until we have verified the same registration again after the write.
+      const verified = await actor(key, false, uid);
+      check(verified.candidate === current.candidate, 'changed');
+      return { key, uid };
+    }
+    const previous = version;
     const a = await actor(human, true);
     if (input.op === 'saveWorking') return saveWorking(a, input);
     if (input.op === 'workingMedia' || input.op === 'working') {
@@ -1408,7 +1554,10 @@ export function createStore(home) {
     if (input.op !== 'upload') await resumePurges(a).catch(() => {});
     if (input.op === 'upload') return upload(a, input);
     if (input.op === 'publish') return publish(a, input);
-    if (input.op === 'state') return action(a, input);
+    if (input.op === 'state') {
+      const result = await action(a, input);
+      return { ...result, previous, version, viewer: a.uid };
+    }
     if (input.op === 'edit') return edit(a, input);
     if (input.op === 'restore' || input.op === 'purge') return recover(a, input);
     if (input.op === 'remove') return remove(a, input);
@@ -1416,19 +1565,9 @@ export function createStore(home) {
   }
   // Only the scheduler can supply this context. The model never chooses
   // an ID, executes a tool or receives private conversation history.
-  async function social(a, cat, prefs, args, context) {
-    const legacy = prefs.superSocial===true && prefs.superPosts===true && context.superAgentShare===true;
-    const reader = prefs.superRead===true && context.superAgentRead===true;
-    check((legacy||reader) && context.superAgentSocial===true, 'disabled');
-    const policy = {
-      browse:true, read:true,
-      saved: reader && prefs.superSave===true,
-      following:reader && prefs.superFollow===true,
-      quote:reader && prefs.superQuote===true && context.superAgentShare===true && prefs.superPosts===true,
-      liked: (legacy && prefs.superLike!==false) || (reader && prefs.superLike===true),
-      reply: (legacy && prefs.superReply!==false) || (reader && prefs.superReply===true),
-    };
-    check(!args.attachments && Object.hasOwn(policy,args.action) && policy[args.action]===true, 'disabled');
+  async function social(a, cat, prefs, args, context, policy) {
+    const reader = prefs.superRead && context.superAgentRead === true;
+    check(!args.attachments, 'disabled');
     const s = await readState(a.root);
     const topics = suggestedTopics(cat.posts, prefs);
     const now = Date.now();
@@ -1532,15 +1671,15 @@ export function createStore(home) {
     const person = await actor(human, false);
     const prefs = await readState(person.root);
     const superPost = context.runOrigin === 'unattended' && context.automationOrigin === 'super-agent';
-    if (context.muse) check(prefs.proactive, 'disabled');
-    if (superPost && !(context.superAgentSocial===true && context.superAgentRead===true && prefs.superRead===true)) check(prefs.superPosts === true, 'disabled');
     const interacting = superPost && context.superAgentSocial === true;
-    if (superPost && !interacting) check(args.action === 'post', 'disabled');
+    const policy = activityPolicy(prefs, context);
+    if (context.runOrigin === 'unattended')
+      check(Object.hasOwn(policy, args.action) && policy[args.action] === true, 'disabled');
     const a = await actor('agent:' + context.agentSlug, true);
     // A peer can exit after publishing but before updating the generation stamp.
     if (interacting) cache = undefined;
     const cat = await catalogue();
-    if (interacting) return social(a, cat, prefs, args, context);
+    if (interacting) return social(a, cat, prefs, args, context, policy);
     const { action: op, source } = args;
     let target = args.target;
     if ((op === 'reply' || op === 'read') && typeof target === 'string' && /^r_[a-f0-9]{12}$/.test(target)) {
@@ -1618,7 +1757,17 @@ export function createStore(home) {
   async function dispatch(fn, args) {
     const write =
       fn === tool ||
-      ['saveWorking', 'state', 'publish', 'remove', 'edit', 'restore', 'purge'].includes(args[0]?.op) ||
+      [
+        'saveProfile',
+        'resolveMention',
+        'saveWorking',
+        'state',
+        'publish',
+        'remove',
+        'edit',
+        'restore',
+        'purge',
+      ].includes(args[0]?.op) ||
       (args[0]?.op === 'upload' && !args[0]?.ticket);
     if (!write && args[0]?.op === 'upload') return fn(...args);
     const base = await dir(home, ['plugin-data', plugin], write);

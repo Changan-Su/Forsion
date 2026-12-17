@@ -536,6 +536,7 @@ const zh: Dict = {
   'automation.fact.nextRun': '下次触发：',
   'automation.fire.btn': '试跑',
   'automation.fire.hint': '立即执行一次动作链（不影响正常触发节奏）',
+  'automation.fire.queued': '已提交给 Agent，请在运行记录中查看结果。',
   'automation.fire.ok': '试跑完成（{status}）',
   'automation.fire.fail': '试跑失败（{status}）',
   'automation.exec.manual': '试跑',
@@ -640,6 +641,8 @@ const zh: Dict = {
   'automation.builder.promptPh': '命中后让它做什么（英文最佳）',
   'automation.builder.cooldown': '冷却（小时）',
   'automation.builder.cooldownHint': '两次触发的最小间隔，单位小时（纯通知/工具链下限 0.25=15 分钟）',
+  'automation.builder.accountCost': '运行 Agent 会按本岛的计费规则消耗模型额度。定时任务在关闭网页后仍会运行，停用后不再触发。',
+  'automation.builder.lastAgent': '每条规则只能运行一次 Agent，请把它放在最后一步。',
   'automation.builder.cooldownAgentHint': '含跑 Agent 步骤，下限 1 小时（无人值守自激护栏）',
   // ── Forsion 商店 ──
   'market.title': '商店',
@@ -2426,6 +2429,7 @@ const en: Dict = {
   'automation.fact.nextRun': 'Next run:',
   'automation.fire.btn': 'Test run',
   'automation.fire.hint': 'Execute the action chain once now (does not affect the normal schedule)',
+  'automation.fire.queued': 'Queued for the agent. Check run history for the result.',
   'automation.fire.ok': 'Test run finished ({status})',
   'automation.fire.fail': 'Test run failed ({status})',
   'automation.exec.manual': 'test',
@@ -2530,6 +2534,8 @@ const en: Dict = {
   'automation.builder.promptPh': 'What should it do when the rule fires (English preferred)',
   'automation.builder.cooldown': 'Cooldown (hours)',
   'automation.builder.cooldownHint': 'Minimum gap between fires, in hours (floor 0.25 = 15 min for pure notify/tool chains)',
+  'automation.builder.accountCost': 'Running an Agent uses model credits under this island’s billing rules. Scheduled runs continue after you close the page until you disable the rule.',
+  'automation.builder.lastAgent': 'A rule can run one Agent as its last step.',
   'automation.builder.cooldownAgentHint': 'Has agent steps — min 1 hour (unattended self-excitation guard)',
   // ── Forsion store ──
   'market.title': 'Store',

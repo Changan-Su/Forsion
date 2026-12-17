@@ -4,6 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
+    'test/homeDashboards.test.ts',
     'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
     'src/services/dbRowMerge.test.ts',
     'test/builtinPersonas.test.ts', 'test/agentAvatarFirstAccess.test.ts', 'test/cloudAgentStore.test.ts',
@@ -17,13 +18,14 @@ const suites = {
     'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
     'src/tools/customHttp.security.test.ts', 'test/publicHttp.security.test.ts',
-    'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts', 'src/standalone/multiAccount.test.ts',
+    'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts', 'src/standalone/multiAccount.test.ts', 'test/accountDelegate.test.ts',
+    'test/multiAccountLeak.tickets.test.ts', 'test/confinedFs.race.test.ts',
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
-    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
+    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
@@ -50,7 +52,7 @@ const suites = {
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
-    'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
+    'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/elementPick.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
@@ -61,7 +63,7 @@ const suites = {
     'electron/legacyCutoverRoots.test.ts', 'electron/legacyCutoverHost.test.ts', 'electron/amadeus/settings.legacyCutover.test.ts',
     'electron/createContentSyncHost.legacyCutover.test.ts', 'electron/legacyRetirementFacts.test.ts',
     'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
-    'frontend/src/components/SettingsModal.sync.test.ts', 'frontend/src/services/syncRunFeedback.test.ts', 'frontend/src/services/syncSetup.test.ts',
+    'frontend/src/components/SettingsModal.sync.test.ts', 'frontend/src/services/syncRunFeedback.test.ts', 'frontend/src/components/FeedbackModal.test.ts', 'frontend/src/services/syncSetup.test.ts',
     'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts',
     'frontend/src/stores/notificationWiring.sync.test.ts',
     '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',

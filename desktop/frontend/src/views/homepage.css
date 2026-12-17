@@ -1160,6 +1160,15 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   .hp-status-card { padding-block: 8px; }
 }
 
+/* After skipped onboarding, leave room for the history prompt and the dock. */
+@media (max-height: 480px) {
+  .hp-root:not(.hp-phone):has(.ch-ask) { --hp-padding-block: 6px; }
+  .hp-stack:has(> .ch-ask) { gap: 6px; }
+  .hp-stack:has(> .ch-ask) .hp-meta { display: none; }
+  .hp-stack > .ch-ask { padding-block: 5px; }
+  .hp-stack:has(> .ch-ask) .hp-status-card { padding-block: 5px; }
+}
+
 /* 系统偏好和 JS 一次性判定共用同一套降级。拖拽位移本身仍需 transform,只去掉补间动画。 */
 @media (prefers-reduced-motion: reduce) {
   .hp-title,

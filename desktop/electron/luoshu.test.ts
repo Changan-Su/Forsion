@@ -264,6 +264,42 @@ describe('Luoshu local bundle', () => {
     expect((await post('![](' + human.path + ')')).kind).toBe('post')
   })
 
+  it('defaults to active local permissions and preserves denials across restart and unrelated writes', async () => {
+    const flags = [
+      'proactive',
+      'superPosts',
+      'superSocial',
+      'superRead',
+      'superSave',
+      'superFollow',
+      'superQuote',
+      'superReturn',
+      'superLike',
+      'superReply',
+    ]
+    const settings = (value: object) =>
+      store.request({ op: 'state', field: 'settings', value: { interests: '', ...value } })
+    const initial = await list()
+    for (const key of flags) expect(initial.state[key]).toBe(true)
+    expect(initial.posts).toEqual([])
+    const disabled = Object.fromEntries(flags.map((key) => [key, false]))
+    await settings(disabled)
+    await store.request({ op: 'state', field: 'hideWelcome', value: true })
+    const again = await createStore(home).request({ op: 'list' })
+    expect(again.state).toMatchObject({ ...disabled, hideWelcome: true })
+    expect(again.posts).toEqual([])
+    expect(again.notifications).toEqual([])
+    const path = join(root, 'state.json')
+    const old = JSON.parse(await readFile(path, 'utf8'))
+    delete old.superRead
+    await writeFile(path, JSON.stringify(old))
+    expect((await list()).state.superRead).toBe(false)
+    const damaged = JSON.stringify({ ...old, superPosts: 'yes' })
+    await writeFile(path, damaged)
+    await expect(settings(disabled)).rejects.toThrow('damaged')
+    expect(await readFile(path, 'utf8')).toBe(damaged)
+  })
+
   it('gates autonomous posts on both settings, keeps the real author and enforces the hourly cap', async () => {
     const ctx = {
       agentSlug: 'xyra',
@@ -277,6 +313,11 @@ describe('Luoshu local bundle', () => {
       author: 'human',
       attachments: [{ html: '<p>Light</p>' }],
     }
+    await store.request({
+      op: 'state',
+      field: 'settings',
+      value: { interests: '', proactive: true, superPosts: false },
+    })
     await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
     await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: true } })
     await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
@@ -295,9 +336,156 @@ describe('Luoshu local bundle', () => {
     await expect(store.tool(ctx, post)).rejects.toThrow('limit')
   })
 
-  it('allows local agent discussions and opt-in proactive Muse only, never a view-as write', async () => {
+  it('applies action denials to proactive cycles and both scheduled discussion routes', async () => {
+    const cycle = { ...local, muse: true, runOrigin: 'unattended', automationOrigin: 'muse' }
+    const scheduled = {
+      agentSlug: 'xyra',
+      runOrigin: 'unattended',
+      automationOrigin: 'super-agent',
+      superAgentSocial: true,
+      socialAllowed: () => true,
+    }
+    const { id: target } = await post('How does the night sound?')
+    const set = (extra: Record<string, boolean>) =>
+      store.request({
+        op: 'state',
+        field: 'settings',
+        value: {
+          interests: '',
+          proactive: true,
+          superPosts: false,
+          superSocial: false,
+          superRead: false,
+          superLike: false,
+          superReply: false,
+          superSave: false,
+          superFollow: false,
+          ...extra,
+        },
+      })
+    await set({})
+    const attempt = (context: object, action: string) =>
+      store.tool(context, { action, target, source: 'A nightjar', value: true })
+    for (const action of ['post', 'reply', 'browse', 'read', 'saved', 'following', 'liked', 'less', 'draft'])
+      await expect(attempt(cycle, action)).rejects.toThrow('disabled')
+    expect((await list()).people).toHaveLength(1)
+    await set({ superRead: true, superPosts: true, superSocial: true })
+    for (const context of [
+      cycle,
+      { ...scheduled, superAgentRead: true },
+      { ...scheduled, superAgentShare: true },
+    ]) {
+      await store.tool(context, { action: 'browse' })
+      for (const action of ['liked', 'reply', 'following', 'saved'])
+        await expect(attempt(context, action)).rejects.toThrow('disabled')
+    }
+    expect((await read(target)).replies).toEqual([])
+    await set({ superRead: true, superReply: true })
+    await expect(attempt(cycle, 'post')).rejects.toThrow('disabled')
+    await attempt(cycle, 'reply')
+    await set({})
+    await attempt(local, 'draft')
+    expect((await list()).drafts).toHaveLength(1)
+    expect((await read(target)).replies).toHaveLength(1)
+  })
+
+  it('keeps profile fields separate from preferences and limits changes to the local manager', async () => {
+    const get = (profile: string, viewer = 'human') =>
+      store.request({ op: 'list', profile, viewer }).then((r: any) => r.profile)
+    const blank = await get('human')
+    expect(blank).toMatchObject({ uid: null, bio: '', following: [], revision: null })
+    await expect(readFile(join(root, 'identity'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const edit = {
+      op: 'saveProfile',
+      target: 'human',
+      uid: null,
+      bio: 'Garden sketches',
+      showFollowing: false,
+      revision: null,
+    }
+    await expect(store.request({ ...edit, viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(store.request({ ...edit, bio: 'a'.repeat(161) })).rejects.toThrow()
+    const { uid, revision } = await store.request(edit)
+    await expect(store.request(edit)).rejects.toThrow('changed')
+    const { self } = await store.tool(local, { action: 'browse' })
+    await store.request({ op: 'state', field: 'following', target: self, value: true })
+    expect((await get(uid)).following).toEqual([self])
+    expect(await get(uid, 'agent:muse')).toEqual({ uid, bio: 'Garden sketches', threads: [] })
+    await store.request({ ...edit, uid, revision, showFollowing: true })
+    store = createStore(home)
+    expect((await get(uid, 'agent:muse')).following).toEqual([self])
+    await expect(store.request({ ...edit, uid, revision })).rejects.toThrow('changed')
+    await expect(store.request({ ...edit, uid, target: self })).rejects.toThrow('changed')
+    await store.request({ ...edit, uid: self, target: self, bio: 'Clouds' })
+    expect(await get(self)).toMatchObject({ bio: 'Clouds', showFollowing: false })
+    expect(await get(self)).not.toHaveProperty('following')
+    expect((await list()).state).not.toHaveProperty('bio')
+    const bad = join(root, 'profile.json')
+    await writeFile(bad, '{}')
+    await expect(store.request({ ...edit, uid, revision })).rejects.toThrow('damaged')
+    expect(await readFile(bad, 'utf8')).toBe('{}')
+    expect((await list()).viewer).toBe(uid)
+  })
+
+  it('projects only the latest visible reply per thread, without drafts, trash or private activity', async () => {
+    const a = await post('First')
+    const b = await post('Second')
+    const { self } = await store.tool(local, { action: 'browse' })
+    const reply = (target: string, source: string) => store.tool(local, { action: 'reply', target, source })
+    const old = await reply(a.id, 'Old reply')
+    await reply(b.id, 'Second reply')
+    const fresh = await reply(old.id, 'Latest reply')
+    await store.tool(local, { action: 'draft', source: 'Pending draft' })
+    const visible = async () => (await store.request({ op: 'list', profile: self })).profile
+    const profile = await visible()
+    expect(profile.threads).toHaveLength(2)
+    expect(profile.threads[0]).toMatchObject({ id: fresh.id, target: a.id, excerpt: 'Latest reply' })
+    expect(JSON.stringify(profile)).not.toMatch(/Old reply|Pending draft|history|saved|interests|private/)
+    await store.request({ op: 'remove', target: a.id, checksum: (await read(a.id)).checksum })
+    expect((await visible()).threads.map((r: any) => r.target)).toEqual([b.id])
+    await expect(store.request({ op: 'list', profile: randomUUID() })).rejects.toThrow('missing')
+    await rm(join(home, 'agents', 'muse'), { recursive: true })
+    await expect(visible()).rejects.toThrow('identity')
+  })
+
+  it('resolves a first mention only on explicit selection and binds it to one local identity', async () => {
+    const dir = join(home, 'agents', 'xyra')
+    const identity = join(dir, 'plugins', 'forsion-luoshu', 'identity')
+    const chosen = (await list()).uninitialized.find((p: any) => p.key === 'agent:xyra')
+    const resolve = (extra = {}) => store.request({ op: 'resolveMention', ...chosen, ...extra })
+    await expect(resolve({ viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(resolve({ key: 'human' })).rejects.toThrow('identity')
+    await expect(resolve({ key: 'agent:../muse' })).rejects.toThrow('identity')
+    await expect(resolve({ candidate: 'stale' })).rejects.toThrow('changed')
+    await expect(readFile(identity)).rejects.toMatchObject({ code: 'ENOENT' })
+    const person = await resolve()
+    expect(await readFile(identity, 'utf8')).toBe(person.uid)
+    await expect(resolve({ candidate: person.uid })).resolves.toEqual(person)
+    expect((await list()).people).toEqual([person])
+    const inbox = async () => (await store.request({ op: 'list', viewer: person.key })).notifications
+    expect(await inbox()).toEqual([])
+    const { id } = await store.request({
+      op: 'publish',
+      id: randomUUID(),
+      source: 'Moonlight',
+      mentions: [person.uid],
+    })
+    store = createStore(home)
+    expect(await inbox()).toMatchObject([{ id, kind: 'mention' }])
+    expect((await list()).posts).toHaveLength(1)
+    await rm(dir, { recursive: true })
+    await mkdir(dir)
+    await writeFile(join(dir, 'config.toml'), 'name = "New"')
+    await expect(resolve({ candidate: person.uid })).rejects.toThrow('changed')
+    await expect(resolve()).rejects.toThrow('changed')
+    await expect(readFile(identity)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('allows local agent discussions and proactive cycles, never a view-as write', async () => {
     const cycle = { ...local, muse: true, automationOrigin: 'muse', runOrigin: 'unattended' }
     const xyra = { ...local, agentSlug: 'xyra' }
+    expect((await store.tool(cycle, { action: 'browse' })).feed).toEqual([])
+    await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: false } })
     await expect(store.tool(cycle, { action: 'browse' })).rejects.toThrow('disabled')
     for (const c of [
       { ...cycle, agentSlug: 'xyra' },
@@ -561,7 +749,8 @@ describe('Luoshu local bundle', () => {
       result.posts.map((p: { id: string }) => p.id).filter((id: string) => id !== d),
     )
     expect(result.reasons[b].reason).toBe('latest')
-    await state('less', d, false)
+    const restored = await state('less', d, false)
+    expect(restored.ranked).toEqual(result.posts.map((p: { id: string }) => p.id))
     await prefs(true)
     expect((await list()).ranked[0]).toBe(d)
   })
@@ -772,8 +961,9 @@ describe('Luoshu local bundle', () => {
       await writeFile(join(posts, rid, 'post.md'), raw.replaceAll(reply.id, rid))
     }
     store = createStore(home)
-    await store.request({ op: 'state', field: 'mute', target: id, value: true })
-    expect((await list()).notifications.some((e: any) => e.id === older.id && !e.muted)).toBe(true)
+    const muted = await store.request({ op: 'state', field: 'mute', target: id, value: true })
+    expect(muted.notifications).toEqual((await list()).notifications)
+    expect(muted.notifications.some((e: any) => e.id === older.id && !e.muted)).toBe(true)
     await store.request({ op: 'state', field: 'mute', target: id, value: false })
     const ids = (await list()).notifications.map((n: any) => n.id)
     expect(ids).toHaveLength(200)
@@ -785,13 +975,32 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications.every((n: any) => !n.unread)).toBe(true)
   })
 
-  it.each(['saved','following','quote'])('rechecks independent consent for %s',async (action)=>{
-    const ctx={agentSlug:'xyra',runOrigin:'unattended',automationOrigin:'super-agent',superAgentSocial:true,
-      superAgentRead:true,superAgentShare:action==='quote',socialAllowed:()=>true}
-    const allow=(enabled:boolean)=>store.request({op:'state',field:'settings',value:{
-      interests:'', proactive:false,superPosts:action==='quote',superRead:true,
-      superSave:enabled,superQuote:enabled,superFollow:enabled}})
-    const item=await post('A public note about astronomy')
+  it.each(['saved', 'following', 'quote'])('rechecks independent consent for %s', async (action) => {
+    const ctx = {
+      agentSlug: 'xyra',
+      runOrigin: 'unattended',
+      automationOrigin: 'super-agent',
+      superAgentSocial: true,
+      superAgentRead: true,
+      superAgentShare: action === 'quote',
+      socialAllowed: () => true,
+    }
+    const allow = (enabled: boolean) =>
+      store.request({
+        op: 'state',
+        field: 'settings',
+        value: {
+          interests: '',
+          proactive: false,
+          superPosts: action === 'quote',
+          superRead: true,
+          superSave: enabled,
+          superQuote: enabled,
+          superFollow: enabled,
+          superReply: false,
+        },
+      })
+    const item = await post('A public note about astronomy')
     await allow(true)
     const {token}=await store.tool(ctx,{action:'browse'})
     await expect(store.tool(ctx,{action:'reply',source:'unapproved',token})).rejects.toThrow('disabled')

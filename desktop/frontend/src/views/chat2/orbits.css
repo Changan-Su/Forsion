@@ -180,6 +180,17 @@
   .t2o-row .t2o-tail:hover { opacity: 1; background: var(--overlay-light, rgba(127, 127, 127, 0.12)); }
 }
 
+.t2o-super {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm, 8px);
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent-ink) 8%, transparent);
+  font-size: var(--ui-font-caption, 11px);
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
 /* 「待登录」之类的行尾标记:芯片没有底色,描边就是它的形状(DESIGN.md §5 的不去边四类之一)。 */
 .t2o-badge {
   flex-shrink: 0;

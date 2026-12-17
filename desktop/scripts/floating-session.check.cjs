@@ -52,11 +52,10 @@ async function main() {
     await win.waitForSelector('#root')
     await win.evaluate(() => { localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('tangu_locale', 'zh') })
     await win.reload({ waitUntil: 'domcontentloaded' })
-    for (const label of ['跳过引导', 'Skip']) {
-      const b = win.locator(`button:text-is("${label}")`).first()
-      if (await b.isVisible().catch(() => false)) { await b.click(); break }
-    }
-    const input = win.locator('.t2c-ta').first()
+    assert.ok(await require('./lib/skip-onboarding.cjs').skipOnboarding(win))
+    await win.addStyleTag({ content: '.sync-setup-backdrop { display: none !important; }' })
+    assert.ok(await require('./lib/uiux-electron.cjs').enterSpace(win, 'tangu'))
+    const input = win.locator('.t2c-ta:visible').first()
     await input.waitFor({ timeout: 30000 })
     // 切到第二条会话:兜底恰好会挑第一条,不切就分不出「挂对」和「兜底蒙对」
     await win.locator('text=用户正在看的会话').first().click()
@@ -70,6 +69,7 @@ async function main() {
     const modal = panel.locator('.feedback-modal')
     await modal.waitFor({ timeout: 30000 })
     check('/feedback 开出独立浮窗(不再画在主窗里)', panel !== win)
+    await modal.locator('.feedback-summary button').click()
     await modal.getByText('关联会话：用户正在看的会话').waitFor({ timeout: 15000 })
     check('浮窗挂的是主窗当前会话,不是列表第一条', !(await modal.textContent()).includes('列表第一条'))
     const conversation = modal.getByRole('checkbox', { name: /当前会话内容/ })

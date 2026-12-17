@@ -13,7 +13,7 @@ import {
   cloudSaveAgentAvatar, cloudReadAgentAvatar, cloudDeleteAgentAvatar,
   cloudReadAgentsMeta, cloudWriteAgentsMeta,
 } from '../src/agents/cloudAgentStore.js';
-import { DEFAULT_AGENTS } from '../src/agents/agentRegistry.js';
+import { DEFAULT_AGENTS, stockDshConfig } from '../src/agents/agentRegistry.js';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
 
 type Row = { content?: string; contentBase64?: string; isBinary: boolean; mtimeMs: number; size: number; deleted: boolean };
@@ -82,6 +82,27 @@ describe('cloudListAgents — 虚拟预设(零落库)', () => {
     expect((await cloudReadAgentAvatar('u1', 'muse'))?.mimeType).toBe('image/webp');
     expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
     expect([...agentFiles.store.entries()]).toEqual(before);
+  });
+
+  it('hides an unused stock DSH synced from desktop while keeping its files and custom definitions', async () => {
+    const content = stockDshConfig('2026-11-15T00:00:00.000Z');
+    await agentFiles.putFile('u1', 'dsh', 'config.toml', { content, mtimeMs: 1, size: content.length });
+    await agentFiles.putFile('u1', 'dsh', 'SOUL.md', { content: '', mtimeMs: 1, size: 0 });
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(false);
+    expect((await agentFiles.getFile('u1', 'dsh', 'config.toml'))?.content).toBe(content);
+    expect((await cloudGetAgent('u1', 'dsh'))?.engine).toBe('dsh');
+    await cloudWriteAgentsMeta('u1', { defaultSlug: 'dsh' });
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(true);
+    const getFile = agentFiles.getFile;
+    agentFiles.getFile = async (uid, slug, rel) => {
+      if (slug === '__meta__') throw new Error('Metadata storage temporarily unavailable');
+      return getFile(uid, slug, rel);
+    };
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(true);
+    agentFiles.getFile = getFile;
+    await cloudWriteAgentsMeta('u1', { defaultSlug: 'xyra' });
+    await cloudSaveAgent('u1', 'dsh', { description: 'Customized on desktop' });
+    expect((await cloudListAgents('u1')).find((a) => a.slug === 'dsh')?.description).toBe('Customized on desktop');
   });
 
   it('shows the four current presets and serves built-in portraits without storage writes', async () => {

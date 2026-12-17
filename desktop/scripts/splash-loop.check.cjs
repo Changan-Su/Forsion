@@ -146,7 +146,7 @@ async function main() {
   /** 桌面端的「窗口露出来了」:宿主给一个 whenShown,页面里调 __show() 才兑现(不调 = 回信丢了)。 */
   const hiddenWindow = (config) => html({ ...config }).replace('initial:', 'whenShown:function(){return new Promise(function(done){window.__show=function(){done(Date.now())}})},initial:')
 
-  // Freeze the actual masks on either side of the feather reveal. No translation or rotation.
+  // Freeze the actual gradient wipes on either side of the feather reveal. No translation or rotation.
   for (const mode of ['light', 'dark']) {
     await open(html())
     await page.evaluate(m => localStorage.setItem('forsion_theme', m), mode)
@@ -163,18 +163,42 @@ async function main() {
       for (const a of el.getAnimations({ subtree: true })) { a.pause(); a.currentTime = ms }
       const feather = el.querySelector('.feather')
       const style = getComputedStyle(feather)
-      return [style.maskPosition, style.transform, feather.getBoundingClientRect().x]
+      const rect = feather.getBoundingClientRect()
+      const wipe = feather.querySelector('.ink-wipe').getBoundingClientRect()
+      // The 42–58% gradient must begin wholly left of the feather and finish wholly right.
+      return { x: rect.x, transform: style.transform, clear: wipe.x + .42 * wipe.width - rect.right,
+        opaque: wipe.x + .58 * wipe.width - rect.left }
     }, ms)
     check(mode + ': feather mask runs rightward after all ink', await sheet.evaluate(el => {
       const feather = el.querySelector('.feather')
-      const timing = feather.getAnimations()[0].effect.getComputedTiming()
-      return getComputedStyle(feather).maskImage.startsWith('linear-gradient(90deg,') &&
+      const wipe = feather.querySelector('.ink-wipe')
+      const timing = wipe.getAnimations()[0].effect.getComputedTiming()
+      return getComputedStyle(wipe).backgroundImage.startsWith('linear-gradient(90deg,') &&
+        [...el.querySelectorAll('.ink-wipe')].every(node => node.getAnimations()[0].effect.getKeyframes().every(frame =>
+          frame.transform && Object.keys(frame).every(key => ['transform', 'offset', 'computedOffset', 'easing', 'composite'].includes(key)))) &&
         timing.delay === 1970 && timing.duration === 580 && [...el.querySelectorAll('.crane-part:not(.feather)')].every(part =>
-          part.getAnimations()[0].effect.getComputedTiming().endTime <= timing.delay)
+          part.getAnimations({ subtree: true })[0].effect.getComputedTiming().endTime <= timing.delay)
+    }))
+    check(mode + ': restoring UI zoom does not move the print or version', await sheet.evaluate(el => {
+      const rects = () => [...el.querySelectorAll('.crane-part, .fts-brand')].flatMap(node => {
+        const { x, y, width, height } = node.getBoundingClientRect()
+        return [x, y, width, height]
+      })
+      const initial = rects()
+      return [1.1, 0.8, 1.5, 1].map(zoom => {
+        document.body.style.zoom = String(zoom)
+        document.documentElement.style.setProperty('--uiz', String(zoom))
+        return rects().every((v, i) => Math.abs(v - initial[i]) < .1)
+      }).every(Boolean)
     }))
     const before = await seek(1920), during = await seek(2240), after = await seek(2600)
-    check(mode + ': feather reveals left to right last, in place', before[0] === '100% 100%' && after[0] === '0% 0%' &&
-      during[0] !== before[0] && during[0] !== after[0] && [before, during, after].every(v => v[1] === 'none' && v[2] === before[2]))
+    check(mode + ': feather reveals left to right last, in place', before.opaque <= 0 && after.clear >= 0 &&
+      during.opaque > 0 && during.clear < 0 && [before, during, after].every(v => v.transform === 'none' && v.x === before.x))
+    await page.setViewportSize({ width: 320, height: 320 })
+    check(mode + ': wipes paint below the wordmark in square panes', await sheet.evaluate(el => {
+      const brand = el.querySelector('.fts-brand')
+      return !!(el.querySelector('.crane-sheet').compareDocumentPosition(brand) & Node.DOCUMENT_POSITION_FOLLOWING)
+    }))
     check(mode + ': selected print and dynamic version', await sheet.evaluate((el, plate) =>
       getComputedStyle(el.querySelector('.bird')).backgroundImage.includes(plate) &&
       el.querySelector('.fts-ver').textContent === '9.8.7', plates[mode === 'dark' ? 1 : 0]))
@@ -242,14 +266,14 @@ async function main() {
   await open(hiddenWindow().replace('done(Date.now())', 'done(Date.now()-850)'))
   await firstFrame()
   await page.waitForTimeout(8500) // The original watchdog would cut off the half-speed feather.
-  check('hidden crane waits for the window before drawing', await page.locator('.feather').evaluate(el => el.getAnimations()[0].playState === 'paused'))
+  check('hidden crane waits for the window before drawing', await page.locator('.feather .ink-wipe').evaluate(el => el.getAnimations()[0].playState === 'paused'))
   await page.evaluate(() => window.__show())
   await page.waitForTimeout(2200)
-  check('late show acknowledgement leaves time for the feather', await page.locator('.feather').evaluate(el =>
+  check('late show acknowledgement leaves time for the feather', await page.locator('.feather .ink-wipe').evaluate(el =>
     !el.closest('#tangu-splash').classList.contains('out') && el.getAnimations()[0].playState === 'running'))
   await leaving()
   check('animated crane fades at half speed after the feather', await page.locator('#tangu-splash').evaluate(el =>
-    getComputedStyle(el).animationDuration === '0.76s' && el.querySelector('.feather').getAnimations()[0].playState === 'finished'))
+    getComputedStyle(el).animationDuration === '0.76s' && el.querySelector('.feather .ink-wipe').getAnimations()[0].playState === 'finished'))
   await page.waitForTimeout(520)
   check('fade survives the former 450ms cleanup timer', await page.locator('#tangu-splash.out').count() === 1)
   check('crane exits after the first frame and minimum display', await page.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 1600 }).then(() => true, () => false))
@@ -432,7 +456,7 @@ async function main() {
     await at(null)
     check(`${entry}: 缺省挂扶桑`, await page.locator('#tangu-splash .crane-part').count() === 5 && await page.locator('#tangu-splash .tangu-splash-logo').count() === 0)
     await at({ animation: 'none' })
-    check(entry + ': still crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.feather')).maskImage === 'none'))
+    check(entry + ': still crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && !s.querySelector('.ink-wipe')))
     await at({ scene: 'treeShadow', animation: 'none' })
     check(`${entry}: 静止时树影没有任何动画`, await page.locator('#tangu-splash').evaluate((s) => !!s.querySelector('.fts') && s.getAnimations({ subtree: true }).length === 0))
     await at({ scene: 'classic', animation: 'none' })
@@ -448,13 +472,13 @@ async function main() {
     check(`${entry}: 减少动态效果下树影不拿应用图标顶替素材`, await page.locator('#tangu-splash').evaluate((s) => !!s.querySelector('.fts') && !s.querySelector('img') && s.getAnimations({ subtree: true }).length === 0))
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await open(html(null, entry, STAMP, true))
-    check(entry + ': native reduced motion shows full crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.bird')).maskImage === 'none'))
+    check(entry + ': native reduced motion shows full crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && !s.querySelector('.ink-wipe')))
     await open(html({ scene: 'treeShadow' }, entry, STAMP, true))
     check(`${entry}: Windows 原生减少动画覆盖失真的媒体查询,树影是完整静帧`, await page.locator('#tangu-splash').evaluate((s) => !matchMedia('(prefers-reduced-motion:reduce)').matches && s.hasAttribute('data-reduced-motion') && s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.fts-verse p')).opacity === '1'))
     await open(html({ scene: 'classic', animation: 'spin', icon: { image: png } }, entry, STAMP, true))
     check(`${entry}: Windows 原生减少动画同样停止经典和自定义图标`, await page.locator('#tangu-splash').evaluate((s) => s.getAnimations({ subtree: true }).length === 0))
     await open(html(null, entry, STAMP, false, true))
-    check(entry + ': software renders full crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.feather')).maskImage === 'none'))
+    check(entry + ': software renders full crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && !s.querySelector('.ink-wipe')))
     await open(html({ scene: 'treeShadow' }, entry, STAMP, false, true))
     check(`${entry}: 软件渲染显示完整静帧并限制位图`, await page.locator('#tangu-splash').evaluate(s => s.dataset.performanceStill === 'software' && s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.fts-verse p')).opacity === '1' && s.querySelector('canvas').width <= 960))
     await firstFrame()

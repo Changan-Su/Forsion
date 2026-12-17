@@ -144,10 +144,10 @@ async function boot() {
     const b = win.locator(`text=${label}`).first()
     if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
   }
-  await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+  await win.waitForSelector('.dv-groupview:visible', { timeout: 30_000 })
   await win.waitForTimeout(1500)
   if (await claimHomeView(win)) { // 插件档:写 coreTrial 后重载一次(同一份 user-data-dir 只做一次,重启那程照样认)
-    await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+    await win.waitForSelector('.dv-groupview:visible', { timeout: 30_000 })
     await win.waitForTimeout(1500)
   }
   return { app, win }
@@ -193,7 +193,7 @@ const enterHome = async (win) => {
  *  「入口没了」的断言空跑通过(builtin-calendar 里 Codex 评审抓过的同款假绿)。 */
 async function openLauncher(win) {
   await win.click('.dv-new-tab')
-  await win.waitForSelector('.newtab', { state: 'visible', timeout: 10_000 })
+  await win.waitForSelector('.newtab:visible', { state: 'visible', timeout: 10_000 })
   await win.waitForTimeout(600)
 }
 
@@ -201,7 +201,7 @@ async function openLauncher(win) {
 async function reload(win) {
   await win.reload({ waitUntil: 'domcontentloaded' })
   await win.waitForSelector('#root', { timeout: 30_000 })
-  await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+  await win.waitForSelector('.dv-groupview:visible', { timeout: 30_000 })
   await win.waitForTimeout(2000)
 }
 
@@ -213,11 +213,14 @@ const ribbonFixture = (order, folders) => order === null
     localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify({ bottomOrder: [], commandItems: [], commandIcons: {}, folders: ${JSON.stringify(folders)} }))
   })()`
 
-async function openOrganizer(win) {
+async function openOrganizer(win, fromMenu = false) {
   if (await win.locator('.hp-organizer-stage').count().catch(() => 0)) return
   const more = win.locator('.hp-more').first()
-  if (await more.count().catch(() => 0)) await more.click()
-  else await win.evaluate(`document.querySelector('.hp-root')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 80 }))`)
+  if (!fromMenu && await more.count().catch(() => 0)) await more.click()
+  else {
+    await win.evaluate(`document.querySelector('.hp-root')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 80 }))`)
+    await win.locator('.ctx-menu button').filter({ hasText: /整理 Space|Organize Spaces/i }).first().click({ timeout: 3000 })
+  }
   await win.waitForSelector('.hp-organizer-stage', { state: 'visible', timeout: 5000 })
   await win.waitForTimeout(350)
 }
@@ -323,8 +326,9 @@ async function main() {
       JSON.stringify({ spaces: s0.spaces, tiles: s0.tiles, homeView: s0.homeView, active: s0.active, brand: s0.brand }),
     )
 
-    // 1b ⚠️主页 Space 的左右栏都没有视图(HOME_SIDE_VIEWS 为空)→ 展开后两侧只剩 sidebar-empty 占位,
-    //   tab 条必须整条隐藏。engine.css 那条规则原来写成 `.dv-group`(dockview 实际类名是 `.dv-groupview`),
+    // 1b The desktop workspace is stashed on the left. Only the right side is empty.
+    check('1a 主页左栏初始收起', await win.locator('.dv-edge-left').first().getAttribute('aria-pressed') === 'false')
+    // 空右栏 tab 条必须整条隐藏。engine.css 那条规则原来写成 `.dv-group`(dockview 实际类名是 `.dv-groupview`),
     //   从未命中 → 空侧栏顶上各挂一枚 PanelLeft 图标 tab:长得跟侧栏折叠钮一模一样、还是 accent 蓝,
     //   点了又没反应(用户实报)。CSS 选择器写错不报错不崩,只能靠这条断言抓。
     //   顺带钉两件事:① 主区 tab 条不许被同一条规则误伤(前进后退/＋/左栏折叠钮/mac 拖窗区都在上面);
@@ -353,8 +357,8 @@ async function main() {
     const emptySides = bars.filter((b) => b.tabs > 0 && b.icons === b.tabs && b.empties === b.tabs)
     const mainBars = bars.filter((b) => b.tabs > 0 && b.icons === 0)
     check(
-      '1b 空左右栏不挂占位 tab 条(主区 tab 条保留、侧栏底部无空洞)',
-      emptySides.length === 2 && emptySides.every((b) => !b.barVisible && b.bottomGap !== null && Math.abs(b.bottomGap) <= 1)
+      '1b 左栏显示主页工作区，空右栏不挂占位 tab 条(主区 tab 条保留、侧栏底部无空洞)',
+      await win.locator('.home-nav').isVisible() && emptySides.length === 1 && emptySides.every((b) => !b.barVisible && b.bottomGap !== null && Math.abs(b.bottomGap) <= 1)
         && mainBars.length >= 1 && mainBars.every((b) => b.barVisible),
       JSON.stringify(bars),
     )
@@ -366,6 +370,8 @@ async function main() {
     //   ⚠️分母不能用**可见的** .rb-space:ribbon 装不下会把尾部收进收纳夹(实测只剩 6 个,坞里 7 个),
     //   拿它当等式两边只会得到一个恒红的断言。判据改成「展开后 ribbon 上看得见的(除主页)都在坞里」。
     const ribbonOthers = s0.spaces.filter((n) => !HOME_NAMES.includes(n))
+    // Inbox can be a command in the Ribbon while remaining a Space on the shelf.
+    if (s0.cards.includes('inbox') && !ribbonOthers.includes('收件箱')) ribbonOthers.push('收件箱')
     // 近况卡占掉的 Space 不在架子上重复:架子上的 = 全部 - 卡片
     const shelfCount = s0.totalTiles - s0.cards.length
     const compactOk = s0.cards.length === Math.min(4, s0.totalTiles) && s0.tiles.length <= COMPACT_TILE_LIMIT_FOR_TEST + 1
@@ -411,7 +417,8 @@ async function main() {
     )
     await win.click('.hp-composer .project-selector:not(.runloc) .project-pill')
     await win.waitForSelector('.hp-composer .project-selector:not(.runloc) .project-menu-projectless', { state: 'visible' })
-    await win.waitForTimeout(220)
+    await win.waitForFunction(() => !document.querySelector('.hp-composer .project-menu')?.getAnimations().some(a => a.playState === 'running'))
+    await win.waitForTimeout(400)
     const projectMenuUi = await win.evaluate(`(() => {
       const pill = document.querySelector('.hp-composer .project-selector:not(.runloc) .project-pill')
       const menu = document.querySelector('.hp-composer .project-selector:not(.runloc) .project-menu')
@@ -448,6 +455,7 @@ async function main() {
     await win.keyboard.press('ArrowDown')
     const projectKeyboardMoved = await win.evaluate(`document.activeElement?.matches('.project-menu-item:not(.active)') || false`)
     await win.keyboard.press('Escape')
+    await win.waitForSelector('.hp-composer .project-selector:not(.runloc) .project-menu', { state: 'detached' })
     const projectKeyboardClosed = await win.evaluate(`!document.querySelector('.hp-composer .project-selector:not(.runloc) .project-menu') && document.activeElement?.matches('.hp-composer .project-selector:not(.runloc) .project-pill')`)
     check(
       '3b Project 菜单支持 Home / 方向键 / Escape，关闭后焦点回到 pill',
@@ -489,7 +497,7 @@ async function main() {
     // 夹具直接写 ribbon 的两个持久键再 reload(store 只在模块装载时读一次),不靠合成拖拽建夹。
     await win.evaluate(ribbonFixture(
       ['space:home', 'folder:hpTest', 'space:tangu', 'space:amadeus'],
-      [{ id: 'folder:hpTest', name: '工具箱', zone: 'top', items: ['space:calendar', 'space:coding'] }],
+      [{ id: 'folder:hpTest', name: '工具箱', zone: 'top', items: ['space:calendar', 'space:luoshu'] }],
     ))
     await reload(win)
     await enterHome(win)
@@ -513,7 +521,7 @@ async function main() {
     check(
       '5 收纳:坞出现收纳夹格、成员不再单独占格、点开能切过去,ribbon 同一份分组',
       fold.folderTiles.includes('工具箱')
-        && !fold.tiles.some((n) => ['日历', '编码工作室'].includes(n))
+        && !fold.tiles.some((n) => ['日历', '小洛书'].includes(n))
         && fold.ribbonFolders === 1
         && flied.flyRows.length === 2 && secondLevel.panel === 1 && !!secondLevel.dx && !!secondLevel.dy
         && jumpedIn.active === 'calendar',
@@ -565,7 +573,8 @@ async function main() {
     await win.evaluate(toggle(true))
     await win.waitForTimeout(1200)
     await enterHome(win)
-    const onIcons = homeIcons(await ribbonSpaces(win))
+    // Recent shortcuts repeat a Space by design, including the active one.
+    const onIcons = await win.locator('.rb-space[data-space-id="home"]:not(.rb-recent *):visible').count()
     const on = await win.evaluate(SNAP)
     check('8 开回来:图标回来且还能进去', onIcons === 1 && on.homeView === 1, JSON.stringify({ homeIcon: onIcons, homeView: on.homeView }))
 
@@ -574,7 +583,7 @@ async function main() {
     await enterSpace(win, ['Tangu'], 'tangu')
     await openLauncher(win)
     const carded = await win.evaluate(`(() => {
-      const c = [...document.querySelectorAll('.newtab-card')].find((x) =>
+      const c = [...document.querySelectorAll('.newtab-card')].find((x) => x.getClientRects().length &&
         ${JSON.stringify(HOME_NAMES)}.includes((x.querySelector('.newtab-card-label')?.textContent || '').trim()))
       if (c) { c.click(); return true }
       return false
@@ -616,13 +625,13 @@ async function main() {
     await win.waitForTimeout(1000)
     await win.evaluate(ribbonFixture(
       ['space:home', 'folder:hpInv', 'space:tangu', 'space:inbox', 'space:amadeus'],
-      [{ id: 'folder:hpInv', name: '收纳测试', zone: 'top', items: ['space:calendar', 'space:coding'] }],
+      [{ id: 'folder:hpInv', name: '收纳测试', zone: 'top', items: ['space:calendar', 'space:luoshu'] }],
     ))
     await reload(win)
     await enterHome(win)
     const readOrder = async () => win.evaluate(`JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')`)
     const dup = (a) => a.filter((x, i) => a.indexOf(x) !== i)
-    const MEMBERS = ['space:calendar', 'space:coding']
+    const MEMBERS = ['space:calendar', 'space:luoshu']
 
     await dragTile(win, 'space:inbox', 'space:tangu')  // 重排
     const o1 = await readOrder()
@@ -648,7 +657,7 @@ async function main() {
       await win.click('.hp-organizer-head > button')
       await win.waitForTimeout(260)
     }
-    await win.click('.hp-wallpaper-button')
+    await win.click('.hp-wallpaper-button:not(.hp-edit-button)')
     await win.waitForSelector('.hp-wallpaper-sheet')
     const wallpaperControls = await win.evaluate(`(() => ({
       sources: [...document.querySelectorAll('.hp-wallpaper-sources button')].map((e) => e.getAttribute('data-source')),
@@ -748,7 +757,7 @@ async function main() {
 
     if (SHOT) {
       // 参考图对应态:真壁纸 + 空白右键 + 二级收纳层。
-      await win.evaluate(`document.querySelector('.hp-root')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 90, clientY: 90 }))`)
+      await openOrganizer(win, true)
       await win.waitForSelector('.hp-organizer-stage', { state: 'visible' })
       await win.waitForTimeout(700)
       const organizerOut = path.join(os.tmpdir(), 'forsion-homepage.organizer.png')
@@ -759,7 +768,7 @@ async function main() {
     }
 
     // 15 关掉图片来源后,舞台有可选的 Forsion 图形预设;空白右键直达紧凑收纳层。
-    await win.click('.hp-wallpaper-button')
+    await win.click('.hp-wallpaper-button:not(.hp-edit-button)')
     await win.waitForSelector('.hp-wallpaper-sheet')
     await win.click('.hp-wallpaper-sources button[data-source="theme"]')
     const themePresets = await win.evaluate(`(() => ({
@@ -829,7 +838,7 @@ async function main() {
       r.scrollTop = 0
       return { over: r.scrollWidth - r.clientWidth, moved, ox: cs.overflowX, oy: cs.overflowY }
     })()`)
-    await win.evaluate(`document.querySelector('.hp-root')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 90, clientY: 90 }))`)
+    await openOrganizer(win, true)
     await win.waitForSelector('.hp-organizer-stage', { state: 'visible' })
     await win.waitForTimeout(500)
     const rightClickOrganizer = await win.evaluate(`(() => {
@@ -941,7 +950,7 @@ async function main() {
 
     if (SHOT) {
       // 观感自查(DESIGN.md §8):无图片默认背景,亮/暗各一张。
-      await win.click('.hp-wallpaper-button')
+      await win.click('.hp-wallpaper-button:not(.hp-edit-button)')
       await win.waitForSelector('.hp-wallpaper-sheet')
       await win.waitForTimeout(700)
       const presetsOut = path.join(os.tmpdir(), 'forsion-homepage.theme-presets.png')
@@ -956,7 +965,7 @@ async function main() {
         }
         // 五张主题图跟着 token 走,只能看图自查;最后切回日行,后续用例状态不变。
         for (const preset of ['orbit', 'paper', 'rings', 'glyph', 'path']) {
-          await win.click('.hp-wallpaper-button')
+          await win.click('.hp-wallpaper-button:not(.hp-edit-button)')
           await win.waitForSelector('.hp-wallpaper-sheet')
           await win.click('.hp-wallpaper-sources button[data-source="theme"]')
           await win.click(`.hp-theme-presets button[data-preset="${preset}"]`)
@@ -972,22 +981,22 @@ async function main() {
     // 17 ⚠️空侧栏藏起 tab 条之后,拖入必须照旧能落。computeDropTarget 的「tab 栏」分支靠 tab 条的 rect 命中,
     //   display:none 后 rect 全 0 → 该分支永不命中,落点全交给「正文半屏分屏」分支;落成后占位退位、tab 条复现。
     //   这两步都在隐藏规则的下游,所以必须真拖一次:合成受控拖放层那三个原生事件(dragstart 在 .wb-tab 上,
-    //   dragover/drop 落在左栏正文中心;落点由全局监听按 elementFromPoint 自己算,与 dispatch 目标无关)。
+    //   dragover/drop 落在右栏正文中心;落点由全局监听按 elementFromPoint 自己算,与 dispatch 目标无关)。
     //   ⚠️先用 ＋ 多开一个主区 tab,拖的就是它:主页那张是固定 View(SpaceDefinition.pinned,10-04 起),
     //   拖不出主区、连落点提示都不给;带关闭钮的那张才是没被固定的。
     await enterHome(win)
     await win.click('.dv-new-tab')
     await win.waitForTimeout(500)
-    await win.click('.dv-edge-left')
+    await win.click('.dv-edge-right')
     await win.waitForTimeout(600)
     const dropped = await win.evaluate(`(async () => {
       const nap = (ms) => new Promise((r) => setTimeout(r, ms))
-      const icons = () => [...document.querySelectorAll('.wb-tab--icon')]
+      const icons = () => [...document.querySelectorAll('.wb-tab--icon')].filter(t => t.getClientRects().length)
       const tab = [...document.querySelectorAll('.wb-tab:not(.wb-tab--icon)')].find((t) => !t.classList.contains('wb-tab--empty') && t.querySelector('.wb-tab-close'))
-      const side = [...document.querySelectorAll('.dv-groupview')].find((g) => g.querySelector('.wb-tab--icon'))
+      const side = [...document.querySelectorAll('.dv-groupview')].find((g) => g.getBoundingClientRect().width && g.querySelector('.wb-tab--empty'))
       const body = side && side.querySelector('.dv-content-container')
       if (!tab || !body) return { err: 'no tab / no empty side' }
-      const before = icons().filter((t) => t.classList.contains('wb-tab--empty')).length
+      const before = side.querySelectorAll('.wb-tab--empty').length
       const r = body.getBoundingClientRect()
       const at = { clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) }
       const dataTransfer = new DataTransfer()
@@ -998,11 +1007,11 @@ async function main() {
       const hinted = document.querySelectorAll('.wb-drop-line, .wb-drop-zone').length
       body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, ...at }))
       await nap(900)
-      const sideGroups = [...document.querySelectorAll('.dv-groupview')].filter((g) => g.querySelector('.wb-tab--icon'))
+      const sideGroups = [...document.querySelectorAll('.dv-groupview')].filter((g) => g.getBoundingClientRect().width && g.querySelector('.wb-tab--icon'))
       return {
         before,
         hinted,
-        placeholderTabs: icons().filter((t) => t.classList.contains('wb-tab--empty')).length,
+        placeholderTabs: document.querySelectorAll('.wb-tab--empty').length,
         sideTabs: icons().length,
         bars: sideGroups.map((g) => !!g.querySelector('.dv-tabs-and-actions-container').offsetParent),
       }
@@ -1025,7 +1034,7 @@ async function main() {
         // 连上假引擎要重载一次才生效(同 check:homepageglass);这次重载在停用**之前**,「当场换回」的标记在它之后才打
         await win.evaluate((url) => window.tangu.setConfig({ mode: 'external', backendUrl: url, token: 'homepage-fallback-fixture' }), stub.url)
         await win.reload({ waitUntil: 'domcontentloaded' })
-        await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+        await win.waitForSelector('.dv-groupview:visible', { timeout: 30_000 })
         await homeBody(win)
         await win.waitForSelector('.hp-composer .t2c-ta:not(:disabled)', { timeout: 15_000 }).catch(() => {})
         // 「停用前是插件画的」在派发停用的同一拍里取:提前取的话,插件中途自己退回内置,这条照样绿(Codex 评审)

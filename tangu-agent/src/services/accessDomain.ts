@@ -210,6 +210,7 @@ const packageAgentSkillsRoot = (): string => path.resolve(path.dirname(fileURLTo
 export function accountReadDenied(abs: string): string | null {
   if (!isMultiAccount()) return null;
   const root = currentAccountRoot();
+  if (accountClockFile(abs, root)) return 'Access denied: use the automation editor to access account rules.';
   if (insidePlain(abs, root)) return null;
   let ro: string[] = [];
   try { ro = readOnlyRootsOf(); } catch { ro = []; } // 读不到只读根 = 不放行它们
@@ -231,10 +232,16 @@ function segmentsUnder(abs: string, root: string): string[][] {
   }
   return out;
 }
+// An agent must not read clock authority stamps or change its own unattended instructions.
+function accountClockFile(abs: string, root: string): boolean {
+  return segmentsUnder(abs, root).some(s => s[0] === 'agents' && s[1] === 'muse' &&
+    (s[2] === 'triggers.json' || s[2]?.startsWith('.triggers.json.tmp-')));
+}
 export function accountWriteDenied(abs: string): string | null {
   if (!isMultiAccount()) return null;
   const root = currentAccountRoot();
   const segs = segmentsUnder(abs, root);
+  if (accountClockFile(abs, root)) return 'Access denied: account rules require user approval.';
   // 插件脚本的临时目录(services/pluginScripts.ts)归引擎管:不算磁盘上限、开户时整个清掉,账号自己不能往里写
   if (segs.some((s) => s[0] === '.scratch')) return 'Access denied: that folder holds temporary files of plugin scripts and cannot be written.';
   // 账号自己的库文件(services/accountStorage.ts 不把 -wal / -shm / -journal 算进磁盘上限):文件工具不许碰

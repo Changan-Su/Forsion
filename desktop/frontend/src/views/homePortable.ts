@@ -6,6 +6,9 @@ import { compile } from '@amadeus-shared/compiler/compile'
 import { readDash3Pins, setDash3PinsInFm, readDash3Layout } from '@amadeus-shared/dashboard3'
 import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
 import { generatePageId } from '@amadeus-shared/compiler/names'
+import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
+import { builtinCover, builtinCovers } from '../amadeus/chrome/builtinCovers'
+import { readBackground } from './dashboardArt'
 import { decodeHome } from './homeFile'
 
 const native = ['home-welcome','home-week','home-resume','home-recent','home-tasks','home-brief','home-clock',
@@ -21,7 +24,23 @@ const cardSchema = z.object({
   needsSource: z.boolean().optional(),
   definition: z.object({ content: z.string().max(32000), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
 }).strict()
+// Only ship bundled artwork. URLs, attachments, vault identifiers and
+// unrecognized fields must not leave the private backup path.
+const percent = z.number().min(0).max(100)
+const printSchema = z.object({
+  id: z.enum(['ink','paper']), fit: z.enum(['contain','cover','crop']),
+  x: percent, y: percent, zoom: z.number().min(100).max(400),
+  fade: z.boolean(), start: percent, end: percent, hidden: z.boolean(),
+}).strict().refine(v => v.start + 1 <= v.end)
+export function templatePrint(text: string) {
+  const bg = readBackground(decodeHome(text,'Home.dashboard.md',false).manifest.fmExtra ?? '')
+  const print = builtinCover(bg.cover)
+  if (!print || bg.unsupported || bg.vault) return
+  const { fit, x, y, zoom, fade, start, end, hidden } = bg
+  return { id: print.id, fit, x, y, zoom, fade, start, end, hidden }
+}
 const portable = z.object({
+  print: printSchema.optional(),
   format: z.literal('forsion-home'), version: z.literal(1),
   cards: z.array(cardSchema).min(1).max(150),
   dependencies: z.array(z.object({
@@ -65,8 +84,8 @@ export function describeTemplate(text: string) {
     return { card, widgetId: ref?.id }
   })
 }
-export function packageOf(cards: TemplateCard[]): Package {
-  return portable.parse({ format:'forsion-home',version:1,cards,dependencies:cards.map(dependency) })
+export function packageOf(cards: TemplateCard[], print?: Package['print']): Package {
+  return portable.parse({ ...(print && { print }), format:'forsion-home',version:1,cards,dependencies:cards.map(dependency) })
 }
 export async function inspectTemplate(raw: string) {
   const data = portable.parse(JSON.parse(raw))
@@ -111,8 +130,15 @@ export function instantiate(data: Package, copies: Map<number,string> = new Map(
   const result = compileDashboardRecipe({ cards })
   if (!result.ok) throw Error('Bad template')
   const pins = Object.fromEntries(data.cards.flatMap((c,i) => c.pin ? [[cards[i].id,c.pin]] : []))
-  if (!Object.keys(pins).length) return result.text
-  const page = decodeHome(result.text,'Home.dashboard.md',false)
+  let text = result.text
+  if (data.print) {
+    const { id, ...framing } = printSchema.parse(data.print)
+    const preset = builtinCovers.find(item => item.id === id)
+    if (!preset) throw Error('Unknown print')
+    text = setFmExtraOnSource(text, { cover: preset.cover, dashboard_background: {version:1, ...framing} })
+  }
+  if (!Object.keys(pins).length) return text
+  const page = decodeHome(text,'Home.dashboard.md',false)
   const fmExtra = setDash3PinsInFm(page.manifest.fmExtra ?? '',pins)
   if (fmExtra === null) throw Error('Invalid positions')
   return compile({...page.manifest,fmExtra},Object.fromEntries(Object.entries(page.blocks).map(([id,b]) => [id,b.content])))

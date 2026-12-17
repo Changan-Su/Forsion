@@ -653,3 +653,128 @@ describe('shared dashboard and scoped recurrence', () => {
     });
   });
 });
+
+describe('workspace flags and channel cooldown display', () => {
+  const cfg = { enabled: false, modelId: '', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
+  it('uses the actual Muse switch and only returns slugs', async () => {
+    const { enabledSuperAgents } = await import('./superAgent.js');
+    const s = initial();
+    expect(enabledSuperAgents(s, true)).toEqual(['muse']);
+    updatePreferences(s, 'muse', { enabled: true });
+    updatePreferences(s, 'aria', { enabled: true, focus: 'private' });
+    updatePreferences(s, 'xyra', { enabled: false });
+    expect(enabledSuperAgents(s, false)).toEqual(['aria']);
+  });
+  it('shares the deadline across model IDs, follows a changed route and expires without writing peer errors', async () => {
+    const { withChannelHolds, coolChannel, mind } = await import('./superAgent.js');
+    const s = setup();
+    for (const slug of Object.keys(s.profiles)) updatePreferences(s, slug, { model: slug });
+    const until = coolChannel(s, 'common', now);
+    s.minds.aria = { ...mind(s, 'aria'), holdUntil: until, skip: 'rate' };
+    const before = JSON.stringify(s);
+    const routes = async (id: string) => id === 'xyra' ? 'other' : 'common';
+    const report = overview(await withChannelHolds(s, cfg, now, routes), cfg, now);
+    expect(report.agents.filter(a => a.status === 'hold').map(a => [a.slug,a.wake])).toEqual([['aria',until],['recita',until]]);
+    const moved = await withChannelHolds(s, cfg, now, async () => 'other');
+    expect(moved.minds.aria.skip).toBeUndefined();
+    expect(overview(moved, cfg, now).agents.some(a => a.status === 'hold')).toBe(false);
+    const expired = await withChannelHolds(s, cfg, until, routes);
+    expect(overview(expired, cfg, until).agents.some(a => a.status === 'hold')).toBe(false);
+    expect(JSON.stringify(s)).toBe(before);
+  });
+});
+
+it('keeps ordinary Muse heartbeats independent of shared holds and rejects other local protocols', async () => {
+  const { withChannelHolds, coolChannel } = await import('./superAgent.js');
+  const { usableLocalRoute } = await import('./superRuntime.js');
+  const { DIRECT_MARK, PROTOCOL_MARK } = await import('../llm/openaiCompat.js');
+  const s = initial();
+  const cfg = { enabled: true, modelId: 'same', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
+  coolChannel(s, 'common', now);
+  updatePreferences(s, 'muse', { enabled: true });
+  const report = async () => overview(await withChannelHolds(s, cfg, now, async () => 'common'), cfg, now);
+  expect((await report()).agents[0].status).not.toBe('hold');
+  updatePreferences(s, 'muse', { focus: 'review' });
+  expect((await report()).agents[0].status).toBe('hold');
+  const local = (protocol: string) => usableLocalRoute({
+    model: { [DIRECT_MARK]: true, [PROTOCOL_MARK]: protocol }, baseUrl: 'http://localhost:11434/v1'
+  } as unknown as Parameters<typeof usableLocalRoute>[0]);
+  expect(local('openai')).toBe(true);
+  expect(local('openai-responses')).toBe(false);
+});
+
+import { snapshot, mind } from './superAgent.js';
+describe('Super Agent notification and budget recovery', () => {
+  const hour = 3600000;
+  const cfg = { enabled: true, modelId: '', maxTokensPerWindow: 1000, tokenBudgetWindowHours: 5 };
+  it('selects a sender after deduplication, respecting the global quiet hour and claimed retries', () => {
+    const s = setup();
+    const names = Object.keys(s.profiles);
+    for (const slug of names) s.minds[slug] = mind(s, slug);
+    const first = record(s, 'aria', [], { kind: 'dm', text: 'Ready?' }, now - 5 * hour)!;
+    first.notify = 'sent';
+    first.delivered = now - 2 * hour;
+    const duplicate = record(s, 'recita', [], { kind: 'dm', text: 'Ready?' }, now - 3 * hour)!;
+    const next = record(s, 'xyra', [], { kind: 'dm', text: 'Approve this?' }, now - hour)!;
+    expect(digest(s, names, now)).toEqual([next]);
+    first.delivered = now - 100;
+    expect(digest(s, names, now)).toEqual([]);
+    duplicate.notify = 'claimed';
+    duplicate.batch = 'existing';
+    expect(digest(s, names, now)).toEqual([duplicate]);
+  });
+  it('drops stale refusals when the rolling window releases the cap', () => {
+    const s = setup();
+    const at = Date.now();
+    updatePreferences(s, 'aria', { cap: 400 });
+    s.minds.aria = { ...mind(s, 'aria'), skip: 'budget' };
+    s.charges.push({ id: 'q', slug: 'aria', lane: 'work', at, tokens: 400, gross: 400 });
+    const row = (time: number) => overview(s, cfg, time).agents.find((a) => a.slug === 'aria')!;
+    expect(row(at + 5 * hour).status).toBe('limit');
+    expect(row(at + 5 * hour + 1)).toMatchObject({ left: 400, status: 'idle' });
+    s.charges.length = 0;
+    expect(snapshot('aria', cfg, undefined, 0, s).skip).toBeUndefined();
+  });
+  it('rechecks category limits without consuming a second reservation', () => {
+    const s = setup();
+    s.charges.push({ id: 'q', slug: 'xyra', lane: 'work', at: now, tokens: 600, gross: 600 });
+    s.minds.aria = { ...mind(s, 'aria'), skip: 'budget', denied: { lane: 'work', estimate: 120 } };
+    const row = (time: number) => overview(s, cfg, time).agents.find((a) => a.slug === 'aria')!;
+    expect(row(now + 10)).toMatchObject({ left: 400, status: 'limit' });
+    expect(row(now + 5 * hour + 1)).toMatchObject({ left: 1000, status: 'idle' });
+    expect(s.charges).toHaveLength(1);
+  });
+  it('preserves a real denial across Muse cap changes and an empty window', () => {
+    const s = setup();
+    const prefs = { enabled: true, model: 'demo', focus: 'review' };
+    updatePreferences(s, 'muse', prefs);
+    s.minds.muse = { ...mind(s, 'muse'), skip: 'budget', denied: { lane: 'work', estimate: 800 } };
+    updatePreferences(s, 'muse', { enabled: true, model: 'demo', cap: 650 });
+    const status = (total: number) =>
+      overview(s, { ...cfg, maxTokensPerWindow: total }, now + 6 * hour).agents[0].status;
+    expect(status(2000)).toBe('limit');
+    updatePreferences(s, 'muse', { ...prefs, cap: 900 });
+    expect(status(1000)).toBe('limit');
+    expect(status(2000)).toBe('idle');
+  });
+  it('separates live, unconfirmed and failed reservations, then reconciles once or ages out', () => {
+    const s = setup();
+    const at = Date.now();
+    const id = admitMuse(s, at, 0, 1000, zero, 200, 'demo', 'cycle')!;
+    const report = (time: number) => overview(s, cfg, time).agents.find((a) => a.slug === 'muse')!;
+    expect(report(at)).toMatchObject({ pending: 200, unconfirmed: 0, status: 'request' });
+    expect(report(at + 90000)).toMatchObject({ pending: 200, unconfirmed: 200, status: 'idle' });
+    settle(s, id);
+    expect(snapshot('muse', cfg, undefined, 0, s).ledger[0]).toMatchObject({ reservation: 'unknown' });
+    settle(s, id, undefined, true);
+    expect(snapshot('muse', cfg, undefined, 0, s).ledger[0]).toMatchObject({
+      reservation: 'failed',
+      expiresAt: at + 5 * hour + 1,
+    });
+    expect(report(at)).toMatchObject({ pending: 200, unconfirmed: 200, status: 'idle', used: 0 });
+    expect(report(at + 5 * hour + 1)).toMatchObject({ pending: 0, unconfirmed: 0, left: 1000 });
+    settle(s, id, { prompt_tokens: 80, cached_tokens: 60, completion_tokens: 3 });
+    settle(s, id, { prompt_tokens: 500 });
+    expect(report(at)).toMatchObject({ pending: 0, unconfirmed: 0, used: 23 });
+  });
+});

@@ -78,10 +78,60 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
-  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,gross:0,cached:0,projected:0,left:999180,status:'hold'}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
+  let failExpiryOnce = false
+  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,unconfirmed:820,gross:0,cached:0,projected:0,left:999180,status:'hold',wake:Date.now()+1800000}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,reservation:'failed',expiresAt:Date.now()+18000000,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:820}
+  const centerOnly = process.argv.includes('--center-only')
+  const center = {
+    scope:'test',protection:{background:20,main:0,paused:false},total:1000000,hours:5,remaining:999180,
+    measured:true,used:0,pending:820,balance:{at:Date.now(),autoMain:false,main:{daily:65,weekly:41},
+      background:{daily:62,weekly:34},reset:new Date(Date.now()+3*86400000).toISOString().slice(0,10)},
+    agents:['muse','research','curator','xyra'].map((slug,i)=>({
+      slug,paused:false,source:i===3?'direct':'background',task:['整理会议待办','核对展览资料','核对图录授权','更新展览日历'][i],
+      status:['idle','request','hold','waiting'][i],wake:i>1?Date.now()+1800000*i:undefined,used:0,
+      pending:i===2?820:0,left:999180,unconfirmed:i===2?820:0,release:i===2?Date.now()+16000000:undefined,
+    })),
+  }
+  if (centerOnly) {
+    for (const [slug,name] of [['muse','卜算子'],['curator','青玉案']]) agents.push({...agents[1],slug,name})
+    agents[1].name='临江仙'
+    agents[0].name='星野'
+  }
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
-    if (p === '/agent/special/super') return Object.assign(autonomy, method==='POST'?(await body()).patch:{})
+    if (p === '/agent/special/super' && centerOnly) {
+      if (method === 'POST') {
+        const req=await body()
+        assert.equal(req.scope,center.scope)
+        const {slug,key,value}=req.center
+        if (slug) center.agents.find(r=>r.slug===slug).paused=value
+        else if(key==='total') center.total=value
+        else center.protection[key]=value
+        return {ok:true}
+      }
+      if(url.searchParams.has('flags')) return {enabled:center.agents.map(r=>r.slug)}
+      if(url.searchParams.has('center')) return {...center,agents:center.agents.map(r=>({...r,blocked:r.source==='background' && center.protection.background>=34?'background':undefined}))}
+    }
+    if (p === '/agent/special/super' && url.searchParams.get('flags')==='1')
+      return { enabled: autonomy.enabled ? ['research'] : [] }
+    if (p === '/agent/special/super') {
+      const patch = method === 'POST' ? (await body()).patch : {}
+      const row = autonomy.overview.agents[0]
+      if (patch?.enabled) row.wake = Date.now() + 1600
+      if (Date.now() >= row.wake) row.status = 'idle'
+      if (autonomy.refreshAt && Date.now() >= autonomy.refreshAt) {
+        if (failExpiryOnce) {
+          failExpiryOnce = false
+          return { __code: 500, body: { detail: 'temporary failure' } }
+        }
+        delete autonomy.refreshAt
+        delete autonomy.skip
+        autonomy.ledger = []
+        autonomy.spent = 0
+        autonomy.overview.remaining = 1000000
+        Object.assign(row, { left: 1000000, pending: 0, unconfirmed: 0 })
+      }
+      return Object.assign(autonomy, patch)
+    }
     const catalogAgent = url.searchParams.get('agentSlug')
     const catalogView = (entry) => {
       const shadow = entry.scope === 'user' && catalogAgent ? skillCatalog.find((item) => item.scope === 'agent' && item.owner === catalogAgent && item.slug === entry.slug) : null
@@ -221,6 +271,71 @@ async function run() {
     // Ribbon 按钮用 aria-label + 自绘浮签(data-rb-tip),不再挂原生 title —— 按无障碍名称找
     await win.locator('.rb-btn[aria-label="Tangu"]').first().waitFor({ timeout: 15_000 })
     assert.equal(await win.locator('.rb-btn[aria-label="Tangu"]').count() > 0, true, 'Tangu Space must not collide with the Agents label')
+    if (centerOnly) {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1360, 840))
+      const open = win.locator('.super-roster-entry')
+      await win.locator('.t2o-head [data-act="agents"]').click()
+      await open.click()
+      const view=win.locator('[data-super-center]')
+      await view.locator('[data-member="research"]').waitFor()
+      const action=(s)=>view.locator(s+' .btn').last()
+      const photo=async tag=> {
+        await win.mouse.move(950,16)
+        await win.waitForTimeout(400)
+        await win.screenshot({path:path.join(home,tag+'.png'),scale:'css'})
+        assert(await view.evaluate(v=>v.scrollWidth<=v.clientWidth+1))
+      }
+      console.log('Center screenshots',home)
+      assert.equal(await win.locator('.wb-tab[data-view-type="agent-profile"]').count(),1)
+      assert.equal(await win.locator('.agents-roster-list .super-roster-tag').count(),4)
+      await photo('overview')
+      const tones=()=>view.evaluate(el=>['.sa-track span','.sa-link','.sa-state.sa-warn','.sa-member'].map((s,i)=> {
+        const css=getComputedStyle(el.querySelector(s));return i?css.color:css.backgroundColor
+      }))
+      const old=await tones()
+      await win.evaluate(()=>document.documentElement.style.setProperty('--signal-pick','#8c4e2c'))
+      await win.waitForTimeout(400)
+      const changed=await tones()
+      assert.notEqual(old[0],changed[0]);assert.notEqual(old[1],changed[1]);assert.deepEqual(old.slice(2),changed.slice(2))
+      await win.evaluate(()=>{const r=document.documentElement;r.style.removeProperty('--signal-pick');r.classList.add('dark');r.dataset.mode='dark'})
+      await photo('dark')
+      await win.evaluate(()=>{const r=document.documentElement;r.classList.remove('dark');r.dataset.mode='light'})
+      await view.locator('.sa-pending .sa-link').click()
+      await view.locator('.sa-ledger').waitFor()
+      await view.locator('.sa-pending .sa-link').click()
+      const member='[data-member="research"]'
+      const waiting=()=>view.locator(member+' .sa-state').filter({hasText:/自主活动暂停|Activity paused/}).waitFor()
+      await action(member).click();await waiting()
+      await action('header').click()
+      await view.locator('[role=status]').waitFor()
+      await action('header').click()
+      await view.locator('[role=status]').waitFor({state:'hidden'})
+      await waiting()
+      await action(member).click()
+      await view.locator(member+' .sa-state').filter({hasText:/等待用量回执|Awaiting receipt/}).waitFor()
+      await view.locator('header button').first().click()
+      const floor=view.locator('input[name="background"]')
+      await floor.fill('35')
+      await floor.press('Enter')
+      await view.locator(member+' .sa-state').filter({hasText:/后台额度保护|Background quota protected/}).waitFor()
+      assert.equal(center.protection.background,35)
+      assert.doesNotMatch(await view.locator('[data-member="xyra"] .sa-state').innerText(),/保护|protected/)
+      await view.locator('.sa-tokens summary').click()
+      await view.locator('input[name=total]').fill('85000')
+      await view.locator('input[name=total]').press('Enter')
+      await view.locator('.sa-tokens button:disabled').waitFor()
+      assert.equal(center.total,85000)
+      await view.locator('.sa-tokens summary').click()
+      await view.locator('header button').first().click()
+      await view.evaluate(el=>{el.parentElement.style.maxWidth='375px';el.scrollTop=0})
+      await photo('narrow')
+      await view.locator(member+' .sa-member').click()
+      await win.locator('[data-agents-space] [data-agent-profile=research]').waitFor()
+      assert.equal(await win.locator('.wb-tab[data-view-type="agent-profile"]').count(),1)
+      assert.deepEqual(errors,[])
+      console.log('PASS in-place overview, signal, local budget, member pauses and navigation')
+      return
+    }
     await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Atlas team' }).first().click()
     await win.locator('[data-team-desk="status"] [data-slug="research"]').click()
     const panel = win.locator('.child-chat-panel')
@@ -249,9 +364,19 @@ async function run() {
     await win.locator('[data-tangu-details] [data-agent-profile="research"]').waitFor()
     assert.equal(await win.locator('.dv-tab[title="子聊天"], .dv-tab[title="记忆"], .dv-tab[title="Chat"]').count(), 0)
     const compact = win.locator('[data-tangu-details] [data-agent-profile="research"]')
+    const superMark = win.locator('.t2o-row').filter({ hasText: 'Research' }).locator('.t2o-super')
+    assert.equal(await superMark.count(), 0)
     const toggle = compact.locator('.super-toggle input:visible').first()
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({timeout:6000})
+    await superMark.waitFor({timeout:6000})
+    await compact.getByText(/后台模型通道冷却中|Background model channel cooling down/).waitFor({timeout:6000})
+    assert.equal(await superMark.textContent(),'Super')
+    assert.equal(await win.locator('.t2o-row .t2o-super').count(),1)
+    await win.screenshot({path:path.join(home,'workspace-super.png')})
+    await compact.getByText(/后台模型通道冷却中|Background model channel cooling down/).waitFor({state:'detached',timeout:6000})
+    assert.equal(autonomy.overview.agents[0].status, 'idle')
+    assert.equal(await superMark.textContent(),'Super')
     await compact.locator('.super-toggle input:visible').nth(2).click()
     await compact.locator('.super-toggle input:visible').nth(3).click()
     await compact.locator('.super-toggle input:visible:checked').nth(2).waitFor({timeout:6000})
@@ -282,7 +407,7 @@ async function run() {
     const dashboard=compact.locator('.super-overview')
     await dashboard.locator('summary').click()
     await dashboard.locator('button:enabled').waitFor()
-    assert.match(await dashboard.innerText(),/820/)
+    assert.match(await dashboard.innerText(),/820.*待核对|820.*await confirmation/)
     await dashboard.scrollIntoViewIfNeeded()
     await win.screenshot({path:path.join(home,'overview.png')})
     await dashboard.locator('summary').click()
@@ -297,10 +422,26 @@ async function run() {
     await compact.getByText(/近期后台用量|Recent background usage/).first().click()
     await compact.getByText(/登录或权限异常|Authorization failed/).first().waitFor({timeout:6000})
     const holdReceipt=compact.locator('.super-entry').filter({hasText:/登录或权限异常|Authorization failed/}).first()
-    assert.match(await holdReceipt.innerText(),/预留中或待核对|Reserved or unconfirmed/)
+    assert.match(await holdReceipt.innerText(),/请求失败，用量未知|Request failed/)
+    assert.match(await holdReceipt.innerText(),/移出本窗口|leaves this window/)
+    assert.doesNotMatch(await holdReceipt.innerText(),/输入 820|Input 820/)
+    await holdReceipt.scrollIntoViewIfNeeded()
     await win.screenshot({path:path.join(home,'provider-hold.png')})
+    failExpiryOnce = true
+    autonomy.refreshAt = Date.now() + 1800
+    autonomy.skip = 'budget'
+    const activity = holdReceipt.locator('xpath=ancestor::details[2]')
+    await activity.locator('button').first().click()
+    await compact.getByText(/后台额度不足|Waiting for background allowance/).waitFor({timeout:3000})
+    const stale = compact.getByText(/刷新失败，暂时显示|Refresh failed. Showing/)
+    await stale.waitFor({timeout:6000})
+    assert.match(await holdReceipt.innerText(), /820/)
+    await holdReceipt.waitFor({state:'detached',timeout:8000})
+    assert.equal(await stale.count(), 0)
+    assert.equal(await compact.getByText(/后台额度不足|Waiting for background allowance/).count(),0)
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
+    await superMark.waitFor({state:'detached',timeout:6000})
     assert.equal(autonomy.enabled, false)
     await dashboard.locator('summary').click()
     await dashboard.locator('input[type=file]:enabled').setInputFiles({

@@ -6,7 +6,7 @@ import { useBuiltins } from '../builtins'
 import HomeMaintenance, { boardEvent, boardSource } from './HomeMaintenance'
 import { HomeTransfer } from './HomeTransfer'
 import { HomeMenu } from './HomeMenu'
-import { previousHome } from '../services/backendService'
+import { homeHistory, previousHome } from '../services/backendService'
 import { HomeVault } from '@amadeus/blocks/database/linkedCards'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { getView, useWorkspace } from '@lcl/engine'
@@ -23,7 +23,7 @@ import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/stor
 import { generatePageId } from '@amadeus-shared/compiler/names'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
-import { vaultHomes, knownHome, decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
+import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 import './homeWorkspace.css'
 
 registerMessages({
@@ -90,7 +90,7 @@ function useHomeConnection() {
 }
 
 let instance = 0
-function ObjectGrid({ owner, name, slug, fallback, onMissing }: Destination & { fallback?: ReactNode; onMissing?: () => void }) {
+function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Destination & { fallback?: ReactNode; onMissing?: () => void }) {
   const { t } = useI18n()
   const [tag, setTag] = useState('')
   const [scope, show] = useState('')
@@ -103,9 +103,11 @@ function ObjectGrid({ owner, name, slug, fallback, onMissing }: Destination & { 
   const path = 'plugin:forsion-home/' + (slug ? 'agent/'+slug : owner) + '/' + name
   const [revision,refresh]=useState(0)
   const account = useApp(s => s.authInfo?.accountId)
+  const ready = useApp(s => s.authInfo !== null)
   useLayoutEffect(() => {
     if (!canRead) return
     const target = homeTarget()
+    const before = automatic ? useWorkspace.getState() : undefined
     const id = 'plugin:forsion-home:' + ++instance
     let active = true
     let mounted = false
@@ -116,6 +118,38 @@ function ObjectGrid({ owner, name, slug, fallback, onMissing }: Destination & { 
       if (!active) return
       if (!file && onMissing) { onMissing(); return }
       if (!file) throw Error('Missing dashboard')
+      if (automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && ready) {
+        const starterKey = starterKeyFor(account ?? '', 'today')
+        const raw = preference(starterKey)
+        const valid = () => active && useApp.getState().authInfo !== null && useApp.getState().authInfo?.accountId === account &&
+          vaultScopeKey(usePageStore.getState()) === vault && preference(starterKey) === raw
+        try {
+          const starter = JSON.parse(raw ?? 'null')
+          const next = starter?.name === name && typeof starter.id === 'string' && originalPlanner(file.text, starter.id)
+          if (next) {
+            const history = await homeHistory(target, name)
+            // Removal may produce exactly the original bytes. Never infer
+            // "untouched" from missing support, a read error or an old backup.
+            if (valid() && history.previous === true && history.file === null) {
+              const saved = await saveHomeDashboard(target, owner, name, next, { untouched: file.version })
+              if (!active) return
+              file = { text: next, version: saved.version }
+              const ws = useWorkspace.getState()
+              if (valid() && before?.leftVisible && before.sideProfileKey === 'home' && ws.sideProfileKey === 'home' &&
+                ws.leftVisible && before.leftTabs === ws.leftTabs &&
+                ws.leftTabs.length === 1 && ws.leftTabs[0].type === 'home-workspace' &&
+                ws.mainTabs.length === 1 && ws.mainTabs[0].type === 'homepage' &&
+                ws.sideWidths.left === null && !ws.rightVisible && !ws.bottomVisible) ws.toggleSidebar('left')
+            }
+          }
+        } catch {
+          // A racing window may already have upgraded or edited this file.
+          if (!active) return
+          file = await readHomeDashboard(target, owner, name)
+          if (!active) return
+          if (!file) throw Error('Missing dashboard')
+        }
+      }
       const page = decodeHome(file.text, name, !slug && owner === 'muse')
       const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
       if (!active) return
@@ -167,7 +201,7 @@ function ObjectGrid({ owner, name, slug, fallback, onMissing }: Destination & { 
       active = false
       if (mounted) disposePageStoreScope(id)
     }
-  }, [name, owner, account, path, vault, canRead,slug,revision,onMissing])
+  }, [name, owner, account, path, vault, canRead,slug,revision,onMissing,automatic,ready])
   if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
@@ -375,7 +409,7 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
     </details>}
     <div className="home-content">
       {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
-      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug}
+      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
         fallback={current.owner === 'muse' && !current.slug ? <Suspense fallback={null}><BriefFallback previewOnly/></Suspense> : undefined} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>

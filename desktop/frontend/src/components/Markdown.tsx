@@ -15,6 +15,9 @@ import { Copy, Check, Play, ImageOff } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { isShellLang, runInTerminal, stripPrompt, type RunResult } from '../builtins/runCommand'
 import { parseFileHref, remarkWiki, resolveAgainst } from './wikiChat'
+import { usePageStore } from '../amadeus/store/pageStore'
+import { chatFileIndex, remarkFileRefs, type ChatFileSource, type ChatFileIndex } from './chatFileRefs'
+import { ChatFileContext } from './ChatFileReference'
 import { ChatWebLink, ChatWikiLink } from './ChatWikiLink'
 import { ChatLinkWithCard } from './ChatLinkCard'
 import { citeEntryOf, type CiteBinding } from '../../../../tangu-agent/src/contracts/citeSources'
@@ -57,7 +60,8 @@ const textOf = (n: React.ReactNode): string => typeof n === 'string' || typeof n
 const WikiAnchor = ({ href, children, node: _node, ...rest }: any) => {
   const cards = useContext(LinkCardContext)
   const cites = useContext(CiteContext)
-  const cwd = useContext(RunContext)?.cwd
+  const run = useContext(RunContext)
+  const cwd = useContext(ChatFileContext)?.source.cwd ?? run?.cwd
   if (typeof href === 'string' && href.startsWith('#wiki=')) {
     try { return <ChatWikiLink inner={decodeURIComponent(href.slice(6))} /> } catch { return <span>{children}</span> }
   }
@@ -72,7 +76,7 @@ const WikiAnchor = ({ href, children, node: _node, ...rest }: any) => {
   const file = typeof href === 'string' ? parseFileHref(href) : null
   if (file && (cwd || /^\/|^[A-Za-z]:[\\/]/.test(file.path))) {
     const path = cwd ? resolveAgainst(cwd, file.path) : file.path
-    const anchor = file.line ? `#L${file.line}${file.end ? `-L${file.end}` : ''}` : ''
+    const anchor = file.page ? '#page=' + file.page : file.line ? `#L${file.line}${file.end ? `-L${file.end}` : ''}` : ''
     const label = textOf(children)
     // 链接文字就是地址本身(模型常这么写)时不当别名,引用条照「文件名:行号」显示
     return <ChatWikiLink inner={`${path}${anchor}${label && label !== href ? `|${label}` : ''}`} />
@@ -275,6 +279,8 @@ const Th = tableCell('th')
 type MarkdownProps = {
   content: string
   anchorPrefix?: string
+  /** Only assistant replies opt in to file discovery and hover previews. */
+  fileRefs?: ChatFileSource
   /** Shell command result callback and session working directory. */
   run?: { onRun?: (r: RunResult) => void; cwd?: string }
   /** Read-only documents can hide execution while keeping code copy. */
@@ -316,10 +322,11 @@ export function ReadOnlyMarkdown({ content, transforms = [], allowWebLink }: {
 
 /** Memoized parser/render boundary: stable blocks keep their React tree and DOM while the
  * trailing Markdown changes. Reference-style links/footnotes use the full-document path. */
-const MarkdownPart = React.memo(({ content, anchorPrefix, headingStart = 0, breaks, streaming = false }: Pick<MarkdownProps, 'content' | 'anchorPrefix' | 'breaks' | 'streaming'> & { headingStart?: number }) => (
+const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 0, breaks, streaming = false }: Pick<MarkdownProps, 'content' | 'anchorPrefix' | 'breaks' | 'streaming'> & { headingStart?: number; files?: ChatFileIndex }) => (
   <StreamingContext.Provider value={streaming}>
     <ReactMarkdown
       remarkPlugins={[remarkCachedParse, remarkWiki,
+        ...(files?.pattern ? [() => remarkFileRefs(files)] : []),
         ...(breaks ? [remarkSoftBreaks] : []), [remarkHeadingAnchors, { prefix: anchorPrefix, start: headingStart }]]}
       rehypePlugins={[rehypeCachedKatex, rehypeMathBox]}
       components={MD_COMPONENTS}
@@ -329,7 +336,7 @@ const MarkdownPart = React.memo(({ content, anchorPrefix, headingStart = 0, brea
 ))
 
 export const Markdown: React.FC<MarkdownProps> = React.memo(
-  ({ content, anchorPrefix, run, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false }) => {
+  ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false }) => {
     const previous = React.useRef<MarkdownSnapshot | undefined>(undefined)
     // \( \[ 由解析器直接认(remarkLlmMath),不再先用正则改写源文。
     const normalized = content
@@ -339,21 +346,23 @@ export const Markdown: React.FC<MarkdownProps> = React.memo(
       previous.current = next // completion reparses the whole source; unchanged block keys preserve DOM
       return next
     }, [normalized, streaming])
+    const vault = usePageStore(s => fileRefs ? s.vaultRoot : null)
+    const files = useMemo(() => fileRefs && chatFileIndex(fileRefs, vault), [fileRefs, vault])
     const runValue = useMemo(() => ({ ...run, allowRun }), [run, allowRun])
     return (
       <RunContext.Provider value={runValue}>
         <EmbedContext.Provider value={embeds}>
           <LinkCardContext.Provider value={linkCards}>
            <CiteContext.Provider value={cites}>
-            <CodeHeadContext.Provider value={codeHead}>
+            <ChatFileContext.Provider value={files}><CodeHeadContext.Provider value={codeHead}>
               {snapshot && !snapshot.whole ? snapshot.chunks.map((part, i) => (
                 <React.Fragment key={part.offset}>
                   {i > 0 && '\n'}
-                  <MarkdownPart content={part.content} anchorPrefix={anchorPrefix} headingStart={part.headingStart} breaks={breaks}
+                  <MarkdownPart files={files} content={part.content} anchorPrefix={anchorPrefix} headingStart={part.headingStart} breaks={breaks}
                     streaming={streaming && i >= snapshot.chunks.length - 2} />
                 </React.Fragment>
-              )) : <MarkdownPart content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} />}
-            </CodeHeadContext.Provider>
+              )) : <MarkdownPart files={files} content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} />}
+            </CodeHeadContext.Provider></ChatFileContext.Provider>
            </CiteContext.Provider>
           </LinkCardContext.Provider>
         </EmbedContext.Provider>
