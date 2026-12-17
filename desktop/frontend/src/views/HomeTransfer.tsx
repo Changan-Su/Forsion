@@ -24,6 +24,7 @@ import {
   instantiate,
   vaultCopy,
   packageOf,
+  templatePrint,
   type TemplateCard,
 } from './homePortable'
 import { portableWidget } from '../../../../tangu-agent/src/contracts/portableWidget'
@@ -294,6 +295,7 @@ export function HomeTransfer({
   const [rows, show] = useState<Row[]>()
   const [error, fail] = useState(false)
   const [busy, mark] = useState(false)
+  const [print, setPrint] = useState<ReturnType<typeof templatePrint>>()
   const [raw, remember] = useState('')
   const [output, setOutput] = useState<'share' | 'vault' | 'backup'>('share')
   const backup = output === 'backup'
@@ -321,6 +323,7 @@ export function HomeTransfer({
     let active = true
     show(undefined)
     remember('')
+    setPrint(undefined)
     fail(false)
     void (async () => {
       if (!ready) return
@@ -329,7 +332,7 @@ export function HomeTransfer({
         const pack = await inspectTemplate(await file.text())
         for (const c of pack.cards)
           if (c.definition && portableWidget(c.definition.content) !== c.definition.content) throw Error()
-        if (active) show(pack.cards.map((card) => ({ card })))
+        if (active) { setPrint(pack.print); show(pack.cards.map((card) => ({ card }))) }
         return
       }
       let text = ''
@@ -348,6 +351,7 @@ export function HomeTransfer({
       if (!active) return
       remember(text)
       try {
+        setPrint(templatePrint(text))
         show(describeTemplate(text))
       } catch {
         if (!exporting) copyRaw(text)
@@ -368,7 +372,7 @@ export function HomeTransfer({
     fail(false)
     try {
       if (json) {
-        const pack = packageOf(rows.map((r) => r.card))
+        const pack = packageOf(rows.map((r) => r.card), print)
         instantiate(pack)
         const copies = new Map<number, string>()
         const keys: string[] = []
@@ -411,7 +415,7 @@ export function HomeTransfer({
   if (exporting && rows?.length && !backup) {
     try {
       const value = JSON.stringify(
-        packageOf(rows.map((r) => (syncing ? { ...r.card, definition: undefined } : r.card))),
+        packageOf(rows.map((r) => (syncing ? { ...r.card, definition: undefined } : r.card)), print),
       )
       if (new Blob([value]).size <= 1024 * 1024) data = value
     } catch {

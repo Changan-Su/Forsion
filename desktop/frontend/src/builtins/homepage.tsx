@@ -161,7 +161,8 @@ export const homepageSpace: SpaceDefinition = {
   build() {
     ws().setSidebarDefaults(HOME_SIDE_VIEWS)
     ws().openView('homepage', {}, 'main')
-    if (HOME_SIDE_VIEWS.left.length) ws().openView(HOME_LEFT.type, {}, 'left')
+    // Stash the pinned workspace for the first toggle. Restored layouts bypass build().
+    if (HOME_SIDE_VIEWS.left.length) ws().initializeSidebar('left', false)
   },
 }
 
