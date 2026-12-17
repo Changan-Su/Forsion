@@ -488,17 +488,24 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
 });
 
 async function superView(req:AuthRequest,slug:string,before?:string) {
-  const { snapshot,statePath }=await import('../services/superAgent.js');
+  const { snapshot,statePath,state,withChannelHolds }=await import('../services/superAgent.js');
   const file=statePath();
   const cfg=loadSpecialAgentsConfig().muse;
   const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
   if(file!==statePath())throw Error('Account changed');
-  return snapshot(slug,cfg,before,legacy?.billable??null);
+  const { backgroundBucket } = await import('../services/superRuntime.js');
+  const view = await withChannelHolds(state(), cfg, Date.now(), backgroundBucket);
+  if (file !== statePath()) throw Error('Account changed');
+  return snapshot(slug,cfg,before,legacy?.billable??null,view);
 }
 router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
+    if (req.query.flags === '1') {
+      const { enabledSuperAgents, state } = await import('../services/superAgent.js');
+      return void res.json({ enabled: enabledSuperAgents(state(), loadSpecialAgentsConfig().muse.enabled) });
+    }
     res.json(await superView(req,String(req.query.slug), typeof req.query.before === 'string' ? req.query.before : undefined));
   } catch {
     res.sendStatus(503);
