@@ -12,12 +12,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { denyFixtureReads } from './fsPermissions.testutil'
 
-const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...a: unknown[]) => unknown>(), account: null as string | null, signOutAfter: -1, calls: 0 }))
+const env = vi.hoisted(() => ({ reportScope: null as string | null, root: '', handlers: new Map<string, (...a: unknown[]) => unknown>(), account: null as string | null, signOutAfter: -1, calls: 0 }))
 const ACCOUNT = 'https://cloud.test/api::account-1'
 vi.mock('electron', () => ({
   app: { getPath: () => join(env.root, 'userData') },
   ipcMain: { handle: (ch: string, fn: (...a: unknown[]) => unknown) => { env.handlers.set(ch, fn) } },
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [{
+    isDestroyed: () => false,
+    webContents: { send: (channel: string, payload: { running: boolean; lastReportScope: string | null }) => {
+      if (channel === 'remotesync:status' && !payload.running) env.reportScope = payload.lastReportScope
+    } },
+  }] },
   shell: { trashItem: async (p: string) => { rmSync(p, { force: true }) }, openExternal: async () => {} },
 }))
 vi.mock('./forsionHome', () => ({ isDevMode: () => false, forsionHomeDir: () => join(env.root, 'home') }))
@@ -40,6 +45,7 @@ const read = (p: string): string => readFileSync(p, 'utf8')
 
 beforeEach(() => {
   env.root = realpathSync(mkdtempSync(join(tmpdir(), 'forsion-rs-signout-')))
+  env.reportScope = null
   env.handlers.clear()
   env.account = ACCOUNT
   env.signOutAfter = -1
@@ -93,6 +99,8 @@ describe('signing out, a legacy round, signing back in', () => {
     await bootWith(vault())
     const first = await call<any>('remotesync:run')
     expect(first.ok).toBe(true)
+    const signedInScope = env.reportScope
+    expect(signedInScope).toMatch(/^[a-f0-9]{8}$/)
     entryPathsUntouched()
     expect(read(join(remote(), 'b.md'))).toBe('beta (legacy sync manages this)')
 
@@ -100,6 +108,7 @@ describe('signing out, a legacy round, signing back in', () => {
     writeFileSync(join(vault(), 'b2.md'), 'written while signed out')
     const out = await call<any>('remotesync:run')
     expect(out.ok).toBe(true)
+    expect(env.reportScope).not.toBe(signedInScope)
     entryPathsUntouched()
     expect(read(join(remote(), 'b2.md'))).toBe('written while signed out') // 条目之外照常同步
 
@@ -107,6 +116,7 @@ describe('signing out, a legacy round, signing back in', () => {
     writeFileSync(join(vault(), 'b3.md'), 'another legacy file')
     const back = await call<any>('remotesync:run')
     expect(back.ok).toBe(true)
+    expect(env.reportScope).toBe(signedInScope)
     expect(back.deletedLocal + back.deletedRemote).toBe(0)
     entryPathsUntouched()
     expect(read(join(remote(), 'b3.md'))).toBe('another legacy file')

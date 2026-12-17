@@ -5,7 +5,7 @@
  *  - 笔记正文 `@remind:2026-09-01T09:00`:到点弹一条,点「查看」跳回那篇笔记
  *  收件箱新消息在 inboxStore 轮询处就地接线(检测逻辑在那边)。文案走 appStore.tr(bootstrap 注入)。 */
 import { useApp } from './appStore'
-import { notifyApp } from './notificationStore'
+import { notifyApp, useNotifications } from './notificationStore'
 import { ipcErrorText } from '../ipcError'
 import { useMdMarkStore } from '../amadeus/store/mdMarkStore'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -94,20 +94,39 @@ export function installNotificationWiring(): void {
   const vaultName = (v: SyncFeedReport['vault']): string =>
     v.side === 'cloud' || !v.root ? translate('vsync.rec.mirror') : (v.root.split(/[\\/]/).filter(Boolean).pop() ?? v.root)
   const viewAction = { label: tr('ntf.syncView'), run: () => { if (!requestVaultSyncPanel()) openSyncSettings() } }
+  // The notification can be queued in the background. Keep its actual id until dismissed,
+  // independent of the completion preference and whether we observed the running poll.
+  const syncErrors = new Map<string, { feed: string; root: string | null; since: number; id: string }>()
   const onFeeds = (errorsOnly: boolean): void => {
-    const { notices, memo } = takeSyncNotices(syncMemo, feedsOf(useVaultSyncRaw.getState()), errorsOnly)
+    const feeds = feedsOf(useVaultSyncRaw.getState())
+    const { notices, memo } = takeSyncNotices(syncMemo, feeds, errorsOnly)
+    for (const card of syncErrors.values()) {
+      // content:other only exists while there are failures outside the notes folder.
+      const source = card.feed === 'content:other' ? 'content' : card.feed
+      const feed = feeds.find(f => f.id === source)
+      if (!feed || feed.vault.root !== card.root || feed.phase !== 'idle' || feed.error ||
+          !feed.lastSyncAt || feed.lastSyncAt <= card.since) continue
+      if (card.feed === 'content:other') {
+        if (feeds.some(f => f.id === card.feed)) continue
+      } else if (feed.pendingChanges || feed.failures.length || feed.failuresTotal) continue
+      useNotifications.getState().dismiss(card.id)
+    }
     syncMemo = memo
     for (const n of notices) {
-      if (n.kind === 'error') {
-        notifyApp({ event: 'sync.error', level: 'error', text: translate('vsync.ntf.error', { name: vaultName(n.vault), e: syncRoundErrorText(n.error, n.errorCode) }), dedupeKey: `sync.error:${n.feed}`, action: viewAction })
-      } else if (n.kind === 'failed') {
-        const first = n.failures[0]
-        const reason = failureText(first, n.target)
-        notifyApp({
-          event: 'sync.error', level: 'error',
-          text: n.failures.length > 1 ? translate('vsync.ntf.failedMore', { path: first.path, more: n.failures.length - 1, reason }) : translate('vsync.ntf.failed', { path: first.path, reason }),
-          dedupeKey: `sync.failed:${n.feed}`, action: viewAction,
-        })
+      if (n.kind === 'error' || n.kind === 'failed') {
+        const dedupeKey = `sync.${n.kind}:${n.feed}`
+        const feed = feeds.find(f => f.id === (n.feed === 'content:other' ? 'content' : n.feed))!
+        let text: string
+        if (n.kind === 'error') {
+          text = translate('vsync.ntf.error', { name: vaultName(n.vault), e: syncRoundErrorText(n.error, n.errorCode) })
+        } else {
+          const first = n.failures[0]
+          const reason = failureText(first, n.target)
+          text = n.failures.length > 1 ? translate('vsync.ntf.failedMore', { path: first.path, more: n.failures.length - 1, reason }) : translate('vsync.ntf.failed', { path: first.path, reason })
+        }
+        const id = notifyApp({ event: 'sync.error', level: 'error', text, dedupeKey, action: viewAction,
+          onClose: () => { syncErrors.delete(dedupeKey) } })
+        if (id) syncErrors.set(dedupeKey, { feed: n.feed, root: feed.vault.root, since: feed.lastSyncAt ?? 0, id })
       } else if (n.kind === 'review') {
         notifyApp({ event: 'sync.error', level: 'warning', text: translate('vsync.ntf.review', { name: vaultName(n.vault), n: n.n }), dedupeKey: `sync.review:${n.feed}`, action: viewAction })
       } else {
@@ -139,6 +158,7 @@ export function installNotificationWiring(): void {
 
   // B. remotesync:running true→false 收一份报告。
   let remoteWas = false
+  const remoteErrors = new Map<string, { id: string; at: number }>()
   // 蓬洲云额度满:服务端对放不下的逐个回 413,文件留在本地。只在刚满的那一轮提醒一次(之后每 5 分钟一轮不再刷),
   // 换成人话 + 「查看」到蓬洲云「同步」页;额度回来(某轮没有额度错误)再重新武装。
   // 只认服务端的错误码(413 + {"code":"QUOTA"}):整条消息里有文件路径,quota.md 的权限错误不能当额度满藏起来
@@ -147,6 +167,7 @@ export function installNotificationWiring(): void {
   window.remoteSync?.onStatus?.((s) => {
     if (remoteWas && !s.running && s.lastReport) {
       const r = s.lastReport
+      const scope = s.lastReportScope
       const errs = r.errors ?? []
       const quotaN = errs.filter(isQuota).length
       if (!quotaN) quotaWarned = false
@@ -161,12 +182,18 @@ export function installNotificationWiring(): void {
           })
         }
       } else if (!r.ok || errs.length) {
-        notifyApp({
+        const id = notifyApp({
           event: 'sync.error', level: 'error',
           text: tr('ntf.remoteSyncFail', { e: errs.find((e) => !isQuota(e)) || errs[0] || '' }),
-          dedupeKey: 'remotesync.error',
+          dedupeKey: scope ? `remotesync.error:${scope}` : 'remotesync.error',
+          onClose: () => { if (scope) remoteErrors.delete(scope) },
         })
+        if (id && scope) remoteErrors.set(scope, { id, at: r.finishedAt })
       } else {
+        const remoteError = scope && remoteErrors.get(scope)
+        if (remoteError && r.finishedAt > remoteError.at && !r.plan && !r.skippedLarge?.length) {
+          useNotifications.getState().dismiss(remoteError.id)
+        }
         if (r.conflicts > 0) {
           notifyApp({
             event: 'sync.error', level: 'warning',
