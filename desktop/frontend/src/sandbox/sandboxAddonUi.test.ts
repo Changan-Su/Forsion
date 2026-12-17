@@ -259,7 +259,7 @@ describe('对话卡:被测的是拓展', () => {
   it('用户那份没开「插件拓展」:多一行警告,说去哪打开、要重启', async () => {
     const st = addonSt({ addon: { ...FOUND, hostSwitch: false } })
     await card(st, liveOf(st, NONE))
-    expect(host.querySelector('.sbx-fact.warn')?.textContent).toBe('你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 高级 › 测试性功能」里打开，再重启 Forsion')
+    expect(host.querySelector('.sbx-fact.warn')?.textContent).toBe('你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 插件 › 已安装插件」里打开，再重启 Forsion')
   })
   it('开关不知道(hostSwitch null):不乱报', async () => {
     const st = addonSt({ addon: { ...FOUND, hostSwitch: null } })
@@ -303,7 +303,7 @@ describe('右栏卡:被测的是拓展', () => {
   })
   it('用户那份没开「插件拓展」:多一行警告', async () => {
     await rail(liveOf(addonSt({ addon: { ...FOUND, hostSwitch: false } })))
-    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toBe('没开「插件拓展」：设置 › 高级 › 测试性功能，打开后重启')
+    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toBe('没开「插件拓展」：设置 › 插件 › 已安装插件，打开后重启')
     // 右栏卡身有高度上限:拓展的动作排在开关提示前面,别被压到折线以下
     const order = [...host.querySelectorAll('[data-sandbox-addon]')].map((n) => n.getAttribute('data-sandbox-addon'))
     expect(order.slice(0, 2)).toEqual(['base', 'trust'])
@@ -562,7 +562,7 @@ describe('编码工作室隔离沙箱那一档:被测的是拓展', () => {
   })
   it('用户那份没开「插件拓展」:多一行,说去哪打开、要重启', async () => {
     await studio(liveOf(addonSt({ addon: { ...FOUND, hostSwitch: false } })))
-    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toBe('你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 高级 › 测试性功能」里打开，再重启 Forsion')
+    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toBe('你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 插件 › 已安装插件」里打开，再重启 Forsion')
   })
   it('拓展自己注册了视图:照旧列出来', async () => {
     await studio(liveOf(addonSt({ views: ['extra'] })))

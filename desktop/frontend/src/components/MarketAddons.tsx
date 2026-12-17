@@ -366,14 +366,14 @@ export interface AddonStore {
   installed: (slug: string) => InstalledItem | undefined
   /** Re-read the install records after a change. */
   refresh: () => unknown
-  /** Close the Store and open Settings at a target (the plugin add-ons switch lives at advanced/a-experimental). */
+  /** Close the Store and open Settings at a target. */
   openSettings: (target: string) => void
   /** Show a vault folder in the notes tree (a content add-on just placed); closes the Store when it covers the tree. */
   reveal?: (path: string) => void
 }
 type AddonCard = MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
 const parentsOf = (card: AddonCard | null | undefined): AddonParentRef[] => (Array.isArray(card?.addon?.parents) ? card!.addon!.parents! : [])
-export const ADDONS_SETTING = 'advanced/a-experimental'
+export const ADDONS_SETTING = 'amadeus-plugins/pl-forsion'
 
 /** Subscribing exists on the desktop only: phones and the web cannot run add-ons. */
 export const canSubscribeHere = (): boolean => !window.tangu?.mobile && !!window.tangu?.marketInstall && !!window.tangu?.cloudFetch

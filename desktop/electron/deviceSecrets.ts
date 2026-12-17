@@ -264,9 +264,9 @@ export function createDeviceSecrets(o: { store: SecretStore; warn?: (m: string) 
       if (o?.confirm && !(await o.confirm())) return status()
       await d.queue(async () => {
         gate() // 确认框开着的期间状态可能变了(另一个窗口点了重试)
-        await store.set('unitPairing', null, { force: true })
         // 迁移没做完时 shell 里还躺着旧配对:一并删掉,否则下次启动又把旧身份迁回来
         const shell = await d.readShell()
+        await store.set('unitPairing', null, { force: true })
         if ('unitHostId' in shell || 'unitHostSecret' in shell) {
           delete shell.unitHostId
           delete shell.unitHostSecret

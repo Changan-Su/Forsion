@@ -212,7 +212,7 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-note="switch-off"]')!.textContent).toContain('Turn on plugin add-ons in Settings first.')
     expect(q('[data-addon-confirm-go]')!.hasAttribute('disabled')).toBe(true)
     await click(q('[data-addon-open-setting]'))
-    expect(store.openSettings).toHaveBeenCalledWith('advanced/a-experimental')
+    expect(store.openSettings).toHaveBeenCalledWith('amadeus-plugins/pl-forsion')
     expect(dialog()).toBeNull()
   })
 
