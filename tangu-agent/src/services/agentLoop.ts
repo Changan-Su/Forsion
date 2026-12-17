@@ -2048,6 +2048,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (!agentConfig.agentSlug) throw new Error('Cannot determine the session Agent identity; retry after the session becomes readable.');
     console.warn(`[agent-core] preset lock read/write failed, using run value session=${sessionId}:`, e?.message || e);
   }
+  if (isMultiAccount()) {
+    // The session config is editable. Only the account database can establish a child relationship.
+    const [row] = await query<any[]>('SELECT kind, parent_session_id FROM chat_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+    if (!row) throw new Error('Account session unavailable');
+    if (row.kind === 'delegate') {
+      if (!row.parent_session_id) throw new Error('Delegate parent unavailable');
+      agentConfig.delegatedFrom = row.parent_session_id;
+    } else {
+      delete agentConfig.delegatedFrom;
+    }
+    delete agentConfig.subAgentGrants;
+    delete agentConfig.delegatedBy;
+  }
   // 下游按 agentConfig.preset 读的消费方(skillLoadout / 子代理透传)拿到的必须是锁定后的有效值。
   agentConfig.preset = preset;
   const ps = presetOf(preset);
