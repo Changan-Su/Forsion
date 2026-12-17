@@ -8,30 +8,34 @@ import { validInPlace, protectedPersona, validPersonalId, type PersonaPlan } fro
 import type { ReferenceScope } from './agentRename.js';
 import { publishCloud } from './personaCloud.js';
 import { publishStandIns, type StandInMove } from './personaStandIns.js';
-import { builtinAgentAvatar } from './builtinAvatars.js';
 import { exists } from './personaIdentity.js';
+import { BUILTIN_AVATAR_FILENAME } from './builtinAvatars.js';
 
 export const scheduleFile = (k: string) => /^(?:CALENDAR|SCHEDULE)\.db(?:-wal|-shm|-journal)?$/.test(k) || k === 'triggers.json';
 // 2.15.0 aborts startup on an embedded built-in destination. Keep that
 // format for copy-only batches, and isolate batches it cannot resume.
-export const journalPath = (direct = false) => path.join(agentsDir(), direct ? '.persona-update-v3.json' : '.persona-migration.json');
+export const journalPath = (direct = false, portraits = false) =>
+  path.join(agentsDir(), portraits ? '.persona-update-v4.json' : direct ? '.persona-update-v3.json' : '.persona-migration.json');
 
 type Journal = {children?: Record<string,StandInMove[]>; dir:string; plan:PersonaPlan; scopes:Record<string,ReferenceScope>};
 export const linkedFiles = ['MEMORY.md','LOG','Library/memory','.memory-tombstones.json'];
-export async function pendingPlan(): Promise<Journal | null> {
+export async function pendingPlan(): Promise<(Journal & {file:string}) | null> {
   const direct = await exists(journalPath(true));
   const legacy = await exists(journalPath());
-  if (!direct && !legacy) return null;
-  if (direct && legacy) throw new Error('Conflicting persona updates');
-  const {dir,plan,scopes,children} = JSON.parse(await fs.readFile(journalPath(direct),'utf8')) as Journal;
+  const portraits = await exists(journalPath(false,true));
+  const count = [direct,legacy,portraits].filter(Boolean).length;
+  if (!count) return null;
+  if (count > 1) throw new Error('Conflicting persona updates');
+  const file = journalPath(direct,portraits);
+  const {dir,plan,scopes,children} = JSON.parse(await fs.readFile(file,'utf8')) as Journal;
   if (!/^\.persona-backup-[a-f0-9-]{36}$/.test(dir) || !plan.resume || !Array.isArray(plan.items) ||
-      direct !== plan.items.some(i => i.inPlace === true) ||
+      (portraits ? !plan.items.some(i => !i.inPlace) : direct !== plan.items.some(i => i.inPlace === true)) ||
       new Set(plan.items.map(i => i.slug)).size !== plan.items.length ||
       !plan.items.every(c => protectedPersona(c.slug) && (c.inPlace !== undefined
         ? plan.supportsInPlace && validInPlace(c)
         : scopes?.[c.slug] && !protectedPersona(c.id) && typeof c.id === 'string' &&
         validPersonalId(c.id,plan,plan.items)))) throw new Error('Invalid migration journal');
-  return {dir,plan,scopes,children};
+  return {dir,plan,scopes,children,file};
 }
 
 /** No registry reads here: this also runs before seeding on restart. Source,
@@ -77,7 +81,7 @@ export async function publishFolders() {
           }
           await atomicWriteText(stagedConfig,stringify(live));
           for (const file of await fs.readdir(backup)) {
-            if (/^avatar\.(jpg|jpeg|png|webp|gif)$/i.test(file) && (file !== 'avatar.jpg' || !builtinAgentAvatar(slug))) {
+            if (file === BUILTIN_AVATAR_FILENAME || (/^avatar\.(jpg|jpeg|png|webp|gif)$/i.test(file) && file !== replacement.avatar)) {
               await fs.rm(path.join(lib,file),{force:true});
             }
           }
@@ -111,6 +115,15 @@ export async function publishFolders() {
           if (await exists(target)) await fs.rename(target,path.join(work,slug+'-previous-'+n));
           await fs.mkdir(path.dirname(target),{recursive:true});
           await fs.rename(snapshot,target);
+        }
+        const portrait = path.join(work,slug+'-personal.webp');
+        if (await exists(portrait)) {
+          const target = path.join(dst,'Library',BUILTIN_AVATAR_FILENAME);
+          await fs.mkdir(path.dirname(target), { recursive:true });
+          // A restart may see both links. Do not overwrite an unrelated file.
+          if (!await exists(target)) await fs.link(portrait,target);
+          else if (!(await fs.readFile(target)).equals(await fs.readFile(portrait))) throw new Error('Portrait changed');
+          await fs.unlink(portrait);
         }
         await fs.rename(config,path.join(dst,'config.toml'));
       }

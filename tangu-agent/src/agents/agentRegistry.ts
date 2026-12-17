@@ -29,7 +29,7 @@ import { moveToTrash, type TrashEntry } from '../services/trash.js';
 import { credentialReadTarget } from '../sandbox/hostSandboxProtection.js';
 import { isStandInSlugShape, RETIRED_BUILTIN_AGENT_SLUGS } from '../contracts/agentSyncRules.js';
 import { isLibraryMemoryRel } from '../contracts/memoryLayers.js';
-import { builtinAgentAvatar } from './builtinAvatars.js';
+import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, hasBuiltinAgentAvatar, isLegacyBuiltinAvatar, uploadedAvatarName } from './builtinAvatars.js';
 import { agentEngineLabel, isKnownAgentEngine } from '../contracts/agentEngine.js';
 import { LEGACY_PERSONAS } from './legacyPersonas.js';
 import { acknowledgedBaseline, atomicWriteText, pendingBuiltinUpdate, planBuiltinRefresh, readBuiltinBaseline, readBuiltinCurrent, writeBuiltinBaseline, type BuiltinBaseline, type BuiltinDefaults, type BuiltinUpdate } from './builtinBaseline.js';
@@ -361,7 +361,22 @@ export async function parseAgentFolder(slug: string, dir: string): Promise<Norma
   if (isMultiAccount() && firstLink(dir, path.join(dir, 'config.toml'), path.join(dir, 'SOUL.md'))) throw new Error(`agent folder ${slug} contains a symbolic link`);
   const tomlRaw = await fs.readFile(path.join(dir, 'config.toml'), 'utf-8').catch(() => '');
   const soul = await fs.readFile(path.join(dir, 'SOUL.md'), 'utf-8').catch(() => '');
-  return parseAgentConfig(slug, tomlRaw, soul);
+  const def = parseAgentConfig(slug, tomlRaw, soul);
+  // Muse shipped without a photo or a removal marker. Only supply a
+  // read-time default for a pristine local scaffold. A later save (including
+  // removing a photo) rewrites config after the original SOUL was created.
+  if (slug === MUSE_AGENT_SLUG && !def.avatar && def.createdAt && soul === MUSE_AGENT_PRESET.soul &&
+      tomlRaw === serializeAgentConfig({ ...builtinAgentDef(slug)!, createdAt: def.createdAt, avatar: undefined })) {
+    try {
+      const config = await fs.lstat(path.join(dir, 'config.toml'), { bigint: true });
+      const original = await fs.lstat(path.join(dir, 'SOUL.md'), { bigint: true });
+      if (config.isFile() && original.isFile() && config.mtimeNs < original.birthtimeNs &&
+          (await readBuiltinBaseline(dir)).state === 'ok' && !(await fs.readdir(dir)).includes('.avatar-removed')) {
+        def.avatar = BUILTIN_AVATAR_FILENAME;
+      }
+    } catch { /* Unknown provenance: keep the blank setting. */ }
+  }
+  return def;
 }
 
 /**
@@ -581,7 +596,7 @@ export function builtinAgentDef(slug: string): NormalAgentDef | null {
     slug: a.slug, name: a.name, nameZh: a.nameZh, nameEn: a.nameEn, description: a.description, model: a.model, tools: a.tools,
     thinkingLevel: a.thinkingLevel, maxIterations: a.maxIterations, approvalMode: a.approvalMode,
     systemPrompt: a.systemPrompt, soul: a.soul, createdBy: a.createdBy || 'user',
-  }), version: a.version || '1.0.0', avatar: builtinAgentAvatar(a.slug) ? 'avatar.jpg' : undefined };
+  }), version: a.version || '1.0.0', avatar: hasBuiltinAgentAvatar(a.slug) ? BUILTIN_AVATAR_FILENAME : undefined };
 }
 
 /** 写一个默认 agent 的骨架(目录 + Library/ + 缺失的 config.toml / SOUL.md);幂等,不覆盖已有文件。
@@ -595,6 +610,10 @@ async function writeAgentScaffold(a: (typeof DEFAULT_AGENTS)[number]): Promise<{
   const create = async (file: string, text: string): Promise<boolean> => fs.writeFile(path.join(adir, file), text, { encoding: 'utf-8', flag: 'wx' }).then(() => true, (e: any) => { if (e?.code === 'EEXIST') return false; throw e; });
   if (!existsSync(path.join(adir, 'config.toml'))) {
     const def = scaffoldAgentDef(a, new Date().toISOString());
+    // Respect a removal marker when recreating a missing config.
+    if (hasBuiltinAgentAvatar(a.slug) && !existsSync(avatarRemovedMarker(a.slug))) {
+      def.avatar = BUILTIN_AVATAR_FILENAME;
+    }
     wrote.config = await create('config.toml', serializeAgentConfig(def));
   }
   if (!existsSync(path.join(adir, 'SOUL.md'))) wrote.soul = await create('SOUL.md', a.soul || '');
@@ -782,20 +801,6 @@ export function sortAgentDefs(defs: NormalAgentDef[], order: string[]): NormalAg
   return defs.sort((a, b) => rank(a.slug) - rank(b.slug) || a.name.localeCompare(b.name));
 }
 
-async function ensureBuiltinAvatar(slug: string): Promise<void> {
-  const avatar = builtinAgentAvatar(slug);
-  if (!avatar || existsSync(avatarRemovedMarker(slug))) return;
-  const cur = await getAgent(slug);
-  if (!cur) return;
-  const preset = slug === 'coding' ? LEGACY_CODING : DEFAULT_AGENTS.find((a) => a.slug === slug);
-  if (slug !== DEFAULT_AGENT_SLUG && !cur.avatar && cur.systemPrompt !== preset?.systemPrompt) return;
-  const filename = cur.avatar
-    ? path.join(agentsDir(), slug, cur.avatar.includes('/') ? cur.avatar : path.join('Library', cur.avatar))
-    : null;
-  if (filename && existsSync(filename)) return;
-  await saveAgentAvatar(slug, avatar.data.toString('base64'), avatar.mimeType);
-}
-
 /** 思考档默认值 low → medium 的一次性迁移(09-19):只碰播种时写过 low 的两个内置 Agent(Arioso / Aria),磁盘上仍是 low 才翻。
  *  「用户特意选了 low」与「播种写下的 low」在磁盘上分不清,所以只翻这一次(独立标记文件);此后用户再调回 low 永久保留。
  *  用户自建的 Agent 不碰。 */
@@ -871,7 +876,6 @@ async function seedDefaultAgentsOnce(): Promise<void> {
   for (const slug of [DEFAULT_AGENT_SLUG, 'aria', 'recita']) await refreshBuiltinTexts(slug);
   await migrateDefaultEffortOnce();
   await migrateAgentNamesOnce();
-  for (const slug of [DEFAULT_AGENT_SLUG, 'aria', 'recita']) await ensureBuiltinAvatar(slug);
   const oldMarker = path.join(agentsDir(), '.seeded');
   if (!existsSync(oldMarker)) await fs.writeFile(oldMarker, new Date().toISOString(), 'utf-8');
 }
@@ -1378,9 +1382,7 @@ async function writeAgentLocked(slug: string, existing: NormalAgentDef | null, i
  *  同 slug 的调用按到达顺序串行(读-合并-写整段在锁内)。 */
 export async function saveAgent(input: SaveAgentInput): Promise<NormalAgentDef> {
   const slug = input.slug && isValidSlug(input.slug) ? input.slug : slugify(input.name);
-  // 首访播种必须在锁外跑完:ensureAgentsReady → ensureBuiltinAvatar → saveAgentAvatar(同一个 xyra,入同一条队)。
-  // 放在锁里(经 getAgent 触发)= 自己等自己,首个保存恰是 xyra 时永久挂死。锁外先跑,锁内的 getAgent 再调就是空操作。
-  // deleteAgent / saveAgentAvatar / deleteAgentAvatar 入队前同样先跑它。
+  // 首访播种在入队之前跑完，避免初始化经 getAgent 重入同一把锁。
   await ensureAgentsReady();
   return withAgentLock(slug, async () => writeAgentLocked(slug, await getAgent(slug), input));
 }
@@ -1509,10 +1511,9 @@ export async function saveAgentAvatar(slug: string, base64: string, mimeType: st
   const buf = Buffer.from(raw, 'base64');
   if (!buf.length) throw new Error('empty image');
   if (buf.length > AVATAR_MAX_BYTES) throw new Error('image too large (max 1MB)');
+  await ensureAgentsReady();
   // 读-写整段在该 slug 的队里(Codex 09-25 二轮 #3 #4):旧口径锁外读 cur、再把 cur 的每个字段(含审批档)经 saveAgent 写回 ——
   // 排在它前面的用户收紧(full-auto → readonly)会被这份旧快照盖回去;期间被删的 agent,mkdir Library 就把目录建回来了。
-  // 首访播种先在锁外跑完(ensureBuiltinAvatar 正是从播种里调本函数的,嵌套那次 ensureAgentsReady 立即返回、队是空的)。
-  await ensureAgentsReady();
   return withAgentLock(slug, async () => {
     const cur = await getAgent(slug);
     if (!cur) throw new Error('agent not found');
@@ -1531,10 +1532,10 @@ export async function saveAgentAvatar(slug: string, base64: string, mimeType: st
     // 删旧 avatar.*(避免不同扩展名堆积)
     try {
       for (const f of await fs.readdir(libDir)) {
-        if (/^avatar\.(png|jpe?g|gif|webp)$/i.test(f)) await fs.rm(path.join(libDir, f), { force: true }).catch(() => { /* ignore */ });
+        if ((f === BUILTIN_AVATAR_FILENAME && cur.avatar === f) || /^avatar\.(png|jpe?g|gif|webp)$/i.test(f)) await fs.rm(path.join(libDir, f), { force: true }).catch(() => { /* ignore */ });
       }
     } catch { /* ignore */ }
-    const filename = `avatar.${ext}`;
+    const filename = uploadedAvatarName(slug, ext, buf);
     const file = path.join(libDir, filename);
     await fs.writeFile(file, buf);
     try {
@@ -1549,7 +1550,7 @@ export async function saveAgentAvatar(slug: string, base64: string, mimeType: st
       }
       throw e;
     }
-    if (builtinAgentAvatar(slug)) await fs.rm(avatarRemovedMarker(slug), { force: true });
+    if (hasBuiltinAgentAvatar(slug)) await fs.rm(avatarRemovedMarker(slug), { force: true });
     return filename;
   });
 }
@@ -1573,9 +1574,12 @@ export async function readAgentAvatar(slug: string): Promise<{ data: Buffer; mim
   const ext = (cur.avatar.split('.').pop() || '').toLowerCase();
   try {
     const data = await fs.readFile(path.join(agentsDir(), slug, rel));
+    if (cur.avatar === 'avatar.jpg' && isLegacyBuiltinAvatar(slug, data)) return builtinAgentAvatar(slug);
     return { data, mimeType: AVATAR_EXT_MIME[ext] || 'application/octet-stream' };
-  } catch {
-    return null;
+  } catch (err) {
+    // Old virtual cloud presets used avatar.jpg without a corresponding file.
+    const stockReference = cur.avatar === BUILTIN_AVATAR_FILENAME || cur.avatar === 'avatar.jpg';
+    return stockReference && (err as NodeJS.ErrnoException).code === 'ENOENT' ? builtinAgentAvatar(slug) : null;
   }
 }
 
@@ -1589,12 +1593,12 @@ export async function deleteAgentAvatar(slug: string): Promise<boolean> {
     const libDir = path.join(agentsDir(), slug, 'Library');
     try {
       for (const f of await fs.readdir(libDir)) {
-        if (/^avatar\.(png|jpe?g|gif|webp)$/i.test(f)) await fs.rm(path.join(libDir, f), { force: true }).catch(() => { /* ignore */ });
+        if ((f === BUILTIN_AVATAR_FILENAME && cur.avatar === f) || /^avatar\.(png|jpe?g|gif|webp)$/i.test(f)) await fs.rm(path.join(libDir, f), { force: true }).catch(() => { /* ignore */ });
       }
     } catch { /* 目录不存在 → 无文件可删 */ }
     await writeAgentLocked(slug, cur, { ...keepAgentFields(cur), avatar: '' });
     // 内置头像均尊重用户显式删除。
-    if (builtinAgentAvatar(slug)) {
+    if (hasBuiltinAgentAvatar(slug)) {
       await fs.writeFile(avatarRemovedMarker(slug), new Date().toISOString(), 'utf-8').catch(() => { /* ignore */ });
     }
     return true;
