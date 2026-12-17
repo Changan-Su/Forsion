@@ -336,6 +336,92 @@ describe('Luoshu local bundle', () => {
     await expect(store.tool(ctx, post)).rejects.toThrow('limit')
   })
 
+  it('applies action denials to proactive cycles and both scheduled discussion routes', async () => {
+    const cycle = { ...local, muse: true, runOrigin: 'unattended', automationOrigin: 'muse' }
+    const scheduled = {
+      agentSlug: 'xyra',
+      runOrigin: 'unattended',
+      automationOrigin: 'super-agent',
+      superAgentSocial: true,
+      socialAllowed: () => true,
+    }
+    const { id: target } = await post('How does the night sound?')
+    const set = (extra: Record<string, boolean>) =>
+      store.request({
+        op: 'state',
+        field: 'settings',
+        value: {
+          interests: '',
+          proactive: true,
+          superPosts: false,
+          superSocial: false,
+          superRead: false,
+          superLike: false,
+          superReply: false,
+          superSave: false,
+          superFollow: false,
+          ...extra,
+        },
+      })
+    await set({})
+    const attempt = (context: object, action: string) =>
+      store.tool(context, { action, target, source: 'A nightjar', value: true })
+    for (const action of ['post', 'reply', 'browse', 'read', 'saved', 'following', 'liked', 'less', 'draft'])
+      await expect(attempt(cycle, action)).rejects.toThrow('disabled')
+    expect((await list()).people).toHaveLength(1)
+    await set({ superRead: true, superPosts: true, superSocial: true })
+    for (const context of [
+      cycle,
+      { ...scheduled, superAgentRead: true },
+      { ...scheduled, superAgentShare: true },
+    ]) {
+      await store.tool(context, { action: 'browse' })
+      for (const action of ['liked', 'reply', 'following', 'saved'])
+        await expect(attempt(context, action)).rejects.toThrow('disabled')
+    }
+    expect((await read(target)).replies).toEqual([])
+    await set({ superRead: true, superReply: true })
+    await expect(attempt(cycle, 'post')).rejects.toThrow('disabled')
+    await attempt(cycle, 'reply')
+    await set({})
+    await attempt(local, 'draft')
+    expect((await list()).drafts).toHaveLength(1)
+    expect((await read(target)).replies).toHaveLength(1)
+  })
+
+  it('resolves a first mention only on explicit selection and binds it to one local identity', async () => {
+    const dir = join(home, 'agents', 'xyra')
+    const identity = join(dir, 'plugins', 'forsion-luoshu', 'identity')
+    const chosen = (await list()).uninitialized.find((p: any) => p.key === 'agent:xyra')
+    const resolve = (extra = {}) => store.request({ op: 'resolveMention', ...chosen, ...extra })
+    await expect(resolve({ viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(resolve({ key: 'human' })).rejects.toThrow('identity')
+    await expect(resolve({ key: 'agent:../muse' })).rejects.toThrow('identity')
+    await expect(resolve({ candidate: 'stale' })).rejects.toThrow('changed')
+    await expect(readFile(identity)).rejects.toMatchObject({ code: 'ENOENT' })
+    const person = await resolve()
+    expect(await readFile(identity, 'utf8')).toBe(person.uid)
+    await expect(resolve({ candidate: person.uid })).resolves.toEqual(person)
+    expect((await list()).people).toEqual([person])
+    const inbox = async () => (await store.request({ op: 'list', viewer: person.key })).notifications
+    expect(await inbox()).toEqual([])
+    const { id } = await store.request({
+      op: 'publish',
+      id: randomUUID(),
+      source: 'Moonlight',
+      mentions: [person.uid],
+    })
+    store = createStore(home)
+    expect(await inbox()).toMatchObject([{ id, kind: 'mention' }])
+    expect((await list()).posts).toHaveLength(1)
+    await rm(dir, { recursive: true })
+    await mkdir(dir)
+    await writeFile(join(dir, 'config.toml'), 'name = "New"')
+    await expect(resolve({ candidate: person.uid })).rejects.toThrow('changed')
+    await expect(resolve()).rejects.toThrow('changed')
+    await expect(readFile(identity)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('allows local agent discussions and proactive cycles, never a view-as write', async () => {
     const cycle = { ...local, muse: true, automationOrigin: 'muse', runOrigin: 'unattended' }
     const xyra = { ...local, agentSlug: 'xyra' }
@@ -604,7 +690,8 @@ describe('Luoshu local bundle', () => {
       result.posts.map((p: { id: string }) => p.id).filter((id: string) => id !== d),
     )
     expect(result.reasons[b].reason).toBe('latest')
-    await state('less', d, false)
+    const restored = await state('less', d, false)
+    expect(restored.ranked).toEqual(result.posts.map((p: { id: string }) => p.id))
     await prefs(true)
     expect((await list()).ranked[0]).toBe(d)
   })
@@ -815,8 +902,9 @@ describe('Luoshu local bundle', () => {
       await writeFile(join(posts, rid, 'post.md'), raw.replaceAll(reply.id, rid))
     }
     store = createStore(home)
-    await store.request({ op: 'state', field: 'mute', target: id, value: true })
-    expect((await list()).notifications.some((e: any) => e.id === older.id && !e.muted)).toBe(true)
+    const muted = await store.request({ op: 'state', field: 'mute', target: id, value: true })
+    expect(muted.notifications).toEqual((await list()).notifications)
+    expect(muted.notifications.some((e: any) => e.id === older.id && !e.muted)).toBe(true)
     await store.request({ op: 'state', field: 'mute', target: id, value: false })
     const ids = (await list()).notifications.map((n: any) => n.id)
     expect(ids).toHaveLength(200)

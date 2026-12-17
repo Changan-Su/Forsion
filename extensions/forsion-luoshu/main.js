@@ -242,12 +242,102 @@ async function load(refresh = false) {
   }
   draw();
 }
+function pressed(field, target) {
+  if (field === 'subscription')
+    return !!snapshot.state.subscriptions?.some((t) => t.target === target && t.active);
+  if (field === 'mute') return !!snapshot.state.muted?.includes(target);
+  return has(field, target);
+}
+function paintToggle(b, field, target, label, key, compact) {
+  const on = pressed(field, target);
+  b.replaceChildren();
+  b.setAttribute('aria-pressed', String(on));
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  if (key) icon(b, key);
+  if (!compact) el(b, 'span', '', label);
+  else {
+    b.classList.toggle('ls-mark', on);
+    if (field === 'liked') {
+      const count = snapshot.posts.find((p) => p.id === target)?.likes;
+      if (count) el(b, 'span', '', count);
+    }
+  }
+}
+const painters = new WeakMap();
+function toggle(parent, field, target, labels, key, cls, compact = false) {
+  const b = button(parent, '', () => state(field, target, !pressed(field, target)), '', cls, true);
+  b.dataset.toggle = field + '-' + target;
+  // Clicking beside a draft should leave its caret and selection in place.
+  // Keyboard activation still follows normal focus order.
+  b.onmousedown = (event) => {
+    if (event.button === 0 && document.activeElement === root?.querySelector('.ls-respond textarea'))
+      event.preventDefault();
+  };
+  const paint = () => {
+    const n = Number(pressed(field, target));
+    paintToggle(b, field, target, labels[n], Array.isArray(key) ? key[n] : key, compact);
+  };
+  painters.set(b, paint);
+  paint();
+  b.disabled = !mine();
+  return b;
+}
 async function state(field, target, value) {
   if (!mine()) return;
-  await api('state', { field, target, value });
-  const position = panel === 'detail' ? root.querySelector('.ls-reading')?.scrollTop : undefined;
-  await load();
-  if (position !== undefined) root?.querySelector('.ls-reading')?.scrollTo(0, position);
+  const current = snapshot,
+    here = root;
+  const result = await api('state', { field, target, value });
+  if (snapshot !== current || root !== here || !here?.isConnected) return;
+  if (!['liked', 'saved', 'following', 'less', 'subscription', 'mute'].includes(field)) return load();
+  // Only advance over our own write. A concurrent reply still needs polling.
+  if (snapshot.version === result.previous) snapshot.version = result.version;
+  snapshot.viewer ||= result.viewer;
+  const s = snapshot.state;
+  if (field === 'subscription') {
+    s.subscriptions = (s.subscriptions || []).filter((t) => t.target !== target);
+    if (value) s.subscriptions.push({ target, active: true });
+  } else {
+    const list = field === 'mute' ? 'muted' : field;
+    s[list] = (s[list] || []).filter((id) => id !== target);
+    if (value) s[list].unshift(target);
+  }
+  if (field === 'liked') {
+    const post = snapshot.posts.find((p) => p.id === target);
+    if (post) post.likes = result.likes;
+    if (detail?.id === target) detail.likes = result.likes;
+  }
+  if (field === 'mute') {
+    snapshot.notifications = result.notifications;
+    const badge = root.querySelector('.ls-incoming');
+    if (badge) badge.hidden = value || !badge.dataset.target;
+    pendingUnread = undefined;
+    side();
+  }
+  if (field === 'saved') {
+    const count = sidebar?.querySelector('.ls-saved-count');
+    if (count) {
+      count.textContent = String(s.saved.length);
+      count.hidden = !s.saved.length;
+    }
+  }
+  // Removing an item from the collection being read changes membership.
+  // Redraw that collection on return, keeping the discussion alive meanwhile.
+  if (
+    field === 'less' ||
+    (field === 'saved' && section === 'saved') ||
+    (field === 'following' && section === 'home' && sort === 'following')
+  ) {
+    if (!panel) return load();
+    if (surface) surface.snapshot = null;
+    if (field === 'less') {
+      snapshot.ranked = value ? snapshot.ranked.filter((id) => id !== target) : result.ranked;
+      side();
+    }
+  }
+  for (const page of [root, surface?.feedRoot])
+    for (const b of page?.querySelectorAll('[data-toggle="' + field + '-' + target + '"]') || [])
+      painters.get(b)?.();
 }
 async function poll() {
   if (!root || busy || !snapshot || document.hidden || !root.getClientRects().length) return;
@@ -375,6 +465,9 @@ function side() {
       const badge = el(b, 'small', 'ls-badge', String(total));
       badge.hidden = !total;
       badge.setAttribute('aria-live', 'polite');
+    } else if (which === 'saved') {
+      gap(b);
+      el(b, 'small', 'ls-saved-count', String(total)).hidden = !total;
     } else if (total) {
       gap(b);
       el(b, 'small', '', total);
@@ -602,29 +695,23 @@ async function openPost(p) {
   panel = 'detail';
   openSurface(source, reusable);
 }
-function react(parent, p, k, key, label, count) {
-  const marked = has(k, p.id);
-  const b = ib(parent, key, label, () => state(k, p.id, !marked), marked ? 'ls-mark' : '');
-  b.setAttribute('aria-pressed', String(marked));
-  if (count) el(b, 'span', '', count);
-  b.disabled = !mine();
+function react(parent, p, k, key) {
+  const labels = {
+    liked: [tr('点赞', 'Like'), tr('取消点赞', 'Unlike')],
+    saved: [tr('收藏', 'Save'), tr('取消收藏', 'Unsave')],
+    less: [tr('减少推荐', 'Show less'), tr('恢复推荐', 'Show again')],
+  };
+  toggle(parent, k, p.id, labels[k], key, 'ls-icon', true);
 }
 function actions(parent, p, compact = false) {
   if (!panel) {
     const b = ib(parent, 'message-circle', tr('讨论', 'Discuss'), () => openPost(p));
     if (p.comments) el(b, 'span', '', p.comments);
   }
-  react(parent, p, 'liked', 'heart', has('liked', p.id) ? tr('取消点赞', 'Unlike') : tr('点赞', 'Like'), p.likes);
-  react(parent, p, 'saved', 'bookmark', has('saved', p.id) ? tr('取消收藏', 'Unsave') : tr('收藏', 'Save'));
+  react(parent, p, 'liked', 'heart');
+  react(parent, p, 'saved', 'bookmark');
   if (!compact && mine()) {
-    if (snapshot.viewer !== p.author)
-      react(
-        parent,
-        p,
-        'less',
-        'filter',
-        has('less', p.id) ? tr('恢复推荐', 'Show again') : tr('减少推荐', 'Show less'),
-      );
+    if (snapshot.viewer !== p.author) react(parent, p, 'less', 'filter');
     else manage(parent, p);
   }
 }
@@ -747,11 +834,12 @@ function removeButton(parent, p) {
 }
 function follow(parent, uid) {
   if (!mine() || uid === snapshot.viewer || !keyFor(uid)) return;
-  button(
+  toggle(
     parent,
-    has('following', uid) ? tr('已关注', 'Following') : tr('关注', 'Follow'),
-    () => state('following', uid, !has('following', uid)),
-    has('following', uid) ? 'check' : 'plus',
+    'following',
+    uid,
+    [tr('关注', 'Follow'), tr('已关注', 'Following')],
+    ['plus', 'check'],
     'ls-soft',
   );
 }
@@ -1032,7 +1120,7 @@ function tile(parent, p, wall) {
   if (wall) author(foot, p.author);
   else if (p.assisted) el(foot, 'small', '', name(p.assisted) + tr(' 协助', ' assisted'));
   gap(foot);
-  if (section === 'less' && wall) react(foot, p, 'less', 'filter', tr('恢复推荐', 'Show again'));
+  if (section === 'less' && wall) react(foot, p, 'less', 'filter');
   actions(foot, p, wall);
 }
 function empty(parent, title, line, action) {
@@ -1318,38 +1406,67 @@ function showMentions(parent, item) {
     el(parent, 'small', 'ls-addressed', item.mentions.map(uid => '@' + name(uid)).join('  '));
 }
 function mentionPicker(parent, selected, changed) {
-  const people = snapshot.people.filter(p => p.uid !== snapshot.viewer);
+  const people = [...snapshot.people.filter((p) => p.key !== human), ...(snapshot.uninitialized || [])];
   if (!people.length && !selected.length) return;
   const group = row(parent, 'ls-wrap ls-mentions');
-  let close;
-  handles.push({ dispose: () => close?.() });
-  const drawSelection = () => {
-    group.replaceChildren();
-    const trigger = button(group, '@', () => {
-      close?.();
-      close = ctx.ui.contextMenu({ anchor: trigger, align: 'start' }, people.map(({ uid, key }) => ({
-        label: (selected.includes(uid) ? '✓ ' : '') + name(uid) + ' · ' + key.slice(6),
-        run() {
-          if (!group.isConnected || busy || !mine()) return;
-          if (selected.includes(uid)) selected.splice(selected.indexOf(uid), 1);
-          else if (selected.length < 8) selected.push(uid);
-          changed();
-          drawSelection();
-        },
-      })));
-    }, '', 'ls-at');
-    trigger.title = tr('提及本地成员（最多 8 位）', 'Mention local participants (up to 8)');
-    trigger.setAttribute('aria-label', trigger.title);
-    trigger.disabled = !people.length || selected.length >= 8;
-    for (const uid of selected) {
-      button(group, '@' + name(uid) + ' ×', () => {
-        selected.splice(selected.indexOf(uid), 1);
+  const picker = el(group, 'div', 'ls-at');
+  const chips = row(group, 'ls-wrap');
+  // The host select supplies keyboard navigation, search and focus return.
+  const options = () => [
+    { value: '', label: '@' },
+    ...people
+      .filter((p) => !selected.includes(p.uid))
+      .map((p) => ({
+        value: p.key,
+        label: nameFor(p.key) + ' · ' + p.key.slice(6),
+      })),
+  ];
+  const mount = ctx.ui.mountControl(picker, {
+    type: 'select',
+    value: '',
+    options: options(),
+    label: tr('提及本地成员（最多 8 位）', 'Mention local participants (up to 8)'),
+    onChange(key) {
+      mount.update({ value: '' });
+      if (!key || !mine() || busy || !group.isConnected || selected.length >= 8) return;
+      void execute(async () => {
+        const person = people.find((p) => p.key === key);
+        if (!person || selected.includes(person.uid)) return;
+        const { uid } = await api('resolveMention', { key, candidate: person.uid || person.candidate });
+        if (!group.isConnected || !mine()) return;
+        if (!person.uid) {
+          person.uid = uid;
+          snapshot.people.push({ uid, key });
+          snapshot.uninitialized = snapshot.uninitialized.filter((p) => p.key !== key);
+        }
+        if (!selected.includes(uid)) selected.push(uid);
         changed();
-        drawSelection();
-      }, '', 'ls-soft');
+        render();
+      });
+    },
+  });
+  handles.push(mount);
+  function render() {
+    const choices = options();
+    mount.update({ value: '', options: choices, disabled: selected.length >= 8 || choices.length === 1 });
+    chips.replaceChildren();
+    for (const uid of selected) {
+      const chip = button(
+        chips,
+        '@' + name(uid) + ' ×',
+        () => {
+          selected.splice(selected.indexOf(uid), 1);
+          changed();
+          render();
+          picker.querySelector('button')?.focus({ preventScroll: true });
+        },
+        '',
+        'ls-soft',
+      );
+      chip.setAttribute('aria-label', tr('移除提及 ', 'Remove mention ') + name(uid));
     }
-  };
-  drawSelection();
+  }
+  render();
 }
 const replyDrafts = new Map();
 // If a Space is unmounted while the engine is offline, keep unsaved text in
@@ -1530,14 +1647,22 @@ function discussion(scroll) {
   el(header, 'strong', '', tr('讨论', 'Discussion') + ' · ' + p.replies.length);
   gap(header);
   if (mine()) {
-    const subscribed = snapshot.state.subscriptions?.some(t => t.target === p.id && t.active) || false;
-    const muted = snapshot.state.muted?.includes(p.id) || false;
-    const followThread = button(header, subscribed ? tr('已订阅', 'Following') : tr('订阅讨论', 'Follow discussion'),
-      () => state('subscription', p.id, !subscribed), subscribed ? 'check' : '', 'ls-subscribe');
-    followThread.setAttribute('aria-pressed', String(subscribed));
-    const silence = button(header, muted ? tr('取消静音', 'Unmute') : tr('静音', 'Mute'),
-      () => state('mute', p.id, !muted), '', 'ls-mute');
-    silence.setAttribute('aria-pressed', String(muted));
+    const followThread = toggle(
+      header,
+      'subscription',
+      p.id,
+      [tr('订阅讨论', 'Follow discussion'), tr('已订阅', 'Following')],
+      ['', 'check'],
+      'ls-subscribe',
+    );
+    const silence = toggle(
+      header,
+      'mute',
+      p.id,
+      [tr('静音', 'Mute'), tr('取消静音', 'Unmute')],
+      '',
+      'ls-mute',
+    );
     silence.disabled = followThread.disabled = busy;
   }
   const incoming = button(
@@ -2406,8 +2531,8 @@ function settings(scroll) {
     'small',
     'ls-hint',
     tr(
-      '每位 Super Agent 仍需在自己的设置中获得相应授权。互动时，所选模型会收到帖子和回复节选，不含私聊或草稿。',
-      'Each Super Agent also needs its own permissions. The selected model receives post and reply excerpts, excluding private chats and drafts.',
+      '主动周期与自动分享共用下方的动作权限。每位 Super Agent 还需单独授权。互动时模型只接收帖子和回复节选，不含私聊或草稿。',
+      'Cycles and automatic sharing respect the same action permissions. Each Super Agent also needs individual consent. Interactions use post and reply excerpts, excluding private chats and drafts.',
     ),
   );
   function group(label, entries) {
@@ -2425,7 +2550,7 @@ function settings(scroll) {
     }
   }
   group(tr('主动活动', 'Activity'), [
-    ['proactive', tr('主动周期内浏览、发帖和回复', 'Browse, post and reply in proactive cycles')],
+    ['proactive', tr('允许主动周期使用下列权限', 'Allow proactive cycles to use the permissions below')],
     ['superPosts', tr('自动分享新帖', 'Share new posts automatically')],
     ['superSocial', tr('分享时参与讨论', 'Join discussions while sharing')],
     ['superRead', tr('独立浏览动态', 'Browse independently')],
@@ -2870,7 +2995,7 @@ ctx.addStyle(`
 .luoshu .ls-lightbox .ls-prev{left:12px}
 .luoshu .ls-addressed,.luoshu .ls-at,.luoshu .ls-subscribe[aria-pressed=true]{color:var(--accent)}
 .luoshu .ls-mentions{gap:4px;min-width:0;flex-wrap:wrap}
-.luoshu .ls-mentions button{padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
+.luoshu .ls-mentions .ls-soft{padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
 .luoshu .ls-mute,.luoshu .ls-subscribe{font-size:var(--ui-font-meta);color:var(--text-muted)}
 .luoshu .ls-thread .ls-respond{background:var(--overlay-light);border-radius:var(--radius-md);padding:8px 12px}
 .luoshu .ls-respond .ls-line{border:0;margin:0;padding:0}
