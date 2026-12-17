@@ -347,7 +347,7 @@ async function runC2() {
       check('it runs on Tally: Tally\'s command, then the add-on after it', await runPalette(win, 'Tally: count one', async () => { const s = await c2State(win); return s.tally >= 1 && s.extraAfter >= 1 }), JSON.stringify(await c2State(win)))
       // its own page says Subscribed (the Store's detail read is anonymous; this asks the signed-in one)
       sp = await detailOf(app, win, C2.extra, 'Tally extra'); watch(sp)
-      check('its own page: Subscribed', await waitUntil(async () => (await sp.locator('.mk-detail-sidebar [data-addon-subscribe]').getAttribute('data-addon-subscribe')) === 'on', 15_000))
+      check('its own page: Subscribed', await waitUntil(async () => (await sp.locator('.mk-detail-actions [data-addon-subscribe]').getAttribute('data-addon-subscribe')) === 'on', 15_000))
       await c2Shot(sp, '5-addon-page')
       // the card's states (Tally is here now), without subscribing
       sp = await detailOf(app, win, C2.tally, 'Tally'); watch(sp)

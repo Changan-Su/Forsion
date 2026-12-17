@@ -1645,6 +1645,8 @@ export interface UnitMarketRelease {
   releaseId: string
 }
 export interface MarketCard {
+  /** Optional public listing metadata. Older servers and external sources omit it. */
+  storefront?: { topic?: string; rank?: number; zh?: string; en?: string }
   description?: string
   minAppVersion?: string | null
   maxAppVersion?: string | null

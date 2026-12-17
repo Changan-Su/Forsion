@@ -5869,7 +5869,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('market:list', async (_e, type?: string) => {
     const base = await marketBase()
-    const q = type ? `?type=${encodeURIComponent(type)}` : ''
+    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
     const r = await desktopServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }

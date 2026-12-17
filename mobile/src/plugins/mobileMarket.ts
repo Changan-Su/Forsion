@@ -295,7 +295,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketList(type) {
       const b = base()
-      const q = type ? `?type=${encodeURIComponent(type)}` : ''
+      const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
       const data = (await getJson(`${b}/market/items${q}`)) as { items?: Array<Record<string, unknown>> }
       for (const it of data?.items || []) absIcon(b, it)
       return { ...data, items: data?.items || [] }
