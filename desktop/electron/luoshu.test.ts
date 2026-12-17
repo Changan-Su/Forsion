@@ -389,6 +389,65 @@ describe('Luoshu local bundle', () => {
     expect((await read(target)).replies).toHaveLength(1)
   })
 
+  it('keeps profile fields separate from preferences and limits changes to the local manager', async () => {
+    const get = (profile: string, viewer = 'human') =>
+      store.request({ op: 'list', profile, viewer }).then((r: any) => r.profile)
+    const blank = await get('human')
+    expect(blank).toMatchObject({ uid: null, bio: '', following: [], revision: null })
+    await expect(readFile(join(root, 'identity'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const edit = {
+      op: 'saveProfile',
+      target: 'human',
+      uid: null,
+      bio: 'Garden sketches',
+      showFollowing: false,
+      revision: null,
+    }
+    await expect(store.request({ ...edit, viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(store.request({ ...edit, bio: 'a'.repeat(161) })).rejects.toThrow()
+    const { uid, revision } = await store.request(edit)
+    await expect(store.request(edit)).rejects.toThrow('changed')
+    const { self } = await store.tool(local, { action: 'browse' })
+    await store.request({ op: 'state', field: 'following', target: self, value: true })
+    expect((await get(uid)).following).toEqual([self])
+    expect(await get(uid, 'agent:muse')).toEqual({ uid, bio: 'Garden sketches', threads: [] })
+    await store.request({ ...edit, uid, revision, showFollowing: true })
+    store = createStore(home)
+    expect((await get(uid, 'agent:muse')).following).toEqual([self])
+    await expect(store.request({ ...edit, uid, revision })).rejects.toThrow('changed')
+    await expect(store.request({ ...edit, uid, target: self })).rejects.toThrow('changed')
+    await store.request({ ...edit, uid: self, target: self, bio: 'Clouds' })
+    expect(await get(self)).toMatchObject({ bio: 'Clouds', showFollowing: false })
+    expect(await get(self)).not.toHaveProperty('following')
+    expect((await list()).state).not.toHaveProperty('bio')
+    const bad = join(root, 'profile.json')
+    await writeFile(bad, '{}')
+    await expect(store.request({ ...edit, uid, revision })).rejects.toThrow('damaged')
+    expect(await readFile(bad, 'utf8')).toBe('{}')
+    expect((await list()).viewer).toBe(uid)
+  })
+
+  it('projects only the latest visible reply per thread, without drafts, trash or private activity', async () => {
+    const a = await post('First')
+    const b = await post('Second')
+    const { self } = await store.tool(local, { action: 'browse' })
+    const reply = (target: string, source: string) => store.tool(local, { action: 'reply', target, source })
+    const old = await reply(a.id, 'Old reply')
+    await reply(b.id, 'Second reply')
+    const fresh = await reply(old.id, 'Latest reply')
+    await store.tool(local, { action: 'draft', source: 'Pending draft' })
+    const visible = async () => (await store.request({ op: 'list', profile: self })).profile
+    const profile = await visible()
+    expect(profile.threads).toHaveLength(2)
+    expect(profile.threads[0]).toMatchObject({ id: fresh.id, target: a.id, excerpt: 'Latest reply' })
+    expect(JSON.stringify(profile)).not.toMatch(/Old reply|Pending draft|history|saved|interests|private/)
+    await store.request({ op: 'remove', target: a.id, checksum: (await read(a.id)).checksum })
+    expect((await visible()).threads.map((r: any) => r.target)).toEqual([b.id])
+    await expect(store.request({ op: 'list', profile: randomUUID() })).rejects.toThrow('missing')
+    await rm(join(home, 'agents', 'muse'), { recursive: true })
+    await expect(visible()).rejects.toThrow('identity')
+  })
+
   it('resolves a first mention only on explicit selection and binds it to one local identity', async () => {
     const dir = join(home, 'agents', 'xyra')
     const identity = join(dir, 'plugins', 'forsion-luoshu', 'identity')
