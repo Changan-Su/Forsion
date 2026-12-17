@@ -1504,6 +1504,10 @@ export const getAutomationActions = (t: EngineTarget) =>
   request<{ tools: AutomationActionCatalogItem[] }>(t, '/agent/special/automation/actions').then((r) => r.tools)
 
 /** 动作链执行账本。 */
+export type AutomationReply = { content: string; needsReview: boolean; truncated: boolean }
+export const getAutomationReply = (t: EngineTarget, triggerId: string, executionId: string, runId: string) =>
+  request<AutomationReply>(t, `/agent/special/automation/executions/${encodeURIComponent(executionId)}/runs/${encodeURIComponent(runId)}?triggerId=${encodeURIComponent(triggerId)}`, { cache: 'no-store' })
+
 export const getAutomationExecutions = (t: EngineTarget, triggerId?: string, limit = 50) =>
   request<{ executions: AutomationExecutionInfo[] }>(
     t, `/agent/special/automation/executions?limit=${limit}${triggerId ? `&triggerId=${encodeURIComponent(triggerId)}` : ''}`,

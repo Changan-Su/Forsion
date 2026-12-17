@@ -3,6 +3,7 @@ import { setActiveSpace, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '@/i18n'
 import { useApp, useWorkspaceList } from '@/stores/appStore'
 import { condText, fmtTime } from '@/views/automation/lib'
+import { ExecutionDetails, ExecutionReply } from '@/views/automation/ExecutionReply'
 import { executionPhase } from '@/views/automation/executionPhase'
 import { usePageStore, navigateToNote } from '@/amadeus/store/pageStore'
 import { isIndependentOrbitConfig, isHomeSession, sessionWorkspaceKey } from '../../tangu-agent/src/contracts/clientTypes'
@@ -253,6 +254,7 @@ function Creations() {
 function Automation({ revision }: { revision: number }) {
   const { t } = useI18n()
   const focus = useEngineFocus(s => s.ref)
+  const account = useApp(s => s.authInfo?.loggedIn === false ? null : s.authInfo?.accountId ?? s.authInfo?.username)
   const [source, select] = useState(focus.kind === 'home' ? '' : focus.unitId)
   const units = useDeviceSessions(s => s.units)
   const registered = useDeviceSessions(s => s.selfRegistered)
@@ -268,7 +270,7 @@ function Automation({ revision }: { revision: number }) {
         {Array.from(options, ([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
     </label>
-    {source ? <Rules key={source + revision} targetRef={ref}/> : <Note id="hostOnly"/>}
+    {source ? <Rules key={JSON.stringify([account, source, revision])} targetRef={ref}/> : <Note id="hostOnly"/>}
   </>
 }
 function Rules({ targetRef: ref }: { targetRef: TargetRef }) {
@@ -279,8 +281,8 @@ function Rules({ targetRef: ref }: { targetRef: TargetRef }) {
   const unit = ref.kind === 'unit' ? units?.find(u => u.id.toLowerCase() === ref.unitId) : null
   const ready = ref.kind === 'unit' && (ref.unitId === PHONE_ENGINE_ID ? phone.engine === 'running' : registered !== false && !!unit && statusOfUnit(unit).status === 'ready')
   const [data, set] = useState<{ rules: MuseTriggerInfo[]; runs: AutomationExecutionInfo[] } | null | undefined>()
+  const target = useMemo(() => ready && targetForRef(ref), [ready, ref])
   useEffect(() => {
-    const target = ready && targetForRef(ref)
     if (!target) { set(null); return }
     let live = true
     set(undefined)
@@ -293,10 +295,10 @@ function Rules({ targetRef: ref }: { targetRef: TargetRef }) {
         set(valid ? { rules, runs } : null)
       }, () => { if (live) set(null) })
     return () => { live = false }
-  }, [ready, ref])
+  }, [target])
   function status(run: AutomationExecutionInfo) {
     const phase = executionPhase(run)
-    if (phase === 'unverified') return t('delivery.unverified')
+    if (phase === 'finished') return t('delivery.finished')
     switch (phase) {
       case 'done': return t('automation.ux.done')
       case 'failed': return t('automation.ux.failed')
@@ -312,9 +314,15 @@ function Rules({ targetRef: ref }: { targetRef: TargetRef }) {
         {data.rules.map(r => <details key={r.id}><summary>{r.desc} · {t(!r.enabled ? 'quick.off' : r.observe ? 'quick.observe' : 'quick.on')}</summary>
           <p className="pp-note">{condText(t, r.cond)} {r.prompt}</p></details>)}</Section>
       <Section title={t('quick.runs')}>{!data.runs.length && <Note id="empty"/>}
-        {data.runs.map(r => <details key={r.id}><summary>{data.rules.find(x => x.id === r.trigger_id)?.desc || r.created_at} · {status(r)}</summary>
+        {data.runs.map(r => <ExecutionDetails key={r.id}>{open => <><summary>{data.rules.find(x => x.id === r.trigger_id)?.desc || r.created_at} · {status(r)}</summary>
           <p className="pp-note">{fmtTime(r.created_at)} {r.error}</p>
-          {r.steps.map((s, i) => <p key={i} className="pp-note">{s.ok ? '✓' : '×'} {s.summary}</p>)}</details>)}</Section>
+          {r.steps.map((s, i) => <div key={i} className="pp-note">
+            {s.type === 'agent_run' && !s.observed && s.ok
+              ? open && target && s.executionStatus === 'done' && s.executionRunId
+                ? <ExecutionReply key={s.executionRunId} target={target} triggerId={r.trigger_id} executionId={r.id} runId={s.executionRunId}/>
+                : status({ ...r, steps: [s] })
+              : <>{s.ok ? '✓' : '×'} {s.summary}</>}
+          </div>)}</>}</ExecutionDetails>)}</Section>
     </>}
   </>
 }
