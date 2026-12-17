@@ -5,7 +5,7 @@
  * 几何(方案 §3.2,26.797 × 1.5 = 40.2 取整):
  *   一级行 `.t2o-row`            = padding-block 5 + 内容盒 30 = **40px**
  *   项目组头 `.t2s-folder-row`   = padding-block 5 + 槽 30     = **40px**(同一档,靠作用域覆盖抬上来)
- *   二级会话行 `.t2s-srow`       = **26.797px 不动**(本文件一个字节都不碰它)
+ *   二级会话行 `.t2s-srow`       = **26.797px 不动**
  *   头像左边缘 = 滚动区 6 + 行内左内边距 14 = **20px**;二级行图标左边缘 30.5px 落在头像列内
  *   名字左边缘 = 20 + 30 + gap 8 = **58px**(组头 6 + 9.5 + 4.5 + 30 + 8 = 58,逐像素对齐)
  *
@@ -180,11 +180,16 @@
   .t2o-row .t2o-tail:hover { opacity: 1; background: var(--overlay-light, rgba(127, 127, 127, 0.12)); }
 }
 
+/* Tangu uses theme ink for session selection and work in progress.
+   Keep the shared sidebar's indicators unchanged outside Orbits. */
+.t2o .t2s-srow.active::before,
+.t2o .t2s-dot.running { background: var(--accent-ink); }
+
 .t2o-super {
   flex: none;
   padding: 2px 5px;
   border-radius: var(--radius-sm, 8px);
-  color: var(--accent-ink);
+  color: var(--text);
   background: color-mix(in srgb, var(--accent-ink) 8%, transparent);
   font-size: var(--ui-font-caption, 11px);
   font-weight: 550;
@@ -287,9 +292,9 @@
 .t2o-desk-row > .t2o-bar-avatar { flex-shrink: 0; }
 .t2o-desk-name { flex-shrink: 0; max-width: 42%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t2o-desk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); opacity: 0.45; }
-.t2o-desk-dot[data-status="working"] { background: var(--signal-mark); opacity: 1; animation: t2o-pulse 1.2s ease-in-out infinite; }
+.t2o-desk-dot[data-status="working"] { background: var(--accent-ink); opacity: 1; animation: t2o-pulse 1.2s ease-in-out infinite; }
 .t2o-desk-dot[data-status="waiting"] { background: var(--warning); opacity: 1; }
-.t2o-desk-dot[data-status="done"] { background: var(--signal-mark); opacity: 1; }
+.t2o-desk-dot[data-status="done"] { background: var(--accent-ink); opacity: 1; }
 .t2o-desk-dot[data-status="failed"] { background: var(--danger); opacity: 1; }
 .t2o-desk-activity { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
 .t2o-desk-strip { display: flex; gap: 4px; padding: 6px 8px; border-bottom: var(--border-width) solid var(--border); overflow: auto; flex-shrink: 0; }

@@ -225,6 +225,22 @@ it('keeps dynamic definitions live across devices without synchronizing widget r
 })
 
 describe('page background', () => {
+  it('seeds Ink tide only on new Today dashboards and respects removal', async () => {
+    const { readBackground, applyBackground } = await import('./dashboardArt')
+    const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
+    const file = homeTemplate('today', 'today', { calendar: false, muse: false })
+    const page = decodeHome(file, 'Today.dashboard.md', false)
+    const saved = readBackground(page.manifest.fmExtra!)
+    expect(saved).toMatchObject({ cover: 'forsion://cover/ink-tide', fit: 'contain', x: 0, y: 0,
+      fade: true, start: 20, end: 80, hidden: false, unsupported: false })
+    const { fmText, body } = splitFm(file)
+    const cleared = applyBackground(foreignFmText(fmText), { ...saved, cover: '' })!
+    const reopened = decodeHome(composeFm(setForeignFm(fmText, cleared), body), 'Today.dashboard.md', false)
+    expect(readBackground(reopened.manifest.fmExtra!).cover).toBe('')
+    for (const template of ['blank', 'writing', 'clock', 'planner', 'muse'] as const) {
+      expect(homeTemplate(template)).not.toMatch(/^cover:|^dashboard_background:/m)
+    }
+  })
   it('restores custom framing after switching between print previews', async () => {
     const { readBackground, switchFraming, applyBackground } = await import('./dashboardArt')
     const custom = { ...readBackground('cover: https://example.org/a.png'), x: 14, y: 18, start: 12, end: 68 }
@@ -238,15 +254,15 @@ describe('page background', () => {
 
   it('round-trips local prints without an upload and keeps regular cover sources intact', async () => {
     const { readBackground, applyBackground } = await import('./dashboardArt')
-    const { builtinCovers, builtinCover, coverSource } = await import('../amadeus/chrome/builtinCovers')
+    const { builtinCovers, builtinCover, builtinFraming, coverSource } = await import('../amadeus/chrome/builtinCovers')
     const { toAssetUrl } = await import('@amadeus-shared/assets')
     const extra = 'cover: media/original.png\ncover_y: 24\nother: keep\n'
     const original = readBackground(extra)
     expect(builtinCovers.map(item => item.cover)).toEqual(['forsion://cover/ink-tide', 'forsion://cover/paper-light'])
-    for (const { cover, x, y, zoom, src } of builtinCovers) {
-      const saved = applyBackground(extra, { ...original, cover, x, y, zoom, fit: 'crop', fade: false })!
+    for (const { cover, src } of builtinCovers) {
+      const saved = applyBackground(extra, { ...original, cover, ...builtinFraming })!
       const restored = readBackground(saved)
-      expect(restored).toMatchObject({ cover, x, y, zoom, fade: false, fit: 'crop', vault: '' })
+      expect(restored).toMatchObject({ cover, x: 0, y: 0, zoom: 100, fade: true, start: 20, end: 80, fit: 'contain', vault: '' })
       expect(saved).toContain('cover_y: 24')
       expect(saved).not.toContain(src)
       expect(coverSource(restored.cover)).toBe(src)
@@ -262,7 +278,7 @@ describe('page background', () => {
   it('keeps the banner, layout and body when changing framing, hiding or removing', async () => {
     const { readBackground, applyBackground } = await import('./dashboardArt')
     const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')
-    const original = homeTemplate('today').replace('dashboard3:', 'cover: media/image.png\ncover_y: 17\ncustom: keep\ndashboard3:')
+    const original = homeTemplate('writing').replace('dashboard3:', 'cover: media/image.png\ncover_y: 17\ncustom: keep\ndashboard3:')
     const {fmText,body} = splitFm(original)
     const extra = foreignFmText(fmText)
     const banner = readBackground(extra)
@@ -285,4 +301,36 @@ describe('page background', () => {
       expect(applyBackground(text,{...readBackground(text),cover:'new.png'})).toBeNull()
     }
   })
+})
+
+it('identifies the original planner by its exact bytes and ID across provider sets', async () => {
+  const { originalPlanner } = await import('./homeFile')
+  const { setFmExtraOnSource } = await import('@amadeus-shared/db/pageFrontmatter')
+  for (const calendar of [false, true]) for (const muse of [false, true]) {
+    const current = homeTemplate('today', 'pg_old', { calendar, muse })
+    const old = setFmExtraOnSource(current, { cover: undefined, dashboard_background: undefined })
+    expect(originalPlanner(old, 'pg_old')).toBe(current)
+    expect(originalPlanner(old, 'pg_other')).toBeUndefined()
+    expect(originalPlanner(old + 'changed', 'pg_old')).toBeUndefined()
+    expect(originalPlanner(current, 'pg_old')).toBeUndefined()
+  }
+})
+
+it('carries only known prints through templates and vault copies, with and without pins', async () => {
+  const { templatePrint, describeTemplate, packageOf, instantiate, inspectTemplate, vaultCopy } = await import('./homePortable')
+  const { readBackground } = await import('./dashboardArt')
+  const source = homeTemplate('today').replace('ink-tide', 'paper-light')
+  const print = templatePrint(source)!
+  expect(print).toMatchObject({ id: 'paper', x: 0, y: 0, fit: 'contain' })
+  const cards = describeTemplate(source).map(row => row.card)
+  const frame = { ...print, hidden: true, y: 32, start: 5, end: 64 }
+  for (const pin of [undefined, { row: 0, col: 0 }]) {
+    const raw = JSON.stringify(packageOf([{ ...cards[0], pin }], frame))
+    for (const text of [instantiate(await inspectTemplate(raw)), await vaultCopy(raw)]) expect(templatePrint(text)).toEqual(frame)
+    await expect(inspectTemplate(raw.replace('"paper"', '"https://example.org/image"'))).rejects.toThrow()
+  }
+  expect(templatePrint(source.replace('forsion://cover/paper-light', 'media/private.png'))).toBeUndefined()
+  expect(templatePrint(source.replace('forsion://cover/paper-light', 'https://example.org/private'))).toBeUndefined()
+  expect(readBackground('cover: forsion://cover/ink-tide\ncover_y: 30')).toMatchObject({ fit: 'contain', x: 0, y: 30 })
+  expect(templatePrint(instantiate(packageOf(cards)))).toBeUndefined()
 })

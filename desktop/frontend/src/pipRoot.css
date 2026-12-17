@@ -54,7 +54,7 @@ html[data-window='pip'] body { overflow: hidden; }
   -webkit-app-region: no-drag;
 }
 .pip-close:hover { background: color-mix(in srgb, var(--text, #111) 8%, transparent); color: var(--text, #111); }
-.pip-close:focus-visible { outline: 2px solid var(--signal, var(--accent, #2c5f9e)); outline-offset: 1px; }
+.pip-close:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal, var(--accent, #2c5f9e)); outline-offset: 1px; }
 
 /* 插件视图高度跟内容走(FloatingViewSurface 缺省 height:100% / overflow:auto 是给可缩放面板的) */
 .pip-card > .floating-plugin-view { height: auto; overflow: hidden; -webkit-app-region: no-drag; }

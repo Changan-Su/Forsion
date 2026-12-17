@@ -15,7 +15,7 @@ vi.mock('../../stores/appStore', () => ({
   useApp: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { subscribe: (fn: (s: unknown, prev: unknown) => void) => { listeners.push(fn); return () => {} } }),
 }))
 vi.mock('../../stores/automationStore', () => ({ useAutomation: (sel: (s: { refreshNonce: number; triggers: never[] }) => unknown) => sel({ refreshNonce: 0, triggers: [] }), sessionForTrigger: () => null }))
-vi.mock('../../services/backendService', () => ({ getAutomationExecutions: vi.fn(), getAutomationRuns: vi.fn(), getHistorianActivity: vi.fn() }))
+vi.mock('../../services/backendService', () => ({ getAutomationExecutions: vi.fn(), getAutomationReply: vi.fn(), getAutomationRuns: vi.fn(), getHistorianActivity: vi.fn() }))
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (k: string) => k }), registerMessages: () => {} }))
 vi.mock('@lcl/engine', () => ({ Skeleton: () => React.createElement('i', { className: 'sk' }) }))
 vi.mock('./messages', () => ({}))
@@ -91,4 +91,63 @@ it('桶数有上限、按最近使用淘汰;退出账号即整份清空(Codex �
   const next = { authInfo: { accountId: 'u1', loggedIn: false } }
   listeners.forEach((fn) => fn(next, prev))
   expect(executionsCacheStats().scopes).toEqual([])
+})
+
+it('loads only expanded completed replies, never caches text and drops stale account responses', async () => {
+  const execution = (id: string, executionStatus: string) => ({
+    id, trigger_id: 'reply-rule', status: 'done', origin: 'manual', created_at: '2026-09-25T10:00:00Z', error: null,
+    steps: [{ type: 'agent_run', ok: true, summary: 'queued', executionStatus, executionRunId: id + '-run' }],
+  })
+  const render = () => act(async () => root.render(React.createElement(ExecutionsList, { triggerId: 'reply-rule' })))
+  state.authInfo = { accountId: 'first', loggedIn: true }
+  vi.mocked(api.getAutomationExecutions).mockResolvedValue([execution('new', 'done'), execution('old', 'done'), execution('busy', 'queued')])
+  const reply = vi.mocked(api.getAutomationReply)
+  reply.mockResolvedValueOnce({ content: '<img src=x>\\nsecond line', needsReview: true, truncated: false })
+  await render()
+  expect(reply).toHaveBeenCalledTimes(1)
+  expect(reply).toHaveBeenCalledWith(expect.anything(), 'reply-rule', 'new', 'new-run')
+  expect(host.querySelector('img')).toBeNull()
+  expect(host.textContent).toContain('<img src=x>')
+  expect(host.textContent).toContain('delivery.review')
+  expect(host.textContent).not.toContain('delivery.unverified')
+  let resolve!: (value: api.AutomationReply) => void
+  reply.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  const [latest, older, busy] = host.querySelectorAll('details')
+  await act(async () => {
+    for (const el of [latest, older, busy]) {
+      el.open = el !== latest
+      el.dispatchEvent(new Event('toggle'))
+    }
+  })
+  expect(host.textContent).not.toContain('<img src=x>')
+  expect(reply).toHaveBeenCalledTimes(2)
+  expect(reply).toHaveBeenLastCalledWith(expect.anything(), 'reply-rule', 'old', 'old-run')
+  state.authInfo = { accountId: 'second', loggedIn: true }
+  vi.mocked(api.getAutomationExecutions).mockResolvedValue([])
+  await render()
+  await act(async () => resolve({ content: 'stale text', needsReview: false, truncated: false }))
+  expect(host.textContent).not.toContain('stale text')
+  expect(host.querySelector('details')).toBeNull()
+})
+
+it('does not expand new arrivals and rechecks a visible reply on focus without retrying the task', async () => {
+  const row = (id: string) => ({ id, trigger_id: 'live', origin: 'auto', status: 'done', created_at: '2026-09-25T10:00:00Z', error: null,
+    steps: [{ type: 'agent_run', ok: true, summary: 'queued', executionStatus: 'done', executionRunId: id }] })
+  const ledger = vi.mocked(api.getAutomationExecutions)
+  const reply = vi.mocked(api.getAutomationReply).mockClear()
+  const render = () => act(async () => root.render(React.createElement(ExecutionsList, { triggerId: 'live' })))
+  ledger.mockResolvedValue([row('first')])
+  reply.mockResolvedValueOnce({ content: 'visible reply', needsReview: false, truncated: false })
+  await render()
+  expect(host.textContent).toContain('visible reply')
+  ledger.mockResolvedValue([row('second'), row('first')])
+  state.cfg = { ...state.cfg, modelId: 'other' }
+  await render()
+  expect(host.querySelector('details')?.open).toBe(false)
+  expect(reply).toHaveBeenCalledTimes(1)
+  reply.mockResolvedValueOnce({ content: '', needsReview: false, truncated: false })
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(host.textContent).not.toContain('visible reply')
+  expect(host.textContent).toContain('delivery.empty')
+  expect(reply).toHaveBeenLastCalledWith(expect.anything(), 'live', 'first', 'first')
 })

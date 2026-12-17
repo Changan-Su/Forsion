@@ -34,6 +34,8 @@ export function validTaskRequest(path: string, body?: unknown): boolean {
     if (write) {
       if (!/^\/agent\/special\/(?:muse\/triggers(?:\/[\w-]{1,100}\/remove)?|automation\/(?:triggers\/[\w-]{1,100}\/fire))$/.test(path) ||
           !body || typeof body !== 'object' || Array.isArray(body)) return false
+    } else if (/^\/agent\/special\/automation\/executions\/[\w-]{1,100}\/runs\/[\w-]{1,100}$/.test(route)) {
+      return /^triggerId=[\w-]{1,100}$/.test(query || '')
     } else if (route !== '/agent/special/muse/triggers' && route !== '/agent/special/automation/executions') return false
   } else return false
   return true

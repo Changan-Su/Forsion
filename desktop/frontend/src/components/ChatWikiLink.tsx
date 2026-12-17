@@ -10,6 +10,8 @@ import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../i18n'
 import { splitWiki, wikiLabel } from './wikiChat'
+import { citationRoot } from './chatFileRefs'
+import { ChatFileContext, ChatFileReference } from './ChatFileReference'
 import { sessionIdOfTarget } from './chatDragRef'
 import { parseAppRefInner } from '../../../shared/appRefs'
 import { AppRefChip } from './appRefs'
@@ -40,11 +42,16 @@ function FileIcon({ kind, children }: { kind: FileIconKind | null; children: str
   return <><span className="wikilink-nb"><svg className="wikilink-ic" viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: FILE_ICON[kind] }} />{first}</span>{rest.join('')}</>
 }
 
-function NoteWikiLink({ inner }: { inner: string }) {
+function NoteWikiLink({ inner: raw }: { inner: string }) {
+  const refs = useContext(ChatFileContext)
+  const target = splitLinkInner(raw).target
+  const canonical = isHostPath(target) && refs?.byName.get(target)
+  const inner = canonical ? raw.replace(target, () => canonical) : raw
+  const remotePath = refs && !refs.source.local && isHostPath(target)
   const { t } = useI18n()
   const pages = usePageStore((s) => s.pages)
   const files = usePageStore((s) => s.files)
-  const root = usePageStore((s) => s.vaultRoot)
+  const root = citationRoot(usePageStore((s) => s.vaultRoot), target, refs)
   const label = wikiLabel(inner)
   const beside = useContext(WikiOpensBeside)
   // PDF 引用 `[[书.pdf#page=18]]`(read_document 教 agent 这么写):点开就是那一页。
@@ -82,7 +89,7 @@ function NoteWikiLink({ inner }: { inner: string }) {
     // 的缺口),开出来是个加载不了的播放器 —— 比让 fileCite 用 WsFileView 从 0 秒打开更坏。
     // ⚠️ 所以移动端上「media 让路闸」是**不生效**的(库外媒体照旧被 fileCite 接走、时刻丢失)——
     //    那是缺口补上前能做到的最好,不是保护失效。桌面端才是本分支说了算。
-    if (sessionId || UI_MODE === 'mobile') return null
+    if (sessionId || remotePath || UI_MODE === 'mobile') return null
     const hit = parseMediaLinkInner(inner)
     // ⚠️ **锚点解不开也归本分支**(loc=null),不许掉回 fileCite:方案 §1 写死「非法锚点不许静默
     //    变成 0 秒」。掉回去的形态是库外媒体照样打开、从 0 秒起播、引用条上连个 `@` 都没有,
@@ -98,7 +105,7 @@ function NoteWikiLink({ inner }: { inner: string }) {
     if (!rel.includes('/') && files.filter((f) => f.split('/').pop()?.toLowerCase() === rel.toLowerCase()).length > 1) return null
     const p = resolveFileName(rel, files)
     return p ? { abs: p, vaultRel: p, name, loc: hit.loc } : null
-  }, [inner, root, files, sessionId])
+  }, [inner, root, files, sessionId, remotePath])
   // 行号引用 `[[src/a.ts#L42]]` / 库外任意文件 `[[/abs/x.py#L7-L9]]`(read_file 教 agent 这么写):
   // 点开 = WsFileView 滚到那一行并高亮。同 pdf:必须吃**原始 inner**(linkTarget 会把 #L 砍掉)。
   // .pdf 恒归上面的 pdf 分支(渲染时 pdf 先判),这里直接不认,免得两个 memo 抢同一条。
@@ -160,6 +167,10 @@ function NoteWikiLink({ inner }: { inner: string }) {
     // 全路径挂 title 里(悬停可见)。有别名时永远以别名为准。
     const short = pdf.name.length > 26 ? `${pdf.name.slice(0, 24)}…` : pdf.name
     const text = inner.includes('|') ? label : pdf.page ? `${short} p.${pdf.page}` : short
+    if (refs && isHostPath(pdf.path)) return <ChatFileReference index={refs} inner={inner} path={pdf.path} page={pdf.page} quote={pdf.q}
+      open={nt => openPdfCitation(pdf.path, pdf.page, pdf.q, nt)}>
+      <FileIcon kind="pdf">{text}</FileIcon>
+    </ChatFileReference>
     return (
       <a className="wikilink" data-wiki={pdf.path} title={pdf.path} onClick={(e) => { void openPdfCitation(pdf.path, pdf.page, pdf.q, newTabOf(e)) }}>
         <FileIcon kind="pdf">{text}</FileIcon>
@@ -187,6 +198,12 @@ function NoteWikiLink({ inner }: { inner: string }) {
     const short = fileCite.name.length > 26 ? `${fileCite.name.slice(0, 24)}…` : fileCite.name
     const lineTag = fileCite.line ? `:${fileCite.line.from}${fileCite.line.to ? `-${fileCite.line.to}` : ''}` : ''
     const text = inner.includes('|') ? label : `${short}${lineTag}`
+    if (refs && isHostPath(splitLinkInner(inner).target) && !(root && fileCite.abs.startsWith(root + '/'))) {
+      return <ChatFileReference index={refs} inner={inner} path={fileCite.abs} line={fileCite.line}
+        open={nt => openFileCitation(fileCite.abs, fileCite.name, fileCite.line, nt)}>
+        <FileIcon kind={fileIconKind(inner, fileCite.abs) ?? 'file'}>{text}</FileIcon>
+      </ChatFileReference>
+    }
     return (
       <a className="wikilink" data-wiki={fileCite.abs} title={`${fileCite.abs}${lineTag}`} onClick={(e) => { void openFileCitation(fileCite.abs, fileCite.name, fileCite.line, newTabOf(e)) }}>
         <FileIcon kind={fileIconKind(inner, fileCite.abs) ?? 'file'}>{text}</FileIcon>

@@ -62,6 +62,8 @@ import { Markdown } from './Markdown'
 import { UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
 import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
+import { ShareModelPreferences } from './ShareModelPreferences'
+import { chosenEngineKey } from '../amadeus/plugins/translationEngines'
 import { DefaultModelsPage } from './DefaultModelsPage'
 import { VoiceSettingsPage } from './VoiceSettingsPage'
 import { catalogByKind, type CatalogItem, type ModelKind } from './modelKinds'
@@ -560,6 +562,8 @@ export const SettingsModal: React.FC<{
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState('')
   const [models, setModels] = useState<ModelsResponse | null>(null)
+  const catalogGeneration = useRef(0)
+  const catalogRequest = useRef(0)
   const [modelsLoading, setModelsLoading] = useState(false)
   // Electron 托管后端(window.tangu 缺省=浏览器调试,隐藏 managed UI)
   const isDesktop = !!window.tangu?.backendStatus
@@ -1085,6 +1089,10 @@ export const SettingsModal: React.FC<{
       ++authRequest.current
       ++syncRequest.current
       ++syncStatusRequest.current
+      const generation = ++catalogGeneration.current
+      ++catalogRequest.current
+      setModels(null)
+      setModelsLoading(false)
       setAuthSt(null)
       setStored(null)
       setSyncSt(null)
@@ -1096,6 +1104,7 @@ export const SettingsModal: React.FC<{
         // 登录 / 登出时引擎已带新凭据重启完(主进程重启完才广播):模型目录跟着重拉 —— 云端的通话模型、
         // 云端模型列表都随账号变,不拉的话「语音通话」这节还停在登录前的说法,和输入框的通话键对不上。
         // 不受下面那道序号闸管:登录态一变 p.cfg 跟着变,上面的 effect 会再调 refreshAuth 把序号顶掉。
+        if (generation !== catalogGeneration.current) return
         void loadModels(value)
         if (configRequest === savedConfigRequest.current) setStored(value)
       }).catch(() => {})
@@ -1229,14 +1238,17 @@ export const SettingsModal: React.FC<{
 
   // cfg 缺省取实时 store 值(homeTarget 活目标)而非 draft:draft 是挂载时快照,后端一重启(换端口)就成死地址。
   const loadModels = async (cfg?: TanguDesktopConfig) => {
+    const request = ++catalogRequest.current
     setModelsLoading(true)
     try {
-      setModels(await listModels(cfg ? connectionTarget(cfg) : homeTarget())) // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
+      const response = await listModels(cfg ? connectionTarget(cfg) : homeTarget())
+      if (request === catalogRequest.current) setModels(response) // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
     } catch (e: any) {
+      if (request !== catalogRequest.current) return
       setModels(null)
       setTestResult(e?.message || t('settings.model.loadFailed'))
     } finally {
-      setModelsLoading(false)
+      if (request === catalogRequest.current) setModelsLoading(false)
     }
   }
 
@@ -2566,6 +2578,8 @@ export const SettingsModal: React.FC<{
                       </div>
                     )}
                     {!modelsLoading && !models?.models.length && <div className="hint">{t('modelsettings.noModels')}</div>}
+                    {stored && realtimeSignedIn && authSt?.accountId && stored.forsionSyncAccountId === authSt.accountId && window.tangu?.cloudFetch &&
+                      <ShareModelPreferences key={authSt.accountId} account={authSt.accountId} models={models} plugin={!!chosenEngineKey()} />}
                   </DefaultModelsPage>
                 )}
 
@@ -2633,8 +2647,10 @@ export const SettingsModal: React.FC<{
                       </> : undefined}
                       onContextWindow={isDesktop ? async (modelId, tokens) => {
                         // 只在本机引擎下露出:写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
+                        const generation = catalogGeneration.current
                         await setModelContextWindow(homeTarget(), modelId, tokens)
                         const next = await listModels(homeTarget())
+                        if (generation !== catalogGeneration.current) return
                         setModels(next)
                         // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
                         // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。

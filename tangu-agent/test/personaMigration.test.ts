@@ -12,7 +12,7 @@ import { toSqliteDDL } from '../src/core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
-import { saveAgent, libDirOf, listAgents, builtinAgentDef, serializeAgentConfig, readAgentsMeta, writeAgentsMeta, getAgent, invalidateAgentCache } from '../src/agents/agentRegistry.js';
+import { readAgentAvatar, saveAgent, libDirOf, listAgents, builtinAgentDef, serializeAgentConfig, readAgentsMeta, writeAgentsMeta, getAgent, invalidateAgentCache } from '../src/agents/agentRegistry.js';
 import soloRouter from '../src/routes/solo.js';
 import agentsRouter from '../src/routes/agents.js';
 import { saveTeam, getTeam } from '../src/agents/teamRegistry.js';
@@ -107,11 +107,12 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(await personaPlan()).toBeNull();
     expect((await send('GET','persona-migration')).data).toEqual({plan:null});
     expect(existsSync(join(home,'agents','.persona-v2'))).toBe(false);
-    const avatar = file('aria','Library/avatar.jpg');
-    const photo = readFileSync(avatar);
+    const avatar = file('aria','Library/builtin-avatar.webp');
+    expect(existsSync(avatar)).toBe(false);
+    expect((await readAgentAvatar('aria'))?.mimeType).toBe('image/webp');
     writeFileSync(avatar,'changed portrait only');
     expect((await personaPlan())?.items.map(i=>i.changed)).toEqual([['avatar']]);
-    writeFileSync(avatar,photo);
+    rmSync(avatar);
     const soul = read('aria','SOUL.md');
     writeFileSync(file('aria','SOUL.md'),'changed personality only');
     expect((await personaPlan())?.items.map(i=>i.changed)).toEqual([['soul']]);
@@ -133,6 +134,7 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
   it('moves old chats, the default and teams once, preserves independent memories and settings', async () => {
     writeFileSync(file('aria','MEMORY.md'),'keep this');
     writeFileSync(file('aria','Library/book.md'),'book');
+    writeFileSync(file('aria','Library/avatar.webp'),'unrelated');
     const chat = (await post('/agent/solo/agent/aria/open')).body.session.id;
     await saveTeam({slug:'duo',name:'Pair',members:[{slug:'aria'},{slug:'recita'}],lead:'aria'});
     const plan = (await send('GET','persona-migration')).data.plan;
@@ -141,6 +143,10 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect((await send('POST','persona-migration',payload)).status).toBe(409);
     expect((await getAgent('boat'))).toMatchObject({systemPrompt:'Custom',soul:'Latest personality',approvalMode:'readonly',enabledSkillIds:['local:mine']});
     expect((await getAgent('aria'))).toMatchObject({systemPrompt:builtinAgentDef('aria')!.systemPrompt,approvalMode:'readonly',enabledSkillIds:['local:mine']});
+    expect((await readAgentAvatar('boat'))?.mimeType).toBe('image/webp');
+    expect(await readAgentAvatar('boat')).toEqual(await readAgentAvatar('aria'));
+    expect(read('boat','Library/avatar.webp')).toBe('unrelated');
+    expect(read('aria','Library/avatar.webp')).toBe('unrelated');
     expect(read('boat','MEMORY.md')).toBe('keep this');
     writeFileSync(file('boat','MEMORY.md'),'boat only');
     expect(read('aria','MEMORY.md')).toBe('keep this');
@@ -157,9 +163,19 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     const choices = plan.items.map(c=>({...c,memory:false,skills:false}));
     const oldChat = (await post('/agent/solo/agent/recita/open')).body.session.id;
     await query("INSERT INTO chat_messages (id,session_id,role,agent_slug) VALUES ('old',?,'assistant','recita')",[oldChat]);
+    const link = fs.link.bind(fs);
+    const fault = vi.spyOn(fs,'link').mockImplementation(async (src,dst) => {
+      if (String(src).endsWith('-personal.webp')) throw new Error('stop before portrait');
+      return link(src,dst);
+    });
+    try { await expect(confirmPersonas(plan.token,choices)).rejects.toThrow('stop before portrait'); }
+    finally { fault.mockRestore(); }
+    expect(existsSync(join(home,'agents','.persona-migration.json'))).toBe(false);
+    expect(existsSync(join(home,'agents','.persona-update-v4.json'))).toBe(true);
     await query("CREATE TRIGGER interrupt_move BEFORE UPDATE ON chat_messages BEGIN SELECT RAISE(ABORT, 'interrupt'); END");
     try { await expect(confirmPersonas(plan.token,choices)).rejects.toThrow(); }
     finally { await query('DROP TRIGGER interrupt_move'); }
+    expect(await readAgentAvatar('recita-personal')).toEqual(await readAgentAvatar('recita'));
     const newChat = (await post('/agent/solo/agent/recita/open')).body.session.id;
     expect(newChat).not.toBe(oldChat);
     await query("INSERT INTO chat_messages (id,session_id,role,agent_slug) VALUES ('late',?,'assistant','recita')",[newChat]);
@@ -368,7 +384,7 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     await ensureStandIn(peer);
     writeFileSync(file(peer.slug,'MEMORY.md'),'peer');
     await saveAgent({slug:'aria',name:'Skiff',nameZh:'小舟',systemPrompt:'personal',soul:'personal soul',model:'mine',enabledSkillIds:['mine'],enabledMcpServers:['local']});
-    writeFileSync(file('aria','Library/avatar.jpg'),'my portrait');
+    writeFileSync(file('aria','Library/'+(await getAgent('aria'))!.avatar),'my portrait');
     writeFileSync(file('aria','MEMORY.md'),'stay');
     writeFileSync(file('aria','Library/research.md'),'library');
     mkdirSync(file('aria','plugins'),{recursive:true});
@@ -392,6 +408,8 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(existsSync(file(plan.items[0].id,'config.toml'))).toBe(false);
     expect(read('aria','MEMORY.md')).toBe('stay');
     expect(read('aria','Library/research.md')).toBe('library');
+    expect(read('aria','Library/avatar.webp')).toBe('unrelated');
+    expect((await readAgentAvatar('aria'))?.mimeType).toBe('image/webp');
     expect(read('aria','plugins/private.json')).toBe('{"local":true}');
     expect((await resolveRunIdentity('aria',channel)).slug).toBe(peer.slug);
     expect(read(peer.slug,'MEMORY.md')).toBe('peer');

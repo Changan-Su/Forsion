@@ -16,7 +16,7 @@ import { amadeus } from '@amadeus/api'
 import { getAttachmentPrefs } from '@amadeus/lib/attachments'
 import { usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
 import { parseFmObject } from '@amadeus-shared/db/pageFrontmatter'
-import { builtinCover, coverSource } from './builtinCovers'
+import { builtinCover, builtinCovers, coverSource } from './builtinCovers'
 import { joinRel } from '@amadeus-shared/assets'
 import { EMOJI_ALL, EMOJI_GROUPS, searchEmoji } from '@amadeus/lib/emoji'
 import { registerMessages, useI18n } from '../../i18n'
@@ -386,6 +386,20 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
                 <input aria-label={t('pgchrome.searchPlaceholder')} placeholder={t('pgchrome.searchPlaceholder')} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') search() }} />
                 <button className="amx-coverpick-go" disabled={!q.trim()} onClick={search}>{t('pgchrome.search')}</button>
             </div>
+            {!hits && <>
+              <div className="amx-coverpick-section">{t('dashArt.builtins')}</div>
+              <div className="amx-coverpick-prints">
+                {builtinCovers.map(({ id, cover, src }) => (
+                  <button type="button" key={id} aria-pressed={picked === cover} onClick={() => apply(cover)}>
+                    <span className="amx-coverpick-thumb">
+                      <img data-builtin-cover={id} src={src} alt="" />
+                      {picked === cover && <span className="amx-coverpick-selected"><Check size={14} aria-hidden="true" /></span>}
+                    </span>
+                    <span className="amx-coverpick-cap">{t(`dashArt.${id}`)}</span>
+                  </button>
+                ))}
+              </div>
+            </>}
             <div className="amx-coverpick-section">{t(hits?.length ? 'pgchrome.results' : 'pgchrome.featured')}</div>
             {grid(hits ?? UNSPLASH_COVERS)}
             {hits?.length === 0 && <div className="amx-coverpick-hint">{t('pgchrome.searchEmpty')}</div>}

@@ -913,7 +913,7 @@
   cursor: pointer; user-select: none; list-style: none; /* Firefox 的 ▸ */
 }
 .t2-card-head::-webkit-details-marker { display: none; } /* Safari/旧 Chromium 的 ▸ */
-.t2-card-head:focus-visible { outline: 2px solid var(--focus-ring, var(--accent-ink)); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
+.t2-card-head:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-ink); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
 .t2-card-title { display: flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
 /* 折叠箭头紧挨标题(10-29 用户定的卡头 3):标题区 hug 内容,箭头跟在最后一段文字后面,间隔收到 ~4px */
 .t2-card-title > .t2-tsum-chev { margin-left: -3px; }

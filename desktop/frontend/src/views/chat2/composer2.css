@@ -590,7 +590,13 @@
   .t2c-card--phone .t2c-row:has(> .mode-pill-wrap, > .t2c-upstatus, .chat-pick-stack) { --phone-model-row: wrap; --phone-model-basis: calc(100% - 44px); }
 }
 .t2c-card--phone .t2c-row { flex-wrap: var(--phone-model-row, nowrap); row-gap: 8px; }
-.t2c-card--phone .model-pill-wrap.is-plan .composer-chip.model-pill-btn:not(.is-max) { color: var(--accent-ink); background-color: color-mix(in srgb, var(--accent-ink) 16%, transparent); }
+/* The dot survives Max/Ultra's own backgrounds. Full access takes precedence. */
+.t2c-card--phone .t2c-plan-dot {
+  width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--signal);
+}
+.t2c-card--phone .model-pill-btn.is-max .t2c-plan-dot {
+  box-sizing: content-box; border: 2px solid var(--bg-card); background-clip: padding-box;
+}
 .t2c-card--phone .model-pill-wrap.is-danger .composer-chip.model-pill-btn { color: var(--danger); background-color: var(--danger-light); }
 
 /* 发送动效:输入框里的字影子上移淡出那 200ms 先不露占位提示,两行字不叠(views/chat2/sendFlight.ts) */

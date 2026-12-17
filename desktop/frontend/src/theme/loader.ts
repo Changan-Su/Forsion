@@ -99,6 +99,13 @@ function ensureFontLink(langId: string): void {
   document.head.appendChild(link);
 }
 
+/** Resolve explicit choices in the target surface's mode. Empty means follow its local palette. */
+export function signalPick(signal: string, dark: boolean): string {
+  const builtIn = SIGNALS.find((x) => x.id === signal);
+  return builtIn ? (dark ? builtIn.dark : builtIn.light)
+    : /^#[0-9a-f]{6}$/i.test(signal) ? customAccentVars(signal, dark)['--accent-ink'] : '';
+}
+
 /** 应用 语言 × 主题色 × 背景色 × 明暗(幂等)。两轴的 `custom` 各骑当前语言结构 + 内联 seed 变量(其余中性色回退 :root)。
  *  opts.customColor/customBg 缺省时回退已存 forsion_theme_seed / forsion_theme_bg_seed,
  *  故明暗/语言切换无需调用方再传;customBg 传空串 = 清除背景色(恢复「背景跟随主题色」单色模式)。 */
@@ -172,9 +179,7 @@ export function applyTheme(
   // 自定义 hex 借 customAccentVars 的 ink 那套可读性收敛(暗色自动提亮,浅色太亮会压深)。
   let signal = opts?.signal;
   if (signal === undefined) { try { signal = localStorage.getItem('forsion_theme_signal') || ''; } catch { signal = ''; } }
-  const builtIn = SIGNALS.find((x) => x.id === signal);
-  const pick = builtIn ? (mode === 'dark' ? builtIn.dark : builtIn.light)
-    : /^#[0-9a-f]{6}$/i.test(signal) ? customAccentVars(signal, mode === 'dark')['--accent-ink'] : '';
+  const pick = signalPick(signal, mode === 'dark');
   if (pick) root.style.setProperty('--signal-pick', pick);
   else root.style.removeProperty('--signal-pick');
 

@@ -29,7 +29,7 @@ import { setPopupsBlocked } from '@/stores/popupQueue'
 import { AmadeusOverlays } from '@/amadeusOverlays'
 import { AchievementToast } from '@/achievements/AchievementToast'
 import { AchievementsModal } from '@/achievements/AchievementsModal'
-import { FeedbackModal } from '@/components/FeedbackModal'
+import { FeedbackModal, requestFeedbackClose } from '@/components/FeedbackModal'
 import { VoiceCallBar } from '@/mini/VoiceCallView'
 import { getCallLayer, openCallLayer, subscribeCallLayer } from '@/services/realtimeCall'
 import { readTanguShell, TanguBtwHost } from '@/amadeus/plugins/tanguSeam'
@@ -111,7 +111,7 @@ function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
   if (shell?.btwPageVisible(app.activeId)) return { run: () => shell.closeBtwPage() }
   // 应用市场全屏页(详情页开着时,MarketModal 自己在 forsion:mobile-back 里先退回列表)
   // 反馈全屏页(入口:「⋯」里的反馈、命令面板、输入框的 /feedback;通道由 Forsion Extend 交来,见 feedbackChannel.ts)
-  if (app.feedbackOpen) return { run: () => app.closeFeedback() }
+  if (app.feedbackOpen) return { run: requestFeedbackClose }
   if (app.marketOpen) return { run: () => app.closeMarket() }
   if (app.settingsOpen) return { run: () => app.closeSettings() }
   const ws = useWorkspace.getState()

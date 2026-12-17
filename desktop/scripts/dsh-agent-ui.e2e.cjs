@@ -14,8 +14,7 @@
  *   ⑤ 它的文件夹里有 Historian 写的当天日志和记忆候选,缺省 Agent(行香子 / xyra)那边没有;
  *   ⑥ 整窗重载后,这场对话里用户的两句各出现一次(引擎对话现在也存用户那一句);
  *   ⑦a 本机引擎清单为空(手机 / 网页 store 里就是空的;这里拦掉那一个请求)→ 输入框写「只能在电脑上用」,名册照样列着它;
- *   ⑦b 关掉应用、去掉台架加的 dsh 条目再起(本机 PATH 上没有 dsh)→ 引擎自己报未安装:名册「未安装」、Harness 卡给「怎么安装」、
- *      输入框说明原因。
+ *   ⑦b 去掉台架加的 dsh 引擎再起(本机 PATH 上没有 dsh):未使用的预设收起,改过的 Agent 保留,显示「未安装」和安装入口。
  *
  * 用法:先 npm run build(桌面)+ tangu-agent 的 npm run build;
  *   node scripts/dsh-agent-ui.e2e.cjs --node <Node ≥ 24.9> --dsh <@deepseek-ai/dsh 的 lib/bin.js> --root <全新目录,不在系统临时目录下>
@@ -299,8 +298,11 @@ async function main() {
     await shot(w2, '20-not-installed-composer')
     check('⑦b 没装 DSH:输入框不能发,并写明原因', offMissing && String(phMissing).includes('没装在这台电脑上'), phMissing)
     await openAgents(w2)
+    const customMissing = rosterRow(w2, AGENT).locator('[data-engine-missing]')
+    const rosterLoaded = await customMissing.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false)
     await shot(w2, '21-not-installed-roster')
-    check('⑦b 没装 DSH:名册行尾有「未安装」(自带的 DSH 和改过的浣溪沙)', (await w2.locator('.agents-roster [data-engine-missing]').count()) >= 2)
+    check('⑦b 没装 DSH:改过的浣溪沙仍在名册并标为「未安装」', rosterLoaded)
+    check('⑦b 没装 DSH:未使用的默认 DSH 收起', rosterLoaded && (await w2.locator('.agents-roster-item strong').filter({ hasText: /^DSH$/ }).count()) === 0)
     await rosterRow(w2, AGENT).click(); await sleep(1200)
     await shot(w2, '22-not-installed-profile')
     check('⑦b 没装 DSH:Harness 卡给「怎么安装」', (await w2.locator('[data-act="engine-install"]').count()) === 1)

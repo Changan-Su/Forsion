@@ -808,7 +808,7 @@ declare global {
        *  只有 Extend 注册了 telemetry:get 才有这个键 —— 引导第 7 步「帮助改进」页签据此同步判断本机有没有这一页。 */
       telemetryReport?(kind: import('../../shared/telemetryKeys').RendererReportKind, props: Record<string, unknown>): void
       /** 提交反馈到 Forsion 反馈中心(会话日志 JSON 随附为附件;token 留主进程)。 */
-      submitFeedback?(input: { description: string; sessionLogJson?: string; sessionLogName?: string; expectedAccountId?: string }): Promise<{ ok: boolean; id?: string | null; error?: string; attachmentSkipped?: boolean }>
+      submitFeedback?(input: import('../../shared/feedbackSubmission').FeedbackSubmission): Promise<{ ok: boolean; id?: string | null; error?: string; attachmentSkipped?: boolean }>
       appVersion?(): Promise<string>
       /** 应用内自动更新:检查 / 下载 / 重启安装(状态带 manualInstall 的 mac 不能自装,改用 openUpdateInstaller)。 */
       getCorePluginUpdates?(): Promise<CorePluginUpdates>
@@ -1079,7 +1079,7 @@ declare global {
         allowAccessibility(): Promise<import('../../shared/dictation').DictationState>
         onChange(cb: (s: import('../../shared/dictation').DictationState) => void): () => void
       }
-      transcribeAudio?(req: { audioBase64: string; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string }): Promise<string>
+      transcribeAudio?(req: { audioBase64: string; dictation?: boolean; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string }): Promise<string>
       transcribeAudio?(req: { audioBase64: string; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps: true }): Promise<AsrTimedResult>
       /** 按路径转写(几十 MB 音轨不走 base64;主进程直接读盘)。 */
       transcribeAudioFile?(filePath: string, req?: { mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string }): Promise<string>
@@ -1645,6 +1645,8 @@ export interface UnitMarketRelease {
   releaseId: string
 }
 export interface MarketCard {
+  /** Optional public listing metadata. Older servers and external sources omit it. */
+  storefront?: { topic?: string; rank?: number; zh?: string; en?: string }
   description?: string
   minAppVersion?: string | null
   maxAppVersion?: string | null

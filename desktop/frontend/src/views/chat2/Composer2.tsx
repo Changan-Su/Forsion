@@ -2500,7 +2500,7 @@ export const Composer2: React.FC<{
                 scopeKey={`${activeSessionId ?? 'draft'}:${targetKeyOf(composerRef)}:${isEngine ? 'engine' : 'tangu'}`}
                 // 模式药丸并进来之后,它原来用颜色报的两种状态(计划模式 / 完全放行)改由这颗药丸报
                 className={`t2c-capsule-peer${modeMerged && dangerPill ? ' is-danger' : ''}${modeMerged && planMode ? ' is-plan' : ''}`}
-                icon={phoneCard ? null : undefined}
+                icon={phoneCard ? (modeMerged && planMode && !dangerPill ? <span className="t2c-plan-dot" aria-hidden="true" /> : null) : undefined}
                 hub={hubOn ? {
                   title: t(modeMerged ? 'input.hubSheetTitle' : 'input.selectModel'), back: t('common.back'),
                   extra: () => modeMerged ? [{ id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, danger: dangerPill, children: modeSheet().sections }] : [],

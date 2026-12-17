@@ -700,6 +700,7 @@
     "gsap": "^3.15.0",
     "happy-dom": "^20.10.6",
     "playwright-core": "^1.61.1",
+    "postcss": "^8.5.15",
     "three": "^0.186.1",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.65.0",

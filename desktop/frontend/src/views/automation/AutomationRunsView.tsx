@@ -4,7 +4,7 @@
  *   Muse / 旧式 agent 规则 → 该常驻会话的历次 run(GET /agent/special/automation/runs);
  *   Historian → special_agent_log 活动流;
  *   Muse 老路规则 → 记录并在「Muse 巡检」的会话里(提示)。
- * 行只带元信息(时间/状态/摘要),不按 run 切片消息——主区恒显完整会话尾部。
+ * 动作链按展开的步骤读本次运行的最终回复，列表仅缓存元信息。
  */
 import React, { useEffect, useState } from 'react'
 import { Clock, CheckCircle2, CircleAlert, Eye } from 'lucide-react'
@@ -13,6 +13,7 @@ import './messages'
 import { useApp } from '../../stores/appStore'
 import { useAutomation, sessionForTrigger } from '../../stores/automationStore'
 import { getAutomationExecutions, getAutomationRuns, getHistorianActivity } from '../../services/backendService'
+import { ExecutionReply, ExecutionDetails } from './ExecutionReply'
 import { executionPhase } from './executionPhase'
 import { useI18n } from '../../i18n'
 import { fmtTime } from './lib'
@@ -80,62 +81,76 @@ if (typeof (useApp as { subscribe?: unknown }).subscribe === 'function') {
 
 /** Expandable ledger, shared by the main result area and the runs sidebar. */
 export const ExecutionsList: React.FC<{ triggerId: string }> = ({ triggerId }) => {
-  const { t } = useI18n()
   const cfg = useApp((s) => s.cfg)
-  const accountId = useApp((s) => s.authInfo?.accountId ?? s.authInfo?.username ?? null)
+  const accountId = useApp((s) => s.authInfo?.loggedIn === false ? null : s.authInfo?.accountId ?? s.authInfo?.username ?? null)
   const scope = executionsScope(cfg, accountId)
+  return <ScopedExecutions key={JSON.stringify([scope, triggerId])} scope={scope} triggerId={triggerId} cfg={cfg} />
+}
+
+function ScopedExecutions({ scope, triggerId, cfg }: { scope: string; triggerId: string; cfg: TanguDesktopConfig }) {
+  const { t } = useI18n()
+  const target = homeTarget()
   const nonce = useAutomation((s) => s.refreshNonce)
   const rule = useAutomation((s) => s.triggers.find((x) => x.id === triggerId))
   const [rows, setRows] = useState<AutomationExecutionInfo[]>(() => peek(scope, triggerId) ?? [])
+  // Preview the latest entry once on opening the panel, never auto-open rows inserted by polling.
+  const [initialId, setInitialId] = useState<string | undefined>(() => rows[0]?.id)
   const [loading, setLoading] = useState(() => !peek(scope, triggerId))
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     let alive = true
+    let pending = false
     const pull = async (): Promise<void> => {
+      if (pending) return
+      pending = true
       try {
-        const result = await getAutomationExecutions(homeTarget(), triggerId)
+        const result = await getAutomationExecutions(target, triggerId)
         if (!alive) return // 已卸载 / 已换规则或配置:迟到的结果不进缓存也不上屏
         remember(scope, triggerId, result)
+        setInitialId(id => id ?? result[0]?.id)
         setRows(result); setFailed(false)
       } catch { if (alive) setFailed(true) }
-      finally { if (alive) setLoading(false) }
+      finally { pending = false; if (alive) setLoading(false) }
     }
     void pull()
     const timer = setInterval(() => void pull(), 8000)
     return () => { alive = false; clearInterval(timer) }
-  }, [cfg, scope, triggerId, nonce, retry])
+  }, [cfg, scope, triggerId, target, nonce, retry])
   // 骨架自带 150ms 出现延迟(快的时候什么都不闪);读屏靠 sr-only 状态句。
   if (loading) return <div className="auto-runs-loading"><Skeleton variant="list" /><span className="auto-sr-only" role="status">{t('automation.ux.runLoading')}</span></div>
   if (failed) return <div className="auto-runs-empty" role="alert">{t('automation.ux.runError')} <button className="btn ghost sm" onClick={() => setRetry((n) => n + 1)}>{t('automation.ux.retry')}</button></div>
   if (!rows.length) return <div className="auto-runs-empty">{t('automation.ux.runEmpty')}</div>
   return <>{rule?.observe && <div className="auto-hint">{t('automation.ux.observeSummary', {
     days: String(Math.max(1, Math.floor((Date.now() - Date.parse(rule.observeSince || '')) / 86_400_000) || 1)), hits: String(rule.observeHits ?? 0),
-  })}</div>}<div className="auto-executions">{rows.map((r, index) => {
+  })}</div>}<div className="auto-executions">{rows.map((r) => {
     const phase = executionPhase(r)
     return (
-    <details key={r.id} className="auto-execution" open={index === 0 ? true : undefined}>
+    <ExecutionDetails key={r.id} className="auto-execution" initial={r.id === initialId}>{open => <>
       <summary>
         <span className={`auto-dot ${dotClass(phase)}`} />
         <time>{fmtTime(r.created_at)}</time>
-        <span className="auto-execution-status">{phase === 'unverified' ? t('delivery.unverified') : phase === 'unknown' ? t('delivery.unknown')
+        <span className="auto-execution-status">{phase === 'finished' ? t('delivery.finished') : phase === 'unknown' ? t('delivery.unknown')
           : ['done', 'failed', 'running', 'queued', 'observed'].includes(phase) ? t(`automation.ux.${phase}`) : phase}</span>
         <span className="auto-hint">{t(r.status === 'observed' ? 'automation.ux.observeOrigin' : r.origin === 'auto' ? 'automation.ux.autoOrigin' : 'automation.ux.manualOrigin')}</span>
       </summary>
       {r.error && <p className="auto-execution-error">{r.error}</p>}
       <ol>{r.steps.map((step, i) => <li key={i}>
         {step.observed ? <Eye size={14} /> : step.type === 'agent_run' && step.ok
-          ? ['failed', 'aborted', 'interrupted'].includes(step.executionStatus || '') ? <CircleAlert size={14} /> : <Clock size={14} />
+          ? step.executionStatus === 'done' ? <CheckCircle2 size={14} /> : ['failed', 'aborted', 'interrupted'].includes(step.executionStatus || '') ? <CircleAlert size={14} /> : <Clock size={14} />
           : step.ok ? <CheckCircle2 size={14} /> : <CircleAlert size={14} />}
         <div><strong>{t('automation.ux.stepResult', { n: String(i + 1), type: t(`automation.step.${step.type}`) })}{step.tool ? ` · ${step.tool}` : ''}</strong><p>{[step.row && t('automation.ux.hitRow', { row: step.row }), step.target, step.type === 'agent_run' && !step.observed && step.ok
-          ? step.executionStatus === 'done' ? t('delivery.unverified')
+          ? step.executionStatus === 'done' ? t('delivery.finished')
             : ['interrupted', 'aborted'].includes(step.executionStatus || '') ? t('automation.ux.failed')
             : ['running', 'queued', 'failed'].includes(step.executionStatus || '') ? t(`automation.ux.${step.executionStatus}`) : t('delivery.unknown')
-          : step.summary].filter(Boolean).join(' · ')}</p></div>
+          : step.summary].filter(Boolean).join(' · ')}</p>
+          {open && step.type === 'agent_run' && !step.observed && step.ok && step.executionStatus === 'done' && step.executionRunId &&
+            <ExecutionReply key={step.executionRunId} target={target} triggerId={triggerId} executionId={r.id} runId={step.executionRunId} />}
+        </div>
       </li>)}</ol>
       {r.status === 'observed' && <p className="auto-hint">{t(r.steps.some((s) => s.type.startsWith('db_row')) ? 'automation.ux.observedNoteDb' : 'automation.ux.observedNote')}</p>}
       {!r.steps.length && <p className="auto-hint">{t('automation.ux.noSteps')}</p>}
-    </details>
+    </>}</ExecutionDetails>
   )})}</div></>
 }
 

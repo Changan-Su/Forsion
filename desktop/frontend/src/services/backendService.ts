@@ -1344,15 +1344,17 @@ export const wakeMuse = (t: EngineTarget): Promise<MuseStatusInfo> =>
   request<{ status: MuseStatusInfo }>(t, '/agent/special/muse/wake', { method: 'POST', body: '{}' }).then((r) => r.status)
 export const importHomeWidget = (t: EngineTarget, content: string, token:string) =>
   request<{ id: string }>(t,'/agent/human/home-template-widget',{ method:'POST',body:JSON.stringify({content,token}) })
+export const homeHistory = (t: EngineTarget, name: string) =>
+  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name))
 export const previousHome = (t: EngineTarget, name: string) =>
-  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name)).then(r => r.previous ? r.file : null)
+  homeHistory(t, name).then(r => r.previous ? r.file : null)
 export type HomeOwner = 'human' | 'muse'
 export type HomeFile = { text: string; version: string }
 export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
   request<{ names: string[] }>(t, '/agent/human/home-dashboards/' + owner).then(r => r.names)
 export const readHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string) =>
   request<{ file: HomeFile | null }>(t, '/agent/human/home-dashboards/' + owner + '?name=' + encodeURIComponent(name)).then(r => r.file)
-export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null) =>
+export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null | { untouched: string }) =>
   request<{ version: string }>(t, '/agent/human/home-dashboards/' + owner, { method: 'PUT', body: JSON.stringify({ name, text, expected }) })
 
 /** Muse Space「今日简报」的布局(2026-11-08,方案 D):合成好的那份。旧引擎 404(主区照画内置卡,只是没有那句话 / 备好的)。 */
@@ -1504,6 +1506,10 @@ export const getAutomationActions = (t: EngineTarget) =>
   request<{ tools: AutomationActionCatalogItem[] }>(t, '/agent/special/automation/actions').then((r) => r.tools)
 
 /** 动作链执行账本。 */
+export type AutomationReply = { content: string; needsReview: boolean; truncated: boolean }
+export const getAutomationReply = (t: EngineTarget, triggerId: string, executionId: string, runId: string) =>
+  request<AutomationReply>(t, `/agent/special/automation/executions/${encodeURIComponent(executionId)}/runs/${encodeURIComponent(runId)}?triggerId=${encodeURIComponent(triggerId)}`, { cache: 'no-store' })
+
 export const getAutomationExecutions = (t: EngineTarget, triggerId?: string, limit = 50) =>
   request<{ executions: AutomationExecutionInfo[] }>(
     t, `/agent/special/automation/executions?limit=${limit}${triggerId ? `&triggerId=${encodeURIComponent(triggerId)}` : ''}`,
@@ -2130,7 +2136,8 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
-  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
+  refreshAt?:number
+  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;unconfirmed?:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
   portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
   milestones?:Array<{id:string;at:number;text:string;kind:string;source?:string}>
   connections?:Array<{peer:string;since:number;last?:number;messages:number;projects:string[]}>
@@ -2140,7 +2147,7 @@ export interface SuperSettings {
   goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
   growth?:Array<{before:string;after:string;at:number;evidence:string[];reverted?:boolean}>
   skip?:string
-  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;failure?:'quota'|'auth'|'rate'}>
+  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;reservation?:"active"|"unknown"|"failed";expiresAt?:number;failure?:'quota'|'auth'|'rate'}>
   enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
   total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
   interest:string; plan:string; next:number; impressions:Record<string,string>
@@ -2161,3 +2168,9 @@ export const readPersonaPlan = (t: EngineTarget) =>
   request<{ plan: PersonaPlan | null }>(t, '/agent/persona-migration').then(r => r.plan)
 export const confirmPersonaPlan = (t: EngineTarget, token: string, choices: PersonalChoice[]) =>
   request<{ ok: true; moved: Record<string,string[]> }>(t, '/agent/persona-migration', { method: 'POST', body: JSON.stringify({ token, choices }) })
+
+export const getSuperCenter = (t: EngineTarget) =>
+  request<import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenter>(t, '/agent/special/super?center=1')
+
+export const editSuperCenter = (t: EngineTarget, scope: string, center: import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenterEdit) =>
+  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) })

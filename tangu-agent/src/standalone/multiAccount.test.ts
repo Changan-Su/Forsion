@@ -191,6 +191,16 @@ describe('createMultiAccountApp', () => {
     const runs = await call('GET', base + 'automation/executions', { as: user });
     expect(runs.json.executions).toHaveLength(1);
     expect(JSON.stringify(runs.json)).not.toContain(stamp);
+    const execution = runs.json.executions[0];
+    const detail = base + 'automation/executions/' + execution.id + '/runs/' + execution.steps[0].executionRunId;
+    const path = detail + '?triggerId=' + saved.json.trigger.id;
+    await vi.waitFor(async () => {
+      expect((await call('GET', path, { as: user })).json).toEqual({ content: 'hi', needsReview: false, truncated: false });
+    });
+    expect((await call('GET', path, { as: 'bob' })).status).toBe(404);
+    expect((await call('GET', detail + '?triggerId=wrong', { as: user })).status).toBe(404);
+    expect((await call('GET', path.replace(execution.steps[0].executionRunId, 'wrong'), { as: user })).status).toBe(404);
+    expect(JSON.stringify((await call('GET', base + 'automation/executions', { as: user })).json)).not.toContain('"content"');
     expect(seenAccounts.slice(before)).toEqual([user]);
   });
 

@@ -1,3 +1,11 @@
+/* The toolbar and scroll host share one backdrop. Keep the editor anchored below the toolbar. */
+:is(.dash3, .dash2):has(> .da-image) {
+  position: relative;
+  isolation: isolate;
+}
+:is(.dash3, .dash2) > .da-image {
+  z-index: -1;
+}
 .da-scene {
   flex: 1 1 auto;
   min-height: 0;
@@ -20,12 +28,13 @@
   display: block;
 }
 .am-app .amx-canvas-full:has(> .da-image) > .amx-stage,
-:is(.dash3, .dash2) > .da-scene:has(> .da-image) > :is(.dash3-host, .dash2-host),
-.dash2 > .da-scene:has(> .da-image) .dash2-board {
+:is(.dash3, .dash2):has(> .da-image) > .amx-toolbar,
+:is(.dash3, .dash2):has(> .da-image) > .da-scene > :is(.dash3-host, .dash2-host),
+.dash2:has(> .da-image) > .da-scene .dash2-board {
   background: transparent;
 }
 .home-grid
-  .da-scene:has(> .da-image)
+  .dash3:has(> .da-image)
   .dash3-card[data-surface='summary']:has(.hc:is([data-card='welcome'], [data-card='clock'], [data-card='recent'])) {
   background: color-mix(in srgb, var(--bg-card) 68%, transparent);
   border-radius: var(--radius-lg);
@@ -206,14 +215,29 @@
   box-shadow: none;
 }
 .da-image[data-print] {
+  container: print-area / size;
   background: var(--bg);
 }
-.home-grid .da-scene:has(> .da-image[data-print]) .dash3-card[data-surface='summary']:has(.hc),
-:where(.home-grid .da-scene:has(> .da-image[data-print])) .hc-files .hc-file:not(:hover) {
+.da-image[data-print] img[data-fit='contain'] {
+  position: relative;
+  height: auto;
+  max-height: 100%;
+  mask-composite: intersect;
+}
+/* Both prints are 3:1. Keep the entire image and soften its ends on wider panes. */
+@container print-area (aspect-ratio > 3 / 1) {
+  .da-image[data-print] img[data-fit='contain'] {
+    width: auto;
+    height: 100%;
+    --print-edge: linear-gradient(to right, transparent, black 5%, black 90%, transparent);
+  }
+}
+.home-grid .dash3:has(> .da-image[data-print]) .dash3-card[data-surface='summary']:has(.hc),
+:where(.home-grid .dash3:has(> .da-image[data-print])) .hc-files .hc-file:not(:hover) {
   background: color-mix(in srgb, var(--bg-card) 76%, transparent);
   backdrop-filter: var(--surface-blur, none);
 }
-.home-grid .da-scene:has(> .da-image[data-print]) .dash3-card[data-surface='summary']:has(.hc:is([data-card='welcome'], [data-card='recent'])) {
+.home-grid .dash3:has(> .da-image[data-print]) .dash3-card[data-surface='summary']:has(.hc:is([data-card='welcome'], [data-card='recent'])) {
   background: transparent;
   backdrop-filter: none;
 }

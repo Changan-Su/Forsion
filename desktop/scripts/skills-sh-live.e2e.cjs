@@ -18,7 +18,7 @@ async function main() {
       res.setHeader('Content-Type', 'application/json')
       return res.end(JSON.stringify({ schema: 1, title: 'skills.sh', items: [], truncated: true }))
     }
-    if (req.url === '/api/market/items?type=skill') {
+    if (req.url === '/api/market/items?type=skill&include=storefront') {
       res.setHeader('Content-Type', 'application/json')
       return res.end(JSON.stringify({ items: [{ id: 'official-sample', type: 'skill', name: 'Forsion sample', source: 'zip',
         author: 'Forsion', publisher: 'official', installSlug: 'market-sample', summary: 'Exact fixture match', minAppVersion: '2.0.0', latestVersion: '1.0.0', downloads: 1 }] }))
@@ -60,6 +60,7 @@ async function main() {
     await panel.waitForTimeout(450)
     assert(!calls.some(p => p.startsWith('/api/market/skills-sh?')), 'official match must not contact skills.sh')
     await panel.getByRole('button', { name: /^(Skills|技能)$/ }).first().click()
+    await panel.locator('.mk-refine').click()
     await panel.locator('[data-market-compat-filter]').click()
     const section = panel.locator('[data-market-section="25aae625"]')
     const popular = section.locator('[data-market-live-skill]').first()

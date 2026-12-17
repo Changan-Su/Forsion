@@ -4919,7 +4919,7 @@ const tabCountText = (list) => {
     assert.ok(!h.byId(r.nodes, 'nativeChrome.more') && !h.byId(r.nodes, 'nativeChrome.close'), 'market list page: back only')
     assert.ok(web.native && web.top === 'none' && web.pills !== 'none' && web.pills !== 'absent', `market web head: ${JSON.stringify(web)}`)
     if (lang === 'en') assert.ok(!hasCjk(r.nodes.filter((n) => (n['resource-id'] || '').startsWith('nativeChrome.'))), 'Chinese in the English market bar')
-    assert.ok(await h.waitPage(cdp, `!!document.querySelector('[data-market-install="${PLUGIN_ID}"], [data-market-uninstall="${PLUGIN_ID}"]')`, 10000),
+    assert.ok(await h.waitPage(cdp, `!!document.querySelector('[data-list-id="${PLUGIN_ID}"]')`, 10000),
       `market card missing (stub: ${stubLog.filter((l) => l.includes('/market/')).slice(-4).join(' | ')})`)
     await h.pause(500)
     return r.nodes
@@ -4981,8 +4981,8 @@ const tabCountText = (list) => {
     await h.pause(300)
     shot('p02-market-installed-light')
     // detail page: title = item name, back → list, × → leave the market (the list re-scans after an install)
-    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-featured-copy h2')", 20000), 'market list did not come back after the install')
-    await tapEl("document.querySelector('.mk-featured-copy h2')")
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-list-row .mk-card-title')", 20000), 'market list did not come back after the install')
+    await tapEl("document.querySelector('.mk-list-row .mk-card-title')")
     let r = await h.waitNodes((l) => (textOf(l, 'nativeChrome.title') === 'E2E Native Hello' && h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 6000 })
     assert.ok(r.hit, `detail: title + × expected (title=${textOf(r.nodes, 'nativeChrome.title')})`)
     assert.equal((await cdp.eval(marketWeb)).detailBack, 'none', 'web "back to list" still shown under the native bar')
@@ -5064,7 +5064,9 @@ const tabCountText = (list) => {
     try {
       await openMarket('zh')
       const hits = pluginHits.length
-      await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`) // installed card: the button reads "reinstall"
+      await tapEl(`document.querySelector('[data-list-id="${PLUGIN_ID}"] .mk-card-title')`)
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-detail-actions')", 10000))
+      await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`)
       const end = Date.now() + 30000
       while (Date.now() < end && version() !== '1.0.1') await h.pause(500)
       assert.ok(pluginHits.slice(hits).some((x) => x.url === `/${PLUGIN_ID}.zip`), 'reinstall did not download the package again')
@@ -5077,7 +5079,8 @@ const tabCountText = (list) => {
       const files = pluginFiles()
       assert.ok(files.includes('manifest.json') && files.includes('main.js'), `files/plugins/${PLUGIN_ID}: ${files.join(' ')}`)
       assert.equal(await cdp.eval(`(async () => (await window.amadeus.listPlugins()).find((p) => p.id === '${PLUGIN_ID}')?.version ?? null)()`), '1.0.1', 'host does not list the new version')
-      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-featured-copy h2')", 20000), 'market list did not come back after the reinstall')
+      await tapId('nativeChrome.back', await h.nodes())
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-list-row .mk-card-title')", 20000), 'market list did not come back after the reinstall')
       await closeMarket()
     } finally {
       pluginZip = v1
@@ -5506,7 +5509,7 @@ const tabCountText = (list) => {
   await check('dark: market detail, project sheet, prompt with keyboard, Settings → Forsion plugins', async () => {
     assert.equal(await cdp.eval(dom.mode), 'dark')
     await openMarket('zh')
-    await tapEl("document.querySelector('.mk-featured-copy h2')")
+    await tapEl("document.querySelector('.mk-list-row .mk-card-title')")
     let r = await h.waitNodes((l) => (textOf(l, 'nativeChrome.title') === 'E2E Native Hello' && h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 6000 })
     assert.ok(r.hit, `detail: title + × expected (title=${textOf(r.nodes, 'nativeChrome.title')})`)
     await h.pause(500)

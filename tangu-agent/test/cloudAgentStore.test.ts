@@ -13,7 +13,7 @@ import {
   cloudSaveAgentAvatar, cloudReadAgentAvatar, cloudDeleteAgentAvatar,
   cloudReadAgentsMeta, cloudWriteAgentsMeta,
 } from '../src/agents/cloudAgentStore.js';
-import { DEFAULT_AGENTS } from '../src/agents/agentRegistry.js';
+import { DEFAULT_AGENTS, stockDshConfig } from '../src/agents/agentRegistry.js';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
 
 type Row = { content?: string; contentBase64?: string; isBinary: boolean; mtimeMs: number; size: number; deleted: boolean };
@@ -71,16 +71,57 @@ describe('cloudAgentsEnabled', () => {
 });
 
 describe('cloudListAgents — 虚拟预设(零落库)', () => {
+  it('handles unavailable storage without replacing custom portraits or writing defaults', async () => {
+    await cloudSaveAgentAvatar('u1', 'aria', Buffer.from('mine').toString('base64'), 'image/jpeg');
+    const getFile = agentFiles.getFile;
+    const before = [...agentFiles.store.entries()];
+    agentFiles.getFile = async (user, slug, rel) => {
+      if (rel.startsWith('Library/')) throw new Error('storage unavailable');
+      return getFile(user, slug, rel);
+    };
+    expect((await cloudReadAgentAvatar('u1', 'muse'))?.mimeType).toBe('image/webp');
+    expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
+    expect([...agentFiles.store.entries()]).toEqual(before);
+  });
+
+  it('hides an unused stock DSH synced from desktop while keeping its files and custom definitions', async () => {
+    const content = stockDshConfig('2026-11-15T00:00:00.000Z');
+    await agentFiles.putFile('u1', 'dsh', 'config.toml', { content, mtimeMs: 1, size: content.length });
+    await agentFiles.putFile('u1', 'dsh', 'SOUL.md', { content: '', mtimeMs: 1, size: 0 });
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(false);
+    expect((await agentFiles.getFile('u1', 'dsh', 'config.toml'))?.content).toBe(content);
+    expect((await cloudGetAgent('u1', 'dsh'))?.engine).toBe('dsh');
+    await cloudWriteAgentsMeta('u1', { defaultSlug: 'dsh' });
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(true);
+    const getFile = agentFiles.getFile;
+    agentFiles.getFile = async (uid, slug, rel) => {
+      if (slug === '__meta__') throw new Error('Metadata storage temporarily unavailable');
+      return getFile(uid, slug, rel);
+    };
+    expect((await cloudListAgents('u1')).some((a) => a.slug === 'dsh')).toBe(true);
+    agentFiles.getFile = getFile;
+    await cloudWriteAgentsMeta('u1', { defaultSlug: 'xyra' });
+    await cloudSaveAgent('u1', 'dsh', { description: 'Customized on desktop' });
+    expect((await cloudListAgents('u1')).find((a) => a.slug === 'dsh')?.description).toBe('Customized on desktop');
+  });
+
   it('shows the four current presets and serves built-in portraits without storage writes', async () => {
     expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
-    for (const slug of ['xyra', 'aria', 'recita']) {
-      expect((await cloudGetAgent('u1', slug))?.avatar).toBe('avatar.jpg');
-      expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/jpeg');
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      expect((await cloudGetAgent('u1', slug))?.avatar).toBe('builtin-avatar.webp');
+      expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/webp');
     }
     expect(agentFiles.store.size).toBe(0);
     await cloudDeleteAgentAvatar('u1', 'aria');
     expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
     expect(await cloudReadAgentAvatar('u2', 'aria')).not.toBeNull();
+  });
+
+  it('keeps a custom JPEG for an existing preset and leaves the other account on the default', async () => {
+    const photo = Buffer.from('custom JPEG fixture');
+    await cloudSaveAgentAvatar('u1', 'xyra', photo.toString('base64'), 'image/jpeg');
+    expect(await cloudReadAgentAvatar('u1', 'xyra')).toEqual({ data: photo, mimeType: 'image/jpeg' });
+    expect((await cloudReadAgentAvatar('u2', 'xyra'))?.mimeType).toBe('image/webp');
   });
 
   it('retires stored preset identities regardless of customized fields or default selection, without deleting history', async () => {
