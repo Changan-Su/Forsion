@@ -57,7 +57,11 @@ export function FloatingRoot() {
   }), [])
   useEffect(() => {
     const id = floatingId()
-    const off = window.tangu?.onFloatingTarget?.(setTarget)
+    const off = window.tangu?.onFloatingTarget?.(next => {
+      // Re-opening the same native window must not retarget pending evidence.
+      if (next.builtin === 'feedback' && document.querySelector('[data-feedback-pending]')) return
+      setTarget(next)
+    })
     void window.tangu?.floatingReady?.(id).then((next) => { if (next) setTarget(next) })
     return () => off?.()
   }, [])
@@ -96,7 +100,7 @@ export function FloatingRoot() {
       />}
       {target.builtin === 'market' && <MarketModal key={String(target.params?.nonce ?? target.params?.itemId ?? target.params?.q ?? target.params?.tab ?? target.params?.storeView ?? '')} initialItemId={typeof target.params?.itemId === 'string' ? target.params.itemId : undefined} initialDetailTab={typeof target.params?.detailTab === 'string' ? target.params.detailTab : undefined} initialQuery={typeof target.params?.q === 'string' ? target.params.q : undefined} initialTab={typeof target.params?.tab === 'string' ? target.params.tab : undefined} initialStoreView={typeof target.params?.storeView === 'string' ? target.params.storeView : undefined} onClose={onMarketClose} />}
       {target.builtin === 'achievements' && <AchievementsModal onClose={onAchievementsClose} />}
-      {target.builtin === 'feedback' && app.cfgLoaded && <FeedbackModal key={panelSession?.id || ''} surface="panel" cfg={app.cfg} activeSession={panelSession} onClose={onFeedbackClose} />}
+      {target.builtin === 'feedback' && app.cfgLoaded && <FeedbackModal openerAccount={typeof target.params?.accountId === 'string' ? target.params.accountId : undefined} key={panelSession?.id || ''} surface="panel" cfg={app.cfg} activeSession={panelSession} onClose={onFeedbackClose} />}
       {/* 旁聊:不按 params 挂 key —— 同一扇窗再收到定向(新的引用 / 问题)只是往线程里追加,重挂会把线程丢了 */}
       {target.builtin === 'btw' && app.cfgLoaded && btwSeed && shell && <shell.BtwPanel seed={btwSeed} onClose={close} />}
       {target.view && <FloatingViewSurface target={target.view} onUnavailable={close} />}

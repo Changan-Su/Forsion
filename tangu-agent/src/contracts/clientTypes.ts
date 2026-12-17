@@ -662,6 +662,7 @@ export interface ModelsResponse {
   imageModelId?: string | null
   /** admin 的 app 级「语音识别默认」槽(语音输入未显式选择时跟随)。 */
   asrModelId?: string | null
+  fileTranscriptionModelId?: string | null
   /** admin 的 app 级「辅助模型 · 图像识别」槽(本端未显式选择时跟随)。 */
   visionModelId?: string | null
   /** Forsion 云端的实时语音通话模型(不在 models 里;apiModelId = 上游模型名,音色家族按它分)。没有 = 云端没开通话 / 没登录 / 老引擎。 */

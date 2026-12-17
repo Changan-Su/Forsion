@@ -5,8 +5,8 @@ import { expect, it, vi } from 'vitest'
 import { HomeChoice, HomePanel, HomeWorkspace } from './HomeWorkspace'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const state = vi.hoisted(() => ({ open: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
-vi.mock('@lcl/engine', () => ({ getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open }) } }))
+const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
+vi.mock('@lcl/engine', () => ({ getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
 vi.mock('../builtins/homepage', () => ({useHomepageClaimed:()=>state.claimed}))
@@ -26,9 +26,9 @@ vi.mock('@amadeus/store/pageStore', () => ({
   pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
 }))
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath }: { dashPath: string }) => <main>{dashPath}</main> }))
-vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('../services/backendService', () => ({
-  previousHome: async () => null,
+  previousHome: async () => null, homeHistory: state.history,
   saveHomeDashboard: state.save,
   listHomeDashboards: async (_target: string, owner: string) => state.list(owner) ?? (owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md']),
   readHomeDashboard: async () => state.read() ?? ({ text: 'private content', version: 'v' }),
@@ -373,3 +373,44 @@ it('onboarding preserves classic, rejects stale choices and creates an explicitl
     localStorage.removeItem('forsion.home.starter.writing."guest"')
   }
 })
+
+it.each(['untouched', 'opened-during-read', 'edited', 'removed', 'unknown', 'unreadable', 'conflict', 'not-auto'])(
+  'upgrades only an untouched automatic planner with verified history (%s)', async mode => {
+    Object.assign(state, { root: 'upgrade-' + mode, account: 'person', connState: 'ok', claimed: false, detached: false })
+    const key = 'forsion.home.default.' + JSON.stringify([state.account, state.root])
+    const starter = 'forsion.home.starter.' + JSON.stringify(state.account)
+    const name = 'Daily.dashboard.md'
+    localStorage.setItem(key, JSON.stringify({ name, owner: 'human', automatic: mode !== 'not-auto' }))
+    localStorage.setItem(starter, JSON.stringify({ name, id: 'pg_old' }))
+    state.read.mockReturnValue({ text: mode === 'edited' ? 'custom' : 'old', version: 'v1' })
+    const toggleSidebar = vi.fn()
+    const layout = { leftVisible: true, sideProfileKey: 'home', leftTabs: [{ type: 'home-workspace' }],
+      mainTabs: [{ type: 'homepage' }], sideWidths: { left: null }, toggleSidebar }
+    state.sidebar.mockReturnValue(layout)
+    if (mode === 'opened-during-read') state.sidebar.mockReturnValueOnce({ ...layout, leftVisible: false })
+    state.history.mockResolvedValue({ previous: mode !== 'unknown', file: mode === 'removed' ? { text: 'with print' } : null })
+    if (mode === 'unreadable') state.history.mockRejectedValueOnce(Error('offline'))
+    state.save.mockReset().mockResolvedValue({ version: 'v2' })
+    if (mode === 'conflict') state.save.mockRejectedValueOnce(Error('changed'))
+    const el = document.createElement('div')
+    const main = createRoot(el)
+    try {
+      await act(async () => main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+      expect(el.textContent).toContain('/' + name)
+      expect(toggleSidebar).toHaveBeenCalledTimes(mode === 'untouched' ? 1 : 0)
+      if (mode === 'untouched' || mode === 'conflict' || mode === 'opened-during-read') {
+        expect(state.save).toHaveBeenCalledTimes(1)
+        expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'with print', { untouched: 'v1' })
+        if (mode === 'conflict') expect(state.read).toHaveBeenCalledTimes(2)
+      } else expect(state.save).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => main.unmount())
+      localStorage.removeItem(key)
+      localStorage.removeItem(starter)
+      state.read.mockReset()
+      state.sidebar.mockReset()
+      state.history.mockReset()
+      state.save.mockReset()
+    }
+  },
+)

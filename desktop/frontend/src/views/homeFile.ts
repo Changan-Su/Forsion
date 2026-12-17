@@ -3,6 +3,8 @@ import { compile } from '@amadeus-shared/compiler/compile'
 import { parseFrontmatter } from '@amadeus-shared/compiler/split'
 import { PAGE_SCHEMA } from '@amadeus-shared/compiler/types'
 import { readDash3Layout, readDash3Pins, readDashMode } from '@amadeus-shared/dashboard3'
+import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
+import { builtinFraming, inkTide } from '../amadeus/chrome/builtinCovers'
 import { pageStateFromText } from '../amadeus/plugins/dashboardPage'
 
 export const museFile = 'Muse.dashboard.md'
@@ -69,9 +71,23 @@ export function homeTemplate(template: HomeTemplate, pageId?: string, options: O
   const cards: DashboardRecipe['cards'] = template === 'muse' ? [brief] : workspaceCards(template, options)
   const file = compileDashboardRecipe({ cards }, { pageId })
   if (!file.ok) throw Error(file.error)
+  // Seed once at creation. An absent cover on a saved page may be an intentional removal.
+  if (template === 'today') return setFmExtraOnSource(file.text, {
+    cover: inkTide.cover,
+    dashboard_background: { version: 1, ...builtinFraming },
+  })
   if (template !== 'project') return file.text
   if (!options.vaultTag || !/^[0-9a-f]{64}$/.test(options.vaultTag)) throw Error('Missing project vault')
   return file.text.replace(/^dashboard3:/m, 'home_project_vault: ' + options.vaultTag + '\ndashboard3:')
+}
+
+// Only a byte-identical, automatically created planner is eligible. Use its
+// original card set even if the user has since enabled or disabled providers.
+export function originalPlanner(text: string, id: string) {
+  if (!id || !text.startsWith('---\namadeus_page: ' + id + '\n') || /^cover:|^dashboard_background:/m.test(text)) return
+  const options = { calendar: text.includes('type: home-week'), muse: text.includes('type: home-brief') }
+  const original = compileDashboardRecipe({ cards: workspaceCards('today', options) }, { pageId: id })
+  if (original.ok && original.text === text) return homeTemplate('today', id, options)
 }
 
 // Only accept the native grid format we can round-trip without discarding bytes.

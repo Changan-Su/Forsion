@@ -1344,15 +1344,17 @@ export const wakeMuse = (t: EngineTarget): Promise<MuseStatusInfo> =>
   request<{ status: MuseStatusInfo }>(t, '/agent/special/muse/wake', { method: 'POST', body: '{}' }).then((r) => r.status)
 export const importHomeWidget = (t: EngineTarget, content: string, token:string) =>
   request<{ id: string }>(t,'/agent/human/home-template-widget',{ method:'POST',body:JSON.stringify({content,token}) })
+export const homeHistory = (t: EngineTarget, name: string) =>
+  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name))
 export const previousHome = (t: EngineTarget, name: string) =>
-  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name)).then(r => r.previous ? r.file : null)
+  homeHistory(t, name).then(r => r.previous ? r.file : null)
 export type HomeOwner = 'human' | 'muse'
 export type HomeFile = { text: string; version: string }
 export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
   request<{ names: string[] }>(t, '/agent/human/home-dashboards/' + owner).then(r => r.names)
 export const readHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string) =>
   request<{ file: HomeFile | null }>(t, '/agent/human/home-dashboards/' + owner + '?name=' + encodeURIComponent(name)).then(r => r.file)
-export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null) =>
+export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null | { untouched: string }) =>
   request<{ version: string }>(t, '/agent/human/home-dashboards/' + owner, { method: 'PUT', body: JSON.stringify({ name, text, expected }) })
 
 /** Muse Space「今日简报」的布局(2026-11-08,方案 D):合成好的那份。旧引擎 404(主区照画内置卡,只是没有那句话 / 备好的)。 */

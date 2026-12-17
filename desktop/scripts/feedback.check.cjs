@@ -85,9 +85,10 @@ async function main() {
     let { page: fbPage, panel: modal } = await openFeedback('/feedback')
     check('slash opens a separate feedback window instead of sending to the model', fbPage !== win && stub.seen.runs.length === 0)
     await modal.locator('textarea').fill('切换模型后，界面的运行状态没有更新。\n预期：新的模型名称与运行记录保持一致。\n重现：打开会话 → 切换模型 → 再发送一条消息。')
+    check('description retains keyboard focus after slash command', await modal.locator('textarea').evaluate((el) => document.activeElement === el))
+    await modal.locator('.feedback-summary button').click()
     await modal.getByText(/诊断附件已就绪/).waitFor()
     await modal.screenshot({ path: path.join(shots, 'feedback-light.png') })
-    check('description retains keyboard focus after slash command', await modal.locator('textarea').evaluate((el) => document.activeElement === el))
     const conversation = modal.getByRole('checkbox', { name: /当前会话内容/ })
     check('feedback from a session preselects the conversation', await conversation.isChecked())
     await conversation.uncheck()
@@ -111,6 +112,7 @@ async function main() {
 
     ;({ page: fbPage, panel: modal } = await openFeedback('/feedback 带内容的快捷反馈'))
     check('slash arguments prefill feedback', await modal.locator('textarea').inputValue() === '带内容的快捷反馈')
+    await modal.locator('.feedback-summary button').click()
     await modal.getByText(/诊断附件已就绪/).waitFor()
     await modal.getByRole('checkbox', { name: /当前会话内容/ }).check()
     await modal.getByText(/诊断附件已就绪/).waitFor()
@@ -138,6 +140,34 @@ async function main() {
     check(`narrow window keeps the footer visible with one scroll area ${JSON.stringify(geometry)}`,
       geometry.width <= 480 && geometry.fits && geometry.footer && geometry.scroll)
     ;({ page: fbPage, panel: modal } = await openFeedback('/feedback'))
+    const image = await win.screenshot()
+    await modal.locator('textarea').fill('Screenshot and reproduction steps')
+    await modal.locator('input[type=file]').setInputFiles([
+      { name: 'shot.png', mimeType: 'image/png', buffer: image },
+      { name: 'steps.txt', mimeType: 'text/plain', buffer: Buffer.from('steps') },
+    ])
+    await modal.locator('.feedback-chip').nth(1).waitFor()
+    await modal.locator('.feedback-thumb').click()
+    await modal.locator('.feedback-zoom').waitFor()
+    await fbPage.keyboard.press('Escape')
+    await modal.locator('.feedback-chip').nth(1).waitFor()
+    check('Escape from image preview preserves the draft', await modal.locator('textarea').inputValue() === 'Screenshot and reproduction steps')
+    await modal.screenshot({ path: path.join(shots, 'feedback-files.png') })
+    const beforeFiles = tickets.length
+    await modal.locator('.feedback-footer .primary').click()
+    await modal.locator('[role=alert], .feedback-success').first().waitFor()
+    const supportsFiles = fs.readFileSync(path.join(ROOT, 'node_modules/@forsion/extend/dist/desktop.mjs'), 'utf8').includes('fileSubmission')
+    if (supportsFiles) {
+      check('file-capable provider submits successfully', await modal.locator('.feedback-success').count() === 1)
+      const sent = tickets.at(-1).attachments
+      check('files and report travel together through IPC', tickets.length === beforeFiles + 1 && sent.length === 3 &&
+        Buffer.from(sent[1].data_base64, 'base64').equals(image) && Buffer.from(sent[2].data_base64, 'base64').toString() === 'steps')
+    } else {
+      check('legacy provider refuses the entire ticket without dropping files', tickets.length === beforeFiles &&
+        (await modal.getByRole('alert').innerText()).includes('Forsion Extend') && await modal.locator('.feedback-chip').count() === 2)
+      await modal.locator('.feedback-chip .icon-btn').first().click()
+      await modal.locator('.feedback-chip .icon-btn').first().click()
+    }
     await Promise.all([fbPage.waitForEvent('close'), fbPage.keyboard.press('Escape')])
     check('Escape closes just the feedback window', await mainVisible())
     const beforeOversize = tickets.length
@@ -150,7 +180,7 @@ async function main() {
     await win.waitForTimeout(350)
     ;({ page: fbPage, panel: modal } = await openFeedback('/feedback The status indicator did not update after switching models.'))
     await sizeFloating(480, 640)
-    await modal.getByRole('heading', { name: 'Feedback', exact: true }).waitFor()
+    await modal.getByRole('button', { name: 'Review', exact: true }).click()
     await modal.getByText(/Diagnostics ready/).waitFor()
     await modal.screenshot({ path: path.join(shots, 'feedback-english-narrow.png') })
     const send = modal.getByRole('button', { name: 'Send feedback', exact: true })

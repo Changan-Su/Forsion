@@ -615,7 +615,7 @@ describe('Unit Web service capabilities', () => {
     expect(agents.items).toEqual([{ type: 'agent' }])
     expect(spaces.items).toEqual([{ type: 'space' }])
     await expect(services.marketDetail!('../other')).rejects.toThrow()
-    expect(read.mock.calls).toEqual([['/market/items'], ['/market/items']])
+    expect(read.mock.calls).toEqual([['/market/items?include=storefront'], ['/market/items?include=storefront']])
   })
   it('keeps quota separate from catalog and account navigation', async () => {
     const { unitWebServices } = await import('../../../../web/src/unitWebServices')

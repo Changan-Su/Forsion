@@ -244,6 +244,8 @@ export interface ModelsBrain {
     backgroundModelId?: string | null;
     imageModelId?: string | null;
     /** 辅助模型 · 图像识别槽(主模型无原生视觉时的兜底;空 = 不启用)。 */
+    asrModelId?: string | null;
+    fileTranscriptionModelId?: string | null;
     visionModelId?: string | null;
     /** 云端的实时语音通话模型(不在 models 里;apiModelId = 上游模型名,客户端按它分音色家族)。老云端不给 = 没有云端通话。 */
     realtimeModel?: { id: string; name: string; apiModelId?: string | null; defaultVoice?: string } | null;

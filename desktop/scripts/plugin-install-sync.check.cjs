@@ -109,12 +109,29 @@ async function openPanel(app, main, opts) {
 
 async function marketInstall(mk, name) {
   await mk.fill('.mk-search input', name)
-  const btn = mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: name }) }).locator('.mk-card-foot button').first()
-  await btn.waitFor({ timeout: 15000 })
+  const card = mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: name }) })
+  await card.waitFor({ timeout: 15000 })
+  const id = await card.getAttribute('data-list-id')
+  const reinstall = await card.locator('.mk-list-installed').count()
+  if (reinstall) await card.locator('.mk-card-title').click()
+  const btn = reinstall ? mk.locator('.mk-detail-actions [data-market-install]') : card.locator('[data-market-install]')
   await btn.click()
-  await waitFor(async () => (await btn.getAttribute('data-install-state')) === null && !(await btn.isDisabled()), 20000)
+  await mk.waitForFunction(id => {
+    const row = document.querySelector(`[data-list-id="${id}"]`)
+    const button = document.querySelector(`[data-market-install="${id}"]`)
+    return !!row?.querySelector('.mk-list-installed') || (button && !button.disabled && !button.hasAttribute('data-install-state'))
+  }, id, { timeout: 20000 })
+  if (reinstall) await mk.locator('.mk-detail-back').click()
 }
-const noticeText = (mk) => mk.locator('.mk-notice').innerText().catch(() => '')
+async function marketUninstall(mk, name) {
+  await mk.locator('.mk-card-title', { hasText: name }).click()
+  const uninstall = mk.locator('.mk-detail-actions [data-market-uninstall]')
+  await uninstall.click()
+  if (name === 'Sync Fixture') await mk.locator('[data-uninstall-dialog] [data-danger]').click()
+  await uninstall.waitFor({ state: 'detached', timeout: 20000 })
+  await mk.locator('.mk-detail-back').click()
+}
+const noticeText = (mk) => mk.locator('[data-market-notice]').innerText({ timeout: 5000 })
 
 // 捆绑包:Forsion 插件目录里内嵌 tangu-plugins/<id>/ 引擎插件(宿主靠标志文件认,见 collectBundleInfo)。
 const bundlePlugin = (version, withEngine) => ({
@@ -187,7 +204,7 @@ async function syncRound() {
     check('R 同版本重装 → 主窗也换成新代码', await waitFor(async () => (await g('__syncV3Setups')) === 1 && (await g('__syncV2Disposed')) === 1),
       `v2 dispose=${await g('__syncV2Disposed')} v3 setup=${await g('__syncV3Setups')}`)
 
-    await mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: 'Sync Fixture' }) }).locator('button[aria-label="卸载"]').click()
+    await marketUninstall(mk, 'Sync Fixture')
     check('D 市场里卸载 → 主窗那份实例被拆掉', await waitFor(async () => (await g('__syncV3Disposed')) === 1), `v3 dispose=${await g('__syncV3Disposed')}`)
     check('B′ 装 / 更新 / 重装 / 卸一圈后原有插件仍只 setup 过一次', (await g('__keepSetups')) === 1 && (await g('__keepDisposed')) === 0)
 
@@ -243,7 +260,7 @@ async function syncRound() {
       list: await main.evaluate(async () => (await window.tangu.spacesList())?.map((x) => x.slug)),
       titles: await main.evaluate(() => [...document.querySelectorAll('[title]')].map((e) => e.getAttribute('title')).filter(Boolean).slice(0, 40)),
     }))
-    await mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: 'Sync Space' }) }).locator('button[aria-label="卸载"]').click()
+    await marketUninstall(mk, 'Sync Space')
     check('S 市场卸载 Space → 主窗撤掉', await waitFor(async () => !(await hasSpace())))
     await mk.close()
 

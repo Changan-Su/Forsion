@@ -88,7 +88,8 @@ export function provideFeedbackChannel(pluginId: string, submit: SubmitFeedback 
     provider = null
     try { delete (bridge as { submitFeedback?: SubmitFeedback }).submitFeedback } catch { return false }
     removeFeedbackEntries()
-    useApp.getState().closeFeedback()
+    // Keep unsent files mounted across an in-page provider update.
+    if (typeof document === 'undefined' || !document.querySelector?.('[data-feedback-pending]')) useApp.getState().closeFeedback()
     announce()
     return true
   }

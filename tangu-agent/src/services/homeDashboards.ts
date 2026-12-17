@@ -126,7 +126,12 @@ export async function saveHomeDashboard(owner: unknown, name: unknown, text: unk
 
 // Synchronous CAS for the maintenance transaction. No await between checking
 // the current grant and publishing the new bytes.
-export function saveHomeNow(owner: unknown, name: unknown, text: unknown, expected: unknown) {
+export function saveHomeNow(owner: unknown, name: unknown, text: unknown, condition: unknown) {
+  // An upgrade must reject an edit followed by a restore of identical bytes.
+  // Older engines reject the object precondition instead of doing an ordinary save.
+  const untouched = owner === 'human' && condition !== null && typeof condition === 'object' && 'untouched' in condition;
+  const expected = untouched ? condition.untouched : condition;
+  if (untouched && typeof expected !== 'string') throw Error('Invalid precondition');
   if (!valid(name) || typeof text !== 'string' || Buffer.byteLength(text) > LIMIT ||
       !/^---\namadeus_page: [\w-]+\namadeus_schema: amadeus\.page\/3\namadeus_layout: /.test(text)
       || !(expected === null || typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected))) throw Error('Invalid dashboard');
@@ -134,7 +139,7 @@ export function saveHomeNow(owner: unknown, name: unknown, text: unknown, expect
   validate(owner, name, text);
   {
     const current = readHomeDashboard(owner, name);
-    if ((current?.version ?? null) !== expected) return null;
+    if ((current?.version ?? null) !== expected || (untouched && readPreviousHome(name))) return null;
     const dir = directory(owner, expected === null);
     if (!dir) return null;
     const dest = join(dir, name);
@@ -159,6 +164,7 @@ export function saveHomeNow(owner: unknown, name: unknown, text: unknown, expect
           if (readAt(previous, dest, owner, name)?.version !== expected) return null;
           if (owner === 'human') {
             const last = readPreviousHome(name);
+            if (untouched && last) return null;
             if (directory(owner) !== dir) throw Error('Changed directory');
             const staging = temp + '.backup';
             try {
