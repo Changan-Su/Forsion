@@ -15,7 +15,7 @@ import type { DirectProviderConfig, ModelInfo, ModelsResponse, StoredDesktopConf
  * 设置 → 模型 → 默认模型(10-17 用户定方案 C,方案页 docs/ToBeImproved/模型设置整理方案_2026-10-17/):
  * 每个用途调哪个模型都在这一页,按后台的类型分五张卡(对话 / 图像 / 语音 / 翻译 / 补全),全部用同一个 ModelSelect。
  * 留空 = 跟随后台的项目默认;选择器标出实际调到的模型从哪来(云端 / 自带 key / 订阅 / 本机),自选的行尾可「恢复跟随」。
- * 朗读、语音通话没有「跟随」,留空 = 未开启。音色、语速等旋钮在「语音」页。
+ * 朗读、语音通话的缺省键和显式关闭分开。音色、语速等旋钮在「语音」页。
  * 只有本机引擎才有的槽(后台、看图、语音、翻译、补全)在网页 / 手机上不出现(stored 为空)。
  */
 
@@ -68,11 +68,12 @@ registerMessages({
   'dm.fimHint': { zh: '插件的行内补全用它，只列出支持补全（FIM）的模型。', en: 'Used by plugins for inline completion. Only models that support fill-in-the-middle (FIM) are listed.' },
   'dm.fimNone': { zh: '没有可用的补全模型', en: 'No completion models' },
   'dm.fimEmptyHint': { zh: '当前账号还没有支持补全（FIM）的模型。行内补全插件会改用聊天模型。', en: 'No model on this account supports fill-in-the-middle (FIM) yet. Inline completion plugins fall back to the chat model.' },
+  'dm.noDefault': { zh: '自动（暂无云端默认模型）', en: 'Automatic (no cloud default available)' },
   'dm.off': { zh: '未开启', en: 'Off' },
   'dm.auto': { zh: '自动', en: 'Auto' },
   'dm.reset': { zh: '恢复跟随', en: 'Use default' },
-  'dm.summary': { zh: '{count} 项自选，其余跟随 Forsion 云端默认', en: '{count} custom, the rest use Forsion Cloud defaults' },
-  'dm.summaryNone': { zh: '全部跟随 Forsion 云端默认', en: 'All use Forsion Cloud defaults' },
+  'dm.summary': { zh: '{count} 项自选。跟随云端默认的模型会随云端更新。', en: '{count} custom choices. Models following cloud defaults update automatically.' },
+  'dm.summaryNone': { zh: '跟随云端默认的模型会随云端更新。', en: 'Models following cloud defaults update automatically.' },
   'dm.resetAll': { zh: '全部恢复跟随', en: 'Reset all to default' },
   'dm.resetDone': { zh: '已恢复 {count} 项', en: 'Reset {count}' },
   'dm.undo': { zh: '撤销', en: 'Undo' },
@@ -97,7 +98,7 @@ export function OriginTag({ origin, mt }: { origin: ModelOrigin | null; mt?: boo
 /** 候选项喂给 ModelSelect 要长成 ModelInfo;朗读 / 通话 / 翻译 / 本地识别这些候选没有 ModelInfo,就地补一个。 */
 const asInfo = (c: CatalogItem): ModelInfo => c.model || { id: c.id, name: c.name, provider: c.provider, source: c.source }
 
-type Snapshot = { chat: string; image: string; background: string; vision: string; translate: string; fim: string; asrBackend: 'local' | 'cloud'; asrModelId: string; engine?: string | null }
+type Snapshot = { tts?: string; call?: string; chat: string; image: string; background: string; vision: string; translate: string; fim: string; asrBackend: 'local' | 'cloud'; asrModelId: string; engine?: string | null }
 
 export function DefaultModelsPage(p: {
   models: ModelsResponse | null
@@ -132,7 +133,7 @@ export function DefaultModelsPage(p: {
   const bgTagFor = (id: string) => bgQuotaModel && (id || models?.backgroundModelId) === bgQuotaModel ? <BackgroundQuotaTag /> : null
 
   const directRealtime = stored ? realtimeCandidates(stored, p.providers, models?.realtimeModel, p.realtimeSignedIn).filter((c) => c.source === 'direct') : []
-  const cat = catalogByKind(models, directRealtime)
+  const cat = catalogByKind(models, directRealtime, p.providers)
   const llms = cat.llm.map(asInfo)
   const find = (list: CatalogItem[], id: string | null | undefined) => (id ? list.find((c) => c.id === id) : undefined)
   const tag = (list: CatalogItem[], id: string | null | undefined) => <OriginTag origin={originOf(find(list, id), p.subscriptionIds)} mt={list === cat.mt} />
@@ -140,28 +141,37 @@ export function DefaultModelsPage(p: {
   const manage = (kind: ModelKind) => ({ label: t('dm.manage'), onClick: () => p.onOpen('m-display', kind) })
 
   // 一行 = 选择器 + 自选时的「恢复跟随」
-  const slot = (o: { value: string; onChange: (id: string) => void; models: ModelInfo[]; icon: ReactNode; label: string; cloudDefaultId?: string | null; defaultLabel?: string; chip?: ReactNode; disabled?: boolean; kind: ModelKind; resettable?: boolean; tagFor?: (id: string) => ReactNode; extra?: { title: string; items: Array<{ id: string; name: string }> } }) => (
+  const slot = (o: { value: string; onChange: (id: string) => void; models: ModelInfo[]; icon: ReactNode; label: string; cloudDefaultId?: string | null; defaultLabel?: string; chip?: ReactNode; disabled?: boolean; kind: ModelKind; off?: { active: boolean; label: string; select: () => void }; resettable?: boolean; tagFor?: (id: string) => ReactNode; extra?: { title: string; items: Array<{ id: string; name: string }> } }) => (
     <div className="model-slot">
       <ModelSelect models={o.models} value={o.value} onChange={o.onChange} icon={o.icon} ariaLabel={o.label} cloudDefaultId={o.cloudDefaultId}
-        defaultLabel={o.defaultLabel} chip={o.chip} disabled={o.disabled || p.loading} footer={manage(o.kind)} tagFor={o.tagFor} extra={o.extra} />
+        off={o.off} defaultLabel={o.defaultLabel ?? (o.cloudDefaultId ? undefined : t('dm.noDefault'))} chip={o.chip} disabled={o.disabled || p.loading} footer={manage(o.kind)} tagFor={o.tagFor} extra={o.extra} />
       {o.resettable !== false && o.value && <button className="btn ghost sm model-slot-reset" title={t('dm.reset')} aria-label={`${t('dm.reset')} · ${o.label}`} onClick={() => o.onChange('')}><RotateCcw size={13} /></button>}
     </div>
   )
 
   // ── 各槽当前值 ──
+  const ttsDefault = p.realtimeSignedIn ? models?.ttsModelId : null
+  const callDefault = p.realtimeSignedIn ? models?.realtimeModel?.id : null
+  const chatDefault = cat.llm.find(c => c.source === 'forsion' && c.id === models?.defaultModelId)?.id
   const snap: Snapshot = {
+    tts: ttsDefault && stored?.ttsModelId ? stored.ttsModelId : undefined,
+    call: callDefault && stored?.realtimeModelId ? stored.realtimeModelId : undefined,
     chat: p.chatModelId, image: p.imageModelId,
     background: stored?.backgroundModelId || '', vision: stored?.visionModelId || '', translate: stored?.translateModelId || '', fim: stored?.fimModelId || '',
     asrBackend: stored?.asrBackend === 'local' ? 'local' : 'cloud', asrModelId: stored?.asrModelId || '',
     engine: chosenEngineKey(),
   }
   const asrValue = snap.asrBackend === 'local' && localReady ? LOCAL_ASR : snap.asrModelId
-  const custom = [snap.chat, snap.image, ...(stored ? [snap.background, snap.vision, snap.translate, snap.fim, asrValue] : [])].filter(Boolean).length + (snap.engine ? 1 : 0)
+  const custom = [snap.chat, snap.image, ...(stored ? [snap.background, snap.vision, snap.translate, snap.fim, asrValue, snap.tts, snap.call] : [])].filter(Boolean).length + (snap.engine ? 1 : 0)
   const restore = (s: Snapshot) => {
     p.onChat(s.chat); p.onImage(s.image)
     // 本机选的翻译服务也算一项自选:「全部恢复默认」把它清掉,撤销时放回(Codex 评审 #9)
     try { if ((s.engine ?? null) !== chosenEngineKey()) setChosenEngine(s.engine ?? null) } catch { /* 写不进 localStorage:选择没变 */ }
-    if (stored) void save({ backgroundModelId: s.background, visionModelId: s.vision, translateModelId: s.translate, fimModelId: s.fim, asrBackend: s.asrBackend, asrModelId: s.asrModelId })
+    // Preserve explicit off and only undo the voice choices touched by this reset.
+    if (stored) void save({
+      ...(s.tts || snap.tts ? { ttsModelId: s.tts } : {}),
+      ...(s.call || snap.call ? { realtimeModelId: s.call } : {}),
+      backgroundModelId: s.background, visionModelId: s.vision, translateModelId: s.translate, fimModelId: s.fim, asrBackend: s.asrBackend, asrModelId: s.asrModelId })
   }
   const resetAll = () => {
     restore({ chat: '', image: '', background: '', vision: '', translate: '', fim: '', asrBackend: 'cloud', asrModelId: '', engine: null })
@@ -173,6 +183,9 @@ export function DefaultModelsPage(p: {
   const visionMode: VisionMode = stored?.visionMode || 'auto'
   const asrModels = [...(localReady ? [{ id: LOCAL_ASR, name: t('dm.asrLocal'), provider: t('origin.local'), source: 'direct' as const }] : []), ...cat.asr.map(asInfo)]
   const ttsValue = stored?.ttsModelId?.trim() || ''
+  const ttsActive = stored?.ttsModelUnset ? ttsDefault : ttsValue
+  const callChoice = stored?.realtimeModelId?.trim() || ''
+  const setCall = (id: string | undefined) => void saveRealtimeModel(id, stored!, models?.realtimeModel).then(p.onStored)
   const ttsList = ttsValue && !find(cat.tts, ttsValue) ? [...cat.tts, { id: ttsValue, name: ttsValue, provider: ttsValue.split('/')[0], source: 'direct' as const }] : cat.tts
   const callValue = stored ? effectiveRealtimeModel(stored, { model: models?.realtimeModel, signedIn: p.realtimeSignedIn, providers: p.providers }) : ''
   const callList = stored ? realtimeCandidates(stored, p.providers, models?.realtimeModel, p.realtimeSignedIn) : []
@@ -205,7 +218,7 @@ export function DefaultModelsPage(p: {
     <SettingsPanel className="model-defaults-panel" icon={<MessageCircle size={14} />} title={t('dm.panel.chat')}>
       <SettingsRow label={t('dm.chat')} description={t('dm.chatHint')} control={slot({
         value: snap.chat, onChange: p.onChat, models: llms, icon: <MessageCircle size={13} />, label: t('dm.chat'), kind: 'llm',
-        cloudDefaultId: models?.defaultModelId, chip: tag(cat.llm, followOrValue(snap.chat, models?.defaultModelId)),
+        cloudDefaultId: chatDefault, chip: tag(cat.llm, followOrValue(snap.chat, chatDefault)),
       })} />
       {stored && <SettingsRow label={t('dm.background')} description={t('dm.backgroundHint')} control={slot({
         value: snap.background, onChange: (id) => void save({ backgroundModelId: id }), models: llms, icon: <Sparkles size={13} />, label: t('dm.background'), kind: 'llm',
@@ -252,16 +265,20 @@ export function DefaultModelsPage(p: {
         chip: asrValue === LOCAL_ASR ? <OriginTag origin="local" /> : tag(cat.asr, followOrValue(asrValue, models?.asrModelId)),
       })} />}
       <SettingsRow anchor="default-tts" label={t('dm.tts')} description={t('dm.ttsHint')} control={slot({
-        value: ttsValue, onChange: (id) => void save({ ttsModelId: id }), models: ttsList.map(asInfo), icon: <Volume2 size={13} />, label: t('dm.tts'), kind: 'tts',
-        defaultLabel: t('dm.off'), chip: tag(ttsList, ttsValue), resettable: false,
+        value: ttsValue, onChange: (id) => void save({ ttsModelId: !id && ttsDefault ? undefined : id }), models: ttsList.map(asInfo), icon: <Volume2 size={13} />, label: t('dm.tts'), kind: 'tts',
+        cloudDefaultId: ttsDefault, defaultLabel: ttsDefault ? undefined : t('dm.off'), chip: tag(ttsList, ttsActive),
+        off: ttsDefault ? { active: !stored.ttsModelUnset && !ttsValue, label: t('dm.off'), select: () => void save({ ttsModelId: '' }) } : undefined,
+        resettable: !!ttsDefault,
       })} />
-      {ttsValue && <SettingsRow className="model-slot-sub" label={t('dm.voiceSpeed')} control={
+      {ttsActive && <SettingsRow className="model-slot-sub" label={t('dm.voiceSpeed')} control={
         <button className="btn ghost sm model-slot-link" onClick={() => p.onOpen('m-voice')}>{stored.ttsVoice || t('dm.voiceDefault')} · {stored.ttsSpeed ?? 1}×<ChevronRight size={12} /></button>
       } />}
       <SettingsRow anchor="default-call" label={t('dm.call')} description={callValue ? t(find(callList, callValue)?.source === 'forsion' ? 'settings.realtime.billingCloud' : 'settings.realtime.billing') : t('dm.callHint')} control={slot({
-        value: callValue, models: callList.map(asInfo), icon: <Phone size={13} />, label: t('dm.call'), kind: 'realtime', defaultLabel: t('dm.off'), resettable: false,
+        value: callDefault ? callChoice : callValue, models: callList.map(asInfo), icon: <Phone size={13} />, label: t('dm.call'), kind: 'realtime',
+        cloudDefaultId: callDefault, defaultLabel: callDefault ? undefined : t('dm.off'), resettable: !!callDefault,
+        off: callDefault ? { active: !stored.realtimeModelUnset && !callChoice, label: t('dm.off'), select: () => setCall('') } : undefined,
         disabled: !callList.length, chip: tag(callList, callValue),
-        onChange: (id) => void saveRealtimeModel(id, stored, models?.realtimeModel).then(p.onStored),
+        onChange: (id) => setCall(!id && callDefault ? undefined : id),
       })} />
     </SettingsPanel>}
 

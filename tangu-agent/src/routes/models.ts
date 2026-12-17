@@ -77,6 +77,8 @@ router.get('/agent/models', authMiddleware, async (req: AuthRequest, res) => {
       defaultModelId: cat.defaultModelId,
       backgroundModelId: cat.backgroundModelId,
       imageModelId: cat.imageModelId,
+      asrModelId: cat.asrModelId,
+      fileTranscriptionModelId: cat.fileTranscriptionModelId,
       visionModelId: cat.visionModelId,
       realtimeModel: cat.realtimeModel, // Forsion 云端的实时语音通话模型(设置页「语音通话」与输入框通话键的云端缺省)
       translateModels: cat.translateModels, // Forsion 云端的机器翻译模型(设置页「翻译」模型槽的候选;不在 models 里)

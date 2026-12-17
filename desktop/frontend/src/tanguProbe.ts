@@ -161,7 +161,7 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
   if (kind === 'asr') {
     const local = await window.tangu?.asrLocalStatus?.().catch(() => null)
     const models = (cat?.models || []).filter(m => m.modelType === 'asr').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: false }))
-    return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : cfg?.asrModelId || cat?.asrModelId || '' }
+    return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : models.find(m => m.source === 'direct' && m.id === cfg?.asrModelId)?.id || cat?.fileTranscriptionModelId || '' }
   }
   const models = [
     ...(cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true })),

@@ -317,7 +317,7 @@ export function reloadDesktopConfig(): void {
     if (seq !== desktopConfigReloadSeq) return // 后面又发起了一次读取:以那次为准
     useApp.setState((s) => ({
       desktopConfig: c, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '',
-      cfg: { ...s.cfg, modelId: c.modelId, visionModelId: c.visionModelId, visionMode: c.visionMode },
+      cfg: { ...s.cfg, modelId: c.modelId, imageModelId: c.imageModelId, visionModelId: c.visionModelId, visionMode: c.visionMode },
     }))
   }).catch(() => { /* 读不到就保留本地:关设置 / 下次启动都会再读 */ })
 }
