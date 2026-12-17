@@ -186,6 +186,7 @@ describe('嵌入段 embedsOfParagraph(聊天里独占一段的 `![[…]]` → �
 
 describe('parseFileHref(普通 Markdown 链接指向文件,D25)', () => {
   it('认 :行号、:行-行、:行:列、#L 两种写法和 file://', () => {
+    expect(parseFileHref('file:///tmp/book.pdf#page=3')).toEqual({ path: '/tmp/book.pdf', page: 3 })
     expect(parseFileHref('src/a.ts:42')).toEqual({ path: 'src/a.ts', line: 42 })
     expect(parseFileHref('src/a.ts:12-30')).toEqual({ path: 'src/a.ts', line: 12, end: 30 })
     expect(parseFileHref('a.ts:12:5')).toEqual({ path: 'a.ts', line: 12 })
