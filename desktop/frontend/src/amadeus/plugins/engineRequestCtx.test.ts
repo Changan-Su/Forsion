@@ -58,6 +58,9 @@ it('exposes local portraits only to the preinstalled Luoshu bundle', () => {
   const bundle = { enginePlugins: ['luoshu'] }
   expect(ctxOf('other', bundle, true).tangu).not.toHaveProperty('localPortrait')
   expect(ctxOf('forsion-luoshu', bundle).tangu).not.toHaveProperty('localPortrait')
+  expect(ctxOf('other', bundle, true).tangu).not.toHaveProperty('openFeedSurface')
+  expect(ctxOf('forsion-luoshu', bundle).tangu).not.toHaveProperty('openFeedSurface')
+  expect(ctxOf('forsion-luoshu', bundle, true).tangu).toHaveProperty('openFeedSurface')
   const ui = ctxOf('forsion-luoshu', bundle, true).tangu as unknown as { localPortrait(slug: string | null): string }
   expect(ui.localPortrait(null)).toBe('self')
   expect(ui.localPortrait('muse')).toBe('muse')

@@ -362,6 +362,17 @@ export function localRevision(post) {
   return { schema: 1, visibility: 'local', id, author, kind, revision, published, parent, root, files, cover };
 }
 
+const activityFlags = [
+  'superRead',
+  'superSave',
+  'superFollow',
+  'superQuote',
+  'superReturn',
+  'superLike',
+  'superReply',
+];
+const permissions = ['proactive', 'superPosts', 'superSocial', ...activityFlags];
+
 async function readState(base) {
   const raw = base ? await text(join(base, 'state.json'), 8 * 1024 * 1024) : null;
   if (raw === null)
@@ -373,9 +384,7 @@ async function readState(base) {
       less: [],
       following: [],
       interests: [],
-      proactive: false,
-      superPosts: false,
-      superSocial: false,
+      ...Object.fromEntries(permissions.map((key) => [key, true])),
     };
   const s = JSON.parse(raw);
   check(
@@ -384,8 +393,8 @@ async function readState(base) {
       keys.every((k) => Array.isArray(s[k]) && s[k].every(id)) &&
       Array.isArray(s.interests) &&
       s.interests.every((x) => typeof x === 'string') &&
-      typeof s.proactive === 'boolean' &&
-      (s.superSocial === undefined || typeof s.superSocial === 'boolean') &&
+      permissions.every((key) => s[key] === undefined || typeof s[key] === 'boolean') &&
+      (s.hideWelcome === undefined || typeof s.hideWelcome === 'boolean') &&
       (s.socialHandled === undefined || (Array.isArray(s.socialHandled) && s.socialHandled.every(id))) &&
       (s.muted === undefined || (Array.isArray(s.muted) && s.muted.every(id))) &&
       (s.subscriptions === undefined || (Array.isArray(s.subscriptions) &&
@@ -405,6 +414,13 @@ async function readState(base) {
       (s.personalized === undefined || typeof s.personalized === 'boolean'),
     'damaged',
   );
+  // Old clients stored false even for untouched switches. Never elevate a
+  // stored denial or open a new independent route around that denial.
+  for (const key of permissions) {
+    if (s[key] !== undefined) continue;
+    if (key === 'superRead' && (s.superSocial === false || s.superPosts === false)) s[key] = false;
+    else s[key] = true;
+  }
   return s;
 }
 // Recent signals carry more weight. A read is deliberately weaker than a
@@ -731,6 +747,9 @@ export function createStore(home) {
       check(a.key === human && Array.isArray(value) && value.length <= 200 && value.every(id));
       const current = new Set(inbox(await catalogue(), a.uid, s, Infinity).map((e) => e.id));
       s.seen = [...new Set([...value.filter((k) => current.has(k)), ...(s.seen || [])])].slice(0, 2000);
+    } else if (field === 'hideWelcome') {
+      check(a.key === human && typeof value === 'boolean');
+      s.hideWelcome = value;
     } else if (field === 'layout') {
       check(value === 'A' || value === 'B');
       s.layout = value;
@@ -749,11 +768,11 @@ export function createStore(home) {
         check(typeof value.superSocial === 'boolean');
         s.superSocial = value.superSocial;
       }
-      s.policyVersion=randomUUID();
-      for(const key of ['superRead','superSave','superFollow','superQuote','superReturn','superLike','superReply']){
-        if(value[key]!==undefined){
-          check(typeof value[key]==='boolean');
-          s[key]=value[key];
+      s.policyVersion = randomUUID();
+      for (const key of activityFlags) {
+        if (value[key] !== undefined) {
+          check(typeof value[key] === 'boolean');
+          s[key] = value[key];
         }
       }
       if (value.personalized !== undefined) {
