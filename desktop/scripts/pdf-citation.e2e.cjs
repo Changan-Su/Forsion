@@ -243,7 +243,10 @@ async function main() {
       `pageinput=${hostPage} copyLinks=${copyLinks}`)
 
     // C6a 库外文件必须在真实会话内预览，右键不触发点击或换页。
+    // 点击已在同一条引用上按下并收卡。离开再进入，才有一次新的悬停。
+    await win.mouse.move(30, 12)
     await chips.nth(3).hover()
+    await win.waitForSelector('.chat-file-card canvas', { timeout: 8000 })
     // 只有第 12 页的文字延伸到页面中间。等真正画出墨迹，空 canvas 和默认首页都不能过。
     await win.waitForFunction(() => {
       const c = document.querySelector('.chat-file-card canvas')
