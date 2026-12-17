@@ -488,15 +488,19 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
 });
 
 async function superView(req:AuthRequest,slug:string,before?:string) {
-  const { snapshot,statePath,state,withChannelHolds }=await import('../services/superAgent.js');
+  const { snapshot,statePath,state,withChannelHolds,participatesInSuper,valid }=await import('../services/superAgent.js');
   const file=statePath();
   const cfg=loadSpecialAgentsConfig().muse;
   const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
   if(file!==statePath())throw Error('Account changed');
   const { backgroundBucket } = await import('../services/superRuntime.js');
   const view = await withChannelHolds(state(), cfg, Date.now(), backgroundBucket);
+  const needsLifePool = Object.values(view.minds).some(m => m.skip === 'budget' && m.denied?.lane === 'life');
+  const active = needsLifePool ? (await listAgents()).filter(a =>
+    valid(a.slug) && !a.disabled && !a.engine && !a.standInOf && participatesInSuper(view, a.slug, cfg.enabled)
+  ).map(a => a.slug) : undefined;
   if (file !== statePath()) throw Error('Account changed');
-  return snapshot(slug,cfg,before,legacy?.billable??null,view);
+  return snapshot(slug,cfg,before,legacy?.billable??null,view,legacy?.gross,active);
 }
 router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;

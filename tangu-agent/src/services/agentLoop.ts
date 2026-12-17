@@ -4968,7 +4968,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           if (slot) { slot.failed(err); slot.release(); slot = undefined; }
           rateLimitedLast = isRateLimitedLlmError(err);
           const failedUsage = (err as LlmError)?.partialUsage;
-          if(failedUsage)metering?.finish(failedUsage);
+          metering?.finish(failedUsage, true);
           // Muse also pays for partial streams. Record the observed tokens once before retry or abort.
           // The cost gate below already prices them. Do not trigger a second billing call.
           if (input.background === 'muse' && (failedUsage?.prompt_tokens || failedUsage?.completion_tokens)) {
