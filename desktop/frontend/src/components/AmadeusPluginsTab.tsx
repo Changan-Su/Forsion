@@ -1121,7 +1121,7 @@ const PluginDetail: React.FC<{
           {p.shadowsInstalled && <div style={{ color: 'var(--warn, #b8860b)', fontSize: 'var(--ui-font-caption, 11px)' }}>{t('settings.amadeusPlugins.devShadows')}</div>}
         </div>
       )}
-      {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
+      {/* 原插件页列出其拓展，拓展详情页显示其原插件。 */}
       <PluginAddonOf addon={p} />
       <PluginAddonsSection base={p} grantAccount={grantAccount} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
         <PluginSwitch p={a} onFlip={(reason, want) => flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)} />

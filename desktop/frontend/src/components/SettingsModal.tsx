@@ -286,13 +286,14 @@ registerMessages({
     zh: '这些功能仍在测试中，可能随版本调整或移除；所有选项默认关闭。',
     en: 'These features are still being tested and may change or be removed. All options are off by default.',
   },
-  'settingsmodal.advanced.pluginAddons': { zh: '插件拓展', en: 'Plugin add-ons' },
-  'settingsmodal.advanced.pluginAddonsHint': {
-    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：拓展能接在原插件的命令前后、在它的界面和菜单上加东西、听它的动静、只读它的数据；在「插件」里原插件的详情页能看到、开关、排序。',
-    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can hook the plugin’s commands, add to its views and menus, listen to it and read its data. See, switch and reorder them on the plugin’s page under Plugins.',
+  'settingsmodal.plugins.addons': { zh: '插件拓展', en: 'Plugin add-ons' },
+  'settingsmodal.plugins.addonsHint': {
+    zh: '加载为已安装插件添加功能的拓展。可在原插件的详情页管理各个拓展。',
+    en: 'Load add-ons that extend installed plugins. Manage individual add-ons on the original plugin’s details page.',
   },
-  'settingsmodal.advanced.pluginAddonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
-  'settingsmodal.advanced.pluginAddonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },
+  'settingsmodal.plugins.addonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
+  'settingsmodal.plugins.addonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },
+  'settingsmodal.plugins.addonsSaveFailed': { zh: '无法保存插件拓展设置。', en: 'Could not save the plugin add-ons setting.' },
   'settingsmodal.advanced.waitDetails': { zh: 'Agent 响应等待详情', en: 'Agent response wait details' },
   'settingsmodal.advanced.waitDetailsHint': {
     zh: '在 Agent 消息末尾显示发送上下文、等待模型首帧和已等待时间，用于诊断模型响应延迟。',
@@ -570,6 +571,7 @@ export const SettingsModal: React.FC<{
   // Unit 设备页(B 端渲染):插件真的在装(unit/plugins),插件页必须给 —— 只藏 shell 类操作;
   // 其余 host tab(MCP/Hooks/托管后端等)仍随 isDesktop 隐藏(shim 没有那些桥,列出来就是白板)。
   const unitPage = !!window.tangu?.unitPage
+  const canManagePluginAddons = isDesktop && !unitPage && !!window.tangu?.pluginAddonsEnabled
   // 服务器 Unit 的网页主入口(/web/):页面账号就是来访者本人 →「Forsion 云端」一级页给 Extend 的账号子页;
   // 宿主自己的「同步 / 连接」两页仍只在桌面(网页版不跑同步引擎,云端地址也不归它改)。
   const publicEntry = unitPage && !!window.tangu?.unitPublicEntry
@@ -704,6 +706,17 @@ export const SettingsModal: React.FC<{
   // 落盘快照(主进程 effectiveConfig)与未保存草稿**分开存**(U-05):即时控件 `.then(setStored)` 只刷新快照,
   // 草稿(`edits`)浮在上面不被冲掉。下文读 `stored` 拿到的是合并视图;写草稿一律 `edit({...})`,不要 setStored({...stored})。
   const [savedCfg, setStored] = useState<StoredDesktopConfig | null>(null)
+  const [pluginAddonsSave, setPluginAddonsSave] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const savePluginAddons = async (enabled: boolean): Promise<void> => {
+    if (!window.tangu?.setConfig) return
+    setPluginAddonsSave('saving')
+    try {
+      setStored(await window.tangu.setConfig({ pluginAddonsEnabled: enabled }))
+      setPluginAddonsSave('idle')
+    } catch {
+      setPluginAddonsSave('failed')
+    }
+  }
   /** 打开设置时 getConfig() 失败的原因(Codex H1-1):读不回持久配置时外部连接表单保持只读并说明原因。 */
   const [cfgLoadError, setCfgLoadError] = useState('')
   const [edits, setEdits] = useState<SettingsEdits>({})
@@ -2916,7 +2929,33 @@ export const SettingsModal: React.FC<{
                   <AmadeusPluginsTab key="core" section="core" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-forsion' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="installed" section="installed" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <>
+                    {canManagePluginAddons && (
+                      <SettingsRow
+                        fit="inline"
+                        anchor="plugin-addons"
+                        label={t('settingsmodal.plugins.addons')}
+                        description={t('settingsmodal.plugins.addonsHint') + (locale === 'zh' ? '' : ' ') + t(
+                          savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
+                            ? 'settingsmodal.plugins.addonsRestart'
+                            : 'settingsmodal.plugins.addonsRestartNote'
+                        )}
+                        control={(
+                          <SettingsSwitch
+                            checked={savedCfg ? savedCfg.pluginAddonsEnabled === true : addonsEnabled()}
+                            disabled={!savedCfg || pluginAddonsSave === 'saving'}
+                            onChange={(on) => void savePluginAddons(on)}
+                            label={t('settingsmodal.plugins.addons')}
+                            data-plugin-addons-switch=""
+                          />
+                        )}
+                      />
+                    )}
+                    {canManagePluginAddons && pluginAddonsSave === 'failed' && (
+                      <div className="hint" role="alert">{t('settingsmodal.plugins.addonsSaveFailed')}</div>
+                    )}
+                    <AmadeusPluginsTab key="installed" section="installed" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  </>
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-engine' && isDesktop && (
                   <>
@@ -3231,26 +3270,6 @@ export const SettingsModal: React.FC<{
                         />
                       )}
                     />
-                    {/* 插件拓展(2026-12-05+):真源在主进程配置,主进程启动时读一次 —— 门禁和每个窗口的命令登记处要看同一个值,
-                        所以拨了重启才生效;和本次启动的值不一样时就地写一句。只在桌面壳(有那座同步桥)上露出。 */}
-                    {window.tangu?.pluginAddonsEnabled && (
-                      <SettingsRow
-                        fit="inline"
-                        anchor="plugin-addons"
-                        label={t('settingsmodal.advanced.pluginAddons')}
-                        description={`${t('settingsmodal.advanced.pluginAddonsHint')}${locale === 'zh' ? '' : ' '}${savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
-                          ? t('settingsmodal.advanced.pluginAddonsRestart')
-                          : t('settingsmodal.advanced.pluginAddonsRestartNote')}`}
-                        control={(
-                          <SettingsSwitch
-                            checked={stored?.pluginAddonsEnabled === true}
-                            onChange={(on) => void window.tangu!.setConfig({ pluginAddonsEnabled: on }).then(setStored)}
-                            label={t('settingsmodal.advanced.pluginAddons')}
-                            data-plugin-addons-switch=""
-                          />
-                        )}
-                      />
-                    )}
                     {/* 客户端能力面自带的设置行(手机操控等,见 services/clientSurfaces.ts):数据驱动,
                         desktop/web 没注册就什么都不出,这里不写任何平台判断。 */}
                     {listClientSurfaces().map(({ ns, surface: { SettingsRow: Row } }) => Row && <Row key={ns} />)}

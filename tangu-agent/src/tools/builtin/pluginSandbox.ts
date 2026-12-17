@@ -99,7 +99,7 @@ function addonLine(st: SandboxStatus): string {
   if (!list.length) return '';
   const a = list[0];
   const sw = a.hostSwitch === false
-    ? ' In the user\'s own Forsion, Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features and restart Forsion, or the add-on will not run there.'
+    ? ' In the user\'s own Forsion, Plugin add-ons is OFF: tell them to turn it on in Settings > Plugins > Installed plugins and restart Forsion, or the add-on will not run there.'
     : a.hostSwitch === true ? ' Plugin add-ons is on in the user\'s own Forsion.' : '';
   if (list.length > 1) return adapterLine(list) + sw;
   const head = a.found

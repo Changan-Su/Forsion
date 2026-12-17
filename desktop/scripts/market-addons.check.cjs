@@ -244,7 +244,7 @@ async function runC2() {
       else check('switch off: not one subscriptions / mine request', !all.some((c) => /\/api\/market\/(subscriptions|mine)/.test(c)), subs.join(' | '))
       check('nothing installed', !(await installedHere(win)).some((s) => s.startsWith('market-')))
     } else if (C2_MODE === 'switchoff') {
-      // "Plugin add-ons" off on this device (the default): the rows can be looked at; the card says to turn the switch on
+      // "Plugin add-ons" off on this device: the rows can be looked at; the card says to turn the switch on
       // first and links to it; the link opens Settings there and never flips it; Store › Installed says the same
       const home = c2Home(stub.url, { addonsOn: false }); homes.push(home)
       const L = await c2Launch(home, stub.url, logs); app = L.app

@@ -87,7 +87,7 @@ export const SANDBOX_ADDON_BASES_MAX = 2
 /**
  * 被测插件是拓展时:沙箱同时装上原插件(从用户那份 Forsion 的 plugins/ 里按包名找、只拷包),沙箱自己的「插件拓展」开关打开。
  * found = 用户那份装着原插件(folder = 它在 plugins/ 下的目录名,商店装的是 market-…;version = 装着的版本);没装 = false,拓展在沙箱里没有原插件可叠。
- * hostSwitch = 用户那份 Forsion 的「插件拓展」开关(设置 › 高级 › 测试性功能,改了要重启):关着时拓展在用户那份里不会跑;null = 不知道。
+ * hostSwitch = 用户那份 Forsion 的「插件拓展」开关(设置 › 插件 › 已安装插件，改了要重启):关着时拓展在用户那份里不会跑;null = 不知道。
  */
 export interface SandboxAddon {
   base: string

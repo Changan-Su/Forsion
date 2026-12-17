@@ -558,7 +558,7 @@ export function createMarketPluginUpdater(o: {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { stateReadable = false; throw e }
     }
     await recoverSwaps()
-    // Read once per launch, like the renderer's copy of the switch. Can't tell → off: holds don't block (the default never blocks updates).
+    // Read the desktop startup value once. An unavailable value leaves add-on holds inactive.
     try { addonsOn = o.addonsOn ? (await o.addonsOn()) === true : true } catch { addonsOn = false }
     addonsRead = true
     // Activation happens before engine/renderer discovery. Keep a recoverable old directory until commit.
