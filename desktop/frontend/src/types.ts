@@ -1407,7 +1407,7 @@ declare global {
       dropboxAuthStart(appKey: string): Promise<{ ok: boolean; error?: string; mode?: 'auto' | 'manual'; redirectUri?: string }>
       dropboxAuthFinish(appKey: string, code: string): Promise<{ ok: boolean; error?: string; email?: string; config?: RemoteSyncConfig }>
       onDropboxAuth(cb: (r: { ok: boolean; error?: string; email?: string; config?: RemoteSyncConfig }) => void): () => void
-      onStatus(cb: (s: { running: boolean; lastReport: RemoteSyncReport | null; progress: RemoteSyncProgress | null }) => void): () => void
+      onStatus(cb: (s: { running: boolean; lastReport: RemoteSyncReport | null; lastReportScope?: string | null; progress: RemoteSyncProgress | null }) => void): () => void
       /** 智库同步第 2 步起:「同步到哪」的网盘(主进程 syncTargets.ts)。list 永不回凭据。旧主进程没有。 */
       targets?: {
         list(): Promise<SyncTargetSummary[]>

@@ -67,6 +67,8 @@ let cache: RemoteSyncConfig | null = null
 let loadBroken = false
 let running = false
 let lastReport: SyncReport | null = null
+// Identify the completed round without exporting the account, local root or backend configuration.
+let lastReportScope: string | null = null
 let progress: { done: number; total: number; key: string } | null = null
 let timer: NodeJS.Timeout | null = null
 
@@ -251,7 +253,7 @@ function sendAll(channel: string, payload: unknown): void {
 }
 
 function broadcast(): void {
-  sendAll('remotesync:status', { running, lastReport, progress })
+  sendAll('remotesync:status', { running, lastReport, lastReportScope, progress })
 }
 
 /** 用户单文件上限,再夹到后端硬上限之下(外置后端自报,如 penzor 的服务端 50MB:不钳住的话超限文件每轮 413 永远打不完)。 */
@@ -332,6 +334,7 @@ async function runNow(opts?: { dryRun?: boolean; allowMassDelete?: boolean }): P
     })
     if (!opts?.dryRun) {
       lastReport = report
+      lastReportScope = hash8(JSON.stringify([recordAccount, scope]))
       confirmScope = report.pendingDeletions > 0 ? scope : null
       recordRemoteRound(report, cfg.backend, rooted.root, recordAccount)
     }
