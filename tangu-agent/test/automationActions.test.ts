@@ -17,7 +17,7 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { registerToolProvider } from '../src/tools/toolRegistry.js';
-import { runActions, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
+import { runActions, executionReply, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
 import { validateTriggerInput, upsertTrigger, loadTriggers, type MuseTrigger } from '../src/services/museTriggers.js';
 import { withAgentSoloSession } from '../src/routes/solo.js';
 import { setCursors, loadCursors } from '../src/services/dbCursors.js';
@@ -293,6 +293,31 @@ it('keeps enqueue success separate from a later execution failure', async () => 
   expect((await listExecutions('t-defer'))[0].steps[0].executionStatus).toBe('queued');
   await query("UPDATE agent_runs SET status='failed' WHERE id='r-defer'");
   expect((await listExecutions('t-defer'))[0]).toMatchObject({ status: 'done', steps: [{ executionStatus: 'failed' }] });
+});
+
+it('returns only the linked final reply, including a gap warning, and honors deleted messages', async () => {
+  await query("INSERT INTO chat_sessions (id,user_id,app_id,kind,title,agent_config) VALUES ('s-r',?,'tangu','automation','test',?)",
+    [USER, JSON.stringify({ automationTriggerId: 't-r' })]);
+  await query("INSERT INTO automation_executions (id,user_id,trigger_id,origin,status,steps) VALUES ('x-r',?,'t-r','auto','done',?)",
+    [USER, JSON.stringify([{ type: 'agent_run', ok: true, executionRunId: 'r-a' }])]);
+  const read = (id = 'r-a') => executionReply('t-r', 'x-r', id);
+  for (const id of ['r-a', 'r-b']) {
+    await query("INSERT INTO agent_runs (id,session_id,user_id,status,result) VALUES (?,'s-r',?,'done',?)",
+      [id, USER, JSON.stringify({ content: id, reasoning: 'private', delivery: { finalMessageId: id, stopReason: 'normal', items: [{}] } })]);
+    await query("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES (?,'s-r','assistant',?,?)", [id, id, Date.now()]);
+  }
+  expect(await read()).toEqual({ content: 'r-a', needsReview: true, truncated: false });
+  expect(await read('r-b')).toBeNull();
+  await query("DELETE FROM chat_messages WHERE id = 'r-a'");
+  expect(await read()).toEqual({ content: '', needsReview: true, truncated: false });
+  await query("UPDATE agent_runs SET result=? WHERE id='r-a'", [JSON.stringify({ content: 'final' })]);
+  await query("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES ('tail','s-r','model','final',?)", [Date.now()]);
+  expect((await read())?.content).toBe('');
+  await query("INSERT INTO agent_run_events (run_id,seq,type,payload) VALUES ('r-a',10,'turn_boundary',?)",
+    [JSON.stringify({ newAssistantId: 'tail' })]);
+  expect(await read()).toEqual({ content: 'final', needsReview: false, truncated: false });
+  await query("UPDATE agent_runs SET status='failed' WHERE id='r-a'");
+  expect(await read()).toBeNull();
 });
 
 it('recovers a missed calendar watermark from the same persisted occurrence without re-enqueueing a failed run', async () => {

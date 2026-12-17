@@ -44,6 +44,7 @@ import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { postMuseDm } from './museDm.js';
 import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../contracts/automationMessage.js';
 import { deliverAutomationMessage } from './automationMessage.js';
+import { hasScheduleGrant } from '../standalone/modelTickets.js';
 import { backgroundClientTag } from '../core/version.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { ledger } from './telemetryLedger.js';
@@ -153,6 +154,7 @@ export interface UnattendedSpec {
 /** 启动单个无人值守 run;true=已受理（含同一日程实例重放）(agent 缺失/无模型/在跑 → false,调用方不 mark)。让位闸由批量入口把守。 */
 export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean> {
   const def = await getAgent(spec.agentSlug);
+  if (isMultiAccount() && def?.engine?.trim()) return false;
   if (!def) { log(`${spec.triggerKey} 的 agent "${spec.agentSlug}" 不存在,跳过`); return false; }
   const modelId = def.model || (await resolveBackgroundModelId(''));
   if (!modelId) { log(`${spec.triggerKey} 无可用模型,跳过`); return false; }
@@ -170,7 +172,9 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
     const prior = await getRunForUser(runId, userId);
     if (prior) {
       const saved = parseAgentConfig(prior.input);
-      return !accountChanged(saved) && saved.automationClockId === spec.clockId;
+      if (accountChanged(saved) || saved.automationClockId !== spec.clockId) return false;
+      spec.onQueued?.(runId);
+      return true;
     }
   }
   // The origin is the editing run, not the identity of the accepted work.
@@ -272,6 +276,50 @@ export interface ExecutionRow {
   created_at: string;
 }
 
+/** Read one completed step. Never infer a reply from the tail of a session reused by multiple runs. */
+export async function executionReply(triggerId: unknown, executionId: unknown, runId: unknown) {
+  if (![triggerId, executionId, runId].every(id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id))) return null;
+  const rows = await query<Array<{
+    steps: unknown; agent_config: unknown; result: unknown; session_id: string; assistant_message_id: string | null;
+  }>>(
+    `SELECT e.steps, s.agent_config, r.result, r.session_id, r.assistant_message_id
+     FROM automation_executions e JOIN agent_runs r ON r.user_id = e.user_id
+     JOIN chat_sessions s ON s.id = r.session_id AND s.user_id = r.user_id
+     WHERE e.user_id = ? AND e.trigger_id = ? AND e.id = ? AND r.id = ?
+       AND r.status = 'done' AND s.kind = 'automation'`,
+    [automationUserId(), triggerId, executionId, runId]);
+  const row = rows[0];
+  if (!row || parseAgentConfig(row.agent_config)?.automationTriggerId !== triggerId) return null;
+  const steps = parseAgentConfig(row.steps);
+  if (!Array.isArray(steps) || !steps.some(s => s?.type === 'agent_run' && s.ok === true &&
+      !s.observed && s.executionRunId === runId)) return null;
+  const result = parseAgentConfig(row.result);
+  const text = typeof result?.content === 'string' ? result.content : '';
+  const delivery = parseAgentConfig(result?.delivery);
+  const needsReview = !!result?.delivery && (delivery?.stopReason !== 'normal' ||
+    !!(Array.isArray(delivery?.items) && delivery.items.length) ||
+    !!(Array.isArray(delivery?.remainingIds) && delivery.remainingIds.length));
+  // An individual message can be deleted while its run receipt survives. Do not
+  // resurrect that content or substitute a different segment from the same session.
+  if (text) {
+    const visible = async (id: unknown) => typeof id === 'string' && (await query<unknown[]>(
+      `SELECT 1 FROM chat_messages WHERE id = ? AND session_id = ? AND role IN ('model', 'assistant') AND content = ?`,
+      [id, row.session_id, text])).length > 0;
+    if (!await visible(delivery?.finalMessageId ?? row.assistant_message_id)) {
+      // Without a delivery report a split run points at its first segment.
+      // The last persisted boundary names its final segment, even after token pruning.
+      const boundary = delivery?.finalMessageId ? undefined : (await query<Array<{ payload: unknown }>>(
+        `SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'turn_boundary' ORDER BY seq DESC LIMIT 1`,
+        [runId]))[0];
+      if (!boundary || !await visible(parseAgentConfig(boundary.payload)?.newAssistantId))
+        return { content: '', needsReview, truncated: false };
+    }
+  }
+  // Keep the detail response bounded and avoid splitting a UTF-16 surrogate pair.
+  const content = text.slice(0, 65536).replace(/[\uD800-\uDBFF]$/, '');
+  return { content, needsReview, truncated: text.length > content.length };
+}
+
 /** 执行账本(桌面「触发记录」栏与试跑结果都读它)。 */
 export async function listExecutions(triggerId?: string, limit = 50): Promise<ExecutionRow[]> {
   const lim = Math.min(200, Math.max(1, limit));
@@ -329,16 +377,19 @@ export interface RunActionsResult {
   touched: TouchedDbs;
 }
 
-export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath()): Promise<RunActionsResult> {
+export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath(), accountRequest?: string): Promise<RunActionsResult> {
   const key = isMultiAccount() ? JSON.stringify([automationUserId(), t.id]) : t.id;
-  if (isMultiAccount() && (!t.actions?.length || t.actions.some(a => a.type !== 'notify'))) throw Error('Unsupported account action');
+  if (isMultiAccount() && (!t.actions?.length || t.actions.some((a, i) =>
+    a.type !== 'notify' && !(a.type === 'agent_run' && i === t.actions!.length - 1 && hasScheduleGrant(t.scheduleStamp))))) {
+    throw Error('Unsupported account action');
+  }
   if (inFlight.has(key)) {
     log(`规则 ${t.id} 上一次动作链仍在执行,本次忽略(单飞)`);
     return { execId: '', status: 'busy', steps: [], touched: {} };
   }
   inFlight.add(key);
   try {
-    return await runActionsInner(t, origin, vaultRoot, ctx);
+    return await runActionsInner(t, origin, vaultRoot, ctx, accountRequest);
   } finally {
     inFlight.delete(key);
   }
@@ -353,14 +404,18 @@ function clockExecutionId(t: MuseTrigger) {
   return uuidv5(JSON.stringify(['tangu:automation', deps().profile.appId, automationUserId(), t.id, triggerEpoch(t), due]), uuidv5.URL);
 }
 
-async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext): Promise<RunActionsResult> {
+async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext, accountRequest?: string): Promise<RunActionsResult> {
   const userId = automationUserId();
   const actions: ActionSpec[] = t.actions || [];
   const firstAgent = actions.find((a): a is Extract<ActionSpec, { type: 'agent_run' }> => a.type === 'agent_run');
   const sessionId = isMultiAccount() ? '' : await ensureAutomationSession(t.id, firstAgent?.agentSlug || '', String(t.desc), '');
   const steps: ExecStepRecord[] = [];
   const touched: TouchedDbs = {};
-  const clockId = origin === 'auto' ? clockExecutionId(t) : undefined;
+  const clockId = origin === 'auto' ? clockExecutionId(t)
+    : isMultiAccount() && accountRequest && firstAgent
+      ? uuidv5(JSON.stringify(['manual-account-action', userId, t.id, origin, accountRequest]), uuidv5.URL) : undefined;
+  // A paid action must have a stable receipt before it can enqueue a run.
+  if (isMultiAccount() && firstAgent && !clockId) throw Error('Missing account execution identity');
   const execId = clockId ?? uuidv4();
   if (clockId) {
     // Claim before the first side effect. A lost lastFiredAt must not resend
@@ -422,6 +477,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
       } else if (a.type === 'agent_run') {
         let executionRunId: string | undefined;
         const ok = await launchUnattendedRun({ onQueued: id => { executionRunId = id; },
+          ...(isMultiAccount() && clockId && { clockId }),
           timeZone: 'timeZone' in t.cond ? t.cond.timeZone : undefined, agentSlug: a.agentSlug, triggerKey: t.id, title: String(t.desc), message: automationMessage(t, a.prompt) });
         steps.push({ type: 'agent_run', ok, ...(executionRunId && { executionRunId }), summary: ok ? `queued (${a.agentSlug})` : `agent "${a.agentSlug}" busy/unavailable` });
         if (!ok) { error = 'agent_run not started'; break; }

@@ -119,6 +119,9 @@
 .auto-execution ol { list-style: none; padding: 4px 0 0 14px; margin: 0; }
 .auto-execution li { display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; }
 .auto-execution li > svg { flex-shrink: 0; margin-top: 2px; color: var(--text-faint); }
+.auto-execution li > div { min-width: 0; }
+.auto-reply-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.auto-execution .auto-reply-text { color: var(--text); }
 .auto-execution strong { font-weight: 500; }
 .auto-execution p { margin: 5px 0; line-height: 1.6; color: var(--text-light); white-space: pre-wrap; overflow-wrap: anywhere; }
 .auto-execution .auto-execution-error { color: var(--warning); }

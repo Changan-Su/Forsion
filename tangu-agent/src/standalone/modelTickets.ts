@@ -40,7 +40,7 @@ export function modelTicketClaims(raw: unknown): { userId: string; expMs: number
   if (typeof raw !== 'string' || raw.length > 8192 || !TICKET_SHAPE.test(raw)) return null;
   let p: any;
   try { p = JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString('utf8')); } catch { return null; }
-  if (!p || typeof p !== 'object' || Array.isArray(p) || p.scope !== 'model-ticket') return null;
+  if (!p || typeof p !== 'object' || Array.isArray(p) || p.scope !== 'model-ticket' || p.schedule !== undefined || p.memberSession !== undefined) return null;
   const userId = typeof p.userId === 'string' || typeof p.userId === 'number' ? String(p.userId) : '';
   if (!userId || typeof p.exp !== 'number' || !Number.isFinite(p.exp)) return null;
   return { userId, expMs: p.exp * 1000 };
@@ -75,21 +75,32 @@ export function forgetModelTicket(accountId: string, raw: string): boolean {
  */
 // Managed member requests use an individual session grant, never the public visitor cache.
 // Async work spawned by the handler retains the same grant, including when a second tab signs in.
-const member = new AsyncLocalStorage<{ id: string; raw: string; expires: number }>();
+const member = new AsyncLocalStorage<{ id: string; raw: string; expires: number; schedule?: string }>();
+
+export function hasScheduleGrant(stamp?: string): boolean {
+  const grant = member.getStore();
+  return !!stamp && grant?.id === currentAccountId() && grant?.schedule === stamp && grant.expires > Date.now() + EXPIRY_MARGIN_MS;
+}
 export function withMemberGrant(req: { headers: Record<string, unknown>; rawHeaders?: string[] }, id: string, scope: string | null, next: () => void, reject: () => void) {
   const raw = req.headers[MODEL_TICKET_HEADER];
   delete req.headers[MODEL_TICKET_HEADER];
   takeModelTicket(req, id);
   let expires = 0;
+  let schedule: string | undefined;
   if (typeof raw === 'string' && raw.length <= 8192 && TICKET_SHAPE.test(raw)) {
     try {
       const p = JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString());
-      if (p.memberSession && p.userId === id && scope && p.scope === scope && Number.isSafeInteger(p.exp))
-        expires = p.exp * 1000;
+      if (p.userId === id && Number.isSafeInteger(p.exp)) {
+        if (scope === 'schedule' && p.scope === 'model-ticket' && p.aud === 'forsion:model-ticket' &&
+            typeof p.schedule === 'string' && /^[a-f0-9]{64}$/.test(p.schedule)) {
+          schedule = p.schedule;
+          expires = p.exp * 1000;
+        } else if (p.memberSession && scope && scope !== 'schedule' && p.scope === scope && !p.schedule) expires = p.exp * 1000;
+      }
     } catch { /* no grant */ }
   }
   if (raw !== undefined && expires <= Date.now() + EXPIRY_MARGIN_MS) return reject();
-  return member.run({ id, raw: expires ? raw as string : '', expires }, next);
+  return member.run({ id, raw: expires ? raw as string : '', expires, schedule }, next);
 }
 
 export function takeModelTicket(req: { headers: Record<string, unknown>; rawHeaders?: string[] }, accountId: string): void {

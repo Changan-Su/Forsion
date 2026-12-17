@@ -9,8 +9,8 @@ const valid = (r: Entry) => typeof r.user === 'string' && /^[a-z0-9_-]{1,64}$/.t
 // Register an account BEFORE saving any clocks. The engine atomically stores the membership
 // stamp alongside each rule. A crash can leave an empty registration, never an orphan clock.
 export function accountScheduler(root: string, unitId: string, lifetime: AbortSignal,
-  authorize: (user: string, stamp: string, signal: AbortSignal) => Promise<boolean>,
-  admitted: (user: string) => boolean, kick: (user: string, stamp: string, signal: AbortSignal) => Promise<Response>) {
+  authorize: (user: string, stamp: string, signal: AbortSignal) => Promise<boolean | string>,
+  admitted: (user: string) => boolean, kick: (user: string, stamp: string, signal: AbortSignal, ticket?: string) => Promise<Response>) {
   const dir = join(root, 'member-schedules')
   const name = (user: string, stamp: string) => createHash('sha256').update(JSON.stringify([unitId, user, stamp])).digest('hex')
   // Wake times are disposable. Restart consults the engine's authoritative last-fired state.
@@ -31,9 +31,10 @@ export function accountScheduler(root: string, unitId: string, lifetime: AbortSi
           const { user, stamp } = item
           const signal = AbortSignal.any([lifetime, AbortSignal.timeout(10000)])
           if (!admitted(user)) continue
-          if (!await authorize(user, stamp, signal) || !admitted(user)) continue
+          const grant = await authorize(user, stamp, signal)
+          if (!grant || !admitted(user)) continue
           signal.throwIfAborted()
-          const result = await kick(user, stamp, signal)
+          const result = await kick(user, stamp, signal, typeof grant === 'string' ? grant : undefined)
           if (!result.ok) { await result.body?.cancel(); continue }
           const { next, idle } = await result.json()
           if (generation.get(file) === before) wake.set(file, idle === true ? Infinity : Date.parse(next))
@@ -45,7 +46,11 @@ export function accountScheduler(root: string, unitId: string, lifetime: AbortSi
   const timer = setInterval(tick, 30000)
   timer.unref()
   lifetime.addEventListener('abort', () => clearInterval(timer), { once: true })
-  return { tick, async save(user: string, stamp: string, dispatch: () => Promise<Response>) {
+  return { tick, async ticket(user: string, stamp: string, signal: AbortSignal) {
+    if (!valid({ user, stamp }) || !admitted(user)) return
+    const grant = await authorize(user, stamp, signal)
+    return typeof grant === 'string' && admitted(user) && !lifetime.aborted ? grant : undefined
+  }, async save(user: string, stamp: string, dispatch: () => Promise<Response>) {
     if (!valid({ user, stamp })) throw Error('Invalid schedule reference')
     const key = name(user, stamp)
     await mkdir(dir, { recursive: true, mode: 0o700 })
