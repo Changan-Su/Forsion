@@ -1,4 +1,4 @@
-import { codingHistory } from '../services/codingUsageSql.js';
+import { agentHistory } from '../services/agentUsageSql.js';
 /**
  * 云端多租户(hostExec=false)的 per-user Normal Agents 存储。
  * 底座 = brain.agentFiles seam(服务端 tangu_agent_files 表,键 user_id+slug+rel_path);文件形状与本地
@@ -8,11 +8,11 @@ import { codingHistory } from '../services/codingUsageSql.js';
  * (agentActivation → brain.agents.getAgent),本模块不参与。
  */
 import { deps } from '../seams/runtime.js';
-import { AgentFileConflictError, type AgentFileContent, type AgentFilesBrain } from '../seams/cloudBrain.js';
+import { AgentFileConflictError, type AgentFileContent, type AgentFileMeta, type AgentFilesBrain, type AgentManifest } from '../seams/cloudBrain.js';
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
 import {
-  DEFAULT_AGENTS, builtinAgentDef, buildAgentDef, parseAgentConfig, serializeAgentConfig, isValidSlug,
+  DEFAULT_AGENTS, DSH_AGENT_SLUG, DSH_AGENT_PRESET, stockDshConfig, builtinAgentDef, buildAgentDef, parseAgentConfig, serializeAgentConfig, isValidSlug,
   AVATAR_MIME_EXT, AVATAR_EXT_MIME, AVATAR_MAX_BYTES, KEEP_APPROVAL_MODE, AgentNotFoundError, AgentExistsError, mergeAgentPatch,
   isRetiredBuiltin, normalizeAgentsMeta, sortAgentDefs, upgradeAriosoPersona, resolveMemorySlug,
   type NormalAgentDef, type SaveAgentInput, type AgentsMeta, type AgentPatch,
@@ -58,8 +58,7 @@ export async function cloudGetAgent(userId: string, slug: string, read = readTex
 
 /** manifest 按 config.toml 分桶:live=未墓碑(真实存在),tombstoned=墓碑过(用户删过 → 虚拟预设不复活)。
  *  哨兵 __user__/__meta__ 排除。 */
-async function slugStates(userId: string): Promise<{ live: Set<string>; tombstoned: Set<string> }> {
-  const manifest = await files().getManifest(userId);
+function slugStates(manifest: AgentManifest): { live: Set<string>; tombstoned: Set<string> } {
   const live = new Set<string>();
   const tombstoned = new Set<string>();
   for (const a of manifest) {
@@ -71,8 +70,20 @@ async function slugStates(userId: string): Promise<{ live: Set<string>; tombston
   return { live, tombstoned };
 }
 
+/** Old sync could upload the desktop's stock DSH entry. Keep it addressable by slug. */
+async function isUnusedCloudDsh(userId: string, agent: NormalAgentDef, rows: AgentFileMeta[], meta: AgentsMeta): Promise<boolean> {
+  if (meta.defaultSlug === agent.slug || meta.order.includes(agent.slug) ||
+      rows.some((row) => !row.deleted && row.relPath !== 'config.toml' && row.relPath !== 'SOUL.md')) return false;
+  const [config, soul] = await Promise.all([
+    readText(userId, agent.slug, 'config.toml'),
+    readText(userId, agent.slug, 'SOUL.md'),
+  ]);
+  return config === stockDshConfig(agent.createdAt) && soul === (DSH_AGENT_PRESET.soul ?? '') && !await agentHistory(agent.slug, userId);
+}
+
 export async function cloudListAgents(userId: string): Promise<NormalAgentDef[]> {
-  const { live, tombstoned } = await slugStates(userId);
+  const manifest = await files().getManifest(userId);
+  const { live, tombstoned } = slugStates(manifest);
   const defs: NormalAgentDef[] = [];
   for (const slug of live) {
     const d = await cloudGetAgent(userId, slug);
@@ -84,11 +95,16 @@ export async function cloudListAgents(userId: string): Promise<NormalAgentDef[]>
     const d = builtinAgentDef(a.slug);
     if (d) defs.push(d);
   }
-  const meta = await cloudReadAgentsMeta(userId);
+  const storedMeta = await readCloudAgentsMeta(userId);
+  const meta = storedMeta ?? normalizeAgentsMeta({});
   // A previously virtual Coding agent may have history without a config file.
   if (!live.has('coding') && !tombstoned.has('coding') &&
-      (meta.defaultSlug === 'coding' || meta.order.includes('coding') || await codingHistory(userId))) {
+      (meta.defaultSlug === 'coding' || meta.order.includes('coding') || await agentHistory('coding', userId))) {
     defs.push(builtinAgentDef('coding')!);
+  }
+  const dsh = defs.find((agent) => agent.slug === DSH_AGENT_SLUG && agent.engine === DSH_AGENT_SLUG);
+  if (dsh?.createdAt && storedMeta && await isUnusedCloudDsh(userId, dsh, manifest.find((entry) => entry.slug === dsh.slug)?.files ?? [], storedMeta)) {
+    defs.splice(defs.indexOf(dsh), 1);
   }
   return sortAgentDefs(defs.filter((a) => !isRetiredBuiltin(a)), meta.order);
 }
@@ -358,15 +374,20 @@ export async function cloudDeleteAgentAvatar(userId: string, slug: string): Prom
 // ── 全局 meta(列表顺序 + 默认 agent):哨兵 __meta__/.meta.json。桌面 agentFileSync 同步同一份
 //   → defaultSlug / 顺序跨端共享,LWW 由 putFile 的 mtimeMs 守卫。──
 
-export async function cloudReadAgentsMeta(userId: string): Promise<AgentsMeta> {
+async function readCloudAgentsMeta(userId: string): Promise<AgentsMeta | null> {
   try {
-    const raw = await readText(userId, '__meta__', '.meta.json');
-    if (raw == null) return { order: [], defaultSlug: DEFAULT_AGENT_SLUG };
-    const m = JSON.parse(raw);
-    return normalizeAgentsMeta(m);
+    const row = await files().getFile(userId, '__meta__', '.meta.json');
+    if (!row || row.deleted) return normalizeAgentsMeta({});
+    if (row.isBinary || row.content == null) return null;
+    const meta = JSON.parse(row.content);
+    return meta && typeof meta === 'object' && !Array.isArray(meta) ? normalizeAgentsMeta(meta) : null;
   } catch {
-    return { order: [], defaultSlug: DEFAULT_AGENT_SLUG };
+    return null;
   }
+}
+
+export async function cloudReadAgentsMeta(userId: string): Promise<AgentsMeta> {
+  return await readCloudAgentsMeta(userId) ?? normalizeAgentsMeta({});
 }
 
 export async function cloudWriteAgentsMeta(userId: string, patch: Partial<AgentsMeta>): Promise<AgentsMeta> {
