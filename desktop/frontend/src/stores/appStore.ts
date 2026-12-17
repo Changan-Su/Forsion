@@ -648,7 +648,9 @@ export const useApp = create<AppState>((set, get) => ({
     // 登录态变化(含 CLI tangu login 等外部来源,主进程 auth.json watcher 广播)→ 刷新 authInfo。
     // managed 后端的重连由上面 onBackendStatus 的 ready 分支承接(登录变化会触发后端带新 token 重启)。
     onAccountWillChange(() => resetAccountQuotaScope(true))
-    window.tangu?.onAuthChanged?.(() => {
+    window.tangu?.onAuthChanged?.((event) => {
+      const resetFeedback = event?.committed !== false
+      if (resetFeedback) feedbackAsk++
       const generation = ++authGeneration
       ++connectGen
       connectionGenerations.clear()
@@ -660,7 +662,7 @@ export const useApp = create<AppState>((set, get) => ({
       const managed = get().desktopMode === 'managed'
       if (!managed) useChildChat.setState({ selected: {}, sessions: {} })
       set((s) => ({
-        authInfo: null, modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
+        authInfo: null, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
         connState: 'idle', connMessage: '', cfg: { ...s.cfg, token: '' }, historyLoading: {},
         ...(!managed ? {
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
@@ -873,9 +875,9 @@ export const useApp = create<AppState>((set, get) => ({
     if (description) set({ feedbackDraft: description })
     // 会话在调用这一刻就记下:下面可能要等一次账号查询,等完再读就可能是用户切过去的另一条(诊断附件会挂错会话)
     const opener = openerSession(get())
-    const show = (): void => {
+    const show = (accountId?: string | null): void => {
       if (window.tangu?.openFloatingPanel) {
-        void window.tangu.openFloatingPanel({ id: 'feedback', title: get().tr('feedback.title'), builtin: 'feedback', params: { description: description ?? get().feedbackDraft, ...opener } })
+        void window.tangu.openFloatingPanel({ id: 'feedback', title: get().tr('feedback.title'), builtin: 'feedback', params: { description: description ?? get().feedbackDraft, ...opener, ...(accountId ? { accountId } : {}) } })
       } else set({ feedbackOpen: true })
     }
     const refuse = (): void => {
@@ -884,7 +886,7 @@ export const useApp = create<AppState>((set, get) => ({
     }
     const info = get().authInfo
     const ticket = ++feedbackAsk
-    if (info?.loggedIn) { show(); return true }
+    if (info?.loggedIn) { show(info.accountId); return true }
     // authInfo 是连上引擎之后才读进来的。引擎没连上时它是 null(= 不知道,不是没登录):网页 / 手机的引擎在远端,
     // 连不上恰恰是最需要反馈的时候 → 现问一次账号再定。描述已经存进 feedbackDraft,没登录也不丢。
     const ask = info === null ? window.tangu?.authStatus : undefined
@@ -892,7 +894,7 @@ export const useApp = create<AppState>((set, get) => ({
       // 等的这段里作废的请求不再动界面:又点了一次、反馈被关掉(含通道被撤)、或切了会话(内嵌表单挂的是打开那一刻的当前会话)
       const at = get().activeId
       const live = (): boolean => ticket === feedbackAsk && get().activeId === at
-      void ask().then((a) => { if (!live()) return; if (a?.loggedIn) show(); else refuse() }).catch(() => { if (live()) refuse() })
+      void ask().then((a) => { if (!live()) return; if (a?.loggedIn) show(a.accountId); else refuse() }).catch(() => { if (live()) refuse() })
       return true
     }
     refuse()
