@@ -45,6 +45,8 @@ it('sends the exact previewed snapshot and leaves success visible until dismisse
   expect(container.textContent).toContain('feedback.successTitle')
   expect(onClose).not.toHaveBeenCalled()
   expect(useApp.getState().feedbackDraft).toBe('')
+  await click('feedback.done')
+  expect(onClose).toHaveBeenCalledTimes(1)
 })
 
 it('retains the draft on thrown IPC errors and supports retry', async () => {

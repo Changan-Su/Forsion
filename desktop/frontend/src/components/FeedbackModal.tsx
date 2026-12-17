@@ -174,7 +174,7 @@ export const FeedbackModal: React.FC<{
         else if (response.error === 'account-changed') setError(t('feedback.accountChanged'))
         else setError(response.error === 'attachment-too-large' ? t('feedback.tooLarge') : t('feedback.errFail', { err: response.error === 'not-logged-in' ? t('feedback.errNotLoggedIn') : response.error || 'Unknown error' }))
       } else {
-        setFiles([]); setResult(response)
+        setFiles([]); setPreview(false); setResult(response)
         useApp.setState({ feedbackDraft: '' })
       }
     } catch (err) {
