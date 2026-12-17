@@ -2,7 +2,10 @@
 // 蓬洲云额度满时的提醒(notificationWiring B 段):要真 window,单放一个文件。
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('./notificationStore', () => ({ notifyApp: vi.fn() }))
+vi.mock('./notificationStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./notificationStore')>()
+  return { ...actual, notifyApp: vi.fn(actual.notifyApp) }
+})
 vi.mock('../amadeus/store/mdMarkStore', () => ({
   useMdMarkStore: { getState: () => ({ marks: [], load: async () => {} }), subscribe: () => () => {} },
 }))
@@ -12,13 +15,14 @@ describe('蓬洲云额度满的提醒', () => {
     let cb: (s: unknown) => void = () => {}
     ;(window as any).remoteSync = { onStatus: (f: (s: unknown) => void) => { cb = f; return () => {} } }
     const { useApp } = await import('./appStore')
-    const { notifyApp } = await import('./notificationStore')
+    const { notifyApp, useNotifications } = await import('./notificationStore')
     const { installNotificationWiring } = await import('./notificationWiring')
     useApp.setState({ tr: (k: string) => k } as any)
     installNotificationWiring()
-    const round = (errors: string[]): void => {
+    let at = 0
+    const round = (errors: string[], lastReportScope = 'one', preview = false, skippedLarge: string[] = []): void => {
       cb({ running: true })
-      cb({ running: false, lastReport: { ok: !errors.length, errors, conflicts: 0, pendingDeletions: 0, pushed: 0, pulled: 0, deletedLocal: 0, deletedRemote: 0 } })
+      cb({ running: false, lastReportScope, lastReport: { skippedLarge, finishedAt: ++at, ...(preview ? { plan: [] } : {}), ok: !errors.length, errors, conflicts: 0, pendingDeletions: 0, pushed: 0, pulled: 0, deletedLocal: 0, deletedRemote: 0 } })
     }
     const Q = 'push 项目/a.md: penzor PUT 413: {"code":"QUOTA","detail":"quota exceeded"}'
     const calls = () => (notifyApp as any).mock.calls.map((c: any[]) => [c[0].level, c[0].text])
@@ -33,5 +37,14 @@ describe('蓬洲云额度满的提醒', () => {
     expect(calls().at(-1)).toEqual(['error', 'ntf.remoteSyncFail'])
     round(['pull logs/413.md: penzor GET 401: unauthorized'])
     expect((notifyApp as any).mock.calls.length).toBe(5)
+    const errorShown = () => [...useNotifications.getState().items, ...useNotifications.getState().queue].some(n => n.dedupeKey === 'remotesync.error:one')
+    expect(errorShown()).toBe(true)
+    round([], 'another')
+    round([], 'one', true)
+    round([], 'one', false, ['big.bin'])
+    expect(errorShown()).toBe(true)
+    round([])
+    expect(errorShown()).toBe(false)
+    useNotifications.getState().dismissAll()
   }, 20_000) // 冷启动 import appStore 整张模块图单跑就要 ~4.6s,全量高负载下会撞缺省 5s
 })
