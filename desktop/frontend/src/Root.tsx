@@ -19,7 +19,7 @@ import { MarketModal } from './components/MarketModal'
 import { revealHere } from './services/marketContent'
 import { PluginOnboardingHost } from './components/PluginOnboardingModal'
 import { OnboardingWizard } from './components/OnboardingWizard'
-import { FeedbackModal, draftInMainChat } from './components/FeedbackModal'
+import { FeedbackModal, draftInMainChat, requestFeedbackClose } from './components/FeedbackModal'
 import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
 import { debugFireToast } from './achievements/store'
@@ -292,7 +292,7 @@ export function Root() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {a.feedbackOpen && <FloatingPanelFrame key="feedback" compact title={a.tr('feedback.title')} onClose={() => a.closeFeedback()}>
+        {a.feedbackOpen && <FloatingPanelFrame key="feedback" compact title={a.tr('feedback.title')} onClose={requestFeedbackClose}>
           <FeedbackModal surface="panel" cfg={a.cfg} activeSession={activeSession} onClose={() => a.closeFeedback()} />
         </FloatingPanelFrame>}
       </AnimatePresence>

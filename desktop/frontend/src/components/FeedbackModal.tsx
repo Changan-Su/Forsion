@@ -1,13 +1,15 @@
 /** Feedback keeps its draft, shows exactly which diagnostics will be sent, and never silently drops a large attachment. */
 import { ViewportLayer } from '../amadeus/components/Dialogs'
 import React, { useEffect, useRef, useState } from 'react'
-import { X, MessageSquare, Loader2, MessagesSquare, Bug, Lightbulb, Check, FileText, ArrowLeft, RefreshCw, Download } from 'lucide-react'
+import { X, Plus, ChevronDown, MessageSquare, Loader2, MessagesSquare, Bug, Lightbulb, Check, FileText, ArrowLeft, RefreshCw, Download } from 'lucide-react'
 import { useWorkspace } from '@lcl/engine'
 import { useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { buildFeedbackReport, FEEDBACK_LOG_LIMIT, FEEDBACK_TEXT_LIMIT, type FeedbackReport } from '../services/feedbackReport'
 import type { SessionRecord, TanguDesktopConfig } from '../types'
 import './feedbackMessages'
+import { feedbackAccept, feedbackMime, readFeedbackFile } from './feedbackFiles'
+import { FEEDBACK_MAX_BYTES, FEEDBACK_MAX_FILES, fmtKb, attachmentDataUrl, type FeedbackAttachmentInput } from '../views/inbox/feedbackThreadLib'
 import './feedback.css'
 
 /** 「让 Tangu 帮我诊断」的落点:草稿预填进主区聊天(不自动发)。Electron 下反馈是独立浮窗,那边的 store 与工作台
@@ -17,12 +19,18 @@ export function draftInMainChat(draft: string): void {
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
 }
 
+// The web frame and Android back action share the same discard guard as Escape.
+export function requestFeedbackClose(): void {
+  window.dispatchEvent(new Event('forsion:feedback-close'))
+}
+
 export const FeedbackModal: React.FC<{
   cfg: TanguDesktopConfig
   activeSession: SessionRecord | null
+  openerAccount?: string
   onClose: () => void
   surface?: 'modal' | 'panel'
-}> = ({ cfg, activeSession, onClose, surface = 'modal' }) => {
+}> = ({ cfg, activeSession, openerAccount, onClose, surface = 'modal' }) => {
   const { t } = useI18n()
   // Freeze the originating session: changing the active tab must not attach a different conversation.
   const [context] = useState(() => ({ cfg, session: activeSession }))
@@ -49,17 +57,82 @@ export const FeedbackModal: React.FC<{
   const report = wantsLog ? current?.report : undefined
   const tooLarge = !!report && report.bytes > FEEDBACK_LOG_LIMIT
   const tooLong = text.trim().length > FEEDBACK_TEXT_LIMIT
-  const canSubmit = !!text.trim() && !tooLong && !busy && !result && !preparing && !tooLarge && (!wantsLog || !!report)
-  const close = (): void => { if (!submitting.current) closeRef.current() }
+  const [expanded, setExpanded] = useState(false)
+  const [files, setFiles] = useState<FeedbackAttachmentInput[]>([])
+  const [image, setImage] = useState<FeedbackAttachmentInput | null>(null)
+  const [fileError, setFileError] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const [reading, setReading] = useState(false)
+  const loading = useRef(false)
+  const picker = useRef<HTMLInputElement>(null)
+  const account = useApp(s => s.authInfo?.accountId)
+  const owner = useRef(openerAccount || account)
+  if (!owner.current && account) owner.current = account
+  const [expired, setExpired] = useState(false)
+  const changed = expired || (!!owner.current && !!account && owner.current !== account)
+  useEffect(() => window.tangu?.onAuthChanged?.(event => {
+    if (event?.committed !== false) setExpired(true)
+  }), [])
+  useEffect(() => {
+    if (!changed) return
+    setExpired(true); setFiles([]); setImage(null); setPreview(false)
+    useApp.setState({ feedbackDraft: '' })
+  }, [changed])
+  const slots = FEEDBACK_MAX_FILES - files.length - Number(wantsLog)
+  const bytes = files.reduce((n, f) => n + f.size, report?.bytes ?? 0)
+  const summary = [diagnostics && t('feedback.diagnostics'), conversation && t('feedback.conversation'), activity && t('feedback.activity')].filter(Boolean).join(' · ')
+  const attach = async (list: FileList): Promise<void> => {
+    if (!list.length || loading.current || submitting.current || changed) return
+    const batch = Array.from(list)
+    if (batch.length > slots) return setFileError(t('feedback.full', { name: batch[Math.max(0, slots)].name }))
+    const bad = batch.find(f => !feedbackMime(f) || !f.size || f.size > FEEDBACK_MAX_BYTES)
+    if (bad) return setFileError(t('feedback.invalidFile', { name: bad.name }))
+    setFileError(''); setError(''); setReading(true); loading.current = true
+    try {
+      const additions = await Promise.all(batch.map(readFeedbackFile))
+      const active = useApp.getState().authInfo?.accountId
+      if (owner.current && active && owner.current !== active) return
+      setFiles(prev => [...prev, ...additions])
+    } catch { setFileError(t('feedback.readError')) }
+    finally { loading.current = false; setReading(false) }
+  }
+  const released = useRef(false)
+  const discard = (): boolean => {
+    if (submitting.current) return false
+    if (released.current || (!files.length && !loading.current)) return true
+    if (!window.confirm(t('feedback.discard'))) return false
+    released.current = true
+    return true
+  }
+  const close = (): void => {
+    if (image) setImage(null)
+    else if (preview) setPreview(false)
+    else if (discard()) closeRef.current()
+  }
+  const closeAction = useRef(close)
+  closeAction.current = close
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent): void => {
+      if (!discard()) { event.preventDefault(); event.returnValue = false }
+    }
+    const request = (): void => closeAction.current()
+    window.addEventListener('forsion:feedback-close', request)
+    window.addEventListener('beforeunload', guard)
+    return () => {
+      window.removeEventListener('forsion:feedback-close', request)
+      window.removeEventListener('beforeunload', guard)
+    }
+  }, [files, t])
+  const canSubmit = slots >= 0 && !reading && !changed && !image && !!text.trim() && !tooLong && !busy && !result && !preparing && !tooLarge && (!wantsLog || !!report)
 
   useEffect(() => {
-    if (!wantsLog) return
+    if (!wantsLog || changed) return
     let alive = true
     void buildFeedbackReport(context.cfg, context.session, { diagnostics, conversation, activity })
       .then((value) => { if (alive) setPrepared({ key: selectionKey, report: value }) })
       .catch(() => { if (alive) setPrepared({ key: selectionKey, failed: true }) })
     return () => { alive = false }
-  }, [context, diagnostics, conversation, activity, revision, selectionKey, wantsLog])
+  }, [context, diagnostics, conversation, activity, revision, selectionKey, wantsLog, changed])
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -67,7 +140,7 @@ export const FeedbackModal: React.FC<{
     const keydown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopImmediatePropagation()
-        if (!submitting.current) closeRef.current()
+        closeAction.current()
       }
       if (event.key === 'Tab') {
         const nodes = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), [tabindex="0"]') || [])
@@ -86,18 +159,22 @@ export const FeedbackModal: React.FC<{
   }, [])
 
   const submit = async (): Promise<void> => {
-    if (!canSubmit || submitting.current) return
+    if (!canSubmit || loading.current || submitting.current) return
     if (!window.tangu?.submitFeedback) { setError(t('feedback.errUnavailable')); return }
     submitting.current = true; setBusy(true); setError('')
     try {
+      const description = `[Tangu · ${t(`feedback.${kind}`)}]\n\n${text.trim()}`
       const response = await window.tangu.submitFeedback({
-        description: `[Tangu · ${t(`feedback.${kind}`)}]\n\n${text.trim()}`,
+        ...(files.length ? { description: '', fileSubmission: { description, files } } : { description }),
+        ...(owner.current && window.tangu.openFloatingPanel ? { expectedAccountId: owner.current } : {}),
         ...(report ? { sessionLogJson: report.json, sessionLogName: report.filename } : {}),
       })
       if (!response.ok) {
-        setError(response.error === 'attachment-too-large' ? t('feedback.tooLarge') : t('feedback.errFail', { err: response.error === 'not-logged-in' ? t('feedback.errNotLoggedIn') : response.error || 'Unknown error' }))
+        if (files.length && response.error === 'empty') setError(t('feedback.update'))
+        else if (response.error === 'account-changed') setError(t('feedback.accountChanged'))
+        else setError(response.error === 'attachment-too-large' ? t('feedback.tooLarge') : t('feedback.errFail', { err: response.error === 'not-logged-in' ? t('feedback.errNotLoggedIn') : response.error || 'Unknown error' }))
       } else {
-        setResult(response)
+        setFiles([]); setResult(response)
         useApp.setState({ feedbackDraft: '' })
       }
     } catch (err) {
@@ -106,11 +183,11 @@ export const FeedbackModal: React.FC<{
   }
 
   const diagnoseViaChat = (): void => {
-    if (!text.trim() || busy) return
+    if (!text.trim() || busy || !discard()) return
     const draft = t('feedback.diagnosePrompt', { description: text.trim() })
     if (window.tangu?.requestMainAction) window.tangu.requestMainAction('chat-draft', draft)
     else draftInMainChat(draft)
-    close()
+    closeRef.current()
   }
   const size = report ? `${(report.bytes / 1024).toFixed(1)} KB` : ''
 
@@ -129,7 +206,7 @@ export const FeedbackModal: React.FC<{
   const Layer = surface === 'panel' ? 'div' : ViewportLayer
   return (
     <Layer className={surface === 'panel' ? 'feedback-panel-surface' : 'memv-modal feedback-overlay'} onClick={(event) => { if (surface === 'modal' && event.target === event.currentTarget) close() }}>
-      <div ref={dialog} className="modal feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title" tabIndex={-1}
+      <div ref={dialog} data-feedback-pending={files.length || reading || busy ? true : undefined} className="modal feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title" tabIndex={-1}
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void submit() }
         }}>
@@ -137,7 +214,9 @@ export const FeedbackModal: React.FC<{
           <div className="feedback-heading"><MessageSquare size={19} /><div><h2 id="feedback-title">{t('feedback.title')}</h2><p>{t('feedback.subtitle')}</p></div></div>
           <button className="icon-btn" onClick={close} disabled={busy} aria-label={t('settings.btn.cancel')}><X size={18} /></button>
         </div>
-        {result ? <>
+        {changed ? <div className="feedback-success" role="alert">
+          <p>{t('feedback.accountChanged')}</p><button className="btn primary" onClick={close}>{t('feedback.done')}</button>
+        </div> : result ? <>
           <div className="modal-body feedback-success" role="status">
             <span className="feedback-success-icon"><Check size={28} /></span>
             <h3>{t('feedback.successTitle')}</h3><p>{t('feedback.successHint')}</p>
@@ -152,7 +231,10 @@ export const FeedbackModal: React.FC<{
           </div>
         </> : <>
           <div className="modal-body feedback-body">
-            {preview ? <>
+            {image ? <>
+              <button autoFocus className="btn ghost sm feedback-back" onClick={() => setImage(null)}><ArrowLeft size={14} />{t('feedback.backToForm')}</button>
+              <img className="feedback-zoom" src={attachmentDataUrl(image)} alt={image.filename} />
+            </> : preview ? <>
               <button className="btn ghost sm feedback-back" onClick={() => setPreview(false)}><ArrowLeft size={14} />{t('feedback.backToForm')}</button>
               <div className="feedback-file"><FileText size={15} /><span>{report?.filename}</span><span>{size}</span></div>
               <pre className="feedback-preview" tabIndex={0}>{report?.json}</pre>
@@ -162,12 +244,43 @@ export const FeedbackModal: React.FC<{
                   <button key={id} className="btn ghost" aria-pressed={kind === id} disabled={busy} onClick={() => setKind(id)}><Icon size={15} />{t(`feedback.${id}`)}</button>
                 ))}
               </div>
-              <div className="feedback-description">
-                <label htmlFor="feedback-description">{kind === 'bug' ? t('feedback.description') : t('feedback.label')}</label>
-                <textarea id="feedback-description" value={text} onChange={(event) => { useApp.setState({ feedbackDraft: event.target.value }); setError('') }}
+              <div className="feedback-description" data-dragging={dragging || undefined}
+                onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
+                onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false) }}
+                onDrop={e => { setDragging(false); if (e.dataTransfer.files.length) { e.preventDefault(); void attach(e.dataTransfer.files) } }}
+                onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files) } }}>
+                <textarea id="feedback-description" value={text} aria-label={kind === 'bug' ? t('feedback.description') : t('feedback.label')}
+                  onChange={(event) => { useApp.setState({ feedbackDraft: event.target.value }); setError('') }}
                   placeholder={t(`feedback.${kind}Placeholder`)} disabled={busy} aria-invalid={tooLong} aria-describedby="feedback-count" />
-                <span id="feedback-count" className={tooLong ? 'feedback-warning' : 'feedback-count'}>{text.trim().length.toLocaleString()} / {FEEDBACK_TEXT_LIMIT.toLocaleString()}</span>
+                {!!files.length && <div className="feedback-tray">{files.map((file, i) =>
+                  <div className="feedback-chip" key={i}>
+                    {file.mime_type.startsWith('image/') ? <button className="feedback-thumb" onClick={() => setImage(file)}>
+                      <img src={attachmentDataUrl(file)} alt={file.filename} /></button> : <FileText size={16} />}
+                    <div><strong title={file.filename}>{file.filename}</strong><small>{fmtKb(file.size)}</small></div>
+                    <button className="icon-btn" aria-label={t('feedback.remove', { name: file.filename })} disabled={busy}
+                      onClick={() => { setFiles(files.filter((_, index) => index !== i)); setFileError(''); setError('') }}><X size={14} /></button>
+                  </div>)}</div>}
+                <div className="feedback-tools">
+                  <input hidden type="file" ref={picker} multiple accept={feedbackAccept}
+                    onChange={e => { if (e.target.files) void attach(e.target.files); e.target.value = '' }} />
+                  <button className="btn ghost sm" disabled={busy || reading || slots <= 0} onClick={() => picker.current?.click()}>
+                    {reading ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}{t('feedback.add')}</button>
+                  <span>{dragging ? t('feedback.drop') : files.length ? t('feedback.remaining', { n: Math.max(slots, 0) }) : t('feedback.paste')}</span>
+                  <span id="feedback-count" className={tooLong ? 'feedback-warning' : 'feedback-count'}>{text.trim().length.toLocaleString()} / {FEEDBACK_TEXT_LIMIT.toLocaleString()}</span>
+                </div>
               </div>
+              {!!files.length && <p className="feedback-note">{t('feedback.limits', { n: FEEDBACK_MAX_FILES - slots, size: (bytes / 1048576).toFixed(2) })}</p>}
+              {fileError && <p className="feedback-warning" role="alert">{fileError}</p>}
+              {slots < 0 && <p className="feedback-warning" role="alert">{t('feedback.capacity')}</p>}
+              <div className="feedback-summary">
+                <FileText size={14} /><span>{summary ? t('feedback.including', { items: summary }) : t('feedback.noReport')}</span>
+                <button aria-expanded={expanded} className="btn ghost sm" onClick={() => {
+                  setExpanded(!expanded)
+                  if (!expanded) requestAnimationFrame(() => dialog.current?.querySelector('.feedback-summary')?.scrollIntoView?.({ block: 'start' }))
+                }}>
+                  {expanded ? t('feedback.collapse') : t('feedback.review')}<ChevronDown size={14} /></button>
+              </div>
+              <div hidden={!expanded}>
               <section className="feedback-context" aria-labelledby="feedback-context-title">
                 <div className="feedback-section-heading"><h3 id="feedback-context-title">{t('feedback.context')}</h3><code>/feedback</code></div>
                 <p className="feedback-session">{context.session ? t('feedback.sessionContext', { name: context.session.title || context.session.id.slice(0, 8) }) : t('feedback.withoutSession')}</p>
@@ -181,21 +294,23 @@ export const FeedbackModal: React.FC<{
                 </label>)}
               </section>
               <div className="feedback-report-status" role="status">
-                <span>{preparing ? <><Loader2 size={13} className="spin" />{t('feedback.preparing')}</> : report ? <><FileText size={13} />{t('feedback.ready', { size })}</> : !wantsLog ? t('feedback.textOnly') : t('feedback.prepareFailed')}</span>
+                <span>{preparing ? <><Loader2 size={13} className="spin" />{t('feedback.preparing')}</> : report ? <><FileText size={13} />{t('feedback.ready', { size })}</> : !wantsLog ? t('feedback.noReport') : t('feedback.prepareFailed')}</span>
                 <div>{report && <button className="btn ghost sm" onClick={() => setPreview(true)} disabled={busy}>{t('feedback.preview')}</button>}
                   {report && <button className="btn ghost sm" onClick={exportReport} disabled={busy}><Download size={13} />{t('feedback.export')}</button>}
                   {wantsLog && <button className="icon-btn" onClick={() => setRevision((n) => n + 1)} disabled={busy || preparing} aria-label={t('feedback.refresh')} title={t('feedback.refresh')}><RefreshCw size={13} /></button>}</div>
               </div>
+              </div>
+              {wantsLog && current?.failed && !expanded && <p className="feedback-warning" role="alert">{t('feedback.prepareFailed')}</p>}
               {!!report?.missing.length && <p className="feedback-warning">{t('feedback.partial', { sources: report.missing.map((source) => t(`feedback.source.${source}`)).join(', ') })}</p>}
               {report?.truncated && <p className="feedback-note">{t('feedback.truncated')}</p>}
-              {wantsLog && <p className="feedback-note">{t('feedback.privacy')}</p>}
+              {expanded && wantsLog && <p className="feedback-note">{t('feedback.privacy')}</p>}
             </>}
             {tooLarge && <p className="feedback-warning" role="alert">{t('feedback.tooLarge')}</p>}
             {tooLong && <p className="feedback-warning" role="alert">{t('feedback.limit', { max: FEEDBACK_TEXT_LIMIT })}</p>}
             {error && <p className="feedback-warning" role="alert">{error}</p>}
           </div>
           <div className="feedback-footer">
-            <button className="btn ghost feedback-diagnose" onClick={diagnoseViaChat} disabled={busy || !text.trim()} title={t('feedback.diagnoseViaChatHint')}><MessagesSquare size={15} />{t('feedback.diagnoseViaChat')}</button>
+            <button className="btn ghost feedback-diagnose" onClick={diagnoseViaChat} disabled={busy || changed || reading || !!image || !text.trim()} title={t('feedback.diagnoseViaChatHint')}><MessagesSquare size={15} />{t('feedback.diagnoseViaChat')}</button>
             <span className="grow" />
             <button className="btn primary" onClick={() => void submit()} disabled={!canSubmit}>{busy && <Loader2 size={14} className="spin" />}{t(busy ? 'feedback.sending' : error ? 'feedback.retry' : 'feedback.submit')}</button>
           </div>

@@ -70,6 +70,7 @@ async function main() {
     const modal = panel.locator('.feedback-modal')
     await modal.waitFor({ timeout: 30000 })
     check('/feedback 开出独立浮窗(不再画在主窗里)', panel !== win)
+    await modal.locator(".feedback-summary button").click()
     await modal.getByText('关联会话：用户正在看的会话').waitFor({ timeout: 15000 })
     check('浮窗挂的是主窗当前会话,不是列表第一条', !(await modal.textContent()).includes('列表第一条'))
     const conversation = modal.getByRole('checkbox', { name: /当前会话内容/ })

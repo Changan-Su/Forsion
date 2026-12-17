@@ -116,3 +116,82 @@ it('exports the report to a file, oversize ones included', async () => {
   expect(click).toHaveBeenCalledTimes(1)
   click.mockRestore()
 })
+
+async function choose(files: File[]) {
+  const input = container.querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(input, 'files', { configurable: true, value: files })
+  await act(async () => {
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+    expect(container.querySelector('.feedback-tools .spin')).toBeNull()
+  })
+}
+
+it('keeps files on legacy provider rejection and retries together with the exact report', async () => {
+  await render()
+  expect(container.querySelector('.feedback-summary button')?.getAttribute('aria-expanded')).toBe('false')
+  await choose([new File(['hi'], 'details.log'), new File(['{}'], 'details.json')])
+  expect(container.querySelectorAll('.feedback-chip')).toHaveLength(2)
+  submitFeedback.mockResolvedValueOnce({ ok: false, error: 'empty' })
+  await click('feedback.submit')
+  expect(container.textContent).toContain('feedback.update')
+  expect(submitFeedback.mock.calls[0][0]).toMatchObject({
+    description: '', sessionLogJson: report.json,
+    fileSubmission: { description: expect.stringContaining('A problem'), files: [
+      { filename: 'details.log', mime_type: 'text/plain', size: 2, data_base64: 'aGk=' },
+      { filename: 'details.json', mime_type: 'application/json', size: 2, data_base64: 'e30=' },
+    ] },
+  })
+  await click('feedback.retry')
+  expect(submitFeedback.mock.calls[1]).toEqual(submitFeedback.mock.calls[0])
+})
+
+it('reserves a report slot and never evicts a file on re-enabling diagnostics', async () => {
+  await render()
+  const five = Array.from({ length: 5 }, (_, i) => new File(['x'], i + '.txt'))
+  await choose(five)
+  expect(container.textContent).toContain('feedback.full')
+  await click('feedback.review')
+  const box = container.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  await act(async () => box.click())
+  await choose(five)
+  await act(async () => box.click())
+  expect(container.querySelectorAll('.feedback-chip')).toHaveLength(5)
+  expect(button('feedback.submit').disabled).toBe(true)
+  await act(async () => container.querySelector<HTMLButtonElement>('.feedback-chip button')!.click())
+  expect(button('feedback.submit').disabled).toBe(false)
+})
+
+it('rejects invalid batches atomically', async () => {
+  await render()
+  for (const bad of [new File(['x'], 'test.zip'), new File([], 'empty.txt'), new File([new Uint8Array(5242881)], 'large.png')]) {
+    await choose([new File(['ok'], 'notes.txt'), bad])
+    expect(container.textContent).toContain('feedback.invalidFile')
+    expect(container.querySelector('.feedback-chip')).toBeNull()
+  }
+})
+
+it('blocks a stale opener and clears its text before another account can submit', async () => {
+  useApp.setState({ authInfo: { accountId: 'new' } as never })
+  await act(async () => root.render(React.createElement(FeedbackModal, {
+    cfg: {} as never, openerAccount: 'old', activeSession: null, onClose,
+  })))
+  expect(container.textContent).toContain('feedback.accountChanged')
+  expect(container.querySelector('textarea')).toBeNull()
+  expect(useApp.getState().feedbackDraft).toBe('')
+  expect(buildFeedbackReport).not.toHaveBeenCalled()
+  useApp.setState({ authInfo: null })
+})
+
+it('confirms only once for Escape followed by native unload', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  await render()
+  await choose([new File(['hi'], 'details.log')])
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+  window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(onClose).toHaveBeenCalledTimes(1)
+  confirm.mockRestore()
+})
