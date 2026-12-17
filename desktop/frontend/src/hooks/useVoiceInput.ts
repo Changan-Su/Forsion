@@ -190,7 +190,7 @@ export function useVoiceInput(onResult: (text: string) => void, scope: string, m
             const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
             const audioBase64 = await blobToWav16kBase64(blob)
             if (session.canceled) return
-            text = await transcribe({ audioBase64, mime: 'audio/wav', modelId })
+            text = await transcribe({ audioBase64, mime: 'audio/wav', modelId, dictation: true })
           }
           if (session.canceled) return
           if (text.trim()) onResult(text.trim())

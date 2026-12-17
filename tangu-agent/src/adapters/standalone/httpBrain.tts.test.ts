@@ -3,6 +3,8 @@
  * 云端拒(额度不够 / 不是朗读模型)时带着状态码报错;模型目录把 ttsModels 带出来。
  */
 import { describe, it, expect, afterEach } from 'vitest'
+import { configureTangu } from '../../seams/runtime.js'
+import { listModelCatalog } from '../../services/modelCatalog.js'
 import http from 'node:http'
 import { createHttpBrain } from './httpBrain.js'
 
@@ -23,6 +25,20 @@ async function start(): Promise<string> {
 afterEach(async () => { await new Promise((r) => srv?.close(() => r(null))) })
 
 describe('httpBrain.tts', () => {
+  it('keeps the dictation default separate from the file default across catalog refreshes', async () => {
+    let asrModelId: string | null = 'stream'
+    respond = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ models: [], asrModelId, fileTranscriptionModelId: 'batch' }))
+    }
+    const brain = createHttpBrain({ cloudUrl: await start(), token: 'tok' })
+    const profile = { appId: 'tangu' }
+    configureTangu({ brain, profile, profileStore: {} } as any)
+    for (asrModelId of ['stream', 'next', null]) {
+      expect(await listModelCatalog(profile as any)).toMatchObject({ asrModelId, fileTranscriptionModelId: 'batch' })
+    }
+  })
+
   it('打 /api/brain/tts:带令牌、模型 id 与朗读参数;回字节和 Content-Type', async () => {
     respond = (_req, res) => { res.writeHead(200, { 'Content-Type': 'audio/wav' }); res.end('AUDIO') }
     const base = await start()

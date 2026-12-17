@@ -10,7 +10,7 @@ import { createLegacyHumanGate } from './legacyHumanGate'
 const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
 import { asrBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
-import { voiceInputCloudUrl } from '../shared/voiceInputStream'
+import { batchAsrChoice, voiceInputCloudUrl } from '../shared/voiceInputStream'
 import { registerDictation } from './dictation'
 import { installAmbientPalette } from './ambientPalette'
 import { installPluginCapture } from './pluginCapture'
@@ -657,6 +657,7 @@ interface TanguStoredConfig {
   modelId: string
   /** 辅助模型 · LLM(后台/特殊 agent 用;落 config.json models.background;缺省=跟随 app 级槽)。 */
   backgroundModelId: string
+  imageModelId: string
   /** 辅助模型 · 图像识别(主模型无原生视觉时的看图兜底 + 非聊天识图;落 config.json models.vision)。 */
   visionModelId: string
   /** 图像识别何时介入:auto(仅主模型无视觉)/ always(所有图先转文字)/ off。落 config.json models.visionMode。 */
@@ -785,6 +786,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   unitP2pStun: [],
   modelId: '',
   backgroundModelId: '',
+  imageModelId: '',
   visionModelId: '',
   visionMode: 'auto',
   translateModelId: '',
@@ -1060,6 +1062,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
     ...(home.asr !== undefined ? { asrModelId: asr.modelId || '', asrBackend: asr.backend === 'local' ? 'local' : 'cloud' } : {}),
     ...(home.models !== undefined ? {
       backgroundModelId: auxModels.background || '',
+      imageModelId: auxModels.image || '',
       visionModelId: auxModels.vision || '',
       translateModelId: auxModels.translate || '',
       fimModelId: auxModels.fim || '',
@@ -1135,6 +1138,7 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('asrModelId' in patch) { asr.modelId = patch.asrModelId; aT = true }
   if ('asrBackend' in patch) { asr.backend = patch.asrBackend; aT = true }
   if ('backgroundModelId' in patch) { auxModels.background = patch.backgroundModelId; mT = true }
+  if ('imageModelId' in patch) { auxModels.image = patch.imageModelId; mT = true }
   if ('visionModelId' in patch) { auxModels.vision = patch.visionModelId; mT = true }
   if ('visionMode' in patch) { auxModels.visionMode = patch.visionMode; mT = true }
   if ('translateModelId' in patch) { auxModels.translate = patch.translateModelId; mT = true }
@@ -4583,6 +4587,10 @@ app.whenReady().then(async () => {
     const save = (): Promise<TanguStoredConfig> => saveConfig(patch, accountCreds)
     // before 与写入同一队位读出(见 saveConfig);下面的内存镜像紧跟本次落盘赋值,先于下一个排队的写 → 顺序与盘面一致。
     const before = computerHistory && Object.keys(chPatch).length ? await computerHistory.configSet(chPatch, save) : await save()
+    if (mainWindow && !mainWindow.isDestroyed() && [
+      'modelId', 'imageModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
+      'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId',
+    ].some(key => key in patch)) mainWindow.webContents.send('config:changed')
     if (patch.activityLogEnabled !== undefined) setActivityLogEnabled(patch.activityLogEnabled !== false)
     if (patch.activeWindowEnabled !== undefined) {
       activeWindowOn = patch.activeWindowEnabled === true
@@ -5409,7 +5417,7 @@ app.whenReady().then(async () => {
 
   // ── 桌面级共享语音转写(任意功能复用:聊天框、Amadeus…;本地/自带-key,不经引擎/服务端)──
   /** 转写一段音频。`timestamps` 不传 = 老行为(回字符串,语音输入用);传 true 回 { text, segments }。 */
-  const runTranscribe = async (audio: Buffer, req: { mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) => {
+  const runTranscribe = async (audio: Buffer, req: { mime?: string; dictation?: boolean; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) => {
     const cfg = await loadConfig()
     if (!audio.length) throw new Error('空音频')
     // 本地优先:选了本地且模型就绪 → 离线转写(不联网)。
@@ -5426,12 +5434,14 @@ app.whenReady().then(async () => {
       // 长 WAV 切段送(asrCloudChunks.ts):整段一次送,几分钟的视频音轨会撞上游 / 网关超时
       return (await transcribeWavInChunks(audio, { timestamps: req?.timestamps }, (w) => viaProvider(w, 'audio/wav'))) ?? viaProvider(audio, req?.mime || 'audio/wav')
     }
-    // 非自带 provider = Forsion 托管模型(或未选,让服务端用 app asr 默认)→ 直连 Forsion 服务端(token 不下发 renderer)。
+    // Only a fallback recording from the microphone inherits a hosted dictation pin.
+    // Unspecified file uploads defer to the server's file transcription slot.
+    const hostedModel = batchAsrChoice(req.modelId, cfg.asrModelId, req.dictation)
     const creds = loadTanguCreds()
     const cloudUrl = cfg.cloudUrl || creds.cloudUrl || ''
     const token = creds.token || ''
     if (!cloudUrl || !token) throw new Error('未设置语音识别:选一个自带 provider 的语音识别模型 + key,或登录 Forsion 用云端,或下载本地语音模型。')
-    const viaForsion = (a: Buffer, mime: string) => transcribeViaForsion({ cloudUrl, token, modelId, audioB64: a.toString('base64'), mime, language: req?.language, timestamps: req?.timestamps })
+    const viaForsion = (a: Buffer, mime: string) => transcribeViaForsion({ cloudUrl, token, modelId: hostedModel, audioB64: a.toString('base64'), mime, language: req?.language, timestamps: req?.timestamps })
     // 生产网关对 /api/brain/transcribe 读超时约 60s:170s 人声整段送实测 504。长 WAV 切成 ≤30s 的段逐段送。
     return (await transcribeWavInChunks(audio, { timestamps: req?.timestamps }, (w) => viaForsion(w, 'audio/wav'))) ?? viaForsion(audio, req?.mime || 'audio/wav')
   }
@@ -5455,7 +5465,7 @@ app.whenReady().then(async () => {
   // 全局语音输入(LCL 表面规范第四期):快捷键、语音胶囊(桌面作用域浮层)、往别的应用写字都在 electron/dictation/,这里只接线。
   registerDictation({ isTrustedSender, globalHotkeyPause, machineOwner: MACHINE_OWNER, dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, userData: app.getPath('userData') })
 
-  ipcMain.handle('asr:transcribe', async (_e, req: { audioBase64: string; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) =>
+  ipcMain.handle('asr:transcribe', async (_e, req: { audioBase64: string; dictation?: boolean; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) =>
     runTranscribe(Buffer.from(req?.audioBase64 || '', 'base64'), req || {}))
 
   // 按路径转写:视频转录动辄几十 MB WAV,走 base64 过 IPC 既撑爆消息又白涨 33%(且 fs:readFile 有 50MB 闸)。

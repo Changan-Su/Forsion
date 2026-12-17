@@ -5,7 +5,7 @@ import { activityEnabled, openActivity, useActivity } from './views/activity/act
 import { navigationParams, navigationSig } from '@lcl/engine/navigationTarget'
 import { openMiniWindow } from './mini/openMiniWindow'
 import { registerAmadeusViews } from './features/amadeus'
-import { inboxAvailable } from './features/runtime'
+import { inboxAvailable, desktopActivityAvailable } from './features/runtime'
 import { registerOperationsViews } from './features/operations'
 import { amadeusAvailable } from './features/runtime'
 import { registerMiniViews } from './mini/miniViews'
@@ -17,6 +17,9 @@ import { toggleSpaceOrganizer } from './views/SpaceOrganizer'
 import { requestHomeEdit } from './views/homeWidgets'
 import type { ViewProps } from '@lcl/engine'
 import { useEffect } from 'react'
+import { refreshModelPreferences } from './services/modelPreferences'
+import { chosenEngineKey, subscribeTranslationChoice } from './amadeus/plugins/translationEngines'
+import { focusRef } from './services/engine/targets'
 import { windowKind } from './windowKind'
 import { agentSettingsTargets, resolveAgentSettingsTarget, suggestSettingsTargets } from './components/settingsTarget'
 import { SETTINGS_SEARCH_INDEX } from './components/settingsSearchIndex'
@@ -393,6 +396,30 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // 下区只露最后 5 格:有活动时露 活动 / 商店 / 反馈 / 命令面板 / 设置,成就 / 设备 / 明暗进「…」。
   // 无持久顺序时注册序即上下序；已有自定义排序不覆盖。移动端设备入口仍在 head。
   // 红点 = 有「已达成未领取」的成就(本机 + 已登录时的云端;收进「更多」时红点挂到「更多」上,见 RibbonItem.dot)。
+  if (!delegatedAdmin && windowKind() === 'main' && desktopActivityAvailable()) {
+    let timer: ReturnType<typeof setTimeout>
+    let pending = Promise.resolve()
+    const schedule = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        pending = pending.then(async () => {
+          const { authInfo, modelsResp } = useApp.getState()
+          if (!authInfo?.loggedIn || !authInfo.accountId || authInfo.tokenValid === false || !modelsResp || focusRef().kind !== 'home') return
+          await refreshModelPreferences(authInfo.accountId, modelsResp, !!chosenEngineKey())
+        }).catch(() => { /* Optional reporting never blocks model selection. */ })
+      }, 1200)
+    }
+    useApp.subscribe((s, prev) => {
+      if (s.authInfo !== prev.authInfo || s.modelsResp !== prev.modelsResp ||
+          s.cfg.modelId !== prev.cfg.modelId || s.cfg.imageModelId !== prev.cfg.imageModelId ||
+          (s.desktopConfig !== prev.desktopConfig && ([
+            'asrBackend', 'asrModelId', 'backgroundModelId', 'visionModelId', 'quotaFallbackModelId', 'translateModelId',
+            'fimModelId', 'ttsModelId', 'ttsModelUnset', 'realtimeModelId', 'realtimeModelUnset',
+          ] as const).some(k => s.desktopConfig?.[k] !== prev.desktopConfig?.[k]))) schedule()
+    })
+    subscribeTranslationChoice(schedule)
+    schedule()
+  }
   initCloudAchievements() // 云端成就:有 cloudFetch 桥(桌面装了 Extend / Android)才启动,首拉延后几秒,登录状态变化重拉
   // 委托管理员的 Ribbon 只留 Agent 管理、明暗与设置:成就 / 命令面板通向的面在这个角色下都不在。
   if (!delegatedAdmin) addRibbonIcon({ id: 'rb-achievements', side: 'bottom', icon: Trophy, tooltip: () => app().tr('achievements.title'), onClick: () => app().openAchievements(), dot: { get: () => hasClaimable(), subscribe: (cb) => useAchievements.subscribe(cb), label: () => translate('achievements.claimable') } }) // label 在渲染期求值(读屏):app().tr 要等父组件 effect 才换语言,会晚一拍

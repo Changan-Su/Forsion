@@ -572,6 +572,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
             defaultModelId: r?.defaultModelId ?? null,
             backgroundModelId: r?.backgroundModelId ?? null,
             imageModelId: r?.imageModelId ?? null,
+            asrModelId: r?.asrModelId ?? null,
+            fileTranscriptionModelId: r?.fileTranscriptionModelId ?? null,
             visionModelId: r?.visionModelId ?? null,
             realtimeModel: r?.realtimeModel?.id ? { id: String(r.realtimeModel.id), name: String(r.realtimeModel.name || r.realtimeModel.id), apiModelId: r.realtimeModel.apiModelId ?? null, ...(r.realtimeModel.defaultVoice ? { defaultVoice: String(r.realtimeModel.defaultVoice) } : {}) } : null,
             ttsModelId: r?.ttsModelId ?? null,

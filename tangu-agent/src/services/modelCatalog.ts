@@ -42,6 +42,8 @@ export interface ModelCatalog {
   defaultModelId: string | null;
   backgroundModelId: string | null;
   imageModelId: string | null;
+  asrModelId: string | null;
+  fileTranscriptionModelId: string | null;
   visionModelId: string | null;
   /** Forsion 云端的实时语音通话模型(不进 models;没有 = 云端没开通话 / 老云端 / 没登录)。 */
   realtimeModel: { id: string; name: string; apiModelId?: string | null; defaultVoice?: string } | null;
@@ -112,6 +114,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   let defaultModelId: string | null = null;
   let backgroundModelId: string | null = null;
   let imageModelId: string | null = null;
+  let asrModelId: string | null = null;
+  let fileTranscriptionModelId: string | null = null;
   let visionModelId: string | null = null;
   let realtimeModel: ModelCatalog['realtimeModel'] = null;
   let translateModels: ModelCatalog['translateModels'] = [];
@@ -128,6 +132,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
       defaultModelId = r?.defaultModelId ?? null;
       backgroundModelId = r?.backgroundModelId ?? null;
       imageModelId = r?.imageModelId ?? null;
+      asrModelId = r?.asrModelId ?? null;
+      fileTranscriptionModelId = r?.fileTranscriptionModelId ?? null;
       visionModelId = r?.visionModelId ?? null;
       realtimeModel = r?.realtimeModel ?? null;
       translateModels = r?.translateModels ?? [];
@@ -187,6 +193,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     defaultModelId: defaultModelId || profile.defaultModelId || null,
     backgroundModelId,
     imageModelId,
+    asrModelId,
+    fileTranscriptionModelId,
     visionModelId,
     realtimeModel,
     translateModels,

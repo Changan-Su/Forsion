@@ -306,18 +306,23 @@ export function activeChatModelId(
   return s.activeSession?.model_id || defaultModelOf(s) || s.modelsResp?.defaultModelId || ''
 }
 
-/** 重读主进程折算好的配置,刷新本地缓存(agent 改了 config.json 之后)。cfg 只动「设置里的值」那三项,连接信息不碰。
+/** 重读主进程折算好的配置,刷新本地缓存(agent 改了 config.json 之后)。只有桌面设置入口能修改生图模型。连接信息不碰。
  *  只认最后发起的那次读取:连改两次时两次读取的先后回来的顺序不保证,先发的那份(旧值)晚到就会把新值盖回去。 */
 let desktopConfigReloadSeq = 0
-export function reloadDesktopConfig(): void {
+// Agent 事件可能抢在桌面重读返回前发起下一次读取。由同账号最后一次成功的读取完成生图同步。
+let pendingImageReload: number | undefined
+export function reloadDesktopConfig(source: 'agent' | 'desktop' = 'agent'): void {
   const generation = authGeneration
+  if (source === 'desktop') pendingImageReload = generation
   const seq = ++desktopConfigReloadSeq
   void window.tangu?.getConfig?.().then((c) => {
     if (generation !== authGeneration) return // 期间换了号:那份配置是上个账号的
     if (seq !== desktopConfigReloadSeq) return // 后面又发起了一次读取:以那次为准
+    const syncImage = pendingImageReload === generation && typeof c.imageModelId === 'string'
+    if (syncImage) pendingImageReload = undefined
     useApp.setState((s) => ({
       desktopConfig: c, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '',
-      cfg: { ...s.cfg, modelId: c.modelId, visionModelId: c.visionModelId, visionMode: c.visionMode },
+      cfg: { ...s.cfg, modelId: c.modelId, ...(syncImage ? { imageModelId: c.imageModelId } : {}), visionModelId: c.visionModelId, visionMode: c.visionMode },
     }))
   }).catch(() => { /* 读不到就保留本地:关设置 / 下次启动都会再读 */ })
 }
@@ -552,7 +557,7 @@ export const useApp = create<AppState>((set, get) => ({
         })()
       }, BOOT_RETRY_MS)
     }
-    window.tangu?.onConfigChanged?.(() => reloadDesktopConfig())
+    window.tangu?.onConfigChanged?.(() => reloadDesktopConfig('desktop'))
     // 改设置要重启引擎、但有任务在跑:设置已存,等任务结束再重启(中断任务续跑方案 B 6.6)
     window.tangu?.onBackendRestartDeferred?.(() => get().toast(get().tr('app.restartDeferred')))
     window.tangu?.onBackendStatus?.((st) => {
