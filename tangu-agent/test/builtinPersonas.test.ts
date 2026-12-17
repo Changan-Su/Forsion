@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { utimesSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
@@ -34,15 +34,15 @@ async function restart() {
 }
 
 describe('built-in roster and non-destructive upgrades', () => {
-  it('seeds exactly four agents in order, three portraits, and keeps Arioso as default', async () => {
+  it('seeds exactly four agents in order, four portraits, and keeps Arioso as default', async () => {
     const agents = await registry.listAgents();
     expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
     expect(agents.map((a) => a.name)).toEqual(['Arioso', 'Aria', 'Recita', 'Muse']);
     expect(registry.readAgentsMeta().defaultSlug).toBe('xyra');
-    for (const slug of ['xyra', 'aria', 'recita']) {
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
       const avatar = await registry.readAgentAvatar(slug);
-      expect(avatar?.mimeType).toBe('image/jpeg');
-      expect(avatar?.data.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+      expect(avatar?.mimeType).toBe('image/webp');
+      expect(avatar?.data.toString('ascii', 8, 12)).toBe('WEBP');
       expect(avatar!.data.length).toBeLessThan(100_000);
     }
     expect((await registry.getAgent('muse'))?.createdBy).toBe('system');
@@ -93,21 +93,55 @@ describe('built-in roster and non-destructive upgrades', () => {
     expect(arioso.soul).toBe('My soul');
   });
 
-  it('respects agent deletion, avatar removal, replacement, and repairs missing portrait files', async () => {
+  it('respects agent deletion, avatar removal, replacement, and preserves configured paths for missing portraits', async () => {
     await registry.listAgents();
     await registry.deleteAgent('aria');
     await registry.deleteAgentAvatar('recita');
+    await registry.deleteAgentAvatar('muse');
     await restart();
     expect(await registry.getAgent('aria')).toBeNull();
     expect(await registry.readAgentAvatar('recita')).toBeNull();
+    expect(await registry.readAgentAvatar('muse')).toBeNull();
     const custom = Buffer.from('custom-image');
+    await registry.saveAgentAvatar('xyra', custom.toString('base64'), 'image/jpeg');
     await registry.saveAgentAvatar('recita', custom.toString('base64'), 'image/png');
     await restart();
     expect((await registry.readAgentAvatar('recita'))?.data).toEqual(custom);
+    expect((await registry.readAgentAvatar('xyra'))?.data).toEqual(custom);
     rmSync(join(home, 'agents', 'recita', 'Library', 'avatar.png'));
     await restart();
-    expect((await registry.readAgentAvatar('recita'))?.mimeType).toBe('image/jpeg');
+    expect(await registry.readAgentAvatar('recita')).toBeNull();
+    expect((await registry.getAgent('recita'))?.avatar).toBe('avatar.png');
     expect(existsSync(join(home, 'agents', 'recita', '.avatar-removed'))).toBe(false);
+  });
+
+  it('shows a default on untouched legacy Muse scaffolds without rewriting them', async () => {
+    await registry.listAgents();
+    const dir = join(home, 'agents', 'muse');
+    const file = join(dir, 'config.toml');
+    const original = readFileSync(file, 'utf8').replace(/^avatar = .*\n/m, '');
+    writeFileSync(file, original);
+    const seeded = new Date(Date.now() - 60000);
+    utimesSync(file, seeded, seeded);
+    await restart();
+    expect((await registry.readAgentAvatar('muse'))?.mimeType).toBe('image/webp');
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    writeFileSync(join(dir, '.avatar-removed'), 'removed');
+    await restart();
+    expect(await registry.readAgentAvatar('muse')).toBeNull();
+  });
+
+  it('leaves a blank avatar on existing agents, including Muse on installations that did not record deletion', async () => {
+    await registry.listAgents();
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      const config = join(home, 'agents', slug, 'config.toml');
+      writeFileSync(config, readFileSync(config, 'utf8').replace(/^avatar = .*\n/m, ''));
+    }
+    await restart();
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      expect((await registry.getAgent(slug))?.avatar).toBeUndefined();
+      expect(await registry.readAgentAvatar(slug)).toBeNull();
+    }
   });
 
   it('preserves an existing user agent using a new built-in slug and user ordering', async () => {
