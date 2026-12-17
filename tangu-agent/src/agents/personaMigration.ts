@@ -7,11 +7,11 @@ import { agentsDir } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { validInPlace, protectedPersonas, validPersonalId, type PersonalChoice, type PersonaPlan } from '../contracts/personaMigration.js';
 import { atomicWriteText, writeBuiltinBaseline } from './builtinBaseline.js';
-import { builtinAgentAvatar } from './builtinAvatars.js';
+import { BUILTIN_AVATAR_FILENAME } from './builtinAvatars.js';
 import { builtinAgentDef, getAgent, invalidateAgentCache, listAgents, withAgentLock } from './agentRegistry.js';
 import { busyPersonaSlugs, prepareReferenceMove, captureReferences, type ReferenceScope } from './agentRename.js';
 
-import { exists, identity } from './personaIdentity.js';
+import { exists, identity, personaPortrait } from './personaIdentity.js';
 import { pendingPlan, publishFolders, journalPath, scheduleFile, linkedFiles } from './personaJournal.js';
 import { inspectCloud, personaCloudHolds, stageCloud } from './personaCloud.js';
 import { inspectStandIns, stageStandIns, stageChannelPins, type StandInMove } from './personaStandIns.js';
@@ -130,6 +130,10 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
   // directory or copy a live database, schedule, plugin or stand-in to a new ID.
   const stat = await fs.stat(src,{bigint:true});
   await atomicWriteText(path.join(work,slug+'-identity'),[stat.dev,stat.ino,stat.birthtimeNs].join(':'));
+  const portrait = await personaPortrait(a);
+  if (a.avatar !== BUILTIN_AVATAR_FILENAME && await exists(path.join(src,'Library',BUILTIN_AVATAR_FILENAME))) {
+    throw new Error('Portrait filename occupied');
+  }
   if (item.inPlace) {
     await fs.mkdir(backup);
     await fs.mkdir(fresh);
@@ -138,12 +142,9 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
     }
     const lib = path.join(src,'Library');
     await exists(lib);
-    if (a.avatar) {
+    if (a.avatar && !portrait?.virtual) {
       const filename = path.basename(a.avatar);
       await copyTree(path.join(lib,filename),path.join(backup,filename),()=>true);
-    }
-    if (builtinAgentAvatar(slug) && path.basename(a.avatar || '') !== 'avatar.jpg' && await exists(path.join(lib,'avatar.jpg'))) {
-      throw new Error('Portrait filename occupied');
     }
     await stageIdentity(slug,meta,fresh);
     return;
@@ -152,6 +153,11 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
   const custom: Record<string,unknown> = { ...meta, name: a.name === a.nameEn ? item.nameEn : item.name, name_zh: item.name, name_en: item.nameEn, created_by:'user' };
   // Keep the original directory (and thus its Super Agent identity) with the
   // personal copy. The stock folder gets only the selected categories.
+  // A personal copy has a new slug and cannot resolve the old virtual reference.
+  if (portrait?.virtual) {
+    await fs.writeFile(path.join(work,slug+'-personal.webp'),portrait.bytes,{flag:'wx'});
+    custom.avatar = BUILTIN_AVATAR_FILENAME;
+  }
   if (a.shareDefaultMemory) custom.share_default_memory = false;
   if (agentSlugLocalOnly(slug)) delete custom.cloud_sync;
   await atomicWriteText(path.join(work,slug+'-personal.toml'), stringify(custom));
@@ -203,12 +209,10 @@ async function stageIdentity(slug: string, meta: Record<string,unknown>, fresh: 
   const stock = builtinAgentDef(slug)!;
   const lib = path.join(fresh,'Library');
   await fs.mkdir(lib,{recursive:true});
-  const portrait = builtinAgentAvatar(slug);
-  if (portrait) await fs.writeFile(path.join(lib,'avatar.jpg'),portrait.data,{flag:'wx'});
   for (const key of ['name_zh','name_en','name_pref','avatar']) delete meta[key];
   Object.assign(meta,{name:stock.name, name_zh:stock.nameZh || '',name_en:stock.nameEn || stock.name,
     description:stock.description, developer_instructions:stock.systemPrompt, version:stock.version,created_by:stock.createdBy});
-  if (portrait) meta.avatar='avatar.jpg';
+  if (stock.avatar) meta.avatar=stock.avatar;
   await atomicWriteText(path.join(fresh,'config.toml'),stringify(meta));
   await atomicWriteText(path.join(fresh,'SOUL.md'),stock.soul || '');
   const entry = (text: string) => ({text,version:stock.version});
@@ -238,7 +242,7 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
       throw new Error('Shared memory is still in use');
     }
     const pending = await pendingPlan();
-    const journalFile = journalPath(items.some(i => i.inPlace));
+    let journalFile = pending?.file ?? journalPath(items.some(i => i.inPlace));
     const children: Record<string, StandInMove[]> = pending?.children ?? {};
     if (!pending) for (const item of items) children[item.slug] = await inspectStandIns(item.slug);
     const keys = [...new Set([...items.flatMap(a => [a.slug,a.id]).sort(),
@@ -271,6 +275,8 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
           const journal = {dir,scopes,children,plan:{...plan,items,resume:true}};
           const staged = path.join(work,'plan.json');
           await atomicWriteText(staged,JSON.stringify(journal));
+          // Older engines would publish the personal config without its photo.
+          if ((await fs.readdir(work)).some(file => file.endsWith('-personal.webp'))) journalFile = journalPath(false, true);
           await fs.link(staged,journalFile);
         } catch (e) {
           await fs.rm(work,{force:true,recursive:true});
