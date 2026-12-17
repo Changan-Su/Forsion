@@ -3,9 +3,15 @@ import { state, statePath, usage, type State } from './superAgent.js';
 import { loadSpecialAgentsConfig } from './specialAgentsConfig.js';
 
 type Receipt = { prompt_tokens?: number; completion_tokens?: number; cached_tokens?: number };
-export function settle(s: State, id: string, u?: Receipt) {
+export function settle(s: State, id: string, u?: Receipt, failed = false) {
   const row = s.charges.find((c) => c.id === id && c.pending);
-  if (!row || !u?.prompt_tokens) return;
+  if (!row) return;
+  row.elapsedMs ??= Math.max(0, Date.now() - row.at);
+  if (!u?.prompt_tokens) {
+    if (failed) row.failedWithoutUsage = true;
+    return;
+  }
+  delete row.failedWithoutUsage;
   row.pending = false;
   row.gross = u.prompt_tokens;
   row.output = Math.max(0, u.completion_tokens || 0);
@@ -94,5 +100,5 @@ export async function meterMuse(model: string, estimate: number, phase: string, 
   }, file);
   if (!id) throw new Error('Muse background budget or permission unavailable');
   const key = id;
-  return { id: key, finish: (u?: Receipt) => state((s) => settle(s, key, u), file) };
+  return { id: key, finish: (u?: Receipt, failed = false) => state((s) => settle(s, key, u, failed), file) };
 }

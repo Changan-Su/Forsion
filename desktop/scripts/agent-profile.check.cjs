@@ -78,7 +78,8 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
-  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,gross:0,cached:0,projected:0,left:999180,status:'hold',wake:Date.now()+1800000}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
+  let failExpiryOnce = false
+  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,unconfirmed:820,gross:0,cached:0,projected:0,left:999180,status:'hold',wake:Date.now()+1800000}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,reservation:'failed',expiresAt:Date.now()+18000000,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:820}
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
     if (p === '/agent/special/super' && url.searchParams.get('flags')==='1')
@@ -88,6 +89,18 @@ async function run() {
       const row = autonomy.overview.agents[0]
       if (patch?.enabled) row.wake = Date.now() + 1600
       if (Date.now() >= row.wake) row.status = 'idle'
+      if (autonomy.refreshAt && Date.now() >= autonomy.refreshAt) {
+        if (failExpiryOnce) {
+          failExpiryOnce = false
+          return { __code: 500, body: { detail: 'temporary failure' } }
+        }
+        delete autonomy.refreshAt
+        delete autonomy.skip
+        autonomy.ledger = []
+        autonomy.spent = 0
+        autonomy.overview.remaining = 1000000
+        Object.assign(row, { left: 1000000, pending: 0, unconfirmed: 0 })
+      }
       return Object.assign(autonomy, patch)
     }
     const catalogAgent = url.searchParams.get('agentSlug')
@@ -300,7 +313,7 @@ async function run() {
     const dashboard=compact.locator('.super-overview')
     await dashboard.locator('summary').click()
     await dashboard.locator('button:enabled').waitFor()
-    assert.match(await dashboard.innerText(),/820/)
+    assert.match(await dashboard.innerText(),/820.*待核对|820.*await confirmation/)
     await dashboard.scrollIntoViewIfNeeded()
     await win.screenshot({path:path.join(home,'overview.png')})
     await dashboard.locator('summary').click()
@@ -315,8 +328,23 @@ async function run() {
     await compact.getByText(/近期后台用量|Recent background usage/).first().click()
     await compact.getByText(/登录或权限异常|Authorization failed/).first().waitFor({timeout:6000})
     const holdReceipt=compact.locator('.super-entry').filter({hasText:/登录或权限异常|Authorization failed/}).first()
-    assert.match(await holdReceipt.innerText(),/预留中或待核对|Reserved or unconfirmed/)
+    assert.match(await holdReceipt.innerText(),/请求失败，用量未知|Request failed/)
+    assert.match(await holdReceipt.innerText(),/移出本窗口|leaves this window/)
+    assert.doesNotMatch(await holdReceipt.innerText(),/输入 820|Input 820/)
+    await holdReceipt.scrollIntoViewIfNeeded()
     await win.screenshot({path:path.join(home,'provider-hold.png')})
+    failExpiryOnce = true
+    autonomy.refreshAt = Date.now() + 1800
+    autonomy.skip = 'budget'
+    const activity = holdReceipt.locator('xpath=ancestor::details[2]')
+    await activity.locator('button').first().click()
+    await compact.getByText(/后台额度不足|Waiting for background allowance/).waitFor({timeout:3000})
+    const stale = compact.getByText(/刷新失败，暂时显示|Refresh failed. Showing/)
+    await stale.waitFor({timeout:6000})
+    assert.match(await holdReceipt.innerText(), /820/)
+    await holdReceipt.waitFor({state:'detached',timeout:8000})
+    assert.equal(await stale.count(), 0)
+    assert.equal(await compact.getByText(/后台额度不足|Waiting for background allowance/).count(),0)
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
     await superMark.waitFor({state:'detached',timeout:6000})

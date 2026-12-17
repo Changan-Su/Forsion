@@ -155,7 +155,7 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
         if (!res.usage?.prompt_tokens && cycle === c) clearMuseCache(); // 没拿到输入用量时本轮不再续，避免重复产生不可核算的开销
       } catch (e) {
         const partial = (e as LlmError)?.partialUsage;
-        meter.finish(partial);
+        meter.finish(partial, true);
         assess(partial);
         if (partial?.prompt_tokens || partial?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, partial, { runId, model, superReceipt:meter.id });
         if (!partial?.prompt_tokens && cycle === c) clearMuseCache();

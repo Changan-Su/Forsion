@@ -1,3 +1,4 @@
+import { settle } from './superBudget.js';
 import { prepareHomeTurn, publishHomeTurn, homeInstruction, boardInstruction } from './homeMaintenance.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
 import { statSync } from 'node:fs';
@@ -24,6 +25,7 @@ import {
   coolChannel,
   logFailure,
   naturalPlan,
+  requestGuardMs,
   digest,
   state,
   valid,
@@ -518,7 +520,7 @@ export async function runSuper(
         if (
           !check() ||
           (cur.cooldowns?.[bucket] ?? 0) > now ||
-          naturalPlan(cur, group, now - 90000).occupied ||
+          naturalPlan(cur, group, now - requestGuardMs).occupied ||
           (repeat && (cur.minds[slug]?.goal?.id !== goal?.id || (repeatAt(cur, slug) ?? Infinity) > now)) ||
           !choose(cur, names, now, projectEvents(cur, names, vault, Date.now(), true)).some(
             (row) => row.slug === slug && row.lane === lane,
@@ -558,12 +560,11 @@ export async function runSuper(
                     ? 'feed'
                     : lane;
         }
-        const m = cur.minds[slug];
-        if (m) {
-          m.skip = id ? undefined : 'budget';
-          delete m.holdUntil;
-          delete m.retryAfter;
-        }
+        const m = (cur.minds[slug] ??= mind(cur, slug));
+        m.skip = id ? undefined : 'budget';
+        m.denied = id ? undefined : { lane, estimate };
+        delete m.holdUntil;
+        delete m.retryAfter;
         if (reading && id && m?.goal?.id === reading.id) {
           m.goal.phase = 'reading';
           m.goal.checkedAt = now;
@@ -731,13 +732,7 @@ export async function runSuper(
             state((cur) => {
               const row = cur.charges.find((c) => c.id === id);
               const hold = logFailure(row, error, Date.now() - now);
-              if (row && partial?.prompt_tokens) {
-                row.pending = false;
-                row.gross = partial.prompt_tokens;
-                row.cached = partial.cached_tokens || 0;
-                row.output = partial.completion_tokens || 0;
-                row.tokens = Math.max(0, row.gross - (row.cached || 0)) + (row.output || 0);
-              }
+              if (row) settle(cur, row.id, partial, true);
               const m = cur.minds[slug];
               if (hold && m && cur.identities?.[slug] === s.identities?.[slug]) {
                 m.skip = hold;
@@ -801,14 +796,7 @@ export async function runSuper(
       state((cur) => {
         const charge = cur.charges.find((c) => c.id === id);
         if (!charge) return;
-        if (u?.prompt_tokens) {
-          charge.pending = false;
-          charge.elapsedMs = Date.now() - now;
-          charge.cached = u.cached_tokens || 0;
-          charge.output = u.completion_tokens || 0;
-          charge.gross = u.prompt_tokens;
-          charge.tokens = Math.max(0, u.prompt_tokens - (u.cached_tokens || 0)) + (u.completion_tokens || 0);
-        }
+        settle(cur, charge.id, u);
         if (
           !check() ||
           (slug === 'muse' && !loadSpecialAgentsConfig().muse.enabled) ||

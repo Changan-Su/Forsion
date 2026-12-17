@@ -63,6 +63,7 @@ export interface Mind {
   candidate?: { interest: string; evidence: string };
   holdUntil?: number;
   skip?: string;
+  denied?: { lane: Lane; estimate: number };
   retryAfter?: number;
   next: number;
   last: number;
@@ -82,6 +83,7 @@ interface Charge {
   output?: number;
   model?: string;
   pending?: boolean;
+  failedWithoutUsage?: boolean;
   failure?: 'quota' | 'auth' | 'rate';
   group?: string;
   elapsedMs?: number;
@@ -197,6 +199,10 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
   }
   if (!value.reading || !value.share || value.discover) value.shareFindings = false;
   const m = s.minds[slug];
+  const previous = s.profiles[slug];
+  if (m && previous && (Object.keys(value) as (keyof Preferences)[]).some(
+    key => key !== 'cap' && previous[key] !== value[key],
+  )) delete m.denied;
   if (
     m &&
     (!value.enabled ||
@@ -341,20 +347,23 @@ export function digest(s: State, names: string[], now: number) {
   );
   if (retry) return s.entries.filter((e) => e.from === retry.from && e.notify === 'claimed' && e.batch === retry.batch);
   const sent = s.entries.filter((e) => e.delivered && e.delivered > now - 86400000);
+  // Pick the sender only after excluding already delivered notifications.
+  // Keep same-batch deduplication local to that sender.
+  const keyOf = (e: Entry) => e.event || e.source || e.text.trim();
+  const seen = new Set(sent.map(keyOf));
   const pending = s.entries.filter(
-    (e) => e.notify === 'pending' && names.includes(e.from) && s.profiles[e.from]?.enabled,
+    (e) => e.notify === 'pending' && names.includes(e.from) && s.profiles[e.from]?.enabled && !seen.has(keyOf(e)),
   );
   const first =
     pending.find((e) => e.kind === 'dm' && /[?？]$/.test(e.text) && !sent.some((x) => x.delivered! > now - 3600000)) ??
     pending.find((e) => now - e.at >= 86400000 && !sent.some((x) => x.from === e.from));
   if (!first) return [];
-  const unseen = new Set(sent.map((e) => e.event || e.source || e.text.trim()));
   return pending
     .filter((e) => {
       if (e.from !== first.from) return false;
-      const key = e.event || e.source || e.text.trim();
-      if (unseen.has(key)) return false;
-      unseen.add(key);
+      const key = keyOf(e);
+      if (seen.has(key)) return false;
+      seen.add(key);
       return true;
     })
     .slice(0, 6);
@@ -406,7 +415,16 @@ type WindowConfig = {
 export function portableProfile(p: Preferences) {
   return { version: 1, enabled: false, pace: p.pace, autonomy: p.autonomy, freezeGrowth: p.freezeGrowth, cap: p.cap };
 }
-export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0) {
+// The scheduler's 90s in-flight guard is not a billing timeout. Missing
+// receipts still count against all limits until settled or outside the window.
+export const requestGuardMs = 90000;
+function reservation(c: Charge, now: number) {
+  if (!c.pending) return;
+  if (c.failedWithoutUsage || c.failure) return 'failed';
+  if (c.elapsedMs !== undefined || c.at + requestGuardMs <= now) return 'unknown';
+  return 'active';
+}
+export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0, legacyGross = 0, activeSlugs?: string[]) {
   const windowMs = cfg.tokenBudgetWindowHours * 3600000;
   const rows = s.charges.filter((c) => c.at >= now - windowMs && c.at <= now);
   const total = cfg.maxTokensPerWindow;
@@ -431,11 +449,19 @@ export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0) {
     const projected = Math.round(
       settled.filter((r) => r.at >= now - 3600000).reduce((v, r) => v + r.tokens, 0) * cfg.tokenBudgetWindowHours,
     );
-    const recent = mine.find((r) => r.pending && !r.failure && r.at > now - 90000);
+    const active = mine.filter((r) => reservation(r, now) === 'active');
+    const recent = active.at(-1);
+    const unconfirmed = pending - active.reduce((sum, r) => sum + r.tokens, 0);
     const enabled = slug === 'muse' ? cfg.enabled : p?.enabled;
     const due = repeatAt(s, slug);
     const next = m.continuation ? 0 : Math.max(m.last + 900000, m.next);
     const blocked = m.goal?.phase === 'blocked' || m.goal?.phase === 'paused';
+    // Re-evaluate the last estimate without reserving or waking an agent.
+    const denied = m.skip === 'budget' && m.denied;
+    const limited = denied && !fitsBudget(
+      s, slug, denied.lane, now - windowMs, total, { billable: legacy, gross: legacyGross },
+      denied.estimate, activeSlugs,
+    );
     const status = !enabled
       ? 'off'
       : recent
@@ -444,7 +470,7 @@ export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0) {
           ? 'quiet'
           : (m.holdUntil || 0) > now
             ? 'hold'
-            : left === 0 || m.skip === 'budget'
+            : left === 0 || limited
               ? 'limit'
               : m.skip === 'route'
                 ? 'route'
@@ -459,7 +485,7 @@ export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0) {
                         : 'idle';
     const wake =
       status === 'quiet' ? open.getTime() : status === 'hold' ? m.holdUntil : status === 'waiting' ? next : undefined;
-    return { slug, used, pending, left, cached, gross, projected, status, wake, due, lane: recent?.lane };
+    return { slug, used, pending, unconfirmed, left, cached, gross, projected, status, wake, due, lane: recent?.lane };
   });
   return { agents, remaining, legacy };
 }
@@ -510,21 +536,36 @@ export async function withChannelHolds(
   return { ...s, minds };
 }
 
-export function snapshot(slug: string, muse: WindowConfig, before?: string, legacy: number | null = 0, s = state()) {
+export function snapshot(slug: string, muse: WindowConfig, before?: string, legacy: number | null = 0, s = state(), legacyGross = 0, activeSlugs?: string[]) {
   if (!valid(slug)) throw Error('Invalid agent');
-  const since = Date.now() - muse.tokenBudgetWindowHours * 3600000;
+  const now = Date.now();
+  const windowMs = muse.tokenBudgetWindowHours * 3600000;
+  const since = now - windowMs;
+  const summary = legacy === null ? undefined : overview(s, muse, now, legacy, legacyGross, activeSlugs);
+  const current = mind(s, slug);
+  // A skipped attempt is historical. Only a current cap can prove depletion.
+  const skip = current.skip === 'budget'
+    ? (summary?.agents.find(a => a.slug === slug)?.status === 'limit' ? 'budget' : undefined)
+    : (current.holdUntil ?? Infinity) <= now ? undefined : current.skip;
+  let refreshAt = legacy && summary?.agents.some(a => a.status === 'limit') ? now + 60000 : Infinity;
+  for (const c of s.charges) {
+    if (c.at < since || c.at > now) continue;
+    refreshAt = Math.min(refreshAt, c.at + windowMs + 1);
+    if (reservation(c, now) === 'active') refreshAt = Math.min(refreshAt, c.at + requestGuardMs);
+  }
   return {
     ...defaults,
     ...s.profiles[slug],
     ...(slug === 'muse' ? { enabled: muse.enabled, model: muse.modelId } : {}),
-    overview: legacy === null ? undefined : overview(s, muse, Date.now(), legacy),
+    overview: summary,
+    refreshAt: Number.isFinite(refreshAt) ? refreshAt : undefined,
     portable: portableProfile(s.profiles[slug] ?? defaults),
     total: muse.maxTokensPerWindow,
     hours: muse.tokenBudgetWindowHours,
     life: s.life,
     socialShare: s.social,
-    ...mind(s, slug),
-    skip: (s.minds[slug]?.holdUntil ?? Infinity) <= Date.now() ? undefined : s.minds[slug]?.skip,
+    ...current,
+    skip,
     ...activityPage(s, slug, before),
     milestones: s.entries
       .filter((e) => visible(e, slug) && (e.kind === 'post' || e.kind === 'journal' || e.kind === 'dispatched'))
@@ -557,11 +598,12 @@ export function snapshot(slug: string, muse: WindowConfig, before?: string, lega
     rooms: roomsFor(s, slug),
     blocked: s.blocks?.[slug],
     ledger: s.charges
-      .filter((c) => c.slug === slug && c.at >= since)
+      .filter((c) => c.slug === slug && c.at >= since && c.at <= now)
       .slice(-100)
-      .reverse(),
+      .reverse()
+      .map(c => ({ ...c, reservation: reservation(c, now), expiresAt: c.pending ? c.at + windowMs + 1 : undefined })),
     allocation: usage(s, since),
-    spent: s.charges.filter((c) => c.slug === slug && c.at > since).reduce((a, c) => a + c.tokens, 0),
+    spent: s.charges.filter((c) => c.slug === slug && c.at >= since && c.at <= now).reduce((a, c) => a + c.tokens, 0),
   };
 }
 export function choose(s: State, active: string[], now: number, events = new Map<string, string>()) {
@@ -663,6 +705,23 @@ export function reserve(
   active: string[] = Object.keys(s.profiles),
 ) {
   s.charges = s.charges.filter((c) => c.at >= now - 31 * 86400000);
+  if (!fitsBudget(s, slug, lane, since, total, muse, estimate, active)) return;
+  const p = s.profiles[slug];
+  const id = randomUUID();
+  s.charges.push({ id, at: now, slug, lane, tokens: estimate, gross: estimate });
+  s.minds[slug] = { ...mind(s, slug), last: now, next: now + p.pace * 60000 };
+  return id;
+}
+function fitsBudget(
+  s: State,
+  slug: string,
+  lane: Lane,
+  since: number,
+  total: number,
+  muse: { billable: number; gross: number },
+  estimate: number,
+  active: string[] = Object.keys(s.profiles),
+) {
   const p = s.profiles[slug],
     u = usage(s, since);
   const personal =
@@ -678,7 +737,7 @@ export function reserve(
         muse.gross + u.gross + estimate > total * 6 ||
         u[lane] + (lane === 'work' ? muse.billable : 0) + estimate > (total * share) / 100))
   )
-    return;
+    return false;
   if (total && lane === 'life') {
     // Half of the life pool is protected. Recompute under the same lock as
     // admission, so toggling an agent cannot replenish its rolling allowance.
@@ -686,7 +745,7 @@ export function reserve(
       const profile = s.profiles[name];
       return profile?.enabled && profile.autonomy !== 'work';
     });
-    if (!members.includes(slug)) return;
+    if (!members.includes(slug)) return false;
     const pool = Math.floor((total * s.life) / 100);
     const floor = Math.floor(pool / (2 * members.length));
     const life = new Map<string, number>();
@@ -703,12 +762,9 @@ export function reserve(
       const room = cap ? cap - (used.get(name) ?? 0) : floor;
       protectedForOthers += Math.max(0, Math.min(room, floor - (life.get(name) ?? 0)));
     }
-    if (u.life + estimate + protectedForOthers > pool) return;
+    if (u.life + estimate + protectedForOthers > pool) return false;
   }
-  const id = randomUUID();
-  s.charges.push({ id, at: now, slug, lane, tokens: estimate, gross: estimate });
-  s.minds[slug] = { ...mind(s, slug), last: now, next: now + p.pace * 60000 };
-  return id;
+  return true;
 }
 export function record(s: State, slug: string, peers: string[], reply: any, now: number, lane: Lane = 'life') {
   const p = s.profiles[slug],

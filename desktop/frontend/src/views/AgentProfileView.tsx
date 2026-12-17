@@ -796,8 +796,9 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   const hostedDefault = useApp(s => s.modelsResp?.backgroundModelId)
   const [busy, lock] = useState(false)
   const generation = useRef(0)
-  const deadline = data?.overview?.agents.reduce((first, row) =>
-    row.status === 'hold' && row.wake ? Math.min(first, row.wake) : first, Infinity)
+  const [retryAt, retry] = useState<number>()
+  const deadline = retryAt ?? data?.overview?.agents.reduce((first, row) =>
+    row.status === 'hold' && row.wake ? Math.min(first, row.wake) : first, data.refreshAt ?? Infinity) ?? data?.refreshAt
   // Only refresh the status fields at expiry. Preserve paginated history and
   // avoid polling or overwriting a newer setting while a save is in flight.
   useEffect(() => {
@@ -805,16 +806,20 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
     const timer = window.setTimeout(() => {
       const id = generation.current
       void superSettings(target, slug).then(latest => {
-        if (id === generation.current) set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip })
+        if (id !== generation.current) return
+        retry(undefined)
+        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip,
+          refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => {
-        if (id === generation.current) set(prev => prev && { ...prev, overview: undefined, skip: undefined })
+        if (id === generation.current) retry(Date.now() + (retryAt ? 30000 : 3000))
       })
-    }, Math.max(0, deadline - Date.now()) + 100)
+    }, Math.min(2147483647, Math.max(0, deadline - Date.now()) + 100))
     return () => window.clearTimeout(timer)
-  }, [busy, deadline, slug, target])
+  }, [busy, deadline, retryAt, slug, target])
   const [error, fail] = useState(false)
   useEffect(() => {
     const id = ++generation.current
+    retry(undefined)
     superSettings(target, slug)
       .then((v) => {
         if (id === generation.current) { set(v); fail(false) }
@@ -831,6 +836,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
     try {
       const result = await superSettings(target, slug, patch, approve, command, before)
       if (id !== generation.current) return
+      retry(undefined)
       set(before && data ? {...result, entries:[...data.entries,...result.entries]} : result)
       fail(false)
     } catch {
@@ -882,6 +888,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   return (
     <ProfileGroup title="Super Agent" hint={t('super.hint')}>
       {toggle('enabled')}
+      {retryAt && <p role="status">{t('super.staleUsage')}</p>}
       {data.overview && <details className="super-study super-overview" onToggle={e=>{if(e.currentTarget.open) void save()}}>
         <summary>{t('super.overview',{hours:data.hours})}</summary>
         <p>{t('super.pool',{value:data.overview.remaining===null?'∞':number(data.overview.remaining)})}</p>
@@ -891,6 +898,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           {row.wake && <div>{t('super.check',{at:formatDateTime(row.wake)})}</div>}
           {row.due && <div>{t('super.revisit',{at:formatDateTime(row.due)})}</div>}
           <div>{t('super.tally',{used:number(row.used),pending:number(row.pending),left:row.left===null?'∞':number(row.left)})}</div>
+          {!!row.unconfirmed && <div>{t('super.unconfirmed',{tokens:number(row.unconfirmed)})}</div>}
           <small>{t('super.estimate',{cached:number(row.cached),gross:number(row.gross),projected:number(row.projected)})}</small>
         </article>)}
         <small>{t('super.formula')}</small>
@@ -1065,7 +1073,12 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           <summary>{t('super.ledger')}</summary>
           {data.ledger?.map(c=><article key={c.id} className="super-entry">
             <small>{formatDateTime(c.at)} · {c.model} · {t(`super.lane.${c.lane}`)}</small>
-            <p>{t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})} {c.pending&&t('super.pending')} {c.failure&&t(`super.failure.${c.failure}`)}</p>
+            <p>{c.pending
+              ? t(`super.reservation.${c.reservation ?? 'unknown'}`, {tokens:number(c.tokens)})
+              : t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})}
+              {c.failure && <> · {t(`super.failure.${c.failure}`)}</>}
+            </p>
+            {c.pending && c.expiresAt && <small>{t('super.expires',{at:formatDateTime(c.expiresAt)})}</small>}
           </article>)}
         </details>
         {Object.entries(data.impressions).map(([peer, note]) => (
