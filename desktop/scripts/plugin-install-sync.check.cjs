@@ -111,11 +111,16 @@ async function marketInstall(mk, name) {
   await mk.fill('.mk-search input', name)
   const card = mk.locator('.mk-card', { has: mk.locator('.mk-card-title', { hasText: name }) })
   await card.waitFor({ timeout: 15000 })
+  const id = await card.getAttribute('data-list-id')
   const reinstall = await card.locator('.mk-list-installed').count()
   if (reinstall) await card.locator('.mk-card-title').click()
   const btn = reinstall ? mk.locator('.mk-detail-actions [data-market-install]') : card.locator('[data-market-install]')
   await btn.click()
-  await mk.waitForFunction(() => !!document.querySelector('.mk-list-installed, [data-market-install]:enabled:not([data-install-state])'), null, { timeout: 20000 })
+  await mk.waitForFunction(id => {
+    const row = document.querySelector(`[data-list-id="${id}"]`)
+    const button = document.querySelector(`[data-market-install="${id}"]`)
+    return !!row?.querySelector('.mk-list-installed') || (button && !button.disabled && !button.hasAttribute('data-install-state'))
+  }, id, { timeout: 20000 })
   if (reinstall) await mk.locator('.mk-detail-back').click()
 }
 async function marketUninstall(mk, name) {
@@ -126,7 +131,7 @@ async function marketUninstall(mk, name) {
   await uninstall.waitFor({ state: 'detached', timeout: 20000 })
   await mk.locator('.mk-detail-back').click()
 }
-const noticeText = (mk) => mk.locator('.mk-notice').innerText().catch(() => '')
+const noticeText = (mk) => mk.locator('[data-market-notice]').innerText({ timeout: 5000 })
 
 // 捆绑包:Forsion 插件目录里内嵌 tangu-plugins/<id>/ 引擎插件(宿主靠标志文件认,见 collectBundleInfo)。
 const bundlePlugin = (version, withEngine) => ({
