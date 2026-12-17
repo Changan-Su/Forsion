@@ -2,12 +2,14 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
-## 2.15.1 (2026-12-16)
+## 2.15.1 (2026-12-17)
 
-- **Appearance and onboarding** — New users start with Genesis 2.0. The first appearance upgrade applies Genesis 2.0 and the Fusang splash screen. During this one-time tour, you can restore your previous appearance and choose whether to update built-in Agent profiles.
-- **Navigation** — Home keeps its own slot. Tangu, Notes, Calendar, Luoshu and Penzor Cloud appear below it by default. Your custom order and folders are preserved.
-- **Home backgrounds** — Ink tide and Paper light adapt to light and dark themes. Adjust framing and fade without changing existing pages.
+- **Appearance and onboarding** — New users start with Genesis 2.0. The first appearance upgrade applies Genesis 2.0 and the Fusang splash screen. You can restore your previous look during the one-time tour. Four built-in Agents have new portraits. Custom portraits and explicit removals are preserved.
+- **Home and navigation** — Home keeps its own slot. Tangu, Notes, Calendar, Luoshu and Penzor Cloud appear below it by default. Your custom order and folders are preserved. New Today dashboards use Ink tide by default, with the background extending under the toolbar.
+- **Store and plugins** — The Store now lists each item once in a responsive two-column layout. Sort by popularity or update time, then install or manage items from their details. Desktop plugin add-ons are on by default unless you previously turned them off. Change this under Settings → Plugins → Installed plugins and restart to apply.
 - **Notes and Calendar** — Manage sharing and published sites in Notes and see all tasks in Calendar. Existing shortcuts open the corresponding pages. Press Enter to save a task and start typing the next one.
+- **Tangu and Luoshu** — Open local files directly from Tangu replies when the source is known. Visit a Luoshu profile to see the author’s work and discussions.
+- **Feedback and sync** — Paste or drag screenshots and logs into feedback. Send up to five attachments, including the diagnostic report. Sync errors clear automatically when the affected sync recovers.
 
 ## 2.15.0 (2026-12-15)
 
