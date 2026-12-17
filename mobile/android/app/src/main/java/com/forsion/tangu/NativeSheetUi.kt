@@ -316,7 +316,7 @@ private fun MenuRow(item: MenuItemSpec, onClick: () -> Unit, onTrailing: () -> U
         Column(Modifier.weight(1f)) {
             Text(item.label, color = tint, fontSize = 16.sp, fontWeight = if (item.checked) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (item.detail.isNotBlank()) {
-                Text(item.detail, Modifier.padding(top = 2.dp), color = colors.onSurfaceVariant.copy(alpha = if (enabled) 1f else .5f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(item.detail, Modifier.padding(top = 2.dp), color = if (enabled) colors.detailOn(fill) else colors.onSurfaceVariant.copy(alpha = .5f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         // springs in rather than blinking in: the checklist flips it under the finger
@@ -387,7 +387,7 @@ private fun SheetActions(cancel: String, confirm: String, danger: Boolean, onCan
             modifier = Modifier.heightIn(min = 48.dp).testTag("$tagPrefix.ok"),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (danger) colors.error else colors.primary,
-                contentColor = if (danger) Color.White else colors.onPrimary,
+                contentColor = if (danger) colors.onError else colors.onPrimary,
             ),
         ) { Text(confirm, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }

@@ -10,6 +10,16 @@ class ModelPickerPayloadTest {
       "theme":{"dark":false,"accent":"#4d8794"},
       "fields":[{"id":"model","label":"Model","value":"a","groups":[{"label":"Provider","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}]}]}]
     }""")
+    @Test fun acceptsLegacyAndFullPalette() {
+        assertNull(ModelPickerPayload.parse(fixture()).palette)
+        val theme = JSONObject("""{"dark":false,"background":"#FFF8F7F6","surface":"#FFFFFFFF","text":"#FF202124",
+            "muted":"#FF6E7076","border":"#1A000000","accent":"#FFFFFFFF","accentInk":"#FF466A50",
+            "onAccent":"#FF000000","danger":"#FFD04040"}""")
+        val parsed = ModelPickerPayload.parse(fixture().put("theme", theme)).palette!!
+        assertEquals(0xFF466A50.toInt(), parsed.accentInk)
+        assertEquals(0xFFF8F7F6.toInt(), parsed.background)
+    }
+
     @Test fun validatesSelectionsAgainstCallerCatalog() {
         val p = ModelPickerPayload.parse(fixture())
         assertEquals(mapOf("model" to "a"), p.initialValues())

@@ -78,7 +78,7 @@
 .agent-state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); }
 .agent-state i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-muted); }
 .agent-state.working { color: var(--accent-ink); }
-.agent-state.working i { background: var(--signal-mark); }
+.agent-state.working i { background: var(--accent-ink); }
 .profile-expand { flex-shrink: 0; align-self: flex-start; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; background: transparent; border: 0; border-radius: var(--radius-sm, 8px); color: var(--text-muted); cursor: pointer; }
 .profile-expand:hover { background: var(--overlay-medium); color: var(--text); }
 .agent-section-nav { --profile-nav-gap: 4px; --profile-nav-padding: 5px; position: relative; isolation: isolate; display: flex; gap: var(--profile-nav-gap); padding: var(--profile-nav-padding); background: var(--overlay-light); border-radius: var(--radius-md, 12px); min-width: 0; }

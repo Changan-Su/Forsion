@@ -12,7 +12,9 @@
 .act-list strong { flex: 1; font-size: var(--ui-font-title); }
 .act-list label { border-radius: var(--radius-sm); background: var(--bg-hover); padding: 8px; color: var(--text-muted); }
 .act-list input { width: 100%; min-width: 0; background: transparent; font: inherit; color: var(--text); border: none; }
-.act-list button:hover, .act-list button[aria-current], .act-list button[aria-pressed=true] { color: var(--text); background: var(--bg-hover); }
+.act-list button:hover { color: var(--text); background: var(--bg-hover); }
+.act-list button[aria-current], .act-list button[aria-pressed=true] { color: var(--text); background: var(--accent-tint); }
+.act-filters button[aria-pressed=true] { font-weight: 650; }
 .act-filters { flex-wrap: wrap; gap: 1px; }
 .act-filters button, .act-list time, .act-list .act-answer { font-size: var(--ui-font-meta); }
 .act-scroll { overflow: auto; min-height: 0; overscroll-behavior: contain; }

@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -26,12 +28,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.min
 
+/** Resolve against the painted surface, including the selection wash and older raw accents. */
+internal fun Color.contrastOn(surface: Color): Float {
+    val a = compositeOver(surface).luminance()
+    val b = surface.luminance()
+    return (maxOf(a, b) + .05f) / (minOf(a, b) + .05f)
+}
+
+internal fun Color.foreground(): Color = if (Color.White.contrastOn(this) >= Color.Black.contrastOn(this)) Color.White else Color.Black
+
+internal fun Color.readableOn(surface: Color, fallback: Color): Color = when {
+    contrastOn(surface) >= 4.5f -> this
+    fallback.contrastOn(surface) >= 4.5f -> fallback
+    else -> surface.foreground()
+}
+
+internal fun ColorScheme.detailOn(fill: Color): Color =
+    onSurfaceVariant.readableOn(fill.compositeOver(surface), onSurface)
+
 /** Shared look for native surfaces: colours come from the live web theme (see readNativeTheme in JS). */
 internal fun SheetTheme.colorScheme(): ColorScheme {
     val base = if (dark) darkColorScheme() else lightColorScheme()
     val surfaceColor = Color(surface)
+    val ink = Color(accentInk).readableOn(surfaceColor, Color(text))
     return base.copy(
-        primary = Color(accent), onPrimary = Color(onAccent),
+        primary = ink, onPrimary = ink.foreground(), onError = Color(danger).foreground(),
         background = Color(background), onBackground = Color(text),
         surface = surfaceColor, onSurface = Color(text), onSurfaceVariant = Color(muted),
         surfaceContainerLowest = surfaceColor, surfaceContainerLow = surfaceColor, surfaceContainer = surfaceColor,

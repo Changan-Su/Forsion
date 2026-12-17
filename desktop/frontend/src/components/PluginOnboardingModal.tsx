@@ -88,7 +88,7 @@ const RecommendRow: React.FC<{ rec: PluginOnboardingRecommend; preInstalled: boo
           {restart === 'running' ? t('market.backendRestarting') : t('market.restartBackend')}
         </button>
       ) : state === 'done' ? (
-        <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--ok, #3aa675)', whiteSpace: 'nowrap' }}>{t('plugin.onboarding.installed')}</span>
+        <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--green)', whiteSpace: 'nowrap' }}>{t('plugin.onboarding.installed')}</span>
       ) : state === 'missing' ? (
         <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', whiteSpace: 'nowrap' }}>{t('plugin.onboarding.notFound')}</span>
       ) : (
@@ -108,7 +108,7 @@ const ReqState: React.FC<{ result?: RequirementResult; checking?: boolean }> = (
   return (
     <span className="plugin-req-state" data-state={state} style={{
       display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--ui-font-caption, 11px)', whiteSpace: 'nowrap',
-      color: state === 'ok' ? 'var(--ok, #3aa675)' : state === 'unmet' ? 'var(--warn, #b8860b)' : 'var(--text-faint)',
+      color: state === 'ok' ? 'var(--green)' : state === 'unmet' ? 'var(--warning)' : 'var(--text-faint)',
     }}>
       {state === 'ok' ? <Check size={12} aria-hidden="true" /> : state === 'unmet' ? <CircleAlert size={12} aria-hidden="true" /> : <CircleHelp size={12} aria-hidden="true" />}
       {t(`plugin.onboarding.req.${state}`)}
@@ -252,7 +252,7 @@ const Card: React.FC<{ plugin: AmadeusPlugin }> = ({ plugin: p }) => {
               </div>
             </div>
           )}
-          <div className="plugin-onboarding-summary" data-ready={allOk ? '1' : '0'} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: allOk ? 'var(--ok, #3aa675)' : 'var(--text-faint)' }}>
+          <div className="plugin-onboarding-summary" data-ready={allOk ? '1' : '0'} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: allOk ? 'var(--green)' : 'var(--text-faint)' }}>
             {allOk ? t('plugin.onboarding.allReady')
               : unmetCount === 0 && !checking ? t('plugin.onboarding.someUnknown', { n: unknownCount })
                 : t('plugin.onboarding.laterHint')}

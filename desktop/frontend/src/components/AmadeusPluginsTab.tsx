@@ -310,7 +310,7 @@ const RunBadge: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   const disabledIds = usePluginStore((s) => s.disabledIds)
   const error = usePluginStore((s) => s.lastSetupError[p.id])
   const hidden = useHiddenSpacesOf(p.id)
-  const warn = { ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }
+  const warn = { ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }
   if (hidden.length) return <span data-plugin-space-hidden style={warn} title={hidden.map((h) => `${hiddenSpaceName(h, locale)}: ${hiddenSpaceReason(t, p.id, h)}`).join('\n')}>{t('plugins.spaceHidden.badge')}</span>
   if (p.blocked || activeIds.includes(p.id) || !pluginWanted(p, disabledIds)) return null
   const unmet = unmetPluginDeps(p, { plugins, activeIds, disabledIds })
@@ -334,7 +334,7 @@ export const HostAccess: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   const card = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--ui-font-meta, 12px)' } as const
   return (
     <div data-plugin-host-access style={{ display: 'contents' }}>
-      {external && <div className="plugin-card" data-plugin-engine-needs-managed style={{ ...card, color: 'var(--warn, #b8860b)' }}>{t('settings.amadeusPlugins.engineNeedsManaged')}</div>}
+      {external && <div className="plugin-card" data-plugin-engine-needs-managed style={{ ...card, color: 'var(--warning)' }}>{t('settings.amadeusPlugins.engineNeedsManaged')}</div>}
       {!!notices?.length && (
         <div className="plugin-card" style={card} data-plugin-host-legacy>
           {notices.map(row => <div key={row.operation} data-host-operation={row.operation}>{legacyNotice(row)}</div>)}
@@ -411,7 +411,7 @@ export const RequiredPlugins: React.FC<{ p: AmadeusPlugin; store?: RequiredPlugi
             {depName(d, plugins, locale)}
             {d.minVersion && <span style={{ color: 'var(--text-faint)' }}> ≥ {d.minVersion}</span>}
           </div>
-          <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: u ? 'var(--warn, #b8860b)' : 'var(--text-faint)' }}>
+          <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: u ? 'var(--warning)' : 'var(--text-faint)' }}>
             {!u ? t('settings.amadeusPlugins.dep.ok')
               : u.reason === 'version' ? t('settings.amadeusPlugins.dep.version', { min: d.minVersion ?? '', have: u.have ?? '' })
               : t(`settings.amadeusPlugins.dep.${u.reason}`)}
@@ -621,7 +621,7 @@ export const InternalsBadge: React.FC<{ t: (k: string) => string; p: AmadeusPlug
   if (!p.capabilities?.includes('internals')) return null
   const raw = p.capabilities.includes('internals-raw')
   return (
-    <span data-plugin-internals={raw ? 'raw' : 'read'} style={raw ? { ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' } : badge}>
+    <span data-plugin-internals={raw ? 'raw' : 'read'} style={raw ? { ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' } : badge}>
       {t(raw ? 'settings.amadeusPlugins.internalsRawBadge' : 'settings.amadeusPlugins.internalsBadge')}
     </span>
   )
@@ -681,7 +681,7 @@ const CompanionApp: React.FC<{ appId: string }> = ({ appId }) => {
   }
 
   const dot =
-    state === 'ok' ? 'var(--ok, #3aa675)' : state === 'missing' || state === 'failed' ? 'var(--warn, #b8860b)' : 'var(--text-faint)'
+    state === 'ok' ? 'var(--green)' : state === 'failed' ? 'var(--danger)' : state === 'missing' ? 'var(--warning)' : 'var(--text-faint)'
   const statusText =
     state === 'ok' ? t('settings.amadeusPlugins.depConnected', { v: info || '—' })
     : state === 'installing' ? t('settings.amadeusPlugins.depInstalling')
@@ -1038,10 +1038,10 @@ const PluginDetail: React.FC<{
             {p.dev && <DevBadge t={t} />}
             <InternalsBadge t={t} p={p} />
             {p.blocked && (
-              <span style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{blockedLabel(t, p)}</span>
+              <span style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{blockedLabel(t, p)}</span>
             )}
             {needsOnboarding(p) && (
-              <span data-onboarding-badge style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{t('plugin.onboarding.badge')}</span>
+              <span data-onboarding-badge style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{t('plugin.onboarding.badge')}</span>
             )}
             <RunBadge p={p} />
             <PluginAddonHeldBadge p={p} />
@@ -1118,7 +1118,7 @@ const PluginDetail: React.FC<{
         <div className="plugin-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--ui-font-meta, 12px)' }}>
           <div>{t('settings.amadeusPlugins.devHint')}</div>
           {p.devRoot && <div style={{ color: 'var(--text-faint)', fontSize: 'var(--ui-font-caption, 11px)' }}>{t('settings.amadeusPlugins.devProject', { path: p.devRoot })}</div>}
-          {p.shadowsInstalled && <div style={{ color: 'var(--warn, #b8860b)', fontSize: 'var(--ui-font-caption, 11px)' }}>{t('settings.amadeusPlugins.devShadows')}</div>}
+          {p.shadowsInstalled && <div style={{ color: 'var(--warning)', fontSize: 'var(--ui-font-caption, 11px)' }}>{t('settings.amadeusPlugins.devShadows')}</div>}
         </div>
       )}
       {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
@@ -1263,10 +1263,10 @@ export const AmadeusPluginsTab: React.FC<{
               {p.dev && <DevBadge t={t} />}
               <InternalsBadge t={t} p={p} />
               {p.blocked && (
-                <span style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{blockedLabel(t, p)}</span>
+                <span style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{blockedLabel(t, p)}</span>
               )}
               {needsOnboarding(p) && (
-                <span data-onboarding-badge style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{t('plugin.onboarding.badge')}</span>
+                <span data-onboarding-badge style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{t('plugin.onboarding.badge')}</span>
               )}
               <RunBadge p={p} />
               <PluginAddonHeldBadge p={p} />

@@ -111,7 +111,9 @@ const CSS = [
   )
   await page.evaluate(() => document.documentElement.setAttribute('data-mode', 'light'))
   await page.focus('#q')
-  const m = await page.evaluate(() => {
+  const m = await page.evaluate(async () => {
+    // Changing data-mode can start a swatch transition. Check the settled ring.
+    await Promise.all(document.querySelector('#sk').getAnimations().map(animation => animation.finished))
     const cs = (s) => getComputedStyle(document.querySelector(s))
     return {
       token: getComputedStyle(document.documentElement).getPropertyValue('--focus-ring').trim(),

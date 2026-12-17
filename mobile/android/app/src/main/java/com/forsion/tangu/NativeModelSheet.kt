@@ -29,9 +29,15 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit, onDone: (Map<String, String>) -> Unit) {
-    val accent = remember(payload.accent) { parseAccent(payload.accent, payload.dark) }
-    val scheme = if (payload.dark) darkColorScheme(primary = accent, surface = Color(0xff202423), background = Color(0xff171b1a), onSurface = Color(0xffecf1ee), surfaceContainerHighest = Color(0xff2c3330))
-    else lightColorScheme(primary = accent, surface = Color(0xfffcfdfb), background = Color(0xfff5f7f4), onSurface = Color(0xff202b26), surfaceContainerHighest = Color(0xffeef2ee))
+    val scheme = remember(payload.palette, payload.accent, payload.dark) {
+        payload.palette?.colorScheme() ?: run {
+            // Legacy WebViews send only mode and a CSS accent.
+            val base = if (payload.dark) darkColorScheme() else lightColorScheme()
+            val ink = parseAccent(payload.accent, payload.dark).readableOn(base.surface, base.onSurface)
+            base.copy(primary = ink, onPrimary = ink.foreground())
+        }
+    }
+    val accent = scheme.primary
     MaterialTheme(colorScheme = scheme) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         val scope = rememberCoroutineScope()
@@ -124,16 +130,18 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
 @Composable
 private fun ChoiceRow(option: PickerChoice, selected: Boolean, accent: Color, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val fill = if (selected) accent.copy(alpha = .10f) else Color.Transparent
+    val detail = colors.detailOn(fill)
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(14.dp))
-        .background(if (selected) accent.copy(alpha = .10f) else Color.Transparent)
+        .background(fill)
         .selectable(selected = selected, role = Role.RadioButton, onClick = onClick).padding(horizontal = 13.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(option.label, fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = colors.onSurface)
-            if (option.detail.isNotBlank()) Text(option.detail, Modifier.padding(top = 4.dp), fontSize = 12.sp, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (option.detail.isNotBlank()) Text(option.detail, Modifier.padding(top = 4.dp), fontSize = 12.sp, color = detail, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (option.badge.isNotBlank()) Text(option.badge, Modifier.padding(start = 8.dp, end = 12.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
+        if (option.badge.isNotBlank()) Text(option.badge, Modifier.padding(start = 8.dp, end = 12.dp), fontSize = 12.sp, color = detail)
         Box(Modifier.size(22.dp).clip(CircleShape).background(if (selected) accent else colors.onSurface.copy(alpha = .05f)), contentAlignment = Alignment.Center) {
-            if (selected) Text("✓", color = if (accent.luminanceApprox() > .5f) Color.Black else Color.White, fontSize = 13.sp)
+            if (selected) Text("✓", color = colors.onPrimary, fontSize = 13.sp)
         }
     }
 }
@@ -146,7 +154,6 @@ private fun FieldLink(label: String, value: String, onClick: () -> Unit) {
     }
 }
 
-private fun Color.luminanceApprox() = red * .2126f + green * .7152f + blue * .0722f
 private fun parseAccent(value: String, dark: Boolean): Color = try {
     val rgb = Regex("rgba?\\(\\s*(\\d+)[, ]+\\s*(\\d+)[, ]+\\s*(\\d+).*").matchEntire(value)
     if (rgb != null) Color(rgb.groupValues[1].toInt().coerceIn(0, 255), rgb.groupValues[2].toInt().coerceIn(0, 255), rgb.groupValues[3].toInt().coerceIn(0, 255))

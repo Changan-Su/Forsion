@@ -22,7 +22,8 @@ body:has([data-browser-mobile-chrome][data-mode='page']) .settings-page[data-nat
 .bmc-dock { touch-action: pan-y; position: absolute; bottom: calc(env(safe-area-inset-bottom) / var(--uiz, 1) + 8px); left: 50%; translate: -50% 0; width: min(500px, calc(100vw / var(--uiz, 1) - 16px)); padding: 4px; }
 .bmc-destination { display: flex; flex: 1 1 0; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 48px; padding: 4px 2px; border: 0; border-radius: var(--radius-pill); color: var(--text-muted); background: transparent; font-family: inherit; font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); cursor: pointer; }
 .bmc-destination > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.bmc-destination[aria-current] { background: var(--accent-light); color: var(--accent-ink); }
+.bmc-destination[aria-current] { background: var(--accent-tint); color: var(--text); font-weight: 600; }
+.bmc-destination[aria-current] svg, .bmc-sheet-grid [aria-pressed=true] svg { color: var(--accent-ink); }
 .bmc-destination-icon { position: relative; display: flex; }
 .bmc-badge { position: absolute; right: -4px; top: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-ink); }
 .bmc-badge[data-kind='attention'] { background: var(--warning); }
@@ -49,7 +50,7 @@ body:has([data-browser-mobile-chrome][data-mode='page']) .settings-page[data-nat
 .bmc-sheet-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
 .bmc-sheet-grid .bmc-sheet-row { flex-direction: column; text-align: center; gap: 6px; }
 .bmc-sheet-grid .bmc-sheet-row > svg:last-child:not(:first-child) { display: none; }
-.bmc-sheet-grid [aria-pressed='true'] { background: var(--accent-light); color: var(--accent-ink); }
+.bmc-sheet-grid [aria-pressed='true'] { background: var(--accent-tint); color: var(--text); font-weight: 600; }
 .bmc-sheet-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .bmc-sheet-submit { display: block; min-height: 36px; padding: 6px 16px; margin: 8px 0; border: 0; border-radius: var(--radius-sm); background: var(--action-fill); color: var(--on-action); font: inherit; cursor: pointer; }
 .bmc-sheet form > input { width: 100%; margin-top: 8px; }
@@ -77,7 +78,7 @@ body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-capsule::befo
 .bmc-track::before, .bmc-track::after {
   content: ''; position: absolute; inset-block: 0; left: 0;
   width: calc((100% + 2px) / var(--bmc-count) - 2px);
-  border-radius: var(--radius-pill); background: var(--accent-light);
+  border-radius: var(--radius-pill); background: var(--accent-tint);
   transform: translateX(calc((100% + 2px) * var(--bmc-head, var(--bmc-at))));
 }
 .bmc-track::before { opacity: 0; }

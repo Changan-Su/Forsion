@@ -941,7 +941,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </>}
         </div>}
       </details>}
-      {error && <p role="alert">{t('super.error')}</p>}
+      {error && <p className="agent-profile-error" role="alert">{t('super.error')}</p>}
       {data.enabled && (
         <>
           <ProfileModelField

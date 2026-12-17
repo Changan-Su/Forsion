@@ -4,9 +4,15 @@
   background: var(--bg);
   color: var(--text);
   border-radius: var(--radius-md);
-  --signal: var(--signal-skin, var(--accent-ink));
-  --action-fill: var(--accent);
-  --action-fill-hover: var(--accent-hover);
+  /* Prevent a monochrome host from supplying a fallback to a colored preview. */
+  --signal-skin: initial;
+  --bg-hover: var(--overlay-light);
+  --bg-input: var(--bg-card);
+  --text-dim: var(--text-faint);
+  --accent-soft: var(--accent-light);
+  --on-accent-ink: var(--on-accent);
+  --action-fill: var(--accent-ink);
+  --on-action: var(--on-accent-ink);
 }
 .lcl-gallery-preview[data-mode='dark'] { color-scheme: dark; }
 .lcl-gallery-preview[data-mode='light'] { color-scheme: light; }

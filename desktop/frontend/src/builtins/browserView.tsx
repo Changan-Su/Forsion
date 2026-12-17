@@ -30,6 +30,7 @@ registerMessages({
   'browser.assistant.handoff': { zh: '助手已暂停，登录后可交还这个标签。', en: 'Assistant paused. You can return this tab after signing in.' },
   'browser.assistant.tab': { zh: '待接手 · {title}', en: 'Ready for you · {title}' },
   'browser.assistant.resume': { zh: '交还给助手', en: 'Return to assistant' },
+  'browser.assistant.takeError': { zh: '接管失败，请重试。', en: 'Couldn’t take over. Try again.' },
   'browser.assistant.resumeError': { zh: '请先完成登录并返回原网站。', en: 'Finish signing in and return to the original site first.' },
   'browser.pick': { zh: '点选元素发进对话', en: 'Pick an element to send to chat' },
   'browser.pick.hint': { zh: '点一下要发的元素', en: 'Click the element to send' },
@@ -160,7 +161,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
   const setTitle = useCallback((title: string) => {
     leaf.setTitle(handoffActive.current ? t('browser.assistant.tab', { title }) : title)
   }, [leaf, t])
-  const [resumeError, setResumeError] = useState(false)
+  const [controlError, setControlError] = useState<'takeError' | 'resumeError' | null>(null)
   useEffect(() => {
     const el = ref.current
     const control = window.tangu?.browserControl
@@ -175,7 +176,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       }
       if (event.id === controlId && event.phase === 'closed') { useWorkspace.getState().closeLeaf(leaf.id); return }
       if (event.id === controlId && (event.phase === 'handoff' || event.phase === 'resume')) {
-        setResumeError(false)
+        setControlError(null)
         handoffActive.current = event.phase === 'handoff'
         setTitle(el.getTitle() || shortTitle(el.getURL()))
         setHandoff(handoffActive.current)
@@ -389,9 +390,9 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
             const api = window.tangu?.browserControl
             try {
               const ok = handoff ? await api?.resume(controlId) : await api?.take(controlId)
-              setResumeError(!ok)
+              setControlError(ok ? null : handoff ? 'resumeError' : 'takeError')
               if (!ok) setDetails(true)
-            } catch { setResumeError(true); setDetails(true) }
+            } catch { setControlError(handoff ? 'resumeError' : 'takeError'); setDetails(true) }
           }}>{t(handoff ? 'browser.assistant.resume' : 'browser.assistant.take')}</button>
         </>}
       </div>
@@ -420,6 +421,8 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
         allowpopups="true"
         style={{ flex: 1, minHeight: 0, border: 'none', background: '#fff' }}
       />
+      {/* Keep the blank guest mounted for dom-ready/attach. Never restyle site content. */}
+      {controlId && url === HOME_URL && <div className="browser-task-blank" aria-hidden="true" />}
       {/* 打不开:盖在 webview 上的居中空态(webview 留着,重试 / 改地址照常走它)。地址栏不动,用户能直接改。 */}
       {err && (
         <div className="browser-fail" data-loading={loading || undefined} role="alert">
@@ -438,7 +441,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       {details && controlId && <aside className="browser-task">
         <header><strong>{t('browser.assistant.task')}</strong><button className="btn ghost sm" aria-label={t('browser.assistant.close')} onClick={() => setDetails(false)}><X size={14}/></button></header>
         <strong>{actor}</strong>
-        <p role="status">{t(resumeError ? 'browser.assistant.resumeError' : handoff ? 'browser.assistant.handoff' : 'browser.assistant.working')}</p>
+        <p role="status" className={controlError ? 'browser-control-error' : undefined}>{t(controlError ? `browser.assistant.${controlError}` : handoff ? 'browser.assistant.handoff' : 'browser.assistant.working')}</p>
         <small>{t('browser.assistant.site')}</small>
         <p>{String(params.browserOrigin || '')}</p>
         {!!observed.length && <><small>{t('browser.assistant.observed')}</small><ol>{observed.map(title => <li key={title}>{title}</li>)}</ol></>}

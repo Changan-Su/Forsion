@@ -1,5 +1,5 @@
 /* 看图器「标注修改」态(ImageMarkup.tsx,方案 2B)。盖在看图器的底色上,自己不再铺底。
-   标记颜色 = --signal(指示色:米白 / 墨色配色是柔蓝,其余跟主题色);输入条照 Chat Box 卡面(不描边、--card-shadow);
+   标记颜色 = --signal(指示色:跟随设置,单色主题默认柔蓝);输入条照 Chat Box 卡面(不描边、--card-shadow);
    发送钮照 .t2c-send(--action-fill)。字号只用界面角色变量(check:uiscale),阴影只走 token(check:shadowcontract)。
    标注层和网格只画在看图器的根里:规则一律挂在 :where(.forsion-image-viewer) 下,不写全局短类名(理由见 imageViewer.css 开头)。 */
 :where(.forsion-image-viewer) .imk { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; --imk-color: var(--signal); }
@@ -15,7 +15,7 @@
 :where(.forsion-image-viewer) .imk-tool:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
 :where(.forsion-image-viewer) .imk-tool[aria-pressed='true'] { background: color-mix(in oklab, var(--accent-ink) 14%, transparent); color: var(--accent-ink); }
 :where(.forsion-image-viewer) .imk-tool:disabled { opacity: .35; cursor: default; }
-:where(.forsion-image-viewer) .imk-tool:focus-visible, :where(.forsion-image-viewer) .imk-ghost:focus-visible, :where(.forsion-image-viewer) .imk-send:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 1px; }
+:where(.forsion-image-viewer) .imk-tool:focus-visible, :where(.forsion-image-viewer) .imk-ghost:focus-visible, :where(.forsion-image-viewer) .imk-send:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 1px; }
 :where(.forsion-image-viewer) .imk-sep { width: 1px; height: 16px; margin: 0 4px; background: var(--border); }
 :where(.forsion-image-viewer) .imk-ghost { height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-pill, 999px); background: none; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); cursor: pointer; }
 :where(.forsion-image-viewer) .imk-ghost:hover { background: var(--overlay-light); color: var(--text); }
@@ -33,8 +33,7 @@
 :where(.forsion-image-viewer) .imk-world svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 :where(.forsion-image-viewer) .imk-stroke { stroke: var(--imk-color); }
 :where(.forsion-image-viewer) .imk-fill { fill: var(--imk-color); }
-:where(.forsion-image-viewer) .imk-num { fill: var(--on-accent, #fff); font-family: var(--font-ui, inherit); font-weight: 600; }
-:root.dark :where(.forsion-image-viewer) .imk-num { fill: var(--bg); }
+:where(.forsion-image-viewer) .imk-num { fill: var(--bg); font-family: var(--font-ui, inherit); font-weight: 600; }
 
 /* 右侧清单:一处一行,编号 + 那句话 + 种类;悬停和图上的那处互相点亮 */
 :where(.forsion-image-viewer) .imk-notes { position: absolute; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; cursor: default; }
@@ -47,8 +46,7 @@
 :where(.forsion-image-viewer) .imk-note-body small { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
 :where(.forsion-image-viewer) .imk-faint { color: var(--text-faint, var(--text-muted)); }
 :where(.forsion-image-viewer) .imk-note-input { width: 100%; padding: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; }
-:where(.forsion-image-viewer) .imk-badge { flex: none; width: 20px; height: 20px; margin-top: 0; border-radius: 50%; display: grid; place-items: center; background: var(--imk-color); color: var(--on-accent, #fff); font-size: var(--ui-font-caption, 11px); font-weight: 600; font-variant-numeric: tabular-nums; }
-:root.dark :where(.forsion-image-viewer) .imk-badge { color: var(--bg); }
+:where(.forsion-image-viewer) .imk-badge { flex: none; width: 20px; height: 20px; margin-top: 0; border-radius: 50%; display: grid; place-items: center; background: var(--imk-color); color: var(--bg); font-size: var(--ui-font-caption, 11px); font-weight: 600; font-variant-numeric: tabular-nums; }
 :where(.forsion-image-viewer) .imk-del { position: absolute; right: 6px; top: 8px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--text-muted); opacity: 0; cursor: pointer; }
 :where(.forsion-image-viewer) .imk-note:hover .imk-del, :where(.forsion-image-viewer) .imk-note.is-on .imk-del, :where(.forsion-image-viewer) .imk-del:focus-visible { opacity: 1; }
 :where(.forsion-image-viewer) .imk-del:hover { background: var(--overlay-medium, var(--overlay-light)); color: var(--text); }
@@ -96,18 +94,16 @@
 :where(.forsion-image-viewer) .ivg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); gap: 12px; max-width: 1240px; margin: 0 auto; }
 :where(.forsion-image-viewer) .ivg-cell { position: relative; aspect-ratio: 1; border-radius: var(--radius-md, 12px); overflow: hidden; background: var(--overlay-light); }
 :where(.forsion-image-viewer) .ivg-cell img { display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; user-select: none; -webkit-user-drag: none; }
-:where(.forsion-image-viewer) .ivg-cell img:focus-visible { outline: 2px solid var(--signal-line); outline-offset: -2px; }
+:where(.forsion-image-viewer) .ivg-cell img:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: -2px; }
 :where(.forsion-image-viewer) .ivg-cell.is-on { box-shadow: inset 0 0 0 3px var(--signal); }
 :where(.forsion-image-viewer) .ivg-cell.is-on img { transform: scale(.94); border-radius: var(--radius-sm, 8px); transition: transform var(--duration-fast, .15s); }
 :where(.forsion-image-viewer) .ivg-check { position: absolute; left: 8px; top: 8px; width: 24px; height: 24px; padding: 0; border: 2px solid #fff; border-radius: 50%; display: grid; place-items: center; background: rgb(0 0 0 / .18); color: var(--on-accent, #fff); cursor: pointer; opacity: 0; transition: opacity var(--duration-fast, .15s); }
-:where(.forsion-image-viewer) .ivg-check[aria-pressed='true'] { border-color: var(--signal); background: var(--signal); }
-:root.dark :where(.forsion-image-viewer) .ivg-check[aria-pressed='true'] { color: var(--bg); }
+:where(.forsion-image-viewer) .ivg-check[aria-pressed='true'] { border-color: var(--signal); background: var(--signal); color: var(--bg); }
 :where(.forsion-image-viewer) .ivg-cell:hover .ivg-check, :where(.forsion-image-viewer) .ivg-check:focus-visible, :where(.forsion-image-viewer) .ivg.has-picked .ivg-check, :where(.forsion-image-viewer) .ivg-check[aria-pressed='true'] { opacity: 1; }
 :where(.forsion-image-viewer) .ivg-mark { position: absolute; left: 8px; bottom: 8px; height: 24px; padding: 0 9px; border: 0; border-radius: var(--radius-pill, 999px); display: inline-flex; align-items: center; gap: 4px; background: var(--bg-card); color: var(--text); font-size: var(--ui-font-caption, 11px); box-shadow: var(--btn-shadow); cursor: pointer; opacity: 0; transition: opacity var(--duration-fast, .15s); }
 :where(.forsion-image-viewer) .ivg-cell:hover .ivg-mark, :where(.forsion-image-viewer) .ivg-mark:focus-visible, :where(.forsion-image-viewer) .ivg-mark.has-marks { opacity: 1; }
-:where(.forsion-image-viewer) .ivg-mark.has-marks { background: var(--signal); color: var(--on-accent, #fff); }
-:root.dark :where(.forsion-image-viewer) .ivg-mark.has-marks { color: var(--bg); }
-:where(.forsion-image-viewer) .ivg-check:focus-visible, :where(.forsion-image-viewer) .ivg-mark:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 1px; }
+:where(.forsion-image-viewer) .ivg-mark.has-marks { background: var(--signal); color: var(--bg); }
+:where(.forsion-image-viewer) .ivg-check:focus-visible, :where(.forsion-image-viewer) .ivg-mark:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 1px; }
 :where(.forsion-image-viewer) .ivg-dock { left: 50%; bottom: 20px; width: min(720px, calc(100% - 32px)); transform: translateX(-50%); }
 :where(.forsion-image-viewer) .ivg-picked { flex: none; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); font-variant-numeric: tabular-nums; }
 :where(.forsion-image-viewer) .ivg-hint { bottom: 20px; }

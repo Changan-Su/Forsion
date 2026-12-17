@@ -4525,7 +4525,7 @@ body.amx-marquee-active * {
 .am-app .amx-canvas-menu .amx-color-row .amx-color-swatch:hover { transform: scale(1.12); background: var(--amx-swatch, var(--bg)); }
 .am-app .amx-canvas-menu .amx-color-row .amx-color-swatch[aria-pressed='true'],
 .am-app .amx-canvas-menu .amx-color-row .amx-color-swatch[data-active] {
-  outline: 1.5px solid var(--text-sec);
+  outline: var(--focus-ring, 1px) solid var(--text-sec);
   outline-offset: 1.5px;
 }
 /* 「无颜色」= 底色圆 + 一道斜杠。 */
