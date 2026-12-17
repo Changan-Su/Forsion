@@ -1452,10 +1452,25 @@ export const deleteMuseTrigger = (t: EngineTarget, id: string) =>
   request<{ ok: boolean }>(t, `/agent/special/muse/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 // ── 自动化(watch 规则 upsert + agent 自动化会话/运行历史;「自动化」Space 数据面)──
+// Retry an ambiguous create/fire on the same execution. Only digests and
+// random IDs live in this page, never saved prompts or login credentials.
+const pendingAutomation = new Map<string, string>()
+async function automationPost<T>(t: EngineTarget, path: string, input: object, timeoutMs: number, retryable: boolean) {
+  const post = (body: string) => request<T>(t, path, { method: 'POST', body }, { timeoutMs })
+  const json = JSON.stringify(input)
+  if (!retryable || !globalThis.window?.tangu?.automationActions?.includes('agent_run')) return post(json)
+  const data = new TextEncoder().encode(JSON.stringify([t.key, t.base, path, json]))
+  const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).join(',')
+  const requestId = pendingAutomation.get(key) ?? crypto.randomUUID()
+  pendingAutomation.set(key, requestId)
+  const result = await post(JSON.stringify({ ...input, requestId }))
+  if (pendingAutomation.get(key) === requestId) pendingAutomation.delete(key)
+  return result
+}
+
 export const saveMuseTrigger = (t: EngineTarget, input: MuseTriggerUpsert) =>
-  request<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', {
-    method: 'POST', body: JSON.stringify(input),
-  }, { timeoutMs: 30000 }).then((r) => r.trigger)
+  automationPost<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', input, 30000,
+    !input.id && !!input.actions?.some(a => a.type === 'agent_run')).then((r) => r.trigger)
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(
@@ -1474,10 +1489,9 @@ export const getAutomationRuns = (t: EngineTarget, sessionId: string, limit = 50
  * 并发同一规则 → 引擎单飞锁 409(前端应显示「正在执行」而非失败)。
  */
 export const fireAutomationTrigger = (t: EngineTarget, id: string, origin: 'manual' | 'button' = 'manual') =>
-  request<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
+  automationPost<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
     t, `/agent/special/automation/triggers/${encodeURIComponent(id)}/fire`,
-    { method: 'POST', body: JSON.stringify({ origin }) },
-    { timeoutMs: AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000 },
+    { origin }, AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000, true,
   )
 
 /** 踢一次巡检:桌面写完一张 .db 后调用,让 db_changed 触发从「最多等一个巡检周期」降到 ~2s。
@@ -1490,6 +1504,10 @@ export const getAutomationActions = (t: EngineTarget) =>
   request<{ tools: AutomationActionCatalogItem[] }>(t, '/agent/special/automation/actions').then((r) => r.tools)
 
 /** 动作链执行账本。 */
+export type AutomationReply = { content: string; needsReview: boolean; truncated: boolean }
+export const getAutomationReply = (t: EngineTarget, triggerId: string, executionId: string, runId: string) =>
+  request<AutomationReply>(t, `/agent/special/automation/executions/${encodeURIComponent(executionId)}/runs/${encodeURIComponent(runId)}?triggerId=${encodeURIComponent(triggerId)}`, { cache: 'no-store' })
+
 export const getAutomationExecutions = (t: EngineTarget, triggerId?: string, limit = 50) =>
   request<{ executions: AutomationExecutionInfo[] }>(
     t, `/agent/special/automation/executions?limit=${limit}${triggerId ? `&triggerId=${encodeURIComponent(triggerId)}` : ''}`,

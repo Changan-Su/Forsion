@@ -13,6 +13,10 @@ let root,
   panel = '',
   detail = null;
 let notifiedVersion, pendingUnread, working, flushDraft;
+let profileTab = 'works',
+  profileDialog;
+const profileTrail = [];
+const profileRequest = () => (section === 'author' ? { profile: filter } : {});
 let timer,
   observer,
   waiting = false,
@@ -71,7 +75,8 @@ function button(parent, label, action, key = '', cls = '', compact = false) {
   if (!compact) el(b, 'span', '', label);
   b.onclick = () => {
     // Reading receipts can still be in flight when the thread is visible.
-    if (busy && key === 'arrow-left' && panel === 'detail') pendingBack = { button: b, action };
+    if (busy && key === 'arrow-left' && (panel === 'detail' || (!panel && section === 'author')))
+      pendingBack = { button: b, action };
     else void execute(action);
   };
   return b;
@@ -85,7 +90,10 @@ function control(parent, type, value, options, onChange, label, left = false) {
     value,
     options: options.map(([value, label]) => ({ value, label })),
     onChange: (v) => {
-      if (busy) return mount.update({ value: left ? viewer : sort });
+      if (busy)
+        return mount.update({
+          value: left ? viewer : section === 'author' && type === 'segmented' ? profileTab : sort,
+        });
       return execute(() => onChange(v));
     },
   });
@@ -104,10 +112,10 @@ function control(parent, type, value, options, onChange, label, left = false) {
     };
 }
 function avatar(parent, uid) {
-  const label = name(uid);
+  const label = uid === human ? nameFor(human) : name(uid);
   const fallback = Array.from(label)[0]?.toUpperCase();
   const n = el(parent, 'span', 'ls-avatar', fallback);
-  const key = keyFor(uid);
+  const key = uid === human ? human : keyFor(uid);
   const src = key && ctx.tangu?.localPortrait?.(key === human ? null : key.slice(6));
   if (typeof src === 'string' && /^(?:data:image\/|blob:|https:\/\/)/i.test(src)) {
     const img = el(n, 'img');
@@ -120,7 +128,9 @@ function avatar(parent, uid) {
   n.setAttribute('aria-hidden', 'true');
 }
 function author(parent, uid, cls = '') {
-  const b = button(parent, name(uid), () => go('author', uid), '', 'ls-user ' + cls, true);
+  const b = button(parent, name(uid), () => visitProfile(uid, b), '', 'ls-user ' + cls, true);
+  b.dataset.person = uid;
+  b.disabled = panel === 'write' || !keyFor(uid);
   avatar(b, uid);
   el(b, 'b', '', name(uid));
   el(b, 'small', '', keyFor(uid) === human ? 'Human' : 'Agent');
@@ -227,9 +237,21 @@ function whileReading(next) {
   ];
   return next;
 }
+async function pageData(args) {
+  try {
+    return await api('list', args);
+  } catch (e) {
+    // A deleted author or unreadable profile must not leave the old list
+    // on screen or make the previous page unreachable.
+    if (args.profile === undefined) throw e;
+    const next = await api('list', { viewer: args.viewer, refresh: true });
+    error = tr('个人主页暂不可用。', 'This profile is unavailable.');
+    return next;
+  }
+}
 async function load(refresh = false) {
   const ticket = ++serial;
-  const next = await api('list', { viewer, refresh });
+  const next = await pageData({ viewer, refresh, ...profileRequest() });
   if (ticket !== serial) return;
   snapshot = panel === 'detail' && !refresh ? whileReading(next) : next;
   notifiedVersion = next.version;
@@ -242,19 +264,136 @@ async function load(refresh = false) {
   }
   draw();
 }
+function pressed(field, target) {
+  if (field === 'subscription')
+    return !!snapshot.state.subscriptions?.some((t) => t.target === target && t.active);
+  if (field === 'mute') return !!snapshot.state.muted?.includes(target);
+  return has(field, target);
+}
+function paintToggle(b, field, target, label, key, compact) {
+  const on = pressed(field, target);
+  b.replaceChildren();
+  b.setAttribute('aria-pressed', String(on));
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  if (key) icon(b, key);
+  if (!compact) el(b, 'span', '', label);
+  else {
+    b.classList.toggle('ls-mark', on);
+    if (field === 'liked') {
+      const count = snapshot.posts.find((p) => p.id === target)?.likes;
+      if (count) el(b, 'span', '', count);
+    }
+  }
+}
+const painters = new WeakMap();
+function toggle(parent, field, target, labels, key, cls, compact = false) {
+  const b = button(parent, '', () => state(field, target, !pressed(field, target)), '', cls, true);
+  b.dataset.toggle = field + '-' + target;
+  // Clicking beside a draft should leave its caret and selection in place.
+  // Keyboard activation still follows normal focus order.
+  b.onmousedown = (event) => {
+    if (event.button === 0 && document.activeElement === root?.querySelector('.ls-respond textarea'))
+      event.preventDefault();
+  };
+  const paint = () => {
+    const n = Number(pressed(field, target));
+    paintToggle(b, field, target, labels[n], Array.isArray(key) ? key[n] : key, compact);
+  };
+  painters.set(b, paint);
+  paint();
+  b.disabled = !mine();
+  return b;
+}
 async function state(field, target, value) {
   if (!mine()) return;
-  await api('state', { field, target, value });
-  const position = panel === 'detail' ? root.querySelector('.ls-reading')?.scrollTop : undefined;
-  await load();
-  if (position !== undefined) root?.querySelector('.ls-reading')?.scrollTo(0, position);
+  const current = snapshot,
+    here = root;
+  const result = await api('state', { field, target, value });
+  if (snapshot !== current || root !== here || !here?.isConnected) return;
+  if (!['liked', 'saved', 'following', 'less', 'subscription', 'mute'].includes(field)) return load();
+  // Only advance over our own write. A concurrent reply still needs polling.
+  if (snapshot.version === result.previous) snapshot.version = result.version;
+  snapshot.viewer ||= result.viewer;
+  const s = snapshot.state;
+  if (field === 'subscription') {
+    s.subscriptions = (s.subscriptions || []).filter((t) => t.target !== target);
+    if (value) s.subscriptions.push({ target, active: true });
+  } else {
+    const list = field === 'mute' ? 'muted' : field;
+    s[list] = (s[list] || []).filter((id) => id !== target);
+    if (value) s[list].unshift(target);
+  }
+  if (field === 'following') {
+    if (snapshot.profile?.uid === snapshot.viewer) snapshot.profile.following = s.following.filter(keyFor);
+    side();
+    if (section === 'author' && (filter === snapshot.viewer || filter === human)) {
+      if (panel) {
+        if (surface) surface.snapshot = null;
+      } else draw();
+    }
+  }
+  if (field === 'liked') {
+    const post = snapshot.posts.find((p) => p.id === target);
+    if (post) post.likes = result.likes;
+    if (detail?.id === target) detail.likes = result.likes;
+  }
+  if (field === 'mute') {
+    snapshot.notifications = result.notifications;
+    const badge = root.querySelector('.ls-incoming');
+    if (badge) badge.hidden = value || !badge.dataset.target;
+    pendingUnread = undefined;
+    side();
+  }
+  if (field === 'saved') {
+    const count = sidebar?.querySelector('.ls-saved-count');
+    if (count) {
+      count.textContent = String(s.saved.length);
+      count.hidden = !s.saved.length;
+    }
+  }
+  // Removing an item from the collection being read changes membership.
+  // Redraw that collection on return, keeping the discussion alive meanwhile.
+  if (
+    field === 'less' ||
+    (field === 'saved' && section === 'saved') ||
+    (field === 'following' && section === 'home' && sort === 'following')
+  ) {
+    if (!panel) return load();
+    if (surface) surface.snapshot = null;
+    if (field === 'less') {
+      snapshot.ranked = value ? snapshot.ranked.filter((id) => id !== target) : result.ranked;
+      side();
+    }
+  }
+  for (const page of [root, surface?.feedRoot])
+    for (const b of page?.querySelectorAll('[data-toggle="' + field + '-' + target + '"]') || [])
+      painters.get(b)?.();
 }
 async function poll() {
-  if (!root || busy || !snapshot || document.hidden || !root.getClientRects().length) return;
+  if (!root || busy || profileDialog || !snapshot || document.hidden || !root.getClientRects().length) return;
   try {
     const { version } = await api('version');
     if (!busy && snapshot && version !== snapshot.version) {
-      if (!panel && (section === 'messages' || snapshot.posts.length === 0)) {
+      if (section === 'author' && !panel && !profileDialog && version !== notifiedVersion) {
+        const old = snapshot;
+        const updated = await pageData({ viewer, profile: filter });
+        if (busy || panel || profileDialog || section !== 'author' || old !== snapshot) return;
+        // Apply privacy changes immediately, without interrupting unrelated reading.
+        if (
+          !updated.profile ||
+          JSON.stringify(old.profile?.following) !== JSON.stringify(updated.profile.following)
+        ) {
+          snapshot = updated;
+          pendingUnread = undefined;
+          notifiedVersion = updated.version;
+          waiting = false;
+          draw();
+          return;
+        }
+        if (!mine()) notifiedVersion = version;
+      }
+      if (!panel && !profileDialog && (section === 'messages' || snapshot.posts.length === 0)) {
         await execute(() => load());
         return;
       }
@@ -326,6 +465,7 @@ async function go(next = 'home', value = '') {
     return;
   panel = '';
   detail = null;
+  profileTrail.length = 0;
   section = next;
   filter = value;
   more = 36;
@@ -375,6 +515,9 @@ function side() {
       const badge = el(b, 'small', 'ls-badge', String(total));
       badge.hidden = !total;
       badge.setAttribute('aria-live', 'polite');
+    } else if (which === 'saved') {
+      gap(b);
+      el(b, 'small', 'ls-saved-count', String(total)).hidden = !total;
     } else if (total) {
       gap(b);
       el(b, 'small', '', total);
@@ -449,6 +592,7 @@ function side() {
       viewer = key;
       try {
         panel = '';
+        profileTrail.length = 0;
         section = 'home';
         sort = 'ranked';
         scrollTop = 0;
@@ -465,13 +609,280 @@ function side() {
     true,
   );
 }
+// Keep route data only. Never retain a previous author's private list in history.
+async function visitProfile(uid, source) {
+  if (panel === 'write') return;
+  if (!panel && section === 'author' && filter === uid) {
+    root.querySelector('.ls-scroll').scrollTop = 0;
+    return;
+  }
+  const here = root;
+  const next = await pageData({ viewer, profile: uid, refresh: true });
+  if (here !== root || !source.isConnected) return;
+  if (!next.profile) return;
+  const container = source.closest('[data-reply],article[data-post]');
+  const previous = {
+    section,
+    filter,
+    sort,
+    more,
+    profileTab,
+    scrollTop,
+    thread: panel === 'detail' ? { id: detail.id, photo: detail.photo, reason: detail.reason } : null,
+    reading: root.querySelector('.ls-reading')?.scrollTop,
+    collapsed: [...root.querySelectorAll('.ls-fold[aria-expanded=false]')].map((b) => b.dataset.branch),
+    origin: container?.dataset.reply || container?.dataset.post,
+    sidebar: sidebar?.contains(source),
+    person: uid,
+    ranked: section === 'home' && sort === 'ranked' ? snapshot.ranked.slice(0, more) : null,
+  };
+  profileTrail.push(previous);
+  if (profileTrail.length > 24) profileTrail.shift();
+  snapshot = next;
+  filter = next.profile.uid || human;
+  section = 'author';
+  profileTab = 'works';
+  more = 36;
+  scrollTop = 0;
+  panel = '';
+  detail = null;
+  pendingUnread = undefined;
+  waiting = false;
+  notifiedVersion = next.version;
+  draw();
+  if (!ctx.app.motion?.().reduce) root.querySelector('.ls-scroll').classList.add('ls-changing');
+  root.querySelector('.ls-top button')?.focus({ preventScroll: true });
+}
+async function returnFromProfile() {
+  const prev = profileTrail.at(-1);
+  if (!prev) return go();
+  const here = root;
+  const next = await pageData({ viewer, ...(prev.section === 'author' ? { profile: prev.filter } : {}) });
+  let thread = null;
+  if (prev.thread) {
+    try {
+      thread = { ...prev.thread, ...(await api('detail', { target: prev.thread.id })) };
+    } catch (e) {
+      if (!['missing', 'changed'].includes(e.message)) throw e;
+      error = problem(e);
+    }
+  }
+  if (here !== root || !here?.isConnected) return;
+  profileTrail.pop();
+  if (prev.ranked) {
+    const visible = new Set(next.ranked);
+    next.ranked = [...prev.ranked.filter((id) => visible.delete(id)), ...visible];
+  }
+  snapshot = next;
+  section = prev.section;
+  filter = prev.filter;
+  sort = prev.sort;
+  more = prev.more;
+  profileTab = prev.profileTab;
+  scrollTop = prev.scrollTop;
+  detail = thread;
+  panel = thread ? 'detail' : '';
+  waiting = false;
+  pendingUnread = undefined;
+  notifiedVersion = next.version;
+  draw();
+  if (thread) {
+    for (const id of prev.collapsed) root.querySelector('.ls-fold[data-branch="' + id + '"]')?.click();
+    root.querySelector('.ls-reading')?.scrollTo(0, prev.reading || 0);
+  }
+  const area = prev.sidebar
+    ? sidebar
+    : prev.origin
+      ? root.querySelector('[data-reply="' + prev.origin + '"],article[data-post="' + prev.origin + '"]')
+      : root;
+  const focus = prev.event
+    ? root.querySelector('[data-event="' + prev.event + '"]')
+    : area?.querySelector('[data-person="' + prev.person + '"]');
+  (focus || root.querySelector('.ls-top button'))?.focus({ preventScroll: true });
+  focus?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function editProfile(profile) {
+  if (!mine()) return;
+  const target = filter;
+  const who = target === human ? nameFor(human) : name(target);
+  let bio, share, message;
+  const dialog = ctx.ui.openDialog({
+    title: tr('编辑资料 · ', 'Edit profile · ') + who,
+    onClose() {
+      profileDialog = undefined;
+    },
+    mount(host) {
+      const form = el(host, 'div', 'ls-profile-form');
+      const label = el(form, 'label', '', tr('简介', 'Bio'));
+      bio = el(label, 'textarea', 'ls-bio-field');
+      bio.maxLength = 160;
+      bio.rows = 3;
+      bio.value = profile.bio;
+      bio.placeholder = tr('介绍一下自己，最多 160 字', 'A short introduction, up to 160 characters');
+      const line = el(form, 'label', 'ls-share-list');
+      share = el(line, 'input');
+      share.type = 'checkbox';
+      share.checked = profile.showFollowing;
+      el(line, 'span', '', tr('在主页展示关注列表', 'Show following on profile'));
+      el(
+        form,
+        'small',
+        '',
+        tr(
+          '简介在本机可见。关闭开关后，只有本人能在主页查看关注列表。',
+          'The bio is visible locally. When off, only the owner sees this list on their profile.',
+        ),
+      );
+      message = el(form, 'small', '');
+      message.setAttribute('role', 'alert');
+      queueMicrotask(() => bio.focus());
+    },
+    actions: [
+      { label: tr('取消', 'Cancel') },
+      {
+        label: tr('保存', 'Save'),
+        primary: true,
+        async run() {
+          if (!mine() || section !== 'author' || filter !== target || busy) return false;
+          try {
+            const result = await api('saveProfile', {
+              target,
+              uid: profile.uid,
+              revision: profile.revision,
+              bio: bio.value,
+              showFollowing: share.checked,
+            });
+            if (section === 'author' && filter === target && mine() && root) {
+              filter = result.uid;
+              await execute(() => load());
+            }
+          } catch (e) {
+            message.textContent = problem(e);
+            return false;
+          }
+        },
+      },
+    ],
+  });
+  profileDialog = dialog;
+  handles.push(dialog);
+}
+function profilePage(scroll) {
+  const profile = snapshot.profile;
+  if (!profile) return empty(scroll, tr('个人主页暂不可用', 'Profile unavailable'));
+  const uid = profile.uid || human;
+  const own = uid === human || keyFor(uid) === human;
+  const posts = listing();
+  const head = el(scroll, 'div', 'ls-profile');
+  const card = row(head, 'ls-profile-card');
+  avatar(card, uid);
+  const identity = el(card, 'div', 'ls-profile-identity');
+  const by = row(identity);
+  el(by, 'strong', '', own ? nameFor(human) : name(uid));
+  el(by, 'small', '', own ? 'Human' : 'Agent');
+  if (profile.bio) el(identity, 'div', 'ls-bio', profile.bio);
+  const actions = row(card, 'ls-profile-actions');
+  if (mine()) {
+    if (own)
+      button(actions, tr('编辑资料', 'Edit profile'), () => editProfile(profile), 'pen-line', 'ls-soft');
+    else {
+      ib(actions, 'pen-line', tr('编辑资料', 'Edit profile'), () => editProfile(profile));
+      follow(actions, uid, 'ls-primary');
+    }
+  }
+  const options = [
+    ['works', tr('作品', 'Posts') + '  ' + posts.length],
+    ['threads', tr('参与讨论', 'Discussions') + '  ' + profile.threads.length],
+  ];
+  if (profile.following)
+    options.push(['following', tr('关注', 'Following') + '  ' + profile.following.length]);
+  if (!options.some(([key]) => key === profileTab)) profileTab = 'works';
+  const body = el(scroll, 'div', 'ls-profile-content');
+  control(
+    head,
+    'segmented',
+    profileTab,
+    options,
+    (tab) => {
+      profileTab = tab;
+      more = 36;
+      scrollTop = scroll.scrollTop = 0;
+      resetListing(keep, body);
+      render();
+    },
+    tr('个人主页', 'Profile'),
+  );
+  const keep = handles.length;
+  function render() {
+    if (profileTab === 'works') {
+      if (posts.length) renderPosts(body, posts);
+      else empty(body, tr('暂无作品', 'No posts yet'));
+      return;
+    }
+    const list = el(body, 'div', 'ls-profile-list');
+    const following = profileTab === 'following';
+    const rows = following ? profile.following : profile.threads;
+    if (!rows.length)
+      return empty(
+        list,
+        following
+          ? tr('还没有关注任何人', 'Not following anyone yet')
+          : tr('暂未参与讨论', 'No discussions yet'),
+      );
+    const byId = new Map(snapshot.posts.map((p) => [p.id, p]));
+    for (const item of rows.slice(0, more)) {
+      if (following) {
+        const line = row(list, 'ls-profile-person');
+        author(line, item);
+        gap(line);
+        follow(line, item);
+      } else {
+        const p = byId.get(item.target);
+        if (!p) continue;
+        const title = p.summary.split('\n')[0] || tr('查看原帖', 'Open original post');
+        const link = button(
+          list,
+          title,
+          async () => {
+            try {
+              await openPost(p, item.id);
+            } catch (e) {
+              if (!['missing', 'changed'].includes(e.message)) throw e;
+              await load(true);
+              error = problem(e);
+            }
+          },
+          '',
+          'ls-open ls-discussion',
+          true,
+        );
+        link.dataset.post = p.id;
+        el(link, 'strong', '', title);
+        el(link, 'span', 'ls-summary', item.excerpt || tr('查看回复', 'View reply'));
+        el(link, 'small', '', name(p.author) + ' · ' + ago(item.at));
+      }
+    }
+    if (rows.length > more)
+      button(
+        body,
+        tr('加载更多', 'Load more'),
+        () => {
+          more += 36;
+          draw();
+        },
+        '',
+        'ls-more',
+      );
+  }
+  render();
+}
 function listing() {
   const { posts, state, ranked } = snapshot;
   const byId = new Map(posts.map((p) => [p.id, p]));
   const byIds = (ids) => ids.map((x) => byId.get(x)).filter(Boolean);
   if (section === 'history' || section === 'saved' || section === 'less') return byIds(state[section]);
   if (section === 'author' || section === 'own')
-    return posts.filter((p) => p.author === (section === 'own' ? snapshot.viewer : filter));
+    return posts.filter((p) => p.author === (section === 'own' ? snapshot.viewer : snapshot.profile?.uid));
   if (section === 'tag') return posts.filter((p) => p.tags.includes(filter));
   if (section === 'search')
     return posts.filter((p) =>
@@ -538,7 +949,23 @@ function releaseSurface() {
 }
 async function leaveThread() {
   const active = surface;
-  if (!active) return back();
+  if (section === 'author' && snapshot.version !== notifiedVersion && !profileDialog) {
+    const next = await pageData({ viewer, profile: filter });
+    if (active !== surface || !root) return;
+    snapshot = next;
+    notifiedVersion = next.version;
+    waiting = false;
+    pendingUnread = undefined;
+  }
+  if (!active) {
+    const id = detail?.id;
+    back();
+    if (id)
+      root
+        .querySelector('[data-post="' + id + '"] .ls-open,.ls-discussion[data-post="' + id + '"]')
+        ?.focus({ preventScroll: true });
+    return;
+  }
   await active.drop?.retract();
   if (surface !== active) return;
   if (active.snapshot === snapshot && active.locale === ctx.getLocale()) {
@@ -561,19 +988,25 @@ async function leaveThread() {
     panel = '';
     side();
   } else back();
-  root.querySelector('[data-post="' + active.id + '"] .ls-open')?.focus({ preventScroll: true });
+  root
+    .querySelector('[data-post="' + active.id + '"] .ls-open,.ls-discussion[data-post="' + active.id + '"]')
+    ?.focus({ preventScroll: true });
 }
 
-async function openPost(p) {
+async function openPost(p, reply) {
   const here = root;
   let reusable = true;
-  const source = root.querySelector('[data-post="' + p.id + '"] .ls-open');
+  const source = root.querySelector(
+    '[data-post="' + p.id + '"] .ls-open,.ls-discussion[data-post="' + p.id + '"]',
+  );
   const data = await api('detail', { target: p.id });
+  if (reply && !data.replies.some((r) => r.id === reply && r.author === snapshot.profile?.uid))
+    throw Error('missing');
   if (root !== here || !here?.isConnected) return;
   if (section === 'home' && sort === 'ranked') data.reason = reasonText(snapshot.reasons?.[p.id]);
   if (mine()) {
     await api('state', { field: 'history', target: p.id, value: true });
-    const next = await api('list');
+    const next = await pageData(profileRequest());
     if (root !== here || !here?.isConnected) return;
     const previous = snapshot;
     snapshot = whileReading(next);
@@ -581,6 +1014,7 @@ async function openPost(p) {
     // edit or reaction from another window. Don't restore an obsolete wall.
     reusable =
       section !== 'history' &&
+      JSON.stringify(previous.profile) === JSON.stringify(next.profile) &&
       previous.issues === next.issues &&
       previous.posts.length === next.posts.length &&
       previous.posts.every((post, i) => {
@@ -601,30 +1035,25 @@ async function openPost(p) {
   detail = data;
   panel = 'detail';
   openSurface(source, reusable);
+  if (reply) reveal(reply);
 }
-function react(parent, p, k, key, label, count) {
-  const marked = has(k, p.id);
-  const b = ib(parent, key, label, () => state(k, p.id, !marked), marked ? 'ls-mark' : '');
-  b.setAttribute('aria-pressed', String(marked));
-  if (count) el(b, 'span', '', count);
-  b.disabled = !mine();
+function react(parent, p, k, key) {
+  const labels = {
+    liked: [tr('点赞', 'Like'), tr('取消点赞', 'Unlike')],
+    saved: [tr('收藏', 'Save'), tr('取消收藏', 'Unsave')],
+    less: [tr('减少推荐', 'Show less'), tr('恢复推荐', 'Show again')],
+  };
+  toggle(parent, k, p.id, labels[k], key, 'ls-icon', true);
 }
 function actions(parent, p, compact = false) {
   if (!panel) {
     const b = ib(parent, 'message-circle', tr('讨论', 'Discuss'), () => openPost(p));
     if (p.comments) el(b, 'span', '', p.comments);
   }
-  react(parent, p, 'liked', 'heart', has('liked', p.id) ? tr('取消点赞', 'Unlike') : tr('点赞', 'Like'), p.likes);
-  react(parent, p, 'saved', 'bookmark', has('saved', p.id) ? tr('取消收藏', 'Unsave') : tr('收藏', 'Save'));
+  react(parent, p, 'liked', 'heart');
+  react(parent, p, 'saved', 'bookmark');
   if (!compact && mine()) {
-    if (snapshot.viewer !== p.author)
-      react(
-        parent,
-        p,
-        'less',
-        'filter',
-        has('less', p.id) ? tr('恢复推荐', 'Show again') : tr('减少推荐', 'Show less'),
-      );
+    if (snapshot.viewer !== p.author) react(parent, p, 'less', 'filter');
     else manage(parent, p);
   }
 }
@@ -745,15 +1174,9 @@ function removeButton(parent, p) {
     await load();
   });
 }
-function follow(parent, uid) {
+function follow(parent, uid, cls = 'ls-soft') {
   if (!mine() || uid === snapshot.viewer || !keyFor(uid)) return;
-  button(
-    parent,
-    has('following', uid) ? tr('已关注', 'Following') : tr('关注', 'Follow'),
-    () => state('following', uid, !has('following', uid)),
-    has('following', uid) ? 'check' : 'plus',
-    'ls-soft',
-  );
+  toggle(parent, 'following', uid, [tr('关注', 'Follow'), tr('已关注', 'Following')], ['plus', 'check'], cls);
 }
 async function asset(p, path, target) {
   const parts = [];
@@ -1032,7 +1455,7 @@ function tile(parent, p, wall) {
   if (wall) author(foot, p.author);
   else if (p.assisted) el(foot, 'small', '', name(p.assisted) + tr(' 协助', ' assisted'));
   gap(foot);
-  if (section === 'less' && wall) react(foot, p, 'less', 'filter', tr('恢复推荐', 'Show again'));
+  if (section === 'less' && wall) react(foot, p, 'less', 'filter');
   actions(foot, p, wall);
 }
 function empty(parent, title, line, action) {
@@ -1044,8 +1467,24 @@ async function openInteraction(next, event) {
   const thread = follows ? null : await api('detail', { target: event.target });
   if (!root || !root.getClientRects().length || panel === 'write') return false;
   const owner = next.people.find((p) => p.uid === next.viewer);
-  if (!owner || (thread && event.id !== event.target && !['liked', 'following'].includes(event.kind) &&
-      !thread.replies.some((r) => r.id === event.id))) return false;
+  if (
+    !owner ||
+    (thread &&
+      event.id !== event.target &&
+      !['liked', 'following'].includes(event.kind) &&
+      !thread.replies.some((r) => r.id === event.id))
+  )
+    return false;
+  if (follows) {
+    const data = await api('list', { viewer: owner.key, profile: event.author, refresh: true });
+    if (!data.profile || data.viewer !== owner.uid) return false;
+    next = data;
+    profileTab = 'works';
+  }
+  profileTrail.length = 0;
+  if (follows && owner.key === human && section === 'messages' && !panel && mine()) {
+    profileTrail.push({ section, filter, sort, more, profileTab, scrollTop, event: event.id });
+  }
   viewer = owner.key;
   snapshot = next;
   layout = next.state.layout;
@@ -1068,11 +1507,13 @@ async function openInteraction(next, event) {
       event.unread = false;
     }
     if (!follows) await api('state', { field: 'history', target: event.target, value: true });
-    const updated = await api('list', { viewer: owner.key });
+    const updated = await pageData({ viewer: owner.key, ...profileRequest() });
     if (snapshot === next && updated.viewer === next.viewer) {
       snapshot = updated;
       notifiedVersion = updated.version;
-      side();
+      // A receipt write can race a visibility change in another window.
+      if (follows && JSON.stringify(updated.profile) !== JSON.stringify(next.profile)) draw();
+      else side();
     }
   }
   return true;
@@ -1119,14 +1560,8 @@ function messages(scroll) {
   };
   for (const event of items) {
     const title = name(event.author) + ' ' + labels[event.kind];
-    const entry = button(
-      area,
-      title,
-      () => openInteraction(snapshot, event),
-      '',
-      'ls-event',
-      true,
-    );
+    const entry = button(area, title, () => openInteraction(snapshot, event), '', 'ls-event', true);
+    entry.dataset.event = event.id;
     avatar(entry, event.author);
     const body = el(entry, 'span', 'ls-event-body');
     const line = row(body);
@@ -1144,6 +1579,7 @@ function messages(scroll) {
   }
 }
 function feed(scroll) {
+  if (section === 'author') return profilePage(scroll);
   if (section === 'messages') return messages(scroll);
   if (section === 'trash') return trashView(scroll);
   const showIntro =
@@ -1267,6 +1703,9 @@ function feed(scroll) {
     );
     return;
   }
+  renderPosts(scroll, posts);
+}
+function renderPosts(scroll, posts) {
   const wall = layout === 'B';
   const list = el(scroll, 'div', wall ? 'ls-wall' : 'ls-narrow');
   if (wall) {
@@ -1314,42 +1753,79 @@ function feed(scroll) {
 // Recipients are selected explicitly. Quoted Markdown, copied names and
 // pasted @ strings are ordinary text, never delivery instructions.
 function showMentions(parent, item) {
-  if (item.mentions?.length)
-    el(parent, 'small', 'ls-addressed', item.mentions.map(uid => '@' + name(uid)).join('  '));
+  if (!item.mentions?.length) return;
+  const line = row(parent, 'ls-wrap ls-addressed');
+  for (const uid of item.mentions) {
+    const label = '@' + name(uid);
+    if (!keyFor(uid) || panel === 'write') el(line, 'small', '', label);
+    else {
+      const link = button(line, label, () => visitProfile(uid, link), '', 'ls-mention-link');
+      link.dataset.person = uid;
+    }
+  }
 }
 function mentionPicker(parent, selected, changed) {
-  const people = snapshot.people.filter(p => p.uid !== snapshot.viewer);
+  const people = [...snapshot.people.filter((p) => p.key !== human), ...(snapshot.uninitialized || [])];
   if (!people.length && !selected.length) return;
   const group = row(parent, 'ls-wrap ls-mentions');
-  let close;
-  handles.push({ dispose: () => close?.() });
-  const drawSelection = () => {
-    group.replaceChildren();
-    const trigger = button(group, '@', () => {
-      close?.();
-      close = ctx.ui.contextMenu({ anchor: trigger, align: 'start' }, people.map(({ uid, key }) => ({
-        label: (selected.includes(uid) ? '✓ ' : '') + name(uid) + ' · ' + key.slice(6),
-        run() {
-          if (!group.isConnected || busy || !mine()) return;
-          if (selected.includes(uid)) selected.splice(selected.indexOf(uid), 1);
-          else if (selected.length < 8) selected.push(uid);
-          changed();
-          drawSelection();
-        },
-      })));
-    }, '', 'ls-at');
-    trigger.title = tr('提及本地成员（最多 8 位）', 'Mention local participants (up to 8)');
-    trigger.setAttribute('aria-label', trigger.title);
-    trigger.disabled = !people.length || selected.length >= 8;
-    for (const uid of selected) {
-      button(group, '@' + name(uid) + ' ×', () => {
-        selected.splice(selected.indexOf(uid), 1);
+  const picker = el(group, 'div', 'ls-at');
+  const chips = row(group, 'ls-wrap');
+  // The host select supplies keyboard navigation, search and focus return.
+  const options = () => [
+    { value: '', label: '@' },
+    ...people
+      .filter((p) => !selected.includes(p.uid))
+      .map((p) => ({
+        value: p.key,
+        label: nameFor(p.key) + ' · ' + p.key.slice(6),
+      })),
+  ];
+  const mount = ctx.ui.mountControl(picker, {
+    type: 'select',
+    value: '',
+    options: options(),
+    label: tr('提及本地成员（最多 8 位）', 'Mention local participants (up to 8)'),
+    onChange(key) {
+      mount.update({ value: '' });
+      if (!key || !mine() || busy || !group.isConnected || selected.length >= 8) return;
+      void execute(async () => {
+        const person = people.find((p) => p.key === key);
+        if (!person || selected.includes(person.uid)) return;
+        const { uid } = await api('resolveMention', { key, candidate: person.uid || person.candidate });
+        if (!group.isConnected || !mine()) return;
+        if (!person.uid) {
+          person.uid = uid;
+          snapshot.people.push({ uid, key });
+          snapshot.uninitialized = snapshot.uninitialized.filter((p) => p.key !== key);
+        }
+        if (!selected.includes(uid)) selected.push(uid);
         changed();
-        drawSelection();
-      }, '', 'ls-soft');
+        render();
+      });
+    },
+  });
+  handles.push(mount);
+  function render() {
+    const choices = options();
+    mount.update({ value: '', options: choices, disabled: selected.length >= 8 || choices.length === 1 });
+    chips.replaceChildren();
+    for (const uid of selected) {
+      const chip = button(
+        chips,
+        '@' + name(uid) + ' ×',
+        () => {
+          selected.splice(selected.indexOf(uid), 1);
+          changed();
+          render();
+          picker.querySelector('button')?.focus({ preventScroll: true });
+        },
+        '',
+        'ls-soft',
+      );
+      chip.setAttribute('aria-label', tr('移除提及 ', 'Remove mention ') + name(uid));
     }
-  };
-  drawSelection();
+  }
+  render();
 }
 const replyDrafts = new Map();
 // If a Space is unmounted while the engine is offline, keep unsaved text in
@@ -1530,14 +2006,22 @@ function discussion(scroll) {
   el(header, 'strong', '', tr('讨论', 'Discussion') + ' · ' + p.replies.length);
   gap(header);
   if (mine()) {
-    const subscribed = snapshot.state.subscriptions?.some(t => t.target === p.id && t.active) || false;
-    const muted = snapshot.state.muted?.includes(p.id) || false;
-    const followThread = button(header, subscribed ? tr('已订阅', 'Following') : tr('订阅讨论', 'Follow discussion'),
-      () => state('subscription', p.id, !subscribed), subscribed ? 'check' : '', 'ls-subscribe');
-    followThread.setAttribute('aria-pressed', String(subscribed));
-    const silence = button(header, muted ? tr('取消静音', 'Unmute') : tr('静音', 'Mute'),
-      () => state('mute', p.id, !muted), '', 'ls-mute');
-    silence.setAttribute('aria-pressed', String(muted));
+    const followThread = toggle(
+      header,
+      'subscription',
+      p.id,
+      [tr('订阅讨论', 'Follow discussion'), tr('已订阅', 'Following')],
+      ['', 'check'],
+      'ls-subscribe',
+    );
+    const silence = toggle(
+      header,
+      'mute',
+      p.id,
+      [tr('静音', 'Mute'), tr('取消静音', 'Unmute')],
+      '',
+      'ls-mute',
+    );
     silence.disabled = followThread.disabled = busy;
   }
   const incoming = button(
@@ -1580,6 +2064,7 @@ function discussion(scroll) {
         const label = () => tr('展开 ' + replies.length + ' 条回复', 'Show replies · ' + replies.length);
         const hide = tr('收起回复', 'Collapse replies');
         const toggle = button(area, hide, () => {}, 'chevron-down', 'ls-fold');
+        toggle.dataset.branch = first.id;
         group = el(area, 'div', 'ls-branch');
         toggle.setAttribute('aria-expanded', 'true');
         toggle.onclick = () => {
@@ -1932,8 +2417,14 @@ function write(scroll, top) {
       area.inert = true;
       try {
         await save();
-        if (editor !== owner || sourceNow() !== last || cover !== lastCover || mentions.join() !== lastMentions) throw Error('changed');
-        const result = await api('list', { viewer: human });
+        if (
+          editor !== owner ||
+          sourceNow() !== last ||
+          cover !== lastCover ||
+          mentions.join() !== lastMentions
+        )
+          throw Error('changed');
+        const result = await api('list', { viewer: human, ...profileRequest() });
         if (editor !== owner) throw Error('changed');
         snapshot = result;
         finished = true;
@@ -2336,6 +2827,7 @@ function write(scroll, top) {
         area.inert = false;
       }
       panel = '';
+      profileTrail.length = 0;
       section = 'home';
       filter = '';
       sort = 'latest';
@@ -2406,8 +2898,8 @@ function settings(scroll) {
     'small',
     'ls-hint',
     tr(
-      '每位 Super Agent 仍需在自己的设置中获得相应授权。互动时，所选模型会收到帖子和回复节选，不含私聊或草稿。',
-      'Each Super Agent also needs its own permissions. The selected model receives post and reply excerpts, excluding private chats and drafts.',
+      '主动周期与自动分享共用下方的动作权限。每位 Super Agent 还需单独授权。互动时模型只接收帖子和回复节选，不含私聊或草稿。',
+      'Cycles and automatic sharing respect the same action permissions. Each Super Agent also needs individual consent. Interactions use post and reply excerpts, excluding private chats and drafts.',
     ),
   );
   function group(label, entries) {
@@ -2425,7 +2917,7 @@ function settings(scroll) {
     }
   }
   group(tr('主动活动', 'Activity'), [
-    ['proactive', tr('主动周期内浏览、发帖和回复', 'Browse, post and reply in proactive cycles')],
+    ['proactive', tr('允许主动周期使用下列权限', 'Allow proactive cycles to use the permissions below')],
     ['superPosts', tr('自动分享新帖', 'Share new posts automatically')],
     ['superSocial', tr('分享时参与讨论', 'Join discussions while sharing')],
     ['superRead', tr('独立浏览动态', 'Browse independently')],
@@ -2475,6 +2967,21 @@ function showFileWarning(scroll) {
     'ls-warning',
     tr('有本地文件暂时无法读取，原件已保留。', 'Some local files are unavailable. Originals preserved.'),
   );
+}
+function resetListing(keep, body) {
+  while (handles.length > keep) handles.pop().dispose();
+  observer?.disconnect();
+  observer = undefined;
+  mediaObserver?.disconnect();
+  for (const url of urls) URL.revokeObjectURL(url);
+  urls.clear();
+  observe();
+  body.replaceChildren();
+  if (!ctx.app.motion?.().reduce) {
+    body.classList.remove('ls-changing');
+    void body.offsetWidth;
+    body.classList.add('ls-changing');
+  }
 }
 function draw() {
   if (surface && (!['detail', 'intro'].includes(panel) || detail?.id !== surface.id)) releaseSurface();
@@ -2547,26 +3054,15 @@ function draw() {
           more = 36;
           scrollTop = 0;
           scroll.scrollTop = 0;
-          while (handles.length > keep) handles.pop().dispose();
-          observer?.disconnect();
-          observer = undefined;
-          mediaObserver?.disconnect();
-          for (const url of urls) URL.revokeObjectURL(url);
-          urls.clear();
-          observe();
-          scroll.replaceChildren();
+          resetListing(keep, scroll);
           if (snapshot.issues) showFileWarning(scroll);
           feed(scroll);
-          if (!ctx.app.motion?.().reduce) {
-            scroll.classList.remove('ls-changing');
-            void scroll.offsetWidth;
-            scroll.classList.add('ls-changing');
-          }
         },
         tr('信息流', 'Feed'),
       );
     } else {
-      ib(top, 'arrow-left', tr('动态', 'Feed'), () => go());
+      if (section === 'author') ib(top, 'arrow-left', tr('返回', 'Back'), returnFromProfile);
+      else ib(top, 'arrow-left', tr('动态', 'Feed'), () => go());
       if (section === 'search') {
         const search = el(top, 'input', 'ls-input');
         search.value = filter;
@@ -2588,13 +3084,22 @@ function draw() {
           less: tr('已减少推荐', 'Shown less'),
           saved: tr('收藏', 'Saved'),
           history: tr('浏览记录', 'History'),
-          author: name(filter),
+          author: tr('个人主页', 'Profile'),
           tag: '# ' + filter,
           personal: tr('我的草稿', 'My drafts'),
           drafts: tr('待确认草稿', 'Review drafts'),
         }[section];
         el(top, 'strong', '', title);
-        if (section === 'author') follow(top, filter);
+        if (section === 'own') {
+          const own = button(
+            top,
+            tr('个人主页', 'Profile'),
+            () => visitProfile(snapshot.viewer || human, own),
+            'user',
+            'ls-soft',
+          );
+          own.dataset.person = snapshot.viewer || human;
+        }
       }
     }
     gap(top);
@@ -2667,12 +3172,12 @@ ctx.registerView({
       if (
         e.key === 'Escape' &&
         !e.defaultPrevented &&
-        ['detail', 'intro'].includes(panel) &&
+        (['detail', 'intro'].includes(panel) || (!panel && section === 'author')) &&
         !root.querySelector('dialog[open]') &&
         !e.target.closest('input,textarea,[contenteditable]')
       ) {
         e.preventDefault();
-        void execute(leaveThread);
+        void execute(panel ? leaveThread : returnFromProfile);
       }
     };
     panel = '';
@@ -2692,6 +3197,8 @@ ctx.registerView({
       shell.remove();
       root = null;
       snapshot = null;
+      profileTrail.length = 0;
+      if (section === 'author') section = 'home';
       pendingUnread = undefined;
       imageRatios.clear();
       replyDrafts.clear();
@@ -2763,6 +3270,31 @@ ctx.addStyle(`
 .luoshu .ls-status{justify-content:center;padding:5px 15px;color:var(--text-muted)}
 .luoshu .ls-status[hidden]{display:none}
 .luoshu .ls-scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none}
+.luoshu .ls-profile,.luoshu .ls-profile-list{max-width:1230px;margin:auto;padding:0 27px 20px}
+.luoshu .ls-profile-card{gap:20px;padding:8px 0 21px}
+.luoshu .ls-profile-card .ls-avatar{width:80px;height:80px;font-size:var(--ui-font-display)}
+.luoshu .ls-profile-identity{min-width:0;flex:1}
+.luoshu .ls-profile-identity strong{font-size:var(--ui-font-display);font-weight:610;line-height:1.25}
+.luoshu .ls-profile-identity small{flex:none}
+.luoshu .ls-bio{margin-top:5px;white-space:pre-wrap;color:var(--text-muted);font-size:var(--ui-font-heading)}
+.luoshu .ls-profile .ls-control{width:fit-content;min-width:min(290px,100%);max-width:100%}
+.luoshu .ls-profile-actions .ls-primary{padding-inline:17px}
+.luoshu .ls-profile-person,.luoshu .ls-discussion{padding:12px 0;border-bottom:1px solid var(--border)}
+.luoshu .ls-discussion .ls-summary{-webkit-line-clamp:3;margin-inline:0;color:var(--text)}
+.luoshu .ls-mention-link{padding:2px 4px;font-size:var(--ui-font-meta);color:var(--accent-ink)}
+.ls-profile-form,.ls-profile-form label{display:grid;gap:8px}
+.ls-profile-form .ls-share-list{display:flex;align-items:center}
+.ls-profile-form .ls-bio-field{width:100%;resize:vertical;font:inherit;box-sizing:border-box}
+.ls-profile-form small{color:var(--text-muted);font-size:var(--ui-font-meta)}
+.ls-profile-form [role=alert]:empty{display:none}
+@container (max-width:610px){
+  .luoshu .ls-profile,.luoshu .ls-profile-list{padding-inline:13px}
+  .luoshu .ls-profile-card{gap:12px;flex-wrap:wrap}
+  .luoshu .ls-profile-identity{flex-basis:140px}
+  .luoshu .ls-profile-card .ls-avatar{width:56px;height:56px}
+  .luoshu .ls-profile-identity strong{font-size:var(--ui-font-title)}
+  .luoshu .ls-bio{font-size:var(--ui-font-body)}
+}
 .luoshu .ls-wall{max-width:1230px;margin:auto;padding:3px 27px 56px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:20px}
 .luoshu .ls-col,.luoshu .ls-tile{min-width:0}
 .luoshu .ls-tile{margin-bottom:21px}
@@ -2870,7 +3402,7 @@ ctx.addStyle(`
 .luoshu .ls-lightbox .ls-prev{left:12px}
 .luoshu .ls-addressed,.luoshu .ls-at,.luoshu .ls-subscribe[aria-pressed=true]{color:var(--accent)}
 .luoshu .ls-mentions{gap:4px;min-width:0;flex-wrap:wrap}
-.luoshu .ls-mentions button{padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
+.luoshu .ls-mentions .ls-soft{padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
 .luoshu .ls-mute,.luoshu .ls-subscribe{font-size:var(--ui-font-meta);color:var(--text-muted)}
 .luoshu .ls-thread .ls-respond{background:var(--overlay-light);border-radius:var(--radius-md);padding:8px 12px}
 .luoshu .ls-respond .ls-line{border:0;margin:0;padding:0}

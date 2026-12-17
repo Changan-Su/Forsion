@@ -297,6 +297,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/special/approvals/:id/reject', access: 'allow', src: 'routes/special.ts', why: 'answer an async approval (D1/D2)' },
   { method: 'GET', path: '/agent/special/automation/actions', access: 'allow', src: 'routes/special.ts', why: 'automation action catalog' },
   { method: 'GET', path: '/agent/special/automation/executions', access: 'allow', src: 'routes/special.ts', why: 'automation executions' },
+  { method: 'GET', path: '/agent/special/automation/executions/:executionId/runs/:runId', access: 'allow', src: 'routes/special.ts', why: 'one completed automation reply' },
   { method: 'POST', path: '/agent/special/automation/kick', access: 'deny-remote', src: 'routes/special.ts', why: 'kicks automations (design appendix C)' },
   { method: 'POST', path: '/agent/special/automation/plugin-triggers', access: 'deny-remote', src: 'routes/special.ts', why: 'registers a plugin trigger source (local host only)' },
   { method: 'DELETE', path: '/agent/special/automation/plugin-triggers/:pluginId/:key', access: 'deny-remote', src: 'routes/special.ts', why: 'unregisters a plugin trigger source (local host only)' },

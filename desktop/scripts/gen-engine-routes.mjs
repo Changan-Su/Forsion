@@ -406,6 +406,7 @@ export const CLASSIFICATION = {
   'POST /agent/special/automation/plugin-triggers/:pluginId/:key/emit': [D, 'starts plugin automations (local host only)'],
   'GET /agent/special/automation/actions': [A, 'automation action catalog'],
   'GET /agent/special/automation/sources': [A, 'automation trigger source catalog'],
+  'GET /agent/special/automation/executions/:executionId/runs/:runId': [A, 'one completed automation reply'],
   'GET /agent/special/automation/executions': [A, 'automation executions'],
   'GET /agent/special/automation/sessions': [A, 'automation sessions'],
   'GET /agent/special/automation/runs': [A, 'automation runs'],

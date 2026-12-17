@@ -67,6 +67,11 @@ export const ROUTE_ALLOWLIST: ReadonlyArray<RouteRule> = [
   { method: 'GET', path: '/agent/approvals/pending', why: 'per-account view of the pending prompt index (entries tagged with their account; sweep and rev per account)' },
 ];
 
+/** Workspace uploads use JSON. Only download returns raw bytes. */
+export function accountWorkspaceRoute(method: string, path: string): boolean {
+  return path.startsWith('/agent/workspace/') && ROUTE_ALLOWLIST.some(r => r.method === method && r.path === path);
+}
+
 /** Match the engine's own method and route table. The JSON relay carries no
  * multipart or binary bodies, no host paths and no extra methods. */
 export function accountJsonRoute(method: string, path: string): boolean {

@@ -25,11 +25,12 @@ interface MemberPage {
   readOnly?: boolean
   engineAvailable?: boolean
   scheduler?: boolean
+  modelAutomation?: boolean
   releases?: boolean
   userId: string
   account: PluginAccount
 }
-interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; accountTasks?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
+interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; accountTasks?: boolean; modelAutomation?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
 const base = (): URL => new URL('.', document.baseURI)
 
@@ -411,7 +412,8 @@ export async function installUnitShim(): Promise<boolean> {
       unitMarketApply: (r: UnitMarketRelease) => operation('market.apply',
         [r.item, r.plugin, r.version, r.releaseId, r.previous]) as Promise<{ ok: boolean }>,
     } : {}),
-    ...((member?.scheduler || (visitorEngineReady && meta.accountTasks === true)) ? { engineInbox: true, automationActions: member?.readOnly ? [] : ['notify'] } : {}),
+    ...((member?.scheduler || (visitorEngineReady && meta.accountTasks === true)) ? { engineInbox: true, automationActions: member?.readOnly ? [] :
+      (member ?? meta).modelAutomation ? ['notify', 'agent_run'] : ['notify'] } : {}),
     /** 服务器 Unit 的网页主入口(不是看别的设备):页面账号 = 来访者本人,Extend 的账号 / 商店页据此放行。 */
     ...(published ? { unitPublicEntry: true } : {}),
     /** 远端身份:unitWeb 给本页的 /engine 请求盖 x-forsion-remote(工作区主人的本地投影除外,那是直通)。

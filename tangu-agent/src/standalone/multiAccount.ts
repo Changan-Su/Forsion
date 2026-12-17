@@ -312,7 +312,7 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     // A dedicated path keeps managed calls out of a single-account service even if the port is reused.
     // Probe before allocating a database. All other requests still pass the standard route and account gates.
     if (req.method === 'GET' && req.url === '/_member/health') {
-      res.json({ ok: true, mode: 'multi-account', scheduler: 'notifications-v1' });
+      res.json({ ok: true, mode: 'multi-account', scheduler: 'notifications-v1', modelAutomation: true });
       return;
     }
     const managed = req.url.startsWith('/_member/agent/');
@@ -323,7 +323,8 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     // 宿主带来的模型票:从请求上摘掉(后面谁都看不到),是这个账号的就存下(standalone/modelTickets.ts)
     if (managed) {
       const scope = req.method === 'GET' && req.path === '/agent/models' ? 'member-model-list' :
-        req.method === 'POST' && req.path === '/agent/runs' ? 'model-ticket' : null;
+        req.method === 'POST' && req.path === '/agent/runs' ? 'model-ticket' :
+        req.method === 'POST' && /^\/agent\/special\/automation\/(kick|triggers\/[\w-]+\/fire)$/.test(req.path) ? 'schedule' : null;
       return withMemberGrant(req, who.accountId, scope, next, () => { res.status(403).json(NOT_AVAILABLE); });
     }
     takeModelTicket(req as any, who.accountId);
