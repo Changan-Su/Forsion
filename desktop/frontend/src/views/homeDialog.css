@@ -40,7 +40,7 @@
 :is(.home-dialog,.home-menu) svg { flex: none; }
 :is(.home-dialog,.home-menu) button:disabled { opacity: .5; cursor: default; }
 :is(.home-dialog,.home-menu) button:enabled:hover, .home-menu button:focus-visible { background: var(--overlay-light); }
-:is(.home-dialog,.home-menu) :focus-visible { outline: 2px solid var(--signal-line); outline-offset: -2px; }
+:is(.home-dialog,.home-menu) :focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: -2px; }
 .home-dialog {
   padding: 0;
   width: min(468px, 94vw);
@@ -96,8 +96,9 @@
   font-weight: 550;
 }
 .home-option span { flex: 1; }
-.home-dialog .home-option[aria-pressed=true] { background: var(--overlay-light); }
-.home-option[aria-pressed=true] svg:last-child { color: var(--accent-ink); }
+.home-dialog .home-option[aria-pressed=true] { background: var(--accent-wash); color: var(--text); }
+.home-dialog .home-option[aria-pressed=true]:hover { background: var(--accent-tint); }
+.home-option[aria-pressed=true] > svg:last-child { color: var(--signal-mark); }
 .home-split { display: grid; grid-template-columns: 1.12fr 1fr; align-items: center; gap: 24px; }
 .home-split section { min-width: 0; }
 .home-split hr { margin: 16px 0; border: 0; border-top: 1px solid var(--border); }

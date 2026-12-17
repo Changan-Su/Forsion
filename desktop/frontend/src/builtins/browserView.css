@@ -12,6 +12,8 @@
 .browser-split .browser-stage { min-width: 0; }
 .browser-task { width: min(260px, 32%); padding: 16px; box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; background: var(--bg-card); border-left: 1px solid var(--border); font-size: var(--ui-font-meta, 12px); line-height: 1.55; }
 .browser-task header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+.browser-task-blank { position: absolute; inset: 0; background: var(--bg); }
+.browser-task .browser-control-error { color: var(--danger); }
 .browser-task small { color: var(--text-muted); }
 .browser-task ol { padding-left: 18px; }
 @container (max-width: 560px) { .browser-task { width: 42%; padding: 8px; } }

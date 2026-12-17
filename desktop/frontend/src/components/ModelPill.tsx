@@ -13,7 +13,7 @@ import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type Mode
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
 import { useApp } from '../stores/appStore'
-import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, nativeSheetPresenter, runNativeSheetMenu, useNativeChromeInstalled, useSubPanelFlow } from '@lcl/engine'
+import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, readNativeTheme, nativeSheetPresenter, runNativeSheetMenu, useNativeChromeInstalled, useSubPanelFlow } from '@lcl/engine'
 import { useKnobFlow } from '@lcl/engine/segFlow'
 import type { NestedPanelPlacement, SheetMenu, SheetMenuItem } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
@@ -792,9 +792,11 @@ export const ModelPill: React.FC<{
     const present = modelPickerPresenter()
     if (!present || open) { if (capsule) capsule.toggle(); else setPillOpen(!open); return }
     const fields = pickerFields()
+    const palette = readNativeTheme()
     const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote,
       labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced') },
-      theme: { dark: document.documentElement.dataset.mode === 'dark', accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() },
+      // Older hosts use accent directly for text. Newer sheets also read the surfaces.
+      theme: { ...palette, accent: palette.accentInk ?? palette.accent },
     }
     // A dedicated native sheet can change the model and the effort together.
     // Reuse the same choices for models with identical capabilities.

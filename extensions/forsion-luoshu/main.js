@@ -3400,7 +3400,7 @@ ctx.addStyle(`
 .luoshu .ls-lightbox .ls-icon{position:absolute;right:12px;top:12px;background:var(--bg-card);color:var(--text)}
 .luoshu .ls-lightbox :is(.ls-prev,.ls-next){top:50%}
 .luoshu .ls-lightbox .ls-prev{left:12px}
-.luoshu .ls-addressed,.luoshu .ls-at,.luoshu .ls-subscribe[aria-pressed=true]{color:var(--accent)}
+.luoshu .ls-addressed,.luoshu .ls-at,.luoshu .ls-subscribe[aria-pressed=true]{color:var(--accent-ink)}
 .luoshu .ls-mentions{gap:4px;min-width:0;flex-wrap:wrap}
 .luoshu .ls-mentions .ls-soft{padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
 .luoshu .ls-mute,.luoshu .ls-subscribe{font-size:var(--ui-font-meta);color:var(--text-muted)}

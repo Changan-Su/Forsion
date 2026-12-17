@@ -12,6 +12,7 @@ internal data class ModelPickerPayload(
     val requestId: String, val title: String, val fields: List<PickerField>,
     val labels: Map<String, String>, val dark: Boolean, val accent: String, val footnote: String,
     val thinkingVariants: List<PickerField> = emptyList(),
+    val palette: SheetTheme? = null,
 ) {
     fun initialValues() = fields.associate { it.id to it.value }
     fun thinkingFor(model: String?): PickerField? {
@@ -72,7 +73,8 @@ internal data class ModelPickerPayload(
             val theme = json.getJSONObject("theme")
             return ModelPickerPayload(id, str(json, "title"), fields,
                 listOf("done", "search", "empty", "back", "advanced").associateWith { str(labels, it) },
-                theme.getBoolean("dark"), str(theme, "accent"), if (json.has("footnote")) str(json, "footnote", 4096) else "", variants)
+                theme.getBoolean("dark"), str(theme, "accent"), if (json.has("footnote")) str(json, "footnote", 4096) else "", variants,
+                if (theme.has("surface")) NativeJson.theme(theme) else null)
         }
     }
 }

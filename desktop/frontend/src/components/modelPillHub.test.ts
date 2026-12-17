@@ -108,7 +108,9 @@ describe('model key as one native menu (phone)', () => {
       const fn = await mount({ groups: [{ label: 'Test', options: [model('a', 'Direct'), hosted] }], onThinkingChange: undefined })
       answer = 'refuse'
       await tap()
-      const choice = present.mock.calls[0][0].fields[0].groups[0].options[1]
+      const request = present.mock.calls[0][0]
+      expect(request.theme).toMatchObject({ accentInk: request.theme.accent, surface: expect.stringMatching(/^#[0-9a-f]{8}$/i) })
+      const choice = request.fields[0].groups[0].options[1]
       expect(choice).toMatchObject({ value: hosted.id, label: hosted.name, badge: '1.20x' })
       expect(choice.detail).toBeUndefined()
       expect(fn.onSelect).toHaveBeenCalledWith(hosted.id)
