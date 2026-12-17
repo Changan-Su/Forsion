@@ -4,6 +4,8 @@
 .pp-page { padding: 4px 12px 16px; color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-body); }
 .pp-section + .pp-section { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .pp-section-title { padding: 10px 12px 6px; color: var(--text-muted); font-size: var(--ui-font-meta); font-weight: 500; }
+.pp-note .auto-reply-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.pp-note .auto-execution-error { color: var(--warning); }
 .pp-note { padding: 6px 14px 4px; color: var(--text-muted); font-size: var(--ui-font-meta); }
 
 .pp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 2px 0; }

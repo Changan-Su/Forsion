@@ -34,8 +34,8 @@ import { query, getOlderThanSql } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { commitMuseCycle, museOccurrences, pendingMuseEntries } from './museSchedule.js';
 import { beginScheduledDelivery, pendingFileRetries } from './museScheduleDelivery.js';
-import { failQueuedSchedule, type MuseReceipt } from './agentScheduleExecution.js';
-import { setRunTerminalListener } from './runStore.js';
+import { failQueuedSchedule, scheduleInput, type MuseReceipt } from './agentScheduleExecution.js';
+import { getRunForUser, setRunTerminalListener } from './runStore.js';
 import { enqueueRun } from './agentLoop.js';
 import { loadSpecialAgentsConfig, legacyMusePrompt, isWithinActiveHours, buildTodoDedupHint, resolveBackgroundModelId, memoryUse, type MuseConfig } from './specialAgentsConfig.js';
 import { MAX_STARTERS, starterHint } from './museStarters.js';
@@ -333,6 +333,27 @@ export async function seedLoadoutReviewOnce(now = new Date()): Promise<boolean> 
   if (!r.ok) throw new Error(r.error);
   await fs.writeFile(marker, now.toISOString(), 'utf-8');
   return r.created;
+}
+
+// A calendar entry saved in the editor has no originating run. Keep seeded
+// maintenance and self-authored reminders under the autonomy guard.
+export async function userCalendarEntries(due: ScheduleEntry[], user: string) {
+  const result: ScheduleEntry[] = [];
+  for (const e of due) {
+    if (e.prompt === LOADOUT_REVIEW_PROMPT) continue;
+    if (!e.originRunId || MUSE_TODO_ENTRY.test(e.description)) {
+      result.push(e);
+      continue;
+    }
+    try {
+      const run = await getRunForUser(e.originRunId, user);
+      if (!run?.input) continue;
+      const origin = scheduleInput(run.input);
+      if (origin.userMessageId && !origin.background && !origin.agentConfig?.automationOrigin && !origin.scheduleOccurrence)
+        result.push(e);
+    } catch { /* unknown provenance cannot exempt an autonomous request */ }
+  }
+  return result;
 }
 
 function scheduleKickoff(due: ScheduleEntry[], slots: MuseReceipt[]): string {
@@ -858,7 +879,7 @@ function cacheScope(owner = museOwner()): string {
   return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember, owner]);
 }
 
-async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false, due: ScheduleEntry[] = [], tickAt = new Date()): Promise<string> {
+async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false, due: ScheduleEntry[] = [], tickAt = new Date(), scheduledOnly = false): Promise<string> {
   const userId = museUserId();
   const owner = museOwner();
   const hadCycle = lastCycleAt > 0;
@@ -866,7 +887,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   await ensureMuseDirs().catch(() => {});
   // 动态上下文全部走 ephemeralHint(每周期新鲜数据,不落库);静态身份(developer_instructions + SOUL + Muse 自己
   // 的长期记忆)由 agentSlug 激活注入 system——不再内联 systemPrompt,否则会覆盖文件夹里的用户编辑。
-  const hint =
+  const hint = scheduledOnly ? '' :
     (await userMemoryHint(userId)) +
     (await recentActivityHint(userId)) +
     (await activityTailHint()) +
@@ -886,10 +907,12 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   const sleep = await getMuseSleep().catch(() => null);
   const runId = uuidv4();
   const slots = museOccurrences(userId, due, tickAt, runId);
-  const retries = await pendingFileRetries(userId).catch(() => []);
+  const retries = scheduledOnly ? [] : await pendingFileRetries(userId).catch(() => []);
   extraKickoff += scheduleKickoff(due, slots);
   if (retries.length) extraKickoff += '\n[Failed inbox deliveries] If still wanted, retry only the saved file using deliver_scheduled_file with occurrence_id alone. Do not redo work or send a DM. IDs: ' + retries.join(', ');
-  const { message, ephemeralHint } = buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) },
+  const { message, ephemeralHint } = scheduledOnly
+    ? { message: 'Run only the following calendar tasks. Do not start proactive work, housekeeping or unrelated follow-ups.' + extraKickoff, ephemeralHint: '' }
+    : buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) },
     { memoryOff: !memoryUse().remember });
   const agentThinking = (await getAgent(MUSE_AGENT_SLUG).catch(() => null))?.thinkingLevel;
   if (owner !== museOwner()) throw new Error('Muse account changed during setup');
@@ -918,6 +941,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       background: 'muse', // 引擎内部来源标记(路由组装 input 时不透传此键):agentLoop 只对它放行 approvalDeferral
       museOwner: owner,
       museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes },
+      ...(scheduledOnly && { museScheduleOnly: true }),
       museTrigger: trigger, // 这一轮怎么醒的(面板「最近几轮」读;模型看不到 input 里的这个键)
       agentConfig: museAgentConfig(cfg, agentThinking),
       ...(retries.length && { scheduleRetries: retries }),
@@ -929,7 +953,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   void writeLastCycleAt(lastCycleAt, sessionId); // 落盘:进程重启后不再「开机 15s 必跑一个周期」;活动会话也记下(重启后 status 指回它)
   lastRunning = true;
   pendingJournal = { runId, sessionId, trigger, mode: cfg.mode, startedAt: lastCycleAt };
-  if (cfg.cacheKeepalive) beginMuseCache(cfg, runId, sessionId, cacheScope(owner), lastCycleAt);
+  if (cfg.cacheKeepalive && !scheduledOnly) beginMuseCache(cfg, runId, sessionId, cacheScope(owner), lastCycleAt);
   else clearMuseCache();
   museCycleStarted(runId);
   // 叫醒的那轮不进这三类(账本键是和服务端对过的契约,不为它新加键;总数仍可由 cyclesModeX 加出来)
@@ -1154,7 +1178,7 @@ async function tickOutsideRun(): Promise<void> {
     let dueMuse: ScheduleEntry[] = [];
     try { dueMuse = await pendingMuseEntries(userId, await museDueSchedules(tickAt), tickAt); } catch (e: any) { log(`读自己的日程失败:${e?.message || e}`); }
     const heartbeatDue = heartbeatDecision({ heartbeatMinutes: cfg.heartbeatMinutes, lastCycleAt, now: Date.now(), sleep }) === 'due';
-    const trigger = cycleTrigger({ manual, fired: museFired, due: dueMuse, heartbeatDue });
+    let trigger = cycleTrigger({ manual, fired: museFired, due: dueMuse, heartbeatDue });
     const poll = () => { if (timer) void tick(); };
     if (!trigger && (!cfg.cacheKeepalive || pendingJournal || (sleep && sleep.until > Date.now()) || !museCacheDue(cfg, cacheScope(), poll))) {
       lastRunning = false; ledger.inc('daily_muse', 'skipNothingDue'); return;
@@ -1197,6 +1221,20 @@ async function tickOutsideRun(): Promise<void> {
       }
     }
 
+    const { state: readSuper, statePath } = await import('./superAgent.js');
+    const { allowed, paused, unchanged } = await import('./superQuota.js');
+    const ownerFile = statePath(), policy = readSuper();
+    const guarded = paused(policy, 'muse') || !!(policy.protection?.background || policy.protection?.main);
+    const calendar = guarded && dueMuse.length ? await userCalendarEntries(dueMuse, userId) : [];
+    const scheduledOnly = calendar.length > 0;
+    if (scheduledOnly) {
+      // Do not mix an autonomous kickoff into an exempt calendar delivery,
+      // or consume an outstanding rule, seed, or manual wake in its place.
+      if (ownerFile !== statePath() || remoteLocked()) return;
+      dueMuse = calendar;
+      museFired = [];
+      trigger = cycleTrigger({ manual: false, fired: [], due: calendar, heartbeatDue: false });
+    } else if (paused(policy, 'muse')) { clearMuseCache(); dropWake('disabled'); return; }
     if (deferForWake()) return; // 上面一串 await 期间机器睡过去又 DarkWake:这时起的周期同样白发
     if (!trigger) {
       // 独立于正式心跳：不消耗周期次数，不改 lastCycleAt。排队、构建请求期间也可能切设置或急停。
@@ -1219,11 +1257,21 @@ async function tickOutsideRun(): Promise<void> {
       });
       return;
     }
+    // Keep manual chat and user schedules independent of the local autonomy switch.
+    // Recheck the resolved model at every metered call, including retries/keepalive.
+    if (!scheduledOnly && (policy.protection?.background || policy.protection?.main)) {
+      const route = await deps().brain.llm.resolveModelAndKey(cfg.modelId);
+      if (!(await allowed(policy, 'muse', route.model)) || ownerFile !== statePath() ||
+          !unchanged(policy, readSuper(), 'muse') || remoteLocked() || deferForWake()) {
+        dropWake('budget'); return;
+      }
+    }
     if (restartsThisWindow >= cfg.maxRestartsPerWindow) { dropWake('restartCap'); ledger.inc('daily_muse', 'skipRestartCap'); log(`本窗口预算用尽(${restartsThisWindow}/${cfg.maxRestartsPerWindow})`); return; }
     restartsThisWindow += 1;
     log(`启动第 ${restartsThisWindow}/${cfg.maxRestartsPerWindow} 个思考周期(模型 ${cfg.modelId},档位 ${cfg.mode},触发 ${trigger},计费 ${spent.billable+pool.total}/${cfg.maxTokensPerWindow},毛量 ${spent.gross+pool.gross}/${grossCap})`);
-    const cycleRunId = await startCycle(cfg, (manual ? MANUAL_WAKE_NOTE : '') + buildTriggerKickoff(museFired), trigger, quietSince, dueMuse, tickAt);
-    if (manual) {
+    const cycleRunId = await startCycle(cfg, scheduledOnly ? '' : (manual ? MANUAL_WAKE_NOTE : '') + buildTriggerKickoff(museFired),
+      trigger, quietSince, dueMuse, tickAt, scheduledOnly);
+    if (manual && !scheduledOnly) {
       // 起跑的异步准备期间被急停 → agentLoop 把这轮标成 remote_locked 拒跑:叫醒留着,解锁后照办
       let lockedNow = true;
       try { lockedNow = remoteLocked(); } catch { lockedNow = true; }

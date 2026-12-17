@@ -10,7 +10,7 @@ function openProfile(params?: Record<string, unknown>): void {
   setActiveSpace(delegated ? 'agents' : 'tangu')
   if (delegated && !params) return // 独立 Space 自带固定的资料页
   const ws = useWorkspace.getState()
-  const target = { reuseKey: 'primary', ...params }
+  const target = { reuseKey: 'primary', ...(params ? { superCenter: false } : {}), ...params }
   if (!delegated && !mainOpensBeside() && !ws.mainTabs.some((tab) => tab.type === 'agent-profile')) {
     ws.openView('agent-profile', target, 'main', { newTab: true })
   } else {
@@ -26,6 +26,10 @@ export function openAgentCreation(copyFrom?: string): void {
 /** 不带选人参数,切回上次正在看的资料或创建表单。 */
 export function openAgentsSpace(): void {
   openProfile()
+}
+
+export function openSuperCenter(): void {
+  if (!isDelegatedAdmin()) openProfile({ creating: false, me: false, superCenter: true })
 }
 
 /** 手机:激活主标签会自动收起列表。进名册 / 退回会话列表时,在同一次点击里把列表留在屏上。 */
