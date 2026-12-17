@@ -792,26 +792,45 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   const number = new Intl.NumberFormat(locale).format
   const [data, set] = useState<SuperSettings>()
   const [template, preview] = useState<SuperSettings['portable']>()
+  const localDefault = useApp(s => s.desktopConfig?.backgroundModelId)
+  const hostedDefault = useApp(s => s.modelsResp?.backgroundModelId)
   const [busy, lock] = useState(false)
+  const generation = useRef(0)
+  const deadline = data?.overview?.agents.reduce((first, row) =>
+    row.status === 'hold' && row.wake ? Math.min(first, row.wake) : first, Infinity)
+  // Only refresh the status fields at expiry. Preserve paginated history and
+  // avoid polling or overwriting a newer setting while a save is in flight.
+  useEffect(() => {
+    if (busy || !deadline || !Number.isFinite(deadline)) return
+    const timer = window.setTimeout(() => {
+      const id = generation.current
+      void superSettings(target, slug).then(latest => {
+        if (id === generation.current) set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip })
+      }).catch(() => {
+        if (id === generation.current) set(prev => prev && { ...prev, overview: undefined, skip: undefined })
+      })
+    }, Math.max(0, deadline - Date.now()) + 100)
+    return () => window.clearTimeout(timer)
+  }, [busy, deadline, slug, target])
   const [error, fail] = useState(false)
   useEffect(() => {
-    let live = true
+    const id = ++generation.current
     superSettings(target, slug)
       .then((v) => {
-        if (live) set(v)
+        if (id === generation.current) { set(v); fail(false) }
       })
       .catch(() => {
-        if (live) fail(true)
+        if (id === generation.current) { set(undefined); fail(true) }
       })
-    return () => {
-      live = false
-    }
-  }, [slug, target])
+    return () => { generation.current++ }
+  }, [slug, target, localDefault, hostedDefault])
   const save = async (patch?: Partial<SuperSettings>, approve?: string, command?:string, before?:string) => {
     if (busy) return
     lock(true)
+    const id = ++generation.current
     try {
       const result = await superSettings(target, slug, patch, approve, command, before)
+      if (id !== generation.current) return
       set(before && data ? {...result, entries:[...data.entries,...result.entries]} : result)
       fail(false)
     } catch {
@@ -826,6 +845,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         {t('super.retry')}
       </button>
     ) : null
+  const current = data.overview?.agents.find(row => row.slug === slug)
   const toggle = (key: 'localOnly' | 'enabled' | 'social' | 'share' | 'autoShare' | 'shareFindings' | 'freezeGrowth' | 'feedRead' | 'visibleBrowser' | 'discover' | 'exchange') => (
     <label className="super-toggle">
       <input
@@ -924,6 +944,9 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             onChange={(autonomy) => void save({ autonomy })}
           />
           {(data.skip==='rate'||data.skip==='auth'||data.skip==='quota') && <p>{t(`super.${data.skip}`)}</p>}
+          {current?.status === 'hold' && current.wake && <p className="agent-profile-muted">
+            {t('super.channelResume', { at: formatDateTime(current.wake) })}
+          </p>}
           {field('focus')}
           {field('pace')}
           <details className="super-study">

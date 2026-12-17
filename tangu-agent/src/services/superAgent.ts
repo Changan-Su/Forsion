@@ -464,9 +464,54 @@ export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0) {
   return { agents, remaining, legacy };
 }
 
-export function snapshot(slug: string, muse: WindowConfig, before?: string, legacy: number | null = 0) {
+export function enabledSuperAgents(s: State, museEnabled: boolean) {
+  return [
+    ...(museEnabled ? ['muse'] : []),
+    ...Object.keys(s.profiles).filter(slug => slug !== 'muse' && s.profiles[slug].enabled),
+  ];
+}
+
+// Muse's normal heartbeat runs outside the shared Super Agent scheduler.
+export function participatesInSuper(s: State, slug: string, museEnabled: boolean) {
+  const p = s.profiles[slug];
+  return !!p?.enabled && (slug !== 'muse' ||
+    (museEnabled && !!(p.social || p.share || p.reading || p.project || p.focus)));
+}
+
+// Rebuild the display from current routes. Never persist a peer's error or
+// inferred deadline, and never expose provider identifiers in the response.
+export async function withChannelHolds(
+  s: State, cfg: WindowConfig, now: number,
+  resolveBucket: (model: string, localOnly: boolean) => Promise<string | undefined>,
+): Promise<State> {
+  const active = Object.values(s.cooldowns ?? {}).some(until => until > now);
+  const minds = { ...s.minds };
+  const routes = new Map<string, Promise<string | undefined>>();
+  await Promise.all(enabledSuperAgents(s, cfg.enabled).map(async slug => {
+    const p = s.profiles[slug];
+    const m = mind(s, slug);
+    if (!active && !m.holdUntil) return;
+    if (!participatesInSuper(s, slug, cfg.enabled)) {
+      if (m.holdUntil) minds[slug] = { ...m, holdUntil: undefined, skip: undefined };
+      return;
+    }
+    const model = slug === 'muse' ? cfg.modelId : p.model;
+    const localOnly = !!p?.localOnly;
+    const key = JSON.stringify([model, localOnly]);
+    if (active && !routes.has(key)) routes.set(key, resolveBucket(model, localOnly).catch(() => undefined));
+    const bucket = await routes.get(key);
+    const until = bucket ? s.cooldowns?.[bucket] : undefined;
+    const next = { ...m };
+    if (until && until > now) next.holdUntil = until;
+    else delete next.holdUntil;
+    if (m.holdUntil && m.holdUntil !== next.holdUntil && ['auth','quota','rate'].includes(m.skip || '')) delete next.skip;
+    minds[slug] = next;
+  }));
+  return { ...s, minds };
+}
+
+export function snapshot(slug: string, muse: WindowConfig, before?: string, legacy: number | null = 0, s = state()) {
   if (!valid(slug)) throw Error('Invalid agent');
-  const s = state();
   const since = Date.now() - muse.tokenBudgetWindowHours * 3600000;
   return {
     ...defaults,

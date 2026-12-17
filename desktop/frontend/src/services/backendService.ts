@@ -1282,8 +1282,20 @@ export const deletePluginFile = (t: EngineTarget, id: string, scope: string, nam
 export const getSpecialConfig = (t: EngineTarget) =>
   request<import('../types').SpecialConfigResponse>(t, '/agent/special/config') // 远程来源只回摘要 + remote:true(P1-K10b)
 
+const superListeners = new Set<() => void>()
+export function onSuperChange(listener: () => void) {
+  superListeners.add(listener)
+  return () => { superListeners.delete(listener) }
+}
+const notifySuperChange = () => superListeners.forEach(listener => listener())
+export const superFlags = (t: EngineTarget) =>
+  request<{ enabled: string[] }>(t, '/agent/special/super?flags=1')
+
 export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']>; memory?: Partial<import('../types').MemoryUpkeepConfig> }) =>
-  request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => r.config)
+  request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => {
+    if (patch.muse?.enabled !== undefined) notifySuperChange()
+    return r.config
+  })
 
 /** 首启引导「认识你的 Agents 团队」答的第一次见面(本机专用;写完 introAt,私聊不再发那张卡)。 */
 export const saveMuseIntro = (t: EngineTarget, body: { when?: string; proactivity?: string; focus?: string[]; focusText?: string }) =>
@@ -2122,7 +2134,10 @@ export interface SuperSettings {
 }
 export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
   request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
-    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {})
+    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {}).then(result => {
+      if (patch?.enabled !== undefined) notifySuperChange()
+      return result
+    })
 
 export const homeMaintenance = <T,>(t: EngineTarget, args: Record<string,unknown>) =>
   request<T>(t,'/agent/human/home-maintenance',{method:'POST',body:JSON.stringify(args)})
