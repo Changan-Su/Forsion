@@ -52,7 +52,8 @@ const FireButton: React.FC<{ tr: MuseTriggerInfo; onResult: () => void }> = ({ t
     setResult('')
     try {
       const r = await fireAutomationTrigger(homeTarget(), tr.id)
-      setResult(r.ok ? t('automation.fire.ok', { status: r.status }) : t('automation.fire.fail', { status: r.status }))
+      setResult(!r.ok ? t('automation.fire.fail', { status: r.status })
+        : r.status === 'queued' ? t('automation.fire.queued') : t('automation.fire.ok', { status: r.status }))
       st.bump()
     } catch (e: any) {
       setResult(t('automation.fire.fail', { status: String(e?.message || e).slice(0, 80) }))

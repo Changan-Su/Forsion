@@ -1,6 +1,6 @@
 // Install the profile before any imports that read PRODUCT. Session transport belongs to the host.
 import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitProduct'
-type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberData?: boolean; memberMarket?: boolean }
+type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberData?: boolean; memberMarket?: boolean; modelAutomation?: boolean }
 const host = window as unknown as {
   __FORSION_UNIT_PAGE__?: {
     services?: { market?: boolean; quota?: boolean; manageAgents?: boolean }
@@ -29,6 +29,7 @@ try {
       releases: catalog.memberMarket === true,
       data: catalog.memberData === true && catalog.spaces.length > 0,
       notes: catalog.memberNotes === true && product.nativeFeatures?.includes('amadeus'),
+      modelAutomation: catalog.modelAutomation === true,
       scheduler: catalog.memberScheduler === true && product.nativeFeatures?.includes('automation'),
       engineAvailable: catalog.memberEngine === true && product.agentBackend,
     })

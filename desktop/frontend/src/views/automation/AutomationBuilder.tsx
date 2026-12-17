@@ -258,6 +258,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     return agentDefs.find((d) => d.slug === step.agentSlug)?.engine?.trim() ? 'senderEngine' : null
   }
   steps.forEach((step, i) => {
+    if (allowed && step.type === 'agent_run' && i !== steps.length - 1) {
+      issues.push({ node: String(step.key), text: t('automation.builder.lastAgent') })
+    }
     const issue = stepProblem(step)
     if (issue) issues.push({ node: String(step.key), text: `${i + 1}. ${t(`automation.ux.issue.${issue}`)}` })
   })
@@ -654,10 +657,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
             )}
             {s.type === 'agent_run' && (
               <>
+                {allowed && <div className="auto-hint">{t('automation.builder.accountCost')}</div>}
                 <div className="field">
                   <label>{t('automation.builder.runner')}</label>
                   <SelectField size="sm" field="automation-runner" ariaLabel={t('automation.builder.runner')} value={s.agentSlug} onChange={(agentSlug) => patchStep(s.key, { agentSlug })}
-                    options={[{ value: '', label: t('automation.builder.runnerPick') }, ...agentDefs.filter((d) => d.slug !== 'muse').map((d) => ({ value: d.slug, label: agentName(d) }))]} />
+                    options={[{ value: '', label: t('automation.builder.runnerPick') }, ...agentDefs.filter((d) => d.slug !== 'muse' && (!allowed || !d.engine?.trim())).map((d) => ({ value: d.slug, label: agentName(d) }))]} />
                 </div>
                 <div className="field">
                   <label>{t('automation.builder.prompt')}</label>

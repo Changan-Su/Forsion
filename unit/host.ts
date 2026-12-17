@@ -1,4 +1,4 @@
-import { accountJsonRoute } from '../tangu-agent/src/contracts/accountRoutes'
+import { accountJsonRoute, accountWorkspaceRoute } from '../tangu-agent/src/contracts/accountRoutes'
 import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
 import { selectPackages } from './packageProjection'
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
@@ -73,6 +73,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   memberAuthority?: MemberAuthority
   memberSpaces?: MemberSpaceProvider
   memberScheduler?: boolean
+  memberModelAutomation?: boolean
   /** Separate multi-account runtime supplied by the host. Never use the local engine as fallback. */
   memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, method?: string) => Promise<Response>
   execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
@@ -397,7 +398,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     const clock = engine && managementOptions.memberScheduler === true && scheduled
     const services = seatServices(memberNotesAvailable, engine, clock)
     return { ...memberSpaces(published().map(r => r.package), policy, requested, services),
-      memberNotes: memberNotesAvailable, memberEngine: engine, memberScheduler: clock }
+      memberNotes: memberNotesAvailable, memberEngine: engine, memberScheduler: clock, ...(clock && managementOptions.memberModelAutomation && { modelAutomation: true }) }
   }
   const scheduler = managementOptions.memberScheduler && managementOptions.memberEngine && managementOptions.memberAuthority && spaceProvider
     ? accountScheduler(dataDir, managementOptions.memberAuthority.unitId, memberLifetime.signal,
@@ -405,7 +406,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       const spaces = catalogFor(user, true)?.spaces
       if (!spaces) return false
       return ['automation', 'tangu'].every(id => spaces.some(s => s.id === id && s.plugin === id))
-    }, (user, stamp, signal) => managementOptions.memberEngine!(user, '/agent/special/automation/kick', signal, { stamp }))
+    }, (user, stamp, signal, ticket) => managementOptions.memberEngine!(user, '/agent/special/automation/kick', signal, { stamp }, ticket))
     : undefined
   const market = config.management?.enabled && config.management.memberPlugins && delegatedAdmin() && managementOptions.execute && members
     ? memberMarket({ releases: management.releases, items: config.management.memberPlugins,
@@ -417,10 +418,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       } })
     : undefined
   const readMemberSpaces = resolveMember && spaceProvider && unitId
-      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read', onModel?: (ticket: string) => void, onSchedule?: (stamp: string) => void) => {
+      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read', onModel?: (ticket: string) => void, onSchedule?: (stamp: string, paid: boolean) => void) => {
         const identity = await resolveMember(ticket, expectedUser, access, signal, onModel)
         if (!identity) return null
-        if (identity.schedule) onSchedule?.(identity.schedule)
+        if (identity.schedule) onSchedule?.(identity.schedule, identity.paid === true)
         signal?.throwIfAborted()
         memberLifetime.signal.throwIfAborted()
         const catalog = catalogFor(identity.userId, !!identity.schedule, requested)
@@ -454,21 +455,23 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       if (automation) {
         if (verb !== undefined || !scheduler || !validTaskRequest(path, body)) return null
       } else {
-        if (!accountJsonRoute(method, route)) return null
+        const workspace = accountWorkspaceRoute(method, route)
+        if (!workspace && !accountJsonRoute(method, route)) return null
         const params = new URLSearchParams(query)
-        const allowed = ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known', 'slug', 'date', 'kind', 'rev']
+        const allowed = workspace ? ['sessionId', 'path', 'appId', 'project'] : ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known', 'slug', 'date', 'kind', 'rev']
         for (const key of params.keys()) if (!allowed.includes(key)) return null
         path = route + (params.size ? '?' + params : '')
       }
       let stamp = ''
+      let approved = false
       let modelTicket: string | undefined
       const catalog = await readMemberSpaces(ticket, user, automation ? 'automation' : 'tangu', signal, write ? 'write' : 'read',
-        (write && route === '/agent/runs') || (!write && route === '/agent/models') ? value => { modelTicket = value } : undefined, value => { stamp = value })
+        (write && route === '/agent/runs') || (!write && route === '/agent/models') ? value => { modelTicket = value } : undefined, (value, paid) => { stamp = value; approved = paid })
       if (!catalog?.spaces.some(row => row.id === 'tangu' && row.plugin === 'tangu')) return null
       if (automation && !catalog.spaces.some(row => row.id === 'automation' && row.plugin === 'automation')) return null
-      const dispatch = (payload: unknown) => managementOptions.memberEngine!(catalog.userId, path,
-        AbortSignal.any([memberLifetime.signal, signal]), payload, modelTicket, automation ? undefined : method)
-      if (automation && scheduler) return dispatchTask(scheduler, user, path, body, stamp, dispatch)
+      const dispatch = (payload: unknown, grant = modelTicket) => managementOptions.memberEngine!(catalog.userId, path,
+        AbortSignal.any([memberLifetime.signal, signal]), payload, grant, automation ? undefined : method)
+      if (automation && scheduler) return dispatchTask(scheduler, user, path, body, stamp, dispatch, signal, approved)
       return dispatch(body)
     } : undefined,
     delegatedAdmin,

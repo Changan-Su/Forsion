@@ -1,5 +1,5 @@
 import { accountScheduler } from './accountScheduler'
-import { validateRemoteAccount } from './remoteAccount'
+import { scheduleGrant, validateRemoteAccount } from './remoteAccount'
 
 export function callAccountEngine(root: string, token: string, user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, verb?: string) {
   const inbox = /^\/agent\/inbox\/[\w-]{1,100}\/(patch|remove)$/.exec(path)
@@ -39,10 +39,26 @@ export function validTaskRequest(path: string, body?: unknown): boolean {
   return true
 }
 
-export function dispatchTask(clock: ReturnType<typeof accountScheduler>, user: string, path: string, body: unknown,
-  stamp: string, dispatch: (payload: unknown) => Promise<Response>) {
-  if (path !== '/agent/special/muse/triggers' || body === undefined) return dispatch(body)
-  return clock.save(user, stamp, () => dispatch({ ...body as object, scheduleStamp: stamp }))
+const savePath = '/agent/special/muse/triggers'
+function hasModelAction(body: unknown): boolean {
+  const actions = (body as { actions?: Array<{ type?: string }> })?.actions
+  return Array.isArray(actions) && actions.some(a => a?.type === 'agent_run')
+}
+
+export async function dispatchTask(clock: ReturnType<typeof accountScheduler>, user: string, path: string, body: unknown,
+  stamp: string, dispatch: (payload: unknown, ticket?: string) => Promise<Response>, signal: AbortSignal, paid = false) {
+  if (path === savePath && body !== undefined) {
+    if (hasModelAction(body) !== paid) return null
+    return clock.save(user, stamp, () => dispatch({ ...body as object, scheduleStamp: stamp, paid }))
+  }
+  const response = await dispatch(body)
+  if (response.status !== 428 || !path.endsWith('/fire')) return response
+  // A manual fire only knows the id. The engine sends its saved stamp privately to the host,
+  // then re-reads the rule and checks the revision and the scoped ticket on the second call.
+  const challenge = await response.json()
+  const ticket = await clock.ticket(user, challenge.stamp, signal)
+  if (!ticket || typeof challenge.rev !== 'string') return null
+  return dispatch({ ...body as object, expectedRev: challenge.rev }, ticket)
 }
 
 type Credential = { unitId: string; unitSecret: string }
@@ -56,20 +72,21 @@ export function visitorTasks(dir: string, origin: string, read: () => Promise<Cr
   let clock: ReturnType<typeof accountScheduler> | undefined
   let unit = ''
   let verified: Endpoint | undefined
+  let agents = false
   const ready = () => {
     const live = endpoint()
     return !!verified && live?.url === verified.url && live.token === verified.token
   }
-  const authority = async (user: string, signal: AbortSignal, stamp?: string, bearer?: string) => {
+  const authority = async (user: string, signal: AbortSignal, stamp?: string, bearer?: string, paid = false) => {
     const device = await read()
     if (!device || device.unitId !== unit) throw Error('Device unavailable')
     return fetch(url, { method: 'POST', credentials: 'omit', redirect: 'error', signal,
       headers: { 'Content-Type': 'application/json', 'X-Unit-Id': unit, 'X-Unit-Secret': device.unitSecret,
-        ...(bearer && { Authorization: 'Bearer ' + bearer }) }, body: JSON.stringify({ user, stamp }) })
+        ...(bearer && { Authorization: 'Bearer ' + bearer }) }, body: JSON.stringify({ user, stamp, ...(paid && { paid }) }) })
   }
-  const send = (user: string, path: string, signal: AbortSignal, body?: unknown) => {
+  const send = (user: string, path: string, signal: AbortSignal, body?: unknown, ticket?: string) => {
     if (!verified || !ready()) throw Error('Account engine unavailable')
-    return callAccountEngine(new URL('/_member', verified.url).href, verified.token, user, path, signal, body)
+    return callAccountEngine(new URL('/_member', verified.url).href, verified.token, user, path, signal, body, ticket)
   }
   const refresh = async () => {
     if (ready() || lifetime.aborted) return
@@ -85,13 +102,13 @@ export function visitorTasks(dir: string, origin: string, read: () => Promise<Cr
       const current = endpoint()
       if (!current || current.url !== live.url || current.token !== live.token || (unit && unit !== device.unitId)) return
       unit = device.unitId
+      agents = state.modelAutomation === true
       verified = live
       clock ??= accountScheduler(dir, unit, lifetime, async (user, stamp, signal) => {
         const response = await authority(user, signal, stamp)
-        await response.body?.cancel()
-        return response.status === 204
-      }, ready, async (user, stamp, signal) => {
-        try { return await send(user, '/agent/special/automation/kick', signal, { stamp }) }
+        return scheduleGrant(response, user, unit, stamp)
+      }, ready, async (user, stamp, signal, ticket) => {
+        try { return await send(user, '/agent/special/automation/kick', signal, { stamp }, ticket) }
         finally { changed(user) }
       })
     } catch { /* An old engine or a missing credential must not advertise tasks. */ }
@@ -100,17 +117,20 @@ export function visitorTasks(dir: string, origin: string, read: () => Promise<Cr
   const retry = setInterval(() => { void refresh() }, 30000)
   retry.unref()
   lifetime.addEventListener('abort', () => clearInterval(retry), { once: true })
-  return { refresh, ready, tick: async () => { await refresh(); await clock?.tick() },
+  return { refresh, ready, modelAutomation: () => ready() && agents, tick: async () => { await refresh(); await clock?.tick() },
     async request(bearer: string, user: string, path: string, body: unknown, signal: AbortSignal) {
       if (!clock || !ready() || !validTaskRequest(path, body)) return null
       const stop = AbortSignal.any([lifetime, signal, AbortSignal.timeout(10000)])
       let stamp = ''
+      const paid = path === savePath && hasModelAction(body)
       if (body !== undefined && path === '/agent/special/muse/triggers') {
-        const registration = await authority(user, stop, undefined, bearer)
+        const registration = await authority(user, stop, undefined, bearer, paid)
         if (!registration.ok) { await registration.body?.cancel(); return null }
-        stamp = (await registration.json()).stamp
+        const grant = await registration.json()
+        if (paid && (!agents || grant.paid !== true)) return null
+        stamp = grant.stamp
         if (!/^[a-f0-9]{64}$/.test(stamp)) return null
       }
-      return dispatchTask(clock, user, path, body, stamp, payload => send(user, path, stop, payload))
+      return dispatchTask(clock, user, path, body, stamp, (payload, ticket) => send(user, path, stop, payload, ticket), stop, paid)
     } }
 }
