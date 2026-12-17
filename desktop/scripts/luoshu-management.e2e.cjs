@@ -48,6 +48,10 @@ async function main() {
   )
   fs.mkdirSync(join(home, 'agents', 'xyra'), { recursive: true })
   fs.writeFileSync(join(home, 'agents', 'xyra', 'config.toml'), 'name = "Xyra"')
+  for (const slug of ['dawn', 'lake', 'rain', 'night', 'river']) {
+    fs.mkdirSync(join(home, 'agents', slug), { recursive: true })
+    fs.writeFileSync(join(home, 'agents', slug, 'config.toml'), 'name = "' + slug + '"')
+  }
   const store = createStore(home)
   const seed = async (source, path) => {
     if (path) {
@@ -190,6 +194,22 @@ async function main() {
   const pending = win.locator('.ls-editor [contenteditable="true"]').first()
   await pending.click()
   await win.keyboard.insertText('想把一天画成三张小画')
+  const mention = win.locator('.ls-at button')
+  await mention.click({ timeout: 4000 })
+  const search = win.locator('.plugin-lb-search')
+  await search.fill('xyra', { timeout: 4000 })
+  assert.equal(
+    (await feed()).people.some((p) => p.key === 'agent:xyra'),
+    false,
+  )
+  await shot('picker')
+  await win.keyboard.press('Enter')
+  await win.waitForSelector('.ls-mentions .ls-soft', { timeout: 4000 })
+  const invited = (await feed()).people.find((p) => p.key === 'agent:xyra')
+  assert(invited)
+  await mention.click()
+  await win.keyboard.press('Escape')
+  await win.waitForSelector('.plugin-listbox', { state: 'hidden', timeout: 3000 })
   const { viewer } = await feed()
   await store.tool(testing, { action: 'liked', target: original.id, value: true })
   await store.tool(testing, { action: 'following', target: viewer, value: true })
@@ -215,6 +235,7 @@ async function main() {
   await win.locator('.ls-draft').click()
   await win.waitForSelector('.ls-editor [contenteditable="true"]')
   assert.match(await pending.innerText(), /一天画成/)
+  assert.match(await win.locator('.ls-mentions .ls-soft').innerText(), /xyra/i)
   const paths = [sample, extra[0] || sample, extra[1] || sample]
   await win.locator('.ls-actions input[type=file]').setInputFiles(paths)
   await win.waitForFunction(() => document.querySelectorAll('.ls-photo').length === 3)
@@ -238,6 +259,7 @@ async function main() {
   const fresh = await feed()
   assert.equal(fresh.personal.drafts.length, 0)
   const published = fresh.posts.find((p) => p.summary.includes('一天画成'))
+  assert.deepEqual((await store.request({ op: 'detail', target: published.id })).mentions, [invited.uid])
   assert.equal(published.cover, before[1])
   assert(published.hints[published.cover] > 0)
   assert.deepEqual(
@@ -254,6 +276,40 @@ async function main() {
   await win.waitForSelector('.ls-lightbox[open]', { state: 'hidden' })
   const comment = win.locator('.ls-respond textarea')
   await comment.fill('我想把第二张\n留在中间。')
+  const editorNode = await comment.elementHandle()
+  const image = await win.locator('.ls-stage img').elementHandle()
+  await comment.evaluate((e) => {
+    e.focus()
+    e.setSelectionRange(2, 4)
+  })
+  await press('点赞')
+  await win.locator('.ls-thread [aria-label="收藏"]').click({ timeout: 4000 })
+  await win.waitForSelector('.ls-thread [aria-label="取消收藏"]', { timeout: 4000 })
+  await press('订阅讨论')
+  await press('静音')
+  await press('取消静音')
+  assert(await image.evaluate((e) => e.isConnected))
+  assert.deepEqual(
+    await editorNode.evaluate((e) => [
+      e.isConnected,
+      document.activeElement === e,
+      e.selectionStart,
+      e.selectionEnd,
+    ]),
+    [true, true, 2, 4],
+  )
+  assert.equal(await win.locator('.ls-saved-count').innerText(), '1')
+  assert.equal(await win.locator('.ls-thread [aria-label="取消点赞"]').innerText(), '1')
+  assert.equal(
+    await win.locator('article[data-post="' + published.id + '"] [aria-label="取消点赞"]').count(),
+    1,
+  )
+  await mention.click()
+  await search.fill('dawn')
+  await win.keyboard.press('Enter')
+  await win.locator('.ls-mentions .ls-soft').click({ timeout: 4000 })
+  assert.equal(await win.locator('.ls-mentions .ls-soft').count(), 0)
+  await shot('in-place')
   const first = await store.tool(testing, {
     action: 'reply',
     target: published.id,
@@ -385,6 +441,51 @@ async function main() {
   await press('保存修改')
   const changed = await store.request({ op: 'detail', target: custom.id })
   assert(changed.source.startsWith('---\ncustom: keep\n---\n') && changed.source.includes('留声机'))
+  await press('返回')
+  const wav = Buffer.alloc(80044, 128)
+  wav.write('RIFF')
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24)
+  wav.writeUInt32LE(8000, 28)
+  wav.writeUInt16LE(1, 32)
+  wav.writeUInt16LE(8, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(wav.length - 44, 40)
+  const audio = await store.request({
+    op: 'upload',
+    ext: 'wav',
+    offset: 0,
+    total: wav.length,
+    data: wav.toString('base64'),
+  })
+  const music = await seed('![silence](' + audio.path + ')')
+  await press('刷新')
+  await open(music.id)
+  await win.locator('.ls-thread .ls-work button').click({ timeout: 4000 })
+  const player = await win.locator('.ls-thread audio').elementHandle({ timeout: 4000 })
+  await player.evaluate(async (e) => {
+    e.muted = true
+    await e.play()
+    e.currentTime = 3
+  })
+  await win.waitForFunction(() => document.querySelector('.ls-thread audio')?.currentTime >= 2.9, null, {
+    timeout: 4000,
+  })
+  await press('点赞')
+  await win.waitForSelector('.ls-thread [aria-label="取消点赞"][aria-pressed=true]', { timeout: 4000 })
+  assert((await feed()).state.liked.includes(music.id))
+  const playback = await player.evaluate((e) => ({
+    attached: e.isConnected,
+    playing: !e.paused,
+    time: e.currentTime,
+  }))
+  console.log('Audio after like', playback)
+  assert(playback.attached && playback.playing && playback.time >= 2.9)
+  await shot('audio')
   await press('返回')
   await open(original.id)
   await press('编辑帖子')
