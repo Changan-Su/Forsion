@@ -607,7 +607,8 @@ export function createStore(home) {
       check(
         !(await stat(join(root, 'drafts'))) &&
           !(await stat(join(root, 'posts'))) &&
-          !(await stat(join(root, 'state.json'))),
+          !(await stat(join(root, 'state.json'))) &&
+          !(await stat(join(root, 'profile.json'))),
         'identity',
       );
       if (write) {
@@ -1363,13 +1364,77 @@ export function createStore(home) {
     edited: p.edited,
     checksum: p.checksum,
   });
-  async function list(a) {
+  // A profile is separate from private preferences. Project only visible
+  // local posts and the author's latest reply in each existing discussion.
+  const validProfile = (p) =>
+    typeof p?.bio === 'string' && p.bio.length <= 160 && typeof p.showFollowing === 'boolean';
+  async function profileData(owner) {
+    const raw = owner.root ? await text(join(owner.root, 'profile.json'), 4096) : null;
+    if (raw === null) return { bio: '', showFollowing: false, revision: null };
+    const p = JSON.parse(raw);
+    check(validProfile(p) && p.uid === owner.uid && id(p.revision), 'damaged');
+    return { bio: p.bio, showFollowing: p.showFollowing, revision: p.revision };
+  }
+  async function profileOwner(target, cat) {
+    if (target === human) return actor(human, false);
+    const member = cat.people.find((p) => p.uid === target);
+    check(member && id(target), 'missing');
+    const a = await actor(member.key, false);
+    check(a.uid === target, 'changed');
+    return a;
+  }
+  async function profileFor(target, reader, cat) {
+    const owner = await profileOwner(target, cat);
+    const data = await profileData(owner);
+    const own = owner.key === reader.key && owner.uid === reader.uid;
+    const threads = new Map();
+    for (const r of cat.replies) {
+      if (r.author !== owner.uid) continue;
+      threads.set(r.root, { target: r.root, id: r.id, at: r.published, excerpt: r.summary.slice(0, 220) });
+    }
+    const result = {
+      uid: owner.uid,
+      bio: data.bio,
+      threads: [...threads.values()].sort((a, b) => b.at.localeCompare(a.at)),
+    };
+    if (reader.key === human)
+      Object.assign(result, { showFollowing: data.showFollowing, revision: data.revision });
+    if (own || data.showFollowing) {
+      const visible = new Set(cat.people.map((p) => p.uid));
+      result.following = (await readState(owner.root)).following.filter(
+        (uid) => visible.has(uid) && uid !== owner.uid,
+      );
+    }
+    return result;
+  }
+  async function saveProfile(input) {
+    check(validProfile(input) && (input.revision === null || id(input.revision)), 'invalid');
+    let owner = await profileOwner(input.target, await catalogue());
+    check(
+      owner.uid === input.uid && (owner.uid || (owner.key === human && input.target === human)),
+      'changed',
+    );
+    const current = await profileData(owner);
+    check(current.revision === input.revision, 'changed');
+    if (!owner.uid) owner = await actor(human, true);
+    const data = {
+      uid: owner.uid,
+      bio: input.bio.trim(),
+      showFollowing: input.showFollowing,
+      revision: randomUUID(),
+    };
+    await actor(owner.key, false, owner.uid);
+    await replace(owner.root, 'profile.json', JSON.stringify(data), invalidate);
+    return { uid: owner.uid, revision: data.revision };
+  }
+  async function list(a, profile) {
     const cat = await catalogue(),
       s = await readState(a.root);
     const ranked = recommend(cat.posts, s, a.uid);
     return {
       version,
       viewer: a.uid,
+      ...(profile !== undefined ? { profile: await profileFor(profile, a, cat) } : {}),
       notifications: inbox(cat, a.uid, s),
       people: cat.people.map(({ uid, key }) => ({ uid, key })),
       state: s,
@@ -1436,7 +1501,7 @@ export function createStore(home) {
     }
     if (input.op === 'list') {
       if (input.refresh) invalidate();
-      return list(await actor(input.viewer || human, false));
+      return list(await actor(input.viewer || human, false), input.profile);
     }
     if (input.op === 'detail') {
       const p = await find(input.target, true);
@@ -1453,6 +1518,7 @@ export function createStore(home) {
     }
     if (input.op === 'media') return media(input);
     check(!input.viewer || input.viewer === human, 'identity');
+    if (input.op === 'saveProfile') return saveProfile(input);
     if (input.op === 'resolveMention') {
       check(
         typeof input.key === 'string' &&
@@ -1691,9 +1757,17 @@ export function createStore(home) {
   async function dispatch(fn, args) {
     const write =
       fn === tool ||
-      ['resolveMention', 'saveWorking', 'state', 'publish', 'remove', 'edit', 'restore', 'purge'].includes(
-        args[0]?.op,
-      ) ||
+      [
+        'saveProfile',
+        'resolveMention',
+        'saveWorking',
+        'state',
+        'publish',
+        'remove',
+        'edit',
+        'restore',
+        'purge',
+      ].includes(args[0]?.op) ||
       (args[0]?.op === 'upload' && !args[0]?.ticket);
     if (!write && args[0]?.op === 'upload') return fn(...args);
     const base = await dir(home, ['plugin-data', plugin], write);

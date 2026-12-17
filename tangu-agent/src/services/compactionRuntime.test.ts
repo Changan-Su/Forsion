@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '../core/types.js';
+import { LlmError, type ChatMessage } from '../core/types.js';
 
 const fake = vi.hoisted(() => ({
   query: vi.fn(), resolve: vi.fn(), build: vi.fn(), stream: vi.fn(),
@@ -43,6 +43,16 @@ beforeEach(() => {
 
 // A5 / 契约 C-5:后台 LLM 调用必须上台账,否则 Muse 预算与「本 run 花了多少」都有洞。
 describe('compaction 摘要调用的用量台账', () => {
+  it('rechecks the resolved summary model before retrying a truncated response', async () => {
+    fake.resolve.mockResolvedValue({ model: { id: 'summary' }, apiKey: 'test', baseUrl: 'test', apiModelId: 'summary' });
+    fake.stream.mockResolvedValue({ content: 'truncated', finishReason: 'length' });
+    const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new LlmError(409, 'Super Agent paused'));
+    const result = await compactWorkingMessages(history(), 'm', 'tangu', undefined, { ...HIST_OPTS, beforeRequest: check });
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check.mock.calls[1][0]).toMatchObject({ id: 'summary' });
+    expect(fake.stream).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+  });
   it('在 run 上下文里发一条 phase=compaction 的 usage 事件(不发 total/costTotal)', async () => {
     fake.stream.mockResolvedValue({
       content: '## Goal\nkeep going',

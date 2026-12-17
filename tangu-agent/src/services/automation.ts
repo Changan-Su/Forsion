@@ -276,6 +276,50 @@ export interface ExecutionRow {
   created_at: string;
 }
 
+/** Read one completed step. Never infer a reply from the tail of a session reused by multiple runs. */
+export async function executionReply(triggerId: unknown, executionId: unknown, runId: unknown) {
+  if (![triggerId, executionId, runId].every(id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id))) return null;
+  const rows = await query<Array<{
+    steps: unknown; agent_config: unknown; result: unknown; session_id: string; assistant_message_id: string | null;
+  }>>(
+    `SELECT e.steps, s.agent_config, r.result, r.session_id, r.assistant_message_id
+     FROM automation_executions e JOIN agent_runs r ON r.user_id = e.user_id
+     JOIN chat_sessions s ON s.id = r.session_id AND s.user_id = r.user_id
+     WHERE e.user_id = ? AND e.trigger_id = ? AND e.id = ? AND r.id = ?
+       AND r.status = 'done' AND s.kind = 'automation'`,
+    [automationUserId(), triggerId, executionId, runId]);
+  const row = rows[0];
+  if (!row || parseAgentConfig(row.agent_config)?.automationTriggerId !== triggerId) return null;
+  const steps = parseAgentConfig(row.steps);
+  if (!Array.isArray(steps) || !steps.some(s => s?.type === 'agent_run' && s.ok === true &&
+      !s.observed && s.executionRunId === runId)) return null;
+  const result = parseAgentConfig(row.result);
+  const text = typeof result?.content === 'string' ? result.content : '';
+  const delivery = parseAgentConfig(result?.delivery);
+  const needsReview = !!result?.delivery && (delivery?.stopReason !== 'normal' ||
+    !!(Array.isArray(delivery?.items) && delivery.items.length) ||
+    !!(Array.isArray(delivery?.remainingIds) && delivery.remainingIds.length));
+  // An individual message can be deleted while its run receipt survives. Do not
+  // resurrect that content or substitute a different segment from the same session.
+  if (text) {
+    const visible = async (id: unknown) => typeof id === 'string' && (await query<unknown[]>(
+      `SELECT 1 FROM chat_messages WHERE id = ? AND session_id = ? AND role IN ('model', 'assistant') AND content = ?`,
+      [id, row.session_id, text])).length > 0;
+    if (!await visible(delivery?.finalMessageId ?? row.assistant_message_id)) {
+      // Without a delivery report a split run points at its first segment.
+      // The last persisted boundary names its final segment, even after token pruning.
+      const boundary = delivery?.finalMessageId ? undefined : (await query<Array<{ payload: unknown }>>(
+        `SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'turn_boundary' ORDER BY seq DESC LIMIT 1`,
+        [runId]))[0];
+      if (!boundary || !await visible(parseAgentConfig(boundary.payload)?.newAssistantId))
+        return { content: '', needsReview, truncated: false };
+    }
+  }
+  // Keep the detail response bounded and avoid splitting a UTF-16 surrogate pair.
+  const content = text.slice(0, 65536).replace(/[\uD800-\uDBFF]$/, '');
+  return { content, needsReview, truncated: text.length > content.length };
+}
+
 /** 执行账本(桌面「触发记录」栏与试跑结果都读它)。 */
 export async function listExecutions(triggerId?: string, limit = 50): Promise<ExecutionRow[]> {
   const lim = Math.min(200, Math.max(1, limit));

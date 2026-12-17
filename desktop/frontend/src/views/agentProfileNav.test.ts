@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile } from './agentProfileNav'
+import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter } from './agentProfileNav'
 
 const nav = vi.hoisted(() => ({
   space: vi.fn(), beside: vi.fn(() => false), openView: vi.fn(), activateLeaf: vi.fn(), blank: vi.fn(),
@@ -30,11 +30,19 @@ describe('Agents navigation', () => {
     expect(nav.openView).toHaveBeenLastCalledWith('agent-profile', primary, 'main')
   })
 
+  it('keeps the roster in place when opening the overview and returning to a member', () => {
+    nav.mainTabs.push(profile)
+    openSuperCenter()
+    expect(nav.openView).toHaveBeenCalledWith('agent-profile', { ...primary, superCenter: true, creating: false, me: false }, 'main')
+    openAgentProfile('writer')
+    expect(nav.openView).toHaveBeenLastCalledWith('agent-profile', { ...primary, superCenter: false, creating: false, me: false, agentSlug: 'writer' }, 'main')
+  })
+
   it('opens the creation form in Tangu', () => {
     nav.mainTabs.push(profile)
     openAgentCreation()
     expect(nav.space).toHaveBeenCalledWith('tangu')
-    expect(nav.openView).toHaveBeenCalledWith('agent-profile', { ...primary, creating: true, me: false }, 'main')
+    expect(nav.openView).toHaveBeenCalledWith('agent-profile', { ...primary, superCenter: false, creating: true, me: false }, 'main')
   })
 
   it.each(['evolution', 'memory'] as const)('keeps the %s jump token when reusing the profile', (section) => {
@@ -42,7 +50,7 @@ describe('Agents navigation', () => {
     openAgentProfile('writer', section)
     expect(nav.space).toHaveBeenCalledWith('tangu')
     expect(nav.openView).toHaveBeenCalledWith('agent-profile', {
-      ...primary, agentSlug: 'writer', section, sectionAt: expect.any(Number), creating: false, me: false,
+      ...primary, superCenter: false, agentSlug: 'writer', section, sectionAt: expect.any(Number), creating: false, me: false,
     }, 'main')
   })
 
@@ -50,12 +58,13 @@ describe('Agents navigation', () => {
     nav.mainTabs.push(profile)
     openHumanProfile(human)
     expect(nav.space).toHaveBeenCalledWith('tangu')
-    expect(nav.openView).toHaveBeenCalledWith('agent-profile', { ...primary, me: true, creating: false, human }, 'main')
+    expect(nav.openView).toHaveBeenCalledWith('agent-profile', { ...primary, superCenter: false, me: true, creating: false, human }, 'main')
   })
 
   it('preserves the independent Space and its pinned page for delegated admins', () => {
     vi.stubGlobal('tangu', { unitPage: true, delegatedAdmin: {} })
     openAgentsSpace()
+    openSuperCenter()
     expect(nav.openView).not.toHaveBeenCalled()
     openAgentCreation()
     openAgentProfile('writer')
