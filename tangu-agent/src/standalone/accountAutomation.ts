@@ -4,7 +4,7 @@ import type { RequestHandler, Router } from 'express';
 import { hasScheduleGrant } from './modelTickets.js';
 import { requireAccountId } from '../core/accountScope.js';
 import { evaluateTriggers, loadTriggers, markTriggersFired, nextRunAt, removeTrigger, triggerEpoch, triggerRev, upsertTrigger, validateTriggerInput, type MuseTrigger, type ValidatedTrigger } from '../services/museTriggers.js';
-import { listExecutions, runActions } from '../services/automation.js';
+import { executionReply, listExecutions, runActions } from '../services/automation.js';
 
 const requestKey = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9-]{32,36}$/.test(id);
 const conditions = new Set(['manual', 'at', 'daily_at', 'every']);
@@ -76,6 +76,14 @@ export function registerAccountAutomation(router: Router, guard: RequestHandler)
     const queued = r.status === 'done' && r.steps.some(step => !!step.executionRunId);
     res.json({ ...r, ...(queued && { status: 'queued' }), ok: r.status === 'done' });
   }));
+  router.get(base + '/executions/:executionId/runs/:runId', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+      const reply = await executionReply(req.query.triggerId, req.params.executionId, req.params.runId);
+      if (!reply) { res.sendStatus(404); return; }
+      res.json(reply);
+    } catch { res.sendStatus(503); }
+  });
   router.get(base + '/executions', async (req, res) => {
     try { res.json({ executions: await listExecutions(typeof req.query.triggerId === 'string' ? req.query.triggerId : undefined, Number(req.query.limit) || 50) }); }
     catch { res.sendStatus(503); }

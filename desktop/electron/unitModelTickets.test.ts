@@ -477,6 +477,11 @@ it('uses one scoped clock interface after public login, and revalidates each wak
     grantActive = true
     await handle.tickSchedules!()
     expect(tasks.at(-1)).toMatchObject({ path: '/_member/agent/special/automation/kick', body: { stamp: clockStamp } })
+    const reply = '/agent/special/automation/executions/entry/runs/run'
+    expect((await fetch(engine + reply, { headers })).status).toBe(403)
+    expect((await fetch(engine + reply + '?triggerId=rule', { headers })).status).toBe(200)
+    expect(tasks.at(-1)).toMatchObject({ method: 'GET', path: '/_member' + reply + '?triggerId=rule' })
+    expect(mintCalls.length).toBe(mints)
   } finally { grantActive = true; await handle.close(); await rm(root, { recursive: true, force: true }) }
 })
 

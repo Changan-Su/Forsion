@@ -75,7 +75,7 @@ import { readDbOrNull } from '../services/amadeusDb.js';
 import { dropCursors } from '../services/dbCursors.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { parseStoredEvidence } from '../tools/builtin/museTodo.js';
-import { listAutomationSessions, fireTrigger, listExecutions, isAutomationTool, launchUnattendedRun, automationMessage } from '../services/automation.js';
+import { listAutomationSessions, fireTrigger, executionReply, listExecutions, isAutomationTool, launchUnattendedRun, automationMessage } from '../services/automation.js';
 import { resolveTools, declaredApproval } from '../tools/toolRegistry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { loadSchedule, entriesOf, validateEntryInput, upsertEntry, ensureEntry, removeEntry } from '../services/agentSchedule.js';
@@ -821,6 +821,15 @@ router.get('/agent/special/automation/actions', authMiddleware, async (_req: Aut
 });
 
 // 执行账本(动作链规则的「触发记录」;agent run 类记录仍走 automation/runs)。
+router.get('/agent/special/automation/executions/:executionId/runs/:runId', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const reply = await executionReply(req.query.triggerId, req.params.executionId, req.params.runId);
+    if (!reply) { res.sendStatus(404); return; }
+    res.json(reply);
+  } catch { res.sendStatus(503); }
+});
 router.get('/agent/special/automation/executions', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   try {
