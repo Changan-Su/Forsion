@@ -121,29 +121,29 @@ export function ChatFileReference(props: Reference) {
   }
 
   function menu(el: HTMLElement, x: number, y: number) {
-    const item = (id: string, icon: ReactNode, run: () => unknown): SheetMenuItem =>
-      ({ id, label: t('fileRef.' + id), icon, run: () => { void Promise.resolve().then(run).catch(fail) } })
+    const item = (id: string, label: string, icon: ReactNode, run: () => unknown): SheetMenuItem =>
+      ({ id, label, icon, run: () => { void Promise.resolve().then(run).catch(fail) } })
     const system: SheetMenuItem[] = []
     const actions: SheetMenuItem[] = []
     if (local) {
       if (window.tangu?.openHostPath && index.paths.has(path.replace(/\\/g, '/')) && /\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|txt|md|csv|json|tsx?|rs|go)$/i.test(name)) {
-        system.push(item('default', <ExternalLink size={14} />, async () => {
+        system.push(item('default', t('fileRef.default'), <ExternalLink size={14} />, async () => {
           const r = await window.tangu?.openHostPath?.(path)
           if (!r?.ok) throw new Error(r?.error || t('fileRef.error'))
         }))
       }
-      if (window.tangu?.revealHostPath) system.push(item(/Mac/.test(navigator.platform) ? 'finder' : 'folder', <FolderOpen size={14} />, () => window.tangu?.revealHostPath?.(path)))
-      actions.push(item('add', <MessageSquarePlus size={14} />, async () => {
+      if (window.tangu?.revealHostPath) system.push(item('reveal', /Mac/.test(navigator.platform) ? t('fileRef.finder') : t('fileRef.folder'), <FolderOpen size={14} />, () => window.tangu?.revealHostPath?.(path)))
+      actions.push(item('add', t('fileRef.add'), <MessageSquarePlus size={14} />, async () => {
         const { useApp } = await import('../stores/appStore')
         const app = useApp.getState()
         if (app.activeId === sessionId) app.appendRefs([{ kind: 'file', path }])
       }))
     }
-    actions.push(item('wiki', <Link2 size={14} />, () => navigator.clipboard.writeText(wiki)),
-      item('copy', <Copy size={14} />, () => navigator.clipboard.writeText(path)))
+    actions.push(item('wiki', t('fileRef.wiki'), <Link2 size={14} />, () => navigator.clipboard.writeText(wiki)),
+      item('copy', t('fileRef.copy'), <Copy size={14} />, () => navigator.clipboard.writeText(path)))
     openMenu({ x, y, returnFocus: el, className: 'chat-file-menu', menu: { title: name, sections: [
-      { items: [item('peek', <Eye size={14} />, () => go()), item('tab', <Plus size={14} />, () => go('newTab')),
-        ...(local ? [item('split', <Columns2 size={14} />, () => go('split'))] : [])] },
+      { items: [item('peek', t('fileRef.peek'), <Eye size={14} />, () => go()), item('tab', t('fileRef.tab'), <Plus size={14} />, () => go('newTab')),
+        ...(local ? [item('split', t('fileRef.split'), <Columns2 size={14} />, () => go('split'))] : [])] },
       { items: system }, { items: actions },
     ] } })
   }
