@@ -78,10 +78,18 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
-  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,gross:0,cached:0,projected:0,left:999180,status:'hold'}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
+  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,gross:0,cached:0,projected:0,left:999180,status:'hold',wake:Date.now()+1800000}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
-    if (p === '/agent/special/super') return Object.assign(autonomy, method==='POST'?(await body()).patch:{})
+    if (p === '/agent/special/super' && url.searchParams.get('flags')==='1')
+      return { enabled: autonomy.enabled ? ['research'] : [] }
+    if (p === '/agent/special/super') {
+      const patch = method === 'POST' ? (await body()).patch : {}
+      const row = autonomy.overview.agents[0]
+      if (patch?.enabled) row.wake = Date.now() + 1600
+      if (Date.now() >= row.wake) row.status = 'idle'
+      return Object.assign(autonomy, patch)
+    }
     const catalogAgent = url.searchParams.get('agentSlug')
     const catalogView = (entry) => {
       const shadow = entry.scope === 'user' && catalogAgent ? skillCatalog.find((item) => item.scope === 'agent' && item.owner === catalogAgent && item.slug === entry.slug) : null
@@ -249,9 +257,19 @@ async function run() {
     await win.locator('[data-tangu-details] [data-agent-profile="research"]').waitFor()
     assert.equal(await win.locator('.dv-tab[title="子聊天"], .dv-tab[title="记忆"], .dv-tab[title="Chat"]').count(), 0)
     const compact = win.locator('[data-tangu-details] [data-agent-profile="research"]')
+    const superMark = win.locator('.t2o-row').filter({ hasText: 'Research' }).locator('.t2o-super')
+    assert.equal(await superMark.count(), 0)
     const toggle = compact.locator('.super-toggle input:visible').first()
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({timeout:6000})
+    await superMark.waitFor({timeout:6000})
+    await compact.getByText(/后台模型通道冷却中|Background model channel cooling down/).waitFor({timeout:6000})
+    assert.equal(await superMark.textContent(),'Super')
+    assert.equal(await win.locator('.t2o-row .t2o-super').count(),1)
+    await win.screenshot({path:path.join(home,'workspace-super.png')})
+    await compact.getByText(/后台模型通道冷却中|Background model channel cooling down/).waitFor({state:'detached',timeout:6000})
+    assert.equal(autonomy.overview.agents[0].status, 'idle')
+    assert.equal(await superMark.textContent(),'Super')
     await compact.locator('.super-toggle input:visible').nth(2).click()
     await compact.locator('.super-toggle input:visible').nth(3).click()
     await compact.locator('.super-toggle input:visible:checked').nth(2).waitFor({timeout:6000})
@@ -301,6 +319,7 @@ async function run() {
     await win.screenshot({path:path.join(home,'provider-hold.png')})
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
+    await superMark.waitFor({state:'detached',timeout:6000})
     assert.equal(autonomy.enabled, false)
     await dashboard.locator('summary').click()
     await dashboard.locator('input[type=file]:enabled').setInputFiles({

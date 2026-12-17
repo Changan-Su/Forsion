@@ -458,6 +458,18 @@ async function seedTags(page) {
   await page.waitForTimeout(300)
 }
 
+async function installComposerSheet(page) {
+  await page.evaluate(async (url) => {
+    const st = window.__stage; st.menus = []; st.answer = null
+    st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
+      st.menus.push(payload)
+      const a = st.answer; st.answer = null
+      if (a === 'refuse') throw new Error('stage: the host cannot present')
+      return a
+    })
+  }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+}
+
 const SCENES = {
   ...(ONLY.includes('paint') ? { paint: async page => {
     await page.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 4000 })
@@ -1015,6 +1027,58 @@ const SCENES = {
       ['keyboard up: a short conversation still ends at the input, as at rest', near(up.gap, rest.gap, 2), detail],
     ]
   },
+  // A new conversation adds an agent selector. A known context window adds the usage ring.
+  'chat-model-fit': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+    await installComposerSheet(page)
+    await stage.space(page, 'tangu'); await chip(page, 'all')
+    await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
+    const key = page.locator(CHAT + ' .model-pill-btn')
+    await key.waitFor()
+    const name = 'DS 4.1 Flash 1214'
+    await page.evaluate(async ({ url, name }) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const modelsResp = useApp.getState().modelsResp
+      window.__stage.restoreModels = () => useApp.setState({ modelsResp })
+      useApp.setState({ modelsResp: { ...modelsResp, models: modelsResp.models.map(m =>
+        m.id === modelsResp.defaultModelId ? { ...m, name, contextWindow: 128000 } : m) } })
+    }, { url: moduleUrl('../desktop/frontend/src/stores/appStore.ts'), name })
+    const checks = []
+    try {
+      await page.locator(CHAT + ' .t2c-ta').tap()
+      for (const width of [411, 360, 320, 280]) {
+        await page.setViewportSize({ width, height: 480 })
+        await page.waitForTimeout(450)
+        await page.screenshot({ path: path.join(OUT, `model-${width}${DARK ? '-dark' : ''}.png`) })
+        const m = await page.evaluate(q => {
+          const root = document.querySelector(q)
+          const rect = sel => root.querySelector(sel).getBoundingClientRect()
+          const fits = sel => { const el = root.querySelector(sel); return el.scrollWidth <= el.clientWidth + 1 }
+          const buttons = ['.add-pill-btn', '.compact-chat-picker', '.t2c-ctxring', '.model-pill-btn', '.t2c-mic-control'].map(rect)
+          const clear = buttons.every((r, i) => r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+            buttons.slice(i + 1).every(b => r.right <= b.left || r.bottom <= b.top))
+          const label = rect('.pill-marquee'), effort = rect('.pill-model-effort')
+          const top = parseFloat(getComputedStyle(document.body).getPropertyValue('--nc-top'))
+          const title = root.querySelector('.t2-empty-title')
+          const mark = rect('.t2-empty-mark')
+          const welcome = getComputedStyle(title).visibility === 'visible' && title.getBoundingClientRect().top >= top &&
+            (mark.height ? mark.top >= top : innerWidth < 411)
+          return { clear, agent: fits('.compact-chat-picker'), name: label.width,
+            effort: fits('.pill-model-effort') && label.right <= effort.left + 1 && effort.right <= rect('.model-pill-btn > svg:last-child').left,
+            welcome }
+        }, CHAT)
+        checks.push([`agent, context, model and microphone fit at ${width}`, m.clear && m.agent && m.name >= 40 && m.effort && m.welcome, JSON.stringify(m)])
+      }
+      await key.tap()
+      await page.waitForFunction(() => window.__stage.menus.length > 0)
+      const detail = await page.evaluate(() => window.__stage.menus.at(-1).sections.flatMap(s => s.items).find(i => i.id === 'field:model')?.detail)
+      checks.push(['the model key still opens the full name', detail === name, detail])
+    } finally {
+      await page.setViewportSize(SCREEN)
+      await page.evaluate(() => { const st = window.__stage; st.restoreModels(); st.offSheet(); delete st.restoreModels; delete st.offSheet })
+    }
+    return checks
+  },
   // The input card on a phone: the send key sits beside the text; the row below holds + / model / microphone. The mode
   // key is gone — the model key opens ONE native menu where model, thinking effort and mode each have a page of their
   // own. The menu is native; a stand-in presenter takes its place here, for this scene only (with one installed every
@@ -1022,15 +1086,7 @@ const SCENES = {
   // opened after the stand-in is in.
   'chat-card': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-    await page.evaluate(async (url) => {
-      const st = window.__stage; st.menus = []; st.answer = null
-      st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
-        st.menus.push(payload)
-        const a = st.answer; st.answer = null
-        if (a === 'refuse') throw new Error('stage: the host cannot present')
-        return a
-      })
-    }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+    await installComposerSheet(page)
     await openChat(page, '发版说明草稿')
     await page.waitForSelector(`${CHAT} .t2c-field`, { timeout: 10_000 })
     const look = () => page.evaluate((q) => {

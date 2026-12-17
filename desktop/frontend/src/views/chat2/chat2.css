@@ -497,6 +497,8 @@
 /* ChatView 空状态由 EmptyState2 实测内容与 composer 高度:优先整列居中,碰撞前向上避让。
    流内的 ChatPreview 仍使用 flex 居中。 */
 .t2-chat-col > .t2-empty { position: absolute; inset: 0 0 auto; z-index: 1; pointer-events: none; padding: 0 24px; }
+/* Count the floating phone header when EmptyState2 fits the welcome content above the keyboard. */
+.mb-shell[data-native-chrome] .t2-chat-col > .t2-empty { padding-top: var(--mb-top, 0px); }
 .t2-chat-col > .t2-empty .t2-empty-title { max-width: 100%; line-height: 1.5; text-wrap: balance; overflow-wrap: anywhere; }
 .t2-chat-col > .t2-empty .t2-empty-sub { max-width: 38ch; line-height: 1.6; text-wrap: pretty; overflow-wrap: anywhere; }
 .t2-chat-col > .t2-empty[data-density="compact"] { gap: 10px; }

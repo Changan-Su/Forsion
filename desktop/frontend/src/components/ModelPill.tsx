@@ -13,7 +13,7 @@ import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type Mode
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
 import { useApp } from '../stores/appStore'
-import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, nativeSheetPresenter, runNativeSheetMenu, useSubPanelFlow } from '@lcl/engine'
+import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, nativeSheetPresenter, runNativeSheetMenu, useNativeChromeInstalled, useSubPanelFlow } from '@lcl/engine'
 import { useKnobFlow } from '@lcl/engine/segFlow'
 import type { NestedPanelPlacement, SheetMenu, SheetMenuItem } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
@@ -32,6 +32,7 @@ registerMessages({
   'pill.nativeDone': { zh: '完成', en: 'Done' },
   'pill.nativeSearch': { zh: '搜索模型', en: 'Search models' },
   'pill.nativeBack': { zh: '返回', en: 'Back' },
+  'pill.unnamedModel': { zh: '未命名模型 {n}', en: 'Unnamed model {n}' },
   'pill.rowModel': { zh: '模型', en: 'Model' },
   // 字段名统一「思考档位 / Thinking effort」(U-28a:此前有思考强度 / 推理强度 / Effort 多种叫法)。
   'pill.rowEffort': { zh: '思考档位', en: 'Thinking effort' },
@@ -100,19 +101,38 @@ export function fastTierText(desc: string, t: (key: string, vars?: Record<string
   return t(/increased usage/i.test(desc) ? 'pill.fastDescUsage' : 'pill.fastDesc', { speed })
 }
 
-export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier' | 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl' | 'thinkingMode'> { description?: string; source?: ModelInfo['source'] }
+export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier' | 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl' | 'thinkingMode'> { description?: string; provider?: string; source?: ModelInfo['source'] }
 export interface ModelPillGroup { key?: string; label: string; source?: ModelInfo['source']; options: ModelPillOption[] }
 type Thinking = NonNullable<AgentConfig['thinkingLevel']>
 type Pane = 'model' | 'context' | DefaultModelSlot
 /** 一级行悬停多久才开 / 切二级面板(手感旋钮:调大更不易误切,但悬停开面板更迟钝)。 */
 const PANE_HOVER_MS = 150
 
+// The catalog can substitute an opaque hosted route for a missing name.
+// Direct models may legitimately use their public model code as their name.
+function publicModelName(m: ModelPillOption): string {
+  const name = m.name?.trim()
+  if (m.source === 'direct' && (!name || name === m.id) && m.provider && m.id.startsWith(m.provider + '/')) {
+    return m.id.slice(m.provider.length + 1)
+  }
+  if (m.source === 'forsion' && /^pr-[a-f0-9]{32,}$/i.test(name)) return ''
+  return name || ''
+}
+
+function pickerDescription(m: ModelPillOption, group: string): string | undefined {
+  if (m.source === 'forsion') return undefined
+  if (m.provider && m.description === `${m.provider} · ${m.id}`) {
+    return m.provider === group ? undefined : m.provider
+  }
+  return m.description
+}
+
 /** 当前模型的名字在可选列表里重名时,返回它所在通道的名字(模型的 provider,查不到退回分组标题);不重名返回空串。 */
 export function duplicateNameChannel(id: string, name: string, groups: readonly ModelPillGroup[], catalog?: ReadonlyArray<Pick<ModelInfo, 'id' | 'name' | 'provider'>> | null): string {
   const listed = groups.flatMap((g) => g.options)
   // 通道名以模型自己的 provider 为准:分组标题可以是用户自建的组名(「常用」之类),只在目录里查不到时兜底
   const channelOf = (mid: string): string => (catalog?.find((m) => m.id === mid)?.provider
-    || (listed.find((m) => m.id === mid) as { provider?: string } | undefined)?.provider
+    || listed.find((m) => m.id === mid)?.provider
     || groups.find((g) => g.options.some((o) => o.id === mid))?.label || '').trim()
   const pool: ReadonlyArray<{ id: string; name: string }> = listed.length ? listed : catalog ?? []
   const own = channelOf(id)
@@ -369,6 +389,7 @@ export const ModelPill: React.FC<{
 }) => {
   const { t, locale } = useI18n()
   const pickerPrefs = useModelPickerPreferences()
+  const phone = useNativeChromeInstalled()
   const [query, setQuery] = useState('')
   const [internalOpen, setInternalOpen] = useState(false)
   const open = controlledOpen ?? internalOpen
@@ -511,9 +532,23 @@ export const ModelPill: React.FC<{
     const tier = minTier(m), datetime = formatDateTime(at, { locale })
     return tier ? t('pill.trialTip', { datetime, tier }) : t('pill.trialTipBare', { datetime })
   }
+  // Only index missing names on demand, in catalog order before any search filtering.
+  let unnamed: Map<string, number> | undefined
+  const displayName = (m: ModelPillOption): string => {
+    const name = publicModelName(m)
+    if (name) return name
+    if (!unnamed) {
+      unnamed = new Map()
+      for (const option of modelsResponse?.models ?? all) {
+        if (!publicModelName(option) && !unnamed.has(option.id)) unnamed.set(option.id, unnamed.size + 1)
+      }
+    }
+    if (!unnamed.has(m.id)) unnamed.set(m.id, unnamed.size + 1)
+    return t('pill.unnamedModel', { n: unnamed.get(m.id)! })
+  }
   // 同一个模型名挂在多个通道下(codex 和 openai-2 都有 gpt-6.2-sol)→ 按钮带上通道名,不然只能展开菜单 / 查库才知道在哪个通道上。
   // 没重名就不变(同子会话「不同才显示芯片」一个思路)。compactName 仍按裸名缩写:窄排只放得下名字,通道名在 title / aria-label 里。
-  const baseName = current?.name || ''
+  const baseName = current ? displayName(current) : ''
   const channel = baseName ? duplicateNameChannel(current!.id, baseName, groups, modelsResponse?.models) : ''
   const label = (channel ? `${baseName} · ${channel}` : baseName) || emptyLabel || t('input.selectModel')
   const [lockTip, setLockTip] = useState<string | null>(null)
@@ -581,7 +616,7 @@ export const ModelPill: React.FC<{
   const cloudDefaultFor = (slot: DefaultModelSlot): string | null | undefined => modelsResponse?.[slot]
   const modelName = (id?: string | null): string => {
     if (!id) return ''
-    return modelsResponse?.models.find((m) => m.id === id)?.name || id
+    return displayName(modelsResponse?.models.find((m) => m.id === id) ?? { id, name: id, source: 'forsion' })
   }
   const slotLabel = (slot: DefaultModelSlot): string => {
     const selected = defaultModelIds?.[slot]
@@ -598,7 +633,7 @@ export const ModelPill: React.FC<{
   const slot: DefaultModelSlot | null = pane && pane !== 'model' && pane !== 'context' ? pane : null
   const rawPaneGroups = pane === 'model' ? groups : slot ? groupCatalog(slotModels(slot)) : []
   const q = query.trim().toLowerCase()
-  const paneGroups = rawPaneGroups.map((g) => ({ ...g, options: g.options.filter((m) => `${g.label} ${m.name} ${m.id} ${m.tags?.map((tag) => tag.text).join(' ') || ''}`.toLowerCase().includes(q)) })).filter((g) => g.options.length)
+  const paneGroups = rawPaneGroups.map((g) => ({ ...g, options: g.options.filter((m) => `${g.label} ${displayName(m)} ${m.id} ${m.tags?.map((tag) => tag.text).join(' ') || ''}`.toLowerCase().includes(q)) })).filter((g) => g.options.length)
   const paneValue = pane === 'model' ? modelId : slot ? (defaultModelIds?.[slot] || '') : ''
   const selectDefault = (slot: DefaultModelSlot, id: string): void => {
     if (lockedModel(id)) { setLockTip(id); return }
@@ -623,7 +658,7 @@ export const ModelPill: React.FC<{
   /** 选中了当前档位用不了的模型:不选,就地说明。原生菜单那两条路答回后菜单已收,改弹一张原生小卡;没有原生面就回到网页菜单里那一行下面说。 */
   const lockedPicked = (id: string): void => {
     const model = all.find((m) => m.id === id) || modelsResponse?.models.find((m) => m.id === id)
-    const name = model?.name || modelName(id)
+    const name = model ? displayName(model) : modelName(id)
     if (nativeSheetPresenter()) {
       void runNativeSheetMenu({ title: name, sections: [{
         items: canUpgrade ? [{ id: 'upgrade', label: t('pill.lockUpgrade'), run: openUpgrade }] : [{ id: 'locked', label: lockedNote(model) }],
@@ -655,13 +690,13 @@ export const ModelPill: React.FC<{
       options: g.options.map(m => {
         const trial = trialOf(m)
         const multiplier = m.source === 'forsion' ? formatModelMultiplier(m.multiplier) : undefined
-        // Hosted descriptions are desktop diagnostics (provider · routing ID), not sheet subtitles.
         const detail = [
           trial != null && t('pill.trialDetail', { date: formatDate(trial, { locale }) }),
           ...visibleModelTags(m.tags).map(tag => tag.text),
-        ].filter(Boolean).join(' · ') || (m.source === 'forsion' ? undefined : m.description)
+          pickerDescription(m, g.label),
+        ].filter(Boolean).join(' · ') || undefined
         const locked = multiplier && isModelTierLocked(m, multiplierCap, trials, trialNow)
-        return { value: m.id, label: m.name, detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
+        return { value: m.id, label: displayName(m), detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
       }),
     }))
     const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', groups: toGroups(groups) }]
@@ -1078,7 +1113,8 @@ export const ModelPill: React.FC<{
                       {g.options.map((m) => {
                         const locked = isModelTierLocked(m, multiplierCap, trials, trialNow)
                         const trialAt = locked ? null : trialOf(m)
-                        const description = trialAt != null ? trialTipText(m, trialAt) : m.description
+                        const name = displayName(m)
+                        const description = trialAt != null ? trialTipText(m, trialAt) : phone ? pickerDescription(m, g.label) : m.description
                         return (
                           <React.Fragment key={m.id}>
                             <button type="button"
@@ -1096,18 +1132,18 @@ export const ModelPill: React.FC<{
                               {/* 名字是这一行的主信息:锁住的行把「升级后可用」放到名字下面,别把名字挤成「Claude…」 */}
                               {locked || trialAt != null ? (
                                 <span className="grow model-lock-name">
-                                  <ModelNameLabel text={m.name} detail={description} />
+                                  <ModelNameLabel text={name} detail={description} />
                                   {locked
                                     ? <span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lockedNote(m)}</span>
                                     : <span className="model-lock-note model-trial-note"><span className="model-tag" data-color="amber">{t('pill.trialChip')}</span>{trialLine(trialAt!)}</span>}
                                 </span>
-                              ) : <ModelNameLabel className="grow" text={m.name} detail={description} />}
+                              ) : <ModelNameLabel className="grow" text={name} detail={description} />}
                               {m.source && <ModelMetadata model={{ source: m.source, tags: m.tags, multiplier: m.multiplier }} />}
                               <span className="mi-check">{m.id === paneValue ? '✓' : ''}</span>
                             </button>
                             {locked && lockTip === m.id && (
                               <div className="cm-lock-tip" role="note">
-                                <div className="menu-section cm-foot">{lockTipText(m)}</div>
+                                <div className="menu-section cm-foot">{lockTipText({ name, multiplier: m.multiplier })}</div>
                                 {canUpgrade && (
                                   <button type="button" className="menu-item cm-lock-upgrade" onClick={openUpgrade}>
                                     <span className="grow">{t('pill.lockUpgrade')}</span>

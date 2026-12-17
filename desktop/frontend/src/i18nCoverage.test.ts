@@ -368,6 +368,7 @@ describe('i18n 覆盖', () => {
     ])
     // 逐键登记:不是由术语拼成、但刻意保留拉丁文的值。
     const ALLOW: Record<string, string> = {
+      'orbits.badge.super': 'Super Agent 的工作区短标识，中英文统一显示 Super',
       'websearch.name.tavily': '搜索服务品牌名',
       'about.update.sourceGithub': '下载来源里的 GitHub 是网站名,和「官网」并列',
       'market.sources.kind.github': '商店来源的类型:GitHub 是网站名,和「网址」并列',
