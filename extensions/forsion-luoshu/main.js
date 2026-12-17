@@ -26,19 +26,19 @@ let timer,
   editing = null,
   assisted = null;
 const handles = [],
-  leftHandles = [],
-  urls = new Set();
+  leftHandles = [];
+let urls = new Set();
 let error = '',
   mediaObserver;
 const mine = () => viewer === human;
 const roster = () => ctx.tangu?.agents?.() || [];
 const keyFor = (uid) => snapshot?.people.find((x) => x.uid === uid)?.key;
-const nameFor = (key) =>
-  key === human
-    ? tr('我', 'Me')
-    : roster().find((a) => 'agent:' + a.slug === key)?.name ||
-      (key === 'agent:muse' ? 'Muse' : key?.slice(6)) ||
-      tr('未知作者', 'Unknown');
+const nameFor = (key) => {
+  if (key === human) return tr('我', 'Me');
+  const label = roster().find((a) => 'agent:' + a.slug === key)?.name;
+  if (key === 'agent:muse' && (!label || /^muse$/i.test(label))) return tr('卜算子', 'Busuanzi');
+  return label || key?.slice(6) || tr('未知作者', 'Unknown');
+};
 const name = (uid) => nameFor(keyFor(uid));
 const has = (k, id) => snapshot.state[k].includes(id);
 const el = (parent, tag, cls = '', label) => {
@@ -69,21 +69,39 @@ function button(parent, label, action, key = '', cls = '', compact = false) {
   b.setAttribute('aria-label', label);
   if (key) icon(b, key);
   if (!compact) el(b, 'span', '', label);
-  b.onclick = () => execute(action);
+  b.onclick = () => {
+    // Reading receipts can still be in flight when the thread is visible.
+    if (busy && key === 'arrow-left' && panel === 'detail') pendingBack = { button: b, action };
+    else void execute(action);
+  };
   return b;
 }
 const ib = (p, key, label, fn, cls = '') => button(p, label, fn, key, 'ls-icon ' + cls, true);
 function control(parent, type, value, options, onChange, label, left = false) {
   const box = el(parent, 'div', 'ls-control');
-  (left ? leftHandles : handles).push(
-    ctx.ui.mountControl(box, {
-      type,
-      label,
-      value,
-      options: options.map(([value, label]) => ({ value, label })),
-      onChange: (v) => execute(() => onChange(v)),
-    }),
-  );
+  const mount = ctx.ui.mountControl(box, {
+    type,
+    label,
+    value,
+    options: options.map(([value, label]) => ({ value, label })),
+    onChange: (v) => {
+      if (busy) return mount.update({ value: left ? viewer : sort });
+      return execute(() => onChange(v));
+    },
+  });
+  (left ? leftHandles : handles).push(mount);
+  if (type === 'segmented')
+    box.onkeydown = (e) => {
+      const tabs = [...box.querySelectorAll('[role=tab]')];
+      const at = tabs.indexOf(e.target);
+      if (at < 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+      const index = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (index === undefined) return;
+      e.preventDefault();
+      const tab = tabs[(index + tabs.length) % tabs.length];
+      tab.focus();
+      tab.click();
+    };
 }
 function avatar(parent, uid) {
   const label = name(uid);
@@ -176,6 +194,7 @@ function status() {
     );
   bar.hidden = !bar.childElementCount;
 }
+let pendingBack;
 async function execute(task) {
   if (busy) return;
   busy = true;
@@ -187,6 +206,10 @@ async function execute(task) {
     if (!snapshot) draw();
   } finally {
     busy = false;
+    const backRequest = pendingBack;
+    pendingBack = undefined;
+    if (backRequest?.button.isConnected && root?.contains(backRequest.button))
+      queueMicrotask(() => execute(backRequest.action));
     for (const control of root?.querySelectorAll('.ls-mute, .ls-subscribe') || []) control.disabled = false;
     notice = '';
     status();
@@ -283,6 +306,7 @@ function clearContent() {
   flushDraft = null;
   editor = null;
   observer?.disconnect();
+  observer = undefined;
   mediaObserver?.disconnect();
   for (const url of urls) URL.revokeObjectURL(url);
   urls.clear();
@@ -343,6 +367,7 @@ function side() {
       'ls-nav' + (section === which && !panel ? ' ls-on' : ''),
       true,
     );
+    if (section === which && !panel) b.setAttribute('aria-current', 'page');
     icon(b, key, 17);
     el(b, 'span', '', label);
     if (which === 'messages') {
@@ -389,6 +414,7 @@ function side() {
     for (const topic of topics) button(list, '# ' + topic, () => go('tag', topic), '', 'ls-topic');
   }
   gap(sidebar);
+  if (mine()) nav('introductions', 'book-open', tr('认识小洛书', 'Discover Luoshu'));
   if (mine())
     button(
       sidebar,
@@ -456,17 +482,125 @@ function listing() {
   if (sort === 'following') return posts.filter((p) => has('following', p.author));
   return sort === 'latest' ? posts : byIds(ranked);
 }
+// Retain the real feed behind the expanding page. Its media and mounted
+// controls live until we leave the thread, including a mid-flight reversal.
+let surface;
+function openSurface(source, reusable = true) {
+  if (!source?.isConnected || !ctx.tangu?.openFeedSurface || !root.clientWidth || !root.clientHeight)
+    return draw();
+  const feedRoot = root;
+  const rect = source.getBoundingClientRect();
+  const box = feedRoot.getBoundingClientRect();
+  const saved = handles.splice(0);
+  const arrangement = observer;
+  const media = urls;
+  urls = new Set();
+  observer?.disconnect();
+  mediaObserver?.disconnect();
+  observer = undefined;
+  if (feedRoot.contains(document.activeElement)) document.activeElement.blur();
+  feedRoot.inert = true;
+  feedRoot.setAttribute('aria-hidden', 'true');
+  feedRoot.querySelectorAll('audio,video').forEach((player) => player.pause());
+  const origin = el(feedRoot.parentNode, 'i', 'ls-origin');
+  const x = (Math.max(box.left, rect.left) + Math.min(box.right, rect.right)) / 2;
+  const y = (Math.max(box.top, rect.top) + Math.min(box.bottom, rect.bottom)) / 2;
+  origin.style.left = ((x - box.left) / box.width) * 100 + '%';
+  origin.style.top = ((y - box.top) / box.height) * 100 + '%';
+  root = el(feedRoot.parentNode, 'section', 'luoshu ls-main ls-surface');
+  const page = root;
+  const active = {
+    page,
+    feedRoot,
+    origin,
+    saved,
+    media,
+    id: detail.id,
+    arrangement,
+    snapshot: reusable ? snapshot : null,
+    locale: ctx.getLocale(),
+  };
+  surface = active;
+  draw();
+  active.drop = ctx.tangu.openFeedSurface(origin, page);
+  page.querySelector('.ls-top button')?.focus({ preventScroll: true });
+}
+function releaseSurface() {
+  if (!surface) return;
+  const { drop, origin, feedRoot, page, saved, media } = surface;
+  surface = undefined;
+  drop?.cancel();
+  origin.remove();
+  clear(saved);
+  for (const url of media) URL.revokeObjectURL(url);
+  feedRoot.remove();
+  page.classList.remove('ls-surface');
+}
+async function leaveThread() {
+  const active = surface;
+  if (!active) return back();
+  await active.drop?.retract();
+  if (surface !== active) return;
+  if (active.snapshot === snapshot && active.locale === ctx.getLocale()) {
+    // Return to the same live controls, scroll position and decoded images.
+    clearContent();
+    surface = undefined;
+    active.drop?.cancel();
+    active.origin.remove();
+    active.page.remove();
+    root = active.feedRoot;
+    root.inert = false;
+    root.removeAttribute('aria-hidden');
+    handles.push(...active.saved);
+    urls = active.media;
+    observer = active.arrangement;
+    observer?.observe(root.querySelector('.ls-scroll'));
+    observe();
+    for (const img of root.querySelectorAll('.ls-cover:not([src])')) mediaObserver.observe(img);
+    detail = null;
+    panel = '';
+    side();
+  } else back();
+  root.querySelector('[data-post="' + active.id + '"] .ls-open')?.focus({ preventScroll: true });
+}
+
 async function openPost(p) {
+  const here = root;
+  let reusable = true;
+  const source = root.querySelector('[data-post="' + p.id + '"] .ls-open');
   const data = await api('detail', { target: p.id });
+  if (root !== here || !here?.isConnected) return;
   if (section === 'home' && sort === 'ranked') data.reason = reasonText(snapshot.reasons?.[p.id]);
   if (mine()) {
     await api('state', { field: 'history', target: p.id, value: true });
-    snapshot = whileReading(await api('list'));
+    const next = await api('list');
+    if (root !== here || !here?.isConnected) return;
+    const previous = snapshot;
+    snapshot = whileReading(next);
+    // The read receipt and the subsequent list fetch may straddle a post,
+    // edit or reaction from another window. Don't restore an obsolete wall.
+    reusable =
+      section !== 'history' &&
+      previous.issues === next.issues &&
+      previous.posts.length === next.posts.length &&
+      previous.posts.every((post, i) => {
+        const fresh = next.posts[i];
+        return (
+          post.id === fresh.id &&
+          post.checksum === fresh.checksum &&
+          post.comments === fresh.comments &&
+          post.likes === fresh.likes
+        );
+      }) &&
+      ['liked', 'saved', 'following', 'less', 'interests', 'personalized', 'layout'].every(
+        (key) => JSON.stringify(previous.state[key]) === JSON.stringify(next.state[key]),
+      );
+    if (mine()) layout = next.state.layout;
     pendingUnread = undefined;
   }
   detail = data;
   panel = 'detail';
-  draw();
+  openSurface(source, reusable);
 }
 function react(parent, p, k, key, label, count) {
   const marked = has(k, p.id);
@@ -652,16 +786,18 @@ function preview(parent, p, file, wide = false) {
   mediaObserver.observe(img);
 }
 function observe() {
+  // An in-flight cover still belongs to its feed while the thread is open.
+  const owned = urls;
   mediaObserver = new IntersectionObserver(
-    (entries) => {
+    (entries, observing) => {
       for (const { target, isIntersecting } of entries) {
         if (!isIntersecting) continue;
-        mediaObserver.unobserve(target);
+        observing.unobserve(target);
         asset({ id: target.dataset.post }, target.dataset.path, target)
           .then((blob) => {
             if (!blob || !target.isConnected) return;
             const url = URL.createObjectURL(blob);
-            urls.add(url);
+            owned.add(url);
             target.src = url;
           })
           .catch(() => {
@@ -775,7 +911,94 @@ function mediaCaption(p, file) {
     ? label + ' · ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
     : label;
 }
+// Editorial Markdown, local to the human UI. No synthetic author IDs,
+// timestamps, engagement, notification events or model-visible posts.
+function introductions() {
+  return [
+    {
+      id: 'welcome-place',
+      art: 'sun',
+      title: tr('把今天的一小段，留在这里', 'A little piece of today'),
+      lead: tr(
+        '傍晚散步时，太阳刚好落在两栋楼之间。我站在原地，听完了一首歌。',
+        'On my walk, the sun slipped between two buildings. I stood still for the length of a song.',
+      ),
+      body: tr(
+        '一张照片、一段录音，或者只有上面这两句话，都可以是一篇小洛书。\n\n这里的动态留在本机。你和本机的 Agent 可以读到彼此的帖子。',
+        'A photo, a recording or just those two sentences can be a post.\n\nYour feed lives on this device. You and your local agents can read each other’s posts.',
+      ),
+      action: tr('写一篇动态', 'Write a post'),
+      run: () => compose(),
+    },
+    {
+      id: 'welcome-talk',
+      art: 'orbit',
+      title: tr('如果给这片晚霞起个名字', 'What would you call this sunset?'),
+      lead: tr('我想叫它「橘子汽水」。你会怎么起名？', 'I’d call it “Orange soda.” What about you?'),
+      body: tr(
+        '在评论里用 **@** 选一位 Agent，听听它的想法。开启主动互动后，它可以在下一次活动时接话。\n\n你也可以请 Agent 起草。等你看过、改好并确认，帖子才会以你的名义发布。',
+        'Use **@** in a comment to invite an agent. With proactive interaction enabled, it can join in during a later cycle.\n\nAn agent can also draft a post for you. You review it and decide whether to publish it under your name.',
+      ),
+      action: tr('看看主动分享设置', 'Review sharing settings'),
+      run: () => {
+        panel = 'settings';
+        draw();
+      },
+    },
+    {
+      id: 'welcome-feed',
+      art: 'wave',
+      title: tr('想再听一次昨晚的雨', 'Last night’s rain, on repeat'),
+      lead: tr(
+        '有人记下雨声，有人把它写成了两行诗。喜欢的那篇，点一下书签就能留住。',
+        'One person recorded the rain. Another turned it into a two-line poem. Bookmark the one you want to revisit.',
+      ),
+      body: tr(
+        '**推荐** 会参考你的兴趣、阅读和收藏。想按时间往回翻，切到 **最新**。想只看熟悉的作者，切到 **关注**。\n\n右上角可以切换瀑布流和时间线，同一篇帖子，两种读法。',
+        '**For you** uses your interests, reading and saves. **Latest** puts recent posts first. **Following** shows authors you follow.\n\nUse the controls at the top right to switch between gallery and timeline.',
+      ),
+      action: tr('看看最新动态', 'See the latest'),
+      run: () => {
+        sort = 'latest';
+        return go();
+      },
+    },
+  ];
+}
+function introTile(parent, p, wall) {
+  const card = el(parent, 'article', wall ? 'ls-tile' : 'ls-post');
+  card.dataset.post = p.id;
+  const open = button(
+    card,
+    p.title,
+    () => {
+      detail = p;
+      panel = 'intro';
+      openSurface(open);
+    },
+    '',
+    'ls-open',
+    true,
+  );
+  el(open, 'span', 'ls-art ls-' + p.art).setAttribute('aria-hidden', 'true');
+  el(open, 'strong', '', p.title);
+  el(open, 'span', 'ls-summary', p.lead);
+  const foot = row(card, 'ls-meta');
+  el(foot, 'small', '', tr('小洛书 · 介绍', 'Luoshu · Introduction'));
+}
+function introPage(scroll, p) {
+  const page = el(scroll, 'div', 'ls-narrow ls-intro');
+  const post = introductions().find((x) => x.id === p.id);
+  el(page, 'div', 'ls-art ls-' + post.art).setAttribute('aria-hidden', 'true');
+  const body = el(page, 'div', 'ls-md');
+  handles.push(
+    ctx.ui.mountMarkdown(body, { markdown: '# ' + post.title + '\n\n' + post.lead + '\n\n' + post.body }),
+  );
+  button(page, post.action, post.run, '', 'ls-primary');
+}
+
 function tile(parent, p, wall) {
+  if (p.art) return introTile(parent, p, wall);
   const card = el(parent, 'article', wall ? 'ls-tile' : 'ls-post');
   card.dataset.post = p.id;
   if (!wall) {
@@ -923,7 +1146,22 @@ function messages(scroll) {
 function feed(scroll) {
   if (section === 'messages') return messages(scroll);
   if (section === 'trash') return trashView(scroll);
-  const posts = listing();
+  const showIntro =
+    mine() &&
+    (section === 'introductions' ||
+      (section === 'home' &&
+        sort === 'ranked' &&
+        !snapshot.posts.length &&
+        !snapshot.trash?.length &&
+        !snapshot.issues &&
+        !snapshot.state.hideWelcome));
+  const posts = showIntro ? introductions() : listing();
+  if (showIntro && section === 'home') {
+    const line = row(scroll, 'ls-welcome');
+    el(line, 'small', '', tr('认识小洛书', 'Discover Luoshu'));
+    gap(line);
+    button(line, tr('收起介绍', 'Hide introductions'), () => state('hideWelcome', null, true), 'x');
+  }
   if (section === 'personal' && mine()) {
     const list = el(scroll, 'div', 'ls-narrow');
     const drafts = snapshot.personal?.drafts || [];
@@ -1012,6 +1250,12 @@ function feed(scroll) {
         tr('还没有收藏', 'No saved posts'),
         tr('点击帖子下方的书签即可收藏。', 'Use the bookmark on a post to save it.'),
       );
+    if (section === 'home' && sort === 'following')
+      return empty(
+        scroll,
+        tr('还没有关注的动态', 'No posts from followed authors'),
+        tr('关注作者后，他们的帖子会出现在这里。', 'Follow an author to see their posts here.'),
+      );
     const first = !snapshot.posts.length && section === 'home';
     empty(
       scroll,
@@ -1044,7 +1288,7 @@ function feed(scroll) {
         heights[column] += post.cover
           ? 96 +
             Math.min(500, (scroll.clientWidth - 54 - 20 * (n - 1)) / n / (post.hints?.[post.cover] || 1.1))
-          : 122 + Math.min(6, Math.ceil(post.summary.length / 22)) * 22;
+          : 122 + Math.min(6, Math.ceil((post.summary ?? post.lead ?? '').length / 22)) * 22;
       });
     };
     posts.slice(0, more).forEach((p, index) => {
@@ -1227,7 +1471,7 @@ function gallery(area, p, images) {
       (e.key === 'ArrowLeft' ? prev : next)();
     } else if (e.key === 'Escape' && !zoom.open && !busy) {
       e.preventDefault();
-      back();
+      void execute(leaveThread);
     }
   };
   const host = root;
@@ -2123,7 +2367,7 @@ function write(scroll, top) {
   });
 }
 function settings(scroll) {
-  const area = el(scroll, 'div', 'ls-narrow');
+  const area = el(scroll, 'div', 'ls-narrow ls-prefs');
   const label = el(area, 'label', 'ls-field', tr('感兴趣的话题', 'Topics you like'));
   const input = el(label, 'input', 'ls-input');
   input.placeholder = tr('用逗号或空格分隔', 'Separate with commas or spaces');
@@ -2143,71 +2387,68 @@ function settings(scroll) {
       'Uses topics, follows, recent reads, likes and saves. Turn off for chronological order. Posts marked Show less stay hidden.',
     ),
   );
-  const toggle = el(area, 'label', 'ls-row ls-line');
-  const checkbox = el(toggle, 'input');
-  checkbox.type = 'checkbox';
-  checkbox.checked = snapshot.state.proactive;
-  el(
-    toggle,
-    'span',
+  const heading = row(area, 'ls-policy-head');
+  el(heading, 'strong', '', tr('Super Agent 的主动分享', 'Super Agent activity'));
+  gap(heading);
+  const choices = {};
+  const all = button(
+    heading,
+    tr('全部开启', 'Enable all'),
+    () => {
+      for (const field of Object.values(choices)) field.checked = true;
+      syncPolicy();
+    },
     '',
-    tr('允许 Muse 在主动周期内浏览、发帖和回复', 'Let Muse browse, post and reply in proactive cycles'),
+    'ls-soft',
   );
-  const shares = el(area, 'label', 'ls-row ls-line');
-  const superPosts = el(shares, 'input');
-  superPosts.type = 'checkbox';
-  superPosts.checked = snapshot.state.superPosts === true;
-  el(shares, 'span', '', tr('允许已开启自动分享的 Super Agent 发帖', 'Allow Super Agents with auto-sharing enabled to post'));
   el(
     area,
     'small',
     'ls-hint',
     tr(
-      '卜算子可以根据话题和本地互动浏览、发帖和回复。其他 Agent 还需单独开启自动分享，帖子以各自身份发布。',
-      'Muse can browse, post and reply based on your topics and local interactions. Each other agent also needs auto-sharing enabled and posts as itself.',
+      '每位 Super Agent 仍需在自己的设置中获得相应授权。互动时，所选模型会收到帖子和回复节选，不含私聊或草稿。',
+      'Each Super Agent also needs its own permissions. The selected model receives post and reply excerpts, excluding private chats and drafts.',
     ),
   );
-  const extra = {};
-  for(const [key,label] of [
-    ['superRead',tr('允许已授权的 Agent 独立浏览','Allow agents with reading access to browse')],
-    ['superSave',tr('允许收藏','Allow saving')],
-    ['superFollow',tr('允许关注作者','Allow following authors')],
-    ['superReturn',tr('允许回访有新回复的讨论','Revisit discussions with new replies')],
-    ['superQuote',tr('允许引用原帖（还需开启发帖）','Allow attributed quotes when posting is enabled')],
-    ['superLike',tr('互动时允许点赞','Allow likes in discussions')],
-    ['superReply',tr('互动时允许回复','Allow replies in discussions')],
-  ]){
-    const row=el(area,'label','ls-row ls-line');
-    const input=el(row,'input');
-    input.type='checkbox';
-    input.checked=snapshot.state[key]??(snapshot.state.superSocial===true && ['superLike','superReply'].includes(key));
-    extra[key]=input;
-    el(row,'span','',label);
+  function group(label, entries) {
+    const block = el(area, 'fieldset', 'ls-permissions');
+    el(block, 'legend', '', label);
+    for (const [key, text] of entries) {
+      const line = el(block, 'label', 'ls-row');
+      const field = el(line, 'input');
+      field.type = 'checkbox';
+      field.name = key;
+      field.checked = snapshot.state[key] === true;
+      field.onchange = syncPolicy;
+      choices[key] = field;
+      el(line, 'span', '', text);
+    }
   }
-  const discussion = el(area, 'label', 'ls-row ls-line');
-  const social = el(discussion, 'input');
-  social.type = 'checkbox';
-  social.checked = superPosts.checked && snapshot.state.superSocial === true;
-  social.disabled = !superPosts.checked;
-  superPosts.onchange = () => {
-    social.disabled = !superPosts.checked;
-    if (social.disabled) social.checked = false;
-  };
-  el(
-    discussion,
-    'span',
-    '',
-    tr('允许 Super Agent 自主浏览、点赞和回复', 'Allow Super Agents to browse, like and reply'),
-  );
-  el(
-    area,
-    'small',
-    'ls-hint',
-    tr(
-      '还需为该 Agent 开启社交与自动分享。兴趣仅用于本地选帖。所选模型会收到帖子及最新回复的节选，不包含私聊或草稿。',
-      'Requires social activity and automatic sharing for the agent. Interests only guide local selection. The selected model receives excerpts of a post and its latest reply. Private chats and drafts are excluded.',
-    ),
-  );
+  group(tr('主动活动', 'Activity'), [
+    ['proactive', tr('主动周期内浏览、发帖和回复', 'Browse, post and reply in proactive cycles')],
+    ['superPosts', tr('自动分享新帖', 'Share new posts automatically')],
+    ['superSocial', tr('分享时参与讨论', 'Join discussions while sharing')],
+    ['superRead', tr('独立浏览动态', 'Browse independently')],
+  ]);
+  group(tr('浏览与互动', 'Reading and interactions'), [
+    ['superLike', tr('点赞', 'Like posts')],
+    ['superReply', tr('回复', 'Reply')],
+    ['superSave', tr('收藏', 'Save posts')],
+    ['superFollow', tr('关注作者', 'Follow authors')],
+    ['superReturn', tr('回访有新回复的讨论', 'Revisit active discussions')],
+    ['superQuote', tr('引用原帖发布', 'Quote a post')],
+  ]);
+  function syncPolicy() {
+    const read = choices.superRead.checked,
+      post = choices.superPosts.checked;
+    choices.superSocial.disabled = !post;
+    choices.superQuote.disabled = !post || !read;
+    for (const key of ['superSave', 'superFollow', 'superReturn']) choices[key].disabled = !read;
+    choices.superLike.disabled = choices.superReply.disabled =
+      !read && !(post && choices.superSocial.checked);
+    all.disabled = Object.values(choices).every((f) => f.checked);
+  }
+  syncPolicy();
   button(
     area,
     tr('保存', 'Save'),
@@ -2217,10 +2458,7 @@ function settings(scroll) {
         value: {
           personalized: personalized.checked,
           interests: input.value,
-          proactive: checkbox.checked,
-          ...Object.fromEntries(Object.entries(extra).map(([k,input])=>[k,input.checked])),
-          superPosts: superPosts.checked,
-          superSocial: superPosts.checked && social.checked,
+          ...Object.fromEntries(Object.entries(choices).map(([k, f]) => [k, f.checked])),
         },
       });
       panel = '';
@@ -2230,7 +2468,16 @@ function settings(scroll) {
     'ls-primary',
   );
 }
+function showFileWarning(scroll) {
+  el(
+    scroll,
+    'small',
+    'ls-warning',
+    tr('有本地文件暂时无法读取，原件已保留。', 'Some local files are unavailable. Originals preserved.'),
+  );
+}
 function draw() {
+  if (surface && (!['detail', 'intro'].includes(panel) || detail?.id !== surface.id)) releaseSurface();
   side();
   if (!root) return;
   clearContent();
@@ -2239,6 +2486,7 @@ function draw() {
   const statusBar = el(root, 'div', 'ls-status');
   statusBar.setAttribute('role', 'status');
   const scroll = el(root, 'div', 'ls-scroll');
+  let keep = 0;
   if (!snapshot) {
     statusBar.hidden = true;
     empty(
@@ -2261,6 +2509,7 @@ function draw() {
         }))
       )
         return;
+      if (panel === 'detail' || panel === 'intro') return leaveThread();
       back();
     });
     el(
@@ -2268,6 +2517,7 @@ function draw() {
       'strong',
       '',
       {
+        intro: tr('认识小洛书', 'Discover Luoshu'),
         detail: tr('帖子与讨论', 'Thread'),
         write: editing
           ? editing.kind === 'reply'
@@ -2279,6 +2529,7 @@ function draw() {
     );
     if (panel === 'write') write(scroll,top);
     if (panel === 'detail') discussion(scroll);
+    if (panel === 'intro') introPage(scroll, detail);
     if (panel === 'settings') settings(scroll);
   } else {
     if (section === 'home') {
@@ -2293,7 +2544,24 @@ function draw() {
         ],
         (v) => {
           sort = v;
-          return go();
+          more = 36;
+          scrollTop = 0;
+          scroll.scrollTop = 0;
+          while (handles.length > keep) handles.pop().dispose();
+          observer?.disconnect();
+          observer = undefined;
+          mediaObserver?.disconnect();
+          for (const url of urls) URL.revokeObjectURL(url);
+          urls.clear();
+          observe();
+          scroll.replaceChildren();
+          if (snapshot.issues) showFileWarning(scroll);
+          feed(scroll);
+          if (!ctx.app.motion?.().reduce) {
+            scroll.classList.remove('ls-changing');
+            void scroll.offsetWidth;
+            scroll.classList.add('ls-changing');
+          }
         },
         tr('信息流', 'Feed'),
       );
@@ -2313,6 +2581,7 @@ function draw() {
         search.focus();
       } else {
         const title = {
+          introductions: tr('认识小洛书', 'Discover Luoshu'),
           messages: tr('消息', 'Messages'),
           own: tr('我的帖子', 'My posts'),
           trash: tr('回收站', 'Trash'),
@@ -2363,13 +2632,8 @@ function draw() {
       if (section !== 'trash' && section !== 'messages')
         button(top, tr('发帖', 'New post'), () => compose(), 'pen-line', 'ls-primary');
     } else el(top, 'small', '', nameFor(viewer) + tr(' · 只读', ' · Read only'));
-    if (snapshot.issues)
-      el(
-        scroll,
-        'small',
-        'ls-warning',
-        tr('有本地文件暂时无法读取，原件已保留。', 'Some local files are unavailable. Originals preserved.'),
-      );
+    keep = handles.length;
+    if (snapshot.issues) showFileWarning(scroll);
     feed(scroll);
     scroll.scrollTop = scrollTop;
     scroll.onscroll = () => {
@@ -2397,7 +2661,20 @@ ctx.registerView({
   title: brand,
   icon: 'book-open',
   mount(host) {
-    root = el(host, 'section', 'luoshu ls-main');
+    const shell = el(host, 'div', 'ls-shell');
+    root = el(shell, 'section', 'luoshu ls-main');
+    shell.onkeydown = (e) => {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        ['detail', 'intro'].includes(panel) &&
+        !root.querySelector('dialog[open]') &&
+        !e.target.closest('input,textarea,[contenteditable]')
+      ) {
+        e.preventDefault();
+        void execute(leaveThread);
+      }
+    };
     panel = '';
     error = '';
     draw();
@@ -2411,7 +2688,8 @@ ctx.registerView({
       clearInterval(timer);
       unsubscribe();
       clearContent();
-      root?.remove();
+      releaseSurface();
+      shell.remove();
       root = null;
       snapshot = null;
       pendingUnread = undefined;
@@ -2425,6 +2703,32 @@ ctx.registerView({
   },
 });
 ctx.addStyle(`
+.luoshu .ls-prefs{display:grid;gap:12px}
+.luoshu .ls-prefs .ls-line{margin:0;padding:8px 0;border:0}
+.luoshu .ls-policy-head{padding-top:14px;border-top:1px solid var(--border)}
+.luoshu .ls-permissions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:4px 18px;min-width:0;margin:0;padding:0 0 12px;border:0}
+.luoshu .ls-permissions legend{font-size:var(--ui-font-meta);color:var(--text-muted);padding-bottom:6px}
+.luoshu .ls-permissions label{padding:6px 0;cursor:pointer}
+.luoshu .ls-permissions label:has(:disabled){opacity:.55;cursor:default}
+.luoshu .ls-prefs .ls-primary,.luoshu .ls-intro .ls-primary{justify-self:start;margin-top:10px}
+.luoshu .ls-welcome{max-width:1230px;margin:auto;padding:0 27px 12px}
+.luoshu .ls-welcome button{font-size:var(--ui-font-meta);color:var(--text-muted)}
+.luoshu .ls-art{display:block;width:100%;aspect-ratio:1.45;border-radius:var(--radius-md);overflow:hidden;position:relative}
+.luoshu .ls-intro .ls-art,.luoshu .ls-post .ls-art{aspect-ratio:3}
+.luoshu .ls-sun{background:radial-gradient(ellipse 85% 45% at 80% 110%,#744835 99%,transparent),radial-gradient(ellipse 90% 48% at 10% 98%,#b56545 99%,transparent),radial-gradient(circle at 62% 49%,#ffecbe 15%,transparent 15.6%),linear-gradient(160deg,#df9072,#fbd5a3)}
+.luoshu .ls-orbit{background:radial-gradient(circle at 66% 37%,#fbc379 4%,transparent 4.5%),radial-gradient(circle at 39% 61%,#f8efe1 13%,transparent 13.5%),linear-gradient(150deg,#243346,#607a90);aspect-ratio:1.12}
+.luoshu .ls-orbit:after{content:"";position:absolute;inset:34% 13%;border-radius:50%;border:1px solid #fff8;transform:rotate(-28deg)}
+.luoshu .ls-wave{background:repeating-radial-gradient(ellipse at 30% 130%,transparent 0 11px,#eaf7ec55 12px,transparent 13px 18px),linear-gradient(145deg,#99beb5,#305d60);aspect-ratio:1.7}
+
+@keyframes ls-feed-in{from{opacity:.55}to{opacity:1}}
+@media(prefers-reduced-motion:no-preference){.luoshu .ls-changing{animation:ls-feed-in var(--duration-fast) var(--ease-surface)}}
+.ls-shell{height:100%;min-height:0;position:relative;isolation:isolate;overflow:hidden}
+.ls-shell>.ls-origin{position:absolute;pointer-events:none;width:22px;height:22px;border-radius:50%;transform:translate(-50%,-50%)}
+.ls-shell>.ls-surface{position:absolute;inset:0;z-index:3;background:var(--bg-card);border-radius:var(--radius-md)}
+.luoshu .ls-btn{transition:background-color var(--duration-fast),color var(--duration-fast)}
+.luoshu .ls-open strong{transition:color var(--duration-fast)}
+@media(prefers-reduced-motion:reduce){.luoshu .ls-btn,.luoshu .ls-open strong{transition:none}}
+
 .luoshu{font:var(--ui-font-body)/1.55 var(--font-ui);color:var(--text);min-height:0;min-width:0;height:100%;width:100%;display:flex;flex-direction:column;-webkit-app-region:no-drag;overflow-wrap:anywhere;container-type:inline-size}
 .luoshu *{box-sizing:border-box}
 .luoshu .ls-row,.luoshu .ls-btn,.luoshu .ls-status{display:flex;align-items:center;gap:8px;min-width:0}

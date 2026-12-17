@@ -69,16 +69,6 @@ async function main() {
     }
     return await store.request({ op: 'publish', source, id: crypto.randomUUID() })
   }
-  const extra = process.argv.slice(3)
-  for (const [i, file] of extra.entries())
-    await seed(
-      '# ' + ['日落前，河边的十分钟', '把雨声写成两行诗', '杯底的小月亮', '读完一页，茶还热着'][i],
-      file,
-    )
-  await seed('# 水墨留白的练习\n\n早晨的竹影，晚上看像一封信。\n\n#画画', sample)
-  const custom = await seed(
-    '---\ncustom: keep\n---\n# 今天重听了第一张唱片\n\n起风的时候，从门口听见落针的声音。 #音乐',
-  )
   app = await launcher.launch({
     args: ['--user-data-dir=' + data, '--lang=zh-CN', desk],
     cwd: desk,
@@ -108,16 +98,86 @@ async function main() {
   console.log('active', await enterSpace(win, 'luoshu', { timeout: 1700 }))
   const press = async (n) => {
     await win
-      .locator('.luoshu [aria-label="' + n + '"]:visible')
+      .locator('.luoshu:not([inert]) [aria-label="' + n + '"]:visible')
       .first()
       .click({ timeout: 5000 })
     await sleep(450)
   }
+  await win.waitForSelector('.ls-welcome', { timeout: 10000 })
+  await sleep(800)
+  await shot('welcome')
+  const tabs = win.locator('.ls-top [role=tab]')
+  const thumb = await win.locator('.ls-top .lcl-vmode-thumb').elementHandle()
+  assert.equal(await win.locator('[data-post^="welcome-"]').count(), 3)
+  await tabs.nth(1).click()
+  await win.waitForSelector('.ls-empty')
+  assert(await thumb.evaluate((n) => n.isConnected && n.dataset.value === 'following'))
+  await tabs.nth(1).focus()
+  await win.keyboard.press('ArrowRight')
+  await win.waitForSelector('.lcl-vmode-thumb[data-value="latest"]')
+  await win.keyboard.press('Home')
+  await win.waitForSelector('.ls-welcome')
+  assert(await thumb.evaluate((n) => n.isConnected && n.dataset.value === 'ranked'))
+  await sleep(500)
+  const intro = win.locator('[data-post="welcome-place"] .ls-open')
+  await intro.click()
+  await win.waitForSelector('.ls-surface.lcl-droplet-pouring', { timeout: 2000 })
+  await win.waitForSelector('.ls-intro')
+  await shot('intro')
+  await press('返回')
+  assert.equal(await win.locator('.ls-surface,.ls-shell .lcl-droplet').count(), 0)
+  await intro.click()
+  await win.keyboard.press('Escape')
+  await win.waitForSelector('.ls-surface', { state: 'detached', timeout: 3000 })
+  await win.emulateMedia({ reducedMotion: 'reduce' })
+  await intro.click()
+  await win.waitForSelector('.ls-intro')
+  assert.equal(await win.locator('.ls-shell .lcl-droplet').count(), 0)
+  await press('返回')
+  await win.emulateMedia({ reducedMotion: 'no-preference' })
+  await press('收起介绍')
+  await press('刷新')
+  assert.equal(await win.locator('.ls-welcome').count(), 0)
+  await press('认识小洛书')
+  assert.equal(await win.locator('[data-post^="welcome-"]').count(), 3)
+  await press('兴趣与主动分享')
+  const fields = win.locator('.ls-permissions input:checked')
+  assert.equal(await fields.count(), 10)
+  await shot('defaults')
+  await win.locator('input[name="superPosts"]').uncheck()
+  assert(await win.locator('input[name="superQuote"]').isDisabled())
+  await press('保存')
+  await press('兴趣与主动分享')
+  assert.equal(await fields.count(), 9)
+  await press('全部开启')
+  await press('保存')
+  await win.locator('.ls-side [aria-label="动态"]').click()
+  const initial = await store.request({ op: 'list', refresh: true })
+  assert.equal(initial.posts.length, 0)
+  assert.equal(initial.state.hideWelcome, true)
+  assert.equal(initial.notifications.length, 0)
+  const extra = process.argv.slice(3)
+  for (const [i, file] of extra.entries())
+    await seed(
+      '# ' + ['日落前，河边的十分钟', '把雨声写成两行诗', '杯底的小月亮', '读完一页，茶还热着'][i],
+      file,
+    )
+  await seed('# 水墨留白的练习\n\n早晨的竹影，晚上看像一封信。\n\n#画画', sample)
+  const custom = await seed(
+    '---\ncustom: keep\n---\n# 今天重听了第一张唱片\n\n起风的时候，从门口听见落针的声音。 #音乐',
+  )
+  await press('刷新')
   await win.waitForSelector('.ls-tile', { timeout: 8000 })
   await sleep(1300)
   const feed = () => store.request({ op: 'list', refresh: true })
   const original = (await feed()).posts.find((p) => p.summary.includes('竹影'))
   const testing = { agentSlug: 'muse', runOrigin: 'local' }
+  // The receipt fetch sees this new media-only post before the next poll.
+  const art = await store.tool(testing, { action: 'post', attachments: [{ html: '<p>Sunset</p>' }] })
+  await win.locator('article[data-post="' + original.id + '"] .ls-open').click()
+  await win.waitForSelector('.ls-thread')
+  await press('返回')
+  await win.waitForSelector('article[data-post="' + art.id + '"] .ls-kind', { timeout: 4000 })
   await store.tool(testing, { action: 'reply', source: '像从前的山水画。', target: original.id })
   const other = await store.tool(testing, {
     action: 'post',
@@ -186,6 +246,7 @@ async function main() {
   )
   await shot('flow')
   await win.locator('article[data-post="' + published.id + '"] .ls-open').click()
+  await win.waitForSelector('.ls-surface.lcl-droplet-pouring', { timeout: 2000 })
   await win.waitForSelector('.ls-gallery .ls-stage img[src^="blob:"]')
   await press('下一张')
   await press('查看大图')
@@ -273,9 +334,8 @@ async function main() {
   assert((await feed()).ranked.includes(other.id))
   await press('兴趣与主动分享')
   const switches = win.locator('.ls-narrow input[type="checkbox"]')
-  assert(await switches.last().isDisabled())
-  await switches.nth(2).check()
-  await switches.last().check()
+  assert.equal(await switches.nth(1).isChecked(), false)
+  await press('全部开启')
   await shot('settings')
   await win.locator('.ls-narrow input[type="checkbox"]').first().uncheck()
   await press('保存')

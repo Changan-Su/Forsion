@@ -85,7 +85,7 @@ import { defineMessages, hostListSource, isPluginText, pluginText } from './plug
 import { checkPluginIcon, pluginIconElement } from './pluginIcon'
 import { pluginListEmpty, setHostListEmpty } from '../../views/hostListEmpty'
 import { createDropIndicator, land as landDrop, landCancel, landWhenMoved } from '@lcl/engine/dropIndicator'
-import { openObject, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
+import { openPanel, openObject, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
@@ -3414,6 +3414,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   }
                 }
               },
+              // Full-page Luoshu transitions use the same host liquid surface as the ribbon.
+              openFeedSurface: (source: HTMLElement, panel: HTMLElement) =>
+                ctxAlive() && source.isConnected && panel.isConnected ? openPanel(source, panel) : undefined,
               localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
             } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,

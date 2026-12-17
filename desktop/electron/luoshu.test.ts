@@ -264,6 +264,42 @@ describe('Luoshu local bundle', () => {
     expect((await post('![](' + human.path + ')')).kind).toBe('post')
   })
 
+  it('defaults to active local permissions and preserves denials across restart and unrelated writes', async () => {
+    const flags = [
+      'proactive',
+      'superPosts',
+      'superSocial',
+      'superRead',
+      'superSave',
+      'superFollow',
+      'superQuote',
+      'superReturn',
+      'superLike',
+      'superReply',
+    ]
+    const settings = (value: object) =>
+      store.request({ op: 'state', field: 'settings', value: { interests: '', ...value } })
+    const initial = await list()
+    for (const key of flags) expect(initial.state[key]).toBe(true)
+    expect(initial.posts).toEqual([])
+    const disabled = Object.fromEntries(flags.map((key) => [key, false]))
+    await settings(disabled)
+    await store.request({ op: 'state', field: 'hideWelcome', value: true })
+    const again = await createStore(home).request({ op: 'list' })
+    expect(again.state).toMatchObject({ ...disabled, hideWelcome: true })
+    expect(again.posts).toEqual([])
+    expect(again.notifications).toEqual([])
+    const path = join(root, 'state.json')
+    const old = JSON.parse(await readFile(path, 'utf8'))
+    delete old.superRead
+    await writeFile(path, JSON.stringify(old))
+    expect((await list()).state.superRead).toBe(false)
+    const damaged = JSON.stringify({ ...old, superPosts: 'yes' })
+    await writeFile(path, damaged)
+    await expect(settings(disabled)).rejects.toThrow('damaged')
+    expect(await readFile(path, 'utf8')).toBe(damaged)
+  })
+
   it('gates autonomous posts on both settings, keeps the real author and enforces the hourly cap', async () => {
     const ctx = {
       agentSlug: 'xyra',
@@ -277,6 +313,11 @@ describe('Luoshu local bundle', () => {
       author: 'human',
       attachments: [{ html: '<p>Light</p>' }],
     }
+    await store.request({
+      op: 'state',
+      field: 'settings',
+      value: { interests: '', proactive: true, superPosts: false },
+    })
     await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
     await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: true } })
     await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
@@ -295,9 +336,11 @@ describe('Luoshu local bundle', () => {
     await expect(store.tool(ctx, post)).rejects.toThrow('limit')
   })
 
-  it('allows local agent discussions and opt-in proactive Muse only, never a view-as write', async () => {
+  it('allows local agent discussions and proactive cycles, never a view-as write', async () => {
     const cycle = { ...local, muse: true, automationOrigin: 'muse', runOrigin: 'unattended' }
     const xyra = { ...local, agentSlug: 'xyra' }
+    expect((await store.tool(cycle, { action: 'browse' })).feed).toEqual([])
+    await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: false } })
     await expect(store.tool(cycle, { action: 'browse' })).rejects.toThrow('disabled')
     for (const c of [
       { ...cycle, agentSlug: 'xyra' },
@@ -785,13 +828,32 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications.every((n: any) => !n.unread)).toBe(true)
   })
 
-  it.each(['saved','following','quote'])('rechecks independent consent for %s',async (action)=>{
-    const ctx={agentSlug:'xyra',runOrigin:'unattended',automationOrigin:'super-agent',superAgentSocial:true,
-      superAgentRead:true,superAgentShare:action==='quote',socialAllowed:()=>true}
-    const allow=(enabled:boolean)=>store.request({op:'state',field:'settings',value:{
-      interests:'', proactive:false,superPosts:action==='quote',superRead:true,
-      superSave:enabled,superQuote:enabled,superFollow:enabled}})
-    const item=await post('A public note about astronomy')
+  it.each(['saved', 'following', 'quote'])('rechecks independent consent for %s', async (action) => {
+    const ctx = {
+      agentSlug: 'xyra',
+      runOrigin: 'unattended',
+      automationOrigin: 'super-agent',
+      superAgentSocial: true,
+      superAgentRead: true,
+      superAgentShare: action === 'quote',
+      socialAllowed: () => true,
+    }
+    const allow = (enabled: boolean) =>
+      store.request({
+        op: 'state',
+        field: 'settings',
+        value: {
+          interests: '',
+          proactive: false,
+          superPosts: action === 'quote',
+          superRead: true,
+          superSave: enabled,
+          superQuote: enabled,
+          superFollow: enabled,
+          superReply: false,
+        },
+      })
+    const item = await post('A public note about astronomy')
     await allow(true)
     const {token}=await store.tool(ctx,{action:'browse'})
     await expect(store.tool(ctx,{action:'reply',source:'unapproved',token})).rejects.toThrow('disabled')
