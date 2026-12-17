@@ -36,7 +36,7 @@ const code = (s: string, block: boolean, language = ''): string => {
 function inline(el: Element, content: string): string {
   const tag = el.tagName.toLowerCase()
   if (tag === 'a') {
-    const wiki = el.getAttribute('data-wiki')
+    const wiki = el.getAttribute('data-chat-file') || el.getAttribute('data-wiki')
     if (wiki) return `[[${wiki}|${content}]]`
     const href = el.getAttribute('href')
     if (href) return `[${content}](<${href.replace(/>/g, '%3E')}>)`

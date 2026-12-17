@@ -16,12 +16,12 @@
  *   走 R1–R3 —— 真阅读器在对话旁那格里开得出来、跳得到页、引语标得出来。截图落 /tmp/pdfcite-realplugin.png。
  *
  * 需先 npm run build。用法:npm run e2e:pdfcite            (插件模式:node scripts/pdf-citation.e2e.cjs --plugin)
- * 报「启动失败」= 有 dev 版 Electron 占着单实例锁,先 pkill -f "node_modules/electron/dist/Electron.app"。
  */
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { boot } = require('./lib/uiux-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { tinyPdf } = require('./lib/tiny-pdf.cjs')
 
@@ -90,7 +90,7 @@ async function main() {
   // 库**外**的 PDF(用户的真实场景:书就在 ~/Downloads):引用锚点是绝对路径,只读打开
   const hostPdf = path.join(home, '下载', '库外的书.pdf')
   fs.mkdirSync(path.dirname(hostPdf), { recursive: true })
-  fs.writeFileSync(hostPdf, tinyPdf(Array.from({ length: 20 }, (_, i) => `HOST PAGE ${i + 1}`)))
+  fs.writeFileSync(hostPdf, tinyPdf(Array.from({ length: 20 }, (_, i) => i === 11 ? 'HOST PAGE 12   ONLY THIS PAGE HAS A LONG MARKER' : `HOST PAGE ${i + 1}`)))
   fs.writeFileSync(path.join(vaultDir, '随手.md'), '# 随手\n\n一段。\n')
   if (PLUGIN) {
     const probeDir = path.join(home, 'plugins', 'pdfprobe')
@@ -110,6 +110,8 @@ async function main() {
     // 引用写进**历史消息**而不是临场 run:reload 后照样水化得回来(C5 要靠这个重来一次冷启动)。
     messages: [{
       id: 'hm1', role: 'model', timestamp: 1787000000000,
+      tool_calls: [{ id: 'read', type: 'function', function: { name: 'read_document', arguments: JSON.stringify({ path: hostPdf }) } }],
+      tool_results: [{ tool_call_id: 'read', content: 'HOST PAGE 12' }],
       content: '书里讲了两处:方法在 [[资料/研究.pdf#page=8]],背景在 [[资料/研究.pdf#page=3]];'
         + '裸名引用 [[研究.pdf#page=5]] 库里有两份同名,不该乱猜;另见 [[资料/附录.pdf#page=2]];'
         + `库外那本在 [[${hostPdf}#page=12]];`
@@ -118,6 +120,7 @@ async function main() {
     }],
     models: [{ id: 'm1', name: 'Stub 模型', provider: 'stub', contextWindow: 128_000 }],
   })
+  fs.writeFileSync(path.join(udDev, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e', defaultWorkspaceDir: home }))
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT],
     cwd: ROOT,
@@ -126,26 +129,8 @@ async function main() {
   try {
     const win = await app.firstWindow()
     if (process.env.PDFCITE_TRACE) win.on('console', (m) => { if (m.text().includes('[pdfdbg]')) console.log('  ', m.text()) })
-    await win.waitForSelector('#root', { timeout: 40_000 })
-    await win.waitForTimeout(2500)
-    for (const label of ['跳过引导', 'Skip']) {
-      const b = win.locator(`text=${label}`).first()
-      if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
-    }
-    await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
-    await win.waitForTimeout(1200)
-    // ⚠️ e2e 与用户 dev 实例共用 renderer 存储(dev 模式 userData 恒为 forsion-desktop-dev),
-    // 「上次 Space」是谁最后用谁说了算 —— 用户停在主页/Amadeus,这里就会开在那儿,聊天侧栏根本不存在
-    // (08-28 深夜三连红的真相,失败截图= 主页 Space)。确定性切到 Tangu 聊天 Space 再断言,幂等。
-    // 聊天 Space 的名字改过(Agent → Tangu):两个都认,否则一直停在主页、聊天侧栏根本不存在(2026-10-05 实测)。
-    const spaceBtn = win.locator('.rb-space[aria-label="Tangu"], .rb-space[aria-label="Agent"]').first()
-    if (await spaceBtn.count().catch(() => 0)) { await spaceBtn.click().catch(() => {}); await win.waitForTimeout(1000) }
-    if (!(await win.locator('.t2s-mode').first().count().catch(() => 0))) {
-      await win.click('.dv-edge-left').catch(() => {})
-      await win.waitForTimeout(700)
-    }
-    await win.locator('.t2s-srow', { hasText: '引用会话' }).first().click().catch(() => {})
-    await win.waitForTimeout(1200)
+    await boot(app, win, { space: 'tangu', width: 1280, height: 836 })
+    if (!await win.locator('.t2-content').count()) await win.getByText(SESSION.title, { exact: true }).first().click({ timeout: 8000 })
 
     await win.waitForSelector('.t2-content a.wikilink', { timeout: 30_000 })
     await win.waitForTimeout(800)
@@ -257,6 +242,33 @@ async function main() {
     check('C6 库外 PDF 按绝对路径打开,停在第 12 页(不给「复制本页链接」)', hostPage === '12' && copyLinks === 0,
       `pageinput=${hostPage} copyLinks=${copyLinks}`)
 
+    // C6a 库外文件必须在真实会话内预览，右键不触发点击或换页。
+    await chips.nth(3).hover()
+    // 只有第 12 页的文字延伸到页面中间。等真正画出墨迹，空 canvas 和默认首页都不能过。
+    await win.waitForFunction(() => {
+      const c = document.querySelector('.chat-file-card canvas')
+      if (!c?.width || !c.height) return false
+      const pixels = c.getContext('2d').getImageData(c.width * .35, c.height * .45, c.width * .18, c.height * .1).data
+      return pixels.some((v, i) => i % 4 === 0 && v < 200 && pixels[i + 3] > 200)
+    }, undefined, { timeout: 8000 })
+    await chips.nth(3).click({ button: 'right' })
+    await win.waitForSelector('.chat-file-menu', { timeout: 5000 })
+    check('C6a 右键菜单提供双链与路径，预览仍在第 12 页', (await win.locator('.chat-file-menu button').count()) >= 6 && await waitPage(win, 12) === '12')
+    await win.keyboard.press('Escape')
+
+    // C6b 末页上方可能露出上一页，适宽重排不能把上一页当成阅读页。
+    const input = win.locator('.agent-desk .pdfa-pageinput').first()
+    await input.fill('20')
+    await input.press('Enter')
+    const pages = [await waitPage(win, 20)]
+    const toggle = win.locator('.agent-desk .pdfa-tool').first()
+    for (let i = 0; i < 2; i++) {
+      await toggle.click()
+      await win.waitForTimeout(700)
+      pages.push(await input.inputValue())
+    }
+    check('C6b 缩略图开合两次仍在末页', pages.every(n => n === '20'), pages.join(' → '))
+
     // C7 单层方括号的引用(模型实测会这么写)也点得开 —— 走的是同一条通路,只是解析放宽
     await chips.nth(4).click()
     const loosePage = await waitPage(win, 6)
@@ -363,6 +375,7 @@ async function main() {
 
   } finally {
     await app.close().catch(() => {})
+    fs.rmSync(home, { recursive: true, force: true })
     try { await stub.close() } catch { /* 桩关闭失败不该盖掉断言结果 */ }
   }
   const bad = results.filter((r) => !r.ok)
