@@ -75,7 +75,7 @@ import { readDbOrNull } from '../services/amadeusDb.js';
 import { dropCursors } from '../services/dbCursors.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { parseStoredEvidence } from '../tools/builtin/museTodo.js';
-import { listAutomationSessions, fireTrigger, listExecutions, isAutomationTool, launchUnattendedRun, automationMessage } from '../services/automation.js';
+import { listAutomationSessions, fireTrigger, executionReply, listExecutions, isAutomationTool, launchUnattendedRun, automationMessage } from '../services/automation.js';
 import { resolveTools, declaredApproval } from '../tools/toolRegistry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { loadSchedule, entriesOf, validateEntryInput, upsertEntry, ensureEntry, removeEntry } from '../services/agentSchedule.js';
@@ -488,17 +488,32 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
 });
 
 async function superView(req:AuthRequest,slug:string,before?:string) {
-  const { snapshot,statePath }=await import('../services/superAgent.js');
+  const { snapshot,statePath,state,withChannelHolds,participatesInSuper,valid }=await import('../services/superAgent.js');
   const file=statePath();
   const cfg=loadSpecialAgentsConfig().muse;
   const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
   if(file!==statePath())throw Error('Account changed');
-  return snapshot(slug,cfg,before,legacy?.billable??null);
+  const { backgroundBucket } = await import('../services/superRuntime.js');
+  const view = await withChannelHolds(state(), cfg, Date.now(), backgroundBucket);
+  const needsLifePool = Object.values(view.minds).some(m => m.skip === 'budget' && m.denied?.lane === 'life');
+  const active = needsLifePool ? (await listAgents()).filter(a =>
+    valid(a.slug) && !a.disabled && !a.engine && !a.standInOf && participatesInSuper(view, a.slug, cfg.enabled)
+  ).map(a => a.slug) : undefined;
+  if (file !== statePath()) throw Error('Account changed');
+  return snapshot(slug,cfg,before,legacy?.billable??null,view,legacy?.gross,active);
 }
 router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
+    if (req.query.center === '1') {
+      const { center } = await import('../services/superCenter.js');
+      return void res.json(await center(req.user!.userId));
+    }
+    if (req.query.flags === '1') {
+      const { enabledSuperAgents, state } = await import('../services/superAgent.js');
+      return void res.json({ enabled: enabledSuperAgents(state(), loadSpecialAgentsConfig().muse.enabled) });
+    }
     res.json(await superView(req,String(req.query.slug), typeof req.query.before === 'string' ? req.query.before : undefined));
   } catch {
     res.sendStatus(503);
@@ -508,6 +523,12 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
+    if (req.body.center) {
+      const { editCenter } = await import('../services/superCenter.js');
+      await editCenter(req.body.scope, req.body.center);
+      kickMuse();
+      return void res.json({ ok: true });
+    }
     const { slug, patch, approve, command } = req.body;
     const { state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
     if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))
@@ -814,6 +835,15 @@ router.get('/agent/special/automation/actions', authMiddleware, async (_req: Aut
 });
 
 // 执行账本(动作链规则的「触发记录」;agent run 类记录仍走 automation/runs)。
+router.get('/agent/special/automation/executions/:executionId/runs/:runId', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const reply = await executionReply(req.query.triggerId, req.params.executionId, req.params.runId);
+    if (!reply) { res.sendStatus(404); return; }
+    res.json(reply);
+  } catch { res.sendStatus(503); }
+});
 router.get('/agent/special/automation/executions', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   try {

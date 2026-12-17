@@ -1429,3 +1429,43 @@ export interface UnitSharedInfo {
   /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
   open?: { kind: 'space'; plugin: string }
 }
+
+/** The local Agents view never receives subscription point counts or provider credentials. */
+export type SuperPool = 'main' | 'background'
+export type SuperPeriod = number | 'unlimited' | null
+export interface SuperCenter {
+  scope: string
+  protection: Record<SuperPool, number> & { paused: boolean }
+  balance?: {
+    at: number
+    reset?: string
+    autoMain: boolean
+    main: { daily: SuperPeriod; weekly: SuperPeriod }
+    background?: { daily: SuperPeriod; weekly: SuperPeriod }
+  }
+  total: number
+  hours: number
+  remaining: number | null
+  measured: boolean
+  used: number
+  pending: number
+  agents: Array<{
+    slug: string
+    paused: boolean
+    source: SuperPool | 'direct' | 'unknown'
+    blocked?: SuperPool | 'unknown'
+    task?: string
+    status: string
+    wake?: number
+    due?: number
+    lane?: string
+    used: number
+    pending: number
+    left: number | null
+    unconfirmed: number
+    release?: number
+  }>
+}
+export type SuperCenterEdit =
+  | { key: SuperPool | 'total'; value: number }
+  | { key: 'paused'; value: boolean; slug?: string }

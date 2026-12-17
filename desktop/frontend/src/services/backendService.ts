@@ -1282,8 +1282,20 @@ export const deletePluginFile = (t: EngineTarget, id: string, scope: string, nam
 export const getSpecialConfig = (t: EngineTarget) =>
   request<import('../types').SpecialConfigResponse>(t, '/agent/special/config') // 远程来源只回摘要 + remote:true(P1-K10b)
 
+const superListeners = new Set<() => void>()
+export function onSuperChange(listener: () => void) {
+  superListeners.add(listener)
+  return () => { superListeners.delete(listener) }
+}
+const notifySuperChange = () => superListeners.forEach(listener => listener())
+export const superFlags = (t: EngineTarget) =>
+  request<{ enabled: string[] }>(t, '/agent/special/super?flags=1')
+
 export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']>; memory?: Partial<import('../types').MemoryUpkeepConfig> }) =>
-  request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => r.config)
+  request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => {
+    if (patch.muse?.enabled !== undefined) notifySuperChange()
+    return r.config
+  })
 
 /** 首启引导「认识你的 Agents 团队」答的第一次见面(本机专用;写完 introAt,私聊不再发那张卡)。 */
 export const saveMuseIntro = (t: EngineTarget, body: { when?: string; proactivity?: string; focus?: string[]; focusText?: string }) =>
@@ -1442,10 +1454,25 @@ export const deleteMuseTrigger = (t: EngineTarget, id: string) =>
   request<{ ok: boolean }>(t, `/agent/special/muse/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 // ── 自动化(watch 规则 upsert + agent 自动化会话/运行历史;「自动化」Space 数据面)──
+// Retry an ambiguous create/fire on the same execution. Only digests and
+// random IDs live in this page, never saved prompts or login credentials.
+const pendingAutomation = new Map<string, string>()
+async function automationPost<T>(t: EngineTarget, path: string, input: object, timeoutMs: number, retryable: boolean) {
+  const post = (body: string) => request<T>(t, path, { method: 'POST', body }, { timeoutMs })
+  const json = JSON.stringify(input)
+  if (!retryable || !globalThis.window?.tangu?.automationActions?.includes('agent_run')) return post(json)
+  const data = new TextEncoder().encode(JSON.stringify([t.key, t.base, path, json]))
+  const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).join(',')
+  const requestId = pendingAutomation.get(key) ?? crypto.randomUUID()
+  pendingAutomation.set(key, requestId)
+  const result = await post(JSON.stringify({ ...input, requestId }))
+  if (pendingAutomation.get(key) === requestId) pendingAutomation.delete(key)
+  return result
+}
+
 export const saveMuseTrigger = (t: EngineTarget, input: MuseTriggerUpsert) =>
-  request<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', {
-    method: 'POST', body: JSON.stringify(input),
-  }, { timeoutMs: 30000 }).then((r) => r.trigger)
+  automationPost<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', input, 30000,
+    !input.id && !!input.actions?.some(a => a.type === 'agent_run')).then((r) => r.trigger)
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(
@@ -1464,10 +1491,9 @@ export const getAutomationRuns = (t: EngineTarget, sessionId: string, limit = 50
  * 并发同一规则 → 引擎单飞锁 409(前端应显示「正在执行」而非失败)。
  */
 export const fireAutomationTrigger = (t: EngineTarget, id: string, origin: 'manual' | 'button' = 'manual') =>
-  request<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
+  automationPost<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
     t, `/agent/special/automation/triggers/${encodeURIComponent(id)}/fire`,
-    { method: 'POST', body: JSON.stringify({ origin }) },
-    { timeoutMs: AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000 },
+    { origin }, AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000, true,
   )
 
 /** 踢一次巡检:桌面写完一张 .db 后调用,让 db_changed 触发从「最多等一个巡检周期」降到 ~2s。
@@ -1480,6 +1506,10 @@ export const getAutomationActions = (t: EngineTarget) =>
   request<{ tools: AutomationActionCatalogItem[] }>(t, '/agent/special/automation/actions').then((r) => r.tools)
 
 /** 动作链执行账本。 */
+export type AutomationReply = { content: string; needsReview: boolean; truncated: boolean }
+export const getAutomationReply = (t: EngineTarget, triggerId: string, executionId: string, runId: string) =>
+  request<AutomationReply>(t, `/agent/special/automation/executions/${encodeURIComponent(executionId)}/runs/${encodeURIComponent(runId)}?triggerId=${encodeURIComponent(triggerId)}`, { cache: 'no-store' })
+
 export const getAutomationExecutions = (t: EngineTarget, triggerId?: string, limit = 50) =>
   request<{ executions: AutomationExecutionInfo[] }>(
     t, `/agent/special/automation/executions?limit=${limit}${triggerId ? `&triggerId=${encodeURIComponent(triggerId)}` : ''}`,
@@ -2106,7 +2136,8 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
-  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
+  refreshAt?:number
+  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;unconfirmed?:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
   portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
   milestones?:Array<{id:string;at:number;text:string;kind:string;source?:string}>
   connections?:Array<{peer:string;since:number;last?:number;messages:number;projects:string[]}>
@@ -2116,7 +2147,7 @@ export interface SuperSettings {
   goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
   growth?:Array<{before:string;after:string;at:number;evidence:string[];reverted?:boolean}>
   skip?:string
-  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;failure?:'quota'|'auth'|'rate'}>
+  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;reservation?:"active"|"unknown"|"failed";expiresAt?:number;failure?:'quota'|'auth'|'rate'}>
   enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
   total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
   interest:string; plan:string; next:number; impressions:Record<string,string>
@@ -2124,7 +2155,10 @@ export interface SuperSettings {
 }
 export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
   request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
-    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {})
+    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {}).then(result => {
+      if (patch?.enabled !== undefined) notifySuperChange()
+      return result
+    })
 
 export const homeMaintenance = <T,>(t: EngineTarget, args: Record<string,unknown>) =>
   request<T>(t,'/agent/human/home-maintenance',{method:'POST',body:JSON.stringify(args)})
@@ -2134,3 +2168,9 @@ export const readPersonaPlan = (t: EngineTarget) =>
   request<{ plan: PersonaPlan | null }>(t, '/agent/persona-migration').then(r => r.plan)
 export const confirmPersonaPlan = (t: EngineTarget, token: string, choices: PersonalChoice[]) =>
   request<{ ok: true; moved: Record<string,string[]> }>(t, '/agent/persona-migration', { method: 'POST', body: JSON.stringify({ token, choices }) })
+
+export const getSuperCenter = (t: EngineTarget) =>
+  request<import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenter>(t, '/agent/special/super?center=1')
+
+export const editSuperCenter = (t: EngineTarget, scope: string, center: import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenterEdit) =>
+  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) })

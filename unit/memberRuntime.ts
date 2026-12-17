@@ -38,6 +38,7 @@ export async function memberRuntime(file: string | undefined, instanceId: string
   if (features?.mode !== 'multi-account') throw Error('Member engine unavailable')
   return {
     memberScheduler: features.scheduler === 'notifications-v1',
+    memberModelAutomation: features.modelAutomation === true,
     memberAuthority: { origin: config.origin, unitId: config.unitId, credential },
     memberSpaces: (unit: string, user: string): MemberSpacePolicy | null =>
       unit !== config.unitId ? null : Object.hasOwn(config.members, user) ? config.members[user] : config.defaultMemberPolicy ?? null,

@@ -311,3 +311,25 @@ it.each([
   expect(find(creationsEntry + '.active')).toBeNull()
   expect(rowActive()).toBe(true)
 })
+
+it.each([false, true])('shows only enabled Super Agent badges and clears stale results (phone %s)', async phone => {
+  const api = await import('../services/backendService')
+  const targets = await import('../services/engine/targets')
+  const kind = vi.spyOn(targets, 'homeKind').mockReturnValue('local')
+  const flags = vi.spyOn(api, 'superFlags').mockResolvedValue({ enabled: ['writer'] })
+  try {
+    await renderSidebar(phone)
+    expect(find('.t2o-super')?.textContent).toBe('Super')
+    expect(find('.t2o-super')?.closest('button')?.textContent).toContain('Writer')
+    expect(host.querySelectorAll('.t2o-super')).toHaveLength(1)
+    flags.mockRejectedValue(new Error('unavailable'))
+    const cfg = useApp.getState().cfg
+    await act(async () => { useApp.setState({ cfg: { ...cfg, backendUrl: 'http://localhost:9876' } }) })
+    expect(find('.t2o-super')).toBeNull()
+    await act(async () => { useApp.setState({ cfg }) })
+    expect(find('.t2o-super')).toBeNull()
+  } finally {
+    flags.mockRestore()
+    kind.mockRestore()
+  }
+})
