@@ -506,6 +506,10 @@ router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res)
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
+    if (req.query.center === '1') {
+      const { center } = await import('../services/superCenter.js');
+      return void res.json(await center(req.user!.userId));
+    }
     if (req.query.flags === '1') {
       const { enabledSuperAgents, state } = await import('../services/superAgent.js');
       return void res.json({ enabled: enabledSuperAgents(state(), loadSpecialAgentsConfig().muse.enabled) });
@@ -519,6 +523,12 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
+    if (req.body.center) {
+      const { editCenter } = await import('../services/superCenter.js');
+      await editCenter(req.body.scope, req.body.center);
+      kickMuse();
+      return void res.json({ ok: true });
+    }
     const { slug, patch, approve, command } = req.body;
     const { state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
     if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))

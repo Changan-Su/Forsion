@@ -1881,6 +1881,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     : undefined;
   const modelId = run.model_id || '';
   const input = typeof run.input === 'string' ? safeParse(run.input) : run.input || {};
+  // Only a dedicated calendar run with this run's committed occurrences may
+  // bypass local autonomy protection. It still pays the ordinary Token budget.
+  const museScheduledOnly = input.background === 'muse' && input.museScheduleOnly === true &&
+    Array.isArray(input.scheduleOccurrences) && input.scheduleOccurrences.length > 0 &&
+    input.scheduleOccurrences.every((slot: any) => slot?.owner === 'muse' && slot.executionRunId === runId);
   const usageSessionKey = !input.background ? usageSessionKeyOf(sessionId) : undefined;
   const agentConfig = plainObject(input.agentConfig); // 非普通对象(字符串/数组)一律当 {}:下面会直接给它赋字段
   // 记忆 / 会话召回的查询句:自动续跑那一轮(trigger: recovery)的消息是续跑行,召回按被续的那一句(runResume.buildResumeInput 带的 resumeQuery)
@@ -3310,7 +3315,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 8c) host:注入该 agent 的近期日程(agents/<slug>/CALENDAR.db;manage_schedule 工具维护)。
     //     放易变区(8b 之后)防打穿前缀缓存;文本刻意不含相对时间/lastRun——只在条目集变化或跨天时变。
     //     sandbox/云端不注入(云端只在 Agent 同步、且服务端认 agent-calendar 时才有这份);coding 预设同样不注入。
-    if (execMode === 'host' && ps.hostExtras) {
+    if (!museScheduledOnly && execMode === 'host' && ps.hostExtras) {
       try {
         const schedDb = await loadSchedule(activeAgentSlug);
         const upcoming = schedDb ? upcomingScheduleLines(entriesOf(schedDb)) : [];
@@ -3692,7 +3697,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 电脑历史摘要(Muse 周期专属,代码折叠最近 3h、整块不超过 COMPUTER_HISTORY_DIGEST_MAX):**在这里现算**,不经 muse.ts 塞进 input.ephemeralHint ——
       // 那会随 agent_runs.input 永久落进 state.db(不受 7 天保留、清除、关闭约束)。只认引擎内部的 input.background,
       // 请求体里的 agentConfig.muse 不算。日志只记长度(live 台架据此断言注入),绝不记正文。
-      if (input.background === 'muse') {
+      if (input.background === 'muse' && !museScheduledOnly) {
         const digest = (await computerHistoryDigest()).trim();
         if (digest) {
           appendToLastUserMessage(digest);
@@ -4621,6 +4626,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
         prepare: async (signal): Promise<CompactWorkingResult> => compactionCfg.enabled
           ? compactWorkingMessages(candidate, callModelId, appId, signal, {
+            beforeRequest: input.background === 'muse' && !museScheduledOnly
+              ? async (model, signal) => (await import('./superQuota.js')).checkMuseSummary(model, signal)
+              : undefined,
             settings: compactionCfg, runThinking: thinkingLevel, windowTokens: ctxWindowTokens, force: reason !== 'idle',
             overheadTokens: toolsOverhead,
             measuredTokens: reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured,
@@ -4907,7 +4915,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           metering=undefined;
           if(input.background==='muse') {
             const {meterMuse}=await import('./superBudget.js');
-            metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal);
+            metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal,model,museScheduledOnly);
           }
           res = await streamProviderCompletion({
             apiKey,

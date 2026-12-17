@@ -2148,3 +2148,9 @@ export const readPersonaPlan = (t: EngineTarget) =>
   request<{ plan: PersonaPlan | null }>(t, '/agent/persona-migration').then(r => r.plan)
 export const confirmPersonaPlan = (t: EngineTarget, token: string, choices: PersonalChoice[]) =>
   request<{ ok: true; moved: Record<string,string[]> }>(t, '/agent/persona-migration', { method: 'POST', body: JSON.stringify({ token, choices }) })
+
+export const getSuperCenter = (t: EngineTarget) =>
+  request<import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenter>(t, '/agent/special/super?center=1')
+
+export const editSuperCenter = (t: EngineTarget, scope: string, center: import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenterEdit) =>
+  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) })
