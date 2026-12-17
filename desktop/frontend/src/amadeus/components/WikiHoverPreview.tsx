@@ -54,7 +54,7 @@ export function WikiHoverPreview() {
     const onOver = (e: MouseEvent): void => {
       const t = e.target as HTMLElement
       const el = t.closest?.('.wikilink[data-wiki]') as HTMLElement | null
-      if (!el || el.classList.contains('wikilink-unresolved')) return
+      if (!el || el.hasAttribute('data-chat-file') || el.classList.contains('wikilink-unresolved')) return
       const name = el.getAttribute('data-wiki') ?? ''
       if (!name || isFileRef(name)) return
       const st = usePageStore.getState()

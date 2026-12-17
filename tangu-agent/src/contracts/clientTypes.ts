@@ -662,6 +662,7 @@ export interface ModelsResponse {
   imageModelId?: string | null
   /** admin 的 app 级「语音识别默认」槽(语音输入未显式选择时跟随)。 */
   asrModelId?: string | null
+  fileTranscriptionModelId?: string | null
   /** admin 的 app 级「辅助模型 · 图像识别」槽(本端未显式选择时跟随)。 */
   visionModelId?: string | null
   /** Forsion 云端的实时语音通话模型(不在 models 里;apiModelId = 上游模型名,音色家族按它分)。没有 = 云端没开通话 / 没登录 / 老引擎。 */
@@ -1429,3 +1430,43 @@ export interface UnitSharedInfo {
   /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
   open?: { kind: 'space'; plugin: string }
 }
+
+/** The local Agents view never receives subscription point counts or provider credentials. */
+export type SuperPool = 'main' | 'background'
+export type SuperPeriod = number | 'unlimited' | null
+export interface SuperCenter {
+  scope: string
+  protection: Record<SuperPool, number> & { paused: boolean }
+  balance?: {
+    at: number
+    reset?: string
+    autoMain: boolean
+    main: { daily: SuperPeriod; weekly: SuperPeriod }
+    background?: { daily: SuperPeriod; weekly: SuperPeriod }
+  }
+  total: number
+  hours: number
+  remaining: number | null
+  measured: boolean
+  used: number
+  pending: number
+  agents: Array<{
+    slug: string
+    paused: boolean
+    source: SuperPool | 'direct' | 'unknown'
+    blocked?: SuperPool | 'unknown'
+    task?: string
+    status: string
+    wake?: number
+    due?: number
+    lane?: string
+    used: number
+    pending: number
+    left: number | null
+    unconfirmed: number
+    release?: number
+  }>
+}
+export type SuperCenterEdit =
+  | { key: SuperPool | 'total'; value: number }
+  | { key: 'paused'; value: boolean; slug?: string }

@@ -39,7 +39,7 @@
 .am-app .git-add-remote-target input { position: absolute; opacity: 0; pointer-events: none; }
 .am-app .git-add-remote-box { width: 14px; height: 14px; margin-top: 2px; border-radius: var(--radius-xs); display: grid; place-items: center; box-shadow: inset 0 0 0 1.5px var(--overlay-strong); color: var(--on-accent, #fff); }
 .am-app .git-add-remote-target input:checked + .git-add-remote-box { background: var(--accent); box-shadow: none; }
-.am-app .git-add-remote-target input:focus-visible + .git-add-remote-box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.am-app .git-add-remote-target input:focus-visible + .git-add-remote-box { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 2px; }
 .am-app .git-add-remote-target strong { display: block; font-weight: 500; }
 .am-app .git-add-remote-target small { display: block; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
 .am-app .git-add-remote-dialog .project-git-host { margin-top: 1px; }

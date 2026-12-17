@@ -86,7 +86,7 @@ export function BrowserSitesPanel({ cfg }: { cfg: TanguDesktopConfig }): React.R
     <SettingsPanel className="settings-browser-sites-panel" anchor="browser-sites" icon={<Globe size={16} />} title={t('settings.browserSites.title')} description={t('settings.browserSites.hint')}>
       <div className="settings-control-list" data-testid="browser-sites-panel">
         {error ? (
-          <SettingsRow anchor="browser-sites-status" label={<span className="hint" data-testid="browser-sites-error">{error.kind === 'unreadable' ? t('settings.browserSites.unreadable', { error: error.detail }) : t('settings.browserSites.unavailable')}</span>} />
+          <SettingsRow anchor="browser-sites-status" label={<span className="hint" style={{ color: error.kind === 'unreadable' ? 'var(--danger)' : 'var(--warning)' }} role="status" data-testid="browser-sites-error">{error.kind === 'unreadable' ? t('settings.browserSites.unreadable', { error: error.detail }) : t('settings.browserSites.unavailable')}</span>} />
         ) : sites === null ? null : sites.length === 0 ? (
           <SettingsRow anchor="browser-sites-status" label={<span className="hint" data-testid="browser-sites-empty">{t('settings.browserSites.empty')}</span>} />
         ) : sites.map((s) => (
@@ -103,7 +103,7 @@ export function BrowserSitesPanel({ cfg }: { cfg: TanguDesktopConfig }): React.R
             )}
           />
         ))}
-        {note && <SettingsRow anchor="browser-sites-status" label={<span className="hint" role="status">{note}</span>} />}
+        {note && <SettingsRow anchor="browser-sites-status" label={<span className="hint" style={{ color: 'var(--danger)' }} role="status">{note}</span>} />}
       </div>
     </SettingsPanel>
   )

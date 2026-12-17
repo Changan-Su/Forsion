@@ -363,7 +363,7 @@ internal fun NativeSpaceBar(
     val view = LocalView.current
     val scheme = remember(theme) { theme.colorScheme() }
     val look = remember(theme, state.frosted) { CapsuleLook(theme, state.frosted) }
-    val cell = CellColors(Color(theme.accent), Color(theme.muted), Color(theme.warning), Color(theme.danger), Color(theme.surface))
+    val cell = CellColors(theme, Color(theme.surface))
     val motion = motionOn(theme)
     // the gesture below is started once (pointerInput(Unit)): it reads this, so Fade only turned on mid-session holds at once
     val motionNow by rememberUpdatedState(motion)
@@ -710,7 +710,7 @@ internal fun NativeSpaceRail(state: ChromeState, insets: Insets, onAll: () -> Un
     val density = LocalDensity.current
     val scheme = remember(theme) { theme.colorScheme() }
     val bg = Color(theme.background)
-    val cell = CellColors(Color(theme.accent), Color(theme.muted), Color(theme.warning), Color(theme.danger), bg)
+    val cell = CellColors(theme, bg)
     MaterialTheme(colorScheme = scheme) { Row(
         Modifier.fillMaxSize().background(bg).semantics { testTagsAsResourceId = true }.testTag("nativeChrome.rail"),
     ) {
@@ -779,7 +779,13 @@ private fun SpaceCells(
 }
 
 /** `bar` = what the dock is filled with (the ring around a badge dot is that colour). */
-private class CellColors(val accent: Color, val muted: Color, val warning: Color, val danger: Color, val bar: Color)
+internal class CellColors(theme: SheetTheme, val bar: Color) {
+    val accent = Color(theme.accentInk).readableOn(bar, Color(theme.text))
+    val selected = accent.readableOn(accent.copy(alpha = SELECTED_ALPHA).compositeOver(bar), Color(theme.text))
+    val muted = Color(theme.muted)
+    val warning = Color(theme.warning)
+    val danger = Color(theme.danger)
+}
 
 /** One cell of the dock / the rail: [icon] over [label]. The name is on screen for every cell, so it is also what a screen reader says. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -791,7 +797,7 @@ private fun SpaceCell(
 ) {
     // The colour moves over to the new cell (spring, Compose's default) instead of jumping there: the switch a tap
     // makes reads as one motion (2026-10-14, "no linear / sudden animation, native liveliness").
-    val tint by animateColorAsState(if (active) colors.accent else colors.muted, label = "cellTint")
+    val tint by animateColorAsState(if (active) colors.selected else colors.muted, label = "cellTint")
     val pill by animateColorAsState(if (active && ownPill) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.accent.copy(alpha = 0f), label = "cellPill")
     // The icon of the cell that just got selected gives a little (it has no filled form to turn into).
     val iconScale = remember { Animatable(1f) }

@@ -68,7 +68,7 @@
 .hc-task button:enabled:hover { background: var(--accent-wash); color: var(--accent-ink); }
 .hc-task + .hc-task { border-top: 1px solid var(--border); }
 .hc-row time { min-width: 3.5em; }
-.hc button:focus-visible { outline: 2px solid var(--signal-line); outline-offset: -2px; }
+.hc button:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: -2px; }
 .hc-row > i { width: 3px; height: 1em; border-radius: var(--radius-xs); }
 .hc-book { display: flex; flex: 1; gap: 20px; min-height: 0; }
 .hc-book section { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 8px; }

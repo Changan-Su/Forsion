@@ -1,5 +1,7 @@
 import { parseFmObject, patchFmExtraText } from '@amadeus-shared/db/pageFrontmatter'
 
+import { builtinCover, builtinFraming } from '../amadeus/chrome/builtinCovers'
+
 export type Fit = 'contain' | 'cover' | 'crop'
 const pct = (n: unknown, fallback: number, min = 0, max = 100) =>
   typeof n === 'number' && Number.isFinite(n) ? Math.max(min, Math.min(n, max)) : fallback
@@ -12,13 +14,14 @@ export function readBackground(extra: string) {
   const start = pct(v.start, 20, 0, 99)
   const fit: Fit = v.fit === 'contain' || v.fit === 'crop' ? v.fit : 'cover'
   const cover = typeof fm.cover === 'string' ? fm.cover.trim() : ''
+  const defaults = value === undefined && builtinCover(cover) ? builtinFraming : undefined
   const y = typeof fm.cover_y === 'string' ? parseFloat(fm.cover_y) : fm.cover_y
   return {
     cover,
-    fit,
-    x: pct(v.x, 50),
-    y: pct(v.y, pct(y, 50)),
-    zoom: pct(v.zoom, 135, 100, 400),
+    fit: defaults?.fit ?? fit,
+    x: pct(v.x, defaults?.x ?? 50),
+    y: pct(v.y, pct(y, defaults?.y ?? 50)),
+    zoom: pct(v.zoom, defaults?.zoom ?? 135, 100, 400),
     fade: v.fade !== false,
     start,
     end: pct(v.end, Math.max(start + 1, 80), start + 1),

@@ -13,7 +13,7 @@
 .amx-cal-menu-position { z-index: 90; width: 240px; max-width: calc(100vw - 16px); }
 .amx-cal-event.cut, .amx-cal-chip-ev.cut { opacity: .4; }
 .amx-cal.mobile .amx-cal-event:not(.selected), .amx-cal.mobile .amx-cal-chip-ev:not(.selected) { touch-action: pan-x pan-y; }
-.amx-cal.mobile .amx-cal-event.selected { overflow: visible; touch-action: none; outline: 2px solid var(--amx-event-color); outline-offset: 1px; }
+.amx-cal.mobile .amx-cal-event.selected { overflow: visible; touch-action: none; outline: var(--focus-ring, 1px) solid var(--amx-event-color); outline-offset: 1px; }
 .amx-cal.mobile .amx-cal-event-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .amx-cal-handle { position: absolute; width: 44px; height: 44px; touch-action: none; z-index: 5; display: grid; place-items: center; }
 .amx-cal-handle::after { content: ''; width: 13px; height: 13px; border: 2px solid var(--bg-card); border-radius: 50%; background: var(--amx-event-color); box-shadow: 0 0 0 1px var(--amx-event-color); }

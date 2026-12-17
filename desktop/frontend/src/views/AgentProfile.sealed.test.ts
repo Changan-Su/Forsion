@@ -24,7 +24,7 @@ vi.mock('@lcl/engine', () => ({
   ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,
   useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
 }))
-vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), accountStorageId: () => null }))
+vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
 // Keep unrelated profile panels and their stores out of this test.
 vi.mock('./ProjectProfile', () => ({}))

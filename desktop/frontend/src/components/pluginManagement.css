@@ -6,11 +6,12 @@
 .plugin-management-group[open] summary { margin-bottom: 6px; }
 .plugin-management-group .plugin-card + .plugin-card { margin-top: 6px; }
 .plugin-management .plugin-card--link { outline-offset: 2px; }
-.plugin-management .plugin-card--link:focus-visible { outline: 2px solid var(--signal-line); }
+.plugin-management .plugin-card--link:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); }
 .core-plugin-updates { font-size: var(--ui-font-meta); }
 .core-plugin-update-row { justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; }
 .plugin-update-status { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; color: var(--text-faint); font-size: var(--ui-font-caption); }
-.plugin-update-status[data-core-phase="error"], .plugin-update-status[data-core-phase="incompatible"] { color: var(--warn); }
+.plugin-update-status[data-core-phase="error"] { color: var(--danger); }
+.plugin-update-status[data-core-phase="incompatible"] { color: var(--warning); }
 .plugin-update-status[data-core-phase="staged"] { color: var(--accent-ink); }
 .plugin-core-native { display: flex; align-items: center; gap: 10px; }
 .plugin-core-native-copy { flex: 1; min-width: 0; }
@@ -55,12 +56,12 @@
 .plugin-addons .plugin-addon-row > .settings-control-copy { flex: 1 1 20em; }
 .plugin-addons .plugin-addon-row:has(> .settings-row-control > .plugin-addon-controls > button.btn:nth-of-type(3)) > .settings-row-control { flex: 1 1 100%; }
 .plugin-addon-badge { font-size: var(--ui-font-caption); font-weight: 400; color: var(--text-faint); border: var(--border-width) solid var(--overlay-medium, rgba(127, 127, 127, 0.12)); border-radius: var(--radius-xs); padding: 0 4px; white-space: nowrap; line-height: 1.5; }
-.plugin-addon-badge--warn { color: var(--warn, #b8860b); border-color: var(--warn, #b8860b); }
+.plugin-addon-badge--warn { color: var(--warning); border-color: var(--warning); }
 .plugin-addon-badge--danger { color: var(--danger, #c0392b); border-color: var(--danger, #c0392b); }
 .plugin-addon-row--faded .settings-control-copy { opacity: 0.55; }
 .plugin-addon-row--dragging { opacity: 0.5; }
-.plugin-addon-row--drop-before { box-shadow: inset 0 2px 0 var(--accent); }
-.plugin-addon-row--drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.plugin-addon-row--drop-before { box-shadow: inset 0 2px 0 var(--signal-line); }
+.plugin-addon-row--drop-after { box-shadow: inset 0 -2px 0 var(--signal-line); }
 .plugin-addon-grip { display: inline-grid; place-items: center; width: 16px; height: 18px; margin-left: -4px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--text-faint); cursor: grab; opacity: 0.4; }
 .plugin-addon-row:hover .plugin-addon-grip, .plugin-addon-grip:focus-visible { opacity: 1; }
 .plugin-addon-grip:active { cursor: grabbing; }
@@ -70,7 +71,7 @@
 .plugin-addons-notice-text { display: flex; align-items: flex-start; gap: 8px; font-size: var(--ui-font-meta); line-height: 1.5; }
 .plugin-addons-notice-text svg { flex: none; margin-top: 2px; }
 .plugin-addons-notice-icon--danger { color: var(--danger, #c0392b); }
-.plugin-addons-notice-icon--warn { color: var(--warn, #b8860b); }
+.plugin-addons-notice-icon--warn { color: var(--warning); }
 .plugin-addons-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 22px; }
 .plugin-addons-errors { margin: 0 0 0 22px; padding: 8px 10px; max-height: 160px; overflow: auto; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); white-space: pre-wrap; word-break: break-word; }
 /* 第 2 期第 3 步:「有拓展对不上时先别更新」没存上时那行说明换成原因 */

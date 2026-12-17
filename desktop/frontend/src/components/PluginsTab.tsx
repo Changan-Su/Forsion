@@ -162,12 +162,12 @@ export const PluginsTab: React.FC<{
                   {p.source === 'folder' ? t('settings.plugins.folder') : t('settings.plugins.builtin')}
                 </span>
                 {p.needsRestart && (
-                  <span title={t('settings.plugins.needsRestartHint')} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warn, #b8860b)', border: 'var(--border-width) solid var(--warn, #b8860b)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
+                  <span title={t('settings.plugins.needsRestartHint')} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warning)', border: 'var(--border-width) solid var(--warning)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                     {t('settings.plugins.needsRestart')}
                   </span>
                 )}
                 {p.enabled && !running(p) && (p.waitingFor?.length ? (
-                  <span data-plugin-waiting title={p.waitingFor.map((w) => label(w.id)).join(sep)} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warn, #b8860b)', border: 'var(--border-width) solid var(--warn, #b8860b)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
+                  <span data-plugin-waiting title={p.waitingFor.map((w) => label(w.id)).join(sep)} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warning)', border: 'var(--border-width) solid var(--warning)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                     {t('settings.plugins.waitingDeps')}
                   </span>
                 ) : p.lastError ? (

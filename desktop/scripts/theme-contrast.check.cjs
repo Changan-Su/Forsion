@@ -46,6 +46,17 @@ const CSS = [
   read('amadeus/styles.css'),
   read('amadeus/blocks/markdown/colorPalette.css'),
   read('components/syncSettings.css'),
+  read('components/IntelligentUi.css'),
+  read('components/pluginManagement.css'),
+  read('components/chatFileReference.css'),
+  read('components/MarketUpgrade.css'),
+  read('views/chat2/composer2.css'),
+  fs.readFileSync(path.join(__dirname, '../../mobile/src/browserChrome.css'), 'utf8'),
+  read('components/imageMarkup.css'),
+  read('views/chat2/orbits.css'),
+  read('styles/sidebar2.css'),
+  read('components/componentGallery.css'),
+  read('views/homeDialog.css'),
   read('amadeus/theme/themes/origin/theme.css'),
 ].join('\n')
 
@@ -137,6 +148,28 @@ body { margin: 0; background: var(--bg); color: var(--text); }
   <div class="ProseMirror highlight-bg"><mark data-hl="accent" data-amx-bg="var(--amx-accent-fill)" style="background:var(--amx-accent-fill)">跟随强调色</mark></div>
 </div><button class="am-primary">编辑器主操作</button></div>
 <div class="surface-card"><button class="ssync-link">冲突详情</button><span class="ssync-tag">刚刚添加</span></div>
+<div class="surface-sidebar"><button class="t2o-row active"><span class="t2o-super">Super</span></button></div>
+<div class="surface-card"><div class="chat-file-lines"><div data-hit><span>12</span>const line = 12</div></div>
+  <span class="mk-compat is-compatible">Compatible</span><span class="mk-compat is-version">Version</span>
+  <div class="mk-card-eyeline"><span class="mk-compat is-compatible">Compatible</span></div>
+</div>
+<div class="bmc-chrome">
+  <nav class="bmc-dock"><span class="bmc-track" style="--bmc-at:0;--bmc-count:3"></span>
+    <button class="bmc-destination" aria-current="page"><span class="bmc-destination-icon"><svg></svg></span><span>Chats</span></button>
+  </nav>
+  <nav class="bmc-rail"><div class="bmc-rail-cells">
+    <button class="bmc-destination" aria-current="page"><span class="bmc-destination-icon"><svg></svg></span><span>Chats</span></button>
+  </div></nav>
+</div>
+<div class="t2c-card--phone"><span class="model-pill-wrap is-plan"><button class="composer-chip model-pill-btn is-max is-ultra"><span class="t2c-plan-dot"></span></button></span></div>
+<div class="plugin-card"><span class="plugin-addon-badge plugin-addon-badge--warn">Warning</span></div>
+<div class="forsion-image-viewer"><div class="imk"><span class="imk-badge">1</span></div></div>
+<div class="surface-bg intelligent-ui"><div class="iui-chart-plot"><svg><polyline points="0,20 40,0" /></svg></div>
+  <div class="iui-chart-track"><span class="iui-chart-bar"></span></div></div>
+<div class="t2o"><div class="t2s-srow active"><i class="t2s-dot running"></i></div></div>
+<div class="home-dialog"><button class="home-option" aria-pressed="true"><svg></svg></button></div>
+<div class="lcl-gallery-preview" data-skin="sage" data-bg="sage"><button class="settings-switch active"><span></span></button></div>
+<i class="plugin-addon-row--drop-after"></i>
 </body></html>`
 
 const COLOR_UTILS = `
@@ -208,16 +241,12 @@ function filesUnder(dir, out = []) {
   // 颜色轴又拆成 主题色([data-skin]) × 背景色([data-bg]),两轴自由组合的**前提**是各管各的 token。
   // 一旦同一个 --var 两边都声明,后写的那块就会按源码顺序压过另一块 —— 组合出来的颜色随文件排版漂移,
   // 而且不会有任何东西变红(值仍然是合法颜色)。所以这条只能静态钉:两轴的键集必须不相交。
-  const skinsCss = read('theme/skins.css').replace(/\/\*[\s\S]*?\*\//g, '')
-  const axisKeys = { skin: new Set(), bg: new Set() }
-  for (const m of skinsCss.matchAll(/:root(?:\.dark)?\[data-(skin|bg)='[a-z0-9-]+'\]\s*\{([^}]*)\}/g)) { // id 可带数字(genesis2):写成 [a-z]+ 会整块漏查
-    for (const d of m[2].matchAll(/(--[a-z0-9-]+)\s*:/g)) axisKeys[m[1]].add(d[1])
-  }
-  const overlap = [...axisKeys.skin].filter((k) => axisKeys.bg.has(k)).sort()
-  const bothPopulated = axisKeys.skin.size > 0 && axisKeys.bg.size > 0
-  const disjointOk = pass('颜色两轴纪律：主题色与背景色的 token 集不相交',
-    bothPopulated && overlap.length === 0,
-    overlap.length ? `重复声明: ${overlap.join(', ')}` : `主题色 ${axisKeys.skin.size} 个 / 背景色 ${axisKeys.bg.size} 个`)
+  const { paletteAxes } = require('./lib/palette-axes.cjs')
+  const { keys, missing, overlap } = paletteAxes(read('theme/skins.css'), SKINS)
+  const disjointOk = pass('配色轴完整且主题色与背景色的 token 集不相交',
+    !missing.length && !overlap.length,
+    [missing.length && '缺少 ' + missing.join(', '), overlap.length && '重复 ' + overlap.join(', '),
+      '主题色 ' + keys.skin.size + ' 个 / 背景色 ' + keys.bg.size + ' 个'].filter(Boolean).join(' · '))
 
   // raw accent 是按钮填充色；文字/细线必须走 accent-ink。否则珊瑚、薰衣草、白色 custom 等会直接掉到 2–4:1。
   const rawForegrounds = []
@@ -382,7 +411,7 @@ function filesUnder(dir, out = []) {
             }
           }
           out.push({ id: 'tool/tool-text', ratio: textRatio(document.querySelector('.tool')) })
-          for (const selector of ['.ssync-link', '.ssync-tag']) {
+          for (const selector of ['.ssync-link', '.ssync-tag', '.t2o-super', '.plugin-addon-badge--warn', '.imk-badge', '.chat-file-lines [data-hit] > span', '.mk-compat.is-compatible', '.mk-compat.is-version', '.mk-card-eyeline .mk-compat.is-compatible']) {
             out.push({ id: selector, ratio: textRatio(document.querySelector(selector)) })
           }
           for (const selector of ['.t2-btn.primary', '.accent-hover-fill', '.danger-solid', '.t2-send', '.t2-voice-play', '.sc-size.on', '.am-primary']) {
@@ -391,6 +420,36 @@ function filesUnder(dir, out = []) {
           for (const el of document.querySelectorAll('.highlight-fg [data-hlc], .highlight-bg [data-hl]')) {
             out.push({ id: `rich-text/${el.dataset.hlc || `mark-${el.dataset.hl}`}`, ratio: textRatio(el) })
           }
+          // The dock paints its selected wash behind the button using a moving
+          // pseudo-element. The rail uses the button's own background.
+          for (const kind of ['dock', 'rail']) {
+            const parent = document.querySelector('.bmc-' + kind)
+            const button = parent.querySelector('[aria-current]')
+            let paper = surfaceUnder(parent)
+            if (kind === 'dock') {
+              const track = getComputedStyle(parent.querySelector('.bmc-track'), '::after')
+              paper = composite(getComputedStyle(parent, '::before').backgroundColor, paper)
+              const wash = parseColor(track.backgroundColor)
+              if (track.content === 'none' || !wash.a) out.push({ id: 'dock/missing-track', ratio: 0 })
+              paper = composite(wash, paper)
+            }
+            paper = composite(getComputedStyle(button).backgroundColor, paper)
+            for (const [part, selector, min] of [['icon', 'svg', 3], ['label', 'span:last-child', 4.5]]) {
+              const fg = getComputedStyle(button.querySelector(selector)).color
+              out.push({ id: kind + '/' + part, min, ratio: contrast(composite(fg, paper), paper) })
+            }
+          }
+          // Max/Ultra effects travel behind the marker. Its opaque surround
+          // must isolate the dot even at the brightest point of the streak.
+          const dot = getComputedStyle(document.querySelector('.t2c-plan-dot'))
+          const surround = parseColor(dot.borderTopColor)
+          out.push({ id: 'phone/plan', min: 3, ratio: parseFloat(dot.borderTopWidth) >= 1 && surround.a === 1
+            ? contrast(parseColor(dot.backgroundColor), surround) : 0 })
+          const plot = document.querySelector('.iui-chart-plot polyline')
+          const bar = document.querySelector('.iui-chart-bar')
+          const paper = surfaceUnder(plot)
+          out.push({ id: 'chart/line', min: 3, ratio: contrast(composite(getComputedStyle(plot).stroke, paper), paper) })
+          out.push({ id: 'chart/bar', min: 3, ratio: contrast(surfaceUnder(bar), surfaceUnder(bar.parentElement)) })
           // 设置开关「关」(走查续五 5.1 A):轨道(文字色实底合成到卡面后)对卡面 ≥ 1.6、旋钮对轨道 ≥ 3(非文字 UI,WCAG 1.4.11);
           // 只钉暗色(浅色靠旋钮阴影成形,白旋钮对浅轨道本来到不了 3:1,不在本契约内)
           if (document.documentElement.dataset.mode === 'dark') {
@@ -418,8 +477,8 @@ function filesUnder(dir, out = []) {
           const prefix = `${lang}/${accentCombo.label}+${backgroundCombo.label}/${mode}`
           for (const probe of probes.out) {
             if (!probe.min && probe.ratio < worst.ratio) worst = { ratio: probe.ratio, id: `${prefix}/${probe.id}` }
-            if (probe.min && probe.ratio < worstSwitch.ratio) worstSwitch = { ratio: probe.ratio, id: `${prefix}/${probe.id}` }
-            if (probe.ratio < (probe.min ?? 4.5)) failures.push(`${prefix}/${probe.id}=${probe.ratio.toFixed(2)}`)
+            if (probe.id.startsWith('switch-off/') && probe.ratio < worstSwitch.ratio) worstSwitch = { ratio: probe.ratio, id: `${prefix}/${probe.id}` }
+            if (!Number.isFinite(probe.ratio) || probe.ratio < (probe.min ?? 4.5)) failures.push(`${prefix}/${probe.id}=${probe.ratio.toFixed(2)}`)
           }
           for (const [key, ok] of Object.entries(probes.bridge)) {
             if (!ok) failures.push(`${prefix}/amadeus-${key}=串色`)
@@ -429,6 +488,43 @@ function filesUnder(dir, out = []) {
     }
   }
 
+  // Compare an embedded palette with the same palette as host. A monochrome
+  // host must not donate its fallback blue (or its resolved shades) to sage.
+  for (const mode of ['light', 'dark']) {
+    for (const pick of ['', mode === 'dark' ? '#dea182' : '#8c4e2c', customAccentVars('#ff00ff', mode === 'dark')['--accent-ink']]) {
+      const errors = await page.evaluate(({ mode, pick }) => {
+        const root = document.documentElement
+        const preview = document.querySelector('.lcl-gallery-preview')
+        root.style.cssText = ''
+        for (const node of [root, preview]) {
+          node.dataset.mode = mode
+          node.classList.toggle('dark', mode === 'dark')
+          node.style.setProperty('--signal-pick', pick || 'initial')
+        }
+        const shade = (el, token) => {
+          const sample = el.appendChild(document.createElement('i'))
+          sample.style.color = 'var(' + token + ')'
+          const color = getComputedStyle(sample).color
+          sample.remove()
+          return color
+        }
+        root.dataset.skin = root.dataset.bg = 'sage'
+        const mark = shade(document.body, '--signal-mark')
+        const errors = []
+        const ink = shade(document.body, '--accent-ink')
+        if (getComputedStyle(document.querySelector('.t2s-srow'), '::before').backgroundColor !== ink ||
+            getComputedStyle(document.querySelector('.t2s-dot')).backgroundColor !== ink) errors.push('Tangu indicator')
+        if (getComputedStyle(document.querySelector('.t2c-plan-dot')).backgroundColor !== shade(document.body, '--signal')) errors.push('phone plan')
+        if (getComputedStyle(document.querySelector('.home-option svg')).color !== mark) errors.push('home check')
+        if (!getComputedStyle(document.querySelector('.plugin-addon-row--drop-after')).boxShadow.includes(shade(document.body, '--signal-line'))) errors.push('drop line')
+        root.dataset.skin = root.dataset.bg = 'genesis2'
+        if (getComputedStyle(preview.querySelector('.settings-switch')).backgroundColor !== mark) errors.push('preview switch')
+        if (textRatio(document.querySelector('.imk-badge')) < 4.5) errors.push('markup')
+        return errors
+      }, { mode, pick })
+      for (const error of errors) failures.push(mode + '/' + (pick || 'follow') + '/' + error)
+    }
+  }
   await browser.close()
   const total = LANGS.length * accentCombos.length * backgroundCombos.length * 2
   const matrixOk = pass(`主题可读性矩阵：${total} 个语言×主题色×背景色×明暗组合`, failures.length === 0,

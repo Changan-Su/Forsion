@@ -212,6 +212,7 @@ Common commands:
 | `desktop/` | `npm run build` | Build the Electron main process, preload and renderer. |
 | `desktop/` | `npm run dist` | Produce an installer for the current platform. |
 | `desktop/` | `node scripts/dmg-layout-preview.cjs` | macOS only. Build a tiny DMG around an empty app shell to check the installer window (background, icon positions) in Finder without a full build. |
+| `desktop/` | `npm run e2e:modelcatalog -- --defaults-only` | Check cloud defaults, ASR selection and saved overrides in an isolated Electron session after building. |
 | `desktop/` | `npm run e2e:editor` | Run the Amadeus editor end-to-end tests. |
 | `desktop/` | `npm run e2e:humanhost` | Test the first Human migration with and without existing V2 ownership using real host and engine routes. Set `EXTEND_DIR` for another Extend source checkout and `EXTEND_VERSION=0.10.22` to simulate the loaded version. Use `HUMAN_HOST_NEG=drop-drained`, `ignore-owned` or `skip-fold` to reproduce failures. |
 | `desktop/` | `npm run check:toggle` / `npm run check:toggleenter:electron` | Regress toggle ownership after two Enter presses; build first for the Electron check, which also verifies disk persistence and app restart. |

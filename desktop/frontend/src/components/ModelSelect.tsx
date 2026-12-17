@@ -18,7 +18,6 @@ import type { ModelInfo } from '../types'
 
 registerMessages({
   'msel.follow': { zh: '跟随云端默认', en: 'Follow cloud default' },
-  'msel.followShort': { zh: '跟随', en: 'Default' },
   'msel.none': { zh: '未选择', en: 'Not selected' },
 })
 
@@ -26,7 +25,7 @@ registerMessages({
 const SEARCH_THRESHOLD = 12
 const MENU_MIN = 320 // 菜单最窄(px);比控件窄时按这个,名字和「后台额度」这类标签放得下
 
-export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, ariaLabel, chip, footer, tagFor, extra }: {
+export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, chip, footer, tagFor, extra }: {
   models: ModelInfo[]
   /** 空串 = 未选择(跟随云端默认槽)。 */
   value: string
@@ -36,6 +35,8 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   cloudDefaultId?: string | null
   disabled?: boolean
   defaultLabel?: string
+  /** A separate explicit off state when the empty ID means inherit. */
+  off?: { active: boolean; label: string; select: () => void }
   ariaLabel?: string
   /** 按钮里名字后面的小标签(设置 → 默认模型用它标来源:云端 / 自带 key / 订阅 / 本机)。 */
   chip?: React.ReactNode
@@ -81,8 +82,8 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   const nameOf = (id: string): string => models.find((m) => m.id === id)?.name || extra?.items.find((x) => x.id === id)?.name || id
   const followLabel = cloudDefaultId ? `${defaultLabel || t('msel.follow')} · ${nameOf(cloudDefaultId)}` : defaultLabel || t('msel.none')
   // 按钮里的跟随态:灰字前缀 + 实际调到的模型名(菜单里那一项仍写全「跟随云端默认 · X」)
-  const label = value ? nameOf(value) : cloudDefaultId
-    ? <><span className="model-select-follow">{defaultLabel || t('msel.followShort')} ·</span> {nameOf(cloudDefaultId)}</>
+  const label = off?.active ? off.label : value ? nameOf(value) : cloudDefaultId
+    ? <><span className="model-select-follow">{defaultLabel || t('msel.follow')} ·</span> {nameOf(cloudDefaultId)}</>
     : <span className="model-select-follow">{followLabel}</span>
 
   const q = query.trim().toLowerCase()
@@ -93,7 +94,7 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
 
   return (
     <div ref={wrapRef} className="model-select" data-cmenu>
-      <button ref={btnRef} className={`model-select-btn${open ? ' is-open' : ''}`} aria-label={ariaLabel} aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
+      <button ref={btnRef} className={`model-select-btn${open ? ' is-open' : ''}`} title={off?.active ? off.label : value ? nameOf(value) : followLabel} aria-label={ariaLabel} aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
         {icon}
         <span className="grow">{label}</span>
         {chip}
@@ -109,11 +110,16 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
             </span>
           )}
           {/* 留空 = 回到跟随云端默认;没有这一项就只能选、不能撤销。 */}
-          <button className={`menu-item${value ? '' : ' active'}`} aria-current={value ? undefined : 'true'} onClick={() => pick('')}>
+          <button className={`menu-item${value || off?.active ? '' : ' active'}`} aria-current={value || off?.active ? undefined : 'true'} onClick={() => pick('')}>
             <span className="grow">{followLabel}</span>
             {tagFor?.('')}
-            <span className="mi-check">{value ? '' : <Check size={12} />}</span>
+            <span className="mi-check">{value || off?.active ? '' : <Check size={12} />}</span>
           </button>
+          {off && <button className={`menu-item${off.active ? ' active' : ''}`} aria-current={off.active || undefined}
+            onClick={() => { off.select(); setOpen(false); btnRef.current?.focus() }}>
+            <span className="grow">{off.label}</span>
+            <span className="mi-check">{off.active && <Check size={12} />}</span>
+          </button>}
           {groups.map((g, index) => (
             <div key={g.key}>
               {groups[index - 1]?.source !== g.source && <div className="menu-source">{t(g.source === 'forsion' ? 'model.group.forsion' : 'model.group.direct')}</div>}

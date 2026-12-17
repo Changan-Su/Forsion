@@ -7775,18 +7775,33 @@ Then reply with only the command output.`,
     const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
     const read = () => api('/agent/special/super?slug=xyra');
     const muse = (await api('/agent/special/config')).config.muse;
+    const view = () => api('/agent/special/super?center=1');
+    const original = await view();
+    const change = (key,value,slug) => api('/agent/special/super',{method:'POST',body:JSON.stringify({scope:original.scope,center:{key,value,slug}})});
     try {
+      await change('paused',true);
+      await change('background',20);
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
       await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT.',pace:120});
       const flags = () => api('/agent/special/super?flags=1');
       const active = await flags();
       if (Object.keys(active).length !== 1 || !active.enabled.includes('xyra') || active.enabled.includes('muse'))
         throw Error('Unexpected enabled agent list');
+      await change('paused',true,'xyra');
+      await change('paused',false);
+      const paused=await view();
+      const person=paused.agents.find(a=>a.slug==='xyra');
+      if (!person?.paused || person.source!=='direct' || person.pending || paused.protection.background!==20 || paused.protection.paused)
+        throw Error('Incorrect local pause or source');
+      await change('paused',false,'xyra');
       const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
       const off=await set({enabled:false});
       const removed = !(await flags()).enabled.includes('xyra');
       return {ok:removed && !!row && !off.enabled && off.entries.length===row.entries.length,detail:'entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
-    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
+     } finally {
+      await change('background', original.protection.background);
+      await change('paused',original.protection.paused);
+      await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
   });
 
   await scenario('musecache', 'Muse 缓存延续（1 分钟）', async () => {

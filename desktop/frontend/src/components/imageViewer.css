@@ -17,10 +17,10 @@
 :where(.forsion-image-viewer) .iv-btn { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--text-muted); cursor: pointer; }
 :where(.forsion-image-viewer) .iv-btn:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
 :where(.forsion-image-viewer) .iv-btn:disabled { opacity: .35; cursor: default; }
-:where(.forsion-image-viewer) .iv-btn:focus-visible, :where(.forsion-image-viewer) .iv-arrow:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 1px; }
+:where(.forsion-image-viewer) .iv-btn:focus-visible, :where(.forsion-image-viewer) .iv-arrow:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 1px; }
 :where(.forsion-image-viewer) .iv-act { height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-pill, 999px); display: inline-flex; align-items: center; gap: 5px; background: none; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); white-space: nowrap; cursor: pointer; }
 :where(.forsion-image-viewer) .iv-act:hover { background: var(--overlay-light); color: var(--text); }
-:where(.forsion-image-viewer) .iv-act:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 1px; }
+:where(.forsion-image-viewer) .iv-act:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 1px; }
 /* 标注态(ImageMarkup)盖在上面:看图器的顶栏和舞台藏起来但不卸(量尺寸的 ResizeObserver 挂在舞台上) */
 .forsion-image-viewer.is-markup > .iv-bar, .forsion-image-viewer.is-markup > .iv-stage { visibility: hidden; }
 :where(.forsion-image-viewer) .iv-zoom { min-width: 46px; text-align: center; color: var(--text); font-variant-numeric: tabular-nums; }

@@ -102,30 +102,6 @@
   --bg-input: var(--bg-card);
   --accent-soft: var(--accent-light);
   --overlay-scrim: rgba(0, 0, 0, 0.35);
-  /* 选中态:细线 --sel-line + 淡填充 --sel-fill。别直接拿 --accent-ink 描边——单色配色下它深色态近白、
-   * 浅色态近黑,满强度描一圈就是「深色太亮 / 浅色太黑」。36% 是实测出来的:45% 时单色配色暗色态还有
-   * 3.66:1(仍旧「太亮」),36% 落到 1.33–2.89 全区间内。调这个数必跑 npm run check:settingsui ——
-   * 它按 主题×配色×明暗 24 组合钉住上下限。
-   * ⚠️ 别名里的 var() 在**声明处**(:root)解析,不是使用处 —— 好在主题包一律把 token 写到 :root,
-   * 所以这里成立。ponytail: 哪天有作用域在 :root 之下自己改 --accent(如 .tangu-lovable 那层),
-   * 它下面的 --sel-line 会是 :root 的旧值,那时在该作用域补一条同名声明即可。
-   * ⚠️⚠️ 这里**先给不含 color-mix 的值**,再在 @supports 里换成 color-mix —— 顺序不能反,也不能只写
-   * color-mix 版:自定义属性永远「合法」,不支持 color-mix 的浏览器(Chrome <111 / Safari <16.2,
-   * frontend 也会被 npm run web 当普通网页跑)是在**使用处**才失效,而 border-color 的
-   * invalid-at-computed-value-time 结果是 `unset` → 落到初始值 `currentColor` = 正文色,
-   * 深色态近白、浅色态近黑 —— 比没修之前还刺眼。不是「优雅降级」,是反向劣化。 */
-  --sel-line: var(--overlay-strong);
-  --sel-fill: var(--accent-light);
-  /* 主题色色阶 + 强调色(2026-10-17 用户定方案 C,DESIGN §1「主题色色阶与强调色」)。主题色(--accent-ink)只管动作和氛围,
-   * 强调色(--signal)管状态与指示:落点条、云同步、勾、开关、选中框、焦点环、进度、运行圆点、双链。
-   * --signal 取值:用户在设置里挑的(--signal-pick,loader 内联)> 配色自带的(--signal-skin,经典 / 墨色 = 柔蓝)> 主题色本身。
-   * 下面先给不含 color-mix 的兜底,@supports 里再换成按比例混色的版本(顺序别反,理由同 --sel-line)。 */
-  --signal: var(--signal-pick, var(--signal-skin, var(--accent-ink)));
-  --accent-wash: var(--accent-light);
-  --accent-tint: var(--accent-light);
-  --signal-line: var(--overlay-strong);
-  --signal-mark: var(--signal);
-  --hover-line: var(--overlay-strong);
   /* 选中/聚焦圈的**线宽单点**(2026-08-13 用户拍板由 2px 减半)。全端一切 focus ring / 选中描边
      一律 `var(--focus-ring)`,别再各写各的 px —— 用户问的「这个选中效果应该是统一的吧」答案就在这。
      仪器:npm run check:focusring(会把仓里所有硬编码的圈宽揪出来)。 */
@@ -282,9 +258,31 @@
   --math-src-bracket: #b3b3b3;
 }
 
-/* 支持 color-mix 就换成按 accent 调配的版本(见 :root 里 --sel-line 的长注释)。 */
+:root, .lcl-gallery-preview {
+  /* 选中态:细线 --sel-line + 淡填充 --sel-fill。别直接拿 --accent-ink 描边——单色配色下它深色态近白、
+   * 浅色态近黑。别名在声明处解析,因此组件中心预览和窗口根都要生成自己的色阶。
+   * ⚠️⚠️ 这里**先给不含 color-mix 的值**,再在 @supports 里换成 color-mix —— 顺序不能反,也不能只写
+   * color-mix 版:自定义属性永远「合法」,不支持 color-mix 的浏览器(Chrome <111 / Safari <16.2,
+   * frontend 也会被 npm run web 当普通网页跑)是在**使用处**才失效,而 border-color 的
+   * invalid-at-computed-value-time 结果是 `unset` → 落到初始值 `currentColor` = 正文色,
+   * 深色态近白、浅色态近黑 —— 比没修之前还刺眼。不是「优雅降级」,是反向劣化。 */
+  --sel-line: var(--overlay-strong);
+  --sel-fill: var(--accent-light);
+  /* 主题色色阶 + 强调色(2026-10-17 用户定方案 C,DESIGN §1「主题色色阶与强调色」)。主题色(--accent-ink)只管动作和氛围,
+   * 强调色(--signal)管状态与指示:落点条、云同步、勾、开关、选中框、焦点环、进度、运行圆点、双链。
+   * --signal 取值:用户在设置里挑的(--signal-pick,loader 内联)> 配色自带的(--signal-skin,单色系 = 柔蓝)> 主题色本身。
+   * 下面先给不含 color-mix 的兜底,@supports 里再换成按比例混色的版本(顺序别反,理由同 --sel-line)。 */
+  --signal: var(--signal-pick, var(--signal-skin, var(--accent-ink)));
+  --accent-wash: var(--accent-light);
+  --accent-tint: var(--accent-light);
+  --signal-line: var(--overlay-strong);
+  --signal-mark: var(--signal);
+  --hover-line: var(--overlay-strong);
+}
+
+/* 支持 color-mix 就换成按 accent 调配的版本。 */
 @supports (color: color-mix(in srgb, red 50%, transparent)) {
-  :root {
+  :root, .lcl-gallery-preview {
     /* 六级:洗底 7% / 浅底 11% 从主题色推(混卡片色);线色 50% / 记号 72% 从强调色推(混底色);悬停边 = 正文色 26%,中性。 */
     --accent-wash: color-mix(in oklab, var(--accent-ink) 7%, var(--bg-card));
     --accent-tint: color-mix(in oklab, var(--accent-ink) 11%, var(--bg-card));
@@ -1615,7 +1613,7 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
 }
 .t2-mask-tag svg { color: var(--accent-ink); }
 .t2-mask-tag:hover, .t2-mask-tag.open { color: var(--text); }
-.t2-mask-tag:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
+.t2-mask-tag:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-ink); outline-offset: 2px; }
 .t2-masked { background: color-mix(in srgb, var(--accent-ink) 16%, transparent); border-radius: 3px; padding: 0 1px; }
 .t2-mask-pop { width: min(440px, calc(100vw - 24px)); padding: 10px 12px 8px; font: 400 var(--ui-font-caption)/1.45 var(--font-ui); color: var(--text-muted); }
 .t2-mask-pop h4 { margin: 0 0 8px; font: 500 var(--ui-font-meta)/1.3 var(--font-ui); color: var(--text); }
@@ -2794,7 +2792,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .inline-set-main-empty { display: block; width: 280px; height: 280px; max-width: 100%; border-radius: var(--radius-md, 12px); background: var(--overlay-light); }
 .inline-set-act { position: absolute; top: 8px; right: 8px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--radius-pill, 999px); display: inline-flex; align-items: center; gap: 5px; background: var(--bg-card); color: var(--text); font-size: var(--ui-font-meta, 12px); box-shadow: var(--btn-shadow); cursor: pointer; opacity: 0; transition: opacity var(--duration-fast, .15s); }
 .inline-set-main:hover .inline-set-act, .inline-set-act:focus-visible { opacity: 1; }
-.inline-set-act:focus-visible, .inline-set-thumb:focus-visible, .inline-set-link:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 1px; }
+.inline-set-act:focus-visible, .inline-set-thumb:focus-visible, .inline-set-link:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 1px; }
 .inline-set-strip { flex: none; display: flex; flex-direction: column; gap: 6px; }
 .inline-set-thumb { width: 64px; height: 64px; padding: 0; border: 0; border-radius: var(--radius-sm, 8px); overflow: hidden; background: var(--overlay-light); box-shadow: 0 0 0 2px transparent; opacity: .72; cursor: pointer; transition: opacity var(--duration-fast, .15s), box-shadow var(--duration-fast, .15s); }
 .inline-set-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -3404,7 +3402,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   cursor: pointer;
   transition: border-color var(--duration-fast), background var(--duration-fast), transform var(--duration-fast);
 }
-.settings-choice-card:hover { border-color: var(--sel-line); transform: translateY(-1px); }
+.settings-choice-card:hover { border-color: var(--hover-line); transform: translateY(-1px); }
 .settings-choice-card.active { border-color: var(--sel-line); background: var(--sel-fill); }
 .settings-choice-icon { width: 32px; height: 32px; border-radius: var(--radius-sm); }
 .settings-choice-card > span:nth-child(2) { min-width: 0; }
@@ -3586,9 +3584,10 @@ button.tool-chip:hover { background: var(--overlay-medium); }
  * 旋钮对轨道 ≥ 3:1(WCAG 1.4.11)。
  * 外观页旧的 .switch(LCL gallery 也在用)关态同一套。仪器:check:themecontrast 的 switch-off 探针(轨道对卡面 / 旋钮对轨道)。 */
 .settings-switch:not(.active) { border-color: transparent; }
-.settings-switch:not(.active), .switch:not(.on) { background: color-mix(in srgb, var(--text) 15%, transparent); }
-:root[data-mode='dark'] .settings-switch:not(.active), :root[data-mode='dark'] .switch:not(.on) { background: color-mix(in srgb, var(--text) 24%, transparent); }
-:root[data-mode='dark'] .settings-switch:not(.active) > span, :root[data-mode='dark'] .switch:not(.on)::after { background: var(--text-light); }
+:root, .lcl-gallery-preview { --switch-off-weight: 15%; --switch-off-knob: var(--bg-card); }
+:root[data-mode='dark'], .lcl-gallery-preview[data-mode='dark'] { --switch-off-weight: 24%; --switch-off-knob: var(--text-light); }
+.settings-switch:not(.active), .switch:not(.on) { background: color-mix(in srgb, var(--text) var(--switch-off-weight), transparent); }
+.settings-switch:not(.active) > span, .switch:not(.on)::after { background: var(--switch-off-knob); }
 .settings-switch.active { border-color: var(--signal-mark); background: var(--signal-mark); }
 .settings-switch.active > span {
   left: calc(100% - 16px); right: 2px; background: var(--bg-card);

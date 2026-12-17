@@ -8,6 +8,8 @@ import { EmptyState } from './EmptyState'
 import { MotionThemeGrid } from './MotionThemeSection'
 import type { PluginSettingsItem } from '../../../shared/settingsPage'
 import type { PluginToolbarControl } from '../amadeus/plugins/types'
+import { useTheme } from '../stores/themeStore'
+import { signalPick } from '../theme/loader'
 import './componentGallery.css'
 
 registerMessages({
@@ -96,6 +98,7 @@ function Examples() {
   const [part, setPart] = useState<Part>('card')
   const [level, setLevel] = useState<SurfaceElevation>('low')
   const [mode, setMode] = useState(document.documentElement.dataset.mode || 'light')
+  const signal = useTheme(s => s.signal)
   const [skin, setSkin] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [value, setValue] = useState(3)
@@ -145,7 +148,8 @@ function Examples() {
     {surface && pick('depth', ['flat', 'low', 'raised'], level, v => setLevel(v as SurfaceElevation))}
     {pick('skin', palettes, palette, setSkin, true)}
     {pick('mode', ['light', 'dark'], mode, setMode)}
-    <div className={'lcl-gallery-preview' + (mode === 'dark' ? ' dark' : '')} data-skin={palette} data-bg={palette} data-mode={mode} data-part={part}>
+    <div className={'lcl-gallery-preview' + (mode === 'dark' ? ' dark' : '')} data-skin={palette} data-bg={palette} data-mode={mode} data-part={part}
+      style={{ '--signal-pick': signalPick(signal, mode === 'dark') || 'initial' } as React.CSSProperties}>
       {preview}
     </div>
     {surface && <p className="lcl-gallery-hint">{t('gallery.rows')}</p>}

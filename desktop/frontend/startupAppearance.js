@@ -59,21 +59,24 @@
     #tangu-splash .fts-verse .fts-src { font-size:.5em; letter-spacing:.3em; opacity:.72; margin-block-start:2.4em; padding:0; text-align:end; animation-delay:1000ms; }\
     #tangu-splash .crane-sheet { position:absolute; inset:0; margin:auto; width:min(100vw,177.68vh); height:min(56.28vw,100vh); }\
     #tangu-splash .crane .fts-brand { animation:fts-in ' + (345 * craneTimeScale) + 'ms ' + (50 * craneTimeScale) + 'ms both; }\
-    #tangu-splash .crane-part { position:absolute; background-image:var(--print); background-repeat:no-repeat; }\
+    #tangu-splash .crane-part { position:absolute; overflow:hidden; background-image:var(--print); background-repeat:no-repeat; }\
     #tangu-splash .crane-inscription { position:absolute; inset:0; }\
     @media (max-aspect-ratio:1/1) {\
       #tangu-splash .crane-sheet { transform:translate(-24%,28%) scale(1.24); transform-origin:0 0; }\
       #tangu-splash .crane-inscription { transform:translate(16%,-64%) scale(1.25); transform-origin:0 0; }\
     }\
-    @supports (mask-image:linear-gradient(black,transparent)) {\
-      #tangu-splash:not([data-still]):not([data-performance-still]) .crane-part {\
-        mask-image:linear-gradient(var(--direction,170deg),black 42%,transparent 58%); mask-size:240% 240%; mask-repeat:no-repeat;\
-        animation:ink-reveal linear both;\
-      }\
-      #tangu-splash .bird { --direction:57deg; --from:100% 0%; --to:0% 100%; }\
-      #tangu-splash .feather { --direction:90deg; }\
-      @keyframes ink-reveal { from {mask-position:var(--from,100% 100%)} to {mask-position:var(--to,0% 0%)} }\
+    #tangu-splash[data-scene="crane"] { zoom:calc(1 / var(--uiz, 1)); }\
+    #tangu-splash .ink-wipe {\
+      position:absolute; left:-2px; top:-2px; width:calc(240% + 10px); height:calc(240% + 10px);\
+      background:linear-gradient(var(--direction,170deg),transparent 42%,var(--paper) 58%);\
+      animation:ink-reveal linear both;\
     }\
+    #tangu-splash .bird .ink-wipe { --direction:57deg; animation-name:ink-bird; }\
+    #tangu-splash .feather .ink-wipe { --direction:90deg; animation-name:ink-feather; }\
+    @keyframes ink-reveal { from {transform:translate(-58.33333%,-58.33333%)} to {transform:translate(0,0)} }\
+    @keyframes ink-bird { from {transform:translate(-58.33333%,0)} to {transform:translate(0,-58.33333%)} }\
+    @keyframes ink-feather { from {transform:translate(-58.33333%,0)} to {transform:translate(0,0)} }\
+    @media(prefers-reduced-motion:reduce) { #tangu-splash .ink-wipe { display:none; } }\
     #tangu-splash[data-waiting] .crane * { animation-play-state:paused !important; }\
     @keyframes fts-sway { from {transform:rotate(-.7deg)} to {transform:rotate(.9deg)} }\
     @keyframes fts-sway-far { from {transform:rotate(.6deg)} to {transform:rotate(-.8deg)} }\
@@ -122,7 +125,9 @@
     if (!plate) return false;
     var scene = document.createElement('div');
     scene.className = 'fts crane';
-    scene.style.backgroundColor = dark ? 'var(--mobile-launch-bg, #1a1a1a)' : 'var(--mobile-launch-bg, #f8f7f6)';
+    var paper = dark ? 'var(--mobile-launch-bg, #1a1a1a)' : 'var(--mobile-launch-bg, #f8f7f6)';
+    scene.style.backgroundColor = paper;
+    scene.style.setProperty('--paper', paper);
     scene.style.setProperty('--fts-word', dark ? '#d6d6d3' : '#354254');
     scene.style.setProperty('--print', 'url("data:image/webp;base64,' + plate + '")');
     var sheet = document.createElement('div');
@@ -139,8 +144,15 @@
       piece.style.height = height / 941 * 100 + '%';
       piece.style.backgroundSize = 1672 / width * 100 + '% ' + 941 / height * 100 + '%';
       piece.style.backgroundPosition = x / (1672 - width) * 100 + '% ' + y / (941 - height) * 100 + '%';
-      piece.style.animationDelay = delay * craneTimeScale + 'ms';
-      piece.style.animationDuration = duration * craneTimeScale + 'ms';
+      // Keep the ink still. Move a prepainted paper gradient on the compositor
+      // while JS is busy mounting the workspace. 140 / 240 = 58.33% travel.
+      if (!softwareRendering && !reduce && animation !== 'none') {
+        var wipe = document.createElement('div');
+        wipe.className = 'ink-wipe';
+        wipe.style.animationDelay = delay * craneTimeScale + 'ms';
+        wipe.style.animationDuration = duration * craneTimeScale + 'ms';
+        piece.appendChild(wipe);
+      }
       parent.appendChild(piece);
     }
     part(inscription, 'title-top', 167, 150, 220, 171, 35, 325);
@@ -149,7 +161,8 @@
     part(sheet, 'bird', 395, 80, 943, 590, 10, 930);
     part(sheet, 'feather', 1350, 670, 250, 115, 985, 290);
     scene.innerHTML = '<div class="fts-grain"></div>' + brand(innerWidth, innerHeight);
-    scene.appendChild(sheet);
+    // Keep the paper grain and the wordmark above every wipe, even in square panes.
+    scene.prepend(sheet);
     if (softwareRendering) splash.dataset.performanceStill = 'software';
     if (reduce || animation === 'none') splash.dataset.still = '';
     splash.dataset.scene = 'crane';

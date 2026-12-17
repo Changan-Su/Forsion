@@ -7,7 +7,7 @@
  *  ⚠️ 读失败 ≠ 空:读不到 / 坏文件一律显示「读不了」,不当成空笔记、空表。
  *  ⚠️ 笔记**别用 readPage**:它碰到旧格式笔记会顺手迁移、回写盘上的 .md 并删 sidecar(Codex 评审 P1)——
  *  「选中停一下」不许改用户文件。这里只走纯读的 readTextFile,剥掉 frontmatter 后截一段。 */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { isMacPlatform } from '@lcl/engine'
 import type { DbFile, CellValue } from '@amadeus-shared/db/schema'
 import { toAssetUrl } from '@amadeus-shared/assets'
@@ -18,7 +18,7 @@ import { translate, useI18n } from './i18n'
 import { splitFrontmatter } from './services/fileKinds'
 import type { PreviewOf } from './quickFind'
 // ⚠️legacy 构建:同 WorkspaceFilePreview / PdfAnnotator(Electron 的 V8 缺 pdf.js 5.7 用到的新 API)。
-import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
+import { PdfPagePreview } from './components/PdfPagePreview'
 
 /** 选中停留这么久才去读:方向键一路按下去时不为每一行都读一遍文件、挂一个编辑器。 */
 const SETTLE_MS = 140
@@ -80,39 +80,6 @@ function DbPreview({ db }: { db: DbFile }) {
   )
 }
 
-/** 只画第 1 页,按栏宽适配。PdfView 会画到 100 页,方向键一走就是几十张 canvas。 */
-function PdfFirstPage({ bytes, onFail }: { bytes: Uint8Array; onFail: () => void }) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    let cancelled = false
-    // 握住 loading task 而不是 doc:还没解析完就走开 / 关面板时 doc 还是 null,只有 task.destroy() 收得掉 worker(Codex 评审)。
-    let task: { promise: Promise<any>; destroy(): unknown } | null = null
-    void (async () => {
-      try {
-        const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs')
-        if (cancelled) return
-        pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
-        task = pdfjs.getDocument({ data: bytes.slice() })
-        const doc = await task!.promise
-        if (cancelled) return
-        const page = await doc.getPage(1)
-        const canvas = ref.current
-        if (cancelled || !canvas) return
-        const dpr = Math.min(window.devicePixelRatio || 1, 2)
-        const cssW = canvas.parentElement?.clientWidth || 320
-        const scale = (cssW / page.getViewport({ scale: 1 }).width) * dpr
-        const viewport = page.getViewport({ scale })
-        canvas.width = viewport.width
-        canvas.height = viewport.height
-        canvas.style.width = `${viewport.width / dpr}px`
-        await page.render({ canvasContext: canvas.getContext('2d')!, viewport }).promise
-      } catch { if (!cancelled) onFail() }
-    })()
-    return () => { cancelled = true; if (task) { try { void task.destroy() } catch { /* ignore */ } } }
-  }, [bytes]) // eslint-disable-line react-hooks/exhaustive-deps
-  return <canvas ref={ref} className="amx-qf-pv-pdf" />
-}
-
 export default function QuickFilePreview({ kind, path, title, sub }: { kind: PreviewOf; path: string; title: string; sub: string }) {
   const { t } = useI18n()
   const vaultRoot = usePageStore((s) => s.vaultRoot)
@@ -136,7 +103,7 @@ export default function QuickFilePreview({ kind, path, title, sub }: { kind: Pre
   else if (v?.kind === 'note') body = <div className="amx-qf-pv-note-md am-app"><PlainMarkdownEditor key={at} initial={v.md} onChange={() => {}} readOnly /></div>
   else if (v?.kind === 'text') body = <pre className="amx-qf-pv-text">{v.text}{v.clipped ? '\n…' : ''}</pre>
   else if (v?.kind === 'db') body = <DbPreview db={v.db} />
-  else if (v?.kind === 'pdf') body = <PdfFirstPage key={at} bytes={v.bytes} onFail={fail} />
+  else if (v?.kind === 'pdf') body = <PdfPagePreview key={at} bytes={v.bytes} onFail={fail} />
   else if (v?.kind === 'image' && vaultReady) body = <img className="amx-qf-pv-img" src={toAssetUrl(path)} alt={title} draggable={false} onError={fail} />
 
   return (

@@ -193,12 +193,26 @@ function executable() {
       await page.locator('[data-mobile-feedback] .feedback-modal').waitFor()
       await page.locator('#feedback-description').fill(zh ? '手机上提的反馈' : 'Feedback sent from the phone')
       await page.locator('[data-mobile-feedback] .feedback-footer .btn.primary:not([disabled])').waitFor()
+      const uploadFiles = bundle.code.includes('fileSubmission')
+      const shot = await page.screenshot()
+      if (uploadFiles) {
+        await page.locator('[data-mobile-feedback] input[type=file]').setInputFiles([
+          { name: 'screen.png', mimeType: 'image/png', buffer: shot },
+          { name: 'notes.log', mimeType: 'text/plain', buffer: Buffer.from('steps') },
+        ])
+        await page.locator('.feedback-chip').nth(1).waitFor()
+      }
       await geometry('[data-mobile-feedback]', 'feedback-layout')
       await tap(page.locator('[data-mobile-feedback] .feedback-footer .btn.primary'))
       await page.locator('[data-mobile-feedback] .feedback-success').waitFor()
       assert.equal(tickets.length, 1, 'one ticket reached the cloud')
       assert(String(tickets[0].description).includes(zh ? '手机上提的反馈' : 'Feedback sent from the phone'), JSON.stringify(tickets[0].description))
-      assert(tickets[0].attachments.length === 1 && tickets[0].attachments[0].size > 0, 'diagnostics attached')
+      assert(tickets[0].attachments.length === (uploadFiles ? 3 : 1) && tickets[0].attachments[0].size > 0, 'diagnostics attached')
+      if (uploadFiles) {
+        assert(Buffer.from(tickets[0].attachments[1].data_base64, 'base64').equals(shot))
+        assert.equal(Buffer.from(tickets[0].attachments[2].data_base64, 'base64').toString(), 'steps')
+        console.log('PASS feedback files and diagnostics in one request')
+      }
       assert((await page.locator('[data-mobile-feedback] .feedback-success').innerText()).includes('T-1'))
       await page.screenshot({ path: path.join(shots, 'feedback-success.png') })
       await tap(page.locator('[data-mobile-feedback] .feedback-footer .btn.primary'))

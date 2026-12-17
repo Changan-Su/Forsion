@@ -8,7 +8,7 @@
 }
 .wl-gallery button:hover, .wl-quick button:hover { background: var(--overlay-light); }
 .wl-gallery button:focus-visible, .wl-quick button:focus-visible, .wl-search:focus-within {
-  outline: 2px solid var(--signal-line); outline-offset: -2px;
+  outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: -2px;
 }
 .wl-gallery small, .wl-quick small { display: block; font-size: var(--ui-font-meta); color: var(--text-muted); }
 .wl-quick.ui-popover {
@@ -115,7 +115,7 @@
   min-width: 0; width: 100%; padding: 7px 8px; border: 1px solid var(--border);
   background: var(--bg-card); color: var(--text); font: var(--ui-font-body)/1.4 var(--font-ui); border-radius: var(--radius-sm);
 }
-.wl-source select:focus-visible { outline: 2px solid var(--signal-line); }
+.wl-source select:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); }
 /* The gallery already shows a preview in its tile. Give source, mode and
    sizing controls the full inspector height when configuring a task list. */
 .wl-gallery .wl-config:has(.wl-source) { padding: 15px 18px; gap: 6px; }
