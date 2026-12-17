@@ -658,6 +658,7 @@ function CanvasInner({ leaf }: ViewProps) {
         void importToPage(files, dashPath)
       }}
     >
+      {art.layer}
       <div className="amx-toolbar">
         <Breadcrumb />
         <button
@@ -746,7 +747,6 @@ function CanvasInner({ leaf }: ViewProps) {
       )}
 
       <div className="da-scene">
-      {art.layer}
       <DndContext sensors={noSensors}>
         {/* 宿主恒在场,ResizeObserver 才能让窄屏卡片流在窗口重新变宽后回到画板。 */}
         <div
