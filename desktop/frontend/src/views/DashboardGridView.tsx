@@ -1179,6 +1179,7 @@ function GridInner({ leaf }: ViewProps) {
         void importToPage(files, dashPath)
       }}
     >
+      {art.layer}
       {!isMuse && <div className="amx-toolbar">
         {!isObject && <><Breadcrumb />
         <button
@@ -1264,7 +1265,6 @@ function GridInner({ leaf }: ViewProps) {
       <DashFieldsCtx.Provider value={fields.register}>
       <DashFiltersCtx.Provider value={dashFilters}>
       <div className="da-scene">
-      {art.layer}
       <div ref={hostRef} className="dash3-host" data-locked={locked || undefined} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp}>
         <DndContext
           sensors={sensors}

@@ -75,3 +75,16 @@ it('documents sync coverage for private pages, agent definitions and user record
   expect(agentContentSyncable('human/WidgetData/w_1/data.db')).toBe(true);
   expect(agentContentSyncable('agents/muse/Library/Widgets/demo/widget.json')).toBe(false);
 });
+
+it('guards a first upgrade under the write lock even if an edit restored the same bytes', async () => {
+  const first = await saveHomeDashboard('human', name, text, null);
+  const changed = text.replace('pg_test', 'pg_other');
+  const guard = { untouched: first!.version };
+  const edit = await saveHomeDashboard('human', name, changed, guard);
+  expect(edit).not.toBeNull();
+  await saveHomeDashboard('human', name, text, edit!.version);
+  expect(readHomeDashboard('human', name)?.version).toBe(first!.version);
+  expect(await saveHomeDashboard('human', name, changed, guard)).toBeNull();
+  expect(readHomeDashboard('human', name)?.text).toBe(text);
+  await expect(saveHomeDashboard('human', name, changed, { untouched: null })).rejects.toThrow();
+});

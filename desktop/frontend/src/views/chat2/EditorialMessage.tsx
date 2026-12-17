@@ -808,6 +808,11 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const webCwd = useSessionCwd(runSid)
   // 引擎不在这台电脑上 / 沙箱会话不排(卡画不出来就别动工具组和附件);同一路径又 display_file 了 → 那张归附件区画
   const webHere = webCardsHere(runSid, fileCtx?.execMode)
+  const fileRefs = useMemo(() => runSid && procCfg ? {
+    sessionId: runSid, cfg: procCfg, execMode: embedExec, cwd: webCwd,
+    local: webHere && embedExec === 'host' && !!window.tangu?.readHostFile,
+    toolEvents: msg.toolEvents, displayFiles: msg.displayFiles,
+  } : undefined, [runSid, procCfg, embedExec, webCwd, webHere, msg.toolEvents, msg.displayFiles])
   const webPlan = useMemo(() => {
     if (!webHere) return new Map<string, WebCardSpec>()
     const shown = new Set((msg.displayFiles ?? []).map((f) => f.path).filter(Boolean))
@@ -1180,7 +1185,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                 fenceState = parsed.state
                 const segBody = parsed.text
                 return segBody
-                  ? <div key={i} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx || undefined}><Markdown content={segBody} anchorPrefix={`toc-${msg.id}`} run={runCtx} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>
+                  ? <div key={i} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx || undefined}><Markdown content={segBody} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>
                   : null
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
@@ -1221,7 +1226,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               {body && (
                 voiceMode
                   ? <VoiceBubble text={body} stored={voice!.stored} anchorPrefix={`toc-${msg.id}`} />
-                  : <div className="t2-content" data-streaming-tail={streaming || undefined}><Markdown content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>
+                  : <div className="t2-content" data-streaming-tail={streaming || undefined}><Markdown content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>
               )}
             </>
           )
