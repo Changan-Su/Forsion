@@ -84,6 +84,13 @@ async function main() {
   const { win } = ctx
   try {
     await boot(ctx.app, win, { space: 'tangu', width: 1512, height: 950 })
+    // boot 为设缺省 Space 重载过一次:「新装」只在判出它的那次启动作数,所以把判定和布局清掉、在这次启动重判(只清一次)
+    await win.addInitScript(() => {
+      if (sessionStorage.getItem('rr-fresh-boot')) return
+      sessionStorage.setItem('rr-fresh-boot', '1')
+      for (const k of Object.keys(localStorage)) if (/^(tangu2_layout|tangu2_named_layouts|forsion\.summaryMoved)/.test(k)) localStorage.removeItem(k)
+    })
+    await win.reload({ waitUntil: 'domcontentloaded' }); await win.waitForSelector('.dv-groupview', { timeout: 30000 }); await sleep(2000)
     await enterSpace(win, 'tangu')
     const row = win.locator('.t2s-srow[data-sel-id="fx-p1"]').first()
     await row.waitFor({ timeout: 20000 }); await row.click(); await sleep(1200)
@@ -205,7 +212,8 @@ async function main() {
     await win.screenshot({ path: path.join(SHOTS, '9-upgrade-hint.png') })
     await win.locator('[data-testid="summary-moved-hint"] .t2-bgstrip-main').first().click(); await sleep(1200)
     r = await rightNow(win)
-    R.check('9 点提示:右栏展开、前台概览;用户关掉的「文件」没被补回来', r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), JSON.stringify(r))
+    // 顺序不卡:收着时停放的面板由 reconcileParkedSidebar 接回,暂存里新多的概览经 openView 排在末尾
+    R.check('9 点提示:右栏展开、前台概览;用户关掉的「文件」没被补回来', r.open && r.front === 'tangu-summary' && same([...r.tabs].sort(), ['outline', 'tangu-details', 'tangu-summary']), JSON.stringify(r))
     await reload()
     R.check('9 点过后重载不再出提示', (await hint()) === 0 && (await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))) === 'done', `hint=${await hint()}`)
   } finally {

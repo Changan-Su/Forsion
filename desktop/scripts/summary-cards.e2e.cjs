@@ -166,7 +166,15 @@ async function main() {
   })
   const probeStop = () => ev(() => { const p = window.__probe; p.on = false; return { frames: p.frames, jumps: p.jumps } })
   try {
-    await boot(app, win, { space: 'tangu', width: 1512, height: 950 }); await enterSpace(win, 'tangu')
+    await boot(app, win, { space: 'tangu', width: 1512, height: 950 })
+    // boot 为设缺省 Space 重载过一次:「新装右栏展开到概览」只在判出它的那次启动作数,清掉判定和布局在这次启动重判(只清一次)
+    await win.addInitScript(() => {
+      if (sessionStorage.getItem('sc-fresh-boot')) return
+      sessionStorage.setItem('sc-fresh-boot', '1')
+      for (const k of Object.keys(localStorage)) if (/^(tangu2_layout|tangu2_named_layouts|forsion\.summaryMoved)/.test(k)) localStorage.removeItem(k)
+    })
+    await win.reload({ waitUntil: 'domcontentloaded' }); await win.waitForSelector('.dv-groupview', { timeout: 30000 }); await win.waitForTimeout(2000)
+    await enterSpace(win, 'tangu')
     await ev(() => localStorage.removeItem('forsion.summaryCards'))
     await openSession(true)
     await look('light')
