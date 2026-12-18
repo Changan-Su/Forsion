@@ -31,7 +31,7 @@ export interface RibbonCaps {
 }
 
 /** 两区上限:起点 5 / 5(上区起点至少 = 置顶数);放得下起点时,多出的格先给上区(到 9 个),再给命令区(到 7 个),
- *  中间留 min(3, 最近使用) + 2 格不许扩展占用。放不下起点时走原来的对半分(空区给 0)。
+ *  中间留「最近使用(按设置的个数)+ 2」格不许扩展占用。放不下起点时走原来的对半分(空区给 0)。
  *  recent = 此刻能列的最近使用个数(已受设置上限约束、切片前的数,别用切完的,会和 capT / capB 循环)。 */
 export function ribbonCaps(a: { slots: number; lenT: number; lenB: number; pins: number; recent: number }): RibbonCaps {
   const { slots, lenT, lenB, pins } = a
@@ -51,7 +51,8 @@ export function ribbonCaps(a: { slots: number; lenT: number; lenB: number; pins:
       capB = Math.max(1, Math.min(baseB, slots - capT))
     }
   } else {
-    let spare = slots - capT - capB - (Math.min(3, Math.max(0, a.recent)) + RIBBON_BREATH)
+    // 最近使用按用户实际设的个数扣(设到 4–5 个就少扩展),空白 2 格固定保留,不许被最近使用挤掉
+    let spare = slots - capT - capB - (Math.max(0, a.recent) + RIBBON_BREATH)
     const wantT = capOf(lenT, RIBBON_TOP_MAX)
     const wantB = capOf(lenB, RIBBON_BOTTOM_MAX)
     const gT = Math.max(0, Math.min(wantT - capT, spare)) // 先给 Space 区

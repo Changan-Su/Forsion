@@ -492,7 +492,7 @@ export function Ribbon() {
     return () => ro.disconnect()
   }, [expanded, slotH, items.length, folders.length, commandItems.length])
   // 两区按窗口高度扩展(12-18 方案 C,算法见 ribbonLayout.ts):起点 5 / 5,多出的格先给上区(≤9 含置顶)再给命令区(≤7),
-  // 中间留 min(3, 最近使用) + 2 格。头像与其他 pinned 件不在 botE 里,不占名额。
+  // 中间留「最近使用(按设置的个数)+ 2」格。头像与其他 pinned 件不在 botE 里,不占名额。
   // ponytail: 用户钉进命令区的命令与收纳夹也占名额,钉多了会把明暗挤进「…」;要按项豁免再给 RibbonItem 加标记。
   // 分隔线 9px:置顶组和非置顶组都非空就扣(不看露不露得出来,否则和 slots 循环、临界高度来回跳)。
   const sepH = pinN > 0 && topE.length > pinN ? RIBBON_SEP_H : 0

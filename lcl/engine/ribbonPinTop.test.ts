@@ -2,9 +2,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   useRibbonStore, seedPinnedTop, ensurePinnedTopSeed, readIdList, pinFirst, pinnedAfterDrop, orderAfterUnpin, slotIndexAt, rankIds,
-  PIN_TOP_DEFAULTS, folderMembersOfV2, syncPinnedTopFromDisk,
+  PIN_TOP_DEFAULTS, folderMembersOfV2, syncPinnedTopFromDisk, recentRoom,
 } from './ribbonRegistry'
-import { ribbonCaps, ribbonSlots, cutZone, RIBBON_SEP_H } from './ribbonLayout'
+import { ribbonCaps, ribbonSlots, cutZone, RIBBON_SEP_H, RIBBON_BREATH } from './ribbonLayout'
 
 const PIN_KEY = 'forsion_tangu_ribbon_pinned_top'
 const ORDER_KEY = 'forsion_tangu_ribbon_order'
@@ -188,12 +188,19 @@ const visible = (H: number, pins = 4, lenT = 14, lenB = 8, recent = 3): { t: num
   return { t: cutT.shown.length, b: cutZone(bot, c.capB, true, 0, c.limB).shown.length, cutT }
 }
 
-describe('排布 C(上区 ≤9 含置顶、命令区 ≤7,起点 5 / 5,中间留 min(3, 最近使用) + 2)', () => {
+describe('排布 C(上区 ≤9 含置顶、命令区 ≤7,起点 5 / 5,中间留 最近使用 + 2)', () => {
   it('slots 换算(已扣 9px 分隔线)', () => {
     expect([700, 820, 980, 1300].map((H) => slotsAt(H, RIBBON_SEP_H))).toEqual([11, 15, 19, 28])
   })
   it('700 / 820 / 980 / 1300 高 → 4/5、5/5、7/5、9/7', () => {
     expect([700, 820, 980, 1300].map((H) => { const v = visible(H); return `${v.t}/${v.b}` })).toEqual(['4/5', '5/5', '7/5', '9/7'])
+  })
+  it('980 高、最近使用设 5 个:扩展让位,中间空白仍是 2 格', () => {
+    const slots = slotsAt(980, RIBBON_SEP_H)
+    const c = ribbonCaps({ slots, lenT: 14, lenB: 8, pins: 4, recent: 5 })
+    const recent = recentRoom(5, slots, c.capT, c.capB, false)
+    expect(recent).toBe(5)
+    expect(slots - c.capT - c.capB - recent).toBe(RIBBON_BREATH)
   })
   it('置顶不进 +N:+N 只收非置顶的尾巴;滚轮只平移非置顶那段', () => {
     const v = visible(700)
