@@ -79,28 +79,39 @@ it('a click that comes back after the offer moved on to another version leaves n
 })
 
 it('subscribeUpdaterStatus: reads the current status once after subscribing, unless an event came first', async () => {
-  const { subscribeUpdaterStatus } = await import('./UpdateActions')
+  const { subscribeUpdaterStatus } = await import('./updaterStatus')
   let emit!: (st: any) => void
-  let snap!: (st: any) => void
+  const snaps: Array<(st: any) => void> = []
   window.tangu = {
     onUpdaterStatus: (cb: (st: any) => void) => { emit = cb; return () => { emit = () => {} } },
-    getUpdaterStatus: () => new Promise((r) => { snap = r }),
+    getUpdaterStatus: () => new Promise((r) => { snaps.push(r) }),
   } as any
+  /** 等这一次订阅读快照,再把快照答回去 */
+  const answer = async (n: number, st: any): Promise<void> => {
+    await vi.waitFor(() => expect(snaps).toHaveLength(n))
+    await act(async () => snaps[n - 1](st))
+  }
   const seen: any[] = []
   let off = subscribeUpdaterStatus((st) => seen.push(st))
-  await act(async () => snap(downloaded))
+  await answer(1, downloaded)
   expect(seen).toEqual([downloaded]) // 打开前就广播过的提示补上了
   off()
   seen.length = 0
   off = subscribeUpdaterStatus((st) => seen.push(st))
   emit({ phase: 'downloading', version: '2.14.5' }) // 快照回来之前先到了一条新事件
-  await act(async () => snap(downloaded))
+  await answer(2, downloaded)
   expect(seen).toEqual([{ phase: 'downloading', version: '2.14.5' }]) // 旧快照不盖掉它
   off()
   seen.length = 0
   off = subscribeUpdaterStatus((st) => seen.push(st))
   off() // 退订了才回来的快照不用
-  await act(async () => snap(downloaded))
+  await answer(3, downloaded)
+  expect(seen).toEqual([])
+  // 桩 / 老 preload 不给 Promise 或当场抛:不炸
+  window.tangu = { onUpdaterStatus: () => () => {}, getUpdaterStatus: () => { throw new Error('old preload') } } as any
+  off = subscribeUpdaterStatus((st) => seen.push(st))
+  await act(async () => {})
+  off()
   expect(seen).toEqual([])
 })
 

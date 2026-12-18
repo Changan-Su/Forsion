@@ -95,18 +95,6 @@ export function NewerOffer({ upd, field }: { upd: UpdaterStatusInfo; field?: boo
   return field ? <div className="field">{offer}</div> : offer
 }
 
-/**
- * 订阅更新状态,再补读一次当前快照:状态是一次性广播,页面晚于广播打开(更新日志页、关于页)就只剩 idle(Codex 评审 P2)。
- * 先订阅后读快照;快照回来之前已经收到广播,就不用快照(别让旧快照盖掉新事件)。返回退订。
- */
-export function subscribeUpdaterStatus(set: (st: UpdaterStatusInfo) => void): () => void {
-  let heard = false
-  let live = true
-  const off = window.tangu?.onUpdaterStatus?.((st) => { heard = true; set(st) })
-  void window.tangu?.getUpdaterStatus?.()?.then((st) => { if (live && !heard && st) set(st) }).catch(() => {})
-  return () => { live = false; off?.() }
-}
-
 export const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`
 /** 差量的量可能不到 1 MB:别写成「0 MB」 */
 export const mbAtLeastOne = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1048576))} MB`
