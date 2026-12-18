@@ -685,14 +685,20 @@ describe('workspace flags and channel cooldown display', () => {
 });
 
 it('keeps ordinary Muse heartbeats independent of shared holds and rejects other local protocols', async () => {
-  const { withChannelHolds, coolChannel } = await import('./superAgent.js');
+  const { withChannelHolds, coolChannel, participatesInSuper } = await import('./superAgent.js');
   const { usableLocalRoute } = await import('./superRuntime.js');
   const { DIRECT_MARK, PROTOCOL_MARK } = await import('../llm/openaiCompat.js');
   const s = initial();
   const cfg = { enabled: true, modelId: 'same', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
   coolChannel(s, 'common', now);
-  updatePreferences(s, 'muse', { enabled: true, social: false, share: false });
   const report = async () => overview(await withChannelHolds(s, cfg, now, async () => 'common'), cfg, now);
+  // Default grants are on, so a Muse with its main switch on joins the shared scheduler.
+  updatePreferences(s, 'muse', { enabled: true });
+  expect(participatesInSuper(s, 'muse', true)).toBe(true);
+  expect((await report()).agents[0].status).toBe('hold');
+  // With both grants turned off and nothing else set, it stays an ordinary heartbeat.
+  updatePreferences(s, 'muse', { social: false, share: false });
+  expect(participatesInSuper(s, 'muse', true)).toBe(false);
   expect((await report()).agents[0].status).not.toBe('hold');
   updatePreferences(s, 'muse', { focus: 'review' });
   expect((await report()).agents[0].status).toBe('hold');
