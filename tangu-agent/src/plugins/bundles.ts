@@ -192,6 +192,169 @@ function manifestIdOf(dir: string): unknown {
   try { return (JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as { id?: unknown })?.id; } catch { return undefined; }
 }
 
+// ───────────── 插件拓展的引擎那一半(12-18):缺省不装,宿主点名才装 ─────────────
+//
+// 拓展包(manifest 写了 extends)里的 tangu-plugins/ 和 skills/ 引擎认得出来,但不装;宿主(桌面主窗口)发来
+// 「这几个拓展在跑」的完整名单后才装,名单里没有了就卸。上面的 bundleDirs / bundleEnginePluginRoots /
+// bundleSkillRoots / seedBundleAgents 一行不动 —— 拓展从这几条路照旧一样都进不来(agents/ 永远不从拓展包播种);
+// 拓展走下面这几个单独的函数,名单空着时它们一律返回空,所以没人点名时和以前逐字相同。
+// 名单只在内存里:引擎启动、重启后是空的,等宿主重新点名。只在桌面本机形态(扫共享域 plugins/)生效。
+
+/** 点名不可用的形态:TANGU_PLUGINS=off、多账号、TANGU_PLUGINS_DIR(云端 / docker)、TANGU_BUNDLE_DIRS(Unit 自己定包名单,改了就重启引擎)。 */
+export type AddonUnsupportedReason = 'plugins-off' | 'multi-account' | 'plugins-dir' | 'package-list';
+
+export function addonNominationSupport(): { supported: true } | { supported: false; reason: AddonUnsupportedReason } {
+  if (process.env.TANGU_PLUGINS === 'off') return { supported: false, reason: 'plugins-off' };
+  if (isMultiAccount()) return { supported: false, reason: 'multi-account' };
+  if (process.env.TANGU_PLUGINS_DIR) return { supported: false, reason: 'plugins-dir' };
+  if (process.env.TANGU_BUNDLE_DIRS !== undefined) return { supported: false, reason: 'package-list' };
+  return { supported: true };
+}
+
+/** 点名里这一项为什么没装。invalid-entry = 不是共享域 plugins/ 下的一个目录名(带路径分隔符、点开头、绝对路径等);
+ *  not-found = 没有这个目录 / 没有 manifest.json;not-addon = 不是拓展包;unreadable = 清单在却读不出来;
+ *  invalid-manifest = 是拓展包,但 apiVersion 不是 2 或 extends 写得不对(桌面门禁同口径);superseded = 同一个包另有商店装的那份。 */
+export type AddonIgnoredReason = 'invalid-entry' | 'not-found' | 'not-addon' | 'unreadable' | 'invalid-manifest' | 'superseded';
+
+/** 一个可装的拓展包。folder = 共享域 plugins/ 下的目录名(点名、排序、归属都按它);id = 生效插件 id(bundleEffectiveId);
+ *  extends = 它叠在哪几个原插件上(manifest extends 里的 id)。 */
+export interface AddonPackage { dir: string; folder: string; id: string | null; extends: string[] }
+
+const ADDON_MAX_NOMINATED = 256;
+const ADDON_API_VERSION = 2;
+const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** 点名单(目录名,去重、保持宿主给的顺序)。只在内存里。 */
+let nominatedFolders: string[] = [];
+
+/** manifest extends → 原插件 id(和桌面 sanitizeExtends 同口径:一个对象或至多两个对象的数组,id 合法、不重复、不是自己)。写得不对 → null。 */
+function addonBasesOf(m: { id?: unknown; extends?: unknown }): string[] | null {
+  const raw = m.extends;
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : null;
+  if (!list || !list.length || list.length > 2) return null;
+  const out: string[] = [];
+  for (const o of list) {
+    const id = o && typeof o === 'object' && !Array.isArray(o) && typeof (o as { id?: unknown }).id === 'string' ? (o as { id: string }).id.trim() : '';
+    if (!PLUGIN_ID.test(id) || id === m.id || out.includes(id)) return null;
+    out.push(id);
+  }
+  return out;
+}
+
+/** 共享域 plugins/ 此刻的目录名,外加「被商店那份顶掉的普通目录」(用到才算,算一次)。读不了目录 → null。 */
+interface SharedScan { names: string[]; superseded(): Set<string> }
+function scanSharedPlugins(): SharedScan | null {
+  const root = path.join(forsionSharedDir(), 'plugins');
+  let names: string[];
+  try { names = readdirSync(root); } catch { return null; }
+  let replaced: Set<string> | undefined;
+  return {
+    names,
+    superseded: () => {
+      if (!replaced) {
+        const dirs = names.filter((n) => !n.startsWith('.')).map((n) => path.join(root, n)).filter((d) => isRealDir(d) && existsSync(path.join(d, 'manifest.json')));
+        replaced = new Set(supersededPlainInstalls(dirs.map((d) => ({ dir: path.basename(d), manifestId: manifestIdOf(d) }))).keys());
+      }
+      return replaced;
+    },
+  };
+}
+
+/** 点名里的一项现在能不能装:每次读都重核(包可能被删、被换、清单变了)。`shared` = 共享域 plugins/ 此刻的样子。 */
+function inspectAddonEntry(entry: string, shared: SharedScan): { ok: true; pkg: AddonPackage } | { ok: false; reason: AddonIgnoredReason } {
+  if (!shared.names.includes(entry)) return { ok: false, reason: 'not-found' }; // 只认目录里逐字存在的名字(大小写不敏感的盘上也不认变体)
+  const root = path.join(forsionSharedDir(), 'plugins');
+  const dir = path.join(root, entry);
+  if (!isRealDir(dir) || !existsSync(path.join(dir, 'manifest.json'))) return { ok: false, reason: 'not-found' };
+  const addon = isAddonPackage(dir);
+  if (addon === null) return { ok: false, reason: 'unreadable' };
+  if (addon === false) return { ok: false, reason: 'not-addon' };
+  let m: { id?: unknown; apiVersion?: unknown; extends?: unknown };
+  try { m = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')) ?? {}; } catch { return { ok: false, reason: 'unreadable' }; }
+  const bases = m.apiVersion === ADDON_API_VERSION ? addonBasesOf(m) : null;
+  if (!bases) return { ok: false, reason: 'invalid-manifest' };
+  // 同一个包既有普通目录、又有商店装的 market-<uuid>:只认商店那份(和 bundleDirs、桌面装载器同一条规则)
+  if (shared.superseded().has(entry)) return { ok: false, reason: 'superseded' };
+  return { ok: true, pkg: { dir, folder: entry, id: bundleEffectiveId(dir), extends: bases } };
+}
+
+/** 点名里一项的写法对不对:共享域 plugins/ 下的一个目录名,不带路径。 */
+const validAddonEntry = (x: unknown): x is string =>
+  typeof x === 'string' && x.length > 0 && x.length <= 255 && !x.startsWith('.') && !/[/\\\0]/.test(x) && !path.isAbsolute(x);
+
+/**
+ * 宿主点名(整份替换):`folders` 是此刻在跑的拓展的完整名单(共享域 plugins/ 下的目录名)。不支持的形态什么都不记。
+ * 写法不对的(带路径、点开头、不是字符串)当场丢掉并回报;写法对的都记下,每次读时重核能不能装(见 nominatedAddonPackages)。
+ */
+export function setNominatedAddons(folders: unknown): { ok: true; rejected: string[] } | { ok: false; reason: AddonUnsupportedReason | 'invalid-body' } {
+  const support = addonNominationSupport();
+  if (!support.supported) return { ok: false, reason: support.reason };
+  if (!Array.isArray(folders) || folders.length > ADDON_MAX_NOMINATED) return { ok: false, reason: 'invalid-body' };
+  const rejected: string[] = [];
+  const next: string[] = [];
+  for (const x of folders) {
+    if (!validAddonEntry(x)) { rejected.push(typeof x === 'string' ? x.slice(0, 255) : String(x).slice(0, 64)); continue; }
+    if (!next.includes(x)) next.push(x);
+  }
+  nominatedFolders = next;
+  return { ok: true, rejected };
+}
+
+/** 此刻的点名单(原样,含现在装不了的)。 */
+export function nominatedAddonFolders(): string[] {
+  return addonNominationSupport().supported ? [...nominatedFolders] : [];
+}
+
+/**
+ * 点名单里每一项此刻的状况:能装的给包信息,装不了的给原因。按目录名排序 —— 两个拓展撞名时排前的那个留下,
+ * 只看目录名、不看点名先后,引擎重启后重新点名结果一样。不支持的形态 / 没人点名 → []。
+ */
+export function inspectNominatedAddons(): Array<{ entry: string } & ({ ok: true; pkg: AddonPackage } | { ok: false; reason: AddonIgnoredReason })> {
+  if (!nominatedFolders.length || !addonNominationSupport().supported) return [];
+  const shared = scanSharedPlugins();
+  return [...nominatedFolders].sort().map((entry) => ({ entry, ...(shared ? inspectAddonEntry(entry, shared) : { ok: false as const, reason: 'not-found' as const }) }));
+}
+
+/** 被点名、此刻能装的拓展包(按目录名排序)。没人点名 / 不支持的形态 → []。 */
+export function nominatedAddonPackages(): AddonPackage[] {
+  return inspectNominatedAddons().flatMap((x) => (x.ok ? [x.pkg] : []));
+}
+
+/** 被点名的拓展包里的引擎插件根(<addon>/tangu-plugins),排在所有普通插件根之后(同 id 永远是拓展让)。 */
+export function addonEnginePluginRoots(): Array<{ root: string; pkg: AddonPackage }> {
+  return nominatedAddonPackages().map((pkg) => ({ root: path.join(pkg.dir, 'tangu-plugins'), pkg })).filter((x) => isRealDir(x.root));
+}
+
+/** 被点名的拓展包里的技能根(<addon>/skills)。技能清单最后才合并它们,同 id 只在没人占的时候才进(见 localSkills)。 */
+export function addonSkillRoots(): Array<{ root: string; pkg: AddonPackage }> {
+  return nominatedAddonPackages().map((pkg) => ({ root: path.join(pkg.dir, 'skills'), pkg })).filter((x) => isRealDir(x.root));
+}
+
+/**
+ * 共享域里所有带引擎那一半(tangu-plugins/ 或 skills/)的拓展包,点没点名都列(回报用:「认出来了、没装」)。
+ * agents = 包里有 agents/(拓展包的 agents/ 永远不播种,回报里如实说)。不支持的形态 → []。
+ */
+export function addonPackagesWithEngineHalf(): Array<AddonPackage & { tanguPlugins: boolean; skills: boolean; agents: boolean }> {
+  if (!addonNominationSupport().supported) return [];
+  const shared = scanSharedPlugins();
+  if (!shared) return [];
+  const out: Array<AddonPackage & { tanguPlugins: boolean; skills: boolean; agents: boolean }> = [];
+  for (const name of [...shared.names].sort()) {
+    if (name.startsWith('.')) continue;
+    const dir = path.join(forsionSharedDir(), 'plugins', name);
+    const has = { tanguPlugins: isRealDir(path.join(dir, 'tangu-plugins')), skills: isRealDir(path.join(dir, 'skills')), agents: isRealDir(path.join(dir, 'agents')) };
+    if (!has.tanguPlugins && !has.skills) continue;
+    const r = inspectAddonEntry(name, shared);
+    if (r.ok) out.push({ ...r.pkg, ...has });
+  }
+  return out;
+}
+
+/** 测试用:清空点名单(模拟引擎重启)。 */
+export function resetAddonNominationForTests(): void {
+  nominatedFolders = [];
+}
+
 /** 各 bundle 的内嵌引擎插件根(<bundle>/tangu-plugins),供 resolvePluginsDirs 追加。 */
 export function bundleEnginePluginRoots(): string[] {
   if (isMultiAccount()) return []; // 多账号模式不加载插件包里的引擎代码,只要它带的人设和技能

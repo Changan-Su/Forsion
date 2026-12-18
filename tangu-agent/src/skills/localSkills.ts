@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { skillsDir as userSkillsDir, agentsDir, WORKSPACE_DIR_NAME, LEGACY_WORKSPACE_DIR_NAME } from '../core/tanguHome.js';
-import { bundleSkillRoots, skipLinks } from '../plugins/bundles.js';
+import { addonSkillRoots, bundleSkillRoots, skipLinks } from '../plugins/bundles.js';
 import { currentDisplayAgentSlug, currentRunCwd, currentStandIn } from '../seams/runContext.js';
 import type { SkillRecord } from '../core/types.js';
 import { pathWithin } from '../sandbox/hostSandboxProtection.js';
@@ -25,7 +25,7 @@ import { getPluginSkill, isPluginSkillActive, listPluginSkills, PLUGIN_SKILL_PRE
 export const LOCAL_SKILL_PREFIX = 'local:';
 
 // bundle = 共享域 plugins/<id>/skills(市场装的第三方包):装载优先级与 user 同档,但**不是** manage_skill 会写的根,origin 不认它。
-type SkillSource = 'builtin' | 'user' | 'bundle' | 'agent' | 'project';
+export type SkillSource = 'builtin' | 'user' | 'bundle' | 'agent' | 'project';
 
 const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -445,7 +445,12 @@ export function projectSkillStaysIn(s: SkillRecord, projectDir: string): boolean
   return (s as { projectScoped?: boolean }).projectScoped !== true || skillStaysInRoot(s, projectDir);
 }
 
-async function listFilesystemSkills(): Promise<SkillRecord[]> {
+/** 拓展包里的技能为什么没进清单:同 id 已有别的技能(哪一档的根)、被排在前面的拓展占了,或用户把这个名字停用了。 */
+export type AddonSkillConflict = { kind: 'skill'; source: SkillSource } | { kind: 'addon'; package: string } | { kind: 'disabled' };
+/** 回报用:一个被点名的拓展包的技能,进了清单的与没进的。 */
+export interface AddonSkillOutcome { package: string; installed: string[]; skipped: Array<{ id: string; conflictsWith: AddonSkillConflict }> }
+
+async function listFilesystemSkills(addonSink?: AddonSkillOutcome[]): Promise<SkillRecord[]> {
   await seedBuiltinSkills(); // 首启把内置复制进 ~/.forsion/skills(幂等;覆盖 TUI 等不走 standalone 启动的入口)
   const roots: Array<[string, SkillSource]> = [
     [builtinSkillsDir(), 'builtin'],
@@ -464,8 +469,8 @@ async function listFilesystemSkills(): Promise<SkillRecord[]> {
   if (cwd) for (const d of projectSkillsDirs(cwd)) roots.push([d, 'project']);
 
   const standIn = currentStandIn();
-  const scanned = (await Promise.all(roots.map(([dir, src]) => scanDir(dir, src))))
-    .map((list, i) => (standIn ? list.filter((s) => skillStaysInRoot(s, roots[i][0])) : list));
+  const rawScanned = await Promise.all(roots.map(([dir, src]) => scanDir(dir, src)));
+  const scanned = rawScanned.map((list, i) => (standIn ? list.filter((s) => skillStaysInRoot(s, roots[i][0])) : list));
   // 停用状态按作用域过滤候选版本，而不是删除目录。Agent 排除继承只影响全局候选；
   // 同名 Agent 专属版仍可生效。项目级候选完全不参与本次管理，沿用既有顺序。
   const [disabledUser, disabledAgent, disabledInherited] = await Promise.all([
@@ -517,7 +522,38 @@ async function listFilesystemSkills(): Promise<SkillRecord[]> {
       byId.set(s.id, s);
     }
   }
+  // 被宿主点名的拓展包的技能(12-18):最后合并,只收没人占的 id。上面任何一档根里有同 id 的(哪怕停用了、哪怕是分身滤掉的)
+  // 都算已占 —— 永远是拓展让,不看谁先装;拓展之间按包目录名先到先得。不经 bundleSkillRoots:那条路会让包技能盖过内置,
+  // 还会进 fromBundle 的镜像判定。没人点名时 addonSkillRoots() 恒空,这里什么都不做。
+  const addonRoots = addonSkillRoots();
+  if (addonRoots.length) {
+    const taken = new Map<string, AddonSkillConflict>();
+    rawScanned.forEach((list, i) => { for (const s of list) taken.set(s.id, { kind: 'skill', source: roots[i][1] }); });
+    for (const { root, pkg } of addonRoots) {
+      const outcome: AddonSkillOutcome = { package: pkg.folder, installed: [], skipped: [] };
+      addonSink?.push(outcome);
+      const list = (await scanDir(root, 'bundle')).filter((s) => !standIn || skillStaysInRoot(s, root));
+      for (const s of list) {
+        const name = s.id.slice(LOCAL_SKILL_PREFIX.length);
+        const held = taken.get(s.id);
+        if (held) { outcome.skipped.push({ id: s.id, conflictsWith: held }); continue; }
+        taken.set(s.id, { kind: 'addon', package: pkg.folder });
+        if (disabledUser.has(name) || disabledInherited.has(name)) { outcome.skipped.push({ id: s.id, conflictsWith: { kind: 'disabled' } }); continue; }
+        outcome.installed.push(s.id);
+        byId.set(s.id, s);
+      }
+    }
+  }
   return [...byId.values()];
+}
+
+/** 回报用:被点名的拓展包的技能各进没进清单。在 run 之外调用 → 只和内置、普通包、用户这三档比(Agent / 项目技能是按 run 的,
+ *  run 里撞上的照样让,只是回报里看不到)。没人点名 → []。 */
+export async function addonSkillOutcomes(): Promise<AddonSkillOutcome[]> {
+  if (!addonSkillRoots().length) return [];
+  const sink: AddonSkillOutcome[] = [];
+  await listFilesystemSkills(sink);
+  return sink;
 }
 
 /** Filesystem skills plus live plugin-owned sources; namespaces never override each other. */
