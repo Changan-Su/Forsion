@@ -641,3 +641,7 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
   .profile-overview .profile-model-field > :not(span):not(.profile-model-trigger) { grid-column: 1 / -1; }
   .profile-overview .profile-model-field > span { color: var(--text); font-weight: 550; }
 }
+/* 右栏紧凑资料:第二行(文件夹名 · 另一种语言的名字 · 显示方式)放不下就换行,不把三格都截成一个字 */
+.compact .agent-character-alt { flex-wrap: wrap; row-gap: 2px; }
+.compact .agent-character-alt .agent-character-id, .compact .agent-character-alt .agent-character-altname { max-width: 100%; }
+.compact .agent-character-title { gap: 6px; }
