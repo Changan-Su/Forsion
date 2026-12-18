@@ -5922,7 +5922,7 @@ app.whenReady().then(async () => {
     const base = await marketBase()
     const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
     const r = await marketServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
-    if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }
     for (const it of data.items || []) absIcon(base, it)
     return data // { items }
@@ -5942,7 +5942,7 @@ app.whenReady().then(async () => {
     if (isSourceCardId(id)) return storeSources!.detail(id, mainLocale())
     const base = await marketBase()
     const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
-    if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
   })
 

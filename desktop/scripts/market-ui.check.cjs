@@ -459,8 +459,17 @@ async function main() {
     await page.locator('.settings-nav-list button', { hasText: '商店首页' }).click()
     await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
     const footBtn = (name) => page.locator('.mk-card', { hasText: name }).first().locator('.mk-card-foot button').first()
-    const labelSeen = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.mk-card-foot button')].some((b) => b.textContent?.includes(t)), text, { timeout: 4000 }).then(() => true, () => false)
+    const labelSeen = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.mk-card-foot button, .mk-detail-actions [data-market-install]')].some((b) => b.textContent?.includes(t)), text, { timeout: 4000 }).then(() => true, () => false)
     await footBtn('Calendar Tools').click()
+    // 带代码的插件:列表卡点安装先展开确认块,权限那一行在视口内,确认前没有发出安装
+    const calConfirm = page.locator('[data-market-code-confirm="calendar-tools"]')
+    await calConfirm.waitFor({ timeout: 3000 }).catch(() => {})
+    const calGate = await page.evaluate(() => {
+      const r = document.querySelector('[data-market-code-confirm="calendar-tools"] [data-market-permission-note]')?.getBoundingClientRect()
+      return { inView: !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight, sent: (window.__marketInstallCalls || []).includes('calendar-tools') }
+    })
+    check('带代码的插件列表卡点安装:权限那一行在视口内,确认前没发出安装', calGate.inView && !calGate.sent, JSON.stringify(calGate))
+    await calConfirm.locator('[data-store-source-install]').click()
     check('安装中按钮显示正在试第几个下载地址', await labelSeen('连接中 2/4'))
     await page.locator('.mk-notice.is-error').waitFor({ timeout: 4000 })
     const fail = await page.evaluate(() => {
@@ -472,6 +481,8 @@ async function main() {
     check('失败提示点名条目并列出各地址原因', fail.text.includes('Calendar Tools') && fail.text.includes('github.com: timeout') && fail.text.includes('gh-proxy.com: not a zip'), fail.text.slice(0, 120))
     check('失败提示剥掉了 Electron 的 IPC 包装前缀', !fail.text.includes('Error invoking remote method'))
     check('GitHub 源失败附带网络指引', fail.text.includes('使用中国大陆镜像源'))
+    await page.locator('.mk-detail-back').click()
+    await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
     check('失败后按钮变为「重试」', (await footBtn('Calendar Tools').getAttribute('data-install-state')) === 'failed' && (await footBtn('Calendar Tools').textContent()).includes('重试'))
     await page.screenshot({ path: SHOTS.installFail })
     await page.locator('.mk-notice-close').click()
@@ -592,11 +603,16 @@ async function installNoticeAndReview(browser, errors) {
     // 列表卡点安装:带代码的插件先打开详情、展开确认块,权限那一行在屏幕上,没有直接装
     await p.locator('[data-list-id="latex-suite"] [data-market-install]').click()
     await p.locator('[data-market-code-confirm="latex-suite"]').waitFor({ timeout: 3000 }).catch(() => {})
-    const confirm = await p.evaluate(() => ({
-      text: document.querySelector('[data-market-code-confirm="latex-suite"]')?.textContent || '',
-      installing: !!document.querySelector('[data-market-install="latex-suite"][data-install-state]'),
-    }))
-    if (mode === 'light') check('列表卡点安装带代码的首方插件:先展开确认块,写明完整权限,没有直接开装', /完整权限/.test(confirm.text) && /读写你电脑上的文件/.test(confirm.text) && !confirm.installing, JSON.stringify(confirm).slice(0, 120))
+    const confirm = await p.evaluate(() => {
+      const note = document.querySelector('[data-market-code-confirm="latex-suite"] [data-market-permission-note]')
+      const r = note?.getBoundingClientRect()
+      return {
+        text: note?.textContent || '',
+        inView: !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight,
+        installing: (window.__marketInstallCalls || []).includes('latex-suite'),
+      }
+    })
+    if (mode === 'light') check('列表卡点安装带代码的首方插件:先展开确认块,写明完整权限的那一行在视口内,确认前没发出安装', /完整权限/.test(confirm.text) && /读写你电脑上的文件/.test(confirm.text) && confirm.inView && !confirm.installing, JSON.stringify(confirm).slice(0, 120))
     await p.mouse.move(1350, 880); await settle(p)
     await p.screenshot({ path: shot(`official-plugin-confirm-${mode}`), fullPage: true })
     await p.locator('[data-market-code-confirm="latex-suite"] .btn:not(.primary)').click()

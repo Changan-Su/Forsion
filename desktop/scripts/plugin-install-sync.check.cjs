@@ -116,12 +116,16 @@ async function marketInstall(mk, name) {
   if (reinstall) await card.locator('.mk-card-title').click()
   const btn = reinstall ? mk.locator('.mk-detail-actions [data-market-install]') : card.locator('[data-market-install]')
   await btn.click()
+  // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+  const confirm = mk.locator(`[data-market-code-confirm="${id}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+  const confirmed = !reinstall && await confirm.waitFor({ timeout: 8000 }).then(() => true, () => false)
+  if (confirmed) await confirm.click()
   await mk.waitForFunction(id => {
     const row = document.querySelector(`[data-list-id="${id}"]`)
     const button = document.querySelector(`[data-market-install="${id}"]`)
     return !!row?.querySelector('.mk-list-installed') || (button && !button.disabled && !button.hasAttribute('data-install-state'))
   }, id, { timeout: 20000 })
-  if (reinstall) await mk.locator('.mk-detail-back').click()
+  if (reinstall || confirmed) await mk.locator('.mk-detail-back').click()
 }
 async function marketUninstall(mk, name) {
   await mk.locator('.mk-card-title', { hasText: name }).click()

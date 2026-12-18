@@ -215,6 +215,7 @@ export function AddonRow({ x, onOpen, act, dim, note }: { x: MarketAddon; onOpen
         {x.recommended && <span className="pvb-tag is-accent" data-addon-mark="recommended">{t('market.addons.recommended')}</span>}
         {x.byAuthor && <span className="pvb-tag" data-addon-mark="by-author" title={t('market.addons.byAuthorHint')}>{t('market.addons.byAuthor')}</span>}
         {absorbed && <span className="pvb-tag" data-addon-mark="absorbed" data-absorbed-match={absorbed.match} title={absorbedHint}>{absorbed.version ? t('market.addons.absorbed', { version: absorbed.version }) : t('market.addons.absorbedNoVersion')}</span>}
+        {x.reviewed === false && <span className="pvb-tag" data-addon-mark="unreviewed">{t('market.review.unreviewed')}</span>}
         {dim && <span className="pvb-tag" data-addon-mark="unavailable">{dim}</span>}
       </div>
       {!!x.summary && <p className="mk-addon-summary">{x.summary}</p>}
@@ -574,7 +575,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   })
   const missing = bases.filter((b) => b.state === 'missing')
   // the plugin permission line, under the data rows: a code add-on, or original plugins this card installs first
-  const codeNote = (!content && pluginRunsCode(card)) || (!reviewOnly && missing.length > 0)
+  const codeNote = pluginRunsCode(card) || (!reviewOnly && missing.length > 0)
   // C3: read each original's saved data? (code add-ons, "Plugin add-ons" on, a Store add-on folder)
   const slug = typeof card.installSlug === 'string' && MARKET_ITEM_ID.test(card.installSlug) ? card.installSlug : undefined
   const dataRowsOn = switchOn && !content && !dataAccess && parents.length > 0 && !!slug

@@ -120,6 +120,7 @@ registerMessages({
   'market.deps.queued': { zh: '等待安装', en: 'Waiting to install' },
   // 技能分类「全部」按来源分区(2026-11-23 方案 B):Forsion 在前,内置的 skills.sh,再是用户加的来源
   'market.section.forsionDesc': { zh: '官方与开发者投稿 · 经上架审核 · {n} 项', en: 'Official and developer submissions · Reviewed for listing · {n} items' },
+  'market.section.forsionDescMixed': { zh: '官方与开发者投稿 · {n} 项', en: 'Official and developer submissions · {n} items' },
   'market.section.builtinDesc': { zh: 'Forsion 从 skills.sh 收录 · 已核对能装 · {n} 项', en: 'Collected by Forsion from skills.sh · Checked to install · {n} items' },
   'market.section.sourceDesc': { zh: '第三方来源 · 未经审核 · {n} 项', en: 'Third-party source · Unreviewed · {n} items' },
   'market.section.more': { zh: '查看全部 {n} 项', en: 'View all {n}' },
@@ -331,10 +332,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const detailRequest = useRef(0)
   const loadingSource = useRef(false)
   const listPosition = useRef<{ scroll: number; id: string } | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
   const cancelDetail = useCallback(() => {
     detailRequest.current++
     setDetailLoading(false)
     setDetail(null)
+    setConfirming(null) // backing out drops a pending install confirmation
   }, [])
   const loadDetail = useCallback(async (id: string) => {
     loadingSource.current = isSourceCardId(id)
@@ -345,7 +348,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       const item = await getMarketDetail(id)
       if (detailRequest.current === request) setDetail(item)
     } catch (error) {
-      if (detailRequest.current === request) toast(t('market.loadFail', { e: (error as Error)?.message || String(error) }), true)
+      if (detailRequest.current === request) {
+        setConfirming(null)
+        toast(t('market.loadFail', { e: (error as Error)?.message || String(error) }), true)
+      }
     } finally {
       if (detailRequest.current === request) {
         loadingSource.current = false
@@ -387,7 +393,6 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const [sourceKey, setSourceKey] = useState<string | null>(null)
   const [sourceCat, setSourceCat] = useState<StoreSourceCatalog | null>(null)
   const [sourceLoading, setSourceLoading] = useState(false)
-  const [confirming, setConfirming] = useState<string | null>(null)
   const [trusting, setTrusting] = useState(false)
   // 主进程按包实数出来、目录没说的脚本 / 审计警告:按「要装的那一项 → 其中哪一步」记,确认块据此再问一次
   const [confirmFound, setConfirmFound] = useState<Record<string, Record<string, { scripts: number; audit: boolean }>>>({})
@@ -867,7 +872,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const openDetail = (c: MarketCard, keepConfirm = false, tab?: 'addons'): void => {
     if (removedSourceCards.has(c.id)) return // 来源已移除:没有地方读详情
     closeLivePreview()
-    if (!keepConfirm && confirming !== c.id) setConfirming(null)
+    if (!keepConfirm) setConfirming(null)
     setDetailTab('overview')
     wantAddons.current = tab === 'addons'
     if (!detail && !detailLoading) listPosition.current = { scroll: body.current?.scrollTop ?? 0, id: c.id }
@@ -920,7 +925,17 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   /** 商店里带代码的插件第一次装:列表卡上点安装先打开详情、展开确认块,让权限那一行先上屏(详情页里它常显,直接装)。 */
   const needsCodeNotice = (c: MarketCard): boolean => !isSourceCardId(c.id) && !isInstalled(c) && pluginRunsCode(c)
   // 商店里带代码的插件:列表卡点安装后在详情操作区展开的确认块(拓展走订阅卡,不在这里确认)
-  const codeConfirmShown = !!detail && confirming === detail.id && needsCodeNotice(detail) && !isContentAddon(detail) && !(addonSide && detailIsAddon)
+  /** Whether the regular Install button would be enabled for this item (the confirmation's button follows the same rules). */
+  const installAvailable = (c: MarketCard): boolean => {
+    if (window.tangu?.unitMarketApply && releases.some(r => r.item === c.id && r.plugin === c.installSlug && r.version === c.latestVersion)) return false
+    if (window.tangu?.marketBrowseOnly) return false
+    if (isBuiltinCard(c) && !isInstalled(c) && upstreamGone(c, sources.installs)) return false
+    if (desktopOnlyHere(c)) return false
+    const compatibility = marketplaceCompatibility(c, appVersion, marketPlatform())
+    if (compatibility === 'version' || compatibility === 'platform') return false
+    return !installing[c.id] && pluginUpdates.items.find((x) => x.id === c.id)?.phase !== 'downloading'
+  }
+  const codeConfirmShown = !!detail && confirming === detail.id && needsCodeNotice(detail) && !isContentAddon(detail) && !(addonSide && detailIsAddon) && installAvailable(detail)
   const onConfirmSourceInstall = async (c: MarketCard): Promise<void> => {
     const s = sourceOf(c)
     setTrusting(true)
@@ -984,7 +999,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           e.stopPropagation()
           if (pending) void window.tangu?.restartForUpdate?.().catch((error) => toast(String(error?.message || error), true))
           else if (needsConfirm(c)) { setConfirming(c.id); if (detail?.id !== c.id) openDetail(c, true) }
-          else if (needsCodeNotice(c) && detail?.id !== c.id) { setConfirming(c.id); openDetail(c, true) }
+          else if (needsCodeNotice(c) && !failed[c.id] && detail?.id !== c.id) { setConfirming(c.id); openDetail(c, true) } // Retry after a failed install: already confirmed
           else void startInstall(c)
         }}
       >
@@ -1301,7 +1316,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     // 搜索 / 只看一个来源:一张网格,Forsion 在前
     if (query.trim() || topic || skillFilter !== 'all') return <>{skillMixed.length ? <div className="mk-grid">{skillMixed.map((item) => card(item))}</div> : !hasLiveResults && catalogState([])}{liveResults}</>
     const parts: ReactNode[] = []
-    if (skillGroups.forsion.length || !skillGroups.sources.length) parts.push(skillSection('forsion', 'Forsion', t('market.section.forsionDesc', { n: skillGroups.forsion.length }), skillGroups.forsion))
+    if (skillGroups.forsion.length || !skillGroups.sources.length) parts.push(skillSection('forsion', 'Forsion', t(skillGroups.forsion.some(storeUnreviewed) ? 'market.section.forsionDescMixed' : 'market.section.forsionDesc', { n: skillGroups.forsion.length }), skillGroups.forsion))
     for (const g of skillGroups.sources) {
       const builtin = g.source.origin === 'builtin'
       const desc = t(builtin ? 'market.section.builtinDesc' : 'market.section.sourceDesc', { n: g.visible.length })
@@ -1446,7 +1461,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                     ? <SourceConfirm sourceTitle={detail.origin?.sourceTitle ?? ''} kindLabel={kindLabel[detail.type]} code={CODE_TYPES.has(detail.type)} plugin={pluginRunsCode(detail)} id={detail.id} first={!isInstalled(detail) && !detailSource?.trusted} busy={trusting || !!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => void onConfirmSourceInstall(detail)}
                       scripts={scriptsConfirm(detail) ? <ScriptsConfirmText steps={scriptsConfirm(detail)!.items} collected={detail.collected} sourceTitle={isBuiltinCard(detail) ? undefined : detail.origin?.sourceTitle} /> : undefined} />
                     : codeConfirmShown
-                    ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); void startInstall(detail) }} />
+                    ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); if (installAvailable(detail)) void startInstall(detail) }} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
                     : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}</div>

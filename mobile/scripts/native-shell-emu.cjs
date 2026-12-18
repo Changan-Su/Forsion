@@ -4971,6 +4971,10 @@ const tabCountText = (list) => {
     assert.ok(stubLog.some((l) => /^GET \S*\/market\/items$/.test(l)), 'market list never requested')
     const hits = pluginHits.length
     await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`)
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = `document.querySelector('[data-market-code-confirm="${PLUGIN_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]')`
+    assert.ok(await h.waitPage(cdp, `!!${codeConfirm}`, 20000), 'install confirmation did not open')
+    await tapEl(codeConfirm)
     const notice = await h.waitPage(cdp, "document.querySelector('[data-market-notice]')?.dataset.marketNotice", 20000)
     assert.equal(notice, 'ok', `install notice: ${await cdp.eval("document.querySelector('[data-market-notice]')?.innerText")}`)
     const dl = pluginHits.slice(hits).find((x) => x.url === `/${PLUGIN_ID}.zip`)
@@ -4981,6 +4985,8 @@ const tabCountText = (list) => {
     await h.pause(300)
     shot('p02-market-installed-light')
     // detail page: title = item name, back → list, × → leave the market (the list re-scans after an install)
+    // the confirmation left the detail open: back to the list
+    await cdp.eval("window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })), true")
     assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-list-row .mk-card-title')", 20000), 'market list did not come back after the install')
     await tapEl("document.querySelector('.mk-list-row .mk-card-title')")
     let r = await h.waitNodes((l) => (textOf(l, 'nativeChrome.title') === 'E2E Native Hello' && h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 6000 })

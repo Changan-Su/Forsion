@@ -241,6 +241,11 @@ async function main() {
     const noticeText = () => mkNotice().innerText().catch(() => '')
     const mkOneClick = (id) => mk.locator(`.mk-notice [data-market-deps-install="${id}"]`)
     await mk.locator('[data-market-install="item-store-app"]').click()
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = mk.locator('[data-market-code-confirm="item-store-app"]:not([data-store-source-confirm-install]) [data-store-source-install]')
+    await codeConfirm.waitFor({ timeout: 15000 })
+    await codeConfirm.click()
+    await mk.locator('.mk-detail-back').click()
     check('G 装完提示条带一键按钮', await waitFor(() => mkOneClick('store-app').count().then((n) => n === 1), 15000), (await noticeText()).replace(/\s+/g, ' ').slice(0, 120))
     check('G 提示条点名缺的前置', (await noticeText()).includes('Store Lib'))
     check('G 卡片挂「等待前置插件」', await waitFor(() => mk.locator('[data-market-waiting="item-store-app"]').count().then((n) => n === 1)))
