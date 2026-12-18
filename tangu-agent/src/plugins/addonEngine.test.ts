@@ -242,6 +242,27 @@ describe('拓展的引擎那一半:缺省不装,点名才装(第 1 步)', () => 
     expect(g.__aeImports['ae-addon']).toBe(2);
   });
 
+  it('多文件拓展撤名期间代码变了(运行时不能整图换代)→ 再点名如实需重启;再撤名、改回原来的字节、再点名 → 接回停着的那份,不再标需重启', async () => {
+    process.env.TANGU_PLUGIN_GRAPH_SWAP = '0'; // 没有模块钩子:多文件只能重启换代
+    const pkg = writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'v1', relative: true } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    const pkgOf = async () => ((await h.boot.addonReport()) as any).packages[0];
+    await h.boot.setAddonNominationLive(['my-addon']);
+    await h.boot.setAddonNominationLive([]);
+    writeEngine(pkg, 'ae-addon', { tag: 'v2', relative: true });
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(await pkgOf()).toMatchObject({ needsRestart: true, enginePlugins: [{ id: 'ae-addon', needsRestart: true }] });
+    expect(h.visible()).toEqual([]);
+    await h.boot.setAddonNominationLive([]);
+    writeEngine(pkg, 'ae-addon', { tag: 'v1', relative: true });
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(await pkgOf()).toMatchObject({ needsRestart: false, enginePlugins: [{ id: 'ae-addon', state: 'active', needsRestart: false }] });
+    expect(h.boot.pluginStatus('ae-addon')).toMatchObject({ active: true });
+    expect(await h.tools.resolveTools(h.profile, { userId: 'u1', sessionId: 's1', appId: h.profile.appId, profile: h.profile, execMode: 'host', cwd: tmp } as any).get('ae_addon_tool')!.execute({}, {} as any)).toBe('v1');
+    expect(g.__aeImports['ae-addon']).toBe(1);
+  });
+
   it('不变量·拿不准就不装:点名里不认识的、不是拓展的、带路径的都不装,回报里逐项说原因', async () => {
     writeBundle('plain', 'ae-plain');
     writeAddon('my-addon', { engine: 'ae-addon' });
@@ -627,7 +648,7 @@ describe('拓展的引擎那一半:评审返修(归属、会话工具、读失�
     expect(pkg.skipped).toEqual([{ kind: 'plugin', name: 'ae-dep', conflictsWith: { kind: 'plugin' } }]);
   });
 
-  it('会话自带的工具:自定义工具同名 → 拓展那件不进本次工具面;profile 自带 provider 同名 → 执行的是 profile 那份', async () => {
+  it('会话自带的工具:自定义工具或 profile 自带 provider 有同名的 → 拓展那件不进本次工具面(profile 那件此刻不可见也一样)', async () => {
     writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', tools: [{ name: 'ae_own' }, { name: 'ae_app' }] } });
     const h = await host();
     await h.boot.activateAllPlugins();
@@ -635,11 +656,11 @@ describe('拓展的引擎那一半:评审返修(归属、会话工具、读失�
     expect(h.tools.resolveTools(h.profile, ctxOf(h)).has('ae_own')).toBe(true);
     const custom = new Map([['ae_own', { name: 'ae_own' }]]);
     expect(h.tools.resolveTools(h.profile, ctxOf(h, { customTools: custom })).has('ae_own')).toBe(false);
-    const app = { id: 'app', tools: () => [def('ae_app', 'app')] } as any;
+    expect(h.tools.resolveTools(h.profile, ctxOf(h)).has('ae_app')).toBe(true);
+    // profile 自带的那件此刻不可见(isEnabledFor 拒):名字仍归它,拓展那件也不顶上
+    const app = { id: 'app', tools: () => [{ ...def('ae_app', 'app'), isEnabledFor: () => false }] } as any;
     const profile = { ...h.profile, toolLoadout: { ...h.profile.toolLoadout, providers: [...(h.profile.toolLoadout.providers ?? []), app] } };
-    const sources = new Map<string, any>();
-    const out = h.tools.resolveTools(profile as any, ctxOf(h, { profile }), undefined, undefined, sources);
-    if (out.has('ae_app')) expect(sources.get('ae_app')).toBe(app);
+    expect(h.tools.resolveTools(profile as any, ctxOf(h, { profile })).has('ae_app')).toBe(false);
   });
 
   it('拓展包里软链出去的子插件目录、入口走出自己目录的,都不装', async () => {

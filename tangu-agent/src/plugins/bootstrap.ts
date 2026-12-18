@@ -732,6 +732,7 @@ function dropEntry(id: string): void {
       addonMetaOwner.delete(mid);
       unregisterPlugin(mid);
     }
+    pluginsNeedingRestart.delete(id); // 这份走了,它的「需重启」也跟着走(原先由 unregisterPlugin(id) 顺带清)
     entries.delete(id);
     return;
   }
