@@ -929,8 +929,11 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (!summaryOwner) useWorkspace.getState().activateLeaf(leaf.id) // 分屏的另一格:先让它成主区当前那格,概览才跟它
     revealSummary(card, activeId ?? null)
   }
-  // Desk 胶囊只在开得了概览的地方出(窄列 / mini / 侧栏对话里 Desk 侧板本来就藏着,点了没处去)
-  const deskChip = useDeskChip(deskEnabled && canRevealSummary ? activeId : null, running, summaryHere)
+  const [review, setReview] = useState<ReviewTarget>()
+  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
+  const deskCardsOk = summaryInline || (!canvasOn && !showReview && deskFits) // 概览里给不给两张 Desk 卡(见 TaskSummary 的 desk / humanDesk)
+  // Desk 胶囊只在开得了概览、概览里也给 Desk 卡的地方出(窄列 / mini / 侧栏对话 / 画布 / 审阅时点了没处去)
+  const deskChip = useDeskChip(deskEnabled && canRevealSummary && deskCardsOk ? activeId : null, running, summaryHere)
   const movedHint = useSummaryMovedHint(summaryOwner && canRevealSummary, summaryHere)
   // Muse 私聊:它后台排队的审批也进卡片堆(排在本会话的审批 / 提问之后、任务卡之前)
   const museApprovals = useMusePendingApprovals(mvCfg.soloAgentSlug === 'muse' && !params.childSurface)
@@ -1010,9 +1013,6 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (refs.length) s.appendRefs(refs)
   }
 
-  const [review, setReview] = useState<ReviewTarget>()
-  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
-  const deskCardsOk = summaryInline || (!canvasOn && !showReview && deskFits) // 概览里给不给两张 Desk 卡(见 TaskSummary 的 desk / humanDesk)
   const [expandedRun, setExpandedRun] = useState<string>()
   const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
   const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)

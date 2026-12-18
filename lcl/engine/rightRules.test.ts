@@ -159,7 +159,7 @@ describe('rightRules:判定(纯函数)', () => {
     expect(upgradeHead('det|files|outline', 'det|files|outline')).toBe(null)
     // 迁移那次只开新多出来的那一项:用户关掉的「文件」不补回来,前台不动
     const cur = [{ id: 'd', type: 'det', tagged: true, active: false }, { id: 'o', type: 'outline', tagged: true, active: true }]
-    const plan = upgradePlan(planRight({ group: [{ type: 'sum' }, ...DEFAULTS], pinned: [], spaceDefaults: DEFAULTS, current: cur, changed: false }), 'sum')
+    const plan = upgradePlan(planRight({ group: [{ type: 'sum', params: {} }, ...DEFAULTS], pinned: [], spaceDefaults: DEFAULTS, current: cur, changed: false }), 'sum')
     expect(plan.open.map((o) => o.type)).toEqual(['sum'])
     expect(plan.close).toEqual([])
     expect(plan.activate).toBe(null)
