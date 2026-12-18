@@ -89,8 +89,10 @@ async function main() {
     }
     const look = (mode) => win.evaluate((mode) => { const el = document.documentElement; el.dataset.mode = mode; el.classList.toggle('dark', mode === 'dark') }, mode)
     const card = (mid, sel) => win.locator(`#tocmsg-${mid} ${sel}`).first()
-    const textOf = (mid, sel) => card(mid, sel).innerText().catch(() => null)
-    const shoot = async (name, loc) => { await loc.scrollIntoViewIfNeeded().catch(() => {}); await sleep(250); const f = path.join(out, `${name}.png`); await loc.screenshot({ path: f }); shots.push(f) }
+    // 卡片滚到视口中间再读 / 拍:底部的输入框浮在消息上,贴边的卡会被它盖住;老消息在视口外不排版(innerText 为空)
+    const center = (loc) => loc.evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => {})
+    const textOf = async (mid, sel) => { await center(card(mid, sel)); await sleep(200); return card(mid, sel).innerText().catch(() => null) }
+    const shoot = async (name, loc) => { await center(loc); await win.mouse.move(2, 2); await sleep(300); const f = path.join(out, `${name}.png`); await loc.screenshot({ path: f }); shots.push(f) }
     await open()
 
     const e1 = await textOf('a1', '[data-event-card]')
@@ -125,7 +127,7 @@ async function main() {
     })
     r.check('E7 只改勾选的行:按 id 从日历补上标题 / 时间 / 日历色,显示已勾', !!e7 && e7.text.includes('Review the budget sheet') && e7.text.includes('10:00–11:00') && e7.checked && !!e7.dot, JSON.stringify(e7))
     const e8 = await textOf('a6', '[data-note-card]')
-    r.check('E8 笔记卡:名字 / 文件夹 / 开头几行纯文字', !!e8 && e8.includes('Weekly plan') && e8.includes('Projects') && e8.includes('Kickoff checklist for the launch') && e8.includes('Keep the scope small') && !e8.includes('tags:') && !e8.includes('<!--'), JSON.stringify(e8))
+    r.check('E8 笔记卡:名字 / 文件夹 / 开头几行纯文字', !!e8 && e8.includes('Weekly plan') && e8.includes('Projects') && e8.includes('Kickoff checklist for the launch') && e8.includes('Keep the scope small') && e8.split('Weekly plan').length === 2 && !e8.includes('tags:') && !e8.includes('<!--'), JSON.stringify(e8))
 
     // 截图:浅色 / 深色
     for (const mode of ['light', 'dark']) {
@@ -142,12 +144,14 @@ async function main() {
     await look('light')
 
     // E12 窄窗
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(390, 844)); await sleep(1200)
+    const minSize = await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; const m = w.getMinimumSize(); w.setMinimumSize(320, 480); w.setContentSize(390, 844); return m })
+    await sleep(1500)
     const e12 = await win.evaluate(() => [...document.querySelectorAll('[data-event-card], [data-note-card]')].filter((c) => c.getBoundingClientRect().width > 0)
       .map((c) => ({ over: c.scrollWidth - c.clientWidth, right: Math.round(c.getBoundingClientRect().right), vw: window.innerWidth })))
-    r.check('E12 窄窗 390:卡片不横向溢出', e12.length > 0 && e12.every((x) => x.over <= 1 && x.right <= x.vw), JSON.stringify(e12.slice(0, 4)))
-    if (e12.length) await shoot('narrow-light', card('a1', '[data-event-card]'))
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 920)); await sleep(1200)
+    r.check('E12 窄窗 390:卡片不横向溢出', e12.length > 0 && e12.every((x) => x.over <= 1 && x.right <= x.vw && x.vw <= 420), JSON.stringify(e12.slice(0, 4)))
+    await center(card('a4', '[data-event-card]')); await win.mouse.move(2, 2); await sleep(300)
+    { const f = path.join(out, 'narrow-light.png'); await win.screenshot({ path: f }); shots.push(f) }
+    await app.evaluate(({ BrowserWindow }, m) => { const w = BrowserWindow.getAllWindows()[0]; w.setContentSize(1440, 920); w.setMinimumSize(m[0], m[1]) }, minSize); await sleep(1200)
 
     // E9 在日历中查看
     await card('a1', '[data-event-open]').click()
@@ -174,7 +178,7 @@ async function main() {
 
     // 总览
     const html = `<html><body style="margin:0;padding:16px;background:#888;display:grid;grid-template-columns:repeat(2,560px);gap:12px;font:12px system-ui">${
-      shots.filter((f) => /-(light|dark)\.png$/.test(f)).map((f) => `<figure style="margin:0"><img src="file://${f}" style="width:560px;display:block;background:#fff"><figcaption style="color:#fff">${path.basename(f)}</figcaption></figure>`).join('')}</body></html>`
+      shots.filter((f) => /-(light|dark)\.png$/.test(f) && !/narrow/.test(f)).map((f) => `<figure style="margin:0"><img src="file://${f}" style="width:560px;display:block;background:#fff"><figcaption style="color:#fff">${path.basename(f)}</figcaption></figure>`).join('')}</body></html>`
     const ov = path.join(out, 'overview.html'); fs.writeFileSync(ov, html)
     await win.goto('file://' + ov); await sleep(800)
     await win.screenshot({ path: path.join(out, 'overview.png'), fullPage: true })

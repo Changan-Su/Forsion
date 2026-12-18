@@ -135,7 +135,8 @@ function EventCard({ spec }: { spec: EventCardSpec }) {
 function NoteCard({ spec }: { spec: NoteCardSpec }) {
   const { t } = useI18n()
   const host = useHost()
-  const lines = useMemo(() => notePreview(spec.content), [spec.content])
+  // A leading heading that only repeats the note name is not preview text.
+  const lines = useMemo(() => { const l = notePreview(spec.content, 4); return (l[0] === noteName(spec.path) ? l.slice(1) : l).slice(0, 3) }, [spec.content, spec.path])
   const canOpen = !!host?.notesOpenable()
   const folder = noteFolder(spec.path)
   const open = (): void => { host?.openNoteFromChat(spec.path) }
