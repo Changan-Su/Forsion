@@ -114,7 +114,7 @@
 }
 .home-spaces-pop header small { font-size: inherit; font-weight: 400; color: var(--text-faint); }
 .home-spaces-pop p { margin: 4px 4px 2px; color: var(--text-faint); font-size: var(--ui-font-meta, 12px); }
-.home-spaces-pop-grid { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.home-spaces-pop-grid { display: flex; flex-wrap: wrap; gap: 4px 6px; max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }
 
 /* 「更多操作」菜单里「在主页显示 Space」开着时的勾。 */
 .home-menu .home-menu-check { margin-inline-start: auto; color: var(--text-muted); }

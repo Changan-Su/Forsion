@@ -4,16 +4,17 @@
  * 显示开关和展开状态是本机偏好(homeSpacesPref.ts),不写 `.dashboard.md`。
  * 一行按宽度自适应,最多两行,多出的给「展开全部」;搜索框只筛这一节;「整理」= 打开收纳面板。
  */
-import { useLayoutEffect, useRef, useState } from 'react'
-import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, rectSortingStrategy } from '@dnd-kit/sortable'
 import { LayoutGrid, Search } from 'lucide-react'
 import { label, objectContextMenuHandler, useRibbonStore, useSpaceStore, type SpaceDefinition } from '@lcl/engine'
 import { isImeKeyEvent } from '@lcl/engine/ime'
+import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { launchSpace, spaceRef } from '../objects/space'
 import { registerMessages, useI18n } from '../i18n'
 import { shelfMove, shelfMoveIntoFolder, shelfTiles, type ShelfTile } from './homeShelf'
-import { SortableTile, TileVisual, dockCollision, moveOutItem, toggleSpaceOrganizer } from './SpaceOrganizer'
+import { SortableTile, TileVisual, moveOutItem, toggleSpaceOrganizer } from './SpaceOrganizer'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import './homeSpaces.css'
 
@@ -52,6 +53,12 @@ export function HomeSpaces({ account }: { account: string }) {
   const gridRef = useRef<HTMLDivElement>(null)
   // 只给指针拖:键盘在格子上按回车 / 空格要能直接打开,不能被键盘拖放接走
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
+  // 卸载后 PointerSensor 还会收到文档上的 pointerup 并带着旧 over 调 onDragEnd:卸载了就不再写 Ribbon(Codex 评审)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  // 夹子没了 / 这一节被关掉:弹层和它的 Esc 监听一起收掉,别等重新显示时又冒出来
+  const folderGone = !!openFolder && (!pref.show || !tiles.some((x) => x.id === openFolder.id && x.kind === 'folder'))
+  useEffect(() => { if (folderGone) setOpenFolder(null) }, [folderGone])
 
   const visible = pref.show && tiles.length > 0
   useLayoutEffect(() => {
@@ -60,6 +67,7 @@ export function HomeSpaces({ account }: { account: string }) {
     const measure = (): void => {
       const w = el.clientWidth
       setCols(w > 0 ? Math.max(1, Math.floor((w + GAP) / (TILE + GAP))) : 0)
+      setOpenFolder(null) // 宽度变了格子会换行,弹层坐标作废
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
@@ -78,7 +86,8 @@ export function HomeSpaces({ account }: { account: string }) {
     }
     const esc = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || isImeKeyEvent(e)) return
-      if ([...document.querySelectorAll('.ctx-menu')].some((x) => x.getClientRects().length)) return
+      // 上面又开了别的浮层(⌘K 等)或右键菜单:Esc 归它们
+      if ([...document.querySelectorAll('.dialog-overlay, .ctx-menu')].some((x) => x.getClientRects().length)) return
       e.stopPropagation()
       setOpenFolder(null)
     }
@@ -110,7 +119,8 @@ export function HomeSpaces({ account }: { account: string }) {
   const limit = cols * 2
   const overflow = !q && cols > 0 && list.length > limit
   const shown = overflow && !pref.expanded ? list.slice(0, limit) : list
-  const sorting = !q
+  // 独立窗(视图窗口)的 Ribbon 只在启动时读一次,在那里写会拿旧快照覆盖主窗的顺序和收纳夹:只看不改(Codex 评审)
+  const sorting = !q && !IS_VIEW_WINDOW
   const activeTile = drag ? tiles.find((x) => x.id === drag) : undefined
   const folder = openFolder ? tiles.find((x) => x.id === openFolder.id) : undefined
 
@@ -127,7 +137,7 @@ export function HomeSpaces({ account }: { account: string }) {
     const targetId = event.over ? String(event.over.id) : null
     setDrag(null)
     setOver(null)
-    if (!targetId || moved === targetId) return
+    if (!alive.current || !targetId || moved === targetId) return
     const target = tiles.find((x) => x.id === targetId)
     if (!moved.startsWith('folder:') && target?.kind === 'folder') shelfMoveIntoFolder(targetId, moved)
     else shelfMove(moved, targetId)
@@ -152,14 +162,18 @@ export function HomeSpaces({ account }: { account: string }) {
             }}
           />
         </label>
-        <button type="button" className="home-spaces-btn" onClick={() => toggleSpaceOrganizer()}>
-          <LayoutGrid size={13} />
-          {t('home.spaces.organize')}
-        </button>
+        {/* 收纳面板只挂在主窗(SpaceOrganizerHost),独立窗里不给入口 */}
+        {!IS_VIEW_WINDOW && (
+          <button type="button" className="home-spaces-btn" onClick={() => toggleSpaceOrganizer()}>
+            <LayoutGrid size={13} />
+            {t('home.spaces.organize')}
+          </button>
+        )}
       </header>
       <DndContext
         sensors={sensors}
-        collisionDetection={dockCollision}
+        // 只认指针真正落在哪一格:落在格子外 = 不动(收纳面板的 dockCollision 会回落到最近一格,这里会误写 Ribbon)
+        collisionDetection={pointerWithin}
         onDragStart={(event) => { setDrag(String(event.active.id)); setOpenFolder(null) }}
         onDragOver={(event) => setOver(event.over ? String(event.over.id) : null)}
         onDragCancel={() => { setDrag(null); setOver(null) }}
@@ -215,7 +229,7 @@ export function HomeSpaces({ account }: { account: string }) {
                     onContextMenu={(event) => objectContextMenuHandler(() => ({
                       refs: [spaceRef(member.id)],
                       place: { kind: 'home-folder', container: folder.id },
-                      placeSections: () => [{ items: [moveOutItem(`space:${member.id}`, () => setOpenFolder(null))] }],
+                      placeSections: () => (IS_VIEW_WINDOW ? [] : [{ items: [moveOutItem(`space:${member.id}`, () => setOpenFolder(null))] }]),
                     }))(event)}
                   >
                     <TileVisual tile={asTile(member)} />
