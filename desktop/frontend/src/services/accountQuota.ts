@@ -19,6 +19,8 @@ export interface AccountQuotaView {
   resetCards?: number
   /** 各卡型**持有**张数(2026-12 分档重置卡起;旧服务端没有 / null = 只显示 resetCards,不画分档行)。 */
   resetCardsByType?: Partial<Record<string, number>> | null
+  /** 当前会员档能用的卡型(server #295 起;null / 没有 = 不知道,从 resetCards 与 resetCardsByType 反推)。 */
+  resetCardUsableTypes?: string[] | null
   /** 额度用完后用积分继续(用户手动开,缺省关;2026-11-13 起服务端真按它扣积分,之前恒 false)。 */
   pointsAutoDeduct?: boolean
   /** 积分余额(2026-11-13 起随额度视图下发;旧服务端没有 = 不知道,别当 0)。 */
@@ -477,12 +479,15 @@ export interface ResetCardHolding {
  * 哪些卡型当前档用不了,不靠客户端读会员档(提醒条拿不到,读不到时服务端也是拒绝):服务端的 resetCards = 能用的张数,
  * 用不了的一定是档位最低的那几种分档卡,所以从低往高累加,恰好凑够「持有 − 能用」的那一段就是用不了的;凑不齐 = 推不出来,不画灰。
  */
-export function resetCardHoldings(quota: Pick<AccountQuotaView, 'resetCards' | 'resetCardsByType'> | null | undefined): ResetCardHolding[] | null {
+export function resetCardHoldings(quota: Pick<AccountQuotaView, 'resetCards' | 'resetCardsByType' | 'resetCardUsableTypes'> | null | undefined): ResetCardHolding[] | null {
   const byType = quota?.resetCardsByType
   if (!byType || typeof byType !== 'object') return null
   const held = RESET_CARD_TYPES
     .map((type) => ({ type, count: Math.max(0, Math.floor(Number(byType[type]) || 0)) }))
     .filter((row) => row.count > 0)
+  // 服务端直接给了能用的卡型(#295):以它为准,不再反推
+  const usableTypes = quota?.resetCardUsableTypes
+  if (Array.isArray(usableTypes)) return held.map((row) => ({ ...row, usable: row.type === 'reset_card' || usableTypes.includes(row.type) }))
   const total = held.reduce((sum, row) => sum + row.count, 0)
   const usableTotal = Number(quota?.resetCards)
   const unusable = Number.isFinite(usableTotal) ? total - Math.max(0, usableTotal) : NaN

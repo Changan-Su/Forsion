@@ -352,7 +352,7 @@ export const AccountCard: React.FC<{
       setMenu(null)
       if (r?.status === 200 && r.json?.success) {
         // 新服务端回包带 resetCardsByType(null = 读不到,清掉旧的分档行,别显示用卡前的张数);旧服务端不带 = 保持没有
-        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards, resetCardsByType: r.json.resetCardsByType })
+        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards, resetCardsByType: r.json.resetCardsByType, resetCardUsableTypes: r.json.resetCardUsableTypes })
         setQuota(next)
         publishAccountQuota(next)
         presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards, cardType: r.json.cardType })

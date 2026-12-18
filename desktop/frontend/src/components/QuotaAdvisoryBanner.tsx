@@ -283,7 +283,7 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
       const response = await window.tangu.accountUseResetCard('both', ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token), { resetCards: response.json.resetCards, resetCardsByType: response.json.resetCardsByType })
+        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token), { resetCards: response.json.resetCards, resetCardsByType: response.json.resetCardsByType, resetCardUsableTypes: response.json.resetCardUsableTypes })
         setQuota(next)
         publishAccountQuota(next)
         setCeremony({ scope: 'both', before: quota, after: next, remainingCards: response.json.resetCards, cardType: response.json.cardType })

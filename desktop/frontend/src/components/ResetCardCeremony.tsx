@@ -162,7 +162,7 @@ export function resetCardErrorKey(json: { error?: unknown } | null | undefined):
 }
 
 /** 「超级 ×1 · Max ×2」:只列张数 > 0 的卡型,当前档用不了的变灰并带说明。旧服务端(没有 resetCardsByType)不画。 */
-export function ResetCardHoldings({ quota, className }: { quota: Pick<AccountQuotaView, 'resetCards' | 'resetCardsByType'> | null | undefined; className?: string }) {
+export function ResetCardHoldings({ quota, className }: { quota: Pick<AccountQuotaView, 'resetCards' | 'resetCardsByType' | 'resetCardUsableTypes'> | null | undefined; className?: string }) {
   const { t } = useI18n()
   const rows = resetCardHoldings(quota)
   if (!rows?.length) return null

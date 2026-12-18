@@ -124,6 +124,12 @@ describe('resetCardHoldings', () => {
     expect(brief({ resetCards: 1, resetCardsByType: { reset_card: 1, reset_card_plus: 2, reset_card_pro: 1 } }))
       .toEqual(['reset_card:1:true', 'reset_card_plus:2:false', 'reset_card_pro:1:false'])
   })
+  it('trusts resetCardUsableTypes from the server over the count inference', () => {
+    expect(brief({ resetCards: 3, resetCardsByType: { reset_card_plus: 2, reset_card_max: 2 }, resetCardUsableTypes: ['reset_card', 'reset_card_max', 'reset_card_ultra'] }))
+      .toEqual(['reset_card_plus:2:false', 'reset_card_max:2:true'])
+    expect(brief({ resetCards: 2, resetCardsByType: { reset_card_plus: 1, reset_card_max: 2 }, resetCardUsableTypes: null }))
+      .toEqual(['reset_card_plus:1:false', 'reset_card_max:2:true'])
+  })
   it('does not guess when the counts cannot be split by tier', () => {
     expect(brief({ resetCards: 3, resetCardsByType: { reset_card_plus: 2, reset_card_max: 2 } }))
       .toEqual(['reset_card_plus:2:true', 'reset_card_max:2:true'].map((s) => s.replace(':true', ':null')))
