@@ -33,6 +33,8 @@ async function applyCombo(win, c) {
   }, [c.lang, c.mode])
   await win.reload({ waitUntil: 'domcontentloaded' })
   await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+  // 每次 reload 都有启动画面(#tangu-splash,盖满全窗):机器忙时 2s 后还没淡出,第一个右键会打在它上面、菜单不弹
+  await win.waitForSelector('#tangu-splash', { state: 'detached', timeout: 20_000 }).catch(() => {})
   await sleep(2000)
   return win.evaluate(() => document.documentElement.dataset.mode)
 }
