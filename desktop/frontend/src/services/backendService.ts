@@ -1058,7 +1058,7 @@ export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<s
     const path = `/agent/agents/${encodeURIComponent(slug)}/avatar`
     // 组织成员页:引擎不对账号开放头像接口,那边的 Agent 也没有自己上传的头像(上传同样不开放)。内置 Agent 用随包的那张,不发请求
     if (memberEngineRefuses(t, path)) {
-      const { BUILTIN_AVATARS } = await import('../../../../tangu-agent/src/agents/builtinAvatarData')
+      const { BUILTIN_AVATARS } = await import('../../../../tangu-agent/src/contracts/builtinAvatarData')
       const data = Object.hasOwn(BUILTIN_AVATARS, slug) ? BUILTIN_AVATARS[slug] : null
       if (!data) return null
       return URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/webp' }))

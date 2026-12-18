@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { BUILTIN_AVATARS as AVATARS } from './builtinAvatarData.js';
+import { BUILTIN_AVATARS as AVATARS } from '../contracts/builtinAvatarData.js';
 
 // Only byte-for-byte matches for the shipped JPEGs are eligible for a display upgrade.
 const LEGACY_JPEG_HASHES: Readonly<Record<string, string>> = {
