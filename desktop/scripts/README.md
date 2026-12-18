@@ -26,6 +26,26 @@ runCases({
 - `t.check(label, ok, detail)` records a result. A case that throws anything is a `FAIL`, and the remaining cases still run. Passing an unawaited Promise to `t.check`, or recording a result after the case has returned, also counts as a `FAIL`.
 - Each case's `PASS` / `FAIL` line ends with `[timing] <seconds>`. The summary line gives the run time and the time since the process started.
 
+### Web harness checks
+
+Some checks, such as `unified-page.check.cjs` and `unified-canvas.check.cjs`, run in Chromium against the web harness page (`harness.html`) instead of Electron. Use the same helper:
+
+```js
+const { chromium } = require('playwright-core')
+const { findChromium } = require('./lib/find-chromium.cjs')
+const URL = process.env.HARNESS_URL || 'http://localhost:5173/harness.html'
+
+runCases({
+  setup: () => chromium.launch({ executablePath: findChromium(), headless: true }),
+  fresh: async (browser) => { const page = await browser.newPage({ locale: 'zh-CN' }); await page.goto(`${URL}?upage`); return page },
+  cleanup: (page) => page.close(),
+  cases: { 'my-case': async (page, t) => { /* … */ } },
+  teardown: (browser) => browser?.close(),
+})
+```
+
+Run it through the harness wrapper, which starts vite when needed and passes unknown arguments through: `node scripts/e2e-editor.cjs --check=<name> --only <case>`. A new page per case gives a clean state, so `--attach` does not apply here. Attach only works for Electron checks.
+
 ## Run one case
 
 ```bash
