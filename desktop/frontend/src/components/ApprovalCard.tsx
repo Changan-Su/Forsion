@@ -73,6 +73,7 @@ registerMessages({
   // 只有发起任务的插件能批的卡:这里只给「拒绝」(引擎对批准回 403 APPROVAL_PLUGIN_ONLY)
   'approval.pluginOnly': { zh: '请在屏幕上的浮层里确认', en: 'Confirm in the overlay on your screen' },
   'approval.pluginOnlyNamed': { zh: '请在屏幕上「{plugin}」的浮层里确认', en: 'Confirm in the "{plugin}" overlay on your screen' },
+  'approval.consentLocalOnly': { zh: '只能在执行这个任务的电脑上同意', en: 'This can only be allowed on the computer running the task' },
 })
 
 /** 插件工具的主人显示名(manifest name / nameEn,按界面语言);名单里没有 → undefined(调用方退回插件 id)。 */
@@ -212,7 +213,7 @@ export const ApprovalCard: React.FC<{
           {diff && <div className="approval-diff"><DiffView text={diff} side={false} /></div>}
           {remote && !resolved && approveHere && <div className="approval-why" data-remote-readonly>{t('approval.remoteReadOnly')}</div>}
           {!resolved && pluginOnly && <div className="approval-why" data-plugin-only>{pluginLabel ? t('approval.pluginOnlyNamed', { plugin: pluginLabel }) : t('approval.pluginOnly')}</div>}
-          {!resolved && !approveHere && !pluginOnly && <div className="approval-why" data-local-only>{t('approval.localOnly')}</div>}
+          {!resolved && !approveHere && !pluginOnly && <div className="approval-why" data-local-only>{t(consent ? 'approval.consentLocalOnly' : 'approval.localOnly')}</div>}
         </>
       )}
       {!resolved && (

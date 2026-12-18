@@ -28,8 +28,8 @@ const consentCard = (): ApprovalRequest => ({
 let host: HTMLDivElement
 let root: Root
 const onDecide = vi.fn()
-async function render(req: ApprovalRequest): Promise<void> {
-  ;(window as any).tangu = {}
+async function render(req: ApprovalRequest, remote = false): Promise<void> {
+  ;(window as any).tangu = remote ? { unitPage: true, remoteCaller: true } : {}
   await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(ApprovalCard, { req, onDecide }) })))
 }
 const buttons = (): string[] => [...host.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim())
@@ -72,6 +72,12 @@ describe('ApprovalCard × plugin pre-authorization', () => {
     expect(buttons()).toEqual([zh('approval.approve'), zh('approval.reject')])
     expect(host.querySelector('.approval-preview')?.textContent).toBe(zh('approval.preview.pluginPreauthConsent', { plugin: '语音操控' }))
     expect(host.textContent).toContain(zh('approval.why.consent'))
+  })
+
+  it('consent card on a remote page: reject only, with the consent wording (not "protected configuration")', async () => {
+    await render(consentCard(), true)
+    expect(buttons()).toEqual([zh('approval.reject')])
+    expect(host.querySelector('[data-local-only]')?.textContent).toBe(zh('approval.consentLocalOnly'))
   })
 
   it('consent card falls back to the plugin id when the owner list has no name', async () => {
