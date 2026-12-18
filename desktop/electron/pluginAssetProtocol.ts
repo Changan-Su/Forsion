@@ -23,6 +23,7 @@ import { protocol } from 'electron'
 import { readSignedFileList } from './bundleSignature'
 import bundlesJson from './builtinBundles.json'
 import { normalizeAssetPath } from '../shared/pluginAssetPath'
+import { safeEntryPath } from '../shared/marketPackage'
 
 export const PLUGIN_ASSET_SCHEME = 'forsion-plugin'
 export const TEST_KEY_ENV = 'FORSION_TEST_PLUGIN_ASSET_KEY'
@@ -100,6 +101,21 @@ export async function pluginAssetInfo(id: string, version: string, dir: string, 
  *  卸载 / 换目录 / 被门禁拦下后下一轮清单里没有它,旧根随之作废。 */
 let roots = new Map<string, string>()
 export function setPluginAssetRoots(next: ReadonlyMap<string, string>): void { roots = new Map(next) }
+
+/**
+ * 装载时 manifest main 的越界校验(以前只在本地 zip 安装时校)。口径同手机 mobileRelOf:缺省 main.js;规范化后的相对路径
+ * (`./main.js` 照收),绝对路径 / 越出包根 → 拒;再核 realpath 不出插件目录(指向外面的符号链接拒)。
+ * 返回要读的真实路径;拒绝时抛 `PLUGIN_MAIN_OUTSIDE`(调用方当整个插件拒载并记一行);文件不存在照原样抛 ENOENT。
+ */
+export const PLUGIN_MAIN_OUTSIDE = 'plugin main is outside the plugin folder'
+export async function resolvePluginMain(pdir: string, main: unknown): Promise<string> {
+  const rel = main === undefined || main === null || main === '' ? 'main.js' : typeof main === 'string' ? safeEntryPath(main, '') : null
+  if (!rel) throw new Error(PLUGIN_MAIN_OUTSIDE)
+  const real = await fs.realpath(path.join(pdir, ...rel.split('/')))
+  const root = await fs.realpath(pdir)
+  if (!real.startsWith(root + path.sep)) throw new Error(PLUGIN_MAIN_OUTSIDE)
+  return real
+}
 
 export interface AssetResponse { status: number; body?: Uint8Array; type?: string }
 

@@ -51,8 +51,7 @@ import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
 import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
-import { pluginAssetInfo, setPluginAssetRoots, TEST_TRACE_ENV } from '../pluginAssetProtocol'
-import { safeEntryPath } from '../../shared/marketPackage'
+import { PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots, TEST_TRACE_ENV } from '../pluginAssetProtocol'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import { writePrivateJson } from '../configWrite'
@@ -1001,16 +1000,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         let code = ''
         let assets: { base: string; files: string[] } | null = null
         if (!blocked) {
-          // m.main 装载时也校越界(以前只在本地 zip 安装时校):不许绝对路径 / .. / 符号链接带出插件目录
-          const entry = m.main || 'main.js'
-          if (typeof entry !== 'string' || safeEntryPath(entry, '') !== entry) throw new Error(`invalid main for ${id}`)
+          // m.main 装载时也校越界(以前只在本地 zip 安装时校):绝对路径 / .. / 指向外面的符号链接 → 整个插件拒载
           try {
-            const file = path.join(pdir, entry)
-            const real = await fs.realpath(file)
-            const root = await fs.realpath(pdir)
-            if (!real.startsWith(root + path.sep)) throw new Error(`main escapes plugin dir for ${id}`)
-            code = await fs.readFile(real, 'utf8')
+            code = await fs.readFile(await resolvePluginMain(pdir, m.main), 'utf8')
           } catch (err) {
+            if ((err as Error)?.message === PLUGIN_MAIN_OUTSIDE) console.warn(`[amadeus] 插件 "${e.name}" 的 main 指到插件目录外,拒载`)
             if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
           }
           // 包内资产根(只给官方签名的包;只验 SIGNATURE 本身,不读分块)

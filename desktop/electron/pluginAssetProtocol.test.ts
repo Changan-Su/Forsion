@@ -6,7 +6,7 @@ import { signDir, testKeyPair } from './bundleSignature.testutil'
 import { pluginAssetUrl } from '../shared/pluginAssetPath'
 
 vi.mock('electron', () => ({ protocol: { handle: vi.fn() } }))
-const { servePluginAsset, pluginAssetInfo, trustedKeysFor, TEST_KEY_ENV, mimeOf } = await import('./pluginAssetProtocol')
+const { servePluginAsset, pluginAssetInfo, trustedKeysFor, TEST_KEY_ENV, mimeOf, resolvePluginMain, PLUGIN_MAIN_OUTSIDE } = await import('./pluginAssetProtocol')
 
 const ID = 'asset-fixture'
 const key = testKeyPair()
@@ -145,5 +145,24 @@ describe('pluginAssetInfo / pluginAssetUrl', () => {
     expect(pluginAssetUrl(undefined, 'dist/chunk.js')).toBeNull()
     expect(pluginAssetUrl({}, 'dist/chunk.js')).toBeNull()
     expect(pluginAssetUrl(src, 42 as unknown as string)).toBeNull()
+  })
+})
+
+describe('resolvePluginMain:装载时 main 的越界校验', () => {
+  it('缺省 / main.js / ./main.js / dist/main.js 照收', async () => {
+    await write('dist/main.js', '//')
+    const real = await fs.realpath(dir)
+    expect(await resolvePluginMain(dir, undefined)).toBe(path.join(real, 'main.js'))
+    expect(await resolvePluginMain(dir, './main.js')).toBe(path.join(real, 'main.js'))
+    expect(await resolvePluginMain(dir, 'dist/main.js')).toBe(path.join(real, 'dist/main.js'))
+  })
+  it('../ / 绝对路径 / 指向外面的符号链接 → 拒;不存在 → ENOENT 原样抛', async () => {
+    await fs.writeFile(path.join(root, 'evil.js'), '//')
+    await expect(resolvePluginMain(dir, '../evil.js')).rejects.toThrow(PLUGIN_MAIN_OUTSIDE)
+    await expect(resolvePluginMain(dir, path.join(root, 'evil.js'))).rejects.toThrow(PLUGIN_MAIN_OUTSIDE)
+    await expect(resolvePluginMain(dir, 42)).rejects.toThrow(PLUGIN_MAIN_OUTSIDE)
+    await fs.symlink(path.join(root, 'evil.js'), path.join(dir, 'link.js'))
+    await expect(resolvePluginMain(dir, 'link.js')).rejects.toThrow(PLUGIN_MAIN_OUTSIDE)
+    await expect(resolvePluginMain(dir, 'gone.js')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
