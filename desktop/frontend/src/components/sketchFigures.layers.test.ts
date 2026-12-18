@@ -6,7 +6,11 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest'
 import { runInNewContext } from 'node:vm'
-import figures from './sketchFigures.js?raw'
+import rawFigures from './sketchFigures.js?raw'
+import { FS_LAYERS_ISSUE_SCRIPT } from './sketchWrapper'
+
+// 与卡片 iframe 一样:先注入唯一一份校验 fsLayersIssue(contracts/intelligentUiLayers.ts),再跑 sketchFigures.js
+const figures = `${FS_LAYERS_ISSUE_SCRIPT}\n${rawFigures}`
 
 type LayersClass = { valid(d: unknown): boolean; colsFor(width: number, count: number): number }
 

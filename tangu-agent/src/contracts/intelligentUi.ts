@@ -2,7 +2,8 @@
  * No HTML, styles, network actions or arbitrary component names. v1 has no expressions; v2 adds
  * state, derived values and expressions over a fixed function list (intelligentUiExpr.ts). */
 import { validAppCardId } from './intelligentCards.js'
-import { UI_DATA_CAPABILITY, UI_INPUTS_CAPABILITY, UI_V2_BLOCKS, uiCatalogKinds, uiV2Blocks } from './intelligentUiCatalog.js'
+import { UI_DATA_CAPABILITY, UI_INPUTS_CAPABILITY, UI_LAYERS_CAPABILITY, UI_V2_BLOCKS, uiCatalogKinds, uiV2Blocks } from './intelligentUiCatalog.js'
+import { layersColumns, layersFigureIssue, type UILayersColumn } from './intelligentUiLayers.js'
 import { compileExpr, documentScope, EXPR_LIMITS, interpolationSources, reservedUIName, UI_NAME, UI_RECORDS, uiValueIssue, type ExprScope, type UIValue } from './intelligentUiExpr.js'
 export type { UIValue } from './intelligentUiExpr.js'
 export type UICondition = { input: string; equals: string | number } | { expr: string }
@@ -46,6 +47,8 @@ export type UIBlock = BlockBase & (
   /** #1088, read with `data: true`. data: an expression giving [{label,value}], or those rows written out. */
   | { kind: 'chart'; chart: 'bar' | 'line'; data: string | UIChartRow[]; unit?: string; basis: UIDataBasis; sourceIds?: string[] }
   | { kind: 'timeline'; items: { id: string; label: string; at: string; detail?: string }[] }
+  /** Read with `layers: true` (intelligent-ui-layers.v1). The block title is the figure title; rules in intelligentUiLayers.ts. */
+  | { kind: 'layers'; caption?: string; columns: UILayersColumn[] }
   | { kind: 'actions'; items: UIAction[] }
 )
 /** model = send a follow-up now (continue-conversation); compose = put the prompt in the user's message box to edit first;
@@ -156,9 +159,9 @@ function usesVersion2(d: Record<string, unknown>, data = false): boolean {
       || (b.kind === 'checklist' && typeof a?.label === 'string' && a.label.includes('{{'))))))
 }
 /** actions: also read compose and command actions (see UIAction). data: also read charts, timelines and slider
- *  inputs. inputs: multi-select, short forms and source call references (#1088). Each option requires
- *  its own renderer capability. Use readUIDocument / readUIDraft for history and streaming. */
-export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean; inputs?: boolean; widget?: boolean } = {}): UIDocument {
+ *  inputs. inputs: multi-select, short forms and source call references (#1088). layers: layered structure figures.
+ *  Each option requires its own renderer capability. Use readUIDocument / readUIDraft for history and streaming. */
+export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean; inputs?: boolean; layers?: boolean; widget?: boolean } = {}): UIDocument {
   if (uiDocumentTooLarge(JSON.stringify(raw) || '')) fail('document', 'too large')
   const d = obj(raw, 'document')
   const maxVersion = options.maxVersion ?? UI_VERSION
@@ -270,7 +273,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   }
   for (const r of resources) if (r.kind === 'image' && r.sourceId) resourceRef(r.sourceId, `${r.id}.sourceId`, 'source')
   for (const i of inputs) if (i.kind === 'choice') for (const o of i.options) if (o.imageId) resourceRef(o.imageId, `${i.id}.${o.id}.imageId`, 'image')
-  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1, [...(options.data ? [UI_DATA_CAPABILITY] : []), ...(allowInputs ? [UI_INPUTS_CAPABILITY] : [])])
+  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1, [...(options.data ? [UI_DATA_CAPABILITY] : []), ...(allowInputs ? [UI_INPUTS_CAPABILITY] : []), ...(options.layers ? [UI_LAYERS_CAPABILITY] : [])])
   const unknownBlock = (p: string, kind: unknown): never => fail(p, `unknown block kind ${JSON.stringify(kind)} — use ${blockKinds.join(', ')}`)
   const parsed = unique(list(d.blocks, 'blocks', 40, (v, p): UIBlock => {
     const o = obj(v, p), common: BlockBase = { id: id(o.id, `${p}.id`), ...(o.title === undefined ? {} : { title: str(o.title, `${p}.title`, 200) }), when: condition(o.when, `${p}.when`) }
@@ -322,6 +325,13 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         const a = obj(v, q)
         return { id: id(a.id, `${q}.id`), label: str(a.label, `${q}.label`, 200), at: str(a.at, `${q}.at`, 60), ...(a.detail === undefined ? {} : { detail: str(a.detail, `${q}.detail`, 600) }) }
       }), `${p}.items`) }
+      case 'layers': {
+        // The same JSON as <fs-layers>: one rule set (layersFigureIssue), checked on the figure's own fields only.
+        const figure = { ...(o.title === undefined ? {} : { title: o.title }), ...(o.caption === undefined ? {} : { caption: o.caption }), columns: o.columns }
+        const issue = layersFigureIssue(figure)
+        if (issue) fail(p, issue)
+        return { ...common, kind: 'layers', ...(o.caption === undefined ? {} : { caption: o.caption as string }), columns: layersColumns(o.columns as unknown[]) }
+      }
       case 'form': {
         if (options.widget) fail(p, 'short forms cannot be saved as widgets because widget answers are not sent to the chat. Call intelligent_ui without widget')
         if (common.when) fail(p, 'form must remain visible (no when)')
@@ -412,7 +422,8 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
 
 /** All readers, including the incremental parser, prefer the newest supported rules. Older cards
  * may have extra properties (e.g. a non-slider control) ignored by the reader that drew them. */
-export const UI_READ_MODES = [{ data: true, inputs: true }, { data: true }, { inputs: true }, {}] as const
+// layers is in every mode: renderers always draw it, and a document without a layers block parses exactly as before.
+export const UI_READ_MODES = [{ data: true, inputs: true, layers: true }, { data: true, layers: true }, { inputs: true, layers: true }, { layers: true }] as const
 const ACTION_READ_MODES = [...UI_READ_MODES.filter(m => !('inputs' in m)), ...UI_READ_MODES.filter(m => 'inputs' in m)]
 export function readUIDocument(raw: unknown, purpose: 'render' | 'actionIdentity' = 'render'): UIDocument {
   let firstError: unknown
@@ -435,7 +446,7 @@ export function readUIDraft(text: string): UIDocument | undefined {
 
 /** Parse only complete JSON properties and complete array members. No repairs of model tokens.
  * The metadata must precede blocks. A truncated/invalid block cannot make later blocks interactive. */
-export function parseUIDraft(text: string, options: { actions?: boolean; data?: boolean; inputs?: boolean } = {}): UIDocument | undefined {
+export function parseUIDraft(text: string, options: { actions?: boolean; data?: boolean; inputs?: boolean; layers?: boolean } = {}): UIDocument | undefined {
   if (uiDocumentTooLarge(text)) return undefined
   let quoted = false, escaped = false, depth = 0, arrayStart = -1
   const ends: number[] = []

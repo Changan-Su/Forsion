@@ -10,6 +10,10 @@
  *  them (validateUIDocument `data: true`) and adds the data section to the prompt. */
 export const UI_DATA_CAPABILITY = 'intelligent-ui-data.v1'
 export const UI_INPUTS_CAPABILITY = 'intelligent-ui-inputs.v1'
+/** Native layered structure figures (the `layers` block, same JSON as the HTML card's <fs-layers>). Taught only where the
+ *  run has no HTML cards (the phone app); desktop and web keep drawing them with <fs-layers>. Clients list it last:
+ *  an engine that keeps only the first 16 capabilities then drops this one, not an older one. */
+export const UI_LAYERS_CAPABILITY = 'intelligent-ui-layers.v1'
 
 export type UICatalogSlot = 'input' | 'resource' | 'block' | 'action'
 /** What a client must announce before a model may use the component. version 2 = intelligent-ui.v2; appCards = the run
@@ -146,6 +150,12 @@ export const UI_CATALOG: readonly UICatalogEntry[] = [
     avoid: 'Steps the user ticks off (checklist) or an unordered list (prose).',
     host: 'Ordered list semantics, markers and wrapping.',
     example: { blocks: [{ id: 'tl', kind: 'timeline', items: [{ id: 'a', label: 'Start', at: 'Week 1' }, { id: 'b', label: 'Review', at: 'Week 2' }] }] } },
+  { slot: 'block', kind: 'layers', gate: { version: 1, capability: UI_LAYERS_CAPABILITY },
+    contract: 'caption?:string,columns:[{label,badge?:string,layers:[Layer],notes?:string[]}] (1-6 columns side by side; the block title is the figure title). Layer, top to bottom, 1-6 per column: a box {label,detail?:string,tone?,items?:(string|{label,tone?})[]} (max 6 items, drawn as boxes inside the box) or a row {row:[{label,tone?}]} (2-5 boxes side by side, nothing else). tone:"strong" (the key layer) or "warn". badge: max 6 characters. notes: max 4, shown at the foot of the column. Whole block max 4 KB',
+    use: 'A layered structure: several approaches side by side, each with its own stack of layers; one architecture drawn top to bottom; boxes nested in a box; the key layer stressed; a short note under each column.',
+    avoid: 'Loops, decision branches or arbitrary arrows (not drawable: use a Markdown list); options compared only by their points (comparison).',
+    host: 'Column layout by width (two columns at most on a phone), connectors between layers, tone shading, figure semantics.',
+    example: { blocks: [{ id: 'ly', kind: 'layers', title: 'Plugin layers', columns: [{ label: 'Host', badge: 'Now', layers: [{ label: 'App', tone: 'strong', items: ['Views'] }, { row: [{ label: 'A' }, { label: 'B' }] }], notes: ['Ships today'] }] }] } },
 
   { slot: 'block', kind: 'form', gate: { version: 1, capability: UI_INPUTS_CAPABILITY },
     contract: 'fields:[{id,label,required?:boolean,kind:"text"|"number"|"choice"|"date",...}] (1-6 fields). Single-line text: maxLength?:1-500. Number: min?,max?,step? (step from min or 0). Choice: options:[{id,label}] (one pick). Date: YYYY-MM-DD.',

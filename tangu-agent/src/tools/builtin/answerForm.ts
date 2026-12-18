@@ -14,6 +14,8 @@ export interface AnswerTurn {
   computed: boolean
   data: boolean
   html: boolean
+  /** intelligent-ui-layers.v1; only read where html is false. */
+  layers?: boolean
   uiState?: readonly UIStateSeen[]
   history?: readonly ChatMessage[]
 }
@@ -70,7 +72,7 @@ function matchesPreviousCard(history: readonly ChatMessage[], state: readonly UI
 }
 
 function mainSignal(t: AnswerTurn) {
-  return sketchTurnSignalFor(t.message, t.visuals, t.nativeUi, t.computed, t.html, t.data)
+  return sketchTurnSignalFor(t.message, t.visuals, t.nativeUi, t.computed, t.html, t.data, t.layers)
 }
 
 export function answerFormFor(t: AnswerTurn, main: SketchTurnSignal | null = mainSignal(t) ?? null): AnswerForm {
