@@ -198,7 +198,7 @@ function rowFromLegacyUnit(raw: unknown): DirectoryRow | null {
     icon: typeof u.icon === 'string' && u.icon ? u.icon.slice(0, 8) : null,
     platform: typeof u.platform === 'string' ? u.platform : null,
     group: null, role: 'owner', roleLabel: null, access: 'write',
-    status: u.online === true ? 'online' : u.sleeping === true ? 'asleep' : 'offline',
+    status: u.sleeping === true ? 'asleep' : u.online === true ? 'online' : 'offline',
     enter: [{ via: 'device' }],
     device,
   }
@@ -215,7 +215,8 @@ function rowFromShared(u: SharedUnit): DirectoryRow {
     group: s.group, role: roleFromLabel(s.roleLabel), roleLabel: s.roleLabel,
     // The older reply cannot tell frozen from not-enabled: a row with no way in is not writable, no reason given.
     access: enter.length ? 'write' : null,
-    status: u.online ? 'online' : u.sleeping ? 'asleep' : 'offline',
+    // The older reply marks a sleeping Unit online and sleeping at once.
+    status: u.sleeping ? 'asleep' : u.online ? 'online' : 'offline',
     enter,
   }
 }
@@ -414,7 +415,8 @@ export function deviceUnitInfo(r: DirectoryRow): UnitInfo {
   const d = r.device ?? {}
   return {
     id: r.id, name: r.name, platform: r.platform, icon: r.icon,
-    online: r.status === 'online',
+    // Asleep keeps the older shape: online and sleeping (entering wakes it).
+    online: r.status === 'online' || r.status === 'asleep',
     ...(r.status === 'asleep' ? { sleeping: true } : {}),
     ...(d.lastSeenAt !== undefined ? { lastSeenAt: d.lastSeenAt } : {}),
     ...(d.lanUrl !== undefined ? { lanUrl: d.lanUrl } : {}),
@@ -433,7 +435,7 @@ export function orgSharedUnit(r: DirectoryRow): SharedUnit | null {
   const ws = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'workspace' }> => e.via === 'workspace')
   const frame = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'frame' }> => e.via === 'frame')
   const space = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'space' }> => e.via === 'space')
-  const base: UnitInfo = { id: r.id, name: r.name, platform: r.platform, icon: r.icon, online: r.status === 'online', ...(r.status === 'asleep' ? { sleeping: true } : {}) }
+  const base: UnitInfo = { id: r.id, name: r.name, platform: r.platform, icon: r.icon, online: r.status === 'online' || r.status === 'asleep', ...(r.status === 'asleep' ? { sleeping: true } : {}) }
   const roleLabel = r.roleLabel ?? { zh: r.role, en: r.role }
   const common = { group: r.group, roleLabel, ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.status === 'unknown' ? { statusUnknown: true } : {}) }
   if (ws) return { ...base, shared: { ...common, enter: 'none', workspacePath: ws.path } }

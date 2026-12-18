@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  clearDirectoryCaches, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
+  clearDirectoryCaches, deviceUnitInfo, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
   readDirectoryCache, readUnitDirectory, writeDirectoryCache, type UnitDirectory,
 } from './unitDirectory'
 
@@ -146,6 +146,13 @@ describe('directoryFromLegacy', () => {
     expect(d.sources).toEqual({ devices: 'ok', orgs: 'ok', public: 'unavailable', personal: 'absent' })
     expect(d.rows[0]).toMatchObject({ id: DEV, kind: 'device', role: 'owner', status: 'asleep', enter: [{ via: 'device' }] })
     expect(d.rows[1]).toMatchObject({ id: ORG, kind: 'org-island', role: 'admin', enter: [{ via: 'workspace' }] })
+  })
+
+  it('older reply marks a sleeping Unit online and sleeping: read as asleep, handed back the same way', () => {
+    const d = directoryFromLegacy({ unitsJson: { units: [{ ...units[0], online: true }], shared: [{ ...shared[0], sleeping: true }] } })
+    expect(d.rows.map((r) => r.status)).toEqual(['asleep', 'asleep'])
+    expect(deviceUnitInfo(d.rows[0])).toMatchObject({ online: true, sleeping: true })
+    expect(orgSharedUnit(d.rows[1])).toMatchObject({ online: true, sleeping: true })
   })
 
   it('no shared key = absent; shared not an array = unavailable; unknown role label = member', () => {
