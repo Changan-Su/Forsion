@@ -622,13 +622,14 @@ async function run(app, win, stub) {
   await win.locator('.mode-pill-btn').click()
   await win.waitForSelector('.composer-menu--mode', { state: 'detached' }).catch(() => {})
   // 7a 更窄(compact):药丸收成两颗图标(模式图标 + 审批小图标),字先收
-  const sashC = await dragViewTo(340, 380)
+  // 左侧栏有最大宽,View 收不到 380 以下(实测停在 ≈454);要钉的是进了 compact(≤480),所以目标区间取 340–479
+  const sashC = await dragViewTo(340, 470)
   const narrowPill = await win.evaluate(`(() => {
     const b = document.querySelector('.mode-pill-btn')
     const vis = (e) => !!e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none'
     return { label: vis(b.querySelector('.t2c-pill-label')), mini: vis(b.querySelector('[data-approval-mini]')), icon: vis(b.querySelector(':scope > svg')), w: Math.round(b.getBoundingClientRect().width), compact: !!b.closest('.t2c-row[data-compact]') }
   })()`)
-  check('7a 窄 View(compact):模式药丸只剩模式图标和审批小图标两颗,字收掉', sashC != null && sashC >= 340 && sashC <= 380 && narrowPill.compact && !narrowPill.label && narrowPill.mini && narrowPill.icon, JSON.stringify({ sashC, ...narrowPill }))
+  check('7a 窄 View(compact):模式药丸只剩模式图标和审批小图标两颗,字收掉', sashC != null && sashC >= 340 && sashC <= 479 && narrowPill.compact && !narrowPill.label && narrowPill.mini && narrowPill.icon, JSON.stringify({ sashC, ...narrowPill }))
   shots.pillNarrow = path.join(os.tmpdir(), `forsion-teamdesk-pill-narrow-${process.pid}.png`)
   await win.screenshot({ path: shots.pillNarrow })
   // 7c compact 下「审批」点开 = 面板内联在菜单里,顶上「返回」,Esc 回到「审批」行
@@ -643,7 +644,7 @@ async function run(app, win, stub) {
   await win.keyboard.press('Escape')
   await sleep(200)
   const escBack = await win.evaluate(`({ row: document.activeElement?.hasAttribute('data-approval-row') || false, pane: document.querySelectorAll('.cm-sub[data-pane="approval"]').length, menu: document.querySelectorAll('.composer-menu--mode').length })`)
-  check('7c compact:点「审批」面板内联在菜单里;Esc 回到「审批」行、菜单还在', sashC != null && sashC >= 340 && sashC <= 380 && inlineInMenu && escBack.row && escBack.pane === 0 && escBack.menu === 1, JSON.stringify({ inl, escBack }))
+  check('7c compact:点「审批」面板内联在菜单里;Esc 回到「审批」行、菜单还在', sashC != null && sashC >= 340 && sashC <= 479 && inlineInMenu && escBack.row && escBack.pane === 0 && escBack.menu === 1, JSON.stringify({ inl, escBack }))
   return shots
 }
 
