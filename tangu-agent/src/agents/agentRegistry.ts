@@ -362,19 +362,17 @@ export async function parseAgentFolder(slug: string, dir: string): Promise<Norma
   const tomlRaw = await fs.readFile(path.join(dir, 'config.toml'), 'utf-8').catch(() => '');
   const soul = await fs.readFile(path.join(dir, 'SOUL.md'), 'utf-8').catch(() => '');
   const def = parseAgentConfig(slug, tomlRaw, soul);
-  // Muse shipped without a photo or a removal marker. Only supply a
-  // read-time default for a pristine local scaffold. A later save (including
-  // removing a photo) rewrites config after the original SOUL was created.
-  if (slug === MUSE_AGENT_SLUG && !def.avatar && def.createdAt && soul === MUSE_AGENT_PRESET.soul &&
-      tomlRaw === serializeAgentConfig({ ...builtinAgentDef(slug)!, createdAt: def.createdAt, avatar: undefined })) {
+  // Muse shipped without a photo, so a system Muse with no avatar setting
+  // shows the built-in one at read time (nothing is written). Only the removal
+  // marker opts out. Don't tie this to the config being untouched: engine
+  // migrations, preset upgrades, sync and any settings save rewrite config.toml,
+  // and that used to leave almost every upgraded install without a photo.
+  // Uploads and removals from before Muse had a photo left no trace; showing
+  // the default to those few is cosmetic, and removing it again sets the marker.
+  if (slug === MUSE_AGENT_SLUG && !def.avatar && tomlRaw && def.createdBy === 'system') {
     try {
-      const config = await fs.lstat(path.join(dir, 'config.toml'), { bigint: true });
-      const original = await fs.lstat(path.join(dir, 'SOUL.md'), { bigint: true });
-      if (config.isFile() && original.isFile() && config.mtimeNs < original.birthtimeNs &&
-          (await readBuiltinBaseline(dir)).state === 'ok' && !(await fs.readdir(dir)).includes('.avatar-removed')) {
-        def.avatar = BUILTIN_AVATAR_FILENAME;
-      }
-    } catch { /* Unknown provenance: keep the blank setting. */ }
+      if (!(await fs.readdir(dir)).includes('.avatar-removed')) def.avatar = BUILTIN_AVATAR_FILENAME;
+    } catch { /* Unreadable folder: keep the blank setting. */ }
   }
   return def;
 }
