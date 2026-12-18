@@ -1563,9 +1563,13 @@ export async function gateToolCall(
   // Plugin task pre-authorization: only replaces a plain mode ask for the owner plugin's own 'command' tool.
   // Everything that rejects or forces an ask has already been decided above.
   const plainModeAsk = !escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !mustAsk && !browserCard;
-  if (plainModeAsk && !editedOnCard) {
+  // A must-confirm call of the owner (no other reason to ask) also brings the run's one consent card forward:
+  // without it a task whose first steps all need confirmation would only see the consent card much later.
+  // Consent never approves it: the same call is gated again and confirmRequired is judged with the new state.
+  const confirmOnlyAsk = mustAsk && !escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !browserCard;
+  if ((plainModeAsk || confirmOnlyAsk) && !editedOnCard) {
     const verdict = pluginPreauthVerdict(runId, call, scope || undefined, ctx, mode, cap, signal);
-    if (verdict === 'approve' && scope) {
+    if (verdict === 'approve' && scope && plainModeAsk) {
       // Checked again right before the tool starts (remote taint / revocation can land in between).
       const held = scope;
       const preauthHolds = (): boolean => preauthStillHolds(runId, held, ctx);
@@ -1577,7 +1581,8 @@ export async function gateToolCall(
     }
     if (verdict !== 'no' && verdict !== 'approve') {
       // First use in this run: one consent card (shared by parallel calls). Once it settles, this call goes through
-      // the gate again: consent given → skipped; declined / stopped / superseded → the normal per-call card.
+      // the gate again: consent given → skipped (or its confirm card when confirmRequired still asks);
+      // declined / stopped / superseded → the normal per-call card.
       // Tray runs park like any other card (same pattern as the edited-on-card re-gate below).
       const parkedWait = !!ctx.park || !!ctx.parkedWait;
       const decided = verdict.consent.then(() => gateToolCall(runId, call, { ...ctx, park: false, parkedWait }, signal));

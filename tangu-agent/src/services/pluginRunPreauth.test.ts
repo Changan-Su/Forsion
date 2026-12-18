@@ -52,6 +52,8 @@ const DEMO_TOOLS = [
   tool('demo_weird', { approval: 'command', confirmRequired: () => 42 }),
   tool('demo_edit', { approval: 'edit' }),
   tool('demo_scoped', { approval: 'command', confirmRequired: scoped }),
+  // Asks only outside the owner's consented task (lifted by pre-authorization).
+  tool('demo_inverse', { approval: 'command', confirmRequired: (args: any, info: any) => (!info?.preauthorized && args?.risky ? 'Outside my task' : null) }),
   tool('demo_plain', { approval: 'command' }), // no confirmRequired → never pre-authorized
   tool('demo_baddecl', { approval: 'command', confirmRequired: 'yes' }), // not a function → asks, never pre-authorized
   { ...tool('demo_later', { approval: 'command' }), deferred: true, execute: () => { executed.push('demo_later'); return 'ok'; } },
@@ -343,8 +345,6 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
   });
 
   it.each<[string, () => void]>([
-    ['no consent yet', () => {}],
-    ['consent revoked', () => { recordPreauthConsent('u1', 'demo'); revokePreauthConsent('u1', 'demo'); }],
     ['consent record unreadable', () => { writeFileSync(consentFile, 'not json'); }],
     ['full-auto mode', () => { recordPreauthConsent('u1', 'demo'); }],
   ])('main loop of a run that asked for pre-authorization, %s: the risky card is still plugin-only', async (label, setup) => {
@@ -453,6 +453,102 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
     await expect(gateToolCall('r-un', call('demo_click', { risky: true }), ctx({ unattended: true }))).resolves.toMatchObject({ action: 'reject', rejectReason: expect.stringMatching(/unattended/) });
     await expect(gateToolCall('r-re', call('demo_click', { risky: true }), ctx({ remote: { via: 'tunnel' } as any }))).resolves.toMatchObject({ action: 'reject', rejectReason: expect.stringMatching(/remote session/) });
     clearRunPreauth('r-un'); clearRunPreauth('r-re');
+  });
+});
+
+describe('the consent card comes before the first must-confirm card of the run', () => {
+  /** Gate a risky owner call with no consent yet; returns the consent card, the pending decision and the run id. */
+  async function consentFirst(runId: string, c: ToolCall = call('demo_click', { risky: true })) {
+    register(runId);
+    const first = await asks(runId, c, ctx());
+    expect(first.card.reason).toMatchObject({ kind: 'consent' });
+    expect(first.card.localOnly).toBe(true);
+    expect(() => resolvePluginApproval(first.card.approvalId, runId, 'demo', 'approve')).toThrow(/cannot be approved/);
+    return first;
+  }
+
+  it.each<[string, () => void]>([
+    ['no consent yet', () => {}],
+    ['consent revoked before the run', () => { recordPreauthConsent('u1', 'demo'); revokePreauthConsent('u1', 'demo'); }],
+  ])('first step is a must-confirm call, %s: the consent card is shown first', async (_label, setup) => {
+    setup();
+    const { card, p } = await consentFirst('r-cf-first');
+    expect(requests('r-cf-first')).toHaveLength(1);
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-cf-first');
+    await tick(); await tick();
+    for (const c of requests('r-cf-first').slice(1)) resolveApproval(c.approvalId, { action: 'reject' }, 'r-cf-first');
+    await p;
+    clearRunPreauth('r-cf-first');
+  });
+
+  it('consent given: the same call still gets its plugin-only confirm card, the next plain call runs without one', async () => {
+    const { card, p } = await consentFirst('r-cf-yes');
+    expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-cf-yes')).toBe(true);
+    await tick(); await tick();
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    const confirm = requests('r-cf-yes')[1];
+    expect(confirm.reason).toEqual({ kind: 'confirm', mode: 'auto-edit', detail: 'Sends a message to someone' });
+    expect(confirm.pluginOnly).toBe(true);
+    expect(resolveApproval(confirm.approvalId, { action: 'approve' }, 'r-cf-yes')).toBe(false);
+    expect(resolvePluginApproval(confirm.approvalId, 'r-cf-yes', 'demo', 'approve')).toBe(true);
+    await expect(p).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    expectPreauthorized(await gateToolCall('r-cf-yes', call('demo_click', {}, 'c2'), ctx()));
+    expect(requests('r-cf-yes')).toHaveLength(2);
+    clearRunPreauth('r-cf-yes');
+  });
+
+  it('consent given: a call whose check only asks outside pre-authorization runs without a confirm card', async () => {
+    seenCalls.length = 0;
+    const { card, p } = await consentFirst('r-cf-lift', call('demo_inverse', { risky: true }));
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-cf-lift');
+    expectPreauthorized(await p);
+    expect(requests('r-cf-lift')).toHaveLength(1);
+    clearRunPreauth('r-cf-lift');
+  });
+
+  it('consent declined: the confirm card follows, and the run never shows a second consent card', async () => {
+    const { card, p } = await consentFirst('r-cf-no');
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-cf-no');
+    await tick(); await tick();
+    const confirm = requests('r-cf-no')[1];
+    expect(confirm.reason).toMatchObject({ kind: 'confirm', detail: 'Sends a message to someone' });
+    expect(confirm.pluginOnly).toBe(true);
+    resolvePluginApproval(confirm.approvalId, 'r-cf-no', 'demo', 'approve');
+    await expect(p).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    // Next must-confirm call: straight to the confirm card.
+    const risky2 = await asks('r-cf-no', call('demo_click', { risky: true }, 'c2'), ctx());
+    expect(risky2.card.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(risky2.card.approvalId, { action: 'reject' }, 'r-cf-no');
+    await risky2.p;
+    // Next plain call: the user's approval mode, not consent.
+    const plain = await asks('r-cf-no', call('demo_click', {}, 'c3'), ctx());
+    expect(plain.card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    resolveApproval(plain.card.approvalId, { action: 'reject' }, 'r-cf-no');
+    await plain.p;
+    expect(requests('r-cf-no').filter((r) => r.reason?.kind === 'consent')).toHaveLength(1);
+    expect(readPreauthConsent('u1', 'demo')).toBe('none');
+    clearRunPreauth('r-cf-no');
+  });
+
+  it('unreadable consent record: a must-confirm call gets no consent card and nothing is written', async () => {
+    register('r-cf-bad');
+    writeFileSync(consentFile, 'not json');
+    const { card, p } = await asks('r-cf-bad', call('demo_click', { risky: true }), ctx());
+    expect(card.reason).toMatchObject({ kind: 'confirm' });
+    expect(card.pluginOnly).toBe(true);
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-cf-bad');
+    await p;
+    expect(requests('r-cf-bad').filter((r) => r.reason?.kind === 'consent')).toHaveLength(0);
+    expect(readFileSync(consentFile, 'utf8')).toBe('not json');
+    clearRunPreauth('r-cf-bad');
+  });
+
+  it('a run without the request: a risky call gets the old card, never a consent card', async () => {
+    const { card, p } = await asks('r-cf-none', call('demo_click', { risky: true }), ctx({ pluginPreauth: undefined }));
+    expect(card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    expect(requests('r-cf-none')).toHaveLength(1);
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-cf-none');
+    await p;
   });
 });
 

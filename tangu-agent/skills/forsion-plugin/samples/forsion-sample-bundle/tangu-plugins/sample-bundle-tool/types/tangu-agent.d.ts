@@ -236,8 +236,10 @@ export interface PluginRunStart {
   /** Request (not a grant): in this run only, this plugin's own tools that declare both `approval: 'command'` and
    *  `confirmRequired` skip per-call approval (approval mode 'auto-edit', main loop only). Ownership and the
    *  declaration are taken from the implementation that actually runs; a same-name tool from the core or another
-   *  plugin never qualifies. Takes effect only while the user's consent for this plugin is on record (asked once, on a
-   *  host card the plugin cannot approve; if saving the consent fails, the run continues as not consented). Ignored
+   *  plugin never qualifies. Takes effect only while the user's consent for this plugin is on record (asked once per
+   *  run, on a host card the plugin cannot approve, at the first such call, even one confirmRequired asks for: the
+   *  consent card comes first and that call's own confirmation follows; if declined, or saving the consent fails, the
+   *  run continues as not consented and is not asked again). Ignored
    *  for read-only and external-engine runs; never stored in the session, so later runs do not inherit it. When the
    *  plugin is disabled, the engine stops its pre-authorized runs. Older engines ignore it (every call follows the
    *  user's approval setting). */
