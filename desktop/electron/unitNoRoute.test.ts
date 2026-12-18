@@ -10,7 +10,8 @@ function call(method: string, headers: Record<string, string>) {
 
 describe('sendNoRoute', () => {
   it('API callers keep the exact JSON body they match on', () => {
-    for (const headers of [{}, { 'sec-fetch-mode': 'cors' }, { accept: 'text/html' }]) {
+    const variants: Array<Record<string, string>> = [{}, { 'sec-fetch-mode': 'cors' }, { accept: 'text/html' }]
+    for (const headers of variants) {
       const r = call('GET', headers)
       expect([r.status, r.headers?.['Content-Type'], r.body]).toEqual([404, 'application/json', NO_ROUTE_BODY])
     }
