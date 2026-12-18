@@ -129,6 +129,15 @@ function installedLine(st: SandboxStatus): string {
   if (!i) return '';
   const v = i.version ? ` ${fenceSafe(i.version)}` : '';
   // 拓展:「安装」拷进 plugins/ 的那份不算本机做的(读原插件另存的数据会被拒),该走造物里的「在 Forsion 中加载」
+  // 拓展带工具 / 技能且用户那份开着「拓展的工具和技能」(12-18 起):工具和技能只有装进去才进引擎,「加载」只管界面那一半
+  if (st.addon && st.addonInstall) {
+    const how = 'This add-on brings tools or skills, and the user\'s Forsion accepts them: they reach Tangu only after the user chooses Install in my Forsion (sandbox window or chat card); Load into Forsion only loads its UI half. '
+      + 'Installing takes down its development copy, and an installed add-on no longer counts as made on this device, so its UI half can no longer read the base plugin\'s saved data. Installed files are not proof that Tangu has them: after installing, check in a new chat (call one of its tools once, or for a skills-only add-on ask for its skill); if it is not there, Settings > Plugins says why (for example a restart is needed, or a name clashes).';
+    if (i.state === 'same') return `Already installed in the user's own Forsion${v}, with exactly these files. Do not ask them to install it again. ${how}`;
+    if (i.state === 'older') return `The user's own Forsion has an older install${v}; ${i.changed} file(s) differ from this copy. ${how}`;
+    if (i.state === 'store') return `The user's own Forsion already has this add-on installed separately${v} (plugins/${fenceSafe(i.folder)}, usually from the store); installing this copy needs that one uninstalled first in Settings > Plugins.`;
+    return `Not in the user's own Forsion yet. ${how}`;
+  }
   if (i.state === 'none' && st.addon) return 'Not in the user\'s own Forsion yet. For an add-on, the way there is Load into Forsion in Coding Studio\'s Sandbox panel on its Creations project (Install would put a copy in plugins/, which does not count as made on this device, so reading the base\'s saved data is refused there).';
   if (i.state === 'none') return 'Not installed in the user\'s own Forsion yet; the user installs it with Install in the sandbox window or on the chat card.';
   if (i.state === 'same') return `Already installed in the user's own Forsion${v}, with exactly these files. Do not ask them to install it again.`;

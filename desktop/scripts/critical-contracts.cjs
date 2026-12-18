@@ -139,6 +139,8 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/preswap.test.ts', 'frontend/src/services/marketSubscriptions.test.ts',
     'frontend/src/services/marketSubscriptions.grants.test.ts', 'electron/addonDataAccess.test.ts', 'frontend/src/amadeus/plugins/addons/dataAccess.test.ts',
     'frontend/src/components/MarketAddons.subscribe.test.ts',
+    // 插件拓展第 5 期第 5 步(12-18):沙箱安装拓展的源 / 目标闸、撤开发副本授权、重装后重扫再点名
+    'electron/sandboxAddonInstall.test.ts', 'electron/devLoadStore.test.ts', 'frontend/src/amadeus/plugins/addons/engineHalf.test.ts',
     'frontend/src/components/MarketCollections.test.ts', 'frontend/src/services/marketService.test.ts',
   ],
 };

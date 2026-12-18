@@ -130,7 +130,10 @@ export function SandboxChrome() {
   // 才在沙箱配置里打开「插件拓展」(electron/pluginSandbox.ts),免得那一下露出「安装」。'' = 是拓展、原插件名还不知道。
   // 适配拓展(叠在两个原插件上,12-09):两个包名用界面语言的列表分隔连起来
   const entry = usePluginStore((s) => (self ? s.plugins.find((p) => p.id === self.pluginId) : undefined))
-  const addonBase: string | null = entry ? (entry.extends?.length ? entry.extends.map((x) => x.id).join(t('common.listSep')) : null) : addonsEnabled() ? '' : null
+  // 带工具 / 技能的拓展、用户那份开着「拓展的工具和技能」(12-18 起;父进程把这个开关原样带进沙箱,装载器据此给 addonEngineHalf):
+  // 安装按钮对它放开 —— 工具和技能装进插件文件夹才进 Tangu。这时按普通插件摆「安装 / 更新 / 已安装」
+  const addonBase: string | null = entry?.addonEngineHalf ? null
+    : entry ? (entry.extends?.length ? entry.extends.map((x) => x.id).join(t('common.listSep')) : null) : addonsEnabled() ? '' : null
   const onAddonHow = (): void => { anchorPop(); setPop((p) => (p ? null : { kind: 'addon' })) }
   const onInstall = (): void => {
     if (btn === 'done') { anchorPop(); setPop((p) => (p ? null : { kind: 'done', again: true, same: true })); return }

@@ -19,6 +19,13 @@
  *   E3 停用原插件 → 没了;重新启用 → 回来;
  *   E4 引擎重启(换了一个进程,名单只在引擎内存里)→ 宿主重发,回来;
  *   E5 卸载拓展 → 没了,名单里也没有。
+ * (第 5 步,12-18)「安装到我的 Forsion」对拓展开放:
+ *   E6 工作区 Project/ 下一个造物项目 engine-kit-dev(带一件工具,入口 index.js 另 import 一个 tag.js 放标记),先「在 Forsion 中加载」
+ *      (开发副本授权在)→ 起它的插件沙箱 → 状态说能装 → 主进程 install(确认框台架自动点)→ 装进 plugins/、开发副本授权撤了、
+ *      宿主点了名、工具在引擎里、描述里是第一个标记;
+ *   E7 改 tag.js(换标记)、同一个目录同一个版本再装一次 → 引擎里的描述换成新标记(或者引擎回报要重启、界面如实说重启后生效);
+ *   E8 关掉 pluginAddonEngineEnabled 重启应用 → 同一个项目的沙箱状态说不能装,主进程 install 直接回 code 'addon' 和原因、
+ *      不弹确认框、plugins/ 里那一份一个字节都没动。
  * 结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
 const { execFileSync } = require('child_process')
@@ -39,6 +46,8 @@ const TOOL = 'engine_kit_lookup'
 const SKILL = 'engine-kit-guide'
 const HOLD_PREFIX = 'forsion.pluginAddons.hold.'
 const KEEP = process.env.KEEP === '1'
+const DEV = 'engine-kit-dev'
+const DEV_TOOL = 'engine_kit_dev_lookup'
 const MIN = /ADDON_ENGINE_MIN_APP_VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(ROOT, 'shared/amadeus/ipc.ts'), 'utf8'))?.[1]
 
 const checks = []
@@ -153,6 +162,75 @@ async function openDetail(fl, id) {
   await fl.waitForSelector(`[data-plugin-detail="${id}"]`, { timeout: 10000 })
 }
 
+/** E6 的造物项目:拓展 engine-kit-dev,引擎插件的入口 index.js 从 tag.js 取标记、写进工具描述(引擎 /agent/tools 读得到)。 */
+function writeDevAddon(dir, tag) {
+  const tools = path.join(dir, 'tangu-plugins', `${DEV}-tools`)
+  fs.mkdirSync(tools, { recursive: true })
+  const am = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'addon', 'manifest.json'), 'utf8'))
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...am, id: DEV, name: 'Engine kit (dev)', description: 'Test fixture: an add-on installed from the plugin sandbox.' }, null, 2))
+  fs.copyFileSync(path.join(FIXTURE, 'addon', 'main.js'), path.join(dir, 'main.js'))
+  fs.writeFileSync(path.join(tools, 'tangu-plugin.json'), JSON.stringify({ id: `${DEV}-tools`, name: 'Engine kit dev tools', version: '1.0.0', apiVersion: 1, entry: 'index.js' }))
+  fs.writeFileSync(path.join(tools, 'package.json'), '{"type":"module"}')
+  fs.writeFileSync(path.join(tools, 'index.js'), `import { TAG } from './tag.js'
+export default {
+  activate(ctx) {
+    ctx.registerPlugin({
+      id: '${DEV}-tools', name: 'Engine kit dev tools', description: 'Test fixture tools.', defaultEnabled: true,
+      toolProvider: { id: 'plugin:${DEV}-tools', tools: () => [{
+        name: '${DEV_TOOL}',
+        definition: { type: 'function', function: { name: '${DEV_TOOL}', description: 'Returns the dev kit code ' + TAG + '.', parameters: { type: 'object', properties: {} } } },
+        execute: () => 'DEV-KIT:' + TAG,
+      }] },
+    })
+  },
+  deactivate() {},
+}
+`)
+  setDevTag(dir, tag)
+}
+const setDevTag = (dir, tag) => fs.writeFileSync(path.join(dir, 'tangu-plugins', `${DEV}-tools`, 'tag.js'), `export const TAG = '${tag}'\n`)
+const newTag = (p) => `${p}${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
+/** dev-plugins.json 里的授权(products 那一层);文件读不出 / 形状不对 → null(不当成「没有授权」)。 */
+const devGrants = (f) => { const j = readJson(f); return j && j.products && typeof j.products === 'object' && !Array.isArray(j.products) ? j.products : null }
+const hasGrant = (f, id) => { const g = devGrants(f); return g === null ? null : Object.values(g).some((x) => x && x.pluginId === id) }
+/** 引擎里 engine-kit-dev 这一份:点没点名、工具在不在、工具描述(带标记)、回报的 needsRestart。 */
+async function devSeen(home) {
+  const [addons, tools] = await Promise.all([engine(home, '/agent/plugin-addons'), engine(home, '/agent/tools')])
+  const txt = JSON.stringify(tools.body || null)
+  const m = new RegExp(`"name":"${DEV_TOOL}","description":"Returns the dev kit code ([A-Z0-9]+)\\.`).exec(txt)
+  return {
+    answered: addons.status === 200 && tools.status === 200,
+    nominated: (addons.body?.nominated || []).includes(DEV),
+    tool: txt.includes(`"${DEV_TOOL}"`),
+    tag: m?.[1] || null,
+    needsRestart: addons.body?.needsRestart === true || (addons.body?.packages || []).some((p) => p.folder === DEV && p.needsRestart === true),
+  }
+}
+/** 把应用版本设到门槛、自动点安装确认框(记下弹了几次)、跳过新手引导。 */
+async function launchApp(fx, errors) {
+  const app = await electron.launch({
+    args: [`--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
+    cwd: ROOT,
+    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', FORSION_HARNESS_SANDBOX_CONFIRM: '0' },
+  })
+  const win = await app.firstWindow({ timeout: 60000 })
+  win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  await win.waitForSelector('#root', { timeout: 60000 })
+  await app.evaluate(({ app }, v) => app.setVersion(v), MIN)
+  await win.reload()
+  await win.waitForSelector('#root', { timeout: 60000 })
+  await skipOnboarding(win)
+  await app.evaluate(({ dialog }) => {
+    globalThis.__installBoxes = 0
+    const orig = dialog.showMessageBox
+    dialog.showMessageBox = async (w, o) => ((o && (o.title === '安装插件' || o.title === 'Install plugin')) ? (globalThis.__installBoxes++, { response: 0, checkboxChecked: false }) : orig.call(dialog, w, o))
+  })
+  return { app, win }
+}
+const sandboxExec = (win, op, args = {}) => win.evaluate(([o, a]) => window.tangu.pluginSandbox.exec(o, a, { sessionId: 'aeh-s6', ui: { storage: {} } }), [op, args])
+const sandboxState = (win) => win.evaluate(() => window.tangu.pluginSandbox.state())
+
 async function main() {
   if (!MIN) throw new Error('ADDON_ENGINE_MIN_APP_VERSION not found in shared/amadeus/ipc.ts')
   for (const f of [ENGINE, path.join(ROOT, 'out', 'main')]) if (!fs.existsSync(f)) throw new Error(`missing ${f}: build tangu-agent and desktop first`)
@@ -164,18 +242,8 @@ async function main() {
   let app
   const errors = []
   try {
-    app = await electron.launch({
-      args: [`--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
-      cwd: ROOT,
-      env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1' },
-    })
-    let win = await app.firstWindow({ timeout: 60000 })
-    win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
-    await win.waitForSelector('#root', { timeout: 60000 })
-    await app.evaluate(({ app }, v) => app.setVersion(v), MIN)
-    await win.reload()
-    await win.waitForSelector('#root', { timeout: 60000 })
-    await skipOnboarding(win)
+    let win
+    ;({ app, win } = await launchApp(fx, errors))
     const boot = await win.evaluate(() => ({ addons: window.tangu.pluginAddonsEnabled?.(), engine: window.tangu.pluginAddonEngineEnabled?.() }))
     const listed = await win.evaluate(async (id) => (await window.amadeus.listPlugins()).find((p) => p.id === id) || null, ADDON)
     check('E0a 开关在这次启动生效;拓展列着、没挡下、标了带引擎那一半', boot.addons === true && boot.engine === true && listed && !listed.blocked && listed.addonEngineHalf === true,
@@ -241,6 +309,89 @@ async function main() {
     r = await settle(absent)
     const gone = !fs.existsSync(path.join(fx.plugins, ADDON))
     check('E5 卸载 → 没了,名单里也没有', r.ok && gone, `${show(r.s)} folderGone=${gone}`)
+
+    // E6 从插件沙箱把带工具的拓展装进来(先「在 Forsion 中加载」过:开发副本授权在)
+    const devDir = path.join(fx.ws, 'Project', DEV)
+    const tag1 = newTag('A')
+    writeDevAddon(devDir, tag1)
+    const devFile = path.join(path.dirname(fx.home), 'dev-plugins.json')
+    // 另一个不相干的造物插件也「加载」着:撤 engine-kit-dev 的授权时它得留着
+    const otherDir = path.join(fx.ws, 'Project', 'other-dev')
+    fs.mkdirSync(otherDir, { recursive: true })
+    fs.writeFileSync(path.join(otherDir, 'manifest.json'), JSON.stringify({ id: 'other-dev', name: 'Other dev', version: '1.0.0', apiVersion: 2, main: 'main.js' }))
+    fs.writeFileSync(path.join(otherDir, 'main.js'), 'return () => {}\n')
+    await win.evaluate(async (d) => { const p = await window.tangu.productsEnsure(d); if (p) await window.tangu.productsUpdate(p.id, { devLoad: true }) }, otherDir)
+    const prod = await win.evaluate(async (d) => { const p = await window.tangu.productsEnsure(d); return p ? await window.tangu.productsUpdate(p.id, { devLoad: true }) : null }, devDir)
+    const granted = hasGrant(devFile, DEV)
+    // 另一条不相干的授权:撤这一个时它得留着
+    const otherBefore = Object.keys(devGrants(devFile) || {}).filter((k) => devGrants(devFile)[k]?.pluginId !== DEV)
+    let d0
+    await waitFor(async () => { d0 = await devSeen(fx.home); return d0.answered }, 30000, 500)
+    check('E6a 造物项目「在 Forsion 中加载」了:开发副本授权在(另一个不相干的也在);装之前引擎里没有它(开发副本不点名)', !!prod?.devLoad && granted === true && hasGrant(devFile, 'other-dev') === true && d0.answered && !d0.nominated && !d0.tool,
+      JSON.stringify({ devLoad: prod?.devLoad, granted, engine: d0 }))
+    const started = await sandboxExec(win, 'start', { dir: devDir })
+    let live = null
+    const ready = await waitFor(async () => { live = await sandboxState(win); const st = live?.status; return live?.running && st?.state === 'running' && st.pluginId === DEV && st.addon?.found && typeof st.addonInstall === 'boolean' }, 90000, 500)
+    check('E6b 起拓展的沙箱:原插件找到了,状态说能装(addonInstall)', ready && live.status.addonInstall === true,
+      JSON.stringify({ started: started?.ok ?? started, state: live?.status?.state, addon: live?.status?.addon, addonInstall: live?.status?.addonInstall }))
+    const inst1 = await win.evaluate(() => window.tangu.pluginSandbox.install())
+    const installedDir = path.join(fx.plugins, DEV)
+    const installedTag = () => { try { return /'([A-Z0-9]+)'/.exec(fs.readFileSync(path.join(installedDir, 'tangu-plugins', `${DEV}-tools`, 'tag.js'), 'utf8'))?.[1] || null } catch { return null } }
+    check('E6c 主进程安装:ok、标了拓展、plugins/ 里有带工具的这一份、弹过一次确认框',
+      inst1?.ok === true && inst1.addon === true && installedTag() === tag1 && await app.evaluate(() => globalThis.__installBoxes) === 1, JSON.stringify({ inst1, tag: installedTag() }))
+    const revoked = await waitFor(() => hasGrant(devFile, DEV) === false, 10000)
+    const otherAfter = Object.keys(devGrants(devFile) || {})
+    check('E6d 装完开发副本授权撤了(dev-plugins.json 读得出、里面没有它了),别的授权留着,结果没说「开发副本还在」',
+      revoked && !inst1?.devCopyKept && otherBefore.length > 0 && otherBefore.every((k) => otherAfter.includes(k)), JSON.stringify({ file: readJson(devFile), otherBefore }))
+    let d
+    const in1 = await waitFor(async () => { d = await devSeen(fx.home); return d.answered && d.nominated && d.tool && d.tag === tag1 }, 90000, 500)
+    check('E6e 宿主点了名,工具进了引擎,描述里是第一个标记', in1, JSON.stringify(d))
+
+    // E7 同一个目录、同一个版本,只改引擎代码里 import 的那个文件(多文件 ESM):再装一次
+    const tag2 = newTag('B')
+    setDevTag(devDir, tag2)
+    const older = await waitFor(async () => (await sandboxState(win))?.installed?.state === 'older', 30000, 500)
+    const inst2 = await win.evaluate(() => window.tangu.pluginSandbox.install())
+    check('E7a 改了代码 → 装着的那份算旧的;再装 ok,plugins/ 里换成新标记', older && inst2?.ok === true && installedTag() === tag2, JSON.stringify({ older, inst2, tag: installedTag() }))
+    const in2 = await waitFor(async () => { d = await devSeen(fx.home); return d.answered && d.tool && (d.tag === tag2 || d.needsRestart) }, 90000, 500)
+    let restartNote = null
+    if (in2 && d.tag !== tag2) {
+      const fl2 = await openSettings(app, win)
+      await openDetail(fl2, BASE)
+      restartNote = await fl2.waitForSelector(`[data-addon-engine-note="${DEV}"]`, { timeout: 15000 }).then((h) => h.textContent(), () => null)
+    }
+    check('E7b 引擎跑的是新代码(描述换成新标记);要么引擎说要重启、界面如实写重启后生效 —— 不悄悄跑旧的',
+      in2 && (d.tag === tag2 || (d.needsRestart && !!restartNote && /重启|restart/i.test(restartNote))), JSON.stringify({ ...d, want: tag2, restartNote }))
+    await sandboxExec(win, 'stop').catch(() => {})
+
+    // E8 开关关着:重启应用,同一个项目起沙箱 → 不给装,主进程直接拒,plugins/ 不动
+    await app.close().catch(() => {})
+    app = null
+    for (const u of [fx.userdata, `${fx.userdata}-dev`]) {
+      const f = path.join(u, 'tangu-desktop-config.json')
+      fs.writeFileSync(f, JSON.stringify({ ...readJson(f), pluginAddonEngineEnabled: false }))
+    }
+    ;({ app, win } = await launchApp(fx, errors))
+    const engineOff = await win.evaluate(() => window.tangu.pluginAddonEngineEnabled?.())
+    setDevTag(devDir, newTag('C'))
+    const before8 = fs.readFileSync(path.join(installedDir, 'tangu-plugins', `${DEV}-tools`, 'tag.js'), 'utf8')
+    await sandboxExec(win, 'start', { dir: devDir })
+    const ready8 = await waitFor(async () => { live = await sandboxState(win); const st = live?.status; return live?.running && st?.state === 'running' && st.pluginId === DEV && typeof st.addonInstall === 'boolean' }, 90000, 500)
+    check('E8a 开关关着:沙箱状态说不能装(界面据此不摆安装按钮)', engineOff === false && ready8 && live.status.addonInstall === false,
+      JSON.stringify({ engineOff, state: live?.status?.state, addonInstall: live?.status?.addonInstall }))
+    const inst3 = await win.evaluate(() => window.tangu.pluginSandbox.install())
+    const after8 = fs.readFileSync(path.join(installedDir, 'tangu-plugins', `${DEV}-tools`, 'tag.js'), 'utf8')
+    check('E8b 直接调主进程安装 → code addon、带原因,不弹确认框,plugins/ 里那份没动',
+      inst3?.ok === false && inst3.code === 'addon' && /turned on/i.test(String(inst3.error || '')) && await app.evaluate(() => globalThis.__installBoxes) === 0 && before8 === after8,
+      JSON.stringify({ inst3, same: before8 === after8 }))
+    // 文件和装着的一模一样时,开关关着也报同一个原因(不是「装的就是这一份」)
+    setDevTag(devDir, tag2)
+    const same8 = await waitFor(async () => (await sandboxState(win))?.installed?.state === 'same', 30000, 500)
+    const inst4 = await win.evaluate(() => window.tangu.pluginSandbox.install())
+    check('E8c 开关关着、文件和装着的一样 → 照样回 code addon 和开关的原因', same8 && inst4?.ok === false && inst4.code === 'addon' && /turned on/i.test(String(inst4.error || '')),
+      JSON.stringify({ same8, inst4 }))
+    await sandboxExec(win, 'stop').catch(() => {})
+
     check('E9 主窗口没有页面报错', errors.length === 0, errors.slice(0, 3).join(' | '))
   } catch (e) {
     check('EX 台架没跑完', false, String(e?.stack || e).slice(0, 600))

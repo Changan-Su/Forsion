@@ -68,9 +68,10 @@ them in place, even when a sample has the same name as the plugin the user insta
   Forsion 2.15.1; changing the switch requires restarting Forsion). Everywhere else — switch off, Android, the device page,
   web, older Forsion versions, store updates — an add-on package is listed as incompatible (`blocked: 'api'`) and its
   code is never read.
-- No engine half yet: an add-on must not contain a top-level `tangu-plugins/`, `skills/` or `agents/` folder (any
-  case, anything inside). The desktop host refuses such a package (`blocked: 'invalid'`), the store install refuses it
-  before unpacking, and the engine skips every package whose manifest has `extends`.
+- Tools and skills for Tangu (a top-level `tangu-plugins/` or `skills/`) only where this Forsion has **add-on tools and
+  skills** on (2026-12-18+, off by default): see "Tools and skills for Tangu" below. Everywhere else an add-on must not
+  contain a top-level `tangu-plugins/`, `skills/` or `agents/` folder (any case, anything inside): the desktop host
+  refuses it (`blocked: 'invalid'`), the store install refuses it before unpacking. `agents/` is refused everywhere.
 - The store won't turn an installed ordinary plugin into an add-on in place (old files would survive the unpack):
   publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
 - On a same-version reinstall of a locally adapted Store add-on, the host compares the installed folder with the
@@ -150,8 +151,8 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   samples when a base command provides the result in a receipt or vault file ("Steps 4–5, samples" below).
   Choose a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
   in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
-  "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `tangu-plugins/`, `skills/` or `agents/`
-  folder (refused for add-ons, "Where it runs" above).
+  "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `agents/` folder, and `tangu-plugins/` /
+  `skills/` only as in "Tools and skills for Tangu" below (refused otherwise, "Where it runs" above).
 - **Step 5, the sandbox check.** What the sandbox does with an add-on and its base is in "Testing an add-on in the
   plugin sandbox" below. Check with `read` / `screenshot` that each hook appears (the button is in the header), use it,
   and read `logs`. Its vault starts empty: create the data the base needs first (for Flashcards a `.deck.md` file,
@@ -185,6 +186,7 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
     **Load into Forsion** in Coding Studio's
     Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.
     Don't point them at "Install in my Forsion" for an add-on. That copy doesn't qualify for local development access.
+    Exception: an add-on that brings tools or skills for Tangu, see "Tools and skills for Tangu" (what to tell them).
   - How to turn it off: Settings › Plugins › <the base> › Add-ons (its switch, or "Original only").
 - **Step 7, what an add-on can't do.** See "Can an add-on do it?" at the top: the reply opens with "an add-on can't
   change that in this version", then one concrete add-on approximation, then the user's own copy under a new id (no
@@ -551,12 +553,82 @@ read and edit with the file tools.
    hooks, hooks made optional and changed samples, and shows the numbers on the card. A sample's `steps` that call a
    renamed base command follow the rename (the card then says how many samples changed).
 4. **Identity stays.** Keep manifest `id`, `version` and the plugin ids in `extends`; raising `extends[].minVersion` to
-   the new version is fine. Don't add top-level `tangu-plugins/`, `skills/` or `agents/` folders.
+   the new version is fine. Don't add top-level `tangu-plugins/`, `skills/` or `agents/` folders the copy didn't have.
 5. **Can't adapt?** When the new version dropped the feature the add-on hooks into (the changelog or its files say so)
    and nothing in it does that job, don't hook something unrelated just to get a match: leave the copy unchanged.
 6. **The last line of your reply is the result**, alone on its line: `Result: adapted - <one line on what changed>`,
    or `Result: cannot adapt - <reason>`. Forsion puts it on the card; whether the copy replaces the installed add-on
    is the user's choice ("Use it").
+
+## Tools and skills for Tangu (2026-12-18+, desktop, off by default)
+
+An add-on can also bring Tangu a **tool** (an engine plugin in `tangu-plugins/<id>/`) or a **skill**
+(`skills/<name>/SKILL.md`). Sort the request:
+
+- **Tangu should be able to do something new with the plugin** ("让你能查这个插件今天到期几张卡", "let Tangu add a deck"):
+  write a tool.
+- **Tangu should know how to use the plugin** (which command does what, what its data means, when to suggest it): write
+  a skill.
+- **The base's own Tangu tools should behave differently**: an add-on can't do that, in any version. It never changes,
+  wraps or replaces another plugin's tools. Say so plainly; offer a new tool under a new name instead.
+
+**Is it on here?** It is a separate switch, off by default (an experimental option, not in Settings yet). Check before
+you plan: in `plugin_sandbox` the status of an add-on that brings tools or skills says "the user's Forsion accepts them";
+when the sandbox instead blocks it with "add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet",
+this Forsion doesn't have it on (or predates it). Then tell the user so in plain words: this Forsion can't put an
+add-on's tools or skills into Tangu yet. Offer the add-on without them (its UI half and commands still work) and write
+nothing for the engine until they choose. No `plugin_sandbox` here (you can't check): write it, and tell the user that it
+needs add-on tools and skills turned on in their Forsion, which is off by default; while it is off, Forsion refuses the
+whole add-on, so offer the version without them too.
+
+**Rules** (the host refuses the package otherwise, with the reason in the status):
+
+- Manifest `"minAppVersion": "2.15.3"` or later (older Forsion versions would otherwise load the engine code as an
+  ordinary plugin's).
+- Only `tangu-plugins/` and `skills/`. Never `agents/`.
+- Names: a tool, engine plugin id or skill that has the same name as one Tangu already has (built in, another plugin,
+  the user's own, an add-on installed earlier) is **not installed**: the add-on's one gives way, there is no override.
+  Start every name with the add-on id (`flashcards_due_count`, skill `flashcards-due-guide`).
+- Engine plugin layout: `tangu-plugins/<id>/tangu-plugin.json` (`{ "id", "name", "version", "apiVersion": 1, "entry": "index.js" }`),
+  `package.json` with `{"type":"module"}`, and plain ESM `index.js` (no build step, no `node_modules`), same contract as
+  a bundle's engine plugin (`samples/forsion-sample-plugin`):
+
+```js
+export default {
+  activate(ctx) {
+    ctx.registerPlugin({
+      id: 'flashcards-due', name: 'Flashcards due', description: 'How many flashcards are due today.', defaultEnabled: true,
+      toolProvider: { id: 'plugin:flashcards-due', tools: () => [{
+        name: 'flashcards_due_count',
+        definition: { type: 'function', function: { name: 'flashcards_due_count', description: 'Count the flashcards due today.', parameters: { type: 'object', properties: {} } } },
+        execute: async () => { /* read ctx.paths.bundleDataDir, see "Data" */ },
+      }] },
+    })
+  },
+  deactivate() {},
+}
+```
+
+- **Data.** The tool runs in the engine: it has no `ctx.base` and must not read the base's files or saved data itself.
+  `ctx.paths.bundleDataDir` is the add-on's own data folder, the same folder as its UI half's `ctx.storage`: let the UI
+  half read what the base keeps (vault files with `ctx.base.files` + `ctx.app.readFile`; saved data only where it is
+  allowed, see below) and write a small summary there with `ctx.storage`, and let the tool read that summary. When the
+  summary is missing, the tool says so (the add-on hasn't run yet), it doesn't guess.
+- **Only "Install in my Forsion" puts them into Tangu.** Tangu reads tools and skills only from the installed copy in
+  the plugins folder: **Load into Forsion** loads the UI half only. With add-on tools and skills on, Install in my
+  Forsion is offered for such an add-on on the sandbox card, in the sandbox window and in Coding Studio's Sandbox panel.
+  Installing takes down the add-on's development copy (the installed one takes over), and an installed add-on does not
+  count as made on this device: its UI half can no longer read the base's saved JSON or data folder (vault files still
+  work). Plan the summary from vault files when you can. Each code change needs **Install in my Forsion** again
+  (the button then reads Update); when the engine can't swap the code in place, Settings › Plugins says it takes effect
+  after restarting Forsion.
+
+**What to tell the user** (in addition to step 6): which tool or skill it brings and what for; that it reaches Tangu
+only after **Install in my Forsion** (Chinese UI: **安装到我的 Forsion**), not Load; that installing takes down the
+development copy and the UI half then can't read the base's saved data; and that after installing, they (or you, in a
+new chat) call the tool once to check (a skills-only add-on: ask for its skill). Installed files alone don't prove
+Tangu has it. When you check it yourself, call it once in a new chat and report what it returned; if it isn't there, Settings › Plugins › <the base> › Add-ons says why (not installed, a name already taken,
+restart needed).
 
 ## Testing an add-on in the plugin sandbox
 
@@ -568,7 +640,9 @@ whether the base was found and whether Plugin add-ons is on in the user's own Fo
 No base installed in the user's Forsion = the add-on has nothing to sit on and doesn't start: check `extends.id` is the
 base's manifest id (the base also counts as missing when two store installs declare that id and no plain folder has it,
 or when the base is itself an add-on). The development sandbox uses local development permissions. Sealed bases stay sealed. The status
-`logs` hold the add-on's own console output only, not the base's.
+`logs` hold the add-on's own console output only, not the base's. An add-on with tools or skills runs there only when the
+user's Forsion has add-on tools and skills on (otherwise it is blocked: see below); the sandbox has no engine, so its
+tools and skills are checked only after the user installs it.
 
 ## Complete examples
 

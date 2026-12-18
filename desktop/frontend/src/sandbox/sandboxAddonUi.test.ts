@@ -38,7 +38,7 @@ const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
   v: 1, state: 'running', pluginId: 'demo-plug', name: 'Demo plug', version: '1.0.0', dir: DIR,
   views: ['main'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0,
   loads: 1, windowVisible: false, vault: '/w/sandbox/demo-plug/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null,
-  installed: null, addon: null, addons: [], ...over,
+  installed: null, addon: null, addons: [], addonInstall: false, ...over,
 })
 const liveOf = (st: SandboxStatus | null, installed: SandboxInstalled | null = null): PluginSandboxState => st
   ? { running: true, pluginId: st.pluginId, name: st.name, version: st.version, dir: st.dir, sessionId: 's1', status: st, installed }
@@ -656,5 +656,38 @@ describe('适配拓展(状态 addons 两项)', () => {
     try {
       expect(await open((n) => React.createElement(LocaleProvider, null, n))).toContain('It sits on top of sbx-base, pair-base. ')
     } finally { await act(async () => setLocaleGlobal('zh')) }
+  })
+})
+
+describe('拓展带工具 / 技能(插件拓展第 5 期第 5 步,12-18):状态的 addonInstall 决定给不给「安装到我的 Forsion」', () => {
+  it('addonInstall = true:对话卡给「安装到我的 Forsion」和那行说明,加载按钮照旧在;点安装走主进程 install', async () => {
+    const st = addonSt({ addonInstall: true })
+    await card(st, liveOf(st, NONE))
+    expect(btn('安装到我的 Forsion')).toBeDefined()
+    expect(host.querySelector('[data-sandbox-addon="engine"]')).not.toBeNull()
+    expect(btn('在 Forsion 中加载')).toBeDefined()
+    await act(async () => btn('安装到我的 Forsion')!.click())
+    await flush()
+    expect((window as unknown as { tangu: { pluginSandbox: { install: ReturnType<typeof vi.fn> } } }).tangu.pluginSandbox.install).toHaveBeenCalledTimes(1)
+  })
+  it('addonInstall = true、装过旧的:给「更新到我的 Forsion」', async () => {
+    const st = addonSt({ addonInstall: true, installed: OLDER })
+    await card(st, liveOf(st, OLDER))
+    expect(text()).toContain('更新到我的 Forsion')
+  })
+  it('负对照 addonInstall = false(开关关着 / 不带工具技能):对话卡、右栏卡都不给安装,也没有那行说明', async () => {
+    const st = addonSt({ addonInstall: false })
+    await card(st, liveOf(st, NONE))
+    expect(text()).not.toMatch(/安装到我的 Forsion|更新到我的 Forsion/)
+    expect(host.querySelector('[data-sandbox-addon="engine"]')).toBeNull()
+    await rail(liveOf(st, NONE))
+    expect(text()).not.toMatch(/安装到我的 Forsion|更新到我的 Forsion/)
+    expect(host.querySelector('[data-sandbox-addon="engine"]')).toBeNull()
+  })
+  it('右栏卡 addonInstall = true:给安装那一行和说明', async () => {
+    const st = addonSt({ addonInstall: true })
+    await rail(liveOf(st, NONE))
+    expect(text()).toContain('安装到我的 Forsion')
+    expect(host.querySelector('[data-sandbox-addon="engine"]')).not.toBeNull()
   })
 })

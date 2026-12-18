@@ -23,7 +23,7 @@ const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
   v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: readingLogDir,
   views: ['shelf'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [],
   logs: [{ level: 'warn', text: 'workFolder() not granted' }], warnCount: 1, errorCount: 0, loads: 1, windowVisible: false,
-  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], ...over,
+  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], addonInstall: false, ...over,
 });
 
 const call = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
@@ -211,6 +211,19 @@ describe('插件说的话圈成数据区', () => {
     const plain = describeStatus(status({ installed: { state: 'none', version: '', changed: 0, folder: '' } }));
     expect(plain).not.toMatch(/add-on|Plugin add-ons|Load into Forsion/);
     expect(plain).toMatch(/installs it with Install/);
+  });
+
+  it('an add-on that brings tools / skills, with the user\'s switch on (12-18): Install puts them into Tangu, Load only the UI half; off = exactly as before', () => {
+    const addon = { base: 'flashcards', found: true, folder: 'market-7c1f', version: '1.3.0', hostSwitch: true };
+    const none = { state: 'none' as const, version: '', changed: 0, folder: '' };
+    const on = describeStatus(status({ addon, addonInstall: true, installed: none }));
+    expect(on).toMatch(/Not in the user's own Forsion yet\. This add-on brings tools or skills.*Install in my Forsion.*Load into Forsion only loads its UI half/);
+    expect(on).toMatch(/takes down its development copy.*can no longer read the base plugin's saved data.*check in a new chat.*skills-only add-on ask for its skill.*Settings > Plugins says why/);
+    expect(describeStatus(status({ addon, addonInstall: true, installed: { state: 'same', version: '0.1.0', changed: 0, folder: '' } }))).toMatch(/Already installed .*Do not ask them to install it again/);
+    expect(describeStatus(status({ addon, addonInstall: true, installed: { state: 'older', version: '0.1.0', changed: 2, folder: '' } }))).toMatch(/older install 0\.1\.0; 2 file\(s\) differ/);
+    // 不变量:开关关着(addonInstall false / 老桌面不报)和今天逐字相同
+    expect(describeStatus(status({ addon, addonInstall: false, installed: none }))).toBe(describeStatus(status({ addon, installed: none })));
+    expect(describeStatus(status({ addon, installed: none }))).toMatch(/Load into Forsion in Coding Studio's Sandbox panel.*not count as made on this device/);
   });
 
   it('adapter add-ons (12-09): one sentence per base from addons; the switch once; a single base reads exactly as before, with or without addons', () => {

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { createAddonSampleRunner } from './addonSamples'
-import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { checkSandboxAddonSource, checkSandboxAddonTarget, SANDBOX_ADDON_INSTALL_OFF, SANDBOX_ADDON_INSTALL_OVER_PLUGIN } from './sandboxAddonInstall'
+import { ADDON_ENGINE_MIN_APP_VERSION } from '../shared/amadeus/ipc'
+import { type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
@@ -65,7 +67,7 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; 
   return { spawn, seen, ops, reqs }
 }
 
-function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean; copyPackage?: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void>; base?: 'sandbox' | 'stages' | 'samples' } = {}) {
+function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: Partial<Pick<SandboxDeps, 'addonsEnabled' | 'copyPackage' | 'base' | 'addonEngineEnabled' | 'addonInstallGate'>> = {}) {
   return createPluginSandbox({
     forsionHome: () => home, spawn: f.spawn, appArgs: ['/app'], platform: process.platform, pid: process.pid,
     ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {}, ...extra,
@@ -573,6 +575,60 @@ describe('控制通道', () => {
     expect(existsSync(join(home, 'plugins/reading-log/main.js'))).toBe(true)
     expect(existsSync(join(home, 'plugins/reading-log/node_modules'))).toBe(false)
     await sbx.dispose()
+  })
+
+  it('拓展(插件拓展第 5 期第 5 步):开关关着 / 没接闸 → 不装(code addon,插件文件夹一个字节不动);开着且带 → 装、状态 addonInstall;装着普通插件 → 不原地改', async () => {
+    const home = tmp(); installBase(home)
+    const dir = addonDir()
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, minAppVersion: ADDON_ENGINE_MIN_APP_VERSION }))
+    mkdirSync(join(dir, 'tangu-plugins', 'kit-tools'), { recursive: true })
+    writeFileSync(join(dir, 'tangu-plugins', 'kit-tools', 'tangu-plugin.json'), '{"id":"kit-tools","entry":"index.js"}')
+    let engineOn = false
+    const gate = {
+      source: (d: string) => checkSandboxAddonSource(d, { engineOn, appVersion: '9.9.9' }),
+      target: (d: string) => checkSandboxAddonTarget(d),
+    }
+    const pluginsNow = () => readdirSync(join(home, 'plugins')).sort()
+    const before = pluginsNow()
+    // 没接闸(演示舞台 / 样例那几个实例)= 拓展一律不装
+    const f0 = fakeSpawn({ states: ['running'] })
+    const bare = sandbox(home, f0, { addonsEnabled: () => true })
+    await bare.exec('start', { dir })
+    expect(await bare.install({ pluginId: 'flashcards-read-aloud', dir })).toMatchObject({ ok: false, code: 'addon', error: SANDBOX_ADDON_INSTALL_OFF })
+    expect(bare.state().status?.addonInstall).toBe(false)
+    await bare.dispose()
+    // 开关关着:不装,状态不放开,沙箱配置里不带这个开关(和以前一样)
+    const sbx = sandbox(home, fakeSpawn({ states: ['running'] }), { addonsEnabled: () => true, addonEngineEnabled: () => engineOn, addonInstallGate: gate })
+    await sbx.exec('start', { dir })
+    expect(sbx.state().status?.addonInstall).toBe(false)
+    expect(cfgOf(home, 'flashcards-read-aloud').pluginAddonEngineEnabled).toBeUndefined()
+    expect(await sbx.install({ pluginId: 'flashcards-read-aloud', dir })).toMatchObject({ ok: false, code: 'addon', error: SANDBOX_ADDON_INSTALL_OFF })
+    expect(pluginsNow()).toEqual(before)
+    await sbx.dispose()
+    // 开着:状态放开、沙箱配置带上开关(拓展在沙箱里跑得起来)、装进 plugins/<id>,结果带 addon
+    engineOn = true
+    const on = sandbox(home, fakeSpawn({ states: ['running'] }), { addonsEnabled: () => true, addonEngineEnabled: () => engineOn, addonInstallGate: gate })
+    await on.exec('start', { dir })
+    expect(on.state().status?.addonInstall).toBe(true)
+    expect(cfgOf(home, 'flashcards-read-aloud')).toMatchObject({ pluginAddonsEnabled: true, pluginAddonEngineEnabled: true })
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir })).toMatchObject({ ok: true, addon: true, installed: { state: 'same' } })
+    expect(existsSync(join(home, 'plugins', 'flashcards-read-aloud', 'tangu-plugins', 'kit-tools', 'tangu-plugin.json'))).toBe(true)
+    // 重装是整目录替换:上一版有、这一版删了的文件不留
+    writeFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'), 'old')
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir }, { force: true })).toMatchObject({ ok: true, addon: true })
+    expect(existsSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'))).toBe(false)
+    // 确认框按普通插件问的,拷出来的却是拓展(等用户点的工夫改成了拓展):不拿这次同意去装
+    writeFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'), 'old')
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir, addon: false }, { force: true })).toMatchObject({ ok: false, code: 'changed' })
+    expect(existsSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'))).toBe(true)
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir, addon: true }, { force: true })).toMatchObject({ ok: true, addon: true })
+    // 装着的是同 id 的普通插件:不原地改成拓展
+    writeFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', version: '0.0.1' }))
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir }, { force: true })).toMatchObject({ ok: false, code: 'addon', error: SANDBOX_ADDON_INSTALL_OVER_PLUGIN })
+    expect(JSON.parse(readFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'manifest.json'), 'utf8')).version).toBe('0.0.1')
+    expect(readdirSync(join(home, 'plugins')).filter((n) => n.startsWith('.'))).toEqual([]) // 临时目录不留
+    await on.dispose()
   })
 
   it('装没装(11-28):none → 装完 same(状态 / 广播 / 推给子进程都带上)→ 再装不覆盖(code same),force 才装;改了文件 → older', async () => {

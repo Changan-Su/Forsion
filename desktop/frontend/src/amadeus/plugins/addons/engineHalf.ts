@@ -9,6 +9,9 @@
  * - 先 GET 探测:404 / supported:false / 别的非 200 → 不点名,在跑的这几个记「没装上」加原因;没连上 → 按重试节奏补。
  *   PUT 没成功 → 同样记「没装上」并重试,不当成已经装上。回报里 has.tanguPlugins 却没有引擎插件 → 也算没装上。
  * - 什么时候发:状态一变(合并掉连着的变化)、引擎启动 / 重连(名单只在引擎内存里)、装包 / 重扫之后(包的目录 / 版本变了)。
+ * - 从沙箱「安装到我的 Forsion」装了一个拓展(第 5 步,addonEngineReinstalled):先让引擎重扫(POST /agent/plugins/rescan)再强制点名。
+ *   同目录同版本重装时名单和内容键都不变,引擎对还在名单里的条目也不重读代码 —— 不重扫,改过的工具代码装上了也不会跑;
+ *   重扫换得了代码就换,换不了引擎在回报里标需重启(设置页那一行显示「重启后生效」)。
  *   只在主窗口发;一条串行链,同一时刻只有一个请求在飞。
  * - 插件清单还没读到 / 读得不完整:什么都不发(不拿一份残缺的清单去撤掉引擎里在跑的)。
  */
@@ -160,6 +163,8 @@ export interface AddonEngineHost {
   target(): Promise<EngineTarget | null>
   candidates(): AddonEngineCandidate[]
   call(t: EngineTarget, addons?: readonly string[]): Promise<PluginAddonsOutcome>
+  /** 让引擎按磁盘重扫一遍插件(POST /agent/plugins/rescan);没成功 = false。 */
+  rescan?(t: EngineTarget): Promise<boolean>
   /** 装上的东西变了(引擎那头的工具 / 技能清单要刷新)。 */
   changed?(): void
   /** 订阅拓展状态 / 插件表的变化(开关开着时第一次排对齐时挂上,只挂一次)。 */
@@ -183,6 +188,10 @@ let clearedOff = false
 let chain: Promise<void> = Promise.resolve()
 let queued = false
 let force = false
+/** 沙箱刚装了拓展:下一次点名之前先让引擎重扫(没扫成就留着,跟着重试再扫)。按代数记:扫的时候又装了一次,
+ *  那一轮只算扫到开扫时的那一代,后装的那次还要再扫。 */
+let rescanWant = 0
+let rescanDone = 0
 let attempt = 0
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -220,6 +229,15 @@ function hydrate(): void {
     if (o && (o.outcome === 'installed' || o.outcome === 'missing')) byId[id] = o as AddonEngineRecord
   }
   useAddonEngine.setState({ byId })
+}
+
+/** 沙箱「安装到我的 Forsion」装了一个拓展(主进程的 extensions-changed 带 addonEngine,主窗口收到、插件重载之后调):
+ *  下一次点名前先让引擎重扫,并强制发一次(内容键没变也发)。只有主窗口、开关开着才管。 */
+export function addonEngineReinstalled(): void {
+  if (!host || !host.isMain() || !host.enabled()) return
+  rescanWant++
+  force = true
+  scheduleAddonEngineSync('change')
 }
 
 /** 排一次对齐。'change' = 拓展状态或插件表变了(合并连着的变化);'ready' = 引擎刚启动 / 重连(一定重发);'retry' = 失败后的补发。 */
@@ -297,6 +315,16 @@ async function syncOnce(forced: boolean): Promise<void> {
   }
   // 等引擎这段时间插件清单重读了、还没读完:这次不发(不拿残缺的清单撤掉在跑的),强制标记留给下一次
   if (!h.ready()) { if (forced) force = true; return }
+  // 刚从沙箱装了拓展:先让引擎按磁盘重扫(点着名的那份换上新代码,换不了就标需重启),再发名单拿回报
+  if (rescanDone < rescanWant && h.rescan) {
+    const want = rescanWant
+    const scanned = await h.rescan(t).catch(() => false)
+    if (g !== gen) return
+    if (!scanned) { lastOk = null; force = true; retryLater(); return }
+    rescanDone = Math.max(rescanDone, want)
+    // 扫的工夫插件清单重读了、还没读完:同上,这次不发
+    if (!h.ready()) { force = true; return }
+  }
   // 排队期间状态又变了:按此刻的发(名单整份替换,晚到的那一份就是对的)
   const now = planAddonEngines(h.candidates())
   const put = await h.call(t, now.addons)
@@ -332,6 +360,8 @@ export function resetAddonEngineForTest(opts?: { retryMs?: number; retryMax?: nu
   chain = Promise.resolve()
   queued = false
   force = false
+  rescanWant = 0
+  rescanDone = 0
   attempt = 0
   retryMs = opts?.retryMs ?? 30_000
   retryMax = opts?.retryMax ?? 3

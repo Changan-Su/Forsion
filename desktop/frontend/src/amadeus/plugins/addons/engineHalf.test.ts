@@ -17,7 +17,7 @@ import type { EngineTarget } from '../../../services/engine/targets'
 import { ADDON_STATES, ADDON_RUNNING_STATES } from './state'
 import type { AddonState } from './types'
 import {
-  ADDON_ENGINE_NOMINATE, ADDON_ENGINE_RECORDS_KEY, addonEngineIdleForTest, addonEngineNote, addonEngineRecords, attachAddonEngineHost, planAddonEngines,
+  ADDON_ENGINE_NOMINATE, ADDON_ENGINE_RECORDS_KEY, addonEngineIdleForTest, addonEngineNote, addonEngineRecords, addonEngineReinstalled, attachAddonEngineHost, planAddonEngines,
   resetAddonEngineForTest, scheduleAddonEngineSync, useAddonEngine, type AddonEngineCandidate, type AddonEngineHost,
 } from './engineHalf'
 
@@ -132,7 +132,7 @@ const TARGET = { base: 'http://127.0.0.1:0' } as unknown as EngineTarget
 
 interface Fake {
   host: AddonEngineHost
-  calls: Array<string[] | 'GET'>
+  calls: Array<string[] | 'GET' | 'RESCAN'>
   changed: number
   subs: number
   set(o: Partial<FakeState>): void
@@ -427,5 +427,74 @@ describe('⑦ 飞行中变了', () => {
     scheduleAddonEngineSync('change')
     await settle()
     expect(useAddonEngine.getState().byId.kit.outcome).toBe('installed')
+  })
+})
+
+describe('⑧ 沙箱「安装到我的 Forsion」装了拓展之后(第 5 期第 5 步)', () => {
+  beforeEach(() => resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 2 }))
+  afterEach(() => resetAddonEngineForTest())
+  /** fake 的宿主再接上 rescan:记进同一条调用记录('RESCAN')。 */
+  function withRescan(f: Fake, ok: () => boolean = () => true): void {
+    attachAddonEngineHost({ ...f.host, rescan: async () => { f.calls.push('RESCAN'); return ok() } })
+  }
+  it('同目录同版本重装(名单和内容键都没变):先让引擎重扫,再强制点名一次;之后状态不变照旧不重发', async () => {
+    const f = fake()
+    withRescan(f)
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-kit']])
+    addonEngineReinstalled()
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-kit'], 'GET', 'RESCAN', ['Market-kit']])
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toHaveLength(5)
+  })
+  it('重扫后引擎报要重启 → 记录照实带着 needsRestart,设置页那一行说「重启后生效」', async () => {
+    const f = fake({ put: (addons) => ok(report(addons, { packages: addons.map((x) => pkg(x, { needsRestart: true, enginePlugins: [{ id: 'kit', state: 'active', needsRestart: true }] })) })) })
+    withRescan(f)
+    addonEngineReinstalled()
+    await settle()
+    expect(f.calls).toEqual(['GET', 'RESCAN', ['Market-kit']])
+    expect(addonEngineNote('kit')?.text).toBe(translate('settings.amadeusPlugins.addons.engine.restart'))
+  })
+  it('重扫没成功:这次不点名(不当成换上了新代码),按重试节奏再扫再发', async () => {
+    const f = fake()
+    let first = true
+    withRescan(f, () => { const r = !first; first = false; return r })
+    addonEngineReinstalled()
+    await settle()
+    expect(f.calls).toEqual(['GET', 'RESCAN', 'GET', 'RESCAN', ['Market-kit']])
+  })
+  it('第一次重扫还没回来又装了一次:那一轮不算扫到后一次,点名前再扫一遍', async () => {
+    const f = fake()
+    let release: (() => void) | null = null
+    let n = 0
+    attachAddonEngineHost({ ...f.host, rescan: async () => {
+      f.calls.push('RESCAN')
+      if (++n === 1) { await new Promise<void>((r) => { release = r }); addonEngineReinstalled() }
+      return true
+    } })
+    addonEngineReinstalled()
+    // 第一次重扫挂着(settle 会等它,这里只等它开扫)
+    for (let i = 0; i < 50 && !release; i++) await new Promise((r) => setTimeout(r, 1))
+    expect(f.calls).toEqual(['GET', 'RESCAN'])
+    release!()
+    await settle()
+    expect(f.calls.filter((c) => c === 'RESCAN')).toHaveLength(2)
+    expect(f.calls.at(-1)).toEqual(['Market-kit'])
+  })
+  it('开关关着 / 不是主窗口:什么都不做', async () => {
+    const f = fake({ enabled: false })
+    withRescan(f)
+    addonEngineReinstalled()
+    await settle()
+    expect(f.calls.filter((c) => c === 'RESCAN')).toEqual([])
+    resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 2 })
+    const g = fake({ main: false })
+    withRescan(g)
+    addonEngineReinstalled()
+    await settle()
+    expect(g.calls).toEqual([])
   })
 })

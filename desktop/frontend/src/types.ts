@@ -576,7 +576,13 @@ type SandboxInstalled = import('../../../tangu-agent/src/contracts/pluginSandbox
 /** 安装的结果(electron/pluginSandbox.ts SandboxInstallResult)。code:no_sandbox / changed 确认期间沙箱换了插件 / store 同一个插件另装着 / same 装的就是这一份 / error。 */
 /** 闲置自停前的提示:stopAt = 父进程打算停的时刻(毫秒),idleMinutes = 多久没人用算闲置。 */
 export interface PluginSandboxIdleWarn { stopAt: number; idleMinutes: number }
-export interface PluginSandboxInstallResult { ok: boolean; pluginId?: string; code?: 'no_sandbox' | 'changed' | 'store' | 'same' | 'error'; error?: string; installed?: SandboxInstalled | null; cancelled?: boolean }
+export interface PluginSandboxInstallResult {
+  ok: boolean; pluginId?: string; code?: 'no_sandbox' | 'changed' | 'store' | 'same' | 'addon' | 'error'; error?: string; installed?: SandboxInstalled | null; cancelled?: boolean
+  /** 装进去的是带工具 / 技能的拓展(12-18 起)。 */
+  addon?: boolean
+  /** 拓展装上了,但开发副本没撤下来(加载名单读不出)。 */
+  devCopyKept?: boolean
+}
 export interface PluginSandboxApi {
   /** ui.storage = 本窗的主题键(沙箱首屏照着画);语言由主进程按自己的界面语言给。deadline = 引擎给这次动作的期限(Date.now() 毫秒),排队排过了主进程就不做了。reveal = 用户在界面上点的,起好后把沙箱窗口叫到前面。 */
   exec(op: string, args: Record<string, unknown>, origin: { sessionId?: string; deadline?: number; reveal?: boolean; ui?: { storage: Record<string, string> } }): Promise<PluginSandboxResult>

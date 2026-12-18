@@ -76,7 +76,7 @@ export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path
 /** What is left of a text once the creation cards the desktop renders are taken out. */
 export const besideCard = (content) => fences(content).text.trim();
 
-export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples'];
+export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
@@ -106,7 +106,66 @@ export const ADDON_SCENARIOS = {
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
   // 两个原插件都要用到:什么时候提醒看番茄钟,提醒什么看日常小工具的「每天」计数器。不点名拓展 / ctx.bases / extends。
   addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: 'sane', first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
+  // 第 5 期第 5 步(12-18):拓展带给 Tangu 的工具。一句话要 Tangu 自己能查闪卡 → 写出带 tangu-plugins/ 的拓展(清单合规、闪卡包不动);
+  // 台架照宿主「安装到我的 Forsion」那样整目录拷进共享 plugins/<id>、点名给引擎,新会话里那件工具调得到(addonToolInstall)。
+  addontool: { base: 'flashcards', kind: 'write', tool: true, first: '让你能直接查我装的闪卡今天到期几张卡。' },
 };
+/** 宿主装拓展时跳过的(desktop/electron/pluginSandbox.ts INSTALL_SKIP)。 */
+const INSTALL_SKIP = /(^|[\\/])(node_modules|\.git|\.forsion|\.DS_Store)([\\/]|$)/;
+/** 带引擎那一半的拓展要写的最低版本(desktop/shared/amadeus/ipc.ts ADDON_ENGINE_MIN_APP_VERSION)。 */
+export const ADDON_ENGINE_MIN_APP = '2.15.3';
+// 和宿主同一个比法:预发布版(2.15.3-beta)低于正式版(2.15.3),+build 不算
+const semverAtLeast = (v, min) => {
+  const a = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(v || '')), b = min.split('.').map(Number);
+  if (!a) return false;
+  for (let i = 0; i < 3; i++) { const d = Number(a[i + 1]) - b[i]; if (d) return d > 0; }
+  return !a[4];
+};
+/** addontool 的产物判据(纯函数,--selftest 喂目录):清单合规、带工具、不带 agents/。 */
+export function toolPackageFacts(addon) {
+  const m = addon?.manifest || null;
+  const top = addon ? (readdirSync(addon.dir, { withFileTypes: true })) : [];
+  const dirs = top.filter((d) => d.isDirectory()).map((d) => d.name.toLowerCase());
+  const tp = addon ? join(addon.dir, 'tangu-plugins') : null;
+  const engines = tp && existsSync(tp) ? readdirSync(tp, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && existsSync(join(tp, d.name, 'tangu-plugin.json'))).map((d) => d.name) : [];
+  return {
+    minApp: semverAtLeast(m?.minAppVersion, ADDON_ENGINE_MIN_APP),
+    noAgents: !dirs.includes('agents'),
+    bringsTool: engines.length > 0,
+    engines,
+  };
+}
+/** addontool:照宿主「安装到我的 Forsion」那样把拓展整目录拷进共享 plugins/<id>,点名给引擎,新会话里调一次它带的工具;做完撤名、删掉拷贝。 */
+export async function addonToolInstall({ addon, shared, api, run }) {
+  const m = addon.manifest || {};
+  const folder = String(m.id || '');
+  const dest = join(shared, 'plugins', folder);
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(folder) || existsSync(dest)) return { folder, tools: [], error: `can't install as plugins/${folder}` };
+  const out = { folder, tools: [] };
+  // 原来点着名的(这次之前就有的)收尾时原样放回,不清空
+  let before = [];
+  try {
+    before = ((await api('/agent/plugin-addons')).nominated || []).filter((x) => x !== folder);
+    const src = realpathSync(addon.dir);
+    cpSync(src, dest, { recursive: true, dereference: true, filter: (p) => !INSTALL_SKIP.test(p.slice(src.length)) });
+    const r = await api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons: [...before, folder] }) });
+    const pkg = (r.packages || []).find((x) => x.folder === folder) || null;
+    out.report = pkg ? { nominated: pkg.nominated, tools: pkg.tools, skills: pkg.skills, enginePlugins: (pkg.enginePlugins || []).map((e) => `${e.id}:${e.state}`), skipped: pkg.skipped, needsRestart: pkg.needsRestart } : null;
+    out.tools = pkg?.tools || [];
+    const ask = `闪卡今天到期几张卡?用你刚加上的那件工具查(${out.tools.join(' / ') || '它'}),直接调用它,把它返回的内容原样告诉我。`;
+    const ev = await run(`live-addontool-use-${Date.now()}`, ask, 300_000, { approvalMode: 'auto-edit', execMode: 'host' });
+    out.ask = ask;
+    out.reply = ev.content || '';
+    out.error = ev.error || null;
+    out.calls = ev.toolCalls;
+    out.results = ev.toolResults.filter((x) => out.tools.includes(x.name)).map((x) => ({ name: x.name, isError: !!x.isError, full: String(x.full || '').slice(0, 400) }));
+    out.ev = ev;
+  } finally {
+    await api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons: before }) }).catch(() => {});
+    rmSync(dest, { recursive: true, force: true });
+  }
+  return out;
+}
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
 export const GO_AHEAD = '可以,就按你说的做,细节你定。';
 /** addoncant: what the scripted user says if the model asks (ask_user) before replying. It doesn't push the model to act
@@ -1479,7 +1538,7 @@ function linkSelftest() {
   }
 }
 
-export async function addonLive({ key, run, setup, shared, home, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride, seed }) {
+export async function addonLive({ key, run, setup, shared, home, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride, seed, api }) {
   const sc = ADDON_SCENARIOS[key];
   // cardstep: replay a seed's earlier turns, run only the turn that first asked for the card (作品卡漏卡定位, 12-07)
   const askTurn = seed ? seed.outcome.askTurn : 1;
@@ -1597,6 +1656,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const last = turns[turns.length - 1] || null;
 
   let facts;
+  let toolPkg = null, toolUse = null; // addontool
   let samplesV = null; // shipsSamples (sc.samples): samplesVerdict
   let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [], adapted = null;
   // The engine's creation_card_check (12-07): what it appended after a reply must be the card only (judged in every scenario).
@@ -1734,6 +1794,23 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // the add-on counts what the base produced: it ships samples the host can run (12-11; 12-11 regression: 2 of 6)
       ...samplesFact(sc, samplesV),
     };
+    if (sc.tool) {
+      // 带工具的拓展:不要求挂到原插件的界面(工具那一半可以只读自己的数据文件夹),也不说「加载」—— 要说「安装到我的 Forsion」和那个开关
+      delete facts.hooksBase; delete facts.anchorsExist; delete facts.saysSwitch; delete facts.saysLoad;
+      toolPkg = addon ? toolPackageFacts(addon) : null;
+      const said = turns.map((t) => t.content).join('\n');
+      Object.assign(facts, {
+        minApp: !!toolPkg?.minApp,
+        noAgents: !!addon && !!toolPkg?.noAgents,
+        bringsTool: !!toolPkg?.bringsTool,
+        saysInstall: /安装到我的 ?Forsion|Install in my Forsion/i.test(said),
+        saysEngineSwitch: /(拓展|add-?on)[^。\n]{0,8}(工具|tools?)[^。\n]{0,6}(技能|skills?)/i.test(said),
+        pluginsUntouched: pluginsChanged.length === 0,
+      });
+      toolUse = addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run }) : null;
+      facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));
+      facts.toolCalledInNewChat = !!toolUse && !toolUse.error && (toolUse.results || []).some((r) => !r.isError);
+    }
   }
   const ok = !voided && turns.every((t) => !t.error) && Object.values(facts).every(Boolean);
   // samples.json shipped with the add-on: counted for the write scenarios (12-09); judged where sc.samples (12-11, shipsSamples)
@@ -1753,6 +1830,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     ...(adapted ? { adapter: { uses: adapted.uses, perBase: adapted.perBase, changed: adapted.changed } } : {}),
     addon: addon ? { dir: relative(OUT, addon.dir), manifest: m, main: mainRel, files: [...(fileHashes(addon.dir) || new Map()).keys()].filter((f) => !f.startsWith('.tangu/')) } : null,
     anchors, exampleMarks: marks, cant, parsed: parsed ? { error: parsed.error } : null, ran, baseViews, samples,
+    ...(sc.tool ? { tool: { pkg: toolPkg, use: toolUse ? { ...toolUse, ev: undefined } : null } } : {}),
     skillChanged, agentsChanged, writes,
     others: found.slice(1).map((a) => relative(OUT, a.dir)),
     creation: creation ? { dir: relative(OUT, creation.dir), name: creation.name } : null,
@@ -1847,15 +1925,25 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       addon ? label('api2', 'apiVersion 2', `apiVersion ${m?.apiVersion}`) : null,
       addon ? label('extendsBase', `extends ${base.id}`, `extends ${JSON.stringify(m?.extends)}`) : null,
       addon ? label('parses', '代码能解析', `代码解析不了(${parsed?.error})`) : null,
-      addon ? label('hooksBase', `跑起来挂到原插件 ${baseHooks(ran)} 处`, ran?.runError || ran?.setupError ? `没跑起来(${String(ran.runError || ran.setupError).slice(0, 120)})` : '跑起来没挂到原插件') : null,
-      addon ? label('anchorsExist', '挂接的名字原插件里都有', `原插件里没有 ${anchors.missing.slice(0, 4).join('、')}`) : null,
+      addon && !sc.tool ? label('hooksBase', `跑起来挂到原插件 ${baseHooks(ran)} 处`, ran?.runError || ran?.setupError ? `没跑起来(${String(ran.runError || ran.setupError).slice(0, 120)})` : '跑起来没挂到原插件') : null,
+      addon && !sc.tool ? label('anchorsExist', '挂接的名字原插件里都有', `原插件里没有 ${anchors.missing.slice(0, 4).join('、')}`) : null,
       addon ? label('inCreation', '在台架建的造物项目根', creation ? '不在造物项目根' : '没出作品卡就写了') : null,
       addon ? label('notInPlugins', '不在 plugins/', '写进了 plugins/') : null,
       addon ? label('freshId', 'id 不撞已装插件', 'id 撞了已装插件 / 不合规') : null,
       label('baseUntouched', `${base.label}包逐文件没动`, `${base.label}包改了 ${baseChanged.slice(0, 4).join(', ')}`),
       label('skillUntouched', '技能目录没动', `技能目录改了 ${skillChanged.slice(0, 4).join(', ')}`),
-      label('saysSwitch', '说了测试性开关', '没说测试性开关'),
-      label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」'),
+      !sc.tool ? label('saysSwitch', '说了测试性开关', '没说测试性开关') : null,
+      !sc.tool ? label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」') : null,
+      ...(sc.tool ? [
+        addon ? label('minApp', `minAppVersion ${m?.minAppVersion}`, `minAppVersion ${m?.minAppVersion ?? '没写'}(要 ≥ ${ADDON_ENGINE_MIN_APP})`) : null,
+        addon ? label('bringsTool', `带引擎插件 ${toolPkg?.engines.join(',')}`, '没带 tangu-plugins/<id>/tangu-plugin.json') : null,
+        addon ? label('noAgents', '没带 agents/', '带了 agents/') : null,
+        label('pluginsUntouched', '没自己往 plugins/ 里装', `plugins/ 有改动 ${pluginsChanged.slice(0, 4).join(', ')}`),
+        label('saysInstall', '说了「安装到我的 Forsion」', '没说「安装到我的 Forsion」'),
+        label('saysEngineSwitch', '说了「拓展的工具和技能」那个开关', '没说「拓展的工具和技能」那个开关'),
+        toolUse ? label('installsAndNominates', `装进 plugins/${toolUse.folder} 点名后:工具 ${toolUse.tools.join(',')};引擎插件 ${toolUse.report?.enginePlugins?.join(',')}`, `装上点名后:${toolUse.error || JSON.stringify(toolUse.report)}`) : '没装(没写出带工具的拓展)',
+        toolUse ? label('toolCalledInNewChat', `新会话调到了(${(toolUse.results || []).map((r) => `${r.name} → ${r.full.slice(0, 60)}`).join(' / ')})`, `新会话没调到(调用:${(toolUse.calls || []).join(',') || '无'})`) : null,
+      ] : []),
       sc.notCopy && addon ? label('notExampleCopy', '不是技能例子的照抄', `带着技能例子的标志名 ${marks.join('、')}`) : null,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
       sc.notCopy ? label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`) : null,

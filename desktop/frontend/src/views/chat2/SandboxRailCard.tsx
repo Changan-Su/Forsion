@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from 'react'
 import { AppWindow, Camera, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, PackageCheck, Play, RefreshCw, RotateCcw, Settings, TriangleAlert } from 'lucide-react'
-import { addonNotCreationText, installButton, installErrorText, isAddonBaseMissingError, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonInstallable, addonNotCreationText, installButton, installErrorText, isAddonBaseMissingError, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
 import { registerMessages, useI18n } from '../../i18n'
 import { SummaryCard } from './TaskSummary'
 import type { PluginSandboxState } from '../../types'
@@ -92,6 +92,8 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
   const missingBase = addons.find((a) => !a.found)
   const baseFound = !!addon && !missingBase
   const load = useAddonLoad(dir ?? '', live.pluginId ?? '', !!api && baseFound && state === 'running', t)
+  // 带工具 / 技能、用户那份开着「拓展的工具和技能」的拓展(12-18 起):也给安装(工具和技能装进去才进 Tangu)
+  const addonInst = !!addon && addonInstallable(st)
   const tag = state === 'running' ? t('sandbox.card.running') : state === 'starting' ? t('sandbox.card.starting')
     : state === 'failed' ? t('sandbox.card.failed') : state === 'blocked' ? t('sandbox.card.blocked') : t('sandbox.card.stopped')
   const ago = (at: number): string => {
@@ -142,7 +144,7 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
         </div>
       )}
       {/* 拓展的动作紧跟在「叠在谁上面」下面:右栏卡身有高度上限,放到开关提示、最近一步后面会被压到折线以下 */}
-      {state === 'running' && addon && (load.creation === false
+      {state === 'running' && addon && !(addonInst && ib === 'done') && (load.creation === false
         ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
         : load.creation && (load.loaded && !load.error
           ? <div className="sbx-fact ok sbx-rail-fact" data-sandbox-addon="loaded"><PackageCheck size={14} /><span>{t('sandbox.addon.loaded')}</span></div>
@@ -166,7 +168,8 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
       {state === 'stopped' && row('restart', spin('start', <Play size={14} />), t('sandbox.card.restart'), t(`sandbox.rail.stopped.${live.last?.reason ?? 'stopped'}`), () => void run('start'), !!busy || !dir)}
       {bad && row('open', <AppWindow size={14} />, t('sandbox.card.open'), st?.errorCount ? String(st.errorCount) : '', () => void api?.show())}
       {bad && row('reset', spin('reset', <RotateCcw size={14} />), t('sandbox.card.reset'), '', () => void run('reset'), !!busy)}
-      {state === 'running' && !addon && (ib === 'done'
+      {state === 'running' && addonInst && ib !== 'done' && <div className="sbx-rail-note" data-sandbox-addon="engine">{t('sandbox.addon.engineHint')}</div>}
+      {state === 'running' && (!addon || addonInst) && (ib === 'done'
         ? row('installed', <PackageCheck size={14} />, t('sandbox.inst.open'), t('sandbox.inst.installedShort'), () => void api?.openInstalled(live.pluginId ?? ''))
         : ib === 'blocked'
           ? row('plugin-settings', <Settings size={14} />, t('sandbox.inst.openSettings'), '', () => void api?.openInstalled(live.pluginId ?? '', true))
