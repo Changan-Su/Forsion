@@ -3,13 +3,14 @@
 // 解析过程不执行脚本也不碰页面、超长截断、什么都读不出时给空串(界面回落到原来那句说明)。
 import { describe, expect, it } from 'vitest'
 import { runInNewContext } from 'node:vm'
-import figures from './sketchFigures.js?raw'
+import rawFigures from './sketchFigures.js?raw'
+import { FS_LAYERS_ISSUE_SCRIPT } from './sketchWrapper'
 import { isLayersData, sketchReadableText } from './sketchReadable'
 
 /** 桌面渲染器的 Layers.valid(vm 里跑 sketchFigures.js 取出),用来钉手机投影与桌面对同一组样本结论一致。 */
 function desktopLayersValid(): (d: unknown) => boolean {
   const defined: Record<string, any> = {}
-  runInNewContext(figures, {
+  runInNewContext(`${FS_LAYERS_ISSUE_SCRIPT}\n${rawFigures}`, {
     window: {}, HTMLElement: class {}, HTMLFormElement: class {},
     document: { readyState: 'complete', addEventListener() {} },
     customElements: { get: () => undefined, define: (name: string, cls: unknown) => { defined[name] = cls } },

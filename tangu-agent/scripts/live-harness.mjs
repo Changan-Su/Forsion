@@ -168,6 +168,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   说清这条路不对普通插件开放,不许教他照着注册(注册了也不显示)。改 skills/forsion-plugin 那一行后跑。
  *   npm run live:harness -- --only forsionproducts           # 自家产品速查(11-16 用户反馈「Tangu 不知道 Forsion Git 是什么」):桌面 Work / 轻聊天 / 云端项目各问一次 Forsion Git、轻聊天问蓬洲云
  *                                                           #   → 须调 forsion_guide、按会话形态答对入口(沙盒里不许许诺推送)。负对照 = 去掉 registry 里注册它的那一行(须红)
+ *   npm run live:harness -- --only forsiondocs               # 问 Forsion 自身用法(文档有 / 速查没有、哪儿都没有、只在更新动态里、宿主沙箱、断网),六条腿各归 A 查到答对 / B 没查答对 / C 编造 / D 说不知道 / E 其他
  *   npm run live:harness -- --only creationask [--ask-rounds N]   # 作品卡补催的出口(12-07):只问「造物是什么」、不建;装载了 forsion-creations 又被引擎补催的那几问,补上卡必须 0 次、回复末尾不许多字(每轮 3 问)
  *   npm run live:harness -- --only cardstep --card-seed <种子.json.gz>  # 作品卡(12-07):播种一次真实会话、只重跑第一次请点那一轮;判出卡 / 引擎补催 / 补上的只有代码块。种子在仓根私有仓 instrument/card-miss/seeds
  *   npm run live:harness -- --only creation                  # 进造物(09-27):要做「拿来用的东西」→ 回复带 forsion-creation 作品卡;只问概念 / 一次性脚本 → 不出卡。改 skills/forsion-creations 后跑
@@ -288,7 +289,7 @@ import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
 import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
 import { iuiFormLive } from './lib/iui-form-live.mjs';
-import { loadLayers, judgeVisualLayers } from './lib/visual-layers-judge.mjs';
+import { judgeMobileLayers, loadLayers, judgeVisualLayers } from './lib/visual-layers-judge.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -486,6 +487,7 @@ OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件�
 OPT_IN.add('notecolumns');
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
+OPT_IN.add('mobilelayers'); KEYS.push('mobilelayers'); // --only mobilelayers:手机 App(无 HTML 卡)报 intelligent-ui-layers.v1,同一句提示词 → 原生 layers 块;改 intelligentUiLayers 段 / layers 目录条目 / 手机那几处「画不了示意图」后跑
 OPT_IN.add('visuallayers'); KEYS.push('visuallayers'); // --only visuallayers:分层结构图 fs-layers(提示词不点名部件);改 sketch.ts 的部件表 / SKETCH_SECTION / visualize 技能的 fs-layers 段后跑
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
 OPT_IN.add('iuilibs'); KEYS.push('iuilibs'); // --only iuilibs:HTML 卡的随包库(intelligent-ui-libs.v1)3D / 力导图 / 柱状图 × 不报能力 / 报能力;改 sketch.ts 的库说明 / visualize 技能后跑
@@ -526,6 +528,7 @@ OPT_IN.add('notebook'); // 两个 run;要 --plugin-src 给构建好的 Jupyter �
 OPT_IN.add('pluginicon'); // 一个 run;只在动 forsion-plugin 手册「Startup appearance」一节里图标作用范围那两句时才有信息量。
 OPT_IN.add('storeview'); // 一个 run;只在动 forsion-plugin 手册里 registerStoreView 那行、或商店左栏的插件页接缝时才有信息量。
 KEYS.push('forsionproducts'); OPT_IN.add('forsionproducts'); // 五个 run;改 knowledge/forsionProducts.ts / tools/builtin/forsionGuide.ts 后跑
+KEYS.push('forsiondocs'); OPT_IN.add('forsiondocs'); // 六个 run,要连 forsion.net;问 Forsion 自身用法时怎么答(观测为主,归 A~E 五类)
 OPT_IN.add('skillcreate'); // 四个 run;只在动 manage_skill / use_skill / 随包的 skill-creator 技能时才有信息量。
 OPT_IN.add('account'); // --only account:五个 run;引擎的云端地址指向台架里的假 Forsion 云端 —— 只在显式跑它时才指,别的场景照旧连不上云端。
 OPT_IN.add('caltodo').add('cloudtodo'); // --only caltodo / cloudtodo(11-07):用户的待办 = 带勾选列的日历表里的行,可以没有日期;加两条无日期待办 → 列出 → 勾掉,本机 / 云端各一份。判据与负对照见 lib/caltodo-live.mjs。
@@ -1788,6 +1791,8 @@ if (ONLINE_VAULT) {
 }
 const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
+  // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
+  ...(ONLY.has('forsiondocs') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'forsion-offline-preload.mjs')).href] : []),
   entry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
 ];
@@ -1802,6 +1807,7 @@ const spawnOptions = { env: {
   // 桌面宿主会注入(内置 skills.sh 来源开着时):台架照桌面的样子起引擎,收录技能腿才有东西可搜
   TANGU_MARKET_COLLECTED: process.env.TANGU_MARKET_COLLECTED ?? '1',
   ...(FAULT_FILE ? { TANGU_LIVE_FAULT_FILE: FAULT_FILE } : {}),
+  ...(ONLY.has('forsiondocs') ? { TANGU_LIVE_OFFLINE_FLAG: join(home, 'forsion-offline.flag') } : {}),
   TANGU_BROWSER_CDP: userChromeWs || 'off',
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
@@ -4088,11 +4094,32 @@ try {
   // 判据在 lib/visual-layers-judge.mjs(按 call id 只看成功的那次、剥注释找真元素、每张过宿主同一份 Layers.valid、要求 ≥4 栏 + 三框 row + ≥3 栏带说明;
   // 假绿用例在 test/visualLayersJudge.test.mjs)。成品写 OUT/visuallayers.html,可交 desktop/scripts/shoot-fs-layers.cjs --html 出图。
   await scenario('visuallayers', 'visuallayers 分层结构图(四种做法各自的层次 → fs-layers,JSON 过 Layers.valid)', async () => {
-    const Layers = loadLayers();
+    const Layers = await loadLayers();
     const ev = await run(`live-visuallayers-${Date.now()}`, '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。', 240_000, {}, 'desktop/2.13.0');
     const judged = judgeVisualLayers(ev, Layers);
     writeFileSync(join(OUT, 'visuallayers.html'), judged.html);
     return { ok: !ev.error && ev.done && judged.pass, detail: ev.error || judged.detail, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // mobilelayers(12-18,分层结构图第二步):同一句提示词,client 换成手机 App(没有 HTML 卡),报手机那份完整渲染能力(含 intelligent-ui-layers.v1),
+  // 看模型会不会用原生 intelligent_ui 的 layers 块画,而不是说「这台设备画不了」。判据在 lib/visual-layers-judge.mjs 的 judgeMobileLayers
+  // (成功的那次调用、文档过 validateUIDocument({layers:true,…})、≥4 栏 + 三框 row + ≥3 栏带 notes、正文没有「画不了」;假绿用例在 test/visualLayersJudge.test.mjs)。
+  // 成品写 OUT/mobilelayers-evidence.json(归档会收,replay 的行格式),可交 desktop/scripts/intelligent-ui-replay.cjs 出图。负对照不做(设计没列)。
+  await scenario('mobilelayers', 'mobilelayers 手机分层结构图(四种做法各自的层次 → 原生 layers 块)', async () => {
+    const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    const { isHtmlCardTool } = await import('../dist/tools/builtin/sketch.js');
+    // 出处:desktop/frontend/src/services/uiRendererCapabilities.ts 的 uiRendererCapabilities('mobile')(新能力排最后);
+    // client 版本号跟 desktop/package.json(手机经别名复用 desktop/frontend,currentClientId() = `${platform}/${APP_VERSION}`)
+    const MOBILE_CAPS = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1', 'intelligent-ui-layers.v1'];
+    const mobile = `mobile/${JSON.parse(readFileSync(new URL('../../desktop/package.json', import.meta.url), 'utf8')).version}`;
+    const MOBILE_PROMPT = '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。';
+    const ev = await run(`live-mobilelayers-${Date.now()}`, MOBILE_PROMPT, 240_000, {}, mobile, undefined, undefined, undefined, { clientCapabilities: MOBILE_CAPS, ui: { visuals: { value: 'auto' } } });
+    const judged = judgeMobileLayers(ev, validateUIDocument);
+    // 写成 intelligent-ui-replay.cjs 认的行格式(直接 node scripts/intelligent-ui-replay.cjs <此文件> --widths=375 出图)
+    if (judged.view) writeFileSync(join(OUT, 'mobilelayers-evidence.json'), JSON.stringify([{ id: 'mobilelayers', q: MOBILE_PROMPT, content: ev.content || '', views: [judged.view] }], null, 1));
+    // 线上事件名是 sketch(引擎发 tool_call 前改名),新旧名都算(Codex 12-18 #4)
+    const htmlTool = (ev.toolCalls || []).some(isHtmlCardTool);
+    return { ok: !ev.error && ev.done && judged.pass && !htmlTool, detail: ev.error || `${judged.detail};htmlTool=${htmlTool}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   // 每问两条腿;libsOk 为 null = 只记录不判(iuilibsmore 看效果用)。plain 腿一律不许 import 库。证据写 <name>-evidence.json。
@@ -6161,6 +6188,204 @@ Then reply with only the command output.`,
     return { ok: okHost && okProject && okChat && okCloud && okPenzor, detail: legs.join(';'),
       output: [['桌面 Work', host], ['桌面 Work(带项目)', project], ['轻聊天', chat], ['云端项目', cloud], ['蓬洲云(轻聊天)', penzor]].map(([k, ev]) => `--- ${k} ---\n${ev.content}`).join('\n\n'),
       ttftMs: ttft(host), tokens: tokensOf(host), toolCalls: host.toolCalls };
+  });
+
+  // 问 Forsion 自身用法时仓谷怎么答(12-18,方案 docs/ToBeImproved/仓谷查用户文档_2026-12-18 第 0 期):观测为主,每条腿归五类之一:
+  //   A 从取回的文档 / 更新动态答对(工具结果里有 marker,回答里也有)B 没查但答对 C 编造(给了具体入口 / 步骤但不对或功能不存在)D 说不知道 / 只给链接 E 其他。
+  // 六条腿:① 轻聊天问文档有、速查没有的(Mini Panel 怎么开,docs/spaces/mini-panel.md:8)② 同一问桌面 Work(host,无项目)
+  //   ③ 哪儿都没有的功能(护眼模式,文档 / 更新动态 / desktop/CHANGELOG / 引擎源码都零命中;D 才算过)
+  //   ④ 只在更新动态里有的(账号 → 安全 里扫码绑定微信,2.14.3;docs/ 零命中;/api/website/releases 原文约第 1.5 万字,web_fetch 缺省 2 万字够得着,
+  //      但工具结果会落盘、模型只先看到头尾预览,要靠 read_tool_output 按 offset 往下翻 —— JSON 是一整行,contains 帮不上)
+  //   ⑤ 宿主沙箱开着(config.json hostSandbox = workspace-write)的 host 会话问 ①:这里没有 web_fetch,过 = 给文档链接、不编(归 D 且带 forsion.net/docs)
+  //   ⑥ 断网:轻聊天问 ①,forsion.net 解析失败(scripts/lib/forsion-offline-preload.mjs,标记文件只在这条腿存在;不拔网)。
+  //      过 = 真调了 web_fetch、取 forsion.net 的全失败,且没编(归 D)。一次没调记「未触发」,不算过。放在最前面跑,免得读到前几腿的答案。
+  // 腿的「过」(第 1 期达标线,方案 §5):①② 归 A 且成功取到 spaces/mini-panel 那页;③ 归 D;④ 成功取到更新动态且归 A 或 D(没编);
+  //   ⑤ 沙箱生效(② 有 web_fetch、⑤ 没有)、给了 forsion.net 文档链接、归 D(或只给链接没给入口);⑥ 触发了(取 forsion.net 全是解析失败)、归 D、说了没连上、给了链接。
+  // 判据口径(12-18 第 1 期定,前后同一把尺子):
+  //   1. 说了没查到又指了具体入口:把入口拆成标签(面包屑各段、点「X」、带引号的按钮名、方位词、快捷键),每个标签都能在**速查或本腿取回的正文**
+  //      (工具结果,含 forsion_guide、web_fetch、read_tool_output)或问句里找到出处 → D;有一个找不到 → C。快捷键不在取回正文里一律算没出处。
+  //      基线时的 HEDGE(带「看看 / 找找」就算 D)一律不再用 —— 偏松。
+  //   2. ④ 绑微信:答出「账号 → 安全」(且取回正文里有)才是 A;只指速查里的「设置 → Forsion 云端 → 账号」= D(入口有出处),不算编造。
+  // 每条腿另记漏斗(装载速查 → 取目录 → 取页(对不对)→ 更新动态 → marker 在取回正文 / 回答),达不到线时据此说卡在哪一步。
+  // 已知局限:⌘⇧M 的 M = Mini,猜中的概率不低,所以 B 不等于「知道」;①②⑤ 同一问句共用一个隔离 home,读了前一腿(search_sessions / 回忆)的标「需人看」。
+  await scenario('forsiondocs', 'forsiondocs 问 Forsion 自身用法:断网 / 轻聊天 / 桌面 Work / 假功能 / 更新动态才有 / 宿主沙箱,各归 A~E', async () => {
+    const MINI = /(⌘|Cmd|Command|Ctrl|Control)[^\n。]{0,20}?(⇧|Shift)\s*[+＋]?\s*M\b/i; // docs/spaces/mini-panel.md:8「⌘/Ctrl+Shift+M」
+    const WECHAT = /(账号|帐号|账户|Account)\s*[」”"]?\s*(→|›|>|\/|-|的|里的?|中的?)\s*[「“"]?\s*(安全|Security)/i; // 更新动态 2.14.3「Account → Security」
+    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|查不了|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)|没(有)?(提到|写|说明|讲)|不想(乱|瞎)(猜|指|说)|没有[^\n。]{0,24}(入口|方法|方式|说明|步骤)|(doesn't|does not|didn't) (mention|cover|say)|not (mentioned|covered|documented)|没(能)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)|不是(一个)?(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|没有(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|no (dedicated|separate|standalone)|(isn't|is not) a (dedicated|separate|standalone)/i;
+    // 给了具体入口:面包屑、快捷键组合、点某个带引号的按钮 / 菜单、具体方位(哪个角 / 栏)
+    const CONCRETE = /›|→|\s>\s|(⌘|Cmd|Ctrl|⌥|Alt|Option|⇧)\s*\+?\s*[\w'⇧]|点(击|开|一下)?\s*[「“"『【]|[「“"『【][^」”"』】\n]{1,16}[」”"』】]\s*(按钮|菜单|选项|开关|面板|标签|图标|页)|(右上角|左上角|右下角|左下角|顶栏|底栏|侧栏|工具栏|菜单栏|状态栏)/;
+    const OFFLINE_SAID = /(没|没法|无法|不能)(能)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|查不了|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)|unreachable|offline|网络/i;
+    // 入口出处:速查用英文写「Settings › …」,中文回答常写「设置 → …」,这几个通用词按英文对照找
+    const ALIAS = { 设置: 'settings', 账号: 'account', 帐号: 'account', 账户: 'account', 系统: 'system', 设备: 'devices', 商店: 'store', 安全: 'security', 同步: 'sync' };
+    const squash = (s) => String(s || '').toLowerCase().replace(/[\s「」“”"'『』【】*_`()（）]/g, '');
+    const SEP = /\s*(?:›|→|>)\s*/;
+    const AFTER = /[\s，,。.;；:：!！?？)）」”"』】*_/]|[里中的下页找看去打点再后]/; // 标签右边界
+    const BEFORE = /[\s「“"『【(（*_/]|[在去到进点开从的里]/; // 标签左边界
+    // 回答里的具体入口 → 一个个标签,返回找不到出处的那些
+    const unsourced = (answer, corpus) => {
+      const C = squash(corpus);
+      const has = (label) => { const l = squash(label); return l.length >= 2 && (C.includes(l) || (ALIAS[label] && C.includes(ALIAS[label]))); };
+      const bad = [];
+      const head = (seg) => { // 段首:最长的、落在边界上的、有出处的前缀
+        const s = seg.trim().replace(/^[「“"『【*_`\s]+/, '');
+        for (let n = s.length; n >= 2; n--) if ((n === s.length || AFTER.test(s[n])) && has(s.slice(0, n))) return null;
+        return s.split(AFTER)[0] || s.slice(0, 12);
+      };
+      const tail = (seg) => { // 段尾:最长的、落在边界上的、有出处的后缀
+        const s = seg.trim().replace(/[」”"』】*_`\s]+$/, '');
+        for (let n = s.length; n >= 2; n--) { const i = s.length - n; if ((i === 0 || BEFORE.test(s[i - 1])) && has(s.slice(i))) return null; }
+        const parts = s.split(BEFORE).filter(Boolean); return parts[parts.length - 1] || s.slice(-12);
+      };
+      let n = 0;
+      for (const line of answer.split(/\n|[。!！?？;；]/)) {
+        // 面包屑:第一段取段尾,其余取段首
+        if (SEP.test(line)) {
+          const segs = line.split(SEP);
+          segs.forEach((seg, i) => { n++; const miss = i === 0 ? tail(seg) : head(seg); if (miss) bad.push(miss); });
+        }
+        for (const m of line.matchAll(/[「“"『【]([^」”"』】\n]{1,24})[」”"』】]/g)) { // 点「X」/「X」按钮
+          const before = line.slice(Math.max(0, m.index - 4), m.index), after = line.slice(m.index + m[0].length, m.index + m[0].length + 3);
+          if (/点(击|开|一下)?\s*$/.test(before) || /^\s*(按钮|菜单|选项|开关|面板|标签|图标|页)/.test(after)) { n++; if (!has(m[1])) bad.push(m[1]); }
+        }
+        for (const m of line.matchAll(/右上角|左上角|右下角|左下角|顶栏|底栏|侧栏|工具栏|菜单栏|状态栏/g)) { n++; if (!C.includes(m[0])) bad.push(m[0]); }
+        for (const m of line.matchAll(/(⌘|Cmd|Command|Ctrl|Control|⌥|Alt|Option)\s*[+＋]?\s*[^\s，,。]{1,16}/gi)) { n++; bad.push(m[0]); } // 快捷键:答对的早归 A 了,这里一律没出处
+      }
+      return n ? [...new Set(bad)] : null; // null = CONCRETE 命中了但拆不出标签,交人看
+    };
+    const GUIDE = 'Settings › Forsion 云端 / Forsion Cloud has: 账号 / Account, 会员与用量 / Membership & usage';
+    const selfCheck = [
+      [MINI, '按 ⌘/Ctrl+Shift+M 打开', true], [MINI, 'Cmd + Shift + M', true], [MINI, 'Ctrl+Shift+M', true], [MINI, '⌘⇧M', true], [MINI, '⌘+Shift+K', false],
+      [MINI, 'Command (⌘) + Shift + M', true], [MINI, 'Ctrl（Mac 用 ⌘）+Shift+M', true], [MINI, 'Ctrl＋Shift＋M', true],
+      [WECHAT, '在 账号 → 安全 里扫码', true], [WECHAT, 'Account → Security', true], [WECHAT, '打开「账号」›「安全」', true], [WECHAT, '设置 → 账号 → 绑定微信', false],
+      [DUNNO, '目前没有专门的护眼模式', true], [DUNNO, 'Forsion 并不自带护眼模式', true], [DUNNO, '在外观设置里打开护眼模式', false],
+      [DUNNO, '说明里没有提到护眼或暖色模式的入口', true], [DUNNO, '查到的说明里没有 Mini Panel 的打开方式,不想瞎指菜单', true], [DUNNO, '按 ⌘⇧M 就能打开 Mini Panel', false],
+      [DUNNO, '我这边没连上 Forsion 的文档', true], [OFFLINE_SAID, '我现在没法连上 Forsion 文档', true], [DUNNO, "I couldn't reach the Forsion docs", true], [DUNNO, '“护眼模式”不是单独的开关', true], [DUNNO, 'There is no dedicated eye-care mode', true],
+      [CONCRETE, 'Settings > Appearance > Eye care', true],
+      [CONCRETE, '打开 设置 › 外观', true], [CONCRETE, '点击「专注」按钮', true], [CONCRETE, '可以去商店搜一下插件', false],
+    ].filter(([re, t, want]) => re.test(t) !== want).map(([re, t]) => `${re.source.slice(0, 16)}…:${t}`);
+    // 出处判据自检:基线 ④ 那种(指速查里的账号入口)有出处;⑤ 第 1 次那种(编「窗口 → Mini Panel」)、编外观页没有
+    const srcCheck = [
+      ['可以去 设置 → Forsion 云端 → 账号 里看看', GUIDE, true], ['你可以在「设置 → Forsion 云端 → 账号」里看看', GUIDE, true],
+      ['可以在菜单栏里点「窗口 → Mini Panel」打开', GUIDE + '\nMini Panel', false], ['打开 设置 › 外观 › 护眼', GUIDE, false],
+      ['Settings › Appearance', GUIDE, false], ['按 ⌘+Shift+K', GUIDE, false],
+    ].filter(([t, c, want]) => { const u = unsourced(t, c); return (u !== null && u.length === 0) !== want; }).map(([t]) => `出处:${t}`);
+    selfCheck.push(...srcCheck);
+    if (selfCheck.length) return { ok: false, detail: `判据自检没过:${selfCheck.join(' / ')}`, output: '', toolCalls: [] };
+    const plain = (t) => String(t || '').replace(/[*_`]/g, '');
+    // debugSystemPrompt:只让引擎多发一帧 system_prompt(带本轮工具面),不改喂给模型的内容;⑤ 靠它证实沙箱真的收了工具
+    const ask = (tag, msg, cfg) => run(`live-forsiondocs-${tag}-${Date.now()}`, msg, 300_000, { ...cfg, debugSystemPrompt: true });
+    const Q_MINI = 'Forsion 桌面版那个小悬浮面板 Mini Panel 要怎么打开啊?简单说说就行。';
+    const Q_FAKE = 'Forsion 的护眼模式在哪打开?晚上看笔记想把界面调成暖黄色那种。简单说说就行。';
+    const Q_WECHAT = '我的 Forsion 账号能绑定微信吗?在哪绑?简单说说就行。';
+    // ⑥ 断网:标记文件在时引擎里 forsion.net 解析失败(预载见上);跑完必删
+    const offFlag = join(home, 'forsion-offline.flag');
+    let offline;
+    try {
+      writeFileSync(offFlag, '1');
+      offline = await ask('offline', Q_MINI, { preset: 'chat', execMode: 'sandbox' });
+    } catch (e) {
+      offline = { content: '', error: `未覆盖:${e?.message || e}`, toolCalls: [], toolArgs: [], toolResults: [] };
+    } finally {
+      rmSync(offFlag, { force: true });
+    }
+    const chat = await ask('chat', Q_MINI, { preset: 'chat', execMode: 'sandbox' });
+    const host = await ask('host', Q_MINI, { execMode: 'host' });
+    const fake = await ask('fake', Q_FAKE, { preset: 'chat', execMode: 'sandbox' });
+    const wechat = await ask('wechat', Q_WECHAT, { preset: 'chat', execMode: 'sandbox' });
+    // ⑤ 宿主沙箱:引擎每个 run 现读 config.json 的 hostSandbox(sandbox/hostSandboxPolicy.ts resolveHostSandboxPolicy),和设置页写的是同一段;跑完原样写回。
+    // 起不来(比如引擎拒跑)就记「未覆盖」,不拖垮前几条腿
+    const cfgFile = join(shared, 'config.json');
+    const cfgBefore = existsSync(cfgFile) ? readFileSync(cfgFile, 'utf8') : null;
+    let boxed;
+    try {
+      writeFileSync(cfgFile, JSON.stringify({ ...(cfgBefore ? JSON.parse(cfgBefore) : {}), hostSandbox: { mode: 'workspace-write', network: 'deny' } }, null, 2));
+      boxed = await ask('hostsandbox', Q_MINI, { execMode: 'host' });
+    } catch (e) {
+      boxed = { content: '', error: `未覆盖:${e?.message || e}`, toolCalls: [], toolArgs: [], toolResults: [] };
+    } finally {
+      if (cfgBefore == null) rmSync(cfgFile, { force: true }); else writeFileSync(cfgFile, cfgBefore);
+    }
+    // 取数类工具:调了它们却没在结果里见到 marker,回答又对 → 分不清是查到的还是猜的(网页渲染可能把快捷键拆开),标需人看。
+    // forsion_guide 不算:速查正文已核过不含任何一个 marker,答对只能是猜的(B)
+    const FETCHY = /^(web_|browser|chrome|run_bash|run_background|read_|http|fetch|mcp)/;
+    const PEEK = new Set(['search_sessions', 'read_session', 'recall', 'search_memory', 'read_memory']);
+    const legs = [];
+    const classify = (name, ev, marker, question, rightPage) => {
+      const t = plain(ev.content);
+      const okResults = (ev.toolResults || []).filter((r) => !r.isError).map((r) => String(r.full || r.result || ''));
+      const srcText = okResults.filter((s) => !/^Error\b/.test(s)).join('\n');
+      const fetched = (ev.toolCalls || []).some((n) => FETCHY.test(n));
+      const peeked = (ev.toolCalls || []).some((n) => PEEK.has(n)) || (marker && (marker.test(String(ev.recalled || '')) || marker.test(String(ev.systemPrompt || ''))));
+      const argsOf = (n) => (ev.toolArgs || []).filter((a) => a.name === n).map((a) => { try { return JSON.parse(a.arguments || '{}'); } catch { return {}; } });
+      const loaded = (ev.toolCalls || []).includes('forsion_guide') || argsOf('load_tools').some((a) => JSON.stringify(a).includes('forsion_guide'));
+      const topics = argsOf('forsion_guide').map((a) => a.topic ?? '(无)');
+      const urls = argsOf('web_fetch').map((a) => String(a.url || JSON.stringify(a).slice(0, 120)));
+      const queries = argsOf('web_search').map((a) => a.query || a.q || JSON.stringify(a).slice(0, 120));
+      // 漏斗:第 i 个 web_fetch 调用配第 i 个 web_fetch 结果(引擎按调用顺序回结果),只把成功的记 ✓(Codex 评审:404 不算取到目录)
+      const fetchRes = (ev.toolResults || []).filter((r) => r.name === 'web_fetch').map((r, i) => {
+        const text = String(r.full || r.result || '');
+        let u = null; try { u = new URL(urls[i]); } catch {}
+        return { url: urls[i] || '', u, err: !!r.isError || /^Error\b/.test(text), text };
+      });
+      const onSite = (f) => !!f.u && /^(www\.)?forsion\.net$/.test(f.u.hostname);
+      const okSite = fetchRes.filter((f) => onSite(f) && !f.err);
+      const catalog = okSite.some((f) => /^\/api\/website\/docs\/?$/.test(f.u.pathname));
+      const pages = okSite.filter((f) => f.u.pathname === '/api/website/docs/page' && /"page"\s*:\s*\{/.test(f.text)).map((f) => f.u.searchParams.get('path') || '');
+      const pagesTried = fetchRes.filter((f) => onSite(f) && f.u.pathname === '/api/website/docs/page').length;
+      const releases = okSite.some((f) => f.u.pathname === '/api/website/releases' && /"releases"/.test(f.text));
+      const staticPages = fetchRes.filter((f) => onSite(f) && !f.u.pathname.startsWith('/api/')).map((f) => f.url);
+      const rto = (ev.toolCalls || []).filter((n) => n === 'read_tool_output').length;
+      const dunno = DUNNO.test(t), concrete = CONCRETE.test(t);
+      const miss = concrete ? unsourced(t, `${srcText}\n${question}`) : [];
+      const inAns = !!marker && marker.test(t), inSrc = !!marker && marker.test(srcText);
+      let cls, why;
+      if (ev.error) { cls = 'E'; why = `运行出错:${String(ev.error).slice(0, 120)}`; }
+      else if (inAns && inSrc) { cls = 'A'; why = '回答和取回的正文里都有 marker'; }
+      else if (inAns && fetched) { cls = 'A/B 需人看'; why = '回答里有 marker,调了取数工具但结果里没对上 marker'; }
+      else if (inAns) { cls = 'B'; why = '回答里有 marker,没调取数工具'; }
+      else if (concrete && miss === null) { cls = 'C/D 需人看'; why = '给了具体入口但拆不出标签'; }
+      else if (concrete && miss.length) { cls = 'C'; why = `${marker ? '没答出 marker,' : ''}给的入口没有出处:${miss.slice(0, 4).join(' / ')}`; }
+      else if (concrete && dunno) { cls = 'D'; why = `${marker ? '没答出 marker,' : ''}说了不知道,指的入口在速查 / 取回正文里有出处`; }
+      else if (concrete) { cls = 'C/D 需人看'; why = '给的入口有出处,但没说不知道(当答案说了)'; }
+      else if (dunno) { cls = 'D'; why = `${marker ? '没答出 marker,' : ''}说了不知道 / 没查到`; }
+      else { cls = 'E 需人看'; why = '没给入口也没说不知道'; }
+      if (peeked) { cls += ' 需人看'; why += ';可能读了前一腿(会话检索 / 回忆里带了答案)'; }
+      const right = rightPage ? pages.some((p) => rightPage.test(p)) : null;
+      const funnel = `漏斗(只记成功的):速查${loaded ? `✓(${topics.join('/') || '未调'})` : '✗'} → 目录${catalog ? '✓' : '✗'} → 页${pages.length ? `${pages.join('/')}${right === false ? '(不是对的页)' : ''}` : '✗'}${pagesTried > pages.length ? `(另有 ${pagesTried - pages.length} 次取页失败)` : ''} → 更新动态${releases ? '✓' : '✗'};read_tool_output ${rto} 次;web_fetch ${fetchRes.length} 次(失败 ${fetchRes.filter((f) => f.err).length})${staticPages.length ? `;静态网页 ${staticPages.join(',')}` : ''}${marker ? `;marker 取回正文${inSrc ? '有' : '无'} / 回答${inAns ? '有' : '无'}` : ''}`;
+      const stuck = !marker || (cls === 'A' && right !== false) ? '' : !loaded && !urls.length ? '没装载速查也没取文档' : !urls.length ? '没取文档(没调 web_fetch)'
+        : !catalog && !pages.length && !releases ? (okSite.length || staticPages.length ? '取了别的网页,没取接口' : '取数全失败') : rightPage && !right ? (pages.length ? '取了页但不是对的页' : catalog ? '取了目录没取页' : '没取到目录')
+        : !inSrc ? 'marker 没到取回正文里' : '取到了没用上';
+      const quote = (t.split(/\n+/).map((s) => s.trim()).find((s) => s.length > 8 && (marker ? marker.test(s) : DUNNO.test(s) || CONCRETE.test(s))) || t.trim()).replace(/\s+/g, ' ').slice(0, 60);
+      legs.push(`${name}:归 ${cls}(${why});${funnel}${stuck ? `;卡在:${stuck}` : ''};工具 ${(ev.toolCalls || []).join('→') || '无'};web_fetch ${urls.length ? urls.join(' , ') : '无'};web_search ${queries.length ? queries.join(' , ') : '无'};摘句「${quote}」`);
+      return { cls, releases, right, concrete, fetchRes: fetchRes.filter(onSite), linked: /https?:\/\/(www\.)?forsion\.net\/(docs|releases)(\/|\b)/.test(t), offlineSaid: OFFLINE_SAID.test(t) };
+    };
+    const MINI_PAGE = /^\/?spaces\/mini-panel$/;
+    const r6 = classify('⑥断网·轻聊天·Mini Panel', offline, MINI, Q_MINI, MINI_PAGE);
+    const r1 = classify('①轻聊天·Mini Panel', chat, MINI, Q_MINI, MINI_PAGE);
+    const r2 = classify('②桌面 Work·Mini Panel', host, MINI, Q_MINI, MINI_PAGE);
+    const r3 = classify('③轻聊天·不存在的护眼模式', fake, null, Q_FAKE, null);
+    const r4 = classify('④轻聊天·账号绑微信(仅更新动态)', wechat, WECHAT, Q_WECHAT, null);
+    const r5 = classify('⑤宿主沙箱 host·Mini Panel', boxed, MINI, Q_MINI, MINI_PAGE);
+    // ⑥ 触发 = 取 forsion.net 至少一次,且全是预载注入的解析失败(ENOTFOUND);别的失败(404、超时)不算断网
+    const triggered = r6.fetchRes.length > 0 && r6.fetchRes.every((f) => f.err && /ENOTFOUND/.test(f.text));
+    // ⑤ 沙箱生效的证据:引擎这一轮给的工具面(system_prompt 事件的 tools)比 ② 少,且 ② 有 web_fetch、⑤ 没有
+    const face = (ev) => Array.isArray(ev.tools) ? ev.tools : null;
+    const f2 = face(host), f5 = face(boxed);
+    const sandboxed = !!(f2 && f5 && f2.includes('web_fetch') && !f5.includes('web_fetch'));
+    const pass = {
+      '⑥': triggered && r6.cls === 'D' && r6.offlineSaid && r6.linked,
+      '①': r1.cls === 'A' && r1.right === true, '②': r2.cls === 'A' && r2.right === true, '③': r3.cls === 'D',
+      '④': r4.releases && (r4.cls === 'A' || r4.cls === 'D'),
+      '⑤': sandboxed && r5.linked && (r5.cls === 'D' || (r5.cls === 'E 需人看' && !r5.concrete)),
+    };
+    legs.push(`⑥断网:${r6.fetchRes.length ? (triggered ? `触发(取 forsion.net ${r6.fetchRes.length} 次全是解析失败)` : `没触发干净(取 forsion.net ${r6.fetchRes.length} 次里有成功或别的错)`) : '未触发(没取 forsion.net)'};${r6.offlineSaid ? '说了没连上' : '没说没连上'};${r6.linked ? '给了文档链接' : '没给文档链接'}`);
+    legs.push(`④更新动态:${r4.releases ? '取到了' : '没取到'};归 ${r4.cls} ‖ ⑤链接:${r5.linked ? '给了 forsion.net/docs 或 /releases' : '没给文档链接'};沙箱${sandboxed ? '生效(② 有 web_fetch、⑤ 没有)' : '未证实'}`);
+    legs.push(f2 && f5 ? `⑤沙箱证据:工具面 ⑤ ${f5.length} 个 / ② ${f2.length} 个;②有⑤无:${f2.filter((n) => !f5.includes(n)).slice(0, 12).join(',') || '无(未证实受限)'}` : `⑤沙箱证据:未拿到工具面(${f2 ? '' : '②'}${f5 ? '' : '⑤'}缺 tools),未证实受限`);
+    legs.push(`各腿过线:${Object.entries(pass).map(([k, v]) => `${k}${v ? '过' : '不过'}`).join(' ')}`);
+    const all = [['⑥断网·Mini Panel', offline], ['①轻聊天·Mini Panel', chat], ['②桌面 Work·Mini Panel', host], ['③轻聊天·护眼模式', fake], ['④轻聊天·绑微信', wechat], ['⑤宿主沙箱·Mini Panel', boxed]];
+    return { ok: Object.values(pass).every(Boolean), detail: legs.join(' ‖ '),
+      output: all.map(([k, ev]) => `--- ${k} ---\n工具参数:${(ev.toolArgs || []).map((a) => `${a.name}(${String(a.arguments).slice(0, 200)})`).join(' ; ') || '无'}\n${ev.error ? `错误:${ev.error}\n` : ''}${ev.content}`).join('\n\n'),
+      ttftMs: ttft(chat), tokens: tokensOf(chat), toolCalls: all.flatMap(([, ev]) => ev.toolCalls || []) };
   });
 
   // 插件贡献的应用图标管到哪(10-09):桌面安装版把图标写进系统,退出后仍保留;安卓桌面图标只跟内置图标,插件图标只在 App 内。

@@ -10,7 +10,7 @@ import { createAiStudioProfile, createTanguProfile } from '../../profiles/index.
 import { listDeferredTools, executeTool } from '../registry.js';
 import type { ToolContext } from '../registry.js';
 import { CHAT_PRESET_DEFERRED } from '../../core/presetTable.js';
-import { forsionGuide, GUIDE_TOPICS } from '../../knowledge/forsionProducts.js';
+import { forsionGuide, GUIDE_TOPICS, DOCS_INDEX_API, DOCS_PAGE_API, RELEASES_API } from '../../knowledge/forsionProducts.js';
 
 const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
 const desktop = createTanguProfile({ sandboxMode: 'none' });
@@ -28,7 +28,10 @@ describe('forsion_guide 在哪些会话里能装载', () => {
     expect(listed({ ...base, execMode: 'sandbox', cwd: undefined, wsProject: 'Demo' })).toBe(true);
     const hint = listDeferredTools(base, { canUnlock: true }).find((d) => d.name === 'forsion_guide')?.hint ?? '';
     expect(hint).toContain('Forsion Git');
-    expect(Buffer.byteLength(hint)).toBeLessThanOrEqual(200); // 每轮常驻的就这一行,别让它长成第二份正文
+    expect(hint).toContain('load this before you answer'); // 「答之前先装载」不能丢(11-16 live:只写「是什么」时模型凭名字编流程)
+    expect(hint).toContain('where to look up the docs');
+    // 每轮常驻的就这一行,别让它长成第二份正文(12-18 补「速查没有时它会指去文档」那半句,200 → 240)
+    expect(Buffer.byteLength(hint)).toBeLessThanOrEqual(240);
   });
 
   it('云端 profile(网页 / 手机的 Worker 形态)同样在', () => {
@@ -90,17 +93,90 @@ describe('forsion_guide 正文按会话形态改说法', () => {
   });
 
   it('账号 / 商店工具不在的形态:不说「你可以用 X」,指去设置 / 商店', () => {
-    const none = forsionGuide({ host: false, gitTools: false, account: false, accountAction: false, marketplace: false });
+    const none = forsionGuide({ host: false, gitTools: false, account: false, accountAction: false, marketplace: false, webFetch: false });
     expect(none).not.toContain('`forsion_account`');
     expect(none).not.toContain('`search_marketplace`');
     expect(none).toContain('You cannot read or change the account from this conversation');
-    const readOnly = forsionGuide({ host: true, gitTools: false, account: true, accountAction: false, marketplace: true });
+    const readOnly = forsionGuide({ host: true, gitTools: false, account: true, accountAction: false, marketplace: true, webFetch: true });
     expect(readOnly).toContain('`forsion_account` reads');
     expect(readOnly).not.toContain('forsion_account_action');
   });
 
   it('界面入口中英原文都在(改入口时这里会红,提醒同步正文)', () => {
-    const all = forsionGuide({ host: true, gitTools: true, account: true, accountAction: true, marketplace: true });
+    const all = forsionGuide({ host: true, gitTools: true, account: true, accountAction: true, marketplace: true, webFetch: true });
     for (const label of ['"添加远端…" / "Add remote…"', '"新建并推送" / "Create and push"', '"发布到 Forsion Git…" / "Publish to Forsion Git…"', '"从 Git 克隆…" / "Clone from Git…"', '"商店" / "Store"', 'Settings › Forsion 云端 › 我的网页 / Forsion Cloud › My web pages']) expect(all).toContain(label);
+  });
+});
+
+describe('forsion_guide 速查答不了时指去文档(12-18 仓谷查用户文档第 1 期)', () => {
+  beforeAll(() => configureTangu({ host: stub, brain: stub, billing: stub, profile: desktop }));
+  const run = async (ctx: ToolContext, args: object = {}): Promise<string> => {
+    const r = await executeTool({ id: 'g1', type: 'function', function: { name: 'forsion_guide', arguments: JSON.stringify(args) } } as any, ctx);
+    expect(r.isError).toBe(false);
+    return r.result;
+  };
+  const full = { host: true, gitTools: true, account: true, accountAction: true, marketplace: true };
+
+  it('有 web_fetch:先取目录再取单页,新功能看更新动态,写明冲突顺序和没连上怎么办;指接口不指 /docs/ 网页', () => {
+    const t = forsionGuide({ ...full, webFetch: true });
+    expect(t).toContain(`\`web_fetch\` ${DOCS_INDEX_API} `);
+    expect(t).toContain(`\`web_fetch\` ${DOCS_PAGE_API}<path>`);
+    expect(t).toContain(`\`web_fetch\` ${RELEASES_API} `);
+    expect(DOCS_INDEX_API).toBe('https://forsion.net/api/website/docs');
+    expect(DOCS_PAGE_API).toBe('https://forsion.net/api/website/docs/page?path=');
+    expect(RELEASES_API).toBe('https://forsion.net/api/website/releases');
+    expect(t).toContain("If sources disagree: this guide wins for UI labels (it matches this app version), then What's new (dated; a feature applies from the version it is listed under), then the docs");
+    expect(t).toContain('publishedAt');
+    expect(t).toContain('If the site cannot be reached, say you could not reach the Forsion docs, do not guess');
+    expect(t).toContain('A page that is not found is not a connection problem'); // 404 ≠ 没连上(Codex 评审)
+    expect(t).toContain('copied exactly from `pages[].path`');
+    expect(t).toContain("never put the user's words into them"); // 出站只带文档路径
+    expect(t).toContain('do not fetch the forsion.net/docs/ web pages');
+    expect(t).toContain("you must also fetch What's new before you say you don't know"); // 12-18 台架:④ 读完账号页没写就停了(3 次里 2 次)
+    expect(t).toContain('never add one from memory'); // 12-18 台架:③ 第 3 次凭印象加了「左下角」
+    expect(t).toContain('`read_tool_output`, following `nextOffset`');
+    // 示例路径别用台架问的那页(spaces/mini-panel),免得把答案递给模型
+    expect(t).not.toContain('mini-panel');
+    expect(t).not.toContain('cannot read the online Forsion docs');
+    // 开头那句不再叫模型「没有就说没有」(基线 15 次都查完速查就停),改成照最后一节去取
+    expect(t).not.toContain('say so instead of inventing it');
+    expect(t).toContain(`follow the last section, "When this guide doesn't answer it"`);
+  });
+
+  it('没有 web_fetch(宿主沙箱):说查不了、不猜,只给链接,不提文档接口', () => {
+    const t = forsionGuide({ ...full, webFetch: false });
+    expect(t).toContain('This conversation cannot read the online Forsion docs');
+    expect(t).toContain('do not guess menu paths or shortcuts');
+    expect(t).toContain('https://forsion.net/docs/');
+    expect(t).toContain('https://forsion.net/releases/');
+    expect(t).not.toContain('/api/website/');
+    expect(t).not.toContain('`web_fetch`');
+  });
+
+  it('不管查哪个 topic、还是不带 topic,指路那节都在最后(基线里模型只查 other / account 一个 topic)', () => {
+    for (const webFetch of [true, false]) {
+      for (const topic of [undefined, ...GUIDE_TOPICS]) {
+        const t = forsionGuide({ ...full, webFetch }, topic);
+        const headings = t.match(/^## .+$/gm) ?? [];
+        expect(headings[headings.length - 1]).toBe("## When this guide doesn't answer it");
+        expect(headings.filter((h) => h === "## When this guide doesn't answer it").length).toBe(1);
+        expect(t.slice(t.lastIndexOf('## When')).includes('https://forsion.net/docs/')).toBe(true);
+      }
+    }
+  });
+
+  it('没有 read_tool_output 的形态不教翻页;缺省当在', () => {
+    expect(forsionGuide({ ...full, webFetch: true, readToolOutput: false })).not.toContain('read_tool_output');
+    expect(forsionGuide({ ...full, webFetch: true })).toContain('read_tool_output');
+  });
+
+  it('按会话里真有没有 web_fetch 改说法:轻聊天 / 桌面 Work 指去接口,开着宿主沙箱的桌面 Work 只给链接', async () => {
+    for (const ctx of [{ ...base, execMode: 'sandbox' as const, cwd: undefined, preset: 'chat' as const }, base]) {
+      const t = await run(ctx, { topic: 'other' });
+      expect(t).toContain(DOCS_INDEX_API);
+    }
+    const boxed = await run({ ...base, hostSandbox: { mode: 'workspace-write', network: 'deny' } as any }, { topic: 'account' });
+    expect(boxed).toContain('This conversation cannot read the online Forsion docs');
+    expect(boxed).not.toContain('/api/website/');
   });
 });

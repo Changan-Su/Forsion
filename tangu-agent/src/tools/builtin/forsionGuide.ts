@@ -13,14 +13,16 @@ export const forsionGuideProvider: ToolProvider = {
       name: 'forsion_guide',
       deferred: true,
       // 只写「是什么」时模型会凭名字自信地编(11-16 live:桌面 Work 3 次里 2 次没查就编了「网页建仓库 + git remote add」),所以明说答之前先装载
-      deferHint: "Forsion's own products (Forsion Git, Penzor Cloud 蓬洲云, Store, Creations, Connect, account, Clip, Unit, Muse) are not in your training data: load this before you answer about any of them.",
+      // 12-18 补后半句:速查没有时它会指去文档(仓谷查用户文档第 1 期);前半句「答之前先装载」原样保留
+      deferHint: "Forsion's own products (Forsion Git, Penzor Cloud 蓬洲云, Store, Creations, Connect, account, Clip, Unit, Muse) are not in your training data: load this before you answer about any of them. It also says where to look up the docs.",
       definition: {
         type: 'function',
         function: {
           name: 'forsion_guide',
           description:
             "Look up Forsion's own products: what each one is, the exact UI labels to reach it (Chinese / English), and what you can or cannot do about it from this conversation. " +
-            "They are not in your training data: use this whenever the user asks about one of them or mentions a Forsion name you don't recognise, instead of saying you don't know or guessing. Read-only.",
+            "They are not in your training data: use this whenever the user asks about one of them or mentions a Forsion name you don't recognise, instead of saying you don't know or guessing. " +
+            'When it does not cover a how-to question, it tells you where to look it up in the Forsion docs. Read-only.',
           parameters: {
             type: 'object',
             properties: {
@@ -44,6 +46,8 @@ export const forsionGuideProvider: ToolProvider = {
           account: has('forsion_account'),
           accountAction: has('forsion_account_action'),
           marketplace: has('search_marketplace'),
+          webFetch: has('web_fetch'), // 宿主沙箱里没有:那时只给文档链接
+          readToolOutput: has('read_tool_output'),
         }, t);
       },
     },

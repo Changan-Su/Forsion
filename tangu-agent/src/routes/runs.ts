@@ -135,11 +135,13 @@ export function normalizeUiSettings(v: unknown): Record<string, { value: string;
 /**
  * 客户端能力握手(手机操控,契约 tangu-agent/docs/phone-control.md §2):发起端自报它的原生层能执行哪些动作族。
  * 信任边界:值来自客户端,决定哪些 `clientCapability` 工具进模型的工具面(toolRegistry 中央闸)。
- * 数组、≤16 项、每项 `<ns>.<name>`、去重、排序;不合法项静默丢弃(老客户端多送 / 新客户端多送都不该起不了 run)。
+ * 数组、≤24 项(先截前 24 项再校验)、每项 `<ns>.<name>`、去重、排序;不合法项静默丢弃(老客户端多送 / 新客户端多送都不该起不了 run)。
+ * 24:桌面本地已报满 16 项(面能力 + 商店两项 + 界面渲染 9 项),再加 intelligent-ui-layers.v1 就会被截;客户端把新能力排在
+ * 整份列表最后,老引擎(16)只丢掉它自己。
  * 缺席或全被丢弃 → undefined(不落 input)。
  */
 const CLIENT_CAP_RE = /^[a-z][a-z0-9-]{0,23}\.[a-z0-9-]{1,16}$/;
-const MAX_CLIENT_CAPS = 16;
+const MAX_CLIENT_CAPS = 24;
 export function normalizeClientCapabilities(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out = new Set<string>();

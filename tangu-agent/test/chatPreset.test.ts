@@ -452,3 +452,46 @@ describe('loop 级:手机 App 的原生卡(#1085)', () => {
     expect(sys.indexOf('## Computed Intelligent UI')).toBeGreaterThan(sys.indexOf('## Intelligent UI'));
   });
 });
+
+// 分层结构图(intelligent-ui-layers.v1):只在没有 HTML 卡的那发教。手机报了 → 多一段、「画不了示意图」那句换掉;没报 → 照旧。
+// 桌面(有 HTML 卡)报了同一份能力:系统提示与工具定义与不报时逐字相同(分层图归 fs-layers)。只改能力这一个变量来比。
+describe('loop 级:分层结构图只教给没有 HTML 卡的端', () => {
+  const FULL = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1'];
+  const LAYERS = 'intelligent-ui-layers.v1';
+  const addSession = (id: string) => query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, 'u1', 'tangu', 't', 'm1', 'user')`, [id]);
+  const run = async (id: string, input: Record<string, unknown>) => {
+    await addSession(id);
+    await runToDone(id, `${id}R1`, { execMode: 'sandbox' }, { ...input, uiSettings: { visuals: { value: 'auto' } } });
+    const p = llmPayloads[llmPayloads.length - 1];
+    return { system: lastSystem(), tools: JSON.stringify(p.tools) };
+  };
+
+  it('手机:报了能力才有 Layered structure 段,并且不再说画不了示意图;没报的与改前相同', async () => {
+    await setupLoop();
+    const without = await run('L1', { client: 'mobile/2.14.7', clientCapabilities: FULL });
+    const withLayers = await run('L2', { client: 'mobile/2.14.7', clientCapabilities: [...FULL, LAYERS] });
+    expect(without.system).not.toContain('## Layered structure figures');
+    expect(without.system).toContain('drawn charts, diagrams and simulations are not available');
+    expect(without.tools).not.toContain('layered');
+    expect(withLayers.system).toContain('## Layered structure figures in intelligent_ui');
+    expect(withLayers.system).not.toContain('drawn charts, diagrams and simulations are not available');
+    expect(withLayers.system).toContain('diagrams other than layered\nstructures (the layers block) are not available');
+    expect(withLayers.system).toContain('Diagrams other than layered structures, animated simulations and games are not available');
+    expect(withLayers.tools).toContain('comparisons, layered diagrams, checklists, charts, timelines or computed cards');
+    expect(withLayers.system).not.toContain('intelligent_ui_html');
+    // 手机提示字节(仅记录量级,不设预算):报能力前后
+    console.info(`[layers] mobile system ${Buffer.byteLength(without.system)} → ${Buffer.byteLength(withLayers.system)} B; tools ${Buffer.byteLength(without.tools)} → ${Buffer.byteLength(withLayers.tools)} B`);
+  });
+
+  it('桌面 / 网页负对照:有 HTML 卡时报不报能力,系统提示与工具定义逐字相同', async () => {
+    await setupLoop();
+    for (const [client, extra] of [['desktop/2.14.7', ['intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1']], ['web/2.14.7', ['intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1']]] as const) {
+      const id = client.slice(0, 1).toUpperCase();
+      const a = await run(`${id}L1`, { client, clientCapabilities: [...FULL, ...extra] });
+      const b = await run(`${id}L2`, { client, clientCapabilities: [...FULL, ...extra, LAYERS] });
+      expect(b.system, client).toBe(a.system);
+      expect(b.tools, client).toBe(a.tools);
+      expect(a.system, client).toContain('## Visual cards');
+    }
+  });
+});

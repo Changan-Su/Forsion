@@ -31,10 +31,16 @@ let have: Set<string>
 let contentHere: Record<string, 'present' | 'absent'> = {}
 let contentVault: 'open' | 'none' | 'unreadable' = 'open'
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+// A confirm keeps its spinner until its whole run has landed (grant file write, then the PUTs after it). The grant is
+// real file I/O on libuv's pool, which does not move with event-loop ticks: wait for the spinner by the clock, not by
+// a tick count (100 ticks ran out first on busy CI workers; GRANT_IO_DELAY_MS=300 reproduces it every time).
 const settle = async () => {
-  for (let i = 0; i < 100; i++) {
+  const spinning = () => document.querySelector('[data-addon-confirm-go] .mk-spin, [data-collection-confirm-go] .mk-spin')
+  for (let i = 0; i < 6; i++) await tick()
+  const deadline = Date.now() + 4000
+  while (spinning()) {
+    if (Date.now() > deadline) throw new Error('settle: the confirm is still working after 4s')
     await tick()
-    if (i >= 6 && !document.querySelector('[data-addon-confirm-go] .mk-spin, [data-collection-confirm-go] .mk-spin')) return
   }
 }
 const q = <T extends Element = HTMLElement>(sel: string) => document.body.querySelector<T>(sel)
@@ -792,6 +798,12 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
   })
   const mountInstalled = async () => {
     await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    // The list is asked only after the grant replay, a real file read when the test uses grantTestBridge: wait for it by the clock
+    const deadline = Date.now() + 4000
+    while (!q('[data-subscribed-collections]')) {
+      if (Date.now() > deadline) throw new Error('mountInstalled: no collections list after 4s')
+      await tick()
+    }
     await settle()
   }
 
@@ -851,6 +863,11 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('PUT', '/market/items/a2/subscription').map((r) => r.body)).toEqual([undefined,
       { ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { dataAccess: { 'p-tally': null } } }])
     expect(await bridge.grant(slug, 'tally')).toBe(true)
+    // the refresh "Done" starts (grant replay, then both lists) ends here, not in the next test's fixtures
+    await vi.waitFor(() => {
+      expect(calls('GET', '/market/subscriptions')).toHaveLength(2)
+      expect(calls('GET', '/market/subscriptions/collections')).toHaveLength(2)
+    })
   })
 
   it.each(['dismiss', 'each'])('I8 R11 seen-delta %s adds only the handled entry', async (mode) => {

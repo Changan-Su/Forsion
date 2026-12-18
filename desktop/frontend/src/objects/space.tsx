@@ -8,9 +8,9 @@
  * 打开 Space 的入口(收纳面板、主页、插件 ctx.app.openSpace / ctx.spaces.open、Agent 命令、小组件、forsion:// 深链)
  * 一律走 `openObject({ type: 'space', id })` → 这里的 `open`,于是都认「Space 窗口只开自己」。
  */
-import { AppWindow, ArrowUpRight, MonitorDown, Trash2 } from 'lucide-react'
+import { AppWindow, ArrowUpRight, MonitorDown, Pin, PinOff, Trash2 } from 'lucide-react'
 import {
-  getDetachApi, label, openObject, pinSpaceToHome, spaceOpensElsewhere, registerObjectAction, registerObjectType, setActiveSpace, switchSpace, useSpaceStore, WINDOW_SPACE_ID,
+  getDetachApi, isRibbonEditable, label, useRibbonStore, type ObjectContext, openObject, pinSpaceToHome, spaceOpensElsewhere, registerObjectAction, registerObjectType, setActiveSpace, switchSpace, useSpaceStore, WINDOW_SPACE_ID,
   OBJECT_REASON, type ActionResult, type ObjectRef, type OpenMode,
 } from '@lcl/engine'
 import { SPACE_ID_RE } from '../../../shared/spaceAppearance'
@@ -24,6 +24,8 @@ registerMessages({
   'objects.space.open': { zh: '打开', en: 'Open' },
   'objects.space.openInNewWindow': { zh: '在新窗口中打开', en: 'Open in new window' },
   'objects.space.addToDesktop': { zh: '添加到桌面', en: 'Add to desktop' },
+  'objects.space.pinTop': { zh: '置顶', en: 'Pin to top' },
+  'objects.space.unpinTop': { zh: '取消置顶', en: 'Unpin' },
   'objects.space.addToHome': { zh: '添加到主屏幕', en: 'Add to Home screen' },
   'objects.space.delete': { zh: '删除 Space…', en: 'Delete Space…' },
   'objects.space.deleteOk': { zh: '删除', en: 'Delete' },
@@ -108,6 +110,40 @@ export function installSpaceObject(): void {
     title: () => translate('objects.space.openInNewWindow'),
     when: (_refs, cx) => cx.caps.openWindow,
     run: ([r], { place }) => openSpace(place.kind === 'home-slot' ? homeSlotRequest(r.id) : r.id, 'newWindow'),
+  })
+
+  // Ribbon 置顶(12-18 方案 C):只在 Ribbon 上右键出现(条上、「+N」浮层、最近使用;place.kind === 'ribbon')。
+  // 不出现:主位槽('home-slot',那个 Space 不在上区)、收纳夹里(place.container:夹里的成员不置顶,先移出)、
+  // 只读条(委托管理员)、此刻在主位槽的那个 Space 从最近使用里右键(置顶了也看不见)。
+  const pinnable = ([r]: ObjectRef[], cx: ObjectContext): boolean => {
+    if (cx.place.kind !== 'ribbon' || cx.place.container || !isRibbonEditable()) return false
+    const st = useRibbonStore.getState()
+    if (st.pinReadFailed) return false // 置顶键读失败:改不了,不给项
+    const key = `space:${r.id}`
+    if (st.folders.some((f) => f.items.includes(key))) return false // 收纳夹成员(从「最近」右键时 place 没带夹 id)
+    const it = st.items.find((i) => i.id === key)
+    return !!it && (it.side ?? 'top') === 'top'
+  }
+  const pinnedNow = (id: string): boolean => useRibbonStore.getState().pinnedTop.includes(`space:${id}`)
+  registerObjectAction({
+    id: 'space.pinTop',
+    types: [SPACE],
+    group: 'organize',
+    order: 0,
+    icon: Pin,
+    title: () => translate('objects.space.pinTop'),
+    when: (refs, cx) => pinnable(refs, cx) && !pinnedNow(refs[0].id),
+    run: ([r]) => useRibbonStore.getState().pinTop(`space:${r.id}`),
+  })
+  registerObjectAction({
+    id: 'space.unpinTop',
+    types: [SPACE],
+    group: 'organize',
+    order: 0,
+    icon: PinOff,
+    title: () => translate('objects.space.unpinTop'),
+    when: (refs, cx) => pinnable(refs, cx) && pinnedNow(refs[0].id),
+    run: ([r]) => useRibbonStore.getState().unpinTop(`space:${r.id}`),
   })
 
   // 同一件事两种执行:电脑上放桌面快捷方式,手机上钉到主屏(原来是两个接缝、两处菜单)

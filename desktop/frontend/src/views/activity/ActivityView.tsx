@@ -1,6 +1,6 @@
-import { Suspense, useId, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, useId, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, X } from 'lucide-react'
+import { Archive, ArchiveRestore, BookOpen, Bell, Check, CheckCheck, ChevronLeft, Inbox, Mail, MailOpen, Maximize2, MessageCircle, MessageSquare, Reply, Search, X, type LucideIcon } from 'lucide-react'
 import { activeMainPanel, closePreview, openPanel, OverlayAt, setActiveSpace, useWorkspace, type Droplet, type ViewProps } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { clearMailboxes, refreshMailboxes, useMailboxes } from '../../stores/agentMail'
@@ -8,20 +8,26 @@ import { useAgentLetters } from './AgentMail'
 import { useInbox, senderOf, parseUtc } from '../../stores/inboxStore'
 import { useApp } from '../../stores/appStore'
 import { useAttention, useSessionAttention, useSoloStatus } from '../../stores/attentionStore'
+import { useHomeAgentAvatars, useHomeAgentDefs } from '../../stores/homeCatalog'
+import { agentName } from '../../agentName'
 import { subscribeInboxChannel } from '../../services/inboxChannel'
 import { readTanguChatViews } from '../../amadeus/plugins/tanguSeam'
 import { openSession } from '../../sessionNav'
 import { formatListTime } from '../../format/time'
-import { InboxReaderView } from '../inbox/InboxReaderView'
+import { chatWithAgent, InboxReaderView } from '../inbox/InboxReaderView'
+import { SenderGlyph } from '../inbox/SenderGlyph'
 import { onAccountWillChange } from '../../services/accountTransition'
-import { knownTargets } from '../../services/engine/targets'
+import { knownTargets, refForSession } from '../../services/engine/targets'
 import { openRemoteSession } from '../../stores/deviceSessionsStore'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
+import { CtxMenuButtons } from '../../components/CtxMenuButtons'
+import { useItemSelect } from '../itemSelect'
 import { activityBadge } from './badge'
 import { inboxSnippet } from '../inbox/inboxListSource'
 import { chooseLetter, openActivity, useActivity } from './activity'
 import { discussions, refreshFeed, resetFeed, useFeed } from '../../stores/activitySource'
 import { RecipientPicker, InteractionReader, useInteractions } from './Interactions'
+import { dropReadAll, readChatsNow, planBulk, planReadAll, readAll, undoReadAll, useReadHold, type BulkAction } from './readAll'
 import './activity.css'
 
 registerMessages({
@@ -29,7 +35,7 @@ registerMessages({
   'activity.all': { zh: '全部', en: 'All' },
   'activity.chats': { zh: '私聊', en: 'Chats' },
   'activity.letters': { zh: '信件', en: 'Mail' },
-  'activity.unread': { zh: '未读信件', en: 'Unread mail' },
+  'activity.unread': { zh: '未读', en: 'Unread' },
   'activity.archive': { zh: '已归档', en: 'Archived' },
   'activity.wait': { zh: '待处理 · {n}', en: 'Needs you · {n}' },
   'activity.reply': { zh: '回复', en: 'Reply' },
@@ -41,10 +47,23 @@ registerMessages({
   'activity.latest': { zh: '查看最新消息', en: 'View latest message' },
   'activity.loading': { zh: '正在加载…', en: 'Loading…' },
   'activity.show': { zh: '显示列表', en: 'Show list' },
-  'activity.readAll': { zh: '信件全部已读', en: 'Mark all mail read' },
+  'activity.back': { zh: '返回列表', en: 'Back to list' },
+  'activity.readAll': { zh: '全部已读', en: 'Mark all read' },
+  'activity.readAllHint': { zh: '信件与私聊标为已读，待处理请求不变', en: 'Marks mail and chats as read. Requests stay open' },
+  'activity.readAllDone': { zh: '已全部标为已读', en: 'All marked as read' },
+  'activity.undo': { zh: '撤销', en: 'Undo' },
+  'activity.selected': { zh: '已选 {n} 条', en: '{n} selected' },
+  'activity.bulkRead': { zh: '已读', en: 'Read' },
+  'activity.bulkUnread': { zh: '未读', en: 'Unread' },
+  'activity.bulkArchive': { zh: '归档', en: 'Archive' },
+  'activity.clearSelection': { zh: '取消选择', en: 'Clear selection' },
 })
 
 const filters = ['all','chats','letters','unread','archive'] as const
+
+/** 小窗里正在看的那一页:私聊照旧是迷你私聊;信件 / Agent 来信 / 讨论是速览页(12-18 方案 A)。 */
+export type Mini = { kind: 'chat' | 'mail' | 'letter' | 'thread'; id: string; uid: string | null; title?: string }
+
 function ActivityChat({ id, back, expand }: { id: string; back(): void; expand?(): void }) {
   const { t } = useI18n()
   const instance = useId()
@@ -71,6 +90,69 @@ function ActivityChat({ id, back, expand }: { id: string; back(): void; expand?(
   </section>
 }
 
+/** 这位 Agent 最近一场能在小窗里开的私聊。 */
+function agentChat(slug: string) {
+  const { sessions, configBySession } = useApp.getState()
+  // 来信是本机收件箱的:只认本机引擎上的私聊,别打开另一台设备上同名 Agent 的会话
+  return sessions.filter(s => refForSession(s.id).kind === 'home' && (configBySession[s.id] ?? s.agent_config)?.soloAgentSlug === slug)
+    .sort((a, b) => (parseUtc(b.updated_at)?.getTime() ?? 0) - (parseUtc(a.updated_at)?.getTime() ?? 0))[0]?.id
+}
+
+/** 速览页:同迷你私聊的尺寸与进出,正文复用 InboxReaderView / InteractionReader,不另写阅读器。 */
+function ActivityPeek({ peek, back, expand, close, chat }: { peek: Mini; back(): void; expand(): void; close(): void; chat(id: string): void }) {
+  const { t } = useI18n()
+  const msg = useInbox(s => peek.kind === 'mail' ? s.messages.find(m => m.id === peek.id) ?? s.archived.find(m => m.id === peek.id) : undefined)
+  const defs = useHomeAgentDefs()
+  const marked = useRef(false)
+  // 全文显示出来 = 读过(同浮层);只在这一页第一次显示时记一次,之后「标为未读」不会被它又标回去。旁观 Agent 时从不代标。
+  useEffect(() => {
+    if (peek.kind !== 'mail' || peek.uid || !msg || marked.current) return
+    marked.current = true
+    useInbox.getState().select(peek.id, { preserveSelection: true })
+  }, [peek.kind, peek.id, peek.uid, !!msg])
+  const agent = msg?.sender_kind === 'agent' && msg.sender_id ? defs.find(a => a.slug === msg.sender_id) : undefined
+  const talk = () => {
+    if (!agent) return
+    const id = agentChat(agent.slug)
+    if (id) return chat(id)
+    close()
+    chatWithAgent(agent.slug)
+  }
+  const inbox = useInbox.getState()
+  return <section className="act-peek" data-kind={peek.kind}>
+    <header>
+      <button className="icon-btn" title={t('activity.back')} onClick={back}><ChevronLeft size={16}/></button>
+      <strong>{msg?.title || peek.title || t('activity.title')}</strong>
+      <button className="icon-btn" data-peek-expand="" title={t('activity.open')} onClick={expand}><Maximize2 size={15}/></button>
+      <button className="icon-btn" title={t('activity.close')} onClick={close}><X size={15}/></button>
+    </header>
+    <div className="act-peek-body">
+      {peek.kind === 'mail' ? <InboxReaderView letter={peek.id} onNavigate={close}/>
+        : <InteractionReader uid={peek.uid} group={peek.id} sent={() => {}} onNavigate={close}/>}
+    </div>
+    {msg && !peek.uid && <footer>
+      {agent && <button className="act-peek-main" onClick={talk}><MessageSquare size={15}/>{t('inbox.action.chat', { name: agentName(agent) })}</button>}
+      <button onClick={() => inbox.markArchived(msg.id, !msg.archived_at)}>
+        {msg.archived_at ? <ArchiveRestore size={15}/> : <Archive size={15}/>}{t(msg.archived_at ? 'inbox.action.unarchive' : 'inbox.action.archive')}</button>
+      <button onClick={() => inbox.markRead(msg.id, !msg.read_at)}>
+        {msg.read_at ? <MailOpen size={15}/> : <Mail size={15}/>}{t(msg.read_at ? 'inbox.action.markUnread' : 'inbox.action.markRead')}</button>
+    </footer>}
+  </section>
+}
+
+/** 行首:发件人头像,类型缩成右下角标;多选时角标换成实心勾。 */
+function Avatar({ face, url, text, icon, kind: Kind, picked }: { face?: ReactNode; url?: string | null; text?: string; icon?: ReactNode; kind: LucideIcon; picked?: boolean }) {
+  return <span className="act-ava">
+    {face ?? (url ? <img className="ibx-ava" src={url} alt=""/>
+      : <span className="ibx-ava-fallback">{icon ?? (text || '?').slice(0, 1).toUpperCase()}</span>)}
+    <span className="act-kind" data-picked={picked || undefined}>{picked ? <Check size={10} strokeWidth={3}/> : <Kind size={9} strokeWidth={2.4}/>}</span>
+  </span>
+}
+
+function Tail({ time, unread }: { time?: number; unread?: boolean }) {
+  return <span className="act-tail">{time ? <time>{formatListTime(time)}</time> : null}{unread && <i className="act-dot"/>}</span>
+}
+
 async function openRequest(id: string) {
   const { byTarget } = useAttention.getState()
   const sources = Object.entries(byTarget).filter(([, t]) => !t.disabled && t.sessions.some(s => s.sessionId === id))
@@ -81,16 +163,28 @@ async function openRequest(id: string) {
   return ref.kind === 'unit' ? openRemoteSession(ref.unitId, id) : openSessionFromApproval(id)
 }
 
-function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?: (id: string) => void; compact?: boolean; close?: () => void; /** 标题栏 × = 倒放缩回;缺省同 close */ dismiss?: () => void; onSelect?: () => void }) {
+type ListProps = {
+  compact?: boolean
+  close?: () => void
+  /** 标题栏 × = 倒放缩回;缺省同 close */
+  dismiss?: () => void
+  onSelect?: () => void
+  onReply?: (id: string) => void
+  /** 小窗:点信件 / Agent 来信 / 讨论在小窗里翻页速览 */
+  onPeek?: (peek: Mini) => void
+  /** 小窗自己的收件人与滚动位置:速览页回来时原样还原(列表在速览时卸载) */
+  local?: { uid: string | null; setUid(uid: string | null): void; scroll: MutableRefObject<number> }
+}
+
+function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, local }: ListProps) {
   const { t } = useI18n()
   const filterState = useActivity(s => s.filter)
   const search = useActivity(s => s.query)
   const selected = useActivity(s => s.mail)
   const replying = useActivity(s => s.reply)
-  const [localRecipient, setLocalRecipient] = useState<string | null>(null)
   const recipient = useActivity(s => s.recipient)
   const group = useActivity(s => s.discussion)
-  const uid = compact ? localRecipient : recipient
+  const uid = compact ? local?.uid ?? null : recipient
   const feed = useInteractions(uid)
   const filter = compact ? 'all' : uid && filterState !== 'archive' ? 'all' : filterState
   const letters = useAgentLetters(feed.box?.key, filter === 'archive')
@@ -101,10 +195,19 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?
   const sessions = useApp(s => s.sessions)
   const histories = useApp(s => s.messagesBySession)
   const configs = useApp(s => s.configBySession)
+  const done = useApp(s => s.unread)
+  const me = useApp(s => s.authInfo?.avatar)
+  const avatars = useHomeAgentAvatars()
   const attention = useSessionAttention()
   const solo = useSoloStatus()
   const dm = useAttention(s => s.dm)
+  const held = useReadHold(s => s.chats)
+  const undo = useReadHold(s => s.undo)
   const list = useRef<HTMLDivElement>(null)
+  const sel = useItemSelect(list)
+  const [multi, setMulti] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number; keys: string[] } | null>(null)
+  const picked = (key: string) => !compact && multi && sel.has(key)
   useEffect(() => {
     void refreshFeed()
     if (uid) return
@@ -112,8 +215,22 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?
     else void useInbox.getState().refreshList()
   }, [filter, uid])
   useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = compact ? 0 : useActivity.getState().listScroll
+    if (list.current) list.current.scrollTop = compact ? local?.scroll.current ?? 0 : useActivity.getState().listScroll
   }, [compact, filter, query, uid])
+  useEffect(() => { sel.clear(); setMulti(false) }, [filter, query, uid]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 切账号 / 换收件通道:旧菜单和选区不能对下一个账号的同 id 信件生效
+  useEffect(() => {
+    const reset = () => { setMenu(null); sel.clear(); setMulti(false) }
+    const offChannel = subscribeInboxChannel(reset)
+    const offAccount = onAccountWillChange(reset)
+    return () => { offChannel(); offAccount() }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!menu) return
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); setMenu(null) } }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [menu])
   const selectFeed = (user: string | null, discussion: string | null) => {
     useActivity.setState({ recipient: user, discussion, query: '', filter: 'all', listScroll: 0 })
   }
@@ -122,37 +239,79 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?
     if (!id && (thread || uid !== recipient)) selectFeed(uid, thread ?? null)
     close?.()
   }
+  /** 浮层:⌘ / Ctrl / Alt 点 = 逐个加减,Shift 点 = 连续一段(同文件树的多选,只是 ⌘ 在这里不开新标签);裸点 = 打开并清掉多选。 */
+  const pick = (key: string, e: ReactMouseEvent, open: () => void) => {
+    if (!compact && (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey)) {
+      e.preventDefault()
+      if (!multi && !e.shiftKey) sel.clear() // Shift 从刚才裸点的那行拉范围
+      sel.click(key, { shiftKey: e.shiftKey, altKey: !e.shiftKey, metaKey: false, ctrlKey: false })
+      setMulti(true)
+      return
+    }
+    if (!compact) { sel.only(key); setMulti(false) }
+    open()
+  }
+  const context = (key: string) => (e: ReactMouseEvent) => {
+    if (compact || uid) return
+    e.preventDefault()
+    const keys = multi ? sel.batch(key) : [key]
+    if (keys.length === 1) { sel.only(key); setMulti(false) }
+    setMenu({ x: e.clientX, y: e.clientY, keys })
+  }
+  const chats = new Set(sessions.filter(s => { const cfg = configs[s.id] ?? s.agent_config; return !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id)) }).map(s => s.id))
+  const writeInput = { mail: [...inbox.messages, ...inbox.archived], sessions, chats, dm, done, waits: attention }
+  const readPlan = planReadAll({ ...writeInput, mail: inbox.messages, unreadCount: inbox.unreadCount, sessions: sessions.filter(s => !held.includes(s.id)) })
+  const canReadAll = !uid && (readPlan.letters.length > 0 || readPlan.chats.length > 0 || readPlan.more)
+  const bulk = (keys: string[], action: BulkAction) => {
+    const plan = planBulk(keys, action, writeInput)
+    const store = useInbox.getState()
+    for (const id of plan.letters) action === 'archive' ? store.markArchived(id, true) : store.markRead(id, action === 'read')
+    if (plan.chats.length) void readChatsNow(plan.chats).catch(() => {})
+    sel.clear(); setMulti(false); setMenu(null)
+  }
+  const usable = (keys: string[], action: BulkAction) => { const p = planBulk(keys, action, writeInput); return p.letters.length + p.chats.length > 0 }
   const rows: { key: string; date: number; priority: number; element: React.ReactNode }[] = []
   const messages = filter === 'archive' ? inbox.archived : inbox.messages
-  if (filter === 'all') for (const [key, items] of discussions(feed.events)) {
+  const face = (author: string) => {
+    const key = feed.people.find(p => p.uid === author)?.key
+    if (key === 'human') return { url: me, text: feed.name(author) }
+    return { url: key?.startsWith('agent:') ? avatars[key.slice(6)] : undefined, text: feed.name(author) }
+  }
+  if (filter === 'all' || filter === 'unread') for (const [key, items] of discussions(feed.events)) {
     if (query && !items.some(e => (feed.title(e) + ' ' + (e.excerpt ?? '')).toLowerCase().includes(query))) continue
     const first = items.find(e => e.unread && e.kind === 'mention') ?? items[0]
     const unread = items.filter(e => e.unread).length
+    if (filter === 'unread' && !unread) continue
+    const latest = items.reduce((a, b) => Date.parse(b.at) > Date.parse(a.at) ? b : a)
     rows.push({ key, date: Date.parse(first.at), priority: unread && !first.muted ? 1 : 0, element:
-      <button className="act-item" data-feed="" data-unread={unread > 0 || undefined}
-        aria-current={!compact && group === key || undefined}
-        onClick={() => {
-          if (compact) void expand(undefined, key)
+      <button className="act-item" data-feed="" data-sel-id={key} data-picked={picked(key) || undefined} data-unread={unread > 0 || undefined}
+        aria-current={!compact && group === key || undefined} onContextMenu={context(key)}
+        onClick={e => pick(key, e, () => {
+          if (compact) onPeek ? onPeek({ kind: 'thread', id: key, uid, title: feed.title(first) }) : void expand(undefined, key)
           else { useActivity.setState({ discussion: key }); onSelect?.() }
-        }}>
-        <BookOpen size={17}/><span><b>{feed.title(first)}</b><span>{first.excerpt || t('activity.social')}</span>
+        })}>
+        <Avatar {...face(latest.author)} kind={BookOpen} picked={picked(key)}/>
+        <span className="act-text"><b>{feed.title(first)}</b><span>{first.excerpt || t('activity.social')}</span>
           <small>{t('activity.social')}{first.muted && ' · ' + t('activity.muted')}{items.length > 1 && ' · ' + t('activity.group', {total:items.length, unread})}</small>
-        </span><time>{formatListTime(Date.parse(first.at))}</time>
+        </span><Tail time={Date.parse(first.at)} unread={unread > 0}/>
       </button> })
   }
-  const agentLetter = (id:string) => {
+  const agentLetter = (id: string, title?: string) => {
     const key = 'letter:' + feed.box?.key + ':' + id
-    if (compact) void expand(undefined, key)
+    if (compact && onPeek && id !== 'new') onPeek({ kind: 'letter', id: key, uid, title })
+    else if (compact) void expand(undefined, key)
     else { useActivity.setState({ discussion:key }); onSelect?.() }
   }
   if (uid && feed.box) for (const m of letters.rows) {
     const from = feed.sender(m.sender)
     if (query && ![from, m.title].some(v => v.toLowerCase().includes(query))) continue
     const date = Date.parse(m.sent_at)
+    const [kind, slug] = m.sender.split(':')
     rows.push({ key:m.id, date, priority:m.read_at ? 0 : 1, element:
       <button className="act-item" data-agent-letter="" aria-current={group?.endsWith(':' + m.id) || undefined}
-        data-unread={!m.read_at || undefined} onClick={() => agentLetter(m.id)}>
-        <Mail size={17}/><span><b>{from}</b><span>{m.title}</span></span><time>{formatListTime(date)}</time>
+        data-unread={!m.read_at || undefined} onClick={() => agentLetter(m.id, m.title)}>
+        <Avatar url={m.sender === 'human' ? me : kind === 'agent' ? avatars[slug] : undefined} text={from} kind={Mail}/>
+        <span className="act-text"><b>{from}</b><span>{m.title}</span></span><Tail time={date} unread={!m.read_at}/>
       </button> })
   }
   if (!uid && filter !== 'chats') for (const m of messages) {
@@ -160,20 +319,30 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?
     const sender = senderOf(m)
     if (query && ![sender, m.title, m.body].some(v => v?.toLowerCase().includes(query))) continue
     const date = parseUtc(m.created_at)?.getTime() ?? 0
-    rows.push({ key: 'mail:' + m.id, date, priority: m.read_at ? 0 : 1, element:
-      <button className="act-item" aria-current={!compact && !group && selected === m.id ? 'true' : undefined} data-unread={!m.read_at || undefined}
-        onClick={() => { if (compact) void expand(m.id); else { chooseLetter(m.id); onSelect?.() } }}>
-        <Mail size={17}/><span><b>{sender}</b><span>{m.title}</span>{!compact && <small>{inboxSnippet(m.body, m.title)}</small>}</span><time>{formatListTime(date)}</time>
+    const key = 'mail:' + m.id
+    rows.push({ key, date, priority: m.read_at ? 0 : 1, element:
+      <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined}
+        aria-current={!compact && !group && selected === m.id ? 'true' : undefined} data-unread={!m.read_at || undefined} onContextMenu={context(key)}
+        onClick={e => pick(key, e, () => {
+          if (compact) onPeek ? onPeek({ kind: 'mail', id: m.id, uid: null, title: m.title }) : void expand(m.id)
+          else { chooseLetter(m.id); onSelect?.() }
+        })}>
+        <Avatar face={<SenderGlyph msg={m} size={30}/>} kind={Mail} picked={picked(key)}/>
+        <span className="act-text"><b>{sender}</b><span>{m.title}</span><small>{inboxSnippet(m.body, m.title)}</small></span>
+        <Tail time={date} unread={!m.read_at}/>
       </button> })
   }
-  if (!uid && (filter === 'all' || filter === 'chats')) for (const s of sessions) {
+  if (!uid && filter !== 'letters' && filter !== 'archive') for (const s of sessions) {
     const n = attention.get(s.id)?.n ?? 0
     const cfg = configs[s.id] ?? s.agent_config
-    const chat = !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id))
+    const chat = chats.has(s.id)
     if ((!chat && !n) || (filter === 'chats' && !chat) || (query && !s.title?.toLowerCase().includes(query))) continue
-    const fresh = !!dm[s.id]?.unread || solo.get(s.id) === 'done'
+    const fresh = !held.includes(s.id) && (!!dm[s.id]?.unread || solo.get(s.id) === 'done')
+    const waiting = !!(dm[s.id]?.awaiting || s.awaiting_user)
+    if (filter === 'unread' && !fresh && !n && !waiting) continue
     const snippet = histories[s.id]?.slice().reverse().find(m => m.role === 'assistant' && m.content && m.status !== 'streaming' && (!dm[s.id]?.unread || m.origin?.startsWith('proactive')))
     const title = s.title || cfg?.soloAgentSlug || cfg?.soloEngineId || t('activity.chats')
+    const key = 'session:' + s.id
     const reply = () => {
       if (onReply) onReply(s.id)
       else { useActivity.setState({ reply: s.id, mail: null, discussion: null }); onSelect?.() }
@@ -182,31 +351,50 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?
       if (!compact && chat && !n) return reply()
       close?.(); closePreview(); setActiveSpace('tangu'); openSession(s.id)
     }
-    rows.push({ key: 'session:' + s.id, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
+    rows.push({ key, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
       <div className="act-session">
-        <button className="act-item" onClick={go} aria-current={!compact && !group && replying === s.id || undefined} data-unread={fresh || undefined}>
-          <MessageCircle size={17}/><span><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
+        <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} onContextMenu={context(key)}
+          onClick={e => pick(key, e, go)} aria-current={!compact && !group && replying === s.id || undefined} data-unread={fresh || n > 0 || waiting || undefined}>
+          <Avatar url={cfg?.soloAgentSlug ? avatars[cfg.soloAgentSlug] : undefined} text={title} kind={n ? Bell : MessageCircle} picked={picked(key)}/>
+          <span className="act-text"><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
+          <Tail unread={fresh || n > 0 || waiting}/>
         </button>
         {compact && chat && !n && <button className="act-answer" onClick={reply}><Reply size={14}/>{t('activity.reply')}</button>}
       </div> })
   }
-  if (!uid && filter === 'all' && !query) for (const [id, wait] of attention) {
+  if (!uid && (filter === 'all' || filter === 'unread') && !query) for (const [id, wait] of attention) {
     if (sessions.some(s => s.id === id)) continue
-    rows.push({ key: 'request:' + id, date: 0, priority: 3, element:
-      <button className="act-item" onClick={() => {
-        close?.()
-        closePreview()
-        void openRequest(id).then(ok => { if (!ok) useApp.getState().toast(t('inbox.approvalOpenFail'), true) })
-      }}><Bell size={17}/>{t('activity.wait', {n:wait.n})}</button> })
+    const key = 'request:' + id
+    const open = () => {
+      close?.()
+      closePreview()
+      void openRequest(id).then(ok => { if (!ok) useApp.getState().toast(t('inbox.approvalOpenFail'), true) })
+    }
+    rows.push({ key, date: 0, priority: 3, element:
+      <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} data-unread="" onContextMenu={context(key)}
+        onClick={e => pick(key, e, open)}>
+        <Avatar icon={<Bell size={15}/>} kind={Bell} picked={picked(key)}/>
+        <span className="act-text"><b>{t('activity.wait', {n:wait.n})}</b></span><Tail unread/>
+      </button> })
   }
   rows.sort((a,b) => b.priority - a.priority || b.date - a.date)
   const loading = uid ? false : filter === 'archive' ? !inbox.archivedLoaded : !inbox.listLoaded
+  const chosen = !compact && multi ? sel.ids : []
+  const menuItems = (keys: string[]) => ([
+    { id: 'read', label: t('inbox.action.markRead'), icon: <CheckCheck size={14}/>, disabled: !usable(keys, 'read'), run: () => bulk(keys, 'read') },
+    { id: 'unread', label: t('inbox.action.markUnread'), icon: <MailOpen size={14}/>, disabled: !usable(keys, 'unread'), run: () => bulk(keys, 'unread') },
+    { id: 'archive', label: t('inbox.action.archive'), icon: <Archive size={14}/>, disabled: !usable(keys, 'archive'), run: () => bulk(keys, 'archive') },
+  ])
   return <section className="act-list">
     <header><strong>{t('activity.title')}</strong>
-      <RecipientPicker uid={uid} change={next => compact ? setLocalRecipient(next) : selectFeed(next, null)}/>
+      <RecipientPicker uid={uid} change={next => compact ? local?.setUid(next) : selectFeed(next, null)}/>
+      {!uid && <button className="act-readall" title={t('activity.readAllHint')} disabled={!canReadAll} onClick={() => readAll(readPlan)}>
+        <CheckCheck size={15}/>{t('activity.readAll')}</button>}
       {compact && <><button title={t('activity.open')} onClick={() => void expand()}><Maximize2 size={15}/></button>
         <button title={t('activity.close')} onClick={dismiss ?? close}><X size={15}/></button></>}
     </header>
+    {!!undo && !uid && <div className="act-undo" role="status"><span>{t('activity.readAllDone')}</span>
+      <button onClick={undoReadAll}>{t('activity.undo')}</button></div>}
     {uid && <small className="act-observe">{t('activity.observe')}</small>}
     {uid && feed.box && <div className="act-filters">
       <button data-agent-write="" onClick={() => agentLetter('new')}>{t('activity.write')}</button>
@@ -216,16 +404,30 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?
     {(letters.failed || (mailFailure && uid)) && <button onClick={() => void refreshMailboxes()}>{t('activity.mailFailed')}</button>}
     {feed.unavailable && <button onClick={() => void refreshFeed()}>{t('activity.error')}</button>}
     {!compact && <>
-      <label><Search size={14}/><input placeholder={t('activity.find')} value={search}
-        onChange={e => useActivity.setState({ query: e.target.value, listScroll: 0 })}/></label>
+      {chosen.length ? <div className="act-bulk" role="toolbar">
+        <strong>{t('activity.selected', { n: chosen.length })}</strong>
+        <button disabled={!usable(chosen, 'read')} onClick={() => bulk(chosen, 'read')}><CheckCheck size={14}/>{t('activity.bulkRead')}</button>
+        <button disabled={!usable(chosen, 'unread')} onClick={() => bulk(chosen, 'unread')}><MailOpen size={14}/>{t('activity.bulkUnread')}</button>
+        <button disabled={!usable(chosen, 'archive')} onClick={() => bulk(chosen, 'archive')}><Archive size={14}/>{t('activity.bulkArchive')}</button>
+        <button title={t('activity.clearSelection')} onClick={() => { sel.clear(); setMulti(false) }}><X size={14}/></button>
+      </div> : <label><Search size={14}/><input placeholder={t('activity.find')} value={search}
+        onChange={e => useActivity.setState({ query: e.target.value, listScroll: 0 })}/></label>}
       {!uid && <div className="act-filters">{filters.map(k => <button key={k} aria-pressed={filter === k} onClick={() => useActivity.setState({ filter:k, listScroll:0 })}>{t(`activity.${k}`)}</button>)}</div>}
-      {(filter === 'letters' || filter === 'unread') && inbox.unreadCount > 0 && <button onClick={() => inbox.readAll()}><Check size={14}/>{t('activity.readAll')}</button>}
     </>}
-    <div className="act-scroll" ref={list} onScroll={e => { if (!compact) useActivity.setState({ listScroll: e.currentTarget.scrollTop }) }}>
+    <div className="act-scroll" ref={list} onScroll={e => {
+      if (compact) { if (local) local.scroll.current = e.currentTarget.scrollTop }
+      else useActivity.setState({ listScroll: e.currentTarget.scrollTop })
+    }}>
       {rows.map(r => <div key={r.key}>{r.element}</div>)}
       {uid && letters.more && <button onClick={letters.more}>{t('activity.moreMail')}</button>}
       {!letters.failed && !rows.length && !feed.unavailable && <p>{t(loading ? 'activity.loading' : 'activity.none')}</p>}
     </div>
+    {menu && createPortal(<div className="act-menu-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) setMenu(null) }}
+      onContextMenu={e => { e.preventDefault(); setMenu(null) }}>
+      <OverlayAt className="ctx-menu" role="menu" x={menu.x} y={menu.y} onClick={e => e.stopPropagation()}>
+        <CtxMenuButtons items={menuItems(menu.keys)}/>
+      </OverlayAt>
+    </div>, document.body)}
   </section>
 }
 
@@ -233,11 +435,14 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const { t } = useI18n()
   const ref = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
-  const [mini, setMini] = useState<string | null>(null)
+  const [mini, setMini] = useState<Mini | null>(null)
+  const [recipient, setRecipient] = useState<string | null>(null)
+  const scroll = useRef(0)
   const count = useInbox(s => s.unreadCount)
   const waits = useSessionAttention()
   const statuses = useSoloStatus()
   const dm = useAttention(s => s.dm)
+  const held = useReadHold(s => s.chats)
   const source = useFeed(s => s.source)
   useEffect(() => {
     const refresh = () => { if (!document.hidden && useActivity.getState().recipient) void refreshMailboxes() }
@@ -254,7 +459,10 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     window.addEventListener('focus', refresh)
     return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh) }
   }, [source])
-  const {count:n, dot} = activityBadge(count + (humanUnread ? 1 : 0), waits, statuses, dm)
+  // 撤销窗口里压着的私聊按已读算(5 秒后真写回引擎)
+  const shown = held.length ? Object.fromEntries(Object.entries(dm).map(([id, d]) => [id, held.includes(id) ? { ...d, unread: false } : d])) : dm
+  const shownStatuses = held.length ? new Map([...statuses].filter(([id, v]) => !(v === 'done' && held.includes(id)))) : statuses
+  const {count:n, dot} = activityBadge(count + (humanUnread ? 1 : 0), waits, shownStatuses, shown)
   const name = t('activity.title')
   const desc = t(n ? 'ribbon.spaceWaiting' : dot ? 'ribbon.spaceDot' : 'activity.title', { name, n })
   // 浮层从铃铛里流出来(openPanel 跟动效主题:液滴 / 拉伸 / 淡入微缩,同左下角账号面板)。
@@ -262,7 +470,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const popRef = useRef<HTMLDivElement | null>(null)
   const drop = useRef<Droplet | null>(null)
   const dropClosing = useRef(false)
-  const close = () => { setMini(null); setAnchor(null); ref.current?.focus() }
+  const close = () => { setMini(null); setAnchor(null); setRecipient(null); scroll.current = 0; ref.current?.focus() }
   const dismiss = () => {
     const d = drop.current
     if (!d) { close(); return }
@@ -281,8 +489,11 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     const reset = () => {
       resetFeed()
       clearMailboxes()
+      dropReadAll()
       setMini(null)
       setAnchor(null)
+      setRecipient(null)
+      scroll.current = 0
       useActivity.setState(useActivity.getInitialState(), true)
     }
     const offChannel = subscribeInboxChannel(reset)
@@ -290,7 +501,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     const open = (e: Event) => {
       const id = (e as CustomEvent<string>).detail
       if (!ref.current || !useApp.getState().sessions.some(s => s.id === id)) return
-      setMini(id)
+      setMini({ kind: 'chat', id, uid: null })
       setAnchor(ref.current.getBoundingClientRect())
     }
     window.addEventListener('activity-reply', open)
@@ -301,12 +512,21 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     const escape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
       e.preventDefault(); e.stopPropagation()
+      if (e.repeat) return // 按住不放不连跳两级
       if (mini) setMini(null)
       else dismiss()
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [anchor, mini])
+  /** 速览页「展开」:浮层定位到同一封 / 同一组,成功才收起小窗,失败留在原处(同 openActivity 的约定)。 */
+  const expandPeek = async (peek: Mini) => {
+    // 速览里已经按规则记过已读;这里只定位,别把用户刚点的「标为未读」又写回去
+    if (peek.kind === 'mail') { if (await openActivity(peek.id, { mark: false })) close(); return }
+    if (!await openActivity()) return
+    useActivity.setState({ recipient: peek.uid, discussion: peek.id, mail: null, reply: null, query: '', filter: 'all', listScroll: 0 })
+    close()
+  }
   return <>
     <button ref={ref} className={'rb-btn rb-space'+(anchor?' on':'')} data-activity="" aria-expanded={!!anchor} data-rb-tip={expanded ? undefined : desc} aria-label={desc}
       onClick={e => { if (anchor) dismiss(); else setAnchor(e.currentTarget.getBoundingClientRect()) }}>
@@ -315,14 +535,17 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     </button>
     {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }}>
       <OverlayAt innerRef={el => { popRef.current = el }} className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
-        {mini ? <ActivityChat key={mini} id={mini} back={() => setMini(null)} expand={() => {
+        {mini?.kind === 'chat' ? <ActivityChat key={mini.id} id={mini.id} back={() => setMini(null)} expand={() => {
           const state = useActivity.getState()
-          useActivity.setState({ reply: mini, recipient: null, discussion: null, mail: null, filter: 'all', query: '', listScroll: 0 })
+          useActivity.setState({ reply: mini.id, recipient: null, discussion: null, mail: null, filter: 'all', query: '', listScroll: 0 })
           void openActivity().then(ok => {
             if (ok) close()
-            else if (useActivity.getState().reply === mini) useActivity.setState(state)
+            else if (useActivity.getState().reply === mini.id) useActivity.setState(state)
           })
-        }}/> : <ActivityList compact close={close} dismiss={dismiss} onReply={setMini}/>}
+        }}/> : mini ? <ActivityPeek key={mini.kind + mini.id} peek={mini} back={() => setMini(null)} close={dismiss}
+          expand={() => void expandPeek(mini)} chat={id => setMini({ kind: 'chat', id, uid: null })}/>
+          : <ActivityList compact close={close} dismiss={dismiss} onReply={id => setMini({ kind: 'chat', id, uid: null })} onPeek={setMini}
+            local={{ uid: recipient, setUid: next => { scroll.current = 0; setRecipient(next) }, scroll }}/>}
       </OverlayAt>
     </div>,document.body)}
   </>
