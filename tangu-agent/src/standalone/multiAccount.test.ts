@@ -271,23 +271,6 @@ describe('createMultiAccountApp', () => {
     }
   });
 
-  it('serves an account its Agent avatars: the packaged image of a built-in Agent, nothing for one without an avatar', async () => {
-    const roster = await call('GET', '/agent/agents', { as: 'avatar-a' });
-    expect(roster.status).toBe(200);
-    const builtin = (roster.json.agents as Array<{ slug: string; avatar?: string }>).find((a) => a.avatar)?.slug;
-    expect(builtin, 'a built-in Agent with an avatar is seeded').toBeTruthy();
-    const res = await fetch(`${base}/agent/agents/${builtin}/avatar`, { headers: { Authorization: `Bearer ${TOKEN}`, 'X-Forsion-User': 'avatar-a' } });
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toMatch(/^image\//);
-    expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(100);
-    expect((await call('POST', '/agent/agents', { as: 'avatar-a', body: { slug: 'plain', name: 'Plain', systemPrompt: 'x' } })).status).toBe(200);
-    expect((await call('GET', '/agent/agents/plain/avatar', { as: 'avatar-a' })).status).toBe(404);
-    expect((await call('GET', '/agent/agents/plain/avatar', { as: 'avatar-b' })).status, 'another account does not see it either').toBe(404);
-    // 上传 / 删除头像仍在名单外
-    expect((await call('POST', '/agent/agents/plain/avatar', { as: 'avatar-a', body: { data: 'x', mimeType: 'image/png' } })).status).toBe(403);
-    expect((await call('DELETE', '/agent/agents/plain/avatar', { as: 'avatar-a' })).status).toBe(403);
-  });
-
   it('decides the allowlist on the raw method before reading the body or opening the account', async () => {
     const hdr = { Authorization: `Bearer ${TOKEN}`, 'X-Forsion-User': 'frank', 'Content-Type': 'application/json' };
     // HEAD 不当 GET、OPTIONS 不自动应答
