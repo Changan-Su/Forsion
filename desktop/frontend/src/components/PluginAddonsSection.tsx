@@ -34,8 +34,7 @@ import {
   reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
 import { useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
-import { cleanApprovalText } from '../approvalReason'
-import { addonEngineRowView, addonEngineShown, type AddonEngineGroup, type AddonEngineNames, type AddonEngineRowView } from '../amadeus/plugins/addons/engineView'
+import { addonEngineRowView, addonEngineShown, cleanDisplayName, type AddonEngineGroup, type AddonEngineNames, type AddonEngineRowView } from '../amadeus/plugins/addons/engineView'
 import { useApp } from '../stores/appStore'
 import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/adapter'
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
@@ -399,8 +398,8 @@ function engineViewOf(a: AmadeusPlugin, plugins: readonly AmadeusPlugin[], local
   let state: AddonStatus['state'] | null
   try { state = addonStatus(a).state } catch { state = null }
   const names: AddonEngineNames = {
-    plugin: (id) => { const p = plugins.find((x) => x.id === id || x.packageId === id); return p ? cleanApprovalText(pluginDisplayName(p, locale)) || undefined : undefined },
-    addon: (folder) => { const p = plugins.find((x) => !!x.extends?.length && x.dir === folder); return p ? cleanApprovalText(pluginDisplayName(p, locale)) || undefined : undefined },
+    plugin: (id) => { const p = plugins.find((x) => x.id === id || x.packageId === id); return p ? cleanDisplayName(pluginDisplayName(p, locale)) || undefined : undefined },
+    addon: (folder) => { const p = plugins.find((x) => !!x.extends?.length && x.dir === folder); return p ? cleanDisplayName(pluginDisplayName(p, locale)) || undefined : undefined },
   }
   return addonEngineRowView(record, state, names)
 }

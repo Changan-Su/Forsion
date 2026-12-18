@@ -59,6 +59,9 @@ export function addonEngineShown(names: readonly string[], open: boolean): { sho
   return { shown: names.slice(0, ADDON_ENGINE_SHOWN), rest: names.length - ADDON_ENGINE_SHOWN }
 }
 
+/** 上屏的显示名(插件清单里的名字同样不可信):去掉控制 / 隐形 / 改方向字符、截长。 */
+export const cleanDisplayName = (v: string): string =>
+  v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '').trim().slice(0, 120)
 /** 技能 id 在引擎里带 `local:` 前缀(内部的,和云端 id 分开);界面写技能自己的名字。 */
 const skillName = (id: string): string => (id.startsWith('local:') ? id.slice('local:'.length) : id)
 const strs = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
