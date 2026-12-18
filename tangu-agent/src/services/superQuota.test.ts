@@ -120,6 +120,18 @@ describe('Super Agent quota protection', () => {
     expect(unchanged(prev, s, 'aria')).toBe(false);
     for (const value of [-1, 100, 20.1, NaN]) expect(() => setProtection(s, { key: 'main', value })).toThrow();
   });
+  it('sets shared lane shares from the center without touching any member profile', () => {
+    const s = initial();
+    updatePreferences(s, 'aria', { enabled: true });
+    const profiles = structuredClone(s.profiles);
+    setProtection(s, { key: 'life', value: 30 });
+    setProtection(s, { key: 'socialShare', value: 70 });
+    expect([s.life, s.social]).toEqual([30, 70]);
+    expect(s.profiles).toEqual(profiles);
+    expect(s.protection).toBeUndefined();
+    for (const value of [-1, 101, 1.5, NaN, 71]) expect(() => setProtection(s, { key: 'life', value })).toThrow();
+    expect([s.life, s.social]).toEqual([30, 70]);
+  });
   it('preserves opt outs across restart and refuses to overwrite unreadable policy', () => {
     const dir = mkdtempSync(join(tmpdir(), 'super-policy-')),
       file = join(dir, 'policy.json');

@@ -1,4 +1,4 @@
-import { SuperOverview, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
+import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
 import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaMigration'
 import { suggestAgentName } from '../../../../tangu-agent/src/contracts/agentNames'
@@ -50,13 +50,15 @@ import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { tanguCount } from '../tangu/telemetry'
 import { agentEngineLabel, agentEngineOf, agentEngineState, AGENT_ENGINE_IDS } from '../tangu/agentEngine'
 
-type Section = 'config' | 'skills' | 'mcp' | 'growth' | 'schedule' | 'human'
+type Section = 'config' | 'skills' | 'mcp' | 'growth' | 'schedule' | 'human' | 'super'
 // 成长 = Agent 随时间积累的两层:记忆(它知道什么)+ 进化(HARNESS 工作笔记:它怎么做事)。09-19 从两个一级标签并成一个,
 // 协作单独呈现 HUMAN.md;窄栏保持紧凑导航，正文在独立滚动体中阅读。
 type Growth = 'memory' | 'log' | 'evolution'
 const GROWTH_ICON = { memory: BookOpen, log: ScrollText, evolution: Sprout } as const
 const SECTIONS: Array<{ id: Section; icon: typeof Bot }> = [
   { id: 'config', icon: Settings2 }, { id: 'skills', icon: Sparkles }, { id: 'mcp', icon: Plug }, { id: 'human', icon: BookOpen }, { id: 'growth', icon: Sprout }, { id: 'schedule', icon: CalendarClock },
+  // 12-18 方案 A:Super Agent 的个人设置单独一个页签(全局的在总览);不显示的场合见 AgentProfile 里的 superHere
+  { id: 'super', icon: Activity },
 ]
 /** 委托管理员只看得到这三页:MCP / 协作(human/)/ 成长(记忆、日志、工作笔记)的数据面都在那台设备的白名单外。 */
 const DELEGATED_SECTIONS = new Set<Section>(['config', 'skills', 'schedule'])
@@ -169,7 +171,9 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const jumpAt = params.section === 'evolution' ? Number(params.sectionAt) || 1 : 0
   // 设置 › 记忆「各 Agent 的记忆 · 管理」:落在「成长 › 记忆」(同一个令牌机制)
   const memoryJumpAt = params.section === 'memory' ? Number(params.sectionAt) || 1 : 0
-  useEffect(() => { if (jumpAt || memoryJumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, memoryJumpAt, leaf])
+  // 总览点成员:落它的「Super Agent」页签(同一个令牌机制)
+  const superJumpAt = params.section === 'super' ? Number(params.sectionAt) || 1 : 0
+  useEffect(() => { if (jumpAt || memoryJumpAt || superJumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, memoryJumpAt, superJumpAt, leaf])
   const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
   const [suggestion, setSuggestion] = useState(() => suggestAgentName(agents))
   const shuffleNames = () => setSuggestion(suggestAgentName([...agents, suggestion]))
@@ -211,7 +215,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
       {copyFrom && <label className="agent-field">{t('agentProfile.soul')}<textarea rows={5} value={newSoul} onChange={e => setNewSoul(e.target.value)} /></label>}
       {rosterError && <p className="agent-profile-error" role="alert">{rosterError}</p>}
       <div><button type="button" className="btn" disabled={rosterBusy} onClick={() => setCreating(false)}>{t('agentProfile.cancel')}</button><button type="submit" className="btn primary" disabled={rosterBusy || newEnHan || !!newSlugError || !newInstructions.trim()}>{rosterBusy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
-    </form> : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
+    </form> : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
 
@@ -333,7 +337,7 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 
 /** evolutionJumpAt:一次性跳到「成长 › 进化」的令牌(提名提醒点开要落在工作笔记上)。令牌变了才跳;首挂时也按它初始化,免得先闪一下「配置」。 */
 /** rewriteSessionId:这一页不属于某个会话(从更新卡 / 侧栏「查看详情」进来)时,协作说明的「重写」发给哪个会话。只管这一件事,别的照旧按没有会话处理。 */
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
   const { t, locale } = useI18n()
   const id = useId()
   const draftKey = `${compact ? 'details' : 'space'}:${agent.slug}`
@@ -351,9 +355,11 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const rewriteHuman = rewriteSid && humanRewritable(s.rewriteConfig) && (s.rewriteConfig!.agentSlug || s.rewriteConfig!.soloAgentSlug || s.defaultSlug) === agent.slug
     ? () => { void useApp.getState().send(t('human.rewrite.agentPrompt'), [], undefined, undefined, undefined, rewriteSid) } : null
   const delegated = isDelegatedAdmin()
-  const sections = sectionsFor()
+  // 不显示 Super 的场合照旧(12-18):委托管理员、跑在外部引擎上的、分身、云端主页
+  const superHere = !delegated && !agentEngineOf(agent) && !agent.standInOf && homeKind() !== 'cloud'
+  const sections = sectionsFor().filter((x) => x.id !== 'super' || superHere)
   const approvalCap = useApp((x) => x.delegatedApprovalCap ?? null)
-  const [section, setSection] = useState<Section>(!delegated && humanJump ? 'human' : !delegated && (evolutionJumpAt || memoryJumpAt) ? 'growth' : 'config')
+  const [section, setSection] = useState<Section>(!delegated && humanJump ? 'human' : !delegated && (evolutionJumpAt || memoryJumpAt) ? 'growth' : superJumpAt && superHere ? 'super' : 'config')
   const navRef = useSectionNavSlide(section)
   const [growth, setGrowth] = useState<Growth>(evolutionJumpAt ? 'evolution' : 'memory')
   const [visitedMemory, setVisitedMemory] = useState(false)
@@ -456,6 +462,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   useEffect(() => { if (evolutionJumpAt && !delegated) { navigate('growth'); setGrowth('evolution') } }, [evolutionJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (memoryJumpAt && !delegated) { navigate('growth'); setGrowth('memory') } }, [memoryJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (humanJump?.at && !delegated) navigate('human') }, [humanJump?.at]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (superJumpAt && superHere) navigate('super') }, [superJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (section === 'super' && !superHere) navigate('config') }, [section, superHere]) // eslint-disable-line react-hooks/exhaustive-deps -- 存成外部引擎后别停在空页
   const patch = (p: Partial<NormalAgentDef>) => {
     Object.keys(p).forEach((key) => dirtyFields.current.add(key as keyof NormalAgentDef))
     setDraft((d) => {
@@ -755,7 +763,6 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {/* 分身在聊天通道里替它回话,通道消息算远程发起、不交给外部引擎:跑在别处的 Agent 先不显示(第二轮表) */}
         {agent.libraryDir && !agent.standInOf && agent.slug !== 'muse' && !delegated && !savedEngine && <AgentStandInGroup agent={agent} draft={draft} patch={patch} cfg={s.cfg} />}
         <ProfileGroup title={t('agentProfile.quickSettings')} hint={t('agentProfile.defaultsHint')}>{runSettings}</ProfileGroup>
-        {!delegated && !draftEngine && !agent.standInOf && homeKind()!=='cloud' && <SuperAgentPanel key={agent.slug} target={homeTarget()} slug={agent.slug} models={s.models||[]}/>}
         {agentConfiguration}
         {s.usage && <p className="agent-profile-muted">{t('agentProfile.context')} · {s.usage.ctx.toLocaleString()} tokens</p>}
       </>}
@@ -775,6 +782,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {growth === 'evolution' && !savedEngine && <AgentHarnessPanel cfg={s.cfg} slug={agent.slug} running={s.running} jump={recordJump} onCandidates={setCandidates} onRefine={sessionId && s.config?.execMode === 'host' && !s.config?.planMode ? () => useApp.getState().send('/refine', [], undefined, undefined, undefined, sessionId) : undefined} />}
       </>}
       {section === 'schedule' && <AgentSchedulePanel cfg={s.cfg} slug={agent.slug} running={s.running} />}
+      {section === 'super' && superHere && <SuperAgentPanel key={agent.slug} target={homeTarget()} slug={agent.slug} models={s.models || []} />}
       </div>
       </ViewErrorBoundary>
       {/* Memory owns independent drafts. Keep it mounted when switching the parent tabs. */}
@@ -791,7 +799,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     <footer className={`agent-profile-save${dirty ? ' is-dirty' : ''}`}>
       {error && <p className="agent-profile-error" role="alert">{error}</p>}
       {dirty && !nameOk && <p className="agent-profile-error" role="alert">{t('agentProfile.nameRequired')}</p>}
-      {dirty ? <><small>{t('agentProfile.unsaved')} · {t('agentProfile.agentDefaults')}</small><div><button className="btn" disabled={busy} onClick={() => { profileDrafts.delete(draftKey); dirtyFields.current.clear(); baseDraft.current = agent; setDraft(agent); setDirty(false); setError('') }}>{t('agentProfile.cancel')}</button><button className="btn primary" disabled={busy || !nameOk || enHan} onClick={() => void save()}>{busy ? <Loader2 size={13} className="spin" /> : <Check size={13} />}{t(busy ? 'agentProfile.saving' : 'agentProfile.save')}</button></div></> : section === 'growth' || section === 'schedule' || section === 'human' ? null : notice ? <p className="profile-save-notice" role="status"><Check size={14} />{notice}</p> : section === 'config' ? null /* 配置页组内已有同义的 defaultsHint(U-25) */ : <small>{t('agentProfile.scopeHint')}</small>}
+      {dirty ? <><small>{t('agentProfile.unsaved')} · {t('agentProfile.agentDefaults')}</small><div><button className="btn" disabled={busy} onClick={() => { profileDrafts.delete(draftKey); dirtyFields.current.clear(); baseDraft.current = agent; setDraft(agent); setDirty(false); setError('') }}>{t('agentProfile.cancel')}</button><button className="btn primary" disabled={busy || !nameOk || enHan} onClick={() => void save()}>{busy ? <Loader2 size={13} className="spin" /> : <Check size={13} />}{t(busy ? 'agentProfile.saving' : 'agentProfile.save')}</button></div></> : section === 'growth' || section === 'schedule' || section === 'human' || section === 'super' ? null : notice ? <p className="profile-save-notice" role="status"><Check size={14} />{notice}</p> : section === 'config' ? null /* 配置页组内已有同义的 defaultsHint(U-25) */ : <small>{t('agentProfile.scopeHint')}</small>}
     </footer>
     {library && <AgentMemoryModal cfg={s.cfg} slug={agent.slug} name={agentName(agent)} shareDefaultMemory={agent.shareDefaultMemory} onClose={() => setLibrary(false)} />}
   </div>
@@ -873,7 +881,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       {t(`super.${key}`)}
     </label>
   )
-  const field = (key: 'criterion' | 'focus' | 'total' | 'cap' | 'life' | 'socialShare' | 'pace') => (
+  const field = (key: 'criterion' | 'focus' | 'cap' | 'pace') => (
     <label className="super-field" key={key + data[key]}>
       {t(`super.${key}`)}
       <input
@@ -895,25 +903,10 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       />
     </label>
   )
-  return (
-    <ProfileGroup title="Super Agent" hint={t('super.hint')}>
-      {toggle('enabled')}
-      {retryAt && <p role="status">{t('super.staleUsage')}</p>}
-      {data.overview && <details className="super-study super-overview" onToggle={e=>{if(e.currentTarget.open) void save()}}>
-        <summary>{t('super.overview',{hours:data.hours})}</summary>
-        <p>{t('super.pool',{value:data.overview.remaining===null?'∞':number(data.overview.remaining)})}</p>
-        {data.overview.agents.map(row=><article key={row.slug} className="super-entry">
-          <strong>{row.slug}</strong> · {t(`super.status.${row.status}`)}
-          {row.lane && <> · {t(`super.lane.${row.lane}`)}</>}
-          {row.wake && <div>{t('super.check',{at:formatDateTime(row.wake)})}</div>}
-          {row.due && <div>{t('super.revisit',{at:formatDateTime(row.due)})}</div>}
-          <div>{t('super.tally',{used:number(row.used),pending:number(row.pending),left:row.left===null?'∞':number(row.left)})}</div>
-          {!!row.unconfirmed && <div>{t('super.unconfirmed',{tokens:number(row.unconfirmed)})}</div>}
-          <small>{t('super.estimate',{cached:number(row.cached),gross:number(row.gross),projected:number(row.projected)})}</small>
-        </article>)}
-        <small>{t('super.formula')}</small>
-        <div><button type="button" disabled={busy} className="btn ghost sm" onClick={()=>void save()}>{t('super.refresh')}</button></div>
-        {data.portable && <a download="super-agent-schedule.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data.portable,null,2))}>{t('super.portable')}</a>}
+  // 12-18 方案 A:Super 从「配置」拆成自己的页签,只放这个 Agent 自己的设置;共享预算、生活 / 社交占比、全部 Agent 用量在总览。
+  const schedule = data.portable && <details className="super-study" data-portable>
+    <summary>{t('super.template')}</summary>
+    <a download="super-agent-schedule.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data.portable,null,2))}>{t('super.portable')}</a>
         {!data.enabled && data.portable && <div>
           <label>{t('super.importSchedule')}
             <input type="file" accept=".json" disabled={busy} style={{maxWidth:'100%'}} onChange={async e=>{
@@ -940,10 +933,41 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             }}>{t('super.applySchedule')}</button>
           </>}
         </div>}
-      </details>}
-      {error && <p className="agent-profile-error" role="alert">{t('super.error')}</p>}
-      {data.enabled && (
-        <>
+  </details>
+  return (
+    <div className="super-panel" data-super-panel>
+      <section className="super-head">
+        <div className="super-enable">
+          <SuperSwitch checked={!!data.enabled} label={t('super.enabled')} disabled={busy} field="superEnabled" onChange={(enabled) => void save({ enabled })} />
+          <strong>{t('super.enabled')}</strong>
+          {data.enabled && current && <span className={'sa-state' + (current.status === 'hold' ? ' sa-warn' : '')} data-status={current.status}>
+            {t(`super.status.${current.status}`)}{current.wake && <> · {t('super.check', { at: formatDateTime(current.wake) })}</>}
+          </span>}
+        </div>
+        <p className="agent-profile-muted">{t('super.hint')}</p>
+        {retryAt && <p role="status">{t('super.staleUsage')}</p>}
+        {error && <p className="agent-profile-error" role="alert">{t('super.error')}</p>}
+        {!data.enabled && schedule}
+      </section>
+      {data.enabled && <>
+        <ProfileGroup title={t('super.group.what')}>
+          {field('focus')}
+          <ProfileSelectField
+            field="autonomy"
+            label={t('super.autonomy')}
+            value={data.autonomy}
+            disabled={busy}
+            options={['work', 'guided', 'independent'].map((value) => ({ value, label: t(`super.${value}`) }))}
+            onChange={(autonomy) => void save({ autonomy })}
+          />
+          {field('pace')}
+          {(data.skip==='rate'||data.skip==='auth'||data.skip==='quota') && <p>{t(`super.${data.skip}`)}</p>}
+          {current?.status === 'hold' && current.wake && <p className="agent-profile-muted">
+            {t('super.channelResume', { at: formatDateTime(current.wake) })}
+          </p>}
+          {schedule}
+        </ProfileGroup>
+        <ProfileGroup title={t('super.group.use')}>
           <ProfileModelField
             field="superModel"
             label={t('super.model')}
@@ -953,20 +977,10 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             onChange={(model) => void save(model?{model}:{model,localOnly:false})}
           />
           {slug!=='muse' && data.model && toggle('localOnly')}
-          <ProfileSelectField
-            field="autonomy"
-            label={t('super.autonomy')}
-            value={data.autonomy}
-            disabled={busy}
-            options={['work', 'guided', 'independent'].map((value) => ({ value, label: t(`super.${value}`) }))}
-            onChange={(autonomy) => void save({ autonomy })}
-          />
-          {(data.skip==='rate'||data.skip==='auth'||data.skip==='quota') && <p>{t(`super.${data.skip}`)}</p>}
-          {current?.status === 'hold' && current.wake && <p className="agent-profile-muted">
-            {t('super.channelResume', { at: formatDateTime(current.wake) })}
-          </p>}
-          {field('focus')}
-          {field('pace')}
+          {field('cap')}
+          <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => openSuperCenter()}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>
+        </ProfileGroup>
+        <ProfileGroup title={t('super.group.can')}>
           <details className="super-study">
             <summary>{t('super.project')}</summary>
             <p>{t('super.projectHint')}</p>
@@ -1032,25 +1046,15 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
               {data.share && toggle('autoShare')}
             </>
           )}
-          <details>
-            <summary>{t('super.budget', { hours: data.hours })}</summary>
-            {field('cap')}
-            {field('total')}
-            {field('life')}
-            {field('socialShare')}
-            <p className="agent-profile-muted">{t('super.workShare', { value: 100 - data.life - data.socialShare })}</p>
-          </details>
-        </>
-      )}
-      <details
-        onToggle={(e) => {
-          if (e.currentTarget.open) void save()
-        }}
-      >
-        <summary>{t('super.activity', { tokens: data.spent })}</summary>
-        <button className="btn ghost sm" type="button" disabled={busy} onClick={() => void save()}>
-          {t('super.refresh')}
-        </button>
+        </ProfileGroup>
+      </>}
+      <ProfileGroup title={t('super.group.records')}>
+        {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
+        <details className="super-study" data-records="activity" onToggle={(e) => { if (e.currentTarget.open) void save() }}>
+          <summary>{t('super.activity', { tokens: data.spent })}</summary>
+          <button className="btn ghost sm" type="button" disabled={busy} onClick={() => void save()}>
+            {t('super.refresh')}
+          </button>
         {!!data.milestones?.length && <details className="super-study">
           <summary>{t('super.timeline')}</summary>
           {data.milestones.map(m=><article key={m.id} className="super-entry">
@@ -1068,29 +1072,6 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         </details>}
         {data.interest && <p>{data.interest}</p>}
         {data.plan && <p>{data.plan}</p>}
-        <details className="super-study">
-          <summary>{t('super.growth')}</summary>
-          {toggle('freezeGrowth')}
-          {data.growth?.map(change=><article key={change.at} className="super-entry">
-            <small>{formatDateTime(change.at)} {change.reverted && t('super.reverted')}</small>
-            <p>{change.before} → {change.after}</p>
-            {data.entries.filter(e=>change.evidence.includes(e.id)).map(e=><p key={e.id}>{e.text}</p>)}
-          </article>)}
-          {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
-        </details>
-        {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
-        <details>
-          <summary>{t('super.ledger')}</summary>
-          {data.ledger?.map(c=><article key={c.id} className="super-entry">
-            <small>{formatDateTime(c.at)} · {c.model} · {t(`super.lane.${c.lane}`)}</small>
-            <p>{c.pending
-              ? t(`super.reservation.${c.reservation ?? 'unknown'}`, {tokens:number(c.tokens)})
-              : t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})}
-              {c.failure && <> · {t(`super.failure.${c.failure}`)}</>}
-            </p>
-            {c.pending && c.expiresAt && <small>{t('super.expires',{at:formatDateTime(c.expiresAt)})}</small>}
-          </article>)}
-        </details>
         {Object.entries(data.impressions).map(([peer, note]) => (
           <p key={peer}>
             {peer} · {note}
@@ -1122,7 +1103,30 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </article>
         ))}
         {data.more && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,undefined,data.entries[data.entries.length-1]?.id)}>{t('super.more')}</button>}
-      </details>
-    </ProfileGroup>
+        </details>
+        <details className="super-study" data-records="ledger">
+          <summary>{t('super.ledger')}</summary>
+          {data.ledger?.map(c=><article key={c.id} className="super-entry">
+            <small>{formatDateTime(c.at)} · {c.model} · {t(`super.lane.${c.lane}`)}</small>
+            <p>{c.pending
+              ? t(`super.reservation.${c.reservation ?? 'unknown'}`, {tokens:number(c.tokens)})
+              : t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})}
+              {c.failure && <> · {t(`super.failure.${c.failure}`)}</>}
+            </p>
+            {c.pending && c.expiresAt && <small>{t('super.expires',{at:formatDateTime(c.expiresAt)})}</small>}
+          </article>)}
+        </details>
+        <details className="super-study" data-records="growth">
+          <summary>{t('super.growth')}</summary>
+          {toggle('freezeGrowth')}
+          {data.growth?.map(change=><article key={change.at} className="super-entry">
+            <small>{formatDateTime(change.at)} {change.reverted && t('super.reverted')}</small>
+            <p>{change.before} → {change.after}</p>
+            {data.entries.filter(e=>change.evidence.includes(e.id)).map(e=><p key={e.id}>{e.text}</p>)}
+          </article>)}
+          {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
+        </details>
+      </ProfileGroup>
+    </div>
   )
 }

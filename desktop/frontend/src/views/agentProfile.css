@@ -219,7 +219,9 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 .compact .agent-portrait-badge { right: 3px; bottom: 3px; width: 18px; height: 18px; }
 .compact .agent-portrait-remove { top: -5px; right: -5px; width: 17px; height: 17px; }
 .compact .agent-section-nav { --profile-nav-gap: 2px; --profile-nav-padding: 4px; }
-.compact .agent-section-nav button { flex: 1 1 0; flex-direction: column; gap: 5px; font-size: var(--ui-font-caption, 11px); padding: 7px 2px; }
+.compact .agent-section-nav button { flex: 1 1 0; min-height: 34px; padding: 7px 2px; }
+/* 右栏紧凑资料:页签到 7–8 个后只显示图标(12-18 方案 A);字收成读屏可读、悬停看 title */
+.compact .agent-section-nav button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .compact .agent-profile-content { padding-block: 18px; }
 .compact .agent-current-session { padding: 12px; }
 .agent-profile-team { padding: 12px 18px; }
@@ -508,6 +510,21 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 .agent-profile .super-study button { margin:4px 6px 4px 0; }
 .agent-profile .super-study q { color:var(--text-muted); }
 
+/* Super Agent 页签(12-18 方案 A):头部一行开关 + 状态,下面四组 */
+.agent-profile .super-enable { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.agent-profile .super-enable strong { font-weight: 600; }
+.agent-profile .super-head > p { margin: 6px 0 0; }
+.agent-profile .super-head { margin-bottom: 18px; }
+/* 宽栏:标签在左、控件在右(方案图 A-super);右栏紧凑资料仍是上下两行 */
+@container agent-detail (min-width: 560px) {
+  .agent-profile .super-panel .super-field { justify-content: space-between; flex-wrap: nowrap; }
+  .agent-profile .super-panel .super-field input { flex: 0 1 240px; }
+  .agent-profile .super-panel .profile-model-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 240px); align-items: center; column-gap: 12px; max-width: none; }
+  .agent-profile .super-panel .profile-model-field > :not(span):not(.profile-model-trigger) { grid-column: 1 / -1; }
+  .agent-profile .super-panel .profile-model-field > span { color: var(--text); }
+}
+.agent-profile .super-study > summary { cursor: pointer; padding-block: 4px; }
+
 /* Super Agent shares the Agents leaf and its native roster. */
 .super-roster-entry {
   flex: none; display: flex; align-items: center; gap: 9px; width: 100%;
@@ -554,10 +571,23 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 .sa-form label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sa-form input[type=number] { width: 7em; min-width: 0; }
 .sa-form input[name=total] { width: 10em; }
-.sa-row { display: grid; grid-template-columns: 1.18fr 1.55fr 1fr 1fr 1fr minmax(64px,auto); align-items: center; column-gap: 10px; min-height: 57px; padding: 4px 10px; }
-.sa-row > .btn { justify-self: end; }
+.sa-row { display: grid; grid-template-columns: 44px 1.18fr 1.55fr 1fr 1fr 1fr 32px; align-items: center; column-gap: 10px; min-height: 57px; padding: 4px 10px; }
+.sa-row > .settings-switch { justify-self: start; }
 .sa-labels { min-height: 36px; }
-.sa-labels span:last-child { text-align: center; }
+/* 行尾菜单(单独暂停 / 继续):平时淡,行悬停或展开时显出 */
+.sa-main .sa-more { justify-self: end; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-muted); cursor: pointer; opacity: .55; }
+.sa-row:hover .sa-more, .sa-main .sa-more[aria-expanded=true], .sa-main .sa-more:focus-visible { opacity: 1; }
+.sa-main .sa-more:hover { background: var(--overlay-medium); }
+.sa-off-head { padding: 14px 10px 4px; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.sa-off-head small { margin-inline-start: 6px; }
+.sa-off .sa-member { color: var(--text-muted); }
+.sa-off .sa-member .agent-portrait { opacity: .6; }
+.sa-settings > strong { display: block; margin-top: 14px; }
+.sa-settings > strong:first-child { margin-top: 0; }
+.sa-shares input[type=number] { width: 7em; min-width: 0; }
+.sa-all { margin-top: 10px; }
+.sa-usage p { margin: 6px 0; }
+.sa-usage p small { display: block; }
 .sa-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .sa-state { color: var(--text-muted); }
 .sa-state:before { content: ''; display: inline-block; vertical-align: 2px; background: currentColor; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; }
@@ -569,10 +599,12 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 @container agent-detail (max-width: 700px) {
   .sa-main { padding: 20px 14px; }
   .sa-labels { display: none; }
-  .sa-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 6px 12px; padding: 12px 4px; border-top: var(--border-width) solid var(--border); }
-  .sa-member { grid-column: 1 / 3; }
-  .sa-row > .btn { grid-area: 1 / 3; }
-  .sa-task { grid-column: 1 / 4; }
+  .sa-row { grid-template-columns: auto minmax(0,1fr) minmax(0,1fr) auto; gap: 6px 12px; padding: 12px 4px; border-top: var(--border-width) solid var(--border); }
+  .sa-member { grid-column: 2 / 4; }
+  .sa-row > .sa-more { grid-area: 1 / 4; }
+  .sa-task { grid-column: 2 / 5; }
+  .sa-state { grid-column: 2; }
+  .sa-off { border-top: 0; padding-block: 6px; }
   .sa-next,.sa-source { color: var(--text-muted); font-size: var(--ui-font-meta); }
   .sa-next { max-width: 8em; }
   .sa-bars { grid-template-columns: 1fr; gap: 12px; }
