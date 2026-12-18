@@ -83,3 +83,17 @@ it('newerOfferFor: only a downloaded card with a different, unskipped newerManua
   localStorage.setItem(SKIP_KEY, '2.14.5')
   expect(newerOfferFor(downloaded as any)).toBeNull()
 })
+
+it('the About page puts the offer on its own row: UpdateActions leaves it out, NewerOffer field renders it in a field (or nothing at all)', async () => {
+  const { NewerOffer } = await import('./UpdateActions')
+  await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(UpdateActions, { upd: downloaded, newerOffer: false }) })))
+  expect(offer()).toBeUndefined()
+  expect(restart()).toBeTruthy()
+  await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(NewerOffer, { upd: downloaded, field: true }) })))
+  expect(host.querySelector('.field .upd-newer')).not.toBeNull()
+  await act(async () => offer()!.click())
+  expect(getNewer).toHaveBeenCalledWith('2.14.5')
+  localStorage.setItem(SKIP_KEY, '2.14.5')
+  await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(NewerOffer, { upd: { ...downloaded }, field: true }) })))
+  expect(host.querySelector('.field')).toBeNull() // 不提示时整行不出
+})

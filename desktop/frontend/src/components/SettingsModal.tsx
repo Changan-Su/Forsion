@@ -59,7 +59,7 @@ import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement 
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
-import { UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { NewerOffer, UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
 import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
 import { ShareModelPreferences } from './ShareModelPreferences'
@@ -3492,8 +3492,10 @@ export const SettingsModal: React.FC<{
                         <Sparkles size={12} /> {t('whatsNew.open')}
                       </button>
                       <UpdateSourceNote upd={upd} />
-                      <UpdateActions upd={upd} />
+                      <UpdateActions upd={upd} newerOffer={false} />
                     </div>
+                    {/* 已下好、等重启时又出了更新的一版(只提示):上面那一行放不下,单独一行 */}
+                    <NewerOffer upd={upd} field />
                     <CorePluginUpdates />
                     {(upd.phase === 'available' || upd.phase === 'downloaded') && (
                       <div className="field">

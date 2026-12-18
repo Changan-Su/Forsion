@@ -43,7 +43,7 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PAS
           const btn = page.locator('button', { hasText: label })
           await btn.first().waitFor({ timeout: 20000 })
           const tag = `${view}-${lang}-${width}`
-          const hint = lang === 'en' ? 'Version 2.14.5 is out' : '有更新的版本 2.14.5'
+          const hint = lang === 'en' ? 'Version 2.15.4 is out' : '有更新的版本 2.15.4'
           check(`${tag}: hint text`, (await page.locator('.upd-newer').first().innerText()).includes(hint))
           check(`${tag}: one solid primary button in the actions`, (await page.locator('.upd-newer').first().locator('xpath=..').locator('.btn.primary').count()) === 1)
           // 窄窗底栏的按钮本来就加高到 42(触屏);和同一行的「重启并安装」一样高 = 没被挤成两行

@@ -14,7 +14,8 @@ export const UPDATE_ERROR_KEYS: Record<string, string> = {
 
 const RELEASES_URL = 'https://github.com/Changan-Su/Forsion/releases/latest'
 
-export function UpdateActions({ upd, showVersion, busy }: { upd: UpdaterStatusInfo; showVersion?: boolean; busy?: boolean }) {
+/** newerOffer = false:「有更新的版本 · 改下最新版」由调用方另起一行放 NewerOffer(关于页那一行放不下) */
+export function UpdateActions({ upd, showVersion, busy, newerOffer = true }: { upd: UpdaterStatusInfo; showVersion?: boolean; busy?: boolean; newerOffer?: boolean }) {
   const { t } = useI18n()
   const core = useCorePluginUpdates()
   // mac 能不能自装由主进程判(Developer ID 签名 + 可写)写进状态;老主进程不带这格 → mac 照旧手动
@@ -42,7 +43,7 @@ export function UpdateActions({ upd, showVersion, busy }: { upd: UpdaterStatusIn
     case 'downloaded':
       if (upd.preparing) return <button className="btn ghost sm" disabled><Loader2 size={12} className="spin" /> {t('about.update.preparing')}</button>
       return <>
-        <NewerOffer upd={upd} />
+        {newerOffer && <NewerOffer upd={upd} />}
         <button className="btn primary sm" onClick={() => window.tangu?.installUpdate?.()}><RefreshCw size={12} /> {t('about.update.install')}</button>
       </>
     case 'not-available':
@@ -57,9 +58,10 @@ export function UpdateActions({ upd, showVersion, busy }: { upd: UpdaterStatusIn
 /**
  * 已下好、等重启时又出了更新的一版、主进程不自动换(newerManual:首选官网 / mac 手动装 / 卡片上换过源 / GitHub 上没这台的包):
  * 「重启并安装」旁边一行提示 + 次级按钮「改下最新版」。用户点了主进程才作废手上那份、改下这一版(能应用内装就直接开始下)。
- * 关于页、更新日志、What's new 底栏都经 UpdateActions 用这一份。跳过了这一版 / 读不出跳过记录 / 老主进程没有这条 IPC → 不显示。
+ * 更新日志、What's new 底栏经 UpdateActions 放在按钮旁;关于页那一行放不下,在下面单独一行(field)。
+ * 跳过了这一版 / 读不出跳过记录 / 老主进程没有这条 IPC → 不显示(field 那一行也整行不出)。
  */
-function NewerOffer({ upd }: { upd: UpdaterStatusInfo }) {
+export function NewerOffer({ upd, field }: { upd: UpdaterStatusInfo; field?: boolean }) {
   const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -74,7 +76,7 @@ function NewerOffer({ upd }: { upd: UpdaterStatusInfo }) {
       if (!(await window.tangu!.getNewerUpdate!(version))?.ok) setFailed(true)
     } catch { setFailed(true) } finally { setBusy(false) }
   }
-  return (
+  const offer = (
     <span className="upd-newer">
       <span className="upd-src" role={failed ? 'alert' : undefined}>{failed ? t('about.update.getLatestFailed') : t('about.update.newerOut', { version })}</span>
       <button className="btn ghost sm" disabled={busy} onClick={() => void get()}>
@@ -82,6 +84,7 @@ function NewerOffer({ upd }: { upd: UpdaterStatusInfo }) {
       </button>
     </span>
   )
+  return field ? <div className="field">{offer}</div> : offer
 }
 
 export const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`

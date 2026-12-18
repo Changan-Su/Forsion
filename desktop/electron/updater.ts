@@ -714,6 +714,8 @@ async function replaceDownloaded(version: string | undefined): Promise<void> {
  * 钉不上(Windows / Linux 两边都给不了)→ 不动,旧包照样等重启。返回 true = 已经换过去了(在下 / 卡片已是「下载安装包」)。
  */
 export async function getNewerUpdate(version: string): Promise<boolean> {
+  // 检查在途:它一开头撤了候选、核完再给 —— 等它核完再看,别把「正在核」当成「不能换」(打开更新日志页就会发一次检查)
+  if (inflight && !replacing) await inflight.catch(() => lastStatus)
   const offer = offered
   const held = downloadedVersion
   if (!offer || offer.version !== version || lastStatus.newerManual !== version || replacing || unsupported()) return false
@@ -1084,7 +1086,8 @@ function pinnable(version: string): PinRefusal | null {
 export function pinDownloaded(version: string): PinRefusal | null {
   if (pinned) return pinned === version ? null : 'version_mismatch'
   const why = pinnable(version)
-  if (!why) { pinned = version; dropOffer() } // 锁定期间不提示更新的一版(点了也不动)
+  // 锁定期间不提示更新的一版(点了也不动):只收回状态上那一格,候选留着 —— 无人值守安装先锁再看空闲,没装就解锁,解锁时原样放回
+  if (!why) { pinned = version; if (lastStatus.newerManual) broadcast({ ...lastStatus, newerManual: undefined }) }
   return why
 }
 
@@ -1093,6 +1096,10 @@ export function unpinDownloaded(version: string): void {
   pinned = null
   // The attempt did not install: a channel switch made meanwhile now takes effect (beta off drops the prerelease)
   if (deferredBeta !== null) { const beta = deferredBeta; deferredBeta = null; channelChanged(beta) }
+  // 锁上时收回的提示放回去(锁着时跑过的检查已撤掉候选的话,就等下一轮检查)
+  if (offered && offered.gen === prefGen && !replacing && !lastStatus.newerManual && !lastStatus.newerVersion && replaceable(downloadedVersion)) {
+    broadcast({ ...lastStatus, newerManual: offered.version })
+  }
 }
 
 /** The pin still holds and the package still matches (re-checked synchronously right before the point of no return). */

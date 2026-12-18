@@ -1372,7 +1372,12 @@ it('downloaded and waiting: no offer while the preferences cannot be read or the
   answers.delete('/releases/latest')
   release('2.13.5', { sha512: 'abc==' })
   expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
-  // 锁定(无人值守安装)期间:提示收回,点了也不动,检查也不再提示
+  // 无人值守安装先锁再看空闲、没装就解锁:锁着时提示收回,解锁原样放回
+  expect(cn.pinDownloaded('2.13.4')).toBeNull()
+  expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
+  cn.unpinDownloaded('2.13.4')
+  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
+  // 锁定期间:提示收回,点了也不动,检查也不再提示
   expect(cn.pinDownloaded('2.13.4')).toBeNull()
   expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
   const feeds = updater.feeds.length
@@ -1435,4 +1440,22 @@ it('downloaded and waiting on a Developer ID mac in mainland: a newer release th
   expect(updater.opened).toEqual([])
   expect(updater.feeds).toHaveLength(feeds)
   expect(m.downloadedUpdate()).toBeNull()
+})
+
+it('downloaded and waiting: a click while a check is in flight waits for that check instead of failing', async () => {
+  const { checkForUpdates, getNewerUpdate, getUpdaterStatus } = await downloaded()
+  release('2.13.5')
+  updater.yml.set('2.13.5', 'fail') // GitHub 上没有这台能用的安装包:只提示
+  expect(await checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  let open!: () => void
+  updater.ymlGate = new Promise<void>((r) => { open = r })
+  updater.ymlFetches.length = 0
+  const check = checkForUpdates() // 一开头撤了候选,等 GitHub 答
+  await vi.waitFor(() => expect(updater.ymlFetches).toHaveLength(1))
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.13.5' }))
+  const click = getNewerUpdate('2.13.5')
+  open(); updater.ymlGate = null
+  await check
+  expect(await click).toBe(true)
+  await vi.waitFor(() => expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.5' }))
 })

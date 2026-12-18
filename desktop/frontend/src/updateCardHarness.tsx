@@ -19,10 +19,10 @@ setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
 applyTheme('lovable', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const status: UpdaterStatusInfo = {
-  phase: 'downloaded', version: '2.14.4', source: 'website', manualInstall: false,
-  releaseNotes: '### 新功能\n- 更新卡片:已下好时又出了更新的一版,可以改下最新版\n',
+  phase: 'downloaded', version: '2.15.3', source: 'website', manualInstall: false,
+  releaseNotes: '### 新功能\n- 更新卡片:已下好时又出了更新的一版，可以改下最新版\n',
   releaseNotesEn: '### New\n- Update card: get the latest when a newer version comes out after the download\n',
-  ...(params.has('plain') ? {} : { newerManual: '2.14.5' }),
+  ...(params.has('plain') ? {} : { newerManual: '2.15.4' }),
 }
 window.tangu = {
   platform: 'win32',
