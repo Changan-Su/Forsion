@@ -287,6 +287,11 @@ describe('unitPanelModel, public Units from the unit directory', () => {
     const v = unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], remote: { active: true, key: 'org-dddd-0004:tunnel' } })
     expect(v.shared[0].rows[0].current).toBe(true)
   })
+  it('fix J: an organization row with no role label shows no role (not the protocol value)', () => {
+    const r = parseUnitDirectory({ v: 1, rows: [{ id: 'org-eeee-0005', kind: 'org-island', name: 'Team', role: 'admin', roleLabel: null,
+      group: { id: 'g1', title: { zh: '组织', en: 'Org' } }, access: 'write', status: 'online', enter: [{ via: 'frame', webUrl: 'https://x.example.com/web/' }] }] })!.rows[0]
+    expect(unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], lang: 'zh' }).shared[0].rows[0].role).toBe('')
+  })
   it('a frozen organization row keeps its space way in when the plugin is there, with the reason', () => {
     const shared = [orgSharedUnit(dir.rows[2])!]
     const on = unitPanelModel({ ...base, shared, pluginSpace: () => 'space-1' }).shared[0].rows[0]

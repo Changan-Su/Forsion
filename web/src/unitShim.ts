@@ -34,7 +34,15 @@ interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServic
 
 const base = (): URL => new URL('.', document.baseURI)
 
-/** The central API base a member page resolves directory paths against: `<accountOrigin>/api` (https origins only). */
+/** A directory reply: a 200 whose body cannot be read (or times out) throws, so it counts as a failed read,
+ *  never as "200 but not the new shape" (which would fall back to the older roster). */
+export async function directoryReply(response: Pick<Response, 'status' | 'json'>): Promise<{ status: number; json: unknown }> {
+  if (response.status === 200) return { status: 200, json: await response.json() }
+  return { status: response.status, json: await response.json().catch(() => null) }
+}
+
+/** The central API base directory `workspace` paths resolve against, on member pages and public entries alike:
+ *  `<accountOrigin>/api` (https origins only). Never this page's account transport base (it may be a local proxy). */
 export function centralApiBase(origin: string | null | undefined): string | null {
   if (!origin) return null
   try {
@@ -448,8 +456,7 @@ export async function installUnitShim(): Promise<boolean> {
     // allow-lists this path). No older interface to fall back to here: when it fails the section is not drawn.
     ...(member ? {
       unitsDirectory: async () => {
-        const response = await member.account.request('/units/directory', { signal: AbortSignal.timeout(8000) })
-        return { status: response.status, json: await response.json().catch(() => null) }
+        return directoryReply(await member.account.request('/units/directory', { signal: AbortSignal.timeout(8000) }))
       },
       unitDirectoryInfo: () => ({ apiBase: centralApiBase(services?.accountOrigin), accountId: 'member:' + member.userId, member: true }),
     } : {}),
@@ -462,11 +469,10 @@ export async function installUnitShim(): Promise<boolean> {
         return { status: response.status, json: await response.json().catch(() => null) }
       }, unitsDirectory: async () => {
         if (!visitor.account.getIdentity()) return { status: 401, json: null }
-        const response = await visitor.capability.request('/units/directory', { signal: AbortSignal.timeout(8000) })
-        return { status: response.status, json: await response.json().catch(() => null) }
+        return directoryReply(await visitor.capability.request('/units/directory', { signal: AbortSignal.timeout(8000) }))
       }, unitDirectoryInfo: () => {
         const id = visitor.account.getIdentity()
-        return { apiBase: meta.account?.apiBase ? new URL(meta.account.apiBase, location.href).href.replace(/\/+$/, '') : null, accountId: id ? meta.account!.apiBase + '::' + id.userId : null, member: false }
+        return { apiBase: centralApiBase(services?.accountOrigin), accountId: id ? meta.account!.apiBase + '::' + id.userId : null, member: false }
       } } : {}),
     } : {}),
     ...(local && !delegated ? { backendStatus: async () => {

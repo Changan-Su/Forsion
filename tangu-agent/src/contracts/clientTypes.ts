@@ -1494,6 +1494,8 @@ export interface UnitDirectory {
   home: { url: string } | null
   sources: DirectorySources
   rows: DirectoryRow[]
+  /** Client side only: sources where this read dropped a row it could not parse (so the list is not the whole truth). */
+  incomplete?: Partial<Record<DirectorySourceName, true>>
 }
 
 /** The local Agents view never receives subscription point counts or provider credentials. */

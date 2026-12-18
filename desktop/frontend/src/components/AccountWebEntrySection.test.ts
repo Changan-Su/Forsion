@@ -47,6 +47,59 @@ describe('leaveForWebEntry', () => {
     expect(assign).toHaveBeenCalledWith(`${OTHER}?unit-switch=1`)
   })
 
+  it('fix L: nothing of the source page (its query, its fragment) goes along', async () => {
+    flush.fn.mockResolvedValue()
+    ;(window as unknown as { __unitEntryHere?: string }).__unitEntryHere = 'https://here.example.com/web/?token=secret&note=1#page-7'
+    try {
+      void leaveForWebEntry({ id: 'other', url: OTHER, status: 'online' })
+      await new Promise((r) => setTimeout(r, 0))
+      expect(assign).toHaveBeenCalledWith(`${OTHER}?unit-switch=1`)
+      const went = String(assign.mock.calls[0][0])
+      expect(went).not.toContain('token')
+      expect(went).not.toContain('page-7')
+    } finally { delete (window as unknown as { __unitEntryHere?: string }).__unitEntryHere }
+  })
+
+  const v1 = (rows: unknown[], publicState = 'ok') => ({ status: 200, json: { v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: publicState, personal: 'absent' }, rows } })
+  const row = (url: string, status: string) => ({ id: 'pub-cccc-3333', kind: 'public-island', name: 'Far', role: 'visitor', status, enter: [{ via: 'entry', url }] })
+
+  it('fix H: after the recheck the row is taken again by id: its new address is the one opened', async () => {
+    flush.fn.mockResolvedValue()
+    w.tangu = { unitsDirectory: vi.fn().mockResolvedValue(v1([row('https://new.example.com/web/', 'online')])) }
+    void leaveForWebEntry({ id: 'pub-cccc-3333', url: 'https://old.example.com/web/', status: 'offline' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(assign).toHaveBeenCalledWith('https://new.example.com/web/?unit-switch=1')
+  })
+
+  it('fix H: the row went away, or the account changed during the save: stays', async () => {
+    flush.fn.mockResolvedValue()
+    w.tangu = { unitsDirectory: vi.fn().mockResolvedValue(v1([])) }
+    expect(await leaveForWebEntry({ id: 'pub-cccc-3333', url: OTHER, status: 'offline' })).toBe('unavailable')
+    // account changes while the edits are being written
+    let info = { apiBase: null, accountId: 'acct-a', member: false }
+    w.tangu = { unitsDirectory: vi.fn().mockResolvedValue(v1([row(OTHER, 'online')])), unitDirectoryInfo: () => info }
+    await useWebEntries.getState().refresh()
+    flush.fn.mockImplementation(async () => { info = { ...info, accountId: 'acct-b' } })
+    expect(await leaveForWebEntry({ id: 'pub-cccc-3333', url: OTHER, status: 'online' })).toBe('unavailable')
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('fix H: an offline row of a source kept stale is rechecked even after a fresh read', async () => {
+    flush.fn.mockResolvedValue()
+    const read = vi.fn()
+      .mockResolvedValueOnce(v1([row(OTHER, 'offline')]))
+      .mockResolvedValueOnce(v1([], 'unavailable'))
+      .mockResolvedValueOnce(v1([row(OTHER, 'online')]))
+    w.tangu = { unitsDirectory: read }
+    await useWebEntries.getState().refresh()
+    await useWebEntries.getState().refresh()
+    expect(useWebEntries.getState().fresh).toBe(true)
+    void leaveForWebEntry({ id: 'pub-cccc-3333', url: OTHER, status: 'offline' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(assign).toHaveBeenCalledWith(`${OTHER}?unit-switch=1`)
+  })
+
   it('a row with no way in on the web stays, nothing written', async () => {
     expect(await leaveForWebEntry({ id: 'x', url: null, status: 'online' })).toBe('unavailable')
     expect(flush.fn).not.toHaveBeenCalled()

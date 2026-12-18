@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  clearDirectoryCaches, deviceUnitInfo, rowHint, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
+  clearDirectoryCaches, deviceUnitInfo, rowHint, validHomeUrl, publicOnlyDirectory, PUBLIC_CACHE_ID, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
   readDirectoryCache, readUnitDirectory, writeDirectoryCache, type UnitDirectory,
 } from './unitDirectory'
 
@@ -200,7 +200,7 @@ describe('directoryFromLegacy', () => {
   it('device roster: devices + orgs, public unavailable, no home', () => {
     const d = directoryFromLegacy({ unitsJson: { units, shared } })
     expect(d.home).toBeNull()
-    expect(d.sources).toEqual({ devices: 'ok', orgs: 'ok', public: 'unavailable', personal: 'absent' })
+    expect(d.sources).toEqual({ devices: 'ok', orgs: 'ok', public: 'unavailable', personal: 'unavailable' })
     expect(d.rows[0]).toMatchObject({ id: DEV, kind: 'device', role: 'owner', status: 'asleep', enter: [{ via: 'device' }] })
     expect(d.rows[1]).toMatchObject({ id: ORG, kind: 'org-island', role: 'admin', enter: [{ via: 'workspace' }] })
   })
@@ -212,8 +212,8 @@ describe('directoryFromLegacy', () => {
     expect(orgSharedUnit(d.rows[1])).toMatchObject({ online: true, sleeping: true })
   })
 
-  it('no shared key = absent; shared not an array = unavailable; unknown role label = member', () => {
-    expect(directoryFromLegacy({ unitsJson: { units } }).sources.orgs).toBe('absent')
+  it('fix C: no shared key = unavailable (not absent); shared not an array = unavailable; unknown role label = member', () => {
+    expect(directoryFromLegacy({ unitsJson: { units } }).sources.orgs).toBe('unavailable')
     expect(directoryFromLegacy({ unitsJson: { units, shared: 'x' } }).sources.orgs).toBe('unavailable')
     const d = directoryFromLegacy({ unitsJson: { units: [], shared: [{ ...shared[0], shared: { ...shared[0].shared, roleLabel: label('观察员', 'Observer') } }] } })
     expect(d.rows[0].role).toBe('member')
@@ -225,7 +225,7 @@ describe('directoryFromLegacy', () => {
       { id: 'main', url: 'https://site.example.com/web/', name: label('主站', 'Main'), place: null, status: null },
     ] } })
     expect(d.home).toBeNull()
-    expect(d.sources).toEqual({ devices: 'unavailable', orgs: 'unavailable', public: 'ok', personal: 'absent' })
+    expect(d.sources).toEqual({ devices: 'unavailable', orgs: 'unavailable', public: 'ok', personal: 'unavailable' })
     expect(d.rows.map((r) => [r.id, r.kind, r.status, r.enter.map((e) => e.via)])).toEqual([
       ['entry:a', 'public-island', 'asleep', ['entry']],
       ['entry:main', 'public-island', 'unknown', ['entry']],
@@ -247,6 +247,21 @@ describe('readUnitDirectory', () => {
     expect(await readUnitDirectory({ legacyUnits })).toMatchObject({ kind: 'ok', via: 'legacy' })
     const missing = async () => { throw new Error("Error invoking remote method 'units:directory': Error: No handler registered for 'units:directory'") }
     expect(await readUnitDirectory({ directory: missing, legacyUnits })).toMatchObject({ kind: 'ok', via: 'legacy' })
+  })
+
+  it('fix D: only Electron\'s missing-handler wording falls back; other bridge errors keep what we had', async () => {
+    const legacy = vi.fn(legacyUnits)
+    for (const msg of ['Network not available', 'not supported', 'unknown channel', 'x is not a function']) {
+      expect(await readUnitDirectory({ directory: async () => { throw new Error(msg) }, legacyUnits: legacy })).toEqual({ kind: 'unknown' })
+    }
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
+  it('fix D: a 200 whose body could not be read (null / not an object) is a failed read, not a fallback', async () => {
+    const legacy = vi.fn(legacyUnits)
+    expect(await readUnitDirectory({ directory: async () => ({ status: 200, json: null }), legacyUnits: legacy })).toEqual({ kind: 'unknown' })
+    expect(await readUnitDirectory({ directory: async () => ({ status: 200, json: 'oops' }), legacyUnits: legacy })).toEqual({ kind: 'unknown' })
+    expect(legacy).not.toHaveBeenCalled()
   })
 
   it('new Extend + old service: 404 → falls back', async () => {
@@ -289,6 +304,60 @@ describe('mergeDirectory', () => {
     expect(m2.stale).toEqual({ orgs: true })
     expect(mergeDirectory(m2, first).stale).toEqual({})
   })
+
+  it('fix C: falling back to an older reply keeps the sources it cannot tell (stale) and the last home', () => {
+    const withPersonal = parseUnitDirectory(v1([devRow(), orgRow(), pubRow(), { ...pubRow({ id: 'per-dddd-4444', kind: 'personal-island', name: 'Mine' }) }],
+      { sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'ok' } }))!
+    const prev = mergeDirectory(null, withPersonal)
+    const legacy = directoryFromLegacy({ unitsJson: { units: [] } })
+    const m = mergeDirectory(prev, legacy, { keepHome: true })
+    expect(m.rows.map((r) => r.id).sort()).toEqual([ORG, PUB, 'per-dddd-4444'].sort())
+    expect(m.stale).toEqual({ orgs: true, public: true, personal: true })
+    expect(m.home).toEqual({ url: 'https://home.example.com/app/' })
+    // a v1 read takes its own home, null included
+    expect(mergeDirectory(prev, parseUnitDirectory(v1([], { home: { url: null } }))!).home).toBeNull()
+  })
+})
+
+describe('fix B: home url', () => {
+  it('https with any path, root or no trailing slash; http only on localhost; no credentials, query or fragment', () => {
+    for (const ok of ['https://home.example.com/', 'https://home.example.com', 'https://home.example.com/app', 'https://home.example.com/app/', 'http://localhost:5173/', 'http://127.0.0.1:8080/app']) {
+      expect(validHomeUrl(ok)).toBe(true)
+      expect(parseUnitDirectory(v1([], { home: { url: ok } }))!.home).toEqual({ url: ok })
+    }
+    for (const bad of ['http://home.example.com/', 'https://u:p@home.example.com/', 'https://home.example.com/?a=1', 'https://home.example.com/#x', 'https://home.example.com/?', 'javascript:alert(1)', 'ftp://home.example.com/', '', null, 3]) {
+      expect(validHomeUrl(bad)).toBe(false)
+      expect(parseUnitDirectory(v1([], { home: { url: bad } }))!.home).toBeNull()
+    }
+  })
+})
+
+describe('fix F: a row that does not parse marks its source incomplete', () => {
+  it('a broken organization row: orgs incomplete; a broken row of unknown kind: every source', () => {
+    const d = parseUnitDirectory(v1([orgRow({ group: { id: 'org-1', title: 3 } }), pubRow()]))!
+    expect(d.rows.map((r) => r.id)).toEqual([PUB])
+    expect(d.incomplete).toEqual({ orgs: true })
+    expect(parseUnitDirectory(v1([{ kind: 'mystery' }]))!.incomplete).toEqual({ devices: true, orgs: true, public: true, personal: true })
+    // a duplicate is not a broken row
+    expect(parseUnitDirectory(v1([pubRow(), pubRow()]))!.incomplete).toBeUndefined()
+  })
+})
+
+describe('fix G: a device row without the device way in is never routable', () => {
+  it('online, but its device way in was dropped (no object): not online, no direct address', () => {
+    const r = parseUnitDirectory(v1([devRow({ device: undefined })]))!.rows[0]
+    expect(r.enter).toEqual([])
+    expect(deviceUnitInfo(r)).toMatchObject({ online: false })
+    expect(deviceUnitInfo(r).lanUrl).toBeUndefined()
+    expect(deviceUnitInfo(r).sleeping).toBeUndefined()
+  })
+})
+
+describe('fix J: organization row without a role label shows no role', () => {
+  it('roleLabel null: an empty label, not the protocol value', () => {
+    const s = orgSharedUnit(parseUnitDirectory(v1([orgRow({ roleLabel: null })]))!.rows[0])!
+    expect(s.shared.roleLabel).toEqual({ zh: '', en: '' })
+  })
 })
 
 describe('directory cache', () => {
@@ -307,9 +376,23 @@ describe('directory cache', () => {
     expect(readDirectoryCache(s, 'acct-1')!.rows[0].id).toBe(DEV)
     expect(s.map.has(directoryCacheKey('acct-1'))).toBe(true)
     writeDirectoryCache(s, null, dir) // no account: never persisted
+    expect([...s.map.keys()]).toEqual([directoryCacheKey('acct-1')])
     s.setItem('other', 'x')
     clearDirectoryCaches(s)
     expect([...s.map.keys()]).toEqual(['other'])
+  })
+  it('fix I: clearing can keep one account; the shared public key holds public rows only', () => {
+    const s = mem()
+    const dir = mergeDirectory(null, parseUnitDirectory(v1([devRow(), orgRow(), pubRow()]))!)
+    writeDirectoryCache(s, 'acct-1', dir)
+    writeDirectoryCache(s, 'acct-2', dir)
+    clearDirectoryCaches(s, 'acct-2')
+    expect([...s.map.keys()]).toEqual([directoryCacheKey('acct-2')])
+    const pub = publicOnlyDirectory(dir)
+    expect(pub.rows.map((r) => r.id)).toEqual([PUB])
+    expect(pub.sources).toEqual({ devices: 'unavailable', orgs: 'unavailable', public: 'ok', personal: 'unavailable' })
+    writeDirectoryCache(s, PUBLIC_CACHE_ID, pub)
+    expect(readDirectoryCache(s, PUBLIC_CACHE_ID)!.rows.map((r) => r.id)).toEqual([PUB])
   })
 })
 

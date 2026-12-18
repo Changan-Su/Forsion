@@ -15,7 +15,8 @@
 import { create } from 'zustand'
 import { insideEntry } from '../../../shared/entryUrl'
 import {
-  clearDirectoryCaches, mergeDirectory, pickLabel, readDirectoryCache, readUnitDirectory, writeDirectoryCache,
+  clearDirectoryCaches, mergeDirectory, pickLabel, publicOnlyDirectory, readDirectoryCache, readUnitDirectory, sourceOf, writeDirectoryCache,
+  PUBLIC_CACHE_ID,
   isOrgRow, isPublicRow, rowHint, type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
 } from '../../../shared/unitDirectory'
 
@@ -127,6 +128,31 @@ export function webDirectoryInfo(): Info | null {
 
 const store = (): Storage | null => { try { return window.localStorage } catch { return null } }
 
+/**
+ * Whose directory this page shows: the shim's account id; an older bridge with only the entry roster (no
+ * directory, no account id) shares one public key; a directory bridge without an account id caches nothing.
+ */
+export function webEntriesCacheId(): string | null {
+  const t = typeof window !== 'undefined' ? window.tangu : undefined
+  const info = webDirectoryInfo()
+  if (info) return info.accountId
+  return !t?.unitsDirectory && t?.unitWebEntries ? PUBLIC_CACHE_ID : null
+}
+
+function persist(id: string | null, dir: CachedDirectory): void {
+  const s = store()
+  clearDirectoryCaches(s, id) // a key that is not this account's does not stay on disk
+  writeDirectoryCache(s, id, id === PUBLIC_CACHE_ID ? publicOnlyDirectory(dir) : dir)
+}
+
+/** The row with this id was read from the service during this page (its source not only kept from before). */
+export function webRowFresh(id: string): boolean {
+  const s = useWebEntries.getState()
+  if (!s.fresh || !s.directory || s.accountId !== webEntriesCacheId()) return false
+  const r = s.directory.rows.find((x) => x.id === id)
+  return !!r && !s.directory.stale[sourceOf(r.kind)]
+}
+
 export function webEntriesAvailable(): boolean {
   return typeof window !== 'undefined' && (typeof window.tangu?.unitsDirectory === 'function' || typeof window.tangu?.unitWebEntries === 'function')
 }
@@ -141,7 +167,9 @@ interface WebEntriesState {
   refresh(): Promise<void>
 }
 
-let inflight: Promise<void> | null = null
+let inflight: { id: string | null; gen: number; p: Promise<void> } | null = null
+/** Bumped on sign-out / account change: a read started before it is dropped when it lands. */
+let gen = 0
 export const useWebEntries = create<WebEntriesState>((set, get) => ({
   directory: null,
   accountId: null,
@@ -149,41 +177,55 @@ export const useWebEntries = create<WebEntriesState>((set, get) => ({
   refresh: () => {
     const t = window.tangu
     if (!t?.unitsDirectory && !t?.unitWebEntries) return Promise.resolve()
-    if (inflight) return inflight
-    inflight = (async () => {
+    const accountId = webEntriesCacheId()
+    // another account's read still in flight is not reused
+    if (inflight && inflight.id === accountId && inflight.gen === gen) return inflight.p
+    const myGen = gen
+    const p: Promise<void> = (async () => {
       try {
-        const accountId = webDirectoryInfo()?.accountId ?? null
         const res = await readUnitDirectory({
           directory: t.unitsDirectory ? () => t.unitsDirectory!() : undefined,
           legacyWebEntries: t.unitWebEntries ? () => t.unitWebEntries!() : undefined,
         })
+        // the account changed while this was out: it says nothing about the one signed in now
+        if (myGen !== gen || webEntriesCacheId() !== accountId) return
         if (res.kind === 'ok') {
           const prev = get().accountId === accountId ? get().directory : null
-          const directory = mergeDirectory(prev, res.directory)
+          const directory = mergeDirectory(prev, res.directory, { keepHome: res.via === 'legacy' })
           set({ directory, accountId, fresh: true })
-          writeDirectoryCache(store(), accountId, directory)
+          persist(accountId, directory)
         } else if (res.kind === 'signedOut') {
+          gen++
           clearDirectoryCaches(store())
           set({ directory: null, accountId: null, fresh: false })
         }
         // unknown (5xx / network / timeout) / none: keep what we had (read failure ≠ empty)
-      } finally { inflight = null }
+      } finally { if (inflight?.p === p) inflight = null }
     })()
-    return inflight
+    inflight = { id: accountId, gen: myGen, p }
+    return p
   },
 }))
 
 /** Paint this account's cached directory before the first refresh lands. */
 export function primeWebEntries(): void {
-  const accountId = webDirectoryInfo()?.accountId ?? null
+  const accountId = webEntriesCacheId()
   const s = useWebEntries.getState()
   if (s.directory && s.accountId === accountId) return
+  if (s.accountId !== accountId) gen++
+  clearDirectoryCaches(store(), accountId) // another account's key (left by a change this page did not see) goes
   const cached = readDirectoryCache(store(), accountId)
   useWebEntries.setState({ directory: cached, accountId, fresh: false })
 }
 
+/** The directory to draw: only when it belongs to whoever this page is signed in as now. */
+export function currentWebDirectory(s: Pick<WebEntriesState, 'directory' | 'accountId'>): CachedDirectory | null {
+  return s.directory && s.accountId === webEntriesCacheId() ? s.directory : null
+}
+
 /** Sign-out / account switch on the page: forget every account's directory. */
 export function clearWebEntries(): void {
+  gen++
   clearDirectoryCaches(store())
   useWebEntries.setState({ directory: null, accountId: null, fresh: false })
 }

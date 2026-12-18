@@ -456,11 +456,10 @@ export function AccountUnitSection({ onClose, onToast }: {
 
   const publicRowEl = (row: PublicPanelRow): React.ReactElement => {
     const r = row.row
-    // 「在线 · 地点」同网页公共入口;休眠 / 离线写在地点后面;状态读不到只写地点
-    const online = r.status === 'online'
-    const status = online ? (row.place ? t('unit.entries.online', { place: row.place }) : t('unit.entries.onlineBare'))
+    // 一律「状态 · 地点」(同网页公共入口),限制原因殿后;状态读不到只写地点
+    const status = r.status === 'online' ? t('unit.entries.onlineBare')
       : row.sleeping ? t('unit.panel.sleeping') : row.offline ? t('unit.offline') : null
-    const state = [online ? null : row.place || null, blockedText(row.blocked), status].filter(Boolean).join(' · ')
+    const state = [status, row.place || null, blockedText(row.blocked)].filter(Boolean).join(' · ')
     const inner = (
       <>
         <span className="ap-unit-ic"><Globe size={14} /></span>

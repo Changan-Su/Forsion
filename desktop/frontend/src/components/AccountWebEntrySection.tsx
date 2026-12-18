@@ -21,11 +21,13 @@ import { ArrowUpRight, Check, Globe, Home, Users } from 'lucide-react'
 import type { SheetMenuSection } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { blockedText } from './unitDirectoryText'
-import { clearWebEntries, primeWebEntries, useWebEntries, webDirectoryInfo, webEntriesAvailable, webEntriesShown, webEntryBlocked, webEntryRows, type WebEntryRow } from './webEntries'
+import {
+  clearWebEntries, currentWebDirectory, primeWebEntries, useWebEntries, webDirectoryInfo, webEntriesAvailable, webEntriesCacheId,
+  webEntriesShown, webEntryBlocked, webEntryRows, webRowFresh, webRowUrl, type WebEntryRow,
+} from './webEntries'
 import type { CachedDirectory } from '../../../shared/unitDirectory'
 
 registerMessages({
-  'unit.entries.online': { zh: '在线 · {place}', en: 'Online · {place}' },
   'unit.entries.onlineBare': { zh: '在线', en: 'Online' },
   'unit.entries.asleep': { zh: '休眠中', en: 'Asleep' },
   'unit.entries.offline': { zh: '连不上', en: 'Unreachable' },
@@ -53,22 +55,32 @@ const within = <T,>(p: Promise<T>, ms: number): Promise<T> => Promise.race([p,
 
 export type WebEntryStay = 'offline' | 'unavailable' | 'unsaved'
 
-const statusOf = (dir: CachedDirectory | null, id: string): WebEntryRow['status'] | undefined => {
-  const r = dir?.rows.find((x) => x.id === id)
-  return r ? (r.status === 'unknown' ? null : r.status) : undefined
+type Target = Pick<WebEntryRow, 'url' | 'status'>
+/** The row with this id as the directory has it now: undefined = no directory for this account; null = gone. */
+const targetNow = (id: string): Target | null | undefined => {
+  const dir = currentWebDirectory(useWebEntries.getState())
+  if (!dir) return undefined
+  if (id === 'home') return dir.home ? { url: dir.home.url, status: null } : null
+  const r = dir.rows.find((x) => x.id === id)
+  return r ? { url: webRowUrl(r, placeNow().apiBase), status: r.status === 'unknown' ? null : r.status } : null
 }
 
 /** Switch this tab to another row. Resolves with why it stayed, or never (the page is leaving).
- *  - An unreachable state that only came from the cache is checked against the service first (bounded).
+ *  - An unreachable state that did not come from this page's own read (cache, or a source kept stale) is checked
+ *    against the service first (bounded); the row is then taken again by id, address and all.
  *  - Unsaved edits are written first, with the same strict barrier an account change runs; if that does not finish
- *    in time, the page stays. */
+ *    in time, the page stays.
+ *  - The account changed or the row went away meanwhile: stay. */
 export async function leaveForWebEntry(row: Pick<WebEntryRow, 'id' | 'url' | 'status'>): Promise<WebEntryStay> {
-  let blocked = webEntryBlocked(row)
-  if (blocked === 'offline' && !useWebEntries.getState().fresh) {
+  const who = webEntriesCacheId()
+  let target: Target = { url: row.url, status: row.status }
+  if (webEntryBlocked(target) === 'offline' && !webRowFresh(row.id)) {
     await within(useWebEntries.getState().refresh(), STATUS_WAIT_MS).catch(() => {})
-    const now = statusOf(useWebEntries.getState().directory, row.id)
-    if (now !== undefined && useWebEntries.getState().fresh) blocked = webEntryBlocked({ url: row.url, status: now })
+    if (webEntriesCacheId() !== who) return 'unavailable'
+    if (webRowFresh(row.id)) target = targetNow(row.id) ?? target
+    else if (targetNow(row.id) === null) return 'unavailable'
   }
+  const blocked = webEntryBlocked(target)
   if (blocked) return blocked
   if (typeof window !== 'undefined' && window.amadeus) {
     try {
@@ -76,7 +88,15 @@ export async function leaveForWebEntry(row: Pick<WebEntryRow, 'id' | 'url' | 'st
       await within(flushAllScopes(true), SAVE_WAIT_MS)
     } catch { return 'unsaved' }
   }
-  location.assign(webEntrySwitchUrl(row.url!))
+  if (webEntriesCacheId() !== who) return 'unavailable'
+  const after = targetNow(row.id)
+  if (after === null) return 'unavailable'
+  if (after) {
+    const again = webEntryBlocked(after)
+    if (again) return again
+    target = after
+  }
+  location.assign(webEntrySwitchUrl(target.url!))
   return new Promise<never>(() => {})
 }
 
@@ -90,10 +110,10 @@ const stateText = (r: WebEntryRow): string | null => {
   const why = blockedText(r.hint)
   const status = r.status === 'asleep' ? translate('unit.entries.asleep')
     : r.status === 'offline' ? translate('unit.entries.offline')
-    : r.status === 'online' && r.kind === 'public' ? (r.place ? translate('unit.entries.online', { place: r.place }) : translate('unit.entries.onlineBare'))
+    : r.status === 'online' && r.kind === 'public' ? translate('unit.entries.onlineBare')
     : null
-  const lead = r.kind === 'public' && r.status === 'online' ? null : r.place
-  return [lead, why, status].filter(Boolean).join(' · ') || null
+  // public: 「状态 · 地点」 for every status; organization: role first, then the reason and the status
+  return (r.kind === 'public' ? [status, r.place, why] : [r.place, why, status]).filter(Boolean).join(' · ') || null
 }
 
 /** Rows split into the panel's groups: home first (no title), each organization, then the public Units. */
@@ -123,7 +143,7 @@ export async function webEntrySheetSection(lang: 'zh' | 'en'): Promise<SheetMenu
   if (!webEntriesAvailable()) return null
   primeWebEntries()
   await within(useWebEntries.getState().refresh(), STATUS_WAIT_MS).catch(() => {})
-  const dir = useWebEntries.getState().directory
+  const dir = currentWebDirectory(useWebEntries.getState())
   if (!dir) return null
   const rows = webEntryRows(dir, placeNow(), lang)
   if (!webEntriesShown(rows)) return null
@@ -147,7 +167,7 @@ export async function webEntrySheetSection(lang: 'zh' | 'en'): Promise<SheetMenu
 
 /** Groups for the panel, or null when the section is not drawn. */
 export function useWebEntryPanel(open: boolean, lang: 'zh' | 'en'): WebEntryGroup[] | null {
-  const dir = useWebEntries((s) => s.directory)
+  const dir = useWebEntries((s) => currentWebDirectory(s))
   const available = webEntriesAvailable()
   // Paint the cached list first, refresh behind it each time the panel opens
   useEffect(() => {

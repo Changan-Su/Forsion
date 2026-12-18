@@ -11,10 +11,11 @@ registerMessages({
   'unit.directory.expired': { zh: '已过期', en: 'Expired' },
   'unit.directory.readonly': { zh: '只读', en: 'Read-only' },
   'unit.directory.openOnDesktop': { zh: '在桌面打开', en: 'Open on desktop' },
+  'unit.directory.restricted': { zh: '已限制进入', en: 'Access restricted' },
 })
 
-/** Grey note for a limited row; null for reasons the panel has no wording for (the row says nothing extra). */
+/** Grey note for a limited row (a `blocked` value or rowHint's answer); null only for not-enabled, which says nothing. */
 export function blockedText(b: DirectoryBlocked | 'openOnDesktop' | null | undefined): string | null {
   return b === 'openOnDesktop' ? translate('unit.directory.openOnDesktop') : b === 'frozen' ? translate('unit.directory.frozen') : b === 'expired' ? translate('unit.directory.expired')
-    : b === 'readonly' ? translate('unit.directory.readonly') : null
+    : b === 'readonly' ? translate('unit.directory.readonly') : b === 'blocked' ? translate('unit.directory.restricted') : null
 }

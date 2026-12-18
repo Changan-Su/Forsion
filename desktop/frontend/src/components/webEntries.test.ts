@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseUnitDirectory, directoryFromLegacy, directoryCacheKey } from '../../../shared/unitDirectory'
-import { primeWebEntries, useWebEntries, webEntriesShown, webEntryBlocked, webEntryRows, webRowUrl } from './webEntries'
+import { parseUnitDirectory, directoryFromLegacy, directoryCacheKey, PUBLIC_CACHE_ID } from '../../../shared/unitDirectory'
+import { clearWebEntries, currentWebDirectory, primeWebEntries, useWebEntries, webEntriesShown, webEntryBlocked, webEntryRows, webRowFresh, webRowUrl } from './webEntries'
 
 const HOME = 'https://app.example.com/web/'
 const OTHER = 'https://other.example.com/web/'
@@ -82,6 +82,23 @@ describe('webEntryRows', () => {
   })
 })
 
+describe('fix J: grey wording', () => {
+  it('blocked = "access restricted"; not-enabled says nothing; rowHint\'s open-on-desktop is not swallowed', async () => {
+    const { blockedText } = await import('./unitDirectoryText')
+    expect(blockedText('blocked')).toMatch(/已限制进入|Access restricted/)
+    expect(blockedText('not-enabled')).toBeNull()
+    expect(blockedText('openOnDesktop')).toMatch(/在桌面打开|Open on desktop/)
+    // a restricted public row with no way in carries its reason to the panel
+    const row = webEntryRows(dir([pub('pub-cccc-3333', OTHER, { blocked: 'blocked', enter: [] })]), publicPage(HOME), 'en')[1]
+    expect(row).toMatchObject({ url: null, hint: 'blocked' })
+    expect(blockedText(row.hint)).not.toBeNull()
+  })
+  it('organization row without a role label: no role text on the web either', () => {
+    const row = webEntryRows(dir([org({ roleLabel: null })]), publicPage(HOME), 'zh')[1]
+    expect(row.place).toBeNull()
+  })
+})
+
 describe('webEntriesShown / webEntryBlocked', () => {
   it('drawn when there is a row besides this page; "My Forsion" alone is not', () => {
     expect(webEntriesShown(webEntryRows(dir([]), publicPage(HOME), 'zh'))).toBe(false)
@@ -151,6 +168,59 @@ describe('useWebEntries', () => {
     await useWebEntries.getState().refresh()
     expect(useWebEntries.getState().directory?.rows.map((r) => r.id)).toEqual(['pub-cccc-3333'])
     expect(useWebEntries.getState().directory?.stale).toEqual({ public: true })
+  })
+  it('fix A: a reply that lands after the account changed is dropped, and the new account does not join it', async () => {
+    let land!: (v: unknown) => void
+    const readA = vi.fn().mockReturnValue(new Promise((r) => { land = r }))
+    t.tangu = { ...saved, unitsDirectory: readA, unitDirectoryInfo: info('acct-a') }
+    const pa = useWebEntries.getState().refresh()
+    // switch to B: the page clears, B's read is its own
+    const readB = vi.fn().mockResolvedValue({ status: 200, json: v1([pub('pub-bbbb-0002', OTHER)]) })
+    t.tangu = { ...saved, unitsDirectory: readB, unitDirectoryInfo: info('acct-b') }
+    clearWebEntries()
+    const pb = useWebEntries.getState().refresh()
+    expect(readB).toHaveBeenCalledTimes(1)
+    await pb
+    land({ status: 200, json: v1([pub('pub-aaaa-0001', OTHER)]) })
+    await pa
+    expect(useWebEntries.getState()).toMatchObject({ accountId: 'acct-b' })
+    expect(useWebEntries.getState().directory?.rows.map((r) => r.id)).toEqual(['pub-bbbb-0002'])
+    expect(localStorage.getItem(directoryCacheKey('acct-a'))).toBeNull()
+  })
+  it('fix A: a directory that is not the signed-in account\'s is not drawn', () => {
+    t.tangu = { ...saved, unitsDirectory: vi.fn(), unitDirectoryInfo: info('acct-b') }
+    useWebEntries.setState({ directory: { ...dir([pub('pub-aaaa-0001', OTHER)]), stale: {} }, accountId: 'acct-a' })
+    expect(currentWebDirectory(useWebEntries.getState())).toBeNull()
+  })
+  it('fix H: rows of a source kept stale are not fresh', async () => {
+    const second = { ...v1([org()]), sources: { devices: 'ok', orgs: 'ok', public: 'unavailable', personal: 'absent' } }
+    t.tangu = { ...saved, unitsDirectory: vi.fn().mockResolvedValueOnce({ status: 200, json: v1([pub('pub-cccc-3333', OTHER), org()]) }).mockResolvedValueOnce({ status: 200, json: second }), unitDirectoryInfo: info('acct-1') }
+    await useWebEntries.getState().refresh()
+    expect(webRowFresh('pub-cccc-3333')).toBe(true)
+    await useWebEntries.getState().refresh()
+    expect(useWebEntries.getState().fresh).toBe(true)
+    expect(webRowFresh('pub-cccc-3333')).toBe(false)
+    expect(webRowFresh(ORG)).toBe(true)
+  })
+  it('fix I: priming or writing for one account removes the other accounts\' keys', async () => {
+    localStorage.setItem(directoryCacheKey('acct-a'), JSON.stringify({ v: 1, rows: [] }))
+    t.tangu = { ...saved, unitsDirectory: vi.fn().mockResolvedValue({ status: 200, json: v1([]) }), unitDirectoryInfo: info('acct-b') }
+    primeWebEntries()
+    expect(localStorage.getItem(directoryCacheKey('acct-a'))).toBeNull()
+    localStorage.setItem(directoryCacheKey('acct-c'), JSON.stringify({ v: 1, rows: [] }))
+    await useWebEntries.getState().refresh()
+    expect(localStorage.getItem(directoryCacheKey('acct-c'))).toBeNull()
+    expect(localStorage.getItem(directoryCacheKey('acct-b'))).not.toBeNull()
+  })
+  it('fix I: an older bridge with only the entry roster (no account id) keeps a shared public cache across reloads', async () => {
+    t.tangu = { ...saved, unitWebEntries: vi.fn().mockResolvedValueOnce({ status: 200, json: reply([entry('a', HOME), entry('b', OTHER)]) }).mockResolvedValueOnce({ status: 503, json: null }) }
+    await useWebEntries.getState().refresh()
+    expect(localStorage.getItem(directoryCacheKey(PUBLIC_CACHE_ID))).not.toBeNull()
+    // reload during an outage: the list is there
+    useWebEntries.setState({ directory: null, accountId: null, fresh: false })
+    primeWebEntries()
+    await useWebEntries.getState().refresh()
+    expect(useWebEntries.getState().directory?.rows.map((r) => r.id)).toEqual(['entry:a', 'entry:b'])
   })
   it('concurrent refreshes share one request', async () => {
     const read = vi.fn().mockResolvedValue({ status: 200, json: v1([]) })

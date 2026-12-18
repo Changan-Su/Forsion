@@ -152,10 +152,26 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
   }
 }
 
+/**
+ * `home.url`: https (http only for localhost / 127.0.0.1), no user or password, no query or fragment;
+ * any path, with or without a trailing slash. Not the entry rule (that one wants a path segment).
+ */
+export function validHomeUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw || raw.length > 2048) return false
+  let u: URL
+  try { u = new URL(raw) } catch { return false }
+  const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1'
+  if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) return false
+  if (u.username || u.password || u.search || u.hash || raw.includes('?') || raw.includes('#')) return false
+  return true
+}
+
 function parseHome(raw: unknown): UnitDirectory['home'] {
   const h = obj(raw)
-  return h && validEntryUrl(h.url) ? { url: h.url } : null
+  return h && validHomeUrl(h.url) ? { url: h.url } : null
 }
+
+const KIND_SOURCE: Record<string, DirectorySourceName> = { device: 'devices', 'org-island': 'orgs', 'public-island': 'public', 'personal-island': 'personal' }
 
 /**
  * A v1 reply, or null when the reply is not the new interface at all (the caller falls back to the
@@ -173,13 +189,21 @@ export function parseUnitDirectory(json: unknown): UnitDirectory | null {
   }
   const rows: DirectoryRow[] = []
   const seen = new Set<string>()
+  const incomplete: Partial<Record<DirectorySourceName, true>> = {}
   for (const raw of j.rows) {
     const row = parseDirectoryRow(raw)
-    if (!row || seen.has(row.id)) continue
+    if (!row) {
+      // a row that does not parse is not a row that is gone: its source is not the whole truth this time
+      const src = KIND_SOURCE[String(obj(raw)?.kind)]
+      if (src) incomplete[src] = true
+      else for (const k of DIRECTORY_SOURCES) incomplete[k] = true
+      continue
+    }
+    if (seen.has(row.id)) continue
     seen.add(row.id)
     rows.push(row)
   }
-  return { home: parseHome(j.home), sources, rows }
+  return { home: parseHome(j.home), sources, rows, ...(Object.keys(incomplete).length ? { incomplete } : {}) }
 }
 
 // ── fallback: the older replies ─────────────────────────────────────────────────────────────
@@ -229,12 +253,12 @@ function rowFromShared(u: SharedUnit): DirectoryRow {
 
 /**
  * The same directory from the older replies. A source an older reply cannot tell is unavailable
- * (unknown), never empty: the device roster has no public source, the entry roster has no device or
- * organization source; a roster without the `shared` key is an older service with no such group (absent).
- * Neither older reply has `home`.
+ * (unknown, the last rows stay), never empty or absent: the device roster has no public or personal source
+ * (nor an organization one without the `shared` key), the entry roster has no device, organization or
+ * personal source. Neither older reply has `home`: merge it with `keepHome`.
  */
 export function directoryFromLegacy(input: { unitsJson?: unknown; webEntriesJson?: unknown }): UnitDirectory {
-  const sources: DirectorySources = { devices: 'unavailable', orgs: 'unavailable', public: 'unavailable', personal: 'absent' }
+  const sources: DirectorySources = { devices: 'unavailable', orgs: 'unavailable', public: 'unavailable', personal: 'unavailable' }
   const rows: DirectoryRow[] = []
   const seen = new Set<string>()
   const push = (r: DirectoryRow | null) => { if (r && !seen.has(r.id)) { seen.add(r.id); rows.push(r) } }
@@ -243,8 +267,7 @@ export function directoryFromLegacy(input: { unitsJson?: unknown; webEntriesJson
     if (j && Array.isArray(j.units)) {
       sources.devices = 'ok'
       for (const u of j.units) push(rowFromLegacyUnit(u))
-      if (!('shared' in j)) sources.orgs = 'absent'
-      else {
+      if ('shared' in j) {
         const shared = parseSharedUnits(j)
         if (shared) { sources.orgs = 'ok'; for (const u of shared) push(rowFromShared(u)) }
       }
@@ -300,16 +323,18 @@ export type ReadDirectoryResult =
   /** No directory bridge and no older one either. */
   | { kind: 'none' }
 
-/** The bridge call failed because the channel does not exist (an older Extend), not because of the network. */
+/** The bridge call failed because the channel does not exist (an older Extend: Electron's exact wording),
+ *  not because of the network. Anything else is a failed read. */
 export function isMissingChannelError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
-  return /no handler registered|not registered|unknown channel|is not a function|not supported|not available/i.test(msg)
+  return /No handler registered for /.test(msg)
 }
 
 /**
  * New interface first. Falls back to the older replies only when: the new bridge is missing or its call
- * fails because the channel does not exist; the reply is 404; the reply is 200 but not v1-shaped.
- * 401 is signed out; anything else (5xx, network, timeout) is unknown and does not fall back.
+ * fails because the channel does not exist; the reply is 404; the reply is 200 with an object body that is
+ * not v1-shaped. 401 is signed out; anything else (5xx, network, timeout, a 200 whose body could not be
+ * read) is unknown and does not fall back.
  */
 export async function readUnitDirectory(deps: ReadDirectoryDeps): Promise<ReadDirectoryResult> {
   if (deps.directory) {
@@ -323,6 +348,7 @@ export async function readUnitDirectory(deps: ReadDirectoryDeps): Promise<ReadDi
       const status = reply?.status
       if (status === 401) return { kind: 'signedOut' }
       if (status === 200) {
+        if (!obj(reply!.json)) return { kind: 'unknown' }
         const dir = parseUnitDirectory(reply!.json)
         if (dir) return { kind: 'ok', directory: dir, via: 'directory' }
       } else if (status !== 404) return { kind: 'unknown' }
@@ -349,10 +375,10 @@ async function readLegacy(deps: ReadDirectoryDeps): Promise<ReadDirectoryResult>
 
 /**
  * Fold a fresh read into what the client had. Per source: ok replaces, absent clears, unavailable keeps
- * the previous rows of that source and marks them stale. `home` falls back to the previous one only when
- * the fresh read has none from a fallback (never invent one).
+ * the previous rows of that source and marks them stale. `keepHome` (a read through the older replies,
+ * which have no `home`): the previous home stays; otherwise the read's home is taken as is.
  */
-export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, next: UnitDirectory): CachedDirectory {
+export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, next: UnitDirectory, opts: { keepHome?: boolean } = {}): CachedDirectory {
   const stale: CachedDirectory['stale'] = {}
   const rows: DirectoryRow[] = []
   const seen = new Set<string>()
@@ -369,7 +395,7 @@ export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, nex
     }
     for (const r of from) if (!seen.has(r.id)) { seen.add(r.id); rows.push(r) }
   }
-  return { home: next.home, sources: { ...next.sources }, rows, stale }
+  return { home: opts.keepHome ? prev?.home ?? null : next.home, sources: { ...next.sources }, rows, stale }
 }
 
 // ── localStorage, keyed by account ──────────────────────────────────────────────────────────
@@ -399,13 +425,30 @@ export function writeDirectoryCache(store: KV | null, accountId: string | null |
   try { store.setItem(directoryCacheKey(accountId), JSON.stringify({ v: 1, home: dir.home, sources: dir.sources, rows: dir.rows, stale: dir.stale })) } catch { /* memory only */ }
 }
 
-/** Sign-out / account switch: drop every account's cached directory. */
-export function clearDirectoryCaches(store: KV | null): void {
+/**
+ * Cache id for an older web bridge that has no account id: its entry roster is the same for everyone, so it
+ * may be kept under one shared key, public rows only (never organization or device rows).
+ */
+export const PUBLIC_CACHE_ID = '*public'
+
+/** What may go under the shared key: the public rows, every other source unknown. */
+export function publicOnlyDirectory(dir: CachedDirectory): CachedDirectory {
+  return {
+    home: null,
+    sources: { devices: 'unavailable', orgs: 'unavailable', public: dir.sources.public, personal: 'unavailable' },
+    rows: dir.rows.filter((r) => r.kind === 'public-island'),
+    stale: dir.stale.public ? { public: true } : {},
+  }
+}
+
+/** Sign-out / account switch: drop every account's cached directory (except `keepId`'s, when given). */
+export function clearDirectoryCaches(store: KV | null, keepId?: string | null): void {
   if (!store) return
   try {
     const keys: string[] = []
+    const keep = keepId ? directoryCacheKey(keepId) : null
     const n = typeof store.length === 'number' ? store.length : 0
-    for (let i = 0; i < n; i++) { const k = store.key?.(i); if (k && k.startsWith(CACHE_PREFIX)) keys.push(k) }
+    for (let i = 0; i < n; i++) { const k = store.key?.(i); if (k && k.startsWith(CACHE_PREFIX) && k !== keep) keys.push(k) }
     for (const k of keys) store.removeItem(k)
   } catch { /* nothing to clear */ }
 }
@@ -421,11 +464,13 @@ export function pickLabel(l: UnitSharedLabel | null | undefined, lang: 'zh' | 'e
 /** Own device rows as the older roster's UnitInfo (the desktop device rows keep their routing code). */
 export function deviceUnitInfo(r: DirectoryRow): UnitInfo {
   const d = r.device ?? {}
+  // no device way in after parsing: never routable (no online flag, no direct address to try)
+  const routable = r.enter.some((e) => e.via === 'device')
   return {
     id: r.id, name: r.name, platform: r.platform, icon: r.icon,
     // Asleep keeps the older shape: online and sleeping (entering wakes it).
-    online: r.status === 'online' || r.status === 'asleep',
-    ...(r.status === 'asleep' ? { sleeping: true } : {}),
+    online: routable && (r.status === 'online' || r.status === 'asleep'),
+    ...(routable && r.status === 'asleep' ? { sleeping: true } : {}),
     ...(d.lastSeenAt !== undefined ? { lastSeenAt: d.lastSeenAt } : {}),
     ...(d.lanUrl !== undefined ? { lanUrl: d.lanUrl } : {}),
     ...(d.kind === 'desktop' || d.kind === 'phone' ? { kind: d.kind } : {}),
@@ -458,7 +503,8 @@ export function orgSharedUnit(r: DirectoryRow): SharedUnit | null {
   const viaDevice = !!r.device && r.enter.some((e) => e.via === 'device')
   const base: UnitInfo = viaDevice ? deviceUnitInfo(r)
     : { id: r.id, name: r.name, platform: r.platform, icon: r.icon, online: r.status === 'online' || r.status === 'asleep', ...(r.status === 'asleep' ? { sleeping: true } : {}) }
-  const roleLabel = r.roleLabel ?? { zh: r.role, en: r.role }
+  // no label from the service: say no role at all (the protocol value is not wording)
+  const roleLabel = r.roleLabel ?? { zh: '', en: '' }
   const common = { group: r.group, roleLabel, ...(viaDevice ? { device: true } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.status === 'unknown' ? { statusUnknown: true } : {}) }
   if (ws) return { ...base, shared: { ...common, enter: 'none', workspacePath: ws.path } }
   if (frame) return { ...base, webUrl: frame.webUrl, shared: { ...common, enter: 'frame' } }

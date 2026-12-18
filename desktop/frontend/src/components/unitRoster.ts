@@ -70,13 +70,13 @@ export const useUnitRoster = create<UnitRosterState>((set, get) => ({
     let sharedKnown: SharedUnit[] | undefined
     if (res.kind === 'none') { units = []; shared = []; publicRows = [] } // 没有名册桥(没装 Extend):只有本机
     else if (res.kind === 'ok') {
-      dir = mergeDirectory(dir, res.directory)
-      // 设备来源从没读到过(第一次就 unavailable):沿用旧值(undefined = 还没拉过)
-      if (res.directory.sources.devices !== 'unavailable' || dir.stale.devices) units = dir.rows.filter(isDeviceRow).map(deviceUnitInfo)
+      dir = mergeDirectory(dir, res.directory, { keepHome: res.via === 'legacy' })
+      // 设备一律从合并后的目录重算(换了类的 id 不留旧投影);只有设备来源从没读到过、也没有缓存时才保持「还没拉过」
+      if (res.directory.sources.devices !== 'unavailable' || dir.stale.devices || units !== undefined) units = dir.rows.filter(isDeviceRow).map(deviceUnitInfo)
       shared = dir.rows.map(orgSharedUnit).filter((u): u is SharedUnit => !!u)
       publicRows = dir.rows.filter(isPublicRow)
-      // 被撤了的判断只认这次真读到的组织来源;没读到 / 旧版没这一组 = 不知道,不调
-      if (res.directory.sources.orgs === 'ok') sharedKnown = shared
+      // 被撤了的判断只认这次真读到、且没有丢行的组织来源;没读到 / 有坏行 / 旧版没这一组 = 不知道,不调
+      if (res.directory.sources.orgs === 'ok' && !res.directory.incomplete?.orgs) sharedKnown = shared
     } else if (res.kind === 'signedOut') { units = null; shared = []; publicRows = []; dir = null }
     // 其余(5xx / 网络 / 超时):保留旧缓存
     set({ units, shared, publicRows, directory: dir, ...(host ? { hostUnitId: host.unitId ?? host.selfUnitId ?? null } : {}), ...(units === null ? { lanOk: {} } : {}) })
