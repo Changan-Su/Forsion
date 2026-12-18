@@ -812,3 +812,211 @@ it('a GitHub source chosen on the card is not downloaded in the background by la
   sourcePrefChanged() // 设置里改了下载来源
   expect(await checkForUpdates()).toMatchObject({ source: 'website' })
 })
+
+// ── Downloaded and waiting for a restart while a newer version comes out ──────────────────────────────────────────
+/** 2.13.4 已下好、等重启(海外 = GitHub 后台下;大陆 = 官网,用户点的);之后的检查从空的广播记录开始看 */
+const downloaded = async (region: 'GB' | 'CN' = 'GB', record: Record<string, unknown> = {}) => {
+  answers.set('/website/config', site({ version: '2.13.4', ...record }))
+  answers.set('/auth/region', { country: region, mainland_china: region === 'CN' })
+  const mod = await import('./updater')
+  await mod.checkForUpdates()
+  await mod.downloadUpdate(region === 'GB' ? { auto: true, version: '2.13.4' } : {})
+  expect(mod.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  updater.sent.length = 0
+  return mod
+}
+const release = (version: string, record: Record<string, unknown> = {}) => answers.set('/website/config', site({ version, ...record }))
+const ghFeed = (version: string) => ({ provider: 'generic', url: `https://github.com/Changan-Su/Forsion/releases/download/v${version}`, useMultipleRangeRequest: false })
+
+it('downloaded and waiting: a newer GitHub release is checked quietly and replaces the package only when its background download starts', async () => {
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus, pinDownloaded, unpinDownloaded } = await downloaded()
+  release('2.13.5')
+  const feeds = updater.feeds.length
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerVersion: '2.13.5' })
+  expect(updater.sent.map((s) => s.phase)).toEqual(['downloaded']) // 不广播 checking,卡片不闪
+  expect(updater.feeds.slice(feeds)).toEqual([ghFeed('2.13.5')])
+  // 主窗开始下之前,手上这份照样能装(能锁定 = 阶段、版本、target 都还是它)
+  expect(pinDownloaded('2.13.4')).toBeNull()
+  unpinDownloaded('2.13.4')
+
+  let finish!: () => void
+  let pinDuring: unknown
+  updater.download.push(() => new Promise<void>((ok) => {
+    pinDuring = pinDownloaded('2.13.4')
+    finish = () => { updater.events.get('update-downloaded')!({ version: '2.13.5' }); ok() }
+  }))
+  updater.download.push(async () => { throw new Error('a second download started') })
+  const first = downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(updater.sent).toContainEqual(expect.objectContaining({ phase: 'available', version: '2.13.5', source: 'github', autoDownload: true, manualInstall: false }))
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloading', version: '2.13.5' })
+  expect(pinDuring).toBe('not_downloaded') // 开始下的那一刻旧包就作废了
+  await downloadUpdate({ auto: true, version: '2.13.5' }) // 主窗收到「有新版 2.13.5」又调一次:已经在下,不再起一份
+  expect(updater.download).toHaveLength(1)
+  finish(); await first
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.5', source: 'github' })
+  expect(getUpdaterStatus().newerVersion).toBeUndefined()
+  expect(pinDownloaded('2.13.4')).toBe('version_mismatch')
+  expect(pinDownloaded('2.13.5')).toBeNull()
+})
+
+it('downloaded and waiting: when nothing newer is out the check broadcasts nothing and leaves electron-updater alone', async () => {
+  const { checkForUpdates } = await downloaded()
+  const feeds = updater.feeds.length
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(updater.sent).toEqual([])
+  expect(updater.feeds).toHaveLength(feeds)
+})
+
+it('downloaded and waiting: a newer release that would come from the website, or after a source chosen on the card, keeps the package', async () => {
+  // 大陆:首选官网(OSS 计费),不替用户发起
+  const cn = await downloaded('CN', { sha512: 'abc==' })
+  release('2.13.5', { sha512: 'abc==' })
+  let feeds = updater.feeds.length
+  expect(await cn.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(cn.getUpdaterStatus().newerVersion).toBeUndefined()
+  expect(updater.sent).toEqual([])
+  expect(updater.feeds).toHaveLength(feeds)
+  await cn.downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+
+  // 海外,但设置里改成了官网
+  vi.resetModules(); updater.feeds.length = 0
+  const site2 = await downloaded()
+  updater.sourcePref = 'website'
+  release('2.13.5')
+  feeds = updater.feeds.length
+  expect(await site2.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(site2.getUpdaterStatus().newerVersion).toBeUndefined()
+  expect(updater.feeds).toHaveLength(feeds)
+
+  // 海外、卡片上手动换到官网下的这一版:手动选过源的不在后台换(哪怕首选仍是 GitHub)
+  vi.resetModules(); updater.feeds.length = 0; updater.sourcePref = 'auto'
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  const chosen = await import('./updater')
+  expect(await chosen.checkForUpdates()).toMatchObject({ source: 'github' })
+  expect(await chosen.switchUpdateSource()).toBe(true)
+  await chosen.downloadUpdate()
+  expect(chosen.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', source: 'website' })
+  release('2.13.5', { sha512: 'abc==' })
+  feeds = updater.feeds.length
+  expect(await chosen.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(chosen.getUpdaterStatus().newerVersion).toBeUndefined()
+  expect(updater.feeds).toHaveLength(feeds)
+})
+
+it('downloaded and waiting: nothing is checked while the package is pinned, staged by Squirrel or being staged', async () => {
+  const win = await downloaded()
+  expect(win.pinDownloaded('2.13.4')).toBeNull()
+  release('2.13.5')
+  let feeds = updater.feeds.length
+  expect(await win.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(updater.feeds).toHaveLength(feeds)
+  expect(updater.sent).toEqual([])
+  expect(win.pinStillValid('2.13.4')).toBe(true)
+
+  vi.resetModules(); updater.feeds.length = 0; updater.sent.length = 0
+  onMac()
+  updater.macSelf = { ok: true, reason: 'developer-id' }
+  answers.set('/website/config', mac({ sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  const m = await import('./updater')
+  await m.checkForUpdates()
+  await m.downloadUpdate()
+  expect(m.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  answers.set('/website/config', mac({ version: '2.13.5', sha512: 'abc==' }))
+  feeds = updater.feeds.length
+  const staging = m.prepareInstall() // Squirrel 正在取包验签
+  expect(await m.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(await staging).toBe(true) // 取好了:下次退出就会装上它
+  expect(await m.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(m.getUpdaterStatus().newerVersion).toBeUndefined()
+  expect(updater.feeds).toHaveLength(feeds)
+})
+
+it('downloaded and waiting: a failed background download of the newer version falls back to asking for it, without a stale "downloaded"', async () => {
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus, pinDownloaded } = await downloaded()
+  release('2.13.5')
+  await checkForUpdates()
+  const feeds = updater.feeds.length
+  updater.download.push(async () => { throw new Error('ECONNRESET') })
+  await downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'available', version: '2.13.5', source: 'github', autoDownload: false })
+  expect(updater.sent.some((s) => s.phase === 'error')).toBe(false)
+  expect(updater.feeds).toHaveLength(feeds) // 后台下的不换到官网
+  expect(pinDownloaded('2.13.4')).toBe('not_downloaded')
+})
+
+it('downloaded and waiting: an unreachable, empty, refused or failing check keeps the package and says nothing', async () => {
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus, pinDownloaded, unpinDownloaded } = await downloaded()
+  // 两边都没答上
+  answers.delete('/website/config')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  // 官网答了但这一档没有(关着测试版时只有测试包)
+  release('2.13.5-beta.1')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  // GitHub 上那一版 electron-updater 不认(minimumSystemVersion 等)
+  release('2.13.5')
+  updater.reject = true
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  updater.reject = false
+  // 钉 GitHub 取不到 yml
+  updater.failProvider = 'generic'
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(updater.sent).toEqual([])
+  expect(getUpdaterStatus().newerVersion).toBeUndefined()
+  // 探通过一次、后来又探不通:收回 newerVersion,主窗再来下也不换
+  updater.failProvider = null
+  expect(await checkForUpdates()).toMatchObject({ newerVersion: '2.13.5' })
+  updater.failProvider = 'generic'
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(getUpdaterStatus().newerVersion).toBeUndefined()
+  await downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(updater.sent.every((s) => s.phase === 'downloaded' && s.version === '2.13.4')).toBe(true)
+  expect(pinDownloaded('2.13.4')).toBeNull()
+  unpinDownloaded('2.13.4')
+})
+
+it('downloaded and waiting: a pin taken while the check is out keeps the package, and no replacement starts while shutting down', async () => {
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus, pinDownloaded, unpinDownloaded, pinStillValid, holdDownloadedWhile } = await downloaded()
+  release('2.13.5')
+  let open!: () => void
+  updater.checkGate = new Promise<void>((r) => { open = r })
+  const check = checkForUpdates()
+  await flush()
+  expect(updater.feeds.at(-1)).toEqual(ghFeed('2.13.5')) // 正卡在探 GitHub
+  expect(pinDownloaded('2.13.4')).toBeNull() // 无人值守安装这时锁住了
+  open()
+  expect(await check).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(getUpdaterStatus().newerVersion).toBeUndefined()
+  await downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(pinStillValid('2.13.4')).toBe(true)
+  unpinDownloaded('2.13.4')
+  updater.checkGate = null
+
+  // 退出锁(交互重启从问询到 quitAndInstall)期间:查到了也不换
+  expect(await checkForUpdates()).toMatchObject({ newerVersion: '2.13.5' })
+  let shuttingDown = true
+  holdDownloadedWhile(() => shuttingDown)
+  await downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  shuttingDown = false // 用户在问询里取消了
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.13.5' }))
+  await downloadUpdate({ auto: true, version: '2.13.5' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.5' })
+})
+
+it('downloaded and waiting: a newer beta is not taken once beta is off, whether or not the switch reached the updater first', async () => {
+  updater.beta = true
+  answers.set('/releases?per_page=', [])
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus, channelChanged } = await downloaded()
+  answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.1', prerelease: true }])
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerVersion: '2.14.0-beta.1' })
+  updater.beta = false // 设置里关了,channelChanged 还没到
+  await downloadUpdate({ auto: true, version: '2.14.0-beta.1' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  channelChanged(false)
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' }) // 手上的正式版照样能装
+  expect(getUpdaterStatus().newerVersion).toBeUndefined()
+})

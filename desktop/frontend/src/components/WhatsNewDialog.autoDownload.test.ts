@@ -136,3 +136,21 @@ it('shows retry for a failed update without reusing the stale source switch', as
   await click('.wn-actions .primary')
   expect(check).toHaveBeenCalledOnce()
 })
+
+it('a newer release found while one waits for a restart downloads in the background, and pops once the newer one is ready', async () => {
+  await emit({ ...available, phase: 'downloaded', newerVersion: '2.14.5' })
+  expect(download).toHaveBeenCalledWith({ auto: true, version: '2.14.5' })
+  expect(dialog()).toBeNull() // 手上这份马上要被换掉:不为它弹
+  await emit({ ...available, version: '2.14.5', autoDownload: true }) // 主进程换过去时的「有新版」:再调一次,主进程那边已在下
+  await emit({ ...available, version: '2.14.5', autoDownload: true, phase: 'downloading', percent: 10 })
+  expect(dialog()).toBeNull()
+  await emit({ ...available, version: '2.14.5', autoDownload: true, phase: 'downloaded' })
+  expect(dialog()).not.toBeNull()
+})
+
+it('a skipped newer release is not downloaded over the waiting one, which pops as usual', async () => {
+  localStorage.setItem('forsion_update_skipped_version', '2.14.5')
+  await emit({ ...available, phase: 'downloaded', newerVersion: '2.14.5' })
+  expect(download).not.toHaveBeenCalled()
+  expect(dialog()).not.toBeNull()
+})

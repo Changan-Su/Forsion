@@ -94,7 +94,7 @@ import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccoun
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned } from './updater'
+import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -4357,6 +4357,8 @@ app.whenReady().then(async () => {
   // 「重启以生效」:走正常退出链(引擎 / 同步收尾),退完再拉起。dev(electron-vite)下拉不起来就手动重跑 npm run dev。
   // One shutdown at a time: the interactive restart guard and the unattended install (installIfIdle) share this lock.
   const shutdownLock = createShutdownLock()
+  // 重启 / 无人值守安装进行中,已下载的那份不许被更新的一版换掉(换过去会清掉正要装的安装包)
+  holdDownloadedWhile(() => isQuitting || shutdownLock.owner !== null)
   const guardedRestart = createRestartGuard({
     lock: shutdownLock,
     inspect: async () => {
@@ -4411,7 +4413,8 @@ app.whenReady().then(async () => {
         deferredEngineRestart.cancel()
         // 装更新 = app_update;只重启不装 = 和退出一样(app_quit)。都在发信号前写进 shutdown-intent.json
         await backend.stop(install ? 'app_update' : 'app_quit')
-        if (install) installUpdate()
+        // 兜底:走到这儿已下载的那份必须还在(updater 在退出锁期间不换它);不在了就只重启不装,别去装一个已经没了的安装包
+        if (install && getUpdaterStatus().phase === 'downloaded') installUpdate()
         else { app.relaunch(); app.quit() }
       } catch (error) {
         isQuitting = false
@@ -4431,7 +4434,8 @@ app.whenReady().then(async () => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
     return guardedRestart(MACHINE_OWNER && canInstallUpdate() && getUpdaterStatus().phase === 'downloaded')
   })
-  // 定时 / 唤醒触发的检查:下载中别插一脚(下载完 checkForUpdates 自己会原样返回)。
+  // 定时 / 唤醒触发的检查:下载中别插一脚。下载完(等重启)照样查:有更新的一版、能在后台从 GitHub 下的,
+  // 到真开始下那一刻才换掉旧包;查不到 / 下不了 / 已锁定安装都留着旧包(见 updater.runCheck)。
   const checkAppUpdateQuietly = (): void => { if (getUpdaterStatus().phase !== 'downloading') void checkForUpdates() }
   // 唤醒 / 定时到点那一刻网络多半还没通(见 updaterUtil.waitForNetwork):先等网络再查;同一入口连着触发(DarkWake 一夜好多次)只留最后一次。
   // 唤醒后 20 秒内一律当还没网:另一路已经在等网的检查(比如合盖前到点、正在轮询的定时检查)也不在刚唤醒时插队
