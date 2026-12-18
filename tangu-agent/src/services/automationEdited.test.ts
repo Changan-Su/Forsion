@@ -156,11 +156,22 @@ describe('插件 ensure 遇到 edited / 模板实例:内容一项不写回', () 
     expect([(await read(ID))!.enabled, (await read(ID))!.disabledBy]).toEqual([false, 'user']);
   });
 
-  it('模板实例(有 origin)同样不被 ensure 改内容', async () => {
-    const { upsertTrigger } = await mod();
-    await seed([base({ desc: 'From template', origin: { kind: 'plugin-template', plugin: 'demo-shop', key: 'restock', rev: 'aaaaaaaaaaaa' } })]);
-    await upsertTrigger(payload({ desc: 'Plugin code wording' }), ID, { allowPluginCreate: true, actor: 'plugin-ensure' });
-    expect((await read(ID))!.desc).toBe('From template');
+  it('★ 评审 11:模板实例(有 origin,plugin: 或 w- id)插件代码的 ensure / SDK save / SDK remove 一律明确报错,文件不动', async () => {
+    const { upsertTrigger, removeTrigger, TEMPLATE_RULE_LOCKED } = await mod();
+    const origin = { kind: 'plugin-template' as const, plugin: 'demo-shop', key: 'restock', rev: 'aaaaaaaaaaaa' };
+    await seed([base({ desc: 'From template', origin }), base({ id: 'w-tpl001', desc: 'Reviewed', origin: { ...origin, key: 'ask' } })]);
+    const before = await rawFile();
+    for (const id of [ID, 'w-tpl001']) {
+      const ensured = await upsertTrigger(payload({ desc: 'Plugin code wording' }), id, { allowPluginCreate: true, actor: 'plugin-ensure' });
+      expect(!ensured.ok && ensured.error, id).toBe(TEMPLATE_RULE_LOCKED);
+      const saved = await upsertTrigger(payload({ desc: 'Plugin code wording' }), id, { allowPluginCreate: true, actor: 'user', pluginSave: true });
+      expect(!saved.ok && saved.error, id).toBe(TEMPLATE_RULE_LOCKED);
+    }
+    // ctx.automation.remove 就是 removeTrigger(id, { refuseTemplate: true })
+    await expect(removeTrigger(ID, { refuseTemplate: true })).rejects.toThrow(TEMPLATE_RULE_LOCKED);
+    expect(await rawFile()).toBe(before);
+    // 用户自己删照样能删
+    expect(await removeTrigger(ID)).toBe(true);
   });
 
   it('★ 不变量 4:没 edited 的插件规则,ensure 行为与改动前一致(内容跟着插件升级,cond 变了重置触发状态)', async () => {
@@ -228,5 +239,80 @@ describe('带 origin 新建', () => {
     await seed(Array.from({ length: MAX_TRIGGERS }, (_, i) => base({ id: `w-${String(i).padStart(6, '0')}` })));
     const r = await upsertTrigger(payload(), ID, { allowPluginCreate: true, actor: 'user', origin, createOnly: true });
     expect(!r.ok && r.error).toMatch(/上限/);
+  });
+
+  it('★ 一份模板只一条实例:要人看过那条路新建的 w- 规则,同模板再建 → instance-exists', async () => {
+    const { upsertTrigger } = await mod();
+    await seed([]);
+    const r1 = await upsertTrigger(payload(), undefined, { actor: 'user', origin });
+    expect(r1.ok && r1.trigger.id).toMatch(/^w-/);
+    expect(r1.ok && r1.trigger.origin).toEqual(origin);
+    const r2 = await upsertTrigger(payload(), undefined, { actor: 'user', origin });
+    expect(!r2.ok && r2.error).toBe('instance-exists');
+    expect(JSON.parse(await rawFile())).toHaveLength(1);
+  });
+});
+
+describe('带 origin 更新(评审第一节:换成新版的提交)', () => {
+  const origin = { kind: 'plugin-template' as const, plugin: 'demo-shop', key: 'ask', rev: 'aaaaaaaaaaaa', params: { min: 1 }, vault: '/vault-a' };
+  it('同一份模板:rev / params 跟上、库沿用原来的、edited 清掉;另一份模板 / 没 origin 的规则 → 拒绝不写', async () => {
+    const { upsertTrigger, triggerRev } = await mod();
+    await seed([base({ id: 'w-tpl001', origin, edited: true }), base({ id: 'w-plain1' })]);
+    const cur = (await read('w-tpl001'))!;
+    const next = { ...origin, rev: 'bbbbbbbbbbbb', params: { min: 2 }, vault: '/vault-b' };
+    const r = await upsertTrigger(payload({ desc: 'v2' }), 'w-tpl001', { actor: 'user', origin: next, expectedRev: triggerRev(cur) });
+    expect(r.ok).toBe(true);
+    const after = (await read('w-tpl001'))!;
+    expect([after.desc, after.origin, after.edited]).toEqual(['v2', { ...next, vault: '/vault-a' }, undefined]);
+    const before = await rawFile();
+    const other = await upsertTrigger(payload({ desc: 'x' }), 'w-tpl001', { actor: 'user', origin: { ...next, key: 'other' } });
+    expect(!other.ok && other.error).toMatch(/different template/);
+    const plain = await upsertTrigger(payload({ desc: 'x' }), 'w-plain1', { actor: 'user', origin: next });
+    expect(!plain.ok && plain.error).toMatch(/did not come from a plugin template/);
+    expect(await rawFile()).toBe(before);
+  });
+
+  it('★ 带 expectedRev 的提交遇到规则已被删 → gone,不按 id 重建(插件 id 也一样)', async () => {
+    const { upsertTrigger } = await mod();
+    await seed([]);
+    const r = await upsertTrigger(payload(), ID, { actor: 'user', allowPluginCreate: true, origin, expectedRev: 'cccccccccccc' });
+    expect(!r.ok && [r.error, r.gone]).toEqual(['trigger:gone', true]);
+    const w = await upsertTrigger(payload(), 'w-tpl001', { actor: 'user', allowPluginCreate: true, origin, expectedRev: 'cccccccccccc' });
+    expect(w.ok).toBe(false); // w- id 本来就不会按 id 新建
+    expect(await rawFile()).toBe('[]');
+  });
+});
+
+describe('★ 评审 10:插件停用 / 启用只翻模板实例的开关', () => {
+  const origin = (key: string) => ({ kind: 'plugin-template' as const, plugin: 'demo-shop', key, rev: 'aaaaaaaaaaaa' });
+  it('pause 关掉开着的(含 w- id)、不记 disabledBy;resume 只开回没人认领的;别的插件和非模板规则不动;只翻开关', async () => {
+    const { setTemplateInstancesEnabled } = await mod();
+    await seed([
+      base({ origin: origin('restock') }),
+      base({ id: 'w-tpl001', desc: 'Reviewed', origin: origin('ask') }),
+      base({ id: 'w-tpl002', desc: 'User off', enabled: false, disabledBy: 'user', origin: origin('daily') }),
+      base({ id: 'w-tpl003', desc: 'Engine off', enabled: false, disabledReason: 'Loop guard', origin: origin('loop') }),
+      base({ id: 'w-other', origin: { ...origin('x'), plugin: 'someone-else' } }),
+      base({ id: 'plugin:demo-shop:code', desc: 'From code' }),
+    ]);
+    const snapshot = JSON.parse(await rawFile()) as MuseTrigger[];
+    expect((await setTemplateInstancesEnabled('demo-shop', false)).sort()).toEqual([ID, 'w-tpl001']);
+    let list = JSON.parse(await rawFile()) as MuseTrigger[];
+    expect(list.map((t) => [t.id, t.enabled, t.disabledBy ?? null])).toEqual([
+      [ID, false, null], ['w-tpl001', false, null], ['w-tpl002', false, 'user'], ['w-tpl003', false, null], ['w-other', true, null], ['plugin:demo-shop:code', true, null],
+    ]);
+    expect(await setTemplateInstancesEnabled('demo-shop', false)).toEqual([]);
+    expect((await setTemplateInstancesEnabled('demo-shop', true)).sort()).toEqual([ID, 'w-tpl001']);
+    list = JSON.parse(await rawFile()) as MuseTrigger[];
+    // 除了开关,每条都和停用前逐字节一致(不整量重存)
+    expect(list).toEqual(snapshot);
+  });
+
+  it('规则文件读不出来 → 抛错,不写不改名', async () => {
+    const { setTemplateInstancesEnabled, triggersFile } = await mod();
+    await seedRaw('{"oops');
+    await expect(setTemplateInstancesEnabled('demo-shop', false)).rejects.toThrow();
+    expect(await rawFile()).toBe('{"oops');
+    expect((await fs.readdir(path.dirname(triggersFile()))).filter((n) => n.includes('.bad-'))).toEqual([]);
   });
 });

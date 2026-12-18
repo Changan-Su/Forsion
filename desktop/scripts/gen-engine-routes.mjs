@@ -409,6 +409,8 @@ export const CLASSIFICATION = {
   'GET /agent/special/automation/plugin-templates': [D, 'plugin automation templates; listing also syncs template instances (this computer only)'],
   'POST /agent/special/automation/plugin-templates/enable': [D, 'creates an automation from a plugin template (this computer only)'],
   'POST /agent/special/automation/plugin-templates/reset': [D, 'rewrites a template instance from its plugin template (this computer only)'],
+  'POST /agent/special/automation/plugin-templates/pause': [D, 'turns off a plugin\'s template instances when it is disabled (this computer only)'],
+  'POST /agent/special/automation/plugin-templates/resume': [D, 'turns a plugin\'s template instances back on when it is enabled (this computer only)'],
   'GET /agent/special/automation/actions': [A, 'automation action catalog'],
   'GET /agent/special/automation/sources': [A, 'automation trigger source catalog'],
   'GET /agent/special/automation/executions/:executionId/runs/:runId': [A, 'one completed automation reply'],

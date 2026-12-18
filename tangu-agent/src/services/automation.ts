@@ -482,6 +482,19 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         steps.push({ type: 'agent_run', ok, ...(executionRunId && { executionRunId }), summary: ok ? `queued (${a.agentSlug})` : `agent "${a.agentSlug}" busy/unavailable` });
         if (!ok) { error = 'agent_run not started'; break; }
       } else if (a.type === 'tool_call') {
+        // 插件的规则(plugin: id / 模板来源):执行时按这次实际解析到的实现核归属,不是本插件的就当「目标不可用」停用
+        const { ruleOwnerPlugin, pluginOwnsProvider } = await import('../plugins/automationTemplates.js');
+        const ownerPlugin = ruleOwnerPlugin(t);
+        const notOwned = async (): Promise<void> => {
+          steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" is not provided by plugin ${ownerPlugin}` });
+          error = `tool ${a.tool} unavailable`;
+          await disableTrigger(t.id, `步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己的(可能被别的插件同名覆盖或已卸载)`);
+          await sendInboxMessage(userId, {
+            title: `自动化「${t.desc}」已停用`,
+            body: `步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己提供的。请在自动化面板检查后重新启用。`,
+            senderId: `automation:${t.id}`,
+          });
+        };
         if (!isAutomationTool(a.tool)) {
           // 不可恢复(工具被卸载/未声明 automationSafe):停用规则防每轮空转,通知用户人工处理。
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" not available for automation` });
@@ -497,8 +510,10 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         const ctx: ToolContext = {
           userId, sessionId, appId: deps().profile.appId,
           execMode: 'host', approvalMode: 'full-auto', automationOrigin: t.id,
+          ...(ownerPlugin ? { automationToolOwner: (providerId: string | undefined) => pluginOwnsProvider(ownerPlugin, providerId) } : {}),
         };
         const res = await executeTool({ id: uuidv4(), type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.args || {}) } }, ctx);
+        if (res.metadata?.automationToolNotOwned) { await notOwned(); break; }
         const failed = res.isError || String(res.result).startsWith('Error');
         steps.push({ type: 'tool_call', tool: a.tool, ok: !failed, summary: String(res.result).slice(0, 300) });
         if (failed) { error = String(res.result).slice(0, 300); break; }

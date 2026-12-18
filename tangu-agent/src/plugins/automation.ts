@@ -108,7 +108,7 @@ export function createPluginAutomation(owner: string, alive: () => boolean, tool
       if(!result.ok)throw new Error(result.error);return result.trigger;
     },
     // Revoking an owned schedule must also work from a native-approved task Stop tool.
-    async remove(key: string) {check();return removeTrigger(idOf(key));},
+    async remove(key: string) {check();return removeTrigger(idOf(key),{refuseTemplate:true});},
     async notify(userId: string, title: string, body: string) {
       check();return sendInboxMessage(userId,{title,body,senderId:`plugin:${owner}`,forward:false});
     },

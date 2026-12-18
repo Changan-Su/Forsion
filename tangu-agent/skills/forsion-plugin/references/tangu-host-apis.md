@@ -429,10 +429,10 @@ void ctx.automation?.ensure([
 
 `ensure` 是插件代码替用户种、恒开着的规则;模板是**给用户挑的**:插件包里放几份写好的规则,用户开启才生效,缺省全关
 (开关放在插件设置里,桌面端入口随后续版本上线;引擎这一侧已经认得)。UI 插件和引擎插件都认,放在插件目录
-(UI 插件 = 包根)下的 `automations/`,一个文件一条,文件名就是 key。
+(UI 插件 = 包根)下的 `automations/`,一个文件一条,文件名就是 key。拓展包(manifest 写了 `extends` 的)里的模板不认,
+放进主插件包。下面是 `automations/new-order.json`(文件里只能是纯 JSON,不能带注释):
 
 ```json
-// automations/new-order.json
 {
   "formatVersion": 1,
   "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
@@ -452,19 +452,27 @@ void ctx.automation?.ensure([
 ```
 
 - **格式**:`key` 匹配 `^[a-z0-9][a-z0-9-]{0,62}$`;每个插件至多 16 份,单个文件 ≤32 KB;`name` 中英都要有、一行 ≤60 字,
-  `description` 可省、≤200 字;`rule` 就是 `POST /agent/special/muse/triggers` 的规则字段(不写 `desc` / `enabled`,
-  宿主拿当前语言的 `name` 当描述;用户不开启就没有这条规则,开启时建出来就是开着的)。坏文件**照样列出来并写明原因**,不影响别的模板和已经开出来的规则。
+  `description` 可省、≤200 字;`rule` 就是 `POST /agent/special/muse/triggers` 的规则字段(不写 `desc` / `enabled` / `observe`,
+  宿主拿当前语言的 `name` 当描述;用户不开启就没有这条规则,开启时建出来就是开着的)。`params` 写了就必须是数组。
+  坏文件**照样列出来并写明原因**,不影响别的模板和已经开出来的规则;16 份的名额只数有效模板。
 - **参数位**:`params` 至多 8 个,`key` 匹配 `^[a-zA-Z][a-zA-Z0-9_]{0,31}$`,`type` 取 `db` / `file` / `folder` / `number` /
   `text` / `agent`,`default` 可省。`{{param.<key>}}` 只在字符串值里替换,整串就是一个 `number` 参数时替换成数字;
-  别的 `{{…}}`(`{{row.X}}`、`{{= … }}`)原样留给引擎。用了没声明的参数 = 模板无效。`db` 参数要填库里的 `.db` 表。
-- **动作边界**:`tool_call` 只能调**本插件自己**声明了 `automationSafe` 的工具(UI 插件 = 同一包里的引擎插件的工具);
-  含 `agent_run` / `send_message` 或指定 `agent_slug` 的模板,开启时先把规则草稿交给用户看过再存,不会一点就生效。
-- **开出来的规则**:id 是 `plugin:<插件 id>:<key>`(和 `ensure` 共用命名空间,key 别撞:被代码规则占着的 key 开不了模板)。
-  插件升级改了模板,用户没动过的实例在引擎启动和打开设置时自动换成新版;**用户改过(edited)的一项不盖**,只提示「有新版」,
-  由用户自己点「恢复模板」。新版参数对不上、要人看过、变无效或模板删了,已开的实例都不删不改不关。
-- **用户改过不盖也适用于 `ensure`**:用户在自动化面板改过内容的 `plugin:` 规则会记 edited,之后 `ensure` 重放只管开关簿记,
-  不再把内容写回去。插件代码里 `ctx.automation.save` 的保存不算用户改。
-- 列表、开启、恢复三个接口(`GET /agent/special/automation/plugin-templates?plugin=<id>`、`POST …/enable`、`POST …/reset`)只给本机界面用,插件不必自己调。
+  别的 `{{…}}`(`{{row.X}}`、`{{= … }}`)原样留给引擎。用了没声明的参数 = 模板无效;`cond_type`、`agent_slug`、
+  `actions[].type` 不能用参数(定规则形状和权限的字段要写死)。代入后哪个字段超长就开不了,不会悄悄截断。
+  `db` 参数要填库里的 `.db` 表,建出来的规则记住开启时的库,换库不改绑。
+- **动作边界**:`tool_call` 只能调**本插件自己**声明了 `automationSafe` 的工具(UI 插件 = 同一包里的引擎插件的工具;
+  同 id 的另一个独立引擎插件不算),运行时解析到的工具不归这个插件就不调、并把规则关掉。
+  含 `agent_run` / `send_message` 或指定 `agent_slug` 的模板,开启时只交回规则草稿,用户看过后存成一条普通规则(`w-` 开头的 id),
+  模板来源只作记录,不给任何额外权限;`plugin:` 开头的 id 一律不许带这三样。
+- **开出来的规则**:不用人看的模板建出 `plugin:<插件 id>:<key>`(和 `ensure` 共用命名空间,key 别撞:被代码规则占着的 key 开不了模板)。
+  一份模板只有一条实例。插件升级改了模板,用户没动过的实例在引擎启动和打开设置时自动换成新版(按开启时的库重建,
+  没开库就先不换);**用户改过(edited)的一项不盖**,只提示「有新版」,由用户自己点「恢复模板」。新版加了参数、参数换了类型、
+  参数对不上、要人看过、变无效、监听列预检不过或模板删了,已开的实例都不删不改不关,只提示有新版并写明原因。
+- **模板实例归用户**:插件代码的 `ensure`、`ctx.automation.save`、`ctx.automation.remove` 碰到从模板开出来的规则一律报错,不改不删。
+  用户在自动化面板改过内容的 `ensure` 规则会记 edited,之后 `ensure` 重放只管开关簿记,不再把内容写回去;`ctx.automation.save` 的保存不算用户改。
+- **插件停用 / 启用**:引擎插件停用时宿主关掉它的模板实例(不记成用户关的),再启用时只把没被用户关掉的重新打开。
+- 列表、开启、恢复、停用、启用五个接口(`GET /agent/special/automation/plugin-templates?plugin=<id>`、`POST …/enable`、
+  `POST …/reset`、`POST …/pause`、`POST …/resume`)只给这台电脑上的桌面界面用:远程、手机本地引擎都拿不到,插件不必自己调。
 
 ## 插件自己的触发事件:ctx.automation.registerTrigger / emit(2026-10-30 起)
 

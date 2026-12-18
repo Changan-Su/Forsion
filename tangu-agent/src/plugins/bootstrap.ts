@@ -415,6 +415,7 @@ setTemplateEngineHost({
     const owners = new Set(ids);
     return listToolProviders().filter((p) => owners.has(providerOwner.get(p.id) ?? '')).flatMap((p) => p.tools().filter((t) => t.capabilities?.automationSafe).map((t) => t.name));
   },
+  providerPlugin: (providerId) => providerOwner.get(providerId),
 });
 /** 拓扑序(同层 id 序)= 激活序;停用走逆序。随 entries 变化重算。 */
 let order: string[] = [];
@@ -1072,7 +1073,19 @@ export function setPluginEnabledLive(id: string, enabled: boolean): Promise<void
       e.lastError = undefined;
     }
     await reconcile();
+    // 独立的引擎插件:它的模板实例跟着停 / 开(只翻开关;界面插件包那侧由桌面调 pause / resume,第 2 步接)
+    if (e && !e.d.bundled) await switchTemplateInstances(e.d.manifest.id, enabled);
   });
+}
+
+/** 引擎插件停用 / 启用时翻它的模板实例;规则文件读不出来只记一笔,不挡生命周期。 */
+async function switchTemplateInstances(pluginId: string, on: boolean): Promise<void> {
+  try {
+    const { setTemplateInstancesEnabled } = await import('../services/museTriggers.js');
+    await setTemplateInstancesEnabled(pluginId, on);
+  } catch (err) {
+    console.warn(`[plugins] template automations of ${pluginId} not ${on ? 'resumed' : 'paused'}:`, (err as Error)?.message ?? err);
+  }
 }
 
 /** 卸载(DELETE /agent/plugins/:id、`tangu plugin uninstall`):依赖者先休眠,再 deactivate + 撤销 + 注销 meta。
@@ -1086,6 +1099,7 @@ export function removePluginLive(id: string): Promise<void> {
     }
     e.leaving = true;
     await reconcile();
+    if (!e.d.bundled) await switchTemplateInstances(e.d.manifest.id, false);
     uninstalled.set(id, e.d.fingerprint);
     dropEntry(id);
     reorder();
