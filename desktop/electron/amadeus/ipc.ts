@@ -51,6 +51,8 @@ import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
 import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
+import { pluginAssetInfo, setPluginAssetRoots, TEST_TRACE_ENV } from '../pluginAssetProtocol'
+import { safeEntryPath } from '../../shared/marketPackage'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import { writePrivateJson } from '../configWrite'
@@ -914,7 +916,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
    *  opts.agents:附带 agent 自建 Space 插件;opts.dev:附带开发态来源(**只有桌面 IPC 传 true**)。 */
-  const readExternalPlugins = async (opts: { agents?: boolean; dev?: boolean; addons?: boolean; inspect?: boolean } = {}): Promise<ExternalPluginSource[]> => {
+  // assets:这份清单是给本机渲染层装载用的 → 下发包内资产根并整表替换协议登记(pluginAssetProtocol.ts)。
+  // 设备页(unitWeb /unit/plugins)与 inspect 不带:设备页那头没有 forsion-plugin: 协议,ctx.assets.url 本就该是 null。
+  const readExternalPlugins = async (opts: { agents?: boolean; dev?: boolean; addons?: boolean; inspect?: boolean; assets?: boolean } = {}): Promise<ExternalPluginSource[]> => {
     // 「插件拓展」本次启动的值(运行中拨开关不变,渲染层同一个值)。只有本机桌面 IPC 传 addons: true;
     // Unit 的 /__unit/plugins 等其它调用方不传 → 拓展一律列成 blocked 'api'、代码不读不发。
     const addonsOn = opts.addons === true && pluginAddonsEnabled()
@@ -922,6 +926,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const engineOn = addonsOn && pluginAddonEngineEnabled()
     const seen = new Set<string>()
     const out: ExternalPluginSource[] = []
+    // 这一轮下发了资产根的插件 → 安装目录;正式清单结束时整表替换协议的登记(pluginAssetProtocol.ts)
+    const assetRoots = new Map<string, string>()
     // 开发态来源**先扫**:同 id 时先扫先赢(seen),于是开发副本遮蔽安装版 —— 这正是「改完立刻看到自己的版本」。
     const devSources = opts.dev ? await readDevPlugins(seen, addonsOn, engineOn) : []
     const devById = new Map(devSources.map((s) => [s.id, s]))
@@ -993,11 +999,25 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
         // 只做纯数据调整的拓展(没写 main)同样可省(方案 4.3 门一)。
         let code = ''
+        let assets: { base: string; files: string[] } | null = null
         if (!blocked) {
+          // m.main 装载时也校越界(以前只在本地 zip 安装时校):不许绝对路径 / .. / 符号链接带出插件目录
+          const entry = m.main || 'main.js'
+          if (typeof entry !== 'string' || safeEntryPath(entry, '') !== entry) throw new Error(`invalid main for ${id}`)
           try {
-            code = await fs.readFile(path.join(pdir, m.main || 'main.js'), 'utf8')
+            const file = path.join(pdir, entry)
+            const real = await fs.realpath(file)
+            const root = await fs.realpath(pdir)
+            if (!real.startsWith(root + path.sep)) throw new Error(`main escapes plugin dir for ${id}`)
+            code = await fs.readFile(real, 'utf8')
           } catch (err) {
             if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
+          }
+          // 包内资产根(只给官方签名的包;只验 SIGNATURE 本身,不读分块)
+          if (opts.assets && typeof m.version === 'string') assets = await pluginAssetInfo(id, m.version, pdir).catch(() => null)
+          if (assets) assetRoots.set(id, pdir)
+          if (opts.assets && process.env[TEST_TRACE_ENV]) {
+            await fs.appendFile(process.env[TEST_TRACE_ENV]!, JSON.stringify({ at: Date.now(), kind: 'list', id, mainBytes: Buffer.byteLength(code), assets: !!assets }) + '\n').catch(() => {})
           }
         }
         // README 给设置详情页;blocked 也读(无害,帮用户了解这插件是什么)。CHANGELOG 同款,渲染成「更新日志」段。
@@ -1026,6 +1046,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
             ? { xuanAssetBase: 'forsion-xuan://runtime/' + encodeURIComponent(String(m.version)) + '/' } : {}),
+          ...(assets ? { assetBase: assets.base, assetFiles: assets.files } : {}),
           preinstalled: builtinPluginIds().has(id) || undefined, // 随 App 播种的捆绑包(electron/builtinPlugins.ts)
           supersedes: await supersededInfo(e.name),
           // 其中带主进程半身的(Forsion Extend):开关管的是下次开机装不装那一半(桌面配置 disabledBundles),拨了要重启
@@ -1038,6 +1059,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 主进程 listPages 排除的扩展名 → 用独立的 manifest 预扫(不依赖各插件 main.js 是否可读,Codex #3),
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
     if (!opts.inspect) refreshPluginExts()
+    if (opts.assets) setPluginAssetRoots(assetRoots)
     if (opts.dev && !opts.inspect) {
       netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
@@ -1053,7 +1075,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   }
   handle(IPC.listPlugins, (e, mode?: unknown) => mode === 'inspect'
     ? readExternalPlugins({ dev: true, addons: true, inspect: true })
-    : pluginHostIdentity.list(e, () => readExternalPlugins({ agents: true, dev: true, addons: true })))
+    : pluginHostIdentity.list(e, () => readExternalPlugins({ agents: true, dev: true, addons: true, assets: true })))
 
   handle(IPC.openPluginsFolder, async (_e, sub?: unknown) => {
     const dir = globalPluginsDir()

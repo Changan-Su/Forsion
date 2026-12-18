@@ -613,6 +613,22 @@ const off = ctx.registerTranslationEngine({
 
 各家接口照厂商官方文档自己写，接口主机写进 manifest 的 `network`、用 `ctx.net.request` 调。
 
+## 按需加载包里的文件：`ctx.assets`（2026-12-18 起）
+
+`main.js` 每次启动都会被读进来。几 MB 的代码分块、wasm、字体别塞进 `main.js`，放在包里，用到时再取：
+
+```js
+const url = ctx.assets?.url('dist/engine.js')
+const engine = url ? await import(url) : null // null 就降级
+const wasm = ctx.assets?.url('dist/core.wasm')
+if (wasm) await WebAssembly.instantiateStreaming(fetch(wasm))
+```
+
+- `ctx.assets.url(相对路径)` 返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、手机和设备页（暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里。
+- 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出的文件，第一次取时核对 sha256；`SIGNATURE` 和 `manifest.json` 不给。
+- 地址里带当前安装的版本。插件更新后旧地址取不到，重新调用 `url()`。
+- Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。
+
 ## 内部接口 `ctx.internals`（2026-11-16 起）
 
 正式接口缺东西、又不想等 Forsion 发版时，可以用内部接口直接读 Forsion 自己的状态，或者拿到它的内部模块。**它不稳定**：里面的东西跟着 Forsion 内部走，任何一版都可能改名、改形状或消失，不算破坏性变更，也不会提前通知。只在桌面版有；网页版、手机版和旧宿主上 `ctx.internals` 是 `undefined`，一定先判断再用。

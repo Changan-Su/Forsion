@@ -778,6 +778,11 @@ export interface ExternalPluginSource {
   preinstalled?: boolean
   /** Host-resolved asset root for a verified, independently updated Xuan core package. */
   xuanAssetBase?: string
+  /** 包内资产根(electron/pluginAssetProtocol.ts):只给包根 SIGNATURE 用钉死公钥验过的插件,`forsion-plugin://<id>/<版本>/`。
+   *  渲染层 ctx.assets.url 只做拼接和相对路径校验,不自己猜目录。 */
+  assetBase?: string
+  /** 签名清单里能经资产根取到的包内相对路径(不在里面的 ctx.assets.url 返回 null)。 */
+  assetFiles?: string[]
   /** 内置且带主进程半身(Forsion Extend):主进程半身开机前装载、不能热卸,设置页的开关改的是下次开机装不装(bundleOff)。 */
   locked?: boolean
   /** locked 包下次开机不装主进程半身(桌面配置 disabledBundles)。 */

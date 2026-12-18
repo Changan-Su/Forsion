@@ -117,6 +117,7 @@ import './editContextMenu' // 编辑区系统右键菜单(评审 G4-08):导入�
 import { readThemesDir } from './themes'
 import { migrateDiskSoft } from './themeMigrations'
 import { registerXuanProtocol } from './xuanProtocol'
+import { registerPluginAssetProtocol } from './pluginAssetProtocol'
 import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
@@ -7072,6 +7073,7 @@ app.whenReady().then(async () => {
   restartAmadeusSync = restartSync
   stopAmadeusSync = stopSync
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
+  registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
   registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'))
   registerIuiLibProtocol()
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)

@@ -624,6 +624,22 @@ Add `service: true` to `card` in `registerSelectionAction` (only for `output: 'p
 
 Write each vendor adapter from the vendor's official API docs, list the API hosts in the manifest's `network`, and call them with `ctx.net.request`.
 
+## Loading package files on demand: `ctx.assets` (2026-12-18+)
+
+`main.js` is read on every launch. Keep multi-MB code chunks, wasm and fonts out of it: ship them in your package and load them when needed:
+
+```js
+const url = ctx.assets?.url('dist/engine.js')
+const engine = url ? await import(url) : null // null: degrade
+const wasm = ctx.assets?.url('dist/core.wasm')
+if (wasm) await WebAssembly.instantiateStreaming(fetch(wasm))
+```
+
+- `ctx.assets.url(relativePath)` returns a URL or `null`, and never throws. You get `null` on older hosts (no `ctx.assets`), on mobile and the device page (not supported yet), for packages without an official signature, and for files not listed in `SIGNATURE`.
+- For now only packages whose root `SIGNATURE` verifies against a key pinned in the app (official packages) get URLs. Only files listed in `SIGNATURE` are served, each checked against its sha256 the first time; `SIGNATURE` and `manifest.json` are never served.
+- URLs carry the installed version. After an update old URLs stop resolving; call `url()` again.
+- Workers must be same-origin: `fetch` the script and start it from a `blob:` URL.
+
 ## Internal APIs: `ctx.internals` (2026-11-16+)
 
 When the public APIs are missing something and you don't want to wait for a Forsion release, internal APIs let you read Forsion's own state or take its internal modules directly. **They are not stable**: everything in them follows Forsion's internals and can be renamed, reshaped or removed in any version, without notice and without counting as a breaking change. Desktop only: on web, mobile and older hosts `ctx.internals` is `undefined`, so always check before use.

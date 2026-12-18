@@ -2556,6 +2556,28 @@ export interface PluginHost {
   }
 }
 
+/**
+ * On-demand access to files in your own package (2026-12-18+). Keep `main.js` small and load big parts —
+ * code chunks, wasm, fonts — the first time they are needed:
+ *
+ * ```js
+ * const url = ctx.assets?.url('dist/engine.js')
+ * const engine = url ? await import(url) : null   // null → degrade (older host, unsupported platform, unsigned package)
+ * const wasm = ctx.assets?.url('dist/core.wasm')
+ * if (wasm) await WebAssembly.instantiateStreaming(fetch(wasm))
+ * ```
+ *
+ * Only packages whose root `SIGNATURE` verifies against a key pinned in the app get URLs (for now: official packages).
+ * Only files listed in that `SIGNATURE` are served, each checked against its signed sha256. URLs carry the installed
+ * version: after an update, old URLs stop resolving instead of mixing versions — call `url()` again.
+ * Workers must be same-origin: `fetch` the script and start it from a `blob:` URL.
+ */
+export interface PluginAssetsApi {
+  /** URL of `relPath` (posix path relative to the package root, e.g. `dist/engine.js`), or `null` when it can't be served
+   *  here. Never throws. `SIGNATURE` and `manifest.json` are never served. */
+  url(relPath: string): string | null
+}
+
 export interface PluginContext {
   /** Non-enumerable host capabilities for this activation. Older hosts omit this member. */
   readonly host?: PluginHost
@@ -2572,6 +2594,9 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
+   *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
+  assets?: PluginAssetsApi
   /** Offer a translation service (DeepL, your own API…) to the whole app (2026-11-24+; same gate as
    *  `ctx.tangu.translate`). See {@link TranslationEngineContribution}. Returns an unregister function; disabling or
    *  reloading the plugin unregisters too. */
@@ -3882,6 +3907,9 @@ export interface AmadeusPlugin {
   defaultOff?: boolean
   /** External source that the app seeds itself (electron/builtinPlugins.ts): shown as 「内置」, no uninstall,
    *  but still an external source for load/reload purposes (never set `builtin` for these). */
+  /** Host-issued package asset root and the signed files reachable under it (desktop, official packages only). */
+  assetBase?: string
+  assetFiles?: string[]
   preinstalled?: boolean
   /** Preinstalled bundle with a main-process half (Forsion Extend): that half loads before any window and can't be unloaded,
    *  so its settings toggle decides whether it loads on the next launch (`bundleOff`), and flipping it needs a restart. */
