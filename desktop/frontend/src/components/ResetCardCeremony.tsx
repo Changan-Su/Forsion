@@ -143,6 +143,7 @@ registerMessages({
   'reset.card.short.reset_card_pro': { zh: 'Pro', en: 'Pro' },
   'reset.card.short.reset_card_max': { zh: 'Max', en: 'Max' },
   'reset.card.short.reset_card_ultra': { zh: 'Ultra', en: 'Ultra' },
+  'reset.card.held': { zh: '持有重置卡：', en: 'Reset cards held: ' },
   'reset.card.holding': { zh: '{name} ×{n}', en: '{name} ×{n}' },
   'reset.card.tooLowHint': { zh: '{name}：当前会员档位用不了', en: "{name}: can't be used on your current membership tier" },
   'reset.card.err.tierTooLow': { zh: '你手里的重置卡档位低于当前会员，用不了', en: 'Your reset cards are below your current membership tier and can’t be used' },
@@ -166,6 +167,7 @@ export function ResetCardHoldings({ quota, className }: { quota: Pick<AccountQuo
   const rows = resetCardHoldings(quota)
   if (!rows?.length) return null
   return <span className={['reset-card-holdings', className].filter(Boolean).join(' ')} data-testid="reset-card-holdings">
+    <span className="reset-card-holdings-label">{t('reset.card.held')}</span>
     {rows.map((row, i) => {
       const name = t(`reset.card.name.${row.type as ResetCardType}`)
       return <span key={row.type}>

@@ -83,7 +83,7 @@ it('lists held tier cards, greys the ones the tier cannot use, and names the car
   }) as any
   await mount()
   const row = host.querySelector('[data-testid="reset-card-holdings"]')!
-  expect(row.textContent).toBe('Plus ×1 · Max ×2')
+  expect(row.textContent).toBe('持有重置卡：Plus ×1 · Max ×2')
   expect(row.textContent).not.toContain('reset_card')
   expect(row.querySelector('[data-card-type="reset_card_plus"]')?.getAttribute('data-usable')).toBe('false')
   expect(row.querySelector('[data-card-type="reset_card_plus"]')?.getAttribute('title')).toContain('当前会员档位用不了')
