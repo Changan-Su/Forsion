@@ -367,3 +367,28 @@
   .iui10-body, .iui10-stub > svg { transition: none; }
   .iui10-body[data-open="false"] { display: none; }
 }
+/* Layered structure figure (layers block): same look as the HTML card's <fs-layers> (sketch.css .fs-ly-*). Depth comes
+ * only from background steps (column → box 5% → strong 9%, warn on --danger); no outlines, no dashes, no buttons or motion.
+ * Columns: one, or two once the answer is at least 532px wide (Layers.colsFor at the 700px maximum); 5 columns = 2+2+1. */
+.iui-layers { margin: 0; }
+.intelligent-ui .iui-ly-title { font-size: var(--ui-font-heading); line-height: var(--ui-line-heading); font-weight: 600; margin: 0 0 10px; }
+.iui-block + .iui-block-layers:has(.iui-ly-title) { margin-top: 28px; }
+.iui-ly-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@container (min-width: 532px) { .iui-ly-cols:not([data-columns="1"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.iui-ly-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px 14px 16px; border-radius: var(--radius-md); background: var(--overlay-subtle); }
+.iui-ly-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: var(--ui-font-body); font-weight: 600; line-height: 1.35; }
+.iui-ly-badge { font-size: var(--ui-font-caption); font-weight: 500; color: var(--signal); }
+.iui-ly-stack { display: flex; flex-direction: column; }
+.iui-ly-box { display: grid; gap: 2px; min-width: 0; padding: 8px 11px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text) 5%, transparent); }
+.iui-ly-box[data-tone="strong"], .iui-ly-item[data-tone="strong"] { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.iui-ly-box[data-tone="warn"], .iui-ly-item[data-tone="warn"] { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.iui-ly-label { font-size: var(--ui-font-body); font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+.iui-ly-detail { font-size: var(--ui-font-meta); line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
+.iui-ly-items { display: grid; gap: 4px; margin: 6px 0 2px; }
+.iui-ly-item { font-size: var(--ui-font-meta); line-height: 1.45; padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--text) 5%, transparent); overflow-wrap: anywhere; }
+.iui-ly-row { display: grid; grid-template-columns: repeat(var(--iui-ly-k), minmax(0, 1fr)); gap: 6px; }
+.iui-ly-row .iui-ly-box { text-align: center; padding: 7px 6px; }
+.iui-ly-link { position: relative; height: 14px; }
+.iui-ly-link > i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--text) 22%, transparent); }
+.iui-ly-notes { margin: auto 0 0; padding: 2px 0 0; list-style: none; font-size: var(--ui-font-meta); line-height: 1.6; color: var(--text-muted); }
+.iui-ly-caption { margin-top: 10px; font-size: var(--ui-font-meta); color: var(--text-muted); }
