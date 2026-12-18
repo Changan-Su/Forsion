@@ -308,3 +308,263 @@ describe('拓展的引擎那一半:缺省不装,点名才装(第 1 步)', () => 
 });
 
 
+describe('拓展的引擎那一半:不许顶替(第 2 步)', () => {
+  /** 本机 host 模式下一件工具真正会执行的那份(resolveTools 解析到的)。 */
+  async function runTool(h: Awaited<ReturnType<typeof host>>, name: string): Promise<unknown> {
+    const ctx: any = { userId: 'u1', sessionId: 's1', appId: h.profile.appId, profile: h.profile, execMode: 'host', cwd: tmp };
+    return h.tools.resolveTools(h.profile, ctx).get(name)!.execute({}, {} as any);
+  }
+  const ownersOf = (h: Awaited<ReturnType<typeof host>>) => {
+    const owners = new Map<string, any>();
+    const ctx: any = { userId: 'u1', sessionId: 's1', appId: h.profile.appId, profile: h.profile, execMode: 'host', cwd: tmp };
+    h.tools.resolveTools(h.profile, ctx, undefined, owners);
+    return owners;
+  };
+
+  it('工具撞名:和核心 / 普通插件 / 旧别名同名、或 mcp__ 开头的,拓展那件不登记,别的照装;按名字找工具的读者(审批档、自动化、落库占位、名下工具)都看不到它', async () => {
+    writeBundle('base', 'ae-base', { tag: 'base', tools: [{ name: 'ae_shared' }] });
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', tools: [
+      { name: 'ae_core', caps: { approval: 'always', persistPlaceholder: '[addon]' } },
+      { name: 'ae_shared', caps: { automationSafe: true, approval: 'always' } },
+      { name: 'sketch' }, { name: 'mcp__srv__tool' }, { name: 'ae_own' },
+    ] } });
+    const h = await host();
+    h.tools.registerToolProvider({ id: 'ae-core-test', tools: () => [{
+      name: 'ae_core', capabilities: { automationSafe: false } as any,
+      definition: { type: 'function', function: { name: 'ae_core', description: 'x', parameters: { type: 'object', properties: {} } } },
+      execute: async () => 'core',
+    } as any] });
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(h.visible().sort()).toEqual(['ae_core', 'ae_own', 'ae_shared']);
+    expect(await runTool(h, 'ae_core')).toBe('core');
+    expect(await runTool(h, 'ae_shared')).toBe('base');
+    expect(await runTool(h, 'ae_own')).toBe('addon');
+    expect(h.tools.declaredApproval('ae_core')).toBeUndefined();
+    expect(h.tools.declaredApproval('ae_shared')).toBeUndefined();
+    expect(h.tools.declaredPersistPlaceholder('ae_core')).toBeUndefined();
+    expect(h.tools.declaredAutomationSafe('ae_shared')).toBe(false);
+    expect(h.tools.listToolProviders().filter((p) => p.addon).flatMap((p) => p.tools().map((t) => t.name))).toEqual(['ae_own']);
+    expect(h.boot.pluginStatus('ae-base').tools).toEqual(['ae_shared']); // 名下工具照报,不因拓展同名而「两家都不报」
+    expect(h.boot.pluginStatus('ae-addon').tools).toEqual(['ae_own']);
+    const owners = ownersOf(h);
+    expect(owners.get('ae_shared')).toEqual({ ownerPlugin: 'ae-base', official: false, registered: true });
+    expect(owners.get('ae_own')).toEqual({ ownerPlugin: 'ae-addon', official: false, registered: true, addon: { package: 'my-addon', id: 'my-addon', extends: ['base'] } });
+    const rep = await h.boot.addonReport();
+    expect(rep).toMatchObject({ supported: true, packages: [{ folder: 'my-addon', tools: ['ae_own'] }] });
+    const pkg = (rep as any).packages[0];
+    expect(pkg.skipped).toEqual(expect.arrayContaining([
+      { kind: 'tool', name: 'ae_core', conflictsWith: { kind: 'core' } },
+      { kind: 'tool', name: 'ae_shared', conflictsWith: { kind: 'plugin', plugin: 'ae-base' } },
+      { kind: 'tool', name: 'sketch', conflictsWith: { kind: 'reserved' } },
+      { kind: 'tool', name: 'mcp__srv__tool', conflictsWith: { kind: 'reserved' } },
+    ]));
+    expect(pkg.skipped).toHaveLength(4);
+  });
+
+  it('不看谁先到:拓展先装上,原插件之后升级带来同名工具 → 拓展那件摘掉,回报跟着变;用户后来建了同 id 的技能 → 拓展的技能让出来', async () => {
+    const basePkg = writeBundle('base', 'ae-base', { tag: 'base-v1', tools: [{ name: 'ae_base_tool' }] });
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', tools: [{ name: 'ae_late' }] }, skill: 'ae-late-skill' });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(await runTool(h, 'ae_late')).toBe('addon');
+    const { listLocalSkills } = await import('../skills/localSkills.js');
+    const late = async () => (await listLocalSkills()).find((s) => s.id === 'local:ae-late-skill');
+    expect((await late())?.dir).toContain(path.join('my-addon', 'skills'));
+
+    writeEngine(basePkg, 'ae-base', { tag: 'base-v2', tools: [{ name: 'ae_base_tool' }, { name: 'ae_late' }] }); // 原插件升级
+    expect(await h.boot.rescanPlugins()).toMatchObject({ reloadedIds: ['ae-base'] });
+    expect(await runTool(h, 'ae_late')).toBe('base-v2');
+    expect(h.tools.listToolProviders().filter((p) => p.addon).flatMap((p) => p.tools().map((t) => t.name))).toEqual([]);
+    expect(h.boot.pluginStatus('ae-base').tools).toEqual(['ae_base_tool', 'ae_late']);
+
+    const userSkill = path.join(process.env.TANGU_HOME!, 'skills', 'ae-late-skill');
+    mkdirSync(userSkill, { recursive: true });
+    writeFileSync(path.join(userSkill, 'SKILL.md'), '---\nname: mine\ndescription: x\n---\n');
+    expect((await late())?.name).toBe('mine');
+    const pkg = ((await h.boot.addonReport()) as any).packages[0];
+    expect(pkg).toMatchObject({ tools: [], skills: [] });
+    expect(pkg.skipped).toEqual([
+      { kind: 'tool', name: 'ae_late', conflictsWith: { kind: 'plugin', plugin: 'ae-base' } },
+      { kind: 'skill', name: 'local:ae-late-skill', conflictsWith: { kind: 'skill', source: 'user' } },
+    ]);
+  });
+
+  it('两个拓展撞名:按拓展包目录名先到先得,不看点名先后;引擎重启后照样', async () => {
+    writeAddon('b-addon', { engine: 'ae-b', engineSpec: { tag: 'b', tools: [{ name: 'ae_dup' }] }, skill: 'dup-skill' });
+    writeAddon('a-addon', { engine: 'ae-a', engineSpec: { tag: 'a', tools: [{ name: 'ae_dup' }] }, skill: 'dup-skill' });
+    for (const order of [['b-addon'], ['b-addon', 'a-addon'], ['a-addon', 'b-addon']]) {
+      vi.resetModules();
+      const h = await host();
+      await h.boot.activateAllPlugins();
+      await h.boot.setAddonNominationLive(order);
+      const { listLocalSkills } = await import('../skills/localSkills.js');
+      const skill = (await listLocalSkills()).find((s) => s.id === 'local:dup-skill');
+      const winner = order.includes('a-addon') ? 'a' : 'b';
+      expect(await runTool(h, 'ae_dup')).toBe(winner);
+      expect(skill?.dir).toContain(`${winner}-addon`);
+      if (winner === 'a') {
+        const b = ((await h.boot.addonReport()) as any).packages.find((p: any) => p.folder === 'b-addon');
+        expect(b.skipped).toEqual([
+          { kind: 'tool', name: 'ae_dup', conflictsWith: { kind: 'addon', package: 'a-addon' } },
+          { kind: 'skill', name: 'local:dup-skill', conflictsWith: { kind: 'addon', package: 'a-addon' } },
+        ]);
+      }
+    }
+  });
+
+  it('同一个 provider id / meta id:拓展不能整组换掉别人的工具,也不能顶掉别人的设置条目', async () => {
+    writeBundle('base', 'ae-base', { tag: 'base', tools: [{ name: 'ae_base_tool' }] });
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', providerId: 'p:ae-base', tools: [{ name: 'ae_addon_tool' }] } });
+    writeAddon('meta-addon', { engine: 'ae-meta', engineSpec: { tag: 'meta', metaId: 'ae-base', tools: [{ name: 'ae_meta_tool' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    const baseMeta = h.registry.getPluginMeta('ae-base');
+    await h.boot.setAddonNominationLive(['my-addon', 'meta-addon']);
+    expect(h.visible().sort()).toEqual(['ae_addon_tool', 'ae_base_tool']);
+    expect(await runTool(h, 'ae_base_tool')).toBe('base');
+    expect(h.registry.getPluginMeta('ae-base')?.name).toBe(baseMeta?.name);
+    expect(h.registry.getPluginMeta('ae-base')?.toolProvider?.id).toBe('p:ae-base');
+    const meta = ((await h.boot.addonReport()) as any).packages.find((p: any) => p.folder === 'meta-addon');
+    expect(meta.skipped).toEqual([{ kind: 'meta', name: 'ae-base' }]);
+    await h.boot.setAddonNominationLive([]); // 撤掉点名不连带摘掉人家的
+    expect(h.visible()).toEqual(['ae_base_tool']);
+    expect(h.registry.getPluginMeta('ae-base')).toBeTruthy();
+  });
+
+  it('引擎插件 id 撞名:拓展的不装;拓展先装上、之后装了同 id 的普通插件 → 拓展那份停掉,普通插件接上', async () => {
+    writeBundle('base', 'ae-base', { tag: 'base' });
+    writeAddon('my-addon', { engine: 'ae-base', engineSpec: { tag: 'addon-dup' } });
+    writeAddon('late-addon', { engine: 'ae-late', engineSpec: { tag: 'addon-late', tools: [{ name: 'ae_late_tool' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon', 'late-addon']);
+    expect(await runTool(h, 'ae_base_tool')).toBe('base');
+    expect(g.__aeImports['ae-base']).toBe(1);
+    let rep = (await h.boot.addonReport()) as any;
+    expect(rep.packages.find((p: any) => p.folder === 'my-addon')).toMatchObject({
+      enginePlugins: [{ id: 'ae-base', state: 'conflict', heldBy: { kind: 'bundle', name: 'base' } }],
+      skipped: [{ kind: 'plugin', name: 'ae-base', conflictsWith: { kind: 'bundle', name: 'base' } }],
+    });
+    expect(await runTool(h, 'ae_late_tool')).toBe('addon-late');
+
+    writeBundle('late-base', 'ae-late', { tag: 'normal-late', tools: [{ name: 'ae_late_tool' }] }); // 后来装的普通插件,同 id
+    const r = await h.boot.rescanPlugins();
+    expect(r).toMatchObject({ addedIds: ['ae-late'], removedIds: ['ae-late'], needsRestart: false });
+    expect(g.__ae).toContain('deactivate:ae-late:addon-late');
+    expect(await runTool(h, 'ae_late_tool')).toBe('normal-late');
+    expect(h.boot.pluginStatus('ae-late').addon).toBeUndefined();
+    rep = (await h.boot.addonReport()) as any;
+    expect(rep.packages.find((p: any) => p.folder === 'late-addon')).toMatchObject({
+      enginePlugins: [{ id: 'ae-late', state: 'conflict', heldBy: { kind: 'bundle', name: 'late-base' } }],
+    });
+  });
+
+  it('路由:同一路径普通插件先接,拓展的 id 排在前面也一样', async () => {
+    writeBundle('base', 'ae-base', { route: '/ae/same', tag: 'base' });
+    writeAddon('my-addon', { engine: 'aa-route', engineSpec: { route: '/ae/same', tag: 'addon' } });
+    const h = await host();
+    const mount = await h.boot.activateAllPlugins();
+    const express = (await import('express')).default;
+    const routers = { userRouter: express.Router(), dataRouter: express.Router(), adminRouter: express.Router() };
+    mount(routers);
+    const app = express();
+    app.use('/', routers.userRouter);
+    const { base, server } = await listen(app);
+    try {
+      await h.boot.setAddonNominationLive(['my-addon']);
+      expect(await (await fetch(`${base}/ae/same`)).json()).toEqual({ tag: 'base' });
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  it('MCP 撞名:用户配置 / 普通插件声明了的名字拓展不加,拿不准也不加;后来的普通插件带来同名的 → 拓展那个当场摘掉', async () => {
+    writeBundle('base', 'ae-base', { mcp: { 'srv-shared': { command: 'node' } } });
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { mcp: { 'srv-shared': { command: 'node' }, 'srv-user': { command: 'node' }, 'srv-own': { command: 'node' }, 'srv-late': { command: 'node' } } } });
+    const h = await host();
+    const pm = await import('../mcp/pluginServers.js');
+    const calls: string[] = [];
+    const owner = new Map<string, string>([['srv-user', '']]);
+    pm.bindPluginMcp({
+      addServers: (o: { id: string }, s: Record<string, unknown>) => { for (const n of Object.keys(s)) if (!owner.has(n)) owner.set(n, o.id); calls.push(`add:${o.id}:${Object.keys(s).sort()}`); },
+      removeServers: async (id: string) => { calls.push(`remove:${id}`); },
+      serverNameHolder: (n: string) => owner.get(n),
+    } as any);
+    try {
+      await h.boot.activateAllPlugins();
+      expect(calls).toEqual(['add:ae-base:srv-shared']);
+      await h.boot.setAddonNominationLive(['my-addon']);
+      expect(calls.at(-1)).toBe('add:ae-addon:srv-late,srv-own');
+      let pkg = ((await h.boot.addonReport()) as any).packages[0];
+      expect(pkg.mcpServers).toEqual(['srv-late', 'srv-own']);
+      expect(pkg.skipped).toEqual([
+        { kind: 'mcp', name: 'srv-shared', conflictsWith: { kind: 'plugin', plugin: 'ae-base' } },
+        { kind: 'mcp', name: 'srv-user', conflictsWith: { kind: 'user' } },
+      ]);
+      writeBundle('late-base', 'ae-late', { mcp: { 'srv-late': { command: 'node' } } });
+      await h.boot.rescanPlugins();
+      // 普通插件照常先登记;随后拓展那组按新名单重挂、srv-late 不再要。真 manager 里名字归属是进程级的(拓展先占过的
+      // 不让给后来者),所以 ae-late 的 srv-late 要等引擎重启才起来 —— 已知缺口,写在 PR 里。
+      expect(calls.slice(-3)).toEqual(['add:ae-late:srv-late', 'remove:ae-addon', 'add:ae-addon:srv-own']);
+      pkg = ((await h.boot.addonReport()) as any).packages[0];
+      expect(pkg.mcpServers).toEqual(['srv-own']);
+      expect(pkg.skipped).toContainEqual({ kind: 'mcp', name: 'srv-late', conflictsWith: { kind: 'plugin', plugin: 'ae-late' } });
+    } finally {
+      pm.bindPluginMcp(null);
+    }
+  });
+
+  it('MCP:manager 答不上名字归谁(没装配 / 旧实现)→ 拓展的一个都不加', async () => {
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { mcp: { 'srv-own': { command: 'node' } } } });
+    const h = await host();
+    const pm = await import('../mcp/pluginServers.js');
+    const calls: string[] = [];
+    pm.bindPluginMcp({ addServers: (o: { id: string }) => calls.push(`add:${o.id}`), removeServers: async () => {} } as any);
+    try {
+      await h.boot.activateAllPlugins();
+      await h.boot.setAddonNominationLive(['my-addon']);
+      expect(calls).toEqual([]);
+      expect(((await h.boot.addonReport()) as any).packages[0].skipped).toEqual([{ kind: 'mcp', name: 'srv-own', conflictsWith: { kind: 'unknown' } }]);
+    } finally {
+      pm.bindPluginMcp(null);
+    }
+  });
+
+  it('技能:和内置 / 普通包 / 用户的同 id 让;用户停用了这个名字也不进;技能目录(catalog)里标成被挡住', async () => {
+    const basePkg = writeBundle('base');
+    mkdirSync(path.join(basePkg, 'skills', 'bundle-dup'), { recursive: true });
+    writeFileSync(path.join(basePkg, 'skills', 'bundle-dup', 'SKILL.md'), '---\nname: from-bundle\ndescription: x\n---\n');
+    const addon = writeAddon('my-addon', { skill: 'addon-own' });
+    for (const id of ['bundle-dup', 'forsion-plugin', 'off-skill']) {
+      mkdirSync(path.join(addon, 'skills', id), { recursive: true });
+      writeFileSync(path.join(addon, 'skills', id, 'SKILL.md'), `---\nname: addon-${id}\ndescription: x\n---\n`);
+    }
+    const { setSkillDisabled } = await import('../skills/availability.js');
+    await setSkillDisabled('user', 'off-skill', true);
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    const { listLocalSkills } = await import('../skills/localSkills.js');
+    const byId = new Map((await listLocalSkills()).map((s) => [s.id, s.name]));
+    expect(byId.get('local:addon-own')).toBe('addon-own');
+    expect(byId.get('local:bundle-dup')).toBe('from-bundle');
+    expect(byId.get('local:forsion-plugin')).not.toBe('addon-forsion-plugin');
+    expect(byId.has('local:off-skill')).toBe(false);
+    const pkg = ((await h.boot.addonReport()) as any).packages[0];
+    expect(pkg.skills).toEqual(['local:addon-own']);
+    expect(pkg.skipped).toEqual(expect.arrayContaining([
+      { kind: 'skill', name: 'local:bundle-dup', conflictsWith: { kind: 'skill', source: 'bundle' } },
+      { kind: 'skill', name: 'local:off-skill', conflictsWith: { kind: 'disabled' } },
+    ]));
+    const forsionPlugin = pkg.skipped.find((x: any) => x.name === 'local:forsion-plugin');
+    expect(forsionPlugin?.conflictsWith.kind).toBe('skill'); // 内置(或它在用户目录的镜像)
+    const { listSkillCatalog } = await import('../skills/catalog.js');
+    const rows = (await listSkillCatalog()).filter((r) => r.path.includes('my-addon'));
+    const st = Object.fromEntries(rows.map((r) => [r.slug, r.availability]));
+    expect(st).toEqual({ 'addon-own': 'available', 'bundle-dup': 'shadowed', 'forsion-plugin': 'shadowed', 'off-skill': 'disabled' });
+    await h.boot.setAddonNominationLive([]);
+    expect((await listSkillCatalog()).filter((r) => r.path.includes('my-addon'))).toEqual([]);
+  });
+});

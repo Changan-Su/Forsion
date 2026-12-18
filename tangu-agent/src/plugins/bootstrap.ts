@@ -34,7 +34,7 @@ import path from 'node:path';
  *   - 工具 provider 记归属(providerOwner):停用只撤自己名下的。
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { registerToolProvider, unregisterToolProvider, listToolProviders } from '../tools/toolRegistry.js';
+import { registerToolProvider, unregisterToolProvider, listToolProviders, addonToolReport, type AddonToolConflict, type ToolAddonAttribution } from '../tools/toolRegistry.js';
 import { engineAgentSettings } from './agentSettings.js';
 import { registerPlugin, getPluginMeta, pluginsNeedingRestart, setPluginDormant, unregisterPlugin } from './registry.js';
 import * as pluginStore from './settingsStore.js';
@@ -56,7 +56,7 @@ import {
 import { appendActivityLine } from '../services/userActivity.js';
 import { addonNominationSupport, addonPackagesWithEngineHalf, bundleEffectiveId, inspectNominatedAddons, nominatedAddonFolders, seedBundleAgents, setNominatedAddons, type AddonIgnoredReason, type AddonUnsupportedReason } from './bundles.js';
 import { createOfficialCloud, inspectOfficialEnginePlugin, officialBundleId } from './official.js';
-import { attachPluginMcp, sanitizePluginMcpServers } from '../mcp/pluginServers.js';
+import { attachPluginMcp, pluginMcpNameHolder, sanitizePluginMcpServers } from '../mcp/pluginServers.js';
 import { attachPluginHooks } from '../hooks/pluginHooks.js';
 import type {
   PluginCommand,
@@ -113,7 +113,14 @@ interface Instance {
   billingAdapters: Map<string, (o: any) => BillingServices>;
   /** manifest 的 mcpServers / hooks 已登记(见 attachManifestExtras)。 */
   extrasAttached?: boolean;
+  /** 拓展实例的 MCP:此刻加进 manager 的名字、因撞名没加的、撤销函数(每轮收敛重核,见 attachAddonExtras)。 */
+  addonMcp?: { declared: string[]; names: string[]; skipped: Array<{ name: string; conflictsWith: AddonMcpConflict }>; off?: () => void };
+  /** 拓展实例里因 id 已被别人占了而没登记的 meta(registerPlugin)。 */
+  addonMetaSkipped?: string[];
 }
+
+/** 拓展的 MCP server 为什么没加:用户 mcp.json 里有、某个普通插件声明了 / 占着、排在前面的拓展占了,或拿不准(MCP 没装配 / 还没就绪)。 */
+export type AddonMcpConflict = { kind: 'user' } | { kind: 'plugin'; plugin: string } | { kind: 'addon'; package: string } | { kind: 'unknown' };
 
 function newInstance(metaIds: Set<string> = new Set()): Instance {
   return {
@@ -137,11 +144,18 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
   const toolAliases = new Map<string, string>();
   const metaAliases = new Map<string, string>();
   const namespace = (raw: string) => d.packageId ? `${id}:${raw}` : raw;
-  const scopedProvider = (provider: import('../tools/toolRegistry.js').ToolProvider): import('../tools/toolRegistry.js').ToolProvider => !d.packageId ? provider : ({ ...provider, id: namespace(provider.id), tools: (...args) => provider.tools(...args).map(tool => {
+  // 拓展的归属标(宿主打,插件自己写的一律盖掉)。有它的 provider 只在工具名没人占时登记(toolRegistry addonToolPlan)。
+  const addonTag: ToolAddonAttribution | undefined = d.addon ? { package: d.addon.folder, id: d.addon.id, extends: [...d.addon.extends] } : undefined;
+  const marketScoped = (provider: import('../tools/toolRegistry.js').ToolProvider): import('../tools/toolRegistry.js').ToolProvider => !d.packageId ? provider : ({ ...provider, id: namespace(provider.id), tools: (...args) => provider.tools(...args).map(tool => {
     const name = `market_${tool.name.slice(0, 16)}_${createHash('sha256').update(id + ':' + tool.name).digest('hex').slice(0, 32)}`;
     toolAliases.set(tool.name, name);
     return { ...tool, name, definition: { ...tool.definition, function: { ...tool.definition.function, name } } };
   }) });
+  // 拓展的 provider id 加前缀:注册表同 id 整槽替换,不加的话拓展报一个和别人一样的 provider id 就把人家的工具整组换掉了。
+  const scopedProvider = (provider: import('../tools/toolRegistry.js').ToolProvider): import('../tools/toolRegistry.js').ToolProvider => {
+    const p = marketScoped(provider);
+    return addonTag ? { ...p, id: `addon:${addonTag.package}:${p.id}` } : p;
+  };
   const ownedToolNames = () => listToolProviders().filter(p => providerOwner.get(p.id) === id).flatMap(p => p.tools().map(t => t.name));
   const translateTool = (name: string) => { ownedToolNames(); return toolAliases.get(name) || name; };
   const runs = createPluginRuns(id, () => !inst.disposed, off => inst.runtimeDisposers.push(off), ownedToolNames);
@@ -160,7 +174,7 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
       p = scopedProvider(p);
       inst.providerIds.add(p.id);
       providerOwner.set(p.id, id);
-      registerToolProvider({ ...p, origin: 'plugin', official, ownerPlugin: id }); // 全局注册表,append 在核心 builtin 之后;打 plugin 标(chat 正向面只认核心 provider)
+      registerToolProvider({ ...p, origin: 'plugin', official, ownerPlugin: id, addon: addonTag }); // 全局注册表,append 在核心 builtin 之后;打 plugin 标(chat 正向面只认核心 provider)
     },
     registerSkillProvider: (provider) => {
       if (!live('技能')) return;
@@ -191,7 +205,13 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
         meta = { ...meta, id: metaAliases.get(meta.id)!, ...(meta.toolProvider ? { toolProvider: scopedProvider(meta.toolProvider) } : {}) };
       }
       // official 只认宿主的判定:插件自己在 provider 上写的值一律盖掉(registry.registerPlugin 展开 toolProvider 时保留它)。
-      if (meta.toolProvider) meta = { ...meta, toolProvider: { ...meta.toolProvider, official, ownerPlugin: id } };
+      if (meta.toolProvider) meta = { ...meta, toolProvider: { ...(addonTag ? scopedProvider(meta.toolProvider) : meta.toolProvider), official, ownerPlugin: id, addon: addonTag } };
+      // 拓展不许顶替别人的 meta(设置页条目、开关、提示词段):这个 id 已经登记着、又不是本条目登记过的 → 不登记,回报里写明。
+      if (addonTag && getPluginMeta(meta.id) && !inst.metaIds.has(meta.id)) {
+        (inst.addonMetaSkipped ??= []).push(meta.id);
+        console.warn(`[tangu] 拓展 ${addonTag.package} 的引擎插件 ${id} 登记的 meta "${meta.id}" 已被占用,不登记`);
+        return;
+      }
       inst.metaIds.add(meta.id);
       if (meta.toolProvider) { // registry 顺带注册的 provider 也进台账
         inst.providerIds.add(meta.toolProvider.id);
@@ -608,6 +628,7 @@ async function reconcile(): Promise<void> {
  */
 function attachManifestExtras(): void {
   for (const e of entries.values()) {
+    if (e.d.addon) continue; // 拓展的放到最后单独过(attachAddonExtras)
     const inst = e.inst;
     if (!inst?.activated || inst.disposed || inst.extrasAttached) continue;
     inst.extrasAttached = true;
@@ -616,6 +637,61 @@ function attachManifestExtras(): void {
       attachPluginMcp(id, String(name || id), e.d.dir, mcpServers),
       attachPluginHooks(id, String(name || id), e.d.dir, hooks),
     ]) if (off) inst.runtimeDisposers.push(off);
+  }
+  attachAddonExtras();
+}
+
+/** manifest 里声明的 MCP server 名(消毒后)。 */
+function declaredMcpNames(e: Entry): string[] {
+  return e.d.manifest.mcpServers === undefined ? [] : Object.keys(sanitizePluginMcpServers(e.d.manifest.mcpServers, e.d.manifest.id, e.d.dir));
+}
+
+/**
+ * 拓展实例的 manifest 声明部分。hooks 和普通插件一样挂(只能看不能拦,pluginHooks 的白名单不动)。MCP 每轮收敛都重核:
+ * server 名只在没人占时才加 —— 用户 mcp.json 的、任何普通插件 manifest 里声明的(在不在跑都算)、manager 里别人占着的、
+ * 排在前面的拓展(按包目录名)的,一律让;后来的普通插件带来同名的,下一轮就把拓展那个摘掉。
+ * ⚠️ manager 的名字归属是进程级的(见 mcp/manager.ts nameOwner:旧 run 的快照与会话里攒下的「总允许」按名字认),
+ * 拓展先占过的名字摘掉后也不让给后来者,那个普通插件的 server 要等引擎重启才起来。
+ */
+function attachAddonExtras(): void {
+  const addons = [...entries.values()].filter((e) => e.d.addon);
+  if (!addons.length) return;
+  const pluginNames = new Map<string, string>();
+  for (const e of entries.values()) if (!e.d.addon) for (const n of declaredMcpNames(e)) if (!pluginNames.has(n)) pluginNames.set(n, e.d.manifest.id);
+  const claimed = new Map<string, string>();
+  const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  addons.sort((a, b) => cmp(a.d.addon!.folder, b.d.addon!.folder) || cmp(a.d.manifest.id, b.d.manifest.id));
+  for (const e of addons) {
+    const inst = e.inst;
+    if (!inst?.activated || inst.disposed) continue;
+    const { id, name, mcpServers, hooks } = e.d.manifest;
+    if (!inst.extrasAttached) {
+      inst.extrasAttached = true;
+      const offHooks = attachPluginHooks(id, String(name || id), e.d.dir, hooks);
+      if (offHooks) inst.runtimeDisposers.push(offHooks);
+      const mcp: NonNullable<Instance['addonMcp']> = { declared: declaredMcpNames(e), names: [], skipped: [] };
+      inst.addonMcp = mcp;
+      inst.runtimeDisposers.push(() => { mcp.off?.(); mcp.off = undefined; mcp.names = []; });
+    }
+    const mcp = inst.addonMcp!;
+    const want: string[] = [];
+    const skipped: Array<{ name: string; conflictsWith: AddonMcpConflict }> = [];
+    for (const n of mcp.declared) {
+      const holder = pluginNames.has(n) || claimed.has(n) ? undefined : pluginMcpNameHolder(n);
+      const c: AddonMcpConflict | undefined = pluginNames.has(n) ? { kind: 'plugin', plugin: pluginNames.get(n)! }
+        : claimed.has(n) ? { kind: 'addon', package: claimed.get(n)! }
+        : holder === null ? { kind: 'unknown' }
+        : holder === '' ? { kind: 'user' }
+        : holder !== undefined && holder !== id ? { kind: 'plugin', plugin: holder }
+        : undefined;
+      if (c) skipped.push({ name: n, conflictsWith: c });
+      else { want.push(n); claimed.set(n, e.d.addon!.folder); }
+    }
+    mcp.skipped = skipped;
+    if (want.length === mcp.names.length && want.every((n, i) => n === mcp.names[i])) continue;
+    mcp.off?.(); // 先整组撤(同步移出 manager,stdio 子进程后台关),再按这一轮的名单加回(同一插件同名照样认领回来)
+    mcp.off = want.length ? attachPluginMcp(id, String(name || id), e.d.dir, mcpServers, want) : undefined;
+    mcp.names = mcp.off ? want : [];
   }
 }
 
@@ -647,7 +723,10 @@ function mountRoutes(id: string, inst: Instance): void {
  */
 function dispatcher(key: keyof PluginRouters) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const subs = [...entries.keys()].sort().map((id) => entries.get(id)?.inst?.routers?.[key]).filter((r): r is Router => !!r);
+    // 拓展的路由排在所有普通插件之后:同一路径永远是普通插件先接(没有拓展时与以前逐字相同)
+    const ids = [...entries.keys()].sort();
+    const subs = [...ids.filter((id) => !entries.get(id)?.d.addon), ...ids.filter((id) => entries.get(id)?.d.addon)]
+      .map((id) => entries.get(id)?.inst?.routers?.[key]).filter((r): r is Router => !!r);
     let i = 0;
     const step = (err?: unknown): void => {
       if (err) return next(err);
@@ -715,7 +794,7 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
     let needsRestart = false;
     for (const [id, e] of entries) {
       const d = found.get(id);
-      if (!d) {
+      if (!d || addonOwnerChanged(e.d, d)) { // 拓展的引擎插件让位给后来的同 id 普通插件(或反过来):旧的走、新的当新装
         e.leaving = true;
         removedIds.push(id);
       } else if (d.fingerprint === e.d.fingerprint) {
@@ -796,10 +875,12 @@ export function setAddonNominationLive(folders: unknown): Promise<{ ok: true; re
 async function syncAddonEntries(): Promise<void> {
   const found = new Map(discoverWithAddons().map((d) => [d.manifest.id, d]));
   const leaving: Entry[] = [];
+  const displaced = new Set<string>(); // 拓展占着的 id 磁盘上已经有了普通插件:拓展走,普通插件这一轮就接上
   for (const e of entries.values()) {
     if (!e.d.addon) continue;
     const d = found.get(e.d.manifest.id);
     if (d && !addonOwnerChanged(e.d, d)) continue; // 还在名单里(代码变了的换代归 rescan)
+    if (d && !d.addon) displaced.add(e.d.manifest.id);
     e.leaving = true;
     leaving.push(e);
   }
@@ -810,7 +891,7 @@ async function syncAddonEntries(): Promise<void> {
   }
   const fresh = new Set<string>();
   for (const [id, d] of found) {
-    if (!d.addon || entries.has(id)) continue;
+    if ((!d.addon && !displaced.has(id)) || entries.has(id)) continue;
     const e = newEntry(d);
     entries.set(id, e);
     if (!unparkAddon(e) && (resolutionChanged(d) || (importedUrls.has(d.entryUrl) && (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS)))) {
@@ -830,8 +911,11 @@ async function syncAddonEntries(): Promise<void> {
 /** 回报里拓展的一个引擎插件。 */
 export interface AddonEnginePluginReport { id: string; state: 'active' | 'failed' | 'pending' | 'inactive' | 'conflict'; needsRestart: boolean; lastError?: string; heldBy?: { kind: 'addon' | 'bundle' | 'plugin'; name?: string } }
 export type AddonSkipped =
+  | { kind: 'tool'; name: string; conflictsWith: AddonToolConflict }
   | { kind: 'skill'; name: string; conflictsWith: import('../skills/localSkills.js').AddonSkillConflict }
-  | { kind: 'plugin'; name: string; conflictsWith: { kind: 'addon' | 'bundle' | 'plugin'; name?: string } };
+  | { kind: 'mcp'; name: string; conflictsWith: AddonMcpConflict }
+  | { kind: 'plugin'; name: string; conflictsWith: { kind: 'addon' | 'bundle' | 'plugin'; name?: string } }
+  | { kind: 'meta'; name: string };
 export interface AddonPackageReport {
   folder: string; id: string | null; extends: string[]; nominated: boolean;
   has: { tanguPlugins: boolean; skills: boolean; agents: boolean };
@@ -863,6 +947,7 @@ export async function addonReport(): Promise<AddonReport> {
   const nominatedOk = new Set(inspected.flatMap((x) => (x.ok ? [x.pkg.folder] : [])));
   const { addonSkillOutcomes } = await import('../skills/localSkills.js'); // 动态 import:bootstrap 不静态牵 localSkills(模块环纪律同 bundles)
   const skillOutcomes = await addonSkillOutcomes();
+  const toolRows = addonToolReport();
   const packages = new Map<string, AddonPackageReport>();
   const ensure = (pkg: { folder: string; id: string | null; extends: string[] }, has?: AddonPackageReport['has']): AddonPackageReport => {
     let r = packages.get(pkg.folder);
@@ -883,9 +968,10 @@ export async function addonReport(): Promise<AddonReport> {
     const needsRestart = pluginsNeedingRestart.has(e.d.manifest.id) || !!e.restartBlocked;
     r.enginePlugins.push({ id: e.d.manifest.id, state: loaded ? 'active' : e.failed ? 'failed' : inst || e.busy ? 'pending' : 'inactive', needsRestart, ...(e.lastError ? { lastError: e.lastError } : {}) });
     if (needsRestart) r.needsRestart = true;
-    if (loaded) {
-      r.tools.push(...(pluginStatus(e.d.manifest.id).tools ?? []));
-      if (inst.extrasAttached && e.d.manifest.mcpServers !== undefined) r.mcpServers.push(...Object.keys(sanitizePluginMcpServers(e.d.manifest.mcpServers, e.d.manifest.id, e.d.dir)));
+    for (const mid of inst?.addonMetaSkipped ?? []) r.skipped.push({ kind: 'meta', name: mid });
+    if (loaded && inst.addonMcp) {
+      r.mcpServers.push(...inst.addonMcp.names);
+      for (const s of inst.addonMcp.skipped) r.skipped.push({ kind: 'mcp', name: s.name, conflictsWith: s.conflictsWith });
     }
   }
   for (const skip of lastAddonPluginSkips) {
@@ -894,6 +980,12 @@ export async function addonReport(): Promise<AddonReport> {
     const holder = holderOf(entries.get(skip.pluginId)?.d);
     r.enginePlugins.push({ id: skip.pluginId, state: 'conflict', needsRestart: false, heldBy: holder });
     r.skipped.push({ kind: 'plugin', name: skip.pluginId, conflictsWith: holder });
+  }
+  for (const row of toolRows) {
+    const r = packages.get(row.addon.package);
+    if (!r) continue;
+    r.tools.push(...row.tools);
+    for (const s of row.skipped) r.skipped.push({ kind: 'tool', name: s.name, conflictsWith: s.conflictsWith });
   }
   for (const o of skillOutcomes) {
     const r = packages.get(o.package);

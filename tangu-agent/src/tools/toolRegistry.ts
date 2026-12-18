@@ -86,7 +86,20 @@ export interface ToolProvider {
   official?: boolean;
   /** 宿主打的标:注册这个 provider 的插件 id(plugins/bootstrap 现填)。分身只给注册它那个通道的插件的工具(services/accessDomain)。 */
   ownerPlugin?: string;
+  /** 宿主打的标(plugins/bootstrap 现填,插件自己写的值一律被覆盖):这个 provider 来自被宿主点名的拓展包。
+   *  有它的 provider 的工具只在名字没人占时才登记(见 providerTools / addonToolPlan):永远是拓展让。 */
+  addon?: ToolAddonAttribution;
 }
+
+/** 拓展工具的归属:哪个拓展包(共享域 plugins/ 下的目录名、生效插件 id)、叠在哪几个原插件上(manifest extends 的 id)。 */
+export interface ToolAddonAttribution { package: string; id: string | null; extends: string[] }
+
+/** 拓展的工具为什么没登记:和核心工具 / 某个插件的工具 / 排在前面的拓展的工具同名,或用了保留的名字(旧工具别名、mcp__ 前缀)。 */
+export type AddonToolConflict =
+  | { kind: 'core' }
+  | { kind: 'plugin'; plugin?: string }
+  | { kind: 'addon'; package: string }
+  | { kind: 'reserved' };
 
 // 各 preset 的情境 deferred 集合住 core/presetTable.ts(单源);这里 re-export 保持既有 import 路径。
 export { CODING_PRESET_DEFERRED } from '../core/presetTable.js';
@@ -300,8 +313,71 @@ const isGatedTool = (t: ToolDef): boolean => !!t.isEnabledFor || t.clientCapabil
 const providers: ToolProvider[] = [];
 const providerIndex = new Map<string, number>();
 
-/** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately. */
+/** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately.
+ *  拓展的 provider(host 打了 addon 标、在注册表里)只交出名字没人占的那几件:登记面、审批声明、自动化、审批卡文案……
+ *  所有按名字找工具的读者都经这里,所以撞名的那件在哪儿都不存在,而不是只在 resolveTools 里看不见。 */
 function providerTools(p: ToolProvider): ToolDef[] {
+  const raw = rawProviderTools(p);
+  if (!p.addon || providers[providerIndex.get(p.id) ?? -1] !== p) return raw;
+  const kept = addonToolPlan().kept.get(p.id);
+  return kept ? raw.filter((t) => kept.has(t.name)) : [];
+}
+
+interface AddonToolPlan {
+  kept: Map<string, Set<string>>;
+  skipped: Map<string, Array<{ name: string; conflictsWith: AddonToolConflict }>>;
+}
+let addonPlanMemo: AddonToolPlan | null = null;
+
+/**
+ * 拓展工具的去留,每次现算(工具清单可以是动态的;同一段同步调用里只算一次)。规则:
+ *   ① 核心 provider 与普通插件 provider 的工具名全算「已占」,旧工具别名(TOOL_NAME_ALIASES)也算;
+ *   ② 拓展的工具名以 mcp__ 开头的不收(会挡住同名的 MCP 工具,见 visibleMcpTools 的 taken);
+ *   ③ 拓展之间按拓展包目录名排、同包按 provider id 排,先到先得。
+ * 不看谁先注册:普通插件后装、后升级带来同名工具,下一次读就轮到拓展那件让出来。
+ */
+function addonToolPlan(): AddonToolPlan {
+  if (addonPlanMemo) return addonPlanMemo;
+  const plan: AddonToolPlan = { kept: new Map(), skipped: new Map() };
+  const taken = new Map<string, AddonToolConflict>();
+  for (const alias of Object.keys(TOOL_NAME_ALIASES)) taken.set(alias, { kind: 'reserved' });
+  for (const p of providers) {
+    if (p.addon) continue;
+    for (const t of rawProviderTools(p)) {
+      const prev = taken.get(t.name);
+      if (!prev || prev.kind === 'reserved') taken.set(t.name, p.origin === 'plugin' ? { kind: 'plugin', ...(p.ownerPlugin ? { plugin: p.ownerPlugin } : {}) } : { kind: 'core' });
+    }
+  }
+  const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const addons = providers.filter((p) => p.addon).sort((a, b) => cmp(a.addon!.package, b.addon!.package) || cmp(a.id, b.id));
+  for (const p of addons) {
+    const kept = new Set<string>();
+    const skipped: Array<{ name: string; conflictsWith: AddonToolConflict }> = [];
+    for (const name of new Set(rawProviderTools(p).map((t) => t.name))) {
+      const c: AddonToolConflict | undefined = name.startsWith('mcp__') ? { kind: 'reserved' } : taken.get(name);
+      if (c) skipped.push({ name, conflictsWith: c });
+      else kept.add(name);
+    }
+    for (const name of kept) taken.set(name, { kind: 'addon', package: p.addon!.package });
+    plan.kept.set(p.id, kept);
+    plan.skipped.set(p.id, skipped);
+  }
+  addonPlanMemo = plan;
+  queueMicrotask(() => { addonPlanMemo = null; });
+  return plan;
+}
+
+/** 回报用:每个拓展 provider 登记上的工具名与因撞名没登记的。没有拓展 provider → []。 */
+export function addonToolReport(): Array<{ providerId: string; ownerPlugin?: string; addon: ToolAddonAttribution; tools: string[]; skipped: Array<{ name: string; conflictsWith: AddonToolConflict }> }> {
+  if (!providers.some((p) => p.addon)) return [];
+  const plan = addonToolPlan();
+  return providers.filter((p) => p.addon).map((p) => ({
+    providerId: p.id, ...(p.ownerPlugin ? { ownerPlugin: p.ownerPlugin } : {}), addon: p.addon!,
+    tools: [...(plan.kept.get(p.id) ?? [])], skipped: plan.skipped.get(p.id) ?? [],
+  }));
+}
+
+function rawProviderTools(p: ToolProvider): ToolDef[] {
   const source = `${p.origin || 'provider'}:${p.id}`;
   let raw: ReturnType<ToolProvider['tools']>;
   try {
@@ -370,6 +446,7 @@ const LOADOUT_GATED = new Set(['read_computer_history', 'manage_human', 'manage_
 
 /** 注册一个 provider。同 id 幂等覆盖(保持原位置,热加载安全)。 */
 export function registerToolProvider(p: ToolProvider): void {
+  addonPlanMemo = null;
   const i = providerIndex.get(p.id);
   if (i !== undefined) {
     providers[i] = p;
@@ -384,6 +461,7 @@ export function registerToolProvider(p: ToolProvider): void {
  * (= 工具喂给 LLM 的顺序)一个字节都不动;同 id 再注册时复用原槽位 → 停用→启用回到原位,不跑到队尾。
  */
 export function unregisterToolProvider(id: string): boolean {
+  addonPlanMemo = null;
   const i = providerIndex.get(id);
   if (i === undefined) return false;
   providers[i] = { id, tools: () => [], origin: providers[i].origin };
@@ -405,7 +483,7 @@ export function listToolProviders(): ToolProvider[] {
  * 后者已被 ① 滤掉,故 host 工具按注册序追加在末尾,对齐原「HOST_TOOLS 末尾叠加」行为)。
  */
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
-export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean }
+export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean; addon?: ToolAddonAttribution }
 
 export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
   sources?: Map<string, ToolProvider>): Map<string, ToolDef> {
@@ -494,7 +572,7 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     out.set(t.name, t);
     sources?.set(t.name, provider);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
-    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin }); else owners.delete(t.name); }
+    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin, ...(isBuiltin && provider.addon ? { addon: provider.addon } : {}) }); else owners.delete(t.name); }
   };
   for (const p of providers) for (const t of providerTools(p)) add(t, true, p);
   for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p);
