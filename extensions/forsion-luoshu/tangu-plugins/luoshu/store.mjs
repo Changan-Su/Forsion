@@ -770,6 +770,7 @@ export function createStore(home) {
     const s = await readState(a.root);
     const { field, value, target } = input;
     const reaction = ['liked', 'following'].includes(field) && s[field].includes(target) !== value;
+    let changed;
     if (field === 'subscription' || field === 'mute') {
       check(a.key === human && id(target) && typeof value === 'boolean');
       const post = await find(target);
@@ -798,7 +799,24 @@ export function createStore(home) {
     } else if (field === 'seen') {
       check(a.key === human && Array.isArray(value) && value.length <= 200 && value.every(id));
       const current = new Set(inbox(await catalogue(), a.uid, s, Infinity).map((e) => e.id));
-      s.seen = [...new Set([...value.filter((k) => current.has(k)), ...(s.seen || [])])].slice(0, 2000);
+      const prior = new Set(s.seen || []);
+      // Report only receipts this write added, so an undo never removes an
+      // independent earlier read.
+      changed = [...new Set(value.filter((k) => current.has(k) && !prior.has(k)))];
+      let next = [...new Set([...value.filter((k) => current.has(k)), ...(s.seen || [])])];
+      // Over the cap, drop receipts of events no longer in the inbox first.
+      if (next.length > 2000) {
+        let excess = next.length - 2000;
+        next = next.reverse().filter((k) => current.has(k) || excess-- <= 0).reverse().slice(0, 2000);
+      }
+      s.seen = next;
+    } else if (field === 'unseen') {
+      // Undo of a desktop batch read. Remove exactly the given receipts of the
+      // local human. Agent receipts and delivered IDs live in their own state.
+      check(a.key === human && Array.isArray(value) && value.length <= 200 && value.every(id));
+      const drop = new Set(value);
+      changed = (s.seen || []).filter((k) => drop.has(k));
+      s.seen = (s.seen || []).filter((k) => !drop.has(k));
     } else if (field === 'hideWelcome') {
       check(a.key === human && typeof value === 'boolean');
       s.hideWelcome = value;
@@ -862,7 +880,7 @@ export function createStore(home) {
       if (value) events.unshift({ id: randomUUID(), kind: field, target, at: new Date().toISOString() });
       s.reactions = events.slice(0, 500);
     }
-    const result = { ok: true };
+    const result = { ok: true, ...(changed ? { changed } : {}) };
     if (a.key === human) {
       if (field === 'liked') {
         const prior = (await catalogue()).counts.get(target) || 0;
@@ -1572,6 +1590,9 @@ export function createStore(home) {
     if (input.op === 'upload') return upload(a, input);
     if (input.op === 'publish') return publish(a, input);
     if (input.op === 'state') {
+      // A desktop receipt write names the identity it planned for. Check it
+      // inside the writer queue, so a replaced local profile is never written.
+      check(input.expect === undefined || input.expect === a.uid, 'changed');
       const result = await action(a, input);
       return { ...result, previous, version, viewer: a.uid };
     }
