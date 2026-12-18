@@ -3,7 +3,7 @@
  *       复现用的是 W-16 原址:协作说明接口少了 content → HumanCollaborationPanel 的 `doc?.content.trim()` 抛错。
  *  5.11 分段控件一种选中态、一种圆角:侧栏胶囊 / LCL 看法胶囊 / Agent 标签条的轨道与滑块圆角相同;暗色下滑块比轨道亮;选中字 = --text。
  *  5.12 Agents 搜索框 32px 胶囊。
- *  5.13 模式菜单每行图标与文字同一列;英文审批分组标题一行「Approval」、「Turn on team mode…」;非本机会话药丸写「普通模式」;
+ *  5.13 模式菜单每行图标与文字同一列;英文一级没有小标题、「Approval ›」行与「Team mode…」;非本机会话药丸写「任务」(B2);
  *       上下文浮层不越出输入卡。
  *  5.14 命令面板:没图标的行留空位,所有行文字同一列;同按一对写「⌘⌘」带悬停说明;页脚「Esc」。
  *  前置:npm run build(出 out/)。用法:node scripts/r5-views.check.cjs —— 截图落在最后打印的临时目录(亮 / 暗 / 英文)。 */
@@ -142,12 +142,12 @@ async function run() {
     const openSession = async (title) => { await win.locator('.t2s-srow, .t2o-row').filter({ hasText: title }).first().click(); await win.waitForTimeout(1200) }
     await openSession('R5 sandbox chat')
     const plainPill = (await win.locator('.mode-pill-btn .t2c-pill-label').first().textContent()) || ''
-    check('5.13 非本机会话的模式药丸写「普通模式」(同菜单里那一项)', plainPill === '普通模式', plainPill)
+    check('5.13 非本机会话的模式药丸写「任务」(同菜单里那一项)', plainPill === '任务', plainPill)
     await openSession('R5 host chat')
     const modeMenu = async () => {
       await win.locator('.mode-pill-btn').first().click(); await win.locator('.composer-menu--mode').waitFor(); await win.waitForTimeout(250)
       return win.evaluate(() => {
-        // 行首带图标的行(普通模式右侧那枚「当前 Agent ›」是二级入口,不是一行)
+        // 行首带图标的行(「任务」右侧那枚「当前 Agent ›」是二级入口,不是一行)
         const rows = [...document.querySelectorAll('.composer-menu--mode button.menu-item')].filter((b) => b.offsetParent && !b.closest('.cm-sub') && b.firstElementChild?.tagName === 'svg')
         const col = (b) => { const ic = b.querySelector('svg'); const tx = b.querySelector('.grow, span'); return { ic: ic ? Math.round(ic.getBoundingClientRect().left) : null, icw: ic ? Math.round(ic.getBoundingClientRect().width) : null, tx: tx ? Math.round(tx.getBoundingClientRect().left) : null } }
         const sections = [...document.querySelectorAll('.composer-menu--mode .menu-section')].map((s) => ({ text: s.textContent, h: s.getBoundingClientRect().height }))
@@ -158,7 +158,7 @@ async function run() {
     await win.mouse.move(700, 300); await shot('5.11-tangu-light'); await setDark(true); await win.mouse.move(700, 300); await shot('5.11-tangu-dark'); await setDark(false)
     const zh = await modeMenu()
     const uniq = (k) => [...new Set(zh.cols.map((c) => c[k]))]
-    check('5.13 模式菜单每行图标同一列、同尺寸、文字同一列', zh.cols.length >= 7 && uniq('ic').length === 1 && uniq('icw').length === 1 && uniq('tx').length === 1, JSON.stringify(zh.cols))
+    check('5.13 模式菜单每行图标同一列、同尺寸、文字同一列', zh.cols.length >= 5 && uniq('ic').length === 1 && uniq('icw').length === 1 && uniq('tx').length === 1, JSON.stringify(zh.cols))
     await shot('5.13-mode-menu-light')
     await win.keyboard.press('Escape'); await win.mouse.click(700, 300); await win.waitForTimeout(200)
     const ctx = async () => {
@@ -184,9 +184,8 @@ async function run() {
     await reloadInto('tangu', 'en')
     await openSession('R5 host chat')
     const en = await modeMenu()
-    const approvalHead = en.sections.find((s) => /Approval/.test(s.text))
-    check('5.13 英文审批分组标题是一行「Approval」', approvalHead?.text === 'Approval', JSON.stringify(en.sections))
-    check('5.13 英文「Turn on team mode…」', en.labels.some((l) => l === 'Turn on team mode…'), JSON.stringify(en.labels))
+    check('5.13 英文一级没有小标题,有「Approval ›」行(B2)', en.sections.length === 0 && en.labels.some((l) => l.startsWith('Approval')), JSON.stringify({ sections: en.sections, labels: en.labels }))
+    check('5.13 英文「Team mode…」', en.labels.some((l) => l === 'Team mode…'), JSON.stringify(en.labels))
     await shot('5.13-mode-menu-en')
     await win.keyboard.press('Escape'); await win.mouse.click(700, 300); await win.waitForTimeout(200)
     const ctxEn = await ctx()

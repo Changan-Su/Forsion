@@ -137,7 +137,7 @@ describe('各选择器表面不出现 pr- 哈希', () => {
     await click([...document.querySelectorAll('button')].find((b) => b.textContent?.includes('新建临时 Agent')))
     expect([...document.querySelectorAll('select option')].some((o) => (o as HTMLOptionElement).value === NAMED)).toBe(false)
     const trigger = document.querySelector('.model-select-btn')
-    expect(trigger?.textContent).toBe('（用会话模型）')
+    expect(trigger?.textContent).toBe('跟随会话模型')
     await click(trigger)
     // 群聊设置自带 z-index 1000 的遮罩,菜单要挂进它里面(不然 --z-menu 的菜单开在遮罩后面点不到)
     expect(document.querySelector('[data-menu-host] .model-select-menu')).not.toBeNull()

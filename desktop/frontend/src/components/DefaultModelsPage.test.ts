@@ -81,3 +81,38 @@ it('requires explicit consent and uses the latest sharing version when disabling
     expect(cloudFetch).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'DELETE', path: '/settings/model-preferences?generation=' + generation }))
   } finally { await act(async () => root.unmount()) }
 })
+
+// #1432 评审遗留:朗读 / 补全槽不再给目录外的已选值补假候选 —— 补了就永远「找得到」,下架状态出不来,pr- 哈希还会原样当名字
+it('a TTS / FIM choice gone from the catalog shows as retired without the route ID, and stays clearable', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setLocaleGlobal('zh')
+  const gone = `pr-${'d'.repeat(32)}`
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  const stored = { ttsModelUnset: false, realtimeModelUnset: false, ttsModelId: gone, realtimeModelId: '', fimModelId: gone }
+  const setConfig = vi.fn(async () => stored)
+  Object.assign(window, { tangu: { setConfig, asrLocalStatus: async () => ({ ready: false }) } })
+  const props = {
+    chatModelId: '', imageModelId: '', realtimeSignedIn: true, stored, providers: [], subscriptionIds: [],
+    onStored: vi.fn(), onChat: vi.fn(), onImage: vi.fn(), onOpen: vi.fn(), onRefresh: vi.fn(), loading: false,
+    models: {
+      models: [{ id: 'chat', name: 'Talk', source: 'forsion' }], defaultModelId: 'chat', directProviders: [],
+      ttsModels: [{ id: 'reader', name: 'Reader' }], fimModels: [], forsion: { status: 'ok', detail: null },
+    },
+  } as unknown as ComponentProps<typeof DefaultModelsPage>
+  const btn = (title: string) => el.querySelector<HTMLButtonElement>(`button[aria-label="${title}"]`)!
+  try {
+    await act(async () => root.render(createElement(DefaultModelsPage, props)))
+    for (const label of ['朗读', '补全']) {
+      expect(btn(label).textContent).toContain('已下架的模型')
+      expect(btn(label).classList.contains('is-retired')).toBe(true)
+      expect(btn(label).disabled).toBe(false) // 补全目录是空的,但选过的还在:要能清掉
+    }
+    expect(el.textContent).not.toMatch(/pr-d{32}/)
+    // 云端没拉到时不报下架
+    props.models!.forsion = { status: 'error', detail: 'offline' }
+    await act(async () => root.render(createElement(DefaultModelsPage, props)))
+    expect(btn('朗读').textContent).toContain('未知模型')
+    expect(btn('朗读').classList.contains('is-retired')).toBe(false)
+  } finally { await act(async () => root.unmount()) }
+})
