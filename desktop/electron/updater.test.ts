@@ -37,6 +37,9 @@ const updater = vi.hoisted(() => ({
   ymlFetches: [] as string[],
   /** config.json 读不出来(不是没有这个文件) */
   configBroken: false,
+  /** 设了就让钉源前删旧 blockmap 那一步等它放行;blockmapCalls = 走到那一步几次 */
+  blockmapGate: null as Promise<void> | null,
+  blockmapCalls: 0,
 }))
 const emitNative = (name: string, ...args: any[]) => { for (const cb of [...(updater.native.get(name) ?? [])]) cb(...args) }
 vi.mock('electron', () => ({
@@ -51,10 +54,18 @@ vi.mock('electron', () => ({
   },
 }))
 vi.mock('./macSelfUpdate', () => ({ probeMacSelfInstall: async () => updater.macSelf }))
-vi.mock('./differentialCache', async importOriginal => ({
-  ...await importOriginal<typeof import('./differentialCache')>(),
-  differentialBaseExists: async () => updater.diffBase,
-}))
+vi.mock('./differentialCache', async importOriginal => {
+  const real = await importOriginal<typeof import('./differentialCache')>()
+  return {
+    ...real,
+    differentialBaseExists: async () => updater.diffBase,
+    dropStaleBlockmapFor: async (...args: Parameters<typeof real.dropStaleBlockmapFor>) => {
+      updater.blockmapCalls++
+      if (updater.blockmapGate) await updater.blockmapGate
+      return real.dropStaleBlockmapFor(...args)
+    },
+  }
+})
 vi.mock('./differentialEstimate', () => ({ estimateDifferentialDownload: async () => { updater.estimates++; return updater.estimate } }))
 vi.mock('electron-updater', () => ({ default: { autoUpdater: {
   set disableDifferentialDownload(v: boolean) { updater.noDiff.push(v) },
@@ -103,6 +114,7 @@ beforeEach(() => {
   updater.squirrel = 'update-downloaded'; updater.opened.length = 0; updater.checkFails = false; updater.relaunched = 0; updater.sourcePref = 'auto'
   updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0; updater.diffBase = true
   updater.yml.clear(); updater.ymlGate = null; updater.ymlFetches.length = 0; updater.configBroken = false
+  updater.blockmapGate = null; updater.blockmapCalls = 0
   Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const tagYml = /\/releases\/download\/v([^/]+)\/latest[^/]*\.yml$/.exec(url)
@@ -1168,6 +1180,22 @@ it('downloaded and waiting: a pin taken while the check is out keeps the package
   expect(pinDownloaded('2.13.4')).toBeNull()
   pinOpen(); await replacing
   updater.checkGate = null
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(pinStillValid('2.13.4')).toBe(true)
+  unpinDownloaded('2.13.4')
+
+  // 锁定落在钉源前删旧 blockmap 那一下 await 里:共享的 feed 一下都不动
+  expect(await checkForUpdates()).toMatchObject({ newerVersion: '2.13.5' })
+  const feedsBefore = updater.feeds.length
+  let mapOpen!: () => void
+  updater.blockmapGate = new Promise<void>((r) => { mapOpen = r })
+  updater.blockmapCalls = 0
+  const replacing2 = downloadUpdate({ auto: true, version: '2.13.5' })
+  await vi.waitFor(() => expect(updater.blockmapCalls).toBe(1))
+  expect(pinDownloaded('2.13.4')).toBeNull()
+  mapOpen(); await replacing2
+  updater.blockmapGate = null
+  expect(updater.feeds).toHaveLength(feedsBefore)
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(pinStillValid('2.13.4')).toBe(true)
   unpinDownloaded('2.13.4')

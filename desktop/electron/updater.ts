@@ -351,7 +351,8 @@ async function githubInstallerFor(version: string): Promise<{ size?: number } | 
   }
   const ext = mac ? '.zip' : process.platform === 'win32' ? '.exe' : '.appimage'
   const own = files.filter((f) => f.url.toLowerCase().endsWith(ext))
-  const file = own.find((f) => f.url.includes(process.arch)) ?? own[0] ?? (mac ? undefined : files[0])
+  // 没有这个扩展名的就不算(electron-updater 在 Windows / Linux 会退而取第一个文件,那是发错了包,不替用户换过去)
+  const file = own.find((f) => f.url.includes(process.arch)) ?? own[0]
   if (!file || typeof file.sha512 !== 'string' || !file.sha512) return null
   return { size: typeof file.size === 'number' ? file.size : undefined }
 }
@@ -376,7 +377,8 @@ async function useSource(src: UpdateSource): Promise<'ok' | 'rejected' | 'fail'>
  * 已下载等重启时只有 replaceDownloaded 在真要换的那一刻调它(查的时候走 githubInstallerFor,不碰共享的 electron-updater);
  * 那时 update-available 的回声由监听里的 downloaded 闸丢掉。
  */
-async function pinFeed(src: UpdateSource, t: { version: string; site: WebsiteInstallers | null }, onPinned?: () => void): Promise<{ res: 'ok' | 'rejected' | 'fail'; size?: number }> {
+async function pinFeed(src: UpdateSource, t: { version: string; site: WebsiteInstallers | null }, onPinned?: () => void,
+  stillWanted?: () => boolean): Promise<{ res: 'ok' | 'rejected' | 'fail'; size?: number }> {
   const feed = feedFor(src, t)
   if (!feed) return { res: 'fail' }
   // generic 按 channel 拼 yml 名(Linux 自动加 -linux):标准包 latest*.yml,NoExtend latest-no-extend*.yml;
@@ -386,6 +388,8 @@ async function pinFeed(src: UpdateSource, t: { version: string; site: WebsiteIns
   autoUpdater.disableDifferentialDownload = src === 'website' && !(feed as { differential?: boolean }).differential
   // 开差量前,缓存里和旧文件对不上的 current.blockmap 删掉(原因见 differentialCache.ts;两边源都一样会踩)
   if (!autoUpdater.disableDifferentialDownload) await dropStaleBlockmapFor(autoUpdater, process.platform)
+  // 上面那一下 await 期间调用方的前提可能变了(换已下载那份时被锁定 / 点了重启):这时就别动共享的 feed
+  if (stillWanted && !stillWanted()) return { res: 'fail' }
   autoUpdater.setFeedURL(feed)
   onPinned?.()
   busy = true
@@ -631,7 +635,7 @@ async function replaceDownloaded(version: string | undefined): Promise<void> {
     if (isPrerelease(next.version) && (await readUpdaterConfigStrict())?.beta !== true) return
     if (!ready()) return
     // 到这一刻才动共享的 electron-updater:钉到 GitHub 上的 next 并核对
-    const { res, size } = await pinFeed('github', next)
+    const { res, size } = await pinFeed('github', next, undefined, ready)
     if (!ready()) return
     if (res !== 'ok') {
       console.info(`[updater] ${next.version} could not be pinned on GitHub (${res}); keeping the downloaded ${held}`)
@@ -749,7 +753,7 @@ export function channelChanged(beta: boolean): void {
   // mac 已经点了安装、Squirrel 在取 / 已取好:它一取好就会在退出时装上,这时作废只会让界面和实际装的对不上(Codex 评审)
   if (pinned) { deferredBeta = beta; return }
   // 已下载那份等重启时查到的更新版本是按原来的开关定的(关了测试版尤其不能再换成测试包):收回,下次检查按新的开关重定
-  if (newer) dropNewer()
+  dropNewer()
   if (beta || !target || !isPrerelease(target.version) || staging || squirrelReady) return
   if (dl) { dl.dropped = true; dl.token.cancel() }
   target = null
