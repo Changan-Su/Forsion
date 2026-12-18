@@ -4,7 +4,8 @@
 
 Use `ctx.host` for your own capabilities. The five groups correspond to commands, signals, data, views and menus
 on `ctx.base`. The add-on’s `ctx.host.data.account` still omits `request`.
-Read base data only through `ctx.base.data.read()` or `ctx.base.storage` under the existing grants.
+Read the base's saved data only through `ctx.base.data.read()` or `ctx.base.storage` under the existing grants
+(its vault files are not saved data: anyone can list them with `ctx.base.files(glob)` and read them with `ctx.app.readFile`).
 An adapter uses `ctx.bases[packageId]` for each base independently. Replace direct `peekPluginData` calls
 and cross-plugin storage reads with these read-only APIs. Let the user change grants in Settings.
 Direct `addonDataAccess` writes count as legacy attempts even when rejected.
