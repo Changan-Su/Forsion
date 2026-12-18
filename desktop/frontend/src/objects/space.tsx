@@ -117,7 +117,11 @@ export function installSpaceObject(): void {
   // 只读条(委托管理员)、此刻在主位槽的那个 Space 从最近使用里右键(置顶了也看不见)。
   const pinnable = ([r]: ObjectRef[], cx: ObjectContext): boolean => {
     if (cx.place.kind !== 'ribbon' || cx.place.container || !isRibbonEditable()) return false
-    const it = useRibbonStore.getState().items.find((i) => i.id === `space:${r.id}`)
+    const st = useRibbonStore.getState()
+    if (st.pinReadFailed) return false // 置顶键读失败:改不了,不给项
+    const key = `space:${r.id}`
+    if (st.folders.some((f) => f.items.includes(key))) return false // 收纳夹成员(从「最近」右键时 place 没带夹 id)
+    const it = st.items.find((i) => i.id === key)
     return !!it && (it.side ?? 'top') === 'top'
   }
   const pinnedNow = (id: string): boolean => useRibbonStore.getState().pinnedTop.includes(`space:${id}`)

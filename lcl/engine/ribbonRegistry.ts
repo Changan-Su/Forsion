@@ -80,18 +80,38 @@ export function readIdList(key: string): IdListRead {
  *    插件 Space 没到时把 Tangu 误判成第一格;按持久数据算,早调晚调结果一样,晚注册也改不了。
  *    order 里排在前面的 id 此刻没装(或是插件没到),一律当「占着一格的别的东西」:前缀到它为止。宁可少置顶,
  *    也不让任何一格挪位。收纳夹成员不在条上,跳过不算格,也绝不进结果。
- *    defaults 还没设(宿主没注入)时等一等:返回 undefined,下次再算。 */
-export function seedPinnedTop(input: { pinned: IdListRead; order: IdListRead; defaults: readonly string[]; folderMembers: Iterable<string> }): string[] | undefined {
+ *    defaults 还没设(宿主没注入)时等一等:返回 undefined,下次再算。
+ *    skip = 此刻在主位槽里的那个(items 里 side === 'home'):它不在上区、不占格,前缀判定跳过它、也不进结果。 */
+export function seedPinnedTop(input: { pinned: IdListRead; order: IdListRead; defaults: readonly string[]; folderMembers: Iterable<string>; skip?: Iterable<string> }): string[] | undefined {
   const { pinned, order, defaults } = input
   if (pinned !== null || order === undefined) return undefined
   const inFolder = new Set(input.folderMembers)
   if (!order || order.length === 0) return PIN_TOP_DEFAULTS.filter((id) => !inFolder.has(id))
   if (!defaults.length) return undefined
+  const skip = new Set(input.skip ?? [])
   const out: string[] = []
   for (const id of new Set([...order, ...defaults])) {
-    if (inFolder.has(id)) continue
+    if (inFolder.has(id) || skip.has(id)) continue
     if (!PIN_TOP_DEFAULTS.includes(id)) break
     out.push(id)
+  }
+  return out
+}
+
+/** 从 V2 存档原文取收纳夹成员(播种用)。null = 没有存档(没有收纳夹);undefined = 读不出 / 结构不对
+ *  (不是对象、folders 不是数组、某个夹的 items 不是字符串数组)= 不知道谁在夹里,不播种。 */
+export function folderMembersOfV2(raw: string | null): string[] | undefined {
+  if (raw === null) return []
+  let v: unknown
+  try { v = JSON.parse(raw) } catch { return undefined }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const folders = (v as { folders?: unknown }).folders
+  if (!Array.isArray(folders)) return undefined
+  const out: string[] = []
+  for (const f of folders) {
+    const items = f && typeof f === 'object' ? (f as { items?: unknown }).items : undefined
+    if (!Array.isArray(items) || !items.every((x) => typeof x === 'string')) return undefined
+    out.push(...(items as string[]))
   }
   return out
 }
@@ -136,7 +156,10 @@ interface RibbonState extends V2 {
   order: string[]
   /** 上区置顶组(item id,按显示序;可含没装的,装回来就进置顶组)。置顶的排在上区最前、不进「+N」、滚轮不动。 */
   pinnedTop: string[]
-  /** 整组重写置顶(拖拽跨分隔线 / 组内重排)。 */
+  /** 置顶键读失败(存档坏了 / 读不出):这次运行里改置顶的入口一律不写盘(setPinnedTop 直接返回),右键不给置顶项。
+   *  之后再读到合法数组(别的窗口写了 / 播种时现读)就清掉。 */
+  pinReadFailed: boolean
+  /** 整组重写置顶(拖拽跨分隔线 / 组内重排)。pinReadFailed 时什么都不做。 */
   setPinnedTop(ids: string[]): void
   /** 右键「置顶」:追加到置顶组末尾。 */
   pinTop(id: string): void
@@ -191,7 +214,9 @@ export const useRibbonStore = create<RibbonState>((set) => {
     defaultTopOrder: [],
     order: loadOrder(),
     pinnedTop: loadPinnedTop(),
+    pinReadFailed: readIdList(PIN_TOP_KEY) === undefined,
     setPinnedTop: (ids) => {
+      if (useRibbonStore.getState().pinReadFailed) return // 读失败 ≠ 空:不知道盘上有什么,不拿内存里的覆盖它
       const pinnedTop = [...new Set(ids)]
       try { localStorage.setItem(PIN_TOP_KEY, JSON.stringify(pinnedTop)) } catch { /* ignore */ }
       set({ pinnedTop })
@@ -204,15 +229,18 @@ export const useRibbonStore = create<RibbonState>((set) => {
     },
     unpinTop: (id) => {
       const s = useRibbonStore.getState()
-      if (!s.pinnedTop.includes(id)) return
+      if (s.pinReadFailed || !s.pinnedTop.includes(id)) return
       const pinnedTop = s.pinnedTop.filter((x) => x !== id)
       // 排到非置顶组的第一格:order 里挪到第一个非置顶 id 之前(置顶的在 order 里的位置不影响显示)。
       // order 为空(没拖过)时只写 [id]:其余照旧按 defaults / 注册序排。
-      const base = s.order.filter((x) => x !== id)
-      const at = base.findIndex((x) => !pinnedTop.includes(x))
-      const order = at < 0 ? [...base, id] : [...base.slice(0, at), id, ...base.slice(at)]
-      try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)) } catch { /* ignore */ }
-      set({ order })
+      // 顺序键读失败:内存里那份是当空读进来的,据此写回会覆盖用户的排序 → 只改置顶,不写 order。
+      if (readIdList(ORDER_KEY) !== undefined) {
+        const base = s.order.filter((x) => x !== id)
+        const at = base.findIndex((x) => !pinnedTop.includes(x))
+        const order = at < 0 ? [...base, id] : [...base.slice(0, at), id, ...base.slice(at)]
+        try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)) } catch { /* ignore */ }
+        set({ order })
+      }
       s.setPinnedTop(pinnedTop)
     },
     recentCount: loadRecentCount(),
@@ -284,8 +312,11 @@ export const useRibbonStore = create<RibbonState>((set) => {
     setFolderItems: (id, items) => setp((s) => ({ folders: s.folders.map((f) => (f.id === id ? { ...f, items } : f)) })),
     moveIntoFolder: (folderId, itemId) => {
       // 不变量:收纳夹成员不置顶。界面上置顶的拖不进收纳夹;万一进了(别的入口),这里先把它摘出置顶组
-      const pins = useRibbonStore.getState().pinnedTop
-      if (pins.includes(itemId)) useRibbonStore.getState().setPinnedTop(pins.filter((x) => x !== itemId))
+      const { pinnedTop: pins, pinReadFailed } = useRibbonStore.getState()
+      if (pins.includes(itemId)) {
+        if (pinReadFailed) return // 置顶键读失败:摘不了置顶(不写盘),也就不收进夹,免得破不变量
+        useRibbonStore.getState().setPinnedTop(pins.filter((x) => x !== itemId))
+      }
       setp((s) => ({
         folders: s.folders.map((f) =>
           f.id === folderId ? { ...f, items: [...f.items.filter((x) => x !== itemId), itemId] } : { ...f, items: f.items.filter((x) => x !== itemId) }),
@@ -312,6 +343,15 @@ export const useRibbonStore = create<RibbonState>((set) => {
 // 设置开在另一扇窗(设置浮窗)里:那边改了个数,这边靠 storage 事件跟上(同一扇窗里改的走 setRecentCount)。
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => { if (e.key === RECENT_COUNT_KEY) useRibbonStore.setState({ recentCount: loadRecentCount() }) })
+  // 置顶在别的窗口改了(或播种了):读到合法数组就跟上;读失败 = 不知道,置标记,本窗口不再写它。键被删(null)不动。
+  window.addEventListener('storage', (e) => { if (e.key === PIN_TOP_KEY) syncPinnedTopFromDisk() })
+}
+
+/** 现读置顶键同步进内存:数组 → 收下并清读失败标记;读失败 → 置标记;键不存在 → 不动。 */
+export function syncPinnedTopFromDisk(): void {
+  const v = readIdList(PIN_TOP_KEY)
+  if (v === undefined) useRibbonStore.setState({ pinReadFailed: true })
+  else if (v) useRibbonStore.setState({ pinnedTop: v, pinReadFailed: false })
 }
 
 /** 缺省置顶只播种一次(见 seedPinnedTop)。每次都现读盘:别的窗口先播种 / 用户已改过的,这里读到键就收下、不再种。
@@ -319,10 +359,15 @@ if (typeof window !== 'undefined') {
 export function ensurePinnedTopSeed(): void {
   const s = useRibbonStore.getState()
   const pinned = readIdList(PIN_TOP_KEY)
-  if (pinned) { if (pinned.join('\n') !== s.pinnedTop.join('\n')) useRibbonStore.setState({ pinnedTop: pinned }); return }
-  // 收纳夹存档读不出来 = 不知道谁在夹里(loadV2 已把它当空),这次也不播种
-  try { const raw = localStorage.getItem(V2_KEY); if (raw !== null) JSON.parse(raw) } catch { return }
-  const ids = seedPinnedTop({ pinned, order: readIdList(ORDER_KEY), defaults: s.defaultTopOrder, folderMembers: s.folders.flatMap((f) => f.items) })
+  if (pinned) { if (pinned.join('\n') !== s.pinnedTop.join('\n') || s.pinReadFailed) useRibbonStore.setState({ pinnedTop: pinned, pinReadFailed: false }); return }
+  if (pinned === undefined) { if (!s.pinReadFailed) useRibbonStore.setState({ pinReadFailed: true }); return }
+  // 收纳夹成员从刚读的存档原文取(不用内存:loadV2 把坏存档当空);读不出 / 结构不对 = 不知道谁在夹里,这次不播种
+  let v2: string | null
+  try { v2 = localStorage.getItem(V2_KEY) } catch { return }
+  const folderMembers = folderMembersOfV2(v2)
+  if (!folderMembers) return
+  const skip = s.items.filter((i) => i.side === 'home').map((i) => i.id) // 主位槽里那个不在上区、不占格
+  const ids = seedPinnedTop({ pinned, order: readIdList(ORDER_KEY), defaults: s.defaultTopOrder, folderMembers, skip })
   if (ids) s.setPinnedTop(ids)
 }
 

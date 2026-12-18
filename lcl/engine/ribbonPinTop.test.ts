@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   useRibbonStore, seedPinnedTop, ensurePinnedTopSeed, readIdList, pinFirst, pinnedAfterDrop, orderAfterUnpin, slotIndexAt, rankIds,
-  PIN_TOP_DEFAULTS,
+  PIN_TOP_DEFAULTS, folderMembersOfV2, syncPinnedTopFromDisk,
 } from './ribbonRegistry'
 import { ribbonCaps, ribbonSlots, cutZone, RIBBON_SEP_H } from './ribbonLayout'
 
@@ -13,7 +13,7 @@ const DEFAULTS = ['tangu', 'amadeus', 'calendar', 'luoshu', 'forsion-penzor'].ma
 
 const reset = (): void => {
   localStorage.clear()
-  useRibbonStore.setState({ items: [], order: [], bottomOrder: [], folders: [], commandItems: [], commandIcons: {}, pinnedTop: [], defaultTopOrder: [] })
+  useRibbonStore.setState({ items: [], order: [], bottomOrder: [], folders: [], commandItems: [], commandIcons: {}, pinnedTop: [], pinReadFailed: false, defaultTopOrder: [] })
 }
 
 describe('readIdList:读失败 ≠ 不存在', () => {
@@ -215,5 +215,129 @@ describe('排布 C(上区 ≤9 含置顶、命令区 ≤7,起点 5 / 5,中间留
     const list = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
     expect(cutZone(list, 6, false, 1, 5)).toEqual({ shown: ['b', 'c', 'd', 'e', 'f'], tail: ['a', 'g'], start: 1, max: 2, fixed: 0 })
     expect(cutZone(list, 6, true, 0, 5)).toEqual({ shown: ['c', 'd', 'e', 'f', 'g'], tail: ['a', 'b'], start: 2, max: 2, fixed: 0 })
+  })
+})
+
+describe('返修 1:置顶键读失败 → 这次运行里改置顶的入口一律不写盘', () => {
+  beforeEach(reset)
+  it('启动 / 播种时读失败置标记;pinTop / setPinnedTop / unpinTop / moveIntoFolder 都不写、不改内存', () => {
+    localStorage.setItem(PIN_KEY, '{broken')
+    ensurePinnedTopSeed()
+    const st = useRibbonStore.getState
+    expect(st().pinReadFailed).toBe(true)
+    st().pinTop('space:a')
+    st().setPinnedTop(['space:b'])
+    expect(localStorage.getItem(PIN_KEY)).toBe('{broken')
+    expect(st().pinnedTop).toEqual([])
+    // 别的窗口改坏前内存里已有置顶:取消 / 收进夹都不做(收进夹会破「夹成员不置顶」)
+    localStorage.setItem(ORDER_KEY, '["space:x"]')
+    useRibbonStore.setState({ order: ['space:x'], pinnedTop: ['space:a'], folders: [{ id: 'folder:f', name: 'f', zone: 'top', items: [] }] })
+    st().unpinTop('space:a')
+    st().moveIntoFolder('folder:f', 'space:a')
+    expect(st().pinnedTop).toEqual(['space:a'])
+    expect(st().folders[0].items).toEqual([])
+    expect(localStorage.getItem(PIN_KEY)).toBe('{broken')
+    expect(localStorage.getItem(ORDER_KEY)).toBe('["space:x"]')
+  })
+  it('顺序键读失败、置顶正常:取消置顶只改置顶,不写 order', () => {
+    localStorage.setItem(ORDER_KEY, '{broken')
+    localStorage.setItem(PIN_KEY, '["space:a","space:b"]')
+    useRibbonStore.setState({ order: [], pinnedTop: ['space:a', 'space:b'] })
+    useRibbonStore.getState().unpinTop('space:a')
+    expect(localStorage.getItem(PIN_KEY)).toBe('["space:b"]')
+    expect(localStorage.getItem(ORDER_KEY)).toBe('{broken')
+    expect(useRibbonStore.getState().order).toEqual([])
+  })
+})
+
+describe('返修 2:别的窗口改了置顶键(storage 事件)', () => {
+  beforeEach(reset)
+  const fire = (): void => { window.dispatchEvent(new StorageEvent('storage', { key: PIN_KEY })) }
+  it('合法数组 → 跟上并清标记;读失败 → 置标记、内存不动;键被删 → 不动', () => {
+    useRibbonStore.setState({ pinnedTop: ['space:a'] })
+    localStorage.setItem(PIN_KEY, '["space:b","space:c"]')
+    fire()
+    expect(useRibbonStore.getState().pinnedTop).toEqual(['space:b', 'space:c'])
+    localStorage.setItem(PIN_KEY, '{broken')
+    fire()
+    expect(useRibbonStore.getState()).toMatchObject({ pinnedTop: ['space:b', 'space:c'], pinReadFailed: true })
+    useRibbonStore.getState().setPinnedTop([])
+    expect(localStorage.getItem(PIN_KEY)).toBe('{broken')
+    localStorage.removeItem(PIN_KEY)
+    syncPinnedTopFromDisk()
+    expect(useRibbonStore.getState()).toMatchObject({ pinnedTop: ['space:b', 'space:c'], pinReadFailed: true })
+    localStorage.setItem(PIN_KEY, '[]')
+    fire()
+    expect(useRibbonStore.getState()).toMatchObject({ pinnedTop: [], pinReadFailed: false })
+  })
+})
+
+describe('返修 3:主位槽里那个不算格', () => {
+  beforeEach(reset)
+  const order = ['space:home', 'space:tangu', 'space:amadeus', 'space:inbox', 'space:calendar']
+  it('seedPinnedTop 的 skip 跳过它、也不进结果', () => {
+    expect(seedPinnedTop({ pinned: null, order, defaults: DEFAULTS, folderMembers: [], skip: ['space:home'] })).toEqual(['space:tangu', 'space:amadeus'])
+    expect(seedPinnedTop({ pinned: null, order, defaults: DEFAULTS, folderMembers: [] })).toEqual([])
+  })
+  it('ensurePinnedTopSeed 从 items 里 side === home 的取 skip', () => {
+    localStorage.setItem(ORDER_KEY, JSON.stringify(order))
+    useRibbonStore.setState({ order, defaultTopOrder: DEFAULTS })
+    useRibbonStore.getState().addRibbonIcon({ id: 'space:home', side: 'home' })
+    ensurePinnedTopSeed()
+    expect(JSON.parse(localStorage.getItem(PIN_KEY)!)).toEqual(['space:tangu', 'space:amadeus'])
+  })
+})
+
+describe('返修 4:收纳夹成员从刚读的 V2 原文取,结构不对 = 不播种', () => {
+  beforeEach(reset)
+  it('folderMembersOfV2:没有 = [];坏的 / 结构不对 = undefined', () => {
+    expect(folderMembersOfV2(null)).toEqual([])
+    expect(folderMembersOfV2('{"folders":[{"items":["space:a"]},{"items":[]}]}')).toEqual(['space:a'])
+    expect(folderMembersOfV2('{"bottomOrder":[]}')).toBeUndefined()
+    for (const raw of ['null', '{"folders":{}}', '[]', '{"folders":[null]}', '{"folders":[{"items":[1]}]}', '{"folders":[{}]}', '{oops']) {
+      expect(folderMembersOfV2(raw), raw).toBeUndefined()
+    }
+  })
+  it('V2 = null / {"folders":{}} → 不播种;合法 V2 里的成员不进结果(不看内存里的 folders)', () => {
+    for (const raw of ['null', '{"folders":{}}']) {
+      reset()
+      localStorage.setItem(V2_KEY, raw)
+      ensurePinnedTopSeed()
+      expect(localStorage.getItem(PIN_KEY), raw).toBeNull()
+    }
+    reset()
+    localStorage.setItem(V2_KEY, '{"folders":[{"id":"folder:f","items":["space:calendar"]}]}')
+    ensurePinnedTopSeed()
+    expect(JSON.parse(localStorage.getItem(PIN_KEY)!)).toEqual(['space:tangu', 'space:amadeus', 'space:luoshu'])
+  })
+})
+
+describe('返修 5 / 7:上区 9 格硬顶含置顶;非置顶一格不露时不滚', () => {
+  const ids = (n: number, p = 't'): string[] => Array.from({ length: n }, (_, i) => `${p}${i}`)
+  it('slots=28、上区 14 个、置顶 10 个 → 露 9 个(全是置顶),多的置顶排 +N 最前', () => {
+    const c = ribbonCaps({ slots: 28, lenT: 14, lenB: 0, pins: 10, recent: 0 })
+    expect(c.limT).toBe(9)
+    expect(c.capT).toBeLessThanOrEqual(10)
+    const cut = cutZone(ids(14), c.capT, false, 0, c.limT, 10)
+    expect(cut.shown).toEqual(ids(9))
+    expect(cut.tail).toEqual(['t9', 't10', 't11', 't12', 't13'])
+  })
+  it('上区 10 个全置顶:按 capOf 语义(最多露 9 + 一格 +N)→ 露 9、+N 收 1', () => {
+    const c = ribbonCaps({ slots: 28, lenT: 10, lenB: 0, pins: 10, recent: 0 })
+    expect(c.capT).toBe(10)
+    const cut = cutZone(ids(10), c.capT, false, 0, c.limT, 10)
+    expect(cut.shown).toEqual(ids(9))
+    expect(cut.tail).toEqual(['t9'])
+  })
+  it('cutZone 溢出分支保证露出 ≤ limit(cap 比 limit + 1 大时也一样)', () => {
+    const cut = cutZone(ids(14), 13, false, 0, 9, 2)
+    expect(cut.shown.length).toBe(9)
+    expect([...cut.shown, ...cut.tail].sort()).toEqual(ids(14).sort())
+  })
+  it('非置顶可露格数 m = 0:start = max = 0,尾巴完整且按原序(两个方向、带偏移都一样)', () => {
+    for (const fromFront of [false, true]) {
+      const cut = cutZone(ids(8), 5, fromFront, 3, 9, 4)
+      expect(cut).toEqual({ shown: ids(4), tail: ['t4', 't5', 't6', 't7'], start: 0, max: 0, fixed: 4 })
+    }
   })
 })

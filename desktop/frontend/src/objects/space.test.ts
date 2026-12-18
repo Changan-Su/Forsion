@@ -84,7 +84,7 @@ describe('删除 Space', () => {
 })
 
 describe('置顶 / 取消置顶(只在 Ribbon 上出现)', () => {
-  beforeEach(() => useRibbonStore.setState({ items: [{ id: 'space:tangu', side: 'top' }, { id: 'space:home', side: 'home' }], pinnedTop: [], folders: [], order: [] }))
+  beforeEach(() => useRibbonStore.setState({ items: [{ id: 'space:tangu', side: 'top' }, { id: 'space:home', side: 'home' }], pinnedTop: [], pinReadFailed: false, folders: [], order: [] }))
 
   it('Ribbon 上:没置顶列「置顶」、置顶了列「取消置顶」;自成一组,在打开和分享之间', async () => {
     expect(ids('tangu')).toEqual([['space.open', 'space.openInNewWindow'], ['space.pinTop'], ['space.addToDesktop']])
@@ -103,5 +103,19 @@ describe('置顶 / 取消置顶(只在 Ribbon 上出现)', () => {
       expect(menu.flat()).not.toContain('space.pinTop')
       expect(menu.flat()).not.toContain('space.unpinTop')
     }
+  })
+
+  it('收纳夹成员从「最近使用」右键(place 没带夹 id)也不出现', () => {
+    useRibbonStore.setState({ folders: [{ id: 'folder:x', name: 'x', zone: 'top', items: ['space:tangu'] }] })
+    expect(ids('tangu').flat()).not.toContain('space.pinTop')
+    useRibbonStore.setState({ pinnedTop: ['space:tangu'] }) // 万一已置顶(别的入口进了夹):取消置顶也不给
+    expect(ids('tangu').flat()).not.toContain('space.unpinTop')
+  })
+
+  it('置顶键读失败:置顶 / 取消置顶都不出现', () => {
+    useRibbonStore.setState({ pinReadFailed: true })
+    expect(ids('tangu').flat()).not.toContain('space.pinTop')
+    useRibbonStore.setState({ pinnedTop: ['space:tangu'] })
+    expect(ids('tangu').flat()).not.toContain('space.unpinTop')
   })
 })

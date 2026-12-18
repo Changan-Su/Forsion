@@ -35,7 +35,8 @@ export interface RibbonCaps {
  *  recent = 此刻能列的最近使用个数(已受设置上限约束、切片前的数,别用切完的,会和 capT / capB 循环)。 */
 export function ribbonCaps(a: { slots: number; lenT: number; lenB: number; pins: number; recent: number }): RibbonCaps {
   const { slots, lenT, lenB, pins } = a
-  const floorT = Math.max(RIBBON_TOP_BASE, pins)
+  // 置顶也算在上区 9 格硬顶里:置顶超过 9 个时上区只露 9 个,多出的置顶排进「+N」最前(cutZone 的 n < pins 分支)
+  const floorT = Math.min(RIBBON_TOP_MAX, Math.max(RIBBON_TOP_BASE, pins))
   const baseT = capOf(lenT, floorT)
   const baseB = capOf(lenB, RIBBON_BOTTOM_BASE)
   let capT = baseT
@@ -51,14 +52,14 @@ export function ribbonCaps(a: { slots: number; lenT: number; lenB: number; pins:
     }
   } else {
     let spare = slots - capT - capB - (Math.min(3, Math.max(0, a.recent)) + RIBBON_BREATH)
-    const wantT = capOf(lenT, Math.max(RIBBON_TOP_MAX, pins))
+    const wantT = capOf(lenT, RIBBON_TOP_MAX)
     const wantB = capOf(lenB, RIBBON_BOTTOM_MAX)
     const gT = Math.max(0, Math.min(wantT - capT, spare)) // 先给 Space 区
     capT += gT
     spare -= gT
     capB += Math.max(0, Math.min(wantB - capB, spare))
   }
-  return { capT, capB, limT: Math.max(RIBBON_TOP_MAX, floorT), limB: RIBBON_BOTTOM_MAX }
+  return { capT, capB, limT: RIBBON_TOP_MAX, limB: RIBBON_BOTTOM_MAX }
 }
 
 /** 一个区切出来的样子:露出的一窗 + 其余(进「+N」)。
@@ -71,11 +72,12 @@ export interface ZoneCut<T> { shown: T[]; tail: T[]; start: number; max: number;
 export function cutZone<T>(list: T[], cap: number, fromFront: boolean, off: number, limit: number, pins = 0): ZoneCut<T> {
   // cap 包含「+N」的槽,刚好 N+1 项时也必须收纳,不能把该槽当第 N+1 个图标。
   if (list.length <= cap && list.length <= limit) return { shown: list, tail: [], start: 0, max: 0, fixed: pins }
-  const n = Math.max(0, cap - 1) // 留一格给「+N」
+  const n = Math.max(0, Math.min(cap - 1, limit)) // 留一格给「+N」;露出的永远不超过 limit
   if (n < pins) return { shown: list.slice(0, n), tail: list.slice(n), start: 0, max: 0, fixed: n }
   const head = list.slice(0, pins)
   const rest = list.slice(pins)
   const m = n - pins
+  if (m === 0) return { shown: head, tail: rest, start: 0, max: 0, fixed: pins } // 非置顶一格不露:全进「+N」,原序,无可滚
   const max = rest.length - m
   const o = Math.min(Math.max(0, off), max)
   const start = fromFront ? rest.length - m - o : o

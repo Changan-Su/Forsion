@@ -857,6 +857,7 @@ export function Ribbon() {
       // 拖过分隔线 = 置顶 / 取消置顶(落点即位置):目标是置顶格 → 进置顶组;否则在组外
       const pins = pinnedAfterDrop(st().pinnedTop, pinIds, d.id, targetId)
       if (!pins) return // 收纳夹不能置顶
+      if (pins !== st().pinnedTop && st().pinReadFailed) return // 置顶键读失败:跨线(改置顶)的拖放整个不做,也不动顺序
       const wasPinned = pinIds.includes(d.id)
       if (d.from) st().moveOutOfFolder(d.id)
       if (pins !== st().pinnedTop) st().setPinnedTop(pins)
@@ -929,6 +930,7 @@ export function Ribbon() {
     if (inTail) { dropOnBar(zone, targetId, d); return }
     const after = intoMoreAfter(zone, d, targetId) // 按松手前这一帧的切分算,同落点线
     endDrag()
+    if (zone === 'top' && pinIds.includes(d.id) && st().pinReadFailed) return // 置顶键读失败:取消不了置顶,不进「+N」
     if (d.from) st().moveOutOfFolder(d.id)
     if (zone === 'top' && pinIds.includes(d.id)) st().setPinnedTop(st().pinnedTop.filter((x) => x !== d.id)) // 置顶的不进「+N」:拖进来 = 取消置顶
     const base = reorderBase(zone === 'top' ? st().order : st().bottomOrder, (zone === 'top' ? topE : botE).map((x) => x.id), d.id)
