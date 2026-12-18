@@ -269,7 +269,8 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   return <div className="home-grid">
     {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
     {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
-    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account}/> : undefined} /></HomeVault.Provider></div>
+    {/* 缓存画面整块 inert:卡片里的任何输入都进不来,不会落进不写盘的 sink 被丢掉;换 store 时按 scope 重挂 */}
+    <div inert={frozen || undefined}><HomeVault.Provider value={tag}><Surface key={scope} scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account}/> : undefined} /></HomeVault.Provider></div>
   </div>
 }
 

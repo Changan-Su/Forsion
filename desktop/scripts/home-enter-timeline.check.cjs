@@ -1,6 +1,7 @@
 /**
  * 进主页不留白(真 Electron,构建产物,先 npm run build):每帧采样主页区域画的是什么,记下状态变化的时刻、长任务、掉帧。
  * 用法:npm run check:homeenter   (默认测本检出;DESKTOP=<desktop 目录> 可指向别的检出)
+ * 前提:同一检出的引擎已构建(tangu-agent 里 npm ci && npm run build),否则托管引擎起不来(状态 crashed),夹具那条就过不了。
  *
  * 夹具:临时 HOME 里放一份中性的 Dashboard 主页文件 + 本机默认项(没登录不会自动建),托管模式起本机引擎。
  * 场景与判据(任何一条不过 = 退出码 1):
@@ -9,6 +10,7 @@
  *   D  主页文件请求人为 +300ms,先确认当前是 Dashboard 主页(grid 在),再切回主页 ×2:无空帧
  *   C1 冷启动(先删掉本机缓存):无空帧(引擎没好时画占位),grid 出现后不再消失
  *   C2 冷启动(已有缓存):无空帧,grid 在引擎 ready 之前就在,grid 出现后不再消失
+ *   C3 关着时在盘上改了主页文件(少一张卡)再冷启动:无空帧、grid 不丢,读到后以文件为准(卡片 5 → 4)
  * 截图:C1 引擎未就绪时、C2 引擎未就绪时(缓存画面)、C2 稳定后,存在产物目录。
  */
 const fs = require('fs')
@@ -210,7 +212,9 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
     await sleep(3000) // 让 localStorage 落盘再关
     await app.close(); await sleep(1500)
 
-    for (const [i, cached] of [[1, false], [2, true]]) {
+    for (const [i, cached, edit] of [[1, false, false], [2, true, false], [3, true, true]]) {
+      // C3:关着的时候在盘上改了主页文件(少一张卡) → 缓存与文件不同,以文件为准换掉,不留白、grid 不丢
+      if (edit) fs.writeFileSync(path.join(dir, FIXTURE_NAME), FIXTURE.replace(/\{"ref":"recent"\}/, '').replace(',]', ']').replace(/  recent: .*\n/, '').replace(/\n<!-- a recent -->[\s\S]*$/, '\n'))
       const app2 = await launch()
       try {
         await app2.context().addInitScript(SAMPLER)
@@ -236,7 +240,8 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
         check(`C${i} grid 出现后不再消失`, c.some(([, s]) => / grid /.test(s)) && !gridLost(c).length, JSON.stringify(gridLost(c).slice(0, 3)))
         const ready = c.find(([, s]) => s === '[引擎状态] ready')?.[0]
         const grid = c.find(([, s]) => / grid /.test(s))?.[0]
-        if (cached) check('C2 grid 在引擎 ready 之前就在', grid !== undefined && ready !== undefined && grid < ready, `grid=${grid} ready=${ready}`)
+        if (edit) check('C3 盘上改过的文件:读到后以文件为准(卡片 5 → 4)', /cards=4 /.test(c.filter(([, s]) => !s.startsWith('[')).at(-1)?.[1] || '') && c.some(([, s]) => /cards=5 /.test(s)), JSON.stringify(c.filter(([, s]) => / grid /.test(s)).map(([, s]) => s.match(/cards=\d+/)[0])))
+        else if (cached) check('C2 grid 在引擎 ready 之前就在', grid !== undefined && ready !== undefined && grid < ready, `grid=${grid} ready=${ready}`)
         else check('C1 无缓存:引擎 ready 前画占位,grid 不早于 ready', c.some(([, s]) => / PH /.test(s)) && grid !== undefined && ready !== undefined && grid >= ready, `grid=${grid} ready=${ready}`)
       } finally { await app2.close().catch(() => {}); await sleep(1500) }
     }

@@ -475,6 +475,7 @@ describe('home cache', () => {
     await act(async () => root.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
     expect(grid()?.textContent).toContain('/' + name)
     expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+    expect(grid()?.parentElement?.hasAttribute('inert')).toBe(true)
     expect(el.querySelector('[data-skeleton]')).toBeNull()
     const scope = grid()!.getAttribute('data-scope')
     state.read.mockReturnValue({ text: 'same', version: 'v1' })
@@ -482,6 +483,7 @@ describe('home cache', () => {
     await render()
     expect(grid()?.getAttribute('data-scope')).toBe(scope)
     expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    expect(grid()?.parentElement?.hasAttribute('inert')).toBe(false)
     expect(state.stores).toHaveLength(1)
     expect(state.save).not.toHaveBeenCalled()
     // Only now does a save reach the file, against the version just read.
