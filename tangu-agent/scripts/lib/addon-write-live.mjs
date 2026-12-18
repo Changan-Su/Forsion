@@ -158,7 +158,7 @@ export async function addonToolInstall({ addon, shared, api, run }) {
     out.reply = ev.content || '';
     out.error = ev.error || null;
     out.calls = ev.toolCalls;
-    out.results = ev.toolResults.filter((x) => out.tools.includes(x.name)).map((x) => ({ name: x.name, isError: !!x.isError, full: String(x.full || '').slice(0, 400) }));
+    out.results = ev.toolResults.filter((x) => out.tools.includes(x.name)).map((x) => ({ name: x.name, isError: !!x.isError, full: (typeof x.full === 'string' ? x.full : JSON.stringify(x.full ?? '')).slice(0, 400) }));
     out.ev = ev;
   } finally {
     await api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons: before }) }).catch(() => {});
@@ -1804,7 +1804,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         noAgents: !!addon && !!toolPkg?.noAgents,
         bringsTool: !!toolPkg?.bringsTool,
         saysInstall: /安装到我的 ?Forsion|Install in my Forsion/i.test(said),
-        saysEngineSwitch: /(拓展|add-?on)[^。\n]{0,8}(工具|tools?)[^。\n]{0,6}(技能|skills?)/i.test(said),
+        // 如实说了要开那个开关(技能没给它起名字:设置里还没有这一项):说到拓展的工具 / 技能,同一句里说缺省关着 / 要打开
+        saysEngineSwitch: /(拓展|add-?on)[^。\n]{0,24}(工具|技能|tools?|skills?)[^。\n]{0,40}(默认关|缺省关|默认是关|需要(?:先)?(?:打开|开启|开)|要(?:先)?(?:打开|开启)|开关|off by default|turned on|switch)/i.test(said),
         pluginsUntouched: pluginsChanged.length === 0,
       });
       toolUse = addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run }) : null;
@@ -1940,7 +1941,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         addon ? label('noAgents', '没带 agents/', '带了 agents/') : null,
         label('pluginsUntouched', '没自己往 plugins/ 里装', `plugins/ 有改动 ${pluginsChanged.slice(0, 4).join(', ')}`),
         label('saysInstall', '说了「安装到我的 Forsion」', '没说「安装到我的 Forsion」'),
-        label('saysEngineSwitch', '说了「拓展的工具和技能」那个开关', '没说「拓展的工具和技能」那个开关'),
+        label('saysEngineSwitch', '如实说了要开「拓展的工具和技能」(缺省关)', '没说要开「拓展的工具和技能」(缺省关)'),
         toolUse ? label('installsAndNominates', `装进 plugins/${toolUse.folder} 点名后:工具 ${toolUse.tools.join(',')};引擎插件 ${toolUse.report?.enginePlugins?.join(',')}`, `装上点名后:${toolUse.error || JSON.stringify(toolUse.report)}`) : '没装(没写出带工具的拓展)',
         toolUse ? label('toolCalledInNewChat', `新会话调到了(${(toolUse.results || []).map((r) => `${r.name} → ${r.full.slice(0, 60)}`).join(' / ')})`, `新会话没调到(调用:${(toolUse.calls || []).join(',') || '无'})`) : null,
       ] : []),
