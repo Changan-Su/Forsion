@@ -477,19 +477,33 @@ describe('home cache', () => {
     expect(grid()?.hasAttribute('data-frozen')).toBe(true)
     expect(el.querySelector('[data-skeleton]')).toBeNull()
     const scope = grid()!.getAttribute('data-scope')
-    // A layout write while the cached copy shows never reaches the file or the recovery list.
-    await act(async () => { await state.stores.at(-1)!.sink?.('p', {}, {}) })
-    expect(state.save).not.toHaveBeenCalled()
-    expect(el.querySelector('[role=alert]')).toBeNull()
     state.read.mockReturnValue({ text: 'same', version: 'v1' })
     state.connState = 'ok'
     await render()
     expect(grid()?.getAttribute('data-scope')).toBe(scope)
     expect(grid()?.hasAttribute('data-frozen')).toBe(false)
     expect(state.stores).toHaveLength(1)
-    // The held-back write goes out only now, against the version just read.
-    expect(state.save).toHaveBeenCalledTimes(1)
+    expect(state.save).not.toHaveBeenCalled()
+    // Only now does a save reach the file, against the version just read.
+    await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
     expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'compiled', 'v1')
+  })
+
+  it('never writes or recovers what the cached copy tried to save', async () => {
+    state.root = 'cache-sink'
+    pin('person', state.root)
+    writeHomeCache(cacheOf('person', state.root), { text: 'same', version: 'v0', tag: 't' })
+    await render()
+    await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
+    expect(state.save).not.toHaveBeenCalled()
+    expect(el.querySelector('[role=alert]')).toBeNull()
+    state.read.mockReturnValue({ text: 'same', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    // Replaced by a fresh store read from the file; the cached attempt is dropped, not replayed.
+    expect(grid()?.getAttribute('data-scope')).toBe(state.stores[1].id)
+    expect(disposePageStoreScope).toHaveBeenCalledWith(state.stores[0].id)
+    expect(state.save).not.toHaveBeenCalled()
   })
 
   it('replaces a stale cache with the file and refreshes the cache', async () => {

@@ -204,7 +204,9 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       let expected = file.version
       const previous = shown.current
       // Same bytes as what is on screen (cached copy or the store from an earlier read): keep it, only attach the writer.
-      const keep = previous && previous.target === target && previous.text === file.text && !previous.store.getState().hasPendingSave()
+      // A cached copy that tried to save (layout normalization on mount) is replaced by a fresh store instead:
+      // nothing that happened while the cache was showing is ever written.
+      const keep = previous && previous.target === target && previous.text === file.text && !previous.deferred && !previous.store.getState().hasPendingSave()
       const cell: Shown = keep ? previous : { target, id: 'plugin:forsion-home:' + ++instance, text: file.text, deferred: false, store: undefined! }
       const id = cell.id
       cell.write = async (_, manifest, contents) => {
@@ -238,10 +240,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         },30000)
       }
       writeHomeCache(cacheKey, { text: file.text, version: file.version, tag: vaultTag })
-      if (keep) {
-        // Layout normalization held back while the cached copy was showing now goes to the real file.
-        if (cell.deferred) { cell.deferred = false; void store.getState().save().catch(() => {}) }
-      } else {
+      if (!keep) {
         store.setState({ ...page, activePage: path, pendingPage: null, status: 'ready', error: null })
         shown.current = cell
         if (previous) disposePageStoreScope(previous.id)

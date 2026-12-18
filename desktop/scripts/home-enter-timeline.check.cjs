@@ -201,6 +201,7 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
     await win.unroute(/home-dashboards/)
     // C1 量「没有缓存」的冷启动:先删掉本机缓存再关
     await win.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('forsion.home.cache.')) localStorage.removeItem(k) })
+    await sleep(3000) // 让 localStorage 落盘再关
     await app.close(); await sleep(1500)
 
     for (const [i, cached] of [[1, false], [2, true]]) {
@@ -226,11 +227,10 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
         console.log(`  主页文件读取次数: ${w.__reads}`)
         check(`C${i} 冷启动无空帧`, !blanks(c).length, JSON.stringify(blanks(c).slice(0, 3)))
         check(`C${i} grid 出现后不再消失`, c.some(([, s]) => / grid /.test(s)) && !gridLost(c).length, JSON.stringify(gridLost(c).slice(0, 3)))
-        if (cached) {
-          const ready = c.find(([, s]) => s === '[引擎状态] ready')?.[0]
-          const grid = c.find(([, s]) => / grid /.test(s))?.[0]
-          check('C2 grid 在引擎 ready 之前就在', grid !== undefined && (ready === undefined || grid < ready), `grid=${grid} ready=${ready}`)
-        }
+        const ready = c.find(([, s]) => s === '[引擎状态] ready')?.[0]
+        const grid = c.find(([, s]) => / grid /.test(s))?.[0]
+        if (cached) check('C2 grid 在引擎 ready 之前就在', grid !== undefined && ready !== undefined && grid < ready, `grid=${grid} ready=${ready}`)
+        else check('C1 无缓存:引擎 ready 前画占位,grid 不早于 ready', c.some(([, s]) => / PH /.test(s)) && grid !== undefined && ready !== undefined && grid >= ready, `grid=${grid} ready=${ready}`)
       } finally { await app2.close().catch(() => {}); await sleep(1500) }
     }
     console.log('\n产物目录:', T)
