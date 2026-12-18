@@ -329,9 +329,11 @@ export function state(change?: (s: State) => void, file = statePath()): State {
       Object.keys(s.profiles).some((k) => !valid(k) || typeof s.profiles[k]?.enabled !== 'boolean')
     )
       throw Error('Invalid profile data');
+    // Before the migration a missing grant meant the old default, off.
+    const held = grantsMigrated(s) ? {} : { social: false, share: false };
     for (const [slug, p] of Object.entries(s.profiles)) {
       const legacy = !Object.hasOwn(p, 'feedRead') && p.social && p.share && p.autoShare;
-      s.profiles[slug] = { ...defaults, ...p, feedRead: legacy || p.feedRead === true };
+      s.profiles[slug] = { ...defaults, ...held, ...p, feedRead: legacy || p.feedRead === true };
     }
     if (s.identities) reconcileIdentities(s, agentsDir());
     // Runs after the loop above, so feedRead is already an explicit value taken from the

@@ -823,6 +823,8 @@ describe('social and share default on', () => {
         autoShare: true, shareFindings: true, reading: 'https://example.org/',
       },
       reader: { enabled: true, social: true, share: false, feedRead: true, exchange: true, reading: 'https://example.org/' },
+      // Grants missing from the file were off under the old defaults.
+      sparse: { enabled: true, feedRead: true, exchange: true, autoShare: true, shareFindings: true, reading: 'https://example.org/' },
     }));
     const s = state(undefined, file);
     // The same conditions the runtime checks before each ability.
@@ -838,6 +840,9 @@ describe('social and share default on', () => {
     expect(s.profiles.gated).toMatchObject({ social: true, share: true });
     expect(live('gated')).toEqual({ feed: false, exchange: false, autoPost: false, findings: false });
     expect(choose(s, ['gated'], now).map((x) => x.lane)).not.toContain('social');
+    expect(s.profiles.sparse).toMatchObject({ social: true, share: true });
+    expect(live('sparse')).toEqual({ feed: false, exchange: false, autoPost: false, findings: false });
+    expect(choose(s, ['sparse'], now).map((x) => x.lane)).not.toContain('social');
     expect(live('quiet')).toEqual({ feed: false, exchange: false, autoPost: true, findings: false });
     expect(live('legacy')).toMatchObject({ feed: true, autoPost: true });
     expect(live('reader')).toEqual({ feed: true, exchange: true, autoPost: false, findings: false });
