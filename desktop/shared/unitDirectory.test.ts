@@ -319,6 +319,26 @@ describe('mergeDirectory', () => {
     expect(unavailable.stale).toEqual({ devices: true })
   })
 
+  it('merge 1: ok but with a row that did not parse: the last rows not read this time stay, stale; complete ok removes them', () => {
+    const prev = mergeDirectory(null, parseUnitDirectory(v1([orgRow(), orgRow({ id: 'org-cccc-3333', name: 'Second' })]))!)
+    const broken = parseUnitDirectory(v1([orgRow({ name: 'Team renamed' }), orgRow({ id: 'org-cccc-3333', group: { id: 'org-1', title: 3 } })]))!
+    expect(broken.sources.orgs).toBe('ok')
+    const m = mergeDirectory(prev, broken)
+    expect(m.rows.map((r) => [r.id, r.name])).toEqual([[ORG, 'Team renamed'], ['org-cccc-3333', 'Second']])
+    expect(m.stale).toEqual({ orgs: true })
+    const whole = mergeDirectory(m, parseUnitDirectory(v1([orgRow()]))!)
+    expect(whole.rows.map((r) => r.id)).toEqual([ORG])
+    expect(whole.stale).toEqual({})
+  })
+
+  it('merge 2: a source unavailable but its row still in the reply: the row is taken, the rest of the cache stays stale', () => {
+    const prev = mergeDirectory(null, parseUnitDirectory(v1([orgRow(), orgRow({ id: 'org-cccc-3333', name: 'Second' })]))!)
+    const next = parseUnitDirectory(v1([orgRow({ name: 'Team now' })], { sources: { devices: 'ok', orgs: 'unavailable', public: 'ok', personal: 'absent' } }))!
+    const m = mergeDirectory(prev, next)
+    expect(m.rows.map((r) => [r.id, r.name])).toEqual([[ORG, 'Team now'], ['org-cccc-3333', 'Second']])
+    expect(m.stale).toEqual({ orgs: true })
+  })
+
   it('Q: organizations unavailable on the very first read: no organization rows and nothing marked stale', () => {
     const m = mergeDirectory(null, parseUnitDirectory(v1([devRow()], { sources: { devices: 'ok', orgs: 'unavailable', public: 'ok', personal: 'absent' } }))!)
     expect(m.rows.filter((r) => r.kind === 'org-island')).toEqual([])
@@ -432,12 +452,15 @@ describe('lanProbeTargets', () => {
 })
 
 describe('device kind is kept as sent', () => {
-  it('an unfamiliar kind survives parsing and the roster projection; a malformed one is dropped', () => {
+  it('an unfamiliar kind survives parsing and the roster projection, any case; only a non-string or over-long one is dropped', () => {
     const row = (kind: unknown) => ({ id: 'dev-aaaa-1111', kind: 'device', name: 'Box', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind } })
     const d = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: [row('hosted-unit')] })!
     expect(d.rows[0].device?.kind).toBe('hosted-unit')
     expect(deviceUnitInfo(d.rows[0]).kind).toBe('hosted-unit')
-    const bad = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: [row('Not A Kind')] })!
-    expect(bad.rows[0].device?.kind).toBeUndefined()
+    const parse = (k: unknown) => parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: [row(k)] })!.rows[0]
+    expect(parse('SERVER').device?.kind).toBe('SERVER')
+    expect(deviceUnitInfo(parse('SERVER')).kind).toBe('SERVER')
+    expect(parse('Not A Kind').device?.kind).toBe('Not A Kind')
+    for (const k of [3, null, '', 'x'.repeat(33)]) expect(parse(k).device?.kind).toBeUndefined()
   })
 })

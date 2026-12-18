@@ -77,7 +77,7 @@ function parseDevice(raw: unknown): DirectoryDevice | undefined {
   if (!d) return undefined
   const out: DirectoryDevice = {}
   // Kept as sent (bounded): the older roster passed the hub's device kind through, and callers filter on it.
-  if (typeof d.kind === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(d.kind)) out.kind = d.kind
+  if (typeof d.kind === 'string' && d.kind.length >= 1 && d.kind.length <= 32) out.kind = d.kind
   const caps = obj(d.caps)
   if (caps) out.caps = caps as UnitInfo['caps']
   else if (d.caps === null) out.caps = null
@@ -387,12 +387,14 @@ export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, nex
   const fresh = new Set(next.rows.map((r) => r.id))
   for (const src of DIRECTORY_SOURCES) {
     const state = next.sources[src]
-    let from: DirectoryRow[] = []
-    if (state === 'ok') from = next.rows.filter((r) => sourceOf(r.kind) === src)
-    else if (state === 'unavailable') {
-      // a row may change kind between reads: the id in this reply wins over a kept row of that id
-      from = prev ? prev.rows.filter((r) => sourceOf(r.kind) === src && !fresh.has(r.id)) : []
-      if (from.length || prevStale[src]) stale[src] = true
+    // rows the reply actually brings are always taken (they win over a kept row of that id, whatever its kind)
+    const from: DirectoryRow[] = next.rows.filter((r) => sourceOf(r.kind) === src)
+    // Only a complete ok source may remove rows. Unavailable, or ok with rows that did not parse (incomplete):
+    // the rest of the last rows stay, marked stale.
+    if (state === 'unavailable' || (state === 'ok' && next.incomplete?.[src])) {
+      const kept = prev ? prev.rows.filter((r) => sourceOf(r.kind) === src && !fresh.has(r.id)) : []
+      from.push(...kept)
+      if (kept.length || (state === 'unavailable' && prevStale[src])) stale[src] = true
     }
     for (const r of from) if (!seen.has(r.id)) { seen.add(r.id); rows.push(r) }
   }
