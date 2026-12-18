@@ -246,20 +246,25 @@ async function main() {
     const narrowBg = await ev(() => {
       const c = document.querySelector('.t2-tsum > [data-card="bg"]'); const w0 = c.style.width
       const measure = (w) => {
-        c.style.width = `${w}px`
+        c.style.width = w ? `${w}px` : w0
         return [...c.querySelectorAll('.t2-bg-row')].map((r) => {
           const cmd = r.querySelector('.t2-bg-cmd'), note = r.querySelector('.t2-bg-url-tx, .t2-bg-last')
           const url = r.querySelector('.t2-bg-url'), stop = r.querySelector('.t2-bg-stop')
-          return { cmd: cmd.textContent, cut: cmd.scrollWidth > cmd.clientWidth + 1, noteW: note ? note.clientWidth : null,
+          // 省略号按亚像素出:scrollWidth / clientWidth 取整会漏掉差零点几像素的截断,改比文字实宽和框宽
+          const rg = document.createRange(); rg.selectNodeContents(cmd)
+          const textW = rg.getBoundingClientRect().width, boxW = cmd.getBoundingClientRect().width
+          return { cmd: cmd.textContent, cut: textW > boxW + 0.005, noteW: note ? note.clientWidth : null,
+            dbg: [r.clientWidth, cmd.clientWidth, +textW.toFixed(3), +boxW.toFixed(3), url?.clientWidth],
             overlap: !!(url && stop && url.getBoundingClientRect().right > stop.getBoundingClientRect().left + 0.5) }
         })
       }
-      const out = { w254: measure(254), w120: measure(120) }
+      const out = { real: measure(0), w254: measure(254), w120: measure(120) }
       c.style.width = w0
       return out
     })
     // 命令名被截只在附注已缩没了(或没有附注)时才允许;地址按钮缩没了也不压到停止键上
     const cmdFirst = (rows) => rows.length === 3 && rows.every((r) => (!r.cut || r.noteW === null || r.noteW === 0) && !r.overlap)
+    check('3e 右栏现宽后台行命令名完整,附注先让位', cmdFirst(narrowBg.real) && narrowBg.real.every((r) => !r.cut), narrowBg.real)
     check('3e 窄右栏(254)后台行命令名完整,附注先让位', cmdFirst(narrowBg.w254) && narrowBg.w254.every((r) => !r.cut), narrowBg.w254)
     check('3e 极窄(120)时附注缩没了才截命令名,地址不压停止键', cmdFirst(narrowBg.w120), narrowBg.w120)
     await shot('light')
