@@ -192,6 +192,7 @@
     "check:sessionemoji": "node scripts/session-emoji.check.cjs",
     "check:messageactions": "node scripts/chat-message-actions.check.cjs",
     "check:approval": "node scripts/approval-menu.check.cjs",
+    "shots:b2": "node scripts/b2-mode-menu.shots.cjs",
     "check:addmenu": "node scripts/add-menu.check.cjs",
     "check:caret": "node scripts/smooth-caret.check.cjs",
     "check:spacerestore": "node scripts/space-restore.check.cjs",
