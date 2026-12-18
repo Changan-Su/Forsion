@@ -1014,8 +1014,9 @@ export interface PluginOpenOptions {
   key?: string
   /** Title of the Mini / Floating Panel / floating card; defaults to the view's title. */
   title?: string
-  /** 'bare' only (2026-11-26+): the window / card size in logical pixels; default 160 × 160. A desktop window is clamped to half
-   *  the screen's work area. */
+  /** Size in logical pixels. 'bare' (2026-11-26+): the window / card size; default 160 × 160. A desktop window is clamped to half
+   *  the screen's work area. 'main': the Floating Panel window size; in the in-window float layer (2026-12-18+) the card size,
+   *  default 640 × 480, kept inside the layer's free area when the window is smaller. Older hosts ignore it there. */
   size?: { width?: number; height?: number }
 }
 
