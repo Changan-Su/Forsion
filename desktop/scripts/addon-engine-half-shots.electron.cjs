@@ -139,12 +139,14 @@ async function shootSettings() {
     await skipOnboarding(win)
     // 主窗口点完名、发布了记录(5 个带引擎那一半且在跑的拓展都有一条)
     const want = ['fx-review', 'fx-anki', 'fx-search', 'fx-coach', 'fx-dict', 'fx-speak', 'fx-pomo']
+    // 主窗口的句柄可能被换掉(换皮肤时重建):每次现找
+    const mainWin = () => app.windows().find((p) => !p.isClosed() && !p.url().includes('window=floating')) || win
     const published = await waitFor(async () => {
-      const r = JSON.parse(await win.evaluate((k) => localStorage.getItem(k) || '{}', RECORDS_KEY))
+      const r = JSON.parse(await mainWin().evaluate((k) => localStorage.getItem(k) || '{}', RECORDS_KEY))
       return want.every((id) => r[id]) && r['fx-anki']?.outcome === 'installed' && r['fx-search']?.report?.skipped?.length
     }, 90000, 800)
     log.push(`records published: ${published}`)
-    await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins', n: Date.now() } }))
+    await mainWin().evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins', n: Date.now() } }))
     let fl
     await waitFor(async () => { fl = app.windows().find((p) => p.url().includes('window=floating')); return !!fl }, 10000)
     if (!fl) throw new Error('settings floating window missing')
@@ -152,8 +154,12 @@ async function shootSettings() {
     await lookPage(app, fl)
     await fl.locator('.settings-nav-subitem', { hasText: /已安装插件|Installed plugins/ }).click()
     await fl.waitForSelector(`[data-plugin-id="${BASE}"]`, { timeout: 30000 })
-    await fl.locator(`.plugin-card[data-plugin-id="${BASE}"] b`).first().click()
-    await fl.waitForSelector(`[data-plugin-addons="${BASE}"]`, { timeout: 10000 })
+    // 卡片列表刚读完时还在排版动画里:点到详情页出来为止
+    const opened = await waitFor(async () => {
+      await fl.locator(`.plugin-card[data-plugin-id="${BASE}"] b`).first().click({ timeout: 3000 }).catch(() => {})
+      return (await fl.locator(`[data-plugin-addons="${BASE}"]`).count()) > 0
+    }, 30000, 1000)
+    if (!opened) throw new Error('plugin detail did not open')
     // ⑦ 用户关掉番茄计时(真的拨开关:主窗口随即撤掉它的点名和记录)
     const pomoSwitch = fl.locator('[data-setting-anchor="plugin-addon:fx-pomo"] [role="switch"]').first()
     if ((await pomoSwitch.getAttribute('aria-checked')) === 'true') { await pomoSwitch.click(); await skipDisableReason(fl).catch(() => {}) }
@@ -218,14 +224,17 @@ async function shootApproval() {
     await win.reload()
     await win.waitForSelector('#root', { timeout: 60000 })
     await skipOnboarding(win)
-    await lookPage(app, win)
+    // 主窗口不缩窄(窄了会话侧栏会收起);只换配色
+    await win.emulateMedia({ colorScheme: MODE })
+    if (SKIN) await win.evaluate((s) => { document.documentElement.dataset.skin = s }, SKIN)
     await win.waitForSelector('.dv-groupview', { timeout: 30000 })
     await enterSpace(win, 'tangu')
     await win.waitForTimeout(1200)
     if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) { await win.click('.dv-edge-left').catch(() => {}); await win.waitForTimeout(700) }
+    // 会话行可能被收起的侧栏盖着(hidden):直接派发点击
     const row = win.locator(`.t2s-srow[data-sel-id="${SESSION.id}"]`).first()
-    await row.waitFor({ timeout: 15000 })
-    await row.click()
+    await row.waitFor({ state: 'attached', timeout: 15000 })
+    await row.dispatchEvent('click')
     await win.waitForTimeout(1200)
     const names = await win.evaluate(async () => (await window.amadeus.listPlugins()).map((p) => p.id))
     if (!names.includes('fx-anki')) throw new Error(`fixture add-on not listed: ${names.join(',')}`)
