@@ -111,7 +111,7 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing) return
       const at = document.activeElement
-      if (at !== btnRef.current && !menuRef.current?.contains(at)) return
+      if (at && at !== document.body && at !== btnRef.current && !menuRef.current?.contains(at)) return // 点了菜单里的标题焦点会落到 body,也算这个菜单的
       e.stopPropagation(); setOpen(false); btnRef.current?.focus()
     }
     document.addEventListener('mousedown', onDown)
@@ -220,7 +220,9 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
             <button type="button" className="menu-item" onClick={() => { setOpen(false); footer.onClick() }}><span className="grow">{footer.label}</span><ChevronRight size={12} /></button>
           </div>}
         </div>,
-        document.body,
+        // 从弹窗里开(群聊设置这类自带遮罩的,遮罩层级高过 --z-menu):挂进那个弹窗标的 [data-menu-host],「从谁里面开就盖在谁上」(base.css 层级表);
+        // 挂点自己不能带 transform / backdrop-filter,否则 fixed 的菜单坐标会错位
+        wrapRef.current?.closest<HTMLElement>('[data-menu-host]') ?? document.body,
       )}
     </div>
   )

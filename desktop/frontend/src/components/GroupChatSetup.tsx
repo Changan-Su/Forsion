@@ -86,7 +86,7 @@ export const GroupChatSetup: React.FC<{
   }
 
   return (
-    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'var(--overlay-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+    <div onClick={onClose} data-menu-host style={{ position: 'fixed', inset: 0, background: 'var(--overlay-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
       <div data-team-setup onClick={(e) => e.stopPropagation()} style={{
         width: 480, maxWidth: '92vw', maxHeight: '86vh', overflow: 'auto', borderRadius: 'var(--radius-md, 12px)',
         background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)',
