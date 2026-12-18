@@ -5,6 +5,14 @@
       ".t2-content a.citelink[data-cite-n][href]::after | 写死 0.4em(用 token)"
     ]
   },
+  "desktop/frontend/src/components/sketch.css": {
+    "why": "fs-layers 分层图在沙箱卡内画三级同心嵌套(栏 12 > 框 8 > 小条 6),卡内只桥接了一个 --fs-radius(=radius-sm),表达不了三级;数值来自用户 12-18 选定的方案原型",
+    "items": [
+      ".fs-ly-box | 写死 8px(用 token)",
+      ".fs-ly-col | 写死 12px(用 token)",
+      ".fs-ly-item | 写死 6px(用 token)"
+    ]
+  },
   "desktop/frontend/src/styles/base.css": {
     "why": "外观设置里的主题缩略图(迷你窗口),按缩略比例画的 4px,不是真控件",
     "items": [
