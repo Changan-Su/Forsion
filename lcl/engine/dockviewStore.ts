@@ -2236,11 +2236,16 @@ function reconcileParkedSidebar(api: DockviewApi, side: DockSide, existing: IDoc
   const fallback = ws.sidebarDefaults[side].filter(known)
   const desired = recipe.length ? recipe : fallback.length ? fallback : [{ type: 'sidebar-empty', params: {} }]
   const keep = new Set<string>()
-  for (const entry of desired) {
+  desired.forEach((entry, index) => {
     const retained = existing.find(p => panelType(p) === entry.type && !keep.has(p.id))
-    if (retained) keep.add(retained.id)
-    else { const opened = ws.openView(entry.type, entry.params, side); if (opened) keep.add(opened.id) }
-  }
+    if (retained) { keep.add(retained.id); return }
+    const opened = ws.openView(entry.type, entry.params, side)
+    if (!opened) return
+    keep.add(opened.id)
+    // openView 追加在末尾:收着时补进暂存的项(规则在组首加的标签)展开后要落在暂存里的位置,不是排到最后
+    const panel = api.getPanel(opened.id)
+    if (panel && index < panel.group.panels.length - 1) panel.api.moveTo({ group: panel.group, position: 'center', index })
+  })
   for (const panel of existing) if (!keep.has(panel.id) && panelType(panel) !== '__extend' && api.getPanel(panel.id) === panel) panel.api.close()
   const active = api.panels.find(p => locOfPanel(p) === side && panelType(p) === ws.stashActive[side])
   active?.api.setActive()

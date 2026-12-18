@@ -80,7 +80,6 @@ export function readSummaryMoved(): Verdict | null {
 }
 
 /** 启动早期调一次(registerTanguViews 里,布局还原 / 落盘之前)。已有结论不重判;独立窗口不判(它们的布局键另算)。 */
-let freshThisBoot = false // 「新装」只在判出它的那次启动里作数:之后的启动布局读坏了也不再替用户展开右栏
 export function decideSummaryMoved(): void {
   try {
     if (typeof localStorage === 'undefined') return
@@ -97,12 +96,15 @@ export function decideSummaryMoved(): void {
       verdict = parsed ? 'pending' : 'unknown'
     }
     localStorage.setItem(SUMMARY_MOVED_KEY, verdict)
-    freshThisBoot = verdict === 'fresh'
   } catch { /* localStorage 读不了 = 不知道:什么都不记,也就不提示、不展开 */ }
 }
 
-/** 新装(从没存过布局,且是本次启动判出来的):Tangu Space 右栏缺省展开、停在概览。 */
-export const summaryFreshInstall = (): boolean => { decideSummaryMoved(); return freshThisBoot } // 幂等:不依赖注册顺序
+/** 新装(从没存过布局):Tangu Space 右栏缺省展开、停在概览。结论留到用掉为止(第一次启动没进 Tangu 也不丢),
+ *  用过一次就记成 done —— 日后布局读坏了重建缺省时不再替用户展开。 */
+export const summaryFreshInstall = (): boolean => { decideSummaryMoved(); return readSummaryMoved() === 'fresh' } // 幂等:不依赖注册顺序
+export function consumeSummaryFresh(): void {
+  try { if (readSummaryMoved() === 'fresh') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进:下回还按新装展开一次 */ }
+}
 
 export function markSummaryMovedSeen(): void {
   try { if (readSummaryMoved() === 'pending') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进就下回再提示 */ }

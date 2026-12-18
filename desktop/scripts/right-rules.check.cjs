@@ -97,7 +97,7 @@ async function main() {
     const hint = () => win.locator('[data-testid="summary-moved-hint"]').count()
     let r = await rightNow(win)
     const verdict = await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))
-    R.check('0 首启:判定 fresh,右栏自己展开、前台概览、不出提示', verdict === 'fresh' && r.open && r.front === 'tangu-summary' && (await hint()) === 0, `verdict=${verdict} ${JSON.stringify(r)}`)
+    R.check('0 首启:按新装展开一次并记成用过(done),右栏自己展开、前台概览、不出提示', verdict === 'done' && r.open && r.front === 'tangu-summary' && (await hint()) === 0, `verdict=${verdict} ${JSON.stringify(r)}`)
     await setRight(win, true)
     r = await rightNow(win)
     R.check('1 Tangu 对话:右栏 = 概览 / 详情 / 文件 / 大纲,前台概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
@@ -212,8 +212,8 @@ async function main() {
     await win.screenshot({ path: path.join(SHOTS, '9-upgrade-hint.png') })
     await win.locator('[data-testid="summary-moved-hint"] .t2-bgstrip-main').first().click(); await sleep(1200)
     r = await rightNow(win)
-    // 顺序不卡:收着时停放的面板由 reconcileParkedSidebar 接回,暂存里新多的概览经 openView 排在末尾
-    R.check('9 点提示:右栏展开、前台概览;用户关掉的「文件」没被补回来', r.open && r.front === 'tangu-summary' && same([...r.tabs].sort(), ['outline', 'tangu-details', 'tangu-summary']), JSON.stringify(r))
+    // 暂存里新多的概览展开后落在组首(reconcileParkedSidebar 按暂存的位置接回,不排到末尾)
+    R.check('9 点提示:右栏展开、前台概览且排第一;用户关掉的「文件」没被补回来', r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), JSON.stringify(r))
     await reload()
     R.check('9 点过后重载不再出提示', (await hint()) === 0 && (await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))) === 'done', `hint=${await hint()}`)
   } finally {

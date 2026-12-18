@@ -9,7 +9,7 @@ import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
 import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, getView, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
-import { SUMMARY_VIEW, summaryAvailable, summaryFreshInstall } from './stores/summaryHost'
+import { SUMMARY_VIEW, summaryAvailable, summaryFreshInstall, consumeSummaryFresh } from './stores/summaryHost'
 import { useApp } from './stores/appStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
 import { PRODUCT } from './product'
@@ -157,7 +157,7 @@ const tanguSpace: SpaceDefinition = {
     // 右栏默认折叠 —— 内容入 stash,toggle 可展(仅作用于全新布局;已存布局尊重用户,见 spaceRegistry.applyNamed 路径)。
     ws().initializeSidebar('right', false)
     // 从没存过布局的新装(summaryFreshInstall,启动早期判的):右栏展开、停在组首的概览。升级的人开合不动。
-    if (summaryFreshInstall() && getView(SUMMARY_VIEW)) ws().toggleSidebar('right')
+    if (summaryFreshInstall() && getView(SUMMARY_VIEW)) { ws().toggleSidebar('right'); consumeSummaryFresh() }
     // 底部面板同样默认折叠,但 stash 里已放好终端 → 用户点开就是终端,而不是空停靠区。
     ws().initializeSidebar('bottom', false)
   },
