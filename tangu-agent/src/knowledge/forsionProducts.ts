@@ -8,6 +8,9 @@
  * 按会话里**真有哪些工具**改说法(调用方用 registry.toolAvailable 量,不靠 host / 项目推断 —— Codex 评审 11-16):
  *   - git_* 在:先 git_status;host 但没有:指去项目详情 › Git;沙盒:这里跑不了 git,发布在 Forsion 桌面版里做;
  *   - 账号 / 商店那两节:工具在才说「你可以用 X」,不在就指去设置 / 商店。
+ *   - 文末「速查答不了时」一节(12-18,仓谷查用户文档第 1 期,docs/ToBeImproved/仓谷查用户文档_2026-12-18):有 web_fetch 就指去
+ *     文档接口和更新动态接口(先目录后单页;冲突时速查 > 更新动态 > 文档;没连上就说没连上、给链接、不猜);没有(宿主沙箱)就只给链接。
+ *     不管查哪个 topic 都带这一节:基线里模型只查一个 topic(other / account),速查里没有就停了。forsion_guide 自己不联网。
  * 界面入口一律中英原文;改入口时在这里改,别在别处另写一份。模型读的是英文(Tangu 提示词英文化)。
  */
 
@@ -23,11 +26,13 @@ export interface GuideContext {
   account: boolean;
   accountAction: boolean;
   marketplace: boolean;
+  /** web_fetch 在不在(宿主沙箱里没有):决定「速查答不了时」是指去文档接口,还是只给链接。 */
+  webFetch: boolean;
 }
 
 const INTRO =
   '# Forsion products\n' +
-  "You run inside Forsion, so its own products are not in your training data. Answer from this guide and quote UI labels exactly as written (Chinese / English) so the user can find them. If something is not covered here, say so instead of inventing it. Skills named below can be loaded with use_skill only where this conversation's skill catalog lists them.";
+  "You run inside Forsion, so its own products are not in your training data. Answer from this guide and quote UI labels exactly as written (Chinese / English) so the user can find them. If something is not covered here, never invent it: follow the last section, \"When this guide doesn't answer it\". Skills named below can be loaded with use_skill only where this conversation's skill catalog lists them.";
 
 function gitWhatYouCanDo(ctx: GuideContext): string {
   if (ctx.gitTools) {
@@ -93,14 +98,38 @@ const sections = (ctx: GuideContext): Record<Exclude<GuideTopic, 'git'>, string>
     '- **Muse (卜算子):** the background agent that keeps thinking and suggests things; it has its own Space and uses the background quota.',
     '- **Coding Studio (编码工作室):** the Space for coding projects.',
     '- **Forsion Extend:** the built-in extension behind the account, cloud sync, devices and Connect. Users rarely need to touch it.',
-    '- **Help and docs:** https://forsion.net/docs/ ; What\'s new: https://forsion.net/releases/.',
   ].join('\n'),
 });
 
-/** 速查正文。topic 缺省 = 全部。 */
+export const DOCS_INDEX_API = 'https://forsion.net/api/website/docs';
+export const DOCS_PAGE_API = 'https://forsion.net/api/website/docs/page?path=';
+export const RELEASES_API = 'https://forsion.net/api/website/releases';
+const LINKS = 'https://forsion.net/docs/ (help) and https://forsion.net/releases/ (what\'s new)';
+
+/** 速查答不了时去哪取(每次返回都带,接在最后)。只出站文档路径:path 原样取自目录。 */
+function lookupSection(ctx: GuideContext): string {
+  if (!ctx.webFetch) {
+    return [
+      "## When this guide doesn't answer it",
+      `This conversation cannot read the online Forsion docs. For a how-to question this guide does not answer, say you could not look it up here, do not guess menu paths or shortcuts, and give the links: ${LINKS}.`,
+    ].join('\n');
+  }
+  return [
+    "## When this guide doesn't answer it",
+    'For how to use a Forsion feature, where a setting is, or what a Forsion term means, when the answer is not above: look it up in the Forsion docs before you answer. Do not stop at "the guide doesn\'t say", and do not guess menu paths or shortcuts.',
+    `1. \`web_fetch\` ${DOCS_INDEX_API} (load \`web_fetch\` first if it is not loaded yet): the docs index. \`nav\` lists every page as \`/docs/<path>\`; \`pages\` has each page's \`path\`, \`title\` and \`description\` (English fields are often empty, so match the Chinese ones too). Pick the most relevant page.`,
+    `2. \`web_fetch\` ${DOCS_PAGE_API}<path>: that page's Markdown (\`markdown.en\` / \`markdown.zh\`) and \`publishedAt\`. Copy <path> exactly from the index and send nothing else. Use these API addresses, not the forsion.net/docs/ web pages, which can be stale or empty.`,
+    `3. Recent features are often only in What's new: \`web_fetch\` ${RELEASES_API} (newest first, each with \`version\` and \`date\`). It is very long, so you only get the latest few releases.`,
+    'Long results come back as a preview plus an output id: read on with `read_tool_output` and a growing `offset` (these JSON results are one long line, so `contains` does not narrow them).',
+    "If sources disagree: this guide wins for UI labels (it ships with the installed app), then What's new (dated), then the docs, which may be older, so give the page's publishedAt date when you quote it.",
+    `If a fetch fails, say you could not reach the Forsion docs, do not guess, and give the links: ${LINKS}.`,
+  ].join('\n');
+}
+
+/** 速查正文。topic 缺省 = 全部;不管哪种,末尾都带「速查答不了时」。 */
 export function forsionGuide(ctx: GuideContext, topic?: GuideTopic): string {
   const rest = sections(ctx);
   const body = (t: GuideTopic): string => (t === 'git' ? gitSection(ctx) : rest[t]);
   const topics = topic ? [topic] : GUIDE_TOPICS;
-  return [INTRO, ...topics.map(body)].join('\n\n');
+  return [INTRO, ...topics.map(body), lookupSection(ctx)].join('\n\n');
 }
