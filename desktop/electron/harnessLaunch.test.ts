@@ -8,7 +8,10 @@ import { tmpdir } from 'os'
 import { join, parse, sep } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultWorkspaceDir, setDevMode } from './forsionHome'
-const { workspaceEnv } = require('../scripts/lib/launch-electron.cjs') as { workspaceEnv: (env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv | undefined }
+const { workspaceEnv, attachPort } = require('../scripts/lib/launch-electron.cjs') as {
+  workspaceEnv: (env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv | undefined
+  attachPort: (explicit?: string | number | false, argv?: string[], env?: NodeJS.ProcessEnv) => string | null
+}
 
 const SCRIPTS = join(__dirname, '../scripts')
 const ALLOWED = new Set([
@@ -22,6 +25,24 @@ describe('Electron 台架启动入口', () => {
     expect(files.length).toBeGreaterThan(50)
     const direct = files.filter((f) => !ALLOWED.has(f) && /\{[^}]*\b_electron\b[^}]*\}\s*=\s*require\(/.test(readFileSync(join(SCRIPTS, f), 'utf8')))
     expect(direct).toEqual([])
+  })
+})
+
+/** launchOrAttach 的附着端口:没人要求就不附着(缺省一律新起隔离实例,不碰开着的 dev)。 */
+describe('附着端口', () => {
+  it('显式参数 > --attach[=端口] > FORSION_ATTACH_CDP;都没有 = 不附着', () => {
+    expect(attachPort(undefined, [], {})).toBeNull()
+    expect(attachPort(undefined, [], { FORSION_ATTACH_CDP: '  ' })).toBeNull()
+    expect(attachPort(undefined, [], { FORSION_ATTACH_CDP: '9400' })).toBe('9400')
+    expect(attachPort(undefined, ['--attach'], { FORSION_ATTACH_CDP: '9400' })).toBe('9333')
+    expect(attachPort(undefined, ['--attach=9347'], {})).toBe('9347')
+    expect(attachPort(9500, ['--attach=9347'], {})).toBe('9500')
+    expect(attachPort(false, ['--attach=9347'], {})).toBeNull()
+  })
+
+  it('写了却不是合法端口就报错,不悄悄回落新起(那样看着绿了却没测到附着)', () => {
+    for (const bad of ['--attach=', '--attach=oops', '--attach=0', '--attach=70000']) expect(() => attachPort(undefined, [bad], {})).toThrow(/附着端口不合法/)
+    expect(() => attachPort(undefined, [], { FORSION_ATTACH_CDP: 'x' })).toThrow(/附着端口不合法/)
   })
 })
 

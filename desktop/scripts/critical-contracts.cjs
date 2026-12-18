@@ -153,5 +153,7 @@ for (const [project, files] of Object.entries(suites)) {
 }
 if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs']);
-  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs']);
+  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs',
+    // Big validation scripts only shrink; new checks go in their own files via scripts/lib/check-cases.cjs.
+    'scripts/lib/script-size.test.cjs', 'scripts/lib/check-cases.test.cjs']);
 }
