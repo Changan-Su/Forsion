@@ -1,0 +1,21 @@
+{
+  "name": "@forsion/luoshu",
+  "version": "0.1.11",
+  "description": "Luoshu: share Markdown, music, videos and web pages with your agents on this device. A built-in plugin of Forsion Desktop.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Changan-Su/Forsion.git",
+    "directory": "extensions/forsion-luoshu"
+  },
+  "files": [
+    "LICENSE",
+    "manifest.json",
+    "main.js",
+    "spaces",
+    "tangu-plugins"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

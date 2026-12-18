@@ -1,0 +1,230 @@
+{
+ "_note": "fs-layers 出图夹具(shoot-fs-layers.cjs 用):方案原型的三个场景。four = 四种做法(原型里 C 栏首层是单框 row,按 row 2–5 的口径改成普通层);arch = 单栏架构;five = 5 栏长标签压力样本。",
+ "four": {
+  "title": "四种做法，各自往哪一层动手",
+  "columns": [
+   {
+    "label": "A 源码分支",
+    "layers": [
+     {
+      "label": "插件的文件（复制了一份）",
+      "items": [
+       {
+        "label": "我的改动 1",
+        "tone": "warn"
+       },
+       {
+        "label": "我的改动 2",
+        "tone": "warn"
+       },
+       {
+        "label": "我的改动 3",
+        "tone": "warn"
+       }
+      ],
+      "detail": "改动和原代码混在一个文件里"
+     }
+    ],
+    "notes": [
+     "作者出新版 → 文本合并",
+     "一处冲突，整份跑不了",
+     "→ 全部改动一起停"
+    ]
+   },
+   {
+    "label": "B 拓展包",
+    "badge": "建议",
+    "layers": [
+     {
+      "row": [
+       {
+        "label": "拓展 1"
+       },
+       {
+        "label": "拓展 2"
+       },
+       {
+        "label": "拓展 3"
+       }
+      ]
+     },
+     {
+      "label": "宿主的挂接表",
+      "detail": "用的时候合成"
+     },
+     {
+      "label": "原插件",
+      "detail": "文件和登记都不动",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "作者出新版 → 逐条看锚点",
+     "对不上的只停那一个",
+     "拓展出错也只停那一个"
+    ]
+   },
+   {
+    "label": "C 换成 Cordis 式内核",
+    "layers": [
+     {
+      "label": "拓展 = 组件"
+     },
+     {
+      "label": "新内核",
+      "detail": "所有插件重写成「提供 / 注入服务」的组件；首方 36 个 + 商店第三方",
+      "tone": "warn"
+     }
+    ],
+    "notes": [
+     "拓展的体验和 B 一样",
+     "但先要全生态重写一遍",
+     "界面槽照样要作者声明"
+    ]
+   },
+   {
+    "label": "D 只做零代码的覆盖层",
+    "layers": [
+     {
+      "label": "我的调整（一张表）",
+      "detail": "改名 · 隐藏 · 换键 · 样式"
+     },
+     {
+      "label": "原插件",
+      "detail": "文件和登记都不动",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "永远不会坏",
+     "但做不了「二次开发」：",
+     "加功能、接数据都不行"
+    ]
+   }
+  ]
+ },
+ "arch": {
+  "title": "Forsion 三层怎么连",
+  "columns": [
+   {
+    "label": "一次对话经过哪些层",
+    "layers": [
+     {
+      "row": [
+       {
+        "label": "桌面"
+       },
+       {
+        "label": "网页"
+       },
+       {
+        "label": "手机"
+       }
+      ]
+     },
+     {
+      "label": "Tangu 引擎",
+      "detail": "agentLoop · 工具 · 记忆 · 压缩",
+      "tone": "strong"
+     },
+     {
+      "row": [
+       {
+        "label": "账号"
+       },
+       {
+        "label": "模型网关"
+       },
+       {
+        "label": "云同步"
+       }
+      ]
+     }
+    ],
+    "notes": [
+     "三端共用一个引擎；引擎只经 server 出网"
+    ]
+   }
+  ]
+ },
+ "five": {
+  "title": "五家同类产品的扩展模型（压力样本：长标签 + 5 栏）",
+  "columns": [
+   {
+    "label": "Obsidian 社区插件",
+    "layers": [
+     {
+      "label": "插件直接拿到整个 App 对象"
+     },
+     {
+      "label": "宿主",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "能力最大，升级最容易坏"
+    ]
+   },
+   {
+    "label": "VS Code 扩展宿主进程",
+    "layers": [
+     {
+      "label": "扩展跑在独立进程，经 RPC 调宿主"
+     },
+     {
+      "label": "宿主",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "宿主崩不了，但界面只能用给定槽位"
+    ]
+   },
+   {
+    "label": "Notion 集成（只走公开 API）",
+    "layers": [
+     {
+      "label": "外部服务拿令牌读写页面"
+     },
+     {
+      "label": "宿主",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "最安全，也最受限"
+    ]
+   },
+   {
+    "label": "Raycast 扩展商店",
+    "layers": [
+     {
+      "label": "每个扩展是一个 React 小程序"
+     },
+     {
+      "label": "宿主",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "界面统一，能力看 API"
+    ]
+   },
+   {
+    "label": "Figma 插件沙箱 + UI iframe",
+    "layers": [
+     {
+      "label": "主线程跑逻辑，界面放进 iframe"
+     },
+     {
+      "label": "宿主",
+      "tone": "strong"
+     }
+    ],
+    "notes": [
+     "安全边界清楚，通信要自己写"
+    ]
+   }
+  ]
+ }
+}

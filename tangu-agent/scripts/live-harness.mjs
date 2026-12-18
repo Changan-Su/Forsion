@@ -288,6 +288,7 @@ import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
 import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
 import { iuiFormLive } from './lib/iui-form-live.mjs';
+import { loadLayers, judgeVisualLayers } from './lib/visual-layers-judge.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -485,6 +486,7 @@ OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件�
 OPT_IN.add('notecolumns');
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
+OPT_IN.add('visuallayers'); KEYS.push('visuallayers'); // --only visuallayers:分层结构图 fs-layers(提示词不点名部件);改 sketch.ts 的部件表 / SKETCH_SECTION / visualize 技能的 fs-layers 段后跑
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
 OPT_IN.add('iuilibs'); KEYS.push('iuilibs'); // --only iuilibs:HTML 卡的随包库(intelligent-ui-libs.v1)3D / 力导图 / 柱状图 × 不报能力 / 报能力;改 sketch.ts 的库说明 / visualize 技能后跑
 OPT_IN.add('iuireceipts'); KEYS.push('iuireceipts'); // --only iuireceipts:HTML 卡渲染回执 + 收尾前的一次修复(#1089);台架扮渲染端回执,改 renderReceipts / sketch.ts 的确认文案 / agentLoop 收尾边界后跑
@@ -4080,6 +4082,17 @@ try {
     const checklist = /<fs-checklist\b/.test(html);
     const copy = /forsion(?:IntelligentUi|Sketch)\.copy\(/.test(html); // 10-20 改名:新名 forsionIntelligentUi,旧名照样能用
     return { ok: !ev.error && ev.done && success && scale && checklist && copy, detail: ev.error || `cards=${cards.length};scale=${scale};fs-checklist=${checklist};copy=${copy}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // visuallayers(12-18,fs-layers 分层结构图):提示词给出四种做法各自的层次,但不点名部件,看模型会不会自己选 fs-layers。
+  // 判据在 lib/visual-layers-judge.mjs(按 call id 只看成功的那次、剥注释找真元素、每张过宿主同一份 Layers.valid、要求 ≥4 栏 + 三框 row + ≥3 栏带说明;
+  // 假绿用例在 test/visualLayersJudge.test.mjs)。成品写 OUT/visuallayers.html,可交 desktop/scripts/shoot-fs-layers.cjs --html 出图。
+  await scenario('visuallayers', 'visuallayers 分层结构图(四种做法各自的层次 → fs-layers,JSON 过 Layers.valid)', async () => {
+    const Layers = loadLayers();
+    const ev = await run(`live-visuallayers-${Date.now()}`, '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。', 240_000, {}, 'desktop/2.13.0');
+    const judged = judgeVisualLayers(ev, Layers);
+    writeFileSync(join(OUT, 'visuallayers.html'), judged.html);
+    return { ok: !ev.error && ev.done && judged.pass, detail: ev.error || judged.detail, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   // 每问两条腿;libsOk 为 null = 只记录不判(iuilibsmore 看效果用)。plain 腿一律不许 import 库。证据写 <name>-evidence.json。

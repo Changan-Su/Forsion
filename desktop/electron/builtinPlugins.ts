@@ -88,12 +88,15 @@ export function builtinBundleSources(o: BuiltinSourceOpts): BuiltinSource[] {
   }))
 }
 
-// Shipped from this checkout, versioned with the shell. Never resolve these on npm.
+// Bundles whose installer copy is built from this checkout (extensions/<id>), not pinned from npm:
+// a clean build always carries main's source, and tests read the same files. They still update like
+// the npm bundles: `pkg` names the npm package that builtinUpdates checks and stages in .pending/,
+// published from the same folder (.github/workflows/publish-luoshu.yml). Seeding keeps the higher version.
 export function sourceBundles(o: BuiltinSourceOpts): BuiltinSource[] {
   if (!o.agentBackend) return []
   const id = 'forsion-luoshu'
   return [{
-    id, pkg: id, platforms: ['darwin', 'win32', 'linux'], requires: 'agentBackend',
+    id, pkg: '@forsion/luoshu', platforms: ['darwin', 'win32', 'linux'], requires: 'agentBackend',
     dir: o.isPackaged ? path.join(o.resourcesPath, 'bundled-plugins', id) : path.resolve(o.appPath, '../extensions', id),
   }]
 }
