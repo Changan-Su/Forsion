@@ -23,6 +23,9 @@
  *   DELETE   /agent/special/automation/plugin-triggers/:pluginId/:key       注销(插件停用 / 卸载 / 重载)
  *   POST     /agent/special/automation/plugin-triggers/:pluginId/:key/emit  插件事件(ctx.automation.emit)
  *   GET      /agent/special/automation/actions          tool_call 动作目录(白名单+automationSafe)
+ *   GET      /agent/special/automation/plugin-templates?plugin=<id>  插件随包自动化模板列表(先跑一次该插件的模板同步;只认本机)
+ *   POST     /agent/special/automation/plugin-templates/enable { plugin, key, params, locale }  按模板建实例(needsReview 的不建,回 draft;只认本机)
+ *   POST     /agent/special/automation/plugin-templates/reset { plugin, key }  实例按当前模板重建内容、清 edited,启停不动(只认本机)
  *   GET      /agent/special/automation/executions       动作链执行账本(?triggerId=&limit=)
  *   POST     /agent/special/muse/triggers              upsert 规则(带 id 改/无 id 建;桌面「自动化」构建器)
  *   DELETE   /agent/special/muse/triggers/:id          删除一条盯任务规则
@@ -68,9 +71,10 @@ import { loadUserHistorianConfig, saveUserHistorianConfig, type UserHistorianCon
 import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds, museRuntimeLog } from '../services/muse.js';
 import { listActiveStarters, markStarter } from '../services/museStarters.js';
 import { listActiveSuggestions, markSuggestion } from '../services/museAutomationSuggestions.js';
-import { loadTriggers, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger } from '../services/museTriggers.js';
+import { loadTriggers, loadTriggersStrict, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger, type TriggerOrigin } from '../services/museTriggers.js';
 import { getTriggerSource, listTriggerSources } from '../services/triggerRegistry.js';
 import { emitPluginTrigger, registerPluginTrigger, unregisterPluginTrigger } from '../plugins/automation.js';
+import { buildTemplateRule, defaultTemplateEnv, isTemplatePluginId, listPluginTemplates, originForSave, parseOriginInput, pluginAutomationSafeTools, resetTemplateInstance, resolveParams, syncPluginTemplates, templateInput, templateInstanceId, templateListItem } from '../plugins/automationTemplates.js';
 import { readDbOrNull } from '../services/amadeusDb.js';
 import { dropCursors } from '../services/dbCursors.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
@@ -678,15 +682,26 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     // 插件给的 rule 对象里多余的键一进一出即蒸发。
     const actor = body.actor === 'plugin-ensure' ? 'plugin-ensure' : body.actor === 'user' ? 'user' : undefined;
     const vaultPath = amadeusVaultPath();
-    const v = validateTriggerInput(body, { allowToolCall: !isPlugin, vaultPath: vaultPath ?? undefined });
+    // 随包自动化模板的实例(id 仍是 plugin:<插件id>:<key>):构建器存 needsReview 草稿时带 origin 来,或这条已经是实例。
+    // 用户(不是插件 ensure 的重放)存的模板实例:tool_call 放行但只许本插件的 automationSafe 工具,agent_run / send_message 放行
+    // (needsReview 那条路:用户在构建器里看过才存)。插件代码 ensure 的规则与 ensure 重放照旧两道闸都关。
+    let bodyOrigin: TriggerOrigin | undefined;
+    if (body.origin !== undefined && body.origin !== null) {
+      const po = parseOriginInput(body.origin, id);
+      if (!po.ok) return res.status(400).json({ detail: po.error });
+      bodyOrigin = po.value;
+    }
+    const prev = id ? (await loadTriggers()).find((x) => x.id === id) : undefined;
+    const templatePlugin = bodyOrigin?.plugin ?? prev?.origin?.plugin;
+    const userTemplateRule = isPlugin && actor !== 'plugin-ensure' && !!templatePlugin;
+    const v = validateTriggerInput(body, { allowToolCall: !isPlugin || userTemplateRule, vaultPath: vaultPath ?? undefined });
     if (!v.ok) return res.status(400).json({ detail: v.error });
     if (v.value.agentSlug && !(await getAgent(v.value.agentSlug))) {
       return res.status(400).json({ detail: `agent "${v.value.agentSlug}" 不存在` });
     }
-    if (isPlugin && (v.value.agentSlug || v.value.actions?.some((a) => a.type === 'agent_run' || a.type === 'send_message'))) {
+    if (isPlugin && !userTemplateRule && (v.value.agentSlug || v.value.actions?.some((a) => a.type === 'agent_run' || a.type === 'send_message'))) {
       return res.status(400).json({ detail: '插件规则不能起 agent run 或以 Agent 身份发消息' });
     }
-    const prev = id ? (await loadTriggers()).find((x) => x.id === id) : undefined;
     const senderActions = v.value.actions === undefined ? prev?.actions : v.value.actions;
     if (v.value.enabled || !prev) {
       for (const a of senderActions ?? []) {
@@ -699,8 +714,14 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
       if (a.type === 'agent_run' && !(await getAgent(a.agentSlug))) {
         return res.status(400).json({ detail: `agent "${a.agentSlug}" 不存在` });
       }
-      if (a.type === 'tool_call' && !isAutomationTool(a.tool)) {
+      if (a.type !== 'tool_call') continue;
+      // 模板实例里原样留着的步骤不再验:关规则 / 插件停用逐条关时工具可能已经不在了,关规则永远不许被挡住(执行器到点会自己停用并说明)。
+      if (userTemplateRule && prev?.actions?.some((p) => JSON.stringify(p) === JSON.stringify(a))) continue;
+      if (!isAutomationTool(a.tool)) {
         return res.status(400).json({ detail: `工具 "${a.tool}" 不可作自动化动作(不在白名单且未声明 automationSafe)` });
+      }
+      if (userTemplateRule && !pluginAutomationSafeTools(templatePlugin!).includes(a.tool)) {
+        return res.status(400).json({ detail: `Tool "${a.tool}" is not an automation-safe tool of this plugin` });
       }
     }
     // 监听列不能是公式/引用/投影列:它们的值不落盘,游标恒空 → 规则一次都不会触发(桌面构建器已经过滤,
@@ -720,7 +741,14 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     // evaluate 都会把积压打出去),而且它兜不住换表那类身份变化(drain 的 setCursors 会把删掉的键合并写回)。
     // 真正与时序无关的防线是读端 museTriggers.cursorMismatch(游标自证 path/event/vault/cols)。
     const expectedRev = typeof body.expectedRev === 'string' && body.expectedRev ? body.expectedRev : undefined;
-    const r = await upsertTrigger(v.value, id, { allowPluginCreate: isPlugin, actor, expectedRev });
+    // origin 只在新建时落盘(按当前模板补全参数、比出用户是否改过草稿);已有规则带来的 origin 只用来在锁内挡「被插件代码占用」。
+    let originOpts: { origin?: TriggerOrigin; createEdited?: boolean } = {};
+    if (bodyOrigin && !prev) {
+      const fo = await originForSave(bodyOrigin, v.value, await defaultTemplateEnv());
+      if (!fo.ok) return res.status(fo.status).json({ detail: fo.error });
+      originOpts = { origin: fo.origin, createEdited: fo.edited };
+    } else if (bodyOrigin) originOpts = { origin: bodyOrigin };
+    const r = await upsertTrigger(v.value, id, { allowPluginCreate: isPlugin, actor, expectedRev, ...originOpts });
     if (!r.ok && r.conflict) return res.status(409).json({ detail: r.error, trigger: { ...r.conflict, rev: triggerRev(r.conflict) } });
     if (!r.ok) return res.status(id && !isPlugin ? 404 : 400).json({ detail: r.error });
     if (r.created && !isPlugin && actor !== 'plugin-ensure') ledger.inc('daily_muse', 'ruleCreatedUser');
@@ -800,6 +828,83 @@ router.post('/agent/special/automation/plugin-triggers/:pluginId/:key/emit', aut
     emitPluginTrigger(String(req.params.pluginId), String(req.params.key), req.body?.payload);
     res.json({ ok: true });
   } catch (e: any) { res.status(404).json({ error: 'unknown_trigger', detail: e?.message }); }
+});
+
+// ── 插件随包自动化模板(plugins/automationTemplates.ts):只认本机引擎,手机经隧道 / 云端一律拒 ──
+function ensureThisComputer(req: AuthRequest, res: any): boolean {
+  if (!ensureLocal(res)) return false;
+  if (parseRemoteOrigin(req.headers)) { res.status(403).json({ detail: 'Only on this computer' }); return false; }
+  return true;
+}
+const templateKeyOk = (k: unknown): k is string => typeof k === 'string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(k);
+
+router.get('/agent/special/automation/plugin-templates', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const plugin = String(req.query.plugin ?? '');
+  if (!isTemplatePluginId(plugin)) return res.status(400).json({ detail: 'plugin must be a plugin id of lowercase letters, digits and hyphens' });
+  try {
+    // 列表时同步一次(没变化不写);规则文件读不出来 → 抛 → 500,不当成「没有实例」。
+    if ((await syncPluginTemplates(plugin, await defaultTemplateEnv())).length) kickMuse();
+    const listed = await listPluginTemplates(plugin);
+    if (!listed.ok) return res.status(500).json({ detail: listed.error });
+    const rules = await loadTriggersStrict();
+    res.json({ templates: listed.templates.map((t) => templateListItem(t, plugin, rules)) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'plugin templates failed' });
+  }
+});
+
+router.post('/agent/special/automation/plugin-templates/enable', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  const plugin = String(body.plugin ?? '');
+  if (!isTemplatePluginId(plugin) || !templateKeyOk(body.key)) return res.status(400).json({ ok: false, error: 'bad-request', detail: 'plugin and key are required' });
+  const key = body.key;
+  const locale = body.locale === 'zh' ? 'zh' : 'en';
+  try {
+    const listed = await listPluginTemplates(plugin);
+    if (!listed.ok) return res.status(500).json({ ok: false, error: 'unreadable', detail: listed.error });
+    const tpl = listed.templates.find((t) => t.key === key);
+    if (!tpl) return res.status(404).json({ ok: false, error: 'not-found', detail: 'Template not found' });
+    if (tpl.invalid || !tpl.rev) return res.status(400).json({ ok: false, error: 'invalid-template', detail: tpl.invalid ?? 'Template is invalid' });
+    const p = resolveParams(tpl, body.params);
+    if (!p.ok) return res.status(400).json({ ok: false, error: 'bad-params', detail: p.error });
+    const id = templateInstanceId(plugin, key);
+    const origin: TriggerOrigin = { kind: 'plugin-template', plugin, key, rev: tpl.rev, ...(Object.keys(p.values).length ? { params: p.values } : {}) };
+    // 起 agent run / 以 agent 身份发消息的模板不在这里建:把代入后的规则交回去,由用户在构建器里看过再存(存时带上 origin)。
+    if (tpl.needsReview) return res.json({ ok: false, error: 'needs-review', draft: { ...templateInput(tpl, p.values, locale), id, enabled: true, origin } });
+    const env = await defaultTemplateEnv();
+    const b = buildTemplateRule(plugin, tpl, p.values, locale, env);
+    if (!b.ok) return res.status(400).json({ ok: false, error: 'invalid-rule', detail: b.error });
+    if (env.vaultPath && needsWatchColPrecheck(undefined, b.value)) {
+      const badCol = await precheckWatchCols(b.value.cond, (rel) => readDbOrNull(rel, env.vaultPath!) as Promise<DbLike | null>, env.vaultPath);
+      if (badCol) return res.status(400).json({ ok: false, error: 'invalid-rule', detail: badCol });
+    }
+    const r = await upsertTrigger(b.value, id, { allowPluginCreate: true, actor: 'user', origin, createOnly: true });
+    if (!r.ok) return res.status(r.conflict || /already used/.test(r.error) ? 409 : 400).json({ ok: false, error: r.error, detail: r.error });
+    kickMuse();
+    res.json({ ok: true, trigger: { ...r.trigger, rev: triggerRev(r.trigger) } });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'enable template failed' });
+  }
+});
+
+router.post('/agent/special/automation/plugin-templates/reset', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  const plugin = String(body.plugin ?? '');
+  if (!isTemplatePluginId(plugin) || !templateKeyOk(body.key)) return res.status(400).json({ ok: false, error: 'bad-request', detail: 'plugin and key are required' });
+  try {
+    const r = await resetTemplateInstance(plugin, body.key, await defaultTemplateEnv());
+    if (!r.ok) {
+      if (r.error === 'needs-review') return res.json({ ok: false, error: 'needs-review', draft: r.draft });
+      return res.status(r.status).json({ ok: false, error: r.error, detail: r.error });
+    }
+    kickMuse();
+    res.json({ ok: true, trigger: { ...r.trigger, rev: triggerRev(r.trigger) } });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'reset template failed' });
+  }
 });
 
 // 触发源目录(自动化画布的类型菜单直接从这里出)。电脑那组:本平台没有电脑历史 = 不给(Linux);关着 = 给但 available:false,界面灰掉。

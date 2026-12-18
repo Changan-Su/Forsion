@@ -157,6 +157,10 @@ async function main(): Promise<void> {
   await mod.runMigration();
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
   mod.startBackgroundTasks();
+  // 插件随包自动化模板:插件都加载完了,把模板升了版的实例跟上一次(用户改过的、参数对不上的不动;规则文件读不出来就不写)。
+  void import('../plugins/automationTemplates.js')
+    .then(async (m) => m.syncAllPluginTemplates(await m.defaultTemplateEnv()))
+    .catch((e) => console.warn('[tangu] plugin automation template sync skipped:', e?.message ?? e));
 
   let stopping = false;
   const app = express();
