@@ -1,9 +1,22 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, vi } from 'vitest'
 import { createAddonDataAccess } from '../../../electron/addonDataAccess'
 import type { AddonDataChoices, GrantRead } from '../../../shared/addonDataAccess'
+
+/** GRANT_IO_DELAY_MS=300 makes every grant-file read and write that slow, like a busy CI worker's disk:
+ * a test that asserts before the grant and the requests after it have landed fails every time instead of now and then. */
+const ioDelay = () => Number(process.env.GRANT_IO_DELAY_MS) || 0
+const later = () => new Promise((resolve) => setTimeout(resolve, ioDelay()))
+function slowIo() {
+  if (!ioDelay()) return undefined
+  return {
+    writeFile: (async (...a: Parameters<typeof writeFile>) => { await later(); return writeFile(...a) }) as typeof writeFile,
+    rename,
+  }
+}
 
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
@@ -14,7 +27,7 @@ export function grantTestBridge(initial: AddonDataChoices = {}, io?: Parameters<
   homes.push(home)
   const listeners = new Set<(r: GrantRead) => void>()
   const store = createAddonDataAccess({
-    home: () => home, io, broadcast: (r) => {
+    home: () => home, io: io ?? slowIo(), broadcast: (r) => {
       if (r.ok) {
         for (const key of Object.keys(initial)) delete initial[key]
         Object.assign(initial, r.choices)
@@ -28,7 +41,7 @@ export function grantTestBridge(initial: AddonDataChoices = {}, io?: Parameters<
     async otherWindow(addon: string, patch: Record<string, boolean>) {
       await createAddonDataAccess({ home: () => home }).update(addon, patch)
     },
-    get: vi.fn(store.read), set: vi.fn(store.update), confirm: vi.fn(store.confirm),
+    get: vi.fn(async () => { if (ioDelay()) await later(); return store.read() }), set: vi.fn(store.update), confirm: vi.fn(store.confirm),
     onChanged: (cb: (r: GrantRead) => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
   }
 }
