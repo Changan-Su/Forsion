@@ -21,14 +21,14 @@ export interface ApprovalModeItemProps {
 
 export function ApprovalModeItem({ inline, items, editRules, teamNote }: ApprovalModeItemProps): React.ReactElement {
   const { t } = useI18n()
-  const { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back } = useModeSubPanel({ inline, triggerSelector: '[data-approval-row]' })
+  const { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back, openOnFocus } = useModeSubPanel({ inline, triggerSelector: '[data-approval-row]' })
   const current = items.find((it) => it.checked)
   const openSub = (): void => setOpen(true)
 
   return (
     <div ref={rowRef} className="mode-approval-row" data-inline={inline || undefined} onPointerEnter={inline ? undefined : openSub}>
       <button className="menu-item" data-approval-row aria-haspopup="menu" aria-expanded={open}
-        title={teamNote} onFocus={inline ? undefined : openSub} onClick={openSub} onKeyDown={onTriggerKeyDown}>
+        title={teamNote} onFocus={inline ? undefined : openOnFocus} onClick={openSub} onKeyDown={onTriggerKeyDown}>
         <ShieldCheck size={14} />
         <span className="grow">{t('input.approvalSection')}</span>
         {current && <span className="menu-meta">{current.label}</span>}

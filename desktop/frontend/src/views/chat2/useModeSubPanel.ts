@@ -18,6 +18,8 @@ export function useModeSubPanel({ inline, triggerSelector }: { inline?: boolean;
   const rowRef = useRef<HTMLDivElement>(null)
   const subRef = useRef<HTMLDivElement>(null)
   const focusOnOpen = useRef(false)
+  /** ← / Esc 退回触发钮时,别让触发钮的「聚焦即展开」又把面板打开 */
+  const skipFocusOpen = useRef(false)
   const subFix = useEdgeNudge(open && !inline ? placement : '', { boundary: '.t2-chat-view' })
   const trigger = (): HTMLElement | null | undefined => rowRef.current?.querySelector<HTMLElement>(triggerSelector)
 
@@ -87,7 +89,9 @@ export function useModeSubPanel({ inline, triggerSelector }: { inline?: boolean;
       if (inline ? !composerMenuHasFocus(subRef.current, rowRef.current) : !inSub) return
       if (inline && e.key === 'ArrowLeft' && !inSub) return
       e.preventDefault(); e.stopImmediatePropagation(); setOpen(false)
+      skipFocusOpen.current = true
       trigger()?.focus()
+      skipFocusOpen.current = false
     }
     document.addEventListener('keydown', back, true)
     return () => document.removeEventListener('keydown', back, true)
@@ -108,6 +112,8 @@ export function useModeSubPanel({ inline, triggerSelector }: { inline?: boolean;
 
   /** inline 面板顶上的「返回」 */
   const back = (): void => { setOpen(false); trigger()?.focus() }
+  /** 触发钮 onFocus 用:键盘退回来的那次聚焦不展开 */
+  const openOnFocus = (): void => { if (!skipFocusOpen.current) setOpen(true) }
 
-  return { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back }
+  return { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back, openOnFocus }
 }

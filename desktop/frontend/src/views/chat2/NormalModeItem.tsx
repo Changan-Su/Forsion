@@ -51,7 +51,7 @@ export function normalModeItems(p: NormalModeProps, t: ReturnType<typeof useI18n
 export function NormalModeItem(props: NormalModeProps): React.ReactElement {
   const { currentAgentSlug, agents, inline } = props
   const { t } = useI18n()
-  const { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back } = useModeSubPanel({ inline, triggerSelector: '[data-agent-switch]' })
+  const { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back, openOnFocus } = useModeSubPanel({ inline, triggerSelector: '[data-agent-switch]' })
   const items = normalModeItems(props, t)
   const openSub = items.agentSwitch ? () => setOpen(true) : undefined
   const current = agents.find((a) => a.slug === currentAgentSlug)
@@ -66,7 +66,7 @@ export function NormalModeItem(props: NormalModeProps): React.ReactElement {
       </button>
       {openSub && (
         <button className="menu-item mode-agent-trigger" data-agent-switch aria-haspopup="menu" aria-expanded={open}
-          title={t('input.agentSwitch.section')} onFocus={inline ? undefined : openSub} onClick={openSub} onKeyDown={onTriggerKeyDown}>
+          title={t('input.agentSwitch.section')} onFocus={inline ? undefined : openOnFocus} onClick={openSub} onKeyDown={onTriggerKeyDown}>
           {current && <span className="mode-agent-name">{agentName(current)}</span>}
           <ChevronRight size={13} />
         </button>

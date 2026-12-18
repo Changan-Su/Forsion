@@ -637,7 +637,7 @@
 .t2c-row[data-compact] .mode-pill-wrap:has(.t2c-pill-mini),
 .t2c-row[data-compact] .mode-pill-wrap.is-open:has(.t2c-pill-mini) { width: auto; }
 .t2c-row[data-compact] .t2c-pill.mode-pill-btn:has(.t2c-pill-mini),
-.t2c-row[data-compact] .t2c-pill.mode-pill-btn.is-open:has(.t2c-pill-mini) { width: auto; padding: 0 8px; gap: 4px; grid-template-columns: auto auto; }
+.t2c-row[data-compact] .t2c-pill.mode-pill-btn.is-open:has(.t2c-pill-mini) { width: auto; padding: 0 8px; gap: 4px; }
 .add-pill-wrap[data-compact] .t2c-pill.add-pill-btn.is-open {
   width: 28px; padding: 0; display: flex; justify-content: center;
 }

@@ -2424,7 +2424,7 @@ export const Composer2: React.FC<{
                     {layout.compact && <ComposerMenuHeader title={t('input.modeSheetTitle')} onClose={() => { capsule.dismiss(); modeAnchorRef.current?.querySelector('button')?.focus() }} />}
                     {onNormalWork && !isChat && <NormalModeItem {...normalProps} inline={layout.compact} />}
                     {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 任务 / 开关两行与团队 / 审批 › */}
-                    {(toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
+                    {onNormalWork && (toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
                     {toggleItems.map((it) => (
                       <button key={it.id} className="menu-item mode-switch-row" role="menuitemcheckbox" aria-checked={!!it.checked}
                         disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
@@ -2441,7 +2441,7 @@ export const Composer2: React.FC<{
                       </button>
                     )}
                     {isHost && (<>
-                      <div className="mode-menu-gap" aria-hidden="true" />
+                      {(onNormalWork || toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
                       <ApprovalModeItem inline={layout.compact} items={approvalItems} editRules={editRulesItem} teamNote={approvalTeamNote} />
                     </>)}
                   </ComposerMenuSurface>

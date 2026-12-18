@@ -3,8 +3,9 @@
  * config setters PATCH only their own keys with an old-engine PUT fallback (5d/5h/5i),
  * a direct (solo) chat without stored modes shows the agent's defaults the engine actually uses (5j/5k; team thinking stays unmapped, 5l),
  * optional Historian attachment and light/dark screenshots.
- * 6a/6d–7: mode menu — agents folded into the 「普通模式 ›」 sub-panel (not listed flat), team-mode naming
- * (no legacy 群聊 / voting copy), sub-panel placement in a narrow full-height Chat View; wide / dark / narrow shots.
+ * 6a/6d–7: mode menu (B2) — pill reads 「任务」 with an approval mini icon, agents folded into the 「任务 ›」 sub-panel (not listed flat),
+ * approval levels in the 「审批 ›」 sub-panel (hover / → open it, ← returns), switch rows keep the menu open, 「任务」 leaves the approval level alone,
+ * team-mode naming (no legacy 群聊 / voting copy), sub-panel placement in a narrow full-height Chat View; wide / dark / narrow shots.
  * Run after npm run build: npm run check:teamdesk (isolated Electron user data).
  */
 const fs = require('fs')
@@ -118,7 +119,8 @@ async function dismissToasts(win) {
 
 /** 二级面板带 `pop` 入场(opacity 0→1):不等它放完,截图里整块是半透明的。 */
 async function settleAgentPane(win) {
-  await win.evaluate(`Promise.all(Array.from(document.querySelectorAll('.cm-sub, .composer-menu')).flatMap((e) => e.getAnimations()).map((a) => a.finished))`)
+  // allSettled:悬停换行时被取消的入场动画(finished 以 AbortError 拒绝)不算错
+  await win.evaluate(`Promise.allSettled(Array.from(document.querySelectorAll('.cm-sub, .composer-menu')).flatMap((e) => e.getAnimations()).map((a) => a.finished))`)
 }
 
 async function openTeamSession(win) {
@@ -219,23 +221,32 @@ async function run(app, win, stub) {
   // 团队主区先切到「完全放行」;成员会话自己的存值停在桩给的 auto-edit —— 修复前子聊天药丸显示的就是这个过期值(09-21 反馈)。
   const mainPill = '.mode-pill-btn:not(.child-chat-panel .mode-pill-btn)'
   const mainMenu = '.composer-menu--mode:not(.child-chat-panel .composer-menu--mode)'
-  const childMenu = '.child-chat-panel .composer-menu--mode'
-  const approvalItem = (menu, id) => win.locator(`${menu} button[aria-describedby="approval-mode-desc-${id}"]`)
+  // 成员面板窄:输入卡按 compact 走,菜单 portal 到 body(不在 .child-chat-panel 里),两处都认
+  const childMenu = ':is(.child-chat-panel .composer-menu--mode, .composer-menu--mode.composer-menu--portal)'
+  // B2:四档在「审批 ›」二级面板里 —— 先点开那一行(悬停 / 点击都展开),再找档。药丸上不再写档名,读 data-approval-mini。
+  const approvalItem = (menu, id) => win.locator(`${menu} .cm-sub[data-pane="approval"] [data-approval-opt="${id}"]`)
+  const openApproval = async (menu) => {
+    await win.locator(`${menu} [data-approval-row]`).click()
+    await win.waitForSelector(`${menu} .cm-sub[data-pane="approval"]`, { state: 'visible', timeout: 3_000 }).catch(() => {})
+  }
+  const pickApproval = async (menu, id) => { await openApproval(menu); await approvalItem(menu, id).click() }
+  const miniOf = (pill) => win.locator(`${pill} [data-approval-mini]`).first().getAttribute('data-approval-mini').catch(() => null)
   await win.locator(mainPill).click()
-  await approvalItem(mainMenu, 'full-auto').click()
+  await pickApproval(mainMenu, 'full-auto')
   await sleep(300)
   check('5a 团队主区切到完全放行 → PUT 团队会话', stub.seen.configs.at(-1)?.sessionId === SESSION_ID && stub.seen.configs.at(-1)?.config?.approvalMode === 'full-auto', JSON.stringify(stub.seen.configs.at(-1)))
   await win.locator('[data-team-desk="status"] button[data-slug="xyra"]').click()
   const childPill = win.locator('.child-chat-panel .mode-pill-btn')
   // 窄面板里收起的药丸只剩图标(文字 display:none,innerText 为空),读 textContent
-  const childLabel = () => childPill.locator('.t2c-pill-label').textContent()
+  const childLabel = () => childPill.locator('[data-approval-mini]').getAttribute('data-approval-mini').catch(() => null)
   await childPill.waitFor()
   await sleep(500)
-  check('5b 成员子聊天药丸显示团队档「完全放行」,不是成员会话自己的 auto-edit', (await childLabel()).includes('完全放行'), await childLabel())
+  check('5b 成员子聊天药丸的审批小图标是团队档「完全放行」,不是成员会话自己的 auto-edit', (await childLabel()) === 'full-auto', await childLabel())
   await childPill.click()
   await sleep(400) // 等胶囊展开 + 菜单弹出动画走完再读、再截图
+  await openApproval(childMenu)
   const childMenuText = await win.locator(childMenu).innerText()
-  check('5c 子聊天菜单标题写明对全队生效、勾在团队档上,且不给「普通模式」(它连带写的 auto-edit 对成员无效)',
+  check('5c 子聊天「审批 ›」二级面板顶上写明对全队生效、勾在团队档上,且不给「任务」行',
     childMenuText.includes('团队审批档 · 改动对全队生效') && /\bactive\b/.test(await approvalItem(childMenu, 'full-auto').getAttribute('class') || '') && await win.locator(`${childMenu} [data-normal-work]`).count() === 0,
     childMenuText.replace(/\n/g, ' / '))
   await dismissToasts(win)
@@ -250,24 +261,28 @@ async function run(app, win, stub) {
     puts.length === 1 && puts[0].sessionId === SESSION_ID && puts[0].method === 'PATCH' && JSON.stringify(puts[0].config) === JSON.stringify({ approvalMode: 'readonly' }),
     JSON.stringify(puts))
   await win.locator(mainPill).click()
+  await openApproval(mainMenu)
   const teamNow = /\bactive\b/.test(await approvalItem(mainMenu, 'readonly').getAttribute('class') || '')
-  await win.keyboard.press('Escape')
-  check('5e 改完子聊天与团队主区同显「询问我批准」', (await childLabel()).includes('询问我批准') && teamNow, `${await childLabel()} / team active=${teamNow}`)
+  const teamMeta = await win.locator(`${mainMenu} [data-approval-row] .menu-meta`).textContent().catch(() => '')
+  await win.locator(mainPill).click()
+  await win.waitForSelector(mainMenu, { state: 'detached' }).catch(() => {})
+  check('5e 改完子聊天与团队主区同为「询问我批准」(子聊天小图标、主区「审批」行档名与勾)', (await childLabel()) === 'readonly' && teamNow && teamMeta === '询问我批准', `${await childLabel()} / team active=${teamNow} meta=${teamMeta}`)
   await win.locator('.child-chat-panel .agent-desk-head button').click()
   // 5f 负对照:成员会话的分支带着抄来的 teamMember,但不是成员(引擎按父链接不认)—— 药丸跟它自己的「完全放行」,改档只写它自己。
   await win.locator('.t2s-srow, .t2o-row').filter({ hasText: '成员会话分支' }).first().click()
   await win.waitForSelector(`[data-chat-surface="chat"][data-session-id="${BRANCH_ID}"] .mode-pill-btn`)
   await sleep(500)
-  const branchLabel = await win.locator(`${mainPill} .t2c-pill-label`).textContent()
+  const branchLabel = await miniOf(mainPill)
   await win.locator(mainPill).click()
   await sleep(400)
+  await openApproval(mainMenu)
   const branchMenuText = await win.locator(mainMenu).innerText()
   const branchPutsBefore = stub.seen.configs.length
   await approvalItem(mainMenu, 'auto-edit').click()
   await sleep(300)
   const branchPuts = stub.seen.configs.slice(branchPutsBefore)
   check('5f 分支会话(抄来的 teamMember)不当成员:药丸是它自己的档、默认标题、改档只写它自己',
-    branchLabel.includes('完全放行') && !branchMenuText.includes('团队审批档') && branchPuts.length === 1 && branchPuts[0].sessionId === BRANCH_ID && branchPuts[0].config.approvalMode === 'auto-edit',
+    branchLabel === 'full-auto' && !branchMenuText.includes('团队审批档') && branchPuts.length === 1 && branchPuts[0].sessionId === BRANCH_ID && branchPuts[0].config.approvalMode === 'auto-edit',
     JSON.stringify({ branchLabel, branchPuts: branchPuts.map((p) => [p.sessionId, p.config.approvalMode]) }))
   await openTeamSession(win)
   // 5g 审批档 PUT 失败 → 药丸退回存上的档并报错。引擎按存值审批:没存上还显示新档 = 以为收紧了,工具照样免审批跑。
@@ -276,15 +291,15 @@ async function run(app, win, stub) {
   await childPill.waitFor()
   await sleep(400)
   await childPill.click()
-  await approvalItem(childMenu, 'full-auto').click()
+  await pickApproval(childMenu, 'full-auto')
   await sleep(300)
   faults.configPut = true
   await childPill.click()
-  await approvalItem(childMenu, 'readonly').click()
+  await pickApproval(childMenu, 'readonly')
   await sleep(800)
   const failToast = (await win.locator('.ntf-text').allInnerTexts().catch(() => [])).join(' | ')
   check('5g 审批档 PUT 失败 → 药丸退回存上的「完全放行」并报错,不停在没生效的「询问我批准」',
-    faults.hits > 0 && (await childLabel()).includes('完全放行') && failToast.includes('审批档没能保存'),
+    faults.hits > 0 && (await childLabel()) === 'full-auto' && failToast.includes('审批档没能保存'),
     `hits=${faults.hits} label=${await childLabel()} toast=${failToast}`)
   await win.screenshot({ path: shots.rollback })
   faults.configPut = false
@@ -295,9 +310,9 @@ async function run(app, win, stub) {
   const planBefore = stub.seen.configs.length
   await win.locator(mainPill).click()
   await win.waitForSelector(mainMenu, { state: 'visible' })
-  const planItem = win.locator(`${mainMenu} .menu-item`, { hasText: '团队模式下不可用' })
+  const planItem = win.locator(`${mainMenu} [data-menu-item="plan-mode"]`)
   const planLocked = await planItem.count() === 1 && await planItem.isDisabled()
-    && await win.locator(`${mainMenu} .menu-item`, { hasText: '开启计划模式' }).count() === 0
+    && ((await planItem.textContent()) || '').includes('计划模式 · 团队模式下不可用')
   if (planLocked) await planItem.click({ force: true, timeout: 2000 }).catch(() => {})
   await sleep(400) // 等胶囊展开 + 菜单弹出动画走完再截图
   shots.planLocked = path.join(os.tmpdir(), `forsion-teamdesk-planlocked-${process.pid}.png`)
@@ -305,19 +320,22 @@ async function run(app, win, stub) {
   const planWrites = stub.seen.configs.slice(planBefore)
   check('5h 团队模式下「计划模式」置灰并写明原因,点了不写配置', planLocked && planWrites.length === 0,
     JSON.stringify({ items: await win.locator(`${mainMenu} .menu-item`).allInnerTexts().catch(() => []), planWrites }))
-  await win.locator(mainPill).click() // 置灰项不会自己关菜单:收起来,下一步再开
+  // 置灰项不会自己关菜单:还开着就收起来,下一步再开(按实际状态收,别盲点药丸把开合点反)
+  if (await win.locator(mainMenu).count()) await win.locator(mainPill).click()
   await win.waitForSelector(mainMenu, { state: 'detached' }).catch(() => {})
   // 5i 老引擎没有 PATCH(404)→ 回落整对象 PUT,改档照样生效、不回滚不报错(云端经 npm 包单独部署,版本会错开)
   stub.state.noConfigPatch = true
   const legacyBefore = stub.seen.configs.length
   await win.locator(mainPill).click()
-  await approvalItem(mainMenu, 'auto-edit').click()
+  await pickApproval(mainMenu, 'auto-edit')
   await sleep(600)
   const legacy = stub.seen.configs.slice(legacyBefore)
   const legacyToast = (await win.locator('.ntf-text').allInnerTexts().catch(() => [])).join(' | ')
   await win.locator(mainPill).click()
+  await openApproval(mainMenu)
   const legacyActive = /\bactive\b/.test(await approvalItem(mainMenu, 'auto-edit').getAttribute('class') || '')
-  await win.keyboard.press('Escape')
+  await win.locator(mainPill).click()
+  await win.waitForSelector(mainMenu, { state: 'detached' }).catch(() => {})
   check('5i 老引擎(PATCH 404)→ 回落整对象 PUT(带着团队配置与新档),药丸停在新档、不报错',
     legacy.length === 2 && legacy[0].method === 'PATCH' && legacy[1].method === 'PUT' && legacy[1].sessionId === SESSION_ID
       && legacy[1].config.approvalMode === 'auto-edit' && legacy[1].config.groupChat === true && Array.isArray(legacy[1].config.groupAgents)
@@ -330,10 +348,10 @@ async function run(app, win, stub) {
   await win.locator('.t2o-row', { hasText: 'Solo RO' }).click()
   await win.waitForSelector(`[data-chat-surface="chat"][data-session-id="${SOLO_ID}"] .mode-pill-btn`)
   await sleep(600)
-  const soloLabel = () => win.locator(`${mainPill} .t2c-pill-label`).textContent()
+  const soloLabel = () => miniOf(mainPill)
   const soloModel = await win.locator('.model-pill-btn:not(.child-chat-panel .model-pill-btn)').textContent()
   // 思考档位名中文界面也写英文(09-27 用户拍板):「深」→ High、「中」→ Medium
-  check('5j 私聊会话没存档 → 药丸显示 Agent 缺省:审批「询问我批准」、思考 High', (await soloLabel()).includes('询问我批准') && soloModel.includes('High'), JSON.stringify({ label: await soloLabel(), model: soloModel }))
+  check('5j 私聊会话没存档 → 药丸显示 Agent 缺省:审批小图标 readonly、思考 High', (await soloLabel()) === 'readonly' && soloModel.includes('High'), JSON.stringify({ label: await soloLabel(), model: soloModel }))
   await win.locator('.t2c-ta').fill('/status')
   await win.locator('.t2c-ta').press('Enter')
   await sleep(500)
@@ -341,12 +359,12 @@ async function run(app, win, stub) {
   check('5j2 /status 与药丸同一条链,并标来源:approval=readonly (agent)、think=high', soloStatus.includes('approval=readonly (agent)') && soloStatus.includes('think=high'), soloStatus)
   const soloBefore = stub.seen.configs.length
   await win.locator(mainPill).click()
-  await approvalItem(mainMenu, 'auto-edit').click()
+  await pickApproval(mainMenu, 'auto-edit')
   await sleep(400)
   const soloWrites = stub.seen.configs.slice(soloBefore)
   check('5k 私聊里点「替我批准」→ 只 PATCH 该会话 { approvalMode: auto-edit },药丸跟上(会话档压过 Agent 缺省)',
     soloWrites.length === 1 && soloWrites[0].sessionId === SOLO_ID && soloWrites[0].method === 'PATCH' && JSON.stringify(soloWrites[0].config) === JSON.stringify({ approvalMode: 'auto-edit' })
-      && (await soloLabel()).includes('替我批准'),
+      && (await soloLabel()) === 'auto-edit',
     JSON.stringify({ soloWrites, label: await soloLabel() }))
   await openTeamSession(win)
   const teamModel = await win.locator('.model-pill-btn:not(.child-chat-panel .model-pill-btn)').textContent()
@@ -360,22 +378,30 @@ async function run(app, win, stub) {
   const setupText = await win.locator('[data-team-setup]').innerText().catch(() => '')
   check('6a 加号菜单可打开添加 Agent(团队模式成员浮层,无旧群聊 / 投票文案)', await win.locator('[data-team-setup]').count() === 1 && setupText.includes('团队模式') && !/群聊|投票/.test(setupText), setupText.slice(0, 120))
   await win.locator('button[title="关闭"]').last().click()
+  // 6b 点「任务」只关计划和团队,不再顺手把审批档拨回 auto-edit(B2):先切到只读再点
+  await win.locator('.mode-pill-btn').click()
+  await pickApproval('.composer-menu--mode', 'readonly')
+  await sleep(300)
   await win.locator('.mode-pill-btn').click()
   await win.locator('[data-normal-work]').click()
   await sleep(300)
   const normal = stub.seen.configs.at(-1)?.config
-  check('6b 普通模式关闭团队和计划,恢复 auto-edit', normal?.groupChat === false && normal?.planMode === false && normal?.approvalMode === 'auto-edit', JSON.stringify(normal))
-  check('6c 普通模式团队成员表退出(也没有 Historian 状态行)', await win.locator('[data-historian-status]').count() === 0 && await win.locator('[data-team-desk="status"]').count() === 0, '')
+  const miniAfterTask = await miniOf('.mode-pill-btn')
+  check('6b 「任务」关闭团队和计划,审批档不变(请求体不带 approvalMode,小图标仍是 readonly)', normal?.groupChat === false && normal?.planMode === false && !('approvalMode' in (normal || {})) && miniAfterTask === 'readonly', JSON.stringify({ normal, miniAfterTask }))
+  check('6c 「任务」后团队成员表退出(也没有 Historian 状态行)', await win.locator('[data-historian-status]').count() === 0 && await win.locator('[data-team-desk="status"]').count() === 0, '')
 
-  // ── 6d–6g 模式菜单:可切换的 Agent 收进「普通模式 ›」二级面板(一级不再平铺);团队入口用新名 ──
+  // ── 6d–6g 模式菜单:可切换的 Agent 收进「任务 ›」二级面板(一级不再平铺);团队入口用新名;一级没有小标题 ──
   const modeMenu = () => win.evaluate(`(() => {
     const menu = document.querySelector('.composer-menu--mode')
     if (!menu) return null
     const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
     const sub = menu.querySelector('.cm-sub[data-pane="agents"]')
+    const asub = menu.querySelector('.cm-sub[data-pane="approval"]')
     return {
+      pill: (document.querySelector('.mode-pill-btn .t2c-pill-label') || {}).textContent ?? null,
+      approval: asub ? { cls: asub.className, box: box(asub), items: Array.from(asub.querySelectorAll('[data-approval-opt]')).map((b) => ({ id: b.dataset.approvalOpt, role: b.getAttribute('role'), checked: b.getAttribute('aria-checked'), desc: (b.querySelector('.mode-approval-desc') || {}).textContent || '' })), rules: asub.querySelectorAll('[data-approval-rules]').length, row: box(menu.querySelector('[data-approval-row]')) } : null,
       top: Array.from(menu.querySelectorAll('.menu-item')).filter((b) => !b.closest('.cm-sub') && !b.matches('[data-agent-switch]')).map((b) => b.textContent.trim()),
-      sections: Array.from(menu.querySelectorAll(':scope > .menu-section')).map((e) => e.textContent.trim()),
+      sections: Array.from(menu.querySelectorAll('.menu-section')).filter((e) => !e.closest('.cm-sub')).map((e) => e.textContent.trim()),
       trigger: (menu.querySelector('[data-agent-switch]') || {}).textContent ?? null,
       // 行首是 Agent 头像(首字圆片或图片),不再是 Bot;文字只读 .grow,首字不混进名字
       sub: sub ? { items: Array.from(sub.querySelectorAll('.menu-item')).map((b) => b.querySelector('.grow')?.textContent.trim()), avatars: sub.querySelectorAll('.menu-item > .agent-pill-initial, .menu-item > img.agent-pill-avatar').length, imgs: sub.querySelectorAll('.menu-item > img.agent-pill-avatar').length, rowH: Array.from(sub.querySelectorAll('.menu-item')).map((b) => Math.round(b.getBoundingClientRect().height)), box: box(sub) } : null,
@@ -386,18 +412,78 @@ async function run(app, win, stub) {
   await win.locator('.mode-pill-btn').click()
   await win.waitForSelector('.composer-menu--mode', { state: 'visible' })
   let mm = await modeMenu()
-  check('6d 模式菜单一级不再平铺 Agent,「普通模式」带 › 入口;团队段改名「团队模式」', !!mm && mm.trigger !== null && !mm.top.some((x) => /Xyra|Orbit One/.test(x)) && mm.top.includes('开启团队模式…') && mm.sections.includes('团队模式') && !mm.sections.some((x) => /群聊|切换 Agent/.test(x)), JSON.stringify(mm))
+  check('6d 药丸写「任务」;模式菜单一级没有小标题、不平铺 Agent,「任务」带 › 入口,行序 任务 / 计划模式 / 不开子会话 / 团队模式… / 审批',
+    !!mm && mm.pill === '任务' && mm.trigger !== null && !mm.top.some((x) => /Xyra|Orbit One|群聊/.test(x)) && mm.sections.length === 0
+      && mm.top.slice(0, 4).join('|') === '任务|计划模式|不开子会话|团队模式…' && /^审批/.test(mm.top[4] || ''), JSON.stringify(mm))
   await win.locator('[data-normal-work]').hover()
   await win.waitForSelector('.cm-sub[data-pane="agents"]', { state: 'visible', timeout: 3_000 }).catch(() => {})
   mm = await modeMenu()
   const beside = !!mm?.sub && (mm.sub.box.l >= mm.menu.r - 1 || mm.sub.box.r <= mm.menu.l + 1 || mm.sub.box.b <= mm.menu.t + 1)
-  check('6e 悬停「普通模式」展开二级 Agent 面板(夹具里全部三位 Agent,行首是头像),面板贴在一级菜单外侧不压菜单', mm?.sub?.items.join('|') === 'Xyra|Orbit One|Solo RO' && mm.sub.avatars === 3 && mm.sub.imgs === 1 && beside, JSON.stringify(mm?.sub))
+  check('6e 悬停「任务」展开二级 Agent 面板(夹具里全部三位 Agent,行首是头像),面板贴在一级菜单外侧不压菜单', mm?.sub?.items.join('|') === 'Xyra|Orbit One|Solo RO' && mm.sub.avatars === 3 && mm.sub.imgs === 1 && beside, JSON.stringify(mm?.sub))
   shots.menu = path.join(os.tmpdir(), `forsion-teamdesk-modemenu-${process.pid}.png`)
   await settleAgentPane(win)
   await win.screenshot({ path: shots.menu })
-  await win.locator('.composer-menu--mode .approval-item').first().hover()
+  await win.locator('.composer-menu--mode [data-menu-item="plan-mode"]').hover()
   await sleep(200)
-  check('6f 指针移到别的行(审批档)二级面板收起,不与审批说明浮层叠', await win.locator('.cm-sub[data-pane="agents"]').count() === 0, '')
+  check('6f 指针移到别的行(计划模式)二级 Agent 面板收起', await win.locator('.cm-sub[data-pane="agents"]').count() === 0, '')
+  // 6h 指针移到「审批」:二级审批面板展开,落在一级菜单右侧(宽窗),四档 menuitemradio、名字下面一行说明、勾在当前档;Agent 面板不同时在
+  await win.locator('.composer-menu--mode [data-approval-row]').hover()
+  await win.waitForSelector('.cm-sub[data-pane="approval"]', { state: 'visible', timeout: 3_000 }).catch(() => {})
+  await settleAgentPane(win)
+  mm = await modeMenu()
+  const ap = mm?.approval
+  check('6h 悬停「审批」展开二级审批面板:在菜单右侧、贴着「审批」行不越过菜单下沿,四档带说明、勾在当前档(readonly),没选自定义就没有「编辑规则…」',
+    !!ap && /\bright\b/.test(ap.cls) && ap.box.l >= mm.menu.r - 1 && ap.box.b <= mm.menu.b + 1 && ap.box.t <= ap.row.t + 1 && !mm.sub
+      && ap.items.map((x) => x.id).join('|') === 'readonly|auto-edit|full-auto|custom' && ap.items.every((x) => x.role === 'menuitemradio' && x.desc.length > 0)
+      && ap.items.find((x) => x.checked === 'true')?.id === 'readonly' && ap.rules === 0,
+    JSON.stringify({ ap, menu: mm?.menu }))
+  shots.approvalPane = path.join(os.tmpdir(), `forsion-teamdesk-approvalpane-${process.pid}.png`)
+  await win.screenshot({ path: shots.approvalPane })
+  // 6i 键盘:「审批」行上 → 进二级(焦点落到当前档),← 回到「审批」行、面板收起
+  await win.locator('.composer-menu--mode [data-approval-row]').focus()
+  await win.keyboard.press('ArrowRight')
+  await sleep(150)
+  const inPane = await win.evaluate(`(() => { const a = document.activeElement; return a && a.closest('.cm-sub[data-pane="approval"]') ? a.dataset.approvalOpt : null })()`)
+  await win.keyboard.press('ArrowLeft')
+  await sleep(150)
+  const backToRow = await win.evaluate(`document.activeElement?.hasAttribute('data-approval-row') || false`)
+  const paneAfterLeft = await win.locator('.cm-sub[data-pane="approval"]').count()
+  check('6i 键盘 → 进审批二级(焦点在当前档 readonly),← 回到「审批」行且面板收起', inPane === 'readonly' && backToRow && paneAfterLeft === 0, JSON.stringify({ inPane, backToRow, paneAfterLeft }))
+  // 6j 开关行:拨「计划模式」菜单不关、开关状态跟着变、只写 planMode;再拨回去
+  const planBeforeToggle = stub.seen.configs.length
+  const planRow = win.locator('.composer-menu--mode [data-menu-item="plan-mode"]')
+  const planChecked0 = await planRow.getAttribute('aria-checked')
+  await planRow.click()
+  await sleep(300)
+  const planChecked1 = await planRow.getAttribute('aria-checked').catch(() => null)
+  const switchOn1 = await win.locator('.composer-menu--mode [data-menu-item="plan-mode"] .switch.on').count().catch(() => -1)
+  const menuStill = await win.locator('.composer-menu--mode').count()
+  const planWrite = stub.seen.configs.slice(planBeforeToggle).at(-1)?.config
+  const pillPlan = await win.locator('.mode-pill-btn .t2c-pill-label').textContent().catch(() => '')
+  await planRow.click()
+  await sleep(300)
+  check('6j 拨「计划模式」开关:菜单还开着、开关变成开、只写 planMode;药丸写「任务 · 计划」',
+    planChecked0 === 'false' && planChecked1 === 'true' && switchOn1 === 1 && menuStill === 1 && planWrite?.planMode === true && !('approvalMode' in (planWrite || {})) && pillPlan === '任务 · 计划',
+    JSON.stringify({ planChecked0, planChecked1, switchOn1, menuStill, planWrite, pillPlan }))
+  // 6k 完全放行:药丸整颗 data-danger,小图标换成警示盾牌;6l 选了自定义才有「编辑规则…」
+  await pickApproval('.composer-menu--mode', 'full-auto')
+  await sleep(300)
+  const dangerPill = await win.evaluate(`(() => { const b = document.querySelector('.mode-pill-btn'); const m = b?.querySelector('[data-approval-mini]'); return { danger: b?.hasAttribute('data-danger'), mini: m?.getAttribute('data-approval-mini'), alert: !!m?.classList.contains('lucide-shield-alert'), label: b?.querySelector('.t2c-pill-label')?.textContent, title: b?.title } })()`)
+  check('6k 完全放行:药丸 data-danger、小图标换成警示盾牌、字仍是「任务」、提示写档名', dangerPill.danger && dangerPill.mini === 'full-auto' && dangerPill.alert && dangerPill.label === '任务' && dangerPill.title === '任务 · 完全放行', JSON.stringify(dangerPill))
+  await win.locator('.mode-pill-btn').click()
+  await openApproval('.composer-menu--mode')
+  const rulesBefore = await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').count()
+  await approvalItem('.composer-menu--mode', 'custom').click()
+  await sleep(300)
+  await win.locator('.mode-pill-btn').click()
+  await openApproval('.composer-menu--mode')
+  const rulesAfter = await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').count()
+  check('6l 选了自定义才有「编辑规则…」', rulesBefore === 0 && rulesAfter === 1, JSON.stringify({ rulesBefore, rulesAfter }))
+  await approvalItem('.composer-menu--mode', 'auto-edit').click()
+  await sleep(300)
+  await dismissToasts(win)
+  await win.locator('.mode-pill-btn').click()
+  await win.waitForSelector('.composer-menu--mode', { state: 'visible' })
   await win.locator('[data-agent-switch]').click()
   await win.locator('.cm-sub[data-pane="agents"] .menu-item', { hasText: 'Orbit One' }).click()
   await sleep(300)
@@ -427,7 +513,7 @@ async function run(app, win, stub) {
     await win.waitForSelector('.cm-sub[data-pane="agents"]', { state: 'visible', timeout: 5_000 })
     await settleAgentPane(win)
   }
-  // 桩不持久化 PUT:重载后会话按夹具回到团队模式(团队模式下本就没有换人面板),先切回普通模式。
+  // 桩不持久化 PUT:重载后会话按夹具回到团队模式(团队模式下本就没有换人面板),先点「任务」切回。
   await win.locator('.mode-pill-btn').click()
   await win.locator('[data-normal-work]').click()
   await sleep(300)
@@ -438,31 +524,92 @@ async function run(app, win, stub) {
   await win.keyboard.press('Escape')
   // 窄 Chat View(= 侧栏 / 分栏里的对话,满高):主窗口 minWidth 880 缩不出来;改 View 内联宽会把 dockview 标签条压到胶囊上;
   // 页面缩放 ×2 又会同时压矮(421px 高时叠放面板越出窗口顶 —— 与模型菜单 .cm-sub.stacked 同一局限,不在此钉)。
-  // 所以照用户的手法:把左侧栏的分隔条往右拖,只收窄 View。
-  const sash = await win.evaluate(`(() => {
-    const view = document.querySelector('.t2-chat-view').getBoundingClientRect()
-    const hit = Array.from(document.querySelectorAll('.dv-sash')).map((e) => e.getBoundingClientRect())
-      .find((r) => r.height > r.width && r.height > 200 && Math.abs(r.left + r.width / 2 - view.left) < 12)
-    return hit ? { x: hit.left + hit.width / 2, y: hit.top + hit.height / 2, target: view.right - 380 } : null
-  })()`)
-  if (sash) {
+  // 所以照用户的手法:把左侧栏的分隔条往右拖,只收窄 View。分两档:
+  //   7 / 7b 输入卡略宽于 480(还不是 compact,二级仍浮出):右侧放不下 → 左 / 叠放;
+  //   7a / 7c 输入卡 ≤480(compact:菜单 portal、二级内联在菜单里,药丸收成图标)。
+  // 把分隔条往右拖 delta px(收窄 View);返回拖后的输入卡内容宽(compact 判定量的就是它,useComposerLayout)
+  const cardContent = () => win.evaluate(`(() => { const c = document.querySelector('.t2-chat-view .t2c-card'); const cs = getComputedStyle(c); return c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) })()`)
+  const dragBy = async (delta) => {
+    const sash = await win.evaluate(`(() => {
+      const view = document.querySelector('.t2-chat-view').getBoundingClientRect()
+      const hit = Array.from(document.querySelectorAll('.dv-sash')).map((e) => e.getBoundingClientRect())
+        .find((r) => r.height > r.width && r.height > 200 && Math.abs(r.left + r.width / 2 - view.left) < 12)
+      return hit ? { x: hit.left + hit.width / 2, y: hit.top + hit.height / 2 } : null
+    })()`)
+    if (!sash) return null
     await win.mouse.move(sash.x, sash.y)
     await win.mouse.down()
-    await win.mouse.move(sash.target, sash.y, { steps: 12 })
+    await win.mouse.move(sash.x + delta, sash.y, { steps: 12 })
     await win.mouse.up()
-    await sleep(600)
+    await sleep(500)
+    return sash
   }
-  await openAgentPane()
-  const narrow = await win.evaluate(`(() => {
+  /** 收窄到输入卡内容宽落在 [lo, hi](卡有 max-width,View 宽时卡不跟着变,逐次逼近) */
+  const dragViewTo = async (lo, hi) => {
+    let w = await cardContent()
+    for (let i = 0; i < 6 && (w < lo || w > hi); i++) {
+      const viewW = await win.evaluate(`document.querySelector('.t2-chat-view').getBoundingClientRect().width`)
+      const delta = w > hi ? Math.max(w - (lo + hi) / 2, w > 700 ? viewW - 600 : 0) : -((lo + hi) / 2 - w)
+      if (!(await dragBy(Math.round(delta)))) return null
+      w = await cardContent()
+    }
+    return w
+  }
+  const paneGeo = (pane) => win.evaluate(`(() => {
     const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-    const sub = document.querySelector('.cm-sub[data-pane="agents"]')
-    return { sub: box(sub), cls: sub.className, view: box(sub.closest('.t2-chat-view')), menu: box(document.querySelector('.composer-menu--mode')) }
+    const sub = document.querySelector('.cm-sub[data-pane="${pane}"]')
+    if (!sub) return null
+    const menu = document.querySelector('.composer-menu--mode')
+    return { sub: box(sub), cls: sub.className, view: box(document.querySelector('.t2-chat-view')), menu: box(menu), card: box(document.querySelector('.t2-chat-view .t2c-card')), compact: menu.classList.contains('composer-menu--compact') }
   })()`)
-  const inside = narrow.sub.l >= narrow.view.l - 1 && narrow.sub.r <= narrow.view.r + 1 && narrow.sub.t >= narrow.view.t - 1
-  const clear = narrow.sub.b <= narrow.menu.t + 1 || narrow.sub.l >= narrow.menu.r - 1 || narrow.sub.r <= narrow.menu.l + 1
-  check('7 窄 Chat View:二级 Agent 面板改到左侧 / 叠在菜单上方,留在 View 内且不压一级菜单', !!sash && narrow.view.r - narrow.view.l <= 420 && !/\bright\b/.test(narrow.cls) && inside && clear, JSON.stringify({ sash, ...narrow }))
+  // 浮出的二级:留在输入卡(落位的边界)和 View 内、不压一级菜单;右侧放得下就在右侧,放不下才左 / 叠放(nestedPanelPlacement)
+  const floatsClear = (g) => !!g && !/cm-sub--inline/.test(g.cls)
+    && g.sub.l >= g.card.l - 1 && g.sub.r <= g.card.r + 1 && g.sub.t >= g.view.t - 1
+    && (g.sub.b <= g.menu.t + 1 || g.sub.l >= g.menu.r - 1 || g.sub.r <= g.menu.l + 1)
+    && (/\bright\b/.test(g.cls) ? g.menu.r + 230 <= g.card.r + 1 : g.menu.r + 230 > g.card.r)
+  // 输入卡内容宽 481–486:刚过 compact 线(480)、二级还浮出的最窄处。实测(12-18)这时菜单右侧仍放得下 224 的二级
+  // (菜单右缘到卡右缘 ≈ 247),再窄就进 compact(二级内联在菜单里,7c):主聊天输入卡里浮出的二级走不到左 / 叠放,
+  // 这里钉的是「最窄处仍按 nestedPanelPlacement 落位、不越出输入卡、不压菜单」。
+  const sash = await dragViewTo(481, 486)
+  const at = await win.evaluate(`({ view: Math.round(document.querySelector('.t2-chat-view').getBoundingClientRect().width), card: Math.round(document.querySelector('.t2-chat-view .t2c-card').getBoundingClientRect().width), compact: !!document.querySelector('.t2-chat-view .t2c-row[data-compact]') })`)
+  await openAgentPane().catch(() => {})
+  const narrow = await paneGeo('agents')
+  check('7 最窄的非 compact 输入卡(内容宽刚过 480):二级 Agent 面板按 nestedPanelPlacement 落位,留在输入卡内且不压一级菜单', !!sash && !narrow?.compact && floatsClear(narrow), JSON.stringify({ sash, at, ...narrow }))
   shots.menuNarrow = path.join(os.tmpdir(), `forsion-teamdesk-modemenu-narrow-${process.pid}.png`)
   await win.screenshot({ path: shots.menuNarrow })
+  // 7b 同一宽度下的二级审批面板:同一套落位(左 / 叠放)
+  await win.locator('.composer-menu--mode [data-approval-row]').hover()
+  await win.waitForSelector('.cm-sub[data-pane="approval"]', { state: 'visible', timeout: 5_000 }).catch(() => {})
+  await settleAgentPane(win)
+  const narrowA = await paneGeo('approval')
+  check('7b 同宽度下二级审批面板同一套落位,留在输入卡内且不压一级菜单', !narrowA?.compact && floatsClear(narrowA), JSON.stringify(narrowA))
+  shots.approvalNarrow = path.join(os.tmpdir(), `forsion-teamdesk-approval-narrow-${process.pid}.png`)
+  await win.screenshot({ path: shots.approvalNarrow })
+  await win.locator('.mode-pill-btn').click()
+  await win.waitForSelector('.composer-menu--mode', { state: 'detached' }).catch(() => {})
+  // 7a 更窄(compact):药丸收成两颗图标(模式图标 + 审批小图标),字先收
+  await dragViewTo(340, 380)
+  const narrowPill = await win.evaluate(`(() => {
+    const b = document.querySelector('.mode-pill-btn')
+    const vis = (e) => !!e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none'
+    return { label: vis(b.querySelector('.t2c-pill-label')), mini: vis(b.querySelector('[data-approval-mini]')), icon: vis(b.querySelector(':scope > svg')), w: Math.round(b.getBoundingClientRect().width), compact: !!b.closest('.t2c-row[data-compact]') }
+  })()`)
+  check('7a 窄 View(compact):模式药丸只剩模式图标和审批小图标两颗,字收掉', narrowPill.compact && !narrowPill.label && narrowPill.mini && narrowPill.icon, JSON.stringify(narrowPill))
+  shots.pillNarrow = path.join(os.tmpdir(), `forsion-teamdesk-pill-narrow-${process.pid}.png`)
+  await win.screenshot({ path: shots.pillNarrow })
+  // 7c compact 下「审批」点开 = 面板内联在菜单里,顶上「返回」,Esc 回到「审批」行
+  await win.locator('.mode-pill-btn').click()
+  await win.locator('.composer-menu--mode [data-approval-row]').click()
+  await win.waitForSelector('.cm-sub--inline[data-pane="approval"]', { state: 'visible', timeout: 3_000 }).catch(() => {})
+  const inl = await paneGeo('approval')
+  const inlineInMenu = !!inl && inl.compact && /cm-sub--inline/.test(inl.cls) && inl.sub.t >= inl.menu.t - 1 && inl.sub.b <= inl.menu.b + 1
+  shots.approvalCompact = path.join(os.tmpdir(), `forsion-teamdesk-approval-compact-${process.pid}.png`)
+  await win.screenshot({ path: shots.approvalCompact })
+  await win.locator('.cm-sub--inline[data-pane="approval"] [data-approval-opt]').first().focus().catch(() => {})
+  await win.keyboard.press('Escape')
+  await sleep(200)
+  const escBack = await win.evaluate(`({ row: document.activeElement?.hasAttribute('data-approval-row') || false, pane: document.querySelectorAll('.cm-sub[data-pane="approval"]').length, menu: document.querySelectorAll('.composer-menu--mode').length })`)
+  check('7c compact:点「审批」面板内联在菜单里;Esc 回到「审批」行、菜单还在', inlineInMenu && escBack.row && escBack.pane === 0 && escBack.menu === 1, JSON.stringify({ inl, escBack }))
   return shots
 }
 

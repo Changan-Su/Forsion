@@ -118,6 +118,13 @@ async function main() {
       throw err
     })
     const isFocused = () => win.locator('.hp-root').evaluate((el) => el.classList.contains('hp-composer-focused'))
+    // 「调整模式并关闭菜单」:B2 起开关行拨了不关菜单 —— 有「任务」行就点它(点了即关),否则拨计划开关再点药丸收起
+    const adjustModeAndClose = async () => {
+      const task = win.locator('.composer-menu--mode [data-normal-work]')
+      if (await task.count()) return task.first().click()
+      await win.locator('.composer-menu--mode > .menu-item').first().click()
+      if (await win.locator('.composer-menu--mode').count()) await win.click('.hp-composer .mode-pill-btn')
+    }
     check('主页不会自动进入输入聚焦', !(await isFocused()))
     for (const control of ['model', 'mode', 'add']) {
       await win.click(`.hp-composer .${control}-pill-btn`)
@@ -129,7 +136,7 @@ async function main() {
         check('选择模型并关闭菜单后保持聚焦', await isFocused()
           && (await win.locator('.model-pill-btn').innerText()).includes('Focus B'))
       } else if (control === 'mode') {
-        await win.locator('.composer-menu--mode > .menu-item').first().click()
+        await adjustModeAndClose()
         check('调整模式并关闭菜单后保持聚焦', await isFocused())
       }
       if (SHOT) {
@@ -149,7 +156,7 @@ async function main() {
       window.__hpFocusObserver.observe(root, { attributes: true, attributeFilter: ['class'] })
     })
     await win.click('.hp-composer .mode-pill-btn')
-    await win.locator('.composer-menu--mode > .menu-item').first().click()
+    await adjustModeAndClose()
     const drops = await win.evaluate(() => {
       window.__hpFocusObserver.disconnect()
       return window.__hpFocusDrops

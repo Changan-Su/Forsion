@@ -162,7 +162,7 @@ async function main() {
     await win.waitForTimeout(150)
     check('两人 = 团队,序号按点选顺序', (await picks()).join(',') === 'agent:agent-17,agent:agent-3', (await picks()).join(','))
     check('团队芯片叠头像、写「X 等 N 位」', (await chipName()) === `${agents[17].name} 等 2 位` && await chip.locator('.chat-pick-stack > *').count() === 2, await chipName())
-    check('模式芯片照旧写「团队」', /团队/.test(await view.locator('.mode-pill-btn .t2c-pill-label').textContent()))
+    check('模式芯片写「任务 · N 人」(B2)', /^任务 · \d+ 人$/.test(await view.locator('.mode-pill-btn .t2c-pill-label').textContent()))
     await search.focus()
     await win.keyboard.press('ArrowDown')
     await win.keyboard.press('ArrowDown')
