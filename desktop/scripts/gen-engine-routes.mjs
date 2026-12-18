@@ -366,6 +366,8 @@ export const CLASSIFICATION = {
   'GET /agent/plugins/external-tools': [D, 'plugin tools for the local Desktop MCP only; the handler also refuses remote callers'],
   'POST /agent/plugins/external-tools/call': [D, 'runs a plugin tool; local Desktop MCP only'],
   'POST /agent/reply-segments': [A, 'chat bubble segmentation helper (read-only)'],
+  'GET /agent/plugin-addons': [D, 'add-on engine half report; the handler also refuses remote callers'],
+  'PUT /agent/plugin-addons': [D, 'names running add-ons, which loads their engine code; the handler also refuses remote callers'],
   'POST /agent/plugins/rescan': [D, 'engine plugins are local-only'],
   'POST /agent/plugins/install': [D, 'installs code (design appendix C)'],
   'GET /agent/plugins/:id/runtime': [D, 'engine plugins are local-only'],
