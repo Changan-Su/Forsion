@@ -1081,6 +1081,9 @@ export interface ApprovalRequest {
   /** 动作落在用户自己的浏览器标签上(12-07 按网站放行;引擎 approvals.BrowserApprovalInfo 镜像,reducer 白名单清洗):
    *  卡上写网站、不给「总允许」;siteGrant 时给「允许 <网站>」(兑现 approve_site)。旧引擎没有。 */
   browser?: ApprovalBrowser
+  /** Only the plugin that started this task can approve (its tool marked this call as needing a person and the task is
+   *  pre-authorized). Here only reject is offered; the engine refuses approve with 403 APPROVAL_PLUGIN_ONLY. Old engines omit it. */
+  pluginOnly?: boolean
 }
 
 /** approval_request.browser:site = 动作此刻落在的网站(origin,说不准就没有);siteGrant = 卡上给不给「允许这个网站」。 */
@@ -1118,9 +1121,12 @@ export interface ApprovalReason {
   /** custom-ask=你写的规则要求问 · escalate=工作区外写入升级 · mode=该档位本就需要审批 ·
    *  protected=写凭据 / Forsion 本机配置(契约 C4 / C6:每次都问,完全通行与「总允许」都不跳过) ·
    *  always=工具自己声明每次都问(花掉账号里的东西这类动作;完全通行与「总允许」都不跳过,云端会话里也问) */
-  kind: 'custom-ask' | 'escalate' | 'mode' | 'protected' | 'control' | 'always'
+  kind: 'custom-ask' | 'escalate' | 'mode' | 'protected' | 'control' | 'always' | 'confirm' | 'consent'
   /** 命中的规则串(仅 custom-ask) */
   rule?: string
+  /** confirm = the tool's own reason this call needs a person (untrusted text, plain text only);
+   *  consent = the plugin id asking to skip per-call approval in tasks it starts. */
+  detail?: string
   /** 引擎侧**生效**的档位(custom 未命中时是降解后的 base) */
   mode?: 'readonly' | 'auto-edit' | 'full-auto'
 }

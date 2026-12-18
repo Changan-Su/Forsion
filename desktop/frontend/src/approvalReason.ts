@@ -5,17 +5,21 @@
  */
 import type { AnswerBy, ApprovalBrowser, ApprovalPreviewI18n, ApprovalReason, ApprovalRemote, ApprovalRequest } from './types'
 
-const KINDS: ReadonlySet<string> = new Set<ApprovalReason['kind']>(['custom-ask', 'escalate', 'mode', 'protected', 'control', 'always'])
+const KINDS: ReadonlySet<string> = new Set<ApprovalReason['kind']>(['custom-ask', 'escalate', 'mode', 'protected', 'control', 'always', 'confirm', 'consent'])
 const MODES: ReadonlySet<string> = new Set(['readonly', 'auto-edit', 'full-auto'])
 
 export function sanitizeApprovalReason(raw: unknown): ApprovalReason | undefined {
-  const r = raw as { kind?: unknown; rule?: unknown; mode?: unknown } | null | undefined
+  const r = raw as { kind?: unknown; rule?: unknown; mode?: unknown; detail?: unknown } | null | undefined
   const kind = r?.kind
   if (typeof kind !== 'string' || !KINDS.has(kind)) return undefined
+  // detail(confirm = 工具自己写的理由、consent = 插件 id)是不可信串:剥控制 / 零宽 / 双向符号,只进文本节点
+  const detail = (kind === 'confirm' || kind === 'consent') && typeof r!.detail === 'string'
+    ? r!.detail.replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) : ''
   return {
     kind: kind as ApprovalReason['kind'],
     ...(typeof r!.rule === 'string' && r!.rule ? { rule: r!.rule.slice(0, 200) } : {}),
     ...(typeof r!.mode === 'string' && MODES.has(r!.mode) ? { mode: r!.mode as ApprovalReason['mode'] } : {}),
+    ...(detail ? { detail } : {}),
   }
 }
 
@@ -23,6 +27,7 @@ export function sanitizeApprovalReason(raw: unknown): ApprovalReason | undefined
  *  用户写死的「永远问我」)。按钮却照常显示 = 又一处「界面说一套引擎做一套」。 */
 export const alwaysAllowWorks = (r: ApprovalReason | undefined): boolean =>
   r?.kind !== 'escalate' && r?.kind !== 'custom-ask' && r?.kind !== 'protected' && r?.kind !== 'control' && r?.kind !== 'always'
+  && r?.kind !== 'confirm' && r?.kind !== 'consent' // confirm = 工具标了要人确认,每次都问;consent = 一次性的同意卡,本身不是工具批准
 
 /** 档位 id 是连字符(引擎口径),i18n 键是驼峰(既有) —— 映射写一处,别两边各拼各的。
  *  这就是输入框模式菜单的那套名字(询问我批准 / 替我批准 / 完全放行 / 自定义);Agent 档案、团队临时成员、项目设置的
@@ -43,6 +48,8 @@ export function approvalReasonText(r: ApprovalReason | undefined, t: (k: string,
   if (r.kind === 'control') return t('approval.why.control')
   if (r.kind === 'protected') return t('approval.why.protected')
   if (r.kind === 'always') return t('approval.why.always')
+  if (r.kind === 'confirm') return r.detail ? t('approval.why.confirm', { detail: r.detail }) : t('approval.why.confirmPlain')
+  if (r.kind === 'consent') return t('approval.why.consent')
   const m = r.mode && MODE_KEY[r.mode] ? t(MODE_KEY[r.mode]) : ''
   return m ? t('approval.why.mode', { mode: m }) : ''
 }

@@ -8,7 +8,7 @@
  * 来源行(P1 · K1):远程会话发起的审批在标题下写「来自远程会话 · 设备名」(调用方经 hub → 本机 unitWeb 验过)或按来路写
  * 「账号下未识别的客户端 / 局域网配对设备 / 点对点直连」。本机 run 不带 remote,不显示。设备名是不可信串,只进文本节点。
  */
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ShieldQuestion, Check, CheckCheck, Globe, X } from 'lucide-react'
 import type { ApprovalRequest } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { DiffView } from './DiffView'
@@ -17,6 +17,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { alwaysAllowWorks, answeredByText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
 import { capsForRef } from '../services/engine/targetCaps'
 import { refForSession, useSessionHostName } from '../services/engine/targets'
+import { kickToolOwners, useEngineTools } from '../amadeus/plugins/toolResultCards'
 
 export { MODE_KEY }
 
@@ -64,7 +65,25 @@ registerMessages({
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
     en: 'Forsion account: send this feedback to the Forsion team:\n{message}',
   },
+  // 插件任务预授权的一次性同意卡(引擎 pluginRunPreauth.consentPreview;{plugin} 在卡上换成插件显示名)
+  'approval.preview.pluginPreauthConsent': {
+    zh: '插件「{plugin}」：在它自己发起的任务里，它的电脑操作不再逐次问你。\n插件标了要确认的动作（发送、删除、付款、密码）照样会问。其他工具（命令行、写文件、别的插件）仍按你的审批设置。',
+    en: 'Plugin "{plugin}": allow its computer actions to run without asking each time, in tasks this plugin starts.\nActions the plugin marks as needing confirmation (sending, deleting, payments, passwords) will still ask. Other tools (shell commands, file writes, other plugins) keep your approval setting.',
+  },
+  // 只有发起任务的插件能批的卡:这里只给「拒绝」(引擎对批准回 403 APPROVAL_PLUGIN_ONLY)
+  'approval.pluginOnly': { zh: '请在屏幕上的浮层里确认', en: 'Confirm in the overlay on your screen' },
+  'approval.pluginOnlyNamed': { zh: '请在屏幕上「{plugin}」的浮层里确认', en: 'Confirm in the "{plugin}" overlay on your screen' },
 })
+
+/** 插件工具的主人显示名(manifest name / nameEn,按界面语言);名单里没有 → undefined(调用方退回插件 id)。 */
+function usePluginOwnerName(tool: string, wanted: boolean): string | undefined {
+  const { locale } = useI18n()
+  const owner = useEngineTools((s) => (wanted ? s.toolOwner[tool] : undefined))
+  const loaded = useEngineTools((s) => s.loaded)
+  useEffect(() => { if (wanted && !owner && !loaded) kickToolOwners() }, [wanted, owner, loaded])
+  if (!owner) return undefined
+  return (locale === 'en' ? owner.nameEn || owner.name : owner.name) || undefined
+}
 
 /** P1-K3:本页点过决定的审批 id(托盘与内嵌两处渲染同一张卡,状态放模块级)。收起后「在哪答的」对答复方自己不写。 */
 const decidedHere = new Set<string>()
@@ -122,13 +141,18 @@ export const ApprovalCard: React.FC<{
   const host = browser?.site ? approvalSiteHost(browser.site) : ''
   const hostShort = host.length > 40 ? `…${host.slice(-39)}` : host // 长主机名留尾巴(mail.google.com 那段才认得出),全名在 title 里
   // 「总允许」对 escalate / custom-ask / protected 无效(引擎不落),按钮不给 —— 规则见 approvalReason.ts。
-  const alwaysWorks = alwaysAllowWorks(req.reason) && !remote && !browser
-  const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote
+  // 只有发起任务的插件能批(它的工具标了要人确认,且这个任务预授权了):这里只留「拒绝」,批准去插件的浮层
+  const pluginOnly = req.pluginOnly === true
+  const consent = req.reason?.kind === 'consent'
+  const ownerName = usePluginOwnerName(req.name, pluginOnly || consent)
+  const pluginLabel = ownerName || (consent ? req.reason?.detail : undefined) || ''
+  const alwaysWorks = alwaysAllowWorks(req.reason) && !remote && !browser && !pluginOnly
+  const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote && !pluginOnly
   const why = approvalReasonText(req.reason, t as (k: string, v?: Record<string, unknown>) => string)
   const source = approvalRemoteText(req.remote, t as (k: string, v?: Record<string, unknown>) => string)
 
   // P1-K3:受保护路径的审批只能在执行它的电脑上批准 —— 远端页不给「批准 / 总允许」(引擎也会 403),「拒绝」照留。
-  const approveHere = !(req.localOnly && remote)
+  const approveHere = !(req.localOnly && remote) && !pluginOnly
   const answeredWhere = resolved
     ? answeredByText(req.answeredBy, { remotePage: remote, answeredHere: decidedHere.has(req.approvalId), hostName }, t as (k: string, v?: Record<string, unknown>) => string)
     : ''
@@ -183,11 +207,12 @@ export const ApprovalCard: React.FC<{
         <>
           {/* preview 恒显:引擎把越界警示(英文「⚠ Write outside the workspace · 」)与控制面要害(建什么、到点无人值守跑什么)
               拼进这个字符串;本地化的原因走上面的 why 行。旧事件没有 reason 时它仍是唯一的警示载体,diff 只能附加不能替换 */}
-          {(!git || /^⚠/.test(req.preview || '')) && <div className="approval-preview">{approvalPreviewText(req, t as (k: string, v?: Record<string, unknown>) => string)}</div>}
+          {(!git || /^⚠/.test(req.preview || '')) && <div className="approval-preview">{approvalPreviewText(consent && ownerName && req.previewI18n?.vars ? { ...req, previewI18n: { ...req.previewI18n, vars: { ...req.previewI18n.vars, plugin: ownerName } } } : req, t as (k: string, v?: Record<string, unknown>) => string)}</div>}
           {git?.body}
           {diff && <div className="approval-diff"><DiffView text={diff} side={false} /></div>}
           {remote && !resolved && approveHere && <div className="approval-why" data-remote-readonly>{t('approval.remoteReadOnly')}</div>}
-          {!resolved && !approveHere && <div className="approval-why" data-local-only>{t('approval.localOnly')}</div>}
+          {!resolved && pluginOnly && <div className="approval-why" data-plugin-only>{pluginLabel ? t('approval.pluginOnlyNamed', { plugin: pluginLabel }) : t('approval.pluginOnly')}</div>}
+          {!resolved && !approveHere && !pluginOnly && <div className="approval-why" data-local-only>{t('approval.localOnly')}</div>}
         </>
       )}
       {!resolved && (

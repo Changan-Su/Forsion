@@ -124,6 +124,11 @@ registerMessages({
   'approval.localOnlyToast': { zh: '只能在执行它的电脑上批准这项操作', en: 'This can only be approved on the computer running it' },
 })
 export const APPROVAL_LOCAL_ONLY = 'APPROVAL_LOCAL_ONLY'
+// 插件任务预授权:只有发起任务的插件能批的卡(它的工具标了要人确认)—— 引擎对这里的批准回 403 APPROVAL_PLUGIN_ONLY,拒绝照常
+registerMessages({
+  'approval.pluginOnlyToast': { zh: '这一步要在插件的浮层里确认，这里只能拒绝', en: 'Confirm this step in the plugin overlay. Here you can only reject it' },
+})
+export const APPROVAL_PLUGIN_ONLY = 'APPROVAL_PLUGIN_ONLY'
 
 const REFUSAL_KEYS: Record<string, string> = {
   [LOCAL_ONLY_CODE]: 'unitpage.localOnly',
@@ -134,6 +139,7 @@ const REFUSAL_KEYS: Record<string, string> = {
   [REMOTE_CALLER_UNCONFIRMED]: 'unitpage.remoteCallerUnconfirmed',
   // P1-K3
   [APPROVAL_LOCAL_ONLY]: 'approval.localOnlyToast',
+  [APPROVAL_PLUGIN_ONLY]: 'approval.pluginOnlyToast',
 }
 
 /**
