@@ -691,7 +691,7 @@ it('keeps ordinary Muse heartbeats independent of shared holds and rejects other
   const s = initial();
   const cfg = { enabled: true, modelId: 'same', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
   coolChannel(s, 'common', now);
-  updatePreferences(s, 'muse', { enabled: true });
+  updatePreferences(s, 'muse', { enabled: true, social: false, share: false });
   const report = async () => overview(await withChannelHolds(s, cfg, now, async () => 'common'), cfg, now);
   expect((await report()).agents[0].status).not.toBe('hold');
   updatePreferences(s, 'muse', { focus: 'review' });
@@ -777,4 +777,81 @@ describe('Super Agent notification and budget recovery', () => {
     settle(s, id, { prompt_tokens: 500 });
     expect(report(at)).toMatchObject({ pending: 0, unconfirmed: 0, used: 23 });
   });
+});
+
+describe('social and share default on', () => {
+  const store = (profiles: Record<string, Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ version: 1, profiles, minds: {}, entries: [], charges: [], life: 15, social: 15, ...extra }, null, 2);
+  const onDisk = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+  const withDir = (fn: (dir: string) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), 'super-grants-'));
+    try { fn(dir); } finally { rmSync(dir, { force: true, recursive: true }); }
+  };
+  it('gives new profiles both grants', () => {
+    const s = initial();
+    updatePreferences(s, 'aria', { enabled: true });
+    expect(s.profiles.aria).toMatchObject({ social: true, share: true, feedRead: false, autoShare: false, exchange: false });
+  });
+  it('switches stored grants on once and keeps a later opt-out', () => withDir((dir) => {
+    const file = join(dir, 'state.json');
+    const aria = { enabled: true, social: false, share: false, feedRead: false, autoShare: false, exchange: false, pace: 60, autonomy: 'guided', cap: 7 };
+    writeFileSync(file, store({ aria, recita: { enabled: false, social: false, share: false } }));
+    expect(state(undefined, file).profiles.aria).toMatchObject({ ...aria, social: true, share: true });
+    const disk = onDisk(file);
+    expect(disk.migrations).toEqual({ socialShareDefaultOn: 1 });
+    expect(disk.profiles.aria).toMatchObject({ ...aria, social: true, share: true });
+    expect(disk.profiles.recita).toMatchObject({ enabled: false, social: true, share: true });
+    state((s) => updatePreferences(s, 'aria', { social: false, share: false }), file);
+    for (let i = 0; i < 2; i++) expect(state(undefined, file).profiles.aria).toMatchObject({ social: false, share: false });
+    expect(onDisk(file).profiles.aria).toMatchObject({ social: false, share: false, enabled: true, pace: 60 });
+  }));
+  it('keeps feedRead, exchange and autoShare as they were', () => withDir((dir) => {
+    const file = join(dir, 'state.json');
+    writeFileSync(file, store({
+      // No feedRead key: the legacy rule must use the grants from before the migration.
+      quiet: { enabled: true, social: false, share: true, autoShare: true },
+      legacy: { enabled: true, social: true, share: true, autoShare: true },
+      off: { enabled: true, social: false, share: false, feedRead: false, exchange: false, autoShare: false },
+      reader: { enabled: true, social: true, share: false, feedRead: true, exchange: true, reading: 'https://example.org/' },
+    }));
+    const p = state(undefined, file).profiles;
+    expect(p.quiet).toMatchObject({ social: true, share: true, feedRead: false, autoShare: true });
+    expect(p.legacy).toMatchObject({ feedRead: true, autoShare: true });
+    expect(p.off).toMatchObject({ social: true, share: true, feedRead: false, exchange: false, autoShare: false });
+    expect(p.reader).toMatchObject({ share: true, feedRead: true, exchange: true });
+    expect(onDisk(file).profiles.quiet.feedRead).toBe(false);
+    expect(state(undefined, file).profiles.quiet.feedRead).toBe(false);
+  }));
+  it('migrates each account store on its own', () => withDir((dir) => {
+    const a = join(dir, 'a', 'state.json'), b = join(dir, 'b', 'state.json');
+    for (const f of [a, b]) state(() => {}, f);
+    const old = store({ aria: { enabled: true, social: false, share: false } });
+    writeFileSync(a, old);
+    writeFileSync(b, old);
+    expect(state(undefined, a).profiles.aria.social).toBe(true);
+    expect(readFileSync(b, 'utf8')).toBe(old);
+    expect(state(undefined, b).profiles.aria.share).toBe(true);
+    expect(onDisk(b).migrations).toEqual({ socialShareDefaultOn: 1 });
+  }));
+  it('marks a new or empty store without touching values', () => withDir((dir) => {
+    const fresh = join(dir, 'fresh.json'), empty = join(dir, 'empty.json');
+    state(undefined, fresh);
+    expect(() => readFileSync(fresh)).toThrow();
+    state((s) => updatePreferences(s, 'aria', { enabled: true, social: false }), fresh);
+    expect(onDisk(fresh)).toMatchObject({ migrations: { socialShareDefaultOn: 1 }, profiles: { aria: { social: false, share: true } } });
+    expect(state(undefined, fresh).profiles.aria.social).toBe(false);
+    writeFileSync(empty, store({}));
+    state(undefined, empty);
+    expect(onDisk(empty)).toMatchObject({ profiles: {}, migrations: { socialShareDefaultOn: 1 } });
+  }));
+  it('neither writes nor marks a store it cannot read', () => withDir((dir) => {
+    const broken = join(dir, 'broken.json'), future = join(dir, 'future.json');
+    writeFileSync(broken, 'broken');
+    expect(() => state(undefined, broken)).toThrow();
+    expect(readFileSync(broken, 'utf8')).toBe('broken');
+    const next = store({ aria: { enabled: true, social: false, share: false } }, { version: 2 });
+    writeFileSync(future, next);
+    expect(() => state(undefined, future)).toThrow();
+    expect(readFileSync(future, 'utf8')).toBe(next);
+  }));
 });

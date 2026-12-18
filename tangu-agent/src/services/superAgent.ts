@@ -13,9 +13,9 @@ import { newResearch, sources, type Research } from './superReading.js';
 import { available, connect, type Room } from './superRooms.js';
 export const defaults = {
   enabled: false,
-  social: false,
+  social: true,
   feedRead: false,
-  share: false,
+  share: true,
   autoShare: false,
   model: '',
   focus: '',
@@ -94,6 +94,8 @@ export interface State {
   protection?: Protection;
   pauses?: Record<string, true>;
   version: 1;
+  // Per-store one-time migration markers. Older engines accept and keep unknown top-level keys.
+  migrations?: { socialShareDefaultOn?: number };
   cooldowns?: Record<string, number>;
   rooms?: Room[];
   blocks?: Record<string, string[]>;
@@ -104,6 +106,24 @@ export interface State {
   charges: Charge[];
   life: number;
   social: number;
+}
+// One-time switch per store file: social and share became default-on, and profiles
+// saved before that are switched on once as well. The marker lives in this file so
+// each account's store migrates on its own. Never bump this number: owners who turned
+// a grant off after the migration would be switched back on. Add a new key instead.
+const SOCIAL_SHARE_DEFAULT_ON = 1;
+function grantsMigrated(s: State) {
+  return Number(s.migrations?.socialShareDefaultOn) >= SOCIAL_SHARE_DEFAULT_ON;
+}
+function migrateGrants(s: State) {
+  // Only these two keys. feedRead, exchange, autoShare, shareFindings and everything
+  // else keep their stored values.
+  for (const p of Object.values(s.profiles)) {
+    p.social = true;
+    p.share = true;
+  }
+  const marks = s.migrations && typeof s.migrations === 'object' && !Array.isArray(s.migrations) ? s.migrations : {};
+  s.migrations = { ...marks, socialShareDefaultOn: SOCIAL_SHARE_DEFAULT_ON };
 }
 export function initial(): State {
   return { version: 1, profiles: {}, minds: {}, entries: [], charges: [], life: 15, social: 15 };
@@ -298,11 +318,22 @@ export function state(change?: (s: State) => void, file = statePath()): State {
       const legacy = !Object.hasOwn(p, 'feedRead') && p.social && p.share && p.autoShare;
       s.profiles[slug] = { ...defaults, ...p, feedRead: legacy || p.feedRead === true };
     }
+    // Runs after the loop above, so feedRead is already an explicit value taken from the
+    // pre-migration grants. A restored backup (raw === null with a parsed value) waits for
+    // the next clean read; a missing file only gets the marker when this call writes anyway.
+    const migrate = !grantsMigrated(s) && (read.raw !== null || (read.cur === null && !!change));
+    if (migrate) migrateGrants(s);
     if (s.identities) reconcileIdentities(s, agentsDir());
-    if (change) {
-      change(s);
+    if (change || migrate) {
+      change?.(s);
       const next = JSON.stringify(s, null, 2);
-      if (next !== read.raw) commitLockedJson(file, s, read, lock);
+      try {
+        if (next !== read.raw) commitLockedJson(file, s, read, lock);
+      } catch (e) {
+        // A read that only carries the migration must not fail. The marker is not on
+        // disk yet, so the next read applies the same change again before any edit.
+        if (change) throw e;
+      }
     }
     return s;
   });
