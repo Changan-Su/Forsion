@@ -11,6 +11,7 @@ import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type Mode
  * 在后续会话继续继承。外部 ACP 引擎没有 Tangu 推理档与辅助模型时，保留单独的模型选择行。
  */
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useReducedMotionPref } from '../theme/motionTheme'
 import { ArrowUpRight, ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, readNativeTheme, nativeSheetPresenter, runNativeSheetMenu, useNativeChromeInstalled, useSubPanelFlow } from '@lcl/engine'
@@ -246,40 +247,37 @@ export function catalogForDefaultSlot(models: ModelInfo[], slot: DefaultModelSlo
 
 /** 仅当文本溢出才在 hover 时跑马灯。位移按实测溢出量(scrollWidth − clientWidth)走 --marquee-shift,宽度一变
  *  (展开、Ultra 标签占位、窄栏)就重新量 —— 原来写死按 160px 框算、只在文字变化时量,名字被挤窄时不滚或滚不到头(creview 09-27)。 */
-/** Ultra 胶囊的流星只在 agent 运行时出现:开跑由慢渐快、停下由快渐慢。
- *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改各条动画的 playbackRate(浏览器保持当前进度);
- *  整组透明度随速率升降,停稳后暂停。中途反向从当前速率接着走。 */
-const STREAK_RAMP_MS = 1200
-function useStreakRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
-  const rate = useRef(0)
+/** Ultra 胶囊的慢光(12-18 观感方案 3E-1,替掉原来的四路流星):一直在扫,Agent 运行时加快 —— 开跑由慢渐快、停下由快渐慢。
+ *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改动画的 playbackRate(浏览器保持当前进度)。中途反向从当前速率接着走。 */
+const SHEEN_RAMP_MS = 1200
+const SHEEN_RUN_RATE = 2.6
+function useSheenRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
+  // 减少动效开关一翻 CSS 会重建动画,新实例从 1× 起:把动效偏好也当依赖,翻回来时重新把当前速率写上去(Codex 12-18)
+  const reduced = useReducedMotionPref()
+  const rate = useRef(1)
   const seen = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    if (seen.current !== el) { seen.current = el; rate.current = 0 } // 刚挂上的新动画从静止起步
-    // 每帧现取:减少动效开关一翻,CSS 会重建这几条动画,攥着旧对象就调不到新的(jsdom 没有 getAnimations)
+    if (seen.current !== el) { seen.current = el; rate.current = 1 } // 刚挂上的新动画从常速起步
+    // 每帧现取:减少动效开关一翻,CSS 会重建动画,攥着旧对象就调不到新的(jsdom 没有 getAnimations)
     const anims = (): Animation[] => el.getAnimations?.({ subtree: true }) ?? []
     const from = rate.current
-    const to = active ? 1 : 0
-    const dur = STREAK_RAMP_MS * Math.abs(to - from)
-    // 跑 / 停交给 CSS 的 animation-play-state(data-on 放行):不调 play()/pause(),CSS 重建出来的动画也天然守规矩
-    anims().forEach((a) => { a.playbackRate = from })
-    if (active) el.dataset.on = ''
-    const t0 = performance.now()
+    const to = active ? SHEEN_RUN_RATE : 1
+    const dur = SHEEN_RAMP_MS * Math.abs(to - from) / (SHEEN_RUN_RATE - 1)
+    let t0 = -1
     let raf = 0
     const step = (now: number): void => {
-      const p = dur ? Math.min(1, (now - t0) / dur) : 1
+      if (t0 < 0) t0 = now // 和 rAF 同一个时钟起算,进度不会是负的
+      const p = dur ? Math.min(1, Math.max(0, (now - t0) / dur)) : 1
       const r = from + (to - from) * p * p * (3 - 2 * p)
-      const list = anims()
       rate.current = r
-      list.forEach((a) => { a.playbackRate = r })
-      el.style.opacity = String(Math.min(1, r * 2))
+      anims().forEach((a) => { a.playbackRate = r })
       if (p < 1) raf = requestAnimationFrame(step)
-      else if (!active) delete el.dataset.on
     }
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
-  }, [ref, active, mounted])
+  }, [ref, active, mounted, reduced])
 }
 
 /**
@@ -586,8 +584,8 @@ export const ModelPill: React.FC<{
     : ''
   const isMax = isUltra || (!fixed && effLevel === 'max')
   const effortCls = `${isMax ? ' is-max' : ''}${isUltra ? ' is-ultra' : ''}`
-  const streaksRef = useRef<HTMLSpanElement>(null)
-  useStreakRamp(streaksRef, running, isUltra)
+  const sheenRef = useRef<HTMLSpanElement>(null)
+  useSheenRamp(sheenRef, running, isUltra)
   // 冲击波只在菜单开着时「刚切进 Ultra」放一次(动画结束即卸载);重开菜单、启动时本来就是 Ultra 都不放。
   const [burst, setBurst] = useState(0)
   const prevUltra = useRef(isUltra)
@@ -850,7 +848,7 @@ export const ModelPill: React.FC<{
         aria-expanded={expanded}
         onClick={() => { void openPicker() }}
       >
-        {isUltra && <span ref={streaksRef} className="pill-ultra-streaks" aria-hidden="true">{[0, 1, 2, 3].map((i) => <i key={i} />)}</span>}
+        {isUltra && <span ref={sheenRef} className="pill-ultra-sheen" aria-hidden="true" />}
         {icon === undefined ? <Bot size={13} /> : icon}
         {compact ? (
           <span className="model-pill-compact" aria-hidden="true">
@@ -991,7 +989,7 @@ export const ModelPill: React.FC<{
             </button>
           )}
 
-          {/* 第三行：ChatGPT 式离散拖动条。Max 单独切换蓝紫渐变 + 星点层；Ultra 把星点换成并行光流(几路子代理同时在跑)。 */}
+          {/* 第三行：ChatGPT 式离散拖动条。填充 = 强调色提亮一档;Max 过渡到紫,Ultra 再到玫红、橙 + 一道慢光(12-18 方案 3E-1,不发光、不带星)。 */}
           {onThinkingChange && toggle && <button type="button" className="cm-row" role="switch"
             aria-checked={effLevel !== 'off'} onClick={() => onThinkingChange(effLevel === 'off' ? 'medium' : 'off', allowUltra ? false : undefined)}>
             <span className="cm-row-k">{t('pill.thinking')}</span><span className="cm-row-v" /><MenuKnob on={effLevel !== 'off'} />
@@ -1010,20 +1008,9 @@ export const ModelPill: React.FC<{
               {current?.thinkingMode === 'prefix' && <div className="cm-fast-note">{t('pill.promptNote')}</div>}
               {!choices.known && <div className="cm-fast-note">{t('pill.unknownEffort')}</div>}
               {(levels.length > 1 || allowUltra) && <>
-              <div className="cm-effort-ends"><span>{levelText(levels[0])}</span><span>{allowUltra ? t('pill.ultra') : levelText(levels[levels.length - 1])}</span></div>
               <div className="cm-effort-slider-wrap">
                 <span className="cm-effort-track" aria-hidden="true">
                   <span className="cm-effort-range" style={{ width: effortPct }} />
-                  {isMax && !isUltra && (
-                    <span className="cm-effort-sparkles">
-                      {Array.from({ length: 10 }, (_, i) => <i key={i} />)}
-                    </span>
-                  )}
-                  {isUltra && (
-                    <span className="cm-effort-streaks">
-                      {Array.from({ length: 4 }, (_, i) => <i key={i} />)}
-                    </span>
-                  )}
                   <span className="cm-effort-ticks">
                     {levels.map((lv, i) => (
                       <i

@@ -16,7 +16,7 @@
  *   - 未知的 /x 一律回「未知命令」,绝不当普通消息转给模型(模型会据此编工具调用,hermes 同款理由)。
  */
 import { APPROVAL_MODE_META, canonicalCommandName, commandsFor, type CommandSpec } from '../core/commandCatalog.js';
-import { THINKING_LEVELS, normalizeThinkingLevel, type ThinkingLevel } from '../llm/modelCapabilities.js';
+import { THINKING_LEVELS, normalizeThinkingLevel, thinkingCommandAlias, type ThinkingLevel } from '../llm/modelCapabilities.js';
 import { effectiveThinkingOn, resolveModelQuery, type CatalogModel } from '../services/modelCatalog.js';
 import type { NormalAgentDef } from '../agents/agentRegistry.js';
 import { channelMsg, clipReply, type ChannelLocale } from './messages.js';
@@ -447,8 +447,9 @@ export class ChannelCommandCenter {
       });
     }
     // 两个不同兜底归一出同一档 = 认得这个写法(none / ultra 等别名也收);否则报错,不静默落兜底(与 update_session_settings 同法)
-    const level = normalizeThinkingLevel(arg, 'off');
-    if (level !== normalizeThinkingLevel(arg, 'max')) return channelMsg(L, 'thinkInvalid', { v: arg, all: THINKING_LEVELS.join(', ') });
+    const typed = thinkingCommandAlias(arg); // /think light = low(12-18 低档显示名)
+    const level = normalizeThinkingLevel(typed, 'off');
+    if (level !== normalizeThinkingLevel(typed, 'max')) return channelMsg(L, 'thinkInvalid', { v: arg, all: THINKING_LEVELS.join(', ') });
     await rt.patchConfig({ thinkingLevel: level });
     const live = rt.peerRunIds();
     for (const id of live) rt.requestRunThinking(id, level);

@@ -34,7 +34,7 @@ import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
 import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
-import { thinkingChoices, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
+import { thinkingChoices, thinkingFromTyped, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useUploads } from '../../services/uploads'
 import { imageMimeForFile } from '../../services/fileKinds'
@@ -1163,7 +1163,7 @@ export const Composer2: React.FC<{
     if (onThinkingChange) {
       for (const lv of slashLevels) {
         items.push({
-          cmd: `/think ${lv}`,
+          cmd: `/think ${lv === 'low' ? 'light' : lv}`, // 低档显示名 Light(12-18);敲 /think low 回车照旧生效
           desc: `${t('input.slash.thinkDesc', { level: thinkingLabel(lv, t) })}${!ultraOn && effortChoices.level === lv ? t('input.slash.current') : ''}`,
           // 显式点一档 = 关掉 Ultra(Ultra 开着时引擎只认 max,不关的话这一下静默无效)。
           run: () => { applyThinking(lv, allowUltra ? false : undefined); close() },
@@ -1559,7 +1559,8 @@ export const Composer2: React.FC<{
     // /think|/effort <档位>:敲完回车直接生效(菜单点选之外的键盘路径)。
     const thinkMatch = /^\/(?:think|effort)(?:\s+(\S+))?$/i.exec(cmd)
     if (thinkMatch && onThinkingChange) {
-      const lv = (thinkMatch[1] || '').toLowerCase() as NonNullable<AgentConfig['thinkingLevel']>
+      // 低档显示名是 Light(12-18),存值仍是 low:`/think light` 认成 low,`/think low` 照旧
+      const lv = thinkingFromTyped(thinkMatch[1] || '') as NonNullable<AgentConfig['thinkingLevel']>
       if (allowUltra && (lv as string) === 'ultra') {
         // 弹了确认框就不报「已设为」:还没生效,确认框本身就是反馈
         if (applyThinking('max', true)) setHint(t('input.slash.thinkSet', { level: t('pill.ultra') }))
@@ -1572,7 +1573,7 @@ export const Composer2: React.FC<{
       } else if (effortChoices.fixed && !allowUltra) {
         setHint(t('pill.fixedEffort'))
       } else {
-        setHint(t('input.slash.thinkUsage', { levels: [...slashLevels, ...(allowUltra ? ['ultra'] : [])].join('|') }))
+        setHint(t('input.slash.thinkUsage', { levels: [...slashLevels.map((l) => (l === 'low' ? 'light' : l)), ...(allowUltra ? ['ultra'] : [])].join('|') }))
       }
       setDraft('')
       return

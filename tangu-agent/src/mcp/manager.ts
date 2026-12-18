@@ -143,6 +143,9 @@ export interface McpManager {
   addServers(origin: { id: string; name: string }, servers: Record<string, McpServerConfig>): void;
   /** 关掉并移出某插件的全部 server(stdio 杀子进程)。桥接名的归属不释放:同一插件再启用时原样认领回来。 */
   removeServers(pluginId: string): Promise<void>;
+  /** 这个 server 名此刻归谁(拓展的 MCP 只在名字没人占时才加,见 pluginServers):undefined = 没人;'' = 用户 mcp.json;
+   *  否则是插件 id(含消毒后撞同一个 `mcp__<名>__` 前缀的那个)。还没 start(用户配置没登记完)、保留名 → null(拿不准)。 */
+  serverNameHolder?(name: string): string | null | undefined;
   /** 交互登录 mcp.json 里的远端 server。返回授权页地址(宿主开浏览器);刷新就成了 = 不带 url。之后在后台等回调、换令牌、重连。 */
   login(name: string): Promise<{ url?: string }>;
   /** 断开:删掉本机令牌,置「待登录」。 */
@@ -563,6 +566,15 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       const added = Object.keys(more).sort().map((name) => newEntry(name, more[name], o));
       ensureExitHook();
       for (const s of added) if (!s.configError) void connect(s); // 后台连;连上后 refreshTools 认领(started 已为 true)
+    },
+
+    serverNameHolder(name) {
+      if (!started || disposed || isReservedServerName(name)) return null;
+      const held = nameOwner.get(name);
+      if (held !== undefined) return held;
+      const first = bySanitized.get(sanitizePart(name));
+      if (first !== undefined && first !== name) return nameOwner.get(first) ?? null;
+      return undefined;
     },
 
     async removeServers(pluginId) {
