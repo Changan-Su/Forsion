@@ -1,0 +1,400 @@
+{
+  "desktop/frontend/src/amadeus-host.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".am-app .milkdown .ProseMirror .amx-tag-pill | hand-mix: color-mix(in srgb, var(--signal) 12%, transparent)",
+      ".am-app .milkdown .ProseMirror .amx-tag-pill:hover | hand-mix: color-mix(in srgb, var(--signal) 20%, transparent)",
+      ".amx-backlink-link:hover | hover-chroma: border-color: var(--accent-ink, var(--border))",
+      ".amx-cover-repo | accent-raw: box-shadow: inset 0 0 0 2px var(--accent)",
+      ".amx-db-ev | hand-mix: color-mix(in srgb, var(--accent, #6c5ce7) 12%, transparent)",
+      ".amx-db-ev:hover | hand-mix: color-mix(in srgb, var(--accent, #6c5ce7) 22%, transparent)",
+      ".amx-db-resize:hover::after, .amx-db-resize[data-active]::after | accent-raw: background: var(--accent, #6c5ce7)",
+      ".amx-db-row[data-drop='above'] | accent-raw: box-shadow: inset 0 2px 0 0 var(--accent, #6c5ce7)",
+      ".amx-db-row[data-drop='below'] | accent-raw: box-shadow: inset 0 -2px 0 0 var(--accent, #6c5ce7)",
+      ".amx-db-th[data-drop='left'] | accent-raw: box-shadow: inset 2px 0 0 0 var(--accent, #6c5ce7)",
+      ".amx-db-th[data-drop='right'] | accent-raw: box-shadow: inset -2px 0 0 0 var(--accent, #6c5ce7)",
+      ".amx-db-wikilink | hand-mix: color-mix(in srgb, var(--accent-ink) 45%, transparent)",
+      ".amx-editor.amx-dragover | hand-mix: color-mix(in srgb, var(--accent-ink, var(--primary)) 72%, transparent)",
+      ".amx-editor.amx-dragover | hand-mix: color-mix(in srgb, var(--accent-ink, var(--primary)) 72%, transparent)",
+      ".amx-graph-edge.hl | accent-raw: stroke: var(--accent, #6c5ce7)",
+      ".amx-graph-node.center circle | accent-raw: fill: var(--accent, #6c5ce7)",
+      ".amx-graph-node.ghost:hover circle, .amx-graph-node.ghost.hl circle | accent-raw: stroke: var(--accent, #6c5ce7)",
+      ".amx-graph-node:hover circle, .amx-graph-node.hl circle | accent-raw: fill: var(--accent, #6c5ce7)",
+      ".amx-iconpick-item.active | hand-mix: color-mix(in srgb, var(--accent, #6c5ce7) 15%, transparent)",
+      ".amx-prop-link | hand-mix: color-mix(in srgb, var(--accent-ink) 45%, transparent)",
+      ".amx-taghit-pill | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/amadeus/blocks/database/foldRows.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".amx-db-row.amx-db-row--fold:hover | hand-mix: color-mix(in srgb, var(--accent, #6c5ce7) 8%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/amadeus/blocks/database/ganttBody.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".amx-db-gantt-bar | hand-mix: color-mix(in srgb, var(--accent, #6c5ce7) 55%, transparent)",
+      ".amx-db-gantt-bar:hover | hand-mix: color-mix(in srgb, var(--accent, #6c5ce7) 75%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/amadeus/blocks/database/readOnlyCells.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".amx-db-rocell .amx-db-actbtn[data-tone='primary'] | hand-mix: color-mix(in srgb, var(--accent-ink, var(--accent, #6c5ce7)) 45%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/amadeus/blocks/markdown/colorPalette.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ":root, .am-app, .amx-color-popover | hand-mix: color-mix(in srgb, var(--signal) 14%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/amadeus/pdf/pdfAnnotator.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".pdfa-tool.on | hand-mix: color-mix(in srgb, var(--accent) 12%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/amadeus/plugins/guideSpotlight.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".guide-spot-ring | accent-raw: border: 2px solid var(--accent)",
+      ".guide-tip-line | hand-mix: color-mix(in srgb, var(--accent-ink) 10%, var(--bg-card))"
+    ]
+  },
+  "desktop/frontend/src/amadeus/styles.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".am-app .milkdown .ProseMirror a | hand-mix: color-mix(in srgb, var(--signal) 45%, transparent)",
+      ".am-app .milkdown .ProseMirror li[data-item-type='task']:hover::before | hover-chroma: border-color: var(--signal-line)",
+      ".am-app .unified-body .ProseMirror | hand-mix: color-mix(in srgb, var(--signal) 14%, transparent)",
+      ".am-app .unified-body .amx-ucolrow.amx-usection | hand-mix: color-mix(in srgb, var(--signal) 6%, var(--bg-card))",
+      ".amx-marquee | hand-mix: color-mix(in srgb, var(--signal) 10%, transparent)",
+      ".amx-marquee | hand-mix: color-mix(in srgb, var(--signal) 38%, transparent)",
+      ".ubm-color-chip[data-chip-bg='accent'], .slash-color-glyph[data-bg='accent'] | hand-mix: color-mix(in srgb, var(--signal) 14%, transparent)",
+      ".unified-body .amx-sec-swatch[data-sec-bg='theme'] | hand-mix: color-mix(in srgb, var(--signal) 35%, var(--bg-card))",
+      ".unified-body .amx-sec-tb-btn[aria-pressed='true'] | hand-mix: color-mix(in srgb, var(--signal) 14%, transparent)",
+      ":root.dark .am-app .unified-body .ProseMirror | hand-mix: color-mix(in srgb, var(--signal) 24%, transparent)",
+      "…p .milkdown .ProseMirror :is(p, h1, h2, h3, h4, h5, h6, li, blockquote)[data-bg='accent'] | hand-mix: color-mix(in srgb, var(--signal) 12%, transparent)",
+      "…x-ucolrow.amx-usection, .am-app[data-mode='dark'] .unified-body .amx-ucolrow.amx-usection | hand-mix: color-mix(in srgb, var(--signal) 10%, var(--bg-card))"
+    ]
+  },
+  "desktop/frontend/src/amadeus/theme/lcl/recipes.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".tangu-soft .am-newblock:hover | hover-chroma: border-color: var(--accent-ink, var(--accent))"
+    ]
+  },
+  "desktop/frontend/src/amadeus/unified/tableHover.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".amx-tbl-band | hand-mix: color-mix(in srgb, var(--signal) 28%, transparent)",
+      ".amx-tbl-band | hand-mix: color-mix(in srgb, var(--signal) 7%, transparent)",
+      ".amx-tbl-band[data-drag] | hand-mix: color-mix(in srgb, var(--signal) 12%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/components/SelectionActionsTable.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".selactions-row.drop-before::before, .selactions-row.drop-after::after | accent-raw: background: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/components/agentSettingsOverview.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".agso-default > button:hover | hover-chroma: border-color: var(--accent-ink)"
+    ]
+  },
+  "desktop/frontend/src/components/chatLinkCard.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".chat-link-card-snip mark | hand-mix: color-mix(in srgb, var(--accent-ink) 16%, transparent)",
+      ".t2-content a.citelink[data-cite-hot='rail'] | hand-mix: color-mix(in srgb, var(--accent-ink) 14%, transparent)",
+      ".t2-content a.citelink[data-cite-hot='rail'] | hand-mix: color-mix(in srgb, var(--accent-ink) 14%, transparent)",
+      ".t2-content a.citelink[data-cite-n][href]::after | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      "…te-n][href]:hover::after, .t2-content a.citelink[data-cite-n][data-cite-hot][href]::after | hand-mix: color-mix(in srgb, var(--accent-ink) 26%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/components/compactChatPicker.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".chat-pick-index | accent-raw: background: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/components/gitCloneDialog.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".am-app .git-add-remote-target input:checked + .git-add-remote-box | accent-raw: background: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/components/imageMarkup.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ":where(.forsion-image-viewer) .imk-tool[aria-pressed='true'] | hand-mix: color-mix(in oklab, var(--accent-ink) 14%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/components/museView.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".mv-av | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".mv-dot[data-state='running'] | hand-mix: color-mix(in srgb, var(--accent-ink) 20%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/components/onboarding/welcome.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".ob-pick | hand-mix: color-mix(in srgb, var(--signal) 9%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/components/phoneList.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".mb-shell[data-list-first] .amx-tags-inlist-bar > .amx-tagtree-sort > button.on | hand-mix: color-mix(in srgb, var(--accent) 16%, transparent)",
+      ".mb-shell[data-list-first] .pl-chips > button.on | hand-mix: color-mix(in srgb, var(--accent) 16%, transparent)",
+      ".mb-shell[data-list-first] .pl-swipe-act.accent | hand-mix: color-mix(in srgb, var(--accent) 16%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/components/resetCardCeremony.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".reset-ceremony-card | hand-mix: color-mix(in srgb, var(--accent) 12%, var(--bg-card))",
+      ".reset-ceremony-card | hand-mix: color-mix(in srgb, var(--accent) 18%, var(--bg-card))",
+      ".reset-ceremony-card | hand-mix: color-mix(in srgb, var(--accent) 38%, var(--border))",
+      ".reset-ceremony-halo | hand-mix: color-mix(in srgb, var(--accent) 20%, transparent)",
+      ".reset-ceremony-track span | accent-raw: background: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/components/syncSettings.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".ssync-handover | hand-mix: color-mix(in srgb, var(--accent) 8%, transparent)",
+      ".ssync-tag | hand-mix: color-mix(in srgb, var(--accent) 14%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/findInPage.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".amx-findbar button[aria-pressed='true'] | hand-mix: color-mix(in srgb, var(--accent-ink, #6c5ce7) 16%, transparent)",
+      "::highlight(amx-find) | hand-mix: color-mix(in srgb, var(--accent-ink, #6c5ce7) 22%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/mini/voiceCall.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".vc-halo | hand-mix: rgba(var(--accent-rgb), 0.12)"
+    ]
+  },
+  "desktop/frontend/src/quickFind.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".amx-qf mark | hand-mix: color-mix(in srgb, var(--accent-ink) 22%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/sandbox/sandbox.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".sbx-pop textarea:focus | accent-raw: border-color: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/styles/base.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".btn:where(:not(.primary, .ghost, .danger)):hover:not(:disabled) | hover-chroma: border-color: var(--accent-ink)",
+      ".csx-projcard:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".inline-file-card:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".jump-bottom:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".md-body a | hand-mix: color-mix(in srgb, var(--signal) 45%, transparent)",
+      ".mode-select:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".model-select-btn:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".new-chat-btn:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".newtab-card.nt-pchip:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".newtab-card:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".nt-search:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".ob-benefits | hand-mix: color-mix(in srgb, var(--accent-ink) 10%, transparent)",
+      ".shortcut-key:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".t2-masked | hand-mix: color-mix(in srgb, var(--accent-ink) 16%, transparent)",
+      ".wsd-card:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".wsfiles.dragover | hand-mix: color-mix(in srgb, var(--accent-ink) 5%, transparent)",
+      "…([class], [data-plugin-view-host] [data-host-mount] *, .ctx-menu *):hover:not(:disabled)) | hover-chroma: border-color: var(--accent-ink)"
+    ]
+  },
+  "desktop/frontend/src/styles/sidebar2.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".t2s-folder-row.active | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".t2s-special.active | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".t2s-srow.active | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/sync/vaultSync.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".vsync-panel .vsp-bar > span | accent-raw: background: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/views/agentProfile.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".agent-skill-row.current | accent-raw: box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 0.5px var(--accent)",
+      ".agent-skill-row.current | accent-raw: box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 0.5px var(--accent)",
+      ".harness-event.upsert::before | accent-raw: background: var(--accent)"
+    ]
+  },
+  "desktop/frontend/src/views/chat2/chat2.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".agent-desk-card:has(> .agent-desk-card-frame.act:hover) | hand-mix: color-mix(in srgb, var(--accent-ink) 45%, var(--border))",
+      ".agent-desk-card:has(> .agent-desk-card-frame.act:hover) | hover-chroma: border-color: color-mix(in srgb, var(--accent-ink) 45%, var(--border))",
+      ".agent-desk-pane.has-caps::after | hand-mix: color-mix(in srgb, var(--signal) 5%, transparent)",
+      ".human-desk-card::after | hand-mix: color-mix(in srgb, var(--signal) 5%, transparent)",
+      ".human-desk-card:has(> .human-desk-card-frame.act:hover) | hand-mix: color-mix(in srgb, var(--accent-ink) 45%, var(--border))",
+      ".human-desk-card:has(> .human-desk-card-frame.act:hover) | hover-chroma: border-color: color-mix(in srgb, var(--accent-ink) 45%, var(--border))",
+      ".human-desk-side::after | hand-mix: color-mix(in srgb, var(--signal) 5%, transparent)",
+      ".human-desk-side:hover | hand-mix: color-mix(in srgb, var(--accent-ink) 45%, var(--border))",
+      ".human-desk-side:hover | hover-chroma: border-color: color-mix(in srgb, var(--accent-ink) 45%, var(--border))",
+      ".t2-avatar | hand-mix: color-mix(in srgb, var(--accent-ink) 14%, transparent)",
+      ".t2-composer:focus-within | hand-mix: color-mix(in srgb, var(--accent-ink) 55%, var(--border))",
+      ".t2-content .citelink | hand-mix: color-mix(in srgb, var(--signal) 45%, transparent)",
+      ".t2-tsum-n | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".t2-tsum-row[data-cite-hot] .t2-tsum-n | hand-mix: color-mix(in srgb, var(--accent-ink) 26%, transparent)",
+      ".t2-user .t2-cmd | hand-mix: color-mix(in srgb, var(--signal) 14%, transparent)",
+      ".t2-user | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".t2-voice-bar | hand-mix: color-mix(in srgb, var(--accent-ink) 10%, var(--bg-secondary, var(--bg)))",
+      ".t2-voice-bar | hand-mix: color-mix(in srgb, var(--accent-ink) 26%, transparent)",
+      ".t2-voice-track | hand-mix: color-mix(in srgb, var(--accent-ink) 22%, transparent)",
+      ".t2cv-add:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".t2cv-edges path | hand-mix: color-mix(in srgb, var(--accent-ink) 55%, transparent)",
+      ".t2cv-foldpill:hover | hover-chroma: border-color: var(--accent-ink)",
+      ".t2cv-link | hand-mix: color-mix(in srgb, var(--accent-ink) 55%, transparent)",
+      ".t2cv-qcard | hand-mix: color-mix(in srgb, var(--accent-ink) 9%, var(--bg-card, var(--bg)))",
+      ".t2cv-read-grip:hover, .t2cv-read-grip:active | hand-mix: color-mix(in srgb, var(--accent-ink) 25%, transparent)",
+      ".t2cv-readbtn:hover | hover-chroma: border-color: var(--accent-ink)",
+      "…rop:not([data-deskdrop])::after, .t2-chat-view[data-filedrop]:not([data-deskdrop])::after | hand-mix: color-mix(in srgb, var(--signal) 5%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/chat2/composer2.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".t2c-inref, .t2c-tok | hand-mix: color-mix(in srgb, var(--signal) 14%, transparent)",
+      ".t2c-pill.active | hand-mix: color-mix(in srgb, var(--accent-ink) 16%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/chat2/orbits.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".t2o-desk-tab[aria-selected=\"true\"] | hand-mix: color-mix(in srgb, var(--accent-ink) 10%, transparent)",
+      ".t2o-row.active | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".t2o-super | hand-mix: color-mix(in srgb, var(--accent-ink) 8%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/chat2/profileCard.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".pc-portrait | hand-mix: color-mix(in srgb, var(--accent-ink) 14%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/coding/launchpad.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".csl-gallery-card:hover | hover-chroma: border-color: var(--sel-line)"
+    ]
+  },
+  "desktop/frontend/src/views/homepage.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".hp-drag-overlay | accent-raw: border-color: var(--accent)",
+      ".hp-folder[data-over] .hp-tile-icon | hand-mix: color-mix(in srgb, var(--accent) 16%, var(--overlay-light))",
+      ".hp-pinned-zone[data-over='true'] | hand-mix: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
+      ".hp-root | hand-mix: color-mix(in srgb, var(--accent-ink) 4%, transparent)",
+      ".hp-theme-presets button.on | hand-mix: color-mix(in srgb, var(--accent-ink) 72%, var(--border))",
+      ".hp-tile[data-over] | accent-raw: border-color: var(--accent)",
+      ".hp-tile[data-over] | accent-raw: box-shadow: 0 0 0 0.5px var(--accent)",
+      ".hpw-moon | hand-mix: color-mix(in srgb, var(--accent-ink) var(--hpw-halo), transparent)",
+      ".hpw-moon | hand-mix: color-mix(in srgb, var(--accent-ink) var(--hpw-halo-mid), transparent)",
+      ".hpw-rings | hand-mix: color-mix(in srgb, var(--accent-ink) 13%, transparent)",
+      ".hpw-rings | hand-mix: color-mix(in srgb, var(--accent-ink) 16%, transparent)",
+      ".hpw-rings::before | hand-mix: color-mix(in srgb, var(--accent-ink) 28%, transparent)",
+      ".hpw-sun | hand-mix: color-mix(in srgb, var(--accent) 30%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/imageStudio/imageStudio.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".ims-launch-card:hover | hover-chroma: border-color: var(--sel-line)"
+    ]
+  },
+  "desktop/frontend/src/views/inbox/inbox.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".ibx-ava-fallback | hand-mix: color-mix(in srgb, var(--accent-ink) 14%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/museBrief/museBrief.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".msb-prop | hand-mix: color-mix(in srgb, var(--accent-ink) 9%, transparent)",
+      ".msb-proposed | hand-mix: color-mix(in srgb, var(--accent-ink) 55%, transparent)"
+    ]
+  },
+  "desktop/frontend/src/views/teamProfile.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".team-draft-dot | accent-raw: background: var(--accent)"
+    ]
+  },
+  "lcl/components/toolIsland.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".lcl-isle-thumb | hand-mix: color-mix(in oklab, var(--accent-ink) 11%, transparent)"
+    ]
+  },
+  "lcl/engine/engine.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".lcl-sash-tick | hand-mix: color-mix(in srgb, var(--accent-ink) 60%, var(--border))",
+      ".rb > .rb-pinned :is(.account-card, .ribbon-account).engine-starting::after | accent-raw: background: var(--accent)",
+      ".wb-home-new:hover | hover-chroma: border-color: var(--accent-ink)",
+      "…:active::after, .dockview-theme-lcl .dv-sash-container .dv-sash[data-lcl-dragging]::after | hand-mix: color-mix(in srgb, var(--accent-ink) 55%, var(--border))"
+    ]
+  },
+  "lcl/engine/miniCard.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".mini-card-row-current | accent-raw: background: var(--accent, var(--accent-ink))"
+    ]
+  },
+  "lcl/engine/skeleton.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".sk | hand-mix: rgba(var(--accent-rgb, 28, 28, 28), 0.07)",
+      ":root.dark .sk | hand-mix: rgba(var(--accent-rgb, 248, 247, 246), 0.08)"
+    ]
+  },
+  "mobile/src/nativePreview.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".np-app .t2c-send | accent-raw: background: var(--accent)",
+      ".np-eyebrow | accent-raw: color: var(--accent)",
+      ".np-nav button[aria-current] | accent-raw: color: var(--accent)",
+      ".np-topics svg | accent-raw: color: var(--accent)",
+      ".np-user | hand-mix: color-mix(in srgb, var(--accent) 9%, var(--bg))"
+    ]
+  },
+  "mobile/src/phonePages.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".pp-dot[data-kind='running'] | accent-raw: background: var(--accent)",
+      ".pp-me-avatar | accent-raw: color: var(--accent)",
+      ".pp-me-avatar | hand-mix: color-mix(in srgb, var(--accent) 16%, transparent)"
+    ]
+  },
+  "mobile/src/unitsSheet.css": {
+    "why": "立棘轮（2026-12-18）前的存量；改到这条规则时换成具名 token",
+    "items": [
+      ".us-btn.primary | accent-raw: background: var(--accent)",
+      ".us-link | accent-raw: color: var(--accent)",
+      ".us-progress > i | accent-raw: background: var(--accent)"
+    ]
+  }
+}
