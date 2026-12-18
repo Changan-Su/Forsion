@@ -52,3 +52,40 @@ export function consumeSummaryScroll(host: HTMLElement): boolean {
   useSummaryHost.setState({ scroll: null })
   return true
 }
+
+/** 「概览搬到右栏了」一次性提示:本版第一次启动、布局落盘之前判一次有没有存过布局,结论记在这个键里。
+ *  fresh = 新装(不提示,Tangu Space 右栏缺省展开停在概览);pending = 升级(提示一次);done = 点过 / 关掉 / 已经在看概览;
+ *  unknown = 有布局键但一个都解析不了(读失败 ≠ 新装:不提示、不改开合)。 */
+const SUMMARY_MOVED_KEY = 'forsion.summaryMoved.v1'
+type Verdict = 'fresh' | 'pending' | 'done' | 'unknown'
+
+export function readSummaryMoved(): Verdict | null {
+  try { return (localStorage.getItem(SUMMARY_MOVED_KEY) as Verdict | null) } catch { return null }
+}
+
+/** 启动早期调一次(registerTanguViews 里,布局还原 / 落盘之前)。已有结论不重判;独立窗口不判(它们的布局键另算)。 */
+export function decideSummaryMoved(): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (new URLSearchParams(location.search).get('window')) return
+    if (localStorage.getItem(SUMMARY_MOVED_KEY)) return
+    const keys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && (k.startsWith('tangu2_layout') || k.startsWith('tangu2_named_layouts'))) keys.push(k) // 带 :account: 后缀,按前缀认
+    }
+    let verdict: Verdict = 'fresh'
+    if (keys.length) {
+      const parsed = keys.some((k) => { try { return !!JSON.parse(localStorage.getItem(k) || 'null') } catch { return false } })
+      verdict = parsed ? 'pending' : 'unknown'
+    }
+    localStorage.setItem(SUMMARY_MOVED_KEY, verdict)
+  } catch { /* localStorage 读不了 = 不知道:什么都不记,也就不提示、不展开 */ }
+}
+
+/** 新装(从没存过布局):Tangu Space 右栏缺省展开、停在概览。 */
+export const summaryFreshInstall = (): boolean => { decideSummaryMoved(); return readSummaryMoved() === 'fresh' } // 幂等:不依赖注册顺序
+
+export function markSummaryMovedSeen(): void {
+  try { if (readSummaryMoved() === 'pending') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进就下回再提示 */ }
+}

@@ -3,7 +3,7 @@
  * 假引擎经 stubOverride 扮演 GET /agent/processes 与 output / kill 两条路由(真路由由 tangu-agent 的 processRoutes.test.ts 覆盖)。
  *
  * 断言:
- *  1 卡片按默认顺序出现(进度 / 后台 / 产物 / 来源 / 工作范围 / Desk),跑完后开合对(来源跑完收回、工作范围收起;空 Desk 收起)
+ *  1 卡片按默认顺序出现(进度 / 后台 / 产物 / 来源 / 工作范围 / Human Desk / Desk;Human Desk 卡 11-23 加进栈),跑完后开合对(来源跑完收回、工作范围收起;空 Desk 收起)
  *  2 后台卡:3 行;卡头 = 标题 → 紧挨的折叠箭头 …… 右缘计数(10-29 卡头 3);在跑的绿点、结束的淡点;服务行显示地址
  *  3 左栏会话行尾:绿点 + 在跑个数 2
  *  4 点地址 → Desk 侧板开出内置浏览器(localhost:5173);收回侧板后 Desk 卡因新条目自动展开,正文 380
@@ -176,7 +176,7 @@ async function main() {
 
     // 1 顺序与默认开合
     const ids = await cardIds()
-    check('1 卡片按默认顺序出现', JSON.stringify(ids) === JSON.stringify(['progress', 'bg', 'outputs', 'sources', 'scope', 'desk']), ids)
+    check('1 卡片按默认顺序出现', JSON.stringify(ids) === JSON.stringify(['progress', 'bg', 'outputs', 'sources', 'scope', 'humandesk', 'desk']), ids)
     const opens = {}; for (const id of ids) opens[id] = await isOpen(id)
     check('1 跑完后的开合:进度 / 后台(有在跑的)/ 产物展开,来源(跑完收回)/ 工作范围 / 空 Desk 收起',
       opens.progress && opens.bg && opens.outputs && !opens.sources && !opens.scope && !opens.desk, opens)

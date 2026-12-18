@@ -831,10 +831,6 @@
  * 窄右栏(254 宽)下 Agent Desk 卡头让文件名先缩、标题「Agent Desk」留全。 */
 .t2-rail .agent-desk-card .t2-card-title > :not(.agent-desk-card-title) { flex: none; }
 .t2-rail .agent-desk-card .agent-desk-card-title { flex: 0 1 auto; }
-/* 退场那一刻卡片还没 display:none(等动画跑完),但已经不该吃点击 */
-@container (max-width: 759.9px) {
-  .t2-tsum, .t2-tsum > .t2-card { pointer-events: none; }
-}
 @media (prefers-reduced-motion: reduce) {
   .t2-tsum, .agent-desk-card, .human-desk-card, .t2-jump, .t2-stream, .composer-anchor, .t2-chat-col > .t2-empty { transition: none; }
   .t2-tsum, .agent-desk-card, .human-desk-card { scale: 1; translate: none; }
