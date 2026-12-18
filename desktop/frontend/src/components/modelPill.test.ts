@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { catalogForDefaultSlot, contextLimitOptions, contextRingWindow, effortAt, effortStopAt, fastTierText, ultraContextWindow } from './ModelPill'
-import { thinkingChoices } from './thinkingLabel'
+import { thinkingChoices, thinkingFromTyped } from './thinkingLabel'
 import type { CtxInfo, ModelInfo } from '../types'
 
 describe('Effort slider', () => {
@@ -162,5 +162,14 @@ describe('visible thinking stops', () => {
     expect(thinkingChoices({ thinkingLevels: ['minimal','low','high'] }, 'minimal').visible).toEqual(['minimal','low','high'])
     expect(thinkingChoices({ thinkingLevels: ['high'] }, 'medium')).toMatchObject({ level: 'high', fixed: true })
     expect(thinkingChoices({ thinkingLevels: ['off','medium'], thinkingControl: 'toggle' }, 'high')).toMatchObject({ toggle: true, extras: [] })
+  })
+})
+
+describe('Light 显示名(12-18)', () => {
+  it('存值仍是 low:/think light 认成 low,/think low 照旧,不会存出 light', () => {
+    expect(thinkingFromTyped('light')).toBe('low')
+    expect(thinkingFromTyped(' Light ')).toBe('low')
+    expect(thinkingFromTyped('low')).toBe('low')
+    expect(thinkingFromTyped('ULTRA')).toBe('ultra')
   })
 })

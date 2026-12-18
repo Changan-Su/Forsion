@@ -81,7 +81,7 @@ async function retiredSection() {
   tap(n => (n.text || '').startsWith('思考档位'))
   check('Only common effort levels initially', () => {
     const visible = nodes().map(n => n.text)
-    assert.ok(visible.includes('Low') && !visible.includes('Off') && !visible.includes('Minimal'))
+    assert.ok(visible.includes('Light') && !visible.includes('Low') && !visible.includes('Off') && !visible.includes('Minimal'))
   })
   screenshot('effort-common')
   tap('显示更多档位')

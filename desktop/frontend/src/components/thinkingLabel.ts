@@ -6,8 +6,15 @@
 import { useSyncExternalStore } from 'react'
 import { THINKING_LEVELS, type ThinkingLevel, type ModelInfo } from '../types'
 
-/** 档位的短名键(Off / Minimal / Low / Medium / High / X-high / Max —— 中文界面也写英文,09-27 用户拍板)。 */
+/** 档位的短名键(Off / Minimal / Light / Medium / High / X-high / Max —— 中文界面也写英文,09-27 用户拍板;
+ *  存值 `low` 显示成 Light 是 12-18 定的,存值不变、不迁移)。 */
 export const thinkingShortKey = (lv: ThinkingLevel): string => `input.thinkingShort.${lv}`
+
+/** 键盘敲的档位写法 → 存值:低档显示名是 Light(12-18),`/think light` 认成 `low`,其余原样(小写)。存值永远不会是 light。 */
+export const thinkingFromTyped = (typed: string): string => {
+  const s = typed.trim().toLowerCase()
+  return s === 'light' ? 'low' : s
+}
 
 /** 档位的短名(已翻译)。 */
 export function thinkingLabel(lv: ThinkingLevel, t: (key: string) => string): string {
