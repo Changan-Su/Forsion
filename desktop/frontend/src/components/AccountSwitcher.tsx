@@ -21,11 +21,15 @@ registerMessages({
 export function accountSwitcherModel(o: {
   accounts: AuthAccountInfo[]; failed: boolean; loaded: boolean; busy: boolean
   onSelect: (id: string) => void; onAdd: () => void; t: (key: string) => string
+  /** 调用方上面已经有「登录 Forsion / 重新登录」那一行(头像菜单没登录或过期时):省掉「登录其他账号」,两行都跑同一个登录。
+   *  已存账号和读失败的提示照旧;剩下一个账号都没有时整段不画。 */
+  noAdd?: boolean
 }): { title: string; failedNote?: string; items: SheetMenuItem[] } | null {
   if (!window.tangu?.forsionLogin) return null
   // 宿主能列账号、且一个已存账号都没有 = 还没登录过:这时「切换账号 · 登录其他账号」是错的,由调用方给「登录 Forsion」(W-01)。
   // 列表还没回来时也先不画,免得未登录用户看到它闪一下;宿主没有列表接口(精简 Unit)时照旧给「登录其他账号」。
   if (window.tangu?.authAccounts && !o.failed && (!o.loaded || o.accounts.length === 0)) return null
+  if (o.noAdd && !o.accounts.length && !o.failed) return null
   return {
     title: o.t('accountSwitcher.title'),
     ...(o.failed ? { failedNote: o.t('accountSwitcher.loadFailed') } : {}),
@@ -39,14 +43,15 @@ export function accountSwitcherModel(o: {
         ...(account.active ? { detail: o.t('accountSwitcher.current') } : {}),
         run: () => o.onSelect(account.id),
       })),
-      { id: 'account-add', label: o.t('accountSwitcher.add'), icon: <UserRoundPlus size={14} />, disabled: o.busy, run: o.onAdd },
+      ...(o.noAdd ? [] : [{ id: 'account-add', label: o.t('accountSwitcher.add'), icon: <UserRoundPlus size={14} />, disabled: o.busy, run: o.onAdd }]),
     ],
   }
 }
 
 /** Only account labels cross IPC; saved credentials stay in the host. */
-export function AccountSwitcher({ busy, onSelect, onAdd, menu = false }: {
+export function AccountSwitcher({ busy, onSelect, onAdd, menu = false, noAdd = false }: {
   busy: boolean
+  noAdd?: boolean
   onSelect: (id: string) => void
   onAdd: () => void
   menu?: boolean
@@ -70,7 +75,7 @@ export function AccountSwitcher({ busy, onSelect, onAdd, menu = false }: {
     const off = window.tangu?.onAuthChanged?.(read)
     return () => { ++version; off?.() }
   }, [])
-  const model = accountSwitcherModel({ accounts, failed, loaded, busy, onSelect, onAdd, t })
+  const model = accountSwitcherModel({ accounts, failed, loaded, busy, onSelect, onAdd, t, noAdd })
   if (!model) return null
   const itemClass = menu ? 'ap-item' : 'btn ghost sm'
   return (

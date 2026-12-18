@@ -4914,11 +4914,14 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   align-items: center;
   gap: 8px;
   padding: 7px 9px 9px;
-  border-bottom: var(--border-width) solid var(--border);
-  margin-bottom: 4px;
 }
-/* 头部下面什么都没有(没装 Extend、没登录、也没登录通道:只剩 Unit 段 + 「未登录」)→ 不留一条孤零零的分隔线 */
-.account-pop .ap-head:last-child { border-bottom: none; margin-bottom: 0; }
+/* 12-18 方案 ②(docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html):段与段之间才画线 —— Unit 段 ‖ 账号段(身份 → 账号项 → 退出登录)‖ 设置。
+   身份行和下面的账号项同属一段,不再隔线;设置段上沿这条用菜单原有的线色,不另起画法。 */
+.account-pop .ap-foot {
+  border-top: var(--border-width) solid var(--border);
+  margin-top: 4px;
+  padding-top: 4px;
+}
 .account-pop .ap-head .account-avatar { width: 26px; height: 26px; font-size: 12px; }
 /* 头部可点(→ 设置「Forsion 云端 → 账号」):与菜单项同一套悬停底色 */
 .account-pop .ap-head--link { cursor: pointer; border-radius: var(--radius-sm); }
