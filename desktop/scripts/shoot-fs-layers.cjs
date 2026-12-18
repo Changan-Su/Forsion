@@ -29,7 +29,15 @@ fs.mkdirSync(OUT, { recursive: true })
 const T = JSON.parse(fs.readFileSync(path.join(PLAN, '.tokens.json'), 'utf8'))
 const COMPONENTS = path.resolve(__dirname, '../frontend/src/components')
 const sketchCss = fs.readFileSync(path.join(COMPONENTS, 'sketch.css'), 'utf8')
-const figures = fs.readFileSync(path.join(COMPONENTS, 'sketchFigures.js'), 'utf8')
+// 与卡片宿主(sketchWrapper)一样,先注入唯一一份校验 fsLayersIssue 再跑 sketchFigures.js:esbuild 现转 contracts 里的 TS,
+// 取出 layersFigureIssue 的源码(函数自包含,toString 单独能跑)
+const figures = (() => {
+  const src = path.resolve(__dirname, '../../tangu-agent/src/contracts/intelligentUiLayers.ts')
+  const { code } = require('esbuild').transformSync(fs.readFileSync(src, 'utf8'), { loader: 'ts', format: 'cjs' })
+  const mod = { exports: {} }
+  new Function('module', 'exports', code)(mod, mod.exports)
+  return `const fsLayersIssue = (${mod.exports.layersFigureIssue.toString()});\n${fs.readFileSync(path.join(COMPONENTS, 'sketchFigures.js'), 'utf8')}`
+})()
 const { chromium } = require('playwright-core')
 
 const doc = (theme, body) => {

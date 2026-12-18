@@ -329,29 +329,13 @@
 
   /** <fs-layers>:分层结构图 {title?, caption?, columns:[{label, badge?, layers:[Layer], notes?:string[]}]}(1–6 栏)。
    *  Layer = {row:[{label, tone?}]}(并排 2–5 个)或 {label, detail?, tone?, items?:(string|{label, tone?})[]}(≤ 6)。
-   *  层次只靠底色台阶(栏 → 框 → strong),不描边;tone 只认 strong / warn,其它值不落 data-tone。纯静态,宽度变了重排栏数。 */
-  const LY_MIN_COL = 260, LY_GAP = 12, LY_ROW_GAP = 6, LY_MAX_CHARS = 4096
+   *  层次只靠底色台阶(栏 → 框 → strong),不描边;tone 只认 strong / warn,其它值不落 data-tone。纯静态,宽度变了重排栏数。
+   *  校验规则只有一份:tangu-agent/src/contracts/intelligentUiLayers.ts 的 layersFigureIssue,sketchWrapper 把它的源码作为
+   *  全局 fsLayersIssue 注在本文件之前(原生 layers 块用的也是它)。这里不再写规则;排版常量与 LAYERS_LIMITS 一致。 */
+  const LY_MIN_COL = 260, LY_GAP = 12, LY_ROW_GAP = 6
   const LY_TONES = ['strong', 'warn']
   const lyTone = (el, tone) => { if (LY_TONES.includes(tone)) el.dataset.tone = tone; return el }
   const isStr = (v) => typeof v === 'string'
-  const isLabel = (v) => typeof v === 'string' && v.trim() !== ''
-  const optStr = (v) => v === undefined || typeof v === 'string'
-  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
-  // 逐索引走:setData 可以传稀疏数组,every / for…of 会跳过或读到空槽
-  const lyList = (list, min, max, ok) => {
-    if (!Array.isArray(list) || list.length < min || list.length > max) return false
-    for (let i = 0; i < list.length; i++) if (!ok(list[i])) return false
-    return true
-  }
-  // 一层只能是两种之一:row(并排 2–5 个 {label, tone?},不带 label / detail / items)或带 label 的框
-  const lyLayerOk = (L) => {
-    if (!isObj(L)) return false
-    if (L.row !== undefined) return L.label === undefined && L.detail === undefined && L.items === undefined &&
-      lyList(L.row, 2, 5, (b) => isObj(b) && isLabel(b.label))
-    return isLabel(L.label) && optStr(L.detail) && (L.items === undefined || lyList(L.items, 0, 6, (x) => isLabel(x) || (isObj(x) && isLabel(x.label))))
-  }
-  const lyColumnOk = (c) => isObj(c) && isLabel(c.label) && optStr(c.badge) && lyList(c.layers, 1, 6, lyLayerOk) &&
-    (c.notes === undefined || lyList(c.notes, 0, 4, isStr))
   // 连线落点:下一层是 row 就落到它每个框的中心(扇入;row→row 个数不同时按下一层),否则落在上一层每个框的中心。
   // 并排框之间有 6px 缝,按框的真实中心算,别用 (j+.5)/k 落进缝里。
   function lyLink(prev, next) {
@@ -395,11 +379,10 @@
     return stack
   }
   class Layers extends Figure {
-    /** 校验与排版是纯函数,单测和 live 台架在 vm 里取出来用。上限按 JSON.stringify(data).length(字符数)计。 */
+    /** 校验与排版是纯函数,单测和 live 台架在 vm 里取出来用(vm 里要先给全局 fsLayersIssue)。没有注入、或注入的函数自己抛错
+     *  (比如编译器给它塞了外部引用)时一律不合法(画占位),不猜。 */
     static valid(d) {
-      if (!isObj(d)) return false
-      let size; try { size = JSON.stringify(d).length } catch { return false }
-      return size <= LY_MAX_CHARS && optStr(d.title) && optStr(d.caption) && lyList(d.columns, 1, 6, lyColumnOk)
+      try { return typeof fsLayersIssue === 'function' && fsLayersIssue(d) === null } catch { return false }
     }
     /** 栏最小 260、间距 12;放不下就按行均分(4 栏 2×2,5 栏 2+2+1),内容宽 < 532 单栏。 */
     static colsFor(width, count) {

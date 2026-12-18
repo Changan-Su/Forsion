@@ -1,0 +1,10 @@
+{
+  "id": "engine-kit",
+  "name": "Engine kit",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "minAppVersion": "2.15.3",
+  "extends": { "id": "engine-kit-base" },
+  "description": "Test fixture: an add-on that brings one Tangu tool and one skill."
+}

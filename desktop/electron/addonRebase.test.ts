@@ -69,7 +69,7 @@ function addonFiles(o: { id?: string; version?: string; ext?: unknown; hooks?: H
 
 const SAMPLES_V1 = { cases: [{ name: 'boost runs after review', steps: [{ command: 'review-boost:after-review' }], expect: { equals: 'boosted' } }] }
 
-async function setup(o: { folder?: string; addon?: Parameters<typeof addonFiles>[0]; gate?: (m: Record<string, unknown>) => string | null; dev?: boolean } = {}) {
+async function setup(o: { folder?: string; addon?: Parameters<typeof addonFiles>[0]; gate?: (m: Record<string, unknown>) => string | null; dev?: boolean; engine?: boolean } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'rebase-home-')); tmp.push(home)
   const plugins = join(home, 'plugins')
   await put(join(plugins, 'flashcards'), { 'manifest.json': JSON.stringify({ id: BASE.id, name: 'Flashcards', version: BASE.version }), 'main.js': 'v2', 'CHANGELOG.md': '## 2.0.0\n- renamed review' })
@@ -86,6 +86,7 @@ async function setup(o: { folder?: string; addon?: Parameters<typeof addonFiles>
   const deps: AddonRebaseDeps = {
     forsionHome: () => home,
     addonsEnabled: () => true,
+    addonEngineEnabled: () => !!o.engine,
     sandbox: {
       wipe: async () => true,
       startQuiet: async (d: string) => { staged = d; return { ok: true, text: JSON.stringify({ state: 'running', setupError: null }) } },
@@ -187,6 +188,19 @@ describe('verify:宿主自己核,不信副本说的', () => {
       expect(v.verify?.problems.map((p) => p.key)).toContain(key)
     })
   }
+  it('「拓展的工具和技能」开着也不换带引擎那一半的副本(引擎那头不跟着换)→ failed(engine-half)', async () => {
+    const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
+    const extras: Record<string, string>[] = [{ 'skills/x/SKILL.md': '# x' }, { 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'agents/a/config.toml': '' }]
+    for (const extra of extras) {
+      const s = await setup({ engine: true })
+      const j = await started(s)
+      await HONEST(j)
+      await put(j.copyDir, { 'manifest.json': manifest, ...extra })
+      const v = (await s.rb.verify(j.id, null)) as RebaseJob
+      expect(v.phase).toBe('failed')
+      expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
+    }
+  })
   it('最低版本往上调可以(负对照:往下调不行,见上)', async () => {
     const s = await setup()
     const j = await started(s)

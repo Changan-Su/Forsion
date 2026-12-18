@@ -191,7 +191,7 @@ import { flushPendingSyncRecords, flushSyncRecords, registerSyncRecordsIpc, sync
 import { registerRemoteSyncBackend } from './remotesync/backends'
 import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flushAllNoteEdits } from './activityLog'
 import { createSampler, nativeProbe } from './activeWindow'
-import { initPluginAddons, pluginAddonsEnabled } from './pluginAddonsFlag'
+import { initPluginAddonEngine, initPluginAddons, pluginAddonEngineEnabled, pluginAddonsEnabled } from './pluginAddonsFlag'
 import { KNOWN_APPS } from '../shared/knownApps'
 import { bindRecipeToPlugin, effectivePluginId } from '../shared/products'
 import { supersededPluginDirs } from './supersededPlugins'
@@ -751,6 +751,9 @@ interface TanguStoredConfig {
   /** 「插件拓展」:开 = 收带 `extends` 的拓展包(apiVersion 2)。桌面缺省开,关着时拓展包按接口不兼容处理、代码不读。
    *  主进程启动时读一次(pluginAddonsFlag.ts),拨了要重启才生效 —— 插件门禁与每个窗口的命令登记处必须看同一个值。 */
   pluginAddonsEnabled: boolean
+  /** 「拓展带自己的工具和技能」:开 = 拓展包可以带 tangu-plugins/、skills/,主窗口按拓展状态把在跑的点名给引擎。**缺省关**,
+   *  设置页没有这个开关;只在「插件拓展」也开着时算开。启动时读一次(pluginAddonsFlag.ts),拨了要重启才生效。 */
+  pluginAddonEngineEnabled: boolean
   /** 有会话运行时阻止电脑闲置休眠(electron/keepAwake.ts)。默认关。 */
   keepAwakeWhileRunning: boolean
   /** 应用退出 / 更新 / 引擎重启时没做完的任务,下次引擎启动时自动接着做(中断任务续跑方案 B;经 TANGU_AUTO_RESUME 交给引擎)。默认开。 */
@@ -836,6 +839,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   mcpEnabled: false,
   activeWindowEnabled: false,
   pluginAddonsEnabled: true,
+  pluginAddonEngineEnabled: false,
   keepAwakeWhileRunning: false,
   autoResumeInterrupted: true,
   closeAction: 'ask',
@@ -879,6 +883,7 @@ const SHELL_KEYS: Array<keyof TanguStoredConfig> = [
   'mcpEnabled', // 桌面专属(对外 MCP 端点由 main 起停)
   'activeWindowEnabled', // 桌面专属(前台窗口采样由 main 探)
   'pluginAddonsEnabled', // 桌面专属(插件拓展的门禁在 main 的插件装载器,启动时读一次)
+  'pluginAddonEngineEnabled', // 桌面专属(拓展的工具和技能,缺省关,启动时读一次)
   'keepAwakeWhileRunning', // 桌面专属(powerSaveBlocker 由 main 持有)
   'autoResumeInterrupted', // 桌面专属(拉起托管引擎时经 TANGU_AUTO_RESUME 注入;CLI / TUI 自己的引擎不读这里)
   'closeAction', // 桌面专属(主窗关闭钮由 main 拦)
@@ -1044,6 +1049,8 @@ async function loadConfig(): Promise<TanguStoredConfig> {
     pluginAddonsEnabled: !!shell && (shell.pluginAddonsEnabled === undefined
       ? !SANDBOX && DEFAULT_CONFIG.pluginAddonsEnabled
       : shell.pluginAddonsEnabled === true),
+    // 只认字面量 true:缺省关,没写 / 读不到 = 关
+    pluginAddonEngineEnabled: !!shell && shell.pluginAddonEngineEnabled === true,
     ...(home.cloud !== undefined ? { cloudUrl: cloud.url || '', modelId: cloud.defaultModel || '' } : {}),
     ...(home.sandbox !== undefined ? { sandbox: home.sandbox } : {}),
     hostSandbox: normalizeHostSandboxConfig(home.hostSandbox),
@@ -1122,6 +1129,7 @@ function saveConfig(
 }
 async function writeConfigPatch(patch: Partial<TanguStoredConfig>, accountCreds: ReturnType<typeof loadTanguCreds>): Promise<void> {
   if ('pluginAddonsEnabled' in patch && typeof patch.pluginAddonsEnabled !== 'boolean') throw new Error('Invalid plugin add-ons preference')
+  if ('pluginAddonEngineEnabled' in patch && typeof patch.pluginAddonEngineEnabled !== 'boolean') throw new Error('Invalid plugin add-on engine preference')
   const shellKeys = SHELL_KEYS.filter((key) => key in patch)
   const tokenTouched = 'token' in patch
   const shell = shellKeys.length || tokenTouched ? await readShellConfig() : undefined
@@ -3787,7 +3795,7 @@ async function downloadSourcePackage(id: string, opts: { version?: string; expec
   const report = opts.report ?? (() => {})
   const r = await storeSources.download(id, { version: opts.version, expectedCommit: opts.expectedCommit, auto: opts.auto, onProgress: (p) => report('download', p) })
   assertMarketplaceRequirements(r.info, app.getVersion(), marketPlatform())
-  await checkMarketPackage(r.buf, await detectMarketType(r.buf, r.info.type), app.getVersion(), marketPlatform(), builtinPluginIds())
+  await checkMarketPackage(r.buf, await detectMarketType(r.buf, r.info.type), app.getVersion(), marketPlatform(), builtinPluginIds(), { addonEngine: pluginAddonEngineEnabled() })
   const adaptNote = r.collected?.adapted && r.info.type === 'skill' ? await storeSources.adaptNote(id, r.commit) : null
   return { ...r, adaptNote, auditWarn: auditWarns(r.collected) }
 }
@@ -3835,7 +3843,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   const buf = npm ? await npmTarballToZip(archive, info, info.type) : archive
   assertMarketplaceRequirements(info, app.getVersion(), marketPlatform())
   const effType = await detectMarketType(buf, info.type)
-  await checkMarketPackage(buf, effType, app.getVersion(), marketPlatform(), builtinPluginIds())
+  await checkMarketPackage(buf, effType, app.getVersion(), marketPlatform(), builtinPluginIds(), { addonEngine: pluginAddonEngineEnabled() })
   // 第二级内部接口(internals-raw)要这一版过了商店审核才装:手动装和自动更新都经这里(marketInternals.ts)。
   // 装指定的旧版本时问那一版的详情(服务端按版本快照回 rawApprovedVersion),不拿最新版的放行比。
   if (effType === 'amadeus-plugin') {
@@ -4153,8 +4161,9 @@ app.whenReady().then(async () => {
   // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上。
   // Recover interrupted moves before setting the session flag. Full add-on verification still runs below, before opening a window.
   await addonRebase?.ready().catch(() => {})
-  const addonsAtStartup = await loadConfig().then((cfg) => cfg.pluginAddonsEnabled, () => false)
-  initPluginAddons(addonsAtStartup)
+  const startupCfg = await loadConfig().catch(() => null)
+  initPluginAddons(startupCfg?.pluginAddonsEnabled ?? false)
+  initPluginAddonEngine(startupCfg?.pluginAddonEngineEnabled ?? false)
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
   if (PRODUCT.market) void marketPluginUpdater.exclusive(() => marketPluginUpdater.keepLocalVersions()).catch((e) => console.warn('[market-updates] keep local versions:', e))
@@ -6045,7 +6054,7 @@ app.whenReady().then(async () => {
     // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
     // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
     if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
-    if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
+    if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest, { addonEngine: pluginAddonEngineEnabled() }) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 解压是原地覆盖:先删掉上一版留下的适配说明(这一版没有就不该再被读到;是符号链接也只删链接,不写穿到别处)。
     if (effType === 'skill') {
       // 技能文件夹本身是链接 / 联接点:删说明、解包都会落到别处,先拒(用户自己的文件夹不该被商店安装改写)
@@ -7094,6 +7103,8 @@ ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, 
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
 pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
+// 「拓展的工具和技能」本次启动的值(同上,同步;只在插件拓展也开着时为 true)。
+ipcMain.on('plugins:addonEngineEnabled', (e) => { e.returnValue = pluginAddonEngineEnabled() })
 /** 父进程渲染层最近一次带来的主题键(起沙箱时随 exec 报上来)。 */
 let sandboxStorage: Record<string, string> = {}
 /** 开发夹具可替换系统命令。Windows PowerShell 走环境变量传参，隐藏控制台。 */
@@ -7353,6 +7364,7 @@ const addonRebase = sampleSandbox && addonSampleRunner ? createAddonRebase({
   folderLock: pluginFolderLock,
   forsionHome: forsionHomeDir,
   addonsEnabled: pluginAddonsEnabled,
+  addonEngineEnabled: pluginAddonEngineEnabled,
   sandbox: sampleSandbox,
   enqueue: (fn) => addonSampleRunner.enqueue(fn),
   devRootOf: async (pluginId) => {

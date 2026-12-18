@@ -32,6 +32,7 @@ import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intellig
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
 import { INTELLIGENT_UI_INPUTS_SECTION, uiInputsAnnounced } from '../tools/builtin/intelligentUiInputs.js';
 import { intelligentUiDataSection, uiDataAnnounced } from '../tools/builtin/intelligentUiData.js';
+import { intelligentUiLayersSection, uiLayersAnnounced } from '../tools/builtin/intelligentUiLayers.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
 import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
 import { ANSWER_FORM_CAPABILITY, answerTurnSignalFor, steeringFormFor } from '../tools/builtin/answerForm.js';
@@ -3025,7 +3026,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const anyVisualTool = sketchEnabled || nativeUiEnabled;
     // #1087:判定和下文实际发给模型的卡片状态共用同一份限长结果。只在原提醒上按需叠加，不加模型回合。
     const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
-    const formGates = { visuals: visualsPref, nativeUi: nativeUiEnabled, computed: computedUiEnabled, html: sketchEnabled, data: uiDataAnnounced({ clientCapabilities }) };
+    const formGates = { visuals: visualsPref, nativeUi: nativeUiEnabled, computed: computedUiEnabled, html: sketchEnabled, data: uiDataAnnounced({ clientCapabilities }), layers: uiLayersAnnounced({ clientCapabilities }) };
     // A request for real capture must not trigger a competing HTML illustration prompt.
     let sketchTurnSignal = tracker.requiresCapture ? undefined : answerTurnSignalFor({
       ...formGates, message: String(input.message || ''), uiState: uiState.seen,
@@ -3039,13 +3040,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && deps().brain.marketplace && promptTools.has('recommend_marketplace_plugin')) systemParts.push('Marketplace search and detail lookups do not render installation cards. To show a native store card, call recommend_marketplace_plugin for each entry you have chosen after confirming it meets the user’s need. If no entry fits, do not call it. Explain why selected entries fit in brief prose.' + (anyVisualTool ? ` Do not redraw the native card with ${[sketchEnabled && 'intelligent_ui_html', nativeUiEnabled && 'intelligent_ui'].filter(Boolean).join(' or ')}.` : ''));
     // 段各跟各的工具(提示段在场 ⟺ 工具在场);两者都在时次序与改造前相同(HTML → 原生 → v2 → 小组件 → less)。
     if (sketchEnabled) systemParts.push(SKETCH_SECTION);
-    if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled }));
+    // 分层结构图(intelligent-ui-layers.v1)只教给没有 HTML 卡的这一发;有 HTML 卡的桌面 / 网页用 fs-layers,提示逐字不变。
+    const layersTaught = nativeUiEnabled && !sketchEnabled && formGates.layers;
+    if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled, layers: layersTaught }));
     // 卡片动作(#1086 03b):compose / todo.add 只教给报了 intelligent-ui-actions.v1 的客户端;没报的提示与改造前逐字相同。
     if (nativeUiEnabled && uiActionsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_ACTIONS_SECTION);
-    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled, uiDataAnnounced({ clientCapabilities })));
+    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled, uiDataAnnounced({ clientCapabilities }), layersTaught));
     // 原生图表 / 时间线 / 滑块(#1088):只教给报了 intelligent-ui-data.v1 的客户端;没报的提示与改造前逐字相同。
     if (computedUiEnabled && uiDataAnnounced({ clientCapabilities })) systemParts.push(intelligentUiDataSection(sketchEnabled));
     if (nativeUiEnabled && uiInputsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_INPUTS_SECTION);
+    if (layersTaught) systemParts.push(intelligentUiLayersSection());
     if (anyVisualTool) {
       // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html
       if (sketchEnabled && widgetsEnabledFor({ ...visualGate, execMode, clientCapabilities })) systemParts.push(WIDGET_SECTION);
@@ -3751,7 +3755,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           sketchTurnSignal = steer.signal;
           visualAsked = sketchTurnSignal?.kind === 'explicit';
         } else if (!formEnabled) {
-          visualAsked = !tracker.requiresCapture && humanSteers.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
+          visualAsked = !tracker.requiresCapture && humanSteers.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)?.kind === 'explicit');
         }
       }
       if (firstUser >= 0) {

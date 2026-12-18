@@ -96,6 +96,14 @@
 .rb-strip { flex-shrink: 0; overflow: clip; overflow-clip-margin: 4px; transition: height 0.2s var(--ease-out, ease-out); }
 .rb-strip-in { display: flex; flex-direction: column; gap: 4px; align-items: center; transition: transform 0.2s var(--ease-out, ease-out); }
 .rb-cell { display: flex; justify-content: center; pointer-events: none; }
+/* 置顶组(12-18 方案 C):上区最前几格,不进滑动框(滚轮不动)。和其余之间一条 1px 线,线 + 组内上下 gap = 9px(Ribbon 的 RIBBON_SEP_H)。
+   收起态居中 16px 宽,展开态左右各缩 8px;颜色走 --overlay-medium(暗色主题另有一档)。让位预览跨线时线跟着挪一格,过渡同 .rb-slot。 */
+.rb-pins { display: flex; flex-direction: column; gap: 4px; align-items: center; flex-shrink: 0; }
+.rb-expanded .rb-pins { align-items: stretch; }
+.rb-sep { flex-shrink: 0; align-self: center; width: 16px; height: 1px; background: var(--overlay-medium, rgba(28, 28, 28, 0.09)); }
+.rb-expanded .rb-sep { align-self: stretch; width: auto; margin: 0 8px; }
+/* 拖动中让位预览把线下的格子挪进置顶那一段(或反过来):滑动框临时不裁切;窗外占位是空的,不会露出别的图标 */
+.rb-strip.rb-strip-open { overflow: visible; }
 .rb-expanded .rb-strip-in { align-items: stretch; }
 .rb-expanded .rb-cell { width: 100%; justify-content: stretch; }
 /* 开合时框高与列位移必须同速，命令区底部图标才不会先跳再滑。 */
@@ -187,8 +195,8 @@ html.rb-pointer-dragging, html.rb-pointer-dragging * { cursor: grabbing !importa
 .rb-pointer-shield { position: fixed; inset: 0; z-index: 2147483646; -webkit-app-region: no-drag; }
 /* 落点提示 = 让位动画本身(手机桌面那套排斥占位):图标整槽平移让出空位,ghost 滑进去,松手即落。
  * transition 只在 .rb-dragging 期间挂 —— 松手那一帧 DOM 顺序变了、transform 归零,带着过渡会从错位飞回来。 */
-.rb-dragging .rb-slot { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
-@media (prefers-reduced-motion: reduce) { .rb-dragging .rb-slot { transition: none; } }
+.rb-dragging :is(.rb-slot, .rb-sep) { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
+@media (prefers-reduced-motion: reduce) { .rb-dragging :is(.rb-slot, .rb-sep) { transition: none; } }
 /* 被拖项不在本条上(从收纳夹/「…」浮层拖回来)→ 没得让位,画插入线标落点。 */
 .rb-slot::before {
   content: ''; position: absolute; left: 4px; right: 4px; top: -3px;
@@ -1187,7 +1195,8 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 }
 .rb > :is(.rb-head, .rb-group) { align-items: stretch; padding: 0 6px; }
 .rb > .rb-group :is(.rb-slot, .rb-recent-slot, .rb-cell) { width: 100%; justify-content: stretch; }
-.rb > .rb-group .rb-strip-in { align-items: stretch; }
+.rb > .rb-group :is(.rb-strip-in, .rb-pins) { align-items: stretch; }
+.rb > .rb-group .rb-sep { align-self: stretch; width: auto; margin: 0 8px; }
 .rb > :is(.rb-head, .rb-group) .rb-btn { width: 100%; height: 32px; justify-content: flex-start; gap: 8px; padding: 0 7px; }
 /* 名字定宽后会伸出还没长开的按钮:按钮裁掉,余量 6px = 组的内距(裁在条的右缘;收起态 top:-3px 的数字角标、右缘 35px 也都在里面) */
 .rb > :is(.rb-head, .rb-group) .rb-btn { overflow: clip; overflow-clip-margin: 6px; }

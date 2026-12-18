@@ -1014,8 +1014,9 @@ export interface PluginOpenOptions {
   key?: string
   /** Title of the Mini / Floating Panel / floating card; defaults to the view's title. */
   title?: string
-  /** 'bare' only (2026-11-26+): the window / card size in logical pixels; default 160 × 160. A desktop window is clamped to half
-   *  the screen's work area. */
+  /** Size in logical pixels. 'bare' (2026-11-26+): the window / card size; default 160 × 160. A desktop window is clamped to half
+   *  the screen's work area. 'main': the Floating Panel window size; in the in-window float layer (2026-12-18+) the card size,
+   *  default 640 × 480, kept inside the layer's free area when the window is smaller. Older hosts ignore it there. */
   size?: { width?: number; height?: number }
 }
 
@@ -3955,6 +3956,9 @@ export interface AmadeusPlugin {
   shadowsInstalled?: boolean
   /** 商店安装取代了同一个包的旧普通目录(已停用):设置页的注记与「旧的本地安装」一节。 */
   supersedes?: import('@amadeus-shared/ipc').SupersededInstall
+  /** 拓展包带了引擎那一半(tangu-plugins/ 或 skills/),本次启动「拓展的工具和技能」开着、门禁放行(主进程装载器报)。
+   *  主窗口按拓展状态决定点不点它的目录名(`dir`)给引擎(addons/engineHalf.ts)。External plugins only. */
+  addonEngineHalf?: boolean
   /** Wire up contributions; optionally return a disposer for teardown on disable.
    *  May be async: the plugin counts as active once the synchronous part returns; a disposer the promise
    *  resolves to is installed then (or run at once if the plugin was stopped meanwhile), and a rejection

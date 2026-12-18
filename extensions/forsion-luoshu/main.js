@@ -170,7 +170,7 @@ function problem(e) {
 async function api(op, input = {}) {
   const data = await ctx.tangu.request('luoshu', '/feed', { method: 'POST', body: { op, ...input } });
   if (data.error) throw Error(data.error);
-  if (op === 'state' && ['seen', 'mute', 'subscription'].includes(input.field)) refreshActivity?.();
+  if (op === 'state' && ['seen', 'unseen', 'mute', 'subscription'].includes(input.field)) refreshActivity?.();
   return data;
 }
 function status() {
@@ -1544,6 +1544,41 @@ const refreshActivity = ctx.tangu?.connectActivity?.({
       if (event) opened = await openInteraction(next, event);
     });
     return opened;
+  },
+  // Desktop "mark all read", batch read / unread and their undo. Only the local
+  // human's own receipts, only for the IDs given, and only while the engine
+  // still resolves the same identity (checked inside its writer queue).
+  // Returns the IDs this call actually changed, or null if nothing was written.
+  async mark(uid, ids, read) {
+    if (!Array.isArray(ids) || !ids.length) return [];
+    const before = snapshot,
+      from = snapshot?.version;
+    const changed = [];
+    let last;
+    for (let i = 0; i < ids.length; i += 200) {
+      const result = await ctx.tangu.request('luoshu', '/feed', {
+        method: 'POST',
+        body: { op: 'state', field: read ? 'seen' : 'unseen', value: ids.slice(i, i + 200), expect: uid },
+      });
+      if (result.error === 'changed' && !changed.length) return null;
+      if (result.error) throw Error(result.error);
+      changed.push(...(result.changed || []));
+      if (last !== null) last = result.previous === (i ? last : from) ? result.version : null;
+    }
+    // Adopt our own write into an open page only when nothing else changed in
+    // between. Otherwise polling reloads it as usual.
+    if (last && before && snapshot === before && root?.isConnected && !busy && before.viewer === uid) {
+      const fresh = await ctx.tangu.request('luoshu', '/feed', { method: 'POST', body: { op: 'list' } });
+      if (!fresh.error && fresh.version === last && fresh.viewer === uid && snapshot === before && !busy) {
+        before.notifications = fresh.notifications;
+        before.state.seen = fresh.state.seen;
+        before.version = fresh.version;
+        pendingUnread = undefined;
+        if (section === 'messages' && !panel) draw();
+        else side();
+      }
+    }
+    return changed;
   },
 });
 

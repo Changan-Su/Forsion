@@ -34,6 +34,35 @@ class ModelPickerPayloadTest {
         val p = ModelPickerPayload.parse(json)
         assertTrue(p.validValues(mapOf("model" to "retired")))
     }
+    @Test fun showsHostNameForCurrentValueOutsideOptions() {
+        val hash = "pr-" + "0123456789abcdef".repeat(2)
+        fun field(value: String, valueLabel: String?) = fixture().also { json ->
+            val f = json.getJSONArray("fields").getJSONObject(0).put("value", value)
+            if (valueLabel != null) f.put("valueLabel", valueLabel)
+        }.let { ModelPickerPayload.parse(it).fields.first() }
+        // The host's display name wins over the raw id when the opening value is not listed
+        assertEquals("Hidden model", field("custom/hidden", "Hidden model").labelFor("custom/hidden", "Retired"))
+        // Listed options keep their own label; valueLabel only describes the opening value
+        assertEquals("B", field("custom/hidden", "Hidden model").labelFor("b", "Retired"))
+        // Older hosts send no valueLabel: an opaque route id reads as retired, never as the hash
+        assertEquals("Retired", field(hash, null).labelFor(hash, "Retired"))
+        assertEquals("Retired", field(hash.uppercase().replace("PR-", "pr-"), null).labelFor(hash.uppercase().replace("PR-", "pr-"), "Retired"))
+        // A host label that is itself a hash is caught by the same guard
+        assertEquals("Retired", field(hash, hash).labelFor(hash, "Retired"))
+        // Ordinary custom ids stay as they are
+        assertEquals("custom/my-model", field("custom/my-model", null).labelFor("custom/my-model", "Retired"))
+        assertEquals("pr-short", field("pr-short", null).labelFor("pr-short", "Retired"))
+    }
+    @Test fun parsesOptionalRetiredLabelAndRejectsOversizedValueLabel() {
+        assertNull(ModelPickerPayload.parse(fixture()).labels["retired"])
+        val json = fixture()
+        json.getJSONObject("labels").put("retired", "已下架的模型")
+        assertEquals("已下架的模型", ModelPickerPayload.parse(json).labels["retired"])
+        json.getJSONArray("fields").getJSONObject(0).put("valueLabel", "x".repeat(257))
+        assertThrows(IllegalArgumentException::class.java) { ModelPickerPayload.parse(json) }
+        json.getJSONArray("fields").getJSONObject(0).put("valueLabel", 42)
+        assertThrows(IllegalArgumentException::class.java) { ModelPickerPayload.parse(json) }
+    }
     @Test fun checksEffortAgainstTheChosenModel() {
         val json = fixture()
         val fields = json.getJSONArray("fields")

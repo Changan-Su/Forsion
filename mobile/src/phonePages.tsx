@@ -9,7 +9,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 import { ChevronRight, SlidersHorizontal, UserRound } from 'lucide-react'
 import {
   FREQUENT_MAX, dispatchNativeChromeSpace, dockPicks, frequentSpaceIds, installPhonePages, label, moreRowLabel, objectContextMenuHandler,
-  phoneAppsSpaceIds, phonePageItems, presentNativeChecklist, saveFrequent, storedFrequent, subscribeFrequent, useDotted, useRibbonStore, useSpaceStore,
+  phoneAppsSpaceIds, phonePageItems, pinFirst, presentNativeChecklist, saveFrequent, storedFrequent, subscribeFrequent, useDotted, useRibbonStore, useSpaceStore,
   type RibbonItem, type SheetMenuItem, type SheetMenuSection,
 } from '@lcl/engine'
 import { registerMessages, useI18n } from '@/i18n'
@@ -77,13 +77,15 @@ function AppsPage() {
   const { t } = useI18n()
   const spaces = useSpaceStore((s) => s.spaces)
   const items = useRibbonStore((s) => s.items)
+  const pinnedTop = useRibbonStore((s) => s.pinnedTop)
   const dotted = useDotted(items)
   const badges = useSpaceBadges()
   const [, setRev] = useState(0)
   useEffect(() => subscribeFrequent(() => setRev((n) => n + 1)), [])
   const candidates = phoneAppsSpaceIds(spaces.map((s) => s.id))
   const frequent = frequentSpaceIds(candidates, { stored: storedFrequent(), dockPicks: dockPicks(), homeCards: loadHomeCards() })
-  const rest = candidates.filter((id) => !frequent.includes(id))
+  // 「全部」:Ribbon 上置顶的排前面(按置顶的顺序),其余照 Space 顺序。「常用」一排有自己的来历(phoneDock.ts),不跟着动。
+  const rest = pinFirst(candidates.filter((id) => !frequent.includes(id)).map((id) => `space:${id}`), pinnedTop).ids.map((id) => id.slice('space:'.length))
   const launchers = phonePageItems(items, PAGE_SEATS).apps
   const byId = new Map(spaces.map((s) => [s.id, s]))
   // 点一格 = 和点 Dock 一样走外壳(收起这一页再进那个 Space);长按 = 那个 Space 的对象菜单,和 Dock 上长按同一份

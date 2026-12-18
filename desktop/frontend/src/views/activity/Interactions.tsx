@@ -91,7 +91,7 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
   </select>
 }
 
-export function InteractionReader({ uid, group, sent }: { uid: string | null; group: string | null; sent:(group:string)=>void }) {
+export function InteractionReader({ uid, group, sent, onNavigate }: { uid: string | null; group: string | null; sent:(group:string)=>void; /** 去了原帖之后(小窗速览用来收起自己) */ onNavigate?: () => void }) {
   const { t } = useI18n()
   const { source, person, events, name, title, box, sender } = useInteractions(uid)
   const [opening, setOpening] = useState(false)
@@ -107,6 +107,7 @@ export function InteractionReader({ uid, group, sent }: { uid: string | null; gr
     closePreview()
     try {
       if (!await source.open(person.uid, event.id)) throw Error('Unavailable')
+      onNavigate?.()
     } catch { useApp.getState().toast(t('activity.stale'), true) }
     finally { setOpening(false); await refreshFeed() }
   }

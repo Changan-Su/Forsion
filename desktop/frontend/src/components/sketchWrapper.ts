@@ -28,6 +28,7 @@ import sketchCss from './sketch.css?raw'
 import sketchGuard from './sketchGuard.js?raw'
 import sketchRuntime from './sketchRuntime.js?raw'
 import sketchFigures from './sketchFigures.js?raw'
+import { layersFigureIssue } from '../../../../tangu-agent/src/contracts/intelligentUiLayers'
 import { serializeSketchState } from './sketchState'
 import { currentPlatform } from '../services/platform'
 
@@ -162,9 +163,14 @@ export function buildSketchDoc(html: string, vars: Record<string, string> = {}, 
     iuiImportMap(libBase) +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     `<style>${varsBlock(vars)}${SKETCH_SERIES_CSS}${sketchCss}</style>` +
-    `<script>${runtime};\n${sketchFigures}</script>` +
+    `<script>${runtime};\n${FS_LAYERS_ISSUE_SCRIPT}\n${sketchFigures}</script>` +
     `</head><body>${html.replace(/([\s/"'])shadowrootmode(?=\s*=)/gi, '$1data-shadowrootmode')}</body></html>`
 }
+
+/** 分层结构图的唯一一份校验(contracts/intelligentUiLayers.ts)。卡片 iframe 不能 import,就把函数源码注成全局 fsLayersIssue,
+ *  放在 sketchFigures 之前(Layers.valid 调它)。函数自包含,toString 出来单独也能跑;desktop intelligentUiLayers.inject.test.ts
+ *  用 esbuild minify 后的源码与这里拼出的这一段在空 vm 里各跑一遍语料。拼接不用 String.replace(源码里的 $ 会被当替换模式)。 */
+export const FS_LAYERS_ISSUE_SCRIPT = 'const fsLayersIssue = (' + layersFigureIssue.toString() + ');'
 
 /** 壳里只有这段中转:宿主和卡片两边都照旧 postMessage,event.source 对宿主来说就是壳。卡片的明暗跟着改,
  *  不然壳和卡片的 color-scheme 不一致时浏览器给卡片铺一层不透明底。 */

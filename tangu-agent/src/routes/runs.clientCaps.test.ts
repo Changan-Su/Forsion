@@ -33,9 +33,17 @@ describe('normalizeClientCapabilities', () => {
     expect(normalizeClientCapabilities(['phone.ui', deep, 'intelligent-ui-html.libs.v1'])).toEqual(['phone.ui']);
   });
 
-  it('≤16 项:只看前 16 个', () => {
-    const many = Array.from({ length: 20 }, (_, i) => `ns${i}.x`);
-    expect(normalizeClientCapabilities(many)).toHaveLength(16);
+  it('≤24 项:只看前 24 个', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `ns${i}.x`);
+    expect(normalizeClientCapabilities(many)).toHaveLength(24);
+    expect(normalizeClientCapabilities(many)).not.toContain('ns24.x');
+  });
+
+  it('17–24 项全留(桌面本地约 17 项,intelligent-ui-layers.v1 排最后)', () => {
+    for (const n of [17, 20, 24]) {
+      const caps = Array.from({ length: n }, (_, i) => `ns${i}.x`);
+      expect(normalizeClientCapabilities(caps), String(n)).toEqual([...caps].sort());
+    }
   });
 });
 

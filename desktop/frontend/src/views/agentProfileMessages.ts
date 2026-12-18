@@ -244,6 +244,7 @@ registerMessages({
   'agentProfile.project': { zh: '项目', en: 'Project' },
   'agentProfile.model': { zh: '模型', en: 'Model' },
   'agentProfile.default': { zh: '跟随默认设置', en: 'Use default settings' },
+  'agentProfile.followDefault': { zh: '跟随默认', en: 'Follow default' },
   'agentProfile.defaultWith': { zh: '跟随默认（{value}）', en: 'Follow default ({value})' },
   'agentProfile.standby': { zh: '待命', en: 'Standby' },
   'agentProfile.working': { zh: '工作中', en: 'Working' },
