@@ -648,6 +648,32 @@ async function main() {
     s = await slots(page, 'top')
     await drag(page, 'top', fid, s[0].top)
     check('P9 收纳夹拖到置顶格:不置顶,落在线下第一格', !(await pinsOf()).includes('folder:') && (await barOf()).split(',')[1] === fid, `${await pinsOf()} ｜ ${await barOf()}`)
+    // 置顶 + 溢出 + 滚轮(全新 profile 在 ~700px 高就是这个局面):滚一下只挪线下那段,置顶的位置不动、⌘1/⌘2 仍是它们、不进「+N」
+    await pinSetup(['tC', 'tA'])
+    await page.evaluate(() => {
+      const s = window.__rb.getState()
+      for (const n of ['E', 'F', 'G', 'H', 'I', 'J']) s.addRibbonIcon({ id: 't' + n, side: 'top', tooltip: () => 'Top ' + n, icon: s.items[0].icon, onClick() { window.__rbHits.push('t' + n) } })
+    })
+    await page.waitForTimeout(200)
+    await fitFive(page, ['top'])
+    const w0 = await slots(page, 'top')
+    await wheelAt('top', 10)
+    const w1 = await slots(page, 'top')
+    check('P10 有置顶时滚一下:置顶两格 id 与位置不动,线下那段后移一格', w0.slice(0, 2).map((x) => x.id).join() === 'tC,tA' && w1.slice(0, 2).map((x) => x.id).join() === 'tC,tA' &&
+      w0.slice(0, 2).every((x, i) => Math.abs(x.top - w1[i].top) < 0.5) && w1[2].id === w0[3].id,
+      `${w0.map((x) => x.id).join()} → ${w1.map((x) => x.id).join()}`)
+    await page.evaluate(() => { window.__rbHits.length = 0 })
+    await page.keyboard.press('Meta+1')
+    await page.waitForTimeout(60)
+    await page.keyboard.press('Meta+2')
+    await page.waitForTimeout(60)
+    check('P10b 滚过以后 ⌘1 / ⌘2 仍是置顶的 tC / tA', (await page.evaluate(() => window.__rbHits.join())) === 'tC,tA', await page.evaluate(() => window.__rbHits.join()))
+    await page.click('.rb-top .rb-more')
+    await page.waitForTimeout(700)
+    const pFly = await flyIds('top')
+    check('P10c 「+N」浮层不列置顶的', pFly.length > 0 && !pFly.includes('tC') && !pFly.includes('tA'), pFly.join())
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
   } finally {
     await browser.close()
     if (vite) vite.kill()
