@@ -64,6 +64,22 @@ async function retiredSection() {
   await reload('?retired')
   await openPicker()
   const sheet = await waitText(text => text.includes('完成'))
+  screenshot('07-retired-sheet')
+  // The half sheet is a lazy list: rows below the fold are not in the tree, so scroll it and keep what was seen.
+  const listNode = nodes().filter(n => n.scrollable === 'true').pop()
+  // Compose may not mark the list scrollable; fall back to the area below the 高级 row.
+  const adv = nodes().find(n => (n.text || '').startsWith('高级'))
+  const lb = listNode ? listNode.bounds.match(/\d+/g).map(Number)
+    : adv ? [0, adv.bounds.match(/\d+/g).map(Number)[3] + 60, 1080, Number(adb('shell', 'wm', 'size').match(/(\d+)\s*$/)[1])] : null
+  for (let i = 0; lb && i < 16 && !sheet.some(s => s.startsWith('未命名模型')); i++) {
+    const x = String(Math.round((lb[0] + lb[2]) / 2))
+    // Stay clear of the system gesture bar at the bottom edge: a swipe from there sends the app home.
+    const bottom = lb[3] - 300, top = Math.max(lb[1] + 40, bottom - 450)
+    adb('shell', 'input', 'swipe', x, String(bottom), x, String(top), '500')
+    await pause(500)
+    sheet.push(...shownText())
+  }
+  if (sheet.some(s => s.startsWith('未命名模型'))) screenshot('07-retired-sheet-unnamed')
   check('Retired: model sheet shows no hosted route id', () => {
     const text = sheet
     assert.ok(text.some(s => s.startsWith('未命名模型')), 'unnamed hosted model is listed by name')
@@ -73,7 +89,7 @@ async function retiredSection() {
   const advanced = await waitText(text => text.includes('默认辅助模型'))
   check('Retired: advanced row reads the retired label for the background slot', () => {
     const text = advanced
-    assert.ok(text.includes('已下架的模型'), text.join(' | '))
+    assert.ok(text.some(s => s.startsWith('已下架的模型')), text.join(' | '))
     assert.equal(text.filter(s => PR_HASH.test(s)).length, 0, text.join(' | '))
   })
   screenshot('07-retired-advanced')
