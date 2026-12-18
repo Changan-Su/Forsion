@@ -205,7 +205,7 @@ async function main() {
       await page.route(/\/api\/units\/directory$/, (r) => r.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({ v: 1, home: { url: null }, sources: { devices: 'ok', personal: 'absent', orgs: 'ok', public: 'ok' }, rows: [
-          { id: 'u1', kind: 'device', name: 'E2E Mac', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'desktop', lanUrl: 'http://10.0.0.9:8791' } },
+          { id: '00000000-0000-4000-8000-000000000001', kind: 'device', name: 'E2E Mac', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'desktop', lanUrl: 'http://10.0.0.9:8791' } },
           { id: ORG_WS, kind: 'org-island', name: 'Team studio', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, roleLabel: { zh: '成员', en: 'Member' }, access: 'write', status: 'online', enter: [{ via: 'workspace', path: `/units/${ORG_WS}/open?member=1` }] },
           { id: ORG_SPACE, kind: 'org-island', name: 'Team shop', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, access: 'write', status: 'asleep', enter: [{ via: 'space', plugin: 'e2e-not-installed' }] },
           { id: PUB, kind: 'public-island', name: { zh: '书店', en: 'Bookshop' }, place: { zh: '上海', en: 'Shanghai' }, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, status: 'unknown', enter: [{ via: 'entry', url: 'https://shop.example/books/' }] },
