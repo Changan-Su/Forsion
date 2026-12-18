@@ -20,6 +20,10 @@
  * 第 5 步(设置页、熔断、体检)只加了两个入口,上面这些没动:
  *   pluginStore 创建时交出读 store / 对齐的那一面   attachAddonHost(只存引用;关着时永远用不到)
  *   desiredIds 判「这一刻该不该跑」               addonHeld(关着:false —— 宿主替用户停住拓展只在开着时有)
+ *
+ * 第 5 期第 3 步(拓展带自己的工具和技能,engineHalf.ts)加两个:
+ *   pluginStore 创建时交出点名要用的那一面         attachAddonEngine(只存引用)
+ *   对齐之后 / 引擎就绪边沿                        addonEngineSync(开关关着:最多发一次空名单清掉上次留下的)
  */
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
@@ -28,7 +32,8 @@ import { addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
-import { addonHoldReason, attachAddonStoreHost, startAddonControl, type AddonStoreHost } from './control'
+import { addonHoldReason, addonStatus, attachAddonStoreHost, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
+import { attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineHost } from './engineHalf'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
 import { viewGroupOf, viewMounted } from './view'
@@ -111,4 +116,36 @@ export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 
     console.error(`[amadeus] add-on hold check failed (${p.id})`, e)
     return false
   }
+}
+
+/** 拓展带自己的工具和技能(第 5 期第 3 步):pluginStore 交出点名要用的那一面。只存引用,不订阅、不发请求。
+ *  候选 = 装载器报了 addonEngineHalf 的拓展;状态按 addonStatus 算,算不出来 = null(不点名、记「没装上」)。 */
+export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subscribe'> & {
+  plugins(): readonly AmadeusPlugin[]
+  subscribe(listener: () => void): () => void
+}): void {
+  attachAddonEngineHost({
+    ...h,
+    candidates: () => h.plugins().filter((p) => p.addonEngineHalf).map((p) => ({ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) })),
+    subscribe: (listener) => {
+      const offStore = h.subscribe(listener)
+      const offControl = subscribeAddonControl(listener)
+      return () => { offStore(); offControl() }
+    },
+  })
+}
+
+function engineStateOf(p: AmadeusPlugin): AddonStateValue | null {
+  try {
+    return addonStatus(p).state
+  } catch (e) {
+    console.error(`[amadeus] add-on state failed (${p.id})`, e)
+    return null
+  }
+}
+type AddonStateValue = ReturnType<typeof addonStatus>['state']
+
+/** 对齐之后('change')/ 引擎就绪边沿('ready',引擎重启后名单是空的,一定重发):排一次点名。 */
+export function addonEngineSync(why: 'change' | 'ready'): void {
+  scheduleAddonEngineSync(why)
 }

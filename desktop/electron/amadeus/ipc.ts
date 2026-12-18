@@ -10,10 +10,10 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
+import { IPC, ADDON_ENGINE_ALLOWED_DIRS, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
-import { pluginAddonsEnabled } from '../pluginAddonsFlag'
+import { pluginAddonEngineEnabled, pluginAddonsEnabled } from '../pluginAddonsFlag'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
 import { VaultManager } from './fs/vaultManager'
@@ -49,7 +49,7 @@ import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
 import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
-import { engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
+import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
@@ -776,7 +776,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
    *    只扫全局 plugins 目录,开发副本造出来的自定义类型文件没人护着,会被笔记 compiler 改写 = 毁档。
    *  · bundle 一律不收:内嵌 agent/技能/引擎插件是「安装」这一步的播种动作,开发态加载不该往引擎里种东西。
    */
-  const readDevPlugins = async (seen: Set<string>, addonsOn: boolean): Promise<ExternalPluginSource[]> => {
+  const readDevPlugins = async (seen: Set<string>, addonsOn: boolean, engineOn = false): Promise<ExternalPluginSource[]> => {
     const out: ExternalPluginSource[] = []
     // ⚠️来源名单 = **宿主家目录里的授权**(devLoadStore),不是项目 sidecar 里的标志:项目目录不可信,
     //   克隆 / 解压来的文件夹自带一个 `devLoad:true` 就能零点击以插件权限执行 —— 第一版就是这么漏的(评审 HIGH)。
@@ -832,8 +832,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       // 拓展包(manifest extends,2026-12-05+):门禁与已安装同一套(gateDesktopPlugin);开发副本本来不收 bundle,
       // 但带了引擎那一半的拓展照样拒 —— 装上之后旧引擎会照跑它。
       const isAddon = !invalid && declaresExtends(m)
+      // 「拓展的工具和技能」开着:开发副本照样按顶层引擎目录判(引擎那一半点不了名:不在共享 plugins/ 下,渲染层照实说没装上)
+      const engineDirs = engineOn && isAddon ? await engineHalfDirsIn(pdir) : undefined
       const gate = invalid ? null : gateDesktopPlugin({ id: m?.id, apiVersion: m?.apiVersion, minAppVersion: m?.minAppVersion, extends: m?.extends, overlay: m?.overlay }, app.getVersion(),
-        { addons: addonsOn, selfId: id, engineHalf: isAddon && await engineHalfIn(pdir) })
+        engineDirs !== undefined
+          ? { addons: addonsOn, selfId: id, engine: { dirs: engineDirs } }
+          : { addons: addonsOn, selfId: id, engineHalf: isAddon && await engineHalfIn(pdir) })
       if (gate?.reason) invalid = gate.reason
       let blocked: ExternalPluginSource['blocked'] | null = invalid && !gate?.blocked
         ? 'invalid'
@@ -895,6 +899,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           : undefined),
         dev: true,
         devRoot: pdir,
+        ...(engineDirs?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d)) ? { addonEngineHalf: true } : {}),
         devProductId: product.id,
         // preinstalled 一律不给:开发副本哪怕与随 App 播种的插件同 id,也不是那份内置包(标了就没有任何按钮可点)。
       })
@@ -913,10 +918,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 「插件拓展」本次启动的值(运行中拨开关不变,渲染层同一个值)。只有本机桌面 IPC 传 addons: true;
     // Unit 的 /__unit/plugins 等其它调用方不传 → 拓展一律列成 blocked 'api'、代码不读不发。
     const addonsOn = opts.addons === true && pluginAddonsEnabled()
+    // 「拓展的工具和技能」本次启动的值(缺省关;只在插件拓展也开着时算开)
+    const engineOn = addonsOn && pluginAddonEngineEnabled()
     const seen = new Set<string>()
     const out: ExternalPluginSource[] = []
     // 开发态来源**先扫**:同 id 时先扫先赢(seen),于是开发副本遮蔽安装版 —— 这正是「改完立刻看到自己的版本」。
-    const devSources = opts.dev ? await readDevPlugins(seen, addonsOn) : []
+    const devSources = opts.dev ? await readDevPlugins(seen, addonsOn, engineOn) : []
     const devById = new Map(devSources.map((s) => [s.id, s]))
     out.push(...devSources)
     let inventoryIncomplete = false
@@ -974,7 +981,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 门禁:apiVersion 不匹配 / 应用太旧 → 列出但不可加载(blocked 徽章),code 不读不发。
         // 拓展包(extends,2026-12-05+)只在「插件拓展」开着时收,且只叠一个原插件、不带引擎那一半(gateDesktopPlugin)。
         const bundle = await collectBundleInfo(pdir)
-        const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), { addons: addonsOn, selfId: id })
+        const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), { addons: addonsOn, selfId: id, ...(engineOn ? { addonEngine: true } : {}) })
+        // 「拓展的工具和技能」开着、拓展包带了 tangu-plugins/ 或 skills/:渲染层据此把它的目录名点名给引擎
+        // (按顶层目录判,和门禁同一口径;入口缺了 / 没构建的由引擎回报里 enginePlugins 为空看出来,算没装上)
+        const addonEngineHalf = engineOn && declaresExtends(m) && !gate.blocked && !!(await engineHalfDirsIn(pdir))?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))
         const blocked = gate.blocked
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
@@ -1010,6 +1020,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           blocked: blocked ?? undefined,
           ...(gate.reason ? { blockedReason: gate.reason } : {}),
           bundle,
+          ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
             ? { xuanAssetBase: 'forsion-xuan://runtime/' + encodeURIComponent(String(m.version)) + '/' } : {}),
           preinstalled: builtinPluginIds().has(id) || undefined, // 随 App 播种的捆绑包(electron/builtinPlugins.ts)

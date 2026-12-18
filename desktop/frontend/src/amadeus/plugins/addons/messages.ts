@@ -7,6 +7,18 @@ import { registerMessages } from '../../../i18n'
 registerMessages({
   // 设置 › 插件 › 详情页「拓展」一节
   'settings.amadeusPlugins.addons.head': { zh: '拓展', en: 'Add-ons' },
+  // 拓展带自己的工具和技能(第 5 期):引擎那一半没装上时那一行下面的小字(engineHalf.ts addonEngineNote)
+  'settings.amadeusPlugins.addons.engine.missing': { zh: '工具和技能没装上：{reason}', en: 'Tools and skills not installed: {reason}' },
+  'settings.amadeusPlugins.addons.engine.restart': { zh: '工具和技能要重启 Forsion 后才生效', en: 'Tools and skills take effect after you restart Forsion' },
+  'settings.amadeusPlugins.addons.engine.why.old-engine': { zh: '引擎版本不够', en: 'the engine is too old' },
+  'settings.amadeusPlugins.addons.engine.why.unsupported': { zh: '这种运行方式不装', en: 'this way of running the engine doesn’t load them' },
+  'settings.amadeusPlugins.addons.engine.why.unreachable': { zh: '没连上引擎，稍后自动重试', en: 'couldn’t reach the engine, retrying shortly' },
+  'settings.amadeusPlugins.addons.engine.why.not-local': { zh: '引擎不在这台电脑上', en: 'the engine isn’t on this computer' },
+  'settings.amadeusPlugins.addons.engine.why.dev-copy': { zh: '开发副本不在插件文件夹里，引擎装不了', en: 'development copies aren’t in the plugins folder, so the engine can’t load them' },
+  'settings.amadeusPlugins.addons.engine.why.not-recognized': { zh: '引擎没找到它的引擎插件（入口缺了或没构建）', en: 'the engine didn’t find its engine plugin (entry missing or not built)' },
+  'settings.amadeusPlugins.addons.engine.why.engine-failed': { zh: '它的引擎插件没跑起来', en: 'its engine plugin didn’t start' },
+  'settings.amadeusPlugins.addons.engine.why.not-found': { zh: '引擎没认这个包', en: 'the engine didn’t accept this package' },
+  'settings.amadeusPlugins.addons.engine.why.unknown': { zh: '状态读不出来', en: 'its state couldn’t be read' },
   'settings.amadeusPlugins.addons.overview': { zh: '原版 {version} · {n} 个拓展', en: 'Original {version} · {n} add-ons' },
   'settings.amadeusPlugins.addons.overviewOne': { zh: '原版 {version} · 1 个拓展', en: 'Original {version} · 1 add-on' },
   'settings.amadeusPlugins.addons.originalOnly': { zh: '只跑原版', en: 'Original only' },

@@ -1,0 +1,325 @@
+/**
+ * 拓展带自己的工具和技能(插件二次拓展第 5 期第 3 步):宿主按拓展状态点名(addons/engineHalf.ts)。钉:
+ *  ① 状态 → 点不点名的全表(状态全集逐个定,和 ADDON_RUNNING_STATES 一致);
+ *  ② 名单 = 目录名原样、完整、去重、排序;不发 manifest id、不发路径;开发副本 / 没有目录名的照实记「没装上」;
+ *  ③ 404 / supported:false / 别的非 200 / 没连上 / PUT 没成功 → 不显示成已装上;has.tanguPlugins 却没有引擎插件也算没装上;
+ *  ④ 引擎启动 / 重连后一定重发;状态没变不重发;装包换版后重发;连着的变化合并成一次;
+ *  ⑤ 开关关着:引擎名单里还有上次的才发一次空名单,之后不再发;不是主窗口什么都不发。
+ * 开关和点名是宿主的策略,不是安全边界,和现有的装插件、开关插件接口同级。
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { translate } from '../../../i18n'
+import type { PluginAddonPackageReport, PluginAddonsOutcome, PluginAddonsReport } from '../../../services/backendService'
+import type { EngineTarget } from '../../../services/engine/targets'
+import { ADDON_STATES, ADDON_RUNNING_STATES } from './state'
+import type { AddonState } from './types'
+import {
+  ADDON_ENGINE_NOMINATE, addonEngineIdleForTest, addonEngineNote, addonEngineRecords, attachAddonEngineHost, planAddonEngines,
+  resetAddonEngineForTest, scheduleAddonEngineSync, useAddonEngine, type AddonEngineCandidate, type AddonEngineHost,
+} from './engineHalf'
+
+const pkg = (folder: string, extra: Partial<PluginAddonPackageReport> = {}): PluginAddonPackageReport => ({
+  folder, id: `${folder}-id`, extends: ['flashcards'], nominated: true, has: { tanguPlugins: true, skills: true, agents: false },
+  enginePlugins: [{ id: 'kit', state: 'active', needsRestart: false }], tools: ['kit_lookup'], skills: ['kit-skill'], mcpServers: [], skipped: [], needsRestart: false, ...extra,
+})
+const report = (folders: readonly string[], extra: Partial<PluginAddonsReport> = {}): PluginAddonsReport => ({ nominated: [...folders], packages: folders.map((f) => pkg(f)), ignored: [], ...extra })
+const ok = (r: PluginAddonsReport): PluginAddonsOutcome => ({ kind: 'ok', report: r })
+const cand = (id: string, state: AddonState | null = 'running', extra: Partial<AddonEngineCandidate> = {}): AddonEngineCandidate => ({ id, dir: `Market-${id}`, version: '1.0.0', state, ...extra })
+
+describe('① 状态 → 点不点名', () => {
+  it('状态全集逐个定了,没有漏的也没有多的', () => {
+    expect(Object.keys(ADDON_ENGINE_NOMINATE).sort()).toEqual([...ADDON_STATES].sort())
+  })
+  it('点名的正好是「在跑」的那几个(含部分在跑);留位的确认 / 合并、mismatch 等其余全部不点名', () => {
+    for (const s of ADDON_STATES) expect([s, ADDON_ENGINE_NOMINATE[s]]).toEqual([s, ADDON_RUNNING_STATES.has(s)])
+    // PR 里那张表(逐个写出来,表一改这里必须跟着改)
+    expect(Object.entries(ADDON_ENGINE_NOMINATE).filter(([, v]) => v).map(([k]) => k).sort())
+      .toEqual(['data-changed', 'not-shown', 'partial', 'running', 'unchecked', 'waiting'])
+  })
+  it('每个状态单独跑一遍计划:点名的进名单,不点名的既不进名单也不记录', () => {
+    for (const s of ADDON_STATES) {
+      const p = planAddonEngines([cand('kit', s)])
+      expect([s, p.addons]).toEqual([s, ADDON_ENGINE_NOMINATE[s] ? ['Market-kit'] : []])
+      expect([s, p.missing.size]).toEqual([s, 0])
+    }
+  })
+})
+
+describe('② 名单内容', () => {
+  it('目录名原样(不改大小写)、去重、排序;不发 manifest id、不发路径', () => {
+    const p = planAddonEngines([
+      cand('b', 'running', { dir: 'market-BBB' }),
+      cand('a', 'partial', { dir: 'Market-aaa' }),
+      cand('a2', 'waiting', { dir: 'Market-aaa' }),
+      cand('c', 'off', { dir: 'market-ccc' }),
+    ])
+    expect(p.addons).toEqual(['Market-aaa', 'market-BBB'])
+    expect(p.addons).not.toContain('a')
+    expect(p.missing.size).toBe(0)
+  })
+  it('开发副本 → 没装上(dev-copy);目录名带路径 / 空 / 点开头 → 没装上(not-found);状态算不出来 → 没装上(unknown);都不进名单', () => {
+    const p = planAddonEngines([
+      cand('dev', 'running', { dev: true, dir: 'my-addon' }),
+      cand('path', 'running', { dir: 'plugins/x' }),
+      cand('win', 'running', { dir: 'a\\b' }),
+      cand('none', 'running', { dir: undefined }),
+      cand('dot', 'running', { dir: '.hidden' }),
+      cand('lost', null),
+      cand('fine', 'running'),
+    ])
+    expect(p.addons).toEqual(['Market-fine'])
+    expect(Object.fromEntries(p.missing)).toEqual({ dev: 'dev-copy', path: 'not-found', win: 'not-found', none: 'not-found', dot: 'not-found', lost: 'unknown' })
+  })
+  it('内容键:名单一样但版本变了(装包 / 换版)→ 键变了', () => {
+    expect(planAddonEngines([cand('a')]).key).toBe(planAddonEngines([cand('a')]).key)
+    expect(planAddonEngines([cand('a', 'running', { version: '1.0.1' })]).key).not.toBe(planAddonEngines([cand('a')]).key)
+  })
+})
+
+describe('③ 回报落到每个拓展上:没成功不显示成已装上', () => {
+  const plan = planAddonEngines([cand('kit')])
+  it('404 / supported:false / 别的非 200 / 没连上 / 外接引擎 → missing,带原因', () => {
+    expect(addonEngineRecords(plan, { kind: 'old-engine' }).kit).toEqual({ folder: 'Market-kit', outcome: 'missing', miss: 'old-engine' })
+    expect(addonEngineRecords(plan, { kind: 'unsupported', reason: 'multi-account' }).kit).toEqual({ folder: 'Market-kit', outcome: 'missing', miss: 'unsupported', detail: 'multi-account' })
+    expect(addonEngineRecords(plan, { kind: 'refused', status: 500 }).kit).toEqual({ folder: 'Market-kit', outcome: 'missing', miss: 'unsupported', detail: 'HTTP 500' })
+    expect(addonEngineRecords(plan, { kind: 'unreachable', error: 'x' }).kit.outcome).toBe('missing')
+    expect(addonEngineRecords(plan, { kind: 'not-local' }).kit.miss).toBe('not-local')
+  })
+  it('引擎收了 → installed;回报里没有 / nominated:false → not-found(带 ignored 的原因,如 superseded)', () => {
+    expect(addonEngineRecords(plan, ok(report(['Market-kit']))).kit.outcome).toBe('installed')
+    const gone = addonEngineRecords(plan, ok({ nominated: [], packages: [], ignored: [{ entry: 'Market-kit', reason: 'superseded' }] })).kit
+    expect(gone).toEqual({ folder: 'Market-kit', outcome: 'missing', miss: 'not-found', detail: 'superseded' })
+    expect(addonEngineRecords(plan, ok({ nominated: [], packages: [pkg('Market-kit', { nominated: false })], ignored: [] })).kit.miss).toBe('not-found')
+  })
+  it('has.tanguPlugins:true 但 enginePlugins 为空 → not-recognized;引擎插件都没跑起来且没有技能 → engine-failed', () => {
+    expect(addonEngineRecords(plan, ok({ nominated: ['Market-kit'], packages: [pkg('Market-kit', { enginePlugins: [] })], ignored: [] })).kit.miss).toBe('not-recognized')
+    const failed = addonEngineRecords(plan, ok({ nominated: ['Market-kit'], packages: [pkg('Market-kit', { enginePlugins: [{ id: 'kit', state: 'failed' }], skills: [] })], ignored: [] })).kit
+    expect(failed).toMatchObject({ outcome: 'missing', miss: 'engine-failed', detail: 'kit: failed' })
+  })
+  it('界面那句小字:没装上 = 「工具和技能没装上:原因」(原因的细节进 title);装上了没有字;要重启才生效另一句', () => {
+    const note = addonEngineNote('kit', addonEngineRecords(plan, { kind: 'unsupported', reason: 'plugins-dir' }))
+    expect(note?.text).toBe(translate('settings.amadeusPlugins.addons.engine.missing', { reason: translate('settings.amadeusPlugins.addons.engine.why.unsupported') }))
+    expect(note?.title).toBe('plugins-dir')
+    expect(note?.text).not.toContain('settings.amadeusPlugins')
+    expect(addonEngineNote('kit', addonEngineRecords(plan, ok(report(['Market-kit']))))).toBeUndefined()
+    const restart = addonEngineNote('kit', addonEngineRecords(plan, ok({ nominated: ['Market-kit'], packages: [pkg('Market-kit', { needsRestart: true })], ignored: [] })))
+    expect(restart?.text).toBe(translate('settings.amadeusPlugins.addons.engine.restart'))
+    expect(addonEngineNote('other', {})).toBeUndefined()
+  })
+})
+
+// ── 主窗口里的点名循环 ─────────────────────────────────────────────────
+
+const TARGET = { base: 'http://127.0.0.1:0' } as unknown as EngineTarget
+
+interface Fake {
+  host: AddonEngineHost
+  calls: Array<string[] | 'GET'>
+  changed: number
+  subs: number
+  set(o: Partial<FakeState>): void
+}
+interface FakeState {
+  enabled: boolean
+  main: boolean
+  ready: boolean
+  local: boolean
+  target: EngineTarget | null
+  cands: AddonEngineCandidate[]
+  get: () => PluginAddonsOutcome
+  put: (addons: string[]) => PluginAddonsOutcome
+}
+
+function fake(init: Partial<FakeState> = {}): Fake {
+  const st: FakeState = {
+    enabled: true, main: true, ready: true, local: true, target: TARGET, cands: [cand('kit')],
+    get: () => ok(report([])), put: (addons) => ok(report(addons)), ...init,
+  }
+  const f: Fake = {
+    calls: [], changed: 0, subs: 0,
+    set: (o) => Object.assign(st, o),
+    host: {
+      enabled: () => st.enabled,
+      isMain: () => st.main,
+      ready: () => st.ready,
+      local: () => st.local,
+      target: async () => st.target,
+      candidates: () => st.cands,
+      call: async (_t, addons) => {
+        f.calls.push(addons ? [...addons] : 'GET')
+        return addons ? st.put([...addons]) : st.get()
+      },
+      changed: () => { f.changed++ },
+      subscribe: () => { f.subs++; return () => {} },
+    },
+  }
+  attachAddonEngineHost(f.host)
+  return f
+}
+
+/** 等计时器(去抖 / 重试都设成 0)和串行链都走完。 */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 1))
+    await addonEngineIdleForTest()
+  }
+}
+
+describe('④ 什么时候发', () => {
+  beforeEach(() => resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 2 }))
+  afterEach(() => resetAddonEngineForTest())
+
+  it('开着:先探测再整份点名;状态没变不重发;引擎重启 / 重连(ready)一定重发', async () => {
+    const f = fake()
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-kit']])
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ folder: 'Market-kit', outcome: 'installed' })
+    expect(f.changed).toBe(1)
+    expect(f.subs).toBe(1)
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toHaveLength(2) // 没变不重发
+    scheduleAddonEngineSync('ready')
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-kit'], 'GET', ['Market-kit']]) // 名单只在引擎内存里:重连后照发
+    scheduleAddonEngineSync('ready')
+    await settle()
+    expect(f.calls).toHaveLength(6)
+    expect(f.subs).toBe(1) // 订阅只挂一次
+  })
+  it('状态变了 → 整份重发(关掉的拓展从名单里拿掉);装包换版 → 重发', async () => {
+    const f = fake({ cands: [cand('kit'), cand('two')] })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.at(-1)).toEqual(['Market-kit', 'Market-two'])
+    f.set({ cands: [cand('kit', 'off'), cand('two')] })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.at(-1)).toEqual(['Market-two'])
+    expect(useAddonEngine.getState().byId.kit).toBeUndefined() // 不点名的不记录(那一行本来就说了为什么没在跑)
+    const n = f.calls.length
+    f.set({ cands: [cand('kit', 'off'), cand('two', 'running', { version: '1.1.0' })] })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.length).toBe(n + 2)
+    expect(f.calls.at(-1)).toEqual(['Market-two'])
+  })
+  it('连着的变化合并成一次', async () => {
+    resetAddonEngineForTest({ debounceMs: 20, retryMs: 0, retryMax: 2 })
+    const f = fake()
+    for (let i = 0; i < 5; i++) scheduleAddonEngineSync('change')
+    await new Promise((r) => setTimeout(r, 60))
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-kit']])
+  })
+  it('插件清单没读到 / 不完整 → 什么都不发', async () => {
+    const f = fake({ ready: false })
+    scheduleAddonEngineSync('ready')
+    await settle()
+    expect(f.calls).toEqual([])
+    expect(useAddonEngine.getState().byId).toEqual({})
+  })
+  it('不是主窗口 → 什么都不发', async () => {
+    const f = fake({ main: false })
+    scheduleAddonEngineSync('ready')
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual([])
+    expect(f.subs).toBe(0)
+  })
+  it('外接引擎 → 不发,在跑的记「没装上」(not-local)', async () => {
+    const f = fake({ local: false })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual([])
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'not-local' })
+  })
+})
+
+describe('③ 循环里:没成功不显示成已装上', () => {
+  beforeEach(() => resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 2 }))
+  afterEach(() => resetAddonEngineForTest())
+
+  it('旧引擎(404)→ 不点名、记 old-engine、不重试', async () => {
+    const f = fake({ get: () => ({ kind: 'old-engine' }) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET'])
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'old-engine' })
+    expect(addonEngineNote('kit')?.text).toContain(translate('settings.amadeusPlugins.addons.engine.why.old-engine'))
+  })
+  it('supported:false → 不点名、记原因', async () => {
+    const f = fake({ get: () => ({ kind: 'unsupported', reason: 'plugins-off' }) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET'])
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'unsupported', detail: 'plugins-off' })
+  })
+  it('探测没连上 → 记 unreachable,按重试节奏补,连上后装上', async () => {
+    let n = 0
+    const f = fake({ get: () => (n++ === 0 ? { kind: 'unreachable', error: 'ECONNREFUSED' } : ok(report([]))) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', 'GET', ['Market-kit']])
+    expect(useAddonEngine.getState().byId.kit.outcome).toBe('installed')
+  })
+  it('PUT 没成功 → 记「没装上」并重试(次数有上限),不当成已装上', async () => {
+    const f = fake({ put: () => ({ kind: 'refused', status: 500 }) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-kit'], 'GET', ['Market-kit'], 'GET', ['Market-kit']]) // 1 次 + 重试 2 次
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'unsupported', detail: 'HTTP 500' })
+    expect(f.changed).toBe(0)
+    // 失败后状态没变也照发(上次没成功,不算已经对齐)
+    f.set({ put: (addons) => ok(report(addons)) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(useAddonEngine.getState().byId.kit.outcome).toBe('installed')
+  })
+  it('回报里 has.tanguPlugins 却没有引擎插件 → not-recognized', async () => {
+    fake({ put: (addons) => ok({ nominated: addons, packages: addons.map((a) => pkg(a, { enginePlugins: [] })), ignored: [] }) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'not-recognized' })
+  })
+})
+
+describe('⑤ 开关关着', () => {
+  beforeEach(() => resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 2 }))
+  afterEach(() => resetAddonEngineForTest())
+
+  it('引擎名单里还有上次的 → 发一次空名单,之后不再发;不订阅、不记录', async () => {
+    let nominated = ['Market-kit']
+    const f = fake({ enabled: false, get: () => ok(report(nominated)), put: (addons) => { nominated = addons; return ok(report(addons)) } })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', []])
+    scheduleAddonEngineSync('change')
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', []])
+    expect(f.subs).toBe(0)
+    expect(useAddonEngine.getState().byId).toEqual({})
+  })
+  it('引擎名单本来就是空的 / 旧引擎 → 只探测一次,不发 PUT', async () => {
+    const f = fake({ enabled: false })
+    scheduleAddonEngineSync('change')
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET'])
+    resetAddonEngineForTest({ debounceMs: 0 })
+    const g = fake({ enabled: false, get: () => ({ kind: 'old-engine' }) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(g.calls).toEqual(['GET'])
+  })
+  it('外接引擎 → 什么都不发', async () => {
+    const f = fake({ enabled: false, local: false })
+    scheduleAddonEngineSync('ready')
+    await settle()
+    expect(f.calls).toEqual([])
+  })
+})
