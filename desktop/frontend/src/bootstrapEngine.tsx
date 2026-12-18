@@ -35,7 +35,7 @@ import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
 import { installTanguProbe } from './tanguProbe'
 import { installBuiltins } from './builtins'
-import { AccountCard, accountCardWanted } from './components/AccountCard'
+import { AccountCard, accountCardWanted, settingsInAvatarMenu } from './components/AccountCard'
 import { RestartUpdateButton } from './components/RestartUpdateButton'
 import { UnitSwitcher } from './components/UnitSwitcher'
 import { installTanguSlice, useApp } from './stores/appStore'
@@ -451,7 +451,12 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   //   商店与成就被埋没。两者都是低频动作 → 只留命令面板(想要的人可从 ⌘K 钉回命令区)。
   //   反馈当时一并撤下,2026-09-17 按用户要求放回,排在商店之上;2026-11-07 用户改到商店之下、命令面板之上。
   // 账号卡复用 AccountCard,随 ribbon 展开切换「完整卡 / 紧凑头像」;原聊天列表底部那份已移除,避免重复。
-  addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
+  // 设置(2026-12-18 用户定,方案页 docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html ②):桌面 Ribbon 上有头像时齿轮撤下,
+  // 设置是头像菜单最底下那一行(AccountCard),⌘, 与命令面板照旧。判别式单源在 settingsInAvatarMenu(与头像卡挂不挂同一次判定)。
+  // ⚠️注册项本身不能删:手机单列壳(抽屉底排、「我」页、Android 头像半屏的 accountMenuRows)按 id 取 rb-settings。
+  // 没头像的桌面窗口(委托管理员、没 Extend 也没本机多 Unit)照旧挂齿轮,否则鼠标进不了设置。
+  // 老存档里的 rb-settings(拖过的位置、收纳夹成员)不迁移:没注册的 id 由 Ribbon 当退役图标略过(rankIds / liveCount / 「+N」只算活项)。
+  if (!settingsInAvatarMenu(delegatedAdmin)) addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
   moveModeLastOnce() // 老存档里明暗还在旧默认位(紧跟商店)→ 挪到最后,只一次(11-02 那版默认;下一行再接着换成 11-07 的)
   reorderCommandsOnce() // 老存档还是 11-02 默认(反馈在商店上、明暗最后)→ 换成 11-07 默认,只一次
   if (!delegatedAdmin && activityEnabled()) {

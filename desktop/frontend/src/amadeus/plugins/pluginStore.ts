@@ -2551,7 +2551,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (!ctxAlive()) return Promise.resolve({ ok: false as const, reason: 'disabled' as const })
         if (!get().viewOpener) return Promise.resolve({ ok: false as const, reason: 'unavailable' as const })
         const params = t.params && typeof t.params === 'object' && !Array.isArray(t.params) ? t.params : undefined
-        // size 只给 bare(无卡片 / 桌面小窗);只收有限数,别的丢
+        // size 给 bare(无卡片 / 桌面小窗)和窗口内浮层的 main 卡;只收有限数,别的丢
         const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
         const rawSize = opts?.size && typeof opts.size === 'object' ? opts.size as { width?: unknown; height?: unknown } : undefined
         const size = rawSize ? { width: num(rawSize.width), height: num(rawSize.height) } : undefined
