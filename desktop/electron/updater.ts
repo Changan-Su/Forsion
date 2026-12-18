@@ -920,11 +920,18 @@ async function startDownload(auto: boolean, offer = false): Promise<void> {
       if (!switched) {
         const code = downloadErrorCode(err)
         // mac 下不动还有 .dmg 这条路(大陆可走官网);磁盘满换哪条路都一样,照常报
-        if (process.platform === 'darwin' && code !== 'disk-full') degradeToManual()
-        else if (offer) {
+        if (process.platform === 'darwin' && code !== 'disk-full') { degradeToManual(); return }
+        // 卡片上点「改下最新版」起的这次(手上那份已作废):退回「有新版」等用户再点「下载」,不停在报错上(磁盘满照常报)。
+        // 换源那一下没钉上时 feedSource / feed 已经指到另一边,electron-updater 手里却还是原来那边的下载信息:
+        // 先钉回原来那边(同 switchUpdateSource),卡片、换源按钮和实际下的对得上;钉不回去照旧报错
+        if (offer && code !== 'disk-full' && from && (feedSource === from || (await useSource(from)) === 'ok')) {
+          if (cur.dropped) return
           console.warn('[updater] the download asked for on the card did not finish, offering it again:', code)
-          broadcast({ ...lastStatus, phase: 'available', percent: undefined, transferred: undefined, total: undefined, fallbackFrom: undefined, autoDownload: false, canSwitch: !!otherSource() })
-        } else broadcast({ ...lastStatus, phase: 'error', error: code })
+          broadcast({ ...lastStatus, phase: 'available', source: from, percent: undefined, transferred: undefined, total: undefined, fallbackFrom: undefined, autoDownload: false, canSwitch: !!otherSource() })
+          return
+        }
+        if (cur.dropped) return
+        broadcast({ ...lastStatus, phase: 'error', error: code })
         return
       }
       if (!manual) autoSwitched = true

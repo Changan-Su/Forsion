@@ -1579,3 +1579,25 @@ it('downloaded and waiting: every check that confirms the offer sends it again (
   expect(await first).toBe('ok')
   expect(await cn.getNewerUpdate('2.13.5')).toBe('busy') // 已经换过去了
 })
+
+it('downloaded and waiting: when the download asked for on the card fails and the other source cannot even be pinned, the card goes back to the source that was used, so the next "Download" and its label match', async () => {
+  const cn = await downloaded('CN', { sha512: 'abc==' })
+  release('2.13.5', { sha512: 'abc==' })
+  expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  updater.download.push(async () => { throw new Error('ECONNRESET') })
+  updater.failProvider = 'generic' // 换到 GitHub 时它的 yml 取不到
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('ok')
+  await vi.waitFor(() => expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'available', version: '2.13.5', source: 'website', autoDownload: false }))
+  expect(updater.feeds.at(-1)).toMatchObject({ provider: 'custom' }) // 钉回了官网
+  updater.failProvider = null
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.13.5' }))
+  await cn.downloadUpdate()
+  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.5', source: 'website' })
+  // 磁盘满:换哪边都一样,照常报
+  release('2.13.6', { sha512: 'abc==' })
+  expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.6' })
+  updater.download.push(async () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }) },
+    async () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }) })
+  expect(await cn.getNewerUpdate('2.13.6')).toBe('ok')
+  await vi.waitFor(() => expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'error', error: 'disk-full' }))
+})
