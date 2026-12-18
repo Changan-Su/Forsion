@@ -17,12 +17,12 @@ export const useActivity = create(() => ({
   listScroll: 0,
 }))
 
-export function chooseLetter(id: string) {
+export function chooseLetter(id: string, mark = true) {
   useActivity.setState({ mail: id, recipient: null, discussion: null, reply: null, scroll: 0 })
-  useInbox.getState().select(id, { preserveSelection: true })
+  if (mark) useInbox.getState().select(id, { preserveSelection: true })
 }
 
-export async function openActivity(id?: string) {
+export async function openActivity(id?: string, options?: { mark?: boolean }) {
   if (!getView('activity')) return false
   const inbox = useInbox.getState()
   const archived = inbox.archived.some(m => m.id === id)
@@ -36,7 +36,7 @@ export async function openActivity(id?: string) {
   }
   if (id) {
     useActivity.setState({ filter: archived ? 'archive' : 'all', query: '' })
-    chooseLetter(id)
+    chooseLetter(id, options?.mark ?? true)
   }
   return true
 }

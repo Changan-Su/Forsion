@@ -99,6 +99,9 @@ async function main() {
   assert.equal(await win.locator('.act-pop .act-answer').count(),0)
   await shot('agent')
   await click('.act-pop [data-feed]')
+  // 小窗里先原地速览,再「展开」进浮层定位到同一组
+  await win.waitForSelector('.act-pop .act-peek .act-discussion')
+  await click('.act-peek [data-peek-expand]')
   await win.waitForSelector('.lcl-preview .act-discussion')
   assert.equal(await win.locator('.act-discussion article').count(),2)
   await shot('thread')

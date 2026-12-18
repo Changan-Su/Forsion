@@ -92,7 +92,7 @@ export function chatWithAgent(slug: string) {
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
 }
 
-export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string }) {
+export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; letter?: string; /** 打开了别处(审批会话)之后:动态小窗速览用来收起自己 */ onNavigate?: () => void }) {
   const { t, locale } = useI18n()
   const { messages, archived, selectedId: selected, markRead, markArchived, remove } = useInbox()
   const agentDefs = useHomeAgentDefs() // 收件箱是本端的(P1-K6:焦点在我的电脑时也按本端的 Agent)
@@ -126,6 +126,7 @@ export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string
     const opened = (runLocationsAvailable() && await openRemoteSession(approvalThread.unitId, approvalThread.sessionId))
       || await openSessionFromApproval(approvalThread.sessionId)
     if (!opened) useApp.getState().toast(t('inbox.approvalOpenFail'), true)
+    else onNavigate?.()
   }
 
   const chatWithSender = () => { if (senderAgent) chatWithAgent(senderAgent.slug) }

@@ -22,17 +22,16 @@ const base: ReadAllInput = {
 
 describe('activity read all', () => {
   it('reads unread mail and chats, never pending requests or questions', () => {
-    expect(planReadAll(base)).toEqual({ letters: ['m1'], chats: ['fresh', 'done'], serverWide: false })
+    expect(planReadAll(base)).toEqual({ letters: ['m1'], chats: ['fresh', 'done'] })
   })
   it('skips a chat whose session is waiting for the user', () => {
     const sessions = base.sessions.map(s => s.id === 'fresh' ? { ...s, awaiting_user: true } : s)
     expect(planReadAll({ ...base, sessions }).chats).toEqual(['done'])
   })
-  it('falls back to the server only when unread mail is beyond the loaded page', () => {
+  it('writes only letters the client holds, so undo restores the same set', () => {
     const plan = planReadAll({ ...base, unreadCount: 7 })
-    expect(plan.serverWide).toBe(true)
-    // Undo can only restore the letters the client saw.
     expect(plan.letters).toEqual(['m1'])
+    expect(plan).not.toHaveProperty('serverWide')
   })
   it('bulk actions touch only mail and readable chats', () => {
     const keys = ['mail:m1', 'mail:m2', 'mail:m3', 'session:fresh', 'session:approve', 'thread:post', 'request:x', 'agent-letter']

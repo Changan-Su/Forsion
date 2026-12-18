@@ -27,10 +27,11 @@ export function chatReadable(id: string, input: Pick<ReadAllInput, 'sessions' | 
 }
 
 export function planReadAll(input: ReadAllInput) {
+  // 只写手上这份列表里的信:撤销按同一份 id 原样退回(服务端整批 read-all 会动到没加载的信,撤销对不上)。
+  // 超出第一页的未读留着,列表翻上来后再点一次。
   const letters = input.mail.filter(m => !m.read_at && !m.archived_at).map(m => m.id)
   const chats = input.sessions.map(s => s.id).filter(id => chatReadable(id, input))
-  // 手上的列表没装下全部未读(超出第一页)时只能走服务端整批;撤销照样只退回手上这份。
-  return { letters, chats, serverWide: input.unreadCount > letters.length }
+  return { letters, chats }
 }
 
 export type BulkAction = 'read' | 'unread' | 'archive'
@@ -52,51 +53,78 @@ export function planBulk(keys: readonly string[], action: BulkAction, input: Pic
 export const useReadHold = create(() => ({ chats: [] as string[], undo: 0 }))
 export const UNDO_MS = 5000
 
-/** 真正告诉引擎这场私聊读过了:要一条已渲染的消息 id(同 chatReadReceipt),没拉过历史就先拉。
- *  loadSessionHistory 顺带清本端「做完没看」,同打开会话。 */
-export async function commitChatRead(id: string) {
-  const app = useApp.getState()
-  if (!app.messagesBySession[id]?.length || app.unread.has(id)) await app.loadSessionHistory(id)
+/** 账号 / 收件通道换了就 +1:之前排着的回执一律作废,await 回来也要再核一次。 */
+let epoch = 0
+
+/** 点下去那一刻这场私聊读到哪条(同 chatReadReceipt:有主动未读就得是那条主动消息)。没拉过历史先拉(不清本端未读)。
+ *  回执只到这条为止:引擎按它的时间戳记水位,之后才到的消息 / 新的「等你」不会被一起读掉。 */
+async function watermark(id: string, at: number) {
+  if (!useApp.getState().messagesBySession[id]?.length) await useApp.getState().loadSessionHistory(id, { preserveUnread: true })
+  if (at !== epoch) return null
   const dm = useAttention.getState().dm[id]
-  const message = [...(useApp.getState().messagesBySession[id] || [])].reverse()
-    .find(m => m.role === 'assistant' && m.status !== 'streaming' && (!dm?.unread || m.origin?.startsWith('proactive')))
-  if (message) useAttention.getState().markRead(id, message.id)
+  return [...(useApp.getState().messagesBySession[id] || [])].reverse()
+    .find(m => m.role === 'assistant' && m.status !== 'streaming' && (!dm?.unread || m.origin?.startsWith('proactive')))?.id ?? null
 }
 
-let pending: { letters: string[]; chats: string[]; timer: number } | null = null
+/** 写回执前再核一次:期间变成待处理 / 等你回话的不碰。 */
+function stillReadable(id: string) {
+  const app = useApp.getState()
+  const dm = useAttention.getState().dm[id]
+  if (dm?.awaiting || app.sessions.find(s => s.id === id)?.awaiting_user) return false
+  return !Object.values(useAttention.getState().byTarget).some(t => t.sessions.some(s => s.sessionId === id))
+}
+
+async function commit(id: string, message: string | null, at: number) {
+  if (at !== epoch || !stillReadable(id)) return
+  // 清本端「做完没看」:同打开会话(历史已拉过时这里只清标记,不重拉)
+  if (useApp.getState().unread.has(id)) await useApp.getState().loadSessionHistory(id)
+  if (at !== epoch || !stillReadable(id)) return
+  if (message) useAttention.getState().markRead(id, message)
+}
+
+/** 浮层批量「已读」:当场定水位并写。 */
+export async function readChatsNow(ids: readonly string[]) {
+  const at = epoch
+  await Promise.all(ids.map(async id => commit(id, await watermark(id, at), at)))
+}
+
+let pending: { letters: string[]; chats: Promise<[string, string | null][]>; timer: number; at: number } | null = null
 
 function flush() {
   if (!pending) return
-  const { chats, timer } = pending
+  const { chats, timer, at } = pending
   window.clearTimeout(timer)
   pending = null
   useReadHold.setState({ chats: [], undo: 0 })
-  for (const id of chats) void commitChatRead(id).catch(() => {})
+  void chats.then(marks => Promise.all(marks.map(([id, message]) => commit(id, message, at)))).catch(() => {})
 }
 
-/** 全部已读:信件马上写(可按同一份 id 退回);私聊压 5 秒,撤销 = 不写。 */
+/** 全部已读:信件马上写(撤销按同一份 id 退回);私聊在点下去时定好水位,压 5 秒再写,撤销 = 不写。 */
 export function readAll(plan: ReturnType<typeof planReadAll>) {
   flush()
+  if (!plan.chats.length && !plan.letters.length) return
+  const at = epoch
   const inbox = useInbox.getState()
-  if (plan.serverWide) inbox.readAll()
-  else for (const id of plan.letters) inbox.markRead(id, true)
-  if (!plan.chats.length && !plan.letters.length && !plan.serverWide) return
-  pending = { letters: plan.letters, chats: plan.chats, timer: window.setTimeout(flush, UNDO_MS) }
+  for (const id of plan.letters) inbox.markRead(id, true)
+  const chats = Promise.all(plan.chats.map(async id => [id, await watermark(id, at).catch(() => null)] as [string, string | null]))
+  pending = { letters: plan.letters, chats, timer: window.setTimeout(flush, UNDO_MS), at }
   useReadHold.setState({ chats: plan.chats, undo: Date.now() })
 }
 
 export function undoReadAll() {
   if (!pending) return
-  const { letters, timer } = pending
+  const { letters, timer, at } = pending
   window.clearTimeout(timer)
   pending = null
   useReadHold.setState({ chats: [], undo: 0 })
+  if (at !== epoch) return
   const inbox = useInbox.getState()
   for (const id of letters) inbox.markRead(id, false)
 }
 
-/** 切账号 / 换收件通道:压着的私聊回执作废(不能写到下一个账号去)。 */
+/** 切账号 / 换收件通道:压着的私聊回执作废,在途的 await 回来也不再写(不能写到下一个账号去)。 */
 export function dropReadAll() {
+  epoch++
   if (pending) window.clearTimeout(pending.timer)
   pending = null
   useReadHold.setState({ chats: [], undo: 0 })

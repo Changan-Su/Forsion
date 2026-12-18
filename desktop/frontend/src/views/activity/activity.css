@@ -48,7 +48,7 @@
 .act-undo { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: var(--ui-font-meta); color: var(--text-muted); }
 .act-undo span { flex: 1; }
 .act-list .act-undo button { color: var(--accent-ink); font-size: var(--ui-font-meta); padding: 3px 7px; }
-.act-bulk { display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-card, var(--bg)); box-shadow: var(--card-shadow); font-size: var(--ui-font-meta); }
+.act-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-card, var(--bg)); box-shadow: var(--card-shadow); font-size: var(--ui-font-meta); }
 .act-list .act-bulk strong { flex: 1; font-size: var(--ui-font-meta); font-weight: 600; white-space: nowrap; color: var(--text); }
 .act-list .act-bulk button { font-size: var(--ui-font-meta); white-space: nowrap; padding: 5px 7px; }
 .act-menu-backdrop { position: fixed; inset: 0; z-index: var(--z-object-menu); }
@@ -73,6 +73,9 @@
 .act-peek > footer button { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font: inherit; font-size: var(--ui-font-meta); color: var(--text-muted); background: transparent; border: none; border-radius: var(--radius-sm); padding: 6px 9px; cursor: pointer; }
 .act-peek > footer button:hover { color: var(--text); background: var(--bg-hover); }
 .act-peek > footer .act-peek-main { color: var(--accent-ink); background: var(--accent-tint); }
+/* 长 Agent 名只挤自己:归档 / 已读两个操作始终露出来 */
+.act-peek > footer .act-peek-main { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.act-peek > footer .act-peek-main svg { flex: none; }
 .act-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--bg); color: var(--text); }
 .act-chat > header { display: flex; align-items: center; gap: 8px; padding: 9px 13px; }
 .act-chat > header strong { flex: 1; min-width: 0; font-size: var(--ui-font-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
