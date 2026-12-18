@@ -1,0 +1,471 @@
+/**
+ * The account's unit directory: own devices, organization Units and public Units in one list
+ * (GET /api/units/directory, v1), plus the fallback that builds the same rows from the two older
+ * replies ({ units, shared? } and { entries }). Shared by the desktop panel, the web shim and mobile.
+ *
+ * Trust nothing in the reply: a row that does not hold up is dropped, an unknown `via` drops that
+ * way in, an unknown `kind` / `role` / `blocked` drops the row. Nothing here throws.
+ *
+ * Read failure is not empty: every source reports ok / unavailable / absent, and the cache keeps the
+ * last rows of a source that is unavailable this time (marked stale) instead of treating them as gone.
+ *
+ * Pure functions, no Electron / DOM dependency.
+ */
+import type { UnitInfo, UnitSharedLabel } from '../../tangu-agent/src/contracts/clientTypes'
+import { validEntryUrl } from './entryUrl'
+import { GROUP_ID_RE, MANIFEST_ID_RE, UNIT_ID_RE, label, parseSharedUnits, type SharedUnit } from './sharedUnits'
+
+export type DirectoryKind = 'device' | 'personal-island' | 'org-island' | 'public-island'
+export type DirectoryRole = 'owner' | 'admin' | 'member' | 'visitor'
+export type DirectoryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
+export type DirectoryBlocked = 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+export type DirectorySourceState = 'ok' | 'unavailable' | 'absent'
+export type DirectorySourceName = 'devices' | 'orgs' | 'public' | 'personal'
+export type DirectorySources = Record<DirectorySourceName, DirectorySourceState>
+
+/** One way into a row, in the order the service suggests. */
+export type DirectoryEnter =
+  | { via: 'device' }
+  | { via: 'workspace'; path: string }
+  | { via: 'entry'; url: string }
+  | { via: 'frame'; webUrl: string }
+  | { via: 'space'; plugin: string }
+
+/** Device details, only on rows the account owns. */
+export interface DirectoryDevice {
+  kind?: 'desktop' | 'phone' | 'server'
+  caps?: UnitInfo['caps']
+  capsAt?: string | null
+  capsLive?: boolean
+  lanUrl?: string | null
+  alias?: string | null
+  registeredName?: string | null
+  lastSeenAt?: string | null
+}
+
+export interface DirectoryRow {
+  id: string
+  kind: DirectoryKind
+  name: string
+  icon: string | null
+  platform: string | null
+  /** Organization rows are grouped by it; null for the other kinds (grouped by kind). */
+  group: { id: string; title: UnitSharedLabel } | null
+  role: DirectoryRole
+  roleLabel: UnitSharedLabel | null
+  /** Organization rows: null = frozen or expired. Other kinds: write. */
+  access: 'write' | 'read' | null
+  status: DirectoryStatus
+  enter: DirectoryEnter[]
+  /** Why it is limited; `enter` may still hold ways in (e.g. `space` on a frozen organization). */
+  blocked?: DirectoryBlocked
+  device?: DirectoryDevice
+  /** Public rows: the place shown in grey (older entry roster only; the v1 reply may omit it). */
+  place?: UnitSharedLabel | null
+  /** Both languages of the name, when the source had them (older entry roster). */
+  names?: UnitSharedLabel
+}
+
+export interface UnitDirectory {
+  /** Where "My Forsion" goes; null = do not draw that row. */
+  home: { url: string } | null
+  sources: DirectorySources
+  rows: DirectoryRow[]
+}
+
+/** A directory as the client keeps it: per source, whether the rows are only the last known ones. */
+export interface CachedDirectory extends UnitDirectory {
+  stale: Partial<Record<DirectorySourceName, true>>
+}
+
+const KINDS = new Set<DirectoryKind>(['device', 'personal-island', 'org-island', 'public-island'])
+const ROLES = new Set<DirectoryRole>(['owner', 'admin', 'member', 'visitor'])
+const STATUSES = new Set<DirectoryStatus>(['online', 'asleep', 'offline', 'unknown'])
+const BLOCKED = new Set<DirectoryBlocked>(['frozen', 'expired', 'readonly', 'not-enabled', 'blocked'])
+const SOURCE_STATES = new Set<DirectorySourceState>(['ok', 'unavailable', 'absent'])
+export const DIRECTORY_SOURCES: readonly DirectorySourceName[] = ['devices', 'personal', 'orgs', 'public']
+const ENTRY_ROW_ID_RE = /^entry:[0-9a-zA-Z_.:-]{1,64}$/
+
+const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
+const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
+const optStr = (v: unknown): string | null | undefined => (typeof v === 'string' ? v : v === null ? null : undefined)
+
+/** Which source a row belongs to. */
+export function sourceOf(kind: DirectoryKind): DirectorySourceName {
+  return kind === 'device' ? 'devices' : kind === 'org-island' ? 'orgs' : kind === 'public-island' ? 'public' : 'personal'
+}
+
+/** The member page path of a Unit (the only `workspace` path accepted for that row). */
+export const workspacePathFor = (id: string): string => '/units/' + id + '/open?member=1'
+
+function parseEnter(raw: unknown, id: string, owner: boolean): DirectoryEnter | null {
+  const e = obj(raw)
+  if (!e) return null
+  switch (e.via) {
+    case 'device': return owner && UNIT_ID_RE.test(id) ? { via: 'device' } : null
+    case 'workspace': return e.path === workspacePathFor(id) && UNIT_ID_RE.test(id) ? { via: 'workspace', path: e.path as string } : null
+    case 'entry': return validEntryUrl(e.url) ? { via: 'entry', url: e.url } : null
+    // Only kept as a string here; the main process validates it when binding (validateSharedWebUrl).
+    case 'frame': return typeof e.webUrl === 'string' && e.webUrl ? { via: 'frame', webUrl: e.webUrl } : null
+    case 'space': return typeof e.plugin === 'string' && MANIFEST_ID_RE.test(e.plugin) ? { via: 'space', plugin: e.plugin } : null
+    default: return null
+  }
+}
+
+function parseDevice(raw: unknown): DirectoryDevice | undefined {
+  const d = obj(raw)
+  if (!d) return undefined
+  const out: DirectoryDevice = {}
+  if (d.kind === 'desktop' || d.kind === 'phone' || d.kind === 'server') out.kind = d.kind
+  const caps = obj(d.caps)
+  if (caps) out.caps = caps as UnitInfo['caps']
+  else if (d.caps === null) out.caps = null
+  for (const k of ['capsAt', 'lanUrl', 'alias', 'registeredName', 'lastSeenAt'] as const) {
+    const v = optStr(d[k])
+    if (v !== undefined) out[k] = v
+  }
+  if (typeof d.capsLive === 'boolean') out.capsLive = d.capsLive
+  return out
+}
+
+/** One v1 row; null = drop it. */
+export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
+  const r = obj(raw)
+  if (!r) return null
+  const kind = r.kind as DirectoryKind
+  const role = r.role as DirectoryRole
+  if (!KINDS.has(kind) || !ROLES.has(role)) return null
+  const id = r.id
+  if (typeof id !== 'string') return null
+  if (!UNIT_ID_RE.test(id) && (kind === 'device' || !ENTRY_ROW_ID_RE.test(id))) return null
+  const name = text(r.name, 200)
+  if (!name) return null
+  let blocked: DirectoryBlocked | undefined
+  if (r.blocked !== undefined && r.blocked !== null) {
+    if (!BLOCKED.has(r.blocked as DirectoryBlocked)) return null
+    blocked = r.blocked as DirectoryBlocked
+  }
+  let group: DirectoryRow['group'] = null
+  if (kind === 'org-island') {
+    const g = obj(r.group)
+    const title = label(g?.title, 120)
+    if (typeof g?.id !== 'string' || !GROUP_ID_RE.test(g.id) || !title) return null
+    group = { id: g.id, title }
+  }
+  const owner = role === 'owner'
+  const enter: DirectoryEnter[] = []
+  for (const e of Array.isArray(r.enter) ? r.enter : []) {
+    const ok = parseEnter(e, id, owner)
+    if (ok) enter.push(ok)
+  }
+  const access = kind === 'org-island' ? (r.access === 'write' || r.access === 'read' ? r.access : null) : 'write'
+  const device = owner ? parseDevice(r.device) : undefined
+  const place = label(r.place, 60)
+  return {
+    id, kind, name,
+    icon: typeof r.icon === 'string' && r.icon ? r.icon.slice(0, 8) : null,
+    platform: typeof r.platform === 'string' ? r.platform : null,
+    group, role,
+    roleLabel: label(r.roleLabel, 60),
+    access,
+    status: STATUSES.has(r.status as DirectoryStatus) ? r.status as DirectoryStatus : 'unknown',
+    enter,
+    ...(blocked ? { blocked } : {}),
+    ...(device ? { device } : {}),
+    ...(place ? { place } : {}),
+  }
+}
+
+function parseHome(raw: unknown): UnitDirectory['home'] {
+  const h = obj(raw)
+  return h && validEntryUrl(h.url) ? { url: h.url } : null
+}
+
+/**
+ * A v1 reply, or null when the reply is not the new interface at all (the caller falls back to the
+ * older replies). A v1 reply whose rows all fail to parse is a directory with no rows, not null.
+ * A source missing from `sources` is unavailable (unknown), never empty.
+ */
+export function parseUnitDirectory(json: unknown): UnitDirectory | null {
+  const j = obj(json)
+  if (!j || j.v !== 1 || !Array.isArray(j.rows)) return null
+  const s = obj(j.sources)
+  const sources = {} as DirectorySources
+  for (const k of DIRECTORY_SOURCES) {
+    const v = s?.[k] as DirectorySourceState
+    sources[k] = SOURCE_STATES.has(v) ? v : 'unavailable'
+  }
+  const rows: DirectoryRow[] = []
+  const seen = new Set<string>()
+  for (const raw of j.rows) {
+    const row = parseDirectoryRow(raw)
+    if (!row || seen.has(row.id)) continue
+    seen.add(row.id)
+    rows.push(row)
+  }
+  return { home: parseHome(j.home), sources, rows }
+}
+
+// ── fallback: the older replies ─────────────────────────────────────────────────────────────
+
+/** Role from an older organization row's label; anything not recognized is a member. */
+export function roleFromLabel(l: UnitSharedLabel | null | undefined): DirectoryRole {
+  const words = [l?.zh, l?.en].filter((x): x is string => !!x).map((x) => x.toLowerCase())
+  if (words.some((w) => w.includes('owner') || w.includes('所有者') || w.includes('拥有者'))) return 'owner'
+  if (words.some((w) => w.includes('admin') || w.includes('管理员'))) return 'admin'
+  return 'member'
+}
+
+function rowFromLegacyUnit(raw: unknown): DirectoryRow | null {
+  const u = obj(raw)
+  if (!u || typeof u.id !== 'string' || !UNIT_ID_RE.test(u.id)) return null
+  const name = text(u.name, 200)
+  if (!name) return null
+  const device = parseDevice(u) ?? {}
+  return {
+    id: u.id, kind: 'device', name,
+    icon: typeof u.icon === 'string' && u.icon ? u.icon.slice(0, 8) : null,
+    platform: typeof u.platform === 'string' ? u.platform : null,
+    group: null, role: 'owner', roleLabel: null, access: 'write',
+    status: u.online === true ? 'online' : u.sleeping === true ? 'asleep' : 'offline',
+    enter: [{ via: 'device' }],
+    device,
+  }
+}
+
+function rowFromShared(u: SharedUnit): DirectoryRow {
+  const s = u.shared
+  const enter: DirectoryEnter[] = []
+  if (s.workspacePath) enter.push({ via: 'workspace', path: s.workspacePath })
+  else if (s.enter === 'frame' && u.webUrl) enter.push({ via: 'frame', webUrl: u.webUrl })
+  else if (s.open) enter.push({ via: 'space', plugin: s.open.plugin })
+  return {
+    id: u.id, kind: 'org-island', name: u.name, icon: u.icon, platform: u.platform,
+    group: s.group, role: roleFromLabel(s.roleLabel), roleLabel: s.roleLabel,
+    // The older reply cannot tell frozen from not-enabled: a row with no way in is not writable, no reason given.
+    access: enter.length ? 'write' : null,
+    status: u.online ? 'online' : u.sleeping ? 'asleep' : 'offline',
+    enter,
+  }
+}
+
+/**
+ * The same directory from the older replies. A source an older reply cannot tell is unavailable
+ * (unknown), never empty: the device roster has no public source, the entry roster has no device or
+ * organization source; a roster without the `shared` key is an older service with no such group (absent).
+ * Neither older reply has `home`.
+ */
+export function directoryFromLegacy(input: { unitsJson?: unknown; webEntriesJson?: unknown }): UnitDirectory {
+  const sources: DirectorySources = { devices: 'unavailable', orgs: 'unavailable', public: 'unavailable', personal: 'absent' }
+  const rows: DirectoryRow[] = []
+  const seen = new Set<string>()
+  const push = (r: DirectoryRow | null) => { if (r && !seen.has(r.id)) { seen.add(r.id); rows.push(r) } }
+  if (input.unitsJson !== undefined) {
+    const j = obj(input.unitsJson)
+    if (j && Array.isArray(j.units)) {
+      sources.devices = 'ok'
+      for (const u of j.units) push(rowFromLegacyUnit(u))
+      if (!('shared' in j)) sources.orgs = 'absent'
+      else {
+        const shared = parseSharedUnits(j)
+        if (shared) { sources.orgs = 'ok'; for (const u of shared) push(rowFromShared(u)) }
+      }
+    }
+  }
+  if (input.webEntriesJson !== undefined) {
+    const list = obj(input.webEntriesJson)?.entries
+    if (Array.isArray(list)) {
+      const before = rows.length
+      for (const raw of list) {
+        const e = obj(raw)
+        if (!e || !validEntryUrl(e.url)) continue
+        const id = text(e.id, 64)
+        const name = label(e.name, 60)
+        if (!id || !name || !ENTRY_ROW_ID_RE.test('entry:' + id)) continue
+        if (rows.some((r) => r.enter.some((x) => x.via === 'entry' && x.url === e.url))) continue
+        const status = STATUSES.has(e.status as DirectoryStatus) ? e.status as DirectoryStatus : 'unknown'
+        push({
+          id: 'entry:' + id, kind: 'public-island', name: name.zh || name.en || '', icon: null, platform: null,
+          group: null, role: 'visitor', roleLabel: null, access: 'write', status,
+          enter: [{ via: 'entry', url: e.url }],
+          place: label(e.place, 60),
+          names: name,
+        })
+      }
+      // a list where nothing holds up is unreadable, as parseWebEntries has it; a list sent empty is ok
+      if (!list.length || rows.length > before) sources.public = 'ok'
+    }
+  }
+  return { home: null, sources, rows }
+}
+
+// ── reading ─────────────────────────────────────────────────────────────────────────────────
+
+export interface BridgeReply { status: number; json: unknown }
+export type BridgeCall = () => Promise<BridgeReply | null | undefined>
+
+export interface ReadDirectoryDeps {
+  /** The new bridge (window.tangu.unitsDirectory); missing on an older Extend. */
+  directory?: BridgeCall
+  /** The older device roster (unitsList({ shared: true })). */
+  legacyUnits?: BridgeCall
+  /** The older public entry roster (unitWebEntries). */
+  legacyWebEntries?: BridgeCall
+}
+
+export type ReadDirectoryResult =
+  | { kind: 'ok'; directory: UnitDirectory; via: 'directory' | 'legacy' }
+  /** 401: signed out. */
+  | { kind: 'signedOut' }
+  /** 5xx / network / timeout: keep what you had. */
+  | { kind: 'unknown' }
+  /** No directory bridge and no older one either. */
+  | { kind: 'none' }
+
+/** The bridge call failed because the channel does not exist (an older Extend), not because of the network. */
+export function isMissingChannelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  return /no handler registered|not registered|unknown channel|is not a function|not supported|not available/i.test(msg)
+}
+
+/**
+ * New interface first. Falls back to the older replies only when: the new bridge is missing or its call
+ * fails because the channel does not exist; the reply is 404; the reply is 200 but not v1-shaped.
+ * 401 is signed out; anything else (5xx, network, timeout) is unknown and does not fall back.
+ */
+export async function readUnitDirectory(deps: ReadDirectoryDeps): Promise<ReadDirectoryResult> {
+  if (deps.directory) {
+    let reply: BridgeReply | null | undefined
+    let fallback = false
+    try { reply = await deps.directory() } catch (err) {
+      if (!isMissingChannelError(err)) return { kind: 'unknown' }
+      fallback = true
+    }
+    if (!fallback) {
+      const status = reply?.status
+      if (status === 401) return { kind: 'signedOut' }
+      if (status === 200) {
+        const dir = parseUnitDirectory(reply!.json)
+        if (dir) return { kind: 'ok', directory: dir, via: 'directory' }
+      } else if (status !== 404) return { kind: 'unknown' }
+    }
+  }
+  return readLegacy(deps)
+}
+
+async function readLegacy(deps: ReadDirectoryDeps): Promise<ReadDirectoryResult> {
+  if (!deps.legacyUnits && !deps.legacyWebEntries) return { kind: 'none' }
+  const input: { unitsJson?: unknown; webEntriesJson?: unknown } = {}
+  for (const [call, key] of [[deps.legacyUnits, 'unitsJson'], [deps.legacyWebEntries, 'webEntriesJson']] as const) {
+    if (!call) continue
+    let reply: BridgeReply | null | undefined
+    try { reply = await call() } catch { return { kind: 'unknown' } }
+    if (reply?.status === 401) return { kind: 'signedOut' }
+    if (reply?.status !== 200) return { kind: 'unknown' }
+    input[key] = reply.json
+  }
+  return { kind: 'ok', directory: directoryFromLegacy(input), via: 'legacy' }
+}
+
+// ── per-source cache ────────────────────────────────────────────────────────────────────────
+
+/**
+ * Fold a fresh read into what the client had. Per source: ok replaces, absent clears, unavailable keeps
+ * the previous rows of that source and marks them stale. `home` falls back to the previous one only when
+ * the fresh read has none from a fallback (never invent one).
+ */
+export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, next: UnitDirectory): CachedDirectory {
+  const stale: CachedDirectory['stale'] = {}
+  const rows: DirectoryRow[] = []
+  const seen = new Set<string>()
+  const prevStale = (prev && 'stale' in prev ? prev.stale : {}) as CachedDirectory['stale']
+  for (const src of DIRECTORY_SOURCES) {
+    const state = next.sources[src]
+    let from: DirectoryRow[] = []
+    if (state === 'ok') from = next.rows.filter((r) => sourceOf(r.kind) === src)
+    else if (state === 'unavailable') {
+      from = prev ? prev.rows.filter((r) => sourceOf(r.kind) === src) : []
+      if (from.length || prevStale[src]) stale[src] = true
+    }
+    for (const r of from) if (!seen.has(r.id)) { seen.add(r.id); rows.push(r) }
+  }
+  return { home: next.home, sources: { ...next.sources }, rows, stale }
+}
+
+// ── localStorage, keyed by account ──────────────────────────────────────────────────────────
+
+const CACHE_PREFIX = 'forsion.unitDirectory:'
+type KV = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & { length?: number; key?: (i: number) => string | null }
+
+export const directoryCacheKey = (accountId: string): string => CACHE_PREFIX + accountId
+
+export function readDirectoryCache(store: KV | null, accountId: string | null | undefined): CachedDirectory | null {
+  if (!store || !accountId) return null
+  try {
+    const raw = store.getItem(directoryCacheKey(accountId))
+    if (!raw) return null
+    const j = JSON.parse(raw) as { stale?: unknown }
+    const dir = parseUnitDirectory(j)
+    if (!dir) return null
+    const st = obj(j.stale)
+    const stale: CachedDirectory['stale'] = {}
+    for (const k of DIRECTORY_SOURCES) if (st?.[k] === true) stale[k] = true
+    return { ...dir, stale }
+  } catch { return null }
+}
+
+export function writeDirectoryCache(store: KV | null, accountId: string | null | undefined, dir: CachedDirectory): void {
+  if (!store || !accountId) return
+  try { store.setItem(directoryCacheKey(accountId), JSON.stringify({ v: 1, home: dir.home, sources: dir.sources, rows: dir.rows, stale: dir.stale })) } catch { /* memory only */ }
+}
+
+/** Sign-out / account switch: drop every account's cached directory. */
+export function clearDirectoryCaches(store: KV | null): void {
+  if (!store) return
+  try {
+    const keys: string[] = []
+    const n = typeof store.length === 'number' ? store.length : 0
+    for (let i = 0; i < n; i++) { const k = store.key?.(i); if (k && k.startsWith(CACHE_PREFIX)) keys.push(k) }
+    for (const k of keys) store.removeItem(k)
+  } catch { /* nothing to clear */ }
+}
+
+// ── helpers for the panels ──────────────────────────────────────────────────────────────────
+
+/** Labels: pick the UI language, falling back to the other one. */
+export function pickLabel(l: UnitSharedLabel | null | undefined, lang: 'zh' | 'en'): string {
+  if (!l) return ''
+  return (lang === 'en' ? l.en || l.zh : l.zh || l.en) || ''
+}
+
+/** Own device rows as the older roster's UnitInfo (the desktop device rows keep their routing code). */
+export function deviceUnitInfo(r: DirectoryRow): UnitInfo {
+  const d = r.device ?? {}
+  return {
+    id: r.id, name: r.name, platform: r.platform, icon: r.icon,
+    online: r.status === 'online',
+    ...(r.status === 'asleep' ? { sleeping: true } : {}),
+    ...(d.lastSeenAt !== undefined ? { lastSeenAt: d.lastSeenAt } : {}),
+    ...(d.lanUrl !== undefined ? { lanUrl: d.lanUrl } : {}),
+    ...(d.kind === 'desktop' || d.kind === 'phone' ? { kind: d.kind } : {}),
+    ...(d.alias !== undefined ? { alias: d.alias } : {}),
+    ...(d.registeredName !== undefined ? { registeredName: d.registeredName } : {}),
+    ...(d.caps !== undefined ? { caps: d.caps } : {}),
+    ...(d.capsAt !== undefined ? { capsAt: d.capsAt } : {}),
+    ...(d.capsLive !== undefined ? { capsLive: d.capsLive } : {}),
+  }
+}
+
+/** Organization rows as the older roster's shared rows (the desktop panel's existing group). */
+export function orgSharedUnit(r: DirectoryRow): SharedUnit | null {
+  if (r.kind !== 'org-island' || !r.group) return null
+  const ws = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'workspace' }> => e.via === 'workspace')
+  const frame = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'frame' }> => e.via === 'frame')
+  const space = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'space' }> => e.via === 'space')
+  const base: UnitInfo = { id: r.id, name: r.name, platform: r.platform, icon: r.icon, online: r.status === 'online', ...(r.status === 'asleep' ? { sleeping: true } : {}) }
+  const roleLabel = r.roleLabel ?? { zh: r.role, en: r.role }
+  const common = { group: r.group, roleLabel, ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.status === 'unknown' ? { statusUnknown: true } : {}) }
+  if (ws) return { ...base, shared: { ...common, enter: 'none', workspacePath: ws.path } }
+  if (frame) return { ...base, webUrl: frame.webUrl, shared: { ...common, enter: 'frame' } }
+  return { ...base, shared: { ...common, enter: 'none', ...(space ? { open: { kind: 'space' as const, plugin: space.plugin } } : {}) } }
+}

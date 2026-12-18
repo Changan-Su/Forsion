@@ -1429,6 +1429,10 @@ export interface UnitSharedInfo {
   enter: 'frame' | 'none'
   /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
   open?: { kind: 'space'; plugin: string }
+  /** Why the row is limited (unit directory v1): frozen / expired / read-only …; ways in may still work. */
+  blocked?: 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+  /** The directory could not read this Unit's status: draw no status, not grey. */
+  statusUnknown?: boolean
 }
 
 /** The local Agents view never receives subscription point counts or provider credentials. */

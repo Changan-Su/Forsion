@@ -708,6 +708,10 @@ declare global {
       // ── 设备互联(Forsion Unit):名册 + 本机 host 状态(token 留主进程,渲染层只拿结果)──
       /** shared = 连同别人共享给当前账号的 Unit 一起要(旧版 Extend 忽略这个参数,回包里就没有 `shared`)。 */
       unitsList?(opts?: { shared?: boolean }): Promise<{ status: number; json: { units?: UnitInfo[]; shared?: unknown } | null }>
+      /** The account's unit directory (own devices, organization and public Units; GET /units/directory, v1).
+       *  Desktop: Extend channel units:directory (absent on an older Extend). Web: installed by the web shim.
+       *  Parsed by shared/unitDirectory.ts; never trusted as is. */
+      unitsDirectory?(): Promise<{ status: number; json: unknown }>
       /** 系统浏览器开中转引导页:main 代拼 `#token=` 登录态递交(forsion_token 不下发渲染层)。 */
       unitsOpenInBrowser?(unitId: string): Promise<void>
       unitsUpdate?(id: string, patch: { name?: string; icon?: string }): Promise<{ status: number; json: any }>
