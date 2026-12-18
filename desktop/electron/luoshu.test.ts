@@ -948,6 +948,50 @@ describe('Luoshu local bundle', () => {
     expect(after.recipients[0].events).toEqual([])
   })
 
+  it('ignores agent folders without a config or Luoshu data, but still reports ones that hold data', async () => {
+    const { id } = await post('Topic')
+    // Work folders and leftovers next to real agents: no config.toml, no feed data.
+    await mkdir(join(home, 'agents', 'scratch-work'), { recursive: true })
+    await writeFile(join(home, 'agents', 'scratch-work', 'notes.md'), 'x')
+    await mkdir(join(home, 'agents', 'leftover', 'plugins', 'other-plugin'), { recursive: true })
+    store = createStore(home)
+    expect((await list()).issues).toBe(0)
+    const clean = await store.request({ op: 'activity' })
+    expect(clean.incomplete).toBe(false)
+    expect(clean.recipients.map((r: any) => r.key).sort()).toEqual(['human'])
+    // A warm projection stays cached instead of rescanning on every poll.
+    expect(await store.request({ op: 'activity', version: clean.version })).toEqual({ version: clean.version })
+    await expect(store.request({ op: 'state', field: 'subscription', target: id, value: true })).resolves.toBeTruthy()
+
+    // Feed data without a config is uncertain: keep reporting it, never read it as empty.
+    const orphan = join(home, 'agents', 'orphan', 'plugins', 'forsion-luoshu')
+    await mkdir(orphan, { recursive: true })
+    await writeFile(join(orphan, 'identity'), randomUUID())
+    store = createStore(home)
+    expect((await list()).issues).toBe(1)
+    expect((await store.request({ op: 'activity' })).incomplete).toBe(true)
+    // An incomplete catalogue still blocks subscription writes and leaves state untouched.
+    await store.request({ op: 'state', field: 'liked', target: id, value: true })
+    const state = await readFile(join(root, 'state.json'), 'utf8')
+    await expect(store.request({ op: 'state', field: 'subscription', target: id, value: false })).rejects.toThrow('damaged')
+    expect(await readFile(join(root, 'state.json'), 'utf8')).toBe(state)
+    await rm(join(home, 'agents', 'orphan'), { recursive: true })
+
+    // A linked plugins/ (dangling here) is uncertain too, not missing data.
+    await mkdir(join(home, 'agents', 'linked'))
+    await symlink(join(home, 'nowhere'), join(home, 'agents', 'linked', 'plugins'))
+    store = createStore(home)
+    expect((await list()).issues).toBe(1)
+    await rm(join(home, 'agents', 'linked'), { recursive: true })
+
+    // A damaged post of a registered agent is still an issue.
+    const muse = { ...local, agentSlug: 'muse' }
+    const own = await store.tool(muse, { action: 'post', source: 'Mine' })
+    await writeFile(join(home, 'agents/muse/plugins/forsion-luoshu/posts', own.id, 'post.md'), 'broken')
+    store = createStore(home)
+    expect((await list()).issues).toBe(1)
+  })
+
   it('keeps a displaced notification read when a newer like is withdrawn', async () => {
     const earlier = await post('Another thread')
     const older = await store.tool(local, { action: 'reply', target: earlier.id, source: 'Older unread' })
