@@ -169,6 +169,16 @@ describe('useWebEntries', () => {
     expect(useWebEntries.getState().directory?.rows.map((r) => r.id)).toEqual(['pub-cccc-3333'])
     expect(useWebEntries.getState().directory?.stale).toEqual({ public: true })
   })
+  it('P: a member page read that answers 503 keeps the list and does not fall back', async () => {
+    const legacy = vi.fn()
+    t.tangu = { ...saved, unitsDirectory: vi.fn().mockResolvedValueOnce({ status: 200, json: v1([org()]) }).mockResolvedValueOnce({ status: 503, json: { error: 'unavailable' } }),
+      unitWebEntries: legacy, unitDirectoryInfo: () => ({ apiBase: API, accountId: 'member:u1', member: true }) }
+    await useWebEntries.getState().refresh()
+    await useWebEntries.getState().refresh()
+    expect(useWebEntries.getState().directory?.rows.map((r) => r.id)).toEqual([ORG])
+    expect(useWebEntries.getState().directory?.stale).toEqual({})
+    expect(legacy).not.toHaveBeenCalled()
+  })
   it('fix A: a reply that lands after the account changed is dropped, and the new account does not join it', async () => {
     let land!: (v: unknown) => void
     const readA = vi.fn().mockReturnValue(new Promise((r) => { land = r }))

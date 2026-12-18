@@ -278,6 +278,9 @@ describe('readUnitDirectory', () => {
   it('5xx, network errors and timeouts do not fall back; 401 is signed out', async () => {
     const legacy = vi.fn(legacyUnits)
     expect(await readUnitDirectory({ directory: async () => ({ status: 503, json: null }), legacyUnits: legacy })).toEqual({ kind: 'unknown' })
+    // P: a member page's same-origin read error comes back as 503 with a body; still unknown
+    expect(await readUnitDirectory({ directory: async () => ({ status: 503, json: { error: 'directory unavailable' } }), legacyUnits: legacy })).toEqual({ kind: 'unknown' })
+    expect(await readUnitDirectory({ directory: async () => ({ status: 502, json: { units: [] } }), legacyUnits: legacy })).toEqual({ kind: 'unknown' })
     expect(await readUnitDirectory({ directory: async () => { throw new Error('fetch failed') }, legacyUnits: legacy })).toEqual({ kind: 'unknown' })
     expect(await readUnitDirectory({ directory: async () => { throw new Error('timeout') }, legacyUnits: legacy })).toEqual({ kind: 'unknown' })
     expect(legacy).not.toHaveBeenCalled()
@@ -303,6 +306,27 @@ describe('mergeDirectory', () => {
     const m2 = mergeDirectory(m, { ...next, sources: { ...next.sources, devices: 'unavailable' } })
     expect(m2.stale).toEqual({ orgs: true })
     expect(mergeDirectory(m2, first).stale).toEqual({})
+  })
+
+  it('R: the same cache fed absent vs unavailable: absent clears that source (no stale), unavailable keeps it stale', () => {
+    const prev = mergeDirectory(null, first)
+    const src = { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' } as const
+    const absent = mergeDirectory(prev, { home: null, sources: { ...src, devices: 'absent' }, rows: [orgRow(), pubRow()].map((r) => parseUnitDirectory(v1([r]))!.rows[0]) })
+    expect(absent.rows.map((r) => r.id)).toEqual([ORG, PUB])
+    expect(absent.stale).toEqual({})
+    const unavailable = mergeDirectory(prev, { home: null, sources: { ...src, devices: 'unavailable' }, rows: [orgRow(), pubRow()].map((r) => parseUnitDirectory(v1([r]))!.rows[0]) })
+    expect(unavailable.rows.map((r) => r.id)).toEqual([DEV, ORG, PUB])
+    expect(unavailable.stale).toEqual({ devices: true })
+  })
+
+  it('Q: organizations unavailable on the very first read: no organization rows and nothing marked stale', () => {
+    const m = mergeDirectory(null, parseUnitDirectory(v1([devRow()], { sources: { devices: 'ok', orgs: 'unavailable', public: 'ok', personal: 'absent' } }))!)
+    expect(m.rows.filter((r) => r.kind === 'org-island')).toEqual([])
+    expect(m.stale).toEqual({})
+    // with organization rows from before: kept and marked stale, read after read
+    const kept = mergeDirectory(mergeDirectory(null, first), parseUnitDirectory(v1([devRow()], { sources: { devices: 'ok', orgs: 'unavailable', public: 'ok', personal: 'absent' } }))!)
+    expect(kept.rows.map((r) => r.id)).toContain(ORG)
+    expect(kept.stale).toEqual({ orgs: true })
   })
 
   it('fix C: falling back to an older reply keeps the sources it cannot tell (stale) and the last home', () => {
