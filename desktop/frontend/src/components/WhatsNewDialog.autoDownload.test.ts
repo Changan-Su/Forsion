@@ -154,3 +154,11 @@ it('a skipped newer release is not downloaded over the waiting one, which pops a
   expect(download).not.toHaveBeenCalled()
   expect(dialog()).not.toBeNull()
 })
+
+it('when the skip record cannot be read, a newer release is not downloaded over the waiting one', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => { throw new Error('SecurityError') }, setItem: () => {}, removeItem: () => {}, clear: () => {} })
+  try {
+    await emit({ ...available, phase: 'downloaded', newerVersion: '2.14.5' })
+    expect(download).not.toHaveBeenCalled() // 读失败 ≠ 没跳过
+  } finally { vi.unstubAllGlobals() }
+})

@@ -20,6 +20,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import electronUpdater from 'electron-updater'
 import { CancellationToken } from 'builder-util-runtime'
+import { parse as parseYaml } from 'yaml'
 import { forsionHomeDir } from './forsionHome'
 import { changelogSection, isNewer, isPrerelease, notesToString } from './updaterUtil'
 import { BUNDLE_EXTEND } from './distribution'
@@ -131,13 +132,18 @@ let pinned: string | null = null
 /** A channel switch that came while pinned: applied when the pin is released without installing. */
 let deferredBeta: boolean | null = null
 /**
- * 已下载、等重启时查到的更新的一版:GitHub 上探过、能在后台下(electron-updater 已钉在它上面)。主窗调 downloadUpdate({ auto, version })
- * 那一刻才换过去 —— 在那之前 target / feedSource / downloadedVersion 都还是手上那份的,照样能装、能锁定。
+ * 已下载、等重启时查到的更新的一版:用我们自己的 HTTP 读过 GitHub 上它的 latest*.yml(版本对、有这台平台 / 架构的安装包、带 sha512),
+ * **没碰** electron-updater。主窗调 downloadUpdate({ auto, version }) 那一刻才把 electron-updater 钉过去、换过去 —— 在那之前
+ * target / feedSource / downloadedVersion / electron-updater 的 feed 都还是手上那份的,照样能装、能锁定。
  * electron-updater 一开始下新的就把 pending 里的旧包清掉(DownloadedUpdateHelper.getValidCachedUpdateFile 对不上 sha512 → emptyDir),
- * 所以换不换只能在开始下的那一刻定。
+ * 所以换不换只能在开始下的那一刻定。gen = 查的时候的偏好代数(prefGen):之后改过下载来源 / 测试版就不作数。
  */
-type Newer = { version: string; notes?: string; site: WebsiteInstallers | null; order: UpdateSource[]; beta: boolean; size?: number }
+type Newer = { version: string; notes?: string; site: WebsiteInstallers | null; order: UpdateSource[]; beta: boolean; size?: number; gen: number }
 let newer: Newer | null = null
+/** 偏好代数:设置里改下载来源(sourcePrefChanged)、开关测试版(channelChanged)各 +1。查到的 newer 记着查时的代数,对不上就不换。 */
+let prefGen = 0
+/** replaceDownloaded 在钉 GitHub、核对的那几步里:这期间的检查不动 newer */
+let replacing = false
 /** 主进程的退出锁(交互重启 / 无人值守安装进行中):这期间手上那份不许换(Windows / Linux 的 prepareInstall 不占 staging) */
 let shuttingDown: () => boolean = () => false
 /** installUpdate 已经交出去(quitAndInstall):之后什么都不换 */
@@ -227,10 +233,18 @@ function announceAvailable(version: string, fallback: string | undefined, extra:
  * (设置页 / 启动自检 / 托盘菜单),现读才保证三条一致,也免去一套「改了要通知主进程」的管线。
  */
 async function readUpdaterConfig(): Promise<{ beta: boolean; source: UpdateSourcePref }> {
+  return (await readUpdaterConfigStrict()) ?? { beta: false, source: 'auto' } // 缺省 = 只收正式版、按地区选来源
+}
+/** 同上,但分得清「读不出来」:没有这个文件 = 缺省;读失败 / 解析不了 = null(不知道)。换掉已下载那份前用它(读失败 ≠ 空)。 */
+async function readUpdaterConfigStrict(): Promise<{ beta: boolean; source: UpdateSourcePref } | null> {
+  let raw: string
+  try { raw = await readFile(join(forsionHomeDir(), 'config.json'), 'utf8') } catch (err: any) {
+    return err?.code === 'ENOENT' ? { beta: false, source: 'auto' } : null
+  }
   try {
-    const c = JSON.parse(await readFile(join(forsionHomeDir(), 'config.json'), 'utf8'))
+    const c = JSON.parse(raw)
     return { beta: c?.updater?.beta === true, source: parseSourcePref(c?.updater?.source) }
-  } catch { return { beta: false, source: 'auto' } } // 缺省 = 只收正式版、按地区选来源
+  } catch { return null }
 }
 export async function betaChannelOn(): Promise<boolean> {
   return (await readUpdaterConfig()).beta
@@ -304,6 +318,44 @@ function feedFor(src: UpdateSource, t: { version: string; site: WebsiteInstaller
   return { provider: 'custom', updateProvider: WebsiteUpdateProvider, installer: it, downloadUrl: url, differential }
 }
 
+/** electron-updater 的 generic 源在这台电脑上读的 yml:`${channel}${前缀}.yml`(mac -mac;Linux -linux,非 x64 再加 -架构;Windows 没有)。 */
+function channelYml(): string {
+  const channel = BUNDLE_EXTEND ? 'latest' : 'latest-no-extend'
+  const prefix = process.platform === 'darwin' ? '-mac'
+    : process.platform === 'linux' ? `-linux${process.arch === 'x64' ? '' : `-${process.arch}`}` : ''
+  return `${channel}${prefix}.yml`
+}
+
+/**
+ * 已下载等重启时的探测:自己用 HTTP 读 GitHub 上 v<version> 的 yml,**不经 electron-updater**(它的 feed / updateInfo 是共享的,
+ * 探一下就会发 update-available 回声、改掉锁定安装核对的那份)。版本对得上、有 electron-updater 在这台平台 / 架构上会挑的那个安装包
+ * (mac 必须是本架构的 .zip —— 只有 .dmg 的 Squirrel 换不了;挑法照 electron-updater 6 的 MacUpdater.filterFilesForArch / findFile)、
+ * 带 sha512,才算能在后台下;返回那个包的大小。读不到 / 解析不了 / 对不上 = null。
+ */
+async function githubInstallerFor(version: string): Promise<{ size?: number } | null> {
+  let text: string | undefined
+  try {
+    const res = await fetch(`https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${version}/${channelYml()}`,
+      { signal: AbortSignal.timeout(10_000) })
+    text = res.ok ? await res.text() : undefined
+  } catch { return null }
+  if (!text) return null
+  let doc: any
+  try { doc = parseYaml(text) } catch { return null }
+  if (String(doc?.version ?? '') !== version || !Array.isArray(doc?.files)) return null
+  let files: Array<{ url: string; sha512?: unknown; size?: unknown }> = doc.files.filter((f: any) => typeof f?.url === 'string')
+  const mac = process.platform === 'darwin'
+  if (mac) {
+    const arm = (f: { url: string }): boolean => f.url.includes('arm64')
+    files = process.arch === 'arm64' && files.some(arm) ? files.filter(arm) : files.filter((f) => !arm(f))
+  }
+  const ext = mac ? '.zip' : process.platform === 'win32' ? '.exe' : '.appimage'
+  const own = files.filter((f) => f.url.toLowerCase().endsWith(ext))
+  const file = own.find((f) => f.url.includes(process.arch)) ?? own[0] ?? (mac ? undefined : files[0])
+  if (!file || typeof file.sha512 !== 'string' || !file.sha512) return null
+  return { size: typeof file.size === 'number' ? file.size : undefined }
+}
+
 /** 下载顺序里、除当前这边以外第一个能用的。 */
 function otherSource(): UpdateSource | null {
   return target?.order.find((s) => s !== feedSource && feedFor(s)) ?? null
@@ -320,8 +372,9 @@ async function useSource(src: UpdateSource): Promise<'ok' | 'rejected' | 'fail'>
 
 /**
  * useSource 的本体:把 electron-updater 钉到 t 这一版在 src 那边的 feed 并核对。不碰 target(onPinned 里由调用方定要不要认 feedSource)。
- * 只改 electron-updater 的下载来源(clientPromise / updateInfoAndProvider),不碰它已下好的那份(DownloadedUpdateHelper、mac 的本机代理),
- * 所以已下载等重启时也能拿它探新版本(recheckDownloaded):这时 update-available 的回声版本对不上 target,会被丢掉。
+ * 只改 electron-updater 的下载来源(clientPromise / updateInfoAndProvider),不碰它已下好的那份(DownloadedUpdateHelper、mac 的本机代理)。
+ * 已下载等重启时只有 replaceDownloaded 在真要换的那一刻调它(查的时候走 githubInstallerFor,不碰共享的 electron-updater);
+ * 那时 update-available 的回声由监听里的 downloaded 闸丢掉。
  */
 async function pinFeed(src: UpdateSource, t: { version: string; site: WebsiteInstallers | null }, onPinned?: () => void): Promise<{ res: 'ok' | 'rejected' | 'fail'; size?: number }> {
   const feed = feedFor(src, t)
@@ -351,6 +404,8 @@ function ensureWired(): void {
   // 有没有新版由 findLatest 定,electron-updater 的 checking / not-available 只是钉源时的回声,不广播。
   autoUpdater.on('update-available', (info) => {
     if (dl || !target || info.version !== target.version) return // 下载中换源时的回声
+    // 已下载等重启时不认任何回声(换掉手上那份只走 replaceDownloaded,它自己广播):不然会把 downloaded 盖回 available,锁定安装跟着失效
+    if (lastStatus.phase === 'downloaded') return
     const size = info.files?.[0]?.size
     if (switching && lastStatus.phase === 'available' && lastStatus.version === info.version) {
       // 卡片上手动换源:更新说明照旧,只换来源和大小;手动换过去的不在后台自动下(用户就在卡片前,等他点)
@@ -428,6 +483,8 @@ export function checkForUpdates(): Promise<UpdaterStatus> {
 }
 
 async function runCheck(): Promise<UpdaterStatus> {
+  // 已下载时查到的候选每轮作废(锁定 / 取包中这种不查的轮次也一样),这一轮核过才再给;主窗那次换正在钉 GitHub 时它自己核,不插手
+  if (!replacing) newer = null
   if (pinned || switching) return lastStatus
   // One is downloading; a timer/manual recheck must not reset it.
   if (dl) return lastStatus
@@ -499,78 +556,101 @@ function dropNewer(): void {
 }
 
 /**
- * 已下载、等重启时的检查(启动 / 定时 / 唤醒 / 手动):对界面静默(不广播 checking),手上这份一律不动。
- *  - 没有比它新的 → 原样返回;
- *  - 有更新的一版、条件同「后台自动下」(下载顺序里第一个给得了的是 GitHub、没手动换过源、能应用内装)→ 钉到 GitHub 探一下,探通了记成 newer、
- *    状态上带 newerVersion,等主窗 downloadUpdate({ auto }) 那一刻才换(replaceDownloaded);
+ * 已下载、等重启时的检查(启动 / 定时 / 唤醒 / 手动):对界面静默(不广播 checking),手上这份一律不动,**也不碰 electron-updater**
+ * (它的 feed / updateInfo 是共享的:钉一下就会发回声、改掉锁定安装核对的那份)—— 只用自己的 HTTP(findLatest + githubInstallerFor)。
+ *  - 一开始先撤掉上一轮的候选(只撤内部的 newer;状态上的 newerVersion 这一轮核完再定,界面不闪);
+ *  - 有更新的一版、条件同「后台自动下」(下载顺序里第一个给得了的是 GitHub、没手动换过源、能应用内装),而且 GitHub 上它的 yml 对得上
+ *    (版本、这台平台 / 架构的安装包、sha512)→ 记成 newer、状态上带 newerVersion,等主窗 downloadUpdate({ auto }) 那一刻才换(replaceDownloaded);
  *  - 首选官网(大陆 / 设置选了官网:官网走 OSS 计费,不替用户发起)、mac 只能手动装、卡片上换过源 → 不换,旧包照样装;
- *  - 两边都没答上 / 官网答了但没有 / GitHub 探不通或不认 → 当「不知道」:旧包原样,不报错也不说没有新版(读失败 ≠ 空)。
+ *  - 读不出偏好 / 官网没答上(来源该怎么排不知道)/ GitHub 没答上 / 答了但没有 / yml 对不上 / 查的期间改过偏好 → 当「不知道」:
+ *    没有候选,旧包原样,不报错也不说没有新版(读失败 ≠ 空)。
  */
 async function recheckDownloaded(): Promise<UpdaterStatus> {
   const held = downloadedVersion
-  if (!held || !replaceable(held)) return lastStatus
-  try {
-    const { beta, source } = await readUpdaterConfig()
-    if (!replaceable(held)) return lastStatus
-    const latest = await findLatest(beta)
-    if (!replaceable(held) || !latest) return lastStatus
-    if (!isNewer(latest.version, held)) { dropNewer(); return lastStatus }
-    const order = sourceOrder(source, source === 'auto' ? await detectMainland() : null)
-    if (!replaceable(held)) return lastStatus
-    const self = await selfInstallable()
-    if (!replaceable(held)) return lastStatus
-    const next: Newer = { version: latest.version, notes: latest.notes, site: latest.site, order, beta }
-    // 和 runCheck 一样按下载顺序取第一个给得了这一版的那边:官网排第一却没有这一版(测试版 / Linux / NoExtend / 没 sha512)时照样落到 GitHub;
-    // mac 该先走官网、官网只有 .dmg 的,runCheck 会让用户从官网开 .dmg —— 不绕去 GitHub
-    const first = order.find((s) => feedFor(s, next))
-    const macWebsiteDmgOnly = process.platform === 'darwin' && order[0] === 'website' && !feedFor('website', next)
-      && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(next.site?.macos, next.version)
-    if (first !== 'github' || macWebsiteDmgOnly || chosenSource || !self) {
-      const why = !self || macWebsiteDmgOnly ? 'this mac installs by hand' : chosenSource ? 'a source was chosen on the card' : 'the website comes first'
-      console.info(`[updater] ${latest.version} is out but ${why}; keeping the downloaded ${held}`)
-      dropNewer()
-      return lastStatus
-    }
-    newer = null // 这一探会把 electron-updater 改钉到 next:之前探过的那一版不再作数
-    const { res, size } = await pinFeed('github', next)
-    if (!replaceable(held)) return lastStatus
-    if (res !== 'ok') {
-      console.info(`[updater] ${next.version} is not available from GitHub (${res}); keeping the downloaded ${held}`)
-      dropNewer()
-      return lastStatus
-    }
-    newer = { ...next, size }
-    broadcast({ ...lastStatus, newerVersion: next.version })
-  } catch (err: any) {
+  if (!held || replacing || !replaceable(held)) return lastStatus // 上一轮的候选 runCheck 一开头已撤
+  const gen = prefGen
+  let found: Newer | null = null
+  try { found = await probeNewer(held, gen) } catch (err: any) {
     console.info(`[updater] the check while ${held} waits for a restart did not finish; keeping it:`, err?.message || String(err))
   }
+  if (found && !replacing && replaceable(held) && prefGen === gen) {
+    newer = found
+    // 每轮核过都发一次(哪怕和上次同一版):主窗上次那次 downloadUpdate 赶上了检查、没换成的话,这次再试
+    broadcast({ ...lastStatus, newerVersion: found.version })
+  } else if (!replacing) dropNewer()
   return lastStatus
 }
 
+/** recheckDownloaded 的查:返回这一轮核过的候选,没有 / 不知道 = null。不改任何状态。 */
+async function probeNewer(held: string, gen: number): Promise<Newer | null> {
+  const alive = (): boolean => !replacing && replaceable(held) && prefGen === gen
+  const cfg = await readUpdaterConfigStrict()
+  if (!cfg) { console.info(`[updater] could not read the update preferences; keeping the downloaded ${held}`); return null }
+  if (!alive()) return null
+  const latest = await findLatest(cfg.beta)
+  if (!alive() || !latest || !isNewer(latest.version, held)) return null
+  // 官网没答上:不知道该先走哪边(官网有这一版的话该从官网下),不替用户换
+  if (!latest.site) { console.info(`[updater] ${latest.version} is out but the website did not answer; keeping the downloaded ${held}`); return null }
+  const order = sourceOrder(cfg.source, cfg.source === 'auto' ? await detectMainland() : null)
+  if (!alive()) return null
+  const self = await selfInstallable()
+  if (!alive()) return null
+  const next: Newer = { version: latest.version, notes: latest.notes, site: latest.site, order, beta: cfg.beta, gen }
+  // 和 runCheck 一样按下载顺序取第一个给得了这一版的那边:官网排第一却没有这一版(测试版 / Linux / NoExtend / 没 sha512)时照样落到 GitHub;
+  // mac 该先走官网、官网只有 .dmg 的,runCheck 会让用户从官网开 .dmg —— 不绕去 GitHub
+  const first = order.find((s) => feedFor(s, next))
+  const macWebsiteDmgOnly = process.platform === 'darwin' && order[0] === 'website' && !feedFor('website', next)
+    && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(next.site?.macos, next.version)
+  if (first !== 'github' || macWebsiteDmgOnly || chosenSource || !self) {
+    const why = !self || macWebsiteDmgOnly ? 'this mac installs by hand' : chosenSource ? 'a source was chosen on the card' : 'the website comes first'
+    console.info(`[updater] ${latest.version} is out but ${why}; keeping the downloaded ${held}`)
+    return null
+  }
+  const gh = await githubInstallerFor(next.version)
+  if (!alive()) return null
+  if (!gh) { console.info(`[updater] ${next.version} has no usable installer for this computer on GitHub; keeping the downloaded ${held}`); return null }
+  return { ...next, size: gh.size }
+}
+
 /**
- * 主窗收到带 newerVersion 的 downloaded 后调来(downloadUpdate({ auto, version })):这时才把手上这份换成 newer、开始后台下。
- * electron-updater 一开始下新的就清掉 pending 里的旧包,所以从这儿起旧包不再算数(downloadedVersion 清掉、阶段离开 downloaded);
- * 下载途中点重启 = 普通重启不装(main 的 updater:restart 只在 downloaded 时装)。下不成走 auto 的失败分支:退回「有新版」等用户点。
+ * 主窗收到带 newerVersion 的 downloaded 后调来(downloadUpdate({ auto, version })):这时才把 electron-updater 钉到 GitHub 上的 newer、
+ * 核过再换、开始后台下。钉之前、钉回来都重核(没锁定 / 没退出 / 偏好没变 / 还是这一份);钉不通(没有 / 不认 / 连不上)就不换,
+ * 旧包照样等重启(钉只改 electron-updater 的下载来源,不碰它下好的那份)。
+ * electron-updater 一开始下新的就清掉 pending 里的旧包,所以从开始下起旧包不再算数(downloadedVersion 清掉、阶段离开 downloaded);
+ * 下载途中点重启 = 普通重启不装(main 的 updater:restart 只装点的那一刻已下载的那一版)。下不成走 auto 的失败分支:退回「有新版」等用户点。
  */
 async function replaceDownloaded(version: string | undefined): Promise<void> {
   const next = newer
   const held = downloadedVersion
-  if (!next || next.version !== version) return
-  const ready = (): boolean => newer === next && replaceable(held)
+  if (!next || next.version !== version || replacing) return
+  const ready = (): boolean => newer === next && next.gen === prefGen && replaceable(held)
   if (!ready()) return
-  // 关测试版可能发生在查到之后:按现在的偏好再核一次测试包
-  if (isPrerelease(next.version) && !(await readUpdaterConfig()).beta) return
-  if (!ready()) return
-  // 从这儿到 dl 落下全是同步的:主窗收到下面那条「有新版」再调 downloadUpdate 时,阶段已经是 downloading
-  console.info(`[updater] replacing the downloaded ${held} with ${next.version} (background download from GitHub)`)
-  target = { version: next.version, site: next.site, order: next.order }
-  feedSource = 'github'
-  if (chosenSource && chosenSource.version !== next.version) chosenSource = null
-  autoUpdater.allowPrerelease = next.beta
-  downloadedVersion = null
-  newer = null
-  announceAvailable(next.version, next.notes, { source: 'github', size: next.size, manualInstall: false, autoDownload: true, canSwitch: !!otherSource() })
-  return startDownload(true)
+  replacing = true
+  try {
+    // 关测试版可能发生在查到之后(那样 prefGen 已经变了);按现在的偏好再核一次测试包,读不出来就不换
+    if (isPrerelease(next.version) && (await readUpdaterConfigStrict())?.beta !== true) return
+    if (!ready()) return
+    // 到这一刻才动共享的 electron-updater:钉到 GitHub 上的 next 并核对
+    const { res, size } = await pinFeed('github', next)
+    if (!ready()) return
+    if (res !== 'ok') {
+      console.info(`[updater] ${next.version} could not be pinned on GitHub (${res}); keeping the downloaded ${held}`)
+      dropNewer()
+      return
+    }
+    // 从这儿到 dl 落下全是同步的:主窗收到下面那条「有新版」再调 downloadUpdate 时,阶段已经是 downloading
+    console.info(`[updater] replacing the downloaded ${held} with ${next.version} (background download from GitHub)`)
+    target = { version: next.version, site: next.site, order: next.order }
+    feedSource = 'github'
+    if (chosenSource && chosenSource.version !== next.version) chosenSource = null
+    autoUpdater.allowPrerelease = next.beta
+    downloadedVersion = null
+    newer = null
+    announceAvailable(next.version, next.notes, { source: 'github', size: size ?? next.size, manualInstall: false, autoDownload: true, canSwitch: !!otherSource() })
+    return startDownload(true) // finally 随 return 当场执行(不等下完):这时 dl 已落下,replaceable 已经是 false
+  } finally {
+    replacing = false
+  }
 }
 
 /**
@@ -585,6 +665,8 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
   // 卡片上正在换源(换到 GitHub 要等它的 yml,大陆可能好几秒):等钉好再下。electron-updater 要等新源检查成功才换掉
   // 它下载用的那份更新信息,这时就下会从旧的那边下,而卡片、看门狗、出错时的换源已经按新的那边算
   if (switchInflight) await switchInflight
+  // 重启 / 无人值守安装进行中(从点下去、问询框开着到 quitAndInstall):什么都不下 —— 点重启那一刻之后下好的不许被装上
+  if (shuttingDown()) return
   // 已下载、等重启时又出了更新的一版(状态上的 newerVersion):主窗发起的后台下载到这儿才换过去
   if (lastStatus.phase === 'downloaded') { if (opts.auto === true) await replaceDownloaded(opts.version); return }
   if (pinned || unsupported() || lastStatus.manualInstall || !target || dl || lastStatus.phase !== 'available') return
@@ -636,6 +718,8 @@ async function startDownload(auto: boolean): Promise<void> {
       const next = manual ?? (autoSwitched ? null : otherSource())
       const switched = !!next && (await useSource(next)) === 'ok'
       if (cur.dropped) return // 换源那一下 await 期间关了测试版
+      // 下载中手动换源成了:和卡片上换源一样记下这一版选的那边,之后已下载时不再自动换成更新的一版(只管这一版)
+      if (manual && switched && target) chosenSource = { version: target.version, src: manual }
       if (!switched) {
         const code = downloadErrorCode(err)
         // mac 下不动还有 .dmg 这条路(大陆可走官网);磁盘满换哪条路都一样,照常报
@@ -661,10 +745,11 @@ async function startDownload(auto: boolean): Promise<void> {
  * 打开测试版不动:手上那份正式版照样能装。
  */
 export function channelChanged(beta: boolean): void {
+  prefGen++ // 查到的 newer 是按原来的测试版开关定的:之后不再作数
   // mac 已经点了安装、Squirrel 在取 / 已取好:它一取好就会在退出时装上,这时作废只会让界面和实际装的对不上(Codex 评审)
   if (pinned) { deferredBeta = beta; return }
-  // 已下载那份等重启时查到的测试包:关了测试版就不再换过去(手上那份是正式版的话照样能装)
-  if (!beta && newer && isPrerelease(newer.version)) dropNewer()
+  // 已下载那份等重启时查到的更新版本是按原来的开关定的(关了测试版尤其不能再换成测试包):收回,下次检查按新的开关重定
+  if (newer) dropNewer()
   if (beta || !target || !isPrerelease(target.version) || staging || squirrelReady) return
   if (dl) { dl.dropped = true; dl.token.cancel() }
   target = null
@@ -713,6 +798,7 @@ export async function switchUpdateSource(): Promise<boolean> {
 
 /** 设置里改了下载来源:卡片上为这一版手动选的那边作废,下次检查按设置走。 */
 export function sourcePrefChanged(): void {
+  prefGen++
   chosenSource = null
   dropNewer() // 查到的更新版本是按原来的来源定的(首选 GitHub 才会记):改了来源下次检查重新定
 }
@@ -834,6 +920,17 @@ export function installUpdate(): void {
     nativeUpdater.on('error', onError)
   }
   autoUpdater.quitAndInstall(process.platform !== 'win32', true)
+}
+
+/**
+ * 交互重启那一刻已下载、能装的那一版(没有 = null)。main 的 updater:restart / updater:install 在点下去时记下它,
+ * 停引擎前、装之前都要 holdsUpdate(它) 还成立才装:问询框开着时换了版本(关测试版后又下了一版等)就只重启不装。
+ */
+export function downloadedUpdate(): string | null {
+  return downloadedVersion && pinnable(downloadedVersion) === null ? downloadedVersion : null
+}
+export function holdsUpdate(version: string | undefined): boolean {
+  return !!version && pinnable(version) === null
 }
 
 /** Why a version cannot be pinned for an unattended install. */

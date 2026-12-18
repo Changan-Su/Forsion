@@ -94,7 +94,7 @@ import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccoun
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile } from './updater'
+import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -4375,7 +4375,9 @@ app.whenReady().then(async () => {
       if (!mainWindow || mainWindow.isDestroyed()) return false
       return (await dialog.showMessageBox(mainWindow, options)).response === 1
     },
-    restart: async (install) => {
+    restart: async (install, bound) => {
+      // 只装点下去那一刻已下载的那一版(bound):问询框开着时它没了 / 换了(关测试版后又下了一版等)就只重启不装
+      if (install && !holdsUpdate(bound)) install = false
       // 没人登记退出检查(老 Extend / 兼容模式)= 原来的顺序一字不变:先关 Unit 再问。登记了才挪到两道问询之后(Codex 评审)
       const gated = syncQuitGate.has()
       // 装更新前先关掉这台电脑上在跑的文件夹 Unit(同一份安装,文件被它们占着):最多等 15 秒,还有没关的就不装、提示一声。
@@ -4402,6 +4404,7 @@ app.whenReady().then(async () => {
         }
       }
       // mac:先让 Squirrel.Mac 取包验签,成了才停后端;不成已退回「下载安装包」,应用照常用(见 updater.prepareInstall)
+      if (install && !holdsUpdate(bound)) install = false // 上面几道问询 / 关 Unit 期间也可能变:mac 别去取一个不是点的那一版的包
       if (install && !(await prepareInstall())) { quitGuards.reset(); syncGatePassed = false; contentFlush.reset(); editorQuitSave.reset(); return }
       isQuitting = true
       // Stop before relaunch/quitAndInstall so before-quit cannot bypass either with app.exit.
@@ -4411,10 +4414,11 @@ app.whenReady().then(async () => {
         await Promise.all([contentFlush.quit(), editorQuitSave.quit()])
         await flushSyncRecords().catch(() => {}) // 冲刷那一轮刚交上来的同步记录也落盘
         deferredEngineRestart.cancel()
-        // 装更新 = app_update;只重启不装 = 和退出一样(app_quit)。都在发信号前写进 shutdown-intent.json
-        await backend.stop(install ? 'app_update' : 'app_quit')
-        // 兜底:走到这儿已下载的那份必须还在(updater 在退出锁期间不换它);不在了就只重启不装,别去装一个已经没了的安装包
-        if (install && getUpdaterStatus().phase === 'downloaded') installUpdate()
+        // 装不装在停引擎之前定:装更新 = app_update;只重启不装 = 和退出一样(app_quit)。都在发信号前写进 shutdown-intent.json
+        const installNow = install && holdsUpdate(bound)
+        await backend.stop(installNow ? 'app_update' : 'app_quit')
+        // 兜底:走到这儿点的那一版必须还在(退出锁期间 updater 不换、不下);不在了就只重启不装,绝不装别的版本
+        if (installNow && holdsUpdate(bound)) installUpdate()
         else { app.relaunch(); app.quit() }
       } catch (error) {
         isQuitting = false
@@ -4432,7 +4436,9 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('updater:restart', (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
-    return guardedRestart(MACHINE_OWNER && canInstallUpdate() && getUpdaterStatus().phase === 'downloaded')
+    // 记下点的这一刻已下载的那一版:装之前它得还在
+    const held = MACHINE_OWNER && canInstallUpdate() ? downloadedUpdate() : null
+    return guardedRestart(!!held, held ?? undefined)
   })
   // 定时 / 唤醒触发的检查:下载中别插一脚。下载完(等重启)照样查:有更新的一版、能在后台从 GitHub 下的,
   // 到真开始下那一刻才换掉旧包;查不到 / 下不了 / 已锁定安装都留着旧包(见 updater.runCheck)。
@@ -5758,8 +5764,9 @@ app.whenReady().then(async () => {
     (!MACHINE_OWNER ? { ok: false } : downloadUpdate({ auto: opts?.auto === true, version: typeof opts?.version === 'string' ? opts.version : undefined })))
   ipcMain.handle('updater:install', async (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
-    if (!MACHINE_OWNER || !canInstallUpdate() || getUpdaterStatus().phase !== 'downloaded') return { ok: false }
-    return guardedRestart(true)
+    const held = MACHINE_OWNER && canInstallUpdate() ? downloadedUpdate() : null
+    if (!held) return { ok: false }
+    return guardedRestart(true, held)
   })
   // Unattended, version-bound install (Extend forced update on hosts that have it): installs the downloaded package only if it is
   // exactly `version` and nobody is using the machine, never shows the restart dialog, and answers a reason code otherwise.
