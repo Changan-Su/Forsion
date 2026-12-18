@@ -23,23 +23,23 @@ Forsion Genesis = 桌面产品家族源码仓（公开仓）：
 
 下面的段落从 Forsion 工作区的通用规矩导出，和维护者其他 Agent（Claude Code 等）读的是同一份。文中提到、本仓里没有的路径（`docs/Log/`、`harness-runs/`、`DESIGN.md`、`.claude/`）在工作区根目录下，也就是放本仓主检出的那一层；单独检出本仓时没有，跳过即可。
 
-## 开发准则：Genesis 三端功能同步（必须遵守）
+## 开发准则：Genesis 三端功能同步
 
 Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.tsx` / `Root.tsx` 新加的东西移动端不会自动跟上，typecheck 也抓不到。改这两个文件或在 `bootstrapEngine.tsx` 新增 `window.tangu?.X` 门控后跑 `cd desktop && npm run check:parity`（CI 也跑）；红了要么移动端补上，要么加进 `SKIP` / `KNOWN_GATES` 并写清理由。
 
-## 开发准则：Genesis 界面层（改 UI 前必读）
+## 开发准则：Genesis 界面层
 
 设计语言正典 = 仓根 **`DESIGN.md`**；改界面前先看 §6 滚动条、§7 CSS 纪律、§8 交付纪律（先 `grep -n '^## '`）。字号 / 圆角 / 浮层遵循 [genesis-ui](.claude/skills/genesis-ui/SKILL.md)，新增 CSS 字号跑 `npm run check:uiscale`；数据库界面遵循 [genesis-database-ui](.claude/skills/genesis-database-ui/SKILL.md)；改断点样式跑 `npm run check:cssvar`（报告式）。`forsion-ui` skill 是 web 侧另一体系，不适用。
 
-**观感类改动（布局位移、材质、明暗、层级）交付前必须自查一张真实截图**：几何断言全绿 ≠ 看起来对。
+观感类改动（布局位移、材质、明暗、层级）交付前自查一张真实截图，几何断言全绿不代表看起来对。
 
 ## 开发准则：Genesis View 内组件复用
 
 层级 Space → View → UI component（不同于 Amadeus 文档 Block、Dashboard Card）。改或新增 View 先查 `lcl/README.md` 和 `docs/customization/ui-components.md`（后者位于 Genesis 仓内）。无业务依赖的组件走 `@lcl/components` 公共入口；模型目录等适配放应用层公共组件，不反向塞进 LCL；缺插槽就补公共契约，不复制 View 私有 JSX/CSS。插件复用走 `ctx.ui` 挂载接口，显式传状态与回调，宿主负责禁用 / 重载清理；新增或改变公共组件，一起更新类型、插件作者手册、原生消费者与生命周期验证。Chat Box 基础组件 Chat/Home/Coding 共用，会话编排留在 Composer2，提示表单用 `components/chatbox`，插件用 `ctx.ui.mountChatBox`。
 
-## 开发准则：文案与命名双语（必须遵守）
+## 开发准则：文案与命名双语
 
-**禁止交付只有中文的用户可见产物**。写中文串前先归类：
+用户可见的产物要中英双语。写中文串前先归类：
 
 | 类别 | 怎么写 | 反例 |
 |---|---|---|
@@ -60,6 +60,7 @@ Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.
 
 首屏语言：**① 用户手选（持久化，永不覆盖）→ ② 系统语言 `zh-*` → ③ IP 区域（CN=zh，其余=en）→ ④ 回落系统语言**；③ 异步探测 `/api/auth/region` 后缓存进 `forsion_region`，首屏不等网络。
 
+- 语言判定只用这三处实现，不在业务页面里另写一份。
 - ③ 别删：它兜住「国内用户跑英文系统」被判成英文。
 - 异步侧同一优先级：系统语言是 zh 就不按 IP 改（`localeResolve.test.ts` 钉着）。
 - 改语言默认值会让按中文文案选元素的台架全线假红；钉语言：Electron `--lang=zh-CN`，浏览器 `newPage({ locale: 'zh-CN' })`，vitest 由 `setupFiles` 钉。
@@ -70,7 +71,7 @@ Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.
 - **读失败 ≠ 空**：配置、白名单、状态文件读不到或解析不了，当「不知道」，不当空列表往下走，更不据此写回覆盖（Windows 断电后配置成零字节就是这么丢的）。白名单读失败按拒绝处理。
 - **隐私豁免按值在协议里的位置判，不按字段名**：按出站整包结构算（工具参数、回复正文、系统提示），按字段名写的豁免会让同名工具参数原样发出去。
 
-## 调试铁律（修 bug 必读）
+## 调试铁律
 
 1. **二振出局**：同一症状的修复第二次被报「依旧在」，冻结改码，先建可复现的观测（harness / 探针 / 时间线采样）拿到失败实证。
 2. **「没生效」先查管道**：源码改动在不在、构建产物是否更新、用户跑的是哪个实例（安装版 / dev / preview），三连确认前不怀疑代码。
@@ -80,34 +81,36 @@ Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.
 
 长版：`/bugfix-protocol` skill。
 
-## 开发准则：AI 行为改动必须过真模型 live 台架（必须遵守）
+## 开发准则：AI 行为改动过真模型 live 台架
 
-假引擎与 `vi.fn` 模型证不了模型配不配合。改到 **agentLoop / 提示词 / 工具定义 / Historian / 记忆（候选·Dream·回忆）/ Muse / 审批 / 压缩**，交付前必须跑：
+假引擎与 `vi.fn` 模型证不了模型配不配合。改到 **agentLoop / 提示词 / 工具定义 / Historian / 记忆（候选·Dream·回忆）/ Muse / 审批 / 压缩**，交付前跑：
 
 ```bash
 cd tangu-agent && npm run build && node ../../harness-runs/archive.mjs run --label "<为什么跑>" -- --only chat,tool,muse
 ```
 
-- 真模型一律 `codex/gpt-6-luna`（10-05 用户定）。归档工具在台架参数里没有 `--model` 时自动补 `codex/gpt-6-luna`；绕过它直接 `npm run live:harness` 时脚本内置缺省仍是 `codex/gpt-5.6-luna`，必须自己带 `--model codex/gpt-6-luna`。用户已授权烧 `~/.forsion-dev/provider-auth.json` 的订阅额度。`--only` 选子集、`--muse-mode ask|agent|auto`；桌面壳接线走 desktop 的 `npm run e2e:planlive`。
+- 真模型一律 `codex/gpt-6-luna`（10-05 用户定）。归档工具在台架参数里没有 `--model` 时自动补 `codex/gpt-6-luna`；绕过它直接 `npm run live:harness` 时脚本内置缺省仍是 `codex/gpt-5.6-luna`，要自己带 `--model codex/gpt-6-luna`。用户已授权烧 `~/.forsion-dev/provider-auth.json` 的订阅额度。`--only` 选子集、`--muse-mode ask|agent|auto`；桌面壳接线走 desktop 的 `npm run e2e:planlive`。
 - 假引擎绿而 live 没跑 = 未验证，日志写「未跑 live」，不许写「真机待验」交付。
 - 数据一律进仓根 `harness-runs/`（10-05 用户定）：`--label` 写清为什么跑，负对照 `--kind neg`、旧代码基线 `--kind base`；worktree 里把 `../../harness-runs` 换成仓根路径；漏归档的用 `archive.mjs add <产物目录> --label … --repo <被测检出>` 补。回复和日志引用归档后的 `报告.md`，不引用临时目录；同一件事跑多次，当天日期文件夹另写白话汇总。
 
-## 开发准则：并发与评审（精简路线，09-28 用户定；ultracode 开着也照此）
+## 开发准则：并发与评审（ultracode 开着也照此）
 
-- **同时运行的 subagent ≤5**。任务多就往一个 subagent 上多合并几包，不按包数铺开；派之前先问产出会不会改变决定 / 代码，不会就不派。
-- 能直接改的直接改；并行时每包一个实施者，不设多轮评审环；评审意见按「是否数据丢失 / 新回归」筛，确有必要才返修一次。
-- **评审用 Codex**（11-18 起 GPT 6.2 Sol xhigh，codex ≥0.170）：`codex exec --skip-git-repo-check --sandbox read-only -m gpt-6.2-sol -c model_reasoning_effort=xhigh --output-last-message <out.md> "$(cat <prompt.md>)" < /dev/null`（后台跑必须 `< /dev/null`；prompt = 评审指令 + 只含本任务改动的 diff）。实施过程中只有**写盘协议改动**（CAS / IPC 写路径 / 序列化落盘 / 回灌 / Agent 写文件）才加复核；非琐碎代码改动交付前评审一次，结果与处理写进回复和日志；纯文档 / 配置不用。
-- 每轮只跑相关测试；全量门禁只在合并时跑一次，不并行跑全量；PR 等待和 vrun 见 `docs/ToBeImproved/验证流程瘦身_2026-12-12/落地-第一批.md`。
+按命中的最高一档走，必跑项按 `docs/ToBeImproved/验证流程瘦身_2026-12-12/方案.md`「分档」取并集：L0 纯文档（被程序读的除外）、L1 说得出 `路径:行号` 且 ≤2 个文件的小改，当前会话直接改；L2 功能级，一个实施者从读码做到 PR 绿，同一文件的连续修改不拆包，Codex 评一轮；L3 碰到写盘、同步、权限、计费、迁移、AI 行为，同 L2，实施者用 xhigh。
+
+- 掌舵只一层，交接写任务文件，不靠会话链转述。同时运行的 subagent ≤5，产出不改变决定就不派。
+- 评审用 Codex（codex ≥0.170）：`codex exec --skip-git-repo-check --sandbox read-only -m gpt-6.2-sol -c model_reasoning_effort=xhigh --output-last-message <out.md> "$(cat <prompt.md>)" < /dev/null`（后台跑必须 `< /dev/null`；prompt = 评审指令 + 只含本任务改动的 diff，让它全报，我们自己筛）。
+- 止损：评一次、返修一次，之后只修丢数据或越权的，其余记进 PR；返修后又报新的严重问题就停手写不变量，第三轮还有交用户。写盘协议改动（CAS / IPC 写路径 / 序列化落盘 / 回灌 / Agent 写文件）实施中加一次复核。结果写进回复和日志。
+- 修的过程只跑相关测试；全量、live、真窗口体验只在最终代码上跑；负对照只做设计明列的。PR 等待和 vrun 见该方案「第一批」。
 - 功能分支自己 push，PR 快检查绿了才算交付；推 tag、部署生产、直推 main 要用户点头。workflow 的 `push` 触发一律只认 main，PR 交给 `pull_request`。Genesis 的 Windows 探针（`probe-*windows*`）只在 main 跑，交付不等，发版前看 `gh run list -b main -L 50`。
-- 疑似要 Windows 的验证提 GitHub issue 交 Windows agent（10-23 用户定），安卓任务也交（11-27 用户定）：标题 `Windows 接手：…`，照 #922 / #928；那边只有 x86_64 模拟器，arm64 才能做的写明退路。不为此新写 Windows CI 探针、不来回跑 CI 试。
-- Genesis 合并前看 PR 上 `unit-tests` 全量（12-12 起每个 PR 都跑），本地全量只在 CI 没出结论时补；base 前移先重跑。
+- Windows 验证和安卓任务提 GitHub issue 交 Windows agent：标题 `Windows 接手：…`，照 #922 / #928；那边只有 x86_64 模拟器，arm64 才能做的写明退路。不为此新写 Windows CI 探针、不来回跑 CI 试。
+- Genesis 合并前看 PR 上 `unit-tests` 全量，本地全量只在 CI 没出结论时补；base 前移先重跑。
 
-## 文档维护（必读）
+## 文档维护
 
 `docs/` 下 `Log/`（开发日志）、`Bugs/`（+ `Bug-Index.md`）、`Function/`（+ `Function-Index.md`）；后两套只在用户明确要求时写，写完更新 Index。
 
-- 完成功能、修 bug、重构后，**回复用户之前**追加到当天的 `docs/Log/v{version}_{YYYY-MM-DD}.md`（版本号沿用最新文件名），琐碎改动（typo、格式）不写。最常犯的错就是忘了写。
-- 用 `node .claude/scripts/closeout.mjs` 写（`--help` 有模板、难度评分与度量口径）；**`### 度量` 必填**，没有会话记录就照实手写或写「未记录」，禁止编造；署名写实际执行的模型。
+- 完成功能、修 bug、重构后，回复用户之前追加到当天的 `docs/Log/v{version}_{YYYY-MM-DD}.md`（版本号沿用最新文件名），琐碎改动（typo、格式）不写。
+- 用 `node .claude/scripts/closeout.mjs` 写（`--help` 有模板、难度评分与度量口径）；`### 度量` 要写；没有记录就照实写「未记录」，不编；署名写实际执行的模型。
 - Log 写比 commit 高一层的上下文，别复制 commit message；只追加，不改写、不删旧条目；语言跟随现有文档（中文）。
 - git 提交消息不加 `Co-Authored-By` 等工具署名尾行。
 
