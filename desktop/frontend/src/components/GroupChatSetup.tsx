@@ -8,7 +8,7 @@ import { Users, Check, X, Plus, Pencil, Trash2, UserPlus } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { THINKING_LEVELS } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { thinkingLabel } from './thinkingLabel'
-import { ModelSelect } from './ModelSelect'
+import { ModelSelect, useFocusCatalogStatus } from './ModelSelect'
 
 registerMessages({
   'group.setup.selfPacedHint': { zh: '发消息后成员同时开工，可相互 @ 交接；每位成员自己决定何时收尾，全员完成即结束，没有轮数上限。', en: 'After you send, members work in parallel and can @-mention each other; each decides when they are done, and the team stops once everyone is — no round limit.' },
@@ -49,6 +49,7 @@ export const GroupChatSetup: React.FC<{
   onClose: () => void
 }> = ({ agents, models, initialAgents, initialTempAgents, active, hideDisable, onConfirm, onDisable, onClose }) => {
   const { t } = useI18n()
+  const catalogStatus = useFocusCatalogStatus()
   const savedSlugs = useMemo(() => new Set(agents.map((a) => a.slug)), [agents])
   const [selectedSaved, setSelectedSaved] = useState<string[]>(() => initialAgents.filter((s) => savedSlugs.has(s)))
   const [tempAgents, setTempAgents] = useState<NormalAgentDef[]>(initialTempAgents || [])
@@ -115,7 +116,7 @@ export const GroupChatSetup: React.FC<{
             <div className="field">
               <label>{t('settings.agents.model')}</label>
               {/* 12-18 起换成 ModelSelect(App 里最后一个模型原生下拉):跟主题、分组、锁、不露 ID。缺省跟着群聊会话走,不写模型名 */}
-              <ModelSelect models={models || []} value={editingTemp.model} ariaLabel={t('settings.agents.model')} defaultLabel={t('settings.agents.modelDefault')}
+              <ModelSelect models={models || []} value={editingTemp.model} ariaLabel={t('settings.agents.model')} defaultLabel={t('agentProfile.followSession')} catalogStatus={catalogStatus}
                 onChange={(model) => setEditingTemp({ ...editingTemp, model })} />
             </div>
             <div className="field">

@@ -202,14 +202,17 @@ async function main() {
     if (!shown) throw new Error('没有通话按钮,后面不跑')
 
     // 只在普通模式:开计划模式电话键消失,关掉回来
-    const modeMenu = async (label) => {
+    // B2:「计划模式」是开关行,拨了菜单不关 —— 拨完再点药丸收起
+    const togglePlan = async () => {
       await win.locator('.mode-pill-btn').first().click()
-      await win.locator('.composer-menu--mode .menu-item', { hasText: label }).first().click()
+      await win.locator('.composer-menu--mode [data-menu-item="plan-mode"]').first().click()
+      await sleep(200)
+      await win.locator('.mode-pill-btn').first().click()
       await sleep(300)
     }
-    await modeMenu('开启计划模式')
+    await togglePlan()
     const inPlan = await liveBtn().count()
-    await modeMenu('计划模式·已开')
+    await togglePlan()
     const back = await until(() => liveBtn().first().isVisible().catch(() => false), 3000)
     check('R3 电话键只在普通模式:计划模式下不画,关掉计划模式回来', inPlan === 0 && !!back, `计划模式下 ${inPlan} 枚`)
 

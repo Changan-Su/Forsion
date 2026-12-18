@@ -946,7 +946,7 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
               <option value="">{t('projectProfile.inherit')}</option>
               {APPROVAL_MODE_ORDER.map((mode) => <option key={mode} value={mode}>{t(MODE_KEY[mode])}</option>)}
             </select></label>
-            <ProfileModelField models={(s.models || []).filter((m) => (m.modelType || 'llm') === 'llm')} value={settingsDraft.model || ''} label={t('agentProfile.model')} followModelId={followModel} onChange={(model) => patchSettings({ model: model || undefined })} />
+            <ProfileModelField models={(s.models || []).filter((m) => (m.modelType || 'llm') === 'llm')} namingCatalog={s.models} value={settingsDraft.model || ''} label={t('agentProfile.model')} followModelId={followModel} onChange={(model) => patchSettings({ model: model || undefined })} />
             <label className="project-field">{t('agentProfile.thinking')}<select value={settingsDraft.thinkingLevel || ''} onChange={(e) => patchSettings({ thinkingLevel: (e.target.value || undefined) as ProjectSettings['thinkingLevel'] })}>
               <option value="">{t('projectProfile.inherit')}</option>
               {THINKING_LEVELS.map((lv) => <option key={lv} value={lv}>{thinkingLabel(lv, t)}</option>)}

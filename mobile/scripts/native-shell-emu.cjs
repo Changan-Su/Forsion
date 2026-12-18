@@ -9,7 +9,7 @@
  * get fixtures, everything else fails like an unreachable backend. Nothing reaches a real server. The previous
  * token / locale / theme are restored at the end.
  * Covers: top bar + insets, tabs / more sheets, prompt + confirm kinds, context menus, and the chat consumers of
- * the sheet-menu seam (session ⋯ → rename, mode menu → approval tier + nested agent page, rewind, add menu →
+ * the sheet-menu seam (session ⋯ → rename, model key → approval tier page + mode page with nested agent page, rewind, add menu →
  * nested search + Files → system picker, project selector), settings as a native page (back / ×), zh light,
  * dark and an English pass. Plugins (feat/android-plugins): ⋯ → market as a native page (detail adds ×), install through
  * the native downloader from a host server (adb reverse; PLUGIN_HOST overrides), plugin commands in the native ⋯ under
@@ -3544,24 +3544,38 @@ const tabCountText = (list) => {
     shot('17-input-card-light')
   })
 
-  await check('mode menu: inside the model key\'s menu; approval tier switches through the same setter (model key + session config), nested agent page', async () => {
+  // B2 (12-18): the first level is model / mode / approval side by side; approval is its own row (two levels at most),
+  // the mode page holds the task row (+ nested agent page), the plan / child-session toggles and team mode.
+  await check('mode menu: inside the model key\'s menu, approval its own row; approval tier switches through the same setter (model key + session config), nested agent page', async () => {
     await openChat('E2E Session One')
     assert.equal(await cdp.eval(dangerKey), false, 'fixture starts in auto-edit')
     await tapEl("document.querySelector('.model-pill-btn')")
     let list = await waitSheet(true)
-    for (const id of ['field:model', 'field:thinking', 'mode']) assert.ok(ids(list).includes(id), `missing ${id} in ${ids(list)}`)
+    for (const id of ['field:model', 'field:thinking', 'mode', 'approval']) assert.ok(ids(list).includes(id), `missing ${id} in ${ids(list)}`)
     assert.equal(await cdp.eval("!!document.querySelector('.model-pill-btn.is-open') || !!document.querySelector('.cm-advanced-reveal')"), false, 'web model menu opened as well')
     await h.pause(400)
     shot('18-hub-sheet-light')
     await tapId('nativeSheet.item.mode', list)
-    const modePage = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval:auto-edit') ? l : null), { timeout: 5000 })
+    const modePage = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.plan-mode') ? l : null), { timeout: 5000 })
     assert.ok(modePage.hit, `mode page: ${ids(modePage.nodes)}`)
     await h.pause(400)
     list = ui()
-    const got = ids(list)
-    for (const id of ['normal-work', 'agent-switch', 'plan-mode', 'approval:auto-edit', 'approval:full-auto']) assert.ok(got.includes(id), `missing ${id} in ${got}`)
-    assert.equal(h.byId(list, 'nativeSheet.item.approval:auto-edit').checked, 'true', 'current tier not checked')
+    let got = ids(list)
+    for (const id of ['normal-work', 'agent-switch', 'plan-mode']) assert.ok(got.includes(id), `missing ${id} in ${got}`)
+    assert.ok(!got.some((id) => id.startsWith('approval')), `approval tiers leaked into the mode page: ${got}`)
     shot('18-mode-sheet-light')
+    await tapId('nativeSheet.back', list)
+    assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
+    await h.pause(400)
+    await tapId('nativeSheet.item.approval', ui())
+    const approvalPage = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval:auto-edit') ? l : null), { timeout: 5000 })
+    assert.ok(approvalPage.hit, `approval page: ${ids(approvalPage.nodes)}`)
+    await h.pause(400)
+    list = ui()
+    got = ids(list)
+    for (const id of ['approval:readonly', 'approval:auto-edit', 'approval:full-auto', 'approval:custom']) assert.ok(got.includes(id), `missing ${id} in ${got}`)
+    assert.equal(h.byId(list, 'nativeSheet.item.approval:auto-edit').checked, 'true', 'current tier not checked')
+    shot('18-approval-sheet-light')
     const sent = stubLog.length
     await tapId('nativeSheet.item.approval:full-auto', list)
     await waitSheet(false)
@@ -3570,16 +3584,21 @@ const tabCountText = (list) => {
     assert.ok(patch && JSON.parse(patch.slice(patch.indexOf('{'))).approvalMode === 'full-auto', `config write: ${patch}`)
     assert.equal(configs['e2e-s1'].approvalMode, 'full-auto')
     shot('18b-input-card-full-access')
-    // nested pages: mode → agents (the third level), back to mode, back to the menu, then system back closes it
-    list = (await hubPage('mode', sheetItem('approval:full-auto'))).page
+    list = (await hubPage('approval', sheetItem('approval:full-auto'))).page
     assert.equal(h.byId(list, 'nativeSheet.item.approval:full-auto').checked, 'true', 'sheet does not reflect the new tier')
+    await tapId('nativeSheet.back', list)
+    assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.mode') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
+    await h.pause(400)
+    // nested pages: mode → agents, back to mode, back to the menu, then system back closes it
+    await tapId('nativeSheet.item.mode', ui())
+    list = (await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.agent-switch') ? l : null), { timeout: 4000 })).nodes
     await tapId('nativeSheet.item.agent-switch', list)
     const page = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.agent:e2e-helper') ? l : null), { timeout: 4000 })
     assert.ok(page.hit, `agent page: ${ids(page.nodes)}`)
     assert.ok(h.byId(page.nodes, 'nativeSheet.item.agent:e2e-agent') && h.byId(page.nodes, 'nativeSheet.back'), 'agent page incomplete')
     shot('19-mode-agents-page')
     await tapId('nativeSheet.back', page.nodes)
-    const up = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval:full-auto') ? l : null), { timeout: 3000 })
+    const up = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.plan-mode') ? l : null), { timeout: 3000 })
     assert.ok(up.hit, 'back did not return to the mode page')
     await h.pause(400)
     await tapId('nativeSheet.back', ui())
@@ -3587,7 +3606,7 @@ const tabCountText = (list) => {
     h.key(4)
     await waitSheet(false)
     // restore the fixture tier natively too (exercises the setter once more)
-    list = (await hubPage('mode', sheetItem('approval:auto-edit'))).page
+    list = (await hubPage('approval', sheetItem('approval:auto-edit'))).page
     await tapId('nativeSheet.item.approval:auto-edit', list)
     await waitSheet(false)
     assert.ok(await h.waitPage(cdp, `!(${dangerKey})`, 5000), 'tier did not switch back')

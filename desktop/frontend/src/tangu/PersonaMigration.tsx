@@ -12,6 +12,11 @@ import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTy
 import './PersonaMigration.css'
 
 registerMessages({
+  'personaMove.bulk': { zh: '统一设置可更新的 {count} 个 Agent', en: 'Apply to all {count} available agents' },
+  'personaMove.allCopies': { zh: '全部保留为个人副本', en: 'Keep personal copies of all' },
+  'personaMove.allDirect': { zh: '全部直接更新', en: 'Update all without copies' },
+  'personaMove.expand': { zh: '展开详情', en: 'Show details' },
+  'personaMove.collapse': { zh: '收起详情', en: 'Hide details' },
   'personaMove.samePortrait': { zh: '与新版内置头像相同', en: 'Same portrait as the new built-in agent' },
   'personaMove.differentPortrait': { zh: '与新版内置头像不同', en: 'Different portrait from the new built-in agent' },
   'personaMove.noPortrait': { zh: '未设置头像', en: 'No portrait set' },
@@ -150,6 +155,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
   const account = accountStorageId()
   const ready = useApp(s => s.connState === 'ok' && (onboarding || !s.onboarding))
   const [plan, setPlan] = useState<PersonaPlan | null>(null)
+  const [collapsed, setCollapsed] = useState<string[]>([])
   const [choices, setChoices] = useState<PersonalChoice[]>([])
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -177,6 +183,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
       if (!live || !p?.items.length) return
       const verified = p.items.some(item => !item.unverified && (!item.blocked || !!item.changed?.length))
       if (onboarding && !verified) return
+      setCollapsed([])
       setPlan(p)
       setChoices(p.items.map(({ slug, id, memory, skills, inPlace }) => ({ slug, id, memory, skills, inPlace })))
       // Older engines cannot distinguish a busy profile from an unreadable one.
@@ -232,7 +239,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
       observer.disconnect()
       body.removeEventListener('focusin', reveal)
     }
-  }, [open, review, done, modeKey])
+  }, [open, review, done, modeKey, collapsed])
   useEffect(() => {
     if (open && dialog.current && list.current) {
       dialog.current.scrollTop = 0
@@ -259,6 +266,13 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
   const available = choices.filter((_,i) => !plan.items[i].blocked).map(c =>
     c.inPlace ? { slug:c.slug, id:c.slug, memory:true, skills:true, inPlace:true } :
     shared && c.slug === 'xyra' ? { ...c, memory:true } : c)
+  const showBulk = canChoose && !done && !review && available.length > 1
+  const chooseAll = (direct: boolean) => {
+    // Only change the mode. Keep edited copy IDs and preferences for switching back.
+    setChoices(old => old.map((c, i) => plan.items[i].blocked ? c : { ...c, inPlace: direct || undefined }))
+    const editable = choices.filter((_, i) => !plan.items[i].blocked)
+    setCollapsed(editable.filter(c => direct || validPersonalId(c.id, plan, editable)).map(c => c.slug))
+  }
   const needsReview = !plan.resume && available.some(c => c.inPlace)
   const waiting = blocked && !available.length
   const valid = available.every(c => c.inPlace || validPersonalId(c.id, plan, available))
@@ -306,6 +320,14 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
               <div><strong>{t('personaMove.direct')}</strong> · {t('personaMove.directEffect')}</div>
             </> : t('personaMove.intro')}
           </div>}
+          {showBulk && <div className="persona-bulk" role="group" aria-labelledby="persona-bulk-label">
+            <strong id="persona-bulk-label">{t('personaMove.bulk', { count:available.length })}</strong>
+            <div>{[false, true].map(direct => <button type="button" key={String(direct)}
+              disabled={busy || error} aria-pressed={available.every(c => !!c.inPlace === direct)}
+              onClick={() => chooseAll(direct)}>
+              {t(direct ? 'personaMove.allDirect' : 'personaMove.allCopies')}
+            </button>)}</div>
+          </div>}
           {plan.items.map((item,i) => {
             const name = locale === 'en' ? item.nameEn : item.name
             const original = locale === 'en' ? item.originalEn : item.original
@@ -328,6 +350,9 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
             if (review && !c.inPlace) return <Fragment key={item.slug}>{row(personal(name),t('personaMove.copy'),<div>{t('personaMove.copySummary',{id:c.id})}</div>)}</Fragment>
             const update = (patch: Partial<PersonalChoice>) => setChoices(old => old.map((x,j) => j === i ? { ...x, ...patch } : x))
             const ok = validPersonalId(c.id, plan, available)
+            const canFold = showBulk && (c.inPlace || ok)
+            const folded = canFold && collapsed.includes(c.slug)
+            const toggle = () => setCollapsed(old => folded ? old.filter(slug => slug !== c.slug) : [...old, c.slug])
             return <Fragment key={item.slug}>
               <div className="persona-pair">
                 <div>
@@ -351,11 +376,17 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
                 {!!item.changed?.length && <small>{t('personaMove.changed',{fields:item.changed.map(k=>t(`personaMove.${k}`)).join(locale==='en' ? ', ' : '、')})}</small>}
                 <div>{[false,true].map(direct => <label key={String(direct)}>
                   <input type="radio" name={'persona-'+item.slug} checked={!!c.inPlace === direct}
-                    onChange={() => update({inPlace:direct || undefined})} />
+                    onChange={() => {
+                      update({inPlace:direct || undefined})
+                      setCollapsed(old => old.filter(slug => slug !== c.slug))
+                    }} />
                   {t(direct ? 'personaMove.direct' : 'personaMove.make')}
                 </label>)}</div>
               </fieldset>}
-              {c.inPlace ? row(builtin((review ? current+' → ' : '')+title),t('personaMove.kept'),<>
+              {canFold && <button type="button" className="agent-profile-link persona-fold" disabled={busy}
+                aria-expanded={!folded} aria-label={current + ' · ' + t(folded ? 'personaMove.expand' : 'personaMove.collapse')}
+                onClick={toggle}>{t(folded ? 'personaMove.expand' : 'personaMove.collapse')}</button>}
+              {folded ? null : c.inPlace ? row(builtin((review ? current+' → ' : '')+title),t('personaMove.kept'),<>
                 <div>{t('personaMove.data')}</div>
                 <div className="dialog-msg">{t('personaMove.refs')}</div>
                 {!!item.standIns && <div className="dialog-msg">{t('personaMove.peers',{count:item.standIns})}</div>}
@@ -372,7 +403,10 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
                 {done ? <button className="agent-profile-link" onClick={() => { close(); openAgentProfile(c.id) }}>{t('personaMove.view',{name})}</button> : <div className="persona-move-id">
                   <label style={{ display:'flex', gap:12, alignItems:'center', marginTop:11 }}>{t('personaMove.id')}
                     <input className="dialog-input" style={{ flex:1, minWidth:0, fontFamily:'var(--font-mono)' }} spellCheck={false}
-                      aria-describedby={`persona-id-hint-${item.slug}`} aria-invalid={!ok} value={c.id} disabled={busy || plan.resume} maxLength={64} onChange={e => update({id:e.target.value})} /></label>
+                      aria-describedby={`persona-id-hint-${item.slug}`} aria-invalid={!ok} value={c.id} disabled={busy || plan.resume} maxLength={64} onChange={e => {
+                        update({id:e.target.value})
+                        if (collapsed.includes(c.slug)) setCollapsed(old => old.filter(slug => slug !== c.slug))
+                      }} /></label>
                   <small id={`persona-id-hint-${item.slug}`} style={{ marginTop:6, color: ok ? undefined : 'var(--danger)' }}>{ok ? t('personaMove.hint',{from:item.slug,to:c.id}) :
                     t(/^[a-z0-9][a-z0-9-]{0,63}$/.test(c.id) ? 'personaMove.used' : 'personaMove.invalid')}</small></div>}
               </>)}
