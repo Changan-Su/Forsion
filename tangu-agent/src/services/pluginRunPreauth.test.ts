@@ -543,6 +543,33 @@ describe('the consent card comes before the first must-confirm card of the run',
     clearRunPreauth('r-cf-bad');
   });
 
+  it('tray run (parked): consent card first, then the plugin-only confirm card, then the call runs', async () => {
+    register('r-cf-park');
+    const d: any = await gateToolCall('r-cf-park', call('demo_click', { risky: true }), ctx({ park: true }));
+    expect(d.action).toBe('park');
+    await tick();
+    const [card] = requests('r-cf-park');
+    expect(card.reason).toMatchObject({ kind: 'consent' });
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-cf-park');
+    await tick(); await tick();
+    const confirm = requests('r-cf-park')[1];
+    expect(confirm.reason).toMatchObject({ kind: 'confirm' });
+    expect(confirm.pluginOnly).toBe(true);
+    expect(resolvePluginApproval(confirm.approvalId, 'r-cf-park', 'demo', 'approve')).toBe(true);
+    await expect(d.decided).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    clearRunPreauth('r-cf-park');
+  });
+
+  it('consent revoked earlier in this process: a new run can be granted again on its consent card', async () => {
+    recordPreauthConsent('u1', 'demo');
+    revokePreauthConsent('u1', 'demo');
+    const { card, p } = await consentFirst('r-cf-again', call('demo_click', {}));
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-cf-again');
+    expectPreauthorized(await p);
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    clearRunPreauth('r-cf-again');
+  });
+
   it('a run without the request: a risky call gets the old card, never a consent card', async () => {
     const { card, p } = await asks('r-cf-none', call('demo_click', { risky: true }), ctx({ pluginPreauth: undefined }));
     expect(card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
@@ -637,6 +664,41 @@ describe("level 'all': must-confirm calls skip their card only with all-level co
     expect(readFileSync(consentFile, 'utf8')).toBe('not json');
     expect(() => recordPreauthConsent('u1', 'demo', 'all')).toThrow();
     clearRunPreauth('r-all-bad');
+  });
+
+  it('after revoking only the all level, a new all run asks again and approving restores it', async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    revokePreauthConsent('u1', 'demo', { level: 'all' });
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    registerAll('r-all-again');
+    const { card, p } = await asks('r-all-again', call('demo_click', { risky: true }), ctx());
+    expect(card.previewI18n).toMatchObject({ key: 'approval.preview.pluginPreauthConsentAll' });
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-all-again');
+    expectPreauthorized(await p);
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted-all');
+    expect(requests('r-all-again')).toHaveLength(1);
+    clearRunPreauth('r-all-again');
+  });
+
+  it('after a full revoke, a new all run can be granted the all level again', async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    revokePreauthConsent('u1', 'demo');
+    registerAll('r-all-full');
+    const { card, p } = await asks('r-all-full', call('demo_click', { risky: true }), ctx());
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-all-full');
+    expectPreauthorized(await p);
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted-all');
+    clearRunPreauth('r-all-full');
+  });
+
+  it('tray run (parked) with all-level consent: the risky call is approved by pre-authorization', async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    registerAll('r-all-park');
+    const d: any = await gateToolCall('r-all-park', call('demo_click', { risky: true }), ctx({ park: true }));
+    expectPreauthorized(d);
+    expect(d.preauthHolds()).toBe(true);
+    expect(requests('r-all-park')).toHaveLength(0);
+    clearRunPreauth('r-all-park');
   });
 
   it('a sub-agent call in an all-level run with all-level consent still asks', async () => {

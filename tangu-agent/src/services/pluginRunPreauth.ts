@@ -16,7 +16,8 @@
  *   is "unknown" → not granted, and is never overwritten.
  * - Two levels: a run started with `preauthorizeOwnTools: 'all'` asks for the 'all' level, which also skips the
  *   owner's confirmRequired asks (sending, deleting, payments, passwords). It needs its own consent card and its own
- *   record (`level: 'all'` on the grant; a standard grant has no level field, so older engines still read it). The
+ *   record (`level: 'all'` on the grant; a standard grant has no level field, so older engines still read a file of
+ *   standard grants; once any grant carries the level, older engines read the whole file as unknown = not granted). The
  *   'all' level includes the standard one; a run that asked only for the standard level never gets more than that.
  *
  * The gate (approvals.gateToolCall) owns every other rule; this module only answers "is this run pre-authorized

@@ -33,7 +33,7 @@ import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
 import type { ConfirmCallContext } from '../tools/toolTypes.js';
 import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredPreflight, declaredToolSchemas, pluginProviderOwner, toolNameSpellings, type ToolDef } from '../tools/toolRegistry.js';
-import { consentGranted, consentPreview, onPreauthRevoked, preauthRevoked, recordPreauthConsent, runConsent, runPreauth, type RunPreauth } from './pluginRunPreauth.js';
+import { consentGranted, consentPreview, onPreauthRevoked, recordPreauthConsent, runConsent, runPreauth, type RunPreauth } from './pluginRunPreauth.js';
 import { invalidArgsMessage, parseArgsForPreflight } from './approvalArgs.js';
 import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
@@ -1776,12 +1776,13 @@ async function askPreauthConsent(runId: string, call: ToolCall, entry: RunPreaut
     const d = await requestApproval(runId, call, previewText(text.preview), signal, { kind: 'consent', detail: previewText(entry.owner) }, undefined,
       { key: text.previewI18n.key, vars }, { parked, localOnly: true, consent: true, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent,
         ...(ctx.runOwner ? { runOwner: ctx.runOwner } : {}) });
-    // Rejected, stopped, superseded, answered while the run became remote-tainted, consent revoked meanwhile,
-    // or this run's registration is gone / its plugin disabled: not consent, nothing is written.
+    // Rejected, stopped, superseded, answered while the run became remote-tainted, consent revoked meanwhile
+    // (declineRuns marks this run), or this run's registration is gone / its plugin disabled: not consent, nothing is
+    // written. A revocation from before this card is not a reason: approving the card is the new consent.
     let current = false;
     try { current = runPreauth(runId) === entry && entry.alive(); } catch { current = false; }
     if (d.action === 'reject' || ctx.approvalTurnIsCurrent?.() === false || effectiveRemote({ remote: ctx.remote, runId })
-      || !current || preauthRevoked(entry.userId, entry.owner) || entry.declined || (level === 'all' && entry.allDeclined)) {
+      || !current || entry.declined || (level === 'all' && entry.allDeclined)) {
       // Declining the all-level card only declines that level: a standard consent on record still applies.
       if (level === 'all') entry.allDeclined = true; else entry.declined = true;
       return false;

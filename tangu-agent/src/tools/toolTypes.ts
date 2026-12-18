@@ -373,7 +373,9 @@ export interface ToolCapabilities {
    *  also what makes the tool eligible for that pre-authorization. Other runs never call it.
    *  Non-empty string = must ask; the string is the reason shown on the card. null / undefined / '' = no.
    *  Throwing, returning anything else, or unparseable arguments = must ask (when unsure, ask).
-   *  Overrides plugin pre-authorization, session "always allow", custom allow rules, hook allow and full-auto;
+   *  Overrides standard plugin pre-authorization, session "always allow", custom allow rules, hook allow and full-auto;
+   *  the exception is a main-loop call in a run started with `preauthorizeOwnTools: 'all'` whose user gave all-level
+   *  consent: there a must-ask answer is skipped (it is still evaluated);
    *  unattended / deferred / remote-tainted runs reject the call. `approve_always` counts once.
    *  In the run's main loop the card is approvable only through the plugin (answerApproval), whatever the consent state.
    *  The approved call runs with `userConfirmedCall: true`, so the tool can re-check its target before acting.
