@@ -239,6 +239,7 @@
       "desktop/frontend/src/stores/projectSettings.ts",
       "desktop/frontend/src/stores/runLocationStore.ts",
       "desktop/frontend/src/stores/runStats.ts",
+      "desktop/frontend/src/stores/summaryHost.ts",
       "desktop/frontend/src/styles/sidebar2.css",
       "desktop/frontend/src/touch.ts",
       "desktop/frontend/src/types.ts",
