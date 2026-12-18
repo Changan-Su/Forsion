@@ -1199,7 +1199,7 @@ async function run() {
     const navShape = () => profile.locator('.agent-section-nav').evaluate((nav) => ({ width: nav.getBoundingClientRect().width, tabs: Array.from(nav.querySelectorAll('button')).map((b) => { const t = b.querySelector('span'); return { dir: getComputedStyle(b).flexDirection, cut: t.scrollWidth > t.clientWidth + 1, w: Math.round(b.getBoundingClientRect().width), text: t.textContent } }) }))
     const narrowNav = await navShape()
     assert.ok(narrowNav.width < 640 && narrowNav.tabs.every((b) => b.dir === 'column' && !b.cut), `Narrow tab bar stacks icon over label with full names: ${JSON.stringify(narrowNav)}`)
-    assert.equal(narrowNav.tabs[0].text, 'Configuration')
+    assert.equal(narrowNav.tabs[0].text, 'Overview') // main 2ebc90f3e 起概览是第一个标签
     // MCP 标签:和技能标签同一颗「自动 ⌄」+ 说明;空列表不给批量按钮,左对齐一行空态。
     await profile.getByRole('tab', { name: 'MCP', exact: true }).click()
     await profile.locator('.profile-list-controls .capability-menu-trigger').waitFor()
