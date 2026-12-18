@@ -125,11 +125,17 @@ describe('forsion_guide 速查答不了时指去文档(12-18 仓谷查用户文�
     expect(DOCS_INDEX_API).toBe('https://forsion.net/api/website/docs');
     expect(DOCS_PAGE_API).toBe('https://forsion.net/api/website/docs/page?path=');
     expect(RELEASES_API).toBe('https://forsion.net/api/website/releases');
-    expect(t).toContain("If sources disagree: this guide wins for UI labels (it ships with the installed app), then What's new (dated), then the docs");
+    expect(t).toContain("If sources disagree: this guide wins for UI labels (it matches this app version), then What's new (dated; a feature applies from the version it is listed under), then the docs");
     expect(t).toContain('publishedAt');
-    expect(t).toContain('If a fetch fails, say you could not reach the Forsion docs, do not guess');
-    expect(t).toContain('Copy <path> exactly from the index and send nothing else');
-    expect(t).toContain('not the forsion.net/docs/ web pages');
+    expect(t).toContain('If the site cannot be reached, say you could not reach the Forsion docs, do not guess');
+    expect(t).toContain('A page that is not found is not a connection problem'); // 404 ≠ 没连上(Codex 评审)
+    expect(t).toContain('copied exactly from `pages[].path`');
+    expect(t).toContain("never put the user's words into them"); // 出站只带文档路径
+    expect(t).toContain('do not fetch the forsion.net/docs/ web pages');
+    expect(t).toContain("check What's new before you say you don't know"); // 12-18 试跑:④ 读完账号页没写就停了
+    expect(t).toContain('`read_tool_output`, following `nextOffset`');
+    // 示例路径别用台架问的那页(spaces/mini-panel),免得把答案递给模型
+    expect(t).not.toContain('mini-panel');
     expect(t).not.toContain('cannot read the online Forsion docs');
     // 开头那句不再叫模型「没有就说没有」(基线 15 次都查完速查就停),改成照最后一节去取
     expect(t).not.toContain('say so instead of inventing it');
@@ -147,11 +153,20 @@ describe('forsion_guide 速查答不了时指去文档(12-18 仓谷查用户文�
   });
 
   it('不管查哪个 topic、还是不带 topic,指路那节都在最后(基线里模型只查 other / account 一个 topic)', () => {
-    for (const topic of [undefined, ...GUIDE_TOPICS]) {
-      const t = forsionGuide({ ...full, webFetch: true }, topic);
-      expect(t.trimEnd().endsWith(`If a fetch fails, say you could not reach the Forsion docs, do not guess, and give the links: https://forsion.net/docs/ (help) and https://forsion.net/releases/ (what's new).`)).toBe(true);
-      expect(t.match(/## When this guide doesn't answer it/g)?.length).toBe(1);
+    for (const webFetch of [true, false]) {
+      for (const topic of [undefined, ...GUIDE_TOPICS]) {
+        const t = forsionGuide({ ...full, webFetch }, topic);
+        const headings = t.match(/^## .+$/gm) ?? [];
+        expect(headings[headings.length - 1]).toBe("## When this guide doesn't answer it");
+        expect(headings.filter((h) => h === "## When this guide doesn't answer it").length).toBe(1);
+        expect(t.slice(t.lastIndexOf('## When')).includes('https://forsion.net/docs/')).toBe(true);
+      }
     }
+  });
+
+  it('没有 read_tool_output 的形态不教翻页;缺省当在', () => {
+    expect(forsionGuide({ ...full, webFetch: true, readToolOutput: false })).not.toContain('read_tool_output');
+    expect(forsionGuide({ ...full, webFetch: true })).toContain('read_tool_output');
   });
 
   it('按会话里真有没有 web_fetch 改说法:轻聊天 / 桌面 Work 指去接口,开着宿主沙箱的桌面 Work 只给链接', async () => {

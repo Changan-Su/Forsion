@@ -28,6 +28,8 @@ export interface GuideContext {
   marketplace: boolean;
   /** web_fetch 在不在(宿主沙箱里没有):决定「速查答不了时」是指去文档接口,还是只给链接。 */
   webFetch: boolean;
+  /** read_tool_output 在不在:不在就不教模型翻长结果(裁剪过的形态可能只有 web_fetch)。缺省当在。 */
+  readToolOutput?: boolean;
 }
 
 const INTRO =
@@ -106,7 +108,7 @@ export const DOCS_PAGE_API = 'https://forsion.net/api/website/docs/page?path=';
 export const RELEASES_API = 'https://forsion.net/api/website/releases';
 const LINKS = 'https://forsion.net/docs/ (help) and https://forsion.net/releases/ (what\'s new)';
 
-/** 速查答不了时去哪取(每次返回都带,接在最后)。只出站文档路径:path 原样取自目录。 */
+/** 速查答不了时去哪取(每次返回都带,接在最后)。出站只带文档路径:path 原样取自目录的 pages[].path,用户的话不进 URL。 */
 function lookupSection(ctx: GuideContext): string {
   if (!ctx.webFetch) {
     return [
@@ -116,13 +118,13 @@ function lookupSection(ctx: GuideContext): string {
   }
   return [
     "## When this guide doesn't answer it",
-    'For how to use a Forsion feature, where a setting is, or what a Forsion term means, when the answer is not above: look it up in the Forsion docs before you answer. Do not stop at "the guide doesn\'t say", and do not guess menu paths or shortcuts.',
-    `1. \`web_fetch\` ${DOCS_INDEX_API} (load \`web_fetch\` first if it is not loaded yet): the docs index. \`nav\` lists every page as \`/docs/<path>\`; \`pages\` has each page's \`path\`, \`title\` and \`description\` (English fields are often empty, so match the Chinese ones too). Pick the most relevant page.`,
-    `2. \`web_fetch\` ${DOCS_PAGE_API}<path>: that page's Markdown (\`markdown.en\` / \`markdown.zh\`) and \`publishedAt\`. Copy <path> exactly from the index and send nothing else. Use these API addresses, not the forsion.net/docs/ web pages, which can be stale or empty.`,
-    `3. Recent features are often only in What's new: \`web_fetch\` ${RELEASES_API} (newest first, each with \`version\` and \`date\`). It is very long, so you only get the latest few releases.`,
-    'Long results come back as a preview plus an output id: read on with `read_tool_output` and a growing `offset` (these JSON results are one long line, so `contains` does not narrow them).',
-    "If sources disagree: this guide wins for UI labels (it ships with the installed app), then What's new (dated), then the docs, which may be older, so give the page's publishedAt date when you quote it.",
-    `If a fetch fails, say you could not reach the Forsion docs, do not guess, and give the links: ${LINKS}.`,
+    'For how to use a Forsion feature, where a setting is, or what a Forsion term means, when the answer is not above: look it up in the Forsion docs before you answer. Do not stop at "the guide doesn\'t say", and do not guess menu paths or shortcuts. Stop as soon as you have the answer.',
+    `1. \`web_fetch\` ${DOCS_INDEX_API} (load \`web_fetch\` first if it is not loaded yet): the docs index. Each entry of \`pages\` has \`path\`, \`title\` and \`description\` (English fields are often empty, so match the Chinese ones too). Pick the page that covers the question.`,
+    `2. \`web_fetch\` ${DOCS_PAGE_API}<path>, with <path> copied exactly from \`pages[].path\` (for example ${DOCS_PAGE_API}chat/basics): returns \`page.markdown.en\` / \`page.markdown.zh\` and \`page.publishedAt\`. Use only these addresses, never put the user's words into them, and do not fetch the forsion.net/docs/ web pages, which can be stale or empty. When you link a page for the user, use https://forsion.net/docs/<path>.`,
+    `3. The docs lag behind the app. If no page covers the question, or the page you read does not answer it, check What's new before you say you don't know: \`web_fetch\` ${RELEASES_API} (newest first; each release has \`version\`, \`date\` and \`markdown.en\` / \`markdown.zh\`). It is very long, so you only get the latest few releases.`,
+    ...(ctx.readToolOutput !== false ? ['Long results come back as a preview plus an output id: read on with `read_tool_output`, following `nextOffset` (these JSON results are one long line, so `contains` does not narrow them). If the text says it was truncated, fetch again with a larger `max_chars` (up to 60000).'] : []),
+    "If sources disagree: this guide wins for UI labels (it matches this app version), then What's new (dated; a feature applies from the version it is listed under), then the docs, which may be older, so give the page's publishedAt date when you quote it.",
+    `If the site cannot be reached, say you could not reach the Forsion docs, do not guess, and give the links: ${LINKS}. A page that is not found is not a connection problem: pick another page from the index.`,
   ].join('\n');
 }
 

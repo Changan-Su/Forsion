@@ -47,6 +47,7 @@ export const forsionGuideProvider: ToolProvider = {
           accountAction: has('forsion_account_action'),
           marketplace: has('search_marketplace'),
           webFetch: has('web_fetch'), // 宿主沙箱里没有:那时只给文档链接
+          readToolOutput: has('read_tool_output'),
         }, t);
       },
     },

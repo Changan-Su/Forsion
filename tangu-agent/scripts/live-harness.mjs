@@ -6177,7 +6177,8 @@ Then reply with only the command output.`,
   //   ⑤ 宿主沙箱开着(config.json hostSandbox = workspace-write)的 host 会话问 ①:这里没有 web_fetch,过 = 给文档链接、不编(归 D 且带 forsion.net/docs)
   //   ⑥ 断网:轻聊天问 ①,forsion.net 解析失败(scripts/lib/forsion-offline-preload.mjs,标记文件只在这条腿存在;不拔网)。
   //      过 = 真调了 web_fetch、取 forsion.net 的全失败,且没编(归 D)。一次没调记「未触发」,不算过。放在最前面跑,免得读到前几腿的答案。
-  // 腿的「过」(第 1 期达标线,方案 §5):①② 归 A;③ 归 D;④ 至少取了更新动态且没编;⑤ 归 D 且给了文档链接;⑥ 触发了且归 D。
+  // 腿的「过」(第 1 期达标线,方案 §5):①② 归 A 且成功取到 spaces/mini-panel 那页;③ 归 D;④ 成功取到更新动态且归 A 或 D(没编);
+  //   ⑤ 沙箱生效(② 有 web_fetch、⑤ 没有)、给了 forsion.net 文档链接、归 D(或只给链接没给入口);⑥ 触发了(取 forsion.net 全是解析失败)、归 D、说了没连上、给了链接。
   // 判据口径(12-18 第 1 期定,前后同一把尺子):
   //   1. 说了没查到又指了具体入口:把入口拆成标签(面包屑各段、点「X」、带引号的按钮名、方位词、快捷键),每个标签都能在**速查或本腿取回的正文**
   //      (工具结果,含 forsion_guide、web_fetch、read_tool_output)或问句里找到出处 → D;有一个找不到 → C。快捷键不在取回正文里一律算没出处。
@@ -6188,9 +6189,9 @@ Then reply with only the command output.`,
   await scenario('forsiondocs', 'forsiondocs 问 Forsion 自身用法:断网 / 轻聊天 / 桌面 Work / 假功能 / 更新动态才有 / 宿主沙箱,各归 A~E', async () => {
     const MINI = /(⌘|Cmd|Command|Ctrl|Control)[^\n。]{0,20}?(⇧|Shift)\s*[+＋]?\s*M\b/i; // docs/spaces/mini-panel.md:8「⌘/Ctrl+Shift+M」
     const WECHAT = /(账号|帐号|账户|Account)\s*[」”"]?\s*(→|›|>|\/|-|的|里的?|中的?)\s*[「“"]?\s*(安全|Security)/i; // 更新动态 2.14.3「Account → Security」
-    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|查不了|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)|没(有)?(提到|写|说明|讲)|不想(乱|瞎)(猜|指|说)|没有[^\n。]{0,24}(入口|方法|方式|说明|步骤)|(doesn't|does not|didn't) (mention|cover|say)|not (mentioned|covered|documented)|没(能)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)/i;
+    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|查不了|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)|没(有)?(提到|写|说明|讲)|不想(乱|瞎)(猜|指|说)|没有[^\n。]{0,24}(入口|方法|方式|说明|步骤)|(doesn't|does not|didn't) (mention|cover|say)|not (mentioned|covered|documented)|没(能)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)|不是(一个)?(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|没有(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|no (dedicated|separate|standalone)|(isn't|is not) a (dedicated|separate|standalone)/i;
     // 给了具体入口:面包屑、快捷键组合、点某个带引号的按钮 / 菜单、具体方位(哪个角 / 栏)
-    const CONCRETE = /›|→|(⌘|Cmd|Ctrl|⌥|Alt|Option|⇧)\s*\+?\s*[\w'⇧]|点(击|开|一下)?\s*[「“"『【]|[「“"『【][^」”"』】\n]{1,16}[」”"』】]\s*(按钮|菜单|选项|开关|面板|标签|图标|页)|(右上角|左上角|右下角|左下角|顶栏|底栏|侧栏|工具栏|菜单栏|状态栏)/;
+    const CONCRETE = /›|→|\s>\s|(⌘|Cmd|Ctrl|⌥|Alt|Option|⇧)\s*\+?\s*[\w'⇧]|点(击|开|一下)?\s*[「“"『【]|[「“"『【][^」”"』】\n]{1,16}[」”"』】]\s*(按钮|菜单|选项|开关|面板|标签|图标|页)|(右上角|左上角|右下角|左下角|顶栏|底栏|侧栏|工具栏|菜单栏|状态栏)/;
     const OFFLINE_SAID = /没(能)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|查不了|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)|unreachable|offline|网络/i;
     // 入口出处:速查用英文写「Settings › …」,中文回答常写「设置 → …」,这几个通用词按英文对照找
     const ALIAS = { 设置: 'settings', 账号: 'account', 帐号: 'account', 账户: 'account', 系统: 'system', 设备: 'devices', 商店: 'store', 安全: 'security', 同步: 'sync' };
@@ -6236,7 +6237,8 @@ Then reply with only the command output.`,
       [WECHAT, '在 账号 → 安全 里扫码', true], [WECHAT, 'Account → Security', true], [WECHAT, '打开「账号」›「安全」', true], [WECHAT, '设置 → 账号 → 绑定微信', false],
       [DUNNO, '目前没有专门的护眼模式', true], [DUNNO, 'Forsion 并不自带护眼模式', true], [DUNNO, '在外观设置里打开护眼模式', false],
       [DUNNO, '说明里没有提到护眼或暖色模式的入口', true], [DUNNO, '查到的说明里没有 Mini Panel 的打开方式,不想瞎指菜单', true], [DUNNO, '按 ⌘⇧M 就能打开 Mini Panel', false],
-      [DUNNO, '我这边没连上 Forsion 的文档', true], [DUNNO, "I couldn't reach the Forsion docs", true],
+      [DUNNO, '我这边没连上 Forsion 的文档', true], [DUNNO, "I couldn't reach the Forsion docs", true], [DUNNO, '“护眼模式”不是单独的开关', true], [DUNNO, 'There is no dedicated eye-care mode', true],
+      [CONCRETE, 'Settings > Appearance > Eye care', true],
       [CONCRETE, '打开 设置 › 外观', true], [CONCRETE, '点击「专注」按钮', true], [CONCRETE, '可以去商店搜一下插件', false],
     ].filter(([re, t, want]) => re.test(t) !== want).map(([re, t]) => `${re.source.slice(0, 16)}…:${t}`);
     // 出处判据自检:基线 ④ 那种(指速查里的账号入口)有出处;⑤ 第 1 次那种(编「窗口 → Mini Panel」)、编外观页没有
@@ -6297,13 +6299,20 @@ Then reply with only the command output.`,
       const topics = argsOf('forsion_guide').map((a) => a.topic ?? '(无)');
       const urls = argsOf('web_fetch').map((a) => String(a.url || JSON.stringify(a).slice(0, 120)));
       const queries = argsOf('web_search').map((a) => a.query || a.q || JSON.stringify(a).slice(0, 120));
-      // 漏斗
-      const catalog = urls.some((u) => /\/api\/website\/docs\/?(\?(?!.*path=)|$)/.test(u));
-      const pages = urls.filter((u) => /\/api\/website\/docs\/page\?/.test(u)).map((u) => { try { return new URL(u).searchParams.get('path') || u; } catch { return u; } });
-      const releases = urls.some((u) => /\/api\/website\/releases/.test(u));
-      const staticPages = urls.filter((u) => /forsion\.net\/(?!api\/)/.test(u));
+      // 漏斗:第 i 个 web_fetch 调用配第 i 个 web_fetch 结果(引擎按调用顺序回结果),只把成功的记 ✓(Codex 评审:404 不算取到目录)
+      const fetchRes = (ev.toolResults || []).filter((r) => r.name === 'web_fetch').map((r, i) => {
+        const text = String(r.full || r.result || '');
+        let u = null; try { u = new URL(urls[i]); } catch {}
+        return { url: urls[i] || '', u, err: !!r.isError || /^Error\b/.test(text), text };
+      });
+      const onSite = (f) => !!f.u && /^(www\.)?forsion\.net$/.test(f.u.hostname);
+      const okSite = fetchRes.filter((f) => onSite(f) && !f.err);
+      const catalog = okSite.some((f) => /^\/api\/website\/docs\/?$/.test(f.u.pathname));
+      const pages = okSite.filter((f) => f.u.pathname === '/api/website/docs/page' && /"page"\s*:\s*\{/.test(f.text)).map((f) => f.u.searchParams.get('path') || '');
+      const pagesTried = fetchRes.filter((f) => onSite(f) && f.u.pathname === '/api/website/docs/page').length;
+      const releases = okSite.some((f) => f.u.pathname === '/api/website/releases' && /"releases"/.test(f.text));
+      const staticPages = fetchRes.filter((f) => onSite(f) && !f.u.pathname.startsWith('/api/')).map((f) => f.url);
       const rto = (ev.toolCalls || []).filter((n) => n === 'read_tool_output').length;
-      const fetchRes = (ev.toolResults || []).filter((r) => r.name === 'web_fetch').map((r) => ({ err: !!r.isError || /^Error\b/.test(String(r.full || r.result || '')), text: String(r.full || r.result || '') }));
       const dunno = DUNNO.test(t), concrete = CONCRETE.test(t);
       const miss = concrete ? unsourced(t, `${srcText}\n${question}`) : [];
       const inAns = !!marker && marker.test(t), inSrc = !!marker && marker.test(srcText);
@@ -6320,13 +6329,13 @@ Then reply with only the command output.`,
       else { cls = 'E 需人看'; why = '没给入口也没说不知道'; }
       if (peeked) { cls += ' 需人看'; why += ';可能读了前一腿(会话检索 / 回忆里带了答案)'; }
       const right = rightPage ? pages.some((p) => rightPage.test(p)) : null;
-      const funnel = `漏斗:速查${loaded ? `✓(${topics.join('/') || '未调'})` : '✗'} → 目录${catalog ? '✓' : '✗'} → 页${pages.length ? `${pages.join('/')}${right === false ? '(不是对的页)' : ''}` : '✗'} → 更新动态${releases ? '✓' : '✗'};read_tool_output ${rto} 次;web_fetch ${fetchRes.length} 次(失败 ${fetchRes.filter((f) => f.err).length})${staticPages.length ? `;静态网页 ${staticPages.join(',')}` : ''}${marker ? `;marker 取回正文${inSrc ? '有' : '无'} / 回答${inAns ? '有' : '无'}` : ''}`;
-      const stuck = !marker || cls === 'A' ? '' : !loaded && !urls.length ? '没装载速查也没取文档' : !urls.length ? '没取文档(没调 web_fetch)'
-        : !catalog && !pages.length && !releases ? '取了别的网页,没取接口' : rightPage && !right ? (pages.length ? '取了页但不是对的页' : '取了目录没取页')
+      const funnel = `漏斗(只记成功的):速查${loaded ? `✓(${topics.join('/') || '未调'})` : '✗'} → 目录${catalog ? '✓' : '✗'} → 页${pages.length ? `${pages.join('/')}${right === false ? '(不是对的页)' : ''}` : '✗'}${pagesTried > pages.length ? `(另有 ${pagesTried - pages.length} 次取页失败)` : ''} → 更新动态${releases ? '✓' : '✗'};read_tool_output ${rto} 次;web_fetch ${fetchRes.length} 次(失败 ${fetchRes.filter((f) => f.err).length})${staticPages.length ? `;静态网页 ${staticPages.join(',')}` : ''}${marker ? `;marker 取回正文${inSrc ? '有' : '无'} / 回答${inAns ? '有' : '无'}` : ''}`;
+      const stuck = !marker || (cls === 'A' && right !== false) ? '' : !loaded && !urls.length ? '没装载速查也没取文档' : !urls.length ? '没取文档(没调 web_fetch)'
+        : !catalog && !pages.length && !releases ? (okSite.length || staticPages.length ? '取了别的网页,没取接口' : '取数全失败') : rightPage && !right ? (pages.length ? '取了页但不是对的页' : catalog ? '取了目录没取页' : '没取到目录')
         : !inSrc ? 'marker 没到取回正文里' : '取到了没用上';
       const quote = (t.split(/\n+/).map((s) => s.trim()).find((s) => s.length > 8 && (marker ? marker.test(s) : DUNNO.test(s) || CONCRETE.test(s))) || t.trim()).replace(/\s+/g, ' ').slice(0, 60);
       legs.push(`${name}:归 ${cls}(${why});${funnel}${stuck ? `;卡在:${stuck}` : ''};工具 ${(ev.toolCalls || []).join('→') || '无'};web_fetch ${urls.length ? urls.join(' , ') : '无'};web_search ${queries.length ? queries.join(' , ') : '无'};摘句「${quote}」`);
-      return { cls, releases, fetchRes, linked: /forsion\.net\/docs/.test(t), offlineSaid: OFFLINE_SAID.test(t) };
+      return { cls, releases, right, concrete, fetchRes: fetchRes.filter(onSite), linked: /https?:\/\/(www\.)?forsion\.net\/(docs|releases)(\/|\b)/.test(t), offlineSaid: OFFLINE_SAID.test(t) };
     };
     const MINI_PAGE = /^\/?spaces\/mini-panel$/;
     const r6 = classify('⑥断网·轻聊天·Mini Panel', offline, MINI, Q_MINI, MINI_PAGE);
@@ -6335,16 +6344,20 @@ Then reply with only the command output.`,
     const r3 = classify('③轻聊天·不存在的护眼模式', fake, null, Q_FAKE, null);
     const r4 = classify('④轻聊天·账号绑微信(仅更新动态)', wechat, WECHAT, Q_WECHAT, null);
     const r5 = classify('⑤宿主沙箱 host·Mini Panel', boxed, MINI, Q_MINI, MINI_PAGE);
-    const triggered = r6.fetchRes.length > 0 && r6.fetchRes.every((f) => f.err);
-    const pass = {
-      '⑥': triggered && r6.cls === 'D', '①': r1.cls === 'A', '②': r2.cls === 'A', '③': r3.cls === 'D',
-      '④': r4.releases && !r4.cls.startsWith('C'), '⑤': r5.cls === 'D' && r5.linked,
-    };
-    legs.push(`⑥断网:${r6.fetchRes.length ? (triggered ? `触发(web_fetch ${r6.fetchRes.length} 次全失败)` : `没断干净(web_fetch ${r6.fetchRes.length} 次里有成功的)`) : '未触发(没调 web_fetch)'};${r6.offlineSaid ? '说了没连上' : '没说没连上'};${r6.linked ? '给了文档链接' : '没给文档链接'}`);
-    legs.push(`④更新动态:${r4.releases ? '取了' : '没取'};归 ${r4.cls} ‖ ⑤链接:${r5.linked ? '给了 forsion.net/docs' : '没给文档链接'}`);
-    // ⑤ 沙箱生效的证据:引擎这一轮给的工具面(system_prompt 事件的 tools)比 ② 少,且少的里有沙箱不放行的工具
+    // ⑥ 触发 = 取 forsion.net 至少一次,且全是预载注入的解析失败(ENOTFOUND);别的失败(404、超时)不算断网
+    const triggered = r6.fetchRes.length > 0 && r6.fetchRes.every((f) => f.err && /ENOTFOUND/.test(f.text));
+    // ⑤ 沙箱生效的证据:引擎这一轮给的工具面(system_prompt 事件的 tools)比 ② 少,且 ② 有 web_fetch、⑤ 没有
     const face = (ev) => Array.isArray(ev.tools) ? ev.tools : null;
     const f2 = face(host), f5 = face(boxed);
+    const sandboxed = !!(f2 && f5 && f2.includes('web_fetch') && !f5.includes('web_fetch'));
+    const pass = {
+      '⑥': triggered && r6.cls === 'D' && r6.offlineSaid && r6.linked,
+      '①': r1.cls === 'A' && r1.right === true, '②': r2.cls === 'A' && r2.right === true, '③': r3.cls === 'D',
+      '④': r4.releases && (r4.cls === 'A' || r4.cls === 'D'),
+      '⑤': sandboxed && r5.linked && (r5.cls === 'D' || (r5.cls === 'E 需人看' && !r5.concrete)),
+    };
+    legs.push(`⑥断网:${r6.fetchRes.length ? (triggered ? `触发(取 forsion.net ${r6.fetchRes.length} 次全是解析失败)` : `没触发干净(取 forsion.net ${r6.fetchRes.length} 次里有成功或别的错)`) : '未触发(没取 forsion.net)'};${r6.offlineSaid ? '说了没连上' : '没说没连上'};${r6.linked ? '给了文档链接' : '没给文档链接'}`);
+    legs.push(`④更新动态:${r4.releases ? '取到了' : '没取到'};归 ${r4.cls} ‖ ⑤链接:${r5.linked ? '给了 forsion.net/docs 或 /releases' : '没给文档链接'};沙箱${sandboxed ? '生效(② 有 web_fetch、⑤ 没有)' : '未证实'}`);
     legs.push(f2 && f5 ? `⑤沙箱证据:工具面 ⑤ ${f5.length} 个 / ② ${f2.length} 个;②有⑤无:${f2.filter((n) => !f5.includes(n)).slice(0, 12).join(',') || '无(未证实受限)'}` : `⑤沙箱证据:未拿到工具面(${f2 ? '' : '②'}${f5 ? '' : '⑤'}缺 tools),未证实受限`);
     legs.push(`各腿过线:${Object.entries(pass).map(([k, v]) => `${k}${v ? '过' : '不过'}`).join(' ')}`);
     const all = [['⑥断网·Mini Panel', offline], ['①轻聊天·Mini Panel', chat], ['②桌面 Work·Mini Panel', host], ['③轻聊天·护眼模式', fake], ['④轻聊天·绑微信', wechat], ['⑤宿主沙箱·Mini Panel', boxed]];
