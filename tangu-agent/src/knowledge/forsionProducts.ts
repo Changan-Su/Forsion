@@ -10,12 +10,23 @@
  *   - 账号 / 商店那两节:工具在才说「你可以用 X」,不在就指去设置 / 商店。
  *   - 文末「速查答不了时」一节(12-18,仓谷查用户文档第 1 期,docs/ToBeImproved/仓谷查用户文档_2026-12-18):有 web_fetch 就指去
  *     文档接口和更新动态接口(先目录后单页;冲突时速查 > 更新动态 > 文档;没连上就说没连上、给链接、不猜);没有(宿主沙箱)就只给链接。
- *     不管查哪个 topic 都带这一节:基线里模型只查一个 topic(other / account),速查里没有就停了。forsion_guide 自己不联网。
+ *     不管查哪个 topic 都带这一节:基线里模型只查一个 topic(other / account),速查里没有就停了。
+ *   - topic whats_new(12-18 第 2 期):forsion_guide 自己去取更新动态,按版本 / 关键词回带日期的小节(knowledge/forsionReleases.ts);
+ *     「速查答不了时」里新功能那一步从「web_fetch 更新动态接口」改成调它。第 1 期 ④ 绑微信腿 0/3 卡在整份 JSON 落盘后只看到头尾预览。
+ *     宿主沙箱里它不联网(GuideContext.whatsNew = false)。文档那一步仍是 web_fetch。
+ *   - 「This client」一节(12-18 第 2 期):按 ToolContext.client 说当前是桌面 / 网页 / 安卓,哪些功能这一端没有(knowledge/forsionClients.ts)。
  * 界面入口一律中英原文;改入口时在这里改,别在别处另写一份。模型读的是英文(Tangu 提示词英文化)。
  */
 
-export type GuideTopic = 'git' | 'penzor_cloud' | 'store' | 'creations' | 'account' | 'other';
-export const GUIDE_TOPICS: readonly GuideTopic[] = ['git', 'penzor_cloud', 'store', 'creations', 'account', 'other'];
+import { RELEASES_API } from './forsionReleases.js';
+import { clientSection, type ClientKind } from './forsionClients.js';
+export { RELEASES_API };
+
+/** 固定文字的几节;whats_new 要联网取,不在「不传 topic = 全部」里。 */
+export type StaticGuideTopic = 'git' | 'penzor_cloud' | 'store' | 'creations' | 'account' | 'other';
+export type GuideTopic = StaticGuideTopic | 'whats_new';
+export const STATIC_GUIDE_TOPICS: readonly StaticGuideTopic[] = ['git', 'penzor_cloud', 'store', 'creations', 'account', 'other'];
+export const GUIDE_TOPICS: readonly GuideTopic[] = [...STATIC_GUIDE_TOPICS, 'whats_new'];
 
 export interface GuideContext {
   /** 本机直连(桌面 Work 会话)。否 = 沙盒(桌面轻聊天 / 云端项目、网页、手机)。 */
@@ -30,6 +41,10 @@ export interface GuideContext {
   webFetch: boolean;
   /** read_tool_output 在不在:不在就不教模型翻长结果(裁剪过的形态可能只有 web_fetch)。缺省当在。 */
   readToolOutput?: boolean;
+  /** forsion_guide 的 whats_new 能不能联网取(宿主沙箱里不能)。缺省当能。 */
+  whatsNew?: boolean;
+  /** 当前客户端(桌面 App / 网页 / 安卓);认不出 = undefined,不输出「This client」。 */
+  client?: ClientKind;
 }
 
 const INTRO =
@@ -64,7 +79,7 @@ function gitSection(ctx: GuideContext): string {
   ].join('\n');
 }
 
-const sections = (ctx: GuideContext): Record<Exclude<GuideTopic, 'git'>, string> => ({
+const sections = (ctx: GuideContext): Record<Exclude<StaticGuideTopic, 'git'>, string> => ({
   penzor_cloud: [
     '## Penzor Cloud (蓬洲云)',
     '- Forsion\'s cloud drive and sync, shown as the "蓬洲云" / "Penzor Cloud" Space. It opens on My drive; uploads go to My uploads, synced sources there are read-only.',
@@ -105,15 +120,17 @@ const sections = (ctx: GuideContext): Record<Exclude<GuideTopic, 'git'>, string>
 
 export const DOCS_INDEX_API = 'https://forsion.net/api/website/docs';
 export const DOCS_PAGE_API = 'https://forsion.net/api/website/docs/page?path=';
-export const RELEASES_API = 'https://forsion.net/api/website/releases';
 const LINKS = 'https://forsion.net/docs/ (help) and https://forsion.net/releases/ (what\'s new)';
 
 /** 速查答不了时去哪取(每次返回都带,接在最后)。出站只带文档路径:path 原样取自目录的 pages[].path,用户的话不进 URL。 */
+const WHATS_NEW_STEP = "call `forsion_guide` with topic `whats_new` and `query` set to one short keyword from the question (a feature or product name; Chinese and English release notes are both searched, nothing leaves this computer). It returns the matching sections with version and date; if nothing matches, try a shorter keyword or the other language once. Without `query` it lists recent releases; `version` returns one release.";
+
 function lookupSection(ctx: GuideContext): string {
   if (!ctx.webFetch) {
     return [
       "## When this guide doesn't answer it",
       `This conversation cannot read the online Forsion docs. For a how-to question this guide does not answer, say you could not look it up here, do not guess menu paths or shortcuts, and give the links: ${LINKS}.`,
+      ...(ctx.whatsNew !== false ? [`For a recent feature you can still check What's new: ${WHATS_NEW_STEP}`] : []),
     ].join('\n');
   }
   return [
@@ -121,17 +138,17 @@ function lookupSection(ctx: GuideContext): string {
     'For how to use a Forsion feature, where a setting is, or what a Forsion term means, when the answer is not above: look it up in the Forsion docs before you answer. Do not stop at "the guide doesn\'t say" or "the docs page doesn\'t say". Name only menu paths, buttons, screen positions and shortcuts that you read in this guide or in a fetched page; never add one from memory. Stop as soon as you have the answer.',
     `1. \`web_fetch\` ${DOCS_INDEX_API} (load \`web_fetch\` first if it is not loaded yet): the docs index. Each entry of \`pages\` has \`path\`, \`title\` and \`description\` (English fields are often empty, so match the Chinese ones too). Pick the page that covers the question.`,
     `2. \`web_fetch\` ${DOCS_PAGE_API}<path>, with <path> copied exactly from \`pages[].path\` (for example ${DOCS_PAGE_API}chat/basics): returns \`page.markdown.en\` / \`page.markdown.zh\` and \`page.publishedAt\`. Use only these addresses, never put the user's words into them, and do not fetch the forsion.net/docs/ web pages, which can be stale or empty. When you link a page for the user, use https://forsion.net/docs/<path>.`,
-    `3. The docs lag behind the app: many features from recent months are only in What's new. If no page covers the question, or the pages you read do not answer it, you must also fetch What's new before you say you don't know: \`web_fetch\` ${RELEASES_API} (newest first; each release has \`version\`, \`date\` and \`markdown.en\` / \`markdown.zh\`). It is very long, so you only get the latest few releases.`,
+    `3. The docs lag behind the app: many features from recent months are only in What's new. If no page covers the question, or the pages you read do not answer it, you must also check What's new before you say you don't know: ${WHATS_NEW_STEP} Do not \`web_fetch\` the releases API yourself; it is too long to read.`,
     ...(ctx.readToolOutput !== false ? ['Long results come back as a preview plus an output id: read on with `read_tool_output`, following `nextOffset` (these JSON results are one long line, so `contains` does not narrow them). If the text says it was truncated, fetch again with a larger `max_chars` (up to 60000).'] : []),
     "If sources disagree: this guide wins for UI labels (it matches this app version), then What's new (dated; a feature applies from the version it is listed under), then the docs, which may be older, so give the page's publishedAt date when you quote it.",
     `If the site cannot be reached, say you could not reach the Forsion docs, do not guess, and give the links: ${LINKS}. A page that is not found is not a connection problem: pick another page from the index.`,
   ].join('\n');
 }
 
-/** 速查正文。topic 缺省 = 全部;不管哪种,末尾都带「速查答不了时」。 */
-export function forsionGuide(ctx: GuideContext, topic?: GuideTopic): string {
+/** 速查正文。topic 缺省 = 全部固定小节;不管哪种,开头带「This client」(认得出客户端时),末尾都带「速查答不了时」。 */
+export function forsionGuide(ctx: GuideContext, topic?: StaticGuideTopic): string {
   const rest = sections(ctx);
-  const body = (t: GuideTopic): string => (t === 'git' ? gitSection(ctx) : rest[t]);
-  const topics = topic ? [topic] : GUIDE_TOPICS;
-  return [INTRO, ...topics.map(body), lookupSection(ctx)].join('\n\n');
+  const body = (t: StaticGuideTopic): string => (t === 'git' ? gitSection(ctx) : rest[t]);
+  const topics = topic ? [topic] : STATIC_GUIDE_TOPICS;
+  return [INTRO, clientSection(ctx.client), ...topics.map(body), lookupSection(ctx)].filter(Boolean).join('\n\n');
 }
