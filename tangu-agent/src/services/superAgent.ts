@@ -112,18 +112,26 @@ export interface State {
 // each account's store migrates on its own. Never bump this number: owners who turned
 // a grant off after the migration would be switched back on. Add a new key instead.
 const SOCIAL_SHARE_DEFAULT_ON = 1;
+const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function grantsMigrated(s: State) {
-  return Number(s.migrations?.socialShareDefaultOn) >= SOCIAL_SHARE_DEFAULT_ON;
+  return s.migrations?.socialShareDefaultOn === SOCIAL_SHARE_DEFAULT_ON;
 }
 function migrateGrants(s: State) {
-  // Only these two keys. feedRead, exchange, autoShare, shareFindings and everything
-  // else keep their stored values.
+  // Only the two grants turn on. Abilities that a grant was holding back stay off, so
+  // feed reading, evidence exchange and automatic posting never start because of this.
   for (const p of Object.values(s.profiles)) {
+    if (!p.social) {
+      p.feedRead = false;
+      p.exchange = false;
+    }
+    if (!p.share) {
+      p.autoShare = false;
+      p.shareFindings = false;
+    }
     p.social = true;
     p.share = true;
   }
-  const marks = s.migrations && typeof s.migrations === 'object' && !Array.isArray(s.migrations) ? s.migrations : {};
-  s.migrations = { ...marks, socialShareDefaultOn: SOCIAL_SHARE_DEFAULT_ON };
+  s.migrations = { ...s.migrations, socialShareDefaultOn: SOCIAL_SHARE_DEFAULT_ON };
 }
 export function initial(): State {
   return { version: 1, profiles: {}, minds: {}, entries: [], charges: [], life: 15, social: 15 };
@@ -298,7 +306,14 @@ export function state(change?: (s: State) => void, file = statePath()): State {
   return withConfigLock(file, (lock) => {
     const read = readLockedJson(file, lock, 'Super Agent');
     const s = (read.cur ?? initial()) as State;
-    if (s.version !== 1 || !Array.isArray(s.charges) || !Array.isArray(s.entries) || !s.profiles || !s.minds)
+    if (
+      s.version !== 1 ||
+      !Array.isArray(s.charges) ||
+      !Array.isArray(s.entries) ||
+      !plain(s.profiles) ||
+      !plain(s.minds) ||
+      (s.migrations !== undefined && !plain(s.migrations))
+    )
       throw Error('Invalid state');
     if (
       (s.protection !== undefined && !validProtection(s.protection)) ||
@@ -318,23 +333,30 @@ export function state(change?: (s: State) => void, file = statePath()): State {
       const legacy = !Object.hasOwn(p, 'feedRead') && p.social && p.share && p.autoShare;
       s.profiles[slug] = { ...defaults, ...p, feedRead: legacy || p.feedRead === true };
     }
-    // Runs after the loop above, so feedRead is already an explicit value taken from the
-    // pre-migration grants. A restored backup (raw === null with a parsed value) waits for
-    // the next clean read; a missing file only gets the marker when this call writes anyway.
-    const migrate = !grantsMigrated(s) && (read.raw !== null || (read.cur === null && !!change));
-    if (migrate) migrateGrants(s);
     if (s.identities) reconcileIdentities(s, agentsDir());
-    if (change || migrate) {
-      change?.(s);
-      const next = JSON.stringify(s, null, 2);
+    // Runs after the loop above, so feedRead is already an explicit value taken from the
+    // pre-migration grants. Any edit migrates first, including one on a restored backup or
+    // a new file, so the saved values are never switched back by a later read. A plain
+    // read of a restored backup waits for the next clean read.
+    const migrate = !grantsMigrated(s) && (read.raw !== null || !!change);
+    if (!change) {
+      if (!migrate) return s;
+      // Migrate a copy and hand it out only once it is on disk. If the write fails the
+      // caller sees the grants as they are stored, and the next read tries again.
+      const next = structuredClone(s);
+      migrateGrants(next);
       try {
-        if (next !== read.raw) commitLockedJson(file, s, read, lock);
+        commitLockedJson(file, next, read, lock);
+        return next;
       } catch (e) {
-        // A read that only carries the migration must not fail. The marker is not on
-        // disk yet, so the next read applies the same change again before any edit.
-        if (change) throw e;
+        console.warn('[super] grant migration not saved:', (e as Error)?.message);
+        return s;
       }
     }
+    if (migrate) migrateGrants(s);
+    change(s);
+    const next = JSON.stringify(s, null, 2);
+    if (next !== read.raw) commitLockedJson(file, s, read, lock);
     return s;
   });
 }
