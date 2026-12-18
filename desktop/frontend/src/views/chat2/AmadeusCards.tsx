@@ -27,7 +27,7 @@ registerMessages({
   'eventcard.open': { zh: '在日历中查看', en: 'View in calendar' },
   'notecard.title': { zh: '笔记', en: 'Note' },
   'notecard.open': { zh: '打开', en: 'Open' },
-  'notecard.root': { zh: '笔记库根目录', en: 'Vault root' },
+  'notecard.root': { zh: '智库根目录', en: 'Vault root' },
 })
 
 const FOLD_AT = 5

@@ -31,6 +31,8 @@ const columns = [{ id: 'name', name: '事项', type: 'text' }, { id: 'date', nam
 const NOTE = 'Projects/Weekly plan.md'
 const NOTE_BODY = '---\ntags: [plan]\n---\n<!-- a 1 -->\n# Weekly plan\n\n- [ ] **Kickoff** checklist for the [[Launch|launch]]\n> Keep the scope small\n\nOpen questions go at the end.\n'
 
+const LONG = 'Quarterly planning workshop with the extended product and design group, including the follow-up retro'
+const LONG_NOTE = 'Archive/Meetings/Quarterly planning workshop notes for the extended product and design group.md'
 let n = 0
 const call = (name, args) => ({ id: `c${++n}`, type: 'function', function: { name, arguments: JSON.stringify(args) }, ui_content_offset: 0 })
 const msg = (id, i, text, calls) => ({
@@ -58,6 +60,8 @@ const HIST = [
     { call: call('amadeus_create_event', { title: 'Broken', start: 'tomorrow' }), result: 'Error: invalid start "tomorrow" (use YYYY-MM-DD or YYYY-MM-DDTHH:mm)', isError: true },
   ]),
   msg('a7', 7, '勾上了。', [{ call: call('amadeus_edit_event', { calendar: CAL, eventId: 'one', done: true }), result: `Updated event one in "${CAL}".` }]),
+  // 老消息没有 ui_content_offset → 不分段,走卡片的兜底渲染;名字特意写长,窄窗里要省略不撑破
+  msg('a8', 8, '长名字的也好了。', [create(LONG, '2026-12-24T09:00', '2026-12-24T09:30', 'ev8'), { call: call('amadeus_write_note', { path: LONG_NOTE, content: 'Short body line.' }), result: `Saved note ${LONG_NOTE}.` }].map((c) => { delete c.call.ui_content_offset; return c })),
 ]
 
 async function main() {
@@ -84,7 +88,7 @@ async function main() {
     await boot(app, win, { space: 'tangu', width: 1440, height: 920 }); await enterSpace(win, 'tangu')
     const open = async () => {
       const row = win.locator(`.t2s-srow[data-sel-id="${SID}"]`).first(); await row.waitFor({ timeout: 20000 }); await row.click()
-      await win.locator('#tocmsg-a7').waitFor({ timeout: 20000 })
+      await win.locator('#tocmsg-a8').waitFor({ timeout: 20000 })
       await win.evaluate(() => document.fonts.ready); await sleep(1200)
     }
     const look = (mode) => win.evaluate((mode) => { const el = document.documentElement; el.dataset.mode = mode; el.classList.toggle('dark', mode === 'dark') }, mode)
@@ -133,6 +137,9 @@ async function main() {
     })
     r.check('E7 只改勾选的行:按 id 从日历补上标题 / 时间 / 日历色,显示已勾', !!e7 && e7.text.includes('Review the budget sheet') && e7.text.includes('10:00–11:00') && e7.checked && !!e7.dot, JSON.stringify(e7))
     const e8 = await textOf('a6', '[data-note-card]')
+    const e13 = await textOf('a8', '[data-event-card]')
+    const e13n = await win.evaluate(() => ({ events: document.querySelectorAll('#tocmsg-a8 [data-event-card]').length, notes: document.querySelectorAll('#tocmsg-a8 [data-note-card]').length }))
+    r.check('E13 没有分段偏移的老消息:兜底各出一张卡,不重复', e13n.events === 1 && e13n.notes === 1 && !!e13 && e13.includes('Quarterly planning'), JSON.stringify({ e13n, e13 }))
     r.check('E8 笔记卡:名字 / 文件夹 / 开头几行纯文字', !!e8 && e8.includes('Weekly plan') && e8.includes('Projects') && e8.includes('Kickoff checklist for the launch') && e8.includes('Keep the scope small') && e8.split('Weekly plan').length === 2 && !e8.includes('tags:') && !e8.includes('<!--'), JSON.stringify(e8))
 
     // 截图:浅色 / 深色
@@ -156,6 +163,8 @@ async function main() {
     const e12 = await win.evaluate(() => [...document.querySelectorAll('[data-event-card], [data-note-card]')].filter((c) => c.getBoundingClientRect().width > 0)
       .map((c) => { const col = c.closest('[id^="tocmsg-"]').getBoundingClientRect(); const r = c.getBoundingClientRect(); return { over: c.scrollWidth - c.clientWidth, right: Math.round(r.right), colRight: Math.round(col.right), vw: window.innerWidth, docOver: document.documentElement.scrollWidth - window.innerWidth } }))
     r.check('E12 窄窗 390:卡片不超出消息列、卡内不横向滚动', e12.length > 0 && e12[0].vw <= 420 && e12.every((x) => x.over <= 1 && x.right <= x.colRight + 1), JSON.stringify(e12.slice(0, 4)))
+    const e12b = await win.evaluate(() => [...document.querySelectorAll('#tocmsg-a8 .amc-name, #tocmsg-a8 .amc-note-name, #tocmsg-a8 [data-note-card] *')].filter((x) => x.children.length === 0 && /Quarterly planning/.test(x.textContent)).map((x) => ({ cls: x.className, sw: x.scrollWidth, cw: x.clientWidth, ov: getComputedStyle(x).textOverflow })))
+    r.check('E12b 窄窗长名字省略号收住(日程名 + 笔记名)', e12b.length >= 2 && e12b.every((x) => x.cw > 0 && x.sw > x.cw && x.ov === 'ellipsis'), JSON.stringify(e12b))
     r.note('E12 外壳', `窗口内宽 ${e12[0]?.vw},消息列右缘 ${e12[0]?.colRight}(桌面外壳在这个宽度自身横向溢出)`)
     await center(card('a4', '[data-event-card]')); await win.mouse.move(2, 2); await sleep(300)
     { const f = path.join(out, 'narrow-light.png'); await win.screenshot({ path: f }); shots.push(f) }
@@ -182,7 +191,7 @@ async function main() {
     await win.reload(); await win.waitForSelector('.dv-groupview', { timeout: 30000 }); await enterSpace(win, 'tangu'); await sleep(800)
     await open()
     const e11 = await win.evaluate(() => ({ events: document.querySelectorAll('[data-event-card]').length, notes: document.querySelectorAll('[data-note-card]').length }))
-    r.check('E11 重载后卡片还在', e11.events === 6 && e11.notes === 1, JSON.stringify(e11))
+    r.check('E11 重载后卡片还在', e11.events === 7 && e11.notes === 2, JSON.stringify(e11))
 
     // 总览
     const html = `<html><body style="margin:0;padding:16px;background:#888;display:grid;grid-template-columns:repeat(2,560px);gap:12px;font:12px system-ui">${
