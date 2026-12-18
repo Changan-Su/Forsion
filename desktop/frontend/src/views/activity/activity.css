@@ -42,7 +42,8 @@
 .act-tail > .act-dot:only-child { margin-top: 5px; }
 .act-list .act-item[data-picked] { background: var(--overlay-medium); }
 .act-session { position: relative; }
-.act-pop .act-session > .act-item { padding-right: 80px; }
+/* 只给带「回复」按钮的行让位;待处理行没有按钮,未读点要和其它行一样贴在右侧 */
+.act-pop .act-session:has(.act-answer) > .act-item { padding-right: 80px; }
 .act-list .act-answer { position: absolute; right: 5px; top: 13px; }
 .act-list .act-readall { white-space: nowrap; font-size: var(--ui-font-meta); }
 .act-undo { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: var(--ui-font-meta); color: var(--text-muted); }
