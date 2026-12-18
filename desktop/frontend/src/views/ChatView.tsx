@@ -75,7 +75,7 @@ import { DeskSwitch, HumanDeskCard, HumanDeskPanel, HumanDeskSideCard, useHumanL
 import { HistorianStatus } from './chat2/HistorianStatus'
 import { SummarySlot, useSummaryOwner } from './chat2/SummaryView'
 import { DeskChip, SummaryMovedHint, useDeskChip, useSummaryMovedHint } from './chat2/SummaryChips'
-import { SUMMARY_VIEW, revealSummary, useSummaryInFront } from '../stores/summaryHost'
+import { SUMMARY_VIEW, revealSummary, useSummaryHost, useSummaryInFront } from '../stores/summaryHost'
 import { TeamStatus } from './chat2/TeamDesk'
 import { ChildChatPanel, SubChatStatus } from './chat2/ChildChatPanel'
 import { openBtw, quoteInMainChat } from './chat2/btwStore'
@@ -942,7 +942,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 开合 = 用户点过的 ?? 自动的 ?? 缺省开)。画布 / 审阅时概览那叠是 off 的;窄于 760 照旧画。tailTodo 本身不动(DeckPill / todoInTail 照读)。
   const summaryFacts = useMemo(() => (summaryHere ? summarizeTask(activeMessages, running) : null), [summaryHere, activeMessages, running])
   const progressOpen = useSummaryOpen((st) => openOf(st.by[activeId ?? ''], 'progress', true))
-  const tailInSummary = !!tailTodo && !!summaryFacts && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
+  const summaryMounted = useSummaryHost((s) => !!s.host) // 宿主没挂上 = SummaryPortal 什么都不画
+  const tailInSummary = !!tailTodo && !!summaryFacts && summaryMounted && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
     && summaryFacts.todos === tailTodo.todos && summaryFacts.todos.length > 0 && progressOpen
   // Muse 私聊:它后台排队的审批也进卡片堆(排在本会话的审批 / 提问之后、任务卡之前)
   const museApprovals = useMusePendingApprovals(mvCfg.soloAgentSlug === 'muse' && !params.childSurface)

@@ -1242,7 +1242,7 @@ button.desk-cap-pick:hover, button.desk-cap-pick[aria-expanded='true'] { backgro
 }
 .t2-bg-last { flex: 0 1000 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .t2-bg-url {
-  flex-shrink: 1000; min-width: 0; display: inline-flex; align-items: center; gap: 2px;
+  flex-shrink: 1000; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 2px;
   padding: 1px 4px; border: none; border-radius: var(--radius-sm, 8px); background: transparent;
   font: inherit; font-size: var(--ui-font-meta, 12px); color: var(--link, var(--accent-ink)); white-space: nowrap;
 }

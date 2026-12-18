@@ -245,15 +245,23 @@ async function main() {
     // 3e 窄右栏下后台行:命令名不被截断,附注(地址 / 末行输出)先让位(把后台卡临时压到 254 宽量)
     const narrowBg = await ev(() => {
       const c = document.querySelector('.t2-tsum > [data-card="bg"]'); const w0 = c.style.width
-      c.style.width = '254px'
-      const rows = [...c.querySelectorAll('.t2-bg-row')].map((r) => {
-        const cmd = r.querySelector('.t2-bg-cmd'), note = r.querySelector('.t2-bg-url-tx, .t2-bg-last')
-        return { cmd: cmd.textContent, cut: cmd.scrollWidth > cmd.clientWidth + 1, noteCut: note ? note.scrollWidth > note.clientWidth + 1 || note.clientWidth === 0 : null }
-      })
+      const measure = (w) => {
+        c.style.width = `${w}px`
+        return [...c.querySelectorAll('.t2-bg-row')].map((r) => {
+          const cmd = r.querySelector('.t2-bg-cmd'), note = r.querySelector('.t2-bg-url-tx, .t2-bg-last')
+          const url = r.querySelector('.t2-bg-url'), stop = r.querySelector('.t2-bg-stop')
+          return { cmd: cmd.textContent, cut: cmd.scrollWidth > cmd.clientWidth + 1, noteW: note ? note.clientWidth : null,
+            overlap: !!(url && stop && url.getBoundingClientRect().right > stop.getBoundingClientRect().left + 0.5) }
+        })
+      }
+      const out = { w254: measure(254), w120: measure(120) }
       c.style.width = w0
-      return rows
+      return out
     })
-    check('3e 窄右栏(254)后台行命令名完整(截也先截附注)', narrowBg.length === 3 && narrowBg.every((r) => !r.cut || r.noteCut !== false), narrowBg)
+    // 命令名被截只在附注已缩没了(或没有附注)时才允许;地址按钮缩没了也不压到停止键上
+    const cmdFirst = (rows) => rows.length === 3 && rows.every((r) => (!r.cut || r.noteW === null || r.noteW === 0) && !r.overlap)
+    check('3e 窄右栏(254)后台行命令名完整,附注先让位', cmdFirst(narrowBg.w254) && narrowBg.w254.every((r) => !r.cut), narrowBg.w254)
+    check('3e 极窄(120)时附注缩没了才截命令名,地址不压停止键', cmdFirst(narrowBg.w120), narrowBg.w120)
     await shot('light')
     const edgeOpen = () => ev(() => document.querySelector('.dv-edge-right')?.getAttribute('aria-pressed') === 'true')
     if (await edgeOpen()) { await win.locator('.dv-edge-right').first().click(); await win.waitForTimeout(900) }
