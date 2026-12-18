@@ -21,8 +21,8 @@ const LANG = (process.argv.find((a) => a.startsWith('--lang=')) || '--lang=zh').
 const HTML = process.argv.includes('--html')
 const OUT = (process.argv.find((a) => a.startsWith('--out=')) || '').slice(6) || path.join(os.tmpdir(), 'forsion-account-popups')
 const L = LANG === 'en'
-  ? { quota: 'AI quota', useCard: 'Use a quota reset card', confirm: 'Click again to confirm', restored: 'Quota restored', cont: 'Continue', ok: 'Got it', page: 'Quota & points' }
-  : { quota: 'AI 额度', useCard: '使用额度重置卡', confirm: '再点一次确认使用', restored: '额度已焕新', cont: '继续使用', ok: '知道了', page: '额度与积分' }
+  ? { quota: 'AI quota', useCard: 'Use a reset card', confirm: 'Click again to confirm', restored: 'Quota restored', cont: 'Continue', ok: 'Got it', page: 'Quota & points', usedMax: 'Used 1 Reset Card Max' }
+  : { quota: 'AI 额度', useCard: '使用重置卡', confirm: '再点一次确认使用', restored: '额度已焕新', cont: '继续使用', ok: '知道了', page: '额度与积分', usedMax: '用掉了 1 张重置卡 Max' }
 
 const ANNOUNCEMENT = {
   id: 'ann-2026-09-29',
@@ -49,7 +49,8 @@ const btn = (page, text) => page.locator('button, [role="button"]').filter({ has
   fs.mkdirSync(OUT, { recursive: true })
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-account-popups-'))
   const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
-  const cloud = await startFakeForsionCloud({ scenario: 'both', announcement: ANNOUNCEMENT })
+  // 分档重置卡:Max 账号持有 Plus ×1(档位低,用不了)和 Max ×2
+  const cloud = await startFakeForsionCloud({ scenario: 'both', announcement: ANNOUNCEMENT, tieredCards: true })
   // JWT 形状:账号 id 取 payload 的 userId(shared/forsionAccount.ts)
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url')
   const token = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ userId: 'u1', username: 'demo_user' })}.e2e`
@@ -125,6 +126,8 @@ const btn = (page, text) => page.locator('button, [role="button"]').filter({ has
     await win.waitForTimeout(300)
     const detailText = detail ? (await win.locator('[data-testid="account-quota-detail"]').innerText()).replace(/\s+/g, ' ') : ''
     check('账号菜单:「AI 额度」点开看得到今日 / 本周 / 用卡', detail && detailText.includes(L.useCard), detailText)
+    const holdings = await win.locator('.account-pop [data-testid="reset-card-holdings"] [data-card-type]').evaluateAll((els) => els.map((el) => `${el.dataset.cardType}:${el.dataset.usable || 'ok'}:${el.textContent}`)).catch(() => [])
+    check('账号菜单:分档卡持有行 = Plus ×1(灰)· Max ×2,没有代码名', holdings.join('|') === 'reset_card_plus:false:Plus ×1|reset_card_max:ok:Max ×2' && !/reset_card/.test(detailText), holdings.join(' | '))
     await win.screenshot({ path: path.join(OUT, `${LANG}-2-account-menu.png`) })
 
     // ③a 菜单里两击用卡 → 用卡动画
@@ -136,6 +139,7 @@ const btn = (page, text) => page.locator('button, [role="button"]').filter({ has
     await win.waitForTimeout(3200) // 等卡片翻入、光晕、两行进度条都走完
     const cText = ceremony ? (await win.locator('.reset-ceremony').innerText()).replace(/\s+/g, ' ') : ''
     check('用卡动画:菜单里两击用卡 → 弹宿主动画', ceremony && cText.includes(L.restored), cText.slice(0, 160))
+    check('用卡动画:写明用掉的是哪张(回执 cardType)', cText.includes(L.usedMax), cText.slice(0, 200))
     await win.screenshot({ path: path.join(OUT, `${LANG}-3-ceremony-menu.png`) })
     if (ceremony) await btn(win, L.cont).click()
     await win.waitForSelector('.reset-ceremony', { state: 'detached', timeout: 5_000 }).catch(() => {})

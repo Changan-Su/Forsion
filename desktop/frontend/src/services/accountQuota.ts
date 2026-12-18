@@ -15,7 +15,10 @@ export interface AccountQuotaView {
   weeklyResetAt?: string
   /** 单轮生成预支的上限占周期额度的百分比。旧服务端没有此字段。 */
   runOverdraftPercent?: number
+  /** 当前会员档**能用**的重置卡张数(分档卡上线后服务端按档算;旧服务端 = 全部张数)。按钮和主数字只看它。 */
   resetCards?: number
+  /** 各卡型**持有**张数(2026-12 分档重置卡起;旧服务端没有 / null = 只显示 resetCards,不画分档行)。 */
+  resetCardsByType?: Partial<Record<string, number>> | null
   /** 额度用完后用积分继续(用户手动开,缺省关;2026-11-13 起服务端真按它扣积分,之前恒 false)。 */
   pointsAutoDeduct?: boolean
   /** 积分余额(2026-11-13 起随额度视图下发;旧服务端没有 = 不知道,别当 0)。 */
@@ -449,4 +452,53 @@ export function tierLockedText(raw: string, t: (key: string, vars?: Record<strin
   if (model && trialEndedDate) return t('chat.err.trialEnded', { model, date: trialEndedDate })
   if (model && TRIAL_ENDED_RE.test(raw)) return t('chat.err.trialEndedBare', { model }) // 服务端说结束了,但不知道哪天
   return model ? t('chat.err.tierLocked', { model }) : t('chat.err.tierLockedBare')
+}
+
+/**
+ * 分档重置卡(2026-12):超级卡(`reset_card`)能重置任何档;Plus / Pro / Max / Ultra 卡只能重置同档和低档账号。
+ * 用卡一律不带 cardType,服务端自动挑「能用的里档位最低」的那张,超级卡最后用。
+ */
+export const RESET_CARD_TYPES = ['reset_card', 'reset_card_plus', 'reset_card_pro', 'reset_card_max', 'reset_card_ultra'] as const
+export type ResetCardType = typeof RESET_CARD_TYPES[number]
+
+export function isResetCardType(value: unknown): value is ResetCardType {
+  return typeof value === 'string' && (RESET_CARD_TYPES as readonly string[]).includes(value)
+}
+
+export interface ResetCardHolding {
+  type: ResetCardType
+  count: number
+  /** false = 当前会员档用不了;null = 推不出来(不画灰)。 */
+  usable: boolean | null
+}
+
+/**
+ * 持有的卡型,只列张数 > 0 的,按超级、Plus、Pro、Max、Ultra 排。`resetCardsByType` 缺失 / 不是对象 → null(旧服务端,照旧只显示 resetCards)。
+ * 哪些卡型当前档用不了,不靠客户端读会员档(提醒条拿不到,读不到时服务端也是拒绝):服务端的 resetCards = 能用的张数,
+ * 用不了的一定是档位最低的那几种分档卡,所以从低往高累加,恰好凑够「持有 − 能用」的那一段就是用不了的;凑不齐 = 推不出来,不画灰。
+ */
+export function resetCardHoldings(quota: Pick<AccountQuotaView, 'resetCards' | 'resetCardsByType'> | null | undefined): ResetCardHolding[] | null {
+  const byType = quota?.resetCardsByType
+  if (!byType || typeof byType !== 'object') return null
+  const held = RESET_CARD_TYPES
+    .map((type) => ({ type, count: Math.max(0, Math.floor(Number(byType[type]) || 0)) }))
+    .filter((row) => row.count > 0)
+  const total = held.reduce((sum, row) => sum + row.count, 0)
+  const usableTotal = Number(quota?.resetCards)
+  const unusable = Number.isFinite(usableTotal) ? total - Math.max(0, usableTotal) : NaN
+  let cut = -1 // held 里下标 1..cut 的分档卡用不了(下标 0 若是超级卡永远能用)
+  if (unusable === 0) cut = 0
+  else if (unusable > 0) {
+    let acc = 0
+    for (let i = 0; i < held.length; i++) {
+      if (held[i].type === 'reset_card') continue
+      acc += held[i].count
+      if (acc === unusable) { cut = i + 1; break }
+      if (acc > unusable) break
+    }
+  }
+  return held.map((row, i) => ({
+    ...row,
+    usable: row.type === 'reset_card' ? true : cut < 0 ? null : i >= cut,
+  }))
 }

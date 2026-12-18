@@ -13,8 +13,12 @@ const http = require('http')
 async function startFakeForsionCloud(opts = {}) {
   const scenario = opts.scenario || 'both' // 'both' 手机+邮箱 | 'email-only' | 'none'
   const LIMIT = { daily: 1000, weekly: 5000 }
+  // opts.tieredCards:分档重置卡(server #288 起)—— Max 账号持有 Plus ×1、Max ×2;Plus 卡档位低用不了,能用的 = 2。
+  // 不给 = 旧服务端形状(没有 resetCardsByType)。
+  const tiered = !!opts.tieredCards
   const state = {
     cards: 2,
+    byType: tiered ? { reset_card: 0, reset_card_plus: 1, reset_card_pro: 0, reset_card_max: 2, reset_card_ultra: 0 } : null,
     used: { daily: 880, weekly: 3000 },
     bg: { daily: 120, weekly: 200, autoMain: false },
     pointsAutoDeduct: false,
@@ -44,7 +48,7 @@ async function startFakeForsionCloud(opts = {}) {
       dailyLimit: LIMIT.daily, dailyUsed: state.used.daily, dailyRemaining: Math.max(LIMIT.daily - state.used.daily, 0), dailyPercent: Math.round(state.used.daily / LIMIT.daily * 100),
       weeklyLimit: LIMIT.weekly, weeklyUsed: state.used.weekly, weeklyRemaining: Math.max(LIMIT.weekly - state.used.weekly, 0), weeklyPercent: Math.round(state.used.weekly / LIMIT.weekly * 100),
       weeklyResetAt: '2026-10-05', monthlyLimit: -1, monthlyUsed: 0, monthlyRemaining: -1, monthlyPercent: 0,
-      extraTokenPoints: 0, tier: 'plus', hasOverride: false, pointsAutoDeduct: state.pointsAutoDeduct,
+      extraTokenPoints: 0, tier: tiered ? 'max' : 'plus', hasOverride: false, pointsAutoDeduct: state.pointsAutoDeduct,
       pointsBalance: 1234, modelMultiplierCap: -1, // 不限:别的台架的模型表不被锁住
       background: {
         sharePercent: 15, modelId: 'glm-bg', autoMain: state.bg.autoMain,
@@ -52,6 +56,7 @@ async function startFakeForsionCloud(opts = {}) {
         weeklyLimit: w, weeklyUsed: state.bg.weekly, weeklyRemaining: Math.max(w - state.bg.weekly, 0), weeklyPercent: Math.round(state.bg.weekly / w * 100),
       },
       exchangeRate: 1, resetCardPricePoints: 100, resetCards: state.cards,
+      ...(state.byType ? { resetCardsByType: { ...state.byType } } : {}),
     }
   }
   const user = () => ({
@@ -116,7 +121,11 @@ async function startFakeForsionCloud(opts = {}) {
         if (state.cards <= 0) return send(res, 400, { error: 'no_reset_card', detail: '没有可用的重置卡' })
         state.cards -= 1
         state.used = { daily: 0, weekly: 0 }
-        return send(res, 200, { success: true, quota: quota(), resetCards: state.cards })
+        if (!state.byType) return send(res, 200, { success: true, quota: quota(), resetCards: state.cards })
+        // 自动挑卡:能用的里档位最低的(Max 账号 → Max 卡),超级卡最后用
+        const cardType = state.byType.reset_card_max > 0 ? 'reset_card_max' : state.byType.reset_card_ultra > 0 ? 'reset_card_ultra' : 'reset_card'
+        state.byType[cardType] -= 1
+        return send(res, 200, { success: true, quota: quota(), resetCards: state.cards, resetCardsByType: { ...state.byType }, cardType })
       }
       if (p === '/api/points/exchange-reset-cards') {
         const n = Number(body.count) || 1

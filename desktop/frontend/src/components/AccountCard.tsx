@@ -1,7 +1,7 @@
 /**
  * 侧栏左下角 Forsion 账号卡(forsion-ui UserProfileCard 规范):
  *  - 已登录:36px 头像(URL,或渐变圆+首字母)+ 昵称 + 会员徽章(TierBadge);
- *    点击弹出账号菜单:头部(→ 设置「Forsion 云端 → 账号」)、AI 额度(点开看今日 / 本周 / 后台额度、用额度重置卡、
+ *    点击弹出账号菜单:头部(→ 设置「Forsion 云端 → 账号」)、AI 额度(点开看今日 / 本周 / 后台额度、用重置卡、
  *    升级会员、去「额度与积分」)、背包、切换账号、退出登录。邀请、网页个人中心在 Extend 画的那几页里。悬停露出「退出登录」。
  *    Android 原生外壳下这张菜单还带「设置」「Forsion Unit 切换」两行(左栏没有底部那一排,用户 2026-10-05 拍板;见 accountMenuRows)。
  *    09-28 曾把额度详情和用卡收进设置页,09-29 用户要回:额度随手看、卡随手用,用完弹用卡动画。
@@ -25,7 +25,7 @@ import { loadAccountRewards, emptyAccountRewards, ACCOUNT_REWARDS_CHANGED, type 
 import { accountChip, publishAccountChip, type AccountChip } from '../services/accountChip'
 import { useApp } from '../stores/appStore'
 import { accountBridgeAvailable, museAvailable } from '../features/runtime'
-import { presentResetCardCeremony } from './ResetCardCeremony'
+import { presentResetCardCeremony, ResetCardHoldings, resetCardErrorKey } from './ResetCardCeremony'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { AccountUnitSection, unitPanelAvailable, unitPanelForcesMenu } from './AccountUnitSection'
 import { AccountWebEntrySection, useWebEntryPanel, webEntrySheetSection } from './AccountWebEntrySection'
@@ -56,10 +56,9 @@ registerMessages({
     en: 'An extra allowance on top of your main quota, used only by Muse and automations on the cloud default background model',
   },
   'sidebar.account.menu.resetOn': { zh: '{date} 重置', en: 'Resets {date}' },
-  'sidebar.account.menu.useCard': { zh: '使用额度重置卡（{n} 张）', en: 'Use a quota reset card ({n} left)' },
+  'sidebar.account.menu.useCard': { zh: '使用重置卡（{n} 张可用）', en: 'Use a reset card ({n} available)' },
   'sidebar.account.menu.useCardConfirm': { zh: '再点一次确认使用', en: 'Click again to confirm' },
-  'sidebar.account.menu.noCard': { zh: '没有可用的额度重置卡', en: 'No quota reset card available' },
-  'sidebar.account.menu.useCardFail': { zh: '额度重置卡使用失败', en: "Couldn't use the quota reset card" },
+  'sidebar.account.menu.useCardFail': { zh: '重置卡使用失败', en: "Couldn't use the reset card" },
   'sidebar.account.menu.upgrade': { zh: '升级会员', en: 'Upgrade membership' },
   'sidebar.account.menu.more': { zh: '会员与用量', en: 'Membership & usage' },
 })
@@ -352,12 +351,14 @@ export const AccountCard: React.FC<{
       ++quotaRequest.current // 在途的额度 GET 作废:它可能比用卡早读到旧张数
       setMenu(null)
       if (r?.status === 200 && r.json?.success) {
-        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards })
+        // 新服务端回包带 resetCardsByType(null = 读不到,清掉旧的分档行,别显示用卡前的张数);旧服务端不带 = 保持没有
+        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards, resetCardsByType: r.json.resetCardsByType })
         setQuota(next)
         publishAccountQuota(next)
-        presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards })
+        presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards, cardType: r.json.cardType })
       } else {
-        onToast?.(r?.json?.error === 'no_reset_card' ? t('sidebar.account.menu.noCard') : String(r?.json?.detail || t('sidebar.account.menu.useCardFail')), true)
+        const errKey = resetCardErrorKey(r?.json)
+        onToast?.(errKey ? t(errKey) : String(r?.json?.detail || t('sidebar.account.menu.useCardFail')), true)
       }
     } catch (e: any) {
       if (gen === accountGen.current) { setMenu(null); onToast?.(String(e?.message || e), true) }
@@ -678,6 +679,8 @@ export const AccountCard: React.FC<{
                 <span>{confirmCard ? t('sidebar.account.menu.useCardConfirm') : t('sidebar.account.menu.useCard', { n: String(cards) })}</span>
               </button>
             )}
+            {/* 持有的卡型(新服务端才有;旧服务端不画这行) */}
+            {quota && <ResetCardHoldings quota={quota} className="ap-row ap-sub-item ap-dim" />}
             {/* 升级入口不依赖额度接口成败 */}
             {webItems.upgrade && (
               <button className="ap-item ap-sub-item" onClick={webItems.upgrade.run}>

@@ -38,7 +38,7 @@ async function main() {
 
   check('显示更紧张的本周额度', (await banner.textContent()).includes('本周 AI 额度即将用尽，仅剩 8%'))
   check('显示升级会员', await banner.getByText('升级会员', { exact: true }).isVisible())
-  check('显示可用重置卡数', await banner.getByText('使用额度重置卡（2）', { exact: true }).isVisible())
+  check('显示可用重置卡数', await banner.getByText('使用重置卡（2）', { exact: true }).isVisible())
   const geometry = await page.locator('.quota-harness-chat').evaluate((root) => {
     const strip = root.querySelector('.t2-thread-quota')
     const lastMessage = [...root.querySelectorAll('[data-quota-message]')].at(-1)
@@ -69,8 +69,8 @@ async function main() {
   await banner.waitFor()
   check('进入 5% 档会重新提醒', (await banner.textContent()).includes('严重不足，仅剩 4%'))
 
-  await banner.getByText('使用额度重置卡（2）', { exact: true }).click()
-  check('使用额度重置卡需要二次确认', await banner.getByText('再次点击确认', { exact: true }).isVisible())
+  await banner.getByText('使用重置卡（2）', { exact: true }).click()
+  check('使用重置卡需要二次确认', await banner.getByText('再次点击确认', { exact: true }).isVisible())
   await banner.getByText('再次点击确认', { exact: true }).click()
   await banner.waitFor({ state: 'detached' })
   check('额度恢复后提示消失', await banner.count() === 0)
@@ -86,7 +86,7 @@ async function main() {
     const u = new URL(base.toString()); u.search = '?points=off'
     await p2.goto(u.toString())
     const b2 = p2.locator('.t2-quota-advisory'); await b2.waitFor()
-    check('两条路都在', await b2.getByText('使用额度重置卡（2）', { exact: true }).isVisible() && await b2.getByText('用积分继续', { exact: true }).isVisible())
+    check('两条路都在', await b2.getByText('使用重置卡（2）', { exact: true }).isVisible() && await b2.getByText('用积分继续', { exact: true }).isVisible())
     await b2.getByText('用积分继续', { exact: true }).click()
     check('用积分继续要再点一次确认', await b2.getByText('确认用积分继续', { exact: true }).isVisible())
     await b2.getByText('确认用积分继续', { exact: true }).click()
@@ -106,6 +106,27 @@ async function main() {
     await p2.goto(u.toString()); await b2.waitFor()
     check('积分也用完了 → 充值积分', (await b2.textContent()).includes('积分也用完了') && await b2.getByText('充值积分', { exact: true }).isVisible())
     await p2.close()
+  }
+
+  // 分档重置卡(?tiers:Max 账号持有 Plus ×1 和 Max ×2,能用的 2 张):耗尽提醒列出卡型,Plus 变灰;用卡后动画写明用掉 Max
+  {
+    const p3 = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1000, height: 448 }, deviceScaleFactor: 2 })
+    const u = new URL(base.toString()); u.search = '?points=off&tiers'
+    await p3.goto(u.toString())
+    const b3 = p3.locator('.t2-quota-advisory'); await b3.waitFor()
+    const rows = await b3.locator('[data-card-type]').evaluateAll((els) => els.map((el) => `${el.dataset.cardType}:${el.dataset.usable || 'ok'}:${el.textContent}`))
+    check('分档卡持有行:Plus ×1(灰)· Max ×2', rows.join('|') === 'reset_card_plus:false:Plus ×1|reset_card_max:ok:Max ×2')
+    check('分档卡:按钮仍用能用的张数,界面无代码名', await b3.getByText('使用重置卡（2）', { exact: true }).isVisible() && !(await b3.textContent()).includes('reset_card'))
+    if (process.env.QUOTA_SHOT_DIR) {
+      fs.mkdirSync(process.env.QUOTA_SHOT_DIR, { recursive: true })
+      await p3.evaluate(() => document.fonts.ready.then(() => undefined))
+      await p3.locator('.quota-harness-chat').screenshot({ path: path.join(process.env.QUOTA_SHOT_DIR, 'tiers-exhausted.png') })
+    }
+    await b3.getByText('使用重置卡（2）', { exact: true }).click()
+    await b3.getByText('再次点击确认', { exact: true }).click()
+    await p3.locator('.reset-ceremony[role="dialog"]').waitFor()
+    check('分档卡:用卡动画写明用掉的是重置卡 Max', (await p3.locator('.reset-ceremony').textContent()).includes('用掉了 1 张重置卡 Max'))
+    await p3.close()
   }
 
   // 预支提示与充值、用卡入口共用消息流末尾的提示。

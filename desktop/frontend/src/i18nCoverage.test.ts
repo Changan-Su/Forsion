@@ -400,6 +400,11 @@ describe('i18n 覆盖', () => {
       'input.thinkingShort.high': '思考档位各档名中文界面也写英文(09-27 用户拍板:与 Codex / 模型厂商的档名一致)',
       'input.thinkingShort.xhigh': '思考档位各档名中文界面也写英文(09-27 用户拍板:与 Codex / 模型厂商的档名一致)',
       'input.thinkingShort.max': '思考档位各档名中文界面也写英文(09-27 用户拍板:与 Codex / 模型厂商的档名一致)',
+      'reset.card.short.reset_card_plus': '会员档名 Plus 是产品专名(分档重置卡 2026-12-18 定名「重置卡 Plus」),中文界面不译',
+      'reset.card.short.reset_card_pro': '会员档名 Pro 是产品专名(同上)',
+      'reset.card.short.reset_card_max': '会员档名 Max 是产品专名(同上)',
+      'reset.card.short.reset_card_ultra': '会员档名 Ultra 是产品专名(同上)',
+      'reset.ceremony.eyebrowCard': '用卡动画的眉题:品牌字标 FORSION + 卡名占位,卡名本身按语言取',
     }
     const bad: string[] = []
     for (const [k, v] of Object.entries(zh)) {

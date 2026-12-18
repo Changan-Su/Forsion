@@ -62,14 +62,58 @@ it('shows the tighter quota period with upgrade and reset actions', async () => 
   await mount()
   expect(host.textContent).toContain('本周 AI 额度即将用尽，仅剩 8%')
   expect(button('升级会员')).toBeTruthy()
-  expect(button('使用额度重置卡（2）')).toBeTruthy()
+  expect(button('使用重置卡（2）')).toBeTruthy()
   await act(async () => button('升级会员').click())
   expect(window.tangu!.openPayCenter).toHaveBeenCalledOnce()
 })
 
+it('old servers without resetCardsByType show no tier row', async () => {
+  await mount()
+  expect(host.querySelector('[data-testid="reset-card-holdings"]')).toBeNull()
+})
+
+it('lists held tier cards, greys the ones the tier cannot use, and names the card spent', async () => {
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({
+    status: 200,
+    json: { dailyLimit: 100, dailyRemaining: 60, weeklyLimit: 100, weeklyRemaining: 8, resetCards: 2, resetCardsByType: { reset_card: 0, reset_card_plus: 1, reset_card_max: 2 } },
+  }) as any
+  window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({
+    status: 200,
+    json: { success: true, quota: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100 }, resetCards: 1, resetCardsByType: { reset_card_plus: 1, reset_card_max: 1 }, cardType: 'reset_card_max' },
+  }) as any
+  await mount()
+  const row = host.querySelector('[data-testid="reset-card-holdings"]')!
+  expect(row.textContent).toBe('Plus ×1 · Max ×2')
+  expect(row.textContent).not.toContain('reset_card')
+  expect(row.querySelector('[data-card-type="reset_card_plus"]')?.getAttribute('data-usable')).toBe('false')
+  expect(row.querySelector('[data-card-type="reset_card_plus"]')?.getAttribute('title')).toContain('当前会员档位用不了')
+  expect(row.querySelector('[data-card-type="reset_card_max"]')?.getAttribute('data-usable')).toBeNull()
+  await act(async () => button('使用重置卡（2）').click())
+  await act(async () => button('再次点击确认').click())
+  await tick()
+  expect(window.tangu!.accountUseResetCard).toHaveBeenCalledWith('both', 'chat-banner') // 不带 cardType,服务端自动挑
+  const dialog = document.body.querySelector('[role="dialog"]')
+  expect(dialog?.textContent).toContain('用掉了 1 张重置卡 Max')
+  expect(dialog?.textContent).toContain('FORSION · 重置卡 Max')
+})
+
+it('explains tier_too_low and quota_not_initialized in plain words', async () => {
+  for (const [error, text] of [['reset_card_tier_too_low', '你手里的重置卡档位低于当前会员，用不了'], ['quota_not_initialized', '先用一次云端 AI 再用卡']]) {
+    onToast.mockReset()
+    window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({ status: 409, json: { error, detail: 'raw detail' } }) as any
+    await mount()
+    await act(async () => button('使用重置卡（2）').click())
+    await act(async () => button('再次点击确认').click())
+    await tick()
+    expect(onToast).toHaveBeenCalledWith(text, true)
+    await act(async () => root.unmount())
+    root = createRoot(host)
+  }
+})
+
 it('requires confirmation, then shows the restored quotas after success', async () => {
   await mount()
-  await act(async () => button('使用额度重置卡（2）').click())
+  await act(async () => button('使用重置卡（2）').click())
   expect(window.tangu!.accountUseResetCard).not.toHaveBeenCalled()
   expect(host.textContent).toContain('再次点击确认')
   await act(async () => button('再次点击确认').click())
@@ -81,7 +125,7 @@ it('requires confirmation, then shows the restored quotas after success', async 
   expect(dialog?.textContent).toContain('60%')
   expect(dialog?.textContent).toContain('8%')
   expect(dialog?.textContent).toContain('100%')
-  expect(dialog?.textContent).toContain('重置卡剩余 1 张')
+  expect(dialog?.textContent).toContain('还能用的重置卡 1 张')
   expect(onToast).not.toHaveBeenCalled()
   await act(async () => document.body.querySelector<HTMLButtonElement>('.reset-ceremony-continue')?.click())
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
@@ -90,7 +134,7 @@ it('requires confirmation, then shows the restored quotas after success', async 
 it('keeps the quota notice and skips the ceremony when consumption fails', async () => {
   window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({ status: 500, json: { detail: '服务暂不可用' } }) as any
   await mount()
-  await act(async () => button('使用额度重置卡（2）').click())
+  await act(async () => button('使用重置卡（2）').click())
   await act(async () => button('再次点击确认').click())
   await tick()
   expect(host.querySelector('.t2-quota-advisory')).not.toBeNull()
@@ -124,7 +168,7 @@ describe('background quota (Muse / automations)', () => {
     const banner = host.querySelector('.t2-quota-advisory')
     expect(banner?.getAttribute('data-bucket')).toBe('background')
     expect(host.textContent).toContain('今日后台额度已用尽，Muse 与自动化已暂停')
-    expect(host.textContent).not.toContain('使用额度重置卡')
+    expect(host.textContent).not.toContain('使用重置卡')
     await act(async () => button('从 AI 额度转入 10%').click())
     expect((window.tangu as any).accountBgConvert).not.toHaveBeenCalled()
     await act(async () => button('再次点击确认').click())
@@ -196,7 +240,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     ;(window.tangu as any).cloudInvoke = cloudInvoke
     await mount()
     expect(host.textContent).toContain('本周 AI 额度已用尽')
-    expect(has('使用额度重置卡（2）')).toBe(true)
+    expect(has('使用重置卡（2）')).toBe(true)
     await act(async () => button('用积分继续').click())
     expect(cloudInvoke).not.toHaveBeenCalled()
     expect(has('确认用积分继续')).toBe(true)
@@ -207,7 +251,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     expect(host.textContent).toContain('积分余额 500') // 回包不含余额,沿用读到的那份
     expect(banner()?.dataset.level).toBe('info')
     expect(has('用积分继续')).toBe(false)
-    expect(has('使用额度重置卡（2）')).toBe(false) // 积分续用的确认是独立的简短通知
+    expect(has('使用重置卡（2）')).toBe(false) // 积分续用的确认是独立的简短通知
   })
 
   it('积分续用每段只提醒一次，扣费、切消息和重挂后不重复，积分用尽后可再次提醒', async () => {
@@ -255,11 +299,11 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await mount()
     host.append(previous, current)
     await mount(true, 'reply-1', 'test-account', true, previous)
-    await act(async () => button('使用额度重置卡（2）').click())
+    await act(async () => button('使用重置卡（2）').click())
     await act(async () => button('再次点击确认').click())
     await mount(true, 'reply-2', 'test-account', true, current)
     await act(async () => finish({ status: 200, json: { success: true, quota: exhausted({ weeklyRemaining: 100 }).json, resetCards: 1 } }))
-    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('重置卡剩余 1 张')
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('还能用的重置卡 1 张')
   })
 
   it('跨到新的周额度周期时可以再次提示，且换号预备期间的额度不会被发布', async () => {
@@ -287,7 +331,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
       }),
     })))
     await tick()
-    expect(has('使用额度重置卡（2）')).toBe(true)
+    expect(has('使用重置卡（2）')).toBe(true)
     expect(host.textContent).not.toContain('已开启「用积分继续」')
     await mount()
     expect(host.textContent).toContain('已开启「用积分继续」')
@@ -316,7 +360,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     window.tangu!.accountQuota = vi.fn().mockResolvedValue(exhausted()) as any
     await mount()
     expect(has('用积分继续')).toBe(false)
-    expect(has('使用额度重置卡（2）')).toBe(true)
+    expect(has('使用重置卡（2）')).toBe(true)
     expect(has('升级会员')).toBe(true)
   })
 
