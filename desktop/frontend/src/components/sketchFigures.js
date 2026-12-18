@@ -326,12 +326,91 @@
     }
   }
 
+  /** <fs-layers>:分层结构图 {title?, caption?, columns:[{label, badge?, layers:[Layer], notes?:string[]}]}(1–6 栏)。
+   *  Layer = {row:[{label, tone?}]}(并排 2–5 个)或 {label, detail?, tone?, items?:(string|{label, tone?})[]}(≤ 6)。
+   *  层次只靠底色台阶(栏 → 框 → strong),不描边;tone 只认 strong / warn,其它值不落 data-tone。纯静态,宽度变了重排栏数。 */
+  const LY_MIN_COL = 260, LY_GAP = 12, LY_MAX_CHARS = 4096
+  const LY_TONES = ['strong', 'warn']
+  const lyTone = (el, tone) => { if (LY_TONES.includes(tone)) el.dataset.tone = tone; return el }
+  const isStr = (v) => typeof v === 'string'
+  const optStr = (v) => v === undefined || typeof v === 'string'
+  const lyLayerOk = (L) => {
+    if (!L || typeof L !== 'object') return false
+    if (L.row !== undefined) return Array.isArray(L.row) && L.row.length >= 2 && L.row.length <= 5 && L.row.every((b) => b && isStr(b.label))
+    return isStr(L.label) && optStr(L.detail) &&
+      (L.items === undefined || (Array.isArray(L.items) && L.items.length <= 6 && L.items.every((x) => isStr(x) || (x && isStr(x.label)))))
+  }
+  function lyStack(layers) {
+    const stack = node('div', 'fs-ly-stack')
+    layers.forEach((L, i) => {
+      if (i > 0) { // 上一层每个框各连一条线下来
+        const prev = layers[i - 1], k = prev.row ? prev.row.length : 1, link = node('div', 'fs-ly-link')
+        link.setAttribute('aria-hidden', 'true')
+        for (let j = 0; j < k; j++) { const line = node('i'); line.style.left = `${((j + 0.5) / k) * 100}%`; link.append(line) }
+        stack.append(link)
+      }
+      if (L.row) {
+        const row = node('div', 'fs-ly-row'); row.style.setProperty('--fs-ly-k', L.row.length)
+        for (const b of L.row) { const box = lyTone(node('div', 'fs-ly-box'), b.tone); box.append(node('span', 'fs-ly-label', b.label)); row.append(box) }
+        stack.append(row)
+      } else {
+        const box = lyTone(node('div', 'fs-ly-box'), L.tone)
+        box.append(node('span', 'fs-ly-label', L.label))
+        if (Array.isArray(L.items) && L.items.length) {
+          const items = node('div', 'fs-ly-items')
+          for (const x of L.items) items.append(lyTone(node('span', 'fs-ly-item', isStr(x) ? x : x.label), isStr(x) ? undefined : x.tone))
+          box.append(items)
+        }
+        if (isStr(L.detail) && L.detail) box.append(node('span', 'fs-ly-detail', L.detail))
+        stack.append(box)
+      }
+    })
+    return stack
+  }
+  class Layers extends Figure {
+    /** 校验与排版是纯函数,单测和 live 台架在 vm 里取出来用。上限按 JSON.stringify 的字符数计。 */
+    static valid(d) {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) return false
+      let size; try { size = JSON.stringify(d).length } catch { return false }
+      if (size > LY_MAX_CHARS || !optStr(d.title) || !optStr(d.caption)) return false
+      const cols = d.columns
+      return Array.isArray(cols) && cols.length >= 1 && cols.length <= 6 && cols.every((c) => c && isStr(c.label) && optStr(c.badge) &&
+        Array.isArray(c.layers) && c.layers.length >= 1 && c.layers.length <= 6 && c.layers.every(lyLayerOk) &&
+        (c.notes === undefined || (Array.isArray(c.notes) && c.notes.length <= 4 && c.notes.every(isStr))))
+    }
+    /** 栏最小 260、间距 12;放不下就按行均分(4 栏 2×2,5 栏 2+2+1),内容宽 < 532 单栏。 */
+    static colsFor(width, count) {
+      const max = Math.max(1, Math.floor((width + LY_GAP) / (LY_MIN_COL + LY_GAP)))
+      const rows = Math.ceil(count / Math.min(max, count))
+      return Math.ceil(count / rows)
+    }
+    render() {
+      const d = this.figureData
+      if (!Layers.valid(d)) { this.error(); return }
+      this.replaceChildren()
+      const root = node('figure', 'fs-ly')
+      heading(root, d)
+      const grid = node('div', 'fs-ly-cols')
+      grid.style.setProperty('--fs-ly-n', Layers.colsFor(this.clientWidth || 660, d.columns.length))
+      for (const c of d.columns) {
+        const col = node('section', 'fs-ly-col'), head = node('div', 'fs-ly-head')
+        head.append(node('span', '', c.label))
+        if (c.badge) head.append(node('span', 'fs-ly-badge', c.badge))
+        col.append(head, lyStack(c.layers))
+        if (Array.isArray(c.notes) && c.notes.length) { const ul = node('ul', 'fs-ly-notes'); for (const n of c.notes) ul.append(node('li', '', n)); col.append(ul) }
+        grid.append(col)
+      }
+      root.append(grid); caption(root, d); this.append(root)
+    }
+  }
+
   function register() {
     if (!customElements.get('fs-chart')) customElements.define('fs-chart', Chart)
     if (!customElements.get('fs-flow')) customElements.define('fs-flow', Flow)
     if (!customElements.get('fs-compare')) customElements.define('fs-compare', Compare)
     if (!customElements.get('fs-choice')) customElements.define('fs-choice', Choice)
     if (!customElements.get('fs-checklist')) customElements.define('fs-checklist', Checklist)
+    if (!customElements.get('fs-layers')) customElements.define('fs-layers', Layers)
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', register)
   else register()

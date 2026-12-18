@@ -3,13 +3,13 @@
  * 在手机上翻到桌面 / 网页画的卡时,给出卡里能读的文字,而不只是一句「不可用」。
  *
  * 安全边界:DOMParser 产出的是惰性文档 —— 不执行脚本、不加载图片 / 样式 / 子框架,也不挂进页面。这里只读 textContent 与
- * 内置部件(fs-chart / fs-flow / fs-compare / fs-choice / fs-checklist)的 JSON 数据,结果当纯文本渲染,绝不回写 innerHTML。
+ * 内置部件(fs-chart / fs-flow / fs-compare / fs-choice / fs-checklist / fs-layers)的 JSON 数据,结果当纯文本渲染,绝不回写 innerHTML。
  * 控件(按钮、输入框、下拉)的文字是界面而不是内容,不收。
  */
 
 const DROP = 'script,style,template,noscript,button,select,input,textarea,iframe,object,embed,canvas'
 const BLOCK = new Set(['ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'LABEL', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'SUMMARY', 'TABLE', 'TR', 'UL'])
-const FIGURE_TAGS = ['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist']
+const FIGURE_TAGS = ['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist', 'fs-layers']
 const MAX_ITEMS = 50
 
 const str = (v: unknown): string => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim()
@@ -37,6 +37,22 @@ function figureLines(data: Record<string, unknown>): string[] {
         if (branch) out.push(`↳ ${branch}`)
       }
     }
+  }
+  // 分层结构图(fs-layers):每栏一行「• 栏名（badge）」,下面逐层 ↳(并排的框用 / 连,框里的小条跟在后面),栏底说明逐行
+  if (Array.isArray(data.columns)) for (const c of data.columns.slice(0, MAX_ITEMS)) {
+    if (!c || typeof c !== 'object') continue
+    const col = c as Record<string, unknown>
+    const head = str(col.label) + (str(col.badge) ? `（${str(col.badge)}）` : '')
+    if (head) out.push(`• ${head}`)
+    if (Array.isArray(col.layers)) for (const l of col.layers.slice(0, MAX_ITEMS)) {
+      if (!l || typeof l !== 'object') continue
+      const layer = l as Record<string, unknown>
+      const label = (v: unknown) => v && typeof v === 'object' ? str((v as Record<string, unknown>).label) : str(v)
+      const line = Array.isArray(layer.row) ? layer.row.slice(0, MAX_ITEMS).map(label).filter(Boolean).join(' / ')
+        : [str(layer.label), str(layer.detail), ...(Array.isArray(layer.items) ? layer.items.slice(0, MAX_ITEMS).map(label) : [])].filter(Boolean).join(' — ')
+      if (line) out.push(`↳ ${line}`)
+    }
+    if (Array.isArray(col.notes)) for (const n of col.notes.slice(0, MAX_ITEMS)) if (str(n)) out.push(str(n))
   }
   if (str(data.caption)) out.push(str(data.caption))
   return out

@@ -28,6 +28,24 @@ describe('sketchReadableText', () => {
     ])
   })
 
+  it('reads a layered diagram column by column: layers under each column, notes at the bottom', () => {
+    const data = {
+      title: 'Two ways to extend',
+      columns: [
+        { label: 'B Extension packs', badge: 'Pick', layers: [{ row: [{ label: 'Ext 1' }, { label: 'Ext 2', tone: 'strong' }] }, { label: 'Hook table', detail: 'Merged at use' }, { label: 'Original plugin', tone: 'strong' }], notes: ['One mismatch stops one pack'] },
+        { label: 'A Fork', layers: [{ label: 'Copied files', items: ['Change 1', { label: 'Change 2', tone: 'warn' }], detail: 'Mixed with upstream' }] },
+      ],
+      caption: 'Pick B',
+    }
+    const text = sketchReadableText(`<fs-layers><script type="application/json">${JSON.stringify(data)}</script></fs-layers>`)
+    expect(text.split('\n')).toEqual([
+      'Two ways to extend',
+      '• B Extension packs（Pick）', '↳ Ext 1 / Ext 2', '↳ Hook table — Merged at use', '↳ Original plugin', 'One mismatch stops one pack',
+      '• A Fork', '↳ Copied files — Mixed with upstream — Change 1 — Change 2',
+      'Pick B',
+    ])
+  })
+
   it('leaves out scripts, styles and controls, and runs nothing', () => {
     ;(globalThis as any).__sketchRan = false
     const text = sketchReadableText('<style>p{color:red}</style><p>Result: 42</p><button>Reset</button><label>Rate <input type="range" value="3"></label><select><option>One</option></select><script>globalThis.__sketchRan = true; document.title = "x"</script><img src="https://example.com/x.png" onerror="globalThis.__sketchRan = true">')

@@ -126,7 +126,7 @@ Decide the one question the card answers, then choose one visual grammar:
 - change over time -> a line/area or milestone timeline with an honest scale and labelled extrema
 - part to whole -> a 100-unit field or one stacked strip; show the denominator
 - flow/process -> a left-to-right path with numbered stages and restrained connectors
-- hierarchy/architecture -> aligned layers or a tree; make direction and boundaries unambiguous
+- hierarchy/architecture -> \`fs-layers\`; loops or arbitrary links -> \`fs-flow\` branches or inline SVG
 - choice/decision -> a matrix with explicit criteria and one clearly explained emphasis
 
 Choose the smallest useful composition. A chart needs a concise title, units, readable labels and
@@ -138,7 +138,8 @@ rows. Use one accent for one measure, neutral guides and meaningful labels. Neve
 Compose from the built-in parts so every card looks like one family: \`fs-chart\` (bar or line),
 \`fs-flow\` (process), \`fs-compare\` (options side by side, each with an optional follow-up button),
 \`fs-choice\` (a question with answer buttons or checkboxes that send the pick as the user's next
-message) and \`fs-checklist\` (tickable list, ticks persist on this device). Each takes one JSON
+message), \`fs-checklist\` (tickable list, ticks persist on this device) and \`fs-layers\` (layered
+structure: columns of stacked boxes). Each takes one JSON
 script; load the bundled \`visualize\` skill for the schemas. Prefer them over hand-built markup,
 and never add inline \`style\` attributes, custom colors or your own button/checkbox styling: the host
 owns typography, spacing, theme and responsive layout. Use inline SVG for geometry, paths or vectors that change with an input,
@@ -315,13 +316,14 @@ const SKETCH_DEFINITION: Tool = {
     name: HTML_CARD_TOOL,
     // E1 三段式(§五):何时用 → 策略 → 何时别用。构图/视觉语法**不重复**在这里 ——
     // 它们是 SKETCH_SECTION 的正文,而段与工具同门禁(sketchEnabledFor),工具在场 ⟺ 段在场。
-    // ponytail: 上限≈1.6KB(10-09 二轮加 PARTS / copy 后靠删 fs-eyebrow / fs-chip / fs-panel / 折叠那句抵回来)。`--fs-*` 变量表与
+    // ponytail: 上限≈1.6KB(10-09 二轮加 PARTS / copy 后靠删 fs-eyebrow / fs-chip / fs-panel / 折叠那句抵回来;
+    //           12-18 加 fs-layers / --fs-signal 靠压短开头、SIZE、INTERACTION 三句抵回来,1687→1690 字符)。`--fs-*` 变量表与
     //           `fs-*` 类名表留全(§六 P08:SKETCH_SECTION 里没有这两张表,SKETCH_SECTION 反过来让模型「从工具描述取 .fs-* 类」)。
     //           报了 intelligent-ui-libs.v1 的客户端那份再多 ~420 字符(随包库那句,见下方 WITH_LIBS),知情超过,只发给能用库的客户端。
     description:
       'Draw a visual card inline in the chat from self-contained HTML: charts, diagrams, comparisons, ' +
-      'timelines, layouts, small interactive widgets. The "Visual cards" section of your instructions ' +
-      'covers when to draw and how to compose.\n' +
+      'timelines, layouts, small interactive widgets. Your "Visual cards" instructions cover when to ' +
+      'draw and how to compose.\n' +
       'SANDBOX: JavaScript runs, but there is NO network, host API or navigation. Inline all CSS/JS, ' +
       'embed images as data: URIs, no external scripts/styles/fonts or charting libraries (draw with ' +
       'inline SVG or divs), no eval/new Function. Links do nothing; <form> fires submit for your script ' +
@@ -329,15 +331,16 @@ const SKETCH_DEFINITION: Tool = {
       'THEME: use the injected CSS variables, never hardcode colors — they track the live theme: ' +
       '--fs-bg (transparent card canvas), --fs-surface, --fs-text, --fs-muted, --fs-faint, --fs-border, ' +
       '--fs-rule (hairline for gridlines/axes), --fs-accent, --fs-accent-soft, --fs-green, --fs-danger, ' +
-      '--fs-radius, --fs-font, --fs-mono, and the series ramp --fs-s1..--fs-s5 (s1 = accent for the focus ' +
+      '--fs-radius, --fs-font, --fs-mono, --fs-signal (recommended-pick marker), and the series ramp ' +
+      '--fs-s1..--fs-s5 (s1 = accent for the focus ' +
       'value; s2..s5 fade for context). body inherits background/color/font.\n' +
-      'PARTS: fs-chart, fs-flow, fs-compare, fs-choice, fs-checklist (JSON-driven, see the visualize ' +
+      'PARTS: fs-chart, fs-flow, fs-compare, fs-choice, fs-checklist, fs-layers (JSON-driven, see the visualize ' +
       'skill); classes fs-header, fs-title, fs-subtitle, fs-plot, fs-source, fs-stat-grid, fs-stat, fs-value, ' +
       'fs-label, fs-row, fs-grid, fs-actions, fs-callout, fs-bar-track; no inline style attributes.\n' +
       'SIZE: ~700px wide, auto height. It streams in while you write (markup first, scripts last). ' +
-      'Each call appends a NEW card; the result is only a confirmation, the user sees the card.\n' +
-      'INTERACTION: click handlers may call window.forsionIntelligentUi.ask(text) (sends that follow-up as ' +
-      'the user\'s next message) or .copy(text).\n' +
+      'Each call appends a NEW card; the user sees it, the result only confirms.\n' +
+      'INTERACTION: click handlers may call window.forsionIntelligentUi.ask(text) (sent as the user\'s ' +
+      'next message) or .copy(text).\n' +
       'Not for source code, files, or one-number answers — those stay in prose.',
     parameters: {
       type: 'object',
