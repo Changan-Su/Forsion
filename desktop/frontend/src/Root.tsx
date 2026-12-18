@@ -38,6 +38,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { installFileDropGuard } from './fileDropGuard'
 import { syncDevCommands } from './devCommands'
 import { openAgentProfile, openHumanProfile } from './views/agentProfileNav'
+import { adoptDraftHandoff } from './views/agentProfileDrafts'
+import { openSolo } from './sessionNav'
 import { listSkills } from './services/backendService'
 import { FloatingPanelFrame } from './components/FloatingPanelFrame'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
@@ -102,7 +104,9 @@ export function Root() {
       window.dispatchEvent(new Event('forsion:skills-changed'))
     }
     if (action === 'open-agents') openAgentProfile(useApp.getState().defaultAgentSlug || '')
-    if (action === 'open-agent' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openAgentProfile(payload)
+    if (action === 'open-agent' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) { adoptDraftHandoff(payload); openAgentProfile(payload) }
+    // Agent 资料浮动面板里点「发消息」:私聊在主窗开
+    if (action === 'open-agent-solo' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openSolo('agent', payload)
     // 设置 › 记忆 的三行「管理」(浮窗里点的,工作台在主窗)
     if (action === 'open-me') openHumanProfile({ at: Date.now(), section: 'portrait' })
     if (action === 'open-agent-memory') openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')

@@ -212,8 +212,8 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 .agent-profile-panel-title:has(> button) { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .agent-profile-panel > .agent-profile { flex: 1; height: auto; }
 /* 资料卡「资料」开的 Floating Panel:紧凑头部右上角的 ↗ 换成带字的「在 Agents 中打开」 */
-.agent-peek-full { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; align-self: flex-start; white-space: nowrap; }
-.agent-peek > .agent-profile-muted { padding: 12px 16px; }
+.agent-peek-full { flex-shrink: 0; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.agent-peek .agents-character > .agent-profile-muted { padding: 12px 16px; }
 .agent-profile.compact { padding: 0 16px; }
 .compact .agent-character-hero { gap: 12px; padding: 16px 0; align-items: center; }
 .compact .agent-portrait { width: 48px; height: 54px; border-radius: var(--radius-md, 12px); }

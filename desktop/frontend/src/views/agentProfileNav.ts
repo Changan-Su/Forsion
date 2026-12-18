@@ -80,14 +80,14 @@ export function openAgentProfile(slug: string, section?: 'evolution' | 'memory' 
   openProfile({ agentSlug: slug, creating: false, me: false, ...(section ? { section, sectionAt: Date.now() } : {}) })
 }
 
-/** 资料卡「资料」:开一扇 Floating Panel 看这个 Agent 的紧凑资料,主窗的 Space 和当前标签不动(桌面 = 独立窗口,
+/** 资料卡「资料」:开一扇 Floating Panel 看这个 Agent 的完整资料(同 Agents 页主区),主窗的 Space 和当前标签不动(桌面 = 独立窗口,
  *  网页 = 页内浮层)。按类型字符串开,不 import AgentProfileView(理由同上)。key 固定:点另一个 Agent 时同一扇面板换内容。
  *  form 'main' 必须显式给:workspaceOpen 缺省是 mini。手机没有 Floating Panel、委托管理员只有独立的 Agents Space,照旧跳整页。 */
 export function peekAgentProfile(slug: string, name?: string): void {
   if ((window.tangu as { mobile?: boolean } | undefined)?.mobile || isDelegatedAdmin()) { openAgentProfile(slug); return }
   void hostWorkspaceOpen({ type: AGENT_PEEK_VIEW, params: { agentSlug: slug } }, {
     layer: { float: 'desktop' }, form: 'main', key: 'current', title: name || slug,
-    size: { width: 520, height: 700, minWidth: 420, minHeight: 480 },
+    size: { width: 860, height: 760, minWidth: 560, minHeight: 520 },
   }).then((r) => { if (!r.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
 }
 
