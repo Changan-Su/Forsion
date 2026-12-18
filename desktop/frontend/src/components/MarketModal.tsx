@@ -1230,6 +1230,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           <span className="mk-list-kind">{kindLabel[c.type]}</span>
           {!!requirementText(c.collected, t) && <span className="mk-tier" data-market-tier={c.id} title={requirementText(c.collected, t)}>{requirementText(c.collected, t)}</span>}
           {compact && tab === 'skill' && <PublisherChip label={publisher(c)} id={c.id} />}
+          {compact && !isSourceCardId(c.id) && <ReviewChip unreviewed={storeUnreviewed(c)} id={c.id} />}
           {!compact && isInstalled(c) && <span className="mk-installed-badge"><Check size={11} />{t('market.installed')}</span>}
           {gone(c) && <span className="mk-waiting-badge" data-market-upstream-deleted={c.id} title={t('market.upstreamDeletedHint')}>{t('market.upstreamDeleted')}</span>}
           {!gone(c) && delisted(c) && isInstalled(c) && <span className="mk-waiting-badge" data-market-delisted={c.id} title={t('market.delistedHint')}>{t('market.delisted')}</span>}
