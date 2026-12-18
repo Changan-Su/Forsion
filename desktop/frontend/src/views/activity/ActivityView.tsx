@@ -1,7 +1,7 @@
 import { Suspense, useId, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BookOpen, Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, X } from 'lucide-react'
-import { activeMainPanel, closePreview, OverlayAt, setActiveSpace, useWorkspace, type ViewProps } from '@lcl/engine'
+import { activeMainPanel, closePreview, openPanel, OverlayAt, setActiveSpace, useWorkspace, type Droplet, type ViewProps } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { clearMailboxes, refreshMailboxes, useMailboxes } from '../../stores/agentMail'
 import { useAgentLetters } from './AgentMail'
@@ -81,7 +81,7 @@ async function openRequest(id: string) {
   return ref.kind === 'unit' ? openRemoteSession(ref.unitId, id) : openSessionFromApproval(id)
 }
 
-function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: string) => void; compact?: boolean; close?: () => void; onSelect?: () => void }) {
+function ActivityList({ compact, close, dismiss, onSelect, onReply }: { onReply?: (id: string) => void; compact?: boolean; close?: () => void; /** 标题栏 × = 倒放缩回;缺省同 close */ dismiss?: () => void; onSelect?: () => void }) {
   const { t } = useI18n()
   const filterState = useActivity(s => s.filter)
   const search = useActivity(s => s.query)
@@ -205,7 +205,7 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
     <header><strong>{t('activity.title')}</strong>
       <RecipientPicker uid={uid} change={next => compact ? setLocalRecipient(next) : selectFeed(next, null)}/>
       {compact && <><button title={t('activity.open')} onClick={() => void expand()}><Maximize2 size={15}/></button>
-        <button title={t('activity.close')} onClick={close}><X size={15}/></button></>}
+        <button title={t('activity.close')} onClick={dismiss ?? close}><X size={15}/></button></>}
     </header>
     {uid && <small className="act-observe">{t('activity.observe')}</small>}
     {uid && feed.box && <div className="act-filters">
@@ -257,7 +257,26 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const {count:n, dot} = activityBadge(count + (humanUnread ? 1 : 0), waits, statuses, dm)
   const name = t('activity.title')
   const desc = t(n ? 'ribbon.spaceWaiting' : dot ? 'ribbon.spaceDot' : 'activity.title', { name, n })
+  // 浮层从铃铛里流出来(openPanel 跟动效主题:液滴 / 拉伸 / 淡入微缩,同左下角账号面板)。
+  // 点空白 / Esc / 再点铃铛 = 倒放缩回;展开成整页、切账号等马上有别的事的,直接撤(drop 在 layout effect 里清场)。
+  const popRef = useRef<HTMLDivElement | null>(null)
+  const drop = useRef<Droplet | null>(null)
+  const dropClosing = useRef(false)
   const close = () => { setMini(null); setAnchor(null); ref.current?.focus() }
+  const dismiss = () => {
+    const d = drop.current
+    if (!d) { close(); return }
+    if (dropClosing.current) return
+    dropClosing.current = true
+    void d.retract().then(() => { if (drop.current === d) close() })
+  }
+  const open = !!anchor
+  useLayoutEffect(() => {
+    const el = popRef.current
+    if (!open || !el) { drop.current?.cancel(); drop.current = null; dropClosing.current = false; return }
+    if (!drop.current && ref.current) drop.current = openPanel(ref.current, el)
+  }, [open])
+  useEffect(() => () => { drop.current?.cancel() }, [])
   useEffect(() => {
     const reset = () => {
       resetFeed()
@@ -283,19 +302,19 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
       if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
       e.preventDefault(); e.stopPropagation()
       if (mini) setMini(null)
-      else close()
+      else dismiss()
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [anchor, mini])
   return <>
     <button ref={ref} className={'rb-btn rb-space'+(anchor?' on':'')} data-activity="" aria-expanded={!!anchor} data-rb-tip={expanded ? undefined : desc} aria-label={desc}
-      onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}>
+      onClick={e => { if (anchor) dismiss(); else setAnchor(e.currentTarget.getBoundingClientRect()) }}>
       <Bell size={18}/><span className="rb-label">{name}</span>
       {!!n ? <span className="rb-badge">{n}</span> : dot && <span className="rb-badge rb-dot"/>}
     </button>
-    {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) close() }}>
-      <OverlayAt className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
+    {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }}>
+      <OverlayAt innerRef={el => { popRef.current = el }} className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
         {mini ? <ActivityChat key={mini} id={mini} back={() => setMini(null)} expand={() => {
           const state = useActivity.getState()
           useActivity.setState({ reply: mini, recipient: null, discussion: null, mail: null, filter: 'all', query: '', listScroll: 0 })
@@ -303,7 +322,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
             if (ok) close()
             else if (useActivity.getState().reply === mini) useActivity.setState(state)
           })
-        }}/> : <ActivityList compact close={close} onReply={setMini}/>}
+        }}/> : <ActivityList compact close={close} dismiss={dismiss} onReply={setMini}/>}
       </OverlayAt>
     </div>,document.body)}
   </>
