@@ -84,6 +84,10 @@ function packagedApp(temp, profile, appData) {
   // 打包版 Electron 不认 -r 预加载:主进程最前面改 home / appData(同 core-tangu-hotupdate.drill.cjs)
   const mainFile = path.resolve(appDir, appPackage.main)
   fs.writeFileSync(mainFile, `import { app as __assetsApp } from 'electron';\n__assetsApp.setPath('home', ${JSON.stringify(profile)});\n__assetsApp.setPath('appData', ${JSON.stringify(appData)});\n` + fs.readFileSync(mainFile, 'utf8'))
+  // 已装版是 Developer ID 签名 + hardened runtime:换了 Resources 封条就破了,系统在 exec 时把它卡在 dyld 之前再杀掉
+  // (12-18 实测:_dyld_start 停 90 秒后 Process failed to launch)。副本去掉来源标记、整包改成 ad-hoc 签名(同 afterPack 的本地包)。
+  execFileSync('xattr', ['-cr', copy])
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', copy], { stdio: 'ignore' })
   return { exe: path.join(copy, 'Contents', 'MacOS', path.basename(src)), source: sourceApp }
 }
 
@@ -118,7 +122,8 @@ globalThis.__assetFixture.eager = import(u('dist/chunk.js')).then((m) => m.secre
 function chunkSource() {
   const pad = 'x'.repeat(1024)
   const lines = []
-  for (let n = 0; lines.length * 1040 < CHUNK_MIN + 4096; n++) lines.push(`  ${JSON.stringify(pad + n)},`)
+  let bytes = 0
+  for (let n = 0; bytes < CHUNK_MIN + 4096; n++) { const line = `  ${JSON.stringify(pad + n)},`; lines.push(line); bytes += line.length + 1 }
   return `const table = [\n${lines.join('\n')}\n]\nexport function secret() { return ${JSON.stringify(SECRET)} + ':' + table.length }\n`
 }
 
@@ -203,10 +208,10 @@ async function main() {
   const report = { exe, source, secret: SECRET, runs: {} }
 
   /** 起一次应用,等到主界面稳定 + 夹具 main.js 跑过 + 再静置 3 秒;返回 { app, win, startup }。 */
-  async function boot(label, { offline = false } = {}) {
-    const atimes = resetAtimes(fixtureDir)
+  async function boot(label, { offline = false, fixture = true } = {}) {
+    const atimes = fixture ? resetAtimes(fixtureDir) : () => []
     const traceStart = readTrace(trace).length
-    const app = await electron.launch({ executablePath: exe, args, env, timeout: 90_000 })
+    const app = await electron.launch({ executablePath: exe, args, env, timeout: 240_000 })
     let log = ''
     app.process().stdout?.on('data', (d) => { log += d })
     app.process().stderr?.on('data', (d) => { log += d })
@@ -217,7 +222,14 @@ async function main() {
     const errors = []
     win.on('pageerror', (e) => errors.push(String(e)))
     const shell = await skipOnboarding(win, 30_000)
-    const loaded = await win.waitForFunction(() => globalThis.__assetFixture?.loaded === true, null, { timeout: 60_000 }).then(() => true, () => false)
+    const loaded = fixture ? await win.waitForFunction(() => globalThis.__assetFixture?.loaded === true, null, { timeout: 60_000 }).then(() => true, () => false) : false
+    if (offline) {
+      // 断网:窗口自己的 session 也拨(主窗不一定用 defaultSession),再在页面上用 CDP 拨一次;下面另用外网 fetch 证明确实断了
+      await app.evaluate(async ({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.session.enableNetworkEmulation({ offline: true }) })
+      const cdp = await win.context().newCDPSession(win)
+      await cdp.send('Network.enable')
+      await cdp.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+    }
     await new Promise((r) => setTimeout(r, 3000))
     const lines = readTrace(trace).slice(traceStart)
     const requests = lines.filter((l) => !l.kind && l.id === FIXTURE_ID)
@@ -238,6 +250,8 @@ async function main() {
     return a && b
   }
 
+  async function close(run) { await run.app.close().catch(() => {}) }
+
   async function openAndAssert(stage, run) {
     const before = readTrace(trace).length
     const r = await run.win.evaluate(() => globalThis.__assetFixture.open().catch((e) => ({ error: String(e && e.stack || e) })))
@@ -255,14 +269,37 @@ async function main() {
     return { ...r, hits }
   }
 
-  const close = async (run) => { await run.app.close().catch(() => {}) }
   try {
+    // ── 预热:这份临时配置第一次开机(播种随包插件、首启迁移……)不装夹具,跑完关掉 ──
+    // 12-18 实测:配置第一次开机那一轮,夹具包里每个文件(含没人请求的 wasm / 字体)的 atime 都变了,第二次开机就没有;
+    // 「冷启动」量的是插件已装好之后再开 App 的那一次,首启的一次性动作另算(下面 firstBoot 单独记一份供对照)。
+    const warm = await boot('warmup', { fixture: false })
+    check('预热', '配置首启到主界面', warm.startup.shell)
+    await close(warm)
     // ── ①② 常规冷启动 ──
     writeFixture(fixtureDir, lazyMain, privateKey)
+    {
+      // 启动前的静置对照:不开 App,3 秒内夹具文件也不该被谁读(排除系统扫描新文件)
+      const idle = resetAtimes(fixtureDir)
+      await new Promise((r) => setTimeout(r, 3000))
+      check('静置对照', '不开 App 时夹具文件无人读', idle().length === 0, JSON.stringify(idle()))
+    }
     const sizes = { main: fs.statSync(path.join(fixtureDir, 'main.js')).size, chunk: fs.statSync(path.join(fixtureDir, 'dist/chunk.js')).size, wasm: WASM.length, font: fs.statSync(path.join(fixtureDir, 'fonts/fixture.woff2')).size }
     report.sizes = sizes
     check('夹具', `分块 ≥2 MB`, sizes.chunk >= CHUNK_MIN, `${sizes.chunk} B`)
-    let run = await boot('cold')
+    // 插件装好后第一次开机:插件版本留档(marketPluginUpdates.ts keepLocalVersions:手动放进来的插件每个新版本拷一份,
+    // 以便日后撤销替换)会把整包读一遍 —— 宿主原有的一次性动作,与资产协议无关。这一轮只记数字、核协议零请求、核留档确有其事。
+    let run = await boot('first-sight')
+    {
+      const s = run.startup
+      const kept = (() => { try { return fs.readdirSync(path.join(forsionHome, '.plugin-versions'), { recursive: true }).filter((f) => String(f).endsWith(path.join(FIXTURE_ID, '1.0.0', 'dist', 'chunk.js'))) } catch { return [] } })()
+      check('首次见到', '协议处理器对夹具零次请求', s.requests.length === 0, JSON.stringify(s.requests))
+      check('首次见到', '整包被读的那次是版本留档(.plugin-versions 里有这一版的副本)', !s.touched.some((f) => f.rel === 'dist/chunk.js') || kept.length > 0, `kept=${JSON.stringify(kept)}`)
+      report.runs.firstSight = { startup: s, kept }
+      console.log(`  首次见到这一版时主进程读的文件(atime):${s.touched.map((f) => `${f.rel}=${f.size}B`).join(', ')};合计 ${s.bytesRead} B`)
+    }
+    await close(run)
+    run = await boot('cold')
     assertStartup('①冷启动', run.startup)
     report.runs.cold = { startup: run.startup }
     console.log(`  冷启动主进程为夹具读的文件(atime):${run.startup.touched.map((f) => `${f.rel}=${f.size}B`).join(', ')};合计 ${run.startup.bytesRead} B;main.js ${sizes.main} B`)
