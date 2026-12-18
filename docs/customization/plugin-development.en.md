@@ -696,7 +696,7 @@ In `setup(ctx)`, `ctx.host` refers to Forsion. An add-on’s `ctx.base` refers t
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`, `runCommand`, template and new note processors | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`, `onVaultEvent`, `subscribePage`, `subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets and account | `ctx.base.data.read()`, `ctx.base.storage` |
+| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets, package assets (`assets`) and account | `ctx.base.data.read()`, `ctx.base.storage` |
 | `ctx.host.ui` | `registerView`, `mountChatBox`, `widgets` | `ctx.base.view(id)`, `ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`, `spaceContextMenu`, `registerFileCreator` | `ctx.base.menu(match).add` |
 

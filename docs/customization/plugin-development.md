@@ -685,7 +685,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`、`runCommand`、模板与新笔记处理器 | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`、`onVaultEvent`、`subscribePage`、`subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
+| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥、包内资产（`assets`）与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
 | `ctx.host.ui` | `registerView`、`mountChatBox`、`widgets` | `ctx.base.view(id)`、`ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`、`spaceContextMenu`、`registerFileCreator` | `ctx.base.menu(match).add` |
 
