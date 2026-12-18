@@ -1332,7 +1332,7 @@ export function ChatCanvas({ rootId, activeId, dir, onDir, onChat, exiting, onEx
                     ) : kidHead ? (
                       <div className="t2cv-qlabel t2cv-kidlabel" data-testid="cv-kid-label">
                         <span className="t2cv-kidtag"><MessageSquare size={12} /><b>{t('chatcanvas.kid')}</b><span className="t2cv-kidtitle">{sessions.find((x) => x.id === c.sid)?.title || ''}</span>
-                          {kidSt && kidSt !== 'done' && <span className="t2cv-kidst" data-st={kidSt}>{t(kidSt === 'run' ? 'childs.st.run' : 'childs.st.wait')}<StatusMark status={kidSt} /></span>}
+                          {kidSt && kidSt !== 'done' && <span className="t2cv-kidst" data-st={kidSt}>{t(kidSt === 'run' ? 'childs.st.run' : 'childs.st.wait')}<StatusMark status={kidSt} inline /></span>}
                           {(kidSt === 'done' || !kidSt) && <span className="t2cv-kidst" data-st="done">{t('childs.st.done')}</span>}
                         </span>
                         <span className="t2cv-kidbrief">{t('chatcanvas.kid.brief')}</span>

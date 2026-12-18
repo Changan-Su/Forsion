@@ -45,7 +45,8 @@
     setData(data) { this.figureData = data; if (this.isConnected) this.render() }
     error() {
       // No guessed labels or fabricated zeroes when the input is invalid.
-      const error = node('p', 'fs-caption', this.figureData?.emptyLabel || '—')
+      const label = this.figureData?.emptyLabel // 只认非空字符串:别的值(对象、没有 toString 的东西)连占位都会转换失败
+      const error = node('p', 'fs-caption', typeof label === 'string' && label.trim() ? label : '—')
       error.setAttribute('role', 'alert')
       this.replaceChildren(error)
     }
@@ -326,12 +327,121 @@
     }
   }
 
+  /** <fs-layers>:分层结构图 {title?, caption?, columns:[{label, badge?, layers:[Layer], notes?:string[]}]}(1–6 栏)。
+   *  Layer = {row:[{label, tone?}]}(并排 2–5 个)或 {label, detail?, tone?, items?:(string|{label, tone?})[]}(≤ 6)。
+   *  层次只靠底色台阶(栏 → 框 → strong),不描边;tone 只认 strong / warn,其它值不落 data-tone。纯静态,宽度变了重排栏数。 */
+  const LY_MIN_COL = 260, LY_GAP = 12, LY_ROW_GAP = 6, LY_MAX_CHARS = 4096
+  const LY_TONES = ['strong', 'warn']
+  const lyTone = (el, tone) => { if (LY_TONES.includes(tone)) el.dataset.tone = tone; return el }
+  const isStr = (v) => typeof v === 'string'
+  const isLabel = (v) => typeof v === 'string' && v.trim() !== ''
+  const optStr = (v) => v === undefined || typeof v === 'string'
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+  // 逐索引走:setData 可以传稀疏数组,every / for…of 会跳过或读到空槽
+  const lyList = (list, min, max, ok) => {
+    if (!Array.isArray(list) || list.length < min || list.length > max) return false
+    for (let i = 0; i < list.length; i++) if (!ok(list[i])) return false
+    return true
+  }
+  // 一层只能是两种之一:row(并排 2–5 个 {label, tone?},不带 label / detail / items)或带 label 的框
+  const lyLayerOk = (L) => {
+    if (!isObj(L)) return false
+    if (L.row !== undefined) return L.label === undefined && L.detail === undefined && L.items === undefined &&
+      lyList(L.row, 2, 5, (b) => isObj(b) && isLabel(b.label))
+    return isLabel(L.label) && optStr(L.detail) && (L.items === undefined || lyList(L.items, 0, 6, (x) => isLabel(x) || (isObj(x) && isLabel(x.label))))
+  }
+  const lyColumnOk = (c) => isObj(c) && isLabel(c.label) && optStr(c.badge) && lyList(c.layers, 1, 6, lyLayerOk) &&
+    (c.notes === undefined || lyList(c.notes, 0, 4, isStr))
+  // 连线落点:下一层是 row 就落到它每个框的中心(扇入;row→row 个数不同时按下一层),否则落在上一层每个框的中心。
+  // 并排框之间有 6px 缝,按框的真实中心算,别用 (j+.5)/k 落进缝里。
+  function lyLink(prev, next) {
+    const k = next.row ? next.row.length : prev.row ? prev.row.length : 1
+    const link = node('div', 'fs-ly-link')
+    link.setAttribute('aria-hidden', 'true')
+    for (let j = 0; j < k; j++) {
+      const line = node('i')
+      line.style.left = `calc(${((j + 0.5) / k) * 100}% + ${(LY_ROW_GAP * (2 * j - k + 1)) / (2 * k)}px)`
+      link.append(line)
+    }
+    return link
+  }
+  function lyStack(layers) {
+    const stack = node('div', 'fs-ly-stack')
+    for (let i = 0; i < layers.length; i++) {
+      const L = layers[i]
+      if (i > 0) stack.append(lyLink(layers[i - 1], L))
+      if (L.row) {
+        const row = node('div', 'fs-ly-row'); row.style.setProperty('--fs-ly-k', L.row.length)
+        for (let j = 0; j < L.row.length; j++) {
+          const box = lyTone(node('div', 'fs-ly-box'), L.row[j].tone)
+          box.append(node('span', 'fs-ly-label', L.row[j].label)); row.append(box)
+        }
+        stack.append(row)
+      } else {
+        const box = lyTone(node('div', 'fs-ly-box'), L.tone)
+        box.append(node('span', 'fs-ly-label', L.label))
+        if (L.items && L.items.length) {
+          const items = node('div', 'fs-ly-items')
+          for (let j = 0; j < L.items.length; j++) {
+            const x = L.items[j]
+            items.append(lyTone(node('span', 'fs-ly-item', isStr(x) ? x : x.label), isStr(x) ? undefined : x.tone))
+          }
+          box.append(items)
+        }
+        if (L.detail) box.append(node('span', 'fs-ly-detail', L.detail))
+        stack.append(box)
+      }
+    }
+    return stack
+  }
+  class Layers extends Figure {
+    /** 校验与排版是纯函数,单测和 live 台架在 vm 里取出来用。上限按 JSON.stringify(data).length(字符数)计。 */
+    static valid(d) {
+      if (!isObj(d)) return false
+      let size; try { size = JSON.stringify(d).length } catch { return false }
+      return size <= LY_MAX_CHARS && optStr(d.title) && optStr(d.caption) && lyList(d.columns, 1, 6, lyColumnOk)
+    }
+    /** 栏最小 260、间距 12;放不下就按行均分(4 栏 2×2,5 栏 2+2+1),内容宽 < 532 单栏。 */
+    static colsFor(width, count) {
+      const max = Math.max(1, Math.floor((width + LY_GAP) / (LY_MIN_COL + LY_GAP)))
+      const rows = Math.ceil(count / Math.min(max, count))
+      return Math.ceil(count / rows)
+    }
+    render() {
+      const d = this.figureData
+      if (!Layers.valid(d)) { this.error(); return }
+      // 隐藏时宽 0:先按 660 排,并让缓存失效,露出后 ResizeObserver 见到新宽度会重排(否则宽度等于旧缓存就跳过)
+      const width = this.clientWidth
+      if (!width) this.lastWidth = 0
+      const root = node('figure', 'fs-ly') // 离线建好整张图再一次换上,中途出错不会留下半张
+      heading(root, d)
+      const grid = node('div', 'fs-ly-cols')
+      grid.style.setProperty('--fs-ly-n', Layers.colsFor(width || 660, d.columns.length))
+      for (let i = 0; i < d.columns.length; i++) {
+        const c = d.columns[i]
+        const col = node('section', 'fs-ly-col'), head = node('div', 'fs-ly-head')
+        head.append(node('span', '', c.label))
+        if (c.badge) head.append(node('span', 'fs-ly-badge', c.badge))
+        col.append(head, lyStack(c.layers))
+        if (c.notes && c.notes.length) {
+          const ul = node('ul', 'fs-ly-notes')
+          for (let j = 0; j < c.notes.length; j++) ul.append(node('li', '', c.notes[j]))
+          col.append(ul)
+        }
+        grid.append(col)
+      }
+      root.append(grid); caption(root, d)
+      this.replaceChildren(root)
+    }
+  }
+
   function register() {
     if (!customElements.get('fs-chart')) customElements.define('fs-chart', Chart)
     if (!customElements.get('fs-flow')) customElements.define('fs-flow', Flow)
     if (!customElements.get('fs-compare')) customElements.define('fs-compare', Compare)
     if (!customElements.get('fs-choice')) customElements.define('fs-choice', Choice)
     if (!customElements.get('fs-checklist')) customElements.define('fs-checklist', Checklist)
+    if (!customElements.get('fs-layers')) customElements.define('fs-layers', Layers)
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', register)
   else register()

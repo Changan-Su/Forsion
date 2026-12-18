@@ -131,17 +131,52 @@ describe('built-in roster and non-destructive upgrades', () => {
     expect(await registry.readAgentAvatar('muse')).toBeNull();
   });
 
-  it('leaves a blank avatar on existing agents, including Muse on installations that did not record deletion', async () => {
+  it('leaves a blank avatar on existing agents that shipped with one; Muse without a removal marker shows the default', async () => {
     await registry.listAgents();
     for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
       const config = join(home, 'agents', slug, 'config.toml');
       writeFileSync(config, readFileSync(config, 'utf8').replace(/^avatar = .*\n/m, ''));
     }
     await restart();
-    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+    for (const slug of ['xyra', 'aria', 'recita']) {
       expect((await registry.getAgent(slug))?.avatar).toBeUndefined();
       expect(await registry.readAgentAvatar(slug)).toBeNull();
     }
+    expect((await registry.readAgentAvatar('muse'))?.mimeType).toBe('image/webp');
+  });
+
+  it('shows the default on a Muse rewritten by older presets, the name migration and a prompt edit, without writing', async () => {
+    const dir = join(home, 'agents', 'muse');
+    mkdirSync(dir, { recursive: true });
+    // Seeded before bilingual names: old description and no avatar key. The
+    // one-time name migration prepends name_zh / name_en, and a later settings
+    // save appends to the instructions, so config.toml is newer than SOUL.md.
+    const raw = [
+      'name_zh = "卜算子"', 'name_en = "Muse"', 'name = "Muse"', 'version = "1.0.0"',
+      'description = "A quiet background observer that finds worthwhile next steps"',
+      'created_by = "system"', 'created_at = "2026-09-06T14:35:46.803Z"',
+      "developer_instructions = '''", 'You are Muse.', '', '## Background delivery', "Deliver before maintenance.'''", '',
+    ].join('\n');
+    writeFileSync(join(dir, 'SOUL.md'), '# Muse\n\nAn older soul.');
+    writeFileSync(join(dir, 'config.toml'), raw);
+    await restart();
+    expect((await registry.getAgent('muse'))?.avatar).toBe('builtin-avatar.webp');
+    expect((await registry.readAgentAvatar('muse'))?.mimeType).toBe('image/webp');
+    expect(readFileSync(join(dir, 'config.toml'), 'utf8')).toBe(raw);
+    await registry.deleteAgentAvatar('muse');
+    await restart();
+    expect(await registry.readAgentAvatar('muse')).toBeNull();
+  });
+
+  it('does not give the Muse default to a user agent that owns the muse slug', async () => {
+    const dir = join(home, 'agents', 'muse');
+    mkdirSync(dir, { recursive: true });
+    const def = registry.buildAgentDef('muse', null, { name: 'My Muse', systemPrompt: 'Custom role', soul: 'Custom soul' });
+    writeFileSync(join(dir, 'config.toml'), registry.serializeAgentConfig(def));
+    writeFileSync(join(dir, 'SOUL.md'), def.soul!);
+    await restart();
+    expect((await registry.getAgent('muse'))?.avatar).toBeUndefined();
+    expect(await registry.readAgentAvatar('muse')).toBeNull();
   });
 
   it('preserves an existing user agent using a new built-in slug and user ordering', async () => {

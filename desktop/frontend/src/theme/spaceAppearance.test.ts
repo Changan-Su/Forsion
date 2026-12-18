@@ -177,6 +177,17 @@ describe('persistent global settings versus rendered Space settings', () => {
     expect(again.useTheme.getState().ambient).toBe(true)
     expect(document.documentElement.dataset.ambient).toBe('on')
   })
+  it('turns content tint on once for upgraded profiles that stored the old off value', async () => {
+    localStorage.setItem('forsion_theme_ambient', 'off') // 2.13–2.15.0 broadcast wrote this without a user choice
+    const upgraded = await import('../stores/themeStore')
+    expect(upgraded.useTheme.getState().ambient).toBe(true)
+    expect(localStorage.getItem('forsion_theme_ambient')).toBeNull()
+    expect(localStorage.getItem(upgraded.AMBIENT_RESET_MARK)).toBe('1')
+    upgraded.useTheme.getState().setAmbient(false) // a choice made after the upgrade sticks
+    vi.resetModules()
+    const restarted = await import('../stores/themeStore')
+    expect(restarted.useTheme.getState().ambient).toBe(false)
+  })
   it('keeps the previous setting if storage cannot save', async () => {
     const { useSpaceAppearance, setSpaceAppearance } = await import('../stores/spaceAppearanceStore')
     setSpaceAppearance('notes', { skin: 'teal' })
