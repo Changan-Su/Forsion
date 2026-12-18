@@ -42,7 +42,7 @@ Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.
 | 主按钮、发送 | `--action-fill` + `--on-action`，悬停 `--action-fill-hover` | 同一操作区放两个实心按钮 |
 | 选中项的淡底 | `--accent-wash` / `--accent-tint`，字用 `--text` | `color-mix` 手工混主题色 |
 | 主题色的字、实心小记号（运行圆点、单系列图形） | `--accent-ink` | `--accent` 本色 |
-| 主题色的线（选中条、强调描边、下划线） | `--accent-line` | `color-mix` 手工混主题色 |
+| 主题色的线（选中条、强调描边、下划线、新画的焦点框） | `--accent-line` | `color-mix` 手工混主题色 |
 | 链接、双链、文件引用 | `--signal` | 常驻下划线 |
 | 拖放落点 | `--signal-line` | |
 | 悬停 | `--hover-line`，底色用 `--overlay-*` | 主题色或强调色的边框 |

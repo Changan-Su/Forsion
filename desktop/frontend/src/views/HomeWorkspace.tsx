@@ -13,7 +13,7 @@ import { getView, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
-import { Settings2, Ellipsis, FileOutput, History, FilePlus, ChevronRight, FileInput, House, LayoutDashboard, LayoutTemplate, Plus, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
+import { Settings2, Ellipsis, FileOutput, History, FilePlus, ChevronRight, FileInput, House, LayoutDashboard, LayoutGrid, LayoutTemplate, Check, Plus, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { museAvailable } from '../features/runtime'
@@ -24,6 +24,8 @@ import { generatePageId } from '@amadeus-shared/compiler/names'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
 import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
+import { HomeSpaces } from './HomeSpaces'
+import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import './homeWorkspace.css'
 
 registerMessages({
@@ -32,6 +34,7 @@ registerMessages({
   'homeFiles.from': {zh:'从内置模板新建',en:'Use a built-in template'},
   'homeFiles.import': {zh:'导入文件…',en:'Import file…'},
   'homeFiles.actions': {zh:'更多操作',en:'More actions'},
+  'homeFiles.showSpaces': { zh: '在主页显示 Space', en: 'Show Spaces on Home' },
   'homeFiles.manage': {zh:'管理主页…',en:'Manage home…'},
   'homeFiles.noVersion': {zh:'暂无上一版',en:'No previous version'},
   'homeFiles.failedVersion': {zh:'无法读取上一版',en:'Previous version unavailable'},
@@ -208,7 +211,8 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   if (!scope) return null
   return <div className="home-grid">
     {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
-    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked /></HomeVault.Provider></div>
+    {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
+    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked footer={owner === 'human' && !slug ? <HomeSpaces account={account ?? ''}/> : undefined} /></HomeVault.Provider></div>
   </div>
 }
 
@@ -430,6 +434,7 @@ function Panel({
   const { t } = useI18n()
   const { current, muse, saved } = useDestination(scope, pref)
   const [menu, popup] = useState<{ anchor: HTMLElement; dest?: Destination }>()
+  const spacesPref = useHomeSpacesPref(account ?? '')
   const [manage, settings] = useState<string>()
   const [transfer, openTransfer] = useState<{
     file?: File
@@ -676,6 +681,13 @@ function Panel({
                 <Star size={16} />
                 {t(same(saved, menu.dest) ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')}
               </button>
+              {menu.dest.owner === 'human' && !menu.dest.slug && !menu.dest.vault && (
+                <button data-home-spaces role="menuitemcheckbox" aria-checked={spacesPref.show} onClick={() => writeHomeSpacesPref(account ?? '', { show: !spacesPref.show })}>
+                  <LayoutGrid size={16} />
+                  {t('homeFiles.showSpaces')}
+                  {spacesPref.show && <Check size={14} className="home-menu-check" />}
+                </button>
+              )}
               {targetName && (
                 <>
                   <button disabled={busy} onClick={() => openTransfer({ name: targetName })}>

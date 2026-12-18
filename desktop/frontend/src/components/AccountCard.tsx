@@ -11,8 +11,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
-import { OverlayAt, accountMenuRows, openPanel, nativeSheetPresenter, rectAnchor, runNativeSheetMenu, type Droplet, type SheetMenuItem, type SheetMenuSection, type TextAnchor } from '@lcl/engine'
-import { LogIn, LogOut, Loader2, Gauge, ChevronDown, ChevronRight, RotateCcw, ExternalLink, Backpack, Gift } from 'lucide-react'
+import { OverlayAt, UI_MODE, accountMenuRows, commandHotkeyText, openPanel, nativeSheetPresenter, rectAnchor, runNativeSheetMenu, type Droplet, type SheetMenuItem, type SheetMenuSection, type TextAnchor } from '@lcl/engine'
+import { LogIn, LogOut, Loader2, Gauge, ChevronDown, ChevronRight, RotateCcw, ExternalLink, Backpack, Gift, Settings } from 'lucide-react'
 import type { AuthAccountInfo, AuthStatusInfo } from '../types'
 import { registerMessages, useI18n } from '../i18n'
 import { TierBadge } from './TierBadge'
@@ -35,6 +35,9 @@ import { LocalUnitDialogHost } from './LocalUnitDialogs'
 
 registerMessages({
   'sidebar.account.notSignedIn': { zh: '未登录', en: 'Not signed in' },
+  'sidebar.account.menuTitle': { zh: '账号与设置', en: 'Account & Settings' },
+  'sidebar.account.relogin': { zh: '重新登录', en: 'Sign in again' },
+  'sidebar.account.menu.settings': { zh: '设置', en: 'Settings' },
   'sidebar.account.loginLink': { zh: '登录链接', en: 'Sign-in link' },
   'sidebar.account.menu.quota': { zh: 'AI 额度', en: 'AI quota' },
   'sidebar.account.weekLeft': { zh: '本周剩余 {pct}', en: '{pct} left this week' },
@@ -83,6 +86,18 @@ const openSettingsPage = (id: 'account' | 'quota' | 'backpack' | 'points#invite'
 export function accountCardWanted(delegatedAdmin: boolean): boolean {
   if (delegatedAdmin) return false
   return accountBridgeAvailable() || unitPanelForcesMenu()
+}
+
+/** 头像菜单收下设置的宿主:桌面壳(画 Ribbon 的那种;网页单列壳 UI_MODE 'mobile' 和 Android App 都不是,见 bootstrapEngine 的 rb-unit),
+ *  且不是成员看的设备页 —— 整窗远程 Unit 的外框会把设备页自己的头像藏起来(UnitSwitcher 的 REMOTE_ACCOUNT_SELECTORS),
+ *  外框那枚头像开的是本机菜单,设备页要留齿轮才进得了对面的设置。公开网页入口(unitPublicEntry)不进外框,照新口径。 */
+const avatarHoldsSettings = (): boolean =>
+  UI_MODE !== 'mobile' && !window.tangu?.mobile && !(window.tangu?.unitPage && !window.tangu?.unitPublicEntry)
+/** 设置住进头像菜单(2026-12-18 用户定,方案页 docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html ②):桌面壳上有头像卡时,
+ *  Ribbon 不挂齿轮 rb-settings,头像菜单最底下一段是「设置 ⌘,」。没头像的桌面窗口照旧挂齿轮;手机单列壳的设置另有座位(抽屉底排 / 「我」页 /
+ *  Android 头像半屏的 accountMenuRows),那边 rb-settings 照旧注册。bootstrapEngine 与菜单共用这一份判定。 */
+export function settingsInAvatarMenu(delegatedAdmin: boolean): boolean {
+  return avatarHoldsSettings() && accountCardWanted(delegatedAdmin)
 }
 
 export const AccountCard: React.FC<{
@@ -244,7 +259,7 @@ export const AccountCard: React.FC<{
     setQuota(null) // 每次打开都从「加载中」起步,别让上一次的旧数据把失败盖成正常(codex#10)
     const request = ++quotaRequest.current
     clearRewards()
-    if (!auth?.loggedIn) return
+    if (!auth?.loggedIn || auth.tokenValid === false) return
     void refreshRewards()
     const pointsToken = pointsReadToken()
     void window.tangu?.accountQuota?.()
@@ -286,12 +301,12 @@ export const AccountCard: React.FC<{
   const quotaShown = menuOpen && quotaOpen
   useEffect(() => { if (quotaShown) quotaPromptTelemetry('avatar-menu', 'shown') }, [quotaShown])
   useEffect(() => {
-    if (!menuOpen || !auth?.loggedIn) return
+    if (!menuOpen || !auth?.loggedIn || auth.tokenValid === false) return
     const changed = (): void => { void refreshRewards() }
     window.addEventListener('focus', changed)
     window.addEventListener(ACCOUNT_REWARDS_CHANGED, changed)
     return () => { window.removeEventListener('focus', changed); window.removeEventListener(ACCOUNT_REWARDS_CHANGED, changed) }
-  }, [menuOpen, auth?.loggedIn, refreshRewards])
+  }, [menuOpen, auth?.loggedIn, auth?.tokenValid, refreshRewards])
   const pour = (el: HTMLElement): void => {
     drop.current?.cancel(); drop.current = null; dropClosing.current = false
     const anchor = menuAnchorRef.current?.isConnected ? menuAnchorRef.current : anchorRef.current
@@ -379,6 +394,9 @@ export const AccountCard: React.FC<{
       : null
   // 过期 = token 仍在(loggedIn)但 whoami 判定失效(tokenValid:false)。此时绝不当「已登录」对待。
   const expired = loggedIn && auth?.tokenValid === false
+  const switcherShown = loggedIn || !!window.tangu?.authAccounts
+  // 账号数据(额度、背包、邀请、升级)只给有效登录:过期时那几行只会读失败,菜单里只留身份、重新登录和退出登录
+  const live = loggedIn && !expired
   // 引擎轴(managed 才有,external/纯 Amadeus 形态 backendState=null):与「登没登录」正交。
   // 引擎没 ready 时绝不能只亮「已登录」绿灯——那正是「显示登录了但后端没启动」的老 bug。
   const engineDown = auth?.backendState === 'stopped' || auth?.backendState === 'crashed'
@@ -414,17 +432,19 @@ export const AccountCard: React.FC<{
     ? quotaSummary(q, r)
     : failed ? t('sidebar.account.menu.quotaFail') : t('sidebar.account.menu.loading')
   const pointsText = (r: AccountRewards): string => r.balance === null ? (r.balanceFailed ? '—' : '…') : fmtPoints(r.balance)
-  const accountItems = (q: AccountQuotaView | null, failed: boolean, r = rewards): Record<'head' | 'login' | 'restart' | 'quota' | 'backpack' | 'invite' | 'upgrade' | 'logout', SheetMenuItem | null> => ({
+  const accountItems = (q: AccountQuotaView | null, failed: boolean, r = rewards): Record<'head' | 'login' | 'relogin' | 'restart' | 'quota' | 'backpack' | 'invite' | 'upgrade' | 'logout', SheetMenuItem | null> => ({
     // 头部 = 进「Forsion 云端 → 账号」(资料、会员、安全都在那);没有那几页的宿主只是个标题
     head: loggedIn && hasAccountPage ? { id: 'account', label: display, detail: t('sidebar.account.menu.openAccount'), run: () => { setMenu(null); openCloudPage('account') } } : null,
     login: !loggedIn && !engineDown && canLogin ? { id: 'login', label: t('sidebar.account.login'), icon: <LogIn size={14} />, disabled: loggingIn, run: () => { setMenu(null); void login() } } : null,
+    // 登录过期:token 还在但失效,原来点头像直接去登录;现在头像恒开菜单,重新登录是身份下面的一行
+    relogin: expired && !engineDown && canLogin ? { id: 'relogin', label: t('sidebar.account.relogin'), icon: <LogIn size={14} />, disabled: loggingIn, run: () => { setMenu(null); void login() } } : null,
     restart: engineDown ? { id: 'engine-restart', label: t('sidebar.account.engineDown'), icon: <RotateCcw size={14} />, run: () => { setMenu(null); void window.tangu?.backendRestart?.().finally(refresh) } } : null,
     // 一行 AI 额度摘要(口径同全端:剩余向下取整、不足 1% 写 <1%)→「额度与积分」
-    quota: loggedIn && hasQuota ? { id: 'quota', label: t('sidebar.account.menu.quota'), detail: quotaText(q, failed, r), icon: <Gauge size={14} />, disabled: !hasQuotaPage, run: () => { setMenu(null); openCloudPage('quota') } } : null,
+    quota: live && hasQuota ? { id: 'quota', label: t('sidebar.account.menu.quota'), detail: quotaText(q, failed, r), icon: <Gauge size={14} />, disabled: !hasQuotaPage, run: () => { setMenu(null); openCloudPage('quota') } } : null,
     // 背包 / 升级:Web 浮层里住在别处(背包一行、升级在额度展开区),原生半屏不能就地展开 → 各占一行,免得安卓静默少入口。
-    backpack: loggedIn && hasBackpackPage ? { id: 'backpack', label: t('sidebar.account.menu.backpack'), detail: pointsText(r), icon: <Backpack size={14} />, run: () => { setMenu(null); openCloudPage('backpack') } } : null,
-    invite: loggedIn && hasPointsPage && r.invite !== 'hidden' ? { id: 'invite', label: t('sidebar.account.menu.invite'), icon: <Gift size={14} />, run: () => { setMenu(null); openCloudPage('points#invite') } } : null,
-    upgrade: loggedIn && upgrade ? { id: 'upgrade', label: t('sidebar.account.menu.upgrade'), icon: openPayCenter ? <ExternalLink size={14} /> : <ChevronRight size={14} />, run: () => { setMenu(null); upgrade() } } : null,
+    backpack: live && hasBackpackPage ? { id: 'backpack', label: t('sidebar.account.menu.backpack'), detail: pointsText(r), icon: <Backpack size={14} />, run: () => { setMenu(null); openCloudPage('backpack') } } : null,
+    invite: live && hasPointsPage && r.invite !== 'hidden' ? { id: 'invite', label: t('sidebar.account.menu.invite'), icon: <Gift size={14} />, run: () => { setMenu(null); openCloudPage('points#invite') } } : null,
+    upgrade: live && upgrade ? { id: 'upgrade', label: t('sidebar.account.menu.upgrade'), icon: openPayCenter ? <ExternalLink size={14} /> : <ChevronRight size={14} />, run: () => { setMenu(null); upgrade() } } : null,
     logout: loggedIn ? { id: 'logout', label: t('sidebar.account.logout'), icon: <LogOut size={14} />, danger: true, run: () => { setMenu(null); void logout() } } : null,
   })
 
@@ -436,7 +456,7 @@ export const AccountCard: React.FC<{
     const request = ++quotaRequest.current
     const pointsToken = pointsReadToken()
     const within = <T,>(p: Promise<T>, fallback: T): Promise<T> => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), 3000))])
-    const quotaP = auth?.loggedIn && window.tangu?.accountQuota
+    const quotaP = live && window.tangu?.accountQuota
       ? within(window.tangu.accountQuota().then(
         (res) => (res?.status === 200 && res.json ? { q: res.json as AccountQuotaView, failed: false } : { q: null, failed: true }),
         () => ({ q: null, failed: true }),
@@ -446,7 +466,7 @@ export const AccountCard: React.FC<{
       ? within(window.tangu.authAccounts().then((accounts) => ({ accounts, failed: false, loaded: true }), () => ({ accounts: [], failed: true, loaded: false })), { accounts: [], failed: true, loaded: false })
       : Promise.resolve({ accounts: [], failed: false, loaded: false })
     clearRewards()
-    const rewardsP = auth?.loggedIn ? within(refreshRewards(), emptyAccountRewards()) : Promise.resolve(emptyAccountRewards())
+    const rewardsP = live ? within(refreshRewards(), emptyAccountRewards()) : Promise.resolve(emptyAccountRewards())
     // Public web entry on a phone (「我」 page): the operator's other entries, same rows as the panel's top section
     const entriesP = loggedIn && !unitPanelAvailable() ? within(webEntrySheetSection(locale === 'en' ? 'en' : 'zh').catch(() => null), null) : Promise.resolve(null)
     return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
@@ -454,13 +474,15 @@ export const AccountCard: React.FC<{
       const quota = reconcilePointsRead(qr.q, pointsToken)
       if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
       const it = accountItems(quota, qr.failed, rr)
-      const switcher = accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t })
+      const switcher = switcherShown && accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t, noAdd: !live })
+      // 顺序同 Web 浮层(12-18 方案 ②):账号段(身份 → 登录 / 重新登录 / 重启引擎 → 额度、背包、邀请、升级 → 已存账号 → 退出登录)‖ 设置那一段。
+      // 设置段 = accountMenuRows():Android 原生外壳的设置、互联设备;手机「我」页与其余宿主为空,所以「我」页的顺序不变。
       const sections: SheetMenuSection[] = [
-        { items: [it.head, it.login, it.restart, it.quota, it.backpack, it.invite, it.upgrade].filter((x): x is SheetMenuItem => !!x) },
+        { items: [it.head, it.login, it.relogin, it.restart, it.quota, it.backpack, it.invite, it.upgrade].filter((x): x is SheetMenuItem => !!x) },
         ...(entries ? [entries] : []),
-        { items: accountMenuRows() }, // Android 原生外壳:设置、互联设备(左栏没有底部那一排,见 lcl 的 accountMenuRows);其余宿主为空
         ...(switcher ? [{ title: switcher.title, items: switcher.items, ...(switcher.failedNote ? { footer: switcher.failedNote } : {}) }] : []),
         { items: it.logout ? [it.logout] : [] },
+        { items: accountMenuRows() },
       ]
       return { sections, ...(it.head ? {} : { title: loggedIn ? display : t('sidebar.account.notSignedIn') }) }
     })
@@ -477,16 +499,9 @@ export const AccountCard: React.FC<{
   }
   const showMenu = (el: HTMLElement): void => { if (!openNativeMenu(el)) openMenu(el) }
 
-  // 引擎未运行 → 点击重启引擎;过期 → 重新登录;已登录(有效)→ 弹账号菜单(无 IPC 则直开账号中心);未登录 → 登录。
-  const activateOn = (el: HTMLElement): void => {
-    // 菜单里带着设置 / 互联设备时(Android 原生外壳)恒开菜单:未登录、登录过期也得进得了设置 —— 登录是菜单里的一行。
-    // 本机多 Unit 同理:新建的文件夹 Unit 没登录,点头像得开得出 Unit 段,才回得到这台电脑(unitPanelForcesMenu)。
-    if (window.tangu?.authAccounts || accountMenuRows().length || unitPanelForcesMenu()) { showMenu(el); return }
-    if (engineDown) { void window.tangu?.backendRestart?.().finally(refresh); return }
-    if (!loggedIn || expired) { void login(); return }
-    if (window.tangu?.accountQuota || window.tangu?.forsionLogin) showMenu(el)
-    else if (hasAccountPage) openCloudPage('account')
-  }
+  // 任何状态点头像都开菜单(12-18 方案 ②:设置住在菜单最底下,未登录、登录过期、引擎停了、没装 Extend 都得进得了设置)。
+  // 登录、重新登录、重启引擎都是菜单里的一行;本机多 Unit 的 Unit 段也在菜单里(新建的文件夹 Unit 没登录也回得到这台电脑)。
+  const activateOn = (el: HTMLElement): void => { showMenu(el) }
   // 菜单开着时再点头像 = 收起(倒放);正倒放着又点 = 从这一帧掉头、停在打开(同悬浮目录)
   const toggleFrom = (el: HTMLElement): void => {
     if (!menu) { activateOn(el); return }
@@ -504,6 +519,9 @@ export const AccountCard: React.FC<{
   // 头像的宿主接缝(services/accountChip.ts):Android 原生顶栏把账号入口画成头像,点它 = 点这张卡。
   const stateLabel = engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.login') : t('sidebar.account.notSignedIn')
   const picture = loggedIn && auth?.avatar && !imgError ? auth.avatar : undefined
+  // 头像的悬停提示 / 读屏名:没登录时点它是开「账号与设置」菜单,不再是去登录(12-18);其余状态照旧说状态。
+  // stateLabel 另外交给 Android 顶栏头像(accountChip.label),不跟着改。
+  const avatarTitle = !loggedIn && !engineDown && !engineStarting ? t('sidebar.account.menuTitle') : stateLabel
   // 菜单每次打开会先清掉自己的快照。常驻环独立订阅同一份账号广播，避免开菜单时闪烁。
   const settingsOpen = useApp((s) => !!weeklyRing && s.settingsOpen)
   const ringEnabled = !!weeklyRing && loggedIn && hasQuota && !expired && !engineDown && !engineStarting && !loggingIn
@@ -574,6 +592,10 @@ export const AccountCard: React.FC<{
   ) : avatarEl
 
   const webItems = accountItems(quota, quotaErr)
+  const hostRows = menu ? accountMenuRows() : []
+  const footRows: SheetMenuItem[] = hostRows.length ? hostRows
+    : menu && avatarHoldsSettings() ? [{ id: 'settings', label: t('sidebar.account.menu.settings'), detail: commandHotkeyText('open-settings'), icon: <Settings size={14} />, run: () => useApp.getState().openSettings() }]
+    : []
   // Unit 段(只在真桌面主窗,排在最上面):面板加宽到 320,Unit 多了会比窗口还高 → OverlayAt 带上 boundary(整个窗口),
   // 按锚点上下两侧里空间大的那侧封顶 max-height(既不出窗口、也不压头像),多出来的只滚 Unit 那一段(base.css .account-pop--units)。
   const units = !!menu && unitPanelAvailable()
@@ -603,11 +625,14 @@ export const AccountCard: React.FC<{
       {!loggedIn && !engineDown && canLogin && <button className="ap-item" disabled={loggingIn} onClick={() => { setMenu(null); void login() }}>
         <LogIn size={14} /><span>{t('sidebar.account.login')}</span>
       </button>}
+      {webItems.relogin && <button className="ap-item" disabled={loggingIn} onClick={webItems.relogin.run}>
+        <LogIn size={14} /><span>{webItems.relogin.label}</span>
+      </button>}
       {engineDown && <button className="ap-item" onClick={() => { setMenu(null); void window.tangu?.backendRestart?.().finally(refresh) }}>
         <RotateCcw size={14} /><span>{t('sidebar.account.engineDown')}</span>
       </button>}
       {/* AI 额度:收起时一行摘要,点开看各项、用卡、升级(数字口径同全端 formatRemaining,每个数字只出现一次) */}
-      {loggedIn && hasQuota && (() => {
+      {live && hasQuota && (() => {
         const unlimited = t('sidebar.account.menu.unlimited')
         const points = pointsOf(quota)
         const daily = quota ? remainingPercent(quota.dailyLimit, quota.dailyRemaining, quota.dailyPercent) : null
@@ -675,16 +700,21 @@ export const AccountCard: React.FC<{
       {webItems.invite && <button className="ap-item" onClick={webItems.invite.run}>
         <Gift size={14} /><span>{webItems.invite.label}</span><span className="grow" /><ChevronRight size={12} />
       </button>}
-      {/* 原生半屏呈现失败时的回落也得有这两行(设置不能两头都没有);桌面 / Web 上 accountMenuRows() 恒空 */}
-      {accountMenuRows().map((row) => (
-        <button key={row.id} className="ap-item" onClick={() => { setMenu(null); row.run?.() }}>
-          {row.icon}<span>{row.label}</span>
-        </button>
-      ))}
-      <AccountSwitcher menu busy={loggingIn} onSelect={(id) => void login(id)} onAdd={() => void login()} />
+      {/* 没登录、宿主又列不出已存账号(精简 Unit / 手机垫片)时只剩一行「登录其他账号」,和上面的「登录 Forsion」重复 —— 不画。
+          原来这种宿主没登录时点头像直接去登录,开不出菜单;12-18 起恒开菜单才会撞上。 */}
+      {switcherShown && <AccountSwitcher menu noAdd={!live} busy={loggingIn} onSelect={(id) => void login(id)} onAdd={() => void login()} />}
       {webItems.logout && <button className="ap-item ap-danger" onClick={webItems.logout.run}>
         {webItems.logout.icon}<span>{webItems.logout.label}</span>
       </button>}
+      {/* 最后一段 = 设置(12-18 方案 ②,三种状态都一样,最底下一行永远是设置)。Android 原生半屏呈现失败时的回落用宿主那两行
+          (设置、互联设备,accountMenuRows);桌面壳用自己这一行(Ribbon 齿轮已撤,见 settingsInAvatarMenu)。两者不会同时有。 */}
+      {footRows.length > 0 && <div className="ap-foot">
+        {footRows.map((row) => (
+          <button key={row.id} className="ap-item" onClick={() => { setMenu(null); row.run?.() }}>
+            {row.icon}<span>{row.label}</span>{!!row.detail && <><span className="grow" /><span className="ap-dim">{row.detail}</span></>}
+          </button>
+        ))}
+      </div>}
   </div>
   const menuEl = menu ? createPortal(
     <OverlayAt
@@ -711,8 +741,8 @@ export const AccountCard: React.FC<{
         <button
           ref={(el) => { anchorRef.current = el }}
           className={`ribbon-account${stateClass}`}
-          title={ringLabel ? undefined : stateLabel}
-          aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
+          title={ringLabel ? undefined : avatarTitle}
+          aria-label={ringLabel ? display + ' · ' + ringLabel : avatarTitle}
           onClick={activate}
         >
           {badgedAvatarEl}
@@ -731,7 +761,7 @@ export const AccountCard: React.FC<{
         role="button"
         tabIndex={0}
         aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
-        title={ringLabel ? undefined : engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.loginHint') : t('sidebar.account.notSignedIn')}
+        title={ringLabel ? undefined : avatarTitle}
         onClick={activate}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e) } }}
       >

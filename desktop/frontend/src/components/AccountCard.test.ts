@@ -3,8 +3,9 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-// 宿主形态的三个旋钮(用例里改,beforeEach 复位)。缺省 = 桌面 / 网页:无原生半屏宿主,账号菜单照旧画 Web 浮层;
-// 头像菜单也不代收「设置 / Forsion Unit 切换」两行(那是 Android 原生外壳的事,见 lcl 的 accountMenuRows)。
+// 宿主形态的三个旋钮(用例里改,beforeEach 复位)。缺省 = 桌面壳:无原生半屏宿主,账号菜单画 Web 浮层;
+// 12-18 起设置住进头像菜单最底下一段(Ribbon 齿轮撤了,方案页 docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html ②)。
+// 「设置 / Forsion Unit 切换」两行宿主行(lcl 的 accountMenuRows)只有 Android 原生外壳有,有它时代替桌面那一行设置,不会两行设置。
 const engine = vi.hoisted(() => ({
   rows: [] as Array<{ id: string; label: string; run: () => void }>,
   presenter: undefined as (() => unknown) | undefined,
@@ -65,6 +66,18 @@ afterEach(async () => {
   delete window.tangu
   usePluginStore.setState({ activeIds: originalPlugins.activeIds, settingsViews: originalPlugins.settingsViews })
 })
+/** 浮层从上到下:Unit 段记作 units、身份行记作 head:<名字>,其余每行取首个文字。Unit 段里的行不展开。 */
+function menuOrder(): string[] {
+  const pop = document.querySelector('.account-pop')!
+  const out: string[] = []
+  for (const el of pop.querySelectorAll<HTMLElement>('[data-testid="account-units"], .ap-head, .ap-item')) {
+    if (el.matches('[data-testid="account-units"]')) out.push('units')
+    else if (el.closest('[data-testid="account-units"]') || el.closest('.ap-usage')) continue
+    else if (el.matches('.ap-head')) out.push('head:' + el.querySelector('.ap-name')!.textContent)
+    else out.push(el.querySelector('span')!.textContent!)
+  }
+  return out
+}
 async function mount() {
   await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(AccountCard, { onToast }) })))
   await tick()
@@ -380,7 +393,6 @@ it('opens the contributed backpack page from the account menu', async () => {
 
 // Android 原生外壳(2026-10-05,用户拍板):左栏没有底部那一排,「设置」「Forsion Unit 切换」两行住进头像菜单。
 // 未登录 / 登录过期时点头像也得开菜单 —— 照旧直接去登录的话,设置就哪儿都进不去了(那台宿主没有 authAccounts 桥)。
-// 负对照:activateOn 去掉 `|| accountMenuRows().length` → 第一条红。
 const hostRows = (run = vi.fn()) => [{ id: 'rb-settings', label: '设置', run }, { id: 'rb-units-mobile', label: 'Forsion Unit 切换', run: vi.fn() }]
 
 it('opens the menu instead of signing in when it carries the host rows, so settings stay reachable signed out', async () => {
@@ -394,20 +406,49 @@ it('opens the menu instead of signing in when it carries the host rows, so setti
   expect(window.tangu!.forsionLogin).not.toHaveBeenCalled()
   const pop = document.querySelector('.account-pop')!
   expect(pop.textContent).toContain('Forsion Unit 切换')
-  expect(pop.querySelectorAll('.ap-item').length).toBeGreaterThanOrEqual(3) // 登录 + 两行
+  expect(menuOrder()).toEqual(['head:未登录', '登录 Forsion', '设置', 'Forsion Unit 切换']) // 宿主行代替桌面那行设置,只有一行设置
+  expect(pop.querySelector('.ap-foot')!.textContent).toContain('Forsion Unit 切换')
   await click('设置')
   expect(openSettings).toHaveBeenCalledOnce()
   expect(document.querySelector('.account-pop')).toBeNull() // 选了就关
 })
 
-it('still goes straight to sign-in when signed out on a host without those rows', async () => {
-  delete window.tangu!.authAccounts
+// 12-18 起任何状态点头像都开菜单(原来没宿主行时未登录直接去登录、过期直接重新登录、引擎停了直接重启)。
+// 负对照:activateOn 改回「未登录 → login()」→ 这条红。
+it('signed out on desktop: the avatar opens the menu with sign-in as a row and settings at the bottom', async () => {
+  vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([]) // 真桌面:列得出,一个已存账号都没有
   vi.mocked(window.tangu!.authStatus!).mockResolvedValue(signedOut as any)
   await mount()
   await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
   await tick()
+  expect(window.tangu!.forsionLogin).not.toHaveBeenCalled()
+  expect(menuOrder()).toEqual(['head:未登录', '登录 Forsion', '设置'])
+  // 卡片本身也写着「登录 Forsion」:点浮层里那一行
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('.account-pop .ap-item')].find((el) => el.textContent === '登录 Forsion')!.click() })
   expect(window.tangu!.forsionLogin).toHaveBeenCalledOnce()
-  expect(document.querySelector('.account-pop')).toBeNull()
+})
+
+it('expired session and stopped engine: the avatar still opens the menu; sign in again / restart are rows, no account data rows', async () => {
+  vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([])
+  window.tangu!.backendRestart = vi.fn().mockResolvedValue(undefined) as any
+  vi.mocked(window.tangu!.authStatus!).mockResolvedValue({ ...alice, tokenValid: false } as any)
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(window.tangu!.forsionLogin).not.toHaveBeenCalled()
+  expect(window.tangu!.accountQuota).not.toHaveBeenCalled() // 过期了不去读额度(只会读失败)
+  expect(menuOrder()).toEqual(['head:Alice', '重新登录', '退出登录', '设置'])
+  await click('重新登录')
+  expect(window.tangu!.forsionLogin).toHaveBeenCalledOnce()
+
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  vi.mocked(window.tangu!.authStatus!).mockResolvedValue({ loggedIn: false, backendState: 'stopped' } as any)
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(window.tangu!.backendRestart).not.toHaveBeenCalled()
+  expect(menuOrder()).toEqual(['head:未登录', '引擎未运行 · 点击重启', '设置'])
 })
 
 // 本机多 Unit:新建的文件夹 Unit 没登录、可能也没有 Extend —— 点头像照样开面板(Unit 段在上、登录是一行),才回得到这台电脑。
@@ -456,7 +497,7 @@ it('local Units: with no Extend at all the card says "Not signed in" and has no 
   await mount()
   const card = host.querySelector<HTMLElement>('.account-card')!
   expect(card.querySelector('.account-name')!.textContent).toBe('未登录')
-  expect(card.getAttribute('title')).toBe('未登录')
+  expect(card.getAttribute('title')).toBe('账号与设置') // 点它是开「账号与设置」菜单,不是去登录
   expect(card.textContent).not.toContain('点击登录')
   await act(async () => { card.click() })
   await tick()
@@ -480,7 +521,7 @@ it('local Units: inside a folder Unit the avatar carries that Unit\'s icon in it
   expect(badge?.textContent).toBe('🧪')
 })
 
-it('native sheet: the host rows are one section between the account rows and the switcher / sign out', async () => {
+it('native sheet: the host rows are the last section, sign out closes the account section right above them (order ②)', async () => {
   engine.presenter = () => undefined
   engine.rows = hostRows()
   await mount()
@@ -489,18 +530,90 @@ it('native sheet: the host rows are one section between the account rows and the
   await tick()
   expect(engine.presented).toHaveLength(1)
   const sections: string[][] = engine.presented[0].sections.map((sec: any) => sec.items.map((i: any) => i.id)).filter((ids: string[]) => ids.length)
-  const at = sections.findIndex((ids) => ids.includes('rb-settings'))
-  expect(sections[at]).toEqual(['rb-settings', 'rb-units-mobile'])
-  expect(at).toBe(1) // 紧跟账号自己那几行
-  expect(sections.at(-1)).toEqual(['logout'])
+  expect(sections.at(-1)).toEqual(['rb-settings', 'rb-units-mobile'])
+  expect(sections.at(-2)).toEqual(['logout'])
+  expect(sections.flat().filter((id) => id === 'rb-settings' || id === 'settings')).toHaveLength(1)
   expect(document.querySelector('.account-pop')).toBeNull() // 原生呈现成功就不画 Web 浮层
 })
 
-it('desktop / web: no host rows, the popover is exactly the account menu', async () => {
+it('desktop / web: no host rows, the popover ends with one settings row that opens settings and shows the shortcut', async () => {
+  const { addCommand, removeCommand } = await import('@lcl/engine')
+  addCommand({ id: 'open-settings', title: '设置', hotkey: 'mod+,', run: () => {} })
+  const { useApp } = await import('../stores/appStore')
+  const openSettings = vi.spyOn(useApp.getState(), 'openSettings').mockImplementation(() => {})
+  try {
+    await mount()
+    await click('Alice')
+    await tick()
+    const pop = document.querySelector('.account-pop')!
+    expect(pop.textContent).not.toContain('Forsion Unit 切换')
+    const rows = [...pop.querySelectorAll<HTMLElement>('.ap-item')]
+    expect(rows.filter((el) => el.querySelector('span')?.textContent === '设置')).toHaveLength(1)
+    const settings = rows.at(-1)!
+    expect(settings.querySelector('span')!.textContent).toBe('设置')
+    expect(settings.closest('.ap-foot')).toBeTruthy()
+    expect(settings.querySelector('.ap-dim')!.textContent).toMatch(/,$/) // ⌘, / Ctrl+,
+    await act(async () => { settings.click() })
+    expect(openSettings).toHaveBeenCalledOnce()
+    expect(document.querySelector('.account-pop')).toBeNull()
+  } finally { openSettings.mockRestore(); removeCommand('open-settings') }
+})
+
+// 设备页被整窗远程 Unit 的外框套住时,自己的头像被藏起来(REMOTE_ACCOUNT_SELECTORS),外框头像开的是本机菜单 →
+// 成员看的设备页留齿轮、菜单里不画设置行;公开网页入口照新口径(齿轮撤下、设置在菜单里)。
+it('settings host: the avatar takes settings on desktop shells, member device pages keep the gear', async () => {
+  const { settingsInAvatarMenu } = await import('./AccountCard')
+  expect(settingsInAvatarMenu(false)).toBe(true)
+  expect(settingsInAvatarMenu(true)).toBe(false) // 委托管理员:没头像卡,齿轮留着
+  window.tangu!.unitPage = true as any
+  expect(settingsInAvatarMenu(false)).toBe(false)
   await mount()
   await click('Alice')
   await tick()
-  expect(document.querySelector('.account-pop')!.textContent).not.toContain('Forsion Unit 切换')
+  expect(menuOrder()).not.toContain('设置')
+  window.tangu!.unitPublicEntry = true as any
+  expect(settingsInAvatarMenu(false)).toBe(true)
+})
+
+it('signed out with saved accounts: the switcher keeps them but drops its own sign-in row (one sign-in action)', async () => {
+  vi.mocked(window.tangu!.authStatus!).mockResolvedValue(signedOut as any)
+  vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([{ id: 'b', username: 'Bob', cloudUrl: 'https://example.test', active: false }] as any)
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(menuOrder()).toEqual(['head:未登录', '登录 Forsion', 'Bob', '设置'])
+})
+
+// 12-18 方案 ② 三种人的菜单顺序:Unit 段(有才画)‖ 账号段(身份 → 登录 / 额度、背包、邀请 → 退出登录)‖ 设置。最底下一行永远是设置。
+it('order ②, signed in: identity, quota, backpack, invite, sign out, then settings last', async () => {
+  vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([])
+  rewardsBridge()
+  await mount()
+  await click('Alice')
+  await tick()
+  await tick()
+  expect(menuOrder()).toEqual(['head:Alice', 'AI 额度', '背包', '邀请奖励', '退出登录', '设置'])
+  expect(document.querySelector('.ap-danger')!.closest('.ap-foot')).toBeNull() // 退出登录在账号段末尾,设置单独一段
+})
+
+it('order ②, signed out with Extend: not signed in, sign in, then settings', async () => {
+  vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([])
+  vi.mocked(window.tangu!.authStatus!).mockResolvedValue(signedOut as any)
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(menuOrder()).toEqual(['head:未登录', '登录 Forsion', '设置'])
+})
+
+it('order ②, no Extend: the Unit section on top, then only "Not signed in", then settings', async () => {
+  const { resetLocalUnitsForTest } = await import('./localUnits')
+  resetLocalUnitsForTest()
+  for (const k of NO_EXTEND) delete (window.tangu as any)[k]
+  window.tangu!.localUnits = localOnly() as any
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(menuOrder()).toEqual(['units', 'head:未登录', '设置'])
 })
 
 it('web entry: the account menu has no Unit section (only real desktop main windows get it)', async () => {
