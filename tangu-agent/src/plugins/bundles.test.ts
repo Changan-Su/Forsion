@@ -3,11 +3,15 @@
  * 覆盖:bundle 目录识别 / 引擎插件根追加(且顶不掉用户装的同 id)/ 技能根追加(用户覆盖 bundle)/
  * agent 播种一次(永不覆盖活体)/ TANGU_PLUGINS(_DIR) 停用闸。TANGU_HOME=临时目录隔离。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readdirSync, chmodSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BUNDLE_ORIGIN_FILE, bundleDirs, bundleEffectiveId, bundleEnginePluginRoots, bundleSkillRoots, seedBundleAgents } from './bundles.js';
+import {
+  BUNDLE_ORIGIN_FILE, addonEnginePluginRoots, addonNominationSupport, addonPackagesWithEngineHalf, addonSkillRoots, bundleDirs, bundleEffectiveId,
+  bundleEnginePluginRoots, bundleSkillRoots, inspectNominatedAddons, nominatedAddonFolders, nominatedAddonPackages, resetAddonNominationForTests,
+  seedBundleAgents, setNominatedAddons,
+} from './bundles.js';
 import { parseAgentFolder } from '../agents/agentRegistry.js';
 import { validSyncPath } from '../services/agentSyncPaths.js';
 import { discoverPlugins, resolvePluginsDirs } from './loader.js';
@@ -58,6 +62,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetAddonNominationForTests(); // 点名单是模块级的:每例从「引擎刚启动」开始
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -383,5 +388,176 @@ describe('seedBundleAgents', () => {
     expect(await seedBundleAgents()).toEqual([]);
     expect(existsSync(path.join(agentsDir(), 'Bad_Slug'))).toBe(false);
     expect(existsSync(path.join(agentsDir(), 'no-config'))).toBe(false);
+  });
+});
+
+
+/** 拓展包:manifest 带 extends + apiVersion 2;可带引擎那一半(tangu-plugins / skills / agents)。 */
+function makeAddon(folder: string, opts: { id?: string; extends?: unknown; apiVersion?: unknown; engine?: string; skill?: string; agent?: string } = {}): string {
+  const dir = path.join(shared, 'plugins', folder);
+  writeJson(path.join(dir, 'manifest.json'), { id: opts.id ?? folder, name: folder, version: '0.1.0', apiVersion: opts.apiVersion ?? 2, main: 'main.js', extends: opts.extends ?? { id: 'base' } });
+  if (opts.engine) {
+    writeJson(path.join(dir, 'tangu-plugins', opts.engine, 'tangu-plugin.json'), engineManifest(opts.engine));
+    mkdirSync(path.join(dir, 'tangu-plugins', opts.engine, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'tangu-plugins', opts.engine, 'dist', 'index.js'), 'export default { activate() {} };\n'); // 拓展的入口须真在自己目录里
+  }
+  if (opts.skill) {
+    mkdirSync(path.join(dir, 'skills', opts.skill), { recursive: true });
+    writeFileSync(path.join(dir, 'skills', opts.skill, 'SKILL.md'), `---\nname: ${opts.skill}\ndescription: x\n---\n`);
+  }
+  if (opts.agent) {
+    mkdirSync(path.join(dir, 'agents', opts.agent), { recursive: true });
+    writeFileSync(path.join(dir, 'agents', opts.agent, 'config.toml'), `name = "${opts.agent}"\n`);
+  }
+  return dir;
+}
+
+describe('插件拓展的引擎那一半:缺省不装,点名才装(12-18 第 1 步)', () => {
+  it('不变量·没人点名时逐字相同:bundleDirs / bundleEnginePluginRoots / bundleSkillRoots / seedBundleAgents 不看点名单;点了名也一样,agents/ 永不从拓展包播种', async () => {
+    const plain = makeBundle('base');
+    writeJson(path.join(plain, 'tangu-plugins', 'base-engine', 'tangu-plugin.json'), engineManifest('base-engine'));
+    mkdirSync(path.join(plain, 'skills', 'base-skill'), { recursive: true });
+    const addon = makeAddon('my-addon', { engine: 'addon-engine', skill: 'addon-skill', agent: 'addon-agent' });
+    const snapshot = async () => ({
+      dirs: bundleDirs(), engine: bundleEnginePluginRoots(), skills: bundleSkillRoots(),
+      discovered: discoverPlugins().map((d) => d.manifest.id), seeded: await seedBundleAgents(),
+    });
+    const before = await snapshot();
+    expect(before).toEqual({ dirs: [plain], engine: [path.join(plain, 'tangu-plugins')], skills: [path.join(plain, 'skills')], discovered: ['base-engine'], seeded: [] });
+    expect(addonEnginePluginRoots()).toEqual([]);
+    expect(addonSkillRoots()).toEqual([]);
+    expect(nominatedAddonFolders()).toEqual([]);
+
+    expect(setNominatedAddons(['my-addon'])).toEqual({ ok: true, rejected: [] });
+    const after = await snapshot();
+    expect({ ...after, discovered: after.discovered.filter((id) => id !== 'addon-engine') }).toEqual(before); // 四个旧函数逐字不变
+    expect(after.discovered).toContain('addon-engine'); // 点名的拓展只从单独的那条路进来
+    expect(addonEnginePluginRoots().map((x) => x.root)).toEqual([path.join(addon, 'tangu-plugins')]);
+    expect(addonSkillRoots().map((x) => x.root)).toEqual([path.join(addon, 'skills')]);
+    expect(discoverPlugins().find((d) => d.manifest.id === 'addon-engine')).toMatchObject({ bundled: true, addon: { folder: 'my-addon', id: 'my-addon', extends: ['base'] } });
+    expect(existsSync(path.join(agentsDir(), 'addon-agent'))).toBe(false);
+    // 认出来了:回报能列出带引擎那一半的拓展包(点没点名都列)
+    expect(addonPackagesWithEngineHalf()).toEqual([{ dir: addon, folder: 'my-addon', id: 'my-addon', extends: ['base'], tanguPlugins: true, skills: true, agents: true }]);
+
+    expect(setNominatedAddons([])).toEqual({ ok: true, rejected: [] }); // 撤掉 = 整份换成空
+    expect(addonEnginePluginRoots()).toEqual([]);
+    expect(discoverPlugins().map((d) => d.manifest.id)).toEqual(['base-engine']);
+  });
+
+  it('不变量·拿不准就不装:写法不对的当场丢、不认识 / 不是拓展 / 读不出来 / 清单不对 / 被商店那份顶掉的都不装,逐项说原因', () => {
+    makeBundle('plain');
+    makeAddon('good', { engine: 'good-engine' });
+    makeAddon('old-api', { apiVersion: 1, engine: 'e1' });
+    makeAddon('bad-extends', { extends: 'base', engine: 'e2' });
+    makeAddon('self-extends', { extends: { id: 'self-extends' }, engine: 'e3' });
+    makeAddon('three-bases', { extends: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], engine: 'e4' });
+    const store = 'market-00000000-0000-4000-8000-0000000000aa';
+    makeAddon('dup-addon', { engine: 'e5' });
+    makeAddon(store, { id: 'dup-addon', engine: 'e6' });
+    const r = setNominatedAddons(['../plain', '/abs/good', '.hidden', 'a/b', 'a\\b', '', 42, 'missing', 'plain', 'old-api', 'bad-extends', 'self-extends', 'three-bases', 'dup-addon', 'Good', 'good', 'good']);
+    expect(r).toEqual({ ok: true, rejected: ['../plain', '/abs/good', '.hidden', 'a/b', 'a\\b', '', '42'] });
+    expect(nominatedAddonFolders()).toEqual(['missing', 'plain', 'old-api', 'bad-extends', 'self-extends', 'three-bases', 'dup-addon', 'Good', 'good']);
+    const why = Object.fromEntries(inspectNominatedAddons().map((x) => [x.entry, x.ok ? 'ok' : x.reason]));
+    expect(why).toEqual({
+      missing: 'not-found', plain: 'not-addon', 'old-api': 'invalid-manifest', 'bad-extends': 'invalid-manifest', 'self-extends': 'invalid-manifest',
+      'three-bases': 'invalid-manifest', 'dup-addon': 'superseded', Good: 'not-found', good: 'ok', // 大小写变体不认(盘不分大小写也一样)
+    });
+    expect(nominatedAddonPackages().map((p) => p.folder)).toEqual(['good']);
+    expect(setNominatedAddons('good')).toEqual({ ok: false, reason: 'invalid-body' });
+    expect(setNominatedAddons(Array.from({ length: 257 }, (_, i) => `x${i}`))).toEqual({ ok: false, reason: 'invalid-body' });
+    expect(nominatedAddonFolders()).toContain('good'); // 坏 body 不动原名单
+    expect(setNominatedAddons([store]).ok).toBe(true);
+    expect(nominatedAddonPackages().map((p) => [p.folder, p.id])).toEqual([[store, store]]);
+  });
+
+  it('不变量·拿不准就不装:点了名的拓展包清单读不出来(权限)→ unreadable,不装', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const locked = makeAddon('locked', { engine: 'locked-engine' });
+    setNominatedAddons(['locked']);
+    chmodSync(path.join(locked, 'manifest.json'), 0o000);
+    try {
+      expect(inspectNominatedAddons()).toEqual([{ entry: 'locked', ok: false, reason: 'unreadable' }]);
+      expect(addonEnginePluginRoots()).toEqual([]);
+      expect(discoverPlugins().map((d) => d.manifest.id)).not.toContain('locked-engine');
+    } finally {
+      chmodSync(path.join(locked, 'manifest.json'), 0o644);
+    }
+  });
+
+  it('不变量·只在桌面本机形态生效:TANGU_PLUGINS=off / TANGU_PLUGINS_DIR / Unit 的 TANGU_BUNDLE_DIRS 回「不支持」,先前点的名也一样都不装', () => {
+    makeAddon('my-addon', { engine: 'addon-engine', skill: 'addon-skill' });
+    expect(addonNominationSupport()).toEqual({ supported: true });
+    setNominatedAddons(['my-addon']);
+    expect(addonEnginePluginRoots()).toHaveLength(1);
+    const cases: Array<[string, string, string]> = [['TANGU_PLUGINS', 'off', 'plugins-off'], ['TANGU_PLUGINS_DIR', tmp, 'plugins-dir'], ['TANGU_BUNDLE_DIRS', '[]', 'package-list']];
+    for (const [k, v, reason] of cases) {
+      process.env[k] = v;
+      expect(addonNominationSupport()).toEqual({ supported: false, reason });
+      expect(setNominatedAddons(['my-addon'])).toEqual({ ok: false, reason });
+      expect(nominatedAddonFolders()).toEqual([]);
+      expect(addonEnginePluginRoots()).toEqual([]);
+      expect(addonSkillRoots()).toEqual([]);
+      expect(addonPackagesWithEngineHalf()).toEqual([]);
+      expect(discoverPlugins().map((d) => d.manifest.id)).not.toContain('addon-engine');
+      delete process.env[k];
+    }
+    expect(addonEnginePluginRoots()).toHaveLength(1); // 回到桌面形态:内存里的名单还是那份
+  });
+
+  it('不变量·只在桌面本机形态生效:多账号模式回「不支持」', async () => {
+    makeAddon('my-addon', { engine: 'addon-engine' });
+    vi.resetModules();
+    process.env.TANGU_MULTI_ACCOUNT = '1';
+    try {
+      const b = await import('./bundles.js');
+      expect(b.addonNominationSupport()).toEqual({ supported: false, reason: 'multi-account' });
+      expect(b.setNominatedAddons(['my-addon'])).toEqual({ ok: false, reason: 'multi-account' });
+      expect(b.addonEnginePluginRoots()).toEqual([]);
+    } finally {
+      delete process.env.TANGU_MULTI_ACCOUNT;
+      vi.resetModules();
+    }
+  });
+
+  it('不变量·名单只在内存里:引擎重启(模块重新求值)后是空的', async () => {
+    makeAddon('my-addon', { engine: 'addon-engine' });
+    setNominatedAddons(['my-addon']);
+    expect(addonEnginePluginRoots()).toHaveLength(1);
+    vi.resetModules();
+    const fresh = await import('./bundles.js');
+    expect(fresh.nominatedAddonFolders()).toEqual([]);
+    expect(fresh.addonEnginePluginRoots()).toEqual([]);
+    expect(readdirSync(path.join(shared, 'plugins', 'my-addon')).sort()).toEqual(['manifest.json', 'tangu-plugins']); // 没往盘上写任何东西
+    vi.resetModules();
+  });
+
+  it('点名后包被删 / 换成普通插件:每次读都重核,当场不装', () => {
+    const addon = makeAddon('my-addon', { engine: 'addon-engine' });
+    setNominatedAddons(['my-addon']);
+    expect(nominatedAddonPackages()).toHaveLength(1);
+    writeJson(path.join(addon, 'manifest.json'), { id: 'my-addon', version: '0.2.0' }); // 去掉 extends
+    expect(inspectNominatedAddons()).toEqual([{ entry: 'my-addon', ok: false, reason: 'not-addon' }]);
+    writeFileSync(path.join(addon, 'manifest.json'), '{"id": "my-addon", "extends": '); // 写坏了:拿不准,不装,报清单无效
+    expect(inspectNominatedAddons()).toEqual([{ entry: 'my-addon', ok: false, reason: 'invalid-manifest' }]);
+    rmSync(addon, { recursive: true, force: true });
+    expect(inspectNominatedAddons()).toEqual([{ entry: 'my-addon', ok: false, reason: 'not-found' }]);
+    expect(addonEnginePluginRoots()).toEqual([]);
+  });
+
+  it('拓展包的技能:没点名不进清单,点了名进,撤掉就没了;同 id 的内置 / 普通包 / 用户技能在时拓展让', async () => {
+    makeAddon('my-addon', { skill: 'addon-only' });
+    const other = path.join(shared, 'plugins', 'my-addon', 'skills', 'user-wins');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(path.join(other, 'SKILL.md'), '---\nname: from-addon\ndescription: x\n---\n');
+    const userCopy = path.join(process.env.TANGU_HOME!, 'skills', 'user-wins');
+    mkdirSync(userCopy, { recursive: true });
+    writeFileSync(path.join(userCopy, 'SKILL.md'), '---\nname: from-user\ndescription: x\n---\n');
+    const ids = async () => (await listLocalSkills()).map((s) => s.id);
+    expect(await ids()).not.toContain('local:addon-only');
+    setNominatedAddons(['my-addon']);
+    expect(await ids()).toContain('local:addon-only');
+    expect((await listLocalSkills()).find((s) => s.id === 'local:user-wins')?.name).toBe('from-user');
+    setNominatedAddons([]);
+    expect(await ids()).not.toContain('local:addon-only');
   });
 });

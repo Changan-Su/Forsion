@@ -109,6 +109,24 @@ describe('插件 server 随插件进出 manager', () => {
     expect(await waitFor(() => toolNames(m).includes('mcp__shared__echo'))).toBe(true);
   }, 30_000);
 
+  it('serverNameHolder(拓展判撞名用):start 前 / 保留名答不上;用户配置(含关着的)答 \'\';插件占过的答插件 id,停用后也照答;消毒后撞前缀的答前缀的主人', async () => {
+    const m = manager({ off: { ...stdio('u'), enabled: false }, 'my.srv': stdio('u2') });
+    expect(m.serverNameHolder?.('anything')).toBeNull(); // 还没登记完用户配置:拿不准
+    await m.start();
+    expect(m.serverNameHolder?.('off')).toBe('');
+    expect(m.serverNameHolder?.('my.srv')).toBe('');
+    expect(m.serverNameHolder?.('my_srv')).toBe(''); // 工具名前缀 mcp__my_srv__ 已被用户那个占了
+    expect(m.serverNameHolder?.('free')).toBeUndefined();
+    m.addServers({ id: 'pa', name: 'A' }, { shared: stdio('a') });
+    expect(m.serverNameHolder?.('shared')).toBe('pa');
+    await m.removeServers('pa');
+    expect(m.serverNameHolder?.('shared')).toBe('pa'); // 进程级:停用后名字不让
+    const { pluginMcpNameHolder } = await import('./pluginServers.js');
+    expect(pluginMcpNameHolder('shared')).toBeNull(); // 没绑 manager → 拿不准
+    bindPluginMcp(m);
+    try { expect(pluginMcpNameHolder('shared')).toBe('pa'); } finally { bindPluginMcp(null); }
+  }, 30_000);
+
   it('dispose 等 removeServers 关完再返回(停用后马上退出不留子进程)', async () => {
     const m = manager({});
     await m.start();
