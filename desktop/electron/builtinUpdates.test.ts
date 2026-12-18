@@ -6,7 +6,7 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { sign } from 'node:crypto'
 import { checkBuiltinUpdates, registryOrder, resolveLatest, tarballUrl, NPM_MIRROR, NPM_OFFICIAL, type RegistryFetch } from './builtinUpdates'
-import { seedBuiltinBundles, pendingDirFor, _resetBuiltinIdsForTest, type BuiltinSource } from './builtinPlugins'
+import { seedBuiltinBundles, pendingDirFor, sourceBundles, _resetBuiltinIdsForTest, type BuiltinSource } from './builtinPlugins'
 import { canonicalFiles } from './bundleSignature'
 import { testKeyPair } from './bundleSignature.testutil'
 
@@ -208,6 +208,86 @@ describe('checkBuiltinUpdates', () => {
     await fs.writeFile(path.join(installed, 'manifest.json'), manifest('forsion-extend', '9.9.9'))
     await fs.writeFile(path.join(installed, 'dist', 'desktop.mjs'), 'evil')
     expect(await checkExt(serveExt(tgz(signed(files('0.2.0')))))).toEqual(['forsion-extend@0.2.0'])
+  })
+})
+
+describe('小洛书:源码内置也走 npm 热更新', () => {
+  const desktopDir = path.resolve(__dirname, '..')
+  const [luoshu] = sourceBundles({ isPackaged: false, resourcesPath: '/resources', appPath: desktopDir, agentBackend: true })
+  const ext = path.resolve(desktopDir, '../extensions/forsion-luoshu')
+  const read = (rel: string): string => readFileSync(path.join(ext, rel), 'utf8')
+  /** 用仓里这份小洛书打一个「npm 上的新版」:两份 manifest 改版本号,界面和引擎入口各带一行新版标记。 */
+  const luoshuTgz = (version: string, extra: object = {}, o: { engine?: object; drop?: string } = {}): Buffer => {
+    const files: Record<string, string> = { 'package.json': read('package.json') }
+    for (const rel of ['main.js', 'spaces/luoshu/space.json', 'tangu-plugins/luoshu/index.mjs', 'tangu-plugins/luoshu/store.mjs']) files[rel] = read(rel)
+    files['main.js'] += `\n// ui ${version}\n`
+    files['tangu-plugins/luoshu/store.mjs'] += `\n// engine ${version}\n`
+    files['tangu-plugins/luoshu/tangu-plugin.json'] = JSON.stringify({ ...JSON.parse(read('tangu-plugins/luoshu/tangu-plugin.json')), version, ...o.engine })
+    files['manifest.json'] = JSON.stringify({ ...JSON.parse(read('manifest.json')), version, ...extra })
+    if (o.drop) delete files[o.drop]
+    return tgz(files)
+  }
+  const serveLuoshu = (version: string, buf: Buffer): Record<string, () => Response> => ({
+    [`${R1}/@forsion%2fluoshu`]: () => packument(version, sri(buf)),
+    [tarballUrl(R1, '@forsion/luoshu', version)]: () => new Response(new Uint8Array(buf)),
+  })
+  const checkLuoshu = (fetch: RegistryFetch, appVersion = '2.15.2') =>
+    checkBuiltinUpdates({ pluginsRoot: root, sources: [luoshu], appVersion, registries: [R1], fetch, log: (m) => logs.push(m) })
+
+  it('包名 @forsion/luoshu,package.json / manifest / tangu-plugin.json 三处版本一致,files 盖住随包要的全部文件', () => {
+    const pkg = JSON.parse(read('package.json'))
+    expect(luoshu.pkg).toBe('@forsion/luoshu')
+    expect(pkg.name).toBe(luoshu.pkg)
+    expect(JSON.parse(read('manifest.json')).version).toBe(pkg.version)
+    expect(JSON.parse(read('tangu-plugins/luoshu/tangu-plugin.json')).version).toBe(pkg.version)
+    expect([...pkg.files].sort()).toEqual(['LICENSE', 'main.js', 'manifest.json', 'spaces', 'tangu-plugins'])
+  })
+
+  it('npm 上更新:暂存后下次播种换上(界面和引擎两半一起),随包那份不被改', async () => {
+    const bundled = JSON.parse(read('manifest.json')).version
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    const installed = path.join(root, 'forsion-luoshu')
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'manifest.json'), 'utf8')).version).toBe(bundled)
+    expect(await checkLuoshu(registry(serveLuoshu('99.0.0', luoshuTgz('99.0.0'))).fetch)).toEqual(['forsion-luoshu@99.0.0'])
+    const r = await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    expect(r.updated).toEqual(['forsion-luoshu'])
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'manifest.json'), 'utf8')).version).toBe('99.0.0')
+    expect(await fs.readFile(path.join(installed, 'tangu-plugins/luoshu/store.mjs'), 'utf8')).toContain('// engine 99.0.0')
+    expect(await fs.readFile(path.join(installed, 'main.js'), 'utf8')).toContain('// ui 99.0.0')
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'tangu-plugins/luoshu/tangu-plugin.json'), 'utf8')).version).toBe('99.0.0')
+    expect(JSON.parse(read('manifest.json')).version).toBe(bundled)
+    // 同一版本再查:只问 packument,不重下
+    const again = registry(serveLuoshu('99.0.0', luoshuTgz('99.0.0')))
+    expect(await checkLuoshu(again.fetch)).toEqual([])
+    expect(again.calls.filter((u) => u.endsWith('.tgz'))).toHaveLength(0)
+  })
+
+  it('宿主太旧(minAppVersion)的新版不暂存,已装那份不动', async () => {
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    expect(await checkLuoshu(registry(serveLuoshu('99.0.1', luoshuTgz('99.0.1', { minAppVersion: '99.0.0' }))).fetch)).toEqual([])
+    expect(await fs.stat(pendingDirFor(root, luoshu.dir)).then(() => true, () => false)).toBe(false)
+  })
+
+  it('负对照:半截包 / 引擎半身版本或插件 API 对不上 → 不暂存,已装那份不动', async () => {
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    for (const [name, buf] of [
+      ['no engine store', luoshuTgz('99.0.2', {}, { drop: 'tangu-plugins/luoshu/store.mjs' })],
+      ['no ui', luoshuTgz('99.0.2', {}, { drop: 'main.js' })],
+      ['engine version', luoshuTgz('99.0.2', {}, { engine: { version: '0.0.1' } })],
+      ['engine api', luoshuTgz('99.0.2', {}, { engine: { apiVersion: 99 } })],
+      ['engine id', luoshuTgz('99.0.2', {}, { engine: { id: 'other' } })],
+    ] as const) {
+      logs = []
+      expect(await checkLuoshu(registry(serveLuoshu('99.0.2', buf)).fetch), name).toEqual([])
+      expect(await fs.stat(pendingDirFor(root, luoshu.dir)).then(() => true, () => false), name).toBe(false)
+      expect(logs.join('\n'), name).toContain('检查更新失败')
+    }
+  })
+
+  it('npm 上还没有这个包(首发前):小洛书这行报错,别的内置包照常更新', async () => {
+    const reg = registry(serve(R1, '0.5.6', tgz(pkgFiles('0.5.6'))))
+    const staged = await checkBuiltinUpdates({ pluginsRoot: root, sources: [luoshu, cuSource()], appVersion: '2.15.2', registries: [R1], fetch: reg.fetch, log: (m) => logs.push(m) })
+    expect(staged).toEqual(['tangu-computer-use@0.5.6'])
   })
 })
 

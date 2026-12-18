@@ -275,6 +275,7 @@
   --signal: var(--signal-pick, var(--signal-skin, var(--accent-ink)));
   --accent-wash: var(--accent-light);
   --accent-tint: var(--accent-light);
+  --accent-line: var(--overlay-strong);
   --signal-line: var(--overlay-strong);
   --signal-mark: var(--signal);
   --signal-fill: var(--signal);
@@ -294,9 +295,10 @@
 /* 支持 color-mix 就换成按 accent 调配的版本。 */
 @supports (color: color-mix(in srgb, red 50%, transparent)) {
   :root, .lcl-gallery-preview {
-    /* 六级:洗底 7% / 浅底 11% 从主题色推(混卡片色);线色 50% / 记号 72% 从强调色推(混底色);悬停边 = 正文色 26%,中性。 */
+    /* 七级:洗底 7% / 浅底 11% 从主题色推(混卡片色);主题色线 50% 从主题色推(混底色);线色 50% / 记号 72% 从强调色推(混底色);悬停边 = 正文色 26%,中性。 */
     --accent-wash: color-mix(in oklab, var(--accent-ink) 7%, var(--bg-card));
     --accent-tint: color-mix(in oklab, var(--accent-ink) 11%, var(--bg-card));
+    --accent-line: color-mix(in oklab, var(--accent-ink) 50%, var(--bg));
     --signal-line: color-mix(in oklab, var(--signal) 50%, var(--bg));
     --signal-mark: color-mix(in oklab, var(--signal) 72%, var(--bg));
     --hover-line: color-mix(in oklab, var(--text) 26%, var(--bg));
@@ -4912,11 +4914,14 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   align-items: center;
   gap: 8px;
   padding: 7px 9px 9px;
-  border-bottom: var(--border-width) solid var(--border);
-  margin-bottom: 4px;
 }
-/* 头部下面什么都没有(没装 Extend、没登录、也没登录通道:只剩 Unit 段 + 「未登录」)→ 不留一条孤零零的分隔线 */
-.account-pop .ap-head:last-child { border-bottom: none; margin-bottom: 0; }
+/* 12-18 方案 ②(docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html):段与段之间才画线 —— Unit 段 ‖ 账号段(身份 → 账号项 → 退出登录)‖ 设置。
+   身份行和下面的账号项同属一段,不再隔线;设置段上沿这条用菜单原有的线色,不另起画法。 */
+.account-pop .ap-foot {
+  border-top: var(--border-width) solid var(--border);
+  margin-top: 4px;
+  padding-top: 4px;
+}
 .account-pop .ap-head .account-avatar { width: 26px; height: 26px; font-size: 12px; }
 /* 头部可点(→ 设置「Forsion 云端 → 账号」):与菜单项同一套悬停底色 */
 .account-pop .ap-head--link { cursor: pointer; border-radius: var(--radius-sm); }

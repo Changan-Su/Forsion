@@ -310,7 +310,8 @@ const samePins = (a: Dash3Pins | null, b: Dash3Pins): boolean => {
   return ka.length === Object.keys(b).length && ka.every((k) => b[k] && a[k].row === b[k].row && a[k].col === b[k].col)
 }
 
-export function DashboardGridView(props: ViewProps) {
+/** footer:卡片网格下面、同一滚动区里的附加节(主页的「Space」一节由 Surface 传进来)。 */
+export function DashboardGridView(props: ViewProps & { footer?: ReactNode }) {
   return (
     <PageScopeCtx.Provider value={props.leaf.id}>
       <GridInner {...props} />
@@ -318,7 +319,7 @@ export function DashboardGridView(props: ViewProps) {
   )
 }
 
-function GridInner({ leaf }: ViewProps) {
+function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const { t, locale } = useI18n()
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
@@ -1333,6 +1334,7 @@ function GridInner({ leaf }: ViewProps) {
             {overlayShell}
           </DragOverlay>
         </DndContext>
+        {footer && ids.length > 0 && <div className="dash3-footer">{footer}</div>}
 
         {!ids.length && (
           <div className="dash3-empty">

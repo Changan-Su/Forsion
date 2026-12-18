@@ -86,7 +86,20 @@ export interface ToolProvider {
   official?: boolean;
   /** 宿主打的标:注册这个 provider 的插件 id(plugins/bootstrap 现填)。分身只给注册它那个通道的插件的工具(services/accessDomain)。 */
   ownerPlugin?: string;
+  /** 宿主打的标(plugins/bootstrap 现填,插件自己写的值一律被覆盖):这个 provider 来自被宿主点名的拓展包。
+   *  有它的 provider 的工具只在名字没人占时才登记(见 providerTools / addonToolPlan):永远是拓展让。 */
+  addon?: ToolAddonAttribution;
 }
+
+/** 拓展工具的归属:哪个拓展包(共享域 plugins/ 下的目录名、生效插件 id)、叠在哪几个原插件上(manifest extends 的 id)。 */
+export interface ToolAddonAttribution { package: string; id: string | null; extends: string[] }
+
+/** 拓展的工具为什么没登记:和核心工具 / 某个插件的工具 / 排在前面的拓展的工具同名,或用了保留的名字(旧工具别名、mcp__ 前缀)。 */
+export type AddonToolConflict =
+  | { kind: 'core' }
+  | { kind: 'plugin'; plugin?: string }
+  | { kind: 'addon'; package: string }
+  | { kind: 'reserved' };
 
 // 各 preset 的情境 deferred 集合住 core/presetTable.ts(单源);这里 re-export 保持既有 import 路径。
 export { CODING_PRESET_DEFERRED } from '../core/presetTable.js';
@@ -300,8 +313,86 @@ const isGatedTool = (t: ToolDef): boolean => !!t.isEnabledFor || t.clientCapabil
 const providers: ToolProvider[] = [];
 const providerIndex = new Map<string, number>();
 
-/** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately. */
+/** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately.
+ *  拓展的 provider(host 打了 addon 标、在注册表里)只交出名字没人占的那几件:登记面、审批声明、自动化、审批卡文案……
+ *  所有按名字找工具的读者都经这里,所以撞名的那件在哪儿都不存在,而不是只在 resolveTools 里看不见。 */
 function providerTools(p: ToolProvider): ToolDef[] {
+  if (!p.addon) return addonPlanScope?.raw.get(p) ?? rawProviderTools(p);
+  if (providers[providerIndex.get(p.id) ?? -1] !== p) return []; // 撤掉 / 换掉了的拓展句柄(有人留着旧的 listToolProviders 结果):一件不交
+  const plan = addonPlanScope ?? computeAddonToolPlan();
+  const kept = plan.kept.get(p.id);
+  return kept ? (plan.raw.get(p) ?? []).filter((t) => kept.has(t.name)) : [];
+}
+
+interface AddonToolPlan {
+  /** 本次读取里每个全局 provider 的那一次枚举:碰撞判定和交出去的工具出自同一份(动态清单在一次读取里不会前后不一)。 */
+  raw: Map<ToolProvider, ToolDef[]>;
+  kept: Map<string, Set<string>>;
+  skipped: Map<string, Array<{ name: string; conflictsWith: AddonToolConflict }>>;
+}
+/** 正在进行的一次顶层读取(resolveTools / declared* / 目录 / 回报)共用的计划;读完即清,不跨读取缓存。 */
+let addonPlanScope: AddonToolPlan | null = null;
+
+/** 一次顶层读取内共用一份拓展工具计划。没有拓展 provider 时什么都不做:与没有这套机制时逐字节相同。 */
+function withAddonPlan<T>(fn: () => T): T {
+  if (addonPlanScope || !providers.some((p) => p.addon)) return fn();
+  addonPlanScope = computeAddonToolPlan();
+  try {
+    return fn();
+  } finally {
+    addonPlanScope = null;
+  }
+}
+
+/**
+ * 拓展工具的去留,每次读取现算(工具清单可以是动态的)。规则:
+ *   ① 核心 provider 与普通插件 provider 的工具名全算「已占」,旧工具别名(TOOL_NAME_ALIASES)也算;
+ *   ② 拓展的工具名以 mcp__ 开头的不收(会挡住同名的 MCP 工具,见 visibleMcpTools 的 taken);
+ *   ③ 拓展之间按拓展包目录名排、同包按 provider id 排,先到先得。
+ * 不看谁先注册:普通插件后装、后升级带来同名工具,下一次读就轮到拓展那件让出来。
+ * 会话自带的工具(ctx.customTools、profile.toolLoadout.providers)不在这张全局表里,由 resolveTools 按本次上下文再让一次。
+ */
+function computeAddonToolPlan(): AddonToolPlan {
+  const plan: AddonToolPlan = { raw: new Map(), kept: new Map(), skipped: new Map() };
+  const taken = new Map<string, AddonToolConflict>();
+  for (const alias of Object.keys(TOOL_NAME_ALIASES)) taken.set(alias, { kind: 'reserved' });
+  for (const p of providers) {
+    const raw = rawProviderTools(p);
+    plan.raw.set(p, raw);
+    if (p.addon) continue;
+    for (const t of raw) {
+      const prev = taken.get(t.name);
+      if (!prev || prev.kind === 'reserved') taken.set(t.name, p.origin === 'plugin' ? { kind: 'plugin', ...(p.ownerPlugin ? { plugin: p.ownerPlugin } : {}) } : { kind: 'core' });
+    }
+  }
+  const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const addons = providers.filter((p) => p.addon).sort((a, b) => cmp(a.addon!.package, b.addon!.package) || cmp(a.id, b.id));
+  for (const p of addons) {
+    const kept = new Set<string>();
+    const skipped: Array<{ name: string; conflictsWith: AddonToolConflict }> = [];
+    for (const name of new Set((plan.raw.get(p) ?? []).map((t) => t.name))) {
+      const c: AddonToolConflict | undefined = name.startsWith('mcp__') ? { kind: 'reserved' } : taken.get(name);
+      if (c) skipped.push({ name, conflictsWith: c });
+      else kept.add(name);
+    }
+    for (const name of kept) taken.set(name, { kind: 'addon', package: p.addon!.package });
+    plan.kept.set(p.id, kept);
+    plan.skipped.set(p.id, skipped);
+  }
+  return plan;
+}
+
+/** 回报用:每个拓展 provider 登记上的工具名与因撞名没登记的。没有拓展 provider → []。 */
+export function addonToolReport(): Array<{ providerId: string; ownerPlugin?: string; addon: ToolAddonAttribution; tools: string[]; skipped: Array<{ name: string; conflictsWith: AddonToolConflict }> }> {
+  if (!providers.some((p) => p.addon)) return [];
+  const plan = addonPlanScope ?? computeAddonToolPlan();
+  return providers.filter((p) => p.addon).map((p) => ({
+    providerId: p.id, ...(p.ownerPlugin ? { ownerPlugin: p.ownerPlugin } : {}), addon: p.addon!,
+    tools: [...(plan.kept.get(p.id) ?? [])], skipped: plan.skipped.get(p.id) ?? [],
+  }));
+}
+
+function rawProviderTools(p: ToolProvider): ToolDef[] {
   const source = `${p.origin || 'provider'}:${p.id}`;
   let raw: ReturnType<ToolProvider['tools']>;
   try {
@@ -390,6 +481,12 @@ export function unregisterToolProvider(id: string): boolean {
   return true;
 }
 
+/** 注册表里这个 provider id 的槽位来自哪里:null = 没有这个槽位;撤销后留下的空槽位保留原 origin。 */
+export function toolProviderOrigin(id: string): ToolProvider['origin'] | null {
+  const i = providerIndex.get(id);
+  return i === undefined ? null : providers[i].origin;
+}
+
 export function listToolProviders(): ToolProvider[] {
   // Profile discovery and approval readers also consume this public directory at startup.
   return providers.map((p) => ({ ...p, tools: () => providerTools(p) }));
@@ -405,9 +502,9 @@ export function listToolProviders(): ToolProvider[] {
  * 后者已被 ① 滤掉,故 host 工具按注册序追加在末尾,对齐原「HOST_TOOLS 末尾叠加」行为)。
  */
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
-export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean }
+export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean; addon?: ToolAddonAttribution }
 
-export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
+function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
   sources?: Map<string, ToolProvider>): Map<string, ToolDef> {
   sources?.clear();
   origins?.clear();
@@ -430,6 +527,11 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
   }
   const out = new Map<string, ToolDef>();
   const standIn = standInOf(ctx);
+  // 拓展也让给本次会话自带的工具(自定义工具、profile 自带的 provider):它们不在全局计划里,按本次上下文再让一次。
+  // 只在有拓展 provider 时才算(addonPlanScope 只在那时存在)。
+  const sessionOwned = addonPlanScope
+    ? new Set<string>([...(ctx.customTools?.keys() ?? []), ...(profile.toolLoadout.providers ?? []).flatMap((p) => providerTools(p).map((t) => t.name))])
+    : undefined;
   const add = (t: ToolDef, isBuiltin: boolean, provider: ToolProvider): void => {
     const fromPlugin = provider.origin === 'plugin';
     const official = isBuiltin && fromPlugin && provider.official === true;
@@ -494,16 +596,19 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     out.set(t.name, t);
     sources?.set(t.name, provider);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
-    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin }); else owners.delete(t.name); }
+    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin, ...(isBuiltin && provider.addon ? { addon: provider.addon } : {}) }); else owners.delete(t.name); }
   };
-  for (const p of providers) for (const t of providerTools(p)) add(t, true, p);
+  for (const p of providers) for (const t of providerTools(p)) if (!(p.addon && sessionOwned?.has(t.name))) add(t, true, p);
   for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p);
   return out;
+}
+export function resolveTools(...args: Parameters<typeof resolveToolsUnscoped>): ReturnType<typeof resolveToolsUnscoped> {
+  return withAddonPlan(() => resolveToolsUnscoped(...args));
 }
 
 /** 工具目录(agent 编辑 UI「工具黑白名单」的可勾选项)=名单能约束的范围:无门禁(外加 LOADOUT_GATED)、非豁免的内置工具。
  *  同名双版本(host/sandbox)按名字去重。description 取首行截断,供 UI 悬浮提示。 */
-export function listLoadoutTools(): { name: string; description: string }[] {
+function listLoadoutToolsUnscoped(): { name: string; description: string }[] {
   const seen = new Map<string, string>();
   for (const p of providers) {
     for (const t of providerTools(p)) {
@@ -513,6 +618,9 @@ export function listLoadoutTools(): { name: string; description: string }[] {
     }
   }
   return [...seen.entries()].map(([name, description]) => ({ name, description }));
+}
+export function listLoadoutTools(...args: Parameters<typeof listLoadoutToolsUnscoped>): ReturnType<typeof listLoadoutToolsUnscoped> {
+  return withAddonPlan(() => listLoadoutToolsUnscoped(...args));
 }
 
 /**
@@ -527,7 +635,7 @@ type DeclaredApproval = keyof typeof APPROVAL_RANK;
 const stricter = (a: DeclaredApproval | undefined, b: DeclaredApproval | undefined): DeclaredApproval | undefined =>
   !a ? b : !b ? a : APPROVAL_RANK[b] > APPROVAL_RANK[a] ? b : a;
 
-export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolLoadout'>): DeclaredApproval | undefined {
+function declaredApprovalUnscoped(name: string, profile?: Pick<AppProfile, 'toolLoadout'>): DeclaredApproval | undefined {
   // 同名工具(全局 provider 与会话 profile 的 toolLoadout 各有一个)取最严的那档:执行时解析到的可能是另一个,
   // 后注册的宽松声明('edit')不能把别处的 'command' / 'always' 压下去(Codex 11-26)。未知值不认(旧插件写错的照旧当不写)。
   let found: DeclaredApproval | undefined;
@@ -540,13 +648,16 @@ export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolL
   // 远端 MCP 工具不在 provider 里:连接器目录的 alwaysAsk 经 manager 注册的回调查(mcp/connectors.ts)
   return stricter(found, mcpDeclaredApproval(name));
 }
+export function declaredApproval(...args: Parameters<typeof declaredApprovalUnscoped>): ReturnType<typeof declaredApprovalUnscoped> {
+  return withAddonPlan(() => declaredApprovalUnscoped(...args));
+}
 
 /**
  * 工具自声明的「落库占位」(capabilities.persistPlaceholder)。与 declaredApproval 同款遍历语义。
  * 刻意不经 resolveTools / isEnabledFor:read_computer_history 的门禁读 state.json,用户恰在工具执行完之后关掉功能时,
  * 按 ctx 解析会解析不到它 → 丢了占位、全文落库 —— 正是「关闭后不留副本」要堵的那一刻。
  */
-export function declaredPersistPlaceholder(name: string): string | undefined {
+function declaredPersistPlaceholderUnscoped(name: string): string | undefined {
   let found: string | undefined;
   for (const p of providers) {
     for (const t of providerTools(p)) {
@@ -555,13 +666,16 @@ export function declaredPersistPlaceholder(name: string): string | undefined {
   }
   return found;
 }
+export function declaredPersistPlaceholder(...args: Parameters<typeof declaredPersistPlaceholderUnscoped>): ReturnType<typeof declaredPersistPlaceholderUnscoped> {
+  return withAddonPlan(() => declaredPersistPlaceholderUnscoped(...args));
+}
 
 /**
  * 插件自己写的审批卡文案(capabilities.approvalPreview)。只认官方插件(provider.official,宿主打的标):
  * 同名工具只要有一份来自非官方 provider(第三方插件、核心、app 工具)就不给 —— 卡上的字必须出自真正会执行的那份。
  * 与 declaredApproval 同款遍历(全局 provider + 各 profile 的 app provider:调用方传本次 run 的 ctx.profile 与部署基线),取最后一份。
  */
-export function declaredApprovalPreview(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string) | undefined {
+function declaredApprovalPreviewUnscoped(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string) | undefined {
   let found: ((args: any) => string) | undefined;
   for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
@@ -572,10 +686,13 @@ export function declaredApprovalPreview(name: string, ...profiles: Array<Pick<Ap
   }
   return found;
 }
+export function declaredApprovalPreview(...args: Parameters<typeof declaredApprovalPreviewUnscoped>): ReturnType<typeof declaredApprovalPreviewUnscoped> {
+  return withAddonPlan(() => declaredApprovalPreviewUnscoped(...args));
+}
 
 /** 插件自己写的审批前自检(capabilities.preflight)。判定与 declaredApprovalPreview 逐行一致:只认官方插件,
  *  同名工具只要有一份来自非官方 provider 就不给。 */
-export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string | null | undefined) | undefined {
+function declaredPreflightUnscoped(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string | null | undefined) | undefined {
   let found: ((args: any) => string | null | undefined) | undefined;
   for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
@@ -586,12 +703,15 @@ export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfi
   }
   return found;
 }
+export function declaredPreflight(...args: Parameters<typeof declaredPreflightUnscoped>): ReturnType<typeof declaredPreflightUnscoped> {
+  return withAddonPlan(() => declaredPreflightUnscoped(...args));
+}
 
 /**
  * 审批前参数校验用:只取全由插件提供的同名工具的静态参数 schema。
  * 任一匹配的 provider 不是插件、定义随 ctx 变化、parameters 不是对象或没有匹配 → 跳过校验。
  */
-export function declaredToolSchemas(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<Record<string, any>> | null {
+function declaredToolSchemasUnscoped(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<Record<string, any>> | null {
   const out: Array<Record<string, any>> = [];
   for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
@@ -606,9 +726,12 @@ export function declaredToolSchemas(name: string, ...profiles: Array<Pick<AppPro
   }
   return out.length ? out : null;
 }
+export function declaredToolSchemas(...args: Parameters<typeof declaredToolSchemasUnscoped>): ReturnType<typeof declaredToolSchemasUnscoped> {
+  return withAddonPlan(() => declaredToolSchemasUnscoped(...args));
+}
 
 /** 工具自声明的自动化可用性(capabilities.automationSafe)。与 declaredApproval 同款遍历语义。 */
-export function declaredAutomationSafe(name: string): boolean {
+function declaredAutomationSafeUnscoped(name: string): boolean {
   let found = false;
   for (const p of providers) {
     for (const t of providerTools(p)) {
@@ -616,6 +739,9 @@ export function declaredAutomationSafe(name: string): boolean {
     }
   }
   return found;
+}
+export function declaredAutomationSafe(...args: Parameters<typeof declaredAutomationSafeUnscoped>): ReturnType<typeof declaredAutomationSafeUnscoped> {
+  return withAddonPlan(() => declaredAutomationSafeUnscoped(...args));
 }
 
 /** `names` 里因「主模型看不到图」被收起的 Computer Use 工具(去掉标记再解析一次才看得见的那些)。 */
