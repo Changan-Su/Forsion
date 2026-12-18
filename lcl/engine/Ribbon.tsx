@@ -65,6 +65,9 @@ const toItems = (entries: RibbonMenuEntry[]): SheetMenuItem[] => entries.map((en
 type Part = ZoneCut<Entry>
 
 const GAP = 4
+/** 分隔线让线下各格多下移的 px:线 1px + 多出的一道组内间距(线上下各 4px,其中一道本来就是槽间距)。
+ *  槽数预算按 RIBBON_SEP_H(9px,线连上下间距)扣,偏保守。 */
+const SEP_SHIFT = RIBBON_SEP_H - GAP
 /** 上区第 n 个槽(0 基)的快捷键显示文本;已解绑/超出前 9 个 → 空串(什么都不画)。 */
 function slotHint(i: number): string {
   if (i >= 9) return ''
@@ -825,7 +828,7 @@ export function Ribbon() {
     let sepPx = 0
     if (sepAt > 0 && sepAt < els.length) {
       const raw = ys[sepAt] - ys[sepAt - 1]
-      if (!pitch) pitch = raw * slotH / (slotH + RIBBON_SEP_H) // 两组各只露一格:按布局比例拆
+      if (!pitch) pitch = raw * slotH / (slotH + SEP_SHIFT) // 两组各只露一格:按布局比例拆
       sepPx = raw - pitch
     }
     if (!pitch && els.length > 1) pitch = ys[1] - top
@@ -1223,7 +1226,7 @@ export function Ribbon() {
     const fixedP = preview && drag && over && sepOn
       ? fixed + (pinIds.includes(drag.id) ? (over.index < fixed ? 0 : -1) : (over.index < fixed ? 1 : 0)) : fixed
     const sepOnP = sepOn && fixedP > 0 && part.shown.length > fixedP
-    const yOf = (k: number, f: number, on: boolean): number => k * slotH + (on && k >= f ? RIBBON_SEP_H : 0)
+    const yOf = (k: number, f: number, on: boolean): number => k * slotH + (on && k >= f ? SEP_SHIFT : 0)
     const shift = sepOn ? (i: number, to: number): number => yOf(to, fixedP, sepOnP) - yOf(i, fixed, sepOn) : undefined
     const stripSrc = zone === 'top' ? topE.slice(pinN) : botE
     return (

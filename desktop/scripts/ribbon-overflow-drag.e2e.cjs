@@ -157,6 +157,18 @@ function ping(url) {
   return new Promise((res) => { const req = http.get(url, (r) => { res(r.statusCode === 200); r.resume() }); req.on('error', () => res(false)); req.setTimeout(1500, () => { req.destroy(); res(false) }) })
 }
 
+/** 12-18 方案 C 起两区按窗口高度扩展(上区 ≤9、命令区 ≤7,起点 5 / 5):调到两区各正好露 5 个 + 「+N」的高度再测浮层拖拽。
+ *  从高往低扫,12px 一步(槽距 36 不会跳过一档);harness 每次 load 都重设同一批图标,调一次后整轮沿用。 */
+async function fitFive(page) {
+  const five = () => page.evaluate(() => ['top', 'bottom'].every((z) => document.querySelectorAll(`.rb-${z} .rb-slot`).length === 5 && !!document.querySelector(`.rb-${z} .rb-more`)))
+  for (let h = 1000; h >= 400; h -= 12) {
+    await page.setViewportSize({ width: 1000, height: h })
+    await page.waitForTimeout(80)
+    if (await five()) { await page.waitForTimeout(250); if (await five()) return h }
+  }
+  throw new Error('fitFive: 找不到两区都露 5 个 + 「+N」的高度')
+}
+
 async function harness() {
   const { chromium } = require('playwright-core')
   const { findChromium } = require('./lib/find-chromium.cjs')
@@ -179,6 +191,7 @@ async function harness() {
       }, mode)
       const load = async () => { await page.goto(url); await page.locator('.rb-top .rb-slot').first().waitFor(); await seed(); await page.waitForTimeout(300) }
       await load()
+      await fitFive(page)
       // harness 每次加载都重设顺序,持久化只在 --electron 里验
       await zoneSuite(page, 'top', { label: mode })
       if (mode === 'native') await zoneSuite(page, 'bottom', { label: mode })

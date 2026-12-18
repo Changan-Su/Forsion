@@ -68,6 +68,21 @@ async function drag(page, zone, fromId, y, { onGap = false, dropAt = null } = {}
 /** 让位预览下用户**眼睛看到的**顺序:按屏幕上的实际位置排(rect 已含 transform)。必须等于提交后的持久顺序。 */
 const previewOrder = (preview) => [...preview].sort((a, b) => a.top - b.top).map((s) => s.id)
 
+/** 12-18 方案 C 起两区按窗口高度扩展(上区 ≤9、命令区 ≤7,起点 5 / 5)。测「5 个一窗」的滚轮 / 「+N」机制时,
+ *  把视口调到指定各区正好露 5 个 + 「+N」的高度(从高往低扫,12px 一步,槽距 36 不会跳过一档)。找不到就抛错。 */
+async function fitFive(page, zones = ['top', 'bottom']) {
+  for (let h = 1000; h >= 400; h -= 12) {
+    await page.setViewportSize({ width: 900, height: h })
+    await page.waitForTimeout(80)
+    const five = () => page.evaluate((zs) => zs.every((z) => document.querySelectorAll(`.rb-${z} .rb-slot`).length === 5 && !!document.querySelector(`.rb-${z} .rb-more`)), zones)
+    if (await five()) {
+      await page.waitForTimeout(250)
+      if (await five()) return h
+    }
+  }
+  throw new Error(`fitFive: 找不到 ${zones.join('/')} 都露 5 个 + 「+N」的高度`)
+}
+
 async function fresh(page) {
   await page.goto(URL, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.rb-top .rb-slot[data-id="tD"]', { timeout: 20000 })
@@ -260,7 +275,9 @@ async function main() {
     await page.waitForTimeout(250)
     const ks = await keysOf(page)
     const hasMore = !!(await page.$('.rb-top .rb-more'))
-    check('M5 补到 10 个:上区只常驻 5 个(标 ⌘1..5),其余进「…」', ks.join() === '⌘1,⌘2,⌘3,⌘4,⌘5' && hasMore, `${ks.length} 个 ｜ ${ks.join('|')} ｜ more=${hasMore}`)
+    // 12-18 方案 C:够高时上区最多露 9 个(原「只常驻 5 个」),第 10 个起进「+N」
+    check('M5 补到 10 个、窗口够高:上区露 9 个(标 ⌘1..9),第 10 个进「+N」', ks.join() === '⌘1,⌘2,⌘3,⌘4,⌘5,⌘6,⌘7,⌘8,⌘9' && hasMore, `${ks.length} 个 ｜ ${ks.join('|')} ｜ more=${hasMore}`)
+    await fitFive(page, ['top']) // 以下 M5b / W 组测 5 个一窗的机制:调到上区正好露 5 个的高度
     // 号按整条上区排序分,不按「露在外面的」:收进「…」的第 6 个照样 mod+6 直达(序 = tD,tA,tB,tC,tE,tF…)。
     await page.evaluate(() => { window.__rbHits.length = 0 })
     await page.keyboard.press('Meta+6')
@@ -325,13 +342,15 @@ async function main() {
     check('W4 往上滚回来:窗口复原', (await idsIn('top')).join() === top0.join(), (await idsIn('top')).join())
     await page.evaluate(() => {
       const s = window.__rb.getState()
-      for (const n of ['D', 'E', 'F']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} })
+      // 方案 C:命令区刚好 6 个时「+N」那格直接放第 6 个(上限 7,同 model.js plan()),要溢出得 7 个
+      for (const n of ['D', 'E', 'F', 'G']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} })
     })
     await page.waitForTimeout(200)
+    await fitFive(page)
     const bot0 = await idsIn('bottom')
     await wheelAt('bottom', -10)
     const bot1 = await idsIn('bottom')
-    check('W5 命令区往上滚一下:露出前面藏着的那一个(命令区「…」在上)', bot0.join() === 'bB,bC,bD,bE,bF' && bot1.join() === 'bA,bB,bC,bD,bE', `${bot0.join()} → ${bot1.join()}`)
+    check('W5 命令区往上滚一下:露出前面藏着的那一个(命令区「…」在上)', bot0.join() === 'bC,bD,bE,bF,bG' && bot1.join() === 'bB,bC,bD,bE,bF', `${bot0.join()} → ${bot1.join()}`)
     await wheelAt('bottom', 10, 3)
     check('W6 命令区往下滚回来:贴底复原', (await idsIn('bottom')).join() === bot0.join(), (await idsIn('bottom')).join())
     // 鼠标滚轮一格常见 100–120px:一下只许挪一格(照原生换算会跳 3 格,5 格的窗口一下翻掉大半)。
@@ -339,7 +358,6 @@ async function main() {
     const top2 = await idsIn('top')
     check('W7 一下 120px 的滚轮只挪一格', top2[0] === top0[1], `${top0.join()} → ${top2.join()}`)
     await wheelAt('top', -120)
-    await page.setViewportSize({ width: 900, height: 800 })
 
     // X. 「+N」= 侧边浮层(10-30 用户定,替换 10-02 的「…」= 展开):点上区「+N」→ 从按钮里流出浮层、列藏着的,
     //    条与命令区都不动;再点 / 点浮层里一行 / 点别处 / Esc / 窗口失焦(点进 iframe 视图)收回。命令区「+N」镜像。
@@ -348,12 +366,13 @@ async function main() {
     await page.evaluate(() => {
       const s = window.__rb.getState()
       for (const n of ['E', 'F', 'G', 'H', 'I']) s.addRibbonIcon({ id: 't' + n, side: 'top', tooltip: () => 'Top ' + n, icon: s.items[0].icon, onClick() { window.__rbHits.push('t' + n) } })
-      for (const n of ['D', 'E', 'F']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} })
+      for (const n of ['D', 'E', 'F', 'G']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} }) // 7 个命令区才溢出(见 W5)
       s.addRibbonIcon({ id: 'pin', side: 'bottom', pinned: true, tooltip: () => 'Pinned', icon: s.items[0].icon, onClick() {} })
     })
     await page.waitForTimeout(250)
     const isOpen = () => page.evaluate(() => ({ top: !!document.querySelector('.rb.rb-open-top'), bottom: !!document.querySelector('.rb.rb-open-bottom') }))
     const pinBottom = () => page.$eval('.rb-pinned', (e) => Math.round(e.getBoundingClientRect().bottom))
+    await fitFive(page) // 方案 C:两区按高度扩展,调到各露 5 个 + 「+N」再测浮层
     const pin0 = await pinBottom()
     const OPEN = 700, CLOSE = 500
     await page.click('.rb-top .rb-more')
@@ -396,9 +415,10 @@ async function main() {
     await page.evaluate(() => {
       const s = window.__rb.getState()
       for (const n of ['E', 'F', 'G', 'H', 'I']) s.addRibbonIcon({ id: 't' + n, side: 'top', tooltip: () => 'Top ' + n, icon: s.items[0].icon, onClick() { window.__rbHits.push('t' + n) } })
-      for (const n of ['D', 'E', 'F']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} })
+      for (const n of ['D', 'E', 'F', 'G']) s.addRibbonIcon({ id: 'b' + n, side: 'bottom', tooltip: () => 'Bot ' + n, icon: s.items[0].icon, onClick() {} }) // 7 个命令区才溢出(见 W5)
     })
     await page.waitForTimeout(250)
+    await fitFive(page)
     const HOME = 600 + 240 + 260 // HOME_DELAY + 滑回过渡 + 余量
     const topNow = async () => (await idsIn('top')).join()
     const outside = () => page.mouse.click(500, 400)
@@ -480,6 +500,7 @@ async function main() {
     const y9 = await page.evaluate(() => ({ tr: document.querySelector('.rb-top .rb-strip-in').style.transform, filled: [...document.querySelectorAll('.rb .rb-cell')].filter((c) => c.childElementCount).length }))
     check('Y9 归位后列的位移清零、窗外占位清空', y9.tr === '' && y9.filled === 0, JSON.stringify(y9))
 
+    await page.setViewportSize({ width: 900, height: 800 }) // X / Y 组调过高度,N 起回到 800
     // N. 未读角标(收件箱红点)× 快捷键提示:展开态角标必须贴**图标**右上角,不是行右端 ——
     //    行右端归 .rb-key,两个都往那儿放就是用户实报的「红点和 ⌘1 重合」。
     //    角标真身是 desktop 的 SpaceButton(.rb-btn.rb-space + .rb-badge 子节点),这里复刻同一 DOM,
@@ -571,9 +592,18 @@ async function main() {
     await pinSetup(['tC', 'tA'])
     s = await slots(page, 'top')
     const sepBox = await page.$eval('.rb-top .rb-sep', (e) => { const r = e.getBoundingClientRect(); return { top: r.top, h: r.height, w: r.width } }).catch(() => null)
-    const pitch = s[1].top - s[0].top
-    check('P1 置顶的按置顶顺序排最前(tC,tA | tB,tD),线在两组之间、线下那格多让 9px', s.map((x) => x.id).join() === 'tC,tA,tB,tD' && !!sepBox && sepBox.h === 1 &&
-      sepBox.top > s[1].top + s[1].h && sepBox.top < s[2].top && Math.round(s[2].top - s[1].top - pitch) === 9, `${s.map((x) => x.id).join()} ｜ sep ${JSON.stringify(sepBox)} ｜ Δ ${s[2].top - s[1].top - pitch}`)
+    const pPitch = s[1].top - s[0].top
+    // 线占 9px = 线 1px + 上下各 4px(其中一道本来就是槽间距,所以线下各格只多下移 5px)
+    check('P1 置顶的按置顶顺序排最前(tC,tA | tB,tD),线在两组之间:线 1px、离上下两格各 4px', s.map((x) => x.id).join() === 'tC,tA,tB,tD' && !!sepBox && sepBox.h === 1 &&
+      Math.round(sepBox.top - (s[1].top + s[1].h)) === 4 && Math.round(s[2].top - (sepBox.top + sepBox.h)) === 4 && Math.round(s[2].top - s[1].top - pPitch) === 5,
+      `${s.map((x) => x.id).join()} ｜ sep ${JSON.stringify(sepBox)} ｜ 上 ${sepBox && sepBox.top - (s[1].top + s[1].h)} 下 ${sepBox && s[2].top - (sepBox.top + sepBox.h)} ｜ Δ ${s[2].top - s[1].top - pPitch}`)
+    // 让位预览的像素位置 = 提交后的位置(跨线时线两侧差的那 5px 也要对上)
+    const samePx = async (pv) => {
+      await page.waitForTimeout(300)
+      const now = await slots(page, 'top')
+      const d = now.map((n) => Math.round(Math.abs((pv.find((x) => x.id === n.id)?.top ?? -999) - n.top)))
+      return { ok: d.every((x) => x <= 1), d: now.map((n, i) => `${n.id}:${d[i]}`).join() }
+    }
     await page.keyboard.press('Meta+1')
     await page.waitForTimeout(60)
     await page.keyboard.press('Meta+3')
@@ -583,12 +613,16 @@ async function main() {
     pv = await drag(page, 'top', 'tD', s[1].top)
     check('P3 tD 拖过线到第 2 格 = 置顶 [tC,tD,tA],条上 tC,tD,tA,tB', (await pinsOf()) === 'tC,tD,tA' && (await barOf()) === 'tC,tD,tA,tB', `${await pinsOf()} ｜ ${await barOf()}`)
     check('P4 跨线让位预览 = 提交结果', previewOrder(pv).join() === 'tC,tD,tA,tB', previewOrder(pv).join())
+    const px4 = await samePx(pv)
+    check('P4b 跨线让位预览的像素位置 = 提交后(误差 ≤1px)', px4.ok, px4.d)
     // 置顶的拖到线下 = 取消置顶,落在目标之下(顶掉它)
     await pinSetup(['tC', 'tA'])
     s = await slots(page, 'top')
     pv = await drag(page, 'top', 'tC', s[2].top)
     check('P5 tC 拖到线下第一格 = 取消置顶,落在 tB 之下:条上 tA,tB,tC,tD', (await pinsOf()) === 'tA' && (await barOf()) === 'tA,tB,tC,tD', `${await pinsOf()} ｜ ${await barOf()}`)
     check('P6 取消置顶的让位预览 = 提交结果', previewOrder(pv).join() === 'tA,tB,tC,tD', previewOrder(pv).join())
+    const px6 = await samePx(pv)
+    check('P6b 取消置顶的预览像素位置 = 提交后(误差 ≤1px)', px6.ok, px6.d)
     // 组内重排:不动上区顺序
     await pinSetup(['tC', 'tA'])
     s = await slots(page, 'top')

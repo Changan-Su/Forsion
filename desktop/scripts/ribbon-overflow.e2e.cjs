@@ -13,6 +13,18 @@ const fly = (zone) => `.rb-more-fly[data-rb-more-fly="${zone}"]`
 const rows = (page, zone) => page.locator(`${fly(zone)} [data-id]`).evaluateAll((els) => els.map((el) => el.dataset.id))
 const SETTLE = 700 // > --droplet-duration (420ms) with margin
 
+/** Plan C (2026-12-18): both zones grow with window height (top <= 9, commands <= 7, from 5 / 5). The flyout checks
+ *  below assume 5 shown + 「+N」 per zone, so scan down to the height where both zones are exactly that. */
+async function fitFive(page) {
+  for (let h = 1000; h >= 400; h -= 12) {
+    await page.setViewportSize({ width: 1000, height: h })
+    await page.waitForTimeout(80)
+    const five = () => page.evaluate(() => ['top', 'bottom'].every((z) => document.querySelectorAll(`.rb-${z} .rb-slot`).length === 5 && !!document.querySelector(`.rb-${z} .rb-more`)))
+    if (await five()) { await page.waitForTimeout(250); if (await five()) return h }
+  }
+  throw new Error('fitFive: no height shows 5 + 「+N」 in both zones')
+}
+
 /** Click 「+N」 in-page and sample the pour: Playwright's own click costs ~100ms, too coarse for a 420ms animation. */
 async function pour(page, zone) {
   return page.evaluate(async (zone) => {
@@ -74,10 +86,12 @@ async function harness() {
       s.setZoneOrder('bottom', ['bA', 'bB', 'bC', 'rb-unit', 'bD', 'bE'])
     })
     await sleep(page)
-    assert.equal((await ids(page, 'top')).length, 5)
-    assert.equal((await ids(page, 'bottom')).length, 5)
+    // Plan C: 6 per zone fit at this height (top <= 9, commands <= 7), nothing hidden; the account card is not counted.
+    assert.equal((await ids(page, 'top')).length, 6)
+    assert.equal((await ids(page, 'bottom')).length, 6)
+    assert.equal(await page.locator('.rb-more').count(), 0)
     assert.equal(await page.locator('.rb-pinned button').count(), 1)
-    console.log('PASS five icons per zone, account separate')
+    console.log('PASS six icons per zone fit, account separate')
     await page.evaluate(() => {
       const s = window.__rb.getState(), icon = s.items[0].icon
       for (const n of ['G', 'H', 'I']) s.addRibbonIcon({ id: 't' + n, side: 'top', icon, tooltip: n })
@@ -85,6 +99,7 @@ async function harness() {
       s.setZoneOrder('bottom', ['bA', 'bB', 'bC', 'rb-unit', 'bD', 'bE', 'bF', 'bG', 'bH'])
     })
     await sleep(page)
+    const fitH = await fitFive(page)
     for (const zone of ['top', 'bottom']) {
       const barBefore = await ids(page, zone), other = zone === 'top' ? 'bottom' : 'top', otherBefore = await ids(page, other)
       const sample = await pour(page, zone)
@@ -134,10 +149,10 @@ async function harness() {
     // Resize / UI zoom while open: geometry is stale, so the flyout goes at once and leaves nothing behind
     await page.locator('.rb-top .rb-more').click()
     await page.waitForTimeout(SETTLE)
-    await page.setViewportSize({ width: 1000, height: 900 })
+    await page.setViewportSize({ width: 1000, height: fitH - 100 })
     await page.waitForTimeout(120)
     assert.deepEqual(await leftovers(page), { fly: 0, layer: 0, open: 0 }, 'resize drops the flyout')
-    await page.setViewportSize({ width: 1000, height: 1000 })
+    await page.setViewportSize({ width: 1000, height: fitH })
     await sleep(page)
     // A folder pushed into +N keeps folder-level actions: its head takes the context menu and drops (an empty one has no rows)
     await page.evaluate(() => { const s = window.__rb.getState(); s.addFolder('top', 'Hidden'); s.addFolder('top', 'Empty'); const g = window.__rb.getState(), f = g.folders.map((x) => x.id); g.setZoneOrder('top', [...'ABCDEFGHI'].map((n) => 't' + n).concat(f)) })
