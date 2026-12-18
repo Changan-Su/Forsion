@@ -200,6 +200,8 @@ async function main() {
       await page.evaluate(() => { document.body.style.zoom = '1.1'; document.documentElement.style.setProperty('--uiz', '1.1') })
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: width === 320 ? 568 : 844 })
+        // Wait for the resized viewport to paint before measuring the zoomed dialog.
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         const fits = await modal.evaluate(el => {
           const box = el.getBoundingClientRect()
           return Math.abs(box.x) < 2 && Math.abs(box.width - innerWidth) < 2 &&

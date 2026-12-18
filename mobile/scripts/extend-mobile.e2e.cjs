@@ -133,6 +133,22 @@ function executable() {
           }
           return result
         }, shop)
+        if (name === 'drive-layout') {
+          const bar = page.locator('.pz-top').filter({ has: page.locator('.pz-find') })
+          const sort = bar.locator('.pz-chip').last()
+          assert(await sort.evaluate(el => el.getBoundingClientRect().right <= innerWidth + 1 && el.scrollHeight <= el.clientHeight + 1), 'sort label fits')
+          const reachable = await bar.locator('.pz-crumb').evaluate(el => {
+            const extra = document.createElement('span')
+            extra.textContent = 'Long folder / '.repeat(12)
+            const start = el.scrollLeft
+            try {
+              el.prepend(extra)
+              el.scrollLeft = el.scrollWidth
+              return ['auto', 'scroll'].includes(getComputedStyle(el).overflowX) && el.scrollLeft > 0
+            } finally { extra.remove(); el.scrollLeft = start }
+          })
+          assert(reachable, 'a long folder path can be scrolled to the end')
+        }
         assert(m.width <= width + 1 && !m.overflow && !m.overlaps, `${name} ${locale}/${width}: ${JSON.stringify(m)}`)
         await page.screenshot({ path: path.join(shots, `${name}-${width}.png`) })
       }
@@ -255,12 +271,17 @@ function executable() {
     await page.waitForTimeout(700)
     assert(uploads.some((s) => s.includes('Uploaded from mobile host') && s.includes('Mobile upload.txt')), 'actual multipart upload contains selected file bytes')
     const row = page.locator('.pz tr', { hasText: legacyName })
-    const download = page.waitForEvent('download')
-    await row.dblclick()
-    const file = await download; const target = path.join(shots, 'download.txt'); await file.saveAs(target)
+    // Double-click opens folders only. On phones, select the file and use its details drawer.
+    await tap(row)
+    await tap(page.locator('.mb-topbar [aria-label="right panel"]'))
+    const action = page.locator('.mb-drawer--right .pz-acts').getByRole('button', { name: /^(下载|Download)$/ })
+    await action.waitFor({ state: 'visible' })
+    const [file] = await Promise.all([page.waitForEvent('download'), tap(action)])
+    const target = path.join(shots, 'download.txt'); await file.saveAs(target)
     assert.equal(fs.readFileSync(target, 'utf8'), 'Legacy account bytes', 'download preserves old-account file bytes')
     assert.equal(await page.evaluate(() => localStorage.getItem('forsion.mobile.legacy-note')), 'Preserve local notes and selected vault')
     assert.equal(await page.evaluate(() => localStorage.getItem('forsion_token')), 'legacy-account-token')
+    await tap(page.locator('.mb-drawer--right.open [aria-label="close"]'))
     await geometry('.pz:not(.pz-txfloat)', 'drive-layout') // 0.10 起传输浮条也带 .pz
     await page.screenshot({ path: path.join(shots, 'drive.png') })
     // Feedback, second half: /feedback in the composer and the back key. Both need a fresh load — the composer only takes
@@ -278,6 +299,11 @@ function executable() {
           await cdp2.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
           await p2.waitForTimeout(400)
         }
+        // The default Today dashboard has no composer. Start this scenario in Tangu.
+        if (!slash) await p2.addInitScript(() => {
+          localStorage.setItem('forsion_home_slot_space', 'tangu')
+          localStorage.setItem('forsion_tangu_active_space', 'tangu')
+        })
         await p2.goto(preview.url, { waitUntil: 'domcontentloaded' })
         await p2.locator('.mb-topbar [aria-label="more"]').waitFor({ timeout: 30000 })
         await p2.waitForFunction(() => typeof window.tangu?.submitFeedback === 'function', null, { timeout: 15000 })

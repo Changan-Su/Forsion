@@ -43,6 +43,7 @@ import { installLocalEngine } from './localEngine'
 import { installPhoneGuideHost } from './phoneGuide'
 import { installTapRipple } from './tapRipple'
 import { installPhonePageViews } from './phonePages'
+import './plugins/penzorMobile.css'
 import { Capacitor } from '@capacitor/core'
 
 window.addEventListener('error', (e) => { console.error('[tangu-mobile] window error:', e.error || e.message) })
