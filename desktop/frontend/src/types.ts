@@ -517,6 +517,8 @@ export interface UpdaterStatusInfo {
   preparing?: boolean
   /** 这一版从 GitHub 下、能应用内装:主窗在后台自动开始下载,下好再提示;官网源仍等用户点 */
   autoDownload?: boolean
+  /** 只在 downloaded 时:等重启期间又出了更新的一版、能在后台从 GitHub 下。主窗(没跳过它的话)调 downloadUpdate({ auto, version: 它 }),主进程那时才换掉手上这份 */
+  newerVersion?: string
 }
 
 /** 已配对的来访设备(本机 unitWeb 的 T1 局域网配对;令牌只存 hash)。 */

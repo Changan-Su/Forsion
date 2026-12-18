@@ -133,7 +133,7 @@ export async function loadSkillLoadout(
     for (const s of skills) {
       const description = summary(s.description);
       if ((String(s.content || '').trim() || description) && !userInvokedOnly(s)) deferredSkills.push({ id: s.id, name: s.name, description });
-      if (!agentConfig.planMode && s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
+      if (!agentConfig.planMode && s.content && !s.projectScoped && !s.addonScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来、拓展技能跟着点名单走,都不进账号云盘
     }
   }
 
@@ -151,7 +151,7 @@ export async function loadSkillLoadout(
       // 已由尾部「指定技能」强指令点名,从普通目录摘掉避免重复列出。
       deferredSkills = deferredSkills.filter((d) => d.id !== s.id);
       requested.push({ id: s.id, name: s.name, description: summary(s.description) });
-      if (!agentConfig.planMode && s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
+      if (!agentConfig.planMode && s.content && !s.projectScoped && !s.addonScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来、拓展技能跟着点名单走,都不进账号云盘
     }
   }
 

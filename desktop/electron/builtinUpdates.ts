@@ -29,6 +29,20 @@ export { NPM_MIRROR, NPM_OFFICIAL, registryOrder, resolveLatest, tarballUrl, typ
 const MAX_ENTRIES = 5000
 const MAX_UNPACK = 500 * 1024 * 1024
 
+/** 小洛书有界面和引擎两半,外层 manifest 对上不等于两半都在:缺入口、引擎半身 id / 版本不符,
+ *  或引擎插件 API 和本机随包那份不同(引擎启动时才判,那时旧副本已被换掉)→ 不暂存。 */
+export async function validateLuoshuArchive(files: ReadonlyMap<string, Uint8Array>, version: string, bundledDir: string): Promise<void> {
+  const text = (rel: string): string => new TextDecoder('utf-8', { fatal: true }).decode(files.get(rel))
+  for (const rel of ['main.js', 'spaces/luoshu/space.json', 'tangu-plugins/luoshu/index.mjs', 'tangu-plugins/luoshu/store.mjs']) {
+    if (!files.get(rel)?.byteLength) throw new Error('Incomplete Luoshu package: ' + rel)
+  }
+  const engine = JSON.parse(text('tangu-plugins/luoshu/tangu-plugin.json')) as Record<string, unknown>
+  const bundled = JSON.parse(await fs.readFile(path.join(bundledDir, 'tangu-plugins/luoshu/tangu-plugin.json'), 'utf8')) as Record<string, unknown>
+  if (engine.id !== bundled.id || engine.version !== version || engine.entry !== 'index.mjs' || engine.apiVersion !== bundled.apiVersion) {
+    throw new Error(`Luoshu engine half ${String(engine.id)}@${String(engine.version)} (api ${String(engine.apiVersion)}) does not match ${String(bundled.id)}@${version} (api ${String(bundled.apiVersion)})`)
+  }
+}
+
 /** 落盘防穿越:rel 归一后必须仍在 root 之内(同引擎 npmInstall.safeJoin)。 */
 export function safeJoin(root: string, rel: string): string {
   const out = path.join(root, rel.replace(/\\/g, '/').replace(/^\/+/, ''))
@@ -103,6 +117,7 @@ export async function checkBuiltinUpdates(o: BuiltinUpdateOpts): Promise<string[
       const entries = stripTopDir(untar(gunzipSync(tgz, { maxOutputLength: MAX_UNPACK })))
       if (entries.length > MAX_ENTRIES) throw new Error(`too many entries (${entries.length})`)
       if (pkg === '@forsion/xuan') validateXuanArchive(new Map(entries.map(e => [e.path, e.data])), latest.version)
+      if (pkg === '@forsion/luoshu') await validateLuoshuArchive(new Map(entries.map(e => [e.path, e.data])), latest.version, src)
       const raw = entries.find((e) => e.path === 'manifest.json')
       const manifest = raw ? (JSON.parse(raw.data.toString('utf8')) as Record<string, unknown>) : null
       if (manifest?.id !== bundled.id || manifest.version !== latest.version) {
