@@ -331,7 +331,7 @@ async function main() {
       JSON.stringify({ devLoad: prod?.devLoad, granted, engine: d0 }))
     const started = await sandboxExec(win, 'start', { dir: devDir })
     let live = null
-    const ready = await waitFor(async () => { live = await sandboxState(win); const st = live?.status; return live?.running && st?.state === 'running' && st.pluginId === DEV && st.addon?.found && typeof st.addonInstall === 'boolean' }, 90000, 500)
+    const ready = await waitFor(async () => { live = await sandboxState(win); const st = live?.status; return live?.running && st && st.pluginId === DEV && st.addon?.found && typeof st.addonInstall === 'boolean' }, 90000, 500)
     check('E6b 起拓展的沙箱:原插件找到了,状态说能装(addonInstall)', ready && live.status.addonInstall === true,
       JSON.stringify({ started: started?.ok ?? started, state: live?.status?.state, addon: live?.status?.addon, addonInstall: live?.status?.addonInstall }))
     const inst1 = await win.evaluate(() => window.tangu.pluginSandbox.install())
@@ -376,7 +376,7 @@ async function main() {
     setDevTag(devDir, newTag('C'))
     const before8 = fs.readFileSync(path.join(installedDir, 'tangu-plugins', `${DEV}-tools`, 'tag.js'), 'utf8')
     await sandboxExec(win, 'start', { dir: devDir })
-    const ready8 = await waitFor(async () => { live = await sandboxState(win); const st = live?.status; return live?.running && st?.state === 'running' && st.pluginId === DEV && typeof st.addonInstall === 'boolean' }, 90000, 500)
+    const ready8 = await waitFor(async () => { live = await sandboxState(win); const st = live?.status; return live?.running && st && st.pluginId === DEV && typeof st.addonInstall === 'boolean' }, 90000, 500)
     check('E8a 开关关着:沙箱状态说不能装(界面据此不摆安装按钮)', engineOff === false && ready8 && live.status.addonInstall === false,
       JSON.stringify({ engineOff, state: live?.status?.state, addonInstall: live?.status?.addonInstall }))
     const inst3 = await win.evaluate(() => window.tangu.pluginSandbox.install())

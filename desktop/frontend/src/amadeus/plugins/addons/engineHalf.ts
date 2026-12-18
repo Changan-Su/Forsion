@@ -320,7 +320,8 @@ async function syncOnce(forced: boolean): Promise<void> {
     const want = rescanWant
     const scanned = await h.rescan(t).catch(() => false)
     if (g !== gen) return
-    if (!scanned) { lastOk = null; force = true; retryLater(); return }
+    // 没扫成:不留上一次「装好了」的记录(那是旧代码的),照「引擎没答上」记,跟着重试
+    if (!scanned) { lastOk = null; force = true; setRecords(addonEngineRecords(plan, { kind: 'unreachable', error: 'the engine did not reload the add-on code' })); retryLater(); return }
     rescanDone = Math.max(rescanDone, want)
     // 扫的工夫插件清单重读了、还没读完:同上,这次不发
     if (!h.ready()) { force = true; return }

@@ -466,6 +466,18 @@ describe('⑧ 沙箱「安装到我的 Forsion」装了拓展之后(第 5 期第
     await settle()
     expect(f.calls).toEqual(['GET', 'RESCAN', 'GET', 'RESCAN', ['Market-kit']])
   })
+  it('重扫一直不成:不留旧的「装好了」记录,设置页那一行照实写引擎没答上', async () => {
+    const f = fake()
+    withRescan(f)
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(addonEngineNote('kit')).toBeUndefined()
+    resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 1 })
+    withRescan(f, () => false)
+    addonEngineReinstalled()
+    await settle()
+    expect(addonEngineNote('kit')).toBeDefined()
+  })
   it('第一次重扫还没回来又装了一次:那一轮不算扫到后一次,点名前再扫一遍', async () => {
     const f = fake()
     let release: (() => void) | null = null
