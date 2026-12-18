@@ -12,6 +12,7 @@ import type { AccountQuotaView } from '../services/accountQuota'
 import { useAccountQuota } from '../services/useAccountQuota'
 import { MuseRuntimeLog } from './MuseRuntimeLog'
 import { ModelSelect } from './ModelSelect'
+import { catalogStatusOf, type CatalogStatus } from './modelDisplayName'
 import { BackgroundQuotaTag } from './BackgroundQuotaTag'
 import './specialAgents.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
@@ -131,6 +132,7 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const [logOpen, setLogOpen] = useState(false)
   const [folders, setFolders] = useState('')
   const [models, setModels] = useState<ModelInfo[]>([])
+  const [catalogStatus, setCatalogStatus] = useState<CatalogStatus>('loading')
   const [agents, setAgents] = useState<NormalAgentDef[]>([])
   const [slotDefault, setSlotDefault] = useState('')
   // 本机「设置 → 模型 → 后台任务」槽:Muse 跟随时先落到它,再落到云端的后台模型(引擎同一顺序)
@@ -148,9 +150,9 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     let alive = true
-    setLoading(true); setError('')
+    setLoading(true); setError(''); setCatalogStatus('loading')
     getSpecialConfig(homeTarget()).then((r) => { if (!alive) return; if (r.remote) { setRemoteView(r.config); return } setRemoteView(null); setCloud(!!r.cloud); const cached = specialDrafts.get(draftKey); setConf(cached?.conf || r.config); setBaseline(cached?.baseline || r.config); setFolders(cached?.folders ?? r.config.muse.allowedFolders.join('\n')) }).catch(() => { if (alive) setError(t('specialUi.loadFailed')) }).finally(() => { if (alive) setLoading(false) })
-    listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models); setSlotDefault(r.backgroundModelId || r.defaultModelId || '') } }).catch(() => {})
+    listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models); setCatalogStatus(catalogStatusOf(r)); setSlotDefault(r.backgroundModelId || r.defaultModelId || '') } }).catch(() => { if (alive) setCatalogStatus('failed') })
     listAgents(homeTarget()).then((r) => { if (alive) setAgents(r) }).catch(() => {})
     return () => { alive = false }
   }, [cfg, retry]) // Locale changes must not replace unsaved text.
@@ -205,7 +207,7 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const followTarget = localPick || slotDefault
   const museTag = (id: string) => bgQuotaModel && (id || followTarget) === bgQuotaModel ? <BackgroundQuotaTag /> : null
   // 不传 ariaLabel:按钮的可读名就是当前模型,「模型」二字由外面 Field 的 group 标签给
-  const model = (value: string, onChange: (v: string) => void, tagFor?: (id: string) => ReactNode) => <ModelSelect models={models} value={value} onChange={onChange}
+  const model = (value: string, onChange: (v: string) => void, tagFor?: (id: string) => ReactNode) => <ModelSelect models={models} value={value} onChange={onChange} catalogStatus={catalogStatus}
     cloudDefaultId={followTarget || null} defaultLabel={localPick ? t('specialUi.followLocal') : slotDefault ? undefined : t('agentProfile.default')} tagFor={tagFor} />
   // 「当前模型不计入后台额度」只对 Forsion 的模型说;自己接的 Key 费用算在那家,不扣 AI 额度
   const museEffective = m.modelId || localPick

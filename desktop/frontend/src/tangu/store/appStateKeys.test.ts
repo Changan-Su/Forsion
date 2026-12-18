@@ -18,7 +18,7 @@ const EXPECTED = [
   'ensureHistoryDepth', 'ensureProjectSettings', 'ensureSoloSession', 'ensureTeamSession', 'failedBySession', 'feedbackDraft', 'feedbackOpen', 'filePreview',
   'focusDirs', 'focusModelId', 'groupVoting', 'handleAuthExpired', 'historyLoading', 'historyTail', 'homeDir', 'humanDeskAct', 'humanDeskBySession', 'hydrateTeamWork',
   'jumpTarget', 'llmRetryBySession', 'loadProjectIcon', 'loadSessionHistory', 'marketOpen', 'marketTarget',
-  'mergeBackgroundSubChats', 'messagesBySession', 'modelsResp', 'moveSessionToProject', 'newChatCfg', 'newChatModel',
+  'mergeBackgroundSubChats', 'messagesBySession', 'modelsFailed', 'modelsResp', 'moveSessionToProject', 'newChatCfg', 'newChatModel',
   'newChatWs', 'newSession', 'onPluginInstalled', 'onboarding', 'onboardingUpdate', 'openAchievements',
   'openFeedback', 'openMarket', 'openSettings', 'openWorkspaceKeys', 'patchConfig', 'patchDesk', 'patchMessage',
   'patchSessionConfig', 'pendingChatQuote', 'pendingDraft', 'pendingShare', 'pollSession', 'projectIconUrls',
