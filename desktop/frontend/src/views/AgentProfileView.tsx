@@ -9,7 +9,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
 import type { ViewProps } from '@lcl/engine/types'
-import { useApp } from '../stores/appStore'
+import { defaultModelOf, useApp } from '../stores/appStore'
 import { useI18n } from '../i18n'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
@@ -358,6 +358,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const rewriteHuman = rewriteSid && humanRewritable(s.rewriteConfig) && (s.rewriteConfig!.agentSlug || s.rewriteConfig!.soloAgentSlug || s.defaultSlug) === agent.slug
     ? () => { void useApp.getState().send(t('human.rewrite.agentPrompt'), [], undefined, undefined, undefined, rewriteSid) } : null
   const delegated = isDelegatedAdmin()
+  // 模型留空 = 开对话时用新会话的默认模型(全局记忆 → 目录默认,同 tanguSlice 建会话的回退链);委托管理的是别人的 Agent,缺省说不准就不写名字
+  const followModel = useApp((a) => defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined)
   // 不显示 Super 的场合照旧(12-18):委托管理员、跑在外部引擎上的、分身、云端主页
   const superHere = !delegated && !agentEngineOf(agent) && !agent.standInOf && homeKind() !== 'cloud'
   const sections = sectionsFor().filter((x) => x.id !== 'super' || superHere)
@@ -676,7 +678,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const modelField = draftEngine
     ? <><ProfileSelectField field="engineModel" label={t('agentProfile.model')} value={draft.engineModel || ''} options={engineModelOptions} disabled={delegated} onChange={(engineModel) => patch({ engineModel })} />
       <p className="agent-profile-muted">{t('agentEngine.modelHint', { name: agentEngineLabel(draftEngine) })}</p></>
-    : <ProfileModelField field="model" models={s.models || []} value={draft.model || ''} label={t('agentProfile.model')} onChange={(model) => patch({ model })} />
+    : <ProfileModelField field="model" models={s.models || []} value={draft.model || ''} label={t('agentProfile.model')} followModelId={delegated ? undefined : followModel} onChange={(model) => patch({ model })} />
   /* 委托管理员:只列不超过那台设备远程上限的三档,不给「跟随会话」(远端写空值会被钳成上限本身);存值为空时显示成上限那档(不写回);存着「自定义」时只读。 */
   const approvalField = delegated ? (() => { const f = delegatedApprovalField(draft.approvalMode, approvalCap, approvalOptions(t)); return <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={f.value} disabled={f.disabled} options={f.options} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} /> })()
     : <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={draft.approvalMode || ''} options={approvalOptions(t)} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} />
@@ -1072,6 +1074,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           <ProfileModelField
             field="superModel"
             label={t('super.model')}
+            followModelId={localDefault || hostedDefault || undefined}
             disabled={busy}
             models={models}
             value={data.model}

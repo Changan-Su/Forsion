@@ -19,7 +19,7 @@ vi.mock('../services/backendService', () => ({
 }))
 vi.mock('../stores/appStore', () => {
   const state = { agentDefs: [api.agent], agentAvatars: {}, sessions: [], runningBySession: {}, engines: [], refreshAgents: vi.fn() }
-  return { useApp: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state, setState: vi.fn() }) }
+  return { useApp: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state, setState: vi.fn() }), defaultModelOf: () => undefined }
 })
 vi.mock('@lcl/engine', () => ({
   ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,

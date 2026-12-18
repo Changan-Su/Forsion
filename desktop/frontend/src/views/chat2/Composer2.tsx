@@ -25,6 +25,7 @@ import { UltraConfirmDialog, ultraConfirmSkipped } from './UltraConfirmDialog'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
 import { groupModelsByProvider } from '../../components/ModelGroupList'
+import { modelSlashRows } from '../../components/modelDisplayName'
 import { GroupChatSetup } from '../../components/GroupChatSetup'
 import { track } from '../../achievements/store'
 import { usePageStore } from '../../amadeus/store/pageStore'
@@ -155,7 +156,7 @@ registerMessages({
   'input.tip.toc': { zh: '悬停对话左侧的短横线展开目录，点击即可跳回任意一轮提问', en: "Hover the bars on the chat's left edge, then click to jump to a turn" },
 })
 
-interface SlashItem { cmd: string; desc: string; run: () => void }
+interface SlashItem { cmd: string; desc: string; run: () => void; badge?: string }
 type OpenMenu = 'add' | 'mode' | 'model' | 'ctx' | null
 
 const MAX_ATTACH_BYTES = 5 * 1024 * 1024
@@ -1221,14 +1222,8 @@ export const Composer2: React.FC<{
     if (!slash) return []
     if (slash.sub === 'model') {
       const filter = slash.token.slice('/model '.length).toLowerCase()
-      return (models || [])
-        .filter((m) => !filter || m.id.toLowerCase().includes(filter) || m.name.toLowerCase().includes(filter))
-        .slice(0, 12)
-        .map((m) => ({
-          cmd: m.id === modelId ? `● ${m.name}` : m.name,
-          desc: `${m.source === 'direct' ? t('input.directPrefix') : ''}${m.provider} · ${m.id}`,
-          run: () => { onModelChange?.(m.id); replaceSlash(''); setSlashSubMenu(null) },
-        }))
+      return modelSlashRows(models || [], filter, modelId, t)
+        .map((row) => ({ ...row, run: () => { onModelChange?.(row.id); replaceSlash(''); setSlashSubMenu(null) } }))
     }
     const q = slash.token.toLowerCase()
     // 七档 /think <档位> 只在已敲出「/th」之后才展开;裸「/」或别的前缀下只露 /think 那一条总入口,
@@ -2306,6 +2301,7 @@ export const Composer2: React.FC<{
                 >
                   <span className="t2c-menu-cmd">{it.cmd}</span>
                   <span className="t2c-menu-desc">{it.desc}</span>
+                  {it.badge && <span className="model-multiplier t2c-menu-badge">{it.badge}</span>}
                 </button>
               ))}
             </div>

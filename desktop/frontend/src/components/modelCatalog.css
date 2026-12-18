@@ -61,6 +61,8 @@
 }
 /* ModelSelect:跟随态的灰字前缀、菜单底部的跳转行 */
 .model-select-follow { color: var(--text-muted); }
+/* 当前值是目录里已经没有的 pr- 哈希(模型下架 / 换了 ID):按钮写「已下架的模型」用警告色,菜单顶上一行提示重新选(12-18 方案 A) */
+.is-retired > .grow, .model-select-retired { color: var(--warning); }
 .model-select-btn .model-tag { flex-shrink: 0; }
 .model-select-footer { margin-top: 4px; padding-top: 4px; border-top: var(--border-width) solid var(--border); }
 .model-select-footer .menu-item { color: var(--text-muted); }
