@@ -19,7 +19,7 @@ description: 插件在桌面本地创建隐藏任务会话、Git 工作区与定
 | `runs.followupParent(options)` | 仅从子任务关联的、工具受限的总管会话续跑；固定请求 ID 防重复，仍走原生审批。 |
 | `sdk.engines.list()` | 列出本机外部引擎与可用性，不证明 CLI 已登录。 |
 
-`runs.start` 支持 `readOnly`、`toolNames` 和外部 `resumeSessionId`。工具列表只能包含所属插件的工具和显式 `ask_user`。原生只读任务使用精确的读取工具白名单，原生续聊不能自行解除。外部只读模式只接受明确适配的 Claude Code/Codex ACP 身份和能力；未知适配器拒绝。Claude 禁用内置工具与用户工具配置，受限 MCP 仍经宿主逐项审批（包括批准时修改过的参数）；Codex 使用原生 read-only 沙箱。恢复外部会话必须匹配引擎和工作目录，并要求适配器支持 session/load。原生任务里，`toolNames` 列出的本插件按需工具会在开跑时直接装好，不用等模型去要；它不限制任务能用的核心工具。
+`runs.start` 支持 `readOnly`、`toolNames` 和外部 `resumeSessionId`。工具列表只能包含所属插件的工具和显式 `ask_user`。原生只读任务使用精确的读取工具白名单，原生续聊不能自行解除。外部只读模式只接受明确适配的 Claude Code/Codex ACP 身份和能力；未知适配器拒绝。Claude 禁用内置工具与用户工具配置，受限 MCP 仍经宿主逐项审批（包括批准时修改过的参数）；Codex 使用原生 read-only 沙箱。恢复外部会话必须匹配引擎和工作目录，并要求适配器支持 session/load。申请了预授权（`preauthorizeOwnTools: true`，不论同意记录是否生效）的原生任务里，`toolNames` 列出的本插件按需工具会在开跑时直接装好，不用等模型去要；其他原生任务照旧不看这个列表。它不限制任务能用的核心工具。
 
 ### 任务预授权与插件回答审批
 

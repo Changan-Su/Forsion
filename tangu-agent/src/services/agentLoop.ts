@@ -3281,9 +3281,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const deferredCatalog = listDeferredTools(toolGateCtx as ToolContext, { builtins: !deferBypass, canUnlock: true });
     // 历史里用过的 deferred 工具延续解锁(见 deferredUnlocksFromHistory);目录文本不变,只影响 defs。
     const unlockedTools = deferredUnlocksFromHistory(history, deferredCatalog);
-    // A plugin task that named its own tools has the on-demand ones from the first step (owner's own implementations only;
-    // approvals unchanged). Before this, the native loop ignored toolNames and the model needed a load_tools round.
-    if (typeof input.pluginOwner === 'string' && input.pluginOwner) {
+    // A plugin task that requested pre-authorization (whether or not consent is on record) has the on-demand tools it named
+    // from the first step (owner's own implementations only; approvals unchanged). Other plugin tasks keep the old
+    // behavior: the native loop ignores toolNames and the model loads tools with load_tools.
+    if (input.pluginPreauth === true && typeof input.pluginOwner === 'string' && input.pluginOwner) {
       for (const n of pluginTaskUnlocks(toolGateCtx as ToolContext, input.pluginOwner, agentConfig.pluginToolNames, deferredCatalog)) unlockedTools.add(n);
     }
     // 工具不在工具面里,模型自己只会说「用不了」甚至「请启用插件」—— 把真正的原因和出路写给它,由它告诉用户。

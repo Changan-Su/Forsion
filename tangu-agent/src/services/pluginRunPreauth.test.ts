@@ -656,7 +656,7 @@ describe('the executor\'s last look and the native task tool list', () => {
     expect(executed).toEqual(['demo_later']);
   });
 
-  it('toolNames of a plugin task unlock only the owner\'s own on-demand tools', () => {
+  it('toolNames of a preauth-requesting plugin task unlock only the owner\'s own on-demand tools', () => {
     const ctx = { execMode: 'host', cwd: home, sessionId: 's1', profile } as unknown as ToolContext;
     const catalog = [{ name: 'demo_later' }, { name: 'other_later' }];
     expect(pluginTaskUnlocks(ctx, 'demo', ['demo_later', 'other_later', 'demo_click', 'nope', 42], catalog)).toEqual(['demo_later']);
@@ -676,7 +676,9 @@ describe('wiring in the loops (source check: a missing piece silently drops a ru
     expect(loop).toMatch(/stillPreauthorized: decision\.preauthHolds/);
     expect(loop).toMatch(/async function terminalizeQueuedAbort\(runId: string\): Promise<void> \{\s*runSession\.delete\(runId\);\s*clearRunPreauth\(runId\);/);
     expect(loop).toMatch(/unregisterRun\(runId\); abortReasons\.delete\(runId\); interruptReasons\.delete\(runId\);\s*clearRunPreauth\(runId\);/);
-    expect(loop).toMatch(/pluginTaskUnlocks\(toolGateCtx as ToolContext, input\.pluginOwner, agentConfig\.pluginToolNames, deferredCatalog\)/);
+    // toolNames preload only in runs that requested pre-authorization; other plugin tasks keep ignoring toolNames.
+    expect(loop).toMatch(/if \(input\.pluginPreauth === true && typeof input\.pluginOwner === 'string' && input\.pluginOwner\) \{\s*for \(const n of pluginTaskUnlocks\(toolGateCtx as ToolContext, input\.pluginOwner, agentConfig\.pluginToolNames, deferredCatalog\)\)/);
+    expect(loop.match(/pluginTaskUnlocks\(/g)).toHaveLength(1);
     // Sub-agents: bound (confirmRequired applies) but never pre-authorized and never answerable by the plugin.
     const sub = src('./subAgent.ts');
     expect(sub).toMatch(/boundTool: \(n: string\) => step\.bindings\.get\(n\)/);
