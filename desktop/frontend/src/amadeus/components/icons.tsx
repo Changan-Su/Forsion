@@ -3,7 +3,7 @@
  *  刻意不装 npm 依赖:渲染层三端共享(desktop/web/mobile),本地文件零外部解析。
  *  增补图标照原样从 @blocksuite/icons 摘录,保持 currentColor 不带死色。 */
 import type { ComponentType, ReactElement, ReactNode, SVGProps } from 'react'
-import {  Activity, Archive, ArchiveRestore, AudioLines, Bell, BookOpen, Bot, Boxes, Briefcase, CalendarDays, Check, Circle, CircleCheck, Clock, Cloud, Coins, Copy, Download, Eraser, ExternalLink, FileText, FolderOpen, Gauge, Gift, Globe, Hand, HardDrive, Heading4, Heading5, Heading6, Heart, Highlighter, Home, Inbox, Languages, LayoutGrid, ListChecks, ListTodo, ListTree, Lock, Mail, MailOpen, MessageCircle, MessageSquare, MousePointer2, Music, NotebookPen, NotebookText, Package, PenLine, Pencil, Plug, RefreshCw, Search, Server, ServerCog, Settings, Shapes, Shield, Sparkles, Star, StickyNote, Strikethrough, Target, Terminal, TextQuote, Trash2, Type, Underline, Upload, User, Video, Volume2, Workflow, X, Zap, type LucideIcon, type LucideProps  } from 'lucide-react'
+import {  Activity, Archive, ArchiveRestore, AudioLines, Bell, BookOpen, Bot, Boxes, Briefcase, CalendarDays, Check, Circle, CircleCheck, Clock, Cloud, Coins, Copy, Download, Eraser, ExternalLink, FileText, FolderOpen, Gauge, Gift, Globe, Hand, HardDrive, Heading4, Heading5, Heading6, Heart, Highlighter, Home, Inbox, Languages, LayoutGrid, ListChecks, ListTodo, ListTree, Lock, Mail, MailOpen, MessageCircle, MessageSquare, MousePointer2, Music, NotebookPen, NotebookText, Package, PenLine, Pencil, Plug, RefreshCw, Search, Server, ServerCog, Settings, Shapes, Shield, Sparkles, Star, StickyNote, Strikethrough, Target, Tent, Terminal, TextQuote, Trash2, Type, Underline, Upload, User, Video, Volume2, Workflow, X, Zap, type LucideIcon, type LucideProps  } from 'lucide-react'
 
 const I = (children: ReactElement) => (props: SVGProps<SVGSVGElement>) => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" aria-hidden {...props}>
@@ -166,6 +166,7 @@ export const PLUGIN_ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>
   coins: L(Coins),
   clock: L(Clock),
   gift: L(Gift),
+  tent: L(Tent),
   user: L(User),
   shield: L(Shield),
   package: L(Package),

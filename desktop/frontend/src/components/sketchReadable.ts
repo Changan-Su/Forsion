@@ -3,13 +3,13 @@
  * 在手机上翻到桌面 / 网页画的卡时,给出卡里能读的文字,而不只是一句「不可用」。
  *
  * 安全边界:DOMParser 产出的是惰性文档 —— 不执行脚本、不加载图片 / 样式 / 子框架,也不挂进页面。这里只读 textContent 与
- * 内置部件(fs-chart / fs-flow / fs-compare / fs-choice / fs-checklist)的 JSON 数据,结果当纯文本渲染,绝不回写 innerHTML。
+ * 内置部件(fs-chart / fs-flow / fs-compare / fs-choice / fs-checklist / fs-layers)的 JSON 数据,结果当纯文本渲染,绝不回写 innerHTML。
  * 控件(按钮、输入框、下拉)的文字是界面而不是内容,不收。
  */
 
 const DROP = 'script,style,template,noscript,button,select,input,textarea,iframe,object,embed,canvas'
 const BLOCK = new Set(['ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'LABEL', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'SUMMARY', 'TABLE', 'TR', 'UL'])
-const FIGURE_TAGS = ['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist']
+const FIGURE_TAGS = ['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist', 'fs-layers']
 const MAX_ITEMS = 50
 
 const str = (v: unknown): string => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim()
@@ -42,6 +42,49 @@ function figureLines(data: Record<string, unknown>): string[] {
   return out
 }
 
+/** 与桌面 sketchFigures.js 的 Layers.valid 同一套规则(两边对同一组样本的结论由 sketchReadable.test.ts 钉住):
+ *  桌面判非法只画占位,手机也不投影内容。逐索引走,稀疏数组的空槽按非法算。 */
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const isLabel = (v: unknown): boolean => typeof v === 'string' && v.trim() !== ''
+const optStr = (v: unknown): boolean => v === undefined || typeof v === 'string'
+const list = (v: unknown, min: number, max: number, ok: (x: unknown) => boolean): boolean => {
+  if (!Array.isArray(v) || v.length < min || v.length > max) return false
+  for (let i = 0; i < v.length; i++) if (!ok(v[i])) return false
+  return true
+}
+const layerOk = (l: unknown): boolean => {
+  if (!isObj(l)) return false
+  if (l.row !== undefined) return l.label === undefined && l.detail === undefined && l.items === undefined &&
+    list(l.row, 2, 5, (b) => isObj(b) && isLabel(b.label))
+  return isLabel(l.label) && optStr(l.detail) && (l.items === undefined || list(l.items, 0, 6, (x) => isLabel(x) || (isObj(x) && isLabel(x.label))))
+}
+export function isLayersData(d: unknown): boolean {
+  if (!isObj(d)) return false
+  let size: number
+  try { size = JSON.stringify(d).length } catch { return false }
+  return size <= 4096 && optStr(d.title) && optStr(d.caption) && list(d.columns, 1, 6, (c) => isObj(c) && isLabel(c.label) && optStr(c.badge) &&
+    list(c.layers, 1, 6, layerOk) && (c.notes === undefined || list(c.notes, 0, 4, (n) => typeof n === 'string')))
+}
+
+/** 分层结构图(fs-layers):标题,每栏一行「• 栏名（badge）」,下面逐层 ↳(并排的框用 / 连,框里的小条跟在后面),栏底说明逐行,末尾说明。
+ *  只在 isLayersData 通过后调用,字段形状已核过。 */
+function layersLines(data: Record<string, any>): string[] {
+  const out: string[] = []
+  if (str(data.title)) out.push(str(data.title))
+  const label = (v: any) => typeof v === 'string' ? str(v) : str(v.label)
+  for (const col of data.columns as any[]) {
+    out.push(`• ${str(col.label)}${str(col.badge) ? `（${str(col.badge)}）` : ''}`)
+    for (const layer of col.layers as any[]) {
+      const line = layer.row ? layer.row.map(label).join(' / ')
+        : [str(layer.label), str(layer.detail), ...(layer.items || []).map(label)].filter(Boolean).join(' — ')
+      if (line) out.push(`↳ ${line}`)
+    }
+    for (const n of col.notes || []) if (str(n)) out.push(str(n))
+  }
+  if (str(data.caption)) out.push(str(data.caption))
+  return out
+}
+
 function figureData(el: Element): Record<string, unknown> | undefined {
   try {
     const raw = el.querySelector('script[type="application/json"]')?.textContent
@@ -64,7 +107,9 @@ export function sketchReadableText(html: string, max = 4000): string {
   for (const el of [...body.querySelectorAll(FIGURE_TAGS.join(','))]) {
     const data = figureData(el)
     const block = doc.createElement('div')
-    block.textContent = data ? figureLines(data).join('\n') : ''
+    // 按标签分派:只有 fs-layers 读 columns(别的部件 JSON 里多带 columns 不串进来);fs-layers 不合法时与桌面一致,不投影内容
+    const lines = !data ? [] : el.tagName.toLowerCase() === 'fs-layers' ? (isLayersData(data) ? layersLines(data) : []) : figureLines(data)
+    block.textContent = lines.join('\n')
     el.replaceWith(block)
   }
   for (const el of [...body.querySelectorAll(DROP)]) el.remove()

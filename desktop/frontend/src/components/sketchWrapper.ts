@@ -84,6 +84,7 @@ export const SKETCH_VARS: ReadonlyArray<readonly [string, string]> = [
   ['--fs-radius', '--radius-sm'],
   ['--fs-font', '--font-ui'],
   ['--fs-mono', '--font-mono'],
+  ['--fs-signal', '--signal'],
 ]
 
 /** token 值是半可信输入(磁盘主题包/自定义配色):掐掉能提前闭合 <style>/开标签的字符。 */

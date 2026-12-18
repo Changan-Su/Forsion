@@ -52,9 +52,40 @@ test('an unusable receipt or ambiguous archive is rejected before skipping the f
 })
 
 const {collect, expectedFiles, inventory} = require('./release-candidate.cjs')
+const { lookupFailureReason } = require('./find-release-candidate.cjs')
+const { spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+
+test('lookup failure reason keeps the failing command and the first stderr paragraph', () => {
+  const child = Object.assign(new Error('Command failed: gh api runs\nHTTP 502: Bad Gateway\n\nretry later'),
+    { stderr: 'HTTP 502: Bad Gateway\n\nretry later' })
+  assert.equal(lookupFailureReason(child), 'Command failed: gh api runs: HTTP 502: Bad Gateway')
+  assert.equal(lookupFailureReason(new Error('Unexpected token < in JSON')), 'Unexpected token < in JSON')
+  assert.equal(lookupFailureReason('plain'), 'plain')
+})
+
+test('a tag build logs why the candidate lookup failed and still falls back to a fresh build',
+  { skip: process.platform === 'win32' && 'fake gh is a shell script' }, t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'candidate-lookup-'))
+    t.after(() => fs.rmSync(root, {recursive:true, force:true}))
+    const gh = path.join(root, 'gh')
+    // No draft release for the tag; every other API call fails like an outage.
+    fs.writeFileSync(gh, '#!/bin/sh\ncase "$*" in *graphql*) exit 0;; esac\n' +
+      'printf "HTTP 502: Bad Gateway\\n\\nsecond paragraph\\n" >&2\nexit 1\n', {mode: 0o755})
+    const output = path.join(root, 'output')
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'find-release-candidate.cjs')], {
+      cwd: __dirname, encoding: 'utf8',
+      env: {...process.env, PATH: root + path.delimiter + process.env.PATH, GITHUB_EVENT_NAME: 'push',
+        GITHUB_REPOSITORY: 'org/repo', GITHUB_REF_NAME: 'v0.0.0', GITHUB_RUN_NUMBER: '5', GITHUB_RUN_ID: '9',
+        SOURCE_BRANCH: 'main', GITHUB_OUTPUT: output},
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stderr, /Candidate lookup unavailable; using a fresh tag build: Command failed: gh api .*: HTTP 502: Bad Gateway/)
+    assert.equal(fs.readFileSync(output, 'utf8'), 'run=\nids=\n')
+    assert.match(result.stdout, /No matching candidate; building the tag/)
+  })
 
 test('archive inventory binds unique immutable IDs and digests', () => {
   const items = artifacts.map((a, i) => ({...a, id:i+1, digest:'sha256:' + 'a'.repeat(64)}))

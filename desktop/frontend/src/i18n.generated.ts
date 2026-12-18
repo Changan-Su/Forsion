@@ -72,8 +72,8 @@ registerMessages({
     "en": "Thinking · Minimal"
   },
   "input.thinking.low": {
-    "zh": "思考 · Low",
-    "en": "Thinking · Low"
+    "zh": "思考 · Light",
+    "en": "Thinking · Light"
   },
   "input.thinking.medium": {
     "zh": "思考 · Medium",
@@ -100,8 +100,8 @@ registerMessages({
     "en": "Minimal"
   },
   "input.thinkingShort.low": {
-    "zh": "Low",
-    "en": "Low"
+    "zh": "Light",
+    "en": "Light"
   },
   "input.thinkingShort.medium": {
     "zh": "Medium",
