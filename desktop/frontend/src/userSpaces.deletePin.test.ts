@@ -3,14 +3,15 @@
  * 确认删掉的用户 Space 顺手摘出置顶组(置顶是持久键,不摘就永远留着一个没人的 id);删除失败不动置顶。
  */
 import { beforeEach, expect, it } from 'vitest'
-import { useRibbonStore } from '@lcl/engine'
+import { registerView, useRibbonStore } from '@lcl/engine'
 import { deleteUserSpace, loadUserSpaces } from './userSpaces'
 
-const recipe = (id: string) => JSON.stringify({ id, name: id, layout: { main: [], left: [], right: [] } })
+const recipe = (id: string) => JSON.stringify({ id, name: id, layout: { main: [{ type: 'pin-test:chat' }], left: [], right: [] } })
 let failDelete = false
 
 beforeEach(async () => {
   failDelete = false
+  registerView({ type: 'pin-test:chat', displayName: () => 'chat', factory: () => null })
   ;(window as any).tangu = {
     spacesList: async () => [{ slug: 'pin-a', json: recipe('pin-a') }, { slug: 'pin-b', json: recipe('pin-b') }],
     spacesDelete: async () => { if (failDelete) throw new Error('disk full') },
