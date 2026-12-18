@@ -43,7 +43,8 @@ const offline = { status: 503, json: {}, accountChecked: true }
 const conflict = (reason: string, values?: unknown) => ({ status: 409, json: { error: 'market_stale', reason, values }, accountChecked: true })
 const list = (modern = true) => ({ ...ok, json: { items: [subscription], ...(modern ? { caps } : {}) } })
 type Request = { path: string; method: string; body?: any; expectAccountId?: string }
-const fetch = vi.fn(async (req: Request): Promise<any> => req.method === 'GET' ? list() : ok)
+const answer = async (req: Request): Promise<any> => req.method === 'GET' ? list() : ok
+const fetch = vi.fn(answer)
 const puts = () => fetch.mock.calls.map(([r]) => r).filter((r) => r.method === 'PUT')
 let account: string
 let bridge: ReturnType<typeof grantTestBridge>
@@ -66,7 +67,7 @@ function restore() {
 }
 beforeEach(() => {
   account = 'A'
-  fetch.mockClear()
+  fetch.mockReset().mockImplementation(answer) // no override or unused one-shot answer from the case before
   vi.mocked(uninstallForsionPlugin).mockClear()
   localStorage.clear()
   bridge = grantTestBridge()

@@ -52,6 +52,8 @@ const settle = async () => {
 const q = <T extends Element = HTMLElement>(sel: string) => document.body.querySelector<T>(sel)
 const dialog = () => q('[data-addon-confirm]')
 async function click(el: Element | null) { expect(el, 'element').toBeTruthy(); await act(async () => { (el as HTMLElement).click() }); await settle() }
+// a list row is there only once the list answer has rendered (the GET seen first can be the grant replay's own)
+async function clickWhen(sel: string) { await until(() => !!q(sel), `no ${sel}`); await click(q(sel)) }
 
 const plugin = (id: string, version: string, packageId?: string) => ({ id, name: packageId ?? id, version, packageId, setup: () => {} }) as AmadeusPlugin
 const tally = plugin('market-p-tally', '1.2.0', 'tally')
@@ -522,7 +524,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: cell }] } })
     routes['PUT /market/items/a1/subscription'] = (req) => { cell = (req.body as { dataAccess: Record<string, boolean> }).dataAccess; return { status: 200, json: {} } }
     await renderList()
-    await click(q('[data-subscription-install="a1"]'))
+    await clickWhen('[data-subscription-install="a1"]')
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
     await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
     await click(q('[data-addon-confirm-go="install"]'))
@@ -593,7 +595,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     bridge.get.mockImplementation(async () => ({ ok: false }) as any)
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: { 'p-tally': false } }] } })
     await renderList()
-    await click(q('[data-subscription-install="a1"]'))
+    await clickWhen('[data-subscription-install="a1"]')
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
     expect(q('[data-addon-data-undecided]')).toBeNull()
   })
@@ -670,7 +672,7 @@ it.each(['subscribe', 'install'])('I6 card %s', async (mode) => {
       install: { id: card.id, type: card.type, installSlug: slug },
     }] } })
     await renderList()
-    await click(q('[data-subscription-install="a1"]'))
+    await clickWhen('[data-subscription-install="a1"]')
   }
   await click(q('[data-addon-data-row="tally"] input'))
   await click(q('[data-addon-confirm-go]'))
@@ -723,7 +725,7 @@ it('I1 legacy Install here reports a failed settlement even after closing the ca
   }] } })
   routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: { subscribed: true } })
   await renderList()
-  await click(q('[data-subscription-install="a1"]'))
+  await clickWhen('[data-subscription-install="a1"]')
   await click(q('[data-addon-data-row="tally"] input'))
   await click(q('[data-addon-confirm-go]'))
   // the toast follows the failed settlement, which comes after the grant file write: wait for the toast itself, by the clock
