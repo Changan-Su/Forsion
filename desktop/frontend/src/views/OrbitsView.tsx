@@ -398,6 +398,17 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     }
     return out
   }, [s.sessions, s.configBySession])
+  /** Agent 私聊的最后一句话(引擎会话列表的只读字段 last_line,私聊聊天化方案 A):最近那条私聊的。没有 = 不知道,照旧写「私聊」。 */
+  const lastLineBySlug = useMemo(() => {
+    const out = new Map<string, { text: string; at: number; updated: number }>()
+    for (const x of s.sessions) {
+      const slug = (s.configBySession[x.id] ?? x.agent_config)?.soloAgentSlug
+      if (!slug || !x.last_line) continue
+      const updated = sessionActivityAt(x.updated_at)
+      if ((out.get(slug)?.updated ?? -1) < updated) out.set(slug, { text: x.last_line.text, at: x.last_line.at, updated })
+    }
+    return out
+  }, [s.sessions, s.configBySession])
   /** 一级行的悬停提示(U-19):名字一行 +「类型 · 相对时间」一行;从未有过会话只写类型。取代原生 title,免得两层提示叠在一起。
    *  类型词复用既有词条(私聊 = agentSelect.direct、主动式 = orbits.badge.proactive)。 */
   const rowTipLine = (kindKey: string, identKey: string): string => {
@@ -435,6 +446,8 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     rowKey: string; entryKey: string; kind: RowMenu['kind']; slug: string; active: boolean; gone?: boolean
     tip: Record<string, unknown>; leadClass?: string; lead: React.ReactNode; name: string; badge?: string; superAgent?: boolean; sub: string; at: number; onOpen: () => void
     status?: RowStatus; count?: number
+    /** 私聊行名字下面那句最后一句话(有才画两行;私聊聊天化方案 A) */
+    preview?: string
   }): React.ReactElement => {
     const superBadge = o.superAgent ? <span className="t2o-super">{t('orbits.badge.super')}</span> : null
     const mark = o.status ? <StatusMark status={o.status} count={o.count} title={o.status === 'done' ? t('orbits.st.new') : undefined} /> : null
@@ -449,7 +462,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
         >
           <span className="t2s-srow-text">
             <span className="t2s-srow-title">{o.name}</span>
-            <span className="t2s-srow-sub">{o.badge ? `${o.sub} · ${o.badge}` : o.sub}</span>
+            <span className="t2s-srow-sub">{o.preview || (o.badge ? `${o.sub} · ${o.badge}` : o.sub)}</span>
           </span>
         </SidebarRow>
       )
@@ -458,18 +471,21 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       <button
         key={o.rowKey}
         type="button"
-        className={`t2o-row${o.gone ? ' t2o-row-gone' : ''}${o.active ? ' active' : ''}`}
+        className={`t2o-row${o.gone ? ' t2o-row-gone' : ''}${o.active ? ' active' : ''}${o.preview ? ' t2o-row--dm' : ''}`}
         data-pinned={pinned ? 'true' : undefined}
         {...o.tip}
         onClick={open}
         onContextMenu={(e) => openRowMenuAtPointer(e, o.kind, o.slug, o.entryKey)}
       >
         <span className={`t2o-lead${o.leadClass ? ` ${o.leadClass}` : ''}`}>{o.lead}</span>
-        <span className="t2o-name">{o.name}</span>
+        {o.preview ? (
+          // 私聊像聊天列表:名字下面最后一句话,右边时间和未读数(私聊聊天化方案 A)
+          <span className="t2o-text"><span className="t2o-name">{o.name}</span><span className="t2o-preview">{o.preview}</span></span>
+        ) : <span className="t2o-name">{o.name}</span>}
         {superBadge}
         {o.badge && <span className="t2o-badge">{o.badge}</span>}
         {pinned && <Pin className="t2o-pin-mark" aria-hidden="true" />}
-        {mark}
+        {o.preview ? <span className="t2o-meta">{o.at ? <span className="t2o-time">{formatRowTime(o.at)}</span> : null}{mark}</span> : mark}
         <span
           className="t2o-tail"
           role="button"
@@ -503,6 +519,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       superAgent: proactive,
       name: name || slug, sub: t(destination), at: activityByIdent.get(`agent:${slug}`) || 0,
       status: soloMark(`agent:${slug}`), count: soloCount(`agent:${slug}`),
+      preview: museDashboardOnly || cloud ? undefined : lastLineBySlug.get(slug)?.text,
       onOpen: () => {
         if (museDashboardOnly) openMuse()
         else if (cloud) { openNewChat(); useApp.getState().selectNewChatAgent(slug) }

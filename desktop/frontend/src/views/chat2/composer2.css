@@ -665,3 +665,19 @@
    [role='menu'] 抬到 (0,3,0),压过 base.css 的 .ctx-menu:has(.ctx-detail)(0,2,0),不靠加载先后。 */
 .ctx-menu.t2c-send-menu[role='menu'] { width: 280px; max-width: min(280px, calc(100vw - 16px)); }
 .t2c-send-menu .ctx-text > .ctx-detail { white-space: normal; }
+
+/* 私聊 · 手机(私聊聊天化方案 A,12-18):输入卡收成一行 —— ＋ / 打字 / 模型药丸 / 右端一颗(空着是话筒,打了字变发送)。
+   字段和工具行在这张卡上「拆开」(display: contents)排进同一条网格线;卡上别的东西(引用、附件、技能)照旧在上面整行。
+   上下文圈、单独的话筒在这一行里不出(话筒并进了右端那颗)。仪器:mobile `npm run stage:phone` 的 dm 场景。 */
+.t2c-card--phone[data-dm] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; column-gap: 4px; align-items: center; }
+.t2c-card--phone[data-dm] > * { grid-column: 1 / -1; }
+.t2c-card--phone[data-dm] > :is(.t2c-field, .t2c-row) { display: contents; }
+.t2c-card--phone[data-dm] > .t2c-row > :not(.add-pill-wrap, .model-pill-wrap, .t2c-dm-shield, .t2c-voicebar) { display: none; }
+.t2c-card--phone[data-dm] .add-pill-wrap { grid-column: 1; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-input-wrap { grid-column: 2; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-dm-shield { grid-column: 3; grid-row: 20; }
+.t2c-card--phone[data-dm] .model-pill-wrap { grid-column: 4; grid-row: 20; max-width: 46vw; }
+.t2c-card--phone[data-dm] > .t2c-field > .t2c-send { grid-column: 5; grid-row: 20; }
+.t2c-card--phone[data-dm] > .t2c-field > .t2c-stop { grid-column: 6; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-voicebar { grid-column: 2 / 5; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-dm-mic { background: transparent; color: var(--text-muted); }

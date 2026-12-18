@@ -20,7 +20,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { NativeIconSource } from './nativeIcon'
 
-export type NativeChromeAction = 'left' | 'right' | 'tabs' | 'more' | 'back' | 'close' | 'search' | 'title' | 'spacesAll'
+export type NativeChromeAction = 'left' | 'right' | 'tabs' | 'more' | 'back' | 'close' | 'search' | 'title' | 'spacesAll' | 'chip'
 export interface NativeChromeShellLabels { left: string; right: string; tabs: string; more: string }
 /** One destination of the bottom navigation bar. Data only: the host resolves the icon from the Space registry. */
 export interface NativeChromeSpace {
@@ -70,6 +70,13 @@ export interface NativeChromeShellState {
   /** A second, quieter part of the title (which vault); `titleTap` = the title is a button. */
   titleSub?: string
   titleTap?: boolean
+  /** A direct chat (2026-12-18, mock-up A): the contact's avatar before the title (`initial` + an optional picture URL the
+   *  host turns into a PNG) and `titleSub` stacked under the title as its status. Older hosts ignore both: the title and
+   *  `titleSub` still read as "Name | status". */
+  titleAvatar?: { label: string; initial: string; src?: string }
+  titleStack?: boolean
+  /** A short text button at the head of the right capsule ("Topics 3"); `dot` = something behind it waits. Reports `chip`. */
+  chip?: { label: string; dot?: boolean }
   /** Something behind "more" wants a look (a `RibbonItem.dot` is lit): hosts put a dot on the button. `label` = what a screen reader says. */
   moreDot?: { label: string }
   /** `false` = no "more" button: on a phone it is the page's own menu and this page has nothing to put in it.
@@ -255,6 +262,10 @@ export interface NativeChromeExtras {
   search?: { label: string; run: () => void }
   /** `sub` = second part of the title; `run` = the title is a button. */
   title?: { sub: string; run?: () => void }
+  /** A direct chat: the contact's avatar before the title and `title.sub` stacked under it (see `NativeChromeShellState.titleAvatar`). */
+  contact?: { label: string; initial: string; src?: string }
+  /** See `NativeChromeShellState.chip`. */
+  chip?: { label: string; dot?: boolean; run: () => void }
   /** See `NativeChromeShellState.capLeftMax`. */
   capLeftMax?: number
   /** What "more" offers for the page on screen (this conversation: pin, rename, archive…). Read when the menu opens;
@@ -277,16 +288,19 @@ export function useNativeChromeExtras(value: NativeChromeExtras | null): void {
   latest.current = value
   // What a host is told about: labels and whether there is anything. Handlers, icons and the rows' own state are read
   // from `latest` when the menu opens, so they may change between renders without the bar being re-sent.
-  const key = value ? JSON.stringify({ w: value.where, n: value.nestedList?.title ?? null, s: value.search?.label ?? null, t: value.title?.sub ?? null, r: !!value.title?.run, c: value.capLeftMax ?? 0, m: !!value.more?.length }) : ''
+  const key = value ? JSON.stringify({ w: value.where, n: value.nestedList?.title ?? null, s: value.search?.label ?? null, t: value.title?.sub ?? null, r: !!value.title?.run, c: value.capLeftMax ?? 0, m: !!value.more?.length,
+    a: value.contact ?? null, p: value.chip ? { label: value.chip.label, dot: !!value.chip.dot } : null }) : ''
   useEffect(() => {
     if (!key) return
-    const parsed = JSON.parse(key) as { w: NativeChromeExtras['where']; n: string | null; s: string | null; t: string | null; r: boolean; c: number; m: boolean }
+    const parsed = JSON.parse(key) as { w: NativeChromeExtras['where']; n: string | null; s: string | null; t: string | null; r: boolean; c: number; m: boolean; a: NativeChromeExtras['contact'] | null; p: { label: string; dot: boolean } | null }
     const value: NativeChromeExtras = {
       where: parsed.w,
       ...(parsed.n !== null ? { nestedList: { title: parsed.n, onBack: () => latest.current?.nestedList?.onBack() } } : {}),
       ...(parsed.s !== null ? { search: { label: parsed.s, run: () => latest.current?.search?.run() } } : {}),
       ...(parsed.t !== null ? { title: { sub: parsed.t, ...(parsed.r ? { run: () => latest.current?.title?.run?.() } : {}) } } : {}),
       ...(parsed.c > 0 ? { capLeftMax: parsed.c } : {}),
+      ...(parsed.a ? { contact: parsed.a } : {}),
+      ...(parsed.p ? { chip: { ...parsed.p, run: () => latest.current?.chip?.run() } } : {}),
     }
     // A getter, defined on the object itself (a spread would read it once and copy the rows of that moment): the rows
     // are the view's latest ones every time the shell asks — a pin toggled from the menu reads "unpin" the next time.

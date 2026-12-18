@@ -340,3 +340,14 @@
  * 不用 display:none —— 那会把实时区域从可访问树里摘掉,内容出现时又成了「新插入的 region」不被播报。
  * 放文件末尾:与上面 .t2o-bar-note 同特异性,须压过它(DESIGN §7)。 */
 .t2o-bar-note:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 私聊行像聊天列表(私聊聊天化方案 A,12-18):名字下面最后一句话,右边时间和未读数;「⋯」悬停时盖在时间那一格上 */
+.t2o-row--dm { min-height: 48px; }
+.t2o-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.t2o-text > .t2o-name { flex: none; }
+.t2o-preview { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t2o-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
+.t2o-time { font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); font-variant-numeric: tabular-nums; }
+.t2o-row--dm .t2o-tail { position: absolute; right: 6px; top: 50%; translate: 0 -50%; }
+.t2o-row--dm:hover .t2o-meta, .t2o-row--dm:focus-within .t2o-meta { visibility: hidden; }
+.t2o-row--dm { padding-inline-end: 10px; }

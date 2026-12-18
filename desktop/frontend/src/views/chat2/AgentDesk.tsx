@@ -81,16 +81,15 @@ export function useDeskHome(sessionId: string | null | undefined): DeskItem | nu
   const { t } = useI18n()
   const slug = useApp((s) => sessionId && s.configBySession[sessionId]?.soloAgentSlug)
   const muse = slug === 'muse'
-  const local = !!slug && !!sessionId && targetForSession(sessionId).via === 'local'
-  const taskTitle = t('desk.topics')
   const [, bump] = useReducer((x: number) => x + 1, 0)
   useEffect(() => (muse ? subscribeViews(bump) : undefined), [muse])
   const registered = muse && !!getView(MUSE_HOME_VIEW)
   const name = t('view.museHome')
   const home = useMemo<DeskItem | null>(
     () => (registered ? { key: 'home:muse', path: '', name, at: 0, view: { type: MUSE_HOME_VIEW } } :
-      local ? { key:'home:topics', path:'', name:taskTitle, at:0, view:{type:'direct-topics'} } : null),
-    [registered, name,local,taskTitle],
+      // 私聊里原来的「委托与自主任务」(home:topics)让给概览里的话题卡(私聊聊天化方案 A,12-18),这里不再演它
+      null),
+    [registered, name],
   )
   // 缺省是右侧车道里的一张小卡(用户 10-14 定;起初做成第一次进来自动展开成侧板,被改回):展开 / 收起全由用户点。
   return home

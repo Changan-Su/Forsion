@@ -37,6 +37,7 @@ import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js'
 import { queuedSessionIds } from '../llm/channelGate.js';
 import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
+import { soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
@@ -174,10 +175,14 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const queued = queuedSessionIds();
     // last_failure = 子会话最近一轮失败了(没在跑):父会话里那一行画「失败」、写原因、给「重试」。只查子会话,一条 SQL。
     const failures = await childFailures(rows.filter((r) => r.parent_session_id && !r.fork_message_id && !busy.has(r.id)).map((r) => String(r.id)));
-    res.json({ sessions: rows.map((r) => ({
-      ...rowToSession(r), busy: busy.has(r.id),
-      ...(queued.has(r.id) ? { queued: true } : {}),
-      ...(failures.has(r.id) ? { last_failure: failures.get(r.id) } : {}),
+    // last_line = Agent 私聊的最后一句话(左栏私聊行名字下面那行,只读;私聊聊天化方案 A)。只给私聊算。
+    const sessions = rows.map(rowToSession);
+    const lastLines = archived ? new Map() : await soloLastLines(sessions.filter((x) => x.agent_config?.soloAgentSlug).map((x) => String(x.id)));
+    res.json({ sessions: sessions.map((x, i) => ({
+      ...x, busy: busy.has(rows[i].id),
+      ...(queued.has(rows[i].id) ? { queued: true } : {}),
+      ...(failures.has(rows[i].id) ? { last_failure: failures.get(rows[i].id) } : {}),
+      ...(lastLines.has(String(x.id)) ? { last_line: lastLines.get(String(x.id)) } : {}),
     })) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'list sessions failed' });

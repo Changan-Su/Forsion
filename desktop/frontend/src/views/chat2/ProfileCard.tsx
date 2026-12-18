@@ -10,7 +10,7 @@ import { ViewportLayer } from '../../amadeus/components/Dialogs'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayAt, createTextAnchor, openPanel, type Droplet } from '@lcl/engine'
-import { AtSign, Copy, CirclePause, CirclePlay, Ellipsis, ImageUp, MessageCircle, SlidersHorizontal, SquareUser, UserRound } from 'lucide-react'
+import { AtSign, Check, ChevronRight, Copy, CirclePause, CirclePlay, Ellipsis, ImageUp, MessageCircle, SlidersHorizontal, SquareUser, UserRound } from 'lucide-react'
 import type { NormalAgentDef } from '../../types'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
@@ -28,6 +28,8 @@ import { openHumanProfile, peekAgentProfile } from '../agentProfileNav'
 import { useMeIdentity } from '../HumanProfile'
 import { agentChip, agentRows, busyCount, canToggleDisabled, portraitLine, type ProfileSubject } from './profileCardModel'
 import './profileCard.css'
+import { approvalEntry, approvalItemsOf, type ApprovalMode } from './approvalModes'
+import '../../tangu/messages' // 「审批」与四档的词条在 Tangu 的文案片段里
 
 registerMessages({
   'pc.row.about': { zh: '简介', en: 'About' },
@@ -90,6 +92,9 @@ registerMessages({
   'pc.quota.unlimited': { zh: '不限', en: 'Unlimited' },
   'pc.loading': { zh: '…', en: '…' },
   'pc.label': { zh: '{name} 的资料', en: "{name}'s profile" },
+  'pc.dm.startOver': { zh: '从头开始', en: 'Start over' },
+  'pc.dm.startOverDesc': { zh: '归档这条对话并总结进记忆', en: 'Archive this chat and save a summary to memory' },
+  'pc.dm.startOverBusy': { zh: '它正在干活，做完再从头开始', en: 'It’s working right now. Start over when it’s done' },
 })
 
 const PHONE_MQ = '(hover: none) and (pointer: coarse)'
@@ -103,9 +108,20 @@ export interface ProfileCardOpen {
   from: 'avatar' | 'name'
 }
 
-export function ProfileCard({ open, onClose, onMention }: {
+/** 私聊自己的资料卡多出的两行(私聊聊天化方案 A,12-18):审批(这条私聊实际生效的档,改的是这条私聊自己的)、从头开始。 */
+export interface ProfileDm {
+  slug: string
+  approval: ApprovalMode
+  onApproval: (m: ApprovalMode) => void
+  running: boolean
+  /** 先问一句再做(ChatView 弹确认):卡先收起,确认框不跟着卡一起没。 */
+  onStartOver: () => void
+}
+
+export function ProfileCard({ open, onClose, onMention, dm }: {
   open: ProfileCardOpen
   onClose: () => void
+  dm?: ProfileDm
   /** 往这个对话的输入框插 @(缺省 = 这里不能 @ 它,不出按钮)。返回输入框收没收(禁用 / 录音中会拒)。 */
   onMention?: (slug: string) => boolean
 }): React.ReactElement {
@@ -187,7 +203,7 @@ export function ProfileCard({ open, onClose, onMention }: {
 
   const body = open.subject.kind === 'user'
     ? <MeBody anchor={open.anchor} act={act} />
-    : <AgentBody subject={open.subject} act={act} onMention={onMention} />
+    : <AgentBody subject={open.subject} act={act} onMention={onMention} dm={dm} />
 
   if (sheet) {
     return createPortal(
@@ -258,7 +274,7 @@ function Acts({ items }: { items: Array<{ id: string; icon: React.ReactNode; lab
   </div>
 }
 
-function AgentBody({ subject, act, onMention }: { subject: Exclude<ProfileSubject, { kind: 'user' }>; act: Act; onMention?: Mention }) {
+function AgentBody({ subject, act, onMention, dm }: { subject: Exclude<ProfileSubject, { kind: 'user' }>; act: Act; onMention?: Mention; dm?: ProfileDm }) {
   const { t } = useI18n()
   const defs = useApp((s) => s.agentDefs)
   const avatars = useApp((s) => s.agentAvatars)
@@ -267,7 +283,7 @@ function AgentBody({ subject, act, onMention }: { subject: Exclude<ProfileSubjec
     const def = defs.find((a) => a.slug === subject.slug)
     // 名册整份是空的 = 没读到(至少有个默认 Agent),不能说成「已删除」(读失败 ≠ 没有)
     if (!def) return <><Hero name={subject.slug} siblings={names} handle={`@${subject.slug}`} /><p className="pc-note">{t(defs.length ? 'pc.deleted' : 'pc.rosterUnread')}</p></>
-    return <SavedAgent def={def} url={avatars[def.slug]} siblings={names} act={act} onMention={onMention} />
+    return <SavedAgent def={def} url={avatars[def.slug]} siblings={names} act={act} onMention={onMention} dm={dm?.slug === def.slug ? dm : undefined} />
   }
   if (subject.kind === 'temp') {
     const def = subject.def
@@ -289,7 +305,7 @@ function AgentBody({ subject, act, onMention }: { subject: Exclude<ProfileSubjec
   return <><Hero name={subject.name} siblings={names} /><p className="pc-note">{t('pc.unknown')}</p></>
 }
 
-function SavedAgent({ def, url, siblings, act, onMention }: { def: NormalAgentDef; url?: string; siblings: string[]; act: Act; onMention?: Mention }) {
+function SavedAgent({ def, url, siblings, act, onMention, dm }: { def: NormalAgentDef; url?: string; siblings: string[]; act: Act; onMention?: Mention; dm?: ProfileDm }) {
   const { t } = useI18n()
   // 焦点在别的 Unit 上时名册是那台的(refreshAgents 随焦点),而停用 / 换头像 / 资料页 / 私聊都落本机 ——
   // 同名 Agent 会被改错台:这时卡只读,只留 @ 它和复制
@@ -339,7 +355,8 @@ function SavedAgent({ def, url, siblings, act, onMention }: { def: NormalAgentDe
   </span>
   const canDm = !!def.libraryDir && !def.disabled
   const items = [
-    ...(def.disabled || remote ? [] : [{ id: 'dm', icon: <MessageCircle size={18} />, label: t('pc.act.dm'), disabled: !canDm, title: canDm ? undefined : t('pc.act.dmCloud'), run: act(() => openSolo('agent', def.slug)) }]),
+    // 私聊自己的卡上不出「私聊」那颗(就在这条私聊里)
+    ...(def.disabled || remote || dm ? [] : [{ id: 'dm', icon: <MessageCircle size={18} />, label: t('pc.act.dm'), disabled: !canDm, title: canDm ? undefined : t('pc.act.dmCloud'), run: act(() => openSolo('agent', def.slug)) }]),
     ...(onMention && !def.disabled ? [{ id: 'at', icon: <AtSign size={18} />, label: t('pc.act.at'), run: act(mentionRun(onMention, def.slug, t)) }] : []),
     ...(remote ? [] : [{ id: 'profile', icon: <SquareUser size={18} />, label: t('pc.act.profile'), run: act(() => peekAgentProfile(def.slug, name)) }]),
   ]
@@ -348,7 +365,37 @@ function SavedAgent({ def, url, siblings, act, onMention }: { def: NormalAgentDe
     <Rows rows={rows.map((r) => ({ key: r.key, label: t(`pc.row.${r.key}`), value: r.value }))} />
     {remote && <p className="pc-note">{t('pc.remote')}</p>}
     <Acts items={items} />
+    {dm && <DmRows dm={dm} act={act} />}
   </>
+}
+
+/** 私聊自己的卡下面两行:审批(右端写实际生效的档,点开是四档 —— 和模式菜单 B2 的二级面板同一份条目、同一个设法)、从头开始。 */
+function DmRows({ dm, act }: { dm: ProfileDm; act: Act }) {
+  const { t } = useI18n()
+  const [pick, setPick] = useState(false)
+  const cur = approvalEntry(dm.approval)
+  const items = approvalItemsOf(dm.approval, t, (m) => { dm.onApproval(m); setPick(false) })
+  return <div className="pc-dm">
+    <button type="button" className="pc-dm-row" data-dm-row="approval" aria-expanded={pick} onClick={() => setPick((v) => !v)}>
+      <span className="grow">{t('input.approvalSection')}</span>
+      <span className={`pc-dm-val${cur.id === 'full-auto' ? ' danger' : ''}`}>{t(cur.key)}</span>
+      <ChevronRight size={13} className="pc-dm-chev" />
+    </button>
+    {pick && <div className="pc-dm-opts" role="menu">
+      {items.map((it) => (
+        <button key={it.approvalId} type="button" role="menuitemradio" aria-checked={!!it.checked} data-approval-opt={it.approvalId}
+          className={`pc-dm-opt${it.danger ? ' danger' : ''}`} onClick={it.run}>
+          {it.icon}
+          <span className="grow"><span>{it.label}</span><span className="pc-dm-desc">{it.detail}</span></span>
+          {it.checked && <Check size={13} />}
+        </button>
+      ))}
+    </div>}
+    <button type="button" className="pc-dm-row pc-dm-over" data-dm-row="start-over" disabled={dm.running} title={dm.running ? t('pc.dm.startOverBusy') : undefined}
+      onClick={act(() => dm.onStartOver())}>
+      <span className="grow"><span>{t('pc.dm.startOver')}</span><span className="pc-dm-desc">{t('pc.dm.startOverDesc')}</span></span>
+    </button>
+  </div>
 }
 
 const homeFocused = (): boolean => useEngineFocus.getState().ref.kind === 'home'

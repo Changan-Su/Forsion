@@ -152,6 +152,8 @@ export interface SessionRecord {
   queued?: boolean
   /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
   last_failure?: { kind: RunErrorKind; error: string }
+  /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
+  last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
   updated_at: string
   // P1-K6
