@@ -212,7 +212,12 @@ export function AccountUnitSection({ onClose, onToast }: {
     if (row.current) { onClose(); return }
     const a = row.action
     if (!a) return
-    if (a.kind === 'workspace') {
+    if (a.kind === 'device') {
+      // registered to this account: the device route, as in 我的设备
+      const u = a.unit
+      if (a.downgraded) sayUnit(translate('unit.frame.lanDown', { name: u.name }))
+      runUnitRoute({ kind: 'unit', id: u.id, name: u.name, icon: u.icon, platform: u.platform, via: a.via, lanUrl: u.lanUrl })
+    } else if (a.kind === 'workspace') {
       const base = cloudApiBaseOf(useApp.getState().desktopConfig)
       if (!base) { sayUnit(t('unit.panel.workspaceFailed')); return }
       openInBrowser(base + a.url)

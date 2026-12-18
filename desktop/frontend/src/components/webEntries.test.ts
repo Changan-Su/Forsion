@@ -66,6 +66,15 @@ describe('webEntryRows', () => {
     expect(webEntryBlocked(row)).toBe('unavailable')
   })
 
+  it('revision 5: an organization row registered to this account has only desktop ways in: grey, "open on desktop"', () => {
+    const d = dir([org({ status: 'online', enter: [{ via: 'device' }, { via: 'frame', webUrl: 'https://x.example.com/web/' }, { via: 'space', plugin: 'forsion-business' }], device: { kind: 'server' } })])
+    const row = webEntryRows(d, publicPage(HOME), 'en')[1]
+    expect(row).toMatchObject({ url: null, blocked: null, hint: 'openOnDesktop' })
+    expect(webEntryBlocked(row)).toBe('unavailable')
+    // frozen keeps its own reason
+    expect(webEntryRows(dir([org({ access: null, blocked: 'frozen', enter: [{ via: 'space', plugin: 'forsion-business' }] })]), publicPage(HOME), 'en')[1].hint).toBe('frozen')
+  })
+
   it('legacy entry roster builds the same rows (no home)', () => {
     const d = directoryFromLegacy({ webEntriesJson: reply([entry('a', HOME, { status: 'online' }), entry('b', OTHER, { status: 'asleep' })]) })
     const rows = webEntryRows(d, publicPage(HOME), 'zh')

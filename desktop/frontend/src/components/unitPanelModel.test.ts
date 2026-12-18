@@ -276,6 +276,17 @@ describe('unitPanelModel, public Units from the unit directory', () => {
     ])
     expect(m.stale).toEqual({ public: true })
   })
+  it('revision 5: an organization row registered to this account goes through the device route first, in its group', () => {
+    const r = parseUnitDirectory({ v: 1, rows: [{ id: 'org-dddd-0004', kind: 'org-island', name: 'Team box', role: 'admin', roleLabel: { zh: '管理员', en: 'Admin' },
+      group: { id: 'g1', title: { zh: '组织', en: 'Org' } }, access: 'write', status: 'online',
+      enter: [{ via: 'device' }, { via: 'space', plugin: 'forsion-business' }], device: { kind: 'server' } }] })!.rows[0]
+    const m = unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], pluginSpace: () => 'space-1' })
+    expect(m.shared[0].title).toBe('组织')
+    expect(m.shared[0].rows[0].action).toMatchObject({ kind: 'device', via: 'tunnel' })
+    // viewing it through the device route marks it current
+    const v = unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], remote: { active: true, key: 'org-dddd-0004:tunnel' } })
+    expect(v.shared[0].rows[0].current).toBe(true)
+  })
   it('a frozen organization row keeps its space way in when the plugin is there, with the reason', () => {
     const shared = [orgSharedUnit(dir.rows[2])!]
     const on = unitPanelModel({ ...base, shared, pluginSpace: () => 'space-1' }).shared[0].rows[0]

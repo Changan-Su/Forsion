@@ -1433,6 +1433,8 @@ export interface UnitSharedInfo {
   blocked?: 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
   /** The directory could not read this Unit's status: draw no status, not grey. */
   statusUnknown?: boolean
+  /** Registered to this account: entered through the device route first (the UnitInfo carries its device details). */
+  device?: boolean
 }
 
 // ── The account's unit directory (GET /units/directory, v1). Parsing and checks: desktop/shared/unitDirectory.ts ──

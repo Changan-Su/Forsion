@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  clearDirectoryCaches, deviceUnitInfo, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
+  clearDirectoryCaches, deviceUnitInfo, rowHint, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
   readDirectoryCache, readUnitDirectory, writeDirectoryCache, type UnitDirectory,
 } from './unitDirectory'
 
@@ -76,12 +76,12 @@ describe('parseUnitDirectory', () => {
     expect(d.rows.map((r) => r.status)).toEqual(['unknown', 'unknown'])
   })
 
-  // revision 1: the device way in and the device object follow role = owner, not kind = device
-  it('revision 1: an owned public Unit keeps device + entry and the device object; non-owner rows lose them; dedupe by id', () => {
+  // revision 1 (as amended by revision 5): an owned public Unit keeps device + entry and the device object
+  it('revision 1: an owned public Unit keeps device + entry and the device object; a device way in without the object is dropped; dedupe by id', () => {
     const d = parseUnitDirectory(v1([
       pubRow({ role: 'owner', enter: [{ via: 'device' }, { via: 'entry', url: 'https://a.example.com/web/' }], device: { kind: 'server', capsLive: true } }),
       pubRow({ name: 'duplicate' }),
-      orgRow({ enter: [{ via: 'device' }, { via: 'workspace', path: `/units/${ORG}/open?member=1` }], device: { kind: 'server' } }),
+      orgRow({ enter: [{ via: 'device' }, { via: 'workspace', path: `/units/${ORG}/open?member=1` }] }),
     ]))!
     expect(d.rows).toHaveLength(2)
     expect(d.rows[0].role).toBe('owner')
@@ -109,6 +109,63 @@ describe('parseUnitDirectory', () => {
     expect(d.rows[0]).toMatchObject({ blocked: 'frozen', access: null, enter: [{ via: 'space', plugin: 'forsion-business' }] })
     const s = orgSharedUnit(d.rows[0])!
     expect(s.shared).toMatchObject({ enter: 'none', open: { kind: 'space', plugin: 'forsion-business' }, blocked: 'frozen' })
+  })
+})
+
+describe('revision 5: device way in and object come as a pair; kind changes between reads', () => {
+  const regOrg = () => orgRow({ role: 'member', roleLabel: label('成员', 'Member'), status: 'online',
+    enter: [{ via: 'device' }, { via: 'frame', webUrl: 'https://x.example.com/web/' }, { via: 'space', plugin: 'forsion-business' }],
+    device: { kind: 'server', lanUrl: 'http://10.0.0.9:4000' } })
+
+  it('an organization row registered to this account keeps device + object whatever the role, and enters by the device route', () => {
+    const r = parseUnitDirectory(v1([regOrg()]))!.rows[0]
+    expect(r).toMatchObject({ kind: 'org-island', role: 'member', device: { kind: 'server', lanUrl: 'http://10.0.0.9:4000' } })
+    expect(r.enter.map((e) => e.via)).toEqual(['device', 'frame', 'space'])
+    const s = orgSharedUnit(r)!
+    expect(s.shared.device).toBe(true)
+    expect(s).toMatchObject({ id: ORG, lanUrl: 'http://10.0.0.9:4000', webUrl: 'https://x.example.com/web/' })
+    expect(lanProbeTargets([r])).toEqual([{ id: ORG, lanUrl: 'http://10.0.0.9:4000' }])
+  })
+
+  it('a device way in without the object, or the object without the way in, drops both and keeps the row', () => {
+    const d = parseUnitDirectory(v1([
+      pubRow({ role: 'owner', enter: [{ via: 'device' }, { via: 'entry', url: 'https://a.example.com/web/' }] }),
+      orgRow({ device: { kind: 'server' } }),
+    ]))!
+    expect(d.rows).toHaveLength(2)
+    expect(d.rows[0].enter.map((e) => e.via)).toEqual(['entry'])
+    expect(d.rows[0].device).toBeUndefined()
+    expect(d.rows[1].enter.map((e) => e.via)).toEqual(['workspace'])
+    expect(d.rows[1].device).toBeUndefined()
+  })
+
+  it('kept rows of an unavailable source give way to the same id in this reply (one row, the new kind)', () => {
+    const first = parseUnitDirectory(v1([pubRow({ id: DEV })]))!
+    const next = parseUnitDirectory(v1([devRow()], { sources: { devices: 'ok', orgs: 'ok', public: 'unavailable', personal: 'absent' } }))!
+    const m = mergeDirectory(mergeDirectory(null, first), next)
+    expect(m.rows.filter((r) => r.id === DEV).map((r) => r.kind)).toEqual(['device'])
+    // and the other way round: a kept device row gives way to a public row of that id
+    const back = parseUnitDirectory(v1([pubRow({ id: DEV })], { sources: { devices: 'unavailable', orgs: 'ok', public: 'ok', personal: 'absent' } }))!
+    expect(mergeDirectory(m, back).rows.filter((r) => r.id === DEV).map((r) => r.kind)).toEqual(['public-island'])
+  })
+})
+
+describe('rowHint', () => {
+  const web = ['entry', 'workspace'] as const
+  it('no blocked, a device way in, nothing usable here → open on desktop', () => {
+    const r = parseUnitDirectory(v1([orgRow({ enter: [{ via: 'device' }, { via: 'space', plugin: 'forsion-business' }], device: { kind: 'server' } })]))!.rows[0]
+    expect(rowHint(r, [...web])).toBe('openOnDesktop')
+    expect(rowHint(r, ['device', 'workspace', 'entry', 'frame', 'space'])).toBeNull()
+  })
+  it('blocked → its reason, before anything else', () => {
+    const r = parseUnitDirectory(v1([orgRow({ access: null, blocked: 'frozen', enter: [{ via: 'space', plugin: 'forsion-business' }] })]))!.rows[0]
+    expect(rowHint(r, [...web])).toBe('frozen')
+    expect(rowHint(r, ['space'])).toBe('frozen')
+  })
+  it('only entry / workspace ways in, none usable, no blocked → nothing', () => {
+    const r = parseUnitDirectory(v1([orgRow()]))!.rows[0]
+    expect(rowHint(r, ['entry'])).toBeNull()
+    expect(rowHint({ enter: [] }, [...web])).toBeNull()
   })
 })
 

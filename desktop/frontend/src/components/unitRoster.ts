@@ -81,8 +81,8 @@ export const useUnitRoster = create<UnitRosterState>((set, get) => ({
     // 其余(5xx / 网络 / 超时):保留旧缓存
     set({ units, shared, publicRows, directory: dir, ...(host ? { hostUnitId: host.unitId ?? host.selfUnitId ?? null } : {}), ...(units === null ? { lanOk: {} } : {}) })
     if (sharedKnown) sharedListener?.(sharedKnown)
-    // 自己开的公共 Unit 也走设备通路:同样探直连(它不在 units 里)
-    const probe = [...(units ?? []), ...(units === null ? [] : lanProbeTargets(publicRows))]
+    // 登记在名下的公共 / 组织 Unit 也走设备通路:同样探直连(它们不在 units 里)
+    const probe = [...(units ?? []), ...(units === null ? [] : lanProbeTargets(dir?.rows ?? []))]
     for (const u of probe) {
       if (!u.lanUrl || !t?.unitsProbeLan) continue
       void t.unitsProbeLan(u.lanUrl)

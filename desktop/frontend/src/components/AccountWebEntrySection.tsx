@@ -87,7 +87,7 @@ const rowName = (r: WebEntryRow): string => r.kind === 'home' ? translate('unit.
 
 const stateText = (r: WebEntryRow): string | null => {
   if (r.kind === 'home') return translate('unit.directory.personal')
-  const why = blockedText(r.blocked)
+  const why = blockedText(r.hint)
   const status = r.status === 'asleep' ? translate('unit.entries.asleep')
     : r.status === 'offline' ? translate('unit.entries.offline')
     : r.status === 'online' && r.kind === 'public' ? (r.place ? translate('unit.entries.online', { place: r.place }) : translate('unit.entries.onlineBare'))

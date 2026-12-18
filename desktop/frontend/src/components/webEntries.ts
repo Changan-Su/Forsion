@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { insideEntry } from '../../../shared/entryUrl'
 import {
   clearDirectoryCaches, mergeDirectory, pickLabel, readDirectoryCache, readUnitDirectory, writeDirectoryCache,
-  isOrgRow, isPublicRow, type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
+  isOrgRow, isPublicRow, rowHint, type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
 } from '../../../shared/unitDirectory'
 
 export type WebEntryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
@@ -35,6 +35,8 @@ export interface WebEntryRow {
   /** Organization rows: their group (organization) id and title. */
   group: { id: string; title: string } | null
   blocked: DirectoryBlocked | null
+  /** Grey note (shared rowHint): the blocked reason, or 'openOnDesktop' for a row only the desktop can enter. */
+  hint: DirectoryBlocked | 'openOnDesktop' | null
   /** This page is inside this row. */
   current: boolean
 }
@@ -70,12 +72,13 @@ export function webEntryRows(dir: UnitDirectory, place: WebEntryPlace, lang: 'zh
     if (!isOrgRow(r) && !isPublicRow(r)) continue
     const url = webRowUrl(r, place.apiBase)
     const status = r.status === 'unknown' ? null : r.status
+    const hint = rowHint(r, place.apiBase ? ['entry', 'workspace'] : ['entry'])
     if (isOrgRow(r)) {
       orgs.push({ id: r.id, kind: 'org', url, name: r.name, place: pickLabel(r.roleLabel, lang) || null, status,
-        group: r.group ? { id: r.group.id, title: pickLabel(r.group.title, lang) } : null, blocked: r.blocked ?? null, current: false })
+        group: r.group ? { id: r.group.id, title: pickLabel(r.group.title, lang) } : null, blocked: r.blocked ?? null, hint, current: false })
     } else {
       pub.push({ id: r.id, kind: 'public', url, name: r.names ? pickLabel(r.names, lang) || r.name : r.name,
-        place: pickLabel(r.place, lang) || null, status, group: null, blocked: r.blocked ?? null, current: false })
+        place: pickLabel(r.place, lang) || null, status, group: null, blocked: r.blocked ?? null, hint, current: false })
     }
   }
   // organizations grouped together, groups in order of first appearance
@@ -83,7 +86,7 @@ export function webEntryRows(dir: UnitDirectory, place: WebEntryPlace, lang: 'zh
   for (const r of orgs) { const g = r.group?.id ?? ''; if (!order.includes(g)) order.push(g) }
   orgs.sort((a, b) => order.indexOf(a.group?.id ?? '') - order.indexOf(b.group?.id ?? ''))
   const rows: WebEntryRow[] = [
-    ...(dir.home ? [{ id: 'home', kind: 'home' as const, url: dir.home.url, name: '', place: null, status: null, group: null, blocked: null, current: false }] : []),
+    ...(dir.home ? [{ id: 'home', kind: 'home' as const, url: dir.home.url, name: '', place: null, status: null, group: null, blocked: null, hint: null, current: false }] : []),
     ...orgs, ...pub,
   ]
   // At most one row is current

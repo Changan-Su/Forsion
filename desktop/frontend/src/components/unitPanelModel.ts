@@ -94,7 +94,9 @@ export interface SharedPanelRow {
   /** 行尾灰字(按界面语言取好的)。 */
   role: string
   /** frame = 点了整窗切到这台;space = 点了打开那个插件的主 Space(spaceId);null = 点不动。 */
-  action: { kind: 'workspace'; url: string } | { kind: 'frame' } | { kind: 'space'; spaceId: string } | null
+  action:
+    | { kind: 'device'; unit: UnitInfo; via: UnitVia; downgraded?: boolean }
+    | { kind: 'workspace'; url: string } | { kind: 'frame' } | { kind: 'space'; spaceId: string } | null
   sleeping: boolean
   current: boolean
   /** 目录给的限制说明(冻结 / 过期 / 只读…);有 action 时照样能点,只多一句灰字。 */
@@ -267,10 +269,18 @@ export function unitPanelModel(input: {
     if (own.has(u.id) || u.id === hostUnitId || u.kind === 'phone') continue
     const s = u.shared
     const spaceId = s.enter === 'none' && s.open ? input.pluginSpace?.(s.open.plugin) ?? null : null
+    // Registered to this account: the device route first (same pick as 我的设备; asleep goes through the relay)
+    let device: SharedPanelRow['action'] = null
+    if (s.device) {
+      const pick = pickUnitRoute(u, { lanOk: !!lanOk[u.id], p2p, remembered: remembered?.(u.id) ?? null })
+      const via = pick?.via ?? (u.sleeping ? 'tunnel' : null)
+      if (via) device = { kind: 'device', unit: u, via, ...(pick?.downgraded ? { downgraded: true } : {}) }
+    }
     const row: SharedPanelRow = {
       kind: 'shared', key: sharedTargetKey(u.id), unit: u, role: sharedLabel(s.roleLabel, lang),
-      action: s.workspacePath ? { kind: 'workspace', url: s.workspacePath } : s.enter === 'frame' ? { kind: 'frame' } : spaceId ? { kind: 'space', spaceId } : null,
-      sleeping: !!u.sleeping, current: viewingShared && u.id === viewingId,
+      action: device ?? (s.workspacePath ? { kind: 'workspace', url: s.workspacePath } : s.enter === 'frame' ? { kind: 'frame' } : spaceId ? { kind: 'space', spaceId } : null),
+      sleeping: !!u.sleeping,
+      current: s.device ? u.id === viewingId : viewingShared && u.id === viewingId,
       blocked: s.blocked ?? null, statusUnknown: !!s.statusUnknown,
     }
     let g = groups.get(s.group.id)

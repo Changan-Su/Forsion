@@ -45,9 +45,9 @@ const optStr = (v: unknown): string | null | undefined => (typeof v === 'string'
 export const isDeviceRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'device'
 export const isOrgRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'org-island'
 export const isPublicRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'public-island'
-/** Owned rows that carry a device route (own devices, and a public Unit the account runs). */
+/** Non-device rows that carry a device route (a public or organization Unit registered to this account). */
 export const lanProbeTargets = (rows: readonly DirectoryRow[]): { id: string; lanUrl: string }[] =>
-  rows.filter((r) => r.role === 'owner' && !isDeviceRow(r) && r.enter.some((e) => e.via === 'device') && r.device?.lanUrl)
+  rows.filter((r) => !isDeviceRow(r) && r.enter.some((e) => e.via === 'device') && r.device?.lanUrl)
     .map((r) => ({ id: r.id, lanUrl: r.device!.lanUrl! }))
 
 /** Which source a row belongs to. */
@@ -58,11 +58,11 @@ export function sourceOf(kind: DirectoryKind): DirectorySourceName {
 /** The member page path of a Unit (the only `workspace` path accepted for that row). */
 export const workspacePathFor = (id: string): string => '/units/' + id + '/open?member=1'
 
-function parseEnter(raw: unknown, id: string, owner: boolean): DirectoryEnter | null {
+function parseEnter(raw: unknown, id: string): DirectoryEnter | null {
   const e = obj(raw)
   if (!e) return null
   switch (e.via) {
-    case 'device': return owner && UNIT_ID_RE.test(id) ? { via: 'device' } : null
+    case 'device': return UNIT_ID_RE.test(id) ? { via: 'device' } : null
     case 'workspace': return e.path === workspacePathFor(id) && UNIT_ID_RE.test(id) ? { via: 'workspace', path: e.path as string } : null
     case 'entry': return validEntryUrl(e.url) ? { via: 'entry', url: e.url } : null
     // Only kept as a string here; the main process validates it when binding (validateSharedWebUrl).
@@ -119,14 +119,20 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
     if (typeof g?.id !== 'string' || !GROUP_ID_RE.test(g.id) || !title) return null
     group = { id: g.id, title }
   }
-  const owner = role === 'owner'
-  const enter: DirectoryEnter[] = []
+  let enter: DirectoryEnter[] = []
   for (const e of Array.isArray(r.enter) ? r.enter : []) {
-    const ok = parseEnter(e, id, owner)
+    const ok = parseEnter(e, id)
     if (ok) enter.push(ok)
   }
   const access = kind === 'org-island' ? (r.access === 'write' || r.access === 'read' ? r.access : null) : 'write'
-  const device = owner ? parseDevice(r.device) : undefined
+  // The device way in and the device object come as a pair (the row is registered to this account);
+  // either one alone drops both, whatever the kind or role. The row itself stays.
+  let device = parseDevice(r.device)
+  const viaDevice = enter.some((e) => e.via === 'device')
+  if (!device || !viaDevice) {
+    device = undefined
+    enter = enter.filter((e) => e.via !== 'device')
+  }
   // place: public rows only ({ zh, en } or null)
   const place = kind === 'public-island' ? label(r.place, 60) : null
   if (!names) names = label(r.names, 200) // the client's own cache keeps both languages here
@@ -351,12 +357,14 @@ export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, nex
   const rows: DirectoryRow[] = []
   const seen = new Set<string>()
   const prevStale = (prev && 'stale' in prev ? prev.stale : {}) as CachedDirectory['stale']
+  const fresh = new Set(next.rows.map((r) => r.id))
   for (const src of DIRECTORY_SOURCES) {
     const state = next.sources[src]
     let from: DirectoryRow[] = []
     if (state === 'ok') from = next.rows.filter((r) => sourceOf(r.kind) === src)
     else if (state === 'unavailable') {
-      from = prev ? prev.rows.filter((r) => sourceOf(r.kind) === src) : []
+      // a row may change kind between reads: the id in this reply wins over a kept row of that id
+      from = prev ? prev.rows.filter((r) => sourceOf(r.kind) === src && !fresh.has(r.id)) : []
       if (from.length || prevStale[src]) stale[src] = true
     }
     for (const r of from) if (!seen.has(r.id)) { seen.add(r.id); rows.push(r) }
@@ -429,15 +437,29 @@ export function deviceUnitInfo(r: DirectoryRow): UnitInfo {
   }
 }
 
-/** Organization rows as the older roster's shared rows (the desktop panel's existing group). */
+/**
+ * The grey note a row needs on a client that can use only `usable` ways in:
+ * its `blocked` reason first; otherwise, with none of its ways in usable here but a `device` or `space` one,
+ * 'openOnDesktop'; otherwise nothing.
+ */
+export function rowHint(row: Pick<DirectoryRow, 'blocked' | 'enter'>, usable: readonly DirectoryEnter['via'][]): DirectoryBlocked | 'openOnDesktop' | null {
+  if (row.blocked) return row.blocked
+  if (row.enter.some((e) => usable.includes(e.via))) return null
+  return row.enter.some((e) => e.via === 'device' || e.via === 'space') ? 'openOnDesktop' : null
+}
+
+/** Organization rows as the older roster's shared rows (the desktop panel's existing group).
+ *  A row registered to this account (device way in) keeps its device details and is marked `device`. */
 export function orgSharedUnit(r: DirectoryRow): SharedUnit | null {
   if (r.kind !== 'org-island' || !r.group) return null
   const ws = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'workspace' }> => e.via === 'workspace')
   const frame = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'frame' }> => e.via === 'frame')
   const space = r.enter.find((e): e is Extract<DirectoryEnter, { via: 'space' }> => e.via === 'space')
-  const base: UnitInfo = { id: r.id, name: r.name, platform: r.platform, icon: r.icon, online: r.status === 'online' || r.status === 'asleep', ...(r.status === 'asleep' ? { sleeping: true } : {}) }
+  const viaDevice = !!r.device && r.enter.some((e) => e.via === 'device')
+  const base: UnitInfo = viaDevice ? deviceUnitInfo(r)
+    : { id: r.id, name: r.name, platform: r.platform, icon: r.icon, online: r.status === 'online' || r.status === 'asleep', ...(r.status === 'asleep' ? { sleeping: true } : {}) }
   const roleLabel = r.roleLabel ?? { zh: r.role, en: r.role }
-  const common = { group: r.group, roleLabel, ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.status === 'unknown' ? { statusUnknown: true } : {}) }
+  const common = { group: r.group, roleLabel, ...(viaDevice ? { device: true } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.status === 'unknown' ? { statusUnknown: true } : {}) }
   if (ws) return { ...base, shared: { ...common, enter: 'none', workspacePath: ws.path } }
   if (frame) return { ...base, webUrl: frame.webUrl, shared: { ...common, enter: 'frame' } }
   return { ...base, shared: { ...common, enter: 'none', ...(space ? { open: { kind: 'space' as const, plugin: space.plugin } } : {}) } }
