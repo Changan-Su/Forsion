@@ -33,7 +33,7 @@ import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, r
 import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
 import { addonHoldReason, addonStatus, attachAddonStoreHost, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
-import { attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineHost } from './engineHalf'
+import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineHost } from './engineHalf'
 import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -121,13 +121,14 @@ export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 
 
 /** 拓展带自己的工具和技能(第 5 期第 3 步):pluginStore 交出点名要用的那一面。只存引用,不订阅、不发请求。
  *  候选 = 装载器报了 addonEngineHalf 的拓展;状态按 addonStatus 算,算不出来 = null(不点名、记「没装上」)。 */
-export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subscribe'> & {
+export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subscribe' | 'folders'> & {
   plugins(): readonly AmadeusPlugin[]
   subscribe(listener: () => void): () => void
 }): void {
   attachAddonEngineHost({
     ...h,
     candidates: () => h.plugins().filter((p) => p.addonEngineHalf).map((p) => ({ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) })),
+    folders: () => addonEngineFolders(h.plugins()),
     subscribe: (listener) => {
       const offStore = h.subscribe(listener)
       const offControl = subscribeAddonControl(listener)

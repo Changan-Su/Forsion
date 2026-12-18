@@ -1136,6 +1136,9 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     shadowsInstalled: src.shadowsInstalled,
     supersedes: src.supersedes,
     ...(src.addonEngineHalf ? { addonEngineHalf: true } : {}),
+    // 「拓展的工具和技能」开着时装载器才报(清单不完整时点名据此判哪些目录判得了,addons/host.ts addonEngineFolders)
+    ...(src.addonEngineHalfUnknown ? { addonEngineHalfUnknown: true } : {}),
+    ...(src.shadowedDirs?.length ? { shadowedDirs: [...src.shadowedDirs] } : {}),
   }
 }
 
@@ -4045,7 +4048,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
   attachAddonEngine({
     enabled: () => addonEngineEnabled(),
     isMain: () => windowKind() === 'main' && typeof window !== 'undefined' && !window.tangu?.unitPage && !(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__,
-    ready: () => externalInventoryLoaded && inventoryComplete,
+    ready: () => externalInventoryLoaded,
+    // 不完整时不整份替换,只增减宿主判得了的目录(engineHalf.ts);标记的升降不在这里改(reloadOne 只降不升,见那里)
+    complete: () => inventoryComplete,
     local: () => !!readTangu()?.hostExecution?.(),
     target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
     // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
