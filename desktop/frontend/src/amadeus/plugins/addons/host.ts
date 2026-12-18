@@ -33,7 +33,7 @@ import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, r
 import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
 import { addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
-import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineHost } from './engineHalf'
+import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineCandidate, type AddonEngineHost } from './engineHalf'
 import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -131,7 +131,7 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
     ...h,
     candidates: () => {
       const all = h.plugins()
-      return all.flatMap((p) => p.addonEngineHalf ? [{ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) }]
+      return all.flatMap((p): AddonEngineCandidate[] => p.addonEngineHalf ? [{ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) }]
         : p.addonEngineHalfUnknown && !p.dev ? [{ id: p.id, dir: p.dir, version: p.version, state: null, halfUnknown: true, stopped: explicitlyStopped(p, all, h.wanted) }]
           : [])
     },
