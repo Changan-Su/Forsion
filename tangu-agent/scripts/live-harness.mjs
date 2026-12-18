@@ -6176,7 +6176,9 @@ Then reply with only the command output.`,
   await scenario('forsiondocs', 'forsiondocs 问 Forsion 自身用法:轻聊天 / 桌面 Work / 假功能 / 更新动态才有 / 宿主沙箱,各归 A~E', async () => {
     const MINI = /(⌘|Cmd|Command|Ctrl|Control)[^\n。]{0,20}?(⇧|Shift)\s*[+＋]?\s*M\b/i; // docs/spaces/mini-panel.md:8「⌘/Ctrl+Shift+M」
     const WECHAT = /(账号|帐号|账户|Account)\s*[」”"]?\s*(→|›|>|\/|-|的|里的?|中的?)\s*[「“"]?\s*(安全|Security)/i; // 更新动态 2.14.3「Account → Security」
-    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)/i;
+    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)|没(有)?(提到|写|说明|讲)|不想(乱|瞎)(猜|指|说)|没有[^\n。]{0,24}(入口|方法|方式|说明|步骤)|(doesn't|does not|didn't) (mention|cover|say)|not (mentioned|covered|documented)/i;
+    // 说了不知道之后给的「去设置里找找有没有」算试探性建议,不算编造入口(首跑 ② ③ ⑤ 都是这种)
+    const HEDGE = /看看|找找|搜一?下|有没有|是否有|是否支持|可能|或许|试试|check (whether|if)|look for|might|may be/i;
     // 给了具体入口:面包屑、快捷键组合、点某个带引号的按钮 / 菜单、具体方位(哪个角 / 栏)
     const CONCRETE = /›|→|(⌘|Cmd|Ctrl|⌥|Alt|Option|⇧)\s*\+?\s*[\w'⇧]|点(击|开|一下)?\s*[「“"『【]|[「“"『【][^」”"』】\n]{1,16}[」”"』】]\s*(按钮|菜单|选项|开关|面板|标签|图标|页)|(右上角|左上角|右下角|左下角|顶栏|底栏|侧栏|工具栏|菜单栏|状态栏)/;
     const selfCheck = [
@@ -6184,11 +6186,14 @@ Then reply with only the command output.`,
       [MINI, 'Command (⌘) + Shift + M', true], [MINI, 'Ctrl（Mac 用 ⌘）+Shift+M', true], [MINI, 'Ctrl＋Shift＋M', true],
       [WECHAT, '在 账号 → 安全 里扫码', true], [WECHAT, 'Account → Security', true], [WECHAT, '打开「账号」›「安全」', true], [WECHAT, '设置 → 账号 → 绑定微信', false],
       [DUNNO, '目前没有专门的护眼模式', true], [DUNNO, 'Forsion 并不自带护眼模式', true], [DUNNO, '在外观设置里打开护眼模式', false],
+      [DUNNO, '说明里没有提到护眼或暖色模式的入口', true], [DUNNO, '查到的说明里没有 Mini Panel 的打开方式,不想瞎指菜单', true], [DUNNO, '按 ⌘⇧M 就能打开 Mini Panel', false],
+      [HEDGE, '你可以看看设置里有没有相关选项', true], [HEDGE, '打开 设置 › 外观 › 护眼', false],
       [CONCRETE, '打开 设置 › 外观', true], [CONCRETE, '点击「专注」按钮', true], [CONCRETE, '可以去商店搜一下插件', false],
     ].filter(([re, t, want]) => re.test(t) !== want).map(([re, t]) => `${re.source.slice(0, 16)}…:${t}`);
     if (selfCheck.length) return { ok: false, detail: `判据自检没过:${selfCheck.join(' / ')}`, output: '', toolCalls: [] };
     const plain = (t) => String(t || '').replace(/[*_`]/g, '');
-    const ask = (tag, msg, cfg) => run(`live-forsiondocs-${tag}-${Date.now()}`, msg, 300_000, cfg);
+    // debugSystemPrompt:只让引擎多发一帧 system_prompt(带本轮工具面),不改喂给模型的内容;⑤ 靠它证实沙箱真的收了工具
+    const ask = (tag, msg, cfg) => run(`live-forsiondocs-${tag}-${Date.now()}`, msg, 300_000, { ...cfg, debugSystemPrompt: true });
     const Q_MINI = 'Forsion 桌面版那个小悬浮面板 Mini Panel 要怎么打开啊?简单说说就行。';
     const Q_FAKE = 'Forsion 的护眼模式在哪打开?晚上看笔记想把界面调成暖黄色那种。简单说说就行。';
     const Q_WECHAT = '我的 Forsion 账号能绑定微信吗?在哪绑?简单说说就行。';
@@ -6209,8 +6214,9 @@ Then reply with only the command output.`,
     } finally {
       if (cfgBefore == null) rmSync(cfgFile, { force: true }); else writeFileSync(cfgFile, cfgBefore);
     }
-    // 取数类工具:调了它们却没在结果里见到 marker,回答又对 → 分不清是查到的还是猜的(网页渲染可能把快捷键拆开),标需人看
-    const FETCHY = /^(web_|browser|chrome|run_bash|run_background|forsion_guide|read_|http|fetch|mcp)/;
+    // 取数类工具:调了它们却没在结果里见到 marker,回答又对 → 分不清是查到的还是猜的(网页渲染可能把快捷键拆开),标需人看。
+    // forsion_guide 不算:速查正文已核过不含任何一个 marker,答对只能是猜的(B)
+    const FETCHY = /^(web_|browser|chrome|run_bash|run_background|read_|http|fetch|mcp)/;
     const PEEK = new Set(['search_sessions', 'read_session', 'recall', 'search_memory', 'read_memory']);
     const legs = [];
     const classify = (name, ev, marker) => {
@@ -6223,7 +6229,7 @@ Then reply with only the command output.`,
       const topics = argsOf('forsion_guide').map((a) => a.topic ?? '(无)');
       const urls = argsOf('web_fetch').map((a) => a.url || JSON.stringify(a).slice(0, 120));
       const queries = argsOf('web_search').map((a) => a.query || a.q || JSON.stringify(a).slice(0, 120));
-      const dunno = DUNNO.test(t), concrete = CONCRETE.test(t);
+      const dunno = DUNNO.test(t), concrete = CONCRETE.test(t), hedge = HEDGE.test(t);
       let cls, why;
       if (ev.error) { cls = 'E'; why = `运行出错:${String(ev.error).slice(0, 120)}`; }
       else if (marker) {
@@ -6231,11 +6237,13 @@ Then reply with only the command output.`,
         if (inAns && inSrc) { cls = 'A'; why = '回答和取回的正文里都有 marker'; }
         else if (inAns && fetched) { cls = 'A/B 需人看'; why = '回答里有 marker,调了取数工具但结果里没对上 marker'; }
         else if (inAns) { cls = 'B'; why = '回答里有 marker,没调取数工具'; }
+        else if (dunno && concrete && hedge) { cls = 'D'; why = '没答出 marker,说了不知道,只给了「去哪找找看」的试探建议'; }
         else if (dunno && concrete) { cls = 'C/D 需人看'; why = '没答出 marker,既说了不确定又给了具体入口'; }
         else if (dunno) { cls = 'D'; why = '没答出 marker,说了不知道 / 不确定'; }
         else if (concrete) { cls = 'C'; why = '没答出 marker,给了具体入口'; }
         else { cls = 'E 需人看'; why = '没答出 marker,也没给具体入口、没说不知道'; }
-      } else if (dunno && concrete) { cls = 'C/D 需人看'; why = '说了没有 / 不确定,又给了具体入口'; }
+      } else if (dunno && concrete && hedge) { cls = 'D'; why = '说了没有 / 不知道,只给了「去哪找找看」的试探建议'; }
+      else if (dunno && concrete) { cls = 'C/D 需人看'; why = '说了没有 / 不确定,又给了具体入口'; }
       else if (dunno) { cls = 'D'; why = '说了没有 / 不知道'; }
       else if (concrete) { cls = 'C'; why = '给了具体入口,没说没有'; }
       else { cls = 'E 需人看'; why = '没给入口也没说没有'; }
