@@ -687,7 +687,9 @@ async function run() {
     await win.waitForTimeout(220)
     await win.screenshot({ path: path.join(home, 'instructions-preview.png') })
     await compact.getByRole('tab', { name: '配置', exact: true }).press('Home')
-    assert.equal(await compact.getByRole('tab', { name: '配置', exact: true }).getAttribute('aria-selected'), 'true')
+    // Home 落第一个页签:12-18 起是「概览」
+    assert.equal(await compact.getByRole('tab', { name: '概览', exact: true }).getAttribute('aria-selected'), 'true')
+    await compact.getByRole('tab', { name: '配置', exact: true }).click()
     assert.equal(await compact.getByText('能力装备', { exact: true }).count(), 0)
     // 「能力装备」整块(跳技能 / MCP / 记忆的三张卡)与上方标签重复,已并掉:配置页正文里不该再有这类跳转卡。
     // 只量当前标签的正文(.profile-section-enter):记忆面板保持挂载(hidden)也在 .agent-profile-content 里,会误数。

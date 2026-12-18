@@ -719,9 +719,17 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const has = (tab: Section): boolean => sections.some((x) => x.id === tab)
   const policyValue = (ids: string[] | undefined | null, count: 'agentProfile.overview.enabledCount' | 'agentProfile.overview.count'): string =>
     !ids ? t('agentProfile.skillAuto') : ids.length ? t(count, { count: ids.length }) : t('agentProfile.skillOff')
+  // 点行跳页签:焦点跟到目标页签上(行按钮随正文换掉);分身那行等配置页挂好再滚到分组
   const jump = (tab: Section, anchor?: string) => {
     navigate(tab)
-    if (anchor) window.setTimeout(() => scrollRef.current?.querySelector(anchor)?.scrollIntoView({ block: 'start' }), 60)
+    let tries = 0
+    const settle = () => {
+      const target = anchor ? scrollRef.current?.querySelector(anchor) : null
+      if (anchor && !target && ++tries < 20) { window.requestAnimationFrame(settle); return }
+      target?.scrollIntoView({ block: 'start' })
+      document.getElementById(`${id}-${tab}`)?.focus({ preventScroll: true })
+    }
+    window.requestAnimationFrame(settle)
   }
   const row = (tab: Section, Icon: typeof Bot, label: string, value: React.ReactNode, anchor?: string) => <button type="button" className="profile-overview-row" data-overview-row={tab} onClick={() => jump(tab, anchor)}>
     <Icon size={15} /><span>{label}</span><small>{value}</small><ChevronRight size={14} /></button>
@@ -773,7 +781,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
         <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
       </div>
-      {canMessage && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={t('agentProfile.messageHint', { name: agentName(agent) })} onClick={() => openSolo('agent', agent.slug)}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
+      {canMessage && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
+        disabled={busy || slugDraft !== agent.slug} onClick={() => { if (!busy && slugDraft === agent.slug) openSolo('agent', agent.slug) }}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
       {compact && <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => openAgentProfile(agent.slug)}><ExternalLink size={15} /></button>}
     </header>
     <nav ref={navRef} className="agent-section-nav" aria-label={t('agentProfile.currentSection')} role="tablist" onKeyDown={(e) => {
@@ -850,18 +859,25 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
 /** 概览「日程」一行的当前值:下一次什么时候。读不到(云端引擎 404 等)就写「—」,不当成「没有日程」。 */
 function NextSchedule({ slug, cfg }: { slug: string; cfg: unknown }) {
   const { t } = useI18n()
-  const [next, setNext] = useState<Date | null | undefined>()
+  const [entries, setEntries] = useState<Parameters<typeof nextOccurrence>[0][] | null | undefined>()
+  const [now, setNow] = useState(Date.now)
   useEffect(() => {
     let live = true
-    void getAgentSchedules(homeTarget()).then((all) => {
-      if (!live) return
-      const now = Date.now()
-      const times = ((Array.isArray(all) ? all : []).find((x) => x.slug === slug)?.entries || []).map((e) => nextOccurrence(e, now)).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())
-      setNext(times[0] ?? null)
-    }).catch(() => { if (live) setNext(undefined) })
-    return () => { live = false }
+    const load = () => void getAgentSchedules(homeTarget()).then((all) => {
+      if (live) { setEntries((Array.isArray(all) ? all : []).find((x) => x.slug === slug)?.entries || []); setNow(Date.now()) }
+    }).catch(() => { if (live) setEntries(undefined) })
+    load()
+    window.addEventListener('focus', load)
+    return () => { live = false; window.removeEventListener('focus', load) }
   }, [slug, cfg])
-  return <>{next === undefined ? '—' : next ? t('automation.nextRun', { time: formatDateTime(next.getTime()) }) : t('agentProfile.overview.noSchedule')}</>
+  const next = entries?.map((e) => nextOccurrence(e, now)).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0]
+  // 显示的那次过了就重算,不留着一个过去的时间
+  useEffect(() => {
+    if (!next) return
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(2147483647, Math.max(1000, next.getTime() - Date.now() + 1000)))
+    return () => window.clearTimeout(timer)
+  }, [next?.getTime()]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <>{entries === undefined ? '—' : next ? t('automation.nextRun', { time: formatDateTime(next.getTime()) }) : t('agentProfile.overview.noSchedule')}</>
 }
 
 /** 概览里 Super Agent 那一行:开关立即生效(和总览、Super 页签同一个 enabled),点行跳 Super 页签。 */
@@ -869,19 +885,22 @@ function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }
   const { t } = useI18n()
   const [data, setData] = useState<SuperSettings>()
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   const serial = useRef(0)
+  const writing = useRef(false)
+  // 写在途时不读:读回的旧值 / 读失败不许盖掉刚写成功的那份;写完以写的响应为准
   useEffect(() => {
-    const load = () => { const id = ++serial.current; void superSettings(homeTarget(), slug).then((v) => { if (id === serial.current) setData(v) }).catch(() => {}) }
+    const load = () => { if (writing.current) return; const id = ++serial.current; void superSettings(homeTarget(), slug).then((v) => { if (id === serial.current && !writing.current) setData(v) }).catch(() => {}) }
     load()
     return onSuperChange(load)
   }, [slug])
   const status = data?.enabled ? data.overview?.agents.find((r) => r.slug === slug)?.status : undefined
   return <div className="profile-overview-row" data-overview-row="super" role="group" aria-label={t('agentProfile.super')}>
     <button type="button" className="profile-overview-open" onClick={onOpen}><Activity size={15} /><span>{t('agentProfile.super')}</span>
-      {status && <small className={'sa-state' + (status === 'hold' ? ' sa-warn' : '')}>{t(`super.status.${status}`)}</small>}</button>
+      {failed ? <small className="sa-warn" role="alert">{t('center.error')}</small> : status && <small className={'sa-state' + (status === 'hold' ? ' sa-warn' : '')}>{t(`super.status.${status}`)}</small>}</button>
     <SuperSwitch checked={!!data?.enabled} label={t('super.enabled')} disabled={!data || busy} field="superEnabledOverview" onChange={(enabled) => {
-      setBusy(true); const id = ++serial.current
-      void superSettings(homeTarget(), slug, { enabled }).then((v) => { if (id === serial.current) setData(v) }).catch(() => {}).finally(() => setBusy(false))
+      setBusy(true); setFailed(false); writing.current = true; const id = ++serial.current
+      void superSettings(homeTarget(), slug, { enabled }).then((v) => { if (id === serial.current) setData(v) }).catch(() => setFailed(true)).finally(() => { writing.current = false; setBusy(false) })
     }} />
     <button type="button" className="profile-overview-chevron" aria-label={t('agentProfile.super')} onClick={onOpen}><ChevronRight size={14} /></button>
   </div>
