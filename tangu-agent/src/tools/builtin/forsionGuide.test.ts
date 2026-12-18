@@ -232,6 +232,15 @@ describe('forsion_guide topic whats_new(12-18 第 2 期)', () => {
     expect(toolOutputTokenBudget({})).toBe(2000); // 阈值本身(200K 窗口的 1%,夹在 512~2000);改了这里要重看 85% 的余量
   });
 
+  it('手机 / 网页上 whats_new 也带一句「更新动态多半讲桌面版,先对照这一端」,仍在阈值内;桌面不带', async () => {
+    releasesSource.fetch = vi.fn(async () => RELEASES);
+    const ctx = { ...base, execMode: 'sandbox' as const, cwd: undefined, preset: 'chat' as const, client: 'mobile/2.14.4', contextWindow: 8_000 };
+    const t = await run(ctx, { topic: 'whats_new', query: '微信' });
+    expect(t).toContain('This conversation is on the Forsion Android app');
+    expect(estimateTokensRough(t)).toBeLessThanOrEqual(Math.floor(toolOutputTokenBudget(ctx) * 0.85));
+    expect(await run({ ...ctx, client: 'desktop/2.14.4' }, { topic: 'whats_new', query: '微信' })).not.toContain('This conversation is on');
+  });
+
   it('宿主沙箱:取数函数一次都没被调,回查不了 + 链接', async () => {
     const spy = vi.fn(async () => RELEASES);
     releasesSource.fetch = spy;
@@ -275,6 +284,8 @@ describe('forsion_guide「This client」:按客户端说这一端有什么没什
     expect(clientKindOf(undefined, undefined)).toBeUndefined();
     expect(clientKindOf('cli/1', undefined)).toBeUndefined();
     expect(clientKindOf('muse/1', undefined)).toBeUndefined();
+    expect(clientKindOf('desktop/', undefined)).toBeUndefined(); // 与 routes/runs.ts 白名单同一形态
+    expect(clientKindOf('web/2.14.4', { via: 'unit-web' })).toBeUndefined(); // 连到用户自己的 Unit:引擎在那台电脑上,说不准
   });
 
   it('网页:Mini Panel 等桌面专属的列为这一端没有,手机专属的列为只在安卓;先对照再指入口', async () => {
@@ -296,6 +307,8 @@ describe('forsion_guide「This client」:按客户端说这一端有什么没什
     expect(sec).toMatch(/Not on this client: Mini Panel/);
     expect(sec).toMatch(/Only on this client: letting Tangu operate the phone/);
     expect(sec).toContain('设置 → 高级 → 实验功能');
+    expect(sec).toContain('only in conversations started on that phone');
+    expect(sec).not.toContain('cloud mode'); // 手机也能连自己的 Unit / 本机引擎,只说界面这一端
     expect(sec).toContain('⋯ menu');
   });
 
@@ -305,6 +318,7 @@ describe('forsion_guide「This client」:按客户端说这一端有什么没什
     expect(sec).toContain('the Forsion desktop app');
     expect(sec).not.toMatch(/Not on this client: Mini Panel/);
     expect(sec).toMatch(/Not on this client: letting Tangu operate the phone.*only in the Android app/);
+    expect(sec).toMatch(/Only on this client: Mini Panel/);
   });
 
   it('认不出客户端就不输出这一节(不缺省成桌面);这一节排在正文最前', async () => {

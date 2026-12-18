@@ -44,6 +44,9 @@ describe('解析与切节', () => {
     expect(r.map((x) => x.version).slice(0, 2)).toEqual(['2.15.1', '2.14.3']);
     expect(r[0].scope.en).toBe('Desktop and Android');
   });
+  it('代码块里的 ## 不切', () => {
+    expect(splitSections('## A\n```md\n## 不是小节\n```\n## B\nz').map((x) => x.title)).toEqual(['A', 'B']);
+  });
   it('按 ## 切,### 不切,第一个 ## 之前是无标题的总述', () => {
     const s = splitSections('# T\n\n总述\n\n## A\n\nx\n### A.1\ny\n## B\nz');
     expect(s.map((x) => x.title)).toEqual(['', 'A', 'B']);
@@ -90,6 +93,25 @@ describe('每次返回都在阈值以内(第 1 期 ④ 的直接原因)', () => 
     expect(renderIndex(R(), 'zh', 1700)).toContain('- 2.14.3 (2026-11-30; 桌面版与 Android): 整个智库同步 · 更多');
   });
 
+  it('没找到 / 没这一版 / 没连上:接口给的元数据再长也 ≤ budget(Codex 评审)', async () => {
+    const long = 'v'.repeat(3000);
+    const huge = parseReleases({ releases: [{ version: long, date: 'd'.repeat(3000), scope: { zh: '端'.repeat(3000), en: '' }, markdown: { zh: `## ${'题'.repeat(3000)}\n正文`, en: '' } }] })!;
+    for (const b of [435, 1700]) {
+      for (const t of [renderQuery(huge, '没有的词', 'zh', b), renderVersion(huge, long, 'zh', b), renderVersion(huge, 'x'.repeat(500), 'zh', b), renderIndex(huge, 'zh', b)]) {
+        expect(estimateTokensRough(t)).toBeLessThanOrEqual(b);
+      }
+      releasesSource.fetch = async () => huge;
+      clearReleasesCache();
+      for (const args of [{ query: '没有的词' }, { version: 'x'.repeat(40) }, {}, { query: '题' }]) {
+        const t = await whatsNew(args, { sandboxed: false, budget: b, clientNote: 'note '.repeat(20) });
+        expect(estimateTokensRough(t)).toBeLessThanOrEqual(b);
+        expect(t.endsWith('note '.repeat(20).trimEnd()) || t.endsWith('note ')).toBe(true);
+      }
+    }
+    releasesSource.fetch = defaultFetchReleases;
+    clearReleasesCache();
+  });
+
   it('fitBlocks 一块都放不下时按字符截,仍 ≤ budget', () => {
     const t = fitBlocks('# h', ['字'.repeat(5000)], 300, (n) => `…${n} more`);
     expect(estimateTokensRough(t)).toBeLessThanOrEqual(300);
@@ -104,7 +126,9 @@ describe('匹配', () => {
     expect(en).toContain('Account → Security');
     const zhOnly = renderQuery(R(), 'wechat', 'zh', 1700);
     expect(zhOnly).toContain('[English text]');
-    expect(searchSections(R(), '企业微信', 'en', ).hits.every((h) => h.lang === 'zh')).toBe(true); // 英文缺 → 中文
+    const fb = searchSections(R(), '企业微信', 'en').hits; // 英文缺 → 中文
+    expect(fb.length).toBe(12);
+    expect(fb.every((h) => h.lang === 'zh')).toBe(true);
   });
   it('多个词:先要同一节都有,没有再退成任一词', () => {
     expect(searchSections(R(), '账号 微信', 'zh').mode).toBe('all');
@@ -152,6 +176,7 @@ describe('取数、失败与缓存', () => {
     expect(JSON.stringify(init)).not.toContain('绑定微信'); // query 不出站
     expect(Object.keys(init.headers).sort()).toEqual(['Accept', 'User-Agent']);
     expect(init.method ?? 'GET').toBe('GET');
+    expect(init.maxRedirects).toBe(0); // 不跟跳转:只取这一个地址
   });
 
   it('没连上 / 超时 / 非 2xx / 不是 JSON / 结构不对:都是 couldn\'t reach + 链接 + 别猜,不是「没有」', async () => {
@@ -206,6 +231,19 @@ describe('取数、失败与缓存', () => {
     releasesSource.fetch = spy;
     await loadReleases();
     expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('清缓存之后,旧请求回来不写回缓存', async () => {
+    let finishOld!: (r: Release[]) => void;
+    releasesSource.fetch = vi.fn(() => new Promise<Release[]>((res) => { finishOld = res; }));
+    const old = loadReleases();
+    clearReleasesCache();
+    const fresh = R().slice(0, 1);
+    releasesSource.fetch = vi.fn(async () => fresh);
+    await loadReleases();
+    finishOld(R());
+    await old;
+    expect((await loadReleases()).length).toBe(1);
   });
 
   it('调用方取消只退自己的等待,不连累共用的请求', async () => {

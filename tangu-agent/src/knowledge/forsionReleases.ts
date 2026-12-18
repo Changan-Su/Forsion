@@ -60,8 +60,11 @@ export function splitSections(markdown: string): Array<{ title: string; text: st
     const text = cur.lines.join('\n').trim();
     if (text) out.push({ title: cur.title, text });
   };
+  let fence: string | null = null; // 代码块里的 `## ` 不算小节(Codex 评审)
   for (const line of markdown.replace(/\r\n?/g, '\n').split('\n')) {
-    const m = /^##[ \t]+(.+?)[ \t#]*$/.exec(line);
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) fence = fence === null ? f[1][0] : fence === f[1][0] ? null : fence;
+    const m = fence === null ? /^##[ \t]+(.+?)[ \t#]*$/.exec(line) : null;
     if (m) { flush(); cur = { title: m[1], lines: [line] }; } else cur.lines.push(line);
   }
   flush();
@@ -69,13 +72,15 @@ export function splitSections(markdown: string): Array<{ title: string; text: st
 }
 
 const normVersion = (v: string): string => v.trim().replace(/^v/i, '');
+/** 接口给的元数据进提示前先限长(Codex 评审:没限长的版本号 / 标题能把「没找到」这类短回复撑过阈值)。 */
+const cap = (v: string, n: number): string => (v.length > n ? `${v.slice(0, n)}…` : v);
 const LANG_NAME: Record<ReleaseLang, string> = { zh: 'Chinese', en: 'English' };
 
 /** 「2.14.3 (2026-11-27; Desktop and Android)」:版本 + 日期 + 适用端(适用端按请求的语言,缺就用另一种)。 */
 function label(r: Release, lang: ReleaseLang): string {
   const scope = r.scope[lang] || r.scope[lang === 'zh' ? 'en' : 'zh'];
-  const meta = [r.date, scope].filter(Boolean).join('; ');
-  return `${r.version}${meta ? ` (${meta})` : ''}`;
+  const meta = [cap(r.date, 24), cap(scope, 60)].filter(Boolean).join('; ');
+  return `${cap(r.version, 40)}${meta ? ` (${meta})` : ''}`;
 }
 
 /** 取某语言的正文;那种语言缺时退回另一种并注明。 */
@@ -107,21 +112,23 @@ export function fitBlocks(head: string, blocks: string[], budget: number, moreHi
     const mid = Math.ceil((lo + hi) / 2);
     if (estimateTokensRough(cutAt(mid)) <= budget) lo = mid; else hi = mid - 1;
   }
-  const text = cutAt(lo);
-  if (estimateTokensRough(text) <= budget) return text;
-  // 极小预算兜底:按 token 从头硬截(非 ASCII 每字 1 token、ASCII 4 字 1 token,逐字累加)
-  let used = 0, i = 0, ascii = 0;
-  for (; i < text.length; i++) {
-    const isAscii = text.charCodeAt(i) < 128;
-    const next = isAscii ? Math.ceil((ascii + 1) / 4) + (i - ascii) : Math.ceil(ascii / 4) + (i - ascii) + 1;
-    if (next > budget) break;
-    if (isAscii) ascii++;
-    used = next;
-  }
-  return used ? text.slice(0, i) : '';
+  return clampTokens(cutAt(lo), budget);
 }
 
-const TAIL = 'A feature applies from the version it is listed under, on the clients in that release\'s scope. Quote menu paths and labels exactly as written above; never add one that is not there.';
+/** 最后一道:超了就按 token 从头硬截(非 ASCII 每字 1 token、ASCII 4 字 1 token,逐字累加)。每种返回都过它。 */
+export function clampTokens(text: string, budget: number): string {
+  if (estimateTokensRough(text) <= budget) return text;
+  let i = 0, ascii = 0;
+  for (; i < text.length; i++) {
+    const isAscii = text.charCodeAt(i) < 128;
+    const next = Math.ceil((ascii + (isAscii ? 1 : 0)) / 4) + (i + 1 - ascii - (isAscii ? 1 : 0));
+    if (next > budget) break;
+    if (isAscii) ascii++;
+  }
+  return text.slice(0, i);
+}
+
+const TAIL = "A feature applies from the version it is listed under. The clients in parentheses are the whole release's scope, not proof that every item applies to every client: when an item names a platform, go by that. Quote menu paths and labels exactly as written above; never add one that is not there, and if the text confirms a feature but gives no path, say that.";
 
 /** 不带参数:最近若干版的索引,每版一行(版本、日期、适用端、各小节标题),放不下就少列几版。 */
 export function renderIndex(releases: Release[], lang: ReleaseLang, budget: number): string {
@@ -199,8 +206,8 @@ export function renderQuery(releases: Release[], query: string, lang: ReleaseLan
   const scoped = version ? releases.filter((r) => normVersion(r.version) === normVersion(version)) : releases;
   if (version && !scoped.length) return noSuchVersion(releases, version);
   const { hits, terms, mode } = searchSections(scoped, query, lang);
-  const q = JSON.stringify(query);
-  const where = version ? `release ${scoped[0].version}` : `${releases.length} releases (${releases[releases.length - 1].version} to ${releases[0].version})`;
+  const q = JSON.stringify(cap(query, 80));
+  const where = version ? `release ${cap(scoped[0].version, 40)}` : `${releases.length} releases (${cap(releases[releases.length - 1].version, 40)} to ${cap(releases[0].version, 40)})`;
   if (!hits.length) {
     return `# Forsion What's new: nothing found for ${q}\nWhat's new was fetched and ${where} searched in Chinese and English: no section mentions ${q}. Try one shorter keyword or the same word in the other language${version ? ', or drop `version`' : ''} before you conclude. If it is still not found, say What's new does not mention it; do not guess.`;
   }
@@ -209,8 +216,9 @@ export function renderQuery(releases: Release[], query: string, lang: ReleaseLan
 }
 
 function noSuchVersion(releases: Release[], version: string): string {
-  const near = releases.slice(0, 8).map((x) => x.version).join(', ');
-  return `# Forsion What's new: no release ${JSON.stringify(version)}\nWhat's new was fetched, but it lists no version ${JSON.stringify(version)}. Recent versions: ${near}. Use \`query\` with one short keyword to search every release instead of guessing a version.`;
+  const near = releases.slice(0, 8).map((x) => cap(x.version, 40)).join(', ');
+  const v = JSON.stringify(cap(version, 40));
+  return `# Forsion What's new: no release ${v}\nWhat's new was fetched, but it lists no version ${v}. Recent versions: ${near}. Use \`query\` with one short keyword to search every release instead of guessing a version.`;
 }
 
 /** 带 version:那一版该语言的正文,放不下就列出没放下的小节标题。 */
@@ -223,7 +231,8 @@ export function renderVersion(releases: Release[], version: string, lang: Releas
   const titles = secs.map((s) => s.title);
   return fitBlocks(head, secs.map((s) => s.text), budget, (left) => {
     const rest = titles.slice(titles.length - left).filter(Boolean);
-    return `…${left} more section${left === 1 ? '' : 's'} of this release not shown${rest.length ? `: ${rest.join(' · ')}` : ''}. Call again with this \`version\` plus a \`query\` (one short keyword) to get the part you need.`;
+    const shown = rest.slice(0, 10).map((t) => cap(t, 40));
+    return `…${left} more section${left === 1 ? '' : 's'} of this release not shown${shown.length ? `: ${shown.join(' · ')}${rest.length > shown.length ? ' …' : ''}` : ''}. Call again with this \`version\` plus a \`query\` (one short keyword) to get the part you need.`;
   }, TAIL);
 }
 
@@ -255,7 +264,8 @@ export const defaultFetchReleases: FetchReleases = async (outer) => {
   try {
     let page;
     try {
-      page = await fetchPublic(RELEASES_API, { signal: deadline.signal, headers: { 'User-Agent': UA, Accept: 'application/json' } });
+      // 只取这一个地址:不跟跳转(同源跳转也不跟,跨源的连目标都不解析 —— Codex 评审);3xx 当非 2xx
+      page = await fetchPublic(RELEASES_API, { signal: deadline.signal, maxRedirects: 0, headers: { 'User-Agent': UA, Accept: 'application/json' } });
     } catch (e) {
       throw new Error(reason(e, 'could not connect', deadline.timedOut()));
     }
@@ -282,17 +292,20 @@ export const releasesSource: { fetch: FetchReleases; now: () => number } = { fet
 
 let cache: { at: number; releases: Release[] } | null = null;
 let inflight: Promise<Release[]> | null = null;
+let generation = 0; // 清缓存后,旧的那次请求回来也不许写回(Codex 评审)
 
-export function clearReleasesCache(): void { cache = null; inflight = null; }
+export function clearReleasesCache(): void { cache = null; inflight = null; generation++; }
 
 /**
  * 有新鲜缓存就用;否则取一次(并发调用共用一个请求)。失败抛错、不缓存。
  * 共用请求不挂调用方的 signal(一个 run 取消不该连累别的 run),各调用方自己在 signal 上退出等待。
  */
 export async function loadReleases(signal?: AbortSignal): Promise<Release[]> {
+  if (signal?.aborted) throw new Error('cancelled');
   if (cache && releasesSource.now() - cache.at < CACHE_TTL_MS) return cache.releases;
   if (!inflight) {
-    const p = releasesSource.fetch().then((releases) => { cache = { at: releasesSource.now(), releases }; return releases; });
+    const gen = generation;
+    const p = releasesSource.fetch().then((releases) => { if (gen === generation) cache = { at: releasesSource.now(), releases }; return releases; });
     inflight = p;
     p.then(() => { if (inflight === p) inflight = null; }, () => { if (inflight === p) inflight = null; });
   }
@@ -307,19 +320,25 @@ export async function loadReleases(signal?: AbortSignal): Promise<Release[]> {
 
 export interface WhatsNewArgs { version?: string; query?: string; lang?: ReleaseLang }
 
-/** whats_new 的整段返回(已在 budget 以内)。sandboxed = 宿主沙箱:一次都不取数。 */
-export async function whatsNew(args: WhatsNewArgs, opts: { sandboxed: boolean; budget: number; signal?: AbortSignal }): Promise<string> {
-  if (opts.sandboxed) return SANDBOX_NO_FETCH;
+/**
+ * whats_new 的整段返回(一定在 budget 以内)。sandboxed = 宿主沙箱:一次都不取数。
+ * clientNote:非桌面客户端时提醒模型更新动态多半讲的是桌面版(「This client」那一节 whats_new 不带,这句替它)。
+ */
+export async function whatsNew(args: WhatsNewArgs, opts: { sandboxed: boolean; budget: number; signal?: AbortSignal; clientNote?: string }): Promise<string> {
+  const note = opts.clientNote ? `\n\n${opts.clientNote}` : '';
+  const room = Math.max(0, opts.budget - estimateTokensRough(note));
+  const done = (text: string): string => clampTokens(text, room) + note;
+  if (opts.sandboxed) return done(SANDBOX_NO_FETCH);
   const lang: ReleaseLang = args.lang === 'en' ? 'en' : 'zh';
   let releases: Release[];
   try {
     releases = await loadReleases(opts.signal);
   } catch (e) {
-    return unreachable(e instanceof Error && e.message ? e.message : 'unknown error');
+    return done(unreachable(e instanceof Error && e.message ? e.message : 'unknown error'));
   }
   const version = args.version?.trim();
   const query = args.query?.trim();
-  if (query) return renderQuery(releases, query, lang, opts.budget, version || undefined);
-  if (version) return renderVersion(releases, version, lang, opts.budget);
-  return renderIndex(releases, lang, opts.budget);
+  if (query && queryTerms(query).length) return done(renderQuery(releases, query, lang, room, version || undefined));
+  if (version) return done(renderVersion(releases, version, lang, room));
+  return done(renderIndex(releases, lang, room));
 }

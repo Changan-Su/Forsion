@@ -123,7 +123,7 @@ export const DOCS_PAGE_API = 'https://forsion.net/api/website/docs/page?path=';
 const LINKS = 'https://forsion.net/docs/ (help) and https://forsion.net/releases/ (what\'s new)';
 
 /** 速查答不了时去哪取(每次返回都带,接在最后)。出站只带文档路径:path 原样取自目录的 pages[].path,用户的话不进 URL。 */
-const WHATS_NEW_STEP = "call `forsion_guide` with topic `whats_new` and `query` set to one short keyword from the question (a feature or product name; Chinese and English release notes are both searched, nothing leaves this computer). It returns the matching sections with version and date; if nothing matches, try a shorter keyword or the other language once. Without `query` it lists recent releases; `version` returns one release.";
+const WHATS_NEW_STEP = "call `forsion_guide` with topic `whats_new` and `query` set to one short keyword from the question (a feature or product name; Chinese and English release notes are both searched, and the keyword is never sent to forsion.net). It returns the matching sections with version and date; if nothing matches, try a shorter keyword or the other language once. Without `query` it lists recent releases; `version` returns one release.";
 
 function lookupSection(ctx: GuideContext): string {
   if (!ctx.webFetch) {

@@ -6,16 +6,20 @@
  * 过白名单落 input.client,services/agentLoop.ts 放进工具上下文。网页 / 手机跑在云端 Worker 的同一套引擎上,带的是 web/… / mobile/…。
  * 认不出就当「不知道」,不输出这一节、不缺省成桌面:
  *   - 没有 tag(CLI / 通道 / Muse / 自动化 / 子代理);
- *   - desktop/… 但是远程来源(ctx.remote:设备页在别处的浏览器里也自报 desktop/…,见 routes/runs.ts 远程来源那段)。
+ *   - 远程来源(effectiveRemote(ctx):设备页在别处的浏览器里也自报 desktop/…,见 routes/runs.ts 远程来源那段;网页 / 手机连到用户自己的
+ *     Unit 时引擎是那台电脑,下表「只在桌面版」的几项那时说不准)—— 不管哪个客户端,一律不输出。
+ * 只说界面这一端,不说引擎在哪(Codex 评审:网页 / 手机也能连自己的 Unit,安卓还有本机引擎,别一律说成「云端模式」)。
  *
  * 每条都要有出处(文档页或代码里的平台判断),拿不准的不写。界面入口照文档原文,没有英文原文的只写中文。
  */
 export type ClientKind = 'desktop' | 'web' | 'mobile';
 
+/** 与 routes/runs.ts CLIENT_TAG_RE 同一形态(只收三端)。 */
+const CLIENT_KIND_RE = /^(desktop|web|mobile)\/[A-Za-z0-9._-]{1,32}$/;
+
 export function clientKindOf(tag: string | undefined, remote: unknown): ClientKind | undefined {
-  const m = /^(desktop|web|mobile)\//.exec(tag || '');
-  if (!m) return undefined;
-  if (m[1] === 'desktop' && remote) return undefined;
+  const m = CLIENT_KIND_RE.exec(tag || '');
+  if (!m || remote) return undefined;
   return m[1] as ClientKind;
 }
 
@@ -50,9 +54,9 @@ export const CLIENT_FEATURES: readonly ClientFeature[] = [
     source: 'docs/reference/web-and-mobile.md:74',
   },
   {
-    name: 'letting Tangu operate the phone: open apps, navigate, set alarms, draft messages (允许 Tangu 操作这台手机; off by default, turned on in 设置 → 高级 → 实验功能)',
+    name: 'letting Tangu operate the phone: open apps, navigate, set alarms, draft messages (允许 Tangu 操作这台手机; off by default, turned on in 设置 → 高级 → 实验功能; works only in conversations started on that phone)',
     on: { mobile: true },
-    source: 'docs/reference/web-and-mobile.md:49、:75(仅 Android)',
+    source: 'docs/reference/web-and-mobile.md:49、:63、:75(仅 Android;只在手机上发起的对话里)',
   },
 ];
 
@@ -67,6 +71,12 @@ const WHERE: Record<ClientKind, string> = { desktop: 'desktop app', web: 'Web', 
 /** 移动端的界面位置(docs/reference/web-and-mobile.md:23-35):入口和桌面不一样的几处。 */
 const MOBILE_LAYOUT = 'On the phone the layout differs from the desktop: the top bar has the side-panel toggles, the tab button and the ⋯ menu (tap the avatar there for the account menu); the Space switcher, the account card and Settings are at the bottom of the left panel.';
 
+/** whats_new 的结果不带整节「This client」(占预算),非桌面时只带这一句。 */
+export function clientNoteForReleases(kind: ClientKind | undefined): string {
+  if (!kind || kind === 'desktop') return '';
+  return `This conversation is on ${CLIENT_NAME[kind]}. Release notes mostly describe the desktop app: before giving directions, check that the item applies to this client (forsion_guide's "This client" section lists what is missing here). If it is desktop-only, say so plainly instead of giving desktop steps.`;
+}
+
 /** forsion_guide 的「This client」一节;认不出客户端时返回空串(不输出)。 */
 export function clientSection(kind: ClientKind | undefined): string {
   if (!kind) return '';
@@ -78,11 +88,11 @@ export function clientSection(kind: ClientKind | undefined): string {
     const elsewhere = (Object.keys(f.on) as ClientKind[]).filter((k) => k !== kind && f.on[k]);
     if (!here) missing.push(`${f.name}: only in the ${elsewhere.map((k) => WHERE[k]).join(' / ')}`);
     else if (here === 'partial') partial.push(f.name);
-    else if (elsewhere.length === 0 && kind !== 'desktop') own.push(f.name);
+    else if (elsewhere.length === 0) own.push(f.name);
   }
   const lines = [
     '## This client',
-    `- The user is talking to you from ${CLIENT_NAME[kind]}.${kind === 'desktop' ? '' : ' It runs in cloud mode: chat, agents, memory and the cloud note vault work here; anything that touches the user\'s computer is only in the desktop app.'}`,
+    `- The user is talking to you from ${CLIENT_NAME[kind]}.`,
     ...(missing.length ? [`- Not on this client: ${missing.join('; ')}.`] : []),
     ...(partial.length ? [`- Only partly on this client: ${partial.join('; ')}.`] : []),
     ...(own.length ? [`- Only on this client: ${own.join('; ')}.`] : []),

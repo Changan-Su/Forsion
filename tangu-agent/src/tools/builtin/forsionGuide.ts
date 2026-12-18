@@ -8,9 +8,10 @@
  * 每次返回控制在工具结果落盘阈值(outputPersist.toolOutputTokenBudget)的 85% 以内,再过一道 formatToolOutput 兜底。
  */
 import type { ToolProvider } from '../toolRegistry.js';
-import { forsionGuide, GUIDE_TOPICS, type StaticGuideTopic } from '../../knowledge/forsionProducts.js';
+import { forsionGuide, GUIDE_TOPICS, STATIC_GUIDE_TOPICS, type StaticGuideTopic } from '../../knowledge/forsionProducts.js';
 import { whatsNew } from '../../knowledge/forsionReleases.js';
-import { clientKindOf } from '../../knowledge/forsionClients.js';
+import { clientKindOf, clientNoteForReleases } from '../../knowledge/forsionClients.js';
+import { effectiveRemote } from '../../services/remoteOrigin.js';
 import { isHostSandboxRestricted } from '../../sandbox/hostSandboxPolicy.js';
 import { formatToolOutput, toolOutputTokenBudget } from '../outputPersist.js';
 
@@ -45,7 +46,7 @@ export const forsionGuideProvider: ToolProvider = {
                 enum: [...GUIDE_TOPICS],
                 description: "Only this part (default: everything except whats_new). git = Forsion Git; penzor_cloud = Penzor Cloud (蓬洲云) and sync; store; creations = Creations and Forsion Connect; account = account, membership, quota, points; other = Clip, Unit, Notes, Muse, docs; whats_new = search What's new (release notes), with query / version / lang.",
               },
-              query: { type: 'string', description: 'whats_new only: one short keyword, e.g. a feature or product name. Matched case-insensitively against every release section, in Chinese and English, on this computer only.' },
+              query: { type: 'string', description: 'whats_new only: one short keyword, e.g. a feature or product name. Matched case-insensitively against every release section, in Chinese and English, by the engine itself; it is never sent to forsion.net.' },
               version: { type: 'string', description: 'whats_new only: one release, e.g. "2.14.3". With query, searches only that release.' },
               lang: { type: 'string', enum: ['zh', 'en'], description: "whats_new only: language of the returned text, matching the conversation (default zh). Falls back to the other language when a release has none." },
             },
@@ -54,11 +55,16 @@ export const forsionGuideProvider: ToolProvider = {
       },
       execute: async (args, ctx) => {
         const sandboxed = isHostSandboxRestricted(ctx);
+        // 远程来源一律当认不出(steer 中途染色的也算,所以用 effectiveRemote 而不是 ctx.remote)
+        const client = clientKindOf(ctx.client, effectiveRemote(ctx));
         if (args?.topic === 'whats_new') {
-          const text = await whatsNew({ query: shortStr(args.query, 80), version: shortStr(args.version, 32), lang: args.lang === 'en' ? 'en' : 'zh' }, { sandboxed, budget: whatsNewBudget(ctx), signal: ctx.signal });
+          const text = await whatsNew(
+            { query: shortStr(args.query, 80), version: shortStr(args.version, 40), lang: args.lang === 'en' ? 'en' : 'zh' },
+            { sandboxed, budget: whatsNewBudget(ctx), signal: ctx.signal, clientNote: clientNoteForReleases(client) },
+          );
           return formatToolOutput(ctx, 'forsion_guide', text);
         }
-        const t = typeof args?.topic === 'string' && (GUIDE_TOPICS as readonly string[]).includes(args.topic) ? (args.topic as StaticGuideTopic) : undefined;
+        const t = typeof args?.topic === 'string' && (STATIC_GUIDE_TOPICS as readonly string[]).includes(args.topic) ? (args.topic as StaticGuideTopic) : undefined;
         // 动态 import:registry 静态 import 了本文件,这里只在执行时才要它
         const { toolAvailable } = await import('../registry.js');
         const has = (name: string): boolean => { try { return toolAvailable(name, ctx); } catch { return false; } };
@@ -71,7 +77,7 @@ export const forsionGuideProvider: ToolProvider = {
           webFetch: has('web_fetch'), // 宿主沙箱里没有:那时只给文档链接
           readToolOutput: has('read_tool_output'),
           whatsNew: !sandboxed,
-          client: clientKindOf(ctx.client, ctx.remote),
+          client,
         }, t);
       },
     },
