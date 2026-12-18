@@ -34,6 +34,9 @@ const tool = (name: string, capabilities: Record<string, unknown>) => ({
   execute: () => 'ok',
 });
 const risky = (args: any) => (args?.risky ? 'Sends a message to someone' : null);
+/** Second-argument check: asks only inside the owner's own pre-authorized task (what a voice plugin needs). */
+const seenCalls: any[] = [];
+const scoped = (args: any, info: any) => { seenCalls.push(info); return info?.preauthorized && args?.risky ? 'Only in my task' : null; };
 registerToolProvider({
   id: 'plugin:demo', origin: 'plugin',
   tools: () => [
@@ -42,11 +45,12 @@ registerToolProvider({
     tool('demo_throws', { approval: 'command', confirmRequired: () => { throw new Error('boom'); } }),
     tool('demo_weird', { approval: 'command', confirmRequired: () => 42 }),
     tool('demo_edit', { approval: 'edit' }),
+    tool('demo_scoped', { approval: 'command', confirmRequired: scoped }),
   ] as any,
 });
 registerToolProvider({ id: 'plugin:other', origin: 'plugin', tools: () => [tool('other_click', { approval: 'command' })] as any });
 
-const OWNED = ['demo_click', 'demo_always', 'demo_throws', 'demo_weird', 'demo_edit'];
+const OWNED = ['demo_click', 'demo_always', 'demo_throws', 'demo_weird', 'demo_edit', 'demo_scoped'];
 const call = (name: string, args: unknown = {}, id = 'c1'): ToolCall =>
   ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }) as ToolCall;
 const ctx = (over: Partial<GateCtx> = {}): GateCtx =>
@@ -318,6 +322,40 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
     expect(card.reason).toMatchObject({ kind: 'confirm', detail: 'This action needs your confirmation.' });
     resolveApproval(card.approvalId, { action: 'reject' }, 'r-doubt');
     await p;
+  });
+
+  it('confirmRequired gets a frozen call context: runId, sessionId, and whether pre-authorization is in effect', async () => {
+    recordPreauthConsent('u1', 'demo');
+    register('r-scope');
+    seenCalls.length = 0;
+    const { card, p } = await asks('r-scope', call('demo_scoped', { risky: true }), ctx());
+    expect(seenCalls.at(-1)).toEqual({ runId: 'r-scope', sessionId: 's1', preauthorized: true });
+    expect(Object.isFrozen(seenCalls.at(-1))).toBe(true);
+    expect(card.reason).toEqual({ kind: 'confirm', mode: 'auto-edit', detail: 'Only in my task' });
+    expect(card.pluginOnly).toBe(true);
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-scope');
+    await p;
+    clearRunPreauth('r-scope');
+    // Same tool in another conversation (no pre-authorization): the check sees that and does not ask;
+    // full-auto and unattended runs are therefore not held up by the plugin's task.
+    seenCalls.length = 0;
+    await expect(gateToolCall('r-elsewhere', call('demo_scoped', { risky: true }), ctx({ sessionId: 's9', approvalMode: 'full-auto', pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
+    expect(seenCalls.at(-1)).toEqual({ runId: 'r-elsewhere', sessionId: 's9', preauthorized: false });
+    await expect(gateToolCall('r-cron', call('demo_scoped', { risky: true }), ctx({ approvalMode: 'full-auto', unattended: true, pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
+    expect(seenCalls.at(-1)).toMatchObject({ runId: 'r-cron', preauthorized: false });
+  });
+
+  it('pre-authorization not yet consented: the call context says preauthorized false', async () => {
+    register('r-noconsent');
+    seenCalls.length = 0;
+    const { card, p } = await asks('r-noconsent', call('demo_scoped', { risky: true }), ctx());
+    expect(seenCalls[0]).toEqual({ runId: 'r-noconsent', sessionId: 's1', preauthorized: false });
+    expect(card.reason).toMatchObject({ kind: 'consent' }); // not must-confirm → the one consent card
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-noconsent');
+    await tick(); await tick();
+    for (const c of requests('r-noconsent').slice(1)) resolveApproval(c.approvalId, { action: 'reject' }, 'r-noconsent');
+    await p;
+    clearRunPreauth('r-noconsent');
   });
 
   it('unattended and remote runs reject a must-confirm call', async () => {

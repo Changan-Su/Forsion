@@ -132,12 +132,26 @@ export interface ToolCapabilities {
    *  ignored for third-party plugins. Return a non-empty string to skip the approval card and send that string back
    *  to the model as the error result (e.g. "nothing to submit"); throwing or returning a non-string → the card shows as usual. */
   preflight?: (args: any) => string | null | undefined;
-  /** Per-call "a person must confirm this" (sync, receives this call's parsed args). Any plugin may declare it; it only adds asks.
+  /** Per-call "a person must confirm this" (sync, receives this call's parsed args and a read-only call context).
+   *  Any plugin may declare it; it only adds asks.
    *  Non-empty string = must ask (the string is the reason shown on the card); null / undefined / '' = no.
    *  Throwing, returning anything else, or unparseable args = must ask. Beats task pre-authorization, session "always allow",
    *  custom / hook allow rules and full-auto; unattended / remote runs reject the call; "always allow" on it counts once.
-   *  The approved call runs with `ctx.userConfirmedCall === true`, so re-check the target before acting. Older engines ignore it. */
-  confirmRequired?: (args: any) => string | null | undefined;
+   *  The approved call runs with `ctx.userConfirmedCall === true`, so re-check the target before acting. Older engines ignore it.
+   *  Use `call` to scope the check, e.g. ask only in your own pre-authorized task: `call.preauthorized ? 'Sends a message' : null`.
+   *  Checks written as `(args) => …` keep working; engines before this field was added pass no second argument. */
+  confirmRequired?: (args: any, call: ConfirmCallContext) => string | null | undefined;
+}
+
+/** Second argument of `capabilities.confirmRequired` (frozen snapshot, taken when the call is checked). */
+export interface ConfirmCallContext {
+  /** The run this call belongs to. */
+  readonly runId: string;
+  /** The conversation (session) of that run; '' when unknown. */
+  readonly sessionId: string;
+  /** True when this run was started by the plugin that owns this tool with `preauthorizeOwnTools`, the person has
+   *  consented, and the run is not remote: your own task pre-authorization is in effect right now. */
+  readonly preauthorized: boolean;
 }
 
 export interface ToolDef {

@@ -8,7 +8,7 @@
  */
 import { multiAccountToolAllowed } from './multiAccountTools.js';
 import { standInOf, standInToolDenied } from '../services/accessDomain.js';
-import type { ToolImpl, ToolContext } from './toolTypes.js';
+import type { ConfirmCallContext, ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { presetOf } from '../core/presetTable.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
@@ -591,8 +591,8 @@ export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfi
  * Per-call "must confirm" checks (capabilities.confirmRequired). Unlike approvalPreview / preflight this is not
  * official-only: it can only add asks. Same traversal as declaredApproval: every same-name declaration counts.
  */
-export function declaredConfirmChecks(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<(args: any) => unknown> {
-  const found: Array<(args: any) => unknown> = [];
+export function declaredConfirmChecks(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<(args: any, call: ConfirmCallContext) => unknown> {
+  const found: Array<(args: any, call: ConfirmCallContext) => unknown> = [];
   for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
       if (t.name === name && t.capabilities && 'confirmRequired' in t.capabilities && t.capabilities.confirmRequired !== undefined) {

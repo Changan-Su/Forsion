@@ -364,13 +364,25 @@ export interface ToolCapabilities {
    *  返回非空字符串 = 参数不对,不弹审批卡,这句作为错误结果回给模型(没以 `Error:` 开头宿主补上);
    *  返回 null / undefined / 空串 = 通过;抛错或返回非字符串 = 当作通过(照常弹卡)。只在要弹卡的调用上跑。 */
   preflight?: (args: any) => string | null | undefined;
-  /** Per-call "a person must confirm this" (sync, receives this call's parsed arguments).
+  /** Per-call "a person must confirm this" (sync, receives this call's parsed arguments and a read-only call context).
    *  Non-empty string = must ask; the string is the reason shown on the card. null / undefined / '' = no.
    *  Throwing, returning anything else, or unparseable arguments = must ask (when unsure, ask).
    *  Overrides plugin pre-authorization, session "always allow", custom allow rules, hook allow and full-auto;
    *  unattended / deferred / remote-tainted runs reject the call. `approve_always` counts once.
-   *  The approved call runs with `userConfirmedCall: true`, so the tool can re-check its target before acting. */
-  confirmRequired?: (args: any) => string | null | undefined;
+   *  The approved call runs with `userConfirmedCall: true`, so the tool can re-check its target before acting.
+   *  Checks that take only `args` keep working; the second argument is extra. */
+  confirmRequired?: (args: any, call: ConfirmCallContext) => string | null | undefined;
+}
+
+/** Second argument of capabilities.confirmRequired (frozen; a snapshot taken when the gate evaluates the call). */
+export interface ConfirmCallContext {
+  /** The run this call belongs to (a sub-agent's call reports the run it is gated under). */
+  readonly runId: string;
+  /** The conversation (session) of that run; empty string when the gate has none. */
+  readonly sessionId: string;
+  /** True when this run was started by the plugin that owns this tool with `preauthorizeOwnTools`, consent is
+   *  granted, and the run is not remote: i.e. the plugin's own task pre-authorization is in effect right now. */
+  readonly preauthorized: boolean;
 }
 
 export interface ToolImpl {

@@ -31,6 +31,7 @@ import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
+import type { ConfirmCallContext } from '../tools/toolTypes.js';
 import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredConfirmChecks, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
 import { consentPreview, ownsTool, recordPreauthConsent, runConsent, runPreauth, type RunPreauth } from './pluginRunPreauth.js';
 import { invalidArgsMessage, parseArgsForPreflight } from './approvalArgs.js';
@@ -1382,7 +1383,9 @@ export async function gateToolCall(
   }
   // Per-call "a person must confirm" (capabilities.confirmRequired): same strength as 'always' for this call —
   // nothing below (full-auto, always-allow, custom / hook allow, plugin pre-authorization) approves it.
-  const confirmDetail = confirmRequiredDetail(name, call, ctx.profile);
+  const confirmDetail = confirmRequiredDetail(name, call, ctx.profile, () => ({
+    runId, sessionId: ctx.sessionId || '', preauthorized: pluginPreauthInEffect(runId, name, remote),
+  }));
   const mustAsk = confirmDetail !== null;
   if (mustAsk && (ctx.unattended || ctx.approvalDeferral)) {
     return { action: 'reject', rejectReason: 'This action needs the user to confirm it, so it cannot run unattended.' };
@@ -1606,14 +1609,17 @@ export async function gateToolCall(
 const CONFIRM_FALLBACK = 'This action needs your confirmation.';
 /** capabilities.confirmRequired verdict for this call: null = no confirmation needed; otherwise the sanitized reason.
  *  Any doubt (unparseable arguments, a throw, an unexpected return value) means "must confirm". */
-function confirmRequiredDetail(name: string, call: ToolCall, profile?: AppProfile): string | null {
+function confirmRequiredDetail(name: string, call: ToolCall, profile: AppProfile | undefined, callContext: () => ConfirmCallContext): string | null {
   const checks = declaredConfirmChecks(name, profile, profileOrUndefined());
   if (!checks.length) return null;
   const args = parseArgsForPreflight(call.function.arguments);
   if (!args) return CONFIRM_FALLBACK;
+  // Read-only snapshot, computed only when some tool declares a check (no prompts, no writes).
+  let info: ConfirmCallContext;
+  try { info = Object.freeze({ ...callContext() }); } catch { return CONFIRM_FALLBACK; }
   for (const check of checks) {
     let v: unknown;
-    try { v = check(args); } catch { return CONFIRM_FALLBACK; }
+    try { v = check(args, info); } catch { return CONFIRM_FALLBACK; }
     if (v === null || v === undefined || v === '') continue;
     if (typeof v !== 'string' || !v.trim()) return CONFIRM_FALLBACK;
     return previewText(v).slice(0, 300) || CONFIRM_FALLBACK;
