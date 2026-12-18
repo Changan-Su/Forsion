@@ -1,8 +1,10 @@
 /** 更新操作按钮(按 updater 阶段渲染)。About tab 与更新标签页共用,避免两处分叉。 */
+import { useEffect, useState } from 'react'
 import { Loader2, Download, RefreshCw, Check } from 'lucide-react'
 import { useCorePluginUpdates } from './CorePluginUpdates'
 import { useI18n } from '../i18n'
 import type { UpdaterStatusInfo } from '../types'
+import { newerOfferFor } from './updateSkip'
 import './whatsNew.css'
 
 /** 更新服务回来的稳定错误代码 → 文案键;其余是原文,照样显示。 */
@@ -39,7 +41,10 @@ export function UpdateActions({ upd, showVersion, busy }: { upd: UpdaterStatusIn
       return <button className="btn ghost sm" disabled><Loader2 size={12} className="spin" /> {t('about.update.downloading', { percent: upd.percent ?? 0 })}</button>
     case 'downloaded':
       if (upd.preparing) return <button className="btn ghost sm" disabled><Loader2 size={12} className="spin" /> {t('about.update.preparing')}</button>
-      return <button className="btn primary sm" onClick={() => window.tangu?.installUpdate?.()}><RefreshCw size={12} /> {t('about.update.install')}</button>
+      return <>
+        <NewerOffer upd={upd} />
+        <button className="btn primary sm" onClick={() => window.tangu?.installUpdate?.()}><RefreshCw size={12} /> {t('about.update.install')}</button>
+      </>
     case 'not-available':
       return <button className="btn ghost sm" onClick={check}><Check size={12} /> {t(core.items.some((item) => item.phase !== 'current') ? 'about.update.check' : 'about.update.upToDate')}</button>
     case 'unsupported':
@@ -47,6 +52,36 @@ export function UpdateActions({ upd, showVersion, busy }: { upd: UpdaterStatusIn
     default:
       return <button className="btn ghost sm" onClick={check}><RefreshCw size={12} /> {t('about.update.check')}</button>
   }
+}
+
+/**
+ * 已下好、等重启时又出了更新的一版、主进程不自动换(newerManual:首选官网 / mac 手动装 / 卡片上换过源 / GitHub 上没这台的包):
+ * 「重启并安装」旁边一行提示 + 次级按钮「改下最新版」。用户点了主进程才作废手上那份、改下这一版(能应用内装就直接开始下)。
+ * 关于页、更新日志、What's new 底栏都经 UpdateActions 用这一份。跳过了这一版 / 读不出跳过记录 / 老主进程没有这条 IPC → 不显示。
+ */
+function NewerOffer({ upd }: { upd: UpdaterStatusInfo }) {
+  const { t } = useI18n()
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const version = newerOfferFor(upd)
+  useEffect(() => { setFailed(false) }, [version])
+  if (!version || !window.tangu?.getNewerUpdate) return null
+  const get = async (): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      if (!(await window.tangu!.getNewerUpdate!(version))?.ok) setFailed(true)
+    } catch { setFailed(true) } finally { setBusy(false) }
+  }
+  return (
+    <span className="upd-newer">
+      <span className="upd-src" role={failed ? 'alert' : undefined}>{failed ? t('about.update.getLatestFailed') : t('about.update.newerOut', { version })}</span>
+      <button className="btn ghost sm" disabled={busy} onClick={() => void get()}>
+        {busy ? <Loader2 size={12} className="spin" /> : <Download size={12} />} {t('about.update.getLatest')}
+      </button>
+    </span>
+  )
 }
 
 export const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`
