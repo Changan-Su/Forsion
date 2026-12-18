@@ -623,6 +623,26 @@ export function createStore(home) {
     check(!uid || id(uid), 'identity');
     return { key, uid, root, candidate };
   }
+  // Agent folders the feed must account for: a registered agent (config.toml)
+  // or any folder that still holds Luoshu data. Work folders and leftovers
+  // with neither hold nothing of ours, so they are not unreadable files and
+  // must not mark the catalogue incomplete. Anything uncertain stays listed,
+  // so actor() reports it instead of it silently reading as empty.
+  async function agentKeys() {
+    const agents = await dir(home, ['agents']);
+    if (!agents) return [];
+    const keys = [];
+    for (const e of await fs.readdir(agents, { withFileTypes: true })) {
+      if (!e.isDirectory() || !slug(e.name)) continue;
+      const base = join(agents, e.name);
+      let keep = true;
+      try {
+        keep = !!(await stat(join(base, 'config.toml'))) || !!(await stat(join(base, 'plugins', plugin)));
+      } catch {}
+      if (keep) keys.push('agent:' + e.name);
+    }
+    return keys;
+  }
   async function catalogue() {
     if (cache) return cache;
     const uninitialized = [],
@@ -634,12 +654,7 @@ export function createStore(home) {
     const used = new Set(),
       removed = [],
       requests = new Set();
-    const agents = await dir(home, ['agents']);
-    const names = agents
-      ? (await fs.readdir(agents, { withFileTypes: true }))
-          .filter((e) => e.isDirectory() && slug(e.name))
-          .map((e) => 'agent:' + e.name)
-      : [];
+    const names = await agentKeys();
     for (const key of [human, ...names]) {
       try {
         const a = await actor(key, false);
@@ -1470,9 +1485,7 @@ export function createStore(home) {
       // Registry removal and restore do not change the plugin generation.
       // Recheck the identities without rescanning any post bodies on a hit.
       if (cache) {
-        const agents = await dir(home, ['agents']);
-        const names = agents ? (await fs.readdir(agents, { withFileTypes: true }))
-          .filter((e) => e.isDirectory() && slug(e.name)).map((e) => 'agent:' + e.name) : [];
+        const names = await agentKeys();
         const current = [];
         for (const key of [human, ...names]) {
           try {
