@@ -102,7 +102,6 @@
 .rb-expanded .rb-pins { align-items: stretch; }
 .rb-sep { flex-shrink: 0; align-self: center; width: 16px; height: 1px; background: var(--overlay-medium, rgba(28, 28, 28, 0.09)); }
 .rb-expanded .rb-sep { align-self: stretch; width: auto; margin: 0 8px; }
-.rb-dragging .rb-sep { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
 /* 拖动中让位预览把线下的格子挪进置顶那一段(或反过来):滑动框临时不裁切;窗外占位是空的,不会露出别的图标 */
 .rb-strip.rb-strip-open { overflow: visible; }
 .rb-expanded .rb-strip-in { align-items: stretch; }
@@ -196,7 +195,7 @@ html.rb-pointer-dragging, html.rb-pointer-dragging * { cursor: grabbing !importa
 .rb-pointer-shield { position: fixed; inset: 0; z-index: 2147483646; -webkit-app-region: no-drag; }
 /* 落点提示 = 让位动画本身(手机桌面那套排斥占位):图标整槽平移让出空位,ghost 滑进去,松手即落。
  * transition 只在 .rb-dragging 期间挂 —— 松手那一帧 DOM 顺序变了、transform 归零,带着过渡会从错位飞回来。 */
-.rb-dragging .rb-slot { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
+.rb-dragging :is(.rb-slot, .rb-sep) { transition: transform 0.19s cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--duration-fast, 0.15s) var(--ease-out, ease); }
 @media (prefers-reduced-motion: reduce) { .rb-dragging :is(.rb-slot, .rb-sep) { transition: none; } }
 /* 被拖项不在本条上(从收纳夹/「…」浮层拖回来)→ 没得让位,画插入线标落点。 */
 .rb-slot::before {
