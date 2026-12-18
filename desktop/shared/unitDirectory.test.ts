@@ -112,6 +112,29 @@ describe('parseUnitDirectory', () => {
   })
 })
 
+describe('revision 4: public rows name and place', () => {
+  it('public rows: name { zh, en } read in both languages, place kept; a string name is accepted too', () => {
+    const d = parseUnitDirectory(v1([
+      pubRow({ name: label('公共甲', 'Public A'), place: label('上海', 'Shanghai'), roleLabel: label('访客', 'Visitor') }),
+      pubRow({ id: 'pub-ffff-0001', name: 'Plain', place: null }),
+      pubRow({ id: 'pub-ffff-0002', name: { zh: '', en: '' } }),
+    ]))!
+    expect(d.rows.map((r) => r.id)).toEqual([PUB, 'pub-ffff-0001'])
+    expect(d.rows[0]).toMatchObject({ name: '公共甲', names: label('公共甲', 'Public A'), place: label('上海', 'Shanghai'), roleLabel: label('访客', 'Visitor') })
+    expect(d.rows[1]).toMatchObject({ name: 'Plain' })
+    expect(d.rows[1].place).toBeUndefined()
+  })
+  it('device and organization rows: an object name drops the row; a stray place is ignored', () => {
+    const d = parseUnitDirectory(v1([devRow({ name: label('电脑', 'Laptop') }), orgRow({ place: label('上海', 'Shanghai') })]))!
+    expect(d.rows.map((r) => r.id)).toEqual([ORG])
+    expect(d.rows[0].place).toBeUndefined()
+  })
+  it('the per-account cache keeps both languages of a public name', () => {
+    const d = parseUnitDirectory(v1([pubRow({ name: label('公共甲', 'Public A') })]))!
+    expect(parseUnitDirectory(JSON.parse(JSON.stringify({ v: 1, home: null, sources: d.sources, rows: d.rows })))!.rows[0].names).toEqual(label('公共甲', 'Public A'))
+  })
+})
+
 describe('directoryFromLegacy', () => {
   const units = [{ id: DEV, name: 'Laptop', platform: 'darwin', icon: null, online: false, sleeping: true, lanUrl: 'http://10.0.0.2:4000' }]
   const shared = [{ id: ORG, name: 'Team Unit', platform: 'linux', icon: null, online: true,

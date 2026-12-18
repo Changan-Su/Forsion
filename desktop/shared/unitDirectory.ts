@@ -98,7 +98,14 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
   const id = r.id
   if (typeof id !== 'string') return null
   if (!UNIT_ID_RE.test(id) && (kind === 'device' || !ENTRY_ROW_ID_RE.test(id))) return null
-  const name = text(r.name, 200)
+  // Public rows name themselves in both languages ({ zh, en }); a plain string is accepted there too.
+  // Device and organization rows carry a string; an object there drops the row.
+  let name: string | undefined
+  let names: UnitSharedLabel | null = null
+  if (kind === 'public-island' && obj(r.name)) {
+    names = label(r.name, 200)
+    name = names ? (names.zh || names.en) : undefined
+  } else name = text(r.name, 200)
   if (!name) return null
   let blocked: DirectoryBlocked | undefined
   if (r.blocked !== undefined && r.blocked !== null) {
@@ -120,8 +127,9 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
   }
   const access = kind === 'org-island' ? (r.access === 'write' || r.access === 'read' ? r.access : null) : 'write'
   const device = owner ? parseDevice(r.device) : undefined
-  const place = label(r.place, 60)
-  const names = label(r.names, 200)
+  // place: public rows only ({ zh, en } or null)
+  const place = kind === 'public-island' ? label(r.place, 60) : null
+  if (!names) names = label(r.names, 200) // the client's own cache keeps both languages here
   return {
     id, kind, name,
     icon: typeof r.icon === 'string' && r.icon ? r.icon.slice(0, 8) : null,

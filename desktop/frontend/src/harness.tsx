@@ -1105,12 +1105,12 @@ if (new URLSearchParams(location.search).has('dock')) {
         const g = { id: 'org-h1', title: { zh: '示例组织', en: 'Example org' } }
         const role = { zh: '成员', en: 'Member' }
         const pubRows = [
-          { id: 'd-pub-00003', kind: 'public-island', name: '公共示例', icon: null, platform: 'linux', group: null, role: 'visitor', roleLabel: null, access: 'write', status: 'asleep',
+          { id: 'd-pub-00003', kind: 'public-island', name: { zh: '公共示例', en: 'Public sample' }, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'asleep',
             enter: [{ via: 'entry', url: 'https://pub.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
-          { id: 'd-own-00004', kind: 'public-island', name: '我开的公共 Unit', icon: null, platform: 'linux', group: null, role: 'owner', roleLabel: null, access: 'write', status: 'online',
-            enter: [{ via: 'device' }, { via: 'entry', url: 'https://own.example.com/web/' }], device: { kind: 'server', lanUrl: null } },
-          { id: 'entry:site', kind: 'public-island', name: '名册入口', icon: null, platform: null, group: null, role: 'visitor', roleLabel: null, access: 'write', status: 'unknown',
-            enter: [{ via: 'entry', url: 'https://site.example.com/web/' }] },
+          { id: 'd-own-00004', kind: 'public-island', name: { zh: '我开的公共 Unit', en: 'My public Unit' }, icon: null, platform: null, group: null, role: 'owner', roleLabel: null, access: 'write', status: 'online',
+            enter: [{ via: 'device' }, { via: 'entry', url: 'https://own.example.com/web/' }], device: { kind: 'server', lanUrl: null }, place: { zh: '北京', en: 'Beijing' } },
+          { id: 'entry:site', kind: 'public-island', name: { zh: '名册入口', en: 'Listed entry' }, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'unknown',
+            enter: [{ via: 'entry', url: 'https://site.example.com/web/' }], place: null },
         ]
         if (dirQ !== 'gone') w.tangu!.unitsDirectory = async () => {
           dw.__dirCalls++
@@ -1183,8 +1183,8 @@ if (new URLSearchParams(location.search).has('dock')) {
                 { id: 'd-frz-00002', kind: 'org-island', name: '冻结那台', group: g, role: 'member', roleLabel: role, access: null, status: 'unknown',
                   enter: [{ via: 'space', plugin: 'forsion-business' }], blocked: 'frozen' },
                 ...(stale ? [] : [
-                  { id: 'd-app-00005', kind: 'public-island', name: '本站', role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://app.example.com/web/' }], place: { zh: '主站', en: 'Main' } },
-                  { id: 'd-pub-00003', kind: 'public-island', name: '公共示例', role: 'visitor', status: 'asleep', enter: [{ via: 'entry', url: 'https://other.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
+                  { id: 'd-app-00005', kind: 'public-island', name: { zh: '本站', en: 'This site' }, role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://app.example.com/web/' }], place: { zh: '主站', en: 'Main' } },
+                  { id: 'd-pub-00003', kind: 'public-island', name: { zh: '公共示例', en: 'Public sample' }, role: 'visitor', status: 'asleep', enter: [{ via: 'entry', url: 'https://other.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
                 ]),
               ] } }
           }
