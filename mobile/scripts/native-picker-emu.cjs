@@ -1,6 +1,7 @@
 /** Real Android acceptance: isolated preview APK, Compose accessibility tree + Web state.
  * Build/install instructions: README.md. Requires one connected emulator/device and Node 22+.
  * OUT=/absolute/output node scripts/native-picker-emu.cjs
+ * ONLY=retired runs just the retired / unnamed hosted-route section; STEP_MS raises the per-command timeout on a slow host.
  */
 const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
@@ -9,13 +10,14 @@ const os = require('node:os')
 const assert = require('node:assert/strict')
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), 'Library/Android/sdk')
 const pkg = 'com.forsion.tangu.nativepreview'
+const stepMs = Number(process.env.STEP_MS) || 20000
 const out = path.resolve(process.env.OUT || 'artifacts/native-picker')
 fs.mkdirSync(out, { recursive: true })
-const adb = (...args) => execFileSync(path.join(sdk, 'platform-tools/adb'), args, { encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024 })
+const adb = (...args) => execFileSync(path.join(sdk, 'platform-tools/adb'), args, { encoding: 'utf8', timeout: stepMs, maxBuffer: 16 * 1024 * 1024 })
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 function evaluate(expression) {
   const value = execFileSync(process.execPath, [path.join(__dirname, 'live-island-emu.cjs'), 'eval', expression], {
-    env: { ...process.env, PKG: pkg }, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, PKG: pkg }, encoding: 'utf8', timeout: stepMs,
   }).trim()
   return value === 'undefined' ? undefined : JSON.parse(value)
 }
@@ -43,8 +45,9 @@ async function openPicker() {
   check('Compose sheet owns the picker (no Web menu)', () => assert.equal(evaluate('!!document.querySelector(".cm-advanced-reveal")'), false))
 }
 async function reload(query = '') {
-  evaluate(`setTimeout(() => { location.href = '/native-preview.html${query}' }, 30); true`)
-  for (let i = 0; i < 25; i++) {
+  // The page navigates 30ms after this eval; on a slow host its reply can be lost. The poll below decides.
+  try { evaluate(`setTimeout(() => { location.href = '/native-preview.html${query}' }, 30); true`) } catch {}
+  for (let i = 0; i < 60; i++) {
     await pause(300)
     try { if (evaluate('!!window.__nativePreview && !!document.querySelector(".model-pill-btn")')) return } catch {}
   }
@@ -53,18 +56,23 @@ async function reload(query = '') {
 // Retired / unnamed hosted routes (`?retired`): the sheet never shows a `pr-` hash, the advanced row reads the retired label.
 const PR_HASH = /pr-[a-f0-9]{32,}/i
 const shownText = () => nodes().flatMap(n => [n.text, n['content-desc']]).filter(Boolean)
+async function waitText(test, tries = 20) {
+  for (let i = 0; i < tries; i++) { const text = shownText(); if (test(text)) return text; await pause(500) }
+  return shownText()
+}
 async function retiredSection() {
   await reload('?retired')
   await openPicker()
+  const sheet = await waitText(text => text.includes('完成'))
   check('Retired: model sheet shows no hosted route id', () => {
-    const text = shownText()
+    const text = sheet
     assert.ok(text.some(s => s.startsWith('未命名模型')), 'unnamed hosted model is listed by name')
     assert.equal(text.filter(s => PR_HASH.test(s)).length, 0, text.join(' | '))
   })
   tap(n => (n.text || '').startsWith('高级'))
-  await pause(400)
+  const advanced = await waitText(text => text.includes('默认辅助模型'))
   check('Retired: advanced row reads the retired label for the background slot', () => {
-    const text = shownText()
+    const text = advanced
     assert.ok(text.includes('已下架的模型'), text.join(' | '))
     assert.equal(text.filter(s => PR_HASH.test(s)).length, 0, text.join(' | '))
   })
@@ -74,6 +82,11 @@ async function retiredSection() {
 }
 ;(async () => {
   assert.ok(adb('shell', 'pidof', pkg).trim(), 'Launch the preview APK first')
+  if (process.env.ONLY === 'retired') {
+    await retiredSection()
+    fs.writeFileSync(path.join(out, 'acceptance.json'), JSON.stringify({ package: pkg, checks, completedAt: new Date().toISOString() }, null, 2))
+    return
+  }
   await reload()
   screenshot('01-chat-light')
   await openPicker()
