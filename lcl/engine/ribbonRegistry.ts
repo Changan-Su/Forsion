@@ -427,4 +427,6 @@ export interface RibbonActions {
   notify?: (text: string, action?: { label: string; run(): void }) => (() => void) | void
 }
 export const ribbonActions: RibbonActions = {}
+/** 宿主是否给了增改入口(editable: false = 只读条,如委托管理员)。对象菜单里改 Ribbon 的项(置顶…)也看它。 */
+export const isRibbonEditable = (): boolean => ribbonActions.editable !== false
 export const setRibbonActions = (a: RibbonActions): void => { Object.assign(ribbonActions, a) }

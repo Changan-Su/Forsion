@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 const { deleteUserSpace } = vi.hoisted(() => ({ deleteUserSpace: vi.fn(async (_id: string) => true) }))
 vi.mock('../userSpaces', () => ({ isUserSpace: (id: string) => id.startsWith('u-'), deleteUserSpace }))
 
-import { buildObjectMenu, executeAction, openObject, setObjectHost, useSpaceStore, type ObjectCaps, type SpaceDefinition } from '@lcl/engine'
+import { buildObjectMenu, executeAction, openObject, setObjectHost, useRibbonStore, useSpaceStore, type ObjectCaps, type SpaceDefinition } from '@lcl/engine'
 import { installSpaceObject, spaceRef } from './space'
 
 const CAPS: ObjectCaps = { openWindow: true, desktopShortcut: true, pinHome: false, revealFile: false, singleColumn: false }
@@ -80,5 +80,28 @@ describe('删除 Space', () => {
   it('插件带来的 Space 删不了(when 不过 = 不执行)', async () => {
     expect((await executeAction('space.delete', [spaceRef('tangu')], { place: { kind: 'ribbon' }, caps }))[0]).toMatchObject({ ok: false })
     expect(deleteUserSpace).not.toHaveBeenCalled()
+  })
+})
+
+describe('置顶 / 取消置顶(只在 Ribbon 上出现)', () => {
+  beforeEach(() => useRibbonStore.setState({ items: [{ id: 'space:tangu', side: 'top' }, { id: 'space:home', side: 'home' }], pinnedTop: [], folders: [], order: [] }))
+
+  it('Ribbon 上:没置顶列「置顶」、置顶了列「取消置顶」;自成一组,在打开和分享之间', async () => {
+    expect(ids('tangu')).toEqual([['space.open', 'space.openInNewWindow'], ['space.pinTop'], ['space.addToDesktop']])
+    expect(labels('tangu')).toContain('置顶')
+    expect((await executeAction('space.pinTop', [spaceRef('tangu')], { place: { kind: 'ribbon' }, caps }))[0]).toMatchObject({ ok: true })
+    expect(useRibbonStore.getState().pinnedTop).toEqual(['space:tangu'])
+    expect(ids('tangu')).toEqual([['space.open', 'space.openInNewWindow'], ['space.unpinTop'], ['space.addToDesktop']])
+    expect(labels('tangu')).toContain('取消置顶')
+    await executeAction('space.unpinTop', [spaceRef('tangu')], { place: { kind: 'ribbon' }, caps })
+    expect(useRibbonStore.getState().pinnedTop).toEqual([])
+  })
+
+  it('主位槽、收纳夹里、Ribbon 以外、主位槽里那个 Space(从最近使用右键)都不出现', () => {
+    const inFolder = { kind: 'ribbon', container: 'folder:x' }
+    for (const menu of [ids('tangu', { kind: 'home-slot' }), ids('tangu', inFolder), ids('tangu', { kind: 'organizer' }), ids('tangu', { kind: 'phone-tabbar' }), ids('home')]) {
+      expect(menu.flat()).not.toContain('space.pinTop')
+      expect(menu.flat()).not.toContain('space.unpinTop')
+    }
   })
 })

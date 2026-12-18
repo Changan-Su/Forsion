@@ -562,6 +562,58 @@ async function main() {
     check('O7 开关类命令钉进命令区:点前 aria-pressed=false、点后 true 且 .is-on', before.pressed === 'false' && !before.on && after.pressed === 'true' && after.on, `${JSON.stringify(before)} → ${JSON.stringify(after)}`)
     const plain = await page.$eval('.rb-bottom .rb-slot[data-id="bA"] .rb-btn', (e) => e.hasAttribute('aria-pressed'))
     check('O8 非开关项不带 aria-pressed(不然读屏报「未按下」)', !plain)
+
+    // P. 置顶(12-18 方案 C):置顶的排上区最前、和其余之间一条线(占 9px);拖过线 = 置顶 / 取消置顶,落点即位置;
+    //    让位预览跨线也和提交一致;⌘ 号从第一个置顶起。harness 不播种(不跑 bootstrap),这里直接设 pinnedTop。
+    const pinsOf = () => page.evaluate(() => window.__rb.getState().pinnedTop.join())
+    const barOf = async () => (await slots(page, 'top')).map((x) => x.id).join()
+    const pinSetup = async (ids) => { await fresh(page); await page.evaluate((ids) => window.__rb.getState().setPinnedTop(ids), ids); await page.waitForTimeout(120) }
+    await pinSetup(['tC', 'tA'])
+    s = await slots(page, 'top')
+    const sepBox = await page.$eval('.rb-top .rb-sep', (e) => { const r = e.getBoundingClientRect(); return { top: r.top, h: r.height, w: r.width } }).catch(() => null)
+    const pitch = s[1].top - s[0].top
+    check('P1 置顶的按置顶顺序排最前(tC,tA | tB,tD),线在两组之间、线下那格多让 9px', s.map((x) => x.id).join() === 'tC,tA,tB,tD' && !!sepBox && sepBox.h === 1 &&
+      sepBox.top > s[1].top + s[1].h && sepBox.top < s[2].top && Math.round(s[2].top - s[1].top - pitch) === 9, `${s.map((x) => x.id).join()} ｜ sep ${JSON.stringify(sepBox)} ｜ Δ ${s[2].top - s[1].top - pitch}`)
+    await page.keyboard.press('Meta+1')
+    await page.waitForTimeout(60)
+    await page.keyboard.press('Meta+3')
+    await page.waitForTimeout(60)
+    check('P2 ⌘1 = 第一个置顶(tC)、⌘3 = 线下第一个(tB):号和条上顺序一致', (await hits()) === 'tC,tB', await hits())
+    // 线下的拖到置顶格 = 置顶,落在那格(顶掉它,同条上 moveTo)
+    pv = await drag(page, 'top', 'tD', s[1].top)
+    check('P3 tD 拖过线到第 2 格 = 置顶 [tC,tD,tA],条上 tC,tD,tA,tB', (await pinsOf()) === 'tC,tD,tA' && (await barOf()) === 'tC,tD,tA,tB', `${await pinsOf()} ｜ ${await barOf()}`)
+    check('P4 跨线让位预览 = 提交结果', previewOrder(pv).join() === 'tC,tD,tA,tB', previewOrder(pv).join())
+    // 置顶的拖到线下 = 取消置顶,落在目标之下(顶掉它)
+    await pinSetup(['tC', 'tA'])
+    s = await slots(page, 'top')
+    pv = await drag(page, 'top', 'tC', s[2].top)
+    check('P5 tC 拖到线下第一格 = 取消置顶,落在 tB 之下:条上 tA,tB,tC,tD', (await pinsOf()) === 'tA' && (await barOf()) === 'tA,tB,tC,tD', `${await pinsOf()} ｜ ${await barOf()}`)
+    check('P6 取消置顶的让位预览 = 提交结果', previewOrder(pv).join() === 'tA,tB,tC,tD', previewOrder(pv).join())
+    // 组内重排:不动上区顺序
+    await pinSetup(['tC', 'tA'])
+    s = await slots(page, 'top')
+    const orderBefore = (await orderOf(page, 'top')).join()
+    await drag(page, 'top', 'tA', s[0].top)
+    check('P7 置顶组内重排 [tA,tC],上区顺序不动', (await pinsOf()) === 'tA,tC' && (await orderOf(page, 'top')).join() === orderBefore, `${await pinsOf()} ｜ ${(await orderOf(page, 'top')).join()}`)
+    // 置顶的拖不进收纳夹;收纳夹拖不进置顶组
+    await pinSetup(['tA'])
+    await page.evaluate(() => window.__rb.getState().addFolder('top', 'FP'))
+    await page.waitForTimeout(80)
+    const fid = await page.evaluate(() => window.__rb.getState().folders[0].id)
+    {
+      const dt = await page.evaluateHandle(() => new DataTransfer())
+      const a = (await slots(page, 'top')).find((x) => x.id === 'tA')
+      await page.dispatchEvent('.rb-top .rb-slot[data-id="tA"]', 'dragstart', { dataTransfer: dt, clientX: 22, clientY: a.top + a.h / 2 })
+      await page.dispatchEvent(`.rb-top [data-rb-folder="${fid}"]`, 'dragover', { dataTransfer: dt, clientX: 22, clientY: a.top + a.h / 2 })
+      await page.dispatchEvent(`.rb-top [data-rb-folder="${fid}"]`, 'drop', { dataTransfer: dt, clientX: 22, clientY: a.top + a.h / 2 })
+      await page.dispatchEvent('.rb-top .rb-slot[data-id="tA"]', 'dragend', { dataTransfer: dt })
+      await page.waitForTimeout(60)
+    }
+    const folderItems = await page.evaluate(() => window.__rb.getState().folders[0].items.join())
+    check('P8 置顶的拖到收纳夹上:不进夹、仍置顶', folderItems === '' && (await pinsOf()) === 'tA', `夹 [${folderItems}] ｜ 置顶 ${await pinsOf()}`)
+    s = await slots(page, 'top')
+    await drag(page, 'top', fid, s[0].top)
+    check('P9 收纳夹拖到置顶格:不置顶,落在线下第一格', !(await pinsOf()).includes('folder:') && (await barOf()).split(',')[1] === fid, `${await pinsOf()} ｜ ${await barOf()}`)
   } finally {
     await browser.close()
     if (vite) vite.kill()
