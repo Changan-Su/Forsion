@@ -1096,7 +1096,8 @@ export interface ApprovalBrowser {
 /** approval_result.by / inquiry_result.by:谁兑现了这张卡。remote = 带远程标记但来路不在契约内;callerUnit 只在隧道且验过调用方时有。
  *  callerName 是登记者自选的不可信串,只作纯文本展示;可能清洗后为空(看 callerUnit 判「是不是已登记设备」)。 */
 export interface AnswerBy {
-  via: 'local' | 'tunnel' | 'p2p' | 'lan' | 'remote' | 'channel'
+  /** 'plugin' = the plugin that started this task answered it (callerName = plugin id). */
+  via: 'local' | 'tunnel' | 'p2p' | 'lan' | 'remote' | 'channel' | 'plugin'
   callerUnit?: string
   callerName?: string
 }

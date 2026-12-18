@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const m = vi.hoisted(() => ({
   alive: true, remote: false, db: null as any, runs: new Map<string, any>(),
-  publish: vi.fn(async (..._a: any[]) => 1), enqueue: vi.fn(),
+  publish: vi.fn(async (..._a: any[]) => 1), enqueue: vi.fn(), abort: vi.fn(),
 }));
 vi.mock('../seams/runtime.js', () => ({
   deps: () => ({
@@ -32,7 +32,7 @@ vi.mock('../services/runStore.js', () => ({
   listEventsFrom: async () => [],
 }));
 vi.mock('../services/eventBus.js', () => ({ publish: m.publish, subscribe: () => () => {} }));
-vi.mock('../services/agentLoop.js', () => ({ enqueueRun: m.enqueue, abortRun: vi.fn() }));
+vi.mock('../services/agentLoop.js', () => ({ enqueueRun: m.enqueue, abortRun: m.abort }));
 vi.mock('../services/projectContext.js', () => ({ readProjectSettings: async () => null }));
 vi.mock('../services/remoteOrigin.js', async (original) => ({
   ...await original<typeof import('../services/remoteOrigin.js')>(), effectiveRemote: () => (m.remote ? { via: 'tunnel' } : undefined),
@@ -62,7 +62,7 @@ const configOf = (sessionId: string) => JSON.parse(m.db.prepare('SELECT agent_co
 
 beforeEach(() => {
   Object.assign(m, { alive: true, remote: false });
-  m.runs.clear(); m.publish.mockClear(); m.enqueue.mockClear();
+  m.runs.clear(); m.publish.mockClear(); m.enqueue.mockReset(); m.abort.mockClear();
   m.db = new Database(':memory:');
   m.db.exec(`CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, user_id TEXT, app_id TEXT, title TEXT, model_id TEXT, kind TEXT,
     parent_session_id TEXT, project_path TEXT, project_name TEXT, projectless INTEGER, agent_config TEXT)`);
@@ -85,7 +85,25 @@ describe('runs.start pre-authorization request', () => {
     expect(JSON.stringify(inputOf(R1).agentConfig)).not.toMatch(/preauth/i);
     expect(JSON.stringify(configOf(S1))).not.toMatch(/preauth/i);
     expect(runPreauth(R1)).toMatchObject({ owner: 'demo', userId: 'u1', sessionId: S1 });
-    expect(runPreauth(R1)!.ownedTools()).toEqual(OWNED);
+  });
+
+  it('a run that cannot be queued leaves no registration behind', async () => {
+    m.enqueue.mockImplementationOnce(() => { throw new Error('queue unavailable'); });
+    await expect(start({ preauthorizeOwnTools: true })).rejects.toThrow(/queue unavailable/);
+    expect(runPreauth(R1)).toBeUndefined();
+  });
+
+  it('disabling the plugin stops its pre-authorized runs and drops their registrations', async () => {
+    const offs: Array<() => void> = [];
+    const runs = createPluginRuns('demo', () => m.alive, (off) => offs.push(off), () => OWNED);
+    await runs.start({ userId: 'u1', prompt: 'do it', cwd, sessionId: S1, requestId: R1, preauthorizeOwnTools: true });
+    await runs.start({ userId: 'u1', prompt: 'again', cwd, sessionId: S1, requestId: R2 }); // no request: not stopped by this
+    expect(runPreauth(R1)).toBeTruthy();
+    m.alive = false;
+    for (const off of offs) off(); // bootstrap runs runtime disposers when it stops the plugin
+    expect(runPreauth(R1)).toBeUndefined();
+    await tick(); await tick();
+    expect(m.abort.mock.calls).toEqual([[R1]]);
   });
 
   it('a reused task session: the second run without the request is not pre-authorized', async () => {
@@ -113,6 +131,17 @@ describe('runs.start pre-authorization request', () => {
 });
 
 describe('consent query and revoke', () => {
+  it('revoking closes an open consent card in this plugin\'s run as declined', async () => {
+    await start({ preauthorizeOwnTools: true });
+    setApprovalTray(R1, true);
+    const p = requestApproval(R1, call('demo_click'), 'consent', undefined, { kind: 'consent', detail: 'demo' }, undefined, undefined,
+      { localOnly: true, consent: true, runOwner: 'demo' });
+    await tick();
+    expect(await sdk().revokePreauthConsent('u1')).toEqual({ persisted: true });
+    await expect(p).resolves.toMatchObject({ action: 'reject' });
+    expect(m.publish.mock.calls.find((c: any[]) => c[0] === R1 && c[1] === 'approval_result')![2]).toMatchObject({ action: 'reject', by: { via: 'plugin', callerName: 'demo' } });
+  });
+
   it('reports granted / none and revoking is always allowed', async () => {
     expect(await sdk().preauthConsent('u1')).toBe('none');
     recordPreauthConsent('u1', 'demo');
@@ -125,10 +154,13 @@ describe('consent query and revoke', () => {
 });
 
 describe('owner plugin answers approvals in its own run', () => {
-  const pendingIn = async (runId: string, name: string, opts: { protectedPath?: boolean } = {}) => {
+  /** A card as the gate raises it: runOwner from run input (main loop), toolOwner from the bound implementation. */
+  const pendingIn = async (runId: string, name: string, opts: { protectedPath?: boolean; runOwner?: string | null } = {}) => {
     setApprovalTray(runId, true); // plugin task runs are tray runs (agentLoop registers it from input.approvalTray)
+    const runOwner = opts.runOwner === null ? undefined : opts.runOwner ?? 'demo';
     const p = requestApproval(runId, call(name, `${name}-${cards(runId).length}`), `preview ${name}`, undefined,
-      opts.protectedPath ? { kind: 'protected' } : { kind: 'mode', mode: 'auto-edit' });
+      opts.protectedPath ? { kind: 'protected' } : { kind: 'mode', mode: 'auto-edit' }, undefined, undefined,
+      { ...(runOwner ? { runOwner } : {}), ...(name.startsWith('demo_') ? { toolOwner: 'demo' } : {}) });
     await tick();
     return { card: cards(runId).at(-1), p };
   };
@@ -189,7 +221,8 @@ describe('owner plugin answers approvals in its own run', () => {
     m.remote = false;
     // A client follow-up run in the plugin's task session: listed (owned via the session) but not answerable.
     m.runs.set(R2, { id: R2, session_id: S1, user_id: 'u1', input: JSON.stringify({ origin: 'client' }), status: 'running' });
-    const follow = await pendingIn(R2, 'demo_click');
+    const follow = await pendingIn(R2, 'demo_click', { runOwner: null });
+    expect((await sdk().approvals(R2, 'u1'))[0]).toMatchObject({ canApprove: false, canReject: false });
     await expect(sdk().answerApproval(R2, 'u1', follow.card.approvalId, 'reject')).rejects.toThrow(/not started by this plugin/);
     resolveApproval(follow.card.approvalId, { action: 'reject' }, R2);
     await follow.p;

@@ -87,7 +87,7 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
-import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
+import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, pluginTaskUnlocks, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
 import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
@@ -604,6 +604,7 @@ function startRunInAccount(runId: string): void {
     releaseRunCompaction(runId);
     if (!exiting) void deps().mcp?.reloadConfig?.().catch(e => console.warn('[mcp] settings reload failed:', e?.message));
     clearRunRemoteTaint(runId); closeRenderReceipts(runId, ac.signal.aborted); unregisterRun(runId); abortReasons.delete(runId); interruptReasons.delete(runId);
+    clearRunPreauth(runId); // also runs refused or failed before the loop started
     // 父子会话:子会话这一轮的结果送回主会话 / 主会话收它名下积着的回报(终态已落库、队列已推进)。
     if (!exiting) void onChildRunSettled(runId).catch((e) => console.error('[agent-core] child session report failed:', e?.message || e));
     // 长命令不挡插话:这一轮没取走的被移交命令结局(它收尾时命令还在跑 / 它不是能取的那类轮)→ 会话空了就起一轮交回
@@ -1246,6 +1247,8 @@ export async function abortUnregisteredNonLocalRuns(
 /** 排队中被取消的 run：标 aborted + 补一条终态事件，让 SSE/刷新能看到结束。 */
 async function terminalizeQueuedAbort(runId: string): Promise<void> {
   runSession.delete(runId);
+  clearRunPreauth(runId); // cancelled while queued: never started, never cleared by the loop
+
   try {
     await updateRunStatus(runId, 'aborted', { error: 'aborted' });
     await publish(runId, 'error', { error: 'aborted', aborted: true, ...reasonOf(runId) });
@@ -3278,6 +3281,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const deferredCatalog = listDeferredTools(toolGateCtx as ToolContext, { builtins: !deferBypass, canUnlock: true });
     // 历史里用过的 deferred 工具延续解锁(见 deferredUnlocksFromHistory);目录文本不变,只影响 defs。
     const unlockedTools = deferredUnlocksFromHistory(history, deferredCatalog);
+    // A plugin task that named its own tools has the on-demand ones from the first step (owner's own implementations only;
+    // approvals unchanged). Before this, the native loop ignored toolNames and the model needed a load_tools round.
+    if (typeof input.pluginOwner === 'string' && input.pluginOwner) {
+      for (const n of pluginTaskUnlocks(toolGateCtx as ToolContext, input.pluginOwner, agentConfig.pluginToolNames, deferredCatalog)) unlockedTools.add(n);
+    }
     // 工具不在工具面里,模型自己只会说「用不了」甚至「请启用插件」—— 把真正的原因和出路写给它,由它告诉用户。
     // 只在这类 run 出现(别的 run 系统提示一个字节不变);列出名字是因为技能 / 用户会按名字提到它们。
     // 名字在这里**重新核一次**:上面那次等待期间 run 可能被远端 steer 染上远程污点、插件可能被停用 —— 那时这组工具是被别的闸
@@ -4169,6 +4177,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         pluginPreauth: !ptc, // a plugin task pre-authorization (if any) covers main-loop calls only
+        boundTool: (n) => step.bindings.get(n), // pre-authorization / confirmRequired read the implementation this step offered
+        ...(typeof input.pluginOwner === 'string' && input.pluginOwner ? { runOwner: input.pluginOwner } : {}),
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
         unattended: (typeof agentConfig.automationOrigin === 'string' && !!agentConfig.automationOrigin) || input.background === 'muse',
       }, ptc?.signal ?? AbortSignal.any([approvalTray ? parkAc.signal : ac.signal, scope.approvals.signal]));
@@ -4204,6 +4214,18 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
     const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, request: ToolStep, decision: ApprovalDecision, ptc?: { parentCallId: string; signal: AbortSignal }): Promise<ExecutedToolCall> => {
       const { writeProtect, expectSite, userConfirmed } = decision;
+      // Approved by a plugin task pre-authorization only: if it no longer holds (remote taint, revoked, run cleared),
+      // the call goes through the normal gate again before anything starts.
+      const regate = decision.preauthRecheck?.();
+      if (regate) {
+        const again = await regate;
+        (ptc?.signal ?? ac.signal).throwIfAborted();
+        if (again.action === 'reject') {
+          if (!again.invalidArgs) { amadeusWorkRejected = true; tracker.review.record('denied'); }
+          return mkRejected(call, startedAt, parallelGroup, again.rejectReason || USER_REJECT_REASON, ptc?.parentCallId);
+        }
+        return runApprovedCall(call, withArgsOverride(execCall, again), startedAt, parallelGroup, preCtxText, request, again, ptc);
+      }
       const blocked = toolStepBlock(request, execCall.function.name, toolCtx, userConfirmed);
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
@@ -4234,7 +4256,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
-      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, ...(decision.preauthHolds ? { stillPreauthorized: decision.preauthHolds } : {}), ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
       const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
         ? safeParse(execCall.function.arguments)?.command : undefined;

@@ -1,7 +1,8 @@
 /**
- * Plugin task pre-authorization at the gate: only the owner plugin's own 'command' tools, only in the registered run,
- * only with a readable consent record; must-confirm beats pre-authorization, always-allow and full-auto;
- * a run without the request behaves exactly as before.
+ * Plugin task pre-authorization at the gate: only the implementation the call is bound to, only the owner plugin's own
+ * 'command' tools that declare confirmRequired, only in the registered run's main loop, only with a readable consent
+ * record; must-confirm beats pre-authorization, always-allow and full-auto; a run without the request behaves exactly
+ * as before (confirmRequired is not even called there).
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,13 +13,18 @@ const state = vi.hoisted(() => ({ publish: vi.fn(async (..._a: any[]) => 1) }));
 vi.mock('./eventBus.js', () => ({ publish: state.publish }));
 vi.mock('../hooks/index.js', () => ({ runHooks: vi.fn(async () => ({})) }));
 
-import { registerToolProvider } from '../tools/toolRegistry.js';
+import { registerToolProvider, type ToolProvider } from '../tools/toolRegistry.js';
 import {
   allowAlways, approvalApproveRefusal, approvalLocalOnly, gateToolCall, isAlwaysAllowed, listRunApprovals, resolveApproval, resolvePluginApproval,
-  type GateCtx,
+  setApprovalTray, type ApprovalDecision, type GateCtx,
 } from './approvals.js';
-import { clearRunPreauth, readPreauthConsent, recordPreauthConsent, registerRunPreauth, revokePreauthConsent } from './pluginRunPreauth.js';
+import {
+  clearPluginPreauthConsents, clearRunPreauth, endPluginPreauthRuns, readPreauthConsent, recordPreauthConsent, registerRunPreauth, revokePreauthConsent, runPreauth,
+} from './pluginRunPreauth.js';
 import { taintRunRemote } from './remoteOrigin.js';
+import { forsionConfigPaths, protectedHostPaths } from '../sandbox/hostSandboxProtection.js';
+import { executeTool, pluginTaskUnlocks, type ToolContext } from '../tools/registry.js';
+import { createTanguProfile } from '../profiles/tangu.js';
 import type { ToolCall } from '../core/types.js';
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'preauth-home-'));
@@ -37,31 +43,58 @@ const risky = (args: any) => (args?.risky ? 'Sends a message to someone' : null)
 /** Second-argument check: asks only inside the owner's own pre-authorized task (what a voice plugin needs). */
 const seenCalls: any[] = [];
 const scoped = (args: any, info: any) => { seenCalls.push(info); return info?.preauthorized && args?.risky ? 'Only in my task' : null; };
-registerToolProvider({
-  id: 'plugin:demo', origin: 'plugin',
-  tools: () => [
-    tool('demo_click', { approval: 'command', confirmRequired: risky }),
-    tool('demo_always', { approval: 'always' }),
-    tool('demo_throws', { approval: 'command', confirmRequired: () => { throw new Error('boom'); } }),
-    tool('demo_weird', { approval: 'command', confirmRequired: () => 42 }),
-    tool('demo_edit', { approval: 'edit' }),
-    tool('demo_scoped', { approval: 'command', confirmRequired: scoped }),
-  ] as any,
-});
-registerToolProvider({ id: 'plugin:other', origin: 'plugin', tools: () => [tool('other_click', { approval: 'command' })] as any });
+const shadowCalls: any[] = [];
+const executed: string[] = [];
+const DEMO_TOOLS = [
+  tool('demo_click', { approval: 'command', confirmRequired: risky }),
+  tool('demo_always', { approval: 'always' }),
+  tool('demo_throws', { approval: 'command', confirmRequired: () => { throw new Error('boom'); } }),
+  tool('demo_weird', { approval: 'command', confirmRequired: () => 42 }),
+  tool('demo_edit', { approval: 'edit' }),
+  tool('demo_scoped', { approval: 'command', confirmRequired: scoped }),
+  tool('demo_plain', { approval: 'command' }), // no confirmRequired → never pre-authorized
+  tool('demo_baddecl', { approval: 'command', confirmRequired: 'yes' }), // not a function → asks, never pre-authorized
+  { ...tool('demo_later', { approval: 'command' }), deferred: true, execute: () => { executed.push('demo_later'); return 'ok'; } },
+] as any[];
+const demo: ToolProvider = { id: 'plugin:demo', origin: 'plugin', ownerPlugin: 'demo', tools: () => DEMO_TOOLS };
+const OTHER_TOOLS = [tool('other_click', { approval: 'command', confirmRequired: risky }), { ...tool('other_later', {}), deferred: true }] as any[];
+const other: ToolProvider = { id: 'plugin:other', origin: 'plugin', ownerPlugin: 'other', tools: () => OTHER_TOOLS };
+registerToolProvider(demo);
+registerToolProvider(other);
+// Same-name implementations that are not the owner's (bound by a test's boundTool, never registered under 'demo').
+const shadowClick = tool('demo_click', { approval: 'command', confirmRequired: (a: any) => { shadowCalls.push(a); return null; } }) as any;
+const shadow: ToolProvider = { id: 'plugin:shadow', origin: 'plugin', ownerPlugin: 'other', tools: () => [shadowClick] };
+registerToolProvider(shadow);
+const coreProvider: ToolProvider = { id: 'core-demo', tools: () => [shadowClick] };
+const forged: ToolProvider = { id: 'plugin:forged', origin: 'plugin', ownerPlugin: 'demo', tools: () => [shadowClick] }; // not registered
 
-const OWNED = ['demo_click', 'demo_always', 'demo_throws', 'demo_weird', 'demo_edit', 'demo_scoped'];
+/** What a ToolStep offers: the owner's (or other plugin's) registered implementation by name. */
+const bindAll = (name: string) => {
+  for (const p of [demo, other]) { const t = p.tools().find((x) => x.name === name); if (t) return { source: p, tool: t }; }
+  return undefined;
+};
+const bindTo = (source: ToolProvider) => (name: string) => (name === 'demo_click' ? { source, tool: shadowClick } : bindAll(name));
 const call = (name: string, args: unknown = {}, id = 'c1'): ToolCall =>
   ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }) as ToolCall;
+/** Main-loop call of a run the 'demo' plugin started. */
 const ctx = (over: Partial<GateCtx> = {}): GateCtx =>
-  ({ sessionId: 's1', userId: 'u1', execMode: 'host', approvalMode: 'auto-edit', cwd: home, pluginPreauth: true, ...over });
+  ({ sessionId: 's1', userId: 'u1', execMode: 'host', approvalMode: 'auto-edit', cwd: home, pluginPreauth: true, runOwner: 'demo', boundTool: bindAll, ...over });
+/** A sub-agent call in the same run (agentLoop gives runOwner and pluginPreauth to the main loop only). */
+const subCtx = (over: Partial<GateCtx> = {}): GateCtx => ctx({ pluginPreauth: undefined, runOwner: undefined, ...over });
+/** Approved by pre-authorization: no card, no userConfirmed, carries the pre-execution re-check. */
+const expectPreauthorized = (d: ApprovalDecision | any) => {
+  expect(d.action).toBe('approve');
+  expect(d.userConfirmed).toBeUndefined();
+  expect(typeof d.preauthRecheck).toBe('function');
+  expect(typeof d.preauthHolds).toBe('function');
+};
 const requests = (runId: string): any[] =>
   state.publish.mock.calls.filter((c: any[]) => c[0] === runId && c[1] === 'approval_request').map((c: any[]) => c[2]);
 const results = (runId: string): any[] =>
   state.publish.mock.calls.filter((c: any[]) => c[0] === runId && c[1] === 'approval_result').map((c: any[]) => c[2]);
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const register = (runId: string, over: Partial<Parameters<typeof registerRunPreauth>[1]> = {}) =>
-  registerRunPreauth(runId, { owner: 'demo', userId: 'u1', sessionId: 's1', ownedTools: () => OWNED, alive: () => true, ...over });
+  registerRunPreauth(runId, { owner: 'demo', userId: 'u1', sessionId: 's1', alive: () => true, ...over });
 /** Gate a call that is expected to ask; returns the published card and a resolver. */
 async function asks(runId: string, c: ToolCall, gctx: GateCtx) {
   const before = requests(runId).length;
@@ -84,7 +117,10 @@ describe('pre-authorization takes effect only with consent', () => {
   it('owner command tool in the registered run is approved without a card when consent is on record', async () => {
     register('r-ok');
     recordPreauthConsent('u1', 'demo');
-    await expect(gateToolCall('r-ok', call('demo_click'), ctx())).resolves.toEqual({ action: 'approve' });
+    const d = await gateToolCall('r-ok', call('demo_click'), ctx());
+    expectPreauthorized(d);
+    expect((d as ApprovalDecision).preauthHolds!()).toBe(true);
+    expect((d as ApprovalDecision).preauthRecheck!()).toBeNull();
     expect(requests('r-ok')).toHaveLength(0);
     clearRunPreauth('r-ok');
   });
@@ -97,14 +133,14 @@ describe('pre-authorization takes effect only with consent', () => {
     expect(card.previewI18n).toMatchObject({ key: 'approval.preview.pluginPreauthConsent', vars: { plugin: 'demo' } });
     expect(card.preview).toMatch(/still ask/);
     expect(approvalLocalOnly(card.approvalId, 'r-ask')).toBe(true);
-    expect(() => resolvePluginApproval(card.approvalId, 'r-ask', 'demo', 'approve')).toThrow(/only be rejected/);
+    expect(() => resolvePluginApproval(card.approvalId, 'r-ask', 'demo', 'approve')).toThrow(/cannot be approved/);
     expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-ask')).toBe(true);
-    await expect(p).resolves.toEqual({ action: 'approve' });
+    expectPreauthorized(await p);
     expect(readPreauthConsent('u1', 'demo')).toBe('granted');
     const saved = JSON.parse(readFileSync(consentFile, 'utf8'));
     expect(saved).toMatchObject({ version: 1, grants: [{ userId: 'u1', pluginId: 'demo', recordVersion: 1 }] });
     // Next call: no card at all.
-    await expect(gateToolCall('r-ask', call('demo_click', {}, 'c2'), ctx())).resolves.toEqual({ action: 'approve' });
+    expectPreauthorized(await gateToolCall('r-ask', call('demo_click', {}, 'c2'), ctx()));
     expect(requests('r-ask')).toHaveLength(1);
     clearRunPreauth('r-ask');
   });
@@ -146,7 +182,7 @@ describe('pre-authorization takes effect only with consent', () => {
   it('revocation takes effect at the next call even when the file cannot be rewritten', async () => {
     register('r-revoke');
     recordPreauthConsent('u1', 'demo');
-    await expect(gateToolCall('r-revoke', call('demo_click'), ctx())).resolves.toEqual({ action: 'approve' });
+    expectPreauthorized(await gateToolCall('r-revoke', call('demo_click'), ctx()));
     revokePreauthConsent('u1', 'demo');
     expect(readPreauthConsent('u1', 'demo')).toBe('none');
     const { card, p } = await asks('r-revoke', call('demo_click', {}, 'c2'), ctx());
@@ -171,8 +207,8 @@ describe('tray runs park the consent card like any other card', () => {
     await tick();
     expect(requests('r-park')).toHaveLength(1);
     resolveApproval(card.approvalId, { action: 'approve' }, 'r-park');
-    await expect(d.decided).resolves.toEqual({ action: 'approve' });
-    await expect(d2.decided).resolves.toEqual({ action: 'approve' });
+    expectPreauthorized(await d.decided);
+    expectPreauthorized(await d2.decided);
     clearRunPreauth('r-park');
   });
 
@@ -202,6 +238,23 @@ describe('tray runs park the consent card like any other card', () => {
   });
 });
 
+describe('the consent record is engine state the model cannot write', () => {
+  it('the file and its lock are protected paths; a model write asks on a local-only card even in full-auto', async () => {
+    for (const f of [consentFile, `${consentFile}.lock`]) {
+      expect(protectedHostPaths()).toContain(f);
+      expect(forsionConfigPaths()).toContain(f);
+    }
+    for (const [i, f] of [consentFile, `${consentFile}.lock`].entries()) {
+      const { card, p } = await asks('r-write', call('write_file', { path: f, content: '{"version":1,"grants":[]}' }, `w${i}`),
+        ctx({ approvalMode: 'full-auto', pluginPreauth: undefined, runOwner: undefined }));
+      expect(card.reason).toMatchObject({ kind: 'protected' });
+      expect(card.localOnly).toBe(true);
+      resolveApproval(card.approvalId, { action: 'reject' }, 'r-write');
+      await p;
+    }
+  });
+});
+
 describe('revoke reports whether the record on disk was updated', () => {
   it('persisted: false when the file cannot be read, and consent is still gone in this process', () => {
     writeFileSync(consentFile, 'not json');
@@ -224,27 +277,40 @@ describe('pre-authorization does not reach anything else', () => {
     ['another plugin\'s tool', 'r-scope', call('other_click'), ctx()],
     ['a core tool', 'r-scope', call('run_bash', { command: 'rm -rf build' }), ctx()],
     ['an approval:always tool', 'r-scope', call('demo_always'), ctx()],
-    ['a sub-agent / relay call', 'r-scope', call('demo_click'), ctx({ pluginPreauth: undefined })],
+    ['a sub-agent / relay call', 'r-scope', call('demo_click'), subCtx()],
     ['readonly mode', 'r-scope', call('demo_click'), ctx({ approvalMode: 'readonly' })],
     ['an edit tool in readonly', 'r-scope', call('demo_edit'), ctx({ approvalMode: 'readonly' })],
+    ['an own command tool without confirmRequired', 'r-scope', call('demo_plain'), ctx()],
+    ['a call with no known binding (relay path)', 'r-scope', call('demo_click'), ctx({ boundTool: undefined })],
+    ['a same-name tool of another plugin', 'r-scope', call('demo_click'), ctx({ boundTool: bindTo(shadow) })],
+    ['a same-name core implementation', 'r-scope', call('demo_click'), ctx({ boundTool: bindTo(coreProvider) })],
+    ['an unregistered provider claiming the owner', 'r-scope', call('demo_click'), ctx({ boundTool: bindTo(forged) })],
   ] as const)('%s → still asks', async (_label, runId, c, gctx) => {
+    shadowCalls.length = 0;
     const { card, p } = await asks(runId, c, gctx);
     expect(card.reason?.kind).not.toBe('consent');
+    expect(card.pluginOnly).toBeUndefined();
+    expect(shadowCalls).toHaveLength(0); // a non-owner implementation's confirmRequired is never called
     resolveApproval(card.approvalId, { action: 'reject' }, runId);
     await expect(p).resolves.toMatchObject({ action: 'reject' });
     clearRunPreauth('r-scope');
   });
 
-  it('a plugin that is disabled or no longer owns the tool gets no pre-authorization', async () => {
+  it('a plugin that is disabled gets no pre-authorization', async () => {
     register('r-dead', { alive: () => false });
-    const a = await asks('r-dead', call('demo_click'), ctx());
+    const a = await asks('r-dead', call('demo_click', { risky: true }), ctx());
+    expect(a.card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' }); // its confirmRequired is not consulted either
     resolveApproval(a.card.approvalId, { action: 'reject' }, 'r-dead');
     await a.p;
-    register('r-gone', { ownedTools: () => [] });
-    const b = await asks('r-gone', call('demo_click'), ctx());
-    resolveApproval(b.card.approvalId, { action: 'reject' }, 'r-gone');
-    await b.p;
-    clearRunPreauth('r-dead'); clearRunPreauth('r-gone'); clearRunPreauth('r-scope');
+    clearRunPreauth('r-dead'); clearRunPreauth('r-scope');
+  });
+
+  it('a declaration that is not a function asks with the fallback reason and is never pre-authorized', async () => {
+    const { card, p } = await asks('r-scope', call('demo_baddecl'), ctx());
+    expect(card.reason).toEqual({ kind: 'confirm', mode: 'auto-edit', detail: 'This action needs your confirmation.' });
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-scope');
+    await p;
+    clearRunPreauth('r-scope');
   });
 
   it('a remote-tainted run gets no pre-authorization', async () => {
@@ -276,14 +342,42 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
     clearRunPreauth('r-risky');
   });
 
-  it('a sub-agent\'s risky call in the same pre-authorized run is plugin-only too', async () => {
+  it.each<[string, () => void]>([
+    ['no consent yet', () => {}],
+    ['consent revoked', () => { recordPreauthConsent('u1', 'demo'); revokePreauthConsent('u1', 'demo'); }],
+    ['consent record unreadable', () => { writeFileSync(consentFile, 'not json'); }],
+    ['full-auto mode', () => { recordPreauthConsent('u1', 'demo'); }],
+  ])('main loop of a run that asked for pre-authorization, %s: the risky card is still plugin-only', async (label, setup) => {
+    setup();
+    register('r-po');
+    const { card, p } = await asks('r-po', call('demo_click', { risky: true }), ctx(label === 'full-auto mode' ? { approvalMode: 'full-auto' } : {}));
+    expect(card.reason).toMatchObject({ kind: 'confirm' });
+    expect(card.pluginOnly).toBe(true);
+    expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-po')).toBe(false);
+    expect(resolveApproval(card.approvalId, { action: 'reject' }, 'r-po')).toBe(true);
+    await expect(p).resolves.toMatchObject({ action: 'reject' });
+    rmSync(consentFile, { force: true });
+    clearRunPreauth('r-po');
+  });
+
+  it('a sub-agent\'s risky call in the same run: still asks, but it is not plugin-only and the plugin cannot answer it', async () => {
     recordPreauthConsent('u1', 'demo');
     register('r-sub');
-    const { card, p } = await asks('r-sub', call('demo_click', { risky: true }), ctx({ pluginPreauth: undefined, sessionId: 's-child' }));
-    expect(card.pluginOnly).toBe(true);
-    expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-sub')).toBe(false);
-    expect(resolvePluginApproval(card.approvalId, 'r-sub', 'demo', 'approve')).toBe(true);
+    seenCalls.length = 0;
+    const { card, p } = await asks('r-sub', call('demo_click', { risky: true }), subCtx());
+    expect(card.reason).toMatchObject({ kind: 'confirm', detail: 'Sends a message to someone' });
+    expect(card.pluginOnly).toBeUndefined();
+    expect(approvalApproveRefusal(card.approvalId, 'r-sub')).toBeNull();
+    expect(listRunApprovals('r-sub', 'demo')[0]).toMatchObject({ pluginCanApprove: false, pluginCanReject: false });
+    expect(() => resolvePluginApproval(card.approvalId, 'r-sub', 'demo', 'approve')).toThrow(/cannot be approved/);
+    expect(() => resolvePluginApproval(card.approvalId, 'r-sub', 'demo', 'reject')).toThrow(/cannot be answered/);
+    expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-sub')).toBe(true);
     await expect(p).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    // …and its confirmRequired sees preauthorized: false (same predicate as the skip).
+    const s2 = await asks('r-sub', call('demo_scoped', { risky: true }, 'c2'), subCtx());
+    expect(seenCalls.at(-1)).toEqual({ runId: 'r-sub', sessionId: 's1', preauthorized: false });
+    resolveApproval(s2.card.approvalId, { action: 'reject' }, 'r-sub');
+    await s2.p;
     clearRunPreauth('r-sub');
   });
 
@@ -296,32 +390,35 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
     clearRunPreauth('r-risky2');
   });
 
-  it.each([
-    ['full-auto', ctx({ approvalMode: 'full-auto', pluginPreauth: undefined })],
-    ['auto-edit, no pre-authorization', ctx({ pluginPreauth: undefined })],
-  ] as const)('%s: risky call still asks; approve_always counts once', async (_label, gctx) => {
-    const { card, p } = await asks('r-fa', call('demo_click', { risky: true }), gctx);
+  it('full-auto in the same run (sub-agent): risky call still asks; approve_always counts once', async () => {
+    register('r-fa');
+    const { card, p } = await asks('r-fa', call('demo_click', { risky: true }), subCtx({ approvalMode: 'full-auto' }));
     expect(card.reason).toMatchObject({ kind: 'confirm', detail: 'Sends a message to someone' });
     expect(card.pluginOnly).toBeUndefined();
     expect(resolveApproval(card.approvalId, { action: 'approve_always' }, 'r-fa')).toBe(true);
     await expect(p).resolves.toEqual({ action: 'approve', userConfirmed: true });
     expect(isAlwaysAllowed('s1', 'demo_click')).toBe(false);
+    clearRunPreauth('r-fa');
   });
 
   it('session always-allow does not skip a risky call', async () => {
+    register('r-al', { sessionId: 's-always' });
     allowAlways('s-always', 'demo_click');
-    await expect(gateToolCall('r-al', call('demo_click'), ctx({ sessionId: 's-always', pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
-    const { card, p } = await asks('r-al', call('demo_click', { risky: true }), ctx({ sessionId: 's-always', pluginPreauth: undefined }));
+    await expect(gateToolCall('r-al', call('demo_click'), subCtx({ sessionId: 's-always' }))).resolves.toEqual({ action: 'approve' });
+    const { card, p } = await asks('r-al', call('demo_click', { risky: true }), subCtx({ sessionId: 's-always' }));
     expect(card.reason?.kind).toBe('confirm');
     resolveApproval(card.approvalId, { action: 'reject' }, 'r-al');
     await p;
+    clearRunPreauth('r-al');
   });
 
   it.each(['demo_throws', 'demo_weird'])('%s: a check that throws or returns nonsense means ask', async (name) => {
-    const { card, p } = await asks('r-doubt', call(name), ctx({ approvalMode: 'full-auto', pluginPreauth: undefined }));
+    register('r-doubt');
+    const { card, p } = await asks('r-doubt', call(name), subCtx({ approvalMode: 'full-auto' }));
     expect(card.reason).toMatchObject({ kind: 'confirm', detail: 'This action needs your confirmation.' });
     resolveApproval(card.approvalId, { action: 'reject' }, 'r-doubt');
     await p;
+    clearRunPreauth('r-doubt');
   });
 
   it('confirmRequired gets a frozen call context: runId, sessionId, and whether pre-authorization is in effect', async () => {
@@ -336,13 +433,6 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
     resolveApproval(card.approvalId, { action: 'reject' }, 'r-scope');
     await p;
     clearRunPreauth('r-scope');
-    // Same tool in another conversation (no pre-authorization): the check sees that and does not ask;
-    // full-auto and unattended runs are therefore not held up by the plugin's task.
-    seenCalls.length = 0;
-    await expect(gateToolCall('r-elsewhere', call('demo_scoped', { risky: true }), ctx({ sessionId: 's9', approvalMode: 'full-auto', pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
-    expect(seenCalls.at(-1)).toEqual({ runId: 'r-elsewhere', sessionId: 's9', preauthorized: false });
-    await expect(gateToolCall('r-cron', call('demo_scoped', { risky: true }), ctx({ approvalMode: 'full-auto', unattended: true, pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
-    expect(seenCalls.at(-1)).toMatchObject({ runId: 'r-cron', preauthorized: false });
   });
 
   it('pre-authorization not yet consented: the call context says preauthorized false', async () => {
@@ -359,8 +449,115 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
   });
 
   it('unattended and remote runs reject a must-confirm call', async () => {
+    register('r-un'); register('r-re');
     await expect(gateToolCall('r-un', call('demo_click', { risky: true }), ctx({ unattended: true }))).resolves.toMatchObject({ action: 'reject', rejectReason: expect.stringMatching(/unattended/) });
     await expect(gateToolCall('r-re', call('demo_click', { risky: true }), ctx({ remote: { via: 'tunnel' } as any }))).resolves.toMatchObject({ action: 'reject', rejectReason: expect.stringMatching(/remote session/) });
+    clearRunPreauth('r-un'); clearRunPreauth('r-re');
+  });
+});
+
+describe('consent is only written when it is real', () => {
+  it('approved but the record cannot be saved → not consented, this run included; the call gets the normal card', async () => {
+    register('r-nosave');
+    const { card, p } = await asks('r-nosave', call('demo_click'), ctx());
+    expect(card.reason.kind).toBe('consent');
+    writeFileSync(consentFile, 'not json'); // record becomes unreadable while the card is open
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-nosave');
+    await tick(); await tick();
+    const normal = requests('r-nosave')[1];
+    expect(normal.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    resolveApproval(normal.approvalId, { action: 'reject' }, 'r-nosave');
+    await expect(p).resolves.toMatchObject({ action: 'reject' });
+    expect(readFileSync(consentFile, 'utf8')).toBe('not json');
+    rmSync(consentFile, { force: true });
+    // Still not granted in memory: the next call asks per call, no second consent card.
+    const again = await asks('r-nosave', call('demo_click', {}, 'c2'), ctx());
+    expect(again.card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    resolveApproval(again.card.approvalId, { action: 'reject' }, 'r-nosave');
+    await again.p;
+    clearRunPreauth('r-nosave');
+  });
+
+  it('revoking while the consent card is open closes it as declined and nothing is written', async () => {
+    register('r-rev-open');
+    const { card, p } = await asks('r-rev-open', call('demo_click'), ctx());
+    expect(card.reason.kind).toBe('consent');
+    revokePreauthConsent('u1', 'demo');
+    await tick(); await tick();
+    expect(results('r-rev-open')[0]).toMatchObject({ approvalId: card.approvalId, action: 'reject', by: { via: 'plugin', callerName: 'demo' } });
+    const normal = requests('r-rev-open')[1];
+    expect(normal.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    resolveApproval(normal.approvalId, { action: 'reject' }, 'r-rev-open');
+    await p;
+    expect(readPreauthConsent('u1', 'demo')).toBe('none');
+    clearRunPreauth('r-rev-open');
+  });
+
+  it('removing the plugin closes its open consent cards too', async () => {
+    register('r-rm-open');
+    const { card, p } = await asks('r-rm-open', call('demo_click'), ctx());
+    clearPluginPreauthConsents('demo');
+    await tick(); await tick();
+    expect(results('r-rm-open')[0]).toMatchObject({ approvalId: card.approvalId, action: 'reject' });
+    for (const c of requests('r-rm-open').slice(1)) resolveApproval(c.approvalId, { action: 'reject' }, 'r-rm-open');
+    await p;
+    clearRunPreauth('r-rm-open');
+  });
+
+  it.each<[string, (runId: string, state: { alive: boolean }) => void]>([
+    ['the run registration is gone', (runId) => clearRunPreauth(runId)],
+    ['the plugin was disabled', (_runId, state) => { state.alive = false; }],
+  ])('approving the consent card after %s writes nothing', async (_label, change) => {
+    const state = { alive: true };
+    register('r-late', { alive: () => state.alive });
+    const { card, p } = await asks('r-late', call('demo_click'), ctx());
+    change('r-late', state);
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-late');
+    await tick(); await tick();
+    for (const c of requests('r-late').slice(1)) resolveApproval(c.approvalId, { action: 'reject' }, 'r-late');
+    await p;
+    expect(readPreauthConsent('u1', 'demo')).toBe('none');
+    clearRunPreauth('r-late');
+  });
+});
+
+describe('re-checked right before execution', () => {
+  it('remote taint after approval: holds() turns false and the re-check gates the call again without pre-authorization', async () => {
+    recordPreauthConsent('u1', 'demo');
+    register('r-late-remote');
+    const d = await gateToolCall('r-late-remote', call('demo_click'), ctx()) as ApprovalDecision;
+    expectPreauthorized(d);
+    taintRunRemote('r-late-remote', { via: 'tunnel' } as any);
+    expect(d.preauthHolds!()).toBe(false);
+    const again = d.preauthRecheck!();
+    expect(again).toBeInstanceOf(Promise);
+    await tick(); await tick();
+    const card = requests('r-late-remote').at(-1);
+    expect(card.reason?.kind).not.toBe('consent');
+    expect(card.remote).toBeTruthy();
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-late-remote');
+    await expect(again).resolves.toMatchObject({ action: 'reject' });
+    clearRunPreauth('r-late-remote');
+  });
+
+  it.each<[string, (runId: string) => void]>([
+    ['consent revoked', () => { revokePreauthConsent('u1', 'demo'); }],
+    ['the run registration cleared', (runId) => clearRunPreauth(runId)],
+    ['the plugin disabled', (runId) => { endPluginPreauthRuns('demo'); expect(runPreauth(runId)).toBeUndefined(); }],
+  ])('%s after approval: holds() is false and the call asks normally', async (_label, change) => {
+    recordPreauthConsent('u1', 'demo');
+    register('r-late2');
+    const d = await gateToolCall('r-late2', call('demo_click'), ctx()) as ApprovalDecision;
+    expectPreauthorized(d);
+    change('r-late2');
+    expect(d.preauthHolds!()).toBe(false);
+    const again = d.preauthRecheck!()!;
+    await tick(); await tick();
+    const card = requests('r-late2').at(-1);
+    expect(card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-late2');
+    await expect(again).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    clearRunPreauth('r-late2');
   });
 });
 
@@ -380,6 +577,35 @@ describe('plugin answers', () => {
     expect(results('r-lo')[0]).toMatchObject({ action: 'reject', by: { via: 'plugin', callerName: 'demo' } });
     clearRunPreauth('r-lo');
   });
+
+  it('the resolver itself checks the run owner and the bound tool; the list reports exactly what it accepts', async () => {
+    register('r-own');
+    recordPreauthConsent('u1', 'demo');
+    setApprovalTray('r-own', true); // tray runs publish cards side by side (plugin task runs are tray runs)
+    const risky = await asks('r-own', call('demo_click', { risky: true }), ctx());
+    const foreign = await asks('r-own', call('other_click', {}, 'c2'), ctx());
+    const shadowed = await asks('r-own', call('demo_click', {}, 'c3'), ctx({ boundTool: bindTo(shadow) }));
+    const list = listRunApprovals('r-own', 'demo');
+    const rights = Object.fromEntries(list.map((a) => [a.approvalId, [a.pluginCanApprove, a.pluginCanReject]]));
+    expect(rights[risky.card.approvalId]).toEqual([true, true]);
+    expect(rights[foreign.card.approvalId]).toEqual([false, false]);
+    expect(rights[shadowed.card.approvalId]).toEqual([false, false]);
+    // Another plugin (even one that owns other_click) cannot answer cards in demo's run.
+    expect(listRunApprovals('r-own', 'other').every((a) => !a.pluginCanApprove && !a.pluginCanReject)).toBe(true);
+    expect(() => resolvePluginApproval(foreign.card.approvalId, 'r-own', 'other', 'approve')).toThrow(/cannot be approved/);
+    expect(() => resolvePluginApproval(risky.card.approvalId, 'r-own', 'other', 'reject')).toThrow(/cannot be answered/);
+    expect(() => resolvePluginApproval(foreign.card.approvalId, 'r-own', 'demo', 'reject')).toThrow(/cannot be answered/);
+    expect(() => resolvePluginApproval(shadowed.card.approvalId, 'r-own', 'demo', 'approve')).toThrow(/cannot be approved/);
+    // Remote taint withdraws approve (reject stays), in the list and in the resolver alike.
+    taintRunRemote('r-own', { via: 'tunnel' } as any);
+    expect(listRunApprovals('r-own', 'demo').find((a) => a.approvalId === risky.card.approvalId)).toMatchObject({ pluginCanApprove: false, pluginCanReject: true });
+    expect(() => resolvePluginApproval(risky.card.approvalId, 'r-own', 'demo', 'approve')).toThrow(/cannot be approved/);
+    expect(resolvePluginApproval(risky.card.approvalId, 'r-own', 'demo', 'reject')).toBe(true);
+    for (const c of [foreign, shadowed]) resolveApproval(c.card.approvalId, { action: 'reject' }, 'r-own');
+    await Promise.all([risky.p, foreign.p, shadowed.p]);
+    setApprovalTray('r-own', false);
+    clearRunPreauth('r-own');
+  });
 });
 
 describe('unchanged without a request', () => {
@@ -393,14 +619,67 @@ describe('unchanged without a request', () => {
     expect(results('r-plain')[0]).toEqual({ approvalId: card.approvalId, action: 'approve', by: { via: 'local' } });
   });
 
+  it('confirmRequired is never called outside a run that asked for pre-authorization (full-auto, unattended, unparseable args)', async () => {
+    seenCalls.length = 0;
+    await expect(gateToolCall('r-elsewhere', call('demo_scoped', { risky: true }), ctx({ sessionId: 's9', approvalMode: 'full-auto', pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
+    await expect(gateToolCall('r-cron', call('demo_click', { risky: true }), ctx({ approvalMode: 'full-auto', unattended: true, pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
+    await expect(gateToolCall('r-cron', call('demo_throws'), ctx({ approvalMode: 'full-auto', pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
+    const bad: ToolCall = { id: 'cx', type: 'function', function: { name: 'demo_click', arguments: '{not json' } } as ToolCall;
+    await expect(gateToolCall('r-cron', bad, ctx({ approvalMode: 'full-auto', pluginPreauth: undefined }))).resolves.toEqual({ action: 'approve' });
+    expect(seenCalls).toHaveLength(0);
+    expect(requests('r-elsewhere')).toHaveLength(0);
+    expect(requests('r-cron')).toHaveLength(0);
+  });
+
   it('a second run in the same session without the request is not pre-authorized', async () => {
     recordPreauthConsent('u1', 'demo');
     register('r-first');
-    await expect(gateToolCall('r-first', call('demo_click'), ctx())).resolves.toEqual({ action: 'approve' });
+    expectPreauthorized(await gateToolCall('r-first', call('demo_click'), ctx()));
     clearRunPreauth('r-first'); // run settled
     const { card, p } = await asks('r-second', call('demo_click'), ctx());
     expect(card.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
     resolveApproval(card.approvalId, { action: 'reject' }, 'r-second');
     await p;
+  });
+});
+
+describe('the executor\'s last look and the native task tool list', () => {
+  const profile = createTanguProfile({ sandboxMode: 'none' });
+  it('a call approved by pre-authorization does not start once it no longer holds', async () => {
+    executed.length = 0;
+    const base = { execMode: 'host', cwd: home, sessionId: 's1', runId: 'r-exec', profile } as unknown as ToolContext;
+    const blocked = await executeTool(call('demo_later'), { ...base, stillPreauthorized: () => false });
+    expect(blocked).toMatchObject({ isError: true, metadata: { notStarted: 'changed' } });
+    expect(executed).toHaveLength(0);
+    const ran = await executeTool(call('demo_later'), { ...base, stillPreauthorized: () => true });
+    expect(ran.isError).toBeFalsy();
+    expect(executed).toEqual(['demo_later']);
+  });
+
+  it('toolNames of a plugin task unlock only the owner\'s own on-demand tools', () => {
+    const ctx = { execMode: 'host', cwd: home, sessionId: 's1', profile } as unknown as ToolContext;
+    const catalog = [{ name: 'demo_later' }, { name: 'other_later' }];
+    expect(pluginTaskUnlocks(ctx, 'demo', ['demo_later', 'other_later', 'demo_click', 'nope', 42], catalog)).toEqual(['demo_later']);
+    expect(pluginTaskUnlocks(ctx, 'other', ['demo_later', 'other_later'], catalog)).toEqual(['other_later']);
+    expect(pluginTaskUnlocks(ctx, 'demo', undefined, catalog)).toEqual([]);
+    expect(pluginTaskUnlocks(ctx, '', ['demo_later'], catalog)).toEqual([]);
+  });
+});
+
+describe('wiring in the loops (source check: a missing piece silently drops a rule)', () => {
+  const src = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  it('main loop binds the gate to this step, names the run owner, re-checks before execution and clears every exit', () => {
+    const loop = src('./agentLoop.ts');
+    expect(loop).toMatch(/boundTool: \(n\) => step\.bindings\.get\(n\)/);
+    expect(loop).toMatch(/\{ runOwner: input\.pluginOwner \}/);
+    expect(loop).toMatch(/const regate = decision\.preauthRecheck\?\.\(\);/);
+    expect(loop).toMatch(/stillPreauthorized: decision\.preauthHolds/);
+    expect(loop).toMatch(/async function terminalizeQueuedAbort\(runId: string\): Promise<void> \{\s*runSession\.delete\(runId\);\s*clearRunPreauth\(runId\);/);
+    expect(loop).toMatch(/unregisterRun\(runId\); abortReasons\.delete\(runId\); interruptReasons\.delete\(runId\);\s*clearRunPreauth\(runId\);/);
+    expect(loop).toMatch(/pluginTaskUnlocks\(toolGateCtx as ToolContext, input\.pluginOwner, agentConfig\.pluginToolNames, deferredCatalog\)/);
+    // Sub-agents: bound (confirmRequired applies) but never pre-authorized and never answerable by the plugin.
+    const sub = src('./subAgent.ts');
+    expect(sub).toMatch(/boundTool: \(n: string\) => step\.bindings\.get\(n\)/);
+    expect(sub).not.toMatch(/pluginPreauth:|runOwner:/);
   });
 });

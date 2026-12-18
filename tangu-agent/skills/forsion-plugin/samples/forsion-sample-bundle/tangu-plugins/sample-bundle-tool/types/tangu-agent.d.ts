@@ -133,13 +133,17 @@ export interface ToolCapabilities {
    *  to the model as the error result (e.g. "nothing to submit"); throwing or returning a non-string → the card shows as usual. */
   preflight?: (args: any) => string | null | undefined;
   /** Per-call "a person must confirm this" (sync, receives this call's parsed args and a read-only call context).
-   *  Any plugin may declare it; it only adds asks.
+   *  Called only in runs your plugin started with `preauthorizeOwnTools: true` (accepted by the engine), and only for
+   *  your own implementation of the tool. Everywhere else it is not called and the tool follows the person's approval
+   *  setting. Declaring it is also what makes the tool eligible for task pre-authorization.
    *  Non-empty string = must ask (the string is the reason shown on the card); null / undefined / '' = no.
    *  Throwing, returning anything else, or unparseable args = must ask. Beats task pre-authorization, session "always allow",
    *  custom / hook allow rules and full-auto; unattended / remote runs reject the call; "always allow" on it counts once.
+   *  In the run's main loop the card can be approved only through your plugin (`runs.answerApproval` with a native
+   *  gesture); the host card offers reject only, whether or not consent is on record. Sub-agent calls in that run are
+   *  still checked, but their cards are ordinary host cards your plugin cannot answer.
    *  The approved call runs with `ctx.userConfirmedCall === true`, so re-check the target before acting. Older engines ignore it.
-   *  Use `call` to scope the check, e.g. ask only in your own pre-authorized task: `call.preauthorized ? 'Sends a message' : null`.
-   *  Checks written as `(args) => …` keep working; engines before this field was added pass no second argument. */
+   *  Checks written as `(args) => …` keep working; engines before the second argument pass none. */
   confirmRequired?: (args: any, call: ConfirmCallContext) => string | null | undefined;
 }
 
@@ -149,8 +153,9 @@ export interface ConfirmCallContext {
   readonly runId: string;
   /** The conversation (session) of that run; '' when unknown. */
   readonly sessionId: string;
-  /** True when this run was started by the plugin that owns this tool with `preauthorizeOwnTools`, the person has
-   *  consented, and the run is not remote: your own task pre-authorization is in effect right now. */
+  /** True only when pre-authorization actually covers this call right now: the run's main loop (false for sub-agent
+   *  calls), same session and user, host execution, attended, not remote, your own `approval: 'command'` tool, and
+   *  the person's consent is on record. The same test the engine uses to skip the per-call card. */
   readonly preauthorized: boolean;
 }
 
@@ -221,11 +226,20 @@ export interface PluginRunStart {
   userId: string; prompt: string; cwd: string; modelId?: string; thinkingLevel?: string;
   agentSlug?: string; engineId?: string; engineModelId?: string; planMode?: boolean;
   parentSessionId?: string; sessionId?: string; requestId?: string; title?: string;
-  readOnly?: boolean; toolNames?: string[]; resumeSessionId?: string;
-  /** Request (not a grant): in this run only, this plugin's own tools declared `approval: 'command'` skip per-call approval.
-   *  Takes effect only while the user's consent for this plugin is on record (asked once, on a host card the plugin cannot
-   *  approve). Ignored for read-only and external-engine runs; never stored in the session, so later runs do not inherit it.
-   *  Older engines ignore it (every call follows the user's approval setting). */
+  readOnly?: boolean;
+  /** Tools the task needs. On the native engine, the ones your plugin provides (your own implementation) are loaded up
+   *  front instead of waiting for the model to request them; other names are ignored there. This does not restrict
+   *  the core tools the run may use. */
+  toolNames?: string[];
+  resumeSessionId?: string;
+  /** Request (not a grant): in this run only, this plugin's own tools that declare both `approval: 'command'` and
+   *  `confirmRequired` skip per-call approval (approval mode 'auto-edit', main loop only). Ownership and the
+   *  declaration are taken from the implementation that actually runs; a same-name tool from the core or another
+   *  plugin never qualifies. Takes effect only while the user's consent for this plugin is on record (asked once, on a
+   *  host card the plugin cannot approve; if saving the consent fails, the run continues as not consented). Ignored
+   *  for read-only and external-engine runs; never stored in the session, so later runs do not inherit it. When the
+   *  plugin is disabled, the engine stops its pre-authorized runs. Older engines ignore it (every call follows the
+   *  user's approval setting). */
   preauthorizeOwnTools?: boolean;
 }
 /** Consent for task pre-authorization. 'unknown' = the record could not be read; treat it as not granted. */
@@ -240,9 +254,11 @@ export interface PluginRunApproval {
   /** kind: 'mode' | 'custom-ask' | 'escalate' | 'protected' | 'control' | 'always' | 'confirm' | 'consent' (more may appear).
    *  'confirm' carries `detail` = the tool's confirmRequired reason. */
   reason?: { kind: string; mode?: string; rule?: string; detail?: string };
-  /** This plugin may approve it (own tool, not local-only, not the consent card). */
+  /** `answerApproval(..., 'approve', { source: 'native-gesture' })` would be accepted right now: a card raised in this
+   *  run's main loop (the run this plugin started), for this plugin's own tool, not local-only, not the consent card,
+   *  and the run is not remote. Same rule the answer API applies. */
   canApprove: boolean;
-  /** This plugin may reject it (own tool, or the consent card). */
+  /** `answerApproval(..., 'reject')` would be accepted right now (same ownership rule; consent cards included). */
   canReject: boolean;
 }
 export interface PluginApprovalAnswerOptions {
@@ -313,8 +329,9 @@ export interface TanguSdk {
     answerApproval?(runId: string, userId: string, approvalId: string, decision: 'approve' | 'reject', opts?: PluginApprovalAnswerOptions): Promise<boolean>;
     /** This user's consent for this plugin's task pre-authorization. Newer engines only. */
     preauthConsent?(userId: string): Promise<PluginPreauthConsent>;
-    /** Withdraw this user's consent. Always safe; running tasks ask per call from their next tool call.
-     *  `persisted: false` = the record on disk could not be updated (it may come back after an engine restart). Newer engines only. */
+    /** Withdraw this user's consent. Always safe; running tasks ask per call from their next tool call, and an open
+     *  consent card for this plugin is closed as declined. `persisted: false` = the record on disk could not be updated
+     *  (it may come back after an engine restart). Newer engines only. */
     revokePreauthConsent?(userId: string): Promise<{ persisted: boolean }>;
   };
   engines: {

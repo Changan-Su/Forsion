@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocaleProvider, translateFor } from '../i18n'
 import { ApprovalCard } from './ApprovalCard'
-import { alwaysAllowWorks, approvalReasonText, sanitizeApprovalReason } from '../approvalReason'
+import { alwaysAllowWorks, answeredByText, approvalReasonText, sanitizeAnswerBy, sanitizeApprovalReason } from '../approvalReason'
 import { useEngineTools } from '../amadeus/plugins/toolResultCards'
 import type { ApprovalRequest } from '../types'
 import '../tangu/store/standalone'
@@ -99,5 +99,16 @@ describe('approval reason: confirm / consent', () => {
   })
   it('confirm without detail uses the plain line', () => {
     expect(approvalReasonText({ kind: 'confirm' }, zh as any)).toBe(zh('approval.why.confirmPlain'))
+  })
+})
+
+describe('answered by the plugin that started the task', () => {
+  it('keeps via plugin through the sanitizer and says where it was answered', () => {
+    const by = sanitizeAnswerBy({ via: 'plugin', callerName: 'voice-pilot' })
+    expect(by).toEqual({ via: 'plugin' })
+    const en = (k: string, v?: Record<string, unknown>): string => translateFor('en', k, v as any)
+    expect(answeredByText(by, { remotePage: false, answeredHere: false }, en)).toBe('in the plugin that started the task')
+    expect(answeredByText(by, { remotePage: false, answeredHere: true }, en)).toBe('')
+    expect(sanitizeAnswerBy({ via: 'somewhere' })).toBeUndefined()
   })
 })

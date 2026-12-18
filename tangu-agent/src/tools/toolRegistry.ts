@@ -8,7 +8,7 @@
  */
 import { multiAccountToolAllowed } from './multiAccountTools.js';
 import { standInOf, standInToolDenied } from '../services/accessDomain.js';
-import type { ConfirmCallContext, ToolImpl, ToolContext } from './toolTypes.js';
+import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { presetOf } from '../core/presetTable.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
@@ -588,21 +588,14 @@ export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfi
 }
 
 /**
- * Per-call "must confirm" checks (capabilities.confirmRequired). Unlike approvalPreview / preflight this is not
- * official-only: it can only add asks. Same traversal as declaredApproval: every same-name declaration counts.
+ * The plugin that registered this provider, if it is a plugin provider in the global registry right now
+ * (plugins/bootstrap stamps ownerPlugin; app tool providers and core providers return undefined).
+ * Plugin task pre-authorization and capabilities.confirmRequired look only at the implementation a call is bound to.
  */
-export function declaredConfirmChecks(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<(args: any, call: ConfirmCallContext) => unknown> {
-  const found: Array<(args: any, call: ConfirmCallContext) => unknown> = [];
-  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
-    for (const t of providerTools(p)) {
-      if (t.name === name && t.capabilities && 'confirmRequired' in t.capabilities && t.capabilities.confirmRequired !== undefined) {
-        const f = t.capabilities.confirmRequired;
-        // Declared but not a function: cannot evaluate → must ask.
-        found.push(typeof f === 'function' ? f : () => { throw new Error('confirmRequired is not a function'); });
-      }
-    }
-  }
-  return found;
+export function pluginProviderOwner(source: object | undefined): string | undefined {
+  const p = source as ToolProvider | undefined;
+  if (!p || p.origin !== 'plugin' || typeof p.ownerPlugin !== 'string' || !p.ownerPlugin || !providers.includes(p)) return undefined;
+  return p.ownerPlugin;
 }
 
 /**

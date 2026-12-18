@@ -681,6 +681,8 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           remote: effectiveRemote(parentCtx), unattended: !!parentCtx.automationOrigin || !!parentCtx.muse,
           // 越界写升级按真实工作区判定、PermissionRequest hook 需要 profile(Codex 评审 #3)
           cwd: parentCtx.cwd, extraRoots: parentCtx.extraRoots, profile: parentCtx.profile,
+          // A plugin task's confirmRequired still applies to the owner's tool here (never pre-authorized, never plugin-only).
+          boundTool: (n: string) => step.bindings.get(n),
         },
         step.signal ? AbortSignal.any([step.signal, ...(parentCtx.signal ? [parentCtx.signal] : [])]) : parentCtx.signal,
       );

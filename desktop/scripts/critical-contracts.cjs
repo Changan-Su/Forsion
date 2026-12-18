@@ -37,9 +37,12 @@ const suites = {
     'src/tools/builtin/pluginSandbox.test.ts',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
+    // Plugin task pre-authorization: gate scope, plugin-only cards, plugin answers (SDK + resolver), renderer refusal.
+    'src/services/pluginRunPreauth.test.ts', 'src/plugins/runs.preauth.test.ts', 'src/routes/approvals.pluginOnly.test.ts',
   ],
   desktop: [
     'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
+    'frontend/src/components/ApprovalCard.plugin.test.ts', // plugin-only / consent approval cards
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',

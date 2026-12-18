@@ -44,6 +44,7 @@ registerMessages({
   'approval.byRegisteredDevice': { zh: '在已登记设备上', en: 'on a registered device' },
   'approval.byOther': { zh: '在另一台设备上', en: 'on another device' },
   'approval.byChannel': { zh: '经消息通道', en: 'via a messaging channel' },
+  'approval.byPlugin': { zh: '在发起任务的插件里', en: 'in the plugin that started the task' },
   // 散文类预览(approval_request.previewI18n):en 与引擎 webPublishPreview / accountActionPreview 逐字相同
   'approval.preview.webPublish': {
     zh: '把 {path} 发布为 Forsion 网页「{name}」（链接名：{slug}）。\n拿到链接的人都能打开。文件存进你的 Forsion 云盘，计入云盘用量。如果你已有名为 {slug} 的网页，它会被替换。',

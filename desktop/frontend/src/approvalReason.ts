@@ -112,7 +112,7 @@ export function approvalRemoteText(r: ApprovalRemote | undefined, t: (k: string,
 }
 
 // P1-K3
-const ANSWER_VIAS: ReadonlySet<string> = new Set<AnswerBy['via']>(['local', 'tunnel', 'p2p', 'lan', 'remote', 'channel'])
+const ANSWER_VIAS: ReadonlySet<string> = new Set<AnswerBy['via']>(['local', 'tunnel', 'p2p', 'lan', 'remote', 'channel', 'plugin'])
 
 /**
  * approval_result.by / inquiry_result.by 的白名单清洗(事件持久化重放,同 sanitizeApprovalReason 纪律)。via 过枚举(不认 → undefined,
@@ -146,6 +146,7 @@ export function answeredByText(
   // hostName = 本页驱动的那台电脑在名册里的名字(焦点展示名;没有就不带括号,不拿「你的电脑」兜底凑数)
   if (by.via === 'local') return o.remotePage ? (o.hostName ? t('approval.byHostNamed', { device: o.hostName }) : t('approval.byHost')) : ''
   if (by.via === 'channel') return t('approval.byChannel')
+  if (by.via === 'plugin') return t('approval.byPlugin')
   return t('approval.byOther')
 }
 
