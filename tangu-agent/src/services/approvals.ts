@@ -1562,7 +1562,7 @@ export async function gateToolCall(
   // 挂起(park)的这张,以及它兑现途中改参数后的重闸(主循环同样不等它):名额不在审批这里还(services/runAdmission.ts)
   const parkedWait = !!ctx.park || !!ctx.parkedWait;
   // Must-confirm on the owner's tool in a run whose pre-authorization is in effect: only the owner plugin approves it.
-  const pluginOnly = mustAsk && !protectedAsk && pluginPreauthInEffect(runId, name, ctx, remote);
+  const pluginOnly = mustAsk && !protectedAsk && pluginPreauthInEffect(runId, name, remote);
   const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, {
     parked: parkedWait, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent, ...(browserCard ? { browser: browserCard } : {}),
     ...(pluginOnly ? { pluginOnly: true } : {}),
@@ -1631,10 +1631,12 @@ function eligiblePreauth(runId: string, name: string, ctx: GateCtx, remote: Remo
   return entry;
 }
 
-/** Pre-authorization is in effect for this owner tool call right now (consent granted). No prompts, no writes. */
-function pluginPreauthInEffect(runId: string, name: string, ctx: GateCtx, remote: RemoteInfo | undefined): boolean {
-  const entry = eligiblePreauth(runId, name, ctx, remote);
-  return !!entry && runConsent(entry) === 'granted';
+/** This run's pre-authorization is in effect for the owner's tool right now (consent granted). Judged per run, not per
+ *  call path: a sub-agent's must-confirm card in the same run is plugin-only too. No prompts, no writes. */
+function pluginPreauthInEffect(runId: string, name: string, remote: RemoteInfo | undefined): boolean {
+  if (remote || effectiveRemote({ runId })) return false;
+  const entry = runPreauth(runId);
+  return !!entry && ownsTool(entry, name) && runConsent(entry) === 'granted';
 }
 
 /**

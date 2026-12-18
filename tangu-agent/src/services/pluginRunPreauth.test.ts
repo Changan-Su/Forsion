@@ -272,6 +272,17 @@ describe('must-confirm beats pre-authorization, always-allow and full-auto', () 
     clearRunPreauth('r-risky');
   });
 
+  it('a sub-agent\'s risky call in the same pre-authorized run is plugin-only too', async () => {
+    recordPreauthConsent('u1', 'demo');
+    register('r-sub');
+    const { card, p } = await asks('r-sub', call('demo_click', { risky: true }), ctx({ pluginPreauth: undefined, sessionId: 's-child' }));
+    expect(card.pluginOnly).toBe(true);
+    expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-sub')).toBe(false);
+    expect(resolvePluginApproval(card.approvalId, 'r-sub', 'demo', 'approve')).toBe(true);
+    await expect(p).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    clearRunPreauth('r-sub');
+  });
+
   it('the renderer can still reject a plugin-only card', async () => {
     recordPreauthConsent('u1', 'demo');
     register('r-risky2');
