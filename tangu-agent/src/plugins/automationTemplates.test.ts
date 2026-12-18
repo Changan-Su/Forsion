@@ -183,6 +183,35 @@ describe('参数代入', () => {
     expect(resolveParams(t, { table: 'Shop/Stock.db' })).toEqual({ ok: true, values: { table: 'Shop/Stock.db', min: 20 } });
   });
 
+  it('插件手册里的示例(db_changed + row_added + 整串 number 参数进 max_per_day)能解析、能建出规则', async () => {
+    await writeTpl('new-order', {
+      formatVersion: 1,
+      name: { zh: '新订单提醒', en: 'Remind me of new orders' },
+      description: { zh: '订单表新增一行时提醒', en: 'Notify when a row is added to the order table' },
+      params: [
+        { key: 'table', type: 'db', name: { zh: '订单表', en: 'Order table' } },
+        { key: 'perDay', type: 'number', name: { zh: '每天至多', en: 'At most per day' }, default: 20 },
+      ],
+      rule: {
+        cond_type: 'db_changed', path: '{{param.table}}', event: 'row_added', max_per_day: '{{param.perDay}}',
+        actions: [{ type: 'notify', title: '新订单', body: '{{row.客户}}:{{row.数量}} 件' }],
+      },
+    });
+    const [t] = await listed();
+    expect(t.invalid).toBeUndefined();
+    expect(t.needsReview).toBe(false);
+    const p = resolveParams(t, { table: 'Shop/Orders.db' });
+    expect(p).toEqual({ ok: true, values: { table: 'Shop/Orders.db', perDay: 20 } });
+    if (!p.ok) return;
+    const b = buildTemplateRule(PLUGIN, t, p.values, 'en', { ...env, vaultPath: '/vault' });
+    expect(b.ok, JSON.stringify(b)).toBe(true);
+    if (!b.ok) return;
+    expect(b.value.desc).toBe('Remind me of new orders');
+    expect(b.value.maxPerDay).toBe(20);
+    expect(b.value.cond).toMatchObject({ type: 'db_changed', path: 'Shop/Orders.db', event: 'row_added' });
+    expect(b.value.actions).toEqual([{ type: 'notify', title: '新订单', body: '{{row.客户}}:{{row.数量}} 件' }]);
+  });
+
   it('tool_call 只许本插件声明了 automationSafe 的工具', async () => {
     await writeTpl('low-stock', tpl({ rule: { cond_type: 'every', interval: '1h', actions: [{ type: 'tool_call', tool: 'run_bash', args: {} }] } }));
     const [t] = await listed();

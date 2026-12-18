@@ -45,6 +45,13 @@ const payload = (over: Partial<ValidatedTrigger> = {}): ValidatedTrigger => ({
   cooldownHours: 0, agentSlug: undefined, enabled: true, actions: [{ type: 'notify', title: 'Low stock' }], ...over,
 });
 
+/** 一个月后的本地 "YYYY-MM-DD HH:mm"(at 只收一年内)。 */
+function inAMonth(): string {
+  const d = new Date(Date.now() + 30 * 86_400_000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} 09:00`;
+}
+
 /** 桌面面板拨开关 / 插件停用逐条关的真实形状:triggerToUpsert(列表那份)→ validateTriggerInput。 */
 function toggleInput(t: MuseTrigger, enabled: boolean): TriggerInput {
   const c = t.cond as any;
@@ -86,6 +93,14 @@ describe('edited:用户改过插件规则的内容才记', () => {
       { desc: 'Sold', cond_type: 'plugin:demo-shop:sold', params: { room: 'a' }, actions: [{ type: 'remind', title: 'hi' }] },
       { desc: 'Restock', cond_type: 'every', interval: '1h', actions: [{ type: 'tool_call', tool: 'demo_restock', args: { qty: 3 } }] },
       { desc: 'Daily', cond_type: 'daily_at', time: '09:00', prompt: 'look', only: { weekdays: [5, 1] }, max_per_day: 2, actions: [{ type: 'notify', title: 'n', body: 'b' }] },
+      // 缺省冷却 / 时区 / 单列 + equals / 指定 agent / 事件 / 字数 / 定时:往返时这些归一值也要和落盘一致
+      { desc: 'Morning', cond_type: 'daily_at', time: '08:30', time_zone: 'Asia/Shanghai', prompt: 'brief' },
+      { desc: 'Paid', cond_type: 'db_changed', path: 'Shop/Orders.db', event: 'cell_changed', vault: '/vault', column_id: 'c3', equals: 'paid', actions: [{ type: 'notify', title: 'paid' }] },
+      { desc: 'Helper', cond_type: 'every', interval: '1d', agent_slug: 'helper', prompt: 'check in' },
+      { desc: 'Run', cond_type: 'every', interval: '1d', actions: [{ type: 'agent_run', agentSlug: 'helper', prompt: 'sum up' }] },
+      { desc: 'Seen', cond_type: 'event_seen', match: 'build ok', prompt: 'react' },
+      { desc: 'Long', cond_type: 'file_chars_gte', path: 'Notes/a.md', n: 500, prompt: 'review' },
+      { desc: 'Once', cond_type: 'at', datetime: inAMonth(), actions: [{ type: 'notify', title: 'once' }] },
     ];
     for (const input of inputs) {
       await seed([]);
