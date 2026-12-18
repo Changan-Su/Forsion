@@ -261,7 +261,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
   const chats = new Set(sessions.filter(s => { const cfg = configs[s.id] ?? s.agent_config; return !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id)) }).map(s => s.id))
   const writeInput = { mail: [...inbox.messages, ...inbox.archived], sessions, chats, dm, done, waits: attention }
   const readPlan = planReadAll({ ...writeInput, mail: inbox.messages, unreadCount: inbox.unreadCount, sessions: sessions.filter(s => !held.includes(s.id)) })
-  const canReadAll = !uid && (readPlan.letters.length > 0 || readPlan.chats.length > 0)
+  const canReadAll = !uid && (readPlan.letters.length > 0 || readPlan.chats.length > 0 || readPlan.more)
   const bulk = (keys: string[], action: BulkAction) => {
     const plan = planBulk(keys, action, writeInput)
     const store = useInbox.getState()

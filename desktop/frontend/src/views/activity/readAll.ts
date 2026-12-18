@@ -5,6 +5,8 @@ import { create } from 'zustand'
 import { useAttention } from '../../stores/attentionStore'
 import { useApp } from '../../stores/appStore'
 import { useInbox } from '../../stores/inboxStore'
+import { listInbox } from '../../services/backendService'
+import { homeTarget } from '../../services/engine/targets'
 
 export interface ReadAllInput {
   mail: readonly { id: string; read_at: string | null; archived_at: string | null }[]
@@ -27,11 +29,11 @@ export function chatReadable(id: string, input: Pick<ReadAllInput, 'sessions' | 
 }
 
 export function planReadAll(input: ReadAllInput) {
-  // 只写手上这份列表里的信:撤销按同一份 id 原样退回(服务端整批 read-all 会动到没加载的信,撤销对不上)。
-  // 超出第一页的未读留着,列表翻上来后再点一次。
+  // 逐封写、记下 id:撤销按同一份 id 原样退回(服务端整批 read-all 会动到没记下的信,撤销对不上)。
+  // 列表一页装不下全部未读时(more),再按「未读」拉一遍补齐 id,照样逐封写。
   const letters = input.mail.filter(m => !m.read_at && !m.archived_at).map(m => m.id)
   const chats = input.sessions.map(s => s.id).filter(id => chatReadable(id, input))
-  return { letters, chats }
+  return { letters, chats, more: input.unreadCount > letters.length }
 }
 
 export type BulkAction = 'read' | 'unread' | 'archive'
@@ -88,12 +90,12 @@ export async function readChatsNow(ids: readonly string[]) {
   await Promise.all(ids.map(async id => commit(id, await watermark(id, at), at)))
 }
 
-let pending: { letters: string[]; chats: Promise<[string, string | null][]>; timer: number; at: number } | null = null
+let pending: { letters: string[]; chats: Promise<[string, string | null][]>; timer: ReturnType<typeof setTimeout>; at: number; undone: { value: boolean } } | null = null
 
 function flush() {
   if (!pending) return
   const { chats, timer, at } = pending
-  window.clearTimeout(timer)
+  clearTimeout(timer)
   pending = null
   useReadHold.setState({ chats: [], undo: 0 })
   void chats.then(marks => Promise.all(marks.map(([id, message]) => commit(id, message, at)))).catch(() => {})
@@ -102,19 +104,29 @@ function flush() {
 /** 全部已读:信件马上写(撤销按同一份 id 退回);私聊在点下去时定好水位,压 5 秒再写,撤销 = 不写。 */
 export function readAll(plan: ReturnType<typeof planReadAll>) {
   flush()
-  if (!plan.chats.length && !plan.letters.length) return
+  if (!plan.chats.length && !plan.letters.length && !plan.more) return
   const at = epoch
   const inbox = useInbox.getState()
-  for (const id of plan.letters) inbox.markRead(id, true)
+  const letters = [...plan.letters]
+  const undone = { value: false }
+  for (const id of letters) inbox.markRead(id, true)
   const chats = Promise.all(plan.chats.map(async id => [id, await watermark(id, at).catch(() => null)] as [string, string | null]))
-  pending = { letters: plan.letters, chats, timer: window.setTimeout(flush, UNDO_MS), at }
+  pending = { letters, chats, timer: setTimeout(flush, UNDO_MS), at, undone }
+  if (plan.more) void listInbox(homeTarget(), 'unread').then(rows => {
+    if (at !== epoch || undone.value) return
+    for (const m of rows) if (!m.read_at && !m.archived_at && !letters.includes(m.id)) {
+      letters.push(m.id)
+      useInbox.getState().markRead(m.id, true)
+    }
+  }).catch(() => {})
   useReadHold.setState({ chats: plan.chats, undo: Date.now() })
 }
 
 export function undoReadAll() {
   if (!pending) return
-  const { letters, timer, at } = pending
-  window.clearTimeout(timer)
+  const { letters, timer, at, undone } = pending
+  undone.value = true
+  clearTimeout(timer)
   pending = null
   useReadHold.setState({ chats: [], undo: 0 })
   if (at !== epoch) return
@@ -125,7 +137,7 @@ export function undoReadAll() {
 /** 切账号 / 换收件通道:压着的私聊回执作废,在途的 await 回来也不再写(不能写到下一个账号去)。 */
 export function dropReadAll() {
   epoch++
-  if (pending) window.clearTimeout(pending.timer)
+  if (pending) clearTimeout(pending.timer)
   pending = null
   useReadHold.setState({ chats: [], undo: 0 })
 }
