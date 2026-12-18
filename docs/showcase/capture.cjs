@@ -83,7 +83,7 @@ for(const [i,m] of mails.entries())m.title=local(m.title,en.mailTitles[i])
 mails[1].body=local(mails[1].body,en.secondMailBody)
 // Serve the shipped portraits through the same binary endpoint the app uses.
 // Read the canonical source rather than copying artwork into the fixture.
-const portraitSource = fs.readFileSync(path.join(REPO,'tangu-agent/src/agents/builtinAvatars.ts'),'utf8')
+const portraitSource = fs.readFileSync(path.join(REPO,'tangu-agent/src/agents/builtinAvatarData.ts'),'utf8')
 const portraits = Object.fromEntries(people.map(([slug]) => {
  const match = portraitSource.match(new RegExp(slug + ": '([^']+)'"))
  if(!match) throw Error('Missing built-in portrait: '+slug)

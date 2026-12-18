@@ -8,7 +8,9 @@ import type {
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
-import { accountReadAllowed } from '../../../../tangu-agent/src/contracts/accountRoutes'
+import { memberEngineRefuses, memberRefusal } from './engine/memberRoutes'
+
+export { memberEngineRefuses }
 import { fetchOpts, type EngineTarget } from './engine/targets'
 import { targetCaps, type TargetCaps } from './engine/targetCaps'
 import { classify, noteReachable, noteVerdict } from './engine/health'
@@ -35,16 +37,6 @@ type RequestOptions = { timeoutMs?: number; onUploadProgress?: (sent: number, to
 
 export async function request<T>(t: EngineTarget, path: string, init?: RequestInit, opts?: RequestOptions): Promise<T> {
   return (await requestResponse(t, path, init, opts)).json() as Promise<T>
-}
-
-/** 组织成员页(Unit 页面声明了 member、带成员引擎)上,本页的引擎是多账号引擎:白名单外的读按设计一律 403。
- *  这类读不发出去,直接给和 403 LOCAL_ONLY 同形的错(调用方原来就接这个 403),免得每次加载刷一串失败请求。
- *  判定用引擎与宿主共用的那份路由契约;写请求照常发,由那边判。 */
-export function memberEngineRefuses(t: Pick<EngineTarget, 'key'>, path: string, init?: RequestInit): boolean {
-  if (t.key !== 'home' || (init?.method && init.method.toUpperCase() !== 'GET')) return false
-  const page = typeof window === 'undefined' ? undefined
-    : (window as unknown as { __FORSION_UNIT_PAGE__?: { member?: { engineAvailable?: boolean } } }).__FORSION_UNIT_PAGE__
-  return !!page?.member?.engineAvailable && !accountReadAllowed(path)
 }
 
 async function requestResponse(t: EngineTarget, path: string, init?: RequestInit, opts?: RequestOptions, etag?: string): Promise<Response> {
@@ -91,6 +83,7 @@ async function requestResponse(t: EngineTarget, path: string, init?: RequestInit
 /** 头像 / 项目图标这类 blob 的 GET。home 与改造前逐字一致(两参);非 home 带目标键,让 401 拦截器知道是哪台拒的
  *  (§3.5 的 401 单一路径 —— 漏了第三参,unit 的 401 会被当成 home 的走本机过期流程)。 */
 async function blobFetch(t: EngineTarget, url: string): Promise<Response> {
+  if (url.startsWith(t.base) && memberEngineRefuses(t, url.slice(t.base.length))) return memberRefusal()
   const init = { headers: await t.headers(true) }
   const o = fetchOpts(t)
   return o ? authFetch(url, init, o) : authFetch(url, init)
@@ -1062,7 +1055,15 @@ export const deleteAgentAvatar = (t: EngineTarget, slug: string) =>
 /** 拉头像为 object URL(带鉴权;无/失败返回 null)。调用方负责 URL.revokeObjectURL。 */
 export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<string | null> {
   try {
-    const r = await blobFetch(t, `${t.base}/agent/agents/${encodeURIComponent(slug)}/avatar`)
+    const path = `/agent/agents/${encodeURIComponent(slug)}/avatar`
+    // 组织成员页:引擎不对账号开放头像接口,那边的 Agent 也没有自己上传的头像(上传同样不开放)。内置 Agent 用随包的那张,不发请求
+    if (memberEngineRefuses(t, path)) {
+      const { BUILTIN_AVATARS } = await import('../../../../tangu-agent/src/agents/builtinAvatarData')
+      const data = Object.hasOwn(BUILTIN_AVATARS, slug) ? BUILTIN_AVATARS[slug] : null
+      if (!data) return null
+      return URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/webp' }))
+    }
+    const r = await blobFetch(t, `${t.base}${path}`)
     if (!r.ok) return null
     return URL.createObjectURL(await r.blob())
   } catch { return null }

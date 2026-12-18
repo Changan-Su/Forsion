@@ -48,7 +48,6 @@ export const ROUTE_ALLOWLIST: ReadonlyArray<RouteRule> = [
   { quota: true, method: 'PATCH', path: '/agent/agents/:slug', why: 'patchAgent under this account agents/' },
   { method: 'GET', path: '/agent/agents/:slug/memory', why: 'memory repository under this account agents/<slug>; cloud sync is a no-op without an agentFiles brain' },
   { quota: true, method: 'PUT', path: '/agent/agents/:slug/memory', why: 'memory repository under this account agents/<slug>' },
-  { method: 'GET', path: '/agent/agents/:slug/avatar', why: 'readAgentAvatar: the avatar file under this account agents/<slug>/Library, or the packaged image of a built-in Agent; read only, binary image response' },
   // ── 记忆 / 日志(当前 Agent 的,本地记忆 brain 按路径走)──
   { method: 'GET', path: '/agent/memory', why: 'local memory brain under this account agents/<slug>' },
   { quota: true, method: 'POST', path: '/agent/memory', why: 'local memory brain under this account agents/<slug>' },
@@ -119,10 +118,17 @@ export function validTaskRequest(path: string, body?: unknown): boolean {
   return true
 }
 
+const TASK_READ_KEYS = ['filter', 'limit', 'offset', 'projection', 'include', 'triggerId']
+
 /** Would a multi-account engine answer this GET for an account (`path` may carry a query)? The engine and the host
  *  stay the gate; a browser shell asks first so it does not send requests that are refused by design. */
 export function accountReadAllowed(path: string): boolean {
-  const route = path.split('?')[0]
-  if (taskPath(route)) return validTaskRequest(path)
+  const [route, query] = path.split('?')
+  if (taskPath(route)) {
+    // The relay in front of the host drops query keys it does not forward; judge what would arrive.
+    const kept = new URLSearchParams()
+    for (const [key, value] of new URLSearchParams(query)) if (TASK_READ_KEYS.includes(key)) kept.append(key, value)
+    return validTaskRequest(route + (kept.size ? '?' + kept : ''))
+  }
   return accountJsonRoute('GET', route) || accountWorkspaceRoute('GET', route)
 }
