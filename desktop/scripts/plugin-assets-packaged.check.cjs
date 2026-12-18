@@ -110,7 +110,10 @@ globalThis.__assetFixture = {
     await face.load()
     document.fonts.add(face)
     const fontOk = document.fonts.check('16px AssetFixtureFont')
-    return { value, sum, fontOk, chunkMs, missingIsNull: u('dist/nope.js') === null, escapeIsNull: u('../main.js') === null, chunkUrl }
+    // 探针:跨 scheme 的 new Worker(url) 是不是被挡(决定 CSP 的 worker-src 要不要加 forsion-plugin:)
+    let worker = 'constructed'
+    try { const w = new Worker(chunkUrl, { type: 'module' }); await new Promise((res) => { w.onerror = (e) => { worker = 'error-event:' + (e.message || 'load failed'); res() }; setTimeout(res, 1500) }); w.terminate() } catch (e) { worker = 'throws:' + (e && e.name) + ':' + String(e && e.message).slice(0, 160) }
+    return { value, sum, fontOk, chunkMs, missingIsNull: u('dist/nope.js') === null, escapeIsNull: u('../main.js') === null, chunkUrl, worker }
   },
 }
 `
@@ -264,6 +267,7 @@ async function main() {
     check(stage, 'document.fonts.check 为真', r.fontOk === true)
     check(stage, '分块 / wasm / 字体各取到一次', count('dist/chunk.js') === 1 && count('dist/add.wasm') === 1 && count('fonts/fixture.woff2') === 1, JSON.stringify(hits.map((h) => `${h.rel}:${h.status}:${h.bytes}`)))
     check(stage, '清单外 / 越界路径 ctx.assets.url 返回 null', r.missingIsNull === true && r.escapeIsNull === true)
+    console.log(`  new Worker(forsion-plugin:…) 探针:${r.worker}`)
     const touched = run.atimes()
     check(stage, '(仪器自校)打开后分块 atime 确实变了', touched.some((f) => f.rel === 'dist/chunk.js'), JSON.stringify(touched.map((f) => f.rel)))
     return { ...r, hits }
