@@ -24,6 +24,7 @@
  *   F2 开发副本加载(清单变不完整;主窗口只重载了开发副本那一行)→ 商店版的工具和技能从引擎里没了,坏拓展(看得见、在跑)还在名单里,
  *      设置页开发副本那一行写开发副本那一句;
  *   F3 关掉开发副本再打开 → 商店版仍然没有,坏拓展仍在;
+ *   F3b 清单仍不完整时关掉坏拓展(看得见、点过名)→ 从名单里撤掉;再打开 → 回到名单;
  *   F4 引擎重启(名单清空)→ 宿主照样重新点名看得见且在跑的(坏拓展回到名单),商店版仍然没有;
  *   F5 撤下开发副本 → 商店版回来。
  * 每次说「没了」都要求引擎三处答 200(absent)。
@@ -296,6 +297,18 @@ async function main() {
     const noteBack = await waitFor(async () => /开发副本不在插件文件夹里/.test(await devNote()), 15000)
     r = await settleM(devAbsent)
     check('F3 关掉开发副本再打开 → 商店版仍然没有,坏拓展仍在;开发副本那一行的小字跟着去而复返', offOk && noteBack && r.ok, `off ${offShow} on noteBack=${noteBack} ${show(r.s)}`)
+
+    // F3b 清单不完整时关掉一个看得见、点过名的拓展:要从引擎名单里撤掉(不再卡住);再打开 → 回来
+    if (await backF.count()) await backF.first().click().catch(() => {})
+    const brokenSw = fl.locator(`.plugin-card[data-plugin-id="${BROKEN}"] [data-plugin-switch]`)
+    await brokenSw.first().click()
+    await skipDisableReason(fl)
+    r = await settleM((s) => absent(s) && !s.brokenNominated)
+    const brokenOff = r.ok
+    const brokenOffShow = show(r.s)
+    await brokenSw.first().click()
+    r = await settleM(devAbsent)
+    check('F3b 清单不完整时关掉看得见、点过名的拓展 → 从名单里撤掉;再打开 → 回来', brokenOff && r.ok, `off ${brokenOffShow} on ${show(r.s)}`)
 
     const pidF = engineProc(fx.home)?.pid || 0
     await win.evaluate(() => window.tangu.backendRestart())

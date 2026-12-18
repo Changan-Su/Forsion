@@ -129,12 +129,7 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
 }): void {
   attachAddonEngineHost({
     ...h,
-    candidates: () => {
-      const all = h.plugins()
-      return all.flatMap((p): AddonEngineCandidate[] => p.addonEngineHalf ? [{ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) }]
-        : p.addonEngineHalfUnknown && !p.dev ? [{ id: p.id, dir: p.dir, version: p.version, state: null, halfUnknown: true, stopped: explicitlyStopped(p, all, h.wanted) }]
-          : [])
-    },
+    candidates: () => addonEngineCandidates(h.plugins(), h.wanted),
     folders: () => addonEngineFolders(h.plugins()),
     subscribe: (listener) => {
       const offStore = h.subscribe(listener)
@@ -144,6 +139,13 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
       return () => { offStore(); offControl(); offHooks() }
     },
   })
+}
+
+/** 交给点名计划的拓展:装载器报了 addonEngineHalf 的(按 addonStatus 算状态),和顶层目录读不出来的(只判明确停了没有)。 */
+export function addonEngineCandidates(all: readonly AmadeusPlugin[], wanted: (p: AmadeusPlugin) => boolean): AddonEngineCandidate[] {
+  return all.flatMap((p): AddonEngineCandidate[] => p.addonEngineHalf ? [{ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) }]
+    : p.addonEngineHalfUnknown && !p.dev ? [{ id: p.id, dir: p.dir, version: p.version, state: null, halfUnknown: true, stopped: explicitlyStopped(p, all, wanted) }]
+      : [])
 }
 
 /** 顶层目录读不出来的拓展(门禁照旧挡着,状态只会是 blocked):明确不该跑 = 用户关了它、只跑原版 / 停住 / 已并入、原插件被关掉。
