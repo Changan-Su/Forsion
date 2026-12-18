@@ -6,7 +6,11 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest'
 import { runInNewContext } from 'node:vm'
-import figures from './sketchFigures.js?raw'
+import rawFigures from './sketchFigures.js?raw'
+import { FS_LAYERS_ISSUE_SCRIPT } from './sketchWrapper'
+
+// 与卡片 iframe 一样:先注入唯一一份校验 fsLayersIssue(contracts/intelligentUiLayers.ts),再跑 sketchFigures.js
+const figures = `${FS_LAYERS_ISSUE_SCRIPT}\n${rawFigures}`
 
 type LayersClass = { valid(d: unknown): boolean; colsFor(width: number, count: number): number }
 
@@ -41,6 +45,21 @@ const one = (c: unknown) => ({ columns: [c] as Array<ReturnType<typeof col>> })
 const n = <T>(k: number, f: (i: number) => T) => Array.from({ length: k }, (_, i) => f(i))
 
 describe('Layers.valid', () => {
+  // Codex 12-18 #8:注入的校验函数自己抛错(编译器塞了外部引用之类)时画占位,不让异常冲掉占位逻辑
+  it('is false, not a throw, when the injected rule set is missing or throws', () => {
+    const load = (prefix: string) => {
+      const defined: Record<string, unknown> = {}
+      runInNewContext(`${prefix}\n${rawFigures}`, {
+        window: {}, HTMLElement: class {}, HTMLFormElement: class {},
+        document: { readyState: 'complete', addEventListener() {} },
+        customElements: { get: () => undefined, define: (name: string, cls: unknown) => { defined[name] = cls } },
+      })
+      return defined['fs-layers'] as LayersClass
+    }
+    expect(load('').valid(FOUR())).toBe(false)
+    expect(load('const fsLayersIssue = () => { throw new ReferenceError("__name is not defined") };').valid(FOUR())).toBe(false)
+  })
+
   it('accepts the four-approaches sample, a single-column architecture and optional fields', () => {
     expect(Layers.valid(FOUR())).toBe(true)
     expect(Layers.valid({ title: 'T', caption: 'C', columns: [col([{ row: [{ label: 'a' }, { label: 'b' }] }, { label: 'core', tone: 'strong' }], { badge: 'Pick', notes: ['x'] })] })).toBe(true)

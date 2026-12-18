@@ -5,12 +5,12 @@ import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabil
 
 describe('uiRendererCapabilities', () => {
   it('reports native documents on the phone app, and nothing that needs model HTML or widgets', () => {
-    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1'])
+    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1', 'intelligent-ui-layers.v1'])
     expect(sendsAppCardCatalog('mobile')).toBe(false)
   })
   it('announces answer form selection on desktop and web and withholds cloud actions before discovery', () => {
-    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1', 'intelligent-ui-form.v1'])
-    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'intelligent-ui-form.v1'])
+    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1', 'intelligent-ui-form.v1', 'intelligent-ui-layers.v1'])
+    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'intelligent-ui-form.v1', 'intelligent-ui-layers.v1'])
     expect(sendsAppCardCatalog('desktop')).toBe(true)
     expect(sendsAppCardCatalog('web')).toBe(true)
   })
@@ -18,6 +18,10 @@ describe('uiRendererCapabilities', () => {
     const ready = uiRendererCapabilities(platform, true)
     expect(ready).toContain('intelligent-ui-actions.v1')
     expect(ready.filter(x => x !== 'intelligent-ui-actions.v1')).toEqual(uiRendererCapabilities(platform))
+  })
+  // 老引擎先截前 16 项:新能力排在每端列表最后,agentRunService 又把界面能力整段放在 client_capabilities 最后
+  it.each(['desktop', 'web', 'mobile'] as const)('lists intelligent-ui-layers.v1 last on %s, with or without cloud actions', platform => {
+    for (const cloud of [false, true]) expect(uiRendererCapabilities(platform, cloud).at(-1)).toBe('intelligent-ui-layers.v1')
   })
   it('fits the engine handshake format, which drops anything else silently', () => {
     for (const p of ['desktop', 'web', 'mobile'] as const) for (const c of uiRendererCapabilities(p)) expect(c).toMatch(/^[a-z][a-z0-9-]{0,23}\.[a-z0-9-]{1,16}$/)

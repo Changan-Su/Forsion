@@ -9,6 +9,7 @@ import { uiInputsAnnounced, uiInputsReadout } from './intelligentUiInputs.js'
 import { uiDataAnnounced, uiDataReadoutText } from './intelligentUiData.js'
 import { uiCatalogEntry, uiCatalogFor, type UICatalogSlot } from '../../contracts/intelligentUiCatalog.js'
 import { uiActionsAnnounced } from './intelligentUiActions.js'
+import { uiLayersAnnounced } from './intelligentUiLayers.js'
 
 export const INTELLIGENT_UI_CAPABILITY = 'intelligent-ui.v1'
 /** The client also renders version 2 (state, derived values, expressions). Sent alongside v1. */
@@ -58,8 +59,9 @@ const v1Actions = (): string => uiCatalogFor({ version: 1 }).filter(e => e.slot 
 
 /** 原生文档的常驻段。html = 这一发也有 HTML 卡(intelligent_ui_html);appCards = 这一发有应用卡目录(list_intelligent_cards 在场)。
  *  两者都在时与改造前的 INTELLIGENT_UI_SECTION 逐字相同(单测钉住:桌面的提示与前缀缓存不动)。
- *  html=false(手机 App):不提 HTML 卡;appCards=false:不教 app-card,工具表里也没有 list_intelligent_cards —— 段与工具同口径(#1085)。 */
-export function intelligentUiSection({ html, appCards }: { html: boolean; appCards: boolean }): string {
+ *  html=false(手机 App):不提 HTML 卡;appCards=false:不教 app-card,工具表里也没有 list_intelligent_cards —— 段与工具同口径(#1085)。
+ *  layers:没有 HTML 卡的端报了 intelligent-ui-layers.v1,「画不了示意图」那句留出分层结构图(见 Layered structure 段);缺省逐字不变。 */
+export function intelligentUiSection({ html, appCards, layers = false }: { html: boolean; appCards: boolean; layers?: boolean }): string {
   return `## Intelligent UI
 ${presentationChoice(html)}
 Deliver a native view by making an actual intelligent_ui function call. A JSON object written in
@@ -103,8 +105,7 @@ work, not time already spent. Do not invent elapsed time. New checklists start u
 describe already completed work in a text block and put only remaining work in new checklists.
 ${html ? `Use intelligent_ui_html only for custom charts, diagrams and simulations that
 this schema cannot express. A native document satisfies the visual-delivery requirement.
-When visuals are set to less, use either visual tool only on an explicit request.` : `This client has no HTML cards: drawn charts, diagrams and simulations are not available, so use a
-Markdown table or list when one would help. A native document satisfies the visual-delivery requirement.
+When visuals are set to less, use either visual tool only on an explicit request.` : `This client has no HTML cards: drawn charts, ${layers ? 'simulations and diagrams other than layered\nstructures (the layers block) are not available, so use a ' : 'diagrams and simulations are not available, so use a\n'}Markdown table or list when one would help. A native document satisfies the visual-delivery requirement.
 When visuals are set to less, use intelligent_ui only on an explicit request.`}
 
 Pass document as a JSON string with these fields IN ORDER (all required):
@@ -148,12 +149,13 @@ export const INTELLIGENT_UI_SECTION = intelligentUiSection({ html: true, appCard
 
 /** Only for clients that announce intelligent-ui.v2; pushed right after INTELLIGENT_UI_SECTION. */
 /** data(#1088):报了 intelligent-ui-data.v1 的客户端,图表归原生(见 Data views 段),这里不再把图表指给 HTML 卡 / 说成画不了。 */
-export function intelligentUiV2Section(html: boolean, data = false): string {
+/** layers(没有 HTML 卡的端报了 intelligent-ui-layers.v1):「示意图不可用」那句留出分层结构图;缺省逐字不变。 */
+export function intelligentUiV2Section(html: boolean, data = false, layers = false): string {
   return `## Computed Intelligent UI (version 2)
 This client also renders computed documents. Only when local interaction benefits the task, calculators, budgets, conversions, interactive step guides,
 flashcards, scored quizzes and filterable or sortable lists are intelligent_ui documents with
 version:2, not HTML cards: the card recomputes as the user changes inputs or presses buttons, without
-calling you. ${html ? `Keep intelligent_ui_html for ${data ? '' : 'charts, '}diagrams, animated simulations and games.` : `${data ? 'Diagrams' : 'Charts, diagrams'}, animated simulations and games are not available on this client.`}
+calling you. ${html ? `Keep intelligent_ui_html for ${data ? '' : 'charts, '}diagrams, animated simulations and games.` : `${data ? 'Diagrams' : 'Charts, diagrams'}${layers ? ' other than layered structures' : ''}, animated simulations and games are not available on this client.`}
 Order: {version:2,id,title,inputs,state,derived,resources,blocks}. state (max 16): [{id,initial}],
 hidden values the card's buttons change (number, text, true/false, null, or lists/objects of them).
 derived (max 32): [{id,expr}], evaluated in order; reads inputs, state and earlier derived values
@@ -201,9 +203,15 @@ const INTELLIGENT_UI_V2_NATIVE_DEFINITION = withoutHtml(INTELLIGENT_UI_V2_DEFINI
 /** 工具描述按这一发的能力挑:v2 / 小组件 / 有没有 HTML 卡。小组件只在桌面(widget.v1),桌面恒有 HTML 卡。 */
 function intelligentUiDefinitionFor(ctx: Parameters<typeof intelligentUiEnabledFor>[0] & Pick<ToolContext, 'execMode'>): Tool {
   const html = sketchEnabledFor(ctx)
-  if (!computedUiEnabledFor(ctx)) return html ? INTELLIGENT_UI_DEFINITION : INTELLIGENT_UI_NATIVE_DEFINITION
+  if (!computedUiEnabledFor(ctx)) return html ? INTELLIGENT_UI_DEFINITION : uiLayersAnnounced(ctx) ? withLayers(INTELLIGENT_UI_NATIVE_DEFINITION) : INTELLIGENT_UI_NATIVE_DEFINITION
   const base = html && widgetsEnabledFor(ctx) ? INTELLIGENT_UI_WIDGET_DEFINITION : html ? INTELLIGENT_UI_V2_DEFINITION : INTELLIGENT_UI_V2_NATIVE_DEFINITION
-  return uiDataAnnounced(ctx) ? withData(base, html) : base
+  const withCharts = uiDataAnnounced(ctx) ? withData(base, html) : base
+  return !html && uiLayersAnnounced(ctx) ? withLayers(withCharts) : withCharts
+}
+/** 没有 HTML 卡、报了 intelligent-ui-layers.v1 的端:列举里加上分层结构图。在 withData 之后换(它认的原句里没有这几个词);
+ *  有 HTML 卡的端不走这里,描述逐字不变(分层图归 fs-layers)。 */
+function withLayers(d: Tool): Tool {
+  return withoutHtml(d, 'Render native plans, images, sources, comparisons', 'Render native plans, images, sources, comparisons, layered diagrams')
 }
 /** 报了 intelligent-ui-data.v1 的客户端(#1088):图表归原生,描述里不再把图表指给 HTML 卡;没报的描述逐字不动(金样)。 */
 function withData(d: Tool, html: boolean): Tool {
@@ -247,7 +255,9 @@ export const intelligentUiProvider: ToolProvider = {
         if (typeof args.document !== 'string' || uiDocumentTooLarge(args.document)) return 'Error: document must be a JSON string up to 64 KiB.'
         const data = computedUiEnabledFor(ctx) && uiDataAnnounced(ctx)
         const inputs = intelligentUiEnabledFor(ctx) && uiInputsAnnounced(ctx)
-        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data, inputs, widget: args.widget != null })
+        // 分层结构图:报了能力就收(有 HTML 卡的端没教它,万一产出也画得出);没报的照旧 unknown block kind
+        const layers = intelligentUiEnabledFor(ctx) && uiLayersAnnounced(ctx)
+        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data, inputs, layers, widget: args.widget != null })
         for (const block of doc.blocks) if (block.kind === 'app-card') {
           const card = ctx.uiCards?.find(c => c.id === block.cardId)
           // 没有目录(手机 App 不报 ui_cards)时 list_intelligent_cards 不在工具表里,别让模型去调它
