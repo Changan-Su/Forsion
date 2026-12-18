@@ -8,6 +8,7 @@ import type {
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
+import { accountReadAllowed } from '../../../../tangu-agent/src/contracts/accountRoutes'
 import { fetchOpts, type EngineTarget } from './engine/targets'
 import { targetCaps, type TargetCaps } from './engine/targetCaps'
 import { classify, noteReachable, noteVerdict } from './engine/health'
@@ -36,9 +37,20 @@ export async function request<T>(t: EngineTarget, path: string, init?: RequestIn
   return (await requestResponse(t, path, init, opts)).json() as Promise<T>
 }
 
+/** 组织成员页(Unit 页面声明了 member、带成员引擎)上,本页的引擎是多账号引擎:白名单外的读按设计一律 403。
+ *  这类读不发出去,直接给和 403 LOCAL_ONLY 同形的错(调用方原来就接这个 403),免得每次加载刷一串失败请求。
+ *  判定用引擎与宿主共用的那份路由契约;写请求照常发,由那边判。 */
+export function memberEngineRefuses(t: Pick<EngineTarget, 'key'>, path: string, init?: RequestInit): boolean {
+  if (t.key !== 'home' || (init?.method && init.method.toUpperCase() !== 'GET')) return false
+  const page = typeof window === 'undefined' ? undefined
+    : (window as unknown as { __FORSION_UNIT_PAGE__?: { member?: { engineAvailable?: boolean } } }).__FORSION_UNIT_PAGE__
+  return !!page?.member?.engineAvailable && !accountReadAllowed(path)
+}
+
 async function requestResponse(t: EngineTarget, path: string, init?: RequestInit, opts?: RequestOptions, etag?: string): Promise<Response> {
   // home 目标的第三参与改造前逐字一致(opts 原样,可能是 undefined);非 home 恒带 target(401 分流,K6 §3.5)。
   // onUploadProgress(上传进度)两边都带上:authFetch 见到它改走 XHR。
+  if (memberEngineRefuses(t, path, init)) throw Object.assign(new Error(localOnlyMessage()), { status: 403, code: LOCAL_ONLY_CODE })
   const o = t.key === 'home' ? opts : fetchOpts(t, opts?.timeoutMs)
   const url = `${t.base}${path}`
   const headers = await t.headers(true)

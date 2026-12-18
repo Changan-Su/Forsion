@@ -10,6 +10,7 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import { deps } from '../seams/runtime.js';
+import { isMultiAccount } from '../core/accountScope.js';
 import { query } from '../core/db.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
 import { broadcastKind } from './inboxCategory.js';
@@ -125,6 +126,9 @@ async function tick(): Promise<void> {
 export function startInboxPull(): void {
   if (timer) return;
   if (!isLocal()) return;
+  // 多账号引擎(TANGU_MULTI_ACCOUNT=1)没有自己的账号:宿主只给云端地址、不给令牌,每个账号的令牌随请求来。
+  // 在这里拉只会每轮无凭据 401、刷日志,拉到了也没有该落给谁(pullUserId 是单账号的取法)。
+  if (isMultiAccount()) return;
   if (!seam()) return;
   timer = setInterval(() => { void tick(); }, POLL_MS);
   (timer as any).unref?.();
