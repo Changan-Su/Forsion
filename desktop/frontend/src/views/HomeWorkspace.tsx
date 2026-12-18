@@ -26,6 +26,7 @@ import { Surface } from '@amadeus/plugins/dashboardSurface'
 import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 import { HomeSpaces } from './HomeSpaces'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
+import { useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import './homeWorkspace.css'
 
@@ -100,9 +101,19 @@ function HomeSkeleton() {
 
 let instance = 0
 type Sink = NonNullable<Parameters<typeof pageStoreFor>[1]>['sink']
-// One page store on screen. `write` stays empty while it shows a cached copy:
-// only a real read with a file version attaches the writer.
-type Shown = { target: string; id: string; store: ReturnType<typeof pageStoreFor>; text: string; write?: Sink; deferred: boolean }
+// One page store on screen: either attached to the file (`write` set) or a read-only frame
+// (a cached copy, or the previous store while the same home is re-read). A read-only frame
+// never reaches disk or the recovery list; any save it attempts only marks it `deferred`.
+// `flushing` is the writer handed back once, to send the save that was queued when it detached.
+type Shown = { target: string; id: string; store: ReturnType<typeof pageStoreFor>; text: string; write?: Sink; flushing?: Sink; settle?: Promise<void>; deferred: boolean }
+function sinkOf(cell: Shown): Sink {
+  return (...args) => {
+    const writer = cell.write ?? cell.flushing
+    cell.flushing = undefined
+    if (writer) return writer(...args)
+    cell.deferred = true
+  }
+}
 function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Destination & { fallback?: ReactNode; onMissing?: () => void }) {
   const { t } = useI18n()
   const [tag, setTag] = useState('')
@@ -112,19 +123,18 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   const [wrongVault, mismatch] = useState(false)
   const vault = usePageStore(vaultScopeKey)
   const connection = useHomeConnection()
-  // A transient reconnect must not dispose an already open editor (a cached copy is not one).
-  const canRead = (!!scope && !frozen) || connection === 'ok'
+  // `account` is for display and cache lookup only. Until the identity is known nothing is read,
+  // cached or written; writes re-check the real account themselves.
+  const { account, known } = useHomeAccount()
+  // A transient reconnect must not dispose an already open editor (a read-only frame is not one).
+  const canRead = known && ((!!scope && !frozen) || connection === 'ok')
   const path = 'plugin:forsion-home/' + (slug ? 'agent/'+slug : owner) + '/' + name
   const [revision,refresh]=useState(0)
-  // No account before auth status arrives (undefined) and after it says signed out (null) are the same home:
-  // normalize, so the arrival alone does not re-run the read.
-  const account = useApp(s => s.authInfo?.accountId ?? '')
-  const ready = useApp(s => s.authInfo !== null)
-  // Only the automatic planner upgrade waits for the account; other homes must not re-read when it arrives.
-  const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && ready
+  const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && known
   const target = JSON.stringify([account, vault, path])
   const cacheKey = homeCacheKey(account, vault, owner, slug, name)
   const shown = useRef<Shown | null>(null)
+  const last = useRef(target)
   useLayoutEffect(() => () => {
     const current = shown.current
     shown.current = null
@@ -137,8 +147,22 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       if (current) disposePageStoreScope(current.id)
       show(''); freeze(false)
     }
-    // Another file, account or vault: never keep painting the previous one.
+    // Another file, account or vault: never keep painting the previous one, nor its error.
+    // Dropping a store that is still attached flushes its queued save to its own file.
+    if (last.current !== target) { last.current = target; fail(false); mismatch(false) }
     if (shown.current && shown.current.target !== target) drop()
+    // The same home again (reload, identity lost, …): send what was queued through the writer
+    // still attached, then hold the store read-only until a successful read takes it back.
+    const current = shown.current
+    if (current?.write) {
+      const writer = current.write
+      current.write = undefined
+      current.flushing = writer
+      current.settle = current.store.getState().flushSave().catch(() => {}).finally(() => {
+        if (current.flushing === writer) current.flushing = undefined
+      })
+      freeze(true)
+    }
     if (!shown.current) {
       const hit = readHomeCache(cacheKey)
       let page: ReturnType<typeof decodeHome> | undefined
@@ -147,7 +171,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         const id = 'plugin:forsion-home:' + ++instance
         const cell: Shown = { target, id, text: hit.text, deferred: false, store: undefined! }
         // Read-only until the file is read: nothing reaches disk or the recovery list.
-        cell.store = pageStoreFor(id, { sink: (...args) => { if (cell.write) return cell.write(...args); cell.deferred = true } })
+        cell.store = pageStoreFor(id, { sink: sinkOf(cell) })
         cell.store.setState({ ...page, activePage: path, pendingPage: null, status: 'ready', error: null })
         shown.current = cell
         setTag(hit.tag); show(id); freeze(true)
@@ -160,7 +184,8 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
     fail(false); mismatch(false)
     let reload: (()=>void)|undefined
     let timer:ReturnType<typeof setInterval>|undefined
-    void (slug ? boardSource(slug,name) : readHomeDashboard(engine, owner, name)).then(async file => {
+    // Read after the detached store's last save landed, so the read sees it.
+    void Promise.resolve(shown.current?.settle).then(() => active ? (slug ? boardSource(slug,name) : readHomeDashboard(engine, owner, name)) : undefined).then(async file => {
       if (!active) return
       if (!file && onMissing) { drop(); dropHomeCache(cacheKey); onMissing(); return }
       if (!file) throw Error('Missing dashboard')
@@ -205,9 +230,9 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       setTag(vaultTag)
       let expected = file.version
       const previous = shown.current
-      // Same bytes as what is on screen (cached copy or the store from an earlier read): keep it, only attach the writer.
-      // A cached copy that tried to save (layout normalization on mount) is replaced by a fresh store instead:
-      // nothing that happened while the cache was showing is ever written.
+      // Same bytes as the read-only frame on screen (cached copy or the store being re-read): keep it, reattach the writer
+      // against the version just read. A frame that tried to save is replaced by a fresh store instead:
+      // nothing that happened while it was read-only is ever written.
       const keep = previous && previous.target === target && previous.text === file.text && !previous.deferred && !previous.store.getState().hasPendingSave()
       const cell: Shown = keep ? previous : { target, id: 'plugin:forsion-home:' + ++instance, text: file.text, deferred: false, store: undefined! }
       const id = cell.id
@@ -215,19 +240,21 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         if (owner === 'muse') return
         const text = compile(manifest, contents)
         try {
-          if (account !== (useApp.getState().authInfo?.accountId ?? '')) throw Error('Account changed')
+          const info = useApp.getState().authInfo
+          if (info === null || (info.accountId ?? '') !== account) throw Error('Account changed')
           decodeHome(text, name, false)
           const written = await saveHomeDashboard(engine, owner, name, text, expected)
           expected = written.version
           cell.text = text
-          writeHomeCache(cacheKey, { text, version: written.version, tag: vaultTag })
+          // A store already replaced or dropped must not overwrite the cache of what is on screen now.
+          if (shown.current === cell) writeHomeCache(cacheKey, { text, version: written.version, tag: vaultTag })
           forget(id)
         } catch (error) {
           useRecoveries.setState({ [id]: { account, name, text } })
           throw error
         }
       }
-      if (!keep) cell.store = pageStoreFor(id, { sink: (...args) => cell.write?.(...args) })
+      if (!keep) cell.store = pageStoreFor(id, { sink: sinkOf(cell) })
       const store = cell.store
       reload = () => {
         void store.getState().flushSave(true).then(()=>{ if (active) refresh(n=>n+1) }).catch(()=>{})
@@ -259,14 +286,15 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       clearInterval(timer)
       window.removeEventListener(boardEvent,changed)
       active = false
-      // The store on screen stays until the next read replaces it or the grid unmounts.
+      // The store on screen stays until the next read replaces it or the grid unmounts;
+      // a re-run for the same home detaches its writer first (above).
     }
   }, [name, owner, account, path, vault, canRead, slug, revision, onMissing, automatic, upgradable, target, cacheKey])
   if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
   if (!scope) return <HomeSkeleton/>
-  return <div className="home-grid">
+  return <div className="home-grid" data-home-scope={scope}>
     {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
     {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
     {/* 缓存画面整块 inert:卡片里的任何输入都进不来,不会落进不写盘的 sink 被丢掉;换 store 时按 scope 重挂 */}

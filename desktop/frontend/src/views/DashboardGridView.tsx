@@ -424,7 +424,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   // 布局与 pin 串在**同一份 fmExtra** 上一次写完:两笔会拆两个 undo 步,中间态还会被外部回灌撞上。
   useEffect(() => {
     if (!manifest || activePage !== dashPath || !ids.length) return
-    if (!read3.ok || stale) return
+    // 只读画面(主页缓存、重读中)不自愈:写进去也落不了盘,只会把它标成「改过」而换掉整个 store
+    if (frozen || !read3.ok || stale) return
     const nextLayout = reconcileGrid(layout, ids)
     const nextPins = readPins.ok ? reconcilePins(pins, ids) : null
     if (!nextLayout && !nextPins) return
@@ -432,7 +433,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     if (nextLayout) fm = setDash3InFm(fm, nextLayout) ?? fm
     if (nextPins) fm = setDash3PinsInFm(fm, nextPins) ?? fm
     writeFm(fm)
-  }, [ids, layout, pins, manifest, activePage, dashPath, read3.ok, readPins.ok, stale]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ids, layout, pins, manifest, activePage, dashPath, read3.ok, readPins.ok, stale, frozen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 响应式列数:唯一的「几何计算」。窗口宽度 → 12 的偶因数里放得下的最大那档。
   const hostRef = useRef<HTMLDivElement>(null)

@@ -9,7 +9,7 @@
  *   B  从 Tangu 切回主页 ×3:点主页后无空帧
  *   D  主页文件请求人为 +300ms,先确认当前是 Dashboard 主页(grid 在),再切回主页 ×2:无空帧
  *   C1 冷启动(先删掉本机缓存):无空帧(引擎没好时画占位),grid 出现后不再消失
- *   C2 冷启动(已有缓存):无空帧,grid 在引擎 ready 之前就在,grid 出现后不再消失
+ *   C2 冷启动(已有缓存):无空帧,grid 在引擎 ready 之前就在,grid 出现后不再消失,对账前后 scope 不变
  *   C3 关着时在盘上改了主页文件(少一张卡)再冷启动:无空帧、grid 不丢,读到后以文件为准(卡片 5 → 4)
  * 截图:C1 引擎未就绪时、C2 引擎未就绪时(缓存画面)、C2 稳定后,存在产物目录。
  */
@@ -93,6 +93,7 @@ const SAMPLER = () => {
       grid ? 'grid' : '-',
       'cards=' + document.querySelectorAll('.dash3-card').length,
       'txt=' + (content ? (content.textContent || '').length : -1),
+      'scope=' + (document.querySelector('.home-grid')?.getAttribute('data-home-scope') || '-'),
       !splash && ws && !grid && !ph && !classic && !alert ? 'BLANK' : '',
     ].join(' ').trim()
   }
@@ -241,7 +242,12 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
         const ready = c.find(([, s]) => s === '[引擎状态] ready')?.[0]
         const grid = c.find(([, s]) => / grid /.test(s))?.[0]
         if (edit) check('C3 盘上改过的文件:读到后以文件为准(卡片 5 → 4)', /cards=4 /.test(c.filter(([, s]) => !s.startsWith('[')).at(-1)?.[1] || '') && c.some(([, s]) => /cards=5 /.test(s)), JSON.stringify(c.filter(([, s]) => / grid /.test(s)).map(([, s]) => s.match(/cards=\d+/)[0])))
-        else if (cached) check('C2 grid 在引擎 ready 之前就在', grid !== undefined && ready !== undefined && grid < ready, `grid=${grid} ready=${ready}`)
+        else if (cached) {
+          check('C2 grid 在引擎 ready 之前就在', grid !== undefined && ready !== undefined && grid < ready, `grid=${grid} ready=${ready}`)
+          // 文件与缓存相同:对账前后是同一个 store(就地接上写盘),不换 scope、不重挂
+          const scopes = [...new Set(c.filter(([, s]) => / grid /.test(s)).map(([, s]) => s.match(/scope=(\S+)/)?.[1]))]
+          check('C2 对账前后 scope 不变', scopes.length === 1 && !!scopes[0] && scopes[0] !== '-', JSON.stringify(scopes))
+        }
         else check('C1 无缓存:引擎 ready 前画占位,grid 不早于 ready', c.some(([, s]) => / PH /.test(s)) && grid !== undefined && ready !== undefined && grid >= ready, `grid=${grid} ready=${ready}`)
       } finally { await app2.close().catch(() => {}); await sleep(1500) }
     }
