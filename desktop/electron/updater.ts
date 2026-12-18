@@ -94,6 +94,12 @@ export interface UpdaterStatus {
    * 在那之前它照样能装(见 recheckDownloaded / replaceDownloaded)。
    */
   newerVersion?: string
+  /**
+   * 只在 downloaded 时:等重启期间又出了更新的一版,但不在后台自动换(首选官网:官网走 OSS 计费不替用户发起;mac 只能手动装 /
+   * 官网只有 .dmg;卡片上换过源;GitHub 上没有这台能用的安装包)。卡片上只提示、等用户点「改下最新版」(getNewerUpdate)。
+   * 和 newerVersion 互斥:newerVersion = 主窗会自动换,newerManual = 只提示。
+   */
+  newerManual?: string
 }
 
 let wired = false
@@ -144,6 +150,11 @@ let newer: Newer | null = null
 let prefGen = 0
 /** replaceDownloaded 在钉 GitHub、核对的那几步里:这期间的检查不动 newer */
 let replacing = false
+/**
+ * 已下载、等重启时查到的更新的一版,但不在后台自动换(状态上的 newerManual,见 UpdaterStatus):只记版本和查时的偏好代数,
+ * 用户点「改下最新版」(getNewerUpdate)时按正常检查的口径重新定怎么下。和 newer 一样每轮作废、核过才恢复。
+ */
+let offered: { version: string; gen: number } | null = null
 /** 主进程的退出锁(交互重启 / 无人值守安装进行中):这期间手上那份不许换(Windows / Linux 的 prepareInstall 不占 staging) */
 let shuttingDown: () => boolean = () => false
 /** installUpdate 已经交出去(quitAndInstall):之后什么都不换 */
@@ -330,15 +341,16 @@ function channelYml(): string {
  * 已下载等重启时的探测:自己用 HTTP 读 GitHub 上 v<version> 的 yml,**不经 electron-updater**(它的 feed / updateInfo 是共享的,
  * 探一下就会发 update-available 回声、改掉锁定安装核对的那份)。版本对得上、有 electron-updater 在这台平台 / 架构上会挑的那个安装包
  * (mac 必须是本架构的 .zip —— 只有 .dmg 的 Squirrel 换不了;挑法照 electron-updater 6 的 MacUpdater.filterFilesForArch / findFile)、
- * 带 sha512,才算能在后台下;返回那个包的大小。读不到 / 解析不了 / 对不上 = null。
+ * 带 sha512,才算能在后台下;返回那个包的大小。答了但没有(404)/ 解析不了 / 对不上 = null;没答上(断网 / 超时 / 其他状态码)= undefined。
  */
-async function githubInstallerFor(version: string): Promise<{ size?: number } | null> {
+async function githubInstallerFor(version: string): Promise<{ size?: number } | null | undefined> {
   let text: string | undefined
   try {
     const res = await fetch(`https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${version}/${channelYml()}`,
       { signal: AbortSignal.timeout(10_000) })
-    text = res.ok ? await res.text() : undefined
-  } catch { return null }
+    if (!res.ok) return res.status === 404 ? null : undefined
+    text = await res.text()
+  } catch { return undefined }
   if (!text) return null
   let doc: any
   try { doc = parseYaml(text) } catch { return null }
@@ -487,8 +499,9 @@ export function checkForUpdates(): Promise<UpdaterStatus> {
 }
 
 async function runCheck(): Promise<UpdaterStatus> {
-  // 已下载时查到的候选每轮作废(锁定 / 取包中这种不查的轮次也一样),这一轮核过才再给;主窗那次换正在钉 GitHub 时它自己核,不插手
-  if (!replacing) newer = null
+  // 已下载时查到的候选每轮作废(锁定 / 取包中这种不查的轮次也一样),这一轮核过才再给;主窗那次换 / 用户点的「改下最新版」
+  // 正在钉源时它自己核,不插手
+  if (!replacing) { newer = null; offered = null }
   if (pinned || switching) return lastStatus
   // One is downloading; a timer/manual recheck must not reset it.
   if (dl) return lastStatus
@@ -508,19 +521,12 @@ async function runCheck(): Promise<UpdaterStatus> {
       broadcast({ phase: 'not-available' })
       return lastStatus
     }
-    target = { version: latest.version, site: latest.site, order: sourceOrder(source, source === 'auto' ? await detectMainland() : null) }
+    const order = sourceOrder(source, source === 'auto' ? await detectMainland() : null)
     // 这一版在卡片上手动换过源:照样先钉那一边;版本变了就作废
     if (chosenSource && chosenSource.version !== latest.version) chosenSource = null
-    if (chosenSource) {
-      const first = chosenSource.src
-      target.order = [first, ...target.order.filter((s) => s !== first)]
-    }
-    // mac 只能手动装(ad-hoc 旧包等);或者这次该先走官网(大陆 / 选了官网 / 地区没探出来)而官网给不了 zip ——
-    // 官网只收 .dmg,那就照旧从官网开 .dmg,不为了自装绕去 GitHub(下载源按地区是 10-19 定的口径)。
-    // 官网压根没有这一版(测试版 / NoExtend)时没有官网那条路,.dmg 本来也得去 GitHub 下 → 照常往下试 GitHub 的 zip。
-    const macWebsiteDmgOnly = process.platform === 'darwin' && target.order[0] === 'website' && !feedFor('website')
-      && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(target.site?.macos, latest.version)
-    if (!(await selfInstallable()) || macWebsiteDmgOnly) {
+    const plan = downloadPlan(latest.version, latest.site, order)
+    target = { version: latest.version, site: latest.site, order: plan.order }
+    if (!(await selfInstallable()) || plan.macWebsiteDmgOnly) {
       announceAvailable(latest.version, latest.notes, { ...manualMacSource(latest.version), manualInstall: true })
       return lastStatus
     }
@@ -545,6 +551,22 @@ async function runCheck(): Promise<UpdaterStatus> {
 }
 
 /**
+ * 正常检查的口径(runCheck 和卡片上点「改下最新版」共用):这一版按什么顺序下 —— 卡片上为这一版手动换过源的那边排第一;
+ * mac 是不是只能从官网开 .dmg。不改状态。
+ * mac 只能手动装(ad-hoc 旧包等);或者这次该先走官网(大陆 / 选了官网 / 地区没探出来)而官网给不了 zip ——
+ * 官网只收 .dmg,那就照旧从官网开 .dmg,不为了自装绕去 GitHub(下载源按地区是 10-19 定的口径)。
+ * 官网压根没有这一版(测试版 / NoExtend)时没有官网那条路,.dmg 本来也得去 GitHub 下 → 照常往下试 GitHub 的 zip。
+ */
+function downloadPlan(version: string, site: WebsiteInstallers | null, base: UpdateSource[]): { order: UpdateSource[]; macWebsiteDmgOnly: boolean } {
+  const first = chosenSource?.version === version ? chosenSource.src : null
+  const order = first ? [first, ...base.filter((s) => s !== first)] : base
+  const t = { version, site }
+  const macWebsiteDmgOnly = process.platform === 'darwin' && order[0] === 'website' && !feedFor('website', t)
+    && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(site?.macos, version)
+  return { order, macWebsiteDmgOnly }
+}
+
+/**
  * 已下载的那份(held)还原样等着装,而且现在可以换:没锁定、没在换源 / mac 取包、没在下、主进程没在退出安装,阶段和版本都没变。
  * 每个 await 回来都要重核(检查期间可能被无人值守安装锁定、用户点了重启、关了测试版)。
  */
@@ -553,10 +575,17 @@ function replaceable(held: string | null): boolean {
     && lastStatus.phase === 'downloaded' && downloadedVersion === held && target?.version === held
 }
 
-/** 不打算换了:清掉 newer,状态上带着的 newerVersion 一并收回(只这一格,卡片不变)。 */
+/** 不打算换了:清掉 newer / offered,状态上带着的 newerVersion / newerManual 一并收回(只这两格,卡片不变)。 */
 function dropNewer(): void {
   newer = null
-  if (lastStatus.newerVersion) broadcast({ ...lastStatus, newerVersion: undefined })
+  offered = null
+  if (lastStatus.newerVersion || lastStatus.newerManual) broadcast({ ...lastStatus, newerVersion: undefined, newerManual: undefined })
+}
+
+/** 只收回「有更新的版本」的提示(锁定 / Squirrel 取好包 / 这一轮不能换时):newerVersion 那条路照旧,由 replaceDownloaded 自己核。 */
+function dropOffer(): void {
+  offered = null
+  if (lastStatus.newerManual) broadcast({ ...lastStatus, newerManual: undefined })
 }
 
 /**
@@ -565,28 +594,41 @@ function dropNewer(): void {
  *  - 一开始先撤掉上一轮的候选(只撤内部的 newer;状态上的 newerVersion 这一轮核完再定,界面不闪);
  *  - 有更新的一版、条件同「后台自动下」(下载顺序里第一个给得了的是 GitHub、没手动换过源、能应用内装),而且 GitHub 上它的 yml 对得上
  *    (版本、这台平台 / 架构的安装包、sha512)→ 记成 newer、状态上带 newerVersion,等主窗 downloadUpdate({ auto }) 那一刻才换(replaceDownloaded);
- *  - 首选官网(大陆 / 设置选了官网:官网走 OSS 计费,不替用户发起)、mac 只能手动装、卡片上换过源 → 不换,旧包照样装;
- *  - 读不出偏好 / 官网没答上(来源该怎么排不知道)/ GitHub 没答上 / 答了但没有 / yml 对不上 / 查的期间改过偏好 → 当「不知道」:
- *    没有候选,旧包原样,不报错也不说没有新版(读失败 ≠ 空)。
+ *  - 首选官网(大陆 / 设置选了官网:官网走 OSS 计费,不替用户发起)、mac 只能手动装、卡片上换过源、GitHub 答了但没有这台能用的安装包
+ *    → 不换,旧包照样装;状态上带 newerManual,卡片上提示、等用户点「改下最新版」(getNewerUpdate);
+ *  - 读不出偏好 / 官网没答上(来源该怎么排不知道)/ GitHub 没答上 / 查的期间改过偏好 → 当「不知道」:
+ *    没有候选也不提示,旧包原样,不报错也不说没有新版(读失败 ≠ 空)。
+ *  - 锁定 / 取包中 / 在下 / 换源中 / 退出锁期间不查:提示收回(newerVersion 照旧,换的那一刻 replaceDownloaded 自己核)。
  */
 async function recheckDownloaded(): Promise<UpdaterStatus> {
   const held = downloadedVersion
-  if (!held || replacing || !replaceable(held)) return lastStatus // 上一轮的候选 runCheck 一开头已撤
+  if (!held || replacing) return lastStatus // 上一轮的候选 runCheck 一开头已撤
+  if (!replaceable(held)) { dropOffer(); return lastStatus }
   const gen = prefGen
-  let found: Newer | null = null
+  let found: { next: Newer; auto: boolean } | null = null
   try { found = await probeNewer(held, gen) } catch (err: any) {
     console.info(`[updater] the check while ${held} waits for a restart did not finish; keeping it:`, err?.message || String(err))
   }
   if (found && !replacing && replaceable(held) && prefGen === gen) {
-    newer = found
-    // 每轮核过都发一次(哪怕和上次同一版):主窗上次那次 downloadUpdate 赶上了检查、没换成的话,这次再试
-    broadcast({ ...lastStatus, newerVersion: found.version })
+    const { next, auto } = found
+    if (auto) {
+      newer = next
+      // 每轮核过都发一次(哪怕和上次同一版):主窗上次那次 downloadUpdate 赶上了检查、没换成的话,这次再试
+      broadcast({ ...lastStatus, newerVersion: next.version, newerManual: undefined })
+    } else {
+      offered = { version: next.version, gen }
+      // 只提示:同一版连续核过不再发,卡片不闪
+      if (lastStatus.newerManual !== next.version || lastStatus.newerVersion) broadcast({ ...lastStatus, newerVersion: undefined, newerManual: next.version })
+    }
   } else if (!replacing) dropNewer()
   return lastStatus
 }
 
-/** recheckDownloaded 的查:返回这一轮核过的候选,没有 / 不知道 = null。不改任何状态。 */
-async function probeNewer(held: string, gen: number): Promise<Newer | null> {
+/**
+ * recheckDownloaded 的查:返回这一轮核过的候选,没有 / 不知道 = null。auto = 条件同「后台自动下」(newerVersion),
+ * 否则只提示(newerManual)。不改任何状态。
+ */
+async function probeNewer(held: string, gen: number): Promise<{ next: Newer; auto: boolean } | null> {
   const alive = (): boolean => !replacing && replaceable(held) && prefGen === gen
   const cfg = await readUpdaterConfigStrict()
   if (!cfg) { console.info(`[updater] could not read the update preferences; keeping the downloaded ${held}`); return null }
@@ -607,13 +649,18 @@ async function probeNewer(held: string, gen: number): Promise<Newer | null> {
     && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(next.site?.macos, next.version)
   if (first !== 'github' || macWebsiteDmgOnly || chosenSource || !self) {
     const why = !self || macWebsiteDmgOnly ? 'this mac installs by hand' : chosenSource ? 'a source was chosen on the card' : 'the website comes first'
-    console.info(`[updater] ${latest.version} is out but ${why}; keeping the downloaded ${held}`)
-    return null
+    console.info(`[updater] ${latest.version} is out but ${why}; keeping the downloaded ${held} and offering it on the card`)
+    return { next, auto: false }
   }
   const gh = await githubInstallerFor(next.version)
   if (!alive()) return null
-  if (!gh) { console.info(`[updater] ${next.version} has no usable installer for this computer on GitHub; keeping the downloaded ${held}`); return null }
-  return { ...next, size: gh.size }
+  // 没答上 = 不知道(不提示);答了但没有这台能用的安装包 = 只提示,用户点了按正常检查的口径走(别的源 / mac 退 .dmg)
+  if (gh === undefined) { console.info(`[updater] GitHub did not answer about ${next.version}; keeping the downloaded ${held}`); return null }
+  if (!gh) {
+    console.info(`[updater] ${next.version} has no usable installer for this computer on GitHub; keeping the downloaded ${held} and offering it on the card`)
+    return { next, auto: false }
+  }
+  return { next: { ...next, size: gh.size }, auto: true }
 }
 
 /**
@@ -655,6 +702,87 @@ async function replaceDownloaded(version: string | undefined): Promise<void> {
   } finally {
     replacing = false
   }
+}
+
+/**
+ * 卡片上点「改下最新版」(状态上的 newerManual = version):用户发起的,可以走官网(OSS 计费,用户点了才花)。
+ * 按正常检查的口径(runCheck:下载顺序、卡片上换过源、mac 官网只有 .dmg / 不能自装)重新定这一版怎么下,一次点击做完:
+ *  - 能应用内装:按顺序钉源,钉上第一个给得了的那边就作废手上那份、直接开始下(和用户点「下载」一样:失败照常换源 / 报错 / mac 退 .dmg);
+ *  - mac 只能手动装:作废手上那份,卡片变成「下载安装包」(不自动开浏览器)。
+ * 作废手上那份尽量往后放:守卫、偏好、版本都核过、钉上了才动;每个 await 回来都重核(没锁定 / 没退出 / 偏好没变 / 提示的还是这一版)。
+ * 期间最新版又变了(和点的时候卡片上那一版对不上)→ 不动,随后重查一次,按新的那一版重新提示。
+ * 钉不上(Windows / Linux 两边都给不了)→ 不动,旧包照样等重启。返回 true = 已经换过去了(在下 / 卡片已是「下载安装包」)。
+ */
+export async function getNewerUpdate(version: string): Promise<boolean> {
+  const offer = offered
+  const held = downloadedVersion
+  if (!offer || offer.version !== version || lastStatus.newerManual !== version || replacing || unsupported()) return false
+  const ready = (): boolean => offered === offer && offer.gen === prefGen && replaceable(held) && lastStatus.newerManual === version
+  if (!ready()) return false
+  replacing = true
+  let recheck = false
+  try {
+    const cfg = await readUpdaterConfigStrict()
+    if (!cfg) { console.info(`[updater] could not read the update preferences; keeping the downloaded ${held}`); return false }
+    if (!ready()) return false
+    const latest = await findLatest(cfg.beta)
+    if (!ready()) return false
+    if (!latest || latest.version !== version) {
+      console.info(`[updater] the latest is now ${latest?.version ?? 'unknown'}, not ${version}; keeping the downloaded ${held}`)
+      recheck = true
+      return false
+    }
+    const order = sourceOrder(cfg.source, cfg.source === 'auto' ? await detectMainland() : null)
+    if (!ready()) return false
+    const self = await selfInstallable()
+    if (!ready()) return false
+    const plan = downloadPlan(latest.version, latest.site, order)
+    const next = { version: latest.version, site: latest.site, order: plan.order }
+    if (!self || plan.macWebsiteDmgOnly) {
+      abandonHeld(next)
+      announceAvailable(next.version, latest.notes, { ...manualMacSource(next.version), manualInstall: true })
+      return true
+    }
+    ensureWired()
+    autoUpdater.allowPrerelease = cfg.beta
+    for (const src of next.order) {
+      const { res, size } = await pinFeed(src, next, undefined, ready)
+      if (!ready()) return false
+      if (res === 'rejected') { console.info(`[updater] ${next.version} is not for this computer; keeping the downloaded ${held}`); return false }
+      if (res !== 'ok') continue
+      // 从这儿到 dl 落下全是同步的(同 replaceDownloaded)
+      abandonHeld(next)
+      feedSource = src
+      announceAvailable(next.version, latest.notes, { source: src, size, manualInstall: false, autoDownload: false, canSwitch: !!otherSource() })
+      void startDownload(false)
+      return true
+    }
+    // mac:两边都钉不上(GitHub 上没有 latest-mac.yml / 连不上)→ 和 runCheck 一样退回浏览器下 .dmg
+    if (process.platform === 'darwin') {
+      abandonHeld(next)
+      announceAvailable(next.version, latest.notes, { ...manualMacSource(next.version), manualInstall: true })
+      return true
+    }
+    console.info(`[updater] ${next.version} could not be pinned on any source; keeping the downloaded ${held}`)
+    return false
+  } catch (err: any) {
+    console.info(`[updater] could not get ${version}; keeping the downloaded ${held}:`, err?.message || String(err))
+    return false
+  } finally {
+    replacing = false
+    if (recheck) void checkForUpdates()
+  }
+}
+
+/** getNewerUpdate 核完要换过去的那一刻:手上那份作废,target 换成新的一版(调用方随后马上广播新卡片)。 */
+function abandonHeld(next: { version: string; site: WebsiteInstallers | null; order: UpdateSource[] }): void {
+  console.info(`[updater] dropping the downloaded ${downloadedVersion} for ${next.version} (asked on the card)`)
+  target = next
+  feedSource = null
+  downloadedVersion = null
+  newer = null
+  offered = null
+  if (chosenSource && chosenSource.version !== next.version) chosenSource = null
 }
 
 /**
@@ -898,7 +1026,8 @@ export async function prepareInstall(): Promise<boolean> {
       try { nativeUpdater.checkForUpdates() } catch (err) { done(err) }
     })
     squirrelReady = true
-    broadcast({ ...lastStatus, preparing: false })
+    offered = null // 取好了:下次退出就装它,不再提示更新的一版
+    broadcast({ ...lastStatus, preparing: false, newerManual: undefined })
     return true
   } catch (err) {
     console.warn('[updater] Squirrel.Mac could not stage the update, falling back to the installer download:', err)
@@ -955,7 +1084,7 @@ function pinnable(version: string): PinRefusal | null {
 export function pinDownloaded(version: string): PinRefusal | null {
   if (pinned) return pinned === version ? null : 'version_mismatch'
   const why = pinnable(version)
-  if (!why) pinned = version
+  if (!why) { pinned = version; dropOffer() } // 锁定期间不提示更新的一版(点了也不动)
   return why
 }
 
