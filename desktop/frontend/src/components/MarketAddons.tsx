@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Box, Check, Cloud, Database, Loader2, Monitor, Puzzle, Settings, ShieldCheck, SlidersHorizontal } from 'lucide-react'
+import { Box, Check, Cloud, Database, Loader2, Monitor, Puzzle, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
@@ -40,6 +40,8 @@ import { MarketCollections, SubscribedCollections } from './MarketCollections'
 import { ContentConfirmNotes, ContentConfirmRows, ContentUnsubscribeDialog, placeAndReport, useContentState, useContentTarget } from './MarketContent'
 import { marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
+import { PluginPermissionNote } from './MarketLabels'
+import { pluginRunsCode, storeUnreviewed } from '../services/marketCollected'
 import { UninstallDialog, type UninstallRow } from './UninstallDialog'
 import './MarketAddons.css'
 
@@ -91,6 +93,7 @@ registerMessages({
   'market.subs.data.unknownHint': { zh: '这台设备上的选择暂时读不出来：不勾就保持这台原来的选择，也不告诉账号；之后可在 设置 › 插件 里定。', en: 'The choices on this device can\'t be read right now. Left unticked, this device keeps what it has and your account gets nothing; decide later in Settings › Plugins.' },
   'market.subs.intro': { zh: '订阅 = 装上并跟着更新；换台设备登录同一个账号，会自动装回来。', en: 'Subscribing installs it and keeps it updated; sign in on another device and it is installed there too.' },
   'market.subs.reviewed': { zh: '商店 · 已审核', en: 'Store · Reviewed' },
+  'market.subs.unreviewed': { zh: '商店 · 未审核', en: 'Store · Unreviewed' },
   'market.subs.sitsOn': { zh: '叠在「{name}」上', en: 'Sits on "{name}"' },
   'market.subs.needs': { zh: '要求 {version} 及以上', en: 'Needs {version} or later' },
   'market.subs.local': { zh: '本机 v{version}', en: 'Here: v{version}' },
@@ -570,6 +573,8 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
     return { p, name: local ? pluginDisplayName(local, locale) : p.name || p.packageId, localVersion: local?.version ?? null, state }
   })
   const missing = bases.filter((b) => b.state === 'missing')
+  // the plugin permission line, under the data rows: a code add-on, or original plugins this card installs first
+  const codeNote = (!content && pluginRunsCode(card)) || (!reviewOnly && missing.length > 0)
   // C3: read each original's saved data? (code add-ons, "Plugin add-ons" on, a Store add-on folder)
   const slug = typeof card.installSlug === 'string' && MARKET_ITEM_ID.test(card.installSlug) ? card.installSlug : undefined
   const dataRowsOn = switchOn && !content && !dataAccess && parents.length > 0 && !!slug
@@ -680,7 +685,9 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
           {mode === 'subscribe' && <div className="dialog-msg">{t(content ? 'market.content.intro' : 'market.subs.intro')}</div>}
           <div className="un-list">
             <div className="un-row" data-addon-confirm-row="item"><Puzzle {...ic} /><div className="un-tx">{card.name}<small>{[card.author, card.latestVersion ? `v${card.latestVersion}` : ''].filter(Boolean).join(' · ')}</small></div>
-              <span className="un-pill" data-tone="keep"><ShieldCheck size={12} aria-hidden="true" /> {t('market.subs.reviewed')}</span></div>
+              {storeUnreviewed(card)
+                ? <span className="un-pill" data-market-review="unreviewed"><ShieldAlert size={12} aria-hidden="true" /> {t('market.subs.unreviewed')}</span>
+                : <span className="un-pill" data-tone="keep" data-market-review="reviewed"><ShieldCheck size={12} aria-hidden="true" /> {t('market.subs.reviewed')}</span>}</div>
             {bases.map((b) => <div className="un-row" key={b.p.id} data-addon-confirm-base={loaded ? b.state : 'checking'}><Box {...ic} />
               <div className="un-tx">{t('market.subs.sitsOn', { name: b.name })}<small>{[b.p.minVersion ? t('market.subs.needs', { version: b.p.minVersion }) : '', b.localVersion ? t('market.subs.local', { version: b.localVersion }) : ''].filter(Boolean).join(' · ') || ' '}</small></div>{pill(b)}</div>)}
             <div className="un-row" data-addon-confirm-row="app" data-addon-confirm-compat={compat}><Monitor {...ic} /><div className="un-tx">{t('market.forsionVersion')}<small>{requirementsText(card)} · {t('market.subs.thisApp', { version: appVersion })}</small></div>
@@ -688,6 +695,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
             {content ? <ContentConfirmRows target={target} files={facts?.files ?? null} bytes={facts?.bytes ?? null} />
               : dataAccess ?? (dataRowsOn && <AddonDataRows rows={bases.map((b) => ({ packageId: b.p.packageId, name: b.name }))} value={readData} undecided={undecided} onChange={(next) => setTouched((t0) => ({ ...t0, ...Object.fromEntries(Object.entries(next).filter(([k, v]) => readData[k] !== v)) }))} disabled={busy} />)}
           </div>
+          {codeNote && <PluginPermissionNote id={card.id} />}
           {absorbed && <p className="mk-addon-confirm-note" data-addon-confirm-note="absorbed">{absorbed.version ? t('market.subs.absorbed', { version: absorbed.version }) : t('market.subs.absorbedNoVersion')}</p>}
           {content && <ContentConfirmNotes target={target} />}
           {!switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}

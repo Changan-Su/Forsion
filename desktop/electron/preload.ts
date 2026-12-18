@@ -1,4 +1,5 @@
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
  * Preload:contextBridge 暴露最小安全 API(配置读写 + 托管后端状态)。
@@ -973,7 +974,8 @@ const api = {
    * { status: 0, error: 'account_changed' }、不出网;核过的回包带 accountChecked: true(旧 Extend 不认这个字段:没有 accountChecked = 没核)。
    */
   cloudFetch: (req: { path: string; method?: string; body?: unknown; timeoutMs?: number; expectAccountId?: string }): Promise<{ status: number; json?: any; error?: string; accountChecked?: true }> =>
-    ipcRenderer.invoke('cloud:fetch', req),
+    // Store reads carry the review mark (`review=v1`): this client shows which items are unreviewed.
+    ipcRenderer.invoke('cloud:fetch', req && typeof req.path === 'string' ? { ...req, path: marketReadPath(req.path, req.method) } : req),
   /** Forsion Extend 的渲染半身调它自己主进程半身注册的通道(2026-09-28):只放行 cloud:present 列出的通道,宿主自己的通道一律拒。
    *  Extend 以后新加的通道随它的 npm 版本走,不用等 Genesis 加专门的桥键。没装载 Extend 时整个键被删(见下)。 */
   cloudInvoke: (channel: string, ...args: unknown[]): Promise<unknown> =>
