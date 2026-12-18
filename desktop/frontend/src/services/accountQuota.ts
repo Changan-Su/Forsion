@@ -19,7 +19,7 @@ export interface AccountQuotaView {
   resetCards?: number
   /** 各卡型**持有**张数(2026-12 分档重置卡起;旧服务端没有 / null = 只显示 resetCards,不画分档行)。 */
   resetCardsByType?: Partial<Record<string, number>> | null
-  /** 当前会员档能用的卡型(server #295 起;null / 没有 = 不知道,从 resetCards 与 resetCardsByType 反推)。 */
+  /** 当前会员档能用的卡型(服务端较新版本才有;null / 没有 = 不知道,从 resetCards 与 resetCardsByType 反推)。 */
   resetCardUsableTypes?: string[] | null
   /** 额度用完后用积分继续(用户手动开,缺省关;2026-11-13 起服务端真按它扣积分,之前恒 false)。 */
   pointsAutoDeduct?: boolean
@@ -485,7 +485,7 @@ export function resetCardHoldings(quota: Pick<AccountQuotaView, 'resetCards' | '
   const held = RESET_CARD_TYPES
     .map((type) => ({ type, count: Math.max(0, Math.floor(Number(byType[type]) || 0)) }))
     .filter((row) => row.count > 0)
-  // 服务端直接给了能用的卡型(#295):以它为准,不再反推
+  // 服务端直接给了能用的卡型:以它为准,不再反推
   const usableTypes = quota?.resetCardUsableTypes
   if (Array.isArray(usableTypes)) return held.map((row) => ({ ...row, usable: row.type === 'reset_card' || usableTypes.includes(row.type) }))
   const total = held.reduce((sum, row) => sum + row.count, 0)
