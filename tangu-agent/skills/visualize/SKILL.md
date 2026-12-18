@@ -32,7 +32,7 @@ Do not send a conversational visualization to Agent Desk in place of the inline 
 
 ## Built-in parts: compose cards from these
 
-`fs-chart`, `fs-flow`, `fs-compare`, `fs-choice` and `fs-checklist` provide finished layout,
+`fs-chart`, `fs-flow`, `fs-compare`, `fs-choice`, `fs-checklist` and `fs-layers` provide finished layout,
 spacing, theme and interaction, so every card looks like one family. Prefer them whenever the
 schema fits; combine several in one fragment (a chart above a compare, a checklist under a plan).
 Do not restyle their internals and do not add inline `style` attributes anywhere: the host owns
@@ -87,6 +87,31 @@ short `points`, and an optional `ask` (`{label?, text}`) rendered as a button th
 the user's next message. Use it for alternatives the user chooses between.
 
 ```html
+<fs-layers>
+  <script type="application/json">
+    {"title":"Two ways to extend a plugin","columns":[{"label":"A Fork it","layers":[{"label":"Your copy of the plugin","items":[{"label":"Change 1","tone":"warn"},{"label":"Change 2","tone":"warn"}],"detail":"Edits mixed into upstream code"}],"notes":["New release → manual merge","One conflict stops everything"]},{"label":"B Extension packs","badge":"Pick","layers":[{"row":[{"label":"Pack 1"},{"label":"Pack 2"},{"label":"Pack 3"}]},{"label":"Host hook table","detail":"Merged at use"},{"label":"Original plugin","detail":"Files untouched","tone":"strong"}],"notes":["New release → check each anchor","A mismatch stops only that pack"]}]}
+  </script>
+</fs-layers>
+```
+
+`fs-layers` draws layered structure: 1–6 `columns` side by side, each with a `label`, an optional
+`badge`, 1–6 `layers` stacked top to bottom with a connector between them, and up to 4 short
+`notes` pinned to the bottom of the column. `title` and `caption` are optional. A layer is exactly
+one of two shapes: a box `{label, detail?, tone?, items?}` (`items`: up to 6 nested strips, each a
+string or `{label, tone?}`), or `{row: [...]}` with 2–5 small boxes `{label, tone?}` side by side and
+nothing else on that layer. Every `label` must be non-empty. The serialized data must satisfy
+`JSON.stringify(data).length <= 4096`; otherwise the host shows the error placeholder. Suggestions:
+keep `badge` to at most 6 characters (e.g. "Pick"); use `tone: "strong"` for the main body and
+`tone: "warn"` for a cost or risk, and omit it otherwise (other values render as the default). The
+host fits columns of at least 260px per row and stacks them on narrow cards. Use it for several
+approaches side by side, a single architecture diagram (one column), anything read top to bottom
+in layers, boxes nested in boxes, a highlighted core layer, or notes under each column. To compare
+approaches and show each one's structure, use `fs-layers`; to compare only key points or offer a
+follow-up button, use `fs-compare`. Trees, loops, decision branches and arbitrary links do not fit
+layers: draw them in custom SVG. `fs-flow` `branches` stay what they are above: parallel subchecks
+within one stage, not destinations.
+
+```html
 <fs-choice>
   <script type="application/json">
     {"question":"Which part should I go deeper on?","options":[{"label":"Budget","ask":"Go deeper on the budget"},{"label":"Timeline"},{"label":"Risks"}]}
@@ -128,7 +153,8 @@ unless the tool description lists bundled libraries: then import exactly those, 
 Use a unique root ID and `document.getElementById`. Keep CSS selectors local to that root.
 
 Colors: `--fs-text`, `--fs-muted`, `--fs-faint`, `--fs-accent`, `--fs-accent-soft`, `--fs-surface`,
-`--fs-border`, `--fs-rule`, `--fs-green`, `--fs-danger`. The outer `--fs-bg` is transparent.
+`--fs-border`, `--fs-rule`, `--fs-green`, `--fs-danger`, `--fs-signal` (marker for a recommended
+pick). The outer `--fs-bg` is transparent.
 Series `--fs-s1` is the accent; `--fs-s2` through `--fs-s5` are decreasing neutral emphasis.
 Do not use the faint series colors for small essential labels. Never rely on color alone.
 
@@ -168,7 +194,9 @@ Theme changes do not reload the card. CSS/SVG follows variables; canvas should l
 
 The card renders progressively while the `intelligent_ui_html` call is still being written: the host shows the
 markup as it arrives and runs scripts only once the call completes. Put the headline and the
-structure first and every `<script>` last, so the first visible frame is already useful.
+structure first and every behavior `<script>` last, so the first visible frame is already useful.
+A built-in part's JSON `<script type="application/json">` is data, not behavior: keep it inside its
+own `<fs-…>` tag.
 
 ## Buttons that change the answer, and copy
 
