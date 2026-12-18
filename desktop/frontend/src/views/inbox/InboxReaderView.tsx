@@ -79,6 +79,19 @@ function InboxReaderEmpty() {
   )
 }
 
+/** 与发件 agent 开新聊天:切 Tangu Space + blankNewChat 等价序列(不 import bootstrapEngine 防环)+ 选中该 agent。
+ *  动态小窗的速览页没有现成私聊时也走这里。 */
+export function chatWithAgent(slug: string) {
+  const s = useApp.getState()
+  setActiveSpace('tangu')
+  s.setActiveId(null)
+  s.setNewChatWs(null)
+  s.setNewChatCfg(() => ({}))
+  s.setNewChatModel(null)
+  s.selectNewChatAgent(slug)
+  useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+}
+
 export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string }) {
   const { t, locale } = useI18n()
   const { messages, archived, selectedId: selected, markRead, markArchived, remove } = useInbox()
@@ -115,18 +128,7 @@ export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string
     if (!opened) useApp.getState().toast(t('inbox.approvalOpenFail'), true)
   }
 
-  /** 与发件 agent 开新聊天:切 Tangu Space + blankNewChat 等价序列(不 import bootstrapEngine 防环)+ 选中该 agent。 */
-  const chatWithSender = () => {
-    if (!senderAgent) return
-    const s = useApp.getState()
-    setActiveSpace('tangu')
-    s.setActiveId(null)
-    s.setNewChatWs(null)
-    s.setNewChatCfg(() => ({}))
-    s.setNewChatModel(null)
-    s.selectNewChatAgent(senderAgent.slug)
-    useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
-  }
+  const chatWithSender = () => { if (senderAgent) chatWithAgent(senderAgent.slug) }
 
   return (
     <div className="ibx-reader">
