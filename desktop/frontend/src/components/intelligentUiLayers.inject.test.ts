@@ -14,8 +14,9 @@ const n = <T>(k: number, f: (i: number) => T) => Array.from({ length: k }, (_, i
 const col = (layers: unknown[] = [{ label: 'L' }], extra: Record<string, unknown> = {}) => ({ label: 'C', layers, ...extra })
 const one = (c: unknown) => ({ columns: [c] })
 const big = (size: number) => {
-  const d = one(col([{ label: 'L', detail: '' }]))
-  ;(d.columns[0].layers[0] as { detail: string }).detail = '层'.repeat(size - JSON.stringify(d).length)
+  const c = col([{ label: 'L', detail: '' }])
+  const d = one(c)
+  ;(c.layers[0] as { detail: string }).detail = '层'.repeat(size - JSON.stringify(d).length)
   return d
 }
 /* eslint-disable no-sparse-arrays */
