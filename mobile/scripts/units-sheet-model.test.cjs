@@ -18,6 +18,7 @@ new Function('module', 'exports', 'require', src)(mod, mod.exports, require)
 const {
   runRows, statusKey, rowTone, runOn, isRunnableUnit, phoneIssueOfCode, removeThisPhone, rosterNameOf, REASON_STATUS_KEYS, CONFIRM_POLL_MS, CONFIRM_TIMEOUT_MS, CONFIRM_GRACE_MS,
   beginAttempt, noteAttempt, endAttempts, NO_MARKS,
+  directoryOpenGroups, directoryDeviceUnits, pickDirectoryOpen,
 } = mod.exports
 
 /** 桌面那一侧(P1-KF 评审 P2 用):真 electron/remoteSessions.ts(零 electron 运行期依赖)与共享时序常量,同样现打包。 */
@@ -518,6 +519,51 @@ const rowOf = (out, now) => runRows([U(DESK)], null, HOME, {}, { [DESK]: out.sti
     const tsx = fs.readFileSync(path.resolve(__dirname, '../src/UnitsSheet.tsx'), 'utf8')
     for (const call of ['useDeviceMarks()', 'beginDeviceAttempt(unitId)', 'noteDeviceAttempt(unitId, p)', 'endDeviceAttempts()'])
       assert.ok(tsx.includes(call), call)
+  })
+
+  await check('26 打开设备界面:组织行全列按组分组、公共组在最后,每行挑第一个手机能用的进法', async () => {
+    const dirLib = bundle(path.resolve(__dirname, '../../desktop/shared/unitDirectory.ts'))
+    const G = { id: 'g1', title: { zh: '团队', en: 'Team' } }
+    const G2 = { id: 'g2', title: { zh: '二组', en: 'Second' } }
+    const id = (n) => `00000000-0000-4000-8000-00000000000${n}`
+    const raw = { v: 1, home: { url: null }, sources: { devices: 'ok', personal: 'absent', orgs: 'ok', public: 'unavailable' }, rows: [
+      { id: id(1), kind: 'device', name: 'Mac', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'desktop', lanUrl: 'http://10.0.0.9:8791' } },
+      { id: id(9), kind: 'device', name: 'Box', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'server' } },
+      { id: id(2), kind: 'org-island', name: 'Ws', role: 'member', group: G, roleLabel: { zh: '成员', en: 'Member' }, access: 'write', status: 'online', enter: [{ via: 'workspace', path: `/units/${id(2)}/open?member=1` }] },
+      { id: id(3), kind: 'org-island', name: 'Biz', role: 'member', group: G2, access: 'write', status: 'asleep', enter: [{ via: 'space', plugin: 'biz' }] },
+      { id: id(4), kind: 'org-island', name: 'Frozen', role: 'admin', group: G, access: 'read', status: 'unknown', blocked: 'frozen', enter: [{ via: 'space', plugin: 'biz' }] },
+      { id: id(5), kind: 'org-island', name: 'Mine', role: 'owner', group: G2, access: 'write', status: 'online', enter: [{ via: 'device' }, { via: 'frame', webUrl: 'https://x.example/' }, { via: 'space', plugin: 'gone' }], device: { kind: 'desktop' } },
+      { id: id(6), kind: 'public-island', name: { zh: '书店', en: 'Books' }, place: { zh: '上海', en: 'Shanghai' }, role: 'owner', status: 'online', enter: [{ via: 'device' }, { via: 'entry', url: 'https://shop.example/books/' }], device: { kind: 'desktop' } },
+      { id: 'entry:e1', kind: 'public-island', name: { zh: '入口', en: 'Entry' }, place: null, role: 'visitor', status: 'unknown', enter: [{ via: 'entry', url: 'https://shop.example/entry/' }] },
+      { id: id(7), kind: 'public-island', name: { zh: '封', en: 'Ban' }, role: 'visitor', status: 'online', blocked: 'blocked', enter: [] },
+      { id: id(8), kind: 'org-island', name: 'Ro', role: 'member', group: G, access: 'read', status: 'online', blocked: 'readonly', enter: [{ via: 'workspace', path: `/units/${id(8)}/open?member=1` }] },
+    ] }
+    const prev = dirLib.mergeDirectory(null, dirLib.parseUnitDirectory({ ...raw, sources: { ...raw.sources, public: 'ok' } }))
+    const dir = dirLib.mergeDirectory(prev, dirLib.parseUnitDirectory({ ...raw, rows: raw.rows.filter((r) => r.kind !== 'public-island') }))
+    const groups = directoryOpenGroups(dir, { lang: 'en', apiBase: API, pluginSpace: (m) => (m === 'biz' ? 'sp-biz' : null) })
+    assert.deepEqual(groups.map((g) => [g.key, g.title, g.stale]), [['org:g1', 'Team', false], ['org:g2', 'Second', false], ['public', '', true]])
+    const row = (rid) => groups.flatMap((g) => g.rows).find((r) => r.id === rid)
+    assert.deepEqual(row(id(2)).open, { kind: 'url', url: `${API}/units/${id(2)}/open?member=1` })
+    assert.equal(row(id(2)).sub, 'Team · Member')
+    assert.equal(row(id(2)).hint, null)
+    assert.deepEqual(row(id(3)).open, { kind: 'space', spaceId: 'sp-biz' }, '没配成员页、本机装了插件:进 Space')
+    assert.deepEqual([row(id(4)).open?.kind, row(id(4)).hint], ['space', 'frozen'], '冻结但有能用的进法:照进,灰字写原因')
+    assert.deepEqual([row(id(5)).open, row(id(5)).hint], [null, 'openOnDesktop'], '登记在名下的组织行:device / frame 手机不用,Space 找不到 = 在桌面打开')
+    assert.deepEqual([row(id(6)).open, row(id(6)).name, row(id(6)).sub], [{ kind: 'url', url: 'https://shop.example/books/' }, 'Books', 'Shanghai'], '开设公共 Unit 的账号那一行落到 entry')
+    assert.deepEqual([row('entry:e1').open?.url, row('entry:e1').sub], ['https://shop.example/entry/', ''])
+    assert.deepEqual([row(id(7)).open, row(id(7)).hint], [null, 'blocked'])
+    assert.deepEqual([row(id(8)).open?.kind, row(id(8)).hint], ['url', 'readonly'], '只读仍可点')
+    // 中文按语言取
+    const zh = directoryOpenGroups(dir, { lang: 'zh', apiBase: API, pluginSpace: () => null })
+    assert.equal(zh.at(-1).rows.find((r) => r.id === id(6)).name, '书店')
+    assert.deepEqual([zh[1].rows.find((r) => r.id === id(3)).open, zh[1].rows.find((r) => r.id === id(3)).hint], [null, 'openOnDesktop'], '插件没装:画灰在桌面打开')
+    // 设备行:只取 device,server 不变成能运行任务的电脑
+    const devs = directoryDeviceUnits(dir)
+    assert.deepEqual(devs.map((u) => u.id), [id(1), id(9)])
+    assert.deepEqual(runRows(devs, null, HOME, {}, {}).map((r) => r.id), [id(1)])
+    assert.equal(devs[0].lanUrl, 'http://10.0.0.9:8791')
+    assert.deepEqual(directoryOpenGroups(null, { lang: 'en', apiBase: API, pluginSpace: () => null }), [])
+    assert.equal(pickDirectoryOpen({ enter: [] }, { apiBase: API, pluginSpace: () => 'x' }), null)
   })
 
   console.log(fails.length ? `\n${fails.length} failed` : '\nall passed')

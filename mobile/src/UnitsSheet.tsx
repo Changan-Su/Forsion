@@ -19,8 +19,8 @@ import { vaultRouteSide } from '@amadeus/store/vaultKind'
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
-import { ArrowRight, Check, ChevronDown, Cloud, Laptop, Monitor, MonitorSmartphone, Smartphone } from 'lucide-react'
-import { addRibbonIcon } from '@lcl/engine'
+import { ArrowRight, Check, ChevronDown, Cloud, Globe, Laptop, Monitor, MonitorSmartphone, Smartphone } from 'lucide-react'
+import { addRibbonIcon, switchSpace, useSpaceStore } from '@lcl/engine'
 import { registerMessages, useI18n } from '@/i18n'
 import { useApp } from '@/stores/appStore'
 import { MobileSheet } from '@/components/MobileSheet'
@@ -31,9 +31,13 @@ import { installRunLocationChooser, setDraftLocation } from '@/stores/runLocatio
 import { beginDeviceAttempt, endDeviceAttempts, noteDeviceAttempt, noteDeviceProbe, resetDeviceMarks, useDeviceMarks } from '@/services/deviceMarks' // P1-K7a
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
-import { isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
+import { directoryDeviceUnits, directoryOpenGroups, isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type DirectoryOpen, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
-import { parseSharedUnits, sharedLabel, type SharedUnit } from '../../desktop/shared/sharedUnits'
+import { mergeDirectory, readUnitDirectory, type BridgeReply, type CachedDirectory } from '../../desktop/shared/unitDirectory'
+import { blockedText } from '@/components/unitDirectoryText'
+import { resolvePluginSpace } from '@/components/unitPanelModel'
+import { usePluginStore } from '@/amadeus/plugins/pluginStore'
+import { pluginSpaceOwner } from '@/stores/spaceProgress'
 import { EXISTING_RELAY_CALLER } from '../../desktop/shared/remoteSessions'
 import { isPhoneRef, PHONE_REF, phoneEngineName } from '@/services/engine/phoneEngine'
 import './unitsSheet.css'
@@ -236,8 +240,10 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   const { t, locale } = useI18n()
   const open = useUnitsSheet((s) => s.open)
   const setOpen = useUnitsSheet((s) => s.setOpen)
+  /** 统一名册(合并后的;组织 / 公共行从这里画)。null = 还没读到 / 已登出。 */
+  const [dir, setDir] = useState<CachedDirectory | null>(null)
+  const dirRef = useRef<CachedDirectory | null>(null)
   /** null=未登录(401);undefined=加载中。 */
-  const [shared, setShared] = useState<SharedUnit[]>([])
   const [units, setUnits] = useState<UnitInfo[] | null | undefined>(undefined)
   const [self, setSelf] = useState<Self | null>(null)
   const marks = useDeviceMarks()
@@ -252,6 +258,8 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   const flight = useRef<AbortController | null>(null)
   const sideNow = usePageStore(vaultRouteSide)
   const [vaultBusy, setVaultBusy] = useState(false)
+  const plugins = usePluginStore((s) => s.plugins)
+  const spaces = useSpaceStore((s) => s.spaces)
 
   const loadSelf = (): void => {
     void (window.tangu?.unitSelf?.() ?? Promise.resolve(null))
@@ -266,25 +274,36 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   useEffect(() => {
     if (!open) return
     visibleRoster.current = []
-    setShared([])
+    dirRef.current = null
+    setDir(null)
     setUnits(undefined)
     setPageError(false)
     setIssue(null)
     setConfirmForget(false)
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const roster = async () => {
-      const result = await window.tangu?.unitsList?.({ shared: true }).catch(() => undefined)
-      if (closed || result?.status === 200 || result?.status === 401 || result?.status === 403) return result
-      return window.tangu?.unitsList?.()
+    const tg = window.tangu
+    // 403 照旧当登出清空(共享层只把 401 当登出)
+    const signedOutOn403 = (r: BridgeReply | null | undefined): BridgeReply | null | undefined => (r?.status === 403 ? { ...r, status: 401 } : r)
+    // 老名册:先要带组织行的那份,不是 200 / 401 / 403 再退回不带参数的(更老的服务端)
+    const legacyUnits = async (): Promise<BridgeReply | null | undefined> => {
+      const result = await tg?.unitsList?.({ shared: true }).catch(() => undefined)
+      if (closed || result?.status === 200 || result?.status === 401 || result?.status === 403) return signedOutOn403(result)
+      return signedOutOn403(await tg?.unitsList?.())
     }
-    const refresh = () => void roster()
-      .then((r) => {
+    const refresh = () => void readUnitDirectory({
+      directory: tg?.unitsDirectory ? async () => signedOutOn403(await tg.unitsDirectory!()) : undefined,
+      legacyUnits: tg?.unitsList ? legacyUnits : undefined,
+    })
+      .then((res) => {
         if (closed) return
-        if (r?.status === 401 || r?.status === 403) { visibleRoster.current = []; lastRoster = []; setShared([]); setUnits(null); return }
-        if (r?.status !== 200) { setUnits(old => old === undefined ? [] : old); return }
-        const list = (r.json as { units?: UnitInfo[] } | null)?.units ?? []
-        setShared((parseSharedUnits(r.json) ?? []).filter(u => !!u.shared.workspacePath))
+        if (res.kind === 'signedOut') { visibleRoster.current = []; lastRoster = []; dirRef.current = null; setDir(null); setUnits(null); return }
+        // 5xx / 网络 / 没有桥:这次不知道,已显示的行留着
+        if (res.kind !== 'ok') { setUnits(old => old === undefined ? [] : old); return }
+        const merged = mergeDirectory(dirRef.current, res.directory, { keepHome: res.via === 'legacy' })
+        dirRef.current = merged
+        setDir(merged)
+        const list = directoryDeviceUnits(merged)
         visibleRoster.current = list
         lastRoster = list
         setUnits(list)
@@ -353,6 +372,17 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   const current = currentRunLocation()
   const rows: RunRow[] = runRows(units || [], self?.unitId ?? null, current, marks.probes, marks.sticky)
   const devices = (units || []).filter((u) => isRunnableUnit(u, self?.unitId ?? null))
+  const lang = locale === 'en' ? 'en' : 'zh'
+  const dirGroups = directoryOpenGroups(dir, {
+    lang,
+    apiBase: cloudApiBase(),
+    pluginSpace: (manifestId) => resolvePluginSpace(manifestId, plugins, spaces.map((x) => x.id), (sid) => pluginSpaceOwner.get(sid)),
+  })
+  const openDirectory = (o: DirectoryOpen): void => {
+    if (o.kind === 'url') { openUrl(o.url); return }
+    setOpen(false)
+    switchSpace(o.spaceId)
+  }
 
   const pick = (row: RunRow): void => {
     flight.current?.abort()
@@ -482,7 +512,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         <PhoneEngineRow selected={isPhoneRef(current)} onPick={pickPhone} />
         {units === undefined && <div className="us-empty">…</div>}
         {units === null && <div className="us-empty">{t('unit.notLoggedIn')}</div>}
-        {units && rows.length === 0 && <div className="us-empty">{t(shared.length ? 'unitm.noRunComputer' : 'unit.mobileNone')}</div>}
+        {units && rows.length === 0 && <div className="us-empty">{t(dirGroups.length ? 'unitm.noRunComputer' : 'unit.mobileNone')}</div>}
         {/* 离线的电脑缺省折起(10-14 用户定:主要看在线的);当前运行位置那台掉线了也不折,「当前」标记不能跟着藏 */}
         {rows.filter((r) => !isFolded(r)).map(runRowEl)}
         {rows.some(isFolded) && (
@@ -503,17 +533,6 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         {devicesOpen && (
           <>
             {pageError && <div className="us-empty" role="alert">{t('unitm.openFailed')}</div>}
-            {shared.map(u => (
-              <button key={u.id} data-unit-shared={u.id} className="mb-sheet-row us-row"
-                onClick={() => openUrl(cloudApiBase() + u.shared.workspacePath!)}>
-                <span className="us-row-icon">{rowIcon(u)}</span>
-                <span className="us-row-main">
-                  <span className="us-row-title"><span className="us-row-name">{u.name}</span></span>
-                  <span className="us-row-sub">{sharedLabel(u.shared.group.title, locale === 'en' ? 'en' : 'zh')} · {sharedLabel(u.shared.roleLabel, locale === 'en' ? 'en' : 'zh')}</span>
-                </span>
-                <span className="us-row-end"><ArrowRight size={15} /></span>
-              </button>
-            ))}
             {devices.flatMap((u) => {
               const lanUrl = u.lanUrl
               const vias: Array<'lan' | 'tunnel'> = lanUrl ? ['lan', 'tunnel'] : ['tunnel']
@@ -550,6 +569,34 @@ export function MobileUnitsSheet(): React.ReactElement | null {
                 )
               })
             })}
+            {/* 设备行之后:每个组织一组,最后公共组(统一名册;组织行全列,这一端进不去的画灰写原因) */}
+            {dirGroups.map((g) => (
+              <React.Fragment key={g.key}>
+                <div className="us-section-title" data-dir-group={g.key}>
+                  <span style={{ flex: 1 }}>{g.key === 'public' ? t('unit.entries.title') : g.title}</span>
+                  {g.stale && <em className="us-pill muted" data-dir-stale>{t('unit.directory.stale')}</em>}
+                </div>
+                {g.rows.map((r) => {
+                  const note = blockedText(r.hint)
+                  const sub = [r.sub, note].filter(Boolean).join(' · ')
+                  return (
+                    <button key={r.id} className="mb-sheet-row us-row"
+                      {...(g.key === 'public' ? { 'data-unit-public': r.id } : { 'data-unit-shared': r.id })}
+                      data-hint={r.hint ?? undefined}
+                      aria-disabled={!r.open || undefined}
+                      disabled={!r.open}
+                      onClick={() => { if (r.open) openDirectory(r.open) }}>
+                      <span className="us-row-icon">{g.key === 'public' && !r.icon ? <Globe size={18} /> : rowIcon(r)}</span>
+                      <span className="us-row-main">
+                        <span className="us-row-title"><span className="us-row-name">{r.name}</span></span>
+                        {sub && <span className="us-row-sub">{sub}</span>}
+                      </span>
+                      <span className="us-row-end">{r.open && <ArrowRight size={15} />}</span>
+                    </button>
+                  )
+                })}
+              </React.Fragment>
+            ))}
             {/* 手输地址直连(T1):对方切换器脚部可见,如 http://192.168.1.5:8791 */}
             <div className="us-addr">
               <div className="us-addr-desc">{t('unit.byAddressDesc')}</div>
