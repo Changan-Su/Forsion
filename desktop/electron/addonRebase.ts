@@ -47,8 +47,8 @@ import {
 } from '../../tangu-agent/src/contracts/addonRebase'
 import { effectivePluginId } from '../shared/products'
 import { parseAddonSamples, runAddonSampleCases } from '../shared/addonSamples'
-import { declaresExtends, ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
-import { engineHalfIn, pluginEntryOptional, readPluginBundle } from './marketInstall'
+import { addonEngineHalfProblem, declaresExtends, ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
+import { engineHalfDirsIn, engineHalfIn, pluginEntryOptional, readPluginBundle } from './marketInstall'
 import { addonFolderDigest, digestFiles, projectTreeDigest } from './addonDigest'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult, AddonRebaseStuck } from '../shared/addonRebaseIpc'
 import { findSandboxBase, readSamplesFile, sandboxPaths, type PluginSandbox } from './pluginSandbox'
@@ -218,6 +218,8 @@ export interface RebaseStartRequest {
 export interface AddonRebaseDeps {
   forsionHome(): string
   addonsEnabled(): boolean
+  /** 「拓展的工具和技能」本次启动开着吗(pluginAddonEngineEnabled;不给 = 关):开着时副本可以带 tangu-plugins/、skills/。 */
+  addonEngineEnabled?(): boolean
   sandbox: Pick<PluginSandbox, 'startQuiet' | 'step' | 'wipe' | 'raw'>
   /** 和样例运行器排同一个队(同一个沙箱实例)。 */
   enqueue<T>(fn: () => Promise<T>): Promise<T>
@@ -534,6 +536,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const copy = await readJson(join(copyDir(j), 'manifest.json'))
     const out: { key: string; detail: string }[] = addonRebaseIdentity(before, copy).map((x) => ({ key: x.key, detail: x.detail }))
     const top = await readdir(copyDir(j)).catch(() => [] as string[])
+    // 「拓展的工具和技能」开着也一样:换上副本时引擎那一半不跟着换(第 5 期后面几步再接),副本带了就不换
     if (top.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) out.push({ key: 'engine-half', detail: 'the copy carries engine content (tangu-plugins/, skills/ or agents/)' })
     if (copy && before && (await hasCodeEntry(j.source.dir, before)) && !(await hasCodeEntry(copyDir(j), copy))) out.push({ key: 'content', detail: 'the copy no longer has code (it would turn into a content add-on)' })
     if (copy) {
@@ -1136,7 +1139,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     if (!st || !st.isDirectory()) return false
     const m = await readJson(join(dir, 'manifest.json'))
     if (!m || o.gate(m, j.source.folder ?? j.addon.packageId)) return false
-    if (declaresExtends(m) && await engineHalfIn(dir)) return false
+    if (declaresExtends(m) && (o.addonEngineEnabled?.() ? !!addonEngineHalfProblem(m, await engineHalfDirsIn(dir), true) : await engineHalfIn(dir))) return false
     const main = typeof m.main === 'string' && m.main ? m.main : 'main.js'
     if (isAbsolute(main) || main.split(/[\\/]/).includes('..')) return false
     return readFile(join(dir, main)).then(() => true, async (e: NodeJS.ErrnoException) => {

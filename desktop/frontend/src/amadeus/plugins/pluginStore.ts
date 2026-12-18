@@ -89,7 +89,7 @@ import { openPanel, openObject, useCommandStore, useSpaceStore, nativeHaptic, na
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
-import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, unregisterAutomationTrigger } from '../../services/backendService'
+import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, unregisterAutomationTrigger } from '../../services/backendService'
 import { buildPluginTriggerUpserts, isPluginOwnedRule, normalizeVaultRel } from './pluginAutomation'
 import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
@@ -159,7 +159,8 @@ import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
 import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
-import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonHeld, attachAddonHost } from './addons/host'
+import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
+import { addonEngineEnabled } from './addons/flag'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
@@ -1134,6 +1135,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     devProductId: src.devProductId,
     shadowsInstalled: src.shadowsInstalled,
     supersedes: src.supersedes,
+    ...(src.addonEngineHalf ? { addonEngineHalf: true } : {}),
   }
 }
 
@@ -1462,6 +1464,7 @@ function onBackendReadyEdge(): void {
   replayPluginTriggers()
   replayPendingDisables()
   void syncBundleEngines().catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e))
+  addonEngineSync('ready') // 拓展的引擎那一半:名单只在引擎内存里,引擎重启 / 重连后一定重发
 }
 
 /** 用户想不想让它跑(偏好)。locked 包(Forsion Extend)看主进程那一半的开关(bundleOff),不看 localStorage ——
@@ -1492,6 +1495,7 @@ export function bundleEngineDesired(id: string): boolean | null {
   const s = usePluginStore.getState()
   const p = s.plugins.find((x) => x.id === id)
   if (!p) return null
+  if (p.addonEngineHalf) return null // 拓展的引擎那一半归点名管(addons/engineHalf.ts),不在这里拨引擎插件的开关
   if (!pluginWanted(p, s.disabledIds)) return false // 用户关了优先于「还在跑」(locked 包关了要到重启才拆)
   if (s.activeIds.includes(id)) return true
   if (p.blocked || s.lastSetupError[id]) return null
@@ -1586,6 +1590,9 @@ function afterReconcile(): void {
     void disablePluginRules(p.id).catch((e) => console.warn(`[amadeus] plugin "${p.id}" 停用自动化规则失败`, e))
   }
   if (s.plugins.some((p) => p.bundle?.enginePlugins?.length)) void syncBundleEngines().catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e))
+  // 拓展的引擎那一半(第 5 期第 3 步):开着时按拓展状态点名;关着时最多发一次空名单清掉上次留下的
+  if (addonEngineEnabled()) ensureReadySubscription()
+  addonEngineSync('change')
 }
 
 /** 按插件归属的切片。键必须恰好是 PluginState 里全部 Owned<…>[] 字段(satisfies 管着:新增切片忘了登记就编译不过)——
@@ -4032,6 +4039,22 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
     // 第 2 期第 2 步:setup 里读原插件数据被「数据格式变了」停住而加载失败的拓展,用户点了「仍然启用」→ 重跑它的 setup
     retry: (id, ifSetup) => { void get().reloadOne(id, { force: true, ifSetup }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
+  })
+
+  // 拓展带自己的工具和技能(第 5 期第 3 步,addons/engineHalf.ts):只主窗口按拓展状态点名;只交引用,开关关着时只做那一次清理
+  attachAddonEngine({
+    enabled: () => addonEngineEnabled(),
+    isMain: () => windowKind() === 'main' && typeof window !== 'undefined' && !window.tangu?.unitPage && !(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__,
+    ready: () => externalInventoryLoaded && inventoryComplete,
+    local: () => !!readTangu()?.hostExecution?.(),
+    target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
+    // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
+    call: (t, addons) => pluginAddonsCall(t, addons),
+    changed: () => announcePluginRuntimeChanged(),
+    plugins: () => get().plugins,
+    subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.disabledIds !== prev.disabledIds || s.lastSetupError !== prev.lastSetupError) fn()
+    }),
   })
 
   return {
