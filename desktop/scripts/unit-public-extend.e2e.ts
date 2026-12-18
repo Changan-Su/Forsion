@@ -283,7 +283,9 @@ async function main(): Promise<void> {
     await page.locator('.mk-page .settings-back').first().click()
 
     // ④ 设置 → Forsion 云端
-    await clickRibbon('rb-settings')
+    // 12-18 起桌面壳有头像时设置在头像菜单最底下一行(Ribbon 齿轮撤了)
+    await page.locator('.ribbon-account, .account-card').first().click()
+    await page.locator('.account-pop .ap-foot .ap-item').last().click()
     await page.locator('.settings-nav').first().waitFor()
     const cloudTab = page.locator('.settings-nav button, .settings-nav [role="button"]').filter({ hasText: 'Forsion 云端' }).first()
     await cloudTab.click()
