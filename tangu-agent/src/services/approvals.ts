@@ -31,7 +31,8 @@ import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
-import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
+import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredConfirmChecks, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
+import { consentPreview, ownsTool, recordPreauthConsent, runConsent, runPreauth, type RunPreauth } from './pluginRunPreauth.js';
 import { invalidArgsMessage, parseArgsForPreflight } from './approvalArgs.js';
 import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
@@ -109,6 +110,15 @@ interface Pending {
   resolve: (d: ApprovalDecision) => void;
   /** reason.kind==='protected'(P1 · K3):只有执行设备本机能批准,远端只能拒绝(方案 §6.3)。 */
   localOnly: boolean;
+  /** What the card showed (listRunApprovals: the owner plugin renders its own prompt from this). */
+  tool?: string;
+  preview?: string;
+  previewI18n?: ApprovalPreviewI18n;
+  reason?: ApprovalReason;
+  /** Plugin pre-authorization consent card: the plugin answer API can only reject it. */
+  consent?: boolean;
+  /** Must-confirm card in a run with effective plugin pre-authorization: only the owner plugin can approve. */
+  pluginOnly?: boolean;
 }
 
 const pending = new Map<string, Pending>(); // approvalId -> resolver
@@ -653,6 +663,12 @@ interface ApprovalRequestOptions {
   parked?: boolean;
   browser?: BrowserApprovalInfo;
   approvalTurnIsCurrent?: () => boolean;
+  /** Only the executing device can approve (in addition to reason.kind === 'protected'). */
+  localOnly?: boolean;
+  /** Plugin pre-authorization consent card (see Pending.consent). */
+  consent?: boolean;
+  /** Only the owner plugin can approve (see Pending.pluginOnly). */
+  pluginOnly?: boolean;
 }
 // 审批托盘客户端起的 run(POST /agent/runs 带 approval_tray,agentLoop 登记):桌面把待批卡攒在输入框上方、
 // 按 approvalId 各自兑现,不怕互相顶掉 → 同 run 的审批一起发出去,不再排队。TUI / 通道 / 其它入口照旧串行。
@@ -704,7 +720,7 @@ function requestApprovalNow(
   if (opts?.approvalTurnIsCurrent?.() === false) return Promise.resolve({ action: 'reject', rejectReason: SUPERSEDED_REJECT_REASON });
   const approvalId = nextApprovalId();
   // P1 · K3:受保护路径的审批只在执行设备本机批准 —— 兑现路由 / 异步审批 / 通道据此拒远端「批准」,卡片据此不给远端批准键。
-  const localOnly = reason?.kind === 'protected';
+  const localOnly = reason?.kind === 'protected' || opts?.localOnly === true;
   // 多账号模式:等用户批准时不占任务名额、不计这一轮的时长(services/runAdmission.ts);单人模式原样。
   // 挂起的审批不在这里还:这一轮还在跑,真正停下来等的地方是 agentLoop 的 waitForParked。当场等的(含托盘 run 里不挂起的)照常还。
   return (opts?.parked ? passThrough : waitingOnUser)(runId, new Promise<ApprovalDecision>((resolve) => {
@@ -717,6 +733,8 @@ function requestApprovalNow(
     pending.set(approvalId, {
       runId,
       localOnly,
+      tool: call.function.name, preview, ...(previewI18n ? { previewI18n } : {}), ...(reason ? { reason } : {}),
+      ...(opts?.consent ? { consent: true } : {}), ...(opts?.pluginOnly ? { pluginOnly: true } : {}),
       resolve: (d) => {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(d);
@@ -732,6 +750,7 @@ function requestApprovalNow(
       ...(origin ? { remote: remoteApprovalPayload(origin) } : {}), // 远程污点 run 才带(P1 · K1);旧客户端忽略
       ...(localOnly ? { localOnly: true } : {}), // P1 · K3;旧客户端忽略
       ...(opts?.browser ? { browser: opts.browser } : {}), // 12-07 按网站放行;旧客户端忽略,照旧三个按钮
+      ...(opts?.pluginOnly ? { pluginOnly: true } : {}), // only the owner plugin can approve; old clients ignore it (the engine still refuses)
       toolCallId: call.id, // 客户端据此把审批挂回对应的工具卡(挂起的调用在卡上显示「等你批准」)
     });
     trackPrompt({ id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin });
@@ -748,6 +767,13 @@ export function resolveApproval(approvalId: string, decision: ApprovalDecision, 
   const p = pending.get(approvalId);
   // runId 不匹配 → 一律当作「不在等待」,不泄露它是否存在。
   if (!p || (runId !== undefined && p.runId !== runId)) return false;
+  // Must-confirm card in a pre-authorized plugin run: only the owner plugin approves it (resolvePluginApproval).
+  // Every other path (renderer route, TUI, channels) can still reject.
+  if (p.pluginOnly && decision.action !== 'reject') return false;
+  return settleApproval(approvalId, p, decision, by);
+}
+
+function settleApproval(approvalId: string, p: Pending, decision: ApprovalDecision, by?: AnswerBy): boolean {
   pending.delete(approvalId);
   p.resolve(decision);
   // 谁答的(P1 · K3):先答先得的另一端据此把卡收起成「已在 X 上批准」。进程内调用方(TUI)不传 = 本机。
@@ -770,6 +796,56 @@ export function approvalLocalOnly(approvalId: string, runId: string): boolean | 
   const p = pending.get(approvalId);
   if (!p || p.runId !== runId) return null;
   return p.localOnly;
+}
+
+/** Renderer route answer for an approval only the owner plugin can approve (must-confirm in a pre-authorized plugin run). */
+export const APPROVAL_PLUGIN_ONLY_BODY = {
+  code: 'APPROVAL_PLUGIN_ONLY',
+  detail: 'This action is confirmed in the plugin that started the task. You can still reject it here.',
+} as const;
+
+/** 'plugin-only' = only the owner plugin can approve this one. null = not pending / not this run, or no restriction. */
+export function approvalApproveRefusal(approvalId: string, runId: string): 'plugin-only' | null {
+  const p = pending.get(approvalId);
+  if (!p || p.runId !== runId) return null;
+  return p.pluginOnly ? 'plugin-only' : null;
+}
+
+export interface RunApprovalItem {
+  approvalId: string;
+  tool: string;
+  preview: string;
+  previewI18n?: ApprovalPreviewI18n;
+  reason?: ApprovalReason;
+  localOnly: boolean;
+  consent: boolean;
+  pluginOnly: boolean;
+}
+/** Pending approvals of one run, oldest first (plugins/runs.ts approvals()). Snapshot copies; no resolver leaks. */
+export function listRunApprovals(runId: string): RunApprovalItem[] {
+  const out: RunApprovalItem[] = [];
+  for (const [approvalId, p] of pending) {
+    if (p.runId !== runId) continue;
+    out.push({
+      approvalId, tool: p.tool ?? '', preview: p.preview ?? '',
+      ...(p.previewI18n ? { previewI18n: { key: p.previewI18n.key, ...(p.previewI18n.vars ? { vars: { ...p.previewI18n.vars } } : {}) } } : {}),
+      ...(p.reason ? { reason: { ...p.reason } } : {}),
+      localOnly: p.localOnly, consent: p.consent === true, pluginOnly: p.pluginOnly === true,
+    });
+  }
+  return out;
+}
+
+/**
+ * The owner plugin answers an approval in its own run (plugins/runs.ts answerApproval does ownership, liveness,
+ * local-run and native-gesture checks). Hard rules here: local-only and consent cards can only be rejected;
+ * the answer is recorded as `{ via: 'plugin', callerName: pluginId }` so audits can tell it apart.
+ */
+export function resolvePluginApproval(approvalId: string, runId: string, pluginId: string, action: 'approve' | 'reject'): boolean {
+  const p = pending.get(approvalId);
+  if (!p || p.runId !== runId) return false;
+  if (action === 'approve' && (p.localOnly || p.consent)) throw new Error('This approval can only be rejected by a plugin');
+  return settleApproval(approvalId, p, { action }, { via: 'plugin', callerName: pluginId });
 }
 
 export function isAlwaysAllowed(sessionId: string, toolName: string): boolean {
@@ -1024,9 +1100,12 @@ export interface ApprovalReason {
    *  protected=写凭据 / ~/.forsion(-dev) 本机配置(契约 C4 / C6:完全通行也问、总允许不作数)。老客户端不认 protected → 按无理由渲染。
    *  always=工具自己声明每次都问(capabilities.approval:'always';完全通行也问、总允许不作数)。与 protected 的差别:
    *  不限「只在执行设备本机批」—— 云端 run 没有本机,答的人就是发起对话的那一端。老客户端不认 → 按无理由渲染。 */
-  kind: 'custom-ask' | 'escalate' | 'mode' | 'protected' | 'control' | 'always';
+  kind: 'custom-ask' | 'escalate' | 'mode' | 'protected' | 'control' | 'always' | 'confirm' | 'consent';
   /** 命中的规则串(仅 custom-ask) */
   rule?: string;
+  /** confirm = the tool's confirmRequired said this call needs a person (text from the tool, sanitized);
+   *  consent = asking once whether a plugin's own actions may skip per-call approval in tasks it starts. */
+  detail?: string;
   /** 引擎侧**生效**的档位(custom 未命中时是降解后的 base;客户端算不出来) */
   mode?: Exclude<ApprovalMode, 'custom'>;
 }
@@ -1137,6 +1216,9 @@ export interface GateCtx {
   /** 浏览器工具执行时按哪个会话找它绑着的标签(= 工具 ctx 的 sessionId)。只有主循环与子代理给 ——
    *  它们的浏览器工具就在本进程里按这个会话执行;没给(引擎中继、插件外部工具…)→ 不认按网站放行,卡上也不给那个按钮。 */
   browserSessionId?: string;
+  /** Main-loop call of this run (agentLoop, not PTC). Only these can use a plugin task pre-authorization
+   *  (services/pluginRunPreauth.ts); sub-agents, engine relays and Desktop MCP share run ids but never set it. */
+  pluginPreauth?: boolean;
 }
 
 /** 审批卡上「用户自己的浏览器」那一栏(approval_request 的 browser 字段;旧客户端忽略)。 */
@@ -1298,7 +1380,17 @@ export async function gateToolCall(
   if (alwaysAsk && remote) {
     return { action: 'reject', rejectReason: 'This action needs the user to confirm it on the device where this conversation runs; it is not available from a remote session.' };
   }
-  if (nonHost && !name.startsWith('mcp__') && !nonHostControl && !alwaysAsk) return { action: 'approve' };
+  // Per-call "a person must confirm" (capabilities.confirmRequired): same strength as 'always' for this call —
+  // nothing below (full-auto, always-allow, custom / hook allow, plugin pre-authorization) approves it.
+  const confirmDetail = confirmRequiredDetail(name, call, ctx.profile);
+  const mustAsk = confirmDetail !== null;
+  if (mustAsk && (ctx.unattended || ctx.approvalDeferral)) {
+    return { action: 'reject', rejectReason: 'This action needs the user to confirm it, so it cannot run unattended.' };
+  }
+  if (mustAsk && remote) {
+    return { action: 'reject', rejectReason: 'This action needs the user to confirm it on the device where this conversation runs; it is not available from a remote session.' };
+  }
+  if (nonHost && !name.startsWith('mcp__') && !nonHostControl && !alwaysAsk && !mustAsk) return { action: 'approve' };
 
   // custom 档先裁决:用户写下的规则**压过**下面的 known-safe 捷径(把 `run_bash:ls` 放进 ask
   // 就该真弹审批,否则规则形同虚设);未命中则降解成 base 档,后续逻辑与三档完全一致。
@@ -1334,16 +1426,16 @@ export async function gateToolCall(
   const escalate = ctx.execMode === 'host' && mode !== 'full-auto' && writeEscalationNeeded(call, escCtx);
   if (escalate) logEscalation(runId, call, escCtx);
 
-  if (allowRule && !protectedAsk && !alwaysAsk && !(cap && (await capWouldAsk(call, cap, ctx, remote))) && (!escalate || allowRuleCoversWrites(allowRule, call, ctx.cwd))) return { action: 'approve' };
+  if (allowRule && !protectedAsk && !alwaysAsk && !mustAsk && !(cap && (await capWouldAsk(call, cap, ctx, remote))) && (!escalate || allowRuleCoversWrites(allowRule, call, ctx.cwd))) return { action: 'approve' };
   // known-safe 只读 bash:免审批(碰凭据文件的不算 known-safe,见 isKnownSafeBash)。
   // 分身(11-09)不走免审批捷径(它本来就没有 shell / open_path,这里是同一判定的兜底:只读命令也读得到 human/ 和本体的文件夹)
-  if (!forceAsk && !alwaysAsk && name === 'run_bash' && !standInOf(ctx as { standIn?: StandInDomain }) && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) {
+  if (!forceAsk && !alwaysAsk && !mustAsk && name === 'run_bash' &&!standInOf(ctx as { standIn?: StandInDomain }) && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) {
     // known-safe git 读的是仓库里可被改写的配置:没人看过卡,就在写拒绝 profile 里跑(G5 方案 B;其余 known-safe 程序不读仓库配置,不包)。
     return /^git( |$)/.test(bashCommandOf(call).trim()) ? { action: 'approve', writeProtect: true } : { action: 'approve' };
   }
   // 打开一份普通文档 / 一个普通文件夹:免审批(和只读 bash 同档)。远程污点 run 和无人值守 run 不走这条 ——
   // 驱动它的人不在这台电脑前,屏幕上凭空弹窗没人看。
-  if (!forceAsk && !alwaysAsk && name === 'open_path' && !remote && !ctx.approvalDeferral && !ctx.unattended && !standInOf(ctx as { standIn?: StandInDomain }) &&
+  if (!forceAsk && !alwaysAsk && !mustAsk && name === 'open_path' &&!remote && !ctx.approvalDeferral && !ctx.unattended && !standInOf(ctx as { standIn?: StandInDomain }) &&
       openPathKnownSafe(String(parseCallArgs(call).path ?? ''), ctx.cwd || process.cwd())) {
     return { action: 'approve' };
   }
@@ -1354,7 +1446,7 @@ export async function gateToolCall(
 
   // 用户自己浏览器上的动作才有(审批卡据此不给「总允许」、给「允许这个网站」)
   let browserCard: BrowserApprovalInfo | undefined;
-  if (!escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk) {
+  if (!escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !mustAsk) {
     // 接管态的点按类工具只能作用在绑定过的用户标签上 → 「有活绑定」即要批(与执行侧同一真源,不另探端口);
     // 无人值守 run 本就不接管,也就不因此排队审批
     // 扩展那一路:动的是 Tangu 标签组里它自己开的页 → 不批;动用户自己的标签 → 批
@@ -1391,7 +1483,7 @@ export async function gateToolCall(
   // 诚实性:这是 hook 挡的,不是用户拒的 —— 不写清楚,模型和用户都会以为「用户拒绝了该操作」
   if (permV.block) return { action: 'reject', rejectReason: 'Denied by a PermissionRequest hook.' };
   // hook 的 allow 对远程污点 run 同样不越过上限档(C3):上限档本身要问的,hook 也不代答;block 照常生效。
-  if (permV.allow && !protectedAsk && !alwaysAsk && !(cap && (await capWouldAsk(call, cap, escCtx, remote)))) return { action: 'approve' };
+  if (permV.allow && !protectedAsk && !alwaysAsk && !mustAsk && !(cap && (await capWouldAsk(call, cap, escCtx, remote)))) return { action: 'approve' };
   // 弹卡前和改参重闸都校验插件参数,错误直接回模型。没人能答的 run 走下面的无人值守拒绝。
   if (!(ctx.unattended && !ctx.approvalDeferral)) {
     const schemas = declaredToolSchemas(name, ctx.profile, profileOrUndefined());
@@ -1410,7 +1502,13 @@ export async function gateToolCall(
 
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
-  if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
+  // Must-confirm is judged on the new arguments too (Desktop MCP always re-gates with editedOnCard).
+  if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !mustAsk) return { action: 'approve' };
+
+  // Plugin task pre-authorization: only replaces a plain mode ask for the owner plugin's own 'command' tool.
+  // Everything that rejects or forces an ask has already been decided above.
+  const plainModeAsk = !escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !mustAsk && !browserCard;
+  if (plainModeAsk && !editedOnCard && await pluginPreauthApproves(runId, call, ctx, mode, cap, remote, signal)) return { action: 'approve' };
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
@@ -1427,6 +1525,8 @@ export async function gateToolCall(
     ? { kind: 'protected', mode }
     : alwaysAsk
       ? { kind: 'always', mode }
+      : mustAsk
+        ? { kind: 'confirm', mode, detail: confirmDetail! }
       : forceAsk
         ? { kind: 'custom-ask', rule: askRule, mode }
         : escalate
@@ -1449,8 +1549,11 @@ export async function gateToolCall(
   }
   // 挂起(park)的这张,以及它兑现途中改参数后的重闸(主循环同样不等它):名额不在审批这里还(services/runAdmission.ts)
   const parkedWait = !!ctx.park || !!ctx.parkedWait;
+  // Must-confirm on the owner's tool in a run whose pre-authorization is in effect: only the owner plugin approves it.
+  const pluginOnly = mustAsk && !protectedAsk && pluginPreauthInEffect(runId, name, ctx, remote);
   const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, {
     parked: parkedWait, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent, ...(browserCard ? { browser: browserCard } : {}),
+    ...(pluginOnly ? { pluginOnly: true } : {}),
   }).then(async (d): Promise<ApprovalDecision> => {
     if (d.action === 'reject') return d;
     let out: ApprovalDecision = { action: 'approve' };
@@ -1468,12 +1571,12 @@ export async function gateToolCall(
     // 越界写、custom 的 ask 规则都不进「总允许」:前者每次都确认,后者是用户写死的「永远问我」。
     // 远程污点 run 的「总允许」按单次批准算:记下来就等于远端改了本机会话的审批面(本机 run 随后也吃它)。
     // 用户自己标签上的卡(browserCard)按了「总允许」也只算这一次:旧客户端 / TUI 发来的 approve_always 不能绕开「运行 JS 每次问」和按网站划的界。
-    if (d.action === 'approve_always' && !browserCard && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
+    if (d.action === 'approve_always' && !browserCard && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk && !mustAsk
       && ctx.approvalTurnIsCurrent?.() !== false) allowAlways(ctx.sessionId, name);
     // 「允许这个网站」:同「总允许」的几道条件,外加这张卡确实给了这个按钮(有网站、是放行管得到的动作)。
     // 卡上改过参数的不记(批的是改后的那一次,不是这个网站);远端染色按拍板这一刻现判 —— 卡挂着的时候,
     // 同一轮里另一张卡被远端答了也会染上(Codex 12-07)。记不下来(名单文件读不了)也不影响这一次的批准。
-    if (d.action === 'approve_site' && browserCard?.siteGrant && browserCard.site && !d.argsOverride && !escalate && !forceAsk && !protectedAsk && !control && !alwaysAsk
+    if (d.action === 'approve_site' && browserCard?.siteGrant && browserCard.site && !d.argsOverride && !escalate && !forceAsk && !protectedAsk && !control && !alwaysAsk && !mustAsk
       && !remote && !effectiveRemote({ remote: ctx.remote, runId }) && ctx.approvalTurnIsCurrent?.() !== false) {
       await grantSite(browserCard.site).catch((e) => console.warn(`[approvals] could not remember the site grant: ${e?.message || e}`));
     }
@@ -1484,6 +1587,83 @@ export async function gateToolCall(
   });
   if (ctx.park) return { action: 'park', decided, preview };
   return decided;
+}
+
+// ── Per-call must-confirm + plugin task pre-authorization ─────────────────────
+
+const CONFIRM_FALLBACK = 'This action needs your confirmation.';
+/** capabilities.confirmRequired verdict for this call: null = no confirmation needed; otherwise the sanitized reason.
+ *  Any doubt (unparseable arguments, a throw, an unexpected return value) means "must confirm". */
+function confirmRequiredDetail(name: string, call: ToolCall, profile?: AppProfile): string | null {
+  const checks = declaredConfirmChecks(name, profile, profileOrUndefined());
+  if (!checks.length) return null;
+  const args = parseArgsForPreflight(call.function.arguments);
+  if (!args) return CONFIRM_FALLBACK;
+  for (const check of checks) {
+    let v: unknown;
+    try { v = check(args); } catch { return CONFIRM_FALLBACK; }
+    if (v === null || v === undefined || v === '') continue;
+    if (typeof v !== 'string' || !v.trim()) return CONFIRM_FALLBACK;
+    return previewText(v).slice(0, 300) || CONFIRM_FALLBACK;
+  }
+  return null;
+}
+
+/** The run's pre-authorization entry if this call is eligible at all (consent not consulted here). */
+function eligiblePreauth(runId: string, name: string, ctx: GateCtx, remote: RemoteInfo | undefined): RunPreauth | undefined {
+  if (!ctx.pluginPreauth || ctx.execMode !== 'host' || remote || effectiveRemote({ runId })) return undefined;
+  if (ctx.unattended || ctx.approvalDeferral || isUnattendedRun(runId)) return undefined;
+  const entry = runPreauth(runId);
+  if (!entry || entry.sessionId !== ctx.sessionId || (ctx.userId !== undefined && ctx.userId !== entry.userId)) return undefined;
+  if (!ownsTool(entry, name)) return undefined;
+  return entry;
+}
+
+/** Pre-authorization is in effect for this owner tool call right now (consent granted). No prompts, no writes. */
+function pluginPreauthInEffect(runId: string, name: string, ctx: GateCtx, remote: RemoteInfo | undefined): boolean {
+  const entry = eligiblePreauth(runId, name, ctx, remote);
+  return !!entry && runConsent(entry) === 'granted';
+}
+
+/**
+ * Would a plain mode ask on this call be skipped by the plugin's pre-authorization?
+ * Needs: registered run (plugins/runs.ts start), main-loop call, owner's own tool declared exactly 'command',
+ * effective mode 'auto-edit' (readonly never; full-auto never reaches here), no remote or run cap, and consent.
+ * No consent record yet → ask once per run with a local-only consent card the plugin cannot approve;
+ * declined → the rest of the run asks per call. Unreadable record → ask per call, never prompt or write.
+ */
+async function pluginPreauthApproves(
+  runId: string, call: ToolCall, ctx: GateCtx, mode: ApprovalMode | undefined, cap: CapMode | undefined,
+  remote: RemoteInfo | undefined, signal?: AbortSignal,
+): Promise<boolean> {
+  if (mode !== 'auto-edit' || cap) return false;
+  const name = call.function.name;
+  const entry = eligiblePreauth(runId, name, ctx, remote);
+  if (!entry || declaredApproval(name, ctx.profile) !== 'command') return false;
+  const consent = runConsent(entry);
+  if (consent === 'granted') return true;
+  if (consent === 'unknown' || entry.declined) return false;
+  entry.consentAsk ??= askPreauthConsent(runId, call, entry, ctx, signal);
+  if (!(await entry.consentAsk)) return false;
+  // Re-check after the wait: revoked, disabled, or tainted in the meantime → ask per call.
+  return !!eligiblePreauth(runId, name, ctx, effectiveRemote({ remote: ctx.remote, runId })) && runConsent(entry) === 'granted';
+}
+
+async function askPreauthConsent(runId: string, call: ToolCall, entry: RunPreauth, ctx: GateCtx, signal?: AbortSignal): Promise<boolean> {
+  const text = consentPreview(entry.owner);
+  const vars = Object.fromEntries(Object.entries(text.previewI18n.vars).map(([k, v]) => [k, previewText(v)]));
+  const d = await requestApproval(runId, call, previewText(text.preview), signal, { kind: 'consent', detail: previewText(entry.owner) }, undefined,
+    { key: text.previewI18n.key, vars }, { localOnly: true, consent: true, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent });
+  // Rejected, stopped, superseded, or answered while the run became remote-tainted: not consent.
+  if (d.action === 'reject' || ctx.approvalTurnIsCurrent?.() === false || effectiveRemote({ remote: ctx.remote, runId })) {
+    entry.declined = true;
+    return false;
+  }
+  try { recordPreauthConsent(entry.userId, entry.owner); } catch (e: any) {
+    console.warn(`[approvals] could not save the plugin pre-authorization consent; it applies to this task only: ${e?.message || e}`);
+    entry.grantedThisRun = true;
+  }
+  return true;
 }
 
 /** git_commit / git_push / git_pull 的卡面:提交哪些文件、推到哪个站哪个仓库用谁的账号(tools/builtin/git.ts gitApprovalPreview)。

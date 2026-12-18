@@ -588,6 +588,24 @@ export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfi
 }
 
 /**
+ * Per-call "must confirm" checks (capabilities.confirmRequired). Unlike approvalPreview / preflight this is not
+ * official-only: it can only add asks. Same traversal as declaredApproval: every same-name declaration counts.
+ */
+export function declaredConfirmChecks(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<(args: any) => unknown> {
+  const found: Array<(args: any) => unknown> = [];
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name === name && t.capabilities && 'confirmRequired' in t.capabilities && t.capabilities.confirmRequired !== undefined) {
+        const f = t.capabilities.confirmRequired;
+        // Declared but not a function: cannot evaluate → must ask.
+        found.push(typeof f === 'function' ? f : () => { throw new Error('confirmRequired is not a function'); });
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * 审批前参数校验用:只取全由插件提供的同名工具的静态参数 schema。
  * 任一匹配的 provider 不是插件、定义随 ctx 变化、parameters 不是对象或没有匹配 → 跳过校验。
  */

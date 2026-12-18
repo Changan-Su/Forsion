@@ -14,7 +14,7 @@
 import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { getRunForUser } from '../services/runStore.js';
-import { resolveApproval, approvalLocalOnly, customRules, APPROVAL_LOCAL_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
+import { resolveApproval, approvalLocalOnly, approvalApproveRefusal, customRules, APPROVAL_LOCAL_ONLY_BODY, APPROVAL_PLUGIN_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
 import { saveSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { resolveInquiry } from '../services/inquiries.js';
@@ -183,6 +183,10 @@ router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (r
     // 一律 403,条目照旧在等;拒绝照收。不在等 / 不属于这条 run(null)落到下面的 410,不在这里泄露存在性。
     if (remoteAnswer && effective !== 'reject' && approvalLocalOnly(req.params.approvalId, req.params.runId) === true) {
       return res.status(403).json(APPROVAL_LOCAL_ONLY_BODY);
+    }
+    // Must-confirm card in a pre-authorized plugin task: approve only through the owner plugin; reject still works here.
+    if (effective !== 'reject' && approvalApproveRefusal(req.params.approvalId, req.params.runId) === 'plugin-only') {
+      return res.status(403).json(APPROVAL_PLUGIN_ONLY_BODY);
     }
 
     const raw = req.body?.argsOverride;

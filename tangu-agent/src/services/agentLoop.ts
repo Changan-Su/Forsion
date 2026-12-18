@@ -62,6 +62,7 @@ import { changedColumnPlan, ColumnRead } from '../tools/noteColumns.js';
 import { documentRevisionProvider, hostExecProvider, resolvePath } from '../tools/hostExec.js';
 import { splitPath as workspacePathParts } from '../tools/fileWorkspace.js';
 import { TaskProgressGuard } from './taskProgressGuard.js';
+import { clearRunPreauth, runPreauth } from './pluginRunPreauth.js';
 import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, ABORTED_REJECT_REASON, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
 import { takeRunThinking } from './sessionSettings.js';
@@ -1158,6 +1159,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
   } finally {
     await toolServer?.close().catch(() => {});
     setApprovalTray(runId, false);
+    clearRunPreauth(runId);
     abortControllers.delete(runId);
     runSession.delete(runId);
     advanceQueue(sessionId);
@@ -2593,6 +2595,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
   try {
     if (approvalTray) setApprovalTray(runId, true);
+    // Only plugins/runs.ts registers a pre-authorization, and only for a run it just created with the request.
+    const preauth = runPreauth(runId);
+    if (preauth && !(input.pluginPreauth === true && input.pluginOwner === preauth.owner && preauth.sessionId === sessionId)) clearRunPreauth(runId);
     runHostSandbox = execMode === 'host' ? resolveHostSandboxPolicy() : undefined;
     await updateRunStatus(runId, 'running');
     await publish(runId, 'status', { state: 'running' });
@@ -4163,6 +4168,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
+        pluginPreauth: !ptc, // a plugin task pre-authorization (if any) covers main-loop calls only
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
         unattended: (typeof agentConfig.automationOrigin === 'string' && !!agentConfig.automationOrigin) || input.background === 'muse',
       }, ptc?.signal ?? AbortSignal.any([approvalTray ? parkAc.signal : ac.signal, scope.approvals.signal]));
@@ -6058,6 +6064,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await flush();
     parkAc.abort(); // 没等到拍板的挂起审批一并撤掉(登记表清空 → 事后点批准回 410)
     setApprovalTray(runId, false);
+    clearRunPreauth(runId);
     unregisterLiveRun(runId);
     clearRunSecretEnv(runId); // secret_env 只活到 run 终结
     abortControllers.delete(runId);
