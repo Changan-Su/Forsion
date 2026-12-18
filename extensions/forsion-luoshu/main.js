@@ -3231,6 +3231,20 @@ function cardText(source) {
     .trim();
   return { title: heading?.[1].trim() || '', body };
 }
+// Cards in one conversation share one identity lookup instead of one per card.
+let peopleRequest, peopleAt = 0;
+function cardPeople() {
+  if (!peopleRequest || Date.now() - peopleAt > 5000) {
+    peopleAt = Date.now();
+    peopleRequest = api('activity')
+      .then((x) => x.recipients || [])
+      .catch(() => {
+        peopleRequest = null;
+        return [];
+      });
+  }
+  return peopleRequest;
+}
 async function waitForFeed() {
   for (let i = 0; i < 100 && (!root || busy); i++) await new Promise((resolve) => setTimeout(resolve, 40));
   return !!root && !busy && panel !== 'write' && !!root.getClientRects().length;
@@ -3314,9 +3328,7 @@ function postCard(host, call) {
       return;
     }
     if (!alive) return;
-    const people = await api('activity')
-      .then((x) => x.recipients || [])
-      .catch(() => []);
+    const people = await cardPeople();
     if (!alive) return;
     const key = people.find((p) => p.uid === data.author)?.key;
     if (key) {
@@ -3369,8 +3381,8 @@ function postCard(host, call) {
     }
   };
   if (open)
-    open.onclick = () => void openFromChat(r.kind, r.id, thread);
-  void fill();
+    open.onclick = () => void openFromChat(r.kind, r.id, thread).catch(() => {});
+  void fill().catch(() => {});
   return () => {
     alive = false;
     sizer?.disconnect();
@@ -3383,7 +3395,18 @@ ctx.registerToolResultRenderer?.({
   tool: 'local_feed',
   title: () => tr('帖子', 'Post'),
   match: (call) => cardKinds.includes(call.args?.action),
-  mount: postCard,
+  mount(host, call) {
+    // The receipt is checked synchronously, so a failed call keeps the generic record.
+    let stop = postCard(host, call);
+    const unsubscribe = ctx.subscribeLocale?.(() => {
+      stop();
+      stop = postCard(host, call);
+    });
+    return () => {
+      unsubscribe?.();
+      stop();
+    };
+  },
 });
 ctx.addStyle(`
 .luoshu.ls-card{display:grid;gap:6px;height:auto;min-height:0;container-type:normal;user-select:text}
