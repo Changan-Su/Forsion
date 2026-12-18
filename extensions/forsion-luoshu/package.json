@@ -9,6 +9,7 @@
     "directory": "extensions/forsion-luoshu"
   },
   "files": [
+    "LICENSE",
     "manifest.json",
     "main.js",
     "spaces",
