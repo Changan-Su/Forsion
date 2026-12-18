@@ -6,6 +6,8 @@ import { installedMarketItem, installMarket, listInstalled, listMarket } from '.
 import { isContentAddon } from '../../services/marketSubscriptions'
 import type { MarketCard } from '../../types'
 import { marketPlatform } from '../MarketRequirements'
+import { PluginPermissionNote } from '../MarketLabels'
+import { pluginRunsCode } from '../../services/marketCollected'
 import { goals, recommendable, suggestions, type Goal } from './recommendations'
 import { Signature } from './Signature'
 
@@ -121,6 +123,7 @@ export function PluginScreen({ value, change, version, commitRef, setLabel, lock
         </div>
       })}</div>}
     {!!picked.length && <div className="ob3-actions">{picked.map(p => <button key={p.id} disabled={locked} className="ob3-pill" onClick={() => remove(p.id)}>{p.name} <X size={12}/></button>)}</div>}
+    {picked.some((p) => pluginRunsCode(p)) && <PluginPermissionNote id="guide-picked" />}
     {feedback && <span role="status">{feedback}</span>}
     {restart && <span role="status">{t('market.pluginInstalledRestartHint')}</span>}
   </div>

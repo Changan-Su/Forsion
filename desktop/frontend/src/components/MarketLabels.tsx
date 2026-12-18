@@ -120,9 +120,10 @@ export function PublisherChip({ label, id }: { label: PublisherLabel; id?: strin
 }
 
 /** The install card's line on what a plugin's code may do (the phone has no files of its own to reach, so it says less). */
-export function PluginPermissionNote({ id }: { id?: string }) {
-  const { t } = useI18n()
-  return <p className="mk-permission-note" data-market-permission-note={id ?? ''}>{t(currentPlatform() === 'mobile' ? 'market.permission.mobile' : 'market.permission.desktop')}</p>
+export function PluginPermissionNote({ id, then }: { id?: string; then?: string }) {
+  const { t, locale } = useI18n()
+  const text = t(currentPlatform() === 'mobile' ? 'market.permission.mobile' : 'market.permission.desktop')
+  return <p className="mk-permission-note" data-market-permission-note={id ?? ''}>{then ? `${text}${locale === 'zh' ? '' : ' '}${then}` : text}</p>
 }
 
 /** The Store review mark beside the author: reviewed, or not (only when the Store says so). */
@@ -268,7 +269,7 @@ export function AdaptationTab({ c, adapt, prereqNames }: { c: CollectedInfo; ada
 /**
  * `scripts` = the per-item text for a skill with scripts / an audit warning (replaces the "doesn't run code" line).
  * `plugin` = a plugin with code: the permission line instead of the generic code line; `fromSource` adds that the source
- * isn't reviewed by Forsion (a Store item confirmed here says only the permission line).
+ * isn't reviewed by Forsion, unless the first-install line above already says so (a Store item says only the permission line).
  */
 export function SourceConfirm({ sourceTitle, kindLabel, code, first, busy, onCancel, onConfirm, scripts, plugin, fromSource = true, id }: {
   sourceTitle: string; kindLabel: string; code: boolean; first: boolean; busy: boolean; onCancel: () => void; onConfirm: () => void; scripts?: ReactNode
@@ -278,7 +279,7 @@ export function SourceConfirm({ sourceTitle, kindLabel, code, first, busy, onCan
   return (
     <div className="mk-src-confirm" data-store-source-confirm-install={fromSource ? '' : undefined} data-market-code-confirm={plugin ? id ?? '' : undefined}>
       {first && <div>{t('market.sources.confirmFirst', { name: sourceTitle })}</div>}
-      {scripts ?? (plugin ? <><PluginPermissionNote id={id} />{fromSource && <div>{t('market.sources.notReviewed')}</div>}</>
+      {scripts ?? (plugin ? <PluginPermissionNote id={id} then={fromSource && !first ? t('market.sources.notReviewed') : undefined} />
         : <div>{t(code ? 'market.sources.confirmCode' : 'market.sources.confirmText', { kind: kindLabel })}</div>)}
       <div className="mk-src-acts">
         <button type="button" className="btn sm" disabled={busy} onClick={onCancel}>{t('market.sources.cancel')}</button>
