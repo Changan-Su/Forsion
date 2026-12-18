@@ -34,6 +34,7 @@ const FOLLOW_TIP = '\u0000follow'
 
 /** 焦点目录(appStore.modelsResp)的状态:读焦点目录的调用方传给 catalogStatus(读失败 ≠ 空)。设置页「默认模型」读自己拉的那份,不走这里。
  *  放在这里而不是单独一个文件:Tangu 共享模块表只许减(check:tanguboundary)。 */
+export type { NameableModel } from './modelDisplayName'
 export function useFocusCatalogStatus(): CatalogStatus {
   return useApp((s) => catalogStatusOf(s.modelsResp, s.modelsFailed))
 }
