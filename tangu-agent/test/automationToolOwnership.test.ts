@@ -44,8 +44,8 @@ afterEach(() => {
 });
 
 /** 一个引擎插件:注册 automationSafe 工具 demo_restock(执行时记下是谁的),把 ctx 留给测试调 ctx.sdk.automation。 */
-function writePlugin(id: string): void {
-  const dir = path.join(pluginsRoot, id);
+function writePlugin(id: string, root = pluginsRoot): void {
+  const dir = path.join(root, id);
   mkdirSync(path.join(dir, 'dist'), { recursive: true });
   writeFileSync(path.join(dir, 'tangu-plugin.json'), JSON.stringify({ id, name: id, version: '1.0.0', apiVersion: 1, entry: 'dist/index.js' }));
   writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
@@ -111,7 +111,25 @@ describe('插件自动化规则的工具归属(执行器)', () => {
     expect(await inboxFor(h, rule.id)).toEqual([]);
   });
 
-  it('2. 另一个插件后注册同名工具 → 不执行、规则停用、原因写明、收件箱说明;普通 w- 规则照常调到那个工具', async () => {
+  it('1b. 同 id 的界面插件包也装着(包里没有这个引擎)时,独立引擎插件自己存的规则调自己的工具 → 照常执行,不停用', async () => {
+    const bundle = path.join(tmp, 'bundles', 'demo-shop');
+    mkdirSync(bundle, { recursive: true });
+    writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({ id: 'demo-shop', name: 'Demo shop' }));
+    // 桌面的形态:不设 TANGU_PLUGINS_DIR(设了就不认 bundle),独立引擎插件装在 ~/.tangu/plugins,界面插件包由 TANGU_BUNDLE_DIRS 点名
+    delete process.env.TANGU_PLUGINS_DIR;
+    process.env.TANGU_BUNDLE_DIRS = JSON.stringify([bundle]);
+    writePlugin('demo-shop', path.join(process.env.TANGU_HOME!, 'plugins'));
+    const h = await boot();
+    expect((await import('../src/plugins/bundles.js')).bundleDirs()).toEqual([bundle]);
+    const rule = await sdkSave(h, 'demo-shop');
+    const r = await h.automation.runActions(rule, 'auto');
+    expect([r.status, r.steps[0]?.ok]).toEqual(['done', true]);
+    expect(ran()).toEqual(['demo-shop']);
+    const after = (await h.triggers.loadTriggers()).find((x) => x.id === rule.id)!;
+    expect([after.enabled, after.disabledReason]).toEqual([true, undefined]);
+  });
+
+  it('2.另一个插件后注册同名工具 → 不执行、规则停用、原因写明、收件箱说明;普通 w- 规则照常调到那个工具', async () => {
     writePlugin('demo-shop');
     const h = await boot();
     const rule = await sdkSave(h, 'demo-shop');

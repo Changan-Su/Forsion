@@ -483,7 +483,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         if (!ok) { error = 'agent_run not started'; break; }
       } else if (a.type === 'tool_call') {
         // 插件的规则(plugin: id / 模板来源):执行时按这次实际解析到的实现核归属,不是本插件的就当「目标不可用」停用
-        const { ruleOwnerPlugin, pluginOwnsProvider } = await import('../plugins/automationTemplates.js');
+        const { ruleOwnerPlugin, ruleOwnsProvider } = await import('../plugins/automationTemplates.js');
         const ownerPlugin = ruleOwnerPlugin(t);
         const notOwned = async (): Promise<void> => {
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" is not provided by plugin ${ownerPlugin}` });
@@ -510,7 +510,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         const ctx: ToolContext = {
           userId, sessionId, appId: deps().profile.appId,
           execMode: 'host', approvalMode: 'full-auto', automationOrigin: t.id,
-          ...(ownerPlugin ? { automationToolOwner: (providerId: string | undefined) => pluginOwnsProvider(ownerPlugin, providerId) } : {}),
+          ...(ownerPlugin ? { automationToolOwner: (providerId: string | undefined) => ruleOwnsProvider(t, providerId) } : {}),
         };
         const res = await executeTool({ id: uuidv4(), type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.args || {}) } }, ctx);
         if (res.metadata?.automationToolNotOwned) { await notOwned(); break; }

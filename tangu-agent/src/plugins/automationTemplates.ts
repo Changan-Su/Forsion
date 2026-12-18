@@ -133,6 +133,17 @@ export function ruleOwnerPlugin(t: Pick<MuseTrigger, 'id' | 'origin'>): string |
   return t.origin?.kind === 'plugin-template' ? t.origin.plugin : undefined;
 }
 
+/** 执行 tool_call 时这次解析到的 provider 是不是规则主人的。带模板来源的只认插件名下的引擎插件(同 pluginOwnsProvider);
+ *  没有来源的 `plugin:<id>:` 规则还可能是 id 为 <id> 的引擎插件自己经 SDK 存的(存时按「自己注册的 provider」判),
+ *  所以也认「provider 就是引擎插件 <id> 的」——否则装着同 id 界面插件包时,独立引擎插件自己的规则会被误停。
+ *  同 id 的引擎插件本来就能写这个前缀下的规则,这样认不多给权限。 */
+export function ruleOwnsProvider(t: Pick<MuseTrigger, 'id' | 'origin'>, providerId: string | undefined): boolean {
+  const owner = ruleOwnerPlugin(t);
+  if (!owner || !providerId) return false;
+  if (t.origin?.kind !== 'plugin-template' && engineHost.providerPlugin?.(providerId) === owner) return true;
+  return pluginOwnsProvider(owner, providerId);
+}
+
 const goodText = (n: unknown, max: number): n is LocalizedText => !!n && typeof n === 'object'
   && [(n as LocalizedText).zh, (n as LocalizedText).en].every((s) => typeof s === 'string' && !!s.trim() && s.length <= max && !/[\r\n]/.test(s));
 

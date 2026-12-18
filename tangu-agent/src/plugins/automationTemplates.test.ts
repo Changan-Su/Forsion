@@ -8,7 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { MuseTrigger } from '../services/museTriggers.js';
 import {
-  buildTemplateRule, enableTemplate, listPluginTemplates, pluginAutomationSafeTools, pluginOwnsProvider, resetTemplateInstance, resolveParams,
+  buildTemplateRule, enableTemplate, listPluginTemplates, pluginAutomationSafeTools, pluginOwnsProvider, ruleOwnsProvider, resetTemplateInstance, resolveParams,
   setTemplateEngineHost, substituteParams, syncPluginTemplates, templateListItem, templateRev, type TemplateEnv,
 } from './automationTemplates.js';
 
@@ -218,6 +218,12 @@ describe('模板格式', () => {
       expect(pluginAutomationSafeTools('demo-ui')).toEqual(['ui_tool']);
       expect(pluginAutomationSafeTools('someone-else')).toEqual([]);
       expect([pluginOwnsProvider('demo-ui', 'ui-provider'), pluginOwnsProvider('demo-ui', 'stray-provider'), pluginOwnsProvider('demo-ui', undefined)]).toEqual([true, false, false]);
+      // 执行期:模板来源的规则仍只认包里的引擎;没有来源的 plugin:demo-ui: 规则也认同 id 引擎插件自己的(它经 SDK 存的就在这个前缀下)
+      const tplRule = { id: 'plugin:demo-ui:hello', origin: { kind: 'plugin-template' as const, plugin: 'demo-ui', key: 'hello', rev: 'r' } };
+      const sdkRule = { id: 'plugin:demo-ui:restock' };
+      expect([ruleOwnsProvider(tplRule, 'ui-provider'), ruleOwnsProvider(tplRule, 'stray-provider')]).toEqual([true, false]);
+      expect([ruleOwnsProvider(sdkRule, 'ui-provider'), ruleOwnsProvider(sdkRule, 'stray-provider'), ruleOwnsProvider(sdkRule, 'other-provider')]).toEqual([true, true, false]);
+      expect(ruleOwnsProvider({ id: 'w-abc123' }, 'stray-provider')).toBe(false);
     } finally {
       delete process.env.TANGU_BUNDLE_DIRS;
       process.env.TANGU_PLUGINS_DIR = saved;
