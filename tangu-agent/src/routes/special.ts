@@ -698,8 +698,9 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     }
     // 前置读无副作用(坏文件不改名搬走;是否新建、提交都在 upsertTrigger 的锁里对实际记录判)
     const prev = id ? (await peekTriggers())?.find((x) => x.id === id) : undefined;
-    // plugin: 前缀的规则(ensure 重放除外)可以带 tool_call,但只许 id 里那个插件自己的 automationSafe 工具(模板实例的开关往返)
-    const idPlugin = isPlugin ? id!.split(':')[1] : undefined;
+    // 插件的规则(plugin: id,或带模板来源的)可以带 tool_call,但只许那个插件自己的 automationSafe 工具(和执行时的归属核对同一口径;
+    // 来源在这里只收紧、不放行)。plugin: 前缀的 ensure 重放照旧不许 tool_call。
+    const idPlugin = isPlugin ? id!.split(':')[1] : bodyOrigin?.plugin ?? prev?.origin?.plugin;
     const v = validateTriggerInput(body, { allowToolCall: !isPlugin || actor !== 'plugin-ensure', vaultPath: vaultPath ?? undefined });
     if (!v.ok) return res.status(400).json({ detail: v.error });
     if (v.value.agentSlug && !(await getAgent(v.value.agentSlug))) {
@@ -723,7 +724,7 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
       if (a.type !== 'tool_call') continue;
       // 插件规则里原样留着的步骤只在「关掉」时不再验:关规则 / 插件停用逐条关时工具可能已经不在了,关规则永远不许被挡住
       // (执行器到点按实际解析到的实现核归属,不是本插件的就停用并说明)。
-      if (isPlugin && !v.value.enabled && prev?.actions?.some((p) => JSON.stringify(p) === JSON.stringify(a))) continue;
+      if (idPlugin && !v.value.enabled && prev?.actions?.some((p) => JSON.stringify(p) === JSON.stringify(a))) continue;
       if (!isAutomationTool(a.tool)) {
         return res.status(400).json({ detail: `工具 "${a.tool}" 不可作自动化动作(不在白名单且未声明 automationSafe)` });
       }

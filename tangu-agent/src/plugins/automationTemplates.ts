@@ -194,7 +194,10 @@ function templateProblem(t: Record<string, unknown>): string | null {
   const refs = new Set<string>();
   paramRefs(rule, refs);
   for (const ref of refs) if (!keys.has(ref)) return `rule uses undeclared parameter "{{param.${ref}}}"`;
-  // 规则本身:用占位值代入后过一遍规则校验(缺 cond_type、动作写错这类,列表里就标无效)
+  // 规则本身:引用的参数都有默认值时,按默认值代入后过一遍规则校验(缺 cond_type、动作写错这类,列表里就标无效)。
+  // 引用了没默认值的参数:那些字段由用户填的值决定(time / interval / path 的格式),占位值会误判,留给开启时按真值校验。
+  const noDefault = (params as TemplateParam[]).filter((p) => p.default === undefined).map((p) => p.key);
+  if (noDefault.some((k) => refs.has(k))) return null;
   const types = Object.fromEntries((params as TemplateParam[]).map((p) => [p.key, p.type])) as Record<string, TemplateParamType>;
   const values = Object.fromEntries((params as TemplateParam[]).map((p) => [p.key, p.default ?? CHECK_VALUES[p.type]])) as ParamValues;
   const v = validateTriggerInput({ ...(substituteParams(r, values, types) as TriggerInput), desc: (t.name as LocalizedText).en, enabled: true }, { allowToolCall: true, vaultPath: '/template-check' });

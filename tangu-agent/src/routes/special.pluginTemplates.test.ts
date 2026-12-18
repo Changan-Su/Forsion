@@ -184,6 +184,37 @@ describe('★ 评审第一节 / 不变量 1:要人看过的模板存成普通 w-
     expect(list.json.templates.find((x: any) => x.key === 'ask-helper').instance).toMatchObject({ id: t.id, enabled: true });
   });
 
+  it('★ 评审 3:带模板来源的 w- 规则只许本插件的 automationSafe 工具(保存时就拒,和执行时的归属核对一致)', async () => {
+    const w = await saveReviewedDraft();
+    const [t] = await rules();
+    const builtin = await call('POST', '/agent/special/muse/triggers', { id: w.id, desc: t.desc, cond_type: 'every', interval: '2h', enabled: true, actions: [...t.actions, { type: 'tool_call', tool: 'web_search', args: { query: 'x' } }], actor: 'user' });
+    expect(builtin.status).toBe(400);
+    expect(builtin.json.detail).toMatch(/not an automation-safe tool of this plugin/);
+    expect((await rules())[0].actions).toEqual(t.actions);
+  });
+
+  it('★ 评审 9:w- 实例的新版要人看过 → reset 交草稿 → 存下后 rev / 内容跟上、不算 edited、列表不再提示有新版', async () => {
+    const w = await saveReviewedDraft();
+    await writeTpl('ask-helper', {
+      formatVersion: 1, name: { zh: '问助手', en: 'Ask helper' },
+      params: [{ key: 'table', type: 'db', name: { zh: '表', en: 'Table' } }],
+      rule: { cond_type: 'every', interval: '3h', actions: [{ type: 'agent_run', agentSlug: 'helper', prompt: 'Recheck {{param.table}}' }] },
+    });
+    const before = await call('GET', `${TPL}?plugin=${PLUGIN}`);
+    const item = before.json.templates.find((x: any) => x.key === 'ask-helper');
+    expect(item.instance).toMatchObject({ id: w.id, updateAvailable: true, updateBlocked: 'The new version needs review' });
+    const reset = await call('POST', `${TPL}/reset`, { plugin: PLUGIN, key: 'ask-helper' });
+    expect([reset.status, reset.json.error, reset.json.draft.id]).toEqual([200, 'needs-review', w.id]);
+    const saved = await call('POST', '/agent/special/muse/triggers', { ...reset.json.draft, actor: 'user' });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const [t] = await rules();
+    expect([t.id, t.cond.interval, t.actions[0].prompt, t.origin.rev, t.edited]).toEqual([w.id, '3h', 'Recheck Shop/Stock.db', item.rev, undefined]);
+    const after = await call('GET', `${TPL}?plugin=${PLUGIN}`);
+    expect(after.json.templates.find((x: any) => x.key === 'ask-helper').instance).toEqual({ id: w.id, enabled: true, edited: false, updateAvailable: false });
+    // 同一张草稿再交一次:版本已经变了 → 409
+    expect((await call('POST', '/agent/special/muse/triggers', { ...reset.json.draft, actor: 'user' })).status).toBe(409);
+  });
+
   it('构建器里改过草稿再存 → edited', async () => {
     const r = await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'ask-helper', params: { table: 'Shop/Stock.db' }, locale: 'en' });
     const draft = { ...r.json.draft, actions: [{ ...r.json.draft.actions[0], prompt: 'Look at it' }] };

@@ -172,6 +172,20 @@ describe('模板格式', () => {
     expect(all.find((t) => t.key === 't16')?.invalid).toMatch(/at most 16/);
   });
 
+  it('★ 列表时的规则校验不拿占位值误判:没默认值的参数填 time / interval / datetime / path 的模板不算无效,开启时按真值校验', async () => {
+    const one = (key: string, type: string) => [{ key, type, name: { zh: '值', en: 'Value' } }];
+    const note = [{ type: 'notify', title: 'Hi' }];
+    await writeTpl('daily', tpl({ params: one('when', 'text'), rule: { cond_type: 'daily_at', time: '{{param.when}}', actions: note } }));
+    await writeTpl('gap', tpl({ params: one('gap', 'text'), rule: { cond_type: 'every', interval: '{{param.gap}}', actions: note } }));
+    await writeTpl('once', tpl({ params: one('at', 'text'), rule: { cond_type: 'at', datetime: '{{param.at}}', actions: note } }));
+    await writeTpl('grow', tpl({ params: one('doc', 'file'), rule: { cond_type: 'file_chars_gte', path: '{{param.doc}}', n: 100, actions: note } }));
+    const all = await listed();
+    expect(all.map((t) => [t.key, t.invalid ?? null])).toEqual([['daily', null], ['gap', null], ['grow', null], ['once', null]]);
+    expect((await enableTemplate(PLUGIN, 'daily', { when: '09:00' }, 'en', env)).ok).toBe(true);
+    const bad = await enableTemplate(PLUGIN, 'gap', { gap: 'whenever' }, 'en', env);
+    expect(!bad.ok && [bad.status, bad.error]).toEqual([400, 'invalid-rule']);
+  });
+
   it('没有 automations/ = 没有模板;读不出来 = 不知道(ok:false;不靠 chmod)', async () => {
     await fs.rm(path.join(pluginDir, 'automations'), { recursive: true });
     expect(await listPluginTemplates(PLUGIN)).toEqual({ ok: true, templates: [] });
