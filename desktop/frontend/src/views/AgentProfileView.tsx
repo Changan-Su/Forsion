@@ -156,7 +156,7 @@ export function AgentPeekView({ leaf, params }: ViewProps) {
       <strong className="agent-peek-name">{agent ? agentName(agent) || agent.slug : slug}</strong>
       {slug && <button type="button" className="profile-text-action" data-act="peek-open-full" onClick={openFull}><ExternalLink size={13} /> {t('agentProfile.peek.openFull')}</button>}
     </header>
-    {agent ? <AgentProfile key={agent.slug} agent={agent} compact />
+    {agent ? <AgentProfile key={agent.slug} agent={agent} compact onOpenFull={openFull} />
       : !settled ? <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.loading')}</p>
       : <p className="agent-profile-muted" role="alert">{t(settled.status === 'error' ? 'agentProfile.peek.loadFailed' : 'agentProfile.peek.notFound')}</p>}
   </div>
@@ -374,8 +374,9 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 }
 
 /** evolutionJumpAt:一次性跳到「成长 › 进化」的令牌(提名提醒点开要落在工作笔记上)。令牌变了才跳;首挂时也按它初始化,免得先闪一下「配置」。 */
+/** onOpenFull:在 Floating Panel(agent-peek)里时,头部的「完整资料」交给它(请主窗代办 + 关面板);私聊按钮不出 —— 卫星窗里 openSolo / openAgentProfile 只改它自己的 workspace。 */
 /** rewriteSessionId:这一页不属于某个会话(从更新卡 / 侧栏「查看详情」进来)时,协作说明的「重写」发给哪个会话。只管这一件事,别的照旧按没有会话处理。 */
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, onOpenFull }: { agent: NormalAgentDef; compact?: boolean; onOpenFull?: () => void; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
   const { t, locale } = useI18n()
   const id = useId()
   const draftKey = `${compact ? 'details' : 'space'}:${agent.slug}`
@@ -819,9 +820,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
         <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
       </div>
-      {canMessage && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
+      {canMessage && !onOpenFull && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
         disabled={busy || slugDraft !== agent.slug} onClick={() => { if (!busy && slugDraft === agent.slug) openSolo('agent', agent.slug) }}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
-      {compact && <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => openAgentProfile(agent.slug)}><ExternalLink size={15} /></button>}
+      {compact && <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => (onOpenFull ? onOpenFull() : openAgentProfile(agent.slug))}><ExternalLink size={15} /></button>}
     </header>
     <nav ref={navRef} className="agent-section-nav" aria-label={t('agentProfile.currentSection')} role="tablist" onKeyDown={(e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return

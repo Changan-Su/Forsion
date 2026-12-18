@@ -63,7 +63,10 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     }))
     const floatingWins = () => app.windows().filter((page) => page.url().includes('window=floating'))
     const before = await mainState()
+    await xa.scrollIntoViewIfNeeded()
     await xa.click(); await win.waitForSelector('.pc-card [data-act="profile"]')
+    await sleep(700) // 液滴流完,卡才接得住点击
+    await xa.scrollIntoViewIfNeeded(); await sleep(500) // 只跑这一项时对话刚载完还会贴底滚一次,把头像(和跟着它的卡)带出可见区
     await win.locator('.pc-card [data-act="profile"]').click()
     let panel
     for (let i = 0; i < 80 && !panel; i++) { panel = floatingWins()[0]; if (!panel) await sleep(150) }
@@ -73,8 +76,22 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     const after = await mainState()
     rep.check('开面板后主窗 Space、激活标签都没变,也没开整页资料', after.space === before.space && after.tabs === before.tabs && after.fullProfile === 0, JSON.stringify({ before, after }))
     if (panel) await panel.screenshot({ path: path.join(SHOTS, 'peek-panel.png') }).catch(() => {})
-    // 主窗聊天 + 面板同屏:整屏截一张(只读屏幕,不动鼠标);PEEK_SCREEN=<文件路径> 时才截
-    if (panel && process.env.PEEK_SCREEN && process.platform === 'darwin') require('child_process').spawnSync('screencapture', ['-x', process.env.PEEK_SCREEN])
+    // 主窗聊天 + 面板同屏:两扇窗各自 capturePage,按屏幕坐标拼成一张(不截真屏幕、不动鼠标);PEEK_SCREEN=<文件路径> 时才拼
+    if (panel && process.env.PEEK_SCREEN) {
+      const shots = await app.evaluate(async ({ BrowserWindow }) => Promise.all(BrowserWindow.getAllWindows().filter((w) => w.isVisible()).map(async (w) => ({
+        floating: w.webContents.getURL().includes('window=floating'), b: w.getBounds(), png: (await w.capturePage()).toDataURL(),
+      }))))
+      const ordered = [...shots.filter((x) => !x.floating), ...shots.filter((x) => x.floating)]
+      const url = await win.evaluate(async (list) => {
+        const x0 = Math.min(...list.map((x) => x.b.x)), y0 = Math.min(...list.map((x) => x.b.y))
+        const W = Math.max(...list.map((x) => x.b.x + x.b.width)) - x0, H = Math.max(...list.map((x) => x.b.y + x.b.height)) - y0
+        const c = document.createElement('canvas'); c.width = W; c.height = H
+        const g = c.getContext('2d'); g.fillStyle = '#777'; g.fillRect(0, 0, W, H)
+        for (const x of list) { const img = new Image(); img.src = x.png; await img.decode(); g.drawImage(img, x.b.x - x0, x.b.y - y0, x.b.width, x.b.height) }
+        return c.toDataURL('image/png')
+      }, ordered)
+      require('fs').writeFileSync(process.env.PEEK_SCREEN, Buffer.from(url.split(',')[1], 'base64'))
+    }
     if (!panel) return
     await panel.locator('[data-act="peek-open-full"]').click()
     const landed = await win.waitForSelector('[data-agent-profile="xyra"]:not(.compact)', { timeout: 8000 }).then(() => true, () => false)
