@@ -157,5 +157,24 @@ describe('数据缺口', () => {
     const v = view({ outcome: 'installed', report: { folder: 'K', nominated: true, tools: ['ok', 3, ''], skills: 'bad' } as unknown as PluginAddonPackageReport })!
     expect(v.groups).toEqual([{ kind: 'tools', label: translate(`${K}.tools`), names: ['ok'], skipped: [] }])
     expect(view({ outcome: 'weird' } as unknown as AddonEngineRecord)).toBeUndefined()
+    // 引擎没点上的、别的包的回报、状态算不出来时的「装上了」:都不列名字
+    expect(view({ outcome: 'installed', report: pkg({ nominated: false }) })).toBeUndefined()
+    expect(view({ folder: 'Kit', outcome: 'installed', report: pkg({ folder: 'Other' }) })).toBeUndefined()
+    expect(view(installed(), null)).toBeUndefined()
+    // 认不出的原因(怪字符串 / 对象)→ 「状态读不出来」,不漏 key、不炸
+    for (const miss of ['bogus', { toString: 1 }]) {
+      expect(view({ outcome: 'missing', miss } as unknown as AddonEngineRecord)!.notes[0].text)
+        .toBe(translate(`${K}.missing`, { reason: translate(`${K}.why.unknown`) }))
+    }
+  })
+  it('整个没装上、但要重启才装得上(升级后热换不了):也给「立即重启」', () => {
+    const v = view({ folder: 'Kit', outcome: 'missing', miss: 'engine-failed', report: pkg({ tools: [], skills: [], enginePlugins: [{ id: 'kit', state: 'failed', needsRestart: true } as never] }) })!
+    expect(v.restart).toBe(true)
+    expect(v.notes.map((n) => n.key)).toEqual(['missing', 'restart'])
+  })
+  it('元信息撞了、挂在它上面的工具一件都没登记:说「工具没装上」', () => {
+    const v = view(installed({ tools: [], skipped: [{ kind: 'meta', name: 'kit-meta' }] }))!
+    expect(v.notes.map((n) => n.key)).toEqual(['tools-missing'])
+    expect(v.badges).toEqual([translate(`${K}.badge.tools`)])
   })
 })

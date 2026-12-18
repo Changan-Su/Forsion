@@ -70,7 +70,8 @@ function reportOf(raw: unknown): PluginAddonPackageReport | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const r = raw as Record<string, any>
   const engines = Array.isArray(r.enginePlugins)
-    ? r.enginePlugins.filter((e: any) => e && typeof e.id === 'string' && typeof e.state === 'string').map((e: any) => ({ id: e.id as string, state: e.state as string }))
+    ? r.enginePlugins.filter((e: any) => e && typeof e.id === 'string' && typeof e.state === 'string')
+      .map((e: any) => ({ id: e.id as string, state: e.state as string, ...(e.needsRestart === true ? { needsRestart: true } : {}) }))
     : []
   const skipped = Array.isArray(r.skipped)
     ? r.skipped.filter((x: any) => x && typeof x.kind === 'string' && typeof x.name === 'string' && x.name)
@@ -113,9 +114,12 @@ function skipNote(kind: 'tool' | 'skill' | 'mcp', name: string, c: PluginAddonCo
  */
 export function addonEngineRowView(record: AddonEngineRecord | undefined, state: AddonState | null | undefined, names: AddonEngineNames): AddonEngineRowView | undefined {
   if (!record || typeof record !== 'object') return undefined
-  // 状态算不出来时记录是 missing:unknown,照样说;其余只在点名的状态下说
-  if (state !== null && !(state && Object.hasOwn(ADDON_ENGINE_NOMINATE, state) && ADDON_ENGINE_NOMINATE[state])) return undefined
-  const report = reportOf(record.report)
+  // 状态算不出来(state = null)时只说「没装上」(记录是 missing:unknown);名字只在点名的状态下列
+  const running = !!state && Object.hasOwn(ADDON_ENGINE_NOMINATE, state) && ADDON_ENGINE_NOMINATE[state]
+  if (!running && !(state === null && record.outcome === 'missing')) return undefined
+  const raw = reportOf(record.report)
+  // 回报得是这个拓展自己的、引擎点上了的那一份(浮窗读的是别的窗口写的,对不上就当没有)
+  const report = raw && raw.nominated && (!record.folder || raw.folder === record.folder) ? raw : undefined
   const notes: AddonEngineNoteLine[] = []
   const badges: string[] = []
   const skippedOf = (kind: 'tool' | 'skill' | 'mcp') => (report?.skipped ?? []).filter((x) => x.kind === kind)
@@ -126,7 +130,9 @@ export function addonEngineRowView(record: AddonEngineRecord | undefined, state:
     }
   }
   if (record.outcome === 'missing') {
-    const miss: AddonEngineMiss = record.miss ?? 'unknown'
+    const named = typeof record.miss === 'string' && /^[a-z][a-z-]{0,40}$/.test(record.miss) ? record.miss : 'unknown'
+    const known = translate(`${K}.why.${named}`) !== `${K}.why.${named}`
+    const miss = (known ? named : 'unknown') as AddonEngineMiss
     notes.push({
       key: 'missing', text: translate(`${K}.missing`, { reason: translate(`${K}.why.${miss}`) }),
       ...(typeof record.detail === 'string' && record.detail ? { title: record.detail } : {}),
@@ -134,7 +140,10 @@ export function addonEngineRowView(record: AddonEngineRecord | undefined, state:
     skipNotes()
     const b = MISS_BADGE[miss]
     if (b) badges.push(translate(`${K}.badge.${b}`))
-    return { groups: [], notes, badges, restart: false }
+    // 升级后热换不了、要重启才装得上的(引擎插件 failed + needsRestart):照样给「立即重启」
+    const restart = report?.needsRestart === true || !!report?.enginePlugins?.some((e) => (e as { needsRestart?: boolean }).needsRestart === true)
+    if (restart) notes.push({ key: 'restart', text: translate(`${K}.restart`) })
+    return { groups: [], notes, badges, restart }
   }
   if (record.outcome !== 'installed' || !report) return undefined
 
@@ -154,9 +163,10 @@ export function addonEngineRowView(record: AddonEngineRecord | undefined, state:
   const engines = report.enginePlugins ?? []
   const up = engines.filter((e) => RUNNING.has(e.state))
   const down = engines.filter((e) => DOWN.has(e.state))
-  const blocked = (report.skipped ?? []).filter((x) => x.kind === 'plugin' || x.kind === 'provider')
+  // 被占着没登记上的引擎插件 / 工具 provider / 元信息(元信息撞了,挂在它上面的工具一起没登记)
+  const blocked = (report.skipped ?? []).filter((x) => x.kind === 'plugin' || x.kind === 'provider' || x.kind === 'meta')
   const detail = [...down.map((e) => `${e.id}: ${e.state}`), ...blocked.map((x) => `${x.kind} ${x.name}: skipped`)].join(', ')
-  if (report.has?.tanguPlugins && !up.length) {
+  if (report.has?.tanguPlugins && (!up.length || (blocked.length && !(report.tools ?? []).length))) {
     notes.push({ key: 'tools-missing', text: translate(`${K}.toolsMissing`, { reason: translate(`${K}.why.${engines.length ? 'engine-failed' : 'not-recognized'}`) }), warn: true, ...(detail ? { title: detail } : {}) })
     badges.push(translate(`${K}.badge.tools`))
   } else if (up.length && (down.length || blocked.length)) {

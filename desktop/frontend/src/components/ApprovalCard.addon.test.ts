@@ -57,6 +57,19 @@ describe('ApprovalCard × 拓展的工具', () => {
     await render({ ...base, addon: { package: 'Some-addon', extends: ['flashcards', 'unknown-base'] } })
     expect(host.querySelector('[data-approval-addon]')?.textContent).toBe(translateFor('zh', 'approval.addon.from', { addon: 'Some-addon', bases: '「闪卡」「unknown-base」' }))
   })
+  it('目录名对上但事件带的 id 对不上(目录被别的拓展复用过):不认那个显示名;原插件按包名也认', async () => {
+    usePluginStore.setState({ plugins: [
+      plugin({ id: 'market-123', packageId: 'flashcards', name: '闪卡' } as never),
+      plugin({ id: 'anki-export', name: 'Anki 导出', dir: 'Anki-import', extends: ['flashcards'] }),
+    ] } as any)
+    await render({ ...base, addon: { package: 'Anki-import', id: 'anki-import', extends: ['flashcards'] } })
+    expect(host.querySelector('[data-approval-addon]')?.textContent).toBe(translateFor('zh', 'approval.addon.from', { addon: 'Anki-import', bases: '「闪卡」' }))
+  })
+  it('显示名里的改方向 / 控制字符去掉', async () => {
+    usePluginStore.setState({ plugins: [plugin({ id: 'flashcards', name: '闪\u202e卡' }), plugin({ id: 'anki-import', name: 'Anki\u0007 导入', dir: 'Anki-import', extends: ['flashcards'] })] } as any)
+    await render({ ...base, addon: { package: 'Anki-import', id: 'anki-import', extends: ['flashcards'] } })
+    expect(host.querySelector('[data-approval-addon]')?.textContent).toBe(translateFor('zh', 'approval.addon.from', { addon: 'Anki 导入', bases: '「闪卡」' }))
+  })
   it('远程那行和这行都在:远程在上', async () => {
     await render({ ...base, remote: { via: 'lan' }, addon: { package: 'Anki-import', extends: ['flashcards'] } } as ApprovalRequest)
     const remote = host.querySelector('[data-approval-remote]')!

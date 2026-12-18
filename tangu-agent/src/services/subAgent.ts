@@ -24,7 +24,7 @@ import { isSafetyStop, safetyStopNotice, SAFETY_STOP_NOTICE, SAFETY_STOP_ORIGIN 
 import { v4 as uuidv4 } from 'uuid';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
-import { captureToolStep, toolStepBlock, NOT_STARTED, listDeferredTools, deferredCatalogSection, executeTool, macAppShellRoute, type ToolContext } from '../tools/registry.js';
+import { captureToolStep, toolStepBlock, NOT_STARTED, listDeferredTools, deferredCatalogSection, executeTool, macAppShellRoute, toolAddonOf, type ToolContext } from '../tools/registry.js';
 import { SUB_AGENT_DENY_TOOLS, isSubAgentDenied, canonicalToolName } from '../tools/toolRegistry.js';
 import { gateToolCall, requestApproval, USER_REJECT_REASON } from './approvals.js';
 import { withLlmRetry, type LlmRetryChain } from '../llm/retry.js';
@@ -56,6 +56,11 @@ class SubAgentBudgetStop extends Error { constructor() { super('sub-agent run co
 // (use_skill → 定位脚本 → 转录 → ASR → 落盘 → 报告 已占 7 轮,一次报错就没了)。
 // 为什么不照父循环的 90:父循环有 TANGU_MAX_RUN_COST 逐轮累加兜底,而子代理走 noopBilling、
 // 其 token 不进 costTotal —— 这个常数就是子代理**唯一**的失控闸,且 delegate 可并行多开。
+/** 子代理要执行的那件工具来自哪个拓展(审批卡写来路;只作展示)。解析不了 = 不带。 */
+function addonAttribution(name: string, ctx: ToolContext): { addon?: NonNullable<ReturnType<typeof toolAddonOf>> } {
+  try { const a = toolAddonOf(name, ctx); return a ? { addon: a } : {}; } catch { return {}; }
+}
+
 export const SUB_MAX_ITERATIONS = 24;
 const SUB_RESULT_CAP = 12_000;
 
@@ -681,6 +686,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           remote: effectiveRemote(parentCtx), unattended: !!parentCtx.automationOrigin || !!parentCtx.muse,
           // 越界写升级按真实工作区判定、PermissionRequest hook 需要 profile(Codex 评审 #3)
           cwd: parentCtx.cwd, extraRoots: parentCtx.extraRoots, profile: parentCtx.profile,
+          ...addonAttribution(hookCall.function.name, subCtx), // 来自拓展的工具:审批卡写来路(只作展示)
         },
         step.signal ? AbortSignal.any([step.signal, ...(parentCtx.signal ? [parentCtx.signal] : [])]) : parentCtx.signal,
       );

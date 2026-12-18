@@ -14,7 +14,7 @@ import type { ApprovalAddon, ApprovalRequest } from '../../../../tangu-agent/src
 import { DiffView } from './DiffView'
 import { toolDiffText } from './toolDiff'
 import { registerMessages, useI18n } from '../i18n'
-import { alwaysAllowWorks, answeredByText, approvalAddonText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
+import { alwaysAllowWorks, answeredByText, approvalAddonText, cleanApprovalText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
 import { capsForRef } from '../services/engine/targetCaps'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
@@ -92,12 +92,13 @@ function useApprovalAddonNames(a: ApprovalAddon | undefined, locale: 'zh' | 'en'
   const plugins = usePluginStore((s) => s.plugins)
   return useMemo(() => {
     if (!a) return undefined
-    const addon = plugins.find((p) => !!p.extends?.length && p.dir === a.package) ?? (a.id ? plugins.find((p) => p.id === a.id) : undefined)
-    const bases = a.extends.map((id) => {
-      const p = plugins.find((x) => x.id === id)
-      return p ? pluginDisplayName(p, locale) : id
-    })
-    return { addon: addon ? pluginDisplayName(addon, locale) : a.package, bases }
+    // 拓展:目录名对上、且事件带的 id 对得上(目录被别的拓展复用过就不认);其次按 id 找拓展。原插件按 id / 包名找。
+    const sameId = (p: (typeof plugins)[number]): boolean => !a.id || p.id === a.id || p.packageId === a.id
+    const addon = plugins.find((p) => !!p.extends?.length && p.dir === a.package && sameId(p))
+      ?? (a.id ? plugins.find((p) => !!p.extends?.length && (p.id === a.id || p.packageId === a.id)) : undefined)
+    const shown = (p: (typeof plugins)[number] | undefined, raw: string): string => (p ? cleanApprovalText(pluginDisplayName(p, locale)) : '') || raw
+    const bases = a.extends.map((id) => shown(plugins.find((x) => x.id === id) ?? plugins.find((x) => x.packageId === id), id))
+    return { addon: shown(addon, a.package), bases }
   }, [a, plugins, locale])
 }
 

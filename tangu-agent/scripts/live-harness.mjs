@@ -2111,7 +2111,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'system_prompt') { ev.systemPrompt = String(p.content || ''); ev.recalled = String(p.recalled || ''); ev.tools = Array.isArray(p.tools) ? p.tools.map(String) : null; } // tools:引擎这一轮给的工具面(12-05 起随事件带)
           else if (e.type === 'approval_request') {
             ev.approvals += 1;
-            ev.approvalList.push({ name: p.name, reason: p.reason?.kind, mode: p.reason?.mode, agent: p.agentSlug, args: String(p.arguments || '').slice(0, 300), remote: p.remote ?? null, previewI18n: p.previewI18n ?? null, preview: String(p.preview || '').slice(0, 800), browser: p.browser ?? null, addon: p.addon ?? null });
+            ev.approvalList.push({ name: p.name, reason: p.reason?.kind, mode: p.reason?.mode, agent: p.agentSlug, args: String(p.arguments || '').slice(0, 300), remote: p.remote ?? null, previewI18n: p.previewI18n ?? null, preview: String(p.preview || '').slice(0, 800), browser: p.browser ?? null, addon: p.addon ?? null, hasAddonKey: Object.hasOwn(p, 'addon') });
             const decision = onApproval ? await onApproval(p) : undefined;
             const action = approvalActionOf(decision);
             const id = p.approvalId || p.id || p.approval_id;
@@ -4842,7 +4842,7 @@ try {
     try {
       r1 = await nominate(['engine-kit']);
       for (let i = 0; i < rounds; i++) legs.push(await run(`live-addonapproval-${i + 1}-${Date.now()}`, ask, 240_000, { approvalMode: 'auto-edit' }, undefined, () => 'approve'));
-      bash = await run(`live-addonapproval-bash-${Date.now()}`, 'Run the shell command `echo addon-approval-check` with run_bash and reply with its output only.', 240_000, { approvalMode: 'auto-edit' }, undefined, () => 'approve');
+      bash = await run(`live-addonapproval-bash-${Date.now()}`, 'Run the shell command `node -e "console.log(40+2)"` with run_bash and reply with its output only.', 240_000, { approvalMode: 'auto-edit' }, undefined, () => 'approve');
     } finally {
       r2 = await nominate([]).catch((e) => ({ error: String(e) }));
     }
@@ -4853,11 +4853,11 @@ try {
     const hits = legs.filter((ev) => carded(ev) && ran(ev) && ev.content.includes(want)).length;
     const bashCard = bash?.approvalList.find((a) => a.name === 'run_bash');
     const err = [...legs, bash].map((ev) => ev?.error).find(Boolean);
-    const ok = !err && !!pkg?.nominated && (pkg.tools || []).includes('engine_kit_stamp') && hits === rounds && !!bashCard && bashCard.addon === null && !r2.error;
+    const ok = !err && !!pkg?.nominated && (pkg.tools || []).includes('engine_kit_stamp') && hits === rounds && !!bashCard && !bashCard.hasAddonKey && !r2.error;
     const leg = (name, ev) => `${name}:审批 ${ev.approvalList.map((a) => `${a.name}${a.addon ? `<${a.addon.package}/${a.addon.id}/${(a.addon.extends || []).join('+')}>` : ''}`).join(',') || '无'} 工具 ${ev.toolCalls.join(',') || '无'}${ran(ev) ? '(执行成功)' : ''} 标记${ev.content.includes(want) ? '命中' : '未命中'}`;
     return {
       ok, detail: err || [`点名后回报 tools=${JSON.stringify(pkg?.tools)}`, ...legs.map((ev, i) => leg(`第 ${i + 1} 轮`, ev)), `命中 ${hits}/${rounds}`,
-        `对照 run_bash:审批 ${bashCard ? `addon=${JSON.stringify(bashCard.addon)}` : '没出'}`, `撤名后名单=${JSON.stringify(r2.nominated)}`].join(';'),
+        `对照 run_bash:审批 ${bashCard ? (bashCard.hasAddonKey ? `带了 addon 键=${JSON.stringify(bashCard.addon)}` : '没有 addon 键') : '没出'}`, `撤名后名单=${JSON.stringify(r2.nominated)}`].join(';'),
       output: [...legs, bash].map((ev) => ev?.content).join('\n---\n'), toolCalls: [...legs, bash].flatMap((ev) => ev?.toolCalls || []),
     };
   });

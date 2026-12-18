@@ -34,6 +34,7 @@ import {
   reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
 import { useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
+import { cleanApprovalText } from '../approvalReason'
 import { addonEngineRowView, addonEngineShown, type AddonEngineGroup, type AddonEngineNames, type AddonEngineRowView } from '../amadeus/plugins/addons/engineView'
 import { useApp } from '../stores/appStore'
 import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/adapter'
@@ -398,8 +399,8 @@ function engineViewOf(a: AmadeusPlugin, plugins: readonly AmadeusPlugin[], local
   let state: AddonStatus['state'] | null
   try { state = addonStatus(a).state } catch { state = null }
   const names: AddonEngineNames = {
-    plugin: (id) => { const p = plugins.find((x) => x.id === id || x.packageId === id); return p ? pluginDisplayName(p, locale) : undefined },
-    addon: (folder) => { const p = plugins.find((x) => !!x.extends?.length && x.dir === folder); return p ? pluginDisplayName(p, locale) : undefined },
+    plugin: (id) => { const p = plugins.find((x) => x.id === id || x.packageId === id); return p ? cleanApprovalText(pluginDisplayName(p, locale)) || undefined : undefined },
+    addon: (folder) => { const p = plugins.find((x) => !!x.extends?.length && x.dir === folder); return p ? cleanApprovalText(pluginDisplayName(p, locale)) || undefined : undefined },
   }
   return addonEngineRowView(record, state, names)
 }
@@ -413,7 +414,7 @@ const AddonEngineDetails: React.FC<{ id: string; view: AddonEngineRowView }> = (
       </span>
     )}
     {view.notes.map((n) => (
-      <span key={n.key} className={`plugin-addon-note${n.warn ? ' plugin-addon-note--warn' : ''}`} data-addon-engine-note={n.key} title={n.title}>
+      <span key={n.key} className={`plugin-addon-note${n.warn ? ' plugin-addon-note--warn' : ''}`} data-addon-engine-note={id} data-addon-engine-note-key={n.key} title={n.title}>
         {n.name !== undefined ? withName(n.text, n.name) : n.text}
       </span>
     ))}
@@ -435,8 +436,8 @@ const AddonEngineGroupRow: React.FC<{ group: AddonEngineGroup }> = ({ group }) =
   return (
     <span className="plugin-addon-engine-group" data-addon-engine-group={group.kind}>
       <span className="plugin-addon-engine-label">{group.label}</span>
-      {shown.map((n) => <code key={n} className="plugin-addon-engine-name">{n}</code>)}
-      {group.skipped.map((n) => <code key={`skip:${n}`} className="plugin-addon-engine-name plugin-addon-engine-name--warn" data-addon-engine-skipped={n}>{n}</code>)}
+      {shown.map((n, i) => <code key={`${i}:${n}`} className="plugin-addon-engine-name">{n}</code>)}
+      {group.skipped.map((n, i) => <code key={`skip:${i}:${n}`} className="plugin-addon-engine-name plugin-addon-engine-name--warn" data-addon-engine-skipped={n}>{n}</code>)}
       {rest > 0 && (
         <button type="button" className="plugin-addon-engine-more" data-addon-engine-more={group.kind} onClick={() => setOpen(true)}>
           {t('settings.amadeusPlugins.addons.engine.more', { n: rest })}
