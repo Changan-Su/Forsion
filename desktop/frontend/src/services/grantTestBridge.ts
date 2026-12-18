@@ -8,12 +8,19 @@ import type { AddonDataChoices, GrantRead } from '../../../shared/addonDataAcces
 
 /** GRANT_IO_DELAY_MS=300 makes every grant-file read and write that slow, like a busy CI worker's disk:
  * a test that asserts before the grant and the requests after it have landed fails every time instead of now and then. */
-const ioDelay = () => Number(process.env.GRANT_IO_DELAY_MS) || 0
+const ioDelay = (): number => {
+  const raw = process.env.GRANT_IO_DELAY_MS
+  if (!raw) return 0
+  const ms = Number(raw)
+  if (!Number.isInteger(ms) || ms <= 0 || ms > 10_000) throw new Error(`GRANT_IO_DELAY_MS must be whole milliseconds (1-10000), not ${raw}`)
+  return ms
+}
 const later = () => new Promise((resolve) => setTimeout(resolve, ioDelay()))
-function slowIo() {
+type GrantIo = NonNullable<Parameters<typeof createAddonDataAccess>[0]['io']>
+function slowIo(): GrantIo | undefined {
   if (!ioDelay()) return undefined
   return {
-    writeFile: (async (...a: Parameters<typeof writeFile>) => { await later(); return writeFile(...a) }) as typeof writeFile,
+    writeFile: async (...a: Parameters<GrantIo['writeFile']>) => { await later(); return writeFile(...a) },
     rename,
   }
 }

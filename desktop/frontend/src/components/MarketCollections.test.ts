@@ -863,6 +863,11 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('PUT', '/market/items/a2/subscription').map((r) => r.body)).toEqual([undefined,
       { ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { dataAccess: { 'p-tally': null } } }])
     expect(await bridge.grant(slug, 'tally')).toBe(true)
+    // the refresh "Done" starts (grant replay, then both lists) ends here, not in the next test's fixtures
+    await vi.waitFor(() => {
+      expect(calls('GET', '/market/subscriptions')).toHaveLength(2)
+      expect(calls('GET', '/market/subscriptions/collections')).toHaveLength(2)
+    })
   })
 
   it.each(['dismiss', 'each'])('I8 R11 seen-delta %s adds only the handled entry', async (mode) => {
