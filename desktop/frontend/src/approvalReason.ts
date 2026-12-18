@@ -3,7 +3,7 @@
  * 审批事件会持久化重放,畸形 payload 不清洗 = 每次渲染都炸(同 context_info 纪律);kind 白名单外的一律丢掉。
  * 契约 C6:protected = 写凭据 / Forsion 本机配置(C4),引擎每次都问、「总允许」不落 —— 与 escalate 分开标注。
  */
-import type { AnswerBy, ApprovalBrowser, ApprovalPreviewI18n, ApprovalReason, ApprovalRemote, ApprovalRequest } from './types'
+import type { AnswerBy, ApprovalAddon, ApprovalBrowser, ApprovalPreviewI18n, ApprovalReason, ApprovalRemote, ApprovalRequest } from './types'
 
 const KINDS: ReadonlySet<string> = new Set<ApprovalReason['kind']>(['custom-ask', 'escalate', 'mode', 'protected', 'control', 'always'])
 const MODES: ReadonlySet<string> = new Set(['readonly', 'auto-edit', 'full-auto'])
@@ -95,6 +95,29 @@ export function approvalSiteHost(site: string): string {
  *  判「是不是已验证设备」看 callerUnit 不看 callerName:登记名是自选串,可以只由零宽 / 双向符号组成 —— 服务端 trim()
  *  留着它们,桌面 / 引擎 / 渲染层的清洗把它剥成空串,名字一路被丢掉;按名字判就把验过的设备说成了「未识别」。
  *  名字是不可信串:调用方只许放进 React 文本节点,不进 dangerouslySetInnerHTML。 */
+/** approval_request.addon 的清洗(插件二次拓展:工具来自哪个拓展;事件持久化重放,同上纪律):目录名、id、原插件 id 都只认非空字符串,
+ *  去掉控制 / 隐形字符、截长;原插件最多认 8 个。package 缺了就整个不认(卡上不写来路,和今天一样)。 */
+export function sanitizeApprovalAddon(raw: unknown): ApprovalAddon | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  const clean = (v: unknown): string => typeof v === 'string' ? v.replace(UNSAFE_CHARS, '').trim().slice(0, 200) : ''
+  const pkg = clean(r.package)
+  if (!pkg) return undefined
+  const id = clean(r.id)
+  const bases = Array.isArray(r.extends) ? r.extends.map(clean).filter(Boolean).slice(0, 8) : []
+  return { package: pkg, ...(id ? { id } : {}), extends: bases }
+}
+
+/** 审批卡上「来自拓展 · …」那一行。names = 宿主换好的显示名(换不出来就是包名 / 原插件 id,由调用方给)。 */
+export function approvalAddonText(a: ApprovalAddon | undefined, names: { addon: string; bases: string[] } | undefined, locale: 'zh' | 'en',
+  t: (k: string, v?: Record<string, unknown>) => string): string {
+  if (!a || !names) return ''
+  if (!names.bases.length) return t('approval.addon.fromOnly', { addon: names.addon })
+  const bases = locale === 'zh' ? names.bases.map((b) => `「${b}」`).join('')
+    : names.bases.length > 1 ? `${names.bases.slice(0, -1).join(', ')} and ${names.bases[names.bases.length - 1]}` : names.bases[0]
+  return t('approval.addon.from', { addon: names.addon, bases })
+}
+
 export function approvalRemoteText(r: ApprovalRemote | undefined, t: (k: string, v?: Record<string, unknown>) => string): string {
   if (!r) return ''
   if (r.callerUnit) return r.callerName ? t('approval.remote.caller', { name: r.callerName }) : t('approval.remote.device')
