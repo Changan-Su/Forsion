@@ -1,9 +1,9 @@
-import { Bot, Gift, type LucideIcon } from 'lucide-react'
+import { Bot, Gift, Tent, type LucideIcon } from 'lucide-react'
 import { removeRibbonIcon, useRibbonStore } from '@lcl/engine'
 
 export const RIBBON_ACTION_PREFIX = 'rb-plugin-'
 // First-party actions only.
-const ICONS: Record<string, LucideIcon> = { gift: Gift, bot: Bot }
+const ICONS: Record<string, LucideIcon> = { gift: Gift, bot: Bot, tent: Tent }
 
 export interface RibbonActionOpts {
   id: string
