@@ -7,7 +7,8 @@ import { DEFAULT_APPROVAL, DEFAULT_THINKING } from '../../../../tangu-agent/src/
 import { thinkingLabel } from '../components/thinkingLabel'
 import { APPROVAL_MODE_ORDER, MODE_KEY } from '../approvalReason'
 import { useApp } from '../stores/appStore'
-import { ModelSelect } from '../components/ModelSelect'
+import { ModelSelect, useFocusCatalogStatus } from '../components/ModelSelect'
+import type { NameableModel } from '../components/modelDisplayName'
 import { zoomOf, reducedMotion } from '@lcl/engine'
 import type { SelectOption as ProfileSelectOption } from '../components/SelectField'
 import './agentProfileMessages'
@@ -36,18 +37,22 @@ export function useSectionNavSlide<T extends HTMLElement = HTMLElement>(selected
  * 资料页(Agent 概览 / 本会话 / Super Agent、团队临时成员、项目设置)的模型字段:12-18 起是 ModelSelect 的薄包装(模型选择器统一,方案 A)。
  * 列表和输入框药丸同一套规则 —— 不画 ID、遵守「模型选择」偏好、按来源和分组排、锁住的能看不能选;能填目录外的自定义 ID。
  * 触发器仍是 .profile-model-trigger(和思考档位 / 审批模式同一种字段外观),菜单贴着按钮弹出(不再就地展开)。
- * `followModelId`:留空时实际用的模型,写成「跟随默认 · 模型名」;缺省取决于场合(会话、团队临时成员)时不传,只写「跟随默认设置」。
+ * `followModelId`:留空时实际用的模型,写成「跟随默认 · 模型名」;缺省取决于场合(会话)时不传,只写「跟随默认设置」。
+ * `defaultLabel`:留空那一项另有说法时用(团队临时成员 = 跟随会话模型,和群聊设置里的临时 Agent 同一句)。
+ * 调用方都读焦点目录(appStore.modelsResp),目录状态从那里取;`namingCatalog` 见 ModelSelect(models 筛过时传筛之前的)。
  */
-export function ProfileModelField({ models, value, onChange, label, disabled, field, followModelId }: {
+export function ProfileModelField({ models, value, onChange, label, disabled, field, followModelId, defaultLabel, namingCatalog }: {
   models: ModelInfo[]; value: string; onChange: (id: string) => void; label: string; disabled?: boolean; field?: string; followModelId?: string | null
+  defaultLabel?: string; namingCatalog?: readonly NameableModel[]
 }) {
   const { t } = useI18n()
   const id = useId()
+  const catalogStatus = useFocusCatalogStatus()
   return <div className="profile-model-field agent-field" data-profile-field={field}>
     <span id={`${id}-label`}>{label}</span>
     <ModelSelect models={models} value={value} onChange={onChange} disabled={disabled} labelId={`${id}-label`} allowCustomId
       buttonClassName="profile-model-trigger" cloudDefaultId={followModelId || undefined}
-      defaultLabel={followModelId ? t('agentProfile.followDefault') : t('agentProfile.default')}
+      defaultLabel={defaultLabel ?? (followModelId ? t('agentProfile.followDefault') : t('agentProfile.default'))} catalogStatus={catalogStatus} namingCatalog={namingCatalog}
       footer={{ label: t('msel.manage'), onClick: () => useApp.getState().openSettings('model/m-display') }} />
   </div>
 }

@@ -8,12 +8,13 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, ChevronRight, Search } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Lock, Search } from 'lucide-react'
 import { followAnchor, zoomOf } from '@lcl/engine'
 import { isPickerModelVisible, useModelPickerPreferences } from '../modelPickerPreferences'
 import { groupModelsByProvider } from './ModelGroupList'
 import { canOpenUpgrade, ModelOptionList, useModelLockText, type ModelOptionGroup } from './ModelOptionList'
-import { isOpaqueModelId, modelNameById, modelNamer } from './modelDisplayName'
+import { catalogStatusOf, isOpaqueModelId, modelNameById, modelNamer, type CatalogStatus, type NameableModel } from './modelDisplayName'
+import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
 import { isCoarsePointer } from '../touch'
 import type { ModelInfo } from '../types'
@@ -28,6 +29,14 @@ registerMessages({
 /** 选项多到这个数才给搜索框(少量选项时搜索框只是噪音);能填自定义 ID 的字段始终有。 */
 const SEARCH_THRESHOLD = 12
 const MENU_MIN = 320 // 菜单最窄(px);比控件窄时按这个,名字和「后台额度」这类标签放得下
+/** lockTip 里代表「跟随默认」那一行的键(模型 ID 不会是它)。 */
+const FOLLOW_TIP = '\u0000follow'
+
+/** 焦点目录(appStore.modelsResp)的状态:读焦点目录的调用方传给 catalogStatus(读失败 ≠ 空)。设置页「默认模型」读自己拉的那份,不走这里。
+ *  放在这里而不是单独一个文件:Tangu 共享模块表只许减(check:tanguboundary)。 */
+export function useFocusCatalogStatus(): CatalogStatus {
+  return useApp((s) => catalogStatusOf(s.modelsResp, s.modelsFailed))
+}
 
 /** 菜单里的方向键 / Home / End(落在搜索框里时 Home / End 留给输入框,↓ 从搜索框进到第一项)。 */
 function moveMenuFocus(e: KeyboardEvent<HTMLDivElement>): void {
@@ -44,7 +53,7 @@ function moveMenuFocus(e: KeyboardEvent<HTMLDivElement>): void {
   items[next]?.focus()
 }
 
-export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, labelId, chip, footer, tagFor, extra, allowCustomId, buttonClassName = 'model-select-btn' }: {
+export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, labelId, chip, footer, tagFor, extra, allowCustomId, buttonClassName = 'model-select-btn', catalogStatus, namingCatalog }: {
   models: ModelInfo[]
   /** 空串 = 未选择(跟随默认槽)。 */
   value: string
@@ -72,6 +81,10 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   allowCustomId?: boolean
   /** 按钮的外观类(资料页用和思考档位 / 审批模式同一种字段触发器 .profile-model-trigger)。 */
   buttonClassName?: string
+  /** 目录状态(读失败 ≠ 空):不给时按旧规则推(有模型 = 读到了,空 = 还没到)。只有 ready 时目录外的 `pr-` 哈希才叫「已下架」。 */
+  catalogStatus?: CatalogStatus
+  /** 起名用的完整目录:调用方把 models 筛过(只列聊天模型 / 某一类)时传筛之前的,「未命名模型 n」的编号才和别处对得上。 */
+  namingCatalog?: readonly NameableModel[]
 }) {
   const { t } = useI18n()
   const prefs = useModelPickerPreferences()
@@ -94,9 +107,17 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
     const menu = menuRef.current, wrap = wrapRef.current
     if (!open || !menu || !btnRef.current || !wrap) return
     // 至少 MENU_MIN 宽(控件窄时模型名折行,标签更挤),不超过窗口;落位交给 followAnchor(放不下会往左收)
-    const z = zoomOf(menu)
-    menu.style.width = `${Math.min(Math.max(wrap.getBoundingClientRect().width / z, MENU_MIN), window.innerWidth / z - 16)}px`
-    return followAnchor(menu, btnRef.current, { gap: 6 })
+    // 开着时面板被拖宽 / 窄、窗口缩放:宽度跟着重算(落位由 followAnchor 自己跟)
+    const fit = (): void => {
+      const z = zoomOf(menu)
+      menu.style.width = `${Math.min(Math.max(wrap.getBoundingClientRect().width / z, MENU_MIN), window.innerWidth / z - 16)}px`
+    }
+    fit()
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    ro?.observe(wrap)
+    window.addEventListener('resize', fit)
+    const stop = followAnchor(menu, btnRef.current, { gap: 6 })
+    return () => { stop?.(); ro?.disconnect(); window.removeEventListener('resize', fit) }
   }, [open])
 
   useEffect(() => {
@@ -121,15 +142,22 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   }, [open])
   useEffect(() => { if (disabled) { if (menuRef.current?.contains(document.activeElement)) btnRef.current?.focus(); setOpen(false) } }, [disabled])
 
-  const nameOfModel = modelNamer(models, t)
-  const nameOf = (id: string): string => extra?.items.find((x) => x.id === id && !models.some((m) => m.id === id))?.name || modelNameById(id, models, t, nameOfModel)
+  const status: CatalogStatus = catalogStatus ?? (models.length ? 'ready' : 'loading')
+  const nameOfModel = modelNamer(namingCatalog ?? models, t)
+  const nameOf = (id: string): string => extra?.items.find((x) => x.id === id && !models.some((m) => m.id === id))?.name || modelNameById(id, models, t, nameOfModel, status)
   const known = value ? models.find((m) => m.id === value) : undefined
   const isExtra = !!value && !known && !!extra?.items.some((x) => x.id === value)
-  // 目录外的当前值(目录读到了才判,没到时别误标):pr- 哈希 = 已下架,其他 = 自定义 ID
-  const missing = !!value && !known && !isExtra && models.length > 0
-  const retired = missing && isOpaqueModelId(value)
-  const custom = missing && !retired
+  // 目录外的当前值:pr- 哈希在目录读到了(ready)时 = 已下架;没到 / 没读到 / 云端没拉到时只是「未知」,不报下架(读失败 ≠ 空)。
+  // 其他 ID = 自定义 ID(目录有东西时才判,整份没到时别误标)
+  const missing = !!value && !known && !isExtra
+  const opaque = missing && isOpaqueModelId(value)
+  const retired = opaque && status === 'ready'
+  const unknownCurrent = opaque && !retired
+  const custom = missing && !opaque && (status === 'ready' || status === 'cloudError')
   const followName = cloudDefaultId ? nameOf(cloudDefaultId) : ''
+  // 默认模型本身被会员档位锁住:「跟随默认」那一行同样锁(服务端按实际调到的模型判,跟随也会被拒)。默认是谁不知道就不锁
+  const followModel = cloudDefaultId ? models.find((m) => m.id === cloudDefaultId) ?? namingCatalog?.find((m) => m.id === cloudDefaultId) as ModelInfo | undefined : undefined
+  const followLocked = !!followModel && lock.isLocked(followModel)
   const followLabel = cloudDefaultId ? `${defaultLabel || t('msel.follow')} · ${followName}` : defaultLabel || t('msel.none')
   const valueText = off?.active ? off.label : value ? nameOf(value) : followLabel
   // 按钮里的跟随态:灰字前缀 + 实际调到的模型名(菜单里那一项仍写全「跟随… · X」)
@@ -149,8 +177,10 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   const showSearch = allowCustomId || visible.length >= SEARCH_THRESHOLD
   const extraItems = extra?.items.filter((x) => !q || x.name.toLowerCase().includes(q)) ?? []
   const nothing = !groups.length && !pinnedHidden.length && !extraItems.length
-  // 「使用模型 ID」:目录里已经没有的 pr- 哈希不让重新写进去(那是下架的模型,写了马上又报下架)
+  // 「使用模型 ID」:目录里没有的 pr- 哈希不让写进去(下架的写了马上又报下架;云端没读全时也验证不了它,Codex 评审)。目录整份为空时沿用旧规则不拦
   const offerCustom = !!allowCustomId && !!q && nothing && !(models.length > 0 && isOpaqueModelId(query))
+  // 空菜单按状态说;云端没拉到的上面已有一行说明,这里不再说「暂无模型」(读失败 ≠ 空)
+  const emptyText = q ? t('agentProfile.noResults') : status === 'cloudError' ? '' : t(status === 'loading' ? 'model.loading' : status === 'failed' ? 'model.loadFailed' : 'model.empty')
   const pick = (id: string): void => { onChange(id); setOpen(false); btnRef.current?.focus() }
   const upgrade = canOpenUpgrade() ? () => { setOpen(false); void window.tangu?.openPayCenter?.({ entry: 'other' }) } : undefined
 
@@ -180,6 +210,12 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
             </label>
           )}
           {retired && <div className="menu-section cm-foot model-select-retired" role="note">{t('model.retiredHint')}</div>}
+          {status === 'cloudError' && <div className="menu-section cm-foot" role="note">{t('model.cloudFailed')}</div>}
+          {/* 目录没读全时的 pr- 当前值:照样打勾占住这一行(写「未知模型」),别让人以为选中的是「跟随默认」 */}
+          {unknownCurrent && <button type="button" className="menu-item active" aria-current="true" onClick={() => { setOpen(false); btnRef.current?.focus() }}>
+            <span className="grow">{t('model.unknown')}</span>
+            <span className="mi-check"><Check size={12} /></span>
+          </button>}
           {/* 当前值区(菜单最上面):自定义 ID 原样补一行打勾(就是用户自己写的);被偏好隐藏的当前项 / 按完整 ID 搜到的隐藏模型也补在这里 */}
           {custom && allowCustomId && <button type="button" className="menu-item active" aria-current="true" onClick={() => pick(value)}>
             <span className="grow">{value}</span>
@@ -189,11 +225,25 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
           {pinnedHidden.length > 0 && <ModelOptionList groups={[{ key: 'pinned', label: '', options: pinnedHidden }]} value={value} nameOf={nameOfModel}
             lock={lock} lockTip={lockTip} onLockTip={setLockTip} onPick={pick} onUpgrade={upgrade} tagFor={tagFor} checkMark={<Check size={12} />} />}
           {/* 留空 = 回到跟随默认;没有这一项就只能选、不能撤销。 */}
-          <button type="button" className={`menu-item${value || off?.active ? '' : ' active'}`} aria-current={value || off?.active ? undefined : 'true'} onClick={() => pick('')}>
-            <span className="grow">{followLabel}</span>
+          {/* 默认模型被锁时这一行也锁:能看见、不能选,点了在下面说明(和 ModelOptionList 的锁行同一种画法,用 aria-disabled 不用 disabled,方向键照样能走到) */}
+          <button type="button" className={`menu-item${value || off?.active ? '' : ' active'}${followLocked ? ' model-menu-option is-locked' : ''}`} aria-current={value || off?.active ? undefined : 'true'}
+            aria-disabled={followLocked || undefined} aria-expanded={followLocked ? lockTip === FOLLOW_TIP : undefined}
+            onClick={() => { if (followLocked) { setLockTip(lockTip === FOLLOW_TIP ? null : FOLLOW_TIP); return } pick('') }}>
+            {followLocked
+              ? <span className="grow model-lock-name"><span>{followLabel}</span><span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lock.lockedNote(followModel)}</span></span>
+              : <span className="grow">{followLabel}</span>}
             {tagFor?.('')}
             <span className="mi-check">{value || off?.active ? '' : <Check size={12} />}</span>
           </button>
+          {followLocked && lockTip === FOLLOW_TIP && (
+            <div className="cm-lock-tip" role="note">
+              <div className="menu-section cm-foot">{lock.lockTipText({ name: followName, multiplier: followModel!.multiplier })}</div>
+              {upgrade && <button type="button" className="menu-item cm-lock-upgrade" onClick={upgrade}>
+                <span className="grow">{t('pill.lockUpgrade')}</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </button>}
+            </div>
+          )}
           {off && <button type="button" className={`menu-item${off.active ? ' active' : ''}`} aria-current={off.active || undefined}
             onClick={() => { off.select(); setOpen(false); btnRef.current?.focus() }}>
             <span className="grow">{off.label}</span>
@@ -201,7 +251,7 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
           </button>}
           <ModelOptionList groups={groups} value={value} nameOf={nameOfModel} lock={lock} lockTip={lockTip} onLockTip={setLockTip}
             onPick={pick} onUpgrade={upgrade} tagFor={tagFor} checkMark={<Check size={12} />} />
-          {nothing && <div className="menu-section">{q ? t('agentProfile.noResults') : t('model.empty')}</div>}
+          {nothing && emptyText && <div className="menu-section">{emptyText}</div>}
           {offerCustom && (
             <button type="button" className="menu-item" onClick={() => pick(query.trim())}><span className="grow">{t('agentProfile.useModelId', { id: query.trim() })}</span></button>
           )}

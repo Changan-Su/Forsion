@@ -175,6 +175,8 @@ export interface HostState {
   homeDir: string | undefined
   defaultWsDir: string
   modelsResp: ModelsResponse | null
+  /** 焦点目录这次请求失败了(modelsResp 为 null 时区分「还没到」和「没读到」;读失败 ≠ 空)。 */
+  modelsFailed: boolean
   /** 委托管理员:那台设备给远端定的审批档上限(引擎在 Agent 名册回包里带;镜像自 services/delegatedAdmin 的记录)。
    *  放进 app store 是给 Tangu 界面读的(它不直接引宿主模块);别的来路恒为 undefined。 */
   delegatedApprovalCap?: 'readonly' | 'auto-edit' | 'full-auto' | null
@@ -394,6 +396,7 @@ export const useApp = create<AppState>((set, get) => ({
   homeDir: undefined,
   defaultWsDir: '',
   modelsResp: null,
+  modelsFailed: false,
   skillsList: null,
   authInfo: null,
   engines: [],
@@ -474,7 +477,7 @@ export const useApp = create<AppState>((set, get) => ({
     if (isDelegatedAdmin()) {
       connectedOnce = true
       const key = focusKey()
-      void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null }) })
+      void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
       void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
       get().refreshAgents()
       return
@@ -495,7 +498,7 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshCloudProjects(c)
     // 后续三条列表也只认最新代:老 token 的 401 会把 modelsResp/skillsList 置空,盖掉新 token 刚拉到的
     const key = focusKey()
-    void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null }) })
+    void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
     void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
     // 外部引擎(ACP)远端 deny-remote:unit 焦点不问(targetCaps.externalEngines = false)
     if (onUnit) set({ engines: [] })
@@ -667,7 +670,7 @@ export const useApp = create<AppState>((set, get) => ({
       const managed = get().desktopMode === 'managed'
       if (!managed) useChildChat.setState({ selected: {}, sessions: {} })
       set((s) => ({
-        authInfo: null, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
+        authInfo: null, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, modelsFailed: false, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
         connState: 'idle', connMessage: '', cfg: { ...s.cfg, token: '' }, historyLoading: {},
         ...(!managed ? {
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
@@ -1016,7 +1019,7 @@ async function refocusEngine(next: TargetRef, prev: TargetRef): Promise<void> {
   Object.values(st.teamAvatars).forEach(revoke)
   useApp.setState({
     activeId: null,
-    modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, defaultAgentSlug: 'xyra', engines: [], engineCaps: {},
+    modelsResp: null, modelsFailed: false, skillsList: null, agentDefs: [], agentAvatars: {}, defaultAgentSlug: 'xyra', engines: [], engineCaps: {},
     teams: [], teamAvatars: {}, cloudProjects: [],
     specialEnabled: { historian: false, muse: false },
     newChatModel: null, newChatWs: null,

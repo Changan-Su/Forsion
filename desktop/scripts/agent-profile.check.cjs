@@ -1004,7 +1004,7 @@ async function run() {
     const agentsBack = win.locator('.t2o-head [data-act="agents-back"]')
     const agentsTab = win.locator('.wb-tab[data-view-type="agent-profile"]')
     await agentsButton.waitFor()
-    assert.equal(await agentsButton.evaluate((el) => el.offsetHeight), 40)
+    assert.equal(await agentsButton.evaluate((el) => el.offsetHeight), 36) // main 876f3ad20 起 Agents 按钮高 36
     await agentsButton.click()
     await win.locator('[data-agents-space]').waitFor()
     const roster = win.locator('.agents-roster')
