@@ -10,15 +10,71 @@
  *  skin-hardcode a selector reads [data-skin…]. Block background data ([data-bg=…]) is not a palette axis.
  *
  * In base.css the definitions of the scale tokens themselves (--accent-*, --signal-*, --sel-*, --action-fill*,
- * --hover-line) are exempt from every rule; everything else in base.css is scanned like a component file.
+ * --hover-line) inside the `:root` / `.lcl-gallery-preview` blocks are exempt from every rule; everything else
+ * in base.css is scanned like a component file.
+ *
+ * Ledger (pure helpers below): per file { why, items: [sig], exceptions?: [{ sig, why }] }. A hit is on record
+ * when it matches an item or an exception. --update only removes what is gone; it never adds.
  */
 const postcss = require('postcss')
 
 const BASE_REL = 'desktop/frontend/src/styles/base.css'
+const isTokenBlock = (sel) => sel.trim() === ':root' || sel.includes('.lcl-gallery-preview')
 const TOKEN_DEF = /^--(?:accent|signal|sel)(?:-|$)|^--action-fill(?:-|$)|^--hover-line$/
 // Selected / focused context: the static list from focus-ring.check.cjs plus pressed / selected / current ARIA states.
-const SEL_CTX = /:focus|\[data-active\]|\.active\b|\.selected\b|aria-selected|:checked|\[aria-pressed|\[aria-selected|\[aria-current/i
-const HOVER_PROPS = /^(?:border|outline|box-shadow$)/
+// Matched exactly: `.active-icon` is not `.active`, and `[aria-selected="false"]` is not a selected context.
+const CTX = [
+  /:focus(?:-visible|-within)?(?![\w-])/i,
+  /\[\s*data-active\s*\]/i,
+  /\.active(?![\w-])/,
+  /\.selected(?![\w-])/,
+  /:checked(?![\w-])/i,
+]
+const ARIA_CTX = /\[\s*aria-(?:selected|pressed|current)\s*(?:\]|[~|^$*]?=\s*([^\]]*)\])/gi
+function hasContext(seg) {
+  if (CTX.some((re) => re.test(seg))) return true
+  for (const m of seg.matchAll(ARIA_CTX)) {
+    const v = (m[1] || '').trim().replace(/\s+[is]$/i, '').replace(/^(['"])(.*)\1$/, '$2').trim()
+    if (v.toLowerCase() !== 'false') return true
+  }
+  return false
+}
+/** Index of the paren matching the one at `open`. */
+function closeParen(s, open) {
+  let depth = 0
+  for (let j = open; j < s.length; j++) {
+    if (s[j] === '(') depth++
+    else if (s[j] === ')' && --depth === 0) return j
+  }
+  return s.length - 1
+}
+const splitTop = (s) => {
+  const out = []; let depth = 0, from = 0
+  for (let j = 0; j < s.length; j++) {
+    if (s[j] === '(') depth++
+    else if (s[j] === ')') depth--
+    else if (s[j] === ',' && depth === 0) { out.push(s.slice(from, j)); from = j + 1 }
+  }
+  out.push(s.slice(from))
+  return out.map((x) => x.trim())
+}
+/** Drop every :not(…) (balanced), then expand :is() / :where() into one selector per top-level branch. */
+function hoverBranches(seg) {
+  let s = seg
+  for (let i = s.search(/:not\(/i); i >= 0; i = s.search(/:not\(/i)) s = s.slice(0, i) + s.slice(closeParen(s, i + 4) + 1)
+  const expand = (x, budget = 64) => {
+    const m = /:(?:is|where)\(/i.exec(x)
+    if (!m || budget <= 0) return [x]
+    const open = m.index + m[0].length - 1, close = closeParen(x, open)
+    const head = x.slice(0, m.index), tail = x.slice(close + 1)
+    return splitTop(x.slice(open + 1, close)).flatMap((b) => expand(head + b + tail, budget - 1))
+  }
+  return expand(s)
+}
+/** A selector segment hovers without a selected / focused context on at least one branch. */
+const plainHover = (seg) => hoverBranches(seg).some((b) => /:hover(?![\w-])/i.test(b) && !hasContext(b))
+// Properties that paint a color: border* / outline* / box-shadow, minus geometry-only longhands.
+const isHoverProp = (p) => /^(?:border|outline)(?:-|$)|^box-shadow$/.test(p) && !/-(?:radius|width|style|offset|spacing|collapse)$/.test(p) && !/^border-image/.test(p)
 const HOVER_VARS = /^--(?:accent|signal)(?:-|$)|^--sel-line$/
 const MIX_VARS = new Set(['--accent', '--accent-ink', '--signal'])
 
@@ -104,8 +160,9 @@ function colorRole(css, rel = '') {
   const hits = []
   const isBase = rel === BASE_REL || rel.endsWith('/' + BASE_REL)
   const push = (node, selector, rule, frag, hint) => {
-    const sel = clip(squash(selector), 90)
-    hits.push({ line: node.source?.start?.line || 0, selector: sel, rule, sig: `${sel} | ${rule}: ${clip(squash(frag), 90)}`, hint, problem: PROBLEMS[rule] })
+    const sel = squash(selector)
+    // sig is the full normalized text (no truncation, so two long selectors never collide); `selector` is for display
+    hits.push({ line: node.source?.start?.line || 0, selector: clip(sel, 90), rule, sig: `${sel} | ${rule}: ${squash(frag)}`, hint, problem: PROBLEMS[rule] })
   }
   const root = postcss.parse(css)
   root.walkRules((rule) => {
@@ -115,7 +172,8 @@ function colorRole(css, rel = '') {
   root.walkDecls((decl) => {
     const parent = decl.parent
     const selector = parent?.type === 'rule' ? parent.selector : parent?.type === 'atrule' ? `@${parent.name} ${parent.params}` : '(顶层)'
-    if (isBase && TOKEN_DEF.test(decl.prop)) return
+    // base.css: only the scale definitions in the :root / gallery-preview blocks are exempt
+    if (isBase && TOKEN_DEF.test(decl.prop) && parent?.type === 'rule' && isTokenBlock(parent.selector)) return
     const val = decl.value
     const fns = parseFns(val)
     walkFns(fns, (fn, anc) => {
@@ -132,16 +190,16 @@ function colorRole(css, rel = '') {
           // direct argument only: a top-level var() of this argument (`var(--accent) 20%` or `20% var(--accent)`)
           const name = parseFns(arg).map(varName).find((n) => MIX_VARS.has(n))
           if (!name) return
-          push(decl, selector, 'hand-mix', fn.text, mixHint(name === '--signal' ? 'signal' : 'accent', percentOf(fn, i)))
+          push(decl, selector, 'hand-mix', `${decl.prop}: ${fn.text}`, mixHint(name === '--signal' ? 'signal' : 'accent', percentOf(fn, i)))
         })
       }
       if ((fn.name === 'rgb' || fn.name === 'rgba') && fn.children.some((c) => varName(c) === '--accent-rgb')) {
-        push(decl, selector, 'hand-mix', fn.text, mixHint('accent', percentOf(fn)))
+        push(decl, selector, 'hand-mix', `${decl.prop}: ${fn.text}`, mixHint('accent', percentOf(fn)))
       }
     })
     // hover-chroma
-    if (parent?.type === 'rule' && HOVER_PROPS.test(decl.prop)) {
-      const segs = parent.selectors.filter((s) => s.includes(':hover') && !SEL_CTX.test(s))
+    if (parent?.type === 'rule' && isHoverProp(decl.prop)) {
+      const segs = parent.selectors.filter(plainHover)
       if (segs.length) {
         let refs = false
         walkFns(fns, (fn) => { if (fn.name === 'var' && HOVER_VARS.test(varName(fn))) refs = true })
@@ -152,4 +210,52 @@ function colorRole(css, rel = '') {
   return hits.sort((a, b) => a.line - b.line)
 }
 
-module.exports = { colorRole, BASE_REL }
+// ── Ledger
+const validWhy = (w) => typeof w === 'string' && w.trim() !== '' && !/^TODO/i.test(w.trim())
+
+/** Multiset match of hits against one ledger entry: items first, then hand-written exceptions. */
+function ledgerDiff(hits, entry = {}) {
+  const items = [...(entry.items || [])]
+  const exceptions = [...(entry.exceptions || [])]
+  const keptItems = [], keptExceptions = [], extra = []
+  for (const h of hits) {
+    let i = items.indexOf(h.sig)
+    if (i >= 0) { keptItems.push(items.splice(i, 1)[0]); continue }
+    i = exceptions.findIndex((e) => e && e.sig === h.sig)
+    if (i >= 0) { keptExceptions.push(exceptions.splice(i, 1)[0]); continue }
+    extra.push(h)
+  }
+  return { extra, gone: items, goneExceptions: exceptions, keptItems, keptExceptions }
+}
+
+/** What is wrong with an entry itself (missing reasons). */
+function entryProblems(entry = {}) {
+  const out = []
+  if ((entry.items || []).length && !validWhy(entry.why)) out.push('台账里没写理由')
+  for (const e of entry.exceptions || []) {
+    if (!e || typeof e.sig !== 'string' || !e.sig.trim()) out.push('exceptions 里有一条没写 sig')
+    else if (!validWhy(e.why)) out.push(`例外没写理由(why 为空或以 TODO 开头):${e.sig}`)
+  }
+  return out
+}
+
+/**
+ * --update: drop items / exceptions that are gone, never add. Any new hit → { extra } non-empty and the caller
+ * must not write. Files without anything left are removed.
+ * @param {Record<string, { why?: string, items?: string[], exceptions?: { sig: string, why: string }[] }>} ledger
+ * @param {Record<string, { sig: string }[]>} sites  file → hits
+ */
+function updateLedger(ledger, sites) {
+  const next = {}, extra = []
+  for (const f of [...new Set([...Object.keys(ledger), ...Object.keys(sites)])].sort()) {
+    const entry = ledger[f] || {}
+    const d = ledgerDiff(sites[f] || [], entry)
+    for (const h of d.extra) extra.push({ file: f, hit: h })
+    if (!d.keptItems.length && !d.keptExceptions.length) continue
+    next[f] = { why: entry.why || '', items: d.keptItems.sort() }
+    if (d.keptExceptions.length) next[f].exceptions = d.keptExceptions
+  }
+  return { next, extra }
+}
+
+module.exports = { colorRole, BASE_REL, ledgerDiff, entryProblems, updateLedger, plainHover }
