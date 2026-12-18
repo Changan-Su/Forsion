@@ -210,11 +210,13 @@ async function main() {
     const shape = await win.evaluate(() => ({
       cards: [...document.querySelectorAll('.t2cv-turn')].map((e) => e.dataset.cvNode),
       bodyHidden: getComputedStyle(document.querySelector('.t2-chat-body')).visibility === 'hidden',
-      rail: [...document.querySelectorAll('.t2-rail .t2-tsum, .t2-rail .agent-desk-card')].some((e) => getComputedStyle(e).display !== 'none'),
+      // 卡片栈 12-18 搬进右栏「概览」:对话列里不该有在场的卡;概览里画布开着时不给 Desk 卡(点了展开侧板出不来)
+      rail: [...document.querySelectorAll('.t2-chat-view .t2-rail .t2-tsum, .t2-chat-view .t2-rail .agent-desk-card')].some((e) => getComputedStyle(e).display !== 'none'),
+      sumDesk: document.querySelectorAll('.t2-summary-host :is(.agent-desk-card, .human-desk-card)').length,
       edges: document.querySelectorAll('.t2cv-edges path').length,
       segOn: document.querySelector('[data-testid="chat-canvas-seg"] [aria-selected="true"]')?.textContent,
     }))
-    r.check('E2 切到画布:对话流藏起来,右侧车道收起', shape.bodyHidden && !shape.rail, JSON.stringify(shape))
+    r.check('E2 切到画布:对话流藏起来,对话列里没有卡片栈,概览里不给 Desk 卡', shape.bodyHidden && !shape.rail && shape.sumDesk === 0, JSON.stringify(shape))
     r.check('C1 一轮一张卡:主线三轮 + 两支各一轮,复制段不重画', shape.cards.length === 5 && [`${R}:u1`, `${R}:u2`, `${R}:u3`, `${B1}:c1`, `${B2}:d1`].every((k) => shape.cards.includes(k)), JSON.stringify(shape.cards))
     r.check('C2 四根线(每张非根卡一根)', shape.edges === 4, String(shape.edges))
     const q = await card(B1, 'c1').locator('.t2cv-q').textContent()

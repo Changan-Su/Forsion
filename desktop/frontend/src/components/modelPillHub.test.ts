@@ -26,11 +26,18 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => { root.unmount() }); el.remove(); off(); vi.unstubAllGlobals() })
 
 const mount = async (over: Partial<ComponentProps<typeof ModelPill>> = {}) => {
-  const fn = { onSelect: vi.fn(), onThinkingChange: vi.fn(), runMode: vi.fn(), onUnavailable: vi.fn() }
+  const fn = { onSelect: vi.fn(), onThinkingChange: vi.fn(), runMode: vi.fn(), runApproval: vi.fn(), onUnavailable: vi.fn() }
   await act(async () => {
     root.render(createElement(ModelPill, {
       modelId: 'a', groups: GROUPS, thinkingLevel: 'medium', onSelect: fn.onSelect, onThinkingChange: fn.onThinkingChange, icon: null,
-      hub: { title: 'Hub', back: 'Back', onUnavailable: fn.onUnavailable, extra: () => [{ id: 'mode', label: 'Mode', detail: 'Now', children: [{ items: [{ id: 'plan-mode', label: 'Plan', run: fn.runMode }] }] }] },
+      // Composer2 的 hub 形状(B2):模式一项 + 审批一项,审批不在模式那一页里
+      hub: { title: 'Hub', back: 'Back', onUnavailable: fn.onUnavailable, extra: () => [
+        { id: 'mode', label: 'Mode', detail: 'Now', children: [{ items: [{ id: 'plan-mode', label: 'Plan', checked: false, run: fn.runMode }] }] },
+        { id: 'approval', label: 'Approval', detail: 'Full access', danger: true, children: [{ title: 'Team note', items: [
+          { id: 'approval:readonly', label: 'Ask', detail: 'Ask first', run: fn.runApproval },
+          { id: 'approval:full-auto', label: 'Full access', checked: true, danger: true, run: fn.runApproval },
+        ] }] },
+      ] },
       ...over,
     }))
   })
@@ -43,13 +50,24 @@ describe('model key as one native menu (phone)', () => {
   it('lists model, thinking effort and the caller\'s rows, each with its current value and a page of choices', async () => {
     await mount()
     await tap()
-    expect(rows().map((r) => r.id)).toEqual(['field:model', 'field:thinking', 'mode'])
-    expect([rows()[0].detail, !!rows()[1].detail, rows()[2].detail]).toEqual(['Model A', true, 'Now']) // (the effort's label lives in another module's messages)
+    expect(rows().map((r) => r.id)).toEqual(['field:model', 'field:thinking', 'mode', 'approval'])
+    expect([rows()[0].detail, !!rows()[1].detail, rows()[2].detail, rows()[3].detail]).toEqual(['Model A', true, 'Now', 'Full access']) // (the effort's label lives in another module's messages)
     const models = rows()[0].children!.flatMap((s) => s.items)
     expect(models.map((m) => [m.id, m.label, !!m.checked])).toEqual([['model:0:0', 'Model A', true], ['model:0:1', 'Model B', false]])
     expect(rows()[0].search).toBeTruthy()
     expect(el.querySelector('.composer-menu--model')).toBeNull() // the web menu stays shut
     expect(el.querySelector('.model-pill-btn svg.lucide-bot')).toBeNull()
+  })
+  it('approval is its own first-level row (B2): red when full access, two levels deep, team note on its page', async () => {
+    await mount()
+    await tap()
+    const approval = rows().find((r) => r.id === 'approval')!
+    expect(approval.danger).toBe(true)
+    const page = approval.children!
+    expect(page[0].title).toBe('Team note')
+    expect(page.flatMap((s) => s.items).map((i) => [i.id, !!i.checked, !!i.children])).toEqual([['approval:readonly', false, false], ['approval:full-auto', true, false]])
+    const mode = rows().find((r) => r.id === 'mode')!.children!.flatMap((s) => s.items)
+    expect(mode.some((i) => i.id.startsWith('approval'))).toBe(false)
   })
   it('keeps hosted routing IDs for selection and shows only valid rates, first, in the sheet', async () => {
     const id = 'pr-' + 'a'.repeat(64)
@@ -124,6 +142,8 @@ describe('model key as one native menu (phone)', () => {
     expect(fn.onThinkingChange).toHaveBeenCalledTimes(1)
     answer = { id: 'plan-mode' }; await tap()
     expect(fn.runMode).toHaveBeenCalledTimes(1)
+    answer = { id: 'approval:readonly' }; await tap()
+    expect(fn.runApproval).toHaveBeenCalledTimes(1)
     expect(fn.onUnavailable).not.toHaveBeenCalled()
   })
   it('a second tap before the first is answered withdraws the first: its late answer is not applied', async () => {
@@ -155,7 +175,7 @@ describe('model key as one native menu (phone)', () => {
     const onFastChange = vi.fn()
     await mount({ fastTier: '2x speed, increased usage', onFastChange })
     await tap()
-    expect(rows().map((r) => r.id)).toEqual(['field:model', 'field:thinking', 'field:speed', 'mode'])
+    expect(rows().map((r) => r.id)).toEqual(['field:model', 'field:thinking', 'field:speed', 'mode', 'approval'])
     expect(rows()[2].detail).toBe('标准')
     expect(rows()[2].children!.flatMap((x) => x.items).map((o) => o.detail)).toEqual([undefined, '约 2 倍速度，额度消耗更快'])
     answer = { id: 'speed:0:1' }; await tap()

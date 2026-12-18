@@ -28,7 +28,7 @@ const ALLOW: Record<string, [number, string]> = {
   'lcl/engine/FloatingToc.tsx': [2, '悬浮目录的轨道高度按窗口比例,不是锚定浮层'],
   'desktop/frontend/src/amadeus/plugins/chatBoxSurface.tsx': [1, '只用来选 prefer 方向,落位仍走 useClampedMenu'],
   'desktop/frontend/src/amadeus/blocks/markdown/wikiAutocomplete.ts': [1, '补全菜单的下边界取面板或窗口,落位走 clampMenu'],
-  'desktop/frontend/src/views/chat2/NormalModeItem.tsx': [1, '二级面板纵向落位走 nestedPanelTop,这里只给边界'],
+  'desktop/frontend/src/views/chat2/useModeSubPanel.ts': [1, '二级面板纵向落位走 nestedPanelTop,这里只给边界'],
   'desktop/frontend/src/components/ModelPill.tsx': [1, '二级面板边界,落位走 nestedPanelTop'],
   'desktop/frontend/src/views/chat2/EditorialMessage.tsx': [1, '没有输入框时以窗口底为界,不是浮层'],
   'desktop/frontend/src/amadeus/unified/linkCard.tsx': [1, '链接编辑卡居中在窗口 30% 处,落位走 OverlayAt'],
