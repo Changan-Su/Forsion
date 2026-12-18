@@ -109,6 +109,10 @@
 .t2c-pill:hover { background: var(--overlay-medium, rgba(127, 127, 127, 0.18)); }
 .t2c-pill.active { background: color-mix(in srgb, var(--accent-ink) 16%, transparent); color: var(--accent-ink); }
 .t2c-pill-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 模式药丸中格 = 字 + 审批小图标(B2):字可收,小图标不收;危险色时跟 currentColor */
+.t2c-pill-mid { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.t2c-pill-mini { flex: none; color: var(--text-muted); }
+.t2c-pill.mode-pill-btn[data-danger] .t2c-pill-mini { color: currentColor; }
 
 /* 模式胶囊与 ModelPill 共用同一展开契约:224px、三列居中、菜单右缘对齐。
    模式胶囊在底栏左侧:打开时外层先占住最终宽度,菜单锚点不动。
@@ -248,6 +252,25 @@
 .composer-menu--mode .mode-normal-row > .mode-agent-trigger { flex: 0 1 auto; max-width: 50%; gap: 3px; color: var(--text-faint); }
 .composer-menu--mode .mode-normal-row > .mode-agent-trigger[aria-expanded='true'] { background: var(--menu-hover); color: var(--text); }
 .mode-agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* B2(12-18):一级没有小标题,三组之间空一格(一个菜单内边距高) */
+.mode-menu-gap { height: var(--menu-shell-padding, 4px); flex: none; }
+/* 开关行:整行一颗按钮,右端是现成的 .switch(只作显示,点击落在整行上) */
+.composer-menu--mode .menu-item.mode-switch-row > .switch { pointer-events: none; }
+/* 「审批 ›」行容器同 .mode-normal-row:不许定位,包含块仍是 .composer-menu--mode */
+.composer-menu--mode .mode-approval-row[data-inline] { display: flex; flex-wrap: wrap; }
+.composer-menu--mode .mode-approval-row[data-inline] > .cm-sub--inline { flex-basis: 100%; }
+.composer-menu--mode [data-approval-row] { gap: 6px; }
+.composer-menu--mode [data-approval-row] > .menu-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-menu--mode [data-approval-row][aria-expanded='true'] { background: var(--menu-hover); color: var(--text); }
+/* 二级审批档:名字下面一行说明,放不下折行、不截断;完全放行整档红字,说明仍是弱字 */
+.cm-sub[data-pane='approval'] .menu-item.mode-approval-opt { align-items: flex-start; white-space: normal; }
+.cm-sub[data-pane='approval'] .menu-item.mode-approval-opt > svg { margin-top: calc((1.4em - 14px) / 2 + 1px); }
+.cm-sub[data-pane='approval'] .menu-item .mode-approval-text { display: flex; flex-direction: column; gap: 1px; overflow: visible; text-overflow: clip; line-height: 1.4; }
+.mode-approval-desc { font-size: var(--ui-font-meta, 12px); line-height: 1.35; color: var(--text-muted); font-weight: 400; }
+.cm-sub[data-pane='approval'] .menu-item.mode-approval-opt.active .approval-ic,
+.cm-sub[data-pane='approval'] .menu-item.mode-approval-opt.active .approval-ck { color: inherit; }
+.cm-sub[data-pane='approval'] .menu-item.mode-approval-opt.danger,
+.cm-sub[data-pane='approval'] .menu-item.mode-approval-opt.danger .approval-ic { color: var(--danger); }
 
 /* 收窄让位:药丸(含 data-cmenu 外层包裹)与其标签可截断收缩,固定图标钮各自 flex-shrink:0 不受影响。 */
 .t2c-row [data-cmenu], .t2c-row .t2c-pill, .t2c-row .composer-chip,
@@ -608,8 +631,13 @@
 .t2c-row[data-compact] .mode-pill-wrap.is-open { flex: none; width: 28px; }
 .t2c-row[data-compact] .t2c-pill.mode-pill-btn,
 .t2c-row[data-compact] .t2c-pill.mode-pill-btn.is-open { display: flex; width: 28px; height: 28px; padding: 0; justify-content: center; }
-.t2c-row[data-compact] .mode-pill-btn > .t2c-pill-label,
+.t2c-row[data-compact] .mode-pill-btn .t2c-pill-label,
 .t2c-row[data-compact] .mode-pill-btn > svg:last-child { display: none; }
+/* 带审批小图标时收成两颗图标:模式图标 + 小图标,字先收(B2) */
+.t2c-row[data-compact] .mode-pill-wrap:has(.t2c-pill-mini),
+.t2c-row[data-compact] .mode-pill-wrap.is-open:has(.t2c-pill-mini) { width: auto; }
+.t2c-row[data-compact] .t2c-pill.mode-pill-btn:has(.t2c-pill-mini),
+.t2c-row[data-compact] .t2c-pill.mode-pill-btn.is-open:has(.t2c-pill-mini) { width: auto; padding: 0 8px; gap: 4px; grid-template-columns: auto auto; }
 .add-pill-wrap[data-compact] .t2c-pill.add-pill-btn.is-open {
   width: 28px; padding: 0; display: flex; justify-content: center;
 }
