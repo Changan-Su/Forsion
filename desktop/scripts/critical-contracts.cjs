@@ -45,6 +45,7 @@ const suites = {
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',
+    'frontend/src/views/activity/readAll.test.ts',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
