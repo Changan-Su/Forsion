@@ -1309,6 +1309,38 @@ A plugin can add its own "when" to automations: register it with `ctx.automation
 
 You can only register inside your own namespace: `id` is a key, and the host builds `plugin:<plugin id>:<key>`. Names need both zh and en. When the plugin is disabled or uninstalled the trigger is unregistered; its rules are kept, paused with a stated reason, and resume once it is back. Events are not saved to disk, so an engine restart loses any a rule has not seen yet. Engine plugins use the same methods on `ctx.sdk.automation`. See `references/tangu-host-apis.md` in the plugin development skill for the code.
 
+## Bundled automation templates
+
+A plugin can ship ready-made automation rules that users choose to turn on. Put them in `automations/` inside the plugin folder (the package root for UI plugins), one rule per file; the file name is the key (lowercase letters, digits and hyphens). Each plugin can ship at most 16, each file at most 32 KB. Both UI and engine plugins are supported.
+
+```json
+{
+  "formatVersion": 1,
+  "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
+  "description": { "zh": "订单表新增一行时提醒", "en": "Notify when a row is added to the order table" },
+  "params": [
+    { "key": "table", "type": "db", "name": { "zh": "订单表", "en": "Order table" } },
+    { "key": "perDay", "type": "number", "name": { "zh": "每天至多", "en": "At most per day" }, "default": 20 }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.table}}",
+    "event": "row_added",
+    "max_per_day": "{{param.perDay}}",
+    "actions": [{ "type": "notify", "title": "New order", "body": "{{row.Customer}}: {{row.Quantity}}" }]
+  }
+}
+```
+
+- **Format**: `name` needs both zh and en, one line of at most 60 characters; `description` is optional, at most 200 characters; `rule` holds the automation rule fields, without the description or the on/off switch.
+- **Parameters**: at most 8. `type` is `db` (a `.db` table in the library), `file`, `folder`, `number`, `text` or `agent`, with an optional `default`. `{{param.<key>}}` is replaced only inside strings; a string that is exactly one number parameter becomes a number. Placeholders such as `{{row.X}}` are left for the engine. Using a parameter you did not declare makes the template invalid.
+- **Off by default**: installing the plugin adds no rules. A rule with the id `plugin:<plugin id>:<key>` is created only when the user turns the template on and fills in its parameters. The switch lives in the plugin settings; the desktop entry ships in a later version.
+- **Action limits**: `tool_call` can only call tools of this plugin that declare `automationSafe`. Templates with `agent_run`, `send_message` or a named agent show the user a draft before they are saved.
+- **User edits are kept**: when a plugin update changes a template, rules the user has not edited switch to the new version automatically. Rules the user edited are left alone and only show that an update is available; the user restores the template themselves. If the new version's parameters no longer match, it becomes invalid or the template is removed, rules already on are not deleted, changed or turned off. Broken files are still listed with the reason and do not affect other templates.
+- If your code already uses the same rule id through `ctx.automation.ensure`, the template with that key cannot be turned on, so keep keys distinct. Once the user edits the content of an `ensure` rule in the automation panel, reloading the plugin no longer writes the content back.
+
+See `references/tangu-host-apis.md` in the plugin development skill for details.
+
 ## Notifications (`ctx.notify`)
 
 `ctx.notify(message, { level, title, action, key, undo, urgent })` shows a card in the top-right corner on desktop. On a phone (a window narrower than 640) it is a banner under the status bar: it covers the row of capsules at the top, never the page's content, and shows one card at a time while the rest wait. The source and the message take one line each and are cut at the end when they do not fit; the button and × sit on the same line at the right. On a phone, tapping the message does what the button does, and swiping up or tapping × dismisses it.
