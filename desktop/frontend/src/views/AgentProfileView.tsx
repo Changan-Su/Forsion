@@ -14,7 +14,7 @@ import { useI18n } from '../i18n'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
-import { openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter } from './agentProfileNav'
+import { openAgentCreation, openAgentProfile, openAgentProfileFromPanel, openHumanProfile, openSuperCenter } from './agentProfileNav'
 import { openSolo } from '../sessionNav'
 import { nextOccurrence } from '../components/agentScheduleLib'
 import { HumanProfile, useMeIdentity } from './HumanProfile'
@@ -124,6 +124,41 @@ export function TanguDetailsView({ extendView }: Pick<ViewProps, 'extendView'>) 
       : viewing === 'agent' && subjectAgent ? <AgentProfile key={`subject:${subjectAgent.slug}`} agent={subjectAgent} compact extendView={extendView} humanJump={subject?.human} evolutionJumpAt={subject?.evolution || 0} recordJump={subject?.records} rewriteSessionId={sessionId} />
       : project && s.session ? <ProjectProfile key={project.path} session={s.session} config={config} workspace={project} renderAgent={renderMember} renderTeam={renderTeam} />
       : config.groupChat || config.teamSlug ? <TeamProfile key={`${sessionId}:${config.teamSlug || ''}`} session={s.session} config={config} renderMember={renderMember} /> : config.engineId || config.soloEngineId ? <section className="agent-profile-team"><h3>{s.engines.find((e) => e.id === (config.engineId || config.soloEngineId))?.name || config.engineId || config.soloEngineId}</h3><div className="agent-current-session"><strong>{s.session?.title}</strong><span>{s.session?.project_name || config.cwd}</span></div></section> : agent ? <AgentProfile key={agent.slug} agent={agent} compact sessionId={sessionId} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}
+  </div>
+}
+
+/** 资料卡「资料」开的 Floating Panel(agentProfileNav.peekAgentProfile):这个 Agent 的紧凑资料 + 回完整页的入口。
+ *  只认 params.agentSlug;名册还没到显示加载,读失败 / 没这个人如实说,不回落到别的 Agent。 */
+export function AgentPeekView({ leaf, params }: ViewProps) {
+  const { t } = useI18n()
+  const slug = typeof params?.agentSlug === 'string' ? params.agentSlug : ''
+  const stored = useApp((a) => a.agentDefs.find((x) => x.slug === slug))
+  const avatar = useApp((a) => a.agentAvatars[slug])
+  const [fetched, setFetched] = useState<{ slug: string; status: 'ok' | 'error'; agent?: NormalAgentDef } | null>(null)
+  useEffect(() => {
+    let active = true
+    const load = (): void => {
+      void listAgents(homeTarget()).then(
+        (defs) => { if (active) setFetched({ slug, status: 'ok', agent: defs.find((x) => x.slug === slug) }) },
+        () => { if (active) setFetched({ slug, status: 'error' }) })
+    }
+    load()
+    window.addEventListener('forsion:agents-changed', load)
+    return () => { active = false; window.removeEventListener('forsion:agents-changed', load) }
+  }, [slug])
+  const settled = fetched?.slug === slug ? fetched : null
+  const agent = stored || settled?.agent
+  useEffect(() => { if (agent) leaf.setTitle(agentName(agent) || agent.slug) }, [agent, leaf])
+  const openFull = (): void => { openAgentProfileFromPanel(slug); leaf.close() }
+  return <div className="agent-profile-panel agent-peek" data-agent-peek={slug}>
+    <header className="agent-peek-head">
+      {agent && <span className="agent-portrait small"><AgentAvatar name={agentName(agent) || agent.slug} url={avatar} fill /></span>}
+      <strong className="agent-peek-name">{agent ? agentName(agent) || agent.slug : slug}</strong>
+      {slug && <button type="button" className="profile-text-action" data-act="peek-open-full" onClick={openFull}><ExternalLink size={13} /> {t('agentProfile.peek.openFull')}</button>}
+    </header>
+    {agent ? <AgentProfile key={agent.slug} agent={agent} compact />
+      : !settled ? <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.loading')}</p>
+      : <p className="agent-profile-muted" role="alert">{t(settled.status === 'error' ? 'agentProfile.peek.loadFailed' : 'agentProfile.peek.notFound')}</p>}
   </div>
 }
 

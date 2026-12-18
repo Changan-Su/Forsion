@@ -7,7 +7,8 @@
  *  2. 卡贴着头像开(助手在左往右开、你自己在右往左开,顶边对齐头像上 4px),内容摘自名册(名字、@id、五行、记忆条数现取);
  *  3. 「@ 它」把 `@Xyra ` 插进这个对话的输入框、卡收起;Esc / 点别处 / 再点同一个头像都收;
  *  4. 你自己的卡出「关于我」;关了「聊天头像」时名字条开卡、卡在名字条下面;
- *  5. 对话滚动时卡跟着头像走(不一滚就收)。
+ *  5. 对话滚动时卡跟着头像走(不一滚就收);
+ *  6. 「资料」开 agent-peek 浮动面板(主窗 Space / 标签不动),面板里「在 Agents 中打开」回主窗的整页资料(--only=peek 单跑)。
  * 用法:npm run check:profilecard(先 npx electron-vite build;SHOT_DIR 指定截图目录)
  */
 const path = require('path')
@@ -51,6 +52,37 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const rectOf = (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height } })
   const avatarOf = (name) => win.locator('.t2-asst').filter({ has: win.locator('.t2-name', { hasText: new RegExp(`^${name}`, 'i') }) }).first().locator('.t2-avatar')
   const waitGone = async () => { for (let i = 0; i < 30; i++) { if (!(await win.locator('.pc-card').count())) return true; await sleep(100) } return false }
+  // 「资料」→ Floating Panel(agent-peek):主窗的 Space 和激活标签不动;面板里「在 Agents 中打开」→ 主窗落在 Xyra 的资料页、面板收起。
+  // 单跑:npm run check:profilecard -- --only=peek
+  const peekCase = async () => {
+    const xa = avatarOf('Xyra')
+    const mainState = () => win.evaluate(() => ({
+      space: localStorage.getItem('forsion_tangu_active_space'),
+      tabs: [...document.querySelectorAll('.dv-active-tab')].map((el) => el.textContent.trim()).join('|'),
+      fullProfile: document.querySelectorAll('[data-agent-profile]:not(.compact)').length,
+    }))
+    const floatingWins = () => app.windows().filter((page) => page.url().includes('window=floating'))
+    const before = await mainState()
+    await xa.click(); await win.waitForSelector('.pc-card [data-act="profile"]')
+    await win.locator('.pc-card [data-act="profile"]').click()
+    let panel
+    for (let i = 0; i < 80 && !panel; i++) { panel = floatingWins()[0]; if (!panel) await sleep(150) }
+    const shown = panel ? await panel.waitForSelector('[data-agent-peek="xyra"] [data-agent-profile="xyra"].compact', { timeout: 20000 }).then(() => true, () => false) : false
+    rep.check('「资料」开出 agent-peek 浮动面板,里面是 Xyra 的紧凑资料', shown, panel ? panel.url().slice(0, 120) : '没有 floating 窗口')
+    await sleep(500)
+    const after = await mainState()
+    rep.check('开面板后主窗 Space、激活标签都没变,也没开整页资料', after.space === before.space && after.tabs === before.tabs && after.fullProfile === 0, JSON.stringify({ before, after }))
+    if (panel) await panel.screenshot({ path: path.join(SHOTS, 'peek-panel.png') }).catch(() => {})
+    if (!panel) return
+    await panel.locator('[data-act="peek-open-full"]').click()
+    const landed = await win.waitForSelector('[data-agent-profile="xyra"]:not(.compact)', { timeout: 8000 }).then(() => true, () => false)
+    rep.check('面板里「在 Agents 中打开」→ 主窗落在 Xyra 的 agent-profile', landed)
+    let gone = false
+    for (let i = 0; i < 30 && !gone; i++) { gone = floatingWins().length === 0 || await panel.isClosed(); if (!gone) await sleep(150) }
+    if (!gone) gone = !(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible() && w.webContents.getURL().includes('window=floating'))))
+    rep.check('跳完整页后面板收起', gone)
+  }
+  const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7)
   try {
     await U.boot(app, win, { space: 'tangu', width: 1280, height: 820 })
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.1))
@@ -58,6 +90,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Interview notes' }).first().click()
     await win.waitForSelector('.t2-asst', { timeout: 15000 })
     await sleep(1200)
+    if (ONLY === 'peek') { await peekCase(); await close(); console.log('截图 →', SHOTS); process.exit(rep.summary() ? 1 : 0) }
 
     // 1. 入口
     const entries = await win.evaluate(() => ({
@@ -237,11 +270,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     await ra.evaluate((el) => el.closest('.t2-asst')?.remove())
     rep.check('那条消息没了,卡跟着收', await waitGone())
 
-    // 「资料」→ Agents 里 Xyra 的资料页
-    await xa.click(); await win.waitForSelector('.pc-card [data-act="profile"]')
-    await win.locator('.pc-card [data-act="profile"]').click()
-    const opened = await win.waitForSelector('[data-agent-profile="xyra"]', { timeout: 8000 }).then(() => true, () => false)
-    rep.check('「资料」打开 Xyra 的资料页', opened)
+    await peekCase()
   } catch (e) {
     console.error(e)
     rep.check('脚本跑完', false, String(e && e.message || e))

@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter } from './agentProfileNav'
+import { backToChats, openAgentCreation, openAgentProfile, openAgentProfileFromPanel, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile } from './agentProfileNav'
 
 const nav = vi.hoisted(() => ({
   space: vi.fn(), beside: vi.fn(() => false), openView: vi.fn(), activateLeaf: vi.fn(), blank: vi.fn(),
   mainTabs: [] as { type: string; id: string }[], focusedChatLeafId: 'recent',
+  hostOpen: vi.fn(async () => ({ ok: true }) as { ok: boolean }),
 }))
+vi.mock('../workspaceOpenHost', () => ({ hostWorkspaceOpen: nav.hostOpen }))
 vi.mock('@lcl/engine', () => ({
   setActiveSpace: nav.space, mainOpensBeside: nav.beside, useWorkspace: { getState: () => nav },
 }))
@@ -94,5 +96,36 @@ describe('Agents navigation', () => {
     backToChats(false)
     expect(nav.blank).toHaveBeenCalledOnce()
     expect(nav.activateLeaf).not.toHaveBeenCalled()
+  })
+
+  it('peeks at an agent in a fixed-key main-form Floating Panel without touching the workspace', () => {
+    peekAgentProfile('writer', 'Writer')
+    expect(nav.hostOpen).toHaveBeenCalledWith({ type: 'agent-peek', params: { agentSlug: 'writer' } }, expect.objectContaining({ layer: { float: 'desktop' }, form: 'main', key: 'current', title: 'Writer' }))
+    peekAgentProfile('research')
+    expect((nav.hostOpen.mock.calls[1] as unknown[])[1]).toMatchObject({ key: 'current', title: 'research' })
+    expect(nav.space).not.toHaveBeenCalled()
+    expect(nav.openView).not.toHaveBeenCalled()
+  })
+
+  it('keeps the full-page jump on phones, for delegated admins and when no panel can open', async () => {
+    vi.stubGlobal('tangu', { mobile: true })
+    peekAgentProfile('writer')
+    expect(nav.hostOpen).not.toHaveBeenCalled()
+    expect(nav.openView).toHaveBeenCalledTimes(1)
+    vi.stubGlobal('tangu', { unitPage: true, delegatedAdmin: {} })
+    peekAgentProfile('writer')
+    expect(nav.hostOpen).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+    nav.hostOpen.mockResolvedValueOnce({ ok: false })
+    peekAgentProfile('writer')
+    await vi.waitFor(() => expect(nav.openView).toHaveBeenCalledTimes(3))
+  })
+
+  it('asks the main window to open the full page from a satellite panel', () => {
+    const requestMainAction = vi.fn()
+    vi.stubGlobal('tangu', { requestMainAction })
+    openAgentProfileFromPanel('writer')
+    expect(requestMainAction).toHaveBeenCalledWith('open-agent', 'writer')
+    expect(nav.openView).not.toHaveBeenCalled()
   })
 })
