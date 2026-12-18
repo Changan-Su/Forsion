@@ -132,7 +132,8 @@ describe('forsion_guide 速查答不了时指去文档(12-18 仓谷查用户文�
     expect(t).toContain('copied exactly from `pages[].path`');
     expect(t).toContain("never put the user's words into them"); // 出站只带文档路径
     expect(t).toContain('do not fetch the forsion.net/docs/ web pages');
-    expect(t).toContain("check What's new before you say you don't know"); // 12-18 试跑:④ 读完账号页没写就停了
+    expect(t).toContain("you must also fetch What's new before you say you don't know"); // 12-18 台架:④ 读完账号页没写就停了(3 次里 2 次)
+    expect(t).toContain('never add one from memory'); // 12-18 台架:③ 第 3 次凭印象加了「左下角」
     expect(t).toContain('`read_tool_output`, following `nextOffset`');
     // 示例路径别用台架问的那页(spaces/mini-panel),免得把答案递给模型
     expect(t).not.toContain('mini-panel');
