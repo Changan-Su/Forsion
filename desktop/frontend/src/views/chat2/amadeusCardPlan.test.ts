@@ -1,7 +1,7 @@
 /** 日程 / 笔记卡的排布:只认成功的调用;同一行(日历 + id)合成一行(改后的样子 / 删除线);一条消息一张日程卡;笔记每个路径一张。 */
 import { describe, expect, it } from 'vitest'
 import type { ToolEvent } from '../../types'
-import { eventWhen, notePreview, noteFolder, noteName, parseCreateReceipt, parseNoteReceipt, planAmadeusCards, rowDay, rowKey, type EventRowSpec } from './amadeusCardPlan'
+import { eventWhen, notePreview, noteFolder, noteName, onceEach, parseCreateReceipt, parseNoteReceipt, planAmadeusCards, rowDay, rowKey, type EventRowSpec } from './amadeusCardPlan'
 import { translate } from '../../i18n'
 import { filled } from './AmadeusCards'
 import { partitionToolSegment } from './EditorialMessage'
@@ -101,8 +101,8 @@ describe('planAmadeusCards', () => {
     ])
     expect([...plan.keys()]).toEqual(['c4'])
     expect(rowsOf(plan, 'c4')).toEqual([
-      { key: rowKey('Work', 'r1'), id: 'r1', calendar: 'Work', title: 'Design review', start: '2026-12-21T15:00', end: '2026-12-21T16:00', startState: 'set', endState: 'set', deleted: false, partial: false, last: 'edit' },
-      { key: rowKey('Inbox', 'r2'), id: 'r2', calendar: 'Inbox', title: 'Groceries', startState: 'empty', endState: 'empty', done: true, deleted: false, partial: false, last: 'edit' },
+      { key: rowKey('Work', 'r1'), id: 'r1', calendar: 'Work', calName: 'Work', title: 'Design review', start: '2026-12-21T15:00', end: '2026-12-21T16:00', startState: 'set', endState: 'set', deleted: false, partial: false, last: 'edit' },
+      { key: rowKey('Inbox', 'r2'), id: 'r2', calendar: 'Inbox', calName: 'Inbox', title: 'Groceries', startState: 'empty', endState: 'empty', done: true, deleted: false, partial: false, last: 'edit' },
     ])
   })
 
@@ -179,6 +179,24 @@ describe('planAmadeusCards', () => {
       ['n2', 'note:Inbox/idea.md', { path: 'Inbox/idea.md', content: 'idea' }],
       ['n3', 'note:Projects/plan.md', { path: 'Projects/plan.md', content: 'v2' }],
     ])
+  })
+
+  it('a create without a calendar argument and an edit naming the table by file name are the same row', () => {
+    const plan = planAmadeusCards([
+      call('c1', 'amadeus_create_event', { title: 'Sync', start: '2026-12-20' }, 'Created event "Sync" (2026-12-20) in "Work". id=r1'),
+      call('e1', 'amadeus_edit_event', { calendar: 'Calendars/Work.db', eventId: 'r1', title: 'Sync 2' }, 'Updated event r1 in "Work".'),
+    ])
+    expect(rowsOf(plan, 'e1').map((r) => [r.title, r.calendar, r.calName])).toEqual([['Sync 2', 'Calendars/Work.db', 'Work']])
+  })
+
+  it('a call id listed three times in one segment still yields one card (consumed once per message render)', () => {
+    const c1 = create('c1', 'Review', '2026-12-20T14:00', 'r1')
+    const plan = planAmadeusCards([c1])
+    const once = onceEach((ev: ToolEvent) => plan.get(ev.id))
+    const parts = partitionToolSegment([c1, c1, c1], [], true, undefined, undefined, undefined, once)
+    expect(parts.filter((p) => p.t === 'amadeus')).toHaveLength(1)
+    // a later segment holding the same id again gets nothing
+    expect(partitionToolSegment([c1], [], true, undefined, undefined, undefined, once).filter((p) => p.t === 'amadeus')).toHaveLength(0)
   })
 
   it('the cards follow the tool segment that holds the anchor call, like board cards', () => {

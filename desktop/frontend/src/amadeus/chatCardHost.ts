@@ -48,12 +48,23 @@ export function noteOpenable(sessionId: string | undefined): boolean {
   if (!amadeusAvailable() || !sessionId || refForSession(sessionId).kind !== 'home') return false
   const vault = usePageStore.getState().vaultRoot
   if (!vault) return false
+  // The engine's stored config only (the session list row): the local configBySession gets the active vault stamped in
+  // when history loads, which would make any session look pinned to whatever vault is open now.
   const s = useApp.getState()
-  const cfg = s.configBySession[sessionId] || [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.agent_config
-  if (!cfg) return false
+  const cfg = [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.agent_config
+  if (!cfg || typeof cfg !== 'object') return false
   const roots = new Set(markedAmadeusRoots(cfg))
   if (cfg.cwd === vault) roots.add(vault)
   return roots.size === 1 && roots.has(vault)
+}
+
+/** Re-check noteOpenable when the active vault or the session list changes. */
+export function watchNoteOpenable(cb: () => void): () => void {
+  let vault = usePageStore.getState().vaultRoot
+  const offPage = usePageStore.subscribe((s) => { if (s.vaultRoot !== vault) { vault = s.vaultRoot; cb() } })
+  let rows = [useApp.getState().sessions, useApp.getState().archivedSessions]
+  const offApp = useApp.subscribe((s) => { if (s.sessions !== rows[0] || s.archivedSessions !== rows[1]) { rows = [s.sessions, s.archivedSessions]; cb() } })
+  return () => { offPage(); offApp() }
 }
 
 interface Table { db: AggDb; dateCol?: string; boxCol?: string; color?: string }
@@ -70,7 +81,8 @@ function buildLookup(all: AggDb[]): CalLookup {
   // Non-member databases with a date column can still hold the row the tool wrote.
   for (const db of all) if (!byPath.has(db.path)) byPath.set(db.path, { db, dateCol: firstDateCol(db)?.id, boxCol: firstCheckboxCol(db)?.id })
   const byName = new Map<string, Table[]>()
-  for (const t of byPath.values()) for (const n of new Set([t.db.name, t.db.name.replace(/\.db$/i, '')])) byName.set(n, [...(byName.get(n) ?? []), t])
+  // Same names the tool accepts: display name, or the file name without .db (the path itself is byPath).
+  for (const t of byPath.values()) for (const n of new Set([t.db.name, (t.db.path.split('/').pop() ?? '').replace(/\.db$/i, '')])) byName.set(n, [...(byName.get(n) ?? []), t])
   const table = (calendar: string | undefined): Table | undefined => {
     if (!calendar) return undefined
     const exact = byPath.get(calendar)

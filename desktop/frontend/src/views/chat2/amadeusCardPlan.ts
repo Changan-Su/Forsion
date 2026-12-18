@@ -21,6 +21,8 @@ export interface EventRowSpec {
   id: string
   /** Calendar as the call named it (`calendar` argument), else the receipt's display name. */
   calendar?: string
+  /** The receipt's display name (`cal.db.name`): the same table gives the same name whatever the call passed. */
+  calName?: string
   title?: string
   start?: string
   end?: string
@@ -174,9 +176,9 @@ export function planAmadeusCards(events: ToolEvent[] | undefined): Map<string, A
       const r = parseCreateReceipt(result, title)
       if (!r) continue
       const calendar = argCal ?? r.calendar
-      const key = rowKey(calendar, r.id)
+      const key = rowKey(r.calendar ?? argCal, r.id)
       const row: EventRowSpec = {
-        key, id: r.id, calendar, title: r.title ?? (r.date !== undefined ? title : undefined),
+        key, id: r.id, calendar, ...(r.calendar ? { calName: r.calendar } : {}), title: r.title ?? (r.date !== undefined ? title : undefined),
         startState: 'unknown', endState: 'unknown', deleted: false, partial: false, last: 'create',
       }
       if (r.date === null) Object.assign(row, { startState: 'empty', endState: 'empty' })
@@ -193,20 +195,20 @@ export function planAmadeusCards(events: ToolEvent[] | undefined): Map<string, A
     if (ev.name === 'amadeus_delete_event') {
       const m = DELETE_RE.exec(result)
       if (!m || m[1] !== argId) continue // the receipt names another row: not this call's card
-      const calendar = argCal ?? (m[2] || undefined)
-      const key = rowKey(calendar, argId)
+      const calName = m[2] || undefined
+      const key = rowKey(calName ?? argCal, argId)
       const prev = rows.get(key)
       rows.delete(key)
-      rows.set(key, { ...(prev ?? { key, id: argId, startState: 'unknown', endState: 'unknown', partial: true }), calendar, deleted: true, last: 'delete' })
+      rows.set(key, { ...(prev ?? { key, id: argId, startState: 'unknown', endState: 'unknown', partial: true }), calendar: argCal ?? prev?.calendar ?? calName, ...(calName ? { calName } : {}), deleted: true, last: 'delete' })
       lastEvent = ev.id
       continue
     }
     const m = UPDATE_RE.exec(result)
     if (!m || m[1] !== argId) continue
-    const calendar = argCal ?? (m[2] || undefined)
-    const key = rowKey(calendar, argId)
+    const calName = m[2] || undefined
+    const key = rowKey(calName ?? argCal, argId)
     const prev = rows.get(key)
-    const row: EventRowSpec = { ...(prev ?? { key, id: argId, startState: 'unknown', endState: 'unknown', partial: true }), calendar, deleted: false, last: 'edit' }
+    const row: EventRowSpec = { ...(prev ?? { key, id: argId, startState: 'unknown', endState: 'unknown', partial: true }), calendar: argCal ?? prev?.calendar ?? calName, ...(calName ? { calName } : {}), deleted: false, last: 'edit' }
     if (a.title !== undefined) row.title = String(a.title)
     const start = optStr(a.start)
     const end = optStr(a.end)
@@ -241,6 +243,18 @@ export function planAmadeusCards(events: ToolEvent[] | undefined): Map<string, A
   if (lastEvent && rows.size) plan.set(lastEvent, { kind: 'events', ident: 'events', spec: { rows: [...rows.values()] } })
   for (const { last, spec } of notes.values()) plan.set(last, { kind: 'note', ident: `note:${spec.path}`, spec })
   return plan
+}
+
+/** Each call id yields its card once per message render, however often the id sits in the segments
+ *  (an old child-session stream could list it three times in one segment). Make one per render. */
+export function onceEach<T>(of: (ev: ToolEvent) => T | undefined): (ev: ToolEvent) => T | undefined {
+  const used = new Set<string>()
+  return (ev) => {
+    const v = of(ev)
+    if (v === undefined || used.has(ev.id)) return undefined
+    used.add(ev.id)
+    return v
+  }
 }
 
 /** Day key (`YYYY-MM-DD`) to open the calendar at, or null for a to-do without a date / an unknown or impossible date. */

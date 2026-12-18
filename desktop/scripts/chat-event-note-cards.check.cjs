@@ -7,12 +7,14 @@
  *   E2 全天;E3 无日期待办 =「待办 · 未排期」
  *   E4 一条回复建 7 条 = 一张卡,先露 5 行 +「还有 2 条」,点开 7 行
  *   E5 建了又删 = 删除线 +「已删除」,这一行不能点
- *   E6 失败 / 没回执 id 的调用不出卡(通用工具记录还在)
- *   E7 只改了勾选的行(这条消息里没建过):按 id 去日历里补上标题、日期和日历色
+ *   E6 失败 / 没回执 id / 挂起 / 被打断 / 回执 id 对不上的调用:逐个保留工具行,且都不出卡
+ *   E7 只改了勾选的行(这条消息里没建过):按日历 + id 去日历里补上标题、日期,色点 = 这本日历的色(#6d8fd6)
  *   E8 笔记卡:笔记名、文件夹、去掉 frontmatter / 标记后的开头几行;同一路径写两次只一张
- *   E9 「在日历中查看」→ 日历 Space 打开(定位到那天:日历插件没有外部跳转入口,只记 NOTE)
- *   E10 点笔记卡 → 笔记在编辑器里打开
- *   E11 重载窗口后再进会话:卡片还在(只靠历史的 toolEvents)
+ *   E9 「在日历中查看」→ 活动 Space 是日历(定位到那天:日历插件没有外部跳转入口,只记 NOTE)
+ *   E10 点笔记卡 → 活动编辑器的路径就是这篇(库里另有一篇同名同正文的放在别的文件夹)
+ *   E10b 认不出写进哪座库的会话(会话配置里没有固定在当前库):笔记卡照画,不画打开
+ *   E11 重载窗口后再进会话:每条消息的每张卡(按卡片身份)和行数与重载前一致
+ *   E14 流式:一条回复里先建 7 条,展开后第 8 条到来,卡片仍是展开的、只有一张
  *   E12 窄窗(手机宽 390):卡片不横向溢出
  *   拍图:每种卡浅色 / 深色各一张 + 总览 overview.png
  *
@@ -25,7 +27,9 @@ const { launch, boot, enterSpace, shotDir, makeReporter, sleep } = require('./li
 
 const SID = 'event-note-demo'
 const T = 1797580800000
+const SID2 = 'event-note-unpinned'
 const SESSION = { id: SID, title: '日程和笔记', summary: '', model_id: 'm1', archived: false, agent_config: null, projectless: true, created_at: '2026-12-18 09:00:00', updated_at: '2026-12-18 09:20:00' }
+const SESSION2 = { ...SESSION, id: SID2, title: '没固定库的会话', updated_at: '2026-12-18 09:10:00' }
 const CAL = '工作清单'
 const columns = [{ id: 'name', name: '事项', type: 'text' }, { id: 'date', name: '日期', type: 'calendarDate' }, { id: 'done', name: '完成', type: 'checkbox' }]
 const NOTE = 'Projects/Weekly plan.md'
@@ -38,7 +42,7 @@ const call = (name, args) => ({ id: `c${++n}`, type: 'function', function: { nam
 const msg = (id, i, text, calls) => ({
   id, role: 'model', timestamp: T + i * 60000, content: text,
   tool_calls: calls.map((c) => c.call),
-  tool_results: calls.map((c) => ({ tool_call_id: c.call.id, name: c.call.function.name, content: c.result, isError: !!c.isError })),
+  tool_results: calls.map((c) => ({ tool_call_id: c.call.id, name: c.call.function.name, content: c.result, isError: !!c.isError, ...(c.res || {}) })),
 })
 const create = (title, start, end, rowId, extra = {}) => ({
   call: call('amadeus_create_event', { title, ...(start ? { start } : {}), ...(end ? { end } : {}), ...extra }),
@@ -58,6 +62,10 @@ const HIST = [
     { call: call('amadeus_write_note', { path: NOTE, content: NOTE_BODY }), result: `Saved note ${NOTE}.` },
     { call: call('amadeus_write_note', { path: 'Other.md', content: 'x' }), result: 'Error: Read this note with amadeus_read_note before overwriting it.', isError: true },
     { call: call('amadeus_create_event', { title: 'Broken', start: 'tomorrow' }), result: 'Error: invalid start "tomorrow" (use YYYY-MM-DD or YYYY-MM-DDTHH:mm)', isError: true },
+    { call: call('amadeus_create_event', { title: 'No id event', start: '2026-12-20' }), result: `Created event "No id event" (2026-12-20) in "${CAL}".` },
+    { call: call('amadeus_create_event', { title: 'Parked event', start: '2026-12-20' }), result: `Created event "Parked event" (2026-12-20) in "${CAL}". id=evP`, res: { parked: true } },
+    { call: call('amadeus_create_event', { title: 'Cut event', start: '2026-12-20' }), result: '', res: { inflight: { state: 'started', sideEffect: 'write' } } },
+    { call: call('amadeus_delete_event', { calendar: CAL, eventId: 'one' }), result: `Deleted event other from "${CAL}".` },
   ]),
   msg('a7', 7, '勾上了。', [{ call: call('amadeus_edit_event', { calendar: CAL, eventId: 'one', done: true }), result: `Updated event one in "${CAL}".` }]),
   // 老消息没有 ui_content_offset → 不分段,走卡片的兜底渲染;名字特意写长,窄窗里要省略不撑破
@@ -67,9 +75,18 @@ const HIST = [
 async function main() {
   const out = shotDir('event-note-cards')
   const r = makeReporter()
+  let vaultDir = null
   const ctx = await launch({
-    tag: 'event-note-cards', fixtures: { agents: [], sessions: [SESSION] },
-    beforeLaunch: ({ vault }) => {
+    tag: 'event-note-cards', fixtures: { agents: [], sessions: [SESSION, SESSION2] },
+    beforeLaunch: ({ vault, projectDir }) => {
+      vaultDir = vault
+      // SID:引擎存的会话配置里固定在这座库(跑过的 run 记下的笔记库根);SID2:本机项目会话,配置里没有笔记库根 ——
+      // 打开历史时界面会把当前库并进本地配置,卡片不能拿那份当身份
+      SESSION.agent_config = { execMode: 'host', approvalMode: 'auto-edit', extraRoots: [vault], amadeusExtraRoots: [vault] }
+      Object.assign(SESSION2, { projectless: false, project_path: projectDir, agent_config: { execMode: 'host', approvalMode: 'auto-edit', cwd: projectDir } })
+      // 同名同正文的另一篇:E10 要靠活动编辑器的路径分辨,不能靠全窗口找正文
+      fs.mkdirSync(path.join(vault, 'Archive'), { recursive: true })
+      fs.writeFileSync(path.join(vault, 'Archive', 'Weekly plan.md'), NOTE_BODY)
       fs.writeFileSync(path.join(vault, 'Tasks.db'), JSON.stringify({ version: 1, name: CAL, columns, rows: [
         { id: 'one', cells: { name: 'Review the budget sheet', date: '2026-12-22T10:00/2026-12-22T11:00', done: true } },
         { id: 'ev1', cells: { name: 'Design review', date: '2026-12-21T14:00/2026-12-21T15:00' } },
@@ -79,6 +96,9 @@ async function main() {
     },
     stubOverride: ({ path: p, method }) => {
       if (p.endsWith('/agent/human/CALENDAR.db')) return { __code: 404, body: {} }
+      // SID 固定在这座库(和发消息时并进的笔记库根同形);SID2 没有,认不出写进哪座库
+      if (method === 'GET' && p === `/agent/sessions/${SID}/config`) return { agent_config: { execMode: 'host', approvalMode: 'auto-edit', extraRoots: [vaultDir], amadeusExtraRoots: [vaultDir] } }
+      if (method === 'GET' && p === `/agent/sessions/${SID2}/config`) return { agent_config: SESSION2.agent_config }
       return method === 'GET' && /^\/agent\/sessions\/[^/]+\/messages$/.test(p) ? { messages: HIST } : undefined
     },
   })
@@ -86,8 +106,8 @@ async function main() {
   const shots = []
   try {
     await boot(app, win, { space: 'tangu', width: 1440, height: 920 }); await enterSpace(win, 'tangu')
-    const open = async () => {
-      const row = win.locator(`.t2s-srow[data-sel-id="${SID}"]`).first(); await row.waitFor({ timeout: 20000 }); await row.click()
+    const open = async (sid = SID) => {
+      const row = win.locator(`.t2s-srow[data-sel-id="${sid}"]`).first(); await row.waitFor({ timeout: 20000 }); await row.click()
       await win.locator('#tocmsg-a8').waitFor({ timeout: 20000 })
       await win.evaluate(() => document.fonts.ready); await sleep(1200)
     }
@@ -123,19 +143,30 @@ async function main() {
       return row && { tag: row.tagName, deleted: row.getAttribute('data-event-deleted'), struck: !!row.querySelector('.amc-name.struck'), text: row.textContent, open: !!document.querySelector('#tocmsg-a5 [data-event-open]') }
     })
     r.check('E5 建了又删 = 删除线 +「已删除」,不能点、没有打开按钮', !!e5 && e5.tag === 'DIV' && e5.struck && e5.text.includes('Old sync') && e5.text.includes('已删除') && !e5.open, JSON.stringify(e5))
+    // E6 逐个:展开 a6 的工具组,每个失败 / 无 id / 挂起 / 被打断 / id 对不上的调用都还有一行,且这条消息里没有日程卡
+    await center(card('a6', '.tool-group'))
+    for (let i = 0; i < 4; i++) {
+      const closed = win.locator('#tocmsg-a6 .tool-group-head[aria-expanded="false"]')
+      if (!await closed.count()) break
+      await closed.first().click(); await sleep(250)
+    }
     const e6 = await win.evaluate(() => ({
       eventCards: document.querySelectorAll('#tocmsg-a6 [data-event-card]').length,
       noteCards: [...document.querySelectorAll('#tocmsg-a6 [data-note-card]')].map((x) => x.getAttribute('data-note-card')),
-      toolText: [...document.querySelectorAll('#tocmsg-a6 .tool-group, #tocmsg-a6 [class*="tool-group"]')].map((x) => x.textContent).join(' ').slice(0, 300),
+      rows: [...document.querySelectorAll('#tocmsg-a6 .tool-row')].map((x) => ({ text: (x.querySelector('.tool-row-copy')?.textContent || '').trim().slice(0, 80), inflight: x.getAttribute('data-inflight') })),
     }))
-    r.check('E6 失败的写笔记 / 建日程不出卡,通用工具记录还在', e6.eventCards === 0 && e6.noteCards.length === 1 && e6.toolText.length > 0, JSON.stringify(e6))
+    const rowHas = (re) => e6.rows.some((x) => re.test(x.text))
+    r.check('E6a 失败的写笔记不出卡,工具行在', e6.noteCards.length === 1 && rowHas(/Other/), JSON.stringify(e6.noteCards))
+    r.check('E6b 失败 / 无回执 id / 挂起 / 被打断 / 回执 id 对不上的日程调用:一个都不出卡', e6.eventCards === 0, String(e6.eventCards))
+    r.check('E6c 每个调用一行(3 写笔记 + 4 建日程 + 1 删日程 = 8 行),被打断的那行标了 inflight', e6.rows.length === 8 && e6.rows.filter((x) => x.inflight).length === 1, JSON.stringify(e6.rows))
     await sleep(800)
     const e7 = await win.evaluate(() => {
       const row = document.querySelector('#tocmsg-a7 [data-event-row="one"]')
       const dot = row?.querySelector('.amc-cal .amc-dot')
       return row && { text: row.textContent, checked: !!row.querySelector('.amc-check.on'), dot: dot ? getComputedStyle(dot).backgroundColor : null }
     })
-    r.check('E7 只改勾选的行:按 id 从日历补上标题 / 时间 / 日历色,显示已勾', !!e7 && e7.text.includes('Review the budget sheet') && e7.text.includes('10:00–11:00') && e7.checked && !!e7.dot, JSON.stringify(e7))
+    // Tasks.db 是这座库里唯一的日历,没配过色 = 调色板第一色 #6d8fd6
+    r.check('E7 只改勾选的行:按日历 + id 补上标题 / 时间,色点 = rgb(109, 143, 214),显示已勾', !!e7 && e7.text.includes('Review the budget sheet') && e7.text.includes('10:00–11:00') && e7.checked && e7.dot === 'rgb(109, 143, 214)', JSON.stringify(e7))
     const e8 = await textOf('a6', '[data-note-card]')
     const e13 = await textOf('a8', '[data-event-card]')
     const e13n = await win.evaluate(() => ({ events: document.querySelectorAll('#tocmsg-a8 [data-event-card]').length, notes: document.querySelectorAll('#tocmsg-a8 [data-note-card]').length }))
@@ -173,8 +204,8 @@ async function main() {
     // E9 在日历中查看
     await card('a1', '[data-event-open]').click()
     const calOk = await win.locator('.amx-cal').first().waitFor({ timeout: 20000 }).then(() => true, () => false)
-    const active = await win.evaluate(() => document.querySelector('.rb-space[aria-pressed="true"], .rb-space.active, .rb-slot.active .rb-space')?.getAttribute('aria-label') ?? null)
-    r.check('E9 「在日历中查看」→ 日历 Space 打开', calOk, `active=${active}`)
+    const e9 = await win.evaluate(() => ({ stored: localStorage.getItem('forsion_tangu_active_space'), ribbon: !!document.querySelector('.rb [data-space-id="calendar"][aria-current="page"]') }))
+    r.check('E9 「在日历中查看」→ 活动 Space 是日历', calOk && e9.stored === 'calendar' && e9.ribbon, JSON.stringify(e9))
     const range = await win.evaluate(() => document.querySelector('.amx-cal')?.textContent?.slice(0, 120))
     r.note('E9 定位', `日历视图由日历插件画,宿主没有外部跳转入口:停在插件自己的日期。视图开头:${JSON.stringify(range)}`)
     const f9 = path.join(out, 'open-calendar.png'); await win.screenshot({ path: f9 }); shots.push(f9)
@@ -183,15 +214,51 @@ async function main() {
     await enterSpace(win, 'tangu'); await sleep(800)
     await open()
     await card('a6', '[data-note-open]').click()
-    const noteOk = await win.locator('[contenteditable="true"]', { hasText: 'Keep the scope small' }).first().waitFor({ timeout: 20000 }).then(() => true, () => false)
-    r.check('E10 点笔记卡 → 笔记在编辑器里打开', noteOk)
+    const visiblePaths = () => win.evaluate(() => [...document.querySelectorAll('[data-unified-path]')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 }).map((e) => e.getAttribute('data-unified-path')))
+    const noteOk = await win.waitForFunction((p) => [...document.querySelectorAll('[data-unified-path]')].some((e) => e.getAttribute('data-unified-path') === p && e.getBoundingClientRect().width > 0), NOTE, { timeout: 20000 }).then(() => true, () => false)
+    const shown = await visiblePaths()
+    r.check('E10 点笔记卡 → 活动编辑器的路径 = Projects/Weekly plan.md(不是同名同正文的 Archive 那篇)', noteOk && shown.length > 0 && shown.every((p) => p === NOTE), JSON.stringify(shown))
     const f10 = path.join(out, 'open-note.png'); await win.screenshot({ path: f10 }); shots.push(f10)
 
-    // E11 重载
+    // E10b 没固定在当前库的会话:笔记卡照画,不画打开
+    await enterSpace(win, 'tangu'); await sleep(800)
+    await open(SID2)
+    // 否定断言前先等:打开按钮若会出现,配置落地后几百毫秒内就该出现
+    const e10bLate = await win.waitForSelector('[data-note-open]', { timeout: 3000 }).then(() => true, () => false)
+    const e10b = await win.evaluate(() => ({ notes: document.querySelectorAll('#tocmsg-a6 [data-note-card]').length, open: document.querySelectorAll('[data-note-open]').length }))
+    r.check('E10b 认不出写进哪座库的会话:笔记卡在,没有打开', !e10bLate && e10b.notes === 1 && e10b.open === 0, JSON.stringify(e10b))
+
+    // E11 重载:按消息 + 卡片身份 + 行数对比
+    await open()
+    const cardsByMsg = () => win.evaluate(() => Object.fromEntries([...document.querySelectorAll('[id^="tocmsg-"]')].map((m) => [m.id,
+      [...m.querySelectorAll('[data-card-key]')].map((c) => `${c.getAttribute('data-card-key')}#${c.getAttribute('data-event-card') ?? 'note'}`)]).filter(([, v]) => v.length)))
+    const beforeReload = await cardsByMsg()
     await win.reload(); await win.waitForSelector('.dv-groupview', { timeout: 30000 }); await enterSpace(win, 'tangu'); await sleep(800)
     await open()
-    const e11 = await win.evaluate(() => ({ events: document.querySelectorAll('[data-event-card]').length, notes: document.querySelectorAll('[data-note-card]').length }))
-    r.check('E11 重载后卡片还在', e11.events === 7 && e11.notes === 2, JSON.stringify(e11))
+    const afterReload = await cardsByMsg()
+    const keysOf = (o) => Object.values(o).flat()
+    r.check('E11 重载后每条消息的卡(身份 + 行数)与重载前一致,无重复', JSON.stringify(afterReload) === JSON.stringify(beforeReload) && Object.keys(beforeReload).length === 8 && new Set(keysOf(afterReload)).size === keysOf(afterReload).length, JSON.stringify({ beforeReload, afterReload }))
+
+    // E14 流式:先 7 条,展开后第 8 条到来仍展开、只一张卡
+    const live = (i, delay = 0) => [
+      { type: 'tool_call', delay, payload: { id: `live${i}`, name: 'amadeus_create_event', arguments: JSON.stringify({ title: `Live item ${i}`, start: `2026-12-2${i % 5}T1${i}:00` }) } },
+      { type: 'tool_result', payload: { id: `live${i}`, result: `Created event "Live item ${i}" (2026-12-2${i % 5}T1${i}:00) in "${CAL}". id=lv${i}`, elapsedMs: 2 } },
+    ]
+    ctx.stub.queue.push([
+      { type: 'token', payload: { delta: '我来建。\n\n' } },
+      ...[1, 2, 3, 4, 5, 6, 7].flatMap((i) => live(i)),
+      ...live(8, 5000),
+      { type: 'token', delay: 4000, payload: { delta: '\n\nLIVE_DONE' } },
+    ])
+    const ta = win.locator('.t2c-ta').first()
+    await ta.fill('再建几条'); await ta.press('Enter')
+    const liveCard = win.locator('.t2-asst[data-streaming] [data-event-card]')
+    const seven = await win.waitForFunction(() => document.querySelector('.t2-asst[data-streaming] [data-event-card]')?.getAttribute('data-event-card') === '7', null, { timeout: 15000 }).then(() => true, () => false)
+    await win.locator('.t2-asst[data-streaming] [data-event-fold]').first().click()
+    const opened = await liveCard.first().locator('[data-event-row]').count()
+    const eight = await win.waitForFunction(() => document.querySelector('.t2-asst[data-streaming] [data-event-card]')?.getAttribute('data-event-card') === '8', null, { timeout: 15000 }).then(() => true, () => false)
+    const e14 = await win.evaluate(() => { const m = document.querySelector('.t2-asst[data-streaming]'); return m && { cards: m.querySelectorAll('[data-event-card]').length, rows: m.querySelectorAll('[data-event-card] [data-event-row]').length, fold: m.querySelector('[data-event-fold]')?.textContent } })
+    r.check('E14 流式:展开后新调用到来仍展开(8 行全露、按钮是「收起」),只有一张卡', seven && opened === 7 && eight && !!e14 && e14.cards === 1 && e14.rows === 8 && e14.fold === '收起', JSON.stringify({ seven, opened, eight, e14 }))
 
     // 总览
     const html = `<html><body style="margin:0;padding:16px;background:#888;display:grid;grid-template-columns:repeat(2,560px);gap:12px;font:12px system-ui">${

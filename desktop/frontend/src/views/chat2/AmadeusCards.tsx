@@ -5,7 +5,7 @@
  *  - 笔记卡:笔记名、文件夹、正文开头几行纯文字;点了在笔记里打开(没有笔记库的端不画打开)。
  * 只改了一部分字段的行(这条消息里没建过)去日历里按 id 补全;读不到就只显示参数里有的,不显示成「已删除」或空卡。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useReducer, useState } from 'react'
 import { CalendarDays, Check, FileText } from 'lucide-react'
 import { registerMessages, useI18n } from '../../i18n'
 import { formatDate, formatDateName, toDate } from '../../format/time'
@@ -54,7 +54,7 @@ const fmt = {
 /** A row merged with what the calendar has: only fields this message left unknown (never `deleted`, never a field the
  *  call set). A date the calendar cannot read stays unknown, so only a confirmed blank date cell reads as undated. */
 export function filled(row: EventRowSpec, lookup: Pick<CalLookup, 'row'> | null): EventRowSpec {
-  const live = !row.deleted && row.partial ? lookup?.row(row.calendar, row.id) : undefined
+  const live = !row.deleted && row.partial ? lookup?.row(row.calendar, row.id) ?? (row.calName !== row.calendar ? lookup?.row(row.calName, row.id) : undefined) : undefined
   if (!live) return row
   const next: EventRowSpec = { ...row, title: row.title ?? live.title, done: row.done ?? live.done }
   if (row.startState === 'unknown' && live.dateState !== 'unknown') {
@@ -124,7 +124,7 @@ function EventCard({ spec, foldKey }: { spec: EventCardSpec; foldKey: string }) 
       </div>
       <div className="plugin-tool-card-body inline amc-body">
         <div className="amc-rows">
-          {shown.map((r) => <EventRowView key={r.key} row={r} color={lookup?.color(r.calendar)} canOpen={canOpen} onOpen={() => open(r)} />)}
+          {shown.map((r) => <EventRowView key={r.key} row={r} color={lookup?.color(r.calendar) ?? lookup?.color(r.calName)} canOpen={canOpen} onOpen={() => open(r)} />)}
         </div>
         {(rows.length > FOLD_AT || (canOpen && first)) && (
           <div className="amc-foot">
@@ -146,7 +146,10 @@ function NoteCard({ spec, foldKey, sessionId }: { spec: NoteCardSpec; foldKey: s
   const host = useHost()
   // A leading heading that only repeats the note name is not preview text.
   const lines = useMemo(() => { const l = notePreview(spec.content, 4); return (l[0] === noteName(spec.path) ? l.slice(1) : l).slice(0, 3) }, [spec.content, spec.path])
-  // Only when this session's vault is the one open here (checked again on click: the vault may change in between).
+  // Only when this session's vault is the one open here; re-read when the vault or the session list changes,
+  // and checked again on click (the vault may change in between).
+  const [, bump] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => host?.watchNoteOpenable(bump), [host])
   const canOpen = !!host?.noteOpenable(sessionId)
   const folder = noteFolder(spec.path)
   const open = (): void => { host?.openNoteFromChat(spec.path, sessionId) }

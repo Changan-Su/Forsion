@@ -44,7 +44,7 @@ import { SketchCards } from '../../components/SketchCard'
 import { PluginToolCard, useToolCardOf, type ToolCardClaim } from '../../components/PluginToolCard'
 import { HostWebCard, LocalWebCard, isHtmlFile, planWebCards, useSessionCwd, webCardsHere, type WebCardSpec } from './WebCards'
 import { BoardCard, planBoardCards, type BoardCardSpec } from './BoardCards'
-import { planAmadeusCards, type AmadeusCardSpec } from './amadeusCardPlan'
+import { onceEach, planAmadeusCards, type AmadeusCardSpec } from './amadeusCardPlan'
 import { AmadeusCard } from './AmadeusCards'
 import { sketchFence } from '../../amadeus/blocks/sketch/format'
 import { streamingArgString } from '../streamingWrite'
@@ -1185,13 +1185,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const firstIdx = msg.segments.findIndex((s2) => s2.t === 'tools' || !!s2.text.trim())
             const evsOf = (ids: string[]) => ids.map((id) => msg.toolEvents?.find((e) => e.id === id)).filter(Boolean) as ToolEvent[]
             // 日程 / 笔记卡的锚点整条消息只消费一次:同一调用 id 在段里出现多次(旧的子会话流式记录)也只出一张卡
-            const amadeusUsed = new Set<string>()
-            const amadeusOnce = (ev: ToolEvent): AmadeusCardSpec | undefined => {
-              const spec = amadeusOf(ev)
-              if (!spec || amadeusUsed.has(ev.id)) return undefined
-              amadeusUsed.add(ev.id)
-              return spec
-            }
+            const amadeusOnce = onceEach(amadeusOf)
             const first = msg.segments[firstIdx]
             const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce) : []
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
