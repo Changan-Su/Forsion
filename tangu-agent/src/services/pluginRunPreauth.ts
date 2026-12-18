@@ -137,20 +137,28 @@ export function readPreauthConsent(userId: string, pluginId: string): PreauthCon
 export function recordPreauthConsent(userId: string, pluginId: string, level: PreauthLevel = 'standard', now: Date = new Date()): void {
   if (!userId || !pluginId) throw new Error('user and plugin are required');
   const all = level === 'all';
+  const key = pairKey(userId, pluginId);
   update((store) => {
-    const i = store.grants.findIndex((g) => g.userId === userId && g.pluginId === pluginId);
-    const cur = i >= 0 ? store.grants[i] : undefined;
-    // An in-process revocation the file could not record must not survive a new grant: rewrite the grant then.
-    const revoked = preauthRevoked(userId, pluginId) || (all && revokedAllPairs.has(pairKey(userId, pluginId)));
-    if (cur && (cur.level === 'all' || !all) && !revoked) return { result: undefined };
-    const grant: PreauthGrant = { userId, pluginId, grantedAt: now.toISOString(), recordVersion: 1, ...(all || cur?.level === 'all' ? { level: 'all' as const } : {}) };
-    const grants = i >= 0 ? store.grants.map((g, k) => (k === i ? grant : g)) : [...store.grants, grant];
+    // A plugin-wide removal this process could not write: drop every user's old grant for the plugin in this write,
+    // so clearing the marker below revives nobody else's consent.
+    const pluginGone = revokedPlugins.has(pluginId);
+    const base = pluginGone ? store.grants.filter((g) => g.pluginId !== pluginId) : store.grants;
+    const i = base.findIndex((g) => g.userId === userId && g.pluginId === pluginId);
+    const cur = i >= 0 ? base[i] : undefined;
+    // The level in effect right now (revocations this process could not write count). A standard approval never
+    // produces or keeps a revoked 'all' level; it never downgrades a live one either.
+    const liveAll = !!cur && cur.level === 'all' && !revokedPairs.has(key) && !revokedAllPairs.has(key);
+    const wantAll = all || liveAll;
+    const same = !!cur && !pluginGone && !revokedPairs.has(key) && (cur.level === 'all') === wantAll;
+    if (same) return { result: undefined };
+    const grant: PreauthGrant = { userId, pluginId, grantedAt: now.toISOString(), recordVersion: 1, ...(wantAll ? { level: 'all' as const } : {}) };
+    const grants = i >= 0 ? base.map((g, k) => (k === i ? grant : g)) : [...base, grant];
     return { next: { version: 1, grants }, result: undefined };
   });
-  // Cleared only once the record is written.
-  revokedPairs.delete(pairKey(userId, pluginId));
+  // Cleared only once the record on disk matches.
+  revokedPairs.delete(key);
   revokedPlugins.delete(pluginId);
-  if (all) revokedAllPairs.delete(pairKey(userId, pluginId));
+  revokedAllPairs.delete(key);
 }
 
 /** Revoke one user's consent for a plugin (`level: 'all'`: only the 'all' level, the standard consent stays).

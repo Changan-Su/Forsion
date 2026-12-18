@@ -66,7 +66,7 @@ registerMessages({
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
     en: 'Forsion account: send this feedback to the Forsion team:\n{message}',
   },
-  // 插件任务预授权的一次性同意卡(引擎 pluginRunPreauth.consentPreview;{plugin} 在卡上换成插件显示名)
+  // 插件任务预授权的一次性同意卡(引擎 pluginRunPreauth.consentPreview;{plugin} = 引擎给的插件 id,不按工具名换显示名)
   'approval.preview.pluginPreauthConsent': {
     zh: '插件「{plugin}」：在它自己发起的任务里，它的电脑操作不再逐次问你。\n插件标了要确认的动作（发送、删除、付款、密码）照样会问。其他工具（命令行、写文件、别的插件）仍按你的审批设置。',
     en: 'Plugin "{plugin}": allow its computer actions to run without asking each time, in tasks this plugin starts.\nActions the plugin marks as needing confirmation (sending, deleting, payments, passwords) will still ask. Other tools (shell commands, file writes, other plugins) keep your approval setting.',
@@ -117,7 +117,9 @@ export const ApprovalCard: React.FC<{
   const { t } = useI18n()
   const remote = isRemoteApprover(sessionId)
   const hostName = useSessionHostName(sessionId) // M1B:「在执行的电脑上(名字)」;只取名册给的名字,不取兜底称呼(S4:本会话所在的那台)
-  const isBash = req.name === 'run_bash'
+  // 插件预授权的同意卡借的是触发它的那个工具名:一律按同意卡画,不走按工具名分的编辑器 / diff / git 卡身(否则同意文案被盖掉)
+  const consent = req.reason?.kind === 'consent'
+  const isBash = req.name === 'run_bash' && !consent
   const initialCmd = (() => {
     if (!isBash || !req.arguments) return ''
     try { return String(JSON.parse(req.arguments).command ?? '') } catch { return '' }
@@ -138,9 +140,9 @@ export const ApprovalCard: React.FC<{
   const cmdHidden = SPOOF_RE.test(cmd)
   const cmdWideBlank = WIDE_BLANK_RE.test(cmd)
   const resolved = req.status !== 'pending'
-  const diff = useMemo(() => (isBash ? null : toolDiffText(req.name, req.arguments)), [isBash, req.name, req.arguments])
+  const diff = useMemo(() => (isBash || consent ? null : toolDiffText(req.name, req.arguments)), [isBash, consent, req.name, req.arguments])
   // git_commit / git_push / git_pull / git_publish:标题与卡身换成结构化的(提交哪些文件、推到哪个站、用谁的账号,现读);读不到照旧显示引擎写的说明
-  const git = useGitApproval(req.name, req.arguments, sessionId, !resolved && !remote)
+  const git = useGitApproval(consent ? '' : req.name, req.arguments, sessionId, !resolved && !remote && !consent)
 
   // 动作落在用户自己的浏览器标签上(12-07 按网站放行,用户定):卡上写网站;「总允许」换成「允许 <网站>」——
   // 只在引擎说这个网站管得到(siteGrant:有网站、不是页内执行 JS)时给;远端页不给(引擎也只按单次批准算)。
@@ -150,9 +152,9 @@ export const ApprovalCard: React.FC<{
   // 「总允许」对 escalate / custom-ask / protected 无效(引擎不落),按钮不给 —— 规则见 approvalReason.ts。
   // 只有发起任务的插件能批(它的工具标了要人确认,且这个任务预授权了):这里只留「拒绝」,批准去插件的浮层
   const pluginOnly = req.pluginOnly === true
-  const consent = req.reason?.kind === 'consent'
-  const ownerName = usePluginOwnerName(req.name, pluginOnly || consent)
-  const pluginLabel = ownerName || (consent ? req.reason?.detail : undefined) || ''
+  // 同意卡上的插件只认引擎给的主人(reason.detail / previewI18n.vars.plugin),不按工具名查显示名:同名工具可能属于别的插件
+  const ownerName = usePluginOwnerName(req.name, pluginOnly && !consent)
+  const pluginLabel = (consent ? req.reason?.detail : ownerName) || ''
   const alwaysWorks = alwaysAllowWorks(req.reason) && !remote && !browser && !pluginOnly
   const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote && !pluginOnly
   const why = approvalReasonText(req.reason, t as (k: string, v?: Record<string, unknown>) => string)
@@ -214,7 +216,7 @@ export const ApprovalCard: React.FC<{
         <>
           {/* preview 恒显:引擎把越界警示(英文「⚠ Write outside the workspace · 」)与控制面要害(建什么、到点无人值守跑什么)
               拼进这个字符串;本地化的原因走上面的 why 行。旧事件没有 reason 时它仍是唯一的警示载体,diff 只能附加不能替换 */}
-          {(!git || /^⚠/.test(req.preview || '')) && <div className="approval-preview">{approvalPreviewText(consent && ownerName && req.previewI18n?.vars ? { ...req, previewI18n: { ...req.previewI18n, vars: { ...req.previewI18n.vars, plugin: ownerName } } } : req, t as (k: string, v?: Record<string, unknown>) => string)}</div>}
+          {(!git || /^⚠/.test(req.preview || '')) && <div className="approval-preview">{approvalPreviewText(req, t as (k: string, v?: Record<string, unknown>) => string)}</div>}
           {git?.body}
           {diff && <div className="approval-diff"><DiffView text={diff} side={false} /></div>}
           {remote && !resolved && approveHere && <div className="approval-why" data-remote-readonly>{t('approval.remoteReadOnly')}</div>}

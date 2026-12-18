@@ -813,6 +813,13 @@ export function approvalLocalOnly(approvalId: string, runId: string): boolean | 
   return p.localOnly;
 }
 
+/** A plugin pre-authorization consent card (either level) pending in this run (null: not pending / another run). */
+export function approvalIsConsent(approvalId: string, runId: string): boolean | null {
+  const p = pending.get(approvalId);
+  if (!p || p.runId !== runId) return null;
+  return p.consent === true;
+}
+
 /** Renderer route answer for an approval only the owner plugin can approve (must-confirm in a pre-authorized plugin run). */
 export const APPROVAL_PLUGIN_ONLY_BODY = {
   code: 'APPROVAL_PLUGIN_ONLY',
@@ -1566,7 +1573,11 @@ export async function gateToolCall(
   // A must-confirm call of the owner (no other reason to ask) also brings the run's one consent card forward:
   // without it a task whose first steps all need confirmation would only see the consent card much later.
   // Consent never approves it: the same call is gated again and confirmRequired is judged with the new state.
-  const confirmOnlyAsk = mustAsk && !escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !browserCard;
+  // The separate approval for acting on the user's own browser tab is only computed above when nothing else asks;
+  // it is its own gate, so the 'all' level (which waives confirmRequired only) must never stand in for it.
+  const userTabAsk = mustAsk && mode !== 'full-auto' && USER_BROWSER_ACTIONS.has(name) && !ctx.approvalDeferral
+    && await userBrowserActionGated(ctx.sessionId);
+  const confirmOnlyAsk = mustAsk && !escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !browserCard && !userTabAsk;
   if ((plainModeAsk || confirmOnlyAsk) && !editedOnCard) {
     // A must-confirm call is approved here only at the 'all' level (pluginPreauthVerdict checks it).
     const verdict = pluginPreauthVerdict(runId, call, scope || undefined, ctx, mode, cap, signal, confirmOnlyAsk);
@@ -1575,10 +1586,21 @@ export async function gateToolCall(
       const held = scope;
       const needAll = confirmOnlyAsk;
       const preauthHolds = (): boolean => preauthStillHolds(runId, held, ctx, needAll);
+      const regate = (): Promise<ApprovalDecision> =>
+        gateToolCall(runId, call, { ...ctx, pluginPreauth: false, park: false, parkedWait: !!ctx.park || !!ctx.parkedWait }, signal);
       return {
         action: 'approve', preauthHolds,
-        preauthRecheck: () => (preauthHolds() ? null
-          : gateToolCall(runId, call, { ...ctx, pluginPreauth: false, park: false, parkedWait: !!ctx.park || !!ctx.parkedWait }, signal)),
+        // Also re-reads the session's approval mode: switched to one where this skip does not apply (e.g. readonly)
+        // → gated again, as a fresh gate would now. Unreadable → gated again.
+        preauthRecheck: () => {
+          if (!preauthHolds()) return regate();
+          if (!ctx.modeSessionId) return null; // the run's snapshot mode cannot change
+          return storedApprovalMode(ctx.modeSessionId).then((stored) => {
+            let now = stored || normalizeApprovalMode(ctx.approvalMode, 'run snapshot');
+            if (now === 'custom') now = customRules().base;
+            return preauthModeAllows(now, needAll) && preauthHolds() ? { action: 'approve' as const, preauthHolds } : regate();
+          }, () => regate());
+        },
       };
     }
     if (verdict !== 'no' && verdict !== 'approve') {
@@ -1748,13 +1770,19 @@ function preauthStillHolds(runId: string, held: OwnerCall, ctx: GateCtx, needAll
  * Missing consent for what the run asked → ask once per run with a local-only consent card the plugin cannot approve;
  * declined → the rest of the run keeps what it had. Unreadable record → ask per call, never prompt or write.
  */
+/** The effective approval mode under which pluginPreauthVerdict can approve (plain ask: auto-edit; must-confirm at
+ *  the 'all' level: auto-edit or full-auto). */
+function preauthModeAllows(mode: ApprovalMode | undefined, confirmOnly: boolean): boolean {
+  return mode === 'auto-edit' || (confirmOnly && mode === 'full-auto');
+}
+
 function pluginPreauthVerdict(
   runId: string, call: ToolCall, scope: OwnerCall | undefined, ctx: GateCtx, mode: ApprovalMode | undefined,
   cap: CapMode | undefined, signal?: AbortSignal, confirmOnly = false,
 ): 'approve' | 'no' | { consent: Promise<boolean> } {
   if (cap || !scope) return 'no';
   const wantAll = scope.entry.level === 'all';
-  if (mode !== 'auto-edit' && !(confirmOnly && wantAll && mode === 'full-auto')) return 'no';
+  if (!preauthModeAllows(mode, confirmOnly && wantAll)) return 'no';
   // Defensive: no same-name declaration anywhere may be stricter than 'command'.
   if (declaredApproval(call.function.name, ctx.profile) !== 'command') return 'no';
   const { entry } = scope;
@@ -1763,7 +1791,8 @@ function pluginPreauthVerdict(
   // Unreadable record, declined, or the one consent card of this run already settled → per-call asks.
   if (consent === 'unknown' || entry.declined || entry.consentSettled) return 'no';
   // Standard consent on record: only a run that asked for 'all' (and has not declined it) gets the all-level card.
-  if (consent === 'granted' && (!wantAll || entry.allDeclined)) return 'no';
+  // An 'all' run whose all level was declined or revoked gets no card at all (approving it could not count).
+  if (wantAll ? entry.allDeclined : consent === 'granted') return 'no';
   entry.consentAsk ??= askPreauthConsent(runId, call, entry, ctx, signal, !!ctx.park || !!ctx.parkedWait);
   return { consent: entry.consentAsk };
 }

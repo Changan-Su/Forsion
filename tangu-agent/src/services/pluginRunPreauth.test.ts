@@ -25,6 +25,7 @@ import { taintRunRemote } from './remoteOrigin.js';
 import { forsionConfigPaths, protectedHostPaths } from '../sandbox/hostSandboxProtection.js';
 import { executeTool, pluginTaskUnlocks, type ToolContext } from '../tools/registry.js';
 import { createTanguProfile } from '../profiles/tangu.js';
+import { __browserToolInternals } from '../tools/builtin/browserTools.js';
 import type { ToolCall } from '../core/types.js';
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'preauth-home-'));
@@ -699,6 +700,76 @@ describe("level 'all': must-confirm calls skip their card only with all-level co
     expect(d.preauthHolds()).toBe(true);
     expect(requests('r-all-park')).toHaveLength(0);
     clearRunPreauth('r-all-park');
+  });
+
+  it('#3 a standard grant after a full revoke that was not saved never keeps the old all level', () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    const onDisk = readFileSync(consentFile, 'utf8');
+    writeFileSync(consentFile, 'not json');
+    expect(revokePreauthConsent('u1', 'demo')).toEqual({ persisted: false });
+    writeFileSync(consentFile, onDisk); // the all grant is still on disk
+    expect(readPreauthConsent('u1', 'demo')).toBe('none');
+    recordPreauthConsent('u1', 'demo'); // the user approves a standard card
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    expect(JSON.parse(readFileSync(consentFile, 'utf8')).grants[0].level).toBeUndefined();
+  });
+
+  it('#3 the same after an all-only revoke that was not saved', () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    const onDisk = readFileSync(consentFile, 'utf8');
+    writeFileSync(consentFile, 'not json');
+    expect(revokePreauthConsent('u1', 'demo', { level: 'all' })).toEqual({ persisted: false });
+    writeFileSync(consentFile, onDisk);
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    recordPreauthConsent('u1', 'demo');
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    expect(JSON.parse(readFileSync(consentFile, 'utf8')).grants[0].level).toBeUndefined();
+  });
+
+  it("#4 a plugin-wide removal that was not saved: one user's new grant does not revive another user's old grant", () => {
+    recordPreauthConsent('u2', 'demo', 'all');
+    const onDisk = readFileSync(consentFile, 'utf8');
+    writeFileSync(consentFile, 'not json');
+    clearPluginPreauthConsents('demo');
+    writeFileSync(consentFile, onDisk); // u2's old all grant is still on disk
+    expect(readPreauthConsent('u2', 'demo')).toBe('none');
+    recordPreauthConsent('u1', 'demo');
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    expect(readPreauthConsent('u2', 'demo')).toBe('none');
+    expect(JSON.parse(readFileSync(consentFile, 'utf8')).grants.map((g: any) => g.userId)).toEqual(['u1']);
+  });
+
+  it('#12 all level revoked before the first call and no standard consent: no consent card that would be thrown away', async () => {
+    registerAll('r-all-gone');
+    revokePreauthConsent('u1', 'demo', { level: 'all' });
+    const { card, p } = await asks('r-all-gone', call('demo_click', { risky: true }), ctx());
+    expect(card.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-all-gone');
+    await p;
+    expect(consentCards('r-all-gone')).toHaveLength(0);
+    clearRunPreauth('r-all-gone');
+  });
+
+  it("#6 all level never waives the separate approval for acting on the user's own browser tab", async () => {
+    const browserClick = tool('browser_click', { approval: 'command', confirmRequired: risky }) as any;
+    const browserOwner: ToolProvider = { id: 'plugin:demo-browser', origin: 'plugin', ownerPlugin: 'demo', tools: () => [browserClick] };
+    registerToolProvider(browserOwner);
+    await __browserToolInternals.bindTab({ sessionId: 's1' } as any, 'ws://127.0.0.1:9/devtools/browser/x', 't2');
+    try {
+      recordPreauthConsent('u1', 'demo', 'all');
+      registerAll('r-all-tab');
+      const bind = (n: string) => (n === 'browser_click' ? { source: browserOwner, tool: browserClick } : bindAll(n));
+      const { card, p } = await asks('r-all-tab', call('browser_click', { risky: true }), ctx({ boundTool: bind }));
+      expect(card.reason?.kind).not.toBe('consent');
+      resolveApproval(card.approvalId, { action: 'reject' }, 'r-all-tab');
+      await expect(p).resolves.toMatchObject({ action: 'reject' });
+      // Control: the same tool on no user tab is skipped at the all level.
+      __browserToolInternals.clearBindings();
+      expectPreauthorized(await gateToolCall('r-all-tab', call('browser_click', { risky: true }, 'c2'), ctx({ boundTool: bind })));
+    } finally {
+      __browserToolInternals.clearBindings();
+      clearRunPreauth('r-all-tab');
+    }
   });
 
   it('a sub-agent call in an all-level run with all-level consent still asks', async () => {

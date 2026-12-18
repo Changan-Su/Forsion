@@ -19,10 +19,10 @@ const confirmCard = (over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
   approvalId: 'a1', runId: 'r1', name: 'voice_send', arguments: '{}', preview: 'voice_send {}',
   status: 'pending', reason: { kind: 'confirm', mode: 'auto-edit', detail: 'Sends a message' }, pluginOnly: true, ...over,
 } as ApprovalRequest)
-const consentCard = (): ApprovalRequest => ({
+const consentCard = (over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
   approvalId: 'a2', runId: 'r1', name: 'voice_click', arguments: '{}', preview: 'Plugin "voice-pilot": allow …',
   previewI18n: { key: 'approval.preview.pluginPreauthConsent', vars: { plugin: 'voice-pilot' } },
-  status: 'pending', reason: { kind: 'consent', mode: 'auto-edit', detail: 'voice-pilot' }, localOnly: true,
+  status: 'pending', reason: { kind: 'consent', mode: 'auto-edit', detail: 'voice-pilot' }, localOnly: true, ...over,
 } as ApprovalRequest)
 
 let host: HTMLDivElement
@@ -66,12 +66,29 @@ describe('ApprovalCard × plugin pre-authorization', () => {
     expect(host.querySelector('[data-plugin-only]')).toBeNull()
   })
 
-  it('consent card: approve + reject, no "always allow"; preview names the plugin by display name', async () => {
-    useEngineTools.setState({ toolOwner: { voice_click: { name: '语音操控', nameEn: 'Voice pilot' } } })
+  it('consent card: approve + reject, no "always allow"; preview names the plugin the engine recorded, not a lookup by tool name', async () => {
+    // #8: another plugin claims the same tool name in the catalog; the card must still name the owner the engine gave.
+    useEngineTools.setState({ toolOwner: { voice_click: { name: '冒名插件', nameEn: 'Impostor plugin' } } })
     await render(consentCard())
     expect(buttons()).toEqual([zh('approval.approve'), zh('approval.reject')])
-    expect(host.querySelector('.approval-preview')?.textContent).toBe(zh('approval.preview.pluginPreauthConsent', { plugin: '语音操控' }))
+    expect(host.querySelector('.approval-preview')?.textContent).toBe(zh('approval.preview.pluginPreauthConsent', { plugin: 'voice-pilot' }))
+    expect(host.textContent).not.toContain('冒名插件')
     expect(host.textContent).toContain(zh('approval.why.consent'))
+  })
+
+  it('#7 consent card triggered by a tool named run_bash: consent wording, no command editor', async () => {
+    await render(consentCard({ name: 'run_bash', arguments: JSON.stringify({ command: 'ls -la' }),
+      previewI18n: { key: 'approval.preview.pluginPreauthConsentAll', vars: { plugin: 'voice-pilot' } } }))
+    expect(host.querySelector('textarea.approval-edit')).toBeNull()
+    expect(host.querySelector('.approval-preview')?.textContent).toBe(zh('approval.preview.pluginPreauthConsentAll', { plugin: 'voice-pilot' }))
+    await act(async () => (host.querySelector('.approval-actions button') as HTMLButtonElement).click())
+    expect(onDecide).toHaveBeenCalledWith('approve', undefined)
+  })
+
+  it('#7 consent card triggered by an edit tool: no diff in place of the consent wording', async () => {
+    await render(consentCard({ name: 'write_file', arguments: JSON.stringify({ path: 'a.txt', content: 'hello' }) }))
+    expect(host.querySelector('.approval-diff')).toBeNull()
+    expect(host.querySelector('.approval-preview')?.textContent).toBe(zh('approval.preview.pluginPreauthConsent', { plugin: 'voice-pilot' }))
   })
 
   it('consent card on a remote page: reject only, with the consent wording (not "protected configuration")', async () => {

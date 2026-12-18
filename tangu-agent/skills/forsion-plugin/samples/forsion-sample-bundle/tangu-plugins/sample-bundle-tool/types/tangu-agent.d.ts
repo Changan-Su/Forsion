@@ -249,12 +249,14 @@ export interface PluginRunStart {
    *  payments, passwords). It needs the user's separate all-level consent, asked on its own host card (same timing and
    *  rules as above; it says plainly that such actions will run without asking). Without it the run gets the standard
    *  level (`confirmRequired` still asks); a declined all-level card leaves standard consent in place. Engines before
-   *  this change ignore `'all'` (no pre-authorization at all), so feature-detect with `preauthConsent`. */
+   *  this change ignore `'all'` (no pre-authorization at all). There is no capability flag: `preauthConsent` existing
+   *  does not prove the engine knows levels (older engines had it too); only a `'granted-all'` answer does. */
   preauthorizeOwnTools?: boolean | 'all';
 }
 /** Consent for task pre-authorization. 'granted-all' = the all-level consent (includes the standard one; only a plugin
- *  that started runs with `preauthorizeOwnTools: 'all'` can ever see it). 'unknown' = the record could not be read;
- *  treat it as not granted. */
+ *  that started runs with `preauthorizeOwnTools: 'all'` can ever see it). Code that tests `=== 'granted'` must accept
+ *  `'granted-all'` too, or it reports consent as missing once the user gave the all level. 'unknown' = the record could
+ *  not be read; treat it as not granted. */
 export type PluginPreauthConsent = 'granted' | 'granted-all' | 'none' | 'unknown';
 /** A pending approval in one of this plugin's task runs. */
 export interface PluginRunApproval {
@@ -343,7 +345,9 @@ export interface TanguSdk {
     preauthConsent?(userId: string): Promise<PluginPreauthConsent>;
     /** Withdraw this user's consent. Always safe; running tasks ask per call from their next tool call, and an open
      *  consent card for this plugin is closed as declined. `{ level: 'all' }` withdraws only the all-level consent (the
-     *  standard one stays; running 'all' tasks drop to the standard level). `persisted: false` = the record on disk could
+     *  standard one stays; running 'all' tasks drop to the standard level). An older engine ignores the option and
+     *  withdraws everything (the strict direction: the user is asked again); only call it with `{ level: 'all' }` once
+     *  `preauthConsent` has answered `'granted-all'` on this engine. `persisted: false` = the record on disk could
      *  not be updated (it may come back after an engine restart). Newer engines only. */
     revokePreauthConsent?(userId: string, opts?: { level?: 'all' }): Promise<{ persisted: boolean }>;
   };
