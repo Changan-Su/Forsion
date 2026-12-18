@@ -170,6 +170,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/models', access: 'allow', delegatedAdmin: true, src: 'routes/models.ts', why: 'model list' },
   { method: 'PUT', path: '/agent/models/overrides', access: 'deny-remote', src: 'routes/models.ts', why: 'model overrides config' },
   { method: 'GET', path: '/agent/models/quota', access: 'allow', src: 'routes/models.ts', why: 'provider quota (read-only)' },
+  { method: 'GET', path: '/agent/plugin-addons', access: 'deny-remote', src: 'routes/plugins.ts', why: 'add-on engine half report; the handler also refuses remote callers' },
+  { method: 'PUT', path: '/agent/plugin-addons', access: 'deny-remote', src: 'routes/plugins.ts', why: 'names running add-ons, which loads their engine code; the handler also refuses remote callers' },
   { method: 'GET', path: '/agent/plugins', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
   { method: 'DELETE', path: '/agent/plugins/:id', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
   { method: 'PUT', path: '/agent/plugins/:id/enabled', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },

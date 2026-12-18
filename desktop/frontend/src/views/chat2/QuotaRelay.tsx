@@ -12,6 +12,7 @@ import type { UiMessage } from '../../types'
 import { getModelQuota } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 import { SUB_PROVIDER_LABELS } from '../../components/OnboardingWizard'
+import { modelNameById } from '../../components/ModelPill'
 import { reminderResetAt, useQuotaReminders } from '../../tangu/store/quotaReminders'
 import { turnHasOutput } from './continueTurn'
 import { QUOTA_EXHAUSTED_RE, quotaExhaustedText } from '../../../../../tangu-agent/src/contracts/runErrorKind'
@@ -56,8 +57,14 @@ export function quotaResetFromError(raw: string): string {
 }
 
 function useModelName(): (id?: string) => string {
+  const { t } = useI18n()
   const models = useApp((s) => s.modelsResp?.models)
-  return (id) => (id ? models?.find((m) => m.id === id)?.name || id.split('/').pop() || id : '')
+  // 名字规则走 modelNameById:没名字的云端模型 / 已下架的 `pr-` 哈希都不露 ID;目录外的普通 ID 照旧只留最后一段
+  return (id) => {
+    if (!id) return ''
+    const name = modelNameById(id, models, t)
+    return name === id ? id.split('/').pop() || id : name
+  }
 }
 
 /** 回答者名字后面的实际模型:「Tangu · GPT-6 Luna」。 */

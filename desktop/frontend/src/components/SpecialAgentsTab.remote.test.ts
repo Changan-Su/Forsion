@@ -14,7 +14,8 @@ import type { SpecialAgentsConfig } from '../types'
 
 vi.mock('../i18n', () => ({ registerMessages: () => {}, useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ refreshSpecialEnabled: vi.fn() }) } }))
-vi.mock('../services/accountQuota', () => ({ publishAccountQuota: vi.fn(), subscribeAccountQuota: vi.fn(() => () => {}), accountQuotaEpoch: () => 0, subscribeAccountQuotaScope: vi.fn(() => () => {}) }))
+// ModelSelect 12-18 起带模型锁(useModelTierGate 读额度里的倍率上限 / 限时开放):其余照真的,只把订阅 / 推送换成空的
+vi.mock('../services/accountQuota', async (importOriginal) => ({ ...(await importOriginal<typeof import('../services/accountQuota')>()), publishAccountQuota: vi.fn(), subscribeAccountQuota: vi.fn(() => () => {}), accountQuotaEpoch: () => 0, subscribeAccountQuotaScope: vi.fn(() => () => {}) }))
 vi.mock('../services/backendService', () => ({
   getSpecialConfig: vi.fn(), saveSpecialConfig: vi.fn(), listModels: vi.fn(async () => ({ models: [] })), listAgents: vi.fn(async () => []),
 }))

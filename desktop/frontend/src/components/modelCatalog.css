@@ -61,8 +61,19 @@
 }
 /* ModelSelect:跟随态的灰字前缀、菜单底部的跳转行 */
 .model-select-follow { color: var(--text-muted); }
+/* 当前值是目录里已经没有的 pr- 哈希(模型下架 / 换了 ID):按钮写「已下架的模型」用警告色,菜单顶上一行提示重新选(12-18 方案 A) */
+.is-retired > .grow, .model-select-retired { color: var(--warning); }
 .model-select-btn .model-tag { flex-shrink: 0; }
-.model-select-footer { margin-top: 4px; padding-top: 4px; border-top: var(--border-width) solid var(--border); }
+/* 菜单底部一行(「在模型库管理…」):整个 .composer-menu 是一个滚动区(max-height 320,followAnchor 在空间不够时再压低),
+   footer 排在最后会跟着列表滚出可见区(12-18 资料页窄侧栏向上翻开时看不到它)。贴底 sticky:负的 bottom 抵掉菜单外壳的内边距。
+   背景和菜单同一种表面(半透明 + 模糊,和外壳同色):用不透明卡面色在 genesis-2 这类半透明菜单上会比菜单亮一截,像被悬停;
+   模糊把滚到它下面的行糊掉,不会透字。 */
+.model-select-footer {
+  position: sticky; bottom: calc(-1 * var(--menu-shell-padding)); z-index: 1;
+  margin: 4px 0 calc(-1 * var(--menu-shell-padding)); padding: 4px 0 var(--menu-shell-padding);
+  border-top: var(--border-width) solid var(--border);
+  background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
+}
 .model-select-footer .menu-item { color: var(--text-muted); }
 /* 默认模型页:顶部摘要条、选择器 + 恢复跟随、从属行(图像处理方式 / 音色与语速) */
 .model-defaults-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: -4px 0 12px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }

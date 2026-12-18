@@ -63,6 +63,9 @@
 .t2c-menu-item[data-active] { background: var(--menu-hover, rgba(127, 127, 127, 0.12)); }
 .t2c-menu-cmd { font-size: var(--ui-font-caption, 11px); font-weight: 600; white-space: nowrap; }
 .t2c-menu-desc { font-size: var(--ui-font-caption, 11px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* /model 行的倍率靠右(12-18 模型选择器统一):说明贴着它,不再被 space-between 推到中间 */
+.t2c-menu-badge { flex: none; }
+.t2c-menu-item:has(> .t2c-menu-badge) > .t2c-menu-desc { margin-left: auto; }
 .t2c-menu-sec { padding: 5px 10px 3px; font-size: var(--ui-font-caption, 11px); color: var(--text-faint, var(--text-muted)); }
 /* 引用菜单([[)的分类胶囊:与笔记斜杠菜单同款,选中底色是一块滑块(components/capsuleTabs)。 */
 .t2c-cats { display: flex; gap: 3px; margin: 0 0 6px; padding: 3px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); }

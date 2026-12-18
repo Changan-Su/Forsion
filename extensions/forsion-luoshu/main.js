@@ -22,6 +22,7 @@ let timer,
   waiting = false,
   busy = false,
   serial = 0,
+  feedMount = null,
   more = 36,
   scrollTop = 0,
   notice = '',
@@ -112,10 +113,12 @@ function control(parent, type, value, options, onChange, label, left = false) {
     };
 }
 function avatar(parent, uid) {
-  const label = uid === human ? nameFor(human) : name(uid);
+  portrait(parent, uid === human ? human : keyFor(uid));
+}
+function portrait(parent, key) {
+  const label = nameFor(key);
   const fallback = Array.from(label)[0]?.toUpperCase();
   const n = el(parent, 'span', 'ls-avatar', fallback);
-  const key = uid === human ? human : keyFor(uid);
   const src = key && ctx.tangu?.localPortrait?.(key === human ? null : key.slice(6));
   if (typeof src === 'string' && /^(?:data:image\/|blob:|https:\/\/)/i.test(src)) {
     const img = el(n, 'img');
@@ -249,15 +252,18 @@ async function pageData(args) {
     return next;
   }
 }
-async function load(refresh = false) {
-  const ticket = ++serial;
-  const next = await pageData({ viewer, refresh, ...profileRequest() });
-  if (ticket !== serial) return;
+function adopt(next, refresh) {
   snapshot = panel === 'detail' && !refresh ? whileReading(next) : next;
   notifiedVersion = next.version;
   pendingUnread = undefined;
   waiting = false;
   if (mine()) layout = next.state.layout;
+}
+async function load(refresh = false) {
+  const ticket = ++serial;
+  const next = await pageData({ viewer, refresh, ...profileRequest() });
+  if (ticket !== serial) return;
+  adopt(next, refresh);
   if (panel === 'detail') {
     const { id, reason } = detail;
     detail = { ...(await api('detail', { target: id })), reason, photo: detail.photo };
@@ -3167,6 +3173,7 @@ ctx.registerView({
   icon: 'book-open',
   mount(host) {
     const shell = el(host, 'div', 'ls-shell');
+    const mounted = (feedMount = {});
     root = el(shell, 'section', 'luoshu ls-main');
     shell.onkeydown = (e) => {
       if (
@@ -3206,10 +3213,381 @@ ctx.registerView({
       assisted = null;
       editing = null;
       detail = null;
+      // A closed editor must not keep blocking cards that open the feed later.
+      panel = '';
+      if (feedMount === mounted) feedMount = null;
+    };
+  },
+});
+
+// Chat cards for posts, replies and drafts made with local_feed. A card keeps
+// its own handles and never touches the Space state until the person opens it.
+const cardKinds = ['post', 'reply', 'draft'];
+const postId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+// post, reply and draft answer {id, kind} with kind equal to the action. Any
+// other result (Error:, {ok:true}, a token) throws, so the host keeps the generic record.
+function receipt(call) {
+  const action = call?.args?.action;
+  if (call?.tool !== 'local_feed' || !cardKinds.includes(action)) throw Error('not a card');
+  const r = JSON.parse(call.result);
+  if (!r || typeof r.id !== 'string' || !postId.test(r.id) || r.kind !== action) throw Error('not a card');
+  return r;
+}
+// Post text is untrusted. The card shows a plain text preview, so a link, a
+// note reference, a file path or an image in it never becomes a host action.
+const plainLine = (s) =>
+  s
+    .replace(/!\[[^\]\n]*\]\([^)\n]*\)|!\[\[[^\]\n]*\]\]/g, '')
+    .replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_, a, b) => b || a)
+    .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/<\/?[a-z][^>\n]*>/gi, '')
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)\1/g, '$2')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]+?)\*(?!\w)/g, '$1$2')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\\([\\`*_{}[\]()#+\-.!>~|])/g, '$1');
+function cardText(source) {
+  const text =
+    typeof source === 'string'
+      ? source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').replace(/<!--[\s\S]*?-->/g, '')
+      : '';
+  let title = '',
+    fence = null;
+  const lines = [];
+  for (const line of text.split(/\r?\n/)) {
+    const mark = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (mark) {
+      // A heading-like line inside fenced code is code, not the title.
+      if (!fence) fence = mark[1];
+      else if (mark[1][0] === fence[0] && mark[1].length >= fence.length && !line.slice(mark[0].length).trim())
+        fence = null;
+      continue;
+    }
+    if (fence) {
+      if (line.trim()) lines.push(line.trim());
+      continue;
+    }
+    const heading = !title && line.match(/^ {0,3}# +(.+?)(?:\s+#+)?\s*$/);
+    if (heading) {
+      title = plainLine(heading[1]).trim();
+      continue;
+    }
+    const clean = plainLine(
+      line
+        .replace(/^ {0,3}#{1,6}\s+/, '')
+        .replace(/^\s*(?:>\s?)+/, '')
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, ''),
+    ).trim();
+    if (clean && !/^([-*_])(\s*\1){2,}$/.test(clean)) lines.push(clean);
+  }
+  return { title, body: lines.slice(0, 12).join('\n').slice(0, 800) };
+}
+// Cards in one conversation share one identity lookup instead of one per card.
+let peopleRequest, peopleAt = 0;
+function cardPeople() {
+  if (!peopleRequest || Date.now() - peopleAt > 5000) {
+    peopleAt = Date.now();
+    peopleRequest = api('activity')
+      .then((x) => x.recipients || [])
+      .catch(() => {
+        peopleRequest = null;
+        return [];
+      });
+  }
+  return peopleRequest;
+}
+// One card's own reads. Aborted when the card unmounts, so late answers and
+// cover chunks never land.
+async function cardApi(op, input, signal) {
+  const data = await ctx.tangu.request('luoshu', '/feed', { method: 'POST', body: { op, ...input }, signal });
+  if (data.error) throw Error(data.error);
+  return data;
+}
+async function cardCover(p, path, signal) {
+  const parts = [];
+  let offset = 0,
+    type;
+  while (!signal.aborted) {
+    const r = await cardApi('media', { target: p.id, path, offset }, signal);
+    const bytes = Uint8Array.from(atob(r.data), (x) => x.charCodeAt(0));
+    if (!bytes.length) return null;
+    parts.push(bytes);
+    offset += bytes.length;
+    type = r.type;
+    if (offset >= r.total) return signal.aborted ? null : new Blob(parts, { type });
+  }
+  return null;
+}
+async function waitForFeed() {
+  const ready = () => root && !busy && root.getClientRects().length;
+  for (let i = 0; i < 100 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  return !!ready();
+}
+const writing = () => panel === 'write' && !!root?.isConnected;
+const holdForWriting = () =>
+  ctx.app?.notify?.(
+    tr(
+      '小洛书里有一条正在写的帖子，先发布或关闭它再打开。',
+      'A post is still open in the Luoshu editor. Publish or close it first.',
+    ),
+  );
+let openTicket = 0;
+async function openFromChat(kind, id, thread) {
+  const ticket = ++openTicket;
+  if (writing()) return holdForWriting();
+  if (!(await ctx.app.openSpace('luoshu')) || ticket !== openTicket) return;
+  // A window locked to another Space opens Luoshu in a window of its own. The
+  // target cannot travel there through openSpace, so that window opens the
+  // Space without positioning and this window opens nothing more.
+  const here = ctx.tangu?.activeSpace?.();
+  if (here !== undefined ? here !== 'luoshu' : !root?.isConnected && !sidebar?.isConnected) return;
+  // The chat may sit as a tab in front of the feed inside this Space, or the feed may be closed.
+  if (!root?.getClientRects().length) ctx.openView?.('feed');
+  if (!(await waitForFeed()) || ticket !== openTicket) return;
+  if (writing()) return holdForWriting();
+  // root itself changes when a post opens as a surface page. The mount is the instance.
+  const feed = feedMount;
+  const current = () => ticket === openTicket && feedMount === feed && !!root?.isConnected && !writing();
+  await execute(async () => {
+    const data = await api('detail', { target: id });
+    if (!current()) return;
+    if (kind === 'draft') {
+      // Drafts are reviewed as the person. Read the person's feed first, then
+      // switch identity, feed and route together. A failed read changes nothing.
+      if (!mine() || !snapshot) {
+        const next = await pageData({ viewer: human, refresh: true, ...profileRequest() });
+        if (!current()) return;
+        serial++;
+        viewer = human;
+        adopt(next, true);
+      }
+      return compose(data);
+    }
+    if (!snapshot) {
+      await load();
+      if (!current() || !snapshot) return;
+    }
+    thread = kind === 'reply' ? thread || data.root : '';
+    await openPost({ id: thread || id });
+    if (thread && current()) reveal(id);
+  });
+}
+function postCard(host, call) {
+  const r = receipt(call);
+  const args = call.args;
+  const abort = new AbortController();
+  const { signal } = abort;
+  const blobs = [];
+  let card,
+    disposed = false;
+  // Idempotent. One failing step never keeps the others from running.
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const step of [
+      () => abort.abort(),
+      () => blobs.splice(0).forEach((url) => URL.revokeObjectURL(url)),
+      () => card?.remove(),
+    ]) {
+      try {
+        step();
+      } catch (e) {
+        console.warn('[luoshu] card cleanup', e);
+      }
+    }
+  };
+  let text = cardText(args.source),
+    data = null,
+    writer = '',
+    original = '',
+    gone = false,
+    thread = '',
+    open = null,
+    paint;
+  try {
+    card = el(host, 'article', 'luoshu ls-card');
+    card.dataset.luoshuCard = r.kind;
+    card.dataset.post = r.id;
+    card.dataset.call = call.id;
+    const context = el(card, 'small', 'ls-card-context');
+    const by = row(card, 'ls-card-by');
+    const heading = el(card, 'strong', 'ls-card-title');
+    const body = el(card, 'div', 'ls-card-body');
+    const media = el(card, 'div', 'ls-card-media');
+    media.hidden = true;
+    const foot = row(card, 'ls-meta ls-card-foot');
+    const stats = el(foot, 'span', 'ls-row ls-card-stats');
+    gap(foot);
+    const note = el(foot, 'small', 'ls-card-gone');
+    if (typeof ctx.app?.openSpace === 'function') {
+      open = el(foot, 'button', 'ls-btn ' + (r.kind === 'draft' ? 'ls-primary' : 'ls-soft'));
+      open.type = 'button';
+      open.dataset.action = 'open';
+      open.onclick = () => void openFromChat(r.kind, r.id, thread).catch(() => {});
+    }
+    // Labels only. Switching the interface language repaints in place and
+    // keeps what the reads already found, including a confirmed deletion.
+    paint = () => {
+      heading.textContent = text.title;
+      heading.hidden = !text.title;
+      body.textContent = text.body;
+      body.hidden = !text.body;
+      context.hidden = r.kind === 'post';
+      context.textContent =
+        r.kind === 'reply'
+          ? original
+            ? tr('回复 《' + original + '》', 'Reply to “' + original + '”')
+            : tr('回复', 'Reply')
+          : r.kind === 'draft'
+            ? tr('草稿 · 待你审核', 'Draft · Waiting for your review')
+            : '';
+      by.replaceChildren();
+      if (writer) {
+        const who = el(by, 'span', 'ls-row ls-user');
+        portrait(who, writer);
+        el(who, 'b', '', nameFor(writer));
+      }
+      if (data?.published) el(by, 'small', '', ago(data.published));
+      by.hidden = !by.childElementCount;
+      stats.replaceChildren();
+      if (data && r.kind !== 'draft' && data.kind !== 'draft')
+        for (const [n, key, label] of [
+          [data.comments, 'message-circle', tr('讨论', 'Comments')],
+          [data.likes, 'heart', tr('点赞', 'Likes')],
+        ]) {
+          if (typeof n !== 'number') continue;
+          const s = el(stats, 'span', 'ls-row ls-card-stat');
+          s.title = label;
+          icon(s, key, 14);
+          el(s, 'span', '', String(n));
+        }
+      note.hidden = !gone;
+      note.textContent = gone ? (r.kind === 'draft' ? tr('草稿已处理', 'Draft handled') : tr('已删除', 'Deleted')) : '';
+      if (open)
+        open.textContent =
+          r.kind === 'draft' ? tr('去小洛书审核', 'Review in Luoshu') : tr('在小洛书中查看', 'View in Luoshu');
+      const img = media.querySelector('img');
+      if (img) img.alt = img.dataset.failed ? tr('无法加载图片', 'Image unavailable') : text.title || tr('图片', 'Image');
+      const lead = media.querySelector('.ls-kind span');
+      if (lead && data) lead.textContent = mediaCaption(data, data.files[0]);
+    };
+    paint();
+  } catch (e) {
+    cleanup();
+    throw e;
+  }
+  const fill = async () => {
+    if (typeof ctx.tangu?.request !== 'function') return;
+    let got;
+    try {
+      got = await cardApi('detail', { target: r.id }, signal);
+    } catch (e) {
+      // Only this read answering "missing" means gone. Anything else
+      // (changed, unavailable, damaged, offline) keeps the card as it is.
+      if (signal.aborted || e?.message !== 'missing') return;
+      gone = true;
+      card.dataset.state = 'gone';
+      open?.remove();
+      open = null;
+      paint();
+      return;
+    }
+    if (signal.aborted) return;
+    data = got;
+    if (!(typeof args.source === 'string' && args.source.trim())) {
+      const read = cardText(got.source);
+      if (read.title || read.body) text = read;
+    }
+    card.dataset.state = 'read';
+    paint();
+    const people = await cardPeople();
+    if (signal.aborted) return;
+    writer = people.find((p) => p.uid === got.author)?.key || '';
+    paint();
+    if (got.kind === 'draft' || r.kind === 'draft') return;
+    const files = Array.isArray(got.files) ? got.files : [];
+    const cover = got.cover || files.find((f) => f.type?.startsWith('image/'))?.path;
+    const media = card.querySelector('.ls-card-media');
+    if (cover) {
+      media.hidden = false;
+      const img = el(media, 'img', 'ls-cover');
+      paint();
+      cardCover(got, cover, signal)
+        .then((blob) => {
+          if (!blob || signal.aborted) return;
+          const url = URL.createObjectURL(blob);
+          blobs.push(url);
+          img.src = url;
+        })
+        .catch(() => {
+          if (signal.aborted) return;
+          img.dataset.failed = '1';
+          paint();
+        });
+    } else if (files.length) {
+      media.hidden = false;
+      const lead = row(media, 'ls-kind');
+      icon(lead, mediaLabel(files[0])[0], 18);
+      el(lead, 'span');
+      paint();
+    }
+    if (r.kind === 'reply' && got.root) {
+      thread = got.root;
+      const parent = await cardApi('detail', { target: got.root }, signal).catch(() => null);
+      if (signal.aborted || !parent) return;
+      original = cardText(parent.source).title || (parent.summary || '').split('\n').find(Boolean) || '';
+      paint();
+    }
+  };
+  void fill()
+    .catch(() => {})
+    .finally(() => {
+      if (!signal.aborted) card.dataset.settled = '1';
+    });
+  return { paint, cleanup };
+}
+ctx.registerToolResultRenderer?.({
+  tool: 'local_feed',
+  title: () => tr('帖子', 'Post'),
+  match: (call) => cardKinds.includes(call.args?.action),
+  mount(host, call) {
+    // The receipt is checked synchronously, so a failed call keeps the generic record.
+    const card = postCard(host, call);
+    let unsubscribe;
+    try {
+      unsubscribe = ctx.subscribeLocale?.(() => {
+        try {
+          card.paint();
+        } catch (e) {
+          console.warn('[luoshu] card repaint', e);
+        }
+      });
+    } catch (e) {
+      card.cleanup();
+      throw e;
+    }
+    return () => {
+      try {
+        unsubscribe?.();
+      } catch (e) {
+        console.warn('[luoshu] card cleanup', e);
+      }
+      card.cleanup();
     };
   },
 });
 ctx.addStyle(`
+.luoshu.ls-card{display:grid;gap:6px;height:auto;min-height:0;container-type:normal;user-select:text}
+.luoshu.ls-card .ls-card-context{font-size:var(--ui-font-meta);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.luoshu.ls-card .ls-card-by{gap:7px;font-size:var(--ui-font-meta);color:var(--text-muted)}
+.luoshu.ls-card .ls-card-by b{color:var(--text);font-weight:550}
+.luoshu.ls-card .ls-card-title{font-weight:600;line-height:1.45}
+.luoshu.ls-card .ls-card-body{line-height:1.75;white-space:pre-line;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;line-clamp:6;overflow:hidden}
+.luoshu.ls-card .ls-card-media .ls-cover{max-height:220px;width:auto;max-width:100%}
+.luoshu.ls-card .ls-card-media .ls-kind{gap:6px;color:var(--text-muted);font-size:var(--ui-font-meta)}
+.luoshu.ls-card .ls-card-foot{gap:10px;margin-top:2px;font-size:var(--ui-font-meta);color:var(--text-muted)}
+.luoshu.ls-card .ls-card-stats{gap:12px}
+.luoshu.ls-card .ls-card-stat{gap:4px}
+.luoshu.ls-card [hidden]{display:none}
 .luoshu .ls-prefs{display:grid;gap:12px}
 .luoshu .ls-prefs .ls-line{margin:0;padding:8px 0;border:0}
 .luoshu .ls-policy-head{padding-top:14px;border-top:1px solid var(--border)}

@@ -39,6 +39,7 @@ function pluginView(m: ReturnType<typeof listPluginMetas>[number], st: PluginSta
     ...(st.settling ? { settling: true } : {}),
     ...(st.tools ? { tools: st.tools } : {}),
     ...(st.official ? { official: true } : {}),
+    ...(st.addon ? { addon: st.addon } : {}),
   };
 }
 
@@ -95,6 +96,34 @@ router.post('/agent/reply-segments', authMiddleware, (req: AuthRequest, res) => 
       segments: texts.map((text: string) => cfg.enabled ? splitMessage(text) : [text]),
     });
   } catch (e: any) { res.status(400).json({ detail: e?.message || 'segment failed' }); }
+});
+
+// 插件拓展的引擎那一半(12-18)。只在桌面本机形态可用;远端设备(x-forsion-remote)一律 403 —— 点名就是往引擎里装代码。
+// GET = 回报,同时是能力探测:旧引擎在这条路径上 404;不支持的形态(多账号、TANGU_PLUGINS_DIR、TANGU_PLUGINS=off、Unit 的包名单)
+// 回 200 + supported:false + reason。PUT = 宿主点名,body { addons: [<共享域 plugins/ 下的拓展包目录名>...] },
+// 整份替换、不设过期(宿主不说话时名单停在最后一次的样子,直到再点名或引擎重启);回带同一份回报。
+router.get('/agent/plugin-addons', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (req.headers['x-forsion-remote'] !== undefined) return res.status(403).json({ detail: 'Local Desktop only' }); // 头在就拒(空值也算远端)
+  try {
+    const { addonReport } = await lifecycle();
+    res.set('Cache-Control', 'no-store').json(await addonReport());
+  } catch (e: any) { res.status(400).json({ detail: e?.message || 'report failed' }); }
+});
+
+router.put('/agent/plugin-addons', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (req.headers['x-forsion-remote'] !== undefined) return res.status(403).json({ detail: 'Local Desktop only' }); // 头在就拒(空值也算远端)
+  try {
+    const { setAddonNominationLive } = await lifecycle();
+    const r = await setAddonNominationLive((req.body || {}).addons);
+    if (!('report' in r)) return res.status(400).json({ detail: 'addons must be an array of add-on folder names (at most 256)' });
+    const report = r.report;
+    const rejected = r.ok ? r.rejected.map((entry) => ({ entry, reason: 'invalid-entry' as const })) : [];
+    res.set('Cache-Control', 'no-store').json(report.supported
+      ? { ok: true, ...report, ignored: [...rejected, ...report.ignored] }
+      : { ok: false, ...report });
+  } catch (e: any) { res.status(400).json({ detail: e?.message || 'update failed' }); }
 });
 
 // 运行期重扫 = 与磁盘同步:新装的即时出现并可启用、换了代码的原地热升级、目录没了的注销,都不用重启。

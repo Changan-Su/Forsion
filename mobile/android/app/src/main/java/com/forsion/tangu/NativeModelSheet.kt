@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.launch
@@ -69,6 +70,8 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                     }
                 }
             }
+            // Older web hosts don't send the retired label; the APK's own string covers them.
+            val retired = payload.labels["retired"] ?: stringResource(R.string.model_retired)
             Column(Modifier.fillMaxHeight(.91f).padding(horizontal = 22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (page != "model") TextButton(onClick = { page = "model" }, contentPadding = PaddingValues(end = 12.dp)) { Text("‹ ${payload.labels.getValue("back")}") }
@@ -77,7 +80,7 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                     TextButton(onClick = { onDone(compatible) }) { Text(payload.labels.getValue("done"), fontWeight = FontWeight.SemiBold) }
                 }
                 if (page == "advanced") {
-                    secondary.forEach { f -> FieldLink(f.label, f.labelFor(values[f.id] ?: "")) { page = f.id } }
+                    secondary.forEach { f -> FieldLink(f.label, f.labelFor(values[f.id] ?: "", retired)) { page = f.id } }
                 } else if (field != null) {
                     if (page == "model") {
                         OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
@@ -87,7 +90,7 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             effort?.takeIf { it.groups.any { g -> g.options.isNotEmpty() } }?.let { f ->
                                 TextButton(onClick = { page = f.id }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                                    Text("${f.label}  ·  ${f.labelFor(selectedEffort ?: "")}  ›", color = scheme.onSurfaceVariant, fontSize = 13.sp)
+                                    Text("${f.label}  ·  ${f.labelFor(selectedEffort ?: "", retired)}  ›", color = scheme.onSurfaceVariant, fontSize = 13.sp)
                                 }
                             }
                             Spacer(Modifier.weight(1f))
