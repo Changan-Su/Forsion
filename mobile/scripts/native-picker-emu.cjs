@@ -50,6 +50,28 @@ async function reload(query = '') {
   }
   throw new Error('Preview did not mount')
 }
+// Retired / unnamed hosted routes (`?retired`): the sheet never shows a `pr-` hash, the advanced row reads the retired label.
+const PR_HASH = /pr-[a-f0-9]{32,}/i
+const shownText = () => nodes().flatMap(n => [n.text, n['content-desc']]).filter(Boolean)
+async function retiredSection() {
+  await reload('?retired')
+  await openPicker()
+  check('Retired: model sheet shows no hosted route id', () => {
+    const text = shownText()
+    assert.ok(text.some(s => s.startsWith('未命名模型')), 'unnamed hosted model is listed by name')
+    assert.equal(text.filter(s => PR_HASH.test(s)).length, 0, text.join(' | '))
+  })
+  tap(n => (n.text || '').startsWith('高级'))
+  await pause(400)
+  check('Retired: advanced row reads the retired label for the background slot', () => {
+    const text = shownText()
+    assert.ok(text.includes('已下架的模型'), text.join(' | '))
+    assert.equal(text.filter(s => PR_HASH.test(s)).length, 0, text.join(' | '))
+  })
+  screenshot('07-retired-advanced')
+  adb('shell', 'input', 'keyevent', '4')
+  await pause(500)
+}
 ;(async () => {
   assert.ok(adb('shell', 'pidof', pkg).trim(), 'Launch the preview APK first')
   await reload()
@@ -119,6 +141,7 @@ async function reload(query = '') {
   check('English labels arrive from shared localization', () => assert.ok(nodes().some(n => n.text === 'Done')))
   screenshot('06-model-sheet-english')
   adb('shell', 'input', 'keyevent', '4')
+  await retiredSection()
   await reload()
   fs.writeFileSync(path.join(out, 'acceptance.json'), JSON.stringify({ package: pkg, checks, completedAt: new Date().toISOString() }, null, 2))
   console.log('Artifacts:', out)

@@ -14,6 +14,8 @@ import { setLocaleGlobal, translate } from '../i18n'
 import { resetUpgradeTiersForTest } from '../services/upgradeTier'
 import { saveModelPickerPreferences } from '../modelPickerPreferences'
 import { useApp } from '../stores/appStore'
+import { installNativeSheetPresenter, type NativeSheetPayload } from '@lcl/engine'
+import { installModelPickerPresenter, type ModelPickerRequest } from './modelPickerHost'
 import { ModelPill, type ModelPillGroup } from './ModelPill'
 import { ModelSelect } from './ModelSelect'
 import { GroupChatSetup } from './GroupChatSetup'
@@ -148,6 +150,59 @@ describe('各选择器表面不出现 pr- 哈希', () => {
     await render(createElement('div', null, createElement(ModelChip, { model: RETIRED }), createElement(ModelChip, { model: NO_NAME }), createElement(ModelChip, { model: NAMED })))
     expect(host.textContent).toBe('已下架的模型未命名模型 2GPT 6.2 SOL')
     expect([...host.querySelectorAll('[title]')].map((e) => e.getAttribute('title')).join(' ')).not.toMatch(PR_HASH)
+  })
+})
+
+/** 原生端会显示的字符串:除了回传用的 id / value / searchText(只拿来搜,不上屏),全部收集。 */
+const shownStrings = (x: unknown, key = ''): string[] => {
+  if (typeof x === 'string') return ['id', 'value', 'searchText', 'requestId'].includes(key) ? [] : [x]
+  if (Array.isArray(x)) return x.flatMap((v) => shownStrings(v, key))
+  if (x && typeof x === 'object') return Object.entries(x).flatMap(([k, v]) => typeof v === 'function' ? [] : shownStrings(v, k))
+  return []
+}
+describe('手机原生呈现(半屏选择器 / 合并菜单)不出现 pr- 哈希', () => {
+  // 当前值、辅助模型槽都是目录里已经没有的 pr- 哈希;目录里还有一个没名字的云端模型
+  const pill = (over: Partial<ComponentProps<typeof ModelPill>> = {}) => createElement(ModelPill, {
+    modelId: RETIRED, groups: [{ key: 'f', label: 'GPT', source: 'forsion', options: CATALOG.filter((m) => m.source === 'forsion').map((m) => ({ ...m, description: `${m.provider} · ${m.id}` })) }],
+    onSelect: vi.fn(), onThinkingChange: vi.fn(), thinkingLevel: 'medium', onDefaultModelChange: vi.fn(), defaultModelIds: { backgroundModelId: RETIRED, imageModelId: NO_NAME },
+    modelsResponse: { models: CATALOG, directProviders: [], defaultModelId: NAMED, visionModelId: RETIRED }, icon: null, ...over,
+  } as ComponentProps<typeof ModelPill>)
+
+  it('半屏选择器:每个字段带当前值的显示名;下架的当前值写「已下架的模型」;退场文案随请求给原生端', async () => {
+    const present = vi.fn(async (_r: ModelPickerRequest) => null)
+    const dispose = installModelPickerPresenter(present)
+    try {
+      await render(pill())
+      await click(host.querySelector('.model-pill-btn'))
+      const request = present.mock.calls[0][0]
+      const shown = shownStrings(request)
+      expect(shown.length).toBeGreaterThan(10)
+      for (const text of shown) expect(text).not.toMatch(PR_HASH)
+      expect(request.labels.retired).toBe('已下架的模型')
+      const byId = Object.fromEntries(request.fields.map((f) => [f.id, f]))
+      expect(byId.model).toMatchObject({ value: RETIRED, valueLabel: '已下架的模型' })
+      expect(byId.backgroundModelId).toMatchObject({ value: RETIRED, valueLabel: '已下架的模型' })
+      expect(byId.imageModelId.valueLabel).toMatch(/^未命名模型/)
+      expect(byId.visionModelId.valueLabel).toBe('跟随云端默认')
+      expect(byId.thinking.valueLabel).toBeTruthy()
+    } finally { dispose() }
+  })
+
+  it('合并菜单:各字段那一行的当前值、选项、页脚都不露', async () => {
+    const seen: NativeSheetPayload[] = []
+    const off = installNativeSheetPresenter(async (payload) => { seen.push(payload); return null })
+    try {
+      await render(pill({ hub: { title: 'Hub', back: 'Back', extra: () => [] }, footnote: 'note' }))
+      await click(host.querySelector('.model-pill-btn'))
+      expect(seen.length).toBe(1)
+      const shown = shownStrings(seen[0])
+      expect(shown.length).toBeGreaterThan(10)
+      for (const text of shown) expect(text).not.toMatch(PR_HASH)
+      const rows = seen[0].kind === 'menu' ? seen[0].sections.flatMap((s) => s.items) : []
+      expect(rows.find((r) => r.id === 'field:backgroundModelId')?.detail).toBe('已下架的模型')
+      // 搜索仍按完整 ID 匹配(searchText 不上屏)
+      expect(rows.find((r) => r.id === 'field:model')!.children!.flatMap((s) => s.items).some((i) => i.searchText === NO_NAME)).toBe(true)
+    } finally { off() }
   })
 })
 

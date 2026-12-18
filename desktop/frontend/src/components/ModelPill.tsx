@@ -2,7 +2,7 @@ import { groupPickerModels, useModelPickerPreferences } from '../modelPickerPref
 import { formatModelMultiplier, ModelMetadata } from './ModelMetadata'
 import { ModelNameLabel } from './ModelNameLabel'
 import { canOpenUpgrade, ModelOptionList, useModelLockText } from './ModelOptionList'
-import { modelNamer, pickerDescription } from './modelDisplayName'
+import { modelNameById, modelNamer, pickerDescription } from './modelDisplayName'
 // Tangu 界面半身(views/chat2)只能 require 共享表里已有的宿主模块(check:tanguboundary,只许减):名字规则经药丸转出去
 export { modelNameById, modelSlashRows } from './modelDisplayName'
 export { useModelLockText } from './ModelOptionList'
@@ -552,7 +552,9 @@ export const ModelPill: React.FC<{
   const cloudDefaultFor = (slot: DefaultModelSlot): string | null | undefined => modelsResponse?.[slot]
   const modelName = (id?: string | null): string => {
     if (!id) return ''
-    return displayName(modelsResponse?.models.find((m) => m.id === id) ?? { id, name: id, source: 'forsion' })
+    const known = all.find((m) => m.id === id)
+    // 目录里查不到:`pr-` 哈希写「已下架」/「未知模型」,不把哈希交给起名函数编号、更不原样露出
+    return known ? displayName(known) : modelNameById(id, modelsResponse?.models ?? all, t, displayName)
   }
   const slotLabel = (slot: DefaultModelSlot): string => {
     const selected = defaultModelIds?.[slot]
@@ -635,21 +637,23 @@ export const ModelPill: React.FC<{
         return { value: m.id, label: displayName(m), detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
       }),
     }))
-    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', groups: toGroups(groups) }]
+    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', valueLabel: modelName(modelId), groups: toGroups(groups) }]
     if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
       { value: 'standard', label: t('pill.speedStandard') },
       { value: 'fast', label: t('pill.fastTag'), detail: fastText },
       ...(showUltrafast ? [{ value: 'ultra', label: t('pill.ultrafastTag'), detail: ultrafastText }] : []),
     ] }] })
-    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', groups: [
+    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', valueLabel: modelName(defaultModelIds?.[slot]) || t('pill.followCloudDefault'), groups: [
       { label: '', options: [{ value: '', label: t('pill.followCloudDefault') }] }, ...toGroups(groupCatalog(slotModels(slot))),
     ] })
-    if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', groups: [{ label: '', options: [
+    if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', valueLabel: ctx.selected ? undefined : fmtWindow(ctx.current), groups: [{ label: '', options: [
       { value: 'default', label: t('pill.ctxDefault', { n: fmtWindow(ctx.defaultTokens) }), detail: t('pill.ctxHint', { n: fmtWindow(ctx.defaultTokens) }) },
       ...(ctx.altTokens ? [{ value: 'alt', label: fmtWindow(ctx.altTokens) }] : []),
       ...(ctx.maxTokens ? [{ value: 'max', label: t('pill.ctxMax', { n: fmtWindow(ctx.maxTokens) }) }] : []),
     ] }] })
+    // 当前值的显示名一并给原生端:当前值可能不在选项里(被偏好藏起、已下架、自定义 ID),原生端不再拿原值顶上
+    for (const f of fields) f.valueLabel ||= f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label
     return fields
   }
   /** 把原生答回的改动落到调用方(两种形态同一条路)。 */
@@ -693,7 +697,7 @@ export const ModelPill: React.FC<{
       }
       const last = kids.length - 1
       return {
-        id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? label : f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label,
+        id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? (baseName ? label : f.valueLabel || label) : f.valueLabel,
         children: f.id === 'model' && footnote && last >= 0 ? [...kids.slice(0, last), { ...kids[last], footer: footnote }] : kids,
         ...(f.id === 'model' ? { search: { placeholder: t('pill.nativeSearch'), empty: t('pill.noModels') } } : {}),
       }
@@ -730,7 +734,7 @@ export const ModelPill: React.FC<{
     const fields = pickerFields()
     const palette = readNativeTheme()
     const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote,
-      labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced') },
+      labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced'), retired: t('model.retired') },
       // Older hosts use accent directly for text. Newer sheets also read the surfaces.
       theme: { ...palette, accent: palette.accentInk ?? palette.accent },
     }
