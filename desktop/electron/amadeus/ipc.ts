@@ -51,7 +51,7 @@ import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
 import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
-import { PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots, TEST_TRACE_ENV } from '../pluginAssetProtocol'
+import { appendAssetTrace, PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots } from '../pluginAssetProtocol'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import { writePrivateJson } from '../configWrite'
@@ -962,7 +962,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       if (!e.isDirectory() || e.name.startsWith('.') || replaced.has(e.name)) continue
       const pdir = path.join(globalPluginsDir(), e.name)
       try {
-        const m = JSON.parse(await fs.readFile(path.join(pdir, 'manifest.json'), 'utf8')) as InstalledPluginManifest & {
+        // 原字节留着:资产根要用同一份字节核签名清单(pluginAssetInfo)
+        const manifestRaw = await fs.readFile(path.join(pdir, 'manifest.json'))
+        const m = JSON.parse(manifestRaw.toString('utf8')) as InstalledPluginManifest & {
           id?: string
           main?: string
         }
@@ -1008,10 +1010,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
           }
           // 包内资产根(只给官方签名的包;只验 SIGNATURE 本身,不读分块)
-          if (opts.assets && typeof m.version === 'string') assets = await pluginAssetInfo(id, m.version, pdir).catch(() => null)
-          if (assets) assetRoots.set(id, pdir)
-          if (opts.assets && process.env[TEST_TRACE_ENV]) {
-            await fs.appendFile(process.env[TEST_TRACE_ENV]!, JSON.stringify({ at: Date.now(), kind: 'list', id, mainBytes: Buffer.byteLength(code), assets: !!assets }) + '\n').catch(() => {})
+          if (opts.assets) {
+            assets = await pluginAssetInfo(id, pdir, manifestRaw).catch(() => null)
+            if (assets) assetRoots.set(id, pdir)
+            await appendAssetTrace({ kind: 'list', id, mainBytes: Buffer.byteLength(code), assets: !!assets })
           }
         }
         // README 给设置详情页;blocked 也读(无害,帮用户了解这插件是什么)。CHANGELOG 同款,渲染成「更新日志」段。

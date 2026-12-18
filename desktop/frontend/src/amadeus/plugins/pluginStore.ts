@@ -2304,7 +2304,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     ...(net ? { net } : {}),
     ...(secrets ? { secrets } : {}),
     // 包内资产(2026-12-18):每次调用现查插件表,升级后拿到的是新版本的根;停用后一律 null。
-    assets: { url: (rel) => (ctxAlive() ? pluginAssetUrl(get().plugins.find((p) => p.id === pluginId), rel) : null) },
+    // 只有本机 Electron 桌面有 forsion-plugin: 协议:别的端显式返回 null,不靠「恰好没下发字段」
+    assets: { url: (rel) => (ctxAlive() && isElectronHost() ? pluginAssetUrl(get().plugins.find((p) => p.id === pluginId), rel) : null) },
     ...(translationApi ? { translation: translationApi } : {}),
     ...(registerEngine ? { registerTranslationEngine: registerEngine } : {}),
     registerSlashItem: (item) => set((s) => ({ slashItems: [...s.slashItems, { pluginId, item }] })),

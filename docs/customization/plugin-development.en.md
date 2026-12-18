@@ -626,19 +626,25 @@ Write each vendor adapter from the vendor's official API docs, list the API host
 
 ## Loading package files on demand: `ctx.assets` (2026-12-18+)
 
-`main.js` is read on every launch. Keep multi-MB code chunks, wasm and fonts out of it: ship them in your package and load them when needed:
+`main.js` is read on every launch. Keep multi-MB code chunks, wasm and fonts out of it: ship them under `assets/` in your package and load them when needed. `main.js` is not a module and has no top-level `await`, so load inside an async function and handle failures:
 
 ```js
-const url = ctx.assets?.url('dist/engine.js')
-const engine = url ? await import(url) : null // null: degrade
-const wasm = ctx.assets?.url('dist/core.wasm')
-if (wasm) await WebAssembly.instantiateStreaming(fetch(wasm))
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // older host, unsupported platform, unsigned package: degrade
+  try { return await import(url) } catch { return null } // a URL does not guarantee the load succeeds
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
 ```
 
-- `ctx.assets.url(relativePath)` returns a URL or `null`, and never throws. You get `null` on older hosts (no `ctx.assets`), on mobile and the device page (not supported yet), for packages without an official signature, and for files not listed in `SIGNATURE`.
-- For now only packages whose root `SIGNATURE` verifies against a key pinned in the app (official packages) get URLs. Only files listed in `SIGNATURE` are served, each checked against its sha256 the first time; `SIGNATURE` and `manifest.json` are never served.
+- Pass `ctx.assets.url(relativePath)` the full path inside your package, `assets/` prefix included. It returns a URL from the host's last verified listing, or `null`, and never throws. You get `null` on older hosts (no `ctx.assets`), outside the local desktop app (mobile and the device page are not supported yet), for packages without an official signature, for files not listed in `SIGNATURE` or not under `assets/`, and once the plugin is disabled. Loading can still fail after you get a URL (the package changed on disk, an update just replaced it), so handle that.
+- For now only packages whose root `SIGNATURE` verifies against a key pinned in the app (official packages) get URLs. Only signed files under `assets/` are served, each checked against its sha256 on every request; `manifest.json`, `SIGNATURE` and your entry `main.js` are never served.
 - URLs carry the installed version. After an update old URLs stop resolving; call `url()` again.
-- Workers must be same-origin: `fetch` the script and start it from a `blob:` URL.
+- Workers must be same-origin: `fetch` the script and start it from a `blob:` URL. Inside such a worker, relative `import` / `fetch` no longer resolve against your package; pass it absolute URLs from `ctx.assets.url()`.
+- Assets are not secret: other plugins in the same window can read them too. Never put credentials in your package.
 
 ## Internal APIs: `ctx.internals` (2026-11-16+)
 

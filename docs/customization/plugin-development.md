@@ -615,19 +615,25 @@ const off = ctx.registerTranslationEngine({
 
 ## 按需加载包里的文件：`ctx.assets`（2026-12-18 起）
 
-`main.js` 每次启动都会被读进来。几 MB 的代码分块、wasm、字体别塞进 `main.js`，放在包里，用到时再取：
+`main.js` 每次启动都会被读进来。几 MB 的代码分块、wasm、字体别塞进 `main.js`，放在包的 `assets/` 目录下，用到时再取。`main.js` 不是模块、没有顶层 `await`，要在异步函数里取，并接住失败：
 
 ```js
-const url = ctx.assets?.url('dist/engine.js')
-const engine = url ? await import(url) : null // null 就降级
-const wasm = ctx.assets?.url('dist/core.wasm')
-if (wasm) await WebAssembly.instantiateStreaming(fetch(wasm))
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // 旧宿主 / 不支持的端 / 没签名：降级
+  try { return await import(url) } catch { return null } // 拿到地址不等于一定能加载成功
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
 ```
 
-- `ctx.assets.url(相对路径)` 返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、手机和设备页（暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里。
-- 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出的文件，第一次取时核对 sha256；`SIGNATURE` 和 `manifest.json` 不给。
+- `ctx.assets.url(相对路径)` 传包里的完整相对路径，带 `assets/` 前缀。它按宿主最近一次核验过的清单返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、不是本机桌面 App（手机和设备页暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里或不在 `assets/` 下、插件已停用。拿到地址后加载仍可能失败（比如包在磁盘上被改过、刚更新过），调用方要接住。
+- 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出、且在 `assets/` 下的文件，每次都核对 sha256；`manifest.json`、`SIGNATURE`、入口 `main.js` 都不给。
 - 地址里带当前安装的版本。插件更新后旧地址取不到，重新调用 `url()`。
-- Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。
+- Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。Worker 里的相对 `import` / `fetch` 不会按包地址解析，要用 `ctx.assets.url()` 拿绝对地址传进去。
+- 资产不保密：同一窗口里的其他插件也能读到。凭据不要放进包里。
 
 ## 内部接口 `ctx.internals`（2026-11-16 起）
 
