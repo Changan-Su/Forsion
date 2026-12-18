@@ -63,28 +63,48 @@ export function UpdateActions({ upd, showVersion, busy, newerOffer = true }: { u
  */
 export function NewerOffer({ upd, field }: { upd: UpdaterStatusInfo; field?: boolean }) {
   const { t } = useI18n()
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  // 在点的 / 没成的都记着是哪一版:提示换了版本(或收起又出来)就不显示旧的那次(多窗口、晚回来的结果)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [failedFor, setFailedFor] = useState<string | null>(null)
   const version = newerOfferFor(upd)
-  useEffect(() => { setFailed(false) }, [version])
+  useEffect(() => { setFailedFor(null) }, [version])
   if (!version || !window.tangu?.getNewerUpdate) return null
+  const failed = failedFor === version
   const get = async (): Promise<void> => {
-    if (busy) return
-    setBusy(true)
-    setFailed(false)
+    if (busy === version) return
+    const v = version
+    setBusy(v)
+    setFailedFor(null)
+    let lost = false
     try {
-      if (!(await window.tangu!.getNewerUpdate!(version))?.ok) setFailed(true)
-    } catch { setFailed(true) } finally { setBusy(false) }
+      const r = await window.tangu!.getNewerUpdate!(v)
+      // busy(别的窗口正在换 / 锁着)、stale(那一版已不是最新,卡片随后换成新的)不算失败
+      lost = !r?.ok && r?.state !== 'busy' && r?.state !== 'stale'
+    } catch { lost = true }
+    setBusy((b) => (b === v ? null : b))
+    if (lost) setFailedFor(v)
   }
   const offer = (
     <span className="upd-newer">
       <span className="upd-src" role={failed ? 'alert' : undefined}>{failed ? t('about.update.getLatestFailed') : t('about.update.newerOut', { version })}</span>
-      <button className="btn ghost sm" disabled={busy} onClick={() => void get()}>
-        {busy ? <Loader2 size={12} className="spin" /> : <Download size={12} />} {t('about.update.getLatest')}
+      <button className="btn ghost sm" disabled={busy === version} onClick={() => void get()}>
+        {busy === version ? <Loader2 size={12} className="spin" /> : <Download size={12} />} {t('about.update.getLatest')}
       </button>
     </span>
   )
   return field ? <div className="field">{offer}</div> : offer
+}
+
+/**
+ * 订阅更新状态,再补读一次当前快照:状态是一次性广播,页面晚于广播打开(更新日志页、关于页)就只剩 idle(Codex 评审 P2)。
+ * 先订阅后读快照;快照回来之前已经收到广播,就不用快照(别让旧快照盖掉新事件)。返回退订。
+ */
+export function subscribeUpdaterStatus(set: (st: UpdaterStatusInfo) => void): () => void {
+  let heard = false
+  let live = true
+  const off = window.tangu?.onUpdaterStatus?.((st) => { heard = true; set(st) })
+  void window.tangu?.getUpdaterStatus?.()?.then((st) => { if (live && !heard && st) set(st) }).catch(() => {})
+  return () => { live = false; off?.() }
 }
 
 export const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`

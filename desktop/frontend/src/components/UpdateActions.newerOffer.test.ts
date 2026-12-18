@@ -7,7 +7,7 @@ import { SKIP_KEY, newerOfferFor } from './updateSkip'
 let root: Root, host: HTMLElement
 let UpdateActions: typeof import('./UpdateActions').UpdateActions
 let LocaleProvider: typeof import('../i18n').LocaleProvider
-const getNewer = vi.fn(async (_version: string) => ({ ok: true }))
+const getNewer = vi.fn(async (_version: string): Promise<{ ok: boolean; state?: string }> => ({ ok: true, state: 'ok' }))
 const install = vi.fn(async () => ({ ok: true }))
 /** 2.14.4 已下好、等重启;2.14.5 出了,但不自动换(只提示) */
 const downloaded = { phase: 'downloaded', version: '2.14.4', source: 'website', newerManual: '2.14.5' } as const
@@ -15,7 +15,7 @@ const downloaded = { phase: 'downloaded', version: '2.14.4', source: 'website', 
 beforeEach(async () => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear(); getNewer.mockClear(); install.mockClear()
-  getNewer.mockImplementation(async () => ({ ok: true }))
+  getNewer.mockImplementation(async () => ({ ok: true, state: 'ok' }))
   window.tangu = { getNewerUpdate: getNewer, installUpdate: install } as any
   ;({ UpdateActions } = await import('./UpdateActions'))
   ;({ LocaleProvider } = await import('../i18n'))
@@ -42,11 +42,66 @@ it('offers the newer version beside "Restart & install", which stays the primary
 })
 
 it('says so next to the button when the main process could not switch, and the button can be pressed again', async () => {
-  getNewer.mockImplementation(async () => ({ ok: false }))
+  getNewer.mockImplementation(async () => ({ ok: false, state: 'failed' }))
   await render(downloaded)
   await act(async () => offer()!.click())
   expect(host.querySelector('[role="alert"]')).not.toBeNull()
   expect(offer()!.disabled).toBe(false)
+  // 老主进程只回 ok:false 也算没成
+  getNewer.mockImplementation(async () => ({ ok: false }))
+  await render({ ...downloaded, newerManual: '2.14.6' })
+  expect(host.querySelector('[role="alert"]')).toBeNull() // 提示换了一版:上一版没成的那句不留着
+  await act(async () => offer()!.click())
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
+})
+
+it('another window already switching (busy) or a version that is no longer the latest (stale) is not reported as a failure', async () => {
+  for (const state of ['busy', 'stale']) {
+    getNewer.mockImplementation(async () => ({ ok: false, state }))
+    await render({ ...downloaded, newerManual: state === 'busy' ? '2.14.5' : '2.14.6' })
+    await act(async () => offer()!.click())
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(offer()!.disabled).toBe(false)
+  }
+})
+
+it('a click that comes back after the offer moved on to another version leaves no failure on the new one', async () => {
+  let answer!: (r: { ok: boolean; state?: string }) => void
+  getNewer.mockImplementation(() => new Promise((r) => { answer = r }))
+  await render(downloaded)
+  await act(async () => offer()!.click())
+  expect(offer()!.disabled).toBe(true)
+  await render({ ...downloaded, newerManual: '2.14.6' }) // 另一轮检查换成了 2.14.6
+  expect(offer()!.disabled).toBe(false) // 在点的是 2.14.5,不是这一版
+  await act(async () => answer({ ok: false, state: 'failed' }))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(host.textContent).toContain('2.14.6')
+})
+
+it('subscribeUpdaterStatus: reads the current status once after subscribing, unless an event came first', async () => {
+  const { subscribeUpdaterStatus } = await import('./UpdateActions')
+  let emit!: (st: any) => void
+  let snap!: (st: any) => void
+  window.tangu = {
+    onUpdaterStatus: (cb: (st: any) => void) => { emit = cb; return () => { emit = () => {} } },
+    getUpdaterStatus: () => new Promise((r) => { snap = r }),
+  } as any
+  const seen: any[] = []
+  let off = subscribeUpdaterStatus((st) => seen.push(st))
+  await act(async () => snap(downloaded))
+  expect(seen).toEqual([downloaded]) // 打开前就广播过的提示补上了
+  off()
+  seen.length = 0
+  off = subscribeUpdaterStatus((st) => seen.push(st))
+  emit({ phase: 'downloading', version: '2.14.5' }) // 快照回来之前先到了一条新事件
+  await act(async () => snap(downloaded))
+  expect(seen).toEqual([{ phase: 'downloading', version: '2.14.5' }]) // 旧快照不盖掉它
+  off()
+  seen.length = 0
+  off = subscribeUpdaterStatus((st) => seen.push(st))
+  off() // 退订了才回来的快照不用
+  await act(async () => snap(downloaded))
+  expect(seen).toEqual([])
 })
 
 it('shows nothing extra for a skipped version, when the skip record cannot be read, while preparing, without newerManual, or on an older host', async () => {

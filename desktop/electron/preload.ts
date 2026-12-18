@@ -307,7 +307,7 @@ const api = {
   downloadUpdate: (opts?: { auto?: boolean; version?: string }): Promise<void> => ipcRenderer.invoke('updater:download', opts),
   installUpdate: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:install'),
   /** 已下好、等重启时卡片上提示的更新的一版(状态上的 newerManual):作废手上那份,改下它(能应用内装就直接开始下;mac 手动装 = 卡片变「下载安装包」)。 */
-  getNewerUpdate: (version: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:getNewer', version),
+  getNewerUpdate: (version: string): Promise<{ ok: boolean; state?: string }> => ipcRenderer.invoke('updater:getNewer', version),
   /**
    * Unattended, version-bound install (feature-detect: `typeof window.tangu.installUpdateIfIdle === 'function'`). Installs the
    * downloaded package only if it is exactly `version`, the OS has been idle for `requireOsIdleSeconds`, and nothing is busy

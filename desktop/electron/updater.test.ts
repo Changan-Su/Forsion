@@ -939,9 +939,10 @@ it('downloaded and waiting: a newer release that would come from the website, or
   expect(cn.getUpdaterStatus().newerVersion).toBeUndefined()
   expect(updater.sent).toEqual([expect.objectContaining({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })])
   expect(updater.feeds).toHaveLength(feeds)
-  // 同一版连续核过:不再发,卡片不闪
+  // 同一版连续核过:每轮照样发(内容不变,卡片不闪;晚打开的页面靠它补上),中间不发收回的那一条
   expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
-  expect(updater.sent).toHaveLength(1)
+  expect(updater.sent).toHaveLength(2)
+  expect(updater.sent.every((s) => s.newerManual === '2.13.5')).toBe(true)
   await cn.downloadUpdate({ auto: true, version: '2.13.5' }) // 主窗的后台下不认只提示的那一版
   expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(cn.pinDownloaded('2.13.4')).toBeNull() // 旧包照样能装
@@ -1078,12 +1079,13 @@ it('downloaded and waiting: an unreachable, empty or unusable check keeps the pa
   updater.yml.set('2.13.5', 'offline')
   expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(updater.sent).toEqual([])
-  // GitHub 上那一版的 yml:没有(404)/ 版本对不上 / 没 sha512 / 坏的 = 答了但没有这台能用的安装包:不自动换,只提示(只发一次)
+  // GitHub 上那一版的 yml:没有(404)/ 版本对不上 / 没 sha512 / 坏的 = 答了但没有这台能用的安装包:不自动换,只提示(每轮发同一条,不收回)
   for (const bad of ['fail', ymlFor('2.13.4'), 'version: 2.13.5\nfiles:\n  - url: Forsion-2.13.5-x64.exe\n    size: 300\n', 'version: [2.13.5']) {
     updater.yml.set('2.13.5', bad)
     expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
   }
-  expect(updater.sent).toEqual([expect.objectContaining({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })])
+  expect(updater.sent).toHaveLength(4)
+  expect(updater.sent.every((s) => s.phase === 'downloaded' && s.version === '2.13.4' && s.newerManual === '2.13.5')).toBe(true)
   expect(getUpdaterStatus().newerVersion).toBeUndefined()
   expect(updater.feeds).toHaveLength(feeds)
   // 再一轮 GitHub 没答上:提示收回
@@ -1329,7 +1331,7 @@ it('downloaded and waiting: "Get the latest" drops the package only once checked
   updater.sent.length = 0
   let finish!: () => void
   updater.download.push(() => new Promise<void>((ok) => { finish = () => { updater.events.get('update-downloaded')!({ version: '2.13.5' }); ok() } }))
-  expect(await cn.getNewerUpdate('2.13.5')).toBe(true)
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('ok')
   // 用户点的:官网(大陆首选)也下,一次点击就开始下,不用再点「下载」
   expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloading', version: '2.13.5', source: 'website' })
   expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
@@ -1347,9 +1349,9 @@ it('downloaded and waiting: a click after the latest moved on (or for a version 
   release('2.13.5', { sha512: 'abc==' })
   expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
   const feeds = updater.feeds.length
-  expect(await cn.getNewerUpdate('2.13.6')).toBe(false) // 卡片上提示的不是这一版
+  expect(await cn.getNewerUpdate('2.13.6')).toBe('stale') // 卡片上提示的不是这一版
   release('2.13.6', { sha512: 'abc==' })
-  expect(await cn.getNewerUpdate('2.13.5')).toBe(false)
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('stale')
   expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(updater.feeds).toHaveLength(feeds)
   await vi.waitFor(() => expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.6' }))
@@ -1381,17 +1383,20 @@ it('downloaded and waiting: no offer while the preferences cannot be read or the
   expect(cn.pinDownloaded('2.13.4')).toBeNull()
   expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
   const feeds = updater.feeds.length
-  expect(await cn.getNewerUpdate('2.13.5')).toBe(false)
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('busy')
   expect(await cn.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
   expect(cn.pinStillValid('2.13.4')).toBe(true)
   cn.unpinDownloaded('2.13.4')
-  // 点的那一刻偏好读不出:不动
+  // 点的那一刻偏好读不出:不动,提示收回(读失败 ≠ 能换)
   expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
   updater.configBroken = true
-  expect(await cn.getNewerUpdate('2.13.5')).toBe(false)
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('failed')
   updater.configBroken = false
   expect(updater.feeds).toHaveLength(feeds)
+  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
+  expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
   // 点了之后、钉源核对回来之前改了下载来源:不动(钉只改 electron-updater 的下载来源,手上那份照样能装)
   let open!: () => void
   updater.checkGate = new Promise<void>((r) => { open = r })
@@ -1399,29 +1404,32 @@ it('downloaded and waiting: no offer while the preferences cannot be read or the
   await vi.waitFor(() => expect(updater.feeds.length).toBeGreaterThan(feeds))
   cn.sourcePrefChanged()
   open(); updater.checkGate = null
-  expect(await click).toBe(false)
+  expect(await click).toBe('busy')
   expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
   expect(cn.pinDownloaded('2.13.4')).toBeNull()
 })
 
-it('downloaded and waiting: when the download asked for on the card fails, nothing "downloaded" is left and the latest is offered again', async () => {
+it('downloaded and waiting: when the download asked for on the card fails, nothing "downloaded" is left and the latest is offered for download again', async () => {
   const cn = await downloaded('CN', { sha512: 'abc==' })
   release('2.13.5', { sha512: 'abc==' })
   expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
   updater.sent.length = 0
   updater.download.push(async () => { throw new Error('ECONNRESET') }, async () => { throw new Error('ECONNRESET') })
-  expect(await cn.getNewerUpdate('2.13.5')).toBe(true)
-  await vi.waitFor(() => expect(cn.getUpdaterStatus().phase).toBe('error'))
-  // 和用户点「下载」一样:换一次源(GitHub),还不行就报错
-  expect(updater.sent).toContainEqual(expect.objectContaining({ phase: 'downloading', version: '2.13.5', source: 'github', fallbackFrom: 'website' }))
-  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'error', version: '2.13.5' })
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('ok')
+  // 和用户点「下载」一样先换一次源(GitHub);还不行不停在报错上,退回「有新版」(最新那一版)等用户再点「下载」
+  await vi.waitFor(() => expect(updater.sent).toContainEqual(expect.objectContaining({ phase: 'downloading', version: '2.13.5', source: 'github', fallbackFrom: 'website' })))
+  await vi.waitFor(() => expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'available', version: '2.13.5', manualInstall: false, autoDownload: false }))
+  expect(cn.getUpdaterStatus().percent).toBeUndefined()
+  expect(updater.sent.some((s) => s.phase === 'error' || s.phase === 'downloaded')).toBe(false)
   expect(cn.pinDownloaded('2.13.4')).toBe('not_downloaded')
-  expect(updater.sent.some((s) => s.phase === 'downloaded')).toBe(false)
-  expect(await cn.checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.5', source: 'website' })
+  // 再点「下载」就照常下
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.13.5' }))
+  await cn.downloadUpdate()
+  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.5' })
 })
 
-it('downloaded and waiting on a Developer ID mac in mainland: a newer release the website only has as .dmg is offered, and the click turns the card into the installer download without opening the browser', async () => {
+it('downloaded and waiting on a Developer ID mac in mainland: a newer release the website only has as .dmg is offered, and the click opens that .dmg while the downloaded package stays installable', async () => {
   onMac()
   updater.macSelf = { ok: true, reason: 'developer-id' }
   answers.set('/website/config', macWithZip())
@@ -1435,17 +1443,19 @@ it('downloaded and waiting on a Developer ID mac in mainland: a newer release th
   expect(await m.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
   expect(m.getUpdaterStatus().newerVersion).toBeUndefined()
   expect(m.downloadedUpdate()).toBe('2.13.4') // 旧包照样能装
-  expect(await m.getNewerUpdate('2.13.5')).toBe(true)
-  expect(m.getUpdaterStatus()).toMatchObject({ phase: 'available', version: '2.13.5', manualInstall: true, source: 'website', size: 220 })
-  expect(updater.opened).toEqual([])
+  expect(await m.getNewerUpdate('2.13.5')).toBe('ok')
+  // 交给「下载安装包」那条打开流程(官网的 .dmg),手上那份不作废、照样能重启安装,提示留着
+  expect(updater.opened).toEqual(['https://forsion.net/api/website/download/macos'])
+  expect(m.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
   expect(updater.feeds).toHaveLength(feeds)
-  expect(m.downloadedUpdate()).toBeNull()
+  expect(m.downloadedUpdate()).toBe('2.13.4')
+  expect(m.pinDownloaded('2.13.4')).toBeNull()
 })
 
 it('downloaded and waiting: a click while a check is in flight waits for that check instead of failing', async () => {
   const { checkForUpdates, getNewerUpdate, getUpdaterStatus } = await downloaded()
-  release('2.13.5')
-  updater.yml.set('2.13.5', 'fail') // GitHub 上没有这台能用的安装包:只提示
+  release('2.13.5', { sha512: 'abc==' })
+  updater.yml.set('2.13.5', 'fail') // GitHub 上没有这台能用的安装包:只提示(点了从官网下)
   expect(await checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
   let open!: () => void
   updater.ymlGate = new Promise<void>((r) => { open = r })
@@ -1456,6 +1466,116 @@ it('downloaded and waiting: a click while a check is in flight waits for that ch
   const click = getNewerUpdate('2.13.5')
   open(); updater.ymlGate = null
   await check
-  expect(await click).toBe(true)
+  expect(await click).toBe('ok')
   await vi.waitFor(() => expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.5' }))
+})
+
+it('downloaded and waiting: a click re-checks like the quiet check — a silent website, unreadable preferences or nobody answering means no pin, the package stays and the offer is taken back', async () => {
+  const cn = await downloaded('CN', { sha512: 'abc==' })
+  const offer = async (): Promise<void> => {
+    release('2.13.5', { sha512: 'abc==' })
+    expect(await cn.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
+  }
+  const feeds = updater.feeds.length
+  // 官网 503、GitHub 恰好也是 2.13.5:不知道该先走哪边,不改从 GitHub 下
+  await offer()
+  answers.delete('/website/config'); answers.set('/releases/latest', { tag_name: 'v2.13.5' })
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('failed')
+  expect(cn.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
+  answers.delete('/releases/latest')
+  // 两边都没答上
+  await offer()
+  answers.delete('/website/config')
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('failed')
+  expect(cn.getUpdaterStatus().newerManual).toBeUndefined()
+  expect(updater.feeds).toHaveLength(feeds)
+  expect(cn.downloadedUpdate()).toBe('2.13.4')
+  expect(updater.sent.some((s) => s.phase !== 'downloaded')).toBe(false)
+})
+
+it('downloaded and waiting: before dropping the package the click checks the installer it would download (the GitHub yml as the quiet check reads it, the website record) and tries the next source when it does not hold', async () => {
+  const gb = await downloaded() // 外区:先 GitHub
+  release('2.13.5') // 官网这一版没 sha512:官网也给不了
+  const empty = 'version: 2.13.5\nfiles: []\n' // 版本对得上、却没有安装包(钉得上,真下的时候才会失败)
+  updater.yml.set('2.13.5', empty)
+  expect(await gb.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
+  const feeds = updater.feeds.length
+  expect(await gb.getNewerUpdate('2.13.5')).toBe('failed')
+  expect(updater.feeds).toHaveLength(feeds) // 没验过的不钉
+  expect(gb.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(gb.getUpdaterStatus().newerManual).toBeUndefined()
+  expect(gb.downloadedUpdate()).toBe('2.13.4')
+  // 点的时候 GitHub 没答上:也不当「有」
+  expect(await gb.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  updater.yml.set('2.13.5', 'offline')
+  expect(await gb.getNewerUpdate('2.13.5')).toBe('failed')
+  expect(updater.feeds).toHaveLength(feeds)
+  expect(gb.getUpdaterStatus().newerManual).toBeUndefined()
+  expect(gb.downloadedUpdate()).toBe('2.13.4')
+  // 官网记录里本平台那一项正好是这一版、带 sha512:GitHub 验不过就从官网下
+  updater.yml.set('2.13.5', empty)
+  release('2.13.5', { sha512: 'abc==' })
+  expect(await gb.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  expect(await gb.getNewerUpdate('2.13.5')).toBe('ok')
+  expect(updater.feeds.slice(feeds)).toEqual([expect.objectContaining({ provider: 'custom', installer: expect.objectContaining({ version: '2.13.5', sha512: 'abc==' }) })])
+  expect(gb.getUpdaterStatus()).toMatchObject({ phase: 'downloading', version: '2.13.5', source: 'website' })
+})
+
+it('downloaded and waiting: under the exit lock the offer is hidden and a click does nothing, even one made while a check is out; an unattended install that gives up puts it back once the lock is let go', async () => {
+  const { createShutdownLock, createIdleInstall } = await import('./restartGuard')
+  const m = await downloaded()
+  const lock = createShutdownLock(() => m.exitLockChanged())
+  m.holdDownloadedWhile(() => lock.owner !== null)
+  release('2.13.5', { sha512: 'abc==' })
+  updater.yml.set('2.13.5', 'fail') // GitHub 上没有这台能用的安装包:只提示(点了从官网下)
+  expect(await m.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  // 重启问询框开着:提示收起;关掉放回
+  expect(lock.tryAcquire('restart')).toBe(true)
+  expect(m.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(m.getUpdaterStatus().newerManual).toBeUndefined()
+  lock.release('restart')
+  expect(m.getUpdaterStatus().newerManual).toBe('2.13.5')
+  // 检查在途时问询框开了,这时(另一个窗口)点的:当场不算、不等检查;问询框取消、检查回来以后也不会开始下
+  let open!: () => void
+  updater.ymlGate = new Promise<void>((r) => { open = r })
+  updater.ymlFetches.length = 0
+  const check = m.checkForUpdates()
+  await vi.waitFor(() => expect(updater.ymlFetches).toHaveLength(1))
+  expect(lock.tryAcquire('restart')).toBe(true)
+  const feeds = updater.feeds.length
+  expect(await m.getNewerUpdate('2.13.5')).toBe('busy')
+  lock.release('restart')
+  open(); updater.ymlGate = null
+  await check
+  expect(updater.feeds).toHaveLength(feeds)
+  expect(m.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
+  // 无人值守安装照它真实的顺序:先取退出锁、锁定、看空闲;有人在用就先解锁、后放退出锁 —— 放锁那一刻提示放回
+  const idle = createIdleInstall({
+    lock, supported: () => true, quitting: () => false,
+    pin: (v: string) => m.pinDownloaded(v), unpin: (v: string) => m.unpinDownloaded(v), pinValid: (v: string) => m.pinStillValid(v),
+    osIdleSeconds: () => 0, voiceCall: async () => false, extendBusy: () => false,
+    engine: async () => { throw new Error('unused') }, holdEngine: async () => { throw new Error('unused') },
+    flush: async () => true, resetFlush: () => {}, beginQuit: () => {}, stopEngine: async () => {},
+    install: () => false, quitStarted: async () => false, abortQuit: () => {},
+  } as unknown as Parameters<typeof createIdleInstall>[0])
+  updater.sent.length = 0
+  expect(await idle({ version: '2.13.4', requireOsIdleSeconds: 60 })).toEqual({ ok: false, reason: 'os_active' })
+  expect(updater.sent.map((s) => s.newerManual)).toEqual([undefined, '2.13.5']) // 取锁时收起,放锁时放回
+  expect(m.getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
+  expect(m.pinStillValid('2.13.4')).toBe(false)
+  expect(await m.getNewerUpdate('2.13.5')).toBe('ok')
+})
+
+it('downloaded and waiting: every check that confirms the offer sends it again (a page opened later still gets it), and a second click from another window is "busy", not a failure', async () => {
+  const cn = await downloaded('CN', { sha512: 'abc==' })
+  release('2.13.5', { sha512: 'abc==' })
+  expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  updater.sent.length = 0
+  expect(await cn.checkForUpdates()).toMatchObject({ newerManual: '2.13.5' })
+  expect(updater.sent).toEqual([expect.objectContaining({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })])
+  const first = cn.getNewerUpdate('2.13.5')
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('busy')
+  expect(await first).toBe('ok')
+  expect(await cn.getNewerUpdate('2.13.5')).toBe('busy') // 已经换过去了
 })

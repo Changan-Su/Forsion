@@ -28,9 +28,10 @@ window.tangu = {
   platform: 'win32',
   getWebsiteReleases: async () => [],
   onUpdaterStatus: (cb: (st: UpdaterStatusInfo) => void) => { setTimeout(() => cb(status), 0); return () => {} },
+  getUpdaterStatus: async () => status,
   checkForUpdates: async () => status,
   installUpdate: async () => ({ ok: true }),
-  getNewerUpdate: async () => ({ ok: true }),
+  getNewerUpdate: async () => ({ ok: true, state: 'ok' }),
 } as any
 
 const root = createRoot(document.getElementById('root')!)
