@@ -4099,17 +4099,21 @@ try {
   // mobilelayers(12-18,分层结构图第二步):同一句提示词,client 换成手机 App(没有 HTML 卡),报手机那份完整渲染能力(含 intelligent-ui-layers.v1),
   // 看模型会不会用原生 intelligent_ui 的 layers 块画,而不是说「这台设备画不了」。判据在 lib/visual-layers-judge.mjs 的 judgeMobileLayers
   // (成功的那次调用、文档过 validateUIDocument({layers:true,…})、≥4 栏 + 三框 row + ≥3 栏带 notes、正文没有「画不了」;假绿用例在 test/visualLayersJudge.test.mjs)。
-  // 成品文档写 OUT/mobilelayers.json,可交 desktop/scripts/intelligent-ui-replay.cjs 出图。负对照不做(设计没列)。
+  // 成品写 OUT/mobilelayers-evidence.json(归档会收,replay 的行格式),可交 desktop/scripts/intelligent-ui-replay.cjs 出图。负对照不做(设计没列)。
   await scenario('mobilelayers', 'mobilelayers 手机分层结构图(四种做法各自的层次 → 原生 layers 块)', async () => {
     const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    const { isHtmlCardTool } = await import('../dist/tools/builtin/sketch.js');
     // 出处:desktop/frontend/src/services/uiRendererCapabilities.ts 的 uiRendererCapabilities('mobile')(新能力排最后);
     // client 版本号跟 desktop/package.json(手机经别名复用 desktop/frontend,currentClientId() = `${platform}/${APP_VERSION}`)
     const MOBILE_CAPS = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1', 'intelligent-ui-layers.v1'];
     const mobile = `mobile/${JSON.parse(readFileSync(new URL('../../desktop/package.json', import.meta.url), 'utf8')).version}`;
-    const ev = await run(`live-mobilelayers-${Date.now()}`, '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。', 240_000, {}, mobile, undefined, undefined, undefined, { clientCapabilities: MOBILE_CAPS, ui: { visuals: { value: 'auto' } } });
+    const MOBILE_PROMPT = '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。';
+    const ev = await run(`live-mobilelayers-${Date.now()}`, MOBILE_PROMPT, 240_000, {}, mobile, undefined, undefined, undefined, { clientCapabilities: MOBILE_CAPS, ui: { visuals: { value: 'auto' } } });
     const judged = judgeMobileLayers(ev, validateUIDocument);
-    if (judged.doc) writeFileSync(join(OUT, 'mobilelayers.json'), judged.doc);
-    const htmlTool = (ev.toolCalls || []).includes('intelligent_ui_html');
+    // 写成 intelligent-ui-replay.cjs 认的行格式(直接 node scripts/intelligent-ui-replay.cjs <此文件> --widths=375 出图)
+    if (judged.view) writeFileSync(join(OUT, 'mobilelayers-evidence.json'), JSON.stringify([{ id: 'mobilelayers', q: MOBILE_PROMPT, content: ev.content || '', views: [judged.view] }], null, 1));
+    // 线上事件名是 sketch(引擎发 tool_call 前改名),新旧名都算(Codex 12-18 #4)
+    const htmlTool = (ev.toolCalls || []).some(isHtmlCardTool);
     return { ok: !ev.error && ev.done && judged.pass && !htmlTool, detail: ev.error || `${judged.detail};htmlTool=${htmlTool}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 

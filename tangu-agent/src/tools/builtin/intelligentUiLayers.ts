@@ -18,7 +18,12 @@ arbitrary arrows are still not drawable: answer those with a Markdown list and o
 so. Use a layers block only when seeing the structure helps; otherwise stay with prose.
 - layers: ${e.contract}.
   Use for: ${e.use} Not for: ${e.avoid}
-Keep labels short (a few words) and put the explanation in detail or notes. Stress the one or two
-key layers with tone:"strong", a risky one with tone:"warn"; most layers have no tone. Give the
-recommended column a badge. A figure that only lists options with their points is a comparison block.`
+Pick the layer shape by what it means. Parts that sit side by side on one level (several plugins
+or clients in parallel, peer services) are one row layer {row:[{label},{label},{label}]}. items are
+strips nested inside one box (the changes inside one file); do not repeat them in detail. Keep labels
+short (a few words) and put the explanation in detail; costs and consequences go in the column's
+notes. Stress the one or two key layers with tone:"strong", a risky one with tone:"warn"; most layers
+have no tone. Give the recommended column a badge. A figure that only lists options with their
+points is a comparison block.
+One column, for shape only: {"label":"Shop","layers":[{"row":[{"label":"iOS"},{"label":"Android"},{"label":"Web"}]},{"label":"API gateway","detail":"Auth and routing"},{"label":"Services","tone":"strong","items":["Orders","Billing"]}],"notes":["One gateway for every client"]}`
 }

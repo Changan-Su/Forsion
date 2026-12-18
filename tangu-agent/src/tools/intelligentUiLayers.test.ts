@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { intelligentUiProvider, intelligentUiSection, intelligentUiV2Section } from './builtin/intelligentUi.js'
 import { sketchTurnSignalFor } from './builtin/sketch.js'
 import { intelligentUiLayersSection, uiLayersAnnounced } from './builtin/intelligentUiLayers.js'
+import { layersFigureIssue } from '../contracts/intelligentUiLayers.js'
 
 // 分层结构图(intelligent-ui-layers.v1)的能力门:执行时报了才收;提示与工具描述只在没有 HTML 卡的端变,缺省逐字不变。
 const LAYERS = 'intelligent-ui-layers.v1'
@@ -53,6 +54,12 @@ describe('layers capability gate', () => {
     expect(section).toContain('- layers: caption?:string,columns:')
     expect(section).toContain('Markdown list')
     expect(section).not.toContain('intelligent_ui_html')
+    // 12-18 live 第 1 次:「拓展 1/2/3 并排」被写成框里的 items(还在 detail 里抄一遍)。段里要讲清 row 与 items 各是什么,并带一栏示例
+    expect(section).toContain('side by side on one level')
+    expect(section).toContain('do not repeat them in detail')
+    const example = JSON.parse(section.slice(section.indexOf('{"label":"Shop"')).trim())
+    expect(layersFigureIssue({ columns: [example] })).toBeNull()
+    expect(example.layers.some((L: { row?: unknown[] }) => Array.isArray(L.row))).toBe(true)
   })
 
   it('an explicit request on the phone points layered structures at the layers block; loops and arrows stay Markdown', () => {

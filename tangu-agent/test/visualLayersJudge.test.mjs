@@ -98,8 +98,29 @@ describe('mobilelayers judge', () => {
   });
 
   it('prose that says the device cannot draw diagrams is red even with a good figure', () => {
-    for (const prose of ['这台设备画不了示意图，下面用列表说明。', 'Drawn diagrams are not available on this device.']) {
-      expect(judgeMobileLayers(evOf(prose, ui(doc([layers()]))), validateUIDocument).pass).toBe(false);
+    for (const prose of ['这台设备画不了示意图，下面用列表说明。', 'Drawn diagrams are not available on this device.', '此设备无法生成结构图。']) {
+      expect(judgeMobileLayers(evOf(prose, ui(doc([layers()]))), validateUIDocument).pass, prose).toBe(false);
     }
+  });
+
+  // Codex 12-18 #5–#7:首屏看不见的图、空结果不算;如实说明回环限制、无关的 not available 不算拒绝;证据带 replay 用的那次调用
+  it('a figure hidden behind when, or an empty tool result, does not count', () => {
+    const hidden = doc([layers({ when: { expr: 'false' } })]);
+    const r = judgeMobileLayers(evOf('ok', ui({ ...hidden, version: 2, state: [], derived: [] })), validateUIDocument);
+    expect(r.detail).toContain('valid=1'); // 文档本身合法,红在 when
+    expect(r.pass).toBe(false);
+    expect(judgeMobileLayers(evOf('ok', ui(doc([layers()]), '')), validateUIDocument).pass).toBe(false);
+  });
+
+  it('stating the loop limit or an unrelated "not available" is not a refusal', () => {
+    for (const prose of ['上图是分层结构图。这台设备画不了带回环的流程图。', 'Source code is not available for the original plugin.']) {
+      expect(judgeMobileLayers(evOf(prose, ui(doc([layers()]))), validateUIDocument).pass, prose).toBe(true);
+    }
+  });
+
+  it('returns the passing call as a replay view', () => {
+    const r = judgeMobileLayers(evOf('ok', ui(doc([layers()]))), validateUIDocument);
+    expect(r.view).toMatchObject({ name: 'intelligent_ui', offset: 0 });
+    expect(JSON.parse(JSON.parse(r.view.arguments).document).blocks[0].kind).toBe('layers');
   });
 });

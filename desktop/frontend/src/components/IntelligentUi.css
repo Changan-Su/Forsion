@@ -11,7 +11,7 @@
 .iui-block + .iui-block { margin-top: 20px; }
 .iui-block + .iui-block:has(> h4), .iui-block + .iui-block:has(.iui-list-head h4), .iui-block + .iui-block-controls { margin-top: 28px; }
 .iui-title + .iui-block-controls { margin-top: 18px; }
-.iui-block-text:has(> h4) + .iui-block:not(:has(> h4)):not(:has(.iui-list-head h4)):not(.iui-block-controls) { margin-top: 12px; }
+.iui-block-text:has(> h4) + .iui-block:not(:has(> h4)):not(:has(.iui-list-head h4)):not(:has(.iui-ly-title)):not(.iui-block-controls) { margin-top: 12px; }
 .iui-block-disclosure + .iui-block-disclosure { margin-top: 2px; }
 .iui-block-app-card + .iui-block-app-card { margin-top: 12px; }
 .intelligent-ui button:where(:not(.iui-app-card *, .t2-suggest-chip, .icon-btn)), .intelligent-ui input, .intelligent-ui summary { font: inherit; }

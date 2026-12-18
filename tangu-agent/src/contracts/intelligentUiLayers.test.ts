@@ -83,6 +83,11 @@ describe('layers block', () => {
     expect(out.blocks[0].kind === 'layers' && out.blocks[0].columns).toHaveLength(4)
   })
 
+  // Codex 12-18 #1:桌面也报这个能力,但主页小组件同步(homeWidgetSync)不读 layers;存成小组件前就拒,不留一份发布不了的 widget.json
+  it('cannot be saved as a widget', () => {
+    expect(() => validateUIDocument(doc([block()]), { layers: true, widget: true })).toThrow('blocks[0]: layers figures cannot be saved as widgets')
+  })
+
   it('reports the figure path of an invalid block', () => {
     const bad = block()
     ;(bad.columns[1].layers[0] as { row: unknown[] }).row = [{ label: 'x' }]

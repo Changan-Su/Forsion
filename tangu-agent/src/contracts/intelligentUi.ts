@@ -326,6 +326,8 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         return { id: id(a.id, `${q}.id`), label: str(a.label, `${q}.label`, 200), at: str(a.at, `${q}.at`, 60), ...(a.detail === undefined ? {} : { detail: str(a.detail, `${q}.detail`, 600) }) }
       }), `${p}.items`) }
       case 'layers': {
+        // Home-screen widget sync (desktop homeWidgetSync) does not read layers; refuse here instead of saving a widget it rejects.
+        if (options.widget) fail(p, 'layers figures cannot be saved as widgets. Call intelligent_ui without widget')
         // The same JSON as <fs-layers>: one rule set (layersFigureIssue), checked on the figure's own fields only.
         const figure = { ...(o.title === undefined ? {} : { title: o.title }), ...(o.caption === undefined ? {} : { caption: o.caption }), columns: o.columns }
         const issue = layersFigureIssue(figure)

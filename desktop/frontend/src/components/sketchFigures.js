@@ -379,9 +379,10 @@
     return stack
   }
   class Layers extends Figure {
-    /** 校验与排版是纯函数,单测和 live 台架在 vm 里取出来用(vm 里要先给全局 fsLayersIssue)。没有注入时一律不合法(画占位),不猜。 */
+    /** 校验与排版是纯函数,单测和 live 台架在 vm 里取出来用(vm 里要先给全局 fsLayersIssue)。没有注入、或注入的函数自己抛错
+     *  (比如编译器给它塞了外部引用)时一律不合法(画占位),不猜。 */
     static valid(d) {
-      return typeof fsLayersIssue === 'function' && fsLayersIssue(d) === null
+      try { return typeof fsLayersIssue === 'function' && fsLayersIssue(d) === null } catch { return false }
     }
     /** 栏最小 260、间距 12;放不下就按行均分(4 栏 2×2,5 栏 2+2+1),内容宽 < 532 单栏。 */
     static colsFor(width, count) {
