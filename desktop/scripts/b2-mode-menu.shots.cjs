@@ -142,14 +142,22 @@ async function run(app, win) {
     }
     return w
   }
-  await dragViewTo(481, 486)
-  await openMenu(); await hoverApproval(); await shot('narrow-1-floating-approval')
+  // 没拖到目标宽度 / 面板没按预期出来就报错退出,不存一张标错名字的图
+  const need = (ok, what) => { if (!ok) throw new Error(`截图前提不成立:${what}`) }
+  const w1 = await dragViewTo(481, 486)
+  need(w1 != null && w1 >= 481 && w1 <= 486, `输入卡内容宽 ${w1} 不在 481–486`)
+  await openMenu(); await hoverApproval()
+  need(await win.locator('.cm-sub[data-pane="approval"]:not(.cm-sub--inline)').count() === 1, '浮出的审批面板没出来')
+  await shot('narrow-1-floating-approval')
   await closeMenu()
-  await dragViewTo(340, 380)
+  const w2 = await dragViewTo(340, 380)
+  need(w2 != null && w2 >= 340 && w2 <= 380, `输入卡内容宽 ${w2} 不在 340–380`)
+  need(await win.locator('.t2-chat-view .t2c-row[data-compact]').count() > 0, '没进 compact')
   await shot('narrow-2-pill-two-icons')
   await openMenu()
   await win.locator('.composer-menu--mode [data-approval-row]').click()
   await win.waitForSelector('.cm-sub--inline[data-pane="approval"]', { state: 'visible', timeout: 3_000 }).catch(() => {})
+  need(await win.locator('.cm-sub--inline[data-pane="approval"]').count() === 1, '内联审批面板没出来')
   await shot('narrow-3-compact-inline-approval')
   return shots
 }

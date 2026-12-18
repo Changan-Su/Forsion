@@ -259,7 +259,8 @@
 /* 「审批 ›」行容器同 .mode-normal-row:不许定位,包含块仍是 .composer-menu--mode */
 .composer-menu--mode .mode-approval-row[data-inline] { display: flex; flex-wrap: wrap; }
 .composer-menu--mode .mode-approval-row[data-inline] > .cm-sub--inline { flex-basis: 100%; }
-.composer-menu--mode [data-approval-row] { gap: 6px; }
+/* 图标与文字的间距同其它行(.menu-item 缺省 8px),文字列对齐;只把右端档名和 › 收紧 */
+.composer-menu--mode [data-approval-row] > .menu-meta + svg { margin-left: -4px; }
 .composer-menu--mode [data-approval-row] > .menu-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-menu--mode [data-approval-row][aria-expanded='true'] { background: var(--menu-hover); color: var(--text); }
 /* 二级审批档:名字下面一行说明,放不下折行、不截断;完全放行整档红字,说明仍是弱字 */

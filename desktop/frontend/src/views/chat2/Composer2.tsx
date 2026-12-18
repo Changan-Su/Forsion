@@ -1982,8 +1982,9 @@ export const Composer2: React.FC<{
   /** 「模式」那一页(不含审批):任务(+ 切 Agent)、开关两行与团队 */
   const modeSections = (): SheetMenuSection[] => {
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
+    // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
     return [
-      { items: normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : [] },
+      ...(normal ? [{ items: [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] }] : []),
       ...(toggleItems.length || groupItem ? [{ items: [...toggleItems, ...(groupItem ? [groupItem] : [])] }] : []),
     ]
   }
@@ -2426,7 +2427,7 @@ export const Composer2: React.FC<{
                     {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 任务 / 开关两行与团队 / 审批 › */}
                     {onNormalWork && (toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
                     {toggleItems.map((it) => (
-                      <button key={it.id} className="menu-item mode-switch-row" role="menuitemcheckbox" aria-checked={!!it.checked}
+                      <button key={it.id} className="menu-item mode-switch-row" role="switch" aria-checked={!!it.checked}
                         disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
                         {it.icon}
                         <span className="grow">{it.label}</span>
@@ -2491,10 +2492,14 @@ export const Composer2: React.FC<{
                 hub={hubOn ? {
                   title: t(modeMerged ? 'input.hubSheetTitle' : 'input.selectModel'), back: t('common.back'),
                   // 原生半屏第一层:模型、模式、审批三项并排(B2:旁边展开的二级在原生里会变成第三层,所以审批单独一项)
-                  extra: () => modeMerged ? [
-                    { id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, children: modeSections() },
-                    ...(approvalSheetItem ? [approvalSheetItem] : []),
-                  ] : [],
+                  extra: () => {
+                    if (!modeMerged) return []
+                    const sections = modeSections()
+                    return [
+                      ...(sections.length ? [{ id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, children: sections }] : []),
+                      ...(approvalSheetItem ? [approvalSheetItem] : []),
+                    ]
+                  },
                   onUnavailable: () => setHubFailed(true),
                 } : undefined}
                 open={openMenu === 'model'}

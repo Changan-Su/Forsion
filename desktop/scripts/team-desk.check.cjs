@@ -4,7 +4,7 @@
  * a direct (solo) chat without stored modes shows the agent's defaults the engine actually uses (5j/5k; team thinking stays unmapped, 5l),
  * optional Historian attachment and light/dark screenshots.
  * 6a/6d–7: mode menu (B2) — pill reads 「任务」 with an approval mini icon, agents folded into the 「任务 ›」 sub-panel (not listed flat),
- * approval levels in the 「审批 ›」 sub-panel (hover / → open it, ← returns), switch rows keep the menu open, 「任务」 leaves the approval level alone,
+ * approval levels in the 「审批 ›」 sub-panel (hover / → open it, ↑↓ move, ← returns; the two sub-panels are exclusive, 6m–6o), switch rows keep the menu open, 「任务」 leaves the approval level alone,
  * team-mode naming (no legacy 群聊 / voting copy), sub-panel placement in a narrow full-height Chat View; wide / dark / narrow shots.
  * Run after npm run build: npm run check:teamdesk (isolated Electron user data).
  */
@@ -449,6 +449,40 @@ async function run(app, win, stub) {
   const backToRow = await win.evaluate(`document.activeElement?.hasAttribute('data-approval-row') || false`)
   const paneAfterLeft = await win.locator('.cm-sub[data-pane="approval"]').count()
   check('6i 键盘 → 进审批二级(焦点在当前档 readonly),← 回到「审批」行且面板收起', inPane === 'readonly' && backToRow && paneAfterLeft === 0, JSON.stringify({ inPane, backToRow, paneAfterLeft }))
+  // 6m 宽菜单里浮出的面板也能上下走:→ 进、↓ 到下一档、↑↑ 回第一档不绕到底、← 回;只挪焦点不改档
+  const activeOpt = () => win.evaluate(`document.activeElement?.closest('.cm-sub[data-pane="approval"]') ? document.activeElement.dataset.approvalOpt || (document.activeElement.hasAttribute('data-approval-rules') ? 'rules' : '?') : null`)
+  const kbWrites = stub.seen.configs.length
+  await win.locator('.composer-menu--mode [data-approval-row]').focus()
+  await win.keyboard.press('ArrowRight'); await sleep(150)
+  const kb0 = await activeOpt()
+  await win.keyboard.press('ArrowDown'); await sleep(80)
+  const kb1 = await activeOpt()
+  await win.keyboard.press('ArrowUp'); await win.keyboard.press('ArrowUp'); await sleep(80)
+  const kb2 = await activeOpt()
+  await win.keyboard.press('ArrowLeft'); await sleep(150)
+  const kbBack = await win.evaluate(`document.activeElement?.hasAttribute('data-approval-row') || false`)
+  check('6m 浮出的审批面板:→ 进(readonly)、↓ 到 auto-edit、↑↑ 停在第一档、← 回「审批」行;方向键不写档',
+    kb0 === 'readonly' && kb1 === 'auto-edit' && kb2 === 'readonly' && kbBack && stub.seen.configs.length === kbWrites, JSON.stringify({ kb0, kb1, kb2, kbBack }))
+  // 6n 焦点在面板里时指针移到别的行:面板收起,焦点交回「审批」行(不落到 body),也不被聚焦再打开
+  await win.keyboard.press('ArrowRight'); await sleep(150)
+  const focusIn = await activeOpt()
+  await win.locator('.composer-menu--mode [data-menu-item="plan-mode"]').hover()
+  await sleep(250)
+  const afterLeave = await win.evaluate(`({ row: document.activeElement?.hasAttribute('data-approval-row') || false, body: document.activeElement === document.body, panes: document.querySelectorAll('.composer-menu--mode .cm-sub').length })`)
+  check('6n 焦点在审批面板里、指针移到「计划模式」:面板收起,焦点回「审批」行不落 body', !!focusIn && afterLeave.row && !afterLeave.body && afterLeave.panes === 0, JSON.stringify({ focusIn, afterLeave }))
+  // 6o 两块二级互斥:指针从「任务」一口气扫到「审批」(中间不等),再扫回来 —— 任何时候只挂一块 .cm-sub
+  const center = async (sel) => { const b = await win.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 } }
+  const panes = () => win.evaluate(`Array.from(document.querySelectorAll('.composer-menu--mode .cm-sub')).map((e) => e.dataset.pane)`)
+  const pTask = await center('.composer-menu--mode [data-normal-work]')
+  const pAppr = await center('.composer-menu--mode [data-approval-row]')
+  await win.mouse.move(pTask.x, pTask.y)
+  await win.mouse.move(pAppr.x, pAppr.y)
+  await sleep(300)
+  const sweepDown = await panes()
+  await win.mouse.move(pTask.x, pTask.y)
+  await sleep(300)
+  const sweepUp = await panes()
+  check('6o 从「任务」快速扫到「审批」只剩审批面板,扫回去只剩 Agent 面板(两块不同时挂)', sweepDown.join('|') === 'approval' && sweepUp.join('|') === 'agents', JSON.stringify({ sweepDown, sweepUp }))
   // 6j 开关行:拨「计划模式」菜单不关、开关状态跟着变、只写 planMode;再拨回去
   const planBeforeToggle = stub.seen.configs.length
   const planRow = win.locator('.composer-menu--mode [data-menu-item="plan-mode"]')
@@ -574,7 +608,7 @@ async function run(app, win, stub) {
   const at = await win.evaluate(`({ view: Math.round(document.querySelector('.t2-chat-view').getBoundingClientRect().width), card: Math.round(document.querySelector('.t2-chat-view .t2c-card').getBoundingClientRect().width), compact: !!document.querySelector('.t2-chat-view .t2c-row[data-compact]') })`)
   await openAgentPane().catch(() => {})
   const narrow = await paneGeo('agents')
-  check('7 最窄的非 compact 输入卡(内容宽刚过 480):二级 Agent 面板按 nestedPanelPlacement 落位,留在输入卡内且不压一级菜单', !!sash && !narrow?.compact && floatsClear(narrow), JSON.stringify({ sash, at, ...narrow }))
+  check('7 最窄的非 compact 输入卡(内容宽刚过 480):二级 Agent 面板按 nestedPanelPlacement 落位,留在输入卡内且不压一级菜单', sash != null && sash >= 481 && sash <= 486 && !narrow?.compact && floatsClear(narrow), JSON.stringify({ sash, at, ...narrow }))
   shots.menuNarrow = path.join(os.tmpdir(), `forsion-teamdesk-modemenu-narrow-${process.pid}.png`)
   await win.screenshot({ path: shots.menuNarrow })
   // 7b 同一宽度下的二级审批面板:同一套落位(左 / 叠放)
@@ -582,19 +616,19 @@ async function run(app, win, stub) {
   await win.waitForSelector('.cm-sub[data-pane="approval"]', { state: 'visible', timeout: 5_000 }).catch(() => {})
   await settleAgentPane(win)
   const narrowA = await paneGeo('approval')
-  check('7b 同宽度下二级审批面板同一套落位,留在输入卡内且不压一级菜单', !narrowA?.compact && floatsClear(narrowA), JSON.stringify(narrowA))
+  check('7b 同宽度下二级审批面板同一套落位,留在输入卡内且不压一级菜单', sash != null && sash >= 481 && sash <= 486 && !narrowA?.compact && floatsClear(narrowA), JSON.stringify(narrowA))
   shots.approvalNarrow = path.join(os.tmpdir(), `forsion-teamdesk-approval-narrow-${process.pid}.png`)
   await win.screenshot({ path: shots.approvalNarrow })
   await win.locator('.mode-pill-btn').click()
   await win.waitForSelector('.composer-menu--mode', { state: 'detached' }).catch(() => {})
   // 7a 更窄(compact):药丸收成两颗图标(模式图标 + 审批小图标),字先收
-  await dragViewTo(340, 380)
+  const sashC = await dragViewTo(340, 380)
   const narrowPill = await win.evaluate(`(() => {
     const b = document.querySelector('.mode-pill-btn')
     const vis = (e) => !!e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none'
     return { label: vis(b.querySelector('.t2c-pill-label')), mini: vis(b.querySelector('[data-approval-mini]')), icon: vis(b.querySelector(':scope > svg')), w: Math.round(b.getBoundingClientRect().width), compact: !!b.closest('.t2c-row[data-compact]') }
   })()`)
-  check('7a 窄 View(compact):模式药丸只剩模式图标和审批小图标两颗,字收掉', narrowPill.compact && !narrowPill.label && narrowPill.mini && narrowPill.icon, JSON.stringify(narrowPill))
+  check('7a 窄 View(compact):模式药丸只剩模式图标和审批小图标两颗,字收掉', sashC != null && sashC >= 340 && sashC <= 380 && narrowPill.compact && !narrowPill.label && narrowPill.mini && narrowPill.icon, JSON.stringify({ sashC, ...narrowPill }))
   shots.pillNarrow = path.join(os.tmpdir(), `forsion-teamdesk-pill-narrow-${process.pid}.png`)
   await win.screenshot({ path: shots.pillNarrow })
   // 7c compact 下「审批」点开 = 面板内联在菜单里,顶上「返回」,Esc 回到「审批」行
@@ -609,7 +643,7 @@ async function run(app, win, stub) {
   await win.keyboard.press('Escape')
   await sleep(200)
   const escBack = await win.evaluate(`({ row: document.activeElement?.hasAttribute('data-approval-row') || false, pane: document.querySelectorAll('.cm-sub[data-pane="approval"]').length, menu: document.querySelectorAll('.composer-menu--mode').length })`)
-  check('7c compact:点「审批」面板内联在菜单里;Esc 回到「审批」行、菜单还在', inlineInMenu && escBack.row && escBack.pane === 0 && escBack.menu === 1, JSON.stringify({ inl, escBack }))
+  check('7c compact:点「审批」面板内联在菜单里;Esc 回到「审批」行、菜单还在', sashC != null && sashC >= 340 && sashC <= 380 && inlineInMenu && escBack.row && escBack.pane === 0 && escBack.menu === 1, JSON.stringify({ inl, escBack }))
   return shots
 }
 

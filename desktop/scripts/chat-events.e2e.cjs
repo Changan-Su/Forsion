@@ -1110,13 +1110,15 @@ async function main() {
       await win.waitForTimeout(300)
     }
     await openApprovalPane()
+    // 先钉面板确实开了:没开时 beforePick 也是 0,「没选自定义就没有编辑规则」会白过
+    const paneOpened = await win.locator('.cm-sub[data-pane="approval"] [data-approval-opt]').count().catch(() => 0)
     const beforePick = await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').count().catch(() => 0)
     await win.locator('.cm-sub[data-pane="approval"] [data-approval-opt="custom"]').first().click().catch(() => {})
     await win.waitForTimeout(700)
     await openApprovalPane()
     const afterPick = await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').count().catch(() => 0)
     check('E1 「编辑规则…」只在选了自定义档之后出现(没选时开它没意义)',
-      beforePick === 0 && afterPick === 1, `before=${beforePick} after=${afterPick}`)
+      paneOpened === 4 && beforePick === 0 && afterPick === 1, `paneOpened=${paneOpened} before=${beforePick} after=${afterPick}`)
 
     await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').first().click().catch(() => {})
     await win.waitForTimeout(900)
