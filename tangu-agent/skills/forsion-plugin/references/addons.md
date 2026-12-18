@@ -565,8 +565,9 @@ read and edit with the file tools.
 An add-on can also bring Tangu a **tool** (an engine plugin in `tangu-plugins/<id>/`) or a **skill**
 (`skills/<name>/SKILL.md`). Sort the request:
 
-- **Tangu should be able to do something new with the plugin** ("让你能查这个插件今天到期几张卡", "let Tangu add a deck"):
-  write a tool.
+- **Tangu should be able to do something new with the plugin** ("让你能看我日历插件里明天的安排", "let Tangu log a
+  habit for me"): write a tool. That is the request even when it is phrased as a question about today's data: build the
+  add-on, don't just try to answer once.
 - **Tangu should know how to use the plugin** (which command does what, what its data means, when to suggest it): write
   a skill.
 - **The base's own Tangu tools should behave differently**: an add-on can't do that, in any version. It never changes,
@@ -577,9 +578,9 @@ you plan: in `plugin_sandbox` the status of an add-on that brings tools or skill
 when the sandbox instead blocks it with "add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet",
 this Forsion doesn't have it on (or predates it). Then tell the user so in plain words: this Forsion can't put an
 add-on's tools or skills into Tangu yet. Offer the add-on without them (its UI half and commands still work) and write
-nothing for the engine until they choose. No `plugin_sandbox` here (you can't check): write it, and tell the user that it
-needs add-on tools and skills turned on in their Forsion, which is off by default; while it is off, Forsion refuses the
-whole add-on, so offer the version without them too.
+nothing for the engine until they choose. No `plugin_sandbox` here (you can't check): **not being able to check is no reason to stop**. Write it, and tell the
+user that it needs add-on tools and skills turned on in their Forsion, which is off by default; while it is off,
+Forsion refuses the whole add-on, so offer the version without them too.
 
 **Rules** (the host refuses the package otherwise, with the reason in the status):
 
@@ -588,7 +589,7 @@ whole add-on, so offer the version without them too.
 - Only `tangu-plugins/` and `skills/`. Never `agents/`.
 - Names: a tool, engine plugin id or skill that has the same name as one Tangu already has (built in, another plugin,
   the user's own, an add-on installed earlier) is **not installed**: the add-on's one gives way, there is no override.
-  Start every name with the add-on id (`flashcards_due_count`, skill `flashcards-due-guide`).
+  Start every name with the add-on id (add-on `calendar-plus`: tool `calendar_plus_tomorrow`, skill `calendar-plus-guide`).
 - Engine plugin layout: `tangu-plugins/<id>/tangu-plugin.json` (`{ "id", "name", "version", "apiVersion": 1, "entry": "index.js" }`),
   `package.json` with `{"type":"module"}`, and plain ESM `index.js` (no build step, no `node_modules`), same contract as
   a bundle's engine plugin (`samples/forsion-sample-plugin`):
@@ -597,10 +598,10 @@ whole add-on, so offer the version without them too.
 export default {
   activate(ctx) {
     ctx.registerPlugin({
-      id: 'flashcards-due', name: 'Flashcards due', description: 'How many flashcards are due today.', defaultEnabled: true,
-      toolProvider: { id: 'plugin:flashcards-due', tools: () => [{
-        name: 'flashcards_due_count',
-        definition: { type: 'function', function: { name: 'flashcards_due_count', description: 'Count the flashcards due today.', parameters: { type: 'object', properties: {} } } },
+      id: 'calendar-plus-tools', name: 'Calendar plus tools', description: 'Tomorrow\'s events for Tangu.', defaultEnabled: true,
+      toolProvider: { id: 'plugin:calendar-plus-tools', tools: () => [{
+        name: 'calendar_plus_tomorrow',
+        definition: { type: 'function', function: { name: 'calendar_plus_tomorrow', description: 'List tomorrow\'s events.', parameters: { type: 'object', properties: {} } } },
         execute: async () => { /* read ctx.paths.bundleDataDir, see "Data" */ },
       }] },
     })
@@ -610,6 +611,7 @@ export default {
 ```
 
 - **Data.** The tool runs in the engine: it has no `ctx.base` and must not read the base's files or saved data itself.
+  That is not a blocker, it is the design:
   `ctx.paths.bundleDataDir` is the add-on's own data folder, the same folder as its UI half's `ctx.storage`: let the UI
   half read what the base keeps (vault files with `ctx.base.files` + `ctx.app.readFile`; saved data only where it is
   allowed, see below) and write a small summary there with `ctx.storage`, and let the tool read that summary. When the
