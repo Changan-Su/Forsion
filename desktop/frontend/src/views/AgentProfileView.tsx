@@ -1104,7 +1104,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         ))}
         {data.more && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,undefined,data.entries[data.entries.length-1]?.id)}>{t('super.more')}</button>}
         </details>
-        <details className="super-study" data-records="ledger">
+        <details className="super-study" data-records="ledger" onToggle={(e) => { if (e.currentTarget.open) void save() }}>
           <summary>{t('super.ledger')}</summary>
           {data.ledger?.map(c=><article key={c.id} className="super-entry">
             <small>{formatDateTime(c.at)} · {c.model} · {t(`super.lane.${c.lane}`)}</small>
@@ -1116,7 +1116,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             {c.pending && c.expiresAt && <small>{t('super.expires',{at:formatDateTime(c.expiresAt)})}</small>}
           </article>)}
         </details>
-        <details className="super-study" data-records="growth">
+        <details className="super-study" data-records="growth" onToggle={(e) => { if (e.currentTarget.open) void save() }}>
           <summary>{t('super.growth')}</summary>
           {toggle('freezeGrowth')}
           {data.growth?.map(change=><article key={change.at} className="super-entry">

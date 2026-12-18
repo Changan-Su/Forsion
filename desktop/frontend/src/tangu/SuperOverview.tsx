@@ -205,18 +205,22 @@ function LimitForm({
   )
 }
 
-/** Lane shares used by every member (12-18: moved here from each agent's page). Work gets the rest. */
-function ShareForm({ life, social, busy, change }: { life: number; social: number; busy: boolean; change: (edits: SuperCenterEdit[]) => void }) {
+/** Lane shares used by every member (12-18: moved here from each agent's page). Work gets the rest. One engine write for both. */
+function ShareForm({ life, social, busy, change }: { life: number; social: number; busy: boolean; change: Change }) {
   const { t } = useI18n()
-  const [draft, setDraft] = useState({ life: String(life), social: String(social) })
+  const saved = { life: String(life), social: String(social) }
+  const [draft, setDraft] = useState(saved)
+  const [base, setBase] = useState(saved)
+  // 轮询读回别处改过的值:没改动时跟上,正在改的不覆盖
+  if (base.life !== saved.life || base.social !== saved.social) {
+    setBase(saved)
+    if (draft.life === base.life && draft.social === base.social) setDraft(saved)
+  }
   const next = { life: Number(draft.life), social: Number(draft.social) }
-  const valid = [next.life, next.social].every((n) => Number.isInteger(n) && n >= 0 && n <= 100) && next.life + next.social <= 100
-  const edits: SuperCenterEdit[] = [
-    ...(next.life !== life ? [{ key: 'life' as const, value: next.life, delta: next.life - life }] : []),
-    ...(next.social !== social ? [{ key: 'socialShare' as const, value: next.social, delta: next.social - social }] : []),
-  ].sort((a, b) => a.delta - b.delta).map(({ key, value }) => ({ key, value })) // shrink first: the engine checks the sum after each edit
+  const valid = [next.life, next.social].every((n) => draft.life !== '' && draft.social !== '' && Number.isInteger(n) && n >= 0 && n <= 100) && next.life + next.social <= 100
+  const dirty = next.life !== life || next.social !== social
   return (
-    <form className="sa-shares" data-shares onSubmit={(e) => { e.preventDefault(); if (valid && edits.length) change(edits) }}>
+    <form className="sa-shares" data-shares onSubmit={(e) => { e.preventDefault(); if (valid && dirty) change({ key: 'shares', life: next.life, socialShare: next.social }) }}>
       {(['life', 'social'] as const).map((k) => (
         <label key={k} className="sa-flex sa-form">
           {t(k === 'life' ? 'super.life' : 'super.socialShare')}
@@ -226,7 +230,7 @@ function ShareForm({ life, social, busy, change }: { life: number; social: numbe
       ))}
       <div className="sa-flex">
         <small>{t('super.workShare', { value: valid ? 100 - next.life - next.social : '—' })}</small>
-        <button type="submit" className="btn ghost sm sa-end" disabled={busy || !valid || !edits.length}>{t('agentProfile.save')}</button>
+        <button type="submit" className="btn ghost sm sa-end" disabled={busy || !valid || !dirty}>{t('agentProfile.save')}</button>
       </div>
     </form>
   )
@@ -347,10 +351,13 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
       lock(false)
     }
   }
-  const changeAll = (edits: SuperCenterEdit[]) => run(async () => { for (const edit of edits) await editSuperCenter(target, data!.scope, edit) })
-  const change: Change = (edit) => void changeAll([edit])
-  // 行首开关 = 资料页的「开启 Super Agent」(同一个 enabled):关掉后设置都留着
-  const enable = (slug: string, enabled: boolean) => run(() => superSettings(target, slug, { enabled }))
+  const change: Change = (edit) => void run(() => editSuperCenter(target, data!.scope, edit))
+  // 行首开关 = 资料页的「开启 Super Agent」(同一个 enabled):关掉后设置都留着。行在两组之间换位置,焦点跟到它的新开关上
+  const enable = async (slug: string, enabled: boolean) => {
+    const focused = !!panel.current?.querySelector(`[data-member="${slug}"] [role=switch]`)?.matches(':focus')
+    await run(() => superSettings(target, slug, { enabled }))
+    if (focused) panel.current?.querySelector<HTMLElement>(`[data-member="${slug}"] [role=switch]`)?.focus()
+  }
   if (!data)
     return (
       <div ref={panel} className="sa-main" role="status">
@@ -470,7 +477,7 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
           <strong>{t('super.budget', { hours: data.hours })}</strong>
           <LimitForm key={data.total} name="total" current={data.total} change={change} busy={busy} />
           {data.life !== undefined && data.socialShare !== undefined && (
-            <ShareForm key={`${data.life}:${data.socialShare}`} life={data.life} social={data.socialShare} busy={busy} change={(edits) => void changeAll(edits)} />
+            <ShareForm key={data.scope} life={data.life} social={data.socialShare} busy={busy} change={change} />
           )}
           <details className="sa-all">
             <summary>{t('super.overview', { hours: data.hours })}</summary>

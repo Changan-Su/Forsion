@@ -124,12 +124,12 @@ describe('Super Agent quota protection', () => {
     const s = initial();
     updatePreferences(s, 'aria', { enabled: true });
     const profiles = structuredClone(s.profiles);
-    setProtection(s, { key: 'life', value: 30 });
-    setProtection(s, { key: 'socialShare', value: 70 });
+    setProtection(s, { key: 'shares', life: 30, socialShare: 70 });
     expect([s.life, s.social]).toEqual([30, 70]);
     expect(s.profiles).toEqual(profiles);
     expect(s.protection).toBeUndefined();
-    for (const value of [-1, 101, 1.5, NaN, 71]) expect(() => setProtection(s, { key: 'life', value })).toThrow();
+    for (const [life, socialShare] of [[-1, 0], [0, 101], [1.5, 0], [NaN, 0], [31, 70]])
+      expect(() => setProtection(s, { key: 'shares', life, socialShare })).toThrow();
     expect([s.life, s.social]).toEqual([30, 70]);
   });
   it('preserves opt outs across restart and refuses to overwrite unreadable policy', () => {

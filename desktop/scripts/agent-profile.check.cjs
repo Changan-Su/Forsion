@@ -115,10 +115,8 @@ async function run() {
         }
         const {slug,key,value}=req.center
         if (slug) center.agents.find(r=>r.slug===slug).paused=value
-        else if(key==='total'||key==='life'||key==='socialShare') {
-          center[key]=value
-          assert(center.life+center.socialShare<=100,'shares applied shrink-first')
-        }
+        else if(key==='total') center.total=value
+        else if(key==='shares') { assert(req.center.life+req.center.socialShare<=100); center.life=req.center.life; center.socialShare=req.center.socialShare }
         else center.protection[key]=value
         return {ok:true}
       }
@@ -502,6 +500,7 @@ async function run() {
     assert.equal(autonomy.enabled,false)
     console.log('PASS Super Agent settings remain independent of chat defaults')
     if (process.argv.includes('--super-only')) return
+    await compact.locator('[role=tab][title="配置"]').click() // Super 已是独立页签:回「配置」接着测会话 / 运行设置
     await compact.locator('.agent-current-session .profile-model-trigger').click()
     await compact.getByLabel('搜索模型或输入模型 ID', { exact: true }).press('ArrowDown')
     assert.equal(await compact.locator('.profile-model-results button').first().evaluate((el) => el === document.activeElement), true)

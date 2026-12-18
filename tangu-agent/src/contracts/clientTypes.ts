@@ -1476,4 +1476,4 @@ export interface SuperCenter {
 export type SuperCenterEdit =
   | { key: SuperPool | 'total'; value: number }
   | { key: 'paused'; value: boolean; slug?: string }
-  | { key: 'life' | 'socialShare'; value: number }
+  | { key: 'shares'; life: number; socialShare: number }

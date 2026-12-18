@@ -32,11 +32,13 @@ async function members() {
 }
 
 export function setProtection(s: State, edit: SuperCenterEdit) {
-  if (edit.key === 'life' || edit.key === 'socialShare') {
-    const v = edit.value;
-    const other = edit.key === 'life' ? s.social : s.life;
-    if (!Number.isInteger(v) || v < 0 || v > 100 || v + other > 100) throw Error('Invalid share');
-    s[edit.key === 'life' ? 'life' : 'social'] = v;
+  if (edit.key === 'shares') {
+    // Both shares in one write: a half-applied pair would give work the wrong remainder.
+    const { life, socialShare } = edit;
+    const ok = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 100;
+    if (!ok(life) || !ok(socialShare) || life + socialShare > 100) throw Error('Invalid share');
+    s.life = life;
+    s.social = socialShare;
     return;
   }
   const guard = { ...unprotected, ...s.protection };
