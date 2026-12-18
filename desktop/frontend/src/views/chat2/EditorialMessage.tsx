@@ -1184,8 +1184,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const lastTextIdx = msg.segments.reduce((acc, s2, j) => (s2.t === 'text' ? j : acc), -1)
             const firstIdx = msg.segments.findIndex((s2) => s2.t === 'tools' || !!s2.text.trim())
             const evsOf = (ids: string[]) => ids.map((id) => msg.toolEvents?.find((e) => e.id === id)).filter(Boolean) as ToolEvent[]
+            // 日程 / 笔记卡的锚点整条消息只消费一次:同一调用 id 在段里出现多次(旧的子会话流式记录)也只出一张卡
+            const amadeusUsed = new Set<string>()
+            const amadeusOnce = (ev: ToolEvent): AmadeusCardSpec | undefined => {
+              const spec = amadeusOf(ev)
+              if (!spec || amadeusUsed.has(ev.id)) return undefined
+              amadeusUsed.add(ev.id)
+              return spec
+            }
             const first = msg.segments[firstIdx]
-            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOf) : []
+            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce) : []
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
             const nodes = msg.segments.map((seg, i) => {
               if (seg.t === 'text') {
@@ -1198,7 +1206,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                   : null
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
-              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOf)).slice(skip)
+              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce)).slice(skip)
               return parts.length ? (
                 <Fragment key={i}>
                   {parts.map((part, k) => part.t === 'tools'
@@ -1214,7 +1222,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                     : part.t === 'board'
                       ? <BoardCard key={`board-${part.event.id}`} spec={part.spec} />
                     : part.t === 'amadeus'
-                      ? <AmadeusCard key={`amadeus-${part.event.id}`} spec={part.spec} />
+                      ? <AmadeusCard key={`amadeus-${part.spec.ident}`} spec={part.spec} messageId={msg.id} sessionId={runSid} />
                     : part.t === 'git'
                       ? (gitStatusSuperseded(part.events, msg.toolEvents) ? null : <GitToolCard key={`git-${part.events[0].id}`} events={part.events} sessionId={runSid} />)
                     : part.t === 'pluginCard'
@@ -1331,7 +1339,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {(msg.toolEvents || []).filter(ev => isSandboxCardTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSandboxCard key={`sandbox-${ev.id}`} event={ev} />)}
         {(() => { const gitEvs = (msg.toolEvents || []).filter(ev => isGitTool(ev) && ev.done && !inlineToolIds.has(ev.id)); return gitEvs.length ? splitGitRuns(gitEvs).map((run) => <GitToolCard key={`git-${run[0].id}`} events={run} sessionId={runSid} />) : null })()}
         {/* 日程 / 笔记卡:没有分段的消息(老历史、语音)不经 partitionToolSegment,在这里补上 */}
-        {[...amadeusPlan].filter(([id]) => !inlineToolIds.has(id)).map(([id, spec]) => <AmadeusCard key={`amadeus-${id}`} spec={spec} />)}
+        {[...amadeusPlan].filter(([id]) => !inlineToolIds.has(id)).map(([, spec]) => <AmadeusCard key={`amadeus-${spec.ident}`} spec={spec} messageId={msg.id} sessionId={runSid} />)}
         {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
         {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}

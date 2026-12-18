@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { CalendarDays, Check, FileText } from 'lucide-react'
 import { registerMessages, useI18n } from '../../i18n'
 import { formatDate, formatDateName, toDate } from '../../format/time'
-import { eventWhen, noteFolder, noteName, notePreview, rowDay, type AmadeusCardSpec, type EventCardSpec, type EventRowSpec, type NoteCardSpec } from './amadeusCardPlan'
+import { clip, eventWhen, noteFolder, noteName, notePreview, rowDay, type AmadeusCardSpec, type EventCardSpec, type EventRowSpec, type NoteCardSpec } from './amadeusCardPlan'
 import type { CalLookup } from '../../amadeus/chatCardHost'
 import '../../components/PluginToolCard.css'
 import './AmadeusCards.css'
@@ -51,37 +51,44 @@ const fmt = {
   weekday: (d: string): string => { const at = toDate(d); return at ? formatDateName(at, 'weekdayShort') : '' },
 }
 
-/** A row merged with what the calendar has for it (only fields the message did not set; never `deleted`). */
-function filled(row: EventRowSpec, lookup: CalLookup | null): EventRowSpec {
-  const live = !row.deleted && row.partial ? lookup?.rows.get(row.id) : undefined
+/** A row merged with what the calendar has: only fields this message left unknown (never `deleted`, never a field the
+ *  call set). A date the calendar cannot read stays unknown, so only a confirmed blank date cell reads as undated. */
+export function filled(row: EventRowSpec, lookup: Pick<CalLookup, 'row'> | null): EventRowSpec {
+  const live = !row.deleted && row.partial ? lookup?.row(row.calendar, row.id) : undefined
   if (!live) return row
-  return {
-    ...row,
-    title: row.title ?? live.title,
-    calendar: row.calendar ?? live.calendar,
-    // The calendar's own date wins for a partial row: the message only knew part of it.
-    ...(row.dateKnown ? {} : { start: live.start, end: live.end, dateKnown: true }),
-    done: row.done ?? live.done,
+  const next: EventRowSpec = { ...row, title: row.title ?? live.title, done: row.done ?? live.done }
+  if (row.startState === 'unknown' && live.dateState !== 'unknown') {
+    Object.assign(next, live.dateState === 'set'
+      ? { start: live.start, startState: 'set', ...(row.endState === 'unknown' ? { end: live.end, endState: live.end ? 'set' : 'empty' } : {}) }
+      : { start: undefined, end: undefined, startState: 'empty', endState: 'empty' })
+  } else if (row.startState === 'set' && row.endState === 'unknown' && live.dateState === 'set') {
+    Object.assign(next, { end: live.end, endState: live.end ? 'set' : 'empty' })
   }
+  return next
 }
+
+/** Fold state per message + card, kept outside the card: a later call in the same reply moves the card's anchor (and may
+ *  remount it in another tool segment), which must not fold it back. */
+const unfolded = new Set<string>()
 
 function EventRowView({ row, color, canOpen, onOpen }: { row: EventRowSpec; color?: string; canOpen: boolean; onOpen: () => void }) {
   const { t } = useI18n()
   const when = eventWhen(row, t, fmt)
-  const todo = !row.start && row.dateKnown
-  const title = row.title || t('eventcard.untitled')
+  const todo = row.startState === 'empty'
+  const title = row.title ? clip(row.title) : t('eventcard.untitled')
+  const dot = color ? { backgroundColor: color } : undefined
   const body = (
     <>
       {todo || row.done !== undefined
         ? <span className={`amc-check${row.done ? ' on' : ''}`} aria-label={row.done ? t('eventcard.done') : undefined} role={row.done ? 'img' : undefined}>{row.done ? <Check size={10} strokeWidth={3} /> : null}</span>
-        : <span className="amc-dot" style={color ? { background: color } : undefined} />}
+        : <span className="amc-dot" style={dot} />}
       <span className="amc-main">
         <span className={`amc-name${row.deleted ? ' struck' : ''}${row.done ? ' done' : ''}`}>{title}</span>
         {(when || row.calendar) && (
           <span className="amc-meta">
             {when && <span className="amc-when">{when}</span>}
             {when && row.calendar && <span className="amc-sep">·</span>}
-            {row.calendar && <span className="amc-cal">{(todo || row.done !== undefined) && color ? <i className="amc-dot sm" style={{ background: color }} /> : null}{row.calendar}</span>}
+            {row.calendar && <span className="amc-cal">{(todo || row.done !== undefined) && dot ? <i className="amc-dot sm" style={dot} /> : null}{clip(row.calendar, 60)}</span>}
           </span>
         )}
       </span>
@@ -89,38 +96,40 @@ function EventRowView({ row, color, canOpen, onOpen }: { row: EventRowSpec; colo
     </>
   )
   return canOpen && !row.deleted
-    ? <button type="button" className="amc-row" data-event-row={row.id} data-event-last={row.last} onClick={onOpen}>{body}</button>
-    : <div className="amc-row" data-event-row={row.id} data-event-last={row.last} data-event-deleted={row.deleted || undefined}>{body}</div>
+    ? <button type="button" className="amc-row" data-event-row={row.id} data-event-cal={row.calendar} data-event-last={row.last} data-event-color={color} onClick={onOpen}>{body}</button>
+    : <div className="amc-row" data-event-row={row.id} data-event-cal={row.calendar} data-event-last={row.last} data-event-color={color} data-event-deleted={row.deleted || undefined}>{body}</div>
 }
 
-function EventCard({ spec }: { spec: EventCardSpec }) {
+function EventCard({ spec, foldKey }: { spec: EventCardSpec; foldKey: string }) {
   const { t } = useI18n()
   const host = useHost()
   const [lookup, setLookup] = useState<CalLookup | null>(null)
-  const [unfold, setUnfold] = useState(false)
-  const partialKey = spec.rows.filter((r) => r.partial && !r.deleted).map((r) => r.id).join(',')
+  const [unfold, setUnfoldState] = useState(() => unfolded.has(foldKey))
+  const setUnfold = (v: boolean): void => { if (v) unfolded.add(foldKey); else unfolded.delete(foldKey); setUnfoldState(v) }
+  // A card of deleted rows only needs nothing from the calendar: no watch.
+  const live = spec.rows.some((r) => !r.deleted)
   useEffect(() => {
-    if (!host) return
-    return host.watchCalendarRows(partialKey ? partialKey.split(',') : [], setLookup)
-  }, [host, partialKey])
+    if (!host || !live) return
+    return host.watchCalendars(setLookup)
+  }, [host, live])
   const rows = useMemo(() => spec.rows.map((r) => filled(r, lookup)), [spec.rows, lookup])
   const canOpen = !!host?.calendarOpenable()
   const shown = unfold || rows.length <= FOLD_AT ? rows : rows.slice(0, FOLD_AT)
   const first = rows.find((r) => !r.deleted)
   const open = (r: EventRowSpec): void => { host?.openCalendarAt(rowDay(r), r.id) }
   return (
-    <div className="sketch-card plugin-tool-card amc-card" data-event-card={rows.length}>
+    <div className="sketch-card plugin-tool-card amc-card" data-event-card={rows.length} data-card-key={foldKey}>
       <div className="sketch-card-head">
         <span className="sketch-card-title"><CalendarDays size={12} className="amc-head-ic" />{t('eventcard.title')}</span>
       </div>
       <div className="plugin-tool-card-body inline amc-body">
         <div className="amc-rows">
-          {shown.map((r) => <EventRowView key={r.id} row={r} color={r.calendar ? lookup?.colors.get(r.calendar) : undefined} canOpen={canOpen} onOpen={() => open(r)} />)}
+          {shown.map((r) => <EventRowView key={r.key} row={r} color={lookup?.color(r.calendar)} canOpen={canOpen} onOpen={() => open(r)} />)}
         </div>
         {(rows.length > FOLD_AT || (canOpen && first)) && (
           <div className="amc-foot">
             {rows.length > FOLD_AT && (
-              <button type="button" className="amc-link" data-event-fold onClick={() => setUnfold((v) => !v)}>
+              <button type="button" className="amc-link" data-event-fold onClick={() => setUnfold(!unfold)}>
                 {unfold ? t('eventcard.less') : t('eventcard.more', { n: rows.length - FOLD_AT })}
               </button>
             )}
@@ -132,14 +141,15 @@ function EventCard({ spec }: { spec: EventCardSpec }) {
   )
 }
 
-function NoteCard({ spec }: { spec: NoteCardSpec }) {
+function NoteCard({ spec, foldKey, sessionId }: { spec: NoteCardSpec; foldKey: string; sessionId?: string }) {
   const { t } = useI18n()
   const host = useHost()
   // A leading heading that only repeats the note name is not preview text.
   const lines = useMemo(() => { const l = notePreview(spec.content, 4); return (l[0] === noteName(spec.path) ? l.slice(1) : l).slice(0, 3) }, [spec.content, spec.path])
-  const canOpen = !!host?.notesOpenable()
+  // Only when this session's vault is the one open here (checked again on click: the vault may change in between).
+  const canOpen = !!host?.noteOpenable(sessionId)
   const folder = noteFolder(spec.path)
-  const open = (): void => { host?.openNoteFromChat(spec.path) }
+  const open = (): void => { host?.openNoteFromChat(spec.path, sessionId) }
   const body = (
     <>
       <span className="amc-note-head">
@@ -151,7 +161,7 @@ function NoteCard({ spec }: { spec: NoteCardSpec }) {
     </>
   )
   return (
-    <div className="sketch-card plugin-tool-card amc-card" data-note-card={spec.path}>
+    <div className="sketch-card plugin-tool-card amc-card" data-note-card={spec.path} data-card-key={foldKey}>
       <div className="sketch-card-head">
         <span className="sketch-card-title">{t('notecard.title')}</span>
       </div>
@@ -162,6 +172,8 @@ function NoteCard({ spec }: { spec: NoteCardSpec }) {
   )
 }
 
-export function AmadeusCard({ spec }: { spec: AmadeusCardSpec }) {
-  return spec.kind === 'events' ? <EventCard spec={spec.spec} /> : <NoteCard spec={spec.spec} />
+/** `messageId` + the card's identity key its fold state; `sessionId` decides whether a note may be opened here. */
+export function AmadeusCard({ spec, messageId, sessionId }: { spec: AmadeusCardSpec; messageId: string; sessionId?: string }) {
+  const foldKey = `${messageId}:${spec.ident}`
+  return spec.kind === 'events' ? <EventCard spec={spec.spec} foldKey={foldKey} /> : <NoteCard spec={spec.spec} foldKey={foldKey} sessionId={sessionId} />
 }

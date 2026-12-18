@@ -1,10 +1,12 @@
 /**
  * 聊天里日程 / 笔记卡(views/chat2/AmadeusCards)唯一的宿主依赖(check:tanguboundary):读日历行补全信息、日历颜色、
- * 打开日历 Space 定位到那天那条、打开笔记。卡片动态 import 本文件(日历那批 store 在 node 单测里活不下来)。
- * 读失败 ≠ 空:没读到的行 / 还没加载完的库 = 不在结果里,卡只显示参数里有的内容,不据此判成「已删除」。
+ * 打开日历 Space、打开笔记。卡片动态 import 本文件(日历那批 store 在 node 单测里活不下来)。
+ * 读失败 ≠ 空:没读到的行 / 还没加载完的库 / 认不出唯一一张表的 = 查不到(未知),卡只显示参数里有的内容,不据此判成「已删除」。
+ * 订阅共享:所有日程卡共用一份按当前智库算的索引,最后一张卡卸载时停掉监听。
  */
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
 import { parseCalDate } from '@amadeus-shared/db/calDate'
+import { markedAmadeusRoots } from '../../../../tangu-agent/src/contracts/sessionDefaults'
 import { getAggDb, watchAllDatabases, firstDateCol, firstCheckboxCol, type AggDb } from './store/dbAggregateStore'
 import { resolveCalendarMembers, watchHumanCal, withHumanCal } from './store/calendarMembers'
 import { useDbStore } from './store/dbStore'
@@ -14,65 +16,115 @@ import { usePageStore } from './store/pageStore'
 import { calendarAvailable } from '../builtins/calendar'
 import { amadeusAvailable } from '../features/runtime'
 import { openNote } from '../amadeusNav'
+import { useApp } from '../stores/appStore'
+import { refForSession } from '../services/engine/targets'
 
 export interface CalRowInfo {
   title: string
   start?: string
   end?: string
+  /** set = parsed; empty = the date cell is blank; unknown = something is there the calendar cannot read. */
+  dateState: 'set' | 'empty' | 'unknown'
   done?: boolean
   calendar: string
 }
 
 export interface CalLookup {
-  /** Rows found by id (rows not found are simply absent: unknown, not deleted). */
-  rows: Map<string, CalRowInfo>
-  /** Calendar display name → colour (same colour the calendar view gives that calendar). */
-  colors: Map<string, string>
+  /** The row of the calendar the call named (database path, else a display name only one table has); undefined = unknown. */
+  row(calendar: string | undefined, id: string): CalRowInfo | undefined
+  /** Colour the calendar view gives that calendar (same resolution as `row`). */
+  color(calendar: string | undefined): string | undefined
 }
 
 /** The calendar Space is installed and enabled on this host (plugin off / web / mobile without it → no open button). */
 export const calendarOpenable = (): boolean => calendarAvailable() && useSpaceStore.getState().spaces.some((s) => s.id === 'calendar')
-export const notesOpenable = (): boolean => amadeusAvailable()
 
-/** Watch the user's calendars for these row ids (+ calendar colours). Calls back right away and on every change. */
-export function watchCalendarRows(ids: readonly string[], cb: (l: CalLookup) => void): () => void {
-  if (!calendarAvailable()) return () => {}
-  const want = new Set(ids)
+/**
+ * The note this session wrote is in the vault open right now, on this machine. The receipt only has a relative path, so
+ * the session must be local (not a Unit's) and every vault it has run in (its marked Amadeus roots, or a cwd at the vault
+ * root) must be exactly the active vault; anything else (remote session, no active vault, no session config) = cannot tell.
+ */
+export function noteOpenable(sessionId: string | undefined): boolean {
+  if (!amadeusAvailable() || !sessionId || refForSession(sessionId).kind !== 'home') return false
+  const vault = usePageStore.getState().vaultRoot
+  if (!vault) return false
+  const s = useApp.getState()
+  const cfg = s.configBySession[sessionId] || [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.agent_config
+  if (!cfg) return false
+  const roots = new Set(markedAmadeusRoots(cfg))
+  if (cfg.cwd === vault) roots.add(vault)
+  return roots.size === 1 && roots.has(vault)
+}
+
+interface Table { db: AggDb; dateCol?: string; boxCol?: string; color?: string }
+
+function buildLookup(all: AggDb[]): CalLookup {
+  const vault = usePageStore.getState().vaultRoot ?? ''
+  const byVault = useCalendarConfig.getState().byVault
+  const human = useDbStore.getState().entries[HUMAN_CAL]?.status === 'ok' ? getAggDb(HUMAN_CAL) : null
+  const members = withHumanCal(human, resolveCalendarMembers(all, vault, byVault), vault)
+  const byPath = new Map<string, Table>()
+  members.forEach((m, i) => {
+    byPath.set(m.db.path, { db: m.db, dateCol: m.dateCol, boxCol: m.checkboxCol ?? firstCheckboxCol(m.db)?.id, color: colorForDb(vault, byVault, m.db.path, i) })
+  })
+  // Non-member databases with a date column can still hold the row the tool wrote.
+  for (const db of all) if (!byPath.has(db.path)) byPath.set(db.path, { db, dateCol: firstDateCol(db)?.id, boxCol: firstCheckboxCol(db)?.id })
+  const byName = new Map<string, Table[]>()
+  for (const t of byPath.values()) for (const n of new Set([t.db.name, t.db.name.replace(/\.db$/i, '')])) byName.set(n, [...(byName.get(n) ?? []), t])
+  const table = (calendar: string | undefined): Table | undefined => {
+    if (!calendar) return undefined
+    const exact = byPath.get(calendar)
+    if (exact) return exact
+    const named = byName.get(calendar)
+    return named?.length === 1 ? named[0] : undefined // two tables with that name: cannot tell which
+  }
+  return {
+    row(calendar, id) {
+      const t = table(calendar)
+      const r = t?.db.rows.find((x) => x.rowId === id)
+      if (!t || !r) return undefined
+      const cell = t.dateCol ? r.cells[t.dateCol] : undefined
+      const cal = parseCalDate(cell as string)
+      const dateState = !t.dateCol ? 'unknown' : cal ? 'set' : cell == null || cell === '' ? 'empty' : 'unknown'
+      return { title: r.name, start: cal?.start, end: cal?.end, dateState, done: t.boxCol ? r.cells[t.boxCol] === true : undefined, calendar: t.db.name }
+    },
+    color: (calendar) => table(calendar)?.color,
+  }
+}
+
+const subscribers = new Set<(l: CalLookup) => void>()
+let current: CalLookup | null = null
+let stop: (() => void) | null = null
+
+function start(): void {
   let all: AggDb[] = []
   const emit = (): void => {
-    const vault = usePageStore.getState().vaultRoot ?? ''
-    const byVault = useCalendarConfig.getState().byVault
-    const human = useDbStore.getState().entries[HUMAN_CAL]?.status === 'ok' ? getAggDb(HUMAN_CAL) : null
-    const members = withHumanCal(human, resolveCalendarMembers(all, vault, byVault), vault)
-    const colors = new Map<string, string>()
-    const rows = new Map<string, CalRowInfo>()
-    members.forEach((m, i) => {
-      if (!colors.has(m.db.name)) colors.set(m.db.name, colorForDb(vault, byVault, m.db.path, i))
-      if (!want.size) return
-      for (const r of m.db.rows) {
-        if (!want.has(r.rowId) || rows.has(r.rowId)) continue
-        const cal = parseCalDate(r.cells[m.dateCol] as string)
-        const box = m.checkboxCol ?? firstCheckboxCol(m.db)?.id
-        rows.set(r.rowId, { title: r.name, start: cal?.start, end: cal?.end, done: box ? r.cells[box] === true : undefined, calendar: m.db.name })
-      }
-    })
-    // Non-member databases with a date column can still hold the row the tool wrote (calendar named by path).
-    if (want.size) for (const db of all) {
-      const dateCol = firstDateCol(db)?.id
-      if (!dateCol) continue
-      for (const r of db.rows) {
-        if (!want.has(r.rowId) || rows.has(r.rowId)) continue
-        const cal = parseCalDate(r.cells[dateCol] as string)
-        const box = firstCheckboxCol(db)?.id
-        rows.set(r.rowId, { title: r.name, start: cal?.start, end: cal?.end, done: box ? r.cells[box] === true : undefined, calendar: db.name })
-      }
-    }
-    cb({ rows, colors })
+    current = buildLookup(all)
+    for (const cb of subscribers) cb(current)
   }
   const offHuman = watchHumanCal()
   const offDbs = watchAllDatabases((dbs) => { all = dbs; emit() })
-  const offStores = [useDbStore.subscribe(emit), useCalendarConfig.subscribe(emit)]
-  return () => { offHuman(); offDbs(); for (const off of offStores) off() }
+  let vault = usePageStore.getState().vaultRoot
+  const offs = [
+    useDbStore.subscribe(emit),
+    useCalendarConfig.subscribe(emit),
+    usePageStore.subscribe((s) => { if (s.vaultRoot !== vault) { vault = s.vaultRoot; emit() } }),
+  ]
+  stop = () => { offHuman(); offDbs(); for (const off of offs) off() }
+}
+
+/** Share one watch of the active vault's calendars between all event cards; the last card to leave stops it. */
+export function watchCalendars(cb: (l: CalLookup) => void): () => void {
+  if (!calendarAvailable()) return () => {}
+  subscribers.add(cb)
+  if (!stop) start()
+  else if (current) cb(current)
+  return () => {
+    if (!subscribers.delete(cb) || subscribers.size) return
+    stop?.()
+    stop = null
+    current = null
+  }
 }
 
 /** Open the calendar Space. The calendar view is the Forsion Calendar plugin's (its own nav store, no jump request from
@@ -81,6 +133,9 @@ export function openCalendarAt(_day: string | null, _rowId?: string): void {
   setActiveSpace('calendar')
 }
 
-export function openNoteFromChat(path: string): void {
+/** Open the note only if this session's vault is still the active one (checked again at click time). */
+export function openNoteFromChat(path: string, sessionId: string | undefined): boolean {
+  if (!noteOpenable(sessionId)) return false
   void openNote(path)
+  return true
 }
