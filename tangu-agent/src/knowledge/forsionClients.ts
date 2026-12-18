@@ -30,7 +30,7 @@ interface ClientFeature {
 
 export const CLIENT_FEATURES: readonly ClientFeature[] = [
   {
-    name: 'Mini Panel (the floating Mini window, ⌘/Ctrl+Shift+M)',
+    name: 'Mini Panel (the floating Mini window)',
     on: { desktop: true },
     source: 'docs/spaces/mini-panel.md:3「桌面悬浮面板」;Mini 是 Electron 窗口(desktop/electron/main.ts、miniDockMotion.ts),web/src/webShim.ts、mobile/src/mobileShim.ts 都没有',
   },
