@@ -1140,7 +1140,6 @@ async function main() {
     {
       const p = await dirPage('&directory=stale')
       await p.keyboard.press('Escape'); await p.waitForTimeout(300)
-      await p.evaluate(() => window.__unitRoster?.getState?.().refresh?.())
       await openPanel(p); await p.waitForTimeout(500)
       const v = await dirView(p)
       check('D6 公共来源没读到 → 留上次的行,组标题「公共岛 · 可能不是最新」', v.some((x) => x.sec === '公共岛 · 可能不是最新') && v.some((x) => x.id === 'd-pub-00003'), JSON.stringify(v.filter((x) => x.sec || x.pub)))

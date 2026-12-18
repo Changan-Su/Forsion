@@ -7,7 +7,7 @@
 import type { UnitInfo } from '../types'
 import { sharedLabel, type SharedUnit } from '../../../shared/sharedUnits'
 import type { LocalUnitRow, LocalUnitsSnapshot } from '../../../shared/localUnits'
-import { deviceUnitInfo, pickLabel, type DirectoryBlocked, type DirectoryRow, type DirectorySourceName } from '../../../shared/unitDirectory'
+import { deviceUnitInfo, isPublicRow, pickLabel, type DirectoryBlocked, type DirectoryRow, type DirectorySourceName } from '../../../shared/unitDirectory'
 import { pluginDependencyIndex } from '../../../../tangu-agent/src/contracts/pluginAliases'
 
 export type UnitVia = 'lan' | 'p2p' | 'tunnel'
@@ -104,7 +104,7 @@ export interface SharedPanelRow {
 }
 
 /**
- * 公共 Unit 那一行(目录里 kind = public-island)。action 按目录给的 enter 顺序挑第一个桌面能用的:
+ * 公共 Unit 那一行(目录里的公共类)。action 按目录给的 enter 顺序挑第一个桌面能用的:
  * device(自己开的公共 Unit,走设备通路,同「我的设备」的选路)、workspace / entry(系统浏览器)、space(本机插件的主 Space)。
  */
 export interface PublicPanelRow {
@@ -280,7 +280,7 @@ export function unitPanelModel(input: {
   const listed = new Set([...own, ...(input.shared ?? []).map((u) => u.id)])
   const pub: PublicPanelRow[] = []
   for (const r of input.publicRows ?? []) {
-    if (r.kind !== 'public-island' || listed.has(r.id) || r.id === hostUnitId) continue
+    if (!isPublicRow(r) || listed.has(r.id) || r.id === hostUnitId) continue
     let action: PublicPanelRow['action'] = null
     let current = false
     for (const e of r.enter) {

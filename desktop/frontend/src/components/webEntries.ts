@@ -16,7 +16,7 @@ import { create } from 'zustand'
 import { insideEntry } from '../../../shared/entryUrl'
 import {
   clearDirectoryCaches, mergeDirectory, pickLabel, readDirectoryCache, readUnitDirectory, writeDirectoryCache,
-  type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
+  isOrgRow, isPublicRow, type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
 } from '../../../shared/unitDirectory'
 
 export type WebEntryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
@@ -67,10 +67,10 @@ export function webEntryRows(dir: UnitDirectory, place: WebEntryPlace, lang: 'zh
   const orgs: WebEntryRow[] = []
   const pub: WebEntryRow[] = []
   for (const r of dir.rows) {
-    if (r.kind !== 'org-island' && r.kind !== 'public-island') continue
+    if (!isOrgRow(r) && !isPublicRow(r)) continue
     const url = webRowUrl(r, place.apiBase)
     const status = r.status === 'unknown' ? null : r.status
-    if (r.kind === 'org-island') {
+    if (isOrgRow(r)) {
       orgs.push({ id: r.id, kind: 'org', url, name: r.name, place: pickLabel(r.roleLabel, lang) || null, status,
         group: r.group ? { id: r.group.id, title: pickLabel(r.group.title, lang) } : null, blocked: r.blocked ?? null, current: false })
     } else {

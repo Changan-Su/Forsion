@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  clearDirectoryCaches, directoryCacheKey, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
+  clearDirectoryCaches, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
   readDirectoryCache, readUnitDirectory, writeDirectoryCache, type UnitDirectory,
 } from './unitDirectory'
 
@@ -223,5 +223,16 @@ describe('directory cache', () => {
     s.setItem('other', 'x')
     clearDirectoryCaches(s)
     expect([...s.map.keys()]).toEqual(['other'])
+  })
+})
+
+describe('lanProbeTargets', () => {
+  it('an owned public Unit with a device route is probed for a direct route; visitors and device rows are not', () => {
+    const d = parseUnitDirectory(v1([
+      devRow(),
+      pubRow({ role: 'owner', enter: [{ via: 'device' }, { via: 'entry', url: 'https://a.example.com/web/' }], device: { lanUrl: 'http://10.0.0.9:4000' } }),
+      pubRow({ id: 'pub-eeee-9999', device: { lanUrl: 'http://10.0.0.8:4000' } }),
+    ]))!
+    expect(lanProbeTargets(d.rows)).toEqual([{ id: PUB, lanUrl: 'http://10.0.0.9:4000' }])
   })
 })

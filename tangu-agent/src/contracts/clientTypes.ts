@@ -1435,6 +1435,65 @@ export interface UnitSharedInfo {
   statusUnknown?: boolean
 }
 
+// ── The account's unit directory (GET /units/directory, v1). Parsing and checks: desktop/shared/unitDirectory.ts ──
+export type DirectoryKind = 'device' | 'personal-island' | 'org-island' | 'public-island'
+export type DirectoryRole = 'owner' | 'admin' | 'member' | 'visitor'
+export type DirectoryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
+export type DirectoryBlocked = 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+export type DirectorySourceState = 'ok' | 'unavailable' | 'absent'
+export type DirectorySourceName = 'devices' | 'orgs' | 'public' | 'personal'
+export type DirectorySources = Record<DirectorySourceName, DirectorySourceState>
+
+/** One way into a row, in the order the service suggests. */
+export type DirectoryEnter =
+  | { via: 'device' }
+  | { via: 'workspace'; path: string }
+  | { via: 'entry'; url: string }
+  | { via: 'frame'; webUrl: string }
+  | { via: 'space'; plugin: string }
+
+/** Device details, only on rows the account owns. */
+export interface DirectoryDevice {
+  kind?: 'desktop' | 'phone' | 'server'
+  caps?: UnitInfo['caps']
+  capsAt?: string | null
+  capsLive?: boolean
+  lanUrl?: string | null
+  alias?: string | null
+  registeredName?: string | null
+  lastSeenAt?: string | null
+}
+
+export interface DirectoryRow {
+  id: string
+  kind: DirectoryKind
+  name: string
+  icon: string | null
+  platform: string | null
+  /** Organization rows are grouped by it; null for the other kinds (grouped by kind). */
+  group: { id: string; title: UnitSharedLabel } | null
+  role: DirectoryRole
+  roleLabel: UnitSharedLabel | null
+  /** Organization rows: null = frozen or expired. Other kinds: write. */
+  access: 'write' | 'read' | null
+  status: DirectoryStatus
+  enter: DirectoryEnter[]
+  /** Why it is limited; `enter` may still hold ways in (e.g. `space` on a frozen organization). */
+  blocked?: DirectoryBlocked
+  device?: DirectoryDevice
+  /** Public rows: the place shown in grey (older entry roster only; the v1 reply may omit it). */
+  place?: UnitSharedLabel | null
+  /** Both languages of the name, when the source had them (older entry roster). */
+  names?: UnitSharedLabel
+}
+
+export interface UnitDirectory {
+  /** Where "My Forsion" goes; null = do not draw that row. */
+  home: { url: string } | null
+  sources: DirectorySources
+  rows: DirectoryRow[]
+}
+
 /** The local Agents view never receives subscription point counts or provider credentials. */
 export type SuperPool = 'main' | 'background'
 export type SuperPeriod = number | 'unlimited' | null

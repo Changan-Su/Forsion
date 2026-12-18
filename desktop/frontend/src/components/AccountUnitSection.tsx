@@ -2,7 +2,7 @@
  * 账号面板上半的「Unit」段:
  *   这台电脑 → 我的设备(在线在前、离线折成「离线 N 台」、正在看的那台掉线了也不折)
  *   → 别人共享给当前账号的 Unit(按组分,组标题 + 行尾灰字;不折进「离线」;没有新窗口 / 桌面 / 改名 / 改图标 / 通路)
- *   → 公共 Unit(目录里的 public-island:入口在系统浏览器打开;自己开的那台走设备通路)→ 管理 Unit…
+ *   → 公共 Unit(入口在系统浏览器打开;自己开的那台走设备通路)→ 管理 Unit…
  * 数据来自账号的 Unit 目录(unitRoster → shared/unitDirectory.ts);某来源这次没读到,组标题旁写「可能不是最新」。
  * 一台设备一行;点下去走哪条路只由 pickUnitRoute 决定(unitPanelModel.ts:记住的通路 → 中转 → 只剩直连通时走直连),切换复用 runUnitRoute。
  * 「这台电脑」组里除了默认那一行,还列本机多 Unit 的文件夹 Unit(shared/localUnits.ts):行尾 ↗ 常驻(它只在自己的窗口里开),

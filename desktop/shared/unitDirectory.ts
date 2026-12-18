@@ -11,66 +11,16 @@
  *
  * Pure functions, no Electron / DOM dependency.
  */
-import type { UnitInfo, UnitSharedLabel } from '../../tangu-agent/src/contracts/clientTypes'
+import type {
+  DirectoryBlocked, DirectoryDevice, DirectoryEnter, DirectoryKind, DirectoryRole, DirectoryRow, DirectorySourceName,
+  DirectorySources, DirectorySourceState, DirectoryStatus, UnitDirectory, UnitInfo, UnitSharedLabel,
+} from '../../tangu-agent/src/contracts/clientTypes'
 import { validEntryUrl } from './entryUrl'
 import { GROUP_ID_RE, MANIFEST_ID_RE, UNIT_ID_RE, label, parseSharedUnits, type SharedUnit } from './sharedUnits'
 
-export type DirectoryKind = 'device' | 'personal-island' | 'org-island' | 'public-island'
-export type DirectoryRole = 'owner' | 'admin' | 'member' | 'visitor'
-export type DirectoryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
-export type DirectoryBlocked = 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
-export type DirectorySourceState = 'ok' | 'unavailable' | 'absent'
-export type DirectorySourceName = 'devices' | 'orgs' | 'public' | 'personal'
-export type DirectorySources = Record<DirectorySourceName, DirectorySourceState>
-
-/** One way into a row, in the order the service suggests. */
-export type DirectoryEnter =
-  | { via: 'device' }
-  | { via: 'workspace'; path: string }
-  | { via: 'entry'; url: string }
-  | { via: 'frame'; webUrl: string }
-  | { via: 'space'; plugin: string }
-
-/** Device details, only on rows the account owns. */
-export interface DirectoryDevice {
-  kind?: 'desktop' | 'phone' | 'server'
-  caps?: UnitInfo['caps']
-  capsAt?: string | null
-  capsLive?: boolean
-  lanUrl?: string | null
-  alias?: string | null
-  registeredName?: string | null
-  lastSeenAt?: string | null
-}
-
-export interface DirectoryRow {
-  id: string
-  kind: DirectoryKind
-  name: string
-  icon: string | null
-  platform: string | null
-  /** Organization rows are grouped by it; null for the other kinds (grouped by kind). */
-  group: { id: string; title: UnitSharedLabel } | null
-  role: DirectoryRole
-  roleLabel: UnitSharedLabel | null
-  /** Organization rows: null = frozen or expired. Other kinds: write. */
-  access: 'write' | 'read' | null
-  status: DirectoryStatus
-  enter: DirectoryEnter[]
-  /** Why it is limited; `enter` may still hold ways in (e.g. `space` on a frozen organization). */
-  blocked?: DirectoryBlocked
-  device?: DirectoryDevice
-  /** Public rows: the place shown in grey (older entry roster only; the v1 reply may omit it). */
-  place?: UnitSharedLabel | null
-  /** Both languages of the name, when the source had them (older entry roster). */
-  names?: UnitSharedLabel
-}
-
-export interface UnitDirectory {
-  /** Where "My Forsion" goes; null = do not draw that row. */
-  home: { url: string } | null
-  sources: DirectorySources
-  rows: DirectoryRow[]
+export type {
+  DirectoryBlocked, DirectoryDevice, DirectoryEnter, DirectoryKind, DirectoryRole, DirectoryRow, DirectorySourceName,
+  DirectorySources, DirectorySourceState, DirectoryStatus, UnitDirectory,
 }
 
 /** A directory as the client keeps it: per source, whether the rows are only the last known ones. */
@@ -90,6 +40,15 @@ const LEGACY_ID_RE = /^[0-9a-zA-Z_-]{1,64}$/
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
 const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
 const optStr = (v: unknown): string | null | undefined => (typeof v === 'string' ? v : v === null ? null : undefined)
+
+/** Row kinds by meaning, so panels never spell the protocol values. */
+export const isDeviceRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'device'
+export const isOrgRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'org-island'
+export const isPublicRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'public-island'
+/** Owned rows that carry a device route (own devices, and a public Unit the account runs). */
+export const lanProbeTargets = (rows: readonly DirectoryRow[]): { id: string; lanUrl: string }[] =>
+  rows.filter((r) => r.role === 'owner' && !isDeviceRow(r) && r.enter.some((e) => e.via === 'device') && r.device?.lanUrl)
+    .map((r) => ({ id: r.id, lanUrl: r.device!.lanUrl! }))
 
 /** Which source a row belongs to. */
 export function sourceOf(kind: DirectoryKind): DirectorySourceName {
@@ -162,6 +121,7 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
   const access = kind === 'org-island' ? (r.access === 'write' || r.access === 'read' ? r.access : null) : 'write'
   const device = owner ? parseDevice(r.device) : undefined
   const place = label(r.place, 60)
+  const names = label(r.names, 200)
   return {
     id, kind, name,
     icon: typeof r.icon === 'string' && r.icon ? r.icon.slice(0, 8) : null,
@@ -174,6 +134,7 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
     ...(blocked ? { blocked } : {}),
     ...(device ? { device } : {}),
     ...(place ? { place } : {}),
+    ...(names ? { names } : {}),
   }
 }
 

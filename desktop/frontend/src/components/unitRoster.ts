@@ -14,7 +14,7 @@
 import { create } from 'zustand'
 import type { UnitInfo } from '../types'
 import type { SharedUnit } from '../../../shared/sharedUnits'
-import { deviceUnitInfo, mergeDirectory, orgSharedUnit, readUnitDirectory, type CachedDirectory, type DirectoryRow } from '../../../shared/unitDirectory'
+import { deviceUnitInfo, isDeviceRow, isPublicRow, lanProbeTargets, mergeDirectory, orgSharedUnit, readUnitDirectory, type CachedDirectory, type DirectoryRow } from '../../../shared/unitDirectory'
 import { lanProbeMatches } from './unitPanelModel'
 
 export interface UnitRosterState {
@@ -22,7 +22,7 @@ export interface UnitRosterState {
   units: UnitInfo[] | null | undefined
   /** 别人共享给当前账号的 Unit(已逐行校验);[] = 没有这一组。 */
   shared: SharedUnit[]
-  /** 目录里的公共 Unit(kind = public-island);[] = 没有这一组 / 旧接口读不到。 */
+  /** 目录里的公共 Unit;[] = 没有这一组 / 旧接口读不到。 */
   publicRows: DirectoryRow[]
   /** 按来源合并后的目录(null = 还没读到过)。 */
   directory: CachedDirectory | null
@@ -72,16 +72,18 @@ export const useUnitRoster = create<UnitRosterState>((set, get) => ({
     else if (res.kind === 'ok') {
       dir = mergeDirectory(dir, res.directory)
       // 设备来源从没读到过(第一次就 unavailable):沿用旧值(undefined = 还没拉过)
-      if (res.directory.sources.devices !== 'unavailable' || dir.stale.devices) units = dir.rows.filter((r) => r.kind === 'device').map(deviceUnitInfo)
+      if (res.directory.sources.devices !== 'unavailable' || dir.stale.devices) units = dir.rows.filter(isDeviceRow).map(deviceUnitInfo)
       shared = dir.rows.map(orgSharedUnit).filter((u): u is SharedUnit => !!u)
-      publicRows = dir.rows.filter((r) => r.kind === 'public-island')
+      publicRows = dir.rows.filter(isPublicRow)
       // 被撤了的判断只认这次真读到的组织来源;没读到 / 旧版没这一组 = 不知道,不调
       if (res.directory.sources.orgs === 'ok') sharedKnown = shared
     } else if (res.kind === 'signedOut') { units = null; shared = []; publicRows = []; dir = null }
     // 其余(5xx / 网络 / 超时):保留旧缓存
     set({ units, shared, publicRows, directory: dir, ...(host ? { hostUnitId: host.unitId ?? host.selfUnitId ?? null } : {}), ...(units === null ? { lanOk: {} } : {}) })
     if (sharedKnown) sharedListener?.(sharedKnown)
-    for (const u of units ?? []) {
+    // 自己开的公共 Unit 也走设备通路:同样探直连(它不在 units 里)
+    const probe = [...(units ?? []), ...(units === null ? [] : lanProbeTargets(publicRows))]
+    for (const u of probe) {
       if (!u.lanUrl || !t?.unitsProbeLan) continue
       void t.unitsProbeLan(u.lanUrl)
         .then((meta) => lanProbeMatches(meta, u.id), () => false)
