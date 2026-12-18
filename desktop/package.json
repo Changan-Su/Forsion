@@ -374,6 +374,7 @@
     "check:onboarding": "node scripts/plugin-onboarding.check.cjs",
     "check:plugindeps": "node scripts/plugin-deps.check.cjs",
     "check:addons": "node scripts/addon-smoke.electron.cjs",
+    "check:addon-engine": "node scripts/addon-engine-half.electron.cjs",
     "check:addon-proposals": "node scripts/addon-proposals.check.cjs",
     "check:pluginsync": "node scripts/plugin-install-sync.check.cjs",
     "check:pluginzip": "node scripts/plugin-zip.check.cjs",

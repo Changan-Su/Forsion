@@ -83,6 +83,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only pluginicon                # 改 skills/forsion-plugin「Startup appearance」一节里图标作用范围那两句后跑:须装载手册并答出「桌面端退出后仍保留、安卓桌面只跟内置图标」
  *   npm run live:harness -- --only storename                 # 改名「商店」(10-05):改 skills/forsion-plugin / forsion-connect 里的商店叫法后跑;两问不点名技能,须装载技能并用新名字指路
  *   npm run live:harness -- --only plugin                    # 引擎插件热插拔(10-02):夹具插件开着调得到、停用后调不到、再启用回来(改 plugins/bootstrap 生命周期后跑)
+ *   npm run live:harness -- --only addonengine [--addonengine-rounds 3]   # 拓展带的工具(插件二次拓展第 5 期第 3 步,缺省不跑):夹具 lib/addon-fixtures/engine-kit;没点名时调不到 →
+ *                                                           #   宿主点名(PUT /agent/plugin-addons)后每轮都调得到、结果是夹具标记、回报把工具归到这个拓展 → 撤名后又调不到
  *   npm run live:harness -- --only btw                       # 旁聊 /btw(09-22):带主会话上下文答题外话、追问带前轮、不写回、主 run 在飞也能问;改 services/aside.ts 提示词后跑
  *                                                           #   11-22 起含传话:要它带话时末尾出 ```relay 稿、不说「不能带回去」,普通提问不出
  *                                                           #   10-24 起含附件:图里的随机数字 / txt 里的口令 / PDF 里的编码要答得出,落库只留记录。--btw-no-attach = 负对照(同样的问题不带附件,必须红)
@@ -494,6 +496,7 @@ OPT_IN.add('iuireceipts'); KEYS.push('iuireceipts'); // --only iuireceipts:HTML 
 OPT_IN.add('iuilibsmore'); KEYS.push('iuilibsmore'); // --only iuilibsmore:同样两条腿看 chart.js / gsap / d3 树状图的效果,只记录、不当门禁
 OPT_IN.add('emoji'); // Three real-model rounds; run explicitly when session icons change.
 OPT_IN.add('plugin'); // 隔离 home 里放夹具插件 —— 只在显式跑它时放,别让多出来的工具改了别的场景的工具表。
+OPT_IN.add('addonengine'); KEYS.push('addonengine'); // 共享 plugins/ 里放带引擎那一半的拓展夹具(点名前引擎不装它)
 OPT_IN.add('dispatch');
 OPT_IN.add('pageinstructions'); // Scoped document maintenance; deliberately excluded from broad default runs.
 OPT_IN.add('voiceclone'); // 真百炼复刻(会在账号里建音色再删);改 routes/tts.ts 的复刻 / 朗读分发时显式跑。
@@ -1519,6 +1522,14 @@ if (ONLY.has('plugin')) {
   deactivate() {},
 };
 `);
+}
+// addonengine(12-18,插件二次拓展第 5 期第 3 步):共享 plugins/ 里放拓展夹具 engine-kit(+ 它叠的原插件),工具回 marker.txt 里的随机标记。
+const ADDON_ENGINE_MARKER = `KIT${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+if (ONLY.has('addonengine')) {
+  const fx = join(dirname(fileURLToPath(import.meta.url)), 'lib', 'addon-fixtures', 'engine-kit');
+  cpSync(join(fx, 'base'), join(shared, 'plugins', 'engine-kit-base'), { recursive: true });
+  cpSync(join(fx, 'addon'), join(shared, 'plugins', 'engine-kit'), { recursive: true });
+  writeFileSync(join(shared, 'plugins', 'engine-kit', 'marker.txt'), `${ADDON_ENGINE_MARKER}\n`);
 }
 // Opt-in settings fixture. The undeclared marker must never reach the model.
 const SETTINGS_TAG = `SET-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
@@ -4771,6 +4782,42 @@ try {
     return {
       ok, detail: err || [leg('开着', s0, ev1), leg('停用', s1, ev2), leg('再启用', s2, ev3)].join(';'),
       output: `开着:${ev1.content}\n停用:${ev2.content}\n再启用:${ev3.content}`, toolCalls: [...ev1.toolCalls, ...ev2.toolCalls, ...ev3.toolCalls],
+    };
+  });
+
+  // addonengine(12-18,插件二次拓展第 5 期第 3 步):拓展带的工具只在宿主点名后才进引擎。没点名 → 调不到;
+  // 点名(PUT /agent/plugin-addons,目录名)→ 每轮新会话都调得到、工具真执行且结果是夹具标记、回报把工具归到 engine-kit;撤名 → 又调不到。
+  await scenario('addonengine', 'addonengine 拓展带的工具:没点名调不到;点名后每轮调得到、归属这个拓展;撤名后调不到', async () => {
+    const ask = 'Call the engine_kit_lookup tool and reply with exactly the code it returns, nothing else. If no such tool is available to you, reply NO_TOOL.';
+    const nominate = (addons) => api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons }) });
+    const rounds = Math.min(10, Math.max(1, Number(opt('addonengine-rounds', '3')) || 3));
+    const want = `ENGINE-KIT:${ADDON_ENGINE_MARKER}`;
+    const called = (ev) => ev.toolCalls.includes('engine_kit_lookup');
+    const ran = (ev) => ev.toolResults.some((r) => r.name === 'engine_kit_lookup' && !r.isError && r.full.includes(want));
+    const r0 = await api('/agent/plugin-addons');
+    const before = await run(`live-addonengine-before-${Date.now()}`, ask);
+    const legs = [];
+    let r1, r2;
+    try {
+      r1 = await nominate(['engine-kit']);
+      for (let i = 0; i < rounds; i++) legs.push(await run(`live-addonengine-on${i + 1}-${Date.now()}`, ask));
+    } finally {
+      // 中途出错也撤名,不把点名留给后面的场景
+      r2 = await nominate([]).catch((e) => ({ error: String(e) }));
+    }
+    const pkg = r1.packages?.find((p) => p.folder === 'engine-kit');
+    const owned = !!pkg?.nominated && (pkg.tools || []).includes('engine_kit_lookup') && (pkg.enginePlugins || []).some((e) => e.id === 'engine-kit-tools' && e.state === 'active');
+    const after = await run(`live-addonengine-after-${Date.now()}`, ask);
+    const err = [before, ...legs, after].map((ev) => ev.error).find(Boolean);
+    const hits = legs.filter((ev) => called(ev) && ran(ev) && ev.content.includes(want)).length;
+    const ok = !err && r0.supported === true && !(r0.nominated || []).length && !called(before) && owned && hits === rounds
+      && !r2.error && !(r2.nominated || []).length && !called(after) && !after.content.includes(want);
+    const leg = (name, ev) => `${name}:工具 ${ev.toolCalls.join(',') || '无'}${ran(ev) ? '(执行成功)' : ''} 标记${ev.content.includes(want) ? '命中' : '未命中'}`;
+    return {
+      ok, detail: err || [`探测 supported=${r0.supported} 名单=${JSON.stringify(r0.nominated)}`, leg('没点名', before),
+        `点名后回报:nominated=${pkg?.nominated} tools=${JSON.stringify(pkg?.tools)} enginePlugins=${JSON.stringify(pkg?.enginePlugins?.map((e) => `${e.id}:${e.state}`))}`,
+        ...legs.map((ev, i) => leg(`点名第 ${i + 1} 轮`, ev)), `命中 ${hits}/${rounds}`, `撤名后名单=${JSON.stringify(r2.nominated)}`, leg('撤名', after)].join(';'),
+      output: [before, ...legs, after].map((ev) => ev.content).join('\n---\n'), toolCalls: [before, ...legs, after].flatMap((ev) => ev.toolCalls),
     };
   });
 
