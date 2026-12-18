@@ -10,7 +10,8 @@ import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type Mode
  * 高级区复用 config.json 的默认辅助 / 生图 / 识图模型槽；Effort 与模型一样由 store 记住，
  * 在后续会话继续继承。外部 ACP 引擎没有 Tangu 推理档与辅助模型时，保留单独的模型选择行。
  */
-import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useReducedMotionPref } from '../theme/motionTheme'
 import { ArrowUpRight, ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, readNativeTheme, nativeSheetPresenter, runNativeSheetMenu, useNativeChromeInstalled, useSubPanelFlow } from '@lcl/engine'
@@ -250,16 +251,9 @@ export function catalogForDefaultSlot(models: ModelInfo[], slot: DefaultModelSlo
  *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改动画的 playbackRate(浏览器保持当前进度)。中途反向从当前速率接着走。 */
 const SHEEN_RAMP_MS = 1200
 const SHEEN_RUN_RATE = 2.6
-const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
-const subscribeMotion = (cb: () => void): (() => void) => {
-  const mq = typeof matchMedia === 'function' ? matchMedia(REDUCED_MOTION) : null
-  mq?.addEventListener?.('change', cb)
-  return () => mq?.removeEventListener?.('change', cb)
-}
-const reducedMotion = (): boolean => typeof matchMedia === 'function' && matchMedia(REDUCED_MOTION).matches
 function useSheenRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
-  // 减少动效开关一翻 CSS 会重建动画,新实例从 1× 起:把开关也当依赖,翻回来时重新把当前速率写上去(Codex 12-18)
-  const reduced = useSyncExternalStore(subscribeMotion, reducedMotion, () => false)
+  // 减少动效开关一翻 CSS 会重建动画,新实例从 1× 起:把动效偏好也当依赖,翻回来时重新把当前速率写上去(Codex 12-18)
+  const reduced = useReducedMotionPref()
   const rate = useRef(1)
   const seen = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
