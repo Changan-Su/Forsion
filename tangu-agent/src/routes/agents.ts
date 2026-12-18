@@ -121,7 +121,7 @@ function sealedLocalBody(b: Record<string, any>, cloud: boolean): Record<string,
 router.get('/agent/persona-migration', authMiddleware, async (req: AuthRequest, res) => {
   if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.json({ plan: null });
   if (!ensureLocal(res)) return;
-  try { return res.json({ plan: await personaPlan() }); }
+  try { return res.set('Cache-Control', 'no-store').json({ plan: await personaPlan({ preview: true }) }); }
   catch { return res.status(409).json({ detail: 'Could not read local agents' }); }
 });
 

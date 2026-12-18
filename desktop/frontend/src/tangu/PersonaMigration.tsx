@@ -12,6 +12,16 @@ import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTy
 import './PersonaMigration.css'
 
 registerMessages({
+  'personaMove.samePortrait': { zh: '与新版内置头像相同', en: 'Same portrait as the new built-in agent' },
+  'personaMove.differentPortrait': { zh: '与新版内置头像不同', en: 'Different portrait from the new built-in agent' },
+  'personaMove.noPortrait': { zh: '未设置头像', en: 'No portrait set' },
+  'personaMove.unavailable': { zh: '无法预览头像', en: 'Portrait preview unavailable' },
+  'personaMove.currentAgent': { zh: '你现在用的', en: 'Your current agent' },
+  'personaMove.newAgent': { zh: '新版内置', en: 'New built-in agent' },
+  'personaMove.beforeUpdate': { zh: '将被替换', en: 'Will be replaced' },
+  'personaMove.afterUpdate': { zh: '更新后使用', en: 'After the update' },
+  'personaMove.previousAgent': { zh: '更新前', en: 'Before the update' },
+  'personaMove.personalAgent': { zh: '你的个人副本', en: 'Your personal copy' },
   'personaMove.changed': { zh: '你改过：{fields}', en: 'You customized: {fields}' },
   'personaMove.name': { zh: '名称', en: 'name' },
   'personaMove.avatar': { zh: '头像', en: 'portrait' },
@@ -88,6 +98,19 @@ registerMessages({
   'personaMove.retry': { zh: '重新核对', en: 'Review again' },
   'personaMove.resume': { zh: '上次更新未完成。已保留你的选择，请继续完成迁移。', en: 'Your previous choices are saved. Resume the interrupted update.' },
 })
+
+function Portrait({ src, name, alt, noPortrait }: { src?: string; name: string; alt?: string; noPortrait?: boolean }) {
+  const { t } = useI18n()
+  const [failed, setFailed] = useState<string>()
+  // Only inline snapshots from the local plan. Both identities share a slug.
+  if (src && src !== failed && /^data:image\/(png|jpeg|gif|webp);base64,/.test(src)) {
+    return <img className="persona-portrait" src={src} alt={alt ?? ''} onError={() => setFailed(src)} />
+  }
+  const label = alt && t(noPortrait ? 'personaMove.noPortrait' : 'personaMove.unavailable')
+  return <span className="persona-portrait" role={label ? 'img' : undefined} aria-hidden={!label} aria-label={label}>
+    {Array.from(name.trim())[0]}
+  </span>
+}
 
 const deferred = new Set<string>()
 let showing: symbol | undefined
@@ -259,7 +282,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
     } catch { setError(true) }
     finally { setBusy(false) }
   }
-  const row = (name: string, tag: string, content: ReactNode) => <div className="un-row" style={{ paddingBlock: 12 }}>
+  const row = (name: ReactNode, tag: string, content: ReactNode) => <div className="un-row" style={{ paddingBlock: 12 }}>
     <div className="un-tx"><div className="persona-move-heading">
       <strong>{name}</strong><span className="un-pill">{tag}</span></div>{content}</div></div>
   return createPortal(<div className="am-app tangu-lovable" style={{ display: 'contents' }}>
@@ -289,14 +312,42 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
             if (item.blocked) return <Fragment key={item.slug}>{row(original+' · '+item.slug,t('personaMove.pending'),
               <div className="dialog-msg">{t('personaMove.blocked')}</div>)}</Fragment>
             const c = choices[i]
+            const portraits = plan.portraits?.[item.slug]
+            // Old plans only include the proposed copy name. Don't show its
+            // generated suffix on the original when no rename was recorded.
+            const generated = original + (locale === 'en' ? ' (personal)' : '（个人）')
+            const fallback = !item.changed?.includes('name') && name === generated ? original : name
+            const current = (locale === 'en' ? portraits?.currentNameEn : portraits?.currentName) || fallback
+            const comparison = portraits?.current && portraits.builtin
+              ? t(portraits.current === portraits.builtin ? 'personaMove.samePortrait' : 'personaMove.differentPortrait')
+              : t('personaMove.avatar')
+            const personal = (label: string) => <><Portrait src={portraits?.current} name={name} />{label}</>
+            const builtin = (label: string) => <><Portrait src={portraits?.builtin} name={original} />{label}</>
             const lockMemory = shared && c.slug === 'xyra'
             const title = original+' · '+item.slug
-            if (review && !c.inPlace) return <Fragment key={item.slug}>{row(name,t('personaMove.copy'),<div>{t('personaMove.copySummary',{id:c.id})}</div>)}</Fragment>
+            if (review && !c.inPlace) return <Fragment key={item.slug}>{row(personal(name),t('personaMove.copy'),<div>{t('personaMove.copySummary',{id:c.id})}</div>)}</Fragment>
             const update = (patch: Partial<PersonalChoice>) => setChoices(old => old.map((x,j) => j === i ? { ...x, ...patch } : x))
             const ok = validPersonalId(c.id, plan, available)
             return <Fragment key={item.slug}>
+              <div className="persona-pair">
+                <div>
+                  <Portrait src={portraits?.current} name={current} alt={comparison} noPortrait={portraits?.noPortrait} />
+                  <div>
+                    <small>{done ? t(c.inPlace ? 'personaMove.previousAgent' : 'personaMove.personalAgent')
+                      : t(review ? 'personaMove.beforeUpdate' : 'personaMove.currentAgent')}</small>
+                    <strong>{done && !c.inPlace ? name : current}</strong>
+                  </div>
+                </div>
+                <div>
+                  <Portrait src={portraits?.builtin} name={original} alt={t('personaMove.avatar')} />
+                  <div>
+                    <small>{t(review ? 'personaMove.afterUpdate' : 'personaMove.newAgent')}</small>
+                    <strong>{original}</strong>
+                  </div>
+                </div>
+              </div>
               {!done && !review && !plan.resume && plan.supportsInPlace && <fieldset className="persona-mode" disabled={busy}>
-                <legend>{name} <span>· {item.slug}</span></legend>
+                <legend>{current} · {item.slug}</legend>
                 {!!item.changed?.length && <small>{t('personaMove.changed',{fields:item.changed.map(k=>t(`personaMove.${k}`)).join(locale==='en' ? ', ' : '、')})}</small>}
                 <div>{[false,true].map(direct => <label key={String(direct)}>
                   <input type="radio" name={'persona-'+item.slug} checked={!!c.inPlace === direct}
@@ -304,7 +355,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
                   {t(direct ? 'personaMove.direct' : 'personaMove.make')}
                 </label>)}</div>
               </fieldset>}
-              {c.inPlace ? row((review ? name+' → ' : '')+title,t('personaMove.kept'),<>
+              {c.inPlace ? row(builtin((review ? current+' → ' : '')+title),t('personaMove.kept'),<>
                 <div>{t('personaMove.data')}</div>
                 <div className="dialog-msg">{t('personaMove.refs')}</div>
                 {!!item.standIns && <div className="dialog-msg">{t('personaMove.peers',{count:item.standIns})}</div>}
@@ -314,7 +365,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
                   <div>{t('personaMove.noCopy')}</div>
                 </div>}
               </>) : <>
-              {row(done ? name+' · '+c.id : name, t('personaMove.copy'), <>
+              {row(personal(done ? name+' · '+c.id : name), t('personaMove.copy'), <>
                 <div className="dialog-msg">{t('personaMove.old')}</div>
                 {item.cloud && <div className="dialog-msg" style={{marginTop:6}}>{t(item.slug === 'muse' ? 'personaMove.local' : item.cloud === 'history' ? 'personaMove.history' : 'personaMove.preference')}</div>}
                 {!!item.standIns && <div className="dialog-msg" style={{marginTop:6}}>{t('personaMove.standIns',{count:item.standIns,name})}</div>}
@@ -325,7 +376,7 @@ export function PersonaMigration({ manual = false, onboarding = false }: { manua
                   <small id={`persona-id-hint-${item.slug}`} style={{ marginTop:6, color: ok ? undefined : 'var(--danger)' }}>{ok ? t('personaMove.hint',{from:item.slug,to:c.id}) :
                     t(/^[a-z0-9][a-z0-9-]{0,63}$/.test(c.id) ? 'personaMove.used' : 'personaMove.invalid')}</small></div>}
               </>)}
-              {row(original+' · '+item.slug,t('personaMove.stock'),<>
+              {row(builtin(title),t('personaMove.stock'),<>
                 {!done && <div className="dialog-msg">{t('personaMove.keep')}</div>}
                 {(['memory','skills'] as const).map(k => done ? <div key={k}>{t((k === 'memory' && lockMemory || c[k]) ? (k === 'memory' ? 'personaMove.memory' : 'personaMove.skills') : k === 'memory' ? 'personaMove.clean' : 'personaMove.reset')}</div> :
                   <label key={k} className="dialog-check" style={{ display:'flex', gap:8, alignItems:'center', marginTop:9, fontSize:'var(--ui-font-body)' }}>

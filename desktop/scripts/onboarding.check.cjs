@@ -44,11 +44,14 @@ async function main() {
   let failIntro = false
   let customizedAgent = false
   let migrationWrites = 0
+  const current = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const builtin = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUQAOw=='
   let signedIn = false // ④b 起:主进程回「已登录」,/agent/models 带云端后台模型(后台额度只计它)
   const stub = await startStubEngine({ models, override: async ({ path: p, method, body }) => {
     if (p === '/agent/persona-migration') {
       if (method === 'POST') migrationWrites++
       return { plan: customizedAgent ? { token: 'fixture', coding: false, supportsInPlace: true, taken: [],
+        portraits: { xyra: { currentName: 'My Xyra', currentNameEn: 'My Xyra', current, builtin } },
         items: [{ slug: 'xyra', name: 'My Xyra', nameEn: 'My Xyra', original: 'Xyra', originalEn: 'Xyra', id: 'my-xyra', memory: true, skills: false, changed: ['name'] }],
       } : null }
     }
@@ -399,9 +402,19 @@ async function main() {
     await win.locator('.ob-migration').click()
     const migration = win.locator('.persona-move')
     await migration.waitFor()
+    const checkPortraits = async (labels) => {
+      const pair = migration.locator('.persona-pair')
+      assert.deepEqual(await pair.locator('small').allTextContents(), labels)
+      assert.deepEqual(await pair.locator('img').evaluateAll(async imgs => {
+        await Promise.all(imgs.map(img => img.decode()))
+        return imgs.map(img => img.currentSrc)
+      }), [current, builtin])
+    }
+    await checkPortraits(['Your current agent', 'New built-in agent'])
     await migration.locator('input[type=radio]').last().check()
     await migration.locator('[data-primary]').click()
     await migration.locator('.persona-mode').waitFor({ state: 'detached' })
+    await checkPortraits(['Will be replaced', 'After the update'])
     await win.screenshot({ path: path.join(OUT, 'en-review-migration.png') })
     await win.keyboard.press('Escape'); await win.keyboard.press('Escape')
     await migration.waitFor({ state: 'detached' })
