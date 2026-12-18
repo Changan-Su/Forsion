@@ -396,7 +396,11 @@ describe('seedBundleAgents', () => {
 function makeAddon(folder: string, opts: { id?: string; extends?: unknown; apiVersion?: unknown; engine?: string; skill?: string; agent?: string } = {}): string {
   const dir = path.join(shared, 'plugins', folder);
   writeJson(path.join(dir, 'manifest.json'), { id: opts.id ?? folder, name: folder, version: '0.1.0', apiVersion: opts.apiVersion ?? 2, main: 'main.js', extends: opts.extends ?? { id: 'base' } });
-  if (opts.engine) writeJson(path.join(dir, 'tangu-plugins', opts.engine, 'tangu-plugin.json'), engineManifest(opts.engine));
+  if (opts.engine) {
+    writeJson(path.join(dir, 'tangu-plugins', opts.engine, 'tangu-plugin.json'), engineManifest(opts.engine));
+    mkdirSync(path.join(dir, 'tangu-plugins', opts.engine, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'tangu-plugins', opts.engine, 'dist', 'index.js'), 'export default { activate() {} };\n'); // 拓展的入口须真在自己目录里
+  }
   if (opts.skill) {
     mkdirSync(path.join(dir, 'skills', opts.skill), { recursive: true });
     writeFileSync(path.join(dir, 'skills', opts.skill, 'SKILL.md'), `---\nname: ${opts.skill}\ndescription: x\n---\n`);
@@ -533,6 +537,8 @@ describe('插件拓展的引擎那一半:缺省不装,点名才装(12-18 第 1 �
     expect(nominatedAddonPackages()).toHaveLength(1);
     writeJson(path.join(addon, 'manifest.json'), { id: 'my-addon', version: '0.2.0' }); // 去掉 extends
     expect(inspectNominatedAddons()).toEqual([{ entry: 'my-addon', ok: false, reason: 'not-addon' }]);
+    writeFileSync(path.join(addon, 'manifest.json'), '{"id": "my-addon", "extends": '); // 写坏了:拿不准,不装,报清单无效
+    expect(inspectNominatedAddons()).toEqual([{ entry: 'my-addon', ok: false, reason: 'invalid-manifest' }]);
     rmSync(addon, { recursive: true, force: true });
     expect(inspectNominatedAddons()).toEqual([{ entry: 'my-addon', ok: false, reason: 'not-found' }]);
     expect(addonEnginePluginRoots()).toEqual([]);

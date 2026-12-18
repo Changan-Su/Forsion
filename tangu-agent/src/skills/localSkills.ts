@@ -19,7 +19,7 @@ import { currentDisplayAgentSlug, currentRunCwd, currentStandIn } from '../seams
 import type { SkillRecord } from '../core/types.js';
 import { pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { listAgents } from '../agents/agentRegistry.js';
-import { disabledSkillNames } from './availability.js';
+import { disabledSkillNames, disabledSkillNamesKnown } from './availability.js';
 import { getPluginSkill, isPluginSkillActive, listPluginSkills, PLUGIN_SKILL_PREFIX } from './pluginSkills.js';
 
 export const LOCAL_SKILL_PREFIX = 'local:';
@@ -446,7 +446,7 @@ export function projectSkillStaysIn(s: SkillRecord, projectDir: string): boolean
 }
 
 /** 拓展包里的技能为什么没进清单:同 id 已有别的技能(哪一档的根)、被排在前面的拓展占了,或用户把这个名字停用了。 */
-export type AddonSkillConflict = { kind: 'skill'; source: SkillSource } | { kind: 'addon'; package: string } | { kind: 'disabled' };
+export type AddonSkillConflict = { kind: 'skill'; source: SkillSource } | { kind: 'addon'; package: string } | { kind: 'disabled' } | { kind: 'unknown' };
 /** 回报用:一个被点名的拓展包的技能,进了清单的与没进的。 */
 export interface AddonSkillOutcome { package: string; installed: string[]; skipped: Array<{ id: string; conflictsWith: AddonSkillConflict }> }
 
@@ -529,18 +529,36 @@ async function listFilesystemSkills(addonSink?: AddonSkillOutcome[]): Promise<Sk
   if (addonRoots.length) {
     const taken = new Map<string, AddonSkillConflict>();
     rawScanned.forEach((list, i) => { for (const s of list) taken.set(s.id, { kind: 'skill', source: roots[i][1] }); });
+    // 读失败 ≠ 名字空闲:普通根里同名的目录(SKILL.md 一时读不到也一样)照样算占着;根本身读不出、停用状态读不出 → 拿不准,一个都不上。
+    let unsure = false;
+    for (const [dir, src] of roots) {
+      let names: string[];
+      try {
+        names = await fs.readdir(dir);
+      } catch (e: any) {
+        if (e?.code !== 'ENOENT') unsure = true;
+        continue;
+      }
+      for (const n of names) if (!taken.has(`${LOCAL_SKILL_PREFIX}${n}`)) taken.set(`${LOCAL_SKILL_PREFIX}${n}`, { kind: 'skill', source: src });
+    }
+    const [knownUser, knownInherited] = await Promise.all([
+      disabledSkillNamesKnown('user'),
+      slug && SAFE_SLUG.test(slug) ? disabledSkillNamesKnown('inherited', slug) : Promise.resolve(new Set<string>()),
+    ]);
+    if (!knownUser || !knownInherited) unsure = true;
     for (const { root, pkg } of addonRoots) {
       const outcome: AddonSkillOutcome = { package: pkg.folder, installed: [], skipped: [] };
       addonSink?.push(outcome);
       const list = (await scanDir(root, 'bundle')).filter((s) => !standIn || skillStaysInRoot(s, root));
       for (const s of list) {
         const name = s.id.slice(LOCAL_SKILL_PREFIX.length);
-        const held = taken.get(s.id);
+        const held = unsure ? { kind: 'unknown' as const } : taken.get(s.id);
         if (held) { outcome.skipped.push({ id: s.id, conflictsWith: held }); continue; }
         taken.set(s.id, { kind: 'addon', package: pkg.folder });
         if (disabledUser.has(name) || disabledInherited.has(name)) { outcome.skipped.push({ id: s.id, conflictsWith: { kind: 'disabled' } }); continue; }
         outcome.installed.push(s.id);
-        byId.set(s.id, s);
+        // addonScoped:跟着点名单走的技能 —— skillLoadout 不把它物化进账号云盘(撤掉点名就该什么都不剩)。拷一份再打标,别改 scanDir 的缓存。
+        byId.set(s.id, { ...s, addonScoped: true } as SkillRecord);
       }
     }
   }

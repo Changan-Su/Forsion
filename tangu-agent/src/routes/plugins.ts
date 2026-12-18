@@ -104,7 +104,7 @@ router.post('/agent/reply-segments', authMiddleware, (req: AuthRequest, res) => 
 // 整份替换、不设过期(宿主不说话时名单停在最后一次的样子,直到再点名或引擎重启);回带同一份回报。
 router.get('/agent/plugin-addons', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  if (req.headers['x-forsion-remote']) return res.status(403).json({ detail: 'Local Desktop only' });
+  if (req.headers['x-forsion-remote'] !== undefined) return res.status(403).json({ detail: 'Local Desktop only' }); // 头在就拒(空值也算远端)
   try {
     const { addonReport } = await lifecycle();
     res.set('Cache-Control', 'no-store').json(await addonReport());
@@ -113,12 +113,12 @@ router.get('/agent/plugin-addons', authMiddleware, async (req: AuthRequest, res)
 
 router.put('/agent/plugin-addons', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  if (req.headers['x-forsion-remote']) return res.status(403).json({ detail: 'Local Desktop only' });
+  if (req.headers['x-forsion-remote'] !== undefined) return res.status(403).json({ detail: 'Local Desktop only' }); // 头在就拒(空值也算远端)
   try {
-    const { setAddonNominationLive, addonReport } = await lifecycle();
+    const { setAddonNominationLive } = await lifecycle();
     const r = await setAddonNominationLive((req.body || {}).addons);
-    if (!r.ok && r.reason === 'invalid-body') return res.status(400).json({ detail: 'addons must be an array of add-on folder names (at most 256)' });
-    const report = await addonReport();
+    if (!('report' in r)) return res.status(400).json({ detail: 'addons must be an array of add-on folder names (at most 256)' });
+    const report = r.report;
     const rejected = r.ok ? r.rejected.map((entry) => ({ entry, reason: 'invalid-entry' as const })) : [];
     res.set('Cache-Control', 'no-store').json(report.supported
       ? { ok: true, ...report, ignored: [...rejected, ...report.ignored] }

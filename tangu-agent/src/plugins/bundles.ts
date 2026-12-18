@@ -266,16 +266,24 @@ function inspectAddonEntry(entry: string, shared: SharedScan): { ok: true; pkg: 
   const root = path.join(forsionSharedDir(), 'plugins');
   const dir = path.join(root, entry);
   if (!isRealDir(dir) || !existsSync(path.join(dir, 'manifest.json'))) return { ok: false, reason: 'not-found' };
-  const addon = isAddonPackage(dir);
-  if (addon === null) return { ok: false, reason: 'unreadable' };
-  if (addon === false) return { ok: false, reason: 'not-addon' };
-  let m: { id?: unknown; apiVersion?: unknown; extends?: unknown };
-  try { m = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')) ?? {}; } catch { return { ok: false, reason: 'unreadable' }; }
+  // manifest 只读一次:身份、是不是拓展、叠在谁上面都出自这一份(读两次可能混进替换前后两个包)。不跟软链。
+  let raw: string;
+  try {
+    if (!lstatSync(path.join(dir, 'manifest.json')).isFile()) return { ok: false, reason: 'unreadable' };
+    raw = readFileSync(path.join(dir, 'manifest.json'), 'utf8');
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+  let m: { id?: unknown; apiVersion?: unknown; extends?: unknown } | null;
+  try { m = JSON.parse(raw); } catch { return { ok: false, reason: 'invalid-manifest' }; }
+  if (!m || typeof m !== 'object' || m.extends === undefined || m.extends === null) return { ok: false, reason: 'not-addon' };
   const bases = m.apiVersion === ADDON_API_VERSION ? addonBasesOf(m) : null;
   if (!bases) return { ok: false, reason: 'invalid-manifest' };
   // 同一个包既有普通目录、又有商店装的 market-<uuid>:只认商店那份(和 bundleDirs、桌面装载器同一条规则)
   if (shared.superseded().has(entry)) return { ok: false, reason: 'superseded' };
-  return { ok: true, pkg: { dir, folder: entry, id: bundleEffectiveId(dir), extends: bases } };
+  // 生效 id 与 bundleEffectiveId 同口径,只是用上面这一份 manifest
+  const id = MARKET_BUNDLE_DIR.test(entry) ? entry : typeof m.id === 'string' && SAFE_BUNDLE_ID.test(m.id) ? m.id : SAFE_BUNDLE_ID.test(entry) ? entry : null;
+  return { ok: true, pkg: { dir, folder: entry, id, extends: bases } };
 }
 
 /** 点名里一项的写法对不对:共享域 plugins/ 下的一个目录名,不带路径。 */

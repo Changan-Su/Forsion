@@ -5,7 +5,7 @@
  * 工具注册表都是模块级的,重新求值 = 引擎重启。插件把 activate / deactivate / import 记进 globalThis,测试直接读。
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, writeFileSync, rmSync, realpathSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, realpathSync, mkdtempSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -247,7 +247,7 @@ describe('拓展的引擎那一半:缺省不装,点名才装(第 1 步)', () => 
     writeAddon('my-addon', { engine: 'ae-addon' });
     const h = await host();
     await h.boot.activateAllPlugins();
-    expect(await h.boot.setAddonNominationLive(['plain', 'nope', '../my-addon', 'my-addon'])).toEqual({ ok: true, rejected: ['../my-addon'] });
+    expect(await h.boot.setAddonNominationLive(['plain', 'nope', '../my-addon', 'my-addon'])).toMatchObject({ ok: true, rejected: ['../my-addon'], report: { supported: true, nominated: ['plain', 'nope', 'my-addon'] } });
     expect(h.visible().sort()).toEqual(['ae_addon_tool', 'ae_plain_tool']);
     const rep = await h.boot.addonReport();
     expect(rep).toMatchObject({ supported: true, version: 1, nominated: ['plain', 'nope', 'my-addon'], ignored: [{ entry: 'nope', reason: 'not-found' }, { entry: 'plain', reason: 'not-addon' }] });
@@ -566,5 +566,153 @@ describe('拓展的引擎那一半:不许顶替(第 2 步)', () => {
     expect(st).toEqual({ 'addon-own': 'available', 'bundle-dup': 'shadowed', 'forsion-plugin': 'shadowed', 'off-skill': 'disabled' });
     await h.boot.setAddonNominationLive([]);
     expect((await listSkillCatalog()).filter((r) => r.path.includes('my-addon'))).toEqual([]);
+  });
+});
+
+
+describe('拓展的引擎那一半:评审返修(归属、会话工具、读失败、撤销)', () => {
+  const ctxOf = (h: Awaited<ReturnType<typeof host>>, extra: Record<string, unknown> = {}): any =>
+    ({ userId: 'u1', sessionId: 's1', appId: h.profile.appId, profile: h.profile, execMode: 'host', cwd: tmp, ...extra });
+  const def = (name: string, tag: string) => ({
+    name, definition: { type: 'function', function: { name, description: 'x', parameters: { type: 'object', properties: {} } } }, execute: () => tag,
+  });
+
+  it('meta 归属:拓展没登记上的 meta 不因撤掉拓展被注销;拓展先登记、普通插件后来同 id 登记 → 撤拓展不碰普通插件那份', async () => {
+    writeBundle('base', 'ae-base', { tag: 'base', metaId: 'ae-addon' }); // 普通插件的 meta id 恰好是拓展引擎插件的 id
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', tools: [{ name: 'ae_addon_tool' }] } });
+    writeAddon('early-addon', { engine: 'ae-early', engineSpec: { tag: 'early', metaId: 'ae-shared-meta', tools: [{ name: 'ae_early_tool' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon', 'early-addon']);
+    expect(h.registry.getPluginMeta('ae-addon')?.toolProvider?.id).toBe('p:ae-base');
+    expect(h.registry.getPluginMeta('ae-shared-meta')?.toolProvider?.id).toBe('addon:early-addon:ae-early:p:ae-early');
+    writeBundle('late', 'ae-late', { tag: 'late', metaId: 'ae-shared-meta' }); // 后装的普通插件登记同一个 meta id
+    await h.boot.rescanPlugins();
+    expect(h.registry.getPluginMeta('ae-shared-meta')?.toolProvider?.id).toBe('p:ae-late');
+    await h.boot.setAddonNominationLive([]);
+    expect(h.registry.getPluginMeta('ae-addon')?.toolProvider?.id).toBe('p:ae-base'); // 没被当成拓展的注销掉
+    expect(h.registry.getPluginMeta('ae-shared-meta')?.toolProvider?.id).toBe('p:ae-late'); // 没被休眠、没被注销
+    expect(h.visible().sort()).toEqual(['ae_base_tool', 'ae_late_tool']);
+  });
+
+  it('provider id:同包两个引擎插件报同一个 id 互不覆盖;加了前缀仍撞上别人此刻占着的槽位 → 拓展那个不登记,回报写明', async () => {
+    const pkg = writeAddon('my-addon', { engine: 'ae-one', engineSpec: { tag: 'one', providerId: 'p:same', tools: [{ name: 'ae_one_tool' }] } });
+    writeEngine(pkg, 'ae-two', { tag: 'two', providerId: 'p:same', tools: [{ name: 'ae_two_tool' }] });
+    writeBundle('base', 'ae-base', { tag: 'base', providerId: 'addon:squat-addon:ae-squat:p:ae-squat', tools: [{ name: 'ae_base_tool' }] });
+    writeAddon('squat-addon', { engine: 'ae-squat', engineSpec: { tag: 'squat', tools: [{ name: 'ae_squat_tool' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon', 'squat-addon']);
+    expect(h.visible().sort()).toEqual(['ae_base_tool', 'ae_one_tool', 'ae_two_tool']);
+    const squat = ((await h.boot.addonReport()) as any).packages.find((p: any) => p.folder === 'squat-addon');
+    expect(squat.skipped).toEqual([{ kind: 'provider', name: 'addon:squat-addon:ae-squat:p:ae-squat' }]);
+    await h.boot.setAddonNominationLive([]);
+    expect(h.visible()).toEqual(['ae_base_tool']);
+  });
+
+  it('依赖别名:商店装的普通插件以 market-… 运行,旧包 id 还是它的;拓展的引擎插件用这个 id 不装', async () => {
+    const market = path.join(process.env.TANGU_HOME!, 'plugins', 'market-12345678-1234-1234-1234-123456789abc');
+    const tmpPkg = path.join(tmp, 'mk'); // 先写在别处,再挪成商店装的目录名
+    writeEngine(tmpPkg, 'ae-dep', { tag: 'market', tools: [{ name: 'ae_dep_market' }] });
+    mkdirSync(path.dirname(market), { recursive: true });
+    const { renameSync } = await import('node:fs');
+    renameSync(path.join(tmpPkg, 'tangu-plugins', 'ae-dep'), market);
+    writeAddon('my-addon', { engine: 'ae-dep', engineSpec: { tag: 'addon', tools: [{ name: 'ae_dep_addon' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(h.visible().filter((n) => n.startsWith('ae_dep'))).toEqual([]); // 商店插件的工具名经 market 改名,拓展那件不在
+    expect(g.__aeImports['ae-dep']).toBe(1); // 只 import 了商店那份
+    const pkg = ((await h.boot.addonReport()) as any).packages[0];
+    expect(pkg.skipped).toEqual([{ kind: 'plugin', name: 'ae-dep', conflictsWith: { kind: 'plugin' } }]);
+  });
+
+  it('会话自带的工具:自定义工具同名 → 拓展那件不进本次工具面;profile 自带 provider 同名 → 执行的是 profile 那份', async () => {
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', tools: [{ name: 'ae_own' }, { name: 'ae_app' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(h.tools.resolveTools(h.profile, ctxOf(h)).has('ae_own')).toBe(true);
+    const custom = new Map([['ae_own', { name: 'ae_own' }]]);
+    expect(h.tools.resolveTools(h.profile, ctxOf(h, { customTools: custom })).has('ae_own')).toBe(false);
+    const app = { id: 'app', tools: () => [def('ae_app', 'app')] } as any;
+    const profile = { ...h.profile, toolLoadout: { ...h.profile.toolLoadout, providers: [...(h.profile.toolLoadout.providers ?? []), app] } };
+    const sources = new Map<string, any>();
+    const out = h.tools.resolveTools(profile as any, ctxOf(h, { profile }), undefined, undefined, sources);
+    if (out.has('ae_app')) expect(sources.get('ae_app')).toBe(app);
+  });
+
+  it('拓展包里软链出去的子插件目录、入口走出自己目录的,都不装', async () => {
+    const pkg = writeAddon('my-addon', { engine: 'ae-addon' });
+    const outside = path.join(tmp, 'outside');
+    writeEngine(outside, 'ae-linked', { tag: 'linked' });
+    symlinkSync(path.join(outside, 'tangu-plugins', 'ae-linked'), path.join(pkg, 'tangu-plugins', 'ae-linked'));
+    writeEngine(pkg, 'ae-escape', { tag: 'escape' });
+    const escapeDir = path.join(pkg, 'tangu-plugins', 'ae-escape');
+    json(path.join(escapeDir, 'tangu-plugin.json'), { id: 'ae-escape', name: 'x', version: '1.0.0', apiVersion: 1, entry: '../../../../outside/tangu-plugins/ae-linked/dist/index.js' });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(h.visible()).toEqual(['ae_addon_tool']);
+    expect(g.__aeImports['ae-linked']).toBeUndefined();
+  });
+
+  it('工具计划每次读取现算一份:同一段同步调用里普通 provider 的动态清单变了,下一次读就按新的判;撤掉的旧句柄一件不交', async () => {
+    writeAddon('my-addon', { engine: 'ae-addon', engineSpec: { tag: 'addon', tools: [{ name: 'ae_flip' }] } });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    let calls = 0;
+    const flip = { id: 'flip', origin: 'plugin', ownerPlugin: 'flip', tools: () => (calls++ % 2 === 0 ? [def('ae_flip', 'flip')] : []) } as any;
+    h.tools.registerToolProvider(flip);
+    const run = () => {
+      const sources = new Map<string, any>();
+      const out = h.tools.resolveTools(h.profile, ctxOf(h), undefined, undefined, sources);
+      return out.has('ae_flip') ? String(sources.get('ae_flip').id) : null;
+    };
+    expect(run()).toBe('flip'); // 这次 flip 交了 ae_flip:拓展让;结果也用的是同一次枚举
+    expect(run()).toMatch(/^addon:my-addon:ae-addon:/); // 紧接着(同一 tick)flip 不交了:轮到拓展那件
+    h.tools.unregisterToolProvider('flip');
+    const stale = h.tools.listToolProviders().find((p) => p.id.startsWith('addon:'))!;
+    expect(stale.tools().map((t) => t.name)).toEqual(['ae_flip']);
+    await h.boot.setAddonNominationLive([]);
+    expect(stale.tools()).toEqual([]);
+  });
+
+  it('技能读失败 ≠ 名字空闲:用户目录里同名目录读不出 SKILL.md 也算占着;停用状态文件写坏了 → 拓展技能一个都不上;装上的标 addonScoped(不物化进账号)', async () => {
+    writeAddon('my-addon', { skill: 'ghost-skill' });
+    const addon = path.join(shared, 'plugins', 'my-addon');
+    mkdirSync(path.join(addon, 'skills', 'fine-skill'), { recursive: true });
+    writeFileSync(path.join(addon, 'skills', 'fine-skill', 'SKILL.md'), '---\nname: fine-skill\ndescription: x\n---\n');
+    mkdirSync(path.join(process.env.TANGU_HOME!, 'skills', 'ghost-skill'), { recursive: true }); // 只有目录,没有 SKILL.md
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    const { listLocalSkills } = await import('../skills/localSkills.js');
+    const fine = (await listLocalSkills()).find((s) => s.id === 'local:fine-skill') as any;
+    expect(fine?.addonScoped).toBe(true);
+    expect((await listLocalSkills()).some((s) => s.id === 'local:ghost-skill')).toBe(false);
+    let pkg = ((await h.boot.addonReport()) as any).packages[0];
+    expect(pkg.skills).toEqual(['local:fine-skill']);
+    expect(pkg.skipped).toEqual([{ kind: 'skill', name: 'local:ghost-skill', conflictsWith: { kind: 'skill', source: 'user' } }]);
+    writeFileSync(path.join(process.env.TANGU_HOME!, 'skills', '.disabled-skills.json'), '{not json');
+    expect((await listLocalSkills()).some((s) => s.id === 'local:fine-skill')).toBe(false);
+    pkg = ((await h.boot.addonReport()) as any).packages[0];
+    expect(pkg.skills).toEqual([]);
+    expect(pkg.skipped).toEqual(expect.arrayContaining([{ kind: 'skill', name: 'local:fine-skill', conflictsWith: { kind: 'unknown' } }]));
+  });
+
+  it('刚卸载(目录还没删)的拓展引擎插件:再点名也不复活', async () => {
+    writeAddon('my-addon', { engine: 'ae-addon' });
+    const h = await host();
+    await h.boot.activateAllPlugins();
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(h.visible()).toEqual(['ae_addon_tool']);
+    await h.boot.removePluginLive('ae-addon');
+    expect(h.visible()).toEqual([]);
+    await h.boot.setAddonNominationLive([]);
+    await h.boot.setAddonNominationLive(['my-addon']);
+    expect(h.visible()).toEqual([]);
+    expect(g.__aeImports['ae-addon']).toBe(1);
   });
 });
