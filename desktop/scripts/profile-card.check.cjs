@@ -73,6 +73,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     const after = await mainState()
     rep.check('开面板后主窗 Space、激活标签都没变,也没开整页资料', after.space === before.space && after.tabs === before.tabs && after.fullProfile === 0, JSON.stringify({ before, after }))
     if (panel) await panel.screenshot({ path: path.join(SHOTS, 'peek-panel.png') }).catch(() => {})
+    // 主窗聊天 + 面板同屏:整屏截一张(只读屏幕,不动鼠标);PEEK_SCREEN=<文件路径> 时才截
+    if (panel && process.env.PEEK_SCREEN && process.platform === 'darwin') require('child_process').spawnSync('screencapture', ['-x', process.env.PEEK_SCREEN])
     if (!panel) return
     await panel.locator('[data-act="peek-open-full"]').click()
     const landed = await win.waitForSelector('[data-agent-profile="xyra"]:not(.compact)', { timeout: 8000 }).then(() => true, () => false)

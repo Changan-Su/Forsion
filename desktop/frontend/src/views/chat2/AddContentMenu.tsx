@@ -60,7 +60,7 @@ interface ViewCandidate {
   meta?: string
 }
 
-const OMIT_VIEW_TYPES = new Set(['chat', 'chat-panel', 'home', 'launcher', 'sidebar-empty'])
+const OMIT_VIEW_TYPES = new Set(['chat', 'chat-panel', 'home', 'launcher', 'sidebar-empty', 'agent-peek'])
 /** 原生半屏「全部会话」页最多带多少条(原生解析上限 600 项/请求;搜索在原生侧对这份做)。 */
 export const NATIVE_ALL_SESSIONS_CAP = 300
 
