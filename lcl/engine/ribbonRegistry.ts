@@ -52,6 +52,54 @@ interface V2 {
   commandIcons: Record<string, string>
 }
 
+/** 上区置顶组(12-18 方案 C):item id,按条上显示序。照 ORDER_KEY 只存本地(不进云同步,切账号时保留)。
+ *  与 RibbonItem.pinned(账号卡钉在最底)无关。 */
+const PIN_TOP_KEY = 'forsion_tangu_ribbon_pinned_top'
+/** 缺省置顶的四个 Space,与 desktop homeSlot.tsx 的 defaultTopOrder 前四个一致。 */
+export const PIN_TOP_DEFAULTS: readonly string[] = ['space:tangu', 'space:amadeus', 'space:calendar', 'space:luoshu']
+
+/** 读一个 id 数组键的三态:数组 = 读到;null = 键不存在;undefined = 读失败 / 解析失败 / 不是字符串数组(= 不知道)。
+ *  「读失败 ≠ 空」:undefined 不许当 [] 往下走,更不许据此写回。 */
+export type IdListRead = string[] | null | undefined
+export function readIdList(key: string): IdListRead {
+  let raw: string | null
+  try { raw = localStorage.getItem(key) } catch { return undefined }
+  if (raw === null) return null
+  try {
+    const v: unknown = JSON.parse(raw)
+    return Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined
+  } catch { return undefined }
+}
+
+/** 缺省置顶的播种结果(纯函数);undefined = 这次不播种、也不写盘。
+ *  - pinned 键已存在(含用户全取消后的 [])或读失败 → 不播种。
+ *  - order 读失败 → 不知道用户怎么排的,不播种。
+ *  - order 为空(没拖过)→ 四个全置顶,装没装都算(没装的留在列表里,装回来就进置顶组)。
+ *  - order 非空 → 只看**持久化数据**(order 按 rankIds 同一规则并上 defaults),取从头起连续落在四个缺省 id 里的那段。
+ *    不看此刻注册了谁:Space / 插件图标异步注册,按「此刻的条」算会在小洛书没到时只置顶到日历、或在用户排第一的
+ *    插件 Space 没到时把 Tangu 误判成第一格;按持久数据算,早调晚调结果一样,晚注册也改不了。
+ *    order 里排在前面的 id 此刻没装(或是插件没到),一律当「占着一格的别的东西」:前缀到它为止。宁可少置顶,
+ *    也不让任何一格挪位。收纳夹成员不在条上,跳过不算格,也绝不进结果。
+ *    defaults 还没设(宿主没注入)时等一等:返回 undefined,下次再算。 */
+export function seedPinnedTop(input: { pinned: IdListRead; order: IdListRead; defaults: readonly string[]; folderMembers: Iterable<string> }): string[] | undefined {
+  const { pinned, order, defaults } = input
+  if (pinned !== null || order === undefined) return undefined
+  const inFolder = new Set(input.folderMembers)
+  if (!order || order.length === 0) return PIN_TOP_DEFAULTS.filter((id) => !inFolder.has(id))
+  if (!defaults.length) return undefined
+  const out: string[] = []
+  for (const id of new Set([...order, ...defaults])) {
+    if (inFolder.has(id)) continue
+    if (!PIN_TOP_DEFAULTS.includes(id)) break
+    out.push(id)
+  }
+  return out
+}
+
+function loadPinnedTop(): string[] {
+  return readIdList(PIN_TOP_KEY) ?? [] // 读失败 / 不存在:本次按「无置顶」显示,不写盘
+}
+
 function loadExpanded(): boolean {
   try { return localStorage.getItem(EXPANDED_KEY) === '1' } catch { return false }
 }
@@ -86,6 +134,14 @@ interface RibbonState extends V2 {
   /** 上区图标的用户自定义顺序(item id);未列出的新图标按注册序追加在后。 */
   defaultTopOrder: string[]
   order: string[]
+  /** 上区置顶组(item id,按显示序;可含没装的,装回来就进置顶组)。置顶的排在上区最前、不进「+N」、滚轮不动。 */
+  pinnedTop: string[]
+  /** 整组重写置顶(拖拽跨分隔线 / 组内重排)。 */
+  setPinnedTop(ids: string[]): void
+  /** 右键「置顶」:追加到置顶组末尾。 */
+  pinTop(id: string): void
+  /** 右键「取消置顶」:出组,排到非置顶组第一格(紧挨分隔线下面,不远跳)。 */
+  unpinTop(id: string): void
   /** 中间最多露几个最近使用的 Space(0–5)。 */
   recentCount: number
   setRecentCount(n: number): void
@@ -134,6 +190,31 @@ export const useRibbonStore = create<RibbonState>((set) => {
     expanded: loadExpanded(),
     defaultTopOrder: [],
     order: loadOrder(),
+    pinnedTop: loadPinnedTop(),
+    setPinnedTop: (ids) => {
+      const pinnedTop = [...new Set(ids)]
+      try { localStorage.setItem(PIN_TOP_KEY, JSON.stringify(pinnedTop)) } catch { /* ignore */ }
+      set({ pinnedTop })
+    },
+    pinTop: (id) => {
+      const s = useRibbonStore.getState()
+      // 收纳夹不能置顶,夹里的成员也不置顶(不在条上;要置顶先移出收纳夹)
+      if (s.pinnedTop.includes(id) || id.startsWith('folder:') || s.folders.some((f) => f.items.includes(id))) return
+      s.setPinnedTop([...s.pinnedTop, id])
+    },
+    unpinTop: (id) => {
+      const s = useRibbonStore.getState()
+      if (!s.pinnedTop.includes(id)) return
+      const pinnedTop = s.pinnedTop.filter((x) => x !== id)
+      // 排到非置顶组的第一格:order 里挪到第一个非置顶 id 之前(置顶的在 order 里的位置不影响显示)。
+      // order 为空(没拖过)时只写 [id]:其余照旧按 defaults / 注册序排。
+      const base = s.order.filter((x) => x !== id)
+      const at = base.findIndex((x) => !pinnedTop.includes(x))
+      const order = at < 0 ? [...base, id] : [...base.slice(0, at), id, ...base.slice(at)]
+      try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)) } catch { /* ignore */ }
+      set({ order })
+      s.setPinnedTop(pinnedTop)
+    },
     recentCount: loadRecentCount(),
     setRecentCount: (n) => {
       try { localStorage.setItem(RECENT_COUNT_KEY, String(n)) } catch { /* private mode */ }
@@ -201,10 +282,15 @@ export const useRibbonStore = create<RibbonState>((set) => {
       return f.zone === 'top' ? { folders, order: ids } : { folders, bottomOrder: ids }
     }),
     setFolderItems: (id, items) => setp((s) => ({ folders: s.folders.map((f) => (f.id === id ? { ...f, items } : f)) })),
-    moveIntoFolder: (folderId, itemId) => setp((s) => ({
-      folders: s.folders.map((f) =>
-        f.id === folderId ? { ...f, items: [...f.items.filter((x) => x !== itemId), itemId] } : { ...f, items: f.items.filter((x) => x !== itemId) }),
-    })),
+    moveIntoFolder: (folderId, itemId) => {
+      // 不变量:收纳夹成员不置顶。界面上置顶的拖不进收纳夹;万一进了(别的入口),这里先把它摘出置顶组
+      const pins = useRibbonStore.getState().pinnedTop
+      if (pins.includes(itemId)) useRibbonStore.getState().setPinnedTop(pins.filter((x) => x !== itemId))
+      setp((s) => ({
+        folders: s.folders.map((f) =>
+          f.id === folderId ? { ...f, items: [...f.items.filter((x) => x !== itemId), itemId] } : { ...f, items: f.items.filter((x) => x !== itemId) }),
+      }))
+    },
     moveOutOfFolder: (itemId) => setp((s) => ({ folders: s.folders.map((f) => ({ ...f, items: f.items.filter((x) => x !== itemId) })) })),
     addCommandItem: (cmdId) => setp((s) => (s.commandItems.includes(cmdId) ? {} : {
       commandItems: [...s.commandItems, cmdId],
@@ -226,6 +312,18 @@ export const useRibbonStore = create<RibbonState>((set) => {
 // 设置开在另一扇窗(设置浮窗)里:那边改了个数,这边靠 storage 事件跟上(同一扇窗里改的走 setRecentCount)。
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => { if (e.key === RECENT_COUNT_KEY) useRibbonStore.setState({ recentCount: loadRecentCount() }) })
+}
+
+/** 缺省置顶只播种一次(见 seedPinnedTop)。每次都现读盘:别的窗口先播种 / 用户已改过的,这里读到键就收下、不再种。
+ *  Ribbon 与手机「应用」页都调;算法只看持久数据,谁先调、调几次结果都一样。 */
+export function ensurePinnedTopSeed(): void {
+  const s = useRibbonStore.getState()
+  const pinned = readIdList(PIN_TOP_KEY)
+  if (pinned) { if (pinned.join('\n') !== s.pinnedTop.join('\n')) useRibbonStore.setState({ pinnedTop: pinned }); return }
+  // 收纳夹存档读不出来 = 不知道谁在夹里(loadV2 已把它当空),这次也不播种
+  try { const raw = localStorage.getItem(V2_KEY); if (raw !== null) JSON.parse(raw) } catch { return }
+  const ids = seedPinnedTop({ pinned, order: readIdList(ORDER_KEY), defaults: s.defaultTopOrder, folderMembers: s.folders.flatMap((f) => f.items) })
+  if (ids) s.setPinnedTop(ids)
 }
 
 export const addRibbonIcon = (item: RibbonItem): void => useRibbonStore.getState().addRibbonIcon(item)
@@ -261,13 +359,48 @@ export function reorderBase(persisted: string[], visible: string[], movedId: str
   return unionOrder(persisted, visible).filter((id) => id !== movedId)
 }
 
+/** 上区:置顶的按 pinnedTop 的顺序排最前,其余保持 ranked 的次序。pins = 排在最前的置顶个数(只算此刻在列表里的;
+ *  没装的、主位槽里的、收纳夹本身都不算)。⌘1…⌘9、条上的快捷键提示、「+N」浮层都按这同一份顺序。 */
+export function pinFirst(ranked: string[], pinnedTop: readonly string[]): { ids: string[]; pins: number } {
+  const have = new Set(ranked)
+  const pins = [...new Set(pinnedTop)].filter((id) => have.has(id) && !id.startsWith('folder:'))
+  const set = new Set(pins)
+  return { ids: [...pins, ...ranked.filter((id) => !set.has(id))], pins: pins.length }
+}
+
+/** 上区拖拽落点对置顶组的影响(拖过分隔线 = 置顶 / 取消置顶,落在哪就是哪)。
+ *  落点规则同条上的 moveTo:顶掉 targetId 当下占的那格。target 是置顶的 = 落进置顶组(组内重排 / 新置顶);
+ *  target 不是置顶的或为 null(区末尾 /「+N」)= 落在置顶组外(原本置顶的就取消)。
+ *  返回新的 pinnedTop;null = 拒收(收纳夹不能置顶)。pinnedTop 里没装的 id 原样留着、相对次序不变。 */
+export function pinnedAfterDrop(pinnedTop: string[], visiblePins: readonly string[], movedId: string, targetId: string | null): string[] | null {
+  if (targetId !== null && visiblePins.includes(targetId)) {
+    if (movedId.startsWith('folder:')) return null
+    return moveTo(pinnedTop, movedId, pinnedTop.indexOf(targetId))
+  }
+  return pinnedTop.includes(movedId) ? pinnedTop.filter((x) => x !== movedId) : pinnedTop
+}
+/** 置顶的拖到线下:它在条上本在所有非置顶项之上,往下拖 = 落在目标之下(同 moveTo 下移的语义);target null = 区末尾。
+ *  不能直接 moveTo(full, …):它在持久顺序里的旧位置可能排在目标后面,那样会落到目标之上,和让位预览对不上。 */
+export function orderAfterUnpin(full: string[], movedId: string, targetId: string | null): string[] {
+  const base = full.filter((x) => x !== movedId)
+  const ti = targetId === null ? -1 : base.indexOf(targetId)
+  base.splice(ti < 0 ? base.length : ti + 1, 0, movedId)
+  return base
+}
+
 /** 竖排等高槽位的落点判定:指针 y → 槽下标。
  *  几何全是视口 px(rect 系,与 clientY 同坐标系;offsetTop 那套是未缩放局部 px,body zoom 下会算歪)。
  *  grabDy = 抓取点到被拖项顶边的距离 → 拿「被拖项自己的虚拟顶边」四舍五入到最近的槽:上下对称、
  *  过半槽才换位,且槽间隙里照样有确定落点(旧的「命中哪个子元素」判法在 4px 间隙里直接丢落点)。 */
-export function slotIndexAt(clientY: number, count: number, g: { top: number; pitch: number; grabDy: number }): number {
+export function slotIndexAt(clientY: number, count: number, g: { top: number; pitch: number; grabDy: number; sepAt?: number; sepPx?: number }): number {
   if (count < 2 || !g.pitch) return 0
-  return Math.max(0, Math.min(count - 1, Math.round((clientY - g.grabDy - g.top) / g.pitch)))
+  const y = clientY - g.grabDy - g.top
+  // 置顶组与其余之间有一条分隔线(sepAt = 线下第一格的下标,sepPx = 线多占的视口 px):过了两格中点才算到线下,再扣掉线高
+  if (g.sepAt && g.sepPx) {
+    if (y > (g.sepAt - 0.5) * g.pitch + g.sepPx / 2) return Math.max(0, Math.min(count - 1, Math.max(g.sepAt, Math.round((y - g.sepPx) / g.pitch))))
+    return Math.max(0, Math.min(count - 1, g.sepAt - 1, Math.round(y / g.pitch)))
+  }
+  return Math.max(0, Math.min(count - 1, Math.round(y / g.pitch)))
 }
 
 /** 拖拽重排:把 movedId 挪到下标 to —— 即「顶掉」原本占着 to 的那个,其余顺次让位(iOS 桌面图标那套)。
