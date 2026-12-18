@@ -89,15 +89,19 @@ async function shootVariant(win, v) {
   const btn = win.locator('.t2c-row .model-pill-btn').first()
   const open = async () => { if ((await btn.getAttribute('aria-expanded')) !== 'true') await btn.click(); await win.waitForTimeout(500) }
   const shotMenu = async (tag) => {
+    // 先等到真的是这一档再拍(缺省可见档不含 Off,按键数推不准)
+    await win.waitForFunction((t) => document.querySelector('.cm-effort')?.getAttribute('data-effort') === t, tag, { timeout: 5000 })
     const box = await win.locator('.cm-effort').first().boundingBox()
-    if (box) await win.screenshot({ path: path.join(SHOTS, `${v.name}-menu-${tag}.png`), clip: { x: box.x - 12, y: box.y - 90, width: box.width + 24, height: box.height + 100 } })
+    if (!box) throw new Error(`找不到滑杆:${tag}`)
+    await win.screenshot({ path: path.join(SHOTS, `${v.name}-menu-${tag}.png`), clip: { x: box.x - 12, y: box.y - 90, width: box.width + 24, height: box.height + 100 } })
   }
   const confirm = win.locator('[data-ultra-confirm] .dialog-btn[data-primary]')
   const input = win.locator('.cm-effort-input').first()
   await open()
   await input.focus()
-  await win.keyboard.press('Home'); await win.keyboard.press('ArrowRight'); await win.keyboard.press('ArrowRight')
-  await win.waitForTimeout(500); await shotMenu('medium')
+  await win.keyboard.press('Home')
+  for (let i = 0; i < 6 && (await win.locator('.cm-effort').first().getAttribute('data-effort')) !== 'medium'; i++) { await win.keyboard.press('ArrowRight'); await win.waitForTimeout(150) }
+  await win.waitForTimeout(400); await shotMenu('medium')
   await win.keyboard.press('End')
   await win.waitForTimeout(400)
   if (await confirm.count()) { await confirm.click(); await win.waitForTimeout(500); await open() }

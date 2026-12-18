@@ -2245,28 +2245,44 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   --effort-violet: #9486fa;
   --effort-rose: #ee7fae;
   --effort-orange: #f6aa72;
-  --effort-g-base: linear-gradient(90deg, color-mix(in oklab, var(--signal-fill) 80%, #fff), var(--signal-fill));
+  --effort-g-base: linear-gradient(90deg, var(--signal-fill), var(--signal-fill));
   --effort-g-max: linear-gradient(90deg, var(--signal-fill), var(--effort-violet));
   --effort-g-ultra: linear-gradient(90deg, var(--signal-fill) 0%, var(--effort-violet) 40%, var(--effort-rose) 74%, var(--effort-orange) 96%);
-  --effort-g-name: linear-gradient(90deg, var(--effort-violet), var(--effort-rose) 60%, var(--effort-orange));
+}
+/* 档名用同一条渐变写,但轨道那几支色标太浅、在浅色底上当 12px 字读不清:写字时往正文色靠一截(浅色压深 45%,暗色提亮 20%),
+   theme-contrast 钉每个色标 ≥ 4.5。不支持 color-mix / 文字裁切的环境档名回落正文色实字(下面 @supports 才换渐变字)。 */
+@supports (color: color-mix(in oklab, red 50%, blue)) {
+  .cm-effort, .model-pill-btn {
+    --effort-g-base: linear-gradient(90deg, color-mix(in oklab, var(--signal-fill) 80%, #fff), var(--signal-fill));
+    --effort-ink-fill: color-mix(in oklab, var(--signal-fill) 55%, var(--text));
+    --effort-ink-violet: color-mix(in oklab, var(--effort-violet) 55%, var(--text));
+    --effort-ink-rose: color-mix(in oklab, var(--effort-rose) 55%, var(--text));
+    --effort-ink-orange: color-mix(in oklab, var(--effort-orange) 55%, var(--text));
+  }
+  :root[data-mode='dark'] :is(.cm-effort, .model-pill-btn) {
+    --effort-ink-fill: color-mix(in oklab, var(--signal-fill) 80%, var(--text));
+    --effort-ink-violet: color-mix(in oklab, var(--effort-violet) 80%, var(--text));
+    --effort-ink-rose: color-mix(in oklab, var(--effort-rose) 80%, var(--text));
+    --effort-ink-orange: color-mix(in oklab, var(--effort-orange) 80%, var(--text));
+  }
+  .cm-effort, .model-pill-btn {
+    --effort-g-max-text: linear-gradient(90deg, var(--effort-ink-fill), var(--effort-ink-violet));
+    --effort-g-name-text: linear-gradient(90deg, var(--effort-ink-violet), var(--effort-ink-rose) 60%, var(--effort-ink-orange));
+  }
 }
 @supports (background: linear-gradient(in oklch, red, blue)) {
   .cm-effort, .model-pill-btn {
     --effort-g-max: linear-gradient(to right in oklch, var(--signal-fill), var(--effort-violet));
     --effort-g-ultra: linear-gradient(to right in oklch, var(--signal-fill) 0%, var(--effort-violet) 40%, var(--effort-rose) 74%, var(--effort-orange) 96%);
-    --effort-g-name: linear-gradient(to right in oklch, var(--effort-violet), var(--effort-rose) 60%, var(--effort-orange));
+    --effort-g-max-text: linear-gradient(to right in oklch, var(--effort-ink-fill), var(--effort-ink-violet));
+    --effort-g-name-text: linear-gradient(to right in oklch, var(--effort-ink-violet), var(--effort-ink-rose) 60%, var(--effort-ink-orange));
   }
 }
 /* 收起的胶囊从滑杆派生:Max 不再整颗染紫,底 = 提亮色淡淡混进胶囊底,档名用同一条 Max 渐变写 */
 .composer-chip.model-pill-btn.is-max {
   background: color-mix(in oklab, var(--signal-fill) 13%, var(--overlay-light, rgba(127, 127, 127, 0.1)));
 }
-.composer-chip.model-pill-btn.is-max:not(.is-ultra) :is(.pill-model-effort, .model-pill-compact-effort) {
-  background: var(--effort-g-max);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
+
 .model-pill-wrap.is-open { flex-shrink: 0; }
 /* 带图标的那颗挂 .capsule-pill(公共几何,见项目胶囊那段):绝对定位的流光 / 角锁不参与居中 */
 .model-pill-btn.capsule-pill > :is(.pill-ultra-sheen, .model-pill-corner-lock) { justify-self: auto; }
@@ -2317,13 +2333,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 /* Fast 行:说明写在标签下 —— 「约 2 倍出字速度，额度消耗更快」放在右侧一行放不下,截断会先吃掉最要紧的额度提示。 */
 .cm-fast-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .cm-fast-note { color: var(--text-faint); font-size: var(--t2c-font-meta, 11px); line-height: 1.35; }
-.cm-effort.is-max .cm-effort-value {
-  background: var(--effort-g-max);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  font-weight: 650;
-}
+.cm-effort.is-max .cm-effort-value { color: var(--text); font-weight: 650; }
 .cm-model-row { margin-top: 2px; }
 
 /* Effort：原生 range 负责拖拽 / 键盘 / 无障碍；下面这层只负责 ChatGPT 同款的粗轨、节点和白色圆把手(形态 12-18 定了不换)。
@@ -2467,12 +2477,24 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .pill-ultra-tag,
 .cm-effort.is-max.is-ultra .cm-effort-value {
   flex: none;
-  background: var(--effort-g-name);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--text);
   font-weight: 700;
   letter-spacing: 0.02em;
+}
+/* 渐变字:Max 档名 = 填充色 → 紫,Ultra 档名 = 紫 → 玫红 → 橙(写字用压过的那组色标,见上面 --effort-ink-*)。不发光。 */
+@supports ((background-clip: text) or (-webkit-background-clip: text)) and (color: color-mix(in oklab, red 50%, blue)) {
+  .cm-effort.is-max .cm-effort-value,
+  .composer-chip.model-pill-btn.is-max:not(.is-ultra) :is(.pill-model-effort, .model-pill-compact-effort) { background: var(--effort-g-max-text); }
+  .pill-ultra-tag,
+  .cm-effort.is-max.is-ultra .cm-effort-value { background: var(--effort-g-name-text); }
+  .cm-effort.is-max .cm-effort-value,
+  .cm-effort.is-max.is-ultra .cm-effort-value,
+  .composer-chip.model-pill-btn.is-max:not(.is-ultra) :is(.pill-model-effort, .model-pill-compact-effort),
+  .pill-ultra-tag {
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
 }
 .cm-effort.is-max.is-ultra .cm-effort-range {
   overflow: hidden;
@@ -2505,6 +2527,13 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   font-size: var(--t2c-font-meta, 11px);
   line-height: 1.35;
   animation: effort-value-in 0.2s var(--ease-spring);
+}
+/* 强制颜色模式(Windows 高对比)会清掉渐变:填充、把手、档名改用系统色画清楚 */
+@media (forced-colors: active) {
+  .cm-effort-range, .cm-effort.is-max .cm-effort-range, .cm-effort.is-max.is-ultra .cm-effort-range { background: Highlight; }
+  .cm-effort-thumb, .cm-effort.is-max.is-ultra .cm-effort-thumb { background: Canvas; border: 2px solid CanvasText; box-sizing: border-box; }
+  .cm-effort-value, .pill-ultra-tag, .model-pill-btn :is(.pill-model-effort, .model-pill-compact-effort) { background: none; color: CanvasText; }
+  .pill-ultra-sheen, .cm-effort.is-max.is-ultra .cm-effort-range::after, .composer-chip.model-pill-btn.is-max.is-ultra::before { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cm-effort.is-max.is-ultra .cm-effort-range::after,

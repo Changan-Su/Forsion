@@ -168,7 +168,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
   <div class="iui-chart-track"><span class="iui-chart-bar"></span></div></div>
 <div class="t2o"><div class="t2s-srow active"><i class="t2s-dot running"></i></div></div>
 <div class="surface-sidebar"><span class="t2s-st wait">等你 2</span></div>
-<div class="surface-card"><i class="signal-fill-probe" style="color:var(--signal-fill)"></i></div>
+<div class="surface-card"><i class="signal-fill-probe" style="color:var(--signal-fill)"></i>
+  <div class="cm-effort"><span class="effort-ink" style="color:var(--effort-ink-fill)">Max</span><span class="effort-ink" style="color:var(--effort-ink-violet)">Max</span><span class="effort-ink" style="color:var(--effort-ink-rose)">Ultra</span><span class="effort-ink" style="color:var(--effort-ink-orange)">Ultra</span></div></div>
 <div class="home-dialog"><button class="home-option" aria-pressed="true"><svg></svg></button></div>
 <div class="lcl-gallery-preview" data-skin="sage" data-bg="sage"><button class="settings-switch active"><span></span></button></div>
 <i class="plugin-addon-row--drop-after"></i>
@@ -454,6 +455,8 @@ function filesUnder(dir, out = []) {
           const fill = parseColor(getComputedStyle(fillEl).color)
           out.push({ id: 'effort/fill-vs-card', min: 1.3, ratio: contrast(fill, surfaceUnder(fillEl)) })
           out.push({ id: 'effort/fill-lightness-cap', min: 1, ratio: luminance(fill) <= 0.65 ? 1 : 0 })
+          // 档名渐变字(Max / Ultra)最弱的那个色标也要 ≥ 4.5(写字用 --effort-ink-*,浅色往正文色压过)
+          document.querySelectorAll('.effort-ink').forEach((el, i) => out.push({ id: `effort/name-stop-${i}`, ratio: textRatio(el) }))
           const plot = document.querySelector('.iui-chart-plot polyline')
           const bar = document.querySelector('.iui-chart-bar')
           const paper = surfaceUnder(plot)

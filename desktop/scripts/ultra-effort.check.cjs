@@ -150,6 +150,7 @@ async function main() {
       note: document.querySelector('.cm-effort-note')?.textContent || '',
       streaks: document.querySelectorAll('.cm-effort-streaks, .cm-effort-sparkles').length,
       rangeSheen: getComputedStyle(document.querySelector('.cm-effort-range'), '::after').animationName,
+      valueClip: (() => { const v = getComputedStyle(document.querySelector('.cm-effort-value')); return `${v.backgroundClip || v.webkitBackgroundClip}/${v.color}` })(),
       valueText: (document.querySelector('.cm-effort-value')?.textContent || '') + (document.querySelector('.t2c-row .model-pill-btn')?.textContent || ''),
       burstLeft: document.querySelectorAll('.cm-effort-burst').length,
       // 胶囊:模型名照常字色,「Ultra」单独成标签(09-27 美化),名字里不再拼「· Ultra」
@@ -162,7 +163,7 @@ async function main() {
     const patch = lastPatch(stub, 'local')
     check('U3a PATCH 带 { thinkingLevel:max, ultra:true }', patch?.thinkingLevel === 'max' && patch?.ultra === true, JSON.stringify(patch))
     check('U3b 滑杆与药丸换 Ultra 皮(值「Ultra」、一道慢光、没有星点 / 流星、不带 ✦、说明行)',
-      /is-ultra/.test(ui.effort) && ui.value.trim() === 'Ultra' && ui.streaks === 0 && /effort-sheen/.test(ui.rangeSheen) && !/✦/.test(ui.valueText) && ui.note.length > 0 && /is-ultra/.test(ui.pill), JSON.stringify(ui))
+      /is-ultra/.test(ui.effort) && ui.value.trim() === 'Ultra' && ui.streaks === 0 && /effort-sheen/.test(ui.rangeSheen) && /^text\/rgba\(0, 0, 0, 0\)$/.test(ui.valueClip) && !/✦/.test(ui.valueText) && ui.note.length > 0 && /is-ultra/.test(ui.pill), JSON.stringify(ui))
     check('U3c 切进 Ultra 的那一下放了冲击波,动画完就卸载', burstSeen === 1 && ui.burstLeft === 0, `seen=${burstSeen} left=${ui.burstLeft}`)
     check('U3g 胶囊:「Ultra」单独成标签、模型名不带「· Ultra」、底色是滑杆那条渐变在淡入、上面同一道慢光、没有流星',
       ui.pillTag === 'Ultra' && !/Ultra/.test(ui.pillName) && /ultra-pill-glow-in/.test(ui.ringAnim) && /effort-sheen/.test(ui.ringAnim) && ui.pillStreaks === 0,

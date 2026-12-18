@@ -44,9 +44,15 @@ export function normalizeThinkingLevel(v: unknown, fallback: ThinkingLevel = 'me
   if (s === 'none' || s === 'disabled' || s === 'false' || s === '0') return 'off';
   if (s === 'on' || s === 'enabled' || s === 'true') return 'medium';
   if (s === 'minimal_effort' || s === 'min') return 'minimal';
-  if (s === 'light') return 'low'; // 界面上低档显示名是 Light(12-18),存值仍是 low
   if (s === 'ultra' || s === 'highest') return 'max';
   return fallback;
+}
+
+/** 命令入口才认的写法:低档显示名是 Light(12-18),`/think light` = low。只在 /think 这类命令入口用,
+ *  不进通用的 normalizeThinkingLevel(那里还管工具参数、落盘值,别让模型写的 light 静默变档)。 */
+export function thinkingCommandAlias(raw: string): string {
+  const s = raw.trim();
+  return s.toLowerCase() === 'light' ? 'low' : s;
 }
 
 // ── 能力描述 ────────────────────────────────────────────────────────────────

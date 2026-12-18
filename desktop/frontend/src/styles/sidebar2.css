@@ -470,7 +470,7 @@
 .t2s-st.run::before { content: none; }
 .t2s-st.run > i {
   width: 3px; height: 3px; border-radius: 50%; flex: none;
-  background: var(--accent-ink);
+  background: var(--accent-ink); opacity: 0.38; /* 后两个点有正延迟:起步前先是暗的,不会一挂上就全亮 */
   animation: t2s-dots 1.2s ease-in-out infinite;
 }
 .t2s-st.run > i:nth-child(2) { animation-delay: var(--duration-fast); } /* 错开 0.15s / 0.3s */

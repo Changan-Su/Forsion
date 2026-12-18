@@ -129,16 +129,28 @@ async function main() {
         data: b.getAttribute('data-child-pill'), text: (b.innerText || '').replace(/\s+/g, ' ').trim(),
         inRow: !!b.closest('.t2-deckpill-row'), aboveComposer: !!b.closest('.composer-anchor'),
         run: !!b.querySelector('.t2s-st.run'), wait: !!b.querySelector('.t2s-st.wait'),
-        runColor: getComputedStyle(b.querySelector('.t2s-st.run > i')).backgroundColor,
-        runDots: b.querySelectorAll('.t2s-st.run > i').length,
-        waitText: (b.querySelector('.t2s-st.wait')?.textContent || '').trim(),
-        waitColor: getComputedStyle(b.querySelector('.t2s-st.wait'), '::before').backgroundColor,
+        // 各自比对自己的 token(跟随主题色的配色里两者可以合法相等,不能拿「两色不同」当断言)
+        ...(() => {
+          const tok = (name) => { const i = b.appendChild(document.createElement('i')); i.style.color = `var(${name})`; const c = getComputedStyle(i).color; i.remove(); return c }
+          const dots = [...b.querySelectorAll('.t2s-st.run > i')]
+          const wait = b.querySelector('.t2s-st.wait')
+          const w = wait ? getComputedStyle(wait, '::before') : null
+          return {
+            runDots: dots.length, runColor: dots[0] ? getComputedStyle(dots[0]).backgroundColor : '', ink: tok('--accent-ink'),
+            runStagger: dots.map((d) => getComputedStyle(d).animationDelay).join(','),
+            waitText: (wait?.textContent || '').trim(), waitColor: w?.backgroundColor || '', signal: tok('--signal'),
+            waitBox: w ? `${w.width}x${w.height}` : '',
+          }
+        })(),
       } : null
     })
     const want = process.env.LANG_EN ? 'Child sessions · 1 running · 1 needs you' : '子会话 · 1 个在跑 · 1 个等你'
     r.check('P2 滚到底 → 药丸露出,计数 1 在跑 · 1 等你', !!info && info.data === '1:1' && info.text === want, JSON.stringify(info))
     r.check('P2b 药丸在输入区上方「N 件等你」那一排里', !!info && info.inRow && info.aboveComposer, '')
-    r.check('P2c 在跑 = 主题色三点,等你 = 不带字的强调色短胶囊(12-18 方案 1F)', !!info && info.run && info.wait && info.runDots === 3 && info.waitText === '' && info.runColor !== info.waitColor, `${info?.runColor} / ${info?.waitColor} / dots=${info?.runDots} / text=${info?.waitText}`)
+    r.check('P2c 在跑 = 主题色三点(错开起步),等你 = 不带字的强调色短胶囊(12-18 方案 1F)',
+      !!info && info.run && info.wait && info.runDots === 3 && info.runColor === info.ink && new Set(info.runStagger.split(',')).size === 3
+        && info.waitText === '' && info.waitColor === info.signal && info.waitBox === '10px x 6px'.replace(' x ', 'x'),
+      JSON.stringify(info && { runColor: info.runColor, ink: info.ink, stagger: info.runStagger, waitColor: info.waitColor, signal: info.signal, waitBox: info.waitBox, text: info.waitText }))
 
     // 截图:亮色
     const shot = async (name) => {

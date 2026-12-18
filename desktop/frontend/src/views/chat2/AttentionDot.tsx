@@ -41,6 +41,8 @@ export const StatusMark: React.FC<{ status: RowStatus; title?: string; count?: n
   }
   const tip = title || t(`sidebar.st.${status}`)
   if (status === 'wait' && !inline) return <WaitTag title={tip} />
-  if (status === 'run') return <span className="t2s-st run" title={tip}><i /><i /><i /></span>
-  return <span className={`t2s-st ${status}${inline ? ' is-inline' : ''}`} title={tip} />
+  // inline:旁边的字已经说了状态,记号只是装饰,不再给读屏重复一遍
+  const a11y = inline ? { 'aria-hidden': true as const } : { title: tip }
+  if (status === 'run') return <span className="t2s-st run" {...a11y}><i /><i /><i /></span>
+  return <span className={`t2s-st ${status}${inline ? ' is-inline' : ''}`} {...a11y} />
 }
