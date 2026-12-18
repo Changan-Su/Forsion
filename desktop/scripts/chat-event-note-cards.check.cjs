@@ -244,7 +244,7 @@ async function main() {
       { type: 'tool_call', delay, payload: { id: `live${i}`, name: 'amadeus_create_event', arguments: JSON.stringify({ title: `Live item ${i}`, start: `2026-12-2${i % 5}T1${i}:00` }) } },
       { type: 'tool_result', payload: { id: `live${i}`, result: `Created event "Live item ${i}" (2026-12-2${i % 5}T1${i}:00) in "${CAL}". id=lv${i}`, elapsedMs: 2 } },
     ]
-    ctx.stub.queue.push([
+    ctx.stub.script([
       { type: 'token', payload: { delta: '我来建。\n\n' } },
       ...[1, 2, 3, 4, 5, 6, 7].flatMap((i) => live(i)),
       ...live(8, 5000),
