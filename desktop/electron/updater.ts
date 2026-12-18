@@ -501,7 +501,7 @@ function dropNewer(): void {
 /**
  * 已下载、等重启时的检查(启动 / 定时 / 唤醒 / 手动):对界面静默(不广播 checking),手上这份一律不动。
  *  - 没有比它新的 → 原样返回;
- *  - 有更新的一版、条件同「后台自动下」(首选 GitHub、没手动换过源、能应用内装)→ 钉到 GitHub 探一下,探通了记成 newer、
+ *  - 有更新的一版、条件同「后台自动下」(下载顺序里第一个给得了的是 GitHub、没手动换过源、能应用内装)→ 钉到 GitHub 探一下,探通了记成 newer、
  *    状态上带 newerVersion,等主窗 downloadUpdate({ auto }) 那一刻才换(replaceDownloaded);
  *  - 首选官网(大陆 / 设置选了官网:官网走 OSS 计费,不替用户发起)、mac 只能手动装、卡片上换过源 → 不换,旧包照样装;
  *  - 两边都没答上 / 官网答了但没有 / GitHub 探不通或不认 → 当「不知道」:旧包原样,不报错也不说没有新版(读失败 ≠ 空)。
@@ -519,13 +519,18 @@ async function recheckDownloaded(): Promise<UpdaterStatus> {
     if (!replaceable(held)) return lastStatus
     const self = await selfInstallable()
     if (!replaceable(held)) return lastStatus
-    if (order[0] !== 'github' || chosenSource || !self) {
-      const why = !self ? 'this mac installs by hand' : chosenSource ? 'a source was chosen on the card' : 'the website comes first'
+    const next: Newer = { version: latest.version, notes: latest.notes, site: latest.site, order, beta }
+    // 和 runCheck 一样按下载顺序取第一个给得了这一版的那边:官网排第一却没有这一版(测试版 / Linux / NoExtend / 没 sha512)时照样落到 GitHub;
+    // mac 该先走官网、官网只有 .dmg 的,runCheck 会让用户从官网开 .dmg —— 不绕去 GitHub
+    const first = order.find((s) => feedFor(s, next))
+    const macWebsiteDmgOnly = process.platform === 'darwin' && order[0] === 'website' && !feedFor('website', next)
+      && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(next.site?.macos, next.version)
+    if (first !== 'github' || macWebsiteDmgOnly || chosenSource || !self) {
+      const why = !self || macWebsiteDmgOnly ? 'this mac installs by hand' : chosenSource ? 'a source was chosen on the card' : 'the website comes first'
       console.info(`[updater] ${latest.version} is out but ${why}; keeping the downloaded ${held}`)
       dropNewer()
       return lastStatus
     }
-    const next: Newer = { version: latest.version, notes: latest.notes, site: latest.site, order, beta }
     newer = null // 这一探会把 electron-updater 改钉到 next:之前探过的那一版不再作数
     const { res, size } = await pinFeed('github', next)
     if (!replaceable(held)) return lastStatus

@@ -883,7 +883,7 @@ it('downloaded and waiting: a newer release that would come from the website, or
   vi.resetModules(); updater.feeds.length = 0
   const site2 = await downloaded()
   updater.sourcePref = 'website'
-  release('2.13.5')
+  release('2.13.5', { sha512: 'abc==' }) // 官网给得了这一版(没 sha512 的话照样落到 GitHub,见下面大陆测试版那条)
   feeds = updater.feeds.length
   expect(await site2.checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(site2.getUpdaterStatus().newerVersion).toBeUndefined()
@@ -1019,4 +1019,22 @@ it('downloaded and waiting: a newer beta is not taken once beta is off, whether 
   channelChanged(false)
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' }) // 手上的正式版照样能装
   expect(getUpdaterStatus().newerVersion).toBeUndefined()
+})
+
+it('downloaded and waiting in mainland on beta: the website has no such beta, so a newer beta still replaces it from GitHub', async () => {
+  updater.beta = true
+  answers.set('/website/config', site({ version: '2.13.3', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'CN', mainland_china: true })
+  answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.1', prerelease: true }])
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1' }))
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github', autoDownload: true })
+  await downloadUpdate({ auto: true, version: '2.14.0-beta.1' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.14.0-beta.1' })
+  answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.2', prerelease: true }, { tag_name: 'v2.14.0-beta.1', prerelease: true }])
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.14.0-beta.1', newerVersion: '2.14.0-beta.2' })
+  expect(updater.feeds.at(-1)).toEqual(ghFeed('2.14.0-beta.2'))
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.2' }))
+  await downloadUpdate({ auto: true, version: '2.14.0-beta.2' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.14.0-beta.2', source: 'github' })
 })
