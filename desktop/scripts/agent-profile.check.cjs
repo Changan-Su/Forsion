@@ -1033,6 +1033,8 @@ async function run() {
     assert.equal(await agentForm.locator('.agent-section-nav button[aria-disabled="true"]').count(), 4, 'locked tabs until created')
     assert.equal(await agentForm.locator('.agent-state, [data-act="message"]').count(), 0, 'no status or message in the draft')
     assert.equal(await agentForm.locator('[data-create-bar] small').textContent(), '新 Agent · 还没创建')
+    await win.screenshot({ path: path.join(home, 'agent-create-draft.png'), scale: 'css' })
+    console.log('Draft screenshot', path.join(home, 'agent-create-draft.png'))
     await agentForm.getByLabel('英文名', { exact: true }).fill('Analyst')
     assert.equal(await agentForm.getByLabel('ID（文件夹名）', { exact: true }).inputValue(), 'analyst', 'the id follows the English name')
     await agentForm.getByLabel('英文名', { exact: true }).fill('分析')

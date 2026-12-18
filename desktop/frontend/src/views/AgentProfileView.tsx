@@ -68,7 +68,7 @@ const DELEGATED_SECTIONS = new Set<Section>(['overview', 'config', 'skills', 'sc
 const sectionsFor = (): typeof SECTIONS => (isDelegatedAdmin() ? SECTIONS.filter((x) => DELEGATED_SECTIONS.has(x.id)) : SECTIONS)
 const EMPTY_CONFIG: AgentConfig = {}
 /** 创建页 = 资料页的草稿态(12-18 方案 A):起点是一个还没有 slug、什么都没落盘的空 Agent。 */
-const BLANK_AGENT: NormalAgentDef = { slug: '', name: '', nameZh: '', nameEn: '', description: '', systemPrompt: '', soul: '' }
+const BLANK_AGENT: NormalAgentDef = { slug: '', name: '', nameZh: '', nameEn: '', description: '', model: '', tools: [], thinkingLevel: '', maxIterations: null, approvalMode: '', createdBy: 'user', createdAt: '', systemPrompt: '', soul: '' }
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/ // 与引擎 agentRegistry 同
 const slugOf = (name: string): string => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
 type NameKey = 'nameZh' | 'nameEn'
