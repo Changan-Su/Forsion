@@ -637,7 +637,11 @@ export function createStore(home) {
       const base = join(agents, e.name);
       let keep = true;
       try {
-        keep = !!(await stat(join(base, 'config.toml'))) || !!(await stat(join(base, 'plugins', plugin)));
+        // Probe plugins/ itself first: lstat follows intermediate links, so a
+        // linked plugins/ would otherwise read as missing data.
+        const plugins = !(await stat(join(base, 'config.toml'))) && (await stat(join(base, 'plugins')));
+        if (plugins === undefined) keep = false;
+        else if (plugins && plugins.isDirectory()) keep = !!(await stat(join(base, 'plugins', plugin)));
       } catch {}
       if (keep) keys.push('agent:' + e.name);
     }
