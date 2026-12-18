@@ -1355,9 +1355,9 @@ export function ChatView({ leaf, params }: ViewProps) {
           // Solo agents create a separate team from the add menu; project and team sessions edit their roster in place.
           onGroupChange={params.childSurface || mvCfg.soloAgentSlug || mvCfg.soloEngineId ? undefined : activeId ? (patch) => s.setSessionGroup(patch, activeId) : (patch) => s.setNewChatCfg((c) => ({ ...c, ...patch }))}
           onAddAgent={mvCfg.soloAgentSlug ? () => setRaiseTeam(true) : undefined}
-          // 成员会话不给「普通模式」:它连带写的 auto-edit 落在成员会话上,对审批无效。
+          // 成员会话不给「任务」行(现状)。点「任务」只关计划和团队,不动审批档(B2,12-18)。
           onNormalWork={teamCfg ? undefined : () => {
-            const patch: Partial<AgentConfig> = { planMode: false, groupChat: false, approvalMode: 'auto-edit' }
+            const patch: Partial<AgentConfig> = { planMode: false, groupChat: false }
             if (mvCfg.teamSlug && !mvCfg.agentSlug) patch.agentSlug = mvCfg.groupAgents?.[0] || s.defaultAgentSlug
             if (activeId) s.setExecConfig(patch, activeId)
             else { s.setSessionMode('work'); s.setNewChatCfg((cfg) => ({ ...cfg, ...patch })) }

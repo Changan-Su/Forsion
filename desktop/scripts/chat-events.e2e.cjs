@@ -1102,18 +1102,25 @@ async function main() {
 
     // ── 场景 E:custom 规则编辑器(H2)。此前这套规则只能手写 config.json。
     // 钉三件:入口只在选了 custom 时出现 / 打开时把服务端已有规则读进来 / 保存发出的 PUT 是编辑后的内容。
-    await win.locator('.t2c-pill', { hasText: /批准|审批|只读|自动|替我/ }).first().click().catch(() => {})
-    await win.waitForTimeout(500)
-    const beforePick = await win.locator('.approval-item', { hasText: '编辑规则' }).count().catch(() => 0)
-    await win.locator('.approval-item', { hasText: '自定义' }).first().click().catch(() => {})
+    // B2:药丸写「任务」,四档和「编辑规则…」在「审批 ›」二级面板里
+    const openApprovalPane = async () => {
+      await win.locator('.mode-pill-btn').first().click().catch(() => {})
+      await win.waitForTimeout(400)
+      await win.locator('.composer-menu--mode [data-approval-row]').first().click().catch(() => {})
+      await win.waitForTimeout(300)
+    }
+    await openApprovalPane()
+    // 先钉面板确实开了:没开时 beforePick 也是 0,「没选自定义就没有编辑规则」会白过
+    const paneOpened = await win.locator('.cm-sub[data-pane="approval"] [data-approval-opt]').count().catch(() => 0)
+    const beforePick = await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').count().catch(() => 0)
+    await win.locator('.cm-sub[data-pane="approval"] [data-approval-opt="custom"]').first().click().catch(() => {})
     await win.waitForTimeout(700)
-    await win.locator('.t2c-pill', { hasText: /批准|审批|自定义|替我/ }).first().click().catch(() => {})
-    await win.waitForTimeout(500)
-    const afterPick = await win.locator('.approval-item', { hasText: '编辑规则' }).count().catch(() => 0)
+    await openApprovalPane()
+    const afterPick = await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').count().catch(() => 0)
     check('E1 「编辑规则…」只在选了自定义档之后出现(没选时开它没意义)',
-      beforePick === 0 && afterPick === 1, `before=${beforePick} after=${afterPick}`)
+      paneOpened === 4 && beforePick === 0 && afterPick === 1, `paneOpened=${paneOpened} before=${beforePick} after=${afterPick}`)
 
-    await win.locator('.approval-item', { hasText: '编辑规则' }).first().click().catch(() => {})
+    await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').first().click().catch(() => {})
     await win.waitForTimeout(900)
     // ⚠️ 必须限定在弹层内:页面上还留着前几幕的计划卡/审批卡 textarea,
     //    全局 `textarea` 的第一个是它们(E2 第一版就 fill 错了地方)。
@@ -1149,9 +1156,8 @@ async function main() {
     // ⭐ E5 读失败必须 fail-closed:表单不渲染 + 保存不可点 + 给重试。
     // 反面就是「空表单看着像从没配过」→ 用户一点保存 → PUT 全量四字段 → deny 名单整片清空落盘。
     stub.state.failApprovalRules = true
-    await win.locator('.t2c-pill', { hasText: /批准|审批|自定义|替我/ }).first().click().catch(() => {})
-    await win.waitForTimeout(500)
-    await win.locator('.approval-item', { hasText: '编辑规则' }).first().click().catch(() => {})
+    await openApprovalPane()
+    await win.locator('.cm-sub[data-pane="approval"] [data-approval-rules]').first().click().catch(() => {})
     await win.waitForTimeout(1200)
     const failState = await win.evaluate(() => {
       const m = document.querySelector('.apvr-modal')
