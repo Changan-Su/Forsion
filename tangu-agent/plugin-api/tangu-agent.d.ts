@@ -227,9 +227,9 @@ export interface PluginRunStart {
   agentSlug?: string; engineId?: string; engineModelId?: string; planMode?: boolean;
   parentSessionId?: string; sessionId?: string; requestId?: string; title?: string;
   readOnly?: boolean;
-  /** Tools the task needs. On the native engine, the ones your plugin provides (your own implementation) are loaded up
-   *  front instead of waiting for the model to request them; other names are ignored there. This does not restrict
-   *  the core tools the run may use. */
+  /** Tools the task needs: only this plugin's own tools plus `ask_user` (any other name makes `start` throw). On the
+   *  native engine, the ones that resolve to your plugin's implementation are loaded up front instead of waiting for
+   *  the model to request them. This does not restrict the core tools the run may use. */
   toolNames?: string[];
   resumeSessionId?: string;
   /** Request (not a grant): in this run only, this plugin's own tools that declare both `approval: 'command'` and
