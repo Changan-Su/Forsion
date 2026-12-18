@@ -282,13 +282,13 @@ import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { deflateSync } from 'node:zlib';
-import { runInNewContext } from 'node:vm';
 import { fromDb, report as timelineReport } from './stall-timeline.mjs';
 import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
 import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
 import { iuiFormLive } from './lib/iui-form-live.mjs';
+import { loadLayers, judgeVisualLayers } from './lib/visual-layers-judge.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -4085,30 +4085,14 @@ try {
   });
 
   // visuallayers(12-18,fs-layers 分层结构图):提示词给出四种做法各自的层次,但不点名部件,看模型会不会自己选 fs-layers。
-  // 判据:卡片调用成功、html 含 <fs-layers、每段 JSON 能解析且过宿主同一份校验(vm 里加载 desktop 的 sketchFigures.js 取 Layers.valid,
-  // 不另抄一份规则)。成品写 OUT/visuallayers.html,可交 desktop/scripts/shoot-fs-layers.cjs --html 出图。
-  const loadLayers = () => {
-    const defined = {};
-    runInNewContext(readFileSync(fileURLToPath(new URL('../../desktop/frontend/src/components/sketchFigures.js', import.meta.url)), 'utf8'), {
-      window: {}, HTMLElement: class {}, HTMLFormElement: class {},
-      document: { readyState: 'complete', addEventListener() {} },
-      customElements: { get: () => undefined, define: (name, cls) => { defined[name] = cls; } },
-    });
-    return defined['fs-layers'];
-  };
+  // 判据在 lib/visual-layers-judge.mjs(按 call id 只看成功的那次、剥注释找真元素、每张过宿主同一份 Layers.valid、要求 ≥4 栏 + 三框 row + ≥3 栏带说明;
+  // 假绿用例在 test/visualLayersJudge.test.mjs)。成品写 OUT/visuallayers.html,可交 desktop/scripts/shoot-fs-layers.cjs --html 出图。
   await scenario('visuallayers', 'visuallayers 分层结构图(四种做法各自的层次 → fs-layers,JSON 过 Layers.valid)', async () => {
     const Layers = loadLayers();
     const ev = await run(`live-visuallayers-${Date.now()}`, '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。', 240_000, {}, 'desktop/2.13.0');
-    const isCard = (name) => name === 'sketch' || name === 'intelligent_ui_html';
-    const cards = ev.toolArgs.filter((c) => isCard(c.name)).map((c) => { try { return JSON.parse(c.arguments || '{}'); } catch { return {}; } });
-    const html = cards.map((c) => c.html || '').join('\n');
-    writeFileSync(join(OUT, 'visuallayers.html'), html);
-    const success = ev.toolResults.some((r) => isCard(r.name) && !r.isError);
-    const layers = /<fs-layers\b/i.test(html);
-    const blocks = [...html.matchAll(/<fs-layers\b[^>]*>\s*<script\b[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
-    const verdicts = blocks.map((raw) => { try { return Layers?.valid(JSON.parse(raw)) ? 'ok' : 'invalid'; } catch { return 'unparsable'; } });
-    const valid = verdicts.length > 0 && verdicts.every((v) => v === 'ok');
-    return { ok: !ev.error && ev.done && success && layers && valid, detail: ev.error || `cards=${cards.length};fs-layers=${blocks.length};json=${verdicts.join(',') || 'none'}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+    const judged = judgeVisualLayers(ev, Layers);
+    writeFileSync(join(OUT, 'visuallayers.html'), judged.html);
+    return { ok: !ev.error && ev.done && judged.pass, detail: ev.error || judged.detail, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   // 每问两条腿;libsOk 为 null = 只记录不判(iuilibsmore 看效果用)。plain 腿一律不许 import 库。证据写 <name>-evidence.json。

@@ -126,7 +126,7 @@ Decide the one question the card answers, then choose one visual grammar:
 - change over time -> a line/area or milestone timeline with an honest scale and labelled extrema
 - part to whole -> a 100-unit field or one stacked strip; show the denominator
 - flow/process -> a left-to-right path with numbered stages and restrained connectors
-- hierarchy/architecture -> \`fs-layers\`; loops or arbitrary links -> inline SVG
+- hierarchy/architecture: layered stacks -> \`fs-layers\`; trees, decision branches, loops or arbitrary links -> inline SVG
 - choice/decision -> a matrix with explicit criteria and one clearly explained emphasis
 
 Choose the smallest useful composition. A chart needs a concise title, units, readable labels and
@@ -163,7 +163,8 @@ This state is local to this card on this device; it does not reach the model or 
 Listen for \`forsion:themechange\` when canvas needs repainting; SVG CSS updates automatically.
 
 The card renders progressively while you write it: put the headline and the markup first and every
-\`<script>\` block last, so the structure is visible before the behavior arrives.
+behavior \`<script>\` last, so the structure is visible before the behavior arrives. A built-in part's
+JSON \`<script>\` stays inside its own tag.
 
 Buttons that change the answer: in a click handler call \`window.forsionIntelligentUi.ask("...")\` with the
 follow-up the user would type ("explain the second stage", "show the pessimistic case"). It is sent as

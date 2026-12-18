@@ -1,16 +1,18 @@
+// @vitest-environment happy-dom
 /**
- * fs-layers(分层结构图)的校验与排版钉:在 vm 里跑 sketchFigures.js,经 mock 的 customElements.define 取出 Layers 类,
- * 只测它的两个静态纯函数 Layers.valid / Layers.colsFor(渲染与观感由 desktop/scripts/shoot-fs-layers.cjs 出图核对)。
+ * fs-layers(分层结构图)钉:在 vm 里跑 sketchFigures.js,经 mock 的 customElements.define 取出 Layers 类测两个静态纯函数
+ * Layers.valid / Layers.colsFor;再在 happy-dom 里真注册一次,测错误占位、setData 稀疏数组、隐藏时宽 0 与连线落点
+ * (观感由 desktop/scripts/shoot-fs-layers.cjs 出图核对)。
  */
-import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { runInNewContext } from 'node:vm'
+import figures from './sketchFigures.js?raw'
 
 type LayersClass = { valid(d: unknown): boolean; colsFor(width: number, count: number): number }
 
 function loadLayers(): LayersClass {
   const defined: Record<string, unknown> = {}
-  runInNewContext(readFileSync(new URL('./sketchFigures.js', import.meta.url), 'utf8'), {
+  runInNewContext(figures, {
     window: {}, HTMLElement: class {}, HTMLFormElement: class {},
     document: { readyState: 'complete', addEventListener() {} },
     customElements: { get: () => undefined, define: (name: string, cls: unknown) => { defined[name] = cls } },
@@ -73,6 +75,31 @@ describe('Layers.valid', () => {
     expect(Layers.valid(at(4097))).toBe(false)
   })
 
+  it('keeps the two layer shapes apart and requires non-blank labels', () => {
+    // row 层不得带 label / detail / items(否则 items 上限被绕过、框被静默丢掉)
+    expect(Layers.valid(one(col([{ row: [{ label: 'a' }, { label: 'b' }], label: 'core' }])))).toBe(false)
+    expect(Layers.valid(one(col([{ row: [{ label: 'a' }, { label: 'b' }], detail: 'x' }])))).toBe(false)
+    expect(Layers.valid(one(col([{ row: [{ label: 'a' }, { label: 'b' }], items: n(7, String) }])))).toBe(false)
+    for (const blank of ['', '   ', '\n\t']) {
+      expect(Layers.valid(one({ label: blank, layers: [{ label: 'L' }] }))).toBe(false)
+      expect(Layers.valid(one(col([{ label: blank }])))).toBe(false)
+      expect(Layers.valid(one(col([{ row: [{ label: 'a' }, { label: blank }] }])))).toBe(false)
+      expect(Layers.valid(one(col([{ label: 'L', items: [blank] }])))).toBe(false)
+      expect(Layers.valid(one(col([{ label: 'L', items: [{ label: blank }] }])))).toBe(false)
+    }
+  })
+
+  it('walks arrays by index, so sparse arrays from setData are invalid rather than skipped', () => {
+    // eslint-disable-next-line no-sparse-arrays
+    expect(Layers.valid(one(col([{ row: [{ label: 'a' }, , { label: 'b' }] }])))).toBe(false)
+    // eslint-disable-next-line no-sparse-arrays
+    expect(Layers.valid(one(col([{ label: 'a' }, , { label: 'b' }])))).toBe(false)
+    // eslint-disable-next-line no-sparse-arrays
+    expect(Layers.valid(one(col([{ label: 'L', items: ['a', , 'b'] }])))).toBe(false)
+    // eslint-disable-next-line no-sparse-arrays
+    expect(Layers.valid({ columns: [col(), , col()] })).toBe(false)
+  })
+
   it('rejects wrong types and layers that are neither a row nor a labelled box', () => {
     expect(Layers.valid(one({ label: 1, layers: [{ label: 'L' }] }))).toBe(false)
     expect(Layers.valid(one(col([{ label: 2 }])))).toBe(false)
@@ -95,5 +122,57 @@ describe('Layers.colsFor', () => {
     expect(Layers.colsFor(531, 4)).toBe(1)
     expect(Layers.colsFor(532, 4)).toBe(2)
     expect(Layers.colsFor(1000, 3)).toBe(3)
+  })
+})
+
+describe('<fs-layers> rendering', () => {
+  beforeAll(() => { new Function(figures)() })
+  type El = HTMLElement & { setData(d: unknown): void; lastWidth?: number }
+  const mount = (data: unknown): El => {
+    const el = document.createElement('fs-layers') as El
+    document.body.append(el)
+    el.setData(data)
+    return el
+  }
+
+  it('falls back to the dash when emptyLabel is not a non-empty string (no throw on odd values)', () => {
+    expect(customElements.get('fs-layers')).toBeTypeOf('function')
+    expect(mount({ columns: [], emptyLabel: { toString: null } }).querySelector('[role=alert]')?.textContent).toBe('—')
+    expect(mount({ columns: [], emptyLabel: '   ' }).querySelector('[role=alert]')?.textContent).toBe('—')
+    expect(mount({ columns: [], emptyLabel: 'Nothing to show' }).querySelector('[role=alert]')?.textContent).toBe('Nothing to show')
+  })
+
+  it('setData with sparse arrays shows the placeholder instead of throwing or skipping a layer', () => {
+    const el = mount(FOUR())
+    expect(el.querySelectorAll('.fs-ly-col')).toHaveLength(4)
+    // eslint-disable-next-line no-sparse-arrays
+    for (const bad of [one(col([{ row: [{ label: 'a' }, , { label: 'b' }] }])), one(col([{ label: 'a' }, , { label: 'b' }])), one(col([{ label: 'L', items: ['a', , 'b'] }]))]) {
+      expect(() => el.setData(bad)).not.toThrow()
+      expect(el.querySelector('[role=alert]')).not.toBeNull()
+      expect(el.querySelector('.fs-ly-cols')).toBeNull()
+    }
+    el.setData(FOUR())
+    expect(el.querySelector('[role=alert]')).toBeNull()
+    expect(el.querySelectorAll('.fs-ly-col')).toHaveLength(4)
+  })
+
+  it('a render at zero width (hidden) invalidates the cached width so the next reveal relayouts', () => {
+    const el = mount(FOUR())
+    el.lastWidth = 375 // 上次可见时按 375 排过
+    el.setData(FOUR()) // happy-dom 里 clientWidth = 0,等同隐藏时更新
+    expect(el.lastWidth).toBe(0)
+    expect((el.querySelector('.fs-ly-cols') as HTMLElement).style.getPropertyValue('--fs-ly-n')).toBe('2')
+  })
+
+  it('connectors land on box centres: fan in to a row below, otherwise drop from each box above', () => {
+    const lefts = (layers: unknown[]) => [...mount(one(col(layers))).querySelectorAll('.fs-ly-link')].map((l) => [...l.querySelectorAll('i')].map((i) => (i as HTMLElement).style.left))
+    const row = (k: number) => ({ row: n(k, (i) => ({ label: `b${i}` })) })
+    // 普通框 → 两框 row:两条线落在两个框中心(不是 50% 那道缝)
+    expect(lefts([{ label: 'top' }, row(2)])).toEqual([['calc(25% + -1.5px)', 'calc(75% + 1.5px)']])
+    // 三框 row → 普通框:三条线从上层每个框中心落下
+    expect(lefts([row(3), { label: 'bottom' }])[0]).toHaveLength(3)
+    // row → row 个数不同:按下一层
+    expect(lefts([row(2), row(3)])[0]).toHaveLength(3)
+    expect(lefts([{ label: 'a' }, { label: 'b' }])).toEqual([['calc(50% + 0px)']])
   })
 })

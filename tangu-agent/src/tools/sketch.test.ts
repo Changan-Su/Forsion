@@ -114,7 +114,8 @@ describe('sketch prompt section (trigger)', () => {
     expect(def?.function.description).toContain('fs-compare');
     expect(def?.function.description).toContain('fs-layers');
     expect(def?.function.description).toContain('--fs-signal');
-    expect(SKETCH_SECTION).toContain('hierarchy/architecture -> `fs-layers`');
+    expect(SKETCH_SECTION).toContain('layered stacks -> `fs-layers`; trees, decision branches, loops or arbitrary links -> inline SVG');
+    expect(SKETCH_SECTION).toContain('JSON `<script>` stays inside its own tag');
     expect(SKETCH_SECTION).toContain('`fs-layers` (layered');
     expect(SKETCH_SECTION).toContain('fs-choice');
     expect(SKETCH_SECTION).toContain('fs-checklist');

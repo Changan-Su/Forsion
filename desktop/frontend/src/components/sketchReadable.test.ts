@@ -2,7 +2,20 @@
 // #1085:手机 App 不跑 HTML 卡,看历史时给出卡里能读的文字。钉:正文与内置部件的数据都读得出来、控件和脚本不进文字、
 // 解析过程不执行脚本也不碰页面、超长截断、什么都读不出时给空串(界面回落到原来那句说明)。
 import { describe, expect, it } from 'vitest'
-import { sketchReadableText } from './sketchReadable'
+import { runInNewContext } from 'node:vm'
+import figures from './sketchFigures.js?raw'
+import { isLayersData, sketchReadableText } from './sketchReadable'
+
+/** 桌面渲染器的 Layers.valid(vm 里跑 sketchFigures.js 取出),用来钉手机投影与桌面对同一组样本结论一致。 */
+function desktopLayersValid(): (d: unknown) => boolean {
+  const defined: Record<string, any> = {}
+  runInNewContext(figures, {
+    window: {}, HTMLElement: class {}, HTMLFormElement: class {},
+    document: { readyState: 'complete', addEventListener() {} },
+    customElements: { get: () => undefined, define: (name: string, cls: unknown) => { defined[name] = cls } },
+  })
+  return (d) => defined['fs-layers'].valid(d)
+}
 
 describe('sketchReadableText', () => {
   it('reads headings, paragraphs, list items and table cells, one block per line', () => {
@@ -44,6 +57,30 @@ describe('sketchReadableText', () => {
       '• A Fork', '↳ Copied files — Mixed with upstream — Change 1 — Change 2',
       'Pick B',
     ])
+  })
+
+  it('judges fs-layers data exactly like the desktop renderer, and projects nothing when it is invalid', () => {
+    const valid = desktopLayersValid()
+    const box = (label: unknown = 'L') => ({ label })
+    const col = (layers: unknown[] = [box()], extra: Record<string, unknown> = {}) => ({ label: 'C', layers, ...extra })
+    const samples: unknown[] = [
+      { columns: [col()] }, { title: 'T', caption: 'C', columns: [col([{ row: [box('a'), box('b')] }, box()], { badge: 'Pick', notes: ['n'] })] },
+      { columns: [col([{ label: 'L', items: ['a', { label: 'b', tone: 'warn' }], detail: 'd', tone: 'focus' }])] },
+      null, [], 'x', {}, { columns: [] }, { columns: Array(7).fill(col()) }, { columns: [{ label: 1, layers: [box()] }] },
+      { columns: [col([{ row: ['A', 7] }])] }, { columns: [col(undefined, { notes: [1] })] }, { columns: [col([{ row: [box('a')] }])] },
+      { columns: [col([{ row: [box('a'), box('b')], label: 'core', items: Array(7).fill('i') }])] }, { columns: [col([box('   ')])] },
+      // eslint-disable-next-line no-sparse-arrays
+      { columns: [col([{ row: [box('a'), , box('b')] }])] }, { columns: [col([{ detail: 'no label' }])] },
+      { columns: [col([{ label: 'L', detail: 'x'.repeat(5000) }])] }, { title: 1, columns: [col()] },
+    ]
+    const verdicts = samples.map((s) => [isLayersData(s), valid(s)])
+    for (const [mobile, desktop] of verdicts) expect(mobile).toBe(desktop)
+    expect(verdicts.filter(([v]) => v)).toHaveLength(3)
+    const html = (tag: string, data: unknown) => `<${tag}><script type="application/json">${JSON.stringify(data)}</script></${tag}>`
+    expect(sketchReadableText(html('fs-layers', { columns: [{ label: 7, layers: [box()] }], notes: ['n'] }))).toBe('')
+    expect(sketchReadableText(html('fs-layers', { columns: [col([{ row: ['A', 7] }], { notes: ['shown on desktop? no'] })] }))).toBe('')
+    // 别的部件 JSON 里带 columns 不会被当成分层图读出来
+    expect(sketchReadableText(html('fs-chart', { title: 'Sales', data: [{ label: 'Q1', value: 1 }], columns: [col()] })).split('\n')).toEqual(['Sales', '• Q1: 1'])
   })
 
   it('leaves out scripts, styles and controls, and runs nothing', () => {

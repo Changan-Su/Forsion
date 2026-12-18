@@ -95,17 +95,21 @@ the user's next message. Use it for alternatives the user chooses between.
 ```
 
 `fs-layers` draws layered structure: 1–6 `columns` side by side, each with a `label`, an optional
-`badge` (at most 6 characters, e.g. "Pick"), 1–6 `layers` stacked top to bottom with a connector
-between them, and up to 4 short `notes` pinned to the bottom of the column. A layer is either a box
-`{label, detail?, tone?, items?}` (`items`: up to 6 nested strips, each a string or `{label, tone?}`)
-or a `row` of 2–5 small boxes side by side, each with its own connector down. `tone` has two
-values: `strong` for the main body, `warn` for a cost or risk; omit it otherwise. The whole JSON
-stays under 4096 characters. The host fits columns of at least 260px per row and stacks them on
-narrow cards. Use it for several approaches side by side, a single architecture diagram (one
-column), anything read top to bottom in layers, boxes nested in boxes, a highlighted core layer,
-or notes under each column. To compare approaches and show each one's structure, use `fs-layers`;
-to compare only key points or offer a follow-up button, use `fs-compare`. Loops, decision
-branches and arbitrary links do not fit layers: use custom SVG (`fs-flow` only for linear stages).
+`badge`, 1–6 `layers` stacked top to bottom with a connector between them, and up to 4 short
+`notes` pinned to the bottom of the column. `title` and `caption` are optional. A layer is exactly
+one of two shapes: a box `{label, detail?, tone?, items?}` (`items`: up to 6 nested strips, each a
+string or `{label, tone?}`), or `{row: [...]}` with 2–5 small boxes `{label, tone?}` side by side and
+nothing else on that layer. Every `label` must be non-empty. The serialized data must satisfy
+`JSON.stringify(data).length <= 4096`; otherwise the host shows the error placeholder. Suggestions:
+keep `badge` to at most 6 characters (e.g. "Pick"); use `tone: "strong"` for the main body and
+`tone: "warn"` for a cost or risk, and omit it otherwise (other values render as the default). The
+host fits columns of at least 260px per row and stacks them on narrow cards. Use it for several
+approaches side by side, a single architecture diagram (one column), anything read top to bottom
+in layers, boxes nested in boxes, a highlighted core layer, or notes under each column. To compare
+approaches and show each one's structure, use `fs-layers`; to compare only key points or offer a
+follow-up button, use `fs-compare`. Trees, loops, decision branches and arbitrary links do not fit
+layers: draw them in custom SVG. `fs-flow` `branches` stay what they are above: parallel subchecks
+within one stage, not destinations.
 
 ```html
 <fs-choice>
@@ -190,7 +194,9 @@ Theme changes do not reload the card. CSS/SVG follows variables; canvas should l
 
 The card renders progressively while the `intelligent_ui_html` call is still being written: the host shows the
 markup as it arrives and runs scripts only once the call completes. Put the headline and the
-structure first and every `<script>` last, so the first visible frame is already useful.
+structure first and every behavior `<script>` last, so the first visible frame is already useful.
+A built-in part's JSON `<script type="application/json">` is data, not behavior: keep it inside its
+own `<fs-…>` tag.
 
 ## Buttons that change the answer, and copy
 
