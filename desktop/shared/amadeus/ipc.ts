@@ -616,7 +616,7 @@ export function addonEngineHalfProblem(m: { minAppVersion?: unknown }, dirs: rea
   if (!allowed || !dirs) return ADDON_ENGINE_HALF_REASON
   if (dirs.some((d) => !ADDON_ENGINE_ALLOWED_DIRS.includes(d.toLowerCase()))) return ADDON_AGENTS_REASON
   const min = typeof m.minAppVersion === 'string' ? m.minAppVersion.trim() : ''
-  if (!/^\d+\.\d+\.\d+/.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
   return null
 }
 /** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:

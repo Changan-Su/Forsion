@@ -34,6 +34,7 @@ import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
 import { addonHoldReason, addonStatus, attachAddonStoreHost, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
 import { attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineHost } from './engineHalf'
+import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
 import { viewGroupOf, viewMounted } from './view'
@@ -130,7 +131,9 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
     subscribe: (listener) => {
       const offStore = h.subscribe(listener)
       const offControl = subscribeAddonControl(listener)
-      return () => { offStore(); offControl() }
+      // 状态里的「少一处 / 等它登记 / 没对上」跟着挂点表变
+      const offHooks = addonHooks.subscribe(() => listener())
+      return () => { offStore(); offControl(); offHooks() }
     },
   })
 }

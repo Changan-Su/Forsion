@@ -188,21 +188,17 @@ describe('verify:宿主自己核,不信副本说的', () => {
       expect(v.verify?.problems.map((p) => p.key)).toContain(key)
     })
   }
-  it('「拓展的工具和技能」开着:副本带 skills/ 且写够 minAppVersion → ready;没写 / 带 agents/ → failed(engine-half)', async () => {
-    const manifest = (extra: object) => JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, ...extra })
-    const run = async (files: Record<string, string>) => {
+  it('「拓展的工具和技能」开着也不换带引擎那一半的副本(引擎那头不跟着换)→ failed(engine-half)', async () => {
+    const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
+    for (const extra of [{ 'skills/x/SKILL.md': '# x' }, { 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'agents/a/config.toml': '' }]) {
       const s = await setup({ engine: true })
       const j = await started(s)
       await HONEST(j)
-      await put(j.copyDir, files)
-      return (await s.rb.verify(j.id, null)) as RebaseJob
+      await put(j.copyDir, { 'manifest.json': manifest, ...extra })
+      const v = (await s.rb.verify(j.id, null)) as RebaseJob
+      expect(v.phase).toBe('failed')
+      expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
     }
-    expect((await run({ 'manifest.json': manifest({ minAppVersion: '2.15.3' }), 'skills/x/SKILL.md': '# x' })).phase).toBe('ready')
-    const noMin = await run({ 'skills/x/SKILL.md': '# x' })
-    expect(noMin.phase).toBe('failed')
-    expect(noMin.verify?.problems.find((p) => p.key === 'engine-half')?.detail).toContain('minAppVersion')
-    const agents = await run({ 'manifest.json': manifest({ minAppVersion: '2.15.3' }), 'agents/a/config.toml': '' })
-    expect(agents.verify?.problems.find((p) => p.key === 'engine-half')?.detail).toBe('add-ons cannot carry agents/')
   })
   it('最低版本往上调可以(负对照:往下调不行,见上)', async () => {
     const s = await setup()

@@ -100,7 +100,7 @@ describe('拓展带自己的工具和技能(第 5 期第 3 步):宿主开关开�
   })
   it('最低版本门槛:带引擎那一半必须写 minAppVersion 且不低于门槛;没写 / 写低了 / 写坏了 → invalid + 英文原因', () => {
     expect(ADDON_ENGINE_MIN_APP_VERSION).toBe('2.15.3')
-    for (const minAppVersion of [undefined, '', '2.15.2', '2.14.9', '2.15.3-beta.1', 'latest', '  ']) {
+    for (const minAppVersion of [undefined, '', '2.15.2', '2.14.9', '2.15.3-beta.1', 'latest', '  ', '2.15.3junk', '2.15.3.1', '9.0.0 or later']) {
       expect(gateDesktopPlugin({ ...ADDON, minAppVersion }, '2.15.3', { ...on, engine: { dirs: ['skills'] } })).toEqual({ blocked: 'invalid', reason: ADDON_ENGINE_MIN_APP_REASON })
     }
     expect(addonEngineHalfProblem({ minAppVersion: '2.16.0' }, ['tangu-plugins'], true)).toBeNull()

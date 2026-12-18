@@ -3,7 +3,7 @@ import JSZip from 'jszip'
 import { mkdtemp, mkdir, readdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { assertAddonInstallTarget, checkMarketPackage } from './marketInstall'
+import { assertAddonInstallTarget, checkMarketPackage, gateInstalledPlugin } from './marketInstall'
 import { effectivePluginId } from '../shared/products'
 import { assertMarketplaceRequirements, compareAppVersions } from '../shared/marketplace'
 
@@ -83,12 +83,30 @@ describe('marketplace package requirements and identity', () => {
       const wasAddon = join(root, 'was-addon')
       await mkdir(wasAddon)
       await writeFile(join(wasAddon, 'manifest.json'), JSON.stringify(addon))
-      await mkdir(join(wasAddon, 'skills'))
       const bytes = await zip(addon, skill)
-      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).resolves.toBeUndefined()
+      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).resolves.toBeUndefined() // 装着的是内容拓展:照常更新
+      await mkdir(join(wasAddon, 'skills'))
+      // 装着的已经带技能:不原地覆盖(旧文件会留下),先卸再装
+      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
       await expect(assertAddonInstallTarget(bytes, wasAddon)).rejects.toThrow('install: add-ons cannot carry engine content')
       await mkdir(join(wasAddon, 'agents'))
       await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('install: add-ons cannot carry agents/')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('gateInstalledPlugin on disk: the add-on engine switch lets skills/ through, off stays as before, unreadable folders are refused', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'addon-engine-gate-'))
+    try {
+      const dir = join(root, 'kit')
+      await mkdir(join(dir, 'skills'), { recursive: true })
+      const m = { id: 'kit', apiVersion: 2, extends: { id: 'base' }, minAppVersion: '2.15.3' }
+      expect((await gateInstalledPlugin(dir, m, '2.15.3', { addons: true, addonEngine: true })).blocked).toBeFalsy()
+      expect((await gateInstalledPlugin(dir, m, '2.15.3', { addons: true })).blocked).toBeTruthy()
+      expect((await gateInstalledPlugin(dir, { ...m, minAppVersion: undefined }, '2.15.3', { addons: true, addonEngine: true })).blocked).toBeTruthy()
+      expect((await gateInstalledPlugin(join(root, 'gone'), m, '2.15.3', { addons: true, addonEngine: true })).blocked).toBeTruthy()
+      await mkdir(join(dir, 'agents'))
+      expect((await gateInstalledPlugin(dir, m, '2.15.3', { addons: true, addonEngine: true })).reason).toBe('add-ons cannot carry agents/')
     } finally {
       await rm(root, { recursive: true, force: true })
     }

@@ -1287,7 +1287,9 @@ export type PluginAddonsOutcome =
 export async function pluginAddonsCall(t: EngineTarget, addons?: readonly string[]): Promise<PluginAddonsOutcome> {
   let j: any
   try {
-    j = await request<any>(t, '/agent/plugin-addons', addons ? { method: 'PUT', body: JSON.stringify({ addons: [...addons] }) } : undefined)
+    // 超时 = 没连上(按重试节奏补),不挂死点名那条串行链;PUT 要加载引擎插件,给长一点
+    j = await request<any>(t, '/agent/plugin-addons', addons ? { method: 'PUT', body: JSON.stringify({ addons: [...addons] }) } : undefined,
+      { timeoutMs: addons ? 30_000 : 15_000 })
   } catch (e) {
     const status = (e as { status?: unknown })?.status
     if (status === 404) return { kind: 'old-engine' }
@@ -1296,14 +1298,40 @@ export async function pluginAddonsCall(t: EngineTarget, addons?: readonly string
   }
   if (j?.supported === false) return { kind: 'unsupported', reason: typeof j.reason === 'string' ? j.reason : 'unknown' }
   // 读不出来的回报 ≠ 「什么都没装」:当不支持,不当成已装上
-  if (j?.supported !== true || !Array.isArray(j.packages) || !Array.isArray(j.nominated)) return { kind: 'refused', status: 200 }
+  if (j?.supported !== true || !Array.isArray(j.packages) || !Array.isArray(j.nominated) || (addons && j.ok === false)) return { kind: 'refused', status: 200 }
   return {
     kind: 'ok',
     report: {
       nominated: j.nominated.filter((x: unknown): x is string => typeof x === 'string'),
-      packages: j.packages.filter((p: any) => p && typeof p.folder === 'string'),
-      ignored: Array.isArray(j.ignored) ? j.ignored.filter((x: any) => x && typeof x.entry === 'string') : [],
+      packages: j.packages.map(addonPackageOf).filter((p: PluginAddonPackageReport | null): p is PluginAddonPackageReport => p !== null),
+      ignored: Array.isArray(j.ignored) ? j.ignored.filter((x: any) => x && typeof x.entry === 'string' && typeof x.reason === 'string') : [],
     },
+  }
+}
+const strings = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined
+/** 回报里的一项:形状不对的字段丢掉(不对的 nominated 当没点上),不让一个怪字段把整份当成「装上了」。 */
+export function addonPackageOf(p: any): PluginAddonPackageReport | null {
+  if (!p || typeof p !== 'object' || typeof p.folder !== 'string') return null
+  const has = p.has && typeof p.has === 'object'
+    ? { tanguPlugins: p.has.tanguPlugins === true, skills: p.has.skills === true, agents: p.has.agents === true } : undefined
+  const enginePlugins = Array.isArray(p.enginePlugins)
+    ? p.enginePlugins.filter((e: any) => e && typeof e.id === 'string' && typeof e.state === 'string')
+      .map((e: any) => ({ id: e.id, state: e.state, ...(e.needsRestart === true ? { needsRestart: true } : {}), ...(typeof e.heldBy === 'string' ? { heldBy: e.heldBy } : {}) }))
+    : undefined
+  const skipped = Array.isArray(p.skipped)
+    ? p.skipped.filter((x: any) => x && typeof x.kind === 'string' && typeof x.name === 'string') : undefined
+  return {
+    folder: p.folder,
+    ...(typeof p.id === 'string' ? { id: p.id } : {}),
+    ...(strings(p.extends) ? { extends: strings(p.extends) } : {}),
+    nominated: p.nominated === true,
+    ...(has ? { has } : {}),
+    ...(enginePlugins ? { enginePlugins } : {}),
+    ...(strings(p.tools) ? { tools: strings(p.tools) } : {}),
+    ...(strings(p.skills) ? { skills: strings(p.skills) } : {}),
+    ...(strings(p.mcpServers) ? { mcpServers: strings(p.mcpServers) } : {}),
+    ...(skipped ? { skipped } : {}),
+    ...(p.needsRestart === true ? { needsRestart: true } : {}),
   }
 }
 export const setPluginEnabled = (t: EngineTarget, id: string, enabled: boolean) =>

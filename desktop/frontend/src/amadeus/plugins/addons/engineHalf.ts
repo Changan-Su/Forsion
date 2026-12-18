@@ -85,7 +85,7 @@ export interface AddonEnginePlan {
 
 /** 目录名能不能原样发(共享 plugins/ 下的一层目录名;不改大小写)。 */
 function plainFolder(dir: string | undefined): dir is string {
-  return typeof dir === 'string' && dir.length > 0 && dir.length <= 200 && !dir.startsWith('.') && !/[\\/\0]/.test(dir)
+  return typeof dir === 'string' && dir.length > 0 && dir.length <= 255 && !dir.startsWith('.') && !/[\\/\0]/.test(dir)
 }
 
 export function planAddonEngines(cands: readonly AddonEngineCandidate[]): AddonEnginePlan {
@@ -93,7 +93,7 @@ export function planAddonEngines(cands: readonly AddonEngineCandidate[]): AddonE
   const missing = new Map<string, AddonEngineMiss>()
   for (const c of cands) {
     if (c.state === null) { missing.set(c.id, 'unknown'); continue }
-    if (!ADDON_ENGINE_NOMINATE[c.state]) continue
+    if (!Object.hasOwn(ADDON_ENGINE_NOMINATE, c.state) || !ADDON_ENGINE_NOMINATE[c.state]) continue
     // 开发副本在项目目录里跑,不在共享 plugins/ 下:引擎只认那里的目录名,点不了(也不替它点被它遮住的那份安装版)
     if (c.dev) { missing.set(c.id, 'dev-copy'); continue }
     if (!plainFolder(c.dir)) { missing.set(c.id, 'not-found'); continue }
@@ -124,20 +124,20 @@ export function addonEngineRecords(plan: AddonEnginePlan, outcome: PluginAddonsO
       continue
     }
     const engines = report.enginePlugins ?? []
+    // 装上了 = 至少一个引擎插件在跑(或等重启)、或带进了技能 / MCP;别的(入口缺了、全撞名、加载失败)都不算
+    const live = engines.some((e) => e.state === 'active' || e.state === 'pending') || !!report.skills?.length || !!report.mcpServers?.length
+    if (live) { out[id] = { folder, outcome: 'installed', report }; continue }
     // 入口缺了或没构建:引擎静悄悄跳过,回报里只剩 has.tanguPlugins
     if (report.has?.tanguPlugins && !engines.length) { out[id] = { folder, outcome: 'missing', miss: 'not-recognized', report }; continue }
-    if (engines.length && !engines.some((e) => e.state === 'active' || e.state === 'pending') && !(report.skills?.length)) {
-      out[id] = { folder, outcome: 'missing', miss: 'engine-failed', detail: engines.map((e) => `${e.id}: ${e.state}`).join(', '), report }
-      continue
-    }
-    out[id] = { folder, outcome: 'installed', report }
+    const detail = [...engines.map((e) => `${e.id}: ${e.state}`), ...(report.skipped ?? []).map((x) => `${x.kind} ${x.name}: skipped`)].join(', ')
+    out[id] = { folder, outcome: 'missing', miss: 'engine-failed', ...(detail ? { detail } : {}), report }
   }
   return out
 }
 
 /** 设置页那一行下面的小字:没装上 / 要重启才生效;装上了、或这个拓展不该点名 = undefined。 */
 export function addonEngineNote(id: string, byId: Record<string, AddonEngineRecord> = useAddonEngine.getState().byId): { text: string; title?: string } | undefined {
-  const r = byId[id]
+  const r = Object.hasOwn(byId, id) ? byId[id] : undefined
   if (!r) return undefined
   if (r.outcome === 'installed') return r.report?.needsRestart ? { text: translate('settings.amadeusPlugins.addons.engine.restart') } : undefined
   const reason = translate(`settings.amadeusPlugins.addons.engine.why.${r.miss ?? 'unknown'}`)
@@ -167,7 +167,12 @@ export interface AddonEngineHost {
 }
 
 const DEBOUNCE_MS = 400
+/** 主窗口算出的记录放这里,设置浮窗(另一个渲染进程)读它、跟着 storage 事件刷新。只有开关开着才读写。 */
+export const ADDON_ENGINE_RECORDS_KEY = 'forsion.pluginAddons.engine.v1'
 let host: AddonEngineHost | null = null
+/** 引擎就绪边沿的代数:飞行中的请求回来时代数变了,结果作废(引擎已经换了一个,另有一轮强制重发)。 */
+let gen = 0
+let offStorage: (() => void) | null = null
 let retryMs = 30_000
 let retryMax = 3
 let debounceMs = DEBOUNCE_MS
@@ -185,13 +190,43 @@ let unsubscribe: (() => void) | null = null
 
 export function attachAddonEngineHost(h: AddonEngineHost): void {
   host = h
+  if (!h.enabled()) return
+  if (h.isMain()) { publish({}); return }
+  // 别的窗口(设置浮窗):只读主窗口发布的那一份
+  hydrate()
+  if (!offStorage && typeof window !== 'undefined') {
+    const onStorage = (e: StorageEvent): void => { if (e.key === ADDON_ENGINE_RECORDS_KEY) hydrate() }
+    window.addEventListener('storage', onStorage)
+    offStorage = () => window.removeEventListener('storage', onStorage)
+  }
+}
+
+function publish(byId: Record<string, AddonEngineRecord>): void {
+  try { localStorage.setItem(ADDON_ENGINE_RECORDS_KEY, JSON.stringify(byId)) } catch { /* 存不下:浮窗里少一句小字,主窗口照常 */ }
+}
+
+/** 读不到 / 解析不了 = 不知道:保留手上的,不当成「全都装上了」清空。 */
+function hydrate(): void {
+  let v: unknown
+  try {
+    const raw = localStorage.getItem(ADDON_ENGINE_RECORDS_KEY)
+    if (raw === null) return
+    v = JSON.parse(raw)
+  } catch { return }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return
+  const byId: Record<string, AddonEngineRecord> = {}
+  for (const [id, r] of Object.entries(v as Record<string, unknown>)) {
+    const o = r as Partial<AddonEngineRecord> | null
+    if (o && (o.outcome === 'installed' || o.outcome === 'missing')) byId[id] = o as AddonEngineRecord
+  }
+  useAddonEngine.setState({ byId })
 }
 
 /** 排一次对齐。'change' = 拓展状态或插件表变了(合并连着的变化);'ready' = 引擎刚启动 / 重连(一定重发);'retry' = 失败后的补发。 */
 export function scheduleAddonEngineSync(why: 'change' | 'ready' | 'retry' = 'change'): void {
   if (!host || !host.isMain()) return
   if (!unsubscribe && host.subscribe && host.enabled()) unsubscribe = host.subscribe(() => scheduleAddonEngineSync('change'))
-  if (why === 'ready') { lastOk = null; clearedOff = false; force = true }
+  if (why === 'ready') { gen++; lastOk = null; clearedOff = false; force = true }
   if (why !== 'retry') attempt = 0
   // 合并连着的变化:已经排着的那一次照常跑(最多晚 debounceMs),不一直往后推
   if (debounceTimer && why === 'change') return
@@ -222,6 +257,7 @@ function setRecords(byId: Record<string, AddonEngineRecord>): void {
   const before = useAddonEngine.getState().byId
   if (JSON.stringify(before) === JSON.stringify(byId)) return
   useAddonEngine.setState({ byId })
+  if (host?.enabled()) publish(byId)
 }
 
 async function syncOnce(forced: boolean): Promise<void> {
@@ -244,21 +280,28 @@ async function syncOnce(forced: boolean): Promise<void> {
     return
   }
   if (!h.ready()) return
+  const g = gen
   const plan = planAddonEngines(h.candidates())
   if (!h.local()) { setRecords(addonEngineRecords(plan, { kind: 'not-local' })); lastOk = null; return }
   if (!forced && lastOk === plan.key) return
   const t = await h.target()
-  if (!t) { setRecords(addonEngineRecords(plan, { kind: 'unreachable', error: 'engine not ready' })); return }
+  if (g !== gen) return
+  if (!t) { lastOk = null; setRecords(addonEngineRecords(plan, { kind: 'unreachable', error: 'engine not ready' })); retryLater(); return }
   const probe = await h.call(t)
+  if (g !== gen) return
   if (probe.kind !== 'ok') {
     lastOk = null
     setRecords(addonEngineRecords(plan, probe))
     if (probe.kind === 'unreachable') retryLater()
     return
   }
+  // 等引擎这段时间插件清单重读了、还没读完:这次不发(不拿残缺的清单撤掉在跑的),强制标记留给下一次
+  if (!h.ready()) { if (forced) force = true; return }
   // 排队期间状态又变了:按此刻的发(名单整份替换,晚到的那一份就是对的)
   const now = planAddonEngines(h.candidates())
   const put = await h.call(t, now.addons)
+  // 发的时候引擎重启了:这份回报说的是旧引擎,作废(就绪边沿那一轮会强制重发)
+  if (g !== gen) return
   if (put.kind !== 'ok') {
     lastOk = null
     // PUT 没成功:不当成已经装上;按现成的重试节奏补
@@ -280,7 +323,10 @@ export function resetAddonEngineForTest(opts?: { retryMs?: number; retryMax?: nu
   retryTimer = null
   unsubscribe?.()
   unsubscribe = null
+  offStorage?.()
+  offStorage = null
   host = null
+  gen = 0
   lastOk = null
   clearedOff = false
   chain = Promise.resolve()

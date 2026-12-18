@@ -157,6 +157,8 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
  *  · 目标目录里装着的不是拓展(或清单读不出来)→ 不装,先卸再装。
  * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的,一律放过(和以前一样)。
  */
+/** 开关开着时,装着的拓展已经带工具 / 技能:不原地更新(见 assertAddonInstallTarget)。 */
+export const ADDON_ENGINE_IN_PLACE_REASON = 'install: an add-on that carries tools or skills cannot be updated in place yet; uninstall it first'
 export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, opts: { addonEngine?: boolean } = {}): Promise<void> {
   const zip = await JSZip.loadAsync(zipBuffer)
   const entry = planZipFiles(Object.values(zip.files), MARKET_MANIFEST['amadeus-plugin'] || []).find((f) => f.rel === 'manifest.json')
@@ -173,8 +175,10 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, 
   if (!opts.addonEngine) {
     if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
   } else {
-    // 「拓展的工具和技能」开着:装着的那份(必须本来就是拓展,下面判)可以带 tangu-plugins/、skills/,agents/ 照拒
+    // 「拓展的工具和技能」开着:agents/ 照拒;装着的那份已经带 tangu-plugins/ 或 skills/ 也不原地覆盖
+    // (解包不删旧文件,新版删掉的工具 / 技能会留在那里接着被引擎装上),先卸再装
     if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()) && !ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_AGENTS_REASON}`)
+    if (names.some((n) => ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) throw new Error(ADDON_ENGINE_IN_PLACE_REASON)
   }
   if (!names.includes('manifest.json')) return
   let current: unknown

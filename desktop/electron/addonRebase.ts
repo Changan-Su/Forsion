@@ -536,13 +536,8 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const copy = await readJson(join(copyDir(j), 'manifest.json'))
     const out: { key: string; detail: string }[] = addonRebaseIdentity(before, copy).map((x) => ({ key: x.key, detail: x.detail }))
     const top = await readdir(copyDir(j)).catch(() => [] as string[])
-    if (!o.addonEngineEnabled?.()) {
-      if (top.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) out.push({ key: 'engine-half', detail: 'the copy carries engine content (tangu-plugins/, skills/ or agents/)' })
-    } else {
-      // 「拓展的工具和技能」开着:副本只许带 tangu-plugins/、skills/,且清单 minAppVersion 够高(和装载器同一条 addonEngineHalfProblem)
-      const problem = addonEngineHalfProblem(copy ?? {}, [...new Set(top.map((n) => n.toLowerCase()).filter((n) => ENGINE_HALF_DIRS.includes(n)))], true)
-      if (problem) out.push({ key: 'engine-half', detail: problem })
-    }
+    // 「拓展的工具和技能」开着也一样:换上副本时引擎那一半不跟着换(第 5 期后面几步再接),副本带了就不换
+    if (top.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) out.push({ key: 'engine-half', detail: 'the copy carries engine content (tangu-plugins/, skills/ or agents/)' })
     if (copy && before && (await hasCodeEntry(j.source.dir, before)) && !(await hasCodeEntry(copyDir(j), copy))) out.push({ key: 'content', detail: 'the copy no longer has code (it would turn into a content add-on)' })
     if (copy) {
       const g = o.gate(copy, j.source.folder ?? j.addon.packageId)

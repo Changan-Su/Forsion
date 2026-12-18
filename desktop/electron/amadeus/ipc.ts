@@ -984,7 +984,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), { addons: addonsOn, selfId: id, ...(engineOn ? { addonEngine: true } : {}) })
         // 「拓展的工具和技能」开着、拓展包带了 tangu-plugins/ 或 skills/:渲染层据此把它的目录名点名给引擎
         // (按顶层目录判,和门禁同一口径;入口缺了 / 没构建的由引擎回报里 enginePlugins 为空看出来,算没装上)
-        const addonEngineHalf = engineOn && declaresExtends(m) && !gate.blocked && !!(await engineHalfDirsIn(pdir))?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))
+        const engineDirs = engineOn && declaresExtends(m) ? await engineHalfDirsIn(pdir) : undefined
+        // 读不到顶层目录 ≠ 没带:这一轮清单算不完整,渲染层不拿它去撤引擎里在跑的
+        if (engineDirs === null) inventoryIncomplete = true
+        const addonEngineHalf = !gate.blocked && !!engineDirs?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))
         const blocked = gate.blocked
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
