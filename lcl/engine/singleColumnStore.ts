@@ -24,7 +24,7 @@ import { navSpaceSwitching, useNav } from './navStore'
 import type { PersistedPanel } from './layoutPersist'
 import { contentStorageKey } from './contentStorageScope'
 import { isLastPinned, isPinned, missingPinned, type PinnedViews } from './pinnedViews'
-import { arrangeRight, baseKeyOf, planRight, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
+import { arrangeRight, groupChanged, planRight, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
 
 /** 主区 leaf 快照(供顶栏/读者)。字段与桌面同名以兼容读者 —— ⚠️ 桌面 dockviewStore 那份加字段时
  *  这里必须同步:移动构建把整个 workspaceStore 换成本文件,漏一个字段就是静默少功能(typecheck 也不红,
@@ -530,7 +530,7 @@ export const useWorkspace = create<WS>((set, get) => {
       const s = get()
       const g = rightGroupNow(s)
       if (!g || g.key === rightKey) return
-      const changed = rightKey !== null && baseKeyOf(rightKey) !== g.base // 同桌面版:只是补项变了不算换组
+      const changed = groupChanged(rightKey, g.base) // 同桌面版:只是补项变了 / 组首多了一项不算换组
       rightKey = g.key
       const defaults = s.sidebarDefaults.right
       const extras = s.rightLeaves.filter((r) => r.type === '__extend') // 抽屉里的临时 View 跟它的主人走,不归规则

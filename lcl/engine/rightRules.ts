@@ -54,10 +54,24 @@ export function rightGroupFor(
   const own = pick(declared ?? []).slice(0, MAX_COMPANIONS)
   const group = own.length ? own : pick(spaceDefaults) // Space 缺省是宿主 / 配方自己定的,不截
   const base = group.map((p) => p.type).join('|')
-  // 主视图按参数补的尾项(ViewDef.rightExtras):排在组后面,组里已有的类型不重复,总数不过上限
-  const tail = pick(extras).filter((p) => !group.some((g) => g.type === p.type)).slice(0, Math.max(0, MAX_COMPANIONS - group.length))
+  // 主视图按参数补的尾项(ViewDef.rightExtras):排在组后面,组里已有的类型不重复,总数不过上限。
+  // 组已满:补项(至多一项)顶掉组里最后一项(它让位,命令面板仍能打开);base 仍按完整的组算 —— 补项来去不算换组,不抢前台。
+  const tail = pick(extras).filter((p) => !group.some((g) => g.type === p.type)).slice(0, Math.max(1, MAX_COMPANIONS - group.length))
   if (!tail.length) return { key: base, base, group }
-  return { key: `${base}${EXTRA_SEP}${tail.map((p) => p.type).join('|')}`, base, group: [...group, ...tail] }
+  const overflow = Math.max(0, group.length + tail.length - Math.max(MAX_COMPANIONS, group.length))
+  const head = group.slice(0, group.length - overflow)
+  return { key: `${base}${EXTRA_SEP}${tail.map((p) => p.type).join('|')}`, base, group: [...head, ...tail] }
+}
+
+/** 存档里的组键 `prevKey` 跟新算的基本组 `base` 比,算不算「换组」(换组 = 新组第一项顶到前台)。
+ *  只是首位多了一项(视图声明升级时在组首加了新标签,比如对话组加了「概览」)不算换组:老用户升级后不被换掉正在看的标签,
+ *  新标签只补进组里(收着时只改暂存)。prevKey 为 null = 还原布局后的第一次对账,也不算。 */
+export function groupChanged(prevKey: string | null, base: string): boolean {
+  if (prevKey === null) return false
+  const prev = baseKeyOf(prevKey)
+  if (prev === base) return false
+  const i = base.indexOf('|')
+  return !(i > 0 && base.slice(i + 1) === prev)
 }
 
 /** 组键里基本组和补项之间的分隔(视图类型里没有空格)。存进布局的 rule 键 = 基本组 + 补项。 */
