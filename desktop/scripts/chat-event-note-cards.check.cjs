@@ -90,8 +90,14 @@ async function main() {
     const look = (mode) => win.evaluate((mode) => { const el = document.documentElement; el.dataset.mode = mode; el.classList.toggle('dark', mode === 'dark') }, mode)
     const card = (mid, sel) => win.locator(`#tocmsg-${mid} ${sel}`).first()
     // 卡片滚到视口中间再读 / 拍:底部的输入框浮在消息上,贴边的卡会被它盖住;老消息在视口外不排版(innerText 为空)
-    const center = (loc) => loc.evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => {})
-    const textOf = async (mid, sel) => { await center(card(mid, sel)); await sleep(200); return card(mid, sel).innerText().catch(() => null) }
+    // 视口外的消息高度是估的,第一次滚过去后会重排:滚两次,等排版落定
+    // 吸底跟随只认手势松开,程序滚动会被拽回底部:先用真滚轮往上翻一下,脱离吸底
+    const unstick = async () => { await win.mouse.move(900, 400); await win.mouse.wheel(0, -1500); await sleep(500) }
+    const center = async (loc) => { await unstick(); for (let i = 0; i < 2; i++) { await loc.evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => {}); await sleep(500) } }
+    const textOf = async (mid, sel) => {
+      for (let i = 0; i < 4; i++) { await center(card(mid, sel)); const t = await card(mid, sel).innerText().catch(() => null); if (t) return t }
+      return card(mid, sel).innerText().catch(() => null)
+    }
     const shoot = async (name, loc) => { await center(loc); await win.mouse.move(2, 2); await sleep(300); const f = path.join(out, `${name}.png`); await loc.screenshot({ path: f }); shots.push(f) }
     await open()
 
@@ -146,9 +152,11 @@ async function main() {
     // E12 窄窗
     const minSize = await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; const m = w.getMinimumSize(); w.setMinimumSize(320, 480); w.setContentSize(390, 844); return m })
     await sleep(1500)
+    // 判据:卡片不比它所在的消息列宽、卡里没有横向滚动(桌面外壳在 390 宽时自己会横向溢出,那不是卡的事,只记 NOTE)
     const e12 = await win.evaluate(() => [...document.querySelectorAll('[data-event-card], [data-note-card]')].filter((c) => c.getBoundingClientRect().width > 0)
-      .map((c) => ({ over: c.scrollWidth - c.clientWidth, right: Math.round(c.getBoundingClientRect().right), vw: window.innerWidth })))
-    r.check('E12 窄窗 390:卡片不横向溢出', e12.length > 0 && e12.every((x) => x.over <= 1 && x.right <= x.vw && x.vw <= 420), JSON.stringify(e12.slice(0, 4)))
+      .map((c) => { const col = c.closest('[id^="tocmsg-"]').getBoundingClientRect(); const r = c.getBoundingClientRect(); return { over: c.scrollWidth - c.clientWidth, right: Math.round(r.right), colRight: Math.round(col.right), vw: window.innerWidth, docOver: document.documentElement.scrollWidth - window.innerWidth } }))
+    r.check('E12 窄窗 390:卡片不超出消息列、卡内不横向滚动', e12.length > 0 && e12[0].vw <= 420 && e12.every((x) => x.over <= 1 && x.right <= x.colRight + 1), JSON.stringify(e12.slice(0, 4)))
+    r.note('E12 外壳', `窗口内宽 ${e12[0]?.vw},消息列右缘 ${e12[0]?.colRight}(桌面外壳在这个宽度自身横向溢出)`)
     await center(card('a4', '[data-event-card]')); await win.mouse.move(2, 2); await sleep(300)
     { const f = path.join(out, 'narrow-light.png'); await win.screenshot({ path: f }); shots.push(f) }
     await app.evaluate(({ BrowserWindow }, m) => { const w = BrowserWindow.getAllWindows()[0]; w.setContentSize(1440, 920); w.setMinimumSize(m[0], m[1]) }, minSize); await sleep(1200)
