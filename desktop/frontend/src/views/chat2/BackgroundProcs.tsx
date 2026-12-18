@@ -13,7 +13,7 @@ import { useApp } from '../../stores/appStore'
 import { deskAcceptsFiles } from '../../amadeus/plugins/deskCompanion'
 import { engineProcessOutput, stopEngineProcess, type EngineProcess } from '../../services/backendService'
 import { hostDesktopMode, targetForSession } from '../../services/engine/targets'
-import { refreshProcesses, useProcessPolling, useRunningCount, useSessionProcesses } from './processStore'
+import { refreshProcesses, useProcessFeed, useProcessPolling, useRunningCount, useSessionProcesses } from './processStore'
 
 registerMessages({
   'bg.st.running': { zh: '运行中', en: 'Running' },
@@ -173,8 +173,9 @@ export function ProcessLogView({ params }: ViewProps) {
 /** 窄窗那一行:只有在跑的才出现,摘要栏在场时由 CSS 藏掉(chat2.css .t2-bgstrip 的容器查询)。 */
 /** `onReveal` 给了 = 点胶囊展开右栏到概览(滚到后台卡);没给(mini、侧栏对话、窄列、没有规则右栏)= 向上弹清单。
  *  `lead` = 同一行前面的别的胶囊(Desk、概览搬家提示),后台没在跑也照样画这一行。 */
-export function BgStrip({ sessionId, onReveal, lead }: { sessionId: string; onReveal?: () => void; lead?: ReactNode }) {
+export function BgStrip({ sessionId, messages, onReveal, lead }: { sessionId: string; messages: ReadonlyArray<{ toolEvents?: ReadonlyArray<{ name: string; done?: boolean }> }>; onReveal?: () => void; lead?: ReactNode }) {
   const { t } = useI18n()
+  useProcessFeed(messages) // 概览不在场时胶囊自己拉数据(轮询全局一份,和卡片栈共用)
   const procs = useSessionProcesses(sessionId)
   const running = procs.filter((p) => p.status === 'running')
   const [open, setOpen] = useState(false)

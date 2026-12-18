@@ -1271,7 +1271,7 @@ export function ChatView({ leaf, params }: ViewProps) {
 
         {/* 概览不在前台(右栏收着 / 前台是别的标签 / 这格不是主人)时,后台进程、Desk 新东西、概览搬家提示退到输入框上方这一行。
           * 点了 = 展开右栏到概览并滚到那张卡;没有规则右栏或对话列窄于 760 时后台胶囊照旧向上弹清单 */}
-        {activeId && !params.childSurface && !summaryHere && (hasMessages || deskChip || movedHint) && <BgStrip sessionId={activeId}
+        {activeId && !params.childSurface && !summaryHere && (hasMessages || deskChip || movedHint) && <BgStrip sessionId={activeId} messages={activeMessages}
           onReveal={canRevealSummary ? () => revealSummaryHere('bg') : undefined}
           lead={deskChip || movedHint ? <>
             {movedHint && <SummaryMovedHint onOpen={() => revealSummaryHere()} onDismiss={movedHint.done} />}
