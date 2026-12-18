@@ -74,7 +74,7 @@ describe('sketch 包装器安全不变式', () => {
     })
     expect(ready).toHaveLength(2)
     ready[1]()
-    expect(register.mock.calls.map(([name]) => name)).toEqual(['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist'])
+    expect(register.mock.calls.map(([name]) => name)).toEqual(['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist', 'fs-layers'])
   })
 })
 
@@ -197,7 +197,7 @@ describe('sketch 主题桥', () => {
     expect(names).toEqual([
       '--fs-bg', '--fs-surface', '--fs-text', '--fs-muted', '--fs-faint',
       '--fs-border', '--fs-rule', '--fs-accent', '--fs-accent-soft',
-      '--fs-green', '--fs-danger', '--fs-radius', '--fs-font', '--fs-mono',
+      '--fs-green', '--fs-danger', '--fs-radius', '--fs-font', '--fs-mono', '--fs-signal',
     ])
     expect(SKETCH_STATIC_VARS).toEqual({ '--fs-bg': 'transparent' })
   })

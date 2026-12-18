@@ -89,7 +89,7 @@ interface ThemeState {
   signal: string
   glass: boolean
   flat: boolean
-  /** 外壳随内容取色(Genesis + 毛玻璃下才有意义)。缺省关:开着时取色的过渡会让整页样式逐帧重算。 */
+  /** 外壳随内容取色(Genesis + 毛玻璃下才有意义)。缺省开(12-13 起;旧版误存的 'off' 由 migrateLegacyAmbient 清一次)。 */
   ambient: boolean
   /** 磁盘主题合并/重载后自增,驱动设置面板/引导/Shell 重渲染。 */
   themesVersion: number
@@ -137,6 +137,19 @@ function readGlass(): boolean {
 }
 function readFlat(): boolean {
   try { return localStorage.getItem('forsion_theme_flat') === '1' } catch { return false }
+}
+/**
+ * 2.13–2.15.0 的跨窗广播每次换外观都带着 ambient=false,收方又会存盘:没碰过开关的老用户也被写成 'off'。
+ * 2.15.2 起缺省开,用户定「老用户升上来直接开启」:没跑过这次迁移的配置清掉旧值一次,回到缺省;
+ * 迁移后再关的照存照用。读写失败就跳过(读失败 ≠ 空,不据此写回)。
+ */
+export const AMBIENT_RESET_MARK = 'forsion_theme_ambient_reset_2152'
+export function migrateLegacyAmbient(): void {
+  try {
+    if (localStorage.getItem(AMBIENT_RESET_MARK) === '1') return
+    if (localStorage.getItem('forsion_theme_ambient') === 'off') localStorage.removeItem('forsion_theme_ambient')
+    localStorage.setItem(AMBIENT_RESET_MARK, '1')
+  } catch { /* 无 localStorage:按缺省走 */ }
 }
 function readAmbient(fallback = false): boolean {
   try { return localStorage.getItem('forsion_theme_ambient') !== 'off' } catch { return fallback }
@@ -277,7 +290,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     signal: readSignal(),
     glass: initialGlass,
     flat: readFlat(),
-    ambient: readAmbient(),
+    ambient: (migrateLegacyAmbient(), readAmbient()),
     themesVersion: 0,
     // 换语言时顺手切 / 还原语言自带的配色(manifest.palette,Genesis 2.0;见 theme/languagePalette.ts)。只在这两个用户动作里。
     applyWelcomeLanguage: () => {

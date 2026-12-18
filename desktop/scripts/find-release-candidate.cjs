@@ -37,6 +37,14 @@ function verifyReceipt(expected, branch) {
   }
 }
 
+// Child process errors repeat the whole stderr inside the message; keep the failing
+// command line plus the first stderr paragraph so the log says why the lookup failed.
+function lookupFailureReason(error) {
+  const message = String(error?.message ?? error).trim()
+  const stderr = String(error?.stderr ?? '').trim().split(/\r?\n\s*\r?\n/)[0].trim()
+  return stderr ? message.split(/\r?\n/)[0] + ': ' + stderr : message
+}
+
 if (require.main === module && process.argv[2] === '--verify-receipt') {
   const expected = JSON.parse(fs.readFileSync(0, 'utf8'))
   assert.equal(expected.repo, process.env.GITHUB_REPOSITORY)
@@ -68,10 +76,10 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
       source => api('runs/' + source + '/artifacts?per_page=100').artifacts, verifyReceipt)
   } catch (error) {
     if (!tag || pinnedRun) throw error
-    console.warn('Candidate lookup unavailable; using a fresh tag build')
+    console.warn('Candidate lookup unavailable; using a fresh tag build: ' + lookupFailureReason(error))
   }
   if (!candidate && (!tag || pinnedRun)) throw new Error('No eligible signed candidate for this commit, branch and draft')
   fs.appendFileSync(process.env.GITHUB_OUTPUT, 'run=' + (candidate?.run || '') + '\nids=' + (candidate?.ids || '') + '\n')
   console.log(candidate ? 'Using verified candidate run ' + candidate.run : 'No matching candidate; building the tag')
 }
-module.exports = {findCandidate}
+module.exports = {findCandidate, lookupFailureReason}
