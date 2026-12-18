@@ -6,7 +6,7 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { sign } from 'node:crypto'
 import { checkBuiltinUpdates, registryOrder, resolveLatest, tarballUrl, NPM_MIRROR, NPM_OFFICIAL, type RegistryFetch } from './builtinUpdates'
-import { seedBuiltinBundles, pendingDirFor, _resetBuiltinIdsForTest, type BuiltinSource } from './builtinPlugins'
+import { seedBuiltinBundles, pendingDirFor, sourceBundles, _resetBuiltinIdsForTest, type BuiltinSource } from './builtinPlugins'
 import { canonicalFiles } from './bundleSignature'
 import { testKeyPair } from './bundleSignature.testutil'
 
@@ -208,6 +208,58 @@ describe('checkBuiltinUpdates', () => {
     await fs.writeFile(path.join(installed, 'manifest.json'), manifest('forsion-extend', '9.9.9'))
     await fs.writeFile(path.join(installed, 'dist', 'desktop.mjs'), 'evil')
     expect(await checkExt(serveExt(tgz(signed(files('0.2.0')))))).toEqual(['forsion-extend@0.2.0'])
+  })
+})
+
+describe('小洛书:源码内置也走 npm 热更新', () => {
+  const desktopDir = path.resolve(__dirname, '..')
+  const [luoshu] = sourceBundles({ isPackaged: false, resourcesPath: '/resources', appPath: desktopDir, agentBackend: true })
+  const ext = path.resolve(desktopDir, '../extensions/forsion-luoshu')
+  const read = (rel: string): string => readFileSync(path.join(ext, rel), 'utf8')
+  /** 用仓里这份小洛书打一个「npm 上的新版」:只改 manifest 的版本号(和 package.json 的 files 同一批文件)。 */
+  const luoshuTgz = (version: string, extra: object = {}): Buffer => {
+    const files: Record<string, string> = {}
+    for (const rel of ['main.js', 'spaces/luoshu/space.json', 'tangu-plugins/luoshu/tangu-plugin.json', 'tangu-plugins/luoshu/index.mjs', 'tangu-plugins/luoshu/store.mjs']) files[rel] = read(rel)
+    files['manifest.json'] = JSON.stringify({ ...JSON.parse(read('manifest.json')), version, ...extra })
+    return tgz(files)
+  }
+  const serveLuoshu = (version: string, buf: Buffer): Record<string, () => Response> => ({
+    [`${R1}/@forsion%2fluoshu`]: () => packument(version, sri(buf)),
+    [tarballUrl(R1, '@forsion/luoshu', version)]: () => new Response(new Uint8Array(buf)),
+  })
+  const checkLuoshu = (fetch: RegistryFetch, appVersion = '2.15.2') =>
+    checkBuiltinUpdates({ pluginsRoot: root, sources: [luoshu], appVersion, registries: [R1], fetch, log: (m) => logs.push(m) })
+
+  it('包名 @forsion/luoshu,package.json / manifest / tangu-plugin.json 三处版本一致,files 盖住随包要的全部文件', () => {
+    const pkg = JSON.parse(read('package.json'))
+    expect(luoshu.pkg).toBe('@forsion/luoshu')
+    expect(pkg.name).toBe(luoshu.pkg)
+    expect(JSON.parse(read('manifest.json')).version).toBe(pkg.version)
+    expect(JSON.parse(read('tangu-plugins/luoshu/tangu-plugin.json')).version).toBe(pkg.version)
+    expect([...pkg.files].sort()).toEqual(['main.js', 'manifest.json', 'spaces', 'tangu-plugins'])
+  })
+
+  it('npm 上更新:暂存后下次播种换上(界面和引擎两半一起),随包那份不被改', async () => {
+    const bundled = JSON.parse(read('manifest.json')).version
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    const installed = path.join(root, 'forsion-luoshu')
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'manifest.json'), 'utf8')).version).toBe(bundled)
+    expect(await checkLuoshu(registry(serveLuoshu('99.0.0', luoshuTgz('99.0.0'))).fetch)).toEqual(['forsion-luoshu@99.0.0'])
+    const r = await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    expect(r.updated).toEqual(['forsion-luoshu'])
+    expect(JSON.parse(await fs.readFile(path.join(installed, 'manifest.json'), 'utf8')).version).toBe('99.0.0')
+    expect(await fs.readFile(path.join(installed, 'tangu-plugins/luoshu/store.mjs'), 'utf8')).toBe(read('tangu-plugins/luoshu/store.mjs'))
+    expect(JSON.parse(read('manifest.json')).version).toBe(bundled)
+    // 同一版本再查:只问 packument,不重下
+    const again = registry(serveLuoshu('99.0.0', luoshuTgz('99.0.0')))
+    expect(await checkLuoshu(again.fetch)).toEqual([])
+    expect(again.calls.filter((u) => u.endsWith('.tgz'))).toHaveLength(0)
+  })
+
+  it('宿主太旧(minAppVersion)的新版不暂存,已装那份不动', async () => {
+    await seedBuiltinBundles(root, [luoshu], { appVersion: '2.15.2' })
+    expect(await checkLuoshu(registry(serveLuoshu('99.0.1', luoshuTgz('99.0.1', { minAppVersion: '99.0.0' }))).fetch)).toEqual([])
+    expect(await fs.stat(pendingDirFor(root, luoshu.dir)).then(() => true, () => false)).toBe(false)
   })
 })
 
