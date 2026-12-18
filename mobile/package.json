@@ -9,7 +9,7 @@
     "dev": "npm run prepare-assets && vite",
     "build": "npm run prepare-assets && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit",
     "test:attachpaths": "node scripts/attachment-paths.test.cjs",
     "test:liveisland": "node scripts/live-island.test.cjs",
     "test:relaypaths": "node scripts/relay-paths.test.cjs",

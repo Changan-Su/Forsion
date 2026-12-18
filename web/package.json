@@ -9,7 +9,7 @@
     "prepare-board": "node ../desktop/build/copy-excalidraw-assets.cjs --out public/excalidraw",
     "dev": "npm run prepare-assets && vite",
     "build": "npm run prepare-assets && vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit",
     "e2e:inbox": "node scripts/inbox.e2e.cjs",
     "e2e:mobile": "node scripts/mobile-parity.e2e.cjs",
     "preview": "vite preview",

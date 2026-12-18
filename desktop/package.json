@@ -415,7 +415,7 @@
     "fetch-git": "node build/fetch-git.cjs",
     "check:documentagents": "node scripts/e2e-editor.cjs --check=document-agents",
     "e2e:documentagents": "node scripts/document-agents.electron.cjs",
-    "typecheck": "tsc --noEmit && node ../tangu-agent/scripts/sync-command-catalog.mjs --check",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit && node ../tangu-agent/scripts/sync-command-catalog.mjs --check",
     "predev:amadeus": "node scripts/dev-version.check.cjs",
     "dev:amadeus": "FORSION_PRODUCT=amadeus electron-vite dev --noSandbox",
     "build:amadeus": "FORSION_PRODUCT=amadeus electron-vite build",
