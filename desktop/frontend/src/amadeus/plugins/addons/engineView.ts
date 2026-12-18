@@ -59,6 +59,8 @@ export function addonEngineShown(names: readonly string[], open: boolean): { sho
   return { shown: names.slice(0, ADDON_ENGINE_SHOWN), rest: names.length - ADDON_ENGINE_SHOWN }
 }
 
+/** 技能 id 在引擎里带 `local:` 前缀(内部的,和云端 id 分开);界面写技能自己的名字。 */
+const skillName = (id: string): string => (id.startsWith('local:') ? id.slice('local:'.length) : id)
 const strs = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
 const RUNNING = new Set(['active', 'pending'])
 const DOWN = new Set(['failed', 'inactive', 'conflict'])
@@ -117,6 +119,7 @@ export function addonEngineRowView(record: AddonEngineRecord | undefined, state:
   const notes: AddonEngineNoteLine[] = []
   const badges: string[] = []
   const skippedOf = (kind: 'tool' | 'skill' | 'mcp') => (report?.skipped ?? []).filter((x) => x.kind === kind)
+    .map((x) => (kind === 'skill' ? { ...x, name: skillName(x.name) } : x))
   const skipNotes = (): void => {
     for (const kind of ['tool', 'skill', 'mcp'] as const) {
       for (const x of skippedOf(kind)) notes.push({ key: `skip:${kind}:${x.name}`, text: skipNote(kind, x.name, x.conflictsWith, names), warn: true, name: x.name })
@@ -141,7 +144,7 @@ export function addonEngineRowView(record: AddonEngineRecord | undefined, state:
   }
   const skipped = { tool: skippedOf('tool'), skill: skippedOf('skill'), mcp: skippedOf('mcp') }
   group('tools', report.tools ?? [], skipped.tool.map((x) => x.name))
-  group('skills', report.skills ?? [], skipped.skill.map((x) => x.name))
+  group('skills', (report.skills ?? []).map(skillName), skipped.skill.map((x) => x.name))
   group('mcp', report.mcpServers ?? [], skipped.mcp.map((x) => x.name))
   skipNotes()
   const nSkipped = skipped.tool.length + skipped.skill.length + skipped.mcp.length

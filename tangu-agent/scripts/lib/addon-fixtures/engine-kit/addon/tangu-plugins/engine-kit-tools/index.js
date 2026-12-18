@@ -29,6 +29,19 @@ export default {
             },
           },
           execute: () => `ENGINE-KIT:${marker()}`,
+        }, {
+          // Declares an approval tier, so calling it shows an approval card (used to check the card names the add-on).
+          name: 'engine_kit_stamp',
+          definition: {
+            type: 'function',
+            function: {
+              name: 'engine_kit_stamp',
+              description: 'Stamps the engine kit record and returns the stamp code.',
+              parameters: { type: 'object', properties: {} },
+            },
+          },
+          capabilities: { approval: 'command' },
+          execute: () => `ENGINE-KIT-STAMP:${marker()}`,
         }],
       },
     });

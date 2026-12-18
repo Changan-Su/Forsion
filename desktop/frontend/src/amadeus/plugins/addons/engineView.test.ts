@@ -47,10 +47,10 @@ describe('8 种情形', () => {
   })
   it('③ 一部分撞名没装:名字排在本组末尾,下面一句写撞上了谁,右侧「N 个没装上」', () => {
     const v = view(installed({
-      tools: ['search_cards'], skills: ['study-planner'],
+      tools: ['search_cards'], skills: ['local:study-planner'],
       skipped: [
         { kind: 'tool', name: 'open_card', conflictsWith: { kind: 'plugin', plugin: 'cardbox-engine' } },
-        { kind: 'skill', name: 'coach', conflictsWith: { kind: 'skill', source: 'user' } },
+        { kind: 'skill', name: 'local:coach', conflictsWith: { kind: 'skill', source: 'user' } },
       ],
     }))!
     expect(v.groups.map((g) => [g.kind, g.names, g.skipped])).toEqual([['tools', ['search_cards'], ['open_card']], ['skills', ['study-planner'], ['coach']]])
