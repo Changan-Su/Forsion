@@ -4043,12 +4043,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
   // 拓展带自己的工具和技能(第 5 期第 3 步,addons/engineHalf.ts):只主窗口按拓展状态点名;只交引用,开关关着时只做那一次清理
   attachAddonEngine({
-    enabled: addonEngineEnabled,
+    enabled: () => addonEngineEnabled(),
     isMain: () => windowKind() === 'main' && typeof window !== 'undefined' && !window.tangu?.unitPage && !(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__,
     ready: () => externalInventoryLoaded && inventoryComplete,
     local: () => !!readTangu()?.hostExecution?.(),
     target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
-    call: pluginAddonsCall,
+    // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
+    call: (t, addons) => pluginAddonsCall(t, addons),
     changed: () => announcePluginRuntimeChanged(),
     plugins: () => get().plugins,
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
