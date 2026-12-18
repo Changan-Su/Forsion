@@ -729,7 +729,7 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
         return res.status(400).json({ detail: `工具 "${a.tool}" 不可作自动化动作(不在白名单且未声明 automationSafe)` });
       }
       if (idPlugin && !pluginAutomationSafeTools(idPlugin).includes(a.tool)) {
-        return res.status(400).json({ detail: `Tool "${a.tool}" is not an automation-safe tool of this plugin` });
+        return res.status(400).json({ detail: `tool_call step "${a.tool}" is not an automation-safe tool of this plugin` });
       }
     }
     // 监听列不能是公式/引用/投影列:它们的值不落盘,游标恒空 → 规则一次都不会触发(桌面构建器已经过滤,
