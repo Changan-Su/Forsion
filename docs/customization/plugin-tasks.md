@@ -23,7 +23,9 @@ description: 插件在桌面本地创建隐藏任务会话、Git 工作区与定
 
 ### 任务预授权与插件回答审批
 
-`runs.start({ ..., preauthorizeOwnTools: true })` 是申请，不是授权：只在这一个原生任务的主循环里，本插件自己实现、且同时声明了 `approval: 'command'` 和 `capabilities.confirmRequired` 的工具跳过逐次审批（审批模式按「自动编辑」算）。归属和声明都取实际执行的那份实现，核心或别的插件的同名工具一律不算。每个任务最多问一次：第一次走到这类工具时（哪怕这次调用 `confirmRequired` 要求确认）先出一张宿主同意卡（只能在本机界面上答，插件答不了），答完再轮到这次调用自己的确认；拒绝后这个任务不再问，照用户的审批档走；同意记录读不到或保存失败都按没同意处理。只读任务、外部引擎任务不生效，也不写进会话，后续任务不继承。插件被停用时，引擎会停掉它申请了预授权的任务。用 `runs.preauthConsent(userId)` 查（`granted` / `none` / `unknown`），`runs.revokePreauthConsent(userId)` 撤回；撤回时还开着的同意卡按拒绝关掉。
+`runs.start({ ..., preauthorizeOwnTools: true })` 是申请，不是授权：只在这一个原生任务的主循环里，本插件自己实现、且同时声明了 `approval: 'command'` 和 `capabilities.confirmRequired` 的工具跳过逐次审批（审批模式按「自动编辑」算）。归属和声明都取实际执行的那份实现，核心或别的插件的同名工具一律不算。每个任务最多问一次：第一次走到这类工具时（哪怕这次调用 `confirmRequired` 要求确认）先出一张宿主同意卡（只能在本机界面上答，插件答不了），答完再轮到这次调用自己的确认；拒绝后这个任务不再问，照用户的审批档走；同意记录读不到或保存失败都按没同意处理。只读任务、外部引擎任务不生效，也不写进会话，后续任务不继承。插件被停用时，引擎会停掉它申请了预授权的任务。用 `runs.preauthConsent(userId)` 查（`granted` / `granted-all` / `none` / `unknown`），`runs.revokePreauthConsent(userId)` 撤回；撤回时还开着的同意卡按拒绝关掉。
+
+`preauthorizeOwnTools: 'all'` 再多申请一级「全不问」：这个任务里，上面那些工具的 `confirmRequired` 要求确认的调用也直接执行（发送、删除、付款、输密码都不再问）。它要用户另给一次「全不问」级的同意，同意卡是另一段明说这些动作会不经询问直接做的文案，时机和规矩同上（只能本机答，插件答不了）；没拿到这一级就按标准预授权走，`confirmRequired` 照问；拒绝这张卡不影响已有的标准同意。这一级只对申请了 `'all'` 的任务生效，只申请标准的任务看到的照旧是 `granted`。`runs.revokePreauthConsent(userId, { level: 'all' })` 只撤这一级。旧引擎不认 `'all'`（整个预授权不生效），先看 `preauthConsent` 在不在。
 
 `confirmRequired(args, call)` 只在申请了预授权的本插件任务里、对本插件自己的实现调用，别处不调用、照用户的审批设置走。返回非空字符串就必须有人确认（字符串显示在卡上），抛错或返回其他值也按要确认处理；它压过预授权、会话「总是允许」、自定义放行规则和完全自动，无人值守 / 远程任务直接拒绝这次调用。这种卡在任务主循环里只能经插件批准（`runs.answerApproval(..., 'approve', { source: 'native-gesture' })`，只用于用户在你自己的原生界面上的真实点击或按键），宿主卡只给拒绝；子代理里的调用照样检查，但出的是普通宿主卡，插件答不了。`call.preauthorized` 用的就是引擎跳过逐次审批的同一个判断。批准后执行时 `ctx.userConfirmedCall === true`，动手前再核一次目标。
 

@@ -552,6 +552,114 @@ describe('the consent card comes before the first must-confirm card of the run',
   });
 });
 
+describe("level 'all': must-confirm calls skip their card only with all-level consent", () => {
+  const registerAll = (runId: string) => register(runId, { level: 'all' });
+  const consentCards = (runId: string) => requests(runId).filter((r) => r.reason?.kind === 'consent');
+
+  it('no consent yet: the all-level consent card comes first; approving it records all and the risky call runs', async () => {
+    registerAll('r-all-ask');
+    const { card, p } = await asks('r-all-ask', call('demo_click', { risky: true }), ctx());
+    expect(card.reason).toMatchObject({ kind: 'consent' });
+    expect(card.localOnly).toBe(true);
+    expect(card.previewI18n).toMatchObject({ key: 'approval.preview.pluginPreauthConsentAll', vars: { plugin: 'demo' } });
+    expect(card.preview).toMatch(/without asking/);
+    expect(card.preview).toMatch(/send/i);
+    expect(() => resolvePluginApproval(card.approvalId, 'r-all-ask', 'demo', 'approve')).toThrow(/cannot be approved/);
+    expect(resolveApproval(card.approvalId, { action: 'approve' }, 'r-all-ask')).toBe(true);
+    const d = await p;
+    expectPreauthorized(d);
+    expect((d as ApprovalDecision).preauthHolds!()).toBe(true);
+    expect(requests('r-all-ask')).toHaveLength(1);
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted-all');
+    expect(JSON.parse(readFileSync(consentFile, 'utf8')).grants).toEqual([expect.objectContaining({ pluginId: 'demo', level: 'all' })]);
+    clearRunPreauth('r-all-ask');
+  });
+
+  it('all-level consent on record: risky calls run without a card; revoking only the all level brings the confirm card back', async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    registerAll('r-all-ok');
+    const d = await gateToolCall('r-all-ok', call('demo_click', { risky: true }), ctx());
+    expectPreauthorized(d);
+    expect(requests('r-all-ok')).toHaveLength(0);
+    expect(revokePreauthConsent('u1', 'demo', { level: 'all' })).toEqual({ persisted: true });
+    expect((d as ApprovalDecision).preauthHolds!()).toBe(false); // the executor's last look sees the revocation
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    const risky = await asks('r-all-ok', call('demo_click', { risky: true }, 'c2'), ctx());
+    expect(risky.card.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(risky.card.approvalId, { action: 'reject' }, 'r-all-ok');
+    await risky.p;
+    expectPreauthorized(await gateToolCall('r-all-ok', call('demo_click', {}, 'c3'), ctx())); // standard consent still holds
+    expect(consentCards('r-all-ok')).toHaveLength(0);
+    clearRunPreauth('r-all-ok');
+  });
+
+  it('a run that asked only for the standard level: all-level consent acts as standard, risky calls still ask', async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    register('r-all-std');
+    expectPreauthorized(await gateToolCall('r-all-std', call('demo_click'), ctx()));
+    const risky = await asks('r-all-std', call('demo_click', { risky: true }, 'c2'), ctx());
+    expect(risky.card.reason).toMatchObject({ kind: 'confirm' });
+    expect(risky.card.pluginOnly).toBe(true);
+    resolveApproval(risky.card.approvalId, { action: 'reject' }, 'r-all-std');
+    await risky.p;
+    clearRunPreauth('r-all-std');
+  });
+
+  it('standard consent only: the all card is asked once; declining keeps standard pre-authorization and the confirm card', async () => {
+    recordPreauthConsent('u1', 'demo');
+    registerAll('r-all-up');
+    const { card, p } = await asks('r-all-up', call('demo_click', { risky: true }), ctx());
+    expect(card.previewI18n).toMatchObject({ key: 'approval.preview.pluginPreauthConsentAll' });
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-all-up');
+    await tick(); await tick();
+    const confirm = requests('r-all-up')[1];
+    expect(confirm.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(confirm.approvalId, { action: 'reject' }, 'r-all-up');
+    await p;
+    expectPreauthorized(await gateToolCall('r-all-up', call('demo_click', {}, 'c2'), ctx()));
+    const risky = await asks('r-all-up', call('demo_click', { risky: true }, 'c3'), ctx());
+    expect(risky.card.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(risky.card.approvalId, { action: 'reject' }, 'r-all-up');
+    await risky.p;
+    expect(consentCards('r-all-up')).toHaveLength(1);
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted');
+    clearRunPreauth('r-all-up');
+  });
+
+  it('unreadable record: no consent card, the risky call asks, nothing is written', async () => {
+    registerAll('r-all-bad');
+    writeFileSync(consentFile, 'not json');
+    const { card, p } = await asks('r-all-bad', call('demo_click', { risky: true }), ctx());
+    expect(card.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-all-bad');
+    await p;
+    expect(consentCards('r-all-bad')).toHaveLength(0);
+    expect(readFileSync(consentFile, 'utf8')).toBe('not json');
+    expect(() => recordPreauthConsent('u1', 'demo', 'all')).toThrow();
+    clearRunPreauth('r-all-bad');
+  });
+
+  it('a sub-agent call in an all-level run with all-level consent still asks', async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    registerAll('r-all-sub');
+    const { card, p } = await asks('r-all-sub', call('demo_click', { risky: true }), subCtx());
+    expect(card.reason).toMatchObject({ kind: 'confirm' });
+    resolveApproval(card.approvalId, { action: 'reject' }, 'r-all-sub');
+    await p;
+    clearRunPreauth('r-all-sub');
+  });
+
+  it('a standard grant is stored without a level field (older engines still read it); a full revoke drops both levels', () => {
+    recordPreauthConsent('u1', 'demo');
+    expect(Object.keys(JSON.parse(readFileSync(consentFile, 'utf8')).grants[0]).sort()).toEqual(['grantedAt', 'pluginId', 'recordVersion', 'userId']);
+    recordPreauthConsent('u1', 'demo', 'all');
+    recordPreauthConsent('u1', 'demo'); // a later standard grant does not downgrade
+    expect(readPreauthConsent('u1', 'demo')).toBe('granted-all');
+    revokePreauthConsent('u1', 'demo');
+    expect(readPreauthConsent('u1', 'demo')).toBe('none');
+  });
+});
+
 describe('consent is only written when it is real', () => {
   it('approved but the record cannot be saved → not consented, this run included; the call gets the normal card', async () => {
     register('r-nosave');

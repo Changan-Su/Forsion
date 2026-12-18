@@ -87,6 +87,18 @@ describe('runs.start pre-authorization request', () => {
     expect(runPreauth(R1)).toMatchObject({ owner: 'demo', userId: 'u1', sessionId: S1 });
   });
 
+  it("'all' asks for the all level: same run input, registered with level all", async () => {
+    await start({ preauthorizeOwnTools: 'all' });
+    expect(inputOf(R1).pluginPreauth).toBe(true);
+    expect(JSON.stringify(configOf(S1))).not.toMatch(/preauth/i);
+    expect(runPreauth(R1)).toMatchObject({ owner: 'demo', userId: 'u1', sessionId: S1, level: 'all' });
+  });
+
+  it('true registers the standard level', async () => {
+    await start({ preauthorizeOwnTools: true });
+    expect(runPreauth(R1)?.level).toBeUndefined();
+  });
+
   it('a run that cannot be queued leaves no registration behind', async () => {
     m.enqueue.mockImplementationOnce(() => { throw new Error('queue unavailable'); });
     await expect(start({ preauthorizeOwnTools: true })).rejects.toThrow(/queue unavailable/);
@@ -150,6 +162,15 @@ describe('consent query and revoke', () => {
     m.alive = false;
     await sdk().revokePreauthConsent('u1');
     expect(readPreauthConsent('u1', 'demo')).toBe('none');
+  });
+
+  it("reports granted-all; revoking with level 'all' keeps the standard consent", async () => {
+    recordPreauthConsent('u1', 'demo', 'all');
+    expect(await sdk().preauthConsent('u1')).toBe('granted-all');
+    expect(await sdk().revokePreauthConsent('u1', { level: 'all' })).toEqual({ persisted: true });
+    expect(await sdk().preauthConsent('u1')).toBe('granted');
+    await sdk().revokePreauthConsent('u1');
+    expect(await sdk().preauthConsent('u1')).toBe('none');
   });
 });
 

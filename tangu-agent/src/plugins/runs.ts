@@ -25,11 +25,14 @@ export interface PluginRunStart {
   /** Request (not a grant): in this run's main loop only, this plugin's own tools declared `approval: 'command'` that
    *  also declare `confirmRequired` skip per-call approval in approval mode 'auto-edit'. Takes effect only while the
    *  user's consent for this plugin is on record (asked once, on a host card the plugin cannot approve). Ignored for
-   *  read-only and external-engine runs. Never stored in the session config. Disabling the plugin stops these runs. */
-  preauthorizeOwnTools?: boolean;
+   *  read-only and external-engine runs. Never stored in the session config. Disabling the plugin stops these runs.
+   *  'all' also skips those tools' confirmRequired asks, only with the user's separate all-level consent (its own host
+   *  card); without it the run gets the standard level. */
+  preauthorizeOwnTools?: boolean | 'all';
 }
-/** Consent state for task pre-authorization. 'unknown' = the record could not be read; treat it as not granted. */
-export type PluginPreauthConsent = 'granted' | 'none' | 'unknown';
+/** Consent state for task pre-authorization. 'granted-all' = the 'all' level (includes the standard one).
+ *  'unknown' = the record could not be read; treat it as not granted. */
+export type PluginPreauthConsent = 'granted' | 'granted-all' | 'none' | 'unknown';
 /** A pending approval in one of this plugin's task runs. */
 export interface PluginRunApproval {
   approvalId: string;
@@ -152,12 +155,12 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
         );
         else await query('UPDATE chat_sessions SET agent_config = ?, model_id = ? WHERE id = ? AND user_id = ?', [JSON.stringify(config), modelId || null, sessionId, p.userId]);
         // Pre-authorization request lives in this run's input only (agent_config is spread into later runs above).
-        const preauth = p.preauthorizeOwnTools === true && !config.pluginReadOnly && !p.engineId;
+        const preauth = (p.preauthorizeOwnTools === true || p.preauthorizeOwnTools === 'all') && !config.pluginReadOnly && !p.engineId;
         await createRun({ id: runId, sessionId, userId: p.userId, appId: deps().profile.appId,
           modelId, assistantMessageId: randomUUID(), input: { pluginOwner: owner, origin: 'client', approvalTray: true,
             message: p.prompt, userMessageId: randomUUID(), attachments: [], agentConfig: config, ...(preauth ? { pluginPreauth: true } : {}) } });
         // In memory, keyed by run id, cleared when the run settles; an engine restart drops it (per-call asks again).
-        if (preauth) registerRunPreauth(runId, { owner, userId: p.userId, sessionId, alive });
+        if (preauth) registerRunPreauth(runId, { owner, userId: p.userId, sessionId, alive, ...(p.preauthorizeOwnTools === 'all' ? { level: 'all' as const } : {}) });
         try {
           const { enqueueRun } = await import('../services/agentLoop.js');
           // Persisted runs survive a UI plugin toggle. Existing approvals remain native.
@@ -235,12 +238,13 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
       if (typeof userId !== 'string' || !userId.trim()) throw new Error('Authenticated user is required');
       return readPreauthConsent(userId, owner);
     },
-    /** Withdraw this user's consent. Always safe; applies to running tasks at their next tool call, and an open
-     *  consent card in this plugin's runs is closed as declined.
-     *  `persisted: false` = the record on disk could not be updated; tell the user it may return after a restart. */
-    async revokePreauthConsent(userId: string): Promise<{ persisted: boolean }> {
+    /** Withdraw this user's consent (`{ level: 'all' }`: only the 'all' level; the standard consent stays). Always
+     *  safe; applies to running tasks at their next tool call, and an open consent card in the affected runs is closed
+     *  as declined. `persisted: false` = the record on disk could not be updated; tell the user it may return after a restart. */
+    async revokePreauthConsent(userId: string, opts?: { level?: 'all' }): Promise<{ persisted: boolean }> {
       if (typeof userId !== 'string' || !userId.trim()) throw new Error('Authenticated user is required');
-      return revokePreauthConsent(userId, owner);
+      if (opts !== undefined && (opts === null || typeof opts !== 'object' || (opts.level !== undefined && opts.level !== 'all'))) throw new Error('Unknown revoke level');
+      return revokePreauthConsent(userId, owner, opts?.level === 'all' ? { level: 'all' } : undefined);
     },
     async events(runId: string, userId: string, cursor = 0) {
       await owned(runId, userId);

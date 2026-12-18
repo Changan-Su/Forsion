@@ -137,11 +137,13 @@ export interface ToolCapabilities {
    *  your own implementation of the tool. Everywhere else it is not called and the tool follows the person's approval
    *  setting. Declaring it is also what makes the tool eligible for task pre-authorization.
    *  Non-empty string = must ask (the string is the reason shown on the card); null / undefined / '' = no.
-   *  Throwing, returning anything else, or unparseable args = must ask. Beats task pre-authorization, session "always allow",
+   *  Throwing, returning anything else, or unparseable args = must ask. Beats standard task pre-authorization, session "always allow",
    *  custom / hook allow rules and full-auto; unattended / remote runs reject the call; "always allow" on it counts once.
    *  In the run's main loop the card can be approved only through your plugin (`runs.answerApproval` with a native
    *  gesture); the host card offers reject only, whether or not consent is on record. Sub-agent calls in that run are
    *  still checked, but their cards are ordinary host cards your plugin cannot answer.
+   *  Exception: in a run started with `preauthorizeOwnTools: 'all'` whose user gave all-level consent, a must-ask answer
+   *  in the main loop is skipped (the call runs without a card). It is still called there.
    *  The approved call runs with `ctx.userConfirmedCall === true`, so re-check the target before acting. Older engines ignore it.
    *  Checks written as `(args) => …` keep working; engines before the second argument pass none. */
   confirmRequired?: (args: any, call: ConfirmCallContext) => string | null | undefined;
@@ -242,11 +244,18 @@ export interface PluginRunStart {
    *  run continues as not consented and is not asked again). Ignored
    *  for read-only and external-engine runs; never stored in the session, so later runs do not inherit it. When the
    *  plugin is disabled, the engine stops its pre-authorized runs. Older engines ignore it (every call follows the
-   *  user's approval setting). */
-  preauthorizeOwnTools?: boolean;
+   *  user's approval setting).
+   *  `'all'` asks for more: in that run, these tools' `confirmRequired` asks are skipped too (sending, deleting,
+   *  payments, passwords). It needs the user's separate all-level consent, asked on its own host card (same timing and
+   *  rules as above; it says plainly that such actions will run without asking). Without it the run gets the standard
+   *  level (`confirmRequired` still asks); a declined all-level card leaves standard consent in place. Engines before
+   *  this change ignore `'all'` (no pre-authorization at all), so feature-detect with `preauthConsent`. */
+  preauthorizeOwnTools?: boolean | 'all';
 }
-/** Consent for task pre-authorization. 'unknown' = the record could not be read; treat it as not granted. */
-export type PluginPreauthConsent = 'granted' | 'none' | 'unknown';
+/** Consent for task pre-authorization. 'granted-all' = the all-level consent (includes the standard one; only a plugin
+ *  that started runs with `preauthorizeOwnTools: 'all'` can ever see it). 'unknown' = the record could not be read;
+ *  treat it as not granted. */
+export type PluginPreauthConsent = 'granted' | 'granted-all' | 'none' | 'unknown';
 /** A pending approval in one of this plugin's task runs. */
 export interface PluginRunApproval {
   approvalId: string;
@@ -333,9 +342,10 @@ export interface TanguSdk {
     /** This user's consent for this plugin's task pre-authorization. Newer engines only. */
     preauthConsent?(userId: string): Promise<PluginPreauthConsent>;
     /** Withdraw this user's consent. Always safe; running tasks ask per call from their next tool call, and an open
-     *  consent card for this plugin is closed as declined. `persisted: false` = the record on disk could not be updated
-     *  (it may come back after an engine restart). Newer engines only. */
-    revokePreauthConsent?(userId: string): Promise<{ persisted: boolean }>;
+     *  consent card for this plugin is closed as declined. `{ level: 'all' }` withdraws only the all-level consent (the
+     *  standard one stays; running 'all' tasks drop to the standard level). `persisted: false` = the record on disk could
+     *  not be updated (it may come back after an engine restart). Newer engines only. */
+    revokePreauthConsent?(userId: string, opts?: { level?: 'all' }): Promise<{ persisted: boolean }>;
   };
   engines: {
     list(): Array<{ id: string; name: string; available: boolean; reason?: string }>;

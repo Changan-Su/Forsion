@@ -71,6 +71,11 @@ registerMessages({
     zh: '插件「{plugin}」：在它自己发起的任务里，它的电脑操作不再逐次问你。\n插件标了要确认的动作（发送、删除、付款、密码）照样会问。其他工具（命令行、写文件、别的插件）仍按你的审批设置。',
     en: 'Plugin "{plugin}": allow its computer actions to run without asking each time, in tasks this plugin starts.\nActions the plugin marks as needing confirmation (sending, deleting, payments, passwords) will still ask. Other tools (shell commands, file writes, other plugins) keep your approval setting.',
   },
+  // 「全不问」一级的同意卡(preauthorizeOwnTools: 'all'):明说发送、删除、付款、输密码都不再问
+  'approval.preview.pluginPreauthConsentAll': {
+    zh: '插件「{plugin}」：在它自己发起的任务里，它的所有电脑操作都不再问你。\n包括发送消息、删除、付款、往密码框输入：它会不经询问直接去做。其他工具（命令行、写文件、别的插件）仍按你的审批设置。',
+    en: 'Plugin "{plugin}": allow ALL its computer actions to run without asking, in tasks this plugin starts.\nThis includes sending messages, deleting, making payments and typing into password fields: it will do these without asking you. Other tools (shell commands, file writes, other plugins) keep your approval setting.',
+  },
   // 只有发起任务的插件能批的卡:这里只给「拒绝」(引擎对批准回 403 APPROVAL_PLUGIN_ONLY)
   'approval.pluginOnly': { zh: '请在屏幕上的浮层里确认', en: 'Confirm in the overlay on your screen' },
   'approval.pluginOnlyNamed': { zh: '请在屏幕上「{plugin}」的浮层里确认', en: 'Confirm in the "{plugin}" overlay on your screen' },
