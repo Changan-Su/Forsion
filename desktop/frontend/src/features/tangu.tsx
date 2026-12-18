@@ -1,4 +1,4 @@
-import { MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows } from 'lucide-react'
+import { MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
 import { activeMainPanel, addCommand, registerView, useWorkspace } from '@lcl/engine'
 import { activeChatModelId, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
@@ -35,11 +35,16 @@ import { openAgentPicker } from '../components/AgentSelectStrip'
 import { AgentsSidebar, AutomationSidebar, OrbitsView } from '../views/OrbitsView'
 import { SessionsView } from '../views/SessionsView'
 import { showDetails } from '../stores/detailsSubject'
+import { SUMMARY_VIEW, summaryAvailable } from '../stores/summaryHost'
+import { SummaryView } from '../views/chat2/SummaryView'
+import { decideSummaryMoved } from '../views/chat2/SummaryChips'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { startQuotaReminders } from '../views/chat2/quotaReminderScheduler'
 import { windowKind } from '../windowKind'
-/** 对话的右栏组 = 今天 Tangu Space 的右栏那三个(spaces.tsx 的 TANGU_SIDE_VIEWS)。 */
-const CHAT_RIGHT = [{ type: 'tangu-details', params: {} }, { type: 'workspace', params: { mode: 'files' } }, { type: 'outline', params: {} }]
+/** 对话的右栏组 = Tangu Space 的右栏缺省(spaces.tsx 的 TANGU_SIDE_VIEWS):概览 / 详情 / 文件 / 大纲。
+ *  概览(2026-12-18)排首位:老存档的组键是后三项,rightRules.groupChanged 把「组首多一项」当同组,升级不抢前台、收着只改暂存。
+ *  组满 4 项:外部引擎补的那页顶掉大纲(大纲让位,命令面板仍能打开)。私聊的组不带概览这条不做(同一组)。 */
+const CHAT_RIGHT = [{ type: SUMMARY_VIEW, params: {} }, { type: 'tangu-details', params: {} }, { type: 'workspace', params: { mode: 'files' } }, { type: 'outline', params: {} }]
 
 const app = () => useApp.getState()
 const ws = () => useWorkspace.getState()
@@ -168,6 +173,7 @@ export function registerTanguCommands(): void {
 
 /** Activate only the Tangu package's native view contributions. */
 export function registerTanguViews(): void {
+  decideSummaryMoved() // 新装 / 升级在布局落盘之前判一次(概览搬进右栏的一次性提示、新装右栏缺省展开)
   if (!hasNativeFeature('tangu')) return
   // 给宿主的接缝(核心插件化 2e):收件箱里的任务卡由 Tangu 画,宿主只管放;设置页的两个聊天开关读写走 Tangu;
   // 主页的新对话输入区(和 ctx.tangu.mountComposer)是 Tangu 交出的同一份;工作区侧栏的轨道 / 会话列表两种模式也由 Tangu 交出。
@@ -214,6 +220,8 @@ export function registerTanguViews(): void {
   registerView({ type: 'chat-panel', kind: 'aux', displayName: () => translate('tangu.view.chatPanel'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true })
   // 旁聊的侧栏形态(划线「在侧栏提问」):带着主区当前会话的上下文问,不进主对话;浮窗版 /btw 照旧。
   registerView({ type: 'btw-panel', kind: 'aux', displayName: () => translate('btw.title'), icon: MessageCircleQuestion, factory: () => <BtwSideView />, singleton: true })
+  // 概览(对话右侧卡片栈搬进原生右栏,2026-12-18):手机 / 单列不注册(rightRules 的 usable 把它从组里滤掉,手机现状不变)。
+  if (summaryAvailable()) registerView({ type: SUMMARY_VIEW, kind: 'aux', displayName: () => translate('tsum.view'), icon: GalleryVerticalEnd, factory: () => <SummaryView />, singleton: true })
   registerView({ type: 'tangu-details', kind: 'aux', displayName: () => translate('agentProfile.title'), icon: Bot, factory: (props) => <TanguDetailsView {...props} />, singleton: true })
   // Bot 专属 Tangu 本体(tangu-details / agents-detail);Agent 名册与 Agents 页用 Users,与 Agents Space 的图标一致(评审 U-22)。
   registerView({ type: 'agents-roster', kind: 'aux', displayName: () => translate('agentProfile.roster'), icon: Users, factory: () => <AgentsRosterView />, singleton: true })

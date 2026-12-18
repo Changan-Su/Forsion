@@ -4,7 +4,7 @@
  *  - BgStrip:窄窗(摘要栏收起)时输入框上方那一行,点开向上弹清单
  *  口径(方案页「我替你定的细节」,用户 10-25 选 A):在跑 = 静止绿点(转圈留给 Agent 在干活);用户点停止直接停、
  *  不走审批(审批只拦 Agent 的 kill_process);进程不在这台电脑上时不给「打开」(engineHere:手机 / 别处的引擎,localhost 不是那台机器)。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ChevronDown, ChevronUp, Copy, Square } from 'lucide-react'
 import { followAnchor, getView, useWorkspace, type ViewProps } from '@lcl/engine'
@@ -171,7 +171,9 @@ export function ProcessLogView({ params }: ViewProps) {
 }
 
 /** 窄窗那一行:只有在跑的才出现,摘要栏在场时由 CSS 藏掉(chat2.css .t2-bgstrip 的容器查询)。 */
-export function BgStrip({ sessionId }: { sessionId: string }) {
+/** `onReveal` 给了 = 点胶囊展开右栏到概览(滚到后台卡);没给(mini、侧栏对话、窄列、没有规则右栏)= 向上弹清单。
+ *  `lead` = 同一行前面的别的胶囊(Desk、概览搬家提示),后台没在跑也照样画这一行。 */
+export function BgStrip({ sessionId, onReveal, lead }: { sessionId: string; onReveal?: () => void; lead?: ReactNode }) {
   const { t } = useI18n()
   const procs = useSessionProcesses(sessionId)
   const running = procs.filter((p) => p.status === 'running')
@@ -193,16 +195,17 @@ export function BgStrip({ sessionId }: { sessionId: string }) {
     window.addEventListener('keydown', esc)
     return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('keydown', esc) }
   }, [open])
-  if (!running.length) return null
+  if (!running.length && !lead) return null
   const url = running.find((p) => p.url)?.url
   return (
     <>
       <div className="t2-bgstrip">
-        <button ref={btn} type="button" className="t2-bgstrip-main" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {lead}
+        {running.length > 0 && <button ref={btn} type="button" className="t2-bgstrip-main" data-testid="bg-chip" aria-expanded={onReveal ? undefined : open} onClick={() => { if (onReveal) onReveal(); else setOpen((o) => !o) }}>
           <span className="t2-bg-dot" data-st="running" aria-hidden />
           <span>{t('bg.strip', { n: running.length })}</span>
-          {open ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
-        </button>
+          {onReveal ? null : open ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+        </button>}
         {url && engineHere(sessionId) && (
           <button type="button" className="t2-bg-url" title={t('bg.openUrl')} onClick={() => openProcessUrl(sessionId, url)}>
             {shortUrl(url)}<ArrowUpRight size={12} />

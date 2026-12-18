@@ -7,8 +7,10 @@ import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/r
 import { Bot, Inbox, NotebookText, Code2, Workflow, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
-import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
+import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, getView, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
+import { summaryFreshInstall } from './views/chat2/SummaryChips'
+import { SUMMARY_VIEW, summaryAvailable } from './stores/summaryHost'
 import { useApp } from './stores/appStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
 import { PRODUCT } from './product'
@@ -119,11 +121,14 @@ const WS_FILES: PersistedPanel = { type: 'workspace', params: { mode: 'files' } 
 const TANGU_MAIN: PersistedPanel = { type: 'chat', params: { followActive: true, reuseKey: 'primary' } }
 const TANGU_LEFT: PersistedPanel = { type: 'workspace', params: { mode: 'orbits' } }
 
-/** Tangu Space 的侧栏默认:左=工作区(会话);右=Tangu 详情/工作区(文件)/大纲 同组 tab。
- *  右栏这组 = 主区视图没声明 rightCompanions 时用的缺省;对话自己声明的就是同一组(features/tangu.tsx 的 CHAT_RIGHT)。 */
+/** Tangu Space 的侧栏默认:左=工作区(会话);右=概览/Tangu 详情/工作区(文件)/大纲 同组 tab。
+ *  右栏这组 = 主区视图没声明 rightCompanions 时用的缺省;对话自己声明的就是同一组(features/tangu.tsx 的 CHAT_RIGHT)。
+ *  概览(12-18)排首位:规则按类型认缺省项;老存档的组键是后三项,rightRules.groupChanged 把「组首多一项」当同组 —— 升级不抢前台、收着只改暂存。
+ *  手机不注册概览,展开时宿主按已注册的滤掉。 */
 const TANGU_SIDE_VIEWS: SidebarDefaults = {
   left: [TANGU_LEFT],
   right: [
+    ...(summaryAvailable() ? [{ type: SUMMARY_VIEW, params: {} }] : []),
     { type: 'tangu-details', params: {} },
     WS_FILES,
     { type: 'outline', params: {} },
@@ -152,6 +157,8 @@ const tanguSpace: SpaceDefinition = {
     ws().openView(TANGU_LEFT.type, TANGU_LEFT.params, 'left')
     // 右栏默认折叠 —— 内容入 stash,toggle 可展(仅作用于全新布局;已存布局尊重用户,见 spaceRegistry.applyNamed 路径)。
     ws().initializeSidebar('right', false)
+    // 从没存过布局的新装(summaryFreshInstall,启动早期判的):右栏展开、停在组首的概览。升级的人开合不动。
+    if (summaryFreshInstall() && getView(SUMMARY_VIEW)) ws().toggleSidebar('right')
     // 底部面板同样默认折叠,但 stash 里已放好终端 → 用户点开就是终端,而不是空停靠区。
     ws().initializeSidebar('bottom', false)
   },

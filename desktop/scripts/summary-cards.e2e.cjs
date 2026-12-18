@@ -14,7 +14,8 @@
  *    来了新计划项也不自己开;跑完来源收回去
  *  7b 点卡头收起「产物」不落盘(localStorage 里没有 open);重载后按内容重新展开(或被限长收着)
  *  8 右键「工作范围」卡头 → 移到最上;重载后仍在最上;按住「后台」卡头拖到最下,顺序记住;拖完不顺带开合
- *  9 窄窗(<760):整栈收起,输入卡上方出现「N 个在后台跑」,点开列出在跑的行
+ *  9 概览在右栏(12-18 方案 A):栈画在右栏「概览」标签里。右栏收着 → 栈不在,输入卡上方出现后台胶囊,点了展开右栏到概览;
+ *    右栏前台换成「文件」→ 胶囊回来,栈藏着;点胶囊切回概览,卡没被全收(进度仍开);窄窗(<760)右栏收着时胶囊点开是清单
  * 截图(观感自查用,人看):outputs/summary-cards/ 下亮 / 大窗口 / 暗 / 英文 / 窄窗。
  * 跳变探针(3c、7):逐帧量栈里每张卡的位置 / 高度,栈里没有在播的过渡、卡却变了 = 跳变(第三轮「没过渡的都补上」)。
  * MOTION_VIDEO=1 另录一份屏到 outputs/summary-cards/video/(看手感用,ffmpeg 抽帧)。
@@ -413,19 +414,44 @@ async function main() {
     await look('light'); await shot('en')
     await ev(() => localStorage.setItem('tangu_locale', 'zh'))
 
-    // 9 窄窗
+    // 9 概览在右栏:收着出胶囊、点了展开到概览;前台换成文件胶囊回来;切回概览卡没被全收;窄窗胶囊是清单
     await openSession(false)
     await look('light')
+    const rightState = () => ev(() => {
+      const tabs = [...document.querySelectorAll('.dv-tab')].filter((t) => t.querySelector('.wb-tab--icon:not(.wb-tab--left)') && t.getBoundingClientRect().width > 0)
+      const type = (t) => t.querySelector('.wb-tab')?.getAttribute('data-view-type') || ''
+      return { open: document.querySelector('.dv-edge-right')?.getAttribute('aria-pressed') === 'true',
+        front: tabs.filter((t) => t.classList.contains('dv-active-tab')).map(type)[0] ?? null,
+        stack: !!document.querySelector('.t2-summary-host .t2-tsum')?.offsetParent,
+        chip: document.querySelector('[data-testid="bg-chip"]')?.textContent || null }
+    })
+    const setRight = async (open) => { if ((await rightState()).open !== open) { await win.locator('.dv-edge-right').first().click(); await win.waitForTimeout(900) } }
+    await setRight(true)
+    let rs = await rightState()
+    check('9 右栏开着、前台概览:栈在右栏里,没有后台胶囊', rs.open && rs.front === 'tangu-summary' && rs.stack && !rs.chip, rs)
+    await setRight(false)
+    rs = await rightState()
+    check('9 右栏收着:栈不在,出后台胶囊', !rs.stack && /1 个在后台跑/.test(rs.chip || ''), rs)
+    await shot('collapsed')
+    await win.locator('[data-testid="bg-chip"]').click(); await win.waitForTimeout(1200)
+    rs = await rightState()
+    check('9 点胶囊:右栏展开到概览,栈出来', rs.open && rs.front === 'tangu-summary' && rs.stack && !rs.chip, rs)
+    await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="workspace"]') }).first().click(); await win.waitForTimeout(900)
+    rs = await rightState()
+    check('9 前台换成「文件」:胶囊回来,栈藏着', rs.front === 'workspace' && !rs.stack && /1 个在后台跑/.test(rs.chip || ''), rs)
+    await shot('files-front')
+    await win.locator('[data-testid="bg-chip"]').click(); await win.waitForTimeout(1200)
+    rs = await rightState()
+    const progOpen = await isOpen('progress')
+    check('9 点胶囊切回概览:卡没被全收(进度仍开)', rs.front === 'tangu-summary' && rs.stack && progOpen, { ...rs, progOpen })
+    await setRight(false)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 950))
     await win.setViewportSize({ width: 900, height: 950 }); await win.waitForTimeout(1200)
-    const narrow = await ev(() => ({
-      stack: getComputedStyle(document.querySelector('.t2-tsum')).display,
-      strip: document.querySelector('.t2-bgstrip-main')?.textContent || null,
-    }))
-    check('9 窄窗整栈收起,输入卡上方出现后台胶囊', narrow.stack === 'none' && /1 个在后台跑/.test(narrow.strip || ''), narrow)
-    await win.locator('.t2-bgstrip-main').click(); await win.waitForTimeout(500)
+    const strip = await ev(() => document.querySelector('[data-testid="bg-chip"]')?.textContent || null)
+    check('9 窄窗(<760)右栏收着:出后台胶囊', /1 个在后台跑/.test(strip || ''), strip)
+    await win.locator('[data-testid="bg-chip"]').click(); await win.waitForTimeout(500)
     const pop = await ev(() => document.querySelectorAll('.t2-bgpop .t2-bg-row').length)
-    check('9 点开胶囊列出在跑的行', pop === 1, `rows=${pop}`)
+    check('9 窄窗点开胶囊列出在跑的行(不去开右栏)', pop === 1 && !(await rightState()).open, `rows=${pop}`)
     await shot('narrow')
   } finally { await ctx.close() }
   console.log(fails ? `\n${fails} 项失败` : '\n全部通过')

@@ -2,14 +2,17 @@
  * 右栏「主视图规则」端到端契约(真 Electron × 桩引擎 × 隔离 home)。2026-10-20 用户定方案 B
  * (方案页 docs/ToBeImproved/右栏主视图规则方案_2026-10-20):主视图自带一组右栏视图,排在 Space 规则、用户规则前面。
  *
- *  1 Tangu,主区对话:右栏 = Tangu 详情 / 文件 / 大纲,前台详情
+ *  0 首启(隔离 home = 新装):右栏自己展开,前台概览,不出「概览搬到右栏」提示
+ *  1 Tangu,主区对话:右栏 = 概览 / Tangu 详情 / 文件 / 大纲,前台概览
  *  2 对话旁开一篇笔记:右栏换成 对话面板 / 大纲 / 反链 / 关系图,前台对话面板;主区前台仍是笔记(焦点没被拽到右栏)
  *  3 笔记就地换成 PDF:右栏只剩对话面板
- *  4 点回对话标签:右栏换回 详情 / 文件 / 大纲,前台详情
+ *  4 点回对话标签:右栏换回 概览 / 详情 / 文件 / 大纲,前台概览(换组顶组首)
  *  5 右栏收起后切到 PDF:右栏照旧收着;展开看到的是 PDF 那组
  *  6 关掉规则带进来的对话面板再重载:不被补回(存档记着对到的组);负对照:删掉存档里记的组,重载后补回
- *  7 笔记 Space,主区换成对话:右栏 = 详情 / 文件 / 大纲,没有对话面板(不再两个对话并排)
+ *  7 笔记 Space,主区换成对话:右栏 = 概览 / 详情 / 文件 / 大纲,没有对话面板(不再两个对话并排)
  *  8 配方 Space 右栏写了主区对话 `chat`:按侧栏身份 chat-panel 开出来
+ *  9 升级:造一份老存档(组键没有概览、右栏收着、没有判定键)重载 → 右栏仍收着,组首多出概览不算换组;
+ *    对话里出提示,点它展开到概览;重载后不再出
  *
  * 需先 npm run build。用法:npm run check:rightrules(截图落 SHOT_DIR,缺省系统临时目录)
  */
@@ -66,7 +69,7 @@ const setRight = async (win, open) => {
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-const TANGU = ['tangu-details', 'workspace', 'outline']
+const TANGU = ['tangu-summary', 'tangu-details', 'workspace', 'outline']
 const NOTE = ['chat-panel', 'outline', 'amadeus-backlinks', 'amadeus-graph']
 
 async function main() {
@@ -83,9 +86,13 @@ async function main() {
     await enterSpace(win, 'tangu')
     const row = win.locator('.t2s-srow[data-sel-id="fx-p1"]').first()
     await row.waitFor({ timeout: 20000 }); await row.click(); await sleep(1200)
-    await setRight(win, true)
+    const hint = () => win.locator('[data-testid="summary-moved-hint"]').count()
     let r = await rightNow(win)
-    R.check('1 Tangu 对话:右栏 = 详情 / 文件 / 大纲,前台详情', same(r.tabs, TANGU) && r.front === 'tangu-details', JSON.stringify(r))
+    const verdict = await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))
+    R.check('0 首启:判定 fresh,右栏自己展开、前台概览、不出提示', verdict === 'fresh' && r.open && r.front === 'tangu-summary' && (await hint()) === 0, `verdict=${verdict} ${JSON.stringify(r)}`)
+    await setRight(win, true)
+    r = await rightNow(win)
+    R.check('1 Tangu 对话:右栏 = 概览 / 详情 / 文件 / 大纲,前台概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
 
     await link(win, 'forsion://note/Alpha.md'); await sleep(2200)
     r = await rightNow(win)
@@ -100,7 +107,7 @@ async function main() {
 
     await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="chat"]') }).first().click(); await sleep(1200)
     r = await rightNow(win)
-    R.check('4 回到对话:右栏换回 详情 / 文件 / 大纲,前台详情', same(r.tabs, TANGU) && r.front === 'tangu-details', JSON.stringify(r))
+    R.check('4 回到对话:右栏换回 概览 / 详情 / 文件 / 大纲,前台概览', same(r.tabs, TANGU) && r.front === 'tangu-summary', JSON.stringify(r))
 
     await setRight(win, false)
     await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="amadeus-pdf"]') }).first().click(); await sleep(1200)
@@ -145,7 +152,7 @@ async function main() {
     R.check('7 笔记 Space 笔记:右栏 = 对话面板 / 大纲 / 反链 / 关系图', same(r.tabs, NOTE), JSON.stringify(r))
     await link(win, 'forsion://open?view=chat'); await sleep(2200)
     r = await rightNow(win)
-    R.check('7 主区换成对话:右栏 = 详情 / 文件 / 大纲,没有对话面板', same(r.tabs, TANGU) && r.front === 'tangu-details', `${JSON.stringify(r)} main=${await mainFront(win)}`)
+    R.check('7 主区换成对话:右栏 = 概览 / 详情 / 文件 / 大纲,没有对话面板', same(r.tabs, TANGU) && r.front === 'tangu-summary', `${JSON.stringify(r)} main=${await mainFront(win)}`)
     await win.screenshot({ path: path.join(SHOTS, '7-amadeus-chat.png') })
 
     const entered = await enterSpace(win, RECIPE.id); await sleep(1500)
@@ -153,6 +160,39 @@ async function main() {
     r = await rightNow(win)
     R.check('8 配方右栏写的 chat → 开成对话面板', entered && same(r.tabs, ['chat-panel', 'outline']), `entered=${entered} ${JSON.stringify(r)}`)
     await win.screenshot({ path: path.join(SHOTS, '8-recipe.png') })
+
+    // 9 升级:右栏收着存一份,再把它改成概览上线前的样子(组键没有概览、暂存里没有概览、没有判定键)
+    await enterSpace(win, 'tangu'); await sleep(1200)
+    await win.locator('.t2s-srow[data-sel-id="fx-p1"]').first().click(); await sleep(1200)
+    await setRight(win, true)
+    await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="workspace"]') }).first().click(); await sleep(600)
+    await setRight(win, false); await sleep(1500)
+    const aged = await win.evaluate(() => {
+      let n = 0
+      for (const k of Object.keys(localStorage).filter((x) => x.startsWith('tangu2_layout'))) {
+        let b; try { b = JSON.parse(localStorage.getItem(k)) } catch { continue }
+        const rr = b?.sidebars?.right
+        if (!rr || typeof rr.rule !== 'string' || !rr.rule.startsWith('tangu-summary|')) continue
+        rr.rule = rr.rule.slice('tangu-summary|'.length)
+        rr.stash = (rr.stash || []).filter((v) => v.type !== 'tangu-summary')
+        rr.visible = false
+        localStorage.setItem(k, JSON.stringify(b)); n++
+      }
+      localStorage.removeItem('forsion.summaryMoved.v1')
+      return n
+    })
+    await reload()
+    r = await rightNow(win)
+    const v9 = await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))
+    R.check('9 升级:右栏仍收着,判定 pending', aged > 0 && !r.open && v9 === 'pending', `aged=${aged} verdict=${v9} ${JSON.stringify(r)}`)
+    await win.locator('[data-testid="summary-moved-hint"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+    R.check('9 升级:对话里出「概览搬到右栏」提示', (await hint()) === 1, `hint=${await hint()}`)
+    await win.screenshot({ path: path.join(SHOTS, '9-upgrade-hint.png') })
+    await win.locator('[data-testid="summary-moved-hint"] .t2-bgstrip-main').first().click(); await sleep(1200)
+    r = await rightNow(win)
+    R.check('9 点提示:右栏展开、前台概览,其余标签都在', r.open && r.front === 'tangu-summary' && same(r.tabs, TANGU), JSON.stringify(r))
+    await reload()
+    R.check('9 点过后重载不再出提示', (await hint()) === 0 && (await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))) === 'done', `hint=${await hint()}`)
   } finally {
     await ctx.close()
   }

@@ -523,7 +523,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
       openFindBar()
     },
   })
-  addCommand({ id: 'toggle-right', icon: PanelRight, checked: () => ws().rightVisible, title: () => app().tr('command.toggleRight'), keywords: 'sidebar 右栏', run: () => ws().toggleSidebar('right') })
+  addCommand({ id: 'toggle-right', icon: PanelRight, checked: () => ws().rightVisible, title: () => app().tr('command.toggleRight'), keywords: 'sidebar 右栏', hotkey: 'mod+alt+b', run: () => ws().toggleSidebar('right') }) // ⌥⌘B(同 VS Code 副侧栏;12-18 核过 hotkey 表、菜单 accelerator、编辑器键位都没占)
   // mod+j 与 VS Code 的面板热键对齐;app 命令表与编辑器 keymap 皆空闲(mod+/ 已被左栏占,见上)。
   // ⚠️仅桌面壳:移动单列壳没有底部面板,而 singleColumnStore.toggleSidebar 是
   // `side === 'left' ? 左 : 右` 的二元三目 —— 传 'bottom' 会**去开右抽屉**(命令面板在移动端也在,
