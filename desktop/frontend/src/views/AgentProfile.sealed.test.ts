@@ -15,6 +15,7 @@ vi.mock('../services/backendService', () => ({
   superSettings: async () => ({ enabled: false, entries: [], impressions: {}, spent: 0 }),
   listSkills: async () => [], listTools: async () => ({}), fetchToolCatalog: async () => [],
   getAgentHarness: async () => ({}), getBuiltinUpdate: async () => null,
+  getAgentSchedules: async () => [], onSuperChange: () => () => {},
 }))
 vi.mock('../stores/appStore', () => {
   const state = { agentDefs: [api.agent], agentAvatars: {}, sessions: [], runningBySession: {}, engines: [], refreshAgents: vi.fn() }
@@ -23,6 +24,7 @@ vi.mock('../stores/appStore', () => {
 vi.mock('@lcl/engine', () => ({
   ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,
   useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
+  reducedMotion: () => true,
 }))
 vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
@@ -74,6 +76,8 @@ it('5a94325a9 • editing the active profile never changes a sealed sync prefere
       try {
         const props = { params: { agentSlug: 'writer' }, leaf: { setParams: vi.fn() } } as unknown as React.ComponentProps<typeof AgentsSpaceView>
         await act(async () => root.render(React.createElement(AgentsSpaceView, props)))
+        // 资料页默认落「概览」(12-18);封住的云同步在「配置 › 高级」里
+        await act(async () => host.querySelector<HTMLButtonElement>('[role=tab][title="' + translate('agentProfile.config') + '"]')!.click())
         const field = host.querySelector('[data-field="cloudSync"][data-sealed]')!
         expect(field.textContent).toContain(translate('sync.sealed'))
         expect(field.querySelector('input,button')).toBeNull()

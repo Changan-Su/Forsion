@@ -376,6 +376,27 @@ async function run() {
       await win.evaluate(()=>{const r=document.documentElement;r.classList.add('dark');r.dataset.mode='dark'})
       await shot('super-tab-dark')
       await win.evaluate(()=>{const r=document.documentElement;r.classList.remove('dark');r.dataset.mode='light'})
+      // 概览页签(12-18 资料页整理):第一个页签;模型 / 审批原位改,其余每行带当前值、点行跳页签;Super 一行的开关和总览同一个
+      const profile=win.locator('[data-agents-space] [data-agent-profile=research]')
+      assert.match(await profile.locator('[role=tab]').first().getAttribute('title'),/^(概览|Overview)$/)
+      await profile.locator('[role=tab]').first().click()
+      await profile.locator('[data-profile-overview]').waitFor()
+      assert.equal(await profile.locator('[data-profile-overview] [data-profile-field="model"]').count(),1)
+      assert.equal(await profile.locator('[data-profile-overview] [data-profile-field="approval"]').count(),1)
+      for (const tab of ['skills','mcp','schedule','super','growth']) assert.equal(await profile.locator(`[data-overview-row="${tab}"]`).count(),1,tab)
+      await profile.locator('[data-overview-row="super"] [role=switch][aria-checked=true]').waitFor()
+      assert.equal(await profile.locator('[data-act="message"]').count(),1)
+      await shot('overview-tab')
+      await win.evaluate(()=>{const r=document.documentElement;r.classList.add('dark');r.dataset.mode='dark'})
+      await shot('overview-tab-dark')
+      await win.evaluate(()=>{const r=document.documentElement;r.classList.remove('dark');r.dataset.mode='light'})
+      await profile.locator('[data-overview-row="skills"]').click()
+      assert.match(await profile.locator('[role=tab][aria-selected=true]').getAttribute('title'),/^(技能|Skills)/)
+      await profile.locator('[role=tab]').nth(1).click()
+      // 配置重排:运行设置 → 指令与人格 → 权限与工具 → 分身 → 高级
+      const order=await profile.locator('.agent-profile-content .profile-section-enter > :is(section,details)').evaluateAll(n=>n.map(e=>e.matches('[data-standin-section], :has([data-standin-section])')?'standin':e.tagName==='DETAILS'?'details':e.querySelector('h2')?.textContent))
+      const standin=order.indexOf('standin'), firstDetails=order.indexOf('details')
+      assert(standin<0 || (standin>firstDetails && standin<order.lastIndexOf('details')),'stand-ins sit between permissions and advanced: '+order.join(','))
       assert.equal(await win.locator('.wb-tab[data-view-type="agent-profile"]').count(),1)
       assert.deepEqual(errors,[])
       console.log('PASS in-place overview, signal, local budget, member pauses and navigation')
@@ -666,7 +687,9 @@ async function run() {
     await win.waitForTimeout(220)
     await win.screenshot({ path: path.join(home, 'instructions-preview.png') })
     await compact.getByRole('tab', { name: '配置', exact: true }).press('Home')
-    assert.equal(await compact.getByRole('tab', { name: '配置', exact: true }).getAttribute('aria-selected'), 'true')
+    // Home 落第一个页签:12-18 起是「概览」
+    assert.equal(await compact.getByRole('tab', { name: '概览', exact: true }).getAttribute('aria-selected'), 'true')
+    await compact.getByRole('tab', { name: '配置', exact: true }).click()
     assert.equal(await compact.getByText('能力装备', { exact: true }).count(), 0)
     // 「能力装备」整块(跳技能 / MCP / 记忆的三张卡)与上方标签重复,已并掉:配置页正文里不该再有这类跳转卡。
     // 只量当前标签的正文(.profile-section-enter):记忆面板保持挂载(hidden)也在 .agent-profile-content 里,会误数。
