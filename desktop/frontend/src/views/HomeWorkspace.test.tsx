@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import { HomeChoice, HomePanel, HomeWorkspace } from './HomeWorkspace'
+import { HomeChoice, HomePanel, HomeWorkspace, MuseDashboard } from './HomeWorkspace'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
@@ -25,7 +25,8 @@ vi.mock('@amadeus/store/pageStore', () => ({
     { getState: () => ({ vaultRoot: state.root }) }),
   pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
 }))
-vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath }: { dashPath: string }) => <main>{dashPath}</main> }))
+vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath, footer }: { dashPath: string; footer?: ReactNode }) => <main>{dashPath}{footer}</main> }))
+vi.mock('./HomeSpaces', () => ({ HomeSpaces: () => <section data-home-spaces-mock /> }))
 vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('../services/backendService', () => ({
   previousHome: async () => null, homeHistory: state.history,
@@ -51,6 +52,7 @@ it('keeps a native sidebar selection through folding, separate from the saved de
     await render()
     expect(content.textContent).toContain('/今日安排.dashboard.md')
     expect(content.querySelector('nav, aside')).toBeNull()
+    expect(content.querySelector('[data-home-spaces-mock]')).not.toBeNull()
     await act(async () => side.querySelector<HTMLButtonElement>('[title="Two"]')!.click())
     expect(state.open).toHaveBeenCalledWith('homepage', {}, 'main')
     expect(content.textContent).toContain('/Two.dashboard.md')
@@ -414,3 +416,16 @@ it.each(['untouched', 'opened-during-read', 'edited', 'removed', 'unknown', 'unr
     }
   },
 )
+
+it('mounts the Spaces section on human homes only, not on the Muse home', async () => {
+  Object.assign(state, { root: 'first', connState: 'ok', muse: true, detached: false })
+  const content = document.createElement('div')
+  const main = createRoot(content)
+  try {
+    await act(async () => main.render(<MuseDashboard fallback={null}/>))
+    expect(content.querySelector('main')).not.toBeNull()
+    expect(content.querySelector('[data-home-spaces-mock]')).toBeNull()
+  } finally {
+    act(() => main.unmount())
+  }
+})

@@ -18,7 +18,7 @@
  *  ② activePage 先于挂载种好 = GridView 的 `activePage !== dashPath → loadPage` 分支永不触发。
  *  ③ dispose 顺序:先卸 React 树,再 disposePageStoreScope(内部先 flushSave → sink 最后一发)。
  */
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ViewProps } from '@lcl/engine'
 import { DashboardGridView } from '../../views/DashboardGridView'
 import { PageScopeCtx, disposePageStoreScope, pageStoreFor } from '../store/pageStore'
@@ -43,7 +43,7 @@ export interface PluginDashboardOptions {
   locked?: boolean
 }
 
-export function Surface({ scope, dashPath, locked }: { scope: string; dashPath: string; locked: boolean }) {
+export function Surface({ scope, dashPath, locked, footer }: { scope: string; dashPath: string; locked: boolean; footer?: ReactNode }) {
   const [params, setParams] = useState<Record<string, unknown>>({ dashPath, locked })
   // ⚠️ leaf.id 必须 = 内存作用域名:GridView 内部按 leaf.id 再套一层 PageScopeCtx.Provider
   //    (DashboardGridView.tsx:174),给别的 id 就会解析到一份**空**store → 恒显示「从模板开始」。
@@ -59,7 +59,7 @@ export function Surface({ scope, dashPath, locked }: { scope: string; dashPath: 
   // 与真 Dashboard tab 同一棵 CSS 祖先(token 在 :root,类名只为 .am-app 作用域的组件样式)
   return (
     <div className="amadeus-root am-app tangu-lovable" style={{ height: '100%' }}>
-      <DashboardGridView {...({ leaf, params } as unknown as ViewProps)} />
+      <DashboardGridView {...({ leaf, params, footer } as unknown as ViewProps)} />
     </div>
   )
 }
