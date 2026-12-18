@@ -1,12 +1,16 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HomeChoice, HomePanel, HomeWorkspace, MuseDashboard } from './HomeWorkspace'
+import { homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
+import { boardEvent } from './HomeMaintenance'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { disposePageStoreScope } from '@amadeus/store/pageStore'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
-vi.mock('@lcl/engine', () => ({ getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
+const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, stores: [] as { id: string; sink?: (...args: unknown[]) => unknown; setState: ReturnType<typeof vi.fn> }[] }))
+vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
 vi.mock('../builtins/homepage', () => ({useHomepageClaimed:()=>state.claimed}))
@@ -23,11 +27,17 @@ vi.mock('../stores/appStore', () => {
 vi.mock('@amadeus/store/pageStore', () => ({
   usePageStore: Object.assign((select: (s: unknown) => unknown) => select({ vaultRoot: state.root, files: [] }),
     { getState: () => ({ vaultRoot: state.root }) }),
-  pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
+  pageStoreFor: (id: string, opts?: { sink?: (...args: unknown[]) => unknown }) => {
+    const store = { id, sink: opts?.sink, setState: vi.fn(), getState: () => ({ hasPendingSave: () => false, save: async () => { await store.sink?.('p', {}, {}) }, flushSave: async () => {} }) }
+    state.stores.push(store)
+    return store
+  },
+  disposePageStoreScope: vi.fn(),
 }))
-vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath, footer }: { dashPath: string; footer?: ReactNode }) => <main>{dashPath}{footer}</main> }))
+vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ scope, dashPath, frozen, footer }: { scope: string; dashPath: string; frozen?: boolean; footer?: ReactNode }) => <main data-scope={scope} data-frozen={frozen ? '' : undefined}>{dashPath}{footer}</main> }))
 vi.mock('./HomeSpaces', () => ({ HomeSpaces: () => <section data-home-spaces-mock /> }))
-vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: (text: string) => { if (text === 'broken') throw Error('bad'); return { manifest: {} } }, projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('@amadeus-shared/compiler/compile', () => ({ compile: () => 'compiled' }))
 vi.mock('../services/backendService', () => ({
   previousHome: async () => null, homeHistory: state.history,
   saveHomeDashboard: state.save,
@@ -434,4 +444,125 @@ it('mounts the Spaces section on human homes only, not on the Muse home', async 
   } finally {
     act(() => main.unmount())
   }
+})
+
+describe('home cache', () => {
+  const name = 'Cached.dashboard.md'
+  const vaultOf = (root: string) => vaultScopeKey({ vaultRoot: root, files: [] } as never)
+  const cacheOf = (account: string, root: string) => homeCacheKey(account, vaultOf(root), 'human', undefined, name)
+  const pin = (account: string, root: string) => localStorage.setItem('forsion.home.default.' + JSON.stringify([account, root]), JSON.stringify({ owner: 'human', name }))
+  let el: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+  const render = () => act(async () => root.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+  const grid = () => el.querySelector('main')
+  beforeEach(() => {
+    Object.assign(state, { account: 'person', connState: 'idle', detached: false, claimed: false, muse: false })
+    state.stores.length = 0
+    state.read.mockReset(); state.save.mockReset().mockResolvedValue({ version: 'v9' })
+    el = document.createElement('div')
+    root = createRoot(el)
+  })
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    localStorage.clear()
+    state.read.mockReset(); state.save.mockReset()
+  })
+
+  it('paints the cached home on the first frame, read-only until the real file attaches in place', async () => {
+    state.root = 'cache-hit'
+    pin('person', state.root)
+    writeHomeCache(cacheOf('person', state.root), { text: 'same', version: 'v0', tag: 't' })
+    await act(async () => root.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+    expect(grid()?.textContent).toContain('/' + name)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+    expect(el.querySelector('[data-skeleton]')).toBeNull()
+    const scope = grid()!.getAttribute('data-scope')
+    // A layout write while the cached copy shows never reaches the file or the recovery list.
+    await act(async () => { await state.stores.at(-1)!.sink?.('p', {}, {}) })
+    expect(state.save).not.toHaveBeenCalled()
+    expect(el.querySelector('[role=alert]')).toBeNull()
+    state.read.mockReturnValue({ text: 'same', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    expect(grid()?.getAttribute('data-scope')).toBe(scope)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    expect(state.stores).toHaveLength(1)
+    // The held-back write goes out only now, against the version just read.
+    expect(state.save).toHaveBeenCalledTimes(1)
+    expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'compiled', 'v1')
+  })
+
+  it('replaces a stale cache with the file and refreshes the cache', async () => {
+    state.root = 'cache-stale'
+    pin('person', state.root)
+    const key = cacheOf('person', state.root)
+    writeHomeCache(key, { text: 'old layout', version: 'v0', tag: 't' })
+    state.read.mockReturnValue({ text: 'new layout', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    expect(state.stores).toHaveLength(2)
+    expect(grid()?.getAttribute('data-scope')).toBe(state.stores[1].id)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    expect(disposePageStoreScope).toHaveBeenCalledWith(state.stores[0].id)
+    expect(readHomeCache(key)?.text).toBe('new layout')
+    expect(JSON.parse(localStorage.getItem(key)!).text).toBe('new layout')
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
+  it('drops the cache when the read fails and never writes the file', async () => {
+    state.root = 'cache-fail'
+    pin('person', state.root)
+    const key = cacheOf('person', state.root)
+    writeHomeCache(key, { text: 'same', version: 'v0', tag: 't' })
+    state.read.mockImplementation(() => { throw Error('offline') })
+    state.connState = 'ok'
+    await render()
+    expect(grid()).toBeNull()
+    expect(el.querySelector('[role=alert]')?.textContent).toBe('homeFiles.CannotOpenThisHome')
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
+  it.each([['another account', 'stranger', 'cache-a'], ['another vault', 'person', 'cache-b']])('does not serve %s the cache', async (_, account, vault) => {
+    writeHomeCache(cacheOf('person', 'cache-a'), { text: 'mine', version: 'v0', tag: 't' })
+    Object.assign(state, { account, root: vault })
+    pin(account, vault)
+    await render()
+    expect(grid()).toBeNull()
+    expect(el.querySelector('.home-skeleton [data-skeleton]')).not.toBeNull()
+    state.account = 'person'
+  })
+
+  it('treats an unreadable cache as missing', async () => {
+    state.root = 'cache-broken'
+    pin('person', state.root)
+    localStorage.setItem(cacheOf('person', state.root), '{not json')
+    await render()
+    expect(el.querySelector('.home-skeleton')).not.toBeNull()
+    writeHomeCache(cacheOf('person', 'cache-broken2'), { text: 'broken', version: 'v0', tag: 't' })
+    state.root = 'cache-broken2'
+    pin('person', state.root)
+    await render()
+    expect(el.querySelector('.home-skeleton')).not.toBeNull()
+  })
+
+  it('keeps the grid on screen while re-reading the same home', async () => {
+    state.root = 'cache-reread'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    const first = grid()!.getAttribute('data-scope')
+    let finish!: (file: { text: string; version: string }) => void
+    state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await act(async () => { window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name } })) })
+    expect(grid()?.getAttribute('data-scope')).toBe(first)
+    expect(el.querySelector('.home-skeleton')).toBeNull()
+    await act(async () => finish({ text: 'first', version: 'v2' }))
+    expect(grid()?.getAttribute('data-scope')).toBe(first)
+    state.read.mockReturnValueOnce({ text: 'second', version: 'v3' })
+    await act(async () => { window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name } })) })
+    expect(grid()?.getAttribute('data-scope')).not.toBe(first)
+    expect(disposePageStoreScope).toHaveBeenCalledWith(first)
+  })
 })

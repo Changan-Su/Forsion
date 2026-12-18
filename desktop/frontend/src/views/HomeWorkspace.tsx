@@ -9,7 +9,7 @@ import { HomeMenu } from './HomeMenu'
 import { homeHistory, previousHome } from '../services/backendService'
 import { HomeVault } from '@amadeus/blocks/database/linkedCards'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
-import { getView, useWorkspace } from '@lcl/engine'
+import { getView, Skeleton, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
@@ -25,6 +25,7 @@ import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
 import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 import { HomeSpaces } from './HomeSpaces'
+import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import './homeWorkspace.css'
 
@@ -92,36 +93,76 @@ function useHomeConnection() {
   return useApp(s => !s.cfgLoaded ? 'idle' : s.desktopMode === 'managed' ? s.connState : 'ok')
 }
 
+// Placeholder while a home file is being read: never a blank main area.
+function HomeSkeleton() {
+  return <div className="home-skeleton" aria-busy="true"><Skeleton variant="document" /></div>
+}
+
 let instance = 0
+type Sink = NonNullable<Parameters<typeof pageStoreFor>[1]>['sink']
+// One page store on screen. `write` stays empty while it shows a cached copy:
+// only a real read with a file version attaches the writer.
+type Shown = { target: string; id: string; store: ReturnType<typeof pageStoreFor>; text: string; write?: Sink; deferred: boolean }
 function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Destination & { fallback?: ReactNode; onMissing?: () => void }) {
   const { t } = useI18n()
   const [tag, setTag] = useState('')
   const [scope, show] = useState('')
+  const [frozen, freeze] = useState(false)
   const [failed, fail] = useState(false)
   const [wrongVault, mismatch] = useState(false)
   const vault = usePageStore(vaultScopeKey)
   const connection = useHomeConnection()
-  // A transient reconnect must not dispose an already open editor.
-  const canRead = !!scope || connection === 'ok'
+  // A transient reconnect must not dispose an already open editor (a cached copy is not one).
+  const canRead = (!!scope && !frozen) || connection === 'ok'
   const path = 'plugin:forsion-home/' + (slug ? 'agent/'+slug : owner) + '/' + name
   const [revision,refresh]=useState(0)
   const account = useApp(s => s.authInfo?.accountId)
   const ready = useApp(s => s.authInfo !== null)
+  // Only the automatic planner upgrade waits for the account; other homes must not re-read when it arrives.
+  const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && ready
+  const target = JSON.stringify([account ?? '', vault, path])
+  const cacheKey = homeCacheKey(account ?? '', vault, owner, slug, name)
+  const shown = useRef<Shown | null>(null)
+  useLayoutEffect(() => () => {
+    const current = shown.current
+    shown.current = null
+    if (current) disposePageStoreScope(current.id)
+  }, [])
   useLayoutEffect(() => {
+    const drop = () => {
+      const current = shown.current
+      shown.current = null
+      if (current) disposePageStoreScope(current.id)
+      show(''); freeze(false)
+    }
+    // Another file, account or vault: never keep painting the previous one.
+    if (shown.current && shown.current.target !== target) drop()
+    if (!shown.current) {
+      const hit = readHomeCache(cacheKey)
+      let page: ReturnType<typeof decodeHome> | undefined
+      try { page = hit && decodeHome(hit.text, name, !slug && owner === 'muse') } catch { dropHomeCache(cacheKey) }
+      if (hit && page) {
+        const id = 'plugin:forsion-home:' + ++instance
+        const cell: Shown = { target, id, text: hit.text, deferred: false, store: undefined! }
+        // Read-only until the file is read: nothing reaches disk or the recovery list.
+        cell.store = pageStoreFor(id, { sink: (...args) => { if (cell.write) return cell.write(...args); cell.deferred = true } })
+        cell.store.setState({ ...page, activePage: path, pendingPage: null, status: 'ready', error: null })
+        shown.current = cell
+        setTag(hit.tag); show(id); freeze(true)
+      } else { show(''); freeze(false) }
+    }
     if (!canRead) return
-    const target = homeTarget()
+    const engine = homeTarget()
     const before = automatic ? useWorkspace.getState() : undefined
-    const id = 'plugin:forsion-home:' + ++instance
     let active = true
-    let mounted = false
-    show(''); fail(false); mismatch(false)
+    fail(false); mismatch(false)
     let reload: (()=>void)|undefined
     let timer:ReturnType<typeof setInterval>|undefined
-    void (slug ? boardSource(slug,name) : readHomeDashboard(target, owner, name)).then(async file => {
+    void (slug ? boardSource(slug,name) : readHomeDashboard(engine, owner, name)).then(async file => {
       if (!active) return
-      if (!file && onMissing) { onMissing(); return }
+      if (!file && onMissing) { drop(); dropHomeCache(cacheKey); onMissing(); return }
       if (!file) throw Error('Missing dashboard')
-      if (automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && ready) {
+      if (upgradable) {
         const starterKey = starterKeyFor(account ?? '', 'today')
         const raw = preference(starterKey)
         const valid = () => active && useApp.getState().authInfo !== null && useApp.getState().authInfo?.accountId === account &&
@@ -130,11 +171,11 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
           const starter = JSON.parse(raw ?? 'null')
           const next = starter?.name === name && typeof starter.id === 'string' && originalPlanner(file.text, starter.id)
           if (next) {
-            const history = await homeHistory(target, name)
+            const history = await homeHistory(engine, name)
             // Removal may produce exactly the original bytes. Never infer
             // "untouched" from missing support, a read error or an old backup.
             if (valid() && history.previous === true && history.file === null) {
-              const saved = await saveHomeDashboard(target, owner, name, next, { untouched: file.version })
+              const saved = await saveHomeDashboard(engine, owner, name, next, { untouched: file.version })
               if (!active) return
               file = { text: next, version: saved.version }
               const ws = useWorkspace.getState()
@@ -148,7 +189,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         } catch {
           // A racing window may already have upgraded or edited this file.
           if (!active) return
-          file = await readHomeDashboard(target, owner, name)
+          file = await readHomeDashboard(engine, owner, name)
           if (!active) return
           if (!file) throw Error('Missing dashboard')
         }
@@ -156,27 +197,34 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       const page = decodeHome(file.text, name, !slug && owner === 'muse')
       const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
       if (!active) return
-      if (!matches) { mismatch(true); return }
+      if (!matches) { drop(); dropHomeCache(cacheKey); mismatch(true); return }
       const vaultTag = await projectVaultTag(vault)
       if (!active) return
       setTag(vaultTag)
       let expected = file.version
-      const store = pageStoreFor(id, {
-        sink: async (_, manifest, contents) => {
-          if (owner === 'muse') return
-          const text = compile(manifest, contents)
-          try {
-            if (account !== useApp.getState().authInfo?.accountId) throw Error('Account changed')
-            decodeHome(text, name, false)
-            const written = await saveHomeDashboard(target, owner, name, text, expected)
-            expected = written.version
-            forget(id)
-          } catch (error) {
-            useRecoveries.setState({ [id]: { account, name, text } })
-            throw error
-          }
-        },
-      })
+      const previous = shown.current
+      // Same bytes as what is on screen (cached copy or the store from an earlier read): keep it, only attach the writer.
+      const keep = previous && previous.target === target && previous.text === file.text && !previous.store.getState().hasPendingSave()
+      const cell: Shown = keep ? previous : { target, id: 'plugin:forsion-home:' + ++instance, text: file.text, deferred: false, store: undefined! }
+      const id = cell.id
+      cell.write = async (_, manifest, contents) => {
+        if (owner === 'muse') return
+        const text = compile(manifest, contents)
+        try {
+          if (account !== useApp.getState().authInfo?.accountId) throw Error('Account changed')
+          decodeHome(text, name, false)
+          const written = await saveHomeDashboard(engine, owner, name, text, expected)
+          expected = written.version
+          cell.text = text
+          writeHomeCache(cacheKey, { text, version: written.version, tag: vaultTag })
+          forget(id)
+        } catch (error) {
+          useRecoveries.setState({ [id]: { account, name, text } })
+          throw error
+        }
+      }
+      if (!keep) cell.store = pageStoreFor(id, { sink: (...args) => cell.write?.(...args) })
+      const store = cell.store
       reload = () => {
         void store.getState().flushSave(true).then(()=>{ if (active) refresh(n=>n+1) }).catch(()=>{})
       }
@@ -184,15 +232,23 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         timer=setInterval(()=>{
           if (!active || document.hidden || store.getState().hasPendingSave()) return
           const known=expected
-          void (slug ? boardSource(slug,name) : readHomeDashboard(target,owner,name)).then(latest=>{
+          void (slug ? boardSource(slug,name) : readHomeDashboard(engine,owner,name)).then(latest=>{
             if (active && latest && expected===known && latest.version!==known && !store.getState().hasPendingSave()) reload?.()
           }).catch(()=>{})
         },30000)
       }
-      mounted = true
-      store.setState({ ...page, activePage: path, pendingPage: null, status: 'ready', error: null })
-      show(id)
-    }).catch(() => { if (active) fail(true) })
+      writeHomeCache(cacheKey, { text: file.text, version: file.version, tag: vaultTag })
+      if (keep) {
+        // Layout normalization held back while the cached copy was showing now goes to the real file.
+        if (cell.deferred) { cell.deferred = false; void store.getState().save().catch(() => {}) }
+      } else {
+        store.setState({ ...page, activePage: path, pendingPage: null, status: 'ready', error: null })
+        shown.current = cell
+        if (previous) disposePageStoreScope(previous.id)
+        show(id)
+      }
+      freeze(false)
+    }).catch(() => { if (active) { drop(); dropHomeCache(cacheKey); fail(true) } })
     const changed = (event:Event) => {
       const d = (event as CustomEvent).detail
       if (d?.name===name && d?.slug===slug) reload?.()
@@ -202,17 +258,17 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       clearInterval(timer)
       window.removeEventListener(boardEvent,changed)
       active = false
-      if (mounted) disposePageStoreScope(id)
+      // The store on screen stays until the next read replaces it or the grid unmounts.
     }
-  }, [name, owner, account, path, vault, canRead,slug,revision,onMissing,automatic,ready])
+  }, [name, owner, account, path, vault, canRead, slug, revision, onMissing, automatic, upgradable, target, cacheKey])
   if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
-  if (!scope) return null
+  if (!scope) return <HomeSkeleton/>
   return <div className="home-grid">
     {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
     {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
-    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked footer={owner === 'human' && !slug ? <HomeSpaces account={account ?? ''}/> : undefined} /></HomeVault.Provider></div>
+    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account ?? ''}/> : undefined} /></HomeVault.Provider></div>
   </div>
 }
 
@@ -413,7 +469,7 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
     </details>}
     <div className="home-content">
       {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
-      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
+      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? <HomeSkeleton/> : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
         fallback={current.owner === 'muse' && !current.slug ? <Suspense fallback={null}><BriefFallback previewOnly/></Suspense> : undefined} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>

@@ -325,7 +325,9 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const dashPath = useVaultRelParam(leaf, 'dashPath')
   const isObject = dashPath.startsWith('plugin:')
   const isMuse = dashPath.startsWith('plugin:forsion-home/agent/') || dashPath === 'plugin:forsion-home/muse/Muse.dashboard.md'
-  const locked = isMuse || leaf.params.locked !== false
+  // frozen:主页正画着缓存副本,没读到真文件前不许进排版
+  const frozen = leaf.params.frozen === true
+  const locked = isMuse || frozen || leaf.params.locked !== false
   const mode = useTheme((s) => s.mode)
   const manifest = usePageStore((s) => s.manifest)
   const blocks = usePageStore((s) => s.blocks)
@@ -1194,6 +1196,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
         <button
           className={`amx-mode-btn dash3-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashgrid.editLayoutTip') : t('dashgrid.done')}
+          disabled={frozen}
           onClick={() => leaf.setParams({ ...leaf.params, locked: !locked })}
         >
           {locked ? <Pencil size={13} /> : <Check size={14} />}
