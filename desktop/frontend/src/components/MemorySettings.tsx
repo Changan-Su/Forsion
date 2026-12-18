@@ -20,6 +20,7 @@ import { useApp } from '../stores/appStore'
 import type { MemoryUpkeepConfig, ModelInfo, SessionRecord, SpecialAgentsConfig, TanguDesktopConfig } from '../types'
 import { BackgroundQuotaTag } from './BackgroundQuotaTag'
 import { ModelSelect } from './ModelSelect'
+import { catalogStatusOf, type CatalogStatus } from './modelDisplayName'
 import { SettingsPage, type HostSettingsGroup, type HostSettingsItem } from './SettingsPage'
 import { SettingsRow } from './SettingsPrimitives'
 import './memorySettings.css'
@@ -177,13 +178,14 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
   const seq = useRef(0)
   const keySeq = useRef<Record<string, number>>({})
   const [models, setModels] = useState<ModelInfo[]>([])
+  const [catalogStatus, setCatalogStatus] = useState<CatalogStatus>('loading')
   const [slotDefault, setSlotDefault] = useState('')
   // 本机「设置 → 模型 → 后台任务」槽:卜算子跟随时先落到它(和卜算子页、引擎 resolveBackgroundModelId 同一顺序)
   const [localBg, setLocalBg] = useState('')
   const quota = useAccountQuota()
   useEffect(() => {
     let alive = true
-    setLoaded({ kind: 'loading' }); setError(''); setDraft({ mem: {} })
+    setLoaded({ kind: 'loading' }); setError(''); setDraft({ mem: {} }); setCatalogStatus('loading')
     getSpecialConfig(homeTarget()).then((r) => {
       if (!alive) return
       if (r.remote) setLoaded({ kind: 'remote' })
@@ -192,7 +194,7 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
         setLoaded({ kind: r.cloud ? 'cloud' : 'local', config: r.config, legacy: !!r.cloud && !memKeys.has('remember'), has: memKeys })
       }
     }).catch(() => { if (alive) setLoaded({ kind: 'error' }) })
-    listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models); setSlotDefault(r.backgroundModelId || r.defaultModelId || '') } }).catch(() => {})
+    listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models); setCatalogStatus(catalogStatusOf(r)); setSlotDefault(r.backgroundModelId || r.defaultModelId || '') } }).catch(() => { if (alive) setCatalogStatus('failed') })
     void window.tangu?.getConfig?.().then((c) => { if (alive) setLocalBg(String((c as { backgroundModelId?: string } | null)?.backgroundModelId || '')) }).catch(() => {})
     return () => { alive = false }
   }, [cfg, retry])
@@ -268,7 +270,7 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
     const modelRow: ReactNode = cloud
       ? <SettingsRow anchor="memory-model" fit="inline" label={t('memoryUi.model')} control={
         <ModelSelect models={models} value={cloudModel} onChange={(modelId) => { void save({}, { modelId }).catch(() => {}) }}
-          cloudDefaultId={followTarget || null} />} />
+          cloudDefaultId={followTarget || null} catalogStatus={catalogStatus} />} />
       : <SettingsRow anchor="memory-model" fit="inline" label={t('memoryUi.model')}
         description={<>{effectiveModel ? t('memoryUi.modelFollow', { model: modelName(effectiveModel) }) : t('memoryUi.modelFollowNone')}{bgTagged && <> <BackgroundQuotaTag /></>}</>}
         control={nav.openMuse ? <button type="button" className="btn ghost sm" onClick={nav.openMuse}>{t('memoryUi.modelEdit')} <ChevronRight size={12} aria-hidden="true" /></button> : undefined} />
@@ -313,7 +315,7 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
     )
     groups.push({ id: 'memory-titles', anchor: 'memory-titles', icon: <Captions size={16} />, title: t('memoryUi.titles.title'), desc: t(cloud ? 'memoryUi.titles.descCloud' : 'memoryUi.titles.desc'), items: titles })
     return { groups }
-  }, [conf, cloud, draft, models, followTarget, effectiveModel, bgTagged, projectPath, nav, t, loaded]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conf, cloud, draft, models, catalogStatus, followTarget, effectiveModel, bgTagged, projectPath, nav, t, loaded]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loaded.kind === 'loading') return <SettingsPage host schema={{ state: { kind: 'loading', title: t('memoryUi.loading') } }} />
   if (loaded.kind === 'remote') return <SettingsPage host schema={{ state: { kind: 'empty', title: t('memoryUi.remoteOnly') } }} />
