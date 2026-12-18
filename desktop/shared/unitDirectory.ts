@@ -76,7 +76,8 @@ function parseDevice(raw: unknown): DirectoryDevice | undefined {
   const d = obj(raw)
   if (!d) return undefined
   const out: DirectoryDevice = {}
-  if (d.kind === 'desktop' || d.kind === 'phone' || d.kind === 'server') out.kind = d.kind
+  // Kept as sent (bounded): the older roster passed the hub's device kind through, and callers filter on it.
+  if (typeof d.kind === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(d.kind)) out.kind = d.kind
   const caps = obj(d.caps)
   if (caps) out.caps = caps as UnitInfo['caps']
   else if (d.caps === null) out.caps = null
@@ -473,7 +474,7 @@ export function deviceUnitInfo(r: DirectoryRow): UnitInfo {
     ...(routable && r.status === 'asleep' ? { sleeping: true } : {}),
     ...(d.lastSeenAt !== undefined ? { lastSeenAt: d.lastSeenAt } : {}),
     ...(d.lanUrl !== undefined ? { lanUrl: d.lanUrl } : {}),
-    ...(d.kind === 'desktop' || d.kind === 'phone' ? { kind: d.kind } : {}),
+    ...(d.kind ? { kind: d.kind as UnitInfo['kind'] } : {}),
     ...(d.alias !== undefined ? { alias: d.alias } : {}),
     ...(d.registeredName !== undefined ? { registeredName: d.registeredName } : {}),
     ...(d.caps !== undefined ? { caps: d.caps } : {}),

@@ -430,3 +430,14 @@ describe('lanProbeTargets', () => {
     expect(lanProbeTargets(d.rows)).toEqual([{ id: PUB, lanUrl: 'http://10.0.0.9:4000' }])
   })
 })
+
+describe('device kind is kept as sent', () => {
+  it('an unfamiliar kind survives parsing and the roster projection; a malformed one is dropped', () => {
+    const row = (kind: unknown) => ({ id: 'dev-aaaa-1111', kind: 'device', name: 'Box', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind } })
+    const d = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: [row('hosted-unit')] })!
+    expect(d.rows[0].device?.kind).toBe('hosted-unit')
+    expect(deviceUnitInfo(d.rows[0]).kind).toBe('hosted-unit')
+    const bad = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: [row('Not A Kind')] })!
+    expect(bad.rows[0].device?.kind).toBeUndefined()
+  })
+})

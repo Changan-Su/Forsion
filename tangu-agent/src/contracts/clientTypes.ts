@@ -1456,7 +1456,8 @@ export type DirectoryEnter =
 
 /** Device details, only on rows the account owns. */
 export interface DirectoryDevice {
-  kind?: 'desktop' | 'phone' | 'server'
+  /** The hub's device kind as sent (desktop, phone, server, …); unknown values are kept, not coerced. */
+  kind?: string
   caps?: UnitInfo['caps']
   capsAt?: string | null
   capsLive?: boolean
