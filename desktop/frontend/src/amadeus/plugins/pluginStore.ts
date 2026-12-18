@@ -4057,6 +4057,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     call: (t, addons) => pluginAddonsCall(t, addons),
     changed: () => announcePluginRuntimeChanged(),
     plugins: () => get().plugins,
+    wanted: (p) => pluginWanted(p, get().disabledIds),
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
       if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.disabledIds !== prev.disabledIds || s.lastSetupError !== prev.lastSetupError) fn()
     }),

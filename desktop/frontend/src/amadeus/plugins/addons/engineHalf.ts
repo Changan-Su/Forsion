@@ -73,6 +73,9 @@ export interface AddonEngineCandidate {
   dev?: boolean
   version?: string
   state: AddonState | null
+  /** 顶层目录这一轮读不出来(带没带引擎那一半不知道):不点名、不记录;只有 stopped(用户关了它 / 只跑原版 / 停住 / 原插件关着)才撤。 */
+  halfUnknown?: boolean
+  stopped?: boolean
 }
 
 export interface AddonEnginePlan {
@@ -110,7 +113,10 @@ export function planAddonEngines(cands: readonly AddonEngineCandidate[], inv?: A
   const named = new Map<string, string>()
   const missing = new Map<string, AddonEngineMiss>()
   const shadowed = new Set(inv?.shadowed ?? [])
+  const stopped: string[] = []
   for (const c of cands) {
+    // 带没带引擎那一半不知道:看得见、而且明确不该跑才撤(清单不完整时算判得了);别的原样留着
+    if (c.halfUnknown) { if (c.stopped && !c.dev && plainFolder(c.dir)) stopped.push(c.dir); continue }
     if (c.state === null) { missing.set(c.id, 'unknown'); continue }
     if (!Object.hasOwn(ADDON_ENGINE_NOMINATE, c.state) || !ADDON_ENGINE_NOMINATE[c.state]) continue
     // 开发副本在项目目录里跑,不在共享 plugins/ 下:引擎只认那里的目录名,点不了(也不替它点被它遮住的那份安装版)
@@ -124,7 +130,7 @@ export function planAddonEngines(cands: readonly AddonEngineCandidate[], inv?: A
   const pkgs = cands.map((c) => `${c.id}\u0000${c.dir ?? ''}\u0000${c.version ?? ''}`).sort()
   const base = [addons, pkgs, [...missing].sort()]
   if (!inv || inv.complete) return { addons, named, missing, key: JSON.stringify(base) }
-  const known = new Set([...(inv.known ?? []), ...shadowed].filter(plainFolder).concat(addons))
+  const known = new Set([...(inv.known ?? []), ...shadowed].filter(plainFolder).concat(stopped, addons))
   return { addons, named, missing, known, key: JSON.stringify([...base, 'partial', [...known].sort()]) }
 }
 
@@ -311,6 +317,12 @@ function setRecords(byId: Record<string, AddonEngineRecord>): void {
   if (host?.enabled()) publish(byId)
 }
 
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  const x = [...new Set(a)].sort()
+  const y = [...new Set(b)].sort()
+  return x.length === y.length && x.every((v, i) => v === y[i])
+}
+
 function inventoryOf(h: AddonEngineHost): AddonEngineInventory {
   return { complete: !h.complete || h.complete(), ...h.folders?.() }
 }
@@ -355,7 +367,15 @@ async function syncOnce(forced: boolean): Promise<void> {
   // 排队期间状态又变了:按此刻的发(完整 = 整份替换,晚到的那一份就是对的;
   // 不完整 = 在刚 GET 到的引擎名单上增减,看不见的原样留着)
   const now = planAddonEngines(h.candidates(), inventoryOf(h))
-  const put = await h.call(t, mergeAddonEngineList(now, probe.report.nominated))
+  const list = mergeAddonEngineList(now, probe.report.nominated)
+  // 清单不完整、名单和引擎此刻的一样:不发 PUT(引擎每次 PUT 都重新发现整份名单,读不出来的那几个会被它停掉),记录按刚拿到的回报
+  if (now.known && sameList(list, probe.report.nominated)) {
+    lastOk = now.key
+    attempt = 0
+    setRecords(addonEngineRecords(now, probe))
+    return
+  }
+  const put = await h.call(t, list)
   // 发的时候引擎重启了:这份回报说的是旧引擎,作废(就绪边沿那一轮会强制重发)
   if (g !== gen) return
   if (put.kind !== 'ok') {
