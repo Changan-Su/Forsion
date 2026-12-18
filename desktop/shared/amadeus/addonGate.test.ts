@@ -8,7 +8,7 @@
  * 负对照(实跑过):gatePluginManifest 里去掉 `opts?.addons !== true` → ① 红;去掉 api !== 2 那半 → ② 红。
  */
 import { describe, expect, it } from 'vitest'
-import { ADDON_ACCEPTED_BASES, ADDON_ADAPTER_OVERLAY_REASON, ADDON_ENGINE_HALF_REASON, ADDON_MAX_BASES, gateDesktopPlugin, gatePluginManifest, hasEngineHalf, sanitizeExtends } from './ipc'
+import { ADDON_ACCEPTED_BASES, ADDON_ADAPTER_OVERLAY_REASON, ADDON_AGENTS_REASON, ADDON_ENGINE_HALF_REASON, ADDON_ENGINE_MIN_APP_REASON, ADDON_ENGINE_MIN_APP_VERSION, ADDON_MAX_BASES, addonEngineHalfProblem, engineHalfDirs, gateDesktopPlugin, gatePluginManifest, hasEngineHalf, sanitizeExtends } from './ipc'
 import { installedPluginFields } from './pluginSource'
 
 const ADDON = { id: 'flashcards-anki', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards', minVersion: '1.3.0' } }
@@ -78,6 +78,40 @@ describe('gateDesktopPlugin(桌面装载器的结论)', () => {
     expect(gateDesktopPlugin({ apiVersion: 1 }, '2.15.0', on)).toEqual({ blocked: null })
     expect(gateDesktopPlugin({ apiVersion: 3 }, '2.15.0', on)).toEqual({ blocked: 'api' })
     expect(gateDesktopPlugin({ minAppVersion: '99.0.0' }, '2.15.0', on)).toEqual({ blocked: 'minApp' })
+  })
+})
+
+describe('拓展带自己的工具和技能(第 5 期第 3 步):宿主开关开着时的门禁', () => {
+  const on = { addons: true, selfId: 'flashcards-anki' }
+  const MIN = { ...ADDON, minAppVersion: ADDON_ENGINE_MIN_APP_VERSION }
+  it('不变量·开关关着 = 和以前逐字相同:不传 engine 时带引擎那一半照旧拒,原因一字不差', () => {
+    expect(gateDesktopPlugin(MIN, '2.15.3', { ...on, engineHalf: true })).toEqual({ blocked: 'invalid', reason: ADDON_ENGINE_HALF_REASON })
+    expect(ADDON_ENGINE_HALF_REASON).toBe('add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet')
+    expect(addonEngineHalfProblem(MIN, ['skills'], false)).toBe(ADDON_ENGINE_HALF_REASON)
+  })
+  it('开着:tangu-plugins/、skills/ 放行;agents/ 任何时候都拒(原因只说 agents/);读不出目录 = 不知道 → 照旧拒', () => {
+    expect(gateDesktopPlugin(MIN, '2.15.3', { ...on, engine: { dirs: ['tangu-plugins', 'skills'] } })).toEqual({ blocked: null })
+    expect(gateDesktopPlugin(MIN, '2.15.3', { ...on, engine: { dirs: ['skills'] } })).toEqual({ blocked: null })
+    expect(gateDesktopPlugin(MIN, '2.15.3', { ...on, engine: { dirs: ['skills', 'agents'] } })).toEqual({ blocked: 'invalid', reason: ADDON_AGENTS_REASON })
+    expect(ADDON_AGENTS_REASON).not.toMatch(/tangu-plugins|skills/)
+    expect(gateDesktopPlugin(MIN, '2.15.3', { ...on, engine: { dirs: null } })).toEqual({ blocked: 'invalid', reason: ADDON_ENGINE_HALF_REASON })
+    // 不带引擎那一半的拓展不受影响(不要求 minAppVersion)
+    expect(gateDesktopPlugin(ADDON, '2.15.3', { ...on, engine: { dirs: [] } })).toEqual({ blocked: null })
+  })
+  it('最低版本门槛:带引擎那一半必须写 minAppVersion 且不低于门槛;没写 / 写低了 / 写坏了 → invalid + 英文原因', () => {
+    expect(ADDON_ENGINE_MIN_APP_VERSION).toBe('2.15.3')
+    for (const minAppVersion of [undefined, '', '2.15.2', '2.14.9', '2.15.3-beta.1', 'latest', '  ', '2.15.3junk', '2.15.3.1', '9.0.0 or later']) {
+      expect(gateDesktopPlugin({ ...ADDON, minAppVersion }, '2.15.3', { ...on, engine: { dirs: ['skills'] } })).toEqual({ blocked: 'invalid', reason: ADDON_ENGINE_MIN_APP_REASON })
+    }
+    expect(addonEngineHalfProblem({ minAppVersion: '2.16.0' }, ['tangu-plugins'], true)).toBeNull()
+    expect(ADDON_ENGINE_MIN_APP_REASON).toContain('2.15.3')
+    // 写得够高,但这台桌面更旧 → 照旧按应用版本挡('minApp')
+    expect(gateDesktopPlugin({ ...ADDON, minAppVersion: '2.16.0' }, '2.15.3', { ...on, engine: { dirs: ['skills'] } })).toEqual({ blocked: 'minApp' })
+  })
+  it('engineHalfDirs:顶层引擎目录(小写、去重),口径同 hasEngineHalf', () => {
+    expect(engineHalfDirs(['manifest.json', 'Skills/s/SKILL.md', 'skills/t/SKILL.md', 'tangu-plugins/x/tangu-plugin.json', 'spaces/s/space.json']).sort()).toEqual(['skills', 'tangu-plugins'])
+    expect(engineHalfDirs(['agents\\a\\config.toml'])).toEqual(['agents'])
+    expect(engineHalfDirs(['skills', 'assets/skills/s/SKILL.md'])).toEqual([])
   })
 })
 

@@ -788,6 +788,32 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications).toEqual([])
   })
 
+  it('reverts exactly the given human receipts for a desktop undo, never an agent view', async () => {
+    const { id } = await post('A quiet road')
+    const me = (await list()).viewer
+    const a = await store.tool(local, { action: 'reply', target: id, source: 'First' })
+    const b = await store.tool(local, { action: 'reply', target: id, source: 'Second' })
+    // Muse holds a receipt for the same ID in its own state.
+    const museState = join(home, 'agents/muse/plugins/forsion-luoshu/state.json')
+    const muse = { ...(await store.request({ op: 'list', viewer: 'agent:muse' })).state, seen: [a.id] }
+    await writeFile(museState, JSON.stringify(muse))
+    store = createStore(home)
+    await store.request({ op: 'state', field: 'seen', value: [b.id] })
+    // Only receipts this write added come back, so undo never drops b.
+    expect((await store.request({ op: 'state', field: 'seen', value: [a.id, b.id], expect: me })).changed).toEqual([a.id])
+    await expect(store.request({ op: 'state', field: 'seen', value: [a.id], expect: 'someone-else' })).rejects.toThrow('changed')
+    const unseen = { op: 'state', field: 'unseen', value: [a.id], expect: me }
+    await expect(store.request({ ...unseen, value: 'x' })).rejects.toThrow()
+    await expect(store.request({ ...unseen, value: Array(201).fill(a.id) })).rejects.toThrow()
+    await expect(store.tool(local, { action: 'unseen', target: a.id, value: true })).rejects.toThrow()
+    expect((await store.request(unseen)).changed).toEqual([a.id])
+    store = createStore(home)
+    const after = (await list()).notifications
+    expect(after.find((n: any) => n.id === a.id).unread).toBe(true)
+    expect(after.find((n: any) => n.id === b.id).unread).toBe(false)
+    expect(JSON.parse(await readFile(museState, 'utf8')).seen).toEqual([a.id])
+  })
+
   it('delivers explicit UID mentions once, keeps the reasons, and never infers mentions from Markdown', async () => {
     const { id } = await post('Initial')
     const human = (await list()).viewer

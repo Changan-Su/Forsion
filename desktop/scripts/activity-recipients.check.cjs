@@ -40,6 +40,11 @@ async function shot(name) {
   await sleep(550)
   await captureWindow(app, join(place, name + '.png'))
 }
+// 等引擎落盘:乐观的界面变化先到,磁盘上的回执随后;最多等 5 秒
+async function settle(read,want){
+  for(let i=0;i<50;i++){try{assert.deepEqual(await read(),want);return}catch{await sleep(100)}}
+  assert.deepEqual(await read(),want)
+}
 async function main() {
   const { createStore } = await import(
     join(process.cwd(), 'extensions/forsion-luoshu/tangu-plugins/luoshu/store.mjs')
@@ -93,6 +98,16 @@ async function main() {
   await win.waitForSelector('.act-pop [data-feed]')
   await win.waitForSelector('[data-activity] .rb-dot')
   await shot('human')
+  // 全部已读写「我」的讨论回执(只写我的,不动 Agent 的),撤销按同一批退回
+  await click('.act-pop .act-readall')
+  await win.waitForSelector('[data-activity] .rb-dot',{state:'detached'})
+  await win.waitForSelector('.act-pop [data-feed]:not([data-unread])')
+  await settle(()=>counts(),{...init,human:0})
+  await shot('read-all')
+  await click('.act-pop .act-undo button')
+  await win.waitForSelector('[data-activity] .rb-dot')
+  await win.waitForSelector('.act-pop [data-feed][data-unread]')
+  await settle(()=>counts(),init)
   await win.selectOption('.act-pop .act-recipient',uid)
   await win.waitForSelector('.act-pop .act-observe')
   assert.equal(await win.locator('.act-pop [data-feed]').count(),1)

@@ -9,7 +9,7 @@ import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
+import { ADDON_AGENTS_REASON, ADDON_ENGINE_ALLOWED_DIRS, ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, addonEngineHalfProblem, declaresExtends, engineHalfDirs, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
 import type { FolderLock, StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
 import type { KeepBeforeResult } from './marketPluginUpdates'
 import { compareMarketVersions } from '../shared/marketPluginUpdates'
@@ -122,7 +122,9 @@ export async function detectMarketType(zipBuffer: Buffer, backendType: string): 
 }
 
 /** Check the actual package before creating or replacing any installed directory. */
-export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVersion: string, platform: string, protectedIds: ReadonlySet<string> = new Set()): Promise<void> {
+/** `opts.addonEngine` = 本次启动「拓展的工具和技能」开着(pluginAddonEngineEnabled):拓展包可以带 tangu-plugins/、skills/(agents/ 照拒,
+ *  且清单要写够高的 minAppVersion)。不传 = 和以前逐字相同。 */
+export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVersion: string, platform: string, protectedIds: ReadonlySet<string> = new Set(), opts: { addonEngine?: boolean } = {}): Promise<void> {
   const zip = await JSZip.loadAsync(zipBuffer)
   const names = MARKET_MANIFEST[type] || []
   const plan = planZipFiles(Object.values(zip.files), names)
@@ -141,7 +143,9 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
     // 插件拓展(manifest extends,2026-12-05+)第 1 期不带引擎那一半:解包之前拒 —— 已发布的旧引擎扫包不看 extends,
     // 文件一落进插件目录它就会照跑(Tangu CLI / TUI 的引擎可以比桌面旧)。方案 4.10、检查第 9 条。
     if (type === 'amadeus-plugin' && file.rel === 'manifest.json' && declaresExtends(manifest) && hasEngineHalf(plan.map((f) => f.rel))) {
-      throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+      // 「拓展的工具和技能」开着:只收 tangu-plugins/ 与 skills/,清单要写够高的 minAppVersion(addonEngineHalfProblem)
+      const problem = opts.addonEngine ? addonEngineHalfProblem(manifest, engineHalfDirs(plan.map((f) => f.rel)), true) : ADDON_ENGINE_HALF_REASON
+      if (problem) throw new Error(`install: ${problem}`)
     }
   }
 }
@@ -153,7 +157,9 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
  *  · 目标目录里装着的不是拓展(或清单读不出来)→ 不装,先卸再装。
  * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的,一律放过(和以前一样)。
  */
-export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string): Promise<void> {
+/** 开关开着时,装着的拓展已经带工具 / 技能:不原地更新(见 assertAddonInstallTarget)。 */
+export const ADDON_ENGINE_IN_PLACE_REASON = 'install: an add-on that carries tools or skills cannot be updated in place yet; uninstall it first'
+export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, opts: { addonEngine?: boolean } = {}): Promise<void> {
   const zip = await JSZip.loadAsync(zipBuffer)
   const entry = planZipFiles(Object.values(zip.files), MARKET_MANIFEST['amadeus-plugin'] || []).find((f) => f.rel === 'manifest.json')
   let incoming: unknown
@@ -166,7 +172,14 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string):
     if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return
     throw new Error('install: the installed copy could not be read')
   }
-  if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+  if (!opts.addonEngine) {
+    if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+  } else {
+    // 「拓展的工具和技能」开着:agents/ 照拒;装着的那份已经带 tangu-plugins/ 或 skills/ 也不原地覆盖
+    // (解包不删旧文件,新版删掉的工具 / 技能会留在那里接着被引擎装上),先卸再装
+    if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()) && !ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_AGENTS_REASON}`)
+    if (names.some((n) => ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) throw new Error(ADDON_ENGINE_IN_PLACE_REASON)
+  }
   if (!names.includes('manifest.json')) return
   let current: unknown
   try { current = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')) } catch { throw new Error('install: the installed copy could not be read') }
@@ -190,6 +203,19 @@ export async function engineHalfIn(dir: string, opts: { strict?: boolean } = {})
   }
 }
 
+/**
+ * 拓展包顶层带了哪几个引擎目录(小写;口径同 engineHalfIn)。读不到目录 = 不知道 → null(strict 时照抛)。
+ * 只给「拓展的工具和技能」开着的那条路用(gateInstalledPlugin 的 addonEngine、开发副本装载器、适配的副本核对);engineHalfIn 不变。
+ */
+export async function engineHalfDirsIn(dir: string, opts: { strict?: boolean } = {}): Promise<string[] | null> {
+  try {
+    return [...new Set((await readdir(dir)).map((n) => n.toLowerCase()).filter((n) => ENGINE_HALF_DIRS.includes(n)))]
+  } catch (e) {
+    if (opts.strict) throw e
+    return null
+  }
+}
+
 /** 判断副本能否被替换或清扫时，仅有路径缺失能当作「没有」。解析和校验失败没有 errno。 */
 export function pluginReadFailed(e: unknown): boolean {
   const code = (e as NodeJS.ErrnoException | null)?.code
@@ -205,8 +231,12 @@ export async function gateInstalledPlugin(
   dir: string,
   m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
   appVersion: string | null,
-  opts: { addons: boolean; selfId?: string; strict?: boolean },
+  opts: { addons: boolean; selfId?: string; strict?: boolean; addonEngine?: boolean },
 ): Promise<ReturnType<typeof gateDesktopPlugin>> {
+  // 「拓展的工具和技能」开着(只有桌面装载器传):按顶层引擎目录判,只收 tangu-plugins/ 与 skills/ 且 minAppVersion 够高
+  if (opts.addonEngine && declaresExtends(m)) {
+    return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engine: { dirs: await engineHalfDirsIn(dir, { strict: opts.strict }) } })
+  }
   return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engineHalf: declaresExtends(m) && await engineHalfIn(dir, { strict: opts.strict }) })
 }
 

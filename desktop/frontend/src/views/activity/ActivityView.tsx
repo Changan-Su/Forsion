@@ -27,7 +27,7 @@ import { inboxSnippet } from '../inbox/inboxListSource'
 import { chooseLetter, openActivity, useActivity } from './activity'
 import { discussions, refreshFeed, resetFeed, useFeed } from '../../stores/activitySource'
 import { RecipientPicker, InteractionReader, useInteractions } from './Interactions'
-import { dropReadAll, readChatsNow, planBulk, planReadAll, readAll, undoReadAll, useReadHold, type BulkAction } from './readAll'
+import { dropReadAll, markDiscussionsNow, readChatsNow, planBulk, planReadAll, readAll, undoReadAll, useReadHold, type BulkAction } from './readAll'
 import './activity.css'
 
 registerMessages({
@@ -49,7 +49,7 @@ registerMessages({
   'activity.show': { zh: '显示列表', en: 'Show list' },
   'activity.back': { zh: '返回列表', en: 'Back to list' },
   'activity.readAll': { zh: '全部已读', en: 'Mark all read' },
-  'activity.readAllHint': { zh: '信件与私聊标为已读，待处理请求不变', en: 'Marks mail and chats as read. Requests stay open' },
+  'activity.readAllHint': { zh: '信件、私聊与讨论标为已读，待处理请求不变', en: 'Marks mail, chats and discussions as read. Requests stay open' },
   'activity.readAllDone': { zh: '已全部标为已读', en: 'All marked as read' },
   'activity.undo': { zh: '撤销', en: 'Undo' },
   'activity.selected': { zh: '已选 {n} 条', en: '{n} selected' },
@@ -225,6 +225,9 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     const offAccount = onAccountWillChange(reset)
     return () => { offChannel(); offAccount() }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  // 小洛书重连 / 停用:旧选区里的线程 key 不能落到新数据源上
+  const sourceNow = useFeed(s => s.source)
+  useEffect(() => { setMenu(null); sel.clear(); setMulti(false) }, [sourceNow]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!menu) return
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); setMenu(null) } }
@@ -259,17 +262,23 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     setMenu({ x: e.clientX, y: e.clientY, keys })
   }
   const chats = new Set(sessions.filter(s => { const cfg = configs[s.id] ?? s.agent_config; return !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id)) }).map(s => s.id))
-  const writeInput = { mail: [...inbox.messages, ...inbox.archived], sessions, chats, dm, done, waits: attention }
+  // 讨论回执只在看自己的收件箱、数据源能写、「我」这份读到了时纳入(看别人的收件箱时同 key 的线程不能写到「我」头上)。
+  // 别的身份读坏了(incomplete)不拦「我」:引擎写前还会按当前收件箱再筛一遍。
+  const feedSource = useFeed(s => s.source)
+  const mine = useFeed(s => s.data?.recipients.find(r => r.key === 'human'))
+  const feedWrite = !uid && feedSource?.mark && mine?.events ? { source: feedSource, uid: mine.uid, events: mine.events } : null
+  const writeInput = { mail: [...inbox.messages, ...inbox.archived], sessions, chats, dm, done, waits: attention, feed: feedWrite }
   const readPlan = planReadAll({ ...writeInput, mail: inbox.messages, unreadCount: inbox.unreadCount, sessions: sessions.filter(s => !held.includes(s.id)) })
-  const canReadAll = !uid && (readPlan.letters.length > 0 || readPlan.chats.length > 0 || readPlan.more)
+  const canReadAll = !uid && (readPlan.letters.length > 0 || readPlan.chats.length > 0 || readPlan.more || readPlan.discussions.length > 0)
   const bulk = (keys: string[], action: BulkAction) => {
     const plan = planBulk(keys, action, writeInput)
     const store = useInbox.getState()
     for (const id of plan.letters) action === 'archive' ? store.markArchived(id, true) : store.markRead(id, action === 'read')
     if (plan.chats.length) void readChatsNow(plan.chats).catch(() => {})
+    if (plan.discussions.length) void markDiscussionsNow(plan, action === 'read')
     sel.clear(); setMulti(false); setMenu(null)
   }
-  const usable = (keys: string[], action: BulkAction) => { const p = planBulk(keys, action, writeInput); return p.letters.length + p.chats.length > 0 }
+  const usable = (keys: string[], action: BulkAction) => { const p = planBulk(keys, action, writeInput); return p.letters.length + p.chats.length + p.discussions.length > 0 }
   const rows: { key: string; date: number; priority: number; element: React.ReactNode }[] = []
   const messages = filter === 'archive' ? inbox.archived : inbox.messages
   const face = (author: string) => {
