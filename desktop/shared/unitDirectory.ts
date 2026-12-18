@@ -85,6 +85,7 @@ const BLOCKED = new Set<DirectoryBlocked>(['frozen', 'expired', 'readonly', 'not
 const SOURCE_STATES = new Set<DirectorySourceState>(['ok', 'unavailable', 'absent'])
 export const DIRECTORY_SOURCES: readonly DirectorySourceName[] = ['devices', 'personal', 'orgs', 'public']
 const ENTRY_ROW_ID_RE = /^entry:[0-9a-zA-Z_.:-]{1,64}$/
+const LEGACY_ID_RE = /^[0-9a-zA-Z_-]{1,64}$/
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
 const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
@@ -218,7 +219,8 @@ export function roleFromLabel(l: UnitSharedLabel | null | undefined): DirectoryR
 
 function rowFromLegacyUnit(raw: unknown): DirectoryRow | null {
   const u = obj(raw)
-  if (!u || typeof u.id !== 'string' || !UNIT_ID_RE.test(u.id)) return null
+  // The older roster was used as is; keep its ids (any plain id), only refuse what could not be one
+  if (!u || typeof u.id !== 'string' || !LEGACY_ID_RE.test(u.id)) return null
   const name = text(u.name, 200)
   if (!name) return null
   const device = parseDevice(u) ?? {}

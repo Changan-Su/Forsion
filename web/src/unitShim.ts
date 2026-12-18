@@ -34,6 +34,15 @@ interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServic
 
 const base = (): URL => new URL('.', document.baseURI)
 
+/** The central API base a member page resolves directory paths against: `<accountOrigin>/api` (https origins only). */
+export function centralApiBase(origin: string | null | undefined): string | null {
+  if (!origin) return null
+  try {
+    const url = new URL(origin)
+    return url.protocol === 'https:' && url.origin === origin ? url.origin + '/api' : null
+  } catch { return null }
+}
+
 /** 未配对时的页内配对流:请求 → 双侧展示同一 6 位码 → 轮询 → 拿到令牌。取消/失败返回 null。 */
 async function pairFlow(meta: UnitMeta): Promise<string | null> {
   const root = document.createElement('div')
@@ -435,6 +444,15 @@ export async function installUnitShim(): Promise<boolean> {
       } : {}),
       onAuthChanged: account.subscribe,
     } : {}),
+    // Member page: the account's unit directory through the same-origin read-only service proxy (the service
+    // allow-lists this path). No older interface to fall back to here: when it fails the section is not drawn.
+    ...(member ? {
+      unitsDirectory: async () => {
+        const response = await member.account.request('/units/directory', { signal: AbortSignal.timeout(8000) })
+        return { status: response.status, json: await response.json().catch(() => null) }
+      },
+      unitDirectoryInfo: () => ({ apiBase: centralApiBase(services?.accountOrigin), accountId: 'member:' + member.userId, member: true }),
+    } : {}),
     ...(visitor ? {
       onAuthWillChange: visitor.onAuthWillChange,
       // Public Unit directory of this operator (account panel). Fixed read-only path, like accountQuota.
@@ -442,6 +460,13 @@ export async function installUnitShim(): Promise<boolean> {
         if (!visitor.account.getIdentity()) return { status: 401, json: null }
         const response = await visitor.capability.request('/units/web-entries', { signal: AbortSignal.timeout(8000) })
         return { status: response.status, json: await response.json().catch(() => null) }
+      }, unitsDirectory: async () => {
+        if (!visitor.account.getIdentity()) return { status: 401, json: null }
+        const response = await visitor.capability.request('/units/directory', { signal: AbortSignal.timeout(8000) })
+        return { status: response.status, json: await response.json().catch(() => null) }
+      }, unitDirectoryInfo: () => {
+        const id = visitor.account.getIdentity()
+        return { apiBase: meta.account?.apiBase ? new URL(meta.account.apiBase, location.href).href.replace(/\/+$/, '') : null, accountId: id ? meta.account!.apiBase + '::' + id.userId : null, member: false }
       } } : {}),
     } : {}),
     ...(local && !delegated ? { backendStatus: async () => {

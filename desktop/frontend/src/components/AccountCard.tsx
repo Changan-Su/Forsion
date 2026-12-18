@@ -479,7 +479,7 @@ export const AccountCard: React.FC<{
       // 设置段 = accountMenuRows():Android 原生外壳的设置、互联设备;手机「我」页与其余宿主为空,所以「我」页的顺序不变。
       const sections: SheetMenuSection[] = [
         { items: [it.head, it.login, it.relogin, it.restart, it.quota, it.backpack, it.invite, it.upgrade].filter((x): x is SheetMenuItem => !!x) },
-        ...(entries ? [entries] : []),
+        ...(entries ?? []),
         ...(switcher ? [{ title: switcher.title, items: switcher.items, ...(switcher.failedNote ? { footer: switcher.failedNote } : {}) }] : []),
         { items: it.logout ? [it.logout] : [] },
         { items: accountMenuRows() },
@@ -606,7 +606,7 @@ export const AccountCard: React.FC<{
   const menuContent = menu && <div className={unitsTop ? 'ap-body' : undefined}>
       {/* Unit 段在最上面(方案图 ②):这台电脑 / 我的设备 / 管理 Unit…,分隔线以下才是账号头部和账号项 */}
       {units && <AccountUnitSection onClose={() => setMenu(null)} onToast={onToast} />}
-      {entryRows && <AccountWebEntrySection rows={entryRows} />}
+      {entryRows && <AccountWebEntrySection groups={entryRows} />}
       {/* 头部 = 进「Forsion 云端 → 账号」(资料、会员、安全都在那);没有那几页的宿主只是个标题 */}
       <div
         className={`ap-head${webItems.head ? ' ap-head--link' : ''}`}

@@ -44,7 +44,7 @@ describe('parseUnitDirectory', () => {
     const d = parseUnitDirectory(v1([
       devRow(), orgRow(), pubRow(),
       devRow({ id: 'bad id!' }),
-      orgRow({ id: 'org-dddd-4444', kind: 'island-of-sorts' }),
+      orgRow({ id: 'org-dddd-4444', kind: 'something-else' }),
       orgRow({ id: 'org-eeee-5555', role: 'king' }),
       orgRow({ id: 'org-ffff-6666', blocked: 'melted' }),
       orgRow({ id: 'org-gggg-7777', group: null }),
@@ -98,6 +98,8 @@ describe('parseUnitDirectory', () => {
       pubRow({ id: 'entry:site', status: 'unknown', enter: [{ via: 'entry', url: 'https://site.example.com/web/' }] }),
     ], { home: null }))!
     expect(d.home).toBeNull()
+    // the shape the service sends: the object stays, url is null
+    expect(parseUnitDirectory(v1([], { home: { url: null } }))!.home).toBeNull()
     expect(d.rows[0]).toMatchObject({ id: 'entry:site', kind: 'public-island', status: 'unknown', enter: [{ via: 'entry' }] })
   })
 

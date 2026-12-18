@@ -712,6 +712,9 @@ declare global {
        *  Desktop: Extend channel units:directory (absent on an older Extend). Web: installed by the web shim.
        *  Parsed by shared/unitDirectory.ts; never trusted as is. */
       unitsDirectory?(): Promise<{ status: number; json: unknown }>
+      /** Web only (web shim): what the directory needs about this page — the base `workspace` paths resolve against
+       *  (null = not resolvable), the account the cache is kept for, and whether this is an organization member page. */
+      unitDirectoryInfo?(): { apiBase: string | null; accountId: string | null; member: boolean }
       /** 系统浏览器开中转引导页:main 代拼 `#token=` 登录态递交(forsion_token 不下发渲染层)。 */
       unitsOpenInBrowser?(unitId: string): Promise<void>
       unitsUpdate?(id: string, patch: { name?: string; icon?: string }): Promise<{ status: number; json: any }>

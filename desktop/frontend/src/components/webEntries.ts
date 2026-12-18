@@ -1,134 +1,186 @@
 /**
- * The operator's public Unit directory, as the account panel on a public web entry shows it:
- * other web entries of the same operator (another Unit, another domain) a signed-in visitor can switch to.
+ * The account's unit directory as the web account panel shows it (public entries and member pages alike):
+ * "My Forsion" (the directory's home), then each organization's Units, then the public Units.
+ * Own devices are not listed on the web: there is no device bridge to enter them with.
  *
- * The list comes from the operator's account service (window.tangu.unitWebEntries, installed by the web
- * shim on public entries only). Switching is a plain top-level navigation: the receiving entry signs the
- * visitor in on its own (its loginVia / handoff), nothing is handed over from here.
+ * The list comes from window.tangu.unitsDirectory (shared/unitDirectory.ts), falling back to the older public entry
+ * roster (window.tangu.unitWebEntries) on a service that does not know the directory yet. Both are installed by the
+ * web shim. Switching is a plain top-level navigation: the receiving page signs the visitor in on its own, nothing is
+ * handed over from here.
  *
- * Read failure is not an empty list: a failed refresh keeps the last list it had (memory, then this
- * origin's localStorage); with nothing ever read, the section is not drawn.
+ * Read failure is not an empty list: a failed refresh keeps the last directory it had (memory, then this origin's
+ * localStorage, keyed by account); a source the service could not read keeps its last rows, marked stale.
+ * With nothing ever read, the section is not drawn.
  */
 import { create } from 'zustand'
-import { insideEntry, validEntryUrl } from '../../../shared/entryUrl'
+import { insideEntry } from '../../../shared/entryUrl'
+import {
+  clearDirectoryCaches, mergeDirectory, pickLabel, readDirectoryCache, readUnitDirectory, writeDirectoryCache,
+  type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
+} from '../../../shared/unitDirectory'
 
 export type WebEntryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
 
-/** One entry as the account service sends it (unit-hub GET /units/web-entries). */
-export interface WebEntry {
-  id: string
-  url: string
-  name: { zh: string; en: string }
-  place: { zh: string; en: string } | null
-  /** null = not linked to a Unit, no status shown. */
-  status: WebEntryStatus | null
-}
-
 export interface WebEntryRow {
   id: string
-  url: string
+  /** home = "My Forsion" (name filled in by the panel); org = an organization's Unit; public = a public Unit. */
+  kind: 'home' | 'org' | 'public'
+  /** Where a click goes; null = this row has no way in on the web (drawn grey, with `blocked` as the reason). */
+  url: string | null
   name: string
+  /** Grey text: the place (public) or the role (organization). */
   place: string | null
+  /** null = no status shown (home; status unknown). */
   status: WebEntryStatus | null
-  /** This page is inside this entry. */
+  /** Organization rows: their group (organization) id and title. */
+  group: { id: string; title: string } | null
+  blocked: DirectoryBlocked | null
+  /** This page is inside this row. */
   current: boolean
 }
 
-const STATUSES = new Set<WebEntryStatus>(['online', 'asleep', 'offline', 'unknown'])
-const text = (v: unknown, max = 60): string | null => (typeof v === 'string' && v.trim() && v.trim().length <= max ? v.trim() : null)
-const pair = (v: unknown): { zh: string; en: string } | null => {
-  if (!v || typeof v !== 'object') return null
-  const o = v as { zh?: unknown; en?: unknown }
-  const zh = text(o.zh), en = text(o.en)
-  return zh && en ? { zh, en } : zh || en ? { zh: (zh || en)!, en: (en || zh)! } : null
+/** What the panel needs to know about this page. */
+export interface WebEntryPlace {
+  /** This page's address. */
+  here: string
+  /** Base that directory `workspace` paths are resolved against; null = those rows are not clickable. */
+  apiBase: string | null
+  /** This is an organization member page (current = the Unit in this page's path), not a public entry. */
+  member: boolean
 }
 
-/** The reply's entries, or null when the reply is not a directory at all (wrong shape = unknown, not empty).
- *  Rows that do not hold up (bad URL, no name, duplicate URL) are dropped one by one; a list where none holds up
- *  is unreadable too (only a list sent empty clears the directory). */
-export function parseWebEntries(json: unknown): WebEntry[] | null {
-  const list = (json as { entries?: unknown } | null)?.entries
-  if (!Array.isArray(list)) return null
-  const seen = new Set<string>()
-  const out: WebEntry[] = []
-  for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue
-    const r = raw as Record<string, unknown>
-    const id = text(r.id, 64)
-    const name = pair(r.name)
-    if (!id || !name || !validEntryUrl(r.url) || seen.has(r.url)) continue
-    seen.add(r.url)
-    const status = r.status === null || r.status === undefined ? null : STATUSES.has(r.status as WebEntryStatus) ? r.status as WebEntryStatus : 'unknown'
-    out.push({ id, url: r.url, name, place: pair(r.place), status })
+const MEMBER_UNIT_RE = /\/units\/([0-9a-zA-Z-]{8,64})\//
+
+/** The absolute address of a directory row on the web; null = no way in here (`device` / `space` / `frame` are not for the web). */
+export function webRowUrl(r: DirectoryRow, apiBase: string | null): string | null {
+  for (const e of r.enter) {
+    if (e.via === 'entry') return e.url
+    if (e.via === 'workspace' && apiBase) {
+      try { return new URL(apiBase.replace(/\/+$/, '') + e.path).href } catch { /* next */ }
+    }
   }
-  return list.length && !out.length ? null : out
+  return null
 }
 
-/** Rows for the panel. `here` = this page's address. At most one row is current: when listed entries nest
- *  (/web/ and /web/beta/ on one origin), the page belongs to the deepest one it is inside. */
-export function webEntryRows(entries: readonly WebEntry[], here: string, lang: 'zh' | 'en'): WebEntryRow[] {
-  const current = entries.filter((e) => insideEntry(here, e.url)).sort((a, b) => b.url.length - a.url.length)[0]
-  return entries.map((e) => ({
-    id: e.id, url: e.url, name: e.name[lang], place: e.place ? e.place[lang] : null, status: e.status,
-    current: e === current,
-  }))
+/** Rows for the panel, in group order: home, organizations (by first appearance), public. */
+export function webEntryRows(dir: UnitDirectory, place: WebEntryPlace, lang: 'zh' | 'en'): WebEntryRow[] {
+  const orgs: WebEntryRow[] = []
+  const pub: WebEntryRow[] = []
+  for (const r of dir.rows) {
+    if (r.kind !== 'org-island' && r.kind !== 'public-island') continue
+    const url = webRowUrl(r, place.apiBase)
+    const status = r.status === 'unknown' ? null : r.status
+    if (r.kind === 'org-island') {
+      orgs.push({ id: r.id, kind: 'org', url, name: r.name, place: pickLabel(r.roleLabel, lang) || null, status,
+        group: r.group ? { id: r.group.id, title: pickLabel(r.group.title, lang) } : null, blocked: r.blocked ?? null, current: false })
+    } else {
+      pub.push({ id: r.id, kind: 'public', url, name: r.names ? pickLabel(r.names, lang) || r.name : r.name,
+        place: pickLabel(r.place, lang) || null, status, group: null, blocked: r.blocked ?? null, current: false })
+    }
+  }
+  // organizations grouped together, groups in order of first appearance
+  const order: string[] = []
+  for (const r of orgs) { const g = r.group?.id ?? ''; if (!order.includes(g)) order.push(g) }
+  orgs.sort((a, b) => order.indexOf(a.group?.id ?? '') - order.indexOf(b.group?.id ?? ''))
+  const rows: WebEntryRow[] = [
+    ...(dir.home ? [{ id: 'home', kind: 'home' as const, url: dir.home.url, name: '', place: null, status: null, group: null, blocked: null, current: false }] : []),
+    ...orgs, ...pub,
+  ]
+  // At most one row is current
+  let current: WebEntryRow | undefined
+  if (place.member) {
+    const id = MEMBER_UNIT_RE.exec(safePath(place.here))?.[1]
+    current = id ? rows.find((r) => r.id === id) : undefined
+  } else {
+    // nested entries on one origin (/web/ and /web/beta/): the page belongs to the deepest one it is inside
+    current = rows.filter((r) => r.url && r.kind !== 'home' && insideEntry(place.here, r.url)).sort((a, b) => b.url!.length - a.url!.length)[0]
+      ?? rows.find((r) => r.kind === 'home' && insideEntry(place.here, r.url!))
+  }
+  if (current) current.current = true
+  return rows
 }
 
-/** Draw the section only when there is somewhere else to go and this page is one of the listed entries:
- *  other projections of the same Unit (admin, someone's device page) and unlisted entries never show it. */
+function safePath(href: string): string {
+  try { return new URL(href).pathname } catch { return '' }
+}
+
+/** Draw the section when the list has a row besides this page; "My Forsion" alone is not worth a section. */
 export function webEntriesShown(rows: readonly WebEntryRow[]): boolean {
-  return rows.length >= 2 && rows.some((r) => r.current)
+  return rows.some((r) => r.kind !== 'home') && rows.some((r) => !r.current)
 }
 
-/** Navigating there is refused for an entry known to be down; unknown and unlinked entries stay clickable. */
-export function webEntryBlocked(row: Pick<WebEntryRow, 'status'>): 'asleep' | 'offline' | null {
-  return row.status === 'asleep' || row.status === 'offline' ? row.status : null
+/** Navigating there is refused for a row known to be unreachable, or one with no way in on the web.
+ *  Asleep rows are entered: the page waits for the Unit to wake up. */
+export function webEntryBlocked(row: Pick<WebEntryRow, 'status' | 'url'>): 'offline' | 'unavailable' | null {
+  if (!row.url) return 'unavailable'
+  return row.status === 'offline' ? 'offline' : null
 }
 
-const CACHE_KEY = 'forsion.unitWebEntries'
-function readCache(): WebEntry[] | null {
-  try { const raw = localStorage.getItem(CACHE_KEY); return raw ? parseWebEntries(JSON.parse(raw)) : null } catch { return null }
+type Info = { apiBase: string | null; accountId: string | null; member: boolean }
+/** This page's directory context, from the web shim (null outside a web page with a directory). */
+export function webDirectoryInfo(): Info | null {
+  try { return window.tangu?.unitDirectoryInfo?.() ?? null } catch { return null }
 }
-function writeCache(entries: WebEntry[]): void {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ entries })) } catch { /* storage full or denied: memory only */ }
-}
+
+const store = (): Storage | null => { try { return window.localStorage } catch { return null } }
 
 export function webEntriesAvailable(): boolean {
-  return typeof window !== 'undefined' && typeof window.tangu?.unitWebEntries === 'function'
+  return typeof window !== 'undefined' && (typeof window.tangu?.unitsDirectory === 'function' || typeof window.tangu?.unitWebEntries === 'function')
 }
 
 interface WebEntriesState {
   /** null = never read (nothing cached either). */
-  entries: WebEntry[] | null
+  directory: CachedDirectory | null
+  /** The account the directory belongs to. */
+  accountId: string | null
   /** The list (and its statuses) came from the service during this page, not only from the cache. */
   fresh: boolean
   refresh(): Promise<void>
 }
 
 let inflight: Promise<void> | null = null
-export const useWebEntries = create<WebEntriesState>((set) => ({
-  entries: null,
+export const useWebEntries = create<WebEntriesState>((set, get) => ({
+  directory: null,
+  accountId: null,
   fresh: false,
   refresh: () => {
-    const read = window.tangu?.unitWebEntries
-    if (!read) return Promise.resolve()
+    const t = window.tangu
+    if (!t?.unitsDirectory && !t?.unitWebEntries) return Promise.resolve()
     if (inflight) return inflight
     inflight = (async () => {
       try {
-        const r = await read()
-        const entries = r && r.status === 200 ? parseWebEntries(r.json) : null
-        // 404 / 5xx / wrong shape: keep what we had (read failure ≠ empty)
-        if (entries) { set({ entries, fresh: true }); writeCache(entries) }
-      } catch { /* network: keep what we had */ }
-      finally { inflight = null }
+        const accountId = webDirectoryInfo()?.accountId ?? null
+        const res = await readUnitDirectory({
+          directory: t.unitsDirectory ? () => t.unitsDirectory!() : undefined,
+          legacyWebEntries: t.unitWebEntries ? () => t.unitWebEntries!() : undefined,
+        })
+        if (res.kind === 'ok') {
+          const prev = get().accountId === accountId ? get().directory : null
+          const directory = mergeDirectory(prev, res.directory)
+          set({ directory, accountId, fresh: true })
+          writeDirectoryCache(store(), accountId, directory)
+        } else if (res.kind === 'signedOut') {
+          clearDirectoryCaches(store())
+          set({ directory: null, accountId: null, fresh: false })
+        }
+        // unknown (5xx / network / timeout) / none: keep what we had (read failure ≠ empty)
+      } finally { inflight = null }
     })()
     return inflight
   },
 }))
 
-/** Paint the cached list before the first refresh lands. */
+/** Paint this account's cached directory before the first refresh lands. */
 export function primeWebEntries(): void {
-  if (useWebEntries.getState().entries) return
-  const cached = readCache()
-  if (cached) useWebEntries.setState({ entries: cached })
+  const accountId = webDirectoryInfo()?.accountId ?? null
+  const s = useWebEntries.getState()
+  if (s.directory && s.accountId === accountId) return
+  const cached = readDirectoryCache(store(), accountId)
+  useWebEntries.setState({ directory: cached, accountId, fresh: false })
+}
+
+/** Sign-out / account switch on the page: forget every account's directory. */
+export function clearWebEntries(): void {
+  clearDirectoryCaches(store())
+  useWebEntries.setState({ directory: null, accountId: null, fresh: false })
 }

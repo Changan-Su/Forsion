@@ -17,6 +17,9 @@
  *   K web 主入口(没有设备桥)不出现 Unit 段
  *   S 别人共享给当前账号的 Unit(&shared):按组分、组标题与灰字按语言(缺了回落)、休眠中字样、点不动的行不是按钮、
  *     右键只有「切换到这台」、没有悬停新窗口、点能进的行 → 共享目标 + 胶囊「名字 · 组标题」+ 面板选中;没有绑定桥 → 失败态
+ *   D 账号的 Unit 目录(&directory[=stale|404|gone],目录桥是台架桩):「公共岛」组在组织之后、冻结行灰字「已冻结」、
+ *     自己开的公共 Unit 只一行且走设备通路、公共来源没读到 → 留上次的行 + 「可能不是最新」、老服务端 404 / 老 Extend 没桥 → 退回 unitsList(没有公共组)
+ *   WD 网页上的 Unit 目录(&web&webdir[=member|stale]):我的 Forsion → 组织 → 公共岛、不列自己的设备、冻结行画灰、成员页当前行、stale 标记
  *   L 不出视口、不压头像:1200×720 / 1200×520 × 缩放 1 / 1.1,Unit 多了只滚 Unit 段;名册刷新变高后重新夹位置
  *   U 本机多 Unit(&local[=self|unreadable|failed]、&noext):「这台电脑」组的文件夹 Unit 行(灰字路径 / 找不到 / 对不上、↗ 常驻、长路径省略)、
  *     右键五项与自己那一行、添加 Unit 对话框(名字 / 图标 / 位置 / 更改… / 创建并打开、打开已有的 duplicate_id)、移除确认、名册读不出、
@@ -996,13 +999,13 @@ async function main() {
     {
       const p = await webPage('&entries')
       const v = await entryView(p)
-      check('W 名册两行、本页在里面 → 面板最上面一段「公共 Unit」,宽面板;没有「这台电脑 / 管理 Unit…」',
-        v.sec && v.wide && v.first === 'account-web-entries' && v.title === '公共 Unit' && !v.units && !v.text.includes('管理 Unit') && !v.text.includes('这台电脑'), JSON.stringify(v))
+      check('W 名册两行、本页在里面 → 面板最上面一段「公共岛」,宽面板;没有「这台电脑 / 管理 Unit…」',
+        v.sec && v.wide && v.first === 'account-web-entries' && v.title === '公共岛' && !v.units && !v.text.includes('管理 Unit') && !v.text.includes('这台电脑'), JSON.stringify(v))
       check('W 当前那行(深链接也算在入口里)打勾、不写灰字;另一行写「在线 · 地点」',
         v.rows.length === 2 && v.rows[0].current && v.rows[0].check && v.rows[0].text === '默认' && !v.rows[1].current && v.rows[1].text.includes('在线 · 远方'), JSON.stringify(v.rows))
       shots.push(await shot(p, 'W-entries'))
       // 悬停另一行 → ↗ 在新标签页打开(带切换标记)
-      await p.hover('[data-web-entry="other"]')
+      await p.hover('[data-web-entry="entry:other"]')
       await p.waitForTimeout(250)
       const nw = await p.evaluate(() => { const b = document.querySelector('.ap-unit-wrap:hover .ap-unit-newwin'); return b ? { op: getComputedStyle(b).opacity, title: b.getAttribute('title') } : null })
       check('W 悬停另一行 → 行尾出现「在新标签页打开」', !!nw && nw.op === '1' && nw.title === '在新标签页打开', JSON.stringify(nw))
@@ -1012,24 +1015,29 @@ async function main() {
       check('W 点 ↗ → 新标签页开另一个入口(带 unit-switch=1),本页不动', /^https:\/\/other\.example\.com\/web\/\?unit-switch=1$/.test(popUrl) && p.url().includes('harness.html'), popUrl)
       if (popup) await popup.close()
       // 点当前那行:不跳
-      await p.click('[data-web-entry="home"]')
+      await p.click('[data-web-entry="entry:home"]')
       await p.waitForTimeout(300)
       check('W 点当前那行不跳', p.url().includes('harness.html'))
       // 点另一行:本标签页整页过去,带切换标记
-      await Promise.all([p.waitForURL('https://other.example.com/**', { timeout: 5000 }).catch(() => {}), p.click('[data-web-entry="other"]')])
+      await Promise.all([p.waitForURL('https://other.example.com/**', { timeout: 5000 }).catch(() => {}), p.click('[data-web-entry="entry:other"]')])
       check('W 点另一行 → 本标签页整页去那个入口,地址带 unit-switch=1', p.url() === 'https://other.example.com/web/?unit-switch=1', p.url())
       await p.close()
     }
     {
       const p = await webPage('&entries=asleep')
-      await p.click('[data-web-entry="other"]')
-      await p.waitForTimeout(300)
       const v = await entryView(p)
-      check('W 休眠中的那行:灰、写「休眠中」;点了不跳,就地说一句', p.url().includes('harness.html') && v.rows[1].text.includes('休眠中') && v.note === '另一个入口在休眠，稍后再试', JSON.stringify({ url: p.url(), note: v.note, rows: v.rows }))
       shots.push(await shot(p, 'W-entries-asleep'))
+      await Promise.all([p.waitForURL('https://other.example.com/**', { timeout: 5000 }).catch(() => {}), p.click('[data-web-entry="entry:other"]')])
+      check('W 休眠中的那行写「休眠中」,照样能点:本标签页过去等它醒来(Q8)', v.rows[1].text.includes('休眠中') && p.url() === 'https://other.example.com/web/?unit-switch=1', JSON.stringify({ url: p.url(), rows: v.rows }))
       await p.close()
     }
-    for (const [q, why] of [['&entries=unlisted', '本页不在名册里(后台 / 别的投射页)'], ['&entries=one', '名册只有一个入口'], ['&entries=fail', '名册读不到、也没有缓存'], ['', '没有名册接口']]) {
+    {
+      const p = await webPage('&entries=unlisted')
+      const v = await entryView(p)
+      check('W 本页不在名册里,但列表里有本页以外的行 → 照画(只要有本页以外的一行)', v.sec && v.rows.length === 2 && !v.rows.some((r) => r.current), JSON.stringify(v.rows))
+      await p.close()
+    }
+    for (const [q, why] of [['&entries=one', '名册只有一个入口'], ['&entries=fail', '名册读不到、也没有缓存'], ['', '没有名册接口']]) {
       const p = await webPage(q)
       const v = await entryView(p)
       check(`W ${why} → 不画这一段`, !v.sec && !v.wide, JSON.stringify(v))
@@ -1042,6 +1050,7 @@ async function main() {
       await openPanel(p)
       await p.waitForTimeout(300)
       await p.evaluate(() => { window.tangu.unitWebEntries = async () => ({ status: 500, json: null }) })
+      await p.waitForTimeout(100)
       await p.keyboard.press('Escape')
       await p.waitForTimeout(400)
       await openPanel(p)
@@ -1055,6 +1064,96 @@ async function main() {
       const v = await entryView(p)
       if (lang === 'en') check('W 英文:Public Units / Online · Far', v.title === 'Public Units' && v.rows[1]?.text.includes('Online · Far'), JSON.stringify({ title: v.title, rows: v.rows }))
       shots.push(await shot(p, name))
+      await p.close()
+    }
+    // ── WD 网页上的 Unit 目录(&web&webdir,目录桥是台架桩) ──
+    const groupsView = (p) => p.evaluate((sel) => Array.from(document.querySelectorAll(`${sel} .ap-sec, ${sel} [data-web-entry]`)).map((n) => n.classList.contains('ap-sec')
+      ? { sec: n.textContent.trim() }
+      : { id: n.getAttribute('data-web-entry'), tag: n.tagName, current: n.getAttribute('aria-current') === 'true', name: n.querySelector('.ap-unit-name')?.textContent ?? '', state: n.querySelector('.ap-unit-state')?.textContent ?? '' }), ENTRIES)
+    {
+      const p = await webPage('&webdir')
+      const v = await groupsView(p)
+      const ids = v.filter((x) => x.id).map((x) => x.id)
+      check('WD1 顺序:我的 Forsion(个人环境)→ 示例组织 → 公共岛;不列自己的设备',
+        JSON.stringify(ids) === JSON.stringify(['home', 'd-org-00001', 'd-frz-00002', 'd-app-00005', 'd-pub-00003']) && v[0].name === '我的 Forsion' && v[0].state === '个人环境'
+        && v.filter((x) => x.sec).map((x) => x.sec).join('|') === '示例组织|公共岛', JSON.stringify(v))
+      const frz = v.find((x) => x.id === 'd-frz-00002')
+      check('WD2 冻结的组织行(只有本机插件能进):网页上画灰、写「成员 · 已冻结」', frz?.tag === 'DIV' && frz.state === '成员 · 已冻结', JSON.stringify(frz))
+      check('WD3 本页所在的公共入口打勾;休眠的公共行是按钮', v.find((x) => x.id === 'd-app-00005')?.current && v.find((x) => x.id === 'd-pub-00003')?.tag === 'BUTTON', JSON.stringify(v))
+      shots.push(await shot(p, 'WD-directory'))
+      await Promise.all([p.waitForURL('https://api.example.com/**', { timeout: 5000 }).catch(() => {}), p.context().route('https://api.example.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>gateway</p>' })), p.click('[data-web-entry="d-org-00001"]')])
+      check('WD4 点组织行 → 本标签页去 云端基址 + 成员网页路径,只多 unit-switch=1', p.url() === 'https://api.example.com/api/units/d-org-00001/open?member=1&unit-switch=1', p.url())
+      await p.close()
+    }
+    {
+      const p = await webPage('&webdir=member')
+      const v = await groupsView(p)
+      check('WD5 成员页:当前 = 路径里的那台', v.find((x) => x.id === 'd-org-00001')?.current === true && !v.find((x) => x.id === 'd-app-00005')?.current, JSON.stringify(v))
+      await p.close()
+    }
+    {
+      const p = await webPage('&webdir=stale')
+      await p.keyboard.press('Escape'); await p.waitForTimeout(300)
+      await openPanel(p); await p.waitForTimeout(400)
+      const v = await groupsView(p)
+      check('WD6 公共来源这次没读到 → 留上次的公共行,组标题写「公共岛 · 可能不是最新」', v.some((x) => x.sec === '公共岛 · 可能不是最新') && v.some((x) => x.id === 'd-pub-00003'), JSON.stringify(v))
+      shots.push(await shot(p, 'WD-directory-stale'))
+      await p.close()
+    }
+
+    // ── D 桌面:账号的 Unit 目录(&directory,目录桥是台架桩) ──
+    const dirView = (p) => p.evaluate((sel) => Array.from(document.querySelectorAll(`${sel} .ap-sec, ${sel} .ap-item`)).map((n) => n.classList.contains('ap-sec')
+      ? { sec: n.textContent.trim() }
+      : { id: n.getAttribute('data-unit-id'), pub: n.hasAttribute('data-unit-public'), tag: n.tagName, name: (n.querySelector('.ap-unit-name') ?? n).textContent.trim(), state: n.querySelector('.ap-unit-state')?.textContent.trim() ?? '' }), UNITS)
+    const dirPage = async (q) => {
+      const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1200, height: 720 } })
+      p.on('pageerror', (e) => console.log('[pageerror]', e.message))
+      await p.addInitScript(() => localStorage.clear())
+      await boot(p, q)
+      await openPanel(p)
+      await p.waitForTimeout(400)
+      return p
+    }
+    {
+      const p = await dirPage('&directory')
+      const v = await dirView(p)
+      const secs = v.filter((x) => x.sec).map((x) => x.sec)
+      check('D1 组顺序:这台电脑 → 我的设备 → 示例组织 → 公共岛', secs.join('|') === '这台电脑|我的设备|示例组织|公共岛', JSON.stringify(secs))
+      const pub = v.filter((x) => x.pub)
+      check('D2 公共岛三行:地点 + 休眠中、自己开的那台只一行、名册入口不写状态', JSON.stringify(pub.map((x) => x.id)) === JSON.stringify(['d-pub-00003', 'd-own-00004', 'entry:site'])
+        && pub[0].state === '上海 · 休眠中' && pub[0].tag === 'BUTTON' && pub[2].state === '' && v.filter((x) => x.id === 'd-own-00004').length === 1, JSON.stringify(pub))
+      const frz = v.find((x) => x.id === 'd-frz-00002')
+      check('D3 冻结的组织行:灰字「成员 · 已冻结」,状态未知不写状态;插件没装 → 点不动', frz?.state === '成员 · 已冻结' && frz.tag === 'DIV', JSON.stringify(frz))
+      shots.push(await shot(p, 'D-directory'))
+      // 点公共入口 → 系统浏览器(openExternal 桩记账)
+      await p.click(`${UNITS} [data-unit-id="d-pub-00003"]`)
+      await p.waitForTimeout(300)
+      const opened = await p.evaluate(() => window.__unitOpened.slice())
+      check('D4 点公共入口 → 系统浏览器打开入口地址', opened.includes('https://pub.example.com/web/'), JSON.stringify(opened))
+      await openPanel(p); await p.waitForTimeout(300)
+      await p.click(`${UNITS} [data-unit-id="d-own-00004"]`)
+      await p.waitForTimeout(500)
+      const own = await p.evaluate(() => ({ active: window.__unitRemote.getState().active, key: window.__unitRemote.getState().target?.key ?? null, opened: window.__unitOpened.slice() }))
+      check('D5 自己开的公共 Unit → 走设备通路(整窗切过去),不开浏览器', own.active && /^d-own-00004:/.test(own.key || '') && !own.opened.includes('https://own.example.com/web/'), JSON.stringify(own))
+      await p.close()
+    }
+    {
+      const p = await dirPage('&directory=stale')
+      await p.keyboard.press('Escape'); await p.waitForTimeout(300)
+      await p.evaluate(() => window.__unitRoster?.getState?.().refresh?.())
+      await openPanel(p); await p.waitForTimeout(500)
+      const v = await dirView(p)
+      check('D6 公共来源没读到 → 留上次的行,组标题「公共岛 · 可能不是最新」', v.some((x) => x.sec === '公共岛 · 可能不是最新') && v.some((x) => x.id === 'd-pub-00003'), JSON.stringify(v.filter((x) => x.sec || x.pub)))
+      shots.push(await shot(p, 'D-directory-stale'))
+      await p.close()
+    }
+    for (const [q, why] of [['&directory=404', '老服务端回 404'], ['&directory=gone', '老 Extend 没有目录桥'], ['&shared&directory=404', '老服务端 + 共享组']]) {
+      const p = await dirPage(q)
+      const v = await dirView(p)
+      const secs = v.filter((x) => x.sec).map((x) => x.sec)
+      const calls = await p.evaluate(() => window.__dirCalls)
+      check(`D7 ${why} → 退回 unitsList:有「我的设备」、没有公共岛`, secs.includes('我的设备') && !secs.includes('公共岛') && (q.includes('gone') ? calls === 0 : calls >= 1)
+        && (!q.includes('shared') || secs.includes('星河工作室')), JSON.stringify({ secs, calls }))
       await p.close()
     }
   } finally {
