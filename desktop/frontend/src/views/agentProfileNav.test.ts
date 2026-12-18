@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backToChats, openAgentCreation, openAgentProfile, openAgentProfileFromPanel, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile } from './agentProfileNav'
+import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile } from './agentProfileNav'
 
 const nav = vi.hoisted(() => ({
   space: vi.fn(), beside: vi.fn(() => false), openView: vi.fn(), activateLeaf: vi.fn(), blank: vi.fn(),
@@ -121,11 +121,4 @@ describe('Agents navigation', () => {
     await vi.waitFor(() => expect(nav.openView).toHaveBeenCalledTimes(3))
   })
 
-  it('asks the main window to open the full page from a satellite panel', () => {
-    const requestMainAction = vi.fn()
-    vi.stubGlobal('tangu', { requestMainAction })
-    openAgentProfileFromPanel('writer')
-    expect(requestMainAction).toHaveBeenCalledWith('open-agent', 'writer')
-    expect(nav.openView).not.toHaveBeenCalled()
-  })
 })

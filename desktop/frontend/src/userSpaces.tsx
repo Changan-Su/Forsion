@@ -40,6 +40,7 @@ import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
 import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
+import { FLOAT_ONLY_VIEWS } from './views/floatOnlyViews'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
 // 更要留着 —— 否则关掉期间被别人占了 id,重新启用时两份 Space 撞车。
@@ -368,7 +369,7 @@ async function loadUserSpacesOnce(): Promise<void> {
     if (plugin && disabled.has(plugin)) continue
     if (plugin === 'forsion-extend' && slug === 'guide') continue
     if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
-    const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t), appVersion, reservedIds: BUILTIN_IDS })
+    const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t) && !FLOAT_ONLY_VIEWS.has(t), appVersion, reservedIds: BUILTIN_IDS })
     if (!r.ok) {
       console.warn(`[spaces] 跳过 ${slug}: ${r.error}`)
       if (plugin && running.has(plugin)) {

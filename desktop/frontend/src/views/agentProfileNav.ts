@@ -3,6 +3,9 @@ import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import type { HumanJump } from '../services/humanCollaboration'
 import { openNewChatTab } from '../sessionNav'
 import { hostWorkspaceOpen } from '../workspaceOpenHost'
+import { AGENT_PEEK_VIEW } from './floatOnlyViews'
+
+export { AGENT_PEEK_VIEW }
 
 /** 单例默认就地导航,会顶掉前台的非固定标签(包括多开时的聊天)。只在第一次开时显式新建,
  *  之后复用 primary 并合并跳转参数。悬停预览 / 拖放另有「开在旁边」规则。 */
@@ -80,19 +83,12 @@ export function openAgentProfile(slug: string, section?: 'evolution' | 'memory' 
 /** 资料卡「资料」:开一扇 Floating Panel 看这个 Agent 的紧凑资料,主窗的 Space 和当前标签不动(桌面 = 独立窗口,
  *  网页 = 页内浮层)。按类型字符串开,不 import AgentProfileView(理由同上)。key 固定:点另一个 Agent 时同一扇面板换内容。
  *  form 'main' 必须显式给:workspaceOpen 缺省是 mini。手机没有 Floating Panel、委托管理员只有独立的 Agents Space,照旧跳整页。 */
-export const AGENT_PEEK_VIEW = 'agent-peek'
 export function peekAgentProfile(slug: string, name?: string): void {
   if ((window.tangu as { mobile?: boolean } | undefined)?.mobile || isDelegatedAdmin()) { openAgentProfile(slug); return }
   void hostWorkspaceOpen({ type: AGENT_PEEK_VIEW, params: { agentSlug: slug } }, {
     layer: { float: 'desktop' }, form: 'main', key: 'current', title: name || slug,
     size: { width: 520, height: 700, minWidth: 420, minHeight: 480 },
   }).then((r) => { if (!r.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
-}
-
-/** 面板里的「打开完整资料页」:面板在卫星窗里时,openAgentProfile 只会改它自己的 workspace,得请主窗代办。 */
-export function openAgentProfileFromPanel(slug: string): void {
-  if (window.tangu?.requestMainAction) window.tangu.requestMainAction('open-agent', slug)
-  else openAgentProfile(slug)
 }
 
 /** 「我」资料页(human/ 文件夹):和 Agent 详情同一个视图,参数 me 切过去。human = 一次性跳转令牌(对话里共识那份的更新卡点「查看 / 修改」)。 */

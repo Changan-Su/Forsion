@@ -211,10 +211,8 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 /* 侧栏「查看详情」时标题行右侧的「回到当前会话」 */
 .agent-profile-panel-title:has(> button) { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .agent-profile-panel > .agent-profile { flex: 1; height: auto; }
-/* 资料卡「资料」开的 Floating Panel:顶上一行 头像 + 名字 + 回完整页 */
-.agent-peek-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px 4px; flex-shrink: 0; }
-.agent-peek-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.agent-peek-head .profile-text-action { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+/* 资料卡「资料」开的 Floating Panel:紧凑头部右上角的 ↗ 换成带字的「在 Agents 中打开」 */
+.agent-peek-full { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; align-self: flex-start; white-space: nowrap; }
 .agent-peek > .agent-profile-muted { padding: 12px 16px; }
 .agent-profile.compact { padding: 0 16px; }
 .compact .agent-character-hero { gap: 12px; padding: 16px 0; align-items: center; }

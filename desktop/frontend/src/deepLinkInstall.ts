@@ -15,6 +15,7 @@ import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
 import { registerMessages, translate } from './i18n'
 import { resolveSpaceLanding } from './spaceLanding'
+import { FLOAT_ONLY_VIEWS } from './views/floatOnlyViews'
 
 registerMessages({
   'deeplink.unrecognized': { zh: '无法识别的 Forsion 链接', en: 'Unrecognized Forsion link' },
@@ -118,7 +119,7 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
     }
     case 'view': {
       const type = intent.view!
-      if (VIEW_DENY.has(type)) return false
+      if (VIEW_DENY.has(type) || FLOAT_ONLY_VIEWS.has(type)) return false
       const def = getView(type)
       if (!def || def.kind === 'aux') return false
       if (!entityParamsSafe(def, intent.params)) return false

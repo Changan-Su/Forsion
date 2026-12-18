@@ -9,12 +9,13 @@ import { useShallow } from 'zustand/react/shallow'
 import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
 import type { ViewProps } from '@lcl/engine/types'
-import { defaultModelOf, useApp } from '../stores/appStore'
+import { currentAuthGeneration, defaultModelOf, useApp } from '../stores/appStore'
 import { useI18n } from '../i18n'
-import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, uploadAgentAvatar } from '../services/backendService'
+import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, readAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
-import { openAgentCreation, openAgentProfile, openAgentProfileFromPanel, openHumanProfile, openSuperCenter } from './agentProfileNav'
+import { openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter } from './agentProfileNav'
+import { PanelNavProvider, useNavOut } from './panelNav'
 import { openSolo } from '../sessionNav'
 import { nextOccurrence } from '../components/agentScheduleLib'
 import { HumanProfile, useMeIdentity } from './HumanProfile'
@@ -127,38 +128,42 @@ export function TanguDetailsView({ extendView }: Pick<ViewProps, 'extendView'>) 
   </div>
 }
 
-/** 资料卡「资料」开的 Floating Panel(agentProfileNav.peekAgentProfile):这个 Agent 的紧凑资料 + 回完整页的入口。
- *  只认 params.agentSlug;名册还没到显示加载,读失败 / 没这个人如实说,不回落到别的 Agent。 */
+/** 资料卡「资料」开的 Floating Panel(agentProfileNav.peekAgentProfile):这个 Agent 的紧凑资料,头部的「在 Agents 中打开」回完整页。
+ *  只认 params.agentSlug,不回落到别的 Agent。名册先看 store;store 里没有时自己读一次兜底 —— 兜底结果绑在当时的账号 + 连接上,
+ *  换号 / 换连接就作废重读;同一 slug 的旧请求晚到不覆盖新的(序号)。读失败 ≠ 找不到:读失败给重试。
+ *  只在浮动面板里活:被深链 / Space 配方 / 插件当成普通标签开出来时自己关掉(FloatingViewSurface 的 leaf id 带 floating: 前缀)。 */
 export function AgentPeekView({ leaf, params }: ViewProps) {
   const { t } = useI18n()
-  const slug = typeof params?.agentSlug === 'string' ? params.agentSlug : ''
+  const floating = leaf.id.startsWith('floating:')
+  useEffect(() => { if (!floating) leaf.close() }, [floating, leaf])
+  const slug = floating && typeof params?.agentSlug === 'string' ? params.agentSlug : ''
   const stored = useApp((a) => a.agentDefs.find((x) => x.slug === slug))
-  const avatar = useApp((a) => a.agentAvatars[slug])
-  const [fetched, setFetched] = useState<{ slug: string; status: 'ok' | 'error'; agent?: NormalAgentDef } | null>(null)
+  const bind = useApp((a) => `${currentAuthGeneration()}|${a.cfg?.backendUrl ?? ''}|${a.cfg?.token ?? ''}`)
+  const [fetched, setFetched] = useState<{ slug: string; bind: string; status: 'ok' | 'error'; agent?: NormalAgentDef } | null>(null)
+  const seq = useRef(0)
+  const [retry, setRetry] = useState(0)
   useEffect(() => {
+    if (!slug) return
     let active = true
     const load = (): void => {
-      void listAgents(homeTarget()).then(
-        (defs) => { if (active) setFetched({ slug, status: 'ok', agent: defs.find((x) => x.slug === slug) }) },
-        () => { if (active) setFetched({ slug, status: 'error' }) })
+      const mine = ++seq.current
+      const done = (next: { status: 'ok' | 'error'; agent?: NormalAgentDef }): void => { if (active && mine === seq.current) setFetched({ slug, bind, ...next }) }
+      void readAgents(homeTarget()).then((defs) => done({ status: 'ok', agent: defs.find((x) => x.slug === slug) }), () => done({ status: 'error' }))
     }
     load()
     window.addEventListener('forsion:agents-changed', load)
     return () => { active = false; window.removeEventListener('forsion:agents-changed', load) }
-  }, [slug])
-  const settled = fetched?.slug === slug ? fetched : null
+  }, [slug, bind, retry])
+  const settled = fetched?.slug === slug && fetched.bind === bind ? fetched : null
   const agent = stored || settled?.agent
   useEffect(() => { if (agent) leaf.setTitle(agentName(agent) || agent.slug) }, [agent, leaf])
-  const openFull = (): void => { openAgentProfileFromPanel(slug); leaf.close() }
+  const nav = useMemo(() => ({ close: () => leaf.close(), retarget: (next: string) => leaf.setParams({ ...leaf.params, agentSlug: next }) }), [leaf])
+  if (!floating) return null
   return <div className="agent-profile-panel agent-peek" data-agent-peek={slug}>
-    <header className="agent-peek-head">
-      {agent && <span className="agent-portrait small"><AgentAvatar name={agentName(agent) || agent.slug} url={avatar} fill /></span>}
-      <strong className="agent-peek-name">{agent ? agentName(agent) || agent.slug : slug}</strong>
-      {slug && <button type="button" className="profile-text-action" data-act="peek-open-full" onClick={openFull}><ExternalLink size={13} /> {t('agentProfile.peek.openFull')}</button>}
-    </header>
-    {agent ? <AgentProfile key={agent.slug} agent={agent} compact onOpenFull={openFull} />
-      : !settled ? <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.loading')}</p>
-      : <p className="agent-profile-muted" role="alert">{t(settled.status === 'error' ? 'agentProfile.peek.loadFailed' : 'agentProfile.peek.notFound')}</p>}
+    {agent ? <PanelNavProvider value={nav}><AgentProfile key={`${bind}:${agent.slug}`} agent={agent} compact /></PanelNavProvider>
+      : !settled ? <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.peek.loading')}</p>
+      : settled.status === 'error' ? <p className="agent-profile-muted" role="alert">{t('agentProfile.peek.loadFailed')} <button type="button" className="agent-profile-link" data-act="peek-retry" onClick={() => setRetry((n) => n + 1)}>{t('agentProfile.retry')}</button></p>
+      : <p className="agent-profile-muted" role="alert">{t('agentProfile.peek.notFound')}</p>}
   </div>
 }
 
@@ -374,10 +379,10 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 }
 
 /** evolutionJumpAt:一次性跳到「成长 › 进化」的令牌(提名提醒点开要落在工作笔记上)。令牌变了才跳;首挂时也按它初始化,免得先闪一下「配置」。 */
-/** onOpenFull:在 Floating Panel(agent-peek)里时,头部的「完整资料」交给它(请主窗代办 + 关面板);私聊按钮不出 —— 卫星窗里 openSolo / openAgentProfile 只改它自己的 workspace。 */
 /** rewriteSessionId:这一页不属于某个会话(从更新卡 / 侧栏「查看详情」进来)时,协作说明的「重写」发给哪个会话。只管这一件事,别的照旧按没有会话处理。 */
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, onOpenFull }: { agent: NormalAgentDef; compact?: boolean; onOpenFull?: () => void; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
   const { t, locale } = useI18n()
+  const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/panelNav.ts)
   const id = useId()
   const draftKey = `${compact ? 'details' : 'space'}:${agent.slug}`
   const fixed = protectedPersona(agent.slug)
@@ -544,6 +549,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       })
       const uploaded = await uploadAgentAvatar(homeTarget(), agent.slug, dataUrl, file.type)
       replaceAvatarUrl(await fetchAgentAvatar(homeTarget(), agent.slug), uploaded.avatar)
+      window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') // 同 save():别的窗口(主窗资料卡)重拉头像
       setNotice(t('agentProfile.avatarSaved'))
     } catch (e: any) { setError(String(e.message || e)) } finally { setAvatarBusy(false) }
   }
@@ -553,6 +559,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     try {
       await deleteAgentAvatar(homeTarget(), agent.slug)
       replaceAvatarUrl(null, undefined)
+      window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed')
       setNotice(t('agentProfile.avatarRemoved'))
     } catch (e: any) { setError(String(e.message || e)) } finally { setAvatarBusy(false) }
   }
@@ -603,7 +610,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       window.dispatchEvent(new Event('forsion:agents-changed'))
       window.tangu?.requestMainAction?.('agents-changed')
       useApp.getState().toast(warnings.length ? t('agentProfile.renameWarnings', { slug: next, detail: warnings.join('; ') }) : t('agentProfile.renamed', { slug: next }), warnings.length > 0)
-      openAgentProfile(next) // 视图按 agentSlug 参数选人,不换参数会退回名册第一个
+      if (nav.retarget) nav.retarget(next) // 资料浮动面板:面板换成新名字,不动主窗
+      else openAgentProfile(next) // 视图按 agentSlug 参数选人,不换参数会退回名册第一个
     } catch (e: any) {
       if (!alive.current) return
       const known: Record<string, string> = { builtin: 'agentProfile.folderFixed', exists: 'agentProfile.renameExists', cloud_synced: 'agentProfile.renameCloudSynced', plugin_seeded: 'agentProfile.renamePluginSeeded', busy: 'agentProfile.renameBusy', invalid_slug: 'agentProfile.renameInvalid', has_stand_ins: 'agentProfile.renameHasStandIns', stand_in: 'agentProfile.renameStandIn' }
@@ -733,7 +741,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {builtinUpdate && <BuiltinUpdateNotice key={builtinUpdate.token} update={builtinUpdate} busy={builtinBusy || busy}
         adoptBlocked={dirty && (dirtyFields.current.has('systemPrompt') || dirtyFields.current.has('soul'))}
         onKeep={() => void resolveBuiltin('keep')} onAdopt={() => void resolveBuiltin('adopt')} />}
-      {fixed && <p className="agent-profile-muted">{t('agentProfile.stock')} <button type="button" className="agent-profile-link" onClick={() => openAgentCreation(agent.slug)}>{t('agentProfile.copyIdentity')}</button></p>}
+      {fixed && <p className="agent-profile-muted">{t('agentProfile.stock')} {nav.can() && <button type="button" className="agent-profile-link" onClick={() => nav.go(() => openAgentCreation(agent.slug))}>{t('agentProfile.copyIdentity')}</button>}</p>}
       <ProfileTextEditor readOnly={fixed} label={t('agentProfile.prompt')} value={draft.systemPrompt || ''} onChange={(systemPrompt) => patch({ systemPrompt })} />
       <ProfileTextEditor readOnly={fixed} label={t('agentProfile.soul')} value={draft.soul || ''} onChange={(soul) => patch({ soul })} />
     </ProfileGroup>
@@ -820,9 +828,11 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
         <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
       </div>
-      {canMessage && !onOpenFull && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
-        disabled={busy || slugDraft !== agent.slug} onClick={() => { if (!busy && slugDraft === agent.slug) openSolo('agent', agent.slug) }}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
-      {compact && <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => (onOpenFull ? onOpenFull() : openAgentProfile(agent.slug))}><ExternalLink size={15} /></button>}
+      {canMessage && nav.can() && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
+        disabled={busy || slugDraft !== agent.slug} onClick={() => { if (!busy && slugDraft === agent.slug) nav.go(() => openSolo('agent', agent.slug)) }}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
+      {compact && (nav.inPanel
+        ? <button type="button" className="profile-text-action agent-peek-full" data-act="peek-open-full" onClick={() => nav.go(() => openAgentProfile(agent.slug), { action: 'open-agent', payload: agent.slug })}><ExternalLink size={13} />{t('agentProfile.peek.openFull')}</button>
+        : <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => openAgentProfile(agent.slug)}><ExternalLink size={15} /></button>)}
     </header>
     <nav ref={navRef} className="agent-section-nav" aria-label={t('agentProfile.currentSection')} role="tablist" onKeyDown={(e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
@@ -859,7 +869,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {section === 'skills' && <AgentSkillsPanel cfg={s.cfg} agentSlug={agent.slug} surface={compact ? 'details' : 'space'} selectedIds={draft.enabledSkillIds} onSelectedIds={(enabledSkillIds) => patch({ enabledSkillIds })} extendView={extendView} />}
       {section === 'mcp' && equipment('mcp')}
       {section === 'human' && <><HumanCollaborationPanel engine={homeTarget()} cfg={s.cfg} target={{ kind: 'agent', slug: agent.slug }} name={agentName(agent)} running={s.running || s.rewriteRunning} jump={humanJump} onRewrite={rewriteHuman} />
-        <button type="button" className="agent-profile-link" data-act="open-me" onClick={() => openHumanProfile()}>{t('human.me.openFromAgent')}<ChevronRight size={13} /></button></>}
+        <button type="button" className="agent-profile-link" data-act="open-me" onClick={() => nav.go(() => openHumanProfile(), { action: 'open-me' })}>{t('human.me.openFromAgent')}<ChevronRight size={13} /></button></>}
       {section === 'growth' && <>
         {/* 三层各一张分段卡:标题 + 一句话说清它是什么(记忆 = 现在成立的事,日志 = 发生过的事,进化 = 做法)。待复盘候选的角标跟着「进化」走。 */}
         {/* 进化(HARNESS 工作笔记)是 Tangu 循环里的东西:跑在外部引擎上的先不显示(第二轮表) */}
@@ -947,6 +957,7 @@ function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }
 
 function SuperAgentPanel({ slug, models, target }: { slug: string; models: ModelInfo[]; target: EngineTarget }) {
   const { t, locale } = useI18n()
+  const nav = useNavOut() // 资料浮动面板(卫星窗)里没有主窗动作能开 Super 总览,链接不出
   const number = new Intl.NumberFormat(locale).format
   const [data, set] = useState<SuperSettings>()
   const [template, preview] = useState<SuperSettings['portable']>()
@@ -1118,7 +1129,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           />
           {slug!=='muse' && data.model && toggle('localOnly')}
           {field('cap')}
-          <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => openSuperCenter()}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>
+          {nav.can() && <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => nav.go(openSuperCenter)}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>}
         </ProfileGroup>
         <ProfileGroup title={t('super.group.can')}>
           <details className="super-study">

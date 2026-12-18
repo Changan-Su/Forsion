@@ -18,6 +18,7 @@ import type { AgentScheduleEntry, MuseTriggerInfo, TanguDesktopConfig } from '..
 import '../views/agentProfile.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { automationInTangu, openAutomationPage } from '../views/tanguPageNav'
+import { useNavOut } from '../views/panelNav'
 
 type Props = { cfg: TanguDesktopConfig; slug: string; /** run 起止时重读:Agent 刚用 manage_schedule 排的条目不用手动刷新。 */ running?: boolean }
 
@@ -55,7 +56,9 @@ const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
     catch (e: any) { if (alive.current) setError(String(e?.message || e)) }
     finally { if (alive.current) setBusy(false) }
   }
-  const go = (space: string): void => { useApp.getState().closeSettings(); setActiveSpace(space) }
+  // 资料浮动面板(卫星窗)里经主窗代办;自动化没有对应的主窗动作,在面板里不出(views/panelNav.ts)
+  const nav = useNavOut()
+  const go = (space: string): void => nav.go(() => { useApp.getState().closeSettings(); setActiveSpace(space) }, { action: 'open-space', payload: space })
   const has = (space: string): boolean => spaces.some((s) => s.id === space)
 
   const now = Date.now()
@@ -98,7 +101,7 @@ const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
             <Zap size={13} aria-hidden="true" />
             <span><strong>{tr.desc}</strong><small>{condText(t, tr.cond)}{tr.enabled ? tr.nextRunAt ? ` · ${t('automation.nextRun', { time: fmtTime(tr.nextRunAt) })}` : '' : ` · ${t('agentProfile.scheduleRuleOff')}`}</small></span>
           </li>)}</ul>
-          {(has('automation') || automationInTangu()) && <button type="button" className="agent-profile-link" onClick={() => { useApp.getState().closeSettings(); openAutomationPage() }}>{t('agentProfile.scheduleOpenAutomation')}<ExternalLink size={13} /></button>}
+          {(has('automation') || automationInTangu()) && nav.can() && <button type="button" className="agent-profile-link" onClick={() => nav.go(() => { useApp.getState().closeSettings(); openAutomationPage() })}>{t('agentProfile.scheduleOpenAutomation')}<ExternalLink size={13} /></button>}
         </section>}
       </>}
   </div>

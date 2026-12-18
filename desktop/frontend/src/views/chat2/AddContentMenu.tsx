@@ -20,6 +20,7 @@ import type { ChatRef } from '../../components/chatDragRef'
 import { isVaultRelative } from './mainReference'
 import type { AppRefList } from '../../../../shared/appRefs'
 import { AppRefIcon } from '../../components/appRefs'
+import { FLOAT_ONLY_VIEWS } from '../floatOnlyViews'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
@@ -60,7 +61,7 @@ interface ViewCandidate {
   meta?: string
 }
 
-const OMIT_VIEW_TYPES = new Set(['chat', 'chat-panel', 'home', 'launcher', 'sidebar-empty', 'agent-peek'])
+const OMIT_VIEW_TYPES = new Set(['chat', 'chat-panel', 'home', 'launcher', 'sidebar-empty', ...FLOAT_ONLY_VIEWS])
 /** 原生半屏「全部会话」页最多带多少条(原生解析上限 600 项/请求;搜索在原生侧对这份做)。 */
 export const NATIVE_ALL_SESSIONS_CAP = 300
 
