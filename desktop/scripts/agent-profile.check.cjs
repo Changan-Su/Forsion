@@ -556,11 +556,23 @@ async function run() {
     assert.doesNotMatch(await modelMenu.evaluate((el) => el.textContent + [...el.querySelectorAll('[title],[aria-label]')].map((n) => (n.getAttribute('title') || '') + (n.getAttribute('aria-label') || '')).join(' ')), /pr-[a-f0-9]{32,}/)
     assert.deepEqual(await modelMenu.locator('.menu-source').allTextContents(), ['Forsion 云端', '本地'])
     assert.deepEqual((await modelMenu.locator('.menu-section').allTextContents()).slice(0, 2), ['GPT', 'xAI'])
+    // 「在模型库管理…」贴在菜单底部:菜单是一个滚动区(max-height,空间不够时 followAnchor 再压低),footer 不能跟着列表滚走
+    const footerInView = () => modelMenu.evaluate((m) => { const f = m.querySelector('.model-select-footer'); if (!f) return 'no footer'; const a = m.getBoundingClientRect(), b = f.getBoundingClientRect(); return b.height > 0 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1 ? 'ok' : JSON.stringify({ menu: [a.top, a.bottom], footer: [b.top, b.bottom], scroll: [m.scrollTop, m.scrollHeight, m.clientHeight] }) })
+    assert.equal(await footerInView(), 'ok', 'model menu footer visible before scrolling')
+    const scrollable = await modelMenu.evaluate((m) => { m.scrollTop = Math.floor((m.scrollHeight - m.clientHeight) / 2); return m.scrollHeight > m.clientHeight })
+    assert.equal(await footerInView(), 'ok', 'model menu footer visible mid-scroll')
+    await modelMenu.evaluate((m) => { m.scrollTop = 0 })
+    console.log('Model menu footer pinned (menu scrollable: ' + scrollable + ')')
     // gui-verify 截图:窄侧栏(右侧详情坞)× 暗色 × 110% 缩放,和方案页 A 的图对照
     await win.evaluate(() => { const r = document.documentElement; r.classList.add('dark'); r.dataset.mode = 'dark' })
     await win.keyboard.press('Meta+Equal')
     await win.waitForTimeout(400)
     const uiZoom = await win.evaluate(() => document.body.style.zoom)
+    assert.equal(await footerInView(), 'ok', 'model menu footer visible at 110%')
+    // 缩放后版面重排,静止的指针可能正好落在 footer 上(截图里像被选中):截图前把指针挪开
+    console.log('footer hovered before moving pointer:', await modelMenu.locator('.model-select-footer .menu-item').evaluate((el) => el.matches(':hover')))
+    await win.mouse.move(2, 2)
+    await win.waitForTimeout(200)
     await win.screenshot({ path: path.join(home, 'model-picker-profile-dark-110.png'), scale: 'css' })
     console.log('Model picker screenshot', path.join(home, 'model-picker-profile-dark-110.png'), 'zoom', uiZoom || '1')
     await win.keyboard.press('Meta+0')
