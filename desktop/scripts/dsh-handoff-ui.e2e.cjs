@@ -193,8 +193,9 @@ async function main() {
     const picked = await win.locator('.agent-select-strip .compact-chat-picker').first().innerText().catch(() => '')
     await shot(win, '10b-picked')
     check('前置:选中的是它', picked.includes(AGENT), picked)
-    const pill = await win.locator('.mode-pill-btn .t2c-pill-label').first().innerText().catch(() => '')
-    check('前置:这场对话起步是自定义审批档(上次用的档)', /自定义/.test(pill), pill)
+    // B2:药丸不再写档名,读审批小图标的 data-approval-mini
+    const pill = await win.locator('.mode-pill-btn [data-approval-mini]').first().getAttribute('data-approval-mini').catch(() => '')
+    check('前置:这场对话起步是自定义审批档(上次用的档)', pill === 'custom', pill)
     await send(win, 'Please remember that I drink jasmine tea.')
     const card = win.locator('.approval-card:not(.resolved)').first()
     const asked = await card.waitFor({ timeout: 90_000 }).then(() => true, () => false)

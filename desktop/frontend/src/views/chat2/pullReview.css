@@ -14,9 +14,6 @@
   overscroll-behavior: contain;
   outline: none;
 }
-.t2-chat-view:has(> .pr-side) .t2-rail {
-  visibility: hidden;
-}
 @container (max-width: 800px) {
   .t2-chat-view > .pr-side {
     position: absolute;

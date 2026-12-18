@@ -3,7 +3,7 @@ import JSZip from 'jszip'
 import { mkdtemp, mkdir, readdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { assertAddonInstallTarget, checkMarketPackage } from './marketInstall'
+import { assertAddonInstallTarget, checkMarketPackage, gateInstalledPlugin } from './marketInstall'
 import { effectivePluginId } from '../shared/products'
 import { assertMarketplaceRequirements, compareAppVersions } from '../shared/marketplace'
 
@@ -56,6 +56,57 @@ describe('marketplace package requirements and identity', () => {
       await mkdir(broken)
       await writeFile(join(broken, 'manifest.json'), '{ nope')
       await expect(assertAddonInstallTarget(addon, broken)).rejects.toThrow('install: the installed copy could not be read')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('with the add-on engine switch on: lets tangu-plugins/ and skills/ through, still refuses agents/, and requires minAppVersion', async () => {
+    const zip = (manifest: object, extra: Record<string, string> = {}) => {
+      const z = new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'x')
+      for (const [name, text] of Object.entries(extra)) z.file(`repo/${name}`, text)
+      return z.generateAsync({ type: 'nodebuffer' })
+    }
+    const on = { addonEngine: true }
+    const addon = { id: 'anki', version: '0.1.0', apiVersion: 2, extends: { id: 'flashcards' }, minAppVersion: '2.15.3' }
+    const tool = { 'tangu-plugins/k/tangu-plugin.json': '{}' }, skill = { 'skills/s/SKILL.md': '---' }
+    await expect(checkMarketPackage(await zip(addon, { ...tool, ...skill }), 'amadeus-plugin', '2.15.3', 'macos', new Set(), on)).resolves.toBeUndefined()
+    await expect(checkMarketPackage(await zip(addon, { 'Skills/s/skill.md': '---' }), 'amadeus-plugin', '2.15.3', 'macos', new Set(), on)).resolves.toBeUndefined()
+    await expect(checkMarketPackage(await zip(addon, { ...skill, 'agents/a/config.toml': '' }), 'amadeus-plugin', '2.15.3', 'macos', new Set(), on)).rejects.toThrow('install: add-ons cannot carry agents/')
+    for (const minAppVersion of [undefined, '2.15.2']) {
+      await expect(checkMarketPackage(await zip({ ...addon, minAppVersion }, tool), 'amadeus-plugin', '2.15.3', 'macos', new Set(), on)).rejects.toThrow('must declare "minAppVersion" of at least 2.15.3')
+    }
+    await expect(checkMarketPackage(await zip({ ...addon, minAppVersion: undefined }), 'amadeus-plugin', '2.15.3', 'macos', new Set(), on)).resolves.toBeUndefined() // 内容拓展不受影响
+    // 开关关着(缺省):和以前逐字相同
+    await expect(checkMarketPackage(await zip(addon, skill), 'amadeus-plugin', '2.15.3', 'macos')).rejects.toThrow('install: add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet')
+    const root = await mkdtemp(join(tmpdir(), 'addon-engine-target-'))
+    try {
+      const wasAddon = join(root, 'was-addon')
+      await mkdir(wasAddon)
+      await writeFile(join(wasAddon, 'manifest.json'), JSON.stringify(addon))
+      const bytes = await zip(addon, skill)
+      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).resolves.toBeUndefined() // 装着的是内容拓展:照常更新
+      await mkdir(join(wasAddon, 'skills'))
+      // 装着的已经带技能:不原地覆盖(旧文件会留下),先卸再装
+      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
+      await expect(assertAddonInstallTarget(bytes, wasAddon)).rejects.toThrow('install: add-ons cannot carry engine content')
+      await mkdir(join(wasAddon, 'agents'))
+      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('install: add-ons cannot carry agents/')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('gateInstalledPlugin on disk: the add-on engine switch lets skills/ through, off stays as before, unreadable folders are refused', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'addon-engine-gate-'))
+    try {
+      const dir = join(root, 'kit')
+      await mkdir(join(dir, 'skills'), { recursive: true })
+      const m = { id: 'kit', apiVersion: 2, extends: { id: 'base' }, minAppVersion: '2.15.3' }
+      expect((await gateInstalledPlugin(dir, m, '2.15.3', { addons: true, addonEngine: true })).blocked).toBeFalsy()
+      expect((await gateInstalledPlugin(dir, m, '2.15.3', { addons: true })).blocked).toBeTruthy()
+      expect((await gateInstalledPlugin(dir, { ...m, minAppVersion: undefined }, '2.15.3', { addons: true, addonEngine: true })).blocked).toBeTruthy()
+      expect((await gateInstalledPlugin(join(root, 'gone'), m, '2.15.3', { addons: true, addonEngine: true })).blocked).toBeTruthy()
+      await mkdir(join(dir, 'agents'))
+      expect((await gateInstalledPlugin(dir, m, '2.15.3', { addons: true, addonEngine: true })).reason).toBe('add-ons cannot carry agents/')
     } finally {
       await rm(root, { recursive: true, force: true })
     }

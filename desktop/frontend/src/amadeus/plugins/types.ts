@@ -3956,6 +3956,9 @@ export interface AmadeusPlugin {
   shadowsInstalled?: boolean
   /** 商店安装取代了同一个包的旧普通目录(已停用):设置页的注记与「旧的本地安装」一节。 */
   supersedes?: import('@amadeus-shared/ipc').SupersededInstall
+  /** 拓展包带了引擎那一半(tangu-plugins/ 或 skills/),本次启动「拓展的工具和技能」开着、门禁放行(主进程装载器报)。
+   *  主窗口按拓展状态决定点不点它的目录名(`dir`)给引擎(addons/engineHalf.ts)。External plugins only. */
+  addonEngineHalf?: boolean
   /** Wire up contributions; optionally return a disposer for teardown on disable.
    *  May be async: the plugin counts as active once the synchronous part returns; a disposer the promise
    *  resolves to is installed then (or run at once if the plugin was stopped meanwhile), and a rejection
