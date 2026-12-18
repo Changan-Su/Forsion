@@ -15,6 +15,8 @@ import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FloatViews } from '@lcl/engine/FloatViews'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { checkOpenOptions, dockFallback, floatViewsSnapshot, noteFloatParams, planOpen, registerFloatViewRenderer, resetWorkspaceOpenForTest, setDesktopOpener, workspaceOpen, type OpenEnv } from '@lcl/engine/workspaceOpen'
 import { floatPersistence, setFloatLayoutHost } from '@lcl/engine/floatPersistSeam'
 import { liveLayoutOwner, scheduleWorkspaceSave } from '@lcl/engine/dockviewStore'
@@ -298,6 +300,32 @@ describe('workspaceOpen', () => {
     expect(rec.handle.el.hasAttribute('data-bare')).toBe(true)
     expect(rec.handle.el.style.width).toBe('120px')
     expect(rec.handle.el.querySelector('.lcl-float-view-head')).toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('窗口内浮层的 main 卡认 size:带了按它、没带照旧、超出窗口交给浮层的 max-width / max-height 夹住', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    ;(globalThis as { React?: unknown }).React = React
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(h(FloatViews)))
+    const open = async (key: string, size?: { width?: number; height?: number }) => {
+      let r: Awaited<ReturnType<typeof workspaceOpen>> | undefined
+      await act(async () => { r = await workspaceOpen({ type: 'v' }, { layer: { float: 'window' }, form: 'main', key, ...(size ? { size } : {}) }) })
+      expect(r).toMatchObject({ ok: true, layer: { float: 'window' }, form: 'main' })
+      return floatViewsSnapshot().find((x) => x.key === key)!.handle.el
+    }
+    const sized = await open('sized', { width: 760, height: 720 })
+    expect([sized.dataset.viewFloat, sized.style.width, sized.style.height]).toEqual(['main', '760px', '720px'])
+    const plain = await open('plain')
+    expect([plain.style.width, plain.style.height]).toEqual(['', '']) // 缺省 640 × 480 由 floatLayer.css 给
+    const junk = await open('junk', { width: Number.NaN, height: Infinity })
+    expect([junk.style.width, junk.style.height]).toEqual(['', ''])
+    // 超出窗口:行内尺寸照写,夹在浮层可用区内靠 .lcl-float[data-role='panel'] 的 max-width / max-height(jsdom 不排版,核规则在)
+    const huge = await open('huge', { width: 5000, height: 4000 })
+    expect([huge.style.width, huge.style.height, huge.dataset.role]).toEqual(['5000px', '4000px', 'panel'])
+    const rule = /\.lcl-float\[data-role='panel'\]\s*\{([^}]*)\}/.exec(readFileSync(join(__dirname, '../../../lcl/engine/floatLayer.css'), 'utf8'))?.[1] ?? ''
+    expect(rule).toMatch(/max-width:\s*calc\(100% - 2 \* var\(--lcl-float-inset-x\)\)/)
+    expect(rule).toMatch(/max-height:\s*calc\(100% - var\(--lcl-float-inset-top\) - var\(--lcl-float-inset-bottom\)\)/)
     act(() => root.unmount())
   })
 

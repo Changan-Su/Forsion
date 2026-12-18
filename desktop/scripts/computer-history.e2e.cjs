@@ -215,7 +215,7 @@ async function openSettings(app, win) {
   let sp = await opened
   if (!sp) {
     const retry = app.waitForEvent('window', { timeout: 20_000 }).catch(() => null)
-    await win.locator('#rb-settings, [data-ribbon-id="rb-settings"]').first().click({ timeout: 4_000 }).catch(() => {})
+    await win.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'plugins' }))).catch(() => {}) // 12-18 起 Ribbon 没有齿轮
     sp = await retry
   }
   if (!sp) throw new Error('设置浮窗没开出来')

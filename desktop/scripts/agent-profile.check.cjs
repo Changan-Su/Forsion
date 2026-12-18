@@ -99,7 +99,15 @@ async function run() {
     // 未开启的两位 + 一位停用的(停用的不进 Super 名单)
     for (const [slug,name] of [['scribe','翻译助手'],['clip','摘录助手'],['retired','旧助手']]) agents.push({...agents[1],slug,name,...(slug==='retired'?{disabled:true}:{})})
   }
-  const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
+  // 模型目录(12-18 模型选择器统一):m1 = Stub 照旧排第一(会话 / 缺省模型都是它);后面是和方案页同一套演示模型,
+  // 云端模型的 ID 是 pr- 哈希 —— 截图和断言要看到「菜单里不画 ID」
+  const hash = (c) => 'pr-' + c.repeat(32)
+  const models = [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000 },
+    { id: hash('a'), name: 'GPT 6.2 SOL', provider: 'forsion', source: 'forsion', groupId: 'g-gpt', groupName: 'GPT', multiplier: 1, contextWindow: 272_000 },
+    { id: hash('b'), name: 'GPT 6.3 Astra', provider: 'forsion', source: 'forsion', groupId: 'g-gpt', groupName: 'GPT', multiplier: 2, tags: [{ text: '新', color: 'green' }], contextWindow: 272_000 },
+    { id: hash('c'), name: 'grok-4.7', provider: 'forsion', source: 'forsion', groupId: 'g-xai', groupName: 'xAI', multiplier: 0.5, contextWindow: 272_000 },
+    { id: 'codex/gpt-5.6-luna', name: 'gpt-5.6-luna', provider: 'codex', source: 'direct', contextWindow: 272_000 }]
+  const stub = await startStubEngine({ agents, models, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
     if (p === '/agent/special/super' && centerOnly) {
       if (method === 'POST') {
@@ -389,6 +397,14 @@ async function run() {
       await shot('overview-tab')
       await win.evaluate(()=>{const r=document.documentElement;r.classList.add('dark');r.dataset.mode='dark'})
       await shot('overview-tab-dark')
+      // 宽栏概览的模型字段(12-18 起是 ModelSelect 的包装):标签在左、触发器在右,不被挤成整行;菜单贴着触发器弹出
+      const ovTrigger=profile.locator('[data-profile-overview] [data-profile-field="model"] .profile-model-trigger')
+      const [lab,trig]=await Promise.all([profile.locator('[data-profile-overview] [data-profile-field="model"] > span').first().boundingBox(),ovTrigger.boundingBox()])
+      assert(lab&&trig&&trig.x>lab.x+lab.width&&Math.abs((trig.y+trig.height/2)-(lab.y+lab.height/2))<12,'overview model field: label left, trigger right '+JSON.stringify({lab,trig}))
+      await ovTrigger.click()
+      await win.locator('.model-select-menu .model-menu-option').first().waitFor()
+      await shot('overview-model-menu-dark')
+      await win.keyboard.press('Escape')
       await win.evaluate(()=>{const r=document.documentElement;r.classList.remove('dark');r.dataset.mode='light'})
       await profile.locator('[data-overview-row="skills"]').click()
       assert.match(await profile.locator('[role=tab][aria-selected=true]').getAttribute('title'),/^(技能|Skills)/)
@@ -522,19 +538,48 @@ async function run() {
     console.log('PASS Super Agent settings remain independent of chat defaults')
     if (process.argv.includes('--super-only')) return
     await compact.locator('[role=tab][title="配置"]').click() // Super 已是独立页签:回「配置」接着测会话 / 运行设置
+    // 模型字段 12-18 起是 ModelSelect 的包装(模型选择器统一):菜单 portal 到 body,按 .model-select-menu 找,不在 compact 里
+    const modelMenu = win.locator('.model-select-menu')
     await compact.locator('.agent-current-session .profile-model-trigger').click()
-    await compact.getByLabel('搜索模型或输入模型 ID', { exact: true }).press('ArrowDown')
-    assert.equal(await compact.locator('.profile-model-results button').first().evaluate((el) => el === document.activeElement), true)
-    await compact.locator('.profile-model-results button').first().press('Escape')
+    await modelMenu.getByLabel('搜索模型或输入模型 ID', { exact: true }).press('ArrowDown')
+    assert.equal(await modelMenu.locator('.menu-item').first().evaluate((el) => el === document.activeElement), true)
+    await modelMenu.locator('.menu-item').first().press('Escape')
     assert.equal(await compact.locator('.agent-current-session .profile-model-trigger').evaluate((el) => el === document.activeElement), true)
     await compact.locator('.agent-current-session .profile-model-trigger').click()
-    await compact.getByLabel('搜索模型或输入模型 ID', { exact: true }).fill('custom/session-model')
-    await compact.getByRole('button', { name: '使用模型 ID：custom/session-model', exact: true }).click()
+    await modelMenu.getByLabel('搜索模型或输入模型 ID', { exact: true }).fill('custom/session-model')
+    await modelMenu.getByRole('button', { name: '使用模型 ID：custom/session-model', exact: true }).click()
     await win.waitForTimeout(200)
     assert.equal(sessionModelSaved, 'custom/session-model')
     await compact.locator('.profile-config-group [data-profile-field="model"] .profile-model-trigger').click()
-    await compact.getByLabel('搜索模型或输入模型 ID', { exact: true }).fill('Stub')
-    await compact.getByRole('button', { name: 'Stub m1', exact: true }).click()
+    await modelMenu.locator('.model-menu-option').first().waitFor()
+    // 菜单里任何地方(文字 / title / aria-label)都不出现 pr- 哈希;分组按来源 → 分组排
+    assert.doesNotMatch(await modelMenu.evaluate((el) => el.textContent + [...el.querySelectorAll('[title],[aria-label]')].map((n) => (n.getAttribute('title') || '') + (n.getAttribute('aria-label') || '')).join(' ')), /pr-[a-f0-9]{32,}/)
+    assert.deepEqual(await modelMenu.locator('.menu-source').allTextContents(), ['Forsion 云端', '本地'])
+    assert.deepEqual((await modelMenu.locator('.menu-section').allTextContents()).slice(0, 2), ['GPT', 'xAI'])
+    // 「在模型库管理…」贴在菜单底部:菜单是一个滚动区(max-height,空间不够时 followAnchor 再压低),footer 不能跟着列表滚走
+    const footerInView = () => modelMenu.evaluate((m) => { const f = m.querySelector('.model-select-footer'); if (!f) return 'no footer'; const a = m.getBoundingClientRect(), b = f.getBoundingClientRect(); return b.height > 0 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1 ? 'ok' : JSON.stringify({ menu: [a.top, a.bottom], footer: [b.top, b.bottom], scroll: [m.scrollTop, m.scrollHeight, m.clientHeight] }) })
+    assert.equal(await footerInView(), 'ok', 'model menu footer visible before scrolling')
+    const scrollable = await modelMenu.evaluate((m) => { m.scrollTop = Math.floor((m.scrollHeight - m.clientHeight) / 2); return m.scrollHeight > m.clientHeight })
+    assert.equal(await footerInView(), 'ok', 'model menu footer visible mid-scroll')
+    await modelMenu.evaluate((m) => { m.scrollTop = 0 })
+    console.log('Model menu footer pinned (menu scrollable: ' + scrollable + ')')
+    // gui-verify 截图:窄侧栏(右侧详情坞)× 暗色 × 110% 缩放,和方案页 A 的图对照
+    await win.evaluate(() => { const r = document.documentElement; r.classList.add('dark'); r.dataset.mode = 'dark' })
+    await win.keyboard.press('Meta+Equal')
+    await win.waitForTimeout(400)
+    const uiZoom = await win.evaluate(() => document.body.style.zoom)
+    assert.equal(await footerInView(), 'ok', 'model menu footer visible at 110%')
+    // 缩放后版面重排,静止的指针可能正好落在 footer 上(截图里像被选中):截图前把指针挪开
+    console.log('footer hovered before moving pointer:', await modelMenu.locator('.model-select-footer .menu-item').evaluate((el) => el.matches(':hover')))
+    await win.mouse.move(2, 2)
+    await win.waitForTimeout(200)
+    await win.screenshot({ path: path.join(home, 'model-picker-profile-dark-110.png'), scale: 'css' })
+    console.log('Model picker screenshot', path.join(home, 'model-picker-profile-dark-110.png'), 'zoom', uiZoom || '1')
+    await win.keyboard.press('Meta+0')
+    await win.evaluate(() => { const r = document.documentElement; r.classList.remove('dark'); r.dataset.mode = 'light' })
+    if (!(await modelMenu.count())) await compact.locator('.profile-config-group [data-profile-field="model"] .profile-model-trigger').click()
+    await modelMenu.getByLabel('搜索模型或输入模型 ID', { exact: true }).fill('Stub')
+    await modelMenu.getByRole('button', { name: 'Stub', exact: true }).click() // 不再画 ID 那一行:可访问名只有模型名
     // 思考档位 / 审批模式和模型同一种触发器(10-25 第四轮 4.3):运行设置里一个原生 select 都不剩,审批档用输入框那套名字
     assert.equal(await compact.locator('.profile-config-group select').count(), 0, 'Run settings have no native selects')
     await compact.locator('[data-profile-field="thinking"] .profile-model-trigger').click()

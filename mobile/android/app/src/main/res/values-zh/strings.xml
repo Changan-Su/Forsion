@@ -12,4 +12,5 @@
     <string name="unit_view_auth">请重新登录后打开设备页。</string>
     <string name="unit_view_retry">重试</string>
     <string name="unit_view_missing">这台设备已不在你的账号设备列表中。</string>
+    <string name="model_retired">已下架的模型</string>
 </resources>
