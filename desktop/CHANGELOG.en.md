@@ -2,6 +2,12 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.15.2 (2026-12-18)
+
+- **Agent management** — Agent profiles now open on Overview. Review the model, approval mode and schedule, or select Message to start a private chat.
+- **Super Agent** — Enable individual agents and adjust the shared budget from the overview. Each agent has a dedicated Super Agent tab for autonomous activity and research settings.
+- **Agent portraits** — Compare your current portrait with the new built-in portrait side by side before deciding whether to replace it.
+
 ## 2.15.1 (2026-12-17)
 
 - **Appearance and onboarding** — New users start with Genesis 2.0. The first appearance upgrade applies Genesis 2.0 and the Fusang splash screen. You can restore your previous look during the one-time tour. Four built-in Agents have new portraits. Custom portraits and explicit removals are preserved.
