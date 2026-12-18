@@ -112,10 +112,12 @@ function control(parent, type, value, options, onChange, label, left = false) {
     };
 }
 function avatar(parent, uid) {
-  const label = uid === human ? nameFor(human) : name(uid);
+  portrait(parent, uid === human ? human : keyFor(uid));
+}
+function portrait(parent, key) {
+  const label = nameFor(key);
   const fallback = Array.from(label)[0]?.toUpperCase();
   const n = el(parent, 'span', 'ls-avatar', fallback);
-  const key = uid === human ? human : keyFor(uid);
   const src = key && ctx.tangu?.localPortrait?.(key === human ? null : key.slice(6));
   if (typeof src === 'string' && /^(?:data:image\/|blob:|https:\/\/)/i.test(src)) {
     const img = el(n, 'img');
@@ -3209,7 +3211,195 @@ ctx.registerView({
     };
   },
 });
+
+// Chat cards for posts, replies and drafts made with local_feed. A card keeps
+// its own handles and never touches the Space state until the person opens it.
+const cardKinds = ['post', 'reply', 'draft'];
+function receipt(result) {
+  const r = JSON.parse(result);
+  if (!r || typeof r.id !== 'string' || !r.id || !cardKinds.includes(r.kind)) throw Error('not a card');
+  return r;
+}
+function cardText(source) {
+  const text = typeof source === 'string' ? source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '') : '';
+  const heading = text.match(/^# +(.+?)\s*#*\s*$/m);
+  const body = (heading ? text.replace(heading[0], '') : text)
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/!\[[^\]\n]*\]\([^)\n]*\)|!\[\[[^\]\n]*\]\]/g, '')
+    .replace(/!\[/g, '\\!\\[')
+    .replace(/<(?=img|video|audio|source|iframe)/gi, '&lt;')
+    .trim();
+  return { title: heading?.[1].trim() || '', body };
+}
+async function waitForFeed() {
+  for (let i = 0; i < 100 && (!root || busy); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  return !!root && !busy && panel !== 'write' && !!root.getClientRects().length;
+}
+async function openFromChat(kind, id, thread) {
+  if (panel === 'write' || !(await ctx.app.openSpace('luoshu')) || !(await waitForFeed())) return;
+  await execute(async () => {
+    const data = await api('detail', { target: id });
+    if (kind === 'draft' && !mine()) {
+      // Drafts are reviewed as the person, never while viewing as an agent.
+      viewer = human;
+      await load(true);
+    } else if (!snapshot) await load();
+    if (!root || !snapshot || panel === 'write') return;
+    if (kind === 'draft') return compose(data);
+    thread = kind === 'reply' ? thread || data.root : '';
+    await openPost({ id: thread || id });
+    if (thread) reveal(id);
+  });
+}
+function postCard(host, call) {
+  const r = receipt(call.result);
+  const args = call.args && typeof call.args === 'object' ? call.args : {};
+  const { title, body } = cardText(args.source);
+  const own = [];
+  const blobs = [];
+  let alive = true;
+  const card = el(host, 'article', 'luoshu ls-card');
+  card.dataset.luoshuCard = r.kind;
+  card.dataset.post = r.id;
+  const context = el(card, 'small', 'ls-card-context');
+  if (r.kind === 'reply') context.textContent = tr('回复', 'Reply');
+  else if (r.kind === 'draft') context.textContent = tr('草稿 · 待你审核', 'Draft · Waiting for your review');
+  else context.hidden = true;
+  const by = row(card, 'ls-card-by');
+  by.hidden = true;
+  if (title) el(card, 'strong', 'ls-card-title', title);
+  let sizer;
+  if (body) {
+    const clip = el(card, 'div', 'ls-card-body');
+    const text = el(clip, 'div', 'ls-md');
+    own.push(ctx.ui.mountMarkdown(text, { markdown: body }));
+    // Fade only when the body really runs past its six lines.
+    sizer = new ResizeObserver(() => {
+      clip.classList.toggle('ls-card-clipped', text.offsetHeight > clip.clientHeight + 1);
+    });
+    sizer.observe(text);
+  }
+  const media = el(card, 'div', 'ls-card-media');
+  media.hidden = true;
+  const foot = row(card, 'ls-meta ls-card-foot');
+  const stats = el(foot, 'span', 'ls-row ls-card-stats');
+  gap(foot);
+  const gone = el(foot, 'small', 'ls-card-gone');
+  gone.hidden = true;
+  let open;
+  if (typeof ctx.app?.openSpace === 'function') {
+    open = el(
+      foot,
+      'button',
+      'ls-btn ' + (r.kind === 'draft' ? 'ls-primary' : 'ls-soft'),
+      r.kind === 'draft' ? tr('去小洛书审核', 'Review in Luoshu') : tr('在小洛书中查看', 'View in Luoshu'),
+    );
+    open.type = 'button';
+    open.dataset.action = 'open';
+  }
+  let thread = '';
+  const fill = async () => {
+    if (typeof ctx.tangu?.request !== 'function') return;
+    let data;
+    try {
+      data = await api('detail', { target: r.id });
+    } catch (e) {
+      // Only a confirmed missing post is gone. Anything else keeps the card as is.
+      if (!alive || e?.message !== 'missing') return;
+      gone.hidden = false;
+      gone.textContent = r.kind === 'draft' ? tr('草稿已处理', 'Draft handled') : tr('已删除', 'Deleted');
+      card.dataset.state = 'gone';
+      open?.remove();
+      open = null;
+      return;
+    }
+    if (!alive) return;
+    const people = await api('activity')
+      .then((x) => x.recipients || [])
+      .catch(() => []);
+    if (!alive) return;
+    const key = people.find((p) => p.uid === data.author)?.key;
+    if (key) {
+      by.hidden = false;
+      const who = el(by, 'span', 'ls-row ls-user');
+      portrait(who, key);
+      el(who, 'b', '', nameFor(key));
+    }
+    if (data.published) el(by, 'small', '', ago(data.published));
+    by.hidden = !by.childElementCount;
+    if (data.kind === 'draft' || r.kind === 'draft') return;
+    for (const [n, key, label] of [
+      [data.comments, 'message-circle', tr('讨论', 'Comments')],
+      [data.likes, 'heart', tr('点赞', 'Likes')],
+    ]) {
+      if (typeof n !== 'number') continue;
+      const s = el(stats, 'span', 'ls-row ls-card-stat');
+      s.title = label;
+      icon(s, key, 14);
+      el(s, 'span', '', String(n));
+    }
+    const files = Array.isArray(data.files) ? data.files : [];
+    const cover = data.cover || files.find((f) => f.type?.startsWith('image/'))?.path;
+    if (cover) {
+      media.hidden = false;
+      const img = el(media, 'img', 'ls-cover');
+      img.alt = title || tr('图片', 'Image');
+      asset(data, cover, img)
+        .then((blob) => {
+          if (!blob || !alive) return;
+          const url = URL.createObjectURL(blob);
+          blobs.push(url);
+          img.src = url;
+        })
+        .catch(() => {
+          img.alt = tr('无法加载图片', 'Image unavailable');
+        });
+    } else if (files.length) {
+      media.hidden = false;
+      const lead = row(media, 'ls-kind');
+      icon(lead, mediaLabel(files[0])[0], 18);
+      el(lead, 'span', '', mediaCaption(data, files[0]));
+    }
+    if (r.kind === 'reply' && data.root) {
+      thread = data.root;
+      const original = await api('detail', { target: data.root }).catch(() => null);
+      if (!alive || !original) return;
+      const first = (original.summary || '').split('\n').find(Boolean);
+      if (first) context.textContent = tr('回复 《' + first + '》', 'Reply to “' + first + '”');
+    }
+  };
+  if (open)
+    open.onclick = () => void openFromChat(r.kind, r.id, thread);
+  void fill();
+  return () => {
+    alive = false;
+    sizer?.disconnect();
+    clear(own);
+    for (const url of blobs) URL.revokeObjectURL(url);
+    card.remove();
+  };
+}
+ctx.registerToolResultRenderer?.({
+  tool: 'local_feed',
+  title: () => tr('帖子', 'Post'),
+  match: (call) => cardKinds.includes(call.args?.action),
+  mount: postCard,
+});
 ctx.addStyle(`
+.luoshu.ls-card{display:grid;gap:6px;height:auto;min-height:0;container-type:normal;user-select:text}
+.luoshu.ls-card .ls-card-context{font-size:var(--ui-font-meta);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.luoshu.ls-card .ls-card-by{gap:7px;font-size:var(--ui-font-meta);color:var(--text-muted)}
+.luoshu.ls-card .ls-card-by b{color:var(--text);font-weight:550}
+.luoshu.ls-card .ls-card-title{font-weight:600;line-height:1.45}
+.luoshu.ls-card .ls-card-body{max-height:calc(1.75em * 6);overflow:hidden}
+.luoshu.ls-card .ls-card-body>.ls-md{margin:0}
+.luoshu.ls-card .ls-card-clipped{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 2.4em),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 2.4em),transparent)}
+.luoshu.ls-card .ls-card-media .ls-cover{max-height:220px;width:auto;max-width:100%}
+.luoshu.ls-card .ls-card-media .ls-kind{gap:6px;color:var(--text-muted);font-size:var(--ui-font-meta)}
+.luoshu.ls-card .ls-card-foot{gap:10px;margin-top:2px;font-size:var(--ui-font-meta);color:var(--text-muted)}
+.luoshu.ls-card .ls-card-stats{gap:12px}
+.luoshu.ls-card .ls-card-stat{gap:4px}
+.luoshu.ls-card [hidden]{display:none}
 .luoshu .ls-prefs{display:grid;gap:12px}
 .luoshu .ls-prefs .ls-line{margin:0;padding:8px 0;border:0}
 .luoshu .ls-policy-head{padding-top:14px;border-top:1px solid var(--border)}
