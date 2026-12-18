@@ -24,7 +24,7 @@ export function SummaryMovedHint({ onOpen, onDismiss }: { onOpen: () => void; on
 }
 
 /** Agent 往 Desk 放了新东西(概览不在前台时)对话里冒一枚「Desk · 文件名」胶囊。
- *  只在跑着时算新东西(切会话后异步到的快照不算);点了、概览到过前台、Desk 侧板开过、切会话 → 消失。 */
+ *  只在跑着时算新东西(切会话后异步到的快照不算),Desk 侧板开着时来的不算;点了、概览到过前台、Desk 侧板开过、Desk 清空、切会话 → 消失。 */
 export function useDeskChip(sessionId: string | null, running: boolean, summaryHere: boolean): { name: string; dismiss: () => void } | null {
   const top = useApp((s) => {
     const items = sessionId ? s.deskBySession[sessionId]?.items ?? [] : []
@@ -37,9 +37,10 @@ export function useDeskChip(sessionId: string | null, running: boolean, summaryH
   useEffect(() => {
     const s = seen.current
     if (s.sessionId !== sessionId) { seen.current = { sessionId, top }; setChip(null); return }
-    if (top && top !== s.top && running) setChip({ sessionId, name: top.split('\n')[1] || '' })
+    if (!top) setChip(null) // Desk 清空了:胶囊指向的东西没了
+    else if (top !== s.top && running && !deskOpen) setChip({ sessionId, name: top.split('\n')[1] || '' }) // 侧板开着 = 已经看得见,不冒
     s.top = top
-  }, [sessionId, top, running])
+  }, [sessionId, top, running, deskOpen])
   useEffect(() => { if (summaryHere || deskOpen) setChip(null) }, [summaryHere, deskOpen])
   if (!chip || chip.sessionId !== sessionId || summaryHere) return null
   return { name: chip.name, dismiss: () => setChip(null) }

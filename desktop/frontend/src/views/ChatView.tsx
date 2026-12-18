@@ -66,14 +66,14 @@ import { newSessionPreset, amadeusLandingRoot, type QueueItem } from '../tangu/s
 import { settleModes } from '../stores/projectSettings'
 import { currentPlatform } from '../services/agentRunService'
 import { hasChatRef, readChatRefs } from '../components/chatDragRef'
-import { getView, useWorkspace, useSpaceStore, UI_MODE, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
+import { getView, useWorkspace, useSpaceStore, UI_MODE, IS_VIEW_WINDOW, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
 import { useTranscriptWindow } from './chat2/useTranscriptWindow'
 import { useTailFirst } from './chat2/useTailFirst'
 import { OperationContext, OperationPanel } from './chat2/OperationCard'
 import { AgentDesk, DeskCard, useDeskHome } from './chat2/AgentDesk'
 import { DeskSwitch, HumanDeskCard, HumanDeskPanel, HumanDeskSideCard, useHumanLiveChip } from './chat2/HumanDesk'
 import { HistorianStatus } from './chat2/HistorianStatus'
-import { SummaryPortal, useSummaryOwner } from './chat2/SummaryView'
+import { SummarySlot, useSummaryOwner } from './chat2/SummaryView'
 import { DeskChip, SummaryMovedHint, useDeskChip, useSummaryMovedHint } from './chat2/SummaryChips'
 import { SUMMARY_VIEW, revealSummary, useSummaryInFront } from '../stores/summaryHost'
 import { TeamStatus } from './chat2/TeamDesk'
@@ -915,14 +915,19 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 卡片栈(概览)住在原生右栏(views/chat2/SummaryView):主区前台那一格是它的主人,用 portal 把 TaskSummary 画进去。
   // 子会话面板、mini、侧栏对话永不当主人;画布 / 审阅 / 子会话面板不再管这叠(概览仍跟父对话)。
   const summaryEligible = !params.childSurface && !params.miniSurface && leaf.loc === 'main' && leaf.type !== 'chat-panel'
-  const summaryOwner = useSummaryOwner(leaf.id, summaryEligible)
+  // 没注册右栏「概览」的环境(单列 / 平板 / 手机):照搬家前的样子在对话列里内联画这叠(≥760 才出来、正文让位)
+  const summaryInline = !params.childSurface && !getView(SUMMARY_VIEW)
+  const [railOut, setRailOut] = useState(false) // 内联形态:刚切到画布那 450ms 留着播卡片往右收
+  useEffect(() => { if (!railOut) return; const t = setTimeout(() => setRailOut(false), 450); return () => clearTimeout(t) }, [railOut])
+  const summaryOwner = useSummaryOwner(leaf.id, summaryEligible && !summaryInline)
   const summaryFront = useSummaryInFront()
   const summaryHere = summaryOwner && summaryFront
   // 对话里的胶囊点了能不能开右栏:有规则右栏(桌面 / web 宽屏)、概览注册了、对话列不窄于 760;否则照旧向上弹
-  const canRevealSummary = summaryEligible && !singleColumnShell && UI_MODE !== 'mobile' && !window.tangu?.mobile && !!getView(SUMMARY_VIEW) && summaryFits
+  // 分离出去的普通窗口(IS_VIEW_WINDOW)只装主区,store 不往它的右栏开东西:胶囊照旧向上弹清单
+  const canRevealSummary = summaryEligible && !summaryInline && !IS_VIEW_WINDOW && !singleColumnShell && UI_MODE !== 'mobile' && !window.tangu?.mobile && summaryFits
   const revealSummaryHere = (card?: string): void => {
     if (!summaryOwner) useWorkspace.getState().activateLeaf(leaf.id) // 分屏的另一格:先让它成主区当前那格,概览才跟它
-    revealSummary(card)
+    revealSummary(card, activeId ?? null)
   }
   // Desk 胶囊只在开得了概览的地方出(窄列 / mini / 侧栏对话里 Desk 侧板本来就藏着,点了没处去)
   const deskChip = useDeskChip(deskEnabled && canRevealSummary ? activeId : null, running, summaryHere)
@@ -965,6 +970,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       const p = segAnchor.current
       if (on) armCanvasEnter(p && performance.now() - p.at < 1000 ? p.a : chatAnchor(chatViewRef.current)) // 进场对齐对话流里正看着的那条
       setCanvasExit(!on)
+      setRailOut(on)
       setCanvasPref({ on })
     },
     ariaLabel: t('chatcanvas.seg.aria'),
@@ -1006,6 +1012,7 @@ export function ChatView({ leaf, params }: ViewProps) {
 
   const [review, setReview] = useState<ReviewTarget>()
   const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
+  const deskCardsOk = summaryInline || (!canvasOn && !showReview && deskFits) // 概览里给不给两张 Desk 卡(见 TaskSummary 的 desk / humanDesk)
   const [expandedRun, setExpandedRun] = useState<string>()
   const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
   const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
@@ -1437,13 +1444,15 @@ export function ChatView({ leaf, params }: ViewProps) {
       {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
       {/* 摘要栏卡片栈(进度 / 后台 / 产物 / 来源 / 工作范围 / 插件卡 / Agent Desk 卡片态)住在原生右栏「概览」(SummaryView):
         * 主区前台这格是主人时画进右栏宿主;props / context / 按会话的开合原样 */}
-      {summaryOwner && <SummaryPortal>
+      {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
         <TaskSummary
           sessionId={activeId}
           onRetry={params.readOnly ? undefined : () => retryOnce(activeId)}
           onContinue={params.readOnly || !turnHasOutput(activeMessages) ? undefined : () => retryOnce(activeId, 'continue')}
-          desk={deskEnabled && activeId ? <DeskCard key="desk" sessionId={activeId} /> : null}
-          humanDesk={deskEnabled && activeId ? <HumanDeskCard key="humandesk" sessionId={activeId} /> : null}
+          // 右栏里:画布 / 审阅开着、或对话列放不下 Desk 侧板时不给两张 Desk 卡(点「展开」侧板出不来,卡却藏了 = 死路;
+          // 搬家前这几种情况整叠本来就不在场)
+          desk={deskEnabled && activeId && deskCardsOk ? <DeskCard key="desk" sessionId={activeId} /> : null}
+          humanDesk={deskEnabled && activeId && deskCardsOk ? <HumanDeskCard key="humandesk" sessionId={activeId} /> : null}
           teamStatus={activeId ? <>
             {teamDesk && <TeamStatus sessionId={activeId} />}
             <SubChatStatus sessionId={activeId} />
@@ -1483,7 +1492,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             openWsFile(targetFor(f, s.cfg, activeId || '', mvCfg.execMode))
           }}
         />
-      </SummaryPortal>}
+      </SummarySlot>}
       </div>
       {creation.current && <ErrorBoundary key={'creation:' + creation.current.key}>
         <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={!phoneCanvas && creationFits && !occupied} /></Suspense>

@@ -769,7 +769,7 @@
  * 卡宽 = 右栏内容区宽 − 左右各 12,顶上留 8;车道高度 = 宿主高度(fitCards 量的是 .t2-rail)。 */
 .t2-summary-pane { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .t2-summary-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.t2-rail {
+.t2-summary-host > .t2-rail {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -822,15 +822,60 @@
 }
 /* .show = Desk 之外有卡在场;只有 Desk 时看它在不在演(.gone = 展开侧板期间卡片隐身)。
  * 原来挂在对话列的 ≥760 容器查询里;搬进右栏后无条件(右栏收着时视图卸掉,栈根本不在)。 */
-.t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone))) { display: flex; }
-.t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 1; scale: 1; translate: none; }
+.t2-summary-host .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone))) { display: flex; }
+.t2-summary-host .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 1; scale: 1; translate: none; }
 @starting-style {
-  .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 0; scale: 0.8; translate: 100% 0; }
+  .t2-summary-host .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 0; scale: 0.8; translate: 100% 0; }
 }
 /* 每张卡 hug 内容,列表卡正文封顶 240、Desk 展开固定 380(2026-10-25 卡片栈)。
  * 窄右栏(254 宽)下 Agent Desk 卡头让文件名先缩、标题「Agent Desk」留全。 */
 .t2-rail .agent-desk-card .t2-card-title > :not(.agent-desk-card-title) { flex: none; }
 .t2-rail .agent-desk-card .agent-desk-card-title { flex: 0 1 auto; }
+/* 内联形态(.t2-rail--inline,SummarySlot):没注册右栏「概览」的环境(单列 / 平板 / 手机)照搬家前的样子画在对话列里 ——
+ * 绝对定位叠在滚动区右缘,对话列 ≥760 才出来,正文 / 输入框 / 欢迎区 / 回到底部 / toast 让出 --tsum-w;画布 / 审阅(data-off)收卡。
+ * 只认这个类:桌面 / web 宽屏的栈在右栏宿主里,一条都不命中。阈值、让位不加过渡的来由见 git 历史里搬家前的这一段。 */
+.t2-chat-view { --tsum-w: 296px; --tsum-gut: 16px; }
+.t2-rail--inline {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--tsum-w);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px var(--tsum-gut) 16px 0; /* 上下同值:概览卡顶到聊天区上缘 = Desk 卡底到聊天区下缘 */
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 5;
+}
+@container (min-width: 760px) {
+  .t2-rail--inline :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone))) { display: flex; }
+  .t2-rail--inline :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 1; scale: 1; translate: none; }
+  @starting-style {
+    .t2-rail--inline :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 0; scale: 0.8; translate: 100% 0; }
+  }
+  /* 过渡写在容器查询里:卡片因内容出现 / 消失时平滑让位;因宽度跨 760 时规则与过渡同帧失配,让位与右栏补间同帧落位 */
+  .t2-chat-view:has(.t2-rail--inline) :is(.t2-stream, .composer-anchor, .t2-chat-col > .t2-empty, .t2-toast-dock) {
+    transition-property: padding-right, right;
+    transition-duration: 0.45s;
+    transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .t2-chat-view:has(.t2-rail--inline) .t2-jump {
+    transition-property: right, color, border-color;
+    transition-duration: 0.45s, var(--duration-fast, 0.15s), var(--duration-fast, 0.15s);
+    transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) :is(.t2-stream, .composer-anchor) { padding-right: var(--tsum-w); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) :is(.t2-chat-col > .t2-empty, .t2-toast-dock) { right: var(--tsum-w); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-jump { right: calc(var(--tsum-w) + 22px); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off])) .t2-bgstrip { display: none; }
+  .t2-chat-col:has(.t2-rail--inline:not([data-off])) .human-desk-side { display: none; }
+}
+@container (max-width: 759.9px) {
+  .t2-rail--inline .t2-tsum, .t2-rail--inline .t2-tsum > .t2-card { pointer-events: none; }
+}
+.t2-rail--inline[data-off] :is(.t2-tsum, .agent-desk-card, .human-desk-card) { display: none; opacity: 0; scale: 0.8; translate: 100% 0; }
+.t2-chat-view:has(> .pr-side) .t2-rail--inline { visibility: hidden; }
+.child-chat-panel .t2-rail--inline { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .t2-tsum, .agent-desk-card, .human-desk-card, .t2-jump, .t2-stream, .composer-anchor, .t2-chat-col > .t2-empty { transition: none; }
   .t2-tsum, .agent-desk-card, .human-desk-card { scale: 1; translate: none; }

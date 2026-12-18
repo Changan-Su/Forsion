@@ -49,11 +49,18 @@ export function useSummaryOwner(leafId: string, eligible: boolean): boolean {
 /** 把卡片栈画进右栏宿主。portal 里的合成事件会沿 React 树冒泡回 ChatView 根:那边的引用落区处理按 DOM 判
  *  (inChat),这里**不** stopPropagation(会连原生冒泡一起停,document 上的文件拖放守卫就接不到)。
  *  外层保留 .t2-rail:TaskSummary 的 fitCards / summaryMotion 量的是栈的父节点。 */
-export function SummaryPortal({ children }: { children: React.ReactNode }) {
+export function SummaryPortal({ sessionId, children }: { sessionId: string | null; children: React.ReactNode }) {
   const host = useSummaryHost((s) => s.host)
   if (!host) return null
   return createPortal(
-    <div className="t2-rail">{children}</div>,
+    <div className="t2-rail" data-session={sessionId ?? undefined}>{children}</div>,
     host,
   )
+}
+
+/** 卡片栈落在哪:有右栏「概览」的环境 portal 进右栏宿主;没注册概览的环境(单列 / 平板 / 手机)照搬家前的样子
+ *  内联在对话列里(.t2-rail--inline:≥760 才出来、正文让位;`off` = 画布 / 审阅开着,卡片收起)。 */
+export function SummarySlot({ inline, off, sessionId, children }: { inline: boolean; off: boolean; sessionId: string | null; children: React.ReactNode }) {
+  if (inline) return <div className="t2-rail t2-rail--inline" data-off={off ? '' : undefined}>{children}</div>
+  return <SummaryPortal sessionId={sessionId}>{children}</SummaryPortal>
 }
