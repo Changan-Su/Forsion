@@ -89,9 +89,11 @@ function writeFixture(tmp) {
 function engineProc(home) {
   if (process.platform !== 'darwin') throw new Error('check:addon-engine reads the engine child via `ps -E` (macOS only)')
   const out = execFileSync('ps', ['-E', '-ww', '-axo', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
+  // 桌面把 TANGU_HOME 解析成真实路径再交给引擎(macOS 的临时目录 /var → /private/var):两种写法都认
+  const homes = [...new Set([home, fs.realpathSync(home)])]
   let best = null
   for (const line of out.split('\n')) {
-    if (!line.includes('dist/standalone/main.js') || !` ${line} `.includes(` TANGU_HOME=${home} `)) continue
+    if (!line.includes('dist/standalone/main.js') || !homes.some((h) => ` ${line} `.includes(` TANGU_HOME=${h} `))) continue
     const pid = Number(line.trim().split(/\s+/)[0])
     const port = Number(/ --port[= ](\d+)/.exec(line)?.[1])
     const token = / TANGU_LOCAL_TOKEN=(\S+)/.exec(line)?.[1]

@@ -190,7 +190,8 @@ describe('verify:宿主自己核,不信副本说的', () => {
   }
   it('「拓展的工具和技能」开着也不换带引擎那一半的副本(引擎那头不跟着换)→ failed(engine-half)', async () => {
     const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
-    for (const extra of [{ 'skills/x/SKILL.md': '# x' }, { 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'agents/a/config.toml': '' }]) {
+    const extras: Record<string, string>[] = [{ 'skills/x/SKILL.md': '# x' }, { 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'agents/a/config.toml': '' }]
+    for (const extra of extras) {
       const s = await setup({ engine: true })
       const j = await started(s)
       await HONEST(j)
