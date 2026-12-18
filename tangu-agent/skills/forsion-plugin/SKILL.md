@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Skip this skill for local plugin ZIP installs. Use plugin_sandbox directly where available. 开发 Forsion / Tangu 插件、主题、Space、智能体(agent)、捆绑包(bundle)或上架扩展时使用。也用于排查已装插件、Space、视图消失、加载失败或更新后故障。含体检脚本 tools/check-plugin.mjs、五类官方模板(samples/)及两种插件各自的格式约束。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.170.1
+  version: 1.170.2
   author: Forsion
   category: Forsion
 ---
@@ -52,7 +52,7 @@ When the user wants a plugin they **installed** to do more, look or work differe
 6. **Tell the user**, in plain words, in the message that hands it over (even if your plan said it):
    - where it hooks, and which hooks follow the base's UI (may need adapting later);
    - which of the base's data it reads (never writes);
-   - how to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons**, restart, then the **Load into Forsion** button (Chinese UI: **在 Forsion 中加载**; name it) in Coding Studio's Sandbox panel or on the sandbox card (not "Install in my Forsion"; desktop only);
+   - if Plugin add-ons is off, turn it on in Settings › Plugins › Installed plugins and restart. Then use the **Load into Forsion** button (Chinese UI: **在 Forsion 中加载**; name it) in Coding Studio's Sandbox panel or on the sandbox card (not "Install in my Forsion"; desktop only);
    - how to turn it off: Settings › Plugins › <the base> › Add-ons.
 7. **Can't be done as an add-on** only if what the base already computes or saves must come out different (how it calculates, an action's own steps); anything new after its events or by its views (a notice, a badge, an export) is an add-on however worded: plan it, no options. Can't? Open your reply with that: an add-on can't change it in this version. Then offer exactly two options: ① an add-on doing the nearest thing (it computes the user's rule after each of the base's events and shows it by the base's result); ② the user's own copy under a **new id** (no more updates from the original). Let the user choose; write nothing before they do; never edit the installed package.
 8. **"Let Tangu adapt" requests** (from Forsion, your working folder a copy of an installed add-on): follow "Adapting an add-on (rebase)" in addons.md, not steps 1–7.

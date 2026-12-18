@@ -748,7 +748,7 @@ interface TanguStoredConfig {
   /** 前台窗口采样接缝(electron/activeWindow.ts):开=插件可读「现在焦点在哪个 app」。
    *  默认关,且入口只在开发者选项 —— 同 mcpEnabled 的信任边界纪律,必须用户显式开启。 */
   activeWindowEnabled: boolean
-  /** 「插件拓展」(2026-12-05+,测试性):开 = 收带 `extends` 的拓展包(apiVersion 2)。缺省关,关着时拓展包按接口不兼容处理、代码不读。
+  /** 「插件拓展」:开 = 收带 `extends` 的拓展包(apiVersion 2)。桌面缺省开,关着时拓展包按接口不兼容处理、代码不读。
    *  主进程启动时读一次(pluginAddonsFlag.ts),拨了要重启才生效 —— 插件门禁与每个窗口的命令登记处必须看同一个值。 */
   pluginAddonsEnabled: boolean
   /** 有会话运行时阻止电脑闲置休眠(electron/keepAwake.ts)。默认关。 */
@@ -835,7 +835,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   computerHistoryExclude: { apps: [], domains: [] },
   mcpEnabled: false,
   activeWindowEnabled: false,
-  pluginAddonsEnabled: false,
+  pluginAddonsEnabled: true,
   keepAwakeWhileRunning: false,
   autoResumeInterrupted: true,
   closeAction: 'ask',
@@ -916,7 +916,7 @@ const keepAwake = createKeepAwake({
 // init 在 deviceSecrets.init 之后(K5 门控要有状态);isLocked 接 K2 的 remoteSafety(R-26:锁定时不弹首次确认)。
 const remoteSessions = createRemoteSessions({
   file: () => join(app.getPath('userData'), REMOTE_SESSIONS_FILE),
-  unitHostEnabled: async () => (await readShellConfig()).unitHostEnabled === true,
+  unitHostEnabled: async () => readShellConfig().then((shell) => shell.unitHostEnabled === true, () => false),
   readCap: async () => normalizeCap((await readHomeConfig()).remote?.maxApprovalMode),
   writeCap: (m) => configQueue(() => updateHomeConfig((home) => withRemoteCap(home, m))),
   accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
@@ -998,7 +998,15 @@ function cutoverEngine() {
 
 async function readShellConfig(): Promise<Partial<TanguStoredConfig>> {
   let cur: Partial<TanguStoredConfig> = {}
-  try { cur = JSON.parse(await readFile(configPath(), 'utf8')) } catch { /* 无文件 → 空 */ }
+  try {
+    const parsed: unknown = JSON.parse(await readFile(configPath(), 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid desktop configuration')
+    cur = parsed as Partial<TanguStoredConfig>
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+    const entryExists = await lstat(configPath()).then(() => true, (err: NodeJS.ErrnoException) => err.code !== 'ENOENT')
+    if (entryExists) throw e // A broken link is unreadable rather than a new profile.
+  }
   // 首启从旧 desktop 迁移:本端 shell 配置无 mode(从未初始化)→ 依次尝试旧目录继承连接设置
   // (mode=managed + 云 token + 同步/工作区等)。tangu-agent-desktop2 = 2.4.0 包名 Forsion 化前的
   // dev userData 目录(打包版 userData 走 productName「Forsion」,不受包名影响);tangu-agent-desktop = 1.0。
@@ -1025,13 +1033,17 @@ async function readShellConfig(): Promise<Partial<TanguStoredConfig>> {
  * config.json 各段(存在即权威)覆盖其上 → 唯一真源在 config.json,desktop 文件仅兜底 + 存 shell 键。
  */
 async function loadConfig(): Promise<TanguStoredConfig> {
-  const shell = await readShellConfig()
+  const shell = await readShellConfig().catch(() => undefined)
   const home = await readHomeConfig()
   const cloud = home.cloud || {}, browser = home.browser || {}, notes = home.notes || {}, tts = home.tts || {}, asr = home.asr || {}
   const auxModels = home.models || {} // 辅助模型段(引擎侧 specialAgentsConfig / visionService 读同一段)
   const merged: TanguStoredConfig = {
     ...DEFAULT_CONFIG,
     ...shell, // 旧 desktop 文件:既给 shell 键,也作未迁移段的回落
+    // Only a known, unset preference gets the desktop default. Sandbox launchers opt in explicitly.
+    pluginAddonsEnabled: !!shell && (shell.pluginAddonsEnabled === undefined
+      ? !SANDBOX && DEFAULT_CONFIG.pluginAddonsEnabled
+      : shell.pluginAddonsEnabled === true),
     ...(home.cloud !== undefined ? { cloudUrl: cloud.url || '', modelId: cloud.defaultModel || '' } : {}),
     ...(home.sandbox !== undefined ? { sandbox: home.sandbox } : {}),
     hostSandbox: normalizeHostSandboxConfig(home.hostSandbox),
@@ -1109,6 +1121,10 @@ function saveConfig(
   })
 }
 async function writeConfigPatch(patch: Partial<TanguStoredConfig>, accountCreds: ReturnType<typeof loadTanguCreds>): Promise<void> {
+  if ('pluginAddonsEnabled' in patch && typeof patch.pluginAddonsEnabled !== 'boolean') throw new Error('Invalid plugin add-ons preference')
+  const shellKeys = SHELL_KEYS.filter((key) => key in patch)
+  const tokenTouched = 'token' in patch
+  const shell = shellKeys.length || tokenTouched ? await readShellConfig() : undefined
   const accountPatch: Partial<ReturnType<typeof loadAccountCloudSettings>> = {}
   if ('forsionSyncEnabled' in patch) accountPatch.forsionSyncEnabled = patch.forsionSyncEnabled === true
   if ('forsionLastSyncedAt' in patch) accountPatch.forsionLastSyncedAt = patch.forsionLastSyncedAt || 0
@@ -1118,12 +1134,12 @@ async function writeConfigPatch(patch: Partial<TanguStoredConfig>, accountCreds:
   }
   // P1-K5:external token 进加密存储(setExternalToken 顺带删掉 shell 里残留的旧原件)。下面读 shell 必须排在它之后,
   // 否则写回的是删之前那份 → 下次启动迁移按「shell 为准」把旧 token 盖回来。
-  if ('token' in patch) await deviceSecrets.setExternalToken(String(patch.token ?? ''))
-  // shell 键
-  const shell = await readShellConfig()
-  let shellTouched = false
-  for (const k of SHELL_KEYS) if (k in patch) { (shell as any)[k] = (patch as any)[k]; shellTouched = true }
-  if (shellTouched) await writePrivateJson(configPath(), shell)
+  if (tokenTouched) await deviceSecrets.setExternalToken(String(patch.token ?? ''))
+  if (shell && shellKeys.length) {
+    const next = tokenTouched ? await readShellConfig() : shell
+    for (const key of shellKeys) (next as Record<string, unknown>)[key] = patch[key]
+    await writePrivateJson(configPath(), next)
+  }
   // config-backed 键 → config.json 段:持跨进程写锁、在写入那一刻的内容上合并(引擎 / CLI 同写这份);
   // patch 里没有这类键(最常见的 lastApprovalMode 之类)就不碰锁
   if (applyHomePatch({}, patch)) await updateHomeConfig((home) => applyHomePatch(home, patch))
@@ -1185,8 +1201,8 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
 async function migrateCloudTokenToAuthJson(): Promise<void> {
   try {
     const home = await readHomeConfig()
-    const shell = (await readShellConfig()) as Record<string, any>
-    const legacy = home.cloud?.token || shell.cloudToken
+    const shell = await readShellConfig().catch(() => undefined) as Record<string, any> | undefined
+    const legacy = home.cloud?.token || shell?.cloudToken
     if (!legacy) return
     const creds = loadTanguCreds()
     if (!creds.token) saveTanguCreds({ ...creds, token: String(legacy) })
@@ -1197,7 +1213,7 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
         return c
       })
     }
-    if (shell.cloudToken) {
+    if (shell?.cloudToken) {
       delete shell.cloudToken
       await writePrivateJson(configPath(), shell)
     }
@@ -4079,8 +4095,8 @@ app.whenReady().then(async () => {
     protectedIds: () => new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)]),
     // 来源被移除 / 停用:它装的插件不再更新(不报错,安静地停)。
     paused: (id) => sources.updatesPaused(id),
-    // 「有拓展对不上时先别更新」只在「插件拓展」开着时算数(init 在 initPluginAddons 之前跑,这里自己读一次配置;读不到 = 关、不挡)
-    addonsOn: async () => (await loadConfig()).pluginAddonsEnabled === true,
+    // The updater, plugin loader and renderers all use the same snapshot for this launch.
+    addonsOn: pluginAddonsEnabled,
     // 自动更新暂存拓展包时过手动安装那同一道「服务端标成内容的条目不当代码装」(读不出种类也不装;来源条目不问,同手动安装)。
     // 更新器只在开关开着时调(R1 P0-4)
     assertAddonKind: (id, buf) => (isSourceCardId(id) ? Promise.resolve() : assertNotContentAddon(buf, id, marketItemKind)),
@@ -4135,8 +4151,10 @@ app.whenReady().then(async () => {
   if (PRODUCT.market) await sources.load()
   // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
   // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上。
-  // 这时开关还没定(initPluginAddons 在后面),只做必要的两件;开着的在 initPluginAddons 之后补上其余(见那里)
+  // Recover interrupted moves before setting the session flag. Full add-on verification still runs below, before opening a window.
   await addonRebase?.ready().catch(() => {})
+  const addonsAtStartup = await loadConfig().then((cfg) => cfg.pluginAddonsEnabled, () => false)
+  initPluginAddons(addonsAtStartup)
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
   if (PRODUCT.market) void marketPluginUpdater.exclusive(() => marketPluginUpdater.keepLocalVersions()).catch((e) => console.warn('[market-updates] keep local versions:', e))
@@ -4456,12 +4474,11 @@ app.whenReady().then(async () => {
     const startCfg = await loadConfig()
     setActivityLogEnabled(startCfg.activityLogEnabled !== false)
     activeWindowOn = startCfg.activeWindowEnabled === true
-    initPluginAddons(startCfg.pluginAddonsEnabled) // 启动时定一次,拨开关要重启(pluginAddonsFlag.ts);须在开窗之前
     keepAwakeOn = startCfg.keepAwakeWhileRunning === true
     void pruneActivity()
     logActivity('app.start', { v: app.getVersion() })
   } catch { /* 装饰性,不阻塞启动 */ }
-  // 上面那次收拾时开关还没定(initPluginAddons 在这里):插件拓展开着的,开窗前补上「核过了」降回重核和清扫(addonRebase.ts load 第二段)
+  // 插件拓展开着的，开窗前补上「核过了」降回重核和清扫（addonRebase.ts load 第二段）。
   if (pluginAddonsEnabled()) await addonRebase?.ready().catch(() => {})
   // 电脑历史:按配置开录 / 保持关闭;7 天保留期启动时与每小时各清一次。配置读挂了也要 start(IPC 在等 ready),按全关起步。
   if (computerHistory) {

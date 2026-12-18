@@ -13,7 +13,7 @@
 
 ### 第一次运行
 
-1. 在桌面版安装并启用记忆闪卡 1.3.1 或更高版本。设置 › 高级 › 测试性功能 › 插件拓展，打开后重启。建议单独建测试智库。若没有这个开关，请检查客户端版本。
+1. 在桌面版安装并启用记忆闪卡 1.3.1 或更高版本。Forsion 2.15.1 起默认启用插件拓展。若关闭过，请在 设置 › 插件 › 已安装插件 打开「插件拓展」并重启。建议单独建测试智库。
 2. 在造物中新建一个插件作品，把所选目录内四个文件放在项目根。保留许可证和声明。将清单中的 id 改为自己的唯一英文包名，更新中英文名称、简介和版本。不要改原插件的文件。原插件包名为 flashcards，商店安装名为 flashcard。extends.id 使用前者。
 3. 用编程区的沙箱检查启动、缺少原插件时的提示和重载。准备好后点「在 Forsion 中加载」。这一步会在当前智库运行你的代码。不要同时启用同一包的本地副本和商店副本。
 4. 在测试智库创建 quiz.deck.md，复制下方内容，在文件树打开一次。点击「复习本组」，试读题面，再翻面试读答案。测试导出时重复运行命令，确认已有文件没被替换。停用拓展后再次打开命令面板或复习台，检查命令或按钮已经消失。
@@ -58,7 +58,7 @@ Choose one standalone folder. Neither needs an npm build. Use Forsion Desktop wi
 
 ### Run locally
 
-1. Install and enable Flashcard 1.3.1 or later. Turn on Settings › Advanced › Experimental features › Plugin add-ons and restart. Use a test vault. Check your desktop version if this setting is missing.
+1. Install and enable Flashcard 1.3.1 or later. Plugin add-ons are on by default starting with Forsion 2.15.1. If you turned them off, go to Settings › Plugins › Installed plugins, turn on Plugin add-ons and restart. Use a test vault.
 2. Create a plugin project in Creations. Copy the four files from one example into its root. Preserve LICENSE and NOTICE. Pick a unique package ID and update both names, descriptions and the version. Keep the base files intact. Use the manifest ID flashcards for extends.id. The store slug is flashcard.
 3. Test startup, a missing base and reload in the Coding Studio sandbox. Select **Load into Forsion** to run in the current vault. Avoid running a second copy of the same package.
 4. Copy the Markdown sample above into quiz.deck.md and open it once in the file tree. Start a review, read the question, flip and read the answer. Run **Export decks to Anki** twice and check the earlier file is unchanged. Disable the add-on and verify the command or button disappears.

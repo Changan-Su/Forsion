@@ -1,5 +1,5 @@
 /**
- * 插件拓展(Add-on,2026-12-05+,测试性)的契约:挂接种类、状态、挂接记录,和 `ctx.base` 的整体形状。
+ * 插件拓展契约，包括挂接种类、状态、挂接记录和 `ctx.base`。
  *
  * 拓展 = 带 manifest `extends` 的普通插件(apiVersion 2)。它对原插件做的每一件事落成挂接表里的一条记录,
  * 宿主在用的那一刻查表合成(方案 4.2 / 4.3)。这个目录的文件划分就是第 1 期的分工:
@@ -207,7 +207,7 @@ export interface AddonFacadeEnv {
 export class AddonNotImplementedError extends Error {
   readonly code = 'addon-not-implemented'
   constructor(member: string) {
-    super(`ctx.base.${member} is not available yet (plugin add-ons are experimental)`)
+    super(`ctx.base.${member} is not available`)
     this.name = 'AddonNotImplementedError'
   }
 }

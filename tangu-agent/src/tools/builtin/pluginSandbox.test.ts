@@ -203,7 +203,7 @@ describe('插件说的话圈成数据区', () => {
     expect(on).toMatch(/Plugin add-ons is on in the user's own Forsion/);
     expect(on).toMatch(/Load into Forsion in Coding Studio's Sandbox panel.*not count as made on this device/);
     expect(on).not.toMatch(/installs it with Install/);
-    expect(describeStatus(status({ addon: { ...addon, hostSwitch: false } }))).toMatch(/Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features/);
+    expect(describeStatus(status({ addon: { ...addon, hostSwitch: false } }))).toMatch(/Plugin add-ons is OFF: tell them to turn it on in Settings > Plugins > Installed plugins/);
     const missing = describeStatus(status({ addon: { base: 'flashcards', found: false, folder: '', version: '', hostSwitch: null } }));
     expect(missing).toMatch(/no installed plugin with that id.*does not start/);
     expect(missing).not.toMatch(/Plugin add-ons is (on|OFF)/);

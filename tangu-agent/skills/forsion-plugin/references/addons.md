@@ -1,4 +1,4 @@
-# Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
+# Plugin add-ons: `extends` and `ctx.base`
 
 ## Choose the host or a base
 
@@ -64,8 +64,8 @@ them in place, even when a sample has the same name as the plugin the user insta
 
 ## Where it runs
 
-- Desktop app only, and only while Settings › Advanced › Experimental features › **Plugin add-ons** is on (off by
-  default; the switch takes effect after restarting Forsion). Everywhere else — switch off, Android, the device page,
+- Desktop app only, and only while Settings › Plugins › Installed plugins › **Plugin add-ons** is on (on by default from
+  Forsion 2.15.1; changing the switch requires restarting Forsion). Everywhere else — switch off, Android, the device page,
   web, older Forsion versions, store updates — an add-on package is listed as incompatible (`blocked: 'api'`) and its
   code is never read.
 - No engine half yet: an add-on must not contain a top-level `tangu-plugins/`, `skills/` or `agents/` folder (any
@@ -181,8 +181,8 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.
   - Its samples: what each case checks, and that Forsion runs them when the base changes version; or why it has none
     (it only adds UI, none of the base's commands produces what it reads, or it only gets it from the base's saved data).
-  - How to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons** (off by default; restart
-    Forsion; a Forsion without that switch has to be updated first), then **Load into Forsion** in Coding Studio's
+  - If Plugin add-ons is off, turn it on in Settings › Plugins › Installed plugins and restart Forsion. Then use
+    **Load into Forsion** in Coding Studio's
     Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.
     Don't point them at "Install in my Forsion" for an add-on. That copy doesn't qualify for local development access.
   - How to turn it off: Settings › Plugins › <the base> › Add-ons (its switch, or "Original only").

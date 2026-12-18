@@ -7,15 +7,15 @@
  * user-data-dir(不碰 ~/.forsion-dev 和安装版;不改 HOME,带 --use-mock-keychain,不起沙箱 / 舞台子进程,所以不会弹系统钥匙串框;
  * 窗口照台架惯例静默,不抢前台)。
  *
- * 关着(缺省,O*):应用正常起来;闪卡、探针照常装、照常 setup 一次;拓展包被列成不兼容(blocked api)、代码一行没读没跑;
+ * 关着(O*):应用正常起来;闪卡、探针照常装、照常 setup 一次;拓展包被列成不兼容(blocked api)、代码一行没读没跑;
  *   命令面板跑闪卡的命令打开它的视图(复习台);翻面评分让闪卡经 ctx.app.writeFile 写一次卡组文件;
  *   命令面板跑探针的命令弹插件右键菜单、点一项、菜单收起;设置 › 插件里拓展那张卡挂着「不兼容」;主窗口没有提到插件的报错。
  *   带 --baseline <另一个 desktop 目录>(先在那边 npm run build,比如 main 的检出)时,同一份夹具先在那边跑一遍,
  *   插件列表(id / blocked / 版本 / 有没有代码)、设置页插件卡(id / 是否挡下 / 开关 / 文字)、setup 次数、主窗口报错逐项比对。
- * 开着(启动前把配置写好,N*):拓展排在闪卡之后装上;ctx.base 认得闪卡,`ctx.base.commands.before / after` 接得上,
+ * 开着(从没有保存拓展开关的旧配置升级,N*):拓展排在闪卡之后装上;ctx.base 认得闪卡,`ctx.base.commands.before / after` 接得上,
  *   ctx.account 上没有 request;复习台开着时停用 / 重新启用拓展,闪卡 setup 次数不变、复习台还是原来那个(同一个元素);
  *   停用闪卡 → 拓展跟着停(先问一句、点名拓展),重新启用 → 闪卡先起、拓展跟着起;
- *   设置 › 高级 › 测试性功能里「插件拓展」那一行在、开着,拨掉后开关灭、说明末尾换成「已更改，重启 Forsion 后生效。」、配置落盘;
+ *   设置 › 插件 › 已安装插件里「插件拓展」那一行在、开着,拨掉后开关灭、说明末尾换成「已更改，重启 Forsion 后生效。」、配置落盘;
  *   重启(同一份配置,界面切英文):拓展被挡下(拨掉的生效了),那一行英文在,拨开提示 "Restart Forsion to apply."。
  * 第 3 步「听事 + 读数据」(L*):拓展点名听 activity:review / achievement:review / file:**\/*.deck.md;复习台里把 5 张卡翻面评「简单」
  *   做完一轮 → 闪卡按批记一次活动(活动日志里也正好一行)、每张卡记一次成就、每张卡写一次卡组文件,拓展收到的恰好是这些;
@@ -66,7 +66,7 @@
  *
  *   引擎晚起时的汇总信(LT1–LT3,12-11;`--only letter`,整套也跑):见 letterSection 上面那段说明。
  *
- * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade|preswap|samples|adapters|rebase|letter] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop|adapter-flat] [--keep]
+ * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only defaults|off|on|ui|tangu|upgrade|preswap|samples|adapters|rebase|letter] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop|adapter-flat] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红;换版那段也只跑关着那次(其实写成开),VO1–VO6 必须红。
  *   --nc=upgrade-noop(隐含 --only upgrade):「新版」只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends ——
@@ -425,11 +425,60 @@ function compareBaseline(base, cur) {
 }
 
 // ───────────────────────────── 开着 ─────────────────────────────
+async function bootDefaults(root) {
+  const cases = [
+    { id: 'DF1', shell: undefined, enabled: true, name: 'new desktop defaults to on' },
+    { id: 'DF2', shell: '{"mode":"managed","pluginAddonsEnabled":true}', enabled: true, name: 'a previously enabled choice stays on' },
+    { id: 'DF3', shell: '{truncated', enabled: false, name: 'damaged desktop configuration is preserved and add-ons stay off' },
+  ]
+  for (const scenario of cases) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addons-defaults-'))
+    const userdata = path.join(home, 'userdata')
+    const config = path.join(`${userdata}-dev`, 'tangu-desktop-config.json')
+    let app
+    try {
+      if (scenario.shell !== undefined) {
+        fs.mkdirSync(path.dirname(config), { recursive: true })
+        fs.writeFileSync(config, scenario.shell)
+      }
+      const engineConfig = path.join(home, 'config.json')
+      const localUrl = 'http://127.0.0.1:1'
+      if (!scenario.enabled) {
+        fs.writeFileSync(engineConfig, JSON.stringify({ cloud: { url: localUrl, token: 'legacy-fixture' } }))
+      }
+      app = await electron.launch({
+        args: [`--user-data-dir=${userdata}`, '--use-mock-keychain', root],
+        cwd: root,
+        env: { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: localUrl, TANGU_BACKEND_URL: localUrl },
+      })
+      const win = await app.firstWindow()
+      await win.waitForFunction(() => !!window.tangu?.pluginAddonsEnabled)
+      const values = await win.evaluate(async () => ({
+        boot: window.tangu.pluginAddonsEnabled(),
+        saved: (await window.tangu.getConfig()).pluginAddonsEnabled,
+      }))
+      check(`${scenario.id} ${scenario.name}`, values.boot === scenario.enabled && values.saved === scenario.enabled
+        && (scenario.shell === undefined ? !fs.existsSync(config) : fs.readFileSync(config, 'utf8') === scenario.shell), JSON.stringify(values))
+      if (!scenario.enabled) {
+        const failed = await win.evaluate(() => window.tangu.setConfig({ pluginAddonsEnabled: true }).then(() => false, () => true))
+        check('DF4 a failed read cannot be turned into a new preference', failed && fs.readFileSync(config, 'utf8') === scenario.shell)
+        const auth = path.join(home, 'auth.json')
+        check('DF6 legacy engine credentials migrate even when the desktop config is unreadable',
+          fs.existsSync(auth) && JSON.parse(fs.readFileSync(auth, 'utf8')).token === 'legacy-fixture'
+          && !('token' in JSON.parse(fs.readFileSync(engineConfig, 'utf8')).cloud))
+      }
+    } finally {
+      if (app) await app.close().catch(() => {})
+      if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+    }
+  }
+}
+
 async function onHalf(root) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
   const fx = writeFixture(home)
   const stub = await startStubEngine({ sessions: [], messages: [] })
-  writeShellConfig(fx.udDev, stub.url, true)
+  writeShellConfig(fx.udDev, stub.url, undefined)
   let app
   try {
     let run = await launch(root, home, stub)
@@ -550,8 +599,12 @@ ctx.base.data.read().then((d) => { s.local.data = d && d.smoke }, (e) => { s.loc
     check('L6 本机做的拓展(造物里建项目、在 Forsion 中加载)读得到闪卡另存的那份 JSON;读完那份文件逐字节不变',
       local && local.data === 'base-json' && fs.readFileSync(jsonFile, 'utf8') === jsonBefore, JSON.stringify({ local, localErr }))
 
-    // 设置 › 高级 › 测试性功能:那一行(中文)在、开着;拨掉 → 提示重启生效、配置落盘
-    const adv = await openSettings(app, win, 'advanced/a-experimental')
+    // 设置 › 插件 › 已安装插件:那一行(中文)在、开着;拨掉 → 提示重启生效、配置落盘
+    await win.evaluate(() => window.tangu.setConfig({ closeAction: 'quit' }))
+    const diskConfigPath = path.join(fx.udDev, 'tangu-desktop-config.json')
+    check('DF5 saving an unrelated preference leaves the upgraded add-on default implicit',
+      !('pluginAddonsEnabled' in JSON.parse(fs.readFileSync(diskConfigPath, 'utf8'))))
+    const adv = await openSettings(app, win, 'amadeus-plugins/pl-forsion')
     const row = adv.locator('[data-setting-anchor="plugin-addons"]')
     const rowOk = await waitFor(async () => (await row.count()) === 1, 10000)
     const zhText = rowOk ? (await row.innerText()).replace(/\s+/g, ' ') : ''
@@ -562,10 +615,14 @@ ctx.base.data.read().then((d) => { s.local.data = d && d.smoke }, (e) => { s.loc
     const restartZh = noteBefore && await waitFor(async () => { const x = await row.innerText(); return x.includes('已更改，重启 Forsion 后生效') && x.split('重启 Forsion 后生效').length === 2 }, 5000)
     const zhAfter = rowOk ? await row.locator('[data-plugin-addons-switch]').getAttribute('aria-checked') : null
     const saved = await win.evaluate(async () => (await window.tangu.getConfig()).pluginAddonsEnabled)
-    check('N9 设置 › 测试性功能:「插件拓展」一行在、开着;拨掉后多出「已更改，重启 Forsion 后生效」、配置落盘',
-      rowOk && zhText.includes('插件拓展') && zhOn === 'true' && restartZh && zhAfter === 'false' && saved === false, JSON.stringify({ zhText, zhOn, zhAfter, restartZh, saved }))
+    const currentBoot = await win.evaluate(() => window.tangu.pluginAddonsEnabled())
+    check('N9 设置 › 插件 › 已安装插件:开关默认开，关闭提示重启，当前会话仍开着',
+      rowOk && zhText.includes('插件拓展') && !zhText.includes('开发中') && zhOn === 'true'
+      && restartZh && zhAfter === 'false' && saved === false && currentBoot === true
+      && JSON.parse(fs.readFileSync(diskConfigPath, 'utf8')).pluginAddonsEnabled === false,
+      JSON.stringify({ zhText, zhOn, zhAfter, restartZh, saved, currentBoot }))
     await adv.waitForTimeout(600)
-    await adv.screenshot({ path: path.join(OUT, 'on-experimental-zh.png') }).catch(() => {})
+    await adv.screenshot({ path: path.join(OUT, 'addon-setting-zh.png') }).catch(() => {})
     // 界面语言手选成英文(落在同一份配置里),重启
     await win.evaluate(() => localStorage.setItem('tangu_locale', 'en'))
     await app.close().catch(() => {})
@@ -577,7 +634,7 @@ ctx.base.data.read().then((d) => { s.local.data = d && d.smoke }, (e) => { s.loc
     const ad2 = list2.find((p) => p.id === ADDON)
     s = await smoke(win)
     check('N10 重启后拨掉的生效:拓展挡下(blocked api)、代码没跑;闪卡照常', ad2 && ad2.blocked === 'api' && !ad2.hasCode && s.up.flashcards === 1 && !s.up[ADDON], JSON.stringify({ addon: ad2, up: s.up }))
-    const adv2 = await openSettings(app, win, 'advanced/a-experimental')
+    const adv2 = await openSettings(app, win, 'amadeus-plugins/pl-forsion')
     const row2 = adv2.locator('[data-setting-anchor="plugin-addons"]')
     const row2Ok = await waitFor(async () => (await row2.count()) === 1, 10000)
     const enText = row2Ok ? (await row2.innerText()).replace(/\s+/g, ' ') : ''
@@ -589,7 +646,7 @@ ctx.base.data.read().then((d) => { s.local.data = d && d.smoke }, (e) => { s.loc
     check('N11 英文界面:「Plugin add-ons」一行在、关着、说明是英文;拨开提示 "Restart Forsion to apply."',
       row2Ok && enText.includes('Plugin add-ons') && !/[一-鿿]/.test(enText) && enOff === 'false' && restartEn && enAfter === 'true', JSON.stringify({ enText, enOff, enAfter, restartEn }))
     await adv2.waitForTimeout(600)
-    await adv2.screenshot({ path: path.join(OUT, 'on-experimental-en.png') }).catch(() => {})
+    await adv2.screenshot({ path: path.join(OUT, 'addon-setting-en.png') }).catch(() => {})
   } finally {
     if (app) await app.close().catch(() => {})
     try { stub.close() } catch { /* ignore */ }
@@ -4458,13 +4515,18 @@ async function absorbsSection(root, report) {
 
 async function main() {
   if (final.FROM) return final.fromResult()
+  if (ONLY === 'defaults' && NC) {
+    console.error('--only defaults does not support --nc')
+    process.exit(2)
+  }
   for (const r of [!['units', 'old'].includes(ONLY) && ROOT, BASELINE, OLD].filter(Boolean)) { // --only units / old 用不到本分支的 out/
     if (!fs.existsSync(path.join(r, 'out/main/main.js'))) { console.error(`缺 ${r}/out/main/main.js —— 先在那边 npm run build`); process.exit(1) }
   }
-  if (!PLUGIN_SRC && ONLY !== 'units') { console.error('找不到闪卡插件源(Forsion-Instrumentality-Project/forsion-plugin-flashcards),或设 FLASHCARDS_PLUGIN'); process.exit(1) }
+  if (!PLUGIN_SRC && !['units', 'defaults'].includes(ONLY)) { console.error('找不到闪卡插件源(Forsion-Instrumentality-Project/forsion-plugin-flashcards),或设 FLASHCARDS_PLUGIN'); process.exit(1) }
   const report = { nc: NC, root: ROOT, baseline: BASELINE, oldRoot: OLD, flashcards: PLUGIN_SRC && JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, 'manifest.json'), 'utf8')).version }
   try {
     const want = (k) => !ONLY || ONLY === k
+    if (want('defaults') && !NC) await bootDefaults(ROOT)
     if (want('off') && NC !== 'ui-off') {
       const cur = await offHalf(ROOT, 'branch')
       report.off = cur

@@ -3539,7 +3539,7 @@ export interface PluginContext {
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
   stage?: PluginStageApi
-  /** Plugin add-ons (2026-12-05+, experimental): only on an add-on's ctx (manifest `extends` + `apiVersion: 2`), only on the
+  /** Present on an add-on's ctx (manifest `extends` + `apiVersion: 2`) on the
    *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
    *  Members whose step hasn't landed yet throw `addon-not-implemented`. An add-on's `ctx.account` has no `request`.
    *  Types and files live in `./addons/` (see addons/types.ts).

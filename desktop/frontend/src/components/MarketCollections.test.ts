@@ -494,7 +494,7 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-confirm] [data-addon-confirm-note="switch-off"]')).toBeTruthy()
     expect(q<HTMLButtonElement>('[data-collection-confirm-go]')!.disabled).toBe(true)
     await click(q('[data-collection-confirm] [data-addon-open-setting]'))
-    expect(store.openSettings).toHaveBeenCalledWith('advanced/a-experimental')
+    expect(store.openSettings).toHaveBeenCalledWith('amadeus-plugins/pl-forsion')
   })
 
   it('new collection: name, add-ons in order, then one create request (it goes to review)', async () => {
