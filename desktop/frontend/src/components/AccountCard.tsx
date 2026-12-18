@@ -56,7 +56,7 @@ registerMessages({
     en: 'An extra allowance on top of your main quota, used only by Muse and automations on the cloud default background model',
   },
   'sidebar.account.menu.resetOn': { zh: '{date} 重置', en: 'Resets {date}' },
-  'sidebar.account.menu.useCard': { zh: '使用重置卡（{n} 张可用）', en: 'Use a reset card ({n} available)' },
+  'sidebar.account.menu.useCard': { zh: '使用重置卡（{n} 张）', en: 'Use a reset card ({n} left)' },
   'sidebar.account.menu.useCardConfirm': { zh: '再点一次确认使用', en: 'Click again to confirm' },
   'sidebar.account.menu.useCardFail': { zh: '重置卡使用失败', en: "Couldn't use the reset card" },
   'sidebar.account.menu.upgrade': { zh: '升级会员', en: 'Upgrade membership' },

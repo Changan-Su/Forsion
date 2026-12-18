@@ -125,7 +125,7 @@ it('requires confirmation, then shows the restored quotas after success', async 
   expect(dialog?.textContent).toContain('60%')
   expect(dialog?.textContent).toContain('8%')
   expect(dialog?.textContent).toContain('100%')
-  expect(dialog?.textContent).toContain('还能用的重置卡 1 张')
+  expect(dialog?.textContent).toContain('重置卡剩余 1 张')
   expect(onToast).not.toHaveBeenCalled()
   await act(async () => document.body.querySelector<HTMLButtonElement>('.reset-ceremony-continue')?.click())
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
@@ -303,7 +303,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await act(async () => button('再次点击确认').click())
     await mount(true, 'reply-2', 'test-account', true, current)
     await act(async () => finish({ status: 200, json: { success: true, quota: exhausted({ weeklyRemaining: 100 }).json, resetCards: 1 } }))
-    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('还能用的重置卡 1 张')
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('重置卡剩余 1 张')
   })
 
   it('跨到新的周额度周期时可以再次提示，且换号预备期间的额度不会被发布', async () => {

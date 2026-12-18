@@ -320,7 +320,7 @@ async function main(): Promise<void> {
     await accountMenu.getByTestId('account-points').getByText('1,240 积分').waitFor()
     check('⑨ 访客积分与邀请菜单通过账号桥读取，未开放cloudFetch', await accountMenu.getByRole('button', { name: '邀请奖励' }).isVisible() && await page.evaluate(() => !window.tangu?.cloudFetch))
     await quotaSummary.click()
-    check('⑨ 额度详情显示可用的额度重置卡', await accountMenu.getByRole('button', { name: '使用重置卡（1 张可用）' }).isVisible())
+    check('⑨ 额度详情显示可用的额度重置卡', await accountMenu.getByRole('button', { name: '使用重置卡（1 张）' }).isVisible())
     await page.waitForTimeout(500) // Capture the fully expanded popover after its entrance animation.
     await shot(page, 'account-quota')
     await accountMenu.getByRole('button', { name: '升级会员' }).click()
@@ -335,7 +335,7 @@ async function main(): Promise<void> {
     check('⑨ 邀请关闭后菜单隐藏入口，积分仍可见', await accountMenu.getByTestId('account-points').innerText() === '1,240 积分')
     invitationsEnabled = true
     await quotaSummary.click()
-    await accountMenu.getByRole('button', { name: '使用重置卡（1 张可用）' }).click()
+    await accountMenu.getByRole('button', { name: '使用重置卡（1 张）' }).click()
     const resetRequests = () => seen.filter((r) => r.method === 'POST' && r.url === '/api/token-quota/reset-card/use')
     check('⑨ 首次点重置卡只请求确认', resetRequests().length === 0)
     await accountMenu.getByRole('button', { name: '再点一次确认使用' }).click()

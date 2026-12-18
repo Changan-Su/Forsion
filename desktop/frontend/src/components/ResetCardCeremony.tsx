@@ -15,7 +15,7 @@ registerMessages({
   'reset.ceremony.both': { zh: '今日与本周额度已恢复', en: "Today's and this week's quota has been restored" },
   'reset.ceremony.dailyLabel': { zh: '今日', en: 'Today' },
   'reset.ceremony.weeklyLabel': { zh: '本周', en: 'This week' },
-  'reset.ceremony.remaining': { zh: '还能用的重置卡 {n} 张', en: '{n} usable reset cards left' },
+  'reset.ceremony.remaining': { zh: '重置卡剩余 {n} 张', en: '{n} reset cards remaining' },
   // 分档重置卡(2026-12)的卡全名:用卡动画、头像菜单、提醒条共用,界面上不出现 reset_card_plus 这种代码名
   'reset.card.name.reset_card': { zh: '超级重置卡', en: 'Super Reset Card' },
   'reset.card.name.reset_card_plus': { zh: '重置卡 Plus', en: 'Reset Card Plus' },
