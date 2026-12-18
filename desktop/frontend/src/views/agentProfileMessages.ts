@@ -1,5 +1,16 @@
 import { registerMessages } from '../i18n'
 registerMessages({
+  'agentProfile.overview': { zh: '概览', en: 'Overview' },
+  'agentProfile.message': { zh: '发消息', en: 'Message' },
+  'agentProfile.messageHint': { zh: '打开和 {name} 的私聊', en: 'Open a private chat with {name}' },
+  'agentProfile.overview.capabilities': { zh: '能力与日程', en: 'Capabilities and schedule' },
+  'agentProfile.overview.background': { zh: '后台与成长', en: 'Background and growth' },
+  'agentProfile.overview.enabledCount': { zh: '已启用 {count} 个', en: '{count} enabled' },
+  'agentProfile.overview.count': { zh: '{count} 个', en: '{count}' },
+  'agentProfile.overview.noSchedule': { zh: '没有日程', en: 'No schedule' },
+  'agentProfile.overview.on': { zh: '已开', en: 'On' },
+  'agentProfile.overview.off': { zh: '未开', en: 'Off' },
+  'agentProfile.overview.growthNone': { zh: '没有待复盘', en: 'Nothing to review' },
   'center.off': { zh: '未开启', en: 'Not enabled' },
   'center.actionsFor': { zh: '{name} 的更多操作', en: 'More actions for {name}' },
   'center.noMembers': { zh: '名册里还没有可以开启 Super Agent 的 Agent。', en: 'No agents in the roster can run as Super Agent yet.' },

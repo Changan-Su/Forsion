@@ -4,7 +4,7 @@ import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaM
 import { suggestAgentName } from '../../../../tangu-agent/src/contracts/agentNames'
 import { agentDescription, isStockAgent } from '../components/builtinAgentDescriptions'
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Activity, BookOpen, Bot, Dices, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, Loader2, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, Sparkles, Sprout, Star, Trash2, X } from 'lucide-react'
+import { Activity, BookOpen, Bot, Cpu, Dices, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, LayoutGrid, Loader2, MessageSquare, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, ShieldCheck, Sparkles, Sprout, Star, Trash2, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
@@ -15,6 +15,8 @@ import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness,
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
 import { openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter } from './agentProfileNav'
+import { openSolo } from '../sessionNav'
+import { nextOccurrence } from '../components/agentScheduleLib'
 import { HumanProfile, useMeIdentity } from './HumanProfile'
 import { AgentMemoryPanel } from '../components/AgentMemoryPanel'
 import { AgentLogPanel } from '../components/AgentLogPanel'
@@ -41,7 +43,7 @@ import { AgentAvatar } from '../components/AgentAvatar'
 import { AgentStandInGroup, StandInRosterRows, useStandInsByBody } from './AgentStandIns'
 import type { ModelInfo } from '../../../../tangu-agent/src/contracts/clientTypes'
 import type { EngineTarget } from '../services/engine/targets'
-import { superSettings, type SuperSettings } from '../services/backendService'
+import { getAgentSchedules, onSuperChange, superSettings, type SuperSettings } from '../services/backendService'
 import { formatDateTime } from '../format/time'
 import { homeKind, homeTarget } from '../services/engine/targets'
 import { track } from '../achievements/store'
@@ -50,18 +52,19 @@ import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { tanguCount } from '../tangu/telemetry'
 import { agentEngineLabel, agentEngineOf, agentEngineState, AGENT_ENGINE_IDS } from '../tangu/agentEngine'
 
-type Section = 'config' | 'skills' | 'mcp' | 'growth' | 'schedule' | 'human' | 'super'
+type Section = 'overview' | 'config' | 'skills' | 'mcp' | 'growth' | 'schedule' | 'human' | 'super'
 // 成长 = Agent 随时间积累的两层:记忆(它知道什么)+ 进化(HARNESS 工作笔记:它怎么做事)。09-19 从两个一级标签并成一个,
 // 协作单独呈现 HUMAN.md;窄栏保持紧凑导航，正文在独立滚动体中阅读。
 type Growth = 'memory' | 'log' | 'evolution'
 const GROWTH_ICON = { memory: BookOpen, log: ScrollText, evolution: Sprout } as const
 const SECTIONS: Array<{ id: Section; icon: typeof Bot }> = [
-  { id: 'config', icon: Settings2 }, { id: 'skills', icon: Sparkles }, { id: 'mcp', icon: Plug }, { id: 'human', icon: BookOpen }, { id: 'growth', icon: Sprout }, { id: 'schedule', icon: CalendarClock },
+  // 12-18 资料页整理:「概览」是第一个页签、打开资料默认落这里
+  { id: 'overview', icon: LayoutGrid }, { id: 'config', icon: Settings2 }, { id: 'skills', icon: Sparkles }, { id: 'mcp', icon: Plug }, { id: 'human', icon: BookOpen }, { id: 'growth', icon: Sprout }, { id: 'schedule', icon: CalendarClock },
   // 12-18 方案 A:Super Agent 的个人设置单独一个页签(全局的在总览);不显示的场合见 AgentProfile 里的 superHere
   { id: 'super', icon: Activity },
 ]
 /** 委托管理员只看得到这三页:MCP / 协作(human/)/ 成长(记忆、日志、工作笔记)的数据面都在那台设备的白名单外。 */
-const DELEGATED_SECTIONS = new Set<Section>(['config', 'skills', 'schedule'])
+const DELEGATED_SECTIONS = new Set<Section>(['overview', 'config', 'skills', 'schedule'])
 const sectionsFor = (): typeof SECTIONS => (isDelegatedAdmin() ? SECTIONS.filter((x) => DELEGATED_SECTIONS.has(x.id)) : SECTIONS)
 const EMPTY_CONFIG: AgentConfig = {}
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/ // 与引擎 agentRegistry 同
@@ -359,7 +362,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const superHere = !delegated && !agentEngineOf(agent) && !agent.standInOf && homeKind() !== 'cloud'
   const sections = sectionsFor().filter((x) => x.id !== 'super' || superHere)
   const approvalCap = useApp((x) => x.delegatedApprovalCap ?? null)
-  const [section, setSection] = useState<Section>(!delegated && humanJump ? 'human' : !delegated && (evolutionJumpAt || memoryJumpAt) ? 'growth' : superJumpAt && superHere ? 'super' : 'config')
+  const [section, setSection] = useState<Section>(!delegated && humanJump ? 'human' : !delegated && (evolutionJumpAt || memoryJumpAt) ? 'growth' : superJumpAt && superHere ? 'super' : 'overview')
   const navRef = useSectionNavSlide(section)
   const [growth, setGrowth] = useState<Growth>(evolutionJumpAt ? 'evolution' : 'memory')
   const [visitedMemory, setVisitedMemory] = useState(false)
@@ -463,7 +466,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   useEffect(() => { if (memoryJumpAt && !delegated) { navigate('growth'); setGrowth('memory') } }, [memoryJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (humanJump?.at && !delegated) navigate('human') }, [humanJump?.at]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (superJumpAt && superHere) navigate('super') }, [superJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (section === 'super' && !superHere) navigate('config') }, [section, superHere]) // eslint-disable-line react-hooks/exhaustive-deps -- 存成外部引擎后别停在空页
+  useEffect(() => { if (section === 'super' && !superHere) navigate('overview') }, [section, superHere]) // eslint-disable-line react-hooks/exhaustive-deps -- 存成外部引擎后别停在空页
   const patch = (p: Partial<NormalAgentDef>) => {
     Object.keys(p).forEach((key) => dirtyFields.current.add(key as keyof NormalAgentDef))
     setDraft((d) => {
@@ -517,6 +520,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   // 文件夹名 = slug = 主键。改名走引擎的 renameAgent(搬目录 + 改会话 / 消息 / 团队 / 自动化 / 通道里的引用);
   // 这里只把本地 store 里已加载的会话配置一并改掉,免得头像 / 昵称在重拉会话前按「已删 agent」渲染。
   // 详情栏(compact)不开放:那里连「在 Agents 中打开」都要一跳,改主键这种事放在全页。
+  // 发消息 = 打开和它的私聊(私聊统一入口 openSolo);停用的、委托管理员看的不出
+  const canMessage = !agent.disabled && !delegated && !agent.standInOf
   const canRename = !compact && !dirty && !!agent.libraryDir && !isStockAgent(agent.slug) && !delegated // 改名路由在委托管理员的白名单外
   const rename = async () => {
     const old = agent.slug
@@ -668,22 +673,23 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const engineModelOptions = [{ value: '', label: t('agentEngine.engineDefault', { name: agentEngineLabel(draftEngine) }) },
     ...engineModels.map((m) => ({ value: m.id, label: m.name })),
     ...(draft.engineModel && !engineModels.some((m) => m.id === draft.engineModel) ? [{ value: draft.engineModel, label: draft.engineModel }] : [])]
+  const modelField = draftEngine
+    ? <><ProfileSelectField field="engineModel" label={t('agentProfile.model')} value={draft.engineModel || ''} options={engineModelOptions} disabled={delegated} onChange={(engineModel) => patch({ engineModel })} />
+      <p className="agent-profile-muted">{t('agentEngine.modelHint', { name: agentEngineLabel(draftEngine) })}</p></>
+    : <ProfileModelField field="model" models={s.models || []} value={draft.model || ''} label={t('agentProfile.model')} onChange={(model) => patch({ model })} />
+  /* 委托管理员:只列不超过那台设备远程上限的三档,不给「跟随会话」(远端写空值会被钳成上限本身);存值为空时显示成上限那档(不写回);存着「自定义」时只读。 */
+  const approvalField = delegated ? (() => { const f = delegatedApprovalField(draft.approvalMode, approvalCap, approvalOptions(t)); return <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={f.value} disabled={f.disabled} options={f.options} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} /> })()
+    : <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={draft.approvalMode || ''} options={approvalOptions(t)} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} />
   const runSettings = <>
-    {draftEngine
-      ? <><ProfileSelectField field="engineModel" label={t('agentProfile.model')} value={draft.engineModel || ''} options={engineModelOptions} disabled={delegated} onChange={(engineModel) => patch({ engineModel })} />
-        <p className="agent-profile-muted">{t('agentEngine.modelHint', { name: agentEngineLabel(draftEngine) })}</p></>
-      : <><ProfileModelField field="model" models={s.models || []} value={draft.model || ''} label={t('agentProfile.model')} onChange={(model) => patch({ model })} />
+    {modelField}
     {/* 三个同级下拉一种控件(10-25 第四轮 4.3):模型那颗触发器 + 就地展开;审批档的名字与输入框模式菜单同一套。 */}
-    <ProfileSelectField field="thinking" label={t('agentProfile.thinking')} value={draft.thinkingLevel || ''} options={thinkingOptions(t)} onChange={(v) => patch({ thinkingLevel: v as NormalAgentDef['thinkingLevel'] })} /></>}
-    {/* 委托管理员:只列不超过那台设备远程上限的三档,不给「跟随会话」(远端写空值会被钳成上限本身);存值为空时显示成上限那档(不写回);存着「自定义」时只读。 */}
-    {delegated ? (() => { const f = delegatedApprovalField(draft.approvalMode, approvalCap, approvalOptions(t)); return <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={f.value} disabled={f.disabled} options={f.options} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} /> })()
-      : <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={draft.approvalMode || ''} options={approvalOptions(t)} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} />}
+    {!draftEngine && <ProfileSelectField field="thinking" label={t('agentProfile.thinking')} value={draft.thinkingLevel || ''} options={thinkingOptions(t)} onChange={(v) => patch({ thinkingLevel: v as NormalAgentDef['thinkingLevel'] })} />}
+    {approvalField}
     {delegated && <p className="agent-profile-muted" data-approval-cap={approvalCap || ''}>{t('delegatedAdmin.approvalCapHint', { mode: t(MODE_KEY[approvalCap || 'readonly']) })}</p>}
     {/* Muse 有两个档:这里的只管和它聊天时;后台周期按「权限档」(设置 › Agent › 后台 Agent)。两处互相指路(10-13 用户反馈「放权了还要批」)。 */}
     {agent.slug === 'muse' && !delegated && <button type="button" className="agent-profile-link" data-act="muse-tier-link" onClick={() => useApp.getState().openSettings('agents/ag-special/muse')}>{t('agentProfile.museApprovalScope')}<ExternalLink size={13} /></button>}
   </>
-  const agentConfiguration = <>
-    <ProfileGroup title={t('agentProfile.instructions')} hint={t('agentProfile.instructionsHint')}>
+  const instructionsGroup = <ProfileGroup title={t('agentProfile.instructions')} hint={t('agentProfile.instructionsHint')}>
       {/* key = token:换了一份提示(409 之后重读、别的窗口改过)就重挂,上一份的「替换」确认态不带过去 */}
       {builtinUpdate && <BuiltinUpdateNotice key={builtinUpdate.token} update={builtinUpdate} busy={builtinBusy || busy}
         adoptBlocked={dirty && (dirtyFields.current.has('systemPrompt') || dirtyFields.current.has('soul'))}
@@ -692,7 +698,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       <ProfileTextEditor readOnly={fixed} label={t('agentProfile.prompt')} value={draft.systemPrompt || ''} onChange={(systemPrompt) => patch({ systemPrompt })} />
       <ProfileTextEditor readOnly={fixed} label={t('agentProfile.soul')} value={draft.soul || ''} onChange={(soul) => patch({ soul })} />
     </ProfileGroup>
-    <details className="profile-disclosure"><summary>{t('agentProfile.permissions')}</summary><div className="agent-config-fields">
+  const permissionsGroup = <details className="profile-disclosure"><summary>{t('agentProfile.permissions')}</summary><div className="agent-config-fields">
       <label className="agent-field">{t('agentProfile.tools')}<select aria-label={t('agentProfile.tools')} value={draft.toolsMode || ''} onChange={(e) => patch({ toolsMode: e.target.value as NormalAgentDef['toolsMode'] || undefined, toolsList: [] })}><option value="">{t('agentProfile.all')}</option><option value="deny">{t('agentProfile.denyTools')}</option><option value="allow">{t('agentProfile.allowTools')}</option></select></label>
       {loadError && <p className="agent-profile-error">{loadError}<button onClick={() => setRetry((v) => v + 1)}>{t('agentProfile.retry')}</button></p>}
       {draft.toolsMode && <div className="agent-equipment-list">{builtins.map((tool) => <EquipmentRow key={tool.name} name={tool.name} description={tool.description} checked={(draft.toolsList || []).includes(tool.name)}
@@ -700,7 +706,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {/* 电脑历史 / 云同步:引擎不收远端写这两样(委托管理员),开关不出 */}
       {!delegated && <label className="agent-equipment-item" data-field="activityAccess"><input type="checkbox" checked={!!draft.activityAccess} onChange={(e) => patch({ activityAccess: e.target.checked })} />{t('agentProfile.activityAccess')}</label>}
     </div></details>
-    <details className="profile-disclosure"><summary>{t('agentProfile.advanced')}</summary><div className="agent-config-fields">
+  const advancedGroup = <details className="profile-disclosure"><summary>{t('agentProfile.advanced')}</summary><div className="agent-config-fields">
       {/* 跑在外部引擎上:轮数由引擎自己管(第二轮 C2-1 方案图:置灰 + 一句说明) */}
       <label className="agent-field" data-engine-managed={draftEngine || undefined}>{t('agentProfile.maxIterations')}<span className="agent-field-inline"><input type="number" min="1" placeholder={t('agentProfile.default')} disabled={!!draftEngine} value={draftEngine ? '' : draft.maxIterations ?? ''} onChange={(e) => patch({ maxIterations: e.target.value ? Math.max(1, Math.floor(Number(e.target.value))) : null })} />{draftEngine && <small className="agent-profile-muted">{t('agentEngine.selfManaged', { name: agentEngineLabel(draftEngine) })}</small>}</span></label>
       {/* Agents 同步先封住(2026-11-27):锁住写「暂不同步」,不进脏字段、保存不带 cloudSync */}
@@ -708,7 +714,34 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         ? <div className="agent-equipment-item is-sealed" data-field="cloudSync" data-sealed="">{t('agentProfile.cloudSync')}<small className="agent-profile-muted">{t('sync.sealed')}</small></div>
         : <label className="agent-equipment-item" data-field="cloudSync"><input type="checkbox" checked={!!draft.cloudSync} onChange={(e) => patch({ cloudSync: e.target.checked })} />{t('agentProfile.cloudSync')}</label>)}
     </div></details>
-  </>
+  // 分身在聊天通道里替它回话,通道消息算远程发起、不交给外部引擎:跑在别处的 Agent 先不显示(第二轮表)
+  const standInHere = !!agent.libraryDir && !agent.standInOf && agent.slug !== 'muse' && !delegated && !savedEngine
+  const has = (tab: Section): boolean => sections.some((x) => x.id === tab)
+  const policyValue = (ids: string[] | undefined | null, count: 'agentProfile.overview.enabledCount' | 'agentProfile.overview.count'): string =>
+    !ids ? t('agentProfile.skillAuto') : ids.length ? t(count, { count: ids.length }) : t('agentProfile.skillOff')
+  const jump = (tab: Section, anchor?: string) => {
+    navigate(tab)
+    if (anchor) window.setTimeout(() => scrollRef.current?.querySelector(anchor)?.scrollIntoView({ block: 'start' }), 60)
+  }
+  const row = (tab: Section, Icon: typeof Bot, label: string, value: React.ReactNode, anchor?: string) => <button type="button" className="profile-overview-row" data-overview-row={tab} onClick={() => jump(tab, anchor)}>
+    <Icon size={15} /><span>{label}</span><small>{value}</small><ChevronRight size={14} /></button>
+  // 概览(12-18):一屏行式清单。模型 / 审批模式原位改(走下面同一个草稿保存栏),其余每行带当前值、点行跳到对应页签
+  const overview = <div className="profile-overview" data-profile-overview>
+    <ProfileGroup title={t('agentProfile.quickSettings')}>
+      <div className="profile-overview-field"><Cpu size={15} aria-hidden="true" />{modelField}</div>
+      <div className="profile-overview-field"><ShieldCheck size={15} aria-hidden="true" />{approvalField}</div>
+    </ProfileGroup>
+    {(has('skills') || has('mcp') || has('schedule')) && <ProfileGroup title={t('agentProfile.overview.capabilities')}>
+      {has('skills') && row('skills', Sparkles, t('agentProfile.skills'), policyValue(draft.enabledSkillIds, 'agentProfile.overview.enabledCount'))}
+      {has('mcp') && row('mcp', Plug, t('agentProfile.mcp'), policyValue(draft.enabledMcpServers, 'agentProfile.overview.count'))}
+      {has('schedule') && row('schedule', CalendarClock, t('agentProfile.schedule'), <NextSchedule slug={agent.slug} cfg={s.cfg} />)}
+    </ProfileGroup>}
+    {(superHere || standInHere || has('growth')) && <ProfileGroup title={t('agentProfile.overview.background')}>
+      {superHere && <SuperOverviewRow slug={agent.slug} onOpen={() => jump('super')} />}
+      {standInHere && row('config', Users, t('agentProfile.standIn.title'), t((draft.standInOff || []).length >= 2 ? 'agentProfile.overview.off' : 'agentProfile.overview.on'), '[data-standin-section]')}
+      {has('growth') && row('growth', Sprout, t('agentProfile.growth'), candidates > 0 && !savedEngine ? t('settings.agents.harnessCandidates', { count: candidates }) : t('agentProfile.overview.growthNone'))}
+    </ProfileGroup>}
+  </div>
   return <div className={`agent-profile${compact ? ' compact' : ''}`} data-agent-profile={agent.slug} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); if (dirty) void save() } }}>
     <header className="agent-character-hero">
       {/* 头部即「基本信息」:头像点开即换(立即保存),名称 / 简介原地编辑、走下方同一保存栏。 */}
@@ -720,12 +753,17 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         </label>}
         {!fixed && s.avatar && <button type="button" className="agent-portrait-remove" title={t('agentProfile.avatarRemove')} aria-label={t('agentProfile.avatarRemove')} disabled={avatarBusy} onClick={() => void removeAvatar()}><X size={11} /></button>}
       </div>
+      {/* 12-18 收紧成三行:名称 + 状态 / 文件夹名 · 另一种语言的名字 · 显示方式 / 简介。字段一个不删,仍原地编辑 */}
       <div className="agent-character-identity">
-        <input className="agent-character-id" aria-label={t('agentProfile.folder')} title={t(canRename ? 'agentProfile.folderHint' : 'agentProfile.folderFixed')} value={slugDraft} maxLength={64} spellCheck={false} readOnly={!canRename} tabIndex={canRename ? undefined : -1} disabled={busy}
+        <div className="agent-character-title">
+          <input readOnly={fixed} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patch({ [mainKey]: e.target.value })} />
+          <span className={`agent-state${s.running ? ' working' : ''}`}><i />{t(!s.connected ? 'agentProfile.offline' : s.running ? 'agentProfile.working' : 'agentProfile.standby')}</span>
+        </div>
+        <div className="agent-character-alt">
+          <input className="agent-character-id" aria-label={t('agentProfile.folder')} title={t(canRename ? 'agentProfile.folderHint' : 'agentProfile.folderFixed')} value={slugDraft} maxLength={64} spellCheck={false} readOnly={!canRename} tabIndex={canRename ? undefined : -1} disabled={busy}
           onChange={(e) => setSlugDraft(e.target.value)} onBlur={() => void rename()}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() } else if (e.key === 'Escape') { e.preventDefault(); setSlugDraft(agent.slug) } }} />
-        <input readOnly={fixed} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patch({ [mainKey]: e.target.value })} />
-        <div className="agent-character-alt">
+          <span aria-hidden="true">·</span>
           <input readOnly={fixed} className="agent-character-altname" aria-label={t(NAME_LABEL[altKey])} placeholder={t(NAME_LABEL[altKey])} title={t(NAME_LABEL[altKey])} value={draft[altKey] ?? ''} maxLength={120} disabled={busy} onChange={(e) => patch({ [altKey]: e.target.value })} />
           <span aria-hidden="true">·</span>
           <CapabilityMenu label={t('agentProfile.nameDisplay')} className="agent-character-pref" selection disabled={busy} items={NAME_PREFS.map(([id, key]) => ({ id, label: t(key), selected: (draft.namePref || 'auto') === id, onSelect: () => patch({ namePref: id }) }))}>
@@ -733,8 +771,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
           </CapabilityMenu>
         </div>
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
-        <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={2} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
-        <span className={`agent-state${s.running ? ' working' : ''}`}><i />{t(!s.connected ? 'agentProfile.offline' : s.running ? 'agentProfile.working' : 'agentProfile.standby')}</span></div>
+        <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
+      </div>
+      {canMessage && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={t('agentProfile.messageHint', { name: agentName(agent) })} onClick={() => openSolo('agent', agent.slug)}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
       {compact && <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => openAgentProfile(agent.slug)}><ExternalLink size={15} /></button>}
     </header>
     <nav ref={navRef} className="agent-section-nav" aria-label={t('agentProfile.currentSection')} role="tablist" onKeyDown={(e) => {
@@ -753,6 +792,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {/* 只塌这一格:头部和标签条在边界外,换个标签就换回来(key = 标签,走查 5.10) */}
       <ViewErrorBoundary key={section} name={t(`agentProfile.${section}`)}>
       <div className="profile-section-enter">
+      {section === 'overview' && overview}
       {section === 'config' && <>
         {s.session && <section className="agent-current-session"><small>{t('agentProfile.session')}</small><strong>{s.session.title}</strong>{(s.session.project_name || s.config?.cwd) && <span>{s.session.project_name || s.config?.cwd}</span>}
           {/* 跑在外部引擎上的:这场对话的模型在输入框的模型药丸里换(引擎的模型),这里的 Tangu 会话模型不起作用,不出 */}
@@ -760,10 +800,12 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
           <small>{t('agentProfile.sessionModelHint')}</small></>}
         </section>}
         {harnessGroup}
-        {/* 分身在聊天通道里替它回话,通道消息算远程发起、不交给外部引擎:跑在别处的 Agent 先不显示(第二轮表) */}
-        {agent.libraryDir && !agent.standInOf && agent.slug !== 'muse' && !delegated && !savedEngine && <AgentStandInGroup agent={agent} draft={draft} patch={patch} cfg={s.cfg} />}
+        {/* 12-18 重排:运行设置 → 指令与人格 → 权限与工具 → 分身 → 高级 */}
         <ProfileGroup title={t('agentProfile.quickSettings')} hint={t('agentProfile.defaultsHint')}>{runSettings}</ProfileGroup>
-        {agentConfiguration}
+        {instructionsGroup}
+        {permissionsGroup}
+        {standInHere && <AgentStandInGroup agent={agent} draft={draft} patch={patch} cfg={s.cfg} />}
+        {advancedGroup}
         {s.usage && <p className="agent-profile-muted">{t('agentProfile.context')} · {s.usage.ctx.toLocaleString()} tokens</p>}
       </>}
       {section === 'skills' && <AgentSkillsPanel cfg={s.cfg} agentSlug={agent.slug} surface={compact ? 'details' : 'space'} selectedIds={draft.enabledSkillIds} onSelectedIds={(enabledSkillIds) => patch({ enabledSkillIds })} extendView={extendView} />}
@@ -799,9 +841,49 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     <footer className={`agent-profile-save${dirty ? ' is-dirty' : ''}`}>
       {error && <p className="agent-profile-error" role="alert">{error}</p>}
       {dirty && !nameOk && <p className="agent-profile-error" role="alert">{t('agentProfile.nameRequired')}</p>}
-      {dirty ? <><small>{t('agentProfile.unsaved')} · {t('agentProfile.agentDefaults')}</small><div><button className="btn" disabled={busy} onClick={() => { profileDrafts.delete(draftKey); dirtyFields.current.clear(); baseDraft.current = agent; setDraft(agent); setDirty(false); setError('') }}>{t('agentProfile.cancel')}</button><button className="btn primary" disabled={busy || !nameOk || enHan} onClick={() => void save()}>{busy ? <Loader2 size={13} className="spin" /> : <Check size={13} />}{t(busy ? 'agentProfile.saving' : 'agentProfile.save')}</button></div></> : section === 'growth' || section === 'schedule' || section === 'human' || section === 'super' ? null : notice ? <p className="profile-save-notice" role="status"><Check size={14} />{notice}</p> : section === 'config' ? null /* 配置页组内已有同义的 defaultsHint(U-25) */ : <small>{t('agentProfile.scopeHint')}</small>}
+      {dirty ? <><small>{t('agentProfile.unsaved')} · {t('agentProfile.agentDefaults')}</small><div><button className="btn" disabled={busy} onClick={() => { profileDrafts.delete(draftKey); dirtyFields.current.clear(); baseDraft.current = agent; setDraft(agent); setDirty(false); setError('') }}>{t('agentProfile.cancel')}</button><button className="btn primary" disabled={busy || !nameOk || enHan} onClick={() => void save()}>{busy ? <Loader2 size={13} className="spin" /> : <Check size={13} />}{t(busy ? 'agentProfile.saving' : 'agentProfile.save')}</button></div></> : section === 'growth' || section === 'schedule' || section === 'human' || section === 'super' ? null : notice ? <p className="profile-save-notice" role="status"><Check size={14} />{notice}</p> : section === 'config' || section === 'overview' ? null /* 配置页组内已有同义的 defaultsHint(U-25) */ : <small>{t('agentProfile.scopeHint')}</small>}
     </footer>
     {library && <AgentMemoryModal cfg={s.cfg} slug={agent.slug} name={agentName(agent)} shareDefaultMemory={agent.shareDefaultMemory} onClose={() => setLibrary(false)} />}
+  </div>
+}
+
+/** 概览「日程」一行的当前值:下一次什么时候。读不到(云端引擎 404 等)就写「—」,不当成「没有日程」。 */
+function NextSchedule({ slug, cfg }: { slug: string; cfg: unknown }) {
+  const { t } = useI18n()
+  const [next, setNext] = useState<Date | null | undefined>()
+  useEffect(() => {
+    let live = true
+    void getAgentSchedules(homeTarget()).then((all) => {
+      if (!live) return
+      const now = Date.now()
+      const times = ((Array.isArray(all) ? all : []).find((x) => x.slug === slug)?.entries || []).map((e) => nextOccurrence(e, now)).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())
+      setNext(times[0] ?? null)
+    }).catch(() => { if (live) setNext(undefined) })
+    return () => { live = false }
+  }, [slug, cfg])
+  return <>{next === undefined ? '—' : next ? t('automation.nextRun', { time: formatDateTime(next.getTime()) }) : t('agentProfile.overview.noSchedule')}</>
+}
+
+/** 概览里 Super Agent 那一行:开关立即生效(和总览、Super 页签同一个 enabled),点行跳 Super 页签。 */
+function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }) {
+  const { t } = useI18n()
+  const [data, setData] = useState<SuperSettings>()
+  const [busy, setBusy] = useState(false)
+  const serial = useRef(0)
+  useEffect(() => {
+    const load = () => { const id = ++serial.current; void superSettings(homeTarget(), slug).then((v) => { if (id === serial.current) setData(v) }).catch(() => {}) }
+    load()
+    return onSuperChange(load)
+  }, [slug])
+  const status = data?.enabled ? data.overview?.agents.find((r) => r.slug === slug)?.status : undefined
+  return <div className="profile-overview-row" data-overview-row="super" role="group" aria-label={t('agentProfile.super')}>
+    <button type="button" className="profile-overview-open" onClick={onOpen}><Activity size={15} /><span>{t('agentProfile.super')}</span>
+      {status && <small className={'sa-state' + (status === 'hold' ? ' sa-warn' : '')}>{t(`super.status.${status}`)}</small>}</button>
+    <SuperSwitch checked={!!data?.enabled} label={t('super.enabled')} disabled={!data || busy} field="superEnabledOverview" onChange={(enabled) => {
+      setBusy(true); const id = ++serial.current
+      void superSettings(homeTarget(), slug, { enabled }).then((v) => { if (id === serial.current) setData(v) }).catch(() => {}).finally(() => setBusy(false))
+    }} />
+    <button type="button" className="profile-overview-chevron" aria-label={t('agentProfile.super')} onClick={onOpen}><ChevronRight size={14} /></button>
   </div>
 }
 
