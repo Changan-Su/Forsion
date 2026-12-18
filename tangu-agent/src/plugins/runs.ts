@@ -226,10 +226,11 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
       if (typeof userId !== 'string' || !userId.trim()) throw new Error('Authenticated user is required');
       return readPreauthConsent(userId, owner);
     },
-    /** Withdraw this user's consent. Always safe; applies to running tasks at their next tool call. */
-    async revokePreauthConsent(userId: string): Promise<void> {
+    /** Withdraw this user's consent. Always safe; applies to running tasks at their next tool call.
+     *  `persisted: false` = the record on disk could not be updated; tell the user it may return after a restart. */
+    async revokePreauthConsent(userId: string): Promise<{ persisted: boolean }> {
       if (typeof userId !== 'string' || !userId.trim()) throw new Error('Authenticated user is required');
-      revokePreauthConsent(userId, owner);
+      return revokePreauthConsent(userId, owner);
     },
     async events(runId: string, userId: string, cursor = 0) {
       await owned(runId, userId);

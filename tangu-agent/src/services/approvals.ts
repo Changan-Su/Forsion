@@ -1508,7 +1508,19 @@ export async function gateToolCall(
   // Plugin task pre-authorization: only replaces a plain mode ask for the owner plugin's own 'command' tool.
   // Everything that rejects or forces an ask has already been decided above.
   const plainModeAsk = !escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk && !mustAsk && !browserCard;
-  if (plainModeAsk && !editedOnCard && await pluginPreauthApproves(runId, call, ctx, mode, cap, remote, signal)) return { action: 'approve' };
+  if (plainModeAsk && !editedOnCard) {
+    const verdict = pluginPreauthVerdict(runId, call, ctx, mode, cap, remote, signal);
+    if (verdict === 'approve') return { action: 'approve' };
+    if (verdict !== 'no') {
+      // First use in this run: one consent card (shared by parallel calls). Once it settles, this call goes through
+      // the gate again: consent given → skipped; declined / stopped / superseded → the normal per-call card.
+      // Tray runs park like any other card (same pattern as the edited-on-card re-gate below).
+      const parkedWait = !!ctx.park || !!ctx.parkedWait;
+      const decided = verdict.consent.then(() => gateToolCall(runId, call, { ...ctx, park: false, parkedWait }, signal));
+      if (ctx.park) return { action: 'park', decided, preview: approvalPreview(call, { profile: ctx.profile }) };
+      return decided;
+    }
+  }
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
@@ -1632,38 +1644,44 @@ function pluginPreauthInEffect(runId: string, name: string, ctx: GateCtx, remote
  * No consent record yet → ask once per run with a local-only consent card the plugin cannot approve;
  * declined → the rest of the run asks per call. Unreadable record → ask per call, never prompt or write.
  */
-async function pluginPreauthApproves(
+function pluginPreauthVerdict(
   runId: string, call: ToolCall, ctx: GateCtx, mode: ApprovalMode | undefined, cap: CapMode | undefined,
   remote: RemoteInfo | undefined, signal?: AbortSignal,
-): Promise<boolean> {
-  if (mode !== 'auto-edit' || cap) return false;
+): 'approve' | 'no' | { consent: Promise<boolean> } {
+  if (mode !== 'auto-edit' || cap) return 'no';
   const name = call.function.name;
   const entry = eligiblePreauth(runId, name, ctx, remote);
-  if (!entry || declaredApproval(name, ctx.profile) !== 'command') return false;
+  if (!entry || declaredApproval(name, ctx.profile) !== 'command') return 'no';
   const consent = runConsent(entry);
-  if (consent === 'granted') return true;
-  if (consent === 'unknown' || entry.declined) return false;
-  entry.consentAsk ??= askPreauthConsent(runId, call, entry, ctx, signal);
-  if (!(await entry.consentAsk)) return false;
-  // Re-check after the wait: revoked, disabled, or tainted in the meantime → ask per call.
-  return !!eligiblePreauth(runId, name, ctx, effectiveRemote({ remote: ctx.remote, runId })) && runConsent(entry) === 'granted';
+  if (consent === 'granted') return 'approve';
+  // Unreadable record, declined, or the one consent card of this run already settled without consent → per-call asks.
+  if (consent === 'unknown' || entry.declined || entry.consentSettled) return 'no';
+  entry.consentAsk ??= askPreauthConsent(runId, call, entry, ctx, signal, !!ctx.park || !!ctx.parkedWait);
+  return { consent: entry.consentAsk };
 }
 
-async function askPreauthConsent(runId: string, call: ToolCall, entry: RunPreauth, ctx: GateCtx, signal?: AbortSignal): Promise<boolean> {
-  const text = consentPreview(entry.owner);
-  const vars = Object.fromEntries(Object.entries(text.previewI18n.vars).map(([k, v]) => [k, previewText(v)]));
-  const d = await requestApproval(runId, call, previewText(text.preview), signal, { kind: 'consent', detail: previewText(entry.owner) }, undefined,
-    { key: text.previewI18n.key, vars }, { localOnly: true, consent: true, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent });
-  // Rejected, stopped, superseded, or answered while the run became remote-tainted: not consent.
-  if (d.action === 'reject' || ctx.approvalTurnIsCurrent?.() === false || effectiveRemote({ remote: ctx.remote, runId })) {
+async function askPreauthConsent(runId: string, call: ToolCall, entry: RunPreauth, ctx: GateCtx, signal: AbortSignal | undefined, parked: boolean): Promise<boolean> {
+  try {
+    const text = consentPreview(entry.owner);
+    const vars = Object.fromEntries(Object.entries(text.previewI18n.vars).map(([k, v]) => [k, previewText(v)]));
+    const d = await requestApproval(runId, call, previewText(text.preview), signal, { kind: 'consent', detail: previewText(entry.owner) }, undefined,
+      { key: text.previewI18n.key, vars }, { parked, localOnly: true, consent: true, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent });
+    // Rejected, stopped, superseded, or answered while the run became remote-tainted: not consent.
+    if (d.action === 'reject' || ctx.approvalTurnIsCurrent?.() === false || effectiveRemote({ remote: ctx.remote, runId })) {
+      entry.declined = true;
+      return false;
+    }
+    try { recordPreauthConsent(entry.userId, entry.owner); } catch (e: any) {
+      console.warn(`[approvals] could not save the plugin pre-authorization consent; it applies to this task only: ${e?.message || e}`);
+      entry.grantedThisRun = true;
+    }
+    return true;
+  } catch {
     entry.declined = true;
     return false;
+  } finally {
+    entry.consentSettled = true;
   }
-  try { recordPreauthConsent(entry.userId, entry.owner); } catch (e: any) {
-    console.warn(`[approvals] could not save the plugin pre-authorization consent; it applies to this task only: ${e?.message || e}`);
-    entry.grantedThisRun = true;
-  }
-  return true;
 }
 
 /** git_commit / git_push / git_pull 的卡面:提交哪些文件、推到哪个站哪个仓库用谁的账号(tools/builtin/git.ts gitApprovalPreview)。

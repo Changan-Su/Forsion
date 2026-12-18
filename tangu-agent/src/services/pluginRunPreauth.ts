@@ -108,9 +108,10 @@ export function recordPreauthConsent(userId: string, pluginId: string, now: Date
     : { next: { version: 1, grants: [...store.grants, { userId, pluginId, grantedAt: now.toISOString(), recordVersion: 1 }] }, result: undefined }));
 }
 
-/** Revoke one user's consent for a plugin. Takes effect in this process even if the file cannot be rewritten. */
-export function revokePreauthConsent(userId: string, pluginId: string): void {
-  if (!userId || !pluginId) return;
+/** Revoke one user's consent for a plugin. Takes effect in this process even if the file cannot be rewritten;
+ *  `persisted: false` = the record on disk could not be updated (it may come back after an engine restart). */
+export function revokePreauthConsent(userId: string, pluginId: string): { persisted: boolean } {
+  if (!userId || !pluginId) return { persisted: true };
   revokedPairs.add(pairKey(userId, pluginId));
   for (const e of runs.values()) if (e.userId === userId && e.owner === pluginId) { e.grantedThisRun = false; e.declined = true; }
   try {
@@ -118,7 +119,11 @@ export function revokePreauthConsent(userId: string, pluginId: string): void {
       const rest = store.grants.filter((g) => !(g.userId === userId && g.pluginId === pluginId));
       return rest.length === store.grants.length ? { result: undefined } : { next: { version: 1, grants: rest }, result: undefined };
     });
-  } catch (e: any) { console.warn(`[plugin-preauth] could not rewrite ${FILE} while revoking: ${e?.message || e}`); }
+    return { persisted: true };
+  } catch (e: any) {
+    console.warn(`[plugin-preauth] could not rewrite ${FILE} while revoking: ${e?.message || e}`);
+    return { persisted: false };
+  }
 }
 
 /** Plugin uninstalled: drop every user's consent for it. */
@@ -150,6 +155,8 @@ export interface RunPreauth {
   declined?: boolean;
   /** The user approved consent in this run but the record could not be written: honour it for this run only. */
   grantedThisRun?: boolean;
+  /** The one consent card of this run has settled (never asked twice in a run). */
+  consentSettled?: boolean;
 }
 const runs = new Map<string, RunPreauth>();
 

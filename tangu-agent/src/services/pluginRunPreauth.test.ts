@@ -153,6 +153,63 @@ describe('pre-authorization takes effect only with consent', () => {
   });
 });
 
+describe('tray runs park the consent card like any other card', () => {
+  it('returns a park receipt at once; approving consent resolves the parked call as approved', async () => {
+    register('r-park');
+    const d: any = await gateToolCall('r-park', call('demo_click'), ctx({ park: true }));
+    expect(d.action).toBe('park');
+    await tick();
+    const [card] = requests('r-park');
+    expect(card.reason.kind).toBe('consent');
+    // A parallel call in the same batch shares the one consent card.
+    const d2: any = await gateToolCall('r-park', call('demo_click', {}, 'c2'), ctx({ park: true }));
+    expect(d2.action).toBe('park');
+    await tick();
+    expect(requests('r-park')).toHaveLength(1);
+    resolveApproval(card.approvalId, { action: 'approve' }, 'r-park');
+    await expect(d.decided).resolves.toEqual({ action: 'approve' });
+    await expect(d2.decided).resolves.toEqual({ action: 'approve' });
+    clearRunPreauth('r-park');
+  });
+
+  it('declining consent on a parked call → the normal card, answered as usual', async () => {
+    register('r-park2');
+    const d: any = await gateToolCall('r-park2', call('demo_click'), ctx({ park: true }));
+    expect(d.action).toBe('park');
+    await tick();
+    resolveApproval(requests('r-park2')[0].approvalId, { action: 'reject' }, 'r-park2');
+    await tick(); await tick();
+    const normal = requests('r-park2')[1];
+    expect(normal.reason).toEqual({ kind: 'mode', mode: 'auto-edit' });
+    resolveApproval(normal.approvalId, { action: 'approve' }, 'r-park2');
+    await expect(d.decided).resolves.toEqual({ action: 'approve', userConfirmed: true });
+    clearRunPreauth('r-park2');
+  });
+
+  it('stopping the run while the consent card is open rejects the parked call', async () => {
+    register('r-park3');
+    const ac = new AbortController();
+    const d: any = await gateToolCall('r-park3', call('demo_click'), ctx({ park: true }), ac.signal);
+    await tick();
+    ac.abort();
+    await expect(d.decided).resolves.toMatchObject({ action: 'reject' });
+    expect(listRunApprovals('r-park3')).toHaveLength(0);
+    clearRunPreauth('r-park3');
+  });
+});
+
+describe('revoke reports whether the record on disk was updated', () => {
+  it('persisted: false when the file cannot be read, and consent is still gone in this process', () => {
+    writeFileSync(consentFile, 'not json');
+    expect(revokePreauthConsent('u1', 'demo')).toEqual({ persisted: false });
+    expect(readFileSync(consentFile, 'utf8')).toBe('not json');
+    rmSync(consentFile, { force: true });
+    expect(readPreauthConsent('u1', 'demo')).toBe('none');
+    recordPreauthConsent('u1', 'demo');
+    expect(revokePreauthConsent('u1', 'demo')).toEqual({ persisted: true });
+  });
+});
+
 describe('pre-authorization does not reach anything else', () => {
   beforeEach(() => { recordPreauthConsent('u1', 'demo'); register('r-scope'); });
 
