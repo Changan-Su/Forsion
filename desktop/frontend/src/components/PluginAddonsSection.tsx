@@ -33,6 +33,7 @@ import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
   reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
+import { addonEngineNote, useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
 import { useApp } from '../stores/appStore'
 import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/adapter'
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
@@ -66,6 +67,7 @@ const isMarketInstall = (p: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(p.id)
 function useAddonRevisions(): void {
   useSyncExternalStore((fn) => addonHooks.subscribe(fn), () => addonHooks.revision())
   useSyncExternalStore(subscribeAddonControl, addonControlRevision)
+  useAddonEngine((s) => s.byId) // 拓展的引擎那一半装没装上(第 5 期第 3 步)
 }
 
 const titleOf = (x: unknown): string => (typeof x === 'function' ? String((x as () => unknown)()) : typeof x === 'string' ? x : '')
@@ -599,6 +601,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
             {addons.map((a) => {
               const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale)
+              const engineNote = addonEngineNote(a.id)
               const name = pluginDisplayName(a, locale)
               const withText = withOther(t, a, base, locale)
               const mark = drag?.over === a.id ? (drag.after ? ' plugin-addon-row--drop-after' : ' plugin-addon-row--drop-before') : ''
@@ -620,13 +623,14 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                       {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
-                  description={stuck || view.line || view.note || view.absorbed || withText ? (
+                  description={stuck || view.line || view.note || view.absorbed || withText || engineNote ? (
                     <>
                       {stuck && <span className="plugin-addon-note" data-addon-rebase-stuck={a.id}>{t('addonRebase.stuck')}</span>}
                       {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
                       {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
                       {view.absorbed && <span className="plugin-addon-note" data-addon-absorbed-note={a.id}>{view.absorbed}</span>}
                       {withText && <span className="plugin-addon-note" data-addon-with={a.id}>{withText}</span>}
+                      {engineNote && <span className="plugin-addon-note" data-addon-engine-note={a.id} title={engineNote.title}>{engineNote.text}</span>}
                     </>
                   ) : undefined}
                   control={(
