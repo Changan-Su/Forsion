@@ -39,7 +39,8 @@ export async function identity(a: NormalAgentDef, stock: NormalAgentDef) {
   if (current.state !== 'ok' || current.current.soul === null) throw new Error('Incomplete agent');
   const photo = builtinAgentAvatar(a.slug)?.data;
   const removed = await exists(path.join(dir, '.avatar-removed'));
-  const bytes = (await personaPortrait(a))?.bytes;
+  const portrait = await personaPortrait(a);
+  const bytes = portrait?.bytes;
   const legacy = a.avatar === 'avatar.jpg' && bytes && isLegacyBuiltinAvatar(a.slug, bytes);
   const named = ![stock.name,stock.nameZh,stock.nameEn].includes(a.name) ||
     (a.nameZh || '') !== (stock.nameZh || '') || (a.nameEn || '') !== (stock.nameEn || '');
@@ -57,5 +58,9 @@ export async function identity(a: NormalAgentDef, stock: NormalAgentDef) {
     if (edited(field)) changed.push(field);
   }
   const hash = createHash('sha256').update(current.raw).update(current.current.soul).update(bytes || '').update(String(removed)).digest('hex');
-  return { named, custom: changed.length > 0, changed, hash };
+  // Mirror readAgentAvatar for shipped JPEGs without changing the bytes used
+  // for migration or the checksum. An explicit upload uses a different name.
+  const displayPortrait = removed ? undefined : legacy ? photo : bytes;
+  return { named, custom: changed.length > 0, changed, hash, displayPortrait,
+    usesBuiltin: !!(legacy || portrait?.virtual), noPortrait: removed || !a.avatar };
 }

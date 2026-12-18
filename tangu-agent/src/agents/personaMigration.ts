@@ -7,8 +7,8 @@ import { agentsDir } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { validInPlace, protectedPersonas, validPersonalId, type PersonalChoice, type PersonaPlan } from '../contracts/personaMigration.js';
 import { atomicWriteText, writeBuiltinBaseline } from './builtinBaseline.js';
-import { BUILTIN_AVATAR_FILENAME } from './builtinAvatars.js';
-import { builtinAgentDef, getAgent, invalidateAgentCache, listAgents, withAgentLock } from './agentRegistry.js';
+import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar } from './builtinAvatars.js';
+import { AVATAR_EXT_MIME, AVATAR_MAX_BYTES, builtinAgentDef, getAgent, invalidateAgentCache, listAgents, withAgentLock } from './agentRegistry.js';
 import { busyPersonaSlugs, prepareReferenceMove, captureReferences, type ReferenceScope } from './agentRename.js';
 
 import { exists, identity, personaPortrait } from './personaIdentity.js';
@@ -18,13 +18,20 @@ import { inspectStandIns, stageStandIns, stageChannelPins, type StandInMove } fr
 
 const marker = () => path.join(agentsDir(), '.persona-v2');
 
-export async function personaPlan(): Promise<PersonaPlan | null> {
+function imageUrl(data?: Buffer, mime?: string) {
+  if (!data?.length || data.length > AVATAR_MAX_BYTES || !mime) return;
+  return 'data:' + mime + ';base64,' + data.toString('base64');
+}
+
+export async function personaPlan({ preview = false } = {}): Promise<PersonaPlan | null> {
   const agents = await listAgents();
   const pending = await pendingPlan();
   if (pending) return pending.plan;
   const root = agentsDir();
   const reserved = await personaCloudHolds();
   const taken = [...new Set([...(await fs.readdir(root)).map(x => x.replace(/\.md$/, '')), ...reserved, ...protectedPersonas, 'coding','dsh','general-assistant','code-reviewer','writing-polish'])];
+  // Keep presentation data out of the plan hash, confirmation and recovery journal.
+  const portraits: PersonaPlan['portraits'] = preview ? {} : undefined;
   const items: PersonaPlan['items'] = [];
   const unchanged: PersonaPlan['stock'] = [];
   const hash = createHash('sha256').update(root);
@@ -46,6 +53,15 @@ export async function personaPlan(): Promise<PersonaPlan | null> {
     for (let i = 2; taken.includes(id); i++) id = slug + '-personal-' + i;
     const name = a?.nameZh || a?.name || original;
     const nameEn = a?.nameEn || a?.name || originalEn;
+    if (portraits && state && a) {
+      const builtin = builtinAgentAvatar(slug);
+      const mime = state.usesBuiltin ? builtin?.mimeType : AVATAR_EXT_MIME[path.extname(a.avatar || '').slice(1).toLowerCase()];
+      portraits[slug] = {
+        currentName: name, currentNameEn: nameEn,
+        current: imageUrl(state.displayPortrait, mime), noPortrait: state.noPortrait,
+        builtin: imageUrl(builtin?.data, builtin?.mimeType),
+      };
+    }
     const item: PersonaPlan['items'][number] = {slug, id, name: name === original ? name + '（个人）' : name,
       nameEn: nameEn === originalEn ? nameEn + ' (personal)' : nameEn, original, originalEn, memory:true, skills:true};
     if (!state) item.unverified = true;
@@ -71,7 +87,7 @@ export async function personaPlan(): Promise<PersonaPlan | null> {
   }
   if (!items.length) return null;
   hash.update(JSON.stringify(items));
-  return { supportsInPlace:true, items, stock:unchanged, token: hash.digest('hex'), coding: agents.some(a => a.slug === 'coding'), taken: taken.filter(id => !id.includes('-standin-') && /^[a-z0-9-]+$/.test(id)) };
+  return { ...(portraits && { portraits }), supportsInPlace:true, items, stock:unchanged, token: hash.digest('hex'), coding: agents.some(a => a.slug === 'coding'), taken: taken.filter(id => !id.includes('-standin-') && /^[a-z0-9-]+$/.test(id)) };
 }
 
 async function copyTree(src: string, dest: string, top: (key: string) => boolean) {

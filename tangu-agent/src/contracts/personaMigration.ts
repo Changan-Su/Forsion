@@ -3,6 +3,8 @@ export const protectedPersona = (slug: string) => protectedPersonas.some(id => i
 export interface PersonalChoice { inPlace?: boolean; slug: string; id: string; memory: boolean; skills: boolean }
 export type IdentityField = 'name' | 'avatar' | 'description' | 'systemPrompt' | 'soul'
 export interface PersonaPlan {
+  /** Local preview only. Omitted by older engines and interrupted migrations. */
+  portraits?: Record<string, { current?: string; builtin?: string; noPortrait?: boolean; currentName: string; currentNameEn: string }>
   supportsInPlace?: boolean
   resume?: boolean
   token: string

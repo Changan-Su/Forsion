@@ -53,6 +53,7 @@ afterAll(async () => {
 });
 
 import { suggestAgentName, suggestDelegateName } from '../src/contracts/agentNames.js';
+import * as avatars from '../src/agents/builtinAvatars.js';
 import { confirmPersonas, personaPlan } from '../src/agents/personaMigration.js';
 
 const file = (slug: string, key: string) => join(home, 'agents', slug, key);
@@ -110,12 +111,44 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     const avatar = file('aria','Library/builtin-avatar.webp');
     expect(existsSync(avatar)).toBe(false);
     expect((await readAgentAvatar('aria'))?.mimeType).toBe('image/webp');
+    const stock = 'data:image/webp;base64,' + (await readAgentAvatar('aria'))!.data.toString('base64');
     writeFileSync(avatar,'changed portrait only');
+    const preview = (await send('GET','persona-migration')).data.plan;
+    expect(preview.portraits.aria.current).toBe('data:image/webp;base64,' + Buffer.from('changed portrait only').toString('base64'));
+    expect(preview.portraits.aria.builtin).toBe(stock);
+    expect(preview.token).toBe((await personaPlan())!.token);
+    expect(await personaPlan()).not.toHaveProperty('portraits');
+    writeFileSync(file('aria','.avatar-removed'),'');
+    const removed = (await send('GET','persona-migration')).data.plan.portraits.aria;
+    expect(removed).not.toHaveProperty('current');
+    expect(removed.noPortrait).toBe(true);
+    rmSync(file('aria','.avatar-removed'));
     expect((await personaPlan())?.items.map(i=>i.changed)).toEqual([['avatar']]);
     rmSync(avatar);
     const soul = read('aria','SOUL.md');
     writeFileSync(file('aria','SOUL.md'),'changed personality only');
     expect((await personaPlan())?.items.map(i=>i.changed)).toEqual([['soul']]);
+    const same = (await send('GET','persona-migration')).data.plan.portraits.aria;
+    expect(same).toMatchObject({current:stock,builtin:stock});
+    const config = read('aria','config.toml');
+    const jpeg = file('aria','Library/avatar.jpg');
+    const legacy = vi.spyOn(avatars, 'isLegacyBuiltinAvatar').mockReturnValue(true);
+    try {
+      writeFileSync(file('aria','config.toml'),config.replace('builtin-avatar.webp','avatar.jpg'));
+      writeFileSync(jpeg,'old release');
+      invalidateAgentCache();
+      const old = (await send('GET','persona-migration')).data.plan.portraits.aria;
+      expect(legacy).toHaveBeenCalledWith('aria',Buffer.from('old release'));
+      expect(old.current).toBe(stock);
+      legacy.mockReturnValue(false);
+      const upload = (await send('GET','persona-migration')).data.plan.portraits.aria;
+      expect(upload.current).toBe('data:image/jpeg;base64,' + Buffer.from('old release').toString('base64'));
+    } finally {
+      legacy.mockRestore();
+      writeFileSync(file('aria','config.toml'),config);
+      rmSync(jpeg,{force:true});
+      invalidateAgentCache();
+    }
     writeFileSync(file('aria','SOUL.md'),soul);
     expect(await personaPlan()).toBeNull();
     await saveAgent({slug:'aria-personal',name:'Taken',systemPrompt:'original'});
