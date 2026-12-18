@@ -237,7 +237,28 @@ async function main() {
     await win.waitForTimeout(500)
     const p3 = await probeStop()
     check('3c 展开 / 收起已完成的子代理:栈里没有跳变', p3.frames > 20 && p3.jumps.length === 0, p3)
+
+    // 3d 任务清单不重复(12-18):概览在前台、进度卡摊开着这份清单时,对话末尾不画那行折叠清单;右栏收起后它回来
+    const tailStrip = () => ev(() => document.querySelectorAll('.t2-tail [data-todo-strip], .t2-tail .todo-fold').length)
+    const progTodos = await ev(() => document.querySelectorAll('.t2-tsum > [data-card="progress"] .t2-tsum-todo').length)
+    check('3d 概览在前台:进度卡列着清单,对话末尾没有折叠清单行', progTodos === TODOS.length && (await tailStrip()) === 0, { progTodos, tail: await tailStrip() })
+    // 3e 窄右栏下后台行:命令名不被截断,附注(地址 / 末行输出)先让位(把后台卡临时压到 254 宽量)
+    const narrowBg = await ev(() => {
+      const c = document.querySelector('.t2-tsum > [data-card="bg"]'); const w0 = c.style.width
+      c.style.width = '254px'
+      const rows = [...c.querySelectorAll('.t2-bg-row')].map((r) => {
+        const cmd = r.querySelector('.t2-bg-cmd'), note = r.querySelector('.t2-bg-url-tx, .t2-bg-last')
+        return { cmd: cmd.textContent, cut: cmd.scrollWidth > cmd.clientWidth + 1, noteCut: note ? note.scrollWidth > note.clientWidth + 1 || note.clientWidth === 0 : null }
+      })
+      c.style.width = w0
+      return rows
+    })
+    check('3e 窄右栏(254)后台行命令名完整(截也先截附注)', narrowBg.length === 3 && narrowBg.every((r) => !r.cut || r.noteCut !== false), narrowBg)
     await shot('light')
+    const edgeOpen = () => ev(() => document.querySelector('.dv-edge-right')?.getAttribute('aria-pressed') === 'true')
+    if (await edgeOpen()) { await win.locator('.dv-edge-right').first().click(); await win.waitForTimeout(900) }
+    check('3d 右栏收起:对话末尾的折叠清单行回来', !(await edgeOpen()) && (await tailStrip()) === 1, { tail: await tailStrip() })
+    if (!(await edgeOpen())) { await win.locator('.dv-edge-right').first().click(); await win.waitForTimeout(900) }
 
     // 大窗口:Desk 卡不被拉长(先在 Desk 上放东西,看 1250 高下的样子)
     // 4 点地址 → Desk 侧板开内置浏览器

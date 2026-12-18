@@ -1234,16 +1234,20 @@ button.desk-cap-pick:hover, button.desk-cap-pick[aria-expanded='true'] { backgro
 .t2-bg-dot[data-st="done"] { background: var(--text-faint, var(--text-muted)); opacity: 0.6; }
 .t2-bg-dot[data-st="failed"] { background: var(--danger); }
 .t2-bg-dot[data-st="killed"] { background: transparent; border: 1.5px solid var(--text-faint, var(--text-muted)); }
+/* 窄栏让位次序:命令名优先占位,附注(标记、地址、末行输出)先缩、缩没了才截命令名尾部 ——
+ * 附注 flex-shrink 取极大值,挤压几乎全落在附注上;它们 min-width:0 缩到 0 后剩下的才轮到 .t2-bg-main。 */
 .t2-bg-tag {
-  flex-shrink: 0; font-size: var(--ui-font-caption, 11px); color: var(--text-muted);
+  flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-caption, 11px); color: var(--text-muted);
   background: var(--overlay-light, rgba(127, 127, 127, 0.1)); border-radius: var(--radius-pill, 999px); padding: 0 6px;
 }
-.t2-bg-last { flex: 0 1 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.t2-bg-last { flex: 0 1000 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .t2-bg-url {
-  flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px;
+  flex-shrink: 1000; min-width: 0; display: inline-flex; align-items: center; gap: 2px;
   padding: 1px 4px; border: none; border-radius: var(--radius-sm, 8px); background: transparent;
   font: inherit; font-size: var(--ui-font-meta, 12px); color: var(--link, var(--accent-ink)); white-space: nowrap;
 }
+.t2-bg-url > svg { flex-shrink: 0; }
+.t2-bg-url-tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 button.t2-bg-url { cursor: pointer; }
 button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
 /* 停止:在跑的行常驻占位,悬停 / 键盘走到才露 —— 占位是为了在跑的行彼此对齐、悬停不挤动文字 */
@@ -1278,7 +1282,11 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 
 /* 窄窗那一行:输入卡上方的小胶囊;摘要栏在场(够宽、车道没收)时藏掉,后台卡接手 */
-.t2-bgstrip { display: flex; align-items: center; gap: 4px; margin: 0 0 8px 14px; pointer-events: auto; }
+/* 和输入卡同一个居中宽度(.t2-composer-wrap:880 封顶、左右 28):胶囊左缘对齐输入卡左缘,宽对话列里不贴列左缘。
+   整行不拦指针(它横跨整列,压在正文上方),只有胶囊自己接。 */
+.t2-bgstrip { display: flex; align-items: center; gap: 4px; width: 100%; max-width: 880px; box-sizing: border-box; margin: 0 auto 8px; padding: 0 28px; }
+.t2-chat-col > .composer-anchor > .t2-bgstrip { pointer-events: none; }
+.t2-chat-col > .composer-anchor > .t2-bgstrip > * { pointer-events: auto; }
 .t2-bgstrip-main {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 9px;
   border: none; border-radius: var(--radius-pill, 999px); background: var(--bg-card, var(--bg)); box-shadow: var(--card-shadow);

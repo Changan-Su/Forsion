@@ -83,6 +83,8 @@ import { useChildChat } from '../stores/childChatStore'
 import { ChatCanvas, armCanvasEnter, chatAnchor, useCanvasKids, useChatCanvasPref, type CanvasAnchor } from './chat2/ChatCanvas'
 import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
+import { hasFacts, summarizeTask } from './chat2/taskFacts'
+import { openOf, useSummaryOpen } from './chat2/summaryOpen'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
 import { accountStorageId, focusTarget, homeTarget, isPhoneRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
@@ -935,6 +937,13 @@ export function ChatView({ leaf, params }: ViewProps) {
   // Desk 胶囊只在开得了概览、概览里也给 Desk 卡的地方出(窄列 / mini / 侧栏对话 / 画布 / 审阅时点了没处去)
   const deskChip = useDeskChip(deskEnabled && canRevealSummary && deskCardsOk ? activeId : null, running, summaryHere)
   const movedHint = useSummaryMovedHint(summaryOwner && canRevealSummary, summaryHere)
+  // 对话末尾那行折叠清单:概览在前台、进度卡此刻正摊开着同一份清单时不画(两处重复);别的情况照旧画,不许两边都没有。
+  // 判断跟 TaskSummary 同源:summarizeTask 的 todos(同一个数组引用)+ 它出进度卡的条件 hasFacts + 进度卡的开合(进度卡不参与挤压,
+  // 开合 = 用户点过的 ?? 自动的 ?? 缺省开)。画布 / 审阅时概览那叠是 off 的;窄于 760 照旧画。tailTodo 本身不动(DeckPill / todoInTail 照读)。
+  const summaryFacts = useMemo(() => (summaryHere ? summarizeTask(activeMessages, running) : null), [summaryHere, activeMessages, running])
+  const progressOpen = useSummaryOpen((st) => openOf(st.by[activeId ?? ''], 'progress', true))
+  const tailInSummary = !!tailTodo && !!summaryFacts && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
+    && summaryFacts.todos === tailTodo.todos && summaryFacts.todos.length > 0 && progressOpen
   // Muse 私聊:它后台排队的审批也进卡片堆(排在本会话的审批 / 提问之后、任务卡之前)
   const museApprovals = useMusePendingApprovals(mvCfg.soloAgentSlug === 'muse' && !params.childSurface)
   const museCards = useMusePendingCards(mvCfg.soloAgentSlug === 'muse' && !params.childSurface, activeId, `${activeMessages.length}:${running}`)
@@ -1173,9 +1182,9 @@ export function ChatView({ leaf, params }: ViewProps) {
             )}
             {/* 对话末尾:任务清单一行 + 等你处理的卡片堆,跟着最新内容走(画布模式下卡片堆回到输入框上方) */}
             {/* 翻到较早的一页时清单那行不画在页底(它说的是最新这一轮);卡片堆和失败气泡照画:里面有没发出去的草稿和要你点的重试 */}
-            {!canvasOn && ((tailTodo && !transcript.hasNewer) || deck) && (
+            {!canvasOn && ((tailTodo && !transcript.hasNewer && !tailInSummary) || deck) && (
               <div className="t2-tail" data-pending-deck>
-                {tailTodo && !transcript.hasNewer && <TodoList key={tailTodo.id} todos={tailTodo.todos!} live={tailTodo.status === 'streaming' && running} stopped={tailTodo.status === 'stopped' || tailTodo.status === 'error'} folded />}
+                {tailTodo && !transcript.hasNewer && !tailInSummary && <TodoList key={tailTodo.id} todos={tailTodo.todos!} live={tailTodo.status === 'streaming' && running} stopped={tailTodo.status === 'stopped' || tailTodo.status === 'error'} folded />}
                 {deck}
               </div>
             )}
