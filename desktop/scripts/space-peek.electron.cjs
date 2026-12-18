@@ -118,7 +118,7 @@ async function main() {
         await sleep(1500)
         const tabs3 = await mainTabs(win)
         check('⚠️X3b 已有资料页时点新 Agent,另开创建表单,原有资料页保留',
-          (await activeSpace(win)) === 'amadeus' && tabs3.length === tabs2.length + 1 && await win.locator('.agent-create-form').isVisible(), JSON.stringify(tabs3))
+          (await activeSpace(win)) === 'amadeus' && tabs3.length === tabs2.length + 1 && await win.locator('[data-agent-create]').isVisible(), JSON.stringify(tabs3))
       } else check('X3 Tangu 的卡里有 Agents 行', false)
       await hoverSpace(win, 'tangu')
       await win.locator('.rb-peek [data-filter="all"]').click()

@@ -1026,7 +1026,13 @@ async function run() {
     // 创建入口只剩底部那一个(评审 U-25 删掉了标题行的 ＋)。
     assert.equal(await roster.locator('.agents-roster-heading button').count(), 0, 'Roster heading no longer duplicates the create entry')
     await roster.locator('.agents-roster-create').click()
-    const agentForm = win.locator('.agent-create-form')
+    const agentForm = win.locator('[data-agent-create]')
+    // 创建页 = 资料页的草稿态:只「配置」「技能」可点,MCP / 协作 / 成长 / 日程灰着;概览、状态点、发消息不出
+    await agentForm.waitFor()
+    assert.deepEqual(await agentForm.locator('.agent-section-nav button:not([aria-disabled])').allTextContents(), ['配置', '技能'], 'draft tabs: config and skills only')
+    assert.equal(await agentForm.locator('.agent-section-nav button[aria-disabled="true"]').count(), 4, 'locked tabs until created')
+    assert.equal(await agentForm.locator('.agent-state, [data-act="message"]').count(), 0, 'no status or message in the draft')
+    assert.equal(await agentForm.locator('[data-create-bar] small').textContent(), '新 Agent · 还没创建')
     await agentForm.getByLabel('英文名', { exact: true }).fill('Analyst')
     assert.equal(await agentForm.getByLabel('ID（文件夹名）', { exact: true }).inputValue(), 'analyst', 'the id follows the English name')
     await agentForm.getByLabel('英文名', { exact: true }).fill('分析')
