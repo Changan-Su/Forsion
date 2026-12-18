@@ -17,7 +17,7 @@ import type { UnitInfo } from '@/types'
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import {
   deviceUnitInfo, isDeviceRow, isOrgRow, isPublicRow, pickLabel, rowHint,
-  type CachedDirectory, type DirectoryBlocked, type DirectoryEnter, type DirectoryRow,
+  type CachedDirectory, type DirectoryBlocked, type DirectoryEnter, type DirectoryRow, type DirectoryStatus,
 } from '../../desktop/shared/unitDirectory'
 import { describeDevice, isTrustReason, RETRY_SOON_REASONS, type DeviceStatus, type ProbeResult, type RefusalDetail, type StickyRefusal, type TrustReason } from '@/services/deviceStatus'
 
@@ -198,8 +198,11 @@ export interface DirectoryOpenRow {
   name: string
   icon: string | null
   platform: string | null
-  /** 灰字:组织行 =「组织名 · 角色」,公共行 = 地点。 */
-  sub: string
+  /** 公共行(灰字 =「状态 · 地点 · 原因」);组织行灰字 =「角色 · 原因 · 状态」,组名在组标题上不重复。拼法在 unitDirectoryText 的 directoryRowState。 */
+  public: boolean
+  /** 公共行 = 地点,组织行 = 角色;空串 = 没有。 */
+  label: string
+  status: DirectoryStatus
   /** null = 这一端一个进法都用不了,整行画灰。 */
   open: DirectoryOpen | null
   /** 原因灰字(blocked 的值,或 'openOnDesktop');null = 不写。 */
@@ -242,11 +245,10 @@ function openRow(r: DirectoryRow, deps: DirectoryOpenDeps): DirectoryOpenRow {
   // 灰字规则在共享层:能用的进法按这次实际挑到的算(space 只在本机找得到 Space 时算能用)
   const usable: DirectoryEnter['via'][] = ['workspace', 'entry']
   if (open?.kind === 'space') usable.push('space')
-  const name = r.kind === 'public-island' ? pickLabel(r.names, deps.lang) || r.name : r.name
-  const sub = r.kind === 'public-island'
-    ? pickLabel(r.place, deps.lang)
-    : [pickLabel(r.group?.title, deps.lang), pickLabel(r.roleLabel, deps.lang)].filter(Boolean).join(' · ')
-  return { id: r.id, name, icon: r.icon, platform: r.platform, sub, open, hint: rowHint(r, usable) }
+  const name = isPublicRow(r) ? pickLabel(r.names, deps.lang) || r.name : r.name
+  const pub = isPublicRow(r)
+  const label = pub ? pickLabel(r.place, deps.lang) : pickLabel(r.roleLabel, deps.lang)
+  return { id: r.id, name, icon: r.icon, platform: r.platform, public: pub, label, status: r.status, open, hint: rowHint(r, usable) }
 }
 
 /**
@@ -271,11 +273,8 @@ export function directoryOpenGroups(dir: CachedDirectory | null, deps: Directory
 
 /**
  * 「在哪运行」与设备行要的仍是自己设备的 UnitInfo[](只取设备行,同桌面 unitRoster)。
- * deviceUnitInfo 只认 desktop / phone 两种 kind:server 这里补回去,不让它变成「能运行任务的电脑」。
+ * deviceUnitInfo 原样带出设备 kind:server 等非电脑的 kind 照旧被 isRunnableUnit 滤掉,同老名册。
  */
 export function directoryDeviceUnits(dir: CachedDirectory): UnitInfo[] {
-  return dir.rows.filter(isDeviceRow).map((r) => {
-    const u = deviceUnitInfo(r)
-    return r.device?.kind === 'server' ? { ...u, kind: 'server' as unknown as UnitInfo['kind'] } : u
-  })
+  return dir.rows.filter(isDeviceRow).map(deviceUnitInfo)
 }

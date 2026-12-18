@@ -34,7 +34,7 @@ import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
 import { directoryDeviceUnits, directoryOpenGroups, isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type DirectoryOpen, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
 import { mergeDirectory, readUnitDirectory, type BridgeReply, type CachedDirectory } from '../../desktop/shared/unitDirectory'
-import { blockedText } from '@/components/unitDirectoryText'
+import { directoryRowState } from '@/components/unitDirectoryText'
 import { resolvePluginSpace } from '@/components/unitPanelModel'
 import { usePluginStore } from '@/amadeus/plugins/pluginStore'
 import { pluginSpaceOwner } from '@/stores/spaceProgress'
@@ -577,8 +577,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
                   {g.stale && <em className="us-pill muted" data-dir-stale>{t('unit.directory.stale')}</em>}
                 </div>
                 {g.rows.map((r) => {
-                  const note = blockedText(r.hint)
-                  const sub = [r.sub, note].filter(Boolean).join(' · ')
+                  const sub = directoryRowState({ public: r.public, status: r.status, label: r.label, hint: r.hint })
                   return (
                     <button key={r.id} className="mb-sheet-row us-row"
                       {...(g.key === 'public' ? { 'data-unit-public': r.id } : { 'data-unit-shared': r.id })}

@@ -209,6 +209,7 @@ async function main() {
           { id: ORG_WS, kind: 'org-island', name: 'Team studio', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, roleLabel: { zh: '成员', en: 'Member' }, access: 'write', status: 'online', enter: [{ via: 'workspace', path: `/units/${ORG_WS}/open?member=1` }] },
           { id: ORG_SPACE, kind: 'org-island', name: 'Team shop', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, access: 'write', status: 'asleep', enter: [{ via: 'space', plugin: 'e2e-not-installed' }] },
           { id: PUB, kind: 'public-island', name: { zh: '书店', en: 'Bookshop' }, place: { zh: '上海', en: 'Shanghai' }, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, status: 'unknown', enter: [{ via: 'entry', url: 'https://shop.example/books/' }] },
+          { id: 'entry:cafe', kind: 'public-island', name: { zh: '咖啡馆', en: 'Cafe' }, place: { zh: '杭州', en: 'Hangzhou' }, role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://shop.example/cafe/' }] },
         ] }),
       }))
       await page.evaluate(() => {
@@ -227,6 +228,8 @@ async function main() {
           ws: !!document.querySelector(`[data-unit-shared="${ws}"]:not([disabled])`),
           spDisabled: !!spRow && spRow.hasAttribute('disabled'), spHint: spRow?.getAttribute('data-hint'),
           pub: !!document.querySelector(`[data-unit-public="${pub}"]`),
+          subs: [ws, sp].map((x) => document.querySelector(`[data-unit-shared="${x}"] .us-row-sub`)?.textContent || '')
+            .concat([pub, 'entry:cafe'].map((x) => document.querySelector(`[data-unit-public="${x}"] .us-row-sub`)?.textContent || '')),
         }
       }, [ORG_WS, ORG_SPACE, PUB])
       if (JSON.stringify(dirView.groups) === '["org:g1","public"]') pass('新接口:组织一组、公共组在最后', JSON.stringify(dirView.groups))
@@ -235,6 +238,10 @@ async function main() {
       else fail('新接口:配了成员页的组织行可点')
       if (dirView.spDisabled && dirView.spHint === 'openOnDesktop') pass('新接口:没配成员页、本机没装插件的组织行画灰写「在桌面打开」')
       else fail('新接口:没配成员页、本机没装插件的组织行画灰写「在桌面打开」', JSON.stringify(dirView))
+      // 灰字同桌面 / 网页:组织 =「角色 · 原因 · 状态」(组名只在组标题),公共 =「状态 · 地点」(unknown 只写地点)
+      const wantSubs = [['Member', '成员'], ['Open on desktop · Asleep', '在桌面打开 · 休眠中'], ['Shanghai', '上海'], ['Online · Hangzhou', '在线 · 杭州']]
+      if (dirView.subs.every((x, i) => wantSubs[i].includes(x))) pass('新接口:行灰字 角色 / 原因 / 状态 / 地点', JSON.stringify(dirView.subs))
+      else fail('新接口:行灰字 角色 / 原因 / 状态 / 地点', JSON.stringify(dirView.subs))
       const dirShot = path.join(os.tmpdir(), 'forsion-units-directory.png')
       await page.locator(`[data-unit-public="${PUB}"]`).scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {})
       await page.screenshot({ path: dirShot })
