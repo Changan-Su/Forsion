@@ -559,6 +559,31 @@ it('desktop / web: no host rows, the popover ends with one settings row that ope
   } finally { openSettings.mockRestore(); removeCommand('open-settings') }
 })
 
+// 设备页被整窗远程 Unit 的外框套住时,自己的头像被藏起来(REMOTE_ACCOUNT_SELECTORS),外框头像开的是本机菜单 →
+// 成员看的设备页留齿轮、菜单里不画设置行;公开网页入口照新口径(齿轮撤下、设置在菜单里)。
+it('settings host: the avatar takes settings on desktop shells, member device pages keep the gear', async () => {
+  const { settingsInAvatarMenu } = await import('./AccountCard')
+  expect(settingsInAvatarMenu(false)).toBe(true)
+  expect(settingsInAvatarMenu(true)).toBe(false) // 委托管理员:没头像卡,齿轮留着
+  window.tangu!.unitPage = true as any
+  expect(settingsInAvatarMenu(false)).toBe(false)
+  await mount()
+  await click('Alice')
+  await tick()
+  expect(menuOrder()).not.toContain('设置')
+  window.tangu!.unitPublicEntry = true as any
+  expect(settingsInAvatarMenu(false)).toBe(true)
+})
+
+it('signed out with saved accounts: the switcher keeps them but drops its own sign-in row (one sign-in action)', async () => {
+  vi.mocked(window.tangu!.authStatus!).mockResolvedValue(signedOut as any)
+  vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([{ id: 'b', username: 'Bob', cloudUrl: 'https://example.test', active: false }] as any)
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(menuOrder()).toEqual(['head:未登录', '登录 Forsion', 'Bob', '设置'])
+})
+
 // 12-18 方案 ② 三种人的菜单顺序:Unit 段(有才画)‖ 账号段(身份 → 登录 / 额度、背包、邀请 → 退出登录)‖ 设置。最底下一行永远是设置。
 it('order ②, signed in: identity, quota, backpack, invite, sign out, then settings last', async () => {
   vi.mocked(window.tangu!.authAccounts!).mockResolvedValue([])

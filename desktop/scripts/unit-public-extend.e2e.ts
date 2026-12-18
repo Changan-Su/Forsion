@@ -245,6 +245,13 @@ async function main(): Promise<void> {
     check('① 网页主入口标志在,cloudFetch / cloudInvoke 没挂到 window.tangu', bridge.entry === true && bridge.unitPage === true && bridge.fetch === 'undefined' && bridge.invoke === 'undefined' && bridge.market === 'function', JSON.stringify(bridge))
 
     // ② 商店
+    // 12-18 起桌面壳有头像时设置是头像菜单最底下那一行(Ribbon 齿轮撤了);没头像的页照旧点齿轮
+    const openSettings = async (p: typeof page): Promise<void> => {
+      const gear = p.locator('.rb [data-id="rb-settings"]').first()
+      if (await gear.isVisible().catch(() => false)) { await gear.click(); return }
+      await p.locator('.ribbon-account, .account-card').first().click()
+      await p.locator('.account-pop .ap-foot .ap-item').filter({ hasText: /^(设置|Settings)/ }).first().click()
+    }
     const clickRibbon = async (id: string): Promise<void> => {
       const el = page.locator(`.rb [data-id="${id}"]`).first()
       if (await el.isVisible().catch(() => false)) { await el.click(); return }
@@ -283,9 +290,7 @@ async function main(): Promise<void> {
     await page.locator('.mk-page .settings-back').first().click()
 
     // ④ 设置 → Forsion 云端
-    // 12-18 起桌面壳有头像时设置在头像菜单最底下一行(Ribbon 齿轮撤了)
-    await page.locator('.ribbon-account, .account-card').first().click()
-    await page.locator('.account-pop .ap-foot .ap-item').last().click()
+    await openSettings(page)
     await page.locator('.settings-nav').first().waitFor()
     const cloudTab = page.locator('.settings-nav button, .settings-nav [role="button"]').filter({ hasText: 'Forsion 云端' }).first()
     await cloudTab.click()
@@ -471,7 +476,7 @@ async function main(): Promise<void> {
     check('⑦ 没装 Extend:没有反馈入口', !bareIds.includes('rb-feedback') && bareFeedback === 'undefined', `submitFeedback=${bareFeedback}`)
     check('⑦ 普通 Unit 公开页不暴露官方网页的额度与重置卡接口',
       await page2.evaluate(() => !window.tangu?.accountQuota && !window.tangu?.accountUseResetCard))
-    await page2.locator('.rb [data-id="rb-settings"]').first().click()
+    await openSettings(page2)
     await page2.locator('.settings-nav').first().waitFor()
     const bareNav = await page2.locator('.settings-nav').first().innerText()
     check('⑦ 没装 Extend:设置里没有空的「Forsion 云端」', !bareNav.includes('Forsion 云端'), bareNav.replace(/\n+/g, ' / ').slice(0, 200))

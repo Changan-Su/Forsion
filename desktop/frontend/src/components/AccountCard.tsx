@@ -88,13 +88,16 @@ export function accountCardWanted(delegatedAdmin: boolean): boolean {
   return accountBridgeAvailable() || unitPanelForcesMenu()
 }
 
-/** 桌面壳(画 Ribbon 的那种):网页单列壳(UI_MODE 'mobile')和 Android App(不经 uiMode 选壳,见 bootstrapEngine 的 rb-unit)都不是。 */
-const desktopShell = (): boolean => UI_MODE !== 'mobile' && !window.tangu?.mobile
+/** 头像菜单收下设置的宿主:桌面壳(画 Ribbon 的那种;网页单列壳 UI_MODE 'mobile' 和 Android App 都不是,见 bootstrapEngine 的 rb-unit),
+ *  且不是成员看的设备页 —— 整窗远程 Unit 的外框会把设备页自己的头像藏起来(UnitSwitcher 的 REMOTE_ACCOUNT_SELECTORS),
+ *  外框那枚头像开的是本机菜单,设备页要留齿轮才进得了对面的设置。公开网页入口(unitPublicEntry)不进外框,照新口径。 */
+const avatarHoldsSettings = (): boolean =>
+  UI_MODE !== 'mobile' && !window.tangu?.mobile && !(window.tangu?.unitPage && !window.tangu?.unitPublicEntry)
 /** 设置住进头像菜单(2026-12-18 用户定,方案页 docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html ②):桌面壳上有头像卡时,
  *  Ribbon 不挂齿轮 rb-settings,头像菜单最底下一段是「设置 ⌘,」。没头像的桌面窗口照旧挂齿轮;手机单列壳的设置另有座位(抽屉底排 / 「我」页 /
  *  Android 头像半屏的 accountMenuRows),那边 rb-settings 照旧注册。bootstrapEngine 与菜单共用这一份判定。 */
 export function settingsInAvatarMenu(delegatedAdmin: boolean): boolean {
-  return desktopShell() && accountCardWanted(delegatedAdmin)
+  return avatarHoldsSettings() && accountCardWanted(delegatedAdmin)
 }
 
 export const AccountCard: React.FC<{
@@ -298,12 +301,12 @@ export const AccountCard: React.FC<{
   const quotaShown = menuOpen && quotaOpen
   useEffect(() => { if (quotaShown) quotaPromptTelemetry('avatar-menu', 'shown') }, [quotaShown])
   useEffect(() => {
-    if (!menuOpen || !auth?.loggedIn) return
+    if (!menuOpen || !auth?.loggedIn || auth.tokenValid === false) return
     const changed = (): void => { void refreshRewards() }
     window.addEventListener('focus', changed)
     window.addEventListener(ACCOUNT_REWARDS_CHANGED, changed)
     return () => { window.removeEventListener('focus', changed); window.removeEventListener(ACCOUNT_REWARDS_CHANGED, changed) }
-  }, [menuOpen, auth?.loggedIn, refreshRewards])
+  }, [menuOpen, auth?.loggedIn, auth?.tokenValid, refreshRewards])
   const pour = (el: HTMLElement): void => {
     drop.current?.cancel(); drop.current = null; dropClosing.current = false
     const anchor = menuAnchorRef.current?.isConnected ? menuAnchorRef.current : anchorRef.current
@@ -453,7 +456,7 @@ export const AccountCard: React.FC<{
     const request = ++quotaRequest.current
     const pointsToken = pointsReadToken()
     const within = <T,>(p: Promise<T>, fallback: T): Promise<T> => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), 3000))])
-    const quotaP = auth?.loggedIn && window.tangu?.accountQuota
+    const quotaP = live && window.tangu?.accountQuota
       ? within(window.tangu.accountQuota().then(
         (res) => (res?.status === 200 && res.json ? { q: res.json as AccountQuotaView, failed: false } : { q: null, failed: true }),
         () => ({ q: null, failed: true }),
@@ -463,7 +466,7 @@ export const AccountCard: React.FC<{
       ? within(window.tangu.authAccounts().then((accounts) => ({ accounts, failed: false, loaded: true }), () => ({ accounts: [], failed: true, loaded: false })), { accounts: [], failed: true, loaded: false })
       : Promise.resolve({ accounts: [], failed: false, loaded: false })
     clearRewards()
-    const rewardsP = auth?.loggedIn ? within(refreshRewards(), emptyAccountRewards()) : Promise.resolve(emptyAccountRewards())
+    const rewardsP = live ? within(refreshRewards(), emptyAccountRewards()) : Promise.resolve(emptyAccountRewards())
     // Public web entry on a phone (「我」 page): the operator's other entries, same rows as the panel's top section
     const entriesP = loggedIn && !unitPanelAvailable() ? within(webEntrySheetSection(locale === 'en' ? 'en' : 'zh').catch(() => null), null) : Promise.resolve(null)
     return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
@@ -471,7 +474,7 @@ export const AccountCard: React.FC<{
       const quota = reconcilePointsRead(qr.q, pointsToken)
       if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
       const it = accountItems(quota, qr.failed, rr)
-      const switcher = switcherShown && accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t })
+      const switcher = switcherShown && accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t, noAdd: !live })
       // 顺序同 Web 浮层(12-18 方案 ②):账号段(身份 → 登录 / 重新登录 / 重启引擎 → 额度、背包、邀请、升级 → 已存账号 → 退出登录)‖ 设置那一段。
       // 设置段 = accountMenuRows():Android 原生外壳的设置、互联设备;手机「我」页与其余宿主为空,所以「我」页的顺序不变。
       const sections: SheetMenuSection[] = [
@@ -591,7 +594,7 @@ export const AccountCard: React.FC<{
   const webItems = accountItems(quota, quotaErr)
   const hostRows = menu ? accountMenuRows() : []
   const footRows: SheetMenuItem[] = hostRows.length ? hostRows
-    : menu && desktopShell() ? [{ id: 'settings', label: t('sidebar.account.menu.settings'), detail: commandHotkeyText('open-settings'), icon: <Settings size={14} />, run: () => useApp.getState().openSettings() }]
+    : menu && avatarHoldsSettings() ? [{ id: 'settings', label: t('sidebar.account.menu.settings'), detail: commandHotkeyText('open-settings'), icon: <Settings size={14} />, run: () => useApp.getState().openSettings() }]
     : []
   // Unit 段(只在真桌面主窗,排在最上面):面板加宽到 320,Unit 多了会比窗口还高 → OverlayAt 带上 boundary(整个窗口),
   // 按锚点上下两侧里空间大的那侧封顶 max-height(既不出窗口、也不压头像),多出来的只滚 Unit 那一段(base.css .account-pop--units)。
@@ -699,7 +702,7 @@ export const AccountCard: React.FC<{
       </button>}
       {/* 没登录、宿主又列不出已存账号(精简 Unit / 手机垫片)时只剩一行「登录其他账号」,和上面的「登录 Forsion」重复 —— 不画。
           原来这种宿主没登录时点头像直接去登录,开不出菜单;12-18 起恒开菜单才会撞上。 */}
-      {switcherShown && <AccountSwitcher menu busy={loggingIn} onSelect={(id) => void login(id)} onAdd={() => void login()} />}
+      {switcherShown && <AccountSwitcher menu noAdd={!live} busy={loggingIn} onSelect={(id) => void login(id)} onAdd={() => void login()} />}
       {webItems.logout && <button className="ap-item ap-danger" onClick={webItems.logout.run}>
         {webItems.logout.icon}<span>{webItems.logout.label}</span>
       </button>}
