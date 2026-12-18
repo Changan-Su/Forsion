@@ -127,9 +127,10 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitejs/plugin-react": "^5.1.4",
     "esbuild": "^0.28.1",
-    "typescript": "^5.7.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.3.5"
   },
   "overrides": {

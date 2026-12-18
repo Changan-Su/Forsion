@@ -12,7 +12,6 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "strict": true,
-    "baseUrl": ".",
     "paths": {
       "@forsion/calendar/*": ["../desktop/node_modules/@forsion/calendar/*"],
       "@/*": ["../desktop/frontend/src/*"],
@@ -21,7 +20,7 @@
       "@amadeus-shared/*": ["../desktop/shared/amadeus/*"],
       "@tangu/ui/*": ["../desktop/frontend/src/*"],
       "@webamadeus/*": ["../web/src/amadeus/*"],
-      "@mobile/*": ["src/*"],
+      "@mobile/*": ["./src/*"],
       "react": ["./node_modules/@types/react"],
       "react-dom": ["./node_modules/@types/react-dom"],
     }
