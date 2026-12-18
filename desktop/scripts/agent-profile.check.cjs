@@ -81,8 +81,9 @@ async function run() {
   let failExpiryOnce = false
   const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,unconfirmed:820,gross:0,cached:0,projected:0,left:999180,status:'hold',wake:Date.now()+1800000}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,reservation:'failed',expiresAt:Date.now()+18000000,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:820}
   const centerOnly = process.argv.includes('--center-only')
+  if (centerOnly) autonomy.enabled = true // 总览里 research 开着,它的 Super 页签也得是开着的
   const center = {
-    scope:'test',protection:{background:20,main:0,paused:false},total:1000000,hours:5,remaining:999180,
+    scope:'test',protection:{background:20,main:0,paused:false},total:1000000,life:15,socialShare:15,hours:5,remaining:999180,
     measured:true,used:0,pending:820,balance:{at:Date.now(),autoMain:false,main:{daily:65,weekly:41},
       background:{daily:62,weekly:34},reset:new Date(Date.now()+3*86400000).toISOString().slice(0,10)},
     agents:['muse','research','curator','xyra'].map((slug,i)=>({
@@ -95,16 +96,27 @@ async function run() {
     for (const [slug,name] of [['muse','卜算子'],['curator','青玉案']]) agents.push({...agents[1],slug,name})
     agents[1].name='临江仙'
     agents[0].name='星野'
+    // 未开启的两位 + 一位停用的(停用的不进 Super 名单)
+    for (const [slug,name] of [['scribe','翻译助手'],['clip','摘录助手'],['retired','旧助手']]) agents.push({...agents[1],slug,name,...(slug==='retired'?{disabled:true}:{})})
   }
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
     if (p === '/agent/special/super' && centerOnly) {
       if (method === 'POST') {
         const req=await body()
-        assert.equal(req.scope,center.scope)
+        if (req.center) assert.equal(req.scope,center.scope)
+        if (!req.center) {
+          // 行首开关 = 资料页的「开启 Super Agent」:同一个 superSettings 写
+          assert.deepEqual(Object.keys(req.patch),['enabled'])
+          const at=center.agents.findIndex(r=>r.slug===req.slug)
+          if (req.patch.enabled && at<0) center.agents.push({...center.agents[0],slug:req.slug,task:undefined,status:'idle',paused:false})
+          if (!req.patch.enabled && at>=0) center.agents.splice(at,1)
+          return {...autonomy,enabled:req.patch.enabled}
+        }
         const {slug,key,value}=req.center
         if (slug) center.agents.find(r=>r.slug===slug).paused=value
         else if(key==='total') center.total=value
+        else if(key==='shares') { assert(req.center.life+req.center.socialShare<=100); center.life=req.center.life; center.socialShare=req.center.socialShare }
         else center.protection[key]=value
         return {ok:true}
       }
@@ -279,6 +291,8 @@ async function run() {
       const view=win.locator('[data-super-center]')
       await view.locator('[data-member="research"]').waitFor()
       const action=(s)=>view.locator(s+' .btn').last()
+      // 单独暂停收在行尾菜单(引擎里暂停 ≠ 关闭,12-18)
+      const pauseFromMenu=async(s)=>{await view.locator(s+' .sa-more').click();await win.getByRole('menuitem').filter({hasText:/^(暂停|继续|Pause|Resume)$/}).click()}
       const photo=async tag=> {
         await win.mouse.move(950,16)
         await win.waitForTimeout(400)
@@ -288,6 +302,12 @@ async function run() {
       console.log('Center screenshots',home)
       assert.equal(await win.locator('.wb-tab[data-view-type="agent-profile"]').count(),1)
       assert.equal(await win.locator('.agents-roster-list .super-roster-tag').count(),4)
+      // 成员表列出全部可开的:开着的 4 位在上,没开的 2 位在「未开启」组,停用的不列;行尾没有「暂停」按钮
+      await view.locator('[data-off-group]').waitFor()
+      assert.deepEqual(await view.locator('.sa-off').evaluateAll(rows=>rows.map(r=>r.dataset.member)),['scribe','clip'])
+      assert.equal(await view.locator('[data-member="retired"]').count(),0)
+      assert.equal(await view.locator('.sa-row:not(.sa-labels) > .btn').count(),0)
+      assert.equal(await view.locator('.sa-row:not(.sa-off) [role=switch][aria-checked=true]').count(),4)
       await photo('overview')
       const tones=()=>view.evaluate(el=>['.sa-track span','.sa-link','.sa-state.sa-warn','.sa-member'].map((s,i)=> {
         const css=getComputedStyle(el.querySelector(s));return i?css.color:css.backgroundColor
@@ -305,13 +325,13 @@ async function run() {
       await view.locator('.sa-pending .sa-link').click()
       const member='[data-member="research"]'
       const waiting=()=>view.locator(member+' .sa-state').filter({hasText:/自主活动暂停|Activity paused/}).waitFor()
-      await action(member).click();await waiting()
+      await pauseFromMenu(member);await waiting()
       await action('header').click()
       await view.locator('[role=status]').waitFor()
       await action('header').click()
       await view.locator('[role=status]').waitFor({state:'hidden'})
       await waiting()
-      await action(member).click()
+      await pauseFromMenu(member)
       await view.locator(member+' .sa-state').filter({hasText:/等待用量回执|Awaiting receipt/}).waitFor()
       await view.locator('header button').first().click()
       const floor=view.locator('input[name="background"]')
@@ -320,17 +340,42 @@ async function run() {
       await view.locator(member+' .sa-state').filter({hasText:/后台额度保护|Background quota protected/}).waitFor()
       assert.equal(center.protection.background,35)
       assert.doesNotMatch(await view.locator('[data-member="xyra"] .sa-state').innerText(),/保护|protected/)
-      await view.locator('.sa-tokens summary').click()
-      await view.locator('input[name=total]').fill('85000')
-      await view.locator('input[name=total]').press('Enter')
-      await view.locator('.sa-tokens button:disabled').waitFor()
+      // 共享预算、生活 / 社交占比、全部 Agent 用量都在「额度设置」里(个人页不再有)
+      const settings=view.locator('.sa-settings')
+      await settings.locator('input[name=total]').fill('85000')
+      await settings.locator('input[name=total]').press('Enter')
+      await settings.locator('.sa-form:has(input[name=total]) button:disabled').waitFor()
       assert.equal(center.total,85000)
-      await view.locator('.sa-tokens summary').click()
+      await settings.locator('input[name=life]').fill('70')
+      await settings.locator('input[name=social]').fill('5')
+      await settings.locator('[data-shares] button[type=submit]').click()
+      for (let i=0;i<50 && center.life!==70;i++) await win.waitForTimeout(100)
+      assert.deepEqual([center.life,center.socialShare],[70,5])
+      await settings.locator('input[name=life]:enabled').waitFor()
+      await settings.locator('.sa-all summary').click()
+      await settings.locator('[data-usage]').waitFor({state:'visible'})
+      assert.match(await settings.locator('[data-usage]').innerText(),/820.*待核对|820.*await confirmation/)
       await view.locator('header button').first().click()
+      // 从「未开启」拨开 → 进表;再拨回去
+      await view.locator('[data-member="scribe"] [role=switch]').click()
+      await view.locator('.sa-row:not(.sa-off)[data-member="scribe"]').waitFor()
+      assert.equal(await view.locator('.sa-off').count(),1)
+      await view.locator('[data-member="scribe"] [role=switch]').click()
+      await view.locator('.sa-off[data-member="scribe"]').waitFor()
       await view.evaluate(el=>{el.parentElement.style.maxWidth='375px';el.scrollTop=0})
       await photo('narrow')
+      await view.evaluate(el=>{el.parentElement.style.maxWidth=''})
       await view.locator(member+' .sa-member').click()
       await win.locator('[data-agents-space] [data-agent-profile=research]').waitFor()
+      // 从总览点成员落它的「Super Agent」页签
+      await win.locator('[data-agents-space] [data-super-panel]').waitFor()
+      assert.match(await win.locator('[data-agents-space] [role=tab][aria-selected=true]').getAttribute('title'),/^Super Agent/)
+      assert.equal(await win.locator('[data-agents-space] [data-super-panel] input[name=total], [data-agents-space] [data-super-panel] [data-usage]').count(),0)
+      const shot=async tag=>{await win.mouse.move(950,16);await win.waitForTimeout(400);await win.screenshot({path:path.join(home,tag+'.png'),scale:'css'})}
+      await shot('super-tab')
+      await win.evaluate(()=>{const r=document.documentElement;r.classList.add('dark');r.dataset.mode='dark'})
+      await shot('super-tab-dark')
+      await win.evaluate(()=>{const r=document.documentElement;r.classList.remove('dark');r.dataset.mode='light'})
       assert.equal(await win.locator('.wb-tab[data-view-type="agent-profile"]').count(),1)
       assert.deepEqual(errors,[])
       console.log('PASS in-place overview, signal, local budget, member pauses and navigation')
@@ -366,7 +411,8 @@ async function run() {
     const compact = win.locator('[data-tangu-details] [data-agent-profile="research"]')
     const superMark = win.locator('.t2o-row').filter({ hasText: 'Research' }).locator('.t2o-super')
     assert.equal(await superMark.count(), 0)
-    const toggle = compact.locator('.super-toggle input:visible').first()
+    await compact.locator('[role=tab][title^="Super Agent"]').click()
+    const toggle = compact.locator('[data-field="superEnabled"]')
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({timeout:6000})
     await superMark.waitFor({timeout:6000})
@@ -377,9 +423,10 @@ async function run() {
     await compact.getByText(/后台模型通道冷却中|Background model channel cooling down/).waitFor({state:'detached',timeout:6000})
     assert.equal(autonomy.overview.agents[0].status, 'idle')
     assert.equal(await superMark.textContent(),'Super')
-    await compact.locator('.super-toggle input:visible').nth(2).click()
-    await compact.locator('.super-toggle input:visible').nth(3).click()
-    await compact.locator('.super-toggle input:visible:checked').nth(2).waitFor({timeout:6000})
+    const superToggle=(re)=>compact.locator('.super-toggle').filter({hasText:re}).locator('input')
+    await superToggle(/为小洛书创作本地草稿|Create local drafts/).click()
+    await superToggle(/自动发布原创内容|Auto-publish/).click()
+    await superToggle(/自动发布原创内容|Auto-publish/).and(compact.locator(':checked')).waitFor({timeout:6000})
     await compact.locator('.super-toggle:visible').last().scrollIntoViewIfNeeded()
     assert.equal(autonomy.autoShare, true)
     const project=compact.locator('.super-study').filter({has:win.locator('[name="project"]')}).first()
@@ -404,13 +451,10 @@ async function run() {
     await study.locator('select').selectOption('24')
     await study.locator('select:not(:disabled)').waitFor()
     assert.equal(autonomy.repeatHours,24)
-    const dashboard=compact.locator('.super-overview')
-    await dashboard.locator('summary').click()
-    await dashboard.locator('button:enabled').waitFor()
-    assert.match(await dashboard.innerText(),/820.*待核对|820.*await confirmation/)
-    await dashboard.scrollIntoViewIfNeeded()
-    await win.screenshot({path:path.join(home,'overview.png')})
-    await dashboard.locator('summary').click()
+    // 全局项不在个人页:共享预算、生活 / 社交占比、全部 Agent 用量都只在总览
+    assert.equal(await compact.locator('.super-overview, [data-shares]').count(),0)
+    assert.equal(await compact.getByText(/共享预算（0 不限）|生活占比|社交占比|Shared budget \(0|Personal activities|Social activity \(/).count(),0)
+    await compact.locator('[data-act="super-center"]').waitFor()
     await study.scrollIntoViewIfNeeded()
     await win.screenshot({path:path.join(home,'super-agent.png')})
     await study.locator('button[type="button"]').first().click()
@@ -430,8 +474,8 @@ async function run() {
     failExpiryOnce = true
     autonomy.refreshAt = Date.now() + 1800
     autonomy.skip = 'budget'
-    const activity = holdReceipt.locator('xpath=ancestor::details[2]')
-    await activity.locator('button').first().click()
+    const activity = compact.locator('[data-records="activity"]')
+    await activity.locator(':scope > button').first().click()
     await compact.getByText(/后台额度不足|Waiting for background allowance/).waitFor({timeout:3000})
     const stale = compact.getByText(/刷新失败，暂时显示|Refresh failed. Showing/)
     await stale.waitFor({timeout:6000})
@@ -443,6 +487,7 @@ async function run() {
     await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
     await superMark.waitFor({state:'detached',timeout:6000})
     assert.equal(autonomy.enabled, false)
+    const dashboard=compact.locator('[data-portable]')
     await dashboard.locator('summary').click()
     await dashboard.locator('input[type=file]:enabled').setInputFiles({
       name:'schedule.json',mimeType:'application/json',
@@ -455,6 +500,7 @@ async function run() {
     assert.equal(autonomy.enabled,false)
     console.log('PASS Super Agent settings remain independent of chat defaults')
     if (process.argv.includes('--super-only')) return
+    await compact.locator('[role=tab][title="配置"]').click() // Super 已是独立页签:回「配置」接着测会话 / 运行设置
     await compact.locator('.agent-current-session .profile-model-trigger').click()
     await compact.getByLabel('搜索模型或输入模型 ID', { exact: true }).press('ArrowDown')
     assert.equal(await compact.locator('.profile-model-results button').first().evaluate((el) => el === document.activeElement), true)

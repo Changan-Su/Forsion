@@ -1445,6 +1445,9 @@ export interface SuperCenter {
     background?: { daily: SuperPeriod; weekly: SuperPeriod }
   }
   total: number
+  /** Shared lane shares (0–100, life + socialShare ≤ 100). Older engines omit them. */
+  life?: number
+  socialShare?: number
   hours: number
   remaining: number | null
   measured: boolean
@@ -1464,9 +1467,13 @@ export interface SuperCenter {
     pending: number
     left: number | null
     unconfirmed: number
+    cached?: number
+    gross?: number
+    projected?: number
     release?: number
   }>
 }
 export type SuperCenterEdit =
   | { key: SuperPool | 'total'; value: number }
   | { key: 'paused'; value: boolean; slug?: string }
+  | { key: 'shares'; life: number; socialShare: number }

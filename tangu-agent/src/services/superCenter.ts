@@ -32,6 +32,15 @@ async function members() {
 }
 
 export function setProtection(s: State, edit: SuperCenterEdit) {
+  if (edit.key === 'shares') {
+    // Both shares in one write: a half-applied pair would give work the wrong remainder.
+    const { life, socialShare } = edit;
+    const ok = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 100;
+    if (!ok(life) || !ok(socialShare) || life + socialShare > 100) throw Error('Invalid share');
+    s.life = life;
+    s.social = socialShare;
+    return;
+  }
   const guard = { ...unprotected, ...s.protection };
   if (edit.key === 'paused') {
     if (typeof edit.value !== 'boolean') throw Error('Invalid pause');
@@ -114,6 +123,8 @@ export async function center(user: string): Promise<SuperCenter> {
     protection,
     hours: cfg.tokenBudgetWindowHours,
     total: cfg.maxTokensPerWindow,
+    life: s.life,
+    socialShare: s.social,
     measured: !!legacy,
     remaining: legacy ? remaining : null,
     used: agents.reduce((n, a) => n + a.used, 0),

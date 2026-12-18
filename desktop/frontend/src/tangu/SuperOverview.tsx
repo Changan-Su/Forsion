@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronRight, Clock3, Pause, Play, RefreshCw, Settings2, ShieldCheck } from 'lucide-react'
+import { ChevronRight, Clock3, MoreHorizontal, Pause, Play, RefreshCw, Settings2, ShieldCheck } from 'lucide-react'
 import type {
   NormalAgentDef,
   SuperCenter,
@@ -23,6 +23,21 @@ import {
   type SuperSettings,
 } from '../services/backendService'
 import { openAgentProfile } from '../views/agentProfileNav'
+import { CapabilityMenu } from '../components/CapabilityMenu'
+
+/** The settings switch look (base.css .settings-switch) without pulling SettingsPrimitives into the Tangu UI bundle. */
+export function SuperSwitch({ checked, onChange, label, disabled, field }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean; field?: string }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} data-field={field} disabled={disabled}
+      className={`settings-switch${checked ? ' active' : ''}`} onClick={() => onChange(!checked)}>
+      <span />
+    </button>
+  )
+}
+
+/** Same eligibility as the engine's Super Agent members (superCenter.members): no paused roster entries, external engines or stand-ins. */
+const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const superEligible = (a: NormalAgentDef): boolean => SLUG.test(a.slug) && !a.disabled && !a.engine && !a.standInOf
 
 export function useSuperAccount() {
   return useSyncExternalStore(onAccountStorageChanged, accountStorageId, () => null)
@@ -190,6 +205,37 @@ function LimitForm({
   )
 }
 
+/** Lane shares used by every member (12-18: moved here from each agent's page). Work gets the rest. One engine write for both. */
+function ShareForm({ life, social, busy, change }: { life: number; social: number; busy: boolean; change: Change }) {
+  const { t } = useI18n()
+  const saved = { life: String(life), social: String(social) }
+  const [draft, setDraft] = useState(saved)
+  const [base, setBase] = useState(saved)
+  // 轮询读回别处改过的值:没改动时跟上,正在改的不覆盖
+  if (base.life !== saved.life || base.social !== saved.social) {
+    setBase(saved)
+    if (draft.life === base.life && draft.social === base.social) setDraft(saved)
+  }
+  const next = { life: Number(draft.life), social: Number(draft.social) }
+  const valid = [next.life, next.social].every((n) => draft.life !== '' && draft.social !== '' && Number.isInteger(n) && n >= 0 && n <= 100) && next.life + next.social <= 100
+  const dirty = next.life !== life || next.social !== social
+  return (
+    <form className="sa-shares" data-shares onSubmit={(e) => { e.preventDefault(); if (valid && dirty) change({ key: 'shares', life: next.life, socialShare: next.social }) }}>
+      {(['life', 'social'] as const).map((k) => (
+        <label key={k} className="sa-flex sa-form">
+          {t(k === 'life' ? 'super.life' : 'super.socialShare')}
+          <input className="sa-end" name={k} type="number" min={0} max={100} required disabled={busy} value={draft[k]}
+            aria-invalid={!valid || undefined} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
+        </label>
+      ))}
+      <div className="sa-flex">
+        <small>{t('super.workShare', { value: valid ? 100 - next.life - next.social : '—' })}</small>
+        <button type="submit" className="btn ghost sm sa-end" disabled={busy || !valid || !dirty}>{t('agentProfile.save')}</button>
+      </div>
+    </form>
+  )
+}
+
 function UsageRecords({ target, slug }: { target: EngineTarget; slug: string }) {
   const { t, locale } = useI18n()
   const [rows, set] = useState<SuperSettings['ledger']>()
@@ -287,13 +333,13 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
     }, delay)
     return () => window.clearInterval(timer)
   }, [data, load, busy])
-  const change: Change = async (edit) => {
+  const run = async (write: () => Promise<unknown>) => {
     if (!data || busy) return
     saving.current = true
     lock(true)
     const id = ++serial.current
     try {
-      await editSuperCenter(target, data.scope, edit)
+      await write()
       if (id === serial.current) {
         saving.current = false
         await load()
@@ -304,6 +350,13 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
       saving.current = false
       lock(false)
     }
+  }
+  const change: Change = (edit) => void run(() => editSuperCenter(target, data!.scope, edit))
+  // 行首开关 = 资料页的「开启 Super Agent」(同一个 enabled):关掉后设置都留着。行在两组之间换位置,焦点跟到它的新开关上
+  const enable = async (slug: string, enabled: boolean) => {
+    const focused = !!panel.current?.querySelector(`[data-member="${slug}"] [role=switch]`)?.matches(':focus')
+    await run(() => superSettings(target, slug, { enabled }))
+    if (focused) panel.current?.querySelector<HTMLElement>(`[data-member="${slug}"] [role=switch]`)?.focus()
   }
   if (!data)
     return (
@@ -327,22 +380,32 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
   const count = (source: Member['source']) => data.agents.filter((r) => r.source === source).length
   const direct = count('direct')
   const money = (n: number | null) => (!data.measured ? t('center.unknown') : n === null ? '∞' : number(n))
-  const limits = (
-    <details className="sa-tokens">
-      <summary>
-        {direct ? t('center.directCount', { n: direct }) : t('center.advanced')} ·{' '}
-        {t('super.budget', { hours: data.hours })}
-      </summary>
+  const usage = (
+    <div className="sa-usage" data-usage>
       <p>{t('center.global')}</p>
       <p>{t('super.tally', { used: money(data.used), pending: money(data.pending), left: money(data.remaining) })}</p>
       {data.agents.map((a) => (
         <p key={a.slug}>
           {name(a.slug)} · {t('super.tally', { used: money(a.used), pending: money(a.pending), left: money(a.left) })}
+          {!!a.unconfirmed && <> · {t('super.unconfirmed', { tokens: number(a.unconfirmed) })}</>}
+          {a.gross !== undefined && <small>{t('super.estimate', { cached: number(a.cached ?? 0), gross: number(a.gross), projected: number(a.projected ?? 0) })}</small>}
         </p>
       ))}
-      <LimitForm key={data.total} name="total" current={data.total} change={change} busy={busy} />
+      <small>{t('super.formula')}</small>
+    </div>
+  )
+  // 自接 API 的成员不走订阅额度,只受本机预算:在额度卡下面给一行只读摘要,改动统一在「额度设置」里
+  const limits = (
+    <details className="sa-tokens">
+      <summary>
+        {t('center.directCount', { n: direct })} · {t('super.budget', { hours: data.hours })}
+      </summary>
+      {usage}
     </details>
   )
+  const eligible = agents.filter(superEligible)
+  const listed = new Set(data.agents.map((r) => r.slug))
+  const off = eligible.filter((a) => !listed.has(a.slug))
   const status = (r: Member) =>
     all || r.paused ? t('center.paused') : r.blocked ? t(`center.block.${r.blocked}`) : t(`super.status.${r.status}`)
   const next = (r: Member) =>
@@ -359,15 +422,26 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
               : r.wake || r.due
                 ? formatDateTime(r.wake || r.due!)
                 : t('center.newWork')
-  const toggle = (isPaused: boolean, slug?: string) => (
-    <button
-      className="btn ghost sm"
-      type="button"
-      disabled={busy || (!!slug && all)}
-      onClick={() => change({ key: 'paused', slug, value: !isPaused })}
-    >
+  const toggle = (isPaused: boolean) => (
+    <button className="btn ghost sm" type="button" data-act="pause-all" disabled={busy} onClick={() => change({ key: 'paused', value: !isPaused })}>
       {isPaused ? <Play size={14} /> : <Pause size={14} />}
-      {t(slug ? (isPaused ? 'super.resume' : 'super.pause') : isPaused ? 'center.resumeAll' : 'center.pauseAll')}
+      {t(isPaused ? 'center.resumeAll' : 'center.pauseAll')}
+    </button>
+  )
+  // 单独暂停与关闭在引擎里不等价(关闭会中止在途一轮、撤回待处理提议、清掉复查间隔;暂停只挡新请求),所以留着,但收进行尾菜单
+  const more = (r: Member) => (
+    <CapabilityMenu label={t('center.actionsFor', { name: name(r.slug) })} className="sa-more" disabled={busy}
+      items={[{ id: 'pause', label: t(r.paused ? 'super.resume' : 'super.pause'), icon: r.paused ? <Play size={14} /> : <Pause size={14} />, disabled: busy || all,
+        onSelect: () => change({ key: 'paused', slug: r.slug, value: !r.paused }) }]}>
+      <MoreHorizontal size={15} />
+    </CapabilityMenu>
+  )
+  const member = (slug: string) => (
+    <button type="button" className="sa-member" onClick={() => openAgentProfile(slug, 'super')}>
+      <span className="agent-portrait small">
+        <AgentAvatar name={name(slug)} url={avatars[slug]} fill />
+      </span>
+      <strong>{name(slug)}</strong>
     </button>
   )
   return (
@@ -400,7 +474,15 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
             <LimitForm key={k + data.protection[k]} name={k} current={data.protection[k]} change={change} busy={busy} />
           ))}
           <small>{t('center.ruleHint')}</small>
-          {!direct && limits}
+          <strong>{t('super.budget', { hours: data.hours })}</strong>
+          <LimitForm key={data.total} name="total" current={data.total} change={change} busy={busy} />
+          {data.life !== undefined && data.socialShare !== undefined && (
+            <ShareForm key={data.scope} life={data.life} social={data.socialShare} busy={busy} change={change} />
+          )}
+          <details className="sa-all">
+            <summary>{t('super.overview', { hours: data.hours })}</summary>
+            {usage}
+          </details>
         </section>
       )}
       {count('unknown') > 0 && (
@@ -416,23 +498,19 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
           ),
       )}
       {direct > 0 && limits}
-      {!data.agents.length ? (
-        <p>{t('center.empty')}</p>
+      {!eligible.length && !data.agents.length ? (
+        <p>{t('center.noMembers')}</p>
       ) : (
         <div className="sa-list">
           <div className="sa-row sa-labels">
-            {['member', 'task', 'state', 'source', 'next', 'action'].map((key) => (
-              <span key={key}>{t(`center.${key}`)}</span>
+            {['', 'member', 'task', 'state', 'source', 'next', ''].map((key, i) => (
+              <span key={i}>{key && t(`center.${key}`)}</span>
             ))}
           </div>
           {data.agents.map((r) => (
             <div className="sa-row" key={r.slug} data-member={r.slug}>
-              <button type="button" className="sa-member" onClick={() => openAgentProfile(r.slug)}>
-                <span className="agent-portrait small">
-                  <AgentAvatar name={name(r.slug)} url={avatars[r.slug]} fill />
-                </span>
-                <strong>{name(r.slug)}</strong>
-              </button>
+              <SuperSwitch checked label={t('super.enabledFor', { name: name(r.slug) })} disabled={busy} onChange={() => void enable(r.slug, false)} />
+              {member(r.slug)}
               <span className="sa-task" title={r.task}>
                 {r.task ||
                   (r.lane ? t(`super.lane.${r.lane}`) : t(r.slug === 'muse' ? 'center.assist' : 'center.explore'))}
@@ -445,9 +523,22 @@ export function SuperOverview({ target, agents }: { target: EngineTarget; agents
               </span>
               <span className="sa-source">{t(`center.${r.source}`)}</span>
               <span className="sa-next">{next(r)}</span>
-              {toggle(r.paused, r.slug)}
+              {more(r)}
             </div>
           ))}
+          {off.length > 0 && (
+            <>
+              <div className="sa-off-head" data-off-group>
+                {t('center.off')} <small>{off.length}</small>
+              </div>
+              {off.map((a) => (
+                <div className="sa-row sa-off" key={a.slug} data-member={a.slug} data-off="">
+                  <SuperSwitch checked={false} label={t('super.enabledFor', { name: agentName(a) })} disabled={busy} onChange={() => void enable(a.slug, true)} />
+                  {member(a.slug)}
+                </div>
+              ))}
+            </>
+          )}
         </div>
       )}
       {waiting.map((r) => (

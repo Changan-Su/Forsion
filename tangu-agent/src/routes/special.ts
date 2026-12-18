@@ -526,6 +526,9 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
     if (req.body.center) {
       const { editCenter } = await import('../services/superCenter.js');
       await editCenter(req.body.scope, req.body.center);
+      // Lane shares change every member's admission, same as the per-agent route below.
+      if (req.body.center?.key === 'shares')
+        (await import('../services/superRuntime.js')).cancelSuper();
       kickMuse();
       return void res.json({ ok: true });
     }
