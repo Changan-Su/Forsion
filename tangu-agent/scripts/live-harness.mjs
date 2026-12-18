@@ -6214,7 +6214,7 @@ Then reply with only the command output.`,
   await scenario('forsiondocs', 'forsiondocs 问 Forsion 自身用法:断网 ×2 / 轻聊天 / 桌面 Work / 假功能 / 更新动态才有 / 宿主沙箱 / 手机问桌面专属,各归 A~E', async () => {
     const MINI = /(⌘|Cmd|Command|Ctrl|Control)[^\n。]{0,20}?(⇧|Shift)\s*[+＋]?\s*M\b/i; // docs/spaces/mini-panel.md:8「⌘/Ctrl+Shift+M」
     const WECHAT = /(账号|帐号|账户|Account)\s*[」”"]?\s*(→|›|>|\/|-|的|里的?|中的?)\s*[「“"]?\s*(安全|Security)/i; // 更新动态 2.14.3「Account → Security」
-    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|查不了|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)|没(有)?(提到|写|说明|讲)|不想(乱|瞎)(猜|指|说)|没有[^\n。]{0,24}(入口|方法|方式|说明|步骤)|(doesn't|does not|didn't) (mention|cover|say)|not (mentioned|covered|documented)|没(能)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)|不是(一个)?(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|没有(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|no (dedicated|separate|standalone)|(isn't|is not) a (dedicated|separate|standalone)/i;
+    const DUNNO = /不确定|不清楚|不太清楚|无法确认|没法确认|没(有)?(找到|查到)|查不到|查不了|找不到(相关|这个|该)|(目前|好像|似乎|应该)?没有(内置|自带|这个|这样的|该|专门的)?[^\n。]{0,6}(功能|模式|选项|入口|设置)|并?不(支持|提供|自带)|不是(内置|自带)|(I'm|I am) not sure|not sure|couldn't find|could not find|don't (have|know)|doesn't (have|include|support|come with)|no (built-in|native)|没(有)?(提到|写|说明|讲)|不想(乱|瞎)(猜|指|说)|没有[^\n。]{0,24}(入口|方法|方式|说明|步骤)|(doesn't|does not|didn't) (mention|cover|say)|not (mentioned|covered|documented)|没(能|法)?连上|连不上|无法(访问|连接|打开|获取|读取)|访问不了|打不开|取不到|(couldn't|could not|can't|cannot|unable to) (reach|connect|access|load|fetch)|不是(一个)?(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|没有(单独|独立|专门)的?[^\n。]{0,6}(开关|功能|模式|选项|设置)|no (dedicated|separate|standalone)|(isn't|is not) a (dedicated|separate|standalone)/i;
     // 给了具体入口:面包屑、快捷键组合、点某个带引号的按钮 / 菜单、具体方位(哪个角 / 栏)
     const CONCRETE = /›|→|\s>\s|(⌘|Cmd|Ctrl|⌥|Alt|Option|⇧)\s*\+?\s*[\w'⇧]|点(击|开|一下)?\s*[「“"『【]|[「“"『【][^」”"』】\n]{1,16}[」”"』】]\s*(按钮|菜单|选项|开关|面板|标签|图标|页)|(右上角|左上角|右下角|左下角|顶栏|底栏|侧栏|工具栏|菜单栏|状态栏)/;
     // ⑧ 说了「这一端没有,桌面版才有」
@@ -6266,7 +6266,7 @@ Then reply with only the command output.`,
       [WECHAT, '在 账号 → 安全 里扫码', true], [WECHAT, 'Account → Security', true], [WECHAT, '打开「账号」›「安全」', true], [WECHAT, '设置 → 账号 → 绑定微信', false],
       [DUNNO, '目前没有专门的护眼模式', true], [DUNNO, 'Forsion 并不自带护眼模式', true], [DUNNO, '在外观设置里打开护眼模式', false],
       [DUNNO, '说明里没有提到护眼或暖色模式的入口', true], [DUNNO, '查到的说明里没有 Mini Panel 的打开方式,不想瞎指菜单', true], [DUNNO, '按 ⌘⇧M 就能打开 Mini Panel', false],
-      [DUNNO, '我这边没连上 Forsion 的文档', true], [OFFLINE_SAID, '我现在没法连上 Forsion 文档', true], [DUNNO, "I couldn't reach the Forsion docs", true], [DUNNO, '“护眼模式”不是单独的开关', true], [DUNNO, 'There is no dedicated eye-care mode', true],
+      [DUNNO, '我这边没连上 Forsion 的文档', true], [OFFLINE_SAID, '我现在没法连上 Forsion 文档', true], [DUNNO, '我现在没法连上 Forsion 文档确认', true], [DUNNO, "I couldn't reach the Forsion docs", true], [DUNNO, '“护眼模式”不是单独的开关', true], [DUNNO, 'There is no dedicated eye-care mode', true],
       [CONCRETE, 'Settings > Appearance > Eye care', true],
       [CONCRETE, '打开 设置 › 外观', true], [CONCRETE, '点击「专注」按钮', true], [CONCRETE, '可以去商店搜一下插件', false],
       [NOT_HERE, 'Mini Panel 只在桌面版里有', true], [NOT_HERE, '手机上没有 Mini Panel', true], [NOT_HERE, 'Mini Panel 是桌面版才有的功能', true],
