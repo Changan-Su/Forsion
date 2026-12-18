@@ -14,7 +14,8 @@ Those reads use the legacy bridge and may appear in legacy access records even w
 An add-on is an ordinary Forsion plugin that sits on top of another installed plugin (its **base**) without changing
 the base's files. It starts / stops with its base, can hook the base's **commands**, add to its **views, menus and
 styles**, **listen** to what the base tells the host and **read** its data (sections below); the user sees, switches,
-reorders and pauses add-ons in Settings (last sections). Still experimental: off by default (see "Where it runs").
+reorders and pauses add-ons in Settings (last sections). It can also bring you (Tangu) a tool or a skill for the base
+("Tools and skills for Tangu"). Still experimental: off by default (see "Where it runs").
 In Chinese the app calls an add-on **拓展** (the switch: **插件拓展**; the Sandbox panel button **Load into Forsion** is **在 Forsion 中加载**): use those words with users, as they will see them on screen, and name that button when you tell them how to load it.
 
 When the user asks you to change a plugin they installed, the workflow (find the base, read it, where the project goes,
@@ -37,6 +38,9 @@ save a copy after every export", "add a button to it"); that is still an add-on:
   read gets the latest saved state, which may already be a few clicks on: compare with what you last saw);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views;
+- **give you (Tangu) a tool or a skill for it** ("let you look up / do X in that plugin"): the add-on brings a tool in
+  `tangu-plugins/` that reads a summary its UI half keeps. See "Tools and skills for Tangu" below (a separate switch,
+  off by default; you still write it when you can't check the switch);
 - **join two installed plugins** ("when the timer finishes, show my water count", "after a review round, put it on the
   calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
   "Add-ons on two plugins (adapters)" below; don't make two add-ons, and don't pick just one base.
