@@ -10,6 +10,7 @@ import { Check, ChevronLeft, ChevronRight, ShieldCheck } from 'lucide-react'
 import type { SheetMenuItem } from '@lcl/engine'
 import { useI18n } from '../../i18n'
 import { useModeSubPanel } from './useModeSubPanel'
+import '../../tangu/messages' // 「审批」词条在 Tangu 的文案片段里
 
 export interface ApprovalModeItemProps {
   inline?: boolean
