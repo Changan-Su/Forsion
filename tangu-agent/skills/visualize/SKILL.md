@@ -105,7 +105,7 @@ narrow cards. Use it for several approaches side by side, a single architecture 
 column), anything read top to bottom in layers, boxes nested in boxes, a highlighted core layer,
 or notes under each column. To compare approaches and show each one's structure, use `fs-layers`;
 to compare only key points or offer a follow-up button, use `fs-compare`. Loops, decision
-branches and arbitrary links do not fit layers: use `fs-flow` branches or custom SVG.
+branches and arbitrary links do not fit layers: use custom SVG (`fs-flow` only for linear stages).
 
 ```html
 <fs-choice>

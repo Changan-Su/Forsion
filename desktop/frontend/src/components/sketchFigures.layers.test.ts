@@ -35,7 +35,7 @@ const FOUR = () => ({
   ],
 })
 const col = (layers: unknown[] = [{ label: 'L' }], extra: Record<string, unknown> = {}) => ({ label: 'C', layers, ...extra })
-const one = (c: unknown) => ({ columns: [c] })
+const one = (c: ReturnType<typeof col>) => ({ columns: [c] })
 const n = <T>(k: number, f: (i: number) => T) => Array.from({ length: k }, (_, i) => f(i))
 
 describe('Layers.valid', () => {

@@ -126,7 +126,7 @@ Decide the one question the card answers, then choose one visual grammar:
 - change over time -> a line/area or milestone timeline with an honest scale and labelled extrema
 - part to whole -> a 100-unit field or one stacked strip; show the denominator
 - flow/process -> a left-to-right path with numbered stages and restrained connectors
-- hierarchy/architecture -> \`fs-layers\`; loops or arbitrary links -> \`fs-flow\` branches or inline SVG
+- hierarchy/architecture -> \`fs-layers\`; loops or arbitrary links -> inline SVG
 - choice/decision -> a matrix with explicit criteria and one clearly explained emphasis
 
 Choose the smallest useful composition. A chart needs a concise title, units, readable labels and
