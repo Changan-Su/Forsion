@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocaleProvider, setLocaleGlobal } from '../i18n'
 import { QuotaAdvisoryBanner } from './QuotaAdvisoryBanner'
 import { pointsWritePhase, recoverPointsState, resetAccountQuotaScope, resetPointsAutoDeductBridge, setPointsAutoDeduct } from '../tangu/pointsAutoDeduct'
-import { confirmPointsWrite, pointsReadToken, publishAccountQuota, reconcilePointsRead, subscribeAccountQuota } from '../services/accountQuota'
+import { confirmPointsWrite, pointsReadToken, publishAccountQuota, reconcilePointsRead, refreshAccountQuota, subscribeAccountQuota } from '../services/accountQuota'
 
 let host: HTMLDivElement
 let root: Root
@@ -67,9 +67,95 @@ it('shows the tighter quota period with upgrade and reset actions', async () => 
   expect(window.tangu!.openPayCenter).toHaveBeenCalledOnce()
 })
 
-it('old servers without resetCardsByType show no tier row', async () => {
+it('ctx.app.accountQuotaChanged re-reads the quota, and an older in-flight read cannot overwrite it', async () => {
+  await mount()
+  expect(button('使用重置卡（2）')).toBeTruthy()
+  let resolveOld!: (v: unknown) => void
+  const fresh = { dailyLimit: 100, dailyRemaining: 60, weeklyLimit: 100, weeklyRemaining: 8, resetCards: 1 }
+  window.tangu!.accountQuota = vi.fn()
+    .mockImplementationOnce(() => new Promise((r) => { resolveOld = r })) // 先发出的旧读取(窗口聚焦触发),迟迟不回
+    .mockResolvedValue({ status: 200, json: fresh }) as any
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  // 插件(Extend 背包用完卡)调 ctx.app.accountQuotaChanged → 落到 refreshAccountQuota(接缝本身见 lockedBundle.test)
+  await act(async () => { await refreshAccountQuota() })
+  await tick()
+  expect(button('使用重置卡（1）')).toBeTruthy()
+  await act(async () => { resolveOld({ status: 200, json: { dailyLimit: 100, dailyRemaining: 60, weeklyLimit: 100, weeklyRemaining: 8, resetCards: 2 } }) })
+  await tick()
+  expect(button('使用重置卡（1）')).toBeTruthy() // 旧的「2 张」没盖回来
+})
+
+it('old servers: same button, no tier row, ceremony after use, and one re-read because the reply lacks tier fields', async () => {
   await mount()
   expect(host.querySelector('[data-testid="reset-card-holdings"]')).toBeNull()
+  expect(button('使用重置卡（2）')).toBeTruthy()
+  const reads = (window.tangu!.accountQuota as any).mock.calls.length
+  ;(window.tangu!.accountQuota as any).mockResolvedValue({ status: 200, json: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100, resetCards: 1 } })
+  await act(async () => button('使用重置卡（2）').click())
+  await act(async () => button('再次点击确认').click())
+  await tick()
+  expect(window.tangu!.accountUseResetCard).toHaveBeenCalledTimes(1)
+  expect(window.tangu!.accountUseResetCard).toHaveBeenCalledWith('both', 'chat-banner')
+  expect((window.tangu!.accountQuota as any).mock.calls.length).toBe(reads + 1)
+  const dialog = document.body.querySelector('[role="dialog"]')
+  expect(dialog?.textContent).toContain('额度已焕新')
+  expect(dialog?.textContent).toContain('FORSION · 重置卡')
+  expect(dialog?.textContent).not.toContain('用掉了')
+  expect(dialog?.textContent).toContain('重置卡剩余 1 张')
+  expect(document.body.querySelector('[data-testid="reset-card-holdings"]')).toBeNull()
+  expect(onToast).not.toHaveBeenCalled()
+})
+
+it('a reply missing tier fields does not keep the stale holdings: it re-reads and shows the fresh ones', async () => {
+  window.tangu!.accountQuota = vi.fn()
+    .mockResolvedValueOnce({ status: 200, json: { dailyLimit: 100, dailyRemaining: 60, weeklyLimit: 100, weeklyRemaining: 8, resetCards: 2, resetCardsByType: { reset_card_max: 2 }, resetCardUsableTypes: ['reset_card', 'reset_card_max'] } })
+    .mockResolvedValue({ status: 200, json: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100, resetCards: 1, resetCardsByType: { reset_card_max: 1 }, resetCardUsableTypes: ['reset_card', 'reset_card_max'] } }) as any
+  window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({ status: 200, json: { success: true, quota: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100 }, resetCards: 1 } }) as any
+  let latest: any = null
+  const off = subscribeAccountQuota((q) => { latest = q })
+  await mount()
+  await act(async () => button('使用重置卡（2）').click())
+  await act(async () => button('再次点击确认').click())
+  await tick()
+  off()
+  expect(window.tangu!.accountQuota).toHaveBeenCalledTimes(2)
+  expect(latest?.resetCardsByType).toEqual({ reset_card_max: 1 })
+})
+
+it('quota null in the reply and a failed re-read: toast success, no restored progress', async () => {
+  window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({ status: 200, json: { success: true, quota: null, resetCards: 1, resetCardsByType: null, resetCardUsableTypes: null, cardType: 'reset_card_max' } }) as any
+  await mount()
+  ;(window.tangu!.accountQuota as any).mockResolvedValue({ status: 503, json: null })
+  await act(async () => button('使用重置卡（2）').click())
+  await act(async () => button('再次点击确认').click())
+  await tick()
+  expect(document.body.querySelector('.reset-ceremony[role="dialog"]')).toBeNull()
+  expect(onToast).toHaveBeenCalledWith('已用掉 1 张重置卡 Max', false)
+})
+
+it('quota_not_initialized: reads quota once, retries once', async () => {
+  window.tangu!.accountUseResetCard = vi.fn()
+    .mockResolvedValueOnce({ status: 409, json: { error: 'quota_not_initialized' } })
+    .mockResolvedValue({ status: 200, json: { success: true, quota: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100 }, resetCards: 1, resetCardsByType: { reset_card: 1 }, resetCardUsableTypes: ['reset_card'], cardType: 'reset_card' } }) as any
+  await mount()
+  const reads = (window.tangu!.accountQuota as any).mock.calls.length
+  await act(async () => button('使用重置卡（2）').click())
+  await act(async () => button('再次点击确认').click())
+  await tick()
+  expect(window.tangu!.accountUseResetCard).toHaveBeenCalledTimes(2)
+  expect((window.tangu!.accountQuota as any).mock.calls.length).toBe(reads + 1)
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('用掉了 1 张超级重置卡')
+})
+
+it('an empty usable list greys every held type, super included, with a visible reason', async () => {
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({
+    status: 200,
+    json: { dailyLimit: 100, dailyRemaining: 60, weeklyLimit: 100, weeklyRemaining: 8, resetCards: 0, resetCardsByType: { reset_card: 1, reset_card_plus: 1 }, resetCardUsableTypes: [] },
+  }) as any
+  await mount()
+  const row = host.querySelector('[data-testid="reset-card-holdings"]')!
+  expect([...row.querySelectorAll('[data-card-type]')].map((el) => el.getAttribute('data-usable'))).toEqual(['false', 'false'])
+  expect(row.querySelector('.reset-card-holdings-note')?.textContent).toBe('（灰色的当前会员档位用不了）')
 })
 
 it('lists held tier cards, greys the ones the tier cannot use, and names the card spent', async () => {
@@ -83,7 +169,7 @@ it('lists held tier cards, greys the ones the tier cannot use, and names the car
   }) as any
   await mount()
   const row = host.querySelector('[data-testid="reset-card-holdings"]')!
-  expect(row.textContent).toBe('持有重置卡：Plus ×1 · Max ×2')
+  expect(row.textContent).toBe('持有重置卡：Plus ×1 · Max ×2（灰色的当前会员档位用不了）')
   expect(row.textContent).not.toContain('reset_card')
   expect(row.querySelector('[data-card-type="reset_card_plus"]')?.getAttribute('data-usable')).toBe('false')
   expect(row.querySelector('[data-card-type="reset_card_plus"]')?.getAttribute('title')).toContain('当前会员档位用不了')
@@ -97,8 +183,8 @@ it('lists held tier cards, greys the ones the tier cannot use, and names the car
   expect(dialog?.textContent).toContain('FORSION · 重置卡 Max')
 })
 
-it('explains tier_too_low and quota_not_initialized in plain words', async () => {
-  for (const [error, text] of [['reset_card_tier_too_low', '你手里的重置卡档位低于当前会员，用不了'], ['quota_not_initialized', '先用一次云端 AI 再用卡']]) {
+it('explains reset card error codes in plain words', async () => {
+  for (const [error, text] of [['reset_card_tier_too_low', '你手里的重置卡档位低于当前会员，用不了'], ['quota_not_initialized', '额度还没准备好，请稍后再试'], ['invalid_card_type', '这种重置卡用不了，请刷新后再试'], ['RESET_CARD_NOT_FOR_SALE', '超级重置卡不出售，只能通过活动或发放获得']]) {
     onToast.mockReset()
     window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({ status: 409, json: { error, detail: 'raw detail' } }) as any
     await mount()
@@ -113,6 +199,8 @@ it('explains tier_too_low and quota_not_initialized in plain words', async () =>
 
 it('requires confirmation, then shows the restored quotas after success', async () => {
   await mount()
+  // 旧回包没有分档字段 → 用卡后重读一次,重读拿到用卡后的额度
+  ;(window.tangu!.accountQuota as any).mockResolvedValue({ status: 200, json: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100, resetCards: 1 } })
   await act(async () => button('使用重置卡（2）').click())
   expect(window.tangu!.accountUseResetCard).not.toHaveBeenCalled()
   expect(host.textContent).toContain('再次点击确认')

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backgroundAdvisoryFor, pickQuotaAdvisory, quotaAdvisoryFor, quotaPace, resetCardHoldings, tightestPace } from './accountQuota'
+import { backgroundAdvisoryFor, isStaleQuotaRead, latestAccountQuota, pickQuotaAdvisory, pointsReadToken, publishAccountQuota, quotaAdvisoryFor, quotaPace, resetCardHoldings, tightestPace } from './accountQuota'
 
 describe('quotaAdvisoryFor', () => {
   it('uses the tighter finite period and exact remaining values', () => {
@@ -130,9 +130,24 @@ describe('resetCardHoldings', () => {
     expect(brief({ resetCards: 2, resetCardsByType: { reset_card_plus: 1, reset_card_max: 2 }, resetCardUsableTypes: null }))
       .toEqual(['reset_card_plus:1:false', 'reset_card_max:2:true'])
   })
+  it('an empty usable list greys everything, super included', () => {
+    expect(brief({ resetCards: 0, resetCardsByType: { reset_card: 1, reset_card_max: 1 }, resetCardUsableTypes: [] }))
+      .toEqual(['reset_card:1:false', 'reset_card_max:1:false'])
+  })
   it('does not guess when the counts cannot be split by tier', () => {
     expect(brief({ resetCards: 3, resetCardsByType: { reset_card_plus: 2, reset_card_max: 2 } }))
       .toEqual(['reset_card_plus:2:true', 'reset_card_max:2:true'].map((s) => s.replace(':true', ':null')))
     expect(brief({ resetCardsByType: { reset_card_plus: 1 } })).toEqual(['reset_card_plus:1:null'])
+  })
+})
+
+describe('isStaleQuotaRead', () => {
+  it('a GET issued before a newer publish (e.g. a card use) is stale and yields to the latest view', () => {
+    const issued = pointsReadToken()
+    const afterUse = { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 100, weeklyRemaining: 100, resetCards: 1 }
+    publishAccountQuota(afterUse)
+    expect(isStaleQuotaRead(issued)).toBe(true)
+    expect(latestAccountQuota()).toEqual(afterUse)
+    expect(isStaleQuotaRead(pointsReadToken())).toBe(false)
   })
 })

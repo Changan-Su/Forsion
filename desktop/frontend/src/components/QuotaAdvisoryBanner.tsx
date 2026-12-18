@@ -14,6 +14,8 @@ import {
   pointsContinuationPeriod,
   pointsReadToken,
   reconcilePointsRead,
+  requestResetCardUse,
+  settleResetCardUse,
   subscribeAccountQuotaScope,
   publishAccountQuota,
   quotaAdvisoryFor,
@@ -26,7 +28,7 @@ import {
 import { pointsAutoDeductAvailable, pointsPhaseBusy, pointsPhaseUnknown, pointsWritePhase, recoverPointsState, setPointsAutoDeduct, settlePointsFromRead, subscribePointsWritePhase } from '../tangu/pointsAutoDeduct'
 import { museAvailable } from '../features/runtime'
 import { useApp } from '../stores/appStore'
-import { ResetCardCeremony, ResetCardHoldings, resetCardErrorKey, type ResetCardResult } from './ResetCardCeremony'
+import { ResetCardCeremony, ResetCardHoldings, resetCardErrorKey, resetCardUsedText, type ResetCardResult } from './ResetCardCeremony'
 import { tanguQuotaPrompt, tanguQuotaPromptVisible } from '../tangu/telemetry'
 
 /** 这条提醒在额度操作 / 下单请求里的入口(服务端随账号记),也是匿名计数 quota_prompt 的入口。 */
@@ -280,13 +282,16 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
     const id = ++resetRequest.current
     const token = pointsReadToken()
     try {
-      const response = await window.tangu.accountUseResetCard('both', ENTRY)
+      const response = await requestResetCardUse(ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token), { resetCards: response.json.resetCards, resetCardsByType: response.json.resetCardsByType, resetCardUsableTypes: response.json.resetCardUsableTypes })
-        setQuota(next)
-        publishAccountQuota(next)
-        setCeremony({ scope: 'both', before: quota, after: next, remainingCards: response.json.resetCards, cardType: response.json.cardType })
+        // 回包缺额度 / 分档字段时不沿用用卡前的值,重读一次(settleResetCardUse)
+        const settled = await settleResetCardUse(quota, response.json, token)
+        if (id !== resetRequest.current) return
+        setQuota(settled.quota)
+        publishAccountQuota(settled.quota)
+        if (settled.progressKnown) setCeremony({ scope: 'both', before: quota, after: settled.quota, remainingCards: response.json.resetCards, cardType: response.json.cardType })
+        else onToast?.(resetCardUsedText(t, response.json.cardType), false)
       } else {
         const errKey = resetCardErrorKey(response?.json)
         onToast?.(errKey ? t(errKey) : String(response?.json?.detail || t('quota.banner.resetFail')), true)

@@ -20,12 +20,12 @@ import { track } from '../achievements/store'
 import { AccountSwitcher, accountSwitcherModel } from './AccountSwitcher'
 import { attachTooltip } from '@lcl/components'
 import { useAccountQuota } from '../services/useAccountQuota'
-import { weeklyResetTime, formatRemaining, mergeQuotaView, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, type AccountQuotaView } from '../services/accountQuota'
+import { weeklyResetTime, formatRemaining, isStaleQuotaRead, subscribeAccountQuota, latestAccountQuota, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, requestResetCardUse, settleResetCardUse, type AccountQuotaView } from '../services/accountQuota'
 import { loadAccountRewards, emptyAccountRewards, ACCOUNT_REWARDS_CHANGED, type AccountRewards } from '../services/accountRewards'
 import { accountChip, publishAccountChip, type AccountChip } from '../services/accountChip'
 import { useApp } from '../stores/appStore'
 import { accountBridgeAvailable, museAvailable } from '../features/runtime'
-import { presentResetCardCeremony, ResetCardHoldings, resetCardErrorKey } from './ResetCardCeremony'
+import { presentResetCardCeremony, ResetCardHoldings, resetCardErrorKey, resetCardUsedText } from './ResetCardCeremony'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { AccountUnitSection, unitPanelAvailable, unitPanelForcesMenu } from './AccountUnitSection'
 import { AccountWebEntrySection, useWebEntryPanel, webEntrySheetSection } from './AccountWebEntrySection'
@@ -112,6 +112,9 @@ export const AccountCard: React.FC<{
   const [imgError, setImgError] = useState(false)
   const [menu, setMenu] = useState<{ x: number; y: number; anchorTop: number; anchor: TextAnchor; anchorEl: HTMLElement } | null>(null)
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
+  // 别处发布的更新额度(聊天里用了卡、插件经 ctx.app.accountQuotaChanged 让宿主重读):已经读到过额度的菜单跟着换。
+  // 发布本身按修订号防旧盖新;还在加载 / 读失败的菜单不动,免得把「加载中」「读取失败」悄悄换掉
+  useEffect(() => subscribeAccountQuota((q) => { if (q) setQuota((prev) => (prev ? q : prev)) }), [])
   const [quotaErr, setQuotaErr] = useState(false)
   const [rewards, setRewards] = useState<AccountRewards>(emptyAccountRewards)
   const rewardsRequest = useRef(0)
@@ -264,10 +267,13 @@ export const AccountCard: React.FC<{
     void window.tangu?.accountQuota?.()
       .then((res) => {
         if (request !== quotaRequest.current) return
-        if (res?.status === 200 && res.json) {
+        // 发出之后别处已发布过更新的额度(如聊天提醒里刚用了卡):这份是旧的,用最新发布的那份,不再发布
+        const latest = isStaleQuotaRead(pointsToken) ? latestAccountQuota() : null
+        if (latest) setQuota(latest)
+        else if (res?.status === 200 && res.json) {
           const next = reconcilePointsRead(res.json as AccountQuotaView, pointsToken)
           setQuota(next)
-          publishAccountQuota(next)
+          publishAccountQuota(next, pointsToken)
         } else setQuotaErr(true)
       })
       .catch(() => { if (request === quotaRequest.current) setQuotaErr(true) })
@@ -346,16 +352,18 @@ export const AccountCard: React.FC<{
     const before = quota
     const pointsToken = pointsReadToken()
     try {
-      const r = await window.tangu?.accountUseResetCard?.('both', 'avatar-menu')
+      const r = await requestResetCardUse('avatar-menu')
       if (gen !== accountGen.current) return
       ++quotaRequest.current // 在途的额度 GET 作废:它可能比用卡早读到旧张数
       setMenu(null)
       if (r?.status === 200 && r.json?.success) {
-        // 新服务端回包带 resetCardsByType(null = 读不到,清掉旧的分档行,别显示用卡前的张数);旧服务端不带 = 保持没有
-        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards, resetCardsByType: r.json.resetCardsByType, resetCardUsableTypes: r.json.resetCardUsableTypes })
-        setQuota(next)
-        publishAccountQuota(next)
-        presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards, cardType: r.json.cardType })
+        // 回包缺额度 / 分档字段时不沿用用卡前的值,重读一次(settleResetCardUse)
+        const settled = await settleResetCardUse(before, r.json, pointsToken)
+        if (gen !== accountGen.current) return
+        setQuota(settled.quota)
+        publishAccountQuota(settled.quota)
+        if (settled.progressKnown) presentResetCardCeremony({ scope: 'both', before, after: settled.quota, remainingCards: r.json.resetCards, cardType: r.json.cardType })
+        else onToast?.(resetCardUsedText(t, r.json.cardType), false)
       } else {
         const errKey = resetCardErrorKey(r?.json)
         onToast?.(errKey ? t(errKey) : String(r?.json?.detail || t('sidebar.account.menu.useCardFail')), true)
@@ -472,8 +480,10 @@ export const AccountCard: React.FC<{
     const entriesP = loggedIn && !unitPanelAvailable() ? within(webEntrySheetSection(locale === 'en' ? 'en' : 'zh').catch(() => null), null) : Promise.resolve(null)
     return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
       if (request !== quotaRequest.current) return null // 期间登录态变了 / 又点了一次:这一份作废
-      const quota = reconcilePointsRead(qr.q, pointsToken)
-      if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
+      const latest = isStaleQuotaRead(pointsToken) ? latestAccountQuota() : null // 同上:旧读取让位给更新的发布
+      const quota = latest || reconcilePointsRead(qr.q, pointsToken)
+      if (latest) setQuota(latest)
+      else if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
       const it = accountItems(quota, qr.failed, rr)
       const switcher = switcherShown && accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t, noAdd: !live })
       // 顺序同 Web 浮层(12-18 方案 ②):账号段(身份 → 登录 / 重新登录 / 重启引擎 → 额度、背包、邀请、升级 → 已存账号 → 退出登录)‖ 设置那一段。

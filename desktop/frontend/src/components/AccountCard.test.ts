@@ -283,7 +283,9 @@ it('falls back to the points balance when every period is unlimited', async () =
 })
 
 it('uses a reset card only on the second click and plays the ceremony', async () => {
-  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: QUOTA }) as any
+  // 旧服务端回包没有分档字段 → 用卡后重读一次;重读拿到的是用卡后的额度
+  window.tangu!.accountQuota = vi.fn().mockResolvedValueOnce({ status: 200, json: QUOTA })
+    .mockResolvedValue({ status: 200, json: { ...QUOTA, dailyRemaining: 1000, weeklyRemaining: 1000, resetCards: 1 } }) as any
   window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({
     status: 200, json: { success: true, resetCards: 1, quota: { dailyLimit: 1000, dailyRemaining: 1000, weeklyLimit: 1000, weeklyRemaining: 1000 } },
   }) as any

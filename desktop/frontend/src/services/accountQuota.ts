@@ -86,12 +86,23 @@ export const ACCOUNT_QUOTA_EVENT = 'tangu:account-quota'
 let latestQuotaRevision = 0
 let quotaTransitioning = false
 
+let latestPublishedQuota: AccountQuotaView | null = null
+
 export function publishAccountQuota(quota: AccountQuotaView | null, revision = pointsReadToken()): void {
   if (quota && (quotaTransitioning || revision < latestQuotaRevision)) return
   latestQuotaRevision = revision
+  latestPublishedQuota = quota
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent<AccountQuotaView | null>(ACCOUNT_QUOTA_EVENT, { detail: quota }))
 }
+
+/**
+ * 读额度的序号 = 发出 GET 前取的 pointsReadToken()。发出之后已有更新的结果发布过(用卡回包、别处更晚发出的读取)= 这份是旧的,
+ * 别拿它覆盖界面或再发布:用卡前发出、用卡后才到的 GET 会把已经用掉的卡加回来。
+ */
+export function isStaleQuotaRead(token: number): boolean { return token < latestQuotaRevision }
+/** 最近一次发布的额度视图(旧读取被丢弃时,界面改用它)。 */
+export function latestAccountQuota(): AccountQuotaView | null { return latestPublishedQuota }
 
 export function subscribeAccountQuota(listener: (quota: AccountQuotaView | null) => void): () => void {
   if (typeof window === 'undefined') return () => {}
@@ -485,9 +496,9 @@ export function resetCardHoldings(quota: Pick<AccountQuotaView, 'resetCards' | '
   const held = RESET_CARD_TYPES
     .map((type) => ({ type, count: Math.max(0, Math.floor(Number(byType[type]) || 0)) }))
     .filter((row) => row.count > 0)
-  // 服务端直接给了能用的卡型:以它为准,不再反推
+  // 服务端直接给了能用的卡型:按数组原样判(空数组 = 全部用不了,超级卡也一样)
   const usableTypes = quota?.resetCardUsableTypes
-  if (Array.isArray(usableTypes)) return held.map((row) => ({ ...row, usable: row.type === 'reset_card' || usableTypes.includes(row.type) }))
+  if (Array.isArray(usableTypes)) return held.map((row) => ({ ...row, usable: usableTypes.includes(row.type) }))
   const total = held.reduce((sum, row) => sum + row.count, 0)
   const usableTotal = Number(quota?.resetCards)
   const unusable = Number.isFinite(usableTotal) ? total - Math.max(0, usableTotal) : NaN
@@ -506,4 +517,63 @@ export function resetCardHoldings(quota: Pick<AccountQuotaView, 'resetCards' | '
     ...row,
     usable: row.type === 'reset_card' ? true : cut < 0 ? null : i >= cut,
   }))
+}
+
+type ResetCardUseResponse = { status: number; json: any } | undefined
+
+/**
+ * 发起用卡(不带 cardType,服务端自动挑)。回 quota_not_initialized(这个账号还没建额度行)时先 GET 一次额度
+ * (服务端读额度时会建好这一行)再重试一次;还失败就把这次的回包交给调用方提示。
+ */
+export async function requestResetCardUse(entry: string): Promise<ResetCardUseResponse> {
+  const use = window.tangu?.accountUseResetCard
+  if (!use) return undefined
+  const first = await use('both', entry)
+  if (first?.json?.error !== 'quota_not_initialized' || !window.tangu?.accountQuota) return first
+  await window.tangu.accountQuota().catch(() => undefined)
+  return use('both', entry)
+}
+
+export interface SettledResetCardUse {
+  quota: AccountQuotaView
+  /** false = 用卡后的额度不知道(回包没带、重读也失败):只提示用卡成功,别播「恢复了」的进度。 */
+  progressKnown: boolean
+}
+
+/**
+ * 用卡成功回包 → 用卡后的额度视图。回包缺 quota / resetCardsByType / resetCardUsableTypes(null 或没有,旧服务端或服务端软失败)时
+ * 不沿用用卡前的值:这几项先置为未知,立刻重读一次 /token-quota/my 并以重读结果为准;重读也失败就留着未知。
+ */
+export async function settleResetCardUse(before: AccountQuotaView, json: any, token: number): Promise<SettledResetCardUse> {
+  const hasQuota = !!json?.quota && typeof json.quota === 'object'
+  const merged = mergeQuotaView(before, hasQuota ? reconcilePointsRead(json.quota as AccountQuotaView, token) : null, {
+    resetCards: json?.resetCards,
+    resetCardsByType: json?.resetCardsByType ?? null,
+    resetCardUsableTypes: json?.resetCardUsableTypes ?? null,
+  })
+  if (hasQuota && json?.resetCardsByType != null && json?.resetCardUsableTypes != null) return { quota: merged, progressKnown: true }
+  const readToken = pointsReadToken()
+  try {
+    const res = await window.tangu?.accountQuota?.()
+    if (res?.status === 200 && res.json) return { quota: reconcilePointsRead(res.json as AccountQuotaView, readToken), progressKnown: true }
+  } catch { /* 重读失败:下面按未知处理 */ }
+  return { quota: merged, progressKnown: hasQuota }
+}
+
+/**
+ * 宿主重读一次额度并发布(插件 ctx.app.accountQuotaChanged 的落点:Extend 背包 / 额度页用完卡后调)。
+ * 插件只能触发重读,不能直接写额度状态;发布按读取发出时的序号走 publishAccountQuota 的修订号,
+ * 所以这份读取若被更新的结果抢先,就丢掉;更早发出、更晚到的读取也盖不掉它。
+ */
+export async function refreshAccountQuota(): Promise<AccountQuotaView | null> {
+  const read = typeof window === 'undefined' ? undefined : window.tangu?.accountQuota
+  if (!read) return null
+  const token = pointsReadToken()
+  try {
+    const res = await read()
+    if (res?.status !== 200 || !res.json || isStaleQuotaRead(token)) return null
+    const next = reconcilePointsRead(res.json as AccountQuotaView, token)
+    publishAccountQuota(next, token)
+    return next
+  } catch { return null }
 }

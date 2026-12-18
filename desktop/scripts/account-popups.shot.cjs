@@ -21,7 +21,7 @@ const LANG = (process.argv.find((a) => a.startsWith('--lang=')) || '--lang=zh').
 const HTML = process.argv.includes('--html')
 const OUT = (process.argv.find((a) => a.startsWith('--out=')) || '').slice(6) || path.join(os.tmpdir(), 'forsion-account-popups')
 const L = LANG === 'en'
-  ? { quota: 'AI quota', useCard: 'Use a reset card', confirm: 'Click again to confirm', restored: 'Quota restored', cont: 'Continue', ok: 'Got it', page: 'Quota & points', usedMax: 'Used 1 Reset Card Max' }
+  ? { quota: 'AI quota', useCard: 'Use a reset card', confirm: 'Click again to confirm', restored: 'Quota restored', cont: 'Continue', ok: 'Got it', page: 'Quota & points', usedMax: 'Used 1 Reset card Max' }
   : { quota: 'AI 额度', useCard: '使用重置卡', confirm: '再点一次确认使用', restored: '额度已焕新', cont: '继续使用', ok: '知道了', page: '额度与积分', usedMax: '用掉了 1 张重置卡 Max' }
 
 const ANNOUNCEMENT = {

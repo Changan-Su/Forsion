@@ -9,7 +9,6 @@ import './resetCardCeremony.css'
 
 registerMessages({
   'reset.ceremony.eyebrow': { zh: 'FORSION · 重置卡', en: 'FORSION · Reset card' },
-  'reset.ceremony.eyebrowCard': { zh: 'FORSION · {card}', en: 'FORSION · {card}' },
   'reset.ceremony.used': { zh: '用掉了 1 张{card}', en: 'Used 1 {card}' },
   'reset.ceremony.title': { zh: '额度已焕新', en: 'Quota restored' },
   'reset.ceremony.both': { zh: '今日与本周额度已恢复', en: "Today's and this week's quota has been restored" },
@@ -17,11 +16,12 @@ registerMessages({
   'reset.ceremony.weeklyLabel': { zh: '本周', en: 'This week' },
   'reset.ceremony.remaining': { zh: '重置卡剩余 {n} 张', en: '{n} reset cards remaining' },
   // 分档重置卡(2026-12)的卡全名:用卡动画、头像菜单、提醒条共用,界面上不出现 reset_card_plus 这种代码名
-  'reset.card.name.reset_card': { zh: '超级重置卡', en: 'Super Reset Card' },
-  'reset.card.name.reset_card_plus': { zh: '重置卡 Plus', en: 'Reset Card Plus' },
-  'reset.card.name.reset_card_pro': { zh: '重置卡 Pro', en: 'Reset Card Pro' },
-  'reset.card.name.reset_card_max': { zh: '重置卡 Max', en: 'Reset Card Max' },
-  'reset.card.name.reset_card_ultra': { zh: '重置卡 Ultra', en: 'Reset Card Ultra' },
+  // 英文卡名句首大写(三端与服务端奖励标签同一写法):Super reset card、Reset card Plus / Pro / Max / Ultra
+  'reset.card.name.reset_card': { zh: '超级重置卡', en: 'Super reset card' },
+  'reset.card.name.reset_card_plus': { zh: '重置卡 Plus', en: 'Reset card Plus' },
+  'reset.card.name.reset_card_pro': { zh: '重置卡 Pro', en: 'Reset card Pro' },
+  'reset.card.name.reset_card_max': { zh: '重置卡 Max', en: 'Reset card Max' },
+  'reset.card.name.reset_card_ultra': { zh: '重置卡 Ultra', en: 'Reset card Ultra' },
   'reset.ceremony.continue': { zh: '继续使用', en: 'Continue' },
   'reset.ceremony.close': { zh: '关闭', en: 'Close' },
 })
@@ -102,7 +102,7 @@ export function ResetCardCeremony({ result, onClose, returnFocusSelector }: { re
           </div>
           <span className="reset-ceremony-seal"><Check size={21} strokeWidth={2.2} /></span>
         </div>
-        <div className="reset-ceremony-eyebrow">{cardName ? t('reset.ceremony.eyebrowCard', { card: cardName }) : t('reset.ceremony.eyebrow')}</div>
+        <div className="reset-ceremony-eyebrow">{cardName ? `FORSION · ${cardName}` : t('reset.ceremony.eyebrow')}</div>
         <h2 id="reset-ceremony-title">{t('reset.ceremony.title')}</h2>
         <p id="reset-ceremony-description">{t('reset.ceremony.both')}</p>
         {cardName && <p className="reset-ceremony-used" data-testid="reset-ceremony-used">{t('reset.ceremony.used', { card: cardName })}</p>}
@@ -139,23 +139,26 @@ export function presentResetCardCeremony(result: ResetCardResult, returnFocusSel
 // 分档重置卡(2026-12)的持有行与错误码文案:头像菜单、额度提醒条、用卡动画共用,界面上不出现 reset_card_plus 这种代码名。
 registerMessages({
   'reset.card.short.reset_card': { zh: '超级', en: 'Super' },
-  'reset.card.short.reset_card_plus': { zh: 'Plus', en: 'Plus' },
-  'reset.card.short.reset_card_pro': { zh: 'Pro', en: 'Pro' },
-  'reset.card.short.reset_card_max': { zh: 'Max', en: 'Max' },
-  'reset.card.short.reset_card_ultra': { zh: 'Ultra', en: 'Ultra' },
   'reset.card.held': { zh: '持有重置卡：', en: 'Reset cards held: ' },
   'reset.card.holding': { zh: '{name} ×{n}', en: '{name} ×{n}' },
   'reset.card.tooLowHint': { zh: '{name}：当前会员档位用不了', en: "{name}: can't be used on your current membership tier" },
+  'reset.card.tooLowNote': { zh: '（灰色的当前会员档位用不了）', en: ' (greyed out: not usable on your current membership tier)' },
+  'reset.card.used': { zh: '已用掉 1 张{card}', en: 'Used 1 {card}' },
+  'reset.card.usedGeneric': { zh: '已用掉 1 张重置卡', en: 'Used 1 reset card' },
+  'reset.card.err.invalidType': { zh: '这种重置卡用不了，请刷新后再试', en: "This reset card type isn't valid. Refresh and try again." },
+  'reset.card.err.notForSale': { zh: '超级重置卡不出售，只能通过活动或发放获得', en: "Super reset cards aren't sold. You can only get them from events or grants." },
   'reset.card.err.tierTooLow': { zh: '你手里的重置卡档位低于当前会员，用不了', en: 'Your reset cards are below your current membership tier and can’t be used' },
-  'reset.card.err.notInitialized': { zh: '先用一次云端 AI 再用卡', en: 'Use cloud AI once before using a card' },
+  'reset.card.err.notInitialized': { zh: '额度还没准备好，请稍后再试', en: "Your quota isn't ready yet. Try again in a moment." },
   'reset.card.err.noCard': { zh: '没有可用的重置卡', en: 'No reset card available' },
 })
 
 /** 用卡失败回包 → 人话;认不出的错误码返回 null,调用方照旧用 detail / 通用失败文案。 */
-export function resetCardErrorKey(json: { error?: unknown } | null | undefined): string | null {
-  switch (json?.error) {
+export function resetCardErrorKey(json: { error?: unknown; code?: unknown } | null | undefined): string | null {
+  switch (json?.error ?? json?.code) {
     case 'reset_card_tier_too_low': return 'reset.card.err.tierTooLow'
     case 'quota_not_initialized': return 'reset.card.err.notInitialized'
+    case 'invalid_card_type': return 'reset.card.err.invalidType'
+    case 'RESET_CARD_NOT_FOR_SALE': return 'reset.card.err.notForSale'
     case 'no_reset_card': return 'reset.card.err.noCard'
     default: return null
   }
@@ -177,8 +180,18 @@ export function ResetCardHoldings({ quota, className }: { quota: Pick<AccountQuo
           data-card-type={row.type}
           data-usable={row.usable === false ? 'false' : undefined}
           title={row.usable === false ? t('reset.card.tooLowHint', { name }) : name}
-        >{t('reset.card.holding', { name: t(`reset.card.short.${row.type}`), n: String(row.count) })}</span>
+        >{t('reset.card.holding', { name: row.type === 'reset_card' ? t('reset.card.short.reset_card') : TIER_LABEL[row.type], n: String(row.count) })}</span>
       </span>
     })}
+    {/* 置灰原因写出来,不只靠悬停 title(键盘 / 触屏看不到) */}
+    {rows.some((row) => row.usable === false) && <span className="reset-card-holdings-note">{t('reset.card.tooLowNote')}</span>}
   </span>
+}
+
+/** 会员档名是专名,中英同形,不进词条。 */
+const TIER_LABEL: Record<string, string> = { reset_card_plus: 'Plus', reset_card_pro: 'Pro', reset_card_max: 'Max', reset_card_ultra: 'Ultra' }
+
+/** 用卡成功但用卡后的额度不知道时的提示:写明用掉的是哪张(回执 cardType),认不出就泛称。 */
+export function resetCardUsedText(t: (key: string, vars?: Record<string, string>) => string, cardType: unknown): string {
+  return isResetCardType(cardType) ? t('reset.card.used', { card: t(`reset.card.name.${cardType}`) }) : t('reset.card.usedGeneric')
 }

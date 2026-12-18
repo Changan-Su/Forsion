@@ -228,6 +228,9 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  旧宿主没有:`ctx.app.showResetCardCeremony?.(…)`,没有就自己画结果。
    *  cardType(2026-12 分档重置卡起,可选):服务端用卡回执里的卡型(reset_card / reset_card_plus|pro|max|ultra),动画据此写明用掉的是哪张。 */
   showResetCardCeremony?(result: { before: ResetCardQuota; after: ResetCardQuota; remainingCards?: number; cardType?: string }): void
+  /** 2026-12+:插件这边用了卡 / 改了额度后告诉宿主「额度变了」,宿主重读一次 /token-quota/my,头像菜单和聊天里的额度提醒跟着更新。
+   *  不带参数:插件不能直接写宿主的额度状态。只对首方内置包(locked)生效。旧宿主没有:`ctx.app.accountQuotaChanged?.()`。 */
+  accountQuotaChanged?(): void
   openSwitcher(): void
   /** Show a transient toast. */
   notify(message: string): void
