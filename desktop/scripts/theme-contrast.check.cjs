@@ -168,7 +168,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
   <div class="iui-chart-track"><span class="iui-chart-bar"></span></div></div>
 <div class="t2o"><div class="t2s-srow active"><i class="t2s-dot running"></i></div></div>
 <div class="surface-sidebar"><span class="t2s-st wait">等你 2</span></div>
-<div class="surface-card"><i class="signal-fill-probe" style="color:var(--signal-fill)"></i>
+<div class="surface-card"><i class="signal-fill-probe" style="color:var(--signal-fill)"></i><span class="cm-effort"><i class="signal-fill-probe" style="color:var(--effort-fill-light)"></i></span>
   <div class="cm-effort"><span class="effort-ink" style="color:var(--effort-ink-fill)">Max</span><span class="effort-ink" style="color:var(--effort-ink-violet)">Max</span><span class="effort-ink" style="color:var(--effort-ink-rose)">Ultra</span><span class="effort-ink" style="color:var(--effort-ink-orange)">Ultra</span></div></div>
 <div class="home-dialog"><button class="home-option" aria-pressed="true"><svg></svg></button></div>
 <div class="lcl-gallery-preview" data-skin="sage" data-bg="sage"><button class="settings-switch active"><span></span></button></div>
@@ -454,7 +454,8 @@ function filesUnder(dir, out = []) {
           const fillEl = document.querySelector('.signal-fill-probe')
           const fill = parseColor(getComputedStyle(fillEl).color)
           out.push({ id: 'effort/fill-vs-card', min: 1.3, ratio: contrast(fill, surfaceUnder(fillEl)) })
-          out.push({ id: 'effort/fill-lightness-cap', min: 1, ratio: luminance(fill) <= 0.65 ? 1 : 0 })
+          // 封顶对实际画出来的每个色标都成立:填充本身 + 普通档轨道的浅起点
+          document.querySelectorAll('.signal-fill-probe').forEach((el, i) => out.push({ id: `effort/fill-lightness-cap-${i}`, min: 1, ratio: luminance(parseColor(getComputedStyle(el).color)) <= 0.65 ? 1 : 0 }))
           // 档名渐变字(Max / Ultra)最弱的那个色标也要 ≥ 4.5(写字用 --effort-ink-*,浅色往正文色压过)
           document.querySelectorAll('.effort-ink').forEach((el, i) => out.push({ id: `effort/name-stop-${i}`, ratio: textRatio(el) }))
           const plot = document.querySelector('.iui-chart-plot polyline')

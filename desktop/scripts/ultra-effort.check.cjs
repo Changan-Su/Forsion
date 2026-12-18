@@ -248,6 +248,20 @@ async function main() {
       && !/is-ultra/.test(offUi.effort) && !/is-ultra/.test(offUi.pill), JSON.stringify({ back, offUi }))
     await closePill(win)
 
+    // ── U6b:低档显示名 Light(12-18):菜单里列的是 /think light;敲 /think light、老写法 /think low 回车都存成 low
+    const typeSlash = async (text) => { await ta.click(); await ta.fill(text); await win.waitForTimeout(300); await win.keyboard.press('Enter'); await win.waitForTimeout(500) }
+    await ta.click(); await ta.fill('/think'); await win.waitForTimeout(400)
+    const menuCmds = await win.locator('.t2c-menu-cmd').allTextContents().catch(() => [])
+    await typeSlash('/think light')
+    const viaLight = lastPatch(stub, 'local')
+    await typeSlash('/think high')
+    await typeSlash('/think low')
+    const viaLow = lastPatch(stub, 'local')
+    check('U6b 斜杠菜单列 /think light 不列 /think low;/think light 与 /think low 回车都存 low(不会存出 light)',
+      menuCmds.includes('/think light') && !menuCmds.includes('/think low') && viaLight?.thinkingLevel === 'low' && viaLow?.thinkingLevel === 'low',
+      JSON.stringify({ menuCmds, viaLight, viaLow }))
+    await typeSlash('/think high')
+
     // ── U7:键盘路径 /think ultra —— 同样先弹确认;这次勾「以后不再显示」
     // 走斜杠**菜单项**(不是「/think ultra」连参数回车的键盘路径):选中项会在下一帧回焦输入框,正是要钉的那条
     await ta.click()

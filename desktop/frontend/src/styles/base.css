@@ -2249,25 +2249,26 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   --effort-g-max: linear-gradient(90deg, var(--signal-fill), var(--effort-violet));
   --effort-g-ultra: linear-gradient(90deg, var(--signal-fill) 0%, var(--effort-violet) 40%, var(--effort-rose) 74%, var(--effort-orange) 96%);
 }
-/* 档名用同一条渐变写,但轨道那几支色标太浅、在浅色底上当 12px 字读不清:写字时往正文色靠一截(浅色压深 45%,暗色提亮 20%),
-   theme-contrast 钉每个色标 ≥ 4.5。不支持 color-mix / 文字裁切的环境档名回落正文色实字(下面 @supports 才换渐变字)。 */
-@supports (color: color-mix(in oklab, red 50%, blue)) {
+/* 档名用同一条渐变写,但轨道那几支色标太浅、在浅色底上当 12px 字读不清:写字用 --effort-ink-*(只调明度),
+   theme-contrast 钉每个色标 ≥ 4.5。不支持相对颜色 / 文字裁切的环境档名回落正文色实字(下面 @supports 才换渐变字)。 */
+/* 写字的色标只动明度、彩度和色相不动(混正文色会把彩度洗掉、橙变灰褐):浅色封顶 L 0.52,暗色托底 L 0.72 */
+@supports (color: oklch(from red l c h)) {
   .cm-effort, .model-pill-btn {
-    --effort-g-base: linear-gradient(90deg, color-mix(in oklab, var(--signal-fill) 80%, #fff), var(--signal-fill));
-    --effort-ink-fill: color-mix(in oklab, var(--signal-fill) 55%, var(--text));
-    --effort-ink-violet: color-mix(in oklab, var(--effort-violet) 55%, var(--text));
-    --effort-ink-rose: color-mix(in oklab, var(--effort-rose) 55%, var(--text));
-    --effort-ink-orange: color-mix(in oklab, var(--effort-orange) 55%, var(--text));
-  }
-  :root[data-mode='dark'] :is(.cm-effort, .model-pill-btn) {
-    --effort-ink-fill: color-mix(in oklab, var(--signal-fill) 80%, var(--text));
-    --effort-ink-violet: color-mix(in oklab, var(--effort-violet) 80%, var(--text));
-    --effort-ink-rose: color-mix(in oklab, var(--effort-rose) 80%, var(--text));
-    --effort-ink-orange: color-mix(in oklab, var(--effort-orange) 80%, var(--text));
-  }
-  .cm-effort, .model-pill-btn {
+    /* 普通档轨道起点 = 填充色混 20% 白(方案的观感),同样封顶明度 0.84,不会因为起点亮出 --signal-fill 的上限 */
+    --effort-fill-light: oklch(from var(--signal-fill) min(calc(l + (1 - l) * 0.2), 0.84) calc(c * 0.8) h);
+    --effort-g-base: linear-gradient(90deg, var(--effort-fill-light), var(--signal-fill));
+    --effort-ink-fill: oklch(from var(--signal-fill) min(l, 0.52) c h);
+    --effort-ink-violet: oklch(from var(--effort-violet) min(l, 0.52) c h);
+    --effort-ink-rose: oklch(from var(--effort-rose) min(l, 0.52) c h);
+    --effort-ink-orange: oklch(from var(--effort-orange) min(l, 0.52) c h);
     --effort-g-max-text: linear-gradient(90deg, var(--effort-ink-fill), var(--effort-ink-violet));
     --effort-g-name-text: linear-gradient(90deg, var(--effort-ink-violet), var(--effort-ink-rose) 60%, var(--effort-ink-orange));
+  }
+  :root[data-mode='dark'] :is(.cm-effort, .model-pill-btn) {
+    --effort-ink-fill: oklch(from var(--signal-fill) max(l, 0.72) c h);
+    --effort-ink-violet: oklch(from var(--effort-violet) max(l, 0.72) c h);
+    --effort-ink-rose: oklch(from var(--effort-rose) max(l, 0.72) c h);
+    --effort-ink-orange: oklch(from var(--effort-orange) max(l, 0.72) c h);
   }
 }
 @supports (background: linear-gradient(in oklch, red, blue)) {
@@ -2482,7 +2483,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   letter-spacing: 0.02em;
 }
 /* 渐变字:Max 档名 = 填充色 → 紫,Ultra 档名 = 紫 → 玫红 → 橙(写字用压过的那组色标,见上面 --effort-ink-*)。不发光。 */
-@supports ((background-clip: text) or (-webkit-background-clip: text)) and (color: color-mix(in oklab, red 50%, blue)) {
+@supports ((background-clip: text) or (-webkit-background-clip: text)) and (color: oklch(from red l c h)) {
   .cm-effort.is-max .cm-effort-value,
   .composer-chip.model-pill-btn.is-max:not(.is-ultra) :is(.pill-model-effort, .model-pill-compact-effort) { background: var(--effort-g-max-text); }
   .pill-ultra-tag,
