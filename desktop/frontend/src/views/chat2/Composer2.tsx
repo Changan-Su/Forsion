@@ -20,7 +20,7 @@ import { VoiceRecordingBar } from './VoiceRecordingBar'
 import type { AgentConfig, Attachment, CtxInfo, DefaultModelSlot, MessageRecord, ModelInfo, ModelsResponse, NormalAgentDef, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { isMacPlatform, nativeHaptic, nativeSheetPresenter, openNativeSheetMenu, useEdgeNudge, useNativeChromeInstalled, useWorkspace, type SheetMenuItem, type SheetMenuSection } from '@lcl/engine'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
-import { ModelPill, contextRingWindow, modelSlashRows, type ModelPillGroup } from '../../components/ModelPill'
+import { ModelPill, contextRingWindow, modelSlashRows, useModelLockText, type ModelPillGroup } from '../../components/ModelPill'
 import { UltraConfirmDialog, ultraConfirmSkipped } from './UltraConfirmDialog'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
@@ -1217,12 +1217,19 @@ export const Composer2: React.FC<{
   }, [draft, cursorPos, disabled, slashDismissed, slashSubMenu])
   slashSpan.current = slash ? { start: slash.start, end: cursorPos } : null
 
+  // /model 和药丸同一套规则(12-18 模型选择器统一):不露 ID、按偏好隐藏、锁住的不能选(行上写「X 起可用」,回车 / 点击不换)
+  const slashPrefs = useModelPickerPreferences()
+  const slashLock = useModelLockText()
   const slashMatches = useMemo<SlashItem[]>(() => {
     if (!slash) return []
     if (slash.sub === 'model') {
       const filter = slash.token.slice('/model '.length).toLowerCase()
-      return modelSlashRows(models || [], filter, modelId, t)
-        .map((row) => ({ ...row, run: () => { onModelChange?.(row.id); replaceSlash(''); setSlashSubMenu(null) } }))
+      return modelSlashRows(models || [], filter, modelId, t, { hidden: slashPrefs.hidden })
+        .map((row) => {
+          const model = models?.find((m) => m.id === row.id)
+          if (slashLock.isLocked(model)) return { ...row, desc: `${row.desc} · ${slashLock.lockedNote(model)}`, run: () => {} }
+          return { ...row, run: () => { onModelChange?.(row.id); replaceSlash(''); setSlashSubMenu(null) } }
+        })
     }
     const q = slash.token.toLowerCase()
     // 七档 /think <档位> 只在已敲出「/th」之后才展开;裸「/」或别的前缀下只露 /think 那一条总入口,
@@ -1231,7 +1238,7 @@ export const Composer2: React.FC<{
     return slashItems.filter((it) => (levels || !it.cmd.startsWith('/think '))
       && (it.cmd.toLowerCase().startsWith(q) || (q.length > 1 && it.desc.toLowerCase().includes(q.slice(1))))).slice(0, 10)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash, slashItems, models, modelId])
+  }, [slash, slashItems, models, modelId, slashPrefs, slashLock.cap, slashLock.trials, slashLock.now])
   // 只有真弹出来的菜单才压住 @ / [[ ——「有个斜杠词」还不够:敲 `/Users/me/[[` 时命令词一直在,
   // 但一条都匹配不上,此时该让文件引用菜单出来。
   const slashOpen = !voiceActive && !!slash && slashMatches.length > 0

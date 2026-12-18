@@ -31,7 +31,7 @@ const MENU_MIN = 320 // 菜单最窄(px);比控件窄时按这个,名字和「�
 
 /** 菜单里的方向键 / Home / End(落在搜索框里时 Home / End 留给输入框,↓ 从搜索框进到第一项)。 */
 function moveMenuFocus(e: KeyboardEvent<HTMLDivElement>): void {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+  if (e.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
   const inInput = e.target instanceof HTMLInputElement
   if (inInput && (e.key === 'Home' || e.key === 'End')) return
   e.preventDefault(); e.stopPropagation()
@@ -83,6 +83,8 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   const btnRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const valueId = useId()
+  /** 键盘(↑ / ↓)打开的:焦点直接进菜单,触屏接实体键盘时搜索框不自动聚焦也能接着 ↑↓(Codex 评审) */
+  const byKey = useRef(false)
 
   // 菜单 portal 到 body、贴着按钮由 followAnchor 落位:先往下开,下方放不下翻到上方,两侧都放不下就封顶在空间大的一侧滚
   // (设置页正文 .settings-body 是滚动容器,absolute 的菜单会被它裁掉半截)。量的是菜单真实高度,
@@ -98,19 +100,26 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   }, [open])
 
   useEffect(() => {
-    if (!open) { setQuery(''); setLockTip(null); return }
-    // 没有搜索框(或触屏不自动聚焦)时:焦点落到当前项,键盘打开后能直接 ↑↓
+    if (!open) { setQuery(''); setLockTip(null); byKey.current = false; return }
+    // 没有搜索框、或键盘打开而搜索框没自动聚焦(触屏)时:焦点落到当前项,接着能 ↑↓
     const menu = menuRef.current
-    if (menu && !menu.querySelector('input')) (menu.querySelector<HTMLButtonElement>('.menu-item[aria-current="true"]') ?? menu.querySelector<HTMLButtonElement>('.menu-item'))?.focus()
+    const input = menu?.querySelector('input')
+    if (menu && (!input || (byKey.current && document.activeElement !== input))) (menu.querySelector<HTMLButtonElement>('.menu-item[aria-current="true"]') ?? menu.querySelector<HTMLButtonElement>('.menu-item'))?.focus()
     const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) setOpen(false) }
-    // Esc 收起时焦点还给按钮:菜单(含搜索框)一卸掉焦点就落到 body,首启引导里这时按回车会直接「开始使用」(Codex 评审)
-    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); btnRef.current?.focus() } }
+    // Esc 收起时焦点还给按钮:菜单(含搜索框)一卸掉焦点就落到 body,首启引导里这时按回车会直接「开始使用」(Codex 评审)。
+    // 只管焦点在这个菜单 / 按钮上的 Esc(焦点已经去了别的控件就不抢);输入法组字时的 Esc 留给输入法
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      const at = document.activeElement
+      if (at !== btnRef.current && !menuRef.current?.contains(at)) return
+      e.stopPropagation(); setOpen(false); btnRef.current?.focus()
+    }
     document.addEventListener('mousedown', onDown)
     // 捕获阶段 + 拦下:Esc 只收这个菜单,不连带关掉外面的面板 / 设置窗(资料页旧选择器同样拦着)
     document.addEventListener('keydown', onKey, true)
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey, true) }
   }, [open])
-  useEffect(() => { if (disabled) setOpen(false) }, [disabled])
+  useEffect(() => { if (disabled) { if (menuRef.current?.contains(document.activeElement)) btnRef.current?.focus(); setOpen(false) } }, [disabled])
 
   const nameOfModel = modelNamer(models, t)
   const nameOf = (id: string): string => extra?.items.find((x) => x.id === id && !models.some((m) => m.id === id))?.name || modelNameById(id, models, t, nameOfModel)
@@ -133,11 +142,15 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   const matches = (m: ModelInfo): boolean => !q || `${nameOfModel(m)} ${m.name} ${m.id} ${m.provider} ${m.groupName || ''} ${m.tags?.map((tag) => tag.text).join(' ') || ''}`.toLowerCase().includes(q)
   const groups: ModelOptionGroup<ModelInfo>[] = groupModelsByProvider(models.filter(matches), prefs)
     .map((g) => ({ key: g.key, label: g.provider, source: g.source, options: g.models }))
-  // 当前值被「模型选择」偏好隐藏了:按钮照常显示它,菜单最上面补一行,免得选中项不见了
-  const pinnedHidden = known && !isPickerModelVisible(known, prefs) && matches(known) ? known : undefined
+  // 当前值被「模型选择」偏好隐藏了:按钮照常显示它,菜单最上面补一行,免得选中项不见了。
+  // 粘贴了某个隐藏模型的完整 ID 也补出来(能搜 ID 的约定),这样锁照样生效,不会走「使用模型 ID」绕过去(Codex 评审)
+  const exact = q ? models.find((m) => m.id.toLowerCase() === q) : undefined
+  const pinnedHidden = [known, exact].filter((m, i, a): m is ModelInfo => !!m && a.indexOf(m) === i && !isPickerModelVisible(m, prefs) && (m === exact || matches(m)))
   const showSearch = allowCustomId || visible.length >= SEARCH_THRESHOLD
   const extraItems = extra?.items.filter((x) => !q || x.name.toLowerCase().includes(q)) ?? []
-  const nothing = !groups.length && !pinnedHidden && !extraItems.length
+  const nothing = !groups.length && !pinnedHidden.length && !extraItems.length
+  // 「使用模型 ID」:目录里已经没有的 pr- 哈希不让重新写进去(那是下架的模型,写了马上又报下架)
+  const offerCustom = !!allowCustomId && !!q && nothing && !(models.length > 0 && isOpaqueModelId(query))
   const pick = (id: string): void => { onChange(id); setOpen(false); btnRef.current?.focus() }
   const upgrade = canOpenUpgrade() ? () => { setOpen(false); void window.tangu?.openPayCenter?.({ entry: 'other' }) } : undefined
 
@@ -145,15 +158,16 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
     <div ref={wrapRef} className="model-select" data-cmenu>
       <button ref={btnRef} type="button" className={`${buttonClassName}${open ? ' is-open' : ''}${retired ? ' is-retired' : ''}`} title={typeof valueText === 'string' ? valueText : undefined}
         aria-label={labelId ? undefined : ariaLabel} aria-labelledby={labelId ? `${labelId} ${valueId}` : undefined}
-        aria-haspopup="listbox" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}
-        onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setOpen(true) } }}>
+        aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); byKey.current = true; setOpen(true) } }}>
         {icon}
         <span className="grow" id={valueId}>{label}{custom && allowCustomId && <small className="profile-model-custom">{t('agentProfile.customModelId')}</small>}</span>
         {chip}
         <ChevronDown size={12} />
       </button>
       {open && createPortal(
-        <div ref={menuRef} className="composer-menu composer-menu--anchored model-select-menu" data-cmenu onKeyDown={moveMenuFocus}>
+        <div ref={menuRef} className="composer-menu composer-menu--anchored model-select-menu" data-cmenu onKeyDown={moveMenuFocus}
+          onBlur={(e) => { const to = e.relatedTarget as Node | null; if (to && !menuRef.current?.contains(to) && !wrapRef.current?.contains(to)) setOpen(false) }}>
           {showSearch && (
             <label className="model-picker-search">
               <Search size={12} />
@@ -162,10 +176,18 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
                 placeholder={allowCustomId ? t('agentProfile.searchModels') : t('model.searchPlaceholder')}
                 aria-label={allowCustomId ? t('agentProfile.searchModels') : t('model.searchPlaceholder')}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && allowCustomId && query.trim() && nothing) { e.preventDefault(); pick(query.trim()) } }} />
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && offerCustom) { e.preventDefault(); pick(query.trim()) } }} />
             </label>
           )}
           {retired && <div className="menu-section cm-foot model-select-retired" role="note">{t('model.retiredHint')}</div>}
+          {/* 当前值区(菜单最上面):自定义 ID 原样补一行打勾(就是用户自己写的);被偏好隐藏的当前项 / 按完整 ID 搜到的隐藏模型也补在这里 */}
+          {custom && allowCustomId && <button type="button" className="menu-item active" aria-current="true" onClick={() => pick(value)}>
+            <span className="grow">{value}</span>
+            <small className="profile-model-custom">{t('agentProfile.customModelId')}</small>
+            <span className="mi-check"><Check size={12} /></span>
+          </button>}
+          {pinnedHidden.length > 0 && <ModelOptionList groups={[{ key: 'pinned', label: '', options: pinnedHidden }]} value={value} nameOf={nameOfModel}
+            lock={lock} lockTip={lockTip} onLockTip={setLockTip} onPick={pick} onUpgrade={upgrade} tagFor={tagFor} checkMark={<Check size={12} />} />}
           {/* 留空 = 回到跟随默认;没有这一项就只能选、不能撤销。 */}
           <button type="button" className={`menu-item${value || off?.active ? '' : ' active'}`} aria-current={value || off?.active ? undefined : 'true'} onClick={() => pick('')}>
             <span className="grow">{followLabel}</span>
@@ -177,18 +199,10 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
             <span className="grow">{off.label}</span>
             <span className="mi-check">{off.active && <Check size={12} />}</span>
           </button>}
-          {/* 当前值是自定义 ID:最上面补这一行并打勾(就是用户自己写的,原样显示) */}
-          {custom && <button type="button" className="menu-item active" aria-current="true" onClick={() => pick(value)}>
-            <span className="grow">{value}</span>
-            {allowCustomId && <small className="profile-model-custom">{t('agentProfile.customModelId')}</small>}
-            <span className="mi-check"><Check size={12} /></span>
-          </button>}
-          {pinnedHidden && <ModelOptionList groups={[{ key: 'pinned', label: '', options: [pinnedHidden] }]} value={value} nameOf={nameOfModel}
-            lock={lock} lockTip={lockTip} onLockTip={setLockTip} onPick={pick} onUpgrade={upgrade} tagFor={tagFor} checkMark={<Check size={12} />} />}
           <ModelOptionList groups={groups} value={value} nameOf={nameOfModel} lock={lock} lockTip={lockTip} onLockTip={setLockTip}
             onPick={pick} onUpgrade={upgrade} tagFor={tagFor} checkMark={<Check size={12} />} />
           {nothing && <div className="menu-section">{q ? t('agentProfile.noResults') : t('model.empty')}</div>}
-          {allowCustomId && q && nothing && (
+          {offerCustom && (
             <button type="button" className="menu-item" onClick={() => pick(query.trim())}><span className="grow">{t('agentProfile.useModelId', { id: query.trim() })}</span></button>
           )}
           {extraItems.length > 0 && (

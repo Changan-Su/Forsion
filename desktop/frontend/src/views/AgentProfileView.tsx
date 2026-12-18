@@ -45,7 +45,7 @@ import type { ModelInfo } from '../../../../tangu-agent/src/contracts/clientType
 import type { EngineTarget } from '../services/engine/targets'
 import { getAgentSchedules, onSuperChange, superSettings, type SuperSettings } from '../services/backendService'
 import { formatDateTime } from '../format/time'
-import { homeKind, homeTarget } from '../services/engine/targets'
+import { focusRef, homeKind, homeTarget } from '../services/engine/targets'
 import { track } from '../achievements/store'
 import { agentName, hasHan } from '../agentName'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -358,8 +358,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const rewriteHuman = rewriteSid && humanRewritable(s.rewriteConfig) && (s.rewriteConfig!.agentSlug || s.rewriteConfig!.soloAgentSlug || s.defaultSlug) === agent.slug
     ? () => { void useApp.getState().send(t('human.rewrite.agentPrompt'), [], undefined, undefined, undefined, rewriteSid) } : null
   const delegated = isDelegatedAdmin()
-  // 模型留空 = 开对话时用新会话的默认模型(全局记忆 → 目录默认,同 tanguSlice 建会话的回退链);委托管理的是别人的 Agent,缺省说不准就不写名字
-  const followModel = useApp((a) => defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined)
+  // 模型留空 = 开对话时用新会话的默认模型(全局记忆 → 目录默认,同 tanguSlice 建会话的回退链)。
+  // 只在焦点就是本机时写名字:Agent 定义在本机,焦点在别的设备时顶层目录 / 记忆属于那台;委托管理的是别人的 Agent。说不准就只写「跟随默认设置」
+  const followModel = useApp((a) => focusRef().kind === 'home' ? defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined : undefined)
   // 不显示 Super 的场合照旧(12-18):委托管理员、跑在外部引擎上的、分身、云端主页
   const superHere = !delegated && !agentEngineOf(agent) && !agent.standInOf && homeKind() !== 'cloud'
   const sections = sectionsFor().filter((x) => x.id !== 'super' || superHere)
@@ -1074,7 +1075,6 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           <ProfileModelField
             field="superModel"
             label={t('super.model')}
-            followModelId={localDefault || hostedDefault || undefined}
             disabled={busy}
             models={models}
             value={data.model}

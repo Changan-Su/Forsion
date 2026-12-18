@@ -5,6 +5,7 @@ import { canOpenUpgrade, ModelOptionList, useModelLockText } from './ModelOption
 import { modelNamer, pickerDescription } from './modelDisplayName'
 // Tangu 界面半身(views/chat2)只能 require 共享表里已有的宿主模块(check:tanguboundary,只许减):名字规则经药丸转出去
 export { modelNameById, modelSlashRows } from './modelDisplayName'
+export { useModelLockText } from './ModelOptionList'
 import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type ModelPickerValues, type PickerField, type PickerGroup } from './modelPickerHost'
 /**
  * Chat View 模型 / Effort 控制器。

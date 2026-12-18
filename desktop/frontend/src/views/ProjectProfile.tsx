@@ -34,7 +34,7 @@ import { IconPicker } from '@amadeus/chrome/pageChrome'
 import { thinkingLabel } from '../components/thinkingLabel'
 import { APPROVAL_MODE_ORDER, MODE_KEY } from '../approvalReason'
 import { freshJump, revealRecords, type RecordJump } from '../services/recordJump'
-import { homeTarget } from '../services/engine/targets'
+import { focusRef, homeTarget } from '../services/engine/targets'
 import { agentName, agentNames } from '../agentName'
 import { openCreationsPage } from './tanguPageNav'
 
@@ -111,8 +111,9 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
     sessions: a.sessions, archived: a.archivedSessions, configBySession: a.configBySession, runningBySession: a.runningBySession,
     defaultSlug: a.defaultAgentSlug, connected: a.connState === 'ok', homeDir: a.homeDir,
   })))
-  // 项目模型留空 = 新会话的默认模型(全局记忆 → 目录默认,同 tanguSlice 建会话的回退链),写成「跟随默认 · 模型名」
-  const followModel = useApp((a) => defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined)
+  // 项目模型留空 = 新会话的默认模型(全局记忆 → 目录默认,同 tanguSlice 建会话的回退链),写成「跟随默认 · 模型名」。
+  // 项目设置走本机(homeTarget):焦点在别的设备时顶层目录 / 记忆属于那台,说不准就只写「跟随默认设置」
+  const followModel = useApp((a) => focusRef().kind === 'home' ? defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined : undefined)
   // 这个会话实际工作的目录 = 引擎按 sessionId 绑定的那个。默认工作区换过位置时,旧会话的目录(别名)≠ 组的当前路径:
   // 显示、读写、设置缓存一律跟会话走;只有「用它开新会话」落在组的当前目录(startWith 用 workspace)。
   const dir = session.project_path || workspace.path

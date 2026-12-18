@@ -10,6 +10,7 @@ import { formatModelMultiplier } from './ModelMetadata'
 registerMessages({
   'pill.unnamedModel': { zh: '未命名模型 {n}', en: 'Unnamed model {n}' },
   'model.retired': { zh: '已下架的模型', en: 'Retired model' },
+  'model.unknown': { zh: '未知模型', en: 'Unknown model' },
   'model.retiredHint': { zh: '这个模型已经下架，请重新选一个。', en: 'This model has been retired. Please pick another one.' },
 })
 
@@ -64,11 +65,13 @@ export function missingModelName(id: string, t: Translate): string {
   return isOpaqueModelId(id) ? t('model.retired') : id
 }
 
-/** 按 ID 起名:目录里有就走 modelNamer 规则,查不到走 missingModelName。 */
+/** 按 ID 起名:目录里有就走 modelNamer 规则,查不到走 missingModelName。
+ *  目录还没到(空 / 没有)时查不到不等于下架:`pr-` 哈希写「未知模型」,不报「已下架」(读失败 ≠ 空)。 */
 export function modelNameById(id: string, catalog: readonly NameableModel[] | null | undefined, t: Translate, namer = modelNamer(catalog || [], t)): string {
   if (!id) return ''
   const m = catalog?.find((x) => x.id === id)
-  return m ? namer(m) : missingModelName(id, t)
+  if (m) return namer(m)
+  return catalog?.length ? missingModelName(id, t) : isOpaqueModelId(id) ? t('model.unknown') : id
 }
 
 /** `/model` 斜杠菜单一行的说明:「来源 · 分组」(和列表里的分组标题同一套叫法),不写 ID。 */
@@ -79,12 +82,15 @@ export function modelSourceLine(m: Pick<ModelInfo, 'source' | 'provider' | 'grou
 }
 
 /** `/model` 斜杠菜单的行:名字(当前的前面加 ●)、说明「来源 · 分组」、倍率(靠右)。搜索照样匹配 ID,只是不显示。 */
-export function modelSlashRows(models: readonly ModelInfo[], filter: string, currentId: string | null | undefined, t: Translate, limit = 12): Array<{ id: string; cmd: string; desc: string; badge?: string }> {
+export function modelSlashRows(models: readonly ModelInfo[], filter: string, currentId: string | null | undefined, t: Translate, opts: { hidden?: readonly string[]; limit?: number } = {}): Array<{ id: string; cmd: string; desc: string; badge?: string }> {
   const nameOf = modelNamer(models, t)
   const q = filter.trim().toLowerCase()
+  // 「模型选择」偏好里隐藏的不列(当前那个照列);粘贴完整 ID 仍能搜到
+  const hidden = new Set(opts.hidden || [])
   return models
+    .filter((m) => !hidden.has(m.id) || m.id === currentId || m.id.toLowerCase() === q)
     .filter((m) => !q || m.id.toLowerCase().includes(q) || nameOf(m).toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q))
-    .slice(0, limit)
+    .slice(0, opts.limit ?? 12)
     .map((m) => {
       const multiplier = m.source === 'forsion' ? formatModelMultiplier(m.multiplier) : undefined
       return { id: m.id, cmd: m.id === currentId ? `● ${nameOf(m)}` : nameOf(m), desc: modelSourceLine(m, t), ...(multiplier ? { badge: multiplier } : {}) }

@@ -26,7 +26,7 @@ vi.mock('@lcl/engine', () => ({
   useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
   reducedMotion: () => true,
 }))
-vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
+vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), focusRef: () => ({ kind: 'home' }), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
 // Keep unrelated profile panels and their stores out of this test.
 vi.mock('./ProjectProfile', () => ({}))

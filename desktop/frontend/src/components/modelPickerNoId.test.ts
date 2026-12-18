@@ -89,6 +89,16 @@ describe('名字规则', () => {
     expect(rows.find((r) => r.id === 'codex/gpt-5.6-luna')).toMatchObject({ desc: '本地 · codex' })
     expect(JSON.stringify(rows.map(({ cmd, desc, badge }) => ({ cmd, desc, badge })))).not.toMatch(PR_HASH)
     expect(modelSlashRows(CATALOG, NO_NAME, null, t).map((r) => r.id)).toEqual([NO_NAME])
+    // 偏好里隐藏的不列(当前那个照列,粘贴完整 ID 仍能搜到)
+    expect(modelSlashRows(CATALOG, '', null, t, { hidden: [NAMED] }).map((r) => r.id)).not.toContain(NAMED)
+    expect(modelSlashRows(CATALOG, '', NAMED, t, { hidden: [NAMED] }).map((r) => r.id)).toContain(NAMED)
+    expect(modelSlashRows(CATALOG, NAMED, null, t, { hidden: [NAMED] }).map((r) => r.id)).toEqual([NAMED])
+  })
+
+  it('目录还没到时查不到不等于下架:pr- 哈希写「未知模型」', () => {
+    expect(modelNameById(RETIRED, [], t)).toBe('未知模型')
+    expect(modelNameById(RETIRED, undefined, t)).toBe('未知模型')
+    expect(modelNameById('custom/x', [], t)).toBe('custom/x')
   })
 })
 
@@ -204,6 +214,37 @@ describe('资料页模型字段(ProfileModelField = ModelSelect 的包装)', () 
     })
     expect(document.querySelectorAll('.model-select-menu .model-menu-option')).toHaveLength(1)
     expect(rowNamed('GPT 6.2 SOL')).toBeTruthy()
+  })
+
+  const type = async (text: string) => {
+    const input = document.querySelector<HTMLInputElement>('.model-select-menu input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    return input
+  }
+
+  it('粘贴一个被隐藏、又锁住的模型的完整 ID:补出那一行(带锁),不给「使用模型 ID」绕过去;回车也不写', async () => {
+    saveModelPickerPreferences({ groups: [], assignments: {}, hidden: [PRICEY] })
+    const onChange = await mount({ value: NAMED })
+    await click(trigger())
+    const input = await type(PRICEY)
+    const row = rowNamed('Claude Opus 5.5')!
+    expect(row.classList.contains('is-locked')).toBe(true)
+    expect(menuItems().some((b) => b.textContent?.startsWith('使用模型 ID'))).toBe(false)
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await click(row)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('目录里已经没有的 pr- 哈希不能当自定义 ID 重新写进去', async () => {
+    await mount({ value: NAMED })
+    await click(trigger())
+    await type(RETIRED)
+    expect(menuItems().some((b) => b.textContent?.startsWith('使用模型 ID'))).toBe(false)
+    await type('custom/new-one')
+    expect(menuItems().some((b) => b.textContent === '使用模型 ID：custom/new-one')).toBe(true)
   })
 
   it('键盘:Esc 收起回到触发器', async () => {
