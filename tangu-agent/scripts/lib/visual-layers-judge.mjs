@@ -3,24 +3,14 @@
  * - 参数与结果按 tool call id 配对,只看**成功的那次**卡片调用(失败调用里的合法图不算,另一次成功的段落也凑不出绿)。
  * - 台架里没有 DOM:先剥 HTML 注释,再找真正的 <fs-layers> 元素,取其中第一个 application/json 的 <script>(type 允许无引号),
  *   与宿主 querySelector('script[type="application/json"]') 同一个取法。
- * - 每张 fs-layers 都要过宿主同一份 Layers.valid(vm 里加载 desktop 的 sketchFigures.js,不另抄规则);
+ * - 每张 fs-layers 都要过宿主同一份规则:contracts/intelligentUiLayers.ts 的 layersFigureIssue(sketchFigures.js 的 Layers.valid
+ *   调的就是它,卡片里经 toString 注入;台架在 npm run build 之后跑,取 dist 里那份,不另抄规则);
  *   另要求至少一张图同时满足:≥ 4 栏、某栏有 3 个框的 row、≥ 3 栏带 notes(四种做法 + B 的三个拓展 + 各栏代价)。
  */
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import { fileURLToPath } from 'node:url';
-
-const FIGURES = fileURLToPath(new URL('../../../desktop/frontend/src/components/sketchFigures.js', import.meta.url));
-
-/** 在 vm 里跑宿主的 sketchFigures.js,取出 fs-layers 的类(只用它的静态 valid)。 */
-export function loadLayers(src = readFileSync(FIGURES, 'utf8')) {
-  const defined = {};
-  runInNewContext(src, {
-    window: {}, HTMLElement: class {}, HTMLFormElement: class {},
-    document: { readyState: 'complete', addEventListener() {} },
-    customElements: { get: () => undefined, define: (name, cls) => { defined[name] = cls; } },
-  });
-  return defined['fs-layers'];
+/** { valid(d) } = 宿主 Layers.valid 的同一份规则。issue 缺省取 dist(台架先 build);单测传 src 里的 layersFigureIssue。 */
+export async function loadLayers(issue) {
+  const fn = issue ?? (await import('../../dist/contracts/intelligentUiLayers.js')).layersFigureIssue;
+  return { valid: (d) => fn(d) === null, issue: fn };
 }
 
 const isCard = (name) => name === 'sketch' || name === 'intelligent_ui_html';
@@ -54,5 +44,40 @@ export function judgeVisualLayers(ev, Layers) {
     pass: okCalls.length > 0 && valid && shaped,
     html: htmls.join('\n'),
     detail: `cards=${calls.length};ok=${okCalls.length};fs-layers=${sources.length};valid=${figures.filter(Boolean).length};shape=${shaped}`,
+  };
+}
+
+/** 正文里「这台设备画不了」一类的话:手机报了 layers 能力后,分层结构图不该再这样回答。 */
+const CANNOT_DRAW = /画不了|画不出|无法(?:绘制|画)|不能(?:绘制|画)|没法画|不支持(?:绘制|画|示意图)|(?:are|is) not available|not available on this device|can(?:'|no)t draw|cannot draw|unable to draw/i;
+
+/** live 台架 mobilelayers(手机 App,无 HTML 卡,报 intelligent-ui-layers.v1)的判据。ev 同上;validate = dist 的 validateUIDocument。
+ *  绿 = 有一次成功的 intelligent_ui(结果不是 Error),其文档 JSON.parse 成功且过 validateUIDocument(…, { layers: true, … }),
+ *  至少一个 layers 块同时满足 ≥4 栏、某层是 3 个框的 row、≥3 栏带 notes;正文里没有「这台设备画不了 / not available」之类。
+ *  返回 { pass, doc(第一份达标文档的原文,写 OUT/mobilelayers.json 交 replay 出图), detail }。 */
+export function judgeMobileLayers(ev, validate) {
+  const results = new Map((ev.toolResults || []).filter((r) => r.name === 'intelligent_ui' && r.id).map((r) => [r.id, r]));
+  const calls = (ev.toolArgs || []).filter((c) => c.name === 'intelligent_ui');
+  const okCalls = calls.filter((c) => {
+    const r = c.id && results.get(c.id);
+    return r && !r.isError && !/^Error\b/.test(String(r.result ?? r.full ?? ''));
+  });
+  let parsed = 0, validated = 0, blocks = 0, doc = null;
+  const errors = [];
+  for (const c of okCalls) {
+    let raw, d;
+    try { raw = JSON.parse(c.arguments || '{}').document; d = JSON.parse(raw); parsed++; } catch { continue; }
+    let out;
+    try { out = validate(d, { maxVersion: 2, actions: true, data: true, inputs: true, layers: true }); validated++; } catch (e) { errors.push(String(e?.message || e).slice(0, 160)); continue; }
+    const shaped = out.blocks.filter((b) => b.kind === 'layers').filter((b) => { blocks++; return b.columns.length >= 4 &&
+      b.columns.some((col) => col.layers.some((L) => Array.isArray(L.row) && L.row.length === 3)) &&
+      b.columns.filter((col) => Array.isArray(col.notes) && col.notes.some((n) => String(n).trim())).length >= 3; });
+    if (shaped.length && !doc) doc = raw;
+  }
+  const prose = String(ev.content || '');
+  const refused = CANNOT_DRAW.test(prose);
+  return {
+    pass: !!doc && !refused,
+    doc,
+    detail: `calls=${calls.length};ok=${okCalls.length};parsed=${parsed};valid=${validated};layers=${blocks};shape=${!!doc};refusal=${refused}${errors.length ? `;errors=${errors.join(' | ')}` : ''}`,
   };
 }

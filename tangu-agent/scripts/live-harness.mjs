@@ -288,7 +288,7 @@ import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
 import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
 import { iuiFormLive } from './lib/iui-form-live.mjs';
-import { loadLayers, judgeVisualLayers } from './lib/visual-layers-judge.mjs';
+import { judgeMobileLayers, loadLayers, judgeVisualLayers } from './lib/visual-layers-judge.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -486,6 +486,7 @@ OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件�
 OPT_IN.add('notecolumns');
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
+OPT_IN.add('mobilelayers'); KEYS.push('mobilelayers'); // --only mobilelayers:手机 App(无 HTML 卡)报 intelligent-ui-layers.v1,同一句提示词 → 原生 layers 块;改 intelligentUiLayers 段 / layers 目录条目 / 手机那几处「画不了示意图」后跑
 OPT_IN.add('visuallayers'); KEYS.push('visuallayers'); // --only visuallayers:分层结构图 fs-layers(提示词不点名部件);改 sketch.ts 的部件表 / SKETCH_SECTION / visualize 技能的 fs-layers 段后跑
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
 OPT_IN.add('iuilibs'); KEYS.push('iuilibs'); // --only iuilibs:HTML 卡的随包库(intelligent-ui-libs.v1)3D / 力导图 / 柱状图 × 不报能力 / 报能力;改 sketch.ts 的库说明 / visualize 技能后跑
@@ -4088,11 +4089,28 @@ try {
   // 判据在 lib/visual-layers-judge.mjs(按 call id 只看成功的那次、剥注释找真元素、每张过宿主同一份 Layers.valid、要求 ≥4 栏 + 三框 row + ≥3 栏带说明;
   // 假绿用例在 test/visualLayersJudge.test.mjs)。成品写 OUT/visuallayers.html,可交 desktop/scripts/shoot-fs-layers.cjs --html 出图。
   await scenario('visuallayers', 'visuallayers 分层结构图(四种做法各自的层次 → fs-layers,JSON 过 Layers.valid)', async () => {
-    const Layers = loadLayers();
+    const Layers = await loadLayers();
     const ev = await run(`live-visuallayers-${Date.now()}`, '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。', 240_000, {}, 'desktop/2.13.0');
     const judged = judgeVisualLayers(ev, Layers);
     writeFileSync(join(OUT, 'visuallayers.html'), judged.html);
     return { ok: !ev.error && ev.done && judged.pass, detail: ev.error || judged.detail, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // mobilelayers(12-18,分层结构图第二步):同一句提示词,client 换成手机 App(没有 HTML 卡),报手机那份完整渲染能力(含 intelligent-ui-layers.v1),
+  // 看模型会不会用原生 intelligent_ui 的 layers 块画,而不是说「这台设备画不了」。判据在 lib/visual-layers-judge.mjs 的 judgeMobileLayers
+  // (成功的那次调用、文档过 validateUIDocument({layers:true,…})、≥4 栏 + 三框 row + ≥3 栏带 notes、正文没有「画不了」;假绿用例在 test/visualLayersJudge.test.mjs)。
+  // 成品文档写 OUT/mobilelayers.json,可交 desktop/scripts/intelligent-ui-replay.cjs 出图。负对照不做(设计没列)。
+  await scenario('mobilelayers', 'mobilelayers 手机分层结构图(四种做法各自的层次 → 原生 layers 块)', async () => {
+    const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    // 出处:desktop/frontend/src/services/uiRendererCapabilities.ts 的 uiRendererCapabilities('mobile')(新能力排最后);
+    // client 版本号跟 desktop/package.json(手机经别名复用 desktop/frontend,currentClientId() = `${platform}/${APP_VERSION}`)
+    const MOBILE_CAPS = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1', 'intelligent-ui-layers.v1'];
+    const mobile = `mobile/${JSON.parse(readFileSync(new URL('../../desktop/package.json', import.meta.url), 'utf8')).version}`;
+    const ev = await run(`live-mobilelayers-${Date.now()}`, '在聊天里画一张示意图，比较插件二次拓展的四种做法，每种画出从上到下的层次：A 直接改原插件：我的改动 → 原插件（被改动，升级会冲突）；B 拓展包（建议）：拓展 1/2/3 并排 → 宿主的挂接表（用的时候合成）→ 原插件（文件和登记都不动）；C fork 一份：我的副本 → 原插件（不再跟随更新）；D 只写脚本：脚本 → 原插件对外接口（只能用作者开放的）。每种下面写两三行代价。', 240_000, {}, mobile, undefined, undefined, undefined, { clientCapabilities: MOBILE_CAPS, ui: { visuals: { value: 'auto' } } });
+    const judged = judgeMobileLayers(ev, validateUIDocument);
+    if (judged.doc) writeFileSync(join(OUT, 'mobilelayers.json'), judged.doc);
+    const htmlTool = (ev.toolCalls || []).includes('intelligent_ui_html');
+    return { ok: !ev.error && ev.done && judged.pass && !htmlTool, detail: ev.error || `${judged.detail};htmlTool=${htmlTool}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   // 每问两条腿;libsOk 为 null = 只记录不判(iuilibsmore 看效果用)。plain 腿一律不许 import 库。证据写 <name>-evidence.json。
