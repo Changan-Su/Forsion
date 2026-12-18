@@ -65,6 +65,12 @@ it('keeps a native sidebar selection through folding, separate from the saved de
     expect(content.textContent).toContain('/Two.dashboard.md')
     await render()
     expect(side.querySelector('[aria-current]')?.textContent).toBe('Two')
+    await act(async () => side.querySelector<HTMLButtonElement>('.home-more')!.click())
+    const toggle = document.querySelector<HTMLButtonElement>('[data-home-spaces]')!
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    await act(async () => toggle.click())
+    expect(JSON.parse(localStorage.getItem('forsion.home.spaces."person"')!)).toMatchObject({ show: false })
+    localStorage.removeItem('forsion.home.spaces."person"')
     state.root = 'second'
     await render()
     expect(content.textContent).toContain('/今日安排.dashboard.md')

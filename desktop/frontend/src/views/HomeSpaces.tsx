@@ -49,6 +49,8 @@ export function HomeSpaces({ account }: { account: string }) {
   const [drag, setDrag] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
   const [cols, setCols] = useState(0)
+  // body 端级 zoom ≠ 1 时 DragOverlay 的 fixed 坐标会再被乘一次 zoom(预览脱离指针):起拖时量一次倍率反补偿,同 DashboardGridView
+  const [overlayZoom, setOverlayZoom] = useState(1)
   const sectionRef = useRef<HTMLElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   // 只给指针拖:键盘在格子上按回车 / 空格要能直接打开,不能被键盘拖放接走
@@ -174,7 +176,13 @@ export function HomeSpaces({ account }: { account: string }) {
         sensors={sensors}
         // 只认指针真正落在哪一格:落在格子外 = 不动(收纳面板的 dockCollision 会回落到最近一格,这里会误写 Ribbon)
         collisionDetection={pointerWithin}
-        onDragStart={(event) => { setDrag(String(event.active.id)); setOpenFolder(null) }}
+        onDragStart={(event) => {
+          const el = gridRef.current
+          const z = el && el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1
+          setOverlayZoom(Math.abs(z - 1) < 0.005 ? 1 : z)
+          setDrag(String(event.active.id))
+          setOpenFolder(null)
+        }}
         onDragOver={(event) => setOver(event.over ? String(event.over.id) : null)}
         onDragCancel={() => { setDrag(null); setOver(null) }}
         onDragEnd={dragEnd}
@@ -197,7 +205,7 @@ export function HomeSpaces({ account }: { account: string }) {
             {!shown.length && <div className="home-spaces-empty">{t('home.spaces.noMatch')}</div>}
           </div>
         </SortableContext>
-        <DragOverlay dropAnimation={null}>
+        <DragOverlay dropAnimation={null} style={overlayZoom !== 1 ? { zoom: 1 / overlayZoom } : undefined}>
           {activeTile && (
             <div className={`hp-tile hp-drag-overlay${activeTile.kind === 'folder' ? ' hp-folder' : ''}`}>
               <TileVisual tile={activeTile} />
