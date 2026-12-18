@@ -181,7 +181,9 @@ export const useWebEntries = create<WebEntriesState>((set, get) => ({
     // another account's read still in flight is not reused
     if (inflight && inflight.id === accountId && inflight.gen === gen) return inflight.p
     const myGen = gen
-    const p: Promise<void> = (async () => {
+    // eslint-disable-next-line prefer-const -- read inside its own body (finally)
+    let p!: Promise<void>
+    p = (async () => {
       try {
         const res = await readUnitDirectory({
           directory: t.unitsDirectory ? () => t.unitsDirectory!() : undefined,
