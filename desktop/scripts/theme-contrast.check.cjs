@@ -167,6 +167,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 <div class="surface-bg intelligent-ui"><div class="iui-chart-plot"><svg><polyline points="0,20 40,0" /></svg></div>
   <div class="iui-chart-track"><span class="iui-chart-bar"></span></div></div>
 <div class="t2o"><div class="t2s-srow active"><i class="t2s-dot running"></i></div></div>
+<div class="surface-sidebar"><span class="t2s-st wait">等你 2</span></div>
+<div class="surface-card"><i class="signal-fill-probe" style="color:var(--signal-fill)"></i></div>
 <div class="home-dialog"><button class="home-option" aria-pressed="true"><svg></svg></button></div>
 <div class="lcl-gallery-preview" data-skin="sage" data-bg="sage"><button class="settings-switch active"><span></span></button></div>
 <i class="plugin-addon-row--drop-after"></i>
@@ -445,6 +447,13 @@ function filesUnder(dir, out = []) {
           const surround = parseColor(dot.borderTopColor)
           out.push({ id: 'phone/plan', min: 3, ratio: parseFloat(dot.borderTopWidth) >= 1 && surround.a === 1
             ? contrast(parseColor(dot.backgroundColor), surround) : 0 })
+          // 12-18 观感方案 1F / 3E-1:会话行尾「等你」= 强调色实底上写卡片色的字;思考档位条的填充 = 强调色提亮一档,
+          // 对卡面要看得出(≥ 1.3),也不能亮到发白(亮度封顶:相对亮度 ≤ 0.65 ≈ oklch L 0.86)
+          out.push({ id: 't2s/wait-tag', ratio: textRatio(document.querySelector('.t2s-st.wait')) })
+          const fillEl = document.querySelector('.signal-fill-probe')
+          const fill = parseColor(getComputedStyle(fillEl).color)
+          out.push({ id: 'effort/fill-vs-card', min: 1.3, ratio: contrast(fill, surfaceUnder(fillEl)) })
+          out.push({ id: 'effort/fill-lightness-cap', min: 1, ratio: luminance(fill) <= 0.65 ? 1 : 0 })
           const plot = document.querySelector('.iui-chart-plot polyline')
           const bar = document.querySelector('.iui-chart-bar')
           const paper = surfaceUnder(plot)
@@ -491,7 +500,8 @@ function filesUnder(dir, out = []) {
   // Compare an embedded palette with the same palette as host. A monochrome
   // host must not donate its fallback blue (or its resolved shades) to sage.
   for (const mode of ['light', 'dark']) {
-    for (const pick of ['', mode === 'dark' ? '#dea182' : '#8c4e2c', customAccentVars('#ff00ff', mode === 'dark')['--accent-ink']]) {
+    // 第四个 = 很浅的自定义强调色(浅黄,经 customAccentVars 收敛后的值,同 loader.signalPick):提亮一档后不能过亮(12-18)
+    for (const pick of ['', mode === 'dark' ? '#dea182' : '#8c4e2c', customAccentVars('#ff00ff', mode === 'dark')['--accent-ink'], customAccentVars('#fff3b0', mode === 'dark')['--accent-ink']]) {
       const errors = await page.evaluate(({ mode, pick }) => {
         const root = document.documentElement
         const preview = document.querySelector('.lcl-gallery-preview')
@@ -520,6 +530,11 @@ function filesUnder(dir, out = []) {
         root.dataset.skin = root.dataset.bg = 'genesis2'
         if (getComputedStyle(preview.querySelector('.settings-switch')).backgroundColor !== mark) errors.push('preview switch')
         if (textRatio(document.querySelector('.imk-badge')) < 4.5) errors.push('markup')
+        root.dataset.skin = root.dataset.bg = 'sage'
+        if (textRatio(document.querySelector('.t2s-st.wait')) < 4.5) errors.push('wait tag')
+        const fillEl = document.querySelector('.signal-fill-probe')
+        const fill = parseColor(getComputedStyle(fillEl).color)
+        if (luminance(fill) > 0.65 || contrast(fill, surfaceUnder(fillEl)) < 1.3) errors.push('effort fill ' + getComputedStyle(fillEl).color)
         return errors
       }, { mode, pick })
       for (const error of errors) failures.push(mode + '/' + (pick || 'follow') + '/' + error)

@@ -129,14 +129,16 @@ async function main() {
         data: b.getAttribute('data-child-pill'), text: (b.innerText || '').replace(/\s+/g, ' ').trim(),
         inRow: !!b.closest('.t2-deckpill-row'), aboveComposer: !!b.closest('.composer-anchor'),
         run: !!b.querySelector('.t2s-st.run'), wait: !!b.querySelector('.t2s-st.wait'),
-        runColor: getComputedStyle(b.querySelector('.t2s-st.run'), '::before').borderTopColor,
+        runColor: getComputedStyle(b.querySelector('.t2s-st.run > i')).backgroundColor,
+        runDots: b.querySelectorAll('.t2s-st.run > i').length,
+        waitText: (b.querySelector('.t2s-st.wait')?.textContent || '').trim(),
         waitColor: getComputedStyle(b.querySelector('.t2s-st.wait'), '::before').backgroundColor,
       } : null
     })
     const want = process.env.LANG_EN ? 'Child sessions · 1 running · 1 needs you' : '子会话 · 1 个在跑 · 1 个等你'
     r.check('P2 滚到底 → 药丸露出,计数 1 在跑 · 1 等你', !!info && info.data === '1:1' && info.text === want, JSON.stringify(info))
     r.check('P2b 药丸在输入区上方「N 件等你」那一排里', !!info && info.inRow && info.aboveComposer, '')
-    r.check('P2c 在跑 = 主题色转圈,等你 = 警示色点', !!info && info.run && info.wait && info.runColor !== info.waitColor, `${info?.runColor} / ${info?.waitColor}`)
+    r.check('P2c 在跑 = 主题色三点,等你 = 不带字的强调色短胶囊(12-18 方案 1F)', !!info && info.run && info.wait && info.runDots === 3 && info.waitText === '' && info.runColor !== info.waitColor, `${info?.runColor} / ${info?.waitColor} / dots=${info?.runDots} / text=${info?.waitText}`)
 
     // 截图:亮色
     const shot = async (name) => {

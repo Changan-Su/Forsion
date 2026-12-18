@@ -44,6 +44,7 @@ export function normalizeThinkingLevel(v: unknown, fallback: ThinkingLevel = 'me
   if (s === 'none' || s === 'disabled' || s === 'false' || s === '0') return 'off';
   if (s === 'on' || s === 'enabled' || s === 'true') return 'medium';
   if (s === 'minimal_effort' || s === 'min') return 'minimal';
+  if (s === 'light') return 'low'; // 界面上低档显示名是 Light(12-18),存值仍是 low
   if (s === 'ultra' || s === 'highest') return 'max';
   return fallback;
 }

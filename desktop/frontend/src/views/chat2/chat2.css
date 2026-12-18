@@ -1411,8 +1411,8 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 .t2-deckpill > svg { color: var(--accent-ink); flex: none; }
 .t2-deckpill-sep { color: var(--text-faint, var(--text-muted)); }
-/* 子会话药丸(借鉴 Comma 2.2):在跑 / 等你两种点直接用会话行尾的 .t2s-st(在跑 = 主题色转圈,等你 = 警示色点) */
-.t2-childpill .t2s-st { width: 12px; height: 12px; margin-right: -2px; }
+/* 子会话药丸(借鉴 Comma 2.2):在跑 / 等你两种记号直接用会话行尾的 .t2s-st(在跑 = 主题色三点,等你 = 不带字的强调色短胶囊,12-18 方案 1F) */
+.t2-childpill .t2s-st { width: auto; min-width: 12px; height: 12px; margin-right: -2px; }
 .t2-taskcard.busy .t2-taskcard-actions > button { opacity: .6; cursor: progress; }
 .t2-taskcard-toggle {
   align-self: flex-start; border: none; background: transparent; padding: 0; cursor: pointer;

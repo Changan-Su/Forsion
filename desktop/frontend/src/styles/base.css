@@ -277,7 +277,18 @@
   --accent-tint: var(--accent-light);
   --signal-line: var(--overlay-strong);
   --signal-mark: var(--signal);
+  --signal-fill: var(--signal);
   --hover-line: var(--overlay-strong);
+}
+
+/* 强调色提亮一档 --signal-fill(12-18 观感方案 3E-1,DESIGN「主题色色阶与强调色」):只给大面积填充用(思考档位条的轨道)。
+ * 强调色原值是照「链接文字要够深」定的,铺一整段轨道发沉;这里色相不动,明度朝 0.82 抬 40%(本来就更亮的不抬,
+ * 所以暗色、很浅的自定义强调色只抬很少或不抬),明度封顶 0.84(荧光绿这类本身就很亮的会压回一点),彩度 ×1.35 封顶 0.19(近乎无彩的强调色仍无彩)。
+ * 不支持相对颜色的浏览器留在上面的兜底 = 强调色本身。 */
+@supports (color: oklch(from red l c h)) {
+  :root, .lcl-gallery-preview {
+    --signal-fill: oklch(from var(--signal) min(max(l, calc(l + (0.82 - l) * 0.4)), 0.84) min(calc(c * 1.35), 0.19) h);
+  }
 }
 
 /* 支持 color-mix 就换成按 accent 调配的版本。 */
@@ -2228,13 +2239,37 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 }
 /* 倒放收起(Chat Box 水滴开合,views/chat2/useCapsuleDroplet):跟液体一起缩回去 */
 .composer-chip.model-pill-btn.is-retracting { --pill-size-motion: var(--cap-close, var(--menu-exit-duration) var(--ease-exit)); }
+/* 思考档位的颜色(12-18 观感方案 3E-1):起点是强调色提亮一档,Max 过渡到紫(两段),Ultra 再延伸到玫红、橙(三段)。
+   滑杆与收起的胶囊共用这一组;不发光、不撒星点。oklch 里过渡的版本在下面 @supports 里覆盖。 */
+.cm-effort, .model-pill-btn {
+  --effort-violet: #9486fa;
+  --effort-rose: #ee7fae;
+  --effort-orange: #f6aa72;
+  --effort-g-base: linear-gradient(90deg, color-mix(in oklab, var(--signal-fill) 80%, #fff), var(--signal-fill));
+  --effort-g-max: linear-gradient(90deg, var(--signal-fill), var(--effort-violet));
+  --effort-g-ultra: linear-gradient(90deg, var(--signal-fill) 0%, var(--effort-violet) 40%, var(--effort-rose) 74%, var(--effort-orange) 96%);
+  --effort-g-name: linear-gradient(90deg, var(--effort-violet), var(--effort-rose) 60%, var(--effort-orange));
+}
+@supports (background: linear-gradient(in oklch, red, blue)) {
+  .cm-effort, .model-pill-btn {
+    --effort-g-max: linear-gradient(to right in oklch, var(--signal-fill), var(--effort-violet));
+    --effort-g-ultra: linear-gradient(to right in oklch, var(--signal-fill) 0%, var(--effort-violet) 40%, var(--effort-rose) 74%, var(--effort-orange) 96%);
+    --effort-g-name: linear-gradient(to right in oklch, var(--effort-violet), var(--effort-rose) 60%, var(--effort-orange));
+  }
+}
+/* 收起的胶囊从滑杆派生:Max 不再整颗染紫,底 = 提亮色淡淡混进胶囊底,档名用同一条 Max 渐变写 */
 .composer-chip.model-pill-btn.is-max {
-  color: color-mix(in srgb, #a77bff 78%, var(--text));
-  background: color-mix(in srgb, #8b5cf6 12%, var(--overlay-light, rgba(127, 127, 127, 0.1)));
+  background: color-mix(in oklab, var(--signal-fill) 13%, var(--overlay-light, rgba(127, 127, 127, 0.1)));
+}
+.composer-chip.model-pill-btn.is-max:not(.is-ultra) :is(.pill-model-effort, .model-pill-compact-effort) {
+  background: var(--effort-g-max);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 .model-pill-wrap.is-open { flex-shrink: 0; }
 /* 带图标的那颗挂 .capsule-pill(公共几何,见项目胶囊那段):绝对定位的流光 / 角锁不参与居中 */
-.model-pill-btn.capsule-pill > :is(.pill-ultra-streaks, .model-pill-corner-lock) { justify-self: auto; }
+.model-pill-btn.capsule-pill > :is(.pill-ultra-sheen, .model-pill-corner-lock) { justify-self: auto; }
 /* 不带图标的:字的上限开合不变(撑开时放成 none,收起第一帧长名字的盒子缩回去,字起点一跳) */
 /* ⚠️ 子面板绝对定位到菜单**外面**,故此变体必须 overflow:visible —— 通用 .composer-menu 的
    overflow-y:auto 会把它整块裁掉(表现为「点了行没反应」)。 */
@@ -2282,22 +2317,23 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 /* Fast 行:说明写在标签下 —— 「约 2 倍出字速度，额度消耗更快」放在右侧一行放不下,截断会先吃掉最要紧的额度提示。 */
 .cm-fast-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .cm-fast-note { color: var(--text-faint); font-size: var(--t2c-font-meta, 11px); line-height: 1.35; }
-.cm-row-v.is-max,
 .cm-effort.is-max .cm-effort-value {
-  color: #a77bff;
+  background: var(--effort-g-max);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
   font-weight: 650;
-  /* shadow-contract: effect — Max 档文字发光是语义提示，不表达空间高程。 */
-  text-shadow: 0 0 14px color-mix(in srgb, #8b5cf6 52%, transparent);
 }
 .cm-model-row { margin-top: 2px; }
 
-/* Effort：原生 range 负责拖拽 / 键盘 / 无障碍；下面这层只负责 ChatGPT 同款的粗轨、节点和 Max 星点。 */
+/* Effort：原生 range 负责拖拽 / 键盘 / 无障碍；下面这层只负责 ChatGPT 同款的粗轨、节点和白色圆把手(形态 12-18 定了不换)。
+   两端的档名那一行 12-18 删了:当前档名只写在表头右侧。 */
 .cm-effort {
   padding: 8px 9px 7px;
   border-radius: var(--radius-md);
   color: var(--text-light);
 }
-.cm-effort-head, .cm-effort-ends { display: flex; align-items: center; justify-content: space-between; }
+.cm-effort-head { display: flex; align-items: center; justify-content: space-between; }
 .cm-effort-head { font-size: var(--t2c-font-control, 12px); }
 .cm-effort-value {
   color: var(--text-faint);
@@ -2308,8 +2344,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   from { opacity: 0.35; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
 }
-.cm-effort-ends { margin: 3px 0 2px; color: var(--text-faint); font-size: var(--t2c-font-meta, 11px); }
-.cm-effort-slider-wrap { position: relative; height: 28px; }
+.cm-effort-slider-wrap { position: relative; height: 28px; margin-top: 6px; }
 .cm-effort-track {
   position: absolute; inset: 3px 0;
   overflow: hidden;
@@ -2319,14 +2354,10 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .cm-effort-range {
   position: absolute; inset: 0 auto 0 0;
   border-radius: inherit;
-  background: linear-gradient(90deg, #4f7dff, #7290ff);
+  background: var(--effort-g-base);
   transition: width 0.18s var(--ease-spring), background 0.2s ease;
 }
-.cm-effort.is-max .cm-effort-range {
-  background: linear-gradient(90deg, #4f7dff 0%, #8b6cf6 54%, #c04ce8 100%);
-  /* shadow-contract: effect — 轨道内发光属于 Max 档反馈，扁平模式只清空间投影。 */
-  box-shadow: inset 0 0 12px rgba(255, 255, 255, 0.2), 0 0 16px rgba(139, 92, 246, 0.36);
-}
+.cm-effort.is-max .cm-effort-range { background: var(--effort-g-max); }
 .cm-effort-ticks { position: absolute; inset: 0 11px; }
 .cm-effort-ticks i {
   position: absolute; top: 50%;
@@ -2336,7 +2367,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   transform: translate(-50%, -50%);
   transition: background-color 0.18s ease, opacity 0.18s ease, transform 0.18s var(--ease-spring);
 }
-.cm-effort-ticks i.is-on { background: rgba(255, 255, 255, 0.52); transform: translate(-50%, -50%) scale(1.18); }
+.cm-effort-ticks i.is-on { background: rgba(255, 255, 255, 0.6); transform: translate(-50%, -50%) scale(1.18); }
 .cm-effort-ticks i.is-unsupported { opacity: 0.28; }
 .cm-effort-thumb {
   position: absolute;
@@ -2377,48 +2408,17 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .cm-effort-input:focus-visible { outline: none; }
 .cm-effort-slider-wrap:has(.cm-effort-input:focus-visible) .cm-effort-thumb { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 1px; box-shadow: var(--btn-shadow); }
 .cm-effort-slider-wrap:has(.cm-effort-input:active) .cm-effort-thumb { transform: translate(-50%, -50%) scale(1.08); }
-.cm-effort.is-max .cm-effort-thumb {
-  /* shadow-contract: effect — 白内圈与紫辉光标识 Max，不承担卡片高程。 */
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.28), 0 0 14px rgba(192, 76, 232, 0.62);
-}
-.cm-effort-sparkles { position: absolute; inset: 0 12px; overflow: hidden; pointer-events: none; }
-.cm-effort-sparkles i {
-  position: absolute;
-  width: 2px; height: 2px;
-  border-radius: 50%;
-  background: #fff;
-  /* shadow-contract: effect — 星点自身的光晕不是空间投影。 */
-  box-shadow: 0 0 5px rgba(255, 255, 255, 0.9);
-  animation: effort-sparkle 1.8s ease-in-out infinite alternate;
-}
-.cm-effort-sparkles i:nth-child(1) { left: 9%; top: 34%; animation-delay: -0.2s; }
-.cm-effort-sparkles i:nth-child(2) { left: 19%; top: 68%; animation-delay: -1.1s; }
-.cm-effort-sparkles i:nth-child(3) { left: 31%; top: 26%; animation-delay: -0.6s; }
-.cm-effort-sparkles i:nth-child(4) { left: 43%; top: 61%; animation-delay: -1.5s; }
-.cm-effort-sparkles i:nth-child(5) { left: 54%; top: 39%; animation-delay: -0.9s; }
-.cm-effort-sparkles i:nth-child(6) { left: 64%; top: 72%; animation-delay: -0.35s; }
-.cm-effort-sparkles i:nth-child(7) { left: 72%; top: 23%; animation-delay: -1.3s; }
-.cm-effort-sparkles i:nth-child(8) { left: 79%; top: 56%; animation-delay: -0.72s; }
-.cm-effort-sparkles i:nth-child(9) { left: 87%; top: 31%; animation-delay: -1.65s; }
-.cm-effort-sparkles i:nth-child(10) { left: 94%; top: 66%; animation-delay: -0.48s; }
-@keyframes effort-sparkle { from { opacity: 0.25; transform: scale(0.65); } to { opacity: 1; transform: scale(1.35); } }
 @media (prefers-reduced-motion: reduce) {
   .cm-advanced-reveal, .cm-effort-range, .cm-effort-thumb, .cm-effort-ticks i { transition: none; }
   .cm-effort-value { animation: none; }
-  .cm-effort-sparkles i { animation: none; opacity: 0.75; }
 }
 
-/* Ultra(Max 之后的第八格,Max + 主动并行派子代理)。Max 是星空,Ultra 是跃迁:星点换成四路并行光流(几路子代理同时在跑),
-   轨道换成向暖色延伸的渐变并有一道高光持续流过,滑块外一圈缓转的渐变环,切进 Ultra 的那一下放一圈冲击波(一次性,由
-   ModelPill 按「刚切进来」挂载)。
-   动画以 transform / opacity 为主;辉光全是静态的,逐条登记在 shadow-contract 例外里。选择器都带 .is-max.is-ultra,压过上面的 Max 块。 */
+/* Ultra(Max 之后的第八格,Max + 主动并行派子代理)。12-18 观感方案 3E-1:渐变再延伸到玫红、橙(三段)+ 一道慢光;
+   把手外一圈静态的暖色边。外发光、文字发光、星点、流星、把手辉光与转环都去掉了;Ultra 任何地方都不带 ✦。
+   切进 Ultra 的那一下照旧放一圈冲击波(一次性,由 ModelPill 按「刚切进来」挂载)。选择器都带 .is-max.is-ultra,压过上面的 Max 块。 */
 
-/* 输入框里的 Ultra 胶囊(09-27 用户:原版全粉、没主次;边框跑马灯、整层流动底色、极光晕染及两轮备选都被否,
-   最后定为「把滑杆 Ultra 档的底色与流光搬到胶囊上,淡一些」):
-   - 底色 = 滑杆 Ultra 轨道同一条渐变,压到 22%(暗色 26%);上面同一道 effort-ultra-flow 高光在流,亮度减半。
-   - 流星 = 滑杆那四路光流,但**只在 agent 运行时出现**;开跑由慢渐快、停下由快渐慢 ——
-     速度由 ModelPill 的 useStreakRamp 逐帧改 playbackRate(改速率不跳帧),这里只给形状与基准节奏。
-   图标、模型名照常字色,「Ultra」加粗紫色。动画只动 transform / opacity。 */
+/* 输入框里的 Ultra 胶囊 = 滑杆 Ultra 档同一条渐变压淡做底 + 同一道慢光;Agent 运行时慢光加快
+   (ModelPill 的 useSheenRamp 逐帧改 playbackRate,改速率不跳帧)。「Ultra」用同一条档名渐变写。 */
 .composer-chip.model-pill-btn.is-max.is-ultra {
   position: relative;
   isolation: isolate;
@@ -2426,136 +2426,65 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   color: var(--text);
   background: var(--overlay-light, rgba(127, 127, 127, 0.1));
 }
-/* 三层都 z-index:-1 落在底色之上、文字之下(isolation 圈住),按 DOM 序叠:渐变底 → 流星 → 高光 */
+/* 两层都 z-index:-1 落在底色之上、文字之下(isolation 圈住),按 DOM 序叠:渐变底 → 慢光 */
 .composer-chip.model-pill-btn.is-max.is-ultra::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(90deg, #4f7dff 0%, #8b6cf6 24%, #d946ef 48%, #ff5f8f 70%, #ff9a4d 88%);
-  opacity: 0.22;
+  background: var(--effort-g-ultra);
+  opacity: 0.2;
   pointer-events: none;
   transition: opacity var(--duration-fast, 0.15s);
   animation: ultra-pill-glow-in 0.6s ease-out 1;
 }
-:root[data-mode='dark'] .composer-chip.model-pill-btn.is-max.is-ultra::before { opacity: 0.26; }
+:root[data-mode='dark'] .composer-chip.model-pill-btn.is-max.is-ultra::before { opacity: 0.24; }
 /* :root 前缀把特异性抬到与上面暗色那条相同、靠源码顺序压过它,否则暗色下悬停 / 展开不提亮 */
 :root .composer-chip.model-pill-btn.is-max.is-ultra:hover::before,
-:root .composer-chip.model-pill-btn.is-max.is-ultra.is-open::before { opacity: 0.32; }
-.composer-chip.model-pill-btn.is-max.is-ultra::after {
+:root .composer-chip.model-pill-btn.is-max.is-ultra.is-open::before { opacity: 0.3; }
+@keyframes ultra-pill-glow-in { from { opacity: 0; } }
+/* 慢光:一条斜的白色高光从左扫到右,停一拍再来(只动 transform)。胶囊上是真元素,速率由 useSheenRamp 接管。 */
+.pill-ultra-sheen,
+.cm-effort.is-max.is-ultra .cm-effort-range::after {
   content: '';
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0;
   z-index: -1;
-  width: 200%;
-  background: linear-gradient(90deg,
-    transparent 0%, rgba(255, 255, 255, 0.3) 12%, transparent 25%, transparent 50%,
-    rgba(255, 255, 255, 0.3) 62%, transparent 75%, transparent 100%);
-  opacity: 0.6;
   pointer-events: none;
-  animation: effort-ultra-flow 2.2s linear infinite;
+  background: linear-gradient(100deg, transparent 38%, rgba(255, 255, 255, 0.3) 50%, transparent 62%);
+  transform: translateX(-100%);
+  animation: effort-sheen 3.4s ease-in-out infinite;
 }
-@keyframes ultra-pill-glow-in { from { opacity: 0; } }
-/* 流星:整组的 opacity 与速率都由 useStreakRamp 接管;缺省透明且暂停(不在跑就看不见、也不空转),data-on 才放行。
-   亮色胶囊底太浅,白色流星看不见,改用渐变上各段的色;暗色回到滑杆的白。 */
-.pill-ultra-streaks { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; opacity: 0; }
-.pill-ultra-streaks i {
-  position: absolute;
-  left: 0;
-  width: 100%;
-  height: 1px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, transparent 0 30%, var(--pill-streak) 50%, transparent 50.6%);
-  animation: effort-ultra-streak 1.6s cubic-bezier(0.55, 0, 0.45, 1) infinite;
-  animation-play-state: paused;
+.cm-effort.is-max.is-ultra .cm-effort-range::after {
+  z-index: auto;
+  background: linear-gradient(100deg, transparent 38%, rgba(255, 255, 255, 0.38) 50%, transparent 62%);
 }
-.pill-ultra-streaks[data-on] i { animation-play-state: running; }
-.pill-ultra-streaks i:nth-child(1) { --pill-streak: rgba(79, 125, 255, 0.75); top: 26%; animation-duration: 1.5s; animation-delay: -0.2s; }
-.pill-ultra-streaks i:nth-child(2) { --pill-streak: rgba(139, 108, 246, 0.8); top: 43%; animation-duration: 1.8s; animation-delay: -0.95s; }
-.pill-ultra-streaks i:nth-child(3) { --pill-streak: rgba(217, 70, 239, 0.75); top: 59%; animation-duration: 1.35s; animation-delay: -0.55s; }
-.pill-ultra-streaks i:nth-child(4) { --pill-streak: rgba(255, 122, 69, 0.75); top: 75%; animation-duration: 1.7s; animation-delay: -1.25s; }
-:root[data-mode='dark'] .pill-ultra-streaks i { --pill-streak: rgba(255, 255, 255, 0.85); }
+@keyframes effort-sheen { 0% { transform: translateX(-100%); } 60%, 100% { transform: translateX(100%); } }
 .pill-ultra-label { max-width: 100%; gap: 6px; }
 .model-pill-btn.capsule-pill:not(.has-icon) .pill-ultra-label { justify-content: center; }
 /* 展开态通用规则会把 .pill-marquee 撑满整行(居中单行文案用);Ultra 这里名字 + 标签要作为一组居中,名字不许撑开 */
 .model-pill-btn.is-open .pill-ultra-label .pill-marquee { width: auto; min-width: 0; }
-/* 柔光上叠渐变字会糊:「Ultra」用加粗的紫色实色;暗色换浅紫(深紫压在深灰上对比度不够) */
-.pill-ultra-tag {
-  flex: none;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: #6d28d9;
-}
-:root[data-mode='dark'] .pill-ultra-tag { color: #c4b5fd; }
-.cm-row-v.is-max.is-ultra,
+.pill-ultra-tag,
 .cm-effort.is-max.is-ultra .cm-effort-value {
-  background: linear-gradient(90deg, #8b6cf6, #d946ef 50%, #ff8a4c);
+  flex: none;
+  background: var(--effort-g-name);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   font-weight: 700;
   letter-spacing: 0.02em;
-  text-shadow: none;
-  /* shadow-contract: effect — Ultra 档文字辉光是语义提示，不表达空间高程。 */
-  filter: drop-shadow(0 0 6px rgba(217, 70, 239, 0.45));
 }
 .cm-effort.is-max.is-ultra .cm-effort-range {
   overflow: hidden;
-  /* 暖端提前到 70% 起:最右一截压在滑块底下,放在 100% 的话看起来还是 Max 的蓝紫。 */
-  background: linear-gradient(90deg, #4f7dff 0%, #8b6cf6 24%, #d946ef 48%, #ff5f8f 70%, #ff9a4d 88%);
-  /* shadow-contract: effect — Ultra 档轨道的暖色辉光，扁平模式只清空间投影。 */
-  box-shadow: inset 0 0 10px rgba(255, 255, 255, 0.22), 0 0 18px rgba(236, 72, 153, 0.42);
-}
-/* 能量流:宽一倍的高光带整段平移(图案每 50% 重复一次,平移半个自身宽度正好无缝)。 */
-.cm-effort.is-max.is-ultra .cm-effort-range::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 200%;
-  background: linear-gradient(90deg,
-    transparent 0%, rgba(255, 255, 255, 0.3) 12%, transparent 25%, transparent 50%,
-    rgba(255, 255, 255, 0.3) 62%, transparent 75%, transparent 100%);
-  animation: effort-ultra-flow 2.2s linear infinite;
-}
-@keyframes effort-ultra-flow { from { transform: translateX(-50%); } to { transform: translateX(0); } }
-/* 四路光流:每条 i 与轨道同宽,彗星头画在它自身 50% 处,整条平移过去,轨道的 overflow 把两端裁掉。 */
-.cm-effort-streaks { position: absolute; inset: 0 12px; overflow: hidden; pointer-events: none; }
-.cm-effort-streaks i {
-  position: absolute;
-  left: 0;
-  width: 100%;
-  height: 1.5px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, transparent 0 34%, rgba(255, 255, 255, 0.95) 50%, transparent 50.6%);
-  opacity: 0;
-  animation: effort-ultra-streak 1.6s cubic-bezier(0.55, 0, 0.45, 1) infinite;
-}
-.cm-effort-streaks i:nth-child(1) { top: 28%; animation-duration: 1.5s; animation-delay: -0.2s; }
-.cm-effort-streaks i:nth-child(2) { top: 44%; animation-duration: 1.8s; animation-delay: -0.95s; }
-.cm-effort-streaks i:nth-child(3) { top: 58%; animation-duration: 1.35s; animation-delay: -0.55s; }
-.cm-effort-streaks i:nth-child(4) { top: 72%; animation-duration: 1.7s; animation-delay: -1.25s; }
-@keyframes effort-ultra-streak {
-  0% { transform: translateX(-60%); opacity: 0; }
-  18%, 82% { opacity: 1; }
-  100% { transform: translateX(60%); opacity: 0; }
+  background: var(--effort-g-ultra);
 }
 .cm-effort-ticks i.is-ultra-stop { width: 4px; height: 4px; }
+/* 把手:白圆不变,外沿一圈 2px 暖色边(玫红 → 橙),静态、不发光 */
 .cm-effort.is-max.is-ultra .cm-effort-thumb {
-  /* shadow-contract: effect — 白内圈与暖色辉光标识 Ultra，不承担卡片高程。 */
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3), 0 0 16px rgba(236, 72, 153, 0.65);
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  background: linear-gradient(#fff, #fff) padding-box, linear-gradient(135deg, var(--effort-rose), var(--effort-orange)) border-box;
 }
-/* 滑块外一圈缓转的渐变环(遮罩只留外沿 2px,和白色滑块之间空出 2px)。 */
-.cm-effort.is-max.is-ultra .cm-effort-thumb::before {
-  content: '';
-  position: absolute;
-  inset: -4px;
-  border-radius: 50%;
-  background: conic-gradient(from 0deg, #4f7dff, #8b6cf6, #d946ef, #ff7a59, #ffc46b, #4f7dff);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  animation: effort-ultra-spin 2.4s linear infinite;
-}
-@keyframes effort-ultra-spin { to { transform: rotate(1turn); } }
 /* 冲击波:只在「刚切进 Ultra」时由 ModelPill 挂一次,动画结束即卸载(重开菜单不会再放)。 */
 .cm-effort-burst {
   position: absolute;
@@ -2579,12 +2508,10 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 }
 @media (prefers-reduced-motion: reduce) {
   .cm-effort.is-max.is-ultra .cm-effort-range::after,
-  .cm-effort.is-max.is-ultra .cm-effort-thumb::before,
+  .pill-ultra-sheen { animation: none; display: none; }
   .cm-effort-note { animation: none; }
-  .cm-effort-streaks, .cm-effort-burst { display: none; }
-  .composer-chip.model-pill-btn.is-max.is-ultra::before,
-  .composer-chip.model-pill-btn.is-max.is-ultra::after { animation: none; }
-  .pill-ultra-streaks { display: none; }
+  .cm-effort-burst { display: none; }
+  .composer-chip.model-pill-btn.is-max.is-ultra::before { animation: none; }
 }
 .cm-foot { white-space: normal; letter-spacing: 0; margin-top: 4px; border-top: var(--border-width) solid var(--border); }
 .composer-menu--model .menu-item { font-size: var(--t2c-font-control, 12px); }
