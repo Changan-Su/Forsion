@@ -9,7 +9,7 @@ import { isTeamImageAvatar, THINKING_LEVELS } from '../../../../tangu-agent/src/
 import { ProfileModelField, ProfileSelectField, ProfileTextEditor, approvalOptions, thinkingOptions, useSectionNavSlide } from './profileControls'
 import { AvatarStack } from '../components/AvatarStack'
 import { ModelSelect } from '../components/ModelSelect'
-import { modelNameById } from '../components/modelDisplayName'
+import { modelNameById } from '../components/ModelPill'
 import { moveTeamMember, teamDraft, teamSessionConfig, teamSessionPatch, type MemberTuning, type TeamDraft } from './teamProfileState'
 import './teamProfileMessages'
 import './teamProfile.css'
