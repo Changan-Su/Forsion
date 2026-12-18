@@ -10,6 +10,8 @@ import { createTanguProfile } from '../profiles/index.js';
 import approvalsRouter from './approvals.js';
 import { requestApproval, listRunApprovals, setApprovalTray } from '../services/approvals.js';
 import type { ToolCall } from '../core/types.js';
+import type { HostServices } from '../seams/hostServices.js';
+import type { StateStore } from '../seams/stateStore.js';
 
 const stub = new Proxy({}, { get: () => () => { throw new Error('stub'); } }) as any;
 const events: any[] = [];
@@ -25,7 +27,7 @@ beforeAll(() => {
     getRun: async () => null,
     appendEvent: async (runId: string, type: string, payload: any) => { events.push({ runId, type, payload }); return events.length; },
   } as Record<string, any>, { get: (t, k) => (k in t ? t[k as string] : () => { throw new Error(`stub state.${String(k)}`); }) });
-  configureTangu({ host, brain: stub, billing: stub, profile: createTanguProfile({ sandboxMode: 'none' }), state });
+  configureTangu({ host: host as unknown as HostServices, brain: stub, billing: stub, profile: createTanguProfile({ sandboxMode: 'none' }), state: state as unknown as StateStore });
   const app = express();
   app.use(express.json());
   app.use(approvalsRouter);
@@ -40,7 +42,7 @@ const answer = async (approvalId: string, action: string) => {
   const r = await fetch(`${base}/agent/runs/r1/approvals/${approvalId}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
   });
-  return { status: r.status, body: await r.json().catch(() => null) };
+  return { status: r.status, body: (await r.json().catch(() => null)) as { code?: string } | null };
 };
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 
@@ -52,7 +54,7 @@ describe('renderer route and plugin-only cards', () => {
     for (const action of ['approve', 'approve_always', 'approve_site']) {
       const r = await answer(item.approvalId, action);
       expect(r.status).toBe(403);
-      expect(r.body.code).toBe('APPROVAL_PLUGIN_ONLY');
+      expect(r.body?.code).toBe('APPROVAL_PLUGIN_ONLY');
     }
     expect(listRunApprovals('r1')).toHaveLength(1);
     expect((await answer(item.approvalId, 'reject')).status).toBe(200);

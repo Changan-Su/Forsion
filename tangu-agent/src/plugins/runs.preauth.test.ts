@@ -96,11 +96,11 @@ describe('runs.start pre-authorization request', () => {
     expect(runPreauth(R2)).toBeUndefined();
   });
 
-  it.each([
-    ['read-only runs', { readOnly: true }],
+  it.each<[string, Record<string, unknown>]>([
+    ['read-only runs', { preauthorizeOwnTools: true, readOnly: true }],
     ['non-boolean values', { preauthorizeOwnTools: 'yes' }],
   ])('ignored for %s', async (_label, over) => {
-    await start({ preauthorizeOwnTools: true, ...over, ...(over.preauthorizeOwnTools ? { preauthorizeOwnTools: over.preauthorizeOwnTools } : {}) });
+    await start(over);
     expect(inputOf(R1).pluginPreauth).toBeUndefined();
     expect(runPreauth(R1)).toBeUndefined();
   });
