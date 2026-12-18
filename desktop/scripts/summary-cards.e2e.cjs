@@ -247,7 +247,8 @@ async function main() {
       const f = c?.querySelector('.agent-desk-card-frame')
       const st = document.querySelector('.t2-tsum')
       return { open: !!c?.open, frameH: f ? f.getBoundingClientRect().height / (document.body.currentCSSZoom || 1) : 0, hint: c?.querySelector('.t2-card-hint')?.textContent,
-        below: c && st ? Math.round(c.getBoundingClientRect().bottom - st.getBoundingClientRect().bottom) : null }
+        below: c && st ? Math.round(c.getBoundingClientRect().bottom - st.getBoundingClientRect().bottom) : null,
+        st: st ? { top: Math.round(st.scrollTop), sh: st.scrollHeight, ch: st.clientHeight } : null }
     })
     check('4 收回侧板后 Desk 卡因新条目自动展开,正文 380', card.open && Math.abs(card.frameH - 380) <= 2, card)
     check('4 自动展开后栈滚到 Desk 卡露出下沿', card.below !== null && card.below <= 1, card)
@@ -402,7 +403,7 @@ async function main() {
       return { frames: a.length, fly: fly.length, first: fly[0] || null, dxMax: Math.max(0, ...fly.map(([x]) => Math.abs(x))), shrinking: ys.every((y, i) => i === 0 || y <= ys[i - 1] + 0.5), last: a[a.length - 1] }
     })
     check('8 松手后从松手处滑进新位置(多帧位移一路收小、不横向漂、落定归零)',
-      landS.fly >= 3 && landS.shrinking && landS.dxMax < 1 && landS.last && !landS.last[0] && !landS.last[1], landS)
+      landS.fly >= 3 && landS.shrinking && landS.dxMax <= 1 && /* 右栏在 1.1 缩放下落在半像素上,逐帧取整会差 1 */  landS.last && !landS.last[0] && !landS.last[1], landS)
     await ev(() => localStorage.removeItem('forsion.summaryCards'))
     await win.setViewportSize({ width: 1512, height: 950 })
 
@@ -436,7 +437,7 @@ async function main() {
     await win.locator('[data-testid="bg-chip"]').click(); await win.waitForTimeout(1200)
     rs = await rightState()
     check('9 点胶囊:右栏展开到概览,栈出来', rs.open && rs.front === 'tangu-summary' && rs.stack && !rs.chip, rs)
-    await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="workspace"]') }).first().click(); await win.waitForTimeout(900)
+    await win.locator('.dv-tab:has(.wb-tab--icon:not(.wb-tab--left)):has([data-view-type="workspace"])').first().click(); await win.waitForTimeout(900) // 右栏那颗,不是左栏的
     rs = await rightState()
     check('9 前台换成「文件」:胶囊回来,栈藏着', rs.front === 'workspace' && !rs.stack && /1 个在后台跑/.test(rs.chip || ''), rs)
     await shot('files-front')
