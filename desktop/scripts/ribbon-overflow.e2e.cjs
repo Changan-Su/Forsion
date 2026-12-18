@@ -229,7 +229,7 @@ async function electronRun() {
     assert.equal((await ids(page, 'bottom')).length, 5)
     await page.locator('.rb-bottom .rb-more').click()
     await page.waitForTimeout(SETTLE)
-    assert.deepEqual([...await rows(page, 'bottom'), ...await ids(page, 'bottom')], ['rb-achievements', 'rb-unit', 'rb-mode', 'rb-market', 'rb-feedback', 'rb-cmd', 'rb-settings'])
+    assert.deepEqual([...await rows(page, 'bottom'), ...await ids(page, 'bottom')], ['rb-achievements', 'rb-unit', 'rb-mode', 'rb-market', 'rb-feedback', 'rb-cmd']) // 齿轮 12-18 并进头像菜单
     await capsuleHit(page)
     await page.keyboard.press('Escape')
     await page.waitForTimeout(SETTLE)

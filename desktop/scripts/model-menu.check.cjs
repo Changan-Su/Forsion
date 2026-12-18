@@ -70,7 +70,7 @@ button { font: inherit; background: none; border: 0; cursor: pointer; }
     </button>
     <div class="composer-menu composer-menu--model">
       <div class="cm-advanced-reveal" aria-hidden="true"><div class="cm-advanced-reveal-inner"><div class="cm-advanced-list">
-        <div class="cm-row cm-row--static"><span class="cm-row-k">推理强度</span><span class="cm-row-v is-max">Max</span></div>
+        <div class="cm-row cm-row--static"><span class="cm-row-k">推理强度</span><span class="cm-row-v">Max</span></div>
         <button class="cm-row" data-pane-trigger="backgroundModelId"><span class="cm-row-k">默认辅助模型</span><span class="cm-row-v">GLM-4.7</span>${ic(13)}</button>
         <button class="cm-row" data-pane-trigger="imageModelId"><span class="cm-row-k">生图模型</span><span class="cm-row-v">Imagen 4</span>${ic(13)}</button>
         <button class="cm-row" data-pane-trigger="visionModelId"><span class="cm-row-k">识图辅助模型</span><span class="cm-row-v">Gemini 2.5</span>${ic(13)}</button>
@@ -79,9 +79,8 @@ button { font: inherit; background: none; border: 0; cursor: pointer; }
       <button class="cm-row cm-model-row is-open" data-pane-trigger="model"><span class="cm-row-k">模型</span><span class="cm-row-v">GLM-4.7</span>${ic(13)}</button>
       <div class="cm-effort is-max" data-effort="max">
         <div class="cm-effort-head"><span>Effort</span><span class="cm-effort-value">Max</span></div>
-        <div class="cm-effort-ends"><span>更快</span><span>更智能</span></div>
         <div class="cm-effort-slider-wrap">
-          <span class="cm-effort-track"><span class="cm-effort-range" style="width:100%"></span><span class="cm-effort-sparkles">${'<i></i>'.repeat(10)}</span></span>
+          <span class="cm-effort-track"><span class="cm-effort-range" style="width:100%"></span></span>
           <span class="cm-effort-thumb" style="left:calc(100% - 12.5px)"></span>
           <input class="cm-effort-input" aria-label="推理强度" type="range" min="0" max="6" step="1" value="6">
         </div>
@@ -187,11 +186,11 @@ const box = (sel) => {
     mode: getComputedStyle(document.querySelector('.t2c-pill')).fontSize,
     model: getComputedStyle(document.querySelector('.model-pill-btn')).fontSize,
     menu: getComputedStyle(document.querySelector('.cm-model-row')).fontSize,
-    helper: getComputedStyle(document.querySelector('.cm-effort-ends')).fontSize,
+    effort: getComputedStyle(document.querySelector('.cm-effort-value')).fontSize,
   }))
   // 菜单行 10-02 起随「…」菜单走 --menu-text-size(14),胶囊仍 12(用户拍板 c1b)
-  check('Chatbox 字号阶梯固定为正文 13 / 胶囊 12 / 菜单 14 / 辅助 11',
-    typeScale.chatbox === '13px' && typeScale.mode === '12px' && typeScale.model === '12px' && typeScale.menu === '14px' && typeScale.helper === '11px',
+  check('Chatbox 字号阶梯固定为正文 13 / 胶囊 12 / 菜单 14 / 档名 12',
+    typeScale.chatbox === '13px' && typeScale.mode === '12px' && typeScale.model === '12px' && typeScale.menu === '14px' && typeScale.effort === '12px',
     JSON.stringify(typeScale))
 
   // ── C:子面板没被菜单裁掉(命中测试;裁切不会改 rect,只会改可见性与命中) ──
@@ -231,14 +230,23 @@ const box = (sel) => {
     return { type: el?.getAttribute('type'), min: el?.getAttribute('min'), max: el?.getAttribute('max'), label: el?.getAttribute('aria-label') }
   })
   check('Effort 使用可拖动/键盘调节的原生 range(七档)', range.type === 'range' && range.min === '0' && range.max === '6' && !!range.label, JSON.stringify(range))
-  const maxFx = await p.evaluate(() => ({
-    bg: getComputedStyle(document.querySelector('.cm-effort-range')).backgroundImage,
-    sparkles: document.querySelectorAll('.cm-effort-sparkles i').length,
-    thumbGlow: getComputedStyle(document.querySelector('.cm-effort-thumb')).boxShadow,
-  }))
-  check('Max 有蓝紫渐变轨道 + 星点层 + 强化滑块', /gradient/.test(maxFx.bg) && maxFx.sparkles >= 8 && maxFx.thumbGlow !== 'none', JSON.stringify(maxFx))
+  // 12-18 观感方案 3E-1:Max = 强调色提亮一档过渡到紫的渐变;不发光、没有星点,把手还是白圆(没有紫色辉光),档名用同一条渐变写
+  const maxFx = await p.evaluate(() => {
+    const range = getComputedStyle(document.querySelector('.cm-effort-range'))
+    const value = getComputedStyle(document.querySelector('.cm-effort-value'))
+    return {
+      bg: range.backgroundImage, rangeShadow: range.boxShadow,
+      sparkles: document.querySelectorAll('.cm-effort-sparkles, .cm-effort-streaks').length,
+      thumbShadow: getComputedStyle(document.querySelector('.cm-effort-thumb')).boxShadow,
+      thumbBg: getComputedStyle(document.querySelector('.cm-effort-thumb')).backgroundColor,
+      valueClip: value.backgroundClip || value.webkitBackgroundClip, valueShadow: value.textShadow,
+    }
+  })
+  check('Max:渐变轨道、无外发光 / 星点、白圆把手不带辉光、档名渐变字不发光',
+    /gradient/.test(maxFx.bg) && maxFx.rangeShadow === 'none' && maxFx.sparkles === 0 && !/192, 76, 232|139, 92, 246/.test(maxFx.thumbShadow)
+      && maxFx.thumbBg === 'rgb(255, 255, 255)' && /text/.test(maxFx.valueClip) && maxFx.valueShadow === 'none', JSON.stringify(maxFx))
   const effortOrder = await p.evaluate(() => [...document.querySelector('.cm-effort').children].map((el) => el.className))
-  check('「更快 / 更智能」位于标题与拖动条之间', effortOrder.join('|').startsWith('cm-effort-head|cm-effort-ends|cm-effort-slider-wrap'), effortOrder.join(' → '))
+  check('两端档名那一行删了:表头下面直接是拖动条', effortOrder.join('|').startsWith('cm-effort-head|cm-effort-slider-wrap') && !effortOrder.some((c) => /cm-effort-ends/.test(c)), effortOrder.join(' → '))
 
   // ── E:高级内容从上方展开；菜单底锚不动，所以原三行也必须留在原位。 ──
   const advancedMotion = await p.evaluate(() => new Promise((resolve) => {
