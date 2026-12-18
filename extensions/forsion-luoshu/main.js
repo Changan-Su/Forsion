@@ -22,6 +22,7 @@ let timer,
   waiting = false,
   busy = false,
   serial = 0,
+  feedMount = null,
   more = 36,
   scrollTop = 0,
   notice = '',
@@ -3172,6 +3173,7 @@ ctx.registerView({
   icon: 'book-open',
   mount(host) {
     const shell = el(host, 'div', 'ls-shell');
+    const mounted = (feedMount = {});
     root = el(shell, 'section', 'luoshu ls-main');
     shell.onkeydown = (e) => {
       if (
@@ -3213,6 +3215,7 @@ ctx.registerView({
       detail = null;
       // A closed editor must not keep blocking cards that open the feed later.
       panel = '';
+      if (feedMount === mounted) feedMount = null;
     };
   },
 });
@@ -3341,8 +3344,9 @@ async function openFromChat(kind, id, thread) {
   if (!root?.getClientRects().length) ctx.openView?.('feed');
   if (!(await waitForFeed()) || ticket !== openTicket) return;
   if (writing()) return holdForWriting();
-  const feed = root;
-  const current = () => ticket === openTicket && root === feed && !writing();
+  // root itself changes when a post opens as a surface page. The mount is the instance.
+  const feed = feedMount;
+  const current = () => ticket === openTicket && feedMount === feed && !!root?.isConnected && !writing();
   await execute(async () => {
     const data = await api('detail', { target: id });
     if (!current()) return;
