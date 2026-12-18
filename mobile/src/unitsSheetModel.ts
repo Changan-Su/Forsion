@@ -272,9 +272,24 @@ export function directoryOpenGroups(dir: CachedDirectory | null, deps: Directory
 }
 
 /**
- * 「在哪运行」与设备行要的仍是自己设备的 UnitInfo[](只取设备行,同桌面 unitRoster)。
- * deviceUnitInfo 原样带出设备 kind:server 等非电脑的 kind 照旧被 isRunnableUnit 滤掉,同老名册。
+ * 「在哪运行」要的自己设备的 UnitInfo[]:所有登记在本账号名下的行(带 device 进法和 device 对象),
+ * 不只设备类 —— 名下的电脑被归成组织 / 公共行时也在这里。kind 原样带出,server 等非电脑照旧被 isRunnableUnit 滤掉。
  */
 export function directoryDeviceUnits(dir: CachedDirectory): UnitInfo[] {
-  return dir.rows.filter(isDeviceRow).map(deviceUnitInfo)
+  return dir.rows.filter((r) => !!r.device && r.enter.some((e) => e.via === 'device')).map(deviceUnitInfo)
+}
+
+/** 「打开设备界面」直连 / 中转行只画设备类的行(其余名下的行在它的组织 / 公共组里画一次)。null = 还没有名册,不滤。 */
+export function deviceRowIds(dir: CachedDirectory | null): Set<string> | null {
+  return dir ? new Set(dir.rows.filter(isDeviceRow).map((r) => r.id)) : null
+}
+
+/** 新接口桥的时限(同网页桥)。 */
+export const DIRECTORY_DEADLINE_MS = 8000
+
+/** 限时:到点没回 = 读失败(reject),不挂住轮询。 */
+export function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([p, new Promise<never>((_, reject) => { t = setTimeout(() => reject(new Error('timeout')), ms) })])
+    .finally(() => clearTimeout(t))
 }

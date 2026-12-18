@@ -20,7 +20,7 @@ import { vaultRouteSide } from '@amadeus/store/vaultKind'
 import React, { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { ArrowRight, Check, ChevronDown, Cloud, Globe, Laptop, Monitor, MonitorSmartphone, Smartphone } from 'lucide-react'
-import { addRibbonIcon, switchSpace, useSpaceStore } from '@lcl/engine'
+import { addRibbonIcon, closePhonePage, switchSpace, useSpaceStore } from '@lcl/engine'
 import { registerMessages, useI18n } from '@/i18n'
 import { useApp } from '@/stores/appStore'
 import { MobileSheet } from '@/components/MobileSheet'
@@ -31,7 +31,7 @@ import { installRunLocationChooser, setDraftLocation } from '@/stores/runLocatio
 import { beginDeviceAttempt, endDeviceAttempts, noteDeviceAttempt, noteDeviceProbe, resetDeviceMarks, useDeviceMarks } from '@/services/deviceMarks' // P1-K7a
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
-import { directoryDeviceUnits, directoryOpenGroups, isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type DirectoryOpen, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
+import { DIRECTORY_DEADLINE_MS, deviceRowIds, directoryDeviceUnits, directoryOpenGroups, withDeadline, isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type DirectoryOpen, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
 import { mergeDirectory, readUnitDirectory, type BridgeReply, type CachedDirectory } from '../../desktop/shared/unitDirectory'
 import { directoryRowState } from '@/components/unitDirectoryText'
@@ -282,6 +282,8 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     setConfirmForget(false)
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    /** 每次读一个序号;登出 / 换号时作废在途的那次(它迟到的回包是上个账号的,不许画回来)。 */
+    let seq = 0
     const tg = window.tangu
     // 403 照旧当登出清空(共享层只把 401 当登出)
     const signedOutOn403 = (r: BridgeReply | null | undefined): BridgeReply | null | undefined => (r?.status === 403 ? { ...r, status: 401 } : r)
@@ -291,28 +293,42 @@ export function MobileUnitsSheet(): React.ReactElement | null {
       if (closed || result?.status === 200 || result?.status === 401 || result?.status === 403) return signedOutOn403(result)
       return signedOutOn403(await tg?.unitsList?.())
     }
-    const refresh = () => void readUnitDirectory({
-      directory: tg?.unitsDirectory ? async () => signedOutOn403(await tg.unitsDirectory!()) : undefined,
-      legacyUnits: tg?.unitsList ? legacyUnits : undefined,
-    })
+    const live = (mine: number): boolean => !closed && mine === seq
+    const refresh = (): void => {
+      const mine = ++seq
+      void readUnitDirectory({
+        // 新接口限时(同网页桥):超时 = 这次不知道,留上次的,轮询照排
+        directory: tg?.unitsDirectory ? async () => signedOutOn403(await withDeadline(tg.unitsDirectory!(), DIRECTORY_DEADLINE_MS)) : undefined,
+        legacyUnits: tg?.unitsList ? legacyUnits : undefined,
+      })
       .then((res) => {
-        if (closed) return
+        if (!live(mine)) return
         if (res.kind === 'signedOut') { visibleRoster.current = []; lastRoster = []; dirRef.current = null; setDir(null); setUnits(null); return }
         // 5xx / 网络 / 没有桥:这次不知道,已显示的行留着
         if (res.kind !== 'ok') { setUnits(old => old === undefined ? [] : old); return }
         const merged = mergeDirectory(dirRef.current, res.directory, { keepHome: res.via === 'legacy' })
         dirRef.current = merged
         setDir(merged)
-        const list = directoryDeviceUnits(merged)
+        const list = directoryDeviceUnits(merged) // 含被归到组织 / 公共行的名下电脑:「在哪运行」与轮询间隔都按这份
         visibleRoster.current = list
         lastRoster = list
         setUnits(list)
       })
-      .catch(() => { if (!closed) setUnits(old => old === undefined ? [] : old) })
-      .finally(() => { if (!closed) timer = setTimeout(refresh, lastRoster.some(u => u.online && u.caps?.engine === 'starting') ? 5000 : 30000) })
+      .catch(() => { if (live(mine)) setUnits(old => old === undefined ? [] : old) })
+      .finally(() => { if (live(mine)) timer = setTimeout(refresh, lastRoster.some(u => u.online && u.caps?.engine === 'starting') ? 5000 : 30000) })
+    }
+    // 登出 / 换号:清掉上个账号的行,作废在途的读,马上按新账号重读
+    const offAuth = tg?.onAuthChanged?.(() => {
+      if (closed) return
+      seq++
+      clearTimeout(timer)
+      visibleRoster.current = []; lastRoster = []; dirRef.current = null
+      setDir(null); setUnits(undefined)
+      refresh()
+    })
     refresh()
     loadSelf()
-    return () => { closed = true; clearTimeout(timer); flight.current?.abort(); flight.current = null; setBusy(null); endDeviceAttempts() } // 没人轮询了:不留「请允许」
+    return () => { closed = true; offAuth?.(); clearTimeout(timer); flight.current?.abort(); flight.current = null; setBusy(null); endDeviceAttempts() } // 没人轮询了:不留「请允许」
   }, [open])
 
   // 已登记手机才在列表打开时复查启动中的引擎。只读会话探针，不发起信任确认、不切换运行位置。
@@ -371,7 +387,9 @@ export function MobileUnitsSheet(): React.ReactElement | null {
 
   const current = currentRunLocation()
   const rows: RunRow[] = runRows(units || [], self?.unitId ?? null, current, marks.probes, marks.sticky)
-  const devices = (units || []).filter((u) => isRunnableUnit(u, self?.unitId ?? null))
+  // 「打开设备界面」的直连 / 中转行只给设备类的行:名下电脑被归到组织 / 公共行的,只在它那一组出现一次
+  const deviceIds = deviceRowIds(dir)
+  const devices = (units || []).filter((u) => isRunnableUnit(u, self?.unitId ?? null) && (!deviceIds || deviceIds.has(u.id)))
   const lang = locale === 'en' ? 'en' : 'zh'
   const dirGroups = directoryOpenGroups(dir, {
     lang,
@@ -381,6 +399,8 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   const openDirectory = (o: DirectoryOpen): void => {
     if (o.kind === 'url') { openUrl(o.url); return }
     setOpen(false)
+    // 同 Dock 点 Space:先收掉盖着的「我」/「应用」页(目标就是当前 Space 时 switchSpace 什么也不做,不收就还盖着)
+    closePhonePage()
     switchSpace(o.spaceId)
   }
 
@@ -498,7 +518,10 @@ export function MobileUnitsSheet(): React.ReactElement | null {
 
       {/* ② 在哪运行 */}
       <section className="us-section" data-run-on>
-        <div className="us-section-title">{t('unitm.runOn')}</div>
+        <div className="us-section-title">
+          <span style={{ flex: 1 }}>{t('unitm.runOn')}</span>
+          {dir?.stale.devices && <em className="us-pill muted" data-dir-stale="devices">{t('unit.directory.stale')}</em>}
+        </div>
         {issue && <div className="us-banner" role="status" data-phone-issue={issue}>{t(ISSUE_KEY[issue])}</div>}
         <button className="mb-sheet-row us-row" data-run-row="home" aria-pressed={homeSelected} onClick={pickCloud}>
           <span className="us-row-icon"><Cloud size={18} /></span>
@@ -512,7 +535,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         <PhoneEngineRow selected={isPhoneRef(current)} onPick={pickPhone} />
         {units === undefined && <div className="us-empty">…</div>}
         {units === null && <div className="us-empty">{t('unit.notLoggedIn')}</div>}
-        {units && rows.length === 0 && <div className="us-empty">{t(dirGroups.length ? 'unitm.noRunComputer' : 'unit.mobileNone')}</div>}
+        {units && rows.length === 0 && <div className="us-empty">{t(dirGroups.some((g) => g.rows.some((r) => !!r.open)) ? 'unitm.noRunComputer' : 'unit.mobileNone')}</div>}
         {/* 离线的电脑缺省折起(10-14 用户定:主要看在线的);当前运行位置那台掉线了也不折,「当前」标记不能跟着藏 */}
         {rows.filter((r) => !isFolded(r)).map(runRowEl)}
         {rows.some(isFolded) && (
@@ -541,6 +564,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
                 return (
                   <button
                     key={`${u.id}:${via}`}
+                    data-unit-device={u.id}
                     className="mb-sheet-row us-row"
                     aria-disabled={dim || undefined}
                     disabled={dim}
