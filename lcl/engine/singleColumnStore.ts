@@ -24,7 +24,7 @@ import { navSpaceSwitching, useNav } from './navStore'
 import type { PersistedPanel } from './layoutPersist'
 import { contentStorageKey } from './contentStorageScope'
 import { isLastPinned, isPinned, missingPinned, type PinnedViews } from './pinnedViews'
-import { arrangeRight, groupChanged, planRight, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
+import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
 
 /** 主区 leaf 快照(供顶栏/读者)。字段与桌面同名以兼容读者 —— ⚠️ 桌面 dockviewStore 那份加字段时
  *  这里必须同步:移动构建把整个 workspaceStore 换成本文件,漏一个字段就是静默少功能(typecheck 也不红,
@@ -172,6 +172,8 @@ export function restoreSingleColumnLayout(): boolean {
 let profileKey: string | null = null
 /** 右栏主视图规则最近一次对账到的组(同桌面 dockviewStore 的 rightKey):null = 换了整份布局、还没对过。 */
 let rightKey: string | null = null
+/** 同桌面版:rightKey 刚从存档还原、还没对过账。 */
+let rightRestored = false
 let rightQueued = false
 const usableRight = (type: string): boolean => { const def = getView(type); return !!def && def.kind !== 'entity' }
 function rightGroupNow(s: { mainLeaves: LeafRec[]; activeMainId: string | null; sidebarDefaults: Record<'left' | 'right', PersistedPanel[]> }): ReturnType<typeof rightGroupFor> {
@@ -245,6 +247,7 @@ function applySCBlobNow(stored: unknown): boolean {
   // 换布局:旧 leaf id 的历史全失效(还原出来的 id 与旧布局重合 = 安卓返回退进别的 Space 的内容)。
   // 须在下面 refreshTabs 之前,那一刷给前台文件视图记的栈底要留着。
   useNav.getState().reset()
+  rightRestored = true
   rightKey = typeof raw.rightRule === 'string' ? raw.rightRule : null // 同组就不再对账(见桌面 applyLayout)
   useWorkspace.setState({
     mainLeaves: main, leftLeaves: left, rightLeaves: right,
@@ -529,8 +532,12 @@ export const useWorkspace = create<WS>((set, get) => {
       if (IS_MINI_PANEL) return
       const s = get()
       const g = rightGroupNow(s)
-      if (!g || g.key === rightKey) return
-      const changed = groupChanged(rightKey, g.base) // 同桌面版:只是补项变了 / 组首多了一项不算换组
+      if (!g) return
+      const firstAfterRestore = rightRestored
+      rightRestored = false
+      if (g.key === rightKey) return
+      const head = firstAfterRestore ? upgradeHead(rightKey, g.base) : null // 同桌面版:还原后第一次对账的升级迁移只开新的那一项
+      const changed = !head && groupChanged(rightKey, g.base)
       rightKey = g.key
       const defaults = s.sidebarDefaults.right
       const extras = s.rightLeaves.filter((r) => r.type === '__extend') // 抽屉里的临时 View 跟它的主人走,不归规则
@@ -540,7 +547,8 @@ export const useWorkspace = create<WS>((set, get) => {
         : defaults.filter((v) => !!getView(v.type)).map((v, i) => ({ id: `\0default${i}`, type: v.type, loc: 'right', params: v.params ?? {}, title: '' }))
       const refs: RightRef[] = list.map((r) => ({ id: r.id, type: r.type, tagged: r.by === 'rule', active: r.id === s.rightActiveId }))
       const elsewhere = new Set([...s.mainLeaves, ...s.leftLeaves].map((r) => r.type).filter((t) => getView(t)?.singleton)) // 同桌面版:只认单例
-      const plan = planRight({ group: g.group, pinned: pins().right ?? [], spaceDefaults: defaults, current: refs, changed, elsewhere })
+      const plan0 = planRight({ group: g.group, pinned: pins().right ?? [], spaceDefaults: defaults, current: refs, changed, elsewhere })
+      const plan = head ? upgradePlan(plan0, head) : plan0
       if (!plan.open.length && !plan.close.length && !plan.activate) return
       const used = new Set(allRecs().map((r) => r.id))
       const realRec = (type: string, params: Record<string, unknown>, by?: 'rule'): LeafRec => {
@@ -825,6 +833,7 @@ export const useWorkspace = create<WS>((set, get) => {
     resetLayout() { rebuild(() => {
       restoredOwner = undefined // 默认布局按当前画像的 Space 建,不再是启动时还原出来的那份
       rightKey = null
+      rightRestored = false
       set({
         mainLeaves: [], leftLeaves: [], rightLeaves: [],
         activeMainId: null, leftActiveId: null, rightActiveId: null,

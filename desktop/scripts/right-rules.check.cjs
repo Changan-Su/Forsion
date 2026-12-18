@@ -11,7 +11,8 @@
  *  6 关掉规则带进来的对话面板再重载:不被补回(存档记着对到的组);负对照:删掉存档里记的组,重载后补回
  *  7 笔记 Space,主区换成对话:右栏 = 概览 / 详情 / 文件 / 大纲,没有对话面板(不再两个对话并排)
  *  8 配方 Space 右栏写了主区对话 `chat`:按侧栏身份 chat-panel 开出来
- *  9 升级:造一份老存档(组键没有概览、右栏收着、没有判定键)重载 → 右栏仍收着,组首多出概览不算换组;
+ *  9 升级:造一份老存档(组键没有概览、右栏收着、用户关掉了「文件」、没有判定键)重载 → 右栏仍收着,组首多出概览不算换组、
+ *    只补概览(「文件」不回来);
  *    对话里出提示,点它展开到概览;重载后不再出
  *
  * 需先 npm run build。用法:npm run check:rightrules(截图落 SHOT_DIR,缺省系统临时目录)
@@ -165,7 +166,7 @@ async function main() {
     await enterSpace(win, 'tangu'); await sleep(1200)
     await win.locator('.t2s-srow[data-sel-id="fx-p1"]').first().click(); await sleep(1200)
     await setRight(win, true)
-    await win.locator('.dv-tab').filter({ has: win.locator('.wb-tab[data-view-type="workspace"]') }).first().click(); await sleep(600)
+    await win.locator('.dv-tab:has(.wb-tab--icon:not(.wb-tab--left)):has([data-view-type="outline"])').first().click(); await sleep(600)
     await setRight(win, false); await sleep(1500)
     const aged = await win.evaluate(() => {
       let n = 0
@@ -174,7 +175,21 @@ async function main() {
         const rr = b?.sidebars?.right
         if (!rr || typeof rr.rule !== 'string' || !rr.rule.startsWith('tangu-summary|')) continue
         rr.rule = rr.rule.slice('tangu-summary|'.length)
-        rr.stash = (rr.stash || []).filter((v) => v.type !== 'tangu-summary')
+        // 老布局里没有概览;用户还关掉过「文件」(升级不许把它补回来)。暂存和停放在 Dockview JSON 里的面板都去掉
+        const drop = (t) => t === 'tangu-summary' || t === 'workspace'
+        rr.stash = (rr.stash || []).filter((v) => !drop(v.type))
+        const dv = b.dockview || {}
+        const gone = new Set(Object.entries(dv.panels || {}).filter(([, p]) => p?.params?.__loc === 'right' && drop(p?.params?.__type)).map(([id]) => id))
+        for (const id of gone) delete dv.panels[id]
+        const walk = (n) => {
+          if (!n) return
+          if (Array.isArray(n.data)) n.data.forEach(walk)
+          else if (n.data && Array.isArray(n.data.views)) {
+            n.data.views = n.data.views.filter((id) => !gone.has(id))
+            if (gone.has(n.data.activeView)) n.data.activeView = n.data.views[0]
+          }
+        }
+        walk(dv.grid?.root)
         rr.visible = false
         localStorage.setItem(k, JSON.stringify(b)); n++
       }
@@ -190,7 +205,7 @@ async function main() {
     await win.screenshot({ path: path.join(SHOTS, '9-upgrade-hint.png') })
     await win.locator('[data-testid="summary-moved-hint"] .t2-bgstrip-main').first().click(); await sleep(1200)
     r = await rightNow(win)
-    R.check('9 点提示:右栏展开、前台概览,其余标签都在', r.open && r.front === 'tangu-summary' && same(r.tabs, TANGU), JSON.stringify(r))
+    R.check('9 点提示:右栏展开、前台概览;用户关掉的「文件」没被补回来', r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), JSON.stringify(r))
     await reload()
     R.check('9 点过后重载不再出提示', (await hint()) === 0 && (await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))) === 'done', `hint=${await hint()}`)
   } finally {

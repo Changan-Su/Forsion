@@ -64,14 +64,24 @@ export function rightGroupFor(
 }
 
 /** 存档里的组键 `prevKey` 跟新算的基本组 `base` 比,算不算「换组」(换组 = 新组第一项顶到前台)。
- *  只是首位多了一项(视图声明升级时在组首加了新标签,比如对话组加了「概览」)不算换组:老用户升级后不被换掉正在看的标签,
- *  新标签只补进组里(收着时只改暂存)。prevKey 为 null = 还原布局后的第一次对账,也不算。 */
+ *  prevKey 为 null = 换了一整份布局、还没对过账,不算。升级迁移(组首多了一项)另见 upgradeHead,由调用方先判。 */
 export function groupChanged(prevKey: string | null, base: string): boolean {
-  if (prevKey === null) return false
+  return prevKey !== null && baseKeyOf(prevKey) !== base
+}
+
+/** 升级迁移:**还原布局后的第一次对账**里,存档的旧组只比新组少了组首那一项(视图声明升级时在组首加了新标签,
+ *  比如对话组加了「概览」)→ 返回那一项的类型,否则 null。这一次不算换组、只开这一项(upgradePlan):
+ *  用户在老布局里关掉的缺省标签不补回来,前台不换。运行中同样的组变化是真换组,调用方别拿它判。 */
+export function upgradeHead(prevKey: string | null, base: string): string | null {
+  if (prevKey === null) return null
   const prev = baseKeyOf(prevKey)
-  if (prev === base) return false
   const i = base.indexOf('|')
-  return !(i > 0 && base.slice(i + 1) === prev)
+  return i > 0 && base.slice(i + 1) === prev ? base.slice(0, i) : null
+}
+
+/** 升级迁移那一次对账:只开新多出来的那一项,别的缺项不补(见 upgradeHead)。 */
+export function upgradePlan(plan: RightPlan, head: string): RightPlan {
+  return { ...plan, open: plan.open.filter((o) => o.type === head) }
 }
 
 /** 组键里基本组和补项之间的分隔(视图类型里没有空格)。存进布局的 rule 键 = 基本组 + 补项。 */

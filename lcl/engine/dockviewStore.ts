@@ -24,7 +24,7 @@ import { computeSideWidth, computeBottomHeight, computeTransientSideWidth } from
 import { shouldRecordSideWidth } from './sideCapture'
 import { locOf, type DropTarget } from './dropModel'
 import { isLastPinned, isPinned, missingPinned, type PanelRef, type PinnedViews } from './pinnedViews'
-import { arrangeRight, groupChanged, planRight, rightExtrasFrom, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
+import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
 import { IS_MAIN_WINDOW, IS_MINI_PANEL, IS_VIEW_WINDOW, WINDOW_SPACE_ID } from './uiMode'
 import { mainOpensBeside, noteBesideTarget } from './openBeside'
 import { useNav } from './navStore'
@@ -542,6 +542,8 @@ export function activeMainPanel(api: DockviewApi): IDockviewPanel | null {
 /** 右栏主视图规则(rightRules.ts)最近一次对账到的组。null = 换了一整份布局、还没对过(那一次不抢前台)。
  *  随布局信封存盘(sidebars.right.rule),还原时同组就不再对账。 */
 let rightKey: string | null = null
+/** rightKey 刚从存档还原、还没对过账:下一次对账才认升级迁移(upgradeHead)。 */
+let rightRestored = false
 let rightQueued = false
 /** Mini 只有一个内容面;拖出去的普通分离窗口不属于任何 Space。主窗与 Space 窗口才吃规则。 */
 const rightRulesOn = (): boolean => !IS_MINI_PANEL && (IS_MAIN_WINDOW || !!WINDOW_SPACE_ID)
@@ -1015,9 +1017,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (!api || !rightRulesOn()) return
     const defaults = get().sidebarDefaults.right
     const g = rightGroupNow(api, defaults)
-    if (!g || g.key === rightKey) return
-    // 只有基本组变了才算换组(新组第一项顶到前台);只是补项变了(换到 / 换走跑在引擎上的对话)只开 / 关那一项,前台不动
-    const changed = groupChanged(rightKey, g.base) // 组首多了一项(升级加了新标签)也不算换组
+    if (!g) return
+    const firstAfterRestore = rightRestored
+    rightRestored = false
+    if (g.key === rightKey) return
+    // 只有基本组变了才算换组(新组第一项顶到前台);只是补项变了(换到 / 换走跑在引擎上的对话)只开 / 关那一项,前台不动。
+    // 还原布局后的第一次对账、旧组只是少了组首那一项(升级加了新标签)= 迁移:不算换组,只开那一项(用户关掉的不补回来)
+    const head = firstAfterRestore ? upgradeHead(rightKey, g.base) : null
+    const changed = !head && groupChanged(rightKey, g.base)
+    const planFor = (a: Parameters<typeof planRight>[0]) => (head ? upgradePlan(planRight(a), head) : planRight(a))
     rightKey = g.key
     const pinned = get().pinned.right ?? []
     // 单例开在了别的区(用户把侧栏对话拖进主区):不在右栏再开一份。非单例(工作区:左栏会话、右栏文件)两边各一份是常态,不算。
@@ -1031,7 +1039,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       // 暂存里没注册的(插件停用着)照样留:规则不认它就不关它,丢了参数就回不来了(Codex 10-20)。开出来时宿主会再滤。
       const list = stash.right.length ? stash.right : defaults.filter((v) => !!getView(v.type))
       const refs: RightRef[] = list.map((v, i) => ({ id: String(i), type: v.type, tagged: v.params?.[RULE_PARAM] === RULE_TAG, active: v.type === stashActive.right }))
-      const plan = planRight({ group: g.group, pinned, spaceDefaults: defaults, current: refs, changed, elsewhere })
+      const plan = planFor({ group: g.group, pinned, spaceDefaults: defaults, current: refs, changed, elsewhere })
       const kept = list.filter((_, i) => !plan.close.includes(String(i)))
       const added = new Map(plan.open.map((o) => [o.type, { type: o.type, params: { ...o.params, [RULE_PARAM]: RULE_TAG } }]))
       const next = arrangeRight(g.group, kept, (t) => added.get(t))
@@ -1043,7 +1051,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       return
     }
     const refs: RightRef[] = live.map((p) => ({ id: p.id, type: panelType(p), tagged: ((p.params ?? {}) as PanelMeta).__by === RULE_TAG, active: frontOf(p) }))
-    const plan = planRight({ group: g.group, pinned, spaceDefaults: defaults, current: refs, changed, elsewhere })
+    const plan = planFor({ group: g.group, pinned, spaceDefaults: defaults, current: refs, changed, elsewhere })
     if (!plan.open.length && !plan.close.length && !plan.activate) { scheduleWorkspaceSave(); return } // 组记账要落盘
     const giveBack = api.activePanel
     // 先开后关:关到一个不剩会先补占位、删组,网格收支会把主区整列重挂(见 preserveAcrossRestructure)。
@@ -1417,6 +1425,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     restoredOwner = undefined // 默认布局是按当前画像的 Space 建的,不再是启动时还原出来的那份
     useNav.getState().reset() // 布局重建,旧 leaf id 全失效
     lastMainGroupId = null // 组 id 同样会被新布局复用
+    rightRestored = false
     rightKey = null // 新布局还没按主视图规则对过账(默认布局本来就是缺省组,通常是空操作)
     set({ stash: { left: [], right: [], bottom: [] }, stashActive: { left: null, right: null, bottom: null }, leftVisible: true, rightVisible: true, bottomVisible: false, focusedChatLeafId: null })
     get().defaultBuilder?.() // 重建默认;openView 的 firstOfSide → sizeSide 按黄金分割钉宽
@@ -1781,6 +1790,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       // 挪到前面的话,途中记下的条目会留在新布局复用的 leaf id(如 launcher#1)上。
       useNav.getState().reset()
       lastMainGroupId = null // 组 id 也会被新布局复用;下面的 refreshTabs 按新布局的全局 activePanel 重记
+      rightRestored = true
       rightKey = blob.sidebars.right.rule ?? null // 存它时对到的组:同组就不再对账(用户关掉的缺省视图不补回来)
       set({
         leftVisible: blob.sidebars.left.visible,
@@ -1941,6 +1951,7 @@ function restoreLayout(api: DockviewApi): boolean {
   const known = (v: PersistedPanel): boolean => ownedHere || !!getView(v.type) // 别人的布局:收起态 stash 也剔除未注册视图
   try {
     selfTitled.clear()
+    rightRestored = true
     rightKey = layout.sidebars.right.rule ?? null // 同 applyLayout
     api.fromJSON(layout.dockview as never)
     layoutCoordinator(api)?.restoreRatios(layout.layoutRatios, layout.sidebars)

@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useWorkspace } from './dockviewStore'
 import { useWorkspace as useSingle } from './singleColumnStore'
-import { baseKeyOf, groupChanged, planRight, rightGroupFor, MAX_COMPANIONS, RULE_TAG } from './rightRules'
+import { baseKeyOf, groupChanged, planRight, rightGroupFor, upgradeHead, upgradePlan, MAX_COMPANIONS, RULE_PARAM, RULE_TAG } from './rightRules'
 import { registerView, unregisterView } from './viewRegistry'
 import type { ViewDefinition } from './types'
 import type { DockviewApi } from 'dockview-react'
@@ -36,6 +36,7 @@ function mkApi() {
     get activePanel() { return active },
     getPanel: (id: string) => panels.find((p) => p.id === id),
     toJSON: () => ({}),
+    fromJSON: () => { /* 还原布局:桩里保留现有面板,只走 applyLayout 的记账 */ },
     removePanel: (p: P) => remove(p),
     addPanel: (o: { id: string; params: Record<string, unknown>; position?: { referencePanel?: string | P; index?: number }; inactive?: boolean }) => {
       if (panels.some((p) => p.id === o.id)) throw new Error(`duplicate panel id ${o.id}`)
@@ -146,12 +147,22 @@ describe('rightRules:判定(纯函数)', () => {
 
   it('换组判定:只是组首多了一项(升级加新标签)不算换组;还原后第一次不算;真换组算', () => {
     expect(groupChanged(null, 'sum|det|files|outline')).toBe(false)
-    expect(groupChanged('det|files|outline', 'sum|det|files|outline')).toBe(false)
-    expect(groupChanged('det|files|outline + eng', 'sum|det|files|outline')).toBe(false)
-    expect(groupChanged('sum|det|files|outline + eng', 'sum|det|files|outline')).toBe(false)
+    expect(groupChanged('sum|det|files|outline + eng', 'sum|det|files|outline')).toBe(false) // 只是补项变了
+    expect(groupChanged('det|files|outline', 'sum|det|files|outline')).toBe(true) // 运行中组首多一项 = 真换组
+    expect(groupChanged('files|outline', 'det|files|outline')).toBe(true)
     expect(groupChanged('side|outline|back', 'sum|det|files|outline')).toBe(true)
-    expect(groupChanged('outline', 'det|files|outline')).toBe(true) // 只认首位多一项,子序列不算
-    expect(groupChanged('det|files|outline', 'side')).toBe(true)
+    // 升级迁移只在还原后第一次对账由调用方用 upgradeHead 判
+    expect(upgradeHead('det|files|outline', 'sum|det|files|outline')).toBe('sum')
+    expect(upgradeHead('det|files|outline + eng', 'sum|det|files|outline')).toBe('sum')
+    expect(upgradeHead(null, 'sum|det|files|outline')).toBe(null)
+    expect(upgradeHead('outline', 'det|files|outline')).toBe(null) // 只认首位多一项,子序列不算
+    expect(upgradeHead('det|files|outline', 'det|files|outline')).toBe(null)
+    // 迁移那次只开新多出来的那一项:用户关掉的「文件」不补回来,前台不动
+    const cur = [{ id: 'd', type: 'det', tagged: true, active: false }, { id: 'o', type: 'outline', tagged: true, active: true }]
+    const plan = upgradePlan(planRight({ group: [{ type: 'sum' }, ...DEFAULTS], pinned: [], spaceDefaults: DEFAULTS, current: cur, changed: false }), 'sum')
+    expect(plan.open.map((o) => o.type)).toEqual(['sum'])
+    expect(plan.close).toEqual([])
+    expect(plan.activate).toBe(null)
   })
 
   it('规则管的 = 打了标的 + Space 缺省里那几种;用户自带与 pinned 不关;新组排在最前', () => {
@@ -329,34 +340,49 @@ describe('右栏主视图规则:桌面 store', () => {
     const chat = VIEWS.find((v) => v.type === 'chatv')!
     registerView({ ...chat, rightCompanions: [{ type: 'sum', params: {} }, ...DEFAULTS] })
   }
-  it('升级:右栏收着 → 概览只进暂存、不展开、展开后前台还是原来那项', async () => {
+  // 还原一份老存档(组键是三项旧组);桩的 fromJSON 不动面板,只走 applyLayout 的记账
+  const restore = (visible: boolean, stash: Array<{ type: string; params?: Record<string, unknown> }>): boolean => useWorkspace.getState().applyLayout({
+    dockview: {}, sidebars: { left: { visible: true, stash: [] }, right: { visible, stash, rule: 'det|files|outline' }, bottom: { visible: false, stash: [] } },
+  } as never)
+  it('升级(还原后第一次对账):右栏开着 → 只补概览,用户关掉的「文件」不回来,前台不换', async () => {
     const { panels } = await boot()
-    panels.find((p) => p.params.__type === 'files')!.api.setActive()
+    const ws = useWorkspace.getState()
+    ws.closeLeaf(panels.find((p) => p.params.__type === 'files')!.id)
+    panels.find((p) => p.params.__type === 'outline')!.api.setActive()
+    await flush()
+    expect(right(panels)).toEqual({ tabs: ['det', 'outline'], front: 'outline' })
+    upgrade()
+    expect(restore(true, [])).toBe(true)
+    await flush()
+    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'outline'], front: 'outline' })
+  })
+  it('升级(还原后第一次对账):右栏收着 → 暂存里只加概览,不展开,前台还是原来那项', async () => {
+    const { panels } = await boot()
     const ws = useWorkspace.getState()
     ws.toggleSidebar('right')
     vi.runAllTimers()
     upgrade()
+    useWorkspace.setState({ stashActive: { ...useWorkspace.getState().stashActive, right: 'outline' } })
+    expect(restore(false, [{ type: 'det', params: { [RULE_PARAM]: RULE_TAG } }, { type: 'outline', params: { [RULE_PARAM]: RULE_TAG } }])).toBe(true)
     await flush()
     expect(useWorkspace.getState().rightVisible).toBe(false)
-    expect(useWorkspace.getState().stash.right.map((v) => v.type)).toEqual(['sum', 'det', 'files', 'outline'])
-    expect(useWorkspace.getState().stashActive.right).toBe('files')
-    useWorkspace.getState().toggleSidebar('right')
-    vi.runAllTimers()
-    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'outline'], front: 'files' })
+    expect(useWorkspace.getState().stash.right.map((v) => v.type)).toEqual(['sum', 'det', 'outline'])
+    expect(useWorkspace.getState().stashActive.right).toBe('outline')
+    void panels
   })
-  it('升级:右栏开着 → 概览补进组首、不抢前台;引擎补项顶掉大纲', async () => {
+  it('运行中组首多一项 = 真换组:前台换到组首;引擎补项顶掉大纲,走了大纲回来', async () => {
     const { panels } = await boot()
     panels.find((p) => p.params.__type === 'files')!.api.setActive()
     upgrade()
     useWorkspace.getState().activateLeaf(mainId(panels, 'chatv'))
     await flush()
-    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'outline'], front: 'files' })
+    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'outline'], front: 'sum' })
     engineChat = true
     await flush()
-    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'eng'], front: 'files' })
+    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'eng'], front: 'sum' })
     engineChat = false
     await flush()
-    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'outline'], front: 'files' })
+    expect(right(panels)).toEqual({ tabs: ['sum', 'det', 'files', 'outline'], front: 'sum' })
   })
 
   it('收着时对账:暂存里没注册的(插件停用)、同类型的两份用户自带都留着', async () => {
