@@ -180,7 +180,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   useEffect(() => { if (params.human) { setHumanJump(params.human as HumanJump); leaf.setParams({ human: undefined }) } }, [params.human, leaf])
   const copyFrom = creating && typeof params.copyFrom === 'string' ? agents.find(a => a.slug === params.copyFrom) : undefined
   // 草稿态的起点:空白,或「复制已有 Agent」带上它的指令和人格。按 slug 记住,名册刷新换了对象也不重置输入
-  const createSeed = useMemo<NormalAgentDef>(() => ({ ...BLANK_AGENT, systemPrompt: copyFrom?.systemPrompt || '', soul: copyFrom?.soul || '' }), [copyFrom?.slug]) // eslint-disable-line react-hooks/exhaustive-deps
+  const createSeed = useMemo<NormalAgentDef>(() => ({ ...BLANK_AGENT, description: copyFrom?.description || '', systemPrompt: copyFrom?.systemPrompt || '', soul: copyFrom?.soul || '' }), [copyFrom?.slug]) // eslint-disable-line react-hooks/exhaustive-deps
   const slug = typeof params.agentSlug === 'string' ? params.agentSlug : agents[0]?.slug
   const agent = agents.find((a) => a.slug === slug) || agents[0]
   // 资料浮动面板「在 Agents 中打开」带过来的草稿(agentProfileNav 的 profileDrafts):已开着同一个 Agent 时重挂一次才读得到,草稿都在 profileDrafts 里,重挂不丢
@@ -403,6 +403,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const pickerRef = useRef<HTMLSpanElement>(null)
   useEffect(() => { if (pickCopy) { pickerRef.current?.querySelector('button')?.click(); setPickCopy(false) } }, [pickCopy])
   const createdSlug = useRef<string | null>(null) // POST 成功后记下:之后哪一步失败都不再建第二个
+  const submitting = useRef(false)
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [mcp, setMcp] = useState<NonNullable<ToolsResponse['mcp']>>([])
   const [library, setLibrary] = useState(false)
@@ -603,8 +604,10 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const nameOk = [draft.nameZh ?? draft.name, draft.nameEn].some((n) => n?.trim())
   const enHan = hasHan(draft.nameEn || '')
   const automatic = creating && !draft.nameZh?.trim() && !draft.nameEn?.trim()
+  // 有效 ID:手填 / 跟英文名推的;两个名字都空才用随机名的。只填了中文名、ID 又空着 → 不能建(引擎同样要显式 ID,不拿随机 ID 顶)
+  const effectiveSlug = slugDraft || (automatic ? suggestion.slug : '')
   const slugError = !creating || !slugDraft ? '' : !SLUG_RE.test(slugDraft) ? 'agentProfile.folderInvalid' : (roster || []).some((a) => a.slug === slugDraft) ? 'agentProfile.renameExists' : ''
-  const canCreate = creating && !busy && !enHan && !slugError && !!draft.systemPrompt?.trim()
+  const canCreate = creating && !busy && !avatarBusy && !enHan && !slugError && !!effectiveSlug && !!draft.systemPrompt?.trim()
   const patchName = (key: NameKey, value: string): void => {
     patch({ [key]: value })
     if (creating && key === 'nameEn' && !slugTouched) setSlugDraft(slugOf(value))
@@ -635,27 +638,31 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   // 创建:一次 POST 带上名字 / ID / 简介 / 指令 / 人格 / 运行设置 / 技能名单;之后补写按 Agent 停用的技能、上传暂存的头像。
   // 建成之后哪一步失败都照样跳到它的资料页,toast 说哪一项没存上(这一页随即卸载,本地错误会丢);POST 本身失败(409 撞名 / 400)留在页内。
   const createNew = async () => {
-    if (!create || !canCreate) return
+    if (!create || !canCreate || submitting.current) return
     if (createdSlug.current) { create.onDone(createdSlug.current); return }
+    submitting.current = true // 同步上锁:连点 / Cmd+S 连按在 busy 生效前也只发一次
     const nameZh = automatic ? suggestion.nameZh : (draft.nameZh || '').trim()
     const nameEn = automatic ? suggestion.nameEn : (draft.nameEn || '').trim()
     setBusy(true); setError(''); setNotice('')
     let created: NormalAgentDef
     try {
       created = await saveAgentDef(homeTarget(), {
-        slug: slugDraft || suggestion.slug, name: agentName({ name: '', nameZh, nameEn }), nameZh, nameEn, description: (draft.description || '').trim(),
+        slug: effectiveSlug, name: agentName({ name: '', nameZh, nameEn }), nameZh, nameEn, description: (draft.description || '').trim(),
         systemPrompt: (draft.systemPrompt || '').trim(), soul: draft.soul || '',
         ...(draft.model ? { model: draft.model } : {}), ...(draft.thinkingLevel ? { thinkingLevel: draft.thinkingLevel } : {}),
         ...(draft.approvalMode ? { approvalMode: draft.approvalMode } : {}), ...(draft.enabledSkillIds ? { enabledSkillIds: draft.enabledSkillIds } : {}),
       })
-    } catch (e: any) { if (alive.current) { setError(String(e?.message || e)); setBusy(false) } return }
+    } catch (e: any) { submitting.current = false; if (alive.current) { setError(String(e?.message || e)); setBusy(false) } return }
+    if (!created?.slug) { submitting.current = false; if (alive.current) { setError(t('agentProfile.saveConflict')); setBusy(false) } return } // 没有 slug 不补写:空 agentSlug 的停用会落成全局停用
     createdSlug.current = created.slug
     track('agent.create') // 成就 / 使用指南「创建你的 Agent」
     useApp.setState((a) => ({ agentDefs: a.agentDefs.some((v) => v.slug === created.slug) ? a.agentDefs : [...a.agentDefs, created] }))
     const missed: string[] = []
-    for (const key of pendingSkillsOff) {
-      try { await setSkillCatalogEntryDisabled(homeTarget(), key, true, created.slug) } catch { missed.push(t('agentProfile.createMissed.skills')); break }
+    let skillsMissed = false
+    for (const key of pendingSkillsOff) { // 逐项试,一项失败不跳过其余
+      try { await setSkillCatalogEntryDisabled(homeTarget(), key, true, created.slug) } catch { skillsMissed = true }
     }
+    if (skillsMissed) missed.push(t('agentProfile.createMissed.skills'))
     if (pendingSkillsOff.length) { window.dispatchEvent(new Event('forsion:skills-changed')); window.tangu?.requestMainAction?.('skills-changed') }
     if (pendingAvatar) {
       try {
@@ -838,7 +845,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {fixed ? <span className="agent-portrait" title={t('agentProfile.stock')}><AgentAvatar name={agentName(agent)} url={s.avatar} fill /></span> : <label className="agent-portrait agent-portrait-edit" title={t(creating ? 'agentProfile.avatarDraftHint' : 'agentProfile.avatarHint')} aria-busy={avatarBusy || undefined}>
           <AgentAvatar name={shownName} url={creating ? pendingAvatar?.dataUrl : s.avatar} fill />
           <span className="agent-portrait-badge" aria-hidden="true">{avatarBusy ? <Loader2 size={12} className="spin" /> : <ImageUp size={12} />}</span>
-          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label={t('agentProfile.avatarChange')} disabled={avatarBusy} onChange={(e) => void pickAvatar(e)} />
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label={t('agentProfile.avatarChange')} disabled={avatarBusy || busy} onChange={(e) => void pickAvatar(e)} />
         </label>}
         {!fixed && !creating && s.avatar && <button type="button" className="agent-portrait-remove" title={t('agentProfile.avatarRemove')} aria-label={t('agentProfile.avatarRemove')} disabled={avatarBusy} onClick={() => void removeAvatar()}><X size={11} /></button>}
       </div>
@@ -851,7 +858,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         </div>
         <div className="agent-character-alt">
           {/* 草稿态:ID 留空自动生成、跟着英文名推;手改过就不再跟。不走 rename(还没有文件夹) */}
-          {creating ? <input className="agent-character-id" aria-label={t('agentProfile.folderField')} title={t('agentProfile.folderFieldHint')} placeholder={suggestion.slug} value={slugDraft} maxLength={64} spellCheck={false} disabled={busy} aria-invalid={!!slugError || undefined}
+          {creating ? <input className="agent-character-id" aria-label={t('agentProfile.folderField')} title={t('agentProfile.folderFieldHint')} placeholder={automatic ? suggestion.slug : t('agentProfile.folderField')} value={slugDraft} maxLength={64} spellCheck={false} disabled={busy} aria-invalid={!!slugError || undefined}
             onChange={(e) => { setSlugDraft(e.target.value); setSlugTouched(!!e.target.value) }} />
           : <input className="agent-character-id" aria-label={t('agentProfile.folder')} title={t(canRename ? 'agentProfile.folderHint' : 'agentProfile.folderFixed')} value={slugDraft} maxLength={64} spellCheck={false} readOnly={!canRename} tabIndex={canRename ? undefined : -1} disabled={busy}
           onChange={(e) => setSlugDraft(e.target.value)} onBlur={() => void rename()}
@@ -865,7 +872,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         </div>
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
         {slugError && <p className="agent-profile-error" role="alert">{t(slugError)}</p>}
-        <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
+        <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} maxLength={creating ? 300 : undefined} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
       </div>
       {canMessage && nav.can({ action: 'open-agent-solo', payload: agent.slug }) && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
         disabled={busy || slugDraft !== agent.slug} onClick={() => { if (!busy && slugDraft === agent.slug) nav.go(() => openSolo('agent', agent.slug), { action: 'open-agent-solo', payload: agent.slug }) }}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
