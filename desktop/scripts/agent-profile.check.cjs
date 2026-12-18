@@ -103,9 +103,9 @@ async function run() {
   // 云端模型的 ID 是 pr- 哈希 —— 截图和断言要看到「菜单里不画 ID」
   const hash = (c) => 'pr-' + c.repeat(32)
   const models = [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000 },
-    { id: hash('a'), name: 'GPT 6.2 SOL', provider: 'forsion', source: 'forsion', groupName: 'GPT', multiplier: 1, contextWindow: 272_000 },
-    { id: hash('b'), name: 'GPT 6.3 Astra', provider: 'forsion', source: 'forsion', groupName: 'GPT', multiplier: 2, tags: [{ text: '新', color: 'green' }], contextWindow: 272_000 },
-    { id: hash('c'), name: 'grok-4.7', provider: 'forsion', source: 'forsion', groupName: 'xAI', multiplier: 0.5, contextWindow: 272_000 },
+    { id: hash('a'), name: 'GPT 6.2 SOL', provider: 'forsion', source: 'forsion', groupId: 'g-gpt', groupName: 'GPT', multiplier: 1, contextWindow: 272_000 },
+    { id: hash('b'), name: 'GPT 6.3 Astra', provider: 'forsion', source: 'forsion', groupId: 'g-gpt', groupName: 'GPT', multiplier: 2, tags: [{ text: '新', color: 'green' }], contextWindow: 272_000 },
+    { id: hash('c'), name: 'grok-4.7', provider: 'forsion', source: 'forsion', groupId: 'g-xai', groupName: 'xAI', multiplier: 0.5, contextWindow: 272_000 },
     { id: 'codex/gpt-5.6-luna', name: 'gpt-5.6-luna', provider: 'codex', source: 'direct', contextWindow: 272_000 }]
   const stub = await startStubEngine({ agents, models, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
@@ -547,6 +547,7 @@ async function run() {
     // 菜单里任何地方(文字 / title / aria-label)都不出现 pr- 哈希;分组按来源 → 分组排
     assert.doesNotMatch(await modelMenu.evaluate((el) => el.textContent + [...el.querySelectorAll('[title],[aria-label]')].map((n) => (n.getAttribute('title') || '') + (n.getAttribute('aria-label') || '')).join(' ')), /pr-[a-f0-9]{32,}/)
     assert.deepEqual(await modelMenu.locator('.menu-source').allTextContents(), ['Forsion 云端', '本地'])
+    assert.deepEqual((await modelMenu.locator('.menu-section').allTextContents()).slice(0, 2), ['GPT', 'xAI'])
     // gui-verify 截图:窄侧栏(右侧详情坞)× 暗色 × 110% 缩放,和方案页 A 的图对照
     await win.evaluate(() => { const r = document.documentElement; r.classList.add('dark'); r.dataset.mode = 'dark' })
     await win.keyboard.press('Meta+Equal')
