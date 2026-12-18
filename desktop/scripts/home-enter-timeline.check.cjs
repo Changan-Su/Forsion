@@ -214,7 +214,7 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
 
     for (const [i, cached, edit] of [[1, false, false], [2, true, false], [3, true, true]]) {
       // C3:关着的时候在盘上改了主页文件(少一张卡) → 缓存与文件不同,以文件为准换掉,不留白、grid 不丢
-      if (edit) fs.writeFileSync(path.join(dir, FIXTURE_NAME), FIXTURE.replace(/\{"ref":"recent"\}/, '').replace(',]', ']').replace(/  recent: .*\n/, '').replace(/\n<!-- a recent -->[\s\S]*$/, '\n'))
+      if (edit) fs.writeFileSync(path.join(dir, FIXTURE_NAME), FIXTURE.replace(/\{"ref":"recent"\}/, '').replace(',]', ']').replace(/  recent: .*\n/, '').replace(/\n\n<!-- a recent -->[\s\S]*$/, '\n'))
       const app2 = await launch()
       try {
         await app2.context().addInitScript(SAMPLER)
