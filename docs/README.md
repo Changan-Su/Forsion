@@ -89,6 +89,10 @@ Forsion（扶桑）是一个**本地优先的 AI 第二大脑**：把材料、�
 - [Mini Panel 开发](customization/mini-panel-development.md) — 插件适配、实体参数交接与自动前台面板契约
 - [Floating Panel 开发](customization/floating-panel-development.md) — 原生悬浮窗口、Web 浮层与插件开放接口
 - [桌面小窗开发](customization/desktop-window-development.md) — 桌宠这类透明、无卡头、浮在其他应用上面的小窗
+- [插件模型来源](customization/plugin-model-providers.md) — 引擎插件把模型接进原生模型目录，历史、工具执行和审批仍由宿主负责
+- [插件技能来源](customization/plugin-skill-providers.md) — 引擎插件注册实时、只读的技能来源，接入技能列表与 `use_skill`
+- [笔记阅读渲染器](customization/note-renderers.md) — 替换 Amadeus 的阅读表面，编辑器与写盘仍由宿主持有
+- [向 Agent 开放插件设置](customization/plugin-agent-settings.md) — 用显式的只读字段契约，让 Agent 读到插件设置
 
 ## 参考
 

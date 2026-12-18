@@ -15,12 +15,12 @@ import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
  * tool-def 快照也因此不变。
  */
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pluginsDir } from '../core/tanguHome.js';
-import { bundleEnginePluginRoots } from './bundles.js';
+import { addonEnginePluginRoots, bundleEnginePluginRoots } from './bundles.js';
 import {
   TANGU_PLUGIN_API,
   type TanguPlugin,
@@ -74,8 +74,11 @@ export interface DiscoveredPlugin {
   iconUrl?: string;
   /** 已构建入口的 file:// URL（动态 import 用）。 */
   entryUrl: string;
-  /** 来自 Forsion 捆绑包内嵌根(③)。启停归捆绑包管,见 bootstrap 的 defaultEnabled。 */
+  /** 来自 Forsion 捆绑包内嵌根(③)。启停归捆绑包管,见 bootstrap 的 defaultEnabled。拓展包里的也算(拓展本身是个插件包)。 */
   bundled: boolean;
+  /** 来自被宿主点名的拓展包(bundles.ts addonEnginePluginRoots):哪个拓展包(目录名 / 生效 id)、叠在哪几个原插件上。
+   *  没有这个键 = 普通插件。拓展的东西和别人撞名时永远是拓展让(见 bootstrap / toolRegistry / localSkills)。 */
+  addon?: AddonOrigin;
   /** 消毒后的前置插件(kebab id、去重、≤8;字符串与对象两种写法归一,其余键忽略)。 */
   requiresPlugins: PluginRequirement[];
   /** Keep resolution separate: Node caches package scopes even across generation URLs. */
@@ -83,6 +86,12 @@ export interface DiscoveredPlugin {
   codeDigest?: string;
   fingerprint: string;
 }
+
+/** 拓展包归属(工具、回报都带它)。folder = 共享域 plugins/ 下的目录名;id = 拓展包的生效插件 id;extends = 原插件 id。 */
+export interface AddonOrigin { folder: string; id: string | null; extends: string[] }
+
+/** 拓展包里的引擎插件因为插件 id 已被别人占了而没装(discoverPlugins 的 sink 收集,回报用)。 */
+export interface AddonPluginSkip { folder: string; pluginId: string }
 
 /**
  * manifest `requiresPlugins` 消毒(与桌面 sanitizeRequiresPlugins 同口径):`"id"` 或 `{ id, minVersion? }`
@@ -224,12 +233,28 @@ export function orderByRequires(list: DiscoveredPlugin[]): DiscoveredPlugin[] {
   return out;
 }
 
-/** 廉价:扫各目录、读 manifest、校验 apiVersion，按 id 去重(先扫目录胜)后排序(依赖拓扑,同层 id 序)。目录全缺失/为空 → `[]`。 */
-export function discoverPlugins(): DiscoveredPlugin[] {
+/** 入口文件按真实路径落在插件目录之内(拓展用:不跟着软链或 ../ 走出自己的包)。读不到也算不在。 */
+function insideRealDir(dir: string, file: string): boolean {
+  try {
+    const root = realpathSync(dir);
+    const real = realpathSync(file);
+    return real.startsWith(root + path.sep) && lstatSync(real).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 廉价:扫各目录、读 manifest、校验 apiVersion，按 id 去重(先扫目录胜)后排序(依赖拓扑,同层 id 序)。目录全缺失/为空 → `[]`。
+ *  被点名的拓展包的引擎插件根排在**所有**普通根之后(按拓展包目录名):同 id 永远是拓展让;没让上的记进 `sink.addonSkipped`。 */
+export function discoverPlugins(sink?: { addonSkipped?: AddonPluginSkip[] }): DiscoveredPlugin[] {
   const found: DiscoveredPlugin[] = [];
   const seen = new Set<string>(); // 同 id 只取第一个(高优先级目录),防用户插件顶掉首方(forsion-worker)
   const bundleRoots = bundleEnginePluginRoots(); // 只扫一次:搜索根与 bundled 标记必须出自同一份结果
-  for (const root of resolvePluginsDirs(bundleRoots)) {
+  // 点名的拓展(没人点名 / 不支持的形态恒空 → 下面的循环和以前逐字相同)
+  const addonRoots = new Map(addonEnginePluginRoots().map(({ root, pkg }) => [root, { folder: pkg.folder, id: pkg.id, extends: pkg.extends } as AddonOrigin]));
+  const plainAliases = new Set<string>(); // 普通插件的旧包 id(商店装的以 market-… 运行,依赖方还能用旧 id 找到它):拓展也不许占
+  for (const root of [...resolvePluginsDirs(bundleRoots), ...addonRoots.keys()]) {
+    const addon = addonRoots.get(root);
     let names: string[];
     try {
       names = readdirSync(root);
@@ -241,7 +266,8 @@ export function discoverPlugins(): DiscoveredPlugin[] {
       if (name.startsWith('.')) continue;
       const dir = path.join(root, name);
       try {
-        if (!statSync(dir).isDirectory()) continue;
+        if (!(addon ? lstatSync(dir) : statSync(dir)).isDirectory()) continue; // 拓展包里的子插件目录不跟软链(拿不准就不装)
+        if (addon && !lstatSync(path.join(dir, MANIFEST)).isFile()) continue;
       } catch {
         continue;
       }
@@ -267,15 +293,22 @@ export function discoverPlugins(): DiscoveredPlugin[] {
         continue;
       }
       const packageId = manifest.id;
-      if (/^market-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name) && !bundleRoots.includes(root)) manifest.id = name;
-      if (seen.has(manifest.id)) {
+      if (/^market-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name) && !bundleRoots.includes(root) && !addon) manifest.id = name;
+      if (seen.has(manifest.id) || (addon && plainAliases.has(manifest.id))) {
         console.warn(`[tangu] 插件 ${manifest.id} 重复(${dir})，已被更高优先级目录加载，跳过`);
+        if (addon) sink?.addonSkipped?.push({ folder: addon.folder, pluginId: manifest.id });
+        continue;
+      }
+      const entryPath = path.resolve(dir, manifest.entry);
+      if (addon && !insideRealDir(dir, entryPath)) {
+        console.warn(`[tangu] 拓展 ${addon.folder} 的引擎插件 ${manifest.id} 入口不在自己目录里(或读不到),跳过`);
         continue;
       }
       seen.add(manifest.id);
-      const entryPath = path.resolve(dir, manifest.entry);
+      if (!addon && manifest.id !== packageId) plainAliases.add(packageId);
       found.push({
-        manifest, dir, ...(manifest.id !== packageId ? { packageId } : {}), iconUrl: pluginIconDataUrl(dir), entryUrl: pathToFileURL(entryPath).href, bundled: bundleRoots.includes(root),
+        manifest, dir, ...(manifest.id !== packageId ? { packageId } : {}), iconUrl: pluginIconDataUrl(dir), entryUrl: pathToFileURL(entryPath).href, bundled: bundleRoots.includes(root) || !!addon,
+        ...(addon ? { addon } : {}),
         requiresPlugins: sanitizeRequires(manifest.requiresPlugins, manifest.id),
         ...fingerprintOf(String(manifest.version ?? ''), entryPath, dir),
       });

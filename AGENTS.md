@@ -29,9 +29,30 @@ Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.
 
 ## 开发准则：Genesis 界面层
 
-设计语言正典 = 仓根 **`DESIGN.md`**；改界面前先看 §6 滚动条、§7 CSS 纪律、§8 交付纪律（先 `grep -n '^## '`）。字号 / 圆角 / 浮层遵循 [genesis-ui](.claude/skills/genesis-ui/SKILL.md)，新增 CSS 字号跑 `npm run check:uiscale`；数据库界面遵循 [genesis-database-ui](.claude/skills/genesis-database-ui/SKILL.md)；改断点样式跑 `npm run check:cssvar`（报告式）。`forsion-ui` skill 是 web 侧另一体系，不适用。
+设计语言正典 = 仓根 **`DESIGN.md`**；改界面前先看 §6 里的「滚动条」小节、§7 CSS 纪律、§8 交付纪律（先 `grep -n '^##'`）；颜色按「Genesis 选色」的表取。字号 / 圆角 / 浮层遵循 [genesis-ui](.claude/skills/genesis-ui/SKILL.md)，新增 CSS 字号跑 `npm run check:uiscale`；数据库界面遵循 [genesis-database-ui](.claude/skills/genesis-database-ui/SKILL.md)；改断点样式跑 `npm run check:cssvar`（报告式）。`forsion-ui` skill 是 web 侧另一体系，不适用。
 
 观感类改动（布局位移、材质、明暗、层级）交付前自查一张真实截图，几何断言全绿不代表看起来对。
+
+## 开发准则：Genesis 选色
+
+写颜色先判断要表达什么，按下表取 token。旁边的旧写法不作数：存量里的手工混色和主题色本色记在 `desktop/scripts/colorrole-ledger.json`，只减不增。
+
+| 要表达什么 | 用 | 不这样写 |
+|---|---|---|
+| 主按钮、发送 | `--action-fill` + `--on-action`，悬停 `--action-fill-hover` | 同一操作区放两个实心按钮 |
+| 选中项的淡底 | `--accent-wash` / `--accent-tint`，字用 `--text` | `color-mix` 手工混主题色 |
+| 主题色的字、实心小记号（运行圆点、单系列图形） | `--accent-ink` | `--accent` 本色 |
+| 主题色的线（选中条、强调描边、下划线、新画的焦点框） | `--accent-line` | `color-mix` 手工混主题色 |
+| 链接、双链、文件引用 | `--signal` | 常驻下划线 |
+| 拖放落点 | `--signal-line` | |
+| 悬停 | `--hover-line`，底色用 `--overlay-*` | 主题色或强调色的边框 |
+| 警告、危险、未读数 | `--warning` / `--danger` | 拿强调色代替 |
+| 数据本身的颜色 | 数据源色（日历色、标注色） | |
+
+- 新界面没有被点名时：新画的记号、选中条、焦点框跟主题色，强调色只用于链接和落点。复用现成控件（开关、勾、`--sel-line` / `--sel-fill` 的选中框）照它原来的颜色。要把强调色用到别处，先出分批 demo 让用户点名。
+- 已点名的例外写在仓根 `DESIGN.md`「主题色色阶与强调色」和「开发者选色示例」：主页和 Dashboard 的记号与焦点、会话行尾「等你」、思考档位条。来由也在那里。
+- 提示色读 `--signal`，不按 `data-skin` 写死，不自配一支。
+- `npm test` 里的 `check:colorrole` 拦四种新增写法：`--accent` 本色、手工混主题色或强调色、悬停时的彩色边框、组件样式里的 `[data-skin]`。确有理由的例外写进台账并写明理由。
 
 ## 开发准则：Genesis View 内组件复用
 
