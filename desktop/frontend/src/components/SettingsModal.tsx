@@ -59,7 +59,8 @@ import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement 
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
-import { UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { NewerOffer, UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { subscribeUpdaterStatus } from './updaterStatus'
 import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
 import { ShareModelPreferences } from './ShareModelPreferences'
@@ -1274,10 +1275,8 @@ export const SettingsModal: React.FC<{
   }, [p.open, tab])
 
   // 订阅更新状态(主进程经 App 启动检查或本页「检查更新」触发,事件流回这里驱动按钮态)。
-  useEffect(() => {
-    const off = window.tangu?.onUpdaterStatus?.((st) => setUpd(st))
-    return () => off?.()
-  }, [])
+  // 先订阅、再补读一次快照(打开前就广播过的状态,比如「有更新的版本」那一格)
+  useEffect(() => subscribeUpdaterStatus(setUpd), [])
 
   const test = async () => {
     if (connCfgPending) return
@@ -3492,8 +3491,10 @@ export const SettingsModal: React.FC<{
                         <Sparkles size={12} /> {t('whatsNew.open')}
                       </button>
                       <UpdateSourceNote upd={upd} />
-                      <UpdateActions upd={upd} />
+                      <UpdateActions upd={upd} newerOffer={false} />
                     </div>
+                    {/* 已下好、等重启时又出了更新的一版(只提示):上面那一行放不下,单独一行 */}
+                    <NewerOffer upd={upd} field />
                     <CorePluginUpdates />
                     {(upd.phase === 'available' || upd.phase === 'downloaded') && (
                       <div className="field">
