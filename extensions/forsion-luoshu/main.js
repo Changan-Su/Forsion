@@ -3246,11 +3246,15 @@ function cardPeople() {
   return peopleRequest;
 }
 async function waitForFeed() {
-  for (let i = 0; i < 100 && (!root || busy); i++) await new Promise((resolve) => setTimeout(resolve, 40));
-  return !!root && !busy && panel !== 'write' && !!root.getClientRects().length;
+  const ready = () => root && !busy && root.getClientRects().length;
+  for (let i = 0; i < 100 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  return !!ready() && panel !== 'write';
 }
 async function openFromChat(kind, id, thread) {
-  if (panel === 'write' || !(await ctx.app.openSpace('luoshu')) || !(await waitForFeed())) return;
+  if (panel === 'write' || !(await ctx.app.openSpace('luoshu'))) return;
+  // The chat may sit as a tab in front of the feed inside this Space, or the feed may be closed.
+  if (!root?.getClientRects().length) ctx.openView?.('feed');
+  if (!(await waitForFeed())) return;
   await execute(async () => {
     const data = await api('detail', { target: id });
     if (kind === 'draft' && !mine()) {
@@ -3320,6 +3324,10 @@ function postCard(host, call) {
     } catch (e) {
       // Only a confirmed missing post is gone. Anything else keeps the card as is.
       if (!alive || e?.message !== 'missing') return;
+      // An unreadable post file is also reported as missing. Only call it gone
+      // when the whole feed read cleanly.
+      const health = await api('activity').catch(() => null);
+      if (!alive || !health || health.incomplete !== false) return;
       gone.hidden = false;
       gone.textContent = r.kind === 'draft' ? tr('草稿已处理', 'Draft handled') : tr('已删除', 'Deleted');
       card.dataset.state = 'gone';
