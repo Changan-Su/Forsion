@@ -116,12 +116,14 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   const canRead = (!!scope && !frozen) || connection === 'ok'
   const path = 'plugin:forsion-home/' + (slug ? 'agent/'+slug : owner) + '/' + name
   const [revision,refresh]=useState(0)
-  const account = useApp(s => s.authInfo?.accountId)
+  // No account before auth status arrives (undefined) and after it says signed out (null) are the same home:
+  // normalize, so the arrival alone does not re-run the read.
+  const account = useApp(s => s.authInfo?.accountId ?? '')
   const ready = useApp(s => s.authInfo !== null)
   // Only the automatic planner upgrade waits for the account; other homes must not re-read when it arrives.
   const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && ready
-  const target = JSON.stringify([account ?? '', vault, path])
-  const cacheKey = homeCacheKey(account ?? '', vault, owner, slug, name)
+  const target = JSON.stringify([account, vault, path])
+  const cacheKey = homeCacheKey(account, vault, owner, slug, name)
   const shown = useRef<Shown | null>(null)
   useLayoutEffect(() => () => {
     const current = shown.current
@@ -163,9 +165,9 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       if (!file && onMissing) { drop(); dropHomeCache(cacheKey); onMissing(); return }
       if (!file) throw Error('Missing dashboard')
       if (upgradable) {
-        const starterKey = starterKeyFor(account ?? '', 'today')
+        const starterKey = starterKeyFor(account, 'today')
         const raw = preference(starterKey)
-        const valid = () => active && useApp.getState().authInfo !== null && useApp.getState().authInfo?.accountId === account &&
+        const valid = () => active && useApp.getState().authInfo !== null && (useApp.getState().authInfo?.accountId ?? '') === account &&
           vaultScopeKey(usePageStore.getState()) === vault && preference(starterKey) === raw
         try {
           const starter = JSON.parse(raw ?? 'null')
@@ -213,7 +215,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         if (owner === 'muse') return
         const text = compile(manifest, contents)
         try {
-          if (account !== useApp.getState().authInfo?.accountId) throw Error('Account changed')
+          if (account !== (useApp.getState().authInfo?.accountId ?? '')) throw Error('Account changed')
           decodeHome(text, name, false)
           const written = await saveHomeDashboard(engine, owner, name, text, expected)
           expected = written.version
@@ -267,7 +269,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   return <div className="home-grid">
     {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
     {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
-    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account ?? ''}/> : undefined} /></HomeVault.Provider></div>
+    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account}/> : undefined} /></HomeVault.Provider></div>
   </div>
 }
 

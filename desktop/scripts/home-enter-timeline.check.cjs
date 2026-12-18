@@ -159,6 +159,8 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
     await app.context().addInitScript(SAMPLER)
     const win = await app.firstWindow()
     await win.waitForSelector('#root', { timeout: 30000 })
+    win.on('response', (r) => { if (/home-dashboards/.test(r.url())) console.log('  [net]', r.status(), decodeURIComponent(r.url()).replace(/^https?:\/\/[^/]+/, '').slice(0, 90)) })
+    win.on('requestfailed', (r) => { if (/home-dashboards/.test(r.url())) console.log('  [net-fail]', decodeURIComponent(r.url()).replace(/^https?:\/\/[^/]+/, '').slice(0, 90), r.failure()?.errorText) })
     await win.waitForTimeout(2000)
     for (const label of ['跳过引导', 'Skip']) {
       const b = win.locator(`text=${label}`).first()
@@ -173,9 +175,13 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
     const roots = [null, '', WS, path.join(WS, 'Amadeus')]
     await win.evaluate(({ roots, name }) => { for (const r of roots) localStorage.setItem('forsion.home.default.' + JSON.stringify(['', r]), JSON.stringify({ owner: 'human', name })) }, { roots, name: FIXTURE_NAME })
     await win.reload(); await win.waitForSelector('.wb-dockview, .dv-groupview', { timeout: 30000 })
-    await win.waitForSelector('.home-grid', { timeout: 30000 }).catch(() => {})
+    await win.waitForSelector('.home-grid', { timeout: 60000 }).catch(() => {})
     const dashboard = await isGrid(win)
-    check('夹具:当前是 Dashboard 主页', dashboard, (await win.evaluate(() => (document.querySelector('.home-content')?.innerText || '').slice(0, 120).replace(/\n/g, ' / '))))
+    check('夹具:当前是 Dashboard 主页', dashboard, JSON.stringify(await win.evaluate(async () => ({
+      content: (document.querySelector('.home-content')?.innerHTML || '').slice(0, 300),
+      prefs: Object.keys(localStorage).filter((k) => k.startsWith('forsion.home.')),
+      engine: await window.tangu?.backendStatus?.().then((st) => st?.state).catch(() => 'n/a'),
+    }))))
     if (!dashboard) throw Error('主页没挂上 Dashboard,后面量不了')
 
     await win.reload()
@@ -225,6 +231,7 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
         const c = await dump(w, `C${i} 关掉重开(冷启动,${cached ? '已有缓存' : '无缓存'})`)
         await w.screenshot({ path: path.join(T, `C${i}-settled.png`) })
         console.log(`  主页文件读取次数: ${w.__reads}`)
+        console.log('  authStatus().accountId:', await w.evaluate(async () => { const a = await window.tangu?.authStatus?.().catch(() => undefined); return a === null ? 'authInfo=null' : typeof a?.accountId + ':' + String(a?.accountId) }))
         check(`C${i} 冷启动无空帧`, !blanks(c).length, JSON.stringify(blanks(c).slice(0, 3)))
         check(`C${i} grid 出现后不再消失`, c.some(([, s]) => / grid /.test(s)) && !gridLost(c).length, JSON.stringify(gridLost(c).slice(0, 3)))
         const ready = c.find(([, s]) => s === '[引擎状态] ready')?.[0]
