@@ -275,6 +275,7 @@
   --signal: var(--signal-pick, var(--signal-skin, var(--accent-ink)));
   --accent-wash: var(--accent-light);
   --accent-tint: var(--accent-light);
+  --accent-line: var(--overlay-strong);
   --signal-line: var(--overlay-strong);
   --signal-mark: var(--signal);
   --signal-fill: var(--signal);
@@ -294,9 +295,10 @@
 /* 支持 color-mix 就换成按 accent 调配的版本。 */
 @supports (color: color-mix(in srgb, red 50%, transparent)) {
   :root, .lcl-gallery-preview {
-    /* 六级:洗底 7% / 浅底 11% 从主题色推(混卡片色);线色 50% / 记号 72% 从强调色推(混底色);悬停边 = 正文色 26%,中性。 */
+    /* 七级:洗底 7% / 浅底 11% 从主题色推(混卡片色);主题色线 50% 从主题色推(混底色);线色 50% / 记号 72% 从强调色推(混底色);悬停边 = 正文色 26%,中性。 */
     --accent-wash: color-mix(in oklab, var(--accent-ink) 7%, var(--bg-card));
     --accent-tint: color-mix(in oklab, var(--accent-ink) 11%, var(--bg-card));
+    --accent-line: color-mix(in oklab, var(--accent-ink) 50%, var(--bg));
     --signal-line: color-mix(in oklab, var(--signal) 50%, var(--bg));
     --signal-mark: color-mix(in oklab, var(--signal) 72%, var(--bg));
     --hover-line: color-mix(in oklab, var(--text) 26%, var(--bg));

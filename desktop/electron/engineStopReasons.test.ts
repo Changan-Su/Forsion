@@ -38,8 +38,16 @@ describe('engine stop paths × shutdown reason', () => {
   })
 
   it('restart to install an update → app_update; a plain relaunch → app_quit', () => {
-    expect(between('const guardedRestart = createRestartGuard({', "ipcMain.handle('app:relaunch'")).toContain("await backend.stop(install ? 'app_update' : 'app_quit')")
-    expect(handler('updater:install')).toContain('guardedRestart(true)')
+    // 停引擎的原因和真去装用的是同一个判断(installNow,停之前定好):装 ⇒ app_update;不装(普通重启 / 点的那一版没了)⇒ app_quit
+    const body = between('const guardedRestart = createRestartGuard({', "ipcMain.handle('app:relaunch'")
+    const at = (s: string) => { const i = body.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i }
+    const decide = at('const installNow = install && holdsUpdate(bound)')
+    const stop = at("await backend.stop(installNow ? 'app_update' : 'app_quit')")
+    const install = at('if (installNow && holdsUpdate(bound)) installUpdate()')
+    expect(decide).toBeLessThan(stop)
+    expect(stop).toBeLessThan(install)
+    expect(body.split('installUpdate()')).toHaveLength(2) // 只有 installNow 那一处会装
+    expect(handler('updater:install')).toContain('guardedRestart(true, held)')
   })
 
   it('sign-in / sign-out / 401 sign-out / auth.json rewritten (all through accountCore) → account_change, never deferred', () => {
