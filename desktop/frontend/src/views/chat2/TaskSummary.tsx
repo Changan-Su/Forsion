@@ -480,7 +480,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
         {f.todos.map((td, i) => (
           <div key={i} className={`t2-tsum-todo ${td.status}`}>
             <span key={td.status} className="t2-tsum-todo-mark">{td.status === 'completed' ? '✓' : td.status === 'in_progress' ? '●' : '○'}</span>
-            <span className="t2-tsum-todo-tx">{td.content}</span>
+            <span className="t2-tsum-todo-tx" title={td.content}>{td.content}</span>
           </div>
         ))}
       </SummaryCard>
