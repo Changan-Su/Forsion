@@ -4299,16 +4299,18 @@ let fileOpeners: Record<string, string> = {}
 }
 /** 换一个 fileTypes 数组引用:订阅它的组件(文件树、右键菜单、文件视图、设置页)据此重算 findFileType。 */
 const bumpFileTypes = (): void => usePluginStore.setState((st) => ({ fileTypes: [...st.fileTypes] }))
-/** 设置某个后缀的默认打开方式;`''` = 自动。写之前重读存储并合并(别的窗口改过的项不丢);存储读坏时以最后一份
- *  已知有效值为底稿、不当空表,解析不了的原内容先另存一份再覆盖。 */
+/** 设置某个后缀的默认打开方式;`''` = 自动。写之前重读存储并合并(别的窗口改过的项不丢);内容解析不了时以最后一份
+ *  已知有效值为底稿、不当空表,原内容先另存一份再覆盖;存储根本读不了时只改本次运行的缓存,不写。 */
 export function setFileOpener(ext: string, pick: string): void {
   const r = readFileOpeners()
   const next = { ...(r.kind === 'valid' ? r.value : r.kind === 'none' ? {} : fileOpeners) }
   if (pick) next[ext] = pick
   else delete next[ext]
   fileOpeners = next
+  // 存储本身读不了(getItem 抛错):不知道里面有什么,不拿缓存去覆盖,本次运行内生效。
+  if (r.kind === 'failed' && r.raw === undefined) { bumpFileTypes(); return }
   try {
-    if (r.kind === 'failed' && r.raw !== undefined) localStorage.setItem(`${FILE_OPENERS_KEY}.unreadable`, r.raw)
+    if (r.kind === 'failed') localStorage.setItem(`${FILE_OPENERS_KEY}.unreadable`, r.raw!)
     localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next))
   } catch { /* 存不下就只在本次运行生效 */ }
   bumpFileTypes()

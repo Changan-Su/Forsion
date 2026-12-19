@@ -318,6 +318,20 @@ describe('⑤ 默认打开方式:谁来开可覆盖的内置类型由用户定',
     localStorage.removeItem(`${FILE_OPENERS_KEY}.unreadable`)
   })
 
+  it('存储根本读不了(getItem 抛错):改选项只在本次运行生效,不拿缓存覆盖读不到的内容', () => {
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': 'b', '.pptx': 'x' }))
+    syncFileOpeners()
+    const set = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('denied') }, setItem: set, removeItem: vi.fn() })
+    try {
+      setFileOpener('.docx', BUILTIN_OPENER)
+      expect(set).not.toHaveBeenCalled()
+      expect(findFileType([a, b], '书.pdf')).toBe(b.item) // 缓存保留
+    } finally { vi.unstubAllGlobals() }
+    expect(JSON.parse(localStorage.getItem(FILE_OPENERS_KEY)!)).toEqual({ '.pdf': 'b', '.pptx': 'x' })
+    setFileOpener('.docx', ''); setFileOpener('.pptx', '')
+  })
+
   it('写之前重读并合并:别的窗口刚改的项不被本窗旧缓存覆盖', () => {
     setFileOpener('.pdf', 'b')
     localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': BUILTIN_OPENER })) // 另一个窗口改了,本窗还没收到事件
