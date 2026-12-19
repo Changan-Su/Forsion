@@ -41,7 +41,7 @@ import { PageScopeCtx, setActivePageScope, usePageStore, useScopedPageStore } fr
 import { BlockHost } from '@amadeus/components/BlockHost'
 import { askString } from '@amadeus/components/askString'
 import { dashBaseName, parseWidget, webviewUrlAllowed, widgetSource } from '@amadeus-shared/dashboard'
-import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
+import { homeIdOfBlock, parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
 import { componentKey, looksLikeComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
 import { findWidget, widgetTitle as pluginWidgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
@@ -1396,6 +1396,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
                         locked={locked}
                         chrome={isChrome(meta.widget?.kind)}
                         kind={parseWidgetRef(blocks[id]?.content ?? '') ? 'widget' : meta.widget?.kind ?? 'text'}
+                        homeId={homeIdOfBlock(blocks[id]?.content ?? '')}
                         surface={profileOf(blocks[id]?.content ?? '').surface}
                         size={size}
                         dragging={dragId === id}
@@ -1596,10 +1597,12 @@ function useCellSpring(ref: RefObject<HTMLElement | null>, cell: string, box: re
 /** 统一外壳。**卡片长什么样只由这里决定** —— 圆角、描边、内边距、标题条、把手全在这一层,
  *  卡里装的是日历还是笔记都一个样。这是「统一」的唯一来源。 */
 function GridCard({
-  id, rowStart, rowSpan, colStart, colSpan, stepX, stepY, snap, locked, chrome, kind, surface, size, dragging, sizing, interact, reduceMotion, title, Icon, children,
+  id, rowStart, rowSpan, colStart, colSpan, stepX, stepY, snap, locked, chrome, kind, homeId, surface, size, dragging, sizing, interact, reduceMotion, title, Icon, children,
   onOpen, onInteract, onDelete, onMenu, onGripDown,
 }: {
   id: string
+  /** 这张卡在主页上的卡 id(widgetBoard.homeIdOfBlock):系统桌面小组件深链按它在仪表盘主页上找卡。 */
+  homeId?: string | null
   rowStart: number
   rowSpan: number
   colStart: number
@@ -1648,6 +1651,7 @@ function GridCard({
         ref={cardRef}
         className={`dash3-card${chrome ? ' dash3-card--chrome' : ''}`}
         data-key={id}
+        data-dash-home-id={homeId || undefined}
         data-kind={kind}
         data-surface={surface}
         data-size={size}

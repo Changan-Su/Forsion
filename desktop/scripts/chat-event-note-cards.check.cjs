@@ -10,7 +10,9 @@
  *   E6 失败 / 没回执 id / 挂起 / 被打断 / 回执 id 对不上的调用:逐个保留工具行,且都不出卡
  *   E7 只改了勾选的行(这条消息里没建过):按日历 + id 去日历里补上标题、日期,色点 = 这本日历的色(#6d8fd6)
  *   E8 笔记卡:笔记名、文件夹、去掉 frontmatter / 标记后的开头几行;同一路径写两次只一张
- *   E9 「在日历中查看」→ 活动 Space 是日历(定位到那天:日历插件没有外部跳转入口,只记 NOTE)
+ *   E9 「在日历中查看」→ 活动 Space 是日历
+ *   E9b 定位(给了 CALENDAR_PLUGIN_DIR = 接打开目标的日历插件构建时):日历跳到那天、那条(Tasks.db::ev1)被选中;
+ *       没给就用随包的日历插件,只记 NOTE(随包旧版不接目标 = 只切 Space,这也是宿主对旧插件的退路)
  *   E10 点笔记卡 → 活动编辑器的路径就是这篇(库里另有一篇同名同正文的放在别的文件夹)
  *   E10b 认不出写进哪座库的会话(会话配置里没有固定在当前库):笔记卡照画,不画打开
  *   E11 重载窗口后再进会话:每条消息的每张卡(按卡片身份)和行数与重载前一致
@@ -23,6 +25,7 @@
  *   SHOT_DIR=<目录> 指定出图位置(缺省 shotDir('event-note-cards'))
  */
 const fs = require('fs'), path = require('path')
+const CAL_PLUGIN = process.env.CALENDAR_PLUGIN_DIR && path.resolve(process.env.CALENDAR_PLUGIN_DIR)
 const { launch, boot, enterSpace, shotDir, makeReporter, sleep } = require('./lib/uiux-electron.cjs')
 
 const SID = 'event-note-demo'
@@ -78,8 +81,15 @@ async function main() {
   let vaultDir = null
   const ctx = await launch({
     tag: 'event-note-cards', fixtures: { agents: [], sessions: [SESSION, SESSION2] },
-    beforeLaunch: ({ vault, projectDir }) => {
+    beforeLaunch: ({ vault, projectDir, home }) => {
       vaultDir = vault
+      if (CAL_PLUGIN) {
+        // 接打开目标的日历插件构建:装进临时家目录,版本号抬高,随包那份(更旧)不会把它换掉(同 home-widgets.check)
+        const dest = path.join(home, 'plugins', 'forsion-calendar')
+        for (const f of ['manifest.json', 'main.js', 'spaces', 'widgets']) fs.cpSync(path.join(CAL_PLUGIN, f), path.join(dest, f), { recursive: true })
+        const m = JSON.parse(fs.readFileSync(path.join(dest, 'manifest.json'), 'utf8'))
+        fs.writeFileSync(path.join(dest, 'manifest.json'), JSON.stringify({ ...m, version: '99.0.0' }, null, 2))
+      }
       // SID:引擎存的会话配置里固定在这座库(跑过的 run 记下的笔记库根);SID2:本机项目会话,配置里没有笔记库根 ——
       // 打开历史时界面会把当前库并进本地配置,卡片不能拿那份当身份
       SESSION.agent_config = { execMode: 'host', approvalMode: 'auto-edit', extraRoots: [vault], amadeusExtraRoots: [vault] }
@@ -206,8 +216,22 @@ async function main() {
     const calOk = await win.locator('.amx-cal').first().waitFor({ timeout: 20000 }).then(() => true, () => false)
     const e9 = await win.evaluate(() => ({ stored: localStorage.getItem('forsion_tangu_active_space'), ribbon: !!document.querySelector('.rb [data-space-id="calendar"][aria-current="page"]') }))
     r.check('E9 「在日历中查看」→ 活动 Space 是日历', calOk && e9.stored === 'calendar' && e9.ribbon, JSON.stringify(e9))
-    const range = await win.evaluate(() => document.querySelector('.amx-cal')?.textContent?.slice(0, 120))
-    r.note('E9 定位', `日历视图由日历插件画,宿主没有外部跳转入口:停在插件自己的日期。视图开头:${JSON.stringify(range)}`)
+    if (CAL_PLUGIN) {
+      // Design review = 2026-12-21 14:00,日历要跳到那天并选中 Tasks.db::ev1(数据异步到,等一会儿)
+      let e9b = null
+      for (let i = 0; i < 40; i++) {
+        e9b = await win.evaluate(() => {
+          const sel = [...document.querySelectorAll('.amx-cal [data-key].selected')].map((e) => ({ key: e.getAttribute('data-key'), text: e.textContent, vis: e.getBoundingClientRect().height > 0 }))
+          return { sel }
+        })
+        if (e9b.sel.length) break
+        await sleep(250)
+      }
+      r.check('E9b 定位:跳到那天、选中 Design review(Tasks.db::ev1),在视图里看得见', e9b.sel.length === 1 && /(^|\/)Tasks\.db::ev1$/.test(e9b.sel[0].key) && e9b.sel[0].text.includes('Design review') && e9b.sel[0].vis, JSON.stringify(e9b))
+    } else {
+      const range = await win.evaluate(() => document.querySelector('.amx-cal')?.textContent?.slice(0, 120))
+      r.note('E9 定位', `没给 CALENDAR_PLUGIN_DIR:随包日历插件不接打开目标,只切 Space。视图开头:${JSON.stringify(range)}`)
+    }
     const f9 = path.join(out, 'open-calendar.png'); await win.screenshot({ path: f9 }); shots.push(f9)
 
     // E10 点笔记卡
