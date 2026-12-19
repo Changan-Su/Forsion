@@ -80,7 +80,7 @@ import { SUMMARY_VIEW, revealSummary, useSummaryHost, useSummaryInFront } from '
 import { TeamStatus } from './chat2/TeamDesk'
 import { ChildChatPanel, SubChatStatus } from './chat2/ChildChatPanel'
 import { openBtw, quoteInMainChat } from './chat2/btwStore'
-import { useChildChat } from '../stores/childChatStore'
+import { registerPeekHost, useChildChat } from '../stores/childChatStore'
 import { ChatCanvas, armCanvasEnter, chatAnchor, useCanvasKids, useChatCanvasPref, type CanvasAnchor } from './chat2/ChatCanvas'
 import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
@@ -1093,13 +1093,20 @@ export function ChatView({ leaf, params }: ViewProps) {
     && !canvasOn && (!sessionElsewhere || (phoneCanvas && isPhoneRef(sessionRef))) && !window.tangu?.remoteCaller && activeId
     && !childSelections[activeId] && !showReview && !operation?.expanded ? activeId : null)
   const outerPeekHost = useContext(SessionPeekHost)
+  const peekHost = params.childSurface ? outerPeekHost : !params.miniSurface && UI_MODE !== 'mobile' && !window.tangu?.mobile && activeId ? activeId : null
+  // 动态浮层里的会话条目也开这块的小窗(它不在聊天里,拿不到 SessionPeekHost):登记自己,动态按「看得见」挑一块挂
+  useEffect(() => {
+    const el = chatViewRef.current
+    if (!el || params.childSurface || activityChat || !peekHost || ownerSpace !== 'tangu' || showReview) return
+    return registerPeekHost(el, peekHost)
+  }, [peekHost, params.childSurface, activityChat, ownerSpace, showReview])
   const occupied = deskOpenNow || !!humanOpen
   const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
     {/* 会话链接点了开右边的迷你会话小窗(12-19「随用随走」);小窗只挂在非子会话、非 Mini、非手机的这块聊天里 */}
     {/* 小窗里面(childSurface)沿用外层的挂点:小窗里再点会话链接 / 子会话行 = 小窗就地换成它,不整页换、也不挂到没有面板的会话下 */}
-    <SessionPeekHost.Provider value={params.childSurface ? outerPeekHost : !params.miniSurface && UI_MODE !== 'mobile' && !window.tangu?.mobile && activeId ? activeId : null}>
+    <SessionPeekHost.Provider value={peekHost}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <OperationContext.Provider value={operation}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
