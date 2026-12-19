@@ -109,6 +109,7 @@
     "e2e:chatcanvas:runfold": "node scripts/chat-canvas-runfold.e2e.cjs",
     "e2e:musedm": "node scripts/muse-dm.e2e.cjs",
     "e2e:musecards": "node scripts/muse-cards.e2e.cjs",
+    "check:museinboxpeek": "node scripts/muse-inbox-peek.check.cjs",
     "e2e:qfcontent": "node scripts/quickfind-content.e2e.cjs",
     "e2e:qfpreview": "node scripts/quickfind-preview.e2e.cjs",
     "e2e:computerhistory": "node scripts/computer-history.e2e.cjs",

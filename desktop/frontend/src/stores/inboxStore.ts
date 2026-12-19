@@ -369,3 +369,22 @@ export const useInbox = create<InboxState>((set, get) => ({
     unsubLocale = null
   },
 }))
+
+/** 动态铃铛小窗挂着时登记的「停在某封信的速览页」;没挂(手机 / Mini / 分离窗口)就是 null。
+ *  放在这里而不在 views/activity:Muse 卡是 Tangu 界面,只许用基线里已有的宿主模块(check:tanguboundary)。 */
+type LetterPeek = (letter: { id: string; title?: string }) => boolean
+let letterPeek: LetterPeek | null = null
+
+export function registerLetterPeek(handler: LetterPeek): () => void {
+  letterPeek = handler
+  return () => { if (letterPeek === handler) letterPeek = null }
+}
+
+/** 从外部(Muse 卡等)打开动态小窗并停在这封信的速览页。打不开就返回 false,调用方退回整页。
+ *  信要在本机收件箱(含已归档)里:速览和「展开」都按这个 id 查 store。 */
+export function peekLetter(id: string, title?: string): boolean {
+  if (!letterPeek) return false
+  const { messages, archived } = useInbox.getState()
+  if (!messages.some((m) => m.id === id) && !archived.some((m) => m.id === id)) return false
+  return letterPeek({ id, title })
+}

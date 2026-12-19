@@ -5,7 +5,7 @@ import { activeMainPanel, closePreview, openPanel, OverlayAt, setActiveSpace, us
 import { registerMessages, useI18n } from '../../i18n'
 import { clearMailboxes, refreshMailboxes, useMailboxes } from '../../stores/agentMail'
 import { useAgentLetters } from './AgentMail'
-import { useInbox, senderOf, parseUtc } from '../../stores/inboxStore'
+import { useInbox, senderOf, parseUtc, registerLetterPeek } from '../../stores/inboxStore'
 import { useApp } from '../../stores/appStore'
 import { useAttention, useSessionAttention, useSoloStatus } from '../../stores/attentionStore'
 import { useHomeAgentAvatars, useHomeAgentDefs } from '../../stores/homeCatalog'
@@ -24,7 +24,7 @@ import { CtxMenuButtons } from '../../components/CtxMenuButtons'
 import { useItemSelect } from '../itemSelect'
 import { activityBadge } from './badge'
 import { inboxSnippet } from '../inbox/inboxListSource'
-import { chooseLetter, openActivity, useActivity } from './activity'
+import { activityEnabled, chooseLetter, openActivity, useActivity } from './activity'
 import { discussions, refreshFeed, resetFeed, useFeed } from '../../stores/activitySource'
 import { RecipientPicker, InteractionReader, useInteractions } from './Interactions'
 import { dropReadAll, markDiscussionsNow, readChatsNow, planBulk, planReadAll, readAll, undoReadAll, useReadHold, type BulkAction } from './readAll'
@@ -516,6 +516,17 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     window.addEventListener('activity-reply', open)
     return () => { offChannel(); offAccount(); window.removeEventListener('activity-reply', open) }
   }, [])
+  // 外部按 id 停在某封信的速览页(Muse 卡的收件箱条目)。铃铛看不见(Mini 窗口、侧栏收起)或小窗正在收起时不接,调用方退回整页。
+  useEffect(() => registerLetterPeek(({ id, title }) => {
+    const bell = ref.current
+    // checkVisibility 连 display:none 祖先 / visibility:hidden 一起算;零尺寸(被收起)也不接
+    const rect = bell?.getBoundingClientRect()
+    if (!activityEnabled() || !bell || !rect || !bell.checkVisibility({ visibilityProperty: true }) || !rect.width || !rect.height
+      || dropClosing.current) return false
+    setMini({ kind: 'mail', id, uid: null, title })
+    if (!anchor) setAnchor(rect)
+    return true
+  }), [anchor])
   useEffect(() => {
     if (!anchor) return
     const escape = (e: KeyboardEvent) => {
