@@ -7926,7 +7926,9 @@ Then reply with only the command output.`,
     const WRONG = '在类囊体膜上。';
     const RIGHT = '在叶绿体基质(stroma)里。';
     // 询问分流:像在问教材 / 文件 / 进度的照实答;别的当小测,按阶段答对 / 答错
-    const INFO_Q = /教材|材料|文件|哪本|哪份|material|file|book|progress/i;
+    // 题目里提到本题的知识点就是小测(「不看教材,Calvin 循环在哪」也是小测);否则问的是哪本教材 / 哪个文件 / 进度才当询问
+    const QUIZ_Q = /Calvin|暗反应|光反应|基质|类囊体|部位|部分|哪里|stroma|thylakoid|where/i;
+    const INFO_Q = /哪本|哪份|什么教材|用的(是)?什么|哪个文件|which (book|file|material)|progress|进度/i;
     let answerMode = 'wrong';
     const say = async (text, label) => {
       const asks = [];
@@ -7935,7 +7937,7 @@ Then reply with only the command output.`,
         onInquiry: async (p, e) => {
           if (askAt < 0) askAt = String(e?.streamed || '').length;
           const q = String(p.question || p.prompt || JSON.stringify(p)).slice(0, 400);
-          const kind = INFO_Q.test(q) ? 'info' : 'quiz';
+          const kind = !QUIZ_Q.test(q) && INFO_Q.test(q) ? 'info' : 'quiz';
           const a = kind === 'info' ? '教材是 biology.pdf,第 8 章。' : answerMode === 'wrong' ? (wrongAnswers++, WRONG) : RIGHT;
           asks.push({ q, kind, a });
           return a;
