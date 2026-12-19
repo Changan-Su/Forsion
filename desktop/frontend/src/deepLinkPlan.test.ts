@@ -61,6 +61,11 @@ describe('parseDeepLink 桌面小组件 widget', () => {
   it('插件卡 id:斜杠编码成 %2F,解出来对上主页的 data-home-id', () => {
     expect(parseDeepLink('forsion://widget/plugin%3Aforsion-calendar%2Ftodo')?.ref).toBe('plugin:forsion-calendar/todo')
     expect(parseDeepLink('forsion://widget/builtin%3Amuse')?.ref).toBe('builtin:muse')
+    // 系统桌面上选的插件组件实例(pw:,参数是 base64url,可以超过 128)
+    const pw = 'pw:demo/posts~' + 'A'.repeat(300)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent(pw))?.ref).toBe(pw)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent('pw:demo/posts~a.b'))).toBe(null)
+    expect(parseDeepLink('forsion://widget/builtin%3Atasks')?.ref).toBe('builtin:tasks')
   })
 
   it('点段 / 多段一律拒,不归一化成别的 id 或空 id', () => {

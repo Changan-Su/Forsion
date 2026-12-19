@@ -141,7 +141,8 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
       // 系统桌面小组件(macOS WidgetKit)的点按:回主页;带 id 再把那张小组件找出来。主页不在 / 打不开 → 拒
       const where = switchSpace('home')
       if (where === null) return false
-      if (where === 'here' && intent.ref) focusHomeWidget(intent.ref)
+      // 系统桌面的「今日待办」(builtin:tasks)落到主页日历的待办卡
+      if (where === 'here' && intent.ref) focusHomeWidget(intent.ref === 'builtin:tasks' ? 'plugin:forsion-calendar/todo' : intent.ref)
       return true
     }
     case 'view': {

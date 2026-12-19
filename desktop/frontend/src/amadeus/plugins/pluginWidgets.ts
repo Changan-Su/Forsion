@@ -200,8 +200,16 @@ function provideKind(kind: 'p' | 'd', pluginId: string, widgetId: string, fn: (p
   }
 }
 
+const invalidateListeners = new Set<(pluginId: string, widgetId?: string) => void>()
+/** 插件 invalidate 时通知(系统桌面小组件的发布器挂这里:没挂卡也知道数据变了)。返回取消。 */
+export function onPluginWidgetInvalidate(fn: (pluginId: string, widgetId?: string) => void): () => void {
+  invalidateListeners.add(fn)
+  return () => { invalidateListeners.delete(fn) }
+}
+
 /** 插件说数据变了:正挂着的卡重拿,没挂着的丢掉缓存(下次挂上再拿)。不给 widgetId = 这个插件的全部卡。 */
 export function invalidatePluginWidget(pluginId: string, widgetId?: string): void {
+  for (const fn of invalidateListeners) { try { fn(pluginId, widgetId) } catch { /* 监听方的错不挡插件 */ } }
   for (const k of keysOf(pluginId, widgetId)) {
     if (!hasProvider(k)) continue
     if (watching.get(k)) run(k)
