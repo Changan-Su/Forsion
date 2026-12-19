@@ -9,6 +9,7 @@ import { createTwoFilesPatch } from 'diff'
 import { DiffView } from './DiffView'
 import { useI18n } from '../i18n'
 import { useAddonRebase, type RebaseJobView } from '../amadeus/plugins/addons/rebaseState'
+import { useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
 import {
   addonRebaseDiff, dismissAddonRebase, openAddonRebaseSession, rebaseFailureText, restoreAddonRebase, retryAddonRebase, swapAddonRebase, type RebaseDiffFile,
 } from '../amadeus/plugins/addons/rebase'
@@ -74,6 +75,8 @@ export const AddonRebaseCard: React.FC<{ msgId: string }> = ({ msgId }) => {
   const { t, locale } = useI18n()
   const jobs = useAddonRebase((s) => s.jobs)
   const swapped = useAddonRebase((s) => s.swapped)
+  // 第 5 期第 6 步:副本多带了引擎插件、已换上 → 引擎回报里这个拓展此刻装上的工具名(换上前查不出,换上后补进同一张卡)
+  const engineRec = useAddonEngine((s) => s.byId)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [diffOpen, setDiffOpen] = useState(false)
@@ -111,10 +114,17 @@ export const AddonRebaseCard: React.FC<{ msgId: string }> = ({ msgId }) => {
       </>
       actions = [btn('addonRebase.card.use', 'use', () => swapAddonRebase(job.id), true), diffBtn, btn('addonRebase.card.discard', 'discard', () => dismissAddonRebase(job.id))]
       break
-    case 'swapped':
-      body = <div className="t2-taskcard-done" data-addon-rebase-swapped="">{t('addonRebase.card.swapped')}</div>
+    case 'swapped': {
+      const rec = job.verify?.changes.engine?.enginePlugins.length ? engineRec[job.addon.id] : undefined
+      const tools = rec?.outcome === 'installed' ? rec.report?.tools ?? [] : []
+      body = <>
+        <div className="t2-taskcard-done" data-addon-rebase-swapped="">{t('addonRebase.card.swapped')}</div>
+        {tools.length > 0 && <div className="t2-taskcard-note" data-addon-rebase-engine-tools="">{t('addonRebase.card.engineTools', { list: tools.join(locale === 'zh' ? '、' : ', ') })}</div>}
+        {rec?.outcome === 'installed' && rec.report?.needsRestart && <div className="t2-taskcard-note">{t('addonRebase.card.engineRestart')}</div>}
+      </>
       actions = [diffBtn, ...(canRestore ? [btn('addonRebase.restore', 'restore', () => restoreAddonRebase(job.id))] : [])]
       break
+    }
     case 'expired':
       body = <div className="t2-taskcard-tldr">{t('addonRebase.card.expired')}</div>
       actions = [btn('addonRebase.card.retry', 'retry', () => retryAddonRebase(job.id), true), btn('addonRebase.card.discard', 'discard', () => dismissAddonRebase(job.id))]
