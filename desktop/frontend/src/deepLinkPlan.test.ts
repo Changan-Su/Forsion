@@ -50,6 +50,20 @@ describe('parseDeepLink 实体短径', () => {
   })
 })
 
+describe('parseDeepLink 桌面小组件 widget', () => {
+  it('带 id:白形态 id 收,非法字符 / 超长拒', () => {
+    expect(parseDeepLink('forsion://widget/w-1_a')).toEqual({ kind: 'widget', ref: 'w-1_a', params: {} })
+    expect(parseDeepLink('forsion://widget/a b')).toBe(null)
+    expect(parseDeepLink('forsion://widget/' + 'x'.repeat(129))).toBe(null)
+    expect(parseDeepLink('forsion://widget/' + 'x'.repeat(128))?.ref).toBe('x'.repeat(128))
+  })
+
+  it('不带 id:只回主页(ref 缺省)', () => {
+    expect(parseDeepLink('forsion://widget/')).toEqual({ kind: 'widget', params: {} })
+    expect(parseDeepLink('forsion://widget')).toEqual({ kind: 'widget', params: {} })
+  })
+})
+
 describe('parseDeepLink 通用径 open', () => {
   it('用户原例:open?space=xxx&view=xxx(space 先切再开)', () => {
     const got = parseDeepLink('forsion://open?space=amadeus&view=calendar')

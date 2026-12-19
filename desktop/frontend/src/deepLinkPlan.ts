@@ -1,7 +1,7 @@
 /**
  * forsion:// URL 解析与校验(P1)——**纯函数,零依赖**(node 可测,同 sessionOpenPlan 模式)。
  * 语法正典:docs/ToBeImproved/View基座统一化方案_2026-08-25.md §4.1。
- *   实体短径  forsion://note/<path>  /session/<id>  /space/<id>  /agent/<slug>
+ *   实体短径  forsion://note/<path>  /session/<id>  /space/<id>  /agent/<slug>  /widget[/<id>]
  *   通用径    forsion://open?view=<type>[&space=<id>][&<params...>]
  * 安全口径(§4.3):只产出「导航意图」;绝对路径/越级段拒收;`__` 前缀查询参数丢弃
  * (__type/__loc 是 Dockview 内部键,外部 URL 不许注入)。view 白名单在 resolver(那里有注册表)。
@@ -9,8 +9,8 @@
 import { SPACE_ID_RE } from '../../shared/spaceAppearance' // 纯常量模块,不破「零依赖」;Space id 只认这一份口径
 
 export interface DeepLinkIntent {
-  kind: 'note' | 'session' | 'space' | 'agent' | 'view'
-  /** note=vault 相对路径;session/space/agent=id/slug。 */
+  kind: 'note' | 'session' | 'space' | 'agent' | 'view' | 'widget'
+  /** note=vault 相对路径;session/space/agent=id/slug;widget=主页小组件 id(可缺:系统桌面小组件没带 id 时只回主页)。 */
   ref?: string
   /** kind=view:目标 view type(含 plugin:<pid>:<vid> 形态)。 */
   view?: string
@@ -54,6 +54,8 @@ export function parseDeepLink(raw: string): DeepLinkIntent | null {
     case 'session': return isSafeId(path, 128) ? { kind: 'session', ref: path, params } : null
     case 'space': return SPACE_ID_RE.test(path) ? { kind: 'space', ref: path, params } : null
     case 'agent': return isSafeId(path, 64) ? { kind: 'agent', ref: path, params } : null
+    // macOS 系统桌面小组件的点按(widgetURL):id 可缺,缺了只回主页
+    case 'widget': return !path ? { kind: 'widget', params } : isSafeId(path, 128) ? { kind: 'widget', ref: path, params } : null
     case 'open': {
       const view = params.view
       delete params.view
