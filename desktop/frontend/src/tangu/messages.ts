@@ -397,7 +397,7 @@ registerMessages({
   'inquiry.todoList': { zh: '任务清单', en: 'To-do list' },
   'thinking.charCount': { zh: '（{count} 字）', en: '({count} chars)' },
   'group.modeLabel': { zh: '{n} 人', en: '{n} members' },
-  'group.menu.enable': { zh: '团队模式…', en: 'Team mode…' },
+  'group.menu.enable': { zh: '团队…', en: 'Team…' },
   'group.ended.vote': { zh: '投票过半，讨论结束', en: 'Majority voted to end' },
   'group.ended.maxRounds': { zh: '达到轮数上限', en: 'Reached round limit' },
   'group.ended.costLimit': { zh: '达到成本上限', en: 'Reached cost limit' },

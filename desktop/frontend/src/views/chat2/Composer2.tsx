@@ -109,6 +109,7 @@ registerMessages({
   'input.mention.projectNote': { zh: '派往项目 · 在该项目新建会话开工', en: 'Dispatch to project · starts a new session there' },
   // Chat / Work 是会话事实;可见切换统一放在侧栏胶囊。
   'input.normalWork': { zh: '任务', en: 'Task' },
+  'input.teamMode': { zh: '团队', en: 'Team' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
@@ -1895,10 +1896,10 @@ export const Composer2: React.FC<{
   // (10-02 用户定:计划 / 团队 / Chat 预设 / 外部引擎会话都不给,与 modeLabel 同源判定)
   const callable = !!realtimeModel && liveOwnerResolved && (!!window.tangu?.openMini || phoneCall) && !(planMode && !isChat) && !groupActive && !isChat && !engineId
   const curApproval = APPROVALS.find((a) => a.id === approval) || APPROVALS[1]
-  // 药丸写模式名(B2,12-18):「任务」,计划开着「任务 · 计划」,团队「任务 · N 人」;审批档不再写字,改成文字后面一颗小图标(只 host)。
+  // 药丸写模式名(B2,12-18):「任务」,计划开着「任务 · 计划」,团队「团队 · N 人」(团队算模式);审批档不再写字,改成文字后面一颗小图标(只 host)。
   // isChat 不出药丸(showModeChip),这里的 Chat 分支只给原生半屏 hub 的 detail 兜底。
   const modeLabel = isChat ? t('input.presetChat')
-    : groupActive ? `${t('input.normalWork')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
+    : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
   const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
@@ -1977,13 +1978,14 @@ export const Composer2: React.FC<{
     icon: <ShieldCheck size={14} />,
     children: [{ ...(approvalTeamNote ? { title: approvalTeamNote } : {}), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }],
   } : null
-  /** 「模式」那一页(不含审批):任务(+ 切 Agent)、开关两行与团队 */
+  /** 「模式」那一页(不含审批):模式组(任务 + 切 Agent、团队),开关组(计划、不开子会话)。
+   *  团队算模式,和任务同组;临时拉人照旧能在对话中途开关(点「任务」= 关掉团队)。 */
   const modeSections = (): SheetMenuSection[] => {
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
     // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
     return [
-      ...(normal ? [{ items: [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] }] : []),
-      ...(toggleItems.length || groupItem ? [{ items: [...toggleItems, ...(groupItem ? [groupItem] : [])] }] : []),
+      ...(normal || groupItem ? [{ items: [...(normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : []), ...(groupItem ? [groupItem] : [])] }] : []),
+      ...(toggleItems.length ? [{ items: toggleItems }] : []),
     ]
   }
   const modeSheet = (): { title: string; back: string; sections: SheetMenuSection[] } => ({
@@ -2435,8 +2437,15 @@ export const Composer2: React.FC<{
                   <ComposerMenuSurface portal={layout.compact} anchorRef={modeAnchorRef} innerRef={el => { modeFix.ref.current = el }} className="composer-menu composer-menu--mode t2c-pour" style={modeFix.style}>
                     {layout.compact && <ComposerMenuHeader title={t('input.modeSheetTitle')} onClose={() => { capsule.dismiss(); modeAnchorRef.current?.querySelector('button')?.focus() }} />}
                     {onNormalWork && !isChat && <NormalModeItem {...normalProps} inline={layout.compact} />}
-                    {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 任务 / 开关两行与团队 / 审批 › */}
-                    {onNormalWork && (toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
+                    {groupItem && (
+                      <button className={`menu-item${groupItem.checked ? ' active' : ''}`} onClick={groupItem.run} data-menu-item={groupItem.id}>
+                        {groupItem.icon}
+                        <span className="grow">{groupItem.label}</span>
+                        {groupItem.checked && <Check size={13} />}
+                      </button>
+                    )}
+                    {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 模式(任务、团队)/ 开关两行 / 审批 › */}
+                    {(onNormalWork || groupItem) && toggleItems.length > 0 && <div className="mode-menu-gap" aria-hidden="true" />}
                     {toggleItems.map((it) => (
                       <button key={it.id} className="menu-item mode-switch-row" role="switch" aria-checked={!!it.checked}
                         disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
@@ -2445,13 +2454,6 @@ export const Composer2: React.FC<{
                         <span className={`switch${it.checked ? ' on' : ''}`} aria-hidden="true" />
                       </button>
                     ))}
-                    {groupItem && (
-                      <button className={`menu-item${groupItem.checked ? ' active' : ''}`} onClick={groupItem.run} data-menu-item={groupItem.id}>
-                        {groupItem.icon}
-                        <span className="grow">{groupItem.label}</span>
-                        {groupItem.checked && <Check size={13} />}
-                      </button>
-                    )}
                     {isHost && (<>
                       {(onNormalWork || toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
                       <ApprovalModeItem inline={layout.compact} items={approvalItems} editRules={editRulesItem} teamNote={approvalTeamNote} />

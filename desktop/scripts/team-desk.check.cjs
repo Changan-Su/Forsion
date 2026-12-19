@@ -412,9 +412,9 @@ async function run(app, win, stub) {
   await win.locator('.mode-pill-btn').click()
   await win.waitForSelector('.composer-menu--mode', { state: 'visible' })
   let mm = await modeMenu()
-  check('6d 药丸写「任务」;模式菜单一级没有小标题、不平铺 Agent,「任务」带 › 入口,行序 任务 / 计划模式 / 不开子会话 / 团队模式… / 审批',
+  check('6d 药丸写「任务」;模式菜单一级没有小标题、不平铺 Agent,「任务」带 › 入口,行序 任务 / 团队… / 计划模式 / 不开子会话 / 审批(团队算模式,和任务同组)',
     !!mm && mm.pill === '任务' && mm.trigger !== null && !mm.top.some((x) => /Xyra|Orbit One|群聊/.test(x)) && mm.sections.length === 0
-      && mm.top.slice(0, 4).join('|') === '任务|计划模式|不开子会话|团队模式…' && /^审批/.test(mm.top[4] || ''), JSON.stringify(mm))
+      && mm.top.slice(0, 4).join('|') === '任务|团队…|计划模式|不开子会话' && /^审批/.test(mm.top[4] || ''), JSON.stringify(mm))
   await win.locator('[data-normal-work]').hover()
   await win.waitForSelector('.cm-sub[data-pane="agents"]', { state: 'visible', timeout: 3_000 }).catch(() => {})
   mm = await modeMenu()
