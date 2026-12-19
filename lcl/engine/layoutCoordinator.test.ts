@@ -43,6 +43,10 @@ describe('LCL real Dockview coordination', () => {
     expect(join(4).get(mainB)).toBe(0.5) // 补间途中:右栏 4px 宽 = 内缩 8 的一半
     expect(join(0).size).toBe(0)
     expect(join(300, false).size).toBe(0) // 右栏收着 = 原样
+    // 右栏只剩「侧栏是空的」占位:不接(12-19 实机:空右栏的纸盖到顶栏)
+    const placeholder = { panels: [{ params: { __loc: 'right', __type: 'sidebar-empty' } }] } as never
+    const withEmpty = slots(300).map(s => s.overlay === right ? { ...s, group: placeholder } : s)
+    expect((c as unknown as { paperJoin(s: unknown): Map<HTMLElement, number> }).paperJoin(withEmpty).size).toBe(0)
   })
   it('sizes the actual native groups and scroll canvas without shrinking Views below their minima', () => {
     const { a, b, l, resize } = host()

@@ -1146,7 +1146,7 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 }
 /* 右栏并进主区的纸(12-19 用户定方案 B,DESIGN §6「左栏 = 底板导航,主区 + 右栏 = 一张纸」):
  * 右栏开着时主区纸 + 右栏内容区是一个圆角矩形 —— 主区纸右侧不内缩、无右圆角;右栏内容区铺 --bg,右 / 底内缩与圆角同主区,
- * 两者之间一条 1px --border 细线(画在右栏纸的 border-left 上:在内容之外,视图自己铺底色也盖不住)。图标标签条留在底板上。
+ * 两者之间不画线(12-19 第二轮用户选 A:一整张纸;要分界时悬停出现的拖动条就是那条线,见 sashAffordance)。图标标签条留在底板上。
  * --lcl-join(0..1)由 layoutCoordinator.paperJoin 按右栏此刻宽度每帧写在紧挨右栏的主区 overlay 和它的 react-part 上
  * (不继承:每帧改它不会重算整棵视图树);右栏收着 = 0 = 原样。开合不做淡入淡出,内缩和圆角跟着右栏宽度一起走。 */
 @property --lcl-join { syntax: '<number>'; inherits: false; initial-value: 0; }
@@ -1162,8 +1162,11 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 }
 .dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right'] > .dv-react-part {
   box-sizing: border-box; overflow: hidden; background: var(--bg);
-  border-left: 1px solid var(--border);
   border-radius: 0 var(--radius-lg, 16px) var(--radius-lg, 16px) 0;
+}
+/* 空右栏(只剩 sidebar-empty 占位,标签条已隐藏)不铺纸:否则纸从窗口顶铺下来盖住顶栏;主区也不接(layoutCoordinator.isPlaceholderSide)。 */
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right']:has(.wb-sidebar-empty) > .dv-react-part {
+  background: transparent;
 }
 /* Upstream's GPU hint/containment would rebase fixed menus inside a View. Geometry already
  * moves via native layout; these contents need the same fixed-position semantics as before. */
