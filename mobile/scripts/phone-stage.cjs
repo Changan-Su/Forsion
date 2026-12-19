@@ -49,7 +49,7 @@ const LAYOUT = {
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
-  for (const root of [path.join(os.homedir(), 'Library/Caches/ms-playwright'), path.join(os.homedir(), '.cache/ms-playwright')]) {
+  for (const root of [path.join(os.homedir(), 'Library/Caches/ms-playwright'), path.join(os.homedir(), '.cache/ms-playwright'), path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData/Local'), 'ms-playwright')]) {
     if (!fs.existsSync(root)) continue
     for (const d of fs.readdirSync(root).filter((x) => x.startsWith('chromium-')).sort().reverse())
       for (const rel of [
@@ -57,6 +57,8 @@ function findChromium() {
         'chrome-mac/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
         'chrome-linux/chrome',
         'chrome-linux64/chrome',
+        'chrome-win64/chrome.exe',
+        'chrome-win/chrome.exe',
       ]) { const e = path.join(root, d, rel); if (fs.existsSync(e)) return e }
   }
   for (const exe of ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium-browser']) {
@@ -2597,16 +2599,22 @@ const underCallBar = (page) => page.evaluate(() => {
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
   const up = await ping()
-  const vite = up ? null : spawn('npx', ['vite'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), BACKEND_URL: 'http://127.0.0.1:9' }, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+  // Run the installed Vite CLI with this node (Windows cannot spawn the npx shim without a shell; same as lib/preview.cjs)
+  const viteManifest = require.resolve('vite/package.json', { paths: [ROOT] })
+  const viteBin = path.resolve(path.dirname(viteManifest), JSON.parse(fs.readFileSync(viteManifest, 'utf8')).bin.vite)
+  const vite = up ? null : spawn(process.execPath, [viteBin], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), BACKEND_URL: 'http://127.0.0.1:9' }, stdio: ['ignore', 'ignore', 'pipe'], detached: true, windowsHide: true })
   let viteErr = ''
   vite?.stderr.on('data', (d) => { viteErr += String(d) })
-  const stop = () => { if (vite && !process.env.KEEP) { try { process.kill(-vite.pid, 'SIGTERM') } catch { /* gone */ } } }
+  const stop = () => { if (vite && !process.env.KEEP) { try { process.kill(-vite.pid, 'SIGTERM') } catch { try { vite.kill() } catch { /* gone */ } } } }
   let browser = null
   const fails = []
   const unknown = new Set()
   try {
-    for (let i = 0; i < 120 && !(await ping()); i++) await new Promise((r) => setTimeout(r, 500))
-    if (!(await ping())) throw new Error(`vite dev did not come up\n${viteErr.slice(-600)}`)
+    // keep the answer that ended the wait: a cold start (dependency optimizer running) can hold the very next request
+    // past ping's 1.5 s, and asking again here then reads as "did not come up"
+    let viteUp = false
+    for (let i = 0; i < 120 && !(viteUp = await ping()); i++) await new Promise((r) => setTimeout(r, 500))
+    if (!viteUp) throw new Error(`vite dev did not come up\n${viteErr.slice(-600)}`)
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
     const ctx = await browser.newContext({ viewport: SCREEN, deviceScaleFactor: 2, hasTouch: true, isMobile: true, locale: 'zh-CN', colorScheme: DARK ? 'dark' : 'light' })
     await ctx.addInitScript((dark) => {

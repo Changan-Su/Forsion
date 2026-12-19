@@ -35,6 +35,11 @@
  * finished run always leaves "finished" (six rounds). The app gets POST_NOTIFICATIONS before it starts, and a shade
  * left open is closed.
  *
+ * Windows takeover (2026-12-19, `ONLY=w1451,w1507,w1447`): the mode menu items the B2 check does not shoot (custom tier →
+ * "edit rules", full access on the first level light + dark, plan mode, a sandbox session without approval, the web fallback),
+ * the private chat's topic rename / move on the native sheet (dm-topics stubbed), and the layers block: the
+ * capabilities a send carries, and the gallery document rendered in the chat page (light + dark, measured).
+ *
  * Build + install (README「Android 原生外壳」): rm -rf dist && npm run build && npx cap sync android &&
  *   ./android/gradlew -p android :app:assembleDebug && adb install -r android/app/build/outputs/apk/debug/app-debug.apk
  * Run: OUT=/absolute/dir npm run emu:nativeshell   (Node 22+, one device; ANDROID_SERIAL picks one)
@@ -100,6 +105,19 @@ const dmTopic = { ...session('e2e-dm-t1', 'Tidy last week receipts', 40000), par
 const dmMessages = [
   { id: 'e2e-d1', role: 'user', content: 'Sort last week\'s receipts into a sheet', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 45000, model_id: null, is_error: false },
   { id: 'e2e-d2', role: 'model', content: 'On it. I will tell you when it is done.', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 44000, model_id: null, is_error: false },
+]
+// Windows #1507: the private chat split into three topics (dm-topics answered by the stub; rename / move rewrite the tags)
+const dmT = { on: false, tags: [] }
+const dmTopicMsgs = (() => { const at = T0 - 20 * 60000, mk = (i, role, content) => ({ id: 'e2e-t' + i, role, content, reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: at + i * 60000, model_id: null, is_error: false })
+  return [mk(1, 'user', 'Sort the receipts'), mk(2, 'model', 'Receipts sorted.'), mk(3, 'user', 'Plan the Kyoto trip'), mk(4, 'model', 'Three days is enough.'), mk(5, 'user', 'Gift ideas for Mia?'), mk(6, 'model', 'A tea set.')] })()
+const dmTagsReset = () => { dmT.tags = [['e2e-t1', 'Receipts'], ['e2e-t2', 'Receipts'], ['e2e-t3', 'Trip plan'], ['e2e-t4', 'Trip plan'], ['e2e-t5', 'Gift ideas'], ['e2e-t6', 'Gift ideas']].map(([messageId, topic], i) => ({ messageId, topic, manual: false, at: T0 - 600000 + i })) }
+// Windows #1447: the gallery's layers document as an intelligent_ui call in Session Two (only while the render check runs)
+let layersChat = false
+const layersDoc = JSON.parse(fs.readFileSync(path.join(__dirname, '../../desktop/scripts/fixtures/intelligent-ui-gallery.json'), 'utf8')).layers
+const layersMessages = [
+  { id: 'e2e-l1', role: 'user', content: 'Draw the four ways', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 30000, model_id: null, is_error: false },
+  { id: 'e2e-l2', role: 'model', content: '', reasoning: null, tool_calls: [{ id: 'g-layers', type: 'function', function: { name: 'intelligent_ui', arguments: JSON.stringify({ document: JSON.stringify(layersDoc) }) }, ui_content_offset: 0 }],
+    tool_results: [{ tool_call_id: 'g-layers', name: 'intelligent_ui', content: 'rendered', isError: false }], attachments: null, timestamp: T0 - 29000, model_id: null, is_error: false },
 ]
 const messages = [
   { id: 'e2e-m1', role: 'user', content: 'Hello fixture', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 50000, model_id: null, is_error: false },
@@ -431,7 +449,10 @@ function installStub(cdp) {
       if (m === 'PATCH' || m === 'PUT') configs[id] = { ...(m === 'PUT' ? {} : configs[id]), ...JSON.parse(body || '{}') }
       return json({ agent_config: configs[id] || {} })
     }
-    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/e2e-dm/') ? dmMessages : p.includes('/e2e-s1/') ? messages : quietChat && p.includes('/e2e-s2/') ? quietMessages : [] })
+    if (dmT.on && /\/agent\/sessions\/e2e-dm\/dm-topics$/.test(p) && m === 'GET') return json({ topics: dmT.tags })
+    if (dmT.on && /\/agent\/sessions\/e2e-dm\/dm-topics\/rename$/.test(p) && m === 'POST') { const b = JSON.parse(body || '{}'); let n = 0; for (const t of dmT.tags) if (t.topic === b.from) { t.topic = b.to; t.manual = true; n++ } return json({ ok: true, changed: n }) }
+    if (dmT.on && /\/agent\/sessions\/e2e-dm\/dm-topics\/move$/.test(p) && m === 'POST') { const b = JSON.parse(body || '{}'); let n = 0; for (const t of dmT.tags) if (b.messageIds.includes(t.messageId)) { t.topic = b.to; t.manual = true; n++ } return json({ ok: true, changed: n }) }
+    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: layersChat && p.includes('/e2e-s2/') ? layersMessages : p.includes('/e2e-dm/') ? (dmT.on ? dmTopicMsgs : dmMessages) : p.includes('/e2e-s1/') ? messages : quietChat && p.includes('/e2e-s2/') ? quietMessages : [] })
     const one = p.match(/\/agent\/sessions\/([^/]+)$/)
     if (one && m === 'PATCH') {
       const s = sessions.find((x) => x.id === decodeURIComponent(one[1]))
@@ -3621,6 +3642,372 @@ const tabCountText = (list) => {
     await waitSheet(false)
     assert.ok(await h.waitPage(cdp, `!(${dangerKey})`, 5000), 'tier did not switch back')
   })
+
+  // ── Windows takeover 12-19 (#1451 / #1507): items the B2 check above does not shoot, and the DM topic edits ──
+  const hubRoot = async () => { await tapEl("document.querySelector('.model-pill-btn')"); return waitSheet(true) }
+  const closeAll = async () => { for (let i = 0; i < 5 && sheetOpen(ui()); i++) { h.key(4); await h.pause(500) } await waitSheet(false) }
+  const cfgWrite = async (since, sid) => waitLog(since, (l) => new RegExp(`^(PATCH|PUT) \\S+/agent/sessions/${sid}/config `).test(l))
+  const setTheme = async (mode) => { for (const x of sessions) if (configs[x.id]) x.agent_config = { ...configs[x.id] } /* a real list carries the config the PATCH wrote */; await cdp.eval(`localStorage.setItem('forsion_theme_pref', '${mode}'); localStorage.setItem('forsion_theme', '${mode}'); true`); await reload() }
+
+  await check('w1451 approval: custom adds "edit rules"; the picked tier shows on the first level; "Task" leaves the tier alone; full-auto paints the first-level row (light + dark)', async () => {
+    await openChat('E2E Session One')
+    let list = await hubRoot()
+    assert.match(rowLabel(list, 'nativeSheet.item.approval'), /替我批准/, `first level approval: ${rowLabel(list, 'nativeSheet.item.approval')}`)
+    shot('w51-1-root-default')
+    await tapId('nativeSheet.item.approval', list)
+    list = (await h.waitNodes((l) => (sheetItem('approval:custom')(l) ? l : null), { timeout: 5000 })).nodes
+    await h.pause(400); list = ui()
+    assert.ok(!ids(list).includes('approval-rules'), `"edit rules" before custom: ${ids(list)}`)
+    let sent = stubLog.length
+    await tapId('nativeSheet.item.approval:custom', list)
+    await waitSheet(false)
+    assert.ok(await cfgWrite(sent, 'e2e-s1'), 'no config write for custom')
+    assert.equal(configs['e2e-s1'].approvalMode, 'custom')
+    list = await hubRoot()
+    const customLabel = rowLabel(list, 'nativeSheet.item.approval')
+    assert.match(customLabel, /自定义/, `first level after custom: ${customLabel}`)
+    shot('w51-3-root-custom')
+    await tapId('nativeSheet.item.approval', list)
+    list = (await h.waitNodes((l) => (sheetItem('approval-rules')(l) ? l : null), { timeout: 5000 })).nodes
+    assert.ok(h.byId(list, 'nativeSheet.item.approval-rules'), `no "edit rules" after custom: ${ids(list)}`)
+    await h.pause(400); list = ui()
+    assert.match(rowLabel(list, 'nativeSheet.item.approval-rules'), /编辑规则/, rowLabel(list, 'nativeSheet.item.approval-rules'))
+    assert.equal(h.byId(list, 'nativeSheet.item.approval:custom').checked, 'true', 'custom not checked')
+    shot('w51-3-approval-custom-rules')
+    await closeAll()
+    // "Task" on the mode page does not touch the tier
+    list = (await hubPage('mode', sheetItem('normal-work'))).page
+    sent = stubLog.length
+    await tapId('nativeSheet.item.normal-work', list)
+    await h.pause(1500)
+    if (sheetOpen(ui())) await closeAll()
+    const writes = stubLog.slice(sent).filter((l) => /\/agent\/sessions\/e2e-s1\/config /.test(l))
+    assert.ok(!writes.some((l) => /approvalMode/.test(l)), `"Task" wrote the tier: ${writes.join(' | ')}`)
+    assert.equal(configs['e2e-s1'].approvalMode, 'custom', 'tier changed after "Task"')
+    console.log(`  "Task" config writes: ${writes.length ? writes.join(' | ') : 'none'}`)
+    // full-auto: first-level row
+    list = (await hubPage('approval', sheetItem('approval:full-auto'))).page
+    await tapId('nativeSheet.item.approval:full-auto', list)
+    await waitSheet(false)
+    assert.ok(await h.waitPage(cdp, dangerKey, 5000), 'model key not red for full-auto')
+    shot('w51-4-card-full-auto-light')
+    list = await hubRoot()
+    assert.match(rowLabel(list, 'nativeSheet.item.approval'), /完全放行/, `first level after full-auto: ${rowLabel(list, 'nativeSheet.item.approval')}`)
+    shot('w51-4-root-full-auto-light')
+    await closeAll()
+    await setTheme('dark')
+    try {
+      await openChat('E2E Session One')
+      assert.ok(await h.waitPage(cdp, dangerKey, 5000), 'model key not red for full-auto (dark)')
+      shot('w51-4-card-full-auto-dark')
+      list = await hubRoot()
+      assert.match(rowLabel(list, 'nativeSheet.item.approval'), /完全放行/)
+      shot('w51-4-root-full-auto-dark')
+      await closeAll()
+    } finally { await setTheme('light') }
+    await openChat('E2E Session One')
+    list = (await hubPage('approval', sheetItem('approval:auto-edit'))).page
+    await tapId('nativeSheet.item.approval:auto-edit', list)
+    await waitSheet(false)
+    assert.ok(await h.waitPage(cdp, `!(${dangerKey})`, 5000), 'tier did not switch back')
+    for (const x of sessions) if (configs[x.id]) x.agent_config = { ...configs[x.id] }
+  })
+
+  await check('w1451 plan mode: the input card while planning, and the first level reads "Task · Plan"', async () => {
+    await openChat('E2E Session One')
+    let list = (await hubPage('mode', sheetItem('plan-mode'))).page
+    let sent = stubLog.length
+    await tapId('nativeSheet.item.plan-mode', list)
+    await h.pause(800)
+    if (sheetOpen(ui())) await closeAll()
+    assert.ok(await h.waitPage(cdp, "document.querySelector('.model-pill-wrap').classList.contains('is-plan') || !!document.querySelector('.model-pill-btn .t2c-plan-dot, .t2c-plan-dot')", 5000), `no plan marking on the card (writes: ${stubLog.slice(sent).join(' | ')})`)
+    shot('w51-5-card-plan')
+    list = await hubRoot()
+    const modeLabel = rowLabel(list, 'nativeSheet.item.mode')
+    console.log(`  first-level mode row while planning: ${modeLabel}`)
+    assert.match(modeLabel, /任务\s*·\s*计划/, `mode row: ${modeLabel}`)
+    shot('w51-5-root-plan')
+    await closeAll()
+    list = (await hubPage('mode', sheetItem('plan-mode'))).page
+    await tapId('nativeSheet.item.plan-mode', list)
+    await h.pause(800)
+    if (sheetOpen(ui())) await closeAll()
+    assert.ok(await h.waitPage(cdp, "!document.querySelector('.t2c-plan-dot')", 5000), 'plan mode did not switch off')
+  })
+
+  await check('w1451 sandbox session: no approval row on the first level', async () => {
+    const s2 = sessions.find((x) => x.id === 'e2e-s2')
+    s2.agent_config = { ...s2.agent_config, execMode: 'sandbox' }; configs['e2e-s2'] = { ...configs['e2e-s2'], execMode: 'sandbox' }
+    try {
+      await reload()
+      await openChat('E2E Session Two')
+      const list = await hubRoot()
+      const got = ids(list)
+      console.log(`  sandbox first level: ${got}`)
+      assert.ok(!got.includes('approval'), `approval row on a sandbox session: ${got}`)
+      assert.ok(got.includes('field:model'), `no model row: ${got}`)
+      shot('w51-7-root-sandbox')
+      await closeAll()
+    } finally {
+      s2.agent_config = { ...s2.agent_config, execMode: 'host' }; configs['e2e-s2'] = { ...configs['e2e-s2'], execMode: 'host' }
+      await reload()
+    }
+  })
+
+  await check('w1451 fallback: the hub cannot present → the mode key is back, its web menu has the approval row', async () => {
+    await openChat('E2E Session One')
+    await cdp.eval(`(() => { const cap = window.Capacitor, real = cap.nativePromise
+      window.__e2eSheetBack = () => { cap.nativePromise = real; delete window.__e2eSheetBack }
+      cap.nativePromise = (plugin, method, options) => (plugin === 'NativeSheet' && method === 'present' ? Promise.reject(new Error('e2e: cannot present')) : real.call(cap, plugin, method, options))
+      return true })()`)
+    try {
+      await tapEl("document.querySelector('.model-pill-btn')")
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mode-pill-btn')", 6000), 'the mode key did not come back after the hub failed')
+      assert.ok(!sheetOpen(ui()), 'a native sheet opened although the host refused')
+      shot('w51-f-card-mode-key-back')
+      // whatever web menu the model key opened: close it before the mode key
+      await cdp.eval("(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), true)")
+      await h.pause(500)
+      const before = await cdp.eval("document.querySelectorAll('[role=menu], [role=dialog], .ctx-menu, .mb-sheet').length")
+      await tapEl("document.querySelector('.mode-pill-btn')")
+      await h.pause(1200)
+      const menu = await cdp.eval(`(() => { const els = [...document.querySelectorAll('.composer-menu--mode, [role=menu], .ctx-menu, .mb-sheet')].filter((e) => e.getBoundingClientRect().height > 0)
+        return els.map((e) => ({ cls: String(e.className).slice(0, 80), text: e.innerText.replace(/\\s+/g, ' ').slice(0, 300) })) })()`)
+      console.log(`  web menus after the mode key (before: ${before}): ${JSON.stringify(menu)}`)
+      assert.ok(menu.length, 'no web menu opened from the mode key')
+      assert.ok(menu.some((x) => /审批/.test(x.text)), `no approval row in the web menu: ${JSON.stringify(menu)}`)
+      assert.ok(!sheetOpen(ui()), 'native sheet opened')
+      shot('w51-f-web-mode-menu')
+    } finally {
+      await cdp.eval('(window.__e2eSheetBack?.(), true)')
+      await reload()
+    }
+  })
+
+  const topicBtns = "[...document.querySelectorAll('.t2-chat-view[data-dm] .t2-dm-time-topic')]"
+  const topicTexts = () => cdp.eval(`${topicBtns}.map((e) => e.textContent)`)
+  const topicBtn = (name) => `${topicBtns}.find((e) => e.textContent === ${JSON.stringify(name)})`
+  const topicPop = "!!document.querySelector('.t2-dm-topic-edit')"
+  const waitTopics = async (want) => {
+    const ok = await h.waitPage(cdp, `JSON.stringify(${topicBtns}.map((e) => e.textContent)) === ${JSON.stringify(JSON.stringify(want))}`, 8000)
+    assert.ok(ok, `time-row topics ${JSON.stringify(await topicTexts())}, want ${JSON.stringify(want)}`)
+  }
+  await check('w1507 DM topic: native menu (rename / move / new), rename prompt carries the name, moves rename the rows, cancel does nothing, a double tap opens one sheet', async () => {
+    dm.on = true; dmT.on = true; dmTagsReset()
+    sessions.push(dmSolo, dmTopic)
+    configs[dmSolo.id] = { ...dmSolo.agent_config }; configs[dmTopic.id] = { ...dmTopic.agent_config }
+    try {
+      await reload()
+      await tanguDrawer()
+      const agentRow = "[...document.querySelectorAll('.mb-drawer--left .t2s-srow')].find((e) => e.querySelector('.t2s-srow-title')?.textContent === 'E2E Agent')"
+      assert.ok(await h.waitPage(cdp, `!!${agentRow}`, 8000), 'no E2E Agent row in the list')
+      await tapEl(agentRow)
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.t2-chat-view[data-dm] #tocmsg-e2e-t6')", 10000), `the direct chat did not open (requests: ${stubLog.slice(-6).join(' | ')})`)
+      await waitTopics(['Receipts', 'Trip plan', 'Gift ideas'])
+      await cdp.eval(`(${topicBtn('Receipts')}.scrollIntoView({ block: 'center' }), true)`); await h.pause(500)
+      shot('w07-0-dm-time-rows')
+      // 1) menu
+      await tapEl(topicBtn('Trip plan'))
+      let list = await waitSheet(true)
+      const menuIds = ids(list)
+      console.log(`  topic menu: title "${textOf(list, 'nativeSheet.title')}", rows ${menuIds}`)
+      assert.deepEqual(menuIds, ['rename', 'move:Receipts', 'move:Gift ideas', 'new'], `menu rows ${menuIds}`)
+      assert.equal(await cdp.eval(topicPop), false, 'the web popover rendered as well')
+      shot('w07-1-topic-menu')
+      // 2) rename: the prompt carries the name; save renames the row
+      let sent = stubLog.length
+      await tapId('nativeSheet.item.rename', list)
+      list = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.prompt.field') ? l : null), { timeout: 8000 })
+      assert.ok(list.hit, `no rename prompt: ${ids(list.nodes)}`)
+      await h.pause(500)
+      assert.equal(textOf(ui(), 'nativeSheet.prompt.field'), 'Trip plan', 'the prompt does not carry the old name')
+      shot('w07-2-rename-prompt')
+      retype('Kyoto trip')
+      await h.pause(300)
+      await tapId('nativeSheet.prompt.ok')
+      await waitSheet(false)
+      const rn = await waitLog(sent, (l) => /^POST \S+\/dm-topics\/rename /.test(l))
+      assert.ok(rn && JSON.parse(rn.slice(rn.indexOf('{'))).to === 'Kyoto trip' && JSON.parse(rn.slice(rn.indexOf('{'))).from === 'Trip plan', `rename request: ${rn}`)
+      await waitTopics(['Receipts', 'Kyoto trip', 'Gift ideas'])
+      shot('w07-2-renamed')
+      // 3) cancel in the prompt: nothing sent, nothing changed; back on the menu: same
+      sent = stubLog.length
+      await tapEl(topicBtn('Kyoto trip'))
+      list = await waitSheet(true)
+      await tapId('nativeSheet.item.rename', list)
+      assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.prompt.field') ? l : null), { timeout: 8000 })).hit, 'no prompt (cancel pass)')
+      await h.pause(500)
+      retype('Should not stick')
+      await h.pause(300)
+      shot('w07-3-cancel-prompt-typed')
+      await tapId('nativeSheet.prompt.cancel')
+      await waitSheet(false)
+      await h.pause(1200)
+      assert.ok(!stubLog.slice(sent).some((l) => /^POST \S+\/dm-topics/.test(l)), `cancel sent: ${stubLog.slice(sent).filter((l) => /dm-topics/.test(l))}`)
+      await waitTopics(['Receipts', 'Kyoto trip', 'Gift ideas'])
+      await tapEl(topicBtn('Kyoto trip'))
+      await waitSheet(true)
+      h.key(4)
+      await waitSheet(false)
+      await h.pause(800)
+      assert.ok(!stubLog.slice(sent).some((l) => /^POST \S+\/dm-topics/.test(l)), 'back on the menu sent something')
+      assert.equal(await cdp.eval(topicPop), false, 'the web popover opened after cancel')
+      // 4) move to another topic
+      sent = stubLog.length
+      await tapEl(topicBtn('Gift ideas'))
+      list = await waitSheet(true)
+      await tapId('nativeSheet.item.move:Receipts', list)
+      await waitSheet(false)
+      const mv = await waitLog(sent, (l) => /^POST \S+\/dm-topics\/move /.test(l))
+      const mvb = mv && JSON.parse(mv.slice(mv.indexOf('{')))
+      assert.ok(mvb && mvb.to === 'Receipts' && JSON.stringify(mvb.messageIds) === JSON.stringify(['e2e-t5', 'e2e-t6']), `move request: ${mv}`)
+      await waitTopics(['Receipts', 'Kyoto trip', 'Receipts'])
+      shot('w07-4-moved-to-receipts')
+      // 5) move to a new topic
+      sent = stubLog.length
+      await tapEl(topicBtn('Kyoto trip'))
+      list = await waitSheet(true)
+      await tapId('nativeSheet.item.new', list)
+      list = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.prompt.field') ? l : null), { timeout: 8000 })
+      assert.ok(list.hit, 'no new-topic prompt')
+      await h.pause(500)
+      console.log(`  new-topic prompt field: "${textOf(ui(), 'nativeSheet.prompt.field')}" title "${textOf(ui(), 'nativeSheet.title')}"`)
+      shot('w07-5-new-topic-prompt')
+      retype('Travel')
+      await h.pause(300)
+      await tapId('nativeSheet.prompt.ok')
+      await waitSheet(false)
+      const nw = await waitLog(sent, (l) => /^POST \S+\/dm-topics\/move /.test(l))
+      const nwb = nw && JSON.parse(nw.slice(nw.indexOf('{')))
+      assert.ok(nwb && nwb.to === 'Travel' && JSON.stringify(nwb.messageIds) === JSON.stringify(['e2e-t3', 'e2e-t4']), `new-topic move: ${nw}`)
+      await waitTopics(['Receipts', 'Travel', 'Receipts'])
+      shot('w07-5-moved-to-new')
+      // 6) double tap: one sheet, and the flow still finishes
+      for (let round = 1; round <= 3; round++) {
+        sent = stubLog.length
+        const p = await elPoint(topicBtn('Travel'))
+        h.adb('shell', `input tap ${p.x} ${p.y}; input tap ${p.x} ${p.y}`)
+        list = await waitSheet(true)
+        await h.pause(800)
+        list = ui()
+        const sheets = list.filter((n) => n['resource-id'] === 'nativeSheet.sheet').length
+        assert.equal(sheets, 1, `round ${round}: ${sheets} sheets`)
+        assert.deepEqual(ids(list), ['rename', 'move:Receipts', 'new'], `round ${round}: menu rows ${ids(list)}`)
+        if (round === 1) shot('w07-6-double-tap-menu')
+        await tapId('nativeSheet.item.rename', list)
+        assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.prompt.field') ? l : null), { timeout: 8000 })).hit, `round ${round}: no prompt after the double tap`)
+        await h.pause(500)
+        assert.equal(textOf(ui(), 'nativeSheet.prompt.field'), 'Travel')
+        await tapId('nativeSheet.prompt.cancel')
+        await waitSheet(false)
+        await h.pause(800)
+        assert.equal(await cdp.eval(topicPop), false, `round ${round}: the web popover opened behind`)
+        assert.ok(!stubLog.slice(sent).some((l) => /^POST \S+\/dm-topics/.test(l)), `round ${round}: something sent`)
+      }
+      // and after the double taps a rename still goes through
+      sent = stubLog.length
+      await tapEl(topicBtn('Travel'))
+      list = await waitSheet(true)
+      await tapId('nativeSheet.item.rename', list)
+      assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.prompt.field') ? l : null), { timeout: 8000 })).hit)
+      await h.pause(500)
+      retype('Kyoto')
+      await tapId('nativeSheet.prompt.ok')
+      await waitSheet(false)
+      assert.ok(await waitLog(sent, (l) => /^POST \S+\/dm-topics\/rename /.test(l)), 'rename after the double taps not sent')
+      await waitTopics(['Receipts', 'Kyoto', 'Receipts'])
+      shot('w07-7-final')
+    } finally {
+      dm.on = false; dmT.on = false
+      for (const id of [dmSolo.id, dmTopic.id]) { const i = sessions.findIndex((x) => x.id === id); if (i >= 0) sessions.splice(i, 1); delete configs[id] }
+      await reload()
+    }
+  })
+
+
+  // ── Windows #1447: layers block handshake and render in the app's own WebView ──
+  await check('w1447 handshake: a send carries client_capabilities ending in intelligent-ui-layers.v1, at most 24', async () => {
+    await openChat('E2E Session One')
+    const sent = stubLog.length
+    await tapEl("document.querySelector('.t2c-ta')")
+    await h.pause(800)
+    h.adb('shell', 'input', 'text', 'layers%shandshake')
+    await h.pause(600)
+    await tapEl("document.querySelector('.t2c-send')")
+    const run = await waitLog(sent, (l) => /^POST \S+\/agent\/runs /.test(l), 10000)
+    if (imeShown()) { h.key(4); await h.pause(600) }
+    assert.ok(run, `no POST …/agent/runs (requests: ${stubLog.slice(sent).map((l) => l.slice(0, 80)).join(' | ')})`)
+    const body = JSON.parse(run.slice(run.indexOf('{')))
+    const caps = body.client_capabilities
+    fs.writeFileSync(path.join(OUT, 'w1447-client-capabilities.json'), JSON.stringify({ caps, keys: Object.keys(body) }, null, 2))
+    console.log(`  client_capabilities (${caps && caps.length}): ${JSON.stringify(caps)}`)
+    assert.ok(Array.isArray(caps), 'no client_capabilities array')
+    assert.equal(caps[caps.length - 1], 'intelligent-ui-layers.v1', 'last capability')
+    assert.ok(caps.length <= 24, `${caps.length} capabilities`)
+    assert.equal(caps.filter((c) => c === 'intelligent-ui-layers.v1').length, 1, 'layers capability listed twice')
+  })
+
+  const layersProbe = `(() => {
+    const root = document.querySelector('.mb-main .iui-layers'); if (!root) return null
+    const cs = (e) => getComputedStyle(e), R = (e) => e.getBoundingClientRect()
+    const cols = [...root.querySelectorAll('.iui-ly-col')]
+    const grid = root.querySelector('.iui-ly-cols')
+    const signal = cs(document.documentElement).getPropertyValue('--signal').trim()
+    const probe = document.createElement('span'); probe.style.color = 'var(--signal)'; document.body.appendChild(probe); const signalRgb = cs(probe).color; probe.remove()
+    const borders = [...root.querySelectorAll('.iui-ly-col, .iui-ly-box, .iui-ly-item, .iui-layers, .iui-ly-cols')].map((e) => ['Top', 'Right', 'Bottom', 'Left'].map((s) => parseFloat(cs(e)['border' + s + 'Width']) || 0).reduce((a, b) => a + b, 0) + (cs(e).outlineStyle !== 'none' ? parseFloat(cs(e).outlineWidth) || 0 : 0) + (cs(e).boxShadow !== 'none' ? 1 : 0))
+    const notes = cols.map((c) => { const n = c.querySelector(':scope > .iui-ly-notes'); if (!n) return null; const cr = R(c), nr = R(n); return { gapToBottom: Math.round((cr.bottom - nr.bottom) * 10) / 10, padBottom: parseFloat(cs(c).paddingBottom), last: c.lastElementChild === n } })
+    const badges = [...root.querySelectorAll('.iui-ly-badge')].map((b) => ({ text: b.textContent, color: cs(b).color }))
+    const links = []
+    for (const l of root.querySelectorAll('.iui-ly-link')) {
+      const prev = l.previousElementSibling, next = l.nextElementSibling
+      const centers = (el) => el ? [...(el.matches('.iui-ly-row') ? el.querySelectorAll(':scope > .iui-ly-box') : [el.matches('.iui-ly-box') ? el : el.querySelector('.iui-ly-box') || el])].map((b) => { const r = R(b); return r.left + r.width / 2 }) : []
+      const pc = centers(prev), nc = centers(next)
+      for (const i of l.querySelectorAll(':scope > i')) { const r = R(i), x = r.left + r.width / 2
+        const dp = Math.min(...pc.map((c) => Math.abs(c - x))), dn = Math.min(...nc.map((c) => Math.abs(c - x)))
+        links.push({ x: Math.round(x * 10) / 10, toPrev: Math.round(dp * 10) / 10, toNext: Math.round(dn * 10) / 10 }) }
+    }
+    const overflow = [...root.querySelectorAll('.iui-ly-label, .iui-ly-detail, .iui-ly-item, .iui-ly-head, .iui-ly-notes li, .iui-ly-title')].filter((e) => {
+      const r = R(e), col = e.closest('.iui-ly-col') || root, cr = R(col)
+      return e.scrollWidth > e.clientWidth + 1 || r.right > cr.right + 0.5 || r.left < cr.left - 0.5 }).map((e) => e.className + ':' + e.textContent.slice(0, 30))
+    const rootR = R(root), card = root.closest('.intelligent-ui')
+    return { mode: document.documentElement.dataset.mode, tracks: cs(grid).gridTemplateColumns, cols: cols.length, colLefts: cols.map((c) => Math.round(R(c).left)), cardWidth: card ? Math.round(R(card).width) : null,
+      rootScroll: root.scrollWidth - root.clientWidth, borders: borders.filter((b) => b > 0).length, notes, badges, signal, signalRgb, links, overflow, rootW: Math.round(rootR.width) }
+  })()`
+  await check('w1447 render: the gallery layers document in the real app chat (single column, notes at the column foot, no strokes, badge --signal, links on box centres, nothing overflows) light + dark', async () => {
+    layersChat = true
+    try {
+      for (const mode of ['light', 'dark']) {
+        await cdp.eval(`localStorage.setItem('forsion_theme_pref', '${mode}'); localStorage.setItem('forsion_theme', '${mode}'); true`)
+        await reload()
+        await openChat('E2E Session Two')
+        assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-main .iui-layers .iui-ly-col')", 12000), `no layers block rendered (iui: ${await cdp.eval("document.querySelector('.mb-main .t2-asst-col')?.innerText.slice(0, 200) || 'no reply'")})`)
+        await h.pause(1200)
+        const m = await cdp.eval(layersProbe)
+        fs.writeFileSync(path.join(OUT, `w1447-probe-${mode}.json`), JSON.stringify(m, null, 2))
+        console.log(`  ${mode}: ${JSON.stringify(m)}`)
+        // shots: scroll the block through the viewport
+        const n = await cdp.eval("document.querySelectorAll('.mb-main .iui-layers .iui-ly-col').length")
+        await cdp.eval("(document.querySelector('.mb-main .iui-layers').scrollIntoView({ block: 'start' }), true)"); await h.pause(700)
+        shot(`w1447-${mode}-0`)
+        for (let i = 1; i < n; i++) { await cdp.eval(`(document.querySelectorAll('.mb-main .iui-layers .iui-ly-col')[${i}].scrollIntoView({ block: 'start' }), true)`); await h.pause(600); shot(`w1447-${mode}-${i}`) }
+        assert.equal(m.mode, mode)
+        assert.ok(m.tracks.trim().split(/\s+/).length === 1, `not a single column: ${m.tracks}`)
+        assert.ok(new Set(m.colLefts).size === 1, `columns side by side: ${m.colLefts}`)
+        assert.equal(m.borders, 0, 'strokes on the block')
+        assert.equal(m.rootScroll, 0, 'the block scrolls sideways')
+        for (const [i, x] of m.notes.entries()) if (x) assert.ok(x.last && Math.abs(x.gapToBottom - x.padBottom) <= 1.5, `notes of column ${i} not at its foot: ${JSON.stringify(x)}`)
+        assert.ok(m.badges.length, 'no badge in the gallery document')
+        for (const b of m.badges) assert.equal(b.color, m.signalRgb, `badge "${b.text}" is ${b.color}, --signal is ${m.signalRgb}`)
+        for (const l of m.links) assert.ok(Math.min(l.toPrev, l.toNext) <= 1, `link off a box centre: ${JSON.stringify(l)}`)
+        assert.deepEqual(m.overflow, [], 'text overflows')
+      }
+    } finally {
+      layersChat = false
+      await cdp.eval("localStorage.setItem('forsion_theme_pref', 'light'); localStorage.setItem('forsion_theme', 'light'); true")
+      await reload()
+    }
+  })
+
 
   // A user message has no inline buttons under the native host (2026-10-05): a long-press on the bubble opens the same
   // three actions natively. Rewind is therefore two sheets in a row — the message menu, then the rewind choices.
