@@ -72,8 +72,16 @@ describe('template-draft(商店条目只读草稿)', () => {
     expect(await rulesExist()).toBe(false);
   });
 
-  it('参数没填完 / 模板无效 / requiresPlugins 超额 / 来源不对 → 400', () => {
-    expect(draftMarketTemplate(briefing(), {}, SOURCE, 'en', env)).toMatchObject({ ok: false, status: 400, error: 'bad-params' });
+  it('没填的参数不挡草稿:草稿里留占位符、缺的键随结果回去,origin.params 只记填了的;填了不合规的仍 400', () => {
+    const r = draftMarketTemplate(briefing(), {}, SOURCE, 'en', env);
+    expect(r).toMatchObject({ ok: true, missing: ['agent'] });
+    if (!r.ok) return;
+    expect((r.draft.actions as Array<Record<string, unknown>>)[0]).toMatchObject({ agentSlug: '{{param.agent}}' });
+    expect(r.draft.origin).toMatchObject({ params: { at: '08:30' } });
+    expect(draftMarketTemplate(briefing(), { agent: 'helper', at: 'x'.repeat(2000) }, SOURCE, 'en', env)).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it('模板无效 / requiresPlugins 超额 / 来源不对 → 400', () => {
     expect(draftMarketTemplate(briefing({ formatVersion: 2 }), { agent: 'helper' }, SOURCE, 'en', env)).toMatchObject({ ok: false, status: 400, error: 'invalid-template' });
     const five = Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, name: { zh: 'x', en: 'x' } }));
     expect(draftMarketTemplate(briefing({ requiresPlugins: five }), { agent: 'helper' }, SOURCE, 'en', env)).toMatchObject({ ok: false, error: 'invalid-template' });

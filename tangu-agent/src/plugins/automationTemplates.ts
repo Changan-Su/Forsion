@@ -741,25 +741,31 @@ function parseMarketOrigin(o: Record<string, unknown>, id: string | undefined): 
  * 不查重(同一条目一条规则由保存时 upsertTrigger 的 sameOrigin 在锁里判),什么都不写。
  */
 export function draftMarketTemplate(raw: unknown, rawParams: unknown, source: unknown, locale: TemplateLocale, env: TemplateEnv):
-  { ok: true; draft: Record<string, unknown>; needsReview: boolean } | { ok: false; status: number; error: string; detail?: string } {
+  { ok: true; draft: Record<string, unknown>; needsReview: boolean; missing: string[] } | { ok: false; status: number; error: string; detail?: string } {
   const s = source && typeof source === 'object' ? source as Record<string, unknown> : {};
   if (s.kind !== 'market' || typeof s.itemId !== 'string' || !ITEM_ID_RE.test(s.itemId) || typeof s.version !== 'string' || !VERSION_RE.test(s.version)) {
     return { ok: false, status: 400, error: 'bad-request', detail: 'source needs kind market, itemId and version' };
   }
   const m = marketTemplate(raw);
   if (!m.ok) return { ok: false, status: 400, error: 'invalid-template', detail: m.error };
-  const p = resolveParams(m.tpl, rawParams);
+  // 添加时还没填的参数(没给、也没缺省)不挡草稿:校验时用试填值,草稿里留 {{param.x}} 占位符,由构建器挡保存;缺的键随结果回去。
+  const given = rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams) ? rawParams as Record<string, unknown> : {};
+  const unset = (k: string): boolean => !Object.hasOwn(given, k) || given[k] === undefined || given[k] === null || given[k] === '';
+  const missing = (m.tpl.params ?? []).filter((x) => x.default === undefined && unset(x.key));
+  const p = resolveParams(m.tpl, { ...given, ...Object.fromEntries(missing.map((x) => [x.key, CHECK_VALUES[x.type]])) });
   if (!p.ok) return { ok: false, status: 400, error: 'bad-params', detail: p.error };
   const owners = m.requires.map((r) => r.id);
   const b = buildTemplateRule(MARKET_KEY, m.tpl, p.values, locale, { ...env, toolOk: (_p, tool) => owners.some((id) => env.toolOk(id, tool)) });
   if (!b.ok) return { ok: false, status: 400, error: 'invalid-rule', detail: b.error.replace('of this plugin', 'of the plugins this automation needs') };
+  const filled = Object.fromEntries(Object.entries(p.values).filter(([k]) => !missing.some((x) => x.key === k))) as ParamValues;
+  const input = missing.length ? templateInput(m.tpl, filled, locale) : b.input;
   const types = Object.fromEntries((m.tpl.params ?? []).map((x) => [x.key, x.type]));
   const origin: MarketOrigin = {
     kind: 'market', itemId: s.itemId, version: s.version, rev: m.tpl.rev!,
-    ...(Object.keys(p.values).length ? { params: p.values } : {}),
+    ...(Object.keys(filled).length ? { params: filled } : {}),
     ...(Object.keys(types).length ? { paramTypes: types } : {}),
   };
-  return { ok: true, draft: { ...b.input, ...(env.vaultPath ? { vault: env.vaultPath } : {}), enabled: true, origin }, needsReview: validatedNeedsReview(b.value) };
+  return { ok: true, draft: { ...input, ...(env.vaultPath ? { vault: env.vaultPath } : {}), enabled: true, origin }, needsReview: validatedNeedsReview(b.value), missing: missing.map((x) => x.key) };
 }
 
 /** 导出时被换成参数位的一个本机值(界面列给作者看;不进模板)。 */
