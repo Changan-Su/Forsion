@@ -12,7 +12,8 @@ vi.mock('../amadeus/store/pageStore', () => ({
 }))
 vi.mock('../amadeus/api', () => ({ amadeus: { readTextFile: io.readTextFile, writeTextFile: io.writeTextFile } }))
 vi.mock('./backendService', () => ({ readHomeDashboard: io.readHome, saveHomeDashboard: io.saveHome }))
-vi.mock('./engine/targets', () => ({ homeTarget: () => ({ key: 'home' }) }))
+const engine = vi.hoisted(() => ({ base: 'http://engine-a', via: 'local' }))
+vi.mock('./engine/targets', () => ({ homeTarget: () => ({ key: 'home', get base() { return engine.base }, get via() { return engine.via } }) }))
 vi.mock('../views/homeDestination', () => ({ homeChangedEvent: 'forsion-home-changed' }))
 
 ;(globalThis as { window?: unknown }).window ??= new EventTarget()
@@ -33,6 +34,7 @@ const withWidget = async (t: string): Promise<string> => {
 const conflict = (): Error => Object.assign(new Error('HTTP 409'), { status: 409 })
 
 beforeEach(() => {
+  engine.base = 'http://engine-a'
   app.state = { authInfo: { accountId: 'acc' }, authAsked: true, cfgLoaded: true, desktopMode: 'managed', cfg: { backendUrl: 'http://engine-a' } }
   page.state = { vaultRoot: '/vaults/a', refreshStructure: async () => {} }
   for (const f of Object.values(io)) f.mockReset()
@@ -42,7 +44,7 @@ beforeEach(() => {
 
 describe('对象库主页', () => {
   it('读的途中换了引擎:不写', async () => {
-    io.readHome.mockImplementation(async () => { app.state = { ...app.state, cfg: { backendUrl: 'http://engine-b' } }; return { text: text(), version: 'v1' } })
+    io.readHome.mockImplementation(async () => { engine.base = 'http://engine-b'; return { text: text(), version: 'v1' } })
     await expect(setOnHomeFile(HOME, W, true, 'acc')).rejects.toThrow('home changed')
     expect(io.saveHome).not.toHaveBeenCalled()
   })

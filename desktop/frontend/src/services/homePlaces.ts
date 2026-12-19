@@ -78,7 +78,8 @@ export function useHomeFileWidgets(place: HomePlace): HomeIds {
 }
 /** 写之前钉死的落点:身份已定、账号、库、引擎。读回来后、每次写和重试前都核,变了就放弃(不写)。 */
 function pinHome(account: string, engine: boolean): () => void {
-  const engineKey = (): string => { const s = useApp.getState(); return JSON.stringify([s.cfg?.backendUrl ?? '', s.desktopMode]) }
+  // 引擎身份经目标解析层取(活目标:基址 / 接入方式每次现读);宿主没装 = 读不出,记成空串,前后不一致照样放弃
+  const engineKey = (): string => { const t = homeTarget(); try { return JSON.stringify([t.base, t.via]) } catch { return '' } }
   const vault = vaultScopeKey(usePageStore.getState())
   const eng = engineKey()
   return () => {
