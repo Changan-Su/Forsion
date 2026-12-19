@@ -515,24 +515,28 @@ async function main() {
           return !!letter
         }, 120000, 1000)
         const body = String(letter?.body || '')
-        const state = await win.evaluate(async (id) => (await window.amadeus.listPlugins()).find((p) => p.id === id)?.blocked ?? null, TU)
+        const state = await win.evaluate(async (id) => { const p = (await window.amadeus.listPlugins()).find((x) => x.id === id); return p ? p.blocked === true : null }, TU)
         check('G2 原插件换版把工具改了名 → 收件箱的汇总信点名受影响的拓展和缺的工具;拓展照常(没被停)',
-          g2 && /「Tools user」用到的工具 tools_base_ping 这一版里没有了/.test(body) && state === false, JSON.stringify({ title: letter?.title, body }))
+          g2 && /「Tools user」用到的工具 tools_base_ping 这一版里没有了/.test(body) && state === false, JSON.stringify({ title: letter?.title, body, blocked: state }))
         rec = await surfaceOf()
         check('G2b 新版快照记的是改名后的工具', (snap(rec, '1.1.0')?.tools || []).includes('tools_base_ping2'), JSON.stringify(snap(rec, '1.1.0')))
-        // G3 换上适配副本那条广播:改装着的 engine-kit-sbx 引擎代码,只发 extensions-changed + addonEngine
+        // G3 换上适配副本那条广播:改装着的 engine-kit-sbx 引擎代码,只发 extensions-changed + addonEngine。
+        // 从设置浮窗发(在别的窗口点「换上」的那条路;主进程不回发给发起的窗口,主窗自己点「换上」时 reloadAddon 直接排重扫,单测 swap.test ⑦ 钉着)
         const tag3 = newTag('G')
-        fs.writeFileSync(path.join(fx.plugins, DEV, 'tangu-plugins', `${DEV}-tools`, 'tag.js'), `export const TAG = '${tag3}'\n`)
-        await win.evaluate((id) => window.tangu.requestMainAction('extensions-changed', JSON.stringify({ type: 'amadeus-plugin', ids: [id], addonEngine: true })), DEV)
+        const tagFile = path.join(fx.plugins, DEV, 'tangu-plugins', `${DEV}-tools`, 'tag.js')
+        fs.writeFileSync(tagFile, `export const TAG = '${tag3}'\n`)
+        const flG = await openSettings(app, win)
+        await flG.evaluate((id) => window.tangu.requestMainAction('extensions-changed', JSON.stringify({ type: 'amadeus-plugin', ids: [id], addonEngine: true })), DEV)
         let d3
         const g3 = await waitFor(async () => { d3 = await devSeen(fx.home); return d3.answered && d3.tool && (d3.tag === tag3 || d3.needsRestart) }, 90000, 500)
         let note3 = null
         if (g3 && d3.tag !== tag3) {
-          const fl3 = await openSettings(app, win)
-          await openDetail(fl3, BASE)
-          note3 = await fl3.waitForSelector(`[data-addon-engine-note="${DEV}"]`, { timeout: 15000 }).then((h) => h.textContent(), () => null)
+          await openDetail(flG, BASE)
+          note3 = await flG.waitForSelector(`[data-addon-engine-note="${DEV}"]`, { timeout: 15000 }).then((h) => h.textContent(), () => null)
         }
         check('G3 换上适配副本的广播 → 引擎热扫换上新代码,或回报要重启、设置页写重启后生效', g3 && (d3.tag === tag3 || (!!note3 && /重启|restart/i.test(note3))), JSON.stringify({ ...d3, want: tag3, note3 }))
+        // 装着的那份换回 E7 的代码:E8c 要「文件和装着的一样」
+        fs.writeFileSync(tagFile, `export const TAG = '${tag2}'\n`)
       }
 
       // E8 开关关着:重启应用,同一个项目起沙箱 → 不给装,主进程直接拒,plugins/ 不动
