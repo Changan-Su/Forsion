@@ -369,6 +369,23 @@ export async function runMigration(): Promise<void> {
     )
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_dm_message_topics_session ON dm_message_topics(session_id)`);
+  // Agent 私聊的话题记忆(services/dmTopicMemory.ts):每个话题一份老消息的记忆,回放时替换线性摘要。同 dm_message_topics 只在本机、
+  // 不加 chat_messages 的列、不同步。through_ts NULL = 过期(挪段 / 并名 / 删消息);row_ids = 这份记忆实际总结了哪些消息,
+  // fingerprint = 那些消息的 id + 行版本的指纹,
+  // 回放时现算一遍对不上也当过期。first_ts = 话题第一次出现的时间,目录按它排。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS dm_topic_memory (
+      session_id VARCHAR(36) NOT NULL,
+      topic VARCHAR(80) NOT NULL,
+      summary TEXT NOT NULL,
+      through_ts BIGINT,
+      first_ts BIGINT NOT NULL,
+      fingerprint VARCHAR(64),
+      row_ids TEXT,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (session_id, topic)
+    )
+  `));
   // 不回填:自动话题只分这一刻以后的消息(services/dmTopics.ts)。只写一次,已有就不动;写不进去 = 读不到 = 不分(不当成 0)。
   await query(`INSERT INTO global_settings ("key", value) VALUES ('dm_topics_since', ?) ON CONFLICT ("key") DO NOTHING`, [String(Date.now())])
     .catch(() => {});

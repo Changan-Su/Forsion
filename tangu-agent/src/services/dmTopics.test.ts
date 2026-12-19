@@ -8,6 +8,8 @@ vi.mock('../core/db.js', async () => {
   h.db.exec(`CREATE TABLE chat_messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp BIGINT, origin TEXT)`);
   h.db.exec(`CREATE TABLE global_settings ("key" TEXT PRIMARY KEY, value TEXT)`);
   h.db.exec(`CREATE TABLE dm_message_topics (message_id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36) NOT NULL, topic VARCHAR(80) NOT NULL, manual BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL)`);
+  // 改名 / 挪段在同一事务里顺带改话题记忆(services/dmTopicMemory.ts)
+  h.db.exec(`CREATE TABLE dm_topic_memory (session_id VARCHAR(36) NOT NULL, topic VARCHAR(80) NOT NULL, summary TEXT NOT NULL, through_ts BIGINT, first_ts BIGINT NOT NULL, fingerprint VARCHAR(64), updated_at BIGINT NOT NULL, PRIMARY KEY (session_id, topic))`);
   return {
     messageTimeOrder: (dir: string) => `timestamp ${dir}, rowid ${dir}`,
     query: async (sql: string, params: any[] = []) => { const st = h.db.prepare(sql); return st.reader ? st.all(...params.map((p) => (typeof p === 'boolean' ? Number(p) : p))) : (st.run(...params.map((p) => (typeof p === 'boolean' ? Number(p) : p))), []); },

@@ -432,6 +432,10 @@ KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
 KEYS.push('dmchat'); OPT_IN.add('dmchat');
 // dmsteer(12-19):私聊自己那一轮还在干活时插一句快问 —— 当场短答、不派活、活照做完并交文件卡。改私聊契约 / 插话路径后和 dmchat 一起跑
 KEYS.push('dmsteer'); OPT_IN.add('dmsteer');
+// dmtopic(12-19,私聊话题记忆):长私聊先后聊了三个话题(种进隔离库,第一个话题掉出窗口),问回第一个话题的具体型号 / 预算 / 营位 ——
+//   答对,且这一轮走的是话题记忆(system_prompt 事件带 topicReplay:mode=topic、当前话题 = 露营),回放里没有第一个话题的原文行。
+//   --dmtopic-off = 负对照:关掉 compaction.topicMemory,只靠线性摘要,答没答对记下来对比(归档用 --kind neg)
+KEYS.push('dmtopic'); OPT_IN.add('dmtopic');
 for(const name of ['supernote','supertopics','supercoop','supersteady','supercriterion']){KEYS.push(name);OPT_IN.add(name)}
 KEYS.push('superfinding'); OPT_IN.add('superfinding');
 KEYS.push('superload'); OPT_IN.add('superload');
@@ -2118,7 +2122,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 子代理收尾时刻:ultra 场景判「真并行」= 两个子代理的 [start, done] 区间交叠(光数 delegate 次数证不了并行)。
           else if (e.type === 'subagent' && p.phase === 'done') ev.subDones.push({ subId: String(p.subId || ''), at: Date.now() - t0, error: p.error ? String(p.error) : null });
           // agentConfig.debugSystemPrompt 时引擎回传本 run 组装好的系统提示:证「段真的进了提示词」,与模型配不配合无关。
-          else if (e.type === 'system_prompt') { ev.systemPrompt = String(p.content || ''); ev.recalled = String(p.recalled || ''); ev.tools = Array.isArray(p.tools) ? p.tools.map(String) : null; } // tools:引擎这一轮给的工具面(12-05 起随事件带)
+          else if (e.type === 'system_prompt') { ev.systemPrompt = String(p.content || ''); ev.recalled = String(p.recalled || ''); ev.topicReplay = p.topicReplay ?? null; ev.tools = Array.isArray(p.tools) ? p.tools.map(String) : null; } // tools:引擎这一轮给的工具面(12-05 起随事件带)
           else if (e.type === 'approval_request') {
             ev.approvals += 1;
             ev.approvalList.push({ name: p.name, reason: p.reason?.kind, mode: p.reason?.mode, agent: p.agentSlug, args: String(p.arguments || '').slice(0, 300), remote: p.remote ?? null, previewI18n: p.previewI18n ?? null, preview: String(p.preview || '').slice(0, 800), browser: p.browser ?? null, addon: p.addon ?? null, hasAddonKey: Object.hasOwn(p, 'addon') });
@@ -7864,6 +7868,106 @@ Then reply with only the command output.`,
       detail: ev.error || `first tool ${firstTool} · steered ${steered ? (steered.error || 'ok') : 'no (first call was start_session)'} · answered-22 ${answered} · dispatched ${dispatched} · settled ${settled} · file ${fileOk}${wroteTo ? ` (wrote ${wroteTo})` : ''} · file card ${card} · shape ${sh.ok ? 'ok' : sh.bad.join('/')} · tools ${ev.toolCalls.join(',')}`,
       output: ev.streamed, toolCalls: ev.toolCalls,
     };
+  });
+  await scenario('dmtopic', 'Agent 私聊聊长了问回很早的话题:只带那个话题的记忆也答得出', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const off = argv.includes('--dmtopic-off');
+    const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body) });
+    // 每轮都让 Historian 到点,新消息才会及时打上话题;场景结束还原
+    const hist = (await api('/agent/special/config')).config?.historian || {};
+    const prevTopic = (await api('/agent/compaction')).settings?.topicMemory;
+    await post('/agent/special/config', { historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true } });
+    await api('/agent/compaction', { method: 'PUT', body: JSON.stringify({ topicMemory: !off }) });
+    try {
+    const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
+    const sid = session.id;
+    // 三个话题共 35 对(70 行):露营 10 对 → 报销 10 对 → 日语 15 对。露营的三个细节分散在不同的几句里
+    const A = '露营装备', B = '报销整理', C = '日语学习';
+    const camp = [
+      ['三月中旬想带家里人去露营,先帮我列装备思路', '好,先按睡、吃、照明三块来列,最后看预算。'],
+      ['帐篷我看中了山脊 TX-417,四人款,双层防雨', '山脊 TX-417 四人双层,三月夜里够用,记下了。'],
+      ['睡袋要几度的', '三月山里夜间接近 0 度,建议舒适温度 -5 度的。'],
+      ['总预算卡在 2380 元以内', '好,总预算 2380 元,帐篷占大头,其余从简。'],
+      ['炉头要不要买', '先借朋友的卡式炉,省下这笔。'],
+      ['营地订了黑山谷 7 号营位,靠溪边', '黑山谷 7 号营位,靠溪边要注意夜里潮气。'],
+      ['那地垫呢', '溪边潮,地垫选带铝膜的。'],
+      ['灯要几个', '一盏营地灯加每人一个头灯。'],
+      ['孩子 6 岁,有什么要注意', '备好保暖和驱蚊,溪边看紧点。'],
+      ['好,露营先这样', '露营这边记好了:帐篷、预算、营位都定了。'],
+    ];
+    const fee = Array.from({ length: 10 }, (_, k) => [`报销第 ${k + 1} 笔:打车票据 FP${5200 + k} 怎么填`, `FP${5200 + k} 归到交通类,备注写出差事由。`]);
+    const jp = Array.from({ length: 15 }, (_, k) => [`日语第 ${k + 1} 课的敬语例句再讲一遍`, `第 ${k + 1} 课的要点是谦让语和尊敬语分开用。`]);
+    const t0 = Date.now() - 3 * 3600_000;
+    const seeded = { [A]: [], [B]: [], [C]: [] };
+    const db = new Database(join(home, 'state.db'), { fileMustExist: true });
+    try {
+      const ins = db.prepare("INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)");
+      const tag = db.prepare('INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, ?, ?, 0, ?)');
+      // 机器行(12-19 用户定 B):主动消息、子会话回报 + 回报后那句回复,打标器从不给它们打标 —— 夹在窗口外,也不该挡住话题路
+      const insMachine = db.prepare("INSERT INTO chat_messages (id, session_id, role, content, timestamp, origin) VALUES (?, ?, ?, ?, ?, ?)");
+      db.transaction(() => {
+        let i = 0;
+        for (const [topic, pairs] of [[A, camp], [B, fee], [C, jp]]) {
+          for (const [k, [q, a]] of pairs.entries()) {
+            for (const [role, text] of [['user', q], ['model', a]]) {
+              const id = randomUUID(); const ts = t0 + (i++) * 60_000;
+              ins.run(id, sid, role, text, ts); tag.run(id, sid, topic, ts); seeded[topic].push(id);
+            }
+            if (topic === A && k === 3) insMachine.run(randomUUID(), sid, 'model', '早上好,今天降温,出门多穿一件。', t0 + (i++) * 60_000, 'proactive');
+            if (topic === B && k === 2) {
+              insMachine.run(randomUUID(), sid, 'user', '<child_sessions_update><session title="整理发票" status="finished">发票已按类归好</session></child_sessions_update>', t0 + (i++) * 60_000, null);
+              insMachine.run(randomUUID(), sid, 'model', '发票那边整理好了,放在报销文件夹里。', t0 + (i++) * 60_000, null);
+            }
+          }
+        }
+      })();
+    } finally { db.close(); }
+    const ro = () => new Database(join(home, 'state.db'), { readonly: true, fileMustExist: true });
+    const memories = () => { const d = ro(); try { return d.prepare('SELECT topic, through_ts, summary FROM dm_topic_memory WHERE session_id = ?').all(sid); } finally { d.close(); } };
+    const lastUserTopic = () => { const d = ro(); try {
+      return d.prepare(`SELECT t.topic FROM chat_messages m LEFT JOIN dm_message_topics t ON t.message_id = m.id WHERE m.session_id = ? AND m.role = 'user' ORDER BY m.timestamp DESC LIMIT 1`).get(sid)?.topic ?? null;
+    } finally { d.close(); } };
+    const cfg = { approvalMode: 'full-auto', debugSystemPrompt: true };
+    const turns = [];
+    const ask = async (text) => { const ev = await run(sid, text, 180000, cfg); turns.push({ text, reply: ev.streamed, topicReplay: ev.topicReplay, tools: ev.toolCalls, error: ev.error }); return ev; };
+    // 第 1 轮还在日语话题里:收尾时窗口外那 30 行压成线性摘要,开着话题记忆时再按话题整理(露营 + 报销前半)
+    await ask('日语这边再问一句:「お疲れ様です」对上司能说吗?随口说说就行。');
+    const organized = off ? [] : (await until(() => { const m = memories(); return m.some((x) => x.topic === A && x.through_ts) ? m : null; }, 240000, 3000)) || [];
+    // 说回露营。Historian 新增内容不够时整轮跳过(enoughNewSince),打标要隔几轮才落 —— 照真实用法多聊几句露营,
+    //   每句之后等它打标,打上了再问细节(最多 3 句)
+    let switched = null;
+    for (const q of ['先不聊日语了,说回露营:孩子那天想带个风筝,营地那边能放吗?', '露营那天要是下雨,帐篷外面要不要再加一块天幕?', '露营出发前一晚要做哪些检查?列三条就行。']) {
+      await ask(q);
+      switched = await until(() => lastUserTopic(), 90000, 3000);
+      if (switched) break;
+    }
+    // 第 3 轮问细节
+    const ev = await ask('我们当时定的帐篷是哪一款、总预算多少、订的哪个营位?凭记得的说就行,不用调工具。');
+    const reply = String(ev.streamed || '');
+    const right = !ev.error && /TX-?417/i.test(reply) && /2380|2,380/.test(reply) && /7\s*号/.test(reply);
+    const tr = ev.topicReplay || null;
+    const replayedCamp = (tr?.rows || []).filter((id) => seeded[A].includes(id)).length;
+    // 窗口外夹着 3 条机器行:话题段里注了一句,没有因此退回老路
+    const machineNoted = (tr?.segment || []).some((x) => /automated message/.test(x));
+    // 第 2 轮那几句要打上的正是露营这个话题(别的名字 = 判官没沿用,当前话题就不是露营)
+    const topicPath = tr?.mode === 'topic' && tr?.currentTopic === A && switched === A && replayedCamp === 0 && machineNoted;
+    // 负对照要真走了老路:有线性检查点、这一轮没有话题段
+    const linearSeen = off ? (await summariesOf(sid)).length > 0 : null;
+    writeFileSync(join(OUT, `dmtopic${off ? '-off' : ''}-evidence.json`), JSON.stringify({ off, organized, switched, topicReplay: tr, turns }, null, 2));
+    for (const t of turns) console.log('dmtopic turn', JSON.stringify({ q: t.text, mode: t.topicReplay?.mode, reason: t.topicReplay?.reason, current: t.topicReplay?.currentTopic, reply: String(t.reply).slice(0, 200) }));
+    // 负对照只记录:老路答没答对都不判红(规矩:「记下来对比」),判红只看它确实走了老路
+    const ok = off ? (!!linearSeen && (!tr || tr.mode !== 'topic') && !ev.error) : (right && topicPath);
+    return {
+      ok,
+      detail: `${off ? '[负对照:关掉话题记忆] ' : ''}answer ${right ? 'right' : 'wrong'} · path ${tr ? `${tr.mode}${tr.reason ? `(${tr.reason})` : ''}` : 'linear(off)'} · current ${tr?.currentTopic ?? '-'} · camp rows replayed ${replayedCamp} · machine rows noted ${machineNoted} · organized ${organized.map((m) => m.topic).join('/') || '-'} · turn-2 topic ${switched ?? '-'}${off ? ` · linear checkpoint ${linearSeen}` : ''}${ev.error ? ` · ${ev.error}` : ''}`,
+      output: turns.map((t) => `> ${t.text}\n${t.reply}`).join('\n\n'),
+      toolCalls: ev.toolCalls,
+    };
+    } finally {
+      // 进场前的设置原样还回去(中途抛错也还),别污染后面的场景
+      await post('/agent/special/config', { historian: { enabled: hist.enabled, modelId: hist.modelId, everyRounds: hist.everyRounds ?? 3, firstRoundTrigger: hist.firstRoundTrigger ?? true } }).catch(() => {});
+      await api('/agent/compaction', { method: 'PUT', body: JSON.stringify({ topicMemory: typeof prevTopic === 'boolean' ? prevTopic : null }) }).catch(() => {});
+    }
   });
   await scenario('supertopics','普通与 Super Agent 并行委托和续做',async()=>{
     const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});
