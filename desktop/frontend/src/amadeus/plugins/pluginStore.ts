@@ -3617,11 +3617,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // 2026-11-13 起会话参数也收 { sessionId?, runId? }(按 runId 找正在跑它的会话,见 stores/agentStatus.ts)
             agentStatus: (sid?: TanguSessionTarget): TanguAgentStatus => readTangu()?.agentStatus?.(sid) ?? idleAgentStatus(typeof sid === 'string' ? sid : null),
             // 插件加的 Chat 模式的界面半(只收数据,views/chatModes.ts 校验)。引擎那半在 tangu-plugin.json 的 modes,两半按模式名对上;
-            // 引擎按安装目录名认插件,目录名和插件 id 不同时两个名字都登记。停用 / 卸载时随 scope 撤掉。
+            // 引擎按安装目录名 / 包内引擎插件 id 认插件,和插件 id 不同时几个名字都登记。停用 / 卸载时随 scope 撤掉。
             registerChatMode: (def: unknown): void => {
               if (!ctxAlive()) return
               const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
-              for (const owner of new Set([pluginId, ...(bundle ? [bundle] : [])])) scope.own('registration', registerChatModeRender(owner, def), 'chatMode')
+              const owners = [pluginId, bundle?.dir, ...((bundle?.enginePlugins ?? []) as unknown[])].filter((x): x is string => typeof x === 'string' && !!x)
+              for (const owner of new Set(owners)) scope.own('registration', registerChatModeRender(owner, def), 'chatMode')
             },
             subscribeAgentStatus: (cb: (s: TanguAgentStatus) => void, sid?: TanguSessionTarget): (() => void) => {
               if (!ctxAlive()) return () => {}

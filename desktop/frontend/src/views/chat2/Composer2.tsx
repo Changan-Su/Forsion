@@ -1,4 +1,5 @@
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
+import { isPluginModeId } from '../chatModes'
 import { replyText } from './replyText'
 /**
  * Composer2 —— 输入区「完全重写」为编辑式新视觉(悬浮圆角卡 + 圆形发送 + 下方药丸 chips),
@@ -9,7 +10,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -110,6 +111,8 @@ registerMessages({
   // Chat / Work 是会话事实;可见切换统一放在侧栏胶囊。
   'input.normalWork': { zh: '任务', en: 'Task' },
   'input.teamMode': { zh: '团队', en: 'Team' },
+  'input.mode.newChat': { zh: '另开', en: 'New chat' },
+  'input.mode.unavailable': { zh: '插件模式(不可用)', en: 'Plugin mode (unavailable)' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
@@ -523,6 +526,8 @@ export const Composer2: React.FC<{
 }) => {
   const { t, locale } = useI18n()
   const storeActiveSessionId = useApp((s) => s.activeId)
+  const pluginModes = useApp((s) => s.pluginModes)
+  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === s.activeId)?.mode)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
@@ -887,6 +892,8 @@ export const Composer2: React.FC<{
   // 视口兜底:这些菜单是 absolute-in-relative + 固定宽度,窄屏时仍可能被边缘夹住。
   // mode 的外层会先占住 224px 最终宽度,避免胶囊展开时 right:0 锚点横移。见 menuAnchor.useEdgeNudge。
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
+  // 打开模式菜单时向引擎要一次插件模式清单(装 / 卸插件后不用重启就能看到)
+  useEffect(() => { if (openMenu === 'mode') void useApp.getState().refreshPluginModes?.() }, [openMenu])
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
   const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
@@ -1898,7 +1905,10 @@ export const Composer2: React.FC<{
   const curApproval = APPROVALS.find((a) => a.id === approval) || APPROVALS[1]
   // 药丸写模式名(B2,12-18):「任务」,计划开着「任务 · 计划」,团队「团队 · N 人」(团队算模式);审批档不再写字,改成文字后面一颗小图标(只 host)。
   // isChat 不出药丸(showModeChip),这里的 Chat 分支只给原生半屏 hub 的 detail 兜底。
-  const modeLabel = isChat ? t('input.presetChat')
+  // 插件加的模式(闸开着、装着才有):当前会话是插件模式时药丸写它的名字;装不上了写「不可用」
+  const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
+  const modeLabel = activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
+    : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
@@ -1936,7 +1946,7 @@ export const Composer2: React.FC<{
   const closeModeMenu = (): void => setOpenMenu(null)
   const normalProps = {
     // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
-    active: !planMode && !groupActive,
+    active: !planMode && !groupActive && activePluginMode === undefined,
     disabled: running,
     agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
     currentAgentSlug,
@@ -1960,6 +1970,11 @@ export const Composer2: React.FC<{
     checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
     run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
+  // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
+  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <BookOpen size={14} />,
+    checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
+  })) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
     ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
     : null
@@ -1985,7 +2000,7 @@ export const Composer2: React.FC<{
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
     // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
     return [
-      ...(normal || groupItem ? [{ items: [...(normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : []), ...(groupItem ? [groupItem] : [])] }] : []),
+      ...(normal || groupItem || pluginModeItems.length ? [{ items: [...(normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : []), ...(groupItem ? [groupItem] : []), ...pluginModeItems] }] : []),
       ...(toggleItems.length ? [{ items: toggleItems }] : []),
     ]
   }
@@ -2445,6 +2460,13 @@ export const Composer2: React.FC<{
                         {groupItem.checked && <Check size={13} />}
                       </button>
                     )}
+                    {pluginModeItems.map((it) => (
+                      <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} onClick={it.run} data-menu-item={it.id}>
+                        {it.icon}
+                        <span className="grow">{it.label}</span>
+                        {it.checked ? <Check size={13} /> : <span className="menu-meta">{it.detail}</span>}
+                      </button>
+                    ))}
                     {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 模式(任务、团队)/ 开关两行 / 审批 › */}
                     {(onNormalWork || groupItem) && toggleItems.length > 0 && <div className="mode-menu-gap" aria-hidden="true" />}
                     {toggleItems.map((it) => (
