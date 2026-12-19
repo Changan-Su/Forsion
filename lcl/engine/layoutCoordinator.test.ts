@@ -254,10 +254,14 @@ describe('LCL real Dockview coordination', () => {
 
 })
 
-it('89c644cd3 • coalesces sidebar moves per paint, flushing the held pointer before release', () => {
-  const { l, viewport } = host()
+it('89c644cd3 • coalesces non-elastic divider moves per paint, flushing the held pointer before release', () => {
+  // Left / right sidebars are always elastic (one layout per move keeps every fold threshold crossing);
+  // the bottom divider is the ordinary drag whose moves share a frame.
+  const { viewport } = host()
   useWorkspace.setState({ sideProfileKey: 'drag-coalescing' })
-  const sash = viewport.querySelector<HTMLElement>('.dv-sash')!
+  const bottom = api.addPanel({ id: 'bt', component: 'probe', params: { __loc: 'bottom', __type: 'probe' }, position: { direction: 'below' } })
+  c.refresh(false)
+  const sash = [...viewport.querySelectorAll<HTMLElement>('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash')].at(-1)!
   const pending = new Map<number, FrameRequestCallback>()
   let id = 0
   vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { pending.set(++id, fn); return id })
@@ -267,32 +271,36 @@ it('89c644cd3 • coalesces sidebar moves per paint, flushing the held pointer b
     pending.clear()
     for (const fn of queue) fn(performance.now())
   }
-  const pointer = (type: string, clientX: number, pointerId = 5) =>
-    sash.dispatchEvent(new PointerEvent(type, { button: 0, bubbles: true, pointerId, clientX }))
+  const height = () => bottom.group.api.height
+  const origin = 600
+  // Dragging the divider up by n pixels grows the bottom panel by n.
+  const pointer = (type: string, h: number, pointerId = 5) =>
+    sash.dispatchEvent(new PointerEvent(type, { button: 0, bubbles: true, pointerId, clientY: origin - (h - start) }))
+  let start = 0
   const layouts = vi.spyOn(api, 'layout')
-  fc.assert(fc.property(fc.array(fc.integer({ min: 240, max: 335 }), { minLength: 2, maxLength: 15 }), fc.boolean(), fc.constantFrom('pointerup', 'pointercancel', 'lostpointercapture'), (moves, releaseEarly, end) => {
-    const before = l.group.api.width
+  fc.assert(fc.property(fc.array(fc.integer({ min: 160, max: 300 }), { minLength: 2, maxLength: 15 }), fc.boolean(), fc.constantFrom('pointerup', 'pointercancel', 'lostpointercapture'), (moves, releaseEarly, end) => {
+    const before = start = height()
     pointer('pointerdown', before)
     expect(sash.hasAttribute('data-lcl-dragging')).toBe(true)
     layouts.mockClear()
     moves.forEach(x => pointer('pointermove', x))
-    pointer('pointermove', 500, 6)
-    pointer('pointerup', 500, 6)
+    pointer('pointermove', 400, 6)
+    pointer('pointerup', 400, 6)
     expect(layouts).not.toHaveBeenCalled()
     const last = moves[moves.length - 1]
     if (!releaseEarly) {
       paint()
       expect(layouts).toHaveBeenCalledTimes(1)
-      expect(l.group.api.width).toBeCloseTo(last, 0)
+      expect(height()).toBeCloseTo(last, 0)
     }
     pointer(end, end === 'pointerup' ? last : 0)
     expect(sash.hasAttribute('data-lcl-dragging')).toBe(false)
     // The stored size ignores adjustments within the existing 2px tolerance.
     const remembered = Math.abs(last - before) <= 2 ? before : last
-    expect(l.group.api.width).toBeCloseTo(remembered, 0)
-    expect(useWorkspace.getState().sideWidths.left).toBeCloseTo(remembered, 0)
+    expect(height()).toBeCloseTo(remembered, 0)
+    expect(useWorkspace.getState().sideWidths.bottom).toBeCloseTo(remembered, 0)
     paint()
-    expect(l.group.api.width).toBeCloseTo(remembered, 0)
+    expect(height()).toBeCloseTo(remembered, 0)
   }), { seed: 17112026, numRuns: 24 })
 })
 
@@ -333,13 +341,13 @@ it('ordinary tab subscriptions skip the full panel list and pinned tabs still gu
 
 describe('desktop side divider gestures', () => {
   afterEach(() => {
-    useWorkspace.setState({ elasticSides: false, sideProfileKey: null })
+    useWorkspace.setState({ sideProfileKey: null })
     localStorage.removeItem('lcl.sideWidth2.gesture')
     delete document.documentElement.dataset.motionFade
   })
   function fixture(side: 'left' | 'right') {
     document.documentElement.dataset.motionFade = 'on'
-    useWorkspace.setState({ sideProfileKey: 'gesture', elasticSides: true })
+    useWorkspace.setState({ sideProfileKey: 'gesture' })
     const { viewport, l, resize } = host()
     const panel = side === 'left' ? l : api.addPanel({ id: 'r', component: 'sidebar-empty',
       params: { __loc: 'right', __type: 'sidebar-empty' }, position: { direction: 'right' } })
@@ -445,16 +453,6 @@ describe('desktop side divider gestures', () => {
     expect(saved()).toBe(620)
     sash.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }))
     expect(saved()).toBe(608)
-  })
-  it('keeps a non-elastic drag live when the window loses focus', () => {
-    const { pointer, saved, start } = fixture('left')
-    useWorkspace.setState({ elasticSides: false })
-    pointer('pointerdown', start)
-    pointer('pointermove', 320)
-    window.dispatchEvent(new Event('blur'))
-    expect(c.userResizing).toBe(true)
-    pointer('pointerup', 320)
-    expect(saved()).toBe(320)
   })
   it('settles from the visible width, re-grabs without compounding overshoot and restores the legal minimum', () => {
     const { pointer, width, saved, start, min } = fixture('left')
