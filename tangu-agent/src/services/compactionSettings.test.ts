@@ -3,12 +3,14 @@ import { DEFAULT_COMPACTION_SETTINGS, normalizeCompactionLayer, resolveCompactio
 
 describe('compactionSettings — 三层取值 + 逐字段归一化', () => {
   it('缺省值与 pi 对齐(reserve 16384 / keepRecent 20000),thinking 缺省 off 保持改前 wire', () => {
-    expect(DEFAULT_COMPACTION_SETTINGS).toEqual({ enabled: true, reserveTokens: 16_384, thresholdPercent: 95, keepRecentTokens: 20_000, idleMinutes: 60, summaryMaxTokens: 6_144, thinking: 'off' });
+    expect(DEFAULT_COMPACTION_SETTINGS).toEqual({ enabled: true, reserveTokens: 16_384, thresholdPercent: 95, keepRecentTokens: 20_000, idleMinutes: 60, summaryMaxTokens: 6_144, thinking: 'off', topicMemory: true });
     expect(resolveCompactionSettings()).toEqual(DEFAULT_COMPACTION_SETTINGS);
   });
   it('非法字段各自丢弃而不是整层作废;数值钳区间;文本裁长', () => {
     expect(normalizeCompactionLayer({ enabled: 'yes', reserveTokens: '1', keepRecentTokens: -5, summaryMaxTokens: 1e9, thinking: 'ultra', model: '  x  ', prompt: 'p'.repeat(5000) }))
       .toEqual({ reserveTokens: 2_048, keepRecentTokens: 0, summaryMaxTokens: 32_000, model: 'x', prompt: 'p'.repeat(4000) });
+    expect(normalizeCompactionLayer({ topicMemory: false })).toEqual({ topicMemory: false }); // 私聊话题记忆的开关只收布尔
+    expect(normalizeCompactionLayer({ topicMemory: 'off' })).toEqual({});
     expect(normalizeCompactionLayer(null)).toEqual({});
     expect(normalizeCompactionLayer('nope')).toEqual({});
     expect(normalizeCompactionLayer({ thinking: 'inherit', enabled: false })).toEqual({ thinking: 'inherit', enabled: false });

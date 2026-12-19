@@ -627,7 +627,7 @@ export async function summaryChunkBudget(modelId: string, settings: CompactionSe
  * → 放宽到 SUMMARY_RETRY_MAX_TOKENS 重试一次,转写按新上限重组(输入 + 输出仍装得进窗口)。还截断就照旧拒收。
  * 正常写得完的摘要只发一次、上限与改前相同(wire 字节不变)。
  */
-async function summarizeMessages(target: SummaryTarget, msgs: ChatMessage[], ctx: SummarizeContext, signal?: AbortSignal) {
+async function summarizeMessages(target: SummaryTarget, msgs: ChatMessage[], ctx: SummarizeContext, signal?: AbortSignal, allowGrow = false) {
   const attempt = async (t: SummaryTarget) => {
     signal?.throwIfAborted();
     const fresh = (): FileOps => ({ read: new Set(), modified: new Set() });
@@ -670,7 +670,8 @@ async function summarizeMessages(target: SummaryTarget, msgs: ChatMessage[], ctx
     if (text.length < 8) throw new Error('empty summary');
     const summary = text + formatFileOps(ops);
     const replacement = summaryMessage(summary);
-    if (estimateMessageTokens(replacement) >= estimateMessagesTokens(covered)) throw new Error('wrapped summary did not shrink context');
+    // 话题记忆(allowGrow)不是为腾地方:一个话题只有两三行时摘要比原文长也照收
+    if (!allowGrow && estimateMessageTokens(replacement) >= estimateMessagesTokens(covered)) throw new Error('wrapped summary did not shrink context');
     if (covered.some(isLossy)) markLossy(replacement);
     return { summary, replacement, count, entries: transcript.entries };
   };
@@ -1016,4 +1017,67 @@ export async function compactSession(
     return { ok: false, reason: 'persist summary failed' };
   }
   return { ok: true, summary, throughTimestamp: last.ts, summarizedCount: messages.length - (prev?.summary ? 1 : 0) };
+}
+
+// ── 私聊话题记忆(services/dmTopicMemory.ts)────────────────────────────────────
+/** 话题记忆的摘要指令:整体替换内置的交接格式(那是「接着干活」用的),这里要的是「以后问回来答得出」。 */
+export const TOPIC_MEMORY_PROMPT =
+  'You are writing the memory of ONE topic from a long-running direct chat between the user and an assistant. ' +
+  'The transcript below contains only the messages of this topic. Later, the older messages will not be shown again — only this memory — so it must let the assistant answer follow-up questions about this topic. Write in the same language as the conversation.\n' +
+  'First line: a one-sentence gist of the topic (at most 40 words) that states its most important specifics themselves — the actual names, numbers, amounts and places, not just that they were decided (write "tent: X-100, budget 500", never "tent and budget decided").\n' +
+  'Then short bullet points: decisions and conclusions; exact names, numbers, amounts, dates, places, file paths and identifiers; the user\'s stated preferences and corrections; anything left open.\n' +
+  'Keep every concrete detail rather than paraphrasing it away. Output only the memory itself — no lead-in.';
+/** 一个话题最多分几段喂(大话题第一次整理时):超了这次不整理,回放走老路(花费有上限)。 */
+export const TOPIC_MEMORY_MAX_BATCHES = 3;
+
+/**
+ * 把一个话题的几行(整行,时间正序,不一定连续)总结成一份记忆;prevSummary = 这个话题上一份记忆(增量)。
+ * 不读写检查点、不落库;回放材料与 compactSession 同一套(assistant 行经 agent_steps 重建,超硬帽的行读原文)。失败抛错。
+ */
+export async function summarizeTopicRows(
+  sessionId: string, rows: any[], prevSummary: string | null,
+  ctx: { modelId: string; appId: string; settings: CompactionSettings; runThinking?: ThinkingLevel; topic: string; maxCalls?: number },
+  signal?: AbortSignal,
+): Promise<{ summary: string; calls: number }> {
+  const steps = await loadReplaySteps(sessionId, rows);
+  const messages: ChatMessage[] = [];
+  for (const r of rows) {
+    const before = messages.length;
+    const role = r.role === 'model' ? 'assistant' : r.role;
+    const raw = String(r.content || '');
+    if (role === 'user') {
+      if (raw.trim()) messages.push({ role: 'user', content: raw } as ChatMessage);
+      messages.push(...replayUserContext(r.id, steps.get(r.id)));
+    } else if (role === 'assistant') {
+      let replayed: ChatMessage[];
+      if (raw.length > HISTORY_MSG_MAX_CHARS) {
+        replayed = replayAssistantHistory({ ...r, content: '' }, undefined);
+        if (replayed[0]?.role === 'assistant') replayed[0] = { ...replayed[0], content: raw } as ChatMessage;
+        else replayed.unshift({ role: 'assistant', content: raw } as ChatMessage);
+      } else {
+        replayed = replayAssistantHistory(r, steps.get(r.id));
+      }
+      messages.push(...replayed);
+    }
+    // 每一行都得真进了摘要输入:一行什么都没贡献(纯附件、空正文)还算「覆盖了」,它就既不在记忆里、也不再回放(Codex 12-19 #4)
+    if (messages.length === before) throw new Error('a row has no transcript material');
+    for (let i = before; i < messages.length; i++) tagMessageSource(messages[i], { id: String(r.id), ts: Number(r.timestamp) || 0 });
+  }
+  if (!messages.length) throw new Error('nothing to summarize');
+  if (messages.some(isLossy)) throw new Error('incomplete replay evidence');
+  if (prevSummary) messages.unshift(summaryMessage(prevSummary));
+  // 用户自己的摘要指令(prompt / instructions)是给交接摘要的,这里换成话题记忆的指令;话题名放进 focus
+  const settings: CompactionSettings = { ...ctx.settings, prompt: TOPIC_MEMORY_PROMPT, instructions: undefined };
+  const sctx: SummarizeContext = { modelId: ctx.modelId, appId: ctx.appId, settings, runThinking: ctx.runThinking, focus: `The topic is: ${ctx.topic}` };
+  const target = await resolveSummaryTarget(sctx, undefined, signal);
+  const cap = Math.max(1, Math.min(TOPIC_MEMORY_MAX_BATCHES, ctx.maxCalls ?? TOPIC_MEMORY_MAX_BATCHES));
+  let remaining = messages;
+  for (let i = 0; ; i++) {
+    if (i >= cap) throw Object.assign(new Error('topic too large for one pass'), { calls: i });
+    let batch;
+    try { batch = await summarizeMessages(target, remaining, sctx, signal, true); }
+    catch (e: any) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { calls: i + 1 }); }
+    if (batch.count === remaining.length) return { summary: batch.summary, calls: i + 1 };
+    remaining = [batch.replacement, ...remaining.slice(batch.count)];
+  }
 }
