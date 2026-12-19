@@ -1,0 +1,66 @@
+/* 日程 / 笔记卡(AmadeusCards.tsx):外框 = .sketch-card(同白板卡、插件卡);一行 = 待办列表 / 日历里一条的缩小版
+ * (只读勾选框同 .amx-todo-box 的画法,色点 = 日历色)。窄屏不溢出:标题和元信息各自省略号。 */
+.amc-body { display: flex; flex-direction: column; gap: 2px; }
+.amc-head-ic { vertical-align: -2px; margin-right: 5px; }
+.amc-rows { display: flex; flex-direction: column; }
+.amc-row {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%; min-width: 0;
+  padding: 6px 8px; margin: 0 -8px; box-sizing: content-box;
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+  border-radius: var(--radius-sm);
+}
+button.amc-row { cursor: pointer; transition: background var(--duration-fast, .15s); }
+button.amc-row:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); }
+button.amc-row:focus-visible { outline: none; background: var(--overlay-light, rgba(127, 127, 127, 0.08)); }
+.amc-check {
+  flex: none; width: 14px; height: 14px; margin-top: 2px; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-strong, var(--border)); border-radius: var(--radius-xs);
+  color: var(--bg-card, #fff);
+}
+.amc-check.on { background: var(--text-faint, var(--text-muted)); border-color: transparent; }
+.amc-dot { flex: none; display: inline-block; width: 8px; height: 8px; margin: 5px 3px 0; border-radius: 50%; background: var(--text-faint, var(--text-muted)); }
+.amc-dot.sm { width: 6px; height: 6px; margin: 0 5px 0 0; vertical-align: 1px; }
+.amc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.amc-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--ui-font-body, 13px); font-weight: 500; color: var(--text);
+}
+.amc-name.done { color: var(--text-faint, var(--text-muted)); }
+.amc-name.struck { color: var(--text-muted); text-decoration: line-through; }
+.amc-meta {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--ui-font-meta, 12px); color: var(--text-muted);
+}
+.amc-sep { margin: 0 5px; color: var(--text-faint, var(--text-muted)); }
+.amc-badge {
+  flex: none; margin-top: 1px; padding: 1px 7px; border-radius: var(--radius-pill);
+  font-size: var(--ui-font-caption); line-height: var(--ui-line-caption, 14px);
+  background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text-muted);
+}
+.amc-foot { display: flex; align-items: center; gap: 4px; margin: 2px -8px 0; }
+.amc-link {
+  border: 0; background: transparent; cursor: pointer; font: inherit;
+  font-size: var(--ui-font-meta, 12px); color: var(--text-muted);
+  padding: 4px 8px; border-radius: var(--radius-sm);
+  transition: background var(--duration-fast, .15s), color var(--duration-fast, .15s);
+}
+.amc-link:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
+.amc-open { margin-left: auto; }
+
+.amc-note {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0;
+  padding: 6px 8px; margin: 0 -8px; box-sizing: content-box;
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+  border-radius: var(--radius-sm);
+}
+button.amc-note { cursor: pointer; transition: background var(--duration-fast, .15s); }
+button.amc-note:hover, button.amc-note:focus-visible { outline: none; background: var(--overlay-light, rgba(127, 127, 127, 0.08)); }
+.amc-note-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.amc-note-ic { flex: none; color: var(--text-muted); }
+.amc-note-folder { padding-left: 20px; }
+.amc-preview {
+  display: flex; flex-direction: column; margin-top: 4px; padding-left: 20px; min-width: 0;
+  font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-light, var(--text-muted));
+}
+.amc-preview-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
