@@ -114,6 +114,17 @@ export function isDashScopeBase(baseUrl: string): boolean {
   return /dashscope|aliyuncs\.com/i.test(baseUrl);
 }
 
+/** 火山引擎「豆包语音」的开放平台域名(端到端实时语音 / 语音合成 / 识别共用,鉴权 X-Api-Key);不是方舟(Ark)大模型那个。 */
+export function isVolcVoiceBase(baseUrl: string): boolean {
+  // 只看主机名:整串匹配的话,路径 / 查询里带这个域名的百炼地址会被认成豆包,百炼 key 就当 X-Api-Key 发去字节了(Codex 12-19)
+  let host = '';
+  try { host = new URL(baseUrl).hostname.toLowerCase(); } catch { return false; }
+  return host === 'openspeech.bytedance.com' || host.endsWith('.openspeech.bytedance.com');
+}
+export const DOUBAO_REALTIME_URL = 'wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue';
+/** 设置里列的豆包通话模型 id → 上游 session.model。seeduplex = 豆包实时语音 3.0(文档:session.model 固定填 1.2.6.1);别的 id 原样当版本号传。 */
+export const doubaoSessionModel = (id: string): string => (id === 'seeduplex' ? '1.2.6.1' : id);
+
 /** compatible-mode baseUrl → 原生 API 根:同一个百炼 provider 既跑 LLM(compatible-mode)又跑 TTS(原生)。 */
 export function dashScopeApiBase(baseUrl: string): string {
   const b = baseUrl.replace(/\/+$/, '');
@@ -331,7 +342,7 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
     },
     voices: httpBrain.voices, // 云端音色只有 Forsion 账号一条路:自带连接的复刻走 /agent/tts/voices/*
     realtime: {
-      // 实时语音分发:<providerId>/<model> 命中本机 provider → 直连(只接百炼:Qwen-Omni / Qwen-Audio Realtime,OpenAI 兼容事件协议);
+      // 实时语音分发:<providerId>/<model> 命中本机 provider → 直连(百炼:Qwen-Omni / Qwen-Audio Realtime,OpenAI 兼容事件协议;火山引擎豆包 Seeduplex,见上);
       // 否则是 Forsion 云端的实时模型 → 委托 httpBrain(云端中转,计费在云端)。
       // 端点用经典域名 wss://dashscope(-intl).aliyuncs.com/api-ws/v1/realtime(10-01 实测可用,无需业务空间 ID)。
       // TANGU_REALTIME_UPSTREAM:台架把直连的上游换成本地假百炼(desktop scripts/realtime-voice.e2e.cjs),免烧额度。
@@ -341,8 +352,17 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
           if (!httpBrain.realtime) throw new Error(`No provider for realtime model ${model} (use <providerId>/<model>)`);
           return httpBrain.realtime.endpoint(model);
         }
-        if (!isDashScopeBase(p.baseUrl)) throw new Error(`Realtime voice needs an Alibaba Cloud Bailian (DashScope) provider; ${p.providerId} is not one`);
         const apiModelId = model.slice(p.providerId.length + 1);
+        // 火山引擎豆包端到端实时语音(Seeduplex,12-19):单一 X-Api-Key 鉴权,事件格式另一套(dialect 'doubao',中继口转换)
+        if (isVolcVoiceBase(p.baseUrl)) {
+          return {
+            url: process.env.TANGU_REALTIME_UPSTREAM || DOUBAO_REALTIME_URL,
+            headers: { 'X-Api-Key': p.apiKey || '' },
+            dialect: 'doubao' as const,
+            apiModel: doubaoSessionModel(apiModelId),
+          };
+        }
+        if (!isDashScopeBase(p.baseUrl)) throw new Error(`Realtime voice needs an Alibaba Cloud Bailian (DashScope) or Volcengine Doubao voice provider; ${p.providerId} is not one`);
         return {
           url: `${process.env.TANGU_REALTIME_UPSTREAM || `wss://${new URL(p.baseUrl).host}/api-ws/v1/realtime`}?model=${encodeURIComponent(apiModelId)}`,
           headers: { Authorization: `Bearer ${p.apiKey || ''}` },

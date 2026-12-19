@@ -15,7 +15,7 @@ const SAMPLE: Record<string, string> = {
   gemini: 'gemini-3-pro',
 }
 // ponytail: 已知没有专属规则的网关 —— 只发 prefix 兜底;OpenCode 上的 Kimi K3 因此跑不到 moonshot-k3 那条(见日志)
-const NO_RULE = new Set(['xai', 'opencode', 'opencode-go'])
+const NO_RULE = new Set(['xai', 'opencode', 'opencode-go', 'volcengine']) // volcengine:只做语音通话(豆包 Seeduplex),没有对话模型
 
 describe('provider presets', () => {
   it('every preset host hits an engine capability rule (or is a known exemption)', () => {

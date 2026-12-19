@@ -45,7 +45,7 @@ const closers: Array<() => void> = [];
 afterEach(() => { closers.splice(0).forEach((c) => c()); runStatus.clear(); });
 
 /** 起一通电话:返回上游收到的帧、客户端收到的 JSON、往上游 / 客户端发帧的手。 */
-async function dial(host: Omit<Host, 'endpoint'>, start: Record<string, unknown> = {}) {
+async function dial(host: Omit<Host, 'endpoint'>, start: Record<string, unknown> = {}, ep: { dialect?: 'doubao'; apiModel?: string } = {}) {
   const upstreamSeen: any[] = [];
   const clientSeen: any[] = [];
   let upSock: WebSocket | null = null;
@@ -54,10 +54,11 @@ async function dial(host: Omit<Host, 'endpoint'>, start: Record<string, unknown>
   const upOpen = new Promise<void>((r) => upServer.on('connection', (s) => { upSock = s; s.on('message', (d) => upstreamSeen.push(JSON.parse(String(d)))); r(); }));
   const url = `ws://127.0.0.1:${(upServer.address() as AddressInfo).port}`;
   const server = http.createServer();
-  server.on('upgrade', (req, socket, head) => handleRealtimeUpgrade(req, socket, head, { host: { ...host, endpoint: () => ({ url, headers: {} }) }, authenticate: async () => 'u1' }));
+  server.on('upgrade', (req, socket, head) => handleRealtimeUpgrade(req, socket, head, { host: { ...host, endpoint: () => ({ url, headers: {}, ...ep }) }, authenticate: async () => 'u1' }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const client = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/agent/realtime?token=t`);
-  client.on('message', (d, bin) => { if (!bin) clientSeen.push(JSON.parse(String(d))); });
+  const clientAudio: Buffer[] = [];
+  client.on('message', (d, bin) => { if (!bin) clientSeen.push(JSON.parse(String(d))); else clientAudio.push(Buffer.from(d as Buffer)); });
   await new Promise((r) => client.once('open', r));
   client.send(JSON.stringify({ type: 'start', session_id: 's1', model: 'bailian/qwen3.5-omni-plus-realtime', run: { model_id: 'm1', app_id: 'tangu', agent_config: { thinkingLevel: 'low' } }, ...start }));
   await upOpen;
@@ -66,9 +67,9 @@ async function dial(host: Omit<Host, 'endpoint'>, start: Record<string, unknown>
     for (let i = 0; i < 800; i++) { if (cond()) return; await new Promise((r) => setTimeout(r, 10)); }
     throw new Error(`timed out waiting for ${what}`);
   };
-  await until(() => upstreamSeen.some((m) => m.type === 'session.update'), 'session.update');
+  await until(() => upstreamSeen.some((m) => m.type === (ep.dialect === 'doubao' ? 'session.create' : 'session.update')), 'session.update');
   return {
-    upstreamSeen, clientSeen, until,
+    upstreamSeen, clientSeen, clientAudio, until,
     up: (m: unknown) => upSock!.send(JSON.stringify(m)),
     toEngine: (m: unknown) => client.send(JSON.stringify(m)),
     client,
@@ -454,4 +455,124 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
     expect(statusNotes(c)).toEqual([]);
   });
 
+});
+
+// 12-19 接豆包前钉住:千问那条路发给上游的帧逐字不变(session.update 全文、通话中途开关换的那份、两份工具定义、工具答复原文)。
+describe('Qwen wire format stays byte-for-byte (pinned before the Doubao dialect)', () => {
+  it('session.update with live control off, then on mid-call, and the tool replies', { timeout: 15_000 }, async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'run-1', liveControl: live });
+    const first = c.upstreamSeen.find((m) => m.type === 'session.update');
+    expect(JSON.stringify(first)).toMatchInlineSnapshot(`"{"type":"session.update","session":{"modalities":["text","audio"],"voice":"Tina","instructions":"You are Tangu, the user's assistant, now in a live voice call with them.\\n\\nTalk like a person on the phone: in the user's language, one to three short sentences, no markdown, lists, code or emoji. Never say you are Qwen, Tongyi or an Alibaba model; you are Tangu.\\n\\nYou cannot see the user's screen, files, notes, apps or the web yourself. Whenever the user wants something that needs them (looking something up, current information, reading or changing files, running a task), call ask_tangu with a complete, self-contained task and say in a few words that you're on it. Never make up results.\\n\\nWhen a \\"[Tangu result]\\" system message arrives, tell the user the gist conversationally. Summarize long output; never read out paths, code or long lists verbatim. If the user interrupts you, stop and listen.\\n\\nThe user may also type messages during the call; answer those by voice in the same way.","input_audio_format":"pcm","output_audio_format":"pcm","input_audio_transcription":{"model":"qwen3-asr-flash-realtime"},"turn_detection":{"type":"server_vad","threshold":0.5,"silence_duration_ms":600},"tools":[{"type":"function","name":"ask_tangu","description":"Hand a task to Tangu, the agent that can use the user's computer, files, notes, apps, the web and tools. Returns later with the result.","parameters":{"type":"object","properties":{"task":{"type":"string","description":"The complete, self-contained task, written in the user's language."},"heard":{"type":"string","description":"The user's latest words, verbatim, exactly as you heard them, in their language. The on-screen transcript comes from a separate speech recognizer that can mishear; this corrects it."}},"required":["task","heard"]}}]}}"`);
+    c.up(askTangu('look up the weather', 'p1'));
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'p1'), 'tool reply off');
+    expect(JSON.stringify(c.upstreamSeen.find((m) => m.item?.call_id === 'p1'))).toMatchInlineSnapshot(`"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"p1","output":"{\\"status\\":\\"started\\",\\"note\\":\\"Tangu is working on it; the result will arrive as a [Tangu result] message.\\"}"}}"`);
+    c.toEngine({ type: 'live', on: true });
+    await c.until(() => c.upstreamSeen.filter((m) => m.type === 'session.update').length >= 2, 'mid-call session.update');
+    expect(JSON.stringify(c.upstreamSeen.filter((m) => m.type === 'session.update')[1])).toMatchInlineSnapshot(`"{"type":"session.update","session":{"instructions":"You are Tangu, the user's assistant, now in a live voice call with them.\\n\\nTalk like a person on the phone: in the user's language, one to three short sentences, no markdown, lists, code or emoji. Never say you are Qwen, Tongyi or an Alibaba model; you are Tangu.\\n\\nYou cannot see the user's screen, files, notes, apps or the web yourself. Whenever the user wants something that needs them (looking something up, current information, reading or changing files, running a task), call ask_tangu with a complete, self-contained task and say in a few words that you're on it. Never make up results.\\n\\nWhen a \\"[Tangu result]\\" system message arrives, tell the user the gist conversationally. Summarize long output; never read out paths, code or long lists verbatim. If the user interrupts you, stop and listen.\\n\\nThe user may also type messages during the call; answer those by voice in the same way.\\n\\nLive control is on: Tangu can operate the user's computer right now (open apps, click, type, send things). Hand each such request to ask_tangu with a complete task and say in a few words that you're on it; only an ask_tangu call makes Tangu act, saying so does nothing by itself. While Tangu works you may get short \\"[Tangu progress]\\" notes: say each in a few words, or stay silent if it adds nothing. A \\"[Tangu result]\\" is different: that task is over, so tell the user the outcome right away and never say it is still in progress. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user's approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.","tools":[{"type":"function","name":"ask_tangu","description":"Hand a task to Tangu, the agent that can use the user's computer, files, notes, apps, the web and tools. Live control is on: Tangu can also operate this computer directly (open apps, click, type, send things in any app on the screen). While a task is running, calling this again replaces it with the new complete task. Returns later with the result.","parameters":{"type":"object","properties":{"task":{"type":"string","description":"The complete, self-contained task, written in the user's language."},"heard":{"type":"string","description":"The user's latest words, verbatim, exactly as you heard them, in their language. The on-screen transcript comes from a separate speech recognizer that can mishear; this corrects it."}},"required":["task","heard"]}},{"type":"function","name":"stop_tangu","description":"Stop the task Tangu is doing on the computer right now. Call it whenever the user tells you to stop, cancel or not go on (in any language), even if you are not sure a task is still running. Only this call stops Tangu; saying you stopped does nothing by itself.","parameters":{"type":"object","properties":{},"required":[]}}]}}"`);
+    c.up(askTangu('open music', 'p2'));
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'p2'), 'tool reply on');
+    expect(JSON.stringify(c.upstreamSeen.find((m) => m.item?.call_id === 'p2'))).toMatchInlineSnapshot(`"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"p2","output":"{\\"status\\":\\"started\\",\\"note\\":\\"Tangu is working on it; the result will arrive as a [Tangu result] message. If the user changes or corrects this request, call ask_tangu again with the full corrected task (saying so does nothing by itself); if they say stop, call stop_tangu.\\"}"}}"`);
+    c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'p3', arguments: '{}' });
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'p3'), 'stop reply');
+    expect(JSON.stringify(c.upstreamSeen.find((m) => m.item?.call_id === 'p3'))).toMatchInlineSnapshot(`"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"p3","output":"{\\"status\\":\\"stopping\\"}"}}"`);
+  });
+
+  it('session.update when dialled with live control on', async () => {
+    const c = await dial({ startRun: async () => 'run-1', liveControl: fakeLive() }, { live_control: true, model: 'bailian/qwen-audio-3.1-realtime-plus' });
+    expect(JSON.stringify(c.upstreamSeen.find((m) => m.type === 'session.update'))).toMatchInlineSnapshot(`"{"type":"session.update","session":{"modalities":["text","audio"],"voice":"longanqian","instructions":"You are Tangu, the user's assistant, now in a live voice call with them.\\n\\nTalk like a person on the phone: in the user's language, one to three short sentences, no markdown, lists, code or emoji. Never say you are Qwen, Tongyi or an Alibaba model; you are Tangu.\\n\\nYou cannot see the user's screen, files, notes, apps or the web yourself. Whenever the user wants something that needs them (looking something up, current information, reading or changing files, running a task), call ask_tangu with a complete, self-contained task and say in a few words that you're on it. Never make up results.\\n\\nWhen a \\"[Tangu result]\\" system message arrives, tell the user the gist conversationally. Summarize long output; never read out paths, code or long lists verbatim. If the user interrupts you, stop and listen.\\n\\nThe user may also type messages during the call; answer those by voice in the same way.\\n\\nLive control is on: Tangu can operate the user's computer right now (open apps, click, type, send things). Hand each such request to ask_tangu with a complete task and say in a few words that you're on it; only an ask_tangu call makes Tangu act, saying so does nothing by itself. While Tangu works you may get short \\"[Tangu progress]\\" notes: say each in a few words, or stay silent if it adds nothing. A \\"[Tangu result]\\" is different: that task is over, so tell the user the outcome right away and never say it is still in progress. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user's approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.","input_audio_format":"pcm","output_audio_format":"pcm","input_audio_transcription":{"model":"qwen3-asr-flash-realtime"},"turn_detection":{"type":"server_vad","threshold":0.5,"silence_duration_ms":600},"tools":[{"type":"function","name":"ask_tangu","description":"Hand a task to Tangu, the agent that can use the user's computer, files, notes, apps, the web and tools. Live control is on: Tangu can also operate this computer directly (open apps, click, type, send things in any app on the screen). While a task is running, calling this again replaces it with the new complete task. Returns later with the result.","parameters":{"type":"object","properties":{"task":{"type":"string","description":"The complete, self-contained task, written in the user's language."},"heard":{"type":"string","description":"The user's latest words, verbatim, exactly as you heard them, in their language. The on-screen transcript comes from a separate speech recognizer that can mishear; this corrects it."}},"required":["task","heard"]}},{"type":"function","name":"stop_tangu","description":"Stop the task Tangu is doing on the computer right now. Call it whenever the user tells you to stop, cancel or not go on (in any language), even if you are not sure a task is still running. Only this call stops Tangu; saying you stopped does nothing by itself.","parameters":{"type":"object","properties":{},"required":[]}}]}}"`);
+  });
+});
+
+// 12-19 豆包(Seeduplex)那条路:中继状态机照旧,上游帧经 realtimeDoubao 翻译(单元测试见 realtimeVoice.doubao.test.ts)。
+describe('voice call on the Doubao dialect', () => {
+  it('creates the session, delegates a tool call, answers it in items[], plays audio and closes the session', { timeout: 15_000 }, async () => {
+    const started: any[] = [];
+    const live = fakeLive();
+    const c = await dial({ startRun: async (r) => { started.push(r); return 'run-d'; }, liveControl: live }, { model: 'volcengine/seeduplex' }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+    const create = c.upstreamSeen.find((m) => m.type === 'session.create');
+    expect(create.session.model).toBe('1.2.6.1');
+    expect(create.session.audio.output).toEqual({ format: { type: 'pcm_s16le', rate: 24000 }, voice: 'zh_female_vv_jupiter_bigtts' });
+    expect(create.session.instructions).toContain('Never say you are Doubao or a ByteDance model');
+    expect(create.session.instructions).not.toContain('Qwen');
+    expect(c.upstreamSeen.some((m) => m.type === 'session.update')).toBe(false);
+    // 用户一句 → 模型调 ask_tangu(豆包 items[])
+    c.up({ type: 'conversation.item.input_audio_transcription.started' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', transcript: '查一下天气' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'd1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'look up the weather', heard: '查一下天气' }) }] });
+    await c.until(() => started.length, 'startRun');
+    expect(started[0].task).toBe('look up the weather');
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'd1'), 'tool reply');
+    const reply = c.upstreamSeen.find((m) => m.items?.[0]?.call_id === 'd1');
+    expect(reply.items[0].role).toBe('tool');
+    expect(JSON.parse(reply.items[0].content[0].text).status).toBe('started');
+    // 模型说话:声音以二进制帧到客户端
+    c.up({ type: 'response.output_audio.delta', delta: Buffer.from([1, 2, 3, 4]).toString('base64') });
+    c.up({ type: 'response.done' });
+    await c.until(() => c.clientAudio.length, 'client audio');
+    expect([...c.clientAudio[0]]).toEqual([1, 2, 3, 4]);
+    // 麦克风:按 20ms 一包送上去
+    c.client.send(Buffer.alloc(3200));
+    await c.until(() => c.upstreamSeen.filter((m) => m.type === 'input_audio_buffer.append').length >= 5, 'audio packets');
+    expect(c.upstreamSeen.some((m) => m.type === 'response.create')).toBe(false);
+    // 通话中途开实时操控:整份 session 重发(音色还在)
+    c.toEngine({ type: 'live', on: true });
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'session.update'), 'live session.update');
+    const upd = c.upstreamSeen.find((m) => m.type === 'session.update');
+    expect(upd.session.audio.output.voice).toBe('zh_female_vv_jupiter_bigtts');
+    expect(upd.session.tools.map((t: any) => t.name)).toEqual(['ask_tangu', 'stop_tangu']);
+    // 挂断:先 session.close
+    c.client.close();
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'session.close'), 'session.close');
+  });
+
+  it('speaks a Tangu result with speech_text_buffer (the call model ignores mid-call text), then refreshes the session', { timeout: 15_000 }, async () => {
+    const c = await dial({ startRun: async () => 'run-r' }, { model: 'volcengine/seeduplex', locale: 'zh' }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', text: '查一下天气' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'r1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'weather', heard: '查一下天气' }) }] });
+    c.up({ type: 'response.output_text.done', text: '好的，我去查。' });
+    c.up({ type: 'response.done' });
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'r1'), 'tool reply');
+    runStatus.set('run-r', { status: 'done', result: JSON.stringify({ content: '## 天气\n- 明天**晴**，3 到 12 度。' }) });
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'speech_text_buffer.commit'), 'spoken result', );
+    expect(c.upstreamSeen.find((m) => m.type === 'speech_text_buffer.commit').text).toBe('天气 明天晴，3 到 12 度。');
+    // 中途的文字条目、response.create 都不上豆包
+    expect(c.upstreamSeen.some((m) => m.item?.type === 'message' || m.type === 'response.create')).toBe(false);
+    const updatesBefore = c.upstreamSeen.filter((m) => m.type === 'session.update').length;
+    c.up({ type: 'response.output_audio.done' });
+    c.up({ type: 'response.done' });
+    // 念完:当作助手这轮的话给客户端,并重发整份 session
+    await c.until(() => c.clientSeen.some((m) => m.type === 'response.audio_transcript.done' && m.transcript === '天气 明天晴，3 到 12 度。'), 'transcript');
+    await c.until(() => c.upstreamSeen.filter((m) => m.type === 'session.update').length > updatesBefore, 'session refresh');
+    // 不认的工具也要答,别让那一轮挂着
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'x1', name: 'stop_tangu', arguments: '{}' }] });
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'x1'), 'ignored reply');
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.items?.[0]?.call_id === 'x1').items[0].content[0].text)).toEqual({ status: 'ignored' });
+  });
+
+  // 12-19 台架实测:进度那句还没念出来就被用户插话取消,上游只回 response.canceled;之后模型为用户新要求调的 ask_tangu 不能被当成「进度里冒出来的」忽略掉
+  it('a progress line cancelled before it is heard does not swallow the user\'s next request', { timeout: 15_000 }, async () => {
+    process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '1';
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'run-p', liveControl: live }, { model: 'volcengine/seeduplex', live_control: true, locale: 'zh' }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', text: '打开音乐' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'm1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'open music', heard: '打开音乐' }) }] });
+    c.up({ type: 'response.output_text.done', text: '好。' });
+    c.up({ type: 'response.done' });
+    await c.until(() => live.calls.some((x) => x.op === 'start'), 'provider start');
+    await new Promise((r) => setTimeout(r, 50));
+    live.sink().progress('正在打开应用…');
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'speech_text_buffer.commit'), 'progress spoken');
+    // 用户插话 → 中继取消 → 上游只回 canceled
+    c.up({ type: 'conversation.item.input_audio_transcription.started', item_id: 'u2' });
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'response.cancel'), 'cancel');
+    c.up({ type: 'response.canceled' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', text: '再把亮度调高' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'b1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'raise brightness', heard: '再把亮度调高' }) }] });
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'b1'), 'tool reply');
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.items?.[0]?.call_id === 'b1').items[0].content[0].text).status).toBe('started');
+    await c.until(() => live.calls.filter((x) => x.op === 'start').length >= 2, 'second provider start');
+    expect(live.calls.filter((x) => x.op === 'start')[1].run.task).toBe('raise brightness');
+    process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '6000';
+  });
 });

@@ -233,13 +233,30 @@ describe('实时语音:自带百炼直连,否则走 Forsion 云端', () => {
   const make = (withCloud = true) => createMultiBrain({ llm: {}, assets: {}, ...(withCloud ? { realtime: { endpoint: cloud } } : {}) } as any, createProviderRegistry([
     { providerId: 'bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-user' },
     { providerId: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-ds' },
+    { providerId: 'volcengine', baseUrl: 'https://openspeech.bytedance.com', apiKey: 'volc-key' },
   ]));
   beforeEach(() => { cloud.mockClear(); delete process.env.TANGU_REALTIME_UPSTREAM; });
+
+  it('命中火山引擎豆包语音 provider:X-Api-Key 直连 Seeduplex,带豆包方言与上游模型名', () => {
+    expect(make().realtime!.endpoint('volcengine/seeduplex')).toEqual({
+      url: 'wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue', headers: { 'X-Api-Key': 'volc-key' }, dialect: 'doubao', apiModel: '1.2.6.1' });
+    expect(make().realtime!.endpoint('volcengine/1.2.6.2').apiModel).toBe('1.2.6.2');
+    process.env.TANGU_REALTIME_UPSTREAM = 'ws://127.0.0.1:9/fake';
+    expect(make().realtime!.endpoint('volcengine/seeduplex').url).toBe('ws://127.0.0.1:9/fake');
+    expect(cloud).not.toHaveBeenCalled();
+  });
 
   it('命中本机百炼 provider:直连、用用户的 key,不碰云端', () => {
     expect(make().realtime!.endpoint('bailian/qwen3.5-omni-flash-realtime')).toEqual({
       url: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime', headers: { Authorization: 'Bearer sk-user' } });
     expect(cloud).not.toHaveBeenCalled();
+  });
+  it('只按主机名认豆包:路径或查询里带豆包域名的百炼地址照旧走百炼', async () => {
+    const { isVolcVoiceBase } = await import('./multiBrain.js');
+    expect(isVolcVoiceBase('https://openspeech.bytedance.com')).toBe(true);
+    expect(isVolcVoiceBase('https://dashscope.aliyuncs.com/compatible-mode/v1?x=openspeech.bytedance.com')).toBe(false);
+    expect(isVolcVoiceBase('https://proxy.example.com/openspeech.bytedance.com/v1')).toBe(false);
+    expect(isVolcVoiceBase('not a url')).toBe(false);
   });
   it('不带 provider 前缀(云端的实时模型 id,含导入出来的 pr-<hash>):走云端,用 Forsion 的 token,用户的 key 不外带', () => {
     for (const id of ['qwen3.5-omni-flash-realtime', 'pr-0a1b2c']) {

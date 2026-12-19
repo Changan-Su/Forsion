@@ -41,3 +41,37 @@ describe('拨出去时的音色', () => {
     expect(defaultVoiceFor('bailian/qwen3.8-omni-flash-realtime', cloudModel)).toBe('Tina')
   })
 })
+
+// 12-19 豆包实时语音(Seeduplex):火山引擎豆包语音连接也能直连打;音色走豆包那一族。
+describe('Doubao realtime voice', () => {
+  it('is a direct call provider and has its own default voice', async () => {
+    const { isRealtimeProvider, isVolcVoice, isDoubaoFamily, DOUBAO_DEFAULT_VOICE } = await import('./realtimeModel')
+    expect(isVolcVoice({ baseUrl: 'https://openspeech.bytedance.com' })).toBe(true)
+    expect(isVolcVoice({ baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' })).toBe(false) // 方舟不是
+    expect(isRealtimeProvider({ baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' })).toBe(true)
+    expect(isDoubaoFamily('volcengine/seeduplex')).toBe(true)
+    expect(isDoubaoFamily('volcengine/1.2.6.1')).toBe(true)
+    expect(isDoubaoFamily('bailian/qwen3.8-omni-flash-realtime')).toBe(false)
+    expect(defaultVoiceFor('volcengine/seeduplex')).toBe(DOUBAO_DEFAULT_VOICE)
+    expect(defaultVoiceFor('bailian/qwen3.8-omni-flash-realtime')).toBe('Tina')
+  })
+  it('unset call model falls back to Bailian first, then a Doubao connection', () => {
+    const volc = { providerId: 'volcengine', baseUrl: 'https://openspeech.bytedance.com' }
+    const ds = { providerId: 'bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
+    expect(effectiveRealtimeModel({ realtimeModelUnset: true }, { signedIn: false, providers: [volc] })).toBe('volcengine/seeduplex')
+    expect(effectiveRealtimeModel({ realtimeModelUnset: true }, { signedIn: false, providers: [volc, ds] })).toBe('bailian/qwen3.8-omni-flash-realtime')
+  })
+  it('does not carry a voice of the other family when the effective model changes by itself', async () => {
+    const { resolveRealtimeCall } = await import('./realtimeModel')
+    const ds = { providerId: 'bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
+    const volc = { providerId: 'volcengine', baseUrl: 'https://openspeech.bytedance.com' }
+    expect(resolveRealtimeCall({ realtimeModelUnset: true, realtimeVoice: 'zh_female_vv_jupiter_bigtts' }, { signedIn: false, providers: [volc, ds] })).toEqual({ model: 'bailian/qwen3.8-omni-flash-realtime', voice: '' })
+    expect(resolveRealtimeCall({ realtimeModelUnset: true, realtimeVoice: 'Tina' }, { signedIn: false, providers: [volc] })).toEqual({ model: 'volcengine/seeduplex', voice: '' })
+    expect(resolveRealtimeCall({ realtimeModelUnset: true, realtimeVoice: 'S_myclone' }, { signedIn: false, providers: [volc] }).voice).toBe('S_myclone')
+    expect(resolveRealtimeCall({ realtimeModelId: 'bailian/qwen3.8-omni-flash-realtime', realtimeVoice: 'Cindy' }, { signedIn: false }).voice).toBe('Cindy')
+  })
+  it('recognises the Doubao host by hostname only', async () => {
+    const { isVolcVoice } = await import('./realtimeModel')
+    expect(isVolcVoice({ baseUrl: 'https://dashscope.aliyuncs.com/v1?h=openspeech.bytedance.com' })).toBe(false)
+  })
+})
