@@ -2317,9 +2317,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-dm-typing { display: inline-flex; gap: 4px; align-items: center; padding: 12px 14px; border-radius: var(--radius-lg, 16px); background: var(--bg-card, var(--overlay-light)); }
 .t2-dm-typing > i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint, var(--text-muted)); }
 @media (prefers-reduced-motion: no-preference) {
-  .t2-dm-typing > i { animation: t2-dm-typing 1.2s ease-in-out infinite; }
-  .t2-dm-typing > i:nth-child(2) { animation-delay: .15s; }
-  .t2-dm-typing > i:nth-child(3) { animation-delay: .3s; }
+  /* 一圈 1.2s 是循环节拍,不是界面补间,动效 token 里没有这一档:写成本地变量;三个点依次错开一档 fast */
+  .t2-dm-typing > i { animation: t2-dm-typing var(--t2-dm-typing-cycle, 1.2s) ease-in-out infinite; }
+  .t2-dm-typing > i:nth-child(2) { animation-delay: var(--duration-fast); }
+  .t2-dm-typing > i:nth-child(3) { animation-delay: calc(var(--duration-fast) * 2); }
 }
 @keyframes t2-dm-typing { 0%, 60%, 100% { opacity: .35; } 30% { opacity: 1; } }
 
