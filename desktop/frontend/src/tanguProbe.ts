@@ -33,7 +33,8 @@ import {
   type TanguStartChatResult,
   type UsageChatMatch,
 } from '@amadeus/plugins/tanguSeam'
-import { activeChatModelId, currentAuthGeneration, useApp, type AppState } from './stores/appStore'
+import { activeChatModelId, currentAuthGeneration, defaultModelOf, useApp, type AppState } from './stores/appStore'
+import { HOME_REF } from './services/engine/target'
 import { sessionWorkspaceKey } from '../../../tangu-agent/src/contracts/clientTypes'
 import { stickyDefaults } from '../../../tangu-agent/src/contracts/sessionDefaults'
 import { agentStatusOfTarget, resolveStatusTarget, statusKey } from './stores/agentStatus'
@@ -164,8 +165,9 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
     return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : models.find(m => m.source === 'direct' && m.id === cfg?.asrModelId)?.id || cat?.fileTranscriptionModelId || '' }
   }
   const llm = (cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true }))
-  // Chat: conversation models only (no machine translation); empty follows the default chat model, not this window's.
-  if (kind === 'chat') return { models: llm, defaultModelId: cat?.defaultModelId || '' }
+  // Chat: conversation models only (no machine translation). Empty follows the desktop's default chat model (what a new
+  // conversation on this machine uses), not this window's model and not the engine catalog's own default.
+  if (kind === 'chat') return { models: llm, defaultModelId: defaultModelOf({ cfg: useApp.getState().cfg, modelsResp: cat ?? null }, HOME_REF) || cat?.defaultModelId || '' }
   const models = [
     ...llm,
     ...(cat?.translateModels || []).map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider || 'Forsion', source: 'forsion' as const, available: true, supportsCorrection: false })),
