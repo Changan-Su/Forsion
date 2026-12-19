@@ -91,7 +91,7 @@ export function AmadeusBacklinksView() {
             <div className="amx-list">
               {refs.map((r) => (
                 <div key={r.path} className="amx-backlink-group">
-                  <button className="amx-list-item amx-backlink-src" onClick={(e) => go(r.path, newTabOf(e))} title={r.path}>
+                  <button className="amx-list-item amx-backlink-src" onClick={(e) => go(r.path, newTabOf(e))} title={r.path} data-hover-wiki={r.path}>
                     {r.title}
                   </button>
                   {(r.hits ?? (r.snippet ? [{ line: 1, text: r.snippet }] : [])).map((h, i) => (
@@ -116,7 +116,7 @@ export function AmadeusBacklinksView() {
                 <div className="amx-list">
                   {unlinked.map((m) => (
                     <div key={m.path} className="amx-backlink-group">
-                      <button className="amx-list-item amx-backlink-src" onClick={(e) => go(m.path, newTabOf(e))} title={m.path}>
+                      <button className="amx-list-item amx-backlink-src" onClick={(e) => go(m.path, newTabOf(e))} title={m.path} data-hover-wiki={m.path}>
                         {m.title}
                       </button>
                       {m.hits.map((h, i) => (

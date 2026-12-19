@@ -17,8 +17,9 @@
  *  C3 移到 Desk:Desk 里目标卡可见、聊天里是占位、旧挂载已卸载;收回时反向各一次
  *  C4 盘上删掉帖子 B(先断言删除成功、引擎回 missing)→ Desk 里新挂的卡和收回后的卡在自己的读取走完后标「已删除」、没有打开按钮
  *  C4b 写坏帖子 C 的文件(不重读目录,引擎回的不是 missing)→ 重挂并读完后不标「已删除」、保留按钮和原文
- *  C5 点帖子 A →停在帖子 A;C6 点回复卡 → 原帖里定位到这条回复;C7 点草稿卡 → 进到这份草稿的审核
- *  C8 草稿审核页开着时离开小洛书(Feed 卸载)后,点帖子 A 的卡仍能打开小洛书并停在帖子 A
+ *  C5 普通点帖子 A → 预览卡里读帖子、不切 Space,预览里「在小洛书中打开」→ 停在帖子 A;C5b 普通点回复卡 → 预览里原帖、标出这条回复
+ *  C6 ⌘ 点回复卡 → 原帖里定位到这条回复;C7 点草稿卡 → 进到这份草稿的审核
+ *  C8 草稿审核页开着时离开小洛书(Feed 卸载)后,⌘ 点帖子 A 的卡仍能打开小洛书并停在帖子 A
  *  C9 切到英文(不重载):卡片原位换文案,「已删除」保留
  * 截图(浅色一套、深色一套、Desk、英文帖子卡)按次写到 SHOT_DIR/<时间戳>/(缺省系统临时目录 luoshu-chat-card-shots)。
  *
@@ -387,7 +388,7 @@ async function main() {
 
     cards = await cardState(win)
     const a = at(0)[0]
-    check('C2 帖子卡:标题、正文、作者、统计、「在小洛书中查看」、卡头「帖子 · 小洛书」', a && a.title === TITLE_A && a.body.includes('水洼') && a.by.includes('Scout') && a.stats === 2 && a.open === '在小洛书中查看' && a.head.startsWith('帖子'), JSON.stringify(a))
+    check('C2 帖子卡:标题、正文、作者、统计、「查看」、卡头「帖子 · 小洛书」', a && a.title === TITLE_A && a.body.includes('水洼') && a.by.includes('Scout') && a.stats === 2 && a.open === '查看' && a.head.startsWith('帖子'), JSON.stringify(a))
     check('C2 帖子卡:封面缩略图读出来了(blob:)', a && a.cover.startsWith('blob:'), a?.cover)
     const rp = at(2)[0]
     check('C2 回复卡:「回复 《原帖标题》」', rp && rp.context === `回复 《${TITLE_A}》` && rp.body.includes('雨后的空气'), JSON.stringify(rp))
@@ -443,19 +444,19 @@ async function main() {
     check('C4b 帖子 C 的文件已写坏、引擎对 C 回的错误不是 missing', files.length >= 1 && files.every((f) => fs.readFileSync(f, 'utf8') === 'not a post') && !!brokenC.body?.error && brokenC.body.error !== 'missing', `文件=${files.length} detail=${JSON.stringify(brokenC.body)}`)
     const movedC = await moveRoundTripOrNull(win, sid, callId(4), 'C4b')
     const backC = movedC && (await moveBack(win, sid, callId(4), movedC.handle, 'C4b'))
-    check('C4b 读完后不标「已删除」,保留原文和打开按钮,只是没有统计', backC && !backC.gone && backC.title === TITLE_C && backC.stats === 0 && backC.open === '在小洛书中查看', JSON.stringify(backC))
+    check('C4b 读完后不标「已删除」,保留原文和打开按钮,只是没有统计', backC && !backC.gone && backC.title === TITLE_C && backC.stats === 0 && backC.open === '查看', JSON.stringify(backC))
 
     // C9 切英文(不重载):原位换文案,已删除保留
     await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('ui:sync', { prefs: { tangu_locale: 'en' } }) })
     const english = await until(async () => {
       const s = await cardState(win)
       const A = s.find((c) => c.call === callId(0) && !c.desk), B = s.find((c) => c.call === callId(1) && !c.desk), R = s.find((c) => c.call === callId(2) && !c.desk)
-      return A?.open === 'View in Luoshu' && A.cover && B?.gone === 'Deleted' && !B.open && R?.context === `Reply to “${TITLE_A}”` ? { A, B, R } : null
+      return A?.open === 'View' && A.cover && B?.gone === 'Deleted' && !B.open && R?.context === `Reply to “${TITLE_A}”` ? { A, B, R } : null
     }, 8000, 250)
     check('C9 切英文:按钮和「回复」原位换成英文,封面和「已删除」(Deleted)保留', !!english, JSON.stringify(english || (await cardState(win)).filter((c) => [callId(0), callId(1)].includes(c.call))))
     await shot(win, 'en-post', chatCard(callId(0)))
     await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('ui:sync', { prefs: { tangu_locale: 'zh' } }) })
-    await until(async () => (await cardState(win)).find((c) => c.call === callId(0))?.open === '在小洛书中查看', 8000, 250)
+    await until(async () => (await cardState(win)).find((c) => c.call === callId(0))?.open === '查看', 8000, 250)
 
     // 深色一套(重载后卡片重挂)
     await win.evaluate(() => { localStorage.setItem('forsion_theme_pref', 'dark'); localStorage.setItem('forsion_theme', 'dark') })
@@ -479,19 +480,37 @@ async function main() {
       const r = await reading(win)
       return r && r.text.includes('水洼') && !r.text.includes(TITLE_B) && r.top.includes('帖子与讨论') ? r : null
     }, 15_000, 300)
+    const spaceBefore = await activeSpace(win)
+    const peek = () => win.evaluate(() => {
+      const n = [...document.querySelectorAll('.lcl-preview .luoshu.ls-peek')].find((x) => x.getClientRects().length)
+      return n ? { text: n.textContent || '', settled: n.dataset.settled === '1', arrival: n.querySelector('.ls-reply.ls-arrival')?.dataset.reply || '', full: !!n.querySelector('[data-action="open-full"]') } : null
+    })
     await win.locator(`${surface} ${chatCard(callId(0))} [data-action="open"]`).click()
-    check('C5 点帖子 A 的「在小洛书中查看」→ 小洛书打开并停在帖子 A', !!(await landOnA()), `space=${await activeSpace(win)}`)
+    const peekA = await until(async () => { const p = await peek(); return p?.settled && p.text.includes('水洼') ? p : null }, 15_000, 300)
+    check('C5 普通点帖子 A 的「查看」→ 预览卡里读到帖子 A 正文和讨论,没有切走 Space', !!peekA && peekA.full && (await activeSpace(win)) === spaceBefore && !!(await win.locator(`${surface} ${chatCard(callId(0))}`).count()), `space=${await activeSpace(win)} ${JSON.stringify(peekA)}`)
+    await shot(win, 'peek-post')
+    await win.locator('.lcl-preview .luoshu.ls-peek [data-action="open-full"]').click()
+    check('C5 预览卡里点「在小洛书中打开」→ 小洛书打开并停在帖子 A', !!(await landOnA()), `space=${await activeSpace(win)}`)
     await shot(win, 'open-in-luoshu')
+
+    // C5b 回复卡普通点 → 预览里是原帖 A,这条回复标出来
+    if (!(await openChat())) throw new Error('回不到检查会话')
+    await win.locator(`${surface} ${chatCard(callId(2))} [data-action="open"]`).click()
+    const peekR = await until(async () => { const p = await peek(); return p?.settled && p.text.includes('水洼') && p.arrival ? p : null }, 15_000, 300)
+    check('C5b 普通点回复卡 → 预览里是原帖 A,标出的正是这条回复', peekR?.arrival === reply?.id, JSON.stringify(peekR))
+    await shot(win, 'peek-reply')
+    await win.keyboard.press('Escape')
+    await until(async () => !(await peek()), 4000, 200)
 
     // C6 回复卡 → 停在原帖 A、那条回复高亮
     if (!(await openChat())) throw new Error('回不到检查会话')
-    await win.locator(`${surface} ${chatCard(callId(2))} [data-action="open"]`).click()
+    await win.locator(`${surface} ${chatCard(callId(2))} [data-action="open"]`).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
     const arrived = await until(async () => (await activeSpace(win)) === 'luoshu' && win.evaluate(({ id }) => {
       const n = [...document.querySelectorAll(`.luoshu.ls-main [data-reply="${id}"]`)].find((x) => x.getClientRects().length)
       return !!n && n.classList.contains('ls-arrival') && (n.closest('.luoshu.ls-main')?.textContent || '').includes('水洼')
     }, { id: reply?.id }), 15_000, 300)
     const replyDiag = await win.evaluate((id) => [...document.querySelectorAll(`[data-reply="${id}"]`)].map((n) => ({ cls: n.className, vis: n.getClientRects().length, inMain: !!n.closest('.luoshu.ls-main'), mainHasA: (n.closest('.luoshu.ls-main')?.textContent || '').includes('水洼') })), reply?.id)
-    check('C6 点回复卡 → 小洛书打开原帖 A 并定位到这条回复', !!arrived, `space=${await activeSpace(win)} ${JSON.stringify(replyDiag)}`)
+    check('C6 ⌘ 点回复卡 → 小洛书打开原帖 A 并定位到这条回复', !!arrived, `space=${await activeSpace(win)} ${JSON.stringify(replyDiag)}`)
     await shot(win, 'reply-open-in-luoshu')
 
     // C7 草稿卡 → 进到这份草稿的审核编辑处
@@ -510,8 +529,8 @@ async function main() {
     if (!(await openChat())) throw new Error('回不到检查会话')
     const feedGone = await until(async () => (await win.locator('.luoshu.ls-main').count()) === 0, 6000, 200)
     check('C8 离开审核页后 Feed 已卸载(DOM 里没有 .luoshu.ls-main)', !!feedGone, `剩 ${await win.locator('.luoshu.ls-main').count()} 个`)
-    await win.locator(`${surface} ${chatCard(callId(0))} [data-action="open"]`).click()
-    check('C8 关掉审核页后点帖子 A 的卡 → 小洛书仍打开并停在帖子 A', !!(await landOnA()), `space=${await activeSpace(win)}`)
+    await win.locator(`${surface} ${chatCard(callId(0))} [data-action="open"]`).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
+    check('C8 关掉审核页后 ⌘ 点帖子 A 的卡 → 小洛书仍打开并停在帖子 A', !!(await landOnA()), `space=${await activeSpace(win)}`)
 
     check('页面没有抛错', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
     finished = true

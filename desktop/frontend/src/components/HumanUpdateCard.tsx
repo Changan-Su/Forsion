@@ -9,6 +9,7 @@ import { TASK_CARD_TTL_MS } from '../views/chat2/pendingTasks'
 import type { TanguDesktopConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { targetForSession, type EngineTarget } from '../services/engine/targets'
 import { agentName } from '../agentName'
+import { Markdown } from './Markdown'
 import './humanMessages'
 import './humanCollaboration.css'
 import './selfUpdates.css'
@@ -25,6 +26,8 @@ registerMessages({
   'human.ask.undoAllN': { zh: '全部撤销', en: 'Undo all' },
   'human.ask.inDeck': { zh: '{name}想请你配合 {n} 件事 · 在对话最下面', en: 'Requests from {name}: {n} · at the end of the chat' },
   'human.ask.inDeckAnon': { zh: '想请你配合 {n} 件事 · 在对话最下面', en: 'Requests for you: {n} · at the end of the chat' },
+  'human.ask.hide': { zh: '收起说明', en: 'Hide handbook' },
+  'human.ask.current': { zh: '现在的协作说明', en: 'Current handbook' },
 })
 
 /** 处理记录一变就重渲(卡片堆据此把处理过的卡拿走;流里那行跟着变)。 */
@@ -95,6 +98,8 @@ function HumanUpdate({ change, engine, cfg, sessionId }: { change: HumanChange; 
   const name = useApp(s => scope.kind === 'agent' ? agentName(s.agentDefs.find(a => a.slug === scope.slug)) || scope.slug : scope.kind === 'project' ? scope.cwd.split(/[\\/]/).filter(Boolean).at(-1) : '')
   const projectPath = useApp(s => [...s.sessions, ...s.archivedSessions].find(x => x.id === sessionId)?.project_path)
   const [doc, setDoc] = useState<HumanDocument | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  // 共识那份原本「查看」要跳去 Agents 的「我」页:改成就地展开这份说明(只读,内容就是上面已经读到的 doc);⌘ / Ctrl 点和「修改」照旧去整页
+  const [peek, setPeek] = useState(false)
   const target = targetOf(change, sessionId)
   const validScope = (d: HumanDocument) => d.scope.kind === scope.kind && (d.scope.kind === 'agent' && scope.kind === 'agent' ? d.scope.slug === scope.slug
     : d.scope.kind === 'human' && scope.kind === 'human' ? d.scope.file === scope.file : d.scope.kind === 'project' && scope.kind === 'project' && d.scope.cwd === scope.cwd)
@@ -123,9 +128,16 @@ function HumanUpdate({ change, engine, cfg, sessionId }: { change: HumanChange; 
     <div className="human-scope">{name ? `${name} · ` : ''}{t(change.scope.kind === 'agent' ? 'human.agent' : change.scope.kind === 'human' ? 'human.shared' : 'human.project')} · <span className="human-applied">{t(undone ? 'human.undone' : 'human.applied')}</span></div>
     <p className="human-say">{change.summary}</p>
     {change.evidence && <p className="human-why">{t('human.ask.why', { text: change.evidence })}</p>}
-    <div className="human-actions"><button type="button" className="profile-text-action" onClick={() => open()}>{t('human.view')}</button><button type="button" className="profile-text-action" onClick={() => open(true)}>{t('human.revise')}</button>
+    <div className="human-actions"><button type="button" className="profile-text-action" aria-expanded={scope.kind === 'human' ? peek : undefined} data-human-view
+      onClick={(e) => { if (scope.kind === 'human' && !e.metaKey && !e.ctrlKey) setPeek(v => !v); else open() }}>{t(peek ? 'human.ask.hide' : 'human.view')}</button><button type="button" className="profile-text-action" onClick={() => open(true)}>{t('human.revise')}</button>
       {!undone && <button type="button" className="profile-text-action" disabled={busy || !canUndo} title={!canUndo && doc ? t('human.undoConflict') : undefined} onClick={() => void undo()}><Undo2 size={12} />{t('human.undo')}</button>}
     </div>
+    {peek && <div className="human-peek" data-human-peek>
+      <small>{t('human.ask.current')}</small>
+      {!doc ? <p className="human-empty">{t('human.loading')}</p>
+        : doc.content.trim() ? <div className="md-body"><Markdown content={doc.content} allowRun={false} /></div>
+        : <p className="human-empty">{t('human.empty')}</p>}
+    </div>}
     {error && <p className="agent-profile-error" role="alert">{error}</p>}
   </article>
 }
