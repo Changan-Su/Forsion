@@ -13,8 +13,13 @@ describe('小结栏插件卡按模式筛', () => {
   }
   const list = [card('plugin:study:subject'), card('plugin:study:today'), card('plugin:study:review'), card('plugin:other:x')]
 
-  it('内置模式(任务 / 私聊 / 团队):小结栏一张不筛', () => {
-    for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [study])).toEqual(list)
+  it('内置模式(任务 / 私聊 / 团队):只拿掉点名为 head / empty 的卡,rail 点名的和别的插件卡照出', () => {
+    for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [study]).map((e) => e.key)).toEqual(['plugin:study:review', 'plugin:other:x'])
+    for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [])).toEqual(list)
+  })
+  it('内置模式:注册者对不上的同名卡不拿掉', () => {
+    const fake = { ...card('plugin:study:today'), pluginId: 'impostor' }
+    expect(railPluginCards([fake], 'task', [study])).toEqual([fake])
   })
   it('插件模式会话:出 rail 点名的 + 没被任何模式点名的;自己的 head / empty 不出', () => {
     expect(railPluginCards(list, 'plugin:study/learn', [study]).map((e) => e.key)).toEqual(['plugin:study:review', 'plugin:other:x'])

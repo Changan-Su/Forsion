@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../stores/appStore'
-import { chatModeRender, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
+import { chatModeRender, chatModeRenders, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
 import type { ModeTerm } from '../../components/modeProse'
 import type { SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 
@@ -117,11 +117,16 @@ export function cardOwner(key: string): string | null {
 /** 登记的这张卡确实是 key 里写的那个插件注册的(别名撞上别的插件的 id 时不认)。 */
 export const ownsCard = (e: SummaryCardEntry, key: string): boolean => e.key === key && cardOwner(key) === e.pluginId
 
-/** 小结栏里的插件卡筛选。内置模式(任务 / 私聊 / 团队):原样,一张不筛。
+/** 小结栏里的插件卡筛选。内置模式(任务 / 私聊 / 团队):只拿掉被模式点名为 head / empty 的卡(那是课题条、空会话卡,
+ *  不是小结栏卡;点名只认卡的注册者自己),其余原样,`rail.cards` 点名的也照常出。
  *  插件模式的会话:出它 `rail.cards` 点名的卡,加上没被任何已知模式点名的插件卡;它自己点名为 head / empty 的不出。 */
 export function railPluginCards(list: readonly SummaryCardEntry[], modeId: string, renders: Iterable<ChatModeRender>): SummaryCardEntry[] {
-  if (!isPluginModeId(modeId)) return list as SummaryCardEntry[]
   const all = [...renders]
+  if (!isPluginModeId(modeId)) {
+    const placed = new Set<string>()
+    for (const r of all) for (const k of [r.surround?.head?.card, r.empty?.card]) if (k) placed.add(k)
+    return placed.size ? list.filter((e) => !(cardOwner(e.key) === e.pluginId && placed.has(e.key))) : list as SummaryCardEntry[]
+  }
   const own = all.find((r) => r.id === modeId)
   const named = new Set<string>()
   for (const r of all) for (const k of [r.surround?.head?.card, r.empty?.card, ...(r.surround?.rail?.cards ?? [])]) if (k) named.add(k)
@@ -135,13 +140,8 @@ export function railPluginCards(list: readonly SummaryCardEntry[], modeId: strin
   })
 }
 
-/** 已知的插件模式(引擎报来的 + 这条会话自己的)各自的渲染声明。chatModes 不给整表,按 id 逐个取。 */
-export function useKnownModeRenders(modeId: string): ChatModeRender[] {
-  const engine = useApp((s) => s.pluginModes)
+/** 本机登记过的插件模式渲染声明(插件加载时同步登记,闸关着不登记);不等引擎的模式清单,冷开会话也齐。 */
+export function useKnownModeRenders(_modeId?: string): ChatModeRender[] {
   const v = useSyncExternalStore(subscribe, snap, snap)
-  return useMemo(() => {
-    const ids = new Set(engine.map((m) => m.id))
-    if (isPluginModeId(modeId)) ids.add(modeId)
-    return [...ids].flatMap((id) => { const r = chatModeRender(id); return r ? [r] : [] })
-  }, [engine, modeId, v])
+  return useMemo(() => chatModeRenders(), [v])
 }

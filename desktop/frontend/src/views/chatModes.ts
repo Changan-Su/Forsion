@@ -90,8 +90,11 @@ function deepFreeze<T>(v: T): T {
 
 /** 校验一份渲染声明,得出每个所有者名下那一份(冻结,只含数据;terms 单独取,必须是函数本身,不经访问器)。
  *  owners = 同一个包的全部名字(界面插件 id、包目录名、包内引擎插件 id):模式名按每个名字各登记一份,
- *  卡片前缀 `plugin:<名字>:` 属于其中任何一个都算这个包自己的卡。 */
-export function parseChatModeRender(owners: string | readonly string[], def: unknown): Array<ChatModeRender & { plugin: string }> {
+ *  卡片前缀 `plugin:<名字>:` 属于其中任何一个都算这个包自己的卡。
+ *  cardOwner = 这次激活的生效插件 id(商店装的是 `market-…`,和 `ctx.summary.registerCard` 登记卡片用的同一个):
+ *  给了就把声明里每个 `plugin:<名字>:<卡>` 都改写成 `plugin:<cardOwner>:<卡>`。商店目录的 owners 里没有包 id
+ *  (目录名和引擎插件 id 都不是它),所以前缀不再拿 owners 比;改写后只能指向本插件自己登记的卡,指不到别家的。 */
+export function parseChatModeRender(owners: string | readonly string[], def: unknown, cardOwner?: string): Array<ChatModeRender & { plugin: string }> {
   const names = [...new Set(typeof owners === 'string' ? [owners] : owners)].filter((x) => typeof x === 'string' && !!x)
   if (!names.length || !def || typeof def !== 'object') return []
   let d: Record<string, any>
@@ -104,8 +107,13 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     d = structuredClone(raw) as Record<string, any>
   } catch { return [] }
   if (typeof d.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(d.id)) return []
+  const PLUGIN_CARD = /^plugin:[a-z0-9][a-z0-9-]{0,63}:(.+)$/
   const own = (card: unknown): card is string => typeof card === 'string'
-    && (names.some((n) => card.startsWith(`plugin:${n}:`)) || ['summary', 'sources', 'scope', 'desk'].includes(card))
+    && ((cardOwner ? PLUGIN_CARD.test(card) : names.some((n) => card.startsWith(`plugin:${n}:`))) || ['summary', 'sources', 'scope', 'desk'].includes(card))
+  const rehome = (card: string): string => {
+    const m = cardOwner ? PLUGIN_CARD.exec(card) : null
+    return m ? `plugin:${cardOwner}:${m[1]}` : card
+  }
   const body: Omit<ChatModeRender, 'id'> = {}
   if (typeof d.icon === 'string' && /^[a-z0-9-]{1,40}$/.test(d.icon)) body.icon = d.icon
   body.views = ['document']
@@ -122,13 +130,13 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
   const sr = d.surround
   if (sr && typeof sr === 'object') {
     body.surround = {}
-    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) body.surround.head = { kind: 'subject', card: sr.head.card }
+    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) body.surround.head = { kind: 'subject', card: rehome(sr.head.card) }
     if (sr.rail && typeof sr.rail === 'object') body.surround.rail = {
       ...(sr.rail.open === 'auto' || sr.rail.open === 'closed' ? { open: sr.rail.open } : {}),
-      ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6) } : {}),
+      ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6).map(rehome) } : {}),
     }
   }
-  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: d.empty.card }
+  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: rehome(d.empty.card) }
   const out: Array<ChatModeRender & { plugin: string }> = []
   for (const plugin of names) {
     const id = `plugin:${plugin}/${d.id}`
@@ -153,12 +161,17 @@ export function installChatModeRenders(items: ReadonlyArray<ChatModeRender & { p
 }
 
 /** 校验并收下一份渲染声明;不合格的字段丢掉(不报错整份拒,宿主照缺省画)。返回撤销函数。 */
-export function registerChatModeRender(owners: string | readonly string[], def: unknown): () => void {
-  return installChatModeRenders(parseChatModeRender(owners, def))
+export function registerChatModeRender(owners: string | readonly string[], def: unknown, cardOwner?: string): () => void {
+  return installChatModeRenders(parseChatModeRender(owners, def, cardOwner))
 }
 
 export function chatModeRender(modeId: string): (ChatModeRender & { plugin: string }) | undefined {
   return renders.get(modeId)
+}
+
+/** 全部已登记的渲染声明(快照)。 */
+export function chatModeRenders(): Array<ChatModeRender & { plugin: string }> {
+  return [...renders.values()]
 }
 
 export function subscribeChatModeRenders(cb: () => void): () => void {

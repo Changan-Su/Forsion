@@ -920,6 +920,14 @@ export const Composer2: React.FC<{
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
   // 打开模式菜单时向引擎要一次插件模式清单(装 / 卸插件后不用重启就能看到)
   useEffect(() => { if (openMenu === 'mode') void useApp.getState().refreshPluginModes?.() }, [openMenu])
+  // 冷开一条插件模式会话时清单还没拉过,药丸会误写「不可用」:清单里没有当前模式就拉一次(每条会话只拉一次,真没装的不反复拉)
+  const pluginModeFetchedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeSessionMode || !isPluginModeId(activeSessionMode) || !activeSessionId) return
+    if (pluginModes.some((m) => m.id === activeSessionMode) || pluginModeFetchedFor.current === activeSessionId) return
+    pluginModeFetchedFor.current = activeSessionId
+    void useApp.getState().refreshPluginModes?.()
+  }, [activeSessionMode, activeSessionId, pluginModes])
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
   const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
