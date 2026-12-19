@@ -7,7 +7,7 @@ import './standalone' // 测试不走 activateTangu:自己装 Tangu 的 store �
 // 新增成员时把名字加进来;删成员要能说清是谁不再用它。
 const EXPECTED = [
   'achievementsOpen', 'activeId', 'activeSpecial', 'activeWorkspaceKey', 'addCloudProject', 'addLocalWorkspace',
-  'adoptSession', 'agentAvatars', 'agentDefs', 'answerInquiry', 'appendRefs', 'archiveSession', 'archivedSessions',
+  'adoptSession', 'agentAvatars', 'agentDefs', 'answerInquiry', 'appendRefs', 'archiveSession', 'archivedSessions', 'attachSessionRuns',
   'authAsked', 'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
   'clearJumpTarget', 'clearPendingChatQuote', 'clearSteerRestore', 'cloneGitProject', 'closeAchievements',
   'closeFeedback', 'closeMarket', 'closeSettings', 'cloudProjects', 'compact', 'compactingBySession',
