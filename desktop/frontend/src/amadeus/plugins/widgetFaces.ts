@@ -6,6 +6,7 @@
  * 认领同结果卡片(toolResultCards.ts):只认本插件捆绑包引擎半身此刻名下的工具,名单没拉到一律不认。组件先于旧的结果卡片认领;
  * 旧的 registerToolResultRenderer 照旧,视作「只有自绘脸、只去聊天」的组件(没有参数,不去重、不折叠、不能固定)。
  */
+import { lazy } from 'react'
 import { create } from 'zustand'
 import { componentKey, parseComponentKey, paramsJson, readParamsJson, COMPONENT_ID_RE, type ComponentParams } from '@amadeus-shared/componentRef'
 import { currentLocale } from '../../i18n'
@@ -17,12 +18,14 @@ export const DEFAULT_WIDGET_SIZES: readonly WidgetSize[] = ['md', 'wide', 'lg', 
 /** 一条回复里最多直接画几张组件,多的折叠成「还有 N 张」。 */
 export const WIDGETS_PER_REPLY = 5
 
-/** 注册时收紧:id 合规、有 mount、有名字;sizes / tools / library 不合规的那一项丢掉,不连坐整个组件。 */
+/** 注册时收紧:id 合规、mount / data 至少一个(2026-12-19 起 mount 可选)、有名字;sizes / tools / library 不合规的那一项丢掉,不连坐整个组件。 */
 export function normalizeWidget(def: unknown): WidgetContribution | null {
   if (!def || typeof def !== 'object') return null
   const d = def as Partial<WidgetContribution>
   const id = typeof d.id === 'string' ? d.id.trim() : ''
-  if (!COMPONENT_ID_RE.test(id) || typeof d.mount !== 'function') return null
+  const hasMount = typeof d.mount === 'function'
+  const hasData = typeof d.data === 'function'
+  if (!COMPONENT_ID_RE.test(id) || (!hasMount && !hasData)) return null
   const t = d.title
   const titleOk = (typeof t === 'string' && t.trim()) || typeof t === 'function' || (t && typeof t === 'object' && typeof (t as { zh?: unknown }).zh === 'string')
   if (!titleOk) return null
@@ -34,7 +37,10 @@ export function normalizeWidget(def: unknown): WidgetContribution | null {
   }
   const libParams = d.library && typeof d.library === 'object' ? readParamsJson(paramsJson(d.library.params ?? {}) ?? '') : null
   return {
-    id, title: d.title as WidgetContribution['title'], mount: d.mount,
+    id, title: d.title as WidgetContribution['title'],
+    ...(hasMount ? { mount: d.mount } : {}),
+    ...(hasData ? { data: d.data } : {}),
+    ...(d.private === true ? { private: true } : {}),
     sizes: sizes.length ? sizes : DEFAULT_WIDGET_SIZES,
     tools,
     ...(libParams ? { library: { params: libParams } } : {}),
@@ -134,7 +140,8 @@ export function widgetAsRenderer(claim: WidgetClaim, tool: string): ToolResultRe
     mount: (el, call) => {
       const mc = mountContext({ key: claim.key, item, params: claim.params, surface: call.surface === 'desk' ? 'desk' : 'chat', call, state: call.state })
       let off: (() => void) | void
-      try { off = item.mount(el, mc.ctx) } catch (e) { mc.dispose(); throw e }
+      // 只有数据脸的组件在聊天里不走这里(CardMount 直接画数据脸);万一走到,抛错 = 退回通用记录
+      try { if (!item.mount) throw new Error('widget has no mount'); off = item.mount(el, mc.ctx) } catch (e) { mc.dispose(); throw e }
       return () => { mc.dispose(); off?.() }
     },
   }
@@ -165,3 +172,8 @@ export function planWidgetCards(callIds: readonly string[], keyOf: (callId: stri
   }
   return { drop, hidden, fold }
 }
+
+// 数据脸(2026-12-19+)经这里交给聊天:PluginToolCard 算 Tangu 文件,只认这一个宿主模块(tangu-boundary 不加新依赖)。
+export { pickWidgetFace, isPhoneHost } from './widgetData'
+/** 聊天 / Desk 里画数据脸的组件,按需加载(components/WidgetDataFace.tsx)。 */
+export const LazyWidgetDataFace = lazy(() => import('../../components/WidgetDataFace').then((m) => ({ default: m.WidgetDataFace })))

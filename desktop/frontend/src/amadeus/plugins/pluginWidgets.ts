@@ -6,6 +6,9 @@
  * 什么时候调:卡挂上、插件 `invalidate()`、窗口回到前台(距上次 ≥30 秒)。同一张卡同一时刻只有一次在飞,新的一次把旧的取消。
  * 插件停用 / 重载:`revokePluginWidgets` 撤掉它的全部 provider 与缓存的行,在飞的取消。
  * ⚠️读不到 ≠ 没有:fn 抛错 / 超时画「读不到」占位,不当成空列表。
+ *
+ * 2026-12-19 起同一套也给数据脸(ctx.registerWidget 的 `data`,widgetData.ts)用:取数时机、在飞去重、10 秒超时、失败保留上一份全一样;
+ * 键里多了种类(p = manifest 卡的 provide,d = 组件的 data)和参数(paramsJson),surface 还可以是 chat / desk / cards / system。
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { subscribeLocale } from '../../i18n'
@@ -28,33 +31,52 @@ export interface WidgetListRow {
   now?: boolean
   /** 分组名(如 `明天`):和上一行不同时在这行上面画一个小标题。 */
   group?: string
+  /** 点这一行去哪(2026-12-19+,只收 forsion://);不给 = 卡的缺省去处。 */
+  url?: string
 }
 export interface WidgetList { rows: WidgetListRow[]; footer?: string; empty?: string }
 /** provide 的 fn 第一个参数(2026-12-19+):这张卡现在多大、放在哪。同一张卡在两处、两种大小 = 两份数据,各调各的。 */
 export interface PluginWidgetParams { size: WidgetTier; surface: Extract<WidgetSurface, 'home' | 'dashboard'> }
 export type PluginWidgetProvider = (params: PluginWidgetParams, opts: { signal: AbortSignal }) => unknown
-export type PluginWidgetData =
+/** 一份取数的状态;P 是拿到的东西(列表卡 = { list },数据脸 = { face })。loading / error 时带着上一份(有的话)。 */
+export type WidgetFetch<P> =
   | { status: 'none' } // 插件还没 provide(还在装载)
-  | { status: 'loading'; list?: WidgetList }
-  | { status: 'ok'; list: WidgetList }
-  | { status: 'error'; error: string; list?: WidgetList }
+  | ({ status: 'loading' } & Partial<P>)
+  | ({ status: 'ok' } & P)
+  | ({ status: 'error'; error: string } & Partial<P>)
+export type PluginWidgetData = WidgetFetch<{ list: WidgetList }>
+
+/** 一份取数的请求(内部):kind p = manifest 卡的 provide,d = 组件的 data。norm 把 fn 的返回收成存进缓存的那一份(抛错 = 读失败)。 */
+export interface WidgetFetchRequest {
+  kind: 'p' | 'd'
+  size: WidgetTier
+  surface: string
+  /** 只有 d 有:组件实例的参数(交给 fn 前冻结拷贝)。 */
+  params?: Readonly<Record<string, unknown>>
+  norm(raw: unknown): Record<string, unknown>
+}
 
 const ROWS_MAX = 50
 const TIMEOUT_MS = 10_000
 const FOCUS_STALE_MS = 30_000
 const REMOUNT_STALE_MS = 5_000
 
-/** provider 按卡登记(插件 / 卡);数据按「卡 + 档 + 位置」各存一份。卡 id 不含 `#`,插件 id 不含 `/`,前缀不会串。 */
+/** provider 按「种类 + 卡」登记;数据按「卡 + 种类 + 档 + 位置 + 参数」各存一份。卡 id 不含 `#`,插件 id 不含 `/`,前缀不会串。 */
 const key = (pluginId: string, widgetId: string): string => `${pluginId}/${widgetId}`
-const dataKey = (base: string, p: PluginWidgetParams): string => `${base}#${p.size}@${p.surface}`
+export const widgetFetchKey = (pluginId: string, widgetId: string, r: Pick<WidgetFetchRequest, 'kind' | 'size' | 'surface' | 'params'>): string =>
+  `${key(pluginId, widgetId)}#${r.kind}${r.size}@${r.surface}${r.kind === 'd' ? `?${JSON.stringify(r.params ?? {})}` : ''}`
 const baseOf = (k: string): string => k.slice(0, k.indexOf('#'))
+const kindOf = (k: string): 'p' | 'd' => (k[k.indexOf('#') + 1] === 'd' ? 'd' : 'p')
+const provKey = (kind: 'p' | 'd', base: string): string => `${kind}:${base}`
 /** 每次 provide 一个新身份:同一个函数登记两次,旧的撤销句柄也撤不掉新的那次(评审 12-19)。 */
-const providers = new Map<string, { fn: PluginWidgetProvider; token: object }>()
-const data = new Map<string, PluginWidgetData>()
+const providers = new Map<string, { fn: (p: never, opts: { signal: AbortSignal }) => unknown; token: object }>()
+const hasProvider = (k: string): boolean => providers.has(provKey(kindOf(k), baseOf(k)))
+const data = new Map<string, WidgetFetch<Record<string, unknown>>>()
 const inflight = new Map<string, AbortController>()
+const pending = new Map<string, Promise<void>>()
 const lastRun = new Map<string, number>()
 const watching = new Map<string, number>()
-const paramsOf = new Map<string, PluginWidgetParams>()
+const paramsOf = new Map<string, WidgetFetchRequest>()
 const subs = new Set<() => void>()
 const emit = (): void => { for (const f of [...subs]) f() }
 
@@ -81,15 +103,24 @@ export function normalizeWidgetList(raw: unknown): WidgetList {
       ...(typeof r.done === 'boolean' ? { done: r.done } : {}),
       ...(r.now === true ? { now: true } : {}),
       ...(text(r.group, 40) ? { group: text(r.group, 40) } : {}),
+      // 只收 forsion://(同 widgetData.widgetUrl)
+      ...(typeof r.url === 'string' && /^forsion:\/\/\S+$/i.test(r.url.trim()) && r.url.trim().length <= 2048 ? { url: r.url.trim() } : {}),
     })
   }
   return { rows, ...(text(o?.footer, 80) ? { footer: text(o?.footer, 80) } : {}), ...(text(o?.empty, 80) ? { empty: text(o?.empty, 80) } : {}) }
 }
 
+const listNorm = (raw: unknown): { list: WidgetList } => ({ list: normalizeWidgetList(raw) })
+const freezeDeep = <T>(v: T): T => { if (v && typeof v === 'object') { for (const x of Object.values(v as object)) freezeDeep(x); Object.freeze(v) } return v }
+
 function run(k: string): void {
-  const fn = providers.get(baseOf(k))?.fn
-  const params = paramsOf.get(k)
-  if (!fn || !params) return
+  const fn = providers.get(provKey(kindOf(k), baseOf(k)))?.fn as ((p: unknown, opts: { signal: AbortSignal }) => unknown) | undefined
+  const req = paramsOf.get(k)
+  if (!fn || !req) return
+  // 交给插件的那一份:p = { size, surface }(老口径),d = { params(冻结拷贝), size, surface }
+  const arg = (): unknown => (req.kind === 'd'
+    ? { params: freezeDeep(JSON.parse(JSON.stringify(req.params ?? {}))), size: req.size, surface: req.surface }
+    : { size: req.size, surface: req.surface })
   // 先换上新的再取消旧的:旧请求的 abort 回调里同步再 invalidate,嵌套的那次不会被外层这次盖掉、漏掉没取消的请求
   const ctl = new AbortController()
   const old = inflight.get(k)
@@ -98,32 +129,37 @@ function run(k: string): void {
   if (inflight.get(k) !== ctl) return // abort 回调里已经起了更新的一次
   lastRun.set(k, Date.now())
   const prev = data.get(k)
-  const list = prev && prev.status !== 'none' ? prev.list : undefined
-  data.set(k, { status: 'loading', list })
+  // 上一份(列表 / 数据脸):loading / error 时垫着
+  const keep: Record<string, unknown> = {}
+  if (prev && prev.status !== 'none') { const { status: _s, error: _e, ...rest } = prev as Record<string, unknown>; Object.assign(keep, rest) }
+  data.set(k, { status: 'loading', ...keep })
   emit()
   // 超时自己结算:插件回一个永远不结束、也不理 signal 的 Promise 时,光 abort() 不会让下面的 catch 跑,卡会一直转
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { ctl.abort(); reject(new Error('timed out')) }, TIMEOUT_MS) })
   // 排队到下一拍才调插件:这期间被撤销 / 顶掉的就不调了(停用之后不再跑插件代码)
-  Promise.race([Promise.resolve().then(() => { if (ctl.signal.aborted) throw new Error('aborted'); return fn({ ...params }, { signal: ctl.signal }) }), timeout])
+  const done = Promise.race([Promise.resolve().then(() => { if (ctl.signal.aborted) throw new Error('aborted'); return fn(arg(), { signal: ctl.signal }) }), timeout])
     .then((raw) => {
       if (inflight.get(k) !== ctl) return // 被更新的一次顶掉了 / 已撤销:迟到的结果不要
-      data.set(k, { status: 'ok', list: normalizeWidgetList(raw) })
+      data.set(k, { status: 'ok', ...req.norm(raw) })
     })
     .catch((e: unknown) => {
       if (inflight.get(k) !== ctl) return // 被更新的一次顶掉了
-      data.set(k, { status: 'error', error: e instanceof Error ? e.message : String(e), list })
+      data.set(k, { status: 'error', error: e instanceof Error ? e.message : String(e), ...keep })
     })
     .finally(() => {
       clearTimeout(timer)
+      if (pending.get(k) === done) pending.delete(k)
       if (inflight.get(k) === ctl) { inflight.delete(k); emit() }
     })
+  pending.set(k, done)
 }
 
 /** 这张卡(全部档、全部位置)的数据键;widgetId 不给 = 这个插件的全部卡。 */
 const keysOf = (pluginId: string, widgetId?: string): string[] => {
   const hit = (k: string): boolean => (widgetId ? baseOf(k) === key(pluginId, widgetId) : k.startsWith(`${pluginId}/`))
-  return [...new Set([...data.keys(), ...watching.keys(), ...inflight.keys()])].filter(hit)
+  // inflight 和 paramsOf 一样以数据键为键;fetchWidgetData 拿过但没挂着的也在 paramsOf 里
+  return [...new Set([...data.keys(), ...watching.keys(), ...inflight.keys(), ...paramsOf.keys()])].filter(hit)
 }
 /** 丢掉一份:在飞的取消(迟到的结果也就落不回缓存);没挂着的连参数和时间戳一起清,不留在内存里。 */
 const drop = (k: string): void => {
@@ -136,15 +172,23 @@ const drop = (k: string): void => {
 
 /** ctx.widgets.provide 的宿主那半:同一张卡再 provide 一次 = 换成新的 fn。返回撤销。 */
 export function providePluginWidget(pluginId: string, widgetId: string, fn: PluginWidgetProvider): () => void {
-  const base = key(pluginId, widgetId)
+  return provideKind('p', pluginId, widgetId, fn)
+}
+/** 组件的数据脸(registerWidget 的 data)登记进同一套;返回撤销。 */
+export function provideWidgetDataFn(pluginId: string, widgetId: string, fn: (p: never, opts: { signal: AbortSignal }) => unknown): () => void {
+  return provideKind('d', pluginId, widgetId, fn)
+}
+function provideKind(kind: 'p' | 'd', pluginId: string, widgetId: string, fn: (p: never, opts: { signal: AbortSignal }) => unknown): () => void {
+  const pk = provKey(kind, key(pluginId, widgetId))
   const token = {}
-  providers.set(base, { fn, token })
-  for (const k of keysOf(pluginId, widgetId)) { if (watching.get(k)) run(k); else drop(k) }
+  providers.set(pk, { fn, token })
+  const mine = (): string[] => keysOf(pluginId, widgetId).filter((k) => kindOf(k) === kind)
+  for (const k of mine()) { if (watching.get(k)) run(k); else drop(k) }
   emit()
   return () => {
-    if (providers.get(base)?.token !== token) return
-    providers.delete(base)
-    for (const k of keysOf(pluginId, widgetId)) drop(k)
+    if (providers.get(pk)?.token !== token) return
+    providers.delete(pk)
+    for (const k of mine()) drop(k)
     emit()
   }
 }
@@ -152,7 +196,7 @@ export function providePluginWidget(pluginId: string, widgetId: string, fn: Plug
 /** 插件说数据变了:正挂着的卡重拿,没挂着的丢掉缓存(下次挂上再拿)。不给 widgetId = 这个插件的全部卡。 */
 export function invalidatePluginWidget(pluginId: string, widgetId?: string): void {
   for (const k of keysOf(pluginId, widgetId)) {
-    if (!providers.has(baseOf(k))) continue
+    if (!hasProvider(k)) continue
     if (watching.get(k)) run(k)
     else drop(k) // 连在飞的一起取消:否则旧请求晚到又把过期的行填回缓存
   }
@@ -161,7 +205,7 @@ export function invalidatePluginWidget(pluginId: string, widgetId?: string): voi
 
 /** 停用 / 重载:这个插件的 provider、缓存的行、在飞的请求一并撤掉。 */
 export function revokePluginWidgets(pluginId: string): void {
-  for (const b of [...providers.keys()]) if (b.startsWith(`${pluginId}/`)) providers.delete(b)
+  for (const b of [...providers.keys()]) if (b.slice(2).startsWith(`${pluginId}/`)) providers.delete(b)
   for (const k of keysOf(pluginId)) drop(k)
   emit()
 }
@@ -172,39 +216,65 @@ function wire(): void {
   wired = true
   window.addEventListener('focus', () => {
     const now = Date.now()
-    for (const [k, n] of watching) if (n > 0 && providers.has(baseOf(k)) && now - (lastRun.get(k) ?? 0) >= FOCUS_STALE_MS) run(k)
+    for (const [k, n] of watching) if (n > 0 && hasProvider(k) && now - (lastRun.get(k) ?? 0) >= FOCUS_STALE_MS) run(k)
   })
   // 行里的文字是插件按语言给好的:切语言就整份重拿(没挂着的丢缓存)
   subscribeLocale(() => {
     for (const k of [...new Set([...data.keys(), ...watching.keys()])]) {
-      if (!providers.has(baseOf(k))) continue
+      if (!hasProvider(k)) continue
       if (watching.get(k)) run(k); else drop(k)
     }
     emit()
   })
 }
 
-const NONE: PluginWidgetData = { status: 'none' }
+const NONE = { status: 'none' } as const
 /** 一张插件卡的数据(主页、仪表盘):挂着就算在看(重拿只拿在看的)。size / surface 变了 = 换一份数据、另调一次 fn。 */
 export function usePluginWidgetData(pluginId: string, widgetId: string, p: PluginWidgetParams): PluginWidgetData {
-  const k = dataKey(key(pluginId, widgetId), p)
+  return useWidgetFetch(pluginId, widgetId, { kind: 'p', size: p.size, surface: p.surface, norm: listNorm }) as PluginWidgetData
+}
+
+/** 通用的「挂着就在看」取数(列表卡与数据脸共用)。req.norm 换了不重拿:同一个键的 norm 应当是同一种。 */
+export function useWidgetFetch(pluginId: string, widgetId: string, req: WidgetFetchRequest): WidgetFetch<Record<string, unknown>> {
+  const k = widgetFetchKey(pluginId, widgetId, req)
   useEffect(() => {
     wire()
-    paramsOf.set(k, { size: p.size, surface: p.surface })
+    paramsOf.set(k, req)
     const first = !watching.get(k)
     watching.set(k, (watching.get(k) ?? 0) + 1)
     // 卡挂上就重拿(浮卡收起再打开、离开主页再回来):缓存只在重拿期间先垫着;几秒内反复挂卸(换断点)不重复拿
-    if (providers.has(key(pluginId, widgetId)) && (!data.has(k) || (first && Date.now() - (lastRun.get(k) ?? 0) >= REMOUNT_STALE_MS))) run(k)
+    if (hasProvider(k) && (!data.has(k) || (first && Date.now() - (lastRun.get(k) ?? 0) >= REMOUNT_STALE_MS))) run(k)
     return () => {
       const n = (watching.get(k) ?? 1) - 1
       if (n > 0) watching.set(k, n)
-      else { watching.delete(k); if (!providers.has(key(pluginId, widgetId))) drop(k) }
+      else { watching.delete(k); if (!hasProvider(k)) drop(k) }
     }
   }, [k]) // eslint-disable-line react-hooks/exhaustive-deps
   return useSyncExternalStore(
     (f) => { subs.add(f); return () => { subs.delete(f) } },
     () => data.get(k) ?? NONE,
   )
+}
+
+/** 不挂卡、拿一次(系统桌面小组件用,widgetData.fetchWidgetData):同一键在飞就跟着那一次;缓存里有 30 秒内的成功值直接给。
+ *  返回这一键此刻的状态(失败时带着上一份)。没有 provider = none。signal 只管这个调用方不再等,不取消共享的那一次。 */
+export async function fetchWidgetOnce(pluginId: string, widgetId: string, req: WidgetFetchRequest, signal?: AbortSignal): Promise<WidgetFetch<Record<string, unknown>>> {
+  const k = widgetFetchKey(pluginId, widgetId, req)
+  if (!hasProvider(k)) return NONE
+  wire()
+  if (!paramsOf.has(k)) paramsOf.set(k, req)
+  const cur = data.get(k)
+  const fresh = cur?.status === 'ok' && Date.now() - (lastRun.get(k) ?? 0) < FOCUS_STALE_MS
+  if (!fresh && !inflight.has(k)) run(k)
+  const p = pending.get(k)
+  if (p) {
+    await new Promise<void>((resolve) => {
+      if (signal?.aborted) return resolve()
+      signal?.addEventListener('abort', () => resolve(), { once: true })
+      void p.finally(resolve)
+    })
+  }
+  return data.get(k) ?? NONE
 }
 
 /** 按档摆出来的列表(插件没在 manifest 写 sizes 时宿主替它截):
@@ -250,5 +320,5 @@ export function findListWidget<P extends { id: string; blocked?: unknown; widget
 /** 测试用:清空全部状态。 */
 export function resetPluginWidgetsForTest(): void {
   for (const c of inflight.values()) c.abort()
-  providers.clear(); data.clear(); inflight.clear(); lastRun.clear(); watching.clear(); paramsOf.clear()
+  providers.clear(); data.clear(); inflight.clear(); pending.clear(); lastRun.clear(); watching.clear(); paramsOf.clear()
 }

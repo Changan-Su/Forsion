@@ -123,7 +123,7 @@ import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQ
 import { closeSpotlight, showSpotlight } from './guideSpotlight'
 import { registerGuideTips, requestTip, tipState, unregisterGuideTips } from './guideTips'
 import './hostTips' // 宿主自己的上手提示(通话键首次提示等),三端都经 pluginStore 登记
-import { invalidatePluginWidget, providePluginWidget, revokePluginWidgets } from './pluginWidgets'
+import { invalidatePluginWidget, providePluginWidget, provideWidgetDataFn, revokePluginWidgets } from './pluginWidgets'
 import { watchAccountName } from '../../services/accountName'
 import { fetchBingWallpapers } from '../../views/homepageWallpaper'
 import { getAggDb } from '../store/dbAggregateStore'
@@ -2624,12 +2624,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
     registerWidget: (def) => {
       if (!ctxAlive()) return
       const item = normalizeWidget(def)
-      if (!item) { console.warn(`[plugin:${pluginId}] registerWidget 被拒:要有合规的 id、title 和 mount`); return }
+      if (!item) { console.warn(`[plugin:${pluginId}] registerWidget 被拒:要有合规的 id、title,和 mount / data 至少一个`); return }
       if (get().widgetFaces.some((w) => w.pluginId === pluginId && w.item.id === item.id)) {
         console.warn(`[plugin:${pluginId}] registerWidget 被拒:组件 id ${item.id} 已经注册过`)
         return
       }
       set((s) => ({ widgetFaces: [...s.widgetFaces, { pluginId, item }] }))
+      // 数据脸(2026-12-19+)登记进列表卡那套取数(同一份缓存 / 超时 / invalidate);停用 / 重载随 'widgets' 账一起撤
+      if (item.data) {
+        const dataFn = item.data.bind(item)
+        provideWidgetDataFn(pluginId, item.id, (p, opts) => dataFn(p, opts))
+        scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
+      }
     },
     // 过程行句子(2026-11-13+):同上,只收形状;认领在画的时候按引擎名下工具现判(toolResultCards.claimToolLabel)。
     registerToolLabel: (def) => {

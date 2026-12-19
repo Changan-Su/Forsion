@@ -13,6 +13,11 @@ describe('plugin home widgets (manifest)', () => {
       .toEqual({ id: 'today', title: '今天', titleEn: 'Today', summary: undefined, summaryEn: undefined, layout: 'list', icon: 'date', space: 'calendar' })
     expect(sanitizePluginWidget({ id: 'today', title: '今天' })).toBeNull() // 没写 layout:这一版只认列表型
     expect(sanitizePluginWidget({ id: 'today', title: '今天', layout: 'html' })).toBeNull()
+    // 12-19 起还认 stat / progress / item(数据脸版式);private 只认 true
+    expect(sanitizePluginWidget({ id: 'goal', title: '目标', layout: 'progress', private: true })).toMatchObject({ layout: 'progress', private: true })
+    expect(sanitizePluginWidget({ id: 'n', title: 'n', layout: 'stat', private: 1 })).not.toHaveProperty('private')
+    expect(sanitizePluginWidget({ id: 'p', title: 'p', layout: 'item' })!.layout).toBe('item')
+    expect(sanitizePluginWidget({ id: 'g', title: 'g', layout: 'grid' })).toBeNull()
     expect(sanitizePluginWidget({ id: 'Today', title: 'x', layout: 'list' })).toBeNull()
     expect(sanitizePluginWidget({ id: 'today', title: '  ', layout: 'list' })).toBeNull()
     expect(sanitizePluginWidget({ id: 'today', title: 't', layout: 'list', icon: '<svg>', space: '../x' })).toEqual(expect.not.objectContaining({ icon: expect.anything(), space: expect.anything() }))
