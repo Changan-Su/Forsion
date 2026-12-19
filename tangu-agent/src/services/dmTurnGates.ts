@@ -19,13 +19,14 @@ export const MAX_FALLBACK_CARDS = 3;
 /** 不当成品的:脚本、日志、临时 / 锁文件。 */
 const NOT_DELIVERABLE = /\.(py|pyc|m?js|cjs|ts|tsx|jsx|sh|bash|zsh|ps1|bat|log|tmp|temp|lock|swp)$/i;
 
-type Result = { tool_call_id?: string; name?: string; content?: unknown; isError?: boolean };
+type Result = { tool_call_id?: string; name?: string; content?: unknown; isError?: boolean; parked?: boolean };
 
 const argsOf = (c: ToolCall): Record<string, unknown> => {
   try { const v = JSON.parse(c.function.arguments || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
 };
 const text = (r: Result | undefined): string => (typeof r?.content === 'string' ? r.content : '');
-const succeeded = (r: Result | undefined): boolean => !!r && !r.isError && !/^(Error|Not run)\b/.test(text(r).trim());
+// 挂起的调用(parked:等批准时先回一个占位)不算做成了
+const succeeded = (r: Result | undefined): boolean => !!r && !r.isError && !r.parked && !/^(Error|Not run)\b/.test(text(r).trim());
 
 export interface SkippedCall { name: string; target?: string }
 
@@ -33,22 +34,34 @@ export interface SkippedCall { name: string; target?: string }
 export function steeredSkips(calls: ToolCall[], results: Result[]): SkippedCall[] {
   const byId = new Map(results.map((r) => [r?.tool_call_id, r]));
   return calls.filter((c) => text(byId.get(c.id)).trim() === NOT_STARTED.steered).map((c) => {
-    const a = argsOf(c);
-    const target = typeof a.path === 'string' ? a.path : typeof a.command === 'string' ? a.command.slice(0, 80) : undefined;
+    const target = targetOf(c);
     return { name: c.function.name, ...(target ? { target } : {}) };
   });
 }
 
-/** 收尾时还该催吗:返回没重做的那些(插话时没有被跳过的动作、而插话后一个工具都没调 = 空数组,也催);不用催 = null。
- *  callsSince / resultsSince = 插话之后这一轮的调用与结果(agentLoop 在插话时清空了 allToolCalls)。重做按工具名认(参数可以改)。 */
-export function steerLeftovers(skipped: SkippedCall[], callsSince: ToolCall[], resultsSince: Result[]): SkippedCall[] | null {
-  const byId = new Map(resultsSince.map((r) => [r?.tool_call_id, r]));
-  const done = (name: string): boolean => callsSince.some((c) => c.function.name === name && succeeded(byId.get(c.id)));
-  if (skipped.length) {
-    const left = skipped.filter((s) => !done(s.name));
-    return left.length ? left : null;
+const targetOf = (c: ToolCall): string | undefined => {
+  const a = argsOf(c);
+  return typeof a.path === 'string' ? a.path : typeof a.command === 'string' ? a.command.slice(0, 80) : undefined;
+};
+
+/** 插话之后做成的一批调用:从还欠着的里划掉一对一对上的(同工具名;被跳过时有目标的还要同目标)。返回还欠着的。 */
+export function settleSkipped(left: SkippedCall[], calls: ToolCall[], results: Result[]): SkippedCall[] {
+  const byId = new Map(results.map((r) => [r?.tool_call_id, r]));
+  const rest = [...left];
+  for (const c of calls) {
+    if (!succeeded(byId.get(c.id))) continue;
+    const t = targetOf(c);
+    const i = rest.findIndex((s) => s.name === c.function.name && (!s.target || s.target === t));
+    if (i >= 0) rest.splice(i, 1);
   }
-  return callsSince.length ? null : [];
+  return rest;
+}
+
+/** 收尾时还该催吗。state = 插话以来的账:还欠着的动作、当时有没有被跳过的、插话后调过几个工具。
+ *  欠着的非空 → 返回它们;插话时没有被跳过的、插话后一个工具都没调 → 空数组(也催);否则 null(不催)。 */
+export function steerLeftovers(state: { left: SkippedCall[]; hadSkips: boolean; callsSince: number }): SkippedCall[] | null {
+  if (state.left.length) return state.left;
+  return !state.hadSkips && state.callsSince === 0 ? [] : null;
 }
 
 /** 收尾补催的话(英文:模型读的)。 */

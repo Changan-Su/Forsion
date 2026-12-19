@@ -7695,7 +7695,8 @@ Then reply with only the command output.`,
       const ev = await run(sid, text, 180000, { approvalMode: 'full-auto' });
       // 文件卡:这一轮写了文件(当场做完)或正文里放了本机文件链接,就得有 display_file(或 [[路径]]);12-19 5 次里 1 次只放了相对链接
       const wrote = ev.toolCalls.includes('write_file') || ev.toolCalls.includes('apply_patch');
-      const card = ev.toolCalls.includes('display_file') || /\[\[[^\]]+\]\]/.test(ev.streamed);
+      // 引擎兜底挂的卡没有 tool_call,只有 display_file 事件:按事件认
+      const card = (ev.displayFiles || []).length > 0 || /\[\[[^\]]+\]\]/.test(ev.streamed);
       turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed), cardMissing: (wrote || dmFileLink(ev.streamed)) && !card });
       return ev;
     };

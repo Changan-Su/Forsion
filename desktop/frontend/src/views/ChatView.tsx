@@ -183,6 +183,8 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
   void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid, undefined, expectedTail)).then((ok) => { if (!ok) done() }, done)
 }
 
+const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
+
 export function ChatView({ leaf, params }: ViewProps) {
   const { t } = useI18n()
   const showWaitDetails = useChatWaitDetailsEnabled()
@@ -990,11 +992,14 @@ export function ChatView({ leaf, params }: ViewProps) {
   const dmTopicList = useDmTopics(dm ? activeId : null)
   const waitingKids = useMemo(() => dmTopicList.filter((x) => x.status === 'wait' && !x.id.startsWith(CHAT_TOPIC_PREFIX)), [dmTopicList])
   const waitingKey = waitingKids.map((x) => x.id).join(',')
-  useEffect(() => { for (const id of waitingKey ? waitingKey.split(',') : []) void s.attachSessionRuns(id) }, [waitingKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const messagesBySession = useApp((st) => st.messagesBySession)
-  const childApprovals = useMemo(() => waitingKids.flatMap((k) => pendingPromptsOf(messagesBySession[k.id])
+  // 连上 / 重连后再接一次(断线时那次读失败了)
+  const connOk = useApp((st) => st.connState === 'ok')
+  useEffect(() => { if (connOk) for (const id of waitingKey ? waitingKey.split(',') : []) void s.attachSessionRuns(id) }, [waitingKey, connOk]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 只订阅等着的那几个子会话的消息(别的会话流式时不重画这一页)
+  const kidMessages = useApp(useShallow((st) => (waitingKey ? waitingKey.split(',').map((id) => st.messagesBySession[id]) : NO_KID_MESSAGES)))
+  const childApprovals = useMemo(() => waitingKids.flatMap((k, i) => pendingPromptsOf(kidMessages[i])
     .flatMap((p) => (p.kind === 'approval' ? [{ kind: 'child-approval' as const, id: p.id, messageId: p.messageId, childId: k.id, childTitle: k.title || '', req: p.req }] : []))),
-  [waitingKids, messagesBySession])
+  [waitingKids, kidMessages])
   const deckItems = useMemo<DeckItem[]>(() => [
     ...(engineNotices ?? []).map((notice) => ({ kind: 'notice' as const, id: `notice:${notice.id}`, messageId: '', notice, engineId: composerEngine, agentSlug: runAgentSlug || undefined })),
     ...pendingApprovals,
