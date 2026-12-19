@@ -73,6 +73,7 @@ module.exports = {
   protocols: [{ name: 'Forsion', schemes: ['forsion'] }],
   // 外部文件打开(Finder 打开方式 / 拖到 Dock / 双击):文件进 wsfile 临时标签页,不导入笔记库(main.ts deliverOpenFile)。
   // mac:.pdf 只登记成 Alternate(出现在「打开方式」里,不顶掉 Preview);.md 给 Default,没别的应用认领时 Forsion 就是默认。
+  // .docx/.xlsx/.pptx 同 .pdf:Viewer + Alternate,只进「打开方式」,由认领这些后缀的插件只读打开;宏后缀与 .csv 不登记。
   // win:NSIS 装机写 HKCU\Software\Classes\.<ext> 的默认 ProgID + OpenWithProgids —— Win10+ 用户选过的(UserChoice,
   // 如 Edge 打 PDF)不受影响,.md 这种没人认领的会直接归 Forsion。name 即 ProgID,卸载时整键删除 → 必须带 Forsion 前缀免得撞别家,
   // 还得按产品分开(全家桶 / Amadeus / Basic 可同装,共用一个 ProgID 会互相覆盖命令、卸一个删掉另一个的)。

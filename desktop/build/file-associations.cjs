@@ -7,6 +7,12 @@ function fileAssociationsFor(productId) {
   return [
     { ext: 'pdf', name: `Forsion.${productId}.pdf`, description: 'PDF document', role: 'Viewer', rank: 'Alternate', mimeType: 'application/pdf' },
     { ext: ['md', 'markdown'], name: `Forsion.${productId}.markdown`, description: 'Markdown document', role: 'Editor', rank: 'Default', mimeType: 'text/markdown' },
+    // Office: read-only preview through plugins that claim these extensions. Viewer + Alternate on mac,
+    // OpenWithProgids only on Windows (rank !== 'Default'), so the user's Word / Excel / PowerPoint stay default.
+    // Macro-enabled variants (.docm/.xlsm/.pptm) and .csv are intentionally not registered.
+    { ext: 'docx', name: `Forsion.${productId}.docx`, description: 'Word document', role: 'Viewer', rank: 'Alternate', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+    { ext: 'xlsx', name: `Forsion.${productId}.xlsx`, description: 'Excel workbook', role: 'Viewer', rank: 'Alternate', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    { ext: 'pptx', name: `Forsion.${productId}.pptx`, description: 'PowerPoint presentation', role: 'Viewer', rank: 'Alternate', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
   ]
 }
 

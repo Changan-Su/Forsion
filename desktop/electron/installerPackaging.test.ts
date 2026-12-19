@@ -163,3 +163,32 @@ describe('mac update install order', () => {
     expect(prepare).toBeLessThan(at("await backend.stop(installNow ? 'app_update' : 'app_quit')"))
   })
 })
+
+describe('file associations', () => {
+  const { fileAssociationsFor } = require('../build/file-associations.cjs')
+  const all = fileAssociationsFor('forsion') as Array<{ ext: string | string[]; name: string; role: string; rank: string; mimeType: string }>
+  const byExt = (ext: string) => all.filter(a => (Array.isArray(a.ext) ? a.ext : [a.ext]).includes(ext))
+  const exts = all.flatMap(a => (Array.isArray(a.ext) ? a.ext : [a.ext]))
+
+  it('registers Office documents as an alternate viewer only', () => {
+    for (const ext of ['docx', 'xlsx', 'pptx']) {
+      const found = byExt(ext)
+      expect(found, ext).toHaveLength(1)
+      expect(found[0]).toMatchObject({ role: 'Viewer', rank: 'Alternate', name: `Forsion.forsion.${ext}` })
+    }
+  })
+
+  it('does not register macro-enabled Office formats or csv', () => {
+    for (const ext of ['docm', 'xlsm', 'pptm', 'csv', 'doc', 'xls', 'ppt']) expect(exts, ext).not.toContain(ext)
+    expect(new Set(exts).size).toBe(exts.length)
+  })
+
+  it('keeps the existing pdf and markdown associations unchanged', () => {
+    expect(byExt('pdf')).toEqual([{ ext: 'pdf', name: 'Forsion.forsion.pdf', description: 'PDF document', role: 'Viewer', rank: 'Alternate', mimeType: 'application/pdf' }])
+    expect(byExt('md')).toEqual([{ ext: ['md', 'markdown'], name: 'Forsion.forsion.markdown', description: 'Markdown document', role: 'Editor', rank: 'Default', mimeType: 'text/markdown' }])
+  })
+
+  it('only claims a Windows default for Default-rank entries', () => {
+    expect(all.filter(a => a.rank === 'Default').flatMap(a => (Array.isArray(a.ext) ? a.ext : [a.ext]))).toEqual(['md', 'markdown'])
+  })
+})
