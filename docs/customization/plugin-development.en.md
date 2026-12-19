@@ -628,6 +628,28 @@ Add `service: true` to `card` in `registerSelectionAction` (only for `output: 'p
 
 Write each vendor adapter from the vendor's official API docs, list the API hosts in the manifest's `network`, and call them with `ctx.net.request`.
 
+## Loading package files on demand: `ctx.assets` (2026-12-18+)
+
+`main.js` is read on every launch. Keep multi-MB code chunks, wasm and fonts out of it: ship them under `assets/` in your package and load them when needed. `main.js` is not a module and has no top-level `await`, so load inside an async function and handle failures:
+
+```js
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // older host, unsupported platform, unsigned package: degrade
+  try { return await import(url) } catch { return null } // a URL does not guarantee the load succeeds
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
+```
+
+- Pass `ctx.assets.url(relativePath)` the full path inside your package, `assets/` prefix included. It returns a URL from the host's last verified listing, or `null`, and never throws. You get `null` on older hosts (no `ctx.assets`), outside the local desktop app (mobile and the device page are not supported yet), for packages without an official signature, for files not listed in `SIGNATURE` or not under `assets/`, and once the plugin is disabled. Loading can still fail after you get a URL (the package changed on disk, an update just replaced it), so handle that.
+- For now only packages whose root `SIGNATURE` verifies against a key pinned in the app (official packages) get URLs. Only signed files under `assets/` are served, each checked against its sha256 on every request; `manifest.json`, `SIGNATURE` and your entry `main.js` are never served.
+- URLs carry the installed version. After an update old URLs stop resolving; call `url()` again.
+- Workers must be same-origin: `fetch` the script and start it from a `blob:` URL. Inside such a worker, relative `import` / `fetch` no longer resolve against your package; pass it absolute URLs from `ctx.assets.url()`.
+- Assets are not secret: other plugins in the same window can read them too. Never put credentials in your package.
+
 ## Internal APIs: `ctx.internals` (2026-11-16+)
 
 When the public APIs are missing something and you don't want to wait for a Forsion release, internal APIs let you read Forsion's own state or take its internal modules directly. **They are not stable**: everything in them follows Forsion's internals and can be renamed, reshaped or removed in any version, without notice and without counting as a breaking change. Desktop only: on web, mobile and older hosts `ctx.internals` is `undefined`, so always check before use.
@@ -684,7 +706,7 @@ In `setup(ctx)`, `ctx.host` refers to Forsion. An add-on’s `ctx.base` refers t
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`, `runCommand`, template and new note processors | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`, `onVaultEvent`, `subscribePage`, `subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets and account | `ctx.base.data.read()`, `ctx.base.storage` |
+| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets, package assets (`assets`) and account | `ctx.base.data.read()`, `ctx.base.storage` |
 | `ctx.host.ui` | `registerView`, `mountChatBox`, `widgets` | `ctx.base.view(id)`, `ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`, `spaceContextMenu`, `registerFileCreator` | `ctx.base.menu(match).add` |
 
