@@ -30,7 +30,8 @@ const SHOTS = {
   skillSections: shot('skill-sections'),
   skillDetail: shot('skill-collected-detail'),
   skillConfirm: shot('skill-collected-confirm'),
-  sourceCodeConfirm: shot('source-plugin-confirm'),
+  sourceCodeConfirm: shot('source-plugin-confirm-light'),
+  sourceCodeConfirmDark: shot('source-plugin-confirm-dark'),
 }
 
 function findChromium() {
@@ -311,6 +312,10 @@ async function main() {
     check('会运行代码的条目每次首装都要确认:插件写权限那一行 + 来源没经过审核,不叠旧的代码警告', /完整权限/.test(codeConfirm || '') && /没经过 Forsion 审核/.test(codeConfirm || '') && !/可能在 Forsion 里运行代码/.test(codeConfirm || '') && !/第一次/.test(codeConfirm || ''), (codeConfirm || '').slice(0, 80))
     await page.mouse.move(1350, 880)
     await page.screenshot({ path: SHOTS.sourceCodeConfirm, fullPage: true })
+    const modeBefore = await page.evaluate(() => { const m = document.documentElement.dataset.mode ?? null; document.documentElement.classList.add('dark'); document.documentElement.dataset.mode = 'dark'; return m })
+    await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()))
+    await page.screenshot({ path: SHOTS.sourceCodeConfirmDark, fullPage: true })
+    await page.evaluate((m) => { document.documentElement.classList.remove('dark'); if (m === null) delete document.documentElement.dataset.mode; else document.documentElement.dataset.mode = m }, modeBefore)
     await page.locator('[data-store-source-confirm-install] .btn:not(.primary)').click()
     await page.locator('.mk-detail-back').click()
     // 添加来源:停手后读一次目录再给预览;认不出 / 暂不支持的地址直接说清
