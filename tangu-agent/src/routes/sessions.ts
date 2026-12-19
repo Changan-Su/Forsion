@@ -62,7 +62,7 @@ import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
 import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
-import { UNREADABLE, modeEntryDenied, pluginModeRunnable, storedConfigForAdmission } from '../services/pluginModes.js';
+import { UNREADABLE, modeEntryDenied, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -79,7 +79,9 @@ export function validPreset(v: unknown): boolean {
 /** 轨道身份类会话事实(建会话写一次、跑过一轮即锁):preset(既有)+ 私聊(Agent / 外部引擎)+ 独立团队。
  *  运行模式键(groupChat / groupAgents)刻意不在此列 —— 它们要在会话中途可进可退。新增一项必须四处同改:
  *  POST 校验、PUT 校验 + 消息数门、本锁、引擎侧(agentLoop 的 pickSessionFacts/bindSessionFacts「存值为准」)。 */
-export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode'] as const;
+export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode', 'modeFingerprint'] as const;
+/** 只在建会话那一次写、之后任何写都改不了的键(插件模式和它建会话时的声明指纹)。 */
+const CREATE_ONLY_KEYS = ['mode', 'modeFingerprint'] as const;
 const SOLO_ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 /** 会话事实校验:非法返回错误串(写接口 400,不静默折成合法值),合法返回 null。三个轨道身份键互斥。 */
@@ -102,11 +104,24 @@ export function validSessionFacts(cfg: Record<string, any> | null | undefined): 
 
 /** 建会话时带的插件模式能不能落库:只在本机建、而且这个模式此刻装着、能跑(插件在、闸开着)。
  *  这样不会落下一条从一开始就跑不了的插件模式会话。 */
-export function pluginModeCreateError(cfg: Record<string, any> | null | undefined, remote: boolean): string | null {
+export function pluginModeCreateError(cfg: Record<string, any> | null | undefined, remote: boolean, hasProject = false): string | null {
   if (!cfg || !parsePluginMode(cfg.mode)) return null;
   if (remote) return 'Modes added by plugins can only be started on this computer';
-  if (!pluginModeRunnable(cfg.mode)) return 'This mode is not available. Install or enable its plugin first.';
+  const spec = pluginModeSpec(cfg.mode);
+  if (!spec) return 'This mode is not available. Install or enable its plugin first.';
+  // 插件模式只在本机宿主上跑:沙箱里的工具审批闸不按模式的审批上限走
+  if (cfg.execMode != null && cfg.execMode !== 'host') return 'Modes added by plugins only run on this computer, not in a sandbox';
+  if (hasProject && !spec.facing.has('project')) return 'This mode cannot be used inside a project';
+  if (!hasProject && !spec.facing.has('none')) return 'This mode needs a project';
   return null;
+}
+
+/** 建会话落库前:插件模式记下此刻的声明指纹(和 mode 一起锁);不是插件模式的,客户端带来的指纹一律去掉。 */
+export function stampModeFingerprint<T extends Record<string, any> | null>(cfg: T): T {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  const spec = parsePluginMode(cfg.mode) ? pluginModeSpec(cfg.mode) : undefined;
+  const { modeFingerprint: _drop, ...rest } = cfg as Record<string, any>;
+  return (spec ? { ...rest, modeFingerprint: spec.fingerprint } : rest) as T;
 }
 
 /** 空白会话锁的服务端不变量(creview 09-07 E4/F3,泛化到全部锁定键):会话一旦有消息,存值里**已有的**锁定键不可被整对象写接口
@@ -114,10 +129,12 @@ export function pluginModeCreateError(cfg: Record<string, any> | null | undefine
 export function applySessionFactLock(stored: unknown, cfg: Record<string, unknown>, messageCount: number): Record<string, unknown> {
   // mode 只在建会话那一次写(POST,和初始配置同一条 INSERT),之后任何写都改不了、加不上、删不掉 —— 不看消息数
   // (删光消息不解锁;存值是 SQL NULL 的老会话也补不进来)。
-  const storedMode = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as any).mode : undefined;
-  if (Object.prototype.hasOwnProperty.call(cfg, 'mode') || storedMode !== undefined) {
-    cfg = { ...cfg };
-    if (storedMode !== undefined) cfg.mode = storedMode; else delete cfg.mode;
+  for (const k of CREATE_ONLY_KEYS) {
+    const storedV = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as any)[k] : undefined;
+    if (Object.prototype.hasOwnProperty.call(cfg, k) || storedV !== undefined) {
+      cfg = { ...cfg };
+      if (storedV !== undefined) cfg[k] = storedV; else delete cfg[k];
+    }
   }
   if (!stored || typeof stored !== 'object' || messageCount <= 0) return cfg;
   let out = cfg;
@@ -325,7 +342,8 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
     // 远程建会话(契约 C7):初始配置按远程写的白名单收(从空存值写起)—— 否则远端种下的 verifyCommand / extraRoots / muse / systemPrompt
     // 会被本机下一次打开这个会话时原样带进本机 run。项目路径与 cwd 按 C8 校验。
     const remote = parseRemoteOrigin(req.headers);
-    const modeErr = pluginModeCreateError(rawCfg, !!remote);
+    const hasProject = typeof project_path === 'string' && !!project_path && projectless !== true;
+    const modeErr = pluginModeCreateError(rawCfg, !!remote, hasProject);
     if (modeErr) return res.status(400).json({ detail: modeErr, code: 'MODE_UNAVAILABLE' });
     const badCwd = remote ? remoteCwdViolation(project_path, rawCfg?.cwd) : null;
     if (badCwd) return res.status(400).json(remoteCwdErrorBody(badCwd));
@@ -333,7 +351,7 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
     // preset 原子落库 —— 否则远端建的空 Chat 会话重载后被当 Work 初始化(P0 第三轮 E7)。
     const remotePreset = remote && rawCfg && Object.prototype.hasOwnProperty.call(rawCfg, 'preset') ? { preset: rawCfg.preset } : {};
     const writtenCfg = remote ? { ...applyRemoteConfigWrite({}, rawCfg || {}, undefined, { create: true }), ...remotePreset, remoteOrigin: remoteOriginMarker(remote) } : rawCfg;
-    const initCfg = writtenCfg && settleTeamPlanMode(writtenCfg); // 团队模式下没有计划模式:建会话时就不存成两个都开
+    const initCfg = stampModeFingerprint(writtenCfg && settleTeamPlanMode(writtenCfg)); // 团队模式下没有计划模式:建会话时就不存成两个都开
     const factErr = validSessionFacts(initCfg);
     if (factErr) return res.status(400).json({ detail: factErr });
     const id = uuidv4();
@@ -403,6 +421,8 @@ router.post('/agent/sessions/:id/branch', authMiddleware, async (req: AuthReques
     if (!messageId) return res.status(400).json({ detail: 'message_id required' });
     const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
     const forkMessageId = typeof req.body?.fork_message_id === 'string' && req.body.fork_message_id ? req.body.fork_message_id : messageId;
+    // 插件模式的会话不能分支:分支照抄历史和配置,等于绕过「只在本机建会话时写一次 mode」
+    if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     // 分支照抄源会话 agent_config(源会话的远程标记随之继承);远端发起的分支自己再记一笔 —— 随建会话的同一条 INSERT
     // (见 BranchSessionInput.configOverlay:先插后补会留一个无标记的窗口,复制失败时就一直无标记)。
     const remote = parseRemoteOrigin(req.headers);
@@ -488,6 +508,7 @@ router.post('/agent/sessions/:id/children/:childId/retry', authMiddleware, async
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
+    if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     // 只重试「最近一轮失败、眼下没在跑」的子会话:失败行是列表快照,重试成功后再点(或两台设备各点一次)不能再开一轮重复副作用。
     // 读不到最近一轮(查询失败)按不知道处理,同样拒绝。
     if (activeSessionIds().has(req.params.childId) || !(await childFailures([req.params.childId])).has(req.params.childId)) {
@@ -1128,6 +1149,8 @@ router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthReque
   const userId = req.user!.userId;
   const s = await getOwnSession(req.params.id, userId).catch(() => null);
   if (!s) return res.status(404).json({ detail: 'Session not found' });
+  // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
+  if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableEnded) ac.abort(); });
   const out = await suggestNextPrompt({

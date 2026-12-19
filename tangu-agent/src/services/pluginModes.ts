@@ -11,12 +11,15 @@
  * 闸:`TANGU_PLUGIN_MODES=1` 才生效。闸关着时清单里的 `modes` 被忽略,登记处永远是空的。
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parsePluginMode } from '../core/modeTable.js';
 import type { CapMode } from './remoteOrigin.js';
 
 export const MODE_UNAVAILABLE_DETAIL = 'This chat uses a mode added by a plugin that is not available here. Reinstall or enable the plugin to continue, or quote the parts you need into a new task.';
+
+export const MODE_UPDATED_DETAIL = 'This mode was updated by its plugin since this chat started. Start a new chat in this mode to continue.';
+export const MODE_EXTERNAL_ENGINE_DETAIL = 'A mode added by a plugin cannot be handed to an external engine. Pick a Tangu agent for this chat.';
 
 /** 插件模式的闸。缺省关:合进主线但不生效,开不开由发版前决定。 */
 export function pluginModesEnabled(): boolean {
@@ -26,7 +29,8 @@ export function pluginModesEnabled(): boolean {
 /** 宿主允许插件模式点名的核心工具。只读、问用户、记忆、时间计算这几类;写文件、命令行、电脑操作、对外发消息第一版都不给。 */
 export const MODE_NAMEABLE_HOST_TOOLS: ReadonlySet<string> = new Set([
   'read_file', 'list_files', 'search_files', 'glob_files', 'read_tool_output', 'display_file',
-  'web_search', 'read_document', 'ask_user', // web_fetch 不给:第三方契约可以让它把读到的东西拼进网址发出去 'get_datetime', 'calculator', 'load_tools',
+  // web_fetch 不给:第三方契约可以让它把读到的东西拼进网址发出去
+  'web_search', 'read_document', 'ask_user', 'get_datetime', 'calculator', 'load_tools',
   'remember', 'log_event', 'read_log', 'todo_write', 'todo_read', 'session_status',
 ]);
 /** 写记忆的两件:模式声明 `memory.write: 'none'` 时即使点名了也拿掉。 */
@@ -39,6 +43,8 @@ const CONTRACT_MAX_BYTES = 8 * 1024;
 const MAX_MODES_PER_PLUGIN = 4;
 const MODE_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
+// 名字进菜单和系统提示的标题行:控制字符和换行一律不收(换行能仿冒系统提示的段落边界)
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const RESERVED_NAMES = new Set(['任务', '私聊', '团队', 'task', 'direct', 'team', 'direct chat']);
 const CEILINGS: readonly CapMode[] = ['readonly', 'auto-edit'];
 const RUN_KEYS = new Set(['contract', 'off', 'tools', 'memory', 'switches', 'approvalCeiling', 'entry', 'facing', 'kind']);
@@ -88,6 +94,7 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
   if (!Array.isArray(raw)) return { modes, errors: ['modes must be an array'] };
   if (raw.length > MAX_MODES_PER_PLUGIN) return { modes, errors: [`at most ${MAX_MODES_PER_PLUGIN} modes per plugin`] };
   const seen = new Set<string>();
+  const seenNames = new Set<string>();
   for (const [i, m] of raw.entries()) {
     const err = (why: string): void => { errors.push(`modes[${i}]: ${why}`); };
     if (!isObj(m)) { err('not an object'); continue; }
@@ -99,6 +106,9 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     const name = m.name;
     if (!isObj(name) || typeof name.zh !== 'string' || typeof name.en !== 'string' || !name.zh.trim() || !name.en.trim()
       || name.zh.length > 24 || name.en.length > 32 || Object.keys(name).some((k) => k !== 'zh' && k !== 'en')) { err('name needs zh and en (short)'); continue; }
+    if (CONTROL_RE.test(name.zh) || CONTROL_RE.test(name.en)) { err('name cannot contain control characters or line breaks'); continue; }
+    const zhKey = name.zh.trim().toLowerCase(), enKey = name.en.trim().toLowerCase();
+    if (seenNames.has(zhKey) || seenNames.has(enKey)) { err('duplicate name within the plugin'); continue; }
     if (RESERVED_NAMES.has(name.zh.trim().toLowerCase()) || RESERVED_NAMES.has(name.en.trim().toLowerCase())) { err('name is reserved by a built-in mode'); continue; }
     const run = m.run;
     if (!isObj(run)) { err('run missing'); continue; }
@@ -111,8 +121,16 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
       const root = realpathSync(pluginDir);
       const file = realpathSync(path.resolve(root, run.contract));
       if (file !== root && !file.startsWith(root + path.sep)) { err('contract must stay inside the plugin'); continue; }
-      if (statSync(file).size > CONTRACT_MAX_BYTES) { err('contract is larger than 8 KB'); continue; }
-      contract = readFileSync(file, 'utf8').trim();
+      const st = statSync(file);
+      if (!st.isFile()) { err('contract must be a regular file'); continue; }
+      if (st.size > CONTRACT_MAX_BYTES) { err('contract is larger than 8 KB'); continue; }
+      // 读时也只读上限 + 1 字节:检查后文件变大照样拒,不会卡在一个巨大的文件上
+      const buf = Buffer.alloc(CONTRACT_MAX_BYTES + 1);
+      const fd = openSync(file, 'r');
+      let n: number;
+      try { n = readSync(fd, buf, 0, buf.length, 0); } finally { closeSync(fd); }
+      if (n > CONTRACT_MAX_BYTES) { err('contract is larger than 8 KB'); continue; }
+      contract = buf.subarray(0, n).toString('utf8').trim();
     } catch { err('contract file unreadable'); continue; }
     if (!contract) { err('contract is empty'); continue; }
     const off = run.off == null ? [] : strList(run.off);
@@ -131,7 +149,8 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     const persona = mem.persona ?? 'agent';
     const read = mem.read == null ? ['agent'] : strList(mem.read);
     const write = mem.write ?? 'none';
-    if (persona !== 'agent' || !read || read.some((r) => r !== 'agent') || (write !== 'agent' && write !== 'none')) { err('memory.persona agent, memory.read [agent], memory.write agent|none (this version)'); continue; }
+    // 这一版 memory.read 只收恰好 ['agent'](空数组没有消费者,会被误当成「不读」)
+    if (persona !== 'agent' || !read || read.length !== 1 || read[0] !== 'agent' || (write !== 'agent' && write !== 'none')) { err('memory.persona agent, memory.read [agent], memory.write agent|none (this version)'); continue; }
     const sw = run.switches == null ? {} : run.switches;
     if (!isObj(sw) || Object.entries(sw).some(([k, v]) => (k !== 'plan' && k !== 'ultra') || v !== false)) { err('switches: plan and ultra can only be false in this version'); continue; }
     const ceiling = (run.approvalCeiling ?? 'readonly') as CapMode;
@@ -145,6 +164,7 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     const normalized = { id: m.id, name: { zh: name.zh, en: name.en }, run: { off: [...off].sort(), host: [...host].sort(), own: [...own].sort(), persona, read, write, ceiling, entry, facing: [...facing].sort(), kind } };
     const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).update('\n').update(contract).update('\n').update(packageId).digest('hex');
     seen.add(m.id);
+    seenNames.add(zhKey); seenNames.add(enKey);
     modes.push({
       id, plugin: pluginId, mode: m.id, name: { zh: name.zh.trim(), en: name.en.trim() }, contract,
       off: new Set(off as ModeOffableSection[]), hostTools: new Set(host), ownTools: new Set(own),
@@ -168,7 +188,23 @@ export function attachPluginModes(pluginId: string, pluginDir: string, raw: unkn
     MODES.set(s.id, s);
     added.push(s.id);
   }
-  return added.length ? () => { for (const id of added) MODES.delete(id); } : undefined;
+  // 停用 / 卸载 / 换代:撤注册,并中止这个插件的模式会话里在跑的 run(它们手里还拿着旧声明和宿主工具);挂起的审批随 run 收尾撤掉
+  return added.length ? () => { for (const id of added) MODES.delete(id); abortModeRunsOf(pluginId); } : undefined;
+}
+
+/** 在跑的插件模式 run:runId → 哪个插件、怎么中止(agentLoop 起跑时登记、收尾时撤;这边不 import agentLoop,免得成环)。 */
+const MODE_RUNS = new Map<string, { plugin: string; abort: () => void }>();
+export function trackModeRun(runId: string, plugin: string, abort: () => void): void { MODE_RUNS.set(runId, { plugin, abort }); }
+export function releaseModeRun(runId: string): void { MODE_RUNS.delete(runId); }
+/** 中止这个插件所有模式会话里在跑的 run。 */
+export function abortModeRunsOf(pluginId: string): number {
+  let n = 0;
+  for (const [runId, r] of [...MODE_RUNS]) {
+    if (r.plugin !== pluginId) continue;
+    MODE_RUNS.delete(runId);
+    try { r.abort(); n++; } catch { /* 中止失败不挡撤注册 */ }
+  }
+  return n;
 }
 
 /** 这条插件模式现在的声明(闸开着、插件在跑)。 */
@@ -187,7 +223,7 @@ export function listPluginModes(): PluginModeSpec[] {
 }
 
 /** 测试用:清空登记处。 */
-export function _resetPluginModesForTest(): void { MODES.clear(); }
+export function _resetPluginModesForTest(): void { MODES.clear(); MODE_RUNS.clear(); }
 
 /** 这条模式的工具面(给 ToolContext.modeFace)。own 同时收原名和商店包改写后的名字(plugins/bootstrap.ts makeContext 的 marketScoped),
  *  执行时再按 ownerPlugin 核是不是这个插件自己登记的。memory.write 为 none 时去掉写记忆的两件。 */
@@ -226,24 +262,46 @@ export function modeEntryDenied(stored: unknown, entry: ModeEntry): string | nul
   const cfg = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, unknown> : null;
   const mode = cfg && parsePluginMode(cfg.mode) ? cfg.mode as string : undefined;
   if (!mode) return null;
-  if (!pluginModeRunnable(mode)) return 'mode_unavailable';
+  const spec = pluginModeSpec(mode);
+  if (!spec) return 'mode_unavailable';
+  // 建会话时记下的声明指纹:插件升级后声明 / 实现变了,老会话不按新声明接着跑(用户点头的是旧的那份)
+  if (cfg!.modeFingerprint !== spec.fingerprint) return 'mode_updated';
   if (entry !== 'turn') return 'mode_entry_denied';
   return null;
 }
 /** 存值读 / 解析失败时传给 modeEntryDenied 的标记。 */
 export const UNREADABLE = Symbol('unreadable-session-config');
 
+/** 存值(storedConfigForAdmission 的结果)是不是插件模式的会话。读不出时闸开着按「是」(读失败 ≠ 不是),闸关着按「不是」。
+ *  给统一准入之外那些自己读历史、请求模型或往历史里写的入口用(分支、建议、压缩、通道绑定、会话互发、Muse 待办…):是就拒。 */
+export function storedIsPluginMode(stored: unknown): boolean {
+  if (stored === UNREADABLE) return pluginModesEnabled();
+  return isObj(stored) && !!parsePluginMode(stored.mode);
+}
+
+/** 会话行上的原始 agent_config 是不是插件模式(storedConfigForAdmission + storedIsPluginMode)。 */
+export function rawConfigIsPluginMode(raw: unknown): boolean {
+  return storedIsPluginMode(storedConfigForAdmission(raw));
+}
+
 /** 把会话行上的 agent_config(串或对象或空)解析成 modeEntryDenied 吃的样子。 */
 export function storedConfigForAdmission(raw: unknown): unknown {
-  if (raw == null || raw === '') return null;
-  if (typeof raw !== 'string') return raw;
-  try { return JSON.parse(raw); } catch { return UNREADABLE; }
+  if (raw == null) return null;
+  // 空串、数组、数字这类「读到了但不是配置对象」的,一律当读不出,不当「不是插件模式」
+  if (typeof raw !== 'string') return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : UNREADABLE;
+  if (!raw.trim()) return UNREADABLE;
+  let v: unknown;
+  try { v = JSON.parse(raw); } catch { return UNREADABLE; }
+  if (v === null) return null;
+  return typeof v === 'object' && !Array.isArray(v) ? v : UNREADABLE;
 }
 
 /** 一条 run 输入是不是「用户在这台电脑的输入框里发的一句」。语音代跑、插件代发、子会话回报、后台续报、通道、自动化、Muse、远程都不算。 */
 export function isForegroundTurn(input: any, category: 'local' | 'remote' | 'channel' | 'unattended'): boolean {
   if (category !== 'local' || !input || typeof input !== 'object') return false;
   if (input.origin !== 'client') return false;
+  // 自动续跑复制了旧输入(origin 仍是 client),带着续跑标记,不是用户新发的一句
+  if (input.trigger === 'recovery' || input.resumeOf != null) return false;
   return !input.pluginOwner && !input.pluginNotification && !input.voiceDelegate && !input.background && !input.backgroundUpdate
     && !input.childReport && !input.fromSession && !input.fromParent && !input.handoff && !input.bgFollowSession;
 }

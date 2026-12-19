@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
+  storedConfigForAdmission, storedIsPluginMode, rawConfigIsPluginMode, trackModeRun, releaseModeRun, MODE_NAMEABLE_HOST_TOOLS,
   parseModeDeclarations, attachPluginModes, pluginModeSpec, pluginModeRunnable, modeToolFace, modeEntryDenied, UNREADABLE,
   isForegroundTurn, pluginModeContractSection, _resetPluginModesForTest,
 } from '../src/services/pluginModes.js';
@@ -132,8 +133,9 @@ describe('统一准入', () => {
   });
   it('装着:只有本机输入框这一句能进', () => {
     attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
-    expect(modeEntryDenied({ mode: PM }, 'turn')).toBeNull();
-    for (const e of ['voice', 'aside', 'compact', 'child', 'background', 'steer-remote', 'remote'] as const) expect(modeEntryDenied({ mode: PM }, e)).toBe('mode_entry_denied');
+    const cfg = { mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint };
+    expect(modeEntryDenied(cfg, 'turn')).toBeNull();
+    for (const e of ['voice', 'aside', 'compact', 'child', 'background', 'steer-remote', 'remote'] as const) expect(modeEntryDenied(cfg, e)).toBe('mode_entry_denied');
   });
   it('存值读不出:闸开着按拒', () => {
     expect(modeEntryDenied(UNREADABLE, 'turn')).toBe('session_unreadable');
@@ -145,5 +147,115 @@ describe('统一准入', () => {
     }
     expect(isForegroundTurn({ origin: 'client' }, 'remote')).toBe(false);
     expect(isForegroundTurn({}, 'local')).toBe(false);
+  });
+});
+
+describe('返修:声明校验', () => {
+  it('get_datetime / calculator / load_tools 在可点名清单里,web_fetch 不在', () => {
+    for (const t of ['get_datetime', 'calculator', 'load_tools']) expect(MODE_NAMEABLE_HOST_TOOLS.has(t)).toBe(true);
+    expect(MODE_NAMEABLE_HOST_TOOLS.has('web_fetch')).toBe(false);
+    const m = base(); m.run.tools.host.push('get_datetime', 'calculator', 'load_tools');
+    expect(parse(m).errors).toEqual([]);
+  });
+  it('memory.read 只收恰好 [agent]', () => {
+    for (const read of [[], ['agent', 'agent']]) {
+      const m: any = base(); m.run.memory.read = read;
+      expect(parse(m).modes).toEqual([]);
+    }
+    const ok: any = base(); ok.run.memory.read = ['agent'];
+    expect(parse(ok).errors).toEqual([]);
+  });
+  it('名字带换行 / 控制字符拒', () => {
+    for (const [k, v] of [['en', 'Study\n## Safety'], ['zh', '学\u0007习'], ['en', 'A B']] as const) {
+      const m: any = base(); m.name[k] = v;
+      expect(parse(m).errors[0]).toMatch(/control characters/);
+    }
+  });
+  it('契约是目录拒', () => {
+    mkdirSync(path.join(dir, 'modes/dir.md'));
+    const m = base(); m.run.contract = 'modes/dir.md';
+    expect(parse(m).errors[0]).toMatch(/regular file/);
+  });
+  it('同一个插件里两条模式重名拒', () => {
+    const a = base();
+    const b: any = { ...base(), id: 'study2', name: { zh: '复习', en: 'Study' } };
+    const r = parseModeDeclarations(PLUGIN, dir, [a, b]);
+    expect(r.modes.map((x) => x.mode)).toEqual(['study']);
+    expect(r.errors[0]).toMatch(/duplicate name/);
+  });
+});
+
+describe('返修:存值读法', () => {
+  it('空串 / 数组 / 数字 / 坏 JSON 都当读不出;null 和对象照常', () => {
+    for (const raw of ['', '  ', '[]', '3', '"x"', '{bad', [], 5]) expect(storedConfigForAdmission(raw)).toBe(UNREADABLE);
+    expect(storedConfigForAdmission(null)).toBeNull();
+    expect(storedConfigForAdmission('null')).toBeNull();
+    expect(storedConfigForAdmission('{"mode":"task"}')).toEqual({ mode: 'task' });
+  });
+  it('storedIsPluginMode:读不出时闸开按是、闸关按不是', () => {
+    expect(storedIsPluginMode(UNREADABLE)).toBe(true);
+    process.env.TANGU_PLUGIN_MODES = '0';
+    expect(storedIsPluginMode(UNREADABLE)).toBe(false);
+    process.env.TANGU_PLUGIN_MODES = '1';
+    expect(rawConfigIsPluginMode(JSON.stringify({ mode: `plugin:${PLUGIN}/study` }))).toBe(true);
+    expect(rawConfigIsPluginMode(JSON.stringify({ soloAgentSlug: 'x' }))).toBe(false);
+    expect(rawConfigIsPluginMode(null)).toBe(false);
+  });
+});
+
+describe('返修:续跑不算前台', () => {
+  it('带续跑标记的输入不是本机输入框的一句', () => {
+    expect(isForegroundTurn({ origin: 'client', trigger: 'recovery' }, 'local')).toBe(false);
+    expect(isForegroundTurn({ origin: 'client', resumeOf: 'r1' }, 'local')).toBe(false);
+  });
+});
+
+describe('返修:指纹约束', () => {
+  const PM = `plugin:${PLUGIN}/study`;
+  it('存的指纹和当前不一致(或没存)→ mode_updated', () => {
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
+    expect(modeEntryDenied({ mode: PM }, 'turn')).toBe('mode_updated');
+    expect(modeEntryDenied({ mode: PM, modeFingerprint: 'old' }, 'turn')).toBe('mode_updated');
+    expect(modeEntryDenied({ mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint }, 'turn')).toBeNull();
+  });
+  it('插件升级(版本变)后老指纹不再放行', () => {
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1' })!();
+    const old = (attachPluginModes(PLUGIN, dir, [base()], { version: '1' }), pluginModeSpec(PM)!.fingerprint);
+    _resetPluginModesForTest();
+    attachPluginModes(PLUGIN, dir, [base()], { version: '2' });
+    expect(modeEntryDenied({ mode: PM, modeFingerprint: old }, 'turn')).toBe('mode_updated');
+  });
+});
+
+describe('返修:插件停用中止在跑的模式 run', () => {
+  it('撤销函数中止这个插件的 run,别的插件的不动;收尾撤掉的不再中止', () => {
+    const off = attachPluginModes(PLUGIN, dir, [base()], { version: '1' })!;
+    const aborted: string[] = [];
+    trackModeRun('r1', PLUGIN, () => aborted.push('r1'));
+    trackModeRun('r2', 'other-plugin', () => aborted.push('r2'));
+    trackModeRun('r3', PLUGIN, () => aborted.push('r3'));
+    releaseModeRun('r3');
+    off();
+    expect(aborted).toEqual(['r1']);
+  });
+});
+
+describe('返修:建会话只收本机宿主、按 facing 收项目', () => {
+  const PM = `plugin:${PLUGIN}/study`;
+  it('sandbox 拒;facing 不含 project 带项目拒;不含 none 没项目拒', async () => {
+    const { pluginModeCreateError } = await import('../src/routes/sessions.js');
+    attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['none'] } }], { version: '1' });
+    expect(pluginModeCreateError({ mode: PM, execMode: 'sandbox' }, false, false)).toMatch(/sandbox/);
+    expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, true)).toMatch(/inside a project/);
+    expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, false)).toBeNull();
+    _resetPluginModesForTest();
+    attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['project'] } }], { version: '1' });
+    expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, false)).toMatch(/needs a project/);
+    expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, true)).toBeNull();
+  });
+  it('建会话时盖上当前指纹,客户端带的不算', async () => {
+    const { stampModeFingerprint } = await import('../src/routes/sessions.js');
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
+    expect(stampModeFingerprint({ mode: PM, modeFingerprint: 'forged' })).toEqual({ mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint });
   });
 });

@@ -104,7 +104,7 @@ import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseT
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
-import { MODE_UNAVAILABLE_DETAIL, UNREADABLE, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
+import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, MODE_UPDATED_DETAIL, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -794,20 +794,31 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       const facts = await storedSessionFacts(run.session_id);
       // 插件模式统一准入:先于外部引擎分流判。插件不在 / 停用 / 闸关着、存值读不出、或这一轮不是用户在本机输入框发的,一律不起跑,
       // 也绝不交给外部引擎。先把用户这一句落库(同下面 refuse 的口径),重开对话时不丢自己打的字。
-      const modeDenied = modeEntryDenied(await deps().state.getAgentConfig(run.session_id).then(storedConfigForAdmission, () => UNREADABLE),
-        isForegroundTurn(input, runCategory(input, runId)) ? 'turn' : 'background');
-      if (modeDenied) {
-        const error = modeDenied;
+      const storedForMode = await deps().state.getAgentConfig(run.session_id).then(storedConfigForAdmission, () => UNREADABLE);
+      const foreground = isForegroundTurn(input, runCategory(input, runId));
+      const refuseMode = async (error: string, detail: string): Promise<void> => {
+        // 只有本机前台那一句落库(重开对话不丢自己打的字);远端、通道、插件、续跑这些被拒的输入一律不进历史,
+        // 否则下一次本机发言会把它们当成历史一起回放给模型
         const said = String(input?.message || '');
         const atts = Array.isArray(input?.attachments) ? input.attachments : [];
-        if (typeof input?.userMessageId === 'string' && input.userMessageId && (said || atts.length)) {
+        if (foreground && typeof input?.userMessageId === 'string' && input.userMessageId && (said || atts.length)) {
           await deps().state.insertUserMessage({ id: input.userMessageId, sessionId: run.session_id, content: said, modelId: run.model_id || '', attachments: atts.length ? atts : null }).catch(() => {});
         }
-        await publish(runId, 'error', { error, detail: MODE_UNAVAILABLE_DETAIL }).catch(() => {});
+        await publish(runId, 'error', { error, detail }).catch(() => {});
         await drain(runId).catch(() => {});
         await updateRunStatus(runId, 'failed', { error }).catch(() => {});
         releaseRefusedRun(runId, run.session_id);
-        return;
+      };
+      const modeDenied = modeEntryDenied(storedForMode, foreground ? 'turn' : 'background');
+      if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? MODE_UPDATED_DETAIL : MODE_UNAVAILABLE_DETAIL);
+      // 插件模式(存值或这一轮带的)不交给外部引擎:ACP / 跑在外部引擎上的 Agent 不装 modeFace、契约和审批上限。判定放在分流之前。
+      const storedModeObj = storedForMode && typeof storedForMode === 'object' ? storedForMode as Record<string, unknown> : null;
+      if (parsePluginMode(storedModeObj?.mode) || parsePluginMode(input?.agentConfig?.mode)) {
+        const slug0 = facts.soloAgentSlug || input?.agentConfig?.agentSlug;
+        const def0 = typeof slug0 === 'string' && isValidSlug(slug0) ? await getAgent(slug0).catch(() => null) : null;
+        if (facts.soloEngineId || input?.agentConfig?.engineId || agentEngineOf(def0)) {
+          return await refuseMode('mode_external_engine', MODE_EXTERNAL_ENGINE_DETAIL);
+        }
       }
       const profile = resolveProfile((run as any).app_id) ?? deps().profile;
       const engines = deps().engines;
@@ -2051,12 +2062,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let storedAmadeusRoots: string[] = [];
   let runAmadeusRoots = profile.capabilities.hostExec && agentConfig.execMode === 'host' ? markedAmadeusRoots(agentConfig) : [];
   let importedSession = false;
-  let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch) // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
+  let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch)
+  let storedRead = false; // 存值读到并解析成了配置对象(读失败 ≠ 不是插件模式,见下面 catch)
+  let storedModeFingerprint: unknown; // 建插件模式会话时记下的声明指纹 // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
   try {
     const rawStored = await deps().state.getAgentConfig(sessionId);
     ac.signal.throwIfAborted();
     const stored = rawStored ? (typeof rawStored === 'string' ? JSON.parse(rawStored) : rawStored) : null;
     if (stored !== null && (typeof stored !== 'object' || Array.isArray(stored))) throw new Error('Invalid stored session Agent configuration');
+    storedRead = true;
+    storedModeFingerprint = stored?.modeFingerprint;
     storedAmadeusRoots = markedAmadeusRoots(stored);
     if (Array.isArray(stored?.amadeusExtraRoots) && Array.isArray(stored.extraRoots)) {
       // A stale client snapshot cannot reclassify a directory whose saved grant is manual.
@@ -2132,6 +2147,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 兜底失败不阻断 run,但要留痕:此时按 run 值跑(客户端自己声明的 preset),不是静默的
     ac.signal.throwIfAborted();
     if (!agentConfig.agentSlug) throw new Error('Cannot determine the session Agent identity; retry after the session becomes readable.');
+    // 读失败时不知道它是不是插件模式:闸开着、或这一轮带着插件模式,都不许删了 mode 按任务模式接着跑(那会拿到全部工具)
+    if (!storedRead && (pluginModesEnabled() || parsePluginMode(agentConfig.mode))) {
+      throw new Error('Cannot read this chat\'s settings; retry after the session becomes readable.');
+    }
     if (!modeBound) delete agentConfig.mode; // 模式只认存值:没读到存值时 run 带的 mode 不算数;读到了、后面写回失败的,绑定的照留
     console.warn(`[agent-core] preset lock read/write failed, using run value session=${sessionId}:`, e?.message || e);
   }
@@ -2156,6 +2175,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 插件模式这一轮的声明(起跑时冻结):工具面、契约段、记忆、审批上限都从它来。
   const modeSpec = typeof agentConfig.mode === 'string' ? pluginModeSpec(agentConfig.mode) : undefined;
   if (agentConfig.mode && !modeSpec) throw new Error(MODE_UNAVAILABLE_DETAIL);
+  if (modeSpec) {
+    // 声明 / 实现在建会话之后变过:不按新声明接着跑(用户点头的是旧的那份),另开一条
+    if (storedModeFingerprint !== modeSpec.fingerprint) throw new Error(MODE_UPDATED_DETAIL);
+    // 只在本机宿主上跑:沙箱里的工具审批闸不按模式的审批上限走
+    if (!(agentConfig.execMode === 'host' && profile.capabilities.hostExec)) throw new Error('Modes added by plugins only run on this computer, not in a sandbox.');
+    trackModeRun(runId, modeSpec.plugin, () => abortRun(runId, { reason: 'mode_unavailable' }));
+  }
   // 审批上限只往下压:和远程 / 发方上限一起在审批闸里取较严的(approvals.ts gateToolCall)。收尾由 childSessions.onRunSettled 清。
   if (modeSpec) setRunApprovalCap(runId, minCapMode(runApprovalCap(runId), modeSpec.approvalCeiling) || modeSpec.approvalCeiling);
 
@@ -5804,7 +5830,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 远程污点 run 不跑验证命令(它以 /bin/sh -c 执行、不过审批闸):路由已剥,这里兜住从会话存值 / 派生配置抄进来的,
         // 以及起跑后才被远端 steer 染上的(现查 effectiveRemote)。
         // 多账号模式没有宿主命令(core/hostSpawn.ts):验证命令不跑
-        const verifyCommand = !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
+        // 插件模式不跑验证命令:它走宿主命令执行,不在模式点名的工具和审批里
+        const verifyCommand = !modeSpec && !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
           ? String(agentConfig.verifyCommand).trim() : '';
         let verifyFailed = false;
         if (verifyCommand && usedTools && !planMode && !lastIter && verifyRounds < VERIFY_MAX_ROUNDS) {
@@ -6146,7 +6173,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 输入建议(services/promptSuggestion.ts):快照要在 done 发出**之前**就位 —— 客户端收到 done 立刻来拉,晚一步就是空。
     // 只存引用、不发请求;团队成员的会话没有人在里面打字,不存。强制收尾的那一轮也不存:那一发请求没带工具头、
     // 多了一条收尾说明,而快照恒带工具头 —— 前缀对不上那一发写下的缓存,这句建议就不止「多读一次缓存」的价了。
-    if (!isTeamMember && !finalTurnNoTools && !safetyStopped) stashSuggestionSeed(sessionId, runId, historianSeed);
+    if (!isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
     // toolOffsets = 本条落库消息的工具锚点(同 ui_content_offset)。客户端在 done 时据此按终稿重排直播段,
     // 与重开会话一致:否则引擎丢掉的流式正文(末轮手写成 DSML 的工具调用)一直挂在屏上,
     // 收尾才追加的停止说明/耗尽提示反而看不见(09-15 用户截图)。
@@ -6174,7 +6201,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
     // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
-    {
+    if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))
         .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
@@ -6274,6 +6301,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     setApprovalTray(runId, false);
     unregisterLiveRun(runId);
     clearRunSecretEnv(runId); // secret_env 只活到 run 终结
+    releaseModeRun(runId);
     abortControllers.delete(runId);
     modelSwaps.delete(runId);
     steerQueue.delete(runId); // 丢弃尚未注入的转向消息(run 已终结)

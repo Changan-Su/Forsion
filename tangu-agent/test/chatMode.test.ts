@@ -1,7 +1,7 @@
 /** Chat 模式地基:引擎在一处算模式(core/modeTable.ts),mode 键只在建会话时写、写了就锁,run 带的 mode 不认,插件模式没接上之前不起跑。 */
 import { describe, it, expect } from 'vitest';
 import { computeSessionMode, parsePluginMode, validModeKey } from '../src/core/modeTable.js';
-import { applySessionFactLock, validSessionFacts, rowToSession, pluginModeCreateError } from '../src/routes/sessions.js';
+import { applySessionFactLock, validSessionFacts, rowToSession, pluginModeCreateError, stampModeFingerprint } from '../src/routes/sessions.js';
 import { pickSessionFacts, bindSessionFacts } from '../src/services/agentLoop.js';
 import { pluginModeRunnable } from '../src/services/pluginModes.js';
 
@@ -57,6 +57,13 @@ describe('写接口:校验与锁', () => {
     expect(pluginModeCreateError({ mode: PM }, false)).toMatch(/not available/);
     expect(pluginModeCreateError({ mode: 'task' }, true)).toBeNull();
     expect(pluginModeCreateError(null, false)).toBeNull();
+  });
+  it('modeFingerprint 和 mode 一样只在建会话时写', () => {
+    expect(applySessionFactLock({ mode: PM, modeFingerprint: 'a' }, { mode: PM, modeFingerprint: 'b' }, 0)).toEqual({ mode: PM, modeFingerprint: 'a' });
+    expect(applySessionFactLock({ mode: PM, modeFingerprint: 'a' }, {}, 3)).toEqual({ mode: PM, modeFingerprint: 'a' });
+    expect(applySessionFactLock({}, { modeFingerprint: 'b' }, 0)).toEqual({});
+    expect(stampModeFingerprint({ mode: 'task', modeFingerprint: 'forged' })).toEqual({ mode: 'task' });
+    expect(stampModeFingerprint(null)).toBeNull();
   });
 });
 
