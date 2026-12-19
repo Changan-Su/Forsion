@@ -450,7 +450,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
         const live = state?.live ?? LIVE_OFF
         if (m.state === 'acting') own({ live: { ...live, acting: true, justDone: false } })
         else if (m.state === 'done') own({ live: { ...live, acting: false, justDone: true } })
-        else if (m.state === 'failed' || m.state === 'stopped') own({ live: { ...live, acting: false } })
+        else if (m.state === 'failed' || m.state === 'stopped' || m.state === 'unconfirmed') own({ live: { ...live, acting: false, justDone: false } })
         break
       }
       case 'error':

@@ -77,17 +77,18 @@ async function dial(host: Omit<Host, 'endpoint'>, start: Record<string, unknown>
 
 const askTangu = (task: string, callId = 'c1') => ({ type: 'response.function_call_arguments.done', name: 'ask_tangu', call_id: callId, arguments: JSON.stringify({ task, heard: task }) });
 
-function fakeLive(availability: 'ready' | 'companion-off' | 'unavailable' = 'ready') {
+function fakeLive(availability: 'ready' | 'companion-off' | 'unavailable' = 'ready', owner = 'cu') {
   const calls: any[] = [];
   let n = 0;
   let sink: any = null;
-  const live: LiveHost & { calls: any[]; sink: () => any } = {
+  const live: LiveHost & { calls: any[]; sink: () => any; stopOk: boolean } = {
     calls,
+    stopOk: true,
     sink: () => sink,
-    availability: async () => availability,
+    availability: async () => ({ availability, owner }),
     start: async (run, caller, s) => { calls.push({ op: 'start', run, caller }); sink = s; return `live-run-${++n}`; },
-    stop: async (userId, callId) => { calls.push({ op: 'stop', userId, callId }); return true; },
-    callEnded: (userId, callId) => { calls.push({ op: 'callEnded', userId, callId }); },
+    stop: async (o, userId, callId) => { calls.push({ op: 'stop', owner: o, userId, callId }); return live.stopOk; },
+    callEnded: (o, userId, callId) => { calls.push({ op: 'callEnded', owner: o, userId, callId }); },
   };
   return live;
 }
@@ -108,10 +109,10 @@ describe('voice call with live control off (unchanged behaviour)', () => {
     expect(live.calls.filter((x) => x.op === 'start')).toEqual([]);
     // 能不能开照样告诉客户端(默认关)
     expect(c.clientSeen.find((m) => m.type === 'live.state')).toEqual({ type: 'live.state', on: false, availability: 'ready' });
-    // 关着时模型凭空调 stop_tangu:什么也不停
+    // 关着时模型凭空调 stop_tangu:和以前一样不理(不回工具结果、什么也不停)
     c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'c9', arguments: '{}' });
-    await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'c9'), 'stop output');
-    expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.call_id === 'c9').item.output)).toEqual({ status: 'nothing running' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c.upstreamSeen.some((m) => m.item?.call_id === 'c9')).toBe(false);
     expect(live.calls.some((x) => x.op === 'stop')).toBe(false);
     // 挂断:没开过实时操控就不打扰插件
     c.client.close();
@@ -138,6 +139,7 @@ describe('voice call with live control off (unchanged behaviour)', () => {
     expect(c.upstreamSeen.find((m) => m.type === 'session.update').session.tools.map((t: any) => t.name)).toEqual(['ask_tangu']);
     expect(c.clientSeen.find((m) => m.type === 'live.state')).toEqual({ type: 'live.state', on: false, availability: 'companion-off' });
     live.availability = async () => { throw new Error('unreadable'); };
+    // (a provider that never answers is cut off by the registry's timeout: voiceLiveControl tests)
     c.toEngine({ type: 'live', on: true });
     await c.until(() => c.clientSeen.filter((m) => m.type === 'live.state').length >= 2, 'live.state');
     expect(c.clientSeen.filter((m) => m.type === 'live.state')[1]).toEqual({ type: 'live.state', on: false, availability: 'unavailable' });
@@ -176,7 +178,6 @@ describe('voice call with live control on', () => {
     c.up(askTangu('play the second song instead', 'c2'));
     await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'second start');
     expect(live.calls.filter((x) => x.op === 'start')[0].run.callId).toBe(live.calls.filter((x) => x.op === 'start')[1].run.callId);
-    expect(c.clientSeen.some((m) => m.type === 'tangu.run' && m.status === 'stopped' && m.run_id === 'live-run-1')).toBe(true);
     runStatus.set('live-run-1', { status: 'aborted', error: 'aborted' });
     runStatus.set('live-run-2', { status: 'done', result: JSON.stringify({ content: 'Second song.' }) });
     await c.until(() => c.upstreamSeen.some((m) => m.item?.role === 'system' && /Second song\./.test(m.item.content[0].text)), 'second result');
@@ -192,8 +193,9 @@ describe('voice call with live control on', () => {
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'c5', arguments: '{}' });
     await c.until(() => live.calls.some((x) => x.op === 'stop'), 'provider stop');
+    expect(live.calls.find((x) => x.op === 'stop').owner).toBe('cu');
     expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.call_id === 'c5').item.output)).toEqual({ status: 'stopping' });
-    expect(c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'stopped')).toBe(true);
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'stopped'), 'stopped after confirmation');
     c.up(askTangu('open notes'));
     await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'next start');
     live.sink().hangUp();
@@ -230,5 +232,85 @@ describe('voice call with live control on', () => {
     expect(c.upstreamSeen.filter((m) => m.type === 'session.update')[2].session.tools.map((t: any) => t.name)).toEqual(['ask_tangu']);
     c.client.close();
     await c.until(() => live.calls.some((x) => x.op === 'callEnded'), 'callEnded');
+  });
+});
+
+describe('live control: races and refusals (review round)', () => {
+  it('a correction takes over at once: the first task waiting for its transcript never starts', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    // first request: its speech committed but the transcript has not arrived (the engine waits for it up to 3 s)
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+    c.up(askTangu('play the third song', 'c1'));
+    // correction arrives with its transcript ready
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'u2' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', transcript: 'no, the second' });
+    c.up(askTangu('play the second song', 'c2'));
+    await c.until(() => live.calls.some((x) => x.op === 'start'), 'start');
+    await new Promise((r) => setTimeout(r, 3300));
+    const starts = live.calls.filter((x) => x.op === 'start');
+    expect(starts.map((x) => x.run.task)).toEqual(['play the second song']);
+  }, 10_000);
+
+  it('a stop while the request waits for its transcript: nothing starts', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+    c.up(askTangu('send the file', 'c1'));
+    c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'c2', arguments: '{}' });
+    await c.until(() => live.calls.some((x) => x.op === 'stop'), 'stop');
+    await new Promise((r) => setTimeout(r, 3300));
+    expect(live.calls.some((x) => x.op === 'start')).toBe(false);
+  }, 10_000);
+
+  it('switching off is immediate and stops the task; an unconfirmed stop is said, not hidden', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+    live.stopOk = false;
+    live.availability = () => new Promise(() => {}); // a provider that never answers does not hold the switch-off
+    c.toEngine({ type: 'live', on: false });
+    await c.until(() => c.clientSeen.some((m) => m.type === 'live.state' && m.on === false && m !== c.clientSeen[0]), 'off at once');
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'unconfirmed'), 'unconfirmed');
+    expect(c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'stopped')).toBe(false);
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.role === 'system' && /could not confirm/.test(m.item.content[0].text)), 'told the model');
+  });
+
+  it('a progress-triggered response cannot start a task, and is not saved', async () => {
+    process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '1';
+    const finalized: string[] = [];
+    const { deps } = await import('../seams/runtime.js');
+    const st: any = deps().state;
+    const keep = st.finalizeAssistantMessage;
+    st.finalizeAssistantMessage = async (m: any) => { finalized.push(m.content); };
+    try {
+      const live = fakeLive();
+      const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+      c.up(askTangu('open music'));
+      await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+      await new Promise((r) => setTimeout(r, 20));
+      live.sink().progress('Clicking…');
+      await c.until(() => c.upstreamSeen.some((m) => /\[Tangu progress\]/.test(m.item?.content?.[0]?.text ?? '')), 'progress sent');
+      c.up({ type: 'response.created' });
+      c.up({ type: 'response.audio_transcript.done', transcript: 'Clicking now.' });
+      c.up(askTangu('delete everything', 'c7'));
+      c.up({ type: 'response.done', response: { status: 'completed', output: [{ type: 'message' }] } });
+      await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'c7'), 'ignored output');
+      expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.call_id === 'c7').item.output).status).toBe('ignored');
+      await new Promise((r) => setTimeout(r, 50));
+      expect(live.calls.filter((x) => x.op === 'start')).toHaveLength(1);
+      expect(finalized).not.toContain('Clicking now.');
+    } finally { st.finalizeAssistantMessage = keep; process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '6000'; }
+  });
+
+  it('a different provider after the switch was turned on: treated as off at the next check', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    live.availability = async () => ({ availability: 'ready', owner: 'someone-else' });
+    c.toEngine({ type: 'live.check' });
+    await c.until(() => c.clientSeen.filter((m) => m.type === 'live.state').length >= 2, 'state');
+    expect(c.clientSeen.filter((m) => m.type === 'live.state').at(-1).on).toBe(false);
+    expect(c.upstreamSeen.filter((m) => m.type === 'session.update').at(-1).session.tools.map((t: any) => t.name)).toEqual(['ask_tangu']);
   });
 });

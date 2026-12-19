@@ -3032,7 +3032,7 @@ function findMini(key: string): MiniEntry | undefined {
   return all.sort((a, b) => rank(a) - rank(b))[0]
   function rank(m: MiniEntry): number { const i = miniOrder.indexOf(m.id); return i < 0 ? Number.MAX_SAFE_INTEGER : i }
 }
-function presentMini(m: MiniEntry): void { touchMini(m); present(m.win) }
+function presentMini(m: MiniEntry): void { touchMini(m); callTucked.delete(m.win); present(m.win) }
 /** 改置顶(带目标再开时按那次的请求)。撤置顶时若正贴边:先展开、解除吸附,再撤 —— 折着的卡压到别的窗口下面就够不着了。 */
 function setMiniPinned(m: MiniEntry, pinned: boolean): void {
   if (m.pinned === pinned || m.win.isDestroyed()) return

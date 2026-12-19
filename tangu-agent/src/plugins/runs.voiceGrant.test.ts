@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const m = vi.hoisted(() => ({ alive: true, db: null as any, runs: new Map<string, any>(), enqueue: vi.fn(), owner: 'u1' as string | null }));
+const m = vi.hoisted(() => ({ alive: true, db: null as any, runs: new Map<string, any>(), enqueue: vi.fn(), abort: vi.fn(), owner: 'u1' as string | null }));
 vi.mock('../seams/runtime.js', () => ({
   deps: () => ({
     profile: { capabilities: { hostExec: true }, appId: 'app', defaultModelId: 'test/model' },
@@ -29,12 +29,12 @@ vi.mock('../services/runStore.js', () => ({
   listEventsFrom: async () => [],
 }));
 vi.mock('../services/eventBus.js', () => ({ publish: async () => 1, subscribe: () => () => {} }));
-vi.mock('../services/agentLoop.js', () => ({ enqueueRun: m.enqueue, abortRun: vi.fn() }));
+vi.mock('../services/agentLoop.js', () => ({ enqueueRun: m.enqueue, abortRun: m.abort }));
 vi.mock('../services/projectContext.js', () => ({ readProjectSettings: async () => null }));
 
 import { createPluginRuns } from './runs.js';
 import { clearRunPreauth, runPreauth } from '../services/pluginRunPreauth.js';
-import { liveControlAvailability, mintLiveGrant, provideLiveControl, resetLiveControlForTest, startLiveControl } from '../services/voiceLiveControl.js';
+import { liveControlAvailability, mintLiveGrant, provideLiveControl, resetLiveControlForTest, revokeLiveGrants, startLiveControl, stopLiveControl } from '../services/voiceLiveControl.js';
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'runs-voice-home-'));
 const cwd = mkdtempSync(path.join(os.tmpdir(), 'plugin-voice-cwd-'));
@@ -48,7 +48,7 @@ const R2 = '44444444-4444-4444-8444-444444444442';
 const SESSION_CONFIG = JSON.stringify({ thinkingLevel: 'high', approvalMode: 'auto-edit', agentSlug: 'helper' });
 const sdk = (owner = 'cu') => createPluginRuns(owner, () => m.alive, () => {}, () => ['cu_click']);
 const grant = (over: Record<string, unknown> = {}) => mintLiveGrant({
-  owner: 'cu', userId: 'u1', sessionId: CALL, appId: 'tangu', modelId: 'session/model', message: 'open music',
+  owner: 'cu', userId: 'u1', sessionId: CALL, callId: 'call-1', appId: 'tangu', modelId: 'session/model', message: 'open music',
   userMessageId: 'voice-row-1', ephemeralHint: 'This request came from a voice call.', agentConfig: { thinkingLevel: 'low' }, ...over,
 } as any);
 const inputOf = (runId: string) => JSON.parse(m.runs.get(runId).input);
@@ -98,8 +98,20 @@ describe('runs.start with a voice call grant', () => {
     m.owner = 'u1';
     await start({ voiceGrant: g });
     await expect(start({ voiceGrant: g, requestId: R2 })).rejects.toThrow(/invalid or expired/);
-    // same request id again is idempotent
-    await expect(start({ voiceGrant: grant() })).resolves.toEqual({ sessionId: CALL, runId: R1 });
+    // a used request id is never handed back for another grant
+    await expect(start({ voiceGrant: grant() })).rejects.toThrow(/already used/);
+  });
+
+  it('two concurrent starts with one grant create one run; a revoked grant (hang-up) creates none', async () => {
+    const g = grant();
+    const both = await Promise.allSettled([start({ voiceGrant: g }), start({ voiceGrant: g, requestId: R2 })]);
+    expect(both.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(m.runs.size).toBe(1);
+    m.runs.clear();
+    const h = grant({ callId: 'call-2' });
+    revokeLiveGrants('call-2');
+    await expect(start({ voiceGrant: h })).rejects.toThrow(/invalid or expired/);
+    expect(m.runs.size).toBe(0);
   });
 
   it('refuses forged, foreign, expired and mismatched grants, and options a call task cannot have', async () => {
@@ -114,6 +126,17 @@ describe('runs.start with a voice call grant', () => {
     expect(m.runs.size).toBe(0);
   });
 
+  it('disabling the plugin stops its call runs, pre-authorized or not; they are never resumed after a restart', async () => {
+    const offs: Array<() => void> = [];
+    const runs = createPluginRuns('cu', () => m.alive, (off) => offs.push(off), () => ['cu_click']);
+    await runs.start({ userId: 'u1', prompt: 'x', cwd, requestId: R1, voiceGrant: grant() } as any);
+    expect(inputOf(R1).hostRecovery).toBe(false);
+    m.abort.mockClear();
+    offs.forEach((f) => f());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(m.abort).toHaveBeenCalledWith(R1);
+  });
+
   it('a disabled plugin cannot start one', async () => {
     m.alive = false;
     await expect(start({ voiceGrant: grant() })).rejects.toThrow(/disabled/);
@@ -121,30 +144,51 @@ describe('runs.start with a voice call grant', () => {
 });
 
 describe('live control provider registry', () => {
+  const any = (x: unknown) => x as any;
   const provider = (over: Record<string, unknown> = {}) => ({
     availability: async () => 'ready' as const, start: async () => ({ runId: R1 }), stop: async () => true, callEnded: () => {}, ...over,
   });
 
-  it('one provider; unknown or failing availability reads as unavailable', async () => {
-    expect(await liveControlAvailability('u1')).toBe('unavailable');
-    const off = provideLiveControl('cu', provider() as any, () => true);
-    expect(() => provideLiveControl('other', provider() as any, () => true)).toThrow(/already provided/);
-    expect(await liveControlAvailability('u1')).toBe('ready');
+  it('one provider; unknown, failing, hung or missing availability reads as unavailable', async () => {
+    const a = async () => (await liveControlAvailability('u1')).availability;
+    expect(await a()).toBe('unavailable');
+    const off = provideLiveControl('cu', any(provider()), () => true);
+    expect(() => provideLiveControl('other', any(provider()), () => true)).toThrow(/already provided/);
+    expect(await liveControlAvailability('u1')).toEqual({ availability: 'ready', owner: 'cu' });
     off();
-    provideLiveControl('cu', provider({ availability: async () => 'yes' }) as any, () => true);
-    expect(await liveControlAvailability('u1')).toBe('unavailable');
-    provideLiveControl('cu', provider({ availability: async () => { throw new Error('x'); } }) as any, () => true);
-    expect(await liveControlAvailability('u1')).toBe('unavailable');
+    provideLiveControl('cu', any(provider({ availability: async () => 'yes' })), () => true);
+    expect(await a()).toBe('unavailable');
+    provideLiveControl('cu', any(provider({ availability: async () => { throw new Error('x'); } })), () => true);
+    expect(await a()).toBe('unavailable');
+    provideLiveControl('cu', any(provider({ availability: () => new Promise(() => {}) })), () => true);
+    const t0 = Date.now();
+    expect(await a()).toBe('unavailable');
+    expect(Date.now() - t0).toBeLessThan(3000);
     let alive = true;
-    provideLiveControl('cu', provider() as any, () => alive);
+    provideLiveControl('cu', any(provider()), () => alive);
     alive = false;
-    expect(await liveControlAvailability('u1')).toBe('unavailable');
+    expect(await a()).toBe('unavailable');
+  });
+
+  it('a run id the provider did not create with the grant is refused; another provider is never asked', async () => {
+    provideLiveControl('cu', any(provider({ start: async () => ({ runId: 'some-other-run' }) })), () => true);
+    const t = { userId: 'u1', callId: 'call-1', sessionId: CALL, task: 'x', grant: { appId: 'tangu', modelId: 'm', message: 'x', agentConfig: {} } };
+    const sink = { progress: () => {}, hangUp: () => {} };
+    await expect(startLiveControl({ ...t, owner: 'cu' }, sink)).rejects.toThrow(/with its grant/);
+    await expect(startLiveControl({ ...t, owner: 'other' }, sink)).rejects.toThrow(/not available/);
+    let stopped = 0;
+    resetLiveControlForTest();
+    provideLiveControl('cu', any(provider({ stop: async () => { stopped++; return true; } })), () => true);
+    expect(await stopLiveControl('other', 'u1', 'call-1')).toBe(true);
+    expect(stopped).toBe(0);
+    expect(await stopLiveControl('cu', 'u1', 'call-1')).toBe(true);
+    expect(stopped).toBe(1);
   });
 
   it('the grant handed to the provider is single-purpose and dropped after start', async () => {
     let seen = '';
     provideLiveControl('cu', provider({ start: async (t: any) => { seen = t.grant; return await start({ voiceGrant: t.grant }); } }) as any, () => true);
-    const r = await startLiveControl({ userId: 'u1', callId: 'call-1', sessionId: CALL, task: 'open music',
+    const r = await startLiveControl({ userId: 'u1', callId: 'call-1', owner: 'cu', sessionId: CALL, task: 'open music',
       grant: { appId: 'tangu', modelId: 'session/model', message: 'open music', agentConfig: {} } }, { progress: () => {}, hangUp: () => {} });
     expect(r).toEqual({ runId: R1 });
     await expect(start({ voiceGrant: seen, requestId: R2 })).rejects.toThrow(/invalid or expired/);

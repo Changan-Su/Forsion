@@ -12,7 +12,7 @@ import { listPrompts } from '../services/pendingPromptIndex.js';
 import { readProjectSettings } from '../services/projectContext.js';
 import { listRunApprovals, normalizeApprovalMode, resolvePluginApproval, storedApprovalMode, type ApprovalMode } from '../services/approvals.js';
 import { clearRunPreauth, endPluginPreauthRuns, readPreauthConsent, registerRunPreauth, revokePreauthConsent } from '../services/pluginRunPreauth.js';
-import { consumeLiveGrant, peekLiveGrant } from '../services/voiceLiveControl.js';
+import { markLiveGrantUsed, peekLiveGrant, takeLiveGrant } from '../services/voiceLiveControl.js';
 import { getAgent } from '../agents/agentRegistry.js';
 import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
@@ -85,8 +85,11 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
     return session;
   };
   // Disabled: stop this plugin's pre-authorized runs and drop their registrations (the plugin can no longer stop them).
+  // Runs this plugin started in voice calls (live control): stopped when it is disabled, pre-authorized or not.
+  const callRuns = new Set<string>();
   own(() => {
-    const ids = endPluginPreauthRuns(owner);
+    const ids = [...new Set([...endPluginPreauthRuns(owner), ...callRuns])];
+    callRuns.clear();
     if (ids.length) void import('../services/agentLoop.js').then(({ abortRun }) => { for (const id of ids) abortRun(id); })
       .catch((e: any) => console.warn(`[plugin-runs] could not stop pre-authorized task runs of ${owner}: ${e?.message || e}`));
   });
@@ -102,8 +105,9 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
    *  The session row is never changed; the grant's message and agent config are used, not the plugin's. */
   const startInCall = async (p: PluginRunStart): Promise<{ sessionId: string; runId: string }> => {
     if (p.agentSlug || p.engineId || p.planMode || p.readOnly || p.resumeSessionId || p.parentSessionId) throw new Error('Not available for a call task');
-    const grant = peekLiveGrant(p.voiceGrant, owner, p.userId);
-    if (!grant) throw new Error('Call task grant is invalid or expired');
+    const seen = peekLiveGrant(p.voiceGrant, owner, p.userId);
+    if (!seen) throw new Error('Call task grant is invalid or expired');
+    const grant = seen;
     if (p.sessionId && p.sessionId !== grant.sessionId) throw new Error('Call task grant is for another session');
     const sessionId = grant.sessionId, runId = p.requestId || randomUUID();
     if (!uuid.test(runId)) throw new Error('Invalid request ID');
@@ -111,23 +115,23 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
     const before = locks.get(key) || Promise.resolve();
     const work = before.catch(() => {}).then(async () => {
       check();
-      const existing = await getRun(runId);
-      if (existing) {
-        if (existing.user_id !== p.userId || existing.session_id !== sessionId || decode(existing.input).pluginOwner !== owner) throw new Error('Request ID already used');
-        return { sessionId, runId };
-      }
+      if (await getRun(runId)) throw new Error('Request ID already used');
       if ((await deps().state.getSessionOwner(sessionId)) !== p.userId) throw new Error('Session not found');
+      check();
+      // Taken inside the session lock (atomic): one run per grant, and an expired or revoked one (hang-up) never creates a run.
+      if (!takeLiveGrant(p.voiceGrant, owner, p.userId)) throw new Error('Call task grant is invalid or expired');
       // Without a model of its own: Forsion's default model, as for the plugin's other tasks (not the call's chat model).
       const modelId = p.modelId || deps().profile.defaultModelId || grant.modelId;
       if (!modelId) throw new Error('Select a model');
       const agentConfig = { ...grant.agentConfig, pluginToolNames: p.toolNames || [] };
       const preauth = p.preauthorizeOwnTools === true || p.preauthorizeOwnTools === 'all';
       const hint = [grant.ephemeralHint, `Instructions for this task from the ${owner} plugin:\n${p.prompt.trim()}`].filter(Boolean).join('\n\n');
-      check();
+      // hostRecovery false: a call task is never resumed after an engine restart (its call is gone).
       await createRun({ id: runId, sessionId, userId: p.userId, appId: grant.appId, modelId, assistantMessageId: randomUUID(),
-        input: { pluginOwner: owner, origin: 'client', approvalTray: true, liveControl: true, message: grant.message,
+        input: { pluginOwner: owner, origin: 'client', approvalTray: true, liveControl: true, hostRecovery: false, message: grant.message,
           userMessageId: grant.userMessageId || randomUUID(), attachments: [], agentConfig, ephemeralHint: hint, ...(preauth ? { pluginPreauth: true } : {}) } });
-      consumeLiveGrant(p.voiceGrant!);
+      markLiveGrantUsed(p.voiceGrant!, runId);
+      callRuns.add(runId);
       if (preauth) registerRunPreauth(runId, { owner, userId: p.userId, sessionId, alive, ...(p.preauthorizeOwnTools === 'all' ? { level: 'all' as const } : {}) });
       try {
         const { enqueueRun } = await import('../services/agentLoop.js');

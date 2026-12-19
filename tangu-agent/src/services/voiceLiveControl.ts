@@ -62,14 +62,17 @@ const live = () => (current && current.alive() ? current : null);
 /** 登记着的提供者属于哪个插件(没有 / 已停用 = null)。 */
 export const liveControlOwner = (): string | null => live()?.owner ?? null;
 
-/** 读不到 / 出错 / 不认识的值 = unavailable(不当 ready)。 */
-export async function liveControlAvailability(userId: string): Promise<LiveControlAvailability> {
+/** 问提供者最多等多久:卡住的提供者不许拖住接通(默认关的通话也要问一次能不能开)。 */
+const AVAILABILITY_MS = 2000;
+/** 读不到 / 出错 / 超时 / 不认识的值 = unavailable(不当 ready)。owner = 答话的是哪个插件(开关钉住它,换了提供者就当关)。 */
+export async function liveControlAvailability(userId: string): Promise<{ availability: LiveControlAvailability; owner: string | null }> {
   const c = live();
-  if (!c) return 'unavailable';
+  if (!c) return { availability: 'unavailable', owner: null };
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const a = await c.provider.availability(userId);
-    return a === 'ready' || a === 'companion-off' ? a : 'unavailable';
-  } catch { return 'unavailable'; }
+    const a = await Promise.race([c.provider.availability(userId), new Promise<'unavailable'>((r) => { timer = setTimeout(() => r('unavailable'), AVAILABILITY_MS); })]);
+    return { availability: a === 'ready' || a === 'companion-off' ? a : 'unavailable', owner: c.owner };
+  } catch { return { availability: 'unavailable', owner: c.owner }; } finally { clearTimeout(timer); }
 }
 
 // ---- 通话任务凭证 ----
@@ -77,6 +80,8 @@ export interface LiveGrant {
   owner: string;
   userId: string;
   sessionId: string;
+  /** 这通电话:挂断 / 停 / 关开关时它名下的凭证一并作废。 */
+  callId: string;
   appId: string;
   /** 会话此刻的模型(插件没指定模型时用)。 */
   modelId: string;
@@ -111,31 +116,46 @@ export function peekLiveGrant(token: unknown, owner: string, userId: string, now
   return g.owner === owner && g.userId === userId ? g : null;
 }
 
-/** run 建出来之后消耗掉(同一张凭证不能再起第二个 run;起 run 前失败的重试可以再用)。 */
-export function consumeLiveGrant(token: string): void { grants.delete(token); }
-
-/** realtimeVoice 用:铸凭证并交给提供者。没有提供者 = 抛错。 */
-export async function startLiveControl(t: Omit<LiveControlTask, 'grant'> & { grant: Omit<LiveGrant, 'expires' | 'owner' | 'userId' | 'sessionId'> }, sink: LiveControlSink): Promise<{ runId: string }> {
-  const c = live();
-  if (!c) throw new Error('Live control is not available');
-  const token = mintLiveGrant({ ...t.grant, owner: c.owner, userId: t.userId, sessionId: t.sessionId });
-  try {
-    const r = await c.provider.start({ userId: t.userId, callId: t.callId, sessionId: t.sessionId, task: t.task, grant: token, ...(t.locale ? { locale: t.locale } : {}) }, sink);
-    if (!r || typeof r.runId !== 'string' || !r.runId) throw new Error('Live control did not start a task');
-    return { runId: r.runId };
-  } finally { grants.delete(token); }
+/** 取走凭证(原子:查到即删,同一张凭证只能建一个 run;过期 / 不是给这个插件 / 这个用户的 = null)。建 run 前在会话锁里调。 */
+export function takeLiveGrant(token: unknown, owner: string, userId: string, now = Date.now()): LiveGrant | null {
+  const g = peekLiveGrant(token, owner, userId, now);
+  if (g) grants.delete(token as string);
+  return g;
+}
+/** 凭证建出的 run:startLiveControl 据此核对提供者交回的 run id(不认一个不是用这张凭证建的 run)。 */
+const usedBy = new Map<string, string>();
+export function markLiveGrantUsed(token: string, runId: string): void { usedBy.set(token, runId); }
+/** 这通电话名下还没用掉的凭证全部作废(挂断 / 停 / 关开关:在途的 runs.start 建不出 run)。 */
+export function revokeLiveGrants(callId: string): void {
+  for (const [k, g] of grants) if (g.callId === callId) grants.delete(k);
 }
 
-export async function stopLiveControl(userId: string, callId: string): Promise<boolean> {
+/** realtimeVoice 用:铸凭证并交给提供者(只交给 owner 那个插件:开关打开时是谁就是谁)。返回的 run 必须是用这张凭证建的。 */
+export async function startLiveControl(t: Omit<LiveControlTask, 'grant'> & { owner: string; grant: Omit<LiveGrant, 'expires' | 'owner' | 'userId' | 'sessionId' | 'callId'> }, sink: LiveControlSink): Promise<{ runId: string }> {
   const c = live();
-  if (!c) return true;
+  if (!c || c.owner !== t.owner) throw new Error('Live control is not available');
+  const token = mintLiveGrant({ ...t.grant, owner: c.owner, userId: t.userId, sessionId: t.sessionId, callId: t.callId });
+  try {
+    const r = await c.provider.start({ userId: t.userId, callId: t.callId, sessionId: t.sessionId, task: t.task, grant: token, ...(t.locale ? { locale: t.locale } : {}) }, sink);
+    if (!r || typeof r.runId !== 'string' || !r.runId || usedBy.get(token) !== r.runId) throw new Error('Live control did not start the task with its grant');
+    return { runId: r.runId };
+  } finally { grants.delete(token); usedBy.delete(token); }
+}
+
+/** 停 owner 那个提供者名下这通电话的事。true = 确认停了。换了提供者(原来那个停用了:引擎已停掉它的通话任务)= true。 */
+export async function stopLiveControl(owner: string, userId: string, callId: string): Promise<boolean> {
+  revokeLiveGrants(callId);
+  const c = live();
+  if (!c || c.owner !== owner) return true;
   try { return (await c.provider.stop(userId, callId)) === true; } catch { return false; }
 }
 
-export function endLiveControlCall(userId: string, callId: string): void {
+export function endLiveControlCall(owner: string, userId: string, callId: string): void {
+  revokeLiveGrants(callId);
   const c = live();
-  try { c?.provider.callEnded(userId, callId); } catch { /* 插件出错不拖累挂断 */ }
+  if (!c || c.owner !== owner) return;
+  try { c.provider.callEnded(userId, callId); } catch { /* 插件出错不拖累挂断 */ }
 }
 
 /** 测试用。 */
-export function resetLiveControlForTest(): void { current = null; grants.clear(); }
+export function resetLiveControlForTest(): void { current = null; grants.clear(); usedBy.clear(); }
