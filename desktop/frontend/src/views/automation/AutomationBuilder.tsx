@@ -10,6 +10,7 @@ import { useApp } from '../../stores/appStore'
 import { track } from '../../achievements/store'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useAutomation, type TemplateDraftState } from '../../stores/automationStore'
+import { refillMarketDraft } from './marketAutomation'
 import { getTriggerSources, saveMuseTrigger } from '../../services/backendService'
 import { currentLocale, useI18n } from '../../i18n'
 import {
@@ -160,6 +161,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
+  const [existing, setExisting] = useState<string | null>(null) // 商店草稿撞上已添加的那条:给「打开那条规则」,不给「仍然保存」
   // 打开时那份规则的版本:列表轮询会换掉 editing,比对必须用打开编辑器那一刻的(D28)
   const openedRev = useRef(editing?.rev)
   // 有没有没保存的修改:用户动手之前,挂载期副作用对状态的归一都算进基线;动手之后跟基线比
@@ -273,6 +275,15 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   if (showCooldown && !(templateDefaultCooldown && !cooldown.trim()) && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
     issues.push({ node: 'review', text: t('automation.ux.issue.cooldown') })
   }
+  // 商店草稿:添加时没填的参数在草稿里留着 {{param.x}},填完才能存(引擎只认代入后的值)
+  if (template?.market) {
+    const left = new Set<string>()
+    for (const m of JSON.stringify({ desc, path, dbPath, time, datetime, match, paramValues, steps, onlyDraft, dbWhere }).matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)) left.add(m[1])
+    if (left.size) {
+      const names = [...left].map((k) => template.market!.params.find((p) => p.key === k)?.name || k)
+      issues.push({ node: 'review', text: t('automation.market.unfilled', { n: names.length, names: names.join(t('automation.market.listSep')) }) })
+    }
+  }
   const canSave = issues.length === 0 && (!allowed || (steps.length > 0 && steps.every(s => allowed.includes(s.type))))
   const condType = (kind === 'timer' ? timerMode : kind === 'param' ? sourceId : kind) as MuseTriggerUpsert['cond_type']
   // 编辑观察中的规则:保存后还是观察,转成启用只走规则卡头的三段控件,不会被顺手转正。
@@ -299,6 +310,13 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     setError('')
     setConflict(false)
     const actions = toSpec(steps, catalog)
+    // 商店草稿:对最终要提交的内容再扫一遍声明过的参数位(状态里切走的字段不算,真正提交的才算)
+    if (template?.market) {
+      const declared = new Set(template.market.params.map((p) => p.key))
+      const finalText = JSON.stringify({ desc, actions, paramValues: kind === 'param' ? paramValues : undefined, only: onlyToUpsert(onlyDraft), time, datetime, match, path, dbPath, dbEquals, dbWhere: condType === 'db_changed' ? whereToUpsert(dbWhere) : undefined, musePrompt: steps.length ? '' : musePrompt })
+      const left = [...finalText.matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)].map((m) => m[1]).filter((k) => declared.has(k))
+      if (left.length) { setBusy(false); setError(t('automation.market.unfilled', { n: left.length, names: [...new Set(left)].join(t('automation.market.listSep')) })); return }
+    }
     try {
       const saved = await saveMuseTrigger(homeTarget(), {
         id: editing?.id ?? template?.draft.id,
@@ -326,7 +344,8 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         // where 对 row_added 也有效;空数组送 undefined(见 whereToUpsert 注释)。
         where: condType === 'db_changed' ? whereToUpsert(dbWhere) : undefined,
         // 编辑既有 db 规则:钉回建规则时的 vault(省略会被引擎重钉到**当前** vault,切库编辑会静默改靶)。
-        vault: condType === 'db_changed' && seed?.cond.type === 'db_changed' ? seed.cond.vault : undefined,
+        // 商店新草稿不钉草稿时的库(期间切了库就由引擎按当前库重钉,不提交旧 vault);换新版沿用原绑定
+        vault: condType === 'db_changed' && seed?.cond.type === 'db_changed' && !(template?.market && !template.draft.id) ? seed.cond.vault : undefined,
         prompt: steps.length ? undefined : musePrompt.trim() || undefined,
         cooldown_hours: cooldownPayload(showCooldown ? kind : 'timer', cooldown), // 0 放行(db_changed 纯动作链 = 不冷却)
         // 新 builder 不再产旧式单动作;0 步骤 = 显式清空(actions:null)回到唤醒 Muse 旧语义
@@ -338,7 +357,10 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
       st.acceptSaved(saved, suggestion?.id)
       useApp.getState().toast(t('automation.ux.saved'))
     } catch (e: any) {
-      if (e?.status === 409) { setConflict(true); setError(t('automation.builder.conflict')); lastMode.current = mode }
+      const code = typeof e?.body?.error === 'string' ? e.body.error : typeof e?.code === 'string' ? e.code : ''
+      if (template?.market && code === 'instance-exists') { setExisting(e?.body?.trigger?.id ?? null); setError(t('automation.market.err.exists')) }
+      else if (template?.market && code === 'vault-mismatch') setError(t('automation.market.err.vaultMismatch'))
+      else if (e?.status === 409) { setConflict(true); setError(t('automation.builder.conflict')); lastMode.current = mode }
       else setError(String(e?.message || e))
     } finally {
       setBusy(false)
@@ -379,10 +401,13 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     <div className={`auto-builder auto-workflow-builder ${fixedManual ? 'auto-builder-embedded' : ''}`} onPointerDownCapture={touch} onKeyDownCapture={touch}>
       <div className="auto-builder-title">
         <Workflow size={17} />{template
-          ? <span data-template-origin><span className="auto-builder-from">{t('automation.template.fromPlugin', { plugin: template.pluginName })} · </span>{template.templateName}</span>
+          ? <span data-template-origin>{template.market
+            ? <span className="auto-builder-from" data-market-origin={template.market.itemId}>{t('automation.market.fromStore')} · </span>
+            : <span className="auto-builder-from">{t('automation.template.fromPlugin', { plugin: template.pluginName })} · </span>}{template.market ? template.market.itemName : template.templateName}</span>
           : <span>{editing ? t('automation.builder.editTitle') : t('automation.builder.title')}</span>}
         <button className="btn ghost sm" disabled={busy} onClick={() => leave()}>{t('common.cancel')}</button>
       </div>
+      {!!template?.market?.missing?.length && <MarketSlots market={template.market} />}
       {suggestion && <SuggestionNote s={suggestion} />}
       <div className="auto-builder-workspace" hidden={!extendView && inspectorOpen}>
         <WorkflowCanvas nodes={flowNodes} selected={inspectorOpen ? selected : ''} onSelect={setSelected}>{additions}</WorkflowCanvas>
@@ -859,6 +884,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         <div className="auto-save-status" aria-live="polite">
           {error ? <span role="alert">{error}</span> : issues.length ? <button onClick={() => setSelected(issues[0].node)}>{issues[0].text}{issues.length > 1 ? ` (+${issues.length - 1})` : ''}</button> : <span>{t('automation.ux.allReady')}</span>}
         </div>
+        {existing && <button className="btn sm" data-market-open-existing onClick={() => void useAutomation.getState().openRule(existing)}>{t('automation.market.openRule')}</button>}
         {conflict && <>
           <button className="btn ghost sm" disabled={busy} onClick={() => { st.bump(); leave(false) }}>{t('automation.builder.discardEdits')}</button>
           <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save(lastMode.current, true)}>{t('automation.builder.saveAnyway')}</button>
@@ -867,6 +893,25 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         {!allowed && canObserve(condType) && !keepsObserving && <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save('observe')}>{t('automation.ux.saveObserve')}</button>}
         <button className="btn sm" data-auto-builder-save="" disabled={!canSave || busy} onClick={() => void save()}>{busy ? '…' : t(keepsObserving ? 'automation.ux.saveObserve' : enabled ? 'automation.ux.saveEnabled' : 'automation.ux.savePaused')}</button>
       </div>
+    </div>
+  )
+}
+
+/** 商店草稿「添加时要填」:按参数键一处填,填进去 = 代入草稿里这个参数的每一处后原地重开(还没填的照样挡保存)。 */
+function MarketSlots({ market }: { market: NonNullable<TemplateDraftState['market']> }): React.ReactElement {
+  const { t } = useI18n()
+  const [vals, setVals] = useState<Record<string, string>>({})
+  const name = (k: string): string => market.params.find((p) => p.key === k)?.name || k
+  return (
+    <div className="auto-market-slots" data-market-slots>
+      <div className="auto-market-slots-head">{t('automation.market.slots')}</div>
+      {(market.missing ?? []).map((k) => (
+        <label key={k} className="auto-market-slot" data-market-slot={k}>
+          <span>{name(k)}</span>
+          <input className="dialog-input" value={vals[k] ?? ''} onChange={(e) => setVals((m) => ({ ...m, [k]: e.target.value }))} />
+        </label>
+      ))}
+      <button className="btn sm" data-market-slots-apply disabled={!Object.values(vals).some((v) => v.trim())} onClick={() => refillMarketDraft(market, vals)}>{t('automation.market.slotsApply')}</button>
     </div>
   )
 }

@@ -296,7 +296,8 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketList(type) {
       const b = base()
-      const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
+      // kinds = 认识的、默认不列的种类:自动化条目手机上也列出来看(添加要电脑,第 3 步)
+      const q = type ? `?type=${encodeURIComponent(type)}&include=storefront&kinds=automation` : '?include=storefront&kinds=automation'
       const data = (await getJson(`${b}/market/items${q}`)) as { items?: Array<Record<string, unknown>> }
       for (const it of data?.items || []) absIcon(b, it)
       return { ...data, items: data?.items || [] }
@@ -309,7 +310,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketDetail(id) {
       const b = base()
-      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}`)) as Record<string, unknown>)
+      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}?kinds=automation`)) as Record<string, unknown>)
     },
 
     onMarketInstallProgress(cb) {

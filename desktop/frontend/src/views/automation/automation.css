@@ -180,6 +180,11 @@
 .auto-builder-title { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: var(--ui-font-body); border-bottom: var(--border-width) solid var(--border); }
 .auto-builder-title > span { flex: 1; }
 .auto-builder-title .auto-builder-from { color: var(--text-faint); }
+.auto-market-slots { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-bottom: var(--border-width) solid var(--border); }
+.auto-market-slots-head { font-size: var(--ui-font-small); color: var(--text-faint); }
+.auto-market-slot { display: grid; grid-template-columns: minmax(0, 120px) minmax(0, 1fr); align-items: center; gap: 8px; font-size: var(--ui-font-body); }
+.auto-market-slot .dialog-input { min-width: 0; width: 100%; }
+.auto-market-slots > .btn { align-self: flex-start; }
 .auto-builder-workspace { display: flex; flex: 1; min-height: 0; }
 .auto-builder-workspace[hidden], .auto-detail-owner[hidden] { display: none; }
 .auto-canvas-shell { flex: 1; min-height: 0; min-width: 0; }
@@ -248,3 +253,20 @@
 /* uiux-d: 执行账本首读 = 骨架 + 只给读屏的状态句(U-39)。 */
 .auto-runs-loading { padding: 4px 0; }
 .auto-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* 「发布到商店」弹窗(第 3 步) */
+.auto-publish-dialog { width: min(640px, calc(100vw - 48px)); } /* 外框、滚动、Esc 由 DialogFrame 管 */
+.auto-publish-body { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.auto-publish-row { display: grid; grid-template-columns: minmax(96px, 22%) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
+.auto-publish-row .dialog-input { min-width: 0; width: 100%; box-sizing: border-box; } /* 输入框按格子宽,不撑出弹窗 */
+.auto-publish-label { font-size: var(--ui-font-meta, 12px); color: var(--text-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-publish-section { font-size: var(--ui-font-meta, 12px); font-weight: 600; color: var(--text); margin-top: 4px; }
+.auto-publish-was { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); padding-left: calc(22% + 8px); margin-top: 2px; overflow-wrap: anywhere; }
+.auto-publish-readme { min-height: 72px; resize: vertical; font-family: inherit; }
+.auto-publish-text { display: flex; flex-direction: column; gap: 4px; }
+.auto-publish-param { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: var(--border-width) solid var(--border); }
+.auto-publish-modes { display: flex; gap: 16px; font-size: var(--ui-font-meta, 12px); color: var(--text); }
+.auto-publish-modes label { display: inline-flex; align-items: center; gap: 4px; }
+.auto-publish-row .auto-publish-wide { grid-column: 2 / 4; }
+.auto-publish-problem { font-size: var(--ui-font-caption, 11px); color: var(--danger); margin-top: 2px; }
+.auto-publish-json { margin: 0; max-height: 220px; overflow: auto; padding: 8px; border-radius: var(--radius-sm, 8px); background: var(--overlay-subtle); font-size: var(--ui-font-caption, 11px); color: var(--text-light); white-space: pre-wrap; overflow-wrap: anywhere; }
