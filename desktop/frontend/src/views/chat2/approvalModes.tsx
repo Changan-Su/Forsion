@@ -7,6 +7,7 @@ import React from 'react'
 import { Hand, Settings2, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react'
 import type { SheetMenuItem } from '@lcl/engine'
 import type { AgentConfig } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import '../../tangu/messages' // 审批档的文案在 Tangu 自己的片段里(input.approval.*)
 
 export type ApprovalMode = NonNullable<AgentConfig['approvalMode']>
 
