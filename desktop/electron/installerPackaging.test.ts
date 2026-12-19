@@ -188,6 +188,18 @@ describe('file associations', () => {
     expect(byExt('md')).toEqual([{ ext: ['md', 'markdown'], name: 'Forsion.forsion.markdown', description: 'Markdown document', role: 'Editor', rank: 'Default', mimeType: 'text/markdown' }])
   })
 
+  it('keeps Office types off Linux and on mac / Windows (builder concatenates top-level + platform lists)', () => {
+    const { sharedAssociationsFor, officeAssociationsFor } = require('../build/file-associations.cjs')
+    const extsOf = (list: Array<{ ext: string | string[] }>) => list.flatMap(a => (Array.isArray(a.ext) ? a.ext : [a.ext]))
+    expect(extsOf(sharedAssociationsFor('forsion'))).toEqual(['pdf', 'md', 'markdown'])
+    expect(extsOf(officeAssociationsFor('forsion'))).toEqual(['docx', 'xlsx', 'pptx'])
+    const src = readFileSync(resolve(__dirname, '../electron-builder.config.cjs'), 'utf8')
+    expect(src).toMatch(/^  fileAssociations: sharedAssociationsFor\(product\.id\),$/m)
+    expect(src).toMatch(/^  mac: \{[\s\S]*?^    fileAssociations: officeAssociationsFor\(product\.id\),$/m)
+    expect(src).toMatch(/^  win: \{[^\n]*fileAssociations: officeAssociationsFor\(product\.id\)/m)
+    expect(src).not.toMatch(/^  linux: \{[^\n]*fileAssociations/m)
+  })
+
   it('only claims a Windows default for Default-rank entries', () => {
     expect(all.filter(a => a.rank === 'Default').flatMap(a => (Array.isArray(a.ext) ? a.ext : [a.ext]))).toEqual(['md', 'markdown'])
   })
