@@ -1,5 +1,5 @@
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -44,6 +44,7 @@ import { APPROVAL_UPDATE_OPEN, BACKGROUND_UPDATE_OPEN, INQUIRY_UPDATE_OPEN, pend
 import { isContinuationRow, type TurnResumeReason } from '../../../../tangu-agent/src/contracts/turnResume'
 import { turnHasOutput } from './chat2/continueTurn'
 import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN } from './chat2/ChildSessions'
+import { SessionPeekHost } from '../components/ChatWikiLink'
 import { RunStatsLine } from './chat2/RunStatsLine'
 import { SessionTraceLines, useSessionTraces } from '../components/SessionTraces'
 import { SessionOpening } from '../components/SessionOpening'
@@ -1066,10 +1067,14 @@ export function ChatView({ leaf, params }: ViewProps) {
   const creation = useCreationDesk((window.tangu?.mobile ? phoneCanvas : deskTakesFiles) && !activityChat && followActive && leaf.loc === 'main' && !params.miniSurface && !params.readOnly
     && !canvasOn && (!sessionElsewhere || (phoneCanvas && isPhoneRef(sessionRef))) && !window.tangu?.remoteCaller && activeId
     && !childSelections[activeId] && !showReview && !operation?.expanded ? activeId : null)
+  const outerPeekHost = useContext(SessionPeekHost)
   const occupied = deskOpenNow || !!humanOpen
   const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
+    {/* 会话链接点了开右边的迷你会话小窗(12-19「随用随走」);小窗只挂在非子会话、非 Mini、非手机的这块聊天里 */}
+    {/* 小窗里面(childSurface)沿用外层的挂点:小窗里再点会话链接 / 子会话行 = 小窗就地换成它,不整页换、也不挂到没有面板的会话下 */}
+    <SessionPeekHost.Provider value={params.childSurface ? outerPeekHost : !params.miniSurface && UI_MODE !== 'mobile' && !window.tangu?.mobile && activeId ? activeId : null}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <OperationContext.Provider value={operation}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
@@ -1507,7 +1512,9 @@ export function ChatView({ leaf, params }: ViewProps) {
       </div>
       {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧)。⚠️ 留在 ChatView 里无条件挂,
         * 别跟着卡片栈进 portal:右栏一收它就停 */}
-      {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
+      {/* ⚠️ key 带前缀:它和上面正文的 <ErrorBoundary key={activeId}> 同为 .t2-chat-col 的直属子节点,同 key → React 认重,
+        * 每次重渲都新挂一份正文、旧的删不掉;正文里的 ref / effect 回写状态又触发重渲 → 渲染线程死循环(12-19,同画布那条) */}
+      {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={`historian:${activeId}`} sessionId={activeId} />}
       {/* 摘要栏卡片栈(进度 / 后台 / 产物 / 来源 / 工作范围 / 插件卡 / Agent Desk 卡片态)住在原生右栏「概览」(SummaryView):
         * 主区前台这格是主人时画进右栏宿主;props / context / 按会话的开合原样 */}
       {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
@@ -1575,6 +1582,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     </ToolCardDeskContext.Provider>
     </OperationContext.Provider>
     </ReviewContext.Provider>
+    </SessionPeekHost.Provider>
     </CreationContext.Provider>
   )
 }

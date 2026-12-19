@@ -51,7 +51,7 @@ import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
 import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
-import { appendAssetTrace, PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots } from '../pluginAssetProtocol'
+import { appendAssetTrace, PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots, type AssetRoot } from '../pluginAssetProtocol'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import { writePrivateJson } from '../configWrite'
@@ -683,6 +683,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   // 捆绑包(bundle)内嵌内容清点:marketInstall.ts 的 readPluginBundle,商店更新器认「是不是捆绑包」用同一个(12-12 返修 E 第二轮第 9 条,A7)。
   const collectBundleInfo = readPluginBundle
+  // 随包自动化模板(插件附带自动化第 2 步):只看 automations/ 下有没有 .json,给设置左栏一个「有东西可设」的信号;读不出就当没有(只影响列不列一项,内容和判定都在引擎)
+  const hasAutomationTemplates = async (pdir: string): Promise<boolean> => {
+    try { return (await fs.readdir(path.join(pdir, 'automations'))).some((n) => n.endsWith('.json') && !n.startsWith('.')) } catch { return false }
+  }
   // 拓展包带没带引擎那一半(engineHalfIn)、已安装的门禁(gateInstalledPlugin)、入口可省(pluginEntryOptional)在 marketInstall.ts:
   // 商店更新器暂存 / 换上 / 回退用同一份(12-12 返修 E,R1 P1-4)。按顶层名判、不按 collectBundleInfo 的认法,因为引擎还认点开头的技能目录、跟符号链接。
   /** 拓展没写 main 时 main.js 可以没有;只有「文件不存在」算没有,别的读失败照样报错(读失败 ≠ 空)。 */
@@ -926,7 +930,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const seen = new Set<string>()
     const out: ExternalPluginSource[] = []
     // 这一轮下发了资产根的插件 → 安装目录;正式清单结束时整表替换协议的登记(pluginAssetProtocol.ts)
-    const assetRoots = new Map<string, string>()
+    const assetRoots = new Map<string, AssetRoot>()
     // 开发态来源**先扫**:同 id 时先扫先赢(seen),于是开发副本遮蔽安装版 —— 这正是「改完立刻看到自己的版本」。
     const devSources = opts.dev ? await readDevPlugins(seen, addonsOn, engineOn) : []
     const devById = new Map(devSources.map((s) => [s.id, s]))
@@ -1002,19 +1006,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
         // 只做纯数据调整的拓展(没写 main)同样可省(方案 4.3 门一)。
         let code = ''
+        // 入口原字节:交给渲染层的 code 由它解码,资产根用同一份字节核签名清单里入口的摘要(不另读一遍)
+        let entryBytes: Buffer | null = null
         let assets: { base: string; files: string[] } | null = null
         if (!blocked) {
           // m.main 装载时也校越界(以前只在本地 zip 安装时校):绝对路径 / .. / 指向外面的符号链接 → 整个插件拒载
           try {
-            code = await fs.readFile(await resolvePluginMain(pdir, m.main), 'utf8')
+            entryBytes = await fs.readFile(await resolvePluginMain(pdir, m.main))
+            code = entryBytes.toString('utf8')
           } catch (err) {
             if ((err as Error)?.message === PLUGIN_MAIN_OUTSIDE) console.warn(`[amadeus] 插件 "${e.name}" 的 main 指到插件目录外,拒载`)
             if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
           }
-          // 包内资产根(只给官方签名的包;只验 SIGNATURE 本身,不读分块)
+          // 包内资产根(只给钉了公钥的官方签名包;核 SIGNATURE、manifest 与入口这两份已读字节,不读分块)。
+          // 运行 id(商店装的是 market-<UUID>)路由,签过名的包 id 查公钥:登记时两者与安装目录绑在一起
           if (opts.assets) {
-            assets = await pluginAssetInfo(id, pdir, manifestRaw).catch(() => null)
-            if (assets) assetRoots.set(id, pdir)
+            const info = await pluginAssetInfo(id, pdir, manifestRaw, entryBytes).catch(() => null)
+            if (info) { assets = { base: info.base, files: info.files }; assetRoots.set(id, { dir: pdir, signedId: info.signedId }) }
             await appendAssetTrace({ kind: 'list', id, mainBytes: Buffer.byteLength(code), assets: !!assets })
           }
         }
@@ -1041,6 +1049,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           blocked: blocked ?? undefined,
           ...(gate.reason ? { blockedReason: gate.reason } : {}),
           bundle,
+          ...(await hasAutomationTemplates(pdir) ? { automations: true as const } : {}),
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
           ...(engineDirs === null ? { addonEngineHalfUnknown: true as const } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)

@@ -79,8 +79,11 @@ const ENDPOINTS: Array<['GET' | 'POST', string, unknown?]> = [
   ['GET', `${TPL}?plugin=${PLUGIN}`],
   ['POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {}, locale: 'en' }],
   ['POST', `${TPL}/reset`, { plugin: PLUGIN, key: 'restock' }],
-  ['POST', `${TPL}/pause`, { plugin: PLUGIN }],
-  ['POST', `${TPL}/resume`, { plugin: PLUGIN }],
+  ['POST', `${TPL}/pause`, { plugin: PLUGIN, seq: 1 }],
+  ['POST', `${TPL}/resume`, { plugin: PLUGIN, seq: 2 }],
+  ['GET', `${TPL}?plugin=${PLUGIN}&sync=0`],
+  ['POST', `${TPL}/draft`, { plugin: PLUGIN, key: 'restock', params: {}, rev: 'aaaaaaaaaaaa' }],
+  ['POST', `${TPL}/set-enabled`, { id: `plugin:${PLUGIN}:restock`, plugin: PLUGIN, key: 'restock', enabled: true }],
 ];
 /** 要人看过的模板:enable 拿草稿 → 构建器(actor user)原样存下。 */
 async function saveReviewedDraft(): Promise<any> {
@@ -122,7 +125,7 @@ describe('enable / 列表 / reset', () => {
     expect((await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {} })).status).toBe(409);
     const list = await call('GET', `${TPL}?plugin=${PLUGIN}`);
     const item = list.json.templates.find((x: any) => x.key === 'restock');
-    expect(item.instance).toEqual({ id: `plugin:${PLUGIN}:restock`, enabled: true, edited: false, updateAvailable: false });
+    expect(item.instance).toEqual({ id: `plugin:${PLUGIN}:restock`, enabled: true, edited: false, pausedByPlugin: false, updateAvailable: false });
     expect(item.rule).toBeUndefined();
     expect(list.json.templates.find((x: any) => x.key === 'ask-helper').needsReview).toBe(true);
   });
@@ -210,7 +213,7 @@ describe('★ 评审第一节 / 不变量 1:要人看过的模板存成普通 w-
     const [t] = await rules();
     expect([t.id, t.cond.interval, t.actions[0].prompt, t.origin.rev, t.edited]).toEqual([w.id, '3h', 'Recheck Shop/Stock.db', item.rev, undefined]);
     const after = await call('GET', `${TPL}?plugin=${PLUGIN}`);
-    expect(after.json.templates.find((x: any) => x.key === 'ask-helper').instance).toEqual({ id: w.id, enabled: true, edited: false, updateAvailable: false });
+    expect(after.json.templates.find((x: any) => x.key === 'ask-helper').instance).toEqual({ id: w.id, enabled: true, edited: false, pausedByPlugin: false, updateAvailable: false });
     // 同一张草稿再交一次:版本已经变了 → 409
     expect((await call('POST', '/agent/special/muse/triggers', { ...reset.json.draft, actor: 'user' })).status).toBe(409);
   });
@@ -273,16 +276,118 @@ describe('★ 评审 10:pause / resume', () => {
   it('pause 关掉本插件的模板实例(含 w- id)不记 disabledBy;resume 开回;用户关掉的不开回', async () => {
     await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {} });
     const w = await saveReviewedDraft();
-    const paused = await call('POST', `${TPL}/pause`, { plugin: PLUGIN });
+    const paused = await call('POST', `${TPL}/pause`, { plugin: PLUGIN, seq: 100 });
     expect([paused.status, paused.json.ids.sort()]).toEqual([200, [`plugin:${PLUGIN}:restock`, w.id].sort()]);
     expect((await rules()).map((t) => [t.enabled, t.disabledBy ?? null])).toEqual([[false, null], [false, null]]);
     // 用户在停用期间把 restock 标成自己关的
     const list = await rules();
     list[0].disabledBy = 'user';
     await fs.writeFile(await triggersPath(), JSON.stringify(list, null, 2), 'utf8');
-    const resumed = await call('POST', `${TPL}/resume`, { plugin: PLUGIN });
+    const resumed = await call('POST', `${TPL}/resume`, { plugin: PLUGIN, seq: 200 });
     expect([resumed.status, resumed.json.ids]).toEqual([200, [w.id]]);
     expect((await rules()).map((t) => t.enabled)).toEqual([false, true]);
-    expect((await call('POST', `${TPL}/pause`, { plugin: 'Bad Id' })).status).toBe(400);
+    expect((await call('POST', `${TPL}/pause`, { plugin: 'Bad Id', seq: 1 })).status).toBe(400);
+    expect((await call('POST', `${TPL}/pause`, { plugin: PLUGIN })).status).toBe(400); // 没有 seq
+  });
+
+  it('★ 返修 A:旧 seq 回 409 stale-seq、不执行;暂停期间新建的实例落成 enabled:false + pausedByPlugin,resume 后才开', async () => {
+    await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {} });
+    expect((await call('POST', `${TPL}/pause`, { plugin: PLUGIN, seq: 300 })).status).toBe(200);
+    const before = JSON.stringify(await rules());
+    const stale = await call('POST', `${TPL}/resume`, { plugin: PLUGIN, seq: 299 });
+    expect([stale.status, stale.json.error]).toEqual([409, 'stale-seq']);
+    expect(JSON.stringify(await rules())).toBe(before);
+    const w = await saveReviewedDraft(); // 带 origin 的新建:内容照存,开关压住
+    expect(w).toMatchObject({ enabled: false, pausedByPlugin: true });
+    const list = await call('GET', `${TPL}?plugin=${PLUGIN}&sync=0`);
+    expect(list.json.pluginPaused).toBe(true);
+    expect(list.json.templates.find((x: any) => x.key === 'ask-helper').instance).toMatchObject({ id: w.id, enabled: false, pausedByPlugin: true });
+    const resumed = await call('POST', `${TPL}/resume`, { plugin: PLUGIN, seq: 301 });
+    expect(resumed.json.ids.sort()).toEqual([`plugin:${PLUGIN}:restock`, w.id].sort());
+    expect((await rules()).map((t) => [t.enabled, t.pausedByPlugin ?? null])).toEqual([[true, null], [true, null]]);
+    // resume 之后迟到的旧 pause:认得出是旧的,不执行
+    expect((await call('POST', `${TPL}/pause`, { plugin: PLUGIN, seq: 300 })).status).toBe(409);
+    expect((await rules()).every((t) => t.enabled)).toBe(true);
+  });
+});
+
+describe('★ 返修 B / C / D:set-enabled、只读列表与草稿、库绑定', () => {
+  it('set-enabled 只翻开关(不动内容、不记 edited,关 = disabledBy user);规则不在 / 不是这份模板 → 409 不重建;插件停用中打开 → 压住', async () => {
+    await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: { qty: 4 } });
+    const [t] = await rules();
+    const off = await call('POST', `${TPL}/set-enabled`, { id: t.id, plugin: PLUGIN, key: 'restock', enabled: false });
+    expect(off.status, JSON.stringify(off.json)).toBe(200);
+    const [a] = await rules();
+    expect({ ...a, enabled: true, disabledBy: undefined }).toEqual({ ...t, disabledBy: undefined });
+    expect([a.enabled, a.disabledBy, a.edited]).toEqual([false, 'user', undefined]);
+    const wrongKey = await call('POST', `${TPL}/set-enabled`, { id: t.id, plugin: PLUGIN, key: 'ask-helper', enabled: true });
+    expect([wrongKey.status, wrongKey.json.error]).toEqual([409, 'rule-gone']);
+    expect((await call('POST', `${TPL}/pause`, { plugin: PLUGIN, seq: 10 })).status).toBe(200);
+    const held = await call('POST', `${TPL}/set-enabled`, { id: t.id, plugin: PLUGIN, key: 'restock', enabled: true });
+    expect([held.status, held.json.pausedByPlugin, held.json.trigger.enabled]).toEqual([200, true, false]);
+    expect((await call('POST', `${TPL}/resume`, { plugin: PLUGIN, seq: 11 })).json.ids).toEqual([t.id]);
+    await fs.writeFile(await triggersPath(), '[]', 'utf8');
+    const gone = await call('POST', `${TPL}/set-enabled`, { id: t.id, plugin: PLUGIN, key: 'restock', enabled: true });
+    expect([gone.status, gone.json.error]).toEqual([409, 'rule-gone']);
+    expect(await rules()).toEqual([]);
+  });
+
+  it('GET ?sync=0 不同步、不写(落后的实例照旧,规则文件字节不变),带规则条数与上限;坏文件 500 不改名', async () => {
+    await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {} });
+    await writeTpl('restock', {
+      formatVersion: 1, name: { zh: '补货', en: 'Restock' },
+      params: [{ key: 'qty', type: 'number', name: { zh: '数量', en: 'Quantity' }, default: 3 }],
+      rule: { cond_type: 'every', interval: '2h', actions: [{ type: 'tool_call', tool: 'demo_restock', args: { qty: '{{param.qty}}' } }] },
+    });
+    const file = await triggersPath();
+    const bytes = await fs.readFile(file, 'utf8');
+    const list = await call('GET', `${TPL}?plugin=${PLUGIN}&sync=0`);
+    expect(list.status).toBe(200);
+    expect([list.json.ruleCount, list.json.maxRules, list.json.pluginPaused]).toEqual([1, 50, false]);
+    expect(list.json.templates.find((x: any) => x.key === 'restock').instance).toMatchObject({ updateAvailable: true });
+    expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+    await fs.writeFile(file, '[{"id":', 'utf8');
+    expect((await call('GET', `${TPL}?plugin=${PLUGIN}&sync=0`)).status).toBe(500);
+    expect(await fs.readFile(file, 'utf8')).toBe('[{"id":');
+    expect((await fs.readdir(path.dirname(file))).filter((n) => n.includes('.bad-'))).toEqual([]);
+  });
+
+  it('草稿只读:什么都不建,带解析出的库;rev 对不上 409;已有实例 409;enable / reset 带旧 rev / expectedRev 409', async () => {
+    const list = await call('GET', `${TPL}?plugin=${PLUGIN}&sync=0`);
+    const rev = list.json.templates.find((x: any) => x.key === 'ask-helper').rev;
+    const d = await call('POST', `${TPL}/draft`, { plugin: PLUGIN, key: 'ask-helper', params: { table: 'Shop/Stock.db' }, rev, locale: 'en' });
+    expect([d.status, d.json.needsReview, d.json.draft.vault, d.json.draft.origin.vault, d.json.draft.id]).toEqual([200, true, '/vault', '/vault', undefined]);
+    expect(await fs.stat(await triggersPath()).catch(() => null)).toBeNull();
+    expect((await call('POST', `${TPL}/draft`, { plugin: PLUGIN, key: 'ask-helper', params: { table: 'x.db' }, rev: 'aaaaaaaaaaaa' })).json.error).toBe('template-changed');
+    expect((await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {}, rev: 'aaaaaaaaaaaa' })).status).toBe(409);
+    expect(await fs.stat(await triggersPath()).catch(() => null)).toBeNull();
+    const saved = await call('POST', '/agent/special/muse/triggers', { ...d.json.draft, actor: 'user' });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const again = await call('POST', `${TPL}/draft`, { plugin: PLUGIN, key: 'ask-helper', params: { table: 'Shop/Stock.db' }, rev });
+    expect([again.status, again.json.error]).toEqual([409, 'instance-exists']);
+    await call('POST', `${TPL}/enable`, { plugin: PLUGIN, key: 'restock', params: {} });
+    const resetStale = await call('POST', `${TPL}/reset`, { plugin: PLUGIN, key: 'restock', expectedRev: 'aaaaaaaaaaaaaaaa' });
+    expect([resetStale.status, resetStale.json.error]).toEqual([409, 'rule-changed']);
+    const resetOldTpl = await call('POST', `${TPL}/reset`, { plugin: PLUGIN, key: 'restock', rev: 'aaaaaaaaaaaa' });
+    expect([resetOldTpl.status, resetOldTpl.json.error]).toEqual([409, 'template-changed']);
+  });
+
+  it('★ 返修 D:带 origin 的保存核对库 —— 草稿的库和规则条件绑的库对不上就拒,不建', async () => {
+    await writeTpl('watch', {
+      formatVersion: 1, name: { zh: '盯表', en: 'Watch table' },
+      params: [{ key: 'table', type: 'db', name: { zh: '表', en: 'Table' } }],
+      rule: { cond_type: 'db_changed', path: '{{param.table}}', event: 'row_added', actions: [{ type: 'agent_run', agentSlug: 'helper', prompt: 'Look at {{row.name}}' }] },
+    });
+    const rev = (await call('GET', `${TPL}?plugin=${PLUGIN}&sync=0`)).json.templates.find((x: any) => x.key === 'watch').rev;
+    const d = await call('POST', `${TPL}/draft`, { plugin: PLUGIN, key: 'watch', params: { table: 'Shop/Stock.db' }, rev, locale: 'en' });
+    expect(d.status, JSON.stringify(d.json)).toBe(200);
+    const moved = await call('POST', '/agent/special/muse/triggers', { ...d.json.draft, vault: '/other-vault', actor: 'user' });
+    expect([moved.status, moved.json.error]).toEqual([409, 'vault-mismatch']);
+    const forged = await call('POST', '/agent/special/muse/triggers', { ...d.json.draft, origin: { ...d.json.draft.origin, vault: '/other-vault' }, actor: 'user' });
+    expect([forged.status, forged.json.error]).toEqual([409, 'vault-mismatch']);
+    expect(await rules()).toEqual([]);
+    const ok = await call('POST', '/agent/special/muse/triggers', { ...d.json.draft, actor: 'user' });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect([ok.json.trigger.cond.vault, ok.json.trigger.origin.vault]).toEqual(['/vault', '/vault']);
   });
 });

@@ -27,6 +27,8 @@ registerMessages({
 /** 聊天里的一条 [[…]]。应用 / 窗口引用(目标带 app:// / window://)先认,画成引用芯片;其余才是笔记 / 会话 / 文件那一套。
  *  拆成两个组件是因为后者一上来就是一串 hook,不能在它里面提前返回。 */
 /** 笔记链接开在旁边那半屏(插件视图里的只读 Markdown 开这个:就地打开会把插件那个标签换掉)。缺省 false = 聊天里原样。 */
+/** 会话链接的迷你小窗挂在哪个会话下(= ChatView 正显示的那个会话);null = 这里没有小窗,照旧整页打开(见 sessionNav.peekSession)。 */
+export const SessionPeekHost = createContext<string | null>(null)
 export const WikiOpensBeside = createContext(false)
 
 export function ChatWikiLink({ inner }: { inner: string }) {
@@ -54,6 +56,7 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
   const root = citationRoot(usePageStore((s) => s.vaultRoot), target, refs)
   const label = wikiLabel(inner)
   const beside = useContext(WikiOpensBeside)
+  const peekHost = useContext(SessionPeekHost)
   // PDF 引用 `[[书.pdf#page=18]]`(read_document 教 agent 这么写):点开就是那一页。
   // ⚠️ 必须吃**原始 inner**——linkTarget 会把 `#page=` 砍掉,页码就此蒸发(pageStore 同款警告)。
   // ⚠️vault 懒引导:files 只在有人调过 ensureAmadeusReady 之后才有值,空了引用条会全判「未解析」。
@@ -155,7 +158,12 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
   }, [inner, root, pages, files, sessionId])
   if (sessionId) {
     return (
-      <a className="wikilink" onClick={(e) => { const nt = newTabOf(e); void import('../sessionNav').then((m) => m.openSession(sessionId, nt)) }}>
+      // 12-19「随用随走」:有挂点(ChatView 里、不在悬停预览里)→ 右边迷你会话小窗;⌘ 新标签;没挂点照旧整页
+      <a className="wikilink" data-session-link={sessionId} onClick={(e) => {
+        const nt = newTabOf(e)
+        if (peekHost && !beside && !nt) { e.stopPropagation(); void import('../sessionNav').then((m) => m.peekSession(peekHost, sessionId, label)); return }
+        void import('../sessionNav').then((m) => m.openSession(sessionId, nt))
+      }}>
         {label}
       </a>
     )

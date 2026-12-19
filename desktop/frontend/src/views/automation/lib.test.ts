@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import type { AutomationActionCatalogItem, MuseTriggerInfo, TriggerSourceInfo } from '../../types'
 import {
   actionsText, condText, initialTimerDatetime, cooldownPayload, hasUnsupportedParts, initialCooldown, nextHeartbeatAt, noticeText, onlyDraftFrom, onlyDraftValid,
-  onlyText, onlyToUpsert, stepsFrom, toSpec, triggerMenu, triggerToUpsert, WEEKDAYS, watchedColumnIds, whereDraftFrom, whereText, whereToUpsert,
+  onlyText, onlyToUpsert, stepsFrom, toSpec, triggerMenu, triggerToUpsert, upsertToDraft, WEEKDAYS, watchedColumnIds, whereDraftFrom, whereText, whereToUpsert,
 } from './lib'
 
 const full: MuseTriggerInfo = {
@@ -254,5 +254,28 @@ describe('editing a finished one-time rule', () => {
     expect(initialTimerDatetime(cond, true, Date.parse(now))).toBe(expected)
     expect(initialTimerDatetime(cond, false, Date.parse(now))).toBe('2025-01-01T07:15')
     expect(triggerToUpsert({ ...full, cond })).toMatchObject({ time_zone: timeZone })
+  })
+})
+
+describe('upsertToDraft:插件模板的草稿(upsert 形状)进画布', () => {
+  // 往返:规则 → upsert → 草稿 → upsert 一字不差(要过目的模板草稿存下时内容和模板一样,不被记成「改过」)
+  const cases: MuseTriggerInfo[] = [
+    full,
+    { ...full, id: 'w-1', cond: { type: 'db_changed', path: 'a.db', vault: '/v', event: 'cell_changed', columnId: 'c1', columnIds: ['c1', 'c2'], equals: '已发货' } },
+    { ...full, id: 'w-2', cond: { type: 'daily_at', time: '18:00', timeZone: 'Asia/Shanghai' }, cooldownHours: 24, actions: [{ type: 'agent_run', agentSlug: 'helper', prompt: 'Sum up the orders.' }] },
+    { ...full, id: 'w-3', cond: { type: 'every', interval: '2h' }, only: { hours: { start: 9, end: 18 }, weekdays: [1, 2] }, maxPerDay: 3 },
+    { ...full, id: 'w-4', cond: { type: 'plugin:demo-shop.order', params: { status: 'new' } } as MuseTriggerInfo['cond'] },
+    { ...full, id: 'w-5', cond: { type: 'event_seen', match: 'note.edit' }, actions: undefined, agentSlug: 'researcher', prompt: 'p' },
+  ]
+  for (const c of cases) {
+    it(`${c.id} ${c.cond.type}`, () => {
+      expect(triggerToUpsert(upsertToDraft(triggerToUpsert(c)))).toEqual(triggerToUpsert(c))
+    })
+  }
+  it('模板没写冷却:留空,构建器按触发类型取缺省', () => {
+    const d = upsertToDraft({ desc: 'x', cond_type: 'daily_at', time: '08:00', actions: [{ type: 'notify', title: 't' }] })
+    expect(d.cooldownHours).toBeUndefined()
+    expect(initialCooldown(d, 'timer')).toBe('24')
+    expect(d).toMatchObject({ id: '', enabled: false, cond: { type: 'daily_at', time: '08:00' } })
   })
 })

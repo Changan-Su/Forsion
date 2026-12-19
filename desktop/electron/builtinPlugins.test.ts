@@ -269,3 +269,67 @@ describe('bundle switches', () => {
     expect(bundleRestartPending('tangu-computer-use')).toBe(false)
   })
 })
+
+describe('钉公钥表(pinnedPluginKeys.json)只给资产协议用:不播种、不装', () => {
+  it('表里的 id 不在随包清单里;就算随包目录里真有这几个包,播种也不装', async () => {
+    const pinned = JSON.parse(await fs.readFile(path.join(__dirname, 'pinnedPluginKeys.json'), 'utf8')) as Array<{ id: string }>
+    const ids = pinned.map((p) => p.id)
+    expect(ids).toEqual(['docx-reader', 'xlsx-reader', 'pptx-reader'])
+    expect(BUILTIN_BUNDLES.filter((b) => ids.includes(b.id))).toEqual([])
+    // 打包版随包目录里各放一份(文件夹名 = 包名去 scope 的两种写法都放),用真实的来源列表跑一次播种
+    const resourcesPath = path.join(tmp, 'resources')
+    for (const id of ids) {
+      for (const name of [id, `docs-${id}`]) await write(path.join(resourcesPath, 'bundled-plugins', name), { 'manifest.json': manifest(id, '1.0.0'), 'main.js': id, 'assets/engine.js': 'x' })
+    }
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const sources = builtinBundleSources({ isPackaged: true, resourcesPath, appPath: tmp, platform })
+      expect(sources.map((s) => s.id).filter((id) => ids.includes(id))).toEqual([])
+      const report = await seedBuiltinBundles(root, sources, { log: () => {} })
+      expect([...report.installed, ...report.updated, ...report.kept].join(' ')).not.toMatch(/docx-reader|xlsx-reader|pptx-reader/)
+    }
+    const installed = await fs.readdir(root).catch(() => [] as string[])
+    expect(installed.filter((n) => ids.some((id) => n.includes(id)))).toEqual([])
+    for (const id of ids) expect(builtinPluginIds().has(id)).toBe(false)
+  })
+
+  it('打包资源表、播种来源、市场内置保护集合都不含只在钉公钥表里的 id', async () => {
+    const ids = (JSON.parse(await fs.readFile(path.join(__dirname, 'pinnedPluginKeys.json'), 'utf8')) as Array<{ id: string }>).map((p) => p.id)
+    const desktop = path.resolve(__dirname, '..')
+    // 打包资源表:electron-builder 的 bundled-plugins/* 只从 builtinBundles.json 生成(配置要先构建设备页才能 require,这里核来源)
+    const builder = await fs.readFile(path.join(desktop, 'electron-builder.config.cjs'), 'utf8')
+    expect(builder).toContain("const builtinBundles = require('./electron/builtinBundles.json')")
+    expect(builder).toMatch(/\.\.\.builtinBundles\.filter\([\s\S]*?to: `bundled-plugins\/\$\{bundledDirName\(b\.pkg\)\}`/)
+    const bundled = JSON.parse(await fs.readFile(path.join(__dirname, 'builtinBundles.json'), 'utf8')) as Array<{ id: string }>
+    expect(bundled.filter((b) => ids.includes(b.id))).toEqual([])
+    // 播种来源:各平台、带 / 不带 agent 后端
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      for (const agentBackend of [true, false]) {
+        const sources = builtinBundleSources({ isPackaged: true, resourcesPath: tmp, appPath: tmp, platform, agentBackend })
+        expect(sources.filter((x) => ids.includes(x.id))).toEqual([])
+      }
+    }
+    // 市场内置保护集合 = 播种确认过的 id ∪ 随包清单 id(main.ts 里 protectedIds 的写法,这里核它没换来源)
+    const main = await fs.readFile(path.join(__dirname, 'main.ts'), 'utf8')
+    expect(main).toContain('protectedIds: () => new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)])')
+    const protectedIds = new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)])
+    for (const id of ids) expect(protectedIds.has(id)).toBe(false)
+  })
+
+  it('除 pluginAssetProtocol.ts 外,主进程 / 渲染层 / 共享代码 / 打包配置都不读这张表(遍历出错就失败)', async () => {
+    const desktop = path.resolve(__dirname, '..')
+    const hits: string[] = []
+    const walk = async (rel: string): Promise<void> => {
+      for (const e of await fs.readdir(path.join(desktop, rel), { withFileTypes: true })) {
+        const child = path.join(rel, e.name)
+        if (e.isDirectory()) { if (e.name !== 'node_modules') await walk(child) }
+        else if (/\.(ts|tsx|js|mjs|cjs|json)$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) && e.name !== 'pinnedPluginKeys.json'
+          && (await fs.readFile(path.join(desktop, child), 'utf8')).includes('pinnedPluginKeys')) hits.push(child.split(path.sep).join('/'))
+      }
+    }
+    for (const dir of ['electron', 'frontend/src', 'shared', 'build']) await walk(dir)
+    for (const f of ['electron-builder.config.cjs', 'electron.vite.config.ts', 'package.json']) {
+      if ((await fs.readFile(path.join(desktop, f), 'utf8')).includes('pinnedPluginKeys')) hits.push(f)
+    }
+    expect(hits).toEqual(['electron/pluginAssetProtocol.ts'])
+  })
+})

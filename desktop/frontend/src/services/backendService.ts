@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -1570,6 +1570,35 @@ async function automationPost<T>(t: EngineTarget, path: string, input: object, t
 export const saveMuseTrigger = (t: EngineTarget, input: MuseTriggerUpsert) =>
   automationPost<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', input, 30000,
     !input.id && !!input.actions?.some(a => a.type === 'agent_run')).then((r) => r.trigger)
+
+// ── 插件随包自动化模板(只认这台电脑上的桌面引擎:云端 404,手机自带引擎 / 远程来源 403)──
+// 失败一律抛错,错误上带引擎的结构化代码(err.code:template-changed / rule-changed / rule-gone / key-taken / rule-cap …)。
+const TEMPLATE_TIMEOUT_MS = 15_000
+const TPL_PATH = '/agent/special/automation/plugin-templates'
+const tplPost = <T>(t: EngineTarget, path: string, body: object) =>
+  request<T>(t, `${TPL_PATH}${path}`, { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+/** 只读列表(`sync=0`:引擎不同步、不写盘)。读失败抛错 —— 调用方别当成「没有模板」。 */
+export const getPluginTemplates = (t: EngineTarget, plugin: string) =>
+  request<PluginTemplateList>(t, `${TPL_PATH}?plugin=${encodeURIComponent(plugin)}&sync=0`, undefined, { timeoutMs: TEMPLATE_TIMEOUT_MS }).then((r) => {
+    if (!Array.isArray(r?.templates) || typeof r.ruleCount !== 'number' || typeof r.maxRules !== 'number') throw new Error('plugin templates: bad response')
+    return r
+  })
+/** 按模板建实例,带界面看到的模板版本 rev(对不上 409 template-changed)。要过目的回 200 + ok:false + error:'needs-review'(没建)。 */
+export const enablePluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; locale: 'zh' | 'en'; rev?: string }) =>
+  tplPost<PluginTemplateOpResult>(t, '/enable', input)
+/** 只读草稿:什么都不建,交回代入后的规则输入(带库)。主窗打开模板草稿只经它。 */
+export const draftPluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; rev: string; locale: 'zh' | 'en' }) =>
+  tplPost<PluginTemplateDraftResult>(t, '/draft', input)
+/** 换成新版:按当前模板重建内容、清 edited,启停不动;rev = 看到的模板版本,expectedRev = 看到的规则版本(对不上 409)。
+ *  w- 实例的新版要过目 → 200 + needs-review + draft(带 id / expectedRev)。 */
+export const resetPluginTemplate = (t: EngineTarget, plugin: string, key: string, seen: { rev?: string; expectedRev?: string } = {}) =>
+  tplPost<PluginTemplateOpResult>(t, '/reset', { plugin, key, ...seen })
+/** 设置页「自动化」组的开关:只翻一条实例的 enabled(引擎锁内核对来源;规则不在 409 rule-gone)。插件停用中打开 → pausedByPlugin。 */
+export const setPluginTemplateEnabled = (t: EngineTarget, input: { id: string; plugin: string; key: string; enabled: boolean }) =>
+  tplPost<{ ok: true; trigger: MuseTriggerInfo; pausedByPlugin: boolean }>(t, '/set-enabled', input)
+/** 插件停用 / 启用:只翻该插件模板实例的开关。seq = 点下去那一刻的毫秒时间戳;比引擎见过的旧 → 409 stale-seq(没执行)。 */
+export const switchPluginTemplates = (t: EngineTarget, plugin: string, on: boolean, seq: number) =>
+  tplPost<{ ok: boolean; ids: string[] }>(t, on ? '/resume' : '/pause', { plugin, seq })
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(
