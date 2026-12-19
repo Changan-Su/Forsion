@@ -66,7 +66,7 @@ import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSo
 import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
-import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
+import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { claimHostMount, createBlockSurface, mountHostReact } from './blockSurface'
 import { addEditorExtension, clearEditorExtensions } from './editorExtensions'
@@ -4347,43 +4347,71 @@ subscribeLocale(() => {
 // 组件要响应「插件加载后才注册」须自行订阅 usePluginStore((s) => s.fileTypes / s.embedRenderers) 再调 find*;
 // 非响应式调用(nav 路由、视图挂载那一刻)用下面读快照的 match*。
 
-// ── 默认打开方式(设置 → 插件 → 已安装):可覆盖的内置后缀 → 'builtin' | 插件 id。
+// ── 默认打开方式(设置 → 插件 → 已安装):可覆盖的内置后缀(.pdf)与插件可接管的非内置后缀(.docx/.xlsx/.pptx,
+//    PLUGIN_TAKEOVER_SUFFIXES)→ 'builtin' | 插件 id。非内置后缀的 'builtin' = 不用插件:库里交系统程序,库外进内置预览。
 //    没记、或记的插件此刻不在候选里(停用 / 卸载了)= 自动:有插件接管就归它(先注册的那个),否则内置。
 //    偏好读进模块级缓存:findFileType 到处被同步调用,不能每次去读 localStorage。
 export const FILE_OPENERS_KEY = 'amadeus.fileOpeners'
 export const BUILTIN_OPENER = 'builtin'
-function readFileOpeners(): Record<string, string> {
+/** 偏好存储的三态(读失败 ≠ 空):none = 从没存过;valid = 读到一份对象;failed = 存储读不了或内容解析不了。
+ *  failed 时不把它当空表:缓存保留最后一份已知有效值,写之前也不拿空表去覆盖。 */
+type FileOpenersRead = { kind: 'none' } | { kind: 'valid'; value: Record<string, string> } | { kind: 'failed'; raw?: string }
+function readFileOpeners(): FileOpenersRead {
+  let raw: string | null
+  try { raw = localStorage.getItem(FILE_OPENERS_KEY) } catch { return { kind: 'failed' } }
+  if (raw === null) return { kind: 'none' }
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(FILE_OPENERS_KEY) || '{}')
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, string> : {}
-  } catch {
-    return {}
-  }
+    const v: unknown = JSON.parse(raw)
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return { kind: 'valid', value: Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'string')) as Record<string, string> }
+    }
+  } catch { /* 下面按读失败报 */ }
+  return { kind: 'failed', raw }
 }
-let fileOpeners = readFileOpeners()
+/** 最后一份已知有效的偏好(没读到过有效值时是 {},等同自动)。 */
+let fileOpeners: Record<string, string> = {}
+{
+  const r = readFileOpeners()
+  if (r.kind === 'valid') fileOpeners = r.value
+  else if (r.kind === 'failed') console.warn('[amadeus] 默认打开方式偏好读不了,本次按自动;改选项时先备份原内容再写')
+}
 /** 换一个 fileTypes 数组引用:订阅它的组件(文件树、右键菜单、文件视图、设置页)据此重算 findFileType。 */
 const bumpFileTypes = (): void => usePluginStore.setState((st) => ({ fileTypes: [...st.fileTypes] }))
-/** 设置某个可覆盖后缀的默认打开方式;`''` = 自动。 */
+/** 设置某个后缀的默认打开方式;`''` = 自动。写之前重读存储并合并(别的窗口改过的项不丢);内容解析不了时以最后一份
+ *  已知有效值为底稿、不当空表,原内容先另存一份再覆盖;存储根本读不了时只改本次运行的缓存,不写。 */
 export function setFileOpener(ext: string, pick: string): void {
-  const next = { ...fileOpeners }
+  const r = readFileOpeners()
+  const next = { ...(r.kind === 'valid' ? r.value : r.kind === 'none' ? {} : fileOpeners) }
   if (pick) next[ext] = pick
   else delete next[ext]
   fileOpeners = next
-  try { localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next)) } catch { /* 存不下就只在本次运行生效 */ }
+  // 存储本身读不了(getItem 抛错):不知道里面有什么,不拿缓存去覆盖,本次运行内生效。
+  if (r.kind === 'failed' && r.raw === undefined) { bumpFileTypes(); return }
+  try {
+    if (r.kind === 'failed') localStorage.setItem(`${FILE_OPENERS_KEY}.unreadable`, r.raw!)
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next))
+  } catch { /* 存不下就只在本次运行生效 */ }
   bumpFileTypes()
 }
-/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。 */
+/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。读失败时保留现有缓存,不清空。 */
 export function syncFileOpeners(): void {
-  fileOpeners = readFileOpeners()
+  const r = readFileOpeners()
+  if (r.kind === 'failed') return
+  fileOpeners = r.kind === 'valid' ? r.value : {}
   bumpFileTypes()
 }
 type OwnedFileType = { item: FileTypeContribution; pluginId?: string }
 /** 显式写了 override、且后缀对得上这个(小写)路径的贡献,按注册先后。 */
 const overriders = (list: OwnedFileType[], lowerPath: string): OwnedFileType[] =>
   list.filter((o) => o.item.override === true && o.item.extensions.some((e) => lowerPath.endsWith(e.toLowerCase())))
-/** 设置页用:接管了 ext 的插件(启用中的)与当前选择。存着的选择对不上候选时按自动报,下拉框不会吃到匹配不上的值。 */
+/** 认领了这个(小写)路径的贡献,按注册先后;不要求 override(非内置后缀没有可遮蔽的内置视图)。 */
+const claimers = (list: OwnedFileType[], lowerPath: string): OwnedFileType[] =>
+  list.filter((o) => o.item.extensions.some((e) => lowerPath.endsWith(e.toLowerCase())))
+/** 设置页用:接管了 ext 的插件(启用中的)与当前选择。存着的选择对不上候选时按自动报,下拉框不会吃到匹配不上的值。
+ *  内置后缀(.pdf)只算写了 override 的;插件可接管的非内置后缀(Office 三种)算所有认领了它的。 */
 export function fileOpenerChoice(list: OwnedFileType[], ext: string): { pick: string; pluginIds: string[] } {
-  const pluginIds = [...new Set(overriders(list, `x${ext}`).map((o) => o.pluginId).filter((id): id is string => !!id))]
+  const owners = isBuiltinFileType(ext) ? overriders(list, `x${ext}`) : claimers(list, `x${ext}`)
+  const pluginIds = [...new Set(owners.map((o) => o.pluginId).filter((id): id is string => !!id))]
   const stored = fileOpeners[ext] ?? ''
   return { pick: stored === BUILTIN_OPENER || pluginIds.includes(stored) ? stored : '', pluginIds }
 }
@@ -4391,25 +4419,43 @@ export function fileOpenerChoice(list: OwnedFileType[], ext: string): { pick: st
 /** 在给定 fileTypes 列表里按路径后缀找命中的文件类型贡献(便于组件订阅列表后调用)。
  *  内置文件类型的后缀不放行(生态硬规则,见 isBuiltinFileType):遮蔽内置 = 用户打不开内置视图。
  *  例外只有「可覆盖」的那几个后缀(isOverridableBuiltinType),而且只认显式写了 override: true 的贡献 ——
- *  命中即视为插件接管了「打开这个文件」,内置视图退为兜底。由谁打开听「默认打开方式」(见上)。 */
+ *  命中即视为插件接管了「打开这个文件」,内置视图退为兜底。由谁打开听「默认打开方式」(见上)。
+ *  插件可接管的非内置后缀(Office 三种)同样听「默认打开方式」,但不要求 override。
+ *  **库外闸门对所有类型生效**(本机绝对路径):只认声明了 `external: true` 的贡献,而且只认宿主只读桥服务得了的
+ *  后缀(.pdf 与 Office 三种,对应的桥不在就不认)—— 别的后缀插件视图读不到库外文件,放进去只会读失败。 */
 export function findFileType(
   list: OwnedFileType[],
   path: string,
 ): FileTypeContribution | undefined {
   const n = path.toLowerCase()
-  const claims = (o: OwnedFileType): boolean => o.item.extensions.some((ext) => n.endsWith(ext.toLowerCase()))
+  const external = isHostPath(path)
+  const reachable = (o: OwnedFileType): boolean => !external || o.item.external === true
   if (isBuiltinFileType(path)) {
     if (!isOverridableBuiltinType(path)) return undefined
     // External file views must opt in and have the desktop scoped file bridge.
-    const external = isHostPath(path)
     if (external && !amadeus?.readExternalPdf) return undefined
     const ext = OVERRIDABLE_BUILTIN_SUFFIXES.find((e) => n.endsWith(e))!
     const pick = fileOpeners[ext]
     if (pick === BUILTIN_OPENER) return undefined
-    const cands = overriders(list, n).filter((o) => !external || o.item.external === true)
+    const cands = overriders(list, n).filter(reachable)
     return (cands.find((o) => o.pluginId === pick) ?? cands[0])?.item
   }
-  return list.find(claims)?.item
+  const takeover = pluginTakeoverSuffix(n)
+  if (takeover) {
+    if (external && !amadeus?.readExternalOffice) return undefined
+    const pick = fileOpeners[takeover]
+    if (pick === BUILTIN_OPENER) return undefined
+    const cands = claimers(list, n).filter(reachable)
+    return (cands.find((o) => o.pluginId === pick) ?? cands[0])?.item
+  }
+  if (external) return undefined // 宿主没有这个后缀的库外桥
+  return claimers(list, n)[0]?.item
+}
+
+/** 有没有启用的插件**声明**了这个后缀,不看库外闸门与默认打开方式。只给「这是不是插件的数据格式」这类判断用
+ *  (WsFileView 对库外 `.x.md` 插件文件不开 Markdown 编辑器,免得 normalize 改坏插件数据);「由谁打开」一律问 findFileType。 */
+export function claimsFileType(list: OwnedFileType[], path: string): boolean {
+  return !isBuiltinFileType(path) && claimers(list, path.toLowerCase()).length > 0
 }
 
 /** 当前已注册文件类型里匹配 path 的那个(读快照,非响应式)。 */
@@ -4422,7 +4468,8 @@ export function fileTypeBaseName(path: string, extensions: string[]): string {
   const name = path.split(/[\\/]/).pop() || path
   // 被插件覆盖的内置类型(.pdf)照内置的叫法带着后缀:树上的行、标签页、最近使用里它一直是「书.pdf」,
   // 不能因为换了谁来打开就改名(插件一停一启,名字跟着来回变)。
-  if (isBuiltinFileType(path)) return name
+  // 插件可接管的非内置后缀(报告.docx)同理:没插件时树上叫「报告.docx」,认领了也不能变成「报告」。
+  if (isBuiltinFileType(path) || pluginTakeoverSuffix(path)) return name
   const lower = name.toLowerCase()
   const ext = extensions.find((e) => lower.endsWith(e.toLowerCase()))
   return ext ? name.slice(0, name.length - ext.length) : name.replace(/\.[^.]+$/, '')
