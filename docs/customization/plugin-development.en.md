@@ -767,6 +767,8 @@ Writing one yourself works the same way: follow the manifest and examples below,
 
 **Lifecycle**: `extends` counts as a prerequisite (like `requiresPlugins`). The base starts first; disabling, uninstalling or updating the base stops the add-on first, and it comes back with the base. Turning the add-on on or off, or its setup failing, never re-runs the base's setup or closes the base's open tabs.
 
+**An add-on's own Space** (desktop, 2026-12-19+): an add-on package may carry `spaces/<slug>/space.json`, written like a plugin's bundled Space, with views the add-on registers itself (`ctx.registerView`). It shows in the left bar only while the add-on is on and running, and goes away when the add-on is disabled, uninstalled or refused. Older hosts do not list an add-on's Spaces; keep another way in for them.
+
 **The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described in "Hooking the base's commands", `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and `on` / `files` / `data` / `storage`, described in "Listening to what the base tells the host" and "Reading the base's data"). An adapter on two bases uses `ctx.bases["<base id>"]` instead (one per base, with the same members as `ctx.base`; on a one-base add-on the single entry in `ctx.bases` is `ctx.base`). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
 
 ### Choosing hooks

@@ -363,9 +363,11 @@ async function loadUserSpacesOnce(): Promise<void> {
   // 启动时第一遍装载跑在插件之前,那一遍里每个随包 Space 都「缺视图」,那不是故障。
   const hidden: Record<string, HiddenSpace[]> = {}
   const running = new Set(usePluginStore.getState().activeIds)
-  for (const { slug, json, plugin, iconUrl: rawIcon } of list) {
+  for (const { slug, json, plugin, iconUrl: rawIcon, addon } of list) {
     const iconUrl = typeof rawIcon === 'string' && ICON_URL_RE.test(rawIcon) ? rawIcon : undefined
     if (plugin && disabled.has(plugin)) continue
+    // An add-on's own Space only while that add-on runs (refused by the loader, or not yet started: nothing, no hidden note).
+    if (addon === true && (!plugin || !running.has(plugin))) continue
     if (plugin === 'forsion-extend' && slug === 'guide') continue
     if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
     const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t), appVersion, reservedIds: BUILTIN_IDS })

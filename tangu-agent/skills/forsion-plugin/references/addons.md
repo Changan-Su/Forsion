@@ -110,6 +110,9 @@ them in place, even when a sample has the same name as the plugin the user insta
 base stops the add-on first and brings it back afterwards. An adapter needs both bases installed and on. Turning the add-on on or off, or its setup failing, never
 re-runs the base's setup and never closes the base's open tabs.
 
+An add-on may carry its own Space (`spaces/<slug>/space.json`, desktop, 2026-12-19+), with views it registers itself.
+The host lists it only while the add-on runs; older hosts never list it, so keep another entry point there.
+
 ## The add-on's ctx
 
 - `ctx.base`: `{ id, packageId, version }` of the base (runtime id, package id, installed version) plus the hook

@@ -177,7 +177,7 @@ import { REMOTE_LOCK_FILE } from '../shared/remoteSafety' // P1-K2
 import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p'
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
-import { gatePluginManifest, gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
+import { gatePluginManifest, gateDesktopPlugin, declaresExtends, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
 import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind } from './marketContentIpc'
 import { currentOnlineOpened } from './amadeus/activeVault'
 import { currentCloudAccountId as currentAmadeusAccountId, readConfig as readAmadeusConfig } from './amadeus/settings'
@@ -1489,21 +1489,21 @@ function unitLanUrl(): string | null {
  *  ~/.tangu/spaces/<slug>/space.json + 插件捆绑包内嵌 plugins/<id>/spaces/<slug>/space.json。
  *  设备页(B 端渲染)没有这份数据就装不出插件 Space → Ribbon 上一个插件图标都没有(2026-08-24 实测),
  *  而方案 §拍板口径是「A 看到 B 的完整 Forsion(含 Ribbon/Space)」。 */
-async function readSpacesList(opts: { dev?: boolean } = {}): Promise<Array<{ slug: string; json: string; plugin?: string; iconUrl?: string }>> {
-  const out: Array<{ slug: string; json: string; plugin?: string; iconUrl?: string }> = []
+async function readSpacesList(opts: { dev?: boolean; addons?: boolean } = {}): Promise<Array<{ slug: string; json: string; plugin?: string; iconUrl?: string; addon?: true }>> {
+  const out: Array<{ slug: string; json: string; plugin?: string; iconUrl?: string; addon?: true }> = []
   // 自绘图标(space.json 的 iconFile)在这里读成 data URL 随清单带回去:设备页同源拿到,渲染层不必再开一条 IPC。
   // ponytail: 每枚 ≤256KB 的 base64 直接进清单;插件多到拖慢 loadUserSpaces 再改走 amadeus-asset: 协议按需取。
-  const entry = async (slug: string, dir: string, plugin?: { id: string; dir: string; manifestId?: unknown }): Promise<void> => {
+  const entry = async (slug: string, dir: string, plugin?: { id: string; dir: string; manifestId?: unknown; addon?: boolean }): Promise<void> => {
     const raw = await readFile(join(dir, 'space.json'), 'utf8')
     const json = plugin ? bindRecipeToPlugin(raw, plugin.manifestId, plugin.id) : raw
     const iconUrl = await readSpaceIconDataUrl(json, plugin ? [dir, plugin.dir] : [dir])
-    out.push({ slug, json, ...(plugin ? { plugin: plugin.id } : {}), ...(iconUrl ? { iconUrl } : {}) })
+    out.push({ slug, json, ...(plugin ? { plugin: plugin.id } : {}), ...(iconUrl ? { iconUrl } : {}), ...(plugin?.addon ? { addon: true as const } : {}) })
   }
-  const bundled = async (id: string, pdir: string, manifestId?: unknown): Promise<void> => {
+  const bundled = async (id: string, pdir: string, manifestId?: unknown, addon?: boolean): Promise<void> => {
     try {
       const sroot = join(pdir, 'spaces')
       for (const e of (await readdir(sroot, { withFileTypes: true })).filter((x) => x.isDirectory())) {
-        try { await entry(e.name, join(sroot, e.name), { id, dir: pdir, manifestId }) } catch { /* 无 space.json 跳过 */ }
+        try { await entry(e.name, join(sroot, e.name), { id, dir: pdir, manifestId, addon }) } catch { /* 无 space.json 跳过 */ }
       }
     } catch { /* 无 spaces/ 子目录 */ }
   }
@@ -1528,20 +1528,25 @@ async function readSpacesList(opts: { dev?: boolean } = {}): Promise<Array<{ slu
     for (const p of dirs.filter((x) => !replaced.has(x.name))) {
       let pid: string
       let manifestId: unknown
+      let addon = false
       try {
-        const m = JSON.parse(await readFile(join(proot, p.name, 'manifest.json'), 'utf8')) as { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown }
+        const m = JSON.parse(await readFile(join(proot, p.name, 'manifest.json'), 'utf8')) as { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown }
         manifestId = m.id
         // 归属 id 与插件装载器(amadeus/ipc.ts pluginIdOf)同一条规则:商店目录 market-<uuid> 就是运行身份
         const cand = effectivePluginId(p.name, manifestId)
         if (!cand) continue // manifest id 与目录名皆非法 → 与拒载口径一致
         // 版本门禁挡住的插件(接口版本不符 / 应用太旧)不跑,它的 Space 也不列:只摆内置视图的配方照样过得了渲染层的校验,
         // 插件没在跑、Space 却冒出来(手机 listSpaces 同口径)。
-        if (gatePluginManifest(m, app.getVersion())) continue
+        // Add-on packages pass only for the desktop's own list while the add-ons switch is on (the loader's rule). Their
+        // recipes carry `addon`: the renderer lists them only while that add-on runs (a refused or disabled add-on shows
+        // nothing). The device page (unitWeb) never runs add-ons, so it never lists their Spaces.
+        if (gatePluginManifest(m, app.getVersion(), { addons: opts.addons === true })) continue
+        addon = declaresExtends(m)
         pid = cand
       } catch { continue } // 无 manifest.json = 非插件目录,跳过
       // 开发副本遮住同 id 的安装版;商店安装按包 id 认(插件列表同口径,见 amadeus/ipc.ts readExternalPlugins)
       if (shadowed.has(pid) || (MARKET_INSTALL_DIR.test(p.name) && typeof manifestId === 'string' && shadowed.has(manifestId))) continue
-      await bundled(pid, join(proot, p.name), manifestId)
+      await bundled(pid, join(proot, p.name), manifestId, addon)
     }
   } catch { /* plugins 目录不存在 = 无捆绑包 */ }
   return out
@@ -6253,7 +6258,7 @@ app.whenReady().then(async () => {
   // 用户目录条目在前(同 spec id 先到先得,用户版本胜);渲染层按插件启停显隐、不提供单独删除。
   let automaticSpaceRecipes = new Map<string, Set<string>>()
   ipcMain.handle('spaces:list', async (e, disabledPluginIds?: unknown) => {
-    const recipes = await readSpacesList({ dev: true })
+    const recipes = await readSpacesList({ dev: true, addons: pluginAddonsEnabled() })
     if (e.sender === mainWindow?.webContents && isTrustedSender(e)) {
       const disabled = new Set(Array.isArray(disabledPluginIds) ? disabledPluginIds : [])
       const optedIn = new Map<string, Set<string>>()
