@@ -80,6 +80,26 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
   return useSpaceStore.getState().activeSpaceId === owner ? 'here' : null
 }
 
+/** 主页上把该小组件滚进视野并闪一下(复用编辑器的 amx-block-flash,不另配色)。主页布局是切 Space 后才挂上的 →
+ *  逐帧找最多约 2 秒;窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。找不到(已删 / 主页换成了仪表盘)就停在主页,不报错。 */
+function focusHomeWidget(id: string): void {
+  const deadline = Date.now() + 2000
+  const key = CSS.escape(id)
+  const tick = (): void => {
+    let el = document.querySelector<HTMLElement>(`[data-home-id="${key}"]`)
+    const strip = el ? null : document.querySelector<HTMLElement>(`[data-home-strip-id="${key}"]`)
+    if (strip) {
+      if (strip.getAttribute('aria-expanded') !== 'true') strip.click()
+      el = strip
+    }
+    if (!el) { if (Date.now() < deadline) requestAnimationFrame(tick); return }
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    el.classList.add('amx-block-flash')
+    setTimeout(() => el.classList.remove('amx-block-flash'), 1300)
+  }
+  requestAnimationFrame(tick)
+}
+
 export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?: string): Promise<boolean> {
   switch (intent.kind) {
     case 'note': {
@@ -115,6 +135,13 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
       // 与 UI 实际次序一致(开新聊天 → 输入框里选 agent),选择才存活。
       openNewChat()
       useApp.getState().selectNewChatAgent(intent.ref!) // UI 同款 setter(带 model/thinkingLevel 联动)
+      return true
+    }
+    case 'widget': {
+      // 系统桌面小组件(macOS WidgetKit)的点按:回主页;带 id 再把那张小组件找出来。主页不在 / 打不开 → 拒
+      const where = switchSpace('home')
+      if (where === null) return false
+      if (where === 'here' && intent.ref) focusHomeWidget(intent.ref)
       return true
     }
     case 'view': {

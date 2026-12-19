@@ -418,7 +418,7 @@ if (!page) drawOwnPage(el)
 | `value` | 只读数值（插件格式化好的字符串） | 留在右边 |
 | `button` | `buttons: [...]`，`kind` 为 `primary` / `ghost`（缺省）/ `danger`，可带 `confirm` | 一枚留右；两枚以上换到下一行并占满 |
 | `input` | 输入框，可带一枚按钮（`onClick(text)`） | 换到下一行并占满 |
-| `segmented` | 切换设置的分段选择 | 放得下就照画分段 |
+| `segmented` | 切换设置的分段选择，画成和看法胶囊同一颗的胶囊；某一项给 `disabled: true` 只置灰这一格 | 放得下就照画分段 |
 | `select` | 下拉 | 换到下一行并占满 |
 | `choice` | 「选了就执行」：桌面一排按钮 | 一枚按钮（文字 = `button`）+ 半屏；Android 走原生半屏，网页手机壳走宿主半屏 |
 | `stepper` | − 数值 +，可带一枚按钮（`onClick(n)`） | 换到下一行 |

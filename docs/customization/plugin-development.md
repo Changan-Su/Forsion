@@ -1619,8 +1619,36 @@ ctx.widgets?.invalidate('today') // 数据变了，请宿主重拿
 
 - 一行可以有：`title`（必填）、`time`（左列）、`meta`（右边小字）、`tone`（`accent` / `warn` / `muted`）、`done`（有这个字段就画勾选框，`true` 划线）、`now`（实心点）、`group`（变了就在这行上面画小标题）。最多 50 行，文字按 `ctx.getLocale()` 给好，切语言时宿主会重拿。
 - 宿主在卡挂上、你调 `invalidate`、窗口回到前台（离上次 30 秒以上）时来要；同一张同一时刻只有一次，新的一次会把旧的 `signal` 取消。10 秒没回或抛错，卡上写「暂时读不到」，不会当成空列表。
-- 卡不在主页上宿主就不来要，所以别在 `provide` 外面一直轮询；要按时间刷新（比如「还有 1 小时」），在你被要过之后自己定时调 `invalidate`，几分钟没被要就停。
+- 卡不在主页（或打开着的仪表盘）上宿主就不来要，所以别在 `provide` 外面一直轮询；要按时间刷新（比如「还有 1 小时」），在你被要过之后自己定时调 `invalidate`，几分钟没被要就停。
 - 旧宿主不认 `widgets`，也没有 `ctx.widgets`，一律 `?.`。接口细节见插件开发技能「主页小组件」一节；范本是日历核心插件的「今天」「待办」。
+
+### 小 / 中 / 大三档，放进仪表盘（2026-12-19 起）
+
+卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。经典主页这一版不分档，按中档取数、整份画。
+
+`provide` 的回调第一个参数是 `{ size, surface }`：`size` 是 `'s'` / `'m'` / `'l'`，`surface` 是 `'home'` 或 `'dashboard'`。同一张卡在两处、两种大小，宿主会各调一次、各存一份。旧宿主传 `{}`，按中档处理。
+
+```js
+ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
+  const events = await readToday(signal)
+  // 经典主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
+  if (surface !== 'dashboard') return { rows: events }
+  if (size === 's') return { rows: events.slice(0, 1), footer: `还有 ${Math.max(0, events.length - 1)} 个` }
+  return { rows: events.slice(0, size === 'l' ? 12 : 4) }
+})
+```
+
+在卡的 `manifest.json` 里可以写这两个字段：
+
+```json
+{ "id": "today", "title": "今天", "layout": "list", "sizes": ["s", "m", "l"], "defaultSize": "m" }
+```
+
+- `sizes`：这张卡支持哪几档，缺省三档都支持。只写一档的卡，仪表盘的卡片菜单里只有那一档。
+- `defaultSize`：新放上去时的档。不写或写的不在 `sizes` 里就用 `m`；`m` 也不支持就用 `sizes` 的第一档。
+- **写了 `sizes`** = 你按 `size` 自己出行，宿主原样画（分组照画，多了卡里内滚）。**没写** = 宿主替你按档截：小档只画第一行（放大）加「还有 N 条」，中档画前 4 行、不画分组，大档最多 12 行、带分组和底栏。小档的第一行总是放大画。
+- 仪表盘上列表卡优先：别给 `ctx.registerWidget` 的组件起和列表卡相同的 id。
+- 卡不在主页、也不在打开着的仪表盘上，宿主就不来要；上面「别在 `provide` 外面一直轮询」的规矩照旧。
 
 ## Intelligent UI 卡片
 

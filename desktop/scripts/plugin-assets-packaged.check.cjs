@@ -5,7 +5,8 @@
  * 夹具插件(运行时生成,不入库):只有渲染层(没有主进程半身),main.js 很小;assets/ 下带 ≥2 MB 的 JS 分块、一个小 wasm、一个字体,
  * 包根 SIGNATURE 用一次性 ed25519 密钥签。宿主没有「环境变量多信一把公钥」的口:台架在它自己那份应用副本的主进程包里,
  * 往钉公钥表(pinnedPluginKeys.json 内联进来的 pinnedKeysJson)前面插一条夹具 id + 这把公钥 —— 只进这张表,不进随包清单
- * (builtinBundles.json),所以不播种、不装主进程半身,跟文档插件(docx-reader 等)走的是同一条路。
+ * (builtinBundles.json),所以不播种、不装主进程半身;资产协议验签走的是跟文档插件(docx-reader 等)同一条路
+ * (文档插件另在随包清单里,所以还会播种)。
  * 另装一个同一把钥匙签的 asset-fixture-unpinned(表里没有),并带着旧的 FORSION_TEST_PLUGIN_ASSET_KEY 环境变量启动:它必须拿不到资产根、协议 404。
  *
  *   夹具装在商店目录身份下(plugins/market-<UUID>,运行 id ≠ 签过名的包 id asset-fixture),钉公钥表按包 id 认。

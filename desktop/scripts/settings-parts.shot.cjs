@@ -61,7 +61,7 @@ const rows = (page) => page.evaluate(() => [...document.querySelectorAll('.setti
   const ctl = r.querySelector('.settings-row-control')
   const row = box(r)
   const c = box(ctl)
-  const choices = [...ctl.querySelectorAll('.seg [role=radio]')].map(box)
+  const choices = [...ctl.querySelectorAll('.settings-seg [role=radio]')].map(box)
   const contained = choices.every(b => b.w > 0 && b.h > 0 && b.l >= row.l && b.r <= row.r && b.t >= row.t && b.b <= row.b)
   // 内边距按标题的左缩进量(手机设置页整体有 zoom,computed padding 是缩放前的数)
   const pad = r.querySelector('.settings-control-copy').getBoundingClientRect().left - row.l

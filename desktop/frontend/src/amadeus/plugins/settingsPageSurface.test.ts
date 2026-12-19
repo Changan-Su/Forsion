@@ -216,6 +216,28 @@ describe('settings page description', () => {
     expect(checked()).toBe('c')
   })
 
+  it('segmented: one tab stop, arrow keys pick the next enabled option, a value that matches nothing checks nothing (12-19)', async () => {
+    const onChange = vi.fn()
+    const opts = [{ value: 'off', label: 'Off' }, { value: 'app', label: 'In app' }, { value: 'os', label: 'System', disabled: true }]
+    await act(async () => { page = mountPluginSettingsItem(el, { type: 'segmented', id: 's', title: 'S', value: 'nope', options: opts, onChange }) })
+    const radios = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(el.querySelector('[role="radiogroup"]')).not.toBeNull()
+    expect(radios.filter((r) => r.getAttribute('aria-checked') === 'true')).toHaveLength(0)
+    expect(radios.map((r) => r.tabIndex)).toEqual([0, -1, -1])
+    expect(radios[2].disabled).toBe(true)
+    await act(async () => { (page as unknown as { update(i: unknown): void }).update({ type: 'segmented', id: 's', title: 'S', value: 'app', options: opts, onChange }) })
+    // 从「应用内」往右:「系统通知」禁用,跳过回到「关」
+    await act(async () => { el.querySelector('[role="radiogroup"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+    expect(onChange).toHaveBeenLastCalledWith('off')
+  })
+
+  it('a disabled segmented row keeps its value readable (no inert), every option disabled', async () => {
+    await act(async () => { page = mountPluginSettingsItem(el, { type: 'segmented', id: 's', title: 'S', value: 'b', disabled: true, options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], onChange() {} }) })
+    expect(el.querySelector('[inert]')).toBeNull()
+    expect(el.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('B')
+    expect([...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((b) => b.disabled)).toBe(true)
+  })
+
   it('one malformed item is skipped; the rest of the page still draws (Codex 10-17)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await act(async () => {
