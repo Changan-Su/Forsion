@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { collectClientCapabilities, getClientSurface, notifyClientSurfaces } from './clientSurfaces'
 import { installPluginSandboxSurface } from './pluginSandboxSurface'
 import { activateLocalZip } from './localPluginZip'
+import { setAddonEngineEnabledForTest, setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
+import { ADDON_ENGINE_MIN_APP } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { ADDON_ENGINE_MIN_APP_VERSION } from '../../../shared/amadeus/ipc'
 
 const mocks = vi.hoisted(() => ({
   mode: 'managed', ref: 'home', disabledIds: [] as string[],
@@ -102,5 +105,20 @@ describe('install_zip client command', () => {
     }
     mocks.inspect.mockResolvedValue([{ id: 'reader', version: '1.0', dir: 'another-copy' }])
     expect(await activateLocalZip(pkg, Date.now() + 15000)).toMatchObject({ desktop: 'different', engine: [{ state: 'unknown' }] })
+  })
+})
+
+describe('add-on engine capability', () => {
+  it('is declared only while add-on tools and skills are on, and the engine names the same minAppVersion as the desktop gate', () => {
+    setAddonsEnabledForTest(true)
+    setAddonEngineEnabledForTest(false)
+    expect(collectClientCapabilities()).not.toContain('plugin.addon-engine')
+    setAddonEngineEnabledForTest(true)
+    expect(collectClientCapabilities()).toContain('plugin.addon-engine')
+    setAddonsEnabledForTest(false)
+    expect(collectClientCapabilities()).not.toContain('plugin.addon-engine')
+    setAddonsEnabledForTest(undefined)
+    setAddonEngineEnabledForTest(undefined)
+    expect(ADDON_ENGINE_MIN_APP).toBe(ADDON_ENGINE_MIN_APP_VERSION)
   })
 })
