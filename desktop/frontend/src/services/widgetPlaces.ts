@@ -96,6 +96,19 @@ export const placeOnBoard = (kind: BoardKind, ref: WidgetRef): Promise<void> =>
   mutate(kind, (raw, path, title) => addWidgetToBoard(raw, path, title, ref))
 export const placeOnDashboard = (path: string, ref: WidgetRef): Promise<void> =>
   mutate({ path }, (raw, p, title) => addWidgetToBoard(raw, p, title, ref))
+/** 主页用的现有仪表盘:读不到(不存在 / 库没装上)就拒绝,绝不在主页的位置上新建一块空板。 */
+export const placeOnExistingDashboard = (path: string, ref: WidgetRef): Promise<void> =>
+  mutate({ path }, (raw, p, title) => (raw == null ? { ok: false, error: 'home is not readable' } : addWidgetToBoard(raw, p, title, ref)))
+export const removeFromDashboard = (path: string, id: string): Promise<void> =>
+  mutate({ path }, (raw, p) => (raw == null ? { ok: false, error: 'home is not readable' } : removeWidgetFromBoard(raw, p, id)))
+/** 一块现有仪表盘上的小组件;读不到 = null(不知道),不当空板。 */
+export async function dashboardWidgetIds(path: string): Promise<string[] | null> {
+  if (!vaultOpen()) return null
+  const raw = await amadeus.readTextFile(path).catch(() => null)
+  if (raw == null) return null
+  const r = readBoardWidgets(raw, path)
+  return r.ok ? r.items.map((w) => w.ref.id) : null
+}
 export const removeFromBoard = (kind: BoardKind, id: string): Promise<void> =>
   mutate(kind, (raw, path) => (raw == null ? { ok: true, text: '', changed: false } : removeWidgetFromBoard(raw, path, id)))
 export const moveOnBoard = (kind: BoardKind, id: string, beforeId: string | null): Promise<void> =>

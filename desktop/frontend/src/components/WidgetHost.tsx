@@ -14,6 +14,9 @@ import { useApp } from '../stores/appStore'
 import { projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
 import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoardWidgets } from '../services/widgetPlaces'
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
+import { useHomePlace } from '../views/homeDestination'
+import { useHomeAccount } from '../views/homeAccount'
+import { setOnHomeFile, useHomeFileWidgets } from '../services/homePlaces'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
 import { looksLikeComponentKey } from '@amadeus-shared/componentRef'
@@ -37,6 +40,8 @@ registerMessages({
   'widget.railAll': { zh: '卡片区：所有会话都显示', en: 'Cards: show in every chat' },
   'widget.htmlChatOnly': { zh: '网页型小组件这一版只能在对话里用', en: 'Web widgets stay in chat for now' },
   'widget.homeFull': { zh: '下排和两栏都满了', en: 'The row and both side columns are full' },
+  'widget.homeReadonly': { zh: '现在的主页是 Agent 的，放不进去；先换回自己的主页', en: "The current Home belongs to an agent and can't take widgets. Switch to your own Home first" },
+  'widget.homePending': { zh: '主页还在准备，稍后再放', en: 'Home is still loading, try again shortly' },
   'widget.placeFailed': { zh: '没放成：{msg}', en: "Couldn't place it: {msg}" },
   'widget.err.vault': { zh: '智库没打开', en: 'No vault is open' },
   'widget.err.busy': { zh: '仪表盘一直在变，稍后再试', en: 'The dashboard keeps changing, try again later' },
@@ -44,6 +49,8 @@ registerMessages({
   'widget.err.newer': { zh: '仪表盘是更新的版本写的', en: 'The dashboard was written by a newer version' },
   'widget.err.layout': { zh: '仪表盘的布局和内容对不上，先打开它', en: "The dashboard layout doesn't match its cards; open it first" },
   'widget.err.yaml': { zh: '仪表盘开头的属性格式不对', en: 'The dashboard properties are not valid' },
+  'widget.err.home': { zh: '读不到现在的主页，没有改动它', en: "Couldn't read the current Home. It was left unchanged" },
+  'widget.err.account': { zh: '账号刚换过，没有写进主页', en: 'The account just changed. Home was left unchanged' },
   'widget.owner.user': { zh: '所有 Agent', en: 'All agents' },
   'widget.owner.project': { zh: '这个项目', en: 'This project' },
   'widget.deleted.title': { zh: '这张卡已删除', en: 'This widget was deleted' },
@@ -108,6 +115,8 @@ const PLACE_ERRORS: Record<string, string> = {
   'board written by a newer format': 'widget.err.newer',
   'board layout does not match its blocks': 'widget.err.layout',
   'frontmatter is not valid YAML': 'widget.err.yaml',
+  'home is not readable': 'widget.err.home',
+  'account changed': 'widget.err.account',
 }
 
 /** 卡头那一排去处:放进卡片区 / 存到仪表盘 / 放到主页 / 更多。id = 小组件 id(w_…)或插件组件的引用键(pw:…);
@@ -117,11 +126,15 @@ export function PlaceActions({ id, disabled, railScope }: { id: string; disabled
   const rail = useBoardWidgets('rail')
   const today = useBoardWidgets('today')
   const home = useHomeLayout()
+  const place = useHomePlace()
+  const homeFile = useHomeFileWidgets(place)
+  const homeAccount = useHomeAccount().account
   const pages = usePageStore((s) => s.pages)
   const [menu, setMenu] = useState<CtxMenu>(null)
   const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === id) : undefined
   const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
-  const onHome = isOnHome(home, id)
+  // 主页是哪份就看哪份:内置主页看本机摆放,仪表盘主页看那份文件里有没有这条引用(读不到 = 不亮)
+  const onHome = place.kind === 'layout' ? isOnHome(home, id) : homeFile.status === 'ok' && homeFile.ids.includes(id)
   const off = !!disabled
   const fail = (e: unknown): void => {
     const raw = e instanceof Error ? e.message : String(e)
@@ -129,6 +142,8 @@ export function PlaceActions({ id, disabled, railScope }: { id: string; disabled
     panelToast(t('widget.placeFailed', { msg: key ? t(key) : raw }), true)
   }
   const toggleHome = (): void => {
+    if (place.kind === 'readonly' || place.kind === 'pending') { panelToast(t(place.kind === 'readonly' ? 'widget.homeReadonly' : 'widget.homePending'), true); return }
+    if (place.kind !== 'layout') { void setOnHomeFile(place, id, !onHome, homeAccount).catch(fail); return }
     const cur = readHomeLayout()
     if (isOnHome(cur, id)) { saveHomeLayout(removeFromHome(cur, id)); return }
     const next = placeOnHome(cur, id)

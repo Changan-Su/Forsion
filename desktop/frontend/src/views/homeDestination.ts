@@ -1,0 +1,93 @@
+// 当前生效的主页目的地(桌面端 HomeWorkspace 画的那一份):默认项偏好 + 本窗口里的显式选择。
+// 从 HomeWorkspace 原样搬出,让对话卡头的「放到主页」不必静态导入整个主页工作区(会成环、拖大对话包)。
+import { useSyncExternalStore } from 'react'
+import { create } from 'zustand'
+import { useHomepageClaimed } from '../builtins/homepage'
+import { useBuiltins } from '../builtins'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { usePageStore } from '@amadeus/store/pageStore'
+import { museAvailable } from '../features/runtime'
+import type { HomeOwner } from '../services/backendService'
+import { museFile } from './homeFile'
+import { useHomeAccount } from './homeAccount'
+
+/** 主页文件在别处被改了(detail: { name, slug? }):挂着的 ObjectGrid 按名重读,HomeMaintenance 重读列表。 */
+export const homeChangedEvent = 'forsion-home-changed'
+
+export type Destination = { vault?:boolean; automatic?: boolean; owner: HomeOwner; name: string; slug?:string }
+
+// Missing is the only state eligible for initialization. An explicit classic
+// choice, an unreadable preference and an unavailable provider must never seed.
+const defaultEvent = 'forsion-home-default'
+export function subscribeDefault(update: () => void) {
+  window.addEventListener(defaultEvent, update)
+  window.addEventListener('storage', update)
+  return () => {
+    window.removeEventListener(defaultEvent, update)
+    window.removeEventListener('storage', update)
+  }
+}
+export function preference(key: string) {
+  try { return localStorage.getItem(key) } catch { return undefined }
+}
+export function writeDefault(key: string, value: Destination | null) {
+  localStorage.setItem(key, JSON.stringify(value))
+  window.dispatchEvent(new Event(defaultEvent))
+}
+export function readDefault(raw: string | null | undefined): Destination | null {
+  try {
+    const d = JSON.parse(raw || 'null')
+    if (typeof d?.name === 'string' && (d.owner === 'human' || (d.owner === 'muse' && d.name === museFile && museAvailable()))) return d
+  } catch { /* Keep the invalid preference untouched. */ }
+  return null
+}
+
+// Both native panels can unmount independently. Only an explicit selection changes
+// the current home; pinning a default is a separate, persistent preference.
+export const useSelection = create<{ scope: string; value: Destination | null }>(() => ({ scope: '', value: null }))
+
+export function homeScopeKeys(account: string, vault: string | null | undefined, identity: string) {
+  return { scope: JSON.stringify([account, identity]), pref: 'forsion.home.default.' + JSON.stringify([account, vault]) }
+}
+
+export function useDestination(scope: string, pref: string) {
+  const raw = useSyncExternalStore(subscribeDefault, () => preference(pref))
+  const claimed = useHomepageClaimed()
+  const saved = readDefault(raw)
+  const local = useSelection(s => s.scope === scope ? s.value : undefined)
+  const choice = local !== undefined ? local : saved
+  const selected = claimed && choice?.automatic ? null : choice
+  const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
+  return { muse, saved, needsDefault: raw === null && !claimed && local === undefined, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
+}
+
+/** 「放到主页」该往哪写。layout = 内置主页的本机摆放(homeLayout);vault = 智库里的仪表盘文件;
+ *  object = 引擎对象库里人的主页(human);readonly = Muse / Agent 的主页(这里写不进去);pending = 主页还没定下来。 */
+export type HomePlace =
+  | { kind: 'layout' }
+  | { kind: 'vault'; path: string }
+  | { kind: 'object'; name: string }
+  | { kind: 'readonly' }
+  | { kind: 'pending' }
+
+/** 纯分流,和 builtins/homepage 的 HomepageSlot + HomeWorkspace 画什么一一对应。desktop = 走 HomeWorkspace(不是 PortableHome)。 */
+export function homePlaceOf(desktop: boolean, d: { current: Destination | null; needsDefault: boolean }): HomePlace {
+  if (!desktop) return { kind: 'layout' }
+  const { current } = d
+  if (!current) return d.needsDefault ? { kind: 'pending' } : { kind: 'layout' }
+  if (current.vault) return { kind: 'vault', path: current.name }
+  if (current.owner !== 'human' || current.slug) return { kind: 'readonly' }
+  return { kind: 'object', name: current.name }
+}
+
+const isDesktopHome = (): boolean => !!(window.tangu?.backendStatus && window.tangu.platform)
+
+/** 当前主页的写入落点。账号与 HomepageSlot 一致(上次的账号提示),否则默认项的键对不上。 */
+export function useHomePlace(): HomePlace {
+  const account = useHomeAccount().account
+  const vault = usePageStore(s => s.vaultRoot)
+  const identity = usePageStore(vaultScopeKey)
+  const { scope, pref } = homeScopeKeys(account, vault, identity)
+  const d = useDestination(scope, pref)
+  return homePlaceOf(isDesktopHome(), d)
+}

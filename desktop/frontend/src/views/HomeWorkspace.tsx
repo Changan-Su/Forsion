@@ -2,7 +2,6 @@ import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRe
 import { create } from 'zustand'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useHomepageClaimed } from '../builtins/homepage'
-import { useBuiltins } from '../builtins'
 import HomeMaintenance, { boardEvent, boardSource } from './HomeMaintenance'
 import { HomeTransfer } from './HomeTransfer'
 import { HomeMenu } from './HomeMenu'
@@ -16,9 +15,8 @@ import { openDashboard } from '../amadeusNav'
 import { Settings2, Ellipsis, FileOutput, History, FilePlus, ChevronRight, FileInput, House, LayoutDashboard, LayoutGrid, LayoutTemplate, Check, Plus, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
-import { museAvailable } from '../features/runtime'
 import { homeTarget } from '../services/engine/targets'
-import { listHomeDashboards, readHomeDashboard, saveHomeDashboard, type HomeOwner } from '../services/backendService'
+import { listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/backendService'
 import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/store/pageStore'
 import { generatePageId } from '@amadeus-shared/compiler/names'
 import { compile } from '@amadeus-shared/compiler/compile'
@@ -28,6 +26,7 @@ import { HomeSpaces } from './HomeSpaces'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { homeIdentityPending, useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
+import { homeScopeKeys, preference, readDefault, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
 import './homeWorkspace.css'
 
 registerMessages({
@@ -81,7 +80,6 @@ registerMessages({
 
 const SuperProgress = lazy(() => import('./SuperProgress'))
 const VaultHome = lazy(() => import('./VaultHome'))
-type Destination = { vault?:boolean; automatic?: boolean; owner: HomeOwner; name: string; slug?:string }
 // A debounced save can fail after the grid has unmounted. Keep each editor's
 // latest failed revision available in the workspace, isolated by account.
 type Recovery = { account?: string | null; name: string; text: string }
@@ -309,35 +307,6 @@ export function MuseDashboard({ fallback }: { fallback: ReactNode }) {
   return <ObjectGrid owner="muse" name={museFile} fallback={fallback}/>
 }
 
-// Missing is the only state eligible for initialization. An explicit classic
-// choice, an unreadable preference and an unavailable provider must never seed.
-const defaultEvent = 'forsion-home-default'
-function subscribeDefault(update: () => void) {
-  window.addEventListener(defaultEvent, update)
-  window.addEventListener('storage', update)
-  return () => {
-    window.removeEventListener(defaultEvent, update)
-    window.removeEventListener('storage', update)
-  }
-}
-function preference(key: string) {
-  try { return localStorage.getItem(key) } catch { return undefined }
-}
-function writeDefault(key: string, value: Destination | null) {
-  localStorage.setItem(key, JSON.stringify(value))
-  window.dispatchEvent(new Event(defaultEvent))
-}
-function readDefault(raw: string | null | undefined): Destination | null {
-  try {
-    const d = JSON.parse(raw || 'null')
-    if (typeof d?.name === 'string' && (d.owner === 'human' || (d.owner === 'muse' && d.name === museFile && museAvailable()))) return d
-  } catch { /* Keep the invalid preference untouched. */ }
-  return null
-}
-
-// Both native panels can unmount independently. Only an explicit selection changes
-// the current home; pinning a default is a separate, persistent preference.
-const useSelection = create<{ scope: string; value: Destination | null }>(() => ({ scope: '', value: null }))
 const BriefFallback = lazy(() => import('./museBrief/MuseBriefView').then(m => ({ default: m.MuseBriefView })))
 export function selectMuseHome() {
   const scope = JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())])
@@ -351,21 +320,9 @@ const same = (a: Destination | null, b: Destination | null) => !!a?.vault === !!
 function useHomeScope(account: string) {
   const vault = usePageStore(s => s.vaultRoot)
   const identity = usePageStore(vaultScopeKey)
-  const scope = JSON.stringify([account, identity])
-  const pref = 'forsion.home.default.' + JSON.stringify([account, vault])
+  const { scope, pref } = homeScopeKeys(account, vault, identity)
   useEffect(() => { if (getView('amadeus-editor')) ensureAmadeusReady() }, [])
   return { scope, pref, identity }
-}
-
-function useDestination(scope: string, pref: string) {
-  const raw = useSyncExternalStore(subscribeDefault, () => preference(pref))
-  const claimed = useHomepageClaimed()
-  const saved = readDefault(raw)
-  const local = useSelection(s => s.scope === scope ? s.value : undefined)
-  const choice = local !== undefined ? local : saved
-  const selected = claimed && choice?.automatic ? null : choice
-  const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
-  return { muse, saved, needsDefault: raw === null && !claimed && local === undefined, current: !muse && !selected?.slug && selected?.owner === 'muse' ? null : selected }
 }
 
 type Starter = 'today' | 'writing'
