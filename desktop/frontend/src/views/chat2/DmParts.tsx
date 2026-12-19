@@ -202,8 +202,10 @@ export function useDmContact(sessionId: string | null, slug: string, running: bo
   const status = p.kind === 'working'
     ? (p.more > 0 ? t('dm.st.workingMore', { title: clip(displaySessionTitle(p.title, t)), n: p.more + 1 }) : t('dm.st.working', { title: clip(displaySessionTitle(p.title, t)) }))
     : t(`dm.st.${p.kind}`)
-  // 「话题 N」数的是列表里的全部(含「更早」那组),只剩 30 天前的话题也够得着
-  return { name, names, url, presence: p.kind, status, topics, waiting: topics.some((x) => x.status === 'wait') }
+  // 「话题 N」的 N 不含「更早」那组(方案 a.html「定下来的细节」);只剩更早的话题时按钮照样在,只写「话题」,点开够得着
+  const recent = topics.filter((x) => !x.older).length
+  const label = recent ? t('dm.topicsN', { n: recent }) : t('dm.topics')
+  return { name, names, url, presence: p.kind, status, topics, recent, label, waiting: topics.some((x) => x.status === 'wait') }
 }
 
 export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen }: {
@@ -230,9 +232,9 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
       </span>
       <span className="grow" />
       {sessionId && c.topics.length > 0 && (
-        <button type="button" className="t2-dm-bar-topics" data-dm-topics={c.topics.length} title={c.waiting ? t('dm.topicsWaiting') : undefined}
+        <button type="button" className="t2-dm-bar-topics" data-dm-topics={c.recent} title={c.waiting ? t('dm.topicsWaiting') : undefined}
           onClick={(e) => open(e.currentTarget)}>
-          {t('dm.topicsN', { n: c.topics.length })}{c.waiting && <i className="t2-dm-wait-dot" aria-hidden="true" />}
+          {c.label}{c.waiting && <i className="t2-dm-wait-dot" aria-hidden="true" />}
         </button>
       )}
       {pop}
@@ -252,7 +254,7 @@ export function useDmNativeChrome(sessionId: string | null, slug: string, runnin
     const col = sessionId ? document.querySelector<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"] .t2-chat-col`) : null
     if (col) open(col)
   }
-  const chip = sessionId && c.topics.length ? { label: t('dm.topicsN', { n: c.topics.length }), dot: c.waiting, run: openTopics } : undefined
+  const chip = sessionId && c.topics.length ? { label: c.label, dot: c.waiting, run: openTopics } : undefined
   return {
     pop,
     title: { sub: c.status, run: onProfile },
@@ -262,21 +264,35 @@ export function useDmNativeChrome(sessionId: string | null, slug: string, runnin
 }
 
 /** 没聊过的 Agent:头像、名字、一句简介,下面是一句固定的招呼(界面显示,不过模型、不进对话记录)。没有卜算子建议、没有示例问题。 */
-export function DmEmpty({ slug }: { slug: string }): React.ReactElement {
+function useDmHero(slug: string) {
   const { t } = useI18n()
   const def = useApp((s) => s.agentDefs.find((a) => a.slug === slug))
   const names = useApp((s) => s.agentDefs).map((a) => agentName(a))
   const url = useApp((s) => s.agentAvatars[slug])
-  const [now] = useState(() => Date.now())
   const name = agentName(def) || slug
   const about = def ? agentDescription({ slug: def.slug, description: def.description || '' }, t).trim() : ''
+  const hero = (
+    <div className="t2-dm-empty-hero" data-dm-hero={slug}>
+      <span className="t2-dm-empty-avatar"><AgentAvatar name={name} url={url} siblings={names} fill /></span>
+      <div className="t2-dm-empty-name">{name}</div>
+      {about && <div className="t2-dm-empty-about">{about}</div>}
+    </div>
+  )
+  return { name, names, url, hero }
+}
+
+/** 聊过以后,头像、名字、简介留在线的最上面(方案 a.html「空状态的招呼」):只在翻到最早那一页时画。 */
+export function DmHero({ slug }: { slug: string }): React.ReactElement {
+  return useDmHero(slug).hero
+}
+
+export function DmEmpty({ slug }: { slug: string }): React.ReactElement {
+  const { t } = useI18n()
+  const { name, names, url, hero } = useDmHero(slug)
+  const [now] = useState(() => Date.now())
   return (
     <div className="t2-dm-empty" data-dm-empty={slug}>
-      <div className="t2-dm-empty-hero">
-        <span className="t2-dm-empty-avatar"><AgentAvatar name={name} url={url} siblings={names} fill /></span>
-        <div className="t2-dm-empty-name">{name}</div>
-        {about && <div className="t2-dm-empty-about">{about}</div>}
-      </div>
+      {hero}
       <DmTimeRow at={now} withDay />
       <div className="t2-asst" data-dm="" data-dm-greeting="">
         <div className="t2-avatar"><AgentAvatar name={name} url={url} siblings={names} fill /></div>

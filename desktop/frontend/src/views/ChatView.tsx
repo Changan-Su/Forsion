@@ -105,7 +105,7 @@ import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } fr
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
 import { isAgentDm, dmTimeRows } from './chat2/dm'
-import { DmContactBar, DmEmpty, DmTimeRow, useDmNativeChrome } from './chat2/DmParts'
+import { DmContactBar, DmEmpty, DmHero, DmTimeRow, useDmNativeChrome } from './chat2/DmParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
 import { speakerOf } from './chat2/profileCardModel'
@@ -1133,6 +1133,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             <div className="t2-stream-inner" data-has-messages={anyShown ? '' : undefined}>
             {transcript.hasEarlier && !canvasOn && <button type="button" className="t2-history-page" onClick={transcript.earlier}>{t('chat.history.earlier')}</button>}
             {hasMessages && <ChildFromLine session={activeSession} />}
+            {dm && hasMessages && !waitingForTail && !transcript.hasEarlier && !canvasOn && <DmHero slug={dmSlug} />}
             {!hasMessages || waitingForTail ? (
               // 空状态本身不在流里(见下面 .t2-chat-col 直属的那份):流只占输入框以上,
               // 在里面居中 = 视觉上偏高。骨架屏留在流里 —— 它替代的是消息,本就该从顶部排。

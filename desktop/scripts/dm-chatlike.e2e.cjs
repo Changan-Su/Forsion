@@ -144,6 +144,8 @@ async function main() {
       }
     })
     r.check('D2 左侧气泡:名字条不画,连续两条只第一条有头像;你那边不画名字', chat.dm && chat.nameHidden && chat.a2Avatar && !chat.a3Avatar && chat.bubbleBg !== 'rgba(0, 0, 0, 0)' && !chat.userName, JSON.stringify(chat))
+    const hero = await win.evaluate(() => { const h = document.querySelector('.t2-stream [data-dm-hero]'); const first = document.querySelector('.t2-stream .t2-userwrap, .t2-stream .t2-asst'); return { hero: !!h, name: h?.textContent || '', above: !!h && !!first && h.getBoundingClientRect().top < first.getBoundingClientRect().top } })
+    r.check('D2b 聊过以后头像、名字、简介留在线的最上面', hero.hero && /小满/.test(hero.name) && /私人助理/.test(hero.name) && hero.above, JSON.stringify(hero))
     r.check('D3 时间行:第一行带「今天」,隔 5 分钟以上才有一行', chat.times.length === 3 && /今天|Today/.test(chat.times[0]) && !/今天|Today/.test(chat.times[1] || ''), JSON.stringify(chat.times))
     r.check('D4a 过程收着,回答下面「用了 4 分钟 · 看过程」', !chat.toolVisible && /用了 4 分钟|Took 4 min/.test(chat.work) && /看过程|Show work/.test(chat.work), chat.work)
     r.check('D5 子会话块画成任务卡(没有卡头)', chat.task && !chat.taskHead, JSON.stringify({ task: chat.task, head: chat.taskHead }))
