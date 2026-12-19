@@ -25,7 +25,8 @@ type Props = {
   /** Host's temporary View: Main View → beside it, side panel → covering it with Back. Absent → the detail expands in place. */
   extendView?: ExtendViewController
   /** 创建页的草稿态:还没有这个 Agent,什么都不写。按 Agent 停用的全局技能先记在 disabledKeys,创建成功后由资料页补写;专属技能等创建后再加。 */
-  draft?: { disabledKeys: string[]; onDisabledKeys: (keys: string[]) => void }
+  /** imports:创建页从其他 AI 导入、等「创建 Agent」时才落盘的技能(12-18 I2),显示成已勾的行带来源标;勾掉 = 这一项不导了 */
+  draft?: { disabledKeys: string[]; onDisabledKeys: (keys: string[]) => void; imports?: Array<{ key: string; name: string; description: string; note: string }>; onDropImport?: (key: string) => void }
 }
 type SkillEditorDraft = { detailKey: string | null; editing: boolean; createOpen: boolean; copyOpen: boolean; copySlug: string; slug: string; name: string; description: string; content: string }
 const skillEditorDrafts = new Map<string, SkillEditorDraft>()
@@ -361,7 +362,12 @@ export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelec
     {canImportLocalFolder && <button type="button" className="agent-profile-link" disabled={!!busyKey} onClick={() => void importFolder()}><FolderInput size={14} />{t('agentProfile.importAgentSkill')}</button>}
     </>}
     <div className="agent-skill-section-head"><div><h3>{t('agentProfile.inheritedSkills')}</h3><p>{t('agentProfile.inheritedSkillsHint')}</p></div></div>
-    {global.length > 0 ? <div className="agent-skill-list">{global.map(row)}</div> : !loading && !error && <p className="agent-profile-muted">{t(query ? 'agentProfile.noResults' : 'agentProfile.noGlobalSkills')}</p>}
+    {!!draft?.imports?.length && <div className="agent-skill-list" data-draft-imports>{draft.imports.filter((x) => !q || `${x.name} ${x.description}`.toLocaleLowerCase().includes(q)).map((x) => <div key={x.key} className="agent-skill-entry">
+      <div className="agent-skill-row enabled" data-import-skill={x.name}>
+        <label><input type="checkbox" checked disabled={mode === 'off'} onChange={() => draft.onDropImport?.(x.key)} aria-label={t('agentProfile.skillForAgent', { name: x.name })} /></label>
+        <span className="agent-skill-summary"><strong>{x.name}</strong><span>{x.description || x.name}</span><small>{x.note}</small></span>
+      </div></div>)}</div>}
+    {global.length > 0 ? <div className="agent-skill-list">{global.map(row)}</div> : !loading && !error && !draft?.imports?.length && <p className="agent-profile-muted">{t(query ? 'agentProfile.noResults' : 'agentProfile.noGlobalSkills')}</p>}
     <button className="agent-profile-link" data-act="manage-skills" onClick={() => useApp.getState().openSettings('skills')}>{t('agentProfile.manageSkills')}<ExternalLink size={13} /></button>
     {!loading && (extraVisible.length > 0 || missingVisible.length > 0) && <>
       <div className="agent-skill-section-head"><div><h3>{t('agentProfile.otherSkills')}</h3><p>{t('agentProfile.otherSkillsHint')}</p></div></div>

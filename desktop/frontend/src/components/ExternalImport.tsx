@@ -8,7 +8,7 @@ import { formatRelative } from '../format/time'
 import type { EngineTarget } from '../services/engine/targets'
 import type { DiscoveredMcp } from '../types'
 import { HUMAN_CHANGED_EVENT } from '../services/humanCollaboration'
-import { applyImport, getImportPlan, ignoreImport, scanImport, startImportPlan, undoImport, type ImportLedger, type ImportPlan, type ImportPlanView, type ImportScan, type ImportTool } from '../services/backendService'
+import { applyImport, getImportPlan, holdImport, ignoreImport, releaseImport, scanImport, startImportPlan, undoImport, type ImportLedger, type ImportPlan, type ImportPlanSkill, type ImportPlanView, type ImportScan, type ImportTool } from '../services/backendService'
 import './externalImport.css'
 
 /** 从其他 AI 导入(11-03,方案 B):「我 › 画像」顶上的提示行 / 完成条 + 一张审阅单;技能库和设置里也打开同一张单。
@@ -97,6 +97,29 @@ registerMessages({
   'aiImport.hint.look': { zh: '看看…', en: 'Take a look…' },
   'aiImport.row.title': { zh: '从其他 AI 搬过来', en: 'Bring it over from another AI' },
   'aiImport.join': { zh: '、', en: ', ' },
+  // 导入到这个 Agent(12-18 创建页方案 I2)
+  'aiImport.agent.title': { zh: '从其他 AI 导入到这个 Agent', en: 'Import into this agent' },
+  'aiImport.agent.start': { zh: '从其他 AI 导入…', en: 'Import from another AI…' },
+  'aiImport.agent.startHint': { zh: 'ChatGPT、Claude、DeepSeek 等', en: 'ChatGPT, Claude, DeepSeek and more' },
+  'aiImport.agent.sum': { zh: '整理出 {total} 项，勾了 {n} 项。勾上的填进这一页的草稿；点「创建 Agent」之前什么都不写。', en: "Sorted into {total} items, {n} ticked. Ticked items go into this page's draft; nothing is saved until you click Create agent." },
+  'aiImport.agent.empty': { zh: '没整理出能填进这一页的内容。', en: 'Nothing for this page was found.' },
+  'aiImport.group.instructions': { zh: '工作指令', en: 'Instructions' },
+  'aiImport.group.instructionsDest': { zh: '→ 这个 Agent 的工作指令', en: "→ This agent's instructions" },
+  'aiImport.group.persona': { zh: '人格', en: 'Persona' },
+  'aiImport.group.personaDest': { zh: '→ 这个 Agent 的人格', en: "→ This agent's persona" },
+  'aiImport.group.agentSkillsDest': { zh: '→ 我的技能，并在这个 Agent 里勾上', en: '→ My skills, ticked for this agent' },
+  'aiImport.agent.memory': { zh: '关于你的记忆也一起导入', en: 'Also import memories about you' },
+  'aiImport.agent.memoryDest': { zh: '{n} 条 → 我 › 画像、项目记忆，所有 Agent 共用', en: '{n} items → Me › Portrait and project memory, shared by all agents' },
+  'aiImport.agent.foot': { zh: '确认前什么都没写。', en: 'Nothing has been saved yet.' },
+  'aiImport.agent.fill': { zh: '填进这一页', en: 'Fill this page' },
+  'aiImport.agent.from': { zh: '来自导入 · {n} 项', en: 'From import · {n} items' },
+  'aiImport.agent.fromHint': { zh: '点开改勾选', en: 'Open to change what is ticked' },
+  'aiImport.agent.done': { zh: '导入了 {n} 项：工作指令 {instructions} · 人格 {persona} · 技能 {skill} · 画像 {person} · 项目记忆 {project}', en: 'Imported {n} items: Instructions {instructions} · Persona {persona} · Skills {skill} · Portrait {person} · Project memory {project}' },
+  'aiImport.agent.gone': { zh: '导入单过期了（引擎重启过，或已经用过）。点「来自导入」重新整理；不想导了就在单上全不勾，再填一次。', en: 'The import list is out of date (the engine restarted, or it was already used). Click From import to sort again, or untick everything and fill again to drop it.' },
+  'aiImport.agent.missed': { zh: '导入的技能和记忆', en: 'imported skills and memories' },
+  'aiImport.agent.missedTick': { zh: '在这个 Agent 里勾上导入的技能', en: 'ticking the imported skills for this agent' },
+  'aiImport.agent.justImported': { zh: '刚导入 · {source}', en: 'Just imported · {source}' },
+  'aiImport.error.busy': { zh: '另一份整理还在进行，等它好了再试。', en: "Another sort is still running. Try again when it's done." },
   'aiImport.prompt': {
     zh: '请把你存着的关于我的记忆，以及从我们过去的对话里了解到的我，全部导出来。尽量保留我的原话，特别是我对你提过的要求和偏好。\n\n按这几类输出，顺序不变：\n## 关于我 —— 名字、所在地、工作、兴趣、长期在做的事\n## 我希望你怎么做 —— 我明确要你以后都这样做的事：语言、语气、格式、“总是…”“不要…”，以及我纠正过你的地方\n## 项目 —— 我在做的项目，每个一条：做什么、到了哪一步、定下来的决定；开头写项目名\n## 偏好 —— 口味、习惯、工作方式\n\n每条一行，格式：[YYYY-MM-DD] - 内容。不知道日期写 [unknown]。\n把整个导出放进一个代码块。最后说一句这是全部，还是还有更多。',
     en: 'Please export everything you have stored in memory about me, plus what you have learned about me from our past conversations. Keep my own words where you can, especially requests and preferences I have given you.\n\nUse these sections, in this order:\n## About me: name, location, work, interests, long-running things I do\n## How I want you to work: things I have explicitly asked you to always do, such as language, tone, format, "always..." and "never...", and places where I corrected you\n## Projects: projects I am working on, one line each with what it is, where it stands and decisions made; start with the project name\n## Preferences: tastes, habits, ways of working\n\nOne item per line, formatted as: [YYYY-MM-DD] - content. If you do not know the date, write [unknown].\nPut the whole export in one code block. At the end, say whether this is everything or there is more.',
@@ -119,7 +142,7 @@ async function cachedScan(engine: EngineTarget, force = false): Promise<ImportSc
 }
 const DONE_EVENT = 'forsion:ai-import-done' // 导入 / 撤销后,画像页顶上那条重新扫
 
-function useToolLabel() {
+export function useToolLabel() {
   const { t } = useI18n()
   return (id: ImportTool): string => (id === 'pasted' ? t('aiImport.tool.pasted') : TOOL_LABEL[id] || id)
 }
@@ -144,7 +167,8 @@ export function ExternalImportEntry({ engine, layout = 'inline' }: { engine: Eng
   if (hidden || !scan) return null
   const sheet = open && <ExternalImportSheet engine={engine} onClose={() => setOpen(false)} />
   const show = () => { setUndone(null); setOpen(true) }
-  const last = scan.last
+  // 导入到某个 Agent 的那笔有它自己的完成条(资料页),Space 级入口不认它
+  const last = scan.last && !scan.last.agent ? scan.last : null
   const recent = last && !last.undoneAt && Date.now() - last.at < 24 * 3600_000
   const undo = async () => {
     if (!last || busy) return
@@ -176,9 +200,15 @@ export function ExternalImportEntry({ engine, layout = 'inline' }: { engine: Eng
 }
 
 type Step = 'loading' | 'sources' | 'working' | 'review' | 'done'
-/** 审阅单:选来源 → 整理(后台模型,只读)→ 勾 / 改 → 导入 → 可整次撤销。技能库和设置也直接打开它。 */
-export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget; onClose: () => void }) {
+/** 「填进这一页」交给创建页的东西(12-18 I2):整份单留着(点「来自导入」能改回),勾了哪些、改了哪些字、记忆那一格勾没勾。 */
+export interface AgentImportFill { plan: ImportPlan; picked: string[]; edits: Record<string, string>; memory: boolean; instructions: string[]; persona: string[]; skills: ImportPlanSkill[]; memoryItems: number }
+/** 审阅单的「到这个 Agent」模式:标题、分组、主按钮换掉;来源和整理两步照旧。不出 MCP;确认 = 持有这份单,不写盘。 */
+export interface AgentImportTarget { kind: 'agent'; initial?: AgentImportFill | null; onFill: (fill: AgentImportFill) => void }
+/** 审阅单:选来源 → 整理(后台模型,只读)→ 勾 / 改 → 导入 → 可整次撤销。技能库和设置也直接打开它;创建页带 target 打开。 */
+export function ExternalImportSheet({ engine, onClose, target }: { engine: EngineTarget; onClose: () => void; target?: AgentImportTarget }) {
   const { t, locale } = useI18n()
+  const toAgent = target?.kind === 'agent'
+  const [memory, setMemory] = useState(target?.initial?.memory ?? true)
   const label = useToolLabel()
   const [step, setStep] = useState<Step>('loading')
   const [scan, setScan] = useState<ImportScan | null>(null)
@@ -212,6 +242,7 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
     else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
   }
   const fail = (e: any) => { if (alive.current) setError(e?.code === 'IMPORT_PLAN_GONE' ? t('aiImport.error.gone') : t('aiImport.error.failed', { e: e?.message || String(e) })) }
+  const mine = (x: { target?: 'agent' } | null | undefined): boolean => (x?.target === 'agent') === toAgent // 两种模式共用引擎里那一格:只接自己模式的
 
   const toReview = (p: ImportPlan) => {
     setPlan(p); setEdits({}); setEditing('')
@@ -220,15 +251,20 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
   }
   // 打开时:整理在跑就接着看进度;刚整理好(半小时内)就直接到单上;否则选来源
   useEffect(() => {
-    // MCP 走 Electron 那边扫(不经模型);只有 MCP 的人也能往下走
-    void window.tangu?.discoveryScan?.().then((r) => { if (alive.current) setMcp(r.mcpServers) }).catch(() => {})
+    // MCP 走 Electron 那边扫(不经模型);只有 MCP 的人也能往下走。导入到 Agent 不出 MCP
+    if (!toAgent) void window.tangu?.discoveryScan?.().then((r) => { if (alive.current) setMcp(r.mcpServers) }).catch(() => {})
+    // 从创建页的「来自导入」点开:直接回到上次填进去时的那张单(单在引擎里持有着,这里不再问引擎)
+    const initial = target?.initial
+    if (initial) { setPlan(initial.plan); setPicked(new Set(initial.picked)); setEdits(initial.edits); setStep('review') }
     void (async () => {
       try {
+        if (initial) { const s = await cachedScan(engine, true); if (alive.current) { setScan(s); setTools(new Set(s.tools.map((x) => x.id))) } return }
         const [s, v] = await Promise.all([cachedScan(engine, true), getImportPlan(engine)])
         if (!alive.current) return
         setScan(s); setTools(new Set(s.tools.map((x) => x.id)))
-        if (v.state === 'running') { setView(v); setStep('working') }
-        else if (v.state === 'done' && v.plan && Date.now() - v.plan.createdAt < 30 * 60_000) toReview(v.plan)
+        if (v.state === 'running' && mine(v)) { setView(v); setStep('working') }
+        else if (v.state === 'running') { setError(t('aiImport.error.busy')); setStep('sources') }
+        else if (v.state === 'done' && v.plan && mine(v.plan) && Date.now() - v.plan.createdAt < 30 * 60_000) toReview(v.plan)
         else setStep('sources')
       } catch (e) { fail(e); if (alive.current) setStep('sources') }
     })()
@@ -239,7 +275,8 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
       void getImportPlan(engine).then((v) => {
         if (!alive.current) return
         setView(v)
-        if (v.state === 'done' && v.plan) toReview(v.plan)
+        if (v.state === 'done' && v.plan && mine(v.plan)) toReview(v.plan)
+        else if (v.state === 'done' && v.plan) { setError(t('aiImport.error.busy')); setStep('sources') }
         else if (v.state === 'error') { setError(v.error === 'IMPORT_NO_MODEL' ? t('aiImport.error.noModel') : t('aiImport.error.failed', { e: v.error || '' })); setStep('sources') }
       }).catch((e) => { fail(e); if (alive.current) setStep('sources') })
     }, 700)
@@ -248,7 +285,11 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
 
   const start = async () => {
     setBusy(true); setError('')
-    try { const v = await startImportPlan(engine, { tools: [...tools], pasted: pasted.trim() || undefined, lang: locale === 'zh' ? 'zh' : 'en' }); if (alive.current) { setView(v); setStep('working') } }
+    try {
+      const v = await startImportPlan(engine, { tools: [...tools], pasted: pasted.trim() || undefined, lang: locale === 'zh' ? 'zh' : 'en', ...(toAgent ? { target: 'agent' as const } : {}) })
+      // 另一个模式的整理还在跑:引擎没接这次的输入,别把那份当成自己的
+      if (alive.current) { if (mine(v)) { setView(v); setStep('working') } else setError(t('aiImport.error.busy')) }
+    }
     catch (e) { fail(e) } finally { if (alive.current) setBusy(false) }
   }
   const copyPrompt = () => { void navigator.clipboard?.writeText(t('aiImport.prompt')).then(() => { if (alive.current) { setCopied(true); window.setTimeout(() => alive.current && setCopied(false), 1500) } }) }
@@ -273,6 +314,26 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
     setBusy(true); setError('')
     try { const l = await undoImport(engine, result.ledger.id); if (alive.current) setUndone(l); window.dispatchEvent(new Event(HUMAN_CHANGED_EVENT)); window.dispatchEvent(new Event('forsion:skills-changed')); window.dispatchEvent(new Event(DONE_EVENT)) }
     catch (e) { fail(e) } finally { if (alive.current) setBusy(false) }
+  }
+  const itemText = (i: ImportPlan['items'][number]): string => (edits[i.id]?.trim() && edits[i.id] !== i.text ? edits[i.id].trim() : i.text)
+  const on = (key: string, locked: boolean): boolean => !locked && picked.has(key)
+  const memoryItems = plan ? plan.items.filter((i) => (i.dest === 'person' || i.dest === 'past' || i.dest === 'project') && on(i.id, i.locked)).length : 0
+  // 「填进这一页」:引擎持有这份单(只在内存里),其余交给创建页的草稿。这一步不写盘
+  const fill = async () => {
+    if (!plan || busy || !target) return
+    setBusy(true); setError('')
+    try {
+      const out: AgentImportFill = { plan, picked: [...picked], edits, memory, memoryItems: memory ? memoryItems : 0,
+        instructions: plan.items.filter((i) => i.dest === 'instructions' && on(i.id, i.locked)).map(itemText),
+        persona: plan.items.filter((i) => i.dest === 'persona' && on(i.id, i.locked)).map(itemText),
+        skills: plan.skills.filter((s) => on(s.key, s.locked)) }
+      // 全不勾 = 放弃这次导入:不用再持有(单过期了也要能清掉),草稿那边会释放旧单
+      if (out.instructions.length || out.persona.length || out.skills.length || out.memoryItems) await holdImport(engine, plan.id)
+      if (!alive.current) { void releaseImport(engine, plan.id).catch(() => {}); return }
+      target.onFill(out)
+      onClose()
+    } catch (e) { fail(e); if (alive.current && (e as any)?.code === 'IMPORT_PLAN_GONE') setStep('sources') }
+    finally { if (alive.current) setBusy(false) }
   }
   const toggle = (key: string) => setPicked((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
   const counts = (x: ImportScan['tools'][number]) => (['about', 'rules', 'project', 'notes', 'skills'] as const).filter((k) => x[k]).map((k) => t(`aiImport.count.${k}`, { n: x[k] })).join(' · ')
@@ -327,7 +388,30 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
     </>
     foot = <><span className="grow">{t('aiImport.working.foot')}</span><button type="button" className="btn ghost sm" onClick={onClose}>{t('aiImport.close')}</button></>
   }
-  if (step === 'review' && plan) {
+  if (step === 'review' && plan && toAgent) {
+    const by = (d: string) => plan.items.filter((i) => i.dest === d)
+    const ratio = (list: Array<{ id: string; locked: boolean }>) => `${list.filter((i) => on(i.id, i.locked)).length} / ${list.length}`
+    const page = [...by('instructions'), ...by('persona'), ...plan.skills.map((s) => ({ id: s.key, locked: s.locked }))]
+    const n = page.filter((i) => on(i.id, i.locked)).length
+    const out = [...by('blocked'), ...by('past')]
+    const notes = plan.notices.map((x, k) => row(`notice-${k}`, { text: x.kind === 'persona' ? x.path : x.kind === 'too-many' ? t('aiImport.notice.tooMany', { tool: label(x.tool), project: x.project || x.path, n: x.count ?? 0 }) : t('aiImport.notice.truncated'), sources: [label(x.tool)], flag: x.kind === 'persona' ? t('aiImport.notice.persona') : null, locked: true }))
+    if (plan.missed) notes.push(row('missed', { text: t('aiImport.notice.missed', { n: plan.missed }), sources: [], locked: true }))
+    const hasMemory = plan.items.some((i) => (i.dest === 'person' || i.dest === 'project') && !i.locked) || by('past').some((i) => on(i.id, i.locked))
+    sum = page.length ? t('aiImport.agent.sum', { total: page.length, n }) : t('aiImport.agent.empty')
+    body = <>
+      {!!by('instructions').length && <>{sec(t('aiImport.group.instructions'), t('aiImport.group.instructionsDest'), ratio(by('instructions')))}{by('instructions').map(itemRow)}</>}
+      {!!by('persona').length && <>{sec(t('aiImport.group.persona'), t('aiImport.group.personaDest'), ratio(by('persona')))}{by('persona').map(itemRow)}</>}
+      {!!plan.skills.length && <>{sec(t('aiImport.group.skills'), t('aiImport.group.agentSkillsDest'), ratio(plan.skills.map((s) => ({ id: s.key, locked: s.locked }))))}
+        {plan.skills.map((s) => row(s.key, { text: s.name, sub: s.description, sources: [label(s.tool)], locked: s.locked,
+          flag: s.flags.includes('too-big') ? t('aiImport.flag.tooBig') : s.flags.includes('renamed') ? t('aiImport.flag.renamed', { target: s.target }) : s.flags.includes('mentions-other') ? t('aiImport.flag.mentionsOther') : s.scripts ? t('aiImport.flag.scripts', { n: s.scripts }) : null }))}</>}
+      {!!(out.length + notes.length) && <>{sec(t('aiImport.group.out'), '', String(out.length + notes.length))}{out.map(itemRow)}{notes}</>}
+    </>
+    foot = <>
+      {hasMemory && <label className="imp-memory" data-ai-import-memory><input type="checkbox" checked={memory} disabled={busy} onChange={(e) => setMemory(e.target.checked)} /><span>{t('aiImport.agent.memory')}</span><small>{t('aiImport.agent.memoryDest', { n: memoryItems })}</small></label>}
+      <div className="imp-foot-row"><span className="grow">{t('aiImport.agent.foot')}</span><button type="button" className="btn ghost sm" disabled={busy} onClick={() => setStep('sources')}>{t('aiImport.back')}</button>
+        <button type="button" className="btn primary sm" disabled={busy || (!n && !(memory && memoryItems) && !target?.initial)} onClick={() => void fill()}>{busy && <Loader2 size={13} className="spin" />}{t('aiImport.agent.fill')}</button></div></>
+  }
+  if (step === 'review' && plan && !toAgent) {
     const by = (d: string) => plan.items.filter((i) => i.dest === d)
     const projects = [...new Set(by('project').map((i) => i.project!))]
     const out = [...by('blocked'), ...by('past')]
@@ -370,14 +454,53 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
   }
   return createPortal(
     <ViewportLayer className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
-      <div className="modal imp-sheet" role="dialog" aria-modal="true" aria-label={t('aiImport.title')} data-ai-import-step={step} ref={boxRef} tabIndex={-1}
+      <div className="modal imp-sheet" role="dialog" aria-modal="true" aria-label={t(toAgent ? 'aiImport.agent.title' : 'aiImport.title')} data-ai-import-step={step} data-ai-import-target={toAgent ? 'agent' : undefined} ref={boxRef} tabIndex={-1}
         onKeyDown={(e) => { if (e.key === 'Escape' && !isImeKeyEvent(e) && !busy && !editing) onClose(); else keepTab(e) }}>
-        <div className="modal-head"><span className="grow">{t('aiImport.title')}</span>
+        <div className="modal-head"><span className="grow">{t(toAgent ? 'aiImport.agent.title' : 'aiImport.title')}</span>
           <button type="button" className="icon-btn" aria-label={t('aiImport.close')} onClick={onClose} disabled={busy}><X size={15} /></button></div>
         {sum && <p className="imp-sum">{sum}</p>}
         {error && <p className="imp-sum imp-error" role="alert">{error}</p>}
         <div className="imp-body">{body}</div>
-        {foot && <div className="imp-foot">{foot}</div>}
+        {foot && <div className={`imp-foot${toAgent && step === 'review' ? ' is-stacked' : ''}`}>{foot}</div>}
       </div>
     </ViewportLayer>, document.body)
+}
+
+// ── 导入到这个 Agent 之后(12-18 I2):新 Agent 页上的完成条 ──
+// 创建页写完导入就跳去新 Agent 的资料页,这一页随即卸载:结果按 slug 记在这里,新页的配置页签顶上读它(24 小时内、本次运行内)
+const agentDone = new Map<string, ImportLedger>()
+export const noteAgentImport = (slug: string, ledger: ImportLedger): void => { agentDone.set(slug, ledger) }
+/** 实际落地的技能(撤销时没留下的),按技能 id(local:<文件夹名>) */
+export const importedSkillIds = (ledger: ImportLedger): string[] => (ledger.writes || []).flatMap((w) => (w.kind === 'skill' && w.name && !ledger.kept?.includes(w.name) ? [`local:${w.name}`] : []))
+
+/** 「导入了 N 项…」+「撤销这次导入」。撤销只撤导入写的技能和记忆;指令 / 人格是 Agent 自己的文字了,不动。onUndone 给页面把撤掉的技能从自选名单里拿掉。 */
+export function AgentImportDone({ engine, slug, onUndone }: { engine: EngineTarget; slug: string; onUndone?: (ledger: ImportLedger) => void }) {
+  const { t, locale } = useI18n()
+  const label = useToolLabel()
+  const [ledger, setLedger] = useState(() => agentDone.get(slug) ?? null)
+  const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  if (!ledger || Date.now() - ledger.at > 24 * 3600_000) return null
+  if (ledger.undoneAt) return <div className="imp-done" role="status" data-ai-import-undone><CircleCheck size={16} /><span className="grow">{t('aiImport.done.undone')}{!!ledger.kept?.length && <small>{t('aiImport.done.kept', { list: ledger.kept.join(t('aiImport.join')) })}</small>}</span></div>
+  const c = { instructions: ledger.counts.instructions ?? 0, persona: ledger.counts.persona ?? 0, skill: ledger.counts.skill, person: ledger.counts.person, project: ledger.counts.project }
+  const written = (ledger.writes?.length ?? 0) > 0
+  const undo = async () => {
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      const l = { ...ledger, ...(await undoImport(engine, ledger.id)) }
+      agentDone.set(slug, l)
+      window.dispatchEvent(new Event(HUMAN_CHANGED_EVENT)); window.dispatchEvent(new Event('forsion:skills-changed')); window.dispatchEvent(new Event(DONE_EVENT))
+      onUndone?.(l)
+      if (alive.current) setLedger(l)
+    } catch (e: any) { if (alive.current) setError(t('aiImport.error.failed', { e: e?.message || String(e) })) }
+    finally { if (alive.current) setBusy(false) }
+  }
+  return <div className="imp-done" data-ai-import-done={slug}><CircleCheck size={16} />
+    <span className="grow">{t('aiImport.agent.done', { n: c.instructions + c.persona + c.skill + c.person + c.project, ...c })}
+      <small>{t('aiImport.done.from', { sources: ledger.sources.map(label).join(t('aiImport.join')), time: formatRelative(ledger.at, { locale }) })}</small>
+      {error && <small role="alert">{error}</small>}</span>
+    {written && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void undo()}>{busy ? <Loader2 size={13} className="spin" /> : <Undo2 size={13} />} {t('aiImport.done.undo')}</button>}
+  </div>
 }
