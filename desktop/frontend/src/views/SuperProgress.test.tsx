@@ -13,8 +13,17 @@ const s = vi.hoisted(() => ({
   focus: 'home',
   openView: vi.fn(),
   space: vi.fn(),
-  cards: [] as Array<{ subject: unknown; anchor: HTMLElement; from: string; owner?: HTMLElement }>,
+  cards: [] as Array<{ subject: unknown; anchor: HTMLElement; from: string }>,
+  observers: [] as Array<{ cb: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void; targets: Element[]; live: boolean }>,
 }))
+// 卡盯锚点可见性(IntersectionObserver):桩成手动触发,测试里模拟「入口被藏起 / 摘掉」
+class FakeIO {
+  rec: (typeof s.observers)[number]
+  constructor(cb: (typeof s.observers)[number]['cb']) { this.rec = { cb, targets: [], live: true }; s.observers.push(this.rec) }
+  observe(el: Element) { this.rec.targets.push(el) }
+  disconnect() { this.rec.live = false }
+}
+vi.stubGlobal('IntersectionObserver', FakeIO)
 vi.mock('@lcl/engine', () => ({ setActiveSpace: s.space, mainOpensBeside: () => false, useWorkspace: { getState: () => ({ openView: s.openView, mainTabs: [] }) } }))
 vi.mock('../workspaceOpenHost', () => ({ hostWorkspaceOpen: vi.fn(async () => ({ ok: true })) }))
 vi.mock('../sessionNav', () => ({ openNewChatTab: vi.fn() }))
@@ -39,12 +48,17 @@ vi.mock('./chat2/ProfileCard', () => ({
 let root: Root, box: HTMLDivElement
 const flush = async () => { for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)) }) }
 const button = () => box.querySelector<HTMLButtonElement>('[data-agent-card="xyra"]')!
-const click = async (init: MouseEventInit = {}) => { await act(async () => { button().dispatchEvent(new MouseEvent('click', { bubbles: true, ...init })) }); await flush() }
+const click = async (init: MouseEventInit = {}) => {
+  // 真人只点得到展开后的按钮:先展开进度
+  box.querySelector('details')!.open = true
+  await act(async () => { button().dispatchEvent(new MouseEvent('click', { bubbles: true, ...init })) }); await flush()
+}
+const hideAnchor = async () => { await act(async () => { for (const o of s.observers.filter((x) => x.live)) o.cb(o.targets.map((target) => ({ target, isIntersecting: false }))) }); await flush() }
 const card = () => box.ownerDocument.querySelector('.pc-card')
 const fullPage = () => s.openView.mock.calls.some((c) => c[0] === 'agent-profile' && c[1]?.agentSlug === 'xyra')
 
 beforeEach(async () => {
-  s.defs = [{ slug: 'xyra', name: 'Xyra' }]; s.focus = 'home'; s.cards = []
+  s.defs = [{ slug: 'xyra', name: 'Xyra' }]; s.focus = 'home'; s.cards = []; s.observers = []
   vi.clearAllMocks()
   box = document.createElement('div')
   document.body.appendChild(box)
@@ -55,19 +69,40 @@ beforeEach(async () => {
 afterEach(() => { act(() => root.unmount()); box.remove() })
 
 describe('Super progress opens the agent card in place', () => {
-  it('opens the card on the button, below it, owned by the home grid, without leaving the page', async () => {
+  it('opens the card anchored on the button (name-bar placement: below, flips above) without leaving the page', async () => {
     await click()
     expect(card()?.getAttribute('data-card-for')).toBe('xyra')
     const open = s.cards.at(-1)!
     expect(open).toMatchObject({ subject: { kind: 'agent', slug: 'xyra' }, from: 'name' })
     expect(open.anchor).toBe(button())
-    expect(open.owner).toBe(box.querySelector('.home-grid'))
     expect(s.space).not.toHaveBeenCalled()
     expect(fullPage()).toBe(false)
   })
 
   it('a second click on the same button closes the card', async () => {
     await click()
+    await click()
+    expect(card()).toBeNull()
+    expect(fullPage()).toBe(false)
+  })
+
+  it('closes when the entry goes away (view hidden, unmounted, scrolled out)', async () => {
+    await click()
+    await hideAnchor()
+    expect(card()).toBeNull()
+    expect(fullPage()).toBe(false)
+  })
+
+  it('⌘-click while the card is open closes it and goes to the full profile', async () => {
+    await click()
+    await click({ metaKey: true })
+    expect(card()).toBeNull()
+    expect(fullPage()).toBe(true)
+  })
+
+  it('a second click still closes the card after the roster lost the agent meanwhile', async () => {
+    await click()
+    s.defs = []
     await click()
     expect(card()).toBeNull()
     expect(fullPage()).toBe(false)

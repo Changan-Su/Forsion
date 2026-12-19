@@ -65,7 +65,7 @@ export default function SuperProgress({ slug }: { slug: string }) {
         </p>
       ))}
       {/* 随用随走:先贴着按钮弹资料卡(卡上「资料」开浮动面板),⌘ 点照旧整页 */}
-      <button className="btn" data-agent-card={slug} onClick={(e) => showAgentCard(slug, e, e.currentTarget.closest<HTMLElement>('.home-grid') || undefined)}>
+      <button className="btn" data-agent-card={slug} onClick={(e) => showAgentCard(slug, e)}>
         {t('homeActivity.profile')}
       </button>
     </details>

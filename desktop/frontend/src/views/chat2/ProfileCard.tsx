@@ -106,8 +106,6 @@ export interface ProfileCardOpen {
   /** 点的那个元素(头像或名字条):卡贴着它开,液滴从它里面流出。 */
   anchor: HTMLElement
   from: 'avatar' | 'name'
-  /** 聊天以外开的卡(AgentCardHost):比锚点活得久的容器。锚点被摘掉时靠它的变动发现、把卡收掉;缺省 = 锚点所在的那条对话。 */
-  owner?: HTMLElement
 }
 
 /** 私聊自己的资料卡多出的两行(私聊聊天化方案 A,12-18):审批(这条私聊实际生效的档,改的是这条私聊自己的)、从头开始。 */
@@ -187,7 +185,7 @@ export function ProfileCard({ open, onClose, onMention, dm }: {
     const a = open.anchor
     // owner 取整条对话(不是那一行):整条消息被重绘 / 移除时 owner 还在,测量才走得到 'lost' 把卡收掉;
     // 拿消息行当 owner 时行一摘 read() 就早早返回 null,卡永远透明地挂着。
-    const owner = a.closest<HTMLElement>('.t2-stream') || a.closest<HTMLElement>('.t2-asst, .t2-userwrap') || open.owner || a
+    const owner = a.closest<HTMLElement>('.t2-stream') || a.closest<HTMLElement>('.t2-asst, .t2-userwrap') || a
     const right = open.subject.kind === 'user'
     return createTextAnchor(owner, () => {
       if (!a.isConnected) return 'lost'
@@ -199,7 +197,7 @@ export function ProfileCard({ open, onClose, onMention, dm }: {
       // 拿它当 clipEl 时头像旁边那条竖线永远在框外 → 卡一出生就 data-anchor-hidden(透明、不吃指针)。
       return { rect: { left: right ? x - 1 : x, right: right ? x : x + 1, top: r.top - 4, bottom: r.bottom }, clipEl: a.parentElement ?? a }
     }, { onLost: () => dismissRef.current() })
-  }, [open.anchor, open.owner, open.from, open.subject.kind, sheet])
+  }, [open.anchor, open.from, open.subject.kind, sheet])
   useEffect(() => () => follow?.dispose(), [follow])
   const gap = useMemo(() => (open.from === 'name' ? 6 : -(open.anchor.getBoundingClientRect().height + 4)), [open.anchor, open.from])
 
