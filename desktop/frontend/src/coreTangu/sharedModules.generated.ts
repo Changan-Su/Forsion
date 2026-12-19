@@ -143,23 +143,24 @@ import '@/views/agentProfile.css'
 import * as m138 from '@/views/agentProfileMessages'
 import * as m139 from '@/views/agentProfileNav'
 import * as m140 from '@/views/automation/lib'
-import * as m141 from '@/views/coding/studioMessages'
-import * as m142 from '@/views/coding/studioModel'
-import * as m143 from '@/views/inbox/InboxBody'
-import * as m144 from '@/views/itemSelect'
-import * as m145 from '@/views/streamingWrite'
-import * as m146 from '@/views/tanguPageNav'
-import * as m147 from '@/views/wsFileNav'
-import * as m148 from '@/windowKind'
-import * as m149 from '@amadeus-shared/excalidraw/format'
-import * as m150 from '../../../shared/appRefs'
-import * as m151 from '@lcl/components/index'
-import * as m152 from '@lcl/engine/index'
-import * as m153 from 'react'
-import * as m154 from 'react-dom'
-import * as m155 from 'react/jsx-runtime'
-import * as m156 from 'zustand'
-import * as m157 from 'zustand/react/shallow'
+import * as m141 from '@/views/chatModes'
+import * as m142 from '@/views/coding/studioMessages'
+import * as m143 from '@/views/coding/studioModel'
+import * as m144 from '@/views/inbox/InboxBody'
+import * as m145 from '@/views/itemSelect'
+import * as m146 from '@/views/streamingWrite'
+import * as m147 from '@/views/tanguPageNav'
+import * as m148 from '@/views/wsFileNav'
+import * as m149 from '@/windowKind'
+import * as m150 from '@amadeus-shared/excalidraw/format'
+import * as m151 from '../../../shared/appRefs'
+import * as m152 from '@lcl/components/index'
+import * as m153 from '@lcl/engine/index'
+import * as m154 from 'react'
+import * as m155 from 'react-dom'
+import * as m156 from 'react/jsx-runtime'
+import * as m157 from 'zustand'
+import * as m158 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -303,21 +304,22 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/views/agentProfileMessages.ts': m138,
   'host:desktop/frontend/src/views/agentProfileNav.ts': m139,
   'host:desktop/frontend/src/views/automation/lib.ts': m140,
-  'host:desktop/frontend/src/views/coding/studioMessages.ts': m141,
-  'host:desktop/frontend/src/views/coding/studioModel.ts': m142,
-  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m143,
-  'host:desktop/frontend/src/views/itemSelect.ts': m144,
-  'host:desktop/frontend/src/views/streamingWrite.ts': m145,
-  'host:desktop/frontend/src/views/tanguPageNav.ts': m146,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m147,
-  'host:desktop/frontend/src/windowKind.ts': m148,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m149,
-  'host:desktop/shared/appRefs.ts': m150,
-  'host:lcl/components/index.ts': m151,
-  'host:lcl/engine/index.ts': m152,
-  'react': m153,
-  'react-dom': m154,
-  'react/jsx-runtime': m155,
-  'zustand': m156,
-  'zustand/react/shallow': m157,
+  'host:desktop/frontend/src/views/chatModes.ts': m141,
+  'host:desktop/frontend/src/views/coding/studioMessages.ts': m142,
+  'host:desktop/frontend/src/views/coding/studioModel.ts': m143,
+  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m144,
+  'host:desktop/frontend/src/views/itemSelect.ts': m145,
+  'host:desktop/frontend/src/views/streamingWrite.ts': m146,
+  'host:desktop/frontend/src/views/tanguPageNav.ts': m147,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m148,
+  'host:desktop/frontend/src/windowKind.ts': m149,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m150,
+  'host:desktop/shared/appRefs.ts': m151,
+  'host:lcl/components/index.ts': m152,
+  'host:lcl/engine/index.ts': m153,
+  'react': m154,
+  'react-dom': m155,
+  'react/jsx-runtime': m156,
+  'zustand': m157,
+  'zustand/react/shallow': m158,
 }

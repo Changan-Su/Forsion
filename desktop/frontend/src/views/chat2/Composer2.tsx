@@ -112,7 +112,7 @@ registerMessages({
   'input.normalWork': { zh: '任务', en: 'Task' },
   'input.teamMode': { zh: '团队', en: 'Team' },
   'input.mode.newChat': { zh: '另开', en: 'New chat' },
-  'input.mode.unavailable': { zh: '插件模式(不可用)', en: 'Plugin mode (unavailable)' },
+  'input.mode.unavailable': { zh: '插件模式（不可用）', en: 'Plugin mode (unavailable)' },
   'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
