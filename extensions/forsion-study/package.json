@@ -1,0 +1,20 @@
+{
+  "name": "@forsion/study",
+  "version": "0.1.0",
+  "description": "Study mode for Forsion: one point at a time from your own material, quizzes, and a study book that schedules reviews.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Changan-Su/Forsion.git",
+    "directory": "extensions/forsion-study"
+  },
+  "files": [
+    "LICENSE",
+    "manifest.json",
+    "main.js",
+    "tangu-plugins"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
