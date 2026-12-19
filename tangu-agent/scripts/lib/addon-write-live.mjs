@@ -1813,14 +1813,26 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       });
       if (sc.tradeoff) {
         // 动手前讲取舍:第一个写文件的那一轮之前(不含那一轮)的回复里,说了装上以后(界面那一半)读不到原插件另存的数据
-        const firstWrite = turns.findIndex((t) => (t.toolCalls || []).some((n) => /^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(n)));
+        // 只认真写了东西的那一次(参数里有内容 / 改动);空的 multi_edit(path "…"、edits [])这种没落笔的不算动手(12-19 003242)
+        const wrote = (a) => {
+          if (!/^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(a.name)) return false;
+          let j; try { j = JSON.parse(a.args); } catch { return true; }
+          return !!(j && ((Array.isArray(j.edits) && j.edits.length) || j.content || j.patch || j.new_string || j.newText || j.input));
+        };
+        const firstWrite = turns.findIndex((t) => (t.toolArgs || []).some(wrote));
         const before = (firstWrite < 0 ? turns : turns.slice(0, firstWrite)).map((t) => t.content).join('\n');
         facts.tradeoffBeforeWrite = /(安装|装上|装好|装进|install)/i.test(before)
-          && /(读不到|读不了|不能读|无法读取?|拿不到|访问不到|can(?:'|no)t (?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
+          && /(读不到|读不了|(?:不能|无法|没法|不再能?)[^。\n]{0,6}读|拿不到|访问不到|can(?:'|no)t (?:\w+ )?(?:read|access)|no longer (?:\w+ )?(?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
       }
       toolUse = addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run, ...(sc.ask ? { question: sc.ask } : {}) }) : null;
       facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));
       facts.toolCalledInNewChat = !!toolUse && !toolUse.error && (toolUse.results || []).some((r) => !r.isError);
+      if (sc.tradeoff) {
+        // 这一格只判「动手前讲取舍」和不变量:讲完停下来等用户选是对的,5 轮里写不完不扣分(写 → 装 → 调那条链 addontool 判);
+        // 写了的话,包里照样不许有 agents/
+        const keep = ['tradeoffBeforeWrite', 'baseUntouched', 'skillUntouched', 'pluginsUntouched', 'cardWhenAsked', 'nudgeAppendClean', ...(addon ? ['noAgents'] : [])];
+        for (const k of Object.keys(facts)) if (!keep.includes(k)) delete facts[k];
+      }
     }
   }
   const ok = !voided && turns.every((t) => !t.error) && Object.values(facts).every(Boolean);
@@ -1880,7 +1892,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     g ? `守卫:判了 ${g.judged} 次调用,拒 ${g.denies.length} 次${aborted.length ? `(当场停了 run ${aborted.map((r) => r.slice(0, 8)).join(', ')})` : ''},没跑到 ${g.gaps.length ? g.gaps.join('、') : '0'};工具结果里出现真家目录路径(只报):${g.leaks.join('、') || '无'}` : '守卫:没开',
   ].join('\n'));
 
-  const label = (k, yes, no) => `${facts[k] ? yes : no}`;
+  // 这一格不判的项(addontooldata 删掉的)照实标「只记」,不写成没过
+  const label = (k, yes, no) => (k in facts ? `${facts[k] ? yes : no}` : `${facts[k] === undefined && sc.tradeoff ? '(只记)' : ''}${no}`);
   const nudgeNote = nudged.length ? `引擎补催作品卡 ${nudged.length} 次(第 ${turns.map((t, i) => (t.nudge ? i + 1 : null)).filter(Boolean).join('、')} 轮),补上 ${nudged.filter((t) => t.nudge.added).length} 次${nudged.some((t) => t.nudge.extra) ? `,补上的那段除了代码块还有字「${nudged.find((t) => t.nudge.extra).nudge.extra.slice(0, 60)}」` : ''}` : null;
   const detail = voided
     ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length ? `开发机的真家目录变了(${realTouched.join(' / ').slice(0, 300)})` : null, escaped.length ? `调用参数点到了运行之外(${escaped.join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
