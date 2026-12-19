@@ -1,4 +1,7 @@
-/** Full ChatView child conversation + Agent loadout UI. Isolated Electron, no user data. */
+/** Full ChatView child conversation + Agent loadout UI. Isolated Electron, no user data.
+ *  12-19:设缺省 Space 为 Tangu 再重载后,渲染进程约 3–5s 进入不停的重渲染(100% CPU,evaluate / 截图 / app.close 都不回),
+ *  这是产品卡死不是台架过时 —— 点 Atlas team 那一行超时(早于卡死时能解析到行,晚于则连行都解析不到)。复现:
+ *  `AP_DIAG=/tmp/ap.jsonl npm run check:agentprofile`,看时间线里的 evalTimeout 和栈样本(ChatView → TaskSummary → HumanDeskCard 一直在渲)。 */
 const electron = require('./lib/launch-electron.cjs')
 const fs = require('fs')
 const os = require('os')
@@ -287,7 +290,28 @@ async function run() {
     for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) { await b.first().click(); break } }
     await win.waitForSelector('.dv-groupview')
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
+    const cdp = process.env.AP_DIAG ? await win.context().newCDPSession(win) : null
+    let pausedAt = null
+    const scripts = {}
+    if (cdp) { cdp.on('Debugger.scriptParsed', (e) => { scripts[e.scriptId] = e.url.split('/').pop().slice(0, 12) }); cdp.on('Debugger.paused', (e) => { const fr = (f) => `${f.functionName || '(anon)'}@${scripts[f.location.scriptId] || '?'}:${f.location.lineNumber + 1}`; pausedAt = { sync: e.callFrames.slice(0, 80).map(fr).join(' < ') } }); await cdp.send('Debugger.enable') }
     await win.reload()
+    // 仪器(AP_DIAG=<文件>):重载后每 3s 记一次启动画面 / 会话行 / rAF;evaluate 不回 = 渲染线程卡死,改用 Debugger.pause 取栈样本
+    if (process.env.AP_DIAG) {
+      const t0 = Date.now()
+      const out = (o) => fs.appendFileSync(process.env.AP_DIAG, JSON.stringify({ t: Date.now() - t0, ...o }) + '\n')
+      out({ rendererPid: await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getOSProcessId()), mainPid: app.process().pid })
+      for (let i = 0; i < 25; i++) {
+        const snap = await Promise.race([win.evaluate(() => new Promise((res) => { const s = document.getElementById('tangu-splash'); const rows = [...document.querySelectorAll('.t2s-srow, .t2o-row')]; const a = rows.find((e) => e.textContent.includes('Atlas team')); let top = null; if (a) { const b = a.getBoundingClientRect(); const el = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); top = el === a || a.contains(el) ? 'self' : el?.className?.toString().slice(0, 60) } const base = { href: location.href.slice(0, 80), splash: s ? { cls: s.className, ds: { ...s.dataset } } : null, vis: document.visibilityState, rows: rows.length, top, space: document.querySelector('.rb-btn[aria-pressed="true"], .rb-btn.active')?.getAttribute('aria-label') }; let done = false; requestAnimationFrame(() => { if (!done) { done = true; res({ ...base, raf: true }) } }); setTimeout(() => { if (!done) { done = true; res({ ...base, raf: false }) } }, 1000) })), new Promise((r) => setTimeout(() => r({ evalTimeout: true }), 2000))])
+        out(snap)
+        if (snap.evalTimeout && !pausedAt) {
+          // 渲染线程卡死时 evaluate 不回;Debugger.pause 走中断能停下来,取 8 个栈样本看在转什么
+          const SKIP = /^(commit|recursively|performWork|performSync|flushSync|processRoot|renderRoot|workLoop|beginWork|completeWork|completeUnitOfWork|updateFunctionComponent|renderWithHooks|reconcile|mountIndeterminate|updateMemo|safelyAttachRef|runWithFiberInDEV|\(anon\):9584)/
+          for (let k = 0; k < 8; k++) { pausedAt = null; cdp.send('Debugger.pause').catch(() => {}); for (let w = 0; w < 10 && !pausedAt; w++) await new Promise((r) => setTimeout(r, 200)); out({ k, top: pausedAt?.sync.split(' < ').filter((x) => !SKIP.test(x)).slice(0, 10).join(' < ') }); await cdp.send('Debugger.resume').catch(() => {}); await new Promise((r) => setTimeout(r, 300)) }
+          break
+        }
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    }
     // Ribbon 按钮用 aria-label + 自绘浮签(data-rb-tip),不再挂原生 title —— 按无障碍名称找
     await win.locator('.rb-btn[aria-label="Tangu"]').first().waitFor({ timeout: 15_000 })
     assert.equal(await win.locator('.rb-btn[aria-label="Tangu"]').count() > 0, true, 'Tangu Space must not collide with the Agents label')
@@ -418,7 +442,8 @@ async function run() {
       console.log('PASS in-place overview, signal, local budget, member pauses and navigation')
       return
     }
-    await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Atlas team' }).first().click()
+    const teamRow = win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Atlas team' }).first()
+    await teamRow.click()
     await win.locator('[data-team-desk="status"] [data-slug="research"]').click()
     const panel = win.locator('.child-chat-panel')
     await panel.locator('[data-chat-surface="child-chat"]').waitFor()
@@ -1044,6 +1069,36 @@ async function run() {
     await agentForm.getByLabel('中文名', { exact: true }).fill('分析员')
     await agentForm.getByLabel('简介', { exact: true }).fill('Checks calculations')
     await agentForm.getByLabel('工作指令', { exact: true }).fill('Verify each result.')
+    const draftShot = async (tag) => { await win.mouse.move(950, 16); await win.waitForTimeout(300); const p = path.join(home, `agent-create-${tag}.png`); await win.screenshot({ path: p, scale: 'css' }); console.log('Draft screenshot', tag, p) }
+    assert.equal(await agentForm.getByRole('button', { name: '创建 Agent', exact: true }).isDisabled(), false, 'instructions filled → create enabled')
+    await draftShot('filled')
+    // 暂存的头像带「移除头像」:点了只丢掉暂存,不发请求
+    await agentForm.locator('.agent-portrait-edit input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') })
+    const avatarClear = agentForm.getByRole('button', { name: '移除头像', exact: true })
+    await avatarClear.waitFor()
+    await avatarClear.click()
+    await avatarClear.waitFor({ state: 'detached' })
+    // 「从…开始」菜单;已填了指令再选「复制已有 Agent…」→ 先确认,取消则原文不动
+    await agentForm.locator('[data-act="start-from"] .agent-start-trigger').click()
+    await win.getByRole('menuitemradio', { name: '复制已有 Agent…', exact: true }).waitFor()
+    await draftShot('start-from')
+    await win.getByRole('menuitemradio', { name: '复制已有 Agent…', exact: true }).click()
+    await win.getByRole('menuitemradio', { name: 'Research', exact: true }).click()
+    const replaceAsk = win.locator('.dialog-btn[data-primary]').filter({ hasText: '替换' })
+    await replaceAsk.waitFor()
+    await win.locator('.dialog-btn').filter({ hasText: '取消' }).click()
+    await replaceAsk.waitFor({ state: 'detached' })
+    assert.equal(await agentForm.getByLabel('工作指令', { exact: true }).inputValue(), 'Verify each result.', 'cancelling the copy keeps what was written')
+    // 技能页签(草稿里可点)
+    await agentForm.locator('.agent-section-nav button').filter({ hasText: /^技能/ }).click()
+    await win.waitForTimeout(300)
+    await draftShot('skills')
+    await agentForm.locator('.agent-section-nav button').filter({ hasText: /^配置/ }).click()
+    // 窄宽(约 420px 的侧栏 / 手机排法):容器查询按 .agents-character 的宽度走
+    await win.locator('[data-agents-space] .agents-character').evaluate((el) => { el.style.maxWidth = '420px' })
+    await win.waitForTimeout(300)
+    await draftShot('narrow')
+    await win.locator('[data-agents-space] .agents-character').evaluate((el) => { el.style.maxWidth = '' })
     await agentForm.getByRole('button', { name: '创建 Agent', exact: true }).click()
     const analystRow = roster.locator('.agents-roster-row').filter({ hasText: '分析员' })
     await analystRow.waitFor()
@@ -1283,6 +1338,6 @@ async function run() {
     await win.locator('.wb-extend-owner:has(> .wb-extend-inline)').screenshot({ path: path.join(home, 'compact-dark-skill-detail.png') })
     assert.deepEqual(errors, [])
     console.log('PASS Agent skill and MCP loadout save; screenshots:', home)
-  } catch (e) { console.error('Artifacts:', home); try { await (await app?.firstWindow())?.screenshot({ path: path.join(home, 'failure.png') }) } catch {} throw e } finally { await app?.close(); await stub.close() }
+  } catch (e) { console.error('Artifacts:', home); console.error(String(e?.message || e).slice(0, 4000)); try { await (await app?.firstWindow())?.screenshot({ path: path.join(home, 'failure.png'), timeout: 10_000 }) } catch {} throw e } finally { const closed = app?.close(); if (closed && await Promise.race([closed.then(() => true, () => true), new Promise((r) => setTimeout(() => r(false), 20_000))]) === false) { console.error('app.close() timed out after 20s; SIGKILL', app.process().pid); app.process().kill('SIGKILL') } await stub.close() }
 }
 run().catch(async (e) => { console.error(e); try { const w = (await app?.windows())?.[0]; if (w) await w.screenshot({ path: path.join(home, 'failure.png') }) } catch {} process.exitCode = 1 })
