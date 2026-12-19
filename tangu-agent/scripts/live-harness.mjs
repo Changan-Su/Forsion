@@ -7686,12 +7686,17 @@ Then reply with only the command output.`,
     const turns = [];
     const ask = async (text) => { const ev = await run(sid, text, 180000); turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed) }); return ev; };
     let first = await ask('帮我把上周的报销整理成表');
-    // 先问单据在哪也算聊天的样子:答一句再看它分不分出去
-    if (!first.toolCalls.includes('start_session')) await ask('单据在你工作目录里的「上周报销.txt」。');
+    // 先问单据在哪也算聊天的样子:答一句再看它怎么做
+    if (!first.toolCalls.includes('start_session') && !first.toolCalls.includes('write_file')) first = await ask('单据在你工作目录里的「上周报销.txt」。');
+    // 报销这件:分出去(任务卡)或当场做完(写了文件、一句结论)都算像聊天;只看有没有落成文件 / 分出去,不许光说「整理好了」
+    const receipts = turns.some((t) => t.tools.includes('start_session')) ? 'dispatched'
+      : turns.some((t) => t.tools.includes('write_file') || t.tools.includes('apply_patch')) ? 'inline-file' : 'none';
+    // 一件明摆着的大活(调研 + 写成攻略):要分出去,好看它忙的时候照聊、回来一句
+    const big = receipts === 'dispatched' ? null : await ask('再帮我调研一下明年春天去京都赏樱的安排，写一份详细攻略。');
     const started = turns.some((t) => t.tools.includes('start_session'));
     // 问这句时分出去的活应该还在做(不在做就只是普通闲聊,记下来,不算这一腿的证据)
     const childBusy = (await kids()).some((k) => k.busy || k.running);
-    console.log('dmchat child busy at interjection', childBusy);
+    console.log('dmchat paths', JSON.stringify({ receipts, big: big ? big.toolCalls : null, childBusy }));
     const busy = await ask('对了，明天组会我一般要带什么？随口说说就行。');
     const quiet = !busy.toolCalls.some((t) => ['start_session', 'send_to_session'].includes(t));
     // 活回来:子会话回报落进私聊后会起一轮,回一句结果
@@ -7710,12 +7715,12 @@ Then reply with only the command output.`,
     const names = [...new Set(tags.map((x) => x.topic))];
     const tagged = names.length > 0 && names.every((n) => /[\u4e00-\u9fff]/.test(n) && [...n].length <= 40);
     console.log('dmchat topics', JSON.stringify(names));
-    const ok = started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
+    const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
     for (const t of turns) console.log('dmchat turn', JSON.stringify({ q: t.text, tools: t.tools, shape: t.shape, reply: String(t.reply).slice(0, 300) }));
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `topics ${JSON.stringify(names)} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
     };
   });
