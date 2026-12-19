@@ -88,56 +88,20 @@ describe('verifyBundleSignature 文件数上限', () => {
   })
 })
 
-describe('签名清单分两类:启动必验 / 延后验(deferAssets)', () => {
-  it('延后验 = 资产协议能送出的路径(同一个判定);不规范的 assets 路径留在启动必验', () => {
+describe('延后验的分类(isDeferredFile)', () => {
+  it('= 资产协议能送出的路径(同一个判定);不规范的 assets 路径不算', () => {
     for (const rel of ['assets/engine.js', 'assets/fonts/a.woff2', 'Assets/x.js', 'assets/.hidden', 'assets', 'dist/assets/x.js', 'assets/../main.js', 'main.js', 'manifest.json']) {
       expect(isDeferredFile(rel), rel).toBe(normalizeAssetPath(rel) === rel)
     }
     expect(isDeferredFile('assets/engine.js')).toBe(true)
     expect(isDeferredFile('Assets/x.js')).toBe(false)
-    expect(isDeferredFile('dist/assets/x.js')).toBe(false)
   })
 
-  it('deferAssets:assets/ 下的分块改了一个字节仍验过(启动不读);缺省全量核照旧拒', async () => {
+  it('带主进程半身的包照旧全量:assets/ 下的分块改了一个字节,verifyBundleSignature 就拒', async () => {
     await write('assets/engine.js', 'export const engine = 1')
     await signDir(dir, key.privateKey)
     await write('assets/engine.js', 'export const engine = 2')
-    expect((await verifyBundleSignature(dir, key.publicKeyPem, ['dist/desktop.mjs', 'manifest.json'], { deferAssets: true })).ok).toBe(true)
-    const full = await verifyBundleSignature(dir, key.publicKeyPem, ['dist/desktop.mjs', 'manifest.json'])
-    expect(full).toMatchObject({ ok: false, reason: 'assets/engine.js does not match its signed hash' })
-  })
-
-  it('deferAssets:延后验的文件仍要在签过名的清单里(签名覆盖全部);缺了不在启动时报', async () => {
-    await write('assets/engine.js', 'x')
-    await signDir(dir, key.privateKey)
-    await fs.rm(path.join(dir, 'assets/engine.js'))
-    const v = await verifyBundleSignature(dir, key.publicKeyPem, ['manifest.json'], { deferAssets: true })
-    expect(v.ok).toBe(true)
-    if (v.ok) expect(v.files).toContain('assets/engine.js')
-  })
-
-  it('deferAssets:启动必验的文件(入口、主进程半身、不规范的 Assets/)照样逐个核', async () => {
-    await write('Assets/x.js', 'a')
-    await signDir(dir, key.privateKey)
-    await write('Assets/x.js', 'b')
-    expect(await verifyBundleSignature(dir, key.publicKeyPem, [], { deferAssets: true })).toMatchObject({ ok: false, reason: 'Assets/x.js does not match its signed hash' })
-    await signDir(dir, key.privateKey)
-    await write('dist/desktop.mjs', 'export const registerCloud = () => { /* tampered */ }')
-    expect(await verifyBundleSignature(dir, key.publicKeyPem, ['dist/desktop.mjs'], { deferAssets: true })).toMatchObject({ ok: false, reason: 'dist/desktop.mjs does not match its signed hash' })
-  })
-
-  it('主进程入口不许在 assets/ 下:点名的必验文件落在延后验 → 整包拒(哪怕字节没动)', async () => {
-    await write('assets/desktop.mjs', 'export const registerCloud = () => {}')
-    await signDir(dir, key.privateKey)
-    const v = await verifyBundleSignature(dir, key.publicKeyPem, ['assets/desktop.mjs', 'manifest.json'], { deferAssets: true })
-    expect(v.ok).toBe(false)
-    if (!v.ok) expect(v.reason).toContain('assets/desktop.mjs is under assets/')
-  })
-
-  it('旧写法第四个参数给数字 = maxFiles', async () => {
-    await signDir(dir, key.privateKey)
-    expect((await verifyBundleSignature(dir, key.publicKeyPem, [], 2)).ok).toBe(false)
-    expect((await verifyBundleSignature(dir, key.publicKeyPem, [], { maxFiles: 2 })).ok).toBe(false)
+    expect(await verifyBundleSignature(dir, key.publicKeyPem, ['dist/desktop.mjs', 'manifest.json'])).toMatchObject({ ok: false, reason: 'assets/engine.js does not match its signed hash' })
   })
 })
 

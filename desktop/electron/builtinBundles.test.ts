@@ -7,7 +7,6 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { cmpVersion } from '@amadeus-shared/ipc'
 import { BUILTIN_BUNDLES } from './builtinPlugins'
-import { isDeferredFile } from './bundleSignature'
 
 const desktop = resolve(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(desktop, rel), 'utf8')
@@ -25,8 +24,6 @@ describe('builtinBundles.json 单一来源', () => {
       for (const p of b.platforms) expect(['darwin', 'win32', 'linux']).toContain(p)
       if (b.desktop) {
         expect(b.desktop.entry).toMatch(/^[a-z0-9][\w./-]*\.m?js$/i)
-        // 主进程入口不许落在「延后验」那一类(assets/ 之下启动时不核哈希,见 bundleSignature.ts)
-        expect(isDeferredFile(b.desktop.entry), `${b.id} 的主进程入口在 assets/ 下`).toBe(false)
         expect(b.desktop.signingKey).toMatch(/^-----BEGIN PUBLIC KEY-----\n[\w+/=\n]+-----END PUBLIC KEY-----\n$/)
       }
     }

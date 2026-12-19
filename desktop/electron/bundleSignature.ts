@@ -14,13 +14,6 @@
  * 调用方点名的文件(主进程入口)必须在 files 里。目录里多出来的文件不算错 —— 入口是 esbuild 单文件、
  * 不会 require 相邻文件,而宿主以后可能往插件目录写自己的东西。
  * 生成侧(Forsion-Extend 仓 scripts/sign.mjs)与这里是同一份口径,改格式两边同改。
- *
- * 清单分两类(2026-12-19,格式不变,按路径分):签名仍覆盖包内每个文件。
- *   - 延后验 = 资产协议能送出的路径(normalizeAssetPath(rel) === rel,即规范形的 assets/…,和 pluginAssetProtocol.ts
- *     的 servable 同一个判定):播种 / 装载 / 更新时只核它在签过名的清单里,不读字节;由资产协议每次送出前按 sha256 核。
- *   - 启动必验 = 其余所有文件(manifest、入口、主进程半身、Tangu 插件、spaces…):照旧逐个哈希。
- *   主进程会 import 的东西绝不能落进延后验:deferAssets 时调用方点名的必验文件(require)只要有一个落在延后验就整包拒。
- *   不规范的 assets 路径(Assets/x、assets//x、assets/.x)协议不送,所以留在启动必验 —— 不会有「启动不验、协议也不送」的文件。
  */
 import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -44,31 +37,25 @@ export type SignatureVerdict = { ok: true; files: string[]; digests: Record<stri
 
 const SAFE_REL = /^(?!\/)(?!.*(^|\/)\.\.(\/|$))[^\0]+$/
 
-/** 延后验:资产协议能送出的路径(规范形的 assets/…)。播种 / 装载 / 更新时不读它的字节,送出时才核。 */
+/**
+ * 延后验(2026-12-19):资产协议能送出的路径(规范形的 assets/…,与 pluginAssetProtocol.ts 的 servable 同一判定)。
+ * 只用在「没有主进程半身、经资产协议取资产」的包上:下发资产根时只核 manifest 与入口,assets/ 下的文件到送出时才对摘要。
+ * 带主进程半身的包(播种 / 更新 / cloudHost)不用这条,照旧由 verifyBundleSignature 逐个哈希全部文件。
+ */
 export const isDeferredFile = (rel: string): boolean => normalizeAssetPath(rel) === rel
-
-export interface VerifyOptions {
-  /** SIGNATURE 最多可列的文件数;缺省 5000。Unit 远程安装的 Server 插件带整份 node_modules,由调用方给一个有界的大值。 */
-  maxFiles?: number
-  /** 只核启动必验的文件(播种 / 装载 / 更新用);延后验的只要在签过名的清单里。缺省 false = 每个文件都哈希。 */
-  deferAssets?: boolean
-}
 
 /**
  * 核对 dir 下的 SIGNATURE。require = 必须被签到的文件(相对路径)。任何一条不满足都返回 ok:false + 原因。
- * 第四个参数给数字 = maxFiles(旧写法);给对象见 VerifyOptions。
+ * maxFiles = SIGNATURE 最多可列的文件数;桌面端的捆绑包是 esbuild 单文件,一律用缺省 5000。
+ * Unit 远程安装的 Server 插件带 bundled 依赖(整份 node_modules),由调用方给一个有界的大值。
  */
-export async function verifyBundleSignature(dir: string, publicKeyPem: string, require: readonly string[] = [], opts: number | VerifyOptions = {}): Promise<SignatureVerdict> {
-  const { maxFiles = MAX_FILES, deferAssets = false } = typeof opts === 'number' ? { maxFiles: opts } : opts
+export async function verifyBundleSignature(dir: string, publicKeyPem: string, require: readonly string[] = [], maxFiles = MAX_FILES): Promise<SignatureVerdict> {
   const listed = await readSignedFileList(dir, publicKeyPem, maxFiles)
   if (!listed.ok) return listed
   for (const rel of require) {
     if (!(rel in listed.digests)) return { ok: false, reason: `${rel} is not covered by ${SIGNATURE_FILE}` }
-    // 点名的必验文件(主进程入口、manifest)落在延后验那一类 = 主进程会 import 一份启动时没核过的字节:整包拒
-    if (deferAssets && isDeferredFile(rel)) return { ok: false, reason: `${rel} is under assets/ (deferred files are not verified at startup)` }
   }
   for (const [rel, digest] of Object.entries(listed.digests)) {
-    if (deferAssets && isDeferredFile(rel)) continue
     const file = path.join(dir, ...rel.split('/'))
     let stat: import('node:fs').Stats
     try {

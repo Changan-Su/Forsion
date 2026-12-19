@@ -246,7 +246,7 @@ export async function loadBuiltinDesktopEntries(o: LoadDesktopEntriesOpts): Prom
           log(`[cloud-host] ${m.id}@${m.version} 需要${gate === 'minApp' ? `宿主 ≥ ${String(m.minAppVersion)}` : '另一版插件 API'},跳过这份`)
           continue
         }
-        const verdict = await verifyBundleSignature(candidate, source.desktop.signingKey, signedEssentials(source.desktop.entry), { deferAssets: true })
+        const verdict = await verifyBundleSignature(candidate, source.desktop.signingKey, signedEssentials(source.desktop.entry))
         if (!verdict.ok) {
           log(`[cloud-host] ${m.id}@${m.version} 验签失败(${candidate}):${verdict.reason}`)
           continue

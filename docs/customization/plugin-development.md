@@ -635,7 +635,7 @@ async function loadCore() {
 
 - `ctx.assets.url(相对路径)` 传包里的完整相对路径，带 `assets/` 前缀。它按宿主最近一次核验过的清单返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、不是本机桌面 App（手机和设备页暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里或不在 `assets/` 下、插件已停用。拿到地址后加载仍可能失败（比如包在磁盘上被改过、刚更新过），调用方要接住。
 - 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出、且在 `assets/` 下的文件，每次都核对 sha256；`manifest.json`、`SIGNATURE`、入口 `main.js` 都不给。
-- `assets/` 下的文件不在启动时校验，只在取用时校验：随包播种、更新和每次启动都只核 `assets/` 以外的文件（`manifest.json`、入口等），`assets/` 下的要到 `ctx.assets.url()` 给出的地址被取用时才读、才对 sha256。所以入口和别的启动时就要用的文件别放进 `assets/`；入口写在 `assets/` 下的包拿不到资产地址。
+- 延后的是 `assets/` 下文件的签名摘要核对：只用 `ctx.assets` 取资产、没有主进程半身的包，下发资产地址时只核 `manifest.json` 和入口（用这次交给页面的那份字节），`assets/` 下的文件要到地址被取用时才对 sha256。安装、复制、版本留档仍可能读这些字节；带主进程半身的包照旧在播种、更新、装载时逐个核对全部文件。入口别放进 `assets/`：入口写在 `assets/` 下的包拿不到资产地址。
 - 官方插件要用上这个，插件 id 和它的签名公钥要钉进 App（`desktop/electron/pinnedPluginKeys.json`，或者随包插件清单里的签名公钥）。钉公钥只决定资产地址给不给，不会让插件随 App 安装，也不改文件的默认打开方式。
 - 地址里带当前安装的版本。插件更新后旧地址取不到，重新调用 `url()`。
 - Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。Worker 里的相对 `import` / `fetch` 不会按包地址解析，要用 `ctx.assets.url()` 拿绝对地址传进去。

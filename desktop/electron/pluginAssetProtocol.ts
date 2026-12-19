@@ -9,7 +9,12 @@
  *      只给 SIGNATURE 列出、且在 assets/ 之下的文件。每次送出前对「这次读到的字节」算 sha256 对清单,不符 404 并记日志;
  *      SIGNATURE 的验签结果按它的字节 sha256 缓存(不按 mtime / size)。没有官方签名的插件一律 404。
  *      没有任何「环境变量让宿主多信一把公钥」的口:端到端台架改的是它自己那份应用副本里的钉公钥表。
+ *      启动必验 / 延后验(2026-12-19,只用于没有主进程半身、经本协议取资产的包):下发资产根时只核 manifest 与入口 ——
+ *      用 listPlugins 这一轮实际读到、交给渲染层的那两份字节对签名清单的摘要,不另读;入口必须签在清单里、不许在 assets/ 下,
+ *      对不上就不给资产根(记一行原因)。assets/ 下的文件启动时不读,送出时才核。带主进程半身的包另走 verifyBundleSignature 全量。
  *   2. 资源作用域 —— 只从宿主登记过的该插件安装目录取(正式 listPlugins 下发资产根时登记,见 amadeus/ipc.ts);
+ *      URL 里的 id 是运行 id(商店装的是 market-<UUID>),登记时与「签过名的 manifest 里的包 id」、安装目录绑在一起:
+ *      路由用运行 id,查钉公钥 / 核 manifest 用包 id;
  *      只给 assets/ 之下(manifest、SIGNATURE、main.js、主进程半身都取不到);相对路径不许越界,realpath 必须等于规范路径
  *      (任何一段是符号链接都拒),打开前 lstat 必须是普通文件,带 O_NOFOLLOW;各类文件有字节上限。
  *   3. 同版本 —— URL 里的版本必须等于签过名的 manifest.json 里的版本(字符串),否则 404:升级后旧地址取不到新包。
@@ -119,41 +124,50 @@ function checkManifest(bytes: Buffer, list: SignedList, id: string): { version: 
 const servable = (list: SignedList, mainRel: string | null) =>
   Object.keys(list.files).filter((rel) => isDeferredFile(rel) && rel !== mainRel)
 
-/**
- * 启动必验:签名清单里不在延后验那一类的文件(manifest、入口、README…)逐个对哈希;延后验的(assets/…)不读,送出时才核。
- * 入口本身落在延后验那一类 → 不过(入口不许在 assets/ 下)。任何一个缺失 / 不是普通文件 / 哈希不符 → false。
- */
-export async function verifyStartupFiles(dir: string, list: SignedList, mainRel: string): Promise<boolean> {
-  if (isDeferredFile(mainRel) || !list.files[mainRel]) return false
-  for (const [rel, digest] of Object.entries(list.files)) {
-    if (isDeferredFile(rel)) continue
-    const body = await readRegularFile(path.join(dir, ...rel.split('/')), MAX_ASSET_BYTES)
-    if (!body || sha256(body) !== digest) return false
-  }
-  return true
+/** manifest 原字节里自称的包 id(还没核签名;只用来查该信哪把公钥,随后 checkManifest 用同一份字节核摘要和 id)。 */
+function claimedId(bytes: Buffer): string | null {
+  try {
+    const m = JSON.parse(bytes.toString('utf8')) as { id?: unknown }
+    return typeof m?.id === 'string' && ID.test(m.id) ? m.id : null
+  } catch { return null }
 }
 
+export interface PluginAssetInfo { base: string; files: string[]; signedId: string }
+
 /**
- * 渲染端要的资产根。manifestBytes = 调用方这一轮读到的 manifest.json 原字节:用同一份字节核签名清单里的摘要、id 和版本,
- * 对不上不下发。base 带签过名的版本,files = 能取的相对路径。
+ * 渲染端要的资产根。runtimeId = 宿主给这个插件的运行 id(URL 里用它;商店装的是 market-<UUID>);
+ * manifestBytes / entryBytes = listPlugins 这一轮读到、要交给渲染层的 manifest.json 与入口原字节(入口没读到给 null)。
+ * 用这两份字节核签名清单里的摘要:包 id(查钉公钥用)取自签过名的 manifest;入口必须签在清单里、不在 assets/ 下、字节一致;
+ * 有可给的资产才下发。base 带签过名的版本,files = 能取的相对路径。不给时,钉了公钥的包记一行原因(没钉的第三方不记)。
  */
-export async function pluginAssetInfo(id: string, dir: string, manifestBytes: Buffer,
-  keysFor: (id: string) => string[] = (id) => trustedKeysFor(id)): Promise<{ base: string; files: string[] } | null> {
-  if (!ID.test(id)) return null
-  const list = await signedListFor(dir, keysFor(id))
-  if (!list) return null
-  const m = checkManifest(manifestBytes, list, id)
-  if (!m) return null
+export async function pluginAssetInfo(runtimeId: string, dir: string, manifestBytes: Buffer, entryBytes: Uint8Array | null,
+  keysFor: (id: string) => string[] = (id) => trustedKeysFor(id),
+  log: (m: string) => void = (m) => console.warn(m)): Promise<PluginAssetInfo | null> {
+  if (!ID.test(runtimeId)) return null
+  const signedId = claimedId(manifestBytes)
+  if (!signedId) return null
+  const keys = keysFor(signedId)
+  if (!keys.length) return null
+  const refuse = (why: string): null => { log(`[plugin-asset] ${runtimeId} (${signedId}): no asset root, ${why}`); return null }
+  const list = await signedListFor(dir, keys)
+  if (!list) return refuse('SIGNATURE missing or not signed by the pinned key')
+  const m = checkManifest(manifestBytes, list, signedId)
+  if (!m) return refuse('manifest.json does not match its signed hash / id / version')
+  // 先查入口合法(签在清单里、不在 assets/ 下),再看有没有可给的资产
+  if (!m.mainRel || !list.files[m.mainRel]) return refuse('entry is not covered by SIGNATURE')
+  if (isDeferredFile(m.mainRel)) return refuse(`entry ${m.mainRel} is under assets/`)
   const files = servable(list, m.mainRel)
-  // 有资产可给才核启动必验(没有 assets/ 的包,比如带主进程半身的 Extend,不在每次列插件时多哈希几 MB 的入口)
-  if (files.length && !(m.mainRel && (await verifyStartupFiles(dir, list, m.mainRel)))) return null
-  return { base: `${PLUGIN_ASSET_SCHEME}://${id}/${encodeURIComponent(m.version)}/`, files }
+  if (!files.length) return null
+  if (!entryBytes || sha256(entryBytes) !== list.files[m.mainRel]) return refuse(`entry ${m.mainRel} does not match its signed hash`)
+  return { base: `${PLUGIN_ASSET_SCHEME}://${runtimeId}/${encodeURIComponent(m.version)}/`, files, signedId }
 }
 
 /** 宿主登记的插件安装目录(正式 listPlugins 下发资产根时整表替换)。没登记的 id 一律 404:协议不自己去扫插件目录;
  *  卸载 / 换目录 / 被门禁拦下后下一轮清单里没有它,旧根随之作废。 */
-let roots = new Map<string, string>()
-export function setPluginAssetRoots(next: ReadonlyMap<string, string>): void { roots = new Map(next) }
+export interface AssetRoot { dir: string; signedId: string }
+let roots = new Map<string, AssetRoot>()
+/** 运行 id → { 安装目录, 签过名的包 id }。 */
+export function setPluginAssetRoots(next: ReadonlyMap<string, AssetRoot>): void { roots = new Map(next) }
 
 /**
  * 装载时 manifest main 的越界校验(以前只在本地 zip 安装时校)。口径同手机 mainRelOf:缺省 main.js;规范化后的相对路径
@@ -176,7 +190,7 @@ const notFound = (): AssetResponse => ({ status: 404 })
 
 /** 协议的核心(无 electron 依赖,单测直接调)。 */
 export async function servePluginAsset(rawUrl: string, method = 'GET',
-  dirFor: (id: string) => string | undefined = (id) => roots.get(id),
+  dirFor: (id: string) => AssetRoot | string | undefined = (id) => roots.get(id),
   keysFor: (id: string) => string[] = (id) => trustedKeysFor(id)): Promise<AssetResponse> {
   if (method !== 'GET') return { status: 405 }
   let url: URL
@@ -191,15 +205,18 @@ export async function servePluginAsset(rawUrl: string, method = 'GET',
     rel = normalizeAssetPath(rawParts.map((p) => decodeURIComponent(p)).join('/'))
   } catch { return notFound() }
   if (!ID.test(id) || !isAssetVersion(version) || !rel) return notFound()
-  const dir = dirFor(id)
-  if (!dir) return notFound()
+  const root = dirFor(id)
+  if (!root) return notFound()
+  // 运行 id 路由;包 id(签过名的 manifest 里的)查公钥、核 manifest。测试直接给目录字符串时两者相同。
+  const { dir, signedId } = typeof root === 'string' ? { dir: root, signedId: id } : root
+  if (!ID.test(signedId)) return notFound()
   try {
-    const list = await signedListFor(dir, keysFor(id))
+    const list = await signedListFor(dir, keysFor(signedId))
     const expected = list?.files[rel]
     if (!list || !expected) return notFound()
     // 「同版本」比的是签过名的 manifest:先核 manifest.json 的哈希再读版本,否则改一下没签名的 manifest 就能骗过
     const manifestBytes = await readRegularFile(path.join(dir, 'manifest.json'), MAX_META_BYTES)
-    const m = manifestBytes && checkManifest(manifestBytes, list, id)
+    const m = manifestBytes && checkManifest(manifestBytes, list, signedId)
     if (!m || m.version !== version || rel === m.mainRel) return notFound()
     const realRoot = await fs.realpath(dir)
     const file = path.join(realRoot, ...rel.split('/'))

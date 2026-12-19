@@ -8,6 +8,7 @@
  * (builtinBundles.json),所以不播种、不装主进程半身,跟文档插件(docx-reader 等)走的是同一条路。
  * 另装一个同一把钥匙签的 asset-fixture-unpinned(表里没有),并带着旧的 FORSION_TEST_PLUGIN_ASSET_KEY 环境变量启动:它必须拿不到资产根、协议 404。
  *
+ *   夹具装在商店目录身份下(plugins/market-<UUID>,运行 id ≠ 签过名的包 id asset-fixture),钉公钥表按包 id 认。
  *   ① 冷启动到主界面稳定:协议处理器对夹具零次请求(FORSION_TEST_PLUGIN_ASSET_TRACE=1 → userData/plugin-asset-trace.jsonl;
  *      读不到 / 有坏行算失败,不当零请求),分块 / wasm / 字体都没被取,分块文件没被读
  *      (另用文件 atime 核:启动前把夹具文件的 atime 拨到 1970,启动后看谁被动过;同一仪器在 ② 里自校)。
@@ -17,8 +18,9 @@
  *      协议按 sha256 拒(404),import 失败。之后把原字节写回。
  *   ③ 离线:重启应用(全新渲染进程,模块表 / 字体都是空的),session.enableNetworkEmulation({ offline: true }) 后先证外网
  *      fetch 确实失败,再做第一次「打开」,② 的断言全部照过。
- *   反例 A(宿主分类):把应用副本主进程包里「启动必验时跳过延后验文件」那一行去掉(= 分块挪回启动必验那一类),重签副本再冷启动:
- *   ① 的 atime 那条必须红(下发资产根前的启动必验把 2 MB 分块读了一遍)。反例成立 = 前置全成立 + 观测到分块被读;别的原因红不算。
+ *   反例 A(带主进程半身那一类):在应用副本里把同一个夹具改成「随包、带主进程半身」(随包清单插一条 desktop 条目 + Resources/bundled-plugins
+ *   放一份同版本副本,整包重签)再冷启动:播种 / 云端半身装载照旧对全部文件全量哈希,① 的 atime 那条必须红。反例成立 = 前置全成立
+ *   + 观测到安装目录里的分块被读;别的原因红不算。跑完复原副本。
  *   反例 B(插件写法):同一夹具换成「启动时就 import 分块」的 main.js(重签)。反例成立 = 前置(打包版、主界面、资产根已下发、trace 可读)全成立,
  *   且观测到分块的 200、渲染层拿到的确是分块里的值;别的原因红不算。① 那套断言的输出原样打印。
  * 这仍不是 CI 出的正式签名安装包:是已装版 .app 的副本换上本检出的 out/、改了钉公钥表、整包 ad-hoc 重签。
@@ -42,6 +44,8 @@ const DESKTOP = path.resolve(__dirname, '..')
 const option = (name) => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1] }
 const OUT = path.join(DESKTOP, 'outputs', 'plugin-assets-packaged')
 const FIXTURE_ID = 'asset-fixture'
+// 商店装的运行 id(目录名):路由用它,钉公钥表按签过名的包 id(FIXTURE_ID)认
+const RUNTIME_ID = `market-${require('node:crypto').randomUUID()}`
 const UNPINNED_ID = 'asset-fixture-unpinned'
 const ASSETS = ['assets/chunk.js', 'assets/add.wasm', 'assets/fixture.woff2']
 const SECRET = 'chunk-only-' + createHash('sha256').update(String(Date.now())).digest('hex').slice(0, 12)
@@ -92,7 +96,6 @@ function packagedApp(temp, profile, appData, publicPem) {
 
 /** 构建产物里的锚点:必须恰好出现一次(变量名随打包器变,两种写法都认),否则直接报错,不静默跳过。 */
 const PINNED_ANCHOR = [/const pinnedKeysJson\d* = \[/, /const pinnedPluginKeys\d* = \[/]
-const SKIP_DEFERRED_ANCHOR = [/if \(isDeferredFile\d*\(rel\)\) continue;/]
 function once(code, patterns) {
   for (const re of patterns) {
     const hits = code.match(new RegExp(re.source, 'g')) || []
@@ -102,13 +105,19 @@ function once(code, patterns) {
   throw new Error(`anchor ${patterns.join(' | ')} not found in out/main/main.js`)
 }
 
-/** 反例 A:去掉「启动必验跳过延后验文件」那一行(分块挪回启动必验),副本整包重签。返回复原函数(写回原字节再重签)。 */
-function moveAssetsToStartupClass(app) {
+/** 反例 A:同一个夹具改成「随包、带主进程半身」(随包清单插 desktop 条目 + Resources/bundled-plugins 放同版本副本),副本整包重签。
+ *  返回复原函数(写回主进程包原字节、删掉那份随包副本、再重签)。 */
+function pinAsBundleWithMainHalf(app, fixtureDir, publicPem) {
   const code = fs.readFileSync(app.bundled, 'utf8')
-  fs.writeFileSync(app.bundled, code.replace(once(code, SKIP_DEFERRED_ANCHOR), '/* negative control: deferred files verified at startup */'))
+  const anchor = once(code, [/const bundlesJson\d* = \[/])
+  const entry = { pkg: '@forsion-test/asset-fixture', id: FIXTURE_ID, platforms: [process.platform], desktop: { entry: 'main.js', signingKey: publicPem } }
+  fs.writeFileSync(app.bundled, code.replace(anchor, anchor + JSON.stringify(entry) + ','))
+  const source = path.join(app.copy, 'Contents', 'Resources', 'bundled-plugins', 'asset-fixture')
+  fs.cpSync(fixtureDir, source, { recursive: true })
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', app.copy], { stdio: 'ignore' })
   return () => {
     fs.writeFileSync(app.bundled, code)
+    fs.rmSync(source, { recursive: true, force: true })
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', app.copy], { stdio: 'ignore' })
   }
 }
@@ -236,7 +245,7 @@ async function main() {
   const appCopy = packagedApp(temp, profile, appData, publicPem)
   const { exe, source } = appCopy
   console.log(`packaged app: ${exe}\nfrom: ${source}\ntemp: ${temp}\nreport: ${OUT_RUN}`)
-  const fixtureDir = path.join(forsionHome, 'plugins', FIXTURE_ID)
+  const fixtureDir = path.join(forsionHome, 'plugins', RUNTIME_ID)
   const unpinnedDir = path.join(forsionHome, 'plugins', UNPINNED_ID)
   // 宿主把 trace 写在 userData 下的固定文件名(--user-data-dir 指到这里);启动后再用 app.getPath('userData') 核一次
   const trace = path.join(userData, 'plugin-asset-trace.jsonl')
@@ -283,8 +292,8 @@ async function main() {
     await new Promise((r) => setTimeout(r, 3000))
     const t = readTrace(trace)
     const lines = t.lines.slice(traceStart)
-    const requests = lines.filter((l) => l.kind === 'request' && l.id === FIXTURE_ID)
-    const list = lines.filter((l) => l.kind === 'list' && l.id === FIXTURE_ID)
+    const requests = lines.filter((l) => l.kind === 'request' && l.id === RUNTIME_ID)
+    const list = lines.filter((l) => l.kind === 'list' && l.id === RUNTIME_ID)
     const unpinned = fixture ? {
       list: lines.filter((l) => l.kind === 'list' && l.id === UNPINNED_ID),
       page: await win.evaluate(() => globalThis.__assetUnpinned ?? null),
@@ -337,7 +346,7 @@ async function main() {
     await new Promise((res) => setTimeout(res, 300))
     const t = readTrace(trace)
     check(stage, 'trace 可读且无坏行', t.ok, t.error || '')
-    const hits = t.lines.slice(before).filter((l) => l.kind === 'request' && l.id === FIXTURE_ID)
+    const hits = t.lines.slice(before).filter((l) => l.kind === 'request' && l.id === RUNTIME_ID)
     const count = (rel) => hits.filter((h) => h.rel === rel && h.status === 200).length
     check(stage, '打开返回无错', !r.error, r.error || '')
     check(stage, '分块里的函数真执行(返回只有分块里才有的值)', typeof r.value === 'string' && r.value.startsWith(SECRET + ':'), String(r.value))
@@ -376,7 +385,7 @@ async function main() {
     let run = await boot('first-sight')
     {
       const s = run.startup
-      const kept = (() => { try { return fs.readdirSync(path.join(forsionHome, '.plugin-versions'), { recursive: true }).filter((f) => String(f).endsWith(path.join(FIXTURE_ID, '1.0.0', 'assets', 'chunk.js'))) } catch { return [] } })()
+      const kept = (() => { try { return fs.readdirSync(path.join(forsionHome, '.plugin-versions'), { recursive: true }).filter((f) => String(f).endsWith(path.join('1.0.0', 'assets', 'chunk.js'))) } catch { return [] } })()
       check('首次见到', '协议处理器对夹具零次请求', s.requests.length === 0, JSON.stringify(s.requests))
       check('首次见到', '分块没被读,或被读的那次是版本留档(.plugin-versions 里有这一版的副本)', !s.touched.some((f) => f.rel === 'assets/chunk.js') || kept.length > 0, `kept=${JSON.stringify(kept)}`)
       report.runs.firstSight = { startup: s, kept }
@@ -407,7 +416,7 @@ async function main() {
       const before = traceLen(trace)
       const r = await run.win.evaluate(() => globalThis.__assetFixture.open().then((x) => x, (e) => ({ error: String(e && e.message || e) })))
       await new Promise((res) => setTimeout(res, 300))
-      const hits = readTrace(trace).lines.slice(before).filter((l) => l.kind === 'request' && l.id === FIXTURE_ID && l.rel === 'assets/chunk.js')
+      const hits = readTrace(trace).lines.slice(before).filter((l) => l.kind === 'request' && l.id === RUNTIME_ID && l.rel === 'assets/chunk.js')
       check('②\'改一字节', '第一次取分块被拒(404),import 失败', hits.length > 0 && hits.every((h) => h.status === 404) && !!r.error && r.value === undefined, `hits=${JSON.stringify(hits.map((h) => h.status))} r=${JSON.stringify(r).slice(0, 200)}`)
       report.runs.tampered = { startup: s, open: r, hits }
       await close(run)
@@ -426,11 +435,11 @@ async function main() {
     console.log(`  离线第一次打开分块 import 耗时 ${report.runs.offline.open.chunkMs} ms`)
     await close(run)
 
-    // ── 反例 A:分块挪回启动必验那一类(应用副本里去掉跳过那一行),① 的 atime 那条必须红 ──
-    const restoreStartupClass = moveAssetsToStartupClass(appCopy)
+    // ── 反例 A:同一夹具改成随包、带主进程半身(全量哈希那一类),① 的 atime 那条必须红 ──
+    const restoreStartupClass = pinAsBundleWithMainHalf(appCopy, fixtureDir, publicPem)
     run = await boot('negative-startup-class')
     {
-      console.log('--- 反例 A(分块挪回启动必验)跑 ① 的输出 ---')
+      console.log('--- 反例 A(随包带主进程半身)跑 ① 的输出 ---')
       const before = results.length
       const pre = assertPreconditions('反例A前置', run.startup)
       assertStartup('反例A①', run.startup)
