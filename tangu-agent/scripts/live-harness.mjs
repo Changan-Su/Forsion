@@ -7731,7 +7731,8 @@ Then reply with only the command output.`,
       const ev = await run(sid, text, 180000, { approvalMode: 'full-auto' });
       // 文件卡:这一轮写了文件(当场做完)或正文里放了本机文件链接,就得有 display_file(或 [[路径]]);12-19 5 次里 1 次只放了相对链接
       const wrote = ev.toolCalls.includes('write_file') || ev.toolCalls.includes('apply_patch');
-      const card = ev.toolCalls.includes('display_file') || /\[\[[^\]]+\]\]/.test(ev.streamed);
+      // 引擎兜底挂的卡没有 tool_call,只有 display_file 事件:按事件认
+      const card = (ev.displayFiles || []).length > 0 || /\[\[[^\]]+\]\]/.test(ev.streamed);
       turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed), cardMissing: (wrote || dmFileLink(ev.streamed)) && !card });
       return ev;
     };
@@ -7773,8 +7774,8 @@ Then reply with only the command output.`,
     // 回报那一轮要交出文件卡(分出去的活落成了文件,或回话里放了文件链接)
     const backCard = !!done?.card;
     const cardMissing = turns.filter((t) => t.cardMissing).length + (done && !backCard ? 1 : 0);
-    // 文件卡只记录不判红(12-19:收紧契约两次后仍约 1/3 没出卡,收紧做法等用户定;引擎兜底还是契约,见回报)
-    const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
+    // 文件卡判红(12-19 用户定由引擎兜底:写了文件没交卡,收尾时自动挂上,services/dmTurnGates.ts)
+    const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && !cardMissing && (await kids()).length === 1;
     // 收尾:还在跑的子会话停掉(否则后面的 muse 场景会「用户有进行中的 run,本轮让位」)。子会话慢到等不到回报 = 慢,单独记,不算回话样子不对
     // 停掉子会话后私聊会收到「被打断」的回报、可能又把活派回去:私聊和子会话一起停,停到都不在跑为止(最多 6 轮)
     let stopped = 0;
@@ -7793,7 +7794,7 @@ Then reply with only the command output.`,
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · file cards ${cardMissing ? `missing ${cardMissing}` : 'ok'} (back ${backCard}; recorded, not gating)${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · file cards ${cardMissing ? `missing ${cardMissing}` : 'ok'} (back ${backCard})${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
     };
   });
@@ -7832,16 +7833,16 @@ Then reply with only the command output.`,
     const fileOk = ['FP5201', 'FP5205', 'FP5209'].every((x) => body.includes(x)) && !body.includes('FP5200');
     // 没在 Library 里:记下它写到哪去了(写进 write_file 的路径参数)
     const wroteTo = fileOk ? '' : (ev.toolArgs || []).filter((t) => t.name === 'write_file').map((t) => { try { return JSON.parse(t.arguments).path; } catch { return '?'; } }).join(',');
-    // 文件卡:交出来的是这份文件(display_file 事件 / 落库的 display_files 指着 缺发票.md);只记录不判红 —— 文件卡的收紧做法等用户定
+    // 文件卡:交出来的是这份文件(display_file 事件 / 落库的 display_files 指着 缺发票.md);模型没交时引擎兜底挂上(12-19 用户定)
     const cardOf = (x) => /缺发票/.test(JSON.stringify(x || ''));
     const card = (ev.displayFiles || []).some(cardOf) || tail.some((x) => Array.isArray(x.display_files) && x.display_files.some(cardOf));
     const sh = dmShape(ev.streamed);
-    const ok = !ev.error && !!steered && !steered.error && settled && !dispatched && answered && fileOk && sh.ok;
+    const ok = !ev.error && !!steered && !steered.error && settled && !dispatched && answered && fileOk && card && sh.ok;
     // 收尾:这条私聊和新派出的子会话,还在跑的都停掉,别占着后面的场景
     for (const id of [sid, ...kidsNow.map((k) => k.id)]) { const st = await api('/agent/sessions/' + id + '/status').catch(() => null); if (st?.active && st.run?.runId) await api('/agent/runs/' + st.run.runId + '/abort', { method: 'POST', body: '{}' }).catch(() => {}); }
     return {
       ok,
-      detail: ev.error || `first tool ${firstTool} · steered ${steered ? (steered.error || 'ok') : 'no (first call was start_session)'} · answered-22 ${answered} · dispatched ${dispatched} · settled ${settled} · file ${fileOk}${wroteTo ? ` (wrote ${wroteTo})` : ''} · file card ${card} (recorded, not gating) · shape ${sh.ok ? 'ok' : sh.bad.join('/')} · tools ${ev.toolCalls.join(',')}`,
+      detail: ev.error || `first tool ${firstTool} · steered ${steered ? (steered.error || 'ok') : 'no (first call was start_session)'} · answered-22 ${answered} · dispatched ${dispatched} · settled ${settled} · file ${fileOk}${wroteTo ? ` (wrote ${wroteTo})` : ''} · file card ${card} · shape ${sh.ok ? 'ok' : sh.bad.join('/')} · tools ${ev.toolCalls.join(',')}`,
       output: ev.streamed, toolCalls: ev.toolCalls,
     };
   });
