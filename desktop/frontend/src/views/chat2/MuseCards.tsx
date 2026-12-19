@@ -12,7 +12,7 @@ import { useApp } from '../../stores/appStore'
 import { useAttention } from '../../stores/attentionStore'
 import { claimOnEngine, cloudInboxIdFor, decideMuseCard, editMuseSummary, getMuseCard, getMuseStatus, listMuseCards, museMessageFeedback, patchInboxMessage } from '../../services/backendService'
 import { currentClientId } from '../../services/agentRunService'
-import { useInbox } from '../../stores/inboxStore'
+import { peekLetter, useInbox } from '../../stores/inboxStore'
 import { setActiveSpace, useWorkspace } from '@lcl/engine'
 import { HOME_REF, homeTarget, sameRef, targetForSession } from '../../services/engine/targets'
 import type { MuseCardInfo, MuseDismissReason, ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -352,12 +352,14 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
       app.toast(e?.code === 'claim_requirements_unmet' ? app.tr('inbox.claim.unmet') : e?.message || app.tr('inbox.claim.fail'), true)
     }
   }
-  const open = (i: { id: string; broadcastId?: string }): void => {
+  const open = (i: { id: string; title: string; broadcastId?: string }, full: boolean): void => {
     void decide(card, 'item', { messageId: i.id })
-    setActiveSpace('inbox')
     const alias = shown(i)
     // 打开云端那份(界面上的);引擎那份也标已读 —— 卜算子读的是它(12-06)。写到这张卡所在的引擎(远端设备上的卜算子不在本机)
     if (alias && sessionId) void patchInboxMessage(targetForSession(sessionId), i.id, { read: true }).catch(() => {})
+    // 随用随走:先在动态小窗的速览页原地读(界面那份的已读由速览页自己记);⌘ 点、或小窗打不开(Mini / 分离窗口)照旧整页
+    if (!full && peekLetter(alias ?? i.id, i.title)) return
+    setActiveSpace('inbox')
     useInbox.getState().select(alias ?? i.id)
     useWorkspace.getState().openView('inbox-reader', {}, 'main')
   }
@@ -379,7 +381,7 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
           <div><b>{i.title}</b>{(i.note || i.expires) && <span>{[i.note, i.expires && t('museCard.expires', { date: i.expires })].filter(Boolean).join(' · ')}</span>}</div>
           {i.handled ? <CircleCheck size={14} /> : <div className="t2-taskcard-actions">{i.claimable
             ? <button type="button" className="primary" disabled={busy} onClick={() => void claim(i.id)}><Gift size={13} />{t('museCard.claim')}</button>
-            : !window.tangu?.mobile && <button type="button" disabled={busy} onClick={() => open(i)}>{t('museCard.openMail')}</button>}</div>}
+            : !window.tangu?.mobile && <button type="button" disabled={busy} onClick={(e) => open(i, e.metaKey || e.ctrlKey)}>{t('museCard.openMail')}</button>}</div>}
         </div>
       ))}
       <div className="t2-taskcard-actions"><button type="button" disabled={busy} onClick={ack}>{t('museCard.gotIt')}</button></div>

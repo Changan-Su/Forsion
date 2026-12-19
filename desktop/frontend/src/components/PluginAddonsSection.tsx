@@ -33,7 +33,8 @@ import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
   reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
-import { addonEngineNote, useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
+import { useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
+import { addonEngineRowView, addonEngineShown, cleanDisplayName, type AddonEngineGroup, type AddonEngineNames, type AddonEngineRowView } from '../amadeus/plugins/addons/engineView'
 import { useApp } from '../stores/appStore'
 import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/adapter'
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
@@ -389,6 +390,62 @@ const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }
   <span className={`plugin-addon-badge${tone ? ` plugin-addon-badge--${tone}` : ''}`} data-addon-state={state}>{children}</span>
 )
 
+/** 拓展带自己的工具和技能(第 5 期第 4 步):那一行要画的。只读引擎这一轮的记录;拓展此刻没在跑(7a)、没有记录、算不出来的都不画。 */
+function engineViewOf(a: AmadeusPlugin, plugins: readonly AmadeusPlugin[], locale: 'zh' | 'en'): AddonEngineRowView | undefined {
+  const byId = useAddonEngine.getState().byId
+  const record = Object.hasOwn(byId, a.id) ? byId[a.id] : undefined
+  if (!record) return undefined
+  let state: AddonStatus['state'] | null
+  try { state = addonStatus(a).state } catch { state = null }
+  const names: AddonEngineNames = {
+    plugin: (id) => { const p = plugins.find((x) => x.id === id || x.packageId === id); return p ? cleanDisplayName(pluginDisplayName(p, locale)) || undefined : undefined },
+    addon: (folder) => { const p = plugins.find((x) => !!x.extends?.length && x.dir === folder); return p ? cleanDisplayName(pluginDisplayName(p, locale)) || undefined : undefined },
+  }
+  return addonEngineRowView(record, state, names)
+}
+
+/** 名字小标签那几组 + 下面的小字(方案图 B)。展开状态不记。 */
+const AddonEngineDetails: React.FC<{ id: string; view: AddonEngineRowView }> = ({ id, view }) => (
+  <>
+    {view.groups.length > 0 && (
+      <span className="plugin-addon-engine" data-addon-engine={id}>
+        {view.groups.map((g) => <AddonEngineGroupRow key={g.kind} group={g} />)}
+      </span>
+    )}
+    {view.notes.map((n) => (
+      <span key={n.key} className={`plugin-addon-note${n.warn ? ' plugin-addon-note--warn' : ''}`} data-addon-engine-note={id} data-addon-engine-note-key={n.key} title={n.title}>
+        {n.name !== undefined ? withName(n.text, n.name) : n.text}
+      </span>
+    ))}
+  </>
+)
+
+/** 文案里 `\u0000` 的位置换成等宽的名字(名字原样,只进文本节点)。 */
+function withName(text: string, name: string): ReactNode {
+  const parts = text.split('\u0000')
+  return parts.map((p, i) => (
+    <React.Fragment key={i}>{p}{i < parts.length - 1 && <code className="plugin-addon-engine-inline">{name}</code>}</React.Fragment>
+  ))
+}
+
+const AddonEngineGroupRow: React.FC<{ group: AddonEngineGroup }> = ({ group }) => {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const { shown, rest } = addonEngineShown(group.names, open)
+  return (
+    <span className="plugin-addon-engine-group" data-addon-engine-group={group.kind}>
+      <span className="plugin-addon-engine-label">{group.label}</span>
+      {shown.map((n, i) => <code key={`${i}:${n}`} className="plugin-addon-engine-name">{n}</code>)}
+      {group.skipped.map((n, i) => <code key={`skip:${i}:${n}`} className="plugin-addon-engine-name plugin-addon-engine-name--warn" data-addon-engine-skipped={n}>{n}</code>)}
+      {rest > 0 && (
+        <button type="button" className="plugin-addon-engine-more" data-addon-engine-more={group.kind} onClick={() => setOpen(true)}>
+          {t('settings.amadeusPlugins.addons.engine.more', { n: rest })}
+        </button>
+      )}
+    </span>
+  )
+}
+
 registerMessages({
   // 「仍然启用」和样例没过 / 数据确认的那颗并排时,「原版已有」这一颗的字(C5 复核 P2-8)
   'settings.amadeusPlugins.addons.keepMergedBeside': { zh: '仍然启用（原版已有）', en: 'Turn on anyway (built in)' },
@@ -601,7 +658,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
             {addons.map((a) => {
               const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale)
-              const engineNote = addonEngineNote(a.id)
+              const engine = engineViewOf(a, plugins, locale)
               const name = pluginDisplayName(a, locale)
               const withText = withOther(t, a, base, locale)
               const mark = drag?.over === a.id ? (drag.after ? ' plugin-addon-row--drop-after' : ' plugin-addon-row--drop-before') : ''
@@ -623,14 +680,14 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                       {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
-                  description={stuck || view.line || view.note || view.absorbed || withText || engineNote ? (
+                  description={stuck || view.line || view.note || view.absorbed || withText || engine ? (
                     <>
                       {stuck && <span className="plugin-addon-note" data-addon-rebase-stuck={a.id}>{t('addonRebase.stuck')}</span>}
                       {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
                       {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
                       {view.absorbed && <span className="plugin-addon-note" data-addon-absorbed-note={a.id}>{view.absorbed}</span>}
                       {withText && <span className="plugin-addon-note" data-addon-with={a.id}>{withText}</span>}
-                      {engineNote && <span className="plugin-addon-note" data-addon-engine-note={a.id} title={engineNote.title}>{engineNote.text}</span>}
+                      {engine && <AddonEngineDetails id={a.id} view={engine} />}
                     </>
                   ) : undefined}
                   control={(
@@ -638,6 +695,10 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                       {view.action}
                       {stuck ? <button type="button" className="btn ghost sm" data-addon-rebase-release={a.id}
                         onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : rebaseAction(t, a)}
+                      {engine?.restart && window.tangu?.relaunchApp && (
+                        <button type="button" className="btn sm" data-addon-engine-restart={a.id} onClick={() => void window.tangu!.relaunchApp!()}>{t('settings.amadeusPlugins.restartNow')}</button>
+                      )}
+                      {engine?.badges.map((b) => <Badge key={b} tone="warn" state="engine">{b}</Badge>)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
                       {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} grantAccount={grantAccount} />}
                       {renderSwitch(a)}

@@ -4,6 +4,7 @@ import { getView, subscribeViews } from './viewRegistry'
 import { engineTr } from './i18nSeam'
 import { SidebarDrag, previewTree, settleDuration, settleEase } from './sidebarDrag'
 import { reducedMotion } from './spring'
+import { RESIZABLE_MIN } from './sideWidth'
 import { minimum, nodeKey, nodeLocation, requestedMinimum, solveLayout, type LayoutBox, type LayoutNode, type LayoutRatios, type LayoutRect } from './layoutGeometry'
 
 export interface ViewLayoutHints { minWidth?: number; minHeight?: number; preferredWidth?: number; preferredHeight?: number }
@@ -19,6 +20,8 @@ const foldEase = bezier([0.32, 0.72, 0, 1])
 const sides: DockSide[] = ['left', 'right', 'bottom']
 type LayoutGroup = NonNullable<ReturnType<DockviewApi['getGroup']>>
 const location = (g: LayoutGroup): string => g.panels[0]?.params?.__loc ?? 'main'
+/** 侧栏只剩「侧栏是空的」占位:标签条隐藏、内容区顶到窗口顶,不铺纸也不接主区的纸(12-19 实机:空右栏的纸盖到了顶栏)。 */
+const isPlaceholderSide = (g: LayoutGroup): boolean => g.panels.length > 0 && g.panels.every(p => p.params?.__type === 'sidebar-empty')
 const box = (g: LayoutGroup): LayoutRect => ({ x: 0, y: 0, width: g.api.width, height: g.api.height })
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t
 type LayoutBranch = Exclude<LayoutNode, { id: string }>
@@ -179,12 +182,14 @@ export class LayoutCoordinator {
       // A sidebar sash requests that sidebar's size; it is not a trade with one neighbour. Dockview would hand the whole
       // delta to the adjacent Main View and release would then re-split Main, so the gesture stays here and each frame is final.
       e.stopPropagation()
-      const elastic = this.options.elastic(this.dragSide) ? new SidebarDrag(node.size.width, minimum(node).width) : undefined
+      // Settled sizing never goes below RESIZABLE_MIN, so the gesture must not preview or commit narrower legal widths.
+      const floor = Math.max(minimum(node).width, RESIZABLE_MIN)
+      const elastic = this.options.elastic(this.dragSide) ? new SidebarDrag(node.size.width, floor) : undefined
       if (elastic) e.preventDefault() // Suppress native mouse/drag events over draggable rows.
       const rect = this.viewport.getBoundingClientRect()
       const origin = axis === 'width' ? e.clientX : e.clientY
       this.sideDrag = { side: this.dragSide, axis, sign, origin, pos: origin, elastic, interrupted: !!elastic && interrupted,
-        start: node.size[axis], min: minimum(node)[axis], zoom: (this.viewport.offsetWidth && rect.width / this.viewport.offsetWidth) || 1, tree, branch, sash, pointerId: e.pointerId }
+        start: node.size[axis], min: elastic ? floor : minimum(node)[axis], zoom: (this.viewport.offsetWidth && rect.width / this.viewport.offsetWidth) || 1, tree, branch, sash, pointerId: e.pointerId }
       try { sash.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
       sash.dataset.lclDragging = ''
       document.documentElement.dataset.lclSashDrag = axis === 'width' ? 'col' : 'row'
@@ -292,7 +297,9 @@ export class LayoutCoordinator {
       const moved = d.pos !== d.origin || closed || animating
       this.resetDrag()
       if (closed && this.visible(d.side)) this.options.toggle(d.side)
-      else if (moved && commit !== undefined) this.options.didResize(d.side, commit)
+      // Pushing against a viewport ceiling that already caps the shown width is not a new preference:
+      // saving it would overwrite a wider remembered width that returns once the window grows.
+      else if (moved && commit !== undefined && Math.abs(commit - d.start) > 2) this.options.didResize(d.side, commit)
       const settling = !closed && (commit === undefined || Math.abs(width - commit) > 0.5)
       this.refresh(animating || settling, animating
         ? { duration: d.elastic.remaining, ease: foldEase }
@@ -561,7 +568,7 @@ export class LayoutCoordinator {
   private paperJoin(slots: Array<{ overlay: HTMLElement; group: LayoutGroup; visible: boolean; bounds?: { x: number; y: number; w: number; h: number } }>): Map<HTMLElement, number> {
     const out = new Map<HTMLElement, number>()
     // 弹性折叠预览(data-lcl-folding)里右栏纸正在淡出:主区纸先回原样,不留一条没有纸接着的方角
-    const rights = slots.filter(s => s.visible && s.bounds && s.bounds.w > 0 && location(s.group) === 'right' && !s.overlay.hasAttribute('data-lcl-folding')).map(s => s.bounds!)
+    const rights = slots.filter(s => s.visible && s.bounds && s.bounds.w > 0 && location(s.group) === 'right' && !s.overlay.hasAttribute('data-lcl-folding') && !isPlaceholderSide(s.group)).map(s => s.bounds!)
     if (!rights.length) return out
     const raw = parseFloat(getComputedStyle(this.viewport).getPropertyValue('--lcl-card-inset'))
     const inset = Number.isFinite(raw) && raw >= 0 ? raw : 8

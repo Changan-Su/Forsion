@@ -4180,8 +4180,9 @@ export interface AmadeusPlugin {
    *  'invalid' = missing/broken manifest or unreadable main (agent Space / dev source, see `blockedReason`),
    *  'dev-fileext' = dev source declaring `fileExtensions` (unprotected outside the installed plugins dir),
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android),
-   *  'signature' = signed bundle whose installed manifest / entry does not match its official SIGNATURE. Never activated. */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
+   *  'signature' = signed bundle whose installed manifest / entry does not match its official SIGNATURE. Never activated.
+   *  'identity' = the folder's manifest id is not the package the host installed there (or a Store folder has no install record). Never activated. */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature' | 'identity'
   blockedReason?: string
   /** 'invalid' 是因为 manifest.json 本身解析不了(开发副本那一路,主进程给)。叠在它上面的拓展标「读不到」而不是「原插件没在跑」。 */
   manifestUnreadable?: boolean

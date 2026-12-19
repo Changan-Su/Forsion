@@ -811,8 +811,9 @@ describe('兑现请求回 410 只动仍在等的项', () => {
     useApp.setState({ messagesBySession: { s1: [msg('approved', 'answered')] } })
     resolveApprovalMock.mockResolvedValue({ ok: false, gone: true })
     resolveInquiryMock.mockResolvedValue({ ok: false, gone: true })
-    expect(await useApp.getState().decideApproval('m1', 'a1', 'approve')).toBe(true)
-    expect(await useApp.getState().answerInquiry('m1', 'q1', 'yes')).toBe(true)
+    // 12-19 起 410 回 'gone':仍是真值(托盘不解锁重发),但不算本端被接受,托盘不写「已批准」回执
+    expect(await useApp.getState().decideApproval('m1', 'a1', 'approve')).toBe('gone')
+    expect(await useApp.getState().answerInquiry('m1', 'q1', 'yes')).toBe('gone')
     expect(state().approvals?.[0].status).toBe('approved')
     expect(state().inquiries?.[0].status).toBe('answered')
   })

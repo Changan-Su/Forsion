@@ -21,7 +21,7 @@ function mount(props: Record<string, unknown>): HTMLDivElement {
   act(() => createRoot(host).render(createElement(TaskCards as any, { tasks: [{ title: 'T', prompt: 'p' }], ownerId: `m${Math.random()}`, onTask: () => true, ...props })))
   return host
 }
-const labels = (host: HTMLElement): string[] => [...host.querySelectorAll('.t2-taskcard-actions button')].map((b) => b.textContent!.trim())
+const labels = (host: HTMLElement): string[] => [...host.querySelectorAll('.t2-taskcard-choices .cr-row')].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim())
 
 describe('TaskCards 落点', () => {
   ;(window as any).tangu = { backendStatus: () => {} }
@@ -40,7 +40,7 @@ describe('TaskCards 落点', () => {
     const now = Date.now()
     const host = mount({ sessionId: 'S1', createdAt: now - TASK_CARD_TTL_MS + 1000, onTask })
     vi.spyOn(Date, 'now').mockReturnValue(now + 2000)
-    await act(async () => { (host.querySelector('.t2-taskcard-actions button') as HTMLButtonElement).click() })
+    await act(async () => { (host.querySelector('.t2-taskcard-choices .cr-row') as HTMLButtonElement).click() })
     expect(onTask).not.toHaveBeenCalled()
     expect(host.querySelector('.t2-taskcard')!.getAttribute('data-task-state')).toBe('expired')
     vi.restoreAllMocks()

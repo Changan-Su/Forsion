@@ -31,7 +31,7 @@ import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
-import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
+import { canonicalToolName, declaredApproval, type ToolAddonAttribution, declaredApprovalPreview, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
 import { invalidArgsMessage, parseArgsForPreflight } from './approvalArgs.js';
 import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
@@ -653,6 +653,8 @@ interface ApprovalRequestOptions {
   parked?: boolean;
   browser?: BrowserApprovalInfo;
   approvalTurnIsCurrent?: () => boolean;
+  /** 要执行的那件工具来自哪个拓展(审批卡写来路;只作展示)。 */
+  addon?: ToolAddonAttribution;
 }
 // 审批托盘客户端起的 run(POST /agent/runs 带 approval_tray,agentLoop 登记):桌面把待批卡攒在输入框上方、
 // 按 approvalId 各自兑现,不怕互相顶掉 → 同 run 的审批一起发出去,不再排队。TUI / 通道 / 其它入口照旧串行。
@@ -660,6 +662,11 @@ const trayRuns = new Set<string>();
 export function setApprovalTray(runId: string, on: boolean): void {
   if (on) trayRuns.add(runId);
   else trayRuns.delete(runId);
+}
+
+/** approval_request.addon:拓展包的目录名、生效插件 id、叠在哪几个原插件上(客户端换成显示名)。 */
+function approvalAddonPayload(a: ToolAddonAttribution): { package: string; id?: string; extends: string[] } {
+  return { package: a.package, ...(a.id ? { id: a.id } : {}), extends: [...a.extends] };
 }
 
 /** 登记一次审批请求:同 run 内排队逐个发布(发事件 + await 决定)。中止信号触发时按拒绝兑现。
@@ -732,6 +739,7 @@ function requestApprovalNow(
       ...(origin ? { remote: remoteApprovalPayload(origin) } : {}), // 远程污点 run 才带(P1 · K1);旧客户端忽略
       ...(localOnly ? { localOnly: true } : {}), // P1 · K3;旧客户端忽略
       ...(opts?.browser ? { browser: opts.browser } : {}), // 12-07 按网站放行;旧客户端忽略,照旧三个按钮
+      ...(opts?.addon ? { addon: approvalAddonPayload(opts.addon) } : {}), // 工具来自拓展才带(卡上写来路);旧客户端忽略
       toolCallId: call.id, // 客户端据此把审批挂回对应的工具卡(挂起的调用在卡上显示「等你批准」)
     });
     trackPrompt({ id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin });
@@ -1137,6 +1145,8 @@ export interface GateCtx {
   /** 浏览器工具执行时按哪个会话找它绑着的标签(= 工具 ctx 的 sessionId)。只有主循环与子代理给 ——
    *  它们的浏览器工具就在本进程里按这个会话执行;没给(引擎中继、插件外部工具…)→ 不认按网站放行,卡上也不给那个按钮。 */
   browserSessionId?: string;
+  /** 这件工具来自哪个拓展(调用方按本次 run 解析出的那一份给;没有 = 卡上不写来路)。只作展示,不参与任何判定。 */
+  addon?: ToolAddonAttribution;
 }
 
 /** 审批卡上「用户自己的浏览器」那一栏(approval_request 的 browser 字段;旧客户端忽略)。 */
@@ -1451,6 +1461,7 @@ export async function gateToolCall(
   const parkedWait = !!ctx.park || !!ctx.parkedWait;
   const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, {
     parked: parkedWait, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent, ...(browserCard ? { browser: browserCard } : {}),
+    ...(ctx.addon ? { addon: ctx.addon } : {}),
   }).then(async (d): Promise<ApprovalDecision> => {
     if (d.action === 'reject') return d;
     let out: ApprovalDecision = { action: 'approve' };

@@ -208,7 +208,7 @@ async function main() {
     // ③ 过了 50 秒才批
     await until(async () => Date.now() - t0 > 50_000, 60_000, 1000)
     check('③ 超过 45 秒还没批:模型收到的是编号,并用 forsion_wait 来取(没收到超时)', stub.tickets >= 1 && !stub.saw.some((s) => /timed out/i.test(s)), stub.saw.join(' || ').slice(0, 300))
-    await card.locator('.approval-actions .btn.primary').first().click()
+    await card.locator('.approval-choices [data-choice="approve"]').first().click()
     const answered = await until(async () => /Saved\./.test(await lastAsst(win)), 60_000)
     await sleep(800)
     const heads = await toolHeads(win)

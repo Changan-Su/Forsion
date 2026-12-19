@@ -80,6 +80,10 @@ export interface SandboxStatus {
   /** 被测拓展的全部原插件,按 extends 的顺序一项一个(没装的那项 found = false):单原插件的拓展 = [addon],适配拓展 = 两项;
    *  普通插件 = []。没有这一项的老桌面看 addon。 */
   addons: SandboxAddon[]
+  // ── 12-18 起(插件拓展第 5 期第 5 步):父进程填,子进程不报;老桌面不报 = false ──
+  /** 被测拓展带工具或技能(tangu-plugins/、skills/),而且用户那份 Forsion 开着「拓展的工具和技能」:
+   *  这时「安装到我的 Forsion」对它放开,工具和技能只有装进去之后才进引擎(「在 Forsion 中加载」只管界面那一半)。普通插件 = false。 */
+  addonInstall: boolean
 }
 /** 状态里 addons 最多几项(manifest extends 最多两项:ipc.ts ADDON_MAX_BASES)。 */
 export const SANDBOX_ADDON_BASES_MAX = 2
@@ -219,6 +223,7 @@ export function parseSandboxStatus(raw: unknown): SandboxStatus | null {
     addons: Array.isArray(o.addons)
       ? o.addons.slice(0, SANDBOX_ADDON_BASES_MAX).flatMap((x) => { const a = parseSandboxAddon(x); return a ? [a] : [] })
       : [],
+    addonInstall: o.addonInstall === true,
   })
 }
 

@@ -54,7 +54,6 @@
 [data-theme='soft'] .dockview-theme-lcl .dv-render-overlay[data-lcl-loc="right"] { padding: 0; }
 [data-theme='soft'] .dockview-theme-lcl .dv-render-overlay[data-lcl-loc="right"] > .dv-react-part {
   border-radius: 0;
-  border-left: 0;
   background: transparent;
   overflow: visible;
 }

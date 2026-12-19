@@ -9,13 +9,15 @@
  * - 先 GET 探测:404 / supported:false / 别的非 200 → 不点名,在跑的这几个记「没装上」加原因;没连上 → 按重试节奏补。
  *   PUT 没成功 → 同样记「没装上」并重试,不当成已经装上。回报里 has.tanguPlugins 却没有引擎插件 → 也算没装上。
  * - 什么时候发:状态一变(合并掉连着的变化)、引擎启动 / 重连(名单只在引擎内存里)、装包 / 重扫之后(包的目录 / 版本变了)。
+ * - 从沙箱「安装到我的 Forsion」装了一个拓展(第 5 步,addonEngineReinstalled):先让引擎重扫(POST /agent/plugins/rescan)再强制点名。
+ *   同目录同版本重装时名单和内容键都不变,引擎对还在名单里的条目也不重读代码 —— 不重扫,改过的工具代码装上了也不会跑;
+ *   重扫换得了代码就换,换不了引擎在回报里标需重启(设置页那一行显示「重启后生效」)。
  *   只在主窗口发;一条串行链,同一时刻只有一个请求在飞。
  * - 插件清单还没读到:什么都不发。
  * - 读到了但不完整(有目录这一轮没读出来):不整份替换,在引擎此刻的名单上增减 —— 看得见且该跑的加上,
  *   看得见且不该跑的去掉(含被开发副本遮住的安装版),看不见的原样留着(读失败 ≠ 空)。
  */
 import { create } from 'zustand'
-import { translate } from '../../../i18n'
 import type { PluginAddonPackageReport, PluginAddonsOutcome } from '../../../services/backendService'
 import type { EngineTarget } from '../../../services/engine/targets'
 import type { AmadeusPlugin } from '../types'
@@ -187,15 +189,6 @@ export function addonEngineRecords(plan: AddonEnginePlan, outcome: PluginAddonsO
   return out
 }
 
-/** 设置页那一行下面的小字:没装上 / 要重启才生效;装上了、或这个拓展不该点名 = undefined。 */
-export function addonEngineNote(id: string, byId: Record<string, AddonEngineRecord> = useAddonEngine.getState().byId): { text: string; title?: string } | undefined {
-  const r = Object.hasOwn(byId, id) ? byId[id] : undefined
-  if (!r) return undefined
-  if (r.outcome === 'installed') return r.report?.needsRestart ? { text: translate('settings.amadeusPlugins.addons.engine.restart') } : undefined
-  const reason = translate(`settings.amadeusPlugins.addons.engine.why.${r.miss ?? 'unknown'}`)
-  return { text: translate('settings.amadeusPlugins.addons.engine.missing', { reason }), ...(r.detail ? { title: r.detail } : {}) }
-}
-
 // ── 主窗口里的点名循环 ────────────────────────────────────────────────
 
 /** 宿主(pluginStore)接上的那几样。 */
@@ -217,6 +210,8 @@ export interface AddonEngineHost {
   target(): Promise<EngineTarget | null>
   candidates(): AddonEngineCandidate[]
   call(t: EngineTarget, addons?: readonly string[]): Promise<PluginAddonsOutcome>
+  /** 让引擎按磁盘重扫一遍插件(POST /agent/plugins/rescan);没成功 = false。 */
+  rescan?(t: EngineTarget): Promise<boolean>
   /** 装上的东西变了(引擎那头的工具 / 技能清单要刷新)。 */
   changed?(): void
   /** 订阅拓展状态 / 插件表的变化(开关开着时第一次排对齐时挂上,只挂一次)。 */
@@ -240,6 +235,10 @@ let clearedOff = false
 let chain: Promise<void> = Promise.resolve()
 let queued = false
 let force = false
+/** 沙箱刚装了拓展:下一次点名之前先让引擎重扫(没扫成就留着,跟着重试再扫)。按代数记:扫的时候又装了一次,
+ *  那一轮只算扫到开扫时的那一代,后装的那次还要再扫。 */
+let rescanWant = 0
+let rescanDone = 0
 let attempt = 0
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -277,6 +276,15 @@ function hydrate(): void {
     if (o && (o.outcome === 'installed' || o.outcome === 'missing')) byId[id] = o as AddonEngineRecord
   }
   useAddonEngine.setState({ byId })
+}
+
+/** 沙箱「安装到我的 Forsion」装了一个拓展(主进程的 extensions-changed 带 addonEngine,主窗口收到、插件重载之后调):
+ *  下一次点名前先让引擎重扫,并强制发一次(内容键没变也发)。只有主窗口、开关开着才管。 */
+export function addonEngineReinstalled(): void {
+  if (!host || !host.isMain() || !host.enabled()) return
+  rescanWant++
+  force = true
+  scheduleAddonEngineSync('change')
 }
 
 /** 排一次对齐。'change' = 拓展状态或插件表变了(合并连着的变化);'ready' = 引擎刚启动 / 重连(一定重发);'retry' = 失败后的补发。 */
@@ -364,15 +372,32 @@ async function syncOnce(forced: boolean): Promise<void> {
   }
   // 清单还没读到过:这次不发,强制标记留给下一次
   if (!h.ready()) { if (forced) force = true; return }
+  // 刚从沙箱装了拓展:先让引擎按磁盘重扫(点着名的那份换上新代码,换不了就标需重启),再按重扫后的回报定名单
+  let report = probe
+  if (rescanDone < rescanWant && h.rescan) {
+    const want = rescanWant
+    const scanned = await h.rescan(t).catch(() => false)
+    if (g !== gen) return
+    // 没扫成:不留上一次「装好了」的记录(那是旧代码的),照「引擎没答上」记,跟着重试
+    if (!scanned) { lastOk = null; force = true; setRecords(addonEngineRecords(plan, { kind: 'unreachable', error: 'the engine did not reload the add-on code' })); retryLater(); return }
+    rescanDone = Math.max(rescanDone, want)
+    // 扫的工夫插件清单重读了、还没读到过:同上,这次不发
+    if (!h.ready()) { force = true; return }
+    // 重扫前 GET 的那份说的是旧代码:再 GET 一次,下面「名单没变不发 PUT」那条记的就是重扫后的状态(换上了 / 要重启)
+    const again = await h.call(t)
+    if (g !== gen) return
+    if (again.kind !== 'ok') { lastOk = null; force = true; setRecords(addonEngineRecords(plan, again)); if (again.kind === 'unreachable') retryLater(); return }
+    report = again
+  }
   // 排队期间状态又变了:按此刻的发(完整 = 整份替换,晚到的那一份就是对的;
   // 不完整 = 在刚 GET 到的引擎名单上增减,看不见的原样留着)
   const now = planAddonEngines(h.candidates(), inventoryOf(h))
-  const list = mergeAddonEngineList(now, probe.report.nominated)
+  const list = mergeAddonEngineList(now, report.report.nominated)
   // 清单不完整、名单和引擎此刻的一样:不发 PUT(引擎每次 PUT 都重新发现整份名单,读不出来的那几个会被它停掉),记录按刚拿到的回报
-  if (now.known && sameList(list, probe.report.nominated)) {
+  if (now.known && sameList(list, report.report.nominated)) {
     lastOk = now.key
     attempt = 0
-    setRecords(addonEngineRecords(now, probe))
+    setRecords(addonEngineRecords(now, report))
     return
   }
   const put = await h.call(t, list)
@@ -408,6 +433,8 @@ export function resetAddonEngineForTest(opts?: { retryMs?: number; retryMax?: nu
   chain = Promise.resolve()
   queued = false
   force = false
+  rescanWant = 0
+  rescanDone = 0
   attempt = 0
   retryMs = opts?.retryMs ?? 30_000
   retryMax = opts?.retryMax ?? 3

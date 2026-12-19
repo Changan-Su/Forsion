@@ -12,6 +12,7 @@ import type { FolderLock } from './addonRebase'
 import { checkHealthStoreDirectory, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from './marketInstall'
 import { publishNewDirectory } from './nativeFiles'
 import { readSandboxManifest } from './pluginSandbox'
+import { writePluginInstallRecord } from './pluginInstallRecord'
 
 interface Options {
   signal: AbortSignal
@@ -180,6 +181,8 @@ export async function installLocalPluginZip(file: string, deadline: number, opts
       if (!reused) {
         await mkdir(root, { recursive: true })
         if (!publishNewDirectory(stage, join(root, id), () => !expired())) return { ok: false, code: expired() ? 'expired' : 'conflict' }
+        // 安装记录(pluginInstallRecord.ts):手动装的只记来源,加载时不核(改它的 id 等同放一个新插件);写不成不影响安装
+        await writePluginInstallRecord(opts.home, { dir: id, id, source: 'manual' }).catch(() => {})
       }
       return { ok: true, id, version, digest, reused, enginePlugins: engines, hasAgents }
     }))

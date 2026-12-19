@@ -47,7 +47,8 @@ import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import type { GrantOperations, AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
-import { isDevLoaded, readDevLoads } from './devLoadStore'
+import { assertDevLoadsReadable, isDevLoaded, readDevLoads, revokeDevLoadsOf } from './devLoadStore'
+import { checkSandboxAddonSource, checkSandboxAddonTarget } from './sandboxAddonInstall'
 import { addonSampleAdapterFields } from './addonSamples'
 import { checkAddonAbsorbedShared } from './addonAbsorbs'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
@@ -123,6 +124,7 @@ import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundl
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { createStoreSources, packageManifest, packageManifestId, type StoreSources } from './storeSources'
+import { assertStoreInstallIdentity, removePluginInstallRecord, writePluginInstallRecord } from './pluginInstallRecord'
 import { ADAPT_FILE, auditWarns, BUILTIN_SKILLS_SH, isSourceCardId } from '../shared/storeSources'
 import { prepareSkillPackage, skillTreeHash } from './skillPackage'
 import { createSourceSkillUpdater, isSkillStageOf } from './sourceSkillUpdates'
@@ -6135,6 +6137,9 @@ app.whenReady().then(async () => {
     // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
     if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest, { addonEngine: pluginAddonEngineEnabled() }) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
+    // 安装记录(pluginInstallRecord.ts):包 id 取下载包里的 manifest(不取解压后重读的磁盘);这个目录记着别的包 → 不覆盖
+    const incomingPackageId = effType === 'amadeus-plugin' ? await packageManifestId(buf, effType) : null
+    if (effType === 'amadeus-plugin') await assertStoreInstallIdentity(tanguHomeDir(), info.installSlug, incomingPackageId, dest)
     // 解压是原地覆盖:先删掉上一版留下的适配说明(这一版没有就不该再被读到;是符号链接也只删链接,不写穿到别处)。
     if (effType === 'skill') {
       // 技能文件夹本身是链接 / 联接点:删说明、解包都会落到别处,先拒(用户自己的文件夹不该被商店安装改写)
@@ -6177,6 +6182,8 @@ app.whenReady().then(async () => {
       await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, () => rm(dest, { recursive: true, force: true })).catch(() => {})
       throw new Error('install: builtin')
     }
+    // 记下这个目录装的是哪个包(列插件时按它核身份,商店目录没有记录就拒载)。写不成就报错:文件已落盘,用户重装即可补上记录
+    if (effType === 'amadeus-plugin') await writePluginInstallRecord(tanguHomeDir(), { dir: info.installSlug, id: incomingPackageId, source: 'store' })
     // 来源装的(所有类型):先记下出处,再交给更新器 —— 没有出处记录的条目不会被自动更新(换出处保护靠它)。
     if (isSourceCardId(id) && origin) {
       const named = await storeSources!.lookup(id).catch(() => null)
@@ -6313,6 +6320,8 @@ app.whenReady().then(async () => {
     if (type === 'skill') for (const n of await readdir(dirname(dir)).catch(() => [] as string[])) if (isSkillStageOf(n, slug)) await rm(join(dirname(dir), n), { recursive: true, force: true }).catch(() => {})
     await marketPluginUpdater.forget(type, slug)
     await storeSources?.forget(type, slug).catch(() => {})
+    // 安装记录随目录一起清(之后重装可能是另一个包);清不掉也无妨:重装时记录对不上会报「换了包」,再卸一次即可
+    if (type === 'amadeus-plugin') await removePluginInstallRecord(tanguHomeDir(), slug).catch(() => {})
     return { ok: true, path: dir, type, ...(typeof spaceId === 'string' && spaceId ? { id: spaceId } : {}) }
   }))
 
@@ -7210,6 +7219,12 @@ const pluginSandbox = SANDBOX ? null : createPluginSandbox({
   ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: sandboxStorage }),
   // 被测的是插件拓展时报给 agent:用户这份的「插件拓展」开关(沙箱里自己总是开着)
   addonsEnabled: pluginAddonsEnabled,
+  // 「拓展的工具和技能」(缺省关):开着时带工具 / 技能的拓展在沙箱里跑得起来、可以「安装到我的 Forsion」(插件拓展第 5 期第 5 步)
+  addonEngineEnabled: pluginAddonEngineEnabled,
+  addonInstallGate: {
+    source: (dir, selfId) => checkSandboxAddonSource(dir, { engineOn: pluginAddonEngineEnabled(), appVersion: app.getVersion(), ...(selfId ? { selfId } : {}) }),
+    target: (dest) => checkSandboxAddonTarget(dest),
+  },
   onChange: (st) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('pluginSandbox:changed', st) },
   onChildEvent: (ev) => {
     if (ev.event === 'report') { showMainWindow(); mainWindow?.webContents.send('pluginSandbox:report', ev) }
@@ -7263,13 +7278,27 @@ async function installOnce(origin: 'sandbox' | 'host', opts: { force?: boolean }
   const st = pluginSandbox?.state()
   const gen = pluginSandbox?.gen() ?? null
   if (!pluginSandbox || !st?.running || gen === null) return { ok: false, code: 'no_sandbox', error: 'no sandbox is running' }
-  const expect = { pluginId: st.pluginId, dir: st.dir, gen } // 用户点「安装」同意的就是框里这一个(这一个沙箱进程;重置换了就不算)
+  // 用户点「安装」同意的就是框里这一个(这一个沙箱进程;重置换了就不算);addon = 框是按拓展还是按普通插件问的(拷出来的那份对不上就不装)
+  const expect: { pluginId?: string; dir?: string; gen: number; addon?: boolean } = { pluginId: st.pluginId, dir: st.dir, gen }
   const tell = (r: SandboxInstallResult): SandboxInstallResult => { pluginSandbox?.tellInstallResult(gen, { ...r, origin }); return r }
   // 不用弹框就知道装不了 / 不用装的:直接回(沙箱窗口那边垂一张说明)。先重算一次:缓存的那份可能是用户在设置里卸载之前的
   const inst = await pluginSandbox.installedNow()
   if (pluginSandbox.gen() !== gen) return { ok: false, code: 'changed', error: 'the sandbox changed; try installing again' }
   if (inst?.state === 'store') return tell({ ok: false, code: 'store', error: `the same plugin is already installed in plugins/${inst.folder}; uninstall it first`, installed: inst })
+  // 拓展(12-18 起):不用弹框就知道装不了的(开关关着、不带工具 / 技能、门禁不过、装着一份普通插件、开发副本名单读不出)直接回原因,
+  // 排在「装的就是这一份」前面(开关关着时原因不随文件同不同而变)。真正的判定在安装那一步对拷出来的那一份再做一次(pluginSandbox.install),
+  // 这里只为不白弹一个框
+  const addon = st.dir ? await checkSandboxAddonSource(st.dir, { engineOn: pluginAddonEngineEnabled(), appVersion: app.getVersion(), ...(st.pluginId ? { selfId: st.pluginId } : {}) }) : null
+  if (addon && !addon.ok) return tell({ ok: false, code: 'addon', error: addon.error, installed: inst })
+  if (addon?.addon && st.pluginId) {
+    const target = await checkSandboxAddonTarget(join(forsionHomeDir(), 'plugins', st.pluginId))
+    if (!target.ok) return tell({ ok: false, code: 'addon', error: target.error, installed: inst })
+    // 装上了却撤不下开发副本 = 一直被它遮住:名单读不出就不装(读失败 ≠ 空)
+    try { assertDevLoadsReadable(forsionHomeDir()) } catch (e) { return tell({ ok: false, code: 'addon', error: `${e instanceof Error ? e.message : String(e)}; nothing was installed`, installed: inst }) }
+  }
+  if (addon?.ok) expect.addon = addon.addon
   if (inst?.state === 'same' && !opts.force) return tell({ ok: false, code: 'same', error: 'this exact copy is already installed', installed: inst })
+  if (pluginSandbox.gen() !== gen) return { ok: false, code: 'changed', error: 'the sandbox changed; try installing again' }
   // 装好后 ctx.net 能连哪些域名:确认框里如实列出(读的是将要拷走的那份 manifest)
   const network = st.dir ? (await readSandboxManifest(st.dir).catch(() => null))?.network : undefined
   const update = inst?.state === 'older'
@@ -7282,7 +7311,8 @@ async function installOnce(origin: 'sandbox' | 'host', opts: { force?: boolean }
       ? mt('main.pluginSandbox.updateMessage', { name: st.name ?? '', version: st.version ?? '', installed: inst?.version ?? '' })
       : mt('main.pluginSandbox.installMessage', { name: st.name ?? '', version: st.version ?? '' }),
     detail: mt('main.pluginSandbox.installDetail', { dir: st.dir ?? '' })
-      + (network?.length ? `\n\n${mt('main.pluginSandbox.installNetwork', { domains: network.join(', ') })}` : ''),
+      + (network?.length ? `\n\n${mt('main.pluginSandbox.installNetwork', { domains: network.join(', ') })}` : '')
+      + (addon?.ok && addon.addon ? `\n\n${mt('main.pluginSandbox.installAddon')}` : ''),
     buttons: [mt(again ? 'main.pluginSandbox.reinstall' : update ? 'main.pluginSandbox.update' : 'main.pluginSandbox.install'), mt('main.pluginSandbox.cancel')], defaultId: 0, cancelId: 1, noLink: true,
   }
   let response: number | null = null
@@ -7304,8 +7334,22 @@ async function installOnce(origin: 'sandbox' | 'host', opts: { force?: boolean }
   }
   if (response !== 0) return { ok: false, cancelled: true }
   const r = await pluginSandbox.install(expect, { force: opts.force || update })
-  // 各窗自己重载插件(与商店安装同一条广播)
-  if (r.ok) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('window:mainAction', 'extensions-changed', JSON.stringify({ type: 'amadeus-plugin', ids: [r.pluginId] }))
+  // 装进去的是拓展:撤下它的开发副本(开发副本先扫先赢,不撤就一直遮住刚装的这份,工具和技能点不了名)。普通插件不撤,和以前一样。
+  // 授权名单读不出 = 不撤、不改写,照实回 devCopyKept(读失败 ≠ 空)
+  if (r.ok && r.addon && r.pluginId) {
+    try {
+      const gone = revokeDevLoadsOf(forsionHomeDir(), { pluginId: r.pluginId, ...(expect.dir ? { sourceDir: expect.dir } : {}) })
+      if (gone.productIds.length) {
+        const pluginIds = [...new Set([r.pluginId, ...gone.pluginIds])]
+        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('plugins:devChanged', { pluginIds })
+      }
+    } catch (e) {
+      console.warn('[plugin-sandbox] installed the add-on but could not take down its development copy:', e)
+      r.devCopyKept = true
+    }
+  }
+  // 各窗自己重载插件(与商店安装同一条广播);拓展另带 addonEngine:主窗口让引擎重扫一遍再点名(同目录同版本重装,引擎才换上新代码)
+  if (r.ok) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('window:mainAction', 'extensions-changed', JSON.stringify({ type: 'amadeus-plugin', ids: [r.pluginId], ...(r.addon ? { addonEngine: true } : {}) }))
   return tell(r)
 }
 if (pluginSandbox) {

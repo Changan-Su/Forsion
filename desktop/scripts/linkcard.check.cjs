@@ -15,6 +15,7 @@
 //   M1~M3 本地 md 链接(L-07):点击走库内打开(不补 https)、悬停卡「打开」同路、键入落盘逐字
 //   LK1~LK5 卡片动作作用于整条链接(I-07):`[**粗**普通](url)` 悬停半条也改 / 摘 / 删整条;只改地址不丢 code / 斜体 / 粗体
 //   HP1 双链悬停预览按链接所在笔记就近解析同名笔记(L-10):预览的就是点击会打开的那篇
+//   HP8~HP10 编辑器以外的入口:反链条目 / 数据库关联 chip(data-hover-wiki)、v4 阅读态 md 笔记链接悬停出卡,外链不弹
 //   HP2~HP7 预览卡的收(用户实报:点链接跳到新页面后卡片不消失 / 过一会才消失):卡片开着点链接当场收;没弹出就点、跳完不补弹;
 //          链接留在原处(新标签页 / 聊天引用)同样收;点过之后再悬停照常出;没点鼠标页面被换走,指针一动就收;指针在卡上按 Esc 之后下一张照常收
 //   NT1~NT5 双链 / 库内 md 链接按鼠标键分流(L-11):右键不跳转不弹块菜单(双链出文件菜单,md 链接留给系统菜单);中键、⌘(非 mac 为 Ctrl)+点击 → 新标签页
@@ -582,6 +583,36 @@ async function hoverPreview(browser) {
       check('HP7 指针在卡上时按 Esc 关卡:下一张卡离开链接照常收', stays && escClosed && again && !(await card()), JSON.stringify({ stays, escClosed, again, left: await card() }))
     }
   }
+
+  // HP8~HP10 编辑器以外的笔记入口(随用随走清单第 9 项):反链条目、数据库关联 chip 钉 data-hover-wiki;
+  // v4 阅读态里的 md 笔记链接 `[文字](笔记.md)` 按阅读面钉的 data-amx-src 就近解析;外链不弹。
+  await p.evaluate(() => {
+    window.__pageStore.setState({ pages: ['a/Note.md', 'b/Note.md', 'b/Src.md', 'Root.md', 'a/Root.md', 'Guide.v2.md'], files: [] })
+    const box = document.createElement('div')
+    box.id = 'hp-extra'
+    box.style.cssText = 'position:fixed;left:40px;bottom:40px;display:flex;gap:40px;z-index:5;background:#fff;padding:8px'
+    box.innerHTML = '<button data-hover-wiki="/Root.md" id="hp-backlink">反链 根目录 Root</button>'
+      + '<button class="amx-db-wikilink" data-hover-wiki="Guide.v2.md" id="hp-chip">关联 Guide.v2</button>'
+      + '<div class="amx-reading-surface" data-amx-src="b/Src.md"><a href="Note.md" id="hp-mdlink">读我</a> <a href="https://example.com/x" id="hp-ext">外链</a></div>'
+    document.body.appendChild(box)
+  })
+  const hoverOn = async (id) => {
+    await p.mouse.move(5, 5)
+    await p.waitForTimeout(400)
+    await p.evaluate(() => { window.__readReq = [] })
+    const b = await p.evaluate((x) => { const r = document.getElementById(x).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }, id)
+    await p.mouse.move(b.x, b.y, { steps: 3 })
+    await p.waitForTimeout(1000)
+    return p.evaluate(() => ({ req: window.__readReq, card: !!document.querySelector('.amx-hoverprev'), body: document.querySelector('.amx-hoverprev-body')?.textContent ?? null }))
+  }
+  const bl = await hoverOn('hp-backlink')
+  check('HP8 根目录反链(data-hover-wiki = /库内路径)悬停读的就是根目录那篇,不被子目录同名笔记顶替', JSON.stringify(bl.req) === '["Root.md"]' && bl.card && /PREVIEW OF Root\.md/.test(bl.body || ''), JSON.stringify(bl))
+  const chip = await hoverOn('hp-chip')
+  check('HP9 数据库关联 chip(名字里带点的 Guide.v2.md)悬停出卡,读的就是那篇', JSON.stringify(chip.req) === '["Guide.v2.md"]' && chip.card, JSON.stringify(chip))
+  const md = await hoverOn('hp-mdlink')
+  const ext = await hoverOn('hp-ext')
+  check('HP10 阅读态 md 笔记链接按阅读面的源笔记就近解析(b/Note.md);外链不弹', JSON.stringify(md.req) === '["b/Note.md"]' && md.card && !ext.card && ext.req.length === 0, JSON.stringify({ md, ext }))
+  await p.mouse.move(5, 5)
   await p.close()
 }
 

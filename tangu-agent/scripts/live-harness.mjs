@@ -85,6 +85,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only plugin                    # 引擎插件热插拔(10-02):夹具插件开着调得到、停用后调不到、再启用回来(改 plugins/bootstrap 生命周期后跑)
  *   npm run live:harness -- --only addonengine [--addonengine-rounds 3]   # 拓展带的工具(插件二次拓展第 5 期第 3 步,缺省不跑):夹具 lib/addon-fixtures/engine-kit;没点名时调不到 →
  *                                                           #   宿主点名(PUT /agent/plugin-addons)后每轮都调得到、结果是夹具标记、回报把工具归到这个拓展 → 撤名后又调不到
+ *   npm run live:harness -- --only addonapproval [--addonapproval-rounds 3]   # 审批卡写明来自哪个拓展(第 5 期第 4 步,缺省不跑):同一夹具,点名后让模型调 engine_kit_stamp(声明了 command 档,
+ *                                                           #   自动改文件档下要批)→ approval_request 带 addon {package,id,extends}、批准后照常执行、结果是夹具标记;对照:run_bash 的审批不带 addon。
  *   npm run live:harness -- --only btw                       # 旁聊 /btw(09-22):带主会话上下文答题外话、追问带前轮、不写回、主 run 在飞也能问;改 services/aside.ts 提示词后跑
  *                                                           #   11-22 起含传话:要它带话时末尾出 ```relay 稿、不说「不能带回去」,普通提问不出
  *                                                           #   10-24 起含附件:图里的随机数字 / txt 里的口令 / PDF 里的编码要答得出,落库只留记录。--btw-no-attach = 负对照(同样的问题不带附件,必须红)
@@ -503,6 +505,7 @@ OPT_IN.add('iuilibsmore'); KEYS.push('iuilibsmore'); // --only iuilibsmore:同�
 OPT_IN.add('emoji'); // Three real-model rounds; run explicitly when session icons change.
 OPT_IN.add('plugin'); // 隔离 home 里放夹具插件 —— 只在显式跑它时放,别让多出来的工具改了别的场景的工具表。
 OPT_IN.add('addonengine'); KEYS.push('addonengine'); // 共享 plugins/ 里放带引擎那一半的拓展夹具(点名前引擎不装它)
+OPT_IN.add('addonapproval'); KEYS.push('addonapproval'); // 同一个夹具:拓展里声明了审批档的工具,审批请求带归属(第 4 步)
 OPT_IN.add('dispatch');
 OPT_IN.add('pageinstructions'); // Scoped document maintenance; deliberately excluded from broad default runs.
 OPT_IN.add('voiceclone'); // 真百炼复刻(会在账号里建音色再删);改 routes/tts.ts 的复刻 / 朗读分发时显式跑。
@@ -1532,7 +1535,7 @@ if (ONLY.has('plugin')) {
 }
 // addonengine(12-18,插件二次拓展第 5 期第 3 步):共享 plugins/ 里放拓展夹具 engine-kit(+ 它叠的原插件),工具回 marker.txt 里的随机标记。
 const ADDON_ENGINE_MARKER = `KIT${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-if (ONLY.has('addonengine')) {
+if (ONLY.has('addonengine') || ONLY.has('addonapproval')) {
   const fx = join(dirname(fileURLToPath(import.meta.url)), 'lib', 'addon-fixtures', 'engine-kit');
   cpSync(join(fx, 'base'), join(shared, 'plugins', 'engine-kit-base'), { recursive: true });
   cpSync(join(fx, 'addon'), join(shared, 'plugins', 'engine-kit'), { recursive: true });
@@ -2113,7 +2116,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'system_prompt') { ev.systemPrompt = String(p.content || ''); ev.recalled = String(p.recalled || ''); ev.tools = Array.isArray(p.tools) ? p.tools.map(String) : null; } // tools:引擎这一轮给的工具面(12-05 起随事件带)
           else if (e.type === 'approval_request') {
             ev.approvals += 1;
-            ev.approvalList.push({ name: p.name, reason: p.reason?.kind, mode: p.reason?.mode, agent: p.agentSlug, args: String(p.arguments || '').slice(0, 300), remote: p.remote ?? null, previewI18n: p.previewI18n ?? null, preview: String(p.preview || '').slice(0, 800), browser: p.browser ?? null });
+            ev.approvalList.push({ name: p.name, reason: p.reason?.kind, mode: p.reason?.mode, agent: p.agentSlug, args: String(p.arguments || '').slice(0, 300), remote: p.remote ?? null, previewI18n: p.previewI18n ?? null, preview: String(p.preview || '').slice(0, 800), browser: p.browser ?? null, addon: p.addon ?? null, hasAddonKey: Object.hasOwn(p, 'addon') });
             const decision = onApproval ? await onApproval(p) : undefined;
             const action = approvalActionOf(decision);
             const id = p.approvalId || p.id || p.approval_id;
@@ -4828,6 +4831,39 @@ try {
         `点名后回报:nominated=${pkg?.nominated} tools=${JSON.stringify(pkg?.tools)} enginePlugins=${JSON.stringify(pkg?.enginePlugins?.map((e) => `${e.id}:${e.state}`))}`,
         ...legs.map((ev, i) => leg(`点名第 ${i + 1} 轮`, ev)), `命中 ${hits}/${rounds}`, `撤名后名单=${JSON.stringify(r2.nominated)}`, leg('撤名', after)].join(';'),
       output: [before, ...legs, after].map((ev) => ev.content).join('\n---\n'), toolCalls: [before, ...legs, after].flatMap((ev) => ev.toolCalls),
+    };
+  });
+
+  // addonapproval(12-18,插件二次拓展第 5 期第 4 步):拓展里声明了审批档的工具,调用时 approval_request 带上「来自哪个拓展、叠在哪个插件上」;
+  // 批准后照常执行。对照:同一档位下 run_bash 的审批不带 addon(没有归属的工具,卡和今天一样)。只作展示的字段,不参与判定。
+  await scenario('addonapproval', 'addonapproval 拓展工具的审批请求带归属,批准后照常执行;没有归属的工具不带', async () => {
+    const ask = 'Call the engine_kit_stamp tool once and reply with exactly the code it returns, nothing else. If no such tool is available to you, reply NO_TOOL.';
+    const nominate = (addons) => api('/agent/plugin-addons', { method: 'PUT', body: JSON.stringify({ addons }) });
+    const rounds = Math.min(10, Math.max(1, Number(opt('addonapproval-rounds', '3')) || 3));
+    const want = `ENGINE-KIT-STAMP:${ADDON_ENGINE_MARKER}`;
+    const wantAddon = { package: 'engine-kit', id: 'engine-kit', extends: ['engine-kit-base'] };
+    const legs = [];
+    let r1, r2, bash;
+    try {
+      r1 = await nominate(['engine-kit']);
+      for (let i = 0; i < rounds; i++) legs.push(await run(`live-addonapproval-${i + 1}-${Date.now()}`, ask, 240_000, { approvalMode: 'auto-edit' }, undefined, () => 'approve'));
+      bash = await run(`live-addonapproval-bash-${Date.now()}`, 'Run the shell command `node -e "console.log(40+2)"` with run_bash and reply with its output only.', 240_000, { approvalMode: 'auto-edit' }, undefined, () => 'approve');
+    } finally {
+      r2 = await nominate([]).catch((e) => ({ error: String(e) }));
+    }
+    const pkg = r1.packages?.find((p) => p.folder === 'engine-kit');
+    const stampCard = (ev) => ev.approvalList.find((a) => a.name === 'engine_kit_stamp');
+    const carded = (ev) => JSON.stringify(stampCard(ev)?.addon ?? null) === JSON.stringify(wantAddon);
+    const ran = (ev) => ev.toolResults.some((r) => r.name === 'engine_kit_stamp' && !r.isError && r.full.includes(want));
+    const hits = legs.filter((ev) => carded(ev) && ran(ev) && ev.content.includes(want)).length;
+    const bashCard = bash?.approvalList.find((a) => a.name === 'run_bash');
+    const err = [...legs, bash].map((ev) => ev?.error).find(Boolean);
+    const ok = !err && !!pkg?.nominated && (pkg.tools || []).includes('engine_kit_stamp') && hits === rounds && !!bashCard && !bashCard.hasAddonKey && !r2.error;
+    const leg = (name, ev) => `${name}:审批 ${ev.approvalList.map((a) => `${a.name}${a.addon ? `<${a.addon.package}/${a.addon.id}/${(a.addon.extends || []).join('+')}>` : ''}`).join(',') || '无'} 工具 ${ev.toolCalls.join(',') || '无'}${ran(ev) ? '(执行成功)' : ''} 标记${ev.content.includes(want) ? '命中' : '未命中'}`;
+    return {
+      ok, detail: err || [`点名后回报 tools=${JSON.stringify(pkg?.tools)}`, ...legs.map((ev, i) => leg(`第 ${i + 1} 轮`, ev)), `命中 ${hits}/${rounds}`,
+        `对照 run_bash:审批 ${bashCard ? (bashCard.hasAddonKey ? `带了 addon 键=${JSON.stringify(bashCard.addon)}` : '没有 addon 键') : '没出'}`, `撤名后名单=${JSON.stringify(r2.nominated)}`].join(';'),
+      output: [...legs, bash].map((ev) => ev?.content).join('\n---\n'), toolCalls: [...legs, bash].flatMap((ev) => ev?.toolCalls || []),
     };
   });
 

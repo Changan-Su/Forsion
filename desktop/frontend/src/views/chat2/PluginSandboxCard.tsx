@@ -8,7 +8,7 @@ import { AppWindow, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, P
 import type { ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages, useI18n } from '../../i18n'
 import { extractSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../../tangu-agent/src/contracts/pluginSandbox'
-import { addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, isAddonBaseMissingError, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonFacts, addonInstallable, addonNotCreationText, installButton, installErrorText, installedFact, isAddonBaseMissingError, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
 import './pluginSandboxCard.css'
 
 registerMessages({
@@ -82,15 +82,18 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
   const asked = useInstalledOf(saved?.dir ?? '', !!api && !mine, live)
   const st: SandboxStatus | null = (mine && live?.status) || saved
   const state = api && live && !mine ? 'stopped' : st?.state
-  // 被测的是拓展(12-06):不给「安装到我的 Forsion」、也不看装没装 —— 装进 plugins/ 的拓展不算本机做的,读原插件的数据会被拒;
+  // 被测的是拓展(12-06):不给「安装到我的 Forsion」、也不看装没装 —— 装进 plugins/ 的拓展不算本机做的,读原插件的数据会被拒
+  // (12-18 起带工具 / 技能、开关开着的例外,见 addonInst);
   // 只对此刻在跑的这一个沙箱(mine)问一次「是不是造物」,是就给「在 Forsion 中加载」(和造物那颗同一条路);历史卡不问
   const addon = st?.addon ?? null
   // 适配拓展(12-09)两个原插件:addons 逐个;老状态没有 addons 回落 addon
   const addons = statusAddons(st)
   // 找不到原插件(适配拓展:任一个):那一行已经说了不会启动和原因,不再给「在 Forsion 中加载」(两个相反的信号),加载这一整块都不摆
   const load = useAddonLoad(saved?.dir ?? '', saved?.pluginId ?? '', !!api && !!addon && addons.every((a) => a.found) && mine && state !== 'stopped', t)
+  // 拓展带工具 / 技能、用户那份开着「拓展的工具和技能」(12-18 起):在跑的这一张也给「安装到我的 Forsion」,工具和技能装进去才进 Tangu
+  const addonInst = !!addon && mine && addonInstallable(st)
   if (!saved || !st || !state) return null
-  const inst = addon ? null : mine ? (live?.installed ?? live?.status?.installed ?? null) : asked !== undefined ? asked : saved.installed
+  const inst = addon && !addonInst ? null : mine ? (live?.installed ?? live?.status?.installed ?? null) : asked !== undefined ? asked : saved.installed
   const done = installButton(inst) === 'done'
   const tag = done ? (state === 'stopped' ? t('sandbox.inst.tag') : t('sandbox.inst.tagOpen'))
     : { starting: t('sandbox.card.starting'), running: t('sandbox.card.running'), failed: t('sandbox.card.failed'), blocked: t('sandbox.card.blocked'), stopped: t('sandbox.card.stopped') }[state]
@@ -147,9 +150,10 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
         )}
         <div className="t2-taskcard-tldr">{!api ? t('sandbox.card.elsewhere') : done ? t(state === 'stopped' ? 'sandbox.inst.after.closed' : 'sandbox.inst.after.open') : t('sandbox.card.about')}</div>
         {!!note && <div className="t2-taskcard-note">{note}</div>}
-        {api && addon && mine && state !== 'stopped' && (load.creation === false
+        {api && addon && mine && state !== 'stopped' && !(addonInst && done) && (load.creation === false
           ? <div className="t2-taskcard-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
           : load.creation && (!load.loaded || !!load.error) && <div className="t2-taskcard-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>)}
+        {addonInst && !done && state !== 'stopped' && <div className="t2-taskcard-note" data-sandbox-addon="engine">{t('sandbox.addon.engineHint')}</div>}
         {!!load.error && <div className="t2-taskcard-note" data-sandbox-addon="error">{load.error}</div>}
         {api && (
           <div className="t2-taskcard-actions">
@@ -165,9 +169,10 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
               : <>
                 <button type="button" className="primary" onClick={() => void api.show()}><AppWindow size={13} />{t('sandbox.card.open')}</button>
                 <button type="button" disabled={!!busy} onClick={() => void run('reset')}>{spin('reset', <RotateCcw size={13} />)}{t('sandbox.card.reset')}</button>
-                {addon ? (load.creation && (!load.loaded || !!load.error)
+                {addon && (load.creation && (!load.loaded || !!load.error)
                   ? <button type="button" data-action="sandbox-addon-load" disabled={load.busy} onClick={() => void load.load()}>{load.busy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}{t('studio.sandbox.load')}</button>
-                  : null)
+                  : null)}
+                {addon && !addonInst ? null
                   : btn === 'blocked'
                   ? <button type="button" onClick={() => void api.openInstalled(st.pluginId, true)}><Settings size={13} />{t('sandbox.inst.openSettings')}</button>
                   : <button type="button" disabled={!!busy} onClick={() => void run('install')}>{spin('install', btn === 'update' ? <RefreshCw size={13} /> : <Download size={13} />)}{t(btn === 'update' ? 'sandbox.inst.update' : 'sandbox.card.install')}</button>}

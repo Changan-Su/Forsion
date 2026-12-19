@@ -473,27 +473,26 @@
 .t2c-apv {
   position: relative;
   display: flex; flex-direction: column;
-  padding: 4px 12px 10px;
+  padding: 10px 14px 12px;
   background: var(--t2c-card-surface, var(--bg-card, var(--bg)));
   border: var(--border-width, 1px) solid var(--border);
   border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow, 0 6px 22px rgba(0, 0, 0, 0.08));
+  /* A 细节 10:投影降到 --card-shadow-low(不盖住内容,独立信息卡那档) */
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
   animation: ui-enter var(--menu-enter-duration) var(--ease-surface);
 }
 @media (prefers-reduced-motion: reduce) { .t2c-apv { animation: none; } }
-.t2c-apv-top { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.t2c-apv-head {
-  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
-  padding: 6px 0; border: none; background: none; cursor: pointer; text-align: left;
-  color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px);
-}
-.t2c-apv-ic { flex-shrink: 0; color: var(--accent-ink); }
-.t2c-apv-title { flex-shrink: 0; font-weight: 600; color: var(--text); }
-.t2c-apv-more { min-width: 0; color: var(--text-faint, var(--text-muted)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.t2c-apv-chev { flex-shrink: 0; margin-left: auto; transition: transform var(--duration-fast, 0.15s); }
-.t2c-apv-n { flex-shrink: 0; margin-left: 6px; font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+/* 卡位(ApprovalTray 的根):刚来的从 0 补到卡高、离场收到 0(JS 补间,补间时裁掉溢出);有卡沿时上面让出卡沿的位置 */
+.t2c-apv-slot { display: flex; flex-direction: column; transition: margin-top var(--duration-base) var(--ease-drawer); }
+.t2c-apv-slot.is-tweening, .t2c-apv-clip.is-tweening { overflow: hidden; }
+.t2-tail > .t2c-apv-slot.has-peek { margin-top: 12px; }
+/* 顶行(A 细节 1):「事由 · 为什么问你」+ 右边「1 / 3 ‹ ›」。原来那行「等你处理 · 3 · 还有…」和折叠合进这一行 */
+.t2c-apv-top { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.t2c-apv-top > .cr-top { flex: 1; min-width: 0; }
+.t2c-apv-pager { flex: none; display: inline-flex; align-items: center; gap: 2px; height: 22px; margin-top: 2px; }
+.t2c-apv-n { flex-shrink: 0; margin-right: 2px; font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); font-variant-numeric: tabular-nums; color: var(--text-faint, var(--text-muted)); }
 .t2c-apv-nav {
-  display: inline-flex; flex-shrink: 0; padding: 2px; border: none; border-radius: var(--radius-sm, 8px);
+  display: inline-flex; flex-shrink: 0; padding: 2px; border: none; border-radius: var(--radius-xs, 4px);
   background: none; color: var(--text-muted); cursor: pointer;
 }
 .t2c-apv-nav:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
@@ -506,8 +505,20 @@
 }
 .t2c-apv[data-peek="2"]::after { left: 28px; right: 28px; top: -13px; height: 6px; border-radius: 6px 6px 0 0;
   background: color-mix(in srgb, var(--t2c-card-surface, var(--bg-card, var(--bg))) 90%, var(--text)); }
-.t2c-apv-chev.is-collapsed { transform: rotate(-90deg); }
-.t2c-apv-head:has(.is-collapsed) { padding-bottom: 0; }
+/* 后面又来了一张(12-19 动效第 1 条):新露出的那道卡沿从卡后面往上探 5px 淡入 */
+@keyframes deck-peek-in { from { opacity: 0; translate: 0 5px; } }
+.t2c-apv[data-peek-in="1"]::before, .t2c-apv[data-peek-in="2"]::after { animation: deck-peek-in var(--menu-enter-duration) var(--ease-surface) backwards; }
+/* 换卡:旧卡体的替身(SwapClip)叠在原位放完退场再摘 */
+.t2c-apv-clip { position: relative; display: flex; flex-direction: column; margin: 0 -8px; padding: 0 8px; }
+.t2c-apv-ghost { position: absolute; top: 0; left: 8px; right: 8px; pointer-events: none; }
+/* 回执行(A 细节 9):「✓ 已批准 · …」,勾用 --accent-ink;换卡后淡出、收起 */
+.t2c-apv-receipt {
+  display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 0 8px; padding-bottom: 8px;
+  border-bottom: var(--border-width, 1px) solid var(--overlay-medium, rgba(127, 127, 127, 0.14));
+  font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); color: var(--text-muted);
+}
+.t2c-apv-receipt > svg { flex: none; color: var(--accent-ink); }
+.t2c-apv-receipt > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 卡高有上限:diff / 长命令放不下时在托盘里滚,不把整条输入区顶到窗口外 */
 .t2c-apv-body { max-height: min(40vh, 400px); overflow-y: auto; }
 /* 托盘里的卡不再自带卡壳:三类选择器(主题包的 `.tangu-lovable .approval-card` 等是两类,同特异性会被后加载的反压) */
@@ -518,35 +529,30 @@
 .t2c-apv .t2c-apv-body .t2-taskcard { background: transparent; padding: 0; }
 /* Muse 后台审批(收件箱那张卡):待批时收件箱给它描了边,在卡片堆里是卡中卡,去掉(四类选择器压过 inbox 的三类) */
 .t2c-apv .t2c-apv-body .t2-taskcard.ibx-approval { border-color: transparent; }
-.t2c-apv .approval-card .approval-title { margin-bottom: 6px; }
-/* 托盘里 diff 收矮一档(流里是 320px);卡还是放不下时按钮吸在托盘底边 —— 批准 / 拒绝永远不滚出视野 */
+/* 托盘里 diff 收矮一档(流里是 320px);卡还是放不下时编号行吸在托盘底边 —— 批准 / 拒绝永远不滚出视野 */
 .t2c-apv .approval-diff { max-height: min(24vh, 220px); }
-.t2c-apv .approval-actions {
+.t2c-apv .t2c-apv-body .cr {
   position: sticky; bottom: 0; z-index: 1;
-  padding: 8px 0 2px; margin-top: -2px;
+  padding-top: 2px;
   background: var(--t2c-card-surface, var(--bg-card, var(--bg)));
-  transition: opacity var(--duration-fast, 0.15s);
 }
-/* 换卡冷却(ApprovalTray ARM_MS):刚顶上来的那项按钮不接收点击,淡一点提示「这是新的一项」;
- * 已送出等回执(is-sent)同样锁住 —— 同一项送第二次必然 410 */
-.t2c-apv-body:is(.is-arming, .is-sent) :is(.approval-actions, .inquiry-opts, .inquiry-input, .t2-taskcard-actions) { pointer-events: none; opacity: 0.55; }
-.t2c-apv .inquiry-opts, .t2c-apv .inquiry-input { transition: opacity var(--duration-fast, 0.15s); }
-/* 计划拍板区(PlanDecision):正文在流里的计划卡上,这里只有标题 + 可选的编辑框 + 决策按钮 */
-.t2c-apv .plan-decision-title {
-  display: flex; align-items: center; gap: 7px; margin-bottom: 8px;
-  font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text);
-}
-.t2c-apv .plan-decision-title svg { flex-shrink: 0; color: var(--accent-ink); }
+/* 换卡冷却(ApprovalTray ARM_MS = 350ms):刚顶上来的那项编号行不接收点击(键盘由 ChoiceRows 读 ChoiceDeck.armed 挡)。
+ * 12-19 动效第 5 条:行先 .5,停到第 200ms,再用 150ms 升到 1 —— 冷却结束那一刻正好满亮,看上去是一次连续的亮起。
+ * 关键帧长度 = ARM_MS;减少动态效果时关键帧被压掉,改成 .5 停住、到点由全局规则的 150ms 透明度过渡亮起。
+ * 已送出等回执(is-sent)同样锁住 —— 同一项送第二次必然 410;那时选中的那行留下,其余退到 .4(ChoiceRows)。 */
+@keyframes deck-arm { 0% { opacity: 0.5; } 57% { opacity: 0.5; animation-timing-function: var(--ease-calm); } 100% { opacity: 1; } }
+.t2c-apv-body.is-arming .cr-rows { pointer-events: none; animation: deck-arm calc(var(--duration-base) + var(--duration-fast)) linear forwards; } /* = ARM_MS 350ms */
+@media (prefers-reduced-motion: reduce) { .t2c-apv-body.is-arming .cr-rows { opacity: 0.5; } }
+.t2c-apv-body:is(.is-arming, .is-sent) :is(.cr-rows, .t2-taskcard-actions) { pointer-events: none; }
+.t2c-apv-body.is-arming .t2-taskcard-actions { opacity: 0.55; }
+/* 计划拍板区(PlanDecision):正文在流里的计划卡上,这里只有问话 + 可选的编辑框 + 编号行 */
 .t2c-apv textarea.plan-edit {
   display: block; width: 100%; box-sizing: border-box;
   min-height: 140px; max-height: 30vh; margin-bottom: 8px; padding: 8px 10px;
   font-family: var(--font-mono); font-size: var(--ui-font-meta, 12px); color: var(--text);
-  background: var(--bg-card); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-sm, 8px);
+  background: var(--overlay-subtle, rgba(127, 127, 127, 0.06)); border: 0; border-radius: var(--radius-sm, 8px);
   resize: vertical; outline: none;
 }
-.t2c-apv textarea.plan-edit:focus { border-color: var(--accent-ink); }
-.t2c-apv .plan-decision .inquiry-input { margin-top: 8px; }
-.t2c-apv-from { font-size: var(--ui-font-caption, 11px); color: var(--text-faint, var(--text-muted)); margin-bottom: 2px; }
 /* Muse 私聊托盘(MuseDm)排队的其余几张:在展开卡之上,排得再多也只占几行(多了在自己框里滚) */
 .t2c-apv-rest {
   display: flex; flex-direction: column; gap: 1px;

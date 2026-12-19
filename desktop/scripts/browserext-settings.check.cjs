@@ -196,7 +196,7 @@ async function main() {
 
   await open('?cards')
   const cardOf = (id) => page.locator(`[data-harness-card="${id}"]`)
-  const btns = async (id) => (await cardOf(id).locator('.approval-actions button').allTextContents()).map((x) => x.trim())
+  const btns = async (id) => (await cardOf(id).locator('.approval-choices .cr-label').allTextContents()).map((x) => x.trim())
   check('点击 / 输入类:三个按钮 允许 / 允许 <网站> / 拒绝,网站栏写出网站', (await btns('site')).length === 3 && (await btns('site'))[1] === '允许 www.bilibili.com' && (await cardOf('site').locator('[data-approval-site]').textContent()).includes('www.bilibili.com'), await btns('site'))
   check('页内运行 JS:只有两个按钮,没有「允许 <网站>」', (await btns('console')).length === 2 && (await cardOf('console').locator('[data-approval-allow-site]').count()) === 0, await btns('console'))
   check('说不准网站:写「在你自己的浏览器标签上」,也没有总允许', (await cardOf('unknown').locator('[data-approval-site]').textContent()).includes('你自己的浏览器标签') && (await btns('unknown')).length === 2, await btns('unknown'))

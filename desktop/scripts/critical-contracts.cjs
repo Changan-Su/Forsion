@@ -56,6 +56,8 @@ const suites = {
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',
     'frontend/src/views/activity/readAll.test.ts',
+    // Muse 卡收件箱条目:动态小窗按 id 停在那封信,打不开如实退回整页
+    'frontend/src/stores/inboxPeek.test.ts',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
@@ -143,6 +145,8 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
     'electron/dirIdentity.test.ts',
+    // Plugin install identity: a Store folder whose manifest id no longer matches the host's install record never hands out code.
+    'electron/amadeus/ipc.installIdentity.test.ts',
     'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
@@ -153,6 +157,8 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/preswap.test.ts', 'frontend/src/services/marketSubscriptions.test.ts',
     'frontend/src/services/marketSubscriptions.grants.test.ts', 'electron/addonDataAccess.test.ts', 'frontend/src/amadeus/plugins/addons/dataAccess.test.ts',
     'frontend/src/components/MarketAddons.subscribe.test.ts',
+    // 插件拓展第 5 期第 5 步(12-18):沙箱安装拓展的源 / 目标闸、撤开发副本授权、重装后重扫再点名
+    'electron/sandboxAddonInstall.test.ts', 'electron/devLoadStore.test.ts', 'frontend/src/amadeus/plugins/addons/engineHalf.test.ts',
     'frontend/src/components/MarketCollections.test.ts', 'frontend/src/services/marketService.test.ts',
   ],
 };

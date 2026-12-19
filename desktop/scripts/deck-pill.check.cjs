@@ -26,7 +26,7 @@ async function main() {
     const stream = chat.locator('.t2-stream')
     const pill = chat.locator('[data-deck-pill]')
     const input = chat.locator('textarea.t2c-ta')
-    await chat.locator('[data-pending-deck] .t2-taskcard-actions').waitFor({ timeout: 10000 })
+    await chat.locator('[data-pending-deck] .t2-taskcard-choices').waitFor({ timeout: 10000 })
     // Release automatic follow, then park the top edge of the card just above the short input.
     await stream.evaluate(el => {
       el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
@@ -54,7 +54,7 @@ async function main() {
       for (let i = 0; i < 24; ++i) {
         await new Promise(requestAnimationFrame)
         if (el.querySelector('[data-deck-pill]')) return false
-        const buttons = [...el.querySelectorAll('[data-pending-deck] .t2-taskcard-actions button')]
+        const buttons = [...el.querySelectorAll('[data-pending-deck] .t2-taskcard-choices .cr-row')]
         if (!buttons.length || !buttons.every(b => {
           const r = b.getBoundingClientRect()
           return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))

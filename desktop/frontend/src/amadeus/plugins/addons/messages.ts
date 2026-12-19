@@ -7,7 +7,7 @@ import { registerMessages } from '../../../i18n'
 registerMessages({
   // 设置 › 插件 › 详情页「拓展」一节
   'settings.amadeusPlugins.addons.head': { zh: '拓展', en: 'Add-ons' },
-  // 拓展带自己的工具和技能(第 5 期):引擎那一半没装上时那一行下面的小字(engineHalf.ts addonEngineNote)
+  // 拓展带自己的工具和技能(第 5 期):那一行下面的名字小标签、没装上 / 要重启的小字和右侧标记(engineView.ts addonEngineRowView)
   'settings.amadeusPlugins.addons.engine.missing': { zh: '工具和技能没装上：{reason}', en: 'Tools and skills not installed: {reason}' },
   'settings.amadeusPlugins.addons.engine.restart': { zh: '工具和技能要重启 Forsion 后才生效', en: 'Tools and skills take effect after you restart Forsion' },
   'settings.amadeusPlugins.addons.engine.why.old-engine': { zh: '引擎版本不够', en: 'the engine is too old' },
@@ -16,10 +16,39 @@ registerMessages({
   'settings.amadeusPlugins.addons.engine.why.not-local': { zh: '引擎不在这台电脑上', en: 'the engine isn’t on this computer' },
   'settings.amadeusPlugins.addons.engine.why.dev-copy': { zh: '开发副本不在插件文件夹里，引擎装不了', en: 'development copies aren’t in the plugins folder, so the engine can’t load them' },
   'settings.amadeusPlugins.addons.engine.why.shadowed': { zh: '开发副本正顶替它', en: 'a development copy is standing in for it' },
-  'settings.amadeusPlugins.addons.engine.why.not-recognized': { zh: '引擎没找到它的引擎插件（入口缺了或没构建）', en: 'the engine didn’t find its engine plugin (entry missing or not built)' },
-  'settings.amadeusPlugins.addons.engine.why.engine-failed': { zh: '它的引擎插件没跑起来', en: 'its engine plugin didn’t start' },
+  'settings.amadeusPlugins.addons.engine.why.not-recognized': { zh: '找不到它带的工具（入口缺了或还没构建）', en: 'its tools couldn’t be found (entry missing or not built yet)' },
+  'settings.amadeusPlugins.addons.engine.why.engine-failed': { zh: '它带的工具没跑起来', en: 'its tools didn’t start' },
   'settings.amadeusPlugins.addons.engine.why.not-found': { zh: '引擎没认这个包', en: 'the engine didn’t accept this package' },
   'settings.amadeusPlugins.addons.engine.why.unknown': { zh: '状态读不出来', en: 'its state couldn’t be read' },
+  // 名字小标签那几组的标题;一组多于 8 个时只显示前 6 个
+  'settings.amadeusPlugins.addons.engine.tools': { zh: '工具', en: 'Tools' },
+  'settings.amadeusPlugins.addons.engine.skills': { zh: '技能', en: 'Skills' },
+  'settings.amadeusPlugins.addons.engine.mcp': { zh: 'MCP 服务', en: 'MCP servers' },
+  'settings.amadeusPlugins.addons.engine.more': { zh: '还有 {n} 个', en: '{n} more' },
+  // 装上了、但带的工具没起来(技能照样在)/ 只起来一部分
+  'settings.amadeusPlugins.addons.engine.toolsMissing': { zh: '工具没装上：{reason}', en: 'Tools not installed: {reason}' },
+  'settings.amadeusPlugins.addons.engine.toolsPartial': { zh: '部分工具没装上：有一组工具没跑起来', en: 'Some tools not installed: one set of its tools didn’t start' },
+  // 右侧标记
+  'settings.amadeusPlugins.addons.engine.badge.skipped': { zh: '{n} 个没装上', en: '{n} not installed' },
+  'settings.amadeusPlugins.addons.engine.badge.tools': { zh: '工具没装上', en: 'Tools not installed' },
+  'settings.amadeusPlugins.addons.engine.badge.toolsPartial': { zh: '部分工具没装上', en: 'Some tools not installed' },
+  'settings.amadeusPlugins.addons.engine.badge.oldEngine': { zh: '要更新引擎', en: 'Engine update needed' },
+  // 撞名没装上:{name} 是工具 / 技能 / MCP 服务的名字(原样),{owner} 是占着这个名字的插件或拓展
+  'settings.amadeusPlugins.addons.engine.skip.tool.owner': { zh: '{name} 没装上：{owner}里已有同名的工具', en: '{name} not installed: {owner} already has a tool with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.tool.other': { zh: '{name} 没装上：已有同名的工具', en: '{name} not installed: a tool with this name already exists' },
+  'settings.amadeusPlugins.addons.engine.skip.tool.core': { zh: '{name} 没装上：Tangu 自带同名的工具', en: '{name} not installed: Tangu has a built-in tool with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.tool.reserved': { zh: '{name} 没装上：这个名字留给 Tangu 自己用', en: '{name} not installed: this name is reserved for Tangu' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.owner': { zh: '{name} 没装上：{owner}里已有同名的技能', en: '{name} not installed: {owner} already has a skill with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.other': { zh: '{name} 没装上：已有同名的技能', en: '{name} not installed: a skill with this name already exists' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.builtin': { zh: '{name} 没装上：Tangu 自带同名的技能', en: '{name} not installed: Tangu has a built-in skill with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.bundle': { zh: '{name} 没装上：别的插件里已有同名的技能', en: '{name} not installed: another plugin already has a skill with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.user': { zh: '{name} 没装上：你自己的技能里已有同名的', en: '{name} not installed: one of your own skills has this name' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.disabled': { zh: '{name} 没装上：这个名字的技能被停用了', en: '{name} not installed: a skill with this name is turned off' },
+  'settings.amadeusPlugins.addons.engine.skip.skill.unknown': { zh: '{name} 没装上：技能的状态读不出来', en: '{name} not installed: skill state couldn’t be read' },
+  'settings.amadeusPlugins.addons.engine.skip.mcp.owner': { zh: '{name} 没装上：{owner}里已有同名的 MCP 服务', en: '{name} not installed: {owner} already has an MCP server with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.mcp.other': { zh: '{name} 没装上：已有同名的 MCP 服务', en: '{name} not installed: an MCP server with this name already exists' },
+  'settings.amadeusPlugins.addons.engine.skip.mcp.user': { zh: '{name} 没装上：你自己加的 MCP 服务里已有同名的', en: '{name} not installed: you already added an MCP server with this name' },
+  'settings.amadeusPlugins.addons.engine.skip.mcp.unknown': { zh: '{name} 没装上：MCP 服务的状态读不出来', en: '{name} not installed: MCP server state couldn’t be read' },
   'settings.amadeusPlugins.addons.overview': { zh: '原版 {version} · {n} 个拓展', en: 'Original {version} · {n} add-ons' },
   'settings.amadeusPlugins.addons.overviewOne': { zh: '原版 {version} · 1 个拓展', en: 'Original {version} · 1 add-on' },
   'settings.amadeusPlugins.addons.originalOnly': { zh: '只跑原版', en: 'Original only' },

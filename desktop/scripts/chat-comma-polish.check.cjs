@@ -109,29 +109,36 @@ async function main() {
     await win.waitForTimeout(800) // 上一条 run 收尾
     ask('q1', ['底色小台阶', '保留 1px 线', '加淡阴影'])
     await send('把深色卡也统一一下')
-    await win.locator('.t2c-apv .inquiry-opts .btn').first().waitFor()
-    const focused = await until(() => win.evaluate(() => document.activeElement?.closest('.inquiry-opts') ? document.activeElement.textContent.trim() : null))
-    check('提问卡出现、输入框空着 → 焦点在第一个选项上', focused === '1. 底色小台阶', focused)
-    check('没碰键盘前不出键位提示', await win.locator('.inquiry-keys').count() === 0)
+    // 12-19 起(审批与选择卡观感 A):选项是编号行,最后一行就是自由输入;不预选 —— 键盘交给这排行,但没有任何一行带焦点
+    await win.locator('.t2c-apv .inquiry-choices .cr-row').first().waitFor()
+    const focused = await until(() => win.evaluate(() => {
+      const a = document.activeElement
+      return a?.matches('.t2c-apv .inquiry-choices') ? { row: !!document.querySelector('.t2c-apv .inquiry-choices .cr-row.is-focus') } : null
+    }))
+    check('提问卡出现、输入框空着 → 键盘交给这排行,但不预选任何一行', !!focused && !focused.row, focused)
+    check('键位提示常显(A 细节 8)', /直接选/.test(await win.locator('.t2c-apv .inquiry-choices .cr-keys').textContent().catch(() => '')))
     await win.waitForTimeout(500) // 托盘换卡冷却 350ms(ApprovalTray ARM_MS):冷却期内按键 / 点击一律不送,防连按误答
+    await win.keyboard.press('Enter')
+    await win.waitForTimeout(200)
+    check('没有焦点行时回车不生效(不预选)', stub.seen.inquiries.length === 0, stub.seen.inquiries[0])
     await win.keyboard.press('2')
     await until(() => stub.seen.inquiries.length >= 1)
     check('按 2 = 选第二项', stub.seen.inquiries[0]?.answer === '保留 1px 线', stub.seen.inquiries[0])
     await win.waitForTimeout(800)
     ask('q2', ['底色小台阶', '保留 1px 线'])
     await send('再问一次')
-    await win.locator('.t2c-apv .inquiry-opts .btn').first().waitFor()
-    await until(() => win.evaluate(() => !!document.activeElement?.closest('.inquiry-opts')))
+    await win.locator('.t2c-apv .inquiry-choices .cr-row').first().waitFor()
+    await until(() => win.evaluate(() => !!document.activeElement?.closest('.inquiry-choices')))
     await win.waitForTimeout(500)
-    // 焦点在按钮上时输入法不接管,按键是普通字母(Playwright 的 type 遇到汉字走 insertText、不发 keydown,所以这里打英文)
+    // 焦点在这排行上时输入法不接管,按键是普通字母(Playwright 的 type 遇到汉字走 insertText、不发 keydown,所以这里打英文)
     await win.keyboard.type('none')
-    const free = await win.evaluate(() => ({ value: document.querySelector('.t2c-apv .inquiry-input input')?.value, focus: document.activeElement?.matches('.inquiry-input input'), hint: document.querySelector('.inquiry-keys')?.textContent }))
-    check('在选项上打字 → 跳进自由输入、字落进去', free.value === 'none' && free.focus, free)
-    check('用过键盘 → 出键位提示', free.hint === '1–2 选一项 · 直接打字 = 其他回答 · ⌘↵ 发出', free.hint)
+    const free = await win.evaluate(() => ({ value: document.querySelector('.t2c-apv .inquiry-choices .cr-free input')?.value, focus: document.activeElement?.matches('.inquiry-choices .cr-free input'), hint: document.querySelector('.t2c-apv .inquiry-choices .cr-keys')?.textContent }))
+    check('在选项上打字 → 跳进输入行、字落进去', free.value === 'none' && free.focus, free)
+    check('键位提示写全:1–3 直接选 · ↑↓ 移动 · ↵ 确认(输入行也占一个编号)', /1–3 直接选/.test(free.hint || '') && /移动/.test(free.hint || '') && /确认/.test(free.hint || ''), free.hint)
     await shot('ask-light')
-    await win.keyboard.press('Meta+Enter')
+    await win.keyboard.press('Enter')
     await until(() => stub.seen.inquiries.length >= 2)
-    check('⌘↵ 发出自由回答', stub.seen.inquiries[1]?.answer === 'none', stub.seen.inquiries[1])
+    check('输入行里回车发出自由回答', stub.seen.inquiries[1]?.answer === 'none', stub.seen.inquiries[1])
     await win.waitForTimeout(800)
 
     // ── 2.4 发送失败留在原地 ──

@@ -35,7 +35,7 @@ const setRemote = (remote: boolean): void => { (window as any).tangu = remote ? 
 async function render(): Promise<void> {
   await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(ApprovalCard, { req, onDecide }) })))
 }
-const buttons = (): string[] => [...host.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim())
+const buttons = (): string[] => [...host.querySelectorAll('.approval-choices .cr-row')].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim())
 
 beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
@@ -50,16 +50,19 @@ describe('ApprovalCard × 远端身份', () => {
     setRemote(true)
     await render()
     expect(host.querySelector('textarea.approval-edit')).toBeNull()
+    expect(host.querySelector('.approval-cmd-edit'), '远端只读:命令块上没有「改」').toBeNull()
     expect(host.querySelector('.approval-preview')?.textContent).toBe('$ make build')
     expect(buttons()).toEqual([translateFor('zh', 'approval.approve'), translateFor('zh', 'approval.reject')])
     expect(host.querySelector('[data-remote-readonly]')?.textContent).toBe(translateFor('zh', 'approval.remoteReadOnly'))
-    await act(async () => (host.querySelector('.approval-actions .btn.primary') as HTMLButtonElement).click())
+    await act(async () => (host.querySelector('.approval-choices [data-choice="approve"]') as HTMLButtonElement).click())
     expect(onDecide).toHaveBeenCalledWith('approve', undefined)
   })
 
   it('本机(对照):命令可编辑、「总允许」照旧,改过的命令作为 argsOverride 发出', async () => {
     setRemote(false)
     await render()
+    // A 细节 3:命令是淡底块,行尾「改」点了才变成可编辑
+    await act(async () => (host.querySelector('.approval-cmd-edit') as HTMLButtonElement).click())
     const ta = host.querySelector('textarea.approval-edit') as HTMLTextAreaElement
     expect(ta).not.toBeNull()
     expect(buttons()).toContain(translateFor('zh', 'approval.approveAlways'))
@@ -69,7 +72,7 @@ describe('ApprovalCard × 远端身份', () => {
       setter.call(ta, 'make test')
       ta.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await act(async () => (host.querySelector('.approval-actions .btn.primary') as HTMLButtonElement).click())
+    await act(async () => (host.querySelector('.approval-choices [data-choice="approve"]') as HTMLButtonElement).click())
     expect(onDecide).toHaveBeenCalledWith('approve', { command: 'make test' })
   })
 })
@@ -157,7 +160,7 @@ describe('P1-K3 ApprovalCard × localOnly / answeredBy', () => {
     expect(buttons()).toEqual([translateFor('zh', 'approval.reject')])
     expect(host.querySelector('[data-local-only]')?.textContent).toBe(translateFor('zh', 'approval.localOnly'))
     expect(host.querySelector('[data-remote-readonly]')).toBeNull()
-    await act(async () => (host.querySelector('.approval-actions .btn.danger') as HTMLButtonElement).click())
+    await act(async () => (host.querySelector('.approval-choices [data-choice="reject"]') as HTMLButtonElement).click())
     expect(onDecide).toHaveBeenCalledWith('reject', undefined)
   })
 
@@ -198,7 +201,7 @@ describe('P1-K3 ApprovalCard × localOnly / answeredBy', () => {
     setRemote(true)
     const mine: ApprovalRequest = { ...req, approvalId: 'mine' }
     await renderReq(mine)
-    await act(async () => (host.querySelector('.approval-actions .btn.primary') as HTMLButtonElement).click())
+    await act(async () => (host.querySelector('.approval-choices [data-choice="approve"]') as HTMLButtonElement).click())
     await renderReq({ ...mine, status: 'approved', answeredBy: { via: 'tunnel', callerUnit: UNIT, callerName: 'Pixel 9' } })
     expect(suffix()).toBeNull()
   })

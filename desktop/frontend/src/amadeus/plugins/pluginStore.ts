@@ -98,7 +98,7 @@ import { openPanel, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAv
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
-import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
+import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, rescanPlugins, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
 import { buildPluginTriggerUpserts, isPluginOwnedRule, normalizeVaultRel } from './pluginAutomation'
 import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
@@ -1314,7 +1314,7 @@ function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
 /** 匿名遥测 plugin_lifecycle 的 blocked:门禁挡下(接口版本 / 最低版本 / 清单坏 / 开发源声明文件扩展名)或用户想开但前置没齐的插件,
  *  同一插件同一原因这个窗口只报一次(主进程再去重)。 */
 const blockedReported = new Set<string>()
-const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other' }
+const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other', identity: 'other' }
 function reportBlocked(s: Pick<PluginState, 'plugins' | 'activeIds' | 'disabledIds'>): void {
   try {
     for (const p of s.plugins) {
@@ -4197,6 +4197,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
     // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
     call: (t, addons) => pluginAddonsCall(t, addons),
+    rescan: (t) => rescanPlugins(t).then(() => true, () => false),
     changed: () => announcePluginRuntimeChanged(),
     plugins: () => get().plugins,
     wanted: (p) => pluginWanted(p, get().disabledIds),
