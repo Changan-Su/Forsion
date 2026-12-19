@@ -10,6 +10,8 @@ import { claimHostMount } from '@lcl/components'
 import { pluginDisplayName } from './display'
 import type { AmadeusPlugin, PluginHomeApi, PluginHomeLayout, PluginHomeMountOptions, PluginHomeWidgetInfo } from './types'
 import { listWidgets } from '../../services/widgetClient'
+import { componentKey, looksLikeComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
+import { findWidget, widgetTitle, type OwnedWidget } from './widgetFaces'
 import { currentLocale, subscribeLocale, translate } from '../../i18n'
 import { track } from '../../achievements/store'
 import {
@@ -28,7 +30,7 @@ const loadMod = (): Promise<MountMod> => (modLoad ??= import('../../views/homeWi
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 /** 一张卡的头信息(非 React 读法)。内置卡标题的词条登记在 homeWidgetKinds 里,它还没载入时先回 id,载入后经 subscribe 通知。 */
-export function homeWidgetInfo(id: string, plugins: readonly AmadeusPlugin[]): PluginHomeWidgetInfo {
+export function homeWidgetInfo(id: string, plugins: readonly AmadeusPlugin[], widgets: readonly OwnedWidget[] = []): PluginHomeWidgetInfo {
   if (isBuiltinWidget(id)) {
     const key = `home.w.${id.slice('builtin:'.length)}`
     const title = translate(key)
@@ -42,6 +44,14 @@ export function homeWidgetInfo(id: string, plugins: readonly AmadeusPlugin[]): P
     if (!p || !spec || p.blocked) return { id, kind: 'plugin', show: false, title: '', owner: p ? pluginDisplayName(p, locale) : plug.pluginId, canOpen: false }
     return { id, kind: 'plugin', show: true, title: locale === 'en' && spec.titleEn ? spec.titleEn : spec.title, owner: pluginDisplayName(p, locale), canOpen: !!spec.space }
   }
+  // 插件自绘组件(pw:…,2026-12-19+):插件没在运行时也 show —— 宿主画「插件没在运行」占位,摆放不丢
+  if (looksLikeComponentKey(id)) {
+    const c = parseComponentKey(id)
+    const p = c ? plugins.find((x) => x.id === c.pluginId) : undefined
+    const reg = c && p && !p.blocked ? findWidget(widgets, c.pluginId, c.widgetId) : undefined
+    const locale = currentLocale()
+    return { id, kind: 'plugin', show: !!c, title: reg ? widgetTitle(reg.item, locale) : '', owner: p ? pluginDisplayName(p, locale) : c?.pluginId ?? '', canOpen: false }
+  }
   // Agent 做的卡(w_…):标题要问引擎,画卡头请用 mount(…, { part: 'head' })
   return { id, kind: 'agent', show: /^w_[A-Za-z0-9_-]{1,64}$/.test(id), title: '', owner: '', canOpen: false }
 }
@@ -51,13 +61,15 @@ export interface HomeApiDeps {
   alive: () => boolean
   own: (off: () => void) => () => void
   plugins: () => readonly AmadeusPlugin[]
+  /** 插件自绘组件的注册(ctx.registerWidget);缺省 = 没有。 */
+  widgets?: () => readonly OwnedWidget[]
   subscribePlugins: (cb: () => void) => () => void
 }
 
-export function createHomeApi({ alive, own, plugins, subscribePlugins }: HomeApiDeps): PluginHomeApi {
+export function createHomeApi({ alive, own, plugins, widgets = () => [], subscribePlugins }: HomeApiDeps): PluginHomeApi {
   /** 这个插件上一次 layout.read 读失败了 —— 它接下来写的整份不可信。 */
   let baseFailed = false
-  const info = (id: string): PluginHomeWidgetInfo => homeWidgetInfo(id, plugins())
+  const info = (id: string): PluginHomeWidgetInfo => homeWidgetInfo(id, plugins(), widgets())
   // 订了才拉卡头模块:内置卡标题的词条在里面
   const subscribe = (cb: () => void): (() => void) => {
     if (!alive() || typeof cb !== 'function') return () => {}
@@ -72,7 +84,12 @@ export function createHomeApi({ alive, own, plugins, subscribePlugins }: HomeApi
     widget: (id) => info(str(id)),
     library: async () => {
       await loadMod().catch(() => null)
-      const fromPlugins = plugins().filter((p) => !p.blocked).flatMap((p) => (p.widgets ?? []).map((w) => pluginWidgetId(p.id, w.id)))
+      const live = plugins().filter((p) => !p.blocked)
+      const fromPlugins = [
+        ...live.flatMap((p) => (p.widgets ?? []).map((w) => pluginWidgetId(p.id, w.id))),
+        // 声明了 library 的自绘组件(带着那组参数)
+        ...widgets().flatMap(({ pluginId, item }) => (item.library && live.some((p) => p.id === pluginId) ? [componentKey(pluginId, item.id, item.library.params ?? {})] : [])).filter((k): k is string => !!k),
+      ]
       // 引擎没连上就只少 Agent 做的那几张,不整页失败
       const agent = await listWidgets().then((w) => w.filter((x) => x.entry === 'widget.json'), () => [])
       return [

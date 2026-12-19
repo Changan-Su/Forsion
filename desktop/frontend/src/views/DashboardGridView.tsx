@@ -41,7 +41,11 @@ import { PageScopeCtx, setActivePageScope, usePageStore, useScopedPageStore } fr
 import { BlockHost } from '@amadeus/components/BlockHost'
 import { askString } from '@amadeus/components/askString'
 import { dashBaseName, parseWidget, webviewUrlAllowed, widgetSource } from '@amadeus-shared/dashboard'
-import { parseWidgetRef } from '@amadeus-shared/widgetBoard'
+import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
+import { componentKey, looksLikeComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
+import { findWidget, widgetTitle as pluginWidgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginDisplayName } from '../amadeus/plugins/display'
 import { WidgetHost } from '../components/WidgetHost'
 import { HomeWidgetPicker } from './HomeWidgetPicker'
 import { useWidgets, invalidateWidgets } from '../services/widgetClient'
@@ -252,10 +256,21 @@ const minOf = (profile: CardProfile): { w: number; h: number } => profile.min ??
 
 /** 卡片类型 → 真正支持的尺寸与视觉表面。未知 view 缺省 lg/full 两档 + 视图通用下界。 */
 /** 小组件(对话里做的卡,```widget 围栏只写 id):和内置卡分开,表格 / 合计要地方,缺省「大」。 */
+/** 插件自绘组件的插件没在运行时:不知道它允许哪些档,一律放行,存着的格子原样。 */
+const PLUGIN_OFF_PROFILE: CardProfile = { sizes: ['sm', 'md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary' }
 const WIDGET_REF_PROFILE: CardProfile = { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', min: { w: 3, h: 3 } }
 
 function profileOf(content: string): CardProfile {
-  if (parseWidgetRef(content)) return WIDGET_REF_PROFILE
+  const ref = parseWidgetRef(content)
+  if (ref) {
+    // 插件组件:尺寸按它注册时声明的(没在运行 = 照小组件的缺省,摆放不变)
+    if (!looksLikeComponentKey(ref.id)) return WIDGET_REF_PROFILE
+    const c = parseComponentKey(ref.id)
+    const sizes = c ? findWidget(usePluginStore.getState().widgetFaces, c.pluginId, c.widgetId)?.item.sizes : undefined
+    if (sizes?.length) return { sizes: sizes as DashboardCardSize[], defaultSize: sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1], surface: 'summary' }
+    // 插件没在运行:放开所有档、下界取最小档 —— 占位不把存着的格子撑大,也不挤动邻居
+    return PLUGIN_OFF_PROFILE
+  }
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
     if (widget.opts.type === 'home-agent-note' || widget.opts.type === 'home-widget-file') return { sizes:['md','wide','lg','full'], defaultSize:'md', surface:'summary', min:{w:3,h:2} }
@@ -321,6 +336,8 @@ export function DashboardGridView(props: ViewProps & { footer?: ReactNode }) {
 
 function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const { t, locale } = useI18n()
+  const widgetFaces = usePluginStore((s) => s.widgetFaces)
+  const pluginsList = usePluginStore((s) => s.plugins)
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
   const isObject = dashPath.startsWith('plugin:')
@@ -379,7 +396,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const read3 = useMemo(() => readDash3Layout(fmExtra), [fmExtra])
   const layout: Dash3Layout = read3.ok ? read3.layout : {}
   // 板上的小组件:卡头标题读原件(同一份缓存,原件改了跟着变)
-  const refIds = ids.flatMap((id) => parseWidgetRef(blocks[id]?.content ?? '')?.id ?? [])
+  // 插件组件的引用键不进这张表(它们不是引擎里的原件,名字和卡身按注册现取)
+  const refIds: string[] = ids.flatMap((id) => parseWidgetRef(blocks[id]?.content ?? '')?.id ?? []).filter((id) => !looksLikeComponentKey(id))
   const refStates = useWidgets(refIds)
   // 「自由摆位 → 自动排版」的迁移横幅住在**画布版**里(路由把带 dashboard2: 的老文件送去那边),
   // 这里不会遇到待迁移的文件。
@@ -921,6 +939,22 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
       items.push({ id: 'directory', title: t('dashgrid.dbViews').replace(/…$/, ''), group: 'data', Icon: LayoutGrid,
         next: 'choose', apply: () => setDirectory(true) })
     }
+    // 插件自绘组件里声明了 library 的(带固定参数就能摆;只对某个对象有意义的组件从聊天里固定,不在这里)
+    for (const { pluginId, item } of widgetFaces) {
+      if (!item.library) continue
+      const key = componentKey(pluginId, item.id, item.library.params ?? {})
+      if (!key) continue
+      const plugin = pluginsList.find((p) => p.id === pluginId)
+      const sizes = (item.sizes?.length ? item.sizes : ['md', 'wide', 'lg', 'full']) as DashboardCardSize[]
+      const size = sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1]
+      items.push({ id: `plugin-widget:${pluginId}/${item.id}`, title: pluginWidgetTitle(item, locale), Icon: LayoutGrid, group: 'content',
+        alias: plugin ? pluginDisplayName(plugin, locale) : pluginId, sizes, initial: size,
+        apply: (picked) => {
+          // 同一组参数板上已有一张:不再摆第二张(拿掉时按键拿,两张会一起没)
+          if (Object.keys(blocks).some((b) => parseWidgetRef(blocks[b]?.content ?? '')?.id === key)) return
+          insertCard(widgetRefSource({ id: key }), cellForSize(picked && sizes.includes(picked) ? picked : size))
+        } })
+    }
     for (const { key, labelKey, icon } of ADD_MENU) {
       items.push({ id: key, title: t(labelKey).replace(/…$/, ''), Icon: icon,
         group: key === 'stat' || key === 'chart' ? 'data' : 'content',
@@ -993,6 +1027,11 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
 
   const cardOf = (id: string): { widget: ReturnType<typeof parseWidget>; title: string | null; Icon: typeof LayoutGrid | null; openable: null | (() => void) } => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
+    if (ref && looksLikeComponentKey(ref.id)) {
+      const c = parseComponentKey(ref.id)
+      const reg = c ? findWidget(widgetFaces, c.pluginId, c.widgetId) : undefined
+      return { widget: null, title: reg ? pluginWidgetTitle(reg.item, locale) : t('widget.kind'), Icon: LayoutGrid, openable: null }
+    }
     if (ref) {
       const st = refStates[refIds.indexOf(ref.id)]
       return { widget: null, title: st?.status === 'ok' ? st.widget.title || st.widget.name : t('widget.kind'), Icon: LayoutGrid, openable: null }
@@ -1025,6 +1064,10 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
 
   const renderBody = (id: string, size: DashboardCardSize, width: number, height: number, open: (() => void) | null): ReactNode => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
+    if (ref && looksLikeComponentKey(ref.id)) {
+      // 锁着 / 冻结的板不给占位上的「从这里拿掉」(和卡片菜单一样)
+      return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} surface="dashboard" size={size as WidgetSize} onRemove={locked ? undefined : () => removeCard(id)} /></div>
+    }
     if (ref) {
       const state = refStates[refIds.indexOf(ref.id)]
       const raw = blocks[id]?.content || ''
@@ -1384,7 +1427,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
         <>
           <div className="dash-menu-scrim" onClick={() => setCardMenu(null)} />
           <div ref={cardMenuFix.ref} className="dash-add-menu" style={{ position: 'fixed', left: cardMenu.x, top: cardMenu.y, ...cardMenuFix.style }}>
-            {(boundOptions(cardMenu.id)?.type === 'home-slot' || parseWidgetRef(blocks[cardMenu.id]?.content || '')) &&
+            {/* 「重新关联」只给 Agent 小组件:它的选择器只列 Agent 做的原件,插件组件会被换成别的东西 */}
+            {(boundOptions(cardMenu.id)?.type === 'home-slot' || !looksLikeComponentKey(parseWidgetRef(blocks[cardMenu.id]?.content || '')?.id ?? 'pw:')) &&
               <button onClick={() => { chooseOriginal(cardMenu.id);setCardMenu(null) }}>{t('dashgrid.relink')}</button>}
             {databaseCore && boundOptions(cardMenu.id)?.type === 'amadeus-db' && <button onClick={() => {
               setDirectory(cardMenu.id); setCardMenu(null)

@@ -8,6 +8,8 @@ import { useWorkspace } from '@lcl/engine'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { openNote, openFile, opensAsTab } from './amadeusNav'
 import { openWsFile, hostTargetFor } from './views/wsFileNav'
+import { matchFileType } from '@amadeus/plugins/pluginStore'
+import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { whenWorkspaceReady } from './deepLinkInstall'
 import { whenAmadeusPluginsReady, ensureAmadeusReady } from './amadeusPlugins'
 import { windowKind } from './windowKind'
@@ -56,6 +58,9 @@ export function openExternalFile(path: string): void {
   else if (rel && /\.md$/i.test(rel)) void openNote(rel, { newTab: true })
   else if (rel && opensAsTab(rel)) openFile(rel, { newTab: true }) // 库内 PDF 走「默认打开方式」(装了 Better PDF 的人进插件)
   else if (/\.pdf$/i.test(path)) openFile(norm(path), { newTab: true })
+  // 库外 Office 三种:插件(声明了 external)认领了进它的视图;没认领 / 选了「不用插件」照旧 wsfile 内置预览。
+  // 不能无条件交 openFile:没人认领时它会落到 openVaultFile(库内路径的系统程序),库外路径到不了那里。
+  else if (pluginTakeoverSuffix(path) && matchFileType(norm(path))) openFile(norm(path), { newTab: true })
   else openWsFile(hostTargetFor(path, path.split(/[/\\]/).pop() || path))
 }
 

@@ -44,6 +44,26 @@ export function isOverridableBuiltinType(p: string): boolean {
   return OVERRIDABLE_BUILTIN_SUFFIXES.some((ext) => n.endsWith(ext))
 }
 
+/** 插件可接管的**非内置**后缀:宿主自己没有专属视图(库里交系统程序,库外进 wsfile 内置只读预览),
+ *  插件认领了就进插件视图,设置页「默认打开方式」也列它们。不要求 `override: true`(不是内置类型,没有可遮蔽的)。
+ *  ⚠️ 刻意**不**进 BUILTIN_FILE_SUFFIXES / OVERRIDABLE_BUILTIN_SUFFIXES:那两张表管的是内置视图的地盘。
+ *  只收宿主只读桥服务得了的格式(electron/amadeus/externalFile.ts):宏格式 `.docm/.xlsm/.pptm`、
+ *  `.csv/.tsv`、旧二进制格式不在这里。 */
+export const PLUGIN_TAKEOVER_SUFFIXES = ['.docx', '.xlsx', '.pptx'] as const
+
+/** path(或一条扩展名声明)落在「插件可接管的非内置后缀」上时,返回那个后缀。 */
+export function pluginTakeoverSuffix(p: string): (typeof PLUGIN_TAKEOVER_SUFFIXES)[number] | undefined {
+  const n = p.toLowerCase()
+  return PLUGIN_TAKEOVER_SUFFIXES.find((ext) => n.endsWith(ext))
+}
+
+/** 库外(本机绝对路径)文件能交给插件视图的后缀 = 宿主有只读桥的那几种:PDF(另有批注旁挂文件)+ Office 三种(只读)。
+ *  入口(wsFileNav / 聊天引用 / 系统「用 Forsion 打开」/ Desk)只对这些后缀问插件,其余一律内置预览。 */
+export function isExternalBridgeType(p: string): boolean {
+  const n = p.toLowerCase()
+  return n.endsWith('.pdf') || !!pluginTakeoverSuffix(n)
+}
+
 /** `.md` 目标是不是「笔记」(而不是某个文件类型)。
  *  判据 = **不在内置后缀表上**就是笔记。刻意不写「带两个点就不是笔记」那种形状启发式:
  *  `X.fd.md`(子笔记夹)、`ADR.001.md`(带版本号的名字)都是货真价实的笔记(Codex 评审 medium)。

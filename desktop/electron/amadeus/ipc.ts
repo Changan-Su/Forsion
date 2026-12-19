@@ -3,6 +3,7 @@ import { contentSyncOwned, contentSyncOwnedStrict, readMaskedAmadeusConfig } fro
 import { readLegacyCutoverRoots } from '../legacyCutoverRoots'
 import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
+import { externalSystemOpenPath, openCheckedWithSystem, readExternalOffice, vaultSystemOpenPath } from './externalFile'
 import { constants as fsConstants, promises as fs, readdirSync, readFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
@@ -1107,6 +1108,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return path.basename(result.filePath)
   })
   handle(IPC.readExternalPdf, (_e, p: string, annotations?: boolean) => readExternalPdf(p, annotations))
+  // Office files outside the vault: read only. Deliberately no write / sidecar / export handler.
+  handle(IPC.readExternalOffice, (_e, p: string) => readExternalOffice(p))
+  // file.openWithSystem for an external file view: only a validated .pdf/.docx/.xlsx/.pptx path, never an arbitrary one.
+  handle(IPC.openExternalWithSystem, (_e, p: string) => openCheckedWithSystem(() => externalSystemOpenPath(p), (t) => shell.openPath(t)))
+  // file.openWithSystem for a vault file view: realpath'd target must stay inside the vault and be .pdf/.docx/.xlsx/.pptx.
+  // The file tree's own "open with system app" keeps IPC.openVaultFile.
+  handle(IPC.openVaultFileWithSystem, (_e, rel: string) => openCheckedWithSystem(() => vaultSystemOpenPath(vault.getRoot(), vault.absPath(rel)), (t) => shell.openPath(t)))
   handle(IPC.writeExternalPdfAnnotations, (_e, p: string, bytes: Uint8Array, backup?: number) => writeExternalPdfAnnotations(p, bytes, backup))
 
   // ── 插件私有数据 blob(ctx.loadData / ctx.saveData)。~/.forsion/plugins-data/<id>.json。

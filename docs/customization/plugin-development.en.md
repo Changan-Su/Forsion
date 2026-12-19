@@ -1539,6 +1539,33 @@ A plugin with an engine half can give the tools it registers a result card: afte
 
 A card sits in the chat by default, with "Open in Desk" at its top right. A plugin can also declare that a card goes straight into the Agent Desk (for whiteboards and boards that need room); the chat then keeps a placeholder card that says "Showing in Desk", and "Back to chat" moves it back. The ⋯ menu at the top of the Desk has "Move back to chat" too. The plugin keeps state such as zoom and scroll position across moves. On phones, with the Agent Desk turned off, or when the window is too narrow for the Desk, cards always show in the chat. A card can quote part of its content above the chat input, the same as selecting text in a reply and quoting it, and you decide whether to send it; cards cannot write files or send messages for you. For the API, see the "Tool result cards" section of the plugin development skill.
 
+## Widgets you draw
+
+A result card lives in one reply. From 2026-12-19 a plugin can register a **widget** with `ctx.registerWidget?.(…)`: registered once, used in several places. When one of its tool calls succeeds, the widget shows at the end of that stretch of tool records (same place and frame as a result card, and it can also open in the Desk); under its header a second row reads "Widget · Add to cards / Save to dashboard / Put on Home / ⋯", which pins it there. A widget that declares `library` also shows in the dashboard and Home widget libraries.
+
+A registration gives the name (Chinese and English), the dashboard sizes it allows, how to draw it with `mount(el, { params, surface, size, call, state, markDeleted })`, and which tool calls map to it:
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['md', 'wide', 'lg', 'full'],
+  tools: [{ tool: 'local_feed', match: (call) => call.args?.action === 'post', params: (call) => ({ id: JSON.parse(call.result).id }) }],
+  mount(el, w) { /* read the post by w.params.id, then draw; call w.markDeleted() only when the read says it is gone */ },
+})
+```
+
+A few rules:
+
+- **A pin is a reference**: plugin id + widget id + params, not a snapshot of the card. Every place mounts the widget again and the plugin reads again, so changes to the object show up everywhere. Put ids in params (plain JSON, up to 1 KB), not content. The same params are the same widget: in one reply only the last call with those params gets a card and earlier ones fall back to a tool record; past 5 widgets in one reply, the rest fold into "N more".
+- **Ownership is the same as for result cards**: only tools your own engine half registered, and nothing while the tool list is unknown. Register either a widget or a result card for a tool, not both. `registerToolResultRenderer` still works and counts as a widget that only goes to chat and cannot be pinned.
+- **Deleted is not unreadable**: call `markDeleted()` only when your own read says the object is gone. The chat card is then marked "Deleted" and its pin buttons are turned off, and pinned copies show "The original was deleted" with "Remove from here". A failed read, an unfinished sync or being offline is not deletion.
+- **Plugin not running**: while the plugin is disabled, reloading or not installed, the chat shows a tool record; pinned copies keep their place and show "This widget's plugin isn't running", then come back when it runs again. Nothing is lost.
+- **Check params**: pinned params may come from a dashboard file synced from another device, so validate them in `mount` (id format and so on). Only chat and the Desk pass `call` (the tool call); pinned copies don't.
+- **Phone**: the phone has no card rail and no Home widgets, so the pin row is desktop only; in chat the widget draws where it can, otherwise the call stays a tool record.
+
+**Opening a Space at a target**: `ctx.app.openSpace?.(id, { target })` can carry a string of up to 512 characters to the window that ends up showing the Space, including a Space locked to a window of its own. Receive it in `ctx.app.onOpenTarget?.((e) => …)` (only your own targets, dropped after 15 seconds) and do the positioning there, not after `openSpace` resolves. Older versions have no `onOpenTarget`: open, then position yourself as before. For the API, see the "Widgets you draw" section of the plugin development skill.
+
 ## Process-row sentences
 
 Tangu folds a reply's tool calls into one process row; expanded, each call is one line. A plugin tool's line reads "plugin name · tool name" plus its first argument by default. A plugin with an engine half can call `ctx.registerToolLabel?.(…)` to describe its own tools in plain language instead, such as "Clicking “Send” in Chatter" or "Typed “See you tomorrow” in Chatter", optionally with the icon of the app being worked on. Claiming works like tool result cards: only tools the plugin's own engine half registered are handed to it.
@@ -1643,7 +1670,7 @@ registerSettingsView({ category: 'forsion', ... })
 
 Since 2026-10-17 the host offers a few more seams (added with the Guide Space in Forsion Extend):
 
-- `ctx.app.openSpace?(id)` switches to a Space and resolves once its layout is built; an unknown id returns `false`. From 2.13.8 it behaves like clicking the Space in the Ribbon: in a Space window locked to another Space, it opens that Space in its own window and leaves this window where it is. If the window is locked and can't open a new one, it returns `false`.
+- `ctx.app.openSpace?(id)` switches to a Space and resolves once its layout is built; an unknown id returns `false`. From 2.13.8 it behaves like clicking the Space in the Ribbon: in a Space window locked to another Space, it opens that Space in its own window and leaves this window where it is. If the window is locked and can't open a new one, it returns `false`. From 2026-12-19 it takes `{ target }`, delivered by `ctx.app.onOpenTarget?.(cb)` in the window that shows the Space; see the end of "Widgets you draw".
 - `ctx.app.openLink?(url)` opens a `forsion://` link inside the app. It only navigates, never runs anything. `forsion://` links in plugin pages, inbox letters and note text are already handled inside the app without going through the system.
 - `ctx.app.runCommand?(id)` runs an existing command-palette command. **First-party built-in bundles only**; for any other plugin it returns `false`.
 - `ctx.app.spotlight?` (since 2026-10-19, **first-party built-in bundles only**) rings one spot the host has marked in the real interface (anchors: `ribbon-spaces`, `chat-composer`, `note-new`, `note-body`, `note-canvas`, `agent-new`) and shows a small card beside it with the step and what to do. It doesn't dim the screen or block clicks, and only one spot shows at a time; if the target sits in a collapsed sidebar, the host opens that sidebar first. The returned promise gives the result: `ok` (Got it / Esc), `mute` (Don't show again; the plugin should remember it and not ring it again), `gone` (the target disappeared), `missing` (unknown anchor, still not on screen after 2 seconds, or not a first-party bundle) or `replaced` (a newer spotlight took over); pass `null` to close it, which gives `closed`. Older hosts don't have the method, so call it with `?.` and fall back to the old behaviour.
@@ -1797,6 +1824,27 @@ Set both `external: true` and `override: true` to handle external PDFs opened wi
 For an external PDF, `mount(el, file)` receives `file.io`: `readBytes(path)` reads this PDF or its adjacent `.<filename>.annot.json`; `writeBytes(path, bytes)` writes only that annotation sidecar or a `.broken-<timestamp>` recovery copy. The source PDF remains read-only. `saveCopy(name, bytes)` shows the native Save As dialog, returns the saved name or `null` on cancellation, and refuses to overwrite the source. The general `ctx.app` file APIs remain vault-scoped. Surface write failures when the source directory is read-only.
 
 A file-type cleanup may return `Promise<void>`. Closing a tab waits for its final save before revoking `file.io`; disabling the plugin still revokes immediately. When multiple tabs share a document, discard the handle belonging to a closed tab. External files are not imported into a vault or sent through note storage.
+
+### Word, Excel and PowerPoint files (2026-12-19+, desktop)
+
+`.docx`, `.xlsx` and `.pptx` are not built-in types. Claim them directly, without `override`:
+
+```js
+ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount })
+```
+
+Once claimed, these files in the vault open in your view. Without a claiming plugin they still open in the system app, and the file tree's context menu always keeps "Open with the system app". Settings → Plugins → Installed → "Default openers" lists the three suffixes (Automatic / No plugin / a specific plugin). With "No plugin", files in the vault open in the system app and files outside it open in the built-in preview. Names in the tree and on tabs keep the suffix (`Report.docx`) whether or not a plugin is enabled.
+
+Set `external: true` to also take these files from outside the vault (the operating system's Open With action, file references in chat, local files on the Agent desk). Outside the vault `file.io` is read-only: `readBytes(path)` reads only this file and rejects files over the host's size cap (128 MB); `writeBytes` always rejects and there is no `saveCopy`. The host never writes to the Office original or creates files next to it.
+
+When your view cannot show a file (damaged, macro-enabled, encrypted), offer an "Open with the system app" button that calls `file.openWithSystem?.()` from `mount(el, file)`. It opens only this file and takes no path. In and outside the vault only `.pdf` / `.docx` / `.xlsx` / `.pptx` are accepted (the host checks the real target, so claiming another suffix does not make it openable), and a vault file must still resolve inside the vault. It resolves `true` only when the system accepted the request, `false` when it could not or the view has closed. Only a desktop local vault offers it; web, mobile, a desktop online vault and older hosts don't have it, so hide the button there:
+
+```js
+if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })
+else button.hidden = true
+```
+
+The external gate applies to every suffix: outside the vault only `.pdf` and these three reach a plugin view. Any other suffix (including the macro formats `.docm` / `.xlsm` / `.pptm` and `.csv`) opens in the built-in preview even when the plugin declares `external`. Older hosts without this API always use the built-in preview for external Office files.
 
 ## Coordinated View layout
 
