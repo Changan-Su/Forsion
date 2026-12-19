@@ -14,9 +14,11 @@ export const OMNI_VOICES = ['Tina', 'Cindy', 'Raymond', 'Katerina', 'Ryan', 'Mia
 export const AUDIO_VOICES = ['longanqian', 'longanlingxin', 'longanlufeng', 'longanlingxi', 'longanxiaoxin', 'longanfengyue', 'longanyuanfei', 'longanhuan_v3.6', 'longjielidou_v3.6',
   'longpaopao_v3.6', 'longhuohuo_v3.6', 'longchuanshu_v3.6', 'loongmary', 'loongeva_v3.6', 'loongjohn', 'daniel', 'echo', 'hannah', 'sherry',
   'longanqian_v3.1', 'longanhuan_v3.1', 'longanlingxin_v3.1', 'longanfengyue_v3.1', 'xunanchuan_v3.1', 'beth_v3.1', 'betty_v3.1', 'cally_v3.1']
-// 火山引擎豆包实时语音(Seeduplex)的系统音色:官方端到端实时语音示例里的四个 + 语音合成 3.0 里的通用音色,12-19 用探针逐个实测接通出声的才列
-// (scripts/doubao-realtime.probe.mjs --only voices)。名字是火山引擎控制台里的中文名。
-export const DOUBAO_VOICES = ['zh_female_vv_jupiter_bigtts', 'zh_female_xiaohe_jupiter_bigtts', 'zh_male_yunzhou_jupiter_bigtts', 'zh_male_xiaotian_jupiter_bigtts']
+// 火山引擎豆包实时语音(Seeduplex)的系统音色:端到端实时语音示例里的四个(jupiter)+ 语音合成 3.0 表里的几个通用音色(uranus)。
+// 12-19 用探针对真上游逐个接通、念一句,都出了声;编造的 ID 接得通但不出声(负对照)。scripts/doubao-realtime.probe.mjs --only voices
+export const DOUBAO_VOICES = ['zh_female_vv_jupiter_bigtts', 'zh_female_xiaohe_jupiter_bigtts', 'zh_male_yunzhou_jupiter_bigtts', 'zh_male_xiaotian_jupiter_bigtts',
+  'multi_female_tuanzi_v3_uranus_bigtts', 'multi_female_zhixingnv_v3_uranus_bigtts', 'multi_female_wenrouxiaoya_v3_uranus_bigtts', 'multi_male_youyoujunzi_v3_uranus_bigtts',
+  'multi_male_yangguangqingnian_v3_uranus_bigtts', 'multi_female_jenny_v3_uranus_bigtts', 'multi_male_jamie_v3_uranus_bigtts']
 // 百炼无音色列表 API,静态维护常用项;全量见「Qwen-TTS 音色列表」文档
 export const BAILIAN_READ_VOICES = ['Cherry', 'Serena', 'Ethan', 'Chelsie', 'Nofish', 'Jennifer', 'Ryan', 'Katerina', 'Dylan', 'Jada', 'Sunny', 'Rocky', 'Kiki', 'Marcus', 'Roy', 'Peter']
 export const OPENAI_READ_VOICES = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']
@@ -35,6 +37,13 @@ registerMessages({
   'voice.call.zh_female_xiaohe_jupiter_bigtts.name': m('小何', 'Xiaohe'), 'voice.call.zh_female_xiaohe_jupiter_bigtts.desc': m('女声', 'Female'),
   'voice.call.zh_male_yunzhou_jupiter_bigtts.name': m('云舟', 'Yunzhou'), 'voice.call.zh_male_yunzhou_jupiter_bigtts.desc': m('男声', 'Male'),
   'voice.call.zh_male_xiaotian_jupiter_bigtts.name': m('小天', 'Xiaotian'), 'voice.call.zh_male_xiaotian_jupiter_bigtts.desc': m('男声', 'Male'),
+  'voice.call.multi_female_tuanzi_v3_uranus_bigtts.name': m('团子', 'Tuanzi'), 'voice.call.multi_female_tuanzi_v3_uranus_bigtts.desc': m('女声', 'Female'),
+  'voice.call.multi_female_zhixingnv_v3_uranus_bigtts.name': m('知性女声', 'Poised'), 'voice.call.multi_female_zhixingnv_v3_uranus_bigtts.desc': m('女声', 'Female'),
+  'voice.call.multi_female_wenrouxiaoya_v3_uranus_bigtts.name': m('温柔小雅', 'Xiaoya'), 'voice.call.multi_female_wenrouxiaoya_v3_uranus_bigtts.desc': m('女声', 'Female'),
+  'voice.call.multi_male_youyoujunzi_v3_uranus_bigtts.name': m('悠悠君子', 'Youyou'), 'voice.call.multi_male_youyoujunzi_v3_uranus_bigtts.desc': m('男声', 'Male'),
+  'voice.call.multi_male_yangguangqingnian_v3_uranus_bigtts.name': m('阳光青年', 'Sunny youth'), 'voice.call.multi_male_yangguangqingnian_v3_uranus_bigtts.desc': m('男声', 'Male'),
+  'voice.call.multi_female_jenny_v3_uranus_bigtts.name': m('Jenny', 'Jenny'), 'voice.call.multi_female_jenny_v3_uranus_bigtts.desc': m('美语女声', 'American female'),
+  'voice.call.multi_male_jamie_v3_uranus_bigtts.name': m('Jamie', 'Jamie'), 'voice.call.multi_male_jamie_v3_uranus_bigtts.desc': m('美语男声', 'American male'),
   'voice.read.Cherry.name': m('芊悦', 'Cherry'), 'voice.read.Cherry.desc': m('普通话女声', 'Mandarin female'),
   'voice.read.Serena.name': m('苏瑶', 'Serena'), 'voice.read.Serena.desc': m('普通话女声', 'Mandarin female'),
   'voice.read.Ethan.name': m('晨煦', 'Ethan'), 'voice.read.Ethan.desc': m('普通话男声', 'Mandarin male'),

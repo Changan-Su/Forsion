@@ -46,7 +46,7 @@ import { runWithUserAgentScope } from '../seams/runContext.js';
 import { wellFormed } from '../llm/wellFormedJson.js';
 import { isStopUtterance } from './voiceStopWords.js';
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
-import { createDoubaoDialect, DOUBAO_DEFAULT_VOICE, type RealtimeDialect } from './realtimeDoubao.js';
+import { createDoubaoDialect, DOUBAO_DEFAULT_VOICE, doubaoLines, toSpeech, type RealtimeDialect } from './realtimeDoubao.js';
 import type { RealtimeEndpoint } from '../seams/cloudBrain.js';
 import { endLiveControlCall, liveControlAvailability, startLiveControl, stopLiveControl, type LiveControlAvailability, type LiveControlSink } from './voiceLiveControl.js';
 
@@ -329,7 +329,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   let delegatedItem: string | null = null;
   let reconnects = 0;
   /** liveSeq:实时操控的结果带着它,送出前那件已被改口 / 停掉就丢。 */
-  const heldReports: Array<{ item: object; liveSeq?: number }> = [];
+  const heldReports: Array<{ item: object; liveSeq?: number; spoken?: string }> = [];
   const userRow = (itemId: string) => {
     let e = userRows.get(itemId);
     if (!e) { let done!: (id: string | null) => void; const row = new Promise<string | null>((r) => { done = r; }); e = { row, done }; userRows.set(itemId, e); }
@@ -361,15 +361,20 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   let respondingForProgress = false;
 
   const toClient = (o: unknown): void => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(o)); };
-  const toUpstream = (o: unknown): void => {
+  /** spoken:豆包那条路上这条中途消息对应的、直接念给用户听的话(通话模型不读中途的文字条目,见 realtimeDoubao);千问那条路不用它。 */
+  const toUpstream = (o: unknown, spoken?: string): void => {
     if (upstream?.readyState !== WebSocket.OPEN) return;
-    for (const f of dialect ? dialect.out(o) : [o]) {
+    for (const f of dialect ? dialect.out(o, spoken) : [o]) {
       const raw = JSON.stringify(f);
       upstream.send(raw);
       // 台架仪器(12-19):TANGU_REALTIME_TRACE=<文件> 时把发给上游的非音频帧记下来(看清结果 / 进度 / 工具答复的先后)。只给台架用。记的是实际上线的那帧(豆包是翻译后的)。
       const trace = process.env.TANGU_REALTIME_TRACE;
       if (trace && (f as { type?: string })?.type !== 'input_audio_buffer.append') { try { appendFileSync(trace, `${Date.now()} ${raw.slice(0, 2000)}\n`); } catch { /* 记不下不影响通话 */ } }
     }
+  };
+  /** 豆包:不认的工具调用也要答(挂着不答,那一轮就一直等;千问那条路照旧不答)。 */
+  const ignoreCall = (callId: unknown): void => {
+    if (dialect && typeof callId === 'string') toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'ignored' }) } });
   };
   /** 收线:豆包要先 session.close(直接断开算 ContextCanceled)。 */
   const closeUpstream = (): void => {
@@ -411,17 +416,18 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     else requestResponse();
   };
 
-  const report = (text: string, forLiveSeq?: number): void => {
+  const report = (text: string, forLiveSeq?: number, spoken?: string): void => {
     if (closed) return;
     // 实时操控那条路(forLiveSeq 有值)用打了标的 user 条目:12-19 台架实测通话模型对通话中途的 system 条目常不理、原样复述上一句;关着开关的路照旧。
     const item = forLiveSeq !== undefined
       ? { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu result] (sent by Tangu, not said by the user) ${clip(text, 4000)}` }] } }
       : { type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: `[Tangu result] ${clip(text, 4000)}` }] } };
     // 正在换上游(重连中):先攒着,接上再送 —— 直接发会丢,而且 requestResponse 会把 responding 置真、没人来清,之后谁也要不到回复(Codex 10-02)。
-    if (upstream?.readyState !== WebSocket.OPEN) { heldReports.push({ item, ...(forLiveSeq !== undefined ? { liveSeq: forLiveSeq } : {}) }); return; }
-    toUpstream(item);
+    if (upstream?.readyState !== WebSocket.OPEN) { heldReports.push({ item, ...(forLiveSeq !== undefined ? { liveSeq: forLiveSeq } : {}), ...(spoken ? { spoken } : {}) }); return; }
+    toUpstream(item, spoken);
     requestResponse();
   };
+  const lines = (): ReturnType<typeof doubaoLines> => doubaoLines(start?.locale);
 
   /** liveSeqAtCall:开着实时操控时,调工具那一刻占的号(转写等待期间被改口 / 停 / 关开关就作废,不再起)。 */
   const delegate = async (task: string, heard: string, liveSeqAtCall?: number): Promise<void> => {
@@ -461,10 +467,10 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       const result = (await done).trim() || '(no output)';
       toClient({ type: 'tangu.run', status: 'done', run_id: runId, task });
       // 结果常以 run 动手前那句「我先看看」开头(低思考档尤甚);不点明「已经办完」,实时模型会照着那句再说一遍「正在查看」(10-02 live 实测)。
-      report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`);
+      report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, undefined, toSpeech(result));
     } catch (e: any) {
       toClient({ type: 'tangu.run', status: 'error', run_id: runId, task });
-      report(`The task failed: ${e?.message || e}`);
+      report(`The task failed: ${e?.message || e}`, undefined, lines().failed(String(e?.message || e)));
     }
   };
 
@@ -504,7 +510,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     const now = Date.now();
     if (responding || userSpeaking || upstream?.readyState !== WebSocket.OPEN || now - lastProgressAt < progressGapMs()) return;
     lastProgressAt = now;
-    toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu progress] (a status note from Tangu, not a request from the user) ${text}` }] } });
+    toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu progress] (a status note from Tangu, not a request from the user) ${text}` }] } }, text);
     progressPending = true;
     requestResponse();
   };
@@ -538,7 +544,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       const note = ok
         ? 'The user said stop, so Tangu stopped the task on the computer. If you answer, say it has stopped.'
         : 'The user said stop, but Tangu could not confirm the task stopped. Tell the user to check the screen.';
-      toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu status] (sent by Tangu, not said by the user) ${note}` }] } });
+      toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu status] (sent by Tangu, not said by the user) ${note}` }] } }, ok ? undefined : lines().unconfirmed);
       // 停了:模型对「停下」那句本来就会答,不另要一轮(免得说两遍);没确认停:一定要它说出来
       if (!ok) requestResponse();
     });
@@ -557,7 +563,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       liveRun = null;
       toClient({ type: 'tangu.run', status: 'error', task: run.task, error: e?.message || String(e) });
       toClient({ type: 'tangu.live', state: 'failed' });
-      report(`The task could not be started: ${e?.message || e}`, seq);
+      report(`The task could not be started: ${e?.message || e}`, seq, lines().notStarted(String(e?.message || e)));
       return;
     }
     if (closed || seq !== liveSeq) return; // 起的时候被改口 / 停掉了:插件已经处理,不再播报
@@ -571,14 +577,14 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       liveRun = null;
       toClient({ type: 'tangu.run', status: 'error', run_id: runId, task: run.task });
       toClient({ type: 'tangu.live', state: 'failed', run_id: runId });
-      report(`The task failed: ${e?.message || e}`, seq);
+      report(`The task failed: ${e?.message || e}`, seq, lines().failed(String(e?.message || e)));
       return;
     }
     if (closed || seq !== liveSeq) return;
     liveRun = null;
     toClient({ type: 'tangu.run', status: 'done', run_id: runId, task: run.task });
     toClient({ type: 'tangu.live', state: 'done', run_id: runId });
-    report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, seq);
+    report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, seq, toSpeech(result));
   };
 
   /** 当前能不能开、谁答的:读不到 = unavailable。 */
@@ -598,7 +604,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   const liveOff = (): void => {
     if (!live) return;
     live = false;
-    void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task on the computer stopped. Tell the user to check the screen.'); });
+    void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task on the computer stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
     void pushLiveSession(false).catch((e) => console.warn('[realtime] live control update failed:', e?.message || e));
   };
 
@@ -655,6 +661,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         if (text && !calledTool && !skipNextReply && !respondingForProgress) {
           const agentSlug = typeof s.run.agent_config?.agentSlug === 'string' ? s.run.agent_config.agentSlug : undefined;
           save(() => deps().state.finalizeAssistantMessage({ messageId: uuidv4(), sessionId: s.session_id, modelId: s.model, content: text, reasoning: '', toolCalls: [], toolResults: [], agentSlug }));
+          // 豆包:这轮是中继念的结果(模型没参与)→ 落库后重发整份 session,指令里的最近对话带上它,模型之后被问起才答得上
+          if (dialect && m.response?.spoken) save(() => pushLiveSession(live));
         }
         skipNextReply = false;
         respondingForProgress = false;
@@ -702,15 +710,15 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
               if (ok) { toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'stopped', note: 'Tangu already stopped the task because the user said stop.' }) } }); return; }
               // 没确认停:这次照常再叫插件停一次
               toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'stopping' }) } });
-              void stopLive().then((ok2) => { if (!ok2) report('Tangu could not confirm the task stopped. Tell the user to check the screen.'); });
+              void stopLive().then((ok2) => { if (!ok2) report('Tangu could not confirm the task stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
             });
             break;
           }
           toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify({ status: 'stopping' }) } });
-          void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task stopped. Tell the user to check the screen.'); });
+          void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
           break;
         }
-        if (m.name !== 'ask_tangu') break;
+        if (m.name !== 'ask_tangu') { ignoreCall(m.call_id); break; }
         // 为念进度要的那一轮里调的不认:进度来自屏幕上的东西,不是用户的请求。
         if (respondingForProgress) {
           toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify({ status: 'ignored', note: 'Only the user can ask for a task; a progress note is not a request.' }) } });
@@ -729,7 +737,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify(task ? { status: 'started', note: startedNote } : { status: 'error', note: 'Empty task.' }) } });
         // 起不来(建 run 失败等)也要告诉模型,别让它以为还在办(Codex 10-01)。
         if (liveSeqAtCall !== undefined) { liveRun = { seq: liveSeqAtCall }; stopUnconfirmed = false; }
-        if (task) void delegate(task, heard, liveSeqAtCall).catch((e) => { toClient({ type: 'tangu.run', status: 'error', task, error: e?.message || String(e) }); report(`The task could not be started: ${e?.message || e}`); });
+        if (task) void delegate(task, heard, liveSeqAtCall).catch((e) => { toClient({ type: 'tangu.run', status: 'error', task, error: e?.message || String(e) }); report(`The task could not be started: ${e?.message || e}`, undefined, lines().notStarted(String(e?.message || e))); });
         break;
       }
       case 'error':
@@ -773,7 +781,10 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     if (closed) return;
     const up = new WebSocket(ep.url, { headers: ep.headers });
     upstream = up;
-    dialect = ep.dialect === 'doubao' ? createDoubaoDialect({ model: ep.apiModel || '1.2.6.1' }) : null;
+    // loopback:豆包没有 response.create,没话可念时由转换层直接答中继「这轮完了」(异步,像上游回的一样;换了上游的不算)
+    dialect = ep.dialect === 'doubao'
+      ? createDoubaoDialect({ model: ep.apiModel || '1.2.6.1', loopback: (frames) => setImmediate(() => { if (!closed && upstream === up) frames.forEach(onUpstreamEvent); }) })
+      : null;
     up.on('open', () => {
       toUpstream({
         type: 'session.update',
@@ -790,8 +801,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       });
       toClient({ type: 'ready' });
       // 实时操控的结果:攒着期间那件被改口 / 停掉了就不送
-      const held = heldReports.splice(0).filter((h) => h.liveSeq === undefined || h.liveSeq === liveSeq).map((h) => h.item);
-      held.forEach(toUpstream);
+      const held = heldReports.splice(0).filter((h) => h.liveSeq === undefined || h.liveSeq === liveSeq);
+      held.forEach((h) => toUpstream(h.item, h.spoken));
       if (replay) toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: replay }] } });
       if (replay || held.length) requestResponse();
     });

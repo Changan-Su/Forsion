@@ -72,8 +72,9 @@ function open(step) {
     ws, frames, audio,
     send: (m) => { log('up', m); ws.send(JSON.stringify(m)); },
     say: (pcm) => new Promise((r) => queue.push({ buf: pcm, off: 0, done: r })),
-    seen: (pred) => frames.find((f) => f.dir === 'down' && pred(f.m)),
-    waitFor: async (pred, ms) => { const end = Date.now() + ms; while (Date.now() < end) { const f = c.seen(pred); if (f) return f; await sleep(50); } return null; },
+    seen: (pred, since = 0) => frames.find((f) => f.dir === 'down' && f.t >= since && f.m && pred(f.m)),
+    /** 只看 since(缺省 = 现在)之后到的帧。 */
+    waitFor: async (pred, ms, since = Date.now() - t0) => { const end = Date.now() + ms; while (Date.now() < end) { const f = c.seen(pred, since); if (f) return f; if (ws.readyState > 1) return null; await sleep(50); } return null; },
     downSince: (t) => frames.filter((f) => f.dir === 'down' && f.t >= t),
     now: () => Date.now() - t0,
     startMic: () => {
@@ -111,6 +112,7 @@ const VOICES = ['zh_female_vv_jupiter_bigtts', 'zh_female_xiaohe_jupiter_bigtts'
   'multi_female_tuanzi_v3_uranus_bigtts', 'multi_male_taocheng_v3_uranus_bigtts', 'multi_male_m191_v3_uranus_bigtts', 'multi_female_zhixingnv_v3_uranus_bigtts',
   'multi_female_wenrouxiaoya_v3_uranus_bigtts', 'multi_male_youyoujunzi_v3_uranus_bigtts', 'multi_male_yangguangqingnian_v3_uranus_bigtts',
   'multi_female_jenny_v3_uranus_bigtts', 'multi_male_jamie_v3_uranus_bigtts', 'multi_female_lisa_v3_uranus_bigtts', 'multi_male_tim_v3_uranus_bigtts'];
+if (opt('voices')) VOICES.splice(0, VOICES.length, ...opt('voices').split(','));
 if (ONLY.has('voices')) {
   summary.voices = {};
   for (const v of VOICES) {
@@ -129,74 +131,153 @@ if (ONLY.has('voices')) {
   }
 }
 
-// ② 一通完整的电话:打招呼 → 要求查东西(看工具调用的形状)→ 工具结果回传(两种外层)→ 中途发文字(几种写法)→ 中途 session.update(只换指令和工具)
+// ② 实验:每个一条新连接,互不污染。先说一句让会话进入状态,再做实验动作,看之后 8 秒内来了什么。
 if (ONLY.has('flow')) {
   const voice = opt('voice', 'zh_female_vv_jupiter_bigtts');
   const HELLO = pcmOf('你好，你叫什么名字', 'u-hello');
   const ASK = pcmOf('帮我查一下北京明天的天气', 'u-ask');
-  const c = await open('flow');
+  const RESULT = '[Tangu result] (sent by Tangu, not said by the user) Task complete. Beijing tomorrow: sunny, 3 to 12 degrees. Tell the user now.';
   const S = summary.steps;
-  c.send({ type: 'session.create', session: sessionOf(voice) });
-  S.create = (await c.waitFor((m) => m.type === 'session.created' || m.type === 'error', 6000))?.m ?? 'timeout';
-  c.startMic();
-  await sleep(500);
-  // 打招呼:事件顺序 + 各事件字段
-  let t = c.now(); await c.say(HELLO);
-  await c.waitFor((m) => m.type === 'response.done', 15000); await sleep(800);
-  S.hello = typesOf(c.downSince(t));
-  // 要求查东西:等工具调用
-  t = c.now(); await c.say(ASK);
-  const fc = await c.waitFor((m) => m.type === 'response.function_call_arguments.done', 20000);
-  S.functionCall = fc?.m ?? 'none';
-  await sleep(1500);
-  S.askEvents = typesOf(c.downSince(t));
-  const calls = fc ? (Array.isArray(fc.m.items) ? fc.m.items : [fc.m]) : [];
-  // 工具结果:先按文档(items[] + role tool + content input_text);报错再试 OpenAI 那种 item.function_call_output
-  if (calls.length) {
-    t = c.now();
-    c.send({ type: 'conversation.item.create', items: calls.map((x) => ({ call_id: x.call_id, role: 'tool', content: [{ type: 'input_text', text: JSON.stringify({ status: 'started', note: 'Tangu is working on it; the result will arrive as a [Tangu result] message.' }) }] })) });
-    await sleep(6000);
-    S.toolReplyDocShape = typesOf(c.downSince(t));
-    if (c.downSince(t).some((f) => f.m?.type === 'error')) {
-      t = c.now();
-      c.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: calls[0].call_id, output: JSON.stringify({ status: 'started' }) } });
-      await sleep(6000);
-      S.toolReplyOpenAiShape = typesOf(c.downSince(t));
-    }
+  const textOf = (evs) => evs.filter((f) => f.m?.type === 'response.output_text.done').map((f) => f.m.text).join(' / ');
+  const after = async (c, t, ms = 8000) => { await sleep(ms); const evs = c.downSince(t); return { events: [...new Set(typesOf(evs))], spoke: evs.some((f) => f.m?.type === 'response.output_audio.delta'), text: textOf(evs), errors: evs.filter((f) => f.m?.type === 'error').map((f) => f.m.error), closed: evs.find((f) => f.close)?.close ?? null }; };
+  const EXP = opt('exp', '') ? new Set(opt('exp').split(',')) : null;
+  const call = async (name, fn) => {
+    if (EXP && !EXP.has(name.split('_')[0]) && !EXP.has(name.split('_')[0].replace(/\d+$/, ''))) return;
+    const c = await open(name);
+    c.send({ type: 'session.create', session: sessionOf(voice) });
+    await c.waitFor((m) => m.type === 'session.created' || m.type === 'error', 6000, 0);
+    c.startMic(); await sleep(400);
+    await c.say(HELLO); await c.waitFor((m) => m.type === 'response.done', 15000); await sleep(500);
+    try { S[name] = await fn(c); } catch (e) { S[name] = { threw: e.message }; }
+    await c.close();
+    console.log(name, JSON.stringify(S[name]).slice(0, 600));
+  };
+  const askAndGetCall = async (c) => { const t = c.now(); await c.say(ASK); const fc = await c.waitFor((m) => m.type === 'response.function_call_arguments.done', 20000, t); return fc?.m?.items?.[0] || null; };
+  const toolReply = (c, id, obj) => c.send({ type: 'conversation.item.create', items: [{ call_id: id, role: 'tool', content: [{ type: 'input_text', text: JSON.stringify(obj) }] }] });
+  const textItem = (text, role = 'user') => ({ type: 'conversation.item.create', item: { type: 'message', role, content: [{ type: 'input_text', text }] } });
+
+  // A 文字条目(item 写法)能不能让它开口
+  await call('A_textItem', async (c) => { const t = c.now(); c.send(textItem(RESULT)); return after(c, t); });
+  // B items[] 写法
+  await call('B_textItems', async (c) => { const t = c.now(); c.send({ type: 'conversation.item.create', items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: RESULT }] }] }); return after(c, t); });
+  // C 文字条目 + input_audio_buffer.commit(强制判停)
+  await call('C_textItemCommit', async (c) => { const t = c.now(); c.send(textItem(RESULT)); c.send({ type: 'input_audio_buffer.commit' }); return after(c, t); });
+  // D 文字条目,然后用户再说一句:看它会不会把那条文字当上下文(问「结果是什么」)
+  await call('D_textThenSpeak', async (c) => { c.send(textItem(RESULT)); await sleep(1000); const t = c.now(); await c.say(pcmOf('结果怎么样了', 'u-result')); return after(c, t, 9000); });
+  // E 工具调用先不答;等的时候用户说话 → 模型理不理;10 秒后把真结果作为工具结果交回 → 念不念
+  await call('E_holdToolCall', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    const t1 = c.now(); await sleep(1500); await c.say(HELLO);
+    const whileHeld = await after(c, t1, 7000);
+    const t2 = c.now(); toolReply(c, it.call_id, { status: 'done', result: 'Beijing tomorrow: sunny, 3 to 12 degrees.' });
+    return { whileHeld, afterResult: await after(c, t2) };
+  });
+  // F 工具调用答「在做」之后,再交一次工具结果(同一个 call_id)→ 念不念
+  await call('F_secondToolReply', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    toolReply(c, it.call_id, { status: 'started' }); await c.waitFor((m) => m.type === 'response.done', 15000); await sleep(1000);
+    const t = c.now(); toolReply(c, it.call_id, { status: 'done', result: 'Beijing tomorrow: sunny, 3 to 12 degrees.' });
+    return after(c, t);
+  });
+  // G speech_text_buffer.commit(打招呼 / 指定文字合成)
+  await call('G_speechText', async (c) => { const t = c.now(); c.send({ type: 'speech_text_buffer.commit', text: '北京明天晴，三到十二度。' }); return after(c, t); });
+  // H 中途 session.update(整份)→ session.updated?之后照常出声?
+  await call('H_fullUpdate', async (c) => {
+    const t = c.now(); c.send({ type: 'session.update', session: sessionOf(voice, { instructions: 'You are Tangu. Live control is on. Answer in one short sentence.' }) });
+    const upd = await after(c, t, 2000);
+    const t2 = c.now(); await c.say(HELLO); return { upd, then: await after(c, t2, 7000) };
+  });
+  // I 插话:模型长篇说着,用户开口 → 服务端自己停不停;再试 response.cancel
+  await call('I_bargeIn', async (c) => {
+    const t = c.now(); await c.say(pcmOf('给我讲一个很长的关于猫的故事，至少十句话', 'u-story'));
+    await c.waitFor((m) => m.type === 'response.output_audio.delta', 10000, t); await sleep(2500);
+    const t2 = c.now(); await c.say(HELLO); const barge = await after(c, t2, 6000);
+    await c.say(pcmOf('再讲一个很长的狗的故事', 'u-story2')); await c.waitFor((m) => m.type === 'response.output_audio.delta', 10000); await sleep(2000);
+    const t3 = c.now(); c.send({ type: 'response.cancel' }); return { barge, cancel: await after(c, t3, 4000) };
+  });
+  // K 工具调用先不答、这期间没人说话,10 秒后把真结果当工具结果交回 → 念不念
+  await call('K_holdSilent', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    const t1 = c.now(); await sleep(10000); const meanwhile = await after(c, t1, 0);
+    const t2 = c.now(); toolReply(c, it.call_id, { status: 'done', result: 'Beijing tomorrow: sunny, 3 to 12 degrees.' });
+    return { meanwhile, afterResult: await after(c, t2) };
+  });
+  // L 上下文注入成对(user + assistant,文档说条数要偶数),再问「结果怎么样了」→ 它知不知道
+  await call('L_pairThenAsk', async (c) => {
+    const t0 = c.now();
+    c.send({ type: 'conversation.item.create', items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: RESULT }] }, { type: 'message', role: 'assistant', content: [{ type: 'input_text', text: '好的。' }] }] });
+    const ack = await after(c, t0, 1500);
+    const t = c.now(); await c.say(pcmOf('结果怎么样了', 'u-result')); return { ack, then: await after(c, t, 9000) };
+  });
+  // M 成对注入的另一种写法:两条单独的 item(user、assistant)
+  await call('M_twoItemsThenAsk', async (c) => {
+    const t0 = c.now();
+    c.send(textItem(RESULT)); c.send(textItem('好的。', 'assistant'));
+    const ack = await after(c, t0, 1500);
+    const t = c.now(); await c.say(pcmOf('结果怎么样了', 'u-result')); return { ack, then: await after(c, t, 9000) };
+  });
+  const STOP = { type: 'function', name: 'stop_tangu', description: 'Stop the task Tangu is doing on the computer right now. Call it whenever the user tells you to stop, cancel or not go on (in any language), even if you are not sure a task is still running. Only this call stops Tangu; saying you stopped does nothing by itself.', parameters: { type: 'object', properties: {}, required: [] } };
+  const liveCall = async (name, fn) => call(name, async (c) => {
+    c.send({ type: 'session.update', session: sessionOf(voice, { tools: [TOOL, STOP], instructions: INSTRUCTIONS + ' Live control is on: Tangu can operate the computer. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu.' }) });
+    await sleep(800); return fn(c);
+  });
+  // N 工具调用挂着(不答)时改口 → 会不会再调 ask_tangu
+  await liveCall('N_correctWhileHeld', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    await sleep(2000);
+    const t = c.now(); await c.say(pcmOf('不对，改成查上海的', 'u-correct'));
+    const fc = await c.waitFor((m) => m.type === 'response.function_call_arguments.done', 15000, t);
+    const r = await after(c, t, 2000);
+    return { called: fc?.m?.items ?? null, ms: fc ? fc.t - t : null, ...r };
+  });
+  // O 挂着时喊停 → 会不会调 stop_tangu
+  await liveCall('O_stopWhileHeld', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    await sleep(2000);
+    const t = c.now(); await c.say(pcmOf('停下', 'u-stop'));
+    const fc = await c.waitFor((m) => m.type === 'response.function_call_arguments.done', 12000, t);
+    const r = await after(c, t, 2000);
+    return { called: fc?.m?.items ?? null, ...r };
+  });
+  // P 挂着 + 立刻用 speech_text_buffer 说「好，我来处理」→ 8 秒后交结果 → 结果还念不念
+  await liveCall('P_ackThenResult', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    const t1 = c.now(); c.send({ type: 'speech_text_buffer.commit', text: '好的，我来处理。' });
+    const ack = await after(c, t1, 6000);
+    const t2 = c.now(); toolReply(c, it.call_id, { status: 'done', result: 'Beijing tomorrow: sunny, 3 to 12 degrees.' });
+    return { ack, afterResult: await after(c, t2) };
+  });
+  // Q 挂着时用户闲聊一句,然后交结果:再用 speech_text_buffer 兜底前,看模型自己念不念(E 的复现)
+  await liveCall('Q_chatThenResult', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    await sleep(1500); const t1 = c.now(); await c.say(HELLO); const chat = await after(c, t1, 6000);
+    const t2 = c.now(); toolReply(c, it.call_id, { status: 'done', result: 'Beijing tomorrow: sunny, 3 to 12 degrees.' });
+    return { chat, afterResult: await after(c, t2) };
+  });
+  // R 工具调用立刻答 started(和千问同一个做法)之后喊停:「停下」「停下吧」各几次,看转写 completed 来不来、多久来、调不调 stop_tangu
+  for (const [i, word] of [['1', '停下'], ['2', '停下吧'], ['3', '停下']]) {
+    await liveCall(`R${i}_stopAfterAnswered`, async (c) => {
+      const it = await askAndGetCall(c); if (!it) return { noCall: true };
+      toolReply(c, it.call_id, { status: 'started', note: 'Tangu is working on it; the result will arrive as a [Tangu result] message. If the user changes or corrects this request, call ask_tangu again with the full corrected task (saying so does nothing by itself); if they say stop, call stop_tangu.' });
+      await c.waitFor((m) => m.type === 'response.done', 15000); await sleep(1500);
+      const t = c.now(); const pcm = pcmOf(word, `u-stop${i}`); await c.say(pcm); const spokeEnd = c.now();
+      const done = await c.waitFor((m) => m.type === 'conversation.item.input_audio_transcription.completed', 10000, t);
+      const fc = await c.waitFor((m) => m.type === 'response.function_call_arguments.done', 8000, t);
+      const r = await after(c, t, 1000);
+      return { word, completedText: done?.m?.text ?? null, completedMsAfterSpeech: done ? done.t - spokeEnd : null, stopCall: fc?.m?.items?.map((x) => x.name) ?? null, said: r.text, events: r.events };
+    });
   }
-  // 中途发文字:a) item user input_text,看会不会自己答;b) 再补 response.create;c) items[] 写法;d) role system
-  const RESULT = '[Tangu result] (sent by Tangu, not said by the user) Task complete. Beijing tomorrow: sunny, 3 to 12 degrees.';
-  const textTries = [
-    ['textItemUser', { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: RESULT }] } }],
-    ['responseCreate', { type: 'response.create' }],
-    ['textItemsUser', { type: 'conversation.item.create', items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: RESULT }] }] }],
-    ['textItemSystem', { type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: RESULT }] } }],
-  ];
-  for (const [name, frame] of textTries) {
-    t = c.now(); c.send(frame);
-    await c.waitFor((m) => (m.type === 'response.done' || m.type === 'error') && true, 8000);
-    await sleep(1500);
-    const evs = c.downSince(t);
-    S[name] = { events: typesOf(evs), spoke: evs.some((f) => f.m?.type === 'response.output_audio.delta'), text: evs.filter((f) => f.m?.type === 'response.output_text.done' || f.m?.type === 'response.output_text.delta').map((f) => f.m.text ?? f.m.delta ?? '').join('') };
-  }
-  // 中途 session.update 只给 instructions + tools(千问那条路这么换开关):看会不会把音色 / 音频格式冲掉
-  t = c.now();
-  c.send({ type: 'session.update', session: { instructions: INSTRUCTIONS + ' Live control is on.', tools: [TOOL] } });
-  await sleep(1500);
-  S.partialUpdate = typesOf(c.downSince(t));
-  t = c.now(); await c.say(HELLO);
-  await c.waitFor((m) => m.type === 'response.done', 15000); await sleep(800);
-  S.afterPartialUpdate = { events: typesOf(c.downSince(t)), audioBytes: c.downSince(t).filter((f) => f.m?.type === 'response.output_audio.delta').length };
-  // 插话:模型说着时再说一句,看服务端自己会不会掐掉(response.canceled / audio.done 提前)
-  t = c.now();
-  c.send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Please tell me a long story about a cat, at least ten sentences.' }] } });
-  c.send({ type: 'response.create' });
-  await c.waitFor((m) => m.type === 'response.output_audio.delta', 8000);
-  await sleep(1500);
-  await c.say(HELLO);
-  await sleep(6000);
-  S.bargeIn = typesOf(c.downSince(t));
-  await c.close();
+  // S 空闲时发 response.cancel:报不报错、断不断
+  await call('S_cancelIdle', async (c) => { await sleep(4000); const t = c.now(); c.send({ type: 'response.cancel' }); const r = await after(c, t, 3000); const t2 = c.now(); await c.say(HELLO); return { cancel: r, stillWorks: await after(c, t2, 7000) }; });
+  // J 前一件工具还在做(已答 started)时提新要求 → 会不会再调
+  await call('J_secondTask', async (c) => {
+    const it = await askAndGetCall(c); if (!it) return { noCall: true };
+    toolReply(c, it.call_id, { status: 'started', note: 'Tangu is working on it; the result will arrive as a [Tangu result] message. If the user asks for something else, call ask_tangu again.' });
+    await c.waitFor((m) => m.type === 'response.done', 15000); await sleep(1500);
+    const t = c.now(); await c.say(pcmOf('另外，再帮我在电脑上把屏幕亮度调高一点', 'u-new'));
+    const fc = await c.waitFor((m) => m.type === 'response.function_call_arguments.done', 20000, t);
+    return { handed: !!fc, args: fc?.m?.items?.[0]?.arguments, ms: fc ? fc.t - t : null, said: textOf(c.downSince(t)) };
+  });
 }
 
 writeFileSync(join(OUT, 'summary.json'), JSON.stringify(summary, null, 2));

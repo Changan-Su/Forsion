@@ -10590,9 +10590,11 @@ Then reply with only the command output.`,
     const ws = new WS(`ws://127.0.0.1:${port}/agent/realtime?token=${TOKEN}`);
     const log = []; const transcripts = []; const runs = []; const timeline = []; const t0 = Date.now(); const toolArgs = [];
     let stoppedAt = 0; const latencies = []; let awaitingAudio = false; let ended = null;
+    // 12-19:另记「最后一块话音送出 → 第一帧模型声音」(两家同一个口径;上面那个从上游的 speech_stopped 起算,豆包没有这个事件,是转写完成时补的,会偏小)
+    let spokeEndAt = 0; const endLatencies = []; let awaitingEnd = false;
     const queue = []; const SIL = Buffer.alloc(3200);
     ws.on('message', (data, isBinary) => {
-      if (isBinary) { if (awaitingAudio) { awaitingAudio = false; latencies.push(Date.now() - stoppedAt); } return; }
+      if (isBinary) { if (awaitingAudio) { awaitingAudio = false; latencies.push(Date.now() - stoppedAt); } if (awaitingEnd) { awaitingEnd = false; endLatencies.push(Date.now() - spokeEndAt); } return; }
       const m = JSON.parse(data.toString());
       if (m.type !== 'response.audio_transcript.delta' && !String(m.type).endsWith('.delta')) {
         log.push(m.type);
@@ -10609,7 +10611,7 @@ Then reply with only the command output.`,
     ws.send(JSON.stringify({ type: 'start', session_id: sid, model: RT_MODEL, voice: process.env.TANGU_LIVE_REALTIME_VOICE || undefined, title: 'Voice call', run: { model_id: MODEL, agent_config: AGENT_CONFIG } }));
     const pump = setInterval(() => { // 真麦克风节奏:100ms 一帧,没话说就送静音
       const cur = queue[0]; let chunk = SIL;
-      if (cur) { chunk = cur.buf.subarray(cur.off, cur.off + 3200); cur.off += 3200; if (cur.off >= cur.buf.length) queue.shift(); if (chunk.length < 3200) chunk = Buffer.concat([chunk, Buffer.alloc(3200 - chunk.length)]); }
+      if (cur) { chunk = cur.buf.subarray(cur.off, cur.off + 3200); cur.off += 3200; if (cur.off >= cur.buf.length) { queue.shift(); spokeEndAt = Date.now(); awaitingEnd = true; } if (chunk.length < 3200) chunk = Buffer.concat([chunk, Buffer.alloc(3200 - chunk.length)]); }
       if (ws.readyState === 1) ws.send(chunk);
     }, 100);
     try {
@@ -10662,7 +10664,7 @@ Then reply with only the command output.`,
       };
       const ok = Object.values(checks).every(Boolean);
       writeFileSync(join(OUT, 'realtime-timeline.txt'), timeline.join('\n') + '\n'); // 事件时间线(相对通话开始的毫秒),排查播报 / 委派时序用
-      return { ok, detail: `线路 ${process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL ? `Forsion 云端(${RT_MODEL})` : `自带百炼(${RT_MODEL})`};说完→出声 ${latencies.join('/')}ms;人设「${helloText}」(应含 ${agentName || '?'});委派 task=「${started?.task || '-'}」→ ${finished?.status || '没回'}${runMsg ? `,run 读到 ${MARK}` : `,run 没读到 ${MARK}`};念回「${afterText || afterAll || '-'}」;落库 user=${userSaved} ai=${aiSaved};「工作目录」用户行 ${askRows} 条${taskRow ? '(含转述任务行)' : ''};换档后委派 run 档位 ${runThinking ?? '-'};heard「${toolArgs.map((a) => a.heard || '-').join(' / ')}」;打字答「${typedReply && typeof typedReply === 'object' ? typedReply.text : '-'}」;失败项 ${Object.entries(checks).filter(([, v]) => !v).map(([k]) => k).join(',') || '无'}${ended ? `;通话结束:${ended}` : ''}` };
+      return { ok, detail: `线路 ${process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL ? `Forsion 云端(${RT_MODEL})` : `自带百炼(${RT_MODEL})`};说完→出声 ${latencies.join('/')}ms(上游判停起算),最后一块话音→出声 ${endLatencies.join('/')}ms;人设「${helloText}」(应含 ${agentName || '?'});委派 task=「${started?.task || '-'}」→ ${finished?.status || '没回'}${runMsg ? `,run 读到 ${MARK}` : `,run 没读到 ${MARK}`};念回「${afterText || afterAll || '-'}」;落库 user=${userSaved} ai=${aiSaved};「工作目录」用户行 ${askRows} 条${taskRow ? '(含转述任务行)' : ''};换档后委派 run 档位 ${runThinking ?? '-'};heard「${toolArgs.map((a) => a.heard || '-').join(' / ')}」;打字答「${typedReply && typeof typedReply === 'object' ? typedReply.text : '-'}」;失败项 ${Object.entries(checks).filter(([, v]) => !v).map(([k]) => k).join(',') || '无'}${ended ? `;通话结束:${ended}` : ''}` };
     } finally { clearInterval(pump); try { ws.close(); } catch { /* ignore */ } }
   });
 

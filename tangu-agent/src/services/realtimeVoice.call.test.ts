@@ -525,4 +525,29 @@ describe('voice call on the Doubao dialect', () => {
     c.client.close();
     await c.until(() => c.upstreamSeen.some((m) => m.type === 'session.close'), 'session.close');
   });
+
+  it('speaks a Tangu result with speech_text_buffer (the call model ignores mid-call text), then refreshes the session', { timeout: 15_000 }, async () => {
+    const c = await dial({ startRun: async () => 'run-r' }, { model: 'volcengine/seeduplex', locale: 'zh' }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', text: '查一下天气' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'r1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'weather', heard: '查一下天气' }) }] });
+    c.up({ type: 'response.output_text.done', text: '好的，我去查。' });
+    c.up({ type: 'response.done' });
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'r1'), 'tool reply');
+    runStatus.set('run-r', { status: 'done', result: JSON.stringify({ content: '## 天气\n- 明天**晴**，3 到 12 度。' }) });
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'speech_text_buffer.commit'), 'spoken result', );
+    expect(c.upstreamSeen.find((m) => m.type === 'speech_text_buffer.commit').text).toBe('天气 明天晴，3 到 12 度。');
+    // 中途的文字条目、response.create 都不上豆包
+    expect(c.upstreamSeen.some((m) => m.item?.type === 'message' || m.type === 'response.create')).toBe(false);
+    const updatesBefore = c.upstreamSeen.filter((m) => m.type === 'session.update').length;
+    c.up({ type: 'response.output_audio.started' });
+    c.up({ type: 'response.output_audio.done' });
+    c.up({ type: 'response.done' });
+    // 念完:当作助手这轮的话给客户端,并重发整份 session
+    await c.until(() => c.clientSeen.some((m) => m.type === 'response.audio_transcript.done' && m.transcript === '天气 明天晴，3 到 12 度。'), 'transcript');
+    await c.until(() => c.upstreamSeen.filter((m) => m.type === 'session.update').length > updatesBefore, 'session refresh');
+    // 不认的工具也要答,别让那一轮挂着
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'x1', name: 'stop_tangu', arguments: '{}' }] });
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'x1'), 'ignored reply');
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.items?.[0]?.call_id === 'x1').items[0].content[0].text)).toEqual({ status: 'ignored' });
+  });
 });
