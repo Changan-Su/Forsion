@@ -96,7 +96,7 @@ import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -2995,6 +2995,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 3b) 引擎级契约段(失败恢复 + 自治校准 + 输出风格):直接注入而非经 guidance——per-app promptGuidance
     //     覆盖是整段替换,放 guidance 会被自定义 app 静默丢掉(Codex 评审 #1)。所有 run 强制在场。
     systemParts.push(TOOL_FAILURE_SECTION, AUTONOMY_SECTION, responseStyleSection(channelSession, { noPreamble: ps.noPreamble, tools: promptTools }));
+    // 3b') Agent 私聊契约(私聊聊天化第二步):说话短、像聊天;不改工具面。紧跟在输出风格段后面:它在长短和格式上盖过输出风格段
+    //      (放在 2c 时真模型仍照输出风格段贴表格,live 12-19)。静态文本,不碎前缀缓存。
+    // 通道绑定读不出来(null)按「连着」算:不给私聊契约(那边有自己的纯文本规矩)。子会话回报 / 后台续报落在私聊里,照样短说。
+    const dmContract = directChatContract({ soloAgentSlug: agentConfig.soloAgentSlug, planMode, background: input.background, channelSession: channelBinding !== false });
+    if (dmContract) systemParts.push(dmContract);
     // 应用 / 窗口引用(`[[app://…]]` / `[[window://…]]`):紧跟输出风格段(它是「标识符进反引号」的例外);通道会话是纯文本,不注入。
     if (!channelSession) systemParts.push(APP_REF_SECTION);
     // 想到插件:有商店面才说(同 search_marketplace 的门)。计划模式没有这个工具;通道会话画不出插件卡与任务卡。

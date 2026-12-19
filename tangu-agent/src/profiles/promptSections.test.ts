@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
   defaultPromptSections,
+  directChatContract,
   hostEnvSection,
   MEMORY_LOG_GUIDANCE,
   CHAT_MEMORY_GUIDANCE,
@@ -288,3 +289,20 @@ describe('runtime tool guidance', () => {
     expect(capabilityGuidance(view('manage_schedule'), { planMode: true })).toBe('');
   });
 });
+
+describe('directChatContract(私聊聊天化第二步)', () => {
+  it('Agent 私聊里给契约,保留工具(不提「不能用工具」)', () => {
+    const s = directChatContract({ soloAgentSlug: 'aria' })
+    expect(s).toContain('## Direct Chat')
+    expect(s).toContain('blank line')
+    expect(s).toMatch(/start_session` is available/)
+    expect(s).not.toMatch(/Most turns need no tool|Never promise future work/)
+  })
+  it('计划模式、后台 run、消息通道、非私聊都不给', () => {
+    expect(directChatContract({ soloAgentSlug: 'aria', planMode: true })).toBeNull()
+    expect(directChatContract({ soloAgentSlug: 'muse', background: 'muse' })).toBeNull()
+    expect(directChatContract({ soloAgentSlug: 'aria', background: 'automation-draft' })).toBeNull()
+    expect(directChatContract({ soloAgentSlug: 'aria', channelSession: true })).toBeNull()
+    expect(directChatContract({})).toBeNull()
+  })
+})
