@@ -885,7 +885,8 @@ async function main() {
   await w2.waitForSelector('.dv-groupview', { timeout: 30_000 })
   await w2.waitForTimeout(2000)
   // Tangu(启动即在):展开右栏 → 停在第 2 个 tab(大纲,Amadeus 右栏里也有 → 能撞上)→ 折叠
-  await w2.click('.dv-edge-right').catch(() => {})
+  // 12-19 起 Tangu 新建布局右栏缺省展开:已经开着就别再点(点了反而收起)
+  if (!(await w2.evaluate(`!!document.querySelector('.dv-render-overlay[data-lcl-loc="right"][data-lcl-visible="true"]')`))) await w2.click('.dv-edge-right').catch(() => {})
   await w2.waitForTimeout(1800)
   const seeded = await w2.evaluate(`(() => {
     let best = null

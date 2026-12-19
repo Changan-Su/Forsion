@@ -132,19 +132,30 @@ export function markSummaryMovedSeen(): void {
 export function backfillSummaryOpen(): void {
   if (!summaryAvailable() || detachedWindow()) return
   decideSummaryMoved() // 幂等;正常已在启动早期判过,不依赖注册顺序
+  // 推到下一个宏任务:还原后右栏规则的对账(queueRightRules,微任务)先跑完 —— 它会把老存档里没有的概览补进暂存组首,
+  // 之后再展开才和点胶囊(revealSummary)一样落在组首、停在概览;抢在它前面展开,概览会被追加到末尾、前台还是旧标签。
+  const space = useSpaceStore.getState().activeSpaceId
+  setTimeout(() => { if (useSpaceStore.getState().activeSpaceId === space) runBackfill() }, 0)
+}
+function runBackfill(): void {
   const ws = useWorkspace.getState()
   const api = ws.api
   if (!api || !getView(SUMMARY_VIEW)) return
   try { if (localStorage.getItem(SUMMARY_OPENED_KEY) !== 'pending') return } catch { return }
   // 右栏暂存里有还没注册的视图(插件还没就位):展开会把它连同位置丢掉,这回不动、也不消费,等下次还原再判
-  if (!ws.rightVisible && ws.stash.right.some((v) => !getView(v.type))) return
+  // (收着的右栏面板有的停放在 Dockview 里、有的在暂存里,两处都看)
+  const typeOf = (p: { params?: unknown }): { __type?: string; __loc?: string } => (p.params ?? {}) as { __type?: string; __loc?: string }
+  if (!ws.rightVisible && (ws.stash.right.some((v) => !getView(v.type)) || api.panels.some((p) => typeOf(p).__loc === 'right' && !!typeOf(p).__type && !getView(typeOf(p).__type!)))) return
   try { localStorage.setItem(SUMMARY_OPENED_KEY, 'done') } catch { return } // 写不进就不展开,免得每次启动都展开
   if (ws.rightVisible) return // 还原时按存档同步写好的;存档的 visible 又是按真实面板记的
   // 用户把概览挪去了别处(主区 / 左栏):不去那边抢前台,右栏也不另开一份
   // (收着的右栏面板只是停放着,也在 api.panels 里,带 __loc=right,不算)
-  if (api.panels.some((p) => { const q = p.params as { __type?: string; __loc?: string } | undefined; return q?.__type === SUMMARY_VIEW && q.__loc !== 'right' })) return
+  if (api.panels.some((p) => typeOf(p).__type === SUMMARY_VIEW && typeOf(p).__loc !== 'right')) return
   markSummaryMovedSeen()
-  const focused = api.activePanel // 展开右栏会把焦点组换成右栏;放回去,免得对话焦点 / 组内 ⌃Tab 跟着跑到右栏
+  // 展开右栏会把焦点组换成右栏;焦点原本在主区 / 左栏就放回去,免得对话焦点 / 组内 ⌃Tab 跟着跑到右栏。
+  // 原本在右栏(停放着的旧前台,如大纲)的不还:还了会把它顶回右栏前台、盖掉概览(check:rightrules 9 抓到)
+  const focused = api.activePanel
+  const giveBack = focused && typeOf(focused).__loc !== 'right' ? focused : null
   ws.showSideView('right', SUMMARY_VIEW)
-  if (focused && api.getPanel(focused.id) && api.activePanel !== focused) focused.api.setActive()
+  if (giveBack && api.getPanel(giveBack.id) && api.activePanel !== giveBack) giveBack.api.setActive()
 }
