@@ -101,6 +101,8 @@ import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuida
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
+import { parsePluginMode } from '../core/modeTable.js';
+import { MODE_UNAVAILABLE_DETAIL, pluginModeRunnable } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -658,7 +660,7 @@ export async function chatPresetLocked(sessionId: string, agentConfig: any): Pro
 
 /** 轨道身份类会话事实(私聊 Agent / 私聊外部引擎 / 独立团队)。**存值是唯一真源**:这些键只在建会话时写一次,run 带的值只能被
  *  存值覆盖、绝不反向补锁(老会话缺键 = 不是私聊/团队;按 run 补锁会让一个带错字段的客户端把普通会话变成私聊)。 */
-export interface SessionFacts { soloAgentSlug?: string; soloEngineId?: string; teamSlug?: string }
+export interface SessionFacts { soloAgentSlug?: string; soloEngineId?: string; teamSlug?: string; /** 插件模式全名;内置模式不进这里(从别的键算)。 */ mode?: string }
 const SESSION_FACT_KEYS = ['soloAgentSlug', 'soloEngineId', 'teamSlug'] as const;
 export function pickSessionFacts(stored: any): SessionFacts {
   const out: SessionFacts = {};
@@ -667,6 +669,7 @@ export function pickSessionFacts(stored: any): SessionFacts {
       const v = stored[k];
       if (typeof v === 'string' && v) out[k] = v;
     }
+    if (parsePluginMode(stored.mode)) out.mode = stored.mode;
   }
   return out;
 }
@@ -682,6 +685,9 @@ export function bindSessionFacts(agentConfig: any, facts: SessionFacts): void {
   for (const k of SESSION_FACT_KEYS) {
     if (facts[k]) agentConfig[k] = facts[k]; else delete agentConfig[k];
   }
+  // 模式只从存值读,run 带来的 mode 一律不认。插件模式不多人、不交给外部引擎。
+  if (facts.mode) { agentConfig.mode = facts.mode; agentConfig.groupChat = undefined; agentConfig.engineId = undefined; }
+  else delete agentConfig.mode;
   // 身份锁住的不只是「谁」,还有「在哪跑」:私聊/独立团队的工作区由身份派生并覆盖 run 值(漏传 cwd 会退成 sandbox / 进程目录;
   // 传别的项目路径会让锁定身份跑到别处 —— creview 09-16 P1),host 也一并钉死。
   if (facts.soloAgentSlug) {
@@ -784,6 +790,15 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       if (phoneHumanSyncEnabled()) await syncPhoneHumanWithinBudget(run.user_id, ac.signal, true);
       // 存值为准:私聊外部引擎会话恒走该引擎;私聊 Agent / 独立团队会话恒不走外部引擎(run 带 engineId 也不算)。
       const facts = await storedSessionFacts(run.session_id);
+      // 插件模式:先于外部引擎分流判。插件不在 / 停用 / 闸关着 = 不起跑,也绝不交给外部引擎。
+      if (facts.mode && !pluginModeRunnable(facts.mode)) {
+        const error = 'mode_unavailable';
+        await publish(runId, 'error', { error, detail: MODE_UNAVAILABLE_DETAIL }).catch(() => {});
+        await drain(runId).catch(() => {});
+        await updateRunStatus(runId, 'failed', { error }).catch(() => {});
+        releaseRefusedRun(runId, run.session_id);
+        return;
+      }
       const profile = resolveProfile((run as any).app_id) ?? deps().profile;
       const engines = deps().engines;
       // 远程污点 run 不进外部引擎:ACP 引擎的工具 / 进程不经本引擎的审批闸与路径策略,远程档位上限对它无从生效(§4.7 剥 engineId 的同一理由)。
@@ -2061,6 +2076,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 兜底失败不阻断 run,但要留痕:此时按 run 值跑(客户端自己声明的 preset),不是静默的
     ac.signal.throwIfAborted();
     if (!agentConfig.agentSlug) throw new Error('Cannot determine the session Agent identity; retry after the session becomes readable.');
+    delete agentConfig.mode; // 模式只认存值;存值读不出时 run 带的 mode 不算数
     console.warn(`[agent-core] preset lock read/write failed, using run value session=${sessionId}:`, e?.message || e);
   }
   if (isMultiAccount()) {
@@ -2079,6 +2095,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 下游按 agentConfig.preset 读的消费方(skillLoadout / 子代理透传)拿到的必须是锁定后的有效值。
   agentConfig.preset = preset;
   const ps = presetOf(preset);
+  // 派生 run(子代理、团队成员、自动接着做)不经 dispatchRun 那道闸,这里再判一次。
+  if (agentConfig.mode && !pluginModeRunnable(agentConfig.mode)) throw new Error(MODE_UNAVAILABLE_DETAIL);
 
   // Resolve the stored session identity before hydration. Old clients can omit agentSlug.
   ac.signal.throwIfAborted();

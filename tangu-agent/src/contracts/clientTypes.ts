@@ -146,6 +146,9 @@ export interface SessionRecord {
   fork_session_id?: string | null
   /** 这一轮以问句收尾、在等用户回答(引擎置,下一轮开始清掉)。 */
   awaiting_user?: boolean
+  /** 这条会话的模式(引擎从存值现算,core/modeTable.ts computeSessionMode):task / direct / team,或插件模式 `plugin:<插件>/<模式>`。
+   *  老引擎不给 = 不知道,界面按存值自己推(只用来显示)。 */
+  mode?: string
   /** 引擎这会儿有在飞 / 排队的 run(列表接口现算):客户端没订阅的会话(子会话、自动接着做的一轮)也画「在跑」。 */
   busy?: boolean
   /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */

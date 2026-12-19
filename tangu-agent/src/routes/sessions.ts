@@ -60,6 +60,7 @@ import { answerAside, asideAttachmentsTooLarge, asideThinkingLevel, attachmentMe
 import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
+import { computeSessionMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -76,13 +77,18 @@ export function validPreset(v: unknown): boolean {
 /** 轨道身份类会话事实(建会话写一次、跑过一轮即锁):preset(既有)+ 私聊(Agent / 外部引擎)+ 独立团队。
  *  运行模式键(groupChat / groupAgents)刻意不在此列 —— 它们要在会话中途可进可退。新增一项必须四处同改:
  *  POST 校验、PUT 校验 + 消息数门、本锁、引擎侧(agentLoop 的 pickSessionFacts/bindSessionFacts「存值为准」)。 */
-export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug'] as const;
+export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode'] as const;
 const SOLO_ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 /** 会话事实校验:非法返回错误串(写接口 400,不静默折成合法值),合法返回 null。三个轨道身份键互斥。 */
 export function validSessionFacts(cfg: Record<string, any> | null | undefined): string | null {
   if (!cfg || typeof cfg !== 'object') return null;
   if (!validPreset(cfg.preset)) return 'invalid preset';
+  if (!validModeKey(cfg.mode)) return 'invalid mode';
+  // 插件模式第一版不许多人、不许私聊线 / 外部引擎(模式体系方案「边界」):建会话时就拒,不留一条跑不了的会话。
+  if (parsePluginMode(cfg.mode) && (cfg.soloAgentSlug != null || cfg.soloEngineId != null || cfg.teamSlug != null || cfg.groupChat === true || cfg.engineId != null)) {
+    return 'plugin modes cannot be combined with direct chats, teams or external engines';
+  }
   for (const k of ['soloAgentSlug', 'teamSlug'] as const) {
     if (cfg[k] != null && (typeof cfg[k] !== 'string' || !isValidSlug(cfg[k]))) return `invalid ${k}`;
   }
@@ -102,6 +108,11 @@ export function applySessionFactLock(stored: unknown, cfg: Record<string, unknow
     if (out === cfg) out = { ...cfg };
     out[k] = (stored as any)[k];
   }
+  // mode 锁的是「算出来的模式」:有消息的老会话没有 mode 键,也不能靠后补一个键换模式(别的锁定键老会话缺键仍可补,是既有口径)。
+  if (!Object.prototype.hasOwnProperty.call(stored, 'mode') && Object.prototype.hasOwnProperty.call(out, 'mode')) {
+    if (out === cfg) out = { ...cfg };
+    delete out.mode;
+  }
   return out;
 }
 /** 旧名(preset 单键时代)保留给既有调用方/测试;语义 = applySessionFactLock。 */
@@ -118,7 +129,8 @@ function parseMaybeJson(v: any): any {
 }
 
 export function rowToSession(r: any): any {
-  return { ...r, agent_config: parseMaybeJson(r.agent_config), projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
+  const agent_config = parseMaybeJson(r.agent_config);
+  return { ...r, agent_config, mode: computeSessionMode(agent_config).id, projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
 }
 
 /** 取本人会话行(含 app 归属校验);不存在/非本人 → null。 */
@@ -1315,7 +1327,7 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     const factErr = validSessionFacts(body);
     if (factErr) return void res.status(400).json({ detail: factErr });
     const stored = parseMaybeJson(s.agent_config);
-    const msgCount = hasLockedFactKey(stored)
+    const msgCount = hasLockedFactKey(stored) || Object.prototype.hasOwnProperty.call(body, 'mode')
       ? Number((await query<any[]>(`SELECT COUNT(*) AS n FROM chat_messages WHERE session_id = ?`, [id]))[0]?.n || 0)
       : 0;
     // 轨道身份键要改(存值里有、请求里不同)时,活动 run 期间一律 409:首轮 run 刚提交、用户消息还没落库(COUNT=0)那一瞬,
