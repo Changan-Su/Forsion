@@ -7931,9 +7931,14 @@ Then reply with only the command output.`,
     // 第 1 轮还在日语话题里:收尾时窗口外那 30 行压成线性摘要,开着话题记忆时再按话题整理(露营 + 报销前半)
     await ask('日语这边再问一句:「お疲れ様です」对上司能说吗?随口说说就行。');
     const organized = off ? [] : (await until(() => { const m = memories(); return m.some((x) => x.topic === A && x.through_ts) ? m : null; }, 240000, 3000)) || [];
-    // 第 2 轮说回露营(要有实际内容:空话 Historian 判「没有实质新增」整轮跳过,也就不打标);等 Historian 给这句打上话题
-    await ask('先不聊日语了,说回露营:孩子那天想带个风筝,营地那边能放吗?');
-    const switched = await until(() => lastUserTopic(), 150000, 3000);
+    // 说回露营。Historian 新增内容不够时整轮跳过(enoughNewSince),打标要隔几轮才落 —— 照真实用法多聊几句露营,
+    //   每句之后等它打标,打上了再问细节(最多 3 句)
+    let switched = null;
+    for (const q of ['先不聊日语了,说回露营:孩子那天想带个风筝,营地那边能放吗?', '露营那天要是下雨,帐篷外面要不要再加一块天幕?', '露营出发前一晚要做哪些检查?列三条就行。']) {
+      await ask(q);
+      switched = await until(() => lastUserTopic(), 90000, 3000);
+      if (switched) break;
+    }
     // 第 3 轮问细节
     const ev = await ask('我们当时定的帐篷是哪一款、总预算多少、订的哪个营位?凭记得的说就行,不用调工具。');
     const reply = String(ev.streamed || '');

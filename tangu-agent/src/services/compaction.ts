@@ -1024,7 +1024,7 @@ export async function compactSession(
 export const TOPIC_MEMORY_PROMPT =
   'You are writing the memory of ONE topic from a long-running direct chat between the user and an assistant. ' +
   'The transcript below contains only the messages of this topic. Later, the older messages will not be shown again — only this memory — so it must let the assistant answer follow-up questions about this topic. Write in the same language as the conversation.\n' +
-  'First line: a one-sentence gist of the topic (at most 30 words) that names its most important specifics.\n' +
+  'First line: a one-sentence gist of the topic (at most 40 words) that states its most important specifics themselves — the actual names, numbers, amounts and places, not just that they were decided (write "tent: X-100, budget 500", never "tent and budget decided").\n' +
   'Then short bullet points: decisions and conclusions; exact names, numbers, amounts, dates, places, file paths and identifiers; the user\'s stated preferences and corrections; anything left open.\n' +
   'Keep every concrete detail rather than paraphrasing it away. Output only the memory itself — no lead-in.';
 /** 一个话题最多分几段喂(大话题第一次整理时):超了这次不整理,回放走老路(花费有上限)。 */
