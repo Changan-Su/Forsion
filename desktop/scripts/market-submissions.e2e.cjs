@@ -17,7 +17,7 @@ const token = `${b64({ alg: 'HS256' })}.${b64({ userId: 'fixture-user', username
 const autoTpl = {
   formatVersion: 1, name: { zh: '每日摘要', en: 'Daily digest' },
   params: [{ key: 'table', type: 'db', name: { zh: '收件表', en: 'Inbox table' }, default: 'Inbox.db' }],
-  rule: { cond_type: 'daily_at', time: '08:30', actions: [{ type: 'agent_run', agentSlug: 'tangu', prompt: 'Summarize new rows in {{param.table}}' }] }, // 真能添加的写法(cond_type 不能是 schedule)
+  rule: { cond_type: 'daily_at', time: '08:00', actions: [{ type: 'agent_run', agentSlug: 'tangu', prompt: 'Summarize new rows in {{param.table}}' }] },
 }
 function autoZip(tpl) {
   const name = Buffer.from('automation.json'), body = Buffer.from(JSON.stringify(tpl)), crc = crc32(body)
@@ -69,7 +69,7 @@ async function main() {
       // 自动化条目:服务端不合格回 400 + values.reason;检查回读到的模板
       if (!update && fields.type === 'automation') {
         if (autoReject) { autoReject = false; return send(400, { error: 'market_automation_invalid', detail: 'automation.json 不合格:Fixture server reason', detailEn: 'automation.json is invalid: Fixture server reason', values: { reason: 'Fixture server reason' } }) }
-        if (dry) return send(200, { dryRun: true, kind: 'zip', version: '1.0.0', current: null, icon: false, readme: false, metadata: {}, capabilities: [], manifest: null, warnings: [], automation: { template: autoTpl, does: ['agent_run'], needsReview: true, params: autoTpl.params, requiresPlugins: [], trigger: 'schedule' } })
+        if (dry) return send(200, { dryRun: true, kind: 'zip', version: '1.0.0', current: null, icon: false, readme: false, metadata: {}, capabilities: [], manifest: null, warnings: [], automation: { template: autoTpl, does: ['agent_run'], needsReview: true, params: autoTpl.params, requiresPlugins: [], trigger: 'daily_at' } })
       }
       if (update) {
         const it = byId(update[1])
@@ -159,12 +159,12 @@ async function main() {
     assert.equal(await page.getByRole('radio', { name: 'npm', exact: true }).count(), 0)
     const sent = uploads.length
     await drop.setInputFiles({ name: 'bad.automation.zip', mimeType: 'application/zip', buffer: autoZip({ ...autoTpl, formatVersion: 2 }) })
-    await page.locator('.fx-msg.is-error').filter({ hasText: 'formatVersion must be 1' }).waitFor(); assert.equal(uploads.length, sent)
+    await page.locator('.fx-msg.is-error').filter({ hasText: zh ? 'formatVersion 必须是 1' : 'formatVersion must be 1' }).waitFor(); assert.equal(uploads.length, sent)
     const autoBytes = autoZip(autoTpl)
     await drop.setInputFiles({ name: 'digest.automation.zip', mimeType: 'application/zip', buffer: autoBytes })
     const auto = page.locator('[data-automation-check]'); await auto.waitFor()
     assert.equal(await page.getByLabel(L.name, { exact: true }).inputValue(), zh ? '每日摘要' : 'Daily digest')
-    assert.ok((await auto.locator('[data-automation-when]').innerText()).includes('schedule'))
+    assert.ok((await auto.locator('[data-automation-when]').innerText()).includes('daily_at · 08:00'))
     assert.ok((await auto.locator('[data-automation-then]').innerText()).includes('Summarize new rows in {{param.table}}'))
     assert.ok((await auto.locator('[data-automation-params] tbody tr').innerText()).includes(zh ? '收件表' : 'Inbox table'))
     last = uploads.at(-1); assert.equal(last.dry, true); assert.deepEqual(last.fields, { source: 'zip', type: 'automation' }); assert.ok(last.body.includes(autoBytes))
@@ -172,7 +172,7 @@ async function main() {
     autoReject = true; await page.getByRole('button', { name: L.submit, exact: true }).click()
     await page.locator('.fx-msg.is-error').filter({ hasText: 'Fixture server reason' }).waitFor()
     await page.getByRole('button', { name: L.submit, exact: true }).click(); await status(L.submitted)
-    last = uploads.at(-1); assert.equal(last.dry, false); assert.equal(last.fields.type, 'automation'); assert.equal(last.fields.source, 'zip'); assert.ok(last.body.includes(autoBytes))
+    last = uploads.at(-1); assert.equal(last.dry, false); assert.equal(last.fields.type, 'automation'); assert.equal(last.fields.source, 'zip'); assert.equal(last.fields.expectedVersion, '1.0.0'); assert.ok(last.body.includes(autoBytes))
     assert.ok(uploads.every((u) => u.auth === `Bearer ${token}`)); assert.ok(reads.every((a) => a === `Bearer ${token}`))
 
     // 设置里的同一页看到同一份数据
