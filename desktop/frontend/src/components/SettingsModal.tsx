@@ -3433,7 +3433,7 @@ export const SettingsModal: React.FC<{
                       }} />} />
                     </div>
                     <div className="field">
-                      <SettingsRow fit="inline" label={t('settings.developer.achievements')} description={t('settings.developer.achievementsHint')} control={<SettingsSwitch checked={achievementsOn} label={t('settings.developer.achievements')} onChange={(on) => {
+                      <SettingsRow anchor="dev-achievements" fit="inline" label={t('settings.developer.achievements')} description={t('settings.developer.achievementsHint')} control={<SettingsSwitch checked={achievementsOn} label={t('settings.developer.achievements')} onChange={(on) => {
                             setAchievementsOn(on)
                             try { localStorage.setItem(ACHIEVEMENTS_VISIBLE_KEY, on ? '1' : '0') } catch { /* ignore */ }
                             // 本窗立即生效;别的窗口(主窗、分离窗)由 storage 事件按写好的值重算
