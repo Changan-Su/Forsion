@@ -816,7 +816,8 @@ export type ExportError = 'legacy-rule' | 'not-exportable';
  * 只读导出(「发布到商店」):把一条规则还原成模板格式。运行状态(lastFiredAt、游标、firedDay、disabled*、observe*、origin、edited、
  * pausedByPlugin)一项不带,cond.vault 去掉。**私密值默认全换成参数位**(同类型同值同一参数,每一处都记进 replaced):
  * 工具参数的全部字符串叶子、表操作的 cells / match.value、db_changed 的 equals / where 值、send_message 的发件 Agent、
- * 插件触发源参数的字符串、库内路径、Agent、一次性规则的日期时间(由添加的人填)。提示词 / 正文原样带出,由作者在弹窗里逐字审改。
+ * 插件触发源参数的字符串、库内路径、Agent、一次性规则的日期时间(由添加的人填);夹着运行时占位符的叶子逐段换、占位符留着。
+ * 提示词 / 正文原样带出,由作者在弹窗里逐字审改。
  * 旧式规则(顶层 Muse 提示词 / agent_slug)不导出。结果过一遍商店模板校验(marketTemplate,与投稿同一套)。
  */
 export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record<string, unknown>; replaced: ExportReplaced[]; maxParams?: number } | { ok: false; error: ExportError; detail: string } {
@@ -837,9 +838,19 @@ export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record
     replaced.push({ path: where, key, value, type });
     return `{{param.${key}}}`;
   };
-  /** 字符串叶子一律换成参数(已是模板写法 {{…}} 的、空串除外);路径按后缀定类型。 */
+  /**
+   * 夹着运行时占位符的混合叶子(如 `/Users/x/{{row.name}}.md`、`key-123 {{row.id}}`):占位符原样留着,
+   * 中间每段带字母 / 数字的字面量(本机路径前缀、密钥、人名…)各换成一个文字参数位;纯分隔符和末尾的扩展名(`.md`)不换。段首尾的空白留在参数位外。
+   */
+  const mixedLeaf = (node: string, where: string, field: string): string => node.split(/(\{\{[^{}]*\}\})/).map((seg) => {
+    if (!seg || /^\{\{[^{}]*\}\}$/.test(seg) || !/[\p{L}\p{N}]/u.test(seg) || /^\.[A-Za-z0-9]{1,8}$/.test(seg)) return seg;
+    const lead = /^\s*/.exec(seg)![0];
+    const trail = /\s*$/.exec(seg)![0];
+    return lead + slot(where, field, 'text', seg.slice(lead.length, seg.length - trail.length)) + trail;
+  }).join('');
+  /** 字符串叶子一律换成参数(空串除外;混合叶子按上面逐段换);路径按后缀定类型。 */
   const allStrings = (node: unknown, where: string, field: string): unknown => {
-    if (typeof node === 'string') return !node.trim() || node.includes('{{') ? node : slot(where, field, looksLocalPath(node) ? pathType(node) : 'text', node);
+    if (typeof node === 'string') return !node.trim() ? node : node.includes('{{') ? mixedLeaf(node, where, field) : slot(where, field, looksLocalPath(node) ? pathType(node) : 'text', node);
     if (Array.isArray(node)) return node.map((x, i) => allStrings(x, `${where}[${i}]`, field));
     if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, allStrings(v, `${where}.${k}`, k)]));
     return node;

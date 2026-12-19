@@ -14,7 +14,8 @@
  *   M4 插件详情:事实栏「包含 · 2 条自动化」、概览下「包含的自动化」两行;
  *   M5 自动化详情「来源：商店 · 每日晨报」;「更多操作 › 发布到商店」→ 系统保存框先取消(弹窗留着、不去投稿页)再存成,
  *      zip 里 automation.json 没有运行态、没有库(vault),存完已开着的商店换到投稿页;
- *      M5d 一条绑了库、带本机路径和假密钥的规则:导出的完整内容里一个私密值都没有,每一处都列成参数位。
+ *      M5d 一条绑了库、带本机路径和假密钥的规则:导出的完整内容里一个私密值都没有,每一处都列成参数位;
+ *      混合叶子(`/Users/…/{{row.name}}.md`、`哨兵 {{row.id}}`)只换字面量、占位符留着并标出,工具参数 / 格在弹窗里可改。
  * 每次请求的查询参数逐个核(列表 include=storefront + kinds=automation、筛选再带 type=automation;记下载带 identity / kinds / appVersion / platform)。
  * 截图(商店自动化详情 浅 / 深、插件详情、构建器草稿)写到 SHOTS 目录(缺省 = 临时目录下 shots/)。结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
@@ -31,7 +32,8 @@ const PLUGIN = 'demo-shop'
 const AUTO_ID = 'auto-0001'
 const SECRET_RULE = 'w-secret01'
 const SECRET = 'sk-test-SENTINEL-0000'
-const SENSITIVE_PATHS = ['cond.path', 'cond.equals', 'cond.where[0].value', 'actions[0].args.auth.apiKey', 'actions[0].args.file', 'actions[1].agentSlug', 'actions[2].path', 'actions[2].cells.note']
+const MIXED_SECRET = 'MIXED-SENTINEL-1111'
+const SENSITIVE_PATHS = ['cond.path', 'cond.equals', 'cond.where[0].value', 'actions[0].args.auth.apiKey', 'actions[0].args.file', 'actions[0].args.out', 'actions[0].args.tag', 'actions[1].agentSlug', 'actions[2].path', 'actions[2].cells.note']
 const PLUGIN_ID = 'plugin-0001'
 const KEEP = process.env.KEEP === '1'
 const T = '2026-12-01T08:00:00.000Z'
@@ -118,13 +120,13 @@ function writeFixture(tmp, cloudUrl) {
   fs.mkdirSync(pdir, { recursive: true })
   fs.writeFileSync(path.join(pdir, 'manifest.json'), JSON.stringify({ id: PLUGIN, name: 'Demo shop', version: '1.0.0', apiVersion: 1, main: 'main.js', description: 'Test fixture.' }))
   fs.writeFileSync(path.join(pdir, 'main.js'), '// demo-shop: no code\n')
-  // 一条停着的、绑了库的本机规则:工具参数里有假密钥和本机路径,条件和表数据里有人名 / 邮箱(M5d 看导出有没有漏)
+  // 一条停着的、绑了库的本机规则:工具参数里有假密钥和本机路径(两处混着运行时占位符),条件和表数据里有人名 / 邮箱(M5d 看导出有没有漏)
   fs.mkdirSync(path.dirname(rulesFile(home)), { recursive: true })
   fs.writeFileSync(rulesFile(home), JSON.stringify([{
     id: SECRET_RULE, desc: 'Order follow-up', enabled: false, createdAt: T,
     cond: { type: 'db_changed', path: 'Orders/Orders.db', vault, event: 'cell_changed', columnId: 'status', equals: 'Paid by Alice', where: [{ column: 'owner', op: 'eq', value: 'alice@example.com' }] },
     actions: [
-      { type: 'tool_call', tool: 'demo_restock', args: { auth: { apiKey: SECRET }, file: '/Users/someone/private/notes.md', qty: 3 } },
+      { type: 'tool_call', tool: 'demo_restock', args: { auth: { apiKey: SECRET }, file: '/Users/someone/private/notes.md', out: '/Users/someone/private/{{row.name}}.md', tag: `${MIXED_SECRET} {{row.id}}`, qty: 3 } },
       { type: 'send_message', agentSlug: 'xyra', delivery: 'inbox', source: 'fixed', body: 'A paid order needs a follow-up.' },
       { type: 'db_row_add', path: 'Orders/Log.db', cells: { note: 'VIP customer Alice Zhang' } },
     ],
@@ -397,13 +399,20 @@ async function main() {
       json: document.querySelector('[data-publish-json]')?.textContent || '',
       was: [...document.querySelectorAll('[data-publish-was]')].map((e) => e.getAttribute('data-publish-was')),
       error: document.querySelector('[data-publish-error]')?.textContent || '',
+      runtime: [...document.querySelectorAll('[data-publish-runtime]')].map((e) => e.getAttribute('data-publish-runtime')),
+      leafEditable: ['actions.0.args.out', 'actions.0.args.tag', 'actions.2.cells.note'].every((p) => { const el = document.querySelector(`[data-publish-text="${p}"] input`); return !!el && !el.disabled && !el.readOnly }),
+      tooMany: !!document.querySelector('[data-publish-problem="params"]'),
     }))
-    const leaks = [SECRET, fx.vault, 'Orders/', '/Users/someone', 'Paid by Alice', 'alice@example.com', 'Alice Zhang', '"xyra"'].filter((x) => pub.json.includes(x))
+    let mixedArgs = {}
+    try { mixedArgs = JSON.parse(pub.json).rule.actions[0].args } catch { /* 下面判失败 */ }
+    const mixedOk = /^\{\{param\.\w+\}\}\{\{row\.name\}\}\.md$/.test(mixedArgs.out || '') && /^\{\{param\.\w+\}\} \{\{row\.id\}\}$/.test(mixedArgs.tag || '')
+    const leaks = [SECRET, MIXED_SECRET, fx.vault, 'Orders/', '/Users/someone', 'Paid by Alice', 'alice@example.com', 'Alice Zhang', '"xyra"'].filter((x) => pub.json.includes(x))
     const missingSlots = SENSITIVE_PATHS.filter((p) => !pub.was.includes(p))
     await win.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished))).catch(() => {})
     await shoot(win, SHOTS, 'publish-dialog-sensitive-light')
-    check('M5d 绑库、带本机路径和假密钥的规则:导出完整内容里没有私密值,每一处敏感路径都列成参数位(看得到原值)',
-      !pub.error && pub.json.length > 0 && leaks.length === 0 && missingSlots.length === 0, JSON.stringify({ leaks, missingSlots, was: pub.was, error: pub.error }))
+    check('M5d 绑库、带本机路径和假密钥的规则:导出完整内容里没有私密值,每一处敏感路径都列成参数位(看得到原值);混合叶子里本机路径前缀和哨兵换成参数位、{{row.x}} 留着并标出,工具参数 / 格可改;参数位超过 8 个时提示改回固定值',
+      !pub.error && pub.json.length > 0 && leaks.length === 0 && missingSlots.length === 0 && mixedOk && pub.runtime.includes('actions.0.args.out') && pub.runtime.includes('actions.0.args.tag') && pub.leafEditable && pub.tooMany,
+      JSON.stringify({ leaks, missingSlots, mixed: { out: mixedArgs.out, tag: mixedArgs.tag }, runtime: pub.runtime, leafEditable: pub.leafEditable, tooMany: pub.tooMany, error: pub.error }))
     await win.locator('[data-publish-dialog] .dialog-actions .dialog-btn', { hasText: '取消' }).click().catch(() => {})
 
     // 深色:商店自动化详情

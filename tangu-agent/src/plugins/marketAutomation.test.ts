@@ -224,9 +224,26 @@ describe('export(发布到商店)', () => {
     for (const p of ['cond.equals', 'cond.where[0].value', 'actions[0].args.auth.apiKey', 'actions[0].args.note', 'actions[1].match.value', 'actions[1].cells.note']) expect(paths).toContain(p);
     expect(r.replaced.find((x) => x.path === 'actions[0].args.auth.apiKey')?.value).toBe(SECRET);
     expect(marketTemplate(r.template).ok).toBe(true);
-    // 夹着模板写法的混合叶子(如 cell「{{row.name}} — Alice」)不换参数位:整段原样留着,这一轮记为已知未做
-    const mixed = exportRuleTemplate(stored({ cond: { type: 'daily_at', time: '08:00' } as MuseTrigger['cond'], actions: [{ type: 'db_row_add', path: 'Orders/Log.db', cells: { note: '{{row.name}} handled by Alice' } }] }));
-    expect(mixed.ok && JSON.stringify(mixed.template)).toContain('handled by Alice');
+    // 夹着运行时占位符的混合叶子:本机路径前缀、密钥、人名逐段换成参数位,{{row.x}} 和扩展名原样留着
+    const mixed = exportRuleTemplate(stored({ cond: { type: 'daily_at', time: '08:00' } as MuseTrigger['cond'], actions: [
+      { type: 'tool_call', tool: 'demo_restock', args: { out: '/Users/someone/private/{{row.name}}.md', tag: 'sk-MIXED-SENTINEL {{row.id}}' } },
+      { type: 'db_row_add', path: 'Orders/Log.db', cells: { note: '{{row.name}} handled by Alice', sep: '{{row.a}}/{{row.b}}' } },
+    ] }));
+    expect(mixed.ok).toBe(true);
+    if (mixed.ok) {
+      const text = JSON.stringify(mixed.template);
+      for (const bad of ['/Users/someone', 'MIXED-SENTINEL', 'Alice']) expect(text).not.toContain(bad);
+      const acts = (mixed.template.rule as { actions: Array<Record<string, any>> }).actions;
+      expect(acts[0].args.out).toMatch(/^\{\{param\.\w+\}\}\{\{row\.name\}\}\.md$/);
+      expect(acts[0].args.tag).toMatch(/^\{\{param\.\w+\}\} \{\{row\.id\}\}$/);
+      expect(acts[1].cells.note).toMatch(/^\{\{row\.name\}\} \{\{param\.\w+\}\}$/);
+      expect(acts[1].cells.sep).toBe('{{row.a}}/{{row.b}}');
+      expect(mixed.replaced).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: 'actions[0].args.out', value: '/Users/someone/private/', type: 'text' }),
+        expect.objectContaining({ path: 'actions[0].args.tag', value: 'sk-MIXED-SENTINEL' }),
+        expect.objectContaining({ path: 'actions[1].cells.note', value: 'handled by Alice' }),
+      ]));
+    }
     // 参数位超过商店上限(8)照样导出、带 maxParams,弹窗里改回几个固定值再过校验
     const many = exportRuleTemplate(stored({ cond: { type: 'daily_at', time: '08:00' } as MuseTrigger['cond'], actions: [{ type: 'tool_call', tool: 'demo_restock', args: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`k${i}`, `secret value ${i}`])) }] }));
     expect(many.ok).toBe(true);

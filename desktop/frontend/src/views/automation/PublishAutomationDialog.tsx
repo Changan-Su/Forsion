@@ -1,7 +1,7 @@
 /**
  * 自动化详情「更多操作 › 发布到商店」(第 3 步,12-19;返修 12-19):向本机引擎要只读导出(去掉运行态和库,
  * 私密值 —— 路径、Agent、工具参数、表数据、收件人、一次性日期 —— 默认全换成参数位),弹窗里逐项列出要打包的全部内容:
- * 名称 / 说明(中英都要)、每一步的提示词和正文(可改)、每个参数位(保留为参数可改名,或改回固定值、看得到原值,列出用在哪几处)、
+ * 名称 / 说明(中英都要)、每一步的提示词和正文、工具参数 / 写入的格 / 匹配值的每个字符串叶子(都可改,含运行时占位符的标出来)、每个参数位(保留为参数可改名,或改回固定值、看得到原值,列出用在哪几处)、
  * 最终的 automation.json 全文。「保存为文件」先过一遍和商店同一套的模板校验,再走主进程的系统保存框;
  * 取消或没存成就留在弹窗里,只有真存成了才去商店投稿页。整个过程不改这条规则、不写引擎。
  */
@@ -17,12 +17,14 @@ import './messages'
 type Tpl = AutomationExportResult['template']
 type Pair = { zh: string; en: string }
 type ParamEdit = { mode: 'param' | 'fixed'; key: string; name: Pair; fixed: string }
-type TextField = { path: string; step: number; what: 'prompt' | 'body' }
+type TextField = { path: string; at: Array<string | number>; step: number; what: 'prompt' | 'body' | 'arg' | 'cell' | 'match'; name?: string; long: boolean }
 const FILE_MAX = 32 * 1024
 const NAME_MAX = 60
 const DESC_MAX = 200
 const PARAM_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
 const SLOT_RE = /\{\{param\.([^{}]*)\}\}/g
+/** 运行时才代入的占位符({{row.x}}、{{event.x}}…),不含参数位 */
+const runtimeSlots = (s: string): string[] => [...new Set([...s.matchAll(/\{\{[^{}]*\}\}/g)].map((m) => m[0]).filter((x) => !x.startsWith('{{param.')))]
 const trimPair = (p: Pair): Pair => ({ zh: p.zh.trim(), en: p.en.trim() })
 const bytes = (s: string): number => new TextEncoder().encode(s).length
 /** 文件名里不许的字符换成「-」,太长截断。 */
@@ -42,28 +44,41 @@ function usagesOf(rule: unknown, key: string, at = '', out: string[] = []): stri
   else if (rule && typeof rule === 'object') for (const [k, x] of Object.entries(rule)) usagesOf(x, key, at ? `${at}.${k}` : k, out)
   return out
 }
-/** 步骤里能改的长文字:Agent 运行的提示词、发消息的正文 / 提示词、提醒 / 通知的正文。 */
+/** 步骤里能改的文字:Agent 运行的提示词、发消息的正文 / 提示词、提醒 / 通知的正文,以及工具参数、写入的格、匹配值的每个字符串叶子。 */
 function textFields(rule: Record<string, unknown>): TextField[] {
   const actions = Array.isArray(rule.actions) ? rule.actions as Array<Record<string, unknown>> : []
   const out: TextField[] = []
+  const long = (i: number, f: string, what: 'prompt' | 'body') => out.push({ path: `actions.${i}.${f}`, at: ['actions', i, f], step: i + 1, what, long: true })
+  const leaves = (node: unknown, at: Array<string | number>, step: number, what: 'arg' | 'cell' | 'match', name: string): void => {
+    if (typeof node === 'string') out.push({ path: at.join('.'), at, step, what, name, long: node.includes('\n') })
+    else if (Array.isArray(node)) node.forEach((x, j) => leaves(x, [...at, j], step, what, `${name}[${j}]`))
+    else if (node && typeof node === 'object') for (const [k, x] of Object.entries(node)) leaves(x, [...at, k], step, what, name ? `${name}.${k}` : k)
+  }
   actions.forEach((a, i) => {
     if (!a || typeof a !== 'object') return
-    if (a.type === 'agent_run' && typeof a.prompt === 'string') out.push({ path: `actions.${i}.prompt`, step: i + 1, what: 'prompt' })
-    if (a.type === 'send_message' && typeof a.prompt === 'string') out.push({ path: `actions.${i}.prompt`, step: i + 1, what: 'prompt' })
-    if (a.type === 'send_message' && typeof a.body === 'string') out.push({ path: `actions.${i}.body`, step: i + 1, what: 'body' })
-    if ((a.type === 'remind' || a.type === 'notify') && typeof a.body === 'string') out.push({ path: `actions.${i}.body`, step: i + 1, what: 'body' })
+    if (a.type === 'agent_run' && typeof a.prompt === 'string') long(i, 'prompt', 'prompt')
+    if (a.type === 'send_message' && typeof a.prompt === 'string') long(i, 'prompt', 'prompt')
+    if (a.type === 'send_message' && typeof a.body === 'string') long(i, 'body', 'body')
+    if ((a.type === 'remind' || a.type === 'notify') && typeof a.body === 'string') long(i, 'body', 'body')
+    if (a.type === 'tool_call') leaves(a.args, ['actions', i, 'args'], i + 1, 'arg', '')
+    if (a.type === 'db_row_add' || a.type === 'db_row_edit') {
+      leaves(a.cells, ['actions', i, 'cells'], i + 1, 'cell', '')
+      const m = a.match as { value?: unknown } | undefined
+      if (m && typeof m.value === 'string') leaves(m.value, ['actions', i, 'match', 'value'], i + 1, 'match', String((a.match as { column?: unknown }).column ?? ''))
+    }
   })
   return out
 }
-const getAt = (rule: Record<string, unknown>, path: string): string => {
-  const [, i, f] = path.split('.')
-  const a = (rule.actions as Array<Record<string, unknown>>)[Number(i)]
-  return typeof a?.[f] === 'string' ? a[f] as string : ''
+const getAt = (rule: unknown, at: Array<string | number>): string => {
+  const v = at.reduce<unknown>((o, k) => (o && typeof o === 'object' ? (o as Record<string | number, unknown>)[k] : undefined), rule)
+  return typeof v === 'string' ? v : ''
 }
-const setAt = (rule: Record<string, unknown>, path: string, value: string): Record<string, unknown> => {
-  const [, i, f] = path.split('.')
-  const actions = (rule.actions as Array<Record<string, unknown>>).map((a, j) => (j === Number(i) ? { ...a, [f]: value } : a))
-  return { ...rule, actions }
+const setAt = (node: unknown, at: Array<string | number>, value: string): any => {
+  if (!at.length) return value
+  const [k, ...rest] = at
+  if (Array.isArray(node)) return node.map((x, j) => (j === k ? setAt(x, rest, value) : x))
+  const o = (node && typeof node === 'object' ? node : {}) as Record<string, unknown>
+  return { ...o, [k]: setAt(o[k as string], rest, value) }
 }
 
 /** 按当前编辑拼出要写进包里的 automation.json:参数位一次代换(保留的换成新键、改回的换成固定值),说明两种语言都写才带。 */
@@ -134,13 +149,14 @@ export const PublishAutomationDialog: React.FC<{ tr: { id: string }; onClose: ()
     if (e.mode === 'fixed') return e.fixed.trim() ? '' : t('automation.market.err.fixedEmpty')
     const key = e.key.trim()
     if (!PARAM_KEY_RE.test(key) || keptKeys.filter((x) => x === key).length > 1) return t('automation.market.err.paramKey')
+    if (!usagesOf(rule, k).length) return t('automation.market.err.paramUnused')
     return pairProblem(e.name, NAME_MAX)
   }
   const maxParams = data?.maxParams ?? 8
   const countProblem = keptKeys.length > maxParams ? t('automation.market.err.tooManyParams', { n: keptKeys.length, max: maxParams }) : ''
   const size = bytes(json)
   const sizeProblem = size > FILE_MAX ? t('automation.market.err.size', { n: size, max: FILE_MAX }) : bytes(readme) > FILE_MAX ? t('automation.market.err.size', { n: bytes(readme), max: FILE_MAX }) : ''
-  const textProblem = (f: TextField): string => (getAt(rule, f.path).trim() ? '' : t('automation.market.err.textEmpty'))
+  const textProblem = (f: TextField): string => (f.what !== 'prompt' && f.what !== 'body') || getAt(rule, f.at).trim() ? '' : t('automation.market.err.textEmpty')
   const ok = !!tpl && !nameProblem && !descProblem && !sizeProblem && !countProblem && params.every((p) => !paramProblem(p.key)) && texts.every((f) => !textProblem(f))
   const ready = ok && !busy
 
@@ -206,8 +222,10 @@ export const PublishAutomationDialog: React.FC<{ tr: { id: string }; onClose: ()
             {pairInputs(t('automation.market.description'), desc, setDesc, 'description', DESC_MAX, descProblem)}
             {texts.length > 0 && <div className="auto-publish-section">{t('automation.market.texts')}</div>}
             {texts.map((f) => <label key={f.path} className="auto-publish-text" data-publish-text={f.path}>
-              <span className="auto-publish-label">{t('automation.market.stepText', { n: f.step, what: t(`automation.market.what.${f.what}`) })}</span>
-              <textarea className="dialog-input auto-publish-readme" value={getAt(rule, f.path)} onChange={(e) => setRule((r) => setAt(r, f.path, e.target.value))} />
+              <span className="auto-publish-label">{f.name ? t('automation.market.stepLeaf', { n: f.step, what: t(`automation.market.what.${f.what}`), name: f.name }) : t('automation.market.stepText', { n: f.step, what: t(`automation.market.what.${f.what}`) })}</span>
+              {f.long ? <textarea className="dialog-input auto-publish-readme" value={getAt(rule, f.at)} onChange={(e) => setRule((r) => setAt(r, f.at, e.target.value))} />
+                : <input className="dialog-input" value={getAt(rule, f.at)} onChange={(e) => setRule((r) => setAt(r, f.at, e.target.value))} />}
+              {runtimeSlots(getAt(rule, f.at)).length > 0 && <span className="auto-publish-was" data-publish-runtime={f.path}>{t('automation.market.runtimeSlots', { names: runtimeSlots(getAt(rule, f.at)).join(t('automation.market.listSep')) })}</span>}
               {problem(textProblem(f), f.path)}
             </label>)}
             <div className="auto-publish-section">{t('automation.market.params')}</div>
