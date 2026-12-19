@@ -1565,11 +1565,11 @@ ctx.registerWidget?.({
 | `layout` | 字段 | 样子 |
 |---|---|---|
 | `list` | `rows[]`、`footer?`、`empty?`(行的字段同主页列表卡) | 同列表卡,按档截行 |
-| `stat` | `value`(字符串,格式自己定)、`unit?`、`label`、`delta?`、`tone?` | 大数字 + 一句;`delta` 用强调色,`tone: 'warn'` 用警告色 |
+| `stat` | `value`(字符串,格式自己定)、`unit?`、`label`、`delta?`、`tone?` | 大数字 + 一句;`delta` 用强调色,`tone: 'warn'` 用警示红(同列表行) |
 | `progress` | `done`、`total`、`label`、`meta?` | 小档圆环 + 百分比,中档进度条 + 「6 / 10」,大档再加 `meta` |
 | `item` | `title`、`text?`、`source?`、`time?`、`thumb?` | 一条东西的摘要;小档只有标题和来源,中档 56px 缩略图 + 两行摘要,大档上图下文 |
 
-每种都能带 `url`(只收 `forsion://`,点卡 / 点行打开;不给就不跳)。`thumb` 只能用插件包里的图(相对路径,png / jpg / webp)或 64 KB 以内的 `data:image/png|jpeg|webp`,外链一律不画。原对象没了就返回 `{ deleted: true }`,等于自绘脸里调 `markDeleted()`;读失败照旧抛错,不要返回空。
+每种都能带 `url`(只收 `forsion://`,点卡 / 点行打开;不给就不能点,manifest 卡照旧打开它的 `space`)。`thumb` 只能用插件包 `assets/` 下的图(写完整相对路径,如 `assets/cover.png`,同 `ctx.assets.url`;png / jpg / webp,只在桌面版画)或 64 KB 以内的 `data:image/png|jpeg|webp`,外链一律不画。原对象没了就返回 `{ deleted: true }`,等于自绘脸里调 `markDeleted()`;读失败照旧抛错,不要返回空。
 
 宿主什么时候来要、读不到怎么办,和主页列表卡一样:卡挂上、`ctx.widgets?.invalidate(组件 id)`、窗口回到前台(距上次 ≥30 秒)时调;同一张卡同一档同一位置同一时刻只调一次,10 秒没回、抛错或返回值不合格都画「暂时读不到」并留着上一份,不当成空。宿主认不出的版式(或比它新的 `layoutVersion`)画「更新 Forsion 后显示」。`private: true` 只影响系统桌面小组件(那里只显示标题和条数),App 里照常显示。
 

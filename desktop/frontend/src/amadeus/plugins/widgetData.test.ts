@@ -45,6 +45,8 @@ describe('normalizeWidgetData', () => {
     expect(widgetThumb('//tracker.test/p.png')).toBeUndefined()
     expect(widgetThumb('assets/cover.jpg')).toEqual({ asset: 'assets/cover.jpg' })
     expect(widgetThumb('../secret.png')).toBeUndefined()
+    expect(widgetThumb('cover.png')).toBeUndefined() // 只认 assets/ 下(同 ctx.assets.url)
+    expect(widgetThumb('assets/../main.js')).toBeUndefined()
     expect(widgetThumb('/etc/a.png')).toBeUndefined()
     expect(widgetUrl('FORSION://space/a')).toBe('FORSION://space/a')
     expect(widgetUrl('forsion://')).toBeUndefined()

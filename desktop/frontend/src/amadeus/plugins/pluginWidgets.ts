@@ -13,6 +13,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { subscribeLocale } from '../../i18n'
 import type { WidgetTier } from '@amadeus-shared/ipc'
+import { paramsJson } from '@amadeus-shared/componentRef'
 import type { WidgetSurface } from './types'
 
 /** 列表卡的一行。文字由插件按当前界面语言给好(宿主不翻译)。 */
@@ -64,7 +65,7 @@ const REMOUNT_STALE_MS = 5_000
 /** provider 按「种类 + 卡」登记;数据按「卡 + 种类 + 档 + 位置 + 参数」各存一份。卡 id 不含 `#`,插件 id 不含 `/`,前缀不会串。 */
 const key = (pluginId: string, widgetId: string): string => `${pluginId}/${widgetId}`
 export const widgetFetchKey = (pluginId: string, widgetId: string, r: Pick<WidgetFetchRequest, 'kind' | 'size' | 'surface' | 'params'>): string =>
-  `${key(pluginId, widgetId)}#${r.kind}${r.size}@${r.surface}${r.kind === 'd' ? `?${JSON.stringify(r.params ?? {})}` : ''}`
+  `${key(pluginId, widgetId)}#${r.kind}${r.size}@${r.surface}${r.kind === 'd' ? `?${paramsJson(r.params ?? {}) ?? JSON.stringify(r.params ?? {})}` : ''}`
 const baseOf = (k: string): string => k.slice(0, k.indexOf('#'))
 const kindOf = (k: string): 'p' | 'd' => (k[k.indexOf('#') + 1] === 'd' ? 'd' : 'p')
 const provKey = (kind: 'p' | 'd', base: string): string => `${kind}:${base}`
@@ -131,7 +132,7 @@ function run(k: string): void {
   const prev = data.get(k)
   // 上一份(列表 / 数据脸):loading / error 时垫着
   const keep: Record<string, unknown> = {}
-  if (prev && prev.status !== 'none') { const { status: _s, error: _e, ...rest } = prev as Record<string, unknown>; Object.assign(keep, rest) }
+  if (prev && prev.status !== 'none') for (const [f, v] of Object.entries(prev)) if (f !== 'status' && f !== 'error') keep[f] = v
   data.set(k, { status: 'loading', ...keep })
   emit()
   // 超时自己结算:插件回一个永远不结束、也不理 signal 的 Promise 时,光 abort() 不会让下面的 catch 跑,卡会一直转

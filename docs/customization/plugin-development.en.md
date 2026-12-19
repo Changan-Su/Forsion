@@ -1576,11 +1576,11 @@ The host knows four layouts (all text is plain; the host never parses Markdown):
 | `layout` | Fields | Look |
 |---|---|---|
 | `list` | `rows[]`, `footer?`, `empty?` (rows as in Home list cards) | Same as a list card, cut to the size |
-| `stat` | `value` (a string you format), `unit?`, `label`, `delta?`, `tone?` | A big number and a line; `delta` in the signal color, `tone: 'warn'` in the warning color |
+| `stat` | `value` (a string you format), `unit?`, `label`, `delta?`, `tone?` | A big number and a line; `delta` in the signal color, `tone: 'warn'` in the warning red (as list rows) |
 | `progress` | `done`, `total`, `label`, `meta?` | A ring and a percentage on the small size, a bar and "6 / 10" on medium, plus `meta` on large |
 | `item` | `title`, `text?`, `source?`, `time?`, `thumb?` | The summary of one thing; small shows the title and source, medium a 56 px thumbnail and two lines, large the picture above the text |
 
-Each can carry `url` (only `forsion://`; a click opens it, otherwise nothing opens). `thumb` must be a picture inside your plugin package (relative path, png / jpg / webp) or a `data:image/png|jpeg|webp` URL of at most 64 KB; external links are never drawn. Return `{ deleted: true }` when the object is gone, which is the same as calling `markDeleted()` in a drawn face; when a read fails, throw as before, and never return an empty value.
+Each can carry `url` (only `forsion://`; a click opens it; without one the card isn't clickable, and a manifest card opens its `space` as before). `thumb` must be a picture under your package's `assets/` (full relative path such as `assets/cover.png`, as for `ctx.assets.url`; png / jpg / webp, drawn on desktop only) or a `data:image/png|jpeg|webp` URL of at most 64 KB; external links are never drawn. Return `{ deleted: true }` when the object is gone, which is the same as calling `markDeleted()` in a drawn face; when a read fails, throw as before, and never return an empty value.
 
 When the host asks and what happens when a read fails work as for Home list cards: on mount, on `ctx.widgets?.invalidate(widget id)`, and when the window comes back after 30 s or more; one call at a time per card, size and place. No answer in 10 s, an error or an invalid value shows "Couldn't load right now" and keeps the last good value; it never counts as empty. A layout the host doesn't know (or a newer `layoutVersion`) shows "Update Forsion to show this". `private: true` only affects system desktop widgets (they show the title and a count); the app shows the widget as usual.
 

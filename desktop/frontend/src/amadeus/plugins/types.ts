@@ -1564,7 +1564,8 @@ export interface WidgetDataCommon {
   /** Bump only when a later host documents a new version of this layout; hosts draw "Update Forsion to show this" for
    *  versions they do not know. Default 1. */
   layoutVersion?: number
-  /** Where a click goes. Only `forsion://` links; anything else is dropped and the click opens the plugin. */
+  /** Where a click goes. Only `forsion://` links; anything else is dropped. Without one, a click does nothing (a
+   *  manifest card opens its `space`). */
   url?: string
 }
 /** `list`: the same rows as a manifest list card (`ctx.widgets.provide`), cut to the size the same way. */
@@ -1580,7 +1581,8 @@ export interface WidgetDataStat extends WidgetDataCommon {
   value: string
   unit?: string
   label: string
-  /** A short change line (`'+3 vs last week'`), drawn in the signal color; `tone: 'warn'` draws it in the warning color. */
+  /** A short change line (`'+3 vs last week'`), drawn in the signal color; `tone: 'warn'` draws it in the warning red
+   *  (same as list rows). */
   delta?: string
   tone?: 'accent' | 'warn' | 'muted'
 }
@@ -1600,7 +1602,8 @@ export interface WidgetDataItem extends WidgetDataCommon {
   text?: string
   source?: string
   time?: string
-  /** A picture inside your plugin package (relative path) or a `data:image/png|jpeg|webp` URL of at most 64 KB. No
+  /** A picture under your package's `assets/` (full relative path such as `assets/cover.png`, as for `ctx.assets.url`)
+   *  or a `data:image/png|jpeg|webp` URL of at most 64 KB. No
    *  external links (they would track the user). Not drawn on the small size or on system desktop widgets. */
   thumb?: string
 }

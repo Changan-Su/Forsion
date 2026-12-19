@@ -131,7 +131,8 @@ data({ params, size, surface }, { signal }) {   // size 's'|'m'|'l'; surface as 
 private: true   // system desktop widgets show only the title and a count; the app is unaffected
 ```
 
-- Text is plain, never Markdown. `thumb` = a relative path inside your package (png / jpg / webp) or a
+- Text is plain, never Markdown. No `url` = not clickable (manifest cards open their `space`). `thumb` = a full
+  relative path under your package's `assets/` (`assets/cover.png`, as for `ctx.assets.url`; png / jpg / webp) or a
   `data:image/png|jpeg|webp` URL ≤ 64 KB; external URLs are dropped. Strings are capped (title 200, text 600,
   value 24, label 80).
 - Fetching is the list-card machinery: on mount, `ctx.widgets.invalidate(widgetId)`, focus after ≥ 30 s; one call in

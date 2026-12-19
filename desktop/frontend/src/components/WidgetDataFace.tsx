@@ -46,17 +46,19 @@ function Ring({ ratio }: { ratio: number }): React.JSX.Element {
 const fmt = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(1))
 
 /** 画一份已收紧的数据(不碰取数)。thumbUrl 把缩略图换成能放进 <img> 的地址(包内相对路径换不了 = 不画)。 */
-export function DataFaceBody({ face, tier, onOpen, thumbUrl, listDeclared = false }: {
+export function DataFaceBody({ face, tier, onOpen, hasDefault = false, thumbUrl, listDeclared = false }: {
   face: Exclude<NormalizedWidgetData, { layout: 'deleted' }>; tier: WidgetTier; onOpen?: (url?: string) => void
+  /** 没有 url 时也有缺省去处(manifest 卡的 Space);没有 = 不给 url 就不能点、不显示手型。 */
+  hasDefault?: boolean
   thumbUrl?: (rel: string) => string | null; listDeclared?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   if (face.layout === 'unsupported') return <div className="dface dface-note" data-face="unsupported">{t('widget.data.update')}</div>
   const url = 'url' in face ? face.url : undefined
-  const click = onOpen ? { 'data-clickable': '', onClick: () => onOpen(url) } : {}
+  const click = onOpen && (url || hasDefault) ? { 'data-clickable': '', onClick: () => onOpen(url) } : {}
   if (face.layout === 'list') {
     const shaped = tierList(face.list, tier, listDeclared)
-    const rows: HomeListRow[] = shaped.rows.map((r: WidgetListRow) => ({ ...r, key: r.id, ...(onOpen ? { onClick: () => onOpen(r.url ?? url) } : {}) }))
+    const rows: HomeListRow[] = shaped.rows.map((r: WidgetListRow) => ({ ...r, key: r.id, ...(onOpen && (r.url || url || hasDefault) ? { onClick: () => onOpen(r.url ?? url) } : {}) }))
     const footer = shaped.footer ?? (shaped.more > 0 ? t('home.w.more', { n: shaped.more }) : undefined)
     return <div className="dface wgt-plugin-list" data-face="list"><HomeList rows={rows} footer={footer} empty={face.list.empty ?? t('home.w.empty')} hero={shaped.hero} groups={shaped.groups} /></div>
   }
@@ -121,8 +123,8 @@ export function DataFaceBody({ face, tier, onOpen, thumbUrl, listDeclared = fals
 }
 
 /** 一份取数状态 → 画面。onDeleted:拿到 `{ deleted: true }` 时调一次;failedFallback:读失败且手里没有上一份时画它(聊天里 = 通用记录)。 */
-function DataFaceState({ state, tier, pluginId, onOpen, onDeleted, failedFallback, listDeclared }: {
-  state: WidgetDataState; tier: WidgetTier; pluginId: string; onOpen?: (url?: string) => void; onDeleted?: () => void
+function DataFaceState({ state, tier, pluginId, onOpen, hasDefault, onDeleted, failedFallback, listDeclared }: {
+  state: WidgetDataState; tier: WidgetTier; pluginId: string; onOpen?: (url?: string) => void; hasDefault?: boolean; onDeleted?: () => void
   failedFallback?: React.ReactNode; listDeclared?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -139,7 +141,7 @@ function DataFaceState({ state, tier, pluginId, onOpen, onDeleted, failedFallbac
   const thumbUrl = (rel: string): string | null => (isElectronHost() ? pluginAssetUrl(plugin, rel) : null)
   return (
     <div className="dface" data-face-state={state.status}>
-      <DataFaceBody face={face} tier={tier} onOpen={onOpen} thumbUrl={thumbUrl} listDeclared={listDeclared} />
+      <DataFaceBody face={face} tier={tier} onOpen={onOpen} hasDefault={hasDefault} thumbUrl={thumbUrl} listDeclared={listDeclared} />
       {state.status === 'error' && <div className="dface-stale" data-face-stale="" title={state.error}>{t('home.w.failed')}</div>}
     </div>
   )
@@ -159,7 +161,7 @@ export function WidgetDataFace({ pluginId, widgetId, params, tier, surface, widg
   const state = useWidgetData(pluginId, widgetId, { params, size: tier, surface })
   return (
     <div className="wgt-data-face" data-widget-face="data" data-widget-tier={tier}>
-      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} onDeleted={() => markWidgetDeleted(widgetKey, item)} failedFallback={failedFallback} />
+      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} hasDefault={!!onOpen} onDeleted={() => markWidgetDeleted(widgetKey, item)} failedFallback={failedFallback} />
     </div>
   )
 }
@@ -171,7 +173,7 @@ export function ManifestDataFace({ pluginId, widgetId, layout, tier, surface, on
   const state = useManifestWidgetData(pluginId, widgetId, layout, { size: tier, surface })
   return (
     <div className="wgt-data-face" data-widget-face="data" data-widget-tier={tier}>
-      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} />
+      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} hasDefault={!!onOpen} />
     </div>
   )
 }

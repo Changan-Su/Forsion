@@ -9,6 +9,7 @@
 import { fetchWidgetOnce, normalizeWidgetList, useWidgetFetch, type WidgetFetch, type WidgetFetchRequest, type WidgetList } from './pluginWidgets'
 import type { WidgetSurface } from './types'
 import type { PluginWidgetLayout, WidgetTier } from '@amadeus-shared/ipc'
+import { normalizeAssetPath } from '../../../../shared/pluginAssetPath'
 
 /** 宿主认得的各版式版本:插件给的 layoutVersion 比这高 = 画「更新 Forsion 后显示」。只加不改。 */
 export const WIDGET_LAYOUT_VERSIONS: Readonly<Record<PluginWidgetLayout, number>> = { list: 1, stat: 1, progress: 1, item: 1 }
@@ -42,16 +43,15 @@ export function widgetUrl(v: unknown): string | undefined {
   const s = v.trim()
   return /^forsion:\/\/\S+$/i.test(s) && s.length <= 2048 ? s : undefined
 }
-/** 缩略图:≤64 KB 的 data:image/png|jpeg|webp(base64),或插件包内相对路径(不许 `..`、绝对路径、协议)。外链一律丢(防追踪)。 */
+/** 缩略图:≤64 KB 的 data:image/png|jpeg|webp(base64),或插件包 `assets/` 下的相对路径(同 ctx.assets.url 的口径,含 `assets/` 前缀)。
+ *  外链一律丢(防追踪)。 */
 export function widgetThumb(v: unknown): WidgetThumb | undefined {
   if (typeof v !== 'string') return undefined
   const s = v.trim()
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(s)
   if (m) return Math.floor((m[2].length * 3) / 4) <= THUMB_MAX_BYTES ? { data: s } : undefined
-  if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('/') || s.startsWith('\\')) return undefined
-  const rel = s.replace(/\\/g, '/')
-  if (!rel || rel.length > 200 || rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return undefined
-  return /\.(png|jpe?g|webp)$/i.test(rel) ? { asset: rel } : undefined
+  const rel = normalizeAssetPath(s)
+  return rel && /\.(png|jpe?g|webp)$/i.test(rel) ? { asset: rel } : undefined
 }
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 const withUrl = (o: Record<string, unknown>): Common => { const url = widgetUrl(o.url); return url ? { url } : {} }

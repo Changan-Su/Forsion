@@ -228,7 +228,7 @@ ctx.registerCommand({
 | `ctx.noteTasks` | 笔记正文里的 `@` 时间任务(`subscribe`)+ 就地勾选 / 改日期(`update`) | 2026-10-16 起;⚠️**声明 `"noteTasks"` 才存在**;同上节 |
 | manifest `events[]` | 自动化(Automation)可订阅的事件 | 纯声明无代码;⚠️目前只有中文 `label`,英文界面下也显示中文 |
 | manifest `onboarding` | 有 `requires` = **闸**(宿主实测,未满足才弹检查卡);没有 = 详情页里折叠的使用说明 | 见下「前置条件:onboarding.requires」;**别 recommends 自家已内嵌的 agent/skill**(会引导去商店重复装);⚠ `recommends` 只在闸的检查卡里渲染,没有 `requires` 就一个字都不显示 |
-| manifest `widgets` | 主页小组件:每张一个目录(`manifest.json`,`layout: "list"`),用户在主页「编辑主页 → 添加组件」的「插件」组里放 | 2026-11-07 起;这一版只开列表型、只读;数据走 `ctx.widgets.provide`;见下「主页小组件」 |
+| manifest `widgets` | 主页小组件:每张一个目录(`manifest.json`,`layout: "list"`;2026-12-19 起还有 `stat` / `progress` / `item`),用户在主页「编辑主页 → 添加组件」的「插件」组里放 | 2026-11-07 起;只读(12-19 起另有 stat / progress / item 版式,见 tool-cards.md「Two faces」);数据走 `ctx.widgets.provide`;见下「主页小组件」 |
 | manifest `guide` | 上手提示:用户用到某个功能时宿主替你提示一次,用过就不再出 | 2026-11-02 起;不是闸;锚点只认你自己 View 里的 `data-guide-anchor`;「会了」读 `ctx.achievements.track()` 的计数;新功能配**新 id** 的提示,老用户升级后会碰到;见下「上手提示」 |
 
 `ctx.app` 上另有三组:**整库文件读写**、**只读全库查询**、**块表面** —— 各占下面一节。

@@ -11,7 +11,7 @@
 .dface-stat-unit { flex: none; font-size: var(--ui-font-body, 13px); font-weight: 500; color: var(--text-muted); }
 .dface-stat-label { font-size: var(--ui-font-meta, 12px); line-height: var(--ui-line-meta, 18px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dface-stat-delta { font-size: var(--ui-font-meta, 12px); line-height: var(--ui-line-meta, 18px); color: var(--signal); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dface-stat-delta[data-tone="warn"] { color: var(--warning); }
+.dface-stat-delta[data-tone="warn"] { color: var(--danger); } /* 同列表卡 meta 的 warn(homeList.css) */
 .dface-stat[data-tier="l"] { align-items: center; text-align: center; }
 .dface-stat[data-tier="l"] .dface-stat-value { font-size: calc(var(--ui-font-display, 20px) * 2.4); }
 /* progress */

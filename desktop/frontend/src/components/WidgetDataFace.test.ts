@@ -43,6 +43,11 @@ describe('DataFaceBody', () => {
   })
   it('item:小档只有标题 + 来源不画图;中档缩略图 + 摘要;文字原样(不解析 Markdown / HTML)', () => {
     const face = { layout: 'item' as const, title: '**粗** <b>x</b>', text: '[链接](https://a.test)', source: '示例帖子', time: '2 小时前', thumb: { data: 'data:image/png;base64,AAAA' } }
+    // 没有 url、也没有缺省去处:不能点、不显示手型
+    render(h(DataFaceBody, { face, tier: 'm', onOpen: () => {} }))
+    expect(q('[data-clickable]')).toBeNull()
+    render(h(DataFaceBody, { face: { ...face, url: 'forsion://space/x' }, tier: 'm', onOpen: () => {} }))
+    expect(q('[data-clickable]')).not.toBeNull()
     render(h(DataFaceBody, { face, tier: 's' }))
     expect(q('img')).toBeNull()
     expect(q('.dface-src')!.textContent).toBe('示例帖子 · 2 小时前')
