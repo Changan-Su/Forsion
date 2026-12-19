@@ -69,6 +69,13 @@ export class VaultManager {
     return job
   }
   private onMove: ((fromRel: string, toRel: string, kind?: 'file' | 'folder') => void | Promise<void>) | null = null
+  private moveListeners = new Set<(root: string, fromRel: string, toRel: string) => void>()
+  /** Observers of committed in-app moves (document ids follow them). Called after the move and its registration succeeded;
+   *  an observer's error is logged, never fails the move. Paths are vault-relative with `/`. */
+  addMoveListener(fn: (root: string, fromRel: string, toRel: string) => void): () => void {
+    this.moveListeners.add(fn)
+    return () => { this.moveListeners.delete(fn) }
+  }
 
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
@@ -528,6 +535,12 @@ export class VaultManager {
           if (caseAlias || !(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
           throw error
         }
+      }
+    }
+    if (this.root && this.moveListeners.size) {
+      const from = vaultRel(path.relative(this.root, srcAbs)), to = vaultRel(path.relative(this.root, dstAbs))
+      if (!from.startsWith('..') && !to.startsWith('..')) {
+        for (const fn of this.moveListeners) { try { fn(this.root, from, to) } catch (error) { console.warn('[amadeus] move listener failed', error) } }
       }
     }
     } finally { finishMove?.() }

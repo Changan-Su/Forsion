@@ -1920,6 +1920,27 @@ else button.hidden = true
 
 库外闸门对所有后缀生效：库外只有 `.pdf` 和这三种能进插件视图，其他后缀（包括宏格式 `.docm` / `.xlsm` / `.pptm`、`.csv`）哪怕声明了 `external` 也进内置预览。没有这个接口的旧宿主上，库外 Office 文件始终进内置预览。
 
+#### 写回原文档：条件提交（2026-12-19 起，桌面本机智库）
+
+往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节和版本（内容的 sha256），提交时带上这个版本；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
+
+```js
+const r = await ctx.app.readVersioned(path)          // { ok, bytes, version } | { ok:false, reason:'missing'|'unreadable'|'no-vault' }
+if (!r.ok) return showReadOnly(r.reason)             // 读不了 ≠ 空文件：只读，不给保存
+const out = await ctx.app.commitBytes(path, edited, { expected: r.version })   // 新建文件用 { expected: null }
+if (!out.ok) {
+  // version-mismatch：别人（同步、Word、另一个窗口）改过了，out.current 是现在的版本（null = 文件没了）。重读后重新套用，或问用户；不要拿同一份字节重试。
+  // open-elsewhere：Word / Excel / PowerPoint / LibreOffice 正开着它（out.lockFile）。只存草稿或另存。
+  // vault-changed / verify-failed（写后读回不一致，宿主已放回原来的字节）。
+}
+```
+
+- 每次覆盖之前，宿主把被覆盖的那版留底（智库外，每份文档最多 20 份、单份文档总量超过 1 GB 时删最旧的但至少留 3 份，不按时间清；内容和最近一份相同不重复存）。`listVersions(path)` 列出（新的在前），`readVersion(path, id)` 取回字节；恢复 = 取回后照常 `commitBytes`，当前那版又会被留底。留底失败时这次写直接失败，原文件不动。
+- `documentId(path)` 给这份文档一个稳定的身份：在 Forsion 里改名、移动（含挪整个文件夹）后不变；在访达里改名，内容没变时也跟得上；复制出来的文件是新身份；删掉后又在原处建出的另一份文件不继承。提案、审阅状态按它挂，不按路径挂。身份只在这台设备上，不随同步走；应用没开着时发生的改名认不出来。
+- 这几个方法只在桌面本机智库上有；网页、手机、Unit 远程和旧宿主上没有，这时只读，不要退回 `writeBytes` 写原文件。插件停用后调用会 reject。
+- 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘；不比内容，你自己提交的那次也会来一次，用 `readVersioned` 的 `version` 和你刚提交的比，相同就不用重载。
+- 宿主挡不住不拿这把锁的程序（Word、脚本）恰好在比对和写入之间存盘；`open-elsewhere` 和外部改动通知是对策。
+
 ### 个人日历（Desktop 2.13.6+）
 
 同时声明 `databases` 与 `calendar` 的插件，在本机引擎提供个人日历时，会收到 `human://CALENDAR.db`。日历成员把它排第一并隐藏旧智库镜像。把该不透明引用原样传给 `ctx.databases`、`ctx.ui.mountRecord` 和用于表结构/名称的 `ctx.app.mutateDb`，不要交给文件系统读写 API。成员与日期/完成列映射由宿主管理，`setMember` / `removeMember` 返回 false；隐藏用 `setHidden`。只有 `databases` 能力的插件不可访问；无此来源的远程或移动宿主不列出。写入复用宿主 CAS 与冲突重放。

@@ -25,6 +25,8 @@ import { withTextWriteLock } from './textWriteLock'
 export { withTextWriteLock } from './textWriteLock'
 import { writeVaultText } from './pageWrite'
 import { registerPageHistoryHandlers, type PageHistory } from './pageHistory'
+import { registerDocHandlers } from './docCommit'
+import type { DocStore } from './docStore'
 import { checkStrictTextWrite, textFingerprint } from '@amadeus-shared/writeConflict'
 import { vaultRel } from './vaultRel'
 import { migrateWorkFolder } from './workFolderMigration'
@@ -65,6 +67,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
   [IPC.writeTextFile]: (a, isPagePath) => [typeof a[0] === 'string' && isPagePath(a[0]) ? IPC.externalChange : IPC.fileChange, a[0]],
   [IPC.drawingWrite]: (a) => [IPC.externalChange, a[0]],
   [IPC.saveVaultBytes]: (a) => [IPC.fileChange, a[0]],
+  [IPC.docCommit]: (a) => [IPC.fileChange, a[0]],
   [IPC.dbWrite]: (a) => [IPC.dbChange, a[0]],
   [IPC.dbWriteCas]: (a) => [IPC.dbChange, a[0]],
   [IPC.newPage]: () => [IPC.structureChange],
@@ -92,7 +95,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
  *  VAULT_WRITE_EVENTS 映射的回灌事件 —— 发了就是叫别的编辑器 / 设备去重读一份没变过的盘面(收口 N-9)。
  *  三个派发口共用这一份判据:ipc.ts 的 handle 与 vaultFace.call、unit/localVault 的 call。 */
 export function casRejected(channel: string, result: unknown): boolean {
-  return (channel === IPC.drawingWrite || channel === IPC.dbWriteCas || channel === IPC.writeTextFile || channel === IPC.restorePageHistory) && (result as { ok?: unknown } | null | undefined)?.ok === false
+  return (channel === IPC.drawingWrite || channel === IPC.dbWriteCas || channel === IPC.writeTextFile || channel === IPC.restorePageHistory || channel === IPC.docCommit) && (result as { ok?: unknown } | null | undefined)?.ok === false
 }
 
 export interface VaultHandlerDependencies {
@@ -111,6 +114,8 @@ export interface VaultHandlerDependencies {
   notifyPeers?: (origin: unknown, channel: string, payload?: unknown) => void
   /** 页面版本历史(评审 C-20,fs/pageHistory)。缺省 = 不留快照、不注册历史通道(Unit 独立宿主 / 测试)。 */
   pageHistory?: PageHistory
+  /** Document ids and pre-write backups (fs/docStore). Absent = the conditional document write channels are not registered. */
+  docStore?: DocStore
 }
 
 export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
@@ -597,6 +602,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       if (e != null && vault.isPagePath(pagePath)) deps.notifyPeers?.(e, IPC.externalChange, pagePath)
     }))
 
+  if (deps.docStore) registerDocHandlers({ vault, store: deps.docStore, handle, withPathLock })
   if (deps.pageHistory) registerPageHistoryHandlers({ vault, index, handle, withPathLock, notifyPeers: deps.notifyPeers, history: deps.pageHistory })
 
   handle(IPC.renamePageFile, async (_e, oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string> => {

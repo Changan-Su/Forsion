@@ -710,6 +710,29 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
           },
         }
       : {}),
+    // 写原文件的条件提交(2026-12-19,文档插件第 2 期前置;主进程 fs/docCommit)。只在桌面桥有 docCommit 时挂 ——
+    // 旧宿主 / 网页 / 手机没有路径锁,**绝不**拿 writeBytes 盲写顶替(那样「版本不符就不写」的承诺就是假的)。
+    // 停用后调用一律 reject,不像 writeBytes 那样静默 resolve:调用方会把「没写」当成「写好了」。
+    ...(amadeus?.docCommit
+      ? {
+          commitBytes: (p: string, b: Uint8Array | ArrayBuffer, options: { expected: string | null }) => {
+            if (!ok()) return Promise.reject(new Error('plugin disabled'))
+            const view = ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+              : b instanceof ArrayBuffer ? new Uint8Array(b) : null
+            if (!view) return Promise.reject(new TypeError('commitBytes expects a Uint8Array or ArrayBuffer'))
+            const expected = options?.expected
+            if (expected !== null && typeof expected !== 'string') return Promise.reject(new TypeError('commitBytes needs { expected }: the version you read, or null for a new file'))
+            const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
+            return amadeus.docCommit!(p, view.byteLength === view.buffer.byteLength ? view : view.slice(), { expected, ...(root ? { root } : {}) })
+              .then((r) => { if (r.ok) noteCreated(p, fresh, root); return r })
+              .finally(dropListCache)
+          },
+        }
+      : {}),
+    ...(amadeus?.docRead ? { readVersioned: (p: string) => amadeus.docRead!(p) } : {}),
+    ...(amadeus?.docId ? { documentId: (p: string) => amadeus.docId!(p) } : {}),
+    ...(amadeus?.docVersions ? { listVersions: (p: string) => amadeus.docVersions!(p) } : {}),
+    ...(amadeus?.docReadVersion ? { readVersion: (p: string, id: string) => amadeus.docReadVersion!(p, id) } : {}),
     // 多维表比对交换写口(2026-09-02):与 dbStore 同一条 db:write-cas 路。写成功后让渲染端已加载的
     // 那份热重载(否则表格要等 VaultWatcher 一拍),并踢一下引擎(让盯这张表的 db_changed 规则 ~2s 内看到)。
     // ⚠️活性判两处:入口一次挡住「已禁用还来调」,`isLive` 闭包挡住「调用中途被禁用」——

@@ -55,7 +55,13 @@ const back = await ctx.app.readBytes?.(`${ctx.app.workFolder()}/models/${file.na
 - 只在笔记要引用它、或卸载后用户还想在库里看到它时写进库;只有插件自己用的导入件(比如只给自家视图用的模型)用 `ctx.storage.write(path, bytes)`,同样收任意字节。
 - 路径口径同 `writeFile`(库相对、越界由宿主钳死);收 `Uint8Array` / `ArrayBuffer` / 任意 TypedArray 视图(按字节原样)。
   没有活动库 → `writeBytes` reject `'No vault is open'`,`readBytes` 给 `null`(见上「没有活动库」表)。
-- ⚠️**不走自写账本**:同一路径上的 `watchFile` 会把你自己这次写当成外部改动回调一次 —— watch 着自己写的文件时,回调里先比一下内容。(`watchFile` 只盯文本配置类文件和 PDF,别的二进制不报。)
+- ⚠️**不走自写账本**:同一路径上的 `watchFile` 会把你自己这次写当成外部改动回调一次 —— watch 着自己写的文件时,回调里先比一下内容。(`watchFile` 只盯文本配置类文件、PDF 和 .docx / .xlsx / .pptx,别的二进制不报。)
+- ⚠️**写回原文档(Word / Excel / PPT 等原地写回的文件)别用 `writeBytes`**,用条件提交(2026-12-19+,只有桌面本机智库有):
+  `const r = await ctx.app.readVersioned?.(p)` → `{ ok, bytes, version }`(读不了是 `reason:'unreadable'`,不是空);
+  `await ctx.app.commitBytes?.(p, bytes, { expected: r.version })`(新建 `expected: null`)→ `{ ok:true, version, docId }` 或
+  `{ ok:false, reason:'version-mismatch'|'open-elsewhere'|'vault-changed'|'verify-failed', current }`,不 ok 时一个字节都没写。
+  每次覆盖前宿主留底:`listVersions?.(p)` / `readVersion?.(p, id)`;稳定身份(跟改名、移动走,复制不继承):`documentId?.(p)`。
+  方法缺席 = 只读,别退回 `writeBytes`。详见手册「写回原文档:条件提交」。
 - 多文件模型(`.gltf` + `.bin` + 贴图)要保留相对目录:`<input webkitdirectory>` 给每个 `File` 带 `webkitRelativePath`,逐个写到
   `${dest}/${f.webkitRelativePath}`。
 

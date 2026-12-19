@@ -1951,6 +1951,27 @@ else button.hidden = true
 
 The external gate applies to every suffix: outside the vault only `.pdf` and these three reach a plugin view. Any other suffix (including the macro formats `.docm` / `.xlsm` / `.pptm` and `.csv`) opens in the built-in preview even when the plugin declares `external`. Older hosts without this API always use the built-in preview for external Office files.
 
+#### Writing back to the original: conditional commit (2026-12-19+, desktop local vault)
+
+To write an original document in the vault (`.docx` / `.xlsx` / `.pptx`, or any file you write back in place) use `ctx.app.commitBytes`, not `writeBytes`. Read the bytes and their version (the content's sha256) with `readVersioned`, then commit with that version. The host re-reads and compares inside the same per-path lock cloud sync downloads take, and writes nothing when they differ:
+
+```js
+const r = await ctx.app.readVersioned(path)          // { ok, bytes, version } | { ok:false, reason:'missing'|'unreadable'|'no-vault' }
+if (!r.ok) return showReadOnly(r.reason)             // unreadable is not empty: read-only, no saving
+const out = await ctx.app.commitBytes(path, edited, { expected: r.version })   // { expected: null } for a new file
+if (!out.ok) {
+  // version-mismatch: someone (sync, Word, another window) changed it; out.current is its version now (null = gone). Re-read and re-apply, or ask the user; never retry the same bytes.
+  // open-elsewhere: Word / Excel / PowerPoint / LibreOffice has it open (out.lockFile). Keep a draft or save a copy.
+  // vault-changed / verify-failed (the read-back did not match; the host put the previous bytes back).
+}
+```
+
+- Before every overwrite the host keeps the bytes being replaced, outside the vault: up to 20 per document; past 1 GB for one document the oldest go, but at least 3 stay; nothing expires by age; bytes identical to the newest backup are not stored twice. `listVersions(path)` lists them newest first, `readVersion(path, id)` returns the bytes. To restore, read one and `commitBytes` it as usual; the current version is backed up in turn. If the backup cannot be stored, the write fails and the original is untouched.
+- `documentId(path)` gives the document a stable id. It survives renames and moves in Forsion (including moving the whole folder) and renames in Finder when the content didn't change. A copy gets a new id; a different file later created at the same path does not inherit it. Key proposals and review state by it, not by the path. The id is local to this device (not synced), and renames made while the app was closed are not recognised.
+- These methods exist only on a desktop local vault. Web, mobile, Unit remote and older hosts don't have them: stay read-only there and don't fall back to `writeBytes` for originals. Calls reject once the plugin is disabled.
+- External changes: `watchFile(path, cb)` also reports these three types, including Word / Excel "temp file + rename over" saves. It does not compare content, so your own commit comes back once; compare `readVersioned`'s `version` with what you committed and skip the reload when equal.
+- The host cannot stop a program that doesn't take its lock (Word, scripts) from saving exactly between the compare and the write; `open-elsewhere` and the change notification are the mitigations.
+
 ## Coordinated View layout
 
 LCL keeps split Views side by side. When space runs out, the workspace content scrolls while the Ribbon, top chrome and status stay fixed. Panels and splits share a geometry transition without whole-page fading or text scaling. Collapsing a sidebar retains its mounted content; explicitly closing the View, disabling its plugin or replacing the workspace layout disposes it.

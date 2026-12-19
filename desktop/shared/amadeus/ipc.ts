@@ -31,6 +31,11 @@ export const IPC = {
   saveVaultBytes: 'vault:save-bytes',
   readVaultBytes: 'vault:read-bytes',
   statPath: 'vault:stat',
+  docCommit: 'doc:commit',
+  docRead: 'doc:read',
+  docId: 'doc:id',
+  docVersions: 'doc:versions',
+  docReadVersion: 'doc:read-version',
   readExternalPdf: 'pdf:external-read',
   readExternalOffice: 'office:external-read',
   openExternalWithSystem: 'file:external-open-system',
@@ -1066,6 +1071,35 @@ export interface PageHistoryEntry {
 }
 
 /** 回收站条目:name = .trash 内扁平文件名;original = 删除前的 vault 相对路径。 */
+/** Conditional document write (`ctx.app.commitBytes`). `expected` = sha256 hex of the bytes you last read, or null when you
+ *  expect no file there (create). `root` = the vault root you read from (optional; a different open vault is refused). */
+export interface DocCommitOptions {
+  expected: string | null
+  root?: string
+}
+
+/** Why a conditional write wrote nothing. `version-mismatch`: the file is not the version you read (`current` = its sha256,
+ *  null = gone). `open-elsewhere`: another program (Word, Excel, LibreOffice) has it open (`lockFile` = its lock file).
+ *  `vault-changed`: a different vault is open now. `verify-failed`: the read-back did not match; the previous bytes were put back. */
+export type DocCommitResult =
+  | { ok: true; version: string; docId: string; unchanged?: true }
+  | { ok: false; reason: 'version-mismatch' | 'open-elsewhere' | 'vault-changed' | 'verify-failed'; current: string | null; lockFile?: string }
+
+/** Bytes plus their version. Missing and unreadable are different answers; neither is an empty file. */
+export type DocReadResult =
+  | { ok: true; bytes: Uint8Array; version: string }
+  | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable'; error?: string }
+
+/** A backup the host took before overwriting a document. */
+export interface DocVersionEntry {
+  id: string
+  /** sha256 hex of the stored bytes. */
+  version: string
+  size: number
+  at: number
+  path: string
+}
+
 /** `statPath` result: `size` is 0 for folders; times are ms since epoch. */
 export interface VaultStat {
   kind: 'file' | 'folder'
@@ -1275,6 +1309,13 @@ export interface AmadeusApi {
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
   statPath?(path: string): Promise<VaultStat | null>
+  /** Desktop only (2026-12-19+): conditional document write, versioned read, document id and pre-write backups.
+   *  Absent on hosts that can't hold the per-path lock (web, mobile, Unit RPC) — never emulated with a blind write. */
+  docCommit?(path: string, bytes: Uint8Array, options: DocCommitOptions): Promise<DocCommitResult>
+  docRead?(path: string): Promise<DocReadResult>
+  docId?(path: string): Promise<string | null>
+  docVersions?(path: string): Promise<DocVersionEntry[]>
+  docReadVersion?(path: string, versionId: string): Promise<Uint8Array | null>
   /** Desktop file-view access; external PDFs are read-only, only their annotation sidecar is writable. */
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
