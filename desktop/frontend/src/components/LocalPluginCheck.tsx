@@ -106,7 +106,8 @@ export function PluginComparison({ row }: { row: Row }) {
   </span>
 }
 
-/** store = 从商店装的:商店上架有审核,这一行「功能未验证」只是本窗自检没做,对商店插件读起来像警告,不显示(开关核过的那句照显示)。 */
+/** store = 宿主的安装记录写着从商店装的:这一行「功能未验证」说的是本窗没做功能自检,放在商店安装上读起来像对这个插件的警告,
+ *  所以不显示;不换成任何「已验证」的说法(开关保存回读核过的那句照显示)。 */
 export function PluginFeatureCheck({ id, store = false }: { id?: string; store?: boolean }) {
   const { t } = useI18n()
   const label = id && verifiedPluginSwitch(id)

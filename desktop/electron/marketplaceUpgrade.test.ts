@@ -111,6 +111,54 @@ describe('marketplace package requirements and identity', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+  it('whole-folder replacement: only for an installed add-on, puts back a copy left mid-swap, never deletes a leftover, refuses what the loader would', async () => {
+    const zip = (manifest: object, extra: Record<string, string> = {}) => {
+      const z = new JSZip().file('repo/manifest.json', JSON.stringify(manifest))
+      if (!('noMain' in extra)) z.file('repo/main.js', 'x')
+      for (const [name, text] of Object.entries(extra)) if (name !== 'noMain') z.file(`repo/${name}`, text)
+      return z.generateAsync({ type: 'nodebuffer' })
+    }
+    const v1 = { id: 'kit', version: '1.0.0', apiVersion: 2, extends: { id: 'base' }, minAppVersion: '2.15.3' }
+    const root = await mkdtemp(join(tmpdir(), 'addon-engine-swap2-'))
+    try {
+      const plugins = join(root, 'plugins')
+      const checked: string[] = []
+      const engineSwap = async (staging: string) => { checked.push(staging); await assertStagedAddon(staging, { appVersion: '2.15.3', selfId: 'kit', addons: true }) }
+      const base = { slug: 'market-kit', isBuiltin: () => false, keepBefore: async () => ({ kept: true as const }), engineSwap }
+      // an ordinary plugin that bundles its own tools: unpacked in place as before, the add-on check is not asked
+      const plain = join(plugins, 'plain')
+      await mkdir(join(plain, 'tangu-plugins', 't'), { recursive: true })
+      await writeFile(join(plain, 'manifest.json'), JSON.stringify({ id: 'plain', version: '1.0.0', apiVersion: 1 }))
+      await writeStorePlugin({ ...base, dest: plain, slug: 'plain', buf: await zip({ id: 'plain', version: '1.1.0', apiVersion: 1 }) })
+      expect(checked).toEqual([])
+      expect(await readdir(join(plain, 'tangu-plugins'))).toEqual(['t'])
+      // skills/ but no manifest: don't know what it is → nothing replaced
+      const odd = join(plugins, 'market-odd')
+      await mkdir(join(odd, 'skills'), { recursive: true })
+      await writeFile(join(odd, 'notes.txt'), 'mine')
+      await expect(writeStorePlugin({ ...base, dest: odd, slug: 'market-odd', buf: await zip(v1, { 'skills/s/SKILL.md': '---' }) })).rejects.toThrow('the installed copy could not be read')
+      expect(await readFile(join(odd, 'notes.txt'), 'utf8')).toBe('mine')
+      // the folder is missing and .<slug>.previous is there (quit between the two renames): put back first, then replaced
+      const dest = join(plugins, 'market-kit')
+      await mkdir(join(plugins, '.market-kit.previous', 'tangu-plugins', 'a'), { recursive: true })
+      await writeFile(join(plugins, '.market-kit.previous', 'manifest.json'), JSON.stringify(v1))
+      await writeStorePlugin({ ...base, dest, buf: await zip({ ...v1, version: '1.1.0' }, { 'tangu-plugins/a/index.mjs': 'v2' }) })
+      expect(await readFile(join(dest, 'tangu-plugins', 'a', 'index.mjs'), 'utf8')).toBe('v2')
+      expect(checked).toHaveLength(1)
+      // a leftover .previous next to a live folder is moved aside, not deleted
+      await mkdir(join(plugins, '.market-kit.previous'), { recursive: true })
+      await writeFile(join(plugins, '.market-kit.previous', 'only-copy.txt'), 'keep me')
+      await writeStorePlugin({ ...base, dest, buf: await zip({ ...v1, version: '1.2.0' }, { 'tangu-plugins/a/index.mjs': 'v3' }) })
+      const aside = (await readdir(plugins)).filter((n) => n.startsWith('.market-kit.previous-'))
+      expect(aside).toHaveLength(1)
+      expect(await readFile(join(plugins, aside[0], 'only-copy.txt'), 'utf8')).toBe('keep me')
+      // a release whose declared main is missing is refused before it replaces anything (the loader would refuse it)
+      await expect(writeStorePlugin({ ...base, dest, buf: await zip({ ...v1, version: '1.3.0', main: 'dist/main.js' }, { 'tangu-plugins/a/index.mjs': 'v4' }) })).rejects.toThrow('plugin entry missing')
+      expect(await readFile(join(dest, 'tangu-plugins', 'a', 'index.mjs'), 'utf8')).toBe('v3')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('with the add-on engine switch on: lets tangu-plugins/ and skills/ through, still refuses agents/, and requires minAppVersion', async () => {
     const zip = (manifest: object, extra: Record<string, string> = {}) => {
       const z = new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'x')

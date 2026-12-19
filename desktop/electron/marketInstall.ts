@@ -156,7 +156,7 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
  *  · 目标目录顶层有 tangu-plugins/、skills/、agents/(不分大小写)→ 不装;「拓展的工具和技能」开着时只拒 agents/,
  *    带 tangu-plugins/、skills/ 的那份由 writeStorePlugin 整目录替换(engineSwap);
  *  · 目标目录里装着的不是拓展(或清单读不出来)→ 不装,先卸再装。
- * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的,一律放过(和以前一样)。
+ * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的放过,除非装着的是带 tangu-plugins/、skills/ 的拓展(先卸再装)。
  */
 /** 装着的拓展带工具 / 技能、来的包却不是拓展:不原地覆盖,先卸再装(见 assertAddonInstallTarget)。来的也是拓展时由 writeStorePlugin 整目录替换。 */
 export const ADDON_ENGINE_IN_PLACE_REASON = 'install: an add-on that carries tools or skills cannot be updated in place by a release that is no longer an add-on; uninstall it first'
@@ -194,14 +194,27 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, 
   }
 }
 
-/** 装着的那份顶层带 tangu-plugins/ 或 skills/(不分大小写)。不存在 = 不带;读不出 = 不知道,不装(读失败 ≠ 空)。 */
+/**
+ * 装着的那份是带 tangu-plugins/ 或 skills/(不分大小写)的拓展 → 要整目录替换(writeStorePlugin 的 engineSwap)。
+ * 不存在 = 不是;装着的是普通插件(清单没写 extends,捆绑包可以带自己的引擎那一半)= 不是,照旧原地解包。
+ * 带这两个目录却读不出清单 = 不知道里面是什么,不装(读失败 ≠ 空)。目录不在、旁边却有上次整目录替换没换完留下的
+ * .<目录名>.previous(两次改名之间退出了):先把它挪回原位再判,不当成没装。
+ */
 async function installedEngineHalf(dest: string): Promise<boolean> {
-  try {
-    return (await readdir(dest)).some((n) => ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return false
-    throw new Error('install: the installed copy could not be read')
+  const unreadable = () => new Error('install: the installed copy could not be read')
+  let names: string[]
+  try { names = await readdir(dest) } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw unreadable()
+    const backup = join(dirname(dest), `.${basename(dest)}.previous`)
+    const left = await lstat(backup).then(() => true, (e2: NodeJS.ErrnoException) => { if (e2?.code === 'ENOENT') return false; throw unreadable() })
+    if (!left) return false
+    await rename(backup, dest)
+    try { names = await readdir(dest) } catch { throw unreadable() }
   }
+  if (!names.some((n) => ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) return false
+  let m: unknown
+  try { m = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')) } catch { throw unreadable() }
+  return !!m && typeof m === 'object' && declaresExtends(m as { extends?: unknown })
 }
 
 /**
@@ -217,6 +230,14 @@ export async function assertStagedAddon(staging: string, o: { appVersion: string
     m = v as Record<string, unknown>
   } catch { throw new Error('install: invalid manifest') }
   if (!declaresExtends(m)) throw new Error(ADDON_ENGINE_IN_PLACE_REASON)
+  // 入口:和装载器同一条(写了 main 就得有;没写 main 时,捆绑包或没有 main.js 的拓展可以不带)
+  const entry = await lstat(join(staging, typeof m.main === 'string' && m.main ? m.main : 'main.js')).catch((e: NodeJS.ErrnoException) => e)
+  if (entry instanceof Error || !entry.isFile()) {
+    if (entry instanceof Error && pluginReadFailed(entry)) throw new Error('install: the package could not be read')
+    let bundle: boolean
+    try { bundle = !!(await readPluginBundle(staging, { strict: true })) } catch { throw new Error('install: the package could not be read') }
+    if (!pluginEntryOptional(m, { bundle, missing: entry instanceof Error && (entry as NodeJS.ErrnoException).code === 'ENOENT' })) throw new Error('install: plugin entry missing')
+  }
   let gate: Awaited<ReturnType<typeof gateInstalledPlugin>>
   try {
     gate = await gateInstalledPlugin(staging, m, o.appVersion, { addons: o.addons, ...(o.selfId ? { selfId: o.selfId } : {}), strict: true, addonEngine: true })
@@ -410,8 +431,8 @@ export async function writeStorePlugin(o: {
   engineSwap?: ((staging: string) => Promise<void>) | null
 }): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
   const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
+  const swap = o.engineSwap && await installedEngineHalf(o.dest) ? o.engineSwap : null
   const plain = async (replace: boolean, incoming?: string): Promise<{ files: number }> => {
-    const swap = o.engineSwap && await installedEngineHalf(o.dest) ? o.engineSwap : null
     assertKeptBefore(await o.keepBefore(replace, incoming))
     return { files: await installMarketZip(o.buf, o.dest, manifests, swap ? { check: swap } : {}) }
   }
@@ -439,7 +460,8 @@ export async function writeStorePlugin(o: {
   try {
     r = await o.rebase.storeReinstall({
       folder: o.slug, addonId, packageId: incoming.id, name: typeof incoming.name === 'string' ? incoming.name : incoming.id, version,
-      extract: async (dir) => { files = await extractZipToDir(o.buf, dir, manifests) },
+      // 同版本重装本机适配过的、带工具 / 技能的拓展:解出来的那一份同样先过 engineSwap 那道核对
+      extract: async (dir) => { files = await extractZipToDir(o.buf, dir, manifests); if (swap) await swap(dir) },
       records: o.records ?? null,
     })
   } catch (e) {
@@ -520,7 +542,8 @@ export async function installMarketZip(bytes: Buffer, dest: string, manifests: s
       return false
     })
     if (await exists(backup)) {
-      if (await exists(dest)) await rm(backup, { recursive: true })
+      // 拓展那一路不删:上次换完却没清掉的那份挪到一边留着(不知道它是不是唯一一份)
+      if (await exists(dest)) await (health ? rm(backup, { recursive: true }) : rename(backup, `${backup}-${Date.now()}`))
       else await rename(backup, dest)
     }
     const had = await exists(dest)
@@ -529,7 +552,8 @@ export async function installMarketZip(bytes: Buffer, dest: string, manifests: s
       if (had) await rename(backup, dest)
       throw err
     }
-    if (had) await rm(backup, { recursive: true })
+    // 新的已经在位:旧的那份删不掉不算装失败(装载器跳过点目录),记一笔
+    if (had) await rm(backup, { recursive: true }).catch((err) => { if (health) throw err; console.warn(`[market] could not remove ${backup}:`, err) })
     return files
   } finally {
     await rm(staging, { recursive: true, force: true })

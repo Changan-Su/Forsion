@@ -862,6 +862,18 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
       expect((await lstat(kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0'))).isDirectory()).toBe(true)
     }
   })
+  it('an installed add-on that carries tools is never updated to a release that is no longer an add-on', async () => {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0', { minAppVersion: '2.15.3' })))
+    await mkdir(join(f.target, 'tangu-plugins', 'a'), { recursive: true })
+    for (const engine of [true, false]) {
+      const options = { ...f.options, appVersion: '2.15.3', addonsOn: async () => true, addonEngineOn: async () => engine, download: vi.fn(async () => zipOf({ 'manifest.json': JSON.stringify({ id: 'different-id', version: '1.1.0', apiVersion: 1 }), 'main.js': 'new', 'tangu-plugins/a/tangu-plugin.json': '{}' })) }
+      const updater = createMarketPluginUpdater(options); await updater.init()
+      await updater.setAutoUpdate(f.item.id, true); await updater.check()
+      expect({ engine, item: updater.snapshot().items[0] }).toMatchObject({ engine, item: { phase: 'error', error: expect.stringContaining('no longer an add-on') } })
+      expect(await mainJs(f)).toBe('old')
+    }
+  })
   it('an add-on that carries agents/ is never staged, switch on or off', async () => {
     const f = await catalogFixture()
     await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0', { minAppVersion: '2.15.3' })))

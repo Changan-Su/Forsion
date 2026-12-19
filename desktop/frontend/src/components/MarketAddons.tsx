@@ -60,6 +60,7 @@ registerMessages({
   'market.addons.tag.other': { zh: '拓展', en: 'Add-on' },
   'market.addons.baseOf': { zh: '挂在「{names}」上', en: 'For {names}' },
   'market.addons.baseFact': { zh: '原插件', en: 'Base plugin' },
+  'market.addons.baseFactMany': { zh: '原插件', en: 'Base plugins' },
   'market.addons.sortLabel': { zh: '排序', en: 'Sort' },
   'market.addons.sort.default': { zh: '推荐', en: 'Recommended' },
   'market.addons.sort.new': { zh: '最新上架', en: 'Newest' },

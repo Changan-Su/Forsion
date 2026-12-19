@@ -341,7 +341,8 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
    *  null = 这次卸载会连数据一起挪、但大小还没量出来(照样说「与数据」,不带大小);undefined / 0 = 不提数据。 */
   dataBytes?: number | null
   skills?: number
-  /** 带工具和技能的拓展(addonEngineHalf)带的引擎插件(tangu-plugins/ 下):跟着插件文件进回收站。普通捆绑包的引擎插件卸载后保留,不传。 */
+  /** 带工具和技能的拓展(装载器报了 addonEngineHalf)带的引擎插件(tangu-plugins/ 下):跟着插件文件进回收站、引擎随即不再点它的名。
+   *  只给这种拓展列:普通捆绑包的引擎插件由引擎自己管启停,这一行的说法对它不成立。 */
   tools?: string[]
   agents?: string[]
   /** 这份商店安装取代的旧普通目录(AmadeusPlugin.supersedes):缺省一起进回收站,勾「保留旧副本」才留下(留下就是重新运行它)。 */
@@ -362,7 +363,7 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
       ...(cloudData ? { sub: t('uninstall.plugin.settingsCloud') } : hasData ? { sub: t('uninstall.plugin.dataSub') } : {}),
       dest: t('uninstall.trash30'), check: { key: 'keepSettings', label: t(hasData ? 'uninstall.plugin.keepSettingsData' : 'uninstall.plugin.keepSettings'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' } },
     ...(vaultFolder ? [{ icon: <FolderClosed {...ic} />, title: t('uninstall.plugin.vault', { folder: vaultFolder }), sub: t('uninstall.plugin.vaultSub'), dest: t('uninstall.keep'), tone: 'keep' as const, check: { key: 'moveVault', label: t('uninstall.plugin.moveVault'), checkedDest: t('uninstall.trash30') } }] : []),
-    ...(tools.length ? [{ icon: <Wrench {...ic} />, title: t('uninstall.plugin.tools', { n: tools.length }), sub: t('uninstall.plugin.toolsSub', { names: tools.join(', ') }), dest: t('uninstall.plugin.skillsGo') }] : []),
+    ...(tools.length ? [{ icon: <Wrench {...ic} />, title: t('uninstall.plugin.tools', { n: tools.length }), sub: t('uninstall.plugin.toolsSub', { names: tools.join(t('common.listSep')) }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...(skills ? [{ icon: <Sparkles {...ic} />, title: t('uninstall.plugin.skills', { n: skills }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...agents.map((a) => ({ icon: <Bot {...ic} />, title: t('uninstall.plugin.agent', { name: a }), sub: t('uninstall.plugin.agentSub'), dest: t('uninstall.keep'), tone: 'keep' as const })),
     ...(superseded ? [{ icon: <Package {...ic} />, title: t('uninstall.plugin.superseded', { version: superseded.version }), sub: t('uninstall.plugin.supersededSub'), dest: t('uninstall.trash30'), check: { key: 'keepOld', label: t('uninstall.plugin.keepOld'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' as const } }] : []),

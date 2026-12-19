@@ -1072,12 +1072,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             entryBytes = null
           }
         }
+        // 设置页的来源标(「商店」):只认读得出、写着 store 的记录;没记录 / 读不出都不标(读失败 ≠ 不是商店装的,也不说是)。
+        // 拒载的那份也读,好照样标出来源
+        const record = await readPluginInstallRecord(forsionHomeDir(), e.name)
+        fromStore = record.state === 'ok' && record.record.source === 'store'
         if (!blocked) {
           // 安装身份(2026-12-19):目录里 manifest 的 id 要和宿主装它时记下的包 id 一致。商店目录没有可用记录 = 不知道,拒载;
           // 随包目录有记录就核,手动目录不核(口径见 pluginInstallRecord.ts)。拒了同样不交代码、不给资产根。
-          const record = await readPluginInstallRecord(forsionHomeDir(), e.name)
-          // 设置页的来源标(「商店」):只认读得出、写着 store 的记录;没记录 / 读不出都不标(读失败 ≠ 不是商店装的,也不说是)
-          fromStore = record.state === 'ok' && record.record.source === 'store'
           const verdict = identityVerdict(e.name, record, m.id)
           if (!verdict.ok) {
             console.warn(`[amadeus] 插件 "${e.name}" 安装身份对不上,不交给渲染层,按加载失败列出:${verdict.reason}`)

@@ -203,7 +203,7 @@ export function createMarketPluginUpdater(o: {
   // An add-on package (manifest `extends`, add-on API) is compatible only while "Plugin add-ons" is on for this launch
   // (read once in init, like the holds); off or not read yet = the same check as before add-ons existed.
   // While on, an add-on package also passes the desktop loader's whole gate on its folder `dir` (extends written right, at most two
-  // bases, no engine half…): a version the loader would refuse is never swapped in (R1 P1-4).
+  // bases, an engine half only with "Add-on tools and skills" on…): a version the loader would refuse is never swapped in.
   // Recovery checks add-ons as if enabled: switching them off cannot make a copy disposable.
   const assertCompatible = async (type: MarketPluginType, m: Manifest, dir: string, recovering = false) => {
     const on = recovering || (addonsRead && addonsOn)
@@ -221,6 +221,12 @@ export function createMarketPluginUpdater(o: {
   const validate = async (x: Entry, old: Manifest, next: Manifest, dir: string, downgrade = false) => {
     if (o.protectedIds().has(x.slug) || next.id !== await installedAs(x.type, x.slug, old)) throw new Error('install: plugin identity changed')
     if (!downgrade && (compareMarketVersions(next.version, old.version) ?? 0) <= 0) throw new Error('install: version is not newer')
+    // An installed add-on that carries tools or skills never becomes an ordinary plugin by an update: its tangu-plugins/ / skills/
+    // would then load as an ordinary bundle, without the host naming them (the manual install refuses the same). Unreadable = refused.
+    if (x.type === 'amadeus-plugin' && declaresExtends(old as { extends?: unknown }) && !declaresExtends(next as { extends?: unknown })) {
+      const dirs = await engineHalfDirsIn(dest(x))
+      if (dirs === null || dirs.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))) throw new Error('install: an add-on that carries tools or skills cannot be updated in place by a release that is no longer an add-on; uninstall it first')
+    }
     await assertCompatible(x.type, next, dir)
   }
   /** A staged add-on package that passes with the switch on (it could only be staged while on): with the switch off at this launch
@@ -241,8 +247,12 @@ export function createMarketPluginUpdater(o: {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !declaresExtends(raw as { extends?: unknown })) return 'no'
       const m = raw as Record<string, unknown>
       // "Plugin add-ons" on, only "Add-on tools and skills" off: only a package that carries tools or skills waits (it is the only kind
-      // the switch decides); a folder that can't be read is not known to carry them → as before
-      if (addonsOn && !(await engineHalfDirsIn(dir))?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))) return 'no'
+      // the switch decides)
+      if (addonsOn) {
+        const dirs = await engineHalfDirsIn(dir)
+        if (dirs === null) return 'wait' // the staged folder can't be listed right now: keep it for the next launch, don't judge it
+        if (!dirs.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))) return 'no'
+      }
       return (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: typeof m.id === 'string' ? m.id : undefined, addonEngine: true })).blocked ? 'no' : 'wait'
     } catch { return 'no' }
   }

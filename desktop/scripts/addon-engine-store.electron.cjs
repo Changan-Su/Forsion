@@ -305,7 +305,7 @@ async function runOn(tmp, store, shots) {
     let u2Run = await waitFor(async () => runningCode(rt = await runtimeOf(fx.home), '1.1.0') && toolOnly(await seen(fx.home)), 30000, 500)
     await sp.screenshot({ path: path.join(shots, 'u2-reinstalled.png') }).catch(() => {})
     check('U2 同一版「重新安装」→ 装得上,目录整个换过(手放的文件没了),引擎仍跑 1.1.0',
-      u2 && u2Run && !/卸载|uninstall/i.test(toastU2) && !leftovers(fx).length, JSON.stringify({ reText, u2, rt, toast: toastU2.slice(0, 200), leftovers: leftovers(fx) }))
+      /重新安装|Reinstall/.test(reText) && u2 && u2Run && !/卸载|uninstall/i.test(toastU2) && !leftovers(fx).length, JSON.stringify({ reText, u2, rt, toast: toastU2.slice(0, 200), leftovers: leftovers(fx) }))
     await sp.close().catch(() => {})
 
     // A1 商店出 1.2.0(技能回来、工具代码又改):自动更新检查暂存它(这一版运行期间不换)
