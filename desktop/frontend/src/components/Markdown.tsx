@@ -303,6 +303,8 @@ type MarkdownProps = {
   terms?: readonly ModeTerm[] | null
   /** 这段属于哪条消息:折叠提示的展开状态按它记。 */
   proseKey?: string
+  /** 同一条消息分几段渲染时,这一段的块位置从哪儿起算(各段错开,块序号不撞)。 */
+  proseBase?: number
 }
 const ProseOrMath = (p: any) => (p['data-prose'] ? <ProseBlock props={p} Anchor={WikiAnchor} /> : <MathBox {...p} />)
 const MD_COMPONENTS = { pre: CodeBlock, a: WikiAnchor, p: Para, td: Td, th: Th, img: MdImage, div: ProseOrMath }
@@ -346,7 +348,7 @@ const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 
 ))
 
 export const Markdown: React.FC<MarkdownProps> = React.memo(
-  ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false, prose, terms, proseKey }) => {
+  ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false, prose, terms, proseKey, proseBase = 0 }) => {
     const previous = React.useRef<MarkdownSnapshot | undefined>(undefined)
     // \( \[ 由解析器直接认(remarkLlmMath),不再先用正则改写源文。
     const normalized = content
@@ -369,9 +371,9 @@ export const Markdown: React.FC<MarkdownProps> = React.memo(
                 <React.Fragment key={part.offset}>
                   {i > 0 && '\n'}
                   <MarkdownPart files={files} content={part.content} anchorPrefix={anchorPrefix} headingStart={part.headingStart} breaks={breaks}
-                    streaming={streaming && i >= snapshot.chunks.length - 2} prose={prose} terms={terms} offset={part.offset} />
+                    streaming={streaming && i >= snapshot.chunks.length - 2} prose={prose} terms={terms} offset={proseBase + part.offset} />
                 </React.Fragment>
-              )) : <MarkdownPart files={files} content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} prose={prose} terms={terms} />}
+              )) : <MarkdownPart files={files} content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} prose={prose} terms={terms} offset={proseBase} />}
             </ProseMsgContext.Provider></CodeHeadContext.Provider></ChatFileContext.Provider>
            </CiteContext.Provider>
           </LinkCardContext.Provider>

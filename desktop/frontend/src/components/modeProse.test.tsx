@@ -78,6 +78,29 @@ describe('modeProse 围栏块', () => {
     expect(html).toMatch(/47/)
     expect(html).toContain('第一行')
     expect(html).not.toContain('<pre')
+    expect(html).toContain('%E7%AC%AC3%E7%AB%A0%20%E8%AF%AF%E5%B7%AE%E5%88%86%E6%9E%90.pdf#page=47')
+  })
+
+  it('cite:协议链接不当文件 = 原样代码块;非 PDF 带页码只开文件', () => {
+    for (const src of ['```cite file="javascript:alert(1)" page="1"\nx\n```', '```cite file="https://evil.example/a.pdf"\nx\n```']) {
+      expect(render(src, { prose: ALL })).toBe(render(src))
+    }
+    const html = render('```cite file="/notes/a.md" page="3"\nx\n```', { prose: ALL })
+    expect(html).toContain('mode-cite')
+    expect(html).not.toContain('#page=3')
+  })
+
+  it('hint:前一级不在这条消息里(上一条给的)= 不锁', () => {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const root = createRoot(el)
+    act(() => root.render(React.createElement(Markdown, { content: '```hint 2/2\n再看二次项\n```', prose: ALL, proseKey: 'm3' })))
+    const head = el.querySelector<HTMLButtonElement>('.mode-hint-head')!
+    expect(head.disabled).toBe(false)
+    act(() => head.click())
+    expect(el.textContent).toContain('再看二次项')
+    act(() => root.unmount())
+    el.remove()
   })
 
   it('属性坏 / 提示级别坏:原样当代码块', () => {

@@ -1215,10 +1215,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                 if (!segBody) return null
                 // 私聊:空行分开的几段画成几个气泡(dmBubbles 只拆纯文字);流式时最后一个气泡带 streaming-tail。
                 const bubbles = dm ? dmBubbles(segBody) : [segBody]
-                const md = (body: string) => <Markdown content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} />
+                const md = (body: string, k = 0) => <Markdown proseBase={(i * 64 + k) * 1e6} content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} />
                 return bubbles.length === 1
                   ? <div key={i} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx || undefined}>{md(segBody)}</div>
-                  : <Fragment key={i}>{bubbles.map((b, k) => <div key={k} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx && k === bubbles.length - 1 || undefined}>{md(b)}</div>)}</Fragment>
+                  : <Fragment key={i}>{bubbles.map((b, k) => <div key={k} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx && k === bubbles.length - 1 || undefined}>{md(b, k)}</div>)}</Fragment>
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
               const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf, amadeusOnce)).slice(skip)
@@ -1260,7 +1260,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               {body && (
                 voiceMode
                   ? <VoiceBubble text={body} stored={voice!.stored} anchorPrefix={`toc-${msg.id}`} />
-                  : (dm ? dmBubbles(body) : [body]).map((b, k, all) => <div key={k} className="t2-content" data-streaming-tail={streaming && k === all.length - 1 || undefined}><Markdown content={b} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} /></div>)
+                  : (dm ? dmBubbles(body) : [body]).map((b, k, all) => <div key={k} className="t2-content" data-streaming-tail={streaming && k === all.length - 1 || undefined}><Markdown proseBase={(1e4 + k) * 1e6} content={b} anchorPrefix={`toc-${msg.id}`} run={runCtx} fileRefs={fileRefs} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} prose={modeRender.prose} terms={modeTerms} proseKey={msg.id} /></div>)
               )}
             </>
           )
@@ -1333,7 +1333,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         )}
         {/* 私聊:过程收着,还没开口时画一个「正在输入」的气泡 —— 不然几分钟里线上什么都不动 */}
         {dm && !body && msg.status === 'streaming' && !msg.work && <div className="t2-dm-typing" role="status" aria-label={t('chat.thinking')} data-dm-typing=""><i /><i /><i /></div>}
-        {!dm && !body && msg.status === 'streaming' && !msg.work && !msg.toolEvents?.length && !msg.reasoning && (!msg.live || (!showWaitDetails && msg.live.phase !== 'describing')) && (
+        {!dm && !body && msg.status === 'streaming' && !msg.work && (folded || (!msg.toolEvents?.length && !msg.reasoning)) && (!msg.live || (!showWaitDetails && msg.live.phase !== 'describing')) && (
           <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite">
             {t('chat.thinking')}
           </div>

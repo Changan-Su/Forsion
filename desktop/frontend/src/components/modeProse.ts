@@ -11,6 +11,7 @@
 import type { Root, RootContent, Parent, Text, Code } from 'mdast'
 import type { VFile } from 'vfile'
 import { parseMarkdown } from './markdownParse'
+import { parseFileHref } from './wikiChat'
 
 export type ProseKind = 'steps' | 'hint' | 'terms' | 'cite'
 export interface ModeTerm { term: string; def?: string }
@@ -75,8 +76,12 @@ function replaceFence(node: Code, src: string, prose: ReadonlySet<string>, base:
   }
   const c = parseCiteMeta(node.meta)
   if (!c) return null
+  // 只认文件链接(同 Markdown 的 urlTransform):协议链接、认不出的路径原样当代码块;页码只给 PDF(别的文件带页码 = 只开文件)
+  const file = encodeURI(c.file)
+  const href = c.page && parseFileHref(`${file}#page=${c.page}`) ? `${file}#page=${c.page}` : parseFileHref(file) ? file : null
+  if (!href) return null
   const text = node.value.trim()
-  return block('cite', { dataAt: at, dataFile: c.file, ...(c.page ? { dataPage: c.page } : {}) },
+  return block('cite', { dataAt: at, dataFile: c.file, dataHref: href, ...(c.page ? { dataPage: c.page } : {}) },
     text ? [{ type: 'paragraph', children: [{ type: 'text', value: text }] }] : [])
 }
 

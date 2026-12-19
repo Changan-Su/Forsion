@@ -17,38 +17,49 @@ registerMessages({
 export const ProseMsgContext = React.createContext<string | null>(null)
 
 const opened = new Map<string, Map<number, number>>() // 消息 → (块位置 → 级别)
+const shown = new Map<string, Map<number, number>>() // 消息 → 正画着的提示(块位置 → 级别)
 const listeners = new Set<() => void>()
 let tick = 0
 const subscribe = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } }
 const snap = () => tick
 
+const bump = (): void => { tick++; for (const l of [...listeners]) l() }
+/** 提示块挂上 / 卸下时登记(门控只看这条消息里真画着的前一级)。 */
+export function showHint(msg: string, at: number, level: number): () => void {
+  if (!shown.has(msg)) shown.set(msg, new Map())
+  shown.get(msg)!.set(at, level)
+  bump()
+  return () => { const m = shown.get(msg); if (m?.get(at) === level) { m.delete(at); if (!m.size) shown.delete(msg) } bump() }
+}
+
 export function openHint(msg: string, at: number, level: number): void {
   if (!opened.has(msg)) opened.set(msg, new Map())
   opened.get(msg)!.set(at, level)
-  tick++
-  for (const l of [...listeners]) l()
+  bump()
 }
 
-/** 这一级能不能点开:第 1 级总能;第 N 级要求前面(源码更靠前)已有第 N-1 级点开过。 */
+/** 这一级能不能点开:第 1 级总能;第 N 级只在这条消息里前面(源码更靠前)画着第 N-1 级、且都还没点开时锁着。
+ *  前一级不在这条消息里(上一条回答给的)= 不锁。 */
 export function hintUnlocked(msg: string | null, at: number, level: number): boolean {
-  if (level <= 1) return true
-  const m = msg ? opened.get(msg) : undefined
-  if (!m) return false
-  for (const [pos, lv] of m) if (lv === level - 1 && pos < at) return true
-  return false
+  if (level <= 1 || !msg) return true
+  const prev = [...(shown.get(msg) ?? new Map<number, number>())].filter(([pos, lv]) => lv === level - 1 && pos < at)
+  if (!prev.length) return true
+  const o = opened.get(msg)
+  return prev.some(([pos]) => o?.has(pos))
 }
 export const hintOpen = (msg: string | null, at: number): boolean => !!msg && !!opened.get(msg)?.has(at)
 
 /** 仅供单测。 */
-export const __resetHints = (): void => { opened.clear(); tick++ }
+export const __resetHints = (): void => { opened.clear(); shown.clear(); tick++ }
 
 function Hint({ at, level, children }: { at: number; level: number; children: React.ReactNode }) {
   const { t } = useI18n()
   const msg = useContext(ProseMsgContext)
   useSyncExternalStore(subscribe, snap, snap)
   const [localOpen, setLocalOpen] = React.useState(false)
+  React.useEffect(() => (msg ? showHint(msg, at, level) : undefined), [msg, at, level])
   const open = msg ? hintOpen(msg, at) : localOpen
-  const unlocked = hintUnlocked(msg, at, level) || (!msg && level <= 1)
+  const unlocked = hintUnlocked(msg, at, level)
   return (
     <div className="mode-hint" data-open={open || undefined}>
       <button type="button" className="mode-hint-head" disabled={open || !unlocked} aria-expanded={open}
@@ -66,9 +77,8 @@ function Hint({ at, level, children }: { at: number; level: number; children: Re
 /** 文件名:路径最后一段。 */
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() || p
 
-function Cite({ file, page, Anchor, children }: { file: string; page?: number; Anchor: React.ComponentType<any>; children: React.ReactNode }) {
+function Cite({ file, page, href, Anchor, children }: { file: string; page?: number; href: string; Anchor: React.ComponentType<any>; children: React.ReactNode }) {
   const { t } = useI18n()
-  const href = encodeURI(file) + (page ? `#page=${page}` : '')
   return (
     <div className="mode-cite">
       <div className="mode-cite-head">
@@ -90,7 +100,7 @@ export function ProseBlock({ props, Anchor }: { props: Record<string, any>; Anch
   if (kind === 'hint') return <Hint at={at} level={Number(props['data-level']) || 1}>{props.children}</Hint>
   if (kind === 'cite') {
     const page = Number(props['data-page']) || undefined
-    return <Cite file={String(props['data-file'] || '')} page={page} Anchor={Anchor}>{props.children}</Cite>
+    return <Cite file={String(props['data-file'] || '')} page={page} href={String(props['data-href'] || '')} Anchor={Anchor}>{props.children}</Cite>
   }
   return <div>{props.children}</div>
 }

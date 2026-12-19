@@ -29,7 +29,7 @@ const snap = () => version
 export function useSessionModeId(sessionId: string | null | undefined): string {
   return useApp((s) => {
     if (!sessionId) return 'task'
-    const row = [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId) as ({ mode?: string; agent_config?: unknown } | undefined)
+    const row = (s.sessions.find((x) => x.id === sessionId) ?? s.archivedSessions.find((x) => x.id === sessionId)) as ({ mode?: string; agent_config?: unknown } | undefined)
     return sessionModeId(row, (s.configBySession[sessionId] || row?.agent_config) as never)
   })
 }
