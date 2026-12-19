@@ -51,6 +51,12 @@ registerMessages({
   'widget.err.yaml': { zh: '仪表盘开头的属性格式不对', en: 'The dashboard properties are not valid' },
   'widget.err.home': { zh: '读不到现在的主页，没有改动它', en: "Couldn't read the current Home. It was left unchanged" },
   'widget.err.account': { zh: '账号刚换过，没有写进主页', en: 'The account just changed. Home was left unchanged' },
+  'widget.err.identity': { zh: '还在确认登录的账号，没有写进主页，稍后再试', en: 'Still confirming your account. Home was left unchanged, try again shortly' },
+  'widget.err.moved': { zh: '主页刚换过（换了智库、引擎，或主页被重建），没有改动它', en: 'Home just changed (another vault or engine, or it was rebuilt). It was left unchanged' },
+  'widget.err.unreadable': { zh: '主页文件的内容读不懂，没有改动它', en: "Couldn't understand the Home file. It was left unchanged" },
+  'widget.err.otherVault': { zh: '这个主页属于另一个智库，没有改动它', en: 'This Home belongs to another vault. It was left unchanged' },
+  'widget.err.gone': { zh: '主页文件已被删除，没有改动', en: 'The Home file was deleted. Nothing was changed' },
+  'widget.err.save': { zh: '没能写进主页，请再试一次', en: "Couldn't save to Home. Try again" },
   'widget.owner.user': { zh: '所有 Agent', en: 'All agents' },
   'widget.owner.project': { zh: '这个项目', en: 'This project' },
   'widget.deleted.title': { zh: '这张卡已删除', en: 'This widget was deleted' },
@@ -117,6 +123,12 @@ const PLACE_ERRORS: Record<string, string> = {
   'frontmatter is not valid YAML': 'widget.err.yaml',
   'home is not readable': 'widget.err.home',
   'account changed': 'widget.err.account',
+  'home identity pending': 'widget.err.identity',
+  'home changed': 'widget.err.moved',
+  'home is not understood': 'widget.err.unreadable',
+  'home belongs to another vault': 'widget.err.otherVault',
+  'home is gone': 'widget.err.gone',
+  'home save failed': 'widget.err.save',
 }
 
 /** 卡头那一排去处:放进卡片区 / 存到仪表盘 / 放到主页 / 更多。id = 小组件 id(w_…)或插件组件的引用键(pw:…);

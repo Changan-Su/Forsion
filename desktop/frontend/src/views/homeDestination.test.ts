@@ -27,4 +27,9 @@ describe('homePlaceOf', () => {
     expect(homePlaceOf(true, { current: { owner: 'muse', name: 'Muse.dashboard.md' }, needsDefault: false })).toEqual({ kind: 'readonly' })
     expect(homePlaceOf(true, { current: { owner: 'human', name: 'board.dashboard.md', slug: 'helper' }, needsDefault: false })).toEqual({ kind: 'readonly' })
   })
+  it('账号身份还没确定时(主页还是骨架)文件型主页不写', () => {
+    expect(homePlaceOf(true, { current: { vault: true, owner: 'human', name: 'Dashboards/Home.dashboard.md' }, needsDefault: false }, false)).toEqual({ kind: 'pending' })
+    expect(homePlaceOf(true, { current: { owner: 'human', name: '今日安排.dashboard.md' }, needsDefault: false }, false)).toEqual({ kind: 'pending' })
+    expect(homePlaceOf(true, { current: null, needsDefault: false }, false)).toEqual({ kind: 'layout' })
+  })
 })

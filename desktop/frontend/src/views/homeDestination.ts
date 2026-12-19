@@ -70,11 +70,13 @@ export type HomePlace =
   | { kind: 'readonly' }
   | { kind: 'pending' }
 
-/** 纯分流,和 builtins/homepage 的 HomepageSlot + HomeWorkspace 画什么一一对应。desktop = 走 HomeWorkspace(不是 PortableHome)。 */
-export function homePlaceOf(desktop: boolean, d: { current: Destination | null; needsDefault: boolean }): HomePlace {
+/** 纯分流,和 builtins/homepage 的 HomepageSlot + HomeWorkspace 画什么一一对应。desktop = 走 HomeWorkspace(不是 PortableHome)。
+ *  known = 账号身份已定;还没定时主页只画骨架(选目的地用的是上次的账号提示),文件型落点一律 pending,不写。 */
+export function homePlaceOf(desktop: boolean, d: { current: Destination | null; needsDefault: boolean }, known = true): HomePlace {
   if (!desktop) return { kind: 'layout' }
   const { current } = d
   if (!current) return d.needsDefault ? { kind: 'pending' } : { kind: 'layout' }
+  if (current.owner === 'human' && !current.slug && !known) return { kind: 'pending' }
   if (current.vault) return { kind: 'vault', path: current.name }
   if (current.owner !== 'human' || current.slug) return { kind: 'readonly' }
   return { kind: 'object', name: current.name }
@@ -84,10 +86,10 @@ const isDesktopHome = (): boolean => !!(window.tangu?.backendStatus && window.ta
 
 /** 当前主页的写入落点。账号与 HomepageSlot 一致(上次的账号提示),否则默认项的键对不上。 */
 export function useHomePlace(): HomePlace {
-  const account = useHomeAccount().account
+  const { account, known } = useHomeAccount()
   const vault = usePageStore(s => s.vaultRoot)
   const identity = usePageStore(vaultScopeKey)
   const { scope, pref } = homeScopeKeys(account, vault, identity)
   const d = useDestination(scope, pref)
-  return homePlaceOf(isDesktopHome(), d)
+  return homePlaceOf(isDesktopHome(), d, known)
 }

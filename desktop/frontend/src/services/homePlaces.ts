@@ -2,13 +2,15 @@
 // 智库仪表盘走 widgetPlaces 的 CAS;引擎对象库里人的主页走 home-dashboards 的版本号(409 = 别处改过 → 重读重放)。
 // 两条路都:读不到 = 不知道,拒绝写,绝不当空板新建或覆盖。内置主页(layout)仍写本机 homeLayout,不经这里。
 import { useEffect, useSyncExternalStore } from 'react'
-import { addWidgetToBoard, readBoardWidgets, removeWidgetFromBoard, type BoardEdit } from '@amadeus-shared/widgetBoard'
+import { addWidgetToBoard, readBoardWidgets, removeWidgetFromBoard } from '@amadeus-shared/widgetBoard'
 import { amadeus } from '../amadeus/api'
 import { useApp } from '../stores/appStore'
-import { readHomeDashboard, saveHomeDashboard } from './backendService'
+import { readHomeDashboard, saveHomeDashboard, type HomeFile } from './backendService'
 import { homeTarget } from './engine/targets'
 import { dashboardWidgetIds, placeOnExistingDashboard, removeFromDashboard } from './widgetPlaces'
-import { decodeHome } from '../views/homeFile'
+import { decodeHome, matchesProjectVault } from '../views/homeFile'
+import { usePageStore } from '../amadeus/store/pageStore'
+import { vaultScopeKey } from '../amadeus/store/vaultKind'
 import { homeIdentityPending } from '../views/homeAccount'
 import { homeChangedEvent, type HomePlace } from '../views/homeDestination'
 
@@ -74,24 +76,61 @@ export function useHomeFileWidgets(place: HomePlace): HomeIds {
   }, [key]) // key 相同 = 同一份文件
   return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f) }, () => (key ? states.get(key) ?? LOADING : UNKNOWN))
 }
-async function editObject(name: string, account: string, edit: (raw: string, path: string) => BoardEdit): Promise<void> {
+/** 写之前钉死的落点:身份已定、账号、库、引擎。读回来后、每次写和重试前都核,变了就放弃(不写)。 */
+function pinHome(account: string, engine: boolean): () => void {
+  const engineKey = (): string => { const s = useApp.getState(); return JSON.stringify([s.cfg?.backendUrl ?? '', s.desktopMode]) }
+  const vault = vaultScopeKey(usePageStore.getState())
+  const eng = engineKey()
+  return () => {
+    const app = useApp.getState()
+    // 身份还在问(主页还是骨架):不写;换了账号:不写(同 ObjectGrid 的写口)
+    if (homeIdentityPending(app)) throw new Error('home identity pending')
+    if ((app.authInfo?.accountId ?? '') !== account) throw new Error('account changed')
+    if (vaultScopeKey(usePageStore.getState()) !== vault || (engine && engineKey() !== eng)) throw new Error('home changed')
+  }
+}
+
+/** 主页自己的解码器读得懂原文才改:先验原文(width 0.5 这类会被编辑规范化掉的写法在这里就拒),再编辑。 */
+function decodeOriginal(text: string, name: string): ReturnType<typeof decodeHome> {
+  try { return decodeHome(text, name, false) } catch { throw new Error('home is not understood') }
+}
+
+async function editObject(name: string, account: string, id: string, on: boolean): Promise<void> {
   const engine = homeTarget()
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const still = pinHome(account, true)
+  const vault = vaultScopeKey(usePageStore.getState())
+  const path = objectPath(name)
+  let pageId: string | undefined
+  /** 读到的这份还是钉住的那份主页(同引擎、同库、同一个页 id:同名删了重建 = 另一份)。 */
+  const read = async (): Promise<HomeFile> => {
+    still()
     const file = await readHomeDashboard(engine, 'human', name)
+    still()
     if (!file) throw new Error('home is not readable')
-    const r = edit(file.text, objectPath(name))
+    const page = decodeOriginal(file.text, name)
+    if (pageId === undefined) pageId = page.manifest.id
+    else if (page.manifest.id !== pageId) throw new Error('home changed')
+    // 项目主页只属于建它的那个库:主页自己都不显示它,这里也不写
+    if (!(await matchesProjectVault(page.manifest.fmExtra ?? '', vault))) throw new Error('home belongs to another vault')
+    still()
+    return file
+  }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const file = await read()
+    const r = on ? addWidgetToBoard(file.text, path, '', { id }) : removeWidgetFromBoard(file.text, path, id)
     if (!r.ok) throw new Error(r.error)
     if (!r.changed) return
     decodeHome(r.text, name, false) // 主页读不懂的写法不落盘
-    // 身份还在问 / 换了账号:不写(同 ObjectGrid 的写口)
-    const app = useApp.getState()
-    if (homeIdentityPending(app) || (app.authInfo?.accountId ?? '') !== account) throw new Error('account changed')
+    still()
     try {
       await saveHomeDashboard(engine, 'human', name, r.text, file.version)
     } catch (e) {
-      const now = await readHomeDashboard(engine, 'human', name).catch(() => undefined)
-      if (now && now.version !== file.version) continue // 别处刚改过 → 重读重放
-      throw e
+      if ((e as { status?: number } | null)?.status === 409) continue // 别处刚改过 → 重读重放
+      // 其他错误(含响应丢了):不重放。重读一次,已经是想要的样子就算成功,否则报失败 —— 不自动再加
+      const now = await read().catch(() => null)
+      const ids = now ? readBoardWidgets(now.text, path) : null
+      if (ids?.ok && ids.items.some((w) => w.ref.id === id) === on) return
+      throw new Error('home save failed')
     }
     return
   }
@@ -101,8 +140,11 @@ async function editObject(name: string, account: string, edit: (raw: string, pat
 /** 加 / 拿掉一张。写完通知挂着的主页按名重读(否则它手里的版本号过期,下次保存会撞 409 进恢复条)。 */
 export async function setOnHomeFile(place: FilePlace, id: string, on: boolean, account: string): Promise<void> {
   try {
-    if (place.kind === 'vault') await (on ? placeOnExistingDashboard(place.path, { id }) : removeFromDashboard(place.path, id))
-    else await editObject(place.name, account, (raw, path) => (on ? addWidgetToBoard(raw, path, '', { id }) : removeWidgetFromBoard(raw, path, id)))
+    if (place.kind === 'vault') {
+      const guard = { still: pinHome(account, false) }
+      guard.still()
+      await (on ? placeOnExistingDashboard(place.path, { id }, guard) : removeFromDashboard(place.path, id, guard))
+    } else await editObject(place.name, account, id, on)
   } finally {
     if (place.kind === 'object') window.dispatchEvent(new CustomEvent(homeChangedEvent, { detail: { name: place.name } }))
     else void refresh(place)
