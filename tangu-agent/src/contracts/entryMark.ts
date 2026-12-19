@@ -49,3 +49,23 @@ export const stripMarks = (text: string): string => text.split('\n').map(stripMa
 export function normalizeMemoryFact(fact: string): string {
   return stripMark(fact).trim().replace(/^[-*+]\s+/, '').replace(/\s+/g, ' ').toLowerCase();
 }
+
+/** 插件模式写的条目在 `from=` 里的来源值:`p.` + 插件 id 的 sha256 前 12 位(算哈希在 modeProvenance.ts,这里不引 node:*)。 */
+export const PLUGIN_SOURCE = /^p\.[0-9a-f]{12}$/;
+/** 这一行的插件来源(取记号里最后一个有效的 `from=`);不是插件写的返回 null。引擎、宿主、渲染层同一条规则。 */
+export function pluginSourceOfLine(line: string): string | null {
+  const from = splitMark(line).meta.from;
+  return from && PLUGIN_SOURCE.test(from) ? from : null;
+}
+/** 条目身份:归一化正文 + 插件来源。同一句话来自普通记忆和来自某个插件是两条记忆(去重、指纹、墓碑、复用 ID 都按它比)。
+ *  没有插件来源时和 normalizeMemoryFact 逐字节相同,已有条目的指纹不变。 */
+export function memoryIdentityKey(line: string): string {
+  const source = pluginSourceOfLine(line);
+  return source ? `${normalizeMemoryFact(line)}\u0000${source}` : normalizeMemoryFact(line);
+}
+/** 剥光行尾记号:连着写几个也一层层剥到不再匹配(只剥一层时,前一个记号会变成有效元数据)。 */
+export function stripAllMarks(line: string): string {
+  let out = line;
+  for (let s = splitMark(out); s.marked; s = splitMark(out)) out = s.body.replace(/\s+$/, '');
+  return out;
+}

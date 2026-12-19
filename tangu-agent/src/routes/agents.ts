@@ -1,5 +1,10 @@
 import { protectedPersona } from '../contracts/personaMigration.js';
-import { pluginSourceOf } from '../contracts/modeProvenance.js';
+import { pluginSourceTag } from '../contracts/modeProvenance.js';
+import { query } from '../core/db.js';
+import { PLUGIN_SOURCE } from '../contracts/entryMark.js';
+import { parsePluginMode } from '../core/modeTable.js';
+import { consumeCandidates, readCandidates } from '../services/memoryCandidates.js';
+import { forgetPluginSourceEntries, pluginSourceCounts } from '../services/agentMemoryLayers.js';
 import { personaPlan, confirmPersonas } from '../agents/personaMigration.js';
 import { collectAgentHealth } from '../agents/agentHealth.js';
 import { suggestAgentName } from '../contracts/agentNames.js';
@@ -534,7 +539,10 @@ router.get('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest
     const store = await storeForAgent(req.params.slug);
     if (!store) return res.status(404).json({ detail: 'Agent not found' });
     // deviceTags:界面给每条记一个适用范围的小标签、给「记一条」的菜单写本机名(contracts/deviceTags.ts,11-06)
-    res.json(withDeviceTags(createMemoryRepository(store.baseDir).snapshot()));
+    // pluginSources:插件模式记下的条目按来源在常驻、详情、归档里各几条(面板据此给「按插件清」);数不出来就不带
+    let pluginSources: Record<string, number> | undefined;
+    try { pluginSources = pluginSourceCounts(store.baseDir); } catch { pluginSources = undefined; }
+    res.json({ ...withDeviceTags(createMemoryRepository(store.baseDir).snapshot()), ...(pluginSources ? { pluginSources } : {}) });
     // 后台同步一次(不阻塞响应):云端 worker 侧写的新记忆 / 日志迟一拍到位,重开视图即最新。
     // 带的是归属(显示)agent 的 slug,不是上面解析出的记忆桶;不带 slug 是空操作。没开云同步的 agent 不发任何请求,
     // 开了的在什么都没变时是 2 个请求(清单 + 墓碑;没变的日志按清单哈希跳过)。
@@ -615,26 +623,42 @@ router.post('/agent/agents/:slug/memory/entries', authMiddleware, async (req: Au
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
 
-// 一键清:删掉某个插件模式往这个 Agent 记忆里写的全部条目(记忆护栏第三条)。source = 行尾记号里的来源值 p.<哈希>
-// (contracts/modeProvenance.ts),界面按条目上的来源筛出来再调这里。走 forget(进墓碑,跨设备同步)。插件模式只在本机,云端 Agent 不收。
+// 按插件清:删掉某个插件在这个 Agent 本机记忆里记下的条目。source = 行尾记号里的来源值 p.<插件 id 哈希>(contracts/modeProvenance.ts)。
+// 扫常驻(走 forget,进本机墓碑)、详情和归档;待整理候选里来自这个插件的模式会话的一并丢掉。只清本机这份:Agent 同步封着时
+// 别的设备上的副本不受影响。共用默认 Agent 记忆的 Agent 不清(那份目录是默认 Agent 的,别的共用 Agent 写的也在里面),回 409。
+// 每条单独落盘,可能部分成功:回包带 removed / failed。插件模式只在本机,云端 Agent 不收。
 router.post('/agent/agents/:slug/memory/forget-source', authMiddleware, async (req: AuthRequest, res) => {
   if (cloudAgentsEnabled()) return res.status(409).json({ detail: 'Not available for cloud agents', code: 'LOCAL_ONLY' });
   if (!ensureLocal(res)) return;
   const source = typeof req.body?.source === 'string' ? req.body.source : '';
-  if (!/^p\.[0-9a-f]{12}$/.test(source)) return res.status(400).json({ detail: 'Invalid source' });
+  if (!PLUGIN_SOURCE.test(source)) return res.status(400).json({ detail: 'Invalid source' });
   try {
+    if (!isValidSlug(req.params.slug)) return res.status(400).json({ detail: 'Invalid agent slug.' });
+    const def = await getAgent(req.params.slug);
+    if (!def) return res.status(404).json({ detail: 'Agent not found' });
+    if (resolveMemorySlug(def) !== def.slug) return res.status(409).json({ detail: "This agent shares the default agent's memory; nothing was cleared.", code: 'SHARED_MEMORY' });
     const store = await storeForAgent(req.params.slug);
     if (!store) return res.status(404).json({ detail: 'Agent not found' });
-    const repo = createMemoryRepository(store.baseDir);
-    let snap = repo.snapshot();
-    let removed = 0;
-    for (const e of snap.entries.filter((x) => pluginSourceOf(x.content) === source)) {
-      snap = repo.mutate({ action: 'forget', id: e.id, expectedVersion: snap.version, source: { kind: 'manual' } });
-      removed++;
-    }
-    res.json({ removed, ...withDeviceTags(snap) });
+    const { removed, failed } = forgetPluginSourceEntries(store.baseDir, source);
+    const candidates = await dropPluginCandidates(req.user!.userId, def.slug, source).catch(() => 0);
+    res.json({ removed, failed, candidates, pluginSources: pluginSourceCounts(store.baseDir), ...withDeviceTags(createMemoryRepository(store.baseDir).snapshot()) });
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
+/** 待整理候选里来自这个插件的模式会话的那几条丢掉(按会话 agent_config.mode 判;会话找不到 / 读不懂的不动)。 */
+async function dropPluginCandidates(userId: string, slug: string, source: string): Promise<number> {
+  const drop = new Set<string>();
+  for (const c of readCandidates(slug)) {
+    if (!c.sessionId) continue;
+    const rows = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE user_id = ? AND (id = ? OR id LIKE ?) LIMIT 2`, [userId, c.sessionId, `${c.sessionId}%`]).catch(() => []);
+    if (rows.length !== 1) continue;
+    let cfg: unknown;
+    try { cfg = typeof rows[0].agent_config === 'string' ? JSON.parse(rows[0].agent_config || '{}') : rows[0].agent_config; } catch { continue; }
+    const mode = cfg && typeof cfg === 'object' ? parsePluginMode((cfg as Record<string, unknown>).mode) : null;
+    if (mode && pluginSourceTag(mode.plugin) === source) drop.add(c.id);
+  }
+  if (drop.size) consumeCandidates(slug, drop);
+  return drop.size;
+}
 
 router.get('/agent/agents/:slug/logs', authMiddleware, async (req: AuthRequest, res) => {
   if (cloudAgentsEnabled()) return cloudRead(res, () => cloudLogDates(req.user!.userId, req.params.slug).then((dates) => dates && { dates }));

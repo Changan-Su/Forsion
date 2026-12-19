@@ -27,6 +27,7 @@
  * 自重启=定时巡检拉起（每 supervisorPollMinutes 检测；没在跑且本窗口未超 maxRestartsPerWindow 即拉起）。
  * 受 activeHours（设备本地时）约束。仅本地形态（hostExec profile）；未启用/无模型/非本地 → 全 no-op。
  */
+import { withoutPluginLines } from '../contracts/modeProvenance.js';
 import { v4 as uuidv4 } from 'uuid';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -642,7 +643,7 @@ async function userMemoryHint(userId: string): Promise<string> {
   if (!memoryUse().remember) return ''; // 「设置 › 记忆」关了「让 Agent 记住你」:周期简报里也不带用户的长期记忆
   try {
     const m = await runWithAgentSlug(DEFAULT_AGENT_SLUG, () => deps().brain.memory.getMemory(userId));
-    const content = textForThisDevice(String(m?.content || '').trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
+    const content = textForThisDevice(withoutPluginLines(String(m?.content || '')).trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
     return content ? `\n\n[User's long-term memory]\n${content}` : '';
   } catch {
     return '';

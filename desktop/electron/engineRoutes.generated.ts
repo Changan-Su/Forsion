@@ -34,7 +34,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/agents/:slug/memory', access: 'allow', src: 'routes/agents.ts', why: 'read Agent memory' },
   { method: 'PUT', path: '/agent/agents/:slug/memory', access: 'deny-remote', src: 'routes/agents.ts', why: 'memory write (design appendix C)' },
   { method: 'POST', path: '/agent/agents/:slug/memory/entries', access: 'deny-remote', src: 'routes/agents.ts', why: 'memory write (design appendix C)' },
-  { method: 'POST', path: '/agent/agents/:slug/memory/forget-source', access: 'deny-remote', src: 'routes/agents.ts', why: 'bulk forget of what a plugin mode wrote; local-only like plugin modes' },
+  { method: 'POST', path: '/agent/agents/:slug/memory/forget-source', access: 'deny-remote', src: 'routes/agents.ts', why: 'clears what one plugin recorded in the local memory of this agent; local only' },
   { method: 'POST', path: '/agent/agents/:slug/memory/restore', access: 'deny-remote', src: 'routes/agents.ts', why: 'memory write' },
   { method: 'GET', path: '/agent/agents/:slug/memory/revisions', access: 'allow', src: 'routes/agents.ts', why: 'memory revisions' },
   { method: 'POST', path: '/agent/agents/:slug/rename', access: 'deny-remote', src: 'routes/agents.ts', why: 'rename Agent' },

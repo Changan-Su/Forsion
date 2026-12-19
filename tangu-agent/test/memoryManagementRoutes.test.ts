@@ -222,3 +222,38 @@ describe('versioned Agent memory management', () => {
     finally { read.mockRestore(); }
   });
 });
+
+describe('插件模式与 Agent 记忆', () => {
+  const face = { plugin: 'forsion-study', host: new Set<string>(), own: new Set<string>() };
+  const tool = () => memoryLogProvider.tools().find(t => t.name === 'remember')!;
+  it('共用默认记忆的 Agent:插件模式写入拒;按插件清回 409 SHARED_MEMORY', async () => {
+    const ctx = { userId: 'fixture-user', sessionId: 'plug-shared', runId: 'r', appId: 'tangu', agentSlug: 'shared', modeFace: face };
+    const out = await runWithAgentSlug('shared', () => tool().execute({ fact: 'Studies at night.' }, ctx as any)) as string;
+    expect(out).toContain("shares the default agent's memory");
+    const r = await api('/agent/agents/shared/memory/forget-source', 'POST', { source: 'p.0123456789ab' });
+    expect(r).toMatchObject({ status: 409, body: { code: 'SHARED_MEMORY' } });
+  });
+  it('普通模式:插件条目 list 带标注、不许改删;插件模式另记同一句;按插件清只清它的', async () => {
+    await saveAgent({ slug: 'plugmem', name: 'Plug', systemPrompt: 'fixture' });
+    const plain = { userId: 'fixture-user', sessionId: 'plug-plain', runId: 'r1', appId: 'tangu', agentSlug: 'plugmem' };
+    const inMode = { ...plain, sessionId: 'plug-mode', runId: 'r2', modeFace: face };
+    const run = (args: any, ctx: any) => runWithAgentSlug('plugmem', () => tool().execute(args, ctx)) as Promise<string>;
+    await run({ fact: 'Uses vim.' }, plain);
+    const added = JSON.parse(await run({ fact: 'Uses vim. <!--tg pin-->' }, inMode));
+    expect(added).toMatchObject({ ok: true }); expect(added.duplicate).toBeUndefined();
+    // 带设备标签的正文在插件模式里拒
+    expect(await run({ fact: '[Windows] Uses vim.' }, inMode)).toContain('cannot be limited to one computer');
+    const listed = JSON.parse(await run({ action: 'list' }, plain));
+    expect(listed.entries).toHaveLength(2);
+    const mine = listed.entries.find((e: any) => /^\[recorded in a plugin mode/.test(e.content));
+    expect(mine).toBeTruthy();
+    expect(await run({ action: 'forget', id: mine.id, expectedVersion: listed.version }, plain)).toContain('recorded by a plugin mode');
+    expect(await run({ action: 'update', id: mine.id, fact: 'x', expectedVersion: listed.version }, plain)).toContain('recorded by a plugin mode');
+    const snap = await api('/agent/agents/plugmem/memory');
+    const src = Object.keys(snap.body.pluginSources)[0];
+    expect(snap.body.pluginSources[src]).toBe(1);
+    const cleared = await api('/agent/agents/plugmem/memory/forget-source', 'POST', { source: src });
+    expect(cleared).toMatchObject({ status: 200, body: { removed: 1, failed: 0, pluginSources: {} } });
+    expect(cleared.body.entries.map((e: any) => e.content)).toEqual(['Uses vim.']);
+  });
+});

@@ -307,7 +307,7 @@ export function isForegroundTurn(input: any, category: 'local' | 'remote' | 'cha
 }
 
 /** 这条会话是插件模式的(或存值读不出、说不准)。Historian / 本机补记据此不从它出记忆候选:插件模式写进记忆只能走 remember,
- *  带来源、有上限(记忆护栏)。 */
+ *  带来源、有上限。 */
 export async function sessionMaybePluginMode(sessionId: string, read: (id: string) => Promise<unknown>): Promise<boolean> {
   try {
     const raw = await read(sessionId);

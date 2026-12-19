@@ -21,7 +21,8 @@ import { mutatePortrait, notePortraitOverflow, PortraitFullError } from '../agen
 import { deviceNameKey, rawTagLabel, tagOf, withTag, type DeviceTagContext } from '../contracts/deviceTags.js';
 import { NO_DEVICE, runTagContext } from './deviceTagContext.js';
 import { agentRoleOf, ledger } from './telemetryLedger.js';
-import { normalizeMemoryFact, splitMark, stripMark, withMark } from '../contracts/entryMark.js';
+import { memoryIdentityKey, splitMark, stripMark, withMark } from '../contracts/entryMark.js';
+import { parsePluginMode } from '../core/modeTable.js';
 import { AGENT_RESIDENT_LIMIT } from '../contracts/memoryLayers.js';
 import { memoryQueryTerms } from './memoryRecall.js';
 
@@ -118,6 +119,8 @@ export function validateDreamProposal(raw: unknown, sources: Source[], gate: Dre
   for (const group of p.groups) {
     if (typeof group?.fact !== 'string' || !group.fact.trim() || /[\r\n]/.test(group.fact) || group.fact.length > 4000 || !Array.isArray(group.sourceIds) || !group.sourceIds.length) throw new Error('Invalid memory fact');
     group.fact = redactSecrets(group.fact.trim());
+    // 行尾记号(钉住、谁写的、插件来源)只由宿主写:模型写出带记号的新句,整份提议作废(不然能冒充插件来源、自己钉住)
+    if (splitMark(group.fact).marked) throw new Error('Memory fact carries an entry mark; only the host writes marks');
     const evidence = group.sourceIds.map(claim);
     if (evidence.some((s) => s.kind === 'candidate' && !s.evidence)) throw new Error('Candidate has no verifiable source conversation');
     // 适用范围(11-06,contracts/deviceTags.ts):行首 `[设备名]` / `[系统]` 是事实的一部分。标签不同的不许合成一条;
@@ -168,6 +171,8 @@ async function candidateEvidence(userId: string, slug: string, candidate: Memory
   const sessions = await query<any[]>(`SELECT id, agent_config FROM chat_sessions WHERE user_id = ? AND (id = ? OR id LIKE ?) LIMIT 2`, [userId, candidate.sessionId, `${candidate.sessionId}%`]);
   if (sessions.length !== 1) return undefined;
   const config = typeof sessions[0].agent_config === 'string' ? JSON.parse(sessions[0].agent_config || '{}') : sessions[0].agent_config;
+  // 插件模式会话里的候选不落成普通记忆:插件模式只经 remember 写带来源的条目。留在收件箱里,游标越过它
+  if (config && typeof config === 'object' && parsePluginMode(config.mode) !== null) return undefined;
   const identity = config?.agentSlug || DEFAULT_AGENT_SLUG;
   if (identity !== slug) {
     const agent = await getAgent(String(identity));
@@ -220,9 +225,9 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const layers = brain.memory.getMemoryLayers ? await brain.memory.getMemoryLayers(userId).catch(() => null) : null; check();
       const shadowed = new Set(layers?.resident.filter((r) => r.shadowed).map((r) => r.entry.id) ?? []);
       const detailFacts = [...(layers?.topics ?? []), ...(layers?.archive ? [layers.archive] : [])].flatMap((t) => t.entries.map((e) => e.text));
-      const detailKeys = new Set(detailFacts.map((f) => normalizeMemoryFact(f)));
+      const detailKeys = new Set(detailFacts.map((f) => memoryIdentityKey(f)));
       const processed = new Set([...(snapshot.processedCandidateIds || []), ...snapshot.entries.flatMap((e) => e.evidenceIds)]);
-      const known = readCandidates(slug).filter((c) => detailKeys.has(normalizeMemoryFact(c.text)));
+      const known = readCandidates(slug).filter((c) => detailKeys.has(memoryIdentityKey(c.text)));
       if (known.length) consumeCandidates(slug, new Set(known.map((c) => c.id)));
       const inbox = readCandidates(slug);
       const recovered = new Set(inbox.filter((c) => processed.has(c.id)).map((c) => c.id));
@@ -348,7 +353,7 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const originalOf = new Map(residentEntries.map((e) => [e.id, e.content]));
       const lineOf = (g: DreamProposal['groups'][number]): string => {
         const own = g.sourceIds.map((alias) => originalOf.get(realId.get(alias) ?? alias)).filter((x): x is string => x !== undefined);
-        if (g.sourceIds.length === 1 && own.length === 1 && normalizeMemoryFact(own[0]) === normalizeMemoryFact(g.fact)) return /^\s*[-*+]\s/.test(own[0]) ? own[0] : `- ${own[0].trim()}`;
+        if (g.sourceIds.length === 1 && own.length === 1 && memoryIdentityKey(own[0]) === memoryIdentityKey(g.fact)) return /^\s*[-*+]\s/.test(own[0]) ? own[0] : `- ${own[0].trim()}`;
         return own.some((c) => splitMark(c).meta.pin) ? `- ${withMark(g.fact, { pin: true })}` : `- ${g.fact}`;
       };
       // 被详情盖过的常驻副本不当来源,但原样留着(R4 + Codex 评审 11-09):这台把它删了、另一台同时撤销整理删了详情那份,

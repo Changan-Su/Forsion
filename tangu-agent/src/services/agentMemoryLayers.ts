@@ -8,12 +8,13 @@
  * 整个应用阶段在 Agent 目录锁里同步做完(同一把锁:记忆仓库、桌面新同步落 Library 文件都拿它),不跨 await。
  */
 import { pluginSourceOf } from '../contracts/modeProvenance.js';
+import { PLUGIN_SOURCE, pluginSourceOfLine } from '../contracts/entryMark.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicWriteMemoryFile, createMemoryRepository, isMemoryTombstoneActive, memoryFactFingerprint, MemoryRepositoryError, readMemoryFile, safeMemoryPath, withMemoryDirectoryLock, type MemoryEntry } from './memoryRepository.js';
 import { AGENT_RESIDENT_LIMIT, ARCHIVE_TOPIC, defaultTopicHeader, entryFromRaw, MEMORY_DETAIL_DIR, parseTopicFile, serializeTopicFile, winningPlace, type LayerEntry, type LayerTopic, type Place } from '../contracts/memoryLayers.js';
-import { normalizeMemoryFact, splitMark, stripMark, TOPIC_KEY, withMark, type EntryAuthor } from '../contracts/entryMark.js';
+import { memoryIdentityKey, splitMark, stripMark, TOPIC_KEY, withMark, type EntryAuthor } from '../contracts/entryMark.js';
 
 const STATE = '.memory-organize.json';
 const HISTORY_MAX = 20;
@@ -64,7 +65,7 @@ export function readAgentLayers(base: string, store: LayerStore = AGENT_STORE): 
   const snapshot = createMemoryRepository(base).snapshot();
   const forgotten = new Set(snapshot.tombstones.filter(isMemoryTombstoneActive).map((t) => t.fingerprint));
   const files = listTopicKeys(base, store).map((key) => ({ key, file: readTopic(base, key, store) })).filter((x): x is { key: string; file: { topic: LayerTopic; raw: string } } => !!x.file);
-  const resident: ResidentItem[] = snapshot.entries.map((entry) => ({ entry, identity: normalizeMemoryFact(entry.content), text: bodyOf(entry.content), pinned: !!splitMark(entry.content).meta.pin, by: (store.author ?? residentAuthor)(entry), shadowed: false }));
+  const resident: ResidentItem[] = snapshot.entries.map((entry) => ({ entry, identity: memoryIdentityKey(entry.content), text: bodyOf(entry.content), pinned: !!splitMark(entry.content).meta.pin, by: (store.author ?? residentAuthor)(entry), shadowed: false }));
   const places = new Map<string, Place[]>();
   const add = (id: string, p: Place): void => { if (!id) return; const l = places.get(id); if (l) l.push(p); else places.set(id, [p]); };
   resident.forEach((r, i) => add(r.identity, { where: 'resident', index: i, pinned: r.pinned }));
@@ -180,7 +181,7 @@ function runCommitting(base: string, r: OrganizeRecord, store: LayerStore): void
     const bodies = moved.get(m.identity) ?? new Set<string>(); bodies.add(bodyOf(m.raw)); moved.set(m.identity, bodies);
   }
   const lines = snap.content.split('\n');
-  const keep = lines.filter((l) => !l.trim() || !moved.get(normalizeMemoryFact(l))?.has(bodyOf(l)) || splitMark(l).meta.pin);
+  const keep = lines.filter((l) => !l.trim() || !moved.get(memoryIdentityKey(l))?.has(bodyOf(l)) || splitMark(l).meta.pin);
   if (keep.length !== lines.length) repo.commit({ expectedVersion: snap.version, content: keep.join('\n'), source: { kind: 'dream' } });
   const after = createMemoryRepository(base).snapshot();
   r.after = { count: after.entries.length, chars: after.entries.map((e) => stripMark(e.content).trim()).join('\n').length };
@@ -190,7 +191,7 @@ function runCommitting(base: string, r: OrganizeRecord, store: LayerStore): void
 function runRestoring(base: string, r: OrganizeRecord, store: LayerStore): void {
   const repo = createMemoryRepository(base);
   const snap = repo.snapshot();
-  const have = new Set(snap.entries.map((e) => normalizeMemoryFact(e.content)));
+  const have = new Set(snap.entries.map((e) => memoryIdentityKey(e.content)));
   const back = r.moves.filter((m) => !have.has(m.identity) && unchangedSince(base, m, store));
   if (!back.length) return;
   const lineOf = (m: OrganizeMove): string => { const meta = splitMark(m.raw).meta; return m.by !== 'agent' && !meta.by ? withMark(m.raw, { ...meta, by: m.by }) : m.raw; };
@@ -199,7 +200,7 @@ function runRestoring(base: string, r: OrganizeRecord, store: LayerStore): void 
 }
 /** 撤销第二步:常驻里已经有了的,从详情里拿掉;文件空了就删掉。每份比一下整理后的哈希,变过的记下来(照样只动这次挪的那几条)。 */
 function runRemoving(base: string, r: OrganizeRecord, store: LayerStore): void {
-  const resident = new Set(createMemoryRepository(base).snapshot().entries.map((e) => normalizeMemoryFact(e.content)));
+  const resident = new Set(createMemoryRepository(base).snapshot().entries.map((e) => memoryIdentityKey(e.content)));
   const changed: string[] = [];
   for (const key of [...new Set(r.moves.map((m) => m.to))]) {
     const cur = readTopic(base, key, store);
@@ -250,7 +251,7 @@ export function applyAgentOrganize(base: string, input: { expectedVersion: strin
     const s = readState(base);
     if (s.pending) drive(base, s, s.pending.record, s.pending.phase, store);
     if (createMemoryRepository(base).snapshot().version !== input.expectedVersion) throw new MemoryRepositoryError('MEMORY_VERSION_CONFLICT', 'Memory changed while it was being organized; nothing was moved.');
-    // 插件模式记下的条目留在常驻里不挪进详情:一键清只按常驻那一行的来源找(记忆护栏)
+    // 插件模式记下的条目留在常驻里不挪进详情(来源跟着常驻那一行走;一键清也扫详情和归档,兜旧客户端挪过去的)
     const r: OrganizeRecord = { id: randomUUID(), at: Date.now(), moves: input.moves.filter((m) => !pluginSourceOf(m.raw)), topics: input.topics, files: {}, before: input.before };
     return drive(base, readState(base), r, 'writing', store);
   });
@@ -300,7 +301,7 @@ export function pinAgentEntry(base: string, input: { id: string; pinned: boolean
       if (hit.raw.includes('\n')) throw new MemoryRepositoryError('MEMORY_MULTILINE', 'This detail entry spans several lines; join it into one line in its topic file before pinning it.');
       const line = `- ${withMark(hit.text, { ...hit.meta, pin: true, by: hit.meta.by ?? 'agent' })}`;
       // 常驻里同一句没钉的旧副本(无基线并集带回来的)一起换成钉住的这一条
-      const rest = snap.content.split('\n').filter((l) => !l.trim() || normalizeMemoryFact(l) !== hit.id).join('\n').replace(/\n+$/, '');
+      const rest = snap.content.split('\n').filter((l) => !l.trim() || memoryIdentityKey(l) !== hit.id).join('\n').replace(/\n+$/, '');
       repo.commit({ expectedVersion: snap.version, content: `${rest}${rest.trim() ? '\n' : ''}${line}`, source: { kind: 'manual' } });
       const entries = cur.topic.entries.filter((e) => e.id !== hit.id);
       if (!entries.length && !cur.topic.notes.length) unlinkSync(safeMemoryPath(base, topicRel(key, store)));
@@ -308,5 +309,56 @@ export function pinAgentEntry(base: string, input: { id: string; pinned: boolean
       return;
     }
     throw new MemoryRepositoryError('MEMORY_NOT_FOUND', 'Memory entry was not found in this agent.');
+  });
+}
+
+/** 详情 / 归档条目的插件来源(记号在条目行上,解析好的在 meta 里)。 */
+const detailSource = (e: LayerEntry): string | null => (e.meta.from && PLUGIN_SOURCE.test(e.meta.from) ? e.meta.from : null);
+
+/** 插件模式记下的条目在这份记忆里各有几条(按来源 p.<哈希>):常驻 + 详情 + 归档(旧客户端整理时可能把它们挪进详情或归档)。
+ *  只读盘、不拿锁;读不出的主题文件跳过(只影响计数,不据此写)。 */
+export function pluginSourceCounts(base: string, store: LayerStore = AGENT_STORE): Record<string, number> {
+  const out: Record<string, number> = {};
+  const add = (line: string): void => { const s = pluginSourceOfLine(line); if (s) out[s] = (out[s] ?? 0) + 1; };
+  for (const e of createMemoryRepository(base).snapshot().entries) add(e.content);
+  for (const key of listTopicKeys(base, store)) {
+    let cur: ReturnType<typeof readTopic> = null;
+    try { cur = readTopic(base, key, store); } catch { continue; }
+    for (const e of cur?.topic.entries ?? []) { const src = detailSource(e); if (src) out[src] = (out[src] ?? 0) + 1; }
+  }
+  return out;
+}
+
+/** 按来源清掉某个插件记下的条目:常驻那几条走 forget(进本机墓碑),详情和归档里的从主题文件里拿掉。
+ *  在目录锁里做;每条 / 每份文件单独落盘,失败的记进 failed 接着做别的(部分成功照实回)。 */
+export function forgetPluginSourceEntries(base: string, source: string, store: LayerStore = AGENT_STORE): { removed: number; failed: number } {
+  return withMemoryDirectoryLock(base, () => {
+    resumeAgentOrganize(base, store);
+    const repo = createMemoryRepository(base);
+    let removed = 0, failed = 0;
+    const tried = new Set<string>();
+    // 每删一条重读一次:删一条不会连带同来源别的(身份带来源,同句同来源只有一条),已经不在的就不再试
+    for (;;) {
+      const snap = repo.snapshot();
+      const next = snap.entries.find((e) => !tried.has(e.id) && pluginSourceOfLine(e.content) === source);
+      if (!next) break;
+      tried.add(next.id);
+      try { repo.mutate({ action: 'forget', id: next.id, expectedVersion: snap.version, source: { kind: 'manual' } }); removed++; }
+      catch (e) { if (e instanceof MemoryRepositoryError && e.code === 'MEMORY_NOT_FOUND') continue; failed++; }
+    }
+    for (const key of listTopicKeys(base, store)) {
+      let cur: ReturnType<typeof readTopic> = null;
+      try { cur = readTopic(base, key, store); } catch { failed++; continue; }
+      if (!cur) continue;
+      const mine = cur.topic.entries.filter((e) => detailSource(e) === source);
+      if (!mine.length) continue;
+      const entries = cur.topic.entries.filter((e) => !mine.includes(e));
+      try {
+        if (!entries.length && !cur.topic.notes.length) unlinkSync(safeMemoryPath(base, topicRel(key, store)));
+        else atomicWriteMemoryFile(base, topicRel(key, store), serializeTopicFile({ ...cur.topic, entries }));
+        removed += mine.length;
+      } catch { failed += mine.length; }
+    }
+    return { removed, failed };
   });
 }
