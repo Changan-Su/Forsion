@@ -1,4 +1,5 @@
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
  * Preload:contextBridge 暴露最小安全 API(配置读写 + 托管后端状态)。
@@ -178,6 +179,8 @@ const api = {
   /** opts.shared = 连同别人共享给当前账号的 Unit 一起要(只在严格为 true 时才往下带参数;旧版 Extend 忽略它)。 */
   unitsList: (opts?: { shared?: boolean }): Promise<{ status: number; json: any }> =>
     opts?.shared === true ? ipcRenderer.invoke('units:list', { shared: true }) : ipcRenderer.invoke('units:list'),
+  /** The account's unit directory (GET /units/directory). Missing on an older Extend: the renderer falls back to unitsList. */
+  unitsDirectory: (): Promise<{ status: number; json: any }> => ipcRenderer.invoke('units:directory'),
   /** 系统浏览器开中转引导页:main 代拼 `#token=` 登录态递交(token 不进渲染层)。 */
   unitsOpenInBrowser: (id: string): Promise<void> => ipcRenderer.invoke('units:openInBrowser', id),
   /** P2P 直连打开设备:成了回本机代理地址(webview 当 lanUrl 用);失败 reject 可读错误,UI 回落中转。 */
@@ -340,6 +343,9 @@ const api = {
     ipcRenderer.invoke('app:clearData', opts),
   /** 走正常退出链后重新拉起(插件页「重启以生效」)。 */
   relaunchApp: (): Promise<void> => ipcRenderer.invoke('app:relaunch'),
+  /** macOS 系统桌面小组件:写一份快照(几行文字)并刷新;结果见 electron/desktopWidget.ts。 */
+  writeDesktopWidget: (snap: { widgetId?: string; title?: string; lines: string[]; updatedAt?: string }): Promise<{ ok: boolean; via?: 'group' | 'container' | 'both'; reason?: string }> =>
+    ipcRenderer.invoke('desktopWidget:write', snap),
   /** 带主进程半身的内置包(Forsion Extend)启停:只改下次开机装不装,回是否待重启。 */
   setBundleEnabled: (id: string, on: boolean): Promise<{ restartPending: boolean }> => ipcRenderer.invoke('plugins:setBundleEnabled', id, on),
   onUpdaterStatus: (cb: (st: any) => void): (() => void) => {
@@ -381,6 +387,8 @@ const api = {
   /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
   saveTextFile: (defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }> =>
     ipcRenderer.invoke('dialog:saveTextFile', defaultName, content),
+  saveAutomationZip: (defaultName: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('dialog:saveAutomationZip', defaultName, bytes),
   /** 用户活动日志埋点(fire-and-forget;结构化 {event,detail},拼行/消毒在 main 侧 activityLog.ts)。 */
   act: (event: string, detail?: Record<string, unknown>): void => ipcRenderer.send('activity:append', { event, detail }),
   /** 导出近 days 天活动日志拼接文本(开发者调试/报 bug 用)。 */
@@ -619,6 +627,7 @@ const api = {
   marketList: (type?: string): Promise<{ items: any[] }> => ipcRenderer.invoke('market:list', type),
   marketRead: (id: string, resource: string, offset?: number): Promise<any> => ipcRenderer.invoke('market:read', id, resource, offset),
   marketDetail: (id: string): Promise<any> => ipcRenderer.invoke('market:detail', id),
+  marketCountAutomation: (id: string): Promise<{ ok: boolean; code?: string; network?: boolean }> => ipcRenderer.invoke('market:countAutomation', id),
   marketUpdateStatus: () => ipcRenderer.invoke('market:updateStatus'),
   marketSetAutoUpdate: (id: string, on: boolean) => ipcRenderer.invoke('market:setAutoUpdate', id, on),
   marketCheckUpdates: (): Promise<void> => ipcRenderer.invoke('market:checkUpdates'),
@@ -975,7 +984,8 @@ const api = {
    * { status: 0, error: 'account_changed' }、不出网;核过的回包带 accountChecked: true(旧 Extend 不认这个字段:没有 accountChecked = 没核)。
    */
   cloudFetch: (req: { path: string; method?: string; body?: unknown; timeoutMs?: number; expectAccountId?: string }): Promise<{ status: number; json?: any; error?: string; accountChecked?: true }> =>
-    ipcRenderer.invoke('cloud:fetch', req),
+    // Store reads carry the review mark (`review=v1`): this client shows which items are unreviewed.
+    ipcRenderer.invoke('cloud:fetch', req && typeof req.path === 'string' ? { ...req, path: marketReadPath(req.path, req.method) } : req),
   /** Forsion Extend 的渲染半身调它自己主进程半身注册的通道(2026-09-28):只放行 cloud:present 列出的通道,宿主自己的通道一律拒。
    *  Extend 以后新加的通道随它的 npm 版本走,不用等 Genesis 加专门的桥键。没装载 Extend 时整个键被删(见下)。 */
   cloudInvoke: (channel: string, ...args: unknown[]): Promise<unknown> =>
@@ -1075,7 +1085,7 @@ const AGENT_KEYS = [
   'openAgentDir', 'openSkillsDir',
   'envCheck', 'envRun', 'onEnvOutput',
   'pluginsUserInstalled', 'pluginsUninstall',
-  'unitsList', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', // 设备互联依赖 agent 后端
+  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', // 设备互联依赖 agent 后端
   'localUnits', // 本机多 Unit:每份都带自己的引擎
   // P1-K5
   'secretStorageStatus', 'secretStorageRetry', 'secretStorageResetUnitPairing', 'secretStorageRelaunch', // 设备凭据提示挂在设备互联脚部,同属 agent 后端
@@ -1090,7 +1100,7 @@ const AGENT_KEYS = [
   'remoteSafety', // 急停 / 远程锁定管的是本机引擎上的远程 / 通道 / 无人值守 run
 ] as const
 if (!PRODUCT.agentBackend) for (const k of AGENT_KEYS) delete (api as Record<string, unknown>)[k]
-if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'marketContentState', 'marketContentInstall', 'marketContentRemovePlan', 'marketContentRemove', 'marketContentDismiss', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesSkillsShSummaries', 'marketSourcesPreviewSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
+if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketCountAutomation', 'marketInstall', 'marketContentState', 'marketContentInstall', 'marketContentRemovePlan', 'marketContentRemove', 'marketContentDismiss', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesSkillsShSummaries', 'marketSourcesPreviewSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
 // 云端账号面(个人中心 / 会员页 / 额度与重置卡 / 反馈 / cloud:fetch)由内置包 Forsion Extend 的主进程半身提供
 // (electron/cloudHost.ts);没装载(验签失败 / 单品变体 / 没捆)就删键 —— 调了会 reject "No handler registered",
 // 删掉键渲染层按同一套 window.tangu?.X 门控自动隐藏。主进程在开窗前就答好 cloud:present(Extend 实际注册的通道名),
@@ -1105,7 +1115,7 @@ const CLOUD_KEYS: Record<string, string> = {
   connectMeta: 'connect:meta', connectList: 'connect:list', connectPublish: 'connect:publish', connectUnpublish: 'connect:unpublish',
   connectListingApply: 'connect:listingApply', connectListingWithdraw: 'connect:listingWithdraw', connectStore: 'connect:store',
   // 设备名册(0.6 起):没有 Extend 就不列账号名下的其他设备;unitHostStatus / 局域网探针 / 已配对设备 / P2P 留宿主,局域网直连照常。
-  unitsList: 'units:list', unitsUpdate: 'units:update', unitsRemove: 'units:remove', unitsOpenInBrowser: 'units:openInBrowser',
+  unitsList: 'units:list', unitsDirectory: 'units:directory', unitsUpdate: 'units:update', unitsRemove: 'units:remove', unitsOpenInBrowser: 'units:openInBrowser',
   // 设备页 webview 的绑定要现读名册(通道在宿主,但名册在 Extend):没名册就没有中转设备页,键一起删
   unitsBindFrame: 'units:list',
   // 帮助改进(2.13.8 起):通道是宿主自己的 host-telemetry:report,但只在 Extend 接得住(注册了 telemetry:get)时才留

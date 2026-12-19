@@ -23,6 +23,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { completeHistorianTask } from './historianSession.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { messageTimeOrder, query } from '../core/db.js';
+import { DM_TOPICS_FIELD, applyDmTopics, dmTopicInput, isAgentDmConfig } from './dmTopics.js';
 import { deps } from '../seams/runtime.js';
 import { claudeThinkingHeadroom } from '../llm/openaiCompat.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
@@ -167,8 +168,11 @@ function judgeFieldSpecs(wantTitle: boolean, wantMemory: boolean, wantSummary: b
 }
 
 /** 补记 / 摘要的结构化判断 system prompt:一次调用、输出 JSON,只含到点的字段。 */
-function buildJudgeSystem(wantTitle: boolean, wantMemory: boolean, wantSummary: boolean, wantHarness: boolean, wantProject = false, trigger = ''): string {
-  const { fields, example } = judgeFieldSpecs(wantTitle, wantMemory, wantSummary, wantHarness, wantProject);
+function buildJudgeSystem(wantTitle: boolean, wantMemory: boolean, wantSummary: boolean, wantHarness: boolean, wantProject = false, trigger = '', wantTopics = false): string {
+  const spec = judgeFieldSpecs(wantTitle, wantMemory, wantSummary, wantHarness, wantProject);
+  // 私聊自动话题(services/dmTopics.ts):只在私聊、且有未分的消息时加这个字段;例子里补一项,别的字段不变。
+  const fields = wantTopics ? [...spec.fields, DM_TOPICS_FIELD] : spec.fields;
+  const example = wantTopics ? spec.example.replace(/\}$/, `${spec.example === '{}' ? '' : ','}"topics":[{"n":1,"topic":"Expense report"}]}`) : spec.example;
   return [
     UPKEEP_PROMPT,
     '\nRead the conversation below and judge; output **a single JSON object** only, with the following fields:',
@@ -661,9 +665,18 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     const prevSummary = String(sk.summary || '').trim().replace(/\s+/g, ' ').slice(0, 600);
     // 给模型一段用户原话当语言参照:抽象的「对话的语言」压不住它的先验(写错了还有 inConversationLanguage 兜)
     const langRef = transcriptSnapshot.userText && (summaryDue || titleDue) ? `\n\nLanguage reference — the user's own words: «${transcriptSnapshot.userText.slice(-200)}». Write the ${titleDue ? 'title and ' : ''}summary in exactly that language.` : '';
-    const sys = buildJudgeSystem(titleDue, fillDue, summaryDue, judgeHarness, !!projectRef, trigger);
+    // 私聊:顺手给还没分话题的消息归话题(不另起一轮模型)。读失败 = 这次不分,不影响补记 / 摘要。
+    const dmTopics = isAgentDmConfig(sk.agent_config)
+      ? await (async () => {
+          const { directTopics } = await import('./childSessions.js');
+          // 大活的标题读不到 = 不知道:这次不分,免得判官另起一个和大活重名的话题
+          const kids = await directTopics(sessionId, userId);
+          return dmTopicInput(sessionId, kids.map((k) => k.title));
+        })().catch((e: any) => { log(`私聊话题输入读取失败,这次不分: ${e?.message || e}`); return null; })
+      : null;
+    const sys = buildJudgeSystem(titleDue, fillDue, summaryDue, judgeHarness, !!projectRef, trigger, !!dmTopics);
     if (fillDue) ledger.inc('daily_judge', signalFill ? 'fillInsSignal' : 'fillIns');
-    const result = await completeHistorianTask({ sessionId, userId, modelId, task: 'judge', instructions: `${sys}${prevSummary ? `\n\n[Previous summary]\n${prevSummary}` : ''}${projectKnown ? `\n\n[Project memory]\n${projectKnown}` : ''}${langRef}`, transcript, maxTokens: 1600, thinkingLevel: JUDGE_THINKING, signal: historianSignal.getStore(), client });
+    const result = await completeHistorianTask({ sessionId, userId, modelId, task: 'judge', instructions: `${sys}${prevSummary ? `\n\n[Previous summary]\n${prevSummary}` : ''}${projectKnown ? `\n\n[Project memory]\n${projectKnown}` : ''}${dmTopics ? `\n\n${dmTopics.block}` : ''}${langRef}`, transcript, maxTokens: dmTopics ? 2000 : 1600, thinkingLevel: JUDGE_THINKING, signal: historianSignal.getStore(), client });
     await recordJudgeUsage(userId, modelId, result.model, result, client);
     const raw = result.content;
     historianSignal.getStore()?.throwIfAborted();
@@ -730,6 +743,12 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     if (fillDue && fillAnswered && cursor.lastDoneRunId) {
       historianSignal.getStore()?.throwIfAborted();
       await logActivity(userId, FILLIN_ACTION, fillInDetail(cursor.lastDoneRunId, `${signalFill ? 'signal ' : ''}candidates=${candidates.length}`), sessionId);
+    }
+
+    // 私聊话题放在补记 / 摘要 / 标记都落完之后:它出什么错都不能挡前面那些(applyDmTopics 自己不抛,这里再兜一层)。
+    if (dmTopics) {
+      const n = await applyDmTopics(sessionId, dmTopics.ids, (j as any).topics, Date.now(), dmTopics.known).catch(() => 0);
+      log(n ? `私聊话题:归了 ${n} 条消息` : '私聊话题:这次没有写(没有可用的回答,或都已分过)');
     }
 
     // 整固到期检查(每个做过事的轮跑一次;raw 空/未攒够即刻返回,开销一次文件读)。

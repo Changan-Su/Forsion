@@ -10,7 +10,6 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "types": ["vite/client", "node"],
-    "baseUrl": ".",
     "paths": {
       "@/*": ["../desktop/frontend/src/*"],
       "@amadeus/*": ["../desktop/frontend/src/amadeus/*"],
@@ -23,6 +22,8 @@
       "@capacitor/core": ["./src/capacitorCoreStub.ts"],
       "react": ["./node_modules/@types/react"],
       "react-dom": ["./node_modules/@types/react-dom"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"],
     },
     "noEmit": true
   },

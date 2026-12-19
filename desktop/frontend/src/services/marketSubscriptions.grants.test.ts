@@ -14,6 +14,11 @@ import {
   subscribeConfirmed, unsubscribeAndRemove, type Subscription,
 } from './marketSubscriptions'
 
+// Each case runs many grant file reads and writes in a row on libuv's pool (GRANT_IO_DELAY_MS=300: I3 and R22 take 6-8s):
+// give a case room past vitest's 5s default, and each wait room past vi.waitFor's 1s default. A case that times out keeps
+// running and flips the shared account under the next one (I7 then fails with account_changed).
+vi.setConfig({ testTimeout: 30_000 })
+const slow = { interval: 10, timeout: 8000 }
 vi.mock('../components/pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => true) }))
 vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<typeof import('../amadeus/plugins/pluginStore')>()), externalPluginsLoaded: () => true }))
 
@@ -38,7 +43,8 @@ const offline = { status: 503, json: {}, accountChecked: true }
 const conflict = (reason: string, values?: unknown) => ({ status: 409, json: { error: 'market_stale', reason, values }, accountChecked: true })
 const list = (modern = true) => ({ ...ok, json: { items: [subscription], ...(modern ? { caps } : {}) } })
 type Request = { path: string; method: string; body?: any; expectAccountId?: string }
-const fetch = vi.fn(async (req: Request): Promise<any> => req.method === 'GET' ? list() : ok)
+const answer = async (req: Request): Promise<any> => req.method === 'GET' ? list() : ok
+const fetch = vi.fn(answer)
 const puts = () => fetch.mock.calls.map(([r]) => r).filter((r) => r.method === 'PUT')
 let account: string
 let bridge: ReturnType<typeof grantTestBridge>
@@ -61,7 +67,7 @@ function restore() {
 }
 beforeEach(() => {
   account = 'A'
-  fetch.mockClear()
+  fetch.mockReset().mockImplementation(answer) // no override or unused one-shot answer from the case before
   vi.mocked(uninstallForsionPlugin).mockClear()
   localStorage.clear()
   bridge = grantTestBridge()
@@ -101,14 +107,14 @@ describe('grant delivery', () => {
     let finish!: () => void
     fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(ok) }))
     const put = mode === 'subscribe' ? subscribeConfirmed('A', itemId, { p: true }, { slug, saved }) : sendConfirmed(c, saved)
-    await vi.waitFor(() => expect(puts()).toHaveLength(1))
+    await vi.waitFor(() => expect(puts()).toHaveLength(1), slow)
     if (mode === 'subscribe') {
       expect(await record()).toBeUndefined()
       expect(puts()[0].body).toEqual({ dataAccess: { p: true } })
     } else expect(await record()).toMatchObject({ gen: 2, state: 'send', snap: { subscriptionId: 's1' } })
     const reads = bridge.get.mock.calls.length
     const replay = replayDataChoices('A')
-    await vi.waitFor(() => expect(bridge.get.mock.calls.length).toBeGreaterThan(reads))
+    await vi.waitFor(() => expect(bridge.get.mock.calls.length).toBeGreaterThan(reads), slow)
     expect(await open().grant(slug, 'tally')).toBe(true)
     finish()
     await Promise.all([put, replay])
@@ -359,9 +365,9 @@ describe('grant delivery', () => {
     let resume!: () => void
     fetch.mockImplementationOnce(() => new Promise((resolve) => { resume = () => resolve(list()) })).mockResolvedValueOnce(offline)
     const first = pushDataAccess('A', slug, 'tally', saved, parents)
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), slow)
     const replay = replayDataChoices('A')
-    await vi.waitFor(() => expect(bridge.get).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(bridge.get).toHaveBeenCalledTimes(2), slow)
     resume()
     await expect(first).rejects.toMatchObject({ status: 503 })
     await replay
@@ -574,10 +580,10 @@ describe('grant recovery after interruption', () => {
       })
       const c = { ...input(true), subscription: { ...subscription, dataAccess: { p: false } } }
       const earlier = sendConfirmed(c, await confirmGrant(c))
-      await vi.waitFor(() => expect(puts()).toHaveLength(1))
+      await vi.waitFor(() => expect(puts()).toHaveLength(1), slow)
       resetSubscriptionsForTest() // second window has an independent in-memory queue
       const later = pushDataAccess('A', slug, 'tally', await confirmSetting(), parents)
-      await vi.waitFor(() => expect(request.mock.calls.filter(([name]) => name.endsWith(itemId))).toHaveLength(2))
+      await vi.waitFor(() => expect(request.mock.calls.filter(([name]) => name.endsWith(itemId))).toHaveLength(2), slow)
       expect(await bridge.grant(slug, 'tally')).toBe(false)
       expect(fetch).toHaveBeenCalledTimes(1)
       release()
@@ -659,7 +665,7 @@ describe('grant recovery after interruption', () => {
     const saved = await confirmSetting(true)
     const compute = vi.spyOn(bridge, 'digest').mockImplementation(() => new Promise<never>(() => {}))
     void pushDataAccess('A', slug, 'tally', saved, parents)
-    await vi.waitFor(() => expect(compute).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(compute).toHaveBeenCalledOnce(), slow)
     expect.soft(await record()).toMatchObject({ proto: 'patch', snap: { subscriptionId: 's1', digest, expect: true }, legacy: { was: true } })
     resetSubscriptionsForTest()
     resetAddonDataChoicesForTest()

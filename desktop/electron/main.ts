@@ -3,6 +3,7 @@ import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skill
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
+import { withMarketReview } from '../shared/marketReview'
 import { pickRecoveryDestination } from './recoveryDestination'
 import { createContentSyncHost } from './createContentSyncHost'
 import { createLegacyHumanGate } from './legacyHumanGate'
@@ -117,6 +118,7 @@ import './editContextMenu' // 编辑区系统右键菜单(评审 G4-08):导入�
 import { readThemesDir } from './themes'
 import { migrateDiskSoft } from './themeMigrations'
 import { registerXuanProtocol } from './xuanProtocol'
+import { registerPluginAssetProtocol } from './pluginAssetProtocol'
 import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
@@ -215,6 +217,7 @@ import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropS
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
+import { clearDesktopWidgetSnapshot, writeDesktopWidgetSnapshot } from './desktopWidget'
 
 /** ~/.tangu(与包内 core/tanguHome.ts 同约定;TANGU_HOME 可整体重定向)。 */
 setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔离(模块装载即定,先于一切路径解析)
@@ -3780,6 +3783,8 @@ let extendServiceRoutesReady = false
 let deviceRoutes: CloudServiceRoutes
 const desktopServiceFetch = (url: string, init: RequestInit) =>
   fetchCloudRoute(url, init, () => deviceRoutes.get())
+/** Store reads carry the review mark (`review=v1`). */
+const marketServiceFetch = (url: string, init: RequestInit) => desktopServiceFetch(withMarketReview(url), init)
 const MARKET_UA = 'Forsion-Tangu'
 const marketPlatform = () => process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
 
@@ -3815,7 +3820,7 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
 
 /** 服务端对一个商店条目的拓展种类(按现在那一版问;内容拓展 C7:内容拓展的哪一版都不走插件安装)。读不出 = null。 */
 async function marketItemKind(id: string): Promise<{ kind: string | null } | null> {
-  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  const r = await marketServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
   if (!r?.ok) return null
   const j = await r.json().catch(() => null) as { addon?: { kind?: unknown } | null } | null
   return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
@@ -3826,7 +3831,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   const base = await marketBase()
   // 服务端解析 github 源时要问 api.github.com(服务端在大陆,也会慢);没有超时 = 按钮一直转。
   // 错误消息只放语言中立的原因码(`resolve: …`),界面层自己套中英文案(frontend/src/services/marketService.ts 的 unwrapIpcError)。
-  const infoRes = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+  const infoRes = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
     .catch((err: any) => { throw new Error(`resolve: ${err?.name === 'TimeoutError' ? 'timeout' : err?.cause?.code || err?.message || err}`) })
   if (!infoRes.ok) throw new Error(`resolve: HTTP ${infoRes.status}`)
   const info = (await infoRes.json()) as { type: string; installSlug: string; downloadUrl: string; source: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & NpmInstallSnapshot
@@ -3848,7 +3853,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   // 装指定的旧版本时问那一版的详情(服务端按版本快照回 rawApprovedVersion),不拿最新版的放行比。
   if (effType === 'amadeus-plugin') {
     await assertInternalsRawApproved(await packageManifest(buf, effType), async () => {
-      const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       return r.ok ? ((await r.json()) as { rawApprovedVersion?: string | null }).rawApprovedVersion : null
     })
   }
@@ -4113,14 +4118,14 @@ app.whenReady().then(async () => {
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
-      const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
       return await r.json() as MarketUpdateItem
     },
     // 默认自动更新(11-06):旧版装上、还没记进 state.json 的商店插件按安装目录名认领(撞名的不认)。
     catalog: async () => {
       const base = await marketBase()
-      const r = await desktopServiceFetch(`${base}/api/market/items`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await marketServiceFetch(`${base}/api/market/items`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
       const data = await r.json() as { items?: MarketUpdateItem[] }
       return Array.isArray(data.items) ? data.items : []
@@ -4440,6 +4445,13 @@ app.whenReady().then(async () => {
         throw error
       }
     },
+  })
+  // macOS 系统桌面小组件快照({widgetId?, title?, lines, updatedAt?});非 mac / 包里没有扩展时返回 ok:false,不抛错。
+  // 桌面只有一份(按包的 App Group / 扩展容器):只有这台电脑的主人写,文件夹 Unit / 插件沙箱跑同一个包也不许覆盖它。
+  ipcMain.handle('desktopWidget:write', (e, snap: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    if (!MACHINE_OWNER) return { ok: false, reason: 'not-owner' }
+    return writeDesktopWidgetSnapshot(snap)
   })
   ipcMain.handle('app:relaunch', (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
@@ -4868,6 +4880,24 @@ app.whenReady().then(async () => {
     if (r.canceled || !r.filePath) return { ok: false, path: null }
     await writeFile(r.filePath, content, 'utf8')
     return { ok: true, path: r.filePath }
+  })
+
+  // 「发布到商店」:把打好的 .automation.zip 存到用户选的位置,回真实结果。取消 / 写失败调用方留在弹窗里,只有存成了才去投稿页。
+  ipcMain.handle('dialog:saveAutomationZip', async (e, defaultName: unknown, bytes: unknown) => {
+    if (!isTrustedSender(e)) return { ok: false, error: 'forbidden' }
+    if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 512 * 1024) return { ok: false, error: 'bad-file' }
+    const name = typeof defaultName === 'string' && /^[^\\/:*?"<>|]{1,80}\.automation\.zip$/.test(defaultName) ? defaultName : 'automation.automation.zip'
+    const win = BrowserWindow.fromWebContents(e.sender) ?? mainWindow
+    const opts = { title: mt('main.dialog.export'), defaultPath: name, filters: [{ name: 'Zip', extensions: ['zip'] }] }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true }
+    try {
+      await writeFile(r.filePath, bytes)
+      return { ok: true, path: r.filePath }
+    } catch (err) {
+      console.warn('[automation] save export zip failed', err)
+      return { ok: false, error: 'write-failed' }
+    }
   })
 
   // ── 本机工作区文件浏览(host 模式右栏:直接读 cwd 真实目录)──
@@ -5902,6 +5932,8 @@ app.whenReady().then(async () => {
       // 就在配置队列里做:删完同一拍退出的约束不破。
       if (opts?.tangu) await chWipe?.afterWipe()
       if (opts?.desktop) await deviceSecrets.wipe().catch(() => {}) // P1-K5:device-secrets.json(配对 / external token)
+      // 系统桌面小组件上的几行(待办标题)在应用数据之外:换成空快照,桌面回到「打开 Forsion 后更新」
+      if (MACHINE_OWNER) await clearDesktopWidgetSnapshot().catch(() => {})
     })
     if (skipped.length) { // 清理不完整:照实告诉用户(引擎已停,之后照常重启)
       console.warn('[clear-data] incomplete:', skipped.join(', '))
@@ -5926,9 +5958,10 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('market:list', async (_e, type?: string) => {
     const base = await marketBase()
-    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
-    const r = await desktopServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
-    if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
+    // kinds = 这个客户端认识的、默认不列的种类(服务端不带 type 时不返回 automation,老客户端兼容;第 3 步)
+    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront&kinds=automation` : '?include=storefront&kinds=automation'
+    const r = await marketServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }
     for (const it of data.items || []) absIcon(base, it)
     return data // { items }
@@ -5939,7 +5972,7 @@ app.whenReady().then(async () => {
     // 来源条目没有评论,也只列一个版本:别把它的 id 拿去问 Forsion 服务器。
     if (isSourceCardId(id)) return { comments: [], versions: [], items: [], total: 0 }
     const base = await marketBase()
-    const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/${resource}?offset=${Math.max(0, Math.min(100000, Number(offset) || 0))}`, { signal: AbortSignal.timeout(15000) })
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/${resource}?offset=${Math.max(0, Math.min(100000, Number(offset) || 0))}`, { signal: AbortSignal.timeout(15000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return r.json()
   })
@@ -5947,9 +5980,29 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:detail', async (_e, id: string) => {
     if (isSourceCardId(id)) return storeSources!.detail(id, mainLocale())
     const base = await marketBase()
-    const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
-    if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
+    // kinds = 这个客户端认识自动化(服务端对没声明的老客户端不给自动化条目的模板事实)
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}?kinds=automation`, { headers: { 'User-Agent': MARKET_UA } })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
+  })
+
+  // 商店的「自动化」条目:添加 = 本机引擎开只读草稿,不下包、不落盘;这里只让服务端记一次下载(/install 对自动化只计数、回 {ok:true})。
+  ipcMain.handle('market:countAutomation', async (e, id: string) => {
+    if (!isTrustedSender(e) || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || isSourceCardId(id)) throw new Error('Invalid market request')
+    // 只有 { ok: true } 才算记上;服务端明确拒绝(含 market_client_outdated)带错误码回去,调用方停下不开草稿;
+    // 只有连不上 / 超时才是 network(调用方照开草稿,提示「下载数未记上」)
+    const base = await marketBase()
+    let r: Response
+    try {
+      r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&kinds=automation&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+    } catch (err) {
+      console.warn(`[market] count automation ${id}: network`, err)
+      return { ok: false, network: true }
+    }
+    const body = await r.json().catch(() => null) as { ok?: unknown; error?: unknown } | null
+    if (r.ok && body?.ok === true) return { ok: true }
+    const code = typeof body?.error === 'string' && /^[a-z0-9_-]{1,64}$/i.test(body.error) ? body.error : `http-${r.status}`
+    return { ok: false, code }
   })
 
   // A real installation requires a native decision even when command approval is automatic.
@@ -6118,7 +6171,7 @@ app.whenReady().then(async () => {
     if (effType === 'plugin' || effType === 'amadeus-plugin') {
       // 从版本页装了比最新版旧的 = 固定在这一版(自动更新对它关掉,「恢复自动更新」解除)。查不到最新版时按用户点名的版本算固定。
       // 解析失败(网络 / JSON)也不能跳过登记:文件已经覆盖了,登记才会清掉旧的待换版本、按需固定。
-      const latest = isSourceCardId(id) ? await storeSources!.lookup(id).catch(() => null) : await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+      const latest = isSourceCardId(id) ? await storeSources!.lookup(id).catch(() => null) : await marketServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
         .then(async (r) => r.ok ? await r.json() as MarketUpdateItem : null).catch(() => null)
       const pinned = !!version && (compareMarketVersions(version, latest?.latestVersion) ?? -1) < 0
       await marketPluginUpdater.recordInstall({ id, name: latest?.name, type: effType, slug: info.installSlug, pinned })
@@ -6768,7 +6821,7 @@ app.whenReady().then(async () => {
     if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、
     // 成就弹窗、撤 Space)用户还在设置浮窗里,别打断。
-    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-studio-item' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory' || req.action === 'reveal-in-tree') showMainWindow()
+    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'open-agent-solo' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-studio-item' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory' || req.action === 'reveal-in-tree') showMainWindow()
     // 设置里点「让 Tangu 适配」/ 卡外的「去会话」:作业在主窗编排;只有要看会话(op = open)才把主窗抢到前面
     if (req.action === 'addon-rebase' && /"op":"open"/.test(req.payload ?? '')) showMainWindow()
     const deliver = (): void => {
@@ -7081,6 +7134,7 @@ app.whenReady().then(async () => {
   restartAmadeusSync = restartSync
   stopAmadeusSync = stopSync
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
+  registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
   registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'))
   registerIuiLibProtocol()
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)

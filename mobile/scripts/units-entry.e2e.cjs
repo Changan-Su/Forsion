@@ -123,6 +123,8 @@ async function main() {
             workspacePath: '/units/shared-unit-123/open?member=1' },
         }] : [], units: [{ id: 'u1', name: 'E2E Mac', platform: 'darwin', online: true, lanUrl: 'http://10.0.0.9:8791' }] }),
       }))
+      // 老服务端:统一名册接口回 404 → 退回上面两次老调用(共享层 readUnitDirectory 的退回路径)
+      await page.route(/\/api\/units\/directory$/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }))
       // ③′ 生产垫片**真的**导出了这座桥 —— 必须先断言再覆盖。
       //    只覆盖不断言 = 仪器自己把桥现场补出来:把 mobileShim 里整段 InAppBrowser 实现删掉,
       //    下面的断言照样全绿(Codex 评审 medium 抓的假绿)。
@@ -152,8 +154,10 @@ async function main() {
       await tap(page.locator('[data-open-screen] .us-section-toggle'))
       await tap(page.locator('[data-unit-shared="shared-unit-123"]'))
       const memberLinks = await page.evaluate(() => window.__unitOpened.splice(0))
-      if (memberLinks.length === 1 && new globalThis.URL(memberLinks[0]).pathname + new globalThis.URL(memberLinks[0]).search === '/api/units/shared-unit-123/open?member=1' && !new globalThis.URL(memberLinks[0]).hash) pass('共享工作区走独立登录页')
-      else fail('共享工作区走独立登录页', '未打开匹配的成员地址')
+      // 整串核对(含源 = cloudApiBase):路径对、源错的也算红
+      const apiBase = new globalThis.URL(URL).origin + '/api'
+      if (memberLinks.length === 1 && memberLinks[0] === `${apiBase}/units/shared-unit-123/open?member=1`) pass('共享工作区走独立登录页', memberLinks[0])
+      else fail('共享工作区走独立登录页', JSON.stringify(memberLinks))
       const rows = page.locator('[data-open-screen] button').filter({ hasText: 'E2E Mac' })
       const rowCount = await rows.count()
       if (rowCount !== 2) {
@@ -193,6 +197,107 @@ async function main() {
       }
 
       // 关掉弹层(点遮罩),别让它盖住下一步的顶栏
+      await tapBox({ x: 195, y: 60, width: 0, height: 0 })
+
+      // ⑥ 新接口(v1 统一名册):组织行全列按组分组(没配成员页、本机没装插件的画灰写「在桌面打开」),公共组在最后,
+      //    点公共行开它的入口地址(app 内网页)。后注册的 route 优先,压住上面的 404。
+      const ORG_WS = '00000000-0000-4000-8000-000000000002'
+      const ORG_SPACE = '00000000-0000-4000-8000-000000000003'
+      const PUB = '00000000-0000-4000-8000-000000000006'
+      await page.route(/\/api\/units\/directory$/, (r) => r.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({ v: 1, home: { url: null }, sources: { devices: 'ok', personal: 'absent', orgs: 'ok', public: 'ok' }, rows: [
+          { id: '00000000-0000-4000-8000-000000000001', kind: 'device', name: 'E2E Mac', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'desktop', lanUrl: 'http://10.0.0.9:8791' } },
+          { id: ORG_WS, kind: 'org-island', name: 'Team studio', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, roleLabel: { zh: '成员', en: 'Member' }, access: 'write', status: 'online', enter: [{ via: 'workspace', path: `/units/${ORG_WS}/open?member=1` }] },
+          { id: ORG_SPACE, kind: 'org-island', name: 'Team shop', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, access: 'write', status: 'asleep', enter: [{ via: 'space', plugin: 'e2e-not-installed' }] },
+          { id: PUB, kind: 'public-island', name: { zh: '书店', en: 'Bookshop' }, place: { zh: '上海', en: 'Shanghai' }, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, status: 'unknown', enter: [{ via: 'entry', url: 'https://shop.example/books/' }] },
+          { id: 'entry:cafe', kind: 'public-island', name: { zh: '咖啡馆', en: 'Cafe' }, place: { zh: '杭州', en: 'Hangzhou' }, role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://shop.example/cafe/' }] },
+        ] }),
+      }))
+      await page.evaluate(() => {
+        window.__unitOpened = []
+        const t = window.tangu
+        if (t) t.openUnitPage = (u) => { window.__unitOpened.push(String(u)); return Promise.resolve({ ok: true }) }
+      })
+      const openSheet = async () => {
+        await tap(page.locator(`.mb-foot-row .mb-icon-btn[aria-label="${(foot.btns || [])[foot.unitIdx]}"]`))
+        await page.waitForSelector('[data-open-screen] .us-section-toggle', { timeout: 10_000 })
+        if (await page.locator('[data-open-screen] .us-section-toggle').getAttribute('aria-expanded') !== 'true') await tap(page.locator('[data-open-screen] .us-section-toggle'))
+      }
+      await openSheet()
+      // 等行出现,不按固定时长:回包慢也不假红
+      await page.waitForSelector(`[data-unit-public="entry:cafe"]`, { timeout: 15_000 }).catch(() => {})
+      const dirView = await page.evaluate(([ws, sp, pub]) => {
+        // 设备行也算进顺序:设备 → 各组织 → 公共
+        const groups = [...document.querySelectorAll('[data-open-screen] [data-unit-device], [data-open-screen] [data-dir-group]')]
+          .map((g) => g.hasAttribute('data-unit-device') ? 'device' : g.getAttribute('data-dir-group'))
+          .filter((x, i, a) => x !== a[i - 1])
+        const spRow = document.querySelector(`[data-unit-shared="${sp}"]`)
+        return {
+          groups,
+          ws: !!document.querySelector(`[data-unit-shared="${ws}"]:not([disabled])`),
+          spDisabled: !!spRow && spRow.hasAttribute('disabled'), spHint: spRow?.getAttribute('data-hint'),
+          pub: !!document.querySelector(`[data-unit-public="${pub}"]`),
+          subs: [ws, sp].map((x) => document.querySelector(`[data-unit-shared="${x}"] .us-row-sub`)?.textContent || '')
+            .concat([pub, 'entry:cafe'].map((x) => document.querySelector(`[data-unit-public="${x}"] .us-row-sub`)?.textContent || '')),
+        }
+      }, [ORG_WS, ORG_SPACE, PUB])
+      if (JSON.stringify(dirView.groups) === '["device","org:g1","public"]') pass('新接口:设备行 → 组织一组 → 公共组', JSON.stringify(dirView.groups))
+      else fail('新接口:设备行 → 组织一组 → 公共组', JSON.stringify(dirView.groups))
+      if (dirView.ws) {
+        await tap(page.locator(`[data-unit-shared="${ORG_WS}"]`))
+        const wsOpened = await page.evaluate(() => window.__unitOpened.splice(0))
+        const want = `${new globalThis.URL(URL).origin}/api/units/${ORG_WS}/open?member=1`
+        if (wsOpened.length === 1 && wsOpened[0] === want) pass('新接口:点组织行开成员页(cloudApiBase + path)', wsOpened[0])
+        else fail('新接口:点组织行开成员页(cloudApiBase + path)', JSON.stringify(wsOpened))
+      } else fail('新接口:配了成员页的组织行可点')
+      if (dirView.spDisabled && dirView.spHint === 'openOnDesktop') pass('新接口:没配成员页、本机没装插件的组织行画灰写「在桌面打开」')
+      else fail('新接口:没配成员页、本机没装插件的组织行画灰写「在桌面打开」', JSON.stringify(dirView))
+      // 灰字同桌面 / 网页:组织 =「角色 · 原因 · 状态」(组名只在组标题),公共 =「状态 · 地点」(unknown 只写地点)
+      const wantSubs = [['Member', '成员'], ['Open on desktop · Asleep', '在桌面打开 · 休眠中'], ['Shanghai', '上海'], ['Online · Hangzhou', '在线 · 杭州']]
+      if (dirView.subs.every((x, i) => wantSubs[i].includes(x))) pass('新接口:行灰字 角色 / 原因 / 状态 / 地点', JSON.stringify(dirView.subs))
+      else fail('新接口:行灰字 角色 / 原因 / 状态 / 地点', JSON.stringify(dirView.subs))
+      const dirShot = path.join(os.tmpdir(), 'forsion-units-directory.png')
+      await page.locator(`[data-unit-public="${PUB}"]`).scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {})
+      await page.screenshot({ path: dirShot })
+      console.log(`screenshot → ${dirShot}`)
+      if (dirView.pub) {
+        await tap(page.locator(`[data-unit-public="${PUB}"]`))
+        const pubOpened = await page.evaluate(() => window.__unitOpened.splice(0))
+        if (pubOpened.length === 1 && pubOpened[0] === 'https://shop.example/books/') pass('点公共行开它的入口地址(app 内网页)', pubOpened[0])
+        else fail('点公共行开它的入口地址(app 内网页)', JSON.stringify(pubOpened))
+      } else fail('新接口:公共行出现')
+      await tapBox({ x: 195, y: 60, width: 0, height: 0 })
+
+      // ⑦ 读在途时登出 / 换号:迟到的上个账号回包不许把行画回来。第一次读压住,登出后重读回 401。
+      const v1Body = JSON.stringify({ v: 1, home: { url: null }, sources: { devices: 'ok', personal: 'absent', orgs: 'ok', public: 'ok' }, rows: [
+        { id: '00000000-0000-4000-8000-000000000001', kind: 'device', name: 'E2E Mac', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'desktop', lanUrl: 'http://10.0.0.9:8791' } },
+        { id: ORG_WS, kind: 'org-island', name: 'Team studio', role: 'member', group: { id: 'g1', title: { zh: '团队', en: 'Team' } }, access: 'write', status: 'online', enter: [{ via: 'workspace', path: `/units/${ORG_WS}/open?member=1` }] },
+      ] })
+      let releaseHeld = () => {}
+      const held = new Promise((r) => { releaseHeld = r })
+      let dirCalls = 0
+      await page.route(/\/api\/units\/directory$/, async (r) => {
+        if (++dirCalls === 1) { await held; await r.fulfill({ status: 200, contentType: 'application/json', body: v1Body }) }
+        else await r.fulfill({ status: 401, contentType: 'application/json', body: '{}' })
+      })
+      await page.evaluate(() => {
+        window.__authCbs = []
+        const t = window.tangu
+        if (t) t.onAuthChanged = (cb) => { window.__authCbs.push(cb); return () => {} }
+      })
+      const firstReq = page.waitForRequest(/\/api\/units\/directory$/, { timeout: 10_000 })
+      await openSheet()
+      await firstReq
+      await page.evaluate(() => window.__authCbs.forEach((cb) => cb()))
+      await page.waitForFunction(() => !document.querySelector('[data-open-screen] [data-unit-device], [data-open-screen] [data-unit-shared]'), null, { timeout: 10_000 }).catch(() => {})
+      const lateResp = page.waitForResponse(/\/api\/units\/directory$/, { timeout: 10_000 }).catch(() => null)
+      releaseHeld()
+      await lateResp
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+      const leaked = await page.evaluate(() => document.querySelectorAll('[data-open-screen] [data-unit-device], [data-open-screen] [data-unit-shared]').length)
+      if (dirCalls >= 2 && leaked === 0) pass('登出后迟到的上个账号回包不画回来', `读 ${dirCalls} 次`)
+      else fail('登出后迟到的上个账号回包不画回来', `读 ${dirCalls} 次,残留 ${leaked} 行`)
       await tapBox({ x: 195, y: 60, width: 0, height: 0 })
     }
 

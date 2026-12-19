@@ -101,6 +101,11 @@ describe('哪些信弹通知', () => {
     expect(inboxLetterPops({ sender_id: 'automation:t1', body: '' })).toBe(true)
     expect(inboxLetterPops({ sender_id: null, body: '```forsion-approvals\n```' })).toBe(false)
   })
+  it('远程设备的审批信(服务端定向信,thread.kind = approval)也算等你拍板;别人伪造的同形 thread 不算', () => {
+    const thread = { kind: 'approval', event: 'pending', unitId: '11111111-1111-4111-8111-111111111111', sessionId: '22222222-2222-4222-8222-222222222222' }
+    expect(inboxLetterPops({ sender_id: 'srv', body: '设备上有一步等你批', sender_kind: 'server', thread } as never)).toBe(true)
+    expect(inboxLetterPops({ sender_id: 'muse', body: 'x', sender_kind: 'agent', thread } as never)).toBe(false)
+  })
 })
 
 describe('点开 Muse 已读的信', () => {

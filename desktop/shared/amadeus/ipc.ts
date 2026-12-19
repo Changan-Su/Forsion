@@ -32,6 +32,9 @@ export const IPC = {
   readVaultBytes: 'vault:read-bytes',
   statPath: 'vault:stat',
   readExternalPdf: 'pdf:external-read',
+  readExternalOffice: 'office:external-read',
+  openExternalWithSystem: 'file:external-open-system',
+  openVaultFileWithSystem: 'file:vault-open-system',
   exportExternalPdf: 'pdf:external-export',
   writeExternalPdfAnnotations: 'pdf:external-annotations',
   saveAttachment: 'attachment:save',
@@ -362,6 +365,22 @@ export interface PluginWidgetSpec {
   icon?: string
   /** 点卡头 / 点行打开的 Space id(缺省 = 不跳)。 */
   space?: string
+  /** 这张卡支持的档(2026-12-19+,小 / 中 / 大)。只在 manifest 写了时有:写了 = 插件按 `provide` 收到的 size 自己出行,
+   *  宿主不再截;没写 = 三档都给,宿主按档截行(老插件不改也能用)。 */
+  sizes?: WidgetTier[]
+  /** 新放上去时的档。不写 / 写的不在 sizes 里 = m;m 也不在 sizes 里 = sizes 的第一档。 */
+  defaultSize?: WidgetTier
+}
+/** 小组件的三档:小 / 中 / 大。仪表盘上 s = sm、m = md / wide、l = lg / full(见 widgetTierOf)。 */
+export type WidgetTier = 's' | 'm' | 'l'
+export const WIDGET_TIERS: readonly WidgetTier[] = ['s', 'm', 'l']
+const isTier = (v: unknown): v is WidgetTier => v === 's' || v === 'm' || v === 'l'
+/** 一张卡实际支持的档:写了按写的(三档里的顺序),没写 = 三档。 */
+export const widgetTiers = (spec: Pick<PluginWidgetSpec, 'sizes'>): WidgetTier[] => (spec.sizes?.length ? [...spec.sizes] : [...WIDGET_TIERS])
+/** 一张卡新放上去时的档。 */
+export function widgetDefaultTier(spec: Pick<PluginWidgetSpec, 'sizes' | 'defaultSize'>): WidgetTier {
+  const tiers = widgetTiers(spec)
+  return spec.defaultSize && tiers.includes(spec.defaultSize) ? spec.defaultSize : tiers.includes('m') ? 'm' : tiers[0]
 }
 export const PLUGIN_WIDGET_ID = /^[a-z0-9][a-z0-9-]{0,47}$/
 export const PLUGIN_WIDGETS_MAX = 8
@@ -388,6 +407,10 @@ export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null
   if (!title) return null
   const space = typeof m.space === 'string' && REQ_ID.test(m.space) ? m.space : undefined
   const icon = typeof m.icon === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(m.icon) ? m.icon : undefined
+  // 档:不认识的值丢掉(只丢那一项,卡照常);全丢光 = 当没写(三档、宿主截行)
+  const declared = Array.isArray(m.sizes) ? m.sizes.slice(0, 8).filter(isTier) : []
+  const sizes = WIDGET_TIERS.filter((t) => declared.includes(t))
+  const defaultSize = isTier(m.defaultSize) && (!sizes.length || sizes.includes(m.defaultSize)) ? m.defaultSize : undefined
   return {
     id: m.id,
     title,
@@ -397,6 +420,8 @@ export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null
     layout: 'list',
     ...(icon ? { icon } : {}),
     ...(space ? { space } : {}),
+    ...(sizes.length ? { sizes } : {}),
+    ...(defaultSize ? { defaultSize } : {}),
   }
 }
 
@@ -758,8 +783,10 @@ export interface ExternalPluginSource {
    *  'invalid' = manifest.json missing/broken or main unreadable (agent Space / dev source; reason in `blockedReason`),
    *  'dev-fileext' = dev source declaring `fileExtensions` (see `dev` — the vault's protection only covers the
    *  installed plugins dir, so a dev copy must never mint files the compiler would later rewrite),
-   *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android). */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
+   *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android),
+   *  'signature' = a bundle whose signing key is declared in builtinBundles.json, but the installed copy's manifest / entry bytes
+   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out). */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
   blockedReason?: string
   /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
    *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */
@@ -772,12 +799,19 @@ export interface ExternalPluginSource {
   syncData?: boolean
   /** 捆绑包内嵌内容清单(缺省 = 纯 UI 插件)。 */
   bundle?: PluginBundleInfo
+  /** 包里带随包自动化模板(`automations/*.json`;只看有没有,内容由引擎读)。设置左栏据此给没有别的设置的插件也列一项。 */
+  automations?: true
   /** 随 App 内置(主进程 builtinPlugins.ts 播种的捆绑包):设置页标「内置」、不给卸载按钮(只能停用)。
    *  ⚠️ 名字不叫 builtin:渲染层 pluginStore 用 `builtin` 区分「代码里注册的内置插件」与外置来源(reload 时按它筛),
    *  播种来的仍是外置来源,只是不可卸载。 */
   preinstalled?: boolean
   /** Host-resolved asset root for a verified, independently updated Xuan core package. */
   xuanAssetBase?: string
+  /** 包内资产根(electron/pluginAssetProtocol.ts):只给包根 SIGNATURE 用钉死公钥验过的插件,`forsion-plugin://<id>/<版本>/`。
+   *  渲染层 ctx.assets.url 只做拼接和相对路径校验,不自己猜目录。 */
+  assetBase?: string
+  /** 签名清单里能经资产根取到的包内相对路径(不在里面的 ctx.assets.url 返回 null)。 */
+  assetFiles?: string[]
   /** 内置且带主进程半身(Forsion Extend):主进程半身开机前装载、不能热卸,设置页的开关改的是下次开机装不装(bundleOff)。 */
   locked?: boolean
   /** locked 包下次开机不装主进程半身(桌面配置 disabledBundles)。 */
@@ -1235,6 +1269,17 @@ export interface AmadeusApi {
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
   writeExternalPdfAnnotations?(path: string, bytes: Uint8Array, backup?: number): Promise<void>
+  /** Desktop file-view access to an external .docx / .xlsx / .pptx. Read-only: there is no write, sidecar or save-as
+   *  counterpart. Rejects relative paths, other suffixes, symlinks and files over the host's size cap. */
+  readExternalOffice?(path: string): Promise<Uint8Array>
+  /** Desktop file-view access: open an external .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` in plugin file views). Same path checks as the read bridges, suffix re-checked on the
+   *  realpath'd target; true only when the OS accepted the request. */
+  openExternalWithSystem?(path: string): Promise<boolean>
+  /** Desktop local vault only: open a vault .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` for vault file views). The main process checks the realpath'd target is still inside the
+   *  vault and still one of those suffixes; true only when the OS accepted the request. */
+  openVaultFileWithSystem?(vaultRel: string): Promise<boolean>
   /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
   attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).

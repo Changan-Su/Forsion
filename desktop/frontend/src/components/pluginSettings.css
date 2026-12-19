@@ -52,3 +52,21 @@
 
 /* 列表页:关着的插件名字灰一档 */
 .plugin-settings-directory .plugin-settings-off .settings-control-copy strong { color: var(--text-muted); }
+
+/* 「自动化」组(插件附带自动化第 2 步):设置页现成的行 / 开关 / 按钮 / 输入框;链接 --signal 不常驻下划线,
+ * 不可用照 .48;参数格原地向下展开(不弹窗),展开中的「设置…」只垫一层悬停底色 */
+.plugin-automation-control { display: flex; align-items: center; gap: 10px; }
+.plugin-automation-control .btn.is-open { background: var(--overlay-light); }
+.plugin-automation-control .settings-switch:disabled,
+.plugin-automation-control .btn:disabled { opacity: .48; }
+.plugin-automation-row .plugin-automation-link {
+  display: block; margin-top: 3px; padding: 0; border: 0; background: none;
+  font: inherit; font-size: var(--ui-font-meta); color: var(--signal); cursor: pointer; text-align: left;
+}
+.plugin-automation-row .plugin-automation-link:hover { text-decoration: underline; }
+.plugin-automation-row .plugin-automation-note { display: block; margin-top: 3px; color: var(--warning); }
+.plugin-automation-row.is-invalid .settings-control-copy { opacity: .48; }
+.plugin-automation-params { display: flex; flex-direction: column; gap: 10px; padding: 2px 16px 14px; }
+.plugin-automation-field { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: var(--ui-font-body); color: var(--text); }
+.plugin-automation-field input { width: 220px; }
+.plugin-automation-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }

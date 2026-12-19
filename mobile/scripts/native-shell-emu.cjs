@@ -92,6 +92,15 @@ const session = (id, title, ago) => ({ id, title, summary: null, model_id: null,
   project_path: null, project_name: null, projectless: true, created_at: iso(ago), updated_at: iso(ago) })
 const sessions = [session('e2e-s1', 'E2E Session One', 60000), session('e2e-s2', 'E2E Session Two', 120000)]
 const configs = Object.fromEntries(sessions.map((s) => [s.id, { ...s.agent_config }]))
+// A private chat with e2e-agent and one topic it opened (私聊聊天化方案 A): only switched on inside the "direct chat" check,
+// so no other check sees an extra row.
+const dm = { on: false }
+const dmSolo = { ...session('e2e-dm', 'E2E Agent', 30000), agent_config: { execMode: 'host', approvalMode: 'auto-edit', soloAgentSlug: 'e2e-agent', agentSlug: 'e2e-agent' } }
+const dmTopic = { ...session('e2e-dm-t1', 'Tidy last week receipts', 40000), parent_session_id: 'e2e-dm', agent_config: { execMode: 'host', agentSlug: 'e2e-agent' } }
+const dmMessages = [
+  { id: 'e2e-d1', role: 'user', content: 'Sort last week\'s receipts into a sheet', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 45000, model_id: null, is_error: false },
+  { id: 'e2e-d2', role: 'model', content: 'On it. I will tell you when it is done.', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 44000, model_id: null, is_error: false },
+]
 const messages = [
   { id: 'e2e-m1', role: 'user', content: 'Hello fixture', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 50000, model_id: null, is_error: false },
   { id: 'e2e-m2', role: 'model', content: 'Hi! This is the fixture reply.', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 49000, model_id: null, is_error: false },
@@ -367,7 +376,8 @@ function installStub(cdp) {
       }
     }
     if (p.endsWith('/agent/special/config')) return json({})
-    if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: [{ slug: 'e2e-agent', name: 'E2E Agent', description: 'Harness fixture' }, { slug: 'e2e-helper', name: 'E2E Helper', description: 'Second fixture' }] })
+    if (dm.on && /\/agent\/solo\/agent\/e2e-agent\/open$/.test(p)) return json({ session: dmSolo, created: false })
+    if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: [{ slug: 'e2e-agent', name: 'E2E Agent', description: 'Harness fixture', ...(dm.on ? { libraryDir: '/e2e/agent' } : {}) }, { slug: 'e2e-helper', name: 'E2E Helper', description: 'Second fixture' }] })
     if (p.endsWith('/agent/projects') && m === 'GET') return json({ projects: [{ name: 'E2E Alpha' }, { name: 'E2E Beta' }] })
     if (p.endsWith('/agent/sessions') && m === 'GET') return json({ sessions: url.searchParams.get('archived') === 'true' ? [] : sessions })
     const stream = p.match(/\/agent\/runs\/([^/]+)\/events$/)
@@ -421,7 +431,7 @@ function installStub(cdp) {
       if (m === 'PATCH' || m === 'PUT') configs[id] = { ...(m === 'PUT' ? {} : configs[id]), ...JSON.parse(body || '{}') }
       return json({ agent_config: configs[id] || {} })
     }
-    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/e2e-s1/') ? messages : quietChat && p.includes('/e2e-s2/') ? quietMessages : [] })
+    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/e2e-dm/') ? dmMessages : p.includes('/e2e-s1/') ? messages : quietChat && p.includes('/e2e-s2/') ? quietMessages : [] })
     const one = p.match(/\/agent\/sessions\/([^/]+)$/)
     if (one && m === 'PATCH') {
       const s = sessions.find((x) => x.id === decodeURIComponent(one[1]))
@@ -4491,6 +4501,40 @@ const tabCountText = (list) => {
   // A conversation page is the one page on a phone whose ⋯ has rows of its own (2026-11-18): the conversation's —
   // pin, rename, archive, then find in it — under its name, and nothing global (no "New tab", no theme, no command
   // panel, no plugin command: those live elsewhere now).
+  await check('direct chat: the top bar is the contact (avatar, name, status under it), "Topics 1" on the right opens the topics in the native sheet; the page draws no contact bar of its own', async () => {
+    dm.on = true
+    sessions.push(dmSolo, dmTopic)
+    configs[dmSolo.id] = { ...dmSolo.agent_config }; configs[dmTopic.id] = { ...dmTopic.agent_config }
+    try {
+      await reload()
+      await tanguDrawer()
+      const agentRow = "[...document.querySelectorAll('.mb-drawer--left .t2s-srow')].find((e) => e.querySelector('.t2s-srow-title')?.textContent === 'E2E Agent')"
+      assert.ok(await h.waitPage(cdp, `!!${agentRow}`, 8000), 'no E2E Agent row in the list')
+      await tapEl(agentRow)
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.t2-chat-view[data-dm] #tocmsg-e2e-d2')", 10000), `the direct chat did not open (requests: ${stubLog.slice(-6).join(' | ')})`)
+      const bar = await h.waitNodes((l) => (h.byId(l, 'nativeChrome.titleAvatar') && h.byId(l, 'nativeChrome.chip') ? l : null), { timeout: 8000 })
+      assert.ok(bar.hit, `no contact avatar / topics chip on the bar: ${ids(bar.nodes)}`)
+      const l = ui()
+      assert.equal(textOf(l, 'nativeChrome.title'), 'E2E Agent', 'the bar\'s name is not the contact')
+      assert.ok(textOf(l, 'nativeChrome.titleSub'), 'no status under the name')
+      const av = h.byId(l, 'nativeChrome.titleAvatar').rect, sub = h.byId(l, 'nativeChrome.titleSub').rect, name = h.byId(l, 'nativeChrome.title').rect
+      assert.ok(av.right <= name.left + 2 && sub.top >= name.bottom - 2, `avatar before the name, status under it: ${JSON.stringify({ av, name, sub })}`)
+      assert.match(rowLabel(l, 'nativeChrome.chip') || textOf(l, 'nativeChrome.chip') || '', /1/, 'the chip does not count one topic')
+      assert.equal(await cdp.eval("!!document.querySelector('.t2-dm-bar')"), false, 'a web contact bar under the native one')
+      shot('05b-direct-chat-bar-light')
+      await tapId('nativeChrome.chip')
+      const sheet = await waitSheet(true)
+      assert.ok(h.byId(sheet, 'nativeSheet.item.e2e-dm-t1'), `the topics sheet has no topic row: ${ids(sheet)}`)
+      shot('05b-direct-chat-topics-sheet')
+      h.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+      await waitSheet(false)
+    } finally {
+      dm.on = false
+      for (const id of [dmSolo.id, dmTopic.id]) { const i = sessions.findIndex((x) => x.id === id); if (i >= 0) sessions.splice(i, 1); delete configs[id] }
+      await reload()
+    }
+  })
+
   await check('chat page ⋯: titled by the conversation; pin / rename / archive, then find in it; pin round-trips; nothing global', async () => {
     await openChat('E2E Session One')
     const title = textOf(ui(), 'nativeChrome.title')
@@ -4990,6 +5034,10 @@ const tabCountText = (list) => {
     assert.ok(stubLog.some((l) => /^GET \S*\/market\/items$/.test(l)), 'market list never requested')
     const hits = pluginHits.length
     await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`)
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = `document.querySelector('[data-market-code-confirm="${PLUGIN_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]')`
+    assert.ok(await h.waitPage(cdp, `!!${codeConfirm}`, 20000), 'install confirmation did not open')
+    await tapEl(codeConfirm)
     const notice = await h.waitPage(cdp, "document.querySelector('[data-market-notice]')?.dataset.marketNotice", 20000)
     assert.equal(notice, 'ok', `install notice: ${await cdp.eval("document.querySelector('[data-market-notice]')?.innerText")}`)
     const dl = pluginHits.slice(hits).find((x) => x.url === `/${PLUGIN_ID}.zip`)
@@ -5000,6 +5048,8 @@ const tabCountText = (list) => {
     await h.pause(300)
     shot('p02-market-installed-light')
     // detail page: title = item name, back → list, × → leave the market (the list re-scans after an install)
+    // the confirmation left the detail open: back to the list
+    await cdp.eval("window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })), true")
     assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-list-row .mk-card-title')", 20000), 'market list did not come back after the install')
     await tapEl("document.querySelector('.mk-list-row .mk-card-title')")
     let r = await h.waitNodes((l) => (textOf(l, 'nativeChrome.title') === 'E2E Native Hello' && h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 6000 })

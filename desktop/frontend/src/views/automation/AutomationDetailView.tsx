@@ -16,14 +16,17 @@ import { useApp } from '../../stores/appStore'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useAutomation, sessionForTrigger, suggestionDraft } from '../../stores/automationStore'
 import { fireAutomationTrigger, getHistorianActivity, saveAgentScheduleEntry } from '../../services/backendService'
-import { useI18n } from '../../i18n'
+import { translate, useI18n } from '../../i18n'
 import { formatRepeat } from '../../format/repeat'
 import { Markdown } from '../../components/Markdown'
 import { useDbStore } from '../../amadeus/store/dbStore'
-import { actionsText, canObserve, condText, fmtTime, isFinishedTrigger, noticeText, onlyText, ruleState, watchedColumnIds, whereText } from './lib'
+import { actionsText, canObserve, condText, fmtTime, isFinishedTrigger, noticeText, onlyText, ruleState, upsertToDraft, watchedColumnIds, whereText } from './lib'
 import { AutomationBuilder } from './AutomationBuilder'
 import { AutomationHome } from './AutomationHome'
 import { AutomationRunsView } from './AutomationRunsView'
+import { RuleOriginFacts } from './RuleOriginFacts'
+import { PublishAutomationDialog } from './PublishAutomationDialog'
+import { templatesAvailable } from './pluginTemplates'
 import './messages'
 import type { AgentScheduleEntry, HistorianActivityItem, MuseTriggerInfo } from '../../types'
 import './automation.css'
@@ -240,18 +243,28 @@ export const AutomationDetailView: React.FC<Partial<ViewProps>> = ({ extendView 
   </>
 }
 
+/** 「更多操作」里在危险项之前插「发布到商店」(只在有本机引擎的电脑上:导出接口只认本机)。 */
+function withPublish<T extends { id: string; label: string; danger?: boolean; onSelect: () => void }>(items: T[], open: () => void): Array<T | { id: string; label: string; onSelect: () => void }> {
+  if (!templatesAvailable()) return items
+  const at = items.findIndex((a) => a.danger)
+  const publish = { id: 'publish', label: translate('automation.market.publish'), onSelect: open }
+  return at < 0 ? [...items, publish] : [...items.slice(0, at), publish, ...items.slice(at)]
+}
+
 const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns: () => void }> = ({ extendView, onRuns }) => {
   const { t } = useI18n()
   const agentDefs = useHomeAgentDefs() // 自动化是本端的(P1-K6)
   const st = useAutomation()
+  const [publishing, setPublishing] = useState<string | null>(null) // 「发布到商店」弹窗开着的规则 id
 
   if (st.builder) {
     const editing = st.builder.editingId ? st.triggers.find((x) => x.id === st.builder!.editingId) : undefined
     const suggestion = st.builder.suggestion
+    const template = st.builder.template
     return (
       <div className="auto-detail auto-editor-detail">
-        <AutomationBuilder key={st.builder.editingId || (suggestion && `sugg:${suggestion.id}`) || st.builder.starter || 'new'} editing={editing}
-          draft={suggestion ? suggestionDraft(suggestion) : undefined} suggestion={suggestion} starter={st.builder.starter} extendView={extendView} />
+        <AutomationBuilder key={st.builder.editingId || (suggestion && `sugg:${suggestion.id}`) || (template && `tpl:${template.nonce}`) || st.builder.starter || 'new'} editing={editing}
+          draft={suggestion ? suggestionDraft(suggestion) : template ? upsertToDraft(template.draft) : undefined} suggestion={suggestion} template={template} starter={st.builder.starter} extendView={extendView} />
       </div>
     )
   }
@@ -316,11 +329,13 @@ const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns
           <button className="btn ghost sm" onClick={() => st.openBuilder(tr.id)}>{t('common.edit')}</button>
           </>}
           <button className="btn ghost sm" onClick={onRuns}><History size={13} />{t('automation.ux.runResults')}</button>
-          <CapabilityMenu label={t('automation.ux.actions')} items={(automationListSource.itemMenu?.({ key: JSON.stringify({ kind: 'trigger', triggerId: tr.id }), title: tr.desc }) || [])
-            .filter((a) => a.id !== 'edit').map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run }))} />
+          <CapabilityMenu label={t('automation.ux.actions')} items={withPublish((automationListSource.itemMenu?.({ key: JSON.stringify({ kind: 'trigger', triggerId: tr.id }), title: tr.desc }) || [])
+            .filter((a) => a.id !== 'edit').map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run })), () => setPublishing(tr.id))} />
         </div>
         {tr.enabled && tr.notice && <p className="auto-hint auto-fact-warn" data-rule-notice>{noticeText(t, tr.notice)}</p>}
+        {publishing === tr.id && <PublishAutomationDialog tr={tr} onClose={() => setPublishing(null)} />}
         <details className="auto-properties"><summary><ChevronRight size={13} aria-hidden />{t('automation.ux.properties')}</summary><div className="auto-facts">
+          <RuleOriginFacts tr={tr} />
           {isFinishedTrigger(tr) && <span className="auto-fact"><b>{t('automation.fact.status')}</b>{t('automation.finishedHint')}</span>}
           {/* 引擎自动停用(排空封顶断环 / tool_call 不可用)会写 disabledReason;用户手动启用即清。不显示的话用户只能从日志感知「规则怎么停了」 */}
           {!tr.enabled && tr.disabledReason && <span className="auto-fact auto-fact-warn"><b>{t('automation.fact.status')}</b>{t('automation.fact.disabledReason', { reason: tr.disabledReason })}</span>}

@@ -1148,8 +1148,10 @@ async function rotateSoloImpl(get: () => AppState, set: (fn: (st: AppState) => P
         const olds = st.sessions.filter((s) => s.id !== r.session.id && st.configBySession[s.id]?.[key] === id)
         if (!olds.length) return {}
         const ids = new Set(olds.map((s) => s.id))
+        // 引擎把旧私聊下的话题(子会话)挂到了新的那条上:本地跟着挂过去,新私聊的「话题 N」不用等下一次整表刷新
+        const moved = (s: SessionRecord): SessionRecord => (s.parent_session_id && ids.has(s.parent_session_id) && !s.fork_message_id && !(s.agent_config as { handoffFrom?: unknown } | null)?.handoffFrom ? { ...s, parent_session_id: r.session.id } : s) // 同引擎 continueTopics:分支、交接的不挪
         return {
-          sessions: st.sessions.filter((s) => !ids.has(s.id)),
+          sessions: st.sessions.filter((s) => !ids.has(s.id)).map(moved),
           archivedSessions: [...olds.map((s) => ({ ...s, archived: true })), ...st.archivedSessions],
         }
       })
@@ -4657,7 +4659,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     set((st) => {
       // `/open` 返回既有会话时只原位刷新数据。快速查找带回的归档会话仍属于归档列表。
       const upsert = (rows: SessionRecord[]): SessionRecord[] => rows.some((row) => row.id === session.id)
-        ? rows.map((row) => row.id === session.id ? session : row)
+        ? rows.map((row) => row.id === session.id ? (session.last_line || !row.last_line ? session : { ...session, last_line: row.last_line }) : row) // /open 不带 last_line:留着列表里那句
         : [session, ...rows]
       return {
         sessions: session.archived ? st.sessions.filter((s) => s.id !== session.id) : upsert(st.sessions),

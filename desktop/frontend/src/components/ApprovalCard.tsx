@@ -58,8 +58,8 @@ registerMessages({
     en: 'Take down your Forsion web page "{slug}". Its link stops working and its files are deleted from your cloud drive.',
   },
   'approval.preview.resetCard': {
-    zh: 'Forsion 账号：使用 1 张额度重置卡，把今日和本周的 AI 额度恢复到 100%。这张卡会被用掉。',
-    en: "Forsion account: use 1 quota reset card — restores today's and this week's AI quota to 100%. The card is spent.",
+    zh: 'Forsion 账号：使用 1 张重置卡（自动挑当前会员档能用的里最低的一张），把今日和本周的 AI 额度恢复到 100%。这张卡会被用掉。',
+    en: "Forsion account: use 1 reset card (the lowest-tier one that works for your current membership) — restores today's and this week's AI quota to 100%. The card is spent.",
   },
   'approval.preview.moveQuota': {
     zh: 'Forsion 账号：把 AI 额度上限的 {percent}%（不够就转剩下的全部）转到后台额度（Muse 与自动化用），只在当前周期有效。转过去就转不回来。',

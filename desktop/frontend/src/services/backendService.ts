@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, MarketAutomationDraftResult, AutomationExportResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -290,6 +290,19 @@ export interface SavedAside { id: string; message_id: string | null; turns: Arra
 
 export const listAsides = (t: EngineTarget, sessionId: string) =>
   request<{ asides: SavedAside[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides`).then((r) => r.asides || [])
+
+/** Agent 私聊的自动话题(引擎 dm_message_topics):消息 → 话题名;没有行 = 没分。 */
+export interface DmTopicTag { messageId: string; topic: string; manual: boolean; at: number }
+export const listDmTopicTags = (t: EngineTarget, sessionId: string) =>
+  request<{ topics: DmTopicTag[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics`).then((r) => {
+    // 形状不对 = 不知道(抛,调用方留着上一次的),不当成「没有话题」
+    if (!r || !Array.isArray(r.topics)) throw new Error('bad dm-topics response')
+    return r.topics.filter((x) => x && typeof x.messageId === 'string' && typeof x.topic === 'string')
+  })
+export const renameDmTopic = (t: EngineTarget, sessionId: string, from: string, to: string) =>
+  request<{ ok: boolean; changed: number }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics/rename`, { method: 'POST', body: JSON.stringify({ from, to }) })
+export const moveDmTopic = (t: EngineTarget, sessionId: string, messageIds: string[], to: string) =>
+  request<{ ok: boolean; changed: number }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics/move`, { method: 'POST', body: JSON.stringify({ messageIds, to }) })
 
 export const deleteAside = (t: EngineTarget, sessionId: string, asideId: string) =>
   request<{ ok: boolean }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides/${encodeURIComponent(asideId)}`, { method: 'DELETE' })
@@ -987,8 +1000,14 @@ export const setChannelConnectedSession = (t: EngineTarget, kind: ChannelKind, s
   request<{ ok: boolean }>(t, `/agent/channels/${kind}/connect-session`, { method: 'POST', body: JSON.stringify({ session_id: sessionId }) })
 
 // ── Normal Agent（本地自定义人格;仅本地后端可用,云端返回 404 → 调用方降级空列表）──
-export const listAgents = (t: EngineTarget) =>
-  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => { noteApprovalCap(r.approvalCap); return r.agents }).catch(() => [] as NormalAgentDef[])
+/** 读失败 / 返回形状不对就抛(读失败 ≠ 空名册);要「失败当空」的调用方用 listAgents。 */
+export const readAgents = (t: EngineTarget) =>
+  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => {
+    if (!Array.isArray(r?.agents)) throw new Error('Unexpected agent list response')
+    noteApprovalCap(r.approvalCap)
+    return r.agents
+  })
+export const listAgents = (t: EngineTarget) => readAgents(t).catch(() => [] as NormalAgentDef[])
 
 /** 分身清单(本机引擎;旧引擎 / 云端 → 空)。不带 slug = 全部。 */
 export const listStandIns = (t: EngineTarget, slug?: string) =>
@@ -1152,21 +1171,25 @@ export const pinAgentMemoryEntry = (t: EngineTarget, slug: string, body: { id: s
 
 // ── 从其他 AI 导入(11-03,引擎 services/externalImport;只许本机)──
 export type ImportTool = 'claude-code' | 'codex' | 'gemini-cli' | 'hermes' | 'cursor' | 'windsurf' | 'pasted'
-export interface ImportLedger { id: string; at: number; sources: ImportTool[]; counts: Record<'person' | 'agent' | 'project' | 'skill', number>; undoneAt?: number; kept?: string[] }
+/** agent / counts.instructions / persona / writes:导入到这个 Agent(12-18 I2)时才有;writes 里 kind = skill 的 name 是实际落地的技能文件夹名。 */
+export interface ImportLedger { id: string; at: number; sources: ImportTool[]; counts: Record<'person' | 'agent' | 'project' | 'skill', number> & { instructions?: number; persona?: number }; undoneAt?: number; kept?: string[]; agent?: string; writes?: Array<{ kind: string; name?: string }> }
 export interface ImportScan { tools: Array<{ id: ImportTool; about: number; rules: number; project: number; notes: number; skills: number }>; fresh: number; freshTools: ImportTool[]; last: ImportLedger | null }
-export interface ImportPlanItem { id: string; text: string; dest: 'person' | 'agent' | 'project' | 'past' | 'blocked'; project?: string; sources: ImportTool[]; flags: Array<'merged' | 'sensitive' | 'known' | 'conflict' | 'forgotten' | 'noRoom'>; conflictWith?: string; checked: boolean; locked: boolean; cost?: number }
+export interface ImportPlanItem { id: string; text: string; dest: 'person' | 'agent' | 'project' | 'past' | 'blocked' | 'instructions' | 'persona'; project?: string; sources: ImportTool[]; flags: Array<'merged' | 'sensitive' | 'known' | 'conflict' | 'forgotten' | 'noRoom'>; conflictWith?: string; checked: boolean; locked: boolean; cost?: number }
 export interface ImportPlanSkill { key: string; tool: ImportTool; name: string; target: string; description: string; scripts: number; files: number; flags: Array<'renamed' | 'mentions-other' | 'too-big'>; checked: boolean; locked: boolean }
 export interface ImportNotice { tool: ImportTool; kind: 'too-many' | 'persona' | 'truncated'; path: string; count?: number; project?: string }
 /** 画像的账(11-09):现在多少字、上限、还能放多少(引擎已扣掉新开那一节的标题);旧引擎没有这一项。 */
 export interface ImportPortraitBudget { chars: number; limit: number; room: number }
-export interface ImportPlan { id: string; createdAt: number; items: ImportPlanItem[]; skills: ImportPlanSkill[]; notices: ImportNotice[]; missed: number; portrait?: ImportPortraitBudget }
-export interface ImportPlanView { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; plan: ImportPlan | null; error: string | null }
+export interface ImportPlan { id: string; createdAt: number; target?: 'agent'; items: ImportPlanItem[]; skills: ImportPlanSkill[]; notices: ImportNotice[]; missed: number; portrait?: ImportPortraitBudget }
+export interface ImportPlanView { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; plan: ImportPlan | null; error: string | null; target?: 'agent' }
 export const scanImport = (t: EngineTarget) => request<ImportScan>(t, '/agent/import/scan')
 export const getImportPlan = (t: EngineTarget) => request<ImportPlanView>(t, '/agent/import/plan')
-export const startImportPlan = (t: EngineTarget, body: { tools: ImportTool[]; pasted?: string; lang: 'zh' | 'en' }) =>
+export const startImportPlan = (t: EngineTarget, body: { tools: ImportTool[]; pasted?: string; lang: 'zh' | 'en'; target?: 'agent' }) =>
   request<ImportPlanView>(t, '/agent/import/plan', { method: 'POST', body: JSON.stringify(body) })
-export const applyImport = (t: EngineTarget, body: { planId: string; items: Array<{ id: string; text?: string }>; skills: string[] }) =>
+export const applyImport = (t: EngineTarget, body: { planId: string; items: Array<{ id: string; text?: string }>; skills: string[]; agent?: string; memory?: boolean }) =>
   request<{ ledger: ImportLedger; skipped: number }>(t, '/agent/import/apply', { method: 'POST', body: JSON.stringify(body) })
+/** 导入到这个 Agent:「填进这一页」时持有那份单(只在引擎内存里),放弃草稿时释放。 */
+export const holdImport = (t: EngineTarget, planId: string) => request<{ ok: true }>(t, '/agent/import/hold', { method: 'POST', body: JSON.stringify({ planId }) })
+export const releaseImport = (t: EngineTarget, planId: string) => request<{ ok: true }>(t, '/agent/import/release', { method: 'POST', body: JSON.stringify({ planId }) })
 export const undoImport = (t: EngineTarget, id: string) => request<ImportLedger>(t, '/agent/import/undo', { method: 'POST', body: JSON.stringify({ id }) })
 export const ignoreImport = (t: EngineTarget) => request<{ ok: true }>(t, '/agent/import/ignore', { method: 'POST' })
 export const listAgentMemoryRevisions = (t: EngineTarget, slug: string) =>
@@ -1594,6 +1617,49 @@ async function automationPost<T>(t: EngineTarget, path: string, input: object, t
 export const saveMuseTrigger = (t: EngineTarget, input: MuseTriggerUpsert) =>
   automationPost<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', input, 30000,
     !input.id && !!input.actions?.some(a => a.type === 'agent_run')).then((r) => r.trigger)
+
+// ── 插件随包自动化模板(只认这台电脑上的桌面引擎:云端 404,手机自带引擎 / 远程来源 403)──
+// 失败一律抛错,错误上带引擎的结构化代码(err.code:template-changed / rule-changed / rule-gone / key-taken / rule-cap …)。
+const TEMPLATE_TIMEOUT_MS = 15_000
+const TPL_PATH = '/agent/special/automation/plugin-templates'
+const tplPost = <T>(t: EngineTarget, path: string, body: object) =>
+  request<T>(t, `${TPL_PATH}${path}`, { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+/** 只读列表(`sync=0`:引擎不同步、不写盘)。读失败抛错 —— 调用方别当成「没有模板」。 */
+export const getPluginTemplates = (t: EngineTarget, plugin: string) =>
+  request<PluginTemplateList>(t, `${TPL_PATH}?plugin=${encodeURIComponent(plugin)}&sync=0`, undefined, { timeoutMs: TEMPLATE_TIMEOUT_MS }).then((r) => {
+    if (!Array.isArray(r?.templates) || typeof r.ruleCount !== 'number' || typeof r.maxRules !== 'number') throw new Error('plugin templates: bad response')
+    return r
+  })
+/** 按模板建实例,带界面看到的模板版本 rev(对不上 409 template-changed)。要过目的回 200 + ok:false + error:'needs-review'(没建)。 */
+export const enablePluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; locale: 'zh' | 'en'; rev?: string }) =>
+  tplPost<PluginTemplateOpResult>(t, '/enable', input)
+/** 只读草稿:什么都不建,交回代入后的规则输入(带库)。主窗打开模板草稿只经它。 */
+export const draftPluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; rev: string; locale: 'zh' | 'en' }) =>
+  tplPost<PluginTemplateDraftResult>(t, '/draft', input)
+/** 换成新版:按当前模板重建内容、清 edited,启停不动;rev = 看到的模板版本,expectedRev = 看到的规则版本(对不上 409)。
+ *  w- 实例的新版要过目 → 200 + needs-review + draft(带 id / expectedRev)。 */
+export const resetPluginTemplate = (t: EngineTarget, plugin: string, key: string, seen: { rev?: string; expectedRev?: string } = {}) =>
+  tplPost<PluginTemplateOpResult>(t, '/reset', { plugin, key, ...seen })
+/** 设置页「自动化」组的开关:只翻一条实例的 enabled(引擎锁内核对来源;规则不在 409 rule-gone)。插件停用中打开 → pausedByPlugin。 */
+export const setPluginTemplateEnabled = (t: EngineTarget, input: { id: string; plugin: string; key: string; enabled: boolean }) =>
+  tplPost<{ ok: true; trigger: MuseTriggerInfo; pausedByPlugin: boolean }>(t, '/set-enabled', input)
+/** 插件停用 / 启用:只翻该插件模板实例的开关。seq = 点下去那一刻的毫秒时间戳;比引擎见过的旧 → 409 stale-seq(没执行)。 */
+export const switchPluginTemplates = (t: EngineTarget, plugin: string, on: boolean, seq: number) =>
+  tplPost<{ ok: boolean; ids: string[] }>(t, on ? '/resume' : '/pause', { plugin, seq })
+/** 商店「自动化」条目的只读草稿(第 3 步):同一套模板校验与代入,什么都不建;source 带条目 id 和版本,保存时 origin.kind = market。 */
+export const draftMarketAutomation = (t: EngineTarget, input: { template: Record<string, unknown>; params?: Record<string, string | number>; source: { kind: 'market'; itemId: string; version: string }; locale: 'zh' | 'en' }) =>
+  request<MarketAutomationDraftResult>(t, '/agent/special/automation/template-draft', { method: 'POST', body: JSON.stringify(input) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+/** 「发布到商店」:一条规则导出成模板(只读;去掉运行态和库,本机值换成参数位)。 */
+export const exportAutomation = (t: EngineTarget, id: string) =>
+  request<AutomationExportResult>(t, '/agent/special/automation/export', { method: 'POST', body: JSON.stringify({ id }) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+
+/** 商店查「添加过没有 / 换新版」用的只读严格列表:读不出 = 抛错(调用方显示「暂时查不到」,不当成没添加过)。 */
+export interface MarketRuleSummary { id: string; ruleRev: string; itemId: string; version: string; rev: string; enabled: boolean; observe: boolean; vault?: string; params?: Record<string, string | number> }
+export const listMarketRules = (t: EngineTarget) =>
+  request<{ ok: boolean; rules: MarketRuleSummary[] }>(t, '/agent/special/automation/market-rules', undefined, { timeoutMs: TEMPLATE_TIMEOUT_MS }).then((r) => {
+    if (!r?.ok || !Array.isArray(r.rules)) throw new Error('market rules: bad response')
+    return r.rules
+  })
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(

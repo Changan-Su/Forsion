@@ -3,14 +3,11 @@
 import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { checkedExternalPath } from './externalFile'
 
 async function paths(pdf: string): Promise<{ pdf: string; sidecar: string }> {
-  if (typeof pdf !== 'string' || !path.isAbsolute(pdf) || path.extname(pdf).toLowerCase() !== '.pdf') throw new Error('Expected an absolute PDF path')
-  const dir = await fs.realpath(path.dirname(pdf))
-  const source = path.join(dir, path.basename(pdf))
-  const st = await fs.lstat(source)
-  if (!st.isFile() || st.isSymbolicLink()) throw new Error('Expected a regular PDF file')
-  return { pdf: await fs.realpath(source), sidecar: path.join(dir, `.${path.basename(pdf)}.annot.json`) }
+  const p = await checkedExternalPath(pdf, ['.pdf'], 'PDF')
+  return { pdf: p.real, sidecar: path.join(p.dir, `.${path.basename(pdf)}.annot.json`) }
 }
 
 export async function readExternalPdf(pdf: string, annotations = false): Promise<Uint8Array | null> {

@@ -15,6 +15,7 @@ import { museSettingTelemetry } from '../../telemetrySend'
 import { actionsText, condText, isFinishedTrigger, ruleState, triggerToUpsert, type RuleState } from './lib'
 import './messages'
 import { homeTarget } from '../../services/engine/targets'
+import { ruleSourceSearchText } from './pluginTemplates'
 
 import { AUTOMATION_WORKSPACE_MODE } from '../workspaceMode'
 export { AUTOMATION_WORKSPACE_MODE }
@@ -98,7 +99,7 @@ export const automationListSource: HostListSource = {
       key: keyOf({ kind: 'trigger', triggerId: tr.id })!, title: tr.desc, icon: 'today',
       category: isFinishedTrigger(tr) ? 'finished' : tr.cond.type === 'manual' ? 'buttons' : 'rules',
       hint: t(isFinishedTrigger(tr) ? 'automation.finished' : RULE_STATE_LABEL[ruleState(tr)]),
-      searchText: `${condText(t, tr.cond)} ${actionsText(t, defs, tr)}`,
+      searchText: `${condText(t, tr.cond)} ${actionsText(t, defs, tr)}${ruleSourceSearchText(tr)}`,
     }))
     for (const schedule of state.schedules) for (const en of schedule.entries) {
       if (en.date && en.prompt) rows.push({ key: keyOf({ kind: 'schedule', slug: schedule.slug, rowId: en.id })!,

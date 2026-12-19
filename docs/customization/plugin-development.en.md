@@ -417,7 +417,7 @@ Calendar, to-do and habit plugins need to read and edit the tables in your vault
 
 ### Calendar overlays and calendar settings
 
-A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill.
+A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`); add `preview: true` to open it in the link preview card first (the same card as clicking `[[note#heading]]` in a note, with Expand, New tab and Split in its header, the last two not on phones; when the person has link previews off, it opens as usual), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill. A plugin that declares `calendar` can also take over the calendar and to-do sources in Muse cards with `ctx.calendar.registerSourceOpener`: when you click such a source, the host hands the plugin whether it is an event or a to-do, the linked words, the date if there is one and where you clicked, and the plugin shows a small card for that item in place (⌘ / Ctrl-click, or an entry with no click position such as the home suggestion card, switches to the calendar on that day instead). If the plugin can't tell which item it is, it opens the calendar on that day itself; if it returns false, the host only switches to the calendar, as before.
 
 ### Spaces and the Ribbon shelf
 
@@ -426,6 +426,10 @@ Set `"autoDesktopShortcut": true` in a bundled Space’s `spaces/<slug>/space.js
 Launcher and home-style plugins can list your Spaces, open one with a click, show their icons and a status line (continue a chat, the latest note, the next event, unread count), and rearrange the order of Spaces and the shelf folders on the Ribbon from their own view. A plugin gets this only if it declares `spaces`; it changes the Ribbon's own order, so a drag in the plugin moves the Ribbon too, and the other way round. When a Space's icon changes (say its plugin updates), the icon drawn in the plugin changes with it. From 2026-11-09, right-clicking a Space in a plugin opens the same menu as on the Ribbon and Home (`ctx.spaces.contextMenu`, with room for a few items of the plugin's own at the end), a plugin can ask whether clicking a Space opens it in its own window (`opensElsewhere`), and the Store and Achievements tiles are followed by first-party Ribbon entries such as the activity center. The detail page gains "open Spaces and rearrange the order of Spaces and shelf folders on the Ribbon". API details are in the `ctx.spaces` section of the plugin development skill.
 
 Three smaller pieces: plugins can read the signed-in name (`ctx.app.watchAccountName`, the nickname if there is one; the name only, never a token), get Bing's daily wallpapers (`ctx.wallpaper.bing`, fetched by Forsion), and open a right-click menu styled like Forsion's own (`ctx.ui.contextMenu`). Long menus scroll when the window is short, and a checklist menu can stay open after a click so you can tick several items in one go. Plugins can also read the motion preference (`ctx.app.motion`, from 2026-11-09): when the system asks for reduced motion, or the user picked fade only in Settings, skip movement and scaling, the same rule Forsion's own interface follows.
+
+After a first-party bundled plugin uses a reset card, it can call `ctx.app.showResetCardCeremony?.({ before, after, remainingCards, cardType })` to show the same card animation as the account menu. Calls from other plugins do nothing. Pass `before` and `after` exactly as the quota fields from the server's `/token-quota/my`. `cardType` is optional (from 2026-12): pass the card type from the server's card-use receipt (`reset_card`, `reset_card_plus`, `reset_card_pro`, `reset_card_max`, `reset_card_ultra`) and the animation names the card that was used. If it is missing or unknown, the animation just says "reset card". Older hosts ignore the field.
+
+After a first-party bundled plugin uses a card or changes the quota on its own page, it can call `ctx.app.accountQuotaChanged?.()` (from 2026-12, no arguments) to tell the host the quota changed. The host reads `/token-quota/my` again, and the account menu and the quota notice in chat update. Plugins can't write the host's quota state directly; they can only trigger a re-read, and reads sent before it can't overwrite the new result. Calls from other plugins do nothing, and older hosts don't have this method.
 
 The core plugin that takes over Home gets a set of Home-only APIs (`ctx.home`: the host draws card contents into the plugin's slots, reads and writes the Home layout, and passes on the Edit Home command). Other plugins don't get it and can't ask for it.
 
@@ -624,6 +628,30 @@ Add `service: true` to `card` in `registerSelectionAction` (only for `output: 'p
 
 Write each vendor adapter from the vendor's official API docs, list the API hosts in the manifest's `network`, and call them with `ctx.net.request`.
 
+## Loading package files on demand: `ctx.assets` (2026-12-18+)
+
+`main.js` is read on every launch. Keep multi-MB code chunks, wasm and fonts out of it: ship them under `assets/` in your package and load them when needed. `main.js` is not a module and has no top-level `await`, so load inside an async function and handle failures:
+
+```js
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // older host, unsupported platform, unsigned package: degrade
+  try { return await import(url) } catch { return null } // a URL does not guarantee the load succeeds
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
+```
+
+- Pass `ctx.assets.url(relativePath)` the full path inside your package, `assets/` prefix included. It returns a URL from the host's last verified listing, or `null`, and never throws. You get `null` on older hosts (no `ctx.assets`), outside the local desktop app (mobile and the device page are not supported yet), for packages without an official signature, for files not listed in `SIGNATURE` or not under `assets/`, and once the plugin is disabled. Loading can still fail after you get a URL (the package changed on disk, an update just replaced it), so handle that.
+- For now only packages whose root `SIGNATURE` verifies against a key pinned in the app (official packages) get URLs. Only signed files under `assets/` are served, each checked against its sha256 on every request; `manifest.json`, `SIGNATURE` and your entry `main.js` are never served.
+- What is deferred is the signature digest check of files under `assets/`: for a package without a main-process half that loads assets through `ctx.assets`, handing out asset URLs checks only `manifest.json` and your entry (the same bytes given to the page), and a file under `assets/` is checked against its sha256 when its URL is fetched. Installing, copying and version snapshots may still read those bytes; packages with a main-process half still check every file when seeded, updated and loaded. Keep your entry out of `assets/`: a package whose entry sits under `assets/` gets no asset URLs.
+- For an official plugin to use this, its id and signing public key must be pinned in the app (`desktop/electron/pinnedPluginKeys.json`, or the signing key in the built-in bundle list). Pinning a key only decides whether asset URLs are handed out; it does not ship the plugin with the app or change which app opens a file type by default.
+- URLs carry the installed version. After an update old URLs stop resolving; call `url()` again.
+- Workers must be same-origin: `fetch` the script and start it from a `blob:` URL. Inside such a worker, relative `import` / `fetch` no longer resolve against your package; pass it absolute URLs from `ctx.assets.url()`.
+- Assets are not secret: other plugins in the same window can read them too. Never put credentials in your package.
+
 ## Internal APIs: `ctx.internals` (2026-11-16+)
 
 When the public APIs are missing something and you don't want to wait for a Forsion release, internal APIs let you read Forsion's own state or take its internal modules directly. **They are not stable**: everything in them follows Forsion's internals and can be renamed, reshaped or removed in any version, without notice and without counting as a breaking change. Desktop only: on web, mobile and older hosts `ctx.internals` is `undefined`, so always check before use.
@@ -680,7 +708,7 @@ In `setup(ctx)`, `ctx.host` refers to Forsion. An add-on’s `ctx.base` refers t
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`, `runCommand`, template and new note processors | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`, `onVaultEvent`, `subscribePage`, `subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets and account | `ctx.base.data.read()`, `ctx.base.storage` |
+| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets, package assets (`assets`) and account | `ctx.base.data.read()`, `ctx.base.storage` |
 | `ctx.host.ui` | `registerView`, `mountChatBox`, `widgets` | `ctx.base.view(id)`, `ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`, `spaceContextMenu`, `registerFileCreator` | `ctx.base.menu(match).add` |
 
@@ -1334,7 +1362,7 @@ A plugin can ship ready-made automation rules that users choose to turn on. Put 
 
 - **Format**: `name` needs both zh and en, one line of at most 60 characters; `description` is optional, at most 200 characters; `rule` holds the automation rule fields, without the description, the on/off switch or observe mode.
 - **Parameters**: at most 8. `type` is `db` (a `.db` table in the library), `file`, `folder`, `number`, `text` or `agent`, with an optional `default`. `{{param.<key>}}` is replaced only inside strings; a string that is exactly one number parameter becomes a number. Placeholders such as `{{row.X}}` are left for the engine. Using a parameter you did not declare makes the template invalid. The trigger type, the named agent and action types cannot use parameters. If a field gets too long after filling in the parameters, the template can't be turned on; nothing is cut short.
-- **Off by default**: installing the plugin adds no rules. A rule with the id `plugin:<plugin id>:<key>` is created only when the user turns the template on and fills in its parameters, and each template has at most one. The rule remembers the library it was created in and stays on it when the user switches libraries. The switch lives in the plugin settings; the desktop entry ships in a later version.
+- **Off by default**: installing the plugin adds no rules. A rule with the id `plugin:<plugin id>:<key>` is created only when the user turns the template on and fills in its parameters, and each template has at most one. The rule remembers the library it was created in and stays on it when the user switches libraries. The switches are in the "Automations" group of the plugin's settings page on desktop (only plugins with templates get the group, and a plugin with no other settings still shows up under Plugin settings because of it). Templates without parameters turn on with the switch; templates with parameters use "Set up…" to fill them in place and then "Turn on"; templates that need review (see below) open as a draft in the automation editor and count as on only after the user saves. Rules that are on get a "View in Automations" link; the automation detail shows the plugin name under "From", and offers "See changes / Use new version" when the user edited the rule and the plugin has a newer version.
 - **Action limits**: `tool_call` can only call tools of this plugin that declare `automationSafe`; if the tool found at run time does not belong to the plugin, it is not called and the rule is turned off. Templates with `agent_run`, `send_message` or a named agent only give the user a draft; once the user has looked it over, it is saved as an ordinary rule. The template it came from is only recorded and grants no extra permissions.
 - **User edits are kept**: when a plugin update changes a template, rules the user has not edited switch to the new version automatically. Rules the user edited are left alone and only show that an update is available; the user restores the template themselves. If the new version adds a parameter, changes a parameter's type, becomes invalid or is removed, rules already on are not deleted, changed or turned off; they only show that an update is available and why. Broken files are still listed with the reason and do not affect other templates.
 - **Rules created from templates belong to the user**: your code's `ctx.automation.ensure`, `save` and `remove` can't change or delete them. When the plugin is disabled these rules are turned off; when it is enabled again, only the ones the user did not turn off are turned back on.
@@ -1511,6 +1539,33 @@ A plugin with an engine half can give the tools it registers a result card: afte
 
 A card sits in the chat by default, with "Open in Desk" at its top right. A plugin can also declare that a card goes straight into the Agent Desk (for whiteboards and boards that need room); the chat then keeps a placeholder card that says "Showing in Desk", and "Back to chat" moves it back. The ⋯ menu at the top of the Desk has "Move back to chat" too. The plugin keeps state such as zoom and scroll position across moves. On phones, with the Agent Desk turned off, or when the window is too narrow for the Desk, cards always show in the chat. A card can quote part of its content above the chat input, the same as selecting text in a reply and quoting it, and you decide whether to send it; cards cannot write files or send messages for you. For the API, see the "Tool result cards" section of the plugin development skill.
 
+## Widgets you draw
+
+A result card lives in one reply. From 2026-12-19 a plugin can register a **widget** with `ctx.registerWidget?.(…)`: registered once, used in several places. When one of its tool calls succeeds, the widget shows at the end of that stretch of tool records (same place and frame as a result card, and it can also open in the Desk); under its header a second row reads "Widget · Add to cards / Save to dashboard / Put on Home / ⋯", which pins it there. A widget that declares `library` also shows in the dashboard and Home widget libraries.
+
+A registration gives the name (Chinese and English), the dashboard sizes it allows, how to draw it with `mount(el, { params, surface, size, call, state, markDeleted })`, and which tool calls map to it:
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['md', 'wide', 'lg', 'full'],
+  tools: [{ tool: 'local_feed', match: (call) => call.args?.action === 'post', params: (call) => ({ id: JSON.parse(call.result).id }) }],
+  mount(el, w) { /* read the post by w.params.id, then draw; call w.markDeleted() only when the read says it is gone */ },
+})
+```
+
+A few rules:
+
+- **A pin is a reference**: plugin id + widget id + params, not a snapshot of the card. Every place mounts the widget again and the plugin reads again, so changes to the object show up everywhere. Put ids in params (plain JSON, up to 1 KB), not content. The same params are the same widget: in one reply only the last call with those params gets a card and earlier ones fall back to a tool record; past 5 widgets in one reply, the rest fold into "N more".
+- **Ownership is the same as for result cards**: only tools your own engine half registered, and nothing while the tool list is unknown. Register either a widget or a result card for a tool, not both. `registerToolResultRenderer` still works and counts as a widget that only goes to chat and cannot be pinned.
+- **Deleted is not unreadable**: call `markDeleted()` only when your own read says the object is gone. The chat card is then marked "Deleted" and its pin buttons are turned off, and pinned copies show "The original was deleted" with "Remove from here". A failed read, an unfinished sync or being offline is not deletion.
+- **Plugin not running**: while the plugin is disabled, reloading or not installed, the chat shows a tool record; pinned copies keep their place and show "This widget's plugin isn't running", then come back when it runs again. Nothing is lost.
+- **Check params**: pinned params may come from a dashboard file synced from another device, so validate them in `mount` (id format and so on). Only chat and the Desk pass `call` (the tool call); pinned copies don't.
+- **Phone**: the phone has no card rail and no Home widgets, so the pin row is desktop only; in chat the widget draws where it can, otherwise the call stays a tool record.
+
+**Opening a Space at a target**: `ctx.app.openSpace?.(id, { target })` can carry a string of up to 512 characters to the window that ends up showing the Space, including a Space locked to a window of its own. Receive it in `ctx.app.onOpenTarget?.((e) => …)` (only your own targets, dropped after 15 seconds) and do the positioning there, not after `openSpace` resolves. Older versions have no `onOpenTarget`: open, then position yourself as before. For the API, see the "Widgets you draw" section of the plugin development skill.
+
 ## Process-row sentences
 
 Tangu folds a reply's tool calls into one process row; expanded, each call is one line. A plugin tool's line reads "plugin name · tool name" plus its first argument by default. A plugin with an engine half can call `ctx.registerToolLabel?.(…)` to describe its own tools in plain language instead, such as "Clicking “Send” in Chatter" or "Typed “See you tomorrow” in Chatter", optionally with the icon of the app being worked on. Claiming works like tool result cards: only tools the plugin's own engine half registered are handed to it.
@@ -1575,8 +1630,36 @@ ctx.widgets?.invalidate('today') // data changed: ask the host to fetch again
 
 - A row can have `title` (required), `time` (left column), `meta` (short note on the right), `tone` (`accent` / `warn` / `muted`), `done` (any value draws a checkbox; `true` strikes the row through), `now` (filled dot) and `group` (a small heading above the row when it changes). Up to 50 rows. Give the text in the language from `ctx.getLocale()`; the host fetches again when the language changes.
 - The host asks when the card mounts, when you call `invalidate`, and when the window comes back to the front (at least 30 seconds after the last time). Only one request per card runs at a time, and a newer one aborts the older `signal`. If you take longer than 10 seconds or throw, the card says it couldn't load. It is never treated as an empty list.
-- The host stops asking when the card is not on Home, so don't poll outside `provide`. For time-based text such as "In 1 h", call `invalidate` on a timer after you've been asked, and stop when you haven't been asked for a few minutes.
+- The host stops asking when the card is not on Home (or an open dashboard), so don't poll outside `provide`. For time-based text such as "In 1 h", call `invalidate` on a timer after you've been asked, and stop when you haven't been asked for a few minutes.
 - Older hosts ignore `widgets` and have no `ctx.widgets`, so always use `?.`. API details are in the plugin development skill, section "Home widgets"; the Today and To-dos cards of the core Calendar plugin are the reference.
+
+### Small, medium and large, and on dashboards (since 2026-12-19)
+
+Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. The classic Home has no sizes in this version: it asks for medium and draws the whole list.
+
+The first argument of the `provide` callback is `{ size, surface }`. `size` is `'s'`, `'m'` or `'l'`; `surface` is `'home'` or `'dashboard'`. When the same card is in two places or at two sizes, the host calls once for each and keeps each result separately. Older hosts pass `{}`: treat that as medium.
+
+```js
+ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
+  const events = await readToday(signal)
+  // The classic Home (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
+  if (surface !== 'dashboard') return { rows: events }
+  if (size === 's') return { rows: events.slice(0, 1), footer: `${Math.max(0, events.length - 1)} more` }
+  return { rows: events.slice(0, size === 'l' ? 12 : 4) }
+})
+```
+
+A card's `manifest.json` can have two more fields:
+
+```json
+{ "id": "today", "title": "今天", "titleEn": "Today", "layout": "list", "sizes": ["s", "m", "l"], "defaultSize": "m" }
+```
+
+- `sizes`: the sizes this card supports. All three by default. A card with one size offers only that size in the dashboard's card menu.
+- `defaultSize`: the size a newly placed card gets. If it's missing or not in `sizes`, the card gets `m`; if `m` isn't supported either, the first entry of `sizes`.
+- **With `sizes`**, you shape the rows for each `size` yourself and the host draws them as given (group headings included; extra rows scroll inside the card). **Without it**, the host trims for you: small draws the first row (enlarged) plus "N more", medium draws the first 4 rows without group headings, large draws up to 12 rows with groups and the footer. The first row of a small card is always drawn enlarged.
+- On dashboards the list card comes first: don't give a `ctx.registerWidget` widget the same id as a list card.
+- The host only asks while the card is on Home or on an open dashboard; the "don't poll outside `provide`" rule above still applies.
 
 ## Intelligent UI cards
 
@@ -1615,7 +1698,7 @@ registerSettingsView({ category: 'forsion', ... })
 
 Since 2026-10-17 the host offers a few more seams (added with the Guide Space in Forsion Extend):
 
-- `ctx.app.openSpace?(id)` switches to a Space and resolves once its layout is built; an unknown id returns `false`. From 2.13.8 it behaves like clicking the Space in the Ribbon: in a Space window locked to another Space, it opens that Space in its own window and leaves this window where it is. If the window is locked and can't open a new one, it returns `false`.
+- `ctx.app.openSpace?(id)` switches to a Space and resolves once its layout is built; an unknown id returns `false`. From 2.13.8 it behaves like clicking the Space in the Ribbon: in a Space window locked to another Space, it opens that Space in its own window and leaves this window where it is. If the window is locked and can't open a new one, it returns `false`. From 2026-12-19 it takes `{ target }`, delivered by `ctx.app.onOpenTarget?.(cb)` in the window that shows the Space; see the end of "Widgets you draw".
 - `ctx.app.openLink?(url)` opens a `forsion://` link inside the app. It only navigates, never runs anything. `forsion://` links in plugin pages, inbox letters and note text are already handled inside the app without going through the system.
 - `ctx.app.runCommand?(id)` runs an existing command-palette command. **First-party built-in bundles only**; for any other plugin it returns `false`.
 - `ctx.app.spotlight?` (since 2026-10-19, **first-party built-in bundles only**) rings one spot the host has marked in the real interface (anchors: `ribbon-spaces`, `chat-composer`, `note-new`, `note-body`, `note-canvas`, `agent-new`) and shows a small card beside it with the step and what to do. It doesn't dim the screen or block clicks, and only one spot shows at a time; if the target sits in a collapsed sidebar, the host opens that sidebar first. The returned promise gives the result: `ok` (Got it / Esc), `mute` (Don't show again; the plugin should remember it and not ring it again), `gone` (the target disappeared), `missing` (unknown anchor, still not on screen after 2 seconds, or not a first-party bundle) or `replaced` (a newer spotlight took over); pass `null` to close it, which gives `closed`. Older hosts don't have the method, so call it with `?.` and fall back to the old behaviour.
@@ -1769,6 +1852,27 @@ Set both `external: true` and `override: true` to handle external PDFs opened wi
 For an external PDF, `mount(el, file)` receives `file.io`: `readBytes(path)` reads this PDF or its adjacent `.<filename>.annot.json`; `writeBytes(path, bytes)` writes only that annotation sidecar or a `.broken-<timestamp>` recovery copy. The source PDF remains read-only. `saveCopy(name, bytes)` shows the native Save As dialog, returns the saved name or `null` on cancellation, and refuses to overwrite the source. The general `ctx.app` file APIs remain vault-scoped. Surface write failures when the source directory is read-only.
 
 A file-type cleanup may return `Promise<void>`. Closing a tab waits for its final save before revoking `file.io`; disabling the plugin still revokes immediately. When multiple tabs share a document, discard the handle belonging to a closed tab. External files are not imported into a vault or sent through note storage.
+
+### Word, Excel and PowerPoint files (2026-12-19+, desktop)
+
+`.docx`, `.xlsx` and `.pptx` are not built-in types. Claim them directly, without `override`:
+
+```js
+ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount })
+```
+
+Once claimed, these files in the vault open in your view. Without a claiming plugin they still open in the system app, and the file tree's context menu always keeps "Open with the system app". Settings → Plugins → Installed → "Default openers" lists the three suffixes (Automatic / No plugin / a specific plugin). With "No plugin", files in the vault open in the system app and files outside it open in the built-in preview. Names in the tree and on tabs keep the suffix (`Report.docx`) whether or not a plugin is enabled.
+
+Set `external: true` to also take these files from outside the vault (the operating system's Open With action, file references in chat, local files on the Agent desk). Outside the vault `file.io` is read-only: `readBytes(path)` reads only this file and rejects files over the host's size cap (128 MB); `writeBytes` always rejects and there is no `saveCopy`. The host never writes to the Office original or creates files next to it.
+
+When your view cannot show a file (damaged, macro-enabled, encrypted), offer an "Open with the system app" button that calls `file.openWithSystem?.()` from `mount(el, file)`. It opens only this file and takes no path. In and outside the vault only `.pdf` / `.docx` / `.xlsx` / `.pptx` are accepted (the host checks the real target, so claiming another suffix does not make it openable), and a vault file must still resolve inside the vault. It resolves `true` only when the system accepted the request, `false` when it could not or the view has closed. Only a desktop local vault offers it; web, mobile, a desktop online vault and older hosts don't have it, so hide the button there:
+
+```js
+if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })
+else button.hidden = true
+```
+
+The external gate applies to every suffix: outside the vault only `.pdf` and these three reach a plugin view. Any other suffix (including the macro formats `.docm` / `.xlsm` / `.pptm` and `.csv`) opens in the built-in preview even when the plugin declares `external`. Older hosts without this API always use the built-in preview for external Office files.
 
 ## Coordinated View layout
 

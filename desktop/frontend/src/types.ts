@@ -13,9 +13,9 @@ export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermi
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { UIStateSeen } from '../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
-export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalAddon, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, MuseTriggerOrigin, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalAddon, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
-import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, MuseTriggerOrigin, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
 /** 带时间戳的转写结果(仅在调用方显式要 timestamps 时返回;segments 缺席 = 上游给不了)。 */
 export interface AsrTimedResult { text: string; segments?: Array<{ start: number; end: number; text: string }> }
@@ -279,7 +279,63 @@ export interface MuseTriggerUpsert {
   agent_slug?: string
   enabled?: boolean
   actions?: AutomationActionSpec[] | null
+  /** 插件随包模板的出处:要过目的模板草稿存下时原样带回(引擎核模板在、版本对得上;只是记录,不放行任何动作)。 */
+  origin?: MuseTriggerOrigin
 }
+/** GET /agent/special/automation/plugin-templates 的一项(插件随包自动化模板;只认这台电脑的桌面引擎)。 */
+export interface PluginTemplateInfo {
+  key: string
+  name?: { zh: string; en: string }
+  description?: { zh: string; en: string }
+  params: Array<{ key: string; type: 'db' | 'file' | 'folder' | 'number' | 'text' | 'agent'; name: { zh: string; en: string }; default?: string | number }>
+  rev?: string
+  /** 有值 = 模板无效(原因,英文);name 等可能缺。 */
+  invalid?: string
+  /** 代入后含 agent_run / send_message:不给开关,只能开成草稿让人看过再存。 */
+  needsReview: boolean
+  instance?: {
+    id: string
+    enabled: boolean
+    edited: boolean
+    updateAvailable: boolean
+    /** 新版加了参数 / 换了参数类型:不自动跟,原因。 */
+    updateBlocked?: string
+    /** 被「插件停用」关掉的:插件启用后自动开回。老引擎没有。 */
+    pausedByPlugin?: boolean
+  }
+}
+/** 只读列表(`?sync=0`)的整份回包:模板项 + 规则条数与上限 + 插件此刻是否停用中。 */
+export interface PluginTemplateList {
+  templates: PluginTemplateInfo[]
+  ruleCount: number
+  maxRules: number
+  pluginPaused: boolean
+}
+/** 只读草稿(`/plugin-templates/draft`)的回包:什么都没建;draft 带解析出的库。 */
+export interface PluginTemplateDraftResult { ok: true; draft: PluginTemplateDraft; needsReview: boolean }
+/** 商店条目的只读草稿(`/automation/template-draft`):missing = 还没填的参数键(草稿里留着 {{param.x}},构建器挡保存)。 */
+export interface MarketAutomationDraftResult extends PluginTemplateDraftResult { missing?: string[] }
+/** 规则导出(`/automation/export`,只读):模板格式的 automation.json;replaced = 被换成参数位的本机值(只给作者看)。 */
+export interface AutomationExportResult {
+  ok: true
+  template: {
+    formatVersion: 1
+    name: { zh: string; en: string }
+    description?: { zh: string; en: string }
+    params?: Array<{ key: string; type: string; name: { zh: string; en: string }; default?: string | number }>
+    requiresPlugins?: Array<{ id: string; name: { zh: string; en: string } }>
+    rule: Record<string, unknown>
+  }
+  replaced: Array<{ path: string; key: string; value: string; type?: string }>
+  /** 参数位超过商店上限时带上:弹窗里把多出来的改回固定值才能保存 */
+  maxParams?: number
+}
+/** enable / reset 的回包:needs-review 也是 200(ok:false + draft,upsert 形状);别的失败走 HTTP 错误。 */
+export type PluginTemplateOpResult =
+  | { ok: true; trigger: MuseTriggerInfo }
+  | { ok: false; error: string; detail?: string; draft?: PluginTemplateDraft }
+/** 要过目的模板交回的草稿:upsert 入参形状 + origin;reset 交回的还带实例 id 与 expectedRev(提交走版本化更新)。 */
+export type PluginTemplateDraft = MuseTriggerUpsert & { origin: MuseTriggerOrigin }
 /** GET /agent/special/automation/sources 的一行:触发源注册表投影(类型菜单直接从这里出)。 */
 export interface TriggerSourceInfo {
   id: string
@@ -708,6 +764,13 @@ declare global {
       // ── 设备互联(Forsion Unit):名册 + 本机 host 状态(token 留主进程,渲染层只拿结果)──
       /** shared = 连同别人共享给当前账号的 Unit 一起要(旧版 Extend 忽略这个参数,回包里就没有 `shared`)。 */
       unitsList?(opts?: { shared?: boolean }): Promise<{ status: number; json: { units?: UnitInfo[]; shared?: unknown } | null }>
+      /** The account's unit directory (own devices, organization and public Units; GET /units/directory, v1).
+       *  Desktop: Extend channel units:directory (absent on an older Extend). Web: installed by the web shim.
+       *  Parsed by shared/unitDirectory.ts; never trusted as is. */
+      unitsDirectory?(): Promise<{ status: number; json: unknown }>
+      /** Web only (web shim): what the directory needs about this page — the base `workspace` paths resolve against
+       *  (null = not resolvable), the account the cache is kept for, and whether this is an organization member page. */
+      unitDirectoryInfo?(): { apiBase: string | null; accountId: string | null; member: boolean }
       /** 系统浏览器开中转引导页:main 代拼 `#token=` 登录态递交(forsion_token 不下发渲染层)。 */
       unitsOpenInBrowser?(unitId: string): Promise<void>
       unitsUpdate?(id: string, patch: { name?: string; icon?: string }): Promise<{ status: number; json: any }>
@@ -854,6 +917,8 @@ declare global {
       clearAppData?(opts: { desktop?: boolean; tangu?: boolean }): Promise<{ ok: boolean }>
       /** 走正常退出链后重新拉起(插件页「重启以生效」)。 */
       relaunchApp?(): Promise<void>
+      /** macOS 系统桌面小组件:写一份快照(几行文字)并刷新(electron/desktopWidget.ts)。 */
+      writeDesktopWidget?(snap: { widgetId?: string; title?: string; lines: string[]; updatedAt?: string }): Promise<{ ok: boolean; via?: string; reason?: string }>
       /** 带主进程半身的内置包(Forsion Extend)启停:只改下次开机装不装,回是否待重启。设备页没有这座桥。 */
       setBundleEnabled?(id: string, on: boolean): Promise<{ restartPending: boolean }>
       /** 主题请求窗口级材质;system-glass 在 macOS 映射为可取样窗口后方的高透原生 vibrancy。 */
@@ -896,6 +961,7 @@ declare global {
       pickNewFile?(name: string): Promise<string | null>
       /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
       saveTextFile?(defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }>
+      saveAutomationZip?(defaultName: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>
       /** 用户活动日志埋点(fire-and-forget;拼行/消毒在 main 侧 activityLog.ts)。 */
       act?(event: string, detail?: Record<string, unknown>): void
       /** 导出近 days 天活动日志拼接文本。 */
@@ -1177,6 +1243,8 @@ declare global {
       marketList?(type?: string): Promise<{ items: MarketCard[] }>
       marketRead?(id: string, resource: string, offset?: number): Promise<any>
       marketDetail?(id: string): Promise<MarketDetail>
+      /** 商店「自动化」条目:只让服务端记一次下载(不下包)。 */
+      marketCountAutomation?(id: string): Promise<{ ok: boolean; code?: string; network?: boolean }>
       marketUpdateStatus?(): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdate?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketCheckUpdates?(): Promise<void>
@@ -1662,7 +1730,7 @@ export interface MarketCard {
   maxAppVersion?: string | null
   platforms?: string[]
   id: string
-  type: 'skill' | 'agent' | 'plugin' | 'space' | 'theme' | 'amadeus-plugin'
+  type: 'skill' | 'agent' | 'plugin' | 'space' | 'theme' | 'amadeus-plugin' | 'automation'
   source: 'github' | 'zip' | 'npm'
   name: string
   summary: string
@@ -1697,6 +1765,12 @@ export interface MarketCard {
   capabilities?: string[] | null
   /** 过了第二级内部接口(internals-raw)审核的那一版;没过或没声明为 null。官方商店安装时客户端按它再核一次。 */
   rawApprovedVersion?: string | null
+  /** Whether the package now being served was reviewed by Forsion. Missing (older servers) = shown as reviewed. */
+  reviewed?: boolean
+  /** Whether the package being served has runnable code. Missing = decided by the item's type. */
+  hasCode?: boolean
+  /** 「自动化」条目要的插件(列表卡片就带,第 3 步):没装的在列表行上写「需要 某插件」。 */
+  requiresPlugins?: Array<{ id: string; name?: { zh?: string; en?: string } }>
 }
 
 /** market:installProgress:resolve=向服务端要下载地址;download=在试第 attempt/attempts 个地址、已收 received 字节
@@ -1718,4 +1792,31 @@ export interface MarketDetail extends MarketCard {
   adapt?: import('../../shared/storeSources').AdaptView | null
   githubRepoUrl?: string | null
   npmPackage?: string | null
+  /** 「自动化」条目的包内事实(服务端从 automation.json 读的,第 3 步);别的种类没有。 */
+  automation?: MarketAutomationFacts | null
+  /** 插件条目包里 automations/ 的模板摘要(没有就不给)。 */
+  includesAutomations?: MarketIncludedAutomation[]
+}
+
+/** 商店自动化条目的模板(automation.json 原样)和服务端算好的事实。template 交给本机引擎开草稿,界面只读这里的摘要。 */
+export interface MarketAutomationFacts {
+  template: Record<string, unknown>
+  rev: string
+  does: string[]
+  needsReview: boolean
+  params: Array<{ key: string; type?: string; name?: { zh?: string; en?: string }; default?: string | number }>
+  requiresPlugins: Array<{ id: string; name?: { zh?: string; en?: string } }>
+  /** 触发类型(cond_type,如 daily_at)。 */
+  trigger: string
+  /** 服务端用同一份校验结构生成的审核摘要(新服务端才有):什么时候跑、每一步(原样,参数位不代入)。有就以它为准画流程。 */
+  when?: { type: string; time?: string; timeZone?: string; interval?: string; path?: string; event?: string; columns?: string[]; match?: string; n?: number | string; params?: Record<string, string | number> }
+  steps?: Array<Record<string, unknown>>
+}
+export interface MarketIncludedAutomation {
+  key: string
+  name?: { zh?: string; en?: string }
+  description?: { zh?: string; en?: string }
+  needsReview?: boolean
+  valid?: boolean
+  reason?: string
 }

@@ -104,6 +104,9 @@ exports.sign = async function sign(opts) {
   }
   const workers = await Promise.allSettled(Array.from({length: 6}, worker))
   for (const result of workers) if (result.status === 'rejected') throw result.reason
+  // System desktop widget: the extension and its helper need their own entitlements (sandbox + App Group);
+  // the stock signer would apply entitlementsInherit to them. Sign them here and let the stock pass skip them.
+  await require('./widget-macos.cjs').signDeveloperId({app, identity: opts.identity, keychain: opts.keychain, signed, run})
   let sealed = 0
   const ignore = file => {
     if (opts.ignore?.(file)) return true

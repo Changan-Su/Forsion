@@ -8,9 +8,10 @@
    避免同向提亮后发灰。
    侧栏比主区还暗的暗色（经典 d3、墨色，2026-10-03 起）里纸面色只比侧栏亮一小档、读不出是一张卡，
    由 skins.css 在那两块声明 --sidebar-card-bg（= 卡片色）接管；新增「侧栏最深」的暗色时同样要声明，
-   check:chatside 31b 逐套背景色量这一档。 */
-.dv-groupview:has(.wb-tab--icon) .t2-chat-view,
-.dv-render-overlay:is([data-lcl-loc="left"], [data-lcl-loc="right"]) .t2-chat-view {
+   check:chatside 31b 逐套背景色量这一档。
+   12-19 方案 B 起右栏内容区就是主区那张纸(engine.css),右栏的 Chatbox 照主区取标准卡面,这条只剩左栏。 */
+.dv-groupview:has(.wb-tab--icon):not([data-lcl-loc="right"]) .t2-chat-view,
+.dv-render-overlay[data-lcl-loc="left"] .t2-chat-view {
   --t2c-card-surface: var(--sidebar-card-bg, var(--bg));
 }
 .t2c-inner { max-width: 880px; margin: 0 auto; width: 100%; box-sizing: border-box; padding: 8px 28px 16px; display: flex; flex-direction: column; gap: 8px; }
@@ -665,3 +666,21 @@
    [role='menu'] 抬到 (0,3,0),压过 base.css 的 .ctx-menu:has(.ctx-detail)(0,2,0),不靠加载先后。 */
 .ctx-menu.t2c-send-menu[role='menu'] { width: 280px; max-width: min(280px, calc(100vw - 16px)); }
 .t2c-send-menu .ctx-text > .ctx-detail { white-space: normal; }
+
+/* 私聊 · 手机(私聊聊天化方案 A,12-18):输入卡收成一行 —— ＋ / 打字 / 模型药丸 / 右端一颗(空着是话筒,打了字变发送)。
+   字段和工具行在这张卡上「拆开」(display: contents)排进同一条网格线;卡上别的东西(引用、附件、技能)照旧在上面整行。
+   上下文圈、单独的话筒在这一行里不出(话筒并进了右端那颗)。仪器:mobile `npm run stage:phone` 的 dm 场景。 */
+.t2c-card--phone[data-dm] { display: grid; grid-template-columns: auto minmax(96px, 1fr) auto minmax(0, auto) auto auto; /* 输入框至少留出「发消息给 …」那几个字,模型药丸让着它、超了截断 */ column-gap: 4px; align-items: center; }
+.t2c-card--phone[data-dm] > * { grid-column: 1 / -1; }
+.t2c-card--phone[data-dm] > :is(.t2c-field, .t2c-row) { display: contents; }
+.t2c-card--phone[data-dm] > .t2c-row > :not(.add-pill-wrap, .model-pill-wrap, .t2c-dm-shield, .t2c-voicebar, .t2c-upstatus) { display: none; }
+/* 附件在传 / 传失败的说明照样露着(发送键灰着时得知道为什么),单独一行在输入行上面 */
+.t2c-card--phone[data-dm] .t2c-upstatus { grid-column: 1 / -1; grid-row: 19; justify-self: end; }
+.t2c-card--phone[data-dm] .add-pill-wrap { grid-column: 1; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-input-wrap { grid-column: 2; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-dm-shield { grid-column: 3; grid-row: 20; }
+.t2c-card--phone[data-dm] .model-pill-wrap { grid-column: 4; grid-row: 20; min-width: 0; max-width: 46vw; overflow: hidden; }
+.t2c-card--phone[data-dm] > .t2c-field > .t2c-send { grid-column: 5; grid-row: 20; }
+.t2c-card--phone[data-dm] > .t2c-field > .t2c-stop { grid-column: 6; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-voicebar { grid-column: 2 / 5; grid-row: 20; }
+.t2c-card--phone[data-dm] .t2c-dm-mic { background: transparent; color: var(--text-muted); }

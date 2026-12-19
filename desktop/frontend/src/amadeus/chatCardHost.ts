@@ -4,7 +4,7 @@
  * 读失败 ≠ 空:没读到的行 / 还没加载完的库 / 认不出唯一一张表的 = 查不到(未知),卡只显示参数里有的内容,不据此判成「已删除」。
  * 订阅共享:所有日程卡共用一份按当前智库算的索引,最后一张卡卸载时停掉监听。
  */
-import { setActiveSpace, useSpaceStore } from '@lcl/engine'
+import { useSpaceStore } from '@lcl/engine'
 import { parseCalDate } from '@amadeus-shared/db/calDate'
 import { markedAmadeusRoots } from '../../../../tangu-agent/src/contracts/sessionDefaults'
 import { getAggDb, watchAllDatabases, firstDateCol, firstCheckboxCol, type AggDb } from './store/dbAggregateStore'
@@ -14,6 +14,8 @@ import { HUMAN_CAL } from './store/humanCalendarIo'
 import { useCalendarConfig, colorForDb } from './store/calendarConfigStore'
 import { usePageStore } from './store/pageStore'
 import { calendarAvailable } from '../builtins/calendar'
+import { openSpaceWithTarget } from './plugins/openTargets'
+import { calendarOpenTarget, CALENDAR_PLUGIN_ID } from './calendarOpenTarget'
 import { amadeusAvailable } from '../features/runtime'
 import { openNote } from '../amadeusNav'
 import { useApp } from '../stores/appStore'
@@ -34,6 +36,8 @@ export interface CalLookup {
   row(calendar: string | undefined, id: string): CalRowInfo | undefined
   /** Colour the calendar view gives that calendar (same resolution as `row`). */
   color(calendar: string | undefined): string | undefined
+  /** Database path of that calendar (same resolution as `row`); undefined = unknown. */
+  path(calendar: string | undefined): string | undefined
 }
 
 /** The calendar Space is installed and enabled on this host (plugin off / web / mobile without it → no open button). */
@@ -101,6 +105,7 @@ function buildLookup(all: AggDb[]): CalLookup {
       return { title: r.name, start: cal?.start, end: cal?.end, dateState, done: t.boxCol ? r.cells[t.boxCol] === true : undefined, calendar: t.db.name }
     },
     color: (calendar) => table(calendar)?.color,
+    path: (calendar) => table(calendar)?.db.path,
   }
 }
 
@@ -139,10 +144,12 @@ export function watchCalendars(cb: (l: CalLookup) => void): () => void {
   }
 }
 
-/** Open the calendar Space. The calendar view is the Forsion Calendar plugin's (its own nav store, no jump request from
- *  outside yet), so the host cannot move it to `day` / highlight `rowId`: they are kept for when the plugin takes a jump. */
-export function openCalendarAt(_day: string | null, _rowId?: string): void {
-  setActiveSpace('calendar')
+/** Open the calendar Space at `day` with row `rowId` of database `db` highlighted. The calendar view is the Forsion Calendar
+ *  plugin's, so the host hands it the place as an open target in the plugin's name (the same path as its own
+ *  `ctx.app.openSpace(id, { target })`, which also respects a Space locked to its own window). A calendar plugin that does
+ *  not take open targets yet just shows the Space, as before. */
+export function openCalendarAt(day: string | null, rowId?: string, db?: string): void {
+  void openSpaceWithTarget(CALENDAR_PLUGIN_ID, 'calendar', { value: calendarOpenTarget(day, db, rowId) }, { kind: 'chat-card' })
 }
 
 /** Open the note only if this session's vault is still the active one (checked again at click time). */

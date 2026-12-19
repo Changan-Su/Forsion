@@ -1,7 +1,16 @@
+import { createContext, useContext } from 'react'
+import type { MainAction } from '../../../shared/floatingPanel'
+import type { NormalAgentDef } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { mainOpensBeside, setActiveSpace, useWorkspace } from '@lcl/engine'
 import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import type { HumanJump } from '../services/humanCollaboration'
 import { openNewChatTab } from '../sessionNav'
+import { hostWorkspaceOpen } from '../workspaceOpenHost'
+
+/** 资料卡「资料」开的浮动面板视图(views/AgentProfileView.tsx 的 AgentPeekView)。 */
+export const AGENT_PEEK_VIEW = 'agent-peek'
+/** 只在浮动面板里开的视图:深链、Space 配方、「添加内容」都不收(视图自己被停靠时也会关掉)。 */
+export const FLOAT_ONLY_VIEWS: ReadonlySet<string> = new Set([AGENT_PEEK_VIEW])
 
 /** 单例默认就地导航,会顶掉前台的非固定标签(包括多开时的聊天)。只在第一次开时显式新建,
  *  之后复用 primary 并合并跳转参数。悬停预览 / 拖放另有「开在旁边」规则。 */
@@ -76,7 +85,120 @@ export function openAgentProfile(slug: string, section?: 'evolution' | 'memory' 
   openProfile({ agentSlug: slug, creating: false, me: false, ...(section ? { section, sectionAt: Date.now() } : {}) })
 }
 
+/** 资料卡「资料」:开一扇 Floating Panel 看这个 Agent 的完整资料(同 Agents 页主区),主窗的 Space 和当前标签不动(桌面 = 独立窗口,
+ *  网页 = 页内浮层)。按类型字符串开,不 import AgentProfileView(理由同上)。key 固定:点另一个 Agent 时同一扇面板换内容。
+ *  form 'main' 必须显式给:workspaceOpen 缺省是 mini。手机没有 Floating Panel、委托管理员只有独立的 Agents Space,照旧跳整页。 */
+export function peekAgentProfile(slug: string, name?: string): void {
+  if ((window.tangu as { mobile?: boolean } | undefined)?.mobile || isDelegatedAdmin()) { openAgentProfile(slug); return }
+  void hostWorkspaceOpen({ type: AGENT_PEEK_VIEW, params: { agentSlug: slug } }, {
+    layer: { float: 'desktop' }, form: 'main', key: 'current', title: name || slug,
+    size: { width: 860, height: 760, minWidth: 560, minHeight: 520 },
+  }).then((r) => { if (!r.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
+}
+
+// ── 头像以外的 Agent 名字入口:先就地弹资料卡(随用随走) ──
+/** 卡本体(views/chat2/ProfileCard.tsx)是 Tangu 的,宿主入口(主页的 Super 进度…)不能直引:宿主在这里递请求,
+ *  Tangu 的 AgentCardHost(经外壳的旁聊挂点一起挂)接。 */
+export interface AgentCardRequest { slug: string; anchor: HTMLElement }
+export interface AgentCardHost {
+  /** 接了(开卡,或再点同一个入口 = 收卡)返回 true;这张卡没有出口时先收掉手上的卡再返回 false,入口去整页。 */
+  open(r: AgentCardRequest): boolean
+  close(): void
+}
+// 同一渲染器里短暂挂两份时(重挂交接),谁先卸载都不把还活着的那份挤掉:按挂载顺序叠,用最后挂上的
+const agentCardHosts: AgentCardHost[] = []
+export function setAgentCardHost(host: AgentCardHost): () => void {
+  agentCardHosts.push(host)
+  return () => { const i = agentCardHosts.lastIndexOf(host); if (i >= 0) agentCardHosts.splice(i, 1) }
+}
+/** 点 Agent 名字:贴着它弹资料卡,卡上「资料」再开浮动面板。⌘ / Ctrl 点(先收掉开着的卡)、没人接(Tangu 没激活、台架页)、
+ *  接的一方说这张卡没有出口(名册里没有、焦点在别的 Unit)→ 照旧整页 openAgentProfile,不让入口变成死路。 */
+export function showAgentCard(slug: string, e: { currentTarget: EventTarget | null; metaKey?: boolean; ctrlKey?: boolean }): void {
+  const host = agentCardHosts[agentCardHosts.length - 1]
+  const anchor = e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+  if (e.metaKey || e.ctrlKey || !anchor) { host?.close(); openAgentProfile(slug); return }
+  if (!host?.open({ slug, anchor })) openAgentProfile(slug)
+}
+
 /** 「我」资料页(human/ 文件夹):和 Agent 详情同一个视图,参数 me 切过去。human = 一次性跳转令牌(对话里共识那份的更新卡点「查看 / 修改」)。 */
 export function openHumanProfile(human?: HumanJump): void {
   openProfile({ me: true, creating: false, ...(human ? { human } : {}) })
+}
+
+// ── 资料浮动面板里的出口(原 panelNav.ts) ──
+/** 资料浮动面板(agent-peek)里「跳去别处」的统一出口,做法同设置面板的 viaMain(SettingsModal):
+ *  - 桌面:面板是卫星窗,openAgentProfile / setActiveSpace 只会改它自己的 workspace(还会写共享的 active-space 键),
+ *    所以请主窗代办(requestMainAction 白名单里的动作);主窗没有对应动作的去处在面板里不出。
+ *  - 网页:面板是页内浮层,和工作台同一个 workspace,直接跳。
+ *  两种都在跳完后关面板。不在面板里(Agents 整页、右栏、设置)没有 Provider,照旧就地跳。 */
+export interface NavOut { action: MainAction; payload?: string }
+export interface PanelNav {
+  close(): void
+  /** 面板里改了名:面板换成新 slug,不去动主窗。 */
+  retarget(slug: string): void
+}
+
+const PanelNavContext = createContext<PanelNav | null>(null)
+export const PanelNavProvider = PanelNavContext.Provider
+
+const satelliteWindow = (): boolean => !!window.tangu?.requestMainAction
+
+export function useNavOut(): {
+  inPanel: boolean
+  /** 这个去处在当前位置到得了吗:卫星窗里只认主窗有对应动作的。 */
+  can: (main?: NavOut) => boolean
+  go: (here: () => void, main?: NavOut) => void
+  retarget?: (slug: string) => void
+} {
+  const panel = useContext(PanelNavContext)
+  if (!panel) return { inPanel: false, can: () => true, go: (here) => here() }
+  return {
+    inPanel: true,
+    can: (main) => !satelliteWindow() || !!main,
+    go: (here, main) => {
+      if (satelliteWindow()) {
+        if (!main) return
+        window.tangu!.requestMainAction!(main.action, main.payload)
+      } else here()
+      panel.close()
+    },
+    retarget: panel.retarget,
+  }
+}
+
+// ── 资料页未保存草稿(原 agentProfileDrafts.ts) ──
+/** Agent 资料页没保存的草稿,按「surface:slug」各存一份(只在本渲染进程内存里)。
+ *  Agents 页有未保存修改时在名册切到别的 Agent:不拦、不丢,草稿留在这里,切回来原样接着改(底栏照旧是「未保存」)。
+ *  资料浮动面板照同一规矩:面板里换人 = 草稿留在面板这份;「在 Agents 中打开」= 把这份交给主窗(下面的 handoff),
+ *  主窗那个 Agent 已有自己的草稿时不覆盖(两份都是用户写的,不替用户挑),面板这份随面板关掉。 */
+export type StoredProfileDraft = { draft: NormalAgentDef; base: NormalAgentDef; fields: Array<keyof NormalAgentDef> }
+export const profileDrafts = new Map<string, StoredProfileDraft>()
+
+const HANDOFF_KEY = 'forsion_agent_profile_draft_handoff'
+const HANDOFF_TTL_MS = 30_000
+export const DRAFT_HANDOFF_EVENT = 'forsion:agent-draft-handoff'
+
+/** 面板(卫星窗)里点「在 Agents 中打开」前调:同源的窗口共用 localStorage,主窗收到 open-agent 时取走。 */
+export function stashDraftHandoff(slug: string): void {
+  const entry = profileDrafts.get(`space:${slug}`)
+  try {
+    if (entry) localStorage.setItem(HANDOFF_KEY, JSON.stringify({ slug, at: Date.now(), entry }))
+    else localStorage.removeItem(HANDOFF_KEY)
+  } catch { /* 存不下就不带,面板关掉草稿随之没了,同关窗 */ }
+}
+
+/** 主窗收到 open-agent 时调:只认同一个 Agent、30 秒内的;主窗这个 Agent 已有草稿时不覆盖。取到了返回 true。 */
+export function adoptDraftHandoff(slug: string): boolean {
+  let raw: string | null = null
+  try { raw = localStorage.getItem(HANDOFF_KEY); if (raw) localStorage.removeItem(HANDOFF_KEY) } catch { return false }
+  if (!raw) return false
+  try {
+    const got = JSON.parse(raw) as { slug?: unknown; at?: unknown; entry?: StoredProfileDraft }
+    if (got.slug !== slug || typeof got.at !== 'number' || Date.now() - got.at > HANDOFF_TTL_MS || !got.entry?.draft || !got.entry.base || !Array.isArray(got.entry.fields)) return false
+    const key = `space:${slug}`
+    if (profileDrafts.has(key)) return false
+    profileDrafts.set(key, got.entry)
+    window.dispatchEvent(new Event(DRAFT_HANDOFF_EVENT))
+    return true
+  } catch { return false }
 }

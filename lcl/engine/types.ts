@@ -275,6 +275,9 @@ export interface SpaceDefinition {
   icon?: SpaceIcon
   /** 构建该 Space 的默认布局(开它的几个视图)。无已存命名布局时调用。 */
   build(): void
+  /** 已存布局还原成这个 Space 之后调(切进来 applyNamed 成功、冷启动 tryRestoreLayout 成功;独立视图窗不调)。
+   *  build() 那一路不调。给「升级后对已存布局补做一次」的事用,自己判只做一次;抛错不连累换布局。 */
+  restored?(): void
   /** 该 Space 的侧栏默认内容;每次切换都重设(applyNamed 不会跑 build)。
    *  `bottom` 可选:底部面板默认是**空停靠区**,只有明确要预置内容的 Space 才写(如 Tangu 预置终端)。
    *  写了也不等于展开 —— 展开与否由 build() 里的 initializeSidebar('bottom', …) 决定,缺省折叠。 */

@@ -17,7 +17,7 @@
 import { createContext } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const externalBridge = vi.hoisted(() => ({ readExternalPdf: vi.fn() }))
+const externalBridge = vi.hoisted(() => ({ readExternalPdf: vi.fn(), readExternalOffice: vi.fn() as unknown }))
 vi.mock('../api', () => ({ amadeus: externalBridge }))
 vi.mock('../components/BlockHost', () => ({ BlockHost: () => null, BlockSurfaceContext: createContext(null) }))
 vi.mock('../components/PageView', () => ({ PageView: () => null }))
@@ -26,10 +26,13 @@ vi.mock('../../amadeusViews', () => ({ Breadcrumb: () => null, NoteTitle: () => 
 vi.mock('../../amadeusProperties', () => ({ AmadeusPropertiesPanel: () => null }))
 const nav = vi.hoisted(() => ({ openNote: vi.fn(), openFile: vi.fn(), revealHeadingWhenReady: vi.fn() }))
 vi.mock('../../amadeusNav', () => nav)
+const link = vi.hoisted(() => ({ previewNote: vi.fn(async () => true) }))
+vi.mock('../../linkNavigation', () => link)
 
-const { usePluginStore, findFileType, matchFileType, fileTypeBaseName, setFileOpener, syncFileOpeners, fileOpenerChoice, FILE_OPENERS_KEY, BUILTIN_OPENER } = await import('./pluginStore')
+const { usePluginStore, findFileType, matchFileType, fileTypeBaseName, setFileOpener, syncFileOpeners, fileOpenerChoice, claimsFileType, FILE_OPENERS_KEY, BUILTIN_OPENER } = await import('./pluginStore')
 const { createPluginViewSurface } = await import('./viewSurface')
 const { pageStoreFor, usePageStore } = await import('../store/pageStore')
+await import('../../linkNavigation')
 await import('../../amadeusNav') // 先把桩模块求值一次:两次并发的首次动态 import 在 vitest 里拿到的不是同一份导出
 type Ctx = import('./types').PluginContext
 type FileType = import('./types').FileTypeContribution
@@ -113,6 +116,74 @@ describe('显示名:被覆盖的内置类型照旧带后缀', () => {
     expect(fileTypeBaseName('资料/书.pdf', ['.pdf'])).toBe('书.pdf')
     expect(fileTypeBaseName('资料/导图.mindmap.md', ['.mindmap.md'])).toBe('导图')
   })
+  it('Office 三种被插件认领也带着后缀(插件一停一启名字不来回变);别的非内置后缀照旧剥', () => {
+    expect(fileTypeBaseName('资料/报告.docx', ['.docx'])).toBe('报告.docx')
+    expect(fileTypeBaseName('表.XLSX', ['.xlsx'])).toBe('表.XLSX')
+    expect(fileTypeBaseName('幻灯片.pptx', ['.pptx'])).toBe('幻灯片.pptx')
+    expect(fileTypeBaseName('宏.docm', ['.docm'])).toBe('宏')
+  })
+})
+
+describe('⑥ 库外闸门对所有类型生效;Office 三种听默认打开方式', () => {
+  const office = { pluginId: 'docx', item: { ...ft(['.docx']), id: 'docx' } }
+  const officeExt = { pluginId: 'docx-ext', item: { ...ft(['.docx']), id: 'docx-ext', external: true } }
+  const xlsx = { pluginId: 'xlsx', item: { ...ft(['.xlsx', '.xlsm', '.csv']), id: 'xlsx', external: true } }
+  const other = { pluginId: 'foo', item: { ...ft(['.foo', '.x.md']), external: true } }
+  afterEach(() => { setFileOpener('.docx', ''); setFileOpener('.pdf', '') })
+
+  it('库内:认领了就归它,不要求 override 也不要求 external', () => {
+    expect(findFileType([office], '资料/报告.DOCX')).toBe(office.item)
+    expect(findFileType([office], '资料/报告.docm')).toBeUndefined()
+  })
+
+  it('库外:没声明 external 的贡献不被选中;声明了的被选中', () => {
+    expect(findFileType([office], '/tmp/报告.docx')).toBeUndefined()
+    expect(findFileType([office, officeExt], '/tmp/报告.docx')).toBe(officeExt.item)
+    expect(findFileType([officeExt], 'C:\\docs\\报告.docx')).toBe(officeExt.item)
+  })
+
+  it('库外:桥服务不了的后缀一律不给,哪怕声明了 external(宏格式、csv、插件自己的后缀)', () => {
+    expect(findFileType([xlsx], '/tmp/表.xlsx')).toBe(xlsx.item)
+    expect(findFileType([xlsx], '/tmp/表.xlsm')).toBeUndefined()
+    expect(findFileType([xlsx], '/tmp/表.csv')).toBeUndefined()
+    expect(findFileType([other], '/tmp/a.foo')).toBeUndefined()
+    expect(findFileType([other], '/tmp/a.x.md')).toBeUndefined()
+    expect(findFileType([other], 'a.foo')).toBe(other.item) // 库内照旧
+    // 「是不是插件的数据格式」不看库外闸门(WsFileView 据此不给库外 .x.md 开 Markdown 编辑器)
+    expect(claimsFileType([other], '/tmp/a.x.md')).toBe(true)
+    expect(claimsFileType([other], '/tmp/a.md')).toBe(false)
+  })
+
+  it('库外 Office 的桥不在(web / 移动端)→ 不给', () => {
+    const saved = externalBridge.readExternalOffice
+    externalBridge.readExternalOffice = undefined
+    try { expect(findFileType([officeExt], '/tmp/报告.docx')).toBeUndefined() }
+    finally { externalBridge.readExternalOffice = saved }
+    expect(findFileType([officeExt], '资料/报告.docx')).toBe(officeExt.item) // 库内不需要桥
+  })
+
+  it('选了「不用插件」:库里 / 库外都查不到(库里落到系统程序,库外落到内置预览);别的后缀不受影响', () => {
+    setFileOpener('.docx', BUILTIN_OPENER)
+    expect(findFileType([office, officeExt], '资料/报告.docx')).toBeUndefined()
+    expect(findFileType([officeExt], '/tmp/报告.docx')).toBeUndefined()
+    expect(findFileType([xlsx], '资料/表.xlsx')).toBe(xlsx.item)
+    expect(fileOpenerChoice([office, officeExt], '.docx')).toEqual({ pick: BUILTIN_OPENER, pluginIds: ['docx', 'docx-ext'] })
+  })
+
+  it('Office 候选不要求 override;指定第二个插件赢过先注册的', () => {
+    expect(fileOpenerChoice([office, officeExt], '.docx')).toEqual({ pick: '', pluginIds: ['docx', 'docx-ext'] })
+    setFileOpener('.docx', 'docx-ext')
+    expect(findFileType([office, officeExt], '资料/报告.docx')).toBe(officeExt.item)
+  })
+
+  it('已存的 PDF 偏好读回来不变;PDF 候选仍只认 override', () => {
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': BUILTIN_OPENER }))
+    syncFileOpeners()
+    expect(fileOpenerChoice([{ pluginId: 'p', item: ft(['.pdf'], true) }], '.pdf')).toEqual({ pick: BUILTIN_OPENER, pluginIds: ['p'] })
+    expect(fileOpenerChoice([{ pluginId: 'q', item: ft(['.pdf']) }], '.pdf').pluginIds).toEqual([])
+    expect(findFileType([{ pluginId: 'p', item: ft(['.pdf'], true) }], 'a.pdf')).toBeUndefined()
+    expect(fileOpenerChoice([office], '.docx').pick).toBe('')
+  })
 })
 
 describe('③ 毁档防线:页表面只放行 .md 类后缀', () => {
@@ -189,6 +260,44 @@ describe('③b 毁档防线:插件够得着的另外两个页加载入口', () =
     await new Promise((r) => setTimeout(r, 0))
     expect(nav.revealHeadingWhenReady).toHaveBeenCalledTimes(1)
   })
+  // 12-19:Calendar 待办的来源笔记先进链接预览栈。负对照(实跑):去掉 preview 分支 → 前两条红;不判 newTab / reuseKey /
+  // activate:false → 「整页落点不进预览」红;previewNote 返回 false 后不回落 → 「开不了照旧整页」红。
+  it('ctx.app.openNote 带 preview:先进预览栈并带上标题,进了就不再整页开', async () => {
+    nav.openNote.mockClear(); nav.revealHeadingWhenReady.mockClear(); link.previewNote.mockClear(); link.previewNote.mockResolvedValue(true)
+    const ctx = ctxOf('preview-open')
+    ctx.app.openNote?.('日记.md', { preview: true, heading: ' 周计划 ' })
+    await vi.waitFor(() => expect(link.previewNote).toHaveBeenCalledWith('日记.md', '周计划'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(nav.openNote).not.toHaveBeenCalled()
+    expect(nav.revealHeadingWhenReady).not.toHaveBeenCalled()
+    ctx.app.openNote?.('日记.md', { preview: true })
+    await vi.waitFor(() => expect(link.previewNote).toHaveBeenLastCalledWith('日记.md', undefined))
+  })
+
+  it('ctx.app.openNote 带 preview:预览开不了 → 照旧整页开并跳标题', async () => {
+    nav.openNote.mockClear(); nav.revealHeadingWhenReady.mockClear(); link.previewNote.mockClear(); link.previewNote.mockResolvedValue(false)
+    const ctx = ctxOf('preview-fallback')
+    ctx.app.openNote?.('日记.md', { preview: true, heading: '周计划' })
+    await vi.waitFor(() => expect(nav.revealHeadingWhenReady).toHaveBeenCalledWith('日记.md', '周计划'))
+    expect(link.previewNote).toHaveBeenCalledTimes(1)
+    expect(nav.openNote).toHaveBeenCalledTimes(1)
+    link.previewNote.mockResolvedValue(true)
+  })
+
+  it('ctx.app.openNote 带 preview 又要 newTab / reuseKey / activate:false / 非笔记路径:整页落点不进预览', async () => {
+    nav.openNote.mockClear(); nav.openFile.mockClear(); link.previewNote.mockClear(); link.previewNote.mockResolvedValue(true)
+    const ctx = ctxOf('preview-skip')
+    ctx.app.openNote?.('日记.md', { preview: true, newTab: true })
+    await vi.waitFor(() => expect(nav.openNote).toHaveBeenLastCalledWith('日记.md', expect.objectContaining({ newTab: true })))
+    ctx.app.openNote?.('日记.md', { preview: true, reuseKey: 'doc' })
+    await vi.waitFor(() => expect(nav.openNote).toHaveBeenLastCalledWith('日记.md', expect.objectContaining({ reuseKey: 'doc' })))
+    ctx.app.openNote?.('日记.md', { preview: true, activate: false })
+    await vi.waitFor(() => expect(nav.openNote).toHaveBeenLastCalledWith('日记.md', expect.objectContaining({ activate: false })))
+    expect(nav.openNote).toHaveBeenCalledTimes(3)
+    ctx.app.openNote?.('资料/书.pdf', { preview: true })
+    await vi.waitFor(() => expect(nav.openFile).toHaveBeenCalledWith('资料/书.pdf'))
+    expect(link.previewNote).not.toHaveBeenCalled()
+  })
 })
 
 describe('⑤ 默认打开方式:谁来开可覆盖的内置类型由用户定', () => {
@@ -232,9 +341,44 @@ describe('⑤ 默认打开方式:谁来开可覆盖的内置类型由用户定',
     localStorage.setItem(FILE_OPENERS_KEY, '{}') // 另一个窗口改回了自动
     syncFileOpeners()
     expect(matchFileType('a.pdf')).toBeDefined()
-    localStorage.setItem(FILE_OPENERS_KEY, 'not json') // 存坏了按没设算
+    localStorage.setItem(FILE_OPENERS_KEY, 'not json') // 存坏了:保留上一份有效值(这里是自动)
     syncFileOpeners()
     expect(matchFileType('a.pdf')).toBeDefined()
+  })
+
+  it('读失败 ≠ 空:存储读坏后改一条 Office 选项,PDF 偏好不被抹掉(缓存与落盘都留着)', () => {
+    setFileOpener('.pdf', 'b')
+    localStorage.setItem(FILE_OPENERS_KEY, '{"\.pdf": tru') // 截断 / 写坏
+    syncFileOpeners() // 别的窗口的 storage 事件读到坏内容:不清空缓存
+    expect(findFileType([a, b], '书.pdf')).toBe(b.item)
+    setFileOpener('.docx', BUILTIN_OPENER)
+    expect(JSON.parse(localStorage.getItem(FILE_OPENERS_KEY)!)).toEqual({ '.pdf': 'b', '.docx': BUILTIN_OPENER })
+    expect(localStorage.getItem(`${FILE_OPENERS_KEY}.unreadable`)).toBe('{"\.pdf": tru') // 坏内容另存一份再覆盖
+    expect(findFileType([a, b], '书.pdf')).toBe(b.item)
+    setFileOpener('.docx', '')
+    localStorage.removeItem(`${FILE_OPENERS_KEY}.unreadable`)
+  })
+
+  it('存储根本读不了(getItem 抛错):改选项只在本次运行生效,不拿缓存覆盖读不到的内容', () => {
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': 'b', '.pptx': 'x' }))
+    syncFileOpeners()
+    const set = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('denied') }, setItem: set, removeItem: vi.fn() })
+    try {
+      setFileOpener('.docx', BUILTIN_OPENER)
+      expect(set).not.toHaveBeenCalled()
+      expect(findFileType([a, b], '书.pdf')).toBe(b.item) // 缓存保留
+    } finally { vi.unstubAllGlobals() }
+    expect(JSON.parse(localStorage.getItem(FILE_OPENERS_KEY)!)).toEqual({ '.pdf': 'b', '.pptx': 'x' })
+    setFileOpener('.docx', ''); setFileOpener('.pptx', '')
+  })
+
+  it('写之前重读并合并:别的窗口刚改的项不被本窗旧缓存覆盖', () => {
+    setFileOpener('.pdf', 'b')
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': BUILTIN_OPENER })) // 另一个窗口改了,本窗还没收到事件
+    setFileOpener('.xlsx', BUILTIN_OPENER)
+    expect(JSON.parse(localStorage.getItem(FILE_OPENERS_KEY)!)).toEqual({ '.pdf': BUILTIN_OPENER, '.xlsx': BUILTIN_OPENER })
+    setFileOpener('.xlsx', '')
   })
 })
 

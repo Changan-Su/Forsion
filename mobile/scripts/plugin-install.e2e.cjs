@@ -444,12 +444,19 @@ async function main() {
 
     // 2. 安装 → 不刷新即启用 → 命令 / 视图 / saveData
     await tap(page.locator(`[data-market-install="${PLUGIN_ID}"]`), '安装 E2E Hello')
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = page.locator(`[data-market-code-confirm="${PLUGIN_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+    await codeConfirm.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+    await tap(codeConfirm, '确认安装 E2E Hello')
     await page.locator(`[data-market-notice]`).waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
     const notice1 = await page.locator('[data-market-notice]').getAttribute('data-market-notice').catch(() => null)
     check(notice1 === 'ok', '安装成功提示', `${notice1}: ${(await page.locator('[data-market-notice]').innerText().catch(() => '')).trim()}`)
     await shot('market-installed')
     const s1 = await hostState()
     check(s1.listed === 1 && s1.installed.includes(PLUGIN_ID), '插件已落盘并被宿主列出', JSON.stringify(s1))
+    // the confirmation left the detail open: back to the list before closing the market
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })))
+    await page.waitForTimeout(300)
     await tap(page.locator('[data-mobile-market] .settings-back').first(), '关闭市场')
     await page.waitForTimeout(600)
     const ran1 = await runCommand()
@@ -523,12 +530,19 @@ async function main() {
     await openMore('rb-market')
     await page.locator(`[data-market-install="${DESK_ID}"]`).first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
     await tap(page.locator(`[data-market-install="${DESK_ID}"]`), '安装 E2E Desk')
+    // 同第 2 步:带代码的商店插件,列表卡上的安装先开详情里的安装确认,确认后才去装(装到一半才知道仅桌面)
+    const deskConfirm = page.locator(`[data-market-code-confirm="${DESK_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+    await deskConfirm.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+    await tap(deskConfirm, '确认安装 E2E Desk')
     await page.locator('[data-market-notice="error"]').waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
     const deskText = (await page.locator('[data-market-notice="error"]').innerText().catch(() => '')).trim()
     check(deskText.includes(DESK_REASON_ZH), '仅桌面插件被拒,提示本地化原因', deskText.replace(/\s+/g, ' '))
     const deskState = await page.evaluate(async (id) => (await window.tangu.marketInstalled())['amadeus-plugin'].map((x) => x.slug).includes(id), DESK_ID)
     check(!deskState, '仅桌面插件没有落盘')
     await shot('market-desktop-only')
+    // 确认把详情留开了:回到列表再看 4b 的卡片
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })))
+    await page.waitForTimeout(300)
     // 4b. 商店自己就标了「仅桌面」的:卡片带标记,安装键置灰并写明原因,点了也不去要下载地址
     const flagged = page.locator(`[data-market-install="${FLAGGED_ID}"]`).first()
     await flagged.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})

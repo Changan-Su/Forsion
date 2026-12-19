@@ -41,6 +41,7 @@ button.mk-addon-name:hover { color: var(--accent-ink); }
 .mk-addon-confirm .un-list > .un-row { flex-shrink: 0; }
 .mk-addon-confirm .un-pill svg { vertical-align: -2px; }
 .mk-addon-confirm-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-sec); font-size: var(--ui-font-meta); line-height: 1.5; }
+.mk-addon-confirm .mk-permission-note { margin-top: 10px; }
 .mk-addon-confirm-note.is-block { color: var(--text); }
 .mk-addon-confirm-note .btn { margin-left: auto; }
 .mk-addon-confirm .dialog-btn svg { margin-right: 4px; vertical-align: -2px; }

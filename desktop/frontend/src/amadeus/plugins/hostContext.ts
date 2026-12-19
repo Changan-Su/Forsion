@@ -6,12 +6,12 @@ export const hostMembers = {
   commands: ['registerCommand', 'registerTranslationEngine', 'registerTemplateProcessor', 'registerNoteBirth'],
   signals: ['getLocale', 'subscribeLocale', 'achievements', 'activity', 'automation'],
   data: [
-    'registerAgentSettings', 'account', 'net', 'secrets', 'translation', 'app', 'loadData', 'saveData', 'storage',
+    'registerAgentSettings', 'account', 'net', 'secrets', 'assets', 'translation', 'app', 'loadData', 'saveData', 'storage',
     'tangu', 'agent', 'system', 'calendar', 'databases', 'noteTasks', 'wallpaper', 'inbox',
   ],
   ui: [
     'registerNoteRenderer', 'registerTheme', 'registerAppearance', 'registerFont', 'registerPanel', 'registerStatusItem',
-    'registerView', 'registerFileType', 'registerEmbedRenderer', 'registerToolResultRenderer', 'registerToolLabel',
+    'registerView', 'registerFileType', 'registerEmbedRenderer', 'registerToolResultRenderer', 'registerWidget', 'registerToolLabel',
     'openView', 'viewLocations', 'closeView', 'replaceView', 'openFloatingPanel', 'openMiniPanel', 'workspace',
     'registerListSource', 'registerDatabaseSource', 'listCapabilities', 'notify', 'i18n', 'addStyle', 'registerSetting', 'registerSettingsView',
     'registerSettingsPage', 'registerStoreView', 'registerReadiness', 'registerEngineHarness', 'registerEditorExtension',

@@ -46,6 +46,8 @@ import { Signature, WelcomeWash } from './onboarding/Signature'
 import { Upgrade } from './onboarding/Upgrade'
 import { initialGoals } from './onboarding/recommendations'
 import type { Selection } from './onboarding/PluginScreen'
+import { PluginPermissionNote } from './MarketLabels'
+import { pluginRunsCode } from '../services/marketCollected'
 import { hasAppearanceMarker, recordAppearance } from './onboarding/appearanceUpgrade'
 import { useTheme } from '../stores/themeStore'
 import '../views/homepage.css'
@@ -385,6 +387,8 @@ function WizardFlow({ themeLang, themeSkin, themeMode, themeModePref, themeSeed,
       </ErrorBoundary>
     </StepPane>
     <footer className="ob3-foot">
+      {/* the permission line sits right above Install, not below the scrolling catalog */}
+      {step === 'plugins' && selection.picked.some((p) => pluginRunsCode(p)) && <div className={`ob3-foot-in ob3-foot-note ${(phoneRun ? undefined : FOOT_WIDTH[step]) || 'narrow'}`}><PluginPermissionNote id="guide-picked" /></div>}
       <div className={`ob3-foot-in ${(phoneRun ? undefined : FOOT_WIDTH[step]) || 'narrow'}`}>
         <button type="button" className="ob3-back" disabled={idx === 0 || locked} onClick={() => go(idx - 1)}><ArrowLeft size={14} aria-hidden="true" />{t('onboarding.nav.prev')}</button>
         <span className="ob3-foot-hint">{saveError ? <span className="ob3-error" role="alert">{saveError}</span> : hint}</span>

@@ -173,12 +173,16 @@ internal fun NativeChromeBar(state: ChromeState, insets: Insets, onPlate: PlateS
                     val capMax = if (state.capLeftMax > 0) Modifier.widthIn(max = state.capLeftMax.dp) else Modifier
                     if (state.left || state.title.isNotBlank()) Capsule("capLeft", look, onPlate, Modifier.weight(1f, fill = false).then(capMax)) {
                         if (state.left) CapsuleIconButton("left", state.labels.getValue("left"), state.icons.left, fg) { onAction("left") }
+                        // a direct chat: the contact's avatar and name, its status under the name; a tap opens its profile (`title`)
+                        state.titleAvatar?.let { TitleAvatar(it, Color(theme.muted), lead = !state.left, onClick = if (state.titleTap) ({ onAction("title") }) else null) }
                         CapsuleTitle(
-                            state.title, fg, lead = !state.left, sub = state.titleSub, subColor = Color(theme.muted),
-                            more = state.icons.titleMore.takeIf { state.titleTap }, onTap = if (state.titleTap) ({ onAction("title") }) else null,
+                            state.title, fg, lead = !state.left && state.titleAvatar == null, sub = state.titleSub, subColor = Color(theme.muted),
+                            more = state.icons.titleMore.takeIf { state.titleTap && !state.titleStack }, onTap = if (state.titleTap) ({ onAction("title") }) else null,
+                            stack = state.titleStack,
                         )
                     } else Spacer(Modifier.width(0.dp)) // keeps the other capsule at the trailing edge
                     if (state.rightCapsule(rail)) Capsule("capRight", look, onPlate, Modifier.padding(start = CAPSULE_BETWEEN)) {
+                        if (state.chip.isNotBlank()) ChipButton(state.chip, fg, if (state.chipDot) Color(theme.warning) else null) { onAction("chip") }
                         if (state.search.isNotBlank()) CapsuleIconButton("search", state.search, state.icons.search, fg) { onAction("search") }
                         if (state.right) CapsuleIconButton("right", state.labels.getValue("right"), state.icons.right, fg) { onAction("right") }
                         // One tab = nothing to switch between: the count would only take a slot.
@@ -228,8 +232,22 @@ private fun Capsule(id: String, look: CapsuleLook, onPlate: PlateSink, modifier:
 @Composable
 private fun RowScope.CapsuleTitle(
     title: String, color: Color, lead: Boolean, sub: String = "", subColor: Color = color, more: NativeIconSpec? = null, onTap: (() -> Unit)? = null,
+    stack: Boolean = false,
 ) {
     if (title.isBlank()) return
+    // a direct chat (mock-up A): name on top, its status under it in a quieter, smaller line
+    if (stack) {
+        Column(
+            Modifier.weight(1f, fill = false).height(40.dp)
+                .then(if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap).testTag("nativeChrome.titleButton") else Modifier)
+                .padding(start = if (lead) 14.dp else 2.dp, end = 14.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(title, Modifier.testTag("nativeChrome.title"), color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp)
+            if (sub.isNotBlank()) Text(sub, Modifier.testTag("nativeChrome.titleSub"), color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+        }
+        return
+    }
     Row(
         Modifier.weight(1f, fill = false).height(40.dp).clip(CircleShape)
             .then(if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap).testTag("nativeChrome.titleButton") else Modifier)
@@ -302,6 +320,44 @@ private fun AvatarButton(account: ChromeAccount, accent: Color, onClick: () -> U
                 icon != null -> NativeIconView(icon, accent, 18.dp)
             }
         }
+    }
+}
+
+/** A direct chat's contact avatar at the head of the left capsule: picture, else the initial on a neutral disc. */
+@Composable
+private fun TitleAvatar(contact: ChromeAccount, muted: Color, lead: Boolean, onClick: (() -> Unit)?) {
+    val picture = rememberPng(contact.png)
+    Box(
+        Modifier.padding(start = if (lead) 4.dp else 0.dp).size(36.dp).clip(CircleShape)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .semantics { contentDescription = contact.label }
+            .testTag("nativeChrome.titleAvatar"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(30.dp).clip(CircleShape).background(muted.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+            val icon = contact.icon
+            when {
+                picture != null -> Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                icon is NativeIconSpec.Text -> Text(icon.text, color = muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                icon != null -> NativeIconView(icon, muted, 18.dp)
+            }
+        }
+    }
+}
+
+/** A short text button at the head of the right capsule (a direct chat's "Topics 3"); [dot] = something behind it waits. */
+@Composable
+private fun ChipButton(label: String, tint: Color, dot: Color?, onClick: () -> Unit) {
+    Row(
+        Modifier.height(40.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 12.dp)
+            .testTag("nativeChrome.chip"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = tint, fontSize = 14.sp, maxLines = 1)
+        if (dot != null) Box(Modifier.padding(start = 6.dp).size(6.dp).clip(CircleShape).background(dot).testTag("nativeChrome.chipDot"))
     }
 }
 

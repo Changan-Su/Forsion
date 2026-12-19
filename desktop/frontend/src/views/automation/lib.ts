@@ -206,6 +206,35 @@ export function triggerToUpsert(t: MuseTriggerInfo): MuseTriggerUpsert {
   }
 }
 
+/** upsert 入参 → 画布草稿(triggerToUpsert 的逆):插件模板交回的「要过目」草稿是 upsert 形状,构建器吃的是规则形状。
+ *  草稿没有 lastFiredAt / createdAt;模板没写冷却就留空(构建器 initialCooldown 照常取缺省)。 */
+export function upsertToDraft(u: MuseTriggerUpsert): MuseTriggerInfo {
+  const type = String(u.cond_type ?? '') as MuseTriggerInfo['cond']['type']
+  const tz = u.time_zone ? { timeZone: u.time_zone } : {}
+  const cond = (type === 'file_chars_gte' ? { type, path: u.path ?? '', n: Number(u.n ?? 0) }
+    : type === 'event_seen' ? { type, match: u.match ?? '' }
+    : type === 'daily_at' ? { type, time: u.time ?? '', ...tz }
+    : type === 'at' ? { type, datetime: u.datetime ?? '', ...tz }
+    : type === 'every' ? { type, interval: u.interval ?? '' }
+    : type === 'manual' ? { type }
+    : type === 'db_changed' ? {
+      type, path: u.path ?? '', vault: u.vault ?? '', event: u.event ?? 'row_added',
+      ...(u.column_id ? { columnId: u.column_id } : {}), ...(u.column_ids?.length ? { columnIds: u.column_ids } : {}),
+      ...(u.equals !== undefined ? { equals: u.equals } : {}), ...(u.where?.length ? { where: u.where } : {}),
+    }
+    : { type, params: u.params ?? {} }) as MuseTriggerInfo['cond']
+  return {
+    id: u.id ?? '', desc: u.desc ?? '', cond,
+    ...(u.prompt !== undefined ? { prompt: u.prompt } : {}),
+    cooldownHours: u.cooldown_hours ?? (undefined as unknown as number),
+    lastFiredAt: null, enabled: u.enabled ?? false, createdAt: '',
+    ...(u.agent_slug ? { agentSlug: u.agent_slug } : {}),
+    ...(u.actions?.length ? { actions: u.actions } : {}),
+    ...(u.only ? { only: u.only } : {}),
+    ...(u.max_per_day ? { maxPerDay: u.max_per_day } : {}),
+  }
+}
+
 // ── 构建器 draft ↔ spec ───────────────────────────────────────────────────────────────────
 
 export interface StepDraft {

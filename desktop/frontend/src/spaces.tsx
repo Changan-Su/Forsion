@@ -9,7 +9,7 @@ import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
 import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, getView, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
-import { SUMMARY_VIEW, summaryAvailable, summaryFreshInstall, consumeSummaryFresh } from './stores/summaryHost'
+import { SUMMARY_VIEW, summaryAvailable, consumeSummaryFresh, backfillSummaryOpen } from './stores/summaryHost'
 import { useApp } from './stores/appStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
 import { PRODUCT } from './product'
@@ -149,15 +149,17 @@ const tanguSpace: SpaceDefinition = {
   // 固定:主区聊天、左栏会话。右栏不固定(2026-10-20 用户定):右栏跟主区前台视图走(lcl rightRules.ts),
   // 回到对话 Tangu 详情自己就回来;固定着的话开笔记时右栏 5 个标签、详情还占在最前面。
   pinned: { main: [TANGU_MAIN], left: [TANGU_LEFT] },
-  /** 对话(主)→ 工作区(左,会话)→ 右栏(主体详情 + 文件/大纲,默认折叠)。 */
+  /** 升级用户第一次把 Tangu 的已存布局还原上来:右栏收着就补展开一次、停在概览(stores/summaryHost.ts)。 */
+  restored: backfillSummaryOpen,
+  /** 对话(主)→ 工作区(左,会话)→ 右栏(概览 / 详情 / 文件 / 大纲,展开停在概览)。 */
   build() {
     ws().setSidebarDefaults(TANGU_SIDE_VIEWS)
     ws().openView(TANGU_MAIN.type, TANGU_MAIN.params, 'main')
     ws().openView(TANGU_LEFT.type, TANGU_LEFT.params, 'left')
-    // 右栏默认折叠 —— 内容入 stash,toggle 可展(仅作用于全新布局;已存布局尊重用户,见 spaceRegistry.applyNamed 路径)。
+    // 右栏内容先入 stash,再展开:新建布局(新装、重置布局、存档读坏重建)一律展开、停在组首的概览(12-19 用户定)。
+    // 已存布局的开合尊重用户(applyNamed 路径不跑 build);升级用户补展开一次走 restored 钩子。没注册概览(手机)照旧收着。
     ws().initializeSidebar('right', false)
-    // 从没存过布局的新装(summaryFreshInstall,启动早期判的):右栏展开、停在组首的概览。升级的人开合不动。
-    if (summaryFreshInstall() && getView(SUMMARY_VIEW)) { ws().toggleSidebar('right'); consumeSummaryFresh() }
+    if (getView(SUMMARY_VIEW)) { ws().toggleSidebar('right'); consumeSummaryFresh() }
     // 底部面板同样默认折叠,但 stash 里已放好终端 → 用户点开就是终端,而不是空停靠区。
     ws().initializeSidebar('bottom', false)
   },
