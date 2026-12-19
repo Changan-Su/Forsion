@@ -118,7 +118,11 @@ export function parseCollectionDetail(json: unknown): CollectionDetail {
     items: j.items.flatMap((x): CollectionEntry[] => {
       const r = obj(x)
       if (!r || !str(r.addonId)) return []
-      const item = obj(r.item) && str((r.item as { id?: unknown }).id) ? r.item as CollectionCard : null
+      const raw = obj(r.item) && str((r.item as { id?: unknown }).id) ? r.item as CollectionCard : null
+      // Store review mark and code flag: read off the card, or off the entry row when the card leaves them out.
+      const item = raw && ((typeof raw.reviewed !== 'boolean' && typeof r.reviewed === 'boolean') || (typeof raw.hasCode !== 'boolean' && typeof r.hasCode === 'boolean'))
+        ? { ...raw, ...(typeof raw.reviewed !== 'boolean' && typeof r.reviewed === 'boolean' ? { reviewed: r.reviewed } : {}), ...(typeof raw.hasCode !== 'boolean' && typeof r.hasCode === 'boolean' ? { hasCode: r.hasCode } : {}) }
+        : raw
       const facts = Object.hasOwn(r, 'absorbedBy') || Object.hasOwn(r, 'touches')
         ? { ...(Object.hasOwn(r, 'absorbedBy') ? { absorbedBy: r.absorbedBy } : {}), ...(Object.hasOwn(r, 'touches') ? { touches: r.touches } : {}) } : null
       return [{ addonId: str(r.addonId), note: str(r.note) || null, available: r.available === true, reason: str(r.reason) || null, item, ...(facts ? { facts } : {}) }]

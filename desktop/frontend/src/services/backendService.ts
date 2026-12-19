@@ -987,8 +987,14 @@ export const setChannelConnectedSession = (t: EngineTarget, kind: ChannelKind, s
   request<{ ok: boolean }>(t, `/agent/channels/${kind}/connect-session`, { method: 'POST', body: JSON.stringify({ session_id: sessionId }) })
 
 // ── Normal Agent（本地自定义人格;仅本地后端可用,云端返回 404 → 调用方降级空列表）──
-export const listAgents = (t: EngineTarget) =>
-  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => { noteApprovalCap(r.approvalCap); return r.agents }).catch(() => [] as NormalAgentDef[])
+/** 读失败 / 返回形状不对就抛(读失败 ≠ 空名册);要「失败当空」的调用方用 listAgents。 */
+export const readAgents = (t: EngineTarget) =>
+  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => {
+    if (!Array.isArray(r?.agents)) throw new Error('Unexpected agent list response')
+    noteApprovalCap(r.approvalCap)
+    return r.agents
+  })
+export const listAgents = (t: EngineTarget) => readAgents(t).catch(() => [] as NormalAgentDef[])
 
 /** 分身清单(本机引擎;旧引擎 / 云端 → 空)。不带 slug = 全部。 */
 export const listStandIns = (t: EngineTarget, slug?: string) =>

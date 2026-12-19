@@ -19,6 +19,15 @@
  *   E3 停用原插件 → 没了;重新启用 → 回来;
  *   E4 引擎重启(换了一个进程,名单只在引擎内存里)→ 宿主重发,回来;
  *   E5 卸载拓展 → 没了,名单里也没有。
+ * 清单不完整(第 3 步留下的):同一个拓展换成商店装的(market-<uuid>,包 id = engine-kit),再在造物里放一个同 id 的开发副本遮住它:
+ *   F1 商店版装着 → 点了名;
+ *   F2 开发副本加载(清单变不完整;主窗口只重载了开发副本那一行)→ 商店版的工具和技能从引擎里没了,坏拓展(看得见、在跑)还在名单里,
+ *      设置页开发副本那一行写开发副本那一句;
+ *   F3 关掉开发副本再打开 → 商店版仍然没有,坏拓展仍在;
+ *   F3b 清单仍不完整时关掉坏拓展(看得见、点过名)→ 从名单里撤掉;再打开 → 回到名单;
+ *   F4 引擎重启(名单清空)→ 宿主照样重新点名看得见且在跑的(坏拓展回到名单),商店版仍然没有;
+ *   F5 撤下开发副本 → 商店版回来。
+ * 每次说「没了」都要求引擎三处答 200(absent)。
  * 结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
 const { execFileSync } = require('child_process')
@@ -116,16 +125,18 @@ async function engine(home, p) {
   }
 }
 
-/** 此刻引擎里:点没点名、工具在不在、技能在不在。 */
-async function seen(home) {
+/** 此刻引擎里:点没点名、工具在不在、技能在不在(folder = 拓展的目录名)。 */
+async function seen(home, folder = ADDON) {
   const [addons, tools, skills] = await Promise.all([engine(home, '/agent/plugin-addons'), engine(home, '/agent/tools'), engine(home, '/agent/skills')])
-  const pkg = addons.body?.packages?.find((p) => p.folder === ADDON)
+  const pkg = addons.body?.packages?.find((p) => p.folder === folder)
   const skillIds = JSON.stringify(skills.body || null)
   return {
     // 三处都答了 200、点名接口说支持:只有这样「没有」才算数(引擎掉线时读到的空不算)
     answered: addons.status === 200 && addons.body?.supported === true && tools.status === 200 && skills.status === 200,
     pid: addons.pid,
-    nominated: (addons.body?.nominated || []).includes(ADDON),
+    nominated: (addons.body?.nominated || []).includes(folder),
+    brokenNominated: (addons.body?.nominated || []).includes(BROKEN),
+    list: addons.body?.nominated || [],
     reportTools: pkg?.tools || [],
     reportSkills: pkg?.skills || [],
     tool: JSON.stringify(tools.body || null).includes(`"${TOOL}"`),
@@ -134,7 +145,9 @@ async function seen(home) {
 }
 const present = (s) => s.answered && s.nominated && s.tool && s.skill && s.reportTools.includes(TOOL) && s.reportSkills.some((x) => x === SKILL || x.endsWith(`:${SKILL}`))
 const absent = (s) => s.answered && !s.nominated && !s.tool && !s.skill
-const show = (s) => JSON.stringify({ ok: s.answered, n: s.nominated, tool: s.tool, skill: s.skill, rt: s.reportTools, rs: s.reportSkills })
+const show = (s) => JSON.stringify({ ok: s.answered, n: s.nominated, tool: s.tool, skill: s.skill, rt: s.reportTools, rs: s.reportSkills, broken: s.brokenNominated, list: s.list })
+/** 商店版装着的那份(market-<uuid>):包 id 和开发副本一样 = engine-kit。 */
+const MARKET = 'market-00000000-0000-4000-8000-0000000000f6'
 
 async function openSettings(app, win) {
   await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins', n: Date.now() } }))
@@ -241,6 +254,71 @@ async function main() {
     r = await settle(absent)
     const gone = !fs.existsSync(path.join(fx.plugins, ADDON))
     check('E5 卸载 → 没了,名单里也没有', r.ok && gone, `${show(r.s)} folderGone=${gone}`)
+
+    // F 清单不完整:商店版被同 id 的开发副本遮住
+    const settleM = async (want, timeout = 30000) => { let s; const ok = await waitFor(async () => { s = await seen(fx.home, MARKET); return want(s) }, timeout, 500); return { ok, s: s || await seen(fx.home, MARKET) } }
+    fs.cpSync(path.join(FIXTURE, 'addon'), path.join(fx.plugins, MARKET), { recursive: true })
+    await win.reload()
+    await win.waitForSelector('#root', { timeout: 60000 })
+    r = await settleM(present, 90000)
+    check('F1 商店版(market-<uuid>)装着 → 点了名', r.ok, show(r.s))
+
+    const made = await win.evaluate(() => window.tangu.productsCreate('engine-kit-dev'))
+    for (const f of fs.readdirSync(path.join(FIXTURE, 'addon'))) fs.cpSync(path.join(FIXTURE, 'addon', f), path.join(made.dir, f), { recursive: true })
+    const prod = await win.evaluate((dir) => window.tangu.productsEnsure(dir), made.dir)
+    await win.evaluate((id) => window.tangu.productsUpdate(id, { devLoad: true }), prod.id)
+    const devListed = await waitFor(async () => {
+      const all = await win.evaluate(async () => (await window.amadeus.listPlugins()).map((p) => ({ id: p.id, dev: !!p.dev, inc: !!p.inventoryIncomplete, sh: p.shadowedDirs || null })))
+      return all.some((p) => p.id === ADDON && p.dev && JSON.stringify(p.sh) === JSON.stringify([MARKET])) && all.some((p) => p.inc) && !all.some((p) => p.id === MARKET)
+    }, 20000)
+    // 商店版没了、坏拓展(看得见、在跑)还在;开发副本自己的目录名(engine-kit / 项目目录)也没被点名
+    const devAbsent = (s) => absent(s) && s.brokenNominated && !s.list.includes(ADDON) && !s.list.includes(path.basename(made.dir))
+    r = await settleM(devAbsent)
+    check('F2a 开发副本加载(清单不完整)→ 商店版的工具和技能没了,坏拓展还在名单里', devListed && r.ok, `listed=${devListed} ${show(r.s)}`)
+    await openDetail(fl, BASE)
+    const devNote = async () => (await fl.locator(`[data-addon-engine-note="${ADDON}"]`).first().textContent().catch(() => null)) || ''
+    const devNoteOk = await waitFor(async () => /开发副本不在插件文件夹里/.test(await devNote()), 15000)
+    check('F2b 设置页开发副本那一行写开发副本那一句', devNoteOk, JSON.stringify(await devNote()))
+
+    const backF = fl.locator('[data-plugin-back]')
+    if (await backF.count()) await backF.first().click().catch(() => {})
+    const devSw = fl.locator(`.plugin-card[data-plugin-id="${ADDON}"] [data-plugin-switch]`)
+    await devSw.first().click()
+    await skipDisableReason(fl)
+    // 关掉之后开发副本不该点名,那一行的小字跟着没了(证明这一轮点名确实跑过,不是停在旧的那一份)
+    await openDetail(fl, BASE)
+    const noteGone = await waitFor(async () => (await fl.locator(`[data-addon-engine-note="${ADDON}"]`).count()) === 0, 15000)
+    r = await settleM(devAbsent)
+    const offOk = noteGone && r.ok
+    const offShow = `noteGone=${noteGone} ${show(r.s)}`
+    if (await backF.count()) await backF.first().click().catch(() => {})
+    await devSw.first().click()
+    await openDetail(fl, BASE)
+    const noteBack = await waitFor(async () => /开发副本不在插件文件夹里/.test(await devNote()), 15000)
+    r = await settleM(devAbsent)
+    check('F3 关掉开发副本再打开 → 商店版仍然没有,坏拓展仍在;开发副本那一行的小字跟着去而复返', offOk && noteBack && r.ok, `off ${offShow} on noteBack=${noteBack} ${show(r.s)}`)
+
+    // F3b 清单不完整时关掉一个看得见、点过名的拓展:要从引擎名单里撤掉(不再卡住);再打开 → 回来
+    if (await backF.count()) await backF.first().click().catch(() => {})
+    const brokenSw = fl.locator(`.plugin-card[data-plugin-id="${BROKEN}"] [data-plugin-switch]`)
+    await brokenSw.first().click()
+    await skipDisableReason(fl)
+    r = await settleM((s) => absent(s) && !s.brokenNominated)
+    const brokenOff = r.ok
+    const brokenOffShow = show(r.s)
+    await brokenSw.first().click()
+    r = await settleM(devAbsent)
+    check('F3b 清单不完整时关掉看得见、点过名的拓展 → 从名单里撤掉;再打开 → 回来', brokenOff && r.ok, `off ${brokenOffShow} on ${show(r.s)}`)
+
+    const pidF = engineProc(fx.home)?.pid || 0
+    await win.evaluate(() => window.tangu.backendRestart())
+    const swappedF = await waitFor(async () => { const p = engineProc(fx.home)?.pid; return !!p && p !== pidF }, 60000, 300)
+    r = await settleM((s) => devAbsent(s) && s.pid !== pidF, 90000)
+    check('F4 引擎重启(名单清空)→ 看得见且在跑的重新点名(坏拓展回来),商店版仍然没有', swappedF && r.ok, `pid ${pidF}→${r.s.pid} ${show(r.s)}`)
+
+    await win.evaluate((id) => window.tangu.productsUpdate(id, { devLoad: false }), prod.id)
+    r = await settleM(present, 60000)
+    check('F5 撤下开发副本 → 商店版回来', r.ok, show(r.s))
     check('E9 主窗口没有页面报错', errors.length === 0, errors.slice(0, 3).join(' | '))
   } catch (e) {
     check('EX 台架没跑完', false, String(e?.stack || e).slice(0, 600))

@@ -27,6 +27,8 @@ let quota: AccountQuotaView = {
   weeklyLimit: 100,
   weeklyRemaining: pointsMode ? 0 : 8,
   resetCards: Number(themeParams.get('cards') ?? 2),
+  // ?tiers:分档重置卡 —— Max 账号持有 Plus ×1(档位低,用不了)和 Max ×2,能用的 = 2;不带 = 旧服务端形状
+  ...(themeParams.has('tiers') ? { resetCardsByType: { reset_card: 0, reset_card_plus: 1, reset_card_pro: 0, reset_card_max: 2, reset_card_ultra: 0 } } : {}),
   ...(pointsMode ? {
     pointsAutoDeduct: pointsMode !== 'off',
     pointsBalance: pointsMode === 'out' ? 0 : Number(themeParams.get('balance') ?? 1280),
@@ -52,7 +54,12 @@ window.tangu = {
   },
   accountUseResetCard: async () => {
     quota = { ...quota, dailyRemaining: 100, weeklyRemaining: 100, resetCards: Math.max(0, (quota.resetCards || 0) - 1) }
-    return { status: 200, json: { success: true, quota, resetCards: quota.resetCards } }
+    const byType = quota.resetCardsByType
+    if (!byType) return { status: 200, json: { success: true, quota, resetCards: quota.resetCards } }
+    // 服务端自动挑卡:能用的里档位最低的(Max 账号 → Max 卡)
+    const cardType = 'reset_card_max'
+    quota = { ...quota, resetCardsByType: { ...byType, [cardType]: Math.max(0, (byType[cardType] || 0) - 1) } }
+    return { status: 200, json: { success: true, quota, resetCards: quota.resetCards, resetCardsByType: quota.resetCardsByType, cardType } }
   },
   // 云账号扩展的通道(用积分继续):回包不含 resetCards / pointsBalance,同服务端
   cloudInvoke: async (channel: string, enabled: unknown) => {

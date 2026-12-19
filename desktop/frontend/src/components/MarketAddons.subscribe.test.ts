@@ -32,15 +32,28 @@ let root: Root
 let installedSlugs: Set<string>
 let store: AddonStore & { install: ReturnType<typeof vi.fn>; openSettings: ReturnType<typeof vi.fn> }
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-const settle = async () => {
-  for (let i = 0; i < 100; i++) {
+// Grant reads and writes are real file I/O on libuv's pool, which does not move with event-loop ticks: wait for
+// a condition by the clock, never by a tick count (GRANT_IO_DELAY_MS=300 makes a tick-count wait fail every time).
+// A case runs several grant writes in a row: room past vitest's 5s default (a timed-out case keeps running into the next one).
+vi.setConfig({ testTimeout: 30_000 })
+const slowDisk = { interval: 10, timeout: 8000 }
+const until = async (done: () => boolean, what: string, ms = slowDisk.timeout) => {
+  const deadline = Date.now() + ms
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`${what} after ${ms}ms`)
     await tick()
-    if (i >= 6 && !document.querySelector('[data-addon-confirm-go] .mk-spin, [data-collection-confirm-go] .mk-spin')) return
   }
+}
+// A confirm keeps its spinner until its whole run has landed (grant file write, then the PUTs after it).
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await tick()
+  await until(() => !document.querySelector('[data-addon-confirm-go] .mk-spin, [data-collection-confirm-go] .mk-spin'), 'settle: the confirm is still working')
 }
 const q = <T extends Element = HTMLElement>(sel: string) => document.body.querySelector<T>(sel)
 const dialog = () => q('[data-addon-confirm]')
 async function click(el: Element | null) { expect(el, 'element').toBeTruthy(); await act(async () => { (el as HTMLElement).click() }); await settle() }
+// a list row is there only once the list answer has rendered (the GET seen first can be the grant replay's own)
+async function clickWhen(sel: string) { await until(() => !!q(sel), `no ${sel}`); await click(q(sel)) }
 
 const plugin = (id: string, version: string, packageId?: string) => ({ id, name: packageId ?? id, version, packageId, setup: () => {} }) as AmadeusPlugin
 const tally = plugin('market-p-tally', '1.2.0', 'tally')
@@ -90,6 +103,16 @@ afterEach(async () => {
   delete (window as any).tangu; setAddonsEnabledForTest(undefined); usePluginStore.setState({ plugins: [] })
 })
 
+// The Installed list is asked only after the grant replay, a real file read with grantTestBridge: wait for its request by the clock
+// (the server switch off: only the switch is asked, the list never is)
+async function renderList(asks: '/market/subscriptions' | '/features' = '/market/subscriptions') {
+  const asked = () => cloudFetch.mock.calls.filter((c) => (c[0].method || 'GET') === 'GET' && c[0].path.split('?')[0] === asks).length
+  const before = asked()
+  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+  await until(() => asked() > before, `renderList: ${asks} was not asked for`)
+  await settle()
+}
+
 async function mountOne(card: Record<string, unknown>, extra: Partial<React.ComponentProps<typeof AddonSubscribe>> = {}) {
   await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(AddonSubscribe, { card: card as any, store, ...extra }))) })
   await settle()
@@ -132,6 +155,10 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-base="ready"]')!.textContent).toContain('Needs 1.0.0 or later · Here: v1.2.0')
     expect(q('[data-addon-confirm-row="app"]')!.dataset.addonConfirmCompat).toBe('compatible')
     expect(q('[data-addon-confirm-note]')).toBeNull()
+    // 安装卡说明插件权限:带代码的拓展,这一行在勾选列表下面
+    const note = q('[data-market-permission-note="a1"]')!
+    expect(note.textContent).toContain('This plugin runs with your full permissions')
+    expect(q('.mk-addon-confirm .un-list')!.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await click(q('[data-addon-confirm-go="subscribe"]'))
     const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
     expect(put).toEqual({ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' })
@@ -140,6 +167,14 @@ describe('the subscribe button', () => {
     expect(dialog()).toBeNull()
     expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('on')
     expect(deviceRecord('acc-1').seen).toEqual(['a1'])
+  })
+
+  it('商店审核标:reviewed:false 的拓展在订阅卡上标未审核', async () => {
+    await mountOne(addon('a1', { reviewed: false }))
+    await click(q('[data-addon-subscribe="off"]'))
+    const row = q('[data-addon-confirm-row="item"]')!
+    expect(row.textContent).toContain('Store · Unreviewed')
+    expect(row.querySelector('[data-market-review]')!.getAttribute('data-market-review')).toBe('unreviewed')
   })
 
   it('original plugin missing: "Install Tally, then subscribe" installs it from the Store first (each of an adapter\'s)', async () => {
@@ -263,10 +298,7 @@ describe('Store › Installed: subscribed add-ons', () => {
     { itemId: 'closed', available: false, reason: 'parent_closed', item: addon('closed'), install: null },
     { itemId: 'del', available: false, reason: 'deleted', item: null, install: null },
   ]
-  const mountList = async () => {
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
-  }
+  const mountList = renderList
   const status = (id: string) => q(`[data-subscription="${id}"] .mk-subs-status`)!.textContent
 
   it('lists each with how it stands here; delisted keeps the local copy; failures show their reason; install and unsubscribe', async () => {
@@ -340,7 +372,7 @@ describe('Store › Installed: subscribed add-ons', () => {
     await act(async () => root.unmount()); root = createRoot(host)
     resetMarketAddonsSupport()
     routes['GET /features'] = () => ({ status: 200, json: { market_addons: false } })
-    await mountList()
+    await mountList('/features')
     expect(host.innerHTML).toBe('')
     expect(cloudFetch.mock.calls.filter((c) => c[0].path === '/market/subscriptions')).toHaveLength(1) // only the first mount asked
   })
@@ -367,7 +399,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     const auth = vi.fn(async () => { await waiting; return { loggedIn: true, accountId: 'acc-1' } })
     ;(window as any).tangu.authStatus = auth
     await act(async () => { q('[data-addon-confirm-go="subscribe"]')!.click() })
-    await vi.waitFor(() => expect(auth).toHaveBeenCalled())
+    await vi.waitFor(() => expect(auth).toHaveBeenCalled(), slowDisk)
     await act(async () => {
       await bridge.confirm('acc-1', SLUG, { tally: { want: false, parentId: 'p', itemId: 'a1', snap: null, legacy: { wasUnknown: true, was: null } } })
       resume()
@@ -423,7 +455,8 @@ describe('C3: reading the original plugin\'s saved data', () => {
     bridge = dataBridge({ [SLUG]: { tally: false } }); (window as any).tangu.addonDataAccess = bridge
     await mountOne(addon('a1'))
     await click(q('[data-addon-subscribe="off"]'))
-    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
+    // the row follows this device's choices as they load (a file read): wait for them by the clock
+    await until(() => q('[data-addon-data-row="tally"]')?.dataset.addonDataOn === 'off', 'the row never showed this device\'s "no"')
   })
 
   it('"Plugin add-ons" off: no data row and this device\'s choices are never read (no IPC)', async () => {
@@ -502,9 +535,8 @@ describe('C3: reading the original plugin\'s saved data', () => {
     let cell: Record<string, boolean> = { 'p-tally': true }
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: cell }] } })
     routes['PUT /market/items/a1/subscription'] = (req) => { cell = (req.body as { dataAccess: Record<string, boolean> }).dataAccess; return { status: 200, json: {} } }
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
-    await click(q('[data-subscription-install="a1"]'))
+    await renderList()
+    await clickWhen('[data-subscription-install="a1"]')
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
     await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
     await click(q('[data-addon-confirm-go="install"]'))
@@ -574,9 +606,8 @@ describe('C3: reading the original plugin\'s saved data', () => {
   it('R2 P1-3 can\'t read here but the account answered (Install here): the card starts from the account\'s answer, nothing undecided', async () => {
     bridge.get.mockImplementation(async () => ({ ok: false }) as any)
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: { 'p-tally': false } }] } })
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
-    await click(q('[data-subscription-install="a1"]'))
+    await renderList()
+    await clickWhen('[data-subscription-install="a1"]')
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
     expect(q('[data-addon-data-undecided]')).toBeNull()
   })
@@ -585,8 +616,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     setAddonsEnabledForTest(false)
     localStorage.setItem('forsion.addonDataAccessPending.v1', JSON.stringify({ 'acc-1': { a1: { itemId: 'a1', want: { 'p-tally': false }, was: {}, at: 1 } } }))
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' } }] } })
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
+    await renderList()
     expect(cloudFetch.mock.calls.map((c) => `${c[0].method || 'GET'} ${c[0].path}`)).toEqual(['GET /features', 'GET /market/subscriptions'])
     expect(bridge.get).not.toHaveBeenCalled()
     expect(bridge.confirm).not.toHaveBeenCalled()
@@ -653,14 +683,14 @@ it.each(['subscribe', 'install'])('I6 card %s', async (mode) => {
       itemId: card.id, available: true, item: card, dataAccess: { 'p-tally': true },
       install: { id: card.id, type: card.type, installSlug: slug },
     }] } })
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
-    await click(q('[data-subscription-install="a1"]'))
+    await renderList()
+    await clickWhen('[data-subscription-install="a1"]')
   }
   await click(q('[data-addon-data-row="tally"] input'))
   await click(q('[data-addon-confirm-go]'))
-  await vi.waitFor(() => expect(writes).toBe(mode === 'install' ? 1 : 2))
-  if (mode === 'install') await vi.waitFor(() => expect(cloudFetch.mock.calls.filter(([r]) => r.path === '/market/subscriptions').length).toBeGreaterThanOrEqual(3))
+  // each step behind a grant file write: by the clock, with room for a slow disk
+  await vi.waitFor(() => expect(writes).toBe(mode === 'install' ? 1 : 2), slowDisk)
+  if (mode === 'install') await vi.waitFor(() => expect(cloudFetch.mock.calls.filter(([r]) => r.path === '/market/subscriptions').length).toBeGreaterThanOrEqual(3), slowDisk)
   await settle()
   legacyTrace('card-' + mode, cloudFetch.mock.calls.map(([r]) => r))
   resetAddonDataChoicesForTest()
@@ -680,15 +710,14 @@ it('review of a removed parent needs explicit local denial and never sends that 
     itemId: card.id, available: true, item: card, dataAccess: { 'p-tally': true },
     install: { id: card.id, type: card.type, installSlug: slug },
   }] } })
-  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-  await settle()
-  await vi.waitFor(() => expect(q('[data-grant-review="a1"]')).toBeTruthy())
+  await renderList()
+  await vi.waitFor(() => expect(q('[data-grant-review="a1"]')).toBeTruthy(), slowDisk)
   expect(await bridge.grant(slug, 'former')).toBe(false)
   await click(q('[data-grant-remove="former"]'))
   await vi.waitFor(async () => {
     await tick()
     expect(q('[data-grant-review="a1"]')).toBeNull()
-  })
+  }, slowDisk)
   expect(await bridge.read()).toMatchObject({ choices: { [slug]: { former: false } }, gens: { [slug]: { former: 2 } }, records: {} })
   expect(cloudFetch.mock.calls.some(([r]) => r.method === 'PUT')).toBe(false)
   resetAddonDataChoicesForTest()
@@ -707,12 +736,14 @@ it('I1 legacy Install here reports a failed settlement even after closing the ca
     install: { id: card.id, type: card.type, installSlug: slug },
   }] } })
   routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: { subscribed: true } })
-  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-  await settle()
-  await click(q('[data-subscription-install="a1"]'))
+  await renderList()
+  await clickWhen('[data-subscription-install="a1"]')
   await click(q('[data-addon-data-row="tally"] input'))
   await click(q('[data-addon-confirm-go]'))
-  await vi.waitFor(() => expect(save).toHaveBeenCalled())
-  expect(panelToast).toHaveBeenCalledWith('Could not save read access. Please try again.', true)
+  // the toast follows the failed settlement, which comes after the grant file write: wait for the toast itself, by the clock
+  await vi.waitFor(() => {
+    expect(save).toHaveBeenCalled()
+    expect(panelToast).toHaveBeenCalledWith('Could not save read access. Please try again.', true)
+  }, slowDisk)
   expect(await bridge.read()).toMatchObject({ records: { 'acc-1': { [slug]: { tally: { state: 'send' } } } } })
 })

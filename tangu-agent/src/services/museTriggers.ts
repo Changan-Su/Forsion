@@ -342,6 +342,26 @@ export interface MuseTrigger {
   observeBy?: 'muse';
   /** 这一段观察的结果卡发过了;「再看 7 天」清掉。 */
   observeReportedAt?: string;
+  /**
+   * 从插件随包模板(`<插件目录>/automations/<key>.json`)建出来的实例:哪个插件的哪个模板、建时的模板版本、代入的参数。
+   * 老规则没有这一位(零迁移)。**不进任何给模型看的文本**(规则摘要、manage_automation 列表、Muse kickoff)。
+   */
+  origin?: TriggerOrigin;
+  /** 插件规则被用户改过内容(见 upsertTrigger):插件 ensure 与模板同步都不再写回内容。同样不给模型看。 */
+  edited?: true;
+}
+
+/** 模板实例的来源(落盘形状写死,见 plugins/automationTemplates.ts)。 */
+export interface TriggerOrigin {
+  kind: 'plugin-template';
+  plugin: string;
+  key: string;
+  rev: string;
+  params?: Record<string, string | number>;
+  /** 建出来时各参数的类型:模板新版改了类型 / 加了参数就不自动跟(要用户确认)。 */
+  paramTypes?: Record<string, string>;
+  /** 建出来时的库根:同步 / 重置重建时用它,不用「当前库」(两库同名表不会被悄悄改绑)。 */
+  vault?: string;
 }
 
 /** 时段是本地小时 [start, end),start > end = 跨夜;weekdays 0=周日(Date.getDay 口径)。 */
@@ -372,6 +392,33 @@ export async function loadTriggers(): Promise<MuseTrigger[]> {
   }
 }
 
+/**
+ * 严格读(模板 enable / reset / 同步、带 origin 的保存用):没有文件 = 空;读不出、解析不了、不是数组、条目坏了 =
+ * 「不知道」,抛错、**不改名备份**、调用方一律不写回 —— loadTriggers 的「挪去备份再空启」会让下一次保存写出只剩一条的新文件。
+ */
+export async function loadTriggersStrict(): Promise<MuseTrigger[]> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(triggersFile(), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const arr: unknown = JSON.parse(raw);
+  if (!Array.isArray(arr) || arr.some((t) => !t || typeof t.id !== 'string' || !t.cond?.type)) throw new Error('Automation rules file is unreadable');
+  return arr as MuseTrigger[];
+}
+
+/** 无副作用的读(HTTP 前置读用):解析不了也不改名备份,返回 undefined = 不知道。 */
+export async function peekTriggers(): Promise<MuseTrigger[] | undefined> {
+  try { return await loadTriggersStrict(); } catch { return undefined; }
+}
+
+/** 带模板来源的规则,插件代码(ensure 重放 / 引擎插件 SDK 的 save、remove)一律不许动。 */
+export const TEMPLATE_RULE_LOCKED = "This rule was turned on from a plugin template; the plugin's code can't change or remove it";
+export const sameTemplate = (a: TriggerOrigin | undefined, b: TriggerOrigin | undefined): boolean =>
+  !!a && !!b && a.kind === 'plugin-template' && b.kind === 'plugin-template' && a.plugin === b.plugin && a.key === b.key;
+
 // 全部 read-modify-write 走同一条 promise 链:upsert/remove/markFired 都是整文件回写,
 // 进程内并发交错(tick 评估写回 × HTTP/工具保存)会互相丢更新。
 let writeChain: Promise<unknown> = Promise.resolve();
@@ -390,9 +437,10 @@ export async function saveTriggers(list: MuseTrigger[]): Promise<void> {
   await fs.rename(tmp, triggersFile());
 }
 
-export async function removeTrigger(id: string): Promise<boolean> {
+export async function removeTrigger(id: string, opts: { refuseTemplate?: boolean } = {}): Promise<boolean> {
   return withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = opts.refuseTemplate ? await loadTriggersStrict() : await loadTriggers();
+    if (opts.refuseTemplate && list.find((t) => t.id === id)?.origin) throw new Error(TEMPLATE_RULE_LOCKED);
     const next = list.filter((t) => t.id !== id);
     if (next.length === list.length) return false;
     await saveTriggers(next);
@@ -654,6 +702,93 @@ export function triggerRev(t: MuseTrigger): string {
   return createHash('sha1').update(canonical({ desc, cond, prompt, cooldownHours, enabled, observe: !!observe, agentSlug, actions, only, maxPerDay, disabledReason })).digest('hex').slice(0, 16);
 }
 
+/** 「内容」八项(desc / cond / prompt / cooldownHours / agentSlug / actions / only / maxPerDay)的规范串;null 与缺席同义。
+ *  「用户改过」(edited)按它比:只翻开关、观察、运行时簿记都不算改。 */
+export type TriggerContent = Pick<MuseTrigger, 'desc' | 'cond' | 'prompt' | 'cooldownHours' | 'agentSlug'> & { actions?: ActionSpec[] | null; only?: TriggerOnly | null; maxPerDay?: number | null };
+export function triggerContentKey(t: TriggerContent): string {
+  const { desc, cond, prompt, cooldownHours, agentSlug, actions, only, maxPerDay } = t;
+  return canonical({ desc, cond, prompt: prompt || undefined, cooldownHours, agentSlug, actions: actions ?? undefined, only: only ?? undefined, maxPerDay: maxPerDay ?? undefined });
+}
+
+/** 把内容写到 cur 上(upsert 与模板同步 / 重置共用)。actions / only / maxPerDay:undefined = 保留,null = 清空。 */
+function assignContent(cur: MuseTrigger, v: TriggerContent): void {
+  cur.desc = v.desc;
+  cur.cond = v.cond;
+  cur.prompt = v.prompt;
+  cur.cooldownHours = v.cooldownHours;
+  cur.agentSlug = v.agentSlug;
+  // actions 缺席=保留(旧客户端启停翻转是整量 upsert,不带此键——不加保留会把动作链抹掉,saveAgent 同款教训);
+  // null=显式清空;数组=覆写。
+  if (v.actions !== undefined) cur.actions = v.actions ?? undefined;
+  if (v.only !== undefined) cur.only = v.only ?? undefined;
+  if (v.maxPerDay !== undefined) {
+    cur.maxPerDay = v.maxPerDay ?? undefined;
+    if (!cur.maxPerDay) delete cur.firedDay;
+  }
+}
+
+/** cond 实质变化 = 触发语义换了:重置触发状态(见 upsertTrigger 头注释)。 */
+function resetFireState(cur: MuseTrigger): void {
+  cur.createdAt = new Date().toISOString();
+  cur.lastFiredAt = null;
+  cur.lastEventCursor = undefined;
+}
+
+/** 插件 ensure 不写回内容的规则:用户改过的(模板实例 ensure 根本碰不到,见 upsertTrigger)。 */
+const ensureKeepsContent = (cur: MuseTrigger): boolean => !!cur.edited;
+
+/**
+ * 模板同步 / 重置:一次锁内读-改-写。`pick` 在锁内对每条带 origin 的实例调用,返回要写的新内容与新 origin,
+ * null = 这条不动(用户改过、参数对不上、模板没了…… 都由调用方判)。启停、停用来源、观察、触发簿记一概不碰;
+ * cond 变了照 upsert 的口径重置触发状态、先清游标再存。规则文件读不出来 → 抛错,不写。一条都没变 → 不写。
+ */
+export async function rewriteTemplateInstances(
+  pick: (t: MuseTrigger & { origin: TriggerOrigin }) => { content: TriggerContent; origin: TriggerOrigin; clearEdited?: boolean } | null,
+): Promise<MuseTrigger[]> {
+  return withTriggersLock(async () => {
+    const list = await loadTriggersStrict();
+    const changed: MuseTrigger[] = [];
+    const condChangedIds: string[] = [];
+    for (const t of list) {
+      if (!t.origin || t.origin.kind !== 'plugin-template') continue;
+      const r = pick(t as MuseTrigger & { origin: TriggerOrigin });
+      if (!r) continue;
+      // 观察中的规则换成不能观察的条件 = 等于替用户转正;引擎绝不自动转正,这条不动。
+      if (t.observe && !canObserve(r.content.cond)) continue;
+      const condChanged = JSON.stringify(t.cond) !== JSON.stringify(r.content.cond);
+      if (condChanged) { resetFireState(t); condChangedIds.push(t.id); }
+      assignContent(t, r.content);
+      t.origin = r.origin;
+      if (r.clearEdited) delete t.edited;
+      changed.push(t);
+    }
+    if (!changed.length) return [];
+    if (condChangedIds.length) await dropCursors(condChangedIds).catch(() => {});
+    await saveTriggers(list);
+    return changed;
+  });
+}
+
+/**
+ * 插件停用 / 启用时只翻模板实例的开关(按 origin.plugin,含 w- id 的):pause 关掉开着的、不记 disabledBy;
+ * resume 只开回「没人认领」的(effectiveDisabledBy 为空),并先清游标(停用期间攒的不一次打出去)。不整量重存。
+ */
+export async function setTemplateInstancesEnabled(plugin: string, on: boolean): Promise<string[]> {
+  return withTriggersLock(async () => {
+    const list = await loadTriggersStrict();
+    const hit = list.filter((t) => t.origin?.kind === 'plugin-template' && t.origin.plugin === plugin
+      && (on ? !t.enabled && !effectiveDisabledBy(t) : t.enabled));
+    if (!hit.length) return [];
+    if (on) await dropCursors(hit.map((t) => t.id)).catch(() => {});
+    for (const t of hit) {
+      t.enabled = on;
+      if (!on) delete t.disabledBy;
+    }
+    await saveTriggers(list);
+    return hit.map((t) => t.id);
+  });
+}
+
 /**
  * upsert:带 id=更新(**保留 lastFiredAt/createdAt**,否则改个描述就重置 cooldown);无 id=新建(50 条帽)。
  * 例外:cond 实质变化=触发语义换了 → 重置触发状态(createdAt=now/lastFiredAt=null/游标清)——
@@ -662,11 +797,19 @@ export function triggerRev(t: MuseTrigger): string {
  * `allowPluginCreate`:带 id 但不存在时,id 合乎 PLUGIN_TRIGGER_ID_RE 就按该 id 新建(插件 ensure 的幂等种子)。
  * **只有 HTTP 路由传 true**;manage_automation 工具不传——否则聊天 agent 能凭空造出伪装成插件的规则,
  * 还绕过 50 条帽(这条路照样过 MAX_TRIGGERS)。
+ *
+ * 插件规则的「用户改过」(edited,2026-12-18 随包自动化模板):id 以 `plugin:` 开头的已有规则,这次 upsert 不是插件 ensure 的
+ * 重放(actor 'plugin-ensure')、也不是插件自己存(`pluginSave`:引擎插件 SDK automation.save),且内容八项变了 → 记 edited。
+ * ensure 遇到 edited → 内容一项都不写回,启停那套(blockedEnable)照旧;遇到模板实例(有 origin)→ ensure 与 SDK save 一律
+ * TEMPLATE_RULE_LOCKED,不写。
+ * `origin`:只是出处记录,不放行任何动作。新建时落 origin(同一模板已有实例 → instance-exists;`createEdited` 记建出来时内容已和模板不同);
+ * 更新时只认同一份模板的实例,rev / params 跟上、edited 按 `createEdited` 重记、库沿用原来的。该 id 已被**没有 origin** 的规则占着,拒绝;
+ * `createOnly` 时已有实例也拒绝(模板 enable 不覆盖)。带 origin 的路径一律严格读规则文件(坏文件抛错,不改名、不新建)。
  */
-export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { scheduleStamp?: string; allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string } = {}):
-  Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger }> {
+export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { scheduleStamp?: string; allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string; pluginSave?: boolean; origin?: TriggerOrigin; createEdited?: boolean; createOnly?: boolean } = {}):
+  Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger; gone?: true }> {
   return withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = opts.origin ? await loadTriggersStrict() : await loadTriggers();
     const creationKey = !id && opts.originRunId
       ? createHash('sha256').update(canonical([opts.originRunId, v])).digest('hex') : undefined;
     const prior = creationKey && list.find(t => t.creationKey === creationKey);
@@ -683,8 +826,24 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       if (!opts.allowPluginCreate || !isPluginTriggerId(id)) return { ok: false as const, error: `未找到规则 ${id}` };
       if (!PLUGIN_TRIGGER_ID_RE.test(id)) return { ok: false as const, error: `插件规则 id 形态须为 plugin:<插件id>:<key>(小写字母/数字/连字符):${id}` };
     }
+    // 版本化更新(带 expectedRev)遇到规则已经没了:冲突,不按 id 重建(插件 id 有 allowPluginCreate 也一样)
+    if (id && !cur && opts.expectedRev) return { ok: false as const, error: 'trigger:gone', gone: true };
+    // 模板来源双向互斥:带 origin 的规则插件代码(ensure 重放 / SDK save)一律不许动;带 origin 来的请求只认同一份模板的实例
+    if (cur?.origin && (opts.actor === 'plugin-ensure' || opts.pluginSave)) return { ok: false as const, error: TEMPLATE_RULE_LOCKED };
+    if (cur && opts.origin && !cur.origin) {
+      return { ok: false as const, error: isPluginTriggerId(cur.id) ? `The key "${opts.origin.key}" is already used by a rule the plugin's code creates` : 'This rule did not come from a plugin template' };
+    }
+    if (cur && opts.origin && !sameTemplate(cur.origin, opts.origin)) return { ok: false as const, error: 'This rule came from a different template' };
+    if (cur && opts.createOnly) return { ok: false as const, error: 'instance-exists', conflict: cur };
+    if (!cur && opts.origin) {
+      const other = list.find((t) => sameTemplate(t.origin, opts.origin));
+      if (other) return { ok: false as const, error: 'instance-exists', conflict: other };
+    }
     if (cur) {
-      const condChanged = JSON.stringify(cur.cond) !== JSON.stringify(v.cond);
+      // 插件 ensure 的重放遇到用户改过的 / 模板实例:内容(连带「cond 变了」的触发状态重置与游标作废)一项都不动。
+      const keepContent = opts.actor === 'plugin-ensure' && ensureKeepsContent(cur);
+      const nextCond = keepContent ? cur.cond : v.cond;
+      const condChanged = JSON.stringify(cur.cond) !== JSON.stringify(nextCond);
       // 停用 → 启用:停用期间攒下的全部变更**不能**在重新启用后的第一个 tick 一次引爆动作链。
       // **与规则来源无关**(从前只保护插件规则,而用户规则、以及 drain 排空封顶自动停用的规则都没保护:
       // 撞顶被停 → 用户手动启用 → 同一批积压重新跑满 → 再次撞顶 → 再次停用 = 「启用即再爆」的循环)。
@@ -702,11 +861,7 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       const blockedEnable = opts.actor === 'plugin-ensure' && v.enabled && !cur.enabled && !!effectiveDisabledBy(cur);
       const wasEnabled = cur.enabled;
       const reEnabled = !cur.enabled && v.enabled && !blockedEnable;
-      if (condChanged) {
-        cur.createdAt = new Date().toISOString();
-        cur.lastFiredAt = null;
-        cur.lastEventCursor = undefined;
-      }
+      if (condChanged) resetFireState(cur);
       // db 快照游标作废,**真源在这儿**(从前 enabled 那条分支在 HTTP 路由里、且跑在 saveTriggers 之后:
       // 规则先上线、游标后清,中间任何一次 evaluate 都会把积压打出去)。
       // 归一已排序(parseColumnIds),勾选顺序不同不算 cond 变化,不会平白丢游标。
@@ -714,13 +869,16 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       // **先清游标再存规则** —— 反过来的话中途崩溃会留下「新 cond + 旧游标」这一种最坏组合。
       // 这一步只是快速路径:真正与时序无关的防线是读端的 cursorMismatch(drain 的 setCursors 会把
       // 刚删掉的键合并写回,这里删不干净;换表那类身份变化由游标自证兜住)。
-      const goesLive = !!cur.observe && (v.observe === false || !canObserve(v.cond));
+      const goesLive = !!cur.observe && (v.observe === false || !canObserve(nextCond));
       if (condChanged || reEnabled || goesLive) await dropCursors([cur.id]).catch(() => {});
-      cur.desc = v.desc;
-      cur.cond = v.cond;
-      cur.prompt = v.prompt;
-      cur.cooldownHours = v.cooldownHours;
-      cur.agentSlug = v.agentSlug;
+      const contentBefore = triggerContentKey(cur);
+      if (!keepContent) assignContent(cur, v);
+      if (cur.origin && opts.origin) {
+        // 「换成新版」的提交(同一份模板,已在上面核过):rev / params 跟上,edited 按这次内容是否偏离模板重记;库沿用实例原来的
+        const vault = cur.origin.vault ?? opts.origin.vault;
+        cur.origin = { ...opts.origin, ...(vault ? { vault } : {}) };
+        if (opts.createEdited) cur.edited = true; else delete cur.edited;
+      } else if ((isPluginTriggerId(cur.id) || cur.origin) && opts.actor !== 'plugin-ensure' && !opts.pluginSave && triggerContentKey(cur) !== contentBefore) cur.edited = true;
       // ⚠️ blockedEnable:enabled / disabledReason / disabledBy **一个都不动**(证据要稳定可见);
       // desc/cond/actions/cooldown 照常更新 —— 插件升级、改规则仍然生效,只是不会自己把闸推上去。
       if (!blockedEnable) {
@@ -734,14 +892,6 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
           if (opts.actor === 'user') cur.disabledBy = 'user';
           else delete cur.disabledBy;
         }
-      }
-      // actions 缺席=保留(旧客户端启停翻转是整量 upsert,不带此键——不加保留会把动作链抹掉,saveAgent 同款教训);
-      // null=显式清空;数组=覆写。
-      if (v.actions !== undefined) cur.actions = v.actions ?? undefined;
-      if (v.only !== undefined) cur.only = v.only ?? undefined;
-      if (v.maxPerDay !== undefined) {
-        cur.maxPerDay = v.maxPerDay ?? undefined;
-        if (!cur.maxPerDay) delete cur.firedDay;
       }
       if (goesLive) endObservation(cur);
       else if (v.observe && !cur.observe) startObservation(cur, opts.observeBy);
@@ -770,6 +920,8 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       actions: v.actions ?? undefined,
       ...(v.only ? { only: v.only } : {}),
       ...(v.maxPerDay ? { maxPerDay: v.maxPerDay } : {}),
+      ...(opts.origin ? { origin: opts.origin } : {}),
+      ...(opts.origin && opts.createEdited ? { edited: true as const } : {}),
     };
     if (v.observe) startObservation(rule, opts.observeBy);
     list.push(rule);

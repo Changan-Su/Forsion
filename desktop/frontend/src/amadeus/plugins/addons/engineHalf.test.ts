@@ -7,7 +7,9 @@
  *  ④ 引擎启动 / 重连后一定重发;状态没变不重发;装包换版后重发;连着的变化合并成一次;
  *  ⑤ 开关关着:引擎名单里还有上次的才发一次空名单,之后不再发;不是主窗口什么都不发;
  *  ⑥ 设置浮窗(另一个渲染进程)读主窗口发布的记录;开关关着一个 key 不读不写;
- *  ⑦ 飞行中引擎重启 / 清单变得不完整:那份回报作废,不发残缺的名单。
+ *  ⑦ 飞行中引擎重启 / 清单变得不完整:那份回报作废;
+ *  ⑧ 清单不完整:在引擎名单上增减 —— 看得见且该跑的加上、看得见且不该跑的去掉(含被开发副本遮住的安装版)、看不见的留着;
+ *     引擎重启后照样重新点名;记录不停在旧的「装上了」;恢复完整后整份替换。
  * 开关和点名是宿主的策略,不是安全边界,和现有的装插件、开关插件接口同级。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -17,7 +19,7 @@ import type { EngineTarget } from '../../../services/engine/targets'
 import { ADDON_STATES, ADDON_RUNNING_STATES } from './state'
 import type { AddonState } from './types'
 import {
-  ADDON_ENGINE_NOMINATE, ADDON_ENGINE_RECORDS_KEY, addonEngineIdleForTest, addonEngineNote, addonEngineRecords, attachAddonEngineHost, planAddonEngines,
+  ADDON_ENGINE_NOMINATE, ADDON_ENGINE_RECORDS_KEY, addonEngineFolders, addonEngineIdleForTest, addonEngineNote, addonEngineRecords, attachAddonEngineHost, mergeAddonEngineList, planAddonEngines,
   resetAddonEngineForTest, scheduleAddonEngineSync, useAddonEngine, type AddonEngineCandidate, type AddonEngineHost,
 } from './engineHalf'
 
@@ -141,6 +143,9 @@ interface FakeState {
   enabled: boolean
   main: boolean
   ready: boolean
+  complete: boolean
+  folders: string[]
+  shadowed: string[]
   local: boolean
   target: EngineTarget | null
   cands: AddonEngineCandidate[]
@@ -150,7 +155,7 @@ interface FakeState {
 
 function fake(init: Partial<FakeState> = {}): Fake {
   const st: FakeState = {
-    enabled: true, main: true, ready: true, local: true, target: TARGET, cands: [cand('kit')],
+    enabled: true, main: true, ready: true, complete: true, folders: [], shadowed: [], local: true, target: TARGET, cands: [cand('kit')],
     get: () => ok(report([])), put: (addons) => ok(report(addons)), ...init,
   }
   const f: Fake = {
@@ -160,6 +165,8 @@ function fake(init: Partial<FakeState> = {}): Fake {
       enabled: () => st.enabled,
       isMain: () => st.main,
       ready: () => st.ready,
+      complete: () => st.complete,
+      folders: () => ({ known: [...st.folders, ...st.shadowed], shadowed: st.shadowed }),
       local: () => st.local,
       target: async () => st.target,
       candidates: () => st.cands,
@@ -231,7 +238,7 @@ describe('④ 什么时候发', () => {
     await settle()
     expect(f.calls).toEqual(['GET', ['Market-kit']])
   })
-  it('插件清单没读到 / 不完整 → 什么都不发', async () => {
+  it('插件清单没读到过 → 什么都不发', async () => {
     const f = fake({ ready: false })
     scheduleAddonEngineSync('ready')
     await settle()
@@ -406,16 +413,11 @@ describe('⑦ 飞行中变了', () => {
     expect(useAddonEngine.getState().byId.kit.outcome).toBe('installed')
     expect(f.changed).toBe(1)
   })
-  it('等引擎时插件清单变得不完整 → 不发 PUT;清单读完再排一次照发', async () => {
-    let n = 0
-    const f = fake({ get: () => { if (n++ === 0) f.set({ ready: false }); return ok(report([])) } })
+  it('等引擎时插件清单变得不完整 → 按此刻的清单在引擎名单上增减,看不见的留着', async () => {
+    const f = fake({ get: () => { f.set({ complete: false, folders: ['Market-kit'] }); return ok(report(['Market-hidden'])) } })
     scheduleAddonEngineSync('ready')
     await settle()
-    expect(f.calls).toEqual(['GET'])
-    f.set({ ready: true })
-    scheduleAddonEngineSync('change')
-    await settle()
-    expect(f.calls).toEqual(['GET', 'GET', ['Market-kit']])
+    expect(f.calls).toEqual(['GET', ['Market-hidden', 'Market-kit']])
   })
   it('等不到引擎 → 记 unreachable 并按重试节奏补', async () => {
     const f = fake({ target: null })
@@ -427,5 +429,158 @@ describe('⑦ 飞行中变了', () => {
     scheduleAddonEngineSync('change')
     await settle()
     expect(useAddonEngine.getState().byId.kit.outcome).toBe('installed')
+  })
+})
+
+describe('⑧ 清单不完整:在引擎名单上增减,看不见的原样留着', () => {
+  beforeEach(() => resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 2 }))
+  afterEach(() => resetAddonEngineForTest())
+
+  it('计划:判得了的目录按状态增减,判不了的原样留着;完整时整份替换;键分得出完整 / 不完整', () => {
+    const cands = [cand('kit'), cand('two', 'off')]
+    const full = planAddonEngines(cands)
+    expect(full.known).toBeUndefined()
+    expect(mergeAddonEngineList(full, ['Market-hidden', 'Market-two'])).toEqual(['Market-kit'])
+    const part = planAddonEngines(cands, { complete: false, known: ['Market-kit', 'Market-two', 'a/b', '.x'] })
+    expect([...part.known!].sort()).toEqual(['Market-kit', 'Market-two']) // 带路径 / 点开头的不算判得了
+    expect(mergeAddonEngineList(part, ['Market-hidden', 'Market-two'])).toEqual(['Market-hidden', 'Market-kit'])
+    expect(part.key).not.toBe(full.key)
+    expect(planAddonEngines(cands, { complete: true, known: ['Market-two'] }).key).toBe(full.key)
+    expect(planAddonEngines(cands, { complete: false, known: ['Market-kit'] }).key).not.toBe(part.key)
+    // 被开发副本遮住的:完整 / 不完整都不点名,记 shadowed;不完整时算判得了(之前点过的撤掉)
+    const sh = planAddonEngines(cands, { complete: false, known: [], shadowed: ['Market-kit'] })
+    expect(sh.addons).toEqual([])
+    expect(sh.missing.get('kit')).toBe('shadowed')
+    expect(mergeAddonEngineList(sh, ['Market-kit', 'Market-hidden'])).toEqual(['Market-hidden'])
+    expect(planAddonEngines(cands, { complete: true, shadowed: ['Market-kit'] }).addons).toEqual([])
+  })
+  it('判得了的目录:列着的安装版、它取代的旧目录、开发副本遮住的安装版;顶层目录读不出来的、开发副本自己、内置不算', () => {
+    expect(addonEngineFolders([
+      { dir: 'Market-kit' },
+      { dir: 'market-new', supersedes: { id: 'old', dir: 'old-plain', version: '1.0.0', name: 'old' } },
+      { dir: 'Market-unread', addonEngineHalfUnknown: true },
+      { dev: true, dir: 'dev-own', shadowedDirs: ['market-0001'] },
+      { builtin: true, dir: 'builtin-x' },
+      {},
+    ])).toEqual({ known: ['Market-kit', 'market-new', 'old-plain', 'market-0001'], shadowed: ['market-0001'] })
+  })
+  it('关掉拓展 → 发出的名单里没有它、看不见的还在;记录不再停在「装上了」', async () => {
+    let engine = ['Market-hidden', 'Market-kit']
+    const f = fake({
+      complete: false, folders: ['Market-kit'],
+      get: () => ok(report(engine)), put: (addons) => { engine = addons; return ok(report(addons)) },
+    })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET']) // 名单已经对了:不发 PUT
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'installed' })
+    f.set({ cands: [cand('kit', 'off')] })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.at(-1)).toEqual(['Market-hidden'])
+    expect(useAddonEngine.getState().byId.kit).toBeUndefined()
+    // 只跑原版 / 原插件关着 / 停住:同样撤
+    for (const state of ['original-only', 'base-off', 'faulted'] as const) {
+      engine = ['Market-hidden', 'Market-kit']
+      f.set({ cands: [cand('kit', 'running')] })
+      scheduleAddonEngineSync('ready')
+      await settle()
+      f.set({ cands: [cand('kit', state)] })
+      scheduleAddonEngineSync('change')
+      await settle()
+      expect(f.calls.at(-1)).toEqual(['Market-hidden'])
+    }
+  })
+  it('引擎重启(就绪边沿)→ 名单是空的,重新点名看得见且在跑的', async () => {
+    let engine: string[] = []
+    const f = fake({
+      complete: false, folders: ['Market-kit'],
+      get: () => ok(report(engine)), put: (addons) => { engine = addons; return ok(report(addons)) },
+    })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(engine).toEqual(['Market-kit'])
+    engine = [] // 引擎重启:名单只在内存里
+    scheduleAddonEngineSync('ready')
+    await settle()
+    expect(f.calls.at(-1)).toEqual(['Market-kit'])
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'installed' })
+  })
+  it('开发副本遮住商店版(整份重读之后):撤掉被遮住的那份,不替它点名;开发副本那一行记开发副本那一句', async () => {
+    let engine = ['market-0001', 'Market-hidden']
+    const f = fake({
+      complete: false, shadowed: ['market-0001'], cands: [cand('kit', 'running', { dev: true, dir: undefined })],
+      get: () => ok(report(engine)), put: (addons) => { engine = addons; return ok(report(addons)) },
+    })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET', ['Market-hidden']])
+    expect(useAddonEngine.getState().byId.kit).toEqual({ outcome: 'missing', miss: 'dev-copy' })
+  })
+  it('开发副本刚加载(单插件重载,商店版那一行还是上一轮的「在跑」):照样撤掉被遮住的那份,那一行记 shadowed,不显示成装上了', async () => {
+    let engine = ['market-0001']
+    const f = fake({
+      complete: true, cands: [cand('mkt', 'running', { dir: 'market-0001' })],
+      get: () => ok(report(engine)), put: (addons) => { engine = addons; return ok(report(addons)) },
+    })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(useAddonEngine.getState().byId.mkt.outcome).toBe('installed')
+    f.set({
+      complete: false, folders: ['market-0001'], shadowed: ['market-0001'],
+      cands: [cand('mkt', 'running', { dir: 'market-0001' }), cand('kit', 'running', { dev: true, dir: undefined })],
+    })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.at(-1)).toEqual([])
+    expect(useAddonEngine.getState().byId).toEqual({ mkt: { outcome: 'missing', miss: 'shadowed' }, kit: { outcome: 'missing', miss: 'dev-copy' } })
+    expect(addonEngineNote('mkt')?.text).toContain(translate('settings.amadeusPlugins.addons.engine.why.shadowed'))
+  })
+  it('状态算不出来 → 和完整时一样:不点名、记 unknown、判得了的目录撤掉', async () => {
+    const f = fake({ complete: false, folders: ['Market-kit'], cands: [cand('kit', null)], get: () => ok(report(['Market-kit', 'Market-hidden'])) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.at(-1)).toEqual(['Market-hidden'])
+    expect(useAddonEngine.getState().byId.kit).toEqual({ outcome: 'missing', miss: 'unknown' })
+  })
+  it('顶层目录读不出来的拓展:不点名、不记录;明确不该跑(stopped)才撤,不然原样留着', async () => {
+    const unk = (stopped: boolean) => cand('unk', null, { dir: 'Market-unk', halfUnknown: true, stopped })
+    const keep = planAddonEngines([cand('kit'), unk(false)], { complete: false, known: ['Market-kit'] })
+    expect(mergeAddonEngineList(keep, ['Market-unk'])).toEqual(['Market-kit', 'Market-unk'])
+    expect(keep.missing.has('unk')).toBe(false)
+    const drop = planAddonEngines([cand('kit'), unk(true)], { complete: false, known: ['Market-kit'] })
+    expect(mergeAddonEngineList(drop, ['Market-unk'])).toEqual(['Market-kit'])
+    expect(drop.key).not.toBe(keep.key)
+  })
+  it('清单不完整、算出来的名单和引擎此刻的一样 → 不发 PUT,记录按 GET 的回报', async () => {
+    const f = fake({ complete: false, folders: ['Market-kit'], get: () => ok(report(['Market-hidden', 'Market-kit'])) })
+    scheduleAddonEngineSync('ready')
+    await settle()
+    expect(f.calls).toEqual(['GET'])
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'installed' })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls).toEqual(['GET']) // 键没变:不再探测
+  })
+  it('恢复完整 → 键变了,整份替换(看不见的那份这时才清掉)', async () => {
+    let engine = ['Market-hidden']
+    const f = fake({
+      complete: false, folders: ['Market-kit'],
+      get: () => ok(report(engine)), put: (addons) => { engine = addons; return ok(report(addons)) },
+    })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(engine).toEqual(['Market-hidden', 'Market-kit'])
+    f.set({ complete: true })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(f.calls.at(-1)).toEqual(['Market-kit'])
+  })
+  it('PUT 没成功 → 记「没装上」并重试,不当成已装上', async () => {
+    const f = fake({ complete: false, folders: ['Market-kit'], put: () => ({ kind: 'unreachable', error: 'x' }) })
+    scheduleAddonEngineSync('change')
+    await settle()
+    expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'unreachable' })
+    expect(f.calls.filter((c) => c !== 'GET').length).toBeGreaterThan(1)
   })
 })

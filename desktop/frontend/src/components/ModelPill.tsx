@@ -2,9 +2,9 @@ import { groupPickerModels, useModelPickerPreferences } from '../modelPickerPref
 import { formatModelMultiplier, ModelMetadata } from './ModelMetadata'
 import { ModelNameLabel } from './ModelNameLabel'
 import { canOpenUpgrade, ModelOptionList, useModelLockText } from './ModelOptionList'
-import { modelNameById, modelNamer, pickerDescription } from './modelDisplayName'
+import { catalogStatusOf, modelNameById, modelNamer, pickerDescription } from './modelDisplayName'
 // Tangu 界面半身(views/chat2)只能 require 共享表里已有的宿主模块(check:tanguboundary,只许减):名字规则经药丸转出去
-export { modelNameById, modelSlashRows } from './modelDisplayName'
+export { catalogStatusOf, isOpaqueModelId, modelNameById, modelSlashRows } from './modelDisplayName'
 export { useModelLockText } from './ModelOptionList'
 import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type ModelPickerValues, type PickerField, type PickerGroup } from './modelPickerHost'
 /**
@@ -552,7 +552,8 @@ export const ModelPill: React.FC<{
     if (!id) return ''
     const known = all.find((m) => m.id === id)
     // 目录里查不到:`pr-` 哈希写「已下架」/「未知模型」,不把哈希交给起名函数编号、更不原样露出
-    return known ? displayName(known) : modelNameById(id, modelsResponse?.models ?? all, t, displayName)
+    // 云端那份没拉到(forsion.status = error)时只说「未知模型」:读失败 ≠ 下架
+    return known ? displayName(known) : modelNameById(id, modelsResponse?.models ?? all, t, displayName, modelsResponse ? catalogStatusOf(modelsResponse) : undefined)
   }
   const slotLabel = (slot: DefaultModelSlot): string => {
     const selected = defaultModelIds?.[slot]

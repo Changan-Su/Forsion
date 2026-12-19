@@ -276,7 +276,7 @@ export function useToolLabelOf(locale: 'zh' | 'en'): (ev: ToolEvent, phase: Tool
   const byEngine = useEngineTools((s) => s.byEngine)
   useEffect(wire, [])
   return useMemo(
-    () => (labels.length ? (ev, phase, context) => toolLabelOf(labels, plugins, byEngine, locale, ev, phase, context) : () => undefined),
+    () => (labels.length ? (ev: ToolEvent, phase: ToolLabelPhase, context?: readonly ToolEvent[]) => toolLabelOf(labels, plugins, byEngine, locale, ev, phase, context) : () => undefined),
     [labels, plugins, byEngine, locale],
   )
 }

@@ -8,7 +8,7 @@ import type { AgentConfig, ModelInfo, NormalAgentDef, SessionRecord, TeamDef, Th
 import { isTeamImageAvatar, THINKING_LEVELS } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { ProfileModelField, ProfileSelectField, ProfileTextEditor, approvalOptions, thinkingOptions, useSectionNavSlide } from './profileControls'
 import { AvatarStack } from '../components/AvatarStack'
-import { ModelSelect } from '../components/ModelSelect'
+import { ModelSelect, useFocusCatalogStatus } from '../components/ModelSelect'
 import { modelNameById } from '../components/ModelPill'
 import { moveTeamMember, teamDraft, teamSessionConfig, teamSessionPatch, type MemberTuning, type TeamDraft } from './teamProfileState'
 import './teamProfileMessages'
@@ -237,6 +237,7 @@ function MemberTuning({ agent, models, temp, tuning, onChange }: {
   onChange: (value: { model?: string; thinkingLevel?: ThinkingLevel | '' }) => void
 }) {
   const { t } = useI18n()
+  const catalogStatus = useFocusCatalogStatus()
   const model = (temp ? agent.model : tuning?.model) || ''
   const level = (temp ? agent.thinkingLevel : tuning?.thinkingLevel) || ''
   // 沿用的是谁:已存成员留空 = 用它自己的设置;临时成员的定义就是这里,留空 = 会话模型 / 引擎缺省档。
@@ -249,7 +250,8 @@ function MemberTuning({ agent, models, temp, tuning, onChange }: {
       models={models.filter((m) => (m.modelType || 'llm') === 'llm')}
       value={model}
       onChange={(id) => onChange({ model: id })}
-      defaultLabel={inherited.model ? follow(modelNameById(inherited.model, models, t)) : t('teamProfile.tuneModelDefault')}
+      defaultLabel={inherited.model ? follow(modelNameById(inherited.model, models, t, undefined, catalogStatus)) : temp ? t('agentProfile.followSession') : t('teamProfile.tuneModelDefault')}
+      namingCatalog={models} catalogStatus={catalogStatus}
       ariaLabel={`${agentName(agent)} ${t('teamProfile.tuneModel')}`}
     />
     <select className="team-member-effort" aria-label={`${agentName(agent)} ${t('teamProfile.tuneEffort')}`} value={level} onChange={(e) => onChange({ thinkingLevel: e.target.value as ThinkingLevel | '' })}>
@@ -265,7 +267,7 @@ function TempMember({ agent, onChange, onBack }: { agent: NormalAgentDef; onChan
   const models = useApp((s) => s.modelsResp?.models)
   return <div className="team-temp-member"><header className="agent-character-hero"><div className="agent-portrait small"><AgentAvatar name={agentName(agent)} fill /></div><h2>{agentName(agent)}</h2></header><p className="agent-profile-muted">{t('teamProfile.tempScope')}</p><div className="agent-config-fields">
     {(['name', 'description'] as const).map((key) => <label className="agent-field" key={key}>{t(`agentProfile.${key}`)}<input value={agent[key]} maxLength={key === 'name' ? 120 : key === 'description' ? 300 : undefined} onChange={(e) => onChange({ [key]: e.target.value })} /></label>)}
-    <ProfileModelField models={models || []} value={agent.model} label={t('agentProfile.model')} onChange={(model) => onChange({ model })} />
+    <ProfileModelField models={models || []} value={agent.model} label={t('agentProfile.model')} defaultLabel={t('agentProfile.followSession')} onChange={(model) => onChange({ model })} />
     {/* 临时成员的缺省跟着团队 / 会话走,不是全局那一档 → 「跟随默认」不写括号(Codex 10-25 评审) */}
     <ProfileSelectField field="thinking" label={t('agentProfile.thinking')} value={agent.thinkingLevel || ''} options={thinkingOptions(t, { knownDefault: false })} onChange={(v) => onChange({ thinkingLevel: v as NormalAgentDef['thinkingLevel'] })} />
     <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={agent.approvalMode || ''} options={approvalOptions(t, { knownDefault: false })} onChange={(v) => onChange({ approvalMode: v as NormalAgentDef['approvalMode'] })} />

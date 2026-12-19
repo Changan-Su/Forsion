@@ -359,7 +359,7 @@ const h = ctx.desk?.registerCompanion({
 
 ## 摘要栏插件卡:ctx.summary(2026-10-25 起)
 
-Tangu 聊天右侧的**摘要栏**是一叠卡片:进度、后台(后台进程)、产物、来源、工作范围、Agent Desk。插件可以加一张卡,和内置卡同一个栈 ——
+Tangu 的**摘要栏**是一叠卡片(2.15.1 之后住在右侧栏的「概览」标签里,之前叠在聊天右侧):进度、后台(后台进程)、产物、来源、工作范围、Agent Desk。插件可以加一张卡,和内置卡同一个栈 ——
 用户能拖动排序(鼠标停在卡头上,计数那一格换成拖动把手,按住卡头拖;右键卡头有「移到最上 / 最下 / 恢复默认」),顺序由宿主按卡片记住。
 插件卡按注册顺序排在 Agent Desk 前面。**开合跟着内容走(2026-10-29 起)**:`count` 变大 = 来了新东西,卡自己展开;用户手动开 / 收只管到这一轮对话结束,
 不落盘;车道放不下时宿主先收掉最久没来新东西的卡,只剩一张还放不下就缩它的正文封顶。
@@ -381,11 +381,11 @@ const h = ctx.summary?.registerCard({
 ```
 
 - **只在桌面 Tangu 上存在**(同 `ctx.desk`):web / 移动端 / 纯 Amadeus 壳整个没有 `ctx.summary`,一律可选链。
-- **挂载次数**:每个会话的摘要栏一份;同屏两个聊天面板(主区 + 右侧 chat-panel)就是两份;换会话卸载重挂。新对话草稿(还没有会话)不挂插件卡。
+- **挂载次数**:概览只跟主区前台那一格对话,同一时刻一份;侧栏里的对话(chat-panel)、Mini 窗、子会话面板不挂;换会话、换主区前台那格都卸载重挂。新对话草稿(还没有会话)不挂插件卡。
 - **想让卡在有新内容时自己展开,就让 `count` 跟着条数走**:宿主只看「比上一次多」,数字变小不会收起卡。没有计数的卡只按 `defaultCollapsed`。
 - **正文高度上限 240px**(车道放不下时宿主会再缩短,最低约 90px),超出宿主内滚,底部自动渐隐;宽约 252px(卡宽 280 减内边距)。别在正文里再套一层滚动。
 - **没内容就藏起来**:`host.update({ hidden: true })` 不画这张卡(栈里不留空位),有内容了再 `hidden: false`。不要靠渲染空 div 让卡片「消失」。
-- 摘要栏只在聊天列够宽(≥ 760px)时出现;窄了整栈收起,但你的 `mount` 仍挂着 —— 别在不可见时跑重活(`IntersectionObserver` 判)。
+- 概览不在右侧栏前台、或右侧栏收起时,卡可能卸载、也可能只是藏着(仍挂着)—— 别在不可见时跑重活(`IntersectionObserver` 判)。
 - 正文是普通 DOM:用宿主的 CSS 变量(`--text` / `--text-muted` / `--ui-font-meta` …),行样式可以借 `.t2-tsum-row`(图标 + 文字的一行)。
 
 ## 自动化规则播种:ctx.automation(2026-09-02 起)
@@ -424,6 +424,55 @@ void ctx.automation?.ensure([
 - 聊天里的 agent 经 `manage_automation` **不能改/删** `plugin:` 前缀的规则;用户能在自动化 Space 里看、编辑(构建器认得 where / rowFrom / match / skipIfEmpty)。
 - 动作字段速查:`db_row_add.skipIfEmpty`(cells 的一个键,展开为空则跳过本步);`db_row_edit` 目标行 `rowId` > `rowFrom`(触发行的关联列,多值逐行)> `match {column, value}`(目标表全部命中行)> 触发行;
   单元格值支持 `{{row.X}}` / `{{target.X}}` / `{{= 算术 }}`。形状正典 = `desktop/frontend/src/types.ts` 的 `MuseTriggerUpsert` / `AutomationActionSpec`。
+
+## 随包自动化模板:`automations/<key>.json`(2026-12-18 起,引擎侧)
+
+`ensure` 是插件代码替用户种、恒开着的规则;模板是**给用户挑的**:插件包里放几份写好的规则,用户开启才生效,缺省全关
+(开关放在插件设置里,桌面端入口随后续版本上线;引擎这一侧已经认得)。UI 插件和引擎插件都认,放在插件目录
+(UI 插件 = 包根)下的 `automations/`,一个文件一条,文件名就是 key。拓展包(manifest 写了 `extends` 的)里的模板不认,
+放进主插件包。下面是 `automations/new-order.json`(文件里只能是纯 JSON,不能带注释):
+
+```json
+{
+  "formatVersion": 1,
+  "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
+  "description": { "zh": "订单表新增一行时提醒", "en": "Notify when a row is added to the order table" },
+  "params": [
+    { "key": "table", "type": "db", "name": { "zh": "订单表", "en": "Order table" } },
+    { "key": "perDay", "type": "number", "name": { "zh": "每天至多", "en": "At most per day" }, "default": 20 }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.table}}",
+    "event": "row_added",
+    "max_per_day": "{{param.perDay}}",
+    "actions": [{ "type": "notify", "title": "新订单", "body": "{{row.客户}}:{{row.数量}} 件" }]
+  }
+}
+```
+
+- **格式**:`key` 匹配 `^[a-z0-9][a-z0-9-]{0,62}$`;每个插件至多 16 份,单个文件 ≤32 KB;`name` 中英都要有、一行 ≤60 字,
+  `description` 可省、≤200 字;`rule` 就是 `POST /agent/special/muse/triggers` 的规则字段(不写 `desc` / `enabled` / `observe`,
+  宿主拿当前语言的 `name` 当描述;用户不开启就没有这条规则,开启时建出来就是开着的)。`params` 写了就必须是数组。
+  坏文件**照样列出来并写明原因**,不影响别的模板和已经开出来的规则;16 份的名额只数有效模板。
+- **参数位**:`params` 至多 8 个,`key` 匹配 `^[a-zA-Z][a-zA-Z0-9_]{0,31}$`,`type` 取 `db` / `file` / `folder` / `number` /
+  `text` / `agent`,`default` 可省。`{{param.<key>}}` 只在字符串值里替换,整串就是一个 `number` 参数时替换成数字;
+  别的 `{{…}}`(`{{row.X}}`、`{{= … }}`)原样留给引擎。用了没声明的参数 = 模板无效;`cond_type`、`agent_slug`、
+  `actions[].type` 不能用参数(定规则形状和权限的字段要写死)。代入后哪个字段超长就开不了,不会悄悄截断。
+  `db` 参数要填库里的 `.db` 表,建出来的规则记住开启时的库,换库不改绑。
+- **动作边界**:`tool_call` 只能调**本插件自己**声明了 `automationSafe` 的工具(UI 插件 = 同一包里的引擎插件的工具;
+  同 id 的另一个独立引擎插件不算),运行时解析到的工具不归这个插件就不调、并把规则关掉。
+  含 `agent_run` / `send_message` 或指定 `agent_slug` 的模板,开启时只交回规则草稿,用户看过后存成一条普通规则(`w-` 开头的 id),
+  模板来源只作记录,不给任何额外权限;`plugin:` 开头的 id 一律不许带这三样。
+- **开出来的规则**:不用人看的模板建出 `plugin:<插件 id>:<key>`(和 `ensure` 共用命名空间,key 别撞:被代码规则占着的 key 开不了模板)。
+  一份模板只有一条实例。插件升级改了模板,用户没动过的实例在引擎启动和打开设置时自动换成新版(按开启时的库重建,
+  没开库就先不换);**用户改过(edited)的一项不盖**,只提示「有新版」,由用户自己点「恢复模板」。新版加了参数、参数换了类型、
+  参数对不上、要人看过、变无效、监听列预检不过或模板删了,已开的实例都不删不改不关,只提示有新版并写明原因。
+- **模板实例归用户**:插件代码的 `ensure`、`ctx.automation.save`、`ctx.automation.remove` 碰到从模板开出来的规则一律报错,不改不删。
+  用户在自动化面板改过内容的 `ensure` 规则会记 edited,之后 `ensure` 重放只管开关簿记,不再把内容写回去;`ctx.automation.save` 的保存不算用户改。
+- **插件停用 / 启用**:引擎插件停用时宿主关掉它的模板实例(不记成用户关的),再启用时只把没被用户关掉的重新打开。
+- 列表、开启、恢复、停用、启用五个接口(`GET /agent/special/automation/plugin-templates?plugin=<id>`、`POST …/enable`、
+  `POST …/reset`、`POST …/pause`、`POST …/resume`)只给这台电脑上的桌面界面用:远程、手机本地引擎都拿不到,插件不必自己调。
 
 ## 插件自己的触发事件:ctx.automation.registerTrigger / emit(2026-10-30 起)
 
