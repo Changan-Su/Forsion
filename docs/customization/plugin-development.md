@@ -1777,7 +1777,7 @@ ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount 
 
 写 `external: true` 才接库外的这三种文件（系统「用 Forsion 打开」、聊天里的文件引用、Agent 工作台里的本机文件）。库外挂载时 `file.io` 只读：`readBytes(path)` 只读当前这个文件，超过宿主的体积上限（128 MB）会报错；`writeBytes` 一律拒绝，也没有 `saveCopy`。宿主不往 Office 原文件写任何东西，也不在旁边生成文件。
 
-文件打不开（损坏、带宏、加密）时，给用户一个「用系统程序打开」按钮，调用 `mount(el, file)` 里的 `file.openWithSystem?.()`。它只打开当前这个文件，不接受路径参数；智库里的文件按文件树右键「用系统程序打开」的方式打开，库外只认 `.pdf` / `.docx` / `.xlsx` / `.pptx`。宿主打不开时返回 `false`。网页、手机和旧宿主上没有这个方法，这时隐藏按钮：
+文件打不开（损坏、带宏、加密）时，给用户一个「用系统程序打开」按钮，调用 `mount(el, file)` 里的 `file.openWithSystem?.()`。它只打开当前这个文件，不接受路径参数；库内库外都只认 `.pdf` / `.docx` / `.xlsx` / `.pptx`（宿主按真实目标核对，认领别的后缀也打不开），智库里的文件还要求真实位置仍在智库内。系统接受了打开请求才返回 `true`，打不开或视图已关闭返回 `false`。只有桌面本机智库提供这个方法；网页、手机、桌面在线智库和旧宿主上没有，这时隐藏按钮：
 
 ```js
 if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })

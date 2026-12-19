@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { externalSystemOpenPath, readExternalOffice } from './externalFile'
+import { externalSystemOpenPath, openCheckedWithSystem, readExternalOffice, vaultSystemOpenPath } from './externalFile'
 
 const homes: string[] = []
 afterEach(async () => { await Promise.all(homes.splice(0).map((p) => fs.rm(p, { recursive: true, force: true }))) })
@@ -54,5 +54,38 @@ describe('external Office read bridge', () => {
     await expect(externalSystemOpenPath(path.join(h, 'macro.xlsm'))).rejects.toThrow('absolute')
     await expect(externalSystemOpenPath('b.docx')).rejects.toThrow('absolute')
     await expect(externalSystemOpenPath(path.join(h, 'alias.pdf'))).rejects.toThrow('regular')
+  })
+
+  it('system open: a rejected request never reaches the OS opener (shell.openPath stub); true only when the OS accepted', async () => {
+    const h = await home()
+    const root = path.join(h, 'vault'); const outside = path.join(h, 'outside')
+    await fs.mkdir(path.join(root, 'Docs'), { recursive: true }); await fs.mkdir(outside)
+    await fs.writeFile(path.join(root, 'Docs', 'Report.docx'), 'PK')
+    await fs.writeFile(path.join(root, 'tool.exe'), 'MZ')
+    await fs.writeFile(path.join(root, 'run.command'), '#!/bin/sh')
+    await fs.writeFile(path.join(outside, 'Leak.docx'), 'PK')
+    await fs.writeFile(path.join(h, 'ext.exe'), 'MZ')
+    await fs.symlink(path.join(root, 'run.command'), path.join(root, 'fake.docx')) // in-vault link: final target is not Office
+    await fs.symlink(path.join(outside, 'Leak.docx'), path.join(root, 'escape.docx')) // in-vault link pointing outside
+    const shellOpenPath = vi.fn(async (_p: string) => '')
+    const vaultOpen = (rel: string) => openCheckedWithSystem(() => vaultSystemOpenPath(root, path.join(root, rel)), shellOpenPath)
+    const extOpen = (p: string) => openCheckedWithSystem(() => externalSystemOpenPath(p), shellOpenPath)
+
+    await expect(vaultOpen('tool.exe')).rejects.toThrow('PDF or Office') // a plugin claiming .exe still cannot open it
+    await expect(vaultOpen('run.command')).rejects.toThrow('PDF or Office')
+    await expect(vaultOpen('fake.docx')).rejects.toThrow('PDF or Office')
+    await expect(vaultOpen('escape.docx')).rejects.toThrow('outside the vault')
+    await expect(vaultOpen('Docs')).rejects.toThrow('PDF or Office')
+    await expect(openCheckedWithSystem(() => vaultSystemOpenPath(null, path.join(root, 'Docs', 'Report.docx')), shellOpenPath)).rejects.toThrow('No vault')
+    await expect(extOpen(path.join(h, 'ext.exe'))).rejects.toThrow()
+    await expect(extOpen(path.join(root, 'fake.docx'))).rejects.toThrow('regular')
+    expect(shellOpenPath).not.toHaveBeenCalled()
+
+    expect(await vaultOpen('Docs/Report.docx')).toBe(true)
+    expect(shellOpenPath).toHaveBeenLastCalledWith(path.join(await fs.realpath(root), 'Docs', 'Report.docx'))
+    expect(await extOpen(path.join(outside, 'Leak.docx'))).toBe(true)
+    shellOpenPath.mockResolvedValueOnce('No application knows how to open it')
+    expect(await vaultOpen('Docs/Report.docx')).toBe(false) // OS refused → false
+    expect(shellOpenPath).toHaveBeenCalledTimes(3)
   })
 })

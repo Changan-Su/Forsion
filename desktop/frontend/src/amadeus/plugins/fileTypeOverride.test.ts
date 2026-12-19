@@ -300,9 +300,30 @@ describe('⑤ 默认打开方式:谁来开可覆盖的内置类型由用户定',
     localStorage.setItem(FILE_OPENERS_KEY, '{}') // 另一个窗口改回了自动
     syncFileOpeners()
     expect(matchFileType('a.pdf')).toBeDefined()
-    localStorage.setItem(FILE_OPENERS_KEY, 'not json') // 存坏了按没设算
+    localStorage.setItem(FILE_OPENERS_KEY, 'not json') // 存坏了:保留上一份有效值(这里是自动)
     syncFileOpeners()
     expect(matchFileType('a.pdf')).toBeDefined()
+  })
+
+  it('读失败 ≠ 空:存储读坏后改一条 Office 选项,PDF 偏好不被抹掉(缓存与落盘都留着)', () => {
+    setFileOpener('.pdf', 'b')
+    localStorage.setItem(FILE_OPENERS_KEY, '{"\.pdf": tru') // 截断 / 写坏
+    syncFileOpeners() // 别的窗口的 storage 事件读到坏内容:不清空缓存
+    expect(findFileType([a, b], '书.pdf')).toBe(b.item)
+    setFileOpener('.docx', BUILTIN_OPENER)
+    expect(JSON.parse(localStorage.getItem(FILE_OPENERS_KEY)!)).toEqual({ '.pdf': 'b', '.docx': BUILTIN_OPENER })
+    expect(localStorage.getItem(`${FILE_OPENERS_KEY}.unreadable`)).toBe('{"\.pdf": tru') // 坏内容另存一份再覆盖
+    expect(findFileType([a, b], '书.pdf')).toBe(b.item)
+    setFileOpener('.docx', '')
+    localStorage.removeItem(`${FILE_OPENERS_KEY}.unreadable`)
+  })
+
+  it('写之前重读并合并:别的窗口刚改的项不被本窗旧缓存覆盖', () => {
+    setFileOpener('.pdf', 'b')
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': BUILTIN_OPENER })) // 另一个窗口改了,本窗还没收到事件
+    setFileOpener('.xlsx', BUILTIN_OPENER)
+    expect(JSON.parse(localStorage.getItem(FILE_OPENERS_KEY)!)).toEqual({ '.pdf': BUILTIN_OPENER, '.xlsx': BUILTIN_OPENER })
+    setFileOpener('.xlsx', '')
   })
 })
 

@@ -1303,9 +1303,10 @@ export interface FileTypeContribution {
       filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void
       /** Open **this** file with the operating system's default app (2026-12-19+, desktop). Use it for a fallback button
        *  when your view cannot show the file (damaged, macro-enabled, encrypted). Bound to this file: it takes no path.
-       *  Vault files open like the tree's "Open with the system app"; files outside the vault only for `.pdf` /
-       *  `.docx` / `.xlsx` / `.pptx`. Resolves false when the host could not open it. Absent on hosts without system
-       *  apps (web, mobile) and on older hosts — hide the button then. */
+       *  Only `.pdf` / `.docx` / `.xlsx` / `.pptx` are handed to the system (checked by the host on the real target, so
+       *  claiming another suffix does not make it openable); vault files must resolve inside the vault. Resolves true
+       *  only when the system accepted the request, false otherwise and after the view closed. Offered only for a
+       *  desktop local vault: absent on web, mobile, a desktop online vault and older hosts — hide the button then. */
       openWithSystem?: () => Promise<boolean>
     },
   ): (() => void | Promise<void>) | void

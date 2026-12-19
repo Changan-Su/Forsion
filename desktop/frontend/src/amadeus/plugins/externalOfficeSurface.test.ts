@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { externalOfficeSurface } from './externalOfficeSurface'
+import { externalOfficeSurface, releaseExternalSurface } from './externalOfficeSurface'
 
 describe('external Office file view io', () => {
   it('reads only the mounted path and never writes', async () => {
@@ -21,5 +21,26 @@ describe('external Office file view io', () => {
     s.dispose()
     await expect(s.io.readBytes('/tmp/a.xlsx')).rejects.toThrow('closed')
     await expect(externalOfficeSurface('/tmp/a.xlsx', {}).io.readBytes('/tmp/a.xlsx')).rejects.toThrow('unavailable')
+  })
+
+  it('view close: Office io is revoked at once even while the plugin cleanup is pending; PDF keeps its save grace', async () => {
+    const bridge = { readExternalOffice: vi.fn(async () => new Uint8Array()) }
+    const office = externalOfficeSurface('/tmp/Deck.pptx', bridge)
+    let finish!: () => void
+    const pending = new Promise<void>((r) => { finish = r })
+    const dereg = vi.fn()
+    releaseExternalSurface('/tmp/Deck.pptx', office, pending, dereg)
+    expect(dereg).toHaveBeenCalledTimes(1)
+    await expect(office.io.readBytes('/tmp/Deck.pptx')).rejects.toThrow('closed')
+    expect(bridge.readExternalOffice).not.toHaveBeenCalled()
+
+    const pdf = { dispose: vi.fn() }
+    const pdfDereg = vi.fn()
+    releaseExternalSurface('/tmp/书.PDF', pdf, pending, pdfDereg)
+    expect(pdf.dispose).not.toHaveBeenCalled()
+    finish()
+    await pending; await Promise.resolve(); await Promise.resolve()
+    expect(pdf.dispose).toHaveBeenCalledTimes(1)
+    expect(pdfDereg).toHaveBeenCalledTimes(1)
   })
 })

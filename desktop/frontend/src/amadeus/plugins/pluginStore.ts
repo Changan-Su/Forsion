@@ -4275,29 +4275,49 @@ subscribeLocale(() => {
 //    偏好读进模块级缓存:findFileType 到处被同步调用,不能每次去读 localStorage。
 export const FILE_OPENERS_KEY = 'amadeus.fileOpeners'
 export const BUILTIN_OPENER = 'builtin'
-function readFileOpeners(): Record<string, string> {
+/** 偏好存储的三态(读失败 ≠ 空):none = 从没存过;valid = 读到一份对象;failed = 存储读不了或内容解析不了。
+ *  failed 时不把它当空表:缓存保留最后一份已知有效值,写之前也不拿空表去覆盖。 */
+type FileOpenersRead = { kind: 'none' } | { kind: 'valid'; value: Record<string, string> } | { kind: 'failed'; raw?: string }
+function readFileOpeners(): FileOpenersRead {
+  let raw: string | null
+  try { raw = localStorage.getItem(FILE_OPENERS_KEY) } catch { return { kind: 'failed' } }
+  if (raw === null) return { kind: 'none' }
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(FILE_OPENERS_KEY) || '{}')
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, string> : {}
-  } catch {
-    return {}
-  }
+    const v: unknown = JSON.parse(raw)
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return { kind: 'valid', value: Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'string')) as Record<string, string> }
+    }
+  } catch { /* 下面按读失败报 */ }
+  return { kind: 'failed', raw }
 }
-let fileOpeners = readFileOpeners()
+/** 最后一份已知有效的偏好(没读到过有效值时是 {},等同自动)。 */
+let fileOpeners: Record<string, string> = {}
+{
+  const r = readFileOpeners()
+  if (r.kind === 'valid') fileOpeners = r.value
+  else if (r.kind === 'failed') console.warn('[amadeus] 默认打开方式偏好读不了,本次按自动;改选项时先备份原内容再写')
+}
 /** 换一个 fileTypes 数组引用:订阅它的组件(文件树、右键菜单、文件视图、设置页)据此重算 findFileType。 */
 const bumpFileTypes = (): void => usePluginStore.setState((st) => ({ fileTypes: [...st.fileTypes] }))
-/** 设置某个可覆盖后缀的默认打开方式;`''` = 自动。 */
+/** 设置某个后缀的默认打开方式;`''` = 自动。写之前重读存储并合并(别的窗口改过的项不丢);存储读坏时以最后一份
+ *  已知有效值为底稿、不当空表,解析不了的原内容先另存一份再覆盖。 */
 export function setFileOpener(ext: string, pick: string): void {
-  const next = { ...fileOpeners }
+  const r = readFileOpeners()
+  const next = { ...(r.kind === 'valid' ? r.value : r.kind === 'none' ? {} : fileOpeners) }
   if (pick) next[ext] = pick
   else delete next[ext]
   fileOpeners = next
-  try { localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next)) } catch { /* 存不下就只在本次运行生效 */ }
+  try {
+    if (r.kind === 'failed' && r.raw !== undefined) localStorage.setItem(`${FILE_OPENERS_KEY}.unreadable`, r.raw)
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next))
+  } catch { /* 存不下就只在本次运行生效 */ }
   bumpFileTypes()
 }
-/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。 */
+/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。读失败时保留现有缓存,不清空。 */
 export function syncFileOpeners(): void {
-  fileOpeners = readFileOpeners()
+  const r = readFileOpeners()
+  if (r.kind === 'failed') return
+  fileOpeners = r.kind === 'valid' ? r.value : {}
   bumpFileTypes()
 }
 type OwnedFileType = { item: FileTypeContribution; pluginId?: string }

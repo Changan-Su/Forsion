@@ -25,3 +25,11 @@ export function externalOfficeSurface(filePath: string, bridge: Pick<AmadeusApi,
     dispose() { live = false },
   }
 }
+
+/** View-close release for a file view's external io. Only an external **PDF** keeps its io until the plugin's
+ * async cleanup settles (the last annotation save needs the sidecar write); an Office io (read-only, nothing to
+ * save) and everything else is revoked immediately, even while the plugin's cleanup promise is pending. */
+export function releaseExternalSurface(filePath: string, external: { dispose(): void } | null, saving: unknown, dereg: () => void): void {
+  if (external && saving && /\.pdf$/i.test(filePath)) void Promise.resolve(saving).catch(console.error).finally(() => { dereg(); external.dispose() })
+  else { dereg(); external?.dispose() }
+}

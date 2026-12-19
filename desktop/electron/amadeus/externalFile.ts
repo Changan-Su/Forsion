@@ -25,13 +25,42 @@ export async function checkedExternalPath(file: string, suffixes: readonly strin
   return { dir, source, real: await fs.realpath(source) }
 }
 
-/** Suffixes a plugin file view may hand to the system app (`file.openWithSystem`): the same set the bridges serve. */
+/** Suffixes a plugin file view may hand to the system app (`file.openWithSystem`): the same set the bridges serve.
+ * Checked on the **final** target (after realpath), so a plugin that claims `.exe` or a link named `x.docx`
+ * pointing at an executable cannot get it opened. */
 export const SYSTEM_OPEN_SUFFIXES = ['.pdf', ...OFFICE_SUFFIXES] as const
 
+const systemOpenable = (p: string): boolean => (SYSTEM_OPEN_SUFFIXES as readonly string[]).includes(path.extname(p).toLowerCase())
+
 /** Validate an external file view's own path, then return the real path to hand to `shell.openPath`.
- * Same checks as the read bridge: absolute, .pdf/.docx/.xlsx/.pptx, last component a regular file (no symlink). */
+ * Same checks as the read bridge (absolute, .pdf/.docx/.xlsx/.pptx, last component a regular file, no symlink),
+ * plus the suffix again on the resolved target. */
 export async function externalSystemOpenPath(file: string): Promise<string> {
-  return (await checkedExternalPath(file, SYSTEM_OPEN_SUFFIXES, 'PDF or Office')).real
+  const { real } = await checkedExternalPath(file, SYSTEM_OPEN_SUFFIXES, 'PDF or Office')
+  if (!systemOpenable(real)) throw new Error('Expected a PDF or Office file')
+  return real
+}
+
+/** Validate a vault file view's own path (`abs` = the vault manager's lexical resolution) for `shell.openPath`:
+ * the requested name and the realpath'd target must both be .pdf/.docx/.xlsx/.pptx, the target a regular file,
+ * and the target must still be inside the vault root's real path (an in-vault symlink cannot point outside). */
+export async function vaultSystemOpenPath(root: string | null, abs: string): Promise<string> {
+  if (!root) throw new Error('No vault is open')
+  if (!systemOpenable(abs)) throw new Error('Expected a PDF or Office file')
+  const [rootReal, real] = await Promise.all([fs.realpath(root), fs.realpath(abs)])
+  const rel = path.relative(rootReal, real)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Target is outside the vault')
+  if (!systemOpenable(real)) throw new Error('Expected a PDF or Office file')
+  if (!(await fs.stat(real)).isFile()) throw new Error('Expected a regular file')
+  return real
+}
+
+/** Hand a validated target to the OS. `opener` is the OS boundary (`shell.openPath`, which resolves to '' on
+ * success and an error string otherwise); a target that fails validation never reaches it. True only when the
+ * system accepted the open request. */
+export async function openCheckedWithSystem(resolve: () => Promise<string>, opener: (p: string) => Promise<string>): Promise<boolean> {
+  const target = await resolve()
+  return (await opener(target)) === ''
 }
 
 /** Read a .docx / .xlsx / .pptx outside the vault. Read-only; rejects symlinks, other suffixes,
