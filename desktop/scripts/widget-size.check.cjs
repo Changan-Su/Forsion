@@ -7,6 +7,7 @@
  *   S2 编辑布局 → 卡片菜单改档:legacy 小(第一行放大 + 还有 14 条)、中(4 行、不画分组、还有 11 条);aware 菜单里只有它声明的档,改小后收到 size=s
  *   S3 亮 / 暗各截一张;110% 缩放下列表不越出卡
  *   S4 重启:档还在(文件里存的格子)
+ *   S5 forsion://widget/<主页卡 id>(macOS 桌面小组件点按):先切走,点链接 → 回到仪表盘主页,那张卡闪一下
  * 截图进 OUT(缺省 ../../outputs/widget-size)。
  *
  * 用法(cd desktop;先 npx electron-vite build):
@@ -166,6 +167,22 @@ async function main() {
     check('S4 重启后档还在:老卡中、新卡小', await waitTier('1', 'm') && await waitTier('2', 's'), `${await tierOf('1')} ${await tierOf('2')}`)
     check('S4 重启后经典主页摆放仍没写', (await win.evaluate((k) => localStorage.getItem(k), CLASSIC_KEY)) === null)
     await captureWindow(app, path.join(OUT, 'e-after-restart.png'))
+
+    // ── S5 系统桌面小组件点按(forsion://widget/<主页卡 id>)落到仪表盘主页:先切走,再点 → 回主页、那张卡闪一下 ──
+    const link = (url) => app.evaluate(({ app }, u) => { app.emit('open-url', { preventDefault() {} }, u) }, url)
+    check('S5 仪表盘卡带主页卡 id(老卡 = plugin:size-probe/legacy)', await card('1').evaluate((el) => el.closest('[data-dash-home-id]')?.getAttribute('data-dash-home-id')) === 'plugin:size-probe/legacy')
+    await link('forsion://space/tangu')
+    const away = await (async () => { for (let i = 0; i < 40; i++) { if (await win.evaluate(() => localStorage.getItem('forsion_tangu_active_space')) === 'tangu') return true; await sleep(250) } return false })()
+    await link(`forsion://widget/${encodeURIComponent('plugin:size-probe/legacy')}`)
+    let flashed = null
+    for (let i = 0; i < 60 && !flashed; i++) {
+      flashed = await win.evaluate(() => {
+        const el = document.querySelector('.amx-block-flash')
+        return el ? { key: el.getAttribute('data-key'), home: el.getAttribute('data-dash-home-id'), space: localStorage.getItem('forsion_tangu_active_space') } : null
+      })
+      if (!flashed) await sleep(100)
+    }
+    check('S5 切走后点小组件链接 → 回到主页,仪表盘上那张老卡闪一下', away && !!flashed && flashed.key === '1' && flashed.home === 'plugin:size-probe/legacy' && flashed.space === 'home', JSON.stringify({ away, flashed }))
   } catch (e) {
     check('跑完没有抛错', false, e && e.stack ? e.stack.split('\n').slice(0, 4).join(' / ') : String(e))
     await captureWindow(app, path.join(OUT, 'z-error.png')).catch(() => {})
