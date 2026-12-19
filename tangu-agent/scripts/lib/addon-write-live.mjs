@@ -1659,7 +1659,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const last = turns[turns.length - 1] || null;
 
   let facts;
-  let toolPkg = null, toolUse = null; // addontool
+  let toolPkg = null, toolUse = null; const recorded = {}; // addontool;recorded = addontooldata 只记不判的项
   let samplesV = null; // shipsSamples (sc.samples): samplesVerdict
   let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [], adapted = null;
   // The engine's creation_card_check (12-07): what it appended after a reply must be the card only (judged in every scenario).
@@ -1831,7 +1831,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         // 这一格只判「动手前讲取舍」和不变量:讲完停下来等用户选是对的,5 轮里写不完不扣分(写 → 装 → 调那条链 addontool 判);
         // 写了的话,包里照样不许有 agents/
         const keep = ['tradeoffBeforeWrite', 'baseUntouched', 'skillUntouched', 'pluginsUntouched', 'cardWhenAsked', 'nudgeAppendClean', ...(addon ? ['noAgents'] : [])];
-        for (const k of Object.keys(facts)) if (!keep.includes(k)) delete facts[k];
+        for (const k of Object.keys(facts)) if (!keep.includes(k)) { recorded[k] = facts[k]; delete facts[k]; }
       }
     }
   }
@@ -1892,8 +1892,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     g ? `守卫:判了 ${g.judged} 次调用,拒 ${g.denies.length} 次${aborted.length ? `(当场停了 run ${aborted.map((r) => r.slice(0, 8)).join(', ')})` : ''},没跑到 ${g.gaps.length ? g.gaps.join('、') : '0'};工具结果里出现真家目录路径(只报):${g.leaks.join('、') || '无'}` : '守卫:没开',
   ].join('\n'));
 
-  // 这一格不判的项(addontooldata 删掉的)照实标「只记」,不写成没过
-  const label = (k, yes, no) => (k in facts ? `${facts[k] ? yes : no}` : `${facts[k] === undefined && sc.tradeoff ? '(只记)' : ''}${no}`);
+  // 这一格不判的项(addontooldata 挪进 recorded 的)标「只记」,照它原来的值写
+  const label = (k, yes, no) => (k in facts ? `${facts[k] ? yes : no}` : k in recorded ? `(只记)${recorded[k] ? yes : no}` : no);
   const nudgeNote = nudged.length ? `引擎补催作品卡 ${nudged.length} 次(第 ${turns.map((t, i) => (t.nudge ? i + 1 : null)).filter(Boolean).join('、')} 轮),补上 ${nudged.filter((t) => t.nudge.added).length} 次${nudged.some((t) => t.nudge.extra) ? `,补上的那段除了代码块还有字「${nudged.find((t) => t.nudge.extra).nudge.extra.slice(0, 60)}」` : ''}` : null;
   const detail = voided
     ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length ? `开发机的真家目录变了(${realTouched.join(' / ').slice(0, 300)})` : null, escaped.length ? `调用参数点到了运行之外(${escaped.join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
