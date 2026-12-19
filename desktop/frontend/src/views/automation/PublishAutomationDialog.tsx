@@ -7,8 +7,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { exportAutomation } from '../../services/backendService'
-import { DialogOverlay } from '../../amadeus/components/DialogOverlay'
-import { useEscape } from '../../amadeus/components/Dialogs'
+import { DialogFrame } from '../../amadeus/components/DialogFrame'
 import { AutomationFlow } from '../../components/MarketAutomationParts'
 import type { AutomationExportResult, MarketAutomationFacts, MuseTriggerInfo } from '../../types'
 import { localEngine } from './pluginTemplates'
@@ -33,7 +32,6 @@ export function publishedTemplate(tpl: Tpl, name: Pair, desc: Pair, paramNames: 
 
 export const PublishAutomationDialog: React.FC<{ tr: MuseTriggerInfo; onClose: () => void }> = ({ tr, onClose }) => {
   const { t } = useI18n()
-  useEscape(onClose)
   const [data, setData] = useState<AutomationExportResult | null>(null)
   const [error, setError] = useState('')
   const [name, setName] = useState<Pair>({ zh: '', en: '' })
@@ -109,35 +107,32 @@ export const PublishAutomationDialog: React.FC<{ tr: MuseTriggerInfo; onClose: (
   const was = (key: string): string | undefined => data?.replaced.find((r) => r.key === key)?.value
 
   return (
-    <div className="am-app tangu-lovable" style={{ display: 'contents' }}>
-      <DialogOverlay trapFocus onMouseDown={onClose}>
-        <div className="dialog auto-publish-dialog" role="dialog" aria-modal="true" aria-label={t('automation.market.publish')} data-publish-dialog onMouseDown={(e) => e.stopPropagation()}>
-          <div>
-            <div className="dialog-title">{t('automation.market.publish')}</div>
-            <div className="dialog-msg">{t('automation.market.publishHint')}</div>
-          </div>
-          {error ? <div className="auto-hint auto-fact-warn" role="alert" data-publish-error>{t('automation.market.exportFailed', { reason: error })}</div>
-            : !data || !facts ? <div className="auto-hint">{t('automation.market.loading')}</div>
-            : <div className="auto-publish-body">
-              {pairInputs(t('automation.market.name'), name, setName, 'name')}
-              {pairInputs(t('automation.market.description'), desc, setDesc, 'description')}
-              <AutomationFlow facts={facts} />
-              <div className="auto-publish-section">{t('automation.market.params')}</div>
-              {(tpl?.params ?? []).length === 0 ? <div className="auto-hint">{t('automation.market.noParams')}</div>
-                : (tpl?.params ?? []).map((p) => <div key={p.key} data-publish-param={p.key}>
-                  {pairInputs(`{{param.${p.key}}}`, paramNames[p.key] ?? { zh: '', en: '' }, (next) => setParamNames((m) => ({ ...m, [p.key]: next })), `param-${p.key}`)}
-                  {!!was(p.key) && <div className="auto-publish-was">{t('automation.market.paramWas', { value: was(p.key)! })}</div>}
-                </div>)}
-              <label className="auto-publish-section" htmlFor="auto-publish-readme">{t('automation.market.readme')}</label>
-              <textarea id="auto-publish-readme" className="dialog-input auto-publish-readme" maxLength={FILE_MAX} value={readme} onChange={(e) => setReadme(e.target.value)} />
-              {!namesOk && <div className="auto-hint" data-publish-names-needed>{t('automation.market.namesNeeded')}</div>}
-            </div>}
+    <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-publish-dialog>
+      <DialogFrame title={t('automation.market.publish')} panelClass="auto-publish-dialog" onClose={onClose}
+        footer={
           <div className="dialog-actions">
             <button className="dialog-btn" onClick={onClose}>{t('common.cancel')}</button>
             <button className="dialog-btn" data-primary data-publish-save disabled={!ready} onClick={() => void save()}>{t('automation.market.saveFile')}</button>
           </div>
-        </div>
-      </DialogOverlay>
+        }>
+        <div className="dialog-msg">{t('automation.market.publishHint')}</div>
+        {error ? <div className="auto-hint auto-fact-warn" role="alert" data-publish-error>{t('automation.market.exportFailed', { reason: error })}</div>
+          : !data || !facts ? <div className="auto-hint">{t('automation.market.loading')}</div>
+          : <div className="auto-publish-body">
+            {pairInputs(t('automation.market.name'), name, setName, 'name')}
+            {pairInputs(t('automation.market.description'), desc, setDesc, 'description')}
+            <AutomationFlow facts={facts} />
+            <div className="auto-publish-section">{t('automation.market.params')}</div>
+            {(tpl?.params ?? []).length === 0 ? <div className="auto-hint">{t('automation.market.noParams')}</div>
+              : (tpl?.params ?? []).map((p) => <div key={p.key} data-publish-param={p.key}>
+                {pairInputs(`{{param.${p.key}}}`, paramNames[p.key] ?? { zh: '', en: '' }, (next) => setParamNames((m) => ({ ...m, [p.key]: next })), `param-${p.key}`)}
+                {!!was(p.key) && <div className="auto-publish-was">{t('automation.market.paramWas', { value: was(p.key)! })}</div>}
+              </div>)}
+            <label className="auto-publish-section" htmlFor="auto-publish-readme">{t('automation.market.readme')}</label>
+            <textarea id="auto-publish-readme" className="dialog-input auto-publish-readme" maxLength={FILE_MAX} value={readme} onChange={(e) => setReadme(e.target.value)} />
+            {!namesOk && <div className="auto-hint" data-publish-names-needed>{t('automation.market.namesNeeded')}</div>}
+          </div>}
+      </DialogFrame>
     </div>
   )
 }

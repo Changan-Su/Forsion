@@ -172,7 +172,9 @@ registerMessages({
 /** 本宿主能装的类型(window.tangu.marketTypes;缺省 = 全部)。**在组件里求值**:模块求值时宿主桥可能还没装好。 */
 function hostContentTypes(): MarketType[] {
   const declared = window.tangu?.marketTypes
-  return Array.isArray(declared) ? CONTENT_TABS.filter((tp) => declared.includes(tp) || BROWSE_TYPES.includes(tp)) : CONTENT_TABS
+  if (!Array.isArray(declared)) return CONTENT_TABS
+  // 什么都不能装的宿主(网页主入口:只有商店视图)不加自动化,否则它就不再是「只有商店视图」
+  return CONTENT_TABS.filter((tp) => declared.includes(tp) || (declared.length > 0 && BROWSE_TYPES.includes(tp)))
 }
 
 /** 「插件」分类下一起列出的类型(2026-10-05):Agent / Space 不再各占一格导航,并进「插件」。
