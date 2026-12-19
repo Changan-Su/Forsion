@@ -8,7 +8,7 @@ import { formatRelative } from '../format/time'
 import type { EngineTarget } from '../services/engine/targets'
 import type { DiscoveredMcp } from '../types'
 import { HUMAN_CHANGED_EVENT } from '../services/humanCollaboration'
-import { applyImport, getImportPlan, holdImport, ignoreImport, scanImport, startImportPlan, undoImport, type ImportLedger, type ImportPlan, type ImportPlanSkill, type ImportPlanView, type ImportScan, type ImportTool } from '../services/backendService'
+import { applyImport, getImportPlan, holdImport, ignoreImport, releaseImport, scanImport, startImportPlan, undoImport, type ImportLedger, type ImportPlan, type ImportPlanSkill, type ImportPlanView, type ImportScan, type ImportTool } from '../services/backendService'
 import './externalImport.css'
 
 /** 从其他 AI 导入(11-03,方案 B):「我 › 画像」顶上的提示行 / 完成条 + 一张审阅单;技能库和设置里也打开同一张单。
@@ -167,7 +167,8 @@ export function ExternalImportEntry({ engine, layout = 'inline' }: { engine: Eng
   if (hidden || !scan) return null
   const sheet = open && <ExternalImportSheet engine={engine} onClose={() => setOpen(false)} />
   const show = () => { setUndone(null); setOpen(true) }
-  const last = scan.last
+  // 导入到某个 Agent 的那笔有它自己的完成条(资料页),Space 级入口不认它
+  const last = scan.last && !scan.last.agent ? scan.last : null
   const recent = last && !last.undoneAt && Date.now() - last.at < 24 * 3600_000
   const undo = async () => {
     if (!last || busy) return
@@ -322,11 +323,14 @@ export function ExternalImportSheet({ engine, onClose, target }: { engine: Engin
     if (!plan || busy || !target) return
     setBusy(true); setError('')
     try {
-      await holdImport(engine, plan.id)
-      target.onFill({ plan, picked: [...picked], edits, memory, memoryItems: memory ? memoryItems : 0,
+      const out: AgentImportFill = { plan, picked: [...picked], edits, memory, memoryItems: memory ? memoryItems : 0,
         instructions: plan.items.filter((i) => i.dest === 'instructions' && on(i.id, i.locked)).map(itemText),
         persona: plan.items.filter((i) => i.dest === 'persona' && on(i.id, i.locked)).map(itemText),
-        skills: plan.skills.filter((s) => on(s.key, s.locked)) })
+        skills: plan.skills.filter((s) => on(s.key, s.locked)) }
+      // 全不勾 = 放弃这次导入:不用再持有(单过期了也要能清掉),草稿那边会释放旧单
+      if (out.instructions.length || out.persona.length || out.skills.length || out.memoryItems) await holdImport(engine, plan.id)
+      if (!alive.current) { void releaseImport(engine, plan.id).catch(() => {}); return }
+      target.onFill(out)
       onClose()
     } catch (e) { fail(e); if (alive.current && (e as any)?.code === 'IMPORT_PLAN_GONE') setStep('sources') }
     finally { if (alive.current) setBusy(false) }

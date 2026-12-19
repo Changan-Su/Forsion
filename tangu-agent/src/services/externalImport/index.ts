@@ -132,7 +132,8 @@ async function askModel(userId: string, modelId: string, lang: string, part: Sni
     let dest: ImportDest = it.dest; let project: string | undefined;
     // 去处只认这个模式里有的:导入到 Agent 时没有协作说明(AGENT.md),Space 级没有指令 / 人格
     if (target === 'agent' && dest === 'agent') dest = 'instructions';
-    if (target !== 'agent' && (dest === 'instructions' || dest === 'persona')) dest = 'agent';
+    // Space 级照旧丢掉模型编出来的 instructions / persona,不把它们转进协作说明
+    if (target !== 'agent' && (dest === 'instructions' || dest === 'persona')) return [];
     if (dest === 'project') {
       // 路径只能是片段里带的那个,模型不许编;对不上就当作没有项目的规矩
       const own = [...new Set(from.flatMap((s) => (s.project ? [s.project] : [])))];

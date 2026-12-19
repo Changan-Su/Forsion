@@ -940,7 +940,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   </div>
   const shownName = automatic ? agentName({ name: '', nameZh: suggestion.nameZh, nameEn: suggestion.nameEn }) : agentName(draft) || agentName(agent)
   return <div className={`agent-profile${compact ? ' compact' : ''}${creating ? ' is-draft' : ''}`} data-agent-profile={creating ? undefined : agent.slug} data-agent-create={creating ? '' : undefined}
-    onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); if (creating) void createNew(); else if (dirty) void save() } }}>
+    onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); if (importOpen) return; if (creating) void createNew(); else if (dirty) void save() } }}>
     <header className="agent-character-hero">
       {/* 头部即「基本信息」:头像点开即换(立即保存),名称 / 简介原地编辑、走下方同一保存栏。 */}
       <div className="agent-portrait-slot">

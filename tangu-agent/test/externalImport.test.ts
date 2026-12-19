@@ -287,6 +287,8 @@ describe('import into a new agent', () => {
     const space = await planned({ pasted: '说话语气平和,句子短。' });
     expect(space.target).toBeUndefined();
     expect(space.items.some((i) => i.dest === 'instructions' || i.dest === 'persona')).toBe(false);
+    // 模型在 Space 级答出 persona 也照旧丢掉,不转进协作说明
+    expect(space.items.some((i) => i.text === '语气平和,句子短。')).toBe(false);
     expect(systems.at(-1)).not.toMatch(/"persona"/);
   });
 
