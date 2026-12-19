@@ -800,6 +800,14 @@ export const SettingsModal: React.FC<{
   const [logs, setLogs] = useState<string[] | null>(null)
   // Forsion 账号 / provider OAuth 登录态
   const [authSt, setAuthSt] = useState<AuthStatusInfo | null>(null)
+  // Web pages: the status line's account state, from the page's own account (authStatus). Kept apart from authSt, which
+  // the web never filled (plugin grants and voice read authSt; this fix leaves them as they were). null = not known yet.
+  const [webSignedIn, setWebSignedIn] = useState<boolean | null>(null)
+  const refreshWebSignedIn = (): void => {
+    const status = window.tangu?.authStatus
+    if (!status) return
+    void status().then((v) => setWebSignedIn(!!v?.loggedIn && v.tokenValid !== false)).catch(() => setWebSignedIn(null))
+  }
   const pluginGrantAccount = authSt ? accountKeyOf(authSt) : undefined
   const authRequest = useRef(0)
   const syncRequest = useRef(0)
@@ -1079,7 +1087,7 @@ export const SettingsModal: React.FC<{
     setDraft(p.cfg)
     setTestResult('')
     setLogs(null)
-    if (!isDesktop) return
+    if (!isDesktop) { refreshWebSignedIn(); return }
     setCfgLoadError('')
     refreshSyncStatus()
     const configRequest = ++savedConfigRequest.current
@@ -2018,7 +2026,7 @@ export const SettingsModal: React.FC<{
                         {externalConn
                           ? <span>{t('settingsmodal.status.external', { state: t(connState === 'ok' ? 'settingsmodal.status.connOk' : connState === 'err' ? 'settingsmodal.status.connErr' : 'settingsmodal.status.connPending') })}</span>
                           : <span>{t('settingsmodal.status.backend', { state: backendSt ? t(BACKEND_STATE_LABEL[backendSt.state] || 'settings.backend.state.stopped') : t('common.loading') })}</span>}
-                        {cloudAccount && <span>{t('settingsmodal.status.account', { state: authSt?.loggedIn && authSt.tokenValid !== false ? t('settings.overview.signedIn') : t('settings.overview.signedOut') })}</span>}
+                        {cloudAccount && (isDesktop || webSignedIn !== null) && <span>{t('settingsmodal.status.account', { state: (isDesktop ? authSt?.loggedIn && authSt.tokenValid !== false : webSignedIn) ? t('settings.overview.signedIn') : t('settings.overview.signedOut') })}</span>}
                       </span>
                       {isDesktop && cloudAccount && !(authSt?.loggedIn && authSt.tokenValid !== false) && (
                         <button type="button" className="btn ghost sm" onClick={() => openSubPage('forsion', ACCOUNT_SUB)}>

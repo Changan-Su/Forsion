@@ -31,6 +31,8 @@ registerMessages({
   'unit.entries.opening': { zh: '正在打开…', en: 'Opening…' },
   'unit.entries.newTab': { zh: '在新标签页打开', en: 'Open in new tab' },
   'unit.entries.noteOffline': { zh: '{name}暂时连不上，稍后再试', en: "Can't reach {name} right now. Try again later." },
+  'unit.entries.noteUnavailable': { zh: '现在进不去{name}，刷新页面后再试', en: "Can't open {name} right now. Reload the page and try again." },
+  'unit.entries.noteStalled': { zh: '{name}还没打开，没反应的话再点一次', en: "{name} hasn't opened yet. If nothing happens, try again." },
   'unit.entries.noteUnsaved': { zh: '还有改动没存好，先留在这里，稍后再试', en: "Some changes haven't saved yet, so you're still here. Try again in a moment." },
   'unit.entries.current': { zh: '当前', en: 'Current' },
 })
@@ -50,7 +52,9 @@ const STATUS_WAIT_MS = 3000
 const within = <T,>(p: Promise<T>, ms: number): Promise<T> => Promise.race([p,
   new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
 
-export type WebEntryStay = 'offline' | 'unavailable' | 'unsaved'
+/** Why a switch stayed on this page. stalled = the navigation was started but this page is still here after a while. */
+export type WebEntryStay = 'offline' | 'unavailable' | 'unsaved' | 'stalled'
+const LEAVE_STALL_MS = 10_000
 
 type Target = Pick<WebEntryRow, 'url' | 'status'>
 /** The row with this id as the directory has it now: undefined = no directory for this account; null = gone. */
@@ -59,10 +63,10 @@ const targetNow = (id: string): Target | null | undefined => {
   if (!dir) return undefined
   if (id === 'home') return dir.home ? { url: dir.home.url, status: null } : null
   const r = dir.rows.find((x) => x.id === id)
-  return r ? { url: webRowUrl(r, workspaceBase(dir, placeNow().apiBase)), status: r.status === 'unknown' ? null : r.status } : null
+  return r ? { url: webRowUrl(r, workspaceBase(dir, placeNow().apiBase), dir.accountHint), status: r.status === 'unknown' ? null : r.status } : null
 }
 
-/** Switch this tab to another row. Resolves with why it stayed, or never (the page is leaving).
+/** Switch this tab to another row. Resolves with why it stayed; once navigating, only if the page is still here after a while.
  *  - An unreachable state that did not come from this page's own read (cache, or a source kept stale) is checked
  *    against the service first (bounded); the row is then taken again by id, address and all.
  *  - Unsaved edits are written first, with the same strict barrier an account change runs; if that does not finish
@@ -94,11 +98,15 @@ export async function leaveForWebEntry(row: Pick<WebEntryRow, 'id' | 'url' | 'st
     target = after
   }
   location.assign(webEntrySwitchUrl(target.url!))
-  return new Promise<never>(() => {})
+  // Normally the page unloads before this. A navigation that was cancelled or never went anywhere must not keep the
+  // panel busy (every later click would be swallowed without a word).
+  return new Promise<WebEntryStay>((resolve) => setTimeout(() => resolve('stalled'), LEAVE_STALL_MS))
 }
 
-const stayNote = (why: WebEntryStay, name: string): string | null =>
-  why === 'unavailable' ? null : translate(why === 'offline' ? 'unit.entries.noteOffline' : 'unit.entries.noteUnsaved', { name })
+// Every stay says why: a click that changes nothing and says nothing reads as broken.
+const STAY_NOTE: Record<WebEntryStay, string> = { offline: 'unit.entries.noteOffline', unavailable: 'unit.entries.noteUnavailable',
+  unsaved: 'unit.entries.noteUnsaved', stalled: 'unit.entries.noteStalled' }
+export const stayNote = (why: WebEntryStay, name: string): string => translate(STAY_NOTE[why], { name })
 
 const rowName = (r: WebEntryRow): string => r.kind === 'home' ? translate('unit.directory.home') : r.name
 

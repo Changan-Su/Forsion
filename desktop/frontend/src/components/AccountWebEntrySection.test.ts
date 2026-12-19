@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const flush = vi.hoisted(() => ({ fn: vi.fn<(strict?: boolean) => Promise<void>>() }))
 vi.mock('../amadeus/store/pageStore', () => ({ flushAllScopes: (strict?: boolean) => flush.fn(strict) }))
 
-import { leaveForWebEntry, webEntrySwitchUrl } from './AccountWebEntrySection'
+import { leaveForWebEntry, stayNote, webEntrySwitchUrl } from './AccountWebEntrySection'
 import { useWebEntries } from './webEntries'
 
 const OTHER = 'https://other.example.com/web/'
@@ -98,6 +98,26 @@ describe('leaveForWebEntry', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(read).toHaveBeenCalledTimes(3)
     expect(assign).toHaveBeenCalledWith(`${OTHER}?unit-switch=1`)
+  })
+
+  it('a navigation that never leaves the page releases the panel after a while (later clicks are not swallowed)', async () => {
+    vi.useFakeTimers()
+    try {
+      flush.fn.mockResolvedValue()
+      let stayed: string | undefined
+      void leaveForWebEntry({ id: 'other', url: OTHER, status: 'online' }).then((v) => { stayed = v })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(assign).toHaveBeenCalledWith(`${OTHER}?unit-switch=1`)
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(stayed).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(stayed).toBe('stalled')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('every way of staying says why (a silent click reads as broken)', () => {
+    for (const why of ['offline', 'unavailable', 'unsaved', 'stalled'] as const) expect(stayNote(why, 'Hong Kong')).toMatch(/\S/)
+    expect(stayNote('unavailable', 'Hong Kong')).toMatch(/Hong Kong/)
   })
 
   it('a row with no way in on the web stays, nothing written', async () => {
