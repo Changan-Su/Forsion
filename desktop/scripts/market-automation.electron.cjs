@@ -311,6 +311,7 @@ async function main() {
       save: !document.querySelector('[data-publish-save]')?.disabled,
       inputs: document.querySelectorAll('[data-publish-dialog] input').length,
     }))
+    await win.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished))).catch(() => {}) // 等弹窗淡入完再拍
     await shoot(win, SHOTS, 'publish-dialog-light')
     await win.locator('[data-publish-save]').click()
     await waitFor(() => win.evaluate(() => !!window.__zipBlob && !!window.__zipName), 10000)

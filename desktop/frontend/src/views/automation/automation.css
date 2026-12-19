@@ -252,7 +252,8 @@
 /* 「发布到商店」弹窗(第 3 步) */
 .auto-publish-dialog { width: min(640px, calc(100vw - 48px)); } /* 外框、滚动、Esc 由 DialogFrame 管 */
 .auto-publish-body { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-.auto-publish-row { display: grid; grid-template-columns: minmax(96px, 22%) 1fr 1fr; gap: 8px; align-items: center; }
+.auto-publish-row { display: grid; grid-template-columns: minmax(96px, 22%) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
+.auto-publish-row .dialog-input { min-width: 0; width: 100%; box-sizing: border-box; } /* 输入框按格子宽,不撑出弹窗 */
 .auto-publish-label { font-size: var(--ui-font-meta, 12px); color: var(--text-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auto-publish-section { font-size: var(--ui-font-meta, 12px); font-weight: 600; color: var(--text); margin-top: 4px; }
 .auto-publish-was { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); padding-left: calc(22% + 8px); margin-top: 2px; overflow-wrap: anywhere; }
