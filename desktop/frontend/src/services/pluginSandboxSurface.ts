@@ -10,9 +10,10 @@
 import { registerClientSurface } from './clientSurfaces'
 import { postClientAction } from './agentRunService'
 import { homeVia, hostDesktopMode, targetForSession } from './engine/targets'
-import { PLUGIN_ADDON_ENGINE_CAPABILITY, PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, isSandboxOp } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { ADDON_ENGINE_MIN_APP, PLUGIN_ADDON_ENGINE_CAPABILITY, PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, isSandboxOp } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import { registerMessages, translate } from '../i18n'
 import { addonEngineEnabled } from '../amadeus/plugins/addons/flag'
+import { cmpVersion } from '../../../../tangu-agent/src/contracts/lenientVersion'
 
 registerMessages({
   'sandbox.reportDraft': { zh: '我在沙箱里试「{name}」，发现：{note}', en: 'I tried "{name}" in the sandbox and found: {note}' },
@@ -48,6 +49,12 @@ export function installPluginSandboxSurface(): void {
   })
   const local = () => !!api.installZip && hostDesktopMode() === 'managed' && homeVia() === 'local'
     && !window.tangu?.mobile && !window.tangu?.unitPage && !('__FORSION_UNIT_PAGE__' in window)
+  // addon-engine 的三个条件(Codex 12-19 #1 / #4):开关开着;这台的版本够带引擎那一半的拓展的 minAppVersion(主进程装的时候按运行版本判,
+  // 不够就拒);这条对话跑在本机托管的引擎上(点名只发给它)。版本还没读到 = 不声明(读不到不当成够)
+  let appVersion: string | null = null
+  void window.tangu?.appVersion?.().then((v) => { appVersion = typeof v === 'string' && v ? v : null }).catch(() => {})
+  const engineHalf = () => addonEngineEnabled() && hostDesktopMode() === 'managed' && homeVia() === 'local'
+    && !!appVersion && cmpVersion(appVersion, ADDON_ENGINE_MIN_APP) >= 0
   const pending = new Set<string>()
   const cancel = (runId: string) => {
     if (pending.delete(runId)) api.cancelZip?.(runId)
@@ -56,9 +63,9 @@ export function installPluginSandboxSurface(): void {
     onRunEnd: cancel,
     onReset: () => pending.forEach(cancel),
     // v2(11-15):settings 动作、window 参数、command 的 allowPending;引擎看到它才发这几样。samples(12-09):跑被测拓展自带的样例
-    // addon-engine(12-19):「拓展的工具和技能」开着(和主进程装拓展的那道闸同一个启动快照);引擎的 addon_engine 动作只看它
+    // addon-engine(12-19):见上面 engineHalf;引擎的 addon_engine 动作只看它
     capabilities: () => [PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, ...(local() ? [PLUGIN_INSTALL_ZIP_CAPABILITY] : []),
-      ...(addonEngineEnabled() ? [PLUGIN_ADDON_ENGINE_CAPABILITY] : [])],
+      ...(engineHalf() ? [PLUGIN_ADDON_ENGINE_CAPABILITY] : [])],
     async exec({ runId, ackId, body }) {
       let cmd: { runId?: unknown; sessionId?: unknown; ackId?: unknown; ns?: unknown; op?: unknown; args?: unknown }
       try { cmd = JSON.parse(body) } catch { return }

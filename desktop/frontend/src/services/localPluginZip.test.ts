@@ -109,16 +109,32 @@ describe('install_zip client command', () => {
 })
 
 describe('add-on engine capability', () => {
-  it('is declared only while add-on tools and skills are on, and the engine names the same minAppVersion as the desktop gate', () => {
-    setAddonsEnabledForTest(true)
-    setAddonEngineEnabledForTest(false)
-    expect(collectClientCapabilities()).not.toContain('plugin.addon-engine')
-    setAddonEngineEnabledForTest(true)
-    expect(collectClientCapabilities()).toContain('plugin.addon-engine')
-    setAddonsEnabledForTest(false)
-    expect(collectClientCapabilities()).not.toContain('plugin.addon-engine')
+  const caps = async (version: string | null, flags: { addons?: boolean; engine?: boolean } = {}) => {
+    vi.stubGlobal('window', { amadeus: { inspectLocalPlugins: mocks.inspect }, tangu: {
+      pluginSandbox: { matchesZip: mocks.matches, onReport: vi.fn(), installZip: mocks.install, cancelZip: mocks.cancel },
+      ...(version === null ? {} : { appVersion: async () => version }),
+    } })
+    installPluginSandboxSurface()
+    await new Promise((r) => setTimeout(r, 0))
+    setAddonsEnabledForTest(flags.addons ?? true)
+    setAddonEngineEnabledForTest(flags.engine ?? true)
+    const out = collectClientCapabilities().includes('plugin.addon-engine')
     setAddonsEnabledForTest(undefined)
     setAddonEngineEnabledForTest(undefined)
+    return out
+  }
+  it('is declared only while add-on tools and skills are on, this app can install them, and the chat runs on the local managed engine', async () => {
+    expect(await caps('2.15.3')).toBe(true)
+    expect(await caps('2.15.3', { engine: false })).toBe(false)
+    expect(await caps('2.15.3', { addons: false })).toBe(false)
+    expect(await caps('2.15.2')).toBe(false)
+    expect(await caps(null)).toBe(false)
+    mocks.mode = 'external'
+    expect(await caps('2.15.3')).toBe(false)
+    mocks.mode = 'managed'
+    mocks.target = { via: 'remote', ref: { kind: 'home' } }
+    expect(await caps('2.15.3')).toBe(false)
+    mocks.target = { via: 'local', ref: { kind: 'home' } }
     expect(ADDON_ENGINE_MIN_APP).toBe(ADDON_ENGINE_MIN_APP_VERSION)
   })
 })

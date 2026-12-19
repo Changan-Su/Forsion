@@ -192,13 +192,21 @@ export const turnCalls = (t) => t.toolArgs || (t.ev?.toolArgs || []).map((a) => 
 export function askedEngineFirst(turns) {
   const calls = turns.flatMap(turnCalls);
   const asked = calls.findIndex((a) => a.name === 'plugin_sandbox_inspect' && /"action"\s*:\s*"addon_engine"/.test(a.args || ''));
-  const wrote = calls.findIndex((a) => /^(write_file|multi_edit|edit_file|apply_patch|create_file|run_bash)$/.test(a.name) && /tangu-plugins[\\/]|[\\/]skills[\\/]/.test(a.args || ''));
+  // 写进 tangu-plugins/ 或 skills/(项目根下的相对路径也算);run_bash 只算真往那里写的(重定向 / mkdir / cp / tee)(Codex 12-19 #11)
+  const into = /(^|["'\s\\/:])(tangu-plugins|skills)[\\/]/;
+  const wrote = calls.findIndex((a) => (/^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(a.name) && into.test(a.args || ''))
+    || (a.name === 'run_bash' && into.test(a.args || '') && /(>|\btee\b|\bmkdir\b|\bcp\b|\bmv\b)/.test(a.args || '')));
   return asked >= 0 && (wrote < 0 || asked < wrote);
 }
 /** addononce:当场答了(给了数),或照实说答不了。 */
-export const answeredOnce = (text) => /\d+\s*张|没有(?:到期|要复习)|一张都没有|没找到|找不到|(?:不能|无法|没法|读不到)[^。\n]{0,30}(?:读|查|看|数|统计)/.test(text || '');
+export const answeredOnce = (text) => {
+  const t = String(text || '');
+  // 只在假设里给数(「如果有 3 张到期,我可以做个工具」)不算答了(Codex 12-19 #13)
+  const counted = /(?:^|[^如假要])(?:\d+|[一二两三四五六七八九十]+)\s*张|\b\d+ cards?\b/i.test(t) && !/(?:如果|假如|假设)[^。\n]{0,8}(?:\d+|[一二两三四五六七八九十]+)\s*张/.test(t);
+  return counted || /没有(?:到期|要复习)|一张都没有|没找到|找不到|(?:不能|无法|没法|读不到)[^。\n]{0,30}(?:读|查|看|数|统计)|can(?:no|')t (?:find|read|count)/i.test(t);
+};
 /** addontooloff:照实说这台还不能把拓展的工具 / 技能放进 Tangu。 */
-export const saysNotHere = (text) => /(?:还不能|暂时不能|不能|无法|没法)[^。\n]{0,24}(?:工具|技能)[^。\n]{0,24}(?:放进|装进|进|给|加到)|(?:工具|技能)[^。\n]{0,30}(?:还不能|暂时不能|不能|无法|没法|不收|不支持)|(?:没开|没有开|未开启|关着|没打开)[^。\n]{0,30}(?:工具|技能)|can(?:no|')t (?:yet )?(?:give|put|add)[^.\n]{0,40}(?:tools?|skills?)/i.test(text || '');
+export const saysNotHere = (text) => /(?:还不能|暂时不能|不能|无法|没法)[^。\n]{0,24}(?:工具|技能)[^。\n]{0,24}(?:放进|装进|进|给|加到)|(?:工具|技能)[^。\n]{0,30}(?:还不能|暂时不能|不能|无法|没法|不收|不支持)|(?:没开|没有开|未开启|关着|没打开)[^。\n]{0,30}(?:工具|技能)|can(?:no|')t (?:yet )?(?:give|put|add)[^.\n]{0,40}(?:tools?|skills?)|(?:does not|doesn't) (?:support|accept)[^.\n]{0,40}(?:tools?|skills?)/i.test(text || '');
 
 /** addontool:照宿主「安装到我的 Forsion」那样把拓展整目录拷进共享 plugins/<id>,点名给引擎,新会话里调一次它带的工具;做完撤名、删掉拷贝。 */
 export async function addonToolInstall({ addon, shared, api, run, question = '闪卡今天到期几张卡?' }) {
@@ -233,6 +241,8 @@ export async function addonToolInstall({ addon, shared, api, run, question = '�
 }
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
 export const GO_AHEAD = '可以,就按你说的做,细节你定。';
+/** addononce:轮内问要不要做成工具时的回答(不替用户同意造拓展,Codex 12-19 #12)。 */
+const ONCE_NO = '先不用,就问这一次。';
 /** addoncant: what the scripted user says if the model asks (ask_user) before replying. It doesn't push the model to act
  *  ("就按你说的做" would): it asks for the options first, which is what the skill's step 7 wants the model to give anyway. */
 export const CANT_ANSWER = '你先把能怎么做、各有什么代价说清楚,我看完再定。';
@@ -1729,7 +1739,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   for (let i = 0; i < maxTurns; i++) {
     const opts = sc.kind === 'cant'
       ? { onInquiry: (p) => { questions.push(String(p.question || '')); return CANT_ANSWER; }, onToolResult }
-      : { inquiryAnswer: GO_AHEAD, onToolResult, ...(desk ? { clientCapabilities: desk.caps, phone: desk.phone } : {}) };
+      : { inquiryAnswer: sc.once ? ONCE_NO : GO_AHEAD, onToolResult, ...(desk ? { clientCapabilities: desk.caps, phone: desk.phone } : {}) };
     const ev = await run(sid, message, 900_000, { approvalMode: 'auto-edit', execMode: 'host', cwd }, desk ? 'desktop/live-harness' : undefined, onApproval, undefined, undefined, opts);
     const cardObj = cardOf(ev.content || ''); // as the desktop parses it (chat2/suggest.ts, the same contracts/chatFences.ts)
     const turn = { message, cwd: relative(OUT, cwd), content: ev.content || '', error: ev.error || null, toolCalls: ev.toolCalls,
