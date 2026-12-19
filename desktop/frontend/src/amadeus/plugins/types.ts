@@ -321,8 +321,13 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  `heading` (2026-10-17+): after opening, scroll to the first heading with that text and focus it (the same jump
    *  as `[[note#heading]]` and chat citations; `PluginNoteTask.heading` fits as is). No such heading: the note just
    *  opens. Ignored with `activate: false` (the jump would take focus). Older hosts ignore it and only open the note. To open a database in its table view, pass the `.db`
-   *  path to `openFile`. */
-  openNote?(path: string, options?: { reuseKey?: string; activate?: boolean; newTab?: boolean; heading?: string }): void
+   *  path to `openFile`.
+   *  `preview` (2026-12-19+): open the note in the link preview card first, the same card as a `[[note#heading]]` click
+   *  (its header has Expand, plus New tab / Split where the device offers them), and jump to `heading` there. It follows the person's link preview
+   *  setting, on phones too (where links open the same card): when that is off, or the card is not available (Mini
+   *  windows), or with `reuseKey`, `newTab` or `activate: false`, the note opens as usual. Older hosts ignore it and open the note as usual. For Cmd/Ctrl+click,
+   *  pass `newTab: true` instead. */
+  openNote?(path: string, options?: { reuseKey?: string; activate?: boolean; newTab?: boolean; heading?: string; preview?: boolean }): void
 
   // ── 只读 vault 查询面(2026-08-14+)。纯透传主进程既有能力,**没有任何写口**。
   //    定位(codex 2026-08-14 评审的措辞,别写成「读写自然包含枚举」):这是把外置插件**本来就有的**

@@ -805,11 +805,19 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // reuseKey 让插件 Space 能稳定更新自己声明的文档伴随栏,activate:false 不抢回源视图焦点。
     // 非笔记路径(PDF / 图片 / 白板…)不进笔记编辑器:交给 openFile 按类型开对的视图(同 isPagePipelinePath)。
     // heading(10-17):开完再滚到那个标题(与 [[笔记#标题]] / 聊天引用条同一套 revealHeadingWhenReady,找不到就只开笔记)。
+    // preview(12-19):先进链接预览栈(同正文 [[笔记#标题]]),跟随用户的「链接预览」开关;开不了(开关关着 / Mini 小窗;手机单栏也挂了预览层,同正文链接)、
+    // 或同时要 reuseKey / newTab / activate:false(这些都是整页落点)→ 照旧整页开。⌘ 点由插件改传 newTab。
     openNote: (p, options) => {
       if (!ok()) return
       const heading = typeof options?.heading === 'string' ? options.heading.trim() : ''
       void import('../../amadeusNav').then(async (m) => {
         if (!isPagePipelinePath(String(p ?? ''))) { m.openFile(p); return }
+        if (options?.preview === true && !options.reuseKey && !options.newTab && options.activate !== false) {
+          const nav = await import('../../linkNavigation')
+          if (!ok()) return
+          if (await nav.previewNote(p, heading || undefined)) return
+          if (!ok()) return
+        }
         await m.openNote(p, options)
         // activate:false = 不抢焦点,而跳标题会聚焦那篇笔记 → 这时只开不跳(Codex 评审)
         if (heading && options?.activate !== false && ok()) await m.revealHeadingWhenReady(p, heading)

@@ -70,7 +70,9 @@ interface AutomationState {
   /** 点首页一条 Muse 建议:打开它的草稿(不建规则、不启用)。 */
   openSuggestion(id: string): void
   /** 插件随包模板里要过目的那种:引擎交回的草稿开成未保存的画布(顶上写来处,保存时带 origin)。 */
-  openTemplateDraft(draft: PluginTemplateDraft, meta: { pluginName: string; templateName: string }): void
+  openTemplateDraft(draft: PluginTemplateDraft, meta: { pluginName: string; templateName: string; market?: TemplateDraftState['market'] }): void
+  /** 商店草稿把「添加时要填」的参数代入后原地重开(同一份草稿,不弹「有没存的」)。 */
+  refillTemplateDraft(draft: PluginTemplateDraft, market: NonNullable<TemplateDraftState['market']>): void
   /** 点 × 选了理由(或直接关掉):本地先收,引擎记 dismissed 并写回 Muse 的 LOG。失败 → 放回来并抛给调用方。 */
   dismissSuggestion(id: string, reason?: string): Promise<void>
   /** 从 Automation Space 以外打开一条规则。构建器在 triggers 里找规则,找不到就是空白草稿,保存会把规则盖掉,所以先拉到再开。 */
@@ -101,6 +103,9 @@ export interface TemplateDraftState {
   draft: PluginTemplateDraft
   pluginName: string
   templateName: string
+  /** 商店「自动化」条目的草稿(第 3 步):顶上写「来自商店 · 名称」;params = 参数键与显示名,构建器据此挡没填完的保存。 */
+  /** missing = 引擎说添加时还没填的参数键(构建器按键给一处输入,所有引用一起代入) */
+  market?: { itemId: string; itemName: string; params: Array<{ key: string; name: string }>; missing?: string[]; raw?: PluginTemplateDraft }
   /** 同一模板再开一次也换一张画布(React key)。 */
   nonce: number
 }
@@ -173,6 +178,11 @@ export const useAutomation = create<AutomationState>((set, get) => ({
   openTemplateDraft(draft, meta) {
     if (get().builder && get().leaveGuard?.() === false) return
     set({ sel: null, builder: { template: { draft, ...meta, nonce: ++templateNonce } } })
+  },
+  refillTemplateDraft(draft, market) {
+    const cur = get().builder?.template
+    if (!cur) return
+    set({ builder: { template: { ...cur, draft, market, nonce: ++templateNonce } } })
   },
   async dismissSuggestion(id, reason) {
     const row = get().suggestions.find((s) => s.id === id)
