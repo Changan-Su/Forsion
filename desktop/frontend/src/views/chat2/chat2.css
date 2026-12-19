@@ -2359,7 +2359,7 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
   /* OverlayAt 只给 left / top:定位和层级由这里给(第一步漏了,浮层落在文档流里、窗口外面) */
   position: fixed; z-index: var(--z-menu);
   min-width: 240px; max-width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 4px;
-  background: var(--surface-popover, var(--bg-card)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
+  background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .t2-dm-topics-head { cursor: pointer; }
 .t2-dm-time-topic { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
