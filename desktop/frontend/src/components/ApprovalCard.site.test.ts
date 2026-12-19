@@ -28,7 +28,7 @@ async function render(req: ApprovalRequest, remote = false): Promise<void> {
   ;(window as any).tangu = remote ? { unitPage: true, remoteCaller: true } : {}
   await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(ApprovalCard, { req, onDecide }) })))
 }
-const buttons = (): string[] => [...host.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim())
+const buttons = (): string[] => [...host.querySelectorAll('.approval-choices .cr-row')].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim())
 const zh = (k: string, v?: Record<string, string>): string => translateFor('zh', k, v)
 
 beforeEach(() => {

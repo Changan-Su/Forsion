@@ -32,9 +32,12 @@ describe('ApprovalCard 来源行', () => {
     await render({ ...base, remote: { via: 'tunnel', callerUnit: '0f8e8c1e-9b7a-4c55-9d3e-3a1b2c4d5e6f', callerKind: 'phone', callerName: '小米 14' } })
     expect(source()).toBe(translateFor('zh', 'approval.remote.caller', { name: '小米 14' }))
     expect(source()).toBe('来自远程会话 · 小米 14')
+    // A 细节 1:判定理由进卡顶那一行(「事由 · 为什么问你」),来源仍是一行 .approval-why,排在问话之前
     const rows = [...host.querySelectorAll('.approval-why')]
-    expect(rows[0].hasAttribute('data-approval-remote')).toBe(true)
-    expect(rows[1].textContent).toBe(translateFor('zh', 'approval.why.mode', { mode: translateFor('zh', 'input.approval.autoEdit') }))
+    expect(rows[0].closest('.cr-top')).not.toBeNull()
+    expect(rows[0].textContent).toBe(translateFor('zh', 'approval.why.mode', { mode: translateFor('zh', 'input.approval.autoEdit') }))
+    expect(rows[1].hasAttribute('data-approval-remote')).toBe(true)
+    expect(rows[1].compareDocumentPosition(host.querySelector('.approval-q')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('hub 验过的调用方、名字清洗后为空 → 「已登记设备」,不说成「未识别的客户端」', async () => {

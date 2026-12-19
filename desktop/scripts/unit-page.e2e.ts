@@ -353,9 +353,9 @@ async function main(): Promise<void> {
       const card = await apage.evaluate(() => {
         const c = document.querySelector('.approval-card')!
         return {
-          editable: !!c.querySelector('textarea.approval-edit'),
+          editable: !!c.querySelector('textarea.approval-edit, .approval-cmd-edit'), // 12-19 起命令块上的「改」= 可编辑
           preview: (c.querySelector('.approval-preview')?.textContent || '').trim(),
-          buttons: [...c.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim()),
+          buttons: [...c.querySelectorAll('.approval-choices .cr-label')].map((b) => (b.textContent || '').trim()),
           hint: (c.querySelector('[data-remote-readonly]')?.textContent || '').trim(),
           source: (c.querySelector('[data-approval-remote]')?.textContent || '').trim(),
         }
@@ -365,7 +365,7 @@ async function main(): Promise<void> {
       check('设备页审批卡:写明只能原样批 / 拒', card.hint.includes('只能原样批准或拒绝'), card.hint)
       check('审批卡来源行(P1-K1):来自远程会话 · 调用方设备名', card.source === '来自远程会话 · E2E 手机', card.source)
       // 引擎拒了(假引擎扮 400 REMOTE_ARGS_OVERRIDE_FORBIDDEN)→ 本地化原因上屏,卡片仍待批
-      await apage.locator('.approval-card .approval-actions .btn.primary').click()
+      await apage.locator('.approval-card .approval-choices [data-choice="approve"]').click()
       let toast = ''
       for (let i = 0; i < 20 && !toast.includes('远程连接下不能修改审批的参数'); i++) {
         await apage.waitForTimeout(250)
@@ -377,7 +377,7 @@ async function main(): Promise<void> {
       // P1-K4:点之前在执行设备上关掉「允许远程会话」—— 答审批属基础档,照常送达
       await remoteSessions.setEnabled(false)
       refuse = false
-      await apage.locator('.approval-card .approval-actions .btn.primary').click()
+      await apage.locator('.approval-card .approval-choices [data-choice="approve"]').click()
       for (let i = 0; i < 20 && !stub.seen.approvals.length; i++) await apage.waitForTimeout(250)
       const sent = stub.seen.approvals[0] || {}
       check('批准原样发出:action=approve、不带 argsOverride', sent.action === 'approve' && sent.argsOverride === undefined, JSON.stringify(sent))
@@ -403,7 +403,7 @@ async function main(): Promise<void> {
       const lo = await apage.evaluate(() => {
         const c = document.querySelector('.approval-card')
         return c && {
-          buttons: [...c.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim()),
+          buttons: [...c.querySelectorAll('.approval-choices .cr-label')].map((b) => (b.textContent || '').trim()),
           localOnly: (c.querySelector('[data-local-only]')?.textContent || '').trim(),
           source: (c.querySelector('[data-approval-remote]')?.textContent || '').trim(),
         }
@@ -431,7 +431,7 @@ async function main(): Promise<void> {
       await apage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-approval-localonly-dark.png') })
       await apage.evaluate(() => { const r = document.documentElement; r.classList.remove('dark'); r.setAttribute('data-mode', 'light') })
       const before = stub.seen.approvals.length
-      await apage.locator('.approval-card .approval-actions .btn.danger').click()
+      await apage.locator('.approval-card .approval-choices [data-choice="reject"]').click()
       for (let i = 0; i < 20 && stub.seen.approvals.length === before; i++) await apage.waitForTimeout(250)
       const rej = stub.seen.approvals[stub.seen.approvals.length - 1] || {}
       check('P1-K3 受保护审批:设备页的「拒绝」照常送达', rej.approvalId === 'ra-lo' && rej.action === 'reject', JSON.stringify(rej))

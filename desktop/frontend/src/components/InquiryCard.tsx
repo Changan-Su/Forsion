@@ -2,9 +2,9 @@
  * 询问卡(ask_user / exit_plan_mode):问题 + 选项按钮 + 自由输入;answered/expired 显示灰态。
  * 视觉对齐 ApprovalCard(边框卡片,token CSS)。待答时在输入框上方的托盘里;对话流里只留已答 / 过期的记录。
  */
-import React, { useEffect, useRef, useState } from 'react'
-import { isMacPlatform } from '@lcl/engine'
-import { CircleHelp, Send, CheckSquare, Square, SquareDot, Loader2, Check, Pencil, Undo2, ClipboardList, ChevronDown, ChevronUp } from 'lucide-react'
+import React, { useContext, useState } from 'react'
+import { CircleHelp, CheckSquare, Square, SquareDot, Loader2, ClipboardList, ChevronDown, ChevronUp } from 'lucide-react'
+import { CardTop, ChoiceDeck, ChoiceRows, type Choice } from './ChoiceRows'
 import type { InquiryRequest, TodoItem } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { Markdown } from './Markdown'
 import { useI18n, registerMessages } from '../i18n'
@@ -18,8 +18,11 @@ registerMessages({
   'plan.edit': { zh: '编辑计划', en: 'Edit plan' },
   'plan.sendBack': { zh: '打回', en: 'Request changes' },
   'plan.reject': { zh: '拒绝', en: 'Reject' },
-  'plan.feedbackPlaceholder': { zh: '要改哪里？（反馈会发给 Agent 重做计划）', en: 'What should change? (sent to the agent to revise the plan)' },
-  'plan.sendFeedback': { zh: '发送反馈', en: 'Send feedback' },
+  'plan.sendBackPh': { zh: '打回：写下要改的地方…', en: 'Send back: what should change…' },
+  'plan.manualHint': { zh: '退出计划模式，先不动手', en: 'Leave plan mode without starting' },
+  'plan.rejectHint': { zh: '保持计划模式', en: 'Stay in plan mode' },
+  'plan.q': { zh: '计划写好了，接下来怎么做？', en: 'The plan is ready. What next?' },
+  'plan.why': { zh: '正文见上方计划卡', en: 'Full text in the plan card above' },
   'plan.doneApproved': { zh: '已批准', en: 'Approved' },
   'plan.doneRevised': { zh: '已批准（按你修订的版本）', en: 'Approved (your revised version)' },
   'plan.doneRejected': { zh: '已打回：{answer}', en: 'Sent back: {answer}' },
@@ -28,96 +31,37 @@ registerMessages({
   'inquiry.todoStopped': { zh: '已停止 · {text}', en: 'Stopped · {text}' },
   'inquiry.todoAllDone': { zh: '全部完成', en: 'All done' },
   'inquiry.todoFold': { zh: '收起任务清单', en: 'Collapse task list' },
-  'plan.decisionTitle': { zh: '计划等你拍板（正文见对话里的计划卡）', en: 'The plan needs your decision (full text in the plan card above)' },
-  'inquiry.keys': { zh: '{keys} 选一项 · 直接打字 = 其他回答 · {send} 发出', en: '{keys} pick · Type to answer differently · {send} send' },
 })
-
-/** 托盘里的提问卡出现时,输入框空着(或焦点不在任何输入上)才把键盘交给它;手机(没有悬停 = 触屏)不抢。 */
-function keyboardIdle(): boolean {
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches) return false
-  const a = document.activeElement
-  return !a || a === document.body || (a instanceof HTMLTextAreaElement && a.classList.contains('t2c-ta') && !a.value.trim())
-}
 
 export const InquiryCard: React.FC<{
   req: InquiryRequest
   onAnswer: (answer: string) => void
 }> = ({ req, onAnswer }) => {
   const { t } = useI18n()
-  const [draft, setDraft] = useState('')
+  const deck = useContext(ChoiceDeck)
   const pending = req.status === 'pending'
-  // 借 Comma:用键盘答。编号就是键位,按数字直接选;在选项上直接打字 = 跳进「其他回答」;⌘↵ / Ctrl↵ 发出。
-  // 键位提示只在用过一次键盘后出现(鼠标用户不多看一行字)。
-  const [keys, setKeys] = useState(false)
-  const opts = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (pending && keyboardIdle()) opts.current?.querySelector('button')?.focus({ preventScroll: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  const n = req.options.length
-  const onKey = (e: React.KeyboardEvent): void => {
-    if (!pending || e.nativeEvent.isComposing) return
-    if (!['Tab', 'Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) setKeys(true)
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault()
-      if (draft.trim()) onAnswer(draft.trim())
-      return
-    }
-    if (e.metaKey || e.ctrlKey || e.altKey || !(e.target as HTMLElement).closest('.inquiry-opts')) return
-    if (/^[1-9]$/.test(e.key)) {
-      const i = Number(e.key) - 1
-      if (i < n) { e.preventDefault(); onAnswer(req.options[i]) } else if (i === n) { e.preventDefault(); input.current?.focus() }
-      return
-    }
-    // 不拦这一下:焦点在 keydown 里挪进输入框,这个字由浏览器落进去(大小写、符号都照原样)
-    if (e.key.length === 1 && e.key !== ' ') input.current?.focus()
-  }
-
+  // 审批与选择卡观感 A(12-19):选项是同宽的编号行,最后一行就是自由输入(同一个编号,回车发出)。
+  // 借 Comma 的键盘作答照旧:按数字直接选,在选项上直接打字 = 跳进输入行;键位提示常显(触屏不显示)。
+  const choices: Choice[] = req.options.map((opt, i) => ({ id: `o${i}`, label: opt, onPick: () => onAnswer(opt) }))
+  choices.push({ id: 'free', input: { placeholder: req.options.length ? t('inquiry.placeholderOrFree') : t('inquiry.placeholderAnswer'), onSubmit: (text) => onAnswer(text) } })
   return (
-    <div className={`inquiry-card${pending ? '' : ' resolved'}`} onKeyDown={onKey}>
-      <div className="inquiry-q">
-        <CircleHelp size={14} />
-        {req.question}
-      </div>
+    <div className={`inquiry-card${pending ? '' : ' resolved'}`}>
+      {pending && !deck.inDeck && <CardTop kind={t('deck.kind.inquiry')} />}
       {pending ? (
         <>
-          {req.options.length > 0 && (
-            <div className="inquiry-opts" ref={opts}>
-              {req.options.map((opt, i) => (
-                <button key={i} className="btn ghost sm" style={{ justifyContent: 'flex-start' }} onClick={() => onAnswer(opt)}>
-                  {i + 1}. {opt}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="inquiry-input">
-            <input
-              ref={input}
-              type="text"
-              className="inline-input"
-              value={draft}
-              placeholder={req.options.length ? t('inquiry.placeholderOrFree') : t('inquiry.placeholderAnswer')}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && draft.trim() && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  onAnswer(draft.trim())
-                }
-              }}
-            />
-            <button className="btn primary sm" disabled={!draft.trim()} onClick={() => draft.trim() && onAnswer(draft.trim())}>
-              <Send size={12} /> {t('inquiry.answer')}
-            </button>
-          </div>
-          {keys && n > 0 && (
-            <div className="inquiry-keys">{t('inquiry.keys', { keys: n === 1 ? '1' : `1–${Math.min(n, 9)}`, send: isMacPlatform() ? '⌘↵' : 'Ctrl+↵' })}</div>
-          )}
+          <div className="cr-q inquiry-q-text">{req.question}</div>
+          <ChoiceRows choices={choices} keys="always" autoFocus className="inquiry-choices" />
         </>
       ) : (
-        <div className="inquiry-resolved">
-          {req.status === 'answered' ? t('inquiry.answered', { answer: req.answer ?? '' }) : t('inquiry.expired')}
-        </div>
+        <>
+          <div className="inquiry-q">
+            <CircleHelp size={14} />
+            {req.question}
+          </div>
+          <div className="inquiry-resolved">
+            {req.status === 'answered' ? t('inquiry.answered', { answer: req.answer ?? '' }) : t('inquiry.expired')}
+          </div>
+        </>
       )}
     </div>
   )
@@ -197,10 +141,9 @@ export const PlanDecision: React.FC<{
   onAnswer: (answer: string) => void
 }> = ({ plan, req, busy, onAnswer }) => {
   const { t } = useI18n()
+  const deck = useContext(ChoiceDeck)
   const [draft, setDraft] = useState(plan)
   const [editing, setEditing] = useState(false)
-  const [feedback, setFeedback] = useState('')
-  const [showFeedback, setShowFeedback] = useState(false)
   const pending = req.status === 'pending' && !busy
   const answer = (a: string): void => { if (pending) onAnswer(a) }
   const approve = (auto: boolean): void => {
@@ -209,9 +152,18 @@ export const PlanDecision: React.FC<{
     const revised = editing && draft.trim() && draft !== plan ? draft.trim() : ''
     answer(revised ? `${head}${PLAN_REVISION_MARK}${revised}` : head)
   }
+  // 审批与选择卡观感 A(12-19):五个键收成编号行(键名沿用),「打回」变成输入行,拒绝不染红。回传字面量照旧(planWire.test.ts)。
+  const choices: Choice[] = [
+    { id: 'go', label: editing && draft !== plan ? t('plan.approveEditedGo') : t('plan.approveGo'), onPick: () => approve(true) },
+    { id: 'manual', label: t('plan.approveManual'), hint: t('plan.manualHint'), onPick: () => approve(false) },
+    { id: 'edit', label: editing ? t('common.cancel') : t('plan.edit'), onPick: () => { setEditing((v) => !v); setDraft(plan) } },
+    { id: 'back', input: { placeholder: t('plan.sendBackPh'), onSubmit: (text) => answer(text) } },
+    { id: 'reject', label: t('plan.reject'), hint: t('plan.rejectHint'), onPick: () => answer(PLAN_REJECT) },
+  ]
   return (
     <div className="plan-decision" data-plan-decision={req.inquiryId}>
-      <div className="plan-decision-title"><ClipboardList size={15} /> {t('plan.decisionTitle')}</div>
+      {!deck.inDeck && <CardTop kind={t('deck.kind.plan')} why={t('plan.why')} />}
+      <div className="cr-q plan-decision-q">{t('plan.q')}</div>
       {editing && (
         <textarea
           className="approval-edit plan-edit"
@@ -222,40 +174,7 @@ export const PlanDecision: React.FC<{
           autoFocus
         />
       )}
-      <div className="approval-actions">
-        <button className="btn primary sm" disabled={!pending} onClick={() => approve(true)}>
-          <Check size={13} /> {editing && draft !== plan ? t('plan.approveEditedGo') : t('plan.approveGo')}
-        </button>
-        <button className="btn ghost sm" disabled={!pending} onClick={() => approve(false)}>{t('plan.approveManual')}</button>
-        <button className="btn ghost sm" disabled={!pending} onClick={() => { setEditing((v) => !v); setDraft(plan) }}>
-          <Pencil size={13} /> {editing ? t('common.cancel') : t('plan.edit')}
-        </button>
-        <button className="btn ghost sm" disabled={!pending} onClick={() => setShowFeedback((v) => !v)}>
-          <Undo2 size={13} /> {t('plan.sendBack')}
-        </button>
-        <button className="btn danger sm" disabled={!pending} onClick={() => answer(PLAN_REJECT)}>{t('plan.reject')}</button>
-      </div>
-      {showFeedback && (
-        // 打回必须带反馈:光说「需要修改」模型拿不到可操作信息,下一版大概率照旧。
-        <div className="inquiry-input" data-motion="enter">
-          <input
-            type="text"
-            className="inline-input"
-            value={feedback}
-            placeholder={t('plan.feedbackPlaceholder')}
-            onChange={(e) => setFeedback(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && feedback.trim() && pending && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                answer(feedback.trim())
-              }
-            }}
-          />
-          <button className="btn primary sm" disabled={!feedback.trim() || !pending} onClick={() => feedback.trim() && answer(feedback.trim())}>
-            <Send size={12} /> {t('plan.sendFeedback')}
-          </button>
-        </div>
-      )}
+      <ChoiceRows choices={choices} keys="always" busy={!pending} className="plan-choices" />
     </div>
   )
 }
