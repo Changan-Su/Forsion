@@ -257,6 +257,32 @@ describe('v2 组件快照', () => {
     expect(f.files[STATE]).not.toContain('上一个账号')
   })
 
+  it('publish:排着的清空被后来的一次顶掉 → 后来那次照样先清,不带上一个账号的组件', async () => {
+    const f = fakeDeps({ containerExists: false })
+    await publishDesktopWidgets({ items: { 'pw:demo/posts~e30': { layout: 'item', title: 'A', head: '上一个账号的帖子' } } }, f.deps)
+    const running = publishDesktopWidgets({ items: { 'builtin:week': { layout: 'list', title: 'W', rows: [] } } }, f.deps)
+    const reset = clearDesktopWidgetSnapshot(f.deps)
+    const next = publishDesktopWidgets({ items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    await running
+    expect((await reset).reason).toBe('superseded')
+    expect((await next).ok).toBe(true)
+    const v2 = JSON.parse(f.calls.filter((c) => c.args[1] === 'snapshots').at(-1)!.stdin!)
+    expect(Object.keys(v2.items)).toEqual(['builtin:tasks'])
+    expect(f.files[STATE]).not.toContain('上一个账号')
+  })
+  it('体积上限:各组件快照 / 清单超了从后往前丢,不超助手的 stdin 上限', () => {
+    const big = (i: number) => ({ layout: 'list', title: `t${i}`, rows: Array.from({ length: 8 }, () => ({ title: '字'.repeat(200), time: '字'.repeat(24), meta: '字'.repeat(40), url: 'forsion://note/' + 'a'.repeat(490) })) })
+    const fresh = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`pw:demo/w${i}~${'A'.repeat(1500)}`, big(i)]))
+    const got = mergeItems({}, fresh, now)!
+    expect(Buffer.byteLength(JSON.stringify({ v: 2, updatedAt: now.toISOString(), items: got }))).toBeLessThanOrEqual(240 * 1024)
+    expect(Object.keys(got)[0]).toBe(Object.keys(fresh)[0])
+    const cat = sanitizeCatalog({ groups: [{ id: 'g', name: 'G', entries: Array.from({ length: 120 }, (_, i) => ({ key: `pw:demo/w${i}~${'A'.repeat(1590)}`, name: '字'.repeat(80) })) }] }, now)!
+    expect(Buffer.byteLength(JSON.stringify(cat))).toBeLessThanOrEqual(240 * 1024)
+  })
+  it('镜像往返不缩 count(存下的是截过的 8 行)', () => {
+    const it8 = sanitizeItem({ layout: 'list', title: 'L', rows: Array.from({ length: 12 }, (_, i) => ({ title: `r${i}` })) }, now)!
+    expect(sanitizeItem(it8, now)!.count).toBe(12)
+  })
   it('placed:读到就用;读不到 = 不知道,回上一次已知的(不当成一个都没放)', async () => {
     const ok = fakeDeps({ placedOut: '[{"key":"pw:demo/posts~e30","family":"m"},{"key":"../x","family":"s"}]', containerExists: false })
     expect(await readPlacedWidgets(ok.deps)).toEqual({ known: true, placed: [{ key: 'pw:demo/posts~e30', family: 'm' }] })

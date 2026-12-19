@@ -54,6 +54,9 @@ export const STATE_FILE = 'desktop-widget-state.json'
 export const MAX_ITEMS = 16
 const MAX_ROWS = 8
 const MAX_CATALOG = 120
+/** 一份文件的上限(助手 stdin 收 256 KB):超了从排在后面的往前丢,保证签名包的 group 也写得进。 */
+export const MAX_FILE_BYTES = 240 * 1024
+const bytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), 'utf8')
 /** 宿主认得的版式;扩展认不出的版式 / 更高的 layoutVersion 自己画「更新 Forsion 后显示」。 */
 const LAYOUTS = ['list', 'stat', 'progress', 'item', 'unsupported'] as const
 export type WidgetLayoutV2 = (typeof LAYOUTS)[number]
@@ -141,7 +144,7 @@ const tone = (v: unknown): Tone | undefined => (v === 'accent' || v === 'warn' |
 export function forsionUrl(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined
   const s = v.trim()
-  return s.length <= 2048 && /^forsion:\/\/[^\s]+$/i.test(s) ? s : undefined
+  return s.length <= 512 && /^forsion:\/\/[^\s]+$/i.test(s) ? s : undefined
 }
 const put = <T extends object>(o: T, k: keyof T, v: unknown): void => { if (v !== undefined) (o as Record<string, unknown>)[k as string] = v }
 
@@ -167,7 +170,7 @@ export function sanitizeItem(raw: unknown, now: Date = new Date()): WidgetItemV2
   if (r.private === true) {
     // 系统桌面在应用沙盒外:private 只留标题和「N 条」,别的内容一个字也不写
     out.private = true
-    const n = rows ? rows.length : fnum(r.count)
+    const n = fnum(r.count) ?? (rows ? rows.length : undefined)
     if (n !== undefined && n >= 0) out.count = Math.min(9999, Math.floor(n))
     return out
   }
@@ -187,7 +190,8 @@ export function sanitizeItem(raw: unknown, now: Date = new Date()): WidgetItemV2
         put(row, 'url', forsionUrl(o.url))
         return [row]
       }).slice(0, MAX_ROWS)
-      out.count = Math.min(9999, rows ? rows.length : 0)
+      // 镜像里读回来的已截到 8 行,count 以存下的为准
+      out.count = Math.min(9999, Math.floor(fnum(r.count) ?? (rows ? rows.length : 0)))
       put(out, 'footer', str(r.footer, MAX_TITLE))
       put(out, 'empty', str(r.empty, MAX_TITLE))
       break
@@ -247,7 +251,14 @@ export function sanitizeCatalog(raw: unknown, now: Date = new Date()): WidgetCat
     }
     if (entries.length) groups.push({ id, name, entries })
   }
-  return { v: 1, lang: r.lang === 'en' ? 'en' : 'zh', updatedAt: now.toISOString(), groups }
+  const cat: WidgetCatalog = { v: 1, lang: r.lang === 'en' ? 'en' : 'zh', updatedAt: now.toISOString(), groups }
+  // 体积上限:从最后一组的最后一条往前丢
+  while (cat.groups.length && bytes(cat) > MAX_FILE_BYTES) {
+    const g = cat.groups[cat.groups.length - 1]
+    g.entries.pop()
+    if (!g.entries.length) cat.groups.pop()
+  }
+  return cat
 }
 
 interface MirrorState { items: Record<string, WidgetItemV2>; placed?: PlacedWidget[] }
@@ -305,6 +316,9 @@ export function mergeItems(prev: Record<string, WidgetItemV2> | null, fresh: Rec
   const out: Record<string, WidgetItemV2> = {}
   for (const k of keep) out[k] = next[k]
   for (const k of rest) { if (Object.keys(out).length >= MAX_ITEMS) break; out[k] = prev![k] }
+  // 体积上限:从排在后面的(这次没提到的、旧的)往前丢
+  const keys = Object.keys(out)
+  while (keys.length && bytes({ v: 2, updatedAt: now.toISOString(), items: out }) > MAX_FILE_BYTES) delete out[keys.pop()!]
   return out
 }
 
@@ -412,6 +426,8 @@ let running: Promise<void> | null = null
 let pending: Job | null = null
 /** 上一次助手读到的「放在桌面上的」;发布时写进镜像,重启后读不到助手时还认它。 */
 let lastPlaced: PlacedWidget[] | null = null
+/** 排着的清空(换账号 / 清数据)被后来的一次顶掉时不能丢:记一笔,下一次真写的时候先清。 */
+let resetPending = false
 
 function enqueue<R>(run: (deps: DesktopWidgetDeps) => Promise<R>, deps: DesktopWidgetDeps, superseded: R, failed: R): Promise<R> {
   return new Promise((resolve) => {
@@ -425,11 +441,17 @@ function enqueue<R>(run: (deps: DesktopWidgetDeps) => Promise<R>, deps: DesktopW
 export function writeDesktopWidgetSnapshot(snap: unknown, deps?: DesktopWidgetDeps): Promise<DesktopWidgetWriteResult> {
   const superseded: DesktopWidgetWriteResult = { ok: false, reason: 'superseded' }
   const failed: DesktopWidgetWriteResult = { ok: false, reason: 'write-failed' }
-  return enqueue((d) => writeLegacy(snap, d, true), depsOr(deps), superseded, failed)
+  return enqueue(async (d) => {
+    // 前面排着的清空被这次顶掉了:照清,再写这份
+    if (!resetPending) return writeLegacy(snap, d, true)
+    const r = await publishOnce({ reset: true, items: {}, legacy: snap }, d)
+    return r.legacy ?? failed
+  }, depsOr(deps), superseded, failed)
 }
 
 /** v2 发布:旧快照(今日待办)、各组件快照、选单清单三份各写各的,最后刷新一次。不抛错。 */
 export function publishDesktopWidgets(pub: unknown, deps?: DesktopWidgetDeps): Promise<DesktopWidgetPublishResult> {
+  if (pub && typeof pub === 'object' && (pub as DesktopWidgetPublish).reset === true) resetPending = true
   return enqueue((d) => publishOnce(pub, d), depsOr(deps), { ok: false, reason: 'superseded' }, { ok: false, reason: 'write-failed' })
 }
 
@@ -507,7 +529,11 @@ async function publishOnce(raw: unknown, deps: DesktopWidgetDeps): Promise<Deskt
   const t = resolveTarget(deps)
   if ('fail' in t) return { ok: false, reason: t.fail.ok ? undefined : t.fail.reason }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'bad-snapshot' }
-  const pub = raw as DesktopWidgetPublish
+  const reset = (raw as DesktopWidgetPublish).reset === true || resetPending
+  const pub: DesktopWidgetPublish = { ...(raw as DesktopWidgetPublish), reset }
+  // 清空要连 v2 一起清:被顶掉的那次没带 items 也照清
+  if (reset && !pub.items) pub.items = {}
+  resetPending = false
   const now = new Date()
   const out: DesktopWidgetPublishResult = { ok: false }
   // ① 旧文件:还没升级的扩展照常显示今日待办(失败不连坐)
@@ -561,4 +587,4 @@ export async function readPlacedWidgets(deps?: DesktopWidgetDeps): Promise<{ kno
 }
 
 /** 测试用:清掉内存里记的 placed。 */
-export function resetDesktopWidgetMemory(): void { lastPlaced = null }
+export function resetDesktopWidgetMemory(): void { lastPlaced = null; resetPending = false }
