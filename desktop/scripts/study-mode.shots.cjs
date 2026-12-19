@@ -171,6 +171,7 @@ async function main() {
         quickMore: q('.t2c-quick .t2c-quick-more'),
         subject: (document.querySelector('.t2-subject')?.textContent || '').trim(),
         progress: (document.querySelector('.t2-summary-host .st-progress')?.textContent || '').trim().slice(0, 120),
+        railHeads: [...document.querySelectorAll('.t2-card-head')].filter((e) => e.getClientRects().length > 0).map((e) => (e.innerText || '').trim()).filter(Boolean),
         record: [...el.querySelectorAll('*')].some((n) => n.childElementCount === 0 && /study_record|记进学习本|学习本/.test(n.textContent || '')),
       }
     })
@@ -282,6 +283,7 @@ async function main() {
     check('任务模式:没有分步 / 提示 / 来源卡', tf.steps + tf.hint + tf.cite === 0, tf)
     check('任务模式:围栏原样当代码块', tf.rawFences >= 3, tf.rawFences)
     check('任务模式:没有快捷动作行与课题条', tf.quick.length === 0 && !tf.subject, tf)
+    check('任务模式:小结栏里没有学习插件的卡', !tf.railHeads.some((h) => /学习进度|开始学习|课题/.test(h)), tf.railHeads)
     await shot('task-control.png')
 
     await open('复习光合作用')
