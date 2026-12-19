@@ -47,7 +47,7 @@ const hostTangu = (): typeof window.tangu => (typeof window !== 'undefined' ? wi
  *  规则存在引擎的本机档案里(/agent/special/* 只在 hostExec 的引擎上有),手机接的是云端引擎 —— 那边一律答 404。
  *  闸看宿主的**静态声明**(executionCapabilities.host === false),不看 hostExecution():后者在桌面要等配置
  *  读回来才准,插件 setup 时往往还没到。桌面主进程不声明这一项 = 照旧注入。 */
-const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
+export const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
 import { noteOf, usePageStore } from '../store/pageStore'
 import { subscribeVaultEvents } from './vaultEvents'
 import { createPluginFileOps, insideWorkFolder, probeAbsent } from './pluginFileOps'
@@ -89,7 +89,7 @@ import { openPanel, openObject, useCommandStore, useSpaceStore, nativeHaptic, na
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
-import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, unregisterAutomationTrigger } from '../../services/backendService'
+import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
 import { buildPluginTriggerUpserts, isPluginOwnedRule, normalizeVaultRel } from './pluginAutomation'
 import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
@@ -222,6 +222,8 @@ export const PLUGIN_ENABLE_STAMP_KEY = 'amadeus.plugins.enableStamp'
 const OWED_KEY = 'amadeus.plugins.bundleEngineOwed'
 /** 规则还没停用成功的插件(pendingDisable 的落盘那份):引擎不在时卸载,关掉 App 再开,没这份就没人记得要关,规则一直跑。 */
 const RULES_OWED_KEY = 'amadeus.plugins.rulesOwed'
+/** 停用时暂停过随包模板实例的插件(下次跑起来要 resume);resume 成了才删。 */
+const TEMPLATES_PAUSED_KEY = 'amadeus.plugins.templatesPaused'
 
 /** 外置插件来源:**unit 设备页**(B 端渲染,方案 §11.4 —— 本页就是某台设备曝出来的网页)从该设备的
  *  `unit/plugins` 面拉(相对 base:局域网直连与 server 隧道子路径同一写法);其余环境走
@@ -1463,6 +1465,7 @@ function onBackendReadyEdge(): void {
   replayFailedEnsures()
   replayPluginTriggers()
   replayPendingDisables()
+  replayPendingResumes()
   void syncBundleEngines().catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e))
   addonEngineSync('ready') // 拓展的引擎那一半:名单只在引擎内存里,引擎重启 / 重连后一定重发
 }
@@ -1688,6 +1691,17 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
     await serialByPlugin(pluginId, async () => {
       // 排队期间用户又把插件打开了(它的 setup 多半已经 ensure 过一轮)→ 这次禁用整个作废。
       if (usePluginStore.getState().activeIds.includes(pluginId)) return
+      // 随包模板实例(含存成 w- 的)按 origin 认,前缀那一圈够不着 → 先 pause(不记 disabledBy,启用时 resume 开回)。
+      // 先记「欠一次 resume」再发:发到一半失败,实例可能已关了几条,回来时照样要开回。失败进墓碑,边沿重放。
+      if (isTemplatePluginId(pluginId)) {
+        pendingResume.delete(pluginId)
+        editOwed((o) => o.add(pluginId), TEMPLATES_PAUSED_KEY)
+        try {
+          await switchPluginTemplates(connectionTarget(cfg), pluginId, false)
+        } catch (e) {
+          errors.push(`templates: ${errMsg(e)}`)
+        }
+      }
       let list: Awaited<ReturnType<typeof getMuseTriggers>>
       try {
         list = await getMuseTriggers(connectionTarget(cfg))
@@ -1726,6 +1740,56 @@ function replayPendingDisables(): void {
     st.replays += 1
     st.lastReplayAt = now
     void disablePluginRules(pluginId, true).catch((e) => console.warn(`[amadeus] plugin "${pluginId}" 停用规则重放失败`, e))
+  }
+}
+
+/** 引擎认的模板插件 id(`automationTemplates.isTemplatePluginId`);别的 id 不会有模板实例,不发 pause / resume(发了只会 400 进墓碑)。 */
+const isTemplatePluginId = (id: string): boolean => /^[a-z0-9-]+$/.test(id)
+/** 「待开回」墓碑:插件停用时暂停过的模板实例,重新跑起来要 resume;后端不在 / 发失败留着,就绪边沿重放(同停用,不封顶)。
+ *  新的一次停用作废它(pendingResume.delete + 重新记欠账)。 */
+const pendingResume = new Map<string, PluginDisableState>()
+export function getPluginResumeState(pluginId: string): PluginDisableState | null {
+  return pendingResume.get(pluginId) ?? null
+}
+
+/** 插件又跑起来了 → 开回它停用时暂停的模板实例(只开没人认领的:用户自己关的、引擎停的不动)。
+ *  只在欠着一次 resume 时调(TEMPLATES_PAUSED_KEY):别每次启动都去翻开关。只主窗发。 */
+async function resumePluginTemplates(pluginId: string, replay = false): Promise<void> {
+  ensureReadySubscription()
+  const prev = replay ? pendingResume.get(pluginId) : null
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true }
+  pendingResume.set(pluginId, st)
+  const errors: string[] = []
+  let cancelled = false
+  const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null
+  if (!cfg) errors.push('引擎后端未就绪(等待超时),模板自动化尚未开回')
+  else {
+    await serialByPlugin(pluginId, async () => {
+      // 排队期间插件又被停了:这次开回作废(欠账留着,下次跑起来再开)
+      if (!usePluginStore.getState().activeIds.includes(pluginId)) { cancelled = true; return }
+      try {
+        await switchPluginTemplates(connectionTarget(cfg), pluginId, true)
+      } catch (e) {
+        errors.push(errMsg(e))
+      }
+    })
+  }
+  if (pendingResume.get(pluginId) !== st) return
+  if (cancelled) { pendingResume.delete(pluginId); return }
+  if (errors.length) Object.assign(st, { at: Date.now(), errors, pending: false })
+  else {
+    pendingResume.delete(pluginId)
+    editOwed((o) => o.delete(pluginId), TEMPLATES_PAUSED_KEY)
+  }
+}
+
+function replayPendingResumes(): void {
+  const now = Date.now()
+  for (const [pluginId, st] of Array.from(pendingResume)) {
+    if (st.pending || now - st.lastReplayAt < ENSURE_REPLAY_MIN_GAP_MS) continue
+    st.replays += 1
+    st.lastReplayAt = now
+    void resumePluginTemplates(pluginId, true).catch((e) => console.warn(`[amadeus] plugin "${pluginId}" 开回模板自动化重放失败`, e))
   }
 }
 
@@ -3903,6 +3967,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
     pendingDisable.delete(id)
     editOwed((o) => o.delete(id), RULES_OWED_KEY)
     pendingRulesOff.delete(id)
+    // 停用时暂停过它的模板实例(用户停用 / 前置没齐 / 卸载)→ 开回来。只主窗发,欠着才发。
+    if (windowKind() === 'main' && automationHost() && readOwed(TEMPLATES_PAUSED_KEY).has(id)) {
+      void resumePluginTemplates(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 开回模板自动化失败`, e))
+    }
     return true
   }
 
