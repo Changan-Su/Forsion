@@ -2273,20 +2273,15 @@ export const SettingsModal: React.FC<{
                 )}
 
                 {tab === 'general' && activeSub === 'g-git' && isDesktop && stored && <><GitAccountsSection /><GitSettingsSection /></>}
-                {/* 收件箱(Inbox Space):系统通知开关。非 managedKeys,保存即生效不重启后端。 */}
+                {/* 收件箱(Inbox Space):提醒挪进 设置 → 通知 按类别设(12-19 方案 B)。原「新消息系统通知」开关(inboxNotifyEnabled)
+                    从没有代码读,开着却收不到 → 删掉,换成一行指过去;旧值不迁移(从没生效过)。 */}
                 {tab === 'general' && isDesktop && stored && activeSub === 'g-inbox' && (
-                  <>
-                    <section className="settings-panel">
-                      <div className="settings-control-list">
-                        <SettingsRow anchor="inbox-notify" fit="inline" label={t('settings.inbox.notifyLabel')} description={t('settings.inbox.notifyHint')}
-                          control={<SettingsSwitch checked={stored.inboxNotifyEnabled !== false} label={t('settings.inbox.notifyLabel')} onChange={(on) => void window.tangu!.setConfig({ inboxNotifyEnabled: on }).then(setStored)} />} />
-                      </div>
-                      {/* 所有通知的总开关在另一页(走查续五 W-76);路径跟着左栏分组名走 */}
-                      <div className="hint">{t('settings.inbox.notifyXref').split('{path}').map((part, i) => i === 0 ? part : (
-                        <span key={i}><button type="button" className="settings-xref-link" onClick={() => goTab('notifications')}>{t('settings.group.appearance')} › {t('settings.tab.notifications')}</button>{part}</span>
-                      ))}</div>
-                    </section>
-                  </>
+                  <section className="settings-panel">
+                    <div className="settings-control-list">
+                      <SettingsRow anchor="inbox-notify" fit="inline" label={t('settings.inbox.notifyLabel')} description={t('settings.inbox.notifyHint')}
+                        control={<button type="button" className="btn sm" onClick={() => goTab('notifications')}>{t('settings.inbox.openNotifications')}</button>} />
+                    </div>
+                  </section>
                 )}
 
                 {tab === 'notes' && stored && (
@@ -2986,7 +2981,7 @@ export const SettingsModal: React.FC<{
                 {tab === 'spaces' && <SpacesTab phone={phoneShell} />}
                 {/* Ribbon 两项从外观搬来(设置页规范 v1):改的是左边那条 Space 图标。手机上没有 Ribbon 滚动,不出 */}
                 {tab === 'spaces' && !mobileSettings && <RibbonSettings />}
-                {tab === 'notifications' && <NotificationsTab onOpenInbox={isDesktop && stored ? () => openSubPage('general', 'g-inbox') : undefined} />}
+                {tab === 'notifications' && <NotificationsTab />}
                 {tab === 'statusbar' && <StatusBarTab />}
                 {/* Forsion 插件的设置页(P4):身份卡 + 宿主零件画的设置。深链到一个没有设置的插件(商店「打开」、沙箱)= 照旧落它的详情面。 */}
                 {tab.startsWith('fplugin:') && (() => {

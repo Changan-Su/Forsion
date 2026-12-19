@@ -3416,6 +3416,11 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .settings-control-copy strong { display: block; color: var(--text); font-size: var(--ui-font-meta, 12px); font-weight: 620; }
 .settings-control-copy small { display: block; max-width: 45ch; margin-top: 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: 1.4; }
 .settings-control-row .seg { flex: 0 0 auto; }
+/* 设置零件的分段(看法胶囊 ViewModeSwitch,单选模式)。每格最小宽度比视图头那颗小:设置行窄、五格也要放得下;
+   整行禁用只做半透明(各格自己是 disabled,读屏照样读得到值) */
+.settings-seg { display: inline-flex; min-width: 0; }
+.settings-seg .lcl-vmode-pill { grid-auto-columns: minmax(40px, 1fr); }
+.settings-seg.is-off { opacity: 0.5; }
 /* 行下面的提示块(错误 / 同步结果):行本身不换行,提示另起一块,左右与行内容对齐 */
 .settings-row-notes { display: grid; gap: 4px; padding: 0 15px 12px; }
 .settings-control-row .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
