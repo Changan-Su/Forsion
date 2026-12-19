@@ -4,6 +4,7 @@
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
+import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
 import { WORKSPACE_FORMS, type OpenLayer, type OpenOptions, type OpenResult } from '@lcl/engine/workspaceOpen'
 import { leaseAccountResponse } from './accountResponse'
@@ -627,6 +628,12 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
       resetCardCeremonyHandler?.(result)
     },
+    // 插件用完卡后让宿主重读额度(不收参数:插件写不了额度状态,只能触发重读,防覆盖的修订号照常生效)。同样只认首方内置包
+    accountQuotaChanged: () => {
+      if (!ok()) return
+      if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
+      void refreshAccountQuota()
+    },
     openSwitcher: () => useUiStore.getState().setPalette('switch'),
     ...surface.api, // 真块表面(mountBlocks/getPage/…):内置与外置插件同一份能力,见 blockSurface.tsx
     notify: (m) => useUiStore.getState().notify(m),
@@ -1139,6 +1146,9 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     shadowsInstalled: src.shadowsInstalled,
     supersedes: src.supersedes,
     ...(src.addonEngineHalf ? { addonEngineHalf: true } : {}),
+    // 「拓展的工具和技能」开着时装载器才报(清单不完整时点名据此判哪些目录判得了,addons/host.ts addonEngineFolders)
+    ...(src.addonEngineHalfUnknown ? { addonEngineHalfUnknown: true } : {}),
+    ...(src.shadowedDirs?.length ? { shadowedDirs: [...src.shadowedDirs] } : {}),
   }
 }
 
@@ -4051,13 +4061,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
   attachAddonEngine({
     enabled: () => addonEngineEnabled(),
     isMain: () => windowKind() === 'main' && typeof window !== 'undefined' && !window.tangu?.unitPage && !(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__,
-    ready: () => externalInventoryLoaded && inventoryComplete,
+    ready: () => externalInventoryLoaded,
+    // 不完整时不整份替换,只增减宿主判得了的目录(engineHalf.ts);标记的升降不在这里改(reloadOne 只降不升,见那里)
+    complete: () => inventoryComplete,
     local: () => !!readTangu()?.hostExecution?.(),
     target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
     // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
     call: (t, addons) => pluginAddonsCall(t, addons),
     changed: () => announcePluginRuntimeChanged(),
     plugins: () => get().plugins,
+    wanted: (p) => pluginWanted(p, get().disabledIds),
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
       if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.disabledIds !== prev.disabledIds || s.lastSetupError !== prev.lastSetupError) fn()
     }),

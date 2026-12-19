@@ -4909,6 +4909,9 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .account-pop .ap-row b { font-weight: 600; }
 .account-pop .ap-sub-item { padding-left: 32px; }
 .account-pop .ap-dim { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
+/* 分档重置卡持有行(ResetCardHoldings):当前会员档用不了的卡型变灰 */
+.reset-card-holding[data-usable="false"], .reset-card-holdings-note { color: var(--text-faint); }
+.account-pop .reset-card-holdings.ap-row { display: block; padding-top: 0; }
 /* 菜单里的分组小标题(「切换账号」):灰色小字,不带分隔线,别长得像可点的行(W-01) */
 .account-pop .ap-sec { padding: 6px 9px 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
 /* 账号面板上半的 Unit 段(AccountUnitSection,只在真桌面主窗):面板加宽到 320;整张限高 = OverlayAt(boundary)写在浮层上的

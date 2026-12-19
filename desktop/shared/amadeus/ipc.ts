@@ -805,6 +805,12 @@ export interface ExternalPluginSource {
   /** 拓展包带了引擎那一半(顶层 tangu-plugins/ 或 skills/),且本次启动「拓展的工具和技能」开着、门禁放行了它。
    *  只有桌面主进程的装载器报;渲染层按拓展状态决定点不点它的目录名(`dir`)给引擎。开发副本也报(它点不了名:不在共享 plugins/ 下)。 */
   addonEngineHalf?: boolean
+  /** 拓展包的顶层目录这一轮读不出来(带没带引擎那一半不知道),只在「拓展的工具和技能」开着时报。
+   *  这一行照样列着,但点名不拿它的目录做增减(读失败 ≠ 没带)。 */
+  addonEngineHalfUnknown?: true
+  /** 开发副本遮住的安装版目录名(共享 plugins/ 下的一层),只在「拓展的工具和技能」开着时报。
+   *  开发副本不点名,也不替它点被遮住的那份;之前点过的,点名据此撤掉。 */
+  shadowedDirs?: string[]
   /** 只在商店安装(market-<uuid>)上:同一个包另有一份普通目录的旧安装,被这份取代、已停用(supersededPlainInstalls)。
    *  设置页据此给一行注记 + 「旧的本地安装」一节;卸载商店版时对话框带上它(uninstallPlugin 的 withSuperseded)。 */
   supersedes?: SupersededInstall

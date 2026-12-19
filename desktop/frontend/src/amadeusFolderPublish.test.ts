@@ -19,7 +19,8 @@ function visit(node: ts.Node): void {
 }
 visit(source)
 if (!handler) throw new Error('Folder publish menu handler not found')
-const js = ts.transpile(`(${handler.getText(source)})`, { target: ts.ScriptTarget.ES2022 })
+// TS 6 起 strict 缺省开,transpile 会在前面加 "use strict";——这里要的是单个表达式,关掉它
+const js = ts.transpile(`(${handler.getText(source)})`, { target: ts.ScriptTarget.ES2022, alwaysStrict: false })
 const buildClick = new Function('window', 'menu', 'setMenu', 'navigator', 'useApp', 't', 'entryVaults', 'vaultRoot', 'vaultKind', 'cloudPathFor', 'openCloudSyncDialog', 'fullSync', `return ${js}`)
 const vaults: AmadeusEntrySyncVault[] = [{ vaultRoot: '/vault', cloudName: 'Cloud notes', entries: [{ path: 'Docs', kind: 'folder' }] }]
 

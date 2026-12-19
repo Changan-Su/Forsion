@@ -32,8 +32,8 @@ import { addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
-import { addonHoldReason, addonStatus, attachAddonStoreHost, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
-import { attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineHost } from './engineHalf'
+import { addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
+import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineCandidate, type AddonEngineHost } from './engineHalf'
 import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -121,13 +121,16 @@ export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 
 
 /** 拓展带自己的工具和技能(第 5 期第 3 步):pluginStore 交出点名要用的那一面。只存引用,不订阅、不发请求。
  *  候选 = 装载器报了 addonEngineHalf 的拓展;状态按 addonStatus 算,算不出来 = null(不点名、记「没装上」)。 */
-export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subscribe'> & {
+export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subscribe' | 'folders'> & {
   plugins(): readonly AmadeusPlugin[]
+  /** 用户的开关(pluginWanted):顶层目录读不出来的拓展只按这个和停住记录判「明确不该跑」。 */
+  wanted(p: AmadeusPlugin): boolean
   subscribe(listener: () => void): () => void
 }): void {
   attachAddonEngineHost({
     ...h,
-    candidates: () => h.plugins().filter((p) => p.addonEngineHalf).map((p) => ({ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) })),
+    candidates: () => addonEngineCandidates(h.plugins(), h.wanted),
+    folders: () => addonEngineFolders(h.plugins()),
     subscribe: (listener) => {
       const offStore = h.subscribe(listener)
       const offControl = subscribeAddonControl(listener)
@@ -136,6 +139,25 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
       return () => { offStore(); offControl(); offHooks() }
     },
   })
+}
+
+/** 交给点名计划的拓展:装载器报了 addonEngineHalf 的(按 addonStatus 算状态),和顶层目录读不出来的(只判明确停了没有)。 */
+export function addonEngineCandidates(all: readonly AmadeusPlugin[], wanted: (p: AmadeusPlugin) => boolean): AddonEngineCandidate[] {
+  return all.flatMap((p): AddonEngineCandidate[] => p.addonEngineHalf ? [{ id: p.id, dir: p.dir, dev: p.dev, version: p.version, state: engineStateOf(p) }]
+    : p.addonEngineHalfUnknown && !p.dev ? [{ id: p.id, dir: p.dir, version: p.version, state: null, halfUnknown: true, stopped: explicitlyStopped(p, all, wanted) }]
+      : [])
+}
+
+/** 顶层目录读不出来的拓展(门禁照旧挡着,状态只会是 blocked):明确不该跑 = 用户关了它、只跑原版 / 停住 / 已并入、原插件被关掉。
+ *  原插件不在表里(可能也是读不出来)不算。出错当不知道(不撤)。 */
+function explicitlyStopped(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[], wanted: (p: AmadeusPlugin) => boolean): boolean {
+  try {
+    const hold = addonHoldReason(p, plugins)
+    return !wanted(p) || hold === 'original-only' || hold === 'faulted' || hold === 'merged' || basesOfAddon(p, plugins).some((b) => !wanted(b))
+  } catch (e) {
+    console.error(`[amadeus] add-on stop check failed (${p.id})`, e)
+    return false
+  }
 }
 
 function engineStateOf(p: AmadeusPlugin): AddonStateValue | null {

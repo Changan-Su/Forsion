@@ -416,6 +416,10 @@ await ctx.tts?.speak(text, { signal })
 
 另外三件零碎的：插件可以拿到当前登录的名字（`ctx.app.watchAccountName`，有昵称用昵称，只给名字不给令牌）、必应每日壁纸（`ctx.wallpaper.bing`，由 Forsion 代拉），以及和 Forsion 自己一样样式的右键菜单（`ctx.ui.contextMenu`）。菜单项多、窗口矮时自己滚动；做勾选清单时可以让它点了不关，一次勾好几项。插件还能读到动效偏好（`ctx.app.motion`，2026-11-09 起）：系统减少动态效果、或在设置里选了「只淡入淡出」时别做位移和缩放，和 Forsion 自己的界面同一个判据。
 
+首方内置包用完一张重置卡后，可以调 `ctx.app.showResetCardCeremony?.({ before, after, remainingCards, cardType })` 弹出和账号菜单同一张用卡动画，别的插件调用不起作用。`before` 和 `after` 原样传服务端 `/token-quota/my` 的额度字段。`cardType` 是可选的（2026-12 起），传服务端用卡回执里的卡型（`reset_card`、`reset_card_plus`、`reset_card_pro`、`reset_card_max`、`reset_card_ultra`），动画会写明用掉的是哪张；不传或认不出时只写「重置卡」。旧宿主会忽略这个字段。
+
+首方内置包在自己的页面里用了卡、改了额度后，可以调 `ctx.app.accountQuotaChanged?.()`（2026-12 起，不带参数）告诉宿主额度变了：宿主会重读一次 `/token-quota/my`，头像菜单和聊天里的额度提醒跟着更新。插件不能直接写宿主的额度状态，只能触发重读；比这次重读更早发出的读取不会把新结果盖掉。别的插件调用不起作用，旧宿主没有这个接口。
+
 接管主页的那个核心插件另有一组主页专用接口（`ctx.home`：卡里的内容由宿主画进插件的格子、主页摆放的读写、「编辑主页」命令），普通插件拿不到，也申请不到。
 
 ## 新建 Agent 与导入聊天记录（2026-11-16 起）
@@ -1546,7 +1550,7 @@ const ok = await ctx.tangu?.stop?.({ runId })
 
 ## 摘要栏卡片
 
-Tangu 聊天右侧的摘要栏(2.13.8-beta.1 之后的桌面版本)是一叠卡片:进度、后台、产物、来源、工作范围和 Agent Desk。插件可以用 `ctx.summary?.registerCard` 加一张卡,和内置卡在同一个栈里;插件卡默认排在 Agent Desk 前面,用户拖动排的顺序由宿主记住。卡片的开合跟着内容走:`count` 变大就自动展开;用户手动展开或收起只管到这一轮对话结束,不会被记住;`defaultCollapsed` 决定没有新内容时收不收。车道放不下时,宿主会先收起最久没有新内容的卡,或者把最后一张的正文缩短,所以别假定正文一定有 240px。`mount` 在每个会话的摘要栏里各调用一次(换会话会卸载重挂),`host.sessionId` 是这份所在的会话;`host.update({ count, hidden })` 改卡头的计数、或者先不显示这张卡。正文最高 240px(放不下时会更矮),超出由宿主滚动。只有桌面 Tangu 有摘要栏,所以用可选链;更早的版本没有 `ctx.summary`。接口细节见插件开发技能「摘要栏插件卡」一节。
+Tangu 的摘要栏是一叠卡片,桌面版从 2.13.8-beta.1 起就有:2.15.1 之后的版本住在右侧栏的「概览」标签里,之前的版本叠在聊天右侧(卡宽跟所在的栏走,右侧栏里约 230px,别按固定宽度排版):进度、后台、产物、来源、工作范围和 Agent Desk。插件可以用 `ctx.summary?.registerCard` 加一张卡,和内置卡在同一个栈里;插件卡默认排在 Agent Desk 前面,用户拖动排的顺序由宿主记住。卡片的开合跟着内容走:`count` 变大就自动展开;用户手动展开或收起只管到这一轮对话结束,不会被记住;`defaultCollapsed` 决定没有新内容时收不收。车道放不下时,宿主会先收起最久没有新内容的卡,或者把最后一张的正文缩短,所以别假定正文一定有 240px。`mount` 在每个会话的摘要栏里各调用一次(换会话会卸载重挂),`host.sessionId` 是这份所在的会话;`host.update({ count, hidden })` 改卡头的计数、或者先不显示这张卡。正文最高 240px(放不下时会更矮),超出由宿主滚动。只有桌面 Tangu 有摘要栏,所以用可选链;更早的版本没有 `ctx.summary`。接口细节见插件开发技能「摘要栏插件卡」一节。
 
 ```js
 ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, host) })

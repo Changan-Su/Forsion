@@ -981,6 +981,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         const shadowed = devById.get(id) ?? (MARKET_INSTALL_DIR.test(e.name) && typeof m.id === 'string' ? devById.get(m.id) : undefined)
         if (shadowed) {
           shadowed.shadowsInstalled = true
+          // 「拓展的工具和技能」开着:报出被遮住的目录名,点名据此撤掉之前点过的那份(开发副本不替它点名)
+          if (engineOn) shadowed.shadowedDirs = [...(shadowed.shadowedDirs ?? []), e.name]
           if (shadowed.id !== id) inventoryIncomplete = true
           continue
         }
@@ -1040,6 +1042,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           ...(gate.reason ? { blockedReason: gate.reason } : {}),
           bundle,
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
+          ...(engineDirs === null ? { addonEngineHalfUnknown: true as const } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
             ? { xuanAssetBase: 'forsion-xuan://runtime/' + encodeURIComponent(String(m.version)) + '/' } : {}),
           ...(assets ? { assetBase: assets.base, assetFiles: assets.files } : {}),
