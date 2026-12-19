@@ -1,6 +1,7 @@
 /**
  * 插件模式点名的围栏块画法(modeProse.ts 把围栏换成 div[data-prose=…],这里接手):分步 / 折叠提示 / 来源卡。
- * 折叠提示的展开状态只在内存里(本会话内保持),按「消息 + 块在源码里的位置」记;一次只露一级。
+ * 折叠提示:点开的记录存在本进程内存里(关掉应用就没了),按「消息 id + 块在源码里的位置」记;点开的各级一直展开着。
+ * 第 N 级只在这条消息里前面画着还没点开的第 N-1 级时锁住;前一级不在这条消息里就不锁。
  */
 import React, { useContext, useSyncExternalStore } from 'react'
 import { ChevronRight, FileText, Lightbulb } from 'lucide-react'
@@ -10,7 +11,7 @@ registerMessages({
   'prose.hint': { zh: '提示 {n}', en: 'Hint {n}' },
   'prose.hintLocked': { zh: '先看前一条提示', en: 'Open the previous hint first' },
   'prose.page': { zh: '第 {n} 页', en: 'Page {n}' },
-  'prose.openSource': { zh: '打开原文', en: 'Open source' },
+  'prose.openOriginal': { zh: '打开原文', en: 'Open original' },
 })
 
 /** 这段 Markdown 属于哪条消息(折叠提示的状态按它记);没给 = 状态只活在组件里。 */
@@ -74,10 +75,12 @@ function Hint({ at, level, children }: { at: number; level: number; children: Re
   )
 }
 
-/** 文件名:路径最后一段。 */
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() || p
 
-function Cite({ file, page, href, Anchor, children }: { file: string; page?: number; href: string; Anchor: React.ComponentType<any>; children: React.ReactNode }) {
+/** 「打开原文」:目标解析后要落在会话工作目录或笔记库里(modeProse.citeTarget),否则不给按钮。 */
+export type CiteOpener = React.ComponentType<{ file: string; page?: number; label: string }>
+
+function Cite({ file, page, Open, children }: { file: string; page?: number; Open: CiteOpener; children: React.ReactNode }) {
   const { t } = useI18n()
   return (
     <div className="mode-cite">
@@ -87,20 +90,19 @@ function Cite({ file, page, href, Anchor, children }: { file: string; page?: num
         {page ? <span className="mode-cite-page">{t('prose.page', { n: page })}</span> : null}
       </div>
       {children && <div className="mode-cite-quote">{children}</div>}
-      <div className="mode-cite-foot"><Anchor href={href}>{t('prose.openSource')}</Anchor></div>
+      <Open file={file} page={page} label={t('prose.openOriginal')} />
     </div>
   )
 }
 
-/** Markdown 的 div 组件遇到 data-prose 时交给这里。 */
-export function ProseBlock({ props, Anchor }: { props: Record<string, any>; Anchor: React.ComponentType<any> }): React.JSX.Element {
+export function ProseBlock({ props, Open }: { props: Record<string, any>; Open: CiteOpener }): React.JSX.Element {
   const kind = props['data-prose']
   const at = Number(props['data-at']) || 0
   if (kind === 'steps') return <div className="mode-steps">{props.children}</div>
   if (kind === 'hint') return <Hint at={at} level={Number(props['data-level']) || 1}>{props.children}</Hint>
   if (kind === 'cite') {
     const page = Number(props['data-page']) || undefined
-    return <Cite file={String(props['data-file'] || '')} page={page} href={String(props['data-href'] || '')} Anchor={Anchor}>{props.children}</Cite>
+    return <Cite file={String(props['data-file'] || '')} page={page} Open={Open}>{props.children}</Cite>
   }
   return <div>{props.children}</div>
 }

@@ -2,7 +2,7 @@
  * 会话点名的宿主通用排版(只读):插件模式的渲染声明 → { prose, process, head, empty, terms }。
  * 内置模式(任务 / 私聊 / 团队)一律返回空,画法不变。
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../stores/appStore'
 import { chatModeRender, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
 import type { ModeTerm } from '../../components/modeProse'
@@ -57,70 +57,81 @@ export function useModeRender(sessionId: string | null | undefined): ModeRender 
   return useMemo(() => modeRenderOf(modeId), [modeId, v])
 }
 
-/** 术语表:按会话缓存(同一会话的多条消息共用一次请求),会话切换或 `refreshKey` 变(这条消息 done)时再取;失败 = 不标。 */
-const termCache = new Map<string, readonly ModeTerm[]>()
-const inflight = new Map<string, Promise<readonly ModeTerm[] | null>>()
-function fetchTerms(key: string, fn: NonNullable<ChatModeRender['terms']>, sessionId: string): Promise<readonly ModeTerm[] | null> {
-  const hit = inflight.get(key)
-  if (hit) return hit
+/** 术语表:按「插件给的 terms 函数 + 会话」缓存在进程内(插件重载换了函数 = 旧缓存作废)。
+ *  有缓存就直接用;没有缓存才问一次,这条消息结束(`refreshKey` 变)时再问一次,结果同步给这条会话所有已挂载的消息。
+ *  失败 = 不标,而且这条会话在下一条消息结束前不再问。 */
+type TermsFn = NonNullable<ChatModeRender['terms']>
+const termCache = new WeakMap<TermsFn, Map<string, readonly ModeTerm[]>>()
+const termFailed = new WeakMap<TermsFn, Set<string>>()
+const termInflight = new WeakMap<TermsFn, Map<string, Promise<void>>>()
+const termListeners = new Set<() => void>()
+let termTick = 0
+const termEmit = (): void => { termTick++; for (const l of [...termListeners]) l() }
+const termSubscribe = (cb: () => void) => { termListeners.add(cb); return () => { termListeners.delete(cb) } }
+const termSnap = () => termTick
+const mapOf = <V,>(m: WeakMap<TermsFn, Map<string, V>>, fn: TermsFn): Map<string, V> => { let x = m.get(fn); if (!x) m.set(fn, x = new Map()); return x }
+
+function cleanTerms(r: unknown): ModeTerm[] {
+  if (!Array.isArray(r)) return []
+  return r.slice(0, 300).flatMap((x) => (x && typeof x.term === 'string' && x.term.trim() && x.term.length <= 60
+    ? [{ term: x.term, ...(typeof x.def === 'string' ? { def: x.def.slice(0, 300) } : {}) }] : []))
+}
+
+function fetchTerms(fn: TermsFn, sessionId: string): void {
+  const inflight = mapOf(termInflight, fn)
+  if (inflight.has(sessionId)) return
   const p = Promise.resolve().then(() => fn(sessionId)).then((r) => {
-    if (!Array.isArray(r)) return termCache.get(key) ?? null
-    const clean = r.filter((x) => x && typeof x.term === 'string' && x.term.trim())
-      .map((x) => ({ term: x.term, ...(typeof x.def === 'string' ? { def: x.def } : {}) }))
-    const prev = termCache.get(key)
-    if (prev && JSON.stringify(prev) === JSON.stringify(clean)) return prev
-    termCache.set(key, clean)
-    return clean
-  }, () => termCache.get(key) ?? null).finally(() => { inflight.delete(key) })
-  inflight.set(key, p)
-  return p
+    const clean = cleanTerms(r)
+    const cache = mapOf(termCache, fn)
+    const prev = cache.get(sessionId)
+    if (!prev || JSON.stringify(prev) !== JSON.stringify(clean)) cache.set(sessionId, clean)
+  }).catch(() => {
+    let f = termFailed.get(fn)
+    if (!f) termFailed.set(fn, f = new Set())
+    f.add(sessionId)
+  }).finally(() => { inflight.delete(sessionId); termEmit() })
+  inflight.set(sessionId, p)
 }
 
 export function useModeTerms(sessionId: string | null | undefined, render: ModeRender, refreshKey: unknown): readonly ModeTerm[] | null {
-  const on = !!sessionId && render.prose.has('terms') && !!render.terms
-  const key = `${render.modeId}\n${sessionId}`
-  const [list, setList] = useState<readonly ModeTerm[] | null>(() => (on ? termCache.get(key) ?? null : null))
-  const fn = render.terms
-  const seen = useRef<{ key: string; refresh: unknown } | null>(null)
+  const fn = sessionId && render.prose.has('terms') ? render.terms : null
+  useSyncExternalStore(termSubscribe, termSnap, termSnap)
+  const seen = useRef<{ fn: TermsFn; sid: string; refresh: unknown } | null>(null)
   useEffect(() => {
-    if (!on || !fn) { setList(null); seen.current = null; return }
-    const cached = termCache.get(key) ?? null
-    setList(cached)
-    // 已有缓存、且只是挂载(不是这条刚 done / 换了会话)就不再问
-    const first = !seen.current || seen.current.key !== key
-    const changed = !first && seen.current!.refresh !== refreshKey
-    seen.current = { key, refresh: refreshKey }
-    if (cached && !changed) return
-    let live = true
-    void fetchTerms(key, fn, sessionId!).then((r) => { if (live) setList(r) })
-    return () => { live = false }
-  }, [on, fn, key, refreshKey, sessionId])
-  return on ? list : null
+    if (!fn || !sessionId) { seen.current = null; return }
+    const prev = seen.current
+    const changed = !!prev && prev.fn === fn && prev.sid === sessionId && prev.refresh !== refreshKey
+    seen.current = { fn, sid: sessionId, refresh: refreshKey }
+    if (changed) termFailed.get(fn)?.delete(sessionId) // 这条消息结束了:失败的也再试一次
+    else if (termCache.get(fn)?.has(sessionId) || termFailed.get(fn)?.has(sessionId)) return
+    fetchTerms(fn, sessionId)
+  }, [fn, sessionId, refreshKey])
+  return fn && sessionId ? termCache.get(fn)?.get(sessionId) ?? null : null
 }
 
-/** 所有插件模式点名为 head / empty 的卡 key(这些卡不进小结栏)。 */
-export function modeClaimedCards(renders: Iterable<ChatModeRender>): { surround: Set<string>; rail: Map<string, Set<string>> } {
-  const surround = new Set<string>()
-  const rail = new Map<string, Set<string>>()
-  for (const r of renders) {
-    if (r.surround?.head?.card) surround.add(r.surround.head.card)
-    if (r.empty?.card) surround.add(r.empty.card)
-    for (const c of r.surround?.rail?.cards ?? []) {
-      if (!c.startsWith('plugin:')) continue
-      if (!rail.has(c)) rail.set(c, new Set())
-      rail.get(c)!.add(r.id)
-    }
-  }
-  return { surround, rail }
+/** 卡片 key 的主人(`plugin:<pluginId>:<card>` 的 pluginId);不是插件卡 = null。 */
+export function cardOwner(key: string): string | null {
+  const m = /^plugin:([^:]+):./.exec(key)
+  return m ? m[1] : null
 }
+/** 登记的这张卡确实是 key 里写的那个插件注册的(别名撞上别的插件的 id 时不认)。 */
+export const ownsCard = (e: SummaryCardEntry, key: string): boolean => e.key === key && cardOwner(key) === e.pluginId
 
-/** 小结栏里的插件卡筛选:被模式点名为 head / empty 的不进;rail 点名的只在点名它的模式会话里出;其余照旧。 */
+/** 小结栏里的插件卡筛选。内置模式(任务 / 私聊 / 团队):原样,一张不筛。
+ *  插件模式的会话:出它 `rail.cards` 点名的卡,加上没被任何已知模式点名的插件卡;它自己点名为 head / empty 的不出。 */
 export function railPluginCards(list: readonly SummaryCardEntry[], modeId: string, renders: Iterable<ChatModeRender>): SummaryCardEntry[] {
-  const { surround, rail } = modeClaimedCards(renders)
+  if (!isPluginModeId(modeId)) return list as SummaryCardEntry[]
+  const all = [...renders]
+  const own = all.find((r) => r.id === modeId)
+  const named = new Set<string>()
+  for (const r of all) for (const k of [r.surround?.head?.card, r.empty?.card, ...(r.surround?.rail?.cards ?? [])]) if (k) named.add(k)
+  const mine = new Set(own?.surround?.rail?.cards ?? [])
+  const hide = new Set([own?.surround?.head?.card, own?.empty?.card].filter(Boolean) as string[])
   return list.filter((e) => {
-    if (surround.has(e.key)) return false
-    const owners = rail.get(e.key)
-    return !owners || owners.has(modeId)
+    const owned = cardOwner(e.key) === e.pluginId
+    if (owned && hide.has(e.key)) return false
+    if (owned && mine.has(e.key)) return true
+    return !(owned && named.has(e.key))
   })
 }
 

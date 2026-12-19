@@ -2411,16 +2411,17 @@ button.t2-dm-time-topic:hover { color: var(--text-muted); text-decoration: under
 .mode-cite { margin: .5em 0 .8em; max-width: 620px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow); }
 .mode-cite-head { display: flex; align-items: center; gap: 6px; font-size: .88em; color: var(--text-muted); margin-bottom: 6px; min-width: 0; }
 .mode-cite-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.mode-cite-page { flex: none; padding: 0 6px; border-radius: 4px; background: var(--overlay-light); color: var(--text); }
+.mode-cite-page { flex: none; padding: 0 6px; border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text); }
 .mode-cite-quote { padding-left: 10px; border-left: 2px solid var(--accent-line); color: var(--text); }
 .mode-cite-quote > p { margin: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .mode-cite-foot { margin-top: 6px; font-size: .88em; }
-.mode-term { padding: 0 3px; border-radius: 4px; background: var(--accent-wash); text-decoration: underline solid var(--accent-line); text-underline-offset: 3px; }
+.mode-term { padding: 0 3px; border-radius: var(--radius-xs); background: var(--accent-wash); text-decoration: underline solid var(--accent-line); text-underline-offset: 3px; }
 /* 课题条(surround.head = subject):对话 / 画布切换那一行居中;卡 hidden 时整条不挂。窄窗只留卡自己画的内容。 */
 .t2-subject { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1; max-width: min(560px, calc(100% - 200px));
   display: flex; align-items: center; padding: 3px 12px; border-radius: var(--radius-pill); background: var(--bg-card); box-shadow: var(--card-shadow); overflow: hidden; }
-@media (max-width: 480px) {
-  .t2-subject { max-width: calc(100% - 24px); padding: 0; border-radius: 0; background: none; box-shadow: none; }
+/* 窄的是这一行自己(分屏里的窄列也算),不看整窗;窄时让出左端的看法切换,挨右放 */
+@container lcl-viewhead (max-width: 480px) {
+  .t2-subject { left: auto; right: 8px; transform: translateY(-50%); max-width: calc(100% - 96px); padding: 0; border-radius: 0; background: none; box-shadow: none; }
 }
 /* 空会话卡(empty.card):占空状态的位置 */
-.t2-empty-card { pointer-events: auto; width: min(520px, calc(100vw - 48px)); margin: 0 auto; text-align: left; }
+.t2-empty-card { pointer-events: auto; width: min(520px, 100%); margin: 0 auto; text-align: left; }

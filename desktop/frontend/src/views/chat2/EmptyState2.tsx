@@ -12,8 +12,8 @@ const SETTLE_MS = 250 // 居中时那一块因内容变高变矮(开场建议晚
 const SETTLE_EASE = 'cubic-bezier(0.16, 1, 0.3, 1)' // --ease-out
 const FADE_MS = 150
 
-/** children:插件模式点名的空会话卡(views/chat2/ModeCards);给了就替掉品牌图和诗句,位置与动效照旧。 */
-export function EmptyState2({ title, subtitle, compact = false, center = false, rise = false, children }: { title?: string; subtitle?: string; compact?: boolean; center?: boolean; rise?: boolean; children?: React.ReactNode }) {
+/** children:插件模式点名的空会话卡(views/chat2/ModeCards 的 EmptyModeCard)。拿到原来的品牌图、标题和副标题当 fallback,卡没登记或隐藏时画它;位置与动效照旧。 */
+export function EmptyState2({ title, subtitle, compact = false, center = false, rise = false, children }: { title?: string; subtitle?: string; compact?: boolean; center?: boolean; rise?: boolean; children?: (fallback: React.ReactNode) => React.ReactNode }) {
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
   const riseRef = useRef(rise) // 只认挂载那一刻
@@ -126,13 +126,14 @@ export function EmptyState2({ title, subtitle, compact = false, center = false, 
       if (lift) composer.style.translate = ''
     }
   }, [center])
+  const body = compact ? title : <>
+    <div className="t2-empty-mark"><BrandLogo size={64} /></div>
+    <div className="t2-empty-title">{title || t('chat.emptyTitle')}</div>
+    <div className="t2-empty-sub">{subtitle || t('chat.emptyHint')}</div>
+  </>
   return (
     <div className="t2-empty" ref={ref}>
-      {children ? children : compact ? title : <>
-        <div className="t2-empty-mark"><BrandLogo size={64} /></div>
-        <div className="t2-empty-title">{title || t('chat.emptyTitle')}</div>
-        <div className="t2-empty-sub">{subtitle || t('chat.emptyHint')}</div>
-      </>}
+      {children ? children(body) : body}
     </div>
   )
 }

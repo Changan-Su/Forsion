@@ -103,7 +103,7 @@ const backgroundKey = (r: BackgroundOutcome): string => r.status === 'finished'
   ? (r.exitCode === null ? 'chat.background.update.ended' : 'chat.background.update.finished')
   : r.status === 'timed_out' ? 'chat.background.update.timedOut'
     : r.status === 'failed' ? 'chat.background.update.failed' : 'chat.background.update.stopped'
-import { ToolGroup } from '../../components/ToolGroup'
+import { ToolGroup, describeTool, toolVerb } from '../../components/ToolGroup'
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
 import { DmWorkLine } from './DmParts'
@@ -1331,6 +1331,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             </span>
           </div>
         )}
+        {/* 插件模式过程收起:已经说了话、又在跑工具时,补一行「正在做什么」(过程组件都藏着,不然长工具期间看不出在干嘛) */}
+        {folded && !dm && body && msg.status === 'streaming' && (() => {
+          const cur = [...(msg.toolEvents || [])].reverse().find((ev) => !ev.done)
+          if (!cur) return null
+          const d = describeTool(cur)
+          return <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite" data-mode-current-tool="">{toolVerb(d, cur, t)}{d.target ? ` ${d.target}` : ''}</div>
+        })()}
         {/* 私聊:过程收着,还没开口时画一个「正在输入」的气泡 —— 不然几分钟里线上什么都不动 */}
         {dm && !body && msg.status === 'streaming' && !msg.work && <div className="t2-dm-typing" role="status" aria-label={t('chat.thinking')} data-dm-typing=""><i /><i /><i /></div>}
         {!dm && !body && msg.status === 'streaming' && !msg.work && (folded || (!msg.toolEvents?.length && !msg.reasoning)) && (!msg.live || (!showWaitDetails && msg.live.phase !== 'describing')) && (

@@ -11,7 +11,7 @@
 import type { Root, RootContent, Parent, Text, Code } from 'mdast'
 import type { VFile } from 'vfile'
 import { parseMarkdown } from './markdownParse'
-import { parseFileHref } from './wikiChat'
+import { parseFileHref, resolveAgainst } from './wikiChat'
 
 export type ProseKind = 'steps' | 'hint' | 'terms' | 'cite'
 export interface ModeTerm { term: string; def?: string }
@@ -23,9 +23,11 @@ function fenceClosed(src: string, node: Code): boolean {
   const raw = src.slice(s, e)
   const open = /^[ \t]*(`{3,}|~{3,})/.exec(raw)
   if (!open) return false
-  const lines = raw.replace(/\s+$/, '').split('\n')
+  const lines = raw.replace(/\s+$/, '').split(/\r\n?|\n/)
   if (lines.length < 2) return false
-  const last = lines[lines.length - 1].trim()
+  const tail = lines[lines.length - 1].replace(/^(?:[ \t]*>)*/, '') // 块引用里的收口行带 >
+  if (/^( {4,}|\t)/.test(tail)) return false // 缩进四格以上的 ``` 是正文,不是收口
+  const last = tail.trim()
   return last[0] === open[1][0] && /^(`{3,}|~{3,})$/.test(last) && last.length >= open[1].length
 }
 
@@ -65,9 +67,12 @@ function replaceFence(node: Code, src: string, prose: ReadonlySet<string>, base:
   if (!fenceClosed(src, node)) return null
   const at = base + (node.position?.start.offset ?? 0)
   if (lang === 'steps') {
-    const list = parseMarkdown(node.value).children.find((c) => c.type === 'list' && c.ordered)
-    if (!list) return null
-    return block('steps', { dataAt: at }, [list])
+    // 有序列表画成分步(起始号照原样,CSS 计数从 start 起);列表前后的说明文字照常画,不丢
+    const kids = parseMarkdown(node.value).children
+    if (!kids.some((c) => c.type === 'list' && c.ordered)) return null
+    return block('steps', { dataAt: at }, kids.map((c) => (c.type === 'list' && c.ordered
+      ? { ...c, data: { ...(c.data || {}), hProperties: { style: `counter-reset: mode-step ${(c.start ?? 1) - 1}` } } } as RootContent
+      : c)))
   }
   if (lang === 'hint') {
     const h = parseHintMeta(node.meta)
@@ -76,21 +81,43 @@ function replaceFence(node: Code, src: string, prose: ReadonlySet<string>, base:
   }
   const c = parseCiteMeta(node.meta)
   if (!c) return null
-  // 只认文件链接(同 Markdown 的 urlTransform):协议链接、认不出的路径原样当代码块;页码只给 PDF(别的文件带页码 = 只开文件)
-  const file = encodeURI(c.file)
-  const href = c.page && parseFileHref(`${file}#page=${c.page}`) ? `${file}#page=${c.page}` : parseFileHref(file) ? file : null
-  if (!href) return null
+  // 只认本机文件路径:协议链接、网络共享、认不出的路径原样当代码块。能不能「打开原文」到画的时候按工作目录再判(citeTarget)。
+  if (BAD.test(c.file) || !parseFileHref(c.file) || c.file.split(/[\\/]/).includes('..')) return null
+  const page = c.page && /\.pdf$/i.test(c.file) ? c.page : undefined // 页码只给 PDF:别的文件不写「第 N 页」
   const text = node.value.trim()
-  return block('cite', { dataAt: at, dataFile: c.file, dataHref: href, ...(c.page ? { dataPage: c.page } : {}) },
+  return block('cite', { dataAt: at, dataFile: c.file, ...(page ? { dataPage: page } : {}) },
     text ? [{ type: 'paragraph', children: [{ type: 'text', value: text }] }] : [])
 }
 
-/** 术语切词:长词优先,大小写不敏感(拉丁字母),中文按原样。 */
+const ABS = /^\/|^[A-Za-z]:[\\/]/
+const BAD = /^(?:\\\\|\/\/)|[#|?\0]|^[a-z][a-z0-9+.-]+:/i // 网络共享、协议、会被双链解析当分隔符的 # |
+const norm = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '')
+const same = (a: string, b: string): boolean => (/^[A-Za-z]:/.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b)
+
+/** 来源卡「打开原文」的目标:本机文件、解析后落在某个根(会话工作目录 / 笔记库)里面才给绝对路径,否则 null(卡照画,不给打开)。 */
+export function citeTarget(file: string, cwd: string | null | undefined, roots: ReadonlyArray<string | null | undefined>): string | null {
+  const raw = file.trim()
+  if (!raw || BAD.test(raw) || !parseFileHref(raw)) return null
+  if (raw.split(/[\\/]/).includes('..')) return null
+  if (!ABS.test(raw) && !cwd) return null
+  const abs = norm(ABS.test(raw) ? raw : resolveAgainst(cwd!, raw))
+  for (const r of roots) {
+    if (!r || BAD.test(r)) continue
+    const root = norm(r)
+    if (!root) { if (abs.startsWith('/')) return abs; continue }
+    if (same(abs.slice(0, root.length), root) && abs.length > root.length && abs[root.length] === '/') return abs
+  }
+  return null
+}
+
+/** 术语切词:长词优先,大小写不敏感(拉丁字母),中文按原样;拉丁字母开头 / 结尾的词要求词边界(cat 不标进 educate)。 */
 export function termMatcher(terms: readonly ModeTerm[]): RegExp | null {
   const words = [...new Set(terms.map((t) => t.term.trim()).filter((w) => w.length > 0 && w.length <= 60))]
     .sort((a, b) => b.length - a.length).slice(0, 300)
   if (!words.length) return null
-  return new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu')
+  const esc = (w: string): string => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const edge = /[\p{Script=Latin}\d]/u
+  return new RegExp(words.map((w) => `${edge.test(w[0]) ? '(?<![\\p{L}\\d])' : ''}${esc(w)}${edge.test(w[w.length - 1]) ? '(?![\\p{L}\\d])' : ''}`).join('|'), 'giu')
 }
 
 const NO_TERMS = new Set(['code', 'inlineCode', 'link', 'linkReference', 'heading', 'definition', 'html', 'math', 'inlineMath', 'image', 'imageReference'])

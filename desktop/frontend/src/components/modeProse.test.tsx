@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Markdown } from './Markdown'
-import { parseCiteMeta, parseHintMeta } from './modeProse'
+import { citeTarget, parseCiteMeta, parseHintMeta } from './modeProse'
 import { __resetHints } from './ModeProseBlocks'
 
 vi.mock('../lib/nearViewport', () => ({ whenNear: () => () => {} }))
@@ -33,7 +33,7 @@ describe('modeProse 围栏块', () => {
   it('steps:有序列表画成编号分步块', () => {
     const html = render(STEPS, { prose: ALL })
     expect(html).toContain('class="mode-steps"')
-    expect(html).toMatch(/<ol>\s*<li>先展开<\/li>\s*<li>再相减<\/li>\s*<\/ol>/)
+    expect(html).toMatch(/<ol[^>]*>\s*<li>先展开<\/li>\s*<li>再相减<\/li>\s*<\/ol>/)
     expect(html).not.toContain('<pre')
   })
 
@@ -71,23 +71,48 @@ describe('modeProse 围栏块', () => {
     void mount
   })
 
-  it('cite:文件名 + 第 N 页 + 引文 + 打开原文(链接带 #page=)', () => {
+  it('cite:文件名 + 第 N 页 + 引文;目标在工作目录里才给「打开原文」', () => {
     const html = render(CITE, { prose: ALL })
     expect(html).toContain('class="mode-cite"')
     expect(html).toContain('第3章 误差分析.pdf')
     expect(html).toMatch(/47/)
     expect(html).toContain('第一行')
     expect(html).not.toContain('<pre')
-    expect(html).toContain('%E7%AC%AC3%E7%AB%A0%20%E8%AF%AF%E5%B7%AE%E5%88%86%E6%9E%90.pdf#page=47')
+    expect(html).not.toContain('mode-cite-foot') // 没有工作目录:不给打开
+    const inCwd = render(CITE, { prose: ALL, run: { cwd: '/work/course' } })
+    expect(inCwd).toContain('mode-cite-foot')
   })
 
-  it('cite:协议链接不当文件 = 原样代码块;非 PDF 带页码只开文件', () => {
-    for (const src of ['```cite file="javascript:alert(1)" page="1"\nx\n```', '```cite file="https://evil.example/a.pdf"\nx\n```']) {
+  it('citeTarget:只开工作目录 / 笔记库里的本机文件', () => {
+    const roots = ['/work/course', '/vault']
+    expect(citeTarget('教材/a.pdf', '/work/course', roots)).toBe('/work/course/教材/a.pdf')
+    expect(citeTarget('/vault/书/a.pdf', '/work/course', roots)).toBe('/vault/书/a.pdf')
+    expect(citeTarget('/etc/passwd.txt', '/work/course', roots)).toBeNull() // 根外的绝对路径
+    expect(citeTarget('../secret.pdf', '/work/course', roots)).toBeNull() // 往上跳
+    expect(citeTarget('/work/course-other/a.pdf', '/work/course', roots)).toBeNull() // 前缀相同的兄弟目录
+    expect(citeTarget('\\\\server\\share\\a.pdf', '/work/course', roots)).toBeNull() // UNC
+    expect(citeTarget('//server/share/a.pdf', '/work/course', roots)).toBeNull()
+    expect(citeTarget('file:///work/course/a.pdf', '/work/course', roots)).toBeNull()
+    expect(citeTarget('a.pdf', null, [null])).toBeNull() // 没有工作目录的相对路径
+    expect(citeTarget('C:\\课程\\a.pdf', 'C:\\课程', ['C:\\课程'])).toBe('C:/课程/a.pdf')
+  })
+
+  it('cite:协议链接 / 网络共享不当文件 = 原样代码块;非 PDF 不写页码', () => {
+    for (const src of ['```cite file="javascript:alert(1)" page="1"\nx\n```', '```cite file="https://evil.example/a.pdf"\nx\n```', '```cite file="//server/share/a.pdf"\nx\n```']) {
       expect(render(src, { prose: ALL })).toBe(render(src))
     }
     const html = render('```cite file="/notes/a.md" page="3"\nx\n```', { prose: ALL })
     expect(html).toContain('mode-cite')
-    expect(html).not.toContain('#page=3')
+    expect(html).not.toContain('mode-cite-page')
+  })
+
+  it('steps:列表外的说明照画,起始号保留;缩进四格的 ``` 不算收口', () => {
+    const html = render('```steps\n先看题。\n\n3. 第三步\n4. 第四步\n\n收尾。\n```', { prose: ALL })
+    expect(html).toContain('先看题。')
+    expect(html).toContain('收尾。')
+    expect(html).toContain('counter-reset:mode-step 2')
+    const unclosed = '```steps\n1. a\n    ```'
+    expect(render(unclosed, { prose: ALL })).not.toContain('mode-steps')
   })
 
   it('hint:前一级不在这条消息里(上一条给的)= 不锁', () => {
@@ -129,6 +154,10 @@ describe('modeProse 术语', () => {
     const html = render('这里讲截断误差和 taylor 展开。', { prose: ALL, terms })
     expect(html).toContain('<span class="mode-term" title="公式近似丢掉的项">截断误差</span>')
     expect(html).toContain('<span class="mode-term" title="expansion">taylor</span>')
+  })
+  it('拉丁字母的词按词边界(cat 不标进 educate)', () => {
+    const html = render('educate the cat', { prose: ALL, terms: [{ term: 'cat' }] })
+    expect(html.match(/mode-term/g)).toHaveLength(1)
   })
   it('不进代码、行内代码、链接、标题', () => {
     const src = '# 截断误差\n\n`截断误差` [截断误差](https://example.org)\n\n```\n截断误差\n```'

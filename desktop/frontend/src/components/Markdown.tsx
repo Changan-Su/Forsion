@@ -25,7 +25,7 @@ import { ChatEmbed, type EmbedCtx } from './ChatEmbed'
 import { whenNear } from '../lib/nearViewport'
 import { installCopyTex } from './selectionBar/selectionMarkdown'
 import { markdownSnapshot, remarkHeadingAnchors, type MarkdownSnapshot } from './streamingMarkdown'
-import { remarkModeProse, type ModeTerm } from './modeProse'
+import { citeTarget, remarkModeProse, type ModeTerm } from './modeProse'
 import { ProseBlock, ProseMsgContext } from './ModeProseBlocks'
 
 /** 网页链接的悬停预览卡(ChatLinkCard)。⚠️ 缺省关、只由聊天回答开:本组件还给市场 README / 收件箱 / 更新日志渲第三方文本,
@@ -306,7 +306,15 @@ type MarkdownProps = {
   /** 同一条消息分几段渲染时,这一段的块位置从哪儿起算(各段错开,块序号不撞)。 */
   proseBase?: number
 }
-const ProseOrMath = (p: any) => (p['data-prose'] ? <ProseBlock props={p} Anchor={WikiAnchor} /> : <MathBox {...p} />)
+const CiteOpen = ({ file, page, label }: { file: string; page?: number; label: string }) => {
+  const run = useContext(RunContext)
+  const cwd = useContext(ChatFileContext)?.source.cwd ?? run?.cwd
+  const vault = usePageStore((s) => s.vaultRoot)
+  const abs = citeTarget(file, cwd, [cwd, vault])
+  if (!abs) return null
+  return <div className="mode-cite-foot"><ChatWikiLink inner={`${abs}${page ? `#page=${page}` : ''}|${label}`} /></div>
+}
+const ProseOrMath = (p: any) => (p['data-prose'] ? <ProseBlock props={p} Open={CiteOpen} /> : <MathBox {...p} />)
 const MD_COMPONENTS = { pre: CodeBlock, a: WikiAnchor, p: Para, td: Td, th: Th, img: MdImage, div: ProseOrMath }
 
 /** Native cards share the reading grammar, formulas and file-link handling with chat.

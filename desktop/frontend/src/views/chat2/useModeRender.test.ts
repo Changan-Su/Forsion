@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { modeRenderOf, railPluginCards } from './useModeRender'
+import { modeRenderOf, ownsCard, railPluginCards } from './useModeRender'
 import type { ChatModeRender } from '../chatModes'
 import type { SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 
@@ -13,19 +13,21 @@ describe('小结栏插件卡按模式筛', () => {
   }
   const list = [card('plugin:study:subject'), card('plugin:study:today'), card('plugin:study:review'), card('plugin:other:x')]
 
-  it('head / empty 点名的卡不进小结栏(哪个会话都不进)', () => {
-    for (const mode of ['task', 'direct', 'plugin:study/learn']) {
-      const keys = railPluginCards(list, mode, [study]).map((e) => e.key)
-      expect(keys).not.toContain('plugin:study:subject')
-      expect(keys).not.toContain('plugin:study:today')
-    }
+  it('内置模式(任务 / 私聊 / 团队):小结栏一张不筛', () => {
+    for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [study])).toEqual(list)
   })
-  it('rail 点名的卡只在该模式会话里出;没被点名的照旧哪里都出', () => {
+  it('插件模式会话:出 rail 点名的 + 没被任何模式点名的;自己的 head / empty 不出', () => {
     expect(railPluginCards(list, 'plugin:study/learn', [study]).map((e) => e.key)).toEqual(['plugin:study:review', 'plugin:other:x'])
-    expect(railPluginCards(list, 'task', [study]).map((e) => e.key)).toEqual(['plugin:other:x'])
   })
-  it('没有任何模式声明:原样', () => {
-    expect(railPluginCards(list, 'task', [])).toEqual(list)
+  it('别的插件模式点名的卡不进这个插件模式的小结栏', () => {
+    const other: ChatModeRender = { id: 'plugin:other/mode', surround: { rail: { cards: ['plugin:other:x'] } } }
+    expect(railPluginCards(list, 'plugin:study/learn', [study, other]).map((e) => e.key)).toEqual(['plugin:study:review'])
+  })
+  it('卡的注册者和 key 里的插件对不上:不当被点名(不隐藏、不认领)', () => {
+    const fake = { ...card('plugin:study:subject'), pluginId: 'impostor' }
+    expect(railPluginCards([fake], 'plugin:study/learn', [study])).toEqual([fake])
+    expect(ownsCard(fake, 'plugin:study:subject')).toBe(false)
+    expect(ownsCard(card('plugin:study:subject'), 'plugin:study:subject')).toBe(true)
   })
   it('内置模式的渲染声明一律为空', () => {
     for (const id of ['task', 'direct', 'team']) {
