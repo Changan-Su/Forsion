@@ -772,6 +772,8 @@ export interface ExternalPluginSource {
   syncData?: boolean
   /** 捆绑包内嵌内容清单(缺省 = 纯 UI 插件)。 */
   bundle?: PluginBundleInfo
+  /** 包里带随包自动化模板(`automations/*.json`;只看有没有,内容由引擎读)。设置左栏据此给没有别的设置的插件也列一项。 */
+  automations?: true
   /** 随 App 内置(主进程 builtinPlugins.ts 播种的捆绑包):设置页标「内置」、不给卸载按钮(只能停用)。
    *  ⚠️ 名字不叫 builtin:渲染层 pluginStore 用 `builtin` 区分「代码里注册的内置插件」与外置来源(reload 时按它筛),
    *  播种来的仍是外置来源,只是不可卸载。 */

@@ -683,6 +683,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   // 捆绑包(bundle)内嵌内容清点:marketInstall.ts 的 readPluginBundle,商店更新器认「是不是捆绑包」用同一个(12-12 返修 E 第二轮第 9 条,A7)。
   const collectBundleInfo = readPluginBundle
+  // 随包自动化模板(插件附带自动化第 2 步):只看 automations/ 下有没有 .json,给设置左栏一个「有东西可设」的信号;读不出就当没有(只影响列不列一项,内容和判定都在引擎)
+  const hasAutomationTemplates = async (pdir: string): Promise<boolean> => {
+    try { return (await fs.readdir(path.join(pdir, 'automations'))).some((n) => n.endsWith('.json') && !n.startsWith('.')) } catch { return false }
+  }
   // 拓展包带没带引擎那一半(engineHalfIn)、已安装的门禁(gateInstalledPlugin)、入口可省(pluginEntryOptional)在 marketInstall.ts:
   // 商店更新器暂存 / 换上 / 回退用同一份(12-12 返修 E,R1 P1-4)。按顶层名判、不按 collectBundleInfo 的认法,因为引擎还认点开头的技能目录、跟符号链接。
   /** 拓展没写 main 时 main.js 可以没有;只有「文件不存在」算没有,别的读失败照样报错(读失败 ≠ 空)。 */
@@ -1045,6 +1049,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           blocked: blocked ?? undefined,
           ...(gate.reason ? { blockedReason: gate.reason } : {}),
           bundle,
+          ...(await hasAutomationTemplates(pdir) ? { automations: true as const } : {}),
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
           ...(engineDirs === null ? { addonEngineHalfUnknown: true as const } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
