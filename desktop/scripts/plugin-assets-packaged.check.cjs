@@ -109,7 +109,7 @@ globalThis.__assetFixture = {
     let worker = 'constructed'
     try { const w = new Worker(chunkUrl, { type: 'module' }); await new Promise((res) => { w.onerror = (e) => { worker = 'error-event:' + (e.message || 'load failed'); res() }; setTimeout(res, 1500) }); w.terminate() } catch (e) { worker = 'throws:' + (e && e.name) + ':' + String(e && e.message).slice(0, 160) }
     // assets/ 之外(入口 main.js)直接拼地址去取也拿不到
-    const mainStatus = await fetch(chunkUrl.replace(/assets\/chunk\.js$/, 'main.js')).then((r) => r.status, (e) => 'error:' + String(e))
+    const mainStatus = await fetch(chunkUrl.slice(0, chunkUrl.lastIndexOf('assets/')) + 'main.js').then((r) => r.status, (e) => 'error:' + String(e))
     return { value, sum, fontOk, chunkMs, missingIsNull: u('assets/nope.js') === null, escapeIsNull: u('../main.js') === null, outsideIsNull: u('main.js') === null, mainStatus, chunkUrl, worker }
   },
 }
