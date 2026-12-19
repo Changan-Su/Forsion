@@ -18,6 +18,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { windowKind } from '../windowKind'
 import { POPUP_PRIORITY, usePopupTurn } from '../stores/popupQueue'
 import { Markdown } from './Markdown'
+import { SKIP_KEY } from './updateSkip'
 import { OverlayAt, rectAnchor, type TextAnchor } from '@lcl/engine'
 import { useNativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { isPrerelease, parseReleaseVersion } from '../../../shared/updateVersion'
@@ -50,7 +51,6 @@ registerMessages({
   'whatsNew.open': { zh: '更新内容', en: "What's new" },
 })
 
-const SKIP_KEY = 'forsion_update_skipped_version'
 const shownThisRun = new Set<string>()
 /** 本次运行里交给后台自动下载过的版本:下好(downloaded)那一下必弹一次 */
 const autoStarted = new Set<string>()
@@ -75,6 +75,16 @@ export function openWhatsNew(): void {
 export function maybeAutoOpenWhatsNew(st: UpdaterStatusInfo): void {
   useWhatsNew.setState({ status: st })
   if ((st.phase !== 'available' && st.phase !== 'downloaded') || !st.version || windowKind() !== 'main') return
+  // 已下好、等重启时又出了更新的一版(GitHub、能应用内装):没跳过它就交给后台下,主进程真开始下那一刻才换掉手上这份,
+  // 下好新版时照常弹一次;跳过了就当没有,手上这份照旧(往下按它本身走)
+  const newer = st.phase === 'downloaded' && st.newerVersion && st.newerVersion !== st.version ? st.newerVersion : null
+  let newerSkipped = false
+  try { newerSkipped = !!newer && localStorage.getItem(SKIP_KEY) === newer } catch { newerSkipped = true /* 读不到 ≠ 没跳过:不替用户换掉手上这份 */ }
+  if (newer && !newerSkipped) {
+    autoStarted.add(newer)
+    void window.tangu?.downloadUpdate?.({ auto: true, version: newer })?.catch(() => { /* 没换成手上这份照旧能装 */ })
+    return
+  }
   try { if (localStorage.getItem(SKIP_KEY) === st.version) return } catch { /* 读不到就照常弹 */ }
   if (st.phase === 'available' && st.autoDownload && st.manualInstall === false) {
     autoStarted.add(st.version)

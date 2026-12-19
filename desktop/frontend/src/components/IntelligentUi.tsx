@@ -19,6 +19,7 @@ import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFo
 import { addTodos, probeTodos, useTodoCommandAvailability, type UICommandFailure, type UICommandTarget, type UITodoItem, type UITodoSource } from './intelligentUiCommands'
 import { ShortForm } from './IntelligentUiInputs'
 import { NativeChart, NativeTimeline, SliderNumber, SourceLink } from './IntelligentUiData'
+import { NativeLayers } from './IntelligentUiLayers'
 import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
@@ -162,7 +163,7 @@ function Picture({ resource, sources, expanded, onExpand, flip }: { resource: Ex
 }
 
 /** These blocks draw their own heading row; an app card is named by the app, not by the model. */
-const OWN_TITLE = new Set<UIBlock['kind']>(['disclosure', 'checklist', 'app-card'])
+const OWN_TITLE = new Set<UIBlock['kind']>(['disclosure', 'checklist', 'app-card', 'layers'])
 type ImageResource = Extract<UIResource, { kind: 'image' }>
 type ChoiceInput = Extract<UIInput, { kind: 'choice' }>
 function Skeleton(): React.JSX.Element {
@@ -468,6 +469,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
       case 'chart': return <NativeChart block={block} env={env} resources={resources} events={sourceEvents} />
       case 'form': return <ShortForm block={block} ready={complete && !live} readOnly={readOnlyChecks} values={state.values} onConfirm={confirmForm} />
       case 'timeline': return <NativeTimeline block={block} />
+      case 'layers': return <NativeLayers block={block} />
       case 'controls': return <div className="iui-controls">{block.inputIds.map(id => {
         const input = doc.inputs.find(i => i.id === id)!
         const setValue = (value: UIInputValue): void => {

@@ -306,6 +306,8 @@ const api = {
   restartForUpdate: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:restart'),
   downloadUpdate: (opts?: { auto?: boolean; version?: string }): Promise<void> => ipcRenderer.invoke('updater:download', opts),
   installUpdate: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:install'),
+  /** 已下好、等重启时卡片上提示的更新的一版(状态上的 newerManual):作废手上那份,改下它(能应用内装就直接开始下;mac 手动装 = 卡片变「下载安装包」)。 */
+  getNewerUpdate: (version: string): Promise<{ ok: boolean; state?: string }> => ipcRenderer.invoke('updater:getNewer', version),
   /**
    * Unattended, version-bound install (feature-detect: `typeof window.tangu.installUpdateIfIdle === 'function'`). Installs the
    * downloaded package only if it is exactly `version`, the OS has been idle for `requireOsIdleSeconds`, and nothing is busy
@@ -387,6 +389,7 @@ const api = {
   activeWindow: (): Promise<ActiveWindowSample | null> => ipcRenderer.invoke('system:activeWindow'),
   /** 「插件拓展」本次启动开着吗。同步读取，渲染层登记第一条插件命令前就要知道。 */
   pluginAddonsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonsEnabled') === true } catch { return false } },
+  pluginAddonEngineEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonEngineEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
   /** 「已并入原版」(插件拓展第 3 期 C5,electron/addonAbsorbs.ts):原插件这一版的 absorbs 有没有本机这份拓展(按文件夹摘要)。只有主窗调,只交两个安装目录名。 */

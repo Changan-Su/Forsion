@@ -14,6 +14,8 @@ vi.mock('@lcl/engine', () => ({
   Skeleton: () => null,
   // features/amadeus picks the whiteboard's right companions by shell form at registration; desktop is not single-column.
   inSingleColumnShell: () => false,
+  // registerTanguViews registers the Summary right-panel view only outside the mobile shell.
+  UI_MODE: 'desktop',
 }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ tr: (key: string) => key }), subscribe: () => () => {} } }))
 vi.mock('../components/SpaceButton', () => ({ SpaceButton: () => null }))

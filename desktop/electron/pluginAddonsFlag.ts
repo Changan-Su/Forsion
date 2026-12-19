@@ -19,3 +19,22 @@ export function initPluginAddons(value: unknown): void {
 export function pluginAddonsEnabled(): boolean {
   return bootValue
 }
+
+/**
+ * 「拓展带自己的工具和技能」(插件二次拓展第 5 期,拓展的引擎那一半)宿主侧开关:主进程配置 `pluginAddonEngineEnabled`,
+ * **缺省关**(翻缺省要另行决定,不在这一步)。和上面一样只在启动时读一次;只在「插件拓展」也开着时才算开。
+ * 开着时:拓展包可以带 `tangu-plugins/` 与 `skills/`(`agents/` 照拒),主窗口把在跑的这类拓展的目录名点名给引擎。
+ * 关着时:三处门禁和以前逐字相同,主窗口最多发一次空名单清掉上次留下的。
+ * 读不到配置 → 关。
+ */
+let engineBootValue = false
+
+/** 启动时调一次(紧跟 initPluginAddons)。只认字面量 true。 */
+export function initPluginAddonEngine(value: unknown): void {
+  engineBootValue = value === true
+}
+
+/** 本次启动拓展的引擎那一半放不放行(= 两个开关都开着)。 */
+export function pluginAddonEngineEnabled(): boolean {
+  return bootValue && engineBootValue
+}

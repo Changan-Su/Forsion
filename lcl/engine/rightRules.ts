@@ -54,10 +54,34 @@ export function rightGroupFor(
   const own = pick(declared ?? []).slice(0, MAX_COMPANIONS)
   const group = own.length ? own : pick(spaceDefaults) // Space 缺省是宿主 / 配方自己定的,不截
   const base = group.map((p) => p.type).join('|')
-  // 主视图按参数补的尾项(ViewDef.rightExtras):排在组后面,组里已有的类型不重复,总数不过上限
-  const tail = pick(extras).filter((p) => !group.some((g) => g.type === p.type)).slice(0, Math.max(0, MAX_COMPANIONS - group.length))
+  // 主视图按参数补的尾项(ViewDef.rightExtras):排在组后面,组里已有的类型不重复,总数不过上限。
+  // 组已满:补项(至多一项)顶掉组里最后一项(它让位,命令面板仍能打开);base 仍按完整的组算 —— 补项来去不算换组,不抢前台。
+  const tail = pick(extras).filter((p) => !group.some((g) => g.type === p.type)).slice(0, Math.max(1, MAX_COMPANIONS - group.length))
   if (!tail.length) return { key: base, base, group }
-  return { key: `${base}${EXTRA_SEP}${tail.map((p) => p.type).join('|')}`, base, group: [...group, ...tail] }
+  const overflow = Math.max(0, group.length + tail.length - Math.max(MAX_COMPANIONS, group.length))
+  const head = group.slice(0, group.length - overflow)
+  return { key: `${base}${EXTRA_SEP}${tail.map((p) => p.type).join('|')}`, base, group: [...head, ...tail] }
+}
+
+/** 存档里的组键 `prevKey` 跟新算的基本组 `base` 比,算不算「换组」(换组 = 新组第一项顶到前台)。
+ *  prevKey 为 null = 换了一整份布局、还没对过账,不算。升级迁移(组首多了一项)另见 upgradeHead,由调用方先判。 */
+export function groupChanged(prevKey: string | null, base: string): boolean {
+  return prevKey !== null && baseKeyOf(prevKey) !== base
+}
+
+/** 升级迁移:**还原布局后的第一次对账**里,存档的旧组只比新组少了组首那一项(视图声明升级时在组首加了新标签,
+ *  比如对话组加了「概览」)→ 返回那一项的类型,否则 null。这一次不算换组、只开这一项(upgradePlan):
+ *  用户在老布局里关掉的缺省标签不补回来,前台不换。运行中同样的组变化是真换组,调用方别拿它判。 */
+export function upgradeHead(prevKey: string | null, base: string): string | null {
+  if (prevKey === null) return null
+  const prev = baseKeyOf(prevKey)
+  const i = base.indexOf('|')
+  return i > 0 && base.slice(i + 1) === prev ? base.slice(0, i) : null
+}
+
+/** 升级迁移那一次对账:只开新多出来的那一项,别的缺项不补(见 upgradeHead)。 */
+export function upgradePlan(plan: RightPlan, head: string): RightPlan {
+  return { ...plan, open: plan.open.filter((o) => o.type === head) }
 }
 
 /** 组键里基本组和补项之间的分隔(视图类型里没有空格)。存进布局的 rule 键 = 基本组 + 补项。 */

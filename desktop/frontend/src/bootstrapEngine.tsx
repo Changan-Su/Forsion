@@ -12,7 +12,7 @@ import { registerMiniViews } from './mini/miniViews'
 /** 真实引擎装配:注册视图(会话/对话)+ ribbon + 命令 + 默认布局。替代 demoBootstrap。 */
 import { Folder, Plus, Command as CommandIcon, Moon, Languages, Store, Settings, FileText, ListTree, Search, Inbox, Mail, PanelLeft, PanelRight, PanelBottom, Code2, Trophy, Activity, AppWindow, Sun, TextCursorInput } from 'lucide-react'
 import type { LucideIcon, LucideProps } from 'lucide-react'
-import { registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
+import { ensurePinnedTopSeed, registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
 import { toggleSpaceOrganizer } from './views/SpaceOrganizer'
 import { requestHomeEdit } from './views/homeWidgets'
 import type { ViewProps } from '@lcl/engine'
@@ -35,7 +35,7 @@ import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
 import { installTanguProbe } from './tanguProbe'
 import { installBuiltins } from './builtins'
-import { AccountCard, accountCardWanted } from './components/AccountCard'
+import { AccountCard, accountCardWanted, settingsInAvatarMenu } from './components/AccountCard'
 import { RestartUpdateButton } from './components/RestartUpdateButton'
 import { UnitSwitcher } from './components/UnitSwitcher'
 import { installTanguSlice, useApp } from './stores/appStore'
@@ -256,7 +256,11 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   //  · 上次退出的 Space:布局键里本来就是它的现场(tryRestoreLayout 已吃下),只是 registerSpaces() 把
   //    活动 id 归一成了产品默认 → **冷**定位回去(setActiveSpace 会把这份现场 saveNamed 进产品默认的槽
   //    = 归档到别人名下),顺手补该 Space 的侧栏默认/可拖宽画像。
-  if (window.tangu?.spacesList && !delegatedAdmin) void loadUserSpaces().then(settleAsyncStartupSpace)
+  const userSpacesSettled = window.tangu?.spacesList && !delegatedAdmin ? loadUserSpaces().then(settleAsyncStartupSpace) : Promise.resolve()
+  // Ribbon 缺省置顶只播种一次(lcl ribbonRegistry.ensurePinnedTopSeed):等 Space 都注册完再种。装插件宿主的,由
+  // installAmadeusPlugins 在插件 Space 补注册之后种(那一遍会让带 ribbon.after 的新 Space 插进持久顺序);
+  // 委托管理员只有一个 Space、Ribbon 只读,不种。
+  if (!delegatedAdmin && !(window.amadeus || window.tangu?.unitPage)) void userSpacesSettled.catch(() => {}).then(ensurePinnedTopSeed)
 
   // 「当前会话」按 Space 分账(2026-08-23):切 Space 时把老 Space 那条存进账本、还原新 Space 上次那条。
   // 不分账的话所有跟随档 chat leaf 共用一个 activeId —— Tangu 主 tab 开的会话会原样出现在 Amadeus 侧栏
@@ -451,7 +455,12 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   //   商店与成就被埋没。两者都是低频动作 → 只留命令面板(想要的人可从 ⌘K 钉回命令区)。
   //   反馈当时一并撤下,2026-09-17 按用户要求放回,排在商店之上;2026-11-07 用户改到商店之下、命令面板之上。
   // 账号卡复用 AccountCard,随 ribbon 展开切换「完整卡 / 紧凑头像」;原聊天列表底部那份已移除,避免重复。
-  addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
+  // 设置(2026-12-18 用户定,方案页 docs/ToBeImproved/头像并入设置方案_2026-12-18/order.html ②):桌面 Ribbon 上有头像时齿轮撤下,
+  // 设置是头像菜单最底下那一行(AccountCard),⌘, 与命令面板照旧。判别式单源在 settingsInAvatarMenu(与头像卡挂不挂同一次判定)。
+  // ⚠️注册项本身不能删:手机单列壳(抽屉底排、「我」页、Android 头像半屏的 accountMenuRows)按 id 取 rb-settings。
+  // 没头像的桌面窗口(委托管理员、没 Extend 也没本机多 Unit)照旧挂齿轮,否则鼠标进不了设置。
+  // 老存档里的 rb-settings(拖过的位置、收纳夹成员)不迁移:没注册的 id 由 Ribbon 当退役图标略过(rankIds / liveCount / 「+N」只算活项)。
+  if (!settingsInAvatarMenu(delegatedAdmin)) addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
   moveModeLastOnce() // 老存档里明暗还在旧默认位(紧跟商店)→ 挪到最后,只一次(11-02 那版默认;下一行再接着换成 11-07 的)
   reorderCommandsOnce() // 老存档还是 11-02 默认(反馈在商店上、明暗最后)→ 换成 11-07 默认,只一次
   if (!delegatedAdmin && activityEnabled()) {
@@ -523,7 +532,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
       openFindBar()
     },
   })
-  addCommand({ id: 'toggle-right', icon: PanelRight, checked: () => ws().rightVisible, title: () => app().tr('command.toggleRight'), keywords: 'sidebar 右栏', run: () => ws().toggleSidebar('right') })
+  addCommand({ id: 'toggle-right', icon: PanelRight, checked: () => ws().rightVisible, title: () => app().tr('command.toggleRight'), keywords: 'sidebar 右栏', hotkey: 'mod+alt+b', run: () => ws().toggleSidebar('right') }) // ⌥⌘B(同 VS Code 副侧栏;12-18 核过 hotkey 表、菜单 accelerator、编辑器键位都没占)
   // mod+j 与 VS Code 的面板热键对齐;app 命令表与编辑器 keymap 皆空闲(mod+/ 已被左栏占,见上)。
   // ⚠️仅桌面壳:移动单列壳没有底部面板,而 singleColumnStore.toggleSidebar 是
   // `side === 'left' ? 左 : 右` 的二元三目 —— 传 'bottom' 会**去开右抽屉**(命令面板在移动端也在,

@@ -159,7 +159,8 @@ async function main() {
     // 3 右键换主位 → 再换回来;全程持久顺序一个字都不许变,且主页回到它原来那一格。
     //   先种一份**非空**顺序(把主页放中间),否则「顺序没变」是空断言。
     const SEED = ['space:tangu', 'space:inbox', 'space:home', 'space:amadeus', 'space:calendar', 'space:coding', 'space:automation', 'space:public']
-    await win.evaluate(`localStorage.setItem('forsion_tangu_ribbon_order', ${JSON.stringify(JSON.stringify(SEED))})`)
+    //   置顶组清空(用户全取消后的真实状态):本条只验主位换进换出不挪格,缺省置顶会把 Amadeus / 日历提到最前、和种的序对不上。
+    await win.evaluate(`(() => { localStorage.setItem('forsion_tangu_ribbon_order', ${JSON.stringify(JSON.stringify(SEED))}); localStorage.setItem('forsion_tangu_ribbon_pinned_top', '[]') })()`)
     await reload(win)
     const seeded = await win.evaluate(SNAP)
     if (HOME_PLUGIN_DIR) {

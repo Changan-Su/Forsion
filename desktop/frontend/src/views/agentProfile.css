@@ -520,7 +520,7 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
   .agent-profile .super-panel .super-field { justify-content: space-between; flex-wrap: nowrap; }
   .agent-profile .super-panel .super-field input { flex: 0 1 240px; }
   .agent-profile .super-panel .profile-model-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 240px); align-items: center; column-gap: 12px; max-width: none; }
-  .agent-profile .super-panel .profile-model-field > :not(span):not(.profile-model-trigger) { grid-column: 1 / -1; }
+  .agent-profile .super-panel .profile-model-field > :not(span):not(.profile-model-trigger):not(.model-select) { grid-column: 1 / -1; }
   .agent-profile .super-panel .profile-model-field > span { color: var(--text); }
 }
 .agent-profile .super-study > summary { cursor: pointer; padding-block: 4px; }
@@ -635,10 +635,12 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 .profile-overview-chevron { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; background: none; color: var(--text-faint); cursor: pointer; }
 .profile-overview-field { display: flex; align-items: center; gap: 10px; padding-inline: 8px; }
 .profile-overview-field > .profile-model-field { flex: 1; min-width: 0; }
+/* 模型字段 12-18 起是 ModelSelect:外层 .model-select 占住触发器那一格,触发器撑满 */
+.profile-model-field > .model-select { min-width: 0; }
 .profile-overview-row:focus-visible, .profile-overview-open:focus-visible, .profile-overview-chevron:focus-visible { outline: var(--focus-ring) solid var(--accent-ink); outline-offset: 1px; }
 @container agent-detail (min-width: 560px) {
   .profile-overview .profile-model-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 240px); align-items: center; column-gap: 12px; max-width: none; }
-  .profile-overview .profile-model-field > :not(span):not(.profile-model-trigger) { grid-column: 1 / -1; }
+  .profile-overview .profile-model-field > :not(span):not(.profile-model-trigger):not(.model-select) { grid-column: 1 / -1; }
   .profile-overview .profile-model-field > span { color: var(--text); font-weight: 550; }
 }
 /* 右栏紧凑资料:第二行(文件夹名 · 另一种语言的名字 · 显示方式)放不下就换行,不把三格都截成一个字 */

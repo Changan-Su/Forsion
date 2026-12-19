@@ -19,14 +19,14 @@ vi.mock('../services/backendService', () => ({
 }))
 vi.mock('../stores/appStore', () => {
   const state = { agentDefs: [api.agent], agentAvatars: {}, sessions: [], runningBySession: {}, engines: [], refreshAgents: vi.fn() }
-  return { useApp: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state, setState: vi.fn() }) }
+  return { useApp: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state, setState: vi.fn() }), defaultModelOf: () => undefined }
 })
 vi.mock('@lcl/engine', () => ({
   ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,
   useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
   reducedMotion: () => true,
 }))
-vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
+vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), focusRef: () => ({ kind: 'home' }), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
 // Keep unrelated profile panels and their stores out of this test.
 vi.mock('./ProjectProfile', () => ({}))

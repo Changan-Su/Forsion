@@ -104,11 +104,11 @@ export function createPluginAutomation(owner: string, alive: () => boolean, tool
       check(true);if(!tools().includes(input.tool))throw new Error('The scheduled tool must belong to this plugin and declare automationSafe');
       const validated=validateTriggerInput({desc:input.description,cond_type:input.type,datetime:input.datetime,interval:input.interval,time:input.time,enabled:input.enabled,cooldown_hours:0,actions:[{type:'tool_call',tool:input.tool,args:input.args}]} as TriggerInput,{allowToolCall:true});
       if(!validated.ok)throw new Error(validated.error);
-      const result=await upsertTrigger(validated.value,idOf(key),{allowPluginCreate:true,actor:'user'});
+      const result=await upsertTrigger(validated.value,idOf(key),{allowPluginCreate:true,actor:'user',pluginSave:true});
       if(!result.ok)throw new Error(result.error);return result.trigger;
     },
     // Revoking an owned schedule must also work from a native-approved task Stop tool.
-    async remove(key: string) {check();return removeTrigger(idOf(key));},
+    async remove(key: string) {check();return removeTrigger(idOf(key),{refuseTemplate:true});},
     async notify(userId: string, title: string, body: string) {
       check();return sendInboxMessage(userId,{title,body,senderId:`plugin:${owner}`,forward:false});
     },

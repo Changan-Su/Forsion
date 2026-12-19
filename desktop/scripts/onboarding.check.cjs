@@ -44,6 +44,7 @@ async function main() {
   let failIntro = false
   let customizedAgent = false
   let migrationWrites = 0
+  let multipleAgents = false
   const current = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
   const builtin = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUQAOw=='
   let signedIn = false // ④b 起:主进程回「已登录」,/agent/models 带云端后台模型(后台额度只计它)
@@ -52,7 +53,11 @@ async function main() {
       if (method === 'POST') migrationWrites++
       return { plan: customizedAgent ? { token: 'fixture', coding: false, supportsInPlace: true, taken: [],
         portraits: { xyra: { currentName: 'My Xyra', currentNameEn: 'My Xyra', current, builtin } },
-        items: [{ slug: 'xyra', name: 'My Xyra', nameEn: 'My Xyra', original: 'Xyra', originalEn: 'Xyra', id: 'my-xyra', memory: true, skills: false, changed: ['name'] }],
+        items: [{ slug: 'xyra', name: 'My Xyra', nameEn: 'My Xyra', original: 'Xyra', originalEn: 'Xyra', id: 'my-xyra', memory: true, skills: false, changed: ['name'] },
+          ...(multipleAgents ? [
+            { slug: 'aria', name: 'Skiff', nameEn: 'Skiff', original: 'Aria', originalEn: 'Aria', id: 'skiff', memory: true, skills: true },
+            { slug: 'muse', name: 'Muse', nameEn: 'Muse', original: 'Muse', originalEn: 'Muse', blocked: true },
+          ] : [])],
       } : null }
     }
     if (p === '/health') return { ok: true }
@@ -410,6 +415,7 @@ async function main() {
         return imgs.map(img => img.currentSrc)
       }), [current, builtin])
     }
+    assert.equal(await migration.locator('.persona-bulk').count(), 0)
     await checkPortraits(['Your current agent', 'New built-in agent'])
     await migration.locator('input[type=radio]').last().check()
     await migration.locator('[data-primary]').click()
@@ -417,6 +423,39 @@ async function main() {
     await checkPortraits(['Will be replaced', 'After the update'])
     await win.screenshot({ path: path.join(OUT, 'en-review-migration.png') })
     await win.keyboard.press('Escape'); await win.keyboard.press('Escape')
+    await migration.waitFor({ state: 'detached' })
+    multipleAgents = true
+    await win.locator('.ob-migration').click()
+    const bulk = migration.locator('.persona-bulk button')
+    const modes = migration.locator('.persona-mode')
+    const selected = () => modes.evaluateAll(nodes => nodes.map(n => n.querySelectorAll('input')[1].checked))
+    await bulk.first().waitFor()
+    assert.deepEqual(await selected(), [false, false], 'blocked agent excluded')
+    const ids = migration.locator('.persona-move-id input')
+    await ids.first().fill('custom-id')
+    await bulk.last().click()
+    assert.deepEqual(await selected(), [true, true])
+    assert.equal(await migration.locator('.persona-fold[aria-expanded=false]').count(), 2)
+    await bulk.first().click()
+    assert.deepEqual(await selected(), [false, false])
+    await migration.locator('.persona-fold').first().click()
+    assert.equal(await ids.first().inputValue(), 'custom-id')
+    await ids.first().fill('invalid id')
+    await bulk.first().click()
+    assert.equal(await ids.first().getAttribute('aria-invalid'), 'true', 'do not hide invalid copy IDs')
+    await ids.first().fill('custom-id')
+    await bulk.last().click()
+    await modes.first().locator('input').first().check()
+    assert.deepEqual(await selected(), [false, true])
+    assert.equal(await ids.first().inputValue(), 'custom-id')
+    assert.equal(await bulk.evaluateAll(nodes => nodes.every(n => n.getAttribute('aria-pressed') === 'false')), true)
+    await migration.locator('[data-primary]').click()
+    await migration.locator('.persona-replace').waitFor()
+    assert.equal(await migration.locator('.persona-bulk').count(), 0)
+    assert.equal(await migration.locator('.persona-pair').count(), 1, 'only the direct update is marked for replacement')
+    await win.keyboard.press('Escape')
+    assert.deepEqual(await selected(), [false, true])
+    await win.keyboard.press('Escape')
     await migration.waitFor({ state: 'detached' })
     assert.equal(migrationWrites, 0, 'reviewing and deferring does not migrate')
     customizedAgent = false

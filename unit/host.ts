@@ -1,4 +1,5 @@
 import { accountJsonRoute, accountWorkspaceRoute } from '../tangu-agent/src/contracts/accountRoutes'
+import { sendNoRoute } from './noRoute'
 import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
 import { selectPackages } from './packageProjection'
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
@@ -507,7 +508,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       if (backend) { backend.handle(req, res); return true }
       // Preserve UI-only gateways. Composed Units project under their declared prefix.
       if ([...records.values()].some((r) => r.package.backendEntry) && !matches(path, prefix)) {
-        res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"detail":"No active plugin route"}'); return true
+        sendNoRoute(req, res); return true
       }
       return false
     },

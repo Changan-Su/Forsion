@@ -8,6 +8,9 @@ import type {
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
+import { memberEngineRefuses, memberRefusal } from './engine/memberRoutes'
+
+export { memberEngineRefuses }
 import { fetchOpts, type EngineTarget } from './engine/targets'
 import { targetCaps, type TargetCaps } from './engine/targetCaps'
 import { classify, noteReachable, noteVerdict } from './engine/health'
@@ -39,6 +42,7 @@ export async function request<T>(t: EngineTarget, path: string, init?: RequestIn
 async function requestResponse(t: EngineTarget, path: string, init?: RequestInit, opts?: RequestOptions, etag?: string): Promise<Response> {
   // home 目标的第三参与改造前逐字一致(opts 原样,可能是 undefined);非 home 恒带 target(401 分流,K6 §3.5)。
   // onUploadProgress(上传进度)两边都带上:authFetch 见到它改走 XHR。
+  if (memberEngineRefuses(t, path, init)) throw Object.assign(new Error(localOnlyMessage()), { status: 403, code: LOCAL_ONLY_CODE })
   const o = t.key === 'home' ? opts : fetchOpts(t, opts?.timeoutMs)
   const url = `${t.base}${path}`
   const headers = await t.headers(true)
@@ -79,6 +83,7 @@ async function requestResponse(t: EngineTarget, path: string, init?: RequestInit
 /** 头像 / 项目图标这类 blob 的 GET。home 与改造前逐字一致(两参);非 home 带目标键,让 401 拦截器知道是哪台拒的
  *  (§3.5 的 401 单一路径 —— 漏了第三参,unit 的 401 会被当成 home 的走本机过期流程)。 */
 async function blobFetch(t: EngineTarget, url: string): Promise<Response> {
+  if (url.startsWith(t.base) && memberEngineRefuses(t, url.slice(t.base.length))) return memberRefusal()
   const init = { headers: await t.headers(true) }
   const o = fetchOpts(t)
   return o ? authFetch(url, init, o) : authFetch(url, init)
@@ -1050,7 +1055,15 @@ export const deleteAgentAvatar = (t: EngineTarget, slug: string) =>
 /** 拉头像为 object URL(带鉴权;无/失败返回 null)。调用方负责 URL.revokeObjectURL。 */
 export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<string | null> {
   try {
-    const r = await blobFetch(t, `${t.base}/agent/agents/${encodeURIComponent(slug)}/avatar`)
+    const path = `/agent/agents/${encodeURIComponent(slug)}/avatar`
+    // 组织成员页:引擎不对账号开放头像接口,那边的 Agent 也没有自己上传的头像(上传同样不开放)。内置 Agent 用随包的那张,不发请求
+    if (memberEngineRefuses(t, path)) {
+      const { BUILTIN_AVATARS } = await import('../../../../tangu-agent/src/contracts/builtinAvatarData')
+      const data = Object.hasOwn(BUILTIN_AVATARS, slug) ? BUILTIN_AVATARS[slug] : null
+      if (!data) return null
+      return URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/webp' }))
+    }
+    const r = await blobFetch(t, `${t.base}${path}`)
     if (!r.ok) return null
     return URL.createObjectURL(await r.blob())
   } catch { return null }
@@ -1256,6 +1269,84 @@ export const rescanPlugins = (t: EngineTarget) =>
 export const installPluginFromNpm = (t: EngineTarget, spec: string, preferMirror?: boolean) =>
   request<{ ok: boolean; id: string; version: string } & PluginRescanResult>(
     t, '/agent/plugins/install', { method: 'POST', body: JSON.stringify({ spec, preferMirror, confirm: true }) })
+/** 引擎对一个带引擎那一半的拓展包的回报(GET / PUT /agent/plugin-addons 的 packages 里一项)。 */
+export type PluginAddonPackageReport = {
+  folder: string
+  id?: string
+  extends?: string[]
+  nominated: boolean
+  has?: { tanguPlugins?: boolean; skills?: boolean; agents?: boolean }
+  enginePlugins?: Array<{ id: string; state: string; needsRestart?: boolean; heldBy?: string }>
+  tools?: string[]
+  skills?: string[]
+  mcpServers?: string[]
+  skipped?: Array<{ kind: string; name: string; conflictsWith?: unknown }>
+  needsRestart?: boolean
+}
+export type PluginAddonsReport = {
+  nominated: string[]
+  packages: PluginAddonPackageReport[]
+  ignored: Array<{ entry: string; reason: string }>
+}
+/** 点名的结果:'ok' 才算引擎收了;404 = 旧引擎;200 + supported:false = 这种运行方式不装;别的非 200 = 当不支持;没有状态码 = 没连上(可重试)。 */
+export type PluginAddonsOutcome =
+  | { kind: 'ok'; report: PluginAddonsReport }
+  | { kind: 'old-engine' }
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'refused'; status: number }
+  | { kind: 'unreachable'; error: string }
+/** 拓展的引擎那一半(插件二次拓展第 5 期):`addons` 不给 = 探测 / 读回报(GET);给 = 整份替换点名(PUT,目录名原样)。
+ *  开关和点名是宿主的策略,不是安全边界,和现有的装插件、开关插件接口同级。 */
+export async function pluginAddonsCall(t: EngineTarget, addons?: readonly string[]): Promise<PluginAddonsOutcome> {
+  let j: any
+  try {
+    // 超时 = 没连上(按重试节奏补),不挂死点名那条串行链;PUT 要加载引擎插件,给长一点
+    j = await request<any>(t, '/agent/plugin-addons', addons ? { method: 'PUT', body: JSON.stringify({ addons: [...addons] }) } : undefined,
+      { timeoutMs: addons ? 30_000 : 15_000 })
+  } catch (e) {
+    const status = (e as { status?: unknown })?.status
+    if (status === 404) return { kind: 'old-engine' }
+    if (typeof status === 'number') return { kind: 'refused', status }
+    return { kind: 'unreachable', error: e instanceof Error ? e.message : String(e) }
+  }
+  if (j?.supported === false) return { kind: 'unsupported', reason: typeof j.reason === 'string' ? j.reason : 'unknown' }
+  // 读不出来的回报 ≠ 「什么都没装」:当不支持,不当成已装上
+  if (j?.supported !== true || !Array.isArray(j.packages) || !Array.isArray(j.nominated) || (addons && j.ok === false)) return { kind: 'refused', status: 200 }
+  return {
+    kind: 'ok',
+    report: {
+      nominated: j.nominated.filter((x: unknown): x is string => typeof x === 'string'),
+      packages: j.packages.map(addonPackageOf).filter((p: PluginAddonPackageReport | null): p is PluginAddonPackageReport => p !== null),
+      ignored: Array.isArray(j.ignored) ? j.ignored.filter((x: any) => x && typeof x.entry === 'string' && typeof x.reason === 'string') : [],
+    },
+  }
+}
+const strings = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined
+/** 回报里的一项:形状不对的字段丢掉(不对的 nominated 当没点上),不让一个怪字段把整份当成「装上了」。 */
+export function addonPackageOf(p: any): PluginAddonPackageReport | null {
+  if (!p || typeof p !== 'object' || typeof p.folder !== 'string') return null
+  const has = p.has && typeof p.has === 'object'
+    ? { tanguPlugins: p.has.tanguPlugins === true, skills: p.has.skills === true, agents: p.has.agents === true } : undefined
+  const enginePlugins = Array.isArray(p.enginePlugins)
+    ? p.enginePlugins.filter((e: any) => e && typeof e.id === 'string' && typeof e.state === 'string')
+      .map((e: any) => ({ id: e.id, state: e.state, ...(e.needsRestart === true ? { needsRestart: true } : {}), ...(typeof e.heldBy === 'string' ? { heldBy: e.heldBy } : {}) }))
+    : undefined
+  const skipped = Array.isArray(p.skipped)
+    ? p.skipped.filter((x: any) => x && typeof x.kind === 'string' && typeof x.name === 'string') : undefined
+  return {
+    folder: p.folder,
+    ...(typeof p.id === 'string' ? { id: p.id } : {}),
+    ...(strings(p.extends) ? { extends: strings(p.extends) } : {}),
+    nominated: p.nominated === true,
+    ...(has ? { has } : {}),
+    ...(enginePlugins ? { enginePlugins } : {}),
+    ...(strings(p.tools) ? { tools: strings(p.tools) } : {}),
+    ...(strings(p.skills) ? { skills: strings(p.skills) } : {}),
+    ...(strings(p.mcpServers) ? { mcpServers: strings(p.mcpServers) } : {}),
+    ...(skipped ? { skipped } : {}),
+    ...(p.needsRestart === true ? { needsRestart: true } : {}),
+  }
+}
 export const setPluginEnabled = (t: EngineTarget, id: string, enabled: boolean) =>
   request<{ ok: boolean; enabled: boolean; active?: boolean; plugins?: PluginInfo[] }>(t, `/agent/plugins/${encodeURIComponent(id)}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) })
 /** 卸载:引擎先停掉在跑的实例(依赖者先休眠)、注销 meta、清设置/blob;文件夹由桌面侧 IPC 删。

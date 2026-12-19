@@ -301,10 +301,17 @@ function openViewFloat(targetType: string, plan: Extract<OpenPlan, { kind: 'floa
   handle.el.dataset.viewFloat = plan.form
   if (plan.sheet) handle.el.dataset.sheet = ''
   // bare 没有卡面:大小由调用方给(缺省 160 见方,同桌面小窗)
+  const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
   if (plan.form === 'bare') {
-    const px = (n: unknown): string => `${Math.max(16, Math.round(typeof n === 'number' && Number.isFinite(n) ? n : 160))}px`
+    const px = (n: unknown): string => `${Math.max(16, Math.round(finite(n) ? n : 160))}px`
     handle.el.style.width = px(opts.size?.width)
     handle.el.style.height = px(opts.size?.height)
+  } else if (plan.form === 'main' && !plan.sheet) {
+    // main 卡带了有限数的 size 就照它(缺省 640 × 480 见 floatLayer.css);窗口放不下时由
+    // .lcl-float[data-role='panel'] 的 max-width / max-height 夹在浮层可用区内(留出四周的边距),不会出界
+    const w = opts.size?.width, hgt = opts.size?.height
+    if (finite(w)) handle.el.style.width = `${Math.max(160, Math.round(w))}px`
+    if (finite(hgt)) handle.el.style.height = `${Math.max(120, Math.round(hgt))}px`
   }
   let settle!: () => void
   const closed = new Promise<void>((r) => { settle = r })

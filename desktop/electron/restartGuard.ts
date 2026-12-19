@@ -89,11 +89,13 @@ export async function readRestartActivity(url: string, token: string, fetchFn: t
  * One shutdown at a time across the interactive restart guard and the unattended install: whichever starts first owns it
  * until it settles (a restart dialog that is still open counts), and the other one refuses.
  */
-export function createShutdownLock() {
+export function createShutdownLock(onChange?: () => void) {
   let owner: 'restart' | 'idle-install' | null = null
+  // onChange: taken / let go (the updater hides its "newer version" offer meanwhile); its errors never touch the lock
+  const changed = (): void => { try { onChange?.() } catch { /* ignore */ } }
   return {
-    tryAcquire(who: 'restart' | 'idle-install'): boolean { if (owner) return false; owner = who; return true },
-    release(who: 'restart' | 'idle-install'): void { if (owner === who) owner = null },
+    tryAcquire(who: 'restart' | 'idle-install'): boolean { if (owner) return false; owner = who; changed(); return true },
+    release(who: 'restart' | 'idle-install'): void { if (owner === who) { owner = null; changed() } },
     get owner() { return owner },
   }
 }
@@ -103,15 +105,18 @@ export type ShutdownLock = ReturnType<typeof createShutdownLock>
 export function createRestartGuard(deps: {
   inspect(): Promise<RestartActivity>
   confirm(options: RestartDialog): Promise<boolean>
-  /** 回 { ok: false } = 自己挡下了(比如装更新前还有文件夹 Unit 没关掉),这一次不算重启。 */
-  restart(install: boolean): Promise<void | { ok: false }>
+  /**
+   * 回 { ok: false } = 自己挡下了(比如装更新前还有文件夹 Unit 没关掉),这一次不算重启。
+   * bound = 点下去那一刻已下载的那一版:装之前要它还原样在,不然只重启不装(问询框开着时版本可能变了)。
+   */
+  restart(install: boolean, bound?: string): Promise<void | { ok: false }>
   /** 设置「重启后自动接着做未完成的任务」开着没有;不给 / 读不到 = 按关(原来的弹窗)。 */
   autoResume?(): Promise<boolean>
   /** Shared with the unattended install: while it is shutting down, a restart request is refused. */
   lock?: ShutdownLock
 }) {
   let pending: Promise<{ ok: boolean }> | undefined
-  return (install = false): Promise<{ ok: boolean }> => {
+  return (install = false, bound?: string): Promise<{ ok: boolean }> => {
     if (pending) return pending
     if (deps.lock && !deps.lock.tryAcquire('restart')) return Promise.resolve({ ok: false })
     pending = (async () => {
@@ -120,7 +125,7 @@ export function createRestartGuard(deps: {
         const autoResume = await (deps.autoResume?.() ?? Promise.resolve(false)).catch(() => false)
         if (!await deps.confirm(restartDialog(activity, { install, autoResume }))) return { ok: false }
       }
-      const r = await deps.restart(install)
+      const r = await (bound === undefined ? deps.restart(install) : deps.restart(install, bound))
       return r && r.ok === false ? { ok: false } : { ok: true }
     })().finally(() => { pending = undefined; deps.lock?.release('restart') })
     return pending

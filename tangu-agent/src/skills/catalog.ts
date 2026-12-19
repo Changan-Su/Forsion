@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { agentsDir, skillsDir, tanguHome } from '../core/tanguHome.js';
 import { getAgent } from '../agents/agentRegistry.js';
-import { bundleSkillRoots } from '../plugins/bundles.js';
+import { addonSkillRoots, bundleSkillRoots } from '../plugins/bundles.js';
 import { builtinAgentSkillsDir, builtinSkillsDir, isSkillStageDirName, isUntouchedSeedMirror, parseFrontmatter, seedBuiltinSkills } from './localSkills.js';
 import { disabledSkillNames, setSkillDisabled } from './availability.js';
 
@@ -126,7 +126,27 @@ export async function listSkillCatalog(agentSlug?: string): Promise<CatalogSkill
       row.shadowedBy = winner.key;
     }
   }
-  return all;
+  // 被宿主点名的拓展包的技能(12-18,与 listLocalSkills 同口径):排在最后,同名的只要上面任何一档有(哪怕停用了)就让;
+  // 拓展之间按包目录名先到先得。没人点名时 addonSkillRoots() 恒空,返回值和以前逐字相同。
+  const addonRoots = addonSkillRoots();
+  if (!addonRoots.length) return all;
+  const addonRows = (await Promise.all(addonRoots.map(({ root }) => scanRoot(root, 'user', null, 'bundle')))).flat();
+  const holders = new Map<string, CatalogSkill>();
+  for (const row of all) if (!holders.has(row.slug)) holders.set(row.slug, row);
+  for (const row of addonRows) {
+    row.disabled = globalDisabled.has(row.slug);
+    row.disabledForAgent = !!agentSlug && inheritedDisabled.has(row.slug);
+    const holder = holders.get(row.slug);
+    if (holder) {
+      row.availability = 'shadowed';
+      row.shadowedBy = winners.get(row.slug)?.key ?? holder.key;
+      continue;
+    }
+    holders.set(row.slug, row);
+    if (row.disabled || row.disabledForAgent) { row.availability = 'disabled'; continue; }
+    winners.set(row.slug, row);
+  }
+  return [...all, ...addonRows];
 }
 
 export async function findSkill(key: string, agentSlug?: string): Promise<CatalogSkill> {

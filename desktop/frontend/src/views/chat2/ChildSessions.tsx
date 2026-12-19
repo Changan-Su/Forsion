@@ -22,6 +22,7 @@ import { targetForSession } from '../../services/engine/targets'
 import { openSession } from '../../sessionNav'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
+import { catalogStatusOf, modelNameById } from '../../components/ModelPill'
 import { StatusMark } from './AttentionDot'
 import { rowStatus, type RowStatus } from './sessionTree'
 import { openBtw, useBtw } from './btwStore'
@@ -155,16 +156,19 @@ function useLastReply(id: string, status: RowStatus, known: boolean): string {
   return text
 }
 
-/** 模型 id → 显示名(模型目录里的 name;目录里没有就原样,同 ModelPill 的 modelName)。 */
+/** 模型 id → 显示名:走公共名字规则(modelDisplayName,同输入框药丸)。目录里查不到时 `pr-` 哈希写「已下架的模型」
+ *  (目录没读到 / 云端没拉到时写「未知模型」,读失败 ≠ 空),其他原样。 */
 export function useModelName(id: string | null | undefined): string {
-  const name = useApp((st) => (id ? st.modelsResp?.models.find((m) => m.id === id)?.name : undefined))
-  return id ? name || id : ''
+  const { t } = useI18n()
+  const models = useApp((st) => st.modelsResp?.models)
+  const status = useApp((st) => catalogStatusOf(st.modelsResp, st.modelsFailed))
+  return id ? modelNameById(id, models, t, undefined, status) : ''
 }
 
-/** 子会话 / 任务卡上的小芯片:这个会话用的模型(和开它的会话不一样时才画,见 ChildRow)。 */
+/** 子会话 / 任务卡上的小芯片:这个会话用的模型(和开它的会话不一样时才画,见 ChildRow)。title 写名字,不放 ID。 */
 export function ModelChip({ model }: { model: string }) {
   const name = useModelName(model)
-  return <span className="t2-model-chip" data-model={model} title={model}><Cpu size={11} /><span>{name}</span></span>
+  return <span className="t2-model-chip" data-model={model} title={name}><Cpu size={11} /><span>{name}</span></span>
 }
 
 /** fromId:开出它的那个会话(比模型用)。画布里 parentId 是主区开着的那一支(host),不一定是开它的那个。 */
@@ -190,7 +194,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
       <span className="t2-child-lead"><MessageSquare size={15} /></span>
       <span className="t2-child-title">{title}</span>
       {/* 芯片放在状态格里(行是四列 grid,另起一格会把下一行的 grid-column 2/4 挤歪) */}
-      <span className={`t2-child-state${status === 'wait' ? ' wait' : failed ? ' failed' : ''}`} title={failed ? s.last_failure!.error : undefined}>{ownModel && <ModelChip model={ownModel} />}{t(label)}<StatusMark status={status} /></span>
+      <span className={`t2-child-state${status === 'wait' ? ' wait' : failed ? ' failed' : ''}`} title={failed ? s.last_failure!.error : undefined}>{ownModel && <ModelChip model={ownModel} />}{t(label)}<StatusMark status={status} inline /></span>
       <span className="t2-child-chev"><ChevronRight size={13} /></span>
       {failed
         ? <span className="t2-child-sub" title={s.last_failure!.error}>{t(whyKey(s.last_failure!.kind))}</span>
@@ -242,7 +246,7 @@ function BranchRow({ s, status }: { s: SessionRecord; status: RowStatus }) {
     <div className="t2-child-row" role="button" tabIndex={0} data-branch-session={s.id} data-status={status || 'seen'} onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(e) }}>
       <span className="t2-child-lead"><GitBranch size={15} /></span>
       <span className="t2-child-title">{displaySessionTitle(s.title, t)}</span>
-      <span className={`t2-child-state${status === 'wait' ? ' wait' : ''}`}>{t(status === 'run' ? 'childs.st.run' : status === 'wait' ? 'childs.st.wait' : 'fork.branch')}<StatusMark status={status} /></span>
+      <span className={`t2-child-state${status === 'wait' ? ' wait' : ''}`}>{t(status === 'run' ? 'childs.st.run' : status === 'wait' ? 'childs.st.wait' : 'fork.branch')}<StatusMark status={status} inline /></span>
       <span className="t2-child-chev"><ChevronRight size={13} /></span>
       {sub && status !== 'run' && <span className="t2-child-sub">{sub}</span>}
     </div>
@@ -425,8 +429,8 @@ export function ChildSessionsPill({ rootRef, sessionId, onJump }: {
     <button type="button" className="t2-deckpill t2-childpill" data-child-pill={`${run}:${wait}`} title={t('childs.pill.title')} onClick={jump}>
       <Split size={13} />
       <span>{t('childs.head')}</span>
-      {run > 0 && <><span className="t2-deckpill-sep">·</span><StatusMark status="run" /><span>{t('childs.pill.run', { n: run })}</span></>}
-      {wait > 0 && <><span className="t2-deckpill-sep">·</span><StatusMark status="wait" /><span>{t(wait === 1 ? 'childs.pill.waitOne' : 'childs.pill.wait', { n: wait })}</span></>}
+      {run > 0 && <><span className="t2-deckpill-sep">·</span><StatusMark status="run" inline /><span>{t('childs.pill.run', { n: run })}</span></>}
+      {wait > 0 && <><span className="t2-deckpill-sep">·</span><StatusMark status="wait" inline /><span>{t(wait === 1 ? 'childs.pill.waitOne' : 'childs.pill.wait', { n: wait })}</span></>}
     </button>
   )
 }

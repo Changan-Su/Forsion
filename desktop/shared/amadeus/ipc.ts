@@ -589,6 +589,36 @@ export function hasEngineHalf(relPaths: readonly string[]): boolean {
 }
 /** 拓展包第 1 期不带引擎那一半:已发布的旧引擎扫包不看 extends,装上就会跑它的引擎代码(方案 4.10、检查第 9 条)。 */
 export const ADDON_ENGINE_HALF_REASON = 'add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet'
+
+// ── 拓展带自己的工具和技能(插件二次拓展第 5 期,宿主侧开关 pluginAddonEngineEnabled,缺省关) ──────────────
+/** 开关开着时拓展包可以带的引擎那一半:引擎只在宿主点名后才装这两样。`agents/` 任何时候都不收(引擎会播种,点名管不住)。 */
+export const ADDON_ENGINE_ALLOWED_DIRS: readonly string[] = ['tangu-plugins', 'skills']
+/** 带引擎那一半的拓展必须在清单里写 `minAppVersion`,且不低于这个版本:第一个会按拓展状态点名的桌面版本。
+ *  更早的桌面一律拒收这种包(ADDON_ENGINE_HALF_REASON);写上它,商店和旧桌面在装之前就能按版本挡下。 */
+export const ADDON_ENGINE_MIN_APP_VERSION = '2.15.3'
+export const ADDON_AGENTS_REASON = 'add-ons cannot carry agents/'
+export const ADDON_ENGINE_MIN_APP_REASON = `add-ons that carry tangu-plugins/ or skills/ must declare "minAppVersion" of at least ${ADDON_ENGINE_MIN_APP_VERSION}`
+
+/** 包内相对路径里出现了哪几个引擎那一半的顶层文件夹(小写、去重;口径同 hasEngineHalf)。 */
+export function engineHalfDirs(relPaths: readonly string[]): string[] {
+  const out = new Set<string>()
+  for (const rel of relPaths) {
+    const parts = rel.replace(/\\/g, '/').split('/').filter(Boolean)
+    if (parts.length >= 2 && ENGINE_HALF_DIRS.includes(parts[0].toLowerCase())) out.add(parts[0].toLowerCase())
+  }
+  return [...out]
+}
+
+/** 拓展包带的引擎那一半宿主收不收(null = 收)。`dirs` = 顶层引擎目录名(小写);null = 读不出来 = 不知道,照旧拒。
+ *  `allowed` = 本次启动「拓展的工具和技能」开着:关着时原因和以前逐字相同。 */
+export function addonEngineHalfProblem(m: { minAppVersion?: unknown }, dirs: readonly string[] | null, allowed: boolean): string | null {
+  if (dirs && !dirs.length) return null
+  if (!allowed || !dirs) return ADDON_ENGINE_HALF_REASON
+  if (dirs.some((d) => !ADDON_ENGINE_ALLOWED_DIRS.includes(d.toLowerCase()))) return ADDON_AGENTS_REASON
+  const min = typeof m.minAppVersion === 'string' ? m.minAppVersion.trim() : ''
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
+  return null
+}
 /** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:
  *  `ctx.bases["<包名>"].commands.overlay(…)`。 */
 export const ADDON_ADAPTER_OVERLAY_REASON = 'add-ons on two plugins cannot use manifest "overlay": call ctx.bases["<plugin id>"].commands.overlay(...) in code instead'
@@ -767,6 +797,9 @@ export interface ExternalPluginSource {
   devProductId?: string
   /** dev 来源正遮蔽全局 plugins 目录里的同 id 安装版(撤下开发副本后安装版会回来)。 */
   shadowsInstalled?: boolean
+  /** 拓展包带了引擎那一半(顶层 tangu-plugins/ 或 skills/),且本次启动「拓展的工具和技能」开着、门禁放行了它。
+   *  只有桌面主进程的装载器报;渲染层按拓展状态决定点不点它的目录名(`dir`)给引擎。开发副本也报(它点不了名:不在共享 plugins/ 下)。 */
+  addonEngineHalf?: boolean
   /** 只在商店安装(market-<uuid>)上:同一个包另有一份普通目录的旧安装,被这份取代、已停用(supersededPlainInstalls)。
    *  设置页据此给一行注记 + 「旧的本地安装」一节;卸载商店版时对话框带上它(uninstallPlugin 的 withSuperseded)。 */
   supersedes?: SupersededInstall
@@ -806,18 +839,20 @@ export function gatePluginManifest(
 /** 桌面主进程插件装载器(已安装 + 开发副本)对一份 manifest 的门禁结论:`gatePluginManifest` 之外再判拓展包那几条 ——
  *  extends 写得对、最多叠两个原插件(第 1 期只收一个,12-09 起收两个)、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)、
  *  叠两个的不写 manifest `overlay`。
- *  被拒的拓展都带一句英文原因(blockedReason)。`addons` = 「插件拓展」开关(本次启动的值)。 */
+ *  被拒的拓展都带一句英文原因(blockedReason)。`addons` = 「插件拓展」开关(本次启动的值)。
+ *  `engine` = 「拓展的工具和技能」开着(本次启动的值)时调用方按包顶层判出的引擎目录(小写;null = 读不出来):
+ *  只收 tangu-plugins/ 与 skills/,且清单 minAppVersion 不低于门槛(addonEngineHalfProblem)。不传 = 和以前逐字相同。 */
 export function gateDesktopPlugin(
   m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
   appVersion: string | null,
-  opts: { addons: boolean; selfId?: string; engineHalf?: boolean },
+  opts: { addons: boolean; selfId?: string; engineHalf?: boolean; engine?: { dirs: readonly string[] | null } },
 ): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
   const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
   if (!declaresExtends(m)) return { blocked: gate }
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
   const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
   const problem = ext.problem
-    ?? (opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
+    ?? (opts.engine ? addonEngineHalfProblem(m, opts.engine.dirs, true) ?? undefined : opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
     ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
   return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }
 }

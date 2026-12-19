@@ -1,6 +1,11 @@
 import { groupPickerModels, useModelPickerPreferences } from '../modelPickerPreferences'
 import { formatModelMultiplier, ModelMetadata } from './ModelMetadata'
 import { ModelNameLabel } from './ModelNameLabel'
+import { canOpenUpgrade, ModelOptionList, useModelLockText } from './ModelOptionList'
+import { catalogStatusOf, modelNameById, modelNamer, pickerDescription } from './modelDisplayName'
+// Tangu 界面半身(views/chat2)只能 require 共享表里已有的宿主模块(check:tanguboundary,只许减):名字规则经药丸转出去
+export { catalogStatusOf, isOpaqueModelId, modelNameById, modelSlashRows } from './modelDisplayName'
+export { useModelLockText } from './ModelOptionList'
 import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type ModelPickerValues, type PickerField, type PickerGroup } from './modelPickerHost'
 /**
  * Chat View 模型 / Effort 控制器。
@@ -11,15 +16,15 @@ import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type Mode
  * 在后续会话继续继承。外部 ACP 引擎没有 Tangu 推理档与辅助模型时，保留单独的模型选择行。
  */
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUpRight, ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
+import { useReducedMotionPref } from '../theme/motionTheme'
+import { ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
 import { useApp } from '../stores/appStore'
-import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, readNativeTheme, nativeSheetPresenter, runNativeSheetMenu, useNativeChromeInstalled, useSubPanelFlow } from '@lcl/engine'
+import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, readNativeTheme, nativeSheetPresenter, runNativeSheetMenu, useSubPanelFlow } from '@lcl/engine'
 import { useKnobFlow } from '@lcl/engine/segFlow'
 import type { NestedPanelPlacement, SheetMenu, SheetMenuItem } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
-import { isModelTierLocked, trialEndsAt, useModelTierGate, visibleModelTags } from '../services/modelTierLock'
-import { formatDate, formatDateTime, formatMonthDay, formatTime } from '../format/time'
-import { minTierForMultiplier, upgradeTierLabel, useUpgradeTiers } from '../services/upgradeTier'
+import { isModelTierLocked, visibleModelTags } from '../services/modelTierLock'
+import { formatDate } from '../format/time'
 import { THINKING_LEVELS } from '../types'
 import { thinkingChoices, thinkingLabel, useExtraLevels } from './thinkingLabel'
 import { ComposerMenuSurface, ComposerMenuHeader, composerMenuHasFocus, useComposerLayout } from './ComposerMenuSurface'
@@ -32,7 +37,6 @@ registerMessages({
   'pill.nativeDone': { zh: '完成', en: 'Done' },
   'pill.nativeSearch': { zh: '搜索模型', en: 'Search models' },
   'pill.nativeBack': { zh: '返回', en: 'Back' },
-  'pill.unnamedModel': { zh: '未命名模型 {n}', en: 'Unnamed model {n}' },
   'pill.rowModel': { zh: '模型', en: 'Model' },
   // 字段名统一「思考档位 / Thinking effort」(U-28a:此前有思考强度 / 推理强度 / Effort 多种叫法)。
   'pill.rowEffort': { zh: '思考档位', en: 'Thinking effort' },
@@ -75,20 +79,7 @@ registerMessages({
   'pill.rowUltrafast': { zh: '极速模式', en: 'Ultrafast mode' },
   'pill.ultrafastTag': { zh: '极速', en: 'Ultrafast' },
   'pill.ultrafastDesc': { zh: '比快速更快，约 {price} 倍单价', en: 'Faster than Fast, {price}x price' },
-  // 模型倍率门槛(2026-11-13):当前会员档位用不了的云端模型照常列出,变淡 + 锁,点了就地说明
-  'pill.locked': { zh: '升级后可用', en: 'Upgrade to use' },
-  'pill.lockTip': { zh: '当前会员档位不能使用 {name}。升级会员或换一个模型。', en: "Your current plan can't use {name}. Upgrade your membership or pick another model." },
-  'pill.lockUpgrade': { zh: '升级会员', en: 'Upgrade membership' },
   'pill.manageModels': { zh: '管理模型…', en: 'Manage models…' },
-  // 算得出最低够用的档位时(services/upgradeTier,按服务端公开方案的倍率上限算)代替上面两条;算不出回落上面两条
-  'pill.lockedTier': { zh: '{tier} 起可用', en: 'Available from {tier}' },
-  'pill.lockTipTier': { zh: '当前会员档位不能使用 {name}。升级到 {tier} 或以上即可，也可以换一个模型。', en: "Your current plan can't use {name}. Upgrade to {tier} or higher, or pick another model." },
-  // 限时开放(2026-11-15):后台临时开给这一档的高倍率模型,名字下面一行「[限时] 至 11/30」,最后 24 小时「[限时] 今天 23:59」
-  'pill.trialChip': { zh: '限时', en: 'Trial' },
-  'pill.trialUntil': { zh: '至 {date}', en: 'to {date}' },
-  'pill.trialToday': { zh: '今天 {time}', en: 'today {time}' },
-  'pill.trialTip': { zh: '限时体验：{datetime} 结束，之后 {tier} 起可用', en: 'Free trial ends {datetime}. After that it needs {tier} or higher.' },
-  'pill.trialTipBare': { zh: '限时体验：{datetime} 结束', en: 'Free trial ends {datetime}.' },
   'pill.trialDetail': { zh: '限时体验 · 至 {date}', en: 'Trial · until {date}' },
 })
 
@@ -107,25 +98,6 @@ type Thinking = NonNullable<AgentConfig['thinkingLevel']>
 type Pane = 'model' | 'context' | DefaultModelSlot
 /** 一级行悬停多久才开 / 切二级面板(手感旋钮:调大更不易误切,但悬停开面板更迟钝)。 */
 const PANE_HOVER_MS = 150
-
-// The catalog can substitute an opaque hosted route for a missing name.
-// Direct models may legitimately use their public model code as their name.
-function publicModelName(m: ModelPillOption): string {
-  const name = m.name?.trim()
-  if (m.source === 'direct' && (!name || name === m.id) && m.provider && m.id.startsWith(m.provider + '/')) {
-    return m.id.slice(m.provider.length + 1)
-  }
-  if (m.source === 'forsion' && /^pr-[a-f0-9]{32,}$/i.test(name)) return ''
-  return name || ''
-}
-
-function pickerDescription(m: ModelPillOption, group: string): string | undefined {
-  if (m.source === 'forsion') return undefined
-  if (m.provider && m.description === `${m.provider} · ${m.id}`) {
-    return m.provider === group ? undefined : m.provider
-  }
-  return m.description
-}
 
 /** 当前模型的名字在可选列表里重名时,返回它所在通道的名字(模型的 provider,查不到退回分组标题);不重名返回空串。 */
 export function duplicateNameChannel(id: string, name: string, groups: readonly ModelPillGroup[], catalog?: ReadonlyArray<Pick<ModelInfo, 'id' | 'name' | 'provider'>> | null): string {
@@ -246,40 +218,37 @@ export function catalogForDefaultSlot(models: ModelInfo[], slot: DefaultModelSlo
 
 /** 仅当文本溢出才在 hover 时跑马灯。位移按实测溢出量(scrollWidth − clientWidth)走 --marquee-shift,宽度一变
  *  (展开、Ultra 标签占位、窄栏)就重新量 —— 原来写死按 160px 框算、只在文字变化时量,名字被挤窄时不滚或滚不到头(creview 09-27)。 */
-/** Ultra 胶囊的流星只在 agent 运行时出现:开跑由慢渐快、停下由快渐慢。
- *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改各条动画的 playbackRate(浏览器保持当前进度);
- *  整组透明度随速率升降,停稳后暂停。中途反向从当前速率接着走。 */
-const STREAK_RAMP_MS = 1200
-function useStreakRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
-  const rate = useRef(0)
+/** Ultra 胶囊的慢光(12-18 观感方案 3E-1,替掉原来的四路流星):一直在扫,Agent 运行时加快 —— 开跑由慢渐快、停下由快渐慢。
+ *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改动画的 playbackRate(浏览器保持当前进度)。中途反向从当前速率接着走。 */
+const SHEEN_RAMP_MS = 1200
+const SHEEN_RUN_RATE = 2.6
+function useSheenRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
+  // 减少动效开关一翻 CSS 会重建动画,新实例从 1× 起:把动效偏好也当依赖,翻回来时重新把当前速率写上去(Codex 12-18)
+  const reduced = useReducedMotionPref()
+  const rate = useRef(1)
   const seen = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    if (seen.current !== el) { seen.current = el; rate.current = 0 } // 刚挂上的新动画从静止起步
-    // 每帧现取:减少动效开关一翻,CSS 会重建这几条动画,攥着旧对象就调不到新的(jsdom 没有 getAnimations)
+    if (seen.current !== el) { seen.current = el; rate.current = 1 } // 刚挂上的新动画从常速起步
+    // 每帧现取:减少动效开关一翻,CSS 会重建动画,攥着旧对象就调不到新的(jsdom 没有 getAnimations)
     const anims = (): Animation[] => el.getAnimations?.({ subtree: true }) ?? []
     const from = rate.current
-    const to = active ? 1 : 0
-    const dur = STREAK_RAMP_MS * Math.abs(to - from)
-    // 跑 / 停交给 CSS 的 animation-play-state(data-on 放行):不调 play()/pause(),CSS 重建出来的动画也天然守规矩
-    anims().forEach((a) => { a.playbackRate = from })
-    if (active) el.dataset.on = ''
-    const t0 = performance.now()
+    const to = active ? SHEEN_RUN_RATE : 1
+    const dur = SHEEN_RAMP_MS * Math.abs(to - from) / (SHEEN_RUN_RATE - 1)
+    let t0 = -1
     let raf = 0
     const step = (now: number): void => {
-      const p = dur ? Math.min(1, (now - t0) / dur) : 1
+      if (t0 < 0) t0 = now // 和 rAF 同一个时钟起算,进度不会是负的
+      const p = dur ? Math.min(1, Math.max(0, (now - t0) / dur)) : 1
       const r = from + (to - from) * p * p * (3 - 2 * p)
-      const list = anims()
       rate.current = r
-      list.forEach((a) => { a.playbackRate = r })
-      el.style.opacity = String(Math.min(1, r * 2))
+      anims().forEach((a) => { a.playbackRate = r })
       if (p < 1) raf = requestAnimationFrame(step)
-      else if (!active) delete el.dataset.on
     }
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
-  }, [ref, active, mounted])
+  }, [ref, active, mounted, reduced])
 }
 
 /**
@@ -389,7 +358,6 @@ export const ModelPill: React.FC<{
 }) => {
   const { t, locale } = useI18n()
   const pickerPrefs = useModelPickerPreferences()
-  const phone = useNativeChromeInstalled()
   const [query, setQuery] = useState('')
   const [internalOpen, setInternalOpen] = useState(false)
   const open = controlledOpen ?? internalOpen
@@ -498,7 +466,8 @@ export const ModelPill: React.FC<{
   const current = all.find((m) => m.id === modelId) || modelsResponse?.models.find((m) => m.id === modelId)
   const readonly = !onThinkingChange && !hasModels && !!emptyLabel
   // 倍率门槛:cap 读不到(没登录 / 老扩展 / 读失败)= null,一个都不锁。限时开放中的(trials)不锁,到点 trialNow 往后跳、锁翻回来
-  const { cap: multiplierCap, trials, now: trialNow } = useModelTierGate()
+  const lock = useModelLockText()
+  const { cap: multiplierCap, trials, now: trialNow, trialOf, lockedNote, lockTipText } = lock
   // 原生选择器 / 合并菜单答回时用的是打开那一刻的闭包:上限可能在那之后才读到,判定读 ref 里最新的值
   const multiplierCapRef = useRef(multiplierCap)
   multiplierCapRef.current = multiplierCap
@@ -509,43 +478,8 @@ export const ModelPill: React.FC<{
     return isModelTierLocked(all.find((m) => m.id === id) || modelsResponse?.models.find((m) => m.id === id), multiplierCapRef.current, trialsRef.current)
   }
   const currentLocked = isModelTierLocked(current, multiplierCap, trials, trialNow)
-  /** 限时开放真解锁了这个模型 → 到期毫秒(选择器第二行、原生菜单说明段、悬停提示用) */
-  const trialOf = (m: { id?: string; multiplier?: number | null; source?: string } | null | undefined): number | null => trialEndsAt(m, multiplierCap, trials, trialNow)
-  const trialLine = (at: number): string => (at - trialNow < 86_400_000 && new Date(at).toDateString() === new Date(trialNow).toDateString()
-    ? t('pill.trialToday', { time: formatTime(at) })
-    : t('pill.trialUntil', { date: formatMonthDay(at) })) // 那一列只有 ~88px:数字短日期,中英同形
-  // 锁住的模型要升到哪一档:有上限(可能有锁)才去拉方案;算不出回落「升级后可用」
-  const upgradeTiers = useUpgradeTiers(multiplierCap != null)
-  const minTier = (m: { multiplier?: number | null } | null | undefined) => {
-    const tier = minTierForMultiplier(upgradeTiers, m?.multiplier)
-    return tier ? upgradeTierLabel(tier, locale) : null
-  }
-  const lockedNote = (m: { multiplier?: number | null } | null | undefined): string => {
-    const tier = minTier(m)
-    return tier ? t('pill.lockedTier', { tier }) : t('pill.locked')
-  }
-  const lockTipText = (m: { name: string; multiplier?: number | null }): string => {
-    const tier = minTier(m)
-    return tier ? t('pill.lockTipTier', { name: m.name, tier }) : t('pill.lockTip', { name: m.name })
-  }
-  const trialTipText = (m: { multiplier?: number | null }, at: number): string => {
-    const tier = minTier(m), datetime = formatDateTime(at, { locale })
-    return tier ? t('pill.trialTip', { datetime, tier }) : t('pill.trialTipBare', { datetime })
-  }
-  // Only index missing names on demand, in catalog order before any search filtering.
-  let unnamed: Map<string, number> | undefined
-  const displayName = (m: ModelPillOption): string => {
-    const name = publicModelName(m)
-    if (name) return name
-    if (!unnamed) {
-      unnamed = new Map()
-      for (const option of modelsResponse?.models ?? all) {
-        if (!publicModelName(option) && !unnamed.has(option.id)) unnamed.set(option.id, unnamed.size + 1)
-      }
-    }
-    if (!unnamed.has(m.id)) unnamed.set(m.id, unnamed.size + 1)
-    return t('pill.unnamedModel', { n: unnamed.get(m.id)! })
-  }
+  // 未命名模型按筛选前的目录顺序编号(modelNamer 惰性建表,每次渲染一份)
+  const displayName = modelNamer(modelsResponse?.models ?? all, t)
   // 同一个模型名挂在多个通道下(codex 和 openai-2 都有 gpt-6.2-sol)→ 按钮带上通道名,不然只能展开菜单 / 查库才知道在哪个通道上。
   // 没重名就不变(同子会话「不同才显示芯片」一个思路)。compactName 仍按裸名缩写:窄排只放得下名字,通道名在 title / aria-label 里。
   const baseName = current ? displayName(current) : ''
@@ -586,8 +520,8 @@ export const ModelPill: React.FC<{
     : ''
   const isMax = isUltra || (!fixed && effLevel === 'max')
   const effortCls = `${isMax ? ' is-max' : ''}${isUltra ? ' is-ultra' : ''}`
-  const streaksRef = useRef<HTMLSpanElement>(null)
-  useStreakRamp(streaksRef, running, isUltra)
+  const sheenRef = useRef<HTMLSpanElement>(null)
+  useSheenRamp(sheenRef, running, isUltra)
   // 冲击波只在菜单开着时「刚切进 Ultra」放一次(动画结束即卸载);重开菜单、启动时本来就是 Ultra 都不放。
   const [burst, setBurst] = useState(0)
   const prevUltra = useRef(isUltra)
@@ -616,7 +550,10 @@ export const ModelPill: React.FC<{
   const cloudDefaultFor = (slot: DefaultModelSlot): string | null | undefined => modelsResponse?.[slot]
   const modelName = (id?: string | null): string => {
     if (!id) return ''
-    return displayName(modelsResponse?.models.find((m) => m.id === id) ?? { id, name: id, source: 'forsion' })
+    const known = all.find((m) => m.id === id)
+    // 目录里查不到:`pr-` 哈希写「已下架」/「未知模型」,不把哈希交给起名函数编号、更不原样露出
+    // 云端那份没拉到(forsion.status = error)时只说「未知模型」:读失败 ≠ 下架
+    return known ? displayName(known) : modelNameById(id, modelsResponse?.models ?? all, t, displayName, modelsResponse ? catalogStatusOf(modelsResponse) : undefined)
   }
   const slotLabel = (slot: DefaultModelSlot): string => {
     const selected = defaultModelIds?.[slot]
@@ -653,7 +590,7 @@ export const ModelPill: React.FC<{
     cancelHover(); setPane(null); setQuery('')
   }
 
-  const canUpgrade = typeof window !== 'undefined' && !!window.tangu?.openPayCenter
+  const canUpgrade = canOpenUpgrade()
   const openUpgrade = (): void => { setPillOpen(false); void window.tangu?.openPayCenter?.({ entry: 'other' }) } // entry:下单入口(遥测 v3),模型锁的升级不属额度提示
   /** 选中了当前档位用不了的模型:不选,就地说明。原生菜单那两条路答回后菜单已收,改弹一张原生小卡;没有原生面就回到网页菜单里那一行下面说。 */
   const lockedPicked = (id: string): void => {
@@ -699,21 +636,23 @@ export const ModelPill: React.FC<{
         return { value: m.id, label: displayName(m), detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
       }),
     }))
-    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', groups: toGroups(groups) }]
+    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', valueLabel: modelName(modelId), groups: toGroups(groups) }]
     if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
       { value: 'standard', label: t('pill.speedStandard') },
       { value: 'fast', label: t('pill.fastTag'), detail: fastText },
       ...(showUltrafast ? [{ value: 'ultra', label: t('pill.ultrafastTag'), detail: ultrafastText }] : []),
     ] }] })
-    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', groups: [
+    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', valueLabel: modelName(defaultModelIds?.[slot]) || t('pill.followCloudDefault'), groups: [
       { label: '', options: [{ value: '', label: t('pill.followCloudDefault') }] }, ...toGroups(groupCatalog(slotModels(slot))),
     ] })
-    if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', groups: [{ label: '', options: [
+    if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', valueLabel: ctx.selected ? undefined : fmtWindow(ctx.current), groups: [{ label: '', options: [
       { value: 'default', label: t('pill.ctxDefault', { n: fmtWindow(ctx.defaultTokens) }), detail: t('pill.ctxHint', { n: fmtWindow(ctx.defaultTokens) }) },
       ...(ctx.altTokens ? [{ value: 'alt', label: fmtWindow(ctx.altTokens) }] : []),
       ...(ctx.maxTokens ? [{ value: 'max', label: t('pill.ctxMax', { n: fmtWindow(ctx.maxTokens) }) }] : []),
     ] }] })
+    // 当前值的显示名一并给原生端:当前值可能不在选项里(被偏好藏起、已下架、自定义 ID),原生端不再拿原值顶上
+    for (const f of fields) f.valueLabel ||= f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label
     return fields
   }
   /** 把原生答回的改动落到调用方(两种形态同一条路)。 */
@@ -757,7 +696,7 @@ export const ModelPill: React.FC<{
       }
       const last = kids.length - 1
       return {
-        id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? label : f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label,
+        id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? (baseName ? label : f.valueLabel || label) : f.valueLabel,
         children: f.id === 'model' && footnote && last >= 0 ? [...kids.slice(0, last), { ...kids[last], footer: footnote }] : kids,
         ...(f.id === 'model' ? { search: { placeholder: t('pill.nativeSearch'), empty: t('pill.noModels') } } : {}),
       }
@@ -794,7 +733,7 @@ export const ModelPill: React.FC<{
     const fields = pickerFields()
     const palette = readNativeTheme()
     const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote,
-      labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced') },
+      labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced'), retired: t('model.retired') },
       // Older hosts use accent directly for text. Newer sheets also read the surfaces.
       theme: { ...palette, accent: palette.accentInk ?? palette.accent },
     }
@@ -850,7 +789,7 @@ export const ModelPill: React.FC<{
         aria-expanded={expanded}
         onClick={() => { void openPicker() }}
       >
-        {isUltra && <span ref={streaksRef} className="pill-ultra-streaks" aria-hidden="true">{[0, 1, 2, 3].map((i) => <i key={i} />)}</span>}
+        {isUltra && <span ref={sheenRef} className="pill-ultra-sheen" aria-hidden="true" />}
         {icon === undefined ? <Bot size={13} /> : icon}
         {compact ? (
           <span className="model-pill-compact" aria-hidden="true">
@@ -991,7 +930,7 @@ export const ModelPill: React.FC<{
             </button>
           )}
 
-          {/* 第三行：ChatGPT 式离散拖动条。Max 单独切换蓝紫渐变 + 星点层；Ultra 把星点换成并行光流(几路子代理同时在跑)。 */}
+          {/* 第三行：ChatGPT 式离散拖动条。填充 = 强调色提亮一档;Max 过渡到紫,Ultra 再到玫红、橙 + 一道慢光(12-18 方案 3E-1,不发光、不带星)。 */}
           {onThinkingChange && toggle && <button type="button" className="cm-row" role="switch"
             aria-checked={effLevel !== 'off'} onClick={() => onThinkingChange(effLevel === 'off' ? 'medium' : 'off', allowUltra ? false : undefined)}>
             <span className="cm-row-k">{t('pill.thinking')}</span><span className="cm-row-v" /><MenuKnob on={effLevel !== 'off'} />
@@ -1010,20 +949,9 @@ export const ModelPill: React.FC<{
               {current?.thinkingMode === 'prefix' && <div className="cm-fast-note">{t('pill.promptNote')}</div>}
               {!choices.known && <div className="cm-fast-note">{t('pill.unknownEffort')}</div>}
               {(levels.length > 1 || allowUltra) && <>
-              <div className="cm-effort-ends"><span>{levelText(levels[0])}</span><span>{allowUltra ? t('pill.ultra') : levelText(levels[levels.length - 1])}</span></div>
               <div className="cm-effort-slider-wrap">
                 <span className="cm-effort-track" aria-hidden="true">
                   <span className="cm-effort-range" style={{ width: effortPct }} />
-                  {isMax && !isUltra && (
-                    <span className="cm-effort-sparkles">
-                      {Array.from({ length: 10 }, (_, i) => <i key={i} />)}
-                    </span>
-                  )}
-                  {isUltra && (
-                    <span className="cm-effort-streaks">
-                      {Array.from({ length: 4 }, (_, i) => <i key={i} />)}
-                    </span>
-                  )}
                   <span className="cm-effort-ticks">
                     {levels.map((lv, i) => (
                       <i
@@ -1108,57 +1036,12 @@ export const ModelPill: React.FC<{
                       <span className="mi-check">{paneValue ? '' : '✓'}</span>
                     </button>
                   )}
-                  {paneGroups.map((g, index) => (
-                    <React.Fragment key={g.key || g.label}>
-                      {g.source && paneGroups[index - 1]?.source !== g.source && <div className="menu-source">{t(g.source === 'forsion' ? 'model.group.forsion' : 'model.group.direct')}</div>}
-                      {g.label && <div className="menu-section">{g.label}</div>}
-                      {g.options.map((m) => {
-                        const locked = isModelTierLocked(m, multiplierCap, trials, trialNow)
-                        const trialAt = locked ? null : trialOf(m)
-                        const name = displayName(m)
-                        const description = trialAt != null ? trialTipText(m, trialAt) : phone ? pickerDescription(m, g.label) : m.description
-                        return (
-                          <React.Fragment key={m.id}>
-                            <button type="button"
-                              className={`menu-item model-menu-option${m.id === paneValue ? ' active' : ''}${locked ? ' is-locked' : ''}`}
-                              title={description}
-                              aria-disabled={locked || undefined}
-                              aria-expanded={locked ? lockTip === m.id : undefined}
-                              onClick={() => {
-                                // 用不了的:不选中,在这一行下面说明(再点一次收起);键盘回车同一条路
-                                if (locked) { setLockTip((prev) => prev === m.id ? null : m.id); return }
-                                if (pane === 'model') { onSelect(m.id); setPillOpen(false) }
-                                else if (slot) selectDefault(slot, m.id)
-                              }}
-                            >
-                              {/* 名字是这一行的主信息:锁住的行把「升级后可用」放到名字下面,别把名字挤成「Claude…」 */}
-                              {locked || trialAt != null ? (
-                                <span className="grow model-lock-name">
-                                  <ModelNameLabel text={name} detail={description} />
-                                  {locked
-                                    ? <span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lockedNote(m)}</span>
-                                    : <span className="model-lock-note model-trial-note"><span className="model-tag" data-color="amber">{t('pill.trialChip')}</span>{trialLine(trialAt!)}</span>}
-                                </span>
-                              ) : <ModelNameLabel className="grow" text={name} detail={description} />}
-                              {m.source && <ModelMetadata model={{ source: m.source, tags: m.tags, multiplier: m.multiplier }} />}
-                              <span className="mi-check">{m.id === paneValue ? '✓' : ''}</span>
-                            </button>
-                            {locked && lockTip === m.id && (
-                              <div className="cm-lock-tip" role="note">
-                                <div className="menu-section cm-foot">{lockTipText({ name, multiplier: m.multiplier })}</div>
-                                {canUpgrade && (
-                                  <button type="button" className="menu-item cm-lock-upgrade" onClick={openUpgrade}>
-                                    <span className="grow">{t('pill.lockUpgrade')}</span>
-                                    <ArrowUpRight size={12} aria-hidden="true" />
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </React.Fragment>
-                        )
-                      })}
-                    </React.Fragment>
-                  ))}
+                  <ModelOptionList groups={paneGroups} value={paneValue || ''} nameOf={displayName} lock={lock}
+                    lockTip={lockTip} onLockTip={setLockTip} onUpgrade={canUpgrade ? openUpgrade : undefined}
+                    onPick={(id) => {
+                      if (pane === 'model') { onSelect(id); setPillOpen(false) }
+                      else if (slot) selectDefault(slot, id)
+                    }} />
                   {!paneGroups.length && <div className="menu-section">{t('pill.noModels')}</div>}
                   {/* 模型与服务(11-26):从模型菜单直达设置里加 / 管模型 */}
                   {pane === 'model' && <button type="button" className="menu-item cm-manage-models" onClick={() => { setPillOpen(false); useApp.getState().openSettings('model/m-display') }}>

@@ -59,7 +59,8 @@ import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement 
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
-import { UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { NewerOffer, UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { subscribeUpdaterStatus } from './updaterStatus'
 import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
 import { ShareModelPreferences } from './ShareModelPreferences'
@@ -566,6 +567,7 @@ export const SettingsModal: React.FC<{
   const catalogGeneration = useRef(0)
   const catalogRequest = useRef(0)
   const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsFailed, setModelsFailed] = useState(false)
   // Electron 托管后端(window.tangu 缺省=浏览器调试,隐藏 managed UI)
   const isDesktop = !!window.tangu?.backendStatus
   // Forsion 账号面(登录 / 登出 / 切号)住在内置包 Forsion Extend 里:forsionLogin 是它的桥键,没装 Extend 就没有 Forsion 子页与登录入口
@@ -1255,10 +1257,10 @@ export const SettingsModal: React.FC<{
     setModelsLoading(true)
     try {
       const response = await listModels(cfg ? connectionTarget(cfg) : homeTarget())
-      if (request === catalogRequest.current) setModels(response) // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
+      if (request === catalogRequest.current) { setModels(response); setModelsFailed(false) } // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
     } catch (e: any) {
       if (request !== catalogRequest.current) return
-      setModels(null)
+      setModels(null); setModelsFailed(true)
       setTestResult(e?.message || t('settings.model.loadFailed'))
     } finally {
       if (request === catalogRequest.current) setModelsLoading(false)
@@ -1274,10 +1276,8 @@ export const SettingsModal: React.FC<{
   }, [p.open, tab])
 
   // 订阅更新状态(主进程经 App 启动检查或本页「检查更新」触发,事件流回这里驱动按钮态)。
-  useEffect(() => {
-    const off = window.tangu?.onUpdaterStatus?.((st) => setUpd(st))
-    return () => off?.()
-  }, [])
+  // 先订阅、再补读一次快照(打开前就广播过的状态,比如「有更新的版本」那一格)
+  useEffect(() => subscribeUpdaterStatus(setUpd), [])
 
   const test = async () => {
     if (connCfgPending) return
@@ -2564,7 +2564,7 @@ export const SettingsModal: React.FC<{
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
-                    models={models} loading={modelsLoading} onRefresh={() => void loadModels()}
+                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels()}
                     chatModelId={draft.modelId || ''} imageModelId={draft.imageModelId || ''}
                     onChat={(modelId) => { setDraft((d) => ({ ...d, modelId })); p.onConfigChange({ modelId }) }}
                     onImage={(imageModelId) => { setDraft((d) => ({ ...d, imageModelId })); p.onConfigChange({ imageModelId }) }}
@@ -3492,8 +3492,10 @@ export const SettingsModal: React.FC<{
                         <Sparkles size={12} /> {t('whatsNew.open')}
                       </button>
                       <UpdateSourceNote upd={upd} />
-                      <UpdateActions upd={upd} />
+                      <UpdateActions upd={upd} newerOffer={false} />
                     </div>
+                    {/* 已下好、等重启时又出了更新的一版(只提示):上面那一行放不下,单独一行 */}
+                    <NewerOffer upd={upd} field />
                     <CorePluginUpdates />
                     {(upd.phase === 'available' || upd.phase === 'downloaded') && (
                       <div className="field">

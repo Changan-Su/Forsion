@@ -9,7 +9,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, MessageSquare, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -20,7 +20,7 @@ import { VoiceRecordingBar } from './VoiceRecordingBar'
 import type { AgentConfig, Attachment, CtxInfo, DefaultModelSlot, MessageRecord, ModelInfo, ModelsResponse, NormalAgentDef, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { isMacPlatform, nativeHaptic, nativeSheetPresenter, openNativeSheetMenu, useEdgeNudge, useNativeChromeInstalled, useWorkspace, type SheetMenuItem, type SheetMenuSection } from '@lcl/engine'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
-import { ModelPill, contextRingWindow, type ModelPillGroup } from '../../components/ModelPill'
+import { ModelPill, contextRingWindow, modelSlashRows, useModelLockText, type ModelPillGroup } from '../../components/ModelPill'
 import { UltraConfirmDialog, ultraConfirmSkipped } from './UltraConfirmDialog'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
@@ -34,7 +34,7 @@ import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
 import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
-import { thinkingChoices, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
+import { thinkingChoices, thinkingFromTyped, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useUploads } from '../../services/uploads'
 import { imageMimeForFile } from '../../services/fileKinds'
@@ -45,6 +45,7 @@ import { ComposerMenuSurface, ComposerMenuHeader, useComposerLayout } from '../.
 import { useCapsuleDroplet, useVoiceBarFlow } from './useCapsuleDroplet'
 import { AddContentMenu, type AddContentReference } from './AddContentMenu'
 import { NormalModeItem, normalModeItems } from './NormalModeItem'
+import { ApprovalModeItem } from './ApprovalModeItem'
 import { mainReferenceKey } from './mainReference'
 import { ChatBoxSurface, ChatBoxInput, ChatBoxToolbar, ChatBoxSubmit } from '@lcl/components'
 import { disarmTip, tipProps } from '../../hoverTip'
@@ -106,7 +107,8 @@ registerMessages({
   'input.agentSwitch.section': { zh: '切换 Agent', en: 'Switch agent' },
   'input.mention.projectNote': { zh: '派往项目 · 在该项目新建会话开工', en: 'Dispatch to project · starts a new session there' },
   // Chat / Work 是会话事实;可见切换统一放在侧栏胶囊。
-  'input.normalWork': { zh: '普通模式', en: 'Normal mode' },
+  'input.normalWork': { zh: '任务', en: 'Task' },
+  'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
   'input.presetLocked': { zh: '模式在创建会话时确定；换模式请新建会话', en: 'Mode is fixed when the session is created; start a new session to change it' },
@@ -114,7 +116,6 @@ registerMessages({
   'input.approvalSection.team': { zh: '团队审批档 · 改动对全队生效', en: 'Approval mode for the whole team' },
   // 团队模式下没有计划模式(成员不吃它,10-05 用户定):那一项置灰,原因直接写在项上 —— 触屏没有悬停说明。
   'input.planModeTeamOff': { zh: '团队模式下不可用', en: 'Not available in team mode' },
-  'input.childSection': { zh: '子会话', en: 'Child sessions' },
   'input.noChildSessions': { zh: '不开子会话', en: 'No child sessions' },
   'input.noChildSessionsHint': { zh: '开着时这个对话里的 Agent 不能开子会话或派子代理，只在这里串行做', en: 'When on, the Agent in this chat can’t start child sessions or sub-agents; it works here, one step at a time' },
   // /export 导出的 markdown 里,用户那一侧消息的小标题(助手侧固定是品牌名 Tangu,不翻译)。
@@ -155,13 +156,13 @@ registerMessages({
   'input.tip.toc': { zh: '悬停对话左侧的短横线展开目录，点击即可跳回任意一轮提问', en: "Hover the bars on the chat's left edge, then click to jump to a turn" },
 })
 
-interface SlashItem { cmd: string; desc: string; run: () => void }
+interface SlashItem { cmd: string; desc: string; run: () => void; badge?: string }
 type OpenMenu = 'add' | 'mode' | 'model' | 'ctx' | null
 
 const MAX_ATTACH_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_CHARS = 150_000
 const MAX_WS_BYTES = 25 * 1024 * 1024
-/** 审批档位:菜单行只放图标 + 标题，说明在 hover / focus 时显示到菜单侧边。顺序 = 从最谨慎到最放手,自定义压轴。
+/** 审批档位:模式菜单「审批 ›」二级面板里每档名字下面一行说明(ApprovalModeItem)。顺序 = 从最谨慎到最放手,自定义压轴。
  *  full-auto 标 danger(菜单里染强调色)——这一档是把整台电脑交出去,不该和其余三档长得一样。 */
 const APPROVALS = [
   { id: 'readonly', Icon: Hand, key: 'input.approval.readonly', desc: 'input.approval.readonlyDesc' },
@@ -1163,7 +1164,7 @@ export const Composer2: React.FC<{
     if (onThinkingChange) {
       for (const lv of slashLevels) {
         items.push({
-          cmd: `/think ${lv}`,
+          cmd: `/think ${lv === 'low' ? 'light' : lv}`, // 低档显示名 Light(12-18);敲 /think low 回车照旧生效
           desc: `${t('input.slash.thinkDesc', { level: thinkingLabel(lv, t) })}${!ultraOn && effortChoices.level === lv ? t('input.slash.current') : ''}`,
           // 显式点一档 = 关掉 Ultra(Ultra 开着时引擎只认 max,不关的话这一下静默无效)。
           run: () => { applyThinking(lv, allowUltra ? false : undefined); close() },
@@ -1217,18 +1218,19 @@ export const Composer2: React.FC<{
   }, [draft, cursorPos, disabled, slashDismissed, slashSubMenu])
   slashSpan.current = slash ? { start: slash.start, end: cursorPos } : null
 
+  // /model 和药丸同一套规则(12-18 模型选择器统一):不露 ID、按偏好隐藏、锁住的不能选(行上写「X 起可用」,回车 / 点击不换)
+  const slashPrefs = useModelPickerPreferences()
+  const slashLock = useModelLockText()
   const slashMatches = useMemo<SlashItem[]>(() => {
     if (!slash) return []
     if (slash.sub === 'model') {
       const filter = slash.token.slice('/model '.length).toLowerCase()
-      return (models || [])
-        .filter((m) => !filter || m.id.toLowerCase().includes(filter) || m.name.toLowerCase().includes(filter))
-        .slice(0, 12)
-        .map((m) => ({
-          cmd: m.id === modelId ? `● ${m.name}` : m.name,
-          desc: `${m.source === 'direct' ? t('input.directPrefix') : ''}${m.provider} · ${m.id}`,
-          run: () => { onModelChange?.(m.id); replaceSlash(''); setSlashSubMenu(null) },
-        }))
+      return modelSlashRows(models || [], filter, modelId, t, { hidden: slashPrefs.hidden })
+        .map((row) => {
+          const model = models?.find((m) => m.id === row.id)
+          if (slashLock.isLocked(model)) return { ...row, desc: `${row.desc} · ${slashLock.lockedNote(model)}`, run: () => {} }
+          return { ...row, run: () => { onModelChange?.(row.id); replaceSlash(''); setSlashSubMenu(null) } }
+        })
     }
     const q = slash.token.toLowerCase()
     // 七档 /think <档位> 只在已敲出「/th」之后才展开;裸「/」或别的前缀下只露 /think 那一条总入口,
@@ -1237,7 +1239,7 @@ export const Composer2: React.FC<{
     return slashItems.filter((it) => (levels || !it.cmd.startsWith('/think '))
       && (it.cmd.toLowerCase().startsWith(q) || (q.length > 1 && it.desc.toLowerCase().includes(q.slice(1))))).slice(0, 10)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash, slashItems, models, modelId])
+  }, [slash, slashItems, models, modelId, slashPrefs, slashLock.cap, slashLock.trials, slashLock.now])
   // 只有真弹出来的菜单才压住 @ / [[ ——「有个斜杠词」还不够:敲 `/Users/me/[[` 时命令词一直在,
   // 但一条都匹配不上,此时该让文件引用菜单出来。
   const slashOpen = !voiceActive && !!slash && slashMatches.length > 0
@@ -1559,7 +1561,8 @@ export const Composer2: React.FC<{
     // /think|/effort <档位>:敲完回车直接生效(菜单点选之外的键盘路径)。
     const thinkMatch = /^\/(?:think|effort)(?:\s+(\S+))?$/i.exec(cmd)
     if (thinkMatch && onThinkingChange) {
-      const lv = (thinkMatch[1] || '').toLowerCase() as NonNullable<AgentConfig['thinkingLevel']>
+      // 低档显示名是 Light(12-18),存值仍是 low:`/think light` 认成 low,`/think low` 照旧
+      const lv = thinkingFromTyped(thinkMatch[1] || '') as NonNullable<AgentConfig['thinkingLevel']>
       if (allowUltra && (lv as string) === 'ultra') {
         // 弹了确认框就不报「已设为」:还没生效,确认框本身就是反馈
         if (applyThinking('max', true)) setHint(t('input.slash.thinkSet', { level: t('pill.ultra') }))
@@ -1572,7 +1575,7 @@ export const Composer2: React.FC<{
       } else if (effortChoices.fixed && !allowUltra) {
         setHint(t('pill.fixedEffort'))
       } else {
-        setHint(t('input.slash.thinkUsage', { levels: [...slashLevels, ...(allowUltra ? ['ultra'] : [])].join('|') }))
+        setHint(t('input.slash.thinkUsage', { levels: [...slashLevels.map((l) => (l === 'low' ? 'light' : l)), ...(allowUltra ? ['ultra'] : [])].join('|') }))
       }
       setDraft('')
       return
@@ -1893,17 +1896,16 @@ export const Composer2: React.FC<{
   // (10-02 用户定:计划 / 团队 / Chat 预设 / 外部引擎会话都不给,与 modeLabel 同源判定)
   const callable = !!realtimeModel && liveOwnerResolved && (!!window.tangu?.openMini || phoneCall) && !(planMode && !isChat) && !groupActive && !isChat && !engineId
   const curApproval = APPROVALS.find((a) => a.id === approval) || APPROVALS[1]
-  const modeLabel = groupActive
-    ? t('group.modeLabel', { n: groupAgents!.length })
-    : planMode && !isChat ? t('input.planMode') : isChat ? t('input.presetChat') : (isHost ? t(curApproval.key) : t('input.normalWork'))
-  // 收窄时药丸只剩图标,故图标随当前模式变(群聊/计划/审批档位),窄屏也能一眼看出状态。
-  const ModeIcon = groupActive ? Users
-    : planMode && !isChat ? ClipboardList
-    : isHost ? curApproval.Icon
-    : MessageSquare
-  // 「完全放行」药丸自身也要带风险色(U-07):与 modeLabel 同源判定 —— 只有药丸**正在显示**审批档
-  // 且那一档是 full-auto 时才染;群聊 / 计划 / Chat / 非 host 显示的是别的东西,不染。
-  const dangerPill = !groupActive && !(planMode && !isChat) && !isChat && isHost && curApproval.id === 'full-auto'
+  // 药丸写模式名(B2,12-18):「任务」,计划开着「任务 · 计划」,团队「任务 · N 人」;审批档不再写字,改成文字后面一颗小图标(只 host)。
+  // isChat 不出药丸(showModeChip),这里的 Chat 分支只给原生半屏 hub 的 detail 兜底。
+  const modeLabel = isChat ? t('input.presetChat')
+    : groupActive ? `${t('input.normalWork')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
+    : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
+    : t('input.normalWork')
+  const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
+  const ModeIcon = Bot
+  // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
+  const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
   const showModeChip = !isChat && (!!onPlanModeChange || isHost || !!onGroupChange || !!onAgentSwitch)
 
@@ -1932,7 +1934,8 @@ export const Composer2: React.FC<{
   // 由 runNativeSheetMenu 在这份快照里找回条目再调它自己的 run;从不把原生字符串当档位值用)。
   const closeModeMenu = (): void => setOpenMenu(null)
   const normalProps = {
-    active: !planMode && !groupActive && approval === 'auto-edit',
+    // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
+    active: !planMode && !groupActive,
     disabled: running,
     agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
     currentAgentSlug,
@@ -1940,32 +1943,26 @@ export const Composer2: React.FC<{
     onAgentSwitch: !isEngine && !groupActive ? onAgentSwitch : undefined,
     onClose: closeModeMenu,
   }
-  const planSection: SheetMenuSection | null = onPlanModeChange && !isChat ? {
-    title: t('input.planMode'),
-    // 团队模式下没有计划模式(2026-10-05 用户定):这一项置灰,原因写在项上;Web 菜单与原生半屏同一份。
-    items: [{
-      id: 'plan-mode', icon: <ClipboardList size={14} />,
-      label: groupChat ? t('input.planModeTeamOff') : planMode ? t('input.planModeOn') : t('input.planModeEnable'),
-      checked: !!planMode && !groupChat, disabled: !!groupChat,
-      run: () => { onPlanModeChange(!planMode); closeModeMenu() },
-    }],
+  // 计划 / 不开子会话:Web 菜单里是开关行,拨了不关菜单;原生半屏没有不关菜单的开关,仍是 checked 条目(行为照旧)。
+  // 团队模式下没有计划模式(2026-10-05 用户定)、成员本来就开不了子会话:两项置灰,原因写在项上。
+  const planItem: SheetMenuItem | null = onPlanModeChange && !isChat ? {
+    id: 'plan-mode', icon: <ClipboardList size={14} />,
+    label: groupChat ? `${t('input.planMode')} · ${t('input.planModeTeamOff')}` : t('input.planMode'),
+    checked: !!planMode && !groupChat, disabled: !!groupChat,
+    run: () => onPlanModeChange(!planMode),
   } : null
   // 「不开子会话」和计划模式放在一起(插件开发优化方案 11-23 第四节 A):开着时引擎从工具表拿掉 start_session / delegate。
-  // 团队模式下成员本来就开不了子会话,这一项置灰。Web 菜单与原生半屏同一份。
-  const childSection: SheetMenuSection | null = onNoChildSessionsChange && !isChat && !isEngine ? {
-    title: t('input.childSection'),
-    items: [{
-      id: 'no-child-sessions', icon: <Split size={14} />,
-      label: groupChat ? `${t('input.noChildSessions')} · ${t('input.planModeTeamOff')}` : t('input.noChildSessions'),
-      detail: t('input.noChildSessionsHint'),
-      checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
-      run: () => { onNoChildSessionsChange(!noChildSessions); closeModeMenu() },
-    }],
+  const childItem: SheetMenuItem | null = onNoChildSessionsChange && !isChat && !isEngine ? {
+    id: 'no-child-sessions', icon: <Split size={14} />,
+    label: groupChat ? `${t('input.noChildSessions')} · ${t('input.planModeTeamOff')}` : t('input.noChildSessions'),
+    detail: t('input.noChildSessionsHint'),
+    checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
+    run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
-  const groupSection: SheetMenuSection | null = onGroupChange && !isEngine && !isChat ? {
-    title: t('group.menu.section'),
-    items: [{ id: 'group-chat', label: groupActive ? t('group.menu.configured', { n: groupAgents!.length }) : t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }],
-  } : null
+  const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
+    ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
+    : null
+  const toggleItems = [planItem, childItem].filter((x): x is SheetMenuItem => !!x)
   const approvalItems: Array<SheetMenuItem & { approvalId: (typeof APPROVALS)[number]['id'] }> = isHost ? APPROVALS.map(({ id, Icon, key, desc, ...a }) => ({
     id: `approval:${id}`, approvalId: id, label: t(key), detail: t(desc), icon: <Icon size={14} className="approval-ic" />,
     checked: approval === id, danger: 'danger' in a, run: () => setApproval(id),
@@ -1975,20 +1972,28 @@ export const Composer2: React.FC<{
     id: 'approval-rules', label: t('input.approval.editRules'), detail: t('input.approval.editRulesDesc'), icon: <SlidersHorizontal size={14} className="approval-ic" />,
     run: () => { setRulesOpen(true); closeModeMenu() },
   } : null
-  const modeSheet = (): { title: string; back: string; sections: SheetMenuSection[] } => {
+  // 团队会话:显示和改的都是团队档(现状),二级面板顶上 / 行提示写明改动对全队生效
+  const approvalTeamNote = teamApproval ? t('input.approvalSection.team') : undefined
+  /** 「审批 ›」:原生半屏里和「模式」并排的一项(B2,两层封顶);独立模式药丸的半屏放在末尾一节里推入下一页 */
+  const approvalSheetItem: SheetMenuItem | null = isHost ? {
+    id: 'approval', label: t('input.approvalSection'), detail: t(curApproval.key), danger: curApproval.id === 'full-auto',
+    icon: <ShieldCheck size={14} />,
+    children: [{ ...(approvalTeamNote ? { title: approvalTeamNote } : {}), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }],
+  } : null
+  /** 「模式」那一页(不含审批):任务(+ 切 Agent)、开关两行与团队 */
+  const modeSections = (): SheetMenuSection[] => {
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
-    return {
-      title: t('input.modeSheetTitle'),
-      back: t('common.back'),
-      sections: [
-        { items: normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : [] },
-        ...(planSection ? [planSection] : []),
-        ...(childSection ? [childSection] : []),
-        ...(groupSection ? [groupSection] : []),
-        ...(isHost ? [{ title: t(teamApproval ? 'input.approvalSection.team' : 'input.approvalSection'), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }] : []),
-      ],
-    }
+    // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
+    return [
+      ...(normal ? [{ items: [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] }] : []),
+      ...(toggleItems.length || groupItem ? [{ items: [...toggleItems, ...(groupItem ? [groupItem] : [])] }] : []),
+    ]
   }
+  const modeSheet = (): { title: string; back: string; sections: SheetMenuSection[] } => ({
+    title: t('input.modeSheetTitle'),
+    back: t('common.back'),
+    sections: [...modeSections(), ...(approvalSheetItem ? [{ items: [approvalSheetItem] }] : [])],
+  })
 
   // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
@@ -2306,6 +2311,7 @@ export const Composer2: React.FC<{
                 >
                   <span className="t2c-menu-cmd">{it.cmd}</span>
                   <span className="t2c-menu-desc">{it.desc}</span>
+                  {it.badge && <span className="model-multiplier t2c-menu-badge">{it.badge}</span>}
                 </button>
               ))}
             </div>
@@ -2400,7 +2406,7 @@ export const Composer2: React.FC<{
                 <button
                   className={`t2c-pill mode-pill-btn capsule-pill${capsule.pillClass('mode')}${planMode && !isChat ? ' active' : ''}`}
                   data-danger={dangerPill || undefined}
-                  title={dangerPill ? t('input.approval.fullAutoDesc') : t('input.modeChipTitle')}
+                  title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
                   onClick={() => {
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
@@ -2409,54 +2415,38 @@ export const Composer2: React.FC<{
                   }}
                 >
                   <ModeIcon size={13} />
-                  <span className="t2c-pill-label">{modeLabel}</span>
+                  {/* 中格 = 字 + 审批小图标:窄了先收字,小图标留着(药丸是三格网格,小图标不能单独占一格) */}
+                  <span className="t2c-pill-mid">
+                    <span className="t2c-pill-label">{modeLabel}</span>
+                    {isHost && <curApproval.Icon size={12} className="t2c-pill-mini" data-approval-mini={curApproval.id} aria-hidden="true" />}
+                  </span>
                   <ChevronDown size={10} />
                 </button>
                 {openMenu === 'mode' && (
                   <ComposerMenuSurface portal={layout.compact} anchorRef={modeAnchorRef} innerRef={el => { modeFix.ref.current = el }} className="composer-menu composer-menu--mode t2c-pour" style={modeFix.style}>
                     {layout.compact && <ComposerMenuHeader title={t('input.modeSheetTitle')} onClose={() => { capsule.dismiss(); modeAnchorRef.current?.querySelector('button')?.focus() }} />}
                     {onNormalWork && !isChat && <NormalModeItem {...normalProps} inline={layout.compact} />}
-                    {[planSection, childSection, groupSection].map((sec) => sec && (
-                      <React.Fragment key={sec.items[0].id}>
-                        <div className="menu-section">{sec.title}</div>
-                        {sec.items.map((it) => (
-                          <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
-                            {it.icon}
-                            <span className="grow">{it.label}</span>
-                            {it.checked && <Check size={13} />}
-                          </button>
-                        ))}
-                      </React.Fragment>
+                    {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 任务 / 开关两行与团队 / 审批 › */}
+                    {onNormalWork && (toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
+                    {toggleItems.map((it) => (
+                      <button key={it.id} className="menu-item mode-switch-row" role="switch" aria-checked={!!it.checked}
+                        disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
+                        {it.icon}
+                        <span className="grow">{it.label}</span>
+                        <span className={`switch${it.checked ? ' on' : ''}`} aria-hidden="true" />
+                      </button>
                     ))}
-                    {isHost && (
-                      <>
-                        <div className="menu-section">{t(teamApproval ? 'input.approvalSection.team' : 'input.approvalSection')}</div>
-                        {approvalItems.map((it) => (
-                          <button
-                            key={it.approvalId}
-                            className={`menu-item approval-item${it.checked ? ' active' : ''}${it.danger ? ' danger' : ''}`}
-                            aria-describedby={`approval-mode-desc-${it.approvalId}`}
-                            onClick={it.run}
-                          >
-                            {it.icon}
-                            <span className="grow approval-title">{it.label}</span>
-                            {it.checked && <Check size={13} className="approval-ck" />}
-                            <span id={`approval-mode-desc-${it.approvalId}`} role="tooltip" className="approval-hover-desc">{it.detail}</span>
-                          </button>
-                        ))}
-                        {editRulesItem && (
-                          <button
-                            className="menu-item approval-item"
-                            aria-describedby="approval-edit-rules-desc"
-                            onClick={editRulesItem.run}
-                          >
-                            {editRulesItem.icon}
-                            <span className="grow approval-title">{editRulesItem.label}</span>
-                            <span id="approval-edit-rules-desc" role="tooltip" className="approval-hover-desc">{editRulesItem.detail}</span>
-                          </button>
-                        )}
-                      </>
+                    {groupItem && (
+                      <button className={`menu-item${groupItem.checked ? ' active' : ''}`} onClick={groupItem.run} data-menu-item={groupItem.id}>
+                        {groupItem.icon}
+                        <span className="grow">{groupItem.label}</span>
+                        {groupItem.checked && <Check size={13} />}
+                      </button>
                     )}
+                    {isHost && (<>
+                      {(onNormalWork || toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
+                      <ApprovalModeItem inline={layout.compact} items={approvalItems} editRules={editRulesItem} teamNote={approvalTeamNote} />
+                    </>)}
                   </ComposerMenuSurface>
                 )}
               </span>
@@ -2503,7 +2493,15 @@ export const Composer2: React.FC<{
                 icon={phoneCard ? (modeMerged && planMode && !dangerPill ? <span className="t2c-plan-dot" aria-hidden="true" /> : null) : undefined}
                 hub={hubOn ? {
                   title: t(modeMerged ? 'input.hubSheetTitle' : 'input.selectModel'), back: t('common.back'),
-                  extra: () => modeMerged ? [{ id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, danger: dangerPill, children: modeSheet().sections }] : [],
+                  // 原生半屏第一层:模型、模式、审批三项并排(B2:旁边展开的二级在原生里会变成第三层,所以审批单独一项)
+                  extra: () => {
+                    if (!modeMerged) return []
+                    const sections = modeSections()
+                    return [
+                      ...(sections.length ? [{ id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, children: sections }] : []),
+                      ...(approvalSheetItem ? [approvalSheetItem] : []),
+                    ]
+                  },
                   onUnavailable: () => setHubFailed(true),
                 } : undefined}
                 open={openMenu === 'model'}

@@ -16,4 +16,5 @@
     <string name="unit_view_auth">Sign in again to open this device.</string>
     <string name="unit_view_retry">Retry</string>
     <string name="unit_view_missing">This device is no longer in your account.</string>
+    <string name="model_retired">Retired model</string>
 </resources>

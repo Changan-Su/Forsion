@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const h = vi.hoisted(() => ({ kick: vi.fn() }));
 vi.mock('../services/muse.js', () => ({ kickMuse: h.kick }));
 
-import { condSummary, evaluateTriggers, saveTriggers, validateTriggerInput, type MuseTrigger, type TriggerContext } from '../services/museTriggers.js';
+import { buildTriggerKickoff, condSummary, evaluateTriggers, saveTriggers, validateTriggerInput, type MuseTrigger, type TriggerContext } from '../services/museTriggers.js';
 import { manageAutomationProvider } from '../tools/builtin/manageAutomation.js';
 import { getTriggerSource, listTriggerSources, NOTICE_SOURCE_MISSING } from '../services/triggerRegistry.js';
 import { emitPluginTrigger, registerPluginTrigger } from './automation.js';
@@ -134,5 +134,21 @@ describe('注销', () => {
     expect((await run(t)).fired).toHaveLength(0);
     emitPluginTrigger('demo', 'ping');
     expect((await run(t)).fired).toHaveLength(1);
+  });
+});
+
+describe('随包模板实例的来源不给模型看', () => {
+  it('manage_automation 的 list(全部 / 按 id)与 Muse kickoff 里都没有 origin / edited', async () => {
+    const t = rule({}, { id: 'plugin:demo:low-stock', desc: 'Low stock', origin: { kind: 'plugin-template', plugin: 'demo', key: 'low-stock', rev: 'abcdefabcdef', params: { table: 'Shop/Stock.db' } }, edited: true });
+    await saveTriggers([t]);
+    const tool = manageAutomationProvider.tools()[0];
+    const ctx = { userId: 'local', sessionId: 's', appId: 'test', execMode: 'host' } as any;
+    for (const args of [{ action: 'list' }, { action: 'list', id: t.id }]) {
+      const out = String(await tool.execute(args, ctx));
+      expect(out).toContain('Low stock');
+      expect(out).not.toMatch(/origin|edited|plugin-template|abcdefabcdef|Stock\.db/);
+    }
+    expect(buildTriggerKickoff([t])).not.toMatch(/origin|edited|plugin-template|abcdefabcdef|Stock\.db/);
+    await saveTriggers([]);
   });
 });

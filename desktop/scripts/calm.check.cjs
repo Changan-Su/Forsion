@@ -1,5 +1,5 @@
 // 「呼吸感」三个外观开关(frontend/src/theme/calm.ts + calm.css)的真 Electron 检查。量 out/,先 `npx electron-vite build`。
-//   外围淡出 = Ribbon 图标 / 未选中的标签 / 左栏文字 / 对话右侧卡片平时退后,指针进来恢复
+//   外围淡出 = Ribbon 图标 / 未选中的标签 / 左栏文字 平时退后(对话卡片栈 12-18 搬进右栏「概览」,不淡),指针进来恢复
 //   宽松正文 = 笔记与对话正文的行距、段距、笔记阅读宽度;界面字号与控件不动
 //   舒缓过渡 = 切主视图的淡入、外围恢复的时长
 // 钉四件事:没存过时的缺省(外围淡出关、另两个开)与三个都开着时的数、指针进去真的恢复、在**设置浮窗**里关掉后主窗不重启就回到改动前的数(OFF 常量 = 10-05 改动前
@@ -51,7 +51,7 @@ const ON = {
   note: { lh: 1.8, pGap: 10.5, hTop: 42.53, hBottom: 10.13, liGap: 4.5, width: 720 },
   chat: { lh: 1.8, pGap: 14, hBottom: 10.5, listAfter: 14, liGap: 4.2 },
   enter: '0.45s', reveal: '0.36s',
-  ribbon: 0.42, tab: 0.45, side: 0.6, rail: 0.55,
+  ribbon: 0.42, tab: 0.45, side: 0.6, // 卡片栈 12-18 搬进右栏「概览」后不再淡化(见 calm.css),不在这张表里
 }
 
 const HELPERS = `
@@ -158,7 +158,7 @@ async function main() {
     check('A2 Ribbon:非当前 Space 的图标退后,当前的不动', near(n1.dim.ribbon, ON.ribbon, 0.011) && n1.dim.ribbonOn === 1, JSON.stringify(n1.dim))
     check('A3 左栏未选中的图标页签退后,选中的不动', near(n1.dim.tab, ON.tab, 0.011) && n1.dim.tabOn === 1, `${n1.dim.tab} / ${n1.dim.tabOn}`)
     check('A4 左栏文字退后(字色变淡,不是整块降透明度),选中行不动', near(n1.dim.side, ON.side, 0.021) && n1.dim.sideOn === 1, `${n1.dim.side} / ${n1.dim.sideOn}`)
-    check('A5 对话右侧卡片(已完成、没有待处理)退后', near(c1.dim.rail, ON.rail, 0.011), String(c1.dim.rail))
+    check('A5 卡片栈搬进右栏「概览」后不淡化(没挂 = null 也算)', c1.dim.rail === 1 || c1.dim.rail === null, String(c1.dim.rail))
     check('A6 笔记正文:行距 / 段距 / 标题上下 / 阅读宽度', same(n1.body, ON.note, ['lh', 'pGap', 'hTop', 'hBottom'], 0.3) && near(n1.body.width, ON.note.width, 1), JSON.stringify(n1.body))
     check('A7 笔记列表项间隔不跟着段距拉开', near(n1.body.liGap, OFF.note.liGap), String(n1.body.liGap))
     check('A8 对话正文:行距 / 段距 / 标题下 / 列表之后', same(c1.body, ON.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap'], 0.3), JSON.stringify(c1.body))
@@ -166,9 +166,6 @@ async function main() {
 
     // B 指针进去恢复、离开再退后(真鼠标);回到笔记页量左栏
     const hover = async (sel) => { const b = await win.locator(sel).first().boundingBox(); await win.mouse.move(b.x + b.width / 2, b.y + Math.min(b.height / 2, 200)); await sleep(900) }
-    await hover('.t2-rail .t2-tsum')
-    const hr = await win.evaluate(DIM)
-    check('B1 指针进对话右侧卡片 → 恢复', hr.rail === 1, String(hr.rail))
     await toNote()
     await hover('.rb')
     const hb = await win.evaluate(DIM)
@@ -228,7 +225,7 @@ async function main() {
     check('E1 重载后仍然关着,首帧就没有退后', e1.attrs === 'off|off|off' && e1.ribbon === 1, JSON.stringify(e1))
     await sleep(3000); await toChat()
     const e2 = { body: await win.evaluate(BODY(CHAT_SEL)), dim: await win.evaluate(DIM), controls: await win.evaluate(CONTROLS) }
-    check('E2 全关时对话正文与右侧卡片回到改动前', same(e2.body, OFF.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap']) && e2.dim.rail === 1, JSON.stringify(e2))
+    check('E2 全关时对话正文与右侧卡片回到改动前', same(e2.body, OFF.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap']) && (e2.dim.rail === 1 || e2.dim.rail === null), JSON.stringify(e2))
     check('E3 开和关之间,对话页界面控件(含输入区)的高度与字号一样', ['ribbonBtn', 'sideRow', 'tab', 'composer'].every((k) => c1.controls[k]) && JSON.stringify(e2.controls) === JSON.stringify(c1.controls), JSON.stringify(e2.controls))
     await shot('chat-all-off')
     note('截图', out)

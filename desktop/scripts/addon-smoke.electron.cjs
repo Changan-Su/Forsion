@@ -3558,6 +3558,9 @@ async function openActivityLetter(win, title, hasLetter) {
     for (let index = 0; index < count; index++) {
       await rbOpenInbox(win)
       await rows.nth(index).click({ timeout: 5000 })
+      // 铃铛小窗里点信是原地速览:点「展开」进浮层,后面照旧在完整阅读器里核
+      const expand = win.locator('.act-pop .act-peek [data-peek-expand]')
+      if (await waitFor(() => expand.isVisible(), 2000)) await expand.click({ timeout: 5000 })
       if (await waitFor(hasLetter, 5000)) return true
     }
   }
