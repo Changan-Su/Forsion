@@ -416,6 +416,10 @@ await ctx.tts?.speak(text, { signal })
 
 另外三件零碎的：插件可以拿到当前登录的名字（`ctx.app.watchAccountName`，有昵称用昵称，只给名字不给令牌）、必应每日壁纸（`ctx.wallpaper.bing`，由 Forsion 代拉），以及和 Forsion 自己一样样式的右键菜单（`ctx.ui.contextMenu`）。菜单项多、窗口矮时自己滚动；做勾选清单时可以让它点了不关，一次勾好几项。插件还能读到动效偏好（`ctx.app.motion`，2026-11-09 起）：系统减少动态效果、或在设置里选了「只淡入淡出」时别做位移和缩放，和 Forsion 自己的界面同一个判据。
 
+首方内置包用完一张重置卡后，可以调 `ctx.app.showResetCardCeremony?.({ before, after, remainingCards, cardType })` 弹出和账号菜单同一张用卡动画，别的插件调用不起作用。`before` 和 `after` 原样传服务端 `/token-quota/my` 的额度字段。`cardType` 是可选的（2026-12 起），传服务端用卡回执里的卡型（`reset_card`、`reset_card_plus`、`reset_card_pro`、`reset_card_max`、`reset_card_ultra`），动画会写明用掉的是哪张；不传或认不出时只写「重置卡」。旧宿主会忽略这个字段。
+
+首方内置包在自己的页面里用了卡、改了额度后，可以调 `ctx.app.accountQuotaChanged?.()`（2026-12 起，不带参数）告诉宿主额度变了：宿主会重读一次 `/token-quota/my`，头像菜单和聊天里的额度提醒跟着更新。插件不能直接写宿主的额度状态，只能触发重读；比这次重读更早发出的读取不会把新结果盖掉。别的插件调用不起作用，旧宿主没有这个接口。
+
 接管主页的那个核心插件另有一组主页专用接口（`ctx.home`：卡里的内容由宿主画进插件的格子、主页摆放的读写、「编辑主页」命令），普通插件拿不到，也申请不到。
 
 ## 新建 Agent 与导入聊天记录（2026-11-16 起）

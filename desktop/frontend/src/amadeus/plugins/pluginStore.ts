@@ -3,6 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
+import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
 import { WORKSPACE_FORMS, type OpenLayer, type OpenOptions, type OpenResult } from '@lcl/engine/workspaceOpen'
 import { leaseAccountResponse } from './accountResponse'
@@ -625,6 +626,12 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (!ok() || !result || typeof result !== 'object') return
       if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
       resetCardCeremonyHandler?.(result)
+    },
+    // 插件用完卡后让宿主重读额度(不收参数:插件写不了额度状态,只能触发重读,防覆盖的修订号照常生效)。同样只认首方内置包
+    accountQuotaChanged: () => {
+      if (!ok()) return
+      if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
+      void refreshAccountQuota()
     },
     openSwitcher: () => useUiStore.getState().setPalette('switch'),
     ...surface.api, // 真块表面(mountBlocks/getPage/…):内置与外置插件同一份能力,见 blockSurface.tsx
