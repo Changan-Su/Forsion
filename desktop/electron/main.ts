@@ -5946,7 +5946,11 @@ app.whenReady().then(async () => {
       if (opts?.tangu) await chWipe?.afterWipe()
       if (opts?.desktop) await deviceSecrets.wipe().catch(() => {}) // P1-K5:device-secrets.json(配对 / external token)
       // 系统桌面小组件上的几行(待办标题)在应用数据之外:换成空快照,桌面回到「打开 Forsion 后更新」
-      if (MACHINE_OWNER) await clearDesktopWidgetSnapshot().catch(() => {})
+      // 写成才算清完:没写成照实列进「没清干净」(待清空标记留着,下次启动先清再写)
+      if (MACHINE_OWNER) {
+        const w = await clearDesktopWidgetSnapshot().catch(() => null)
+        if (!w?.ok) { console.warn('[clear-data] desktop widget not cleared:', w?.reason); skipped.push('macOS desktop widget') }
+      }
     })
     if (skipped.length) { // 清理不完整:照实告诉用户(引擎已停,之后照常重启)
       console.warn('[clear-data] incomplete:', skipped.join(', '))

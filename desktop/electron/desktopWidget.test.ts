@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { beforeEach } from 'vitest'
-import { clearDesktopWidgetSnapshot, MAX_ITEMS, mergeItems, parseAppexInfo, publishDesktopWidgets, readPlacedWidgets, resetDesktopWidgetMemory, sanitizeCatalog, sanitizeItem, sanitizeSnapshot, widgetBundlePaths, writeDesktopWidgetSnapshot, writeFileAtomic, type DesktopWidgetDeps } from './desktopWidget'
+import { clearDesktopWidgetSnapshot, CLEAR_MARK_FILE, MAX_ITEMS, runHelperProcess, scopeTag, stripPrivate, mergeItems, parseAppexInfo, publishDesktopWidgets, readPlacedWidgets, resetDesktopWidgetMemory, sanitizeCatalog, sanitizeItem, sanitizeSnapshot, widgetBundlePaths, writeDesktopWidgetSnapshot, writeFileAtomic, type DesktopWidgetDeps } from './desktopWidget'
 
 const EXEC = '/Applications/Forsion.app/Contents/MacOS/Forsion'
 const PLIST = '/Applications/Forsion.app/Contents/PlugIns/ForsionWidget.appex/Contents/Info.plist'
@@ -15,8 +15,14 @@ const INFO = `<plist><dict>
 const CONTAINER = '/Users/u/Library/Containers/com.forsion.tangu-desktop2.widget/Data'
 
 const STATE = '/u/state/desktop-widget-state.json'
+const MARK = '/u/state/' + CLEAR_MARK_FILE
+const SCOPE = { account: 'acct-1', vault: '/v/a' }
+const SCOPE_B = { account: 'acct-2', vault: '/v/a' }
+const K = 'pwh:demo/posts~' + 'a'.repeat(32)
+const lastStdin = (calls: { args: string[]; stdin?: string }[], what: string) => JSON.parse(calls.filter((c) => c.args.join(' ') === what).at(-1)!.stdin!)
+beforeEach(() => resetDesktopWidgetMemory())
 
-function fakeDeps(over: { helperWrite?: boolean; helperWriteFor?: Record<string, boolean>; helperReload?: boolean; containerExists?: boolean; writeThrows?: boolean; writeThrowsFor?: string; plist?: string | null; platform?: NodeJS.Platform; files?: Record<string, string>; mirrorThrows?: boolean; placedOut?: string | null } = {}) {
+function fakeDeps(over: { helperWrite?: boolean; helperWriteFor?: Record<string, boolean>; helperReload?: boolean; containerExists?: boolean; writeThrows?: boolean; writeThrowsFor?: string; plist?: string | null; platform?: NodeJS.Platform; files?: Record<string, string>; mirrorThrows?: boolean; markThrows?: boolean; placedOut?: string | null } = {}) {
   const calls: { helper: string; args: string[]; stdin?: string }[] = []
   const writes: { p: string; data: string }[] = []
   const logs: string[] = []
@@ -29,6 +35,7 @@ function fakeDeps(over: { helperWrite?: boolean; helperWriteFor?: Record<string,
     readFile: (p) => (p === PLIST ? (over.plist === undefined ? INFO : over.plist) : null),
     readExisting: (p) => {
       if (p === STATE && over.mirrorThrows) throw new Error('EIO')
+      if (p === MARK && over.markThrows) throw new Error('EIO')
       return files[p] ?? null
     },
     isDir: (p) => p === CONTAINER && (over.containerExists ?? true),
@@ -37,6 +44,7 @@ function fakeDeps(over: { helperWrite?: boolean; helperWriteFor?: Record<string,
       writes.push({ p, data })
       files[p] = data
     },
+    removeFile: (p) => { delete files[p] },
     runHelper: async (helper, args, stdin) => {
       calls.push({ helper, args, stdin })
       if (args[0] !== 'write') return over.helperReload ?? true
@@ -160,7 +168,9 @@ describe('writeDesktopWidgetSnapshot', () => {
   it('清空 = 旧快照写空的,各组件快照也清空', async () => {
     const f = fakeDeps({ containerExists: false, files: { [STATE]: JSON.stringify({ items: { 'builtin:tasks': { layout: 'list', layoutVersion: 1, title: 'A', updatedAt: '2026-12-19T00:00:00.000Z', rows: [{ title: 'x' }] } } }) } })
     expect((await clearDesktopWidgetSnapshot(f.deps)).ok).toBe(true)
-    expect(JSON.parse(f.calls[0].stdin!).lines).toEqual([])
+    expect(lastStdin(f.calls, 'write').lines).toEqual([])
+    expect(lastStdin(f.calls, 'write current').scope).toMatch(/^x[0-9a-f]{32}$/)
+    expect(f.files[MARK]).toBeUndefined()
     const snaps = f.calls.find((c) => c.args[1] === 'snapshots')!
     expect(JSON.parse(snaps.stdin!).items).toEqual({})
     expect(JSON.parse(f.files[STATE]).items).toEqual({})
@@ -212,6 +222,7 @@ describe('v2 组件快照', () => {
   it('publish:三份各写各的,旧文件仍是今日待办;某份失败不连坐;最后只 reload 一次', async () => {
     const f = fakeDeps({ helperWriteFor: { catalog: false }, containerExists: false })
     const r = await publishDesktopWidgets({
+      scope: SCOPE,
       legacy: { title: '今日待办', lines: ['a'] },
       items: { 'builtin:tasks': { layout: 'list', title: '今日待办', rows: [{ title: 'a' }] } },
       catalog: { lang: 'zh', groups: [{ id: 'builtin', name: '内置', entries: [{ key: 'builtin:tasks', name: '今日待办' }] }] },
@@ -220,38 +231,45 @@ describe('v2 组件快照', () => {
     expect(r.legacy).toEqual({ ok: true, via: 'group' })
     expect(r.snapshots).toEqual({ ok: true, via: 'group' })
     expect(r.catalog).toEqual({ ok: false, reason: 'container-missing' })
-    expect(f.calls.map((c) => c.args.join(' '))).toEqual(['write', 'write snapshots', 'write catalog', 'reload'])
-    expect(JSON.parse(f.calls[0].stdin!).lines).toEqual(['a'])
-    const v2 = JSON.parse(f.calls[1].stdin!)
+    expect(f.calls.map((c) => c.args.join(' '))).toEqual(['write current', 'write', 'write snapshots', 'write catalog', 'reload'])
+    const tag = scopeTag(SCOPE)!
+    expect(tag).toMatch(/^s[0-9a-f]{32}$/)
+    expect(JSON.stringify(f.calls)).not.toContain('acct-1')
+    expect(lastStdin(f.calls, 'write current').scope).toBe(tag)
+    expect(lastStdin(f.calls, 'write')).toMatchObject({ lines: ['a'], scope: tag })
+    expect(lastStdin(f.calls, 'write catalog').scope).toBe(tag)
+    const v2 = lastStdin(f.calls, 'write snapshots')
     expect(v2.v).toBe(2)
+    expect(v2.scope).toBe(tag)
     expect(v2.items['builtin:tasks'].rows).toEqual([{ title: 'a' }])
   })
   it('publish:旧文件写失败不影响 v2(扩展容器写各自的文件)', async () => {
     const f = fakeDeps({ helperWrite: false, writeThrowsFor: 'widget-snapshot.json' })
-    const r = await publishDesktopWidgets({ legacy: { lines: ['a'] }, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    const r = await publishDesktopWidgets({ scope: SCOPE, legacy: { lines: ['a'] }, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
     expect(r.legacy).toEqual({ ok: false, reason: 'write-failed' })
     expect(r.snapshots).toEqual({ ok: true, via: 'container' })
     expect(f.writes.map((w) => w.p)).toContain(CONTAINER + '/widget-snapshots.json')
   })
   it('publish:取数失败的组件留上一份(从镜像读)', async () => {
     const f = fakeDeps({ containerExists: false })
-    await publishDesktopWidgets({ items: { 'pw:demo/posts~e30': { layout: 'stat', title: '发帖数', value: 12, label: '篇' } } }, f.deps)
-    await publishDesktopWidgets({ items: { 'pw:demo/posts~e30': null, 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'stat', title: '发帖数', value: 12, label: '篇' } } }, f.deps)
+    resetDesktopWidgetMemory() // 从镜像读(不是内存那份)
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: null, 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
     const v2 = JSON.parse(f.calls.filter((c) => c.args[1] === 'snapshots').at(-1)!.stdin!)
-    expect(v2.items['pw:demo/posts~e30'].value).toBe('12')
-    expect(Object.keys(v2.items)).toEqual(['pw:demo/posts~e30', 'builtin:tasks'])
+    expect(v2.items[K].value).toBe('12')
+    expect(Object.keys(v2.items)).toEqual([K, 'builtin:tasks'])
   })
   it('publish:镜像读不到 + 有取数失败 → 各组件快照这次不写,旧文件照写', async () => {
     const f = fakeDeps({ mirrorThrows: true, containerExists: false })
-    const r = await publishDesktopWidgets({ legacy: { lines: ['a'] }, items: { 'pw:demo/posts~e30': null } }, f.deps)
+    const r = await publishDesktopWidgets({ scope: SCOPE, legacy: { lines: ['a'] }, items: { [K]: null } }, f.deps)
     expect(r.snapshots).toEqual({ ok: false, reason: 'write-failed' })
     expect(r.legacy?.ok).toBe(true)
     expect(f.calls.some((c) => c.args[1] === 'snapshots')).toBe(false)
   })
   it('publish:换账号(reset)不带上一个账号的组件', async () => {
     const f = fakeDeps({ containerExists: false })
-    await publishDesktopWidgets({ items: { 'pw:demo/posts~e30': { layout: 'item', title: 'A', head: '上一个账号的帖子' } } }, f.deps)
-    await publishDesktopWidgets({ reset: true, items: {}, legacy: { lines: [] } }, f.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'item', title: 'A', head: '上一个账号的帖子' } } }, f.deps)
+    await publishDesktopWidgets({ scope: SCOPE_B, reset: true, items: {}, legacy: { lines: [] } }, f.deps)
     const v2 = JSON.parse(f.calls.filter((c) => c.args[1] === 'snapshots').at(-1)!.stdin!)
     expect(v2.items).toEqual({})
     expect(f.files[STATE]).not.toContain('上一个账号')
@@ -259,12 +277,14 @@ describe('v2 组件快照', () => {
 
   it('publish:排着的清空被后来的一次顶掉 → 后来那次照样先清,不带上一个账号的组件', async () => {
     const f = fakeDeps({ containerExists: false })
-    await publishDesktopWidgets({ items: { 'pw:demo/posts~e30': { layout: 'item', title: 'A', head: '上一个账号的帖子' } } }, f.deps)
-    const running = publishDesktopWidgets({ items: { 'builtin:week': { layout: 'list', title: 'W', rows: [] } } }, f.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'item', title: 'A', head: '上一个账号的帖子' } } }, f.deps)
+    const running = publishDesktopWidgets({ scope: SCOPE, items: { 'builtin:week': { layout: 'list', title: 'W', rows: [] } } }, f.deps)
     const reset = clearDesktopWidgetSnapshot(f.deps)
-    const next = publishDesktopWidgets({ items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    const next = publishDesktopWidgets({ scope: SCOPE_B, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
     await running
-    expect((await reset).reason).toBe('superseded')
+    // 清空不作废:顶掉它的那次照样先清,清空的结果照实报
+    expect((await reset).ok).toBe(true)
+    expect(f.files[MARK]).toBeUndefined()
     expect((await next).ok).toBe(true)
     const v2 = JSON.parse(f.calls.filter((c) => c.args[1] === 'snapshots').at(-1)!.stdin!)
     expect(Object.keys(v2.items)).toEqual(['builtin:tasks'])
@@ -272,11 +292,11 @@ describe('v2 组件快照', () => {
   })
   it('体积上限:各组件快照 / 清单超了从后往前丢,不超助手的 stdin 上限', () => {
     const big = (i: number) => ({ layout: 'list', title: `t${i}`, rows: Array.from({ length: 8 }, () => ({ title: '字'.repeat(200), time: '字'.repeat(24), meta: '字'.repeat(40), url: 'forsion://note/' + 'a'.repeat(490) })) })
-    const fresh = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`pw:demo/w${i}~${'A'.repeat(1500)}`, big(i)]))
+    const fresh = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`pwh:demo/w${i}~${String(i).padStart(32, '0')}`, big(i)]))
     const got = mergeItems({}, fresh, now)!
     expect(Buffer.byteLength(JSON.stringify({ v: 2, updatedAt: now.toISOString(), items: got }))).toBeLessThanOrEqual(240 * 1024)
     expect(Object.keys(got)[0]).toBe(Object.keys(fresh)[0])
-    const cat = sanitizeCatalog({ groups: [{ id: 'g', name: 'G', entries: Array.from({ length: 120 }, (_, i) => ({ key: `pw:demo/w${i}~${'A'.repeat(1590)}`, name: '字'.repeat(80) })) }] }, now)!
+    const cat = sanitizeCatalog({ groups: [{ id: 'g', name: 'G', entries: Array.from({ length: 120 }, (_, i) => ({ key: `pwh:demo/w${i}~${String(i).padStart(32, '0')}`, name: '字'.repeat(80) })) }] }, now)!
     expect(Buffer.byteLength(JSON.stringify(cat))).toBeLessThanOrEqual(240 * 1024)
   })
   it('镜像往返不缩 count(存下的是截过的 8 行)', () => {
@@ -284,15 +304,152 @@ describe('v2 组件快照', () => {
     expect(sanitizeItem(it8, now)!.count).toBe(12)
   })
   it('placed:读到就用;读不到 = 不知道,回上一次已知的(不当成一个都没放)', async () => {
-    const ok = fakeDeps({ placedOut: '[{"key":"pw:demo/posts~e30","family":"m"},{"key":"../x","family":"s"}]', containerExists: false })
-    expect(await readPlacedWidgets(ok.deps)).toEqual({ known: true, placed: [{ key: 'pw:demo/posts~e30', family: 'm' }] })
+    const ok = fakeDeps({ placedOut: `[{"key":"${K}","family":"m"},{"key":"../x","family":"s"},{"key":"pw:demo/posts~e30","family":"s"}]`, containerExists: false })
+    expect(await readPlacedWidgets(ok.deps)).toEqual({ known: true, placed: [{ key: K, family: 'm' }] })
     // 发布时随镜像落盘;重启(内存清掉)后助手读不到 → 认镜像里那份
-    await publishDesktopWidgets({ items: {} }, ok.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: {} }, ok.deps)
     resetDesktopWidgetMemory()
     const bad = fakeDeps({ placedOut: null, files: ok.files })
-    expect(await readPlacedWidgets(bad.deps)).toEqual({ known: false, placed: [{ key: 'pw:demo/posts~e30', family: 'm' }] })
+    expect(await readPlacedWidgets(bad.deps)).toEqual({ known: false, placed: [{ key: K, family: 'm' }] })
     const garbage = fakeDeps({ placedOut: 'not json', files: ok.files })
     expect((await readPlacedWidgets(garbage.deps)).known).toBe(false)
     expect(await readPlacedWidgets(fakeDeps({ placedOut: '[]' }).deps)).toEqual({ known: true, placed: [] })
   })
 })
+
+describe('账号 + 库标记 / 清空 / 读失败(#1518 评审)', () => {
+  const T = (title: string, head = '正文') => ({ layout: 'item', title, head })
+  const v2Of = (f: ReturnType<typeof fakeDeps>) => lastStdin(f.calls, 'write snapshots')
+
+  it('#1 标记是不可逆摘要;换账号 / 换库后第一次发布不带上一个的组件(镜像 scope 对不上 = 从头来)', async () => {
+    expect(scopeTag(SCOPE)).not.toBe(scopeTag(SCOPE_B))
+    expect(scopeTag({ account: 'acct-1', vault: '/v/b' })).not.toBe(scopeTag(SCOPE))
+    expect(scopeTag({ account: '', vault: '/v' })).toBeNull()
+    expect(scopeTag({ account: 'a' })).toBeNull()
+    const f = fakeDeps({ containerExists: false })
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: T('A', '上一个账号的帖子') } }, f.deps)
+    resetDesktopWidgetMemory() // 重启:只剩镜像
+    await publishDesktopWidgets({ scope: SCOPE_B, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    expect(Object.keys(v2Of(f).items)).toEqual(['builtin:tasks'])
+    expect(f.files[STATE]).not.toContain('上一个账号')
+    expect(f.files[STATE]).not.toContain('acct-')
+  })
+  it('#1 没有账号 / 库(scope 缺)→ 不发布,什么都不写', async () => {
+    const f = fakeDeps()
+    expect((await publishDesktopWidgets({ items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)).reason).toBe('no-scope')
+    expect(f.calls).toEqual([])
+    expect(f.writes).toEqual([])
+  })
+  it('#2 清空写失败不算数:报 ok:false,「待清空」留着;下一轮先清再写,写成才撤标记', async () => {
+    const f = fakeDeps({ containerExists: false, helperWriteFor: { snapshots: false } })
+    await publishDesktopWidgets({ scope: SCOPE, items: {} }, f.deps) // snapshots 写不进
+    const r = await clearDesktopWidgetSnapshot(f.deps)
+    expect(r.ok).toBe(false)
+    expect(r.cleared).toBe(false)
+    expect(f.files[MARK]).toBeDefined()
+    // 重启后(内存清掉)标记还在:下一次发布按清空走,不从旧镜像回灌
+    resetDesktopWidgetMemory()
+    f.files[STATE] = JSON.stringify({ scope: scopeTag(SCOPE), updatedAt: '2026-12-01T00:00:00.000Z', items: { [K]: { layout: 'item', layoutVersion: 1, title: 'A', head: '旧的', updatedAt: '2026-12-01T00:00:00.000Z' } } })
+    const g = fakeDeps({ containerExists: false, files: f.files })
+    const r2 = await publishDesktopWidgets({ scope: SCOPE, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, g.deps)
+    expect(r2.cleared).toBe(true)
+    expect(Object.keys(v2Of(g).items)).toEqual(['builtin:tasks'])
+    expect(lastStdin(g.calls, 'write').lines).toEqual([])
+    expect(g.files[MARK]).toBeUndefined()
+  })
+  it('#2 当前标记写不进 → 这一轮什么数据都不写,清空报没成', async () => {
+    const f = fakeDeps({ containerExists: false, helperWriteFor: { current: false } })
+    const r = await clearDesktopWidgetSnapshot(f.deps)
+    expect(r.ok).toBe(false)
+    expect(f.calls.map((c) => c.args.join(' '))).toEqual(['write current'])
+  })
+  it('#2 「待清空」标记读不了 = 按待清空处理', async () => {
+    const f = fakeDeps({ containerExists: false, markThrows: true })
+    const r = await publishDesktopWidgets({ scope: SCOPE, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    expect(r.cleared).toBe(true)
+    expect(lastStdin(f.calls, 'write').lines).toEqual([])
+  })
+  it('#2 没有小组件的包 / 机器:清空算完成(桌面上本就没有)', async () => {
+    expect((await clearDesktopWidgetSnapshot(fakeDeps({ plist: null }).deps)).ok).toBe(true)
+  })
+  it('#3 清空把当前标记换成一次性值,和任何账号的 scope 都对不上;清单不动', async () => {
+    const f = fakeDeps({ containerExists: false })
+    await clearDesktopWidgetSnapshot(f.deps)
+    const cur = lastStdin(f.calls, 'write current').scope
+    expect(cur).toMatch(/^x/)
+    expect(cur).not.toBe(scopeTag(SCOPE))
+    expect(v2Of(f).scope).toBe(cur)
+    expect(f.calls.some((c) => c.args[1] === 'catalog')).toBe(false)
+  })
+  it('#5 变成 private 的组件:这次取数失败也立刻剥成标题 + 条数,镜像里也不留正文', async () => {
+    const f = fakeDeps({ containerExists: false })
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'list', title: 'L', rows: [{ title: '公开时的行' }, { title: 'b' }] } } }, f.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: null }, private: [K] }, f.deps)
+    expect(v2Of(f).items[K]).toMatchObject({ private: true, title: 'L', count: 2 })
+    expect(v2Of(f).items[K].rows).toBeUndefined()
+    expect(f.files[STATE]).not.toContain('公开时的行')
+    // 这次给的也只收标题 + 条数
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'item', title: 'I', head: '不该出现' } }, private: [K] }, f.deps)
+    expect(JSON.stringify(v2Of(f))).not.toContain('不该出现')
+    expect(stripPrivate({ a: { layout: 'stat', layoutVersion: 1, title: 'S', value: '9', updatedAt: '2026-12-01T00:00:00.000Z' } }, new Set(['a'])).a.value).toBeUndefined()
+  })
+  it('#6 组件实例键只收参数摘要(pwh:…~32 位十六进制),旧的 pw:<参数原文> 一律不收', () => {
+    expect(sanitizeCatalog({ groups: [{ id: 'g', name: 'G', entries: [{ key: K, name: 'ok' }, { key: 'pw:demo/posts~eyJ0YWciOiJ4In0', name: 'raw' }] }] })!.groups[0].entries.map((e) => e.key)).toEqual([K])
+    expect(mergeItems({}, { 'pw:demo/posts~eyJ0YWciOiJ4In0': { layout: 'stat', title: 'S' } })).toEqual({})
+  })
+  it('#6 清空后 placed 也清掉(镜像不留)', async () => {
+    const f = fakeDeps({ containerExists: false, placedOut: `[{"key":"${K}","family":"m"}]` })
+    await readPlacedWidgets(f.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: {} }, f.deps)
+    expect(f.files[STATE]).toContain(K)
+    await clearDesktopWidgetSnapshot(f.deps)
+    expect(f.files[STATE]).not.toContain(K)
+  })
+  it('#7 镜像有一张解不回来 = 整份不知道:不拿缩水的当上一份,这一轮不写各组件快照', async () => {
+    const bad = JSON.stringify({ scope: scopeTag(SCOPE), updatedAt: '2026-12-01T00:00:00.000Z', items: { [K]: { layout: 'item', layoutVersion: 1, title: 'A', updatedAt: '2026-12-01T00:00:00.000Z' }, 'builtin:week': { title: '没有版式' } } })
+    const f = fakeDeps({ containerExists: false, files: { [STATE]: bad } })
+    const r = await publishDesktopWidgets({ scope: SCOPE, items: { 'builtin:tasks': { layout: 'list', title: 'T', rows: [] } } }, f.deps)
+    expect(r.snapshots).toEqual({ ok: false, reason: 'write-failed' })
+    expect(f.calls.some((c) => c.args[1] === 'snapshots')).toBe(false)
+    expect(f.files[STATE]).toBe(bad)
+  })
+  it('#7 镜像读不了但扩展容器里有同 scope 的一份 → 从那份接着算', async () => {
+    const snaps = JSON.stringify({ v: 2, scope: scopeTag(SCOPE), updatedAt: '2026-12-01T00:00:00.000Z', items: { [K]: { layout: 'stat', layoutVersion: 1, title: 'S', value: '7', updatedAt: '2026-12-01T00:00:00.000Z' } } })
+    const f = fakeDeps({ mirrorThrows: true, files: { [CONTAINER + '/widget-snapshots.json']: snaps } })
+    const r = await publishDesktopWidgets({ scope: SCOPE, items: { [K]: null } }, f.deps)
+    expect(r.snapshots?.ok).toBe(true)
+    expect(v2Of(f).items[K].value).toBe('7')
+  })
+  it('#8 镜像写失败:下一轮从内存里最新那份算,不退回更旧的镜像', async () => {
+    const f = fakeDeps({ containerExists: false })
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'stat', title: 'S', value: 1 } } }, f.deps)
+    const g = fakeDeps({ containerExists: false, files: f.files, writeThrowsFor: 'desktop-widget-state.json' })
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'stat', title: 'S', value: 2 } } }, g.deps)
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: null } }, g.deps)
+    expect(v2Of(g).items[K].value).toBe('2')
+  })
+  it('#8 扩展那两处都没写成 → 镜像不前移', async () => {
+    const f = fakeDeps({ containerExists: false })
+    await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'stat', title: 'S', value: 1 } } }, f.deps)
+    const before = f.files[STATE]
+    const g = fakeDeps({ containerExists: false, files: f.files, helperWriteFor: { snapshots: false } })
+    const r = await publishDesktopWidgets({ scope: SCOPE, items: { [K]: { layout: 'stat', title: 'S', value: 2 } } }, g.deps)
+    expect(r.snapshots?.ok).toBe(false)
+    expect(g.files[STATE]).toBe(before)
+  })
+  it('#10 url 只收可打印 ASCII(落单代理项 / 非 ASCII 会让扩展整份解码失败)', () => {
+    expect(sanitizeItem({ layout: 'stat', title: 'S', url: 'forsion://note/\uD800x' })!.url).toBeUndefined()
+    expect(sanitizeItem({ layout: 'stat', title: 'S', url: 'forsion://note/中文' })!.url).toBeUndefined()
+    expect(sanitizeItem({ layout: 'stat', title: 'S', url: 'forsion://note/a%20b' })!.url).toBe('forsion://note/a%20b')
+  })
+  it('#11 进度值夹到 [0, 1e9]', () => {
+    expect(sanitizeItem({ layout: 'progress', title: 'P', done: 1e300, total: -5 })).toMatchObject({ done: 1e9, total: 0 })
+  })
+  it('#12 助手超时:杀掉后立刻回失败,不等它退', async () => {
+    const t0 = Date.now()
+    const r = await runHelperProcess('/bin/sh', ['-c', 'trap "" TERM; sleep 5'], undefined, false, 150)
+    expect(r.ok).toBe(false)
+    expect(Date.now() - t0).toBeLessThan(2000)
+  })
+})
+
