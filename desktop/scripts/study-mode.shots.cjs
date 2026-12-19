@@ -1,6 +1,8 @@
 /** 学习模式(插件加的 Chat 模式 plugin:study/study)真窗口截图 + 几条 DOM 事实。
  * 真 Electron / 真 ChatView;学习插件的界面半(extensions/forsion-study)装进临时 home,引擎那半由假引擎扮:
  * GET /agent/plugin-modes 回一个模式,插件的本机路由(/extensions/forsion-study/study/session/:id、/book)回一章「光合作用」。
+ * 插件的 ctx.tangu.request 只在托管引擎下放行,所以起托管模式(会起一份真引擎进程,要求 tangu-agent/dist 已构建),
+ * 渲染进程发往 /agent/** 与 /extensions/** 的请求由 route 改道到假引擎。
  * 使用临时 userData / TANGU_HOME / Vault 与假后端,不读写用户会话和笔记。
  * 跑法(先 build;可指向别的已构建检出):
  *   FORSION_APP_ROOT=<已构建的 desktop> node <仓根>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="学习模式截图" --eta=10 -- node scripts/study-mode.shots.cjs
@@ -72,6 +74,7 @@ const pluginModes = {
 
 async function main() {
   if (!fs.existsSync(path.join(APP_ROOT, 'out/main/main.js'))) throw new Error(`先在 ${APP_ROOT} 构建(缺 out/main/main.js)`)
+  if (!fs.existsSync(path.join(APP_ROOT, '..', 'tangu-agent', 'dist'))) throw new Error(`托管模式要起真引擎:先在 ${path.join(APP_ROOT, '..', 'tangu-agent')} 构建 dist`)
   if (!fs.existsSync(path.join(PLUGIN, 'manifest.json'))) throw new Error(`找不到学习插件:${PLUGIN}`)
   fs.mkdirSync(OUT, { recursive: true })
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-study-shots-'))
@@ -99,7 +102,7 @@ async function main() {
 
   const base = { summary: '', archived: false, model_id: 'm1', project_path: project, project_name: 'Biology', projectless: false }
   const row = (id, title, mins, mode) => ({ ...base, id, title, created_at: at(mins + 30), updated_at: at(mins),
-    ...(mode ? { mode } : {}), agent_config: { execMode: 'host', cwd: project, agentSlug: 'xyra', ...(mode ? { mode } : {}) } })
+    ...(mode ? { mode } : {}), agent_config: { execMode: 'host', cwd: project, agentSlug: 'xyra', ...(mode ? { mode, modeFingerprint: 'f' } : {}) } })
   const seenPlugin = []
   const stub = await startStubEngine({
     agents: [{ slug: 'xyra', name: 'Xyra', description: 'General assistant', createdBy: 'user' }],
@@ -120,7 +123,11 @@ async function main() {
   })
   for (const dir of [userdata, `${userdata}-dev`]) {
     fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
+    // 插件的 ctx.tangu.request 只在托管引擎下放行:起托管模式(需要被测检出有 tangu-agent/dist),渲染进程的请求再由 route 改道到假引擎
+    fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({
+      mode: 'managed', backendUrl: stub.url, token: 'e2e', cloudUrl: 'http://127.0.0.1:9',
+      sandbox: 'none', browserEnabled: false, defaultWorkspaceDir: project, modelId: 'm1', unitHostEnabled: false,
+    }))
     fs.writeFileSync(path.join(dir, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }))
   }
 
@@ -128,14 +135,21 @@ async function main() {
   try {
     app = await electron.launch({
       args: [`--user-data-dir=${userdata}`, '--lang=zh-CN', APP_ROOT], cwd: ROOT,
-      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url },
+      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1' },
     })
-    const win = await app.firstWindow()
+    const win = await app.firstWindow({ timeout: 60_000 })
+    const toStub = async (route) => {
+      const url = new URL(route.request().url())
+      await route.continue({ url: `${stub.url}${url.pathname}${url.search}` })
+    }
+    await app.context().route('**/agent/**', toStub)
+    await app.context().route('**/extensions/**', toStub)
     if (process.env.STUDY_SHOTS_DEBUG) win.on('console', (m) => { const t = m.text(); if (/plugin|amadeus|study|模式/i.test(t)) console.log('[console]', t.slice(0, 300)) })
     win.on('pageerror', (e) => console.error('[renderer pageerror]', String((e && e.stack) || e).slice(0, 400)))
     const setSize = (w, h) => app.evaluate(({ BrowserWindow }, s) => { const b = BrowserWindow.getAllWindows()[0]; b.setMinimumSize(320, 400); b.setSize(s.w, s.h) }, { w, h })
     await setSize(1280, 860)
-    await win.waitForSelector('#root')
+    await win.waitForSelector('#root', { timeout: 40_000 })
+    await win.waitForFunction(async () => (await window.tangu.getConfig()).backendState?.state === 'ready', null, { timeout: 60_000 })
     await win.evaluate(() => { localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('forsion_theme_pref', 'light') })
     await win.reload({ waitUntil: 'domcontentloaded' })
     check('首启引导已跳过', await skipOnboarding(win))
@@ -161,12 +175,26 @@ async function main() {
       }
     })
 
+    const pill = () => view.locator('.mode-pill-btn .t2c-pill-label').first().textContent({ timeout: 3000 }).then((x) => (x || '').trim(), () => '')
+    // 输入框药丸的插件模式清单只在打开模式菜单时拉一次(Composer2 openMenu === 'mode'):开一下菜单再收起,药丸才写得出模式名
+    const refreshModes = async () => {
+      await view.locator('.mode-pill-btn').first().click().catch(() => {})
+      await win.waitForTimeout(500)
+      await win.keyboard.press('Escape')
+      await win.waitForTimeout(300)
+    }
     // 等插件登记好模式(插件 enable → registerChatMode → 引擎闸探针)再开会话
     await win.waitForTimeout(2500)
     await open('复习光合作用')
     await view.locator('.mode-steps, pre code').first().waitFor({ timeout: 20000 }).catch(() => {})
     await win.locator('.t2-summary-host .st-progress').first().waitFor({ timeout: 8000 }).catch(() => {})
     await win.waitForTimeout(800)
+    const coldPill = await pill()
+    await refreshModes()
+    const warmPill = await pill()
+    console.log('mode pill', JSON.stringify({ cold: coldPill, afterMenu: warmPill }))
+    check('冷开学习会话时药丸就写「学习」(不用先开模式菜单)', coldPill === '学习', coldPill)
+    check('开过模式菜单后药丸写「学习」', warmPill === '学习', warmPill)
     const f = await facts()
     console.log('study facts', JSON.stringify(f))
     console.log('plugin routes hit', JSON.stringify([...new Set(seenPlugin)]))
@@ -177,6 +205,9 @@ async function main() {
     check('课题条显示章节', f.subject.includes('光合作用'), f.subject)
     check('右栏进度卡有这一章', f.progress.includes('光合作用'), f.progress)
     await shot('study-light.png')
+    // 窗口装不下整段对话:滚到分步块再拍一张
+    await view.locator('.mode-steps').first().scrollIntoViewIfNeeded().catch(() => {})
+    await shot('study-light-top.png')
 
     await win.locator('.mode-hint-head').first().click().catch((e) => console.log('hint click:', e.message.split('\n')[0]))
     await win.waitForTimeout(400)
@@ -185,12 +216,14 @@ async function main() {
     await view.locator('.mode-hint').first().scrollIntoViewIfNeeded().catch(() => {})
     await shot('study-hint-open.png')
 
-    // 学习模式的过程默认折叠(process: 'folded'):展开那一组,看 study_record 的调用与结果
+    // 学习模式的过程默认折叠(process: 'folded'),收成「看过程」一行:点开,再展开那一组,看 study_record 的调用与结果
+    await view.locator('.t2-dm-work[data-dm-work="closed"] button, .t2-dm-work[data-dm-work="closed"]').last().click().catch((e) => console.log('看过程:', e.message.split('\n')[0]))
+    await win.waitForTimeout(400)
     const group = view.locator('.tool-group-head[aria-expanded="false"]').last()
     if (await group.count()) { await group.click().catch(() => {}); await win.waitForTimeout(300) }
     const toolRow = view.locator('.tool-row-head[aria-expanded="false"]').last()
     if (await toolRow.count()) { await toolRow.click().catch(() => {}); await win.waitForTimeout(300) }
-    const recordText = await view.evaluate((el) => [...el.querySelectorAll('.tool-row')].map((r) => r.textContent || '').join(' | ').slice(0, 300))
+    const recordText = await view.evaluate((el) => [...el.querySelectorAll('.tool-row, .tool-group')].map((r) => r.textContent || '').join(' | ').slice(0, 300))
     check('展开后看得到 study_record 这一步', /study_record|学习本|Calvin/.test(recordText), recordText)
     await view.locator('.tool-row').last().scrollIntoViewIfNeeded().catch(() => {})
     await shot('study-record-open.png')
@@ -201,6 +234,7 @@ async function main() {
     await win.waitForTimeout(2500)
     await open('复习光合作用')
     await view.locator('.mode-steps').first().waitFor({ timeout: 15000 }).catch(() => {})
+    await refreshModes()
     await win.waitForTimeout(800)
     await shot('study-dark.png')
     await win.evaluate(() => localStorage.setItem('forsion_theme_pref', 'light'))
@@ -209,19 +243,34 @@ async function main() {
     await win.waitForTimeout(2500)
     await open('复习光合作用')
     await view.locator('.mode-steps').first().waitFor({ timeout: 15000 }).catch(() => {})
+    await refreshModes()
 
     await setSize(460, 860)
     await win.waitForTimeout(1200)
     const narrow = await view.evaluate((el) => [...el.querySelectorAll('.t2c-quick .t2c-quick-btn')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim()))
     check('窄窗快捷动作 = 前两个 + ＋', narrow.length === 3 && narrow[2] === '＋', narrow)
-    await shot('study-narrow.png')
+    await shot('study-narrow-window.png')
     await setSize(1280, 860)
     await win.waitForTimeout(800)
 
     await open('新的学习')
     await win.locator('.st-start').first().waitFor({ timeout: 10000 }).catch(() => {})
     await win.waitForTimeout(600)
+    await win.waitForTimeout(1500)
     const start = await win.evaluate(() => (document.querySelector('.st-start')?.textContent || '').trim().slice(0, 80))
+    const startSeen = await win.evaluate(() => {
+      const el = document.querySelector('.st-start')
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const chain = []
+      for (let n = el; n && n !== document.body; n = n.parentElement) {
+        const c = getComputedStyle(n)
+        if (c.opacity !== '1' || c.visibility !== 'visible' || c.display === 'none') chain.push(`${n.className}:${c.opacity}/${c.visibility}/${c.display}`)
+      }
+      return { x: r.left, y: r.top, w: r.width, h: r.height, hidden: chain.slice(0, 4) }
+    })
+    const colH = await view.evaluate((el) => ({ view: el.getBoundingClientRect().height, col: el.querySelector('.t2-chat-col')?.clientHeight, composer: el.querySelector('.composer-anchor')?.offsetHeight }))
+    console.log('start card box', JSON.stringify(startSeen), JSON.stringify(colH))
     check('空学习会话显示开场卡', start.includes('从哪儿开始'), start)
     await shot('study-empty.png')
 
@@ -234,6 +283,17 @@ async function main() {
     check('任务模式:围栏原样当代码块', tf.rawFences >= 3, tf.rawFences)
     check('任务模式:没有快捷动作行与课题条', tf.quick.length === 0 && !tf.subject, tf)
     await shot('task-control.png')
+
+    await open('复习光合作用')
+    await view.locator('.mode-steps').first().waitFor({ timeout: 15000 }).catch(() => {})
+    // 窄窗时侧栏占掉大半宽度:另把聊天列本身压到 460 宽拍一张(同 chat-layout.check 的做法)
+    await view.evaluate((el) => { el.style.height = `${el.getBoundingClientRect().height}px`; el.style.flex = 'none'; el.style.width = '460px' })
+    await win.waitForTimeout(600)
+    const narrowCol = await view.evaluate((el) => [...el.querySelectorAll('.t2c-quick .t2c-quick-btn')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim()))
+    check('460 宽聊天列快捷动作 = 前两个 + ＋', narrowCol.length === 3 && narrowCol[2] === '＋', narrowCol)
+    await win.waitForTimeout(300)
+    const clip = await view.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height } })
+    await win.screenshot({ path: path.join(OUT, 'study-narrow.png'), clip })
   } catch (error) {
     const w = app?.windows()[0]
     if (w) {
