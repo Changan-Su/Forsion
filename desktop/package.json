@@ -624,9 +624,13 @@
     "@fontsource-variable/nunito": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
     "@forsion/calendar": "0.1.17",
+    "@forsion/docx-reader": "0.1.0",
     "@forsion/extend": "0.10.25",
+    "@forsion/pptx-reader": "0.1.0",
     "@forsion/tangu-computer-use": "0.7.11",
     "@forsion/translation": "0.2.0",
+    "@forsion/xlsx-reader": "0.1.0",
+    "@forsion/xuan": "0.2.4",
     "@milkdown/kit": "^7.21.2",
     "@milkdown/plugin-math": "^7.5.9",
     "@milkdown/react": "^7.21.2",
@@ -681,8 +685,7 @@
     "ws": "^8.22.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3",
-    "zustand": "^5.0.2",
-    "@forsion/xuan": "0.2.4"
+    "zustand": "^5.0.2"
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.1",
