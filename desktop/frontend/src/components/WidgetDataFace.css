@@ -43,6 +43,6 @@
 /* 状态 */
 .dface-loading { padding: 2px 4px; }
 .dface-loading .hp-wl-loading { min-height: 54px; }
-.dface-stale { position: absolute; left: 4px; right: 4px; bottom: 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: var(--ui-line-caption, 14px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dface-stale { pointer-events: none; position: absolute; left: 4px; right: 4px; bottom: 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: var(--ui-line-caption, 14px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dface-note { display: grid; place-items: center; text-align: center; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .wgt-data-face { height: 100%; min-height: 0; }

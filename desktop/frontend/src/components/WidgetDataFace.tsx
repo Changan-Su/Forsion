@@ -13,7 +13,7 @@ import { isElectronHost } from '../amadeus/unified/writeSafety'
 import { pluginAssetUrl } from '../../../shared/pluginAssetPath'
 import { tierList, type WidgetListRow } from '../amadeus/plugins/pluginWidgets'
 import { progressRatio, useManifestWidgetData, useWidgetData, type NormalizedWidgetData, type WidgetDataState } from '../amadeus/plugins/widgetData'
-import { markWidgetDeleted } from '../amadeus/plugins/widgetFaces'
+import { clearWidgetDeleted, markWidgetDeleted, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
 import type { WidgetContribution, WidgetSurface } from '../amadeus/plugins/types'
 import type { PluginWidgetLayout, WidgetTier } from '@amadeus-shared/ipc'
 import { HomeList, type HomeListRow } from '../views/PluginListCard'
@@ -55,7 +55,9 @@ export function DataFaceBody({ face, tier, onOpen, hasDefault = false, thumbUrl,
   const { t } = useI18n()
   if (face.layout === 'unsupported') return <div className="dface dface-note" data-face="unsupported">{t('widget.data.update')}</div>
   const url = 'url' in face ? face.url : undefined
-  const click = onOpen && (url || hasDefault) ? { 'data-clickable': '', onClick: () => onOpen(url) } : {}
+  const click = onOpen && (url || hasDefault)
+    ? { 'data-clickable': '', role: 'button', tabIndex: 0, onClick: () => onOpen(url), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(url) } } }
+    : {}
   if (face.layout === 'list') {
     const shaped = tierList(face.list, tier, listDeclared)
     const rows: HomeListRow[] = shaped.rows.map((r: WidgetListRow) => ({ ...r, key: r.id, ...(onOpen && (r.url || url || hasDefault) ? { onClick: () => onOpen(r.url ?? url) } : {}) }))
@@ -123,15 +125,19 @@ export function DataFaceBody({ face, tier, onOpen, hasDefault = false, thumbUrl,
 }
 
 /** 一份取数状态 → 画面。onDeleted:拿到 `{ deleted: true }` 时调一次;failedFallback:读失败且手里没有上一份时画它(聊天里 = 通用记录)。 */
-function DataFaceState({ state, tier, pluginId, onOpen, hasDefault, onDeleted, failedFallback, listDeclared }: {
+function DataFaceState({ state, tier, pluginId, onOpen, hasDefault, onDeleted, onAlive, failedFallback, listDeclared }: {
   state: WidgetDataState; tier: WidgetTier; pluginId: string; onOpen?: (url?: string) => void; hasDefault?: boolean; onDeleted?: () => void
+  /** 读成功、且不是 deleted:原件回来了(从回收站恢复等),清掉「已删除」。 */
+  onAlive?: () => void
   failedFallback?: React.ReactNode; listDeclared?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
   const face = state.status === 'none' ? undefined : state.face
   const deleted = face?.layout === 'deleted'
-  useEffect(() => { if (deleted) onDeleted?.() }, [deleted]) // eslint-disable-line react-hooks/exhaustive-deps
+  const alive = state.status === 'ok' && !!face && !deleted
+  useEffect(() => { if (deleted) onDeleted?.() }, [deleted, face]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (alive) onAlive?.() }, [alive, face]) // eslint-disable-line react-hooks/exhaustive-deps
   if (state.status === 'error' && !face) {
     if (failedFallback !== undefined) return <>{failedFallback}</>
     return <div className="dface dface-note" data-face="failed" title={state.error}>{t('home.w.failed')}</div>
@@ -161,7 +167,8 @@ export function WidgetDataFace({ pluginId, widgetId, params, tier, surface, widg
   const state = useWidgetData(pluginId, widgetId, { params, size: tier, surface })
   return (
     <div className="wgt-data-face" data-widget-face="data" data-widget-tier={tier}>
-      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} hasDefault={!!onOpen} onDeleted={() => markWidgetDeleted(widgetKey, item)} failedFallback={failedFallback} />
+      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} hasDefault={!!onOpen} onDeleted={() => markWidgetDeleted(widgetKey, item)}
+        onAlive={() => { if (useWidgetDeleted.getState().keys[widgetKey] === item) clearWidgetDeleted(widgetKey) }} failedFallback={failedFallback} />
     </div>
   )
 }

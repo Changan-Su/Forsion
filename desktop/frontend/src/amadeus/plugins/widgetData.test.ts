@@ -17,6 +17,8 @@ describe('normalizeWidgetData', () => {
     const list = normalizeWidgetData({ layout: 'list', rows: [{ title: 'r1', url: 'forsion://note/a.md' }, { title: 'r2', url: 'javascript:alert(1)' }] })
     expect(list.layout === 'list' && list.list.rows.map((r) => r.url)).toEqual(['forsion://note/a.md', undefined])
     expect(normalizeWidgetData([{ title: 'r' }], 'list').layout).toBe('list')
+    expect(() => normalizeWidgetData([{ title: 'r' }])).toThrow() // 组件的 data 要写 layout
+    expect(() => normalizeWidgetData({ layout: 'stat', layoutVersion: 1.5, value: '1', label: 'x' })).toThrow()
   })
   it('不合格抛错(= 读失败,不当成空);manifest 写的版式对不上也算失败', () => {
     expect(() => normalizeWidgetData(null)).toThrow()
@@ -38,6 +40,8 @@ describe('normalizeWidgetData', () => {
   })
   it('缩略图:≤64 KB 的 data:image png/jpeg/webp 或包内相对路径;外链、svg、超限、越界路径都丢', () => {
     const small = `data:image/png;base64,${'A'.repeat(100)}`
+    expect(widgetThumb(`data:image/png;base64,${'A'.repeat(87382)}==`)).toBeDefined() // 正好 64 KB(含补位)
+    expect(widgetThumb('data:image/png;base64,AAA')).toBeUndefined() // 长度不是 4 的倍数
     expect(widgetThumb(small)).toEqual({ data: small })
     expect(widgetThumb(`data:image/webp;base64,${'A'.repeat(Math.ceil((THUMB_MAX_BYTES + 10) * 4 / 3))}`)).toBeUndefined()
     expect(widgetThumb('data:image/svg+xml;base64,AAAA')).toBeUndefined()

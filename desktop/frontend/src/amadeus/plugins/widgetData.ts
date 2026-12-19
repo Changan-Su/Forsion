@@ -49,7 +49,12 @@ export function widgetThumb(v: unknown): WidgetThumb | undefined {
   if (typeof v !== 'string') return undefined
   const s = v.trim()
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(s)
-  if (m) return Math.floor((m[2].length * 3) / 4) <= THUMB_MAX_BYTES ? { data: s } : undefined
+  if (m) {
+    const b64 = m[2]
+    if (b64.length % 4) return undefined
+    const bytes = (b64.length / 4) * 3 - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
+    return bytes <= THUMB_MAX_BYTES ? { data: s } : undefined
+  }
   const rel = normalizeAssetPath(s)
   return rel && /\.(png|jpe?g|webp)$/i.test(rel) ? { asset: rel } : undefined
 }
@@ -59,9 +64,9 @@ const withUrl = (o: Record<string, unknown>): Common => { const url = widgetUrl(
 /** 插件的返回 → 宿主画的那一份。expectedLayout = manifest 卡写的版式(对不上 = 读失败);组件的 data 不给。不合格抛错。 */
 export function normalizeWidgetData(raw: unknown, expectedLayout?: PluginWidgetLayout): NormalizedWidgetData {
   if (!raw || typeof raw !== 'object') throw new Error('widget data must be an object with a layout')
-  // 列表照旧可以只交行的数组
+  // manifest 列表卡照旧可以只交行的数组;组件的 data 要写 layout
   if (Array.isArray(raw)) {
-    if (expectedLayout && expectedLayout !== 'list') throw new Error(`expected layout "${expectedLayout}"`)
+    if (expectedLayout !== 'list') throw new Error(expectedLayout ? `expected layout "${expectedLayout}"` : 'widget data needs a layout')
     return { layout: 'list', list: normalizeWidgetList(raw) }
   }
   const o = raw as Record<string, unknown>
@@ -71,7 +76,7 @@ export function normalizeWidgetData(raw: unknown, expectedLayout?: PluginWidgetL
   if (!Object.prototype.hasOwnProperty.call(WIDGET_LAYOUT_VERSIONS, layout)) return { layout: 'unsupported' }
   const known = layout as PluginWidgetLayout
   if (expectedLayout && expectedLayout !== known) throw new Error(`expected layout "${expectedLayout}", got "${known}"`)
-  if (o.layoutVersion !== undefined && !(typeof o.layoutVersion === 'number' && o.layoutVersion >= 1)) throw new Error('layoutVersion must be a number >= 1')
+  if (o.layoutVersion !== undefined && !(Number.isInteger(o.layoutVersion) && (o.layoutVersion as number) >= 1)) throw new Error('layoutVersion must be an integer >= 1')
   if (typeof o.layoutVersion === 'number' && o.layoutVersion > WIDGET_LAYOUT_VERSIONS[known]) return { layout: 'unsupported' }
   switch (known) {
     case 'list':
@@ -143,7 +148,7 @@ export function useWidgetData(pluginId: string, widgetId: string, q: WidgetDataQ
 }
 /** manifest 卡(layout 不是 list)的数据:同一份 provide,按版式收紧。 */
 export function useManifestWidgetData(pluginId: string, widgetId: string, layout: PluginWidgetLayout, p: { size: WidgetTier; surface: 'home' | 'dashboard' }): WidgetDataState {
-  return useWidgetFetch(pluginId, widgetId, { kind: 'p', size: p.size, surface: p.surface, norm: manifestNorm(layout) }) as WidgetDataState
+  return useWidgetFetch(pluginId, widgetId, { kind: 'p', size: p.size, surface: p.surface, tag: layout, norm: manifestNorm(layout) }) as WidgetDataState
 }
 
 /**

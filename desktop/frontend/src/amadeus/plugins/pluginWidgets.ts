@@ -54,6 +54,8 @@ export interface WidgetFetchRequest {
   surface: string
   /** 只有 d 有:组件实例的参数(交给 fn 前冻结拷贝)。 */
   params?: Readonly<Record<string, unknown>>
+  /** 收法的标签(manifest 卡的版式):进键,版式换了 = 另一份,不拿旧的 norm 收新数据。 */
+  tag?: string
   norm(raw: unknown): Record<string, unknown>
 }
 
@@ -64,8 +66,8 @@ const REMOUNT_STALE_MS = 5_000
 
 /** provider 按「种类 + 卡」登记;数据按「卡 + 种类 + 档 + 位置 + 参数」各存一份。卡 id 不含 `#`,插件 id 不含 `/`,前缀不会串。 */
 const key = (pluginId: string, widgetId: string): string => `${pluginId}/${widgetId}`
-export const widgetFetchKey = (pluginId: string, widgetId: string, r: Pick<WidgetFetchRequest, 'kind' | 'size' | 'surface' | 'params'>): string =>
-  `${key(pluginId, widgetId)}#${r.kind}${r.size}@${r.surface}${r.kind === 'd' ? `?${paramsJson(r.params ?? {}) ?? JSON.stringify(r.params ?? {})}` : ''}`
+export const widgetFetchKey = (pluginId: string, widgetId: string, r: Pick<WidgetFetchRequest, 'kind' | 'size' | 'surface' | 'params' | 'tag'>): string =>
+  `${key(pluginId, widgetId)}#${r.kind}${r.size}@${r.surface}${r.tag ? `~${r.tag}` : ''}${r.kind === 'd' ? `?${paramsJson(r.params ?? {}) ?? JSON.stringify(r.params ?? {})}` : ''}`
 const baseOf = (k: string): string => k.slice(0, k.indexOf('#'))
 const kindOf = (k: string): 'p' | 'd' => (k[k.indexOf('#') + 1] === 'd' ? 'd' : 'p')
 const provKey = (kind: 'p' | 'd', base: string): string => `${kind}:${base}`
@@ -111,6 +113,10 @@ export function normalizeWidgetList(raw: unknown): WidgetList {
   return { rows, ...(text(o?.footer, 80) ? { footer: text(o?.footer, 80) } : {}), ...(text(o?.empty, 80) ? { empty: text(o?.empty, 80) } : {}) }
 }
 
+/** 插件抛的东西 → 宿主能放心显示的一句(取 message / String 本身也可能抛)。 */
+const errText = (e: unknown): string => {
+  try { const s = e instanceof Error ? e.message : String(e); return typeof s === 'string' ? s.slice(0, 200) : 'error' } catch { return 'error' }
+}
 const listNorm = (raw: unknown): { list: WidgetList } => ({ list: normalizeWidgetList(raw) })
 const freezeDeep = <T>(v: T): T => { if (v && typeof v === 'object') { for (const x of Object.values(v as object)) freezeDeep(x); Object.freeze(v) } return v }
 
@@ -146,7 +152,7 @@ function run(k: string): void {
     })
     .catch((e: unknown) => {
       if (inflight.get(k) !== ctl) return // 被更新的一次顶掉了
-      data.set(k, { status: 'error', error: e instanceof Error ? e.message : String(e), ...keep })
+      data.set(k, { status: 'error', error: errText(e), ...keep })
     })
     .finally(() => {
       clearTimeout(timer)
