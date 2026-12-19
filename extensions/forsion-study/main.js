@@ -19,15 +19,25 @@ const el = (parent, tag, cls = '', text) => {
 const short = (d) => (d ? d.slice(5) : '');
 const engineReady = () => typeof ctx.tangu?.request === 'function';
 async function call(path, init) {
-  if (!engineReady()) throw new Error('unavailable');
+  if (!engineReady()) throw Object.assign(new Error('unavailable'), { code: 'unavailable' });
   const out = await ctx.tangu.request(ENGINE, path, init);
-  if (out && typeof out === 'object' && out.error) throw new Error(String(out.error));
+  if (out && typeof out === 'object' && out.error) throw Object.assign(new Error(String(out.error)), { code: String(out.error) });
   return out;
 }
-const errorText = (e) =>
-  String(e?.message) === 'damaged'
-    ? tr('学习本文件读不出来,已原样留着,没有改动。', 'The study book file cannot be read. It was left as it is.')
-    : tr('学习本暂时打不开。', 'The study book is unavailable right now.');
+// 宿主把路由回的 error 放在 Error.code;message 兜底
+const codeOf = (e) => String(e?.code || e?.message || '');
+const ERROR_TEXT = {
+  damaged: () => tr('学习本文件读不出来，已原样留着，没有改动。', 'The study book file cannot be read. It was left as it is.'),
+  exists: () => tr('已经有这个名字了。', 'That name is taken.'),
+  missing: () => tr('找不到这一项，可能已经改过名或删掉了。', 'That item is gone; it may have been renamed or deleted.'),
+  name: () => tr('这个名字不能用。', 'That name is not allowed.'),
+  disabled: () => tr('学习插件已关闭。', 'The study plugin is turned off.'),
+};
+const errorText = (e) => (ERROR_TEXT[codeOf(e)] || (() => tr('学习本暂时打不开。', 'The study book is unavailable right now.')))();
+const todayKey = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 // 这条会话在学的那一章:课题条、进度卡、术语表共用,按会话缓存一小会儿
 const subjects = new Map();
@@ -39,7 +49,6 @@ async function subjectOf(sessionId, fresh = false) {
   return value;
 }
 
-// ── 渲染声明(只收数据;画法由宿主出) ──
 ctx.tangu?.registerChatMode?.({
   id: 'study',
   icon: 'graduation-cap',
@@ -47,11 +56,11 @@ ctx.tangu?.registerChatMode?.({
   process: 'folded',
   prose: ['steps', 'hint', 'terms', 'cite'],
   composer: {
-    placeholder: { zh: '说说你的想法,或者问我…', en: 'Share your thinking, or ask me…' },
+    placeholder: { zh: '说说你的想法，或者问我…', en: 'Share your thinking, or ask me…' },
     quick: [
-      { id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示,先别告诉我答案。', en: "Give me a hint, not the answer yet." } },
-      { id: 'lost', label: { zh: '我不懂', en: "I don't get it" }, insert: { zh: '我不懂,直接讲给我听。', en: "I don't get it. Just explain it." } },
-      { id: 'retell', label: { zh: '我来复述', en: 'Let me explain' }, insert: { zh: '我用自己的话讲一遍,你逐句帮我对:', en: "Let me explain it in my own words; check each sentence:" } },
+      { id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示，先别告诉我答案。', en: "Give me a hint, not the answer yet." } },
+      { id: 'lost', label: { zh: '我不懂', en: "I don't get it" }, insert: { zh: '我不懂，直接讲给我听。', en: "I don't get it. Just explain it." } },
+      { id: 'retell', label: { zh: '我来复述', en: 'Let me explain' }, insert: { zh: '我用自己的话讲一遍，你逐句帮我对：', en: "Let me explain it in my own words; check each sentence:" } },
       { id: 'quiz', label: { zh: '考考我', en: 'Quiz me' }, insert: { zh: '出一道题考我。', en: 'Give me a question.' } },
     ],
   },
@@ -66,7 +75,6 @@ ctx.tangu?.registerChatMode?.({
   },
 });
 
-// ── 卡片 ──
 function levelDots(parent, topics) {
   const dots = el(parent, 'span', 'st-dots');
   for (const t of topics.slice(0, 12)) el(dots, 'i', 'st-dot st-' + t.level).title = `${t.name} · ${levelText(t.level)}`;
@@ -110,14 +118,14 @@ function mountProgress(host, card) {
     if (!alive) return;
     box.textContent = '';
     if (!s) {
-      el(box, 'p', 'st-muted', tr('答完第一道题后,这里会列出这一章的知识点。', 'Topics of this chapter show here after the first question.'));
+      el(box, 'p', 'st-muted', tr('答完第一道题并记下后，这里会列出这一章的知识点。', 'Topics of this chapter show here once the first question is answered and recorded.'));
       card.update({ count: null });
       return;
     }
     el(box, 'div', 'st-chapter', s.chapter);
     const counts = { mastered: 0, learning: 0 };
     for (const t of s.topics) if (counts[t.level] !== undefined) counts[t.level]++;
-    el(box, 'div', 'st-muted', tr(`掌握 ${counts.mastered} · 在学 ${counts.learning} · 今天到期 ${s.dueCount}`, `Mastered ${counts.mastered} · learning ${counts.learning} · due today ${s.dueCount}`));
+    el(box, 'div', 'st-muted', tr(`掌握 ${counts.mastered} · 在学 ${counts.learning} · 到期（含逾期）${s.dueCount}`, `Mastered ${counts.mastered} · learning ${counts.learning} · due (incl. overdue) ${s.dueCount}`));
     const list = el(box, 'ul', 'st-list');
     for (const t of s.topics) {
       const li = el(list, 'li', 'st-row');
@@ -139,17 +147,16 @@ function mountProgress(host, card) {
 function mountStart(host) {
   let alive = true;
   const box = el(host, 'div', 'st-start');
-  el(box, 'b', '', tr('从哪儿开始?', 'Where to start?'));
-  el(box, 'p', 'st-muted', tr('说说你在学什么、用的哪本教材或哪份讲义。我会先问一两道题看看你会多少,再一次讲一个点。', "Tell me what you're studying and which book or notes you use. I'll ask a question or two to see what you know, then go one point at a time."));
+  el(box, 'b', '', tr('从哪儿开始？', 'Where to start?'));
+  el(box, 'p', 'st-muted', tr('说说你在学什么、用的哪本教材或哪份讲义。我会先问一两道题看看你会多少，再一次讲一个点。', "Tell me what you're studying and which book or notes you use. I'll ask a question or two to see what you know, then go one point at a time."));
   const due = el(box, 'p', 'st-muted');
   call('/book')
     .then((book) => {
       if (!alive) return;
-      const today = new Date();
-      const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      const key = todayKey();
       let n = 0;
       for (const ch of Object.values(book.chapters || {})) for (const t of Object.values(ch.topics || {})) if (t.next && t.next <= key) n++;
-      if (n) due.textContent = tr(`学习本里今天有 ${n} 个点到期,开场会先复习它们。`, `${n} topics in your study book are due today; we'll review them first.`);
+      if (n) due.textContent = tr(`学习本里有 ${n} 个点到期（含逾期），开场会先复习最多 3 个。`, `${n} topics in your study book are due (including overdue); the session opens by reviewing up to 3 of them.`);
     })
     .catch(() => {});
   return () => {
@@ -165,7 +172,7 @@ if (ctx.summary?.registerCard) {
   ctx.summary.registerCard({ id: 'start', title: { zh: '开始学习', en: 'Start' }, mount: mountStart });
 }
 
-// ── 结果行:判完一题后对话里那一行 ──
+// 判完一题后对话里那一行
 ctx.registerToolResultRenderer?.({
   tool: 'study_record',
   title: () => tr('学习本', 'Study book'),
@@ -189,27 +196,32 @@ ctx.registerToolResultRenderer?.({
   },
 });
 
-// ── 学习本视图 ──
 async function exportCsv(status) {
   try {
     const { csv } = await call('/export');
-    const name = tr('学习本', 'Study book') + '.csv';
+    const d = new Date();
+    const stamp = `${todayKey()}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+    const base = `${tr('学习本', 'study-book')}-${stamp}`;
     const folder = typeof ctx.app?.workFolder === 'function' ? ctx.app.workFolder() : null;
     if (folder && typeof ctx.app?.writeFile === 'function') {
       try {
-        await ctx.app.writeFile(`${folder}/${name}`, '﻿' + csv);
-        status.textContent = tr(`已导出到 ${folder}/${name}`, `Exported to ${folder}/${name}`);
+        // 不覆盖已有文件:同名就加 -2、-3…
+        const taken = async (p) => (typeof ctx.app.stat === 'function' ? (await ctx.app.stat(p)) !== null : (await ctx.app.readFile(p)) !== null);
+        let path = `${folder}/${base}.csv`;
+        for (let i = 2; await taken(path); i++) path = `${folder}/${base}-${i}.csv`;
+        await ctx.app.writeFile(path, '\ufeff' + csv);
+        status.textContent = tr(`已导出到 ${path}`, `Exported to ${path}`);
         return;
       } catch {
-        // 没有打开的资料库:改成下载
+        // 没有打开的资料库或写不进去:改成下载
       }
     }
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
-    a.download = name;
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
+    a.download = `${base}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    status.textContent = tr('已下载', 'Downloaded');
+    status.textContent = tr('已开始下载。', 'Download started.');
   } catch (e) {
     status.textContent = errorText(e);
   }
@@ -217,15 +229,19 @@ async function exportCsv(status) {
 
 async function redoMissed(chapter, status) {
   try {
-    const { items } = await call(`/missed${chapter ? '?chapter=' + encodeURIComponent(chapter) : ''}`);
+    const { items } = await call('/missed', { method: 'POST', body: chapter ? { chapter } : {} });
     if (!items.length) {
       status.textContent = tr('没有答错过的点。', 'Nothing missed.');
       return;
     }
-    const list = items.map((i) => i.topic).join(tr('、', ', '));
-    const draft = tr(`只重做我答错过的:${list}。一次一题。`, `Only redo the ones I missed: ${list}. One question at a time.`);
-    if (typeof ctx.tangu?.startChatMode === 'function') await ctx.tangu.startChatMode('study', { draft });
-    else status.textContent = tr('这个版本不能从这里另开学习会话。', 'This version cannot start a study session from here.');
+    const list = items.map((i) => `${i.chapter} · ${i.topic}`).join(tr('、', ', '));
+    const draft = tr(`只重做我答错过的：${list}。一次一题。`, `Only redo the ones I missed: ${list}. One question at a time.`);
+    if (typeof ctx.tangu?.startChatMode !== 'function') {
+      status.textContent = tr('这个版本不能从这里另开学习会话。', 'This version cannot start a study session from here.');
+      return;
+    }
+    const r = await ctx.tangu.startChatMode('study', { draft });
+    if (!r?.ok) status.textContent = tr('学习模式现在开不了。', 'Study mode is not available right now.');
   } catch (e) {
     status.textContent = errorText(e);
   }
@@ -247,9 +263,23 @@ function mountBook(host) {
   };
   btn(actions, tr('只重做答错的', 'Redo missed'), () => redoMissed(null, status));
   btn(actions, tr('导出 CSV', 'Export CSV'), () => exportCsv(status));
-  const ask = (label, value) => {
-    const v = window.prompt(label, value);
+  // Electron 里没有 window.prompt / confirm:改名走 ctx.app.prompt,删除确认走 ctx.ui.confirm,没有就在按钮上两步确认
+  const ask = async (label, value) => {
+    if (typeof ctx.app?.prompt !== 'function') return null;
+    const v = await ctx.app.prompt(label, value);
     return v && v.trim() && v.trim() !== value ? v.trim() : null;
+  };
+  const confirmDelete = async (button, text) => {
+    if (typeof ctx.ui?.confirm === 'function') return ctx.ui.confirm({ title: text, danger: true });
+    if (button.dataset.armed === '1') return true;
+    button.dataset.armed = '1';
+    const label = button.textContent;
+    button.textContent = tr('确定删除？', 'Delete?');
+    setTimeout(() => {
+      button.dataset.armed = '';
+      button.textContent = label;
+    }, 4000);
+    return false;
   };
   const act = async (path, payload) => {
     try {
@@ -257,7 +287,7 @@ function mountBook(host) {
       subjects.clear();
       paint();
     } catch (e) {
-      status.textContent = String(e?.message) === 'exists' ? tr('已经有这个名字了。', 'That name is taken.') : errorText(e);
+      status.textContent = errorText(e);
     }
   };
   const paint = async () => {
@@ -272,7 +302,7 @@ function mountBook(host) {
     body.textContent = '';
     const chapters = Object.entries(book.chapters || {});
     if (!chapters.length) {
-      el(body, 'p', 'st-muted', tr('还是空的。在学习模式里答过题,这里就会按章列出来。', 'Empty for now. Topics show here by chapter once you answer questions in study mode.'));
+      el(body, 'p', 'st-muted', tr('还是空的。在学习模式里答过题，这里就会按章列出来。', 'Empty for now. Topics show here by chapter once you answer questions in study mode.'));
       return;
     }
     for (const [chapter, ch] of chapters) {
@@ -281,12 +311,12 @@ function mountBook(host) {
       el(h, 'b', '', chapter);
       const a = el(h, 'span', 'st-actions');
       btn(a, tr('重做答错的', 'Redo missed'), () => redoMissed(chapter, status));
-      btn(a, tr('改名', 'Rename'), () => {
-        const to = ask(tr('章名', 'Chapter name'), chapter);
-        if (to) act('/rename', { chapter, to });
+      btn(a, tr('改名', 'Rename'), async () => {
+        const to = await ask(tr('章名', 'Chapter name'), chapter);
+        if (to) act('/rename', { scope: 'chapter', chapter, to });
       });
-      btn(a, tr('删除', 'Delete'), () => {
-        if (window.confirm(tr(`删除「${chapter}」和它的全部记录?`, `Delete "${chapter}" and all its records?`))) act('/remove', { chapter });
+      const delChapter = btn(a, tr('删除', 'Delete'), async () => {
+        if (await confirmDelete(delChapter, tr(`删除「${chapter}」和它的全部记录？`, `Delete "${chapter}" and all its records?`))) act('/remove', { scope: 'chapter', chapter });
       });
       const list = el(sec, 'ul', 'st-list');
       for (const [topic, t] of Object.entries(ch.topics || {})) {
@@ -295,12 +325,12 @@ function mountBook(host) {
         el(li, 'span', 'st-name', topic);
         el(li, 'span', 'st-muted', `${levelText(t.level)}${t.next ? ' · ' + short(t.next) : ''}`);
         const ra = el(li, 'span', 'st-actions st-row-actions');
-        btn(ra, tr('改名', 'Rename'), () => {
-          const to = ask(tr('知识点', 'Topic'), topic);
-          if (to) act('/rename', { chapter, topic, to });
+        btn(ra, tr('改名', 'Rename'), async () => {
+          const to = await ask(tr('知识点', 'Topic'), topic);
+          if (to) act('/rename', { scope: 'topic', chapter, topic, to });
         });
-        btn(ra, tr('删除', 'Delete'), () => {
-          if (window.confirm(tr(`删除「${topic}」?`, `Delete "${topic}"?`))) act('/remove', { chapter, topic });
+        const delTopic = btn(ra, tr('删除', 'Delete'), async () => {
+          if (await confirmDelete(delTopic, tr(`删除「${topic}」？`, `Delete "${topic}"?`))) act('/remove', { scope: 'topic', chapter, topic });
         });
       }
     }
