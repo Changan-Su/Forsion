@@ -16,10 +16,12 @@ export interface ModeRender {
   empty: { card: string } | null
   rail: string[] | null
   terms: ChatModeRender['terms'] | null
+  /** 输入框:提示语、快捷动作(只往输入框填字,不发送)。 */
+  composer: NonNullable<ChatModeRender['composer']> | null
 }
 
 const NONE: ReadonlySet<string> = new Set()
-const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, terms: null }
+const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, terms: null, composer: null }
 
 let version = 0
 subscribeChatModeRenders(() => { version++ })
@@ -45,6 +47,7 @@ export function modeRenderOf(modeId: string): ModeRender {
     empty: r.empty ?? null,
     rail: r.surround?.rail?.cards ?? null,
     terms: r.terms ?? null,
+    composer: r.composer ?? null,
   }
 }
 

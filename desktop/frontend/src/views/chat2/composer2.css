@@ -690,3 +690,9 @@
 .t2c-card--phone[data-dm] > .t2c-field > .t2c-stop { grid-column: 6; grid-row: 20; }
 .t2c-card--phone[data-dm] .t2c-voicebar { grid-column: 2 / 5; grid-row: 20; }
 .t2c-card--phone[data-dm] .t2c-dm-mic { background: transparent; color: var(--text-muted); }
+
+/* 插件模式的快捷动作:输入卡上方一排,只往输入框填字 */
+.t2c-quick{display:flex;flex-wrap:wrap;gap:6px;margin:0 2px 6px}
+.t2c-quick-btn{border:1px solid var(--border);background:var(--bg-elevated,var(--bg));color:var(--text-muted);font:inherit;font-size:var(--ui-font-meta);line-height:1.4;padding:3px 10px;border-radius:999px;cursor:pointer}
+.t2c-quick-btn:hover{color:var(--text);background:var(--bg-hover)}
+.t2c-quick-more{padding:3px 8px}

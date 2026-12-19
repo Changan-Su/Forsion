@@ -1,5 +1,6 @@
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
 import { isPluginModeId } from '../chatModes'
+import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
  * Composer2 —— 输入区「完全重写」为编辑式新视觉(悬浮圆角卡 + 圆形发送 + 下方药丸 chips),
@@ -112,6 +113,8 @@ registerMessages({
   'input.normalWork': { zh: '任务', en: 'Task' },
   'input.teamMode': { zh: '团队', en: 'Team' },
   'input.mode.newChat': { zh: '另开', en: 'New chat' },
+  'input.quick.label': { zh: '快捷动作', en: 'Quick actions' },
+  'input.quick.more': { zh: '更多快捷动作', en: 'More quick actions' },
   'input.mode.unavailable': { zh: '插件模式（不可用）', en: 'Plugin mode (unavailable)' },
   'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
@@ -651,6 +654,24 @@ export const Composer2: React.FC<{
   }), [draftKey])
   useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
+  // 插件模式点名的输入框提示语和快捷动作(内置模式没有;只填字不发送)
+  const modeComposer = useModeRender(activeSessionId).composer
+  const modePlaceholder = modeComposer?.placeholder ? (locale === 'zh' ? modeComposer.placeholder.zh : modeComposer.placeholder.en) : ''
+  const modeQuick = modeComposer?.quick ?? []
+  const [quickMore, setQuickMore] = useState(false)
+  const [narrowQuick, setNarrowQuick] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 480px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia?.('(max-width: 480px)')
+    if (!mq) return
+    const on = (): void => setNarrowQuick(mq.matches)
+    mq.addEventListener?.('change', on)
+    return () => mq.removeEventListener?.('change', on)
+  }, [])
+  const fillQuick = (text: string): void => {
+    setDraft((d) => (d.trim() ? `${trimDraftEnd(d)}\n${text}` : text))
+    setQuickMore(false)
+    requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) } })
+  }
   const cardRef = useRef<HTMLDivElement>(null)
   const layout = useComposerLayout(cardRef)
   const addAnchorRef = useRef<HTMLSpanElement>(null)
@@ -2124,6 +2145,18 @@ export const Composer2: React.FC<{
           </div>
         )}
         {approvalTray}
+        {modeQuick.length > 0 && !running && !disabled && (
+          <div className="t2c-quick" role="group" aria-label={t('input.quick.label')}>
+            {(narrowQuick && !quickMore ? modeQuick.slice(0, 2) : modeQuick).map((q) => (
+              <button type="button" key={q.id} className="t2c-quick-btn" onClick={() => fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en)}>
+                {locale === 'zh' ? q.label.zh : q.label.en}
+              </button>
+            ))}
+            {narrowQuick && !quickMore && modeQuick.length > 2 && (
+              <button type="button" className="t2c-quick-btn t2c-quick-more" aria-label={t('input.quick.more')} title={t('input.quick.more')} onClick={() => setQuickMore(true)}>＋</button>
+            )}
+          </div>
+        )}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
           {advisory}
           {hint && <div className="t2c-hint">{hint}</div>}
@@ -2196,7 +2229,7 @@ export const Composer2: React.FC<{
             readOnly={voiceActive}
             data-voice-pending={pendingVoice ? true : undefined}
             title={layout.compact ? t('input.placeholder') : undefined}
-            placeholder={showSuggestion ? t('input.suggestionTab', { text: suggestion }) : disabled ? disabledPlaceholder || t('input.placeholderDisabled') : inCall ? t('livecall.typeHint') : running ? compactCard ? t('input.runningPlaceholder') : t('input.tip', { tip: t(waitTips[tipIdx % waitTips.length]) }) : dm && !layout.compact ? t('dm.placeholder', { name: dm.name }) : t(layout.compact ? 'input.placeholderCompact' : touchUi ? 'input.placeholderTouch' : 'input.placeholder')}
+            placeholder={showSuggestion ? t('input.suggestionTab', { text: suggestion }) : disabled ? disabledPlaceholder || t('input.placeholderDisabled') : inCall ? t('livecall.typeHint') : running ? compactCard ? t('input.runningPlaceholder') : t('input.tip', { tip: t(waitTips[tipIdx % waitTips.length]) }) : dm && !layout.compact ? t('dm.placeholder', { name: dm.name }) : modePlaceholder ? modePlaceholder : t(layout.compact ? 'input.placeholderCompact' : touchUi ? 'input.placeholderTouch' : 'input.placeholder')}
             data-suggestion={showSuggestion || undefined}
             data-tip-fade={(running && !compactCard && tipFade) || undefined}
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
