@@ -79,15 +79,17 @@ export function approvalOptions(t: Translate, opts: { knownDefault?: boolean } =
     ...APPROVAL_MODE_ORDER.map((mode) => ({ value: mode, label: t(MODE_KEY[mode]) }))]
 }
 
-export function ProfileTextEditor({ label, value, onChange, rows = 8, maxLength, hint, placeholder, readOnly }: {
+export function ProfileTextEditor({ label, value, onChange, rows = 8, maxLength, hint, placeholder, readOnly, required }: {
   label: string; value: string; onChange: (value: string) => void; readOnly?: boolean; rows?: number; maxLength?: number; hint?: string; placeholder?: string
+  /** 标题旁写「必填」(创建页的工作指令);不进 label 文字,按 label 找字段的照旧 */
+  required?: boolean
 }) {
   const { t } = useI18n()
   const [preview, setPreview] = useState(false)
   const id = useId()
   return <div className="profile-text-editor">
-    <div className="profile-editor-heading"><label htmlFor={id}>{label}</label><button type="button" className="profile-text-action" aria-pressed={preview} onClick={() => setPreview(!preview)}>{t(preview ? 'agentProfile.edit' : 'agentProfile.preview')}</button></div>
-    {preview ? <div className="md-body profile-text-preview" role="region" aria-label={label}>{value ? <Markdown content={value} /> : <p className="agent-profile-muted">{t('agentProfile.emptyText')}</p>}</div> : <textarea readOnly={readOnly} id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={rows} maxLength={maxLength} placeholder={placeholder} />}
+    <div className="profile-editor-heading"><span className="profile-editor-label"><label htmlFor={id}>{label}</label>{required && <small className="profile-editor-required">{t('agentProfile.required')}</small>}</span><button type="button" className="profile-text-action" aria-pressed={preview} onClick={() => setPreview(!preview)}>{t(preview ? 'agentProfile.edit' : 'agentProfile.preview')}</button></div>
+    {preview ? <div className="md-body profile-text-preview" role="region" aria-label={label}>{value ? <Markdown content={value} /> : <p className="agent-profile-muted">{t('agentProfile.emptyText')}</p>}</div> : <textarea readOnly={readOnly} id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={rows} maxLength={maxLength} placeholder={placeholder} required={required} aria-required={required || undefined} />}
     <small className="profile-editor-hint">{hint}<span>{t('agentProfile.characters', { count: value.length })}</span></small>
   </div>
 }
