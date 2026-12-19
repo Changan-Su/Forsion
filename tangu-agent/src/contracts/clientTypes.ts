@@ -152,6 +152,8 @@ export interface SessionRecord {
   queued?: boolean
   /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
   last_failure?: { kind: RunErrorKind; error: string }
+  /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
+  last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
   updated_at: string
   // P1-K6
@@ -287,6 +289,22 @@ export interface MuseTriggerInfo {
   notice?: string
   /** 内容版本指纹(GET / 保存时现算):构建器保存时原样带回 `expectedRev`,对不上引擎回 409。旧引擎没有。 */
   rev?: string
+  /** 插件随包模板的出处(只是记录,不放行任何动作);经代理读时只留 kind / plugin / key / rev。 */
+  origin?: MuseTriggerOrigin
+  /** 用户改过内容:插件新版不再盖它,只在列表里给 updateAvailable。 */
+  edited?: boolean
+  /** 被「插件停用」关掉的模板实例(插件启用后自动开回);用户 / 构建器的任何保存都会清掉它。 */
+  pausedByPlugin?: boolean
+}
+/** 规则上的 `origin`(引擎 TriggerOrigin 的投影)。构建器保存草稿时原样带回,引擎核模板在、版本对得上。 */
+export interface MuseTriggerOrigin {
+  kind: 'plugin-template'
+  plugin: string
+  key: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+  vault?: string
 }
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */

@@ -13,9 +13,9 @@ export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermi
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { UIStateSeen } from '../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
-export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, MuseTriggerOrigin, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
-import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, MuseTriggerOrigin, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
 /** 带时间戳的转写结果(仅在调用方显式要 timestamps 时返回;segments 缺席 = 上游给不了)。 */
 export interface AsrTimedResult { text: string; segments?: Array<{ start: number; end: number; text: string }> }
@@ -279,7 +279,46 @@ export interface MuseTriggerUpsert {
   agent_slug?: string
   enabled?: boolean
   actions?: AutomationActionSpec[] | null
+  /** 插件随包模板的出处:要过目的模板草稿存下时原样带回(引擎核模板在、版本对得上;只是记录,不放行任何动作)。 */
+  origin?: MuseTriggerOrigin
 }
+/** GET /agent/special/automation/plugin-templates 的一项(插件随包自动化模板;只认这台电脑的桌面引擎)。 */
+export interface PluginTemplateInfo {
+  key: string
+  name?: { zh: string; en: string }
+  description?: { zh: string; en: string }
+  params: Array<{ key: string; type: 'db' | 'file' | 'folder' | 'number' | 'text' | 'agent'; name: { zh: string; en: string }; default?: string | number }>
+  rev?: string
+  /** 有值 = 模板无效(原因,英文);name 等可能缺。 */
+  invalid?: string
+  /** 代入后含 agent_run / send_message:不给开关,只能开成草稿让人看过再存。 */
+  needsReview: boolean
+  instance?: {
+    id: string
+    enabled: boolean
+    edited: boolean
+    updateAvailable: boolean
+    /** 新版加了参数 / 换了参数类型:不自动跟,原因。 */
+    updateBlocked?: string
+    /** 被「插件停用」关掉的:插件启用后自动开回。老引擎没有。 */
+    pausedByPlugin?: boolean
+  }
+}
+/** 只读列表(`?sync=0`)的整份回包:模板项 + 规则条数与上限 + 插件此刻是否停用中。 */
+export interface PluginTemplateList {
+  templates: PluginTemplateInfo[]
+  ruleCount: number
+  maxRules: number
+  pluginPaused: boolean
+}
+/** 只读草稿(`/plugin-templates/draft`)的回包:什么都没建;draft 带解析出的库。 */
+export interface PluginTemplateDraftResult { ok: true; draft: PluginTemplateDraft; needsReview: boolean }
+/** enable / reset 的回包:needs-review 也是 200(ok:false + draft,upsert 形状);别的失败走 HTTP 错误。 */
+export type PluginTemplateOpResult =
+  | { ok: true; trigger: MuseTriggerInfo }
+  | { ok: false; error: string; detail?: string; draft?: PluginTemplateDraft }
+/** 要过目的模板交回的草稿:upsert 入参形状 + origin;reset 交回的还带实例 id 与 expectedRev(提交走版本化更新)。 */
+export type PluginTemplateDraft = MuseTriggerUpsert & { origin: MuseTriggerOrigin }
 /** GET /agent/special/automation/sources 的一行:触发源注册表投影(类型菜单直接从这里出)。 */
 export interface TriggerSourceInfo {
   id: string

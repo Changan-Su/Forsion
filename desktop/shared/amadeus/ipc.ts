@@ -32,6 +32,9 @@ export const IPC = {
   readVaultBytes: 'vault:read-bytes',
   statPath: 'vault:stat',
   readExternalPdf: 'pdf:external-read',
+  readExternalOffice: 'office:external-read',
+  openExternalWithSystem: 'file:external-open-system',
+  openVaultFileWithSystem: 'file:vault-open-system',
   exportExternalPdf: 'pdf:external-export',
   writeExternalPdfAnnotations: 'pdf:external-annotations',
   saveAttachment: 'attachment:save',
@@ -772,6 +775,8 @@ export interface ExternalPluginSource {
   syncData?: boolean
   /** 捆绑包内嵌内容清单(缺省 = 纯 UI 插件)。 */
   bundle?: PluginBundleInfo
+  /** 包里带随包自动化模板(`automations/*.json`;只看有没有,内容由引擎读)。设置左栏据此给没有别的设置的插件也列一项。 */
+  automations?: true
   /** 随 App 内置(主进程 builtinPlugins.ts 播种的捆绑包):设置页标「内置」、不给卸载按钮(只能停用)。
    *  ⚠️ 名字不叫 builtin:渲染层 pluginStore 用 `builtin` 区分「代码里注册的内置插件」与外置来源(reload 时按它筛),
    *  播种来的仍是外置来源,只是不可卸载。 */
@@ -1240,6 +1245,17 @@ export interface AmadeusApi {
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
   writeExternalPdfAnnotations?(path: string, bytes: Uint8Array, backup?: number): Promise<void>
+  /** Desktop file-view access to an external .docx / .xlsx / .pptx. Read-only: there is no write, sidecar or save-as
+   *  counterpart. Rejects relative paths, other suffixes, symlinks and files over the host's size cap. */
+  readExternalOffice?(path: string): Promise<Uint8Array>
+  /** Desktop file-view access: open an external .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` in plugin file views). Same path checks as the read bridges, suffix re-checked on the
+   *  realpath'd target; true only when the OS accepted the request. */
+  openExternalWithSystem?(path: string): Promise<boolean>
+  /** Desktop local vault only: open a vault .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` for vault file views). The main process checks the realpath'd target is still inside the
+   *  vault and still one of those suffixes; true only when the OS accepted the request. */
+  openVaultFileWithSystem?(vaultRel: string): Promise<boolean>
   /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
   attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).

@@ -401,10 +401,10 @@ async function main(): Promise<void> {
 
     // Create an Agent
     await page.locator('.agents-roster-create').click()
-    await page.locator('.agent-create-form input').first().fill('研究员')
+    await page.locator('[data-agent-create]').getByLabel('中文名', { exact: true }).fill('研究员')
     await page.getByLabel('英文名').fill('Researcher')
-    await page.locator('.agent-create-form textarea').fill('You research.')
-    await page.locator('.agent-create-form button[type="submit"]').click()
+    await page.locator('[data-agent-create]').getByLabel('工作指令', { exact: true }).fill('You research.')
+    await page.locator('[data-agent-create]').getByRole('button', { name: '创建 Agent', exact: true }).click()
     await page.waitForSelector('[data-agent-profile="researcher"]', { timeout: 10_000 })
     check('new Agent created', agents.some((a) => a.slug === 'researcher'))
 

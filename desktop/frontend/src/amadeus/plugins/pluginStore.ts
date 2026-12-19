@@ -49,7 +49,12 @@ const hostTangu = (): typeof window.tangu => (typeof window !== 'undefined' ? wi
  *  规则存在引擎的本机档案里(/agent/special/* 只在 hostExec 的引擎上有),手机接的是云端引擎 —— 那边一律答 404。
  *  闸看宿主的**静态声明**(executionCapabilities.host === false),不看 hostExecution():后者在桌面要等配置
  *  读回来才准,插件 setup 时往往还没到。桌面主进程不声明这一项 = 照旧注入。 */
-const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
+export const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
+/** 本机引擎(经 tanguSeam 的 waitBackend 现取主进程配置;设备页投射时 homeTarget() 是别的机器)。等不到 = null。插件随包模板的界面用。 */
+export async function localEngineTarget(timeoutMs: number): Promise<EngineTarget | null> {
+  const cfg = (await readTangu()?.waitBackend?.(timeoutMs)) ?? null
+  return cfg ? connectionTarget(cfg) : null
+}
 import { noteOf, usePageStore } from '../store/pageStore'
 import { subscribeVaultEvents } from './vaultEvents'
 import { createPluginFileOps, insideWorkFolder, probeAbsent } from './pluginFileOps'
@@ -61,7 +66,7 @@ import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSo
 import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
-import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
+import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { claimHostMount, createBlockSurface, mountHostReact } from './blockSurface'
 import { addEditorExtension, clearEditorExtensions } from './editorExtensions'
@@ -91,7 +96,7 @@ import { openPanel, openObject, useCommandStore, useSpaceStore, nativeHaptic, na
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
-import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, unregisterAutomationTrigger } from '../../services/backendService'
+import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
 import { buildPluginTriggerUpserts, isPluginOwnedRule, normalizeVaultRel } from './pluginAutomation'
 import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
@@ -184,7 +189,7 @@ import { provideInboxChannel } from '../../services/inboxChannel'
 import { compileDashboardRecipe } from '@amadeus-shared/dashboardRecipe'
 import { openWebFloatingPanel } from '../../pluginPanelSeam'
 import { announcePluginRuntimeChanged } from '../../pluginRuntimeCheck'
-import { connectionTarget, homeTarget } from '../../services/engine/targets'
+import { connectionTarget, homeTarget, type EngineTarget } from '../../services/engine/targets'
 import { sendTelemetry } from '../../telemetrySend'
 import { telemetryPluginRef } from '../../telemetryPluginId'
 import { unitAuthHeader } from '../../services/unitToken'
@@ -225,6 +230,8 @@ export const PLUGIN_ENABLE_STAMP_KEY = 'amadeus.plugins.enableStamp'
 const OWED_KEY = 'amadeus.plugins.bundleEngineOwed'
 /** 规则还没停用成功的插件(pendingDisable 的落盘那份):引擎不在时卸载,关掉 App 再开,没这份就没人记得要关,规则一直跑。 */
 const RULES_OWED_KEY = 'amadeus.plugins.rulesOwed'
+/** 停用时暂停过随包模板实例的插件(下次跑起来要 resume);resume 成了才删。 */
+const TEMPLATES_PAUSED_KEY = 'amadeus.plugins.templatesPaused'
 
 /** 外置插件来源:**unit 设备页**(B 端渲染,方案 §11.4 —— 本页就是某台设备曝出来的网页)从该设备的
  *  `unit/plugins` 面拉(相对 base:局域网直连与 server 隧道子路径同一写法);其余环境走
@@ -1140,6 +1147,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     syncData: src.syncData,
     agent: src.agent,
     bundle: src.bundle,
+    ...(src.automations ? { automations: true as const } : {}),
     events: src.events,
     dev: src.dev,
     devRoot: src.devRoot,
@@ -1375,6 +1383,8 @@ export interface PluginDisableState {
   lastReplayAt: number
   /** 正在飞(原始 disable 或重放尚未结束)→ 边沿来了也不叠一次。 */
   pending: boolean
+  /** 模板实例 pause / resume 的操作代次(这次停用 / 启用发起那一刻的毫秒时间戳;重放沿用同一个,引擎只认不比见过的旧的)。 */
+  seq?: number
 }
 // 只看本次运行;跨重启那份在 RULES_OWED_KEY,主窗 loadExternal 后重放。
 const pendingDisable = new Map<string, PluginDisableState>()
@@ -1477,6 +1487,7 @@ function onBackendReadyEdge(): void {
   replayFailedEnsures()
   replayPluginTriggers()
   replayPendingDisables()
+  replayPendingResumes()
   void syncBundleEngines().catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e))
   addonEngineSync('ready') // 拓展的引擎那一半:名单只在引擎内存里,引擎重启 / 重连后一定重发
 }
@@ -1692,7 +1703,7 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
   // 从没调过 ensure、但引擎里留着上一次运行种下的规则 → 这里也得把就绪边沿挂上,否则墓碑永远等不到人来重放。
   ensureReadySubscription()
   const prev = replay ? pendingDisable.get(pluginId) : null
-  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true }
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true, seq: prev?.seq ?? Date.now() }
   pendingDisable.set(pluginId, st)
   editOwed((o) => o.add(pluginId), RULES_OWED_KEY)
   const errors: string[] = []
@@ -1702,6 +1713,18 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
     await serialByPlugin(pluginId, async () => {
       // 排队期间用户又把插件打开了(它的 setup 多半已经 ensure 过一轮)→ 这次禁用整个作废。
       if (usePluginStore.getState().activeIds.includes(pluginId)) return
+      // 随包模板实例(含存成 w- 的)按 origin 认,前缀那一圈够不着 → 先 pause(不记 disabledBy,启用时 resume 开回)。
+      // 先记「欠一次 resume」再发:发到一半失败,实例可能已关了几条,回来时照样要开回。失败进墓碑,边沿重放。
+      if (isTemplatePluginId(pluginId)) {
+        pendingResume.delete(pluginId)
+        editOwed((o) => o.add(pluginId), TEMPLATES_PAUSED_KEY)
+        try {
+          await switchPluginTemplates(connectionTarget(cfg), pluginId, false, st.seq!)
+        } catch (e) {
+          // 409 = 引擎已见过更新的一次停用 / 启用(这次是旧的,没执行):销账。超时 / 别的失败留墓碑重放(同一 seq)。
+          if ((e as { status?: number })?.status !== 409) errors.push(`templates: ${errMsg(e)}`)
+        }
+      }
       let list: Awaited<ReturnType<typeof getMuseTriggers>>
       try {
         list = await getMuseTriggers(connectionTarget(cfg))
@@ -1740,6 +1763,57 @@ function replayPendingDisables(): void {
     st.replays += 1
     st.lastReplayAt = now
     void disablePluginRules(pluginId, true).catch((e) => console.warn(`[amadeus] plugin "${pluginId}" 停用规则重放失败`, e))
+  }
+}
+
+/** 引擎认的模板插件 id(`automationTemplates.isTemplatePluginId`);别的 id 不会有模板实例,不发 pause / resume(发了只会 400 进墓碑)。 */
+const isTemplatePluginId = (id: string): boolean => /^[a-z0-9-]+$/.test(id)
+/** 「待开回」墓碑:插件停用时暂停过的模板实例,重新跑起来要 resume;后端不在 / 发失败留着,就绪边沿重放(同停用,不封顶)。
+ *  新的一次停用作废它(pendingResume.delete + 重新记欠账)。 */
+const pendingResume = new Map<string, PluginDisableState>()
+export function getPluginResumeState(pluginId: string): PluginDisableState | null {
+  return pendingResume.get(pluginId) ?? null
+}
+
+/** 插件又跑起来了 → 开回它停用时暂停的模板实例(只开没人认领的:用户自己关的、引擎停的不动)。
+ *  只在欠着一次 resume 时调(TEMPLATES_PAUSED_KEY):别每次启动都去翻开关。只主窗发。 */
+async function resumePluginTemplates(pluginId: string, replay = false): Promise<void> {
+  ensureReadySubscription()
+  const prev = replay ? pendingResume.get(pluginId) : null
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true, seq: prev?.seq ?? Date.now() }
+  pendingResume.set(pluginId, st)
+  const errors: string[] = []
+  let cancelled = false
+  const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null
+  if (!cfg) errors.push('引擎后端未就绪(等待超时),模板自动化尚未开回')
+  else {
+    await serialByPlugin(pluginId, async () => {
+      // 排队期间插件又被停了:这次开回作废(欠账留着,下次跑起来再开)
+      if (!usePluginStore.getState().activeIds.includes(pluginId)) { cancelled = true; return }
+      try {
+        await switchPluginTemplates(connectionTarget(cfg), pluginId, true, st.seq!)
+      } catch (e) {
+        // 409 = 这次 resume 已经旧了(之后又有过停用 / 启用,由那一次负责):销账,不留墓碑
+        if ((e as { status?: number })?.status !== 409) errors.push(errMsg(e))
+      }
+    })
+  }
+  if (pendingResume.get(pluginId) !== st) return
+  if (cancelled) { pendingResume.delete(pluginId); return }
+  if (errors.length) Object.assign(st, { at: Date.now(), errors, pending: false })
+  else {
+    pendingResume.delete(pluginId)
+    editOwed((o) => o.delete(pluginId), TEMPLATES_PAUSED_KEY)
+  }
+}
+
+function replayPendingResumes(): void {
+  const now = Date.now()
+  for (const [pluginId, st] of Array.from(pendingResume)) {
+    if (st.pending || now - st.lastReplayAt < ENSURE_REPLAY_MIN_GAP_MS) continue
+    st.replays += 1
+    st.lastReplayAt = now
+    void resumePluginTemplates(pluginId, true).catch((e) => console.warn(`[amadeus] plugin "${pluginId}" 开回模板自动化重放失败`, e))
   }
 }
 
@@ -3921,6 +3995,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
     pendingDisable.delete(id)
     editOwed((o) => o.delete(id), RULES_OWED_KEY)
     pendingRulesOff.delete(id)
+    // 停用时暂停过它的模板实例(用户停用 / 前置没齐 / 卸载)→ 开回来。只主窗发,欠着才发。
+    if (windowKind() === 'main' && automationHost() && readOwed(TEMPLATES_PAUSED_KEY).has(id)) {
+      void resumePluginTemplates(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 开回模板自动化失败`, e))
+    }
     return true
   }
 
@@ -4280,43 +4358,71 @@ subscribeLocale(() => {
 // 组件要响应「插件加载后才注册」须自行订阅 usePluginStore((s) => s.fileTypes / s.embedRenderers) 再调 find*;
 // 非响应式调用(nav 路由、视图挂载那一刻)用下面读快照的 match*。
 
-// ── 默认打开方式(设置 → 插件 → 已安装):可覆盖的内置后缀 → 'builtin' | 插件 id。
+// ── 默认打开方式(设置 → 插件 → 已安装):可覆盖的内置后缀(.pdf)与插件可接管的非内置后缀(.docx/.xlsx/.pptx,
+//    PLUGIN_TAKEOVER_SUFFIXES)→ 'builtin' | 插件 id。非内置后缀的 'builtin' = 不用插件:库里交系统程序,库外进内置预览。
 //    没记、或记的插件此刻不在候选里(停用 / 卸载了)= 自动:有插件接管就归它(先注册的那个),否则内置。
 //    偏好读进模块级缓存:findFileType 到处被同步调用,不能每次去读 localStorage。
 export const FILE_OPENERS_KEY = 'amadeus.fileOpeners'
 export const BUILTIN_OPENER = 'builtin'
-function readFileOpeners(): Record<string, string> {
+/** 偏好存储的三态(读失败 ≠ 空):none = 从没存过;valid = 读到一份对象;failed = 存储读不了或内容解析不了。
+ *  failed 时不把它当空表:缓存保留最后一份已知有效值,写之前也不拿空表去覆盖。 */
+type FileOpenersRead = { kind: 'none' } | { kind: 'valid'; value: Record<string, string> } | { kind: 'failed'; raw?: string }
+function readFileOpeners(): FileOpenersRead {
+  let raw: string | null
+  try { raw = localStorage.getItem(FILE_OPENERS_KEY) } catch { return { kind: 'failed' } }
+  if (raw === null) return { kind: 'none' }
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(FILE_OPENERS_KEY) || '{}')
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, string> : {}
-  } catch {
-    return {}
-  }
+    const v: unknown = JSON.parse(raw)
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return { kind: 'valid', value: Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'string')) as Record<string, string> }
+    }
+  } catch { /* 下面按读失败报 */ }
+  return { kind: 'failed', raw }
 }
-let fileOpeners = readFileOpeners()
+/** 最后一份已知有效的偏好(没读到过有效值时是 {},等同自动)。 */
+let fileOpeners: Record<string, string> = {}
+{
+  const r = readFileOpeners()
+  if (r.kind === 'valid') fileOpeners = r.value
+  else if (r.kind === 'failed') console.warn('[amadeus] 默认打开方式偏好读不了,本次按自动;改选项时先备份原内容再写')
+}
 /** 换一个 fileTypes 数组引用:订阅它的组件(文件树、右键菜单、文件视图、设置页)据此重算 findFileType。 */
 const bumpFileTypes = (): void => usePluginStore.setState((st) => ({ fileTypes: [...st.fileTypes] }))
-/** 设置某个可覆盖后缀的默认打开方式;`''` = 自动。 */
+/** 设置某个后缀的默认打开方式;`''` = 自动。写之前重读存储并合并(别的窗口改过的项不丢);内容解析不了时以最后一份
+ *  已知有效值为底稿、不当空表,原内容先另存一份再覆盖;存储根本读不了时只改本次运行的缓存,不写。 */
 export function setFileOpener(ext: string, pick: string): void {
-  const next = { ...fileOpeners }
+  const r = readFileOpeners()
+  const next = { ...(r.kind === 'valid' ? r.value : r.kind === 'none' ? {} : fileOpeners) }
   if (pick) next[ext] = pick
   else delete next[ext]
   fileOpeners = next
-  try { localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next)) } catch { /* 存不下就只在本次运行生效 */ }
+  // 存储本身读不了(getItem 抛错):不知道里面有什么,不拿缓存去覆盖,本次运行内生效。
+  if (r.kind === 'failed' && r.raw === undefined) { bumpFileTypes(); return }
+  try {
+    if (r.kind === 'failed') localStorage.setItem(`${FILE_OPENERS_KEY}.unreadable`, r.raw!)
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next))
+  } catch { /* 存不下就只在本次运行生效 */ }
   bumpFileTypes()
 }
-/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。 */
+/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。读失败时保留现有缓存,不清空。 */
 export function syncFileOpeners(): void {
-  fileOpeners = readFileOpeners()
+  const r = readFileOpeners()
+  if (r.kind === 'failed') return
+  fileOpeners = r.kind === 'valid' ? r.value : {}
   bumpFileTypes()
 }
 type OwnedFileType = { item: FileTypeContribution; pluginId?: string }
 /** 显式写了 override、且后缀对得上这个(小写)路径的贡献,按注册先后。 */
 const overriders = (list: OwnedFileType[], lowerPath: string): OwnedFileType[] =>
   list.filter((o) => o.item.override === true && o.item.extensions.some((e) => lowerPath.endsWith(e.toLowerCase())))
-/** 设置页用:接管了 ext 的插件(启用中的)与当前选择。存着的选择对不上候选时按自动报,下拉框不会吃到匹配不上的值。 */
+/** 认领了这个(小写)路径的贡献,按注册先后;不要求 override(非内置后缀没有可遮蔽的内置视图)。 */
+const claimers = (list: OwnedFileType[], lowerPath: string): OwnedFileType[] =>
+  list.filter((o) => o.item.extensions.some((e) => lowerPath.endsWith(e.toLowerCase())))
+/** 设置页用:接管了 ext 的插件(启用中的)与当前选择。存着的选择对不上候选时按自动报,下拉框不会吃到匹配不上的值。
+ *  内置后缀(.pdf)只算写了 override 的;插件可接管的非内置后缀(Office 三种)算所有认领了它的。 */
 export function fileOpenerChoice(list: OwnedFileType[], ext: string): { pick: string; pluginIds: string[] } {
-  const pluginIds = [...new Set(overriders(list, `x${ext}`).map((o) => o.pluginId).filter((id): id is string => !!id))]
+  const owners = isBuiltinFileType(ext) ? overriders(list, `x${ext}`) : claimers(list, `x${ext}`)
+  const pluginIds = [...new Set(owners.map((o) => o.pluginId).filter((id): id is string => !!id))]
   const stored = fileOpeners[ext] ?? ''
   return { pick: stored === BUILTIN_OPENER || pluginIds.includes(stored) ? stored : '', pluginIds }
 }
@@ -4324,25 +4430,43 @@ export function fileOpenerChoice(list: OwnedFileType[], ext: string): { pick: st
 /** 在给定 fileTypes 列表里按路径后缀找命中的文件类型贡献(便于组件订阅列表后调用)。
  *  内置文件类型的后缀不放行(生态硬规则,见 isBuiltinFileType):遮蔽内置 = 用户打不开内置视图。
  *  例外只有「可覆盖」的那几个后缀(isOverridableBuiltinType),而且只认显式写了 override: true 的贡献 ——
- *  命中即视为插件接管了「打开这个文件」,内置视图退为兜底。由谁打开听「默认打开方式」(见上)。 */
+ *  命中即视为插件接管了「打开这个文件」,内置视图退为兜底。由谁打开听「默认打开方式」(见上)。
+ *  插件可接管的非内置后缀(Office 三种)同样听「默认打开方式」,但不要求 override。
+ *  **库外闸门对所有类型生效**(本机绝对路径):只认声明了 `external: true` 的贡献,而且只认宿主只读桥服务得了的
+ *  后缀(.pdf 与 Office 三种,对应的桥不在就不认)—— 别的后缀插件视图读不到库外文件,放进去只会读失败。 */
 export function findFileType(
   list: OwnedFileType[],
   path: string,
 ): FileTypeContribution | undefined {
   const n = path.toLowerCase()
-  const claims = (o: OwnedFileType): boolean => o.item.extensions.some((ext) => n.endsWith(ext.toLowerCase()))
+  const external = isHostPath(path)
+  const reachable = (o: OwnedFileType): boolean => !external || o.item.external === true
   if (isBuiltinFileType(path)) {
     if (!isOverridableBuiltinType(path)) return undefined
     // External file views must opt in and have the desktop scoped file bridge.
-    const external = isHostPath(path)
     if (external && !amadeus?.readExternalPdf) return undefined
     const ext = OVERRIDABLE_BUILTIN_SUFFIXES.find((e) => n.endsWith(e))!
     const pick = fileOpeners[ext]
     if (pick === BUILTIN_OPENER) return undefined
-    const cands = overriders(list, n).filter((o) => !external || o.item.external === true)
+    const cands = overriders(list, n).filter(reachable)
     return (cands.find((o) => o.pluginId === pick) ?? cands[0])?.item
   }
-  return list.find(claims)?.item
+  const takeover = pluginTakeoverSuffix(n)
+  if (takeover) {
+    if (external && !amadeus?.readExternalOffice) return undefined
+    const pick = fileOpeners[takeover]
+    if (pick === BUILTIN_OPENER) return undefined
+    const cands = claimers(list, n).filter(reachable)
+    return (cands.find((o) => o.pluginId === pick) ?? cands[0])?.item
+  }
+  if (external) return undefined // 宿主没有这个后缀的库外桥
+  return claimers(list, n)[0]?.item
+}
+
+/** 有没有启用的插件**声明**了这个后缀,不看库外闸门与默认打开方式。只给「这是不是插件的数据格式」这类判断用
+ *  (WsFileView 对库外 `.x.md` 插件文件不开 Markdown 编辑器,免得 normalize 改坏插件数据);「由谁打开」一律问 findFileType。 */
+export function claimsFileType(list: OwnedFileType[], path: string): boolean {
+  return !isBuiltinFileType(path) && claimers(list, path.toLowerCase()).length > 0
 }
 
 /** 当前已注册文件类型里匹配 path 的那个(读快照,非响应式)。 */
@@ -4355,7 +4479,8 @@ export function fileTypeBaseName(path: string, extensions: string[]): string {
   const name = path.split(/[\\/]/).pop() || path
   // 被插件覆盖的内置类型(.pdf)照内置的叫法带着后缀:树上的行、标签页、最近使用里它一直是「书.pdf」,
   // 不能因为换了谁来打开就改名(插件一停一启,名字跟着来回变)。
-  if (isBuiltinFileType(path)) return name
+  // 插件可接管的非内置后缀(报告.docx)同理:没插件时树上叫「报告.docx」,认领了也不能变成「报告」。
+  if (isBuiltinFileType(path) || pluginTakeoverSuffix(path)) return name
   const lower = name.toLowerCase()
   const ext = extensions.find((e) => lower.endsWith(e.toLowerCase()))
   return ext ? name.slice(0, name.length - ext.length) : name.replace(/\.[^.]+$/, '')

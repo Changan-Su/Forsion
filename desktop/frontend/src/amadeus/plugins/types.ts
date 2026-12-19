@@ -1279,8 +1279,11 @@ export interface FileTypeContribution {
    *  Other built-in suffixes (`.excalidraw.md`, `.db`, images) cannot be overridden. Older hosts
    *  ignore this field and return `false` from registerFileType — stand down as documented there. */
   override?: boolean
-  /** Opt in to external desktop PDFs. Use file.io for the source and its annotation sidecar;
-   * ctx.app remains vault-scoped. Older hosts ignore this field. */
+  /** Opt in to files outside the vault on desktop. Use file.io for the source; ctx.app remains vault-scoped.
+   * Only suffixes the host can bridge are opened outside the vault: `.pdf` (read the source, write only its
+   * annotation sidecar, save a copy with `saveCopy`) and `.docx` / `.xlsx` / `.pptx` (read-only: `writeBytes`
+   * rejects, no `saveCopy`; reads over the host's size cap reject). Any other suffix outside the vault opens in
+   * the host's built-in preview. Older hosts ignore this field. */
   external?: boolean
   /** Build the editor for one file into the host element; called once per opened instance. Return a
    *  cleanup (flush/save-on-close, clear timers here). Read/write the file via ctx.app.readFile/writeFile.
@@ -1296,7 +1299,16 @@ export interface FileTypeContribution {
    *  unsubscribe; the host also drops the subscription when the view closes. */
   mount(
     el: HTMLElement,
-    file: { filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void },
+    file: {
+      filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void
+      /** Open **this** file with the operating system's default app (2026-12-19+, desktop). Use it for a fallback button
+       *  when your view cannot show the file (damaged, macro-enabled, encrypted). Bound to this file: it takes no path.
+       *  Only `.pdf` / `.docx` / `.xlsx` / `.pptx` are handed to the system (checked by the host on the real target, so
+       *  claiming another suffix does not make it openable); vault files must resolve inside the vault. Resolves true
+       *  only when the system accepted the request, false otherwise and after the view closed. Offered only for a
+       *  desktop local vault: absent on web, mobile, a desktop online vault and older hosts — hide the button then. */
+      openWithSystem?: () => Promise<boolean>
+    },
   ): (() => void | Promise<void>) | void
 }
 
@@ -3989,6 +4001,8 @@ export interface AmadeusPlugin {
   agent?: string
   /** 捆绑包内嵌内容清单(引擎插件 id / agent / 技能 / Space;缺省 = 纯 UI 插件)。External plugins only. */
   bundle?: import('@amadeus-shared/ipc').PluginBundleInfo
+  /** 包里带随包自动化模板(主进程只看 `automations/*.json` 有没有)。External plugins only. */
+  automations?: true
   /** 插件声明会发的活动事件(manifest `events`,宿主已消毒)——自动化构建器事件目录用。External plugins only. */
   events?: import('@amadeus-shared/ipc').PluginEventDecl[]
   /** Forsion Sandbox 的开发态来源(托管项目 + devLoad):**不是隔离沙箱**,与已安装插件同权限、同一份真实库。

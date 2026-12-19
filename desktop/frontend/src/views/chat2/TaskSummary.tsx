@@ -20,6 +20,8 @@ import { describeTool, toolVerb, usePluginToolName } from '../../components/Tool
 import { useToolLabelOf } from '../../amadeus/plugins/toolResultCards'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { humanizeRunError, ReloginChip } from './EditorialMessage'
+import { useDmTopics, type DmTopic } from './dm'
+import { DmTopicRows, jumpToTopic, useTopicsOpener } from './DmParts'
 import { registerMessages, useI18n } from '../../i18n'
 import type { DisplayFile, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { findLiveEdit } from '../../stores/deskPlan'
@@ -167,6 +169,23 @@ export function SummaryCard({ id, head, count, countTitle, actions, open, onTogg
       </summary>
       <div {...bodyProps} className={`t2-card-body ${bodyClassName}`} style={bodyCap ? { ...bodyProps?.style, maxHeight: bodyCap } : bodyProps?.style}>{children}</div>
     </details>
+  )
+}
+
+/** 私聊的话题卡(私聊聊天化方案 A):最多 6 行,等你回复的排最前;卡头数字是总数,点卡头的「话题」出全部(和联系人条「话题 N」同一份列表)。
+ *  点一行 = 对话跳到那一段,不切标签、不动右栏。第一步只读:没有铅笔。 */
+function DmTopicsCard({ sessionId, topics, open, onToggle }: { sessionId: string; topics: DmTopic[]; open: boolean; onToggle: (open: boolean) => void }) {
+  const { t } = useI18n()
+  const { open: openAll, pop } = useTopicsOpener(sessionId, topics)
+  return (
+    <SummaryCard id="topics" className="t2-dm-topics-card" open={open} onToggle={onToggle} count={topics.length}
+      head={<span className="t2-dm-topics-head" role="button" tabIndex={0} aria-haspopup="dialog" data-dm-topics-head=""
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); openAll(e.currentTarget) }}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openAll(e.currentTarget) } }}>{t('dm.topics')}</span>}>
+      <DmTopicRows topics={topics} limit={6} onPick={(x) => jumpToTopic(sessionId, x, t, document.activeElement)} />
+      {pop}
+    </SummaryCard>
   )
 }
 
@@ -330,7 +349,7 @@ function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string;
   )
 }
 
-export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd, hostCwd, onJumpToAttention, onShowEditing, onOpenFile, extraRoots = [], lockedRoots = [], onAddRoot, onRemoveRoot, modelId, teamStatus, onRetry, onContinue }: {
+export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, messages, running, cwd, hostCwd, onJumpToAttention, onShowEditing, onOpenFile, extraRoots = [], lockedRoots = [], onAddRoot, onRemoveRoot, modelId, teamStatus, onRetry, onContinue }: {
   /** 失败卡的「重试」(同 /retry);只读视图不传。 */
   onRetry?: () => void
   /** 失败卡的「继续生成」(store.continueRun);这一轮有产出才传,传了「重试」就改叫「重新生成」退居次位。 */
@@ -341,6 +360,8 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
   desk?: React.ReactNode
   /** Human Desk 卡(HumanDeskCard);缺省排在 Agent Desk 卡上面。 */
   humanDesk?: React.ReactNode
+  /** Agent 私聊:概览里加一张话题卡(卡 id topics,顶替私聊 Desk 首页「委托与自主任务」,缺省排在 Agent Desk 卡的位置)。 */
+  dmTopics?: boolean
   teamStatus?: React.ReactNode
   messages: UiMessage[]
   running: boolean
@@ -423,6 +444,8 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
   if (f.sources.length > 0) sigs.push({ id: 'sources', count: sourceRows, dflt: false })
   // 只数用户自己加的:笔记库根是系统并进来的(异步加载完才到),不算「来了新东西」
   if (cwd) sigs.push({ id: 'scope', count: 1 + extraRoots.filter((r) => !lockedRoots.includes(r)).length, dflt: false })
+  const topics = useDmTopics(dmTopics ? sessionId : null)
+  if (topics.length) sigs.push({ id: 'topics', count: topics.length, dflt: true })
   if (sessionId) for (const p of plugins) if (!pluginState[p.key]?.hidden) sigs.push({ id: p.key, count: pluginState[p.key]?.count ?? 0, dflt: !p.defaultCollapsed })
   // 记一笔多一行 = 计数变多 → 收着的卡自己打开(同其它卡的规则)
   for (const w of railWidgets) sigs.push({ id: `widget:${w.ref.id}`, count: w.st.status === 'ok' && w.st.widget.records.status === 'ok' ? w.st.widget.records.rows.length : 0, dflt: true })
@@ -609,10 +632,11 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
     cards[k] = <RailWidgetCard key={k} id={ref.id} open={isOpen(k, true)} onToggle={toggle(k)} bodyCap={fit.cap[k]} squeezed={fit.squeezed.includes(k)} />
   }
   if (humanDesk) cards.humandesk = humanDesk
+  if (sessionId && topics.length) cards.topics = <DmTopicsCard key="topics" sessionId={sessionId} topics={topics} open={isOpen('topics', true)} onToggle={toggle('topics')} />
   if (desk) cards.desk = desk
 
   const widgetKeys = railWidgets.map((w) => `widget:${w.ref.id}`)
-  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'desk']
+  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'topics', 'desk']
   // 小组件之间的先后只认板上的顺序(拖动写回板),和别的卡的相对位置照旧记在本机
   let wi = 0
   const ordered = orderCards(Object.keys(cards), defaults, withHumanDeskSlot(prefs.order)).map((k) => (k.startsWith('widget:') ? widgetKeys[wi++] : k))
