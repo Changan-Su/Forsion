@@ -24,6 +24,9 @@ const write = async (rel: string, body: string | Uint8Array): Promise<void> => {
 }
 const get = (url: string, method = 'GET') => servePluginAsset(url, method, dirFor, keysFor)
 const manifestBytes = () => fs.readFile(path.join(dir, 'manifest.json'))
+const entryBytes = () => fs.readFile(path.join(dir, 'main.js'))
+const quiet = (): void => {}
+const info = async () => pluginAssetInfo(ID, dir, await manifestBytes(), await entryBytes(), keysFor, quiet)
 const WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 const U = (rel: string, v = '1.0.0') => `forsion-plugin://${ID}/${v}/${rel}`
 
@@ -74,7 +77,8 @@ describe('servePluginAsset', () => {
     await write('manifest.json', JSON.stringify({ id: ID, version: '1.0.0', main: './assets/chunk.js' }))
     await signDir(dir, key.privateKey)
     expect((await get(U('assets/chunk.js'))).status).toBe(404)
-    expect((await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor))?.files).not.toContain('assets/chunk.js')
+    // 入口落在延后验那一类(assets/ 下)→ 整个资产根都不给(12-19 起;以前是只把入口从 files 里去掉)
+    expect(await info()).toBeNull()
   })
 
   it('越界路径一律 404', async () => {
@@ -113,7 +117,7 @@ describe('servePluginAsset', () => {
     await write('manifest.json', JSON.stringify({ id: ID, version: 1 }))
     await signDir(dir, key.privateKey)
     expect((await get(U('assets/chunk.js', '1'))).status).toBe(404)
-    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)).toBeNull()
+    expect(await info()).toBeNull()
   })
 
   it('未签名 / 别的公钥签的 / 宿主没登记的插件一律 404', async () => {
@@ -171,14 +175,14 @@ describe('servePluginAsset', () => {
   })
 })
 
-describe('trustedKeysFor:只认随包清单里钉死的公钥', () => {
+describe('trustedKeysFor:只认随包清单 / 钉公钥表里钉死的公钥', () => {
   it('夹具 id 没有钉公钥:带着原来的测试环境变量也拿不到根、协议 404', async () => {
     const old = process.env.FORSION_TEST_PLUGIN_ASSET_KEY
     process.env.FORSION_TEST_PLUGIN_ASSET_KEY = key.publicKeyPem
     try {
       expect(trustedKeysFor(ID)).toEqual([])
       expect((await servePluginAsset(U('assets/chunk.js'), 'GET', dirFor)).status).toBe(404)
-      expect(await pluginAssetInfo(ID, dir, await manifestBytes())).toBeNull()
+      expect(await pluginAssetInfo(ID, dir, await manifestBytes(), await entryBytes(), undefined, quiet)).toBeNull()
     } finally {
       if (old === undefined) delete process.env.FORSION_TEST_PLUGIN_ASSET_KEY
       else process.env.FORSION_TEST_PLUGIN_ASSET_KEY = old
@@ -189,14 +193,21 @@ describe('trustedKeysFor:只认随包清单里钉死的公钥', () => {
     expect(trustedKeysFor('tangu-computer-use')).toEqual([])
     expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }])).toEqual(['K'])
   })
+  it('钉公钥表(pinnedPluginKeys.json)与随包清单取并集、去重;三个文档插件用的是随包官方包那一把', () => {
+    const official = trustedKeysFor('forsion-extend')[0]
+    for (const id of ['docx-reader', 'xlsx-reader', 'pptx-reader']) expect(trustedKeysFor(id)).toEqual([official])
+    expect(trustedKeysFor('x', [], [{ id: 'x', signingKey: 'P' }])).toEqual(['P'])
+    expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }], [{ id: 'x', signingKey: 'P' }, { id: 'y', signingKey: 'Q' }])).toEqual(['K', 'P'])
+    expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }], [{ id: 'x', signingKey: 'K' }])).toEqual(['K'])
+  })
 })
 
 describe('pluginAssetInfo / pluginAssetUrl', () => {
   it('签过名才给根;files 只含 assets/ 下的;url 只拼清单里的合规路径', async () => {
-    const info = await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)
-    expect(info?.base).toBe(`forsion-plugin://${ID}/1.0.0/`)
-    expect(info?.files.sort()).toEqual(['assets/chunk.js', 'assets/core.wasm', 'assets/fonts/a.woff2'])
-    const src = { assetBase: info!.base, assetFiles: info!.files }
+    const got = await info()
+    expect(got?.base).toBe(`forsion-plugin://${ID}/1.0.0/`)
+    expect(got?.files.sort()).toEqual(['assets/chunk.js', 'assets/core.wasm', 'assets/fonts/a.woff2'])
+    const src = { assetBase: got!.base, assetFiles: got!.files }
     expect(pluginAssetUrl(src, 'assets/chunk.js')).toBe(U('assets/chunk.js'))
     expect(pluginAssetUrl(src, 'chunk.js')).toBeNull()
     expect(pluginAssetUrl(src, 'assets/missing.js')).toBeNull()
@@ -206,9 +217,64 @@ describe('pluginAssetInfo / pluginAssetUrl', () => {
     expect(pluginAssetUrl({}, 'assets/chunk.js')).toBeNull()
     expect(pluginAssetUrl(src, 42 as unknown as string)).toBeNull()
   })
+  it('assets/ 下的分块改了:下发资产根时不读它,照样给根;送出时按哈希拒', async () => {
+    await write('assets/chunk.js', 'export const only = 43')
+    expect((await info())?.files).toContain('assets/chunk.js')
+    expect((await get(U('assets/chunk.js'))).status).toBe(404)
+  })
+  it('入口用调用方交给渲染层的那份字节核:两次读之间入口被换 → 不给根(不另读一遍)', async () => {
+    const handedOut = await entryBytes() // listPlugins 读到、交给渲染层的那份
+    await write('main.js', 'export default { swapped: true }') // 之后磁盘上被换了(没重签)
+    // 交出去的字节和签名对得上 → 给;交出去的是被换后的字节 → 不给
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), handedOut, keysFor, quiet)).not.toBeNull()
+    const logs: string[] = []
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), await entryBytes(), keysFor, (m) => logs.push(m))).toBeNull()
+    expect(logs.join('\n')).toContain('entry main.js does not match its signed hash')
+    // 入口没读到(null)也不给
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), null, keysFor, quiet)).toBeNull()
+  })
+  it('assets/ 外的其他已签文件(README 之类)启动时不核:没了也照给', async () => {
+    await fs.rm(path.join(dir, 'dist/outside-assets.js'))
+    expect(await info()).not.toBeNull()
+  })
+  it('入口不许在 assets/ 下:manifest main 指到 assets/ → 不给根', async () => {
+    await write('manifest.json', JSON.stringify({ id: ID, version: '1.0.0', main: 'assets/chunk.js' }))
+    await signDir(dir, key.privateKey)
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), await fs.readFile(path.join(dir, 'assets/chunk.js')), keysFor, quiet)).toBeNull()
+  })
+  it('只有入口这一个资产(入口在 assets/ 下):先判入口不合法,不登记空根', async () => {
+    await fs.rm(path.join(dir, 'assets'), { recursive: true })
+    await write('assets/main.js', 'export default {}')
+    await write('manifest.json', JSON.stringify({ id: ID, version: '1.0.0', main: 'assets/main.js' }))
+    await fs.rm(path.join(dir, 'main.js'))
+    await signDir(dir, key.privateKey)
+    const logs: string[] = []
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), await fs.readFile(path.join(dir, 'assets/main.js')), keysFor, (m) => logs.push(m))).toBeNull()
+    expect(logs.join('\n')).toContain('is under assets/')
+  })
+  it('没有可给的资产(包里没有 assets/):不给根', async () => {
+    await fs.rm(path.join(dir, 'assets'), { recursive: true })
+    await signDir(dir, key.privateKey)
+    expect(await info()).toBeNull()
+  })
+  it('商店装的目录身份:运行 id = market-<UUID>,签过名的包 id 查钉公钥;URL 用运行 id,协议按登记的包 id 核', async () => {
+    const runtime = 'market-8d6fac48-fb63-483a-a8cb-5603a8ca1c8a'
+    const got = await pluginAssetInfo(runtime, dir, await manifestBytes(), await entryBytes(), keysFor, quiet)
+    expect(got).toMatchObject({ base: `forsion-plugin://${runtime}/1.0.0/`, signedId: ID })
+    const roots = new Map([[runtime, { dir, signedId: got!.signedId }]])
+    const r = await servePluginAsset(`forsion-plugin://${runtime}/1.0.0/assets/chunk.js`, 'GET', (id) => roots.get(id), keysFor)
+    expect(r.status).toBe(200)
+    expect(Buffer.from(r.body!).toString()).toBe('export const only = 42')
+    // 登记时绑的包 id 换成别的(公钥查不到)→ 404;运行 id 本身不当包 id 用
+    const wrong = new Map([[runtime, { dir, signedId: 'other-plugin' }]])
+    expect((await servePluginAsset(`forsion-plugin://${runtime}/1.0.0/assets/chunk.js`, 'GET', (id) => wrong.get(id), keysFor)).status).toBe(404)
+    // 别人签的包冒充钉了公钥的包 id:验签不过,不给
+    await signDir(dir, testKeyPair().privateKey)
+    expect(await pluginAssetInfo(runtime, dir, await manifestBytes(), await entryBytes(), keysFor, quiet)).toBeNull()
+  })
   it('用调用方给的 manifest 字节核摘要:字节和签名清单对不上就不下发', async () => {
     const forged = Buffer.from(JSON.stringify({ id: ID, version: '9.9.9' }))
-    expect(await pluginAssetInfo(ID, dir, forged, keysFor)).toBeNull()
+    expect(await pluginAssetInfo(ID, dir, forged, await entryBytes(), keysFor, quiet)).toBeNull()
   })
 })
 
