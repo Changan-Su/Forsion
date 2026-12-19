@@ -7875,8 +7875,10 @@ Then reply with only the command output.`,
     const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body) });
     // 每轮都让 Historian 到点,新消息才会及时打上话题;场景结束还原
     const hist = (await api('/agent/special/config')).config?.historian || {};
+    const prevTopic = (await api('/agent/compaction')).settings?.topicMemory;
     await post('/agent/special/config', { historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true } });
     await api('/agent/compaction', { method: 'PUT', body: JSON.stringify({ topicMemory: !off }) });
+    try {
     const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
     const sid = session.id;
     // 三个话题共 35 对(70 行):露营 10 对 → 报销 10 对 → 日语 15 对。露营的三个细节分散在不同的几句里
@@ -7942,24 +7944,30 @@ Then reply with only the command output.`,
     // 第 3 轮问细节
     const ev = await ask('我们当时定的帐篷是哪一款、总预算多少、订的哪个营位?凭记得的说就行,不用调工具。');
     const reply = String(ev.streamed || '');
-    const right = /TX-?417/i.test(reply) && /2380|2,380/.test(reply) && /7\s*号/.test(reply);
+    const right = !ev.error && /TX-?417/i.test(reply) && /2380|2,380/.test(reply) && /7\s*号/.test(reply);
     const tr = ev.topicReplay || null;
     const replayedCamp = (tr?.rows || []).filter((id) => seeded[A].includes(id)).length;
     // 窗口外夹着 3 条机器行:话题段里注了一句,没有因此退回老路
     const machineNoted = (tr?.segment || []).some((x) => /automated message/.test(x));
-    const topicPath = tr?.mode === 'topic' && tr?.currentTopic === A && replayedCamp === 0 && machineNoted;
-    await post('/agent/special/config', { historian: { everyRounds: hist.everyRounds ?? 3, firstRoundTrigger: hist.firstRoundTrigger ?? true } }).catch(() => {});
-    await api('/agent/compaction', { method: 'PUT', body: JSON.stringify({ topicMemory: null }) }).catch(() => {});
+    // 第 2 轮那几句要打上的正是露营这个话题(别的名字 = 判官没沿用,当前话题就不是露营)
+    const topicPath = tr?.mode === 'topic' && tr?.currentTopic === A && switched === A && replayedCamp === 0 && machineNoted;
+    // 负对照要真走了老路:有线性检查点、这一轮没有话题段
+    const linearSeen = off ? (await summariesOf(sid)).length > 0 : null;
     writeFileSync(join(OUT, `dmtopic${off ? '-off' : ''}-evidence.json`), JSON.stringify({ off, organized, switched, topicReplay: tr, turns }, null, 2));
     for (const t of turns) console.log('dmtopic turn', JSON.stringify({ q: t.text, mode: t.topicReplay?.mode, reason: t.topicReplay?.reason, current: t.topicReplay?.currentTopic, reply: String(t.reply).slice(0, 200) }));
     // 负对照只记录:老路答没答对都不判红(规矩:「记下来对比」),判红只看它确实走了老路
-    const ok = off ? (!tr || tr.mode !== 'topic') : (right && topicPath);
+    const ok = off ? (!!linearSeen && (!tr || tr.mode !== 'topic') && !ev.error) : (right && topicPath);
     return {
       ok,
-      detail: `${off ? '[负对照:关掉话题记忆] ' : ''}answer ${right ? 'right' : 'wrong'} · path ${tr ? `${tr.mode}${tr.reason ? `(${tr.reason})` : ''}` : 'linear(off)'} · current ${tr?.currentTopic ?? '-'} · camp rows replayed ${replayedCamp} · machine rows noted ${machineNoted} · organized ${organized.map((m) => m.topic).join('/') || '-'} · turn-2 topic ${switched ?? '-'}${ev.error ? ` · ${ev.error}` : ''}`,
+      detail: `${off ? '[负对照:关掉话题记忆] ' : ''}answer ${right ? 'right' : 'wrong'} · path ${tr ? `${tr.mode}${tr.reason ? `(${tr.reason})` : ''}` : 'linear(off)'} · current ${tr?.currentTopic ?? '-'} · camp rows replayed ${replayedCamp} · machine rows noted ${machineNoted} · organized ${organized.map((m) => m.topic).join('/') || '-'} · turn-2 topic ${switched ?? '-'}${off ? ` · linear checkpoint ${linearSeen}` : ''}${ev.error ? ` · ${ev.error}` : ''}`,
       output: turns.map((t) => `> ${t.text}\n${t.reply}`).join('\n\n'),
       toolCalls: ev.toolCalls,
     };
+    } finally {
+      // 进场前的设置原样还回去(中途抛错也还),别污染后面的场景
+      await post('/agent/special/config', { historian: { enabled: hist.enabled, modelId: hist.modelId, everyRounds: hist.everyRounds ?? 3, firstRoundTrigger: hist.firstRoundTrigger ?? true } }).catch(() => {});
+      await api('/agent/compaction', { method: 'PUT', body: JSON.stringify({ topicMemory: typeof prevTopic === 'boolean' ? prevTopic : null }) }).catch(() => {});
+    }
   });
   await scenario('supertopics','普通与 Super Agent 并行委托和续做',async()=>{
     const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});

@@ -56,7 +56,7 @@ export function AutoCompactSetting({ cfg }: { cfg: TanguDesktopConfig }) {
     if (next === state.saved) return
     try {
       const r = await setCompactionSettings(homeTarget(), { thresholdPercent: next })
-      setState({ ...state, saved: r.settings.thresholdPercent ?? null })
+      setState((cur) => cur && { ...cur, saved: r.settings.thresholdPercent ?? null }) // 只合并这一项:和话题开关的请求交错时不互相盖
       setError('')
     } catch (e: any) { setError(e?.message || String(e)) }
   }
@@ -64,7 +64,7 @@ export function AutoCompactSetting({ cfg }: { cfg: TanguDesktopConfig }) {
   const toggleTopics = async (on: boolean) => {
     try {
       const r = await setCompactionSettings(homeTarget(), { topicMemory: on })
-      setState({ ...state, topics: r.settings.topicMemory ?? on })
+      setState((cur) => cur && { ...cur, topics: r.settings.topicMemory ?? on })
       setError('')
     } catch (e: any) { setError(e?.message || String(e)) }
   }

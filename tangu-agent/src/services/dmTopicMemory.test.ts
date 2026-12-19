@@ -16,7 +16,7 @@ vi.mock('../core/db.js', async () => {
   h.db.exec(`CREATE TABLE global_settings ("key" TEXT PRIMARY KEY, value TEXT)`);
   h.db.exec(`CREATE TABLE dm_message_topics (message_id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36) NOT NULL, topic VARCHAR(80) NOT NULL, manual BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL)`);
   h.db.exec(`CREATE TABLE dm_topic_memory (session_id VARCHAR(36) NOT NULL, topic VARCHAR(80) NOT NULL, summary TEXT NOT NULL, through_ts BIGINT,
-    first_ts BIGINT NOT NULL, fingerprint VARCHAR(64), updated_at BIGINT NOT NULL, PRIMARY KEY (session_id, topic))`);
+    first_ts BIGINT NOT NULL, fingerprint VARCHAR(64), row_ids TEXT, updated_at BIGINT NOT NULL, PRIMARY KEY (session_id, topic))`);
   return {
     getDbType: () => 'sqlite',
     messageTimeOrder: (dir: string) => `timestamp ${dir}, rowid ${dir}`,
@@ -32,13 +32,17 @@ vi.mock('../seams/runtime.js', () => ({
 vi.mock('./compaction.js', () => ({
   getLatestSummary: async () => h.cp,
   summarizeTopicRows: (...a: any[]) => h.summarize(...a),
-  // 与 compaction.rowCoverage 同一口径(有锚点:严格早于边界 / 锚点本身 / 同毫秒邻行算覆盖)
+  // 与 compaction.rowCoverage 逐字同一口径(有锚点:严格早于边界 / 锚点本身 / 记在 throughPeerIds 的同毫秒邻行;无锚点:<=)
   rowCoverage: (row: any, cp: any) => {
     if (!cp || !(cp.throughTimestamp > 0)) return 'uncovered';
     if (cp.throughMessageId && row.id === cp.throughMessageId) return cp.throughToolCallId ? 'partial' : 'covered';
     const ts = Number(row.timestamp);
-    if (!(ts > 0)) return 'uncovered';
-    return ts < cp.throughTimestamp ? 'covered' : 'uncovered';
+    if (!Number.isFinite(ts) || ts <= 0) return 'uncovered';
+    if (cp.throughMessageId) {
+      if (ts < cp.throughTimestamp) return 'covered';
+      return ts === cp.throughTimestamp && !!cp.throughPeerIds?.includes(row.id) ? 'covered' : 'uncovered';
+    }
+    return ts <= cp.throughTimestamp ? 'covered' : 'uncovered';
   },
 }));
 
@@ -62,8 +66,8 @@ beforeEach(() => {
   h.db.exec('DELETE FROM chat_messages; DELETE FROM dm_message_topics; DELETE FROM dm_topic_memory');
   h.failMemoryRead = false;
   __resetDmTopicMemoryForTests();
-  h.summarize = vi.fn(async (_sid: string, rows: any[], prev: string | null, ctx: any) =>
-    `${ctx.topic} 一句话\n- 要点 ${rows.map((r) => r.id).join(',')}${prev ? ` | 接着 ${prev.split('\n')[1]}` : ''}`);
+  h.summarize = vi.fn(async (_sid: string, rows: any[], prev: string | null, ctx: any) => ({
+    summary: `${ctx.topic} 一句话\n- 要点 ${rows.map((r) => r.id).join(',')}${prev ? ` | 接着 ${prev.split('\n')[1]}` : ''}`, calls: 1 }));
   // 露营(1–2)、报销(3)、露营(4)在窗口外;旅行(5)在窗口里
   pair(1, '露营', 100); pair(2, '露营', 110); pair(3, '报销', 120); pair(4, '露营', 130); pair(5, '旅行', 200);
   h.cp = { id: 'cp1', summary: '线性摘要', throughTimestamp: 131, throughMessageId: 'a4' };
@@ -169,6 +173,45 @@ describe('planDmTopicReplay', () => {
     expect(b.directory.content).toBe(a.directory.content);
     expect(b.currentTopic).toBe('报销');
     expect(String(b.current.content)).toContain('报销');
+  });
+});
+
+describe('同毫秒邻行、窗口前缺口、在飞整理撞上用户改动(Codex 12-19)', () => {
+  it('同毫秒的邻行还在窗口里时不算进记忆;检查点把它记成邻行后,整理会把它补进去,之前回放走老路', async () => {
+    msg('peer', 'user', '同一毫秒的插话', 131); tag('peer', '露营');
+    await organize();
+    expect((await planDmTopicReplay('s', h.cp)) as any).toHaveProperty('directory'); // 邻行没覆盖:原样回放,记忆不含它也对
+    h.cp = { ...h.cp, id: 'cp2', throughPeerIds: ['peer'] }; // 线性检查点把它吞了
+    expect((await planDmTopicReplay('s', h.cp) as any).reason).toBe('stale topic memory');
+    await organize();
+    expect(h.summarize.mock.calls.at(-1)[1].map((x: any) => x.id)).toEqual(['peer']); // 增量补的正是它
+    expect(await planDmTopicReplay('s', h.cp)).toHaveProperty('directory');
+  });
+
+  it('窗口第一行之前有没被检查点覆盖的行 → 走老路(不把缺口藏起来)', async () => {
+    await organize();
+    expect(await planDmTopicReplay('s', h.cp, undefined, 'u5')).toHaveProperty('directory');
+    pair(9, '旅行', 150); // 检查点之后、窗口之前
+    expect((await planDmTopicReplay('s', h.cp, undefined, 'u5') as any).reason).toBe('gap before the window');
+  });
+
+  it('整理在飞时用户挪了段:提交前复核到改动,不把刚标的过期写回有效', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const orig = h.summarize;
+    h.summarize = vi.fn(async (...a: any[]) => { await gate; return orig(...a); });
+    const p = organize();
+    await new Promise((r) => setTimeout(r, 5));
+    await moveDmMessages('s', ['u5'], '旅行'); // 窗口里的一行,记忆本身不受影响,但用户改动在先
+    release();
+    expect((await p).organized).toEqual([]);
+  });
+
+  it('当前话题只看这一轮那条消息之前的行', async () => {
+    await organize();
+    msg('now', 'user', '那帐篷呢', 300);
+    pair(11, '报销', 310); // 排在这一轮之后已经打标的行
+    expect(((await planDmTopicReplay('s', h.cp, 'now')) as any).currentTopic).toBe('旅行');
   });
 });
 

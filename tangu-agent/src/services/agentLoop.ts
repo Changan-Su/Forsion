@@ -123,7 +123,7 @@ import {
   tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
-import { compactionSettingsFor, type CompactionSettings } from './compactionSettings.js';
+import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
 import { releaseRunCompaction, runCompactionOperation, type CompactionCommitResult } from './runCompaction.js';
 import { isContextOverflowError, learnFromUpstreamError } from './contextWindowStore.js';
 import { agentEngineHereError, agentEngineLabel as engineLabel, agentEngineOf, getAgent, isKnownAgentEngine, isValidSlug, libDirOf, MUSE_AGENT_SLUG, probeAgentApprovalMode, resolveMemorySlug, type NormalAgentDef } from '../agents/agentRegistry.js';
@@ -1636,6 +1636,9 @@ const HYDRATE_EXTEND_MAX = 100; // 有检查点但没覆盖到窗口起点时,�
 const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 下个 run 等上一个 run 在飞的惰性检查点的上限
 /** 每会话在飞的惰性检查点(run 收尾后起的 fire-and-forget 摘要);下个 run hydrate 前等它落库。 */
 const lazyCheckpoints = new Map<string, Promise<void>>();
+/** 每会话在飞的私聊话题记忆整理(跟在惰性检查点后面);hydrate 只短等它。 */
+const lazyTopicMemory = new Map<string, Promise<void>>();
+const TOPIC_MEMORY_WAIT_MS = 10_000;
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** 本进程有在飞 / 排队 run 的会话(会话列表的「在跑」、子会话回报的「主会话空闲」判定用;services/childSessions.ts)。 */
@@ -1792,6 +1795,9 @@ export async function hydrateHistory(
   // 而检查点还没落,老行既没摘要也没回放(Codex 09-15 评审 #2)。等的是已经在飞的任务,不是新起摘要。
   const inflight = waitCheckpoint ? lazyCheckpoints.get(sessionId) : undefined;
   if (inflight) await Promise.race([inflight, sleepMs(LAZY_CHECKPOINT_WAIT_MS)]);
+  // 私聊话题记忆的整理只短等:没整理完这一轮就走线性摘要,不拖首帧(Codex 12-19 #14)
+  const topicInflight = waitCheckpoint && topicMemory ? lazyTopicMemory.get(sessionId) : undefined;
+  if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
   // 压缩检查点先读:窗口起点要照着它定 —— 见 session_summaries 则丢弃被覆盖的行、开头注入一条摘要;
   // 行内切点的那一行只回放切点之后的工具轮(rowCoverage / dropCoveredCalls)。每条回放消息打上来源行标记,
   // run 内压缩据此判断总结覆盖到了哪一行、能不能立刻落检查点。
@@ -1867,7 +1873,8 @@ export async function hydrateHistory(
   let topicReplay: HydratedTopicReplay | undefined;
   if (checkpoint && through > 0) {
     // 私聊话题记忆:能用就整段替换线性摘要(不并存),不能用就整段退回(规矩第 6 条);两条路覆盖的是同一批行(线性检查点定的)
-    const plan = topicMemory ? await planDmTopicReplay(sessionId, checkpoint, currentUserMessageId) : null;
+    // 窗口第一行之前必须全被检查点覆盖,话题路才不会把缺口藏起来(windowFirstId)
+    const plan = topicMemory ? await planDmTopicReplay(sessionId, checkpoint, currentUserMessageId, rows[0]?.id) : null;
     if (plan && 'directory' in plan) {
       const segment = [plan.directory, ...(plan.current ? [plan.current] : [])];
       out.unshift(...segment);
@@ -2843,7 +2850,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       ac.signal.throwIfAborted(); // 压摘要时按了停:这一轮到此为止(摘要请求已随 signal 取消)
     }
     // 私聊话题记忆(规矩第 7、8 条):只对 Agent 私聊,设置关掉就是原来的行为
-    const dmTopicMemoryOn = isAgentDmConfig(agentConfig) && compactionCfg.enabled && compactionCfg.topicMemory;
+    // 设置页的全局关闭是最终开关:会话 / Agent 层的 true 压不过它(Codex 12-19 #18)
+    const topicMemoryGloballyOn = (): boolean => (globalCompactionLayer() as any)?.topicMemory !== false;
+    const dmTopicMemoryOn = isAgentDmConfig(agentConfig) && compactionCfg.enabled && compactionCfg.topicMemory && topicMemoryGloballyOn();
     const { messages: history, currentUserIndex, checkpointThrough, contextImages, topicReplay } = await hydrateHistory(
       sessionId, run.assistant_message_id || '', describeUserImages,
       typeof input.userMessageId === 'string' ? input.userMessageId : undefined,
@@ -6130,10 +6139,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))
-        // 私聊:线性检查点前进之后按话题整理(同一条在飞链,下一轮 hydrate 会等它;检查点没动就什么都不做)
-        .then(() => dmTopicMemoryOn ? organizeDmTopicMemory(sessionId, callModelId, appId, compactionCfg, thinkingLevel).then(() => {}) : undefined)
         .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
       lazyCheckpoints.set(sessionId, task);
+      // 私聊:线性检查点前进之后按话题整理(检查点没动就什么都不做);另记一份在飞,下一轮 hydrate 只短等它
+      if (dmTopicMemoryOn) {
+        const topicTask: Promise<void> = task
+          .then(() => organizeDmTopicMemory(sessionId, callModelId, appId, compactionCfg, thinkingLevel, topicMemoryGloballyOn).then(() => {}))
+          .finally(() => { if (lazyTopicMemory.get(sessionId) === topicTask) lazyTopicMemory.delete(sessionId); });
+        lazyTopicMemory.set(sessionId, topicTask);
+      }
     }
   } catch (err: any) {
     if (doneRecorded) {

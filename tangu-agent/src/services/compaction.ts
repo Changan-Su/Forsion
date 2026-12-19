@@ -1036,9 +1036,9 @@ export const TOPIC_MEMORY_MAX_BATCHES = 3;
  */
 export async function summarizeTopicRows(
   sessionId: string, rows: any[], prevSummary: string | null,
-  ctx: { modelId: string; appId: string; settings: CompactionSettings; runThinking?: ThinkingLevel; topic: string },
+  ctx: { modelId: string; appId: string; settings: CompactionSettings; runThinking?: ThinkingLevel; topic: string; maxCalls?: number },
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ summary: string; calls: number }> {
   const steps = await loadReplaySteps(sessionId, rows);
   const messages: ChatMessage[] = [];
   for (const r of rows) {
@@ -1059,6 +1059,8 @@ export async function summarizeTopicRows(
       }
       messages.push(...replayed);
     }
+    // 每一行都得真进了摘要输入:一行什么都没贡献(纯附件、空正文)还算「覆盖了」,它就既不在记忆里、也不再回放(Codex 12-19 #4)
+    if (messages.length === before) throw new Error('a row has no transcript material');
     for (let i = before; i < messages.length; i++) tagMessageSource(messages[i], { id: String(r.id), ts: Number(r.timestamp) || 0 });
   }
   if (!messages.length) throw new Error('nothing to summarize');
@@ -1068,11 +1070,14 @@ export async function summarizeTopicRows(
   const settings: CompactionSettings = { ...ctx.settings, prompt: TOPIC_MEMORY_PROMPT, instructions: undefined };
   const sctx: SummarizeContext = { modelId: ctx.modelId, appId: ctx.appId, settings, runThinking: ctx.runThinking, focus: `The topic is: ${ctx.topic}` };
   const target = await resolveSummaryTarget(sctx, undefined, signal);
+  const cap = Math.max(1, Math.min(TOPIC_MEMORY_MAX_BATCHES, ctx.maxCalls ?? TOPIC_MEMORY_MAX_BATCHES));
   let remaining = messages;
   for (let i = 0; ; i++) {
-    if (i >= TOPIC_MEMORY_MAX_BATCHES) throw new Error('topic too large for one pass');
-    const batch = await summarizeMessages(target, remaining, sctx, signal, true);
-    if (batch.count === remaining.length) return batch.summary;
+    if (i >= cap) throw Object.assign(new Error('topic too large for one pass'), { calls: i });
+    let batch;
+    try { batch = await summarizeMessages(target, remaining, sctx, signal, true); }
+    catch (e: any) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { calls: i + 1 }); }
+    if (batch.count === remaining.length) return { summary: batch.summary, calls: i + 1 };
     remaining = [batch.replacement, ...remaining.slice(batch.count)];
   }
 }

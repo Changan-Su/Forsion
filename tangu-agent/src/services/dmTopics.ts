@@ -17,7 +17,7 @@
  */
 import { messageTimeOrder, query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
-import { moveMemoryStatements, renameMemoryStatements } from './dmTopicMemory.js';
+import { moveMemoryStatements, noteDmTopicEdit, renameMemoryStatements } from './dmTopicMemory.js';
 
 export const DM_TOPIC_MAX_CHARS = 40;
 /** 一次交给判官的未分话题的用户消息上限(取最近的;更早没分的留着,不回填)。 */
@@ -163,6 +163,7 @@ export async function renameDmTopic(sessionId: string, from: unknown, to: unknow
   if (!a.trim() || !b) throw new Error('topic name is required');
   if (a === b) return 0;
   // 话题记忆跟着改名(同一事务,先于改话题行:要看改名前「新名字是不是已经有了」来判是不是并名,见 dmTopicMemory.ts)
+  noteDmTopicEdit(sessionId); // 在飞的整理提交前复核这个,变了就不写
   return writeAll([...renameMemoryStatements(sessionId, a, b), [
     `UPDATE dm_message_topics SET topic = ?, manual = TRUE, updated_at = ? WHERE session_id = ? AND topic = ? RETURNING message_id`,
     [b, now, sessionId, a],
@@ -181,6 +182,7 @@ export async function moveDmMessages(sessionId: string, messageIds: unknown, to:
     [sessionId, ...ids],
   );
   // 挪出和挪入的话题记忆都标过期(同一事务,先于改话题行)
+  noteDmTopicEdit(sessionId);
   return writeAll([...moveMemoryStatements(sessionId, own.map((r) => String(r.id)), topic), ...own.map((r): [string, any[]] => [
     `INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, ?, ?, TRUE, ?)
        ON CONFLICT (message_id) DO UPDATE SET topic = excluded.topic, manual = TRUE, updated_at = excluded.updated_at
