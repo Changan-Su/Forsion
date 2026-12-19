@@ -40,6 +40,8 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
     // Plugin task pre-authorization: gate scope, plugin-only cards, plugin answers (SDK + resolver), renderer refusal.
     'src/services/pluginRunPreauth.test.ts', 'src/services/pluginRunPreauth.mode.test.ts', 'src/plugins/runs.preauth.test.ts', 'src/routes/approvals.pluginOnly.test.ts',
+    // Voice call live control: off path unchanged, one run per engine-minted grant in the call's session, corrections / stops / switch-off.
+    'src/services/realtimeVoice.call.test.ts', 'src/plugins/runs.voiceGrant.test.ts', 'src/services/voiceStopWords.test.ts',
   ],
   desktop: [
     'frontend/src/services/backendService.memberEngine.test.ts',

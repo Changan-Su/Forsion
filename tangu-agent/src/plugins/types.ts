@@ -89,6 +89,14 @@ export interface TanguSdk {
   workspaces: ReturnType<typeof import('./workspaces.js').createPluginWorkspaces>;
   runs: ReturnType<typeof import('./runs.js').createPluginRuns>;
   engines: typeof import('./runs.js').pluginEngines;
+  /** Voice calls. Local engine only. */
+  voice?: {
+    /** Offer live control: while the person has it on in a voice call, tasks handed to Tangu in that call go to your
+     *  provider, which starts them with `runs.start({ voiceGrant: task.grant, ... })` so they run in the call's session.
+     *  One provider per engine (throws when another enabled plugin has one). Removed when your plugin is disabled;
+     *  the returned function removes it earlier. */
+    provideLiveControl(provider: import('../services/voiceLiveControl.js').LiveControlProvider): () => void;
+  };
   createTanguModule: typeof createTanguModule;
   createHttpBrain: typeof createHttpBrain;
   createNoopBilling: typeof createNoopBilling;

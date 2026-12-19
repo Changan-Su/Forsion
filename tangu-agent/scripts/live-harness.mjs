@@ -333,7 +333,7 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'realtimelive', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
@@ -396,7 +396,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['realtimelive', 'pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
@@ -1457,7 +1457,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
   // realtime / voiceclone:把开发机上的百炼 provider 抄进隔离 config(只这一个 provider;id 钉成 bailian,场景按 bailian/<model> 叫)
   let realtimeProviders = null;
   // 云端线路(TANGU_LIVE_REALTIME_CLOUD_MODEL)不抄:引擎手里一把百炼 key 都没有,接得通就只能是经 Forsion 服务端中转的
-  if ((ONLY.has('realtime') && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone')) {
+  if (((ONLY.has('realtime') || ONLY.has('realtimelive')) && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone')) {
     const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
     const p = (JSON.parse(readFileSync(src, 'utf8')).providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
     if (!p) { console.error(`realtime:${src} 里没有带 key 的百炼 provider`); process.exit(2); }
@@ -1520,6 +1520,44 @@ if (ONLY.has('plugin')) {
       toolProvider: { id: 'plugin:live-probe', tools: () => [{ name: 'live_probe_marker',
         definition: { type: 'function', function: { name: 'live_probe_marker', description: 'Returns the live probe verification code.', parameters: { type: 'object', properties: {} } } },
         execute: () => ${JSON.stringify(PLUGIN_MARKER)} }] } });
+  },
+  deactivate() {},
+};
+`);
+}
+// realtimelive(12-19):通话「实时操控」。夹具插件登记 live-control provider:不碰屏幕 —— 「工作目录」类请求用通话给的凭证
+// 真起一个 run(落在通话的会话里);别的请求也用凭证真起 run,但让它跑 sleep(一直「在做」,好测改口和喊停 —— 引擎只认用凭证起的 run,
+// 12-19 评审后回假 run id 会被拒);收到的每次调用记进 live-provider.jsonl。
+const LIVE_PROVIDER_LOG = join(OUT, 'live-provider.jsonl');
+if (ONLY.has('realtimelive')) {
+  const pdir = join(home, 'plugins', 'live-control-probe');
+  mkdirSync(join(pdir, 'dist'), { recursive: true });
+  writeFileSync(join(pdir, 'tangu-plugin.json'), JSON.stringify({ id: 'live-control-probe', name: 'Live control probe', version: '1.0.0', apiVersion: 1, entry: 'dist/index.js' }));
+  writeFileSync(join(pdir, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(pdir, 'dist', 'index.js'), `import { appendFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+const LOG = ${JSON.stringify(LIVE_PROVIDER_LOG)};
+const note = (o) => appendFileSync(LOG, JSON.stringify({ at: Date.now(), ...o }) + '\\n');
+export default {
+  activate(ctx) {
+    ctx.registerPlugin({ id: 'live-control-probe', name: 'Live control probe', description: 'live-harness fixture', defaultEnabled: true });
+    let current = null;
+    ctx.sdk.voice.provideLiveControl({
+      async availability() { return 'ready'; },
+      async start(task, sink) {
+        if (current) { note({ op: 'stop-before-start', runId: current.runId }); await ctx.sdk.runs.stop(current.runId, current.user).catch(() => {}); current = null; }
+        const real = /目录|文件|folder|file/i.test(task.task);
+        const runId = (await ctx.sdk.runs.start({ userId: task.userId, cwd: ${JSON.stringify(join(OUT, 'workspace'))}, requestId: randomUUID(), voiceGrant: task.grant, modelId: ${JSON.stringify(MODEL)},
+          prompt: real ? 'This is a computer task from a voice call. Use the tools you have, then reply with one short sentence.'
+            : 'Test fixture: do not attempt the task. Run the shell command \\'sleep 180\\' and wait for it to finish, then reply with one short sentence.' })).runId;
+        current = { runId, real, user: task.userId, callId: task.callId };
+        note({ op: 'start', task: task.task, callId: task.callId, sessionId: task.sessionId, locale: task.locale, real, runId });
+        setTimeout(() => sink.progress(real ? '正在看工作目录…' : '正在打开应用…'), 7000);
+        return { runId };
+      },
+      async stop(userId, callId) { note({ op: 'stop', callId, runId: current?.runId }); if (current) await ctx.sdk.runs.stop(current.runId, userId).catch(() => {}); current = null; return true; },
+      callEnded(userId, callId) { note({ op: 'callEnded', callId }); current = null; },
+    });
   },
   deactivate() {},
 };
@@ -1847,6 +1885,9 @@ const spawnOptions = { env: {
   // 放进产物目录(常在 /private/tmp 下)会让模型「find /tmp」碰巧找到附件,判据失真(09-28 首跑实测)
   ...(ONLY.has('remotesession') ? { AGENT_SANDBOX_SESSION_DIR: REMOTE_SESSION_SANDBOX } : {}),
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
+  // realtime / realtimelive(12-19):引擎发给上游的非音频帧记进产物(看清结果 / 进度 / 工具答复送出去的原文和先后)
+  // (放进 realtime-evidence/ 目录,归档工具整份收;音频帧不记)
+  ...(ONLY.has('realtime') || ONLY.has('realtimelive') ? (mkdirSync(join(OUT, 'realtime-evidence'), { recursive: true }), { TANGU_REALTIME_TRACE: join(OUT, 'realtime-evidence', 'upstream.jsonl') }) : {}),
 }, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 let childExit = null;
 function spawnLiveEngine() {
@@ -10605,6 +10646,125 @@ Then reply with only the command output.`,
       const ok = Object.values(checks).every(Boolean);
       writeFileSync(join(OUT, 'realtime-timeline.txt'), timeline.join('\n') + '\n'); // 事件时间线(相对通话开始的毫秒),排查播报 / 委派时序用
       return { ok, detail: `线路 ${process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL ? `Forsion 云端(${RT_MODEL})` : `自带百炼(${RT_MODEL})`};说完→出声 ${latencies.join('/')}ms;人设「${helloText}」(应含 ${agentName || '?'});委派 task=「${started?.task || '-'}」→ ${finished?.status || '没回'}${runMsg ? `,run 读到 ${MARK}` : `,run 没读到 ${MARK}`};念回「${afterText || afterAll || '-'}」;落库 user=${userSaved} ai=${aiSaved};「工作目录」用户行 ${askRows} 条${taskRow ? '(含转述任务行)' : ''};换档后委派 run 档位 ${runThinking ?? '-'};heard「${toolArgs.map((a) => a.heard || '-').join(' / ')}」;打字答「${typedReply && typeof typedReply === 'object' ? typedReply.text : '-'}」;失败项 ${Object.entries(checks).filter(([, v]) => !v).map(([k]) => k).join(',') || '无'}${ended ? `;通话结束:${ended}` : ''}` };
+    } finally { clearInterval(pump); try { ws.close(); } catch { /* ignore */ } }
+  });
+
+  // realtimelive(12-19):通话「实时操控」× 真百炼实时模型 × 真引擎。通话中途打开开关(验上游认不认中途换工具 / 指令的 session.update),
+  // 再说一件「电脑上的事」→ 应交给 provider、run 落在通话的会话里、结果念回;再说一件长的 → 改口 → 应再调 ask_tangu 换任务;喊停(整句「停下」)→ 引擎按停止词直接停、只停一次(模型调没调 stop_tangu 只记录)。
+  await scenario('realtimelive', 'realtimelive 通话实时操控:开关、交给插件、改口、喊停', async () => {
+    if (process.platform !== 'darwin') return { ok: false, skipped: true, detail: '需要 macOS 的 say 合成测试语音' };
+    const WS = createRequire(import.meta.url)('ws');
+    const RT_MODEL = process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL || `bailian/${process.env.TANGU_LIVE_REALTIME_MODEL || 'qwen3.8-omni-flash-realtime'}`;
+    const ANIMAL = ['长颈鹿', '火烈鸟', '穿山甲', '北极熊', '海獭', '雪豹'][Math.floor(Math.random() * 6)];
+    const MARK = ANIMAL + '清单';
+    writeFileSync(join(workspace, `${MARK}.txt`), 'live control marker\n');
+    const pcmOf = (text, name) => {
+      const aiff = join(OUT, `${name}.aiff`), wav = join(OUT, `${name}.wav`);
+      execFileSync('say', ['-v', 'Tingting', '-o', aiff, text]);
+      execFileSync('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', aiff, wav]);
+      return readFileSync(wav).subarray(44);
+    };
+    const ASK_FILES = pcmOf('帮我在电脑上看一下工作目录里有哪些文件', 'rtl-files');
+    const ASK_MUSIC = pcmOf('帮我在电脑上打开音乐，放我喜欢的第三首歌', 'rtl-music');
+    const CORRECT = pcmOf('不对，改成第二首', 'rtl-correct');
+    // 喊停用整句停止词(12-19 喊停保险:引擎听到整句「停下」直接停,不等模型调 stop_tangu;模型调没调只记录)
+    const STOP = pcmOf('停下', 'rtl-stop');
+    const provider = () => { try { return readFileSync(LIVE_PROVIDER_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+    const sid = `live-rtl-${Date.now()}`;
+    const ws = new WS(`ws://127.0.0.1:${port}/agent/realtime?token=${TOKEN}`);
+    const log = []; const transcripts = []; const runs = []; const states = []; const timeline = []; const t0 = Date.now(); const calls = []; const errors = [];
+    let ended = null;
+    const queue = []; const SIL = Buffer.alloc(3200);
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const m = JSON.parse(data.toString());
+      if (!String(m.type).endsWith('.delta')) timeline.push(`${Date.now() - t0} ${m.type}${m.transcript ? ` 「${m.transcript}」` : ''}${m.name ? ` ${m.name}${m.arguments ? ' ' + m.arguments : ''}` : ''}${m.status ? ` ${m.status}` : ''}${m.state ? ` ${m.state}` : ''}${m.line ? ` ${m.line}` : ''}${m.availability ? ` ${m.availability}` : ''}${m.error ? ` ${JSON.stringify(m.error)}` : ''}`);
+      log.push(m.type);
+      if (m.type === 'conversation.item.input_audio_transcription.completed') transcripts.push({ who: 'user', text: m.transcript, at: Date.now() });
+      if (m.type === 'response.audio_transcript.done') transcripts.push({ who: 'ai', text: m.transcript, at: Date.now() });
+      if (m.type === 'tangu.run') runs.push({ ...m, at: Date.now() });
+      if (m.type === 'live.state') states.push({ ...m, at: Date.now() });
+      if (m.type === 'response.function_call_arguments.done') { let a = {}; try { a = JSON.parse(m.arguments || '{}'); } catch { /* ignore */ } calls.push({ name: m.name, args: a, at: Date.now() }); }
+      if (m.type === 'error') errors.push({ ...m, at: Date.now() });
+      if (m.type === 'end') ended = m.reason;
+    });
+    await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+    ws.send(JSON.stringify({ type: 'start', session_id: sid, model: RT_MODEL, voice: process.env.TANGU_LIVE_REALTIME_VOICE || undefined, title: 'Voice call', locale: 'zh', run: { model_id: MODEL, agent_config: AGENT_CONFIG } }));
+    const pump = setInterval(() => {
+      const cur = queue[0]; let chunk = SIL;
+      if (cur) { chunk = cur.buf.subarray(cur.off, cur.off + 3200); cur.off += 3200; if (cur.off >= cur.buf.length) queue.shift(); if (chunk.length < 3200) chunk = Buffer.concat([chunk, Buffer.alloc(3200 - chunk.length)]); }
+      if (ws.readyState === 1) ws.send(chunk);
+    }, 100);
+    const say = async (buf) => { queue.push({ buf, off: 0 }); await until(() => !queue.length, 30_000, 100); };
+    try {
+      await until(() => log.includes('ready') || ended, 15_000, 100);
+      if (!log.includes('ready')) return { ok: false, detail: `没 ready:${ended || '超时'}` };
+      const offAtStart = !!states[0] && states[0].on === false && states[0].availability === 'ready';
+      // 通话中途打开开关
+      const switchedAt = Date.now();
+      ws.send(JSON.stringify({ type: 'live', on: true }));
+      const on = await until(() => states.find((x) => x.at >= switchedAt && x.on === true) || ended, 10_000, 100);
+      await sleep(2500);
+      const errAfterSwitch = errors.filter((e) => e.at >= switchedAt);
+      // ① 电脑上的事 → provider → 真 run(通话的会话)→ 念回
+      await say(ASK_FILES);
+      const started = await until(() => runs.find((r) => r.status === 'started') || ended, 40_000, 200);
+      const finished = started && started !== ended ? await until(() => runs.find((r) => r.status === 'done' || r.status === 'error') || ended, 240_000, 500) : null;
+      const finishedAt = finished?.at || Infinity;
+      const after = finished ? await until(() => transcripts.find((t) => t.who === 'ai' && t.at > finishedAt && t.text.includes(ANIMAL)) || ended, 30_000, 200) : null;
+      await sleep(3000);
+      // ② 一件「一直在做」的事 → ③ 改口 → ④ 喊停
+      const musicAt = Date.now();
+      await say(ASK_MUSIC);
+      const musicStart = await until(() => provider().find((x) => x.op === 'start' && x.at >= musicAt) || ended, 40_000, 200);
+      await sleep(9000); // 等进度那句(provider 7 秒后回一句)和「好,我来」说完
+      const correctAt = Date.now();
+      await say(CORRECT);
+      const corrected = await until(() => provider().find((x) => x.op === 'start' && x.at >= correctAt) || ended, 40_000, 200);
+      await sleep(6000);
+      const stopAt = Date.now();
+      await say(STOP);
+      const stopHeard = await until(() => transcripts.find((t) => t.who === 'user' && t.at >= stopAt) || ended, 40_000, 200);
+      const providerStopped = await until(() => provider().find((x) => x.op === 'stop' && x.at >= stopAt) || ended, 15_000, 200);
+      await sleep(4000);
+      const stopped = calls.find((c) => c.name === 'stop_tangu' && c.at >= stopAt) || null; // 模型也调了没有(只记录)
+      const stopsAfter = provider().filter((x) => x.op === 'stop' && x.at >= stopAt).length;
+      // 谁停的(只记录,不判):引擎按停止词停时会往上游补一条 [Tangu status](上游帧记录里看得到);模型先调了 stop_tangu = 这次保险没轮上
+      const stoppedByWords = (() => { try { return readFileSync(join(OUT, 'realtime-evidence', 'upstream.jsonl'), 'utf8').split('\n').some((l) => Number(l.split(' ')[0]) >= stopAt && l.includes('[Tangu status]')); } catch { return false; } })();
+      const progressToClient = timeline.some((l) => / tangu\.live progress /.test(l));
+      const progressSpoken = timeline.filter((l) => / response\.audio_transcript\.done /.test(l)).length;
+      const msgs = asList(await api(`/agent/sessions/${sid}/messages`).catch(() => []), 'messages');
+      const runMsg = msgs.filter((x) => x.role !== 'user').map((x) => String(x.content || '')).find((c) => c.includes(MARK)) || '';
+      const { default: Database } = await import('better-sqlite3');
+      const db = new Database(join(home, 'state.db'), { readonly: true, fileMustExist: true });
+      let runRow = null;
+      try { runRow = started?.run_id ? db.prepare('SELECT session_id, input FROM agent_runs WHERE id = ?').get(started.run_id) : null; } finally { db.close(); }
+      const runInput = runRow ? JSON.parse(runRow.input || '{}') : {};
+      const p = provider();
+      const starts = p.filter((x) => x.op === 'start');
+      const checks = {
+        offAtStart,
+        switchedOn: !!on && on !== ended,
+        upstreamTookSwitch: errAfterSwitch.length === 0,
+        delegatedToPlugin: starts.length >= 1 && starts[0].real === true && starts[0].sessionId === sid,
+        runInCallSession: runRow?.session_id === sid && runInput.pluginOwner === 'live-control-probe' && runInput.liveControl === true,
+        resultRead: finished?.status === 'done' && !!runMsg && !!after && after !== ended,
+        musicHanded: !!musicStart && musicStart !== ended && /音乐|歌/.test(musicStart.task || ''),
+        correctionReplaced: !!corrected && corrected !== ended && /第二|2|二/.test(corrected.task || ''),
+        stopHeardShort: !!stopHeard && stopHeard !== ended && /^[\s\p{P}]*停下?[\s\p{P}]*$/u.test(stopHeard.text || ''),
+        providerStopped: !!providerStopped && providerStopped !== ended,
+        liveStoppedToClient: timeline.some((l) => / tangu\.live stopped/.test(l)),
+        stoppedOnce: stopsAfter === 1,
+        notEnded: !ended,
+      };
+      const ok = Object.values(checks).every(Boolean);
+      writeFileSync(join(OUT, 'realtimelive-timeline.txt'), timeline.join('\n') + '\n');
+      writeFileSync(join(OUT, 'realtime-evidence', 'realtimelive-timeline.txt'), timeline.join('\n') + '\n');
+      writeFileSync(join(OUT, 'realtimelive-evidence.json'), JSON.stringify({ checks, provider: p, calls, transcripts, progressSpoken, runInput: { pluginOwner: runInput.pluginOwner, liveControl: runInput.liveControl, message: runInput.message, ephemeralHint: runInput.ephemeralHint }, errorsAfterSwitch: errAfterSwitch }, null, 2));
+      return { ok, detail: `线路 ${RT_MODEL};开关:开局${offAtStart ? '关' : '?'},中途打开${checks.switchedOn ? '成功' : '失败'},之后上游报错 ${errAfterSwitch.length} 条;` +
+        `① 交给插件 task=「${starts[0]?.task || '-'}」→ run ${finished?.status || '没回'}${runRow ? `,会话${runRow.session_id === sid ? '=通话会话' : '≠通话会话'}` : ''},念回「${after && typeof after === 'object' ? after.text : '-'}」;` +
+        `② 交来「${musicStart?.task || '-'}」;③ 改口后交来「${corrected?.task || '-'}」;④ 喊停听成「${stopHeard && typeof stopHeard === 'object' ? stopHeard.text : '-'}」${checks.providerStopped ? `,插件停了(${stoppedByWords ? '引擎按停止词停,上游收到 [Tangu status]' : '不是停止词保险停的'},停 ${stopsAfter} 次)` : ',插件没停'},模型${stopped ? '也调了' : '没调'} stop_tangu;` +
+        `工具调用 ${calls.map((c) => c.name).join('→') || '无'};进度给客户端${progressToClient ? '有' : '无'};失败项 ${Object.entries(checks).filter(([, v]) => !v).map(([k]) => k).join(',') || '无'}${ended ? `;通话结束:${ended}` : ''}` };
     } finally { clearInterval(pump); try { ws.close(); } catch { /* ignore */ } }
   });
 

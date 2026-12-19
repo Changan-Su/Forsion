@@ -37,6 +37,10 @@
 .vc-settings { display: flex; flex-direction: column; padding: 0 8px; }
 .vc-row { flex-basis: 32px; color: var(--text-muted); }
 .vc-row > svg { flex: 0 0 auto; }
+/* 实时操控一行:名字 · 为什么开不了 / 刚做完(小字,放不下就省略)· 开关 */
+.vc-live { padding-right: 6px; }
+.vc-live-label { flex: 0 0 auto; padding: 0 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
+.vc-live-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--ui-font-caption, 11px); color: var(--text-faint); }
 .vc-controls { display: flex; justify-content: center; gap: 28px; padding-top: 10px; }
 .vc-btn {
   display: grid;

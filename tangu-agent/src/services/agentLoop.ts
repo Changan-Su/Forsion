@@ -1460,6 +1460,8 @@ export async function recoverQueuedRuns(): Promise<number> {
       const row = await getRun(r.id).catch(() => null) as any;
       if (row?.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
       if (row && accountChanged(runInput(row))) { await parkQueuedForAccount(row); continue; }
+      // 语音通话「实时操控」的任务:那通电话已经没了(引擎重启),不替它接着在电脑上动手
+      if (row && runInput(row).liveControl === true) { await updateRunStatus(r.id, 'aborted', { error: 'live control task: its call ended (engine restart)' }).catch(() => {}); continue; }
       const claimed = await query<any[]>(
         // 认领顺手刷新 updated_at:否则同时启动的另一个引擎按它旧快照做陈旧清扫,会把刚认领入队的行标失败(Codex 复审)
         `UPDATE agent_runs SET owner = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' AND COALESCE(owner, '') = ? RETURNING id`,

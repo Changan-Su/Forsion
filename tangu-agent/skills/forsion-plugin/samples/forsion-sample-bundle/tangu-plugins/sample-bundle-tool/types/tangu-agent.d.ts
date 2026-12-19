@@ -252,6 +252,41 @@ export interface PluginRunStart {
    *  this change ignore `'all'` (no pre-authorization at all). There is no capability flag: `preauthConsent` existing
    *  does not prove the engine knows levels (older engines had it too); only a `'granted-all'` answer does. */
   preauthorizeOwnTools?: boolean | 'all';
+  /** Live control in a voice call: the one-time grant the engine handed your live-control provider (`task.grant`).
+   *  The run is created in that call's chat session (its approval cards show there), with the call's words as this
+   *  turn's user message; `prompt` becomes an extra instruction for this run. `sessionId` must be omitted or be the
+   *  call's session; `agentSlug`, `engineId`, `planMode`, `readOnly`, `resumeSessionId` and `parentSessionId` are refused.
+   *  Without `modelId`, Forsion's default model. The session's settings are not changed; the run is never resumed after
+   *  an engine restart and is stopped when your plugin is disabled. One run per grant; a request ID already used is refused.
+   *  Newer engines only. */
+  voiceGrant?: string;
+}
+/** Voice call live control (newer local engines: `ctx.sdk.voice`). */
+export type LiveControlAvailability = 'ready' | 'companion-off' | 'unavailable';
+export interface LiveControlSink {
+  /** One short progress line in the user's language; never put screen content or approval details in it. Lines that
+   *  come too fast are dropped. */
+  progress(line: string): void;
+  /** The person hung up on your native surface: the call ends. */
+  hangUp(): void;
+}
+export interface LiveControlTask {
+  userId: string; callId: string; sessionId: string;
+  /** The complete task the call model handed over, in the user's language. */
+  task: string;
+  /** Pass to `runs.start({ voiceGrant })`. One-time, 60 s, until a run is created; revoked on hang-up / stop / switch-off. */
+  grant: string;
+  locale?: 'zh' | 'en';
+}
+export interface LiveControlProvider {
+  /** Answered within 2 s, else unavailable. A throw or any other value = unavailable. */
+  availability(userId: string): Promise<LiveControlAvailability>;
+  /** Stop this call's previous task first (confirmed), then start this one; return the run created with the grant. */
+  start(task: LiveControlTask, sink: LiveControlSink): Promise<{ runId: string }>;
+  /** Stop this call's task (also one still starting). true = confirmed stopped, or nothing running. */
+  stop(userId: string, callId: string): Promise<boolean>;
+  /** The call ended (hang-up, dropped call, closed window): stop its task and put your surface away. */
+  callEnded(userId: string, callId: string): void;
 }
 /** Consent for task pre-authorization. 'granted-all' = the all-level consent (includes the standard one; only a plugin
  *  that started runs with `preauthorizeOwnTools: 'all'` can ever see it). Code that tests `=== 'granted'` must accept
@@ -357,6 +392,9 @@ export interface TanguSdk {
      *  老宿主没有这个成员,先判 `typeof ctx.sdk.engines.hold === 'function'`。 */
     hold?(engineId: string, sessionId: string, userId: string): Promise<ResidentHoldResult>;
   };
+  /** Voice calls (newer local engines only). One live-control provider per engine (throws when another enabled plugin
+   *  has one); removed when your plugin is disabled, or earlier with the returned function. */
+  voice?: { provideLiveControl(provider: LiveControlProvider): () => void };
   pluginStore: PluginStore;
   sendWechatMedia(
     userId: string,

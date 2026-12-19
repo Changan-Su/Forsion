@@ -54,7 +54,24 @@ export interface CallState {
   analyser: AnalyserNode | null
   /** 接通(ready)的时刻;通话计时从这里起。 */
   connectedAt: number | null
+  /** 实时操控(只有本机引擎报)。 */
+  live: CallLive
 }
+
+/** 引擎报的此刻能不能开:ready = 能;companion-off = 电脑操作插件在、但 Freefall 的桌面助手没开;unavailable = 没装 / 没启用;
+ *  null = 引擎没报(老引擎 / 手机网关)= 不能开。 */
+export type LiveAvailability = 'ready' | 'companion-off' | 'unavailable'
+export interface CallLive {
+  availability: LiveAvailability | null
+  on: boolean
+  /** 正在操作电脑(通话小窗收起,状态在 Freefall 的原生浮条上)。 */
+  acting: boolean
+  /** 刚做完一件(开关旁写「刚做完」),下一件开始时清掉。 */
+  justDone: boolean
+}
+const LIVE_OFF: CallLive = { availability: null, on: false, acting: false, justDone: false }
+/** 用户在原生浮条上挂断:引擎以这个原因正常收线(与 tangu-agent realtimeVoice 的 LIVE_HANG_UP 同值)。 */
+export const CALL_HUNG_UP_ON_BAR = 'hung up'
 
 export interface StartCallOptions {
   target: EngineTarget
@@ -71,6 +88,8 @@ export interface StartCallOptions {
   onActivity?: () => void
   /** 引擎改正了某行语音转写(实时模型听对、旁路识别听错时)。 */
   onTranscriptFix?: (messageId: string, text: string) => void
+  /** 界面语言:实时操控的进度句、原生浮条跟它走。 */
+  locale?: 'zh' | 'en'
 }
 
 /** 跨窗口事件(通话跑在 Mini 窗,聊天区在主窗):localStorage 的 storage 事件只投给**别的**窗口。 */
@@ -174,7 +193,7 @@ let callKeep: CallKeepHost | null = null
 let keepSeq = 0
 export const setCallKeepHost = (h: CallKeepHost | null): void => { callKeep = h }
 
-let controls: { mic(id: string): Promise<void>; speaker(id: string): Promise<void>; run(run: StartCallOptions['run']): void; text(text: string): boolean } | null = null
+let controls: { mic(id: string): Promise<void>; speaker(id: string): Promise<void>; run(run: StartCallOptions['run']): void; text(text: string): boolean; live(on: boolean): void; liveCheck(): void } | null = null
 
 const emit = (): void => listeners.forEach((l) => l())
 const patch = (p: Partial<CallState>): void => { if (state) { state = { ...state, ...p }; emit() } }
@@ -201,11 +220,15 @@ export const setCallSpeaker = (id: string): Promise<void> => controls?.speaker(i
 export const updateCallRun = (run: StartCallOptions['run']): void => controls?.run(run)
 /** 通话中打的字:模型的话当场停(同插话),文字送进电话,模型用语音回。没接通返回 false。 */
 export const sendCallText = (text: string): boolean => controls?.text(text) ?? false
+/** 实时操控开 / 关(每通电话缺省关,不落盘);引擎回 live.state 才算数。 */
+export const setCallLive = (on: boolean): void => controls?.live(on)
+/** 再问一次引擎此刻能不能开(插件 / 桌面助手可能刚开)。 */
+export const checkCallLive = (): void => controls?.liveCheck()
 
 export async function startCall(o: StartCallOptions): Promise<void> {
   if (state) endCall()
   lastError = null
-  state = { sessionId: o.sessionId, phase: 'connecting', muted: false, working: null, analyser: null, connectedAt: null }
+  state = { sessionId: o.sessionId, phase: 'connecting', muted: false, working: null, analyser: null, connectedAt: null, live: LIVE_OFF }
   emit()
 
   let stream: MediaStream | null = null
@@ -343,6 +366,8 @@ export async function startCall(o: StartCallOptions): Promise<void> {
       ping() // 引擎落库那行,叫主窗拉
       return true
     },
+    live: (on) => { if (!ended && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'live', on })) },
+    liveCheck: () => { if (!ended && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'live.check' })) },
   }
 
   try {
@@ -366,7 +391,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
 
   const sock = ws
   // app_id 与输入框发出的 run 同源、显式带:云网关的缺省应用不是 tangu(本机引擎本来就是,带上不变);通话中换参数时引擎沿用这一个。
-  sock.onopen = () => sock.send(JSON.stringify({ type: 'start', session_id: o.sessionId, model: o.model, voice: o.voice || undefined, title: o.title, run: { ...o.run, app_id: AGENT_APP_ID } }))
+  sock.onopen = () => sock.send(JSON.stringify({ type: 'start', session_id: o.sessionId, model: o.model, voice: o.voice || undefined, title: o.title, run: { ...o.run, app_id: AGENT_APP_ID }, ...(o.locale ? { locale: o.locale } : {}) }))
   sock.onclose = (ev) => finish(ev.reason || (ev.code === 1000 ? undefined : `connection closed (${ev.code})`))
   sock.onmessage = (ev) => {
     if (ended) return
@@ -415,6 +440,19 @@ export async function startCall(o: StartCallOptions): Promise<void> {
         own({ working: m.status === 'started' ? String(m.task || '') : null })
         ping(m.status === 'started' ? 300 : 800)
         break
+      case 'live.state': {
+        const a = m.availability
+        const live = state?.live ?? LIVE_OFF
+        own({ live: { ...live, availability: a === 'ready' || a === 'companion-off' || a === 'unavailable' ? a : null, on: m.on === true, ...(m.on === true ? {} : { acting: false }) } })
+        break
+      }
+      case 'tangu.live': {
+        const live = state?.live ?? LIVE_OFF
+        if (m.state === 'acting') own({ live: { ...live, acting: true, justDone: false } })
+        else if (m.state === 'done') own({ live: { ...live, acting: false, justDone: true } })
+        else if (m.state === 'failed' || m.state === 'stopped' || m.state === 'unconfirmed') own({ live: { ...live, acting: false, justDone: false } })
+        break
+      }
       case 'error':
         console.warn('[realtime] upstream error:', m.error?.message || m.error)
         break
@@ -423,7 +461,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
         own({ phase: 'reconnecting' })
         break
       case 'end':
-        finish(m.reason && m.reason !== 'client closed' ? String(m.reason) : undefined)
+        finish(m.reason && m.reason !== 'client closed' && m.reason !== CALL_HUNG_UP_ON_BAR ? String(m.reason) : undefined)
         break
     }
   }

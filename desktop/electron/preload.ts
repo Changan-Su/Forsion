@@ -944,6 +944,8 @@ const api = {
   /** 本机外观(主题色 / 背景色 / 明暗)→ 主进程,给已配对的 Forsion Clip 跟随。单向。 */
   reportUiAppearance: (a: { skin: string; bg: string; mode: 'light' | 'dark' }): void => ipcRenderer.send(UI_APPEARANCE_CHANNEL, a),
   closeSelf: (): void => ipcRenderer.send('window:closeSelf'),
+  /** 语音通话小窗:实时操控开始时收起(不挂断),做完回来。只有通话那扇有效。 */
+  callTuck: (hidden: boolean): void => ipcRenderer.send('window:callTuck', hidden),
   /** Mini 卡片自绘缩放边:edge = n / s / e / w 的组合;start = 起手;null = 松手。位移由主进程读光标算。 */
   miniResize: (edge: string | null, start?: boolean, cursor?: { x: number; y: number; radius?: number }): void => ipcRenderer.send('window:miniResize', edge, start === true, cursor),
   cursorScreenPoint: (): { screenX: number; screenY: number } => ipcRenderer.sendSync('window:cursorScreenPoint'),
