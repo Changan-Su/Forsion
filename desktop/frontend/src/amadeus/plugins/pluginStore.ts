@@ -124,6 +124,7 @@ import { closeSpotlight, showSpotlight } from './guideSpotlight'
 import { registerGuideTips, requestTip, tipState, unregisterGuideTips } from './guideTips'
 import './hostTips' // 宿主自己的上手提示(通话键首次提示等),三端都经 pluginStore 登记
 import { invalidatePluginWidget, providePluginWidget, provideWidgetDataFn, revokePluginWidgets } from './pluginWidgets'
+import { installWidgetScope } from './widgetScope'
 import { watchAccountName } from '../../services/accountName'
 import { fetchBingWallpapers } from '../../views/homepageWallpaper'
 import { getAggDb } from '../store/dbAggregateStore'
@@ -2633,6 +2634,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       // 数据脸(2026-12-19+)登记进列表卡那套取数(同一份缓存 / 超时 / invalidate);停用 / 重载随 'widgets' 账一起撤
       if (item.data) {
         const dataFn = item.data.bind(item)
+        installWidgetScope()
         provideWidgetDataFn(pluginId, item.id, (p, opts) => dataFn(p, opts))
         scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
       }
@@ -3346,6 +3348,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           console.warn(`[amadeus] 插件 ${pluginId} 的 manifest widgets 里没有 "${wid}",ctx.widgets.provide 被忽略`)
           return { dispose: () => {} }
         }
+        installWidgetScope()
         const off = providePluginWidget(pluginId, wid, fn)
         scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
         return { dispose: () => { if (ctxAlive()) off() } }

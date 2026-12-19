@@ -6,7 +6,7 @@
  * 状态:还在拿 = 灰底占位;读失败 = 有上一份就照画、底下一行「暂时读不到」,没有就只写「暂时读不到」(不当成空);
  * 版式不认识 = 「更新 Forsion 后显示」;`{ deleted: true }` = 交给调用方的「已删除」(等同 markDeleted)。
  */
-import React, { useEffect } from 'react'
+import React, { useEffect, useState } from 'react'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { isElectronHost } from '../amadeus/unified/writeSafety'
@@ -125,11 +125,13 @@ export function DataFaceBody({ face, tier, onOpen, hasDefault = false, thumbUrl,
 }
 
 /** 一份取数状态 → 画面。onDeleted:拿到 `{ deleted: true }` 时调一次;failedFallback:读失败且手里没有上一份时画它(聊天里 = 通用记录)。 */
-function DataFaceState({ state, tier, pluginId, onOpen, hasDefault, onDeleted, onAlive, failedFallback, listDeclared }: {
+function DataFaceState({ state, tier, pluginId, onOpen, hasDefault, onDeleted, onAlive, failedFallback, listDeclared, noneFallback }: {
   state: WidgetDataState; tier: WidgetTier; pluginId: string; onOpen?: (url?: string) => void; hasDefault?: boolean; onDeleted?: () => void
   /** 读成功、且不是 deleted:原件回来了(从回收站恢复等),清掉「已删除」。 */
   onAlive?: () => void
   failedFallback?: React.ReactNode; listDeclared?: boolean
+  /** 没有取数函数(status = none)时画它;不给 = 当作还在装载。 */
+  noneFallback?: React.ReactNode
 }): React.JSX.Element {
   const { t } = useI18n()
   const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
@@ -142,6 +144,7 @@ function DataFaceState({ state, tier, pluginId, onOpen, hasDefault, onDeleted, o
     if (failedFallback !== undefined) return <>{failedFallback}</>
     return <div className="dface dface-note" data-face="failed" title={state.error}>{t('home.w.failed')}</div>
   }
+  if (state.status === 'none' && noneFallback !== undefined) return <>{noneFallback}</>
   if (!face) return <div className="dface dface-loading" data-face="loading"><div className="hp-wl-loading" aria-busy="true" /></div>
   if (face.layout === 'deleted') return <div className="dface dface-note" data-face="deleted">{t('widget.data.deleted')}</div>
   const thumbUrl = (rel: string): string | null => (isElectronHost() ? pluginAssetUrl(plugin, rel) : null)
@@ -173,14 +176,28 @@ export function WidgetDataFace({ pluginId, widgetId, params, tier, surface, widg
   )
 }
 
+/** manifest 非 list 卡等插件 provide 的最长时间。 */
+export const MANIFEST_PROVIDE_WAIT_MS = 10_000
+
 /** manifest 卡(layout 不是 list)的卡身:数据同一份 provide。 */
 export function ManifestDataFace({ pluginId, widgetId, layout, tier, surface, onOpen }: {
   pluginId: string; widgetId: string; layout: PluginWidgetLayout; tier: WidgetTier; surface: 'home' | 'dashboard'; onOpen?: () => void
 }): React.JSX.Element {
+  const { t } = useI18n()
   const state = useManifestWidgetData(pluginId, widgetId, layout, { size: tier, surface })
+  const active = usePluginStore((s) => s.activeIds.includes(pluginId))
+  // 插件没 provide:激活完了还没有,或等了 MANIFEST_PROVIDE_WAIT_MS 还没有,就画列表卡没 provide 时那种「暂时没有内容」,不一直转圈
+  const [waited, setWaited] = useState(false)
+  const none = state.status === 'none'
+  useEffect(() => {
+    if (!none) { setWaited(false); return }
+    const id = setTimeout(() => setWaited(true), MANIFEST_PROVIDE_WAIT_MS)
+    return () => clearTimeout(id)
+  }, [none])
+  const noneFallback = none && (active || waited) ? <div className="dface dface-note" data-face="none">{t('home.w.empty')}</div> : undefined
   return (
     <div className="wgt-data-face" data-widget-face="data" data-widget-tier={tier}>
-      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} hasDefault={!!onOpen} />
+      <DataFaceState state={state} tier={tier} pluginId={pluginId} onOpen={opener(onOpen)} hasDefault={!!onOpen} noneFallback={noneFallback} />
     </div>
   )
 }
