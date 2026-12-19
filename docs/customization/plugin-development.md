@@ -1622,6 +1622,31 @@ ctx.widgets?.invalidate('today') // 数据变了，请宿主重拿
 - 卡不在主页上宿主就不来要，所以别在 `provide` 外面一直轮询；要按时间刷新（比如「还有 1 小时」），在你被要过之后自己定时调 `invalidate`，几分钟没被要就停。
 - 旧宿主不认 `widgets`，也没有 `ctx.widgets`，一律 `?.`。接口细节见插件开发技能「主页小组件」一节；范本是日历核心插件的「今天」「待办」。
 
+### 小 / 中 / 大三档，放进仪表盘（2026-12-19 起）
+
+卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。经典主页这一版不分档，按中档取数、整份画。
+
+`provide` 的回调第一个参数是 `{ size, surface }`：`size` 是 `'s'` / `'m'` / `'l'`，`surface` 是 `'home'` 或 `'dashboard'`。同一张卡在两处、两种大小，宿主会各调一次、各存一份。旧宿主传 `{}`，按中档处理。
+
+```js
+ctx.widgets?.provide('today', async ({ size = 'm' } = {}, { signal }) => {
+  const events = await readToday(signal)
+  if (size === 's') return { rows: [events[0]].filter(Boolean), footer: `还有 ${events.length - 1} 个` }
+  return { rows: events.slice(0, size === 'l' ? 12 : 4) }
+})
+```
+
+在卡的 `manifest.json` 里可以写这两个字段：
+
+```json
+{ "id": "today", "title": "今天", "layout": "list", "sizes": ["s", "m", "l"], "defaultSize": "m" }
+```
+
+- `sizes`：这张卡支持哪几档，缺省三档都支持。只写一档的卡，仪表盘的卡片菜单里只有那一档。
+- `defaultSize`：新放上去时的档，缺省 `m`。
+- **写了 `sizes`** = 你按 `size` 自己出行，宿主原样画（多了卡里内滚）。**没写** = 宿主替你按档截：小档只画第一行（放大）加「还有 N 条」，中档画前 4 行、不画分组，大档最多 12 行、带分组和底栏。小档的第一行总是放大画。
+- 同一个 id 用 `ctx.registerWidget` 注册了自绘组件时，仪表盘上画自绘组件，钉过的卡跟着换脸。
+
 ## Intelligent UI 卡片
 
 插件可以把已有的列表源开放成对话里的原生卡片：在 `registerListSource` 上加一个 `intelligent` 声明即可。列表由宿主渲染，数据与跳转仍只有 `items` / `subscribe` / `open` 这一份实现（示例见下方代码）。

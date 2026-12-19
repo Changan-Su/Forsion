@@ -365,6 +365,22 @@ export interface PluginWidgetSpec {
   icon?: string
   /** 点卡头 / 点行打开的 Space id(缺省 = 不跳)。 */
   space?: string
+  /** 这张卡支持的档(2026-12-19+,小 / 中 / 大)。只在 manifest 写了时有:写了 = 插件按 `provide` 收到的 size 自己出行,
+   *  宿主不再截;没写 = 三档都给,宿主按档截行(老插件不改也能用)。 */
+  sizes?: WidgetTier[]
+  /** 新放上去时的档;缺省 m(不在 sizes 里时取 sizes 的第一档)。 */
+  defaultSize?: WidgetTier
+}
+/** 小组件的三档:小 / 中 / 大。仪表盘上 s = sm、m = md / wide、l = lg / full(见 widgetTierOf)。 */
+export type WidgetTier = 's' | 'm' | 'l'
+export const WIDGET_TIERS: readonly WidgetTier[] = ['s', 'm', 'l']
+const isTier = (v: unknown): v is WidgetTier => v === 's' || v === 'm' || v === 'l'
+/** 一张卡实际支持的档:写了按写的(三档里的顺序),没写 = 三档。 */
+export const widgetTiers = (spec: Pick<PluginWidgetSpec, 'sizes'>): WidgetTier[] => (spec.sizes?.length ? [...spec.sizes] : [...WIDGET_TIERS])
+/** 一张卡新放上去时的档。 */
+export function widgetDefaultTier(spec: Pick<PluginWidgetSpec, 'sizes' | 'defaultSize'>): WidgetTier {
+  const tiers = widgetTiers(spec)
+  return spec.defaultSize && tiers.includes(spec.defaultSize) ? spec.defaultSize : tiers.includes('m') ? 'm' : tiers[0]
 }
 export const PLUGIN_WIDGET_ID = /^[a-z0-9][a-z0-9-]{0,47}$/
 export const PLUGIN_WIDGETS_MAX = 8
@@ -391,6 +407,10 @@ export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null
   if (!title) return null
   const space = typeof m.space === 'string' && REQ_ID.test(m.space) ? m.space : undefined
   const icon = typeof m.icon === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(m.icon) ? m.icon : undefined
+  // 档:不认识的值丢掉(只丢那一项,卡照常);全丢光 = 当没写(三档、宿主截行)
+  const declared = Array.isArray(m.sizes) ? m.sizes.slice(0, 8).filter(isTier) : []
+  const sizes = WIDGET_TIERS.filter((t) => declared.includes(t))
+  const defaultSize = isTier(m.defaultSize) && (!sizes.length || sizes.includes(m.defaultSize)) ? m.defaultSize : undefined
   return {
     id: m.id,
     title,
@@ -400,6 +420,8 @@ export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null
     layout: 'list',
     ...(icon ? { icon } : {}),
     ...(space ? { space } : {}),
+    ...(sizes.length ? { sizes } : {}),
+    ...(defaultSize ? { defaultSize } : {}),
   }
 }
 

@@ -1633,6 +1633,31 @@ ctx.widgets?.invalidate('today') // data changed: ask the host to fetch again
 - The host stops asking when the card is not on Home, so don't poll outside `provide`. For time-based text such as "In 1 h", call `invalidate` on a timer after you've been asked, and stop when you haven't been asked for a few minutes.
 - Older hosts ignore `widgets` and have no `ctx.widgets`, so always use `?.`. API details are in the plugin development skill, section "Home widgets"; the Today and To-dos cards of the core Calendar plugin are the reference.
 
+### Small, medium and large, and on dashboards (since 2026-12-19)
+
+Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. The classic Home has no sizes in this version: it asks for medium and draws the whole list.
+
+The first argument of the `provide` callback is `{ size, surface }`. `size` is `'s'`, `'m'` or `'l'`; `surface` is `'home'` or `'dashboard'`. When the same card is in two places or at two sizes, the host calls once for each and keeps each result separately. Older hosts pass `{}`: treat that as medium.
+
+```js
+ctx.widgets?.provide('today', async ({ size = 'm' } = {}, { signal }) => {
+  const events = await readToday(signal)
+  if (size === 's') return { rows: [events[0]].filter(Boolean), footer: `${events.length - 1} more` }
+  return { rows: events.slice(0, size === 'l' ? 12 : 4) }
+})
+```
+
+A card's `manifest.json` can have two more fields:
+
+```json
+{ "id": "today", "title": "今天", "titleEn": "Today", "layout": "list", "sizes": ["s", "m", "l"], "defaultSize": "m" }
+```
+
+- `sizes`: the sizes this card supports. All three by default. A card with one size offers only that size in the dashboard's card menu.
+- `defaultSize`: the size a newly placed card gets. `m` by default.
+- **With `sizes`**, you shape the rows for each `size` yourself and the host draws them as given (extra rows scroll inside the card). **Without it**, the host trims for you: small draws the first row (enlarged) plus "N more", medium draws the first 4 rows without group headings, large draws up to 12 rows with groups and the footer. The first row of a small card is always drawn enlarged.
+- If you register a widget with the same id through `ctx.registerWidget`, dashboards draw that widget instead, and cards already placed switch to it.
+
 ## Intelligent UI cards
 
 A plugin can open an existing list source as a native card in chat by adding an `intelligent` declaration to `registerListSource`. The host renders the list; `items` / `subscribe` / `open` remain the single data and navigation implementation (see the sample code below).

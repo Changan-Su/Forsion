@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Skip this skill for local plugin ZIP installs. Use plugin_sandbox directly where available. 开发 Forsion / Tangu 插件、主题、Space、智能体(agent)、捆绑包(bundle)或上架扩展时使用。也用于排查已装插件、Space、视图消失、加载失败或更新后故障。含体检脚本 tools/check-plugin.mjs、五类官方模板(samples/)及两种插件各自的格式约束。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.172.0
+  version: 1.173.0
   author: Forsion
   category: Forsion
 ---
@@ -94,7 +94,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/contribution-points.md](references/contribution-points.md): `ctx.workspace.open` 链接默认预览与 `mode`、`registerCommand` … `registerFont`、`notify`、`loadData`、manifest `events` / `onboarding` / `widgets` / `guide`、`view.extendView`、`invoke`、`checked`。
 - [references/view-runtime-rules.md](references/view-runtime-rules.md): behaviour with no open vault (per method), following the appearance switches, the dispose contract of host mounts, self-drawn floats / HUDs, pointer math under host zoom.
 - [references/vault-and-assets.md](references/vault-and-assets.md): read-only vault queries (`listPages` / `listFiles` / `searchVault` / `vaultRoot` / `reveal` / `platformAccounts` / `trash`), `ctx.app.onVaultEvent`, choosing a folder and listing local vaults (`pickFolder` / `vaults`, desktop only), binary assets and bundling third-party libraries, the working folder and automatic upgrade of old data, templates and new notes. Treat a `vaults()` rejection as an unknown list, including while recovery is pending after startup quarantines damaged settings.
-- [references/manifest-declarations.md](references/manifest-declarations.md): `onboarding.requires` and `registerReadiness`, `requiresPlugins` and the setup / dispose lifecycle, bilingual labels and icons, `guide` tips, home widgets (`widgets` + `ctx.widgets`).
+- [references/manifest-declarations.md](references/manifest-declarations.md): `onboarding.requires` and `registerReadiness`, `requiresPlugins` and the setup / dispose lifecycle, bilingual labels and icons, `guide` tips, home and dashboard list widgets (`widgets` + `ctx.widgets`, three sizes s / m / l).
 - [references/more-host-apis.md](references/more-host-apis.md): `ctx.host`, list sources (`registerListSource`), the Tangu / calendar / Spaces / home / databases pointers, Floating Panel, Coding Studio sandbox, `ctx.account`, Unit and browser asset paths, API-backed Markdown editor, whiteboard layer, Chat Box selection and Director hand-off, startup appearance, LCL view layout coordination, the 2026-11-12 host UI additions.
 
 ## Troubleshooting an installed plugin: Space missing, view blank, "stopped working after an update" (2026-10-10)

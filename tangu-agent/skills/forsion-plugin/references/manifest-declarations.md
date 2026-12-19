@@ -117,3 +117,6 @@ ctx.widgets?.invalidate('today') // 不给 id = 你的全部卡
 - 卡不在主页上宿主就不来要 → **别在外面常驻轮询**;要按时间变的文字(「还有 1 小时」)就在被要过之后自己定时 `invalidate`,几分钟没被要就停(范本:Forsion-Calendar `src/widgets.ts`)。
 - 台架范本:Genesis `desktop/scripts/home-widgets.check.cjs`(临时家目录装好插件 → 主页右栏、收纳面板、窄窗图标条)。
 - 旧宿主不认 `widgets`、没有 `ctx.widgets`:一律 `?.`,不用抬 `minAppVersion`。
+- **Three sizes and dashboards (2026-12-19+).** List cards can also be placed on dashboards (Add widget → Content), including a dashboard used as Home. `provide`'s first argument is `{ size: 's' | 'm' | 'l', surface: 'home' | 'dashboard' }` (older hosts pass `{}`: treat as `m`). Dashboard sizes map `sm` → s, `md`/`wide` → m, `lg`/`full` → l; the classic Home asks for `m` and draws the whole list. Each size × surface is its own call and cache.
+- Card manifest may add `"sizes": ["s","m","l"]` (default all three) and `"defaultSize": "m"` (default m). **Declared `sizes`** = you shape the rows per `size`, the host draws them as given. **Not declared** = the host trims: s = first row enlarged + "N more", m = first 4 rows without group headings, l = up to 12 rows + groups + footer.
+- A `ctx.registerWidget` widget with the same id wins on dashboards (pinned cards switch to it).

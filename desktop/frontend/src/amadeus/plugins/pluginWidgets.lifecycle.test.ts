@@ -9,8 +9,8 @@ import { providePluginWidget, resetPluginWidgetsForTest, usePluginWidgetData, ty
 let host: HTMLDivElement
 let root: Root
 let seen: PluginWidgetData = { status: 'none' }
-function Probe() { seen = usePluginWidgetData('p', 'w'); return null }
-const mount = () => act(() => root.render(h(Probe)))
+function Probe({ size = 'm' as const }: { size?: 's' | 'm' | 'l' }) { seen = usePluginWidgetData('p', 'w', { size, surface: 'dashboard' }); return null }
+const mount = (size?: 's' | 'm' | 'l') => act(() => root.render(h(Probe, { size })))
 const unmount = () => act(() => root.render(null))
 const flush = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
 
@@ -55,4 +55,22 @@ it('remounting the card refetches instead of showing the old rows forever', asyn
   mount()
   await flush()
   expect(fn).toHaveBeenCalledTimes(2)
+})
+
+it('the provider gets { size, surface }; another size is its own fetch, a provide reruns only what is shown', async () => {
+  const fn = vi.fn((p: { size: string }) => [{ title: p.size }])
+  providePluginWidget('p', 'w', fn)
+  mount('s')
+  await flush()
+  expect(fn).toHaveBeenLastCalledWith({ size: 's', surface: 'dashboard' }, expect.anything())
+  expect(seen.status === 'ok' && seen.list.rows[0].title).toBe('s')
+  mount('l')
+  await flush()
+  expect(fn).toHaveBeenLastCalledWith({ size: 'l', surface: 'dashboard' }, expect.anything())
+  expect(seen.status === 'ok' && seen.list.rows[0].title).toBe('l')
+  const g = vi.fn((p: { size: string }) => [{ title: 'g' + p.size }])
+  providePluginWidget('p', 'w', g) // 插件重载:只重拿还挂着的那份(l),不拿已卸下的 s
+  await flush()
+  expect(g).toHaveBeenCalledTimes(1)
+  expect(g).toHaveBeenCalledWith({ size: 'l', surface: 'dashboard' }, expect.anything())
 })
