@@ -23,9 +23,12 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const sha = (b: Uint8Array | string): string => createHash('sha256').update(b).digest('hex')
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s)
 
+const temps: string[] = []
+const tmp = async (prefix: string): Promise<string> => { const d = await fs.mkdtemp(path.join(os.tmpdir(), prefix)); temps.push(d); return d }
+
 async function setup(opts: { now?: () => number; maxPerDoc?: number } = {}) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'amx-doccommit-'))
-  const storeRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'amx-docstore-'))
+  const root = await tmp('amx-doccommit-')
+  const storeRoot = await tmp('amx-docstore-')
   const vault = new VaultManager()
   vault.setRoot(root)
   const index = new VaultIndex(vault)
@@ -35,7 +38,7 @@ async function setup(opts: { now?: () => number; maxPerDoc?: number } = {}) {
     now: opts.now,
     maxPerDoc: opts.maxPerDoc,
     log: () => {},
-    exists: (r, rel) => fs.access(path.join(r, rel)).then(() => true, () => false),
+    exists: (r, rel) => fs.lstat(path.join(r, rel)).then(() => true, (e: NodeJS.ErrnoException) => e?.code !== 'ENOENT'),
   })
   vault.addMoveListener((r, from, to) => { void store.moved(r, from, to) })
   const handlers = new Map<string, Handler>()
@@ -50,7 +53,8 @@ async function setup(opts: { now?: () => number; maxPerDoc?: number } = {}) {
   const disk = (rel: string) => fs.readFile(path.join(root, rel), 'utf8')
   return {
     root, storeRoot, vault, store, handlers, put, disk,
-    commit: (rel: string, s: string, expected: string | null) => call<DocCommitResult>(IPC.docCommit, rel, bytes(s), { expected }),
+    commit: (rel: string, s: string, expected: string | null, docId?: string) => call<DocCommitResult>(IPC.docCommit, rel, bytes(s), { expected, ...(docId ? { docId } : {}) }),
+    legacyWrite: (rel: string, s: string) => call<void>(IPC.saveVaultBytes, rel, bytes(s)),
     read: (rel: string) => call<DocReadResult>(IPC.docRead, rel),
     id: (rel: string) => call<string | null>(IPC.docId, rel),
     versions: (rel: string) => call<Array<{ id: string; version: string }>>(IPC.docVersions, rel),
@@ -58,7 +62,10 @@ async function setup(opts: { now?: () => number; maxPerDoc?: number } = {}) {
   }
 }
 
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await Promise.all(temps.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })))
+})
 
 describe('doc:commit — the write only lands on the version you read', () => {
   it('matching version writes and returns the new version; read gives bytes + version', async () => {
@@ -124,7 +131,7 @@ describe('doc:commit — the write only lands on the version you read', () => {
     const { commitDocBytes } = await import('./docCommit')
     const withPathLock = <T>(rel: string, fn: () => Promise<T>) => withTextWriteLock(h.vault.absPath(rel), fn)
     const r = await commitDocBytes({ vault: h.vault, store: h.store, withPathLock, afterWrite: () => fs.writeFile(path.join(h.root, 'a.docx'), 'word') }, 'a.docx', bytes('plugin'), { expected: sha('v1') })
-    expect(r).toEqual({ ok: false, reason: 'verify-failed', current: sha('word') })
+    expect(r).toEqual({ ok: false, reason: 'verify-failed', current: sha('word'), written: true })
     expect(await h.disk('a.docx')).toBe('word')
     expect((await h.versions('a.docx')).map((v) => v.version)).toEqual([sha('v1')])
   })
@@ -159,7 +166,7 @@ describe('doc:commit — the write only lands on the version you read', () => {
     const h = await setup()
     await h.put('a.docx', 'there')
     expect(await h.commit('a.docx', 'new', null)).toEqual({ ok: false, reason: 'version-mismatch', current: sha('there') })
-    expect(await h.commit('sub/b.docx', 'new', null)).toMatchObject({ ok: true, version: sha('new') })
+    expect(await h.commit('sub/b.docx', 'new', null)).toMatchObject({ ok: true, version: sha('new'), created: true })
     expect(await h.disk('sub/b.docx')).toBe('new')
   })
 
@@ -205,7 +212,7 @@ describe('doc:commit — the write only lands on the version you read', () => {
   })
 
   it('lock-file matching: Excel full name, Word short / truncated names, LibreOffice; unrelated files no', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'amx-lock-'))
+    const dir = await tmp('amx-lock-')
     const at = (n: string) => path.join(dir, n)
     expect(await officeLockHolder(at('Book.xlsx'))).toBeNull()
     await fs.writeFile(at('~$Book.xlsx'), '')
@@ -217,6 +224,136 @@ describe('doc:commit — the write only lands on the version you read', () => {
     await fs.writeFile(at('.~lock.Deck.pptx#'), '')
     expect(await officeLockHolder(at('Deck.pptx'))).toBe('.~lock.Deck.pptx#')
     expect(await officeLockHolder(at('Other.pptx'))).toBeNull()
+  })
+})
+
+describe('codex review fixes (2026-12-19)', () => {
+  it('same bytes, different document (a copy put in its place) is refused when the caller passes its docId', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'same')
+    const r = await h.read('a.docx')
+    expect(r.ok && r.docId).toMatch(/^d-/)
+    const docId = r.ok ? r.docId! : ''
+    await fs.rm(path.join(h.root, 'a.docx'))
+    await h.store.removed(h.root, 'a.docx')
+    // someone else's identical file in its place
+    await h.put('a.docx', 'same')
+    const other = await h.store.idFor(h.root, 'a.docx', { create: true })
+    expect(other).not.toBe(docId)
+    expect(await h.commit('a.docx', 'mine', sha('same'), docId)).toEqual({ ok: false, reason: 'not-same-document', current: sha('same') })
+    expect(await h.disk('a.docx')).toBe('same')
+  })
+
+  it('once a document has an id, blind writeBytes / writeFile on it are refused; unclaimed files unchanged', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    await h.put('free.docx', 'x')
+    await h.id('a.docx')
+    await expect(h.legacyWrite('a.docx', 'blind')).rejects.toThrow(/commitBytes/)
+    await expect(h.handlers.get(IPC.writeTextFile)!(null, 'a.docx', 'blind')).rejects.toThrow(/commitBytes/)
+    expect(await h.disk('a.docx')).toBe('v1')
+    await h.legacyWrite('free.docx', 'ok')
+    expect(await h.disk('free.docx')).toBe('ok')
+  })
+
+  it('a save landing while the backup is stored is caught by the second check (nothing written)', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    const real = h.store.saveVersion.bind(h.store)
+    vi.spyOn(h.store, 'saveVersion').mockImplementationOnce(async (...args) => {
+      await real(...args)
+      await fs.writeFile(path.join(h.root, 'a.docx'), 'word-saved')
+    })
+    expect(await h.commit('a.docx', 'plugin', sha('v1'))).toEqual({ ok: false, reason: 'version-mismatch', current: sha('word-saved') })
+    expect(await h.disk('a.docx')).toBe('word-saved')
+  })
+
+  it('a symbolic link is not written through', async () => {
+    const h = await setup()
+    await h.put('real.docx', 'v1')
+    await fs.symlink(path.join(h.root, 'real.docx'), path.join(h.root, 'link.docx'))
+    await expect(h.commit('link.docx', 'x', sha('v1'))).rejects.toThrow(/symbolic link/)
+    expect(await h.disk('real.docx')).toBe('v1')
+  })
+
+  it('non-byte payloads over IPC are refused, never written as an empty file', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    for (const bad of [null, 3, 'text', [1, 2]]) {
+      await expect(Promise.resolve().then(() => h.handlers.get(IPC.docCommit)!(null, 'a.docx', bad, { expected: sha('v1') }))).rejects.toThrow(/Uint8Array/)
+    }
+    expect(await h.disk('a.docx')).toBe('v1')
+  })
+
+  it('./a.docx and a.docx are the same document', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    expect(await h.id('./a.docx')).toBe(await h.id('a.docx'))
+  })
+
+  it('keeps the original file permissions', async () => {
+    if (process.platform === 'win32') return
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    await fs.chmod(path.join(h.root, 'a.docx'), 0o600)
+    await h.commit('a.docx', 'v2', sha('v1'))
+    expect((await fs.stat(path.join(h.root, 'a.docx'))).mode & 0o777).toBe(0o600)
+  })
+
+  it('a clock moved backwards never prunes the backup just taken', async () => {
+    let t = 10_000
+    const h = await setup({ now: () => t, maxPerDoc: 2 })
+    await h.put('a.docx', 'v0')
+    for (let i = 1; i <= 3; i++) { t += 100; await h.commit('a.docx', `v${i}`, sha(`v${i - 1}`)) }
+    t = 1 // clock jumps back
+    await h.commit('a.docx', 'v4', sha('v3'))
+    expect((await h.versions('a.docx')).map((v) => v.version)).toEqual([sha('v3'), sha('v2')])
+  })
+
+  it('a missing blob behind an index row is not a backup: the next overwrite stores it again', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    await h.commit('a.docx', 'v2', sha('v1'))
+    const id = await h.id('a.docx')
+    const dir = path.join(h.storeRoot, (await fs.readdir(h.storeRoot))[0], 'versions', id!)
+    for (const f of (await fs.readdir(dir)).filter((n) => n.endsWith('.bin'))) await fs.rm(path.join(dir, f))
+    // v2 is on disk; overwrite back to v1 then to v2 again: the v2 pre-image must be stored for real
+    await h.commit('a.docx', 'v1b', sha('v2'))
+    const list = await h.versions('a.docx')
+    expect(Buffer.from((await h.readVersion('a.docx', list[0].id))!).toString()).toBe('v2')
+  })
+
+  it('a damaged backup is not handed out', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    await h.commit('a.docx', 'v2', sha('v1'))
+    const id = await h.id('a.docx')
+    const dir = path.join(h.storeRoot, (await fs.readdir(h.storeRoot))[0], 'versions', id!)
+    const blob = (await fs.readdir(dir)).find((n) => n.endsWith('.bin'))!
+    await fs.writeFile(path.join(dir, blob), 'v') // truncated
+    const list = await h.versions('a.docx')
+    await expect(h.readVersion('a.docx', list[0].id)).rejects.toThrow(/damaged/)
+  })
+
+  it('moving a folder does not resurrect a deleted document inside it', async () => {
+    const h = await setup()
+    await h.put('P/Old.docx', 'old')
+    const id = await h.id('P/Old.docx')
+    await fs.rm(path.join(h.root, 'P/Old.docx'))
+    await h.store.removed(h.root, 'P/Old.docx')
+    await h.put('P/keep.txt', 'k')
+    await h.vault.moveEntry('P', 'Archive')
+    await h.store.settle()
+    await h.put('Archive/Old.docx', 'new content')
+    expect(await h.id('Archive/Old.docx')).not.toBe(id)
+  })
+
+  it('a lost create race leaves no id bound to the path', async () => {
+    const h = await setup()
+    const { commitDocBytes } = await import('./docCommit')
+    const withPathLock = <T>(rel: string, fn: () => Promise<T>) => withTextWriteLock(h.vault.absPath(rel), fn)
+    await commitDocBytes({ vault: h.vault, store: h.store, withPathLock, afterCheck: () => fs.writeFile(path.join(h.root, 'c.docx'), 'theirs') }, 'c.docx', bytes('mine'), { expected: null })
+    expect(await h.store.idFor(h.root, 'c.docx')).toBeNull()
   })
 })
 

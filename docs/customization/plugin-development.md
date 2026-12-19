@@ -1922,24 +1922,26 @@ else button.hidden = true
 
 #### 写回原文档：条件提交（2026-12-19 起，桌面本机智库）
 
-往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节和版本（内容的 sha256），提交时带上这个版本；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
+往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
 
 ```js
-const r = await ctx.app.readVersioned(path)          // { ok, bytes, version } | { ok:false, reason:'missing'|'unreadable'|'no-vault' }
-if (!r.ok) return showReadOnly(r.reason)             // 读不了 ≠ 空文件：只读，不给保存
-const out = await ctx.app.commitBytes(path, edited, { expected: r.version })   // 新建文件用 { expected: null }
-if (!out.ok) {
-  // version-mismatch：别人（同步、Word、另一个窗口）改过了，out.current 是现在的版本（null = 文件没了）。重读后重新套用，或问用户；不要拿同一份字节重试。
-  // open-elsewhere：Word / Excel / PowerPoint / LibreOffice 正开着它（out.lockFile）。只存草稿或另存。
-  // vault-changed；verify-failed：刚写完读回就不一样了（别人紧接着写了），out.current 是现在盘上的版本。宿主不会把旧字节写回去，旧的那版在 listVersions 里。
-}
+if (!ctx.app.commitBytes || !ctx.app.readVersioned) return showReadOnly()   // 网页 / 手机 / 旧宿主：只读
+const r = await ctx.app.readVersioned(path)          // { ok, bytes, version, docId } | { ok:false, reason }
+if (!r.ok) return showReadOnly(r.reason)             // missing / unreadable / no-vault / unsupported；读不了 ≠ 空文件
+const out = await ctx.app.commitBytes(path, edited, { expected: r.version, docId: r.docId })   // 新建文件用 { expected: null }
+if (out.ok) remember(out.version)
+else if (out.reason === 'verify-failed') reload()    // 你的字节写进去了，但紧接着又被别人改了；out.current 是现在的版本
+else if (out.reason === 'open-elsewhere') offerSaveAsCopy(out.lockFile)   // Word / Excel / PowerPoint / LibreOffice 正开着它
+else rebaseOrAsk(out.current)                        // version-mismatch / not-same-document / vault-changed：什么都没写
 ```
 
-- 每次覆盖之前，宿主把被覆盖的那版留底（智库外，每份文档最多 20 份、单份文档总量超过 1 GB 时删最旧的但至少留 3 份，不按时间清；内容和最近一份相同不重复存）。`listVersions(path)` 列出（新的在前），`readVersion(path, id)` 取回字节；恢复 = 取回后照常 `commitBytes`，当前那版又会被留底。留底失败时这次写直接失败，原文件不动。
-- `documentId(path)` 给这份文档一个稳定的身份：在 Forsion 里改名、移动（含挪整个文件夹）后不变；在访达里改名，内容没变时也跟得上；复制出来的文件是新身份；删掉后又在原处建出的另一份文件不继承。提案、审阅状态按它挂，不按路径挂。身份只在这台设备上，不随同步走；应用没开着时发生的改名认不出来。
-- 这几个方法只在桌面本机智库上有；网页、手机、Unit 远程和旧宿主上没有；桌面打开在线智库时 `readVersioned` 回 `reason: 'unsupported'`，其余 reject。这时只读，不要退回 `writeBytes` 写原文件。插件停用后调用会 reject。
-- 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘；不比内容，你自己提交的那次也会来一次，用 `readVersioned` 的 `version` 和你刚提交的比，相同就不用重载。
-- 宿主挡不住不拿这把锁的程序（Word、脚本）恰好在比对和写入之间存盘；`open-elsewhere` 和外部改动通知是对策。
+- `ok: false` 时什么都没写，只有 `verify-failed`（带 `written: true`）例外；宿主不会把旧字节写回去（那等于盲写别人的版本），旧的那版在留底里。`version-mismatch` 不要拿同一份字节重试，重读后重新套用或问用户。带上 `docId`，别的库里、或被人换进来的同字节文件会回 `not-same-document`。
+- 每次覆盖之前，宿主把被覆盖的那版留底（智库外，每份文档最多 20 份，单份文档总量超过 1 GB 时删最旧的但至少留 3 份，不按时间清；内容和最近一份相同不重复存），写前再比对一次，写完保留原文件权限并读回核对。`listVersions(path)` 列出（新的在前；条目里的 `path` 是当时的位置，不是恢复到哪），`readVersion(path, id)` 取回字节，损坏的留底会报错而不是交出去；恢复 = 取回后照常 `commitBytes`，当前那版又会被留底。留底失败时这次写直接失败，原文件不动。
+- 一份文档有了身份（被 `readVersioned` / `commitBytes` / `documentId` 碰过）之后，`writeBytes` / `writeFile` 再覆盖它会被拒，只能走 `commitBytes`；没被认领过的文件照旧。
+- `documentId(path)` 给这份文档一个稳定的身份：在 Forsion 里改名、移动（含挪整个文件夹）后不变；在访达里改名，内容没变时也跟得上；复制出来的文件是新身份；删掉后又在原处建出的另一份文件不继承（删除后 3 秒内在原处出现的除外，有的程序就是这样存盘的）。提案、审阅状态按它挂，不按路径挂。身份只在这台设备上，不随同步走；应用没开着时发生的改名认不出来。
+- 这几个方法只在桌面本机智库上有；网页、手机、Unit 远程和旧宿主上没有；桌面打开在线智库时 `readVersioned` 回 `reason: 'unsupported'`，其余 reject。这时只读，不要退回 `writeBytes` 写原文件。插件停用后调用会 reject。符号链接不写。
+- 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘，以及这个路径上文件的出现和消失（回调里重读，`missing` 就是没了）。不比内容，你自己提交的那次至少来一次，可能早于 `commitBytes` 返回；用 `readVersioned` 的 `version` 和你提交的比，相同就不用重载。
+- 宿主挡不住不拿这把锁的程序（Word、脚本、另一个同时开着这个库的 Forsion）恰好在比对和写入之间存盘；写前的第二次比对、`open-elsewhere` 和外部改动通知是对策。
 
 ### 个人日历（Desktop 2.13.6+）
 

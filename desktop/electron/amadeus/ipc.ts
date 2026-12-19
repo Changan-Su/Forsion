@@ -335,7 +335,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 文档身份(2026-12-19,fs/docStore):库外的 id 表跟着库内挪动 / 外部改名走;改名后的旧路径 / 新路径都会进这里。
   const docStore = createDocStore({
     root: () => path.join(tanguDataDir(), 'doc-store'),
-    exists: (root, rel) => fs.access(path.join(root, rel)).then(() => true, () => false),
+    // Only ENOENT counts as gone: a permission or I/O error on the original must not let a copy take its id.
+    exists: (root, rel) => fs.lstat(path.join(root, rel)).then(() => true, (e: NodeJS.ErrnoException) => e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR'),
   })
   vault.addMoveListener((root, from, to) => { void docStore.moved(root, from, to).catch((e) => console.warn('[amadeus] doc id move failed', e)) })
   const docEntryChanged = async (filePath: string, kind: 'add' | 'unlink' | 'change'): Promise<void> => {

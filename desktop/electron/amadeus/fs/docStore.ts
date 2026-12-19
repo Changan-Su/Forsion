@@ -92,6 +92,10 @@ export function sha256File(abs: string): Promise<string> {
 const isDocId = (s: unknown): s is string => typeof s === 'string' && /^d-[0-9a-f-]{36}$/.test(s)
 const isVersionId = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-z]+-[0-9a-f]{12}$/.test(s)
 
+async function blobMatches(file: string, sha: string): Promise<boolean> {
+  try { return sha256(await fs.readFile(file)) === sha } catch { return false }
+}
+
 async function writeJson(file: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true })
   await writeFileDurable(file, `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, JSON.stringify(value))
@@ -186,13 +190,14 @@ export function createDocStore(opts: DocStoreOptions): DocStore {
       const t = await readTable(vaultRoot)
       let changed = false
       for (const d of t.docs) {
+        // Only live ids move. A deleted document under a moved folder stays gone (a new file at its new path is not it).
+        if (d.goneAt !== undefined) continue
         const p = key(d.path)
         const next = p === f ? dst : p.startsWith(`${f}/`) ? `${dst}${p.slice(f.length)}` : null
         if (next === null) continue
         // A stale live entry already sitting on the target loses its binding (the move refuses real collisions).
         for (const other of t.docs) if (other !== d && other.goneAt === undefined && key(other.path) === next) other.goneAt = now()
         d.path = next
-        delete d.goneAt
         changed = true
       }
       if (changed) await writeTable(vaultRoot, t)
@@ -238,16 +243,19 @@ export function createDocStore(opts: DocStoreOptions): DocStore {
     saveVersion: (vaultRoot, docId, rel, bytes, sha) => enqueue(async () => {
       const dir = versionDir(vaultRoot, docId)
       const idx = await readVersions(dir)
-      const newest = idx.entries.reduce<DocVersion | null>((a, e) => (!a || e.at >= a.at ? e : a), null)
-      if (newest?.version === sha) return // identical bytes already kept
-      const at = now()
-      const id = `${at.toString(36)}-${sha.slice(0, 12)}`
-      if (idx.entries.some((e) => e.id === id)) return
+      // Identical bytes already kept — only if the stored blob is really there and intact (an index row is not a backup).
+      const sorted = [...idx.entries].sort((a, b) => b.at - a.at)
+      if (sorted[0]?.version === sha && await blobMatches(path.join(dir, `${sorted[0].id}.bin`), sha)) return
+      const at = Math.max(now(), (sorted[0]?.at ?? 0) + 1) // the new backup is always the newest, whatever the clock says
+      let id = `${at.toString(36)}-${sha.slice(0, 12)}`
+      for (let n = 1; idx.entries.some((e) => e.id === id); n++) id = `${(at + n).toString(36)}-${sha.slice(0, 12)}`
       await fs.mkdir(dir, { recursive: true })
       const file = path.join(dir, `${id}.bin`)
       await writeFileDurable(file, `${file}.tmp-${process.pid}-${Date.now()}`, bytes)
-      const entries = [...idx.entries, { id, version: sha, size: bytes.byteLength, at, path: key(rel) }].sort((a, b) => b.at - a.at)
-      // Keep the newest maxPerDoc; then drop the oldest beyond the byte budget, never below VERSIONS_MIN_KEEP.
+      const fresh: DocVersion = { id, version: sha, size: bytes.byteLength, at, path: key(rel) }
+      const entries = [fresh, ...sorted]
+      // Keep the new one always; then the newest up to maxPerDoc; drop the oldest beyond the byte budget, never below
+      // VERSIONS_MIN_KEEP.
       const keep: DocVersion[] = []
       let total = 0
       for (const e of entries) {
@@ -273,12 +281,17 @@ export function createDocStore(opts: DocStoreOptions): DocStore {
       await chain
       const dir = versionDir(vaultRoot, docId)
       const idx = await readVersions(dir)
-      if (!idx.entries.some((e) => e.id === versionId)) return null
-      try { return await fs.readFile(path.join(dir, `${versionId}.bin`)) }
+      const entry = idx.entries.find((e) => e.id === versionId)
+      if (!entry) return null
+      let bytes: Buffer
+      try { bytes = await fs.readFile(path.join(dir, `${versionId}.bin`)) }
       catch (e) {
         if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
         throw e
       }
+      // Damaged backups are not handed out as if they were the document.
+      if (entry.version && sha256(bytes) !== entry.version) throw new Error('This backup is damaged')
+      return bytes
     },
 
     status: (vaultRoot, rel) => enqueue(async () => {

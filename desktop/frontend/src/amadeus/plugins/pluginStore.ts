@@ -597,6 +597,13 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
   // 写落到原本不存在的路径 = 这个插件这一程建的(pluginCreated 账本,renamePath / movePath 的边界)。
   // 探测先于写同步发出,写完才记账;探测本身从不 reject,也不挡写。
   const onlineVault = (): boolean => !!usePageStore.getState().vaultRoot?.startsWith('cloud://')
+  /** 文档条件提交那一组(2026-12-19)的统一入口:停用后 / 在线智库上一律 reject(不像 writeBytes 静默 resolve —— 调用方会把
+   *  「没写」当「写好了」);桥在切库途中同步抛的 vault-scope-changed 也变成 reject。 */
+  const docCall = <T>(fn: () => Promise<T>): Promise<T> => {
+    if (!ok()) return Promise.reject(new Error('plugin disabled'))
+    if (onlineVault()) return Promise.reject(new Error('Not available on an online vault'))
+    try { return Promise.resolve(fn()) } catch (e) { return Promise.reject(e) }
+  }
   const noteCreated = async (p: string, fresh: Promise<boolean>, root: string | null): Promise<void> => {
     if ((await fresh) && root && usePageStore.getState().vaultRoot === root) markPluginCreated(pluginId, p, root)
   }
@@ -716,26 +723,29 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // 停用后调用一律 reject,不像 writeBytes 那样静默 resolve:调用方会把「没写」当成「写好了」。
     ...(amadeus?.docCommit
       ? {
-          commitBytes: (p: string, b: Uint8Array | ArrayBuffer, options: { expected: string | null }) => {
-            if (!ok()) return Promise.reject(new Error('plugin disabled'))
-            if (onlineVault()) return Promise.reject(new Error('Not available on an online vault'))
+          commitBytes: (p: string, b: Uint8Array | ArrayBuffer, options: { expected: string | null; docId?: string }) => docCall(() => {
             const view = ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
               : b instanceof ArrayBuffer ? new Uint8Array(b) : null
-            if (!view) return Promise.reject(new TypeError('commitBytes expects a Uint8Array or ArrayBuffer'))
+            if (!view) throw new TypeError('commitBytes expects a Uint8Array or ArrayBuffer')
             const expected = options?.expected
-            if (expected !== null && typeof expected !== 'string') return Promise.reject(new TypeError('commitBytes needs { expected }: the version you read, or null for a new file'))
-            const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
-            return amadeus.docCommit!(p, view.byteLength === view.buffer.byteLength ? view : view.slice(), { expected, ...(root ? { root } : {}) })
-              .then((r) => { if (r.ok) noteCreated(p, fresh, root); return r })
+            if (expected !== null && typeof expected !== 'string') throw new TypeError('commitBytes needs { expected }: the version you read, or null for a new file')
+            const root = usePageStore.getState().vaultRoot
+            const docId = typeof options?.docId === 'string' ? options.docId : undefined
+            return amadeus.docCommit!(p, view.byteLength === view.buffer.byteLength ? view : view.slice(), { expected, ...(root ? { root } : {}), ...(docId ? { docId } : {}) })
+              .then((r) => {
+                // 只认主进程这次独占新建的结果记「本插件建的」,不用写前的不在场探测(那会把别人放进来的同字节文件也记成自己的)。
+                if (r.ok && r.created && root && usePageStore.getState().vaultRoot === root) markPluginCreated(pluginId, p, root)
+                return r
+              })
               .finally(dropListCache)
-          },
+          }),
         }
       : {}),
     // 在线智库(cloud://)也挂着同一个桌面桥,但主进程的库不是它:读写都不许落到本机那个库上。
-    ...(amadeus?.docRead ? { readVersioned: (p: string) => (onlineVault() ? Promise.resolve({ ok: false as const, reason: 'unsupported' as const }) : amadeus.docRead!(p)) } : {}),
-    ...(amadeus?.docId ? { documentId: (p: string) => (onlineVault() ? Promise.reject(new Error('Not available on an online vault')) : amadeus.docId!(p)) } : {}),
-    ...(amadeus?.docVersions ? { listVersions: (p: string) => (onlineVault() ? Promise.reject(new Error('Not available on an online vault')) : amadeus.docVersions!(p)) } : {}),
-    ...(amadeus?.docReadVersion ? { readVersion: (p: string, id: string) => (onlineVault() ? Promise.reject(new Error('Not available on an online vault')) : amadeus.docReadVersion!(p, id)) } : {}),
+    ...(amadeus?.docRead ? { readVersioned: (p: string) => (onlineVault() ? Promise.resolve({ ok: false as const, reason: 'unsupported' as const }) : docCall(() => amadeus.docRead!(p))) } : {}),
+    ...(amadeus?.docId ? { documentId: (p: string) => docCall(() => amadeus.docId!(p)) } : {}),
+    ...(amadeus?.docVersions ? { listVersions: (p: string) => docCall(() => amadeus.docVersions!(p)) } : {}),
+    ...(amadeus?.docReadVersion ? { readVersion: (p: string, id: string) => docCall(() => amadeus.docReadVersion!(p, id)) } : {}),
     // 多维表比对交换写口(2026-09-02):与 dbStore 同一条 db:write-cas 路。写成功后让渲染端已加载的
     // 那份热重载(否则表格要等 VaultWatcher 一拍),并踢一下引擎(让盯这张表的 db_changed 规则 ~2s 内看到)。
     // ⚠️活性判两处:入口一次挡住「已禁用还来调」,`isLive` 闭包挡住「调用中途被禁用」——

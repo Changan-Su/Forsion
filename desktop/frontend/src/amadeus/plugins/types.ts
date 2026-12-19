@@ -265,38 +265,40 @@ export interface PluginAppApi extends BlockSurfaceApi {
   /** 读库内文件的原始字节(2026-09-19+)。不存在 / 越界 / 没有活动库 → null(不抛,同 readFile 口径)。
    *  旧宿主没有:`ctx.app.readBytes?.(…)`。 */
   readBytes?(path: string): Promise<Uint8Array | null>
-  /** Write back an original document only if it is still the version you read (2026-12-19+, desktop).
+  /** Write back an original document only if it is still the version you read (2026-12-19+, desktop local vault).
    *  `expected` = the `version` from `readVersioned` (sha256 hex), or `null` when you are creating a file that must not exist.
+   *  Pass `docId` from `readVersioned` too: then the same bytes in another vault, or a copy put in its place, are refused.
    *  Inside the same per-path lock cloud sync takes, the host re-reads the file, compares, keeps a backup of the bytes being
-   *  replaced (see `listVersions`), writes atomically and reads back. Nothing is written when it returns `ok: false`:
+   *  replaced (see `listVersions`), checks again, writes atomically, keeps the file's permissions and reads back.
+   *  `ok: false` means nothing was written, except `verify-failed` (`written: true`):
    *   - `version-mismatch`: someone changed it since you read (`current` = its version now, null = it's gone). Re-read and
    *     re-apply, or ask the user; never retry the same bytes blindly.
+   *   - `not-same-document`: same bytes, different document.
    *   - `open-elsewhere`: Word / Excel / PowerPoint / LibreOffice has it open (`lockFile`). Keep a draft or save a copy.
-   *   - `vault-changed`; `verify-failed`: right after the write the file already read differently (another writer got in);
-   *     `current` = what is there now. The host does not put the old bytes back; they are in `listVersions`.
-   *  Rejects when the plugin is disabled, there is no vault, the vault is an online vault, the backup couldn't be stored, or
-   *  the file couldn't be read.
-   *  Absent on hosts that can't guarantee this (web, mobile, older desktop): `if (!ctx.app.commitBytes) …read-only`. Don't fall
-   *  back to `writeBytes` for originals. Your own commit triggers `watchFile` once; compare `version` to skip the reload. */
-  commitBytes?(path: string, bytes: Uint8Array | ArrayBuffer, options: { expected: string | null }): Promise<
-    | { ok: true; version: string; docId: string; unchanged?: true }
-    | { ok: false; reason: 'version-mismatch' | 'open-elsewhere' | 'vault-changed' | 'verify-failed'; current: string | null; lockFile?: string }
-  >
-  /** Bytes plus `version` (sha256 hex) for `commitBytes` (2026-12-19+, desktop). Unlike `readBytes`, a missing file and an
-   *  unreadable one are different answers (`reason: 'missing' | 'unreadable' | 'no-vault'`; `'unsupported'` on an online vault);
-   *  treat unreadable as read-only, never as empty. */
-  readVersioned?(path: string): Promise<
-    | { ok: true; bytes: Uint8Array; version: string }
-    | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable' | 'unsupported'; error?: string }
-  >
+   *   - `vault-changed`: another vault is open now.
+   *   - `verify-failed`: your bytes were written, but right after the write the file already read differently (another
+   *     writer got in); `current` = what is there now. The host does not put the old bytes back; they are in `listVersions`.
+   *  Rejects (nothing written) when the plugin is disabled, there is no vault, the vault is an online vault, the path is a
+   *  symbolic link, the file or its folder can't be read, or the backup couldn't be stored. A rejection after the write (the
+   *  read-back itself failed) is possible but rare; re-read with `readVersioned` before deciding anything.
+   *  Absent on hosts that can't guarantee this (web, mobile, Unit remote, older desktop): `if (!ctx.app.commitBytes) …read-only`.
+   *  Don't fall back to `writeBytes` for originals; once a document has an id, `writeBytes` / `writeFile` on it are refused.
+   *  `watchFile` fires at least once for your own commit, possibly before this resolves; compare `version` to skip the reload. */
+  commitBytes?(path: string, bytes: Uint8Array | ArrayBuffer, options: import('@amadeus-shared/ipc').DocCommitOptions): Promise<import('@amadeus-shared/ipc').DocCommitResult>
+  /** Bytes plus `version` (sha256 hex) and `docId` for `commitBytes` (2026-12-19+, desktop). Unlike `readBytes`, a missing file
+   *  and an unreadable one are different answers (`reason: 'missing' | 'unreadable' | 'no-vault'`; `'unsupported'` on an online
+   *  vault); treat unreadable as read-only, never as empty. */
+  readVersioned?(path: string): Promise<import('@amadeus-shared/ipc').DocReadResult>
   /** A stable id for the document at `path` (2026-12-19+, desktop): follows renames and moves made in Forsion, and external
    *  renames when the content is unchanged; copies get their own id; a different file later created under the same name does
-   *  not inherit it. Key proposals / review state by this, not by the path. Issued on first ask; null = no such file. Local to
-   *  this device (not synced). */
-  documentId?(path: string): Promise<string | null>  // rejects on an online vault
+   *  not inherit it (except within 3 seconds of the delete, which is how some programs save). Key proposals / review state by
+   *  this, not by the path. Issued on first ask; null = no such file. Local to this device (not synced). Rejects on an online
+   *  vault. */
+  documentId?(path: string): Promise<string | null>
   /** Backups the host kept before each `commitBytes` overwrite, newest first (2026-12-19+, desktop). Up to 20 per document,
-   *  kept by document id (they follow renames). Restore = `readVersion` then `commitBytes` with the current version. */
-  listVersions?(path: string): Promise<Array<{ id: string; version: string; size: number; at: number; path: string }>>
+   *  kept by document id (they follow renames). `path` is where the document was when the backup was taken, not where to
+   *  restore. Restore = `readVersion` then `commitBytes` with the current version. */
+  listVersions?(path: string): Promise<import('@amadeus-shared/ipc').DocVersionEntry[]>
   readVersion?(path: string, versionId: string): Promise<Uint8Array | null>
   /** 读-改-写一张多维表(2026-09-02+):**比对交换**,不是整文件覆盖。`fn` 拿到宿主校验过的 DbFile,
    *  返回新对象即写、返回 `null` 不写(幂等升级「已是最新」就该返 null);写入撞上别人的新版本会重读再套一次
@@ -308,7 +310,8 @@ export interface PluginAppApi extends BlockSurfaceApi {
   mutateDb?(path: string, fn: (db: import('../../../../shared/amadeus/db/schema').DbFile) => import('../../../../shared/amadeus/db/schema').DbFile | null): Promise<{ ok: boolean; conflict?: boolean; corrupt?: boolean; error?: string }>
   /** 订阅某个 vault 文件的**外部**内容改动(2026-08-15+),返回退订。用途:插件把配置/片段库写成
    *  库里的一个文件,用户拿别的编辑器改完要能热重载。
-   *  ⚠️只报「内容变了」这一类事件 —— 新建/删除/改名不报(那是文件树的事)。
+   *  ⚠️只报「内容变了」这一类事件 —— 新建/删除/改名不报(那是文件树的事);例外:.docx / .xlsx / .pptx 出现或消失在这个路径上也报
+   *  (有的平台把「改名替换」式存盘报成删除 + 新建),回调里重读,读到 missing 就是没了。
    *  ⚠️只盯文本配置类文件(js / json / yaml / csv / txt …,≤2MB)、PDF(2026-10-05+)和 .docx / .xlsx / .pptx(2026-12-19+,
    *  含 Word / Excel「临时文件 + 改名替换」式存盘);别的二进制(图片、音视频)不报。
    *  PDF 与 Office 文件的事件不比内容:你自己 `writeBytes` / `commitBytes` 的那次、只改了修改时间的那次也会来 ——

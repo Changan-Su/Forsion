@@ -20,6 +20,7 @@ import path from 'node:path'
 import { IPC, type DocCommitOptions, type DocCommitResult, type DocReadResult } from '@amadeus-shared/ipc'
 import type { VaultManager } from './vaultManager'
 import { sha256, type DocStore, type DocVersion } from './docStore'
+import { vaultRel } from './vaultRel'
 
 const isSha = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
 
@@ -32,7 +33,7 @@ export async function officeLockHolder(abs: string): Promise<string | null> {
   try { names = await fs.readdir(dir) }
   catch (e) {
     if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-    return '(unreadable folder)'
+    throw e // unknown is not "not open": the commit rejects
   }
   const lower = name.toLowerCase()
   for (const raw of names) {
@@ -66,32 +67,54 @@ export interface DocCommitDeps {
   afterWrite?: () => Promise<void>
 }
 
-export async function commitDocBytes(deps: DocCommitDeps, rel: string, bytes: Uint8Array, options: DocCommitOptions): Promise<DocCommitResult> {
+/** Canonical vault-relative spelling of `rel` (`./a.docx`, `a//b.docx` → one key), `/`-separated. Escaping the vault throws. */
+export function canonicalRel(vault: VaultManager, rel: string): string {
+  const root = vault.getRoot()
+  if (!root) throw new Error('No vault is open')
+  return vaultRel(path.relative(root, vault.absPath(rel)))
+}
+
+export async function commitDocBytes(deps: DocCommitDeps, relIn: string, bytes: Uint8Array, options: DocCommitOptions): Promise<DocCommitResult> {
   const { vault, store } = deps
-  if (typeof rel !== 'string' || !rel) throw new TypeError('commitBytes needs a vault-relative path')
+  if (typeof relIn !== 'string' || !relIn) throw new TypeError('commitBytes needs a vault-relative path')
   if (!(bytes instanceof Uint8Array)) throw new TypeError('commitBytes expects bytes')
   const expected = options?.expected
   if (expected !== null && !isSha(expected)) throw new TypeError('commitBytes needs expected: the sha256 you read, or null for a new file')
+  if (options.docId !== undefined && typeof options.docId !== 'string') throw new TypeError('commitBytes docId must be a string')
   const root = vault.getRoot()
   if (!root) throw new Error('No vault is open')
   if (options.root !== undefined && options.root !== root) return { ok: false, reason: 'vault-changed', current: null }
-  const abs = vault.absPath(rel) // escaping the vault throws
+  const rel = canonicalRel(vault, relIn)
+  const abs = vault.absPath(rel)
   return deps.withPathLock(rel, async () => {
     if (vault.getRoot() !== root) return { ok: false, reason: 'vault-changed', current: null }
+    // A leaf symlink: we would compare its target and then rename over the link itself. Refuse.
+    const st = await fs.lstat(abs).catch((e: NodeJS.ErrnoException) => { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null; throw e })
+    if (st?.isSymbolicLink()) throw new Error('commitBytes does not write through a symbolic link')
+    if (st && !st.isFile()) throw new Error('commitBytes target is not a regular file')
     const before = await readOrNull(abs)
     const current = before ? sha256(before) : null
     if (current !== expected) return { ok: false, reason: 'version-mismatch', current }
+    // Same bytes is not proof of the same document (another vault, a copy put in its place): the caller's id must match.
+    if (options.docId !== undefined && (await store.idFor(root, rel)) !== options.docId) return { ok: false, reason: 'not-same-document', current }
     const holder = await officeLockHolder(abs)
     if (holder) return { ok: false, reason: 'open-elsewhere', current, lockFile: holder }
     await deps.afterCheck?.()
     const next = sha256(bytes)
-    const docId = await store.idFor(root, rel, { create: true, ...(current ? { sha: current } : {}) })
-    if (!docId) throw new Error('Could not assign a document id')
-    if (current === next) return { ok: true, version: next, docId, unchanged: true }
     if (before) {
+      const docId = await store.idFor(root, rel, { create: true, sha: current! })
+      if (!docId) throw new Error('Could not assign a document id')
+      if (current === next) return { ok: true, version: next, docId, unchanged: true }
       await store.saveVersion(root, docId, rel, before, current!) // rejects → nothing written
+      // The backup took a while: check again right before replacing (an external save or a folder move in between).
+      const again = await readOrNull(abs)
+      const now = again ? sha256(again) : null
+      if (now !== current) return { ok: false, reason: 'version-mismatch', current: now }
+      if (vault.getRoot() !== root) return { ok: false, reason: 'vault-changed', current: null }
       await vault.writeVaultBytes(rel, bytes)
+      await fs.chmod(abs, st!.mode & 0o7777).catch(() => {}) // keep the original's permissions
     } else {
+      if (vault.getRoot() !== root) return { ok: false, reason: 'vault-changed', current: null }
       // Exclusive create: never replaces a file that appeared after the check (EEXIST → mismatch, nothing written).
       const created = await vault.createVaultBytes(rel, bytes)
       if (!created) {
@@ -104,9 +127,12 @@ export async function commitDocBytes(deps: DocCommitDeps, rel: string, bytes: Ui
     await deps.afterWrite?.()
     const after = await readOrNull(abs)
     const got = after ? sha256(after) : null
-    if (got !== next) return { ok: false, reason: 'verify-failed', current: got }
-    await store.noteContent(root, rel, next)
-    return { ok: true, version: next, docId }
+    if (got !== next) return { ok: false, reason: 'verify-failed', current: got, written: true }
+    let docId: string | null = null
+    try {
+      docId = await store.idFor(root, rel, { create: true, sha: next })
+    } catch (e) { console.warn('[amadeus] doc id after commit failed', rel, e) }
+    return { ok: true, version: next, ...(docId ? { docId } : {}), ...(before ? {} : { created: true as const }) }
   })
 }
 
@@ -129,12 +155,23 @@ export interface DocHandlerDeps extends DocCommitDeps {
 
 export function registerDocHandlers(deps: DocHandlerDeps): void {
   const { vault, store, handle } = deps
-  handle(IPC.docCommit, (_e, rel: string, bytes: Uint8Array, options: DocCommitOptions) =>
-    commitDocBytes(deps, rel, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBufferLike), options))
-  handle(IPC.docRead, (_e, rel: string) => readDocBytes(vault, rel))
-  handle(IPC.docId, async (_e, rel: string): Promise<string | null> => {
+  // Bytes arrive structured-cloned; anything that is not a byte array is a caller error, never coerced into an empty file.
+  handle(IPC.docCommit, (_e, rel: string, bytes: unknown, options: DocCommitOptions) => {
+    if (!(bytes instanceof Uint8Array)) throw new TypeError('commitBytes expects a Uint8Array')
+    return commitDocBytes(deps, rel, bytes, options)
+  })
+  handle(IPC.docRead, async (_e, relIn: string): Promise<DocReadResult> => {
+    const r = await readDocBytes(vault, relIn)
+    const root = vault.getRoot()
+    if (!r.ok || !root) return r
+    // The id lets a later commit prove it is still the same document (not just the same bytes).
+    const docId = await store.idFor(root, canonicalRel(vault, relIn), { create: true, sha: r.version })
+    return docId ? { ...r, docId } : r
+  })
+  handle(IPC.docId, async (_e, relIn: string): Promise<string | null> => {
     const root = vault.getRoot()
     if (!root) return null
+    const rel = canonicalRel(vault, relIn)
     const r = await readDocBytes(vault, rel)
     if (!r.ok) {
       if (r.reason === 'unreadable') throw new Error(r.error)
@@ -145,15 +182,13 @@ export function registerDocHandlers(deps: DocHandlerDeps): void {
   handle(IPC.docVersions, async (_e, rel: string): Promise<DocVersion[]> => {
     const root = vault.getRoot()
     if (!root) return []
-    vault.absPath(rel)
-    const id = await store.idFor(root, rel)
+    const id = await store.idFor(root, canonicalRel(vault, rel))
     return id ? store.listVersions(root, id) : []
   })
   handle(IPC.docReadVersion, async (_e, rel: string, versionId: string): Promise<Uint8Array | null> => {
     const root = vault.getRoot()
     if (!root) return null
-    vault.absPath(rel)
-    const id = await store.idFor(root, rel)
+    const id = await store.idFor(root, canonicalRel(vault, rel))
     return id ? store.readVersion(root, id, versionId) : null
   })
 }

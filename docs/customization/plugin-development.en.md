@@ -1953,24 +1953,26 @@ The external gate applies to every suffix: outside the vault only `.pdf` and the
 
 #### Writing back to the original: conditional commit (2026-12-19+, desktop local vault)
 
-To write an original document in the vault (`.docx` / `.xlsx` / `.pptx`, or any file you write back in place) use `ctx.app.commitBytes`, not `writeBytes`. Read the bytes and their version (the content's sha256) with `readVersioned`, then commit with that version. The host re-reads and compares inside the same per-path lock cloud sync downloads take, and writes nothing when they differ:
+To write an original document in the vault (`.docx` / `.xlsx` / `.pptx`, or any file you write back in place) use `ctx.app.commitBytes`, not `writeBytes`. Read the bytes, their version (the content's sha256) and the document id with `readVersioned`, then commit with them. The host re-reads and compares inside the same per-path lock cloud sync downloads take, and writes nothing when they differ:
 
 ```js
-const r = await ctx.app.readVersioned(path)          // { ok, bytes, version } | { ok:false, reason:'missing'|'unreadable'|'no-vault' }
-if (!r.ok) return showReadOnly(r.reason)             // unreadable is not empty: read-only, no saving
-const out = await ctx.app.commitBytes(path, edited, { expected: r.version })   // { expected: null } for a new file
-if (!out.ok) {
-  // version-mismatch: someone (sync, Word, another window) changed it; out.current is its version now (null = gone). Re-read and re-apply, or ask the user; never retry the same bytes.
-  // open-elsewhere: Word / Excel / PowerPoint / LibreOffice has it open (out.lockFile). Keep a draft or save a copy.
-  // vault-changed; verify-failed: right after the write it already read differently (another writer got in); out.current is what's there now. The host doesn't write the old bytes back; they are in listVersions.
-}
+if (!ctx.app.commitBytes || !ctx.app.readVersioned) return showReadOnly()   // web / mobile / older hosts: read-only
+const r = await ctx.app.readVersioned(path)          // { ok, bytes, version, docId } | { ok:false, reason }
+if (!r.ok) return showReadOnly(r.reason)             // missing / unreadable / no-vault / unsupported; unreadable is not empty
+const out = await ctx.app.commitBytes(path, edited, { expected: r.version, docId: r.docId })   // { expected: null } for a new file
+if (out.ok) remember(out.version)
+else if (out.reason === 'verify-failed') reload()    // your bytes were written, then someone changed it right away; out.current is its version now
+else if (out.reason === 'open-elsewhere') offerSaveAsCopy(out.lockFile)   // Word / Excel / PowerPoint / LibreOffice has it open
+else rebaseOrAsk(out.current)                        // version-mismatch / not-same-document / vault-changed: nothing was written
 ```
 
-- Before every overwrite the host keeps the bytes being replaced, outside the vault: up to 20 per document; past 1 GB for one document the oldest go, but at least 3 stay; nothing expires by age; bytes identical to the newest backup are not stored twice. `listVersions(path)` lists them newest first, `readVersion(path, id)` returns the bytes. To restore, read one and `commitBytes` it as usual; the current version is backed up in turn. If the backup cannot be stored, the write fails and the original is untouched.
-- `documentId(path)` gives the document a stable id. It survives renames and moves in Forsion (including moving the whole folder) and renames in Finder when the content didn't change. A copy gets a new id; a different file later created at the same path does not inherit it. Key proposals and review state by it, not by the path. The id is local to this device (not synced), and renames made while the app was closed are not recognised.
-- These methods exist only on a desktop local vault. Web, mobile, Unit remote and older hosts don't have them; with an online vault open on desktop `readVersioned` returns `reason: 'unsupported'` and the others reject. Stay read-only there and don't fall back to `writeBytes` for originals. Calls reject once the plugin is disabled.
-- External changes: `watchFile(path, cb)` also reports these three types, including Word / Excel "temp file + rename over" saves. It does not compare content, so your own commit comes back once; compare `readVersioned`'s `version` with what you committed and skip the reload when equal.
-- The host cannot stop a program that doesn't take its lock (Word, scripts) from saving exactly between the compare and the write; `open-elsewhere` and the change notification are the mitigations.
+- `ok: false` means nothing was written, except `verify-failed` (`written: true`). The host never writes the old bytes back (that would be a blind write over the other version); the replaced version is in the backups. Don't retry the same bytes after `version-mismatch`: re-read and re-apply, or ask the user. With `docId`, identical bytes in another vault, or a copy put in its place, return `not-same-document`.
+- Before every overwrite the host keeps the bytes being replaced, outside the vault: up to 20 per document; past 1 GB for one document the oldest go, but at least 3 stay; nothing expires by age; bytes identical to the newest backup are not stored twice. It compares once more right before writing, keeps the original's permissions and reads back. `listVersions(path)` lists backups newest first (an entry's `path` is where the document was then, not where to restore). `readVersion(path, id)` returns the bytes and rejects a damaged backup instead of handing it out. To restore, read one and `commitBytes` it as usual; the current version is backed up in turn. If the backup cannot be stored, the write fails and the original is untouched.
+- Once a document has an id (`readVersioned`, `commitBytes` or `documentId` touched it), `writeBytes` / `writeFile` can no longer overwrite it; only `commitBytes` can. Files nobody claimed behave as before.
+- `documentId(path)` gives the document a stable id. It survives renames and moves in Forsion (including moving the whole folder) and renames in Finder when the content didn't change. A copy gets a new id. A different file later created at the same path does not inherit it, except within 3 seconds of the delete, which is how some programs save. Key proposals and review state by it, not by the path. The id is local to this device (not synced), and renames made while the app was closed are not recognised.
+- These methods exist only on a desktop local vault. Web, mobile, Unit remote and older hosts don't have them; with an online vault open on desktop `readVersioned` returns `reason: 'unsupported'` and the others reject. Stay read-only there and don't fall back to `writeBytes` for originals. Calls reject once the plugin is disabled. Symbolic links are not written through.
+- External changes: `watchFile(path, cb)` also reports these three types. That includes Word / Excel "temp file + rename over" saves, and a file appearing at or disappearing from the path: re-read, and `missing` means it's gone. It does not compare content. Your own commit comes back at least once, possibly before `commitBytes` resolves; compare `readVersioned`'s `version` with what you committed and skip the reload when equal.
+- The host cannot stop a program that doesn't take its lock (Word, scripts, a second Forsion with the same vault open) from saving exactly between the compare and the write. The second compare before writing, `open-elsewhere` and the change notification are the mitigations.
 
 ## Coordinated View layout
 

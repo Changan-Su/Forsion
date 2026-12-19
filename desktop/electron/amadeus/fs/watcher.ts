@@ -58,8 +58,9 @@ export class VaultWatcher {
           if (!pluginTakeoverSuffix(abs)) return
           const rel = vaultRel(path.relative(root, abs))
           this.onDocEntry?.(rel, ev)
-          // Some platforms report a rename-over save as unlink + add: an add is a content change for whoever watches the path.
-          if (ev === 'add') this.onExternalFileChange?.(rel)
+          // Some platforms report a rename-over save as unlink + add, and a Finder move / delete is an unlink: either way whoever
+          // watches the path re-reads (and finds it missing, or changed).
+          this.onExternalFileChange?.(rel)
         })
       }
     }

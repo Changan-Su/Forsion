@@ -29,6 +29,7 @@ import { registerDocHandlers } from './docCommit'
 import type { DocStore } from './docStore'
 import { checkStrictTextWrite, textFingerprint } from '@amadeus-shared/writeConflict'
 import { vaultRel } from './vaultRel'
+import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { migrateWorkFolder } from './workFolderMigration'
 import type { WorkFolderMigration } from '@amadeus-shared/ipc'
 
@@ -154,6 +155,18 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     let key: string
     try { key = vault.absPath(rel) } catch { return fn() }
     return withTextWriteLock(key, fn)
+  }
+  /** 写原文件只走一条通道(2026-12-19,文档插件第 2 期规矩 1):一份 .docx / .xlsx / .pptx 一旦有了文档身份(有插件经
+   *  readVersioned / commitBytes / documentId 认领过它),盲写通道(writeBytes / writeFile)就不许再覆盖它 —— 不然旧插件或
+   *  陈旧的保存能把刚经条件提交写进去的那版无声盖掉。没被认领过的文件照旧(旧插件导出、覆盖自己的产物不受影响)。
+   *  身份表读不出来 = 不知道,按拒绝处理。 */
+  const refuseBlindDocWrite = async (rel: string): Promise<void> => {
+    const store = deps.docStore, root = vault.getRoot()
+    if (!store || !root || !pluginTakeoverSuffix(rel)) return
+    let rootRel: string
+    try { rootRel = vaultRel(path.relative(root, vault.absPath(rel))) } catch { return } // escaping paths fail later as before
+    if (!(await vault.pathExists(rootRel).catch(() => true))) return
+    if ((await store.status(root, rootRel)) === 'live') throw new Error('This document is written through commitBytes only')
   }
   /** 同时持几条路径的写锁(Codex 复核返修 P0-3:改名 / 移动 / 删除要与同篇的 CAS 保存互斥)。按键排序后逐层嵌套取锁 ——
    *  所有多锁调用方都按同一顺序取,不会互等成死锁;单锁的保存只拿一把,也成不了环。不可重入:fn 里别再拿这几把。 */
@@ -314,6 +327,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const root = vault.getRoot()
     await withPathLock(filePath, async () => {
       if (vault.getRoot() !== root) throw new Error('Vault changed before byte write')
+      await refuseBlindDocWrite(filePath)
       await vault.writeVaultBytes(filePath, bytes)
     })
     logActivity('file.save', { f: filePath })
@@ -508,6 +522,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       const expectedRoot = typeof opts?.expectedRoot === 'string' ? opts.expectedRoot : null
       const checkRoot = (): void => { if (expectedRoot !== null && vault.getRoot() !== expectedRoot) throw new Error('Vault changed before text save') }
       checkRoot()
+      await refuseBlindDocWrite(filePath)
       if (opts?.strictExisting) checkStrictTextWrite(opts, vault.getRoot())
       if (opts?.create === true) {
         // 仅新建(Codex 复核返修 P1-1,优先于 base):`wx` 独占创建,已存在 → 不写,交回现文(调用方据此打开它 / 换下一个名字);

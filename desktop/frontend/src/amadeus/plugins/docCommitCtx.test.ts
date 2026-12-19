@@ -82,4 +82,15 @@ describe('ctx.app conditional document write', () => {
     await expect(ctx.app.documentId!('a.docx')).rejects.toThrow(/online/)
     expect(docCommit).not.toHaveBeenCalled(); expect(docRead).not.toHaveBeenCalled(); expect(docId).not.toHaveBeenCalled()
   })
+
+  it('every document method is revoked on disable, and a bridge that throws synchronously becomes a rejection', async () => {
+    const docId = vi.fn().mockResolvedValue('d-z'), docRead = vi.fn(() => { throw new Error('vault-scope-changed') })
+    bridge.current = { docId, docRead, docVersions: vi.fn().mockResolvedValue([]) }
+    const ctx = ctxOf('doc-revoke')
+    await expect(ctx.app.readVersioned!('a.docx')).rejects.toThrow('vault-scope-changed')
+    usePluginStore.getState().disable('doc-revoke', { quiet: true })
+    await expect(ctx.app.documentId!('a.docx')).rejects.toThrow(/disabled/)
+    await expect(ctx.app.listVersions!('a.docx')).rejects.toThrow(/disabled/)
+    expect(docId).not.toHaveBeenCalled()
+  })
 })

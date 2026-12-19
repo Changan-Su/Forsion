@@ -1076,19 +1076,26 @@ export interface PageHistoryEntry {
 export interface DocCommitOptions {
   expected: string | null
   root?: string
+  /** The `docId` readVersioned gave you. When present, the file must still be that document, not merely the same bytes. */
+  docId?: string
 }
 
-/** Why a conditional write wrote nothing. `version-mismatch`: the file is not the version you read (`current` = its sha256,
- *  null = gone). `open-elsewhere`: another program (Word, Excel, LibreOffice) has it open (`lockFile` = its lock file).
- *  `vault-changed`: a different vault is open now. `verify-failed`: the read-back differs (another writer got in right after
- *  ours); `current` = what is there now. The host does not write the old bytes back; the replaced version is in the backups. */
+/** Why a conditional write was refused. Nothing was written, except `verify-failed` (`written: true`):
+ *  - `version-mismatch`: the file is not the version you read (`current` = its sha256, null = gone);
+ *  - `not-same-document`: same bytes but a different document (another vault, a copy put in its place);
+ *  - `open-elsewhere`: another program (Word, Excel, LibreOffice) has it open (`lockFile` = its lock file);
+ *  - `vault-changed`: a different vault is open now;
+ *  - `verify-failed`: your bytes were written, but right after the write the file already read differently (another writer
+ *    got in); `current` = what is there now. The host does not write the old bytes back; the replaced version is in the backups. */
 export type DocCommitResult =
-  | { ok: true; version: string; docId: string; unchanged?: true }
-  | { ok: false; reason: 'version-mismatch' | 'open-elsewhere' | 'vault-changed' | 'verify-failed'; current: string | null; lockFile?: string }
+  | { ok: true; version: string; docId?: string; unchanged?: true; created?: true }
+  | { ok: false; reason: 'version-mismatch' | 'not-same-document' | 'vault-changed'; current: string | null }
+  | { ok: false; reason: 'open-elsewhere'; current: string | null; lockFile: string }
+  | { ok: false; reason: 'verify-failed'; current: string | null; written: true }
 
-/** Bytes plus their version. Missing and unreadable are different answers; neither is an empty file. */
+/** Bytes plus their version (and the document's id). Missing and unreadable are different answers; neither is an empty file. */
 export type DocReadResult =
-  | { ok: true; bytes: Uint8Array; version: string }
+  | { ok: true; bytes: Uint8Array; version: string; docId?: string }
   | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable' | 'unsupported'; error?: string }
 
 /** A backup the host took before overwriting a document. */
