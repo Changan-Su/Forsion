@@ -1165,6 +1165,10 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
   border-left: 1px solid var(--border);
   border-radius: 0 var(--radius-lg, 16px) var(--radius-lg, 16px) 0;
 }
+/* 空右栏(只剩 sidebar-empty 占位,标签条已隐藏)不铺纸:否则纸从窗口顶铺下来盖住顶栏;主区也不接(layoutCoordinator.isPlaceholderSide)。 */
+.dockview-theme-lcl .dv-render-overlay[data-lcl-loc='right']:has(.wb-sidebar-empty) > .dv-react-part {
+  background: transparent; border-left: 0;
+}
 /* Upstream's GPU hint/containment would rebase fixed menus inside a View. Geometry already
  * moves via native layout; these contents need the same fixed-position semantics as before. */
 .dv-render-overlay[data-lcl-group] { transform: none; will-change: auto; contain: none; }
