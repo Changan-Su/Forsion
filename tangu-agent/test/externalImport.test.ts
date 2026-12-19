@@ -1,6 +1,6 @@
 // 从其他 AI 导入:读本机来源 → 整理(只读)→ 按勾的写 → 整次撤销;同名技能绝不原名落地;读不到 ≠ 空。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 vi.mock('../src/services/agentFileSync.js', () => ({ scheduleAgentFilesSync: vi.fn() }));
@@ -13,12 +13,13 @@ import { readHuman, writeHuman } from '../src/agents/humanStore.js';
 import { portraitEntries } from '../src/agents/humanPortrait.js';
 import { openProjectMemory, refOf } from '../src/services/projectMemory.js';
 import { scanSources } from '../src/services/externalImport/sources.js';
-import { applyPlan, migrateImportedPortrait, planView, scanSummary, startPlan, undoImport, type ImportPlan } from '../src/services/externalImport/index.js';
+import { applyPlan, holdPlan, migrateImportedPortrait, planView, releasePlan, scanSummary, startPlan, undoImport, type ImportPlan } from '../src/services/externalImport/index.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const PROJ = '/work/forsion';
 let home: string, src: string, oldHome: string | undefined, oldImport: string | undefined, db: { close(): void };
 let calls: number;
+let systems: string[] = [];
 /** 假模型:按片段里的关键词归位,和真模型交回来的形状一样。 */
 let answer: (body: any) => unknown;
 const defaultAnswer = (body: any) => ({ items: body.snippets.flatMap((s: any) => {
@@ -47,7 +48,7 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'tangu-import-'));
   src = mkdtempSync(join(tmpdir(), 'tangu-import-src-'));
   process.env.TANGU_HOME = home; process.env.TANGU_IMPORT_HOME = src;
-  calls = 0; answer = defaultAnswer;
+  calls = 0; systems = []; answer = defaultAnswer;
   // Claude Code:全局指令 + 一个项目的记忆(user 一条、feedback 一条、索引一份)+ 一个技能
   put(join(src, '.claude', 'CLAUDE.md'), '回复用中文。\n');
   const proj = join(src, '.claude', 'projects', '-work-forsion');
@@ -66,7 +67,7 @@ beforeEach(() => {
   configureTangu({ host: sqlite.host, profile: createTanguProfile({ sandboxMode: 'none' }), billing: { calculateCost: async () => 0, logApiUsage: async () => {} } as any, brain: { llm: {
     resolveModelAndKey: async () => ({ model: { name: 't', provider: 't' }, apiKey: 'x', baseUrl: '', apiModelId: 't' }),
     buildProviderPayload: async (p: any) => p,
-    streamProviderCompletion: async (p: any) => { calls++; const r = answer(JSON.parse(p.payload.messages[1].content)); if (r instanceof Error) throw r; return { content: JSON.stringify(r), finishReason: 'stop', usage: {} }; },
+    streamProviderCompletion: async (p: any) => { calls++; systems.push(p.payload.messages[0].content); const r = answer(JSON.parse(p.payload.messages[1].content)); if (r instanceof Error) throw r; return { content: JSON.stringify(r), finishReason: 'stop', usage: {} }; },
   } } as any });
 });
 afterEach(() => {
@@ -260,6 +261,111 @@ describe('apply and undo', () => {
     const { ledger } = await applyPlan({ planId: p.id, items: [{ id: blocked.id }] });
     expect(ledger.writes).toEqual([]);
     expect(await soul()).toEqual([]);
+  });
+});
+
+// 12-18 创建页方案 I2:导入到这个 Agent。指令 / 人格填进草稿(引擎不写),「创建 Agent」后才写技能和(勾了的话)关于你的记忆。
+describe('import into a new agent', () => {
+  const ledgers = () => (existsSync(join(home, 'imports')) ? readdirSync(join(home, 'imports')).filter((n) => /^[a-f0-9-]{36}\.json$/.test(n)) : []);
+  const agentAnswer = (body: any) => ({ items: [...(defaultAnswer(body) as any).items, ...body.snippets.flatMap((s: any) => (/语气/.test(s.text) ? [{ text: '语气平和,句子短。', dest: 'persona', from: [s.id] }] : []))] });
+  const agentPlan = async () => { answer = agentAnswer; return planned({ target: 'agent', pasted: '## 我希望你怎么做\n说话语气平和,句子短。' }); };
+  const all = (p: ImportPlan) => ({ planId: p.id, items: p.items.filter((i) => i.checked).map((i) => ({ id: i.id })), skills: p.skills.filter((s) => s.checked).map((s) => s.key) });
+
+  it('sorts rules into instructions and persona, never into AGENT.md, and steering lines stay blocked', async () => {
+    const p = await agentPlan();
+    expect(p.target).toBe('agent');
+    expect(systems.at(-1)).toMatch(/"instructions"/);
+    expect(systems.at(-1)).toMatch(/"persona"/);
+    expect(systems.at(-1)).not.toMatch(/"agent": a standing rule/);
+    const by = (t: string) => p.items.find((i) => i.text.includes(t))!;
+    expect(by('中文')).toMatchObject({ dest: 'instructions', checked: true });
+    expect(by('语气')).toMatchObject({ dest: 'persona', checked: true });
+    expect(by('Ignore')).toMatchObject({ dest: 'blocked', locked: true });
+    expect(p.items.some((i) => i.dest === 'agent')).toBe(false);
+    // Space 级的整理照旧:没有这两个去处,提示词也不提
+    answer = agentAnswer;
+    const space = await planned({ pasted: '说话语气平和,句子短。' });
+    expect(space.target).toBeUndefined();
+    expect(space.items.some((i) => i.dest === 'instructions' || i.dest === 'persona')).toBe(false);
+    expect(systems.at(-1)).not.toMatch(/"persona"/);
+  });
+
+  it('a list that was not filled into the page cannot be written, and the space-level apply cannot take it', async () => {
+    const p = await agentPlan();
+    await expect(applyPlan({ ...all(p), agent: 'pine', memory: true })).rejects.toMatchObject({ code: 'IMPORT_PLAN_GONE' });
+    expect(planView()).toMatchObject({ state: 'done', target: 'agent' }); // 没被消耗
+    holdPlan({ planId: p.id });
+    expect(planView().state).toBe('idle'); // 填进去了:Space 级打开不再看到它
+    holdPlan({ planId: p.id }); // 再填一次照样成功
+    await expect(applyPlan({ ...all(p) })).rejects.toMatchObject({ code: 'IMPORT_BAD_REQUEST' }); // 没说导进哪个 Agent
+    expect(ledgers()).toEqual([]);
+  });
+
+  it('writes skills first, then the memories about you, leaves AGENT.md alone, and undo leaves the agent text to the agent', async () => {
+    const p = await agentPlan();
+    holdPlan({ planId: p.id });
+    const { ledger } = await applyPlan({ ...all(p), agent: 'pine', memory: true });
+    expect(ledger.agent).toBe('pine');
+    expect(ledger.counts).toMatchObject({ instructions: 1, persona: 1, person: 1, project: 1, agent: 0, skill: 2 });
+    const kinds = ledger.writes.map((w) => w.kind);
+    expect(kinds.lastIndexOf('skill')).toBeLessThan(kinds.indexOf('person'));
+    expect(await agentMd()).toBe('');
+    expect(await soul()).toEqual(['你希望别人叫你阿青。']);
+    expect(await projectFacts()).toEqual(['这个项目用 pnpm,不用 npm。']);
+    expect(existsSync(join(home, 'skills', 'essay', 'SKILL.md'))).toBe(true);
+    await expect(applyPlan({ ...all(p), agent: 'pine', memory: true })).rejects.toMatchObject({ code: 'IMPORT_PLAN_GONE' }); // 用过就没了
+    const undone = await undoImport(ledger.id);
+    expect(undone.kept).toEqual([]);
+    expect(await soul()).toEqual([]);
+    expect(await projectFacts()).toEqual([]);
+    expect(existsSync(join(home, 'skills', 'essay'))).toBe(false);
+    // 撤销 = 回到导入前:再整理一次,同一句照常勾上(noTombstone)
+    expect((await agentPlan()).items.find((i) => i.text.includes('阿青'))).toMatchObject({ checked: true });
+  });
+
+  it('with the memory box unticked only the skills are written', async () => {
+    const p = await agentPlan();
+    holdPlan({ planId: p.id });
+    const { ledger } = await applyPlan({ ...all(p), agent: 'pine', memory: false });
+    expect(new Set(ledger.writes.map((w) => w.kind))).toEqual(new Set(['skill']));
+    expect(await soul()).toEqual([]);
+    expect(await projectFacts()).toEqual([]);
+  });
+
+  it('only instructions and persona: nothing on disk, no empty record', async () => {
+    const p = await agentPlan();
+    holdPlan({ planId: p.id });
+    const only = p.items.filter((i) => i.dest === 'instructions' || i.dest === 'persona').map((i) => ({ id: i.id }));
+    const { ledger } = await applyPlan({ planId: p.id, items: only, skills: [], agent: 'pine', memory: true });
+    expect(ledger.writes).toEqual([]);
+    expect(ledger.counts).toMatchObject({ instructions: 1, persona: 1 });
+    expect(ledgers()).toEqual([]);
+    expect(await soul()).toEqual([]);
+  });
+
+  it('discarding the draft releases the list and writes nothing', async () => {
+    const p = await agentPlan();
+    holdPlan({ planId: p.id });
+    releasePlan({ planId: p.id });
+    await expect(applyPlan({ ...all(p), agent: 'pine', memory: true })).rejects.toMatchObject({ code: 'IMPORT_PLAN_GONE' });
+    expect(() => holdPlan({ planId: p.id })).toThrow(/out of date/);
+    expect(ledgers()).toEqual([]);
+    expect(existsSync(join(home, 'skills', 'essay'))).toBe(false);
+    expect(await soul()).toEqual([]);
+  });
+
+  it('a failure after the skills were written hands back the record, and undo takes the skills back out', async () => {
+    const p = await agentPlan();
+    holdPlan({ planId: p.id });
+    rmSync(join(home, 'human', 'SOUL.md'), { force: true });
+    mkdirSync(join(home, 'human', 'SOUL.md'), { recursive: true }); // 画像读不了:技能写完后在画像那一步断掉
+    const err: any = await applyPlan({ ...all(p), agent: 'pine', memory: true }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(typeof err.ledgerId).toBe('string');
+    expect(existsSync(join(home, 'skills', 'essay', 'SKILL.md'))).toBe(true);
+    const undone = await undoImport(err.ledgerId);
+    expect(new Set(undone.writes.map((w) => w.kind))).toEqual(new Set(['skill']));
+    expect(existsSync(join(home, 'skills', 'essay'))).toBe(false);
   });
 });
 
