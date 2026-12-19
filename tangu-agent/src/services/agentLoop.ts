@@ -2997,7 +2997,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     systemParts.push(TOOL_FAILURE_SECTION, AUTONOMY_SECTION, responseStyleSection(channelSession, { noPreamble: ps.noPreamble, tools: promptTools }));
     // 3b') Agent 私聊契约(私聊聊天化第二步):说话短、像聊天;不改工具面。紧跟在输出风格段后面:它在长短和格式上盖过输出风格段
     //      (放在 2c 时真模型仍照输出风格段贴表格,live 12-19)。静态文本,不碎前缀缓存。
-    const dmContract = directChatContract({ soloAgentSlug: agentConfig.soloAgentSlug, planMode, background: input.background, channelSession });
+    // 通道绑定读不出来(null)按「连着」算:不给私聊契约(那边有自己的纯文本规矩)。子会话回报 / 后台续报落在私聊里,照样短说。
+    const dmContract = directChatContract({ soloAgentSlug: agentConfig.soloAgentSlug, planMode, background: input.background, channelSession: channelBinding !== false });
     if (dmContract) systemParts.push(dmContract);
     // 应用 / 窗口引用(`[[app://…]]` / `[[window://…]]`):紧跟输出风格段(它是「标识符进反引号」的例外);通道会话是纯文本,不注入。
     if (!channelSession) systemParts.push(APP_REF_SECTION);

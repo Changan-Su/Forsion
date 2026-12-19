@@ -59,17 +59,24 @@ export function dmTimeRows(messages: Array<Pick<UiMessage, 'id' | 'role' | 'time
 const EMPTY_TAGS: DmTopicTag[] = []
 const tagCache = new Map<string, DmTopicTag[]>()
 const tagListeners = new Set<() => void>()
-const tagInflight = new Set<string>()
+const tagInflight = new Map<string, Promise<void>>()
+const tagAgain = new Set<string>()
 const emitTags = (): void => { for (const f of tagListeners) f() }
 
-/** 拉一次这条私聊的话题。读失败 = 不知道:留着上一次的,不当成「没有话题」。 */
+/** 拉一次这条私聊的话题。读失败 = 不知道:留着上一次的,不当成「没有话题」。
+ *  正在拉时又要拉(比如刚改完名):等这一次完了再拉一次,返回的 Promise 等到那一次 —— 免得旧的读覆盖掉刚改的。 */
 export function refreshDmTags(sessionId: string): Promise<void> {
-  if (tagInflight.has(sessionId)) return Promise.resolve()
-  tagInflight.add(sessionId)
-  return listDmTopicTags(targetForSession(sessionId), sessionId)
+  const running = tagInflight.get(sessionId)
+  if (running) { tagAgain.add(sessionId); return running.then(() => tagInflight.get(sessionId) ?? undefined) }
+  const job: Promise<void> = listDmTopicTags(targetForSession(sessionId), sessionId)
     .then((rows) => { tagCache.set(sessionId, rows); emitTags() })
     .catch(() => {})
-    .finally(() => { tagInflight.delete(sessionId) })
+    .finally(() => {
+      tagInflight.delete(sessionId)
+      if (tagAgain.delete(sessionId)) void refreshDmTags(sessionId)
+    })
+  tagInflight.set(sessionId, job)
+  return job
 }
 
 export function useDmTags(sessionId: string | null | undefined): DmTopicTag[] {
@@ -79,7 +86,7 @@ export function useDmTags(sessionId: string | null | undefined): DmTopicTag[] {
   )
 }
 
-/** ChatView 里挂一次:打开私聊时拉;每跑完一轮,Historian 在后台打标要几十秒,过 15 秒和 60 秒各再拉一次。 */
+/** ChatView 里挂一次:打开私聊时拉;每跑完一轮,Historian 在后台打标要几十秒,过 15 / 60 / 100 秒各再拉一次。 */
 export function useDmTagSync(sessionId: string | null | undefined, running: boolean): void {
   const was = useRef(running)
   useEffect(() => { if (sessionId) void refreshDmTags(sessionId) }, [sessionId])
@@ -87,9 +94,9 @@ export function useDmTagSync(sessionId: string | null | undefined, running: bool
     const ended = was.current && !running
     was.current = running
     if (!sessionId || !ended) return
-    const a = window.setTimeout(() => void refreshDmTags(sessionId), 15_000)
-    const b = window.setTimeout(() => void refreshDmTags(sessionId), 60_000)
-    return () => { window.clearTimeout(a); window.clearTimeout(b) }
+    // Historian 有 90 秒预算:最后一次放在预算之后
+    const timers = [15_000, 60_000, 100_000].map((ms) => window.setTimeout(() => void refreshDmTags(sessionId), ms))
+    return () => { for (const x of timers) window.clearTimeout(x) }
   }, [sessionId, running])
 }
 
@@ -108,16 +115,18 @@ export function dmChatTopicsOf(tags: DmTopicTag[], taskTitles: Array<string | nu
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/
+/** 拆了会改意思的 Markdown:代码块(围栏 / 缩进)、表格(带不带头尾竖线)、标题(# / 下划线式)、引用、链接定义、公式块、HTML 块。 */
+const NO_SPLIT = /```|~~~|\$\$|^\s*\||^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$|^\s{0,3}#{1,6}\s|^\s{0,3}(?:=+|-{2,})\s*$|^\s*>|^\s{0,3}\[[^\]]+\]:|^(?: {4}|\t)\S|^\s*<[a-zA-Z]/m
 /** 私聊里一段正文按空行拆成几个气泡(私聊契约让模型「连发几条 = 空行分开」;方案:一句一条)。
- *  只在纯文字时拆:带代码块、表格、标题、引用的整段留一个气泡(拆了会断语法);列表项并回前一个气泡。不拆 = 原样一项。 */
+ *  只在纯文字时拆:见 NO_SPLIT,命中就整段留一个气泡;列表项和缩进的续行并回前一个气泡。不拆 = 原样一项。 */
 export function dmBubbles(text: string): string[] {
-  if (/```|~~~|^\s*\||^\s{0,3}#{1,6}\s|^\s*>/m.test(text)) return [text]
+  const norm = text.replace(/\r\n?/g, '\n')
+  if (NO_SPLIT.test(norm)) return [text]
   const out: string[] = []
-  for (const part of text.split(/\n[ \t]*\n+/)) {
-    const t = part.trim()
-    if (!t) continue
-    if (out.length && LIST_ITEM.test(t)) out[out.length - 1] += '\n\n' + t
-    else out.push(t)
+  for (const part of norm.split(/\n[ \t]*\n+/)) {
+    if (!part.trim()) continue
+    if (out.length && (LIST_ITEM.test(part) || /^[ \t]/.test(part))) out[out.length - 1] += '\n\n' + part.trim()
+    else out.push(part.trim())
   }
   return out.length ? out : [text]
 }

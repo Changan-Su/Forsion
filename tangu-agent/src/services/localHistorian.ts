@@ -669,13 +669,14 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     const dmTopics = isAgentDmConfig(sk.agent_config)
       ? await (async () => {
           const { directTopics } = await import('./childSessions.js');
-          const kids = await directTopics(sessionId, userId).catch(() => []);
+          // 大活的标题读不到 = 不知道:这次不分,免得判官另起一个和大活重名的话题
+          const kids = await directTopics(sessionId, userId);
           return dmTopicInput(sessionId, kids.map((k) => k.title));
         })().catch((e: any) => { log(`私聊话题输入读取失败,这次不分: ${e?.message || e}`); return null; })
       : null;
     const sys = buildJudgeSystem(titleDue, fillDue, summaryDue, judgeHarness, !!projectRef, trigger, !!dmTopics);
     if (fillDue) ledger.inc('daily_judge', signalFill ? 'fillInsSignal' : 'fillIns');
-    const result = await completeHistorianTask({ sessionId, userId, modelId, task: 'judge', instructions: `${sys}${prevSummary ? `\n\n[Previous summary]\n${prevSummary}` : ''}${projectKnown ? `\n\n[Project memory]\n${projectKnown}` : ''}${dmTopics ? `\n\n${dmTopics.block}` : ''}${langRef}`, transcript, maxTokens: 1600, thinkingLevel: JUDGE_THINKING, signal: historianSignal.getStore(), client });
+    const result = await completeHistorianTask({ sessionId, userId, modelId, task: 'judge', instructions: `${sys}${prevSummary ? `\n\n[Previous summary]\n${prevSummary}` : ''}${projectKnown ? `\n\n[Project memory]\n${projectKnown}` : ''}${dmTopics ? `\n\n${dmTopics.block}` : ''}${langRef}`, transcript, maxTokens: dmTopics ? 2000 : 1600, thinkingLevel: JUDGE_THINKING, signal: historianSignal.getStore(), client });
     await recordJudgeUsage(userId, modelId, result.model, result, client);
     const raw = result.content;
     historianSignal.getStore()?.throwIfAborted();
@@ -734,11 +735,6 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
         log('已更新会话摘要');
       }
     }
-    if (dmTopics) {
-      historianSignal.getStore()?.throwIfAborted();
-      const n = await applyDmTopics(sessionId, dmTopics.ids, (j as any).topics);
-      log(n ? `私聊话题:归了 ${n} 条消息` : '私聊话题:这次没有可用的回答,不写');
-    }
     if (fillDue) await applyFillIn({ userId, sessionId, effectiveSlug, sk, candidates, projectRef, projectFacts, judgeHarness, j, anchorMessageId: transcriptSnapshot.anchorMessageId, modelId });
     // 补记跑完(哪怕一条没出)就落标记:「没记的轮数」从这一轮重新数。锁忙 / 地板 / 调用失败 / 解析失败都走不到这里;
     // 回答里根本没有候选字段(只回了摘要)= 补记这一半没答,也不落,下一轮再来。超了 90 秒预算的不落。
@@ -747,6 +743,12 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     if (fillDue && fillAnswered && cursor.lastDoneRunId) {
       historianSignal.getStore()?.throwIfAborted();
       await logActivity(userId, FILLIN_ACTION, fillInDetail(cursor.lastDoneRunId, `${signalFill ? 'signal ' : ''}candidates=${candidates.length}`), sessionId);
+    }
+
+    // 私聊话题放在补记 / 摘要 / 标记都落完之后:它出什么错都不能挡前面那些(applyDmTopics 自己不抛,这里再兜一层)。
+    if (dmTopics) {
+      const n = await applyDmTopics(sessionId, dmTopics.ids, (j as any).topics).catch(() => 0);
+      log(n ? `私聊话题:归了 ${n} 条消息` : '私聊话题:这次没有写(没有可用的回答,或都已分过)');
     }
 
     // 整固到期检查(每个做过事的轮跑一次;raw 空/未攒够即刻返回,开销一次文件读)。

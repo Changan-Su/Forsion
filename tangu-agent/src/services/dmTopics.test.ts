@@ -5,7 +5,8 @@ const h = vi.hoisted(() => ({ db: null as any }));
 vi.mock('../core/db.js', async () => {
   const { default: Database } = await import('better-sqlite3');
   h.db = new Database(':memory:');
-  h.db.exec(`CREATE TABLE chat_messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp BIGINT)`);
+  h.db.exec(`CREATE TABLE chat_messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp BIGINT, origin TEXT)`);
+  h.db.exec(`CREATE TABLE global_settings ("key" TEXT PRIMARY KEY, value TEXT)`);
   h.db.exec(`CREATE TABLE dm_message_topics (message_id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36) NOT NULL, topic VARCHAR(80) NOT NULL, manual BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL)`);
   return {
     messageTimeOrder: (dir: string) => `timestamp ${dir}, rowid ${dir}`,
@@ -13,13 +14,21 @@ vi.mock('../core/db.js', async () => {
   };
 });
 
+vi.mock('../seams/runtime.js', () => ({
+  deps: () => ({ host: { transactionSync: (fn: any) => h.db.transaction(() => fn((sql: string, p: any[] = []) => {
+    const st = h.db.prepare(sql); const c = p.map((x) => (typeof x === 'boolean' ? Number(x) : x));
+    return st.reader ? st.all(...c) : (st.run(...c), []);
+  }))() } }),
+}));
+
 import { applyDmTopics, cleanTopic, dmTopicInput, isAgentDmConfig, listDmTopics, moveDmMessages, renameDmTopic } from './dmTopics.js';
 
-const msg = (id: string, role: string, content: string, ts: number, sid = 's') =>
-  h.db.prepare(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)`).run(id, sid, role, content, ts);
+const msg = (id: string, role: string, content: string, ts: number, sid = 's', origin: string | null = null) =>
+  h.db.prepare(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, origin) VALUES (?, ?, ?, ?, ?, ?)`).run(id, sid, role, content, ts, origin);
 
 beforeEach(() => {
-  h.db.exec('DELETE FROM chat_messages; DELETE FROM dm_message_topics');
+  h.db.exec('DELETE FROM chat_messages; DELETE FROM dm_message_topics; DELETE FROM global_settings');
+  h.db.prepare(`INSERT INTO global_settings ("key", value) VALUES ('dm_topics_since', '1')`).run();
   msg('u1', 'user', '帮我把上周的报销整理成表', 1);
   msg('a1', 'model', '好，我来整理。', 2);
   msg('r1', 'user', '<child_sessions_update>…', 3);
@@ -54,9 +63,10 @@ describe('打标', () => {
     expect(rows).toEqual({ u1: '上周报销', a1: '上周报销', u2: '组会', a2: '组会' });
     expect(await dmTopicInput('s')).toBeNull(); // 都分过了:下次不再问
   });
-  it('坏回答不写:越界编号、空名、不是数组', async () => {
+  it('坏回答不写:越界编号、空名、不是数组、布尔编号、对象名字', async () => {
     expect(await applyDmTopics('s', ['u1', 'u2'], 'nope')).toBe(0);
     expect(await applyDmTopics('s', ['u1', 'u2'], [{ n: 9, topic: 'x' }, { n: 1, topic: '  ' }, { n: 0, topic: 'y' }])).toBe(0);
+    expect(await applyDmTopics('s', ['u1', 'u2'], [{ n: true, topic: 'x' }, { n: 1, topic: { toString() { throw new Error('boom'); } } }])).toBe(0);
     expect(await listDmTopics('s')).toEqual([]);
   });
   it('后台永远盖不掉手动挪过的段', async () => {
@@ -68,11 +78,43 @@ describe('打标', () => {
   });
 });
 
+describe('不回填 / 不跟主动消息 / 读不到当不知道', () => {
+  it('功能开始以前的消息不分', async () => {
+    h.db.prepare(`UPDATE global_settings SET value = '4' WHERE "key" = 'dm_topics_since'`).run();
+    expect((await dmTopicInput('s'))!.ids).toEqual(['u2']);
+  });
+  it('读不到开始时刻 = 这次不分', async () => {
+    h.db.exec('DELETE FROM global_settings');
+    expect(await dmTopicInput('s')).toBeNull();
+  });
+  it('答完之后来的主动消息不跟着这句话的话题', async () => {
+    msg('p1', 'model', '提醒:报销截止', 6, 's', 'proactive');
+    await applyDmTopics('s', ['u1', 'u2'], [{ n: 1, topic: '报销' }, { n: 2, topic: '组会' }]);
+    expect((await listDmTopics('s')).some((r) => r.messageId === 'p1')).toBe(false);
+  });
+  it('已删消息的话题名不再给判官看', async () => {
+    await applyDmTopics('s', ['u1', 'u2'], [{ n: 1, topic: '敏感的事' }]);
+    h.db.exec(`DELETE FROM chat_messages WHERE id IN ('u1', 'a1')`);
+    expect((await dmTopicInput('s'))!.block).not.toContain('敏感的事');
+  });
+  it('已经都分过时写入条数是 0', async () => {
+    await moveDmMessages('s', ['u1', 'a1'], '报销');
+    expect(await applyDmTopics('s', ['u1'], [{ n: 1, topic: '别的' }])).toBe(0);
+  });
+});
+
 describe('改名 / 挪段', () => {
   it('改名改整个话题并标 manual', async () => {
     await applyDmTopics('s', ['u1', 'u2'], [{ n: 1, topic: '报销' }, { n: 2, topic: '报销' }]);
     expect(await renameDmTopic('s', '报销', '上周报销')).toBe(4);
     expect((await listDmTopics('s')).every((r) => r.topic === '上周报销' && r.manual)).toBe(true);
+  });
+  it('改名按存的原样找;找不到 = 0', async () => {
+    await moveDmMessages('s', ['u1'], '报销');
+    expect(await renameDmTopic('s', '不存在', '新名')).toBe(0);
+  });
+  it('挪段超过上限整个拒', async () => {
+    await expect(moveDmMessages('s', Array.from({ length: 501 }, (_, i) => 'm' + i), '组会')).rejects.toThrow();
   });
   it('挪段只认本会话的消息', async () => {
     expect(await moveDmMessages('s', ['u2', 'x1', 'nope'], '组会')).toBe(1);

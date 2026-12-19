@@ -98,6 +98,9 @@ function TopicEditPop({ anchor, sessionId, topic, segment, onClose }: { anchor: 
   const [name, setName] = useState(topic)
   const [fresh, setFresh] = useState('')
   const [busy, setBusy] = useState(false)
+  // 开着的时候这一行的话题名或这一段变了(别处改了名、重拉到新的):关掉,免得对着旧的名字 / 旧的一段写
+  const opened = useRef({ topic, segment: segment.join(',') })
+  useEffect(() => { if (opened.current.topic !== topic || opened.current.segment !== segment.join(',')) onClose() }, [topic, segment, onClose])
   useEffect(() => {
     const down = (e: PointerEvent): void => {
       const n = e.target instanceof Node ? e.target : null
@@ -151,6 +154,11 @@ export function DmWorkLine({ spanMs, open, onToggle }: { spanMs: number | null; 
 }
 
 /** 话题那一行右边的字:等你回复 / 在做 / 做完了(没看)/ 最近提到的时间。 */
+/** 聊天里的话题名是用户 / 判官起的原文,不经会话标题的占位翻译(用户起名「New Chat」也原样显示)。 */
+function topicTitle(x: DmTopic, t: T): string {
+  return x.id.startsWith(CHAT_TOPIC_PREFIX) ? (x.title ?? '') : displaySessionTitle(x.title, t)
+}
+
 function topicState(x: DmTopic, t: T): string {
   if (x.status === 'wait') return t('dm.topic.wait')
   if (x.status === 'run') return t('dm.topic.run')
@@ -185,7 +193,7 @@ export function DmTopicRows({ topics, onPick, limit }: { topics: DmTopic[]; onPi
   const shown = limit ? topics.slice(0, limit) : recent // 卡里那 6 行:排好序的前 6 个(「更早」排在最后,只剩它们时也有行)
   const row = (x: DmTopic): React.ReactElement => (
     <button key={x.id} type="button" className="t2-dm-topic" data-topic={x.id} data-status={x.status || 'seen'} onClick={() => onPick(x)}>
-      <span className="t2-dm-topic-title">{displaySessionTitle(x.title, t)}</span>
+      <span className="t2-dm-topic-title">{topicTitle(x, t)}</span>
       <span className={`t2-dm-topic-state${x.status === 'wait' ? ' wait' : ''}`}>{topicState(x, t)}</span>
       {x.status === 'wait' && <i className="t2-dm-wait-dot" aria-hidden="true" />}
     </button>
@@ -207,7 +215,7 @@ export function DmTopicRows({ topics, onPick, limit }: { topics: DmTopic[]; onPi
 function openTopicsNative(topics: DmTopic[], t: T, pick: (x: DmTopic) => void): Promise<boolean> {
   const recent = topics.filter((x) => !x.older)
   const older = topics.filter((x) => x.older)
-  const item = (x: DmTopic) => ({ id: x.id, label: displaySessionTitle(x.title, t), detail: topicState(x, t) })
+  const item = (x: DmTopic) => ({ id: x.id, label: topicTitle(x, t), detail: topicState(x, t) })
   return presentNativeMenu({
     title: t('dm.topics'),
     sections: [{ items: recent.map(item) }, ...(older.length ? [{ title: t('dm.topics.older'), items: older.map(item) }] : [])],

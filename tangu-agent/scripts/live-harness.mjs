@@ -7670,7 +7670,8 @@ Then reply with only the command output.`,
     const sid = session.id;
     // 形状:不带标题 / 表格;最多 4 段;每段不超过 160 字;总长不超过 450 字(一两句一条,说不完连发几条)
     const shape = (t) => {
-      const text = String(t || '').trim();
+      // [[路径]] 是文件引用,界面上画成一张文件卡,不算字数
+      const text = String(t || '').replace(/\[\[[^\]]+\]\]/g, '').trim();
       const paras = text.split(/\n[ \t]*\n+/).map((x) => x.trim()).filter(Boolean);
       const bad = [];
       if (!text) bad.push('empty');
@@ -7688,6 +7689,9 @@ Then reply with only the command output.`,
     // 先问单据在哪也算聊天的样子:答一句再看它分不分出去
     if (!first.toolCalls.includes('start_session')) await ask('单据在你工作目录里的「上周报销.txt」。');
     const started = turns.some((t) => t.tools.includes('start_session'));
+    // 问这句时分出去的活应该还在做(不在做就只是普通闲聊,记下来,不算这一腿的证据)
+    const childBusy = (await kids()).some((k) => k.busy || k.running);
+    console.log('dmchat child busy at interjection', childBusy);
     const busy = await ask('对了，明天组会我一般要带什么？随口说说就行。');
     const quiet = !busy.toolCalls.some((t) => ['start_session', 'send_to_session'].includes(t));
     // 活回来:子会话回报落进私聊后会起一轮,回一句结果
@@ -7711,7 +7715,7 @@ Then reply with only the command output.`,
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `topics ${JSON.stringify(names)} · started ${started} · busy-quiet ${quiet} · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
     };
   });

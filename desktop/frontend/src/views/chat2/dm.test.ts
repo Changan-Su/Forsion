@@ -11,6 +11,13 @@ describe('dmBubbles', () => {
   it('does not split text with code, tables, headings or quotes', () => {
     for (const t of ['a\n\n```js\nx\n```', 'a\n\n| x | y |\n|---|---|', '# t\n\nbody', '> q\n\nbody']) expect(dmBubbles(t)).toEqual([t])
   })
+  it('does not split reference links, indented code, setext headings, math or bare-pipe tables', () => {
+    for (const t of ['see [doc][1]\n\n[1]: https://x.y', 'a\n\n    code', 'Title\n===\n\nbody', 'a\n\n$$x$$', 'a\n\nx | y\n--- | ---']) expect(dmBubbles(t)).toEqual([t])
+  })
+  it('splits CRLF blank lines and keeps indented continuations together', () => {
+    expect(dmBubbles('一。\r\n\r\n二。')).toEqual(['一。', '二。'])
+    expect(dmBubbles('- a\n\n  more of a\n\n结尾。')).toEqual(['- a\n\nmore of a', '结尾。'])
+  })
   it('keeps list items with the bubble before them', () => {
     expect(dmBubbles('带这些：\n\n- 电脑\n\n- 充电器\n\n就这些。')).toEqual(['带这些：\n\n- 电脑\n\n- 充电器', '就这些。'])
   })

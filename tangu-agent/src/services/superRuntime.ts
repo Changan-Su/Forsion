@@ -17,7 +17,7 @@ import { getAgent, listAgents } from '../agents/agentRegistry.js';
 import { deps } from '../seams/runtime.js';
 import { backgroundClientTag } from '../core/version.js';
 import { remoteLocked } from './remoteLock.js';
-import { appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
+import { appendProactiveMessage, asksUser } from './proactiveMessage.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours } from './specialAgentsConfig.js';
 import {
   planRepeat,
@@ -314,11 +314,8 @@ export async function runSuper(
       const slug = queue[0].from;
       activeSlug = slug;
       const { withAgentSoloSession } = await import('../routes/solo.js');
-      let held = false;
       await withAgentSoloSession(userId, slug, async (session) => {
         if (!check()) return;
-        // 私聊共用的每小时上限:到了就这轮不发,条目不认领,下一轮再来(不丢);这一轮照常往下做别的事。
-        if (await proactiveHourFull(session.id, now)) { held = true; return; }
         const keys = new Set(queue.map((e) => e.id));
         const batch = queue[0].batch ?? randomUUID();
         state((cur) => {
@@ -347,7 +344,7 @@ export async function runSuper(
             }
         }, file);
       });
-      if (!held) return;
+      return;
     }
     if (!due.length) return;
     const spent = await measured();

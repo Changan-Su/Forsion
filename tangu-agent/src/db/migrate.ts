@@ -369,6 +369,9 @@ export async function runMigration(): Promise<void> {
     )
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_dm_message_topics_session ON dm_message_topics(session_id)`);
+  // 不回填:自动话题只分这一刻以后的消息(services/dmTopics.ts)。只写一次,已有就不动;写不进去 = 读不到 = 不分(不当成 0)。
+  await query(`INSERT INTO global_settings ("key", value) VALUES ('dm_topics_since', ?) ON CONFLICT ("key") DO NOTHING`, [String(Date.now())])
+    .catch(() => {});
 
   // 遥测计数账本(帮助改进 Forsion v2,services/telemetryLedger.ts):按 UTC 日 × 白名单事件 × 维度 × int 字段一格一个非负整数,
   // 不存任何文本。只有本机形态写(云端建空表零写入,同 muse_todos 纪律);Extend 只读完整的日子。保留 35 天。
