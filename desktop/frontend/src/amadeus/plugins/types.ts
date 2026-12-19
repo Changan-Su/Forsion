@@ -2560,6 +2560,36 @@ export interface PluginHost {
   }
 }
 
+/**
+ * On-demand access to files under `assets/` in your own package (2026-12-18+). Keep `main.js` small and load big
+ * parts — code chunks, wasm, fonts — the first time they are needed. `main.js` is not a module, so there is no
+ * top-level `await`: do the loading inside an async function, and catch failures:
+ *
+ * ```js
+ * async function loadEngine() {
+ *   const url = ctx.assets?.url('assets/engine.js')
+ *   if (!url) return null                        // older host, unsupported platform, unsigned package → degrade
+ *   try { return await import(url) } catch { return null }   // a URL is not a promise that the load succeeds
+ * }
+ * ```
+ *
+ * Only packages whose root `SIGNATURE` verifies against a key pinned in the app get URLs (for now: official packages).
+ * Only signed files under `assets/` are served — never `manifest.json`, `SIGNATURE` or your entry file — and each
+ * response is checked against its signed sha256. URLs carry the installed version: after an update, old URLs stop
+ * resolving instead of mixing versions — call `url()` again.
+ *
+ * Workers must be same-origin: `fetch` the script and start it from a `blob:` URL. Inside such a worker, relative
+ * `import` / `fetch` no longer resolve against your package; pass it absolute URLs from `ctx.assets.url()`.
+ * Assets are not secret: other plugins in the same window can read them too. Never put credentials in your package.
+ */
+export interface PluginAssetsApi {
+  /** URL of `relPath` — the full posix path inside your package, `assets/` prefix included (`assets/engine.js`) —
+   *  from the host's last verified listing of your package, or `null` when it can't be served here (not the local
+   *  desktop app, unsigned, not listed, outside `assets/`, plugin disabled). Never throws; the load itself can still
+   *  fail (the package changed on disk, an update replaced it), so callers must handle that. */
+  url(relPath: string): string | null
+}
+
 export interface PluginContext {
   /** Non-enumerable host capabilities for this activation. Older hosts omit this member. */
   readonly host?: PluginHost
@@ -2576,6 +2606,9 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
+   *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
+  assets?: PluginAssetsApi
   /** Offer a translation service (DeepL, your own API…) to the whole app (2026-11-24+; same gate as
    *  `ctx.tangu.translate`). See {@link TranslationEngineContribution}. Returns an unregister function; disabling or
    *  reloading the plugin unregisters too. */
@@ -3892,6 +3925,9 @@ export interface AmadeusPlugin {
   defaultOff?: boolean
   /** External source that the app seeds itself (electron/builtinPlugins.ts): shown as 「内置」, no uninstall,
    *  but still an external source for load/reload purposes (never set `builtin` for these). */
+  /** Host-issued package asset root and the signed files reachable under it (desktop, official packages only). */
+  assetBase?: string
+  assetFiles?: string[]
   preinstalled?: boolean
   /** Preinstalled bundle with a main-process half (Forsion Extend): that half loads before any window and can't be unloaded,
    *  so its settings toggle decides whether it loads on the next launch (`bundleOff`), and flipping it needs a restart. */

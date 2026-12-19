@@ -43,7 +43,12 @@ vi.mock('../components/HumanCollaborationPanel', () => ({}))
 vi.mock('../components/UninstallDialog', () => ({}))
 vi.mock('./EngineHarnessRows', () => ({}))
 vi.mock('../components/phoneList', () => ({}))
-vi.mock('./agentProfileNav', () => ({}))
+// 导航函数不需要;面板出口 / 草稿表(同模块)给最小替身:不在面板里 = 就地跳
+vi.mock('./agentProfileNav', () => ({
+  useNavOut: () => ({ inPanel: false, can: () => true, go: (here: () => void) => here() }),
+  PanelNavProvider: ({ children }: { children?: unknown }) => children,
+  profileDrafts: new Map(), stashDraftHandoff: () => {}, DRAFT_HANDOFF_EVENT: 'forsion:agent-draft-handoff',
+}))
 vi.mock('../components/CapabilityMenu', () => ({ CapabilityMenu: () => null }))
 vi.mock('./AgentStandIns', () => ({ AgentStandInGroup: () => null }))
 

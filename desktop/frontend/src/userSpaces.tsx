@@ -1,3 +1,4 @@
+import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
 import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
@@ -370,7 +371,7 @@ async function loadUserSpacesOnce(): Promise<void> {
     if (addon === true && (!plugin || !running.has(plugin))) continue
     if (plugin === 'forsion-extend' && slug === 'guide') continue
     if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
-    const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t), appVersion, reservedIds: BUILTIN_IDS })
+    const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t) && !FLOAT_ONLY_VIEWS.has(t), appVersion, reservedIds: BUILTIN_IDS })
     if (!r.ok) {
       console.warn(`[spaces] 跳过 ${slug}: ${r.error}`)
       if (plugin && running.has(plugin)) {
