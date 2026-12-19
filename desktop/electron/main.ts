@@ -9,7 +9,7 @@ import { createContentSyncHost } from './createContentSyncHost'
 import { createLegacyHumanGate } from './legacyHumanGate'
 /** 卡三 §7:旧的账号级内容同步跟不上 Human 库时的最低 Extend 版本闸(记录在 forsionHome;装载 Extend 时记下实际版本)。 */
 const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
-import { asrBackendFor } from './asrSelection'
+import { asrBackendFor, voiceInputBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
 import { batchAsrChoice, voiceInputCloudUrl } from '../shared/voiceInputStream'
 import { registerDictation } from './dictation'
@@ -5432,7 +5432,10 @@ app.whenReady().then(async () => {
   registerVoiceInputStream(isTrustedSender, async (requestedModel) => {
     const cfg = await loadConfig()
     // 本地离线模型也走流:主进程边收边解,和云端实时转写同一套事件(asrLocalStream.ts),说着就出字。
-    if (asrBackendFor(cfg.asrBackend, undefined, localModelReady()) === 'local') return { local: true, decoder: () => localStreamDecoder() }
+    // A model the caller names (a plugin's own choice) wins over the global slot; `local` not ready = no stream.
+    const backend = voiceInputBackendFor(cfg.asrBackend, requestedModel, localModelReady())
+    if (!backend) return null
+    if (backend === 'local') return { local: true, decoder: () => localStreamDecoder() }
     const modelId = (requestedModel || cfg.asrModelId || '').trim()
     const i = modelId.indexOf('/')
     const provider = i > 0 ? (await readProvidersFile()).find((p) => p.providerId === modelId.slice(0, i)) : undefined

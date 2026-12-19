@@ -161,7 +161,15 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
   const cat = (cached?.models ? cached : await ensureCatalog('home', { force: !!cached }))?.models
   if (kind === 'asr') {
     const local = await window.tangu?.asrLocalStatus?.().catch(() => null)
-    const models = (cat?.models || []).filter(m => m.modelType === 'asr').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: false }))
+    const hosted = (cat?.models || []).filter(m => m.modelType === 'asr').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: false }))
+    // Speech models of saved direct connections: the engine catalog does not list them (recognition runs on the
+    // desktop side), the desktop's own picker adds them the same way (modelKinds.catalogByKind). Ids only, no keys.
+    const saved = await window.tangu?.listProviders?.().catch(() => null)
+    const seen = new Set(hosted.map(m => m.id))
+    const direct = (Array.isArray(saved) ? saved : []).flatMap(p => (Array.isArray(p?.asrModelIds) ? p.asrModelIds : [])
+      .filter((id): id is string => typeof id === 'string' && !!id).map(id => ({ id: `${p.providerId}/${id}`, name: id, provider: p.providerId, source: 'direct' as const, available: true, supportsCorrection: false })))
+      .filter(m => !seen.has(m.id) && (seen.add(m.id), true))
+    const models = [...hosted, ...direct]
     return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : models.find(m => m.source === 'direct' && m.id === cfg?.asrModelId)?.id || cat?.fileTranscriptionModelId || '' }
   }
   const llm = (cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true }))
