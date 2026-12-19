@@ -46,7 +46,7 @@ export interface WebEntryRow {
 export interface WebEntryPlace {
   /** This page's address. */
   here: string
-  /** Base that directory `workspace` paths are resolved against; null = those rows are not clickable. */
+  /** The page's own base for directory `workspace` paths (member pages); the reply's accountOrigin wins over it. */
   apiBase: string | null
   /** This is an organization member page (current = the Unit in this page's path), not a public entry. */
   member: boolean
@@ -55,6 +55,11 @@ export interface WebEntryPlace {
 const MEMBER_UNIT_RE = /\/units\/([0-9a-zA-Z-]{8,64})\//
 
 /** The absolute address of a directory row on the web; null = no way in here (`device` / `space` / `frame` are not for the web). */
+/** Base for `workspace` paths: the reply's accountOrigin + /api first, else the page's own (member pages), else none. */
+export function workspaceBase(dir: Pick<UnitDirectory, 'accountOrigin'>, pageApiBase: string | null): string | null {
+  return dir.accountOrigin ? dir.accountOrigin + '/api' : pageApiBase
+}
+
 export function webRowUrl(r: DirectoryRow, apiBase: string | null): string | null {
   for (const e of r.enter) {
     if (e.via === 'entry') return e.url
@@ -69,11 +74,12 @@ export function webRowUrl(r: DirectoryRow, apiBase: string | null): string | nul
 export function webEntryRows(dir: UnitDirectory, place: WebEntryPlace, lang: 'zh' | 'en'): WebEntryRow[] {
   const orgs: WebEntryRow[] = []
   const pub: WebEntryRow[] = []
+  const base = workspaceBase(dir, place.apiBase)
   for (const r of dir.rows) {
     if (!isOrgRow(r) && !isPublicRow(r)) continue
-    const url = webRowUrl(r, place.apiBase)
+    const url = webRowUrl(r, base)
     const status = r.status === 'unknown' ? null : r.status
-    const hint = rowHint(r, place.apiBase ? ['entry', 'workspace'] : ['entry'])
+    const hint = rowHint(r, base ? ['entry', 'workspace'] : ['entry'])
     if (isOrgRow(r)) {
       orgs.push({ id: r.id, kind: 'org', url, name: r.name, place: pickLabel(r.roleLabel, lang) || null, status,
         group: r.group ? { id: r.group.id, title: pickLabel(r.group.title, lang) } : null, blocked: r.blocked ?? null, hint, current: false })

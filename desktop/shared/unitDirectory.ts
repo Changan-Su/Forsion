@@ -167,6 +167,16 @@ export function validHomeUrl(raw: unknown): raw is string {
   return true
 }
 
+/**
+ * `accountOrigin`: the `home.url` rule, and a bare origin (path `/`). A trailing slash on a bare origin is tidied
+ * away (`https://x.example/` → `https://x.example`); anything with a path is not one. null = not valid.
+ */
+export function parseAccountOrigin(raw: unknown): string | null {
+  if (!validHomeUrl(raw)) return null
+  const u = new URL(raw)
+  return u.pathname === '/' ? u.origin : null
+}
+
 function parseHome(raw: unknown): UnitDirectory['home'] {
   const h = obj(raw)
   return h && validHomeUrl(h.url) ? { url: h.url } : null
@@ -204,7 +214,7 @@ export function parseUnitDirectory(json: unknown): UnitDirectory | null {
     seen.add(row.id)
     rows.push(row)
   }
-  return { home: parseHome(j.home), sources, rows, ...(Object.keys(incomplete).length ? { incomplete } : {}) }
+  return { home: parseHome(j.home), accountOrigin: parseAccountOrigin(j.accountOrigin), sources, rows, ...(Object.keys(incomplete).length ? { incomplete } : {}) }
 }
 
 // ── fallback: the older replies ─────────────────────────────────────────────────────────────
@@ -298,7 +308,7 @@ export function directoryFromLegacy(input: { unitsJson?: unknown; webEntriesJson
       if (!list.length || rows.length > before) sources.public = 'ok'
     }
   }
-  return { home: null, sources, rows }
+  return { home: null, accountOrigin: null, sources, rows }
 }
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -398,7 +408,11 @@ export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, nex
     }
     for (const r of from) if (!seen.has(r.id)) { seen.add(r.id); rows.push(r) }
   }
-  return { home: opts.keepHome ? prev?.home ?? null : next.home, sources: { ...next.sources }, rows, stale }
+  return {
+    home: opts.keepHome ? prev?.home ?? null : next.home,
+    accountOrigin: opts.keepHome ? prev?.accountOrigin ?? null : next.accountOrigin ?? null,
+    sources: { ...next.sources }, rows, stale,
+  }
 }
 
 // ── localStorage, keyed by account ──────────────────────────────────────────────────────────
@@ -425,7 +439,7 @@ export function readDirectoryCache(store: KV | null, accountId: string | null | 
 
 export function writeDirectoryCache(store: KV | null, accountId: string | null | undefined, dir: CachedDirectory): void {
   if (!store || !accountId) return
-  try { store.setItem(directoryCacheKey(accountId), JSON.stringify({ v: 1, home: dir.home, sources: dir.sources, rows: dir.rows, stale: dir.stale })) } catch { /* memory only */ }
+  try { store.setItem(directoryCacheKey(accountId), JSON.stringify({ v: 1, home: dir.home, accountOrigin: dir.accountOrigin ?? null, sources: dir.sources, rows: dir.rows, stale: dir.stale })) } catch { /* memory only */ }
 }
 
 /**
@@ -438,6 +452,7 @@ export const PUBLIC_CACHE_ID = '*public'
 export function publicOnlyDirectory(dir: CachedDirectory): CachedDirectory {
   return {
     home: null,
+    accountOrigin: null,
     sources: { devices: 'unavailable', orgs: 'unavailable', public: dir.sources.public, personal: 'unavailable' },
     rows: dir.rows.filter((r) => r.kind === 'public-island'),
     stale: dir.stale.public ? { public: true } : {},

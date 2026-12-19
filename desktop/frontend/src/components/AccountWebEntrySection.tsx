@@ -23,7 +23,7 @@ import { registerMessages, translate, useI18n } from '../i18n'
 import { blockedText } from './unitDirectoryText'
 import {
   clearWebEntries, currentWebDirectory, primeWebEntries, useWebEntries, webDirectoryInfo, webEntriesAvailable, webEntriesCacheId,
-  webEntriesShown, webEntryBlocked, webEntryRows, webRowFresh, webRowUrl, type WebEntryRow,
+  webEntriesShown, webEntryBlocked, webEntryRows, webRowFresh, webRowUrl, workspaceBase, type WebEntryRow,
 } from './webEntries'
 import type { CachedDirectory } from '../../../shared/unitDirectory'
 
@@ -62,7 +62,7 @@ const targetNow = (id: string): Target | null | undefined => {
   if (!dir) return undefined
   if (id === 'home') return dir.home ? { url: dir.home.url, status: null } : null
   const r = dir.rows.find((x) => x.id === id)
-  return r ? { url: webRowUrl(r, placeNow().apiBase), status: r.status === 'unknown' ? null : r.status } : null
+  return r ? { url: webRowUrl(r, workspaceBase(dir, placeNow().apiBase)), status: r.status === 'unknown' ? null : r.status } : null
 }
 
 /** Switch this tab to another row. Resolves with why it stayed, or never (the page is leaving).

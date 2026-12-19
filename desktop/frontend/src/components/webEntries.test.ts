@@ -82,6 +82,24 @@ describe('webEntryRows', () => {
   })
 })
 
+describe('workspace links: the reply\'s accountOrigin first (1.7 #11)', () => {
+  const withOrigin = (origin: string | undefined) => parseUnitDirectory({ ...v1([org()]), ...(origin ? { accountOrigin: origin } : {}) })!
+  it('public entry (no page origin): the reply\'s origin makes the organization row clickable, at <origin>/api + path', () => {
+    const row = webEntryRows(withOrigin('https://account.example.com'), { here: HOME, apiBase: null, member: false }, 'en')[1]
+    expect(row).toMatchObject({ kind: 'org', url: `https://account.example.com/api/units/${ORG}/open?member=1`, hint: null })
+  })
+  it('no accountOrigin in the reply: as before (member page uses its own; public entry is grey)', () => {
+    expect(webEntryRows(withOrigin(undefined), { here: HOME, apiBase: API, member: true }, 'en')[1].url).toBe(`${API}/units/${ORG}/open?member=1`)
+    const grey = webEntryRows(withOrigin(undefined), { here: HOME, apiBase: null, member: false }, 'en')[1]
+    expect(grey.url).toBeNull()
+    expect(webEntryBlocked(grey)).toBe('unavailable')
+  })
+  it('both: the reply wins over the page', () => {
+    expect(webEntryRows(withOrigin('https://account.example.com'), { here: HOME, apiBase: API, member: true }, 'en')[1].url)
+      .toBe(`https://account.example.com/api/units/${ORG}/open?member=1`)
+  })
+})
+
 describe('fix J: grey wording', () => {
   it('blocked = "access restricted"; not-enabled says nothing; rowHint\'s open-on-desktop is not swallowed', async () => {
     const { blockedText } = await import('./unitDirectoryText')

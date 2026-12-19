@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  clearDirectoryCaches, deviceUnitInfo, rowHint, validHomeUrl, publicOnlyDirectory, PUBLIC_CACHE_ID, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
+  clearDirectoryCaches, deviceUnitInfo, rowHint, validHomeUrl, parseAccountOrigin, publicOnlyDirectory, PUBLIC_CACHE_ID, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
   readDirectoryCache, readUnitDirectory, writeDirectoryCache, type UnitDirectory,
 } from './unitDirectory'
 
@@ -363,6 +363,37 @@ describe('mergeDirectory', () => {
   })
 })
 
+describe('accountOrigin (1.7 #11)', () => {
+  it('a bare origin under the home.url rule; a trailing slash on it is tidied away; anything else is null', () => {
+    for (const [raw, out] of [
+      ['https://account.example.com', 'https://account.example.com'],
+      ['https://account.example.com/', 'https://account.example.com'],
+      ['https://account.example.com:8443', 'https://account.example.com:8443'],
+      ['http://localhost:3000', 'http://localhost:3000'],
+      ['http://127.0.0.1:8080/', 'http://127.0.0.1:8080'],
+    ] as const) {
+      expect(parseAccountOrigin(raw)).toBe(out)
+      expect(parseUnitDirectory(v1([], { accountOrigin: raw }))!.accountOrigin).toBe(out)
+    }
+    for (const bad of ['https://account.example.com/api', 'https://account.example.com/x/', 'http://account.example.com', 'https://u:p@account.example.com',
+      'https://account.example.com/?a=1', 'https://account.example.com#x', '', null, 42, undefined]) {
+      expect(parseAccountOrigin(bad)).toBeNull()
+    }
+    expect(parseUnitDirectory(v1([]))!.accountOrigin).toBeNull()
+    expect(directoryFromLegacy({ unitsJson: { units: [] } }).accountOrigin).toBeNull()
+  })
+  it('merge: this reply\'s value when it is a v1 read; the last one on a fallback; kept in the cache', () => {
+    const prev = mergeDirectory(null, parseUnitDirectory(v1([], { accountOrigin: 'https://account.example.com' }))!)
+    expect(prev.accountOrigin).toBe('https://account.example.com')
+    expect(mergeDirectory(prev, directoryFromLegacy({ unitsJson: { units: [] } }), { keepHome: true }).accountOrigin).toBe('https://account.example.com')
+    expect(mergeDirectory(prev, parseUnitDirectory(v1([]))!).accountOrigin).toBeNull()
+    const m = new Map<string, string>()
+    const s = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v) }, removeItem: (k: string) => { m.delete(k) } }
+    writeDirectoryCache(s, 'acct-1', prev)
+    expect(readDirectoryCache(s, 'acct-1')!.accountOrigin).toBe('https://account.example.com')
+  })
+})
+
 describe('fix B: home url', () => {
   it('https with any path, root or no trailing slash; http only on localhost; no credentials, query or fragment', () => {
     for (const ok of ['https://home.example.com/', 'https://home.example.com', 'https://home.example.com/app', 'https://home.example.com/app/', 'http://localhost:5173/', 'http://127.0.0.1:8080/app']) {
@@ -480,7 +511,8 @@ describe('a reply in the shape the service sends parses whole', () => {
       { id: 'pub-ffff-0006', kind: 'public-island', name: { zh: '另一个', en: 'Other' }, place: null, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'online', enter: [], blocked: 'blocked' },
       { id: 'entry:site-2', kind: 'public-island', name: { zh: '入口', en: 'Entry' }, place: null, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'unknown', enter: [{ via: 'entry', url: 'https://b.example.com/web/' }] },
     ]
-    const d = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows })!
+    const d = parseUnitDirectory({ v: 1, home: { url: null }, accountOrigin: 'https://account.example.com', sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows })!
+    expect(d.accountOrigin).toBe('https://account.example.com')
     expect(d.rows.map((r) => r.id)).toEqual(rows.map((r) => r.id))
     expect(d.rows.map((r) => r.enter.map((e) => e.via))).toEqual(rows.map((r) => r.enter.map((e) => e.via)))
     expect(d.incomplete).toBeUndefined()

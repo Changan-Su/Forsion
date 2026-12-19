@@ -1493,6 +1493,8 @@ export interface DirectoryRow {
 export interface UnitDirectory {
   /** Where "My Forsion" goes; null = do not draw that row. */
   home: { url: string } | null
+  /** The central account origin (no `/api`) web pages resolve `workspace` paths against; null = not sent / not valid. */
+  accountOrigin?: string | null
   sources: DirectorySources
   rows: DirectoryRow[]
   /** Client side only: sources where this read dropped a row it could not parse (so the list is not the whole truth). */
