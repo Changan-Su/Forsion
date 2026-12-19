@@ -170,7 +170,9 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
   }
   const flush = (): void => {
     if (dirty.current.size === 0) return
-    void write(Object.fromEntries([...dirty.current].map((k) => [k, latest.current[k]]))).catch(() => {})
+    const patch = Object.fromEntries([...dirty.current].map((k) => [k, latest.current[k]]))
+    // Not saved: keep the edit on screen and send it again with the next save, unless it changed meanwhile.
+    void write(patch).catch(() => { for (const [k, v] of Object.entries(patch)) if (Object.is(latest.current[k], v)) dirty.current.add(k) })
   }
   const flushRef = useRef(flush)
   flushRef.current = flush

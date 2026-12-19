@@ -167,7 +167,12 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
   const llm = (cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true }))
   // Chat: conversation models only (no machine translation). Empty follows the desktop's default chat model (what a new
   // conversation on this machine uses), not this window's model and not the engine catalog's own default.
-  if (kind === 'chat') return { models: llm, defaultModelId: defaultModelOf({ cfg: useApp.getState().cfg, modelsResp: cat ?? null }, HOME_REF) || cat?.defaultModelId || '' }
+  if (kind === 'chat') {
+    // A plugin can ask before the app store has loaded its config; read the saved config then.
+    const app = useApp.getState()
+    const deskCfg = app.cfgLoaded || !cfg ? app.cfg : cfg
+    return { models: llm, defaultModelId: defaultModelOf({ cfg: deskCfg, modelsResp: cat ?? null }, HOME_REF) || cat?.defaultModelId || '' }
+  }
   const models = [
     ...llm,
     ...(cat?.translateModels || []).map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider || 'Forsion', source: 'forsion' as const, available: true, supportsCorrection: false })),

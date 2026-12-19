@@ -349,9 +349,13 @@ describe('插件本次调用模型目录', () => {
     expect(chat.models.map(m => m.id)).toEqual(['home-chat', 'home-mini'])
     expect(chat.defaultModelId).toBe('home-chat')
     // The desktop's configured default wins over the engine catalog's default (a new conversation uses it).
-    const cfg0 = useApp.getState().cfg
-    useApp.setState({ cfg: { ...cfg0, modelId: 'home-mini' } } as never)
-    try { expect((await modelCatalog('chat')).defaultModelId).toBe('home-mini') } finally { useApp.setState({ cfg: cfg0 } as never) }
+    const { cfg: cfg0, cfgLoaded: loaded0 } = useApp.getState()
+    useApp.setState({ cfg: { ...cfg0, modelId: 'home-mini' }, cfgLoaded: true } as never)
+    try { expect((await modelCatalog('chat')).defaultModelId).toBe('home-mini') } finally { useApp.setState({ cfg: cfg0, cfgLoaded: loaded0 } as never) }
+    // Before the store has its config, the saved config decides.
+    vi.stubGlobal('window', { tangu: { getConfig: async () => ({ modelId: 'home-mini' }) } })
+    useApp.setState({ cfgLoaded: false } as never)
+    try { expect((await modelCatalog('chat')).defaultModelId).toBe('home-mini') } finally { useApp.setState({ cfgLoaded: loaded0 } as never) }
     expect(PLUGIN_MODEL_KINDS).toEqual(['asr', 'translation', 'chat'])
   })
 })
