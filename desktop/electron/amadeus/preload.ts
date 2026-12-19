@@ -99,6 +99,7 @@ const api: AmadeusApi = {
   exportExternalPdf: (p, name, bytes) => ipcRenderer.invoke(IPC.exportExternalPdf, p, name, bytes),
   readExternalPdf: (p, annotations) => ipcRenderer.invoke(IPC.readExternalPdf, p, annotations),
   readExternalOffice: (p) => ipcRenderer.invoke(IPC.readExternalOffice, p),
+  openExternalWithSystem: (p) => ipcRenderer.invoke(IPC.openExternalWithSystem, p),
   writeExternalPdfAnnotations: (p, bytes, backup) => ipcRenderer.invoke(IPC.writeExternalPdfAnnotations, p, bytes, backup),
   saveAttachment: (pagePath, fileName, bytes, opts) =>
     ipcRenderer.invoke(IPC.saveAttachment, pagePath, fileName, bytes, opts),

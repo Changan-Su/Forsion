@@ -8,6 +8,7 @@ import { isHostPath } from '@amadeus-shared/pdfLink'
 import { scopeFileExtension } from '../amadeus/plugins/fileExtension'
 import { externalPdfSurface } from '../amadeus/plugins/externalPdfSurface'
 import { externalOfficeSurface } from '../amadeus/plugins/externalOfficeSurface'
+import { fileOpenWithSystem } from '../amadeus/plugins/fileOpenWithSystem'
 import { useWorkspace, type ViewProps } from '@lcl/engine'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { usePageStore, pageStoreFor } from '../amadeus/store/pageStore'
@@ -88,8 +89,10 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       ? /\.pdf$/i.test(filePath) ? externalPdfSurface(filePath, amadeus)
         : pluginTakeoverSuffix(filePath) ? externalOfficeSurface(filePath, amadeus) : null
       : null
+    // file.openWithSystem:只认这一份文件(库里走 openVaultFile,库外走主进程按只读桥同样的校验再打开)
+    const system = fileOpenWithSystem(filePath, isHostPath(filePath), amadeus ?? {})
     const extension = extendView ? scopeFileExtension(extendView) : null
-    const disposeSurface = (): void => { extension?.dispose(); external?.dispose(); vs.dispose() }
+    const disposeSurface = (): void => { extension?.dispose(); external?.dispose(); system.dispose(); vs.dispose() }
     const dereg = addPluginViewTeardown(pluginId, disposeSurface)
     // 视图内跟车:插件经 surface.loadPage 在本视图里换到另一个同类型文件(或标题栏 renamePage 改名),本 scope
     // 的 activePage 一变,leaf 参数跟着换 —— 否则布局 / 重启还指着旧文件,插件拿 file.filePath 写的也是旧文件。
@@ -134,7 +137,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     }
     let cleanup: (() => void | Promise<void>) | void
     try {
-      cleanup = ft.mount(el, { filePath, ...(external ? { io: external.io } : {}), surface: vs.surface, onGoto, ...(extension ? { extendView: extension.controller } : {}) })
+      cleanup = ft.mount(el, { filePath, ...(external ? { io: external.io } : {}), surface: vs.surface, onGoto, ...(extension ? { extendView: extension.controller } : {}), ...(system.open ? { openWithSystem: system.open } : {}) })
     } catch (e) {
       console.error('[amadeus] 插件文件视图挂载失败', e)
     }
@@ -161,6 +164,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       // A file plugin may flush pending edits before returning its mount.
       // Disable still revokes synchronously through addPluginViewTeardown.
       vs.dispose() // Page surfaces still revoke synchronously on every close.
+      system.dispose()
       if (external && saving) void Promise.resolve(saving).catch(console.error).finally(() => { dereg(); external.dispose() })
       else { dereg(); external?.dispose() }
       // 微任务后再摘容器:插件的延迟 unmount 还要在它身上跑一拍(直接 remove 会让 React 卸到

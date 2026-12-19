@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { readExternalOffice } from './externalFile'
+import { externalSystemOpenPath, readExternalOffice } from './externalFile'
 
 const homes: string[] = []
 afterEach(async () => { await Promise.all(homes.splice(0).map((p) => fs.rm(p, { recursive: true, force: true }))) })
@@ -39,5 +39,20 @@ describe('external Office read bridge', () => {
     await expect(readExternalOffice(path.join(h, 'big.xlsx'), 16)).rejects.toThrow('too large')
     expect((await readExternalOffice(path.join(h, 'big.xlsx'), 32)).byteLength).toBe(32)
     expect(await fs.readFile(secret, 'utf8')).toBe('secret')
+  })
+
+  it('system-open path: only the validated PDF / Office file itself', async () => {
+    const h = await home()
+    const secret = path.join(h, 'run.command')
+    await fs.writeFile(secret, '#!/bin/sh')
+    for (const name of ['a.pdf', 'b.docx', 'c.xlsx', 'd.pptx', 'macro.xlsm']) await fs.writeFile(path.join(h, name), 'x')
+    await fs.symlink(secret, path.join(h, 'alias.pdf'))
+    for (const name of ['a.pdf', 'b.docx', 'c.xlsx', 'd.pptx']) {
+      expect(await externalSystemOpenPath(path.join(h, name))).toBe(path.join(await fs.realpath(h), name))
+    }
+    await expect(externalSystemOpenPath(secret)).rejects.toThrow('absolute')
+    await expect(externalSystemOpenPath(path.join(h, 'macro.xlsm'))).rejects.toThrow('absolute')
+    await expect(externalSystemOpenPath('b.docx')).rejects.toThrow('absolute')
+    await expect(externalSystemOpenPath(path.join(h, 'alias.pdf'))).rejects.toThrow('regular')
   })
 })

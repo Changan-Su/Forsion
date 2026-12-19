@@ -1299,7 +1299,15 @@ export interface FileTypeContribution {
    *  unsubscribe; the host also drops the subscription when the view closes. */
   mount(
     el: HTMLElement,
-    file: { filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void },
+    file: {
+      filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void
+      /** Open **this** file with the operating system's default app (2026-12-19+, desktop). Use it for a fallback button
+       *  when your view cannot show the file (damaged, macro-enabled, encrypted). Bound to this file: it takes no path.
+       *  Vault files open like the tree's "Open with the system app"; files outside the vault only for `.pdf` /
+       *  `.docx` / `.xlsx` / `.pptx`. Resolves false when the host could not open it. Absent on hosts without system
+       *  apps (web, mobile) and on older hosts — hide the button then. */
+      openWithSystem?: () => Promise<boolean>
+    },
   ): (() => void | Promise<void>) | void
 }
 

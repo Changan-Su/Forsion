@@ -25,6 +25,15 @@ export async function checkedExternalPath(file: string, suffixes: readonly strin
   return { dir, source, real: await fs.realpath(source) }
 }
 
+/** Suffixes a plugin file view may hand to the system app (`file.openWithSystem`): the same set the bridges serve. */
+export const SYSTEM_OPEN_SUFFIXES = ['.pdf', ...OFFICE_SUFFIXES] as const
+
+/** Validate an external file view's own path, then return the real path to hand to `shell.openPath`.
+ * Same checks as the read bridge: absolute, .pdf/.docx/.xlsx/.pptx, last component a regular file (no symlink). */
+export async function externalSystemOpenPath(file: string): Promise<string> {
+  return (await checkedExternalPath(file, SYSTEM_OPEN_SUFFIXES, 'PDF or Office')).real
+}
+
 /** Read a .docx / .xlsx / .pptx outside the vault. Read-only; rejects symlinks, other suffixes,
  * relative paths and files over MAX_OFFICE_BYTES. */
 export async function readExternalOffice(file: string, max = MAX_OFFICE_BYTES): Promise<Uint8Array> {

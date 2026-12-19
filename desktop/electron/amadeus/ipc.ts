@@ -3,7 +3,7 @@ import { contentSyncOwned, contentSyncOwnedStrict, readMaskedAmadeusConfig } fro
 import { readLegacyCutoverRoots } from '../legacyCutoverRoots'
 import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
-import { readExternalOffice } from './externalFile'
+import { externalSystemOpenPath, readExternalOffice } from './externalFile'
 import { constants as fsConstants, promises as fs, readdirSync, readFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
@@ -1101,6 +1101,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   handle(IPC.readExternalPdf, (_e, p: string, annotations?: boolean) => readExternalPdf(p, annotations))
   // Office files outside the vault: read only. Deliberately no write / sidecar / export handler.
   handle(IPC.readExternalOffice, (_e, p: string) => readExternalOffice(p))
+  // file.openWithSystem for an external file view: only a validated .pdf/.docx/.xlsx/.pptx path, never an arbitrary one.
+  handle(IPC.openExternalWithSystem, async (_e, p: string) => !(await shell.openPath(await externalSystemOpenPath(p))))
   handle(IPC.writeExternalPdfAnnotations, (_e, p: string, bytes: Uint8Array, backup?: number) => writeExternalPdfAnnotations(p, bytes, backup))
 
   // ── 插件私有数据 blob(ctx.loadData / ctx.saveData)。~/.forsion/plugins-data/<id>.json。

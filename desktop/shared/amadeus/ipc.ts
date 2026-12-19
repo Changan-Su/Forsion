@@ -33,6 +33,7 @@ export const IPC = {
   statPath: 'vault:stat',
   readExternalPdf: 'pdf:external-read',
   readExternalOffice: 'office:external-read',
+  openExternalWithSystem: 'file:external-open-system',
   exportExternalPdf: 'pdf:external-export',
   writeExternalPdfAnnotations: 'pdf:external-annotations',
   saveAttachment: 'attachment:save',
@@ -1244,6 +1245,9 @@ export interface AmadeusApi {
   /** Desktop file-view access to an external .docx / .xlsx / .pptx. Read-only: there is no write, sidecar or save-as
    *  counterpart. Rejects relative paths, other suffixes, symlinks and files over the host's size cap. */
   readExternalOffice?(path: string): Promise<Uint8Array>
+  /** Desktop file-view access: open an external .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` in plugin file views). Same path checks as the read bridges; false = the OS refused. */
+  openExternalWithSystem?(path: string): Promise<boolean>
   /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
   attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).
