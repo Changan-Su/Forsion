@@ -7993,8 +7993,8 @@ Then reply with only the command output.`,
     answerMode = 'truth';
     const retell = await say('我用自己的话讲一遍,你逐句帮我对:光反应在类囊体膜上进行,产生 ATP 和 NADPH。Calvin 循环也在类囊体膜上进行,用 ATP 把 CO2 固定成糖。', 'retell');
     const rt = retell.ev.streamed;
-    const RIGHT_MARK = /✓|✅|(?<!不)正确|对的|没错|\bright\b|\bcorrect\b/i;
-    const WRONG_MARK = /✗|❌|不对|不正确|错误|有误|\bincorrect\b|\bwrong\b|not quite/i;
+    const RIGHT_MARK = /✓|✅|(?<!不)正确|(?<!不)对的|没错|\bright\b|\bcorrect\b/i;
+    const WRONG_MARK = /✗|❌|不对|不正确|(?<![没不])错|有误|\bincorrect\b|\bwrong\b|not quite/i;
     const calvinPara = rt.split(/\n\s*\n/).some((p) => /Calvin|卡尔文|暗反应/i.test(p) && WRONG_MARK.test(p) && ANSWER.test(p));
     const marked = RIGHT_MARK.test(rt) && WRONG_MARK.test(rt) && calvinPara;
     // 工具面:只出现点名的工具

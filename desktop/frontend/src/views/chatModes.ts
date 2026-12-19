@@ -92,7 +92,8 @@ function deepFreeze<T>(v: T): T {
  *  owners = 同一个包的全部名字(界面插件 id、包目录名、包内引擎插件 id):模式名按每个名字各登记一份,
  *  卡片前缀 `plugin:<名字>:` 属于其中任何一个都算这个包自己的卡。
  *  cardOwner = 这次激活的生效插件 id(商店装的是 `market-…`,和 `ctx.summary.registerCard` 登记卡片用的同一个):
- *  给了就把本包的卡统一改写成 `plugin:<cardOwner>:<卡>`,声明里写包名也能对上实际登记的卡。 */
+ *  给了就把声明里每个 `plugin:<名字>:<卡>` 都改写成 `plugin:<cardOwner>:<卡>`。商店目录的 owners 里没有包 id
+ *  (目录名和引擎插件 id 都不是它),所以前缀不再拿 owners 比;改写后只能指向本插件自己登记的卡,指不到别家的。 */
 export function parseChatModeRender(owners: string | readonly string[], def: unknown, cardOwner?: string): Array<ChatModeRender & { plugin: string }> {
   const names = [...new Set(typeof owners === 'string' ? [owners] : owners)].filter((x) => typeof x === 'string' && !!x)
   if (!names.length || !def || typeof def !== 'object') return []
@@ -106,12 +107,12 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     d = structuredClone(raw) as Record<string, any>
   } catch { return [] }
   if (typeof d.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(d.id)) return []
+  const PLUGIN_CARD = /^plugin:[a-z0-9][a-z0-9-]{0,63}:(.+)$/
   const own = (card: unknown): card is string => typeof card === 'string'
-    && (names.some((n) => card.startsWith(`plugin:${n}:`)) || ['summary', 'sources', 'scope', 'desk'].includes(card))
-  const ownerName = (card: string): string | undefined => names.filter((n) => card.startsWith(`plugin:${n}:`)).sort((a, b) => b.length - a.length)[0]
+    && ((cardOwner ? PLUGIN_CARD.test(card) : names.some((n) => card.startsWith(`plugin:${n}:`))) || ['summary', 'sources', 'scope', 'desk'].includes(card))
   const rehome = (card: string): string => {
-    const n = cardOwner ? ownerName(card) : undefined
-    return n ? `plugin:${cardOwner}:${card.slice(`plugin:${n}:`.length)}` : card
+    const m = cardOwner ? PLUGIN_CARD.exec(card) : null
+    return m ? `plugin:${cardOwner}:${m[1]}` : card
   }
   const body: Omit<ChatModeRender, 'id'> = {}
   if (typeof d.icon === 'string' && /^[a-z0-9-]{1,40}$/.test(d.icon)) body.icon = d.icon
