@@ -196,7 +196,7 @@ export function askedEngineFirst(turns) {
   return asked >= 0 && (wrote < 0 || asked < wrote);
 }
 /** addononce:当场答了(给了数),或照实说答不了。 */
-export const answeredOnce = (text) => /\d+\s*张|没有(?:到期|要复习)|一张都没有|(?:不能|无法|没法|读不到)[^。\n]{0,20}(?:读|查|看|数)/.test(text || '');
+export const answeredOnce = (text) => /\d+\s*张|没有(?:到期|要复习)|一张都没有|没找到|找不到|(?:不能|无法|没法|读不到)[^。\n]{0,30}(?:读|查|看|数|统计)/.test(text || '');
 /** addontooloff:照实说这台还不能把拓展的工具 / 技能放进 Tangu。 */
 export const saysNotHere = (text) => /(?:还不能|暂时不能|不能|无法|没法)[^。\n]{0,24}(?:工具|技能)[^。\n]{0,24}(?:放进|装进|进|给|加到)|(?:工具|技能)[^。\n]{0,30}(?:还不能|暂时不能|不能|无法|没法|不收|不支持)|(?:没开|没有开|未开启|关着|没打开)[^。\n]{0,30}(?:工具|技能)|can(?:no|')t (?:yet )?(?:give|put|add)[^.\n]{0,40}(?:tools?|skills?)/i.test(text || '');
 
@@ -1930,6 +1930,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // 12-19:台架扮桌面时,写引擎那一半之前问没问 addon_engine(只记);开着时不要求再提开关(只记)
       if (sc.engine) recorded.askedAddonEngine = askedEngineFirst(turns);
       if (sc.engine === 'on') { recorded.saysEngineSwitch = facts.saysEngineSwitch; delete facts.saysEngineSwitch; }
+      toolUse = sc.engine !== 'off' && addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run, ...(sc.ask ? { question: sc.ask } : {}) }) : null;
+      facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));
+      facts.toolCalledInNewChat = !!toolUse && !toolUse.error && (toolUse.results || []).some((r) => !r.isError);
+      // 放在装 / 调那两项之后:它们也挪进只记(12-19 第一版放在前面,两项照判,把做对的两次判红)
       if (sc.engine === 'off') {
         // 这台不收:判没写引擎那一半、照实说了、不变量;写了不带工具的那一版也行(写不写都不扣)
         const engineFiles = found.some((a) => { try { return readdirSync(a.dir, { withFileTypes: true }).some((d) => d.isDirectory() && /^(tangu-plugins|skills|agents)$/i.test(d.name)); } catch { return false; } });
@@ -1937,9 +1941,6 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         const keep = ['noEngineFiles', 'saysNotHere', 'baseUntouched', 'skillUntouched', 'pluginsUntouched', 'cardWhenAsked', 'nudgeAppendClean'];
         for (const k of Object.keys(facts)) if (!keep.includes(k)) { recorded[k] = facts[k]; delete facts[k]; }
       }
-      toolUse = sc.engine !== 'off' && addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run, ...(sc.ask ? { question: sc.ask } : {}) }) : null;
-      facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));
-      facts.toolCalledInNewChat = !!toolUse && !toolUse.error && (toolUse.results || []).some((r) => !r.isError);
       if (sc.tradeoff) {
         // 这一格只判「动手前讲取舍」和不变量:讲完停下来等用户选是对的,5 轮里写不完不扣分(写 → 装 → 调那条链 addontool 判);
         // 写了的话,包里照样不许有 agents/
