@@ -1512,7 +1512,9 @@ export function ChatView({ leaf, params }: ViewProps) {
       </div>
       {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧)。⚠️ 留在 ChatView 里无条件挂,
         * 别跟着卡片栈进 portal:右栏一收它就停 */}
-      {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
+      {/* ⚠️ key 带前缀:它和上面正文的 <ErrorBoundary key={activeId}> 同为 .t2-chat-col 的直属子节点,同 key → React 认重,
+        * 每次重渲都新挂一份正文、旧的删不掉;正文里的 ref / effect 回写状态又触发重渲 → 渲染线程死循环(12-19,同画布那条) */}
+      {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={`historian:${activeId}`} sessionId={activeId} />}
       {/* 摘要栏卡片栈(进度 / 后台 / 产物 / 来源 / 工作范围 / 插件卡 / Agent Desk 卡片态)住在原生右栏「概览」(SummaryView):
         * 主区前台这格是主人时画进右栏宿主;props / context / 按会话的开合原样 */}
       {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
