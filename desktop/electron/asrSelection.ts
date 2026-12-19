@@ -8,3 +8,13 @@ export function asrBackendFor(globalBackend: string | undefined, requested: 'loc
   }
   return globalBackend === 'local' && localReady ? 'local' : 'cloud'
 }
+
+/** Where a dictation stream runs. A model the caller names wins over the global slot (a plugin's own choice):
+ *  `local` streams on device, any other name streams from the cloud. `null` = the named on-device model is not
+ *  ready: the stream does not open, so the caller fails instead of sending `local` to the cloud as a model name. */
+export function voiceInputBackendFor(globalBackend: string | undefined, requestedModel: string | undefined, localReady: boolean): 'local' | 'cloud' | null {
+  const named = (requestedModel || '').trim()
+  if (named === 'local') return localReady ? 'local' : null
+  if (named) return 'cloud'
+  return globalBackend === 'local' && localReady ? 'local' : 'cloud'
+}

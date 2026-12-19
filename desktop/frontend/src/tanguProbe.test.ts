@@ -8,6 +8,7 @@ import { useSpaceStore, useWorkspace } from '@lcl/engine'
 import { installTanguProbe, START_CHAT_MAX_PROMPT, translateModelChoice, fimModelChoice, modelCatalog } from './tanguProbe'
 import * as inlineAiService from './services/inlineAi'
 import { readTangu } from './amadeus/plugins/tanguSeam'
+import { PLUGIN_MODEL_KINDS } from '../../shared/pluginModelPicker'
 import { useApp } from './stores/appStore'
 import { resolveNewSessionWorkspace } from './tangu/store/tanguSlice'
 import { rememberCatalog, useTargetCatalogs } from './services/engine/catalog'
@@ -335,6 +336,40 @@ describe('插件本次调用模型目录', () => {
     expect((await modelCatalog('asr')).defaultModelId).toBe('batch')
     rememberCatalog('home', { models: { models: [], translateModels: [{ id: 'mt', name: 'MT' }] } as never })
     expect(await modelCatalog('translation')).toMatchObject({ defaultModelId: 'mt', models: [{ id: 'mt', supportsCorrection: false }] })
+  })
+  it('asr lists the speech models of saved direct connections, which the engine catalog does not carry', async () => {
+    vi.stubGlobal('window', { tangu: { getConfig: async () => ({ asrModelId: 'Bailian/qwen3-asr-flash-realtime' }),
+      listProviders: async () => [{ providerId: 'Bailian', apiKey: 'never-read', asrModelIds: ['qwen3-asr-flash-realtime', 'speech'] }, { providerId: 'Other' }] } })
+    rememberCatalog('home', { models: { models: [{ id: 'Bailian/speech', name: 'Speech', provider: 'forsion-group', source: 'forsion', modelType: 'asr' }], fileTranscriptionModelId: 'batch' } as never })
+    const asr = await modelCatalog('asr')
+    expect(asr.models.map(m => m.id)).toEqual(['Bailian/speech', 'Bailian/qwen3-asr-flash-realtime'])
+    expect([asr.models[0].source, asr.models[0].provider], 'an id the desktop sends to a saved connection is shown as direct').toEqual(['direct', 'Bailian'])
+    expect(asr.models[1]).toEqual({ id: 'Bailian/qwen3-asr-flash-realtime', name: 'qwen3-asr-flash-realtime', provider: 'Bailian', source: 'direct', available: true, supportsCorrection: false })
+    expect(asr.defaultModelId).toBe('Bailian/qwen3-asr-flash-realtime')
+    expect(JSON.stringify(asr)).not.toContain('never-read')
+    vi.stubGlobal('window', { tangu: { getConfig: async () => ({}), listProviders: async () => { throw new Error('unreadable') } } })
+    expect((await modelCatalog('asr')).models).toMatchObject([{ id: 'Bailian/speech', source: 'forsion' }])
+  })
+  it('chat 只列对话模型,跟随的是缺省对话模型(不是翻译槽位、不是当前窗口的模型)', async () => {
+    vi.stubGlobal('window', { tangu: { getConfig: async () => ({ translateModelId: 'home-mini' }) } })
+    rememberCatalog('home', { models: { defaultModelId: 'home-chat', translateModels: [{ id: 'mt', name: 'MT' }], models: [
+      { id: 'home-chat', name: 'Chat', provider: 'p', source: 'direct', modelType: 'llm' },
+      { id: 'home-mini', name: 'Mini', provider: 'p', source: 'forsion' },
+      { id: 'speech', name: 'Speech', provider: 'p', source: 'direct', modelType: 'asr' },
+    ] } as never })
+    useApp.setState({ activeId: null, newChatModel: 'home-mini', modelsResp: { models: [{ id: 'home-mini' }] } } as never)
+    const chat = await modelCatalog('chat')
+    expect(chat.models.map(m => m.id)).toEqual(['home-chat', 'home-mini'])
+    expect(chat.defaultModelId).toBe('home-chat')
+    // The desktop's configured default wins over the engine catalog's default (a new conversation uses it).
+    const { cfg: cfg0, cfgLoaded: loaded0 } = useApp.getState()
+    useApp.setState({ cfg: { ...cfg0, modelId: 'home-mini' }, cfgLoaded: true } as never)
+    try { expect((await modelCatalog('chat')).defaultModelId).toBe('home-mini') } finally { useApp.setState({ cfg: cfg0, cfgLoaded: loaded0 } as never) }
+    // Before the store has its config, the saved config decides.
+    vi.stubGlobal('window', { tangu: { getConfig: async () => ({ modelId: 'home-mini' }) } })
+    useApp.setState({ cfgLoaded: false } as never)
+    try { expect((await modelCatalog('chat')).defaultModelId).toBe('home-mini') } finally { useApp.setState({ cfgLoaded: loaded0 } as never) }
+    expect(PLUGIN_MODEL_KINDS).toEqual(['asr', 'translation', 'chat'])
   })
 })
 

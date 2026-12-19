@@ -364,9 +364,18 @@ async function loadUserSpacesOnce(): Promise<void> {
   // 启动时第一遍装载跑在插件之前,那一遍里每个随包 Space 都「缺视图」,那不是故障。
   const hidden: Record<string, HiddenSpace[]> = {}
   const running = new Set(usePluginStore.getState().activeIds)
-  for (const { slug, json, plugin, iconUrl: rawIcon } of list) {
+  const loaded = new Map(usePluginStore.getState().plugins.map((p) => [p.id, p]))
+  for (const { slug, json, plugin, iconUrl: rawIcon, addon, dir } of list) {
     const iconUrl = typeof rawIcon === 'string' && ICON_URL_RE.test(rawIcon) ? rawIcon : undefined
     if (plugin && disabled.has(plugin)) continue
+    // Several installed folders can declare the same plugin ID; the loader runs at most one. List only recipes from the
+    // folder it picked, so a refused copy's recipes do not borrow the other copy's state. Owners without a folder
+    // (development copies, which already hide installed copies in the list, or the packaged fallback) and the first
+    // pass before plugins load keep matching by ID.
+    const ownerDir = plugin ? loaded.get(plugin)?.dir : undefined
+    if (typeof ownerDir === 'string' && typeof dir === 'string' && ownerDir !== dir) continue
+    // An add-on's own Space only while that add-on runs (refused by the loader, or not yet started: nothing, no hidden note).
+    if (addon === true && (!plugin || !running.has(plugin))) continue
     if (plugin === 'forsion-extend' && slug === 'guide') continue
     if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
     const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t) && !FLOAT_ONLY_VIEWS.has(t), appVersion, reservedIds: BUILTIN_IDS })

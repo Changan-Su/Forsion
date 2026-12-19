@@ -4,7 +4,7 @@
  * (同一棵 React 树:值与语言都跟着走)。
  *
  * 读写口径不变:值经 /agent/plugins/:id/settings(PUT 是补丁)读写,图片走 /agent/plugins/:id/files;开关 / 下拉 / 步进器即时存,
- * 输入框失焦存(整页接 blur)。改动:读失败显示错误 + 重试(以前当成空表照样能存,违反「读失败 ≠ 空」);存失败弹回原值并提示。
+ * 输入框失焦存(整页接 blur)。Saves send only the keys changed in this form, never the cached copy of the rest. 改动:读失败显示错误 + 重试(以前当成空表照样能存,违反「读失败 ≠ 空」);存失败弹回原值并提示。
  * 「设置 › 电脑操作」与「设置 › 插件设置 › 某个引擎插件」共用这一份。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
@@ -124,7 +124,7 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
   const [busy, setBusy] = useState(false)
   const [slots, setSlots] = useState<Record<string, HTMLElement>>({})
   const latest = useRef<Record<string, unknown>>({})
-  const dirty = useRef(false)
+  const dirty = useRef<Set<string>>(new Set())
   const chain = useRef<Promise<unknown>>(Promise.resolve())
   const alive = useRef(true)
   const upRef = useRef<HTMLInputElement>(null)
@@ -135,25 +135,29 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     setLoadError(null)
     setValues(null)
     void getPluginSettings(homeTarget(), pluginId, scope).then(
-      (v) => { if (!alive.current) return; latest.current = v && typeof v === 'object' ? v : {}; dirty.current = false; setValues(latest.current) },
+      (v) => { if (!alive.current) return; latest.current = v && typeof v === 'object' ? v : {}; dirty.current.clear(); setValues(latest.current) },
       (e) => { if (alive.current) setLoadError(errText(e)) },
     )
     if (hasImageList) void listPluginFiles(homeTarget(), pluginId, scope).then((f) => { if (alive.current) setFiles(f) })
   }, [pluginId, scope, hasImageList])
   useEffect(() => { alive.current = true; load(); return () => { alive.current = false } }, [load])
 
-  /** 整份存(PUT 是补丁,整份发也不丢别的键);排队发,后改的不会被先改的晚到覆盖。 */
-  const write = (next: Record<string, unknown>): Promise<unknown> => {
-    latest.current = next
-    dirty.current = false
-    if (alive.current) setValues(next)
-    const sent = chain.current.then(() => putPluginSettings(homeTarget(), pluginId, scope, next))
+  /**
+   * Sends only the keys this form changed (PUT merges a patch). Sending the whole cached copy would write back
+   * stale values for hidden or untouched keys that the plugin changed elsewhere after this page loaded.
+   * Writes are queued so an earlier save that lands late cannot overwrite a later one.
+   */
+  const write = (patch: Record<string, unknown>): Promise<unknown> => {
+    latest.current = { ...latest.current, ...patch }
+    for (const k of Object.keys(patch)) dirty.current.delete(k)
+    if (alive.current) setValues(latest.current)
+    const sent = chain.current.then(() => putPluginSettings(homeTarget(), pluginId, scope, patch))
     chain.current = sent.catch(() => {})
     return sent.catch((e) => { panelToast(t('plugsettings.saveFailed', { error: errText(e) }), true); throw e })
   }
   const save = (key: string, v: unknown): Promise<unknown> => {
     const prev = latest.current[key]
-    return write({ ...latest.current, [key]: v }).catch((e) => {
+    return write({ [key]: v }).catch((e) => {
       // 没存上:弹回原值(开关 / 下拉跟着回去),除非这期间又改过
       if (Object.is(latest.current[key], v)) { latest.current = { ...latest.current, [key]: prev }; if (alive.current) setValues(latest.current) }
       throw e
@@ -161,10 +165,15 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
   }
   const edit = (key: string, v: unknown): void => {
     latest.current = { ...latest.current, [key]: v }
-    dirty.current = true
+    dirty.current.add(key)
     setValues(latest.current)
   }
-  const flush = (): void => { if (dirty.current) void write(latest.current).catch(() => {}) }
+  const flush = (): void => {
+    if (dirty.current.size === 0) return
+    const patch = Object.fromEntries([...dirty.current].map((k) => [k, latest.current[k]]))
+    // Not saved: keep the edit on screen and send it again with the next save, unless it changed meanwhile.
+    void write(patch).catch(() => { for (const [k, v] of Object.entries(patch)) if (Object.is(latest.current[k], v)) dirty.current.add(k) })
+  }
   const flushRef = useRef(flush)
   flushRef.current = flush
   useEffect(() => () => flushRef.current(), []) // 离开页面(失焦之前就卸了)时把没存的存上
@@ -183,7 +192,7 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     setBusy(true)
     try {
       await addPluginFile(homeTarget(), pluginId, scope, file.name, await fileToBase64(file))
-      await write({ ...latest.current, [key]: [...listOf(key).filter((it) => it.file !== file.name), { file: file.name }] })
+      await write({ [key]: [...listOf(key).filter((it) => it.file !== file.name), { file: file.name }] })
       const next = await listPluginFiles(homeTarget(), pluginId, scope)
       if (alive.current) setFiles(next)
     } catch (err) {
@@ -194,7 +203,7 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     if (!window.confirm(t('settings.plugins.deleteConfirm', { name }))) return
     try {
       await deletePluginFile(homeTarget(), pluginId, scope, name)
-      await write({ ...latest.current, [key]: listOf(key).filter((it) => it.file !== name) })
+      await write({ [key]: listOf(key).filter((it) => it.file !== name) })
       const next = await listPluginFiles(homeTarget(), pluginId, scope)
       if (alive.current) setFiles(next)
     } catch (err) { panelToast(errText(err), true) }

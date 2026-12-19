@@ -2857,8 +2857,14 @@ export interface PluginContext {
     /** Native touch feedback. Present only on a capable platform host; system preferences apply.
      *  Call once for an accepted user gesture. No-op after the plugin is disabled. */
     haptic?(kind: 'tick'): void
-    /** The native model menu. Selection stays local; never writes global defaults. Feature-detect on older hosts. */
+    /** The native model menu. Selection stays local; never writes global defaults. Feature-detect on older hosts.
+     *  `kind: 'chat'` lists conversation models (`value: ''` follows the default chat model); check
+     *  `modelPickerKinds` first: a host without `chat` there throws a TypeError for it. */
     mountModelPicker?(el: HTMLElement, opts: import("../../../../shared/pluginModelPicker").PluginModelPickerOptions): import("../../../../shared/pluginModelPicker").PluginModelPickerHandle
+    /** The `kind`s `mountModelPicker` and `ctx.tangu.modelCatalog` accept here (`asr`, `translation`, `chat` on current
+     *  hosts). Absent on hosts older than the `chat` kind: treat that as `['asr', 'translation']` (their picker throws a
+     *  TypeError for `chat`, and their `modelCatalog('chat')` returns the translation list). */
+    modelPickerKinds?: readonly import("../../../../shared/pluginModelPicker").PluginModelKind[]
     /** Native Amadeus editor for Markdown owned by the caller (API drafts, etc.). No active-vault access unless you
      *  pass `vault: true` (2.13.8+; older hosts ignore it — `ctx.ui.mountMarkdown` arrived in the same version).
      *  By default a row of buttons switches between the visual editor, Markdown source and the published preview;

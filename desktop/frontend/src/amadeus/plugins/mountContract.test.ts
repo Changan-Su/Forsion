@@ -262,6 +262,19 @@ it('ctx.ui.mountSelectionBar:不往插件的元素里加节点;show() 出条、�
   expect(errors).toEqual([])
 })
 
+// 对话模型选择器:宿主报出自己认的 kind(老宿主没有 chat → 插件退回文本框);chat 能挂,不认识的 kind 照旧抛。
+it('ctx.ui.modelPickerKinds 列出 chat;mountModelPicker 接受 chat、拒绝不认识的 kind', async () => {
+  const { usePluginStore } = await import('./pluginStore')
+  let ctx!: import('./types').PluginContext
+  usePluginStore.setState({ initialized: false, plugins: [], activeIds: [], disabledIds: [], disposers: {}, selectionActions: [] })
+  usePluginStore.getState().init([{ id: 'chatpick', name: 'chatpick', version: '0', setup: (c) => { ctx = c } }])
+  expect(ctx.ui!.modelPickerKinds).toEqual(['asr', 'translation', 'chat'])
+  let handle!: import('../../../../shared/pluginModelPicker').PluginModelPickerHandle
+  expect(() => { handle = ctx.ui!.mountModelPicker!(el, { kind: 'chat', value: '', label: 'Model', followLabel: 'Follow the default', onChange() {} }) }).not.toThrow()
+  expect(() => ctx.ui!.mountModelPicker!(document.createElement('div'), { kind: 'image' as never, value: '', label: 'Model', followLabel: 'Follow', onChange() {} })).toThrow(TypeError)
+  await act(async () => { handle.dispose() })
+})
+
 // 评审(2026-10-14)指出的四处,各钉一条。负对照(实跑,逐条改回去):主动报的选区滚动时不跟着收 → 「滚动即收」红;
 // 右键也执行 → 「右键不触发」红;Esc 不看焦点在哪 → 「别处输入框的 Esc」红;markdown 照 2000 字截 → 最后一条红。
 it('ctx.ui.mountSelectionBar(缺省看选区):show() 报的也随滚动收;右键不触发工具;别处输入框里的 Esc 不被吃;markdown 不截断', async () => {

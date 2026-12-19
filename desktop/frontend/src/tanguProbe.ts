@@ -33,7 +33,8 @@ import {
   type TanguStartChatResult,
   type UsageChatMatch,
 } from '@amadeus/plugins/tanguSeam'
-import { activeChatModelId, currentAuthGeneration, useApp, type AppState } from './stores/appStore'
+import { activeChatModelId, currentAuthGeneration, defaultModelOf, useApp, type AppState } from './stores/appStore'
+import { HOME_REF } from './services/engine/target'
 import { sessionWorkspaceKey } from '../../../tangu-agent/src/contracts/clientTypes'
 import { stickyDefaults } from '../../../tangu-agent/src/contracts/sessionDefaults'
 import { agentStatusOfTarget, resolveStatusTarget, statusKey } from './stores/agentStatus'
@@ -160,11 +161,33 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
   const cat = (cached?.models ? cached : await ensureCatalog('home', { force: !!cached }))?.models
   if (kind === 'asr') {
     const local = await window.tangu?.asrLocalStatus?.().catch(() => null)
-    const models = (cat?.models || []).filter(m => m.modelType === 'asr').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: false }))
+    const hosted = (cat?.models || []).filter(m => m.modelType === 'asr').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: false }))
+    // Speech models of saved direct connections: the engine catalog does not list them (recognition runs on the
+    // desktop side), the desktop's own picker adds them the same way (modelKinds.catalogByKind). Ids only, no keys.
+    const saved = await window.tangu?.listProviders?.().catch(() => null)
+    const connections = Array.isArray(saved) ? saved : []
+    // `<connection>/<model>` is sent to that saved connection, never to Forsion (main.ts runTranscribe): an id the
+    // engine lists that starts with a saved connection's name is shown as what it is, direct.
+    const names = new Set(connections.map(p => p?.providerId).filter((v): v is string => typeof v === 'string' && !!v))
+    const routed = hosted.map(m => { const i = m.id.indexOf('/'); return i > 0 && names.has(m.id.slice(0, i)) ? { ...m, provider: m.id.slice(0, i), source: 'direct' as const } : m })
+    const seen = new Set(routed.map(m => m.id))
+    const direct = connections.flatMap(p => (Array.isArray(p?.asrModelIds) ? p.asrModelIds : [])
+      .filter((id): id is string => typeof id === 'string' && !!id).map(id => ({ id: `${p.providerId}/${id}`, name: id, provider: p.providerId, source: 'direct' as const, available: true, supportsCorrection: false })))
+      .filter(m => !seen.has(m.id) && (seen.add(m.id), true))
+    const models = [...routed, ...direct]
     return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : models.find(m => m.source === 'direct' && m.id === cfg?.asrModelId)?.id || cat?.fileTranscriptionModelId || '' }
   }
+  const llm = (cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true }))
+  // Chat: conversation models only (no machine translation). Empty follows the desktop's default chat model (what a new
+  // conversation on this machine uses), not this window's model and not the engine catalog's own default.
+  if (kind === 'chat') {
+    // A plugin can ask before the app store has loaded its config; read the saved config then.
+    const app = useApp.getState()
+    const deskCfg = app.cfgLoaded || !cfg ? app.cfg : cfg
+    return { models: llm, defaultModelId: defaultModelOf({ cfg: deskCfg, modelsResp: cat ?? null }, HOME_REF) || cat?.defaultModelId || '' }
+  }
   const models = [
-    ...(cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true })),
+    ...llm,
     ...(cat?.translateModels || []).map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider || 'Forsion', source: 'forsion' as const, available: true, supportsCorrection: false })),
   ]
   const pick = await translateModelChoice()

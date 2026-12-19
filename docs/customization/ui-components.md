@@ -437,13 +437,13 @@ if (!page) drawOwnPage(el)
 
 ### 记录中的模型选择 (2026-10-14)
 
-`ctx.ui?.mountModelPicker` 挂载现成的原生 ModelPill 菜单，不带输入框。`kind` 是 `asr` 或 `translation`；`value: ''` 跟随对应的全局槽位，ASR 的 `value: 'local'` 选本机 SenseVoice。它读 home 引擎的目录，包含专用翻译模型，遵守原生的模型排序与分组偏好。选择是经 `onChange` 交出的局部草稿；宿主从不改全局设置，也不发起模型调用。句柄是 `{ update(patch), dispose() }`；切换记录时更新 `scopeKey`；与 `ctx.tangu.modelCatalog` 一起做特性探测。没就绪的本机模型会给出说明、不能被选中，要到「设置 → 语音」下载。插件禁用或重载时宿主收掉选择器，并中止已打开的菜单。
+`ctx.ui?.mountModelPicker` 挂载现成的原生 ModelPill 菜单，不带输入框。`kind` 是 `asr`、`translation` 或 `chat`；`value: ''` 跟随对应的全局槽位，ASR 的 `value: 'local'` 选本机 SenseVoice。`chat` 列出能对话的模型（给插件自己起的 Agent 任务用），`value: ''` 跟随缺省对话模型；先读 `ctx.ui.modelPickerKinds`：列表里没有 `chat`（或宿主没有这个列表）时，挂载会抛 `TypeError`，`modelCatalog('chat')` 返回的是翻译模型列表。它读 home 引擎的目录，包含专用翻译模型，遵守原生的模型排序与分组偏好。选择是经 `onChange` 交出的局部草稿；宿主从不改全局设置，也不发起模型调用。句柄是 `{ update(patch), dispose() }`；切换记录时更新 `scopeKey`；与 `ctx.tangu.modelCatalog` 一起做特性探测。没就绪的本机模型会给出说明、不能被选中，要到「设置 → 语音」下载。插件禁用或重载时宿主收掉选择器，并中止已打开的菜单。
 
 ```js
 ctx.ui?.mountModelPicker?.(el, { kind, value, label, followLabel, scopeKey, onChange })
 ```
 
-`ctx.tangu?.modelCatalog?.(kind)` 返回 `{ models, defaultModelId }`，来源与桌面 ASR 和行内 AI 用的是同一个 home 目标。每个模型有 `id`、`name`、`provider`、`source`、`available` 和 `supportsCorrection`；专用机器翻译模型的 `supportsCorrection` 为 `false`。不返回凭据。`ctx.tangu.complete` 与 `ctx.tangu.translate` 接受可选的 `modelId` 覆盖，并返回可选的来源信息 `model: { id, name, mt? }`。显式覆盖从不写全局模型槽位；不传时沿用原来的全局槽位行为。桌面的 `window.tangu.transcribeAudio` 除 `modelId` 外还接受逐次的 `backend: 'local' | 'cloud'`；显式指定离线 ASR 时，本机模型不可用也不会落到云端 Provider。知道说的是哪种语言就传 `language`（`zh`、`en`、`ja`、`ko`、`yue`…）：不传时本机模型逐句猜语言，可能把远场英语转成中文或日文；云端模型把它当提示。混合语言的音频不要传。
+`ctx.tangu?.modelCatalog?.(kind)` 返回 `{ models, defaultModelId }`，来源与桌面 ASR 和行内 AI 用的是同一个 home 目标；`chat` 的 `defaultModelId` 是桌面设置的缺省对话模型（新对话用的那个）。每个模型有 `id`、`name`、`provider`、`source`、`available` 和 `supportsCorrection`；专用机器翻译模型的 `supportsCorrection` 为 `false`。`asr` 列表除托管和本机 SenseVoice（`local`）外，还列出已保存的直连连接里登记的识别模型（`<连接>/<模型>`）。不返回凭据。`ctx.tangu.complete` 与 `ctx.tangu.translate` 接受可选的 `modelId` 覆盖，并返回可选的来源信息 `model: { id, name, mt? }`。显式覆盖从不写全局模型槽位；不传时沿用原来的全局槽位行为。桌面的 `window.tangu.transcribeAudio` 除 `modelId` 外还接受逐次的 `backend: 'local' | 'cloud'`；显式指定离线 ASR 时，本机模型不可用也不会落到云端 Provider。知道说的是哪种语言就传 `language`（`zh`、`en`、`ja`、`ko`、`yue`…）：不传时本机模型逐句猜语言，可能把远场英语转成中文或日文；云端模型把它当提示。混合语言的音频不要传。`window.tangu.openVoiceInput(modelId, listener)` 流式听写：传了 `modelId` 就按它走，不看全局槽位：`local` 在本机流式识别，本机模型没就绪就不开流（收到 `closed`），不会把 `local` 当模型名发到云端；其他名字走云端。不传时沿用全局槽位。
 
 这组接口复用原生模型选择器，选择保持为插件的局部草稿；模型调用和记录级持久化仍由插件负责。空值跟随全局设置，ASR 的 `local` 代表本机 SenseVoice。目录来自实际执行调用的 home 引擎；专用翻译模型通过 `supportsCorrection` 标明只支持翻译。切换记录更新 `scopeKey`，通过 `dispose()` 收回宿主挂载；插件禁用或重载也会自动清理。旧宿主没有这些可选方法时，保留跟随全局设置的界面，不显示无法兑现的记录级覆盖。
 

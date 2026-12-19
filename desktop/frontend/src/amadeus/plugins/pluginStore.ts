@@ -112,6 +112,7 @@ import { createCalendarEventsApi } from './pluginCalendarEvents'
 import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
+import { PLUGIN_MODEL_KINDS } from '../../../../shared/pluginModelPicker'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
 import { desktopActivityAvailable } from '../../features/runtime'
 import { connectFeed, refreshFeed, resetFeed, useFeed, type FeedSource } from '../../stores/activitySource'
@@ -2924,9 +2925,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
         }).catch(e => console.error(`[amadeus] plugin "${pluginId}" Markdown mount failed`, e))
         return { update(patch) { if (!cancelled) { Object.assign(pending, patch); mounted?.update(patch) } }, dispose }
       },
+      modelPickerKinds: PLUGIN_MODEL_KINDS,
       mountModelPicker: (el, opts) => {
         if (!ctxAlive()) return { update() {}, dispose() {} }
-        if (!(el instanceof HTMLElement) || !['asr', 'translation'].includes(opts?.kind) || typeof opts?.onChange !== 'function') throw new TypeError('mountModelPicker needs an element, kind and onChange')
+        if (!(el instanceof HTMLElement) || !PLUGIN_MODEL_KINDS.includes(opts?.kind) || typeof opts?.onChange !== 'function') throw new TypeError('mountModelPicker needs an element, kind and onChange')
         let mounted: import('../../../../shared/pluginModelPicker').PluginModelPickerHandle | null = null
         let cancelled = false
         const pending = { ...opts, onChange: (value: string) => { if (ctxAlive()) opts.onChange(value) } }
@@ -4116,7 +4118,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
     snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands, views: s.views, lastSetupError: s.lastSetupError } },
     wanted: (p) => pluginWanted(p, get().disabledIds),
     unmet: (p) => unmetPluginDeps(p, get()),
-    reconcile: () => reconcile(),
+    reconcile: () => {
+      const before = get().activeIds
+      reconcile()
+      // Add-on controls (Original only, merges, faults, sample holds) start and stop add-ons without the
+      // plugin card's own Space rescan. An add-on's Space is listed only while it runs, so rescan here.
+      const after = get().activeIds
+      if (after !== before && get().plugins.some((p) => !!p.extends?.length && before.includes(p.id) !== after.includes(p.id))) {
+        void import('../../userSpaces').then((m) => m.loadUserSpaces()).catch((e) => console.warn('[amadeus] add-on Space rescan failed', e))
+      }
+    },
     // 开关(disabledIds)也算:扣着核对样例的拓展从关着打开,activeIds 不变,也要体检一次才发起样例(Codex 12-09)
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
       if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
