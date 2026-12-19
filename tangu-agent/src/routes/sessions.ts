@@ -41,6 +41,7 @@ import { soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
 import { DM_MOVE_MAX, cleanTopic, isAgentDmConfig, listDmTopics, moveDmMessages, renameDmTopic } from '../services/dmTopics.js';
+import { staleAllDmTopicMemory } from '../services/dmTopicMemory.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { branchSession } from '../services/sessionBranch.js';
 import { importConversations, validateImportBody } from '../services/sessionImport.js';
@@ -682,6 +683,7 @@ router.post('/agent/sessions/:id/messages/delete', authMiddleware, async (req: A
       await query(`DELETE FROM session_summaries WHERE session_id = ? AND through_timestamp >= ?`, [sid, minTs]).catch(() => {});
     }
     bumpHistoryRevision(sid); // 正在跑的后台摘要(run 收尾后的惰性检查点)落库前复核版本 → 基于旧快照的结果作废
+    await staleAllDmTopicMemory(sid); // 私聊话题记忆全部标过期:删掉的内容不能继续活在记忆里
     res.json({ ok: true, deleted: ids.length });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'delete messages failed' });

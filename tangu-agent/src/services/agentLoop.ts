@@ -97,6 +97,8 @@ import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
+import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
+import { isAgentDmConfig } from './dmTopics.js';
 import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
@@ -1734,6 +1736,27 @@ export async function checkpointImportedHistory(
   if (bounds.length) console.info(`[agent-core] session=${sessionId} 导入会话窗口外老行分 ${bounds.length} 段做了持久检查点`);
 }
 
+/** 私聊话题记忆在这一轮回放里的样子(hydrateHistory 返回;run 内压缩前要换回线性摘要)。 */
+export interface HydratedTopicReplay {
+  mode: 'topic' | 'linear';
+  reason?: string;
+  /** 回放里的话题段(目录 + 当前话题的记忆),按引用认。 */
+  segment?: ChatMessage[];
+  /** 同一检查点的线性摘要消息:run 内压缩前把话题段换回它,压出来的检查点才见过全部话题(规矩第 3 条)。 */
+  linear?: ChatMessage;
+  topics?: string[];
+  currentTopic?: string;
+}
+
+/** 把工作上下文里的话题段换回线性摘要(就地改 msgs;话题段不在了 —— 已被压掉 / 裁掉 —— 就什么都不做)。导出仅为测试。 */
+export function swapTopicSegmentForLinear(msgs: ChatMessage[], replay: HydratedTopicReplay | undefined): void {
+  if (replay?.mode !== 'topic' || !replay.segment?.length || !replay.linear) return;
+  const at = msgs.indexOf(replay.segment[0]);
+  if (at < 0) return;
+  for (const m of replay.segment) { const i = msgs.indexOf(m); if (i >= 0) msgs.splice(i, 1); }
+  msgs.splice(at, 0, replay.linear);
+}
+
 /**
  * 载入近期会话历史(时间正序),跳过空内容的 assistant 行避免 provider 拒绝。
  *  - 窗口起点按 HYDRATE_BLOCK 对齐(替代逐条滑动的 LIMIT 50——那会让长会话每个新 run 前缀必断);
@@ -1756,8 +1779,12 @@ export async function hydrateHistory(
   waitCheckpoint = true,
   signal?: AbortSignal,
   recoverDelivery?: (rows: import('../seams/stateStore.js').RawMessageRow[], userId: string) => Promise<void>,
+  /** Agent 私聊且话题记忆开着(services/dmTopicMemory.ts):能用时「话题目录 + 当前话题的记忆」整段替换线性摘要。 */
+  topicMemory = false,
 ): Promise<{
   messages: ChatMessage[]; currentUserIndex: number; checkpointThrough: { ts: number; rowId?: string; partial: boolean; peerIds?: string[] };
+  /** 只在 topicMemory 时有:这一轮走了哪条路(topic = 话题段;linear = 退回线性摘要,reason 写为什么)。 */
+  topicReplay?: HydratedTopicReplay;
   /** 发给模型的那条带图消息的**原图**(缩图之前):本轮没附件时 edit_image 用它 —— 模型看得见什么就能改什么。 */
   contextImages?: { images: ReturnType<typeof normalizeImageAttachments>; rowId: string; ts: number };
 }> {
@@ -1837,11 +1864,23 @@ export async function hydrateHistory(
       : toImageParts(m.content, lastUserImages);
   }
   // 图片物化在前(用 out 内下标)、摘要 unshift 在后,避免下标错位。摘要消息与 run 内压缩产物同一构造器 → 逐字相同。
+  let topicReplay: HydratedTopicReplay | undefined;
   if (checkpoint && through > 0) {
-    out.unshift(summaryMessage(checkpoint.summary));
-    if (currentUserIndex >= 0) currentUserIndex += 1; // unshift 把所有下标推后一位
-  }
+    // 私聊话题记忆:能用就整段替换线性摘要(不并存),不能用就整段退回(规矩第 6 条);两条路覆盖的是同一批行(线性检查点定的)
+    const plan = topicMemory ? await planDmTopicReplay(sessionId, checkpoint, currentUserMessageId) : null;
+    if (plan && 'directory' in plan) {
+      const segment = [plan.directory, ...(plan.current ? [plan.current] : [])];
+      out.unshift(...segment);
+      if (currentUserIndex >= 0) currentUserIndex += segment.length;
+      topicReplay = { mode: 'topic', segment, linear: summaryMessage(checkpoint.summary), topics: plan.topics, currentTopic: plan.currentTopic };
+    } else {
+      out.unshift(summaryMessage(checkpoint.summary));
+      if (currentUserIndex >= 0) currentUserIndex += 1; // unshift 把所有下标推后一位
+      if (plan) topicReplay = { mode: 'linear', reason: plan.reason };
+    }
+  } else if (topicMemory) topicReplay = { mode: 'linear', reason: 'no checkpoint' };
   return {
+    topicReplay,
     messages: out, currentUserIndex, contextImages,
     checkpointThrough: {
       ts: through, rowId: checkpoint?.throughMessageId, partial: !!(checkpoint?.throughMessageId && checkpoint.throughToolCallId),
@@ -2803,7 +2842,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       await task; // 不走 hydrate 那道 45 秒的等待上限:导入的历史可能很长,宁可第一句慢一点,也别缺一截上下文就开口
       ac.signal.throwIfAborted(); // 压摘要时按了停:这一轮到此为止(摘要请求已随 signal 取消)
     }
-    const { messages: history, currentUserIndex, checkpointThrough, contextImages } = await hydrateHistory(
+    // 私聊话题记忆(规矩第 7、8 条):只对 Agent 私聊,设置关掉就是原来的行为
+    const dmTopicMemoryOn = isAgentDmConfig(agentConfig) && compactionCfg.enabled && compactionCfg.topicMemory;
+    const { messages: history, currentUserIndex, checkpointThrough, contextImages, topicReplay } = await hydrateHistory(
       sessionId, run.assistant_message_id || '', describeUserImages,
       typeof input.userMessageId === 'string' ? input.userMessageId : undefined,
       { apiModelId: replayModelKey, protocol: stepItemBinding.protocol, account: stepItemBinding.account },
@@ -2814,6 +2855,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           await continuation.recover(rows, id, tracker, input.trigger === 'recovery'
             ? { sourceId: input.resumeSourceId, query: input.resumeQuery, review: input.resumeReviewRequired } : undefined);
         } : undefined,
+      dmTopicMemoryOn,
     );
     // 本轮没附件(「坚持合成」这类跟进):edit_image 用模型此刻看得见的那批图 —— hydrate 每轮都把它发给对话模型。
     if (!imageInputs.length && contextImages?.images.length) {
@@ -3445,6 +3487,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (agentConfig.debugSystemPrompt && systemParts.length) {
       // tools:本 run 的工具面(常驻 + 按需目录,同 resolveTools 一个判定源)的名字 —— 台架据此核「某个工具给没给」,不靠模型试调。
       await publish(runId, 'system_prompt', { content: systemParts.join('\n\n'), ...(volatilePlacement === 'tail' && volatileMemory ? { recalled: volatileMemory } : {}),
+        // 私聊话题记忆:这一轮走了哪条路 + 回放了哪些行(台架 dmtopic 据此核「没回放早先话题的原文」)
+        ...(topicReplay ? { topicReplay: {
+          mode: topicReplay.mode, reason: topicReplay.reason, topics: topicReplay.topics, currentTopic: topicReplay.currentTopic,
+          segment: topicReplay.segment?.map((m) => String(m.content)),
+          rows: [...new Set(history.map((m) => messageSource(m)?.id).filter(Boolean))],
+        } } : {}),
         tools: [...promptTools.tools.keys()].filter(name => name !== 'use_skill' || skillLoadout.enabledSkillIds.length) });
     }
     ctxMark('plan');
@@ -4660,6 +4708,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // compactWorkingMessages splices only this detached candidate. Skip may resume the run
       // while an abort-ignoring provider finishes; it never receives the live array.
       const candidate = workingMessages.slice();
+      // 私聊话题段先换回线性摘要:压出来的检查点要见过全部话题,不能只见过当前话题(话题记忆规矩第 3 条)
+      swapTopicSegmentForLinear(candidate, topicReplay);
       return runCompactionOperation({
         runId, reason, signal: ac.signal, idleMinutes: compactionCfg.idleMinutes, iteration,
         publish: async (payload) => {
@@ -6080,6 +6130,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))
+        // 私聊:线性检查点前进之后按话题整理(同一条在飞链,下一轮 hydrate 会等它;检查点没动就什么都不做)
+        .then(() => dmTopicMemoryOn ? organizeDmTopicMemory(sessionId, callModelId, appId, compactionCfg, thinkingLevel).then(() => {}) : undefined)
         .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
       lazyCheckpoints.set(sessionId, task);
     }

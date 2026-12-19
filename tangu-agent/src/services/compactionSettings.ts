@@ -20,6 +20,7 @@
  *   model            摘要用另一个(更便宜的)模型;缺省 = 本 run 模型
  *   instructions     追加到摘要指令末尾的「Additional focus」(持久;/compact <focus> 是一次性的同款)
  *   prompt           整体替换内置摘要指令(Codex compact_prompt);增量压缩的 PRESERVE/UPDATE 附注照加
+ *   topicMemory      Agent 私聊的老消息按话题整理成记忆、回放只带当前话题(services/dmTopicMemory.ts);缺省开,false = 只用线性摘要
  */
 import { getRawSection, updateSection } from '../core/config.js';
 import type { ThinkingLevel } from '../core/types.js';
@@ -37,6 +38,7 @@ export interface CompactionSettings {
   model?: string;
   instructions?: string;
   prompt?: string;
+  topicMemory: boolean;
 }
 
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
@@ -47,6 +49,7 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
   idleMinutes: 60,
   summaryMaxTokens: 6_144,
   thinking: 'off',
+  topicMemory: true,
 };
 
 const LIMITS = {
@@ -65,6 +68,7 @@ export function normalizeCompactionLayer(raw: unknown): Partial<CompactionSettin
   const r = raw as Record<string, unknown>;
   const out: Partial<CompactionSettings> = {};
   if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  if (typeof r.topicMemory === 'boolean') out.topicMemory = r.topicMemory;
   for (const key of ['reserveTokens', 'thresholdPercent', 'keepRecentTokens', 'idleMinutes', 'summaryMaxTokens'] as const) {
     const n = Number(r[key]);
     const [lo, hi] = LIMITS[key];
