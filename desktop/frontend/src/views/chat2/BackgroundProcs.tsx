@@ -97,8 +97,8 @@ export function BgRow({ p, sessionId, onOpen }: { p: EngineProcess; sessionId: s
       </button>
       {tag && <span className="t2-bg-tag">{tag}</span>}
       {p.url ? (canOpen
-        ? <button type="button" className="t2-bg-url" title={t('bg.openUrl')} onClick={() => { onOpen?.(); openProcessUrl(sessionId, p.url!) }}>{shortUrl(p.url)}<ArrowUpRight size={12} /></button>
-        : <span className="t2-bg-url">{shortUrl(p.url)}</span>)
+        ? <button type="button" className="t2-bg-url" title={t('bg.openUrl')} onClick={() => { onOpen?.(); openProcessUrl(sessionId, p.url!) }}><span className="t2-bg-url-tx">{shortUrl(p.url)}</span><ArrowUpRight size={12} /></button>
+        : <span className="t2-bg-url"><span className="t2-bg-url-tx">{shortUrl(p.url)}</span></span>)
         : p.last ? <span className="t2-tsum-hits t2-bg-last" title={p.last}>{p.last}</span> : null}
       {st === 'running' && (
         <button type="button" className="t2-bg-stop" title={t('bg.stop')} aria-label={`${t('bg.stop')}: ${p.command}`} onClick={() => void stopProcess(sessionId, p.id)}>
@@ -209,7 +209,7 @@ export function BgStrip({ sessionId, messages, onReveal, lead }: { sessionId: st
         </button>}
         {url && engineHere(sessionId) && (
           <button type="button" className="t2-bg-url" title={t('bg.openUrl')} onClick={() => openProcessUrl(sessionId, url)}>
-            {shortUrl(url)}<ArrowUpRight size={12} />
+            <span className="t2-bg-url-tx">{shortUrl(url)}</span><ArrowUpRight size={12} />
           </button>
         )}
       </div>
