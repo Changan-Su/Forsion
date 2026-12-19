@@ -7,6 +7,7 @@
   "type": "module",
   "main": "out/main/main.js",
   "scripts": {
+    "e2e:installidentity": "node scripts/plugin-install-identity.e2e.cjs",
     "postinstall": "node build/link-lcl.cjs && node build/copy-excalidraw-assets.cjs && node build/gen-fonts.cjs && node build/copy-iui-libs.cjs && node build/fix-pty-helper.cjs",
     "predev": "node scripts/dev-version.check.cjs && node build/copy-excalidraw-assets.cjs",
     "dev": "electron-vite dev --noSandbox",

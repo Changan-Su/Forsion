@@ -38,6 +38,7 @@ import { cmpVersion, gatePluginManifest } from '@amadeus-shared/ipc'
 import bundlesJson from './builtinBundles.json'
 import { verifyBundleSignature } from './bundleSignature'
 import { safeEntryPath } from '../shared/marketPackage'
+import { writePluginInstallRecord } from './pluginInstallRecord'
 
 export interface BuiltinBundle {
   /** npm 包名(dev 从 node_modules 取;打包版按包名去 scope 落在 resources/bundled-plugins/)。 */
@@ -354,10 +355,12 @@ async function seedUnlocked(
         }
         await fs.mkdir(pluginsRoot, { recursive: true })
         await replaceDir(from, target, verifyCopy)
+        await recordBuiltin(pluginsRoot, target, bundled.id, log)
         report.installed.push(bundled.id)
         log(`[builtin-plugins] 已内置 ${bundled.id}@${offered.version}(${how})`)
       } else if (replace) {
         await replaceDir(from, current!, verifyCopy)
+        await recordBuiltin(pluginsRoot, current!, bundled.id, log)
         report.updated.push(bundled.id)
         log(`[builtin-plugins] ${bundled.id} ${installed.version} → ${offered.version}(${how}${installedTrusted ? '' : ';已装副本验签失败,换掉'})`)
       } else {
@@ -373,6 +376,13 @@ async function seedUnlocked(
   // 更新器被杀留下的 staging 半成品,一律清掉。更新器按需重下。
   await fs.rm(path.join(pluginsRoot, '.pending'), { recursive: true, force: true }).catch(() => {})
   return report
+}
+
+/** 安装记录(pluginInstallRecord.ts):这个目录装的是随包的这个包。记录在 <home>/.plugin-installs,home = 插件目录的上一级。
+ *  写不成只记日志:随包目录按物理目录名绑签名(#1508),没有记录照旧加载。 */
+async function recordBuiltin(pluginsRoot: string, dir: string, id: string, log: (m: string) => void): Promise<void> {
+  await writePluginInstallRecord(path.dirname(pluginsRoot), { dir: path.basename(dir), id, source: 'builtin' })
+    .catch((e) => log(`[builtin-plugins] ${id} 安装记录没写成(忽略):${(e as Error)?.message || e}`))
 }
 
 /** 测试用:清掉进程内的内置 id 集。 */
