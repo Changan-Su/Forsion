@@ -6,8 +6,9 @@
  *  P3 「关闭」收起小窗
  *  P4 「展开」进动态整页并定位到这封信,小窗收起
  *  P5 ⌘ 点照旧整页(收件箱 Space 的阅读页),不开小窗
+ *  P6 铃铛看不见(visibility:hidden)时退回整页,不开小窗
  * 量的是 out/ 产物:改了源码先 `npx electron-vite build`。
- *   node ../.claude/hooks/devlock.cjs run --vehicle=e2e --what="Muse 收件箱速览" --eta=2 -- node scripts/muse-inbox-peek.check.cjs
+ *   node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="Muse 收件箱速览" --eta=2 -- node scripts/muse-inbox-peek.check.cjs
  *   SHOT_DIR=… 指定截图目录
  */
 const path = require('path')
@@ -26,6 +27,7 @@ const LETTERS = [
   letter('letter-2', '组会时间改到周四', '原定周三下午的组会挪到周四上午十点。'),
   letter('letter-3', '误差图已更新', '附录里放了 128 个切片的结果。'),
   letter('letter-4', '论文初稿批注', '第三节的推导请再核一遍。'),
+  letter('letter-5', '下周请假安排', '周五下午请假半天。'),
 ]
 const MSGS = [{ id: 'c-inbox', role: 'model', agent_slug: 'muse', origin: 'proactive:card', timestamp: T0, content: '这几封信还没看。\n\n```forsion-muse-card\n{"id":"inbox"}\n```' }]
 
@@ -97,6 +99,8 @@ async function main() {
     r.check('P1b 还在 Tangu,没切收件箱 Space', (await activeSpace(win)) === 'tangu', String(await activeSpace(win)))
     r.check('P1c 卡上这条记一笔 item', lastDecide().action === 'item' && lastDecide().messageId === 'letter-1', JSON.stringify(lastDecide()))
     r.check('P1d 速览正文是这封信', /64 个切片已收敛/.test(await peek.locator('.act-peek-body').innerText().catch(() => '')))
+    for (let i = 0; i < 30 && !LETTERS[0].read_at; i++) await win.waitForTimeout(100)
+    r.check('P1e 速览显示出来 = 读过:这封信回写已读,别的信不动', !!LETTERS[0].read_at && LETTERS.slice(1).every((l) => !l.read_at))
 
     // P2
     await peek.locator('header button').first().click()
@@ -135,8 +139,19 @@ async function main() {
     await row('letter-4').click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
     await win.waitForTimeout(1200)
     await shot('mod-click')
-    r.check('P5 ⌘ 点照旧整页:切到收件箱 Space、不开小窗', (await activeSpace(win)) === 'inbox' && !(await pop.count()), String(await activeSpace(win)))
-    r.check('P6 没有页面错误', errors.length === 0, errors.join(' | '))
+    const reader = await win.locator('.ibx-reader').first().innerText().catch(() => '')
+    r.check('P5 ⌘ 点照旧整页:切到收件箱 Space 读这封信、不开小窗', (await activeSpace(win)) === 'inbox' && !(await pop.count()) && /第三节的推导/.test(reader), `${await activeSpace(win)} | ${reader.slice(0, 60)}`)
+
+    // P6:铃铛看不见 → 如实退回整页
+    await enterSpace(win, 'tangu')
+    await muse.click().catch(() => {})
+    await row('letter-5').waitFor({ timeout: 10_000 })
+    await win.evaluate(() => { const b = document.querySelector('[data-activity]'); if (b) b.style.visibility = 'hidden' })
+    await row('letter-5').click()
+    await win.waitForTimeout(1200)
+    const reader5 = await win.locator('.ibx-reader').first().innerText().catch(() => '')
+    r.check('P6 铃铛看不见时退回整页,不开小窗', (await activeSpace(win)) === 'inbox' && !(await pop.count()) && /周五下午请假/.test(reader5), `${await activeSpace(win)} | ${reader5.slice(0, 60)}`)
+    r.check('P7 没有页面错误', errors.length === 0, errors.join(' | '))
     console.log(`截图:${dir}`)
   } finally {
     await ctx.close()
