@@ -30,7 +30,7 @@ import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, use
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
 import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
-import { refreshProcesses, useProcessPolling, useSessionProcesses } from './processStore'
+import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
 import { useWidgets } from '../../services/widgetClient'
 import { moveOnBoard, removeFromBoard, setRailScope, useBoardWidgets } from '../../services/widgetPlaces'
@@ -317,7 +317,6 @@ const fmtDur = (ms: number): string => {
 const baseName = (p: string): string => p.split(/[/\\]/).filter(Boolean).pop() || p
 /** 内置卡的默认顺序;插件卡按注册顺序插在 Desk 前面(用户定)。 */
 const BUILTIN = ['progress', 'sandbox', 'bg', 'changes', 'outputs', 'sources', 'scope'] as const
-const PROC_TOOLS = new Set(['run_background', 'kill_process'])
 
 /** 卡片区里的一张小组件:卡头 = 名字 + 归属,正文 = 原生文档(240 封顶内滚,开合同别的卡)。 */
 function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string; open: boolean; onToggle: (o: boolean) => void; bodyCap?: number; squeezed?: boolean }) {
@@ -382,11 +381,8 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
     const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
   }, [running])
-  useProcessPolling()
+  useProcessFeed(messages) // 轮询 + 起 / 停进程后立刻刷(和输入卡上方的后台胶囊共用一份)
   const procs = useSessionProcesses(sessionId)
-  // Agent 起 / 停后台进程(工具结果回来)→ 立刻刷一次,不等下一轮轮询
-  const procToolsDone = useMemo(() => messages.reduce((n, m) => n + (m.toolEvents || []).filter((e) => e.done && PROC_TOOLS.has(e.name)).length, 0), [messages])
-  useEffect(() => { if (procToolsDone) void refreshProcesses() }, [procToolsDone])
   const plugins = useSummaryCards()
   const [pluginState, setPluginState] = useState<Record<string, { count?: number | null; hidden?: boolean }>>({})
   const patchPlugin = useMemo(() => (key: string, patch: { count?: number | null; hidden?: boolean }) =>
@@ -484,7 +480,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
         {f.todos.map((td, i) => (
           <div key={i} className={`t2-tsum-todo ${td.status}`}>
             <span key={td.status} className="t2-tsum-todo-mark">{td.status === 'completed' ? '✓' : td.status === 'in_progress' ? '●' : '○'}</span>
-            <span className="t2-tsum-todo-tx">{td.content}</span>
+            <span className="t2-tsum-todo-tx" title={td.content}>{td.content}</span>
           </div>
         ))}
       </SummaryCard>

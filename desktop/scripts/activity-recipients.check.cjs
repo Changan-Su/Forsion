@@ -40,6 +40,11 @@ async function shot(name) {
   await sleep(550)
   await captureWindow(app, join(place, name + '.png'))
 }
+// 等引擎落盘:乐观的界面变化先到,磁盘上的回执随后;最多等 5 秒
+async function settle(read,want){
+  for(let i=0;i<50;i++){try{assert.deepEqual(await read(),want);return}catch{await sleep(100)}}
+  assert.deepEqual(await read(),want)
+}
 async function main() {
   const { createStore } = await import(
     join(process.cwd(), 'extensions/forsion-luoshu/tangu-plugins/luoshu/store.mjs')
@@ -93,14 +98,29 @@ async function main() {
   await win.waitForSelector('.act-pop [data-feed]')
   await win.waitForSelector('[data-activity] .rb-dot')
   await shot('human')
+  // 全部已读写「我」的讨论回执(只写我的,不动 Agent 的),撤销按同一批退回
+  await click('.act-pop .act-readall')
+  await win.waitForSelector('[data-activity] .rb-dot',{state:'detached'})
+  await win.waitForSelector('.act-pop [data-feed]:not([data-unread])')
+  await settle(()=>counts(),{...init,human:0})
+  await shot('read-all')
+  await click('.act-pop .act-undo button')
+  await win.waitForSelector('[data-activity] .rb-dot')
+  await win.waitForSelector('.act-pop [data-feed][data-unread]')
+  await settle(()=>counts(),init)
   await win.selectOption('.act-pop .act-recipient',uid)
   await win.waitForSelector('.act-pop .act-observe')
   assert.equal(await win.locator('.act-pop [data-feed]').count(),1)
   assert.equal(await win.locator('.act-pop .act-answer').count(),0)
   await shot('agent')
   await click('.act-pop [data-feed]')
+  // 小窗里先原地速览,再「展开」进浮层定位到同一组
+  await win.waitForSelector('.act-pop .act-peek .act-discussion')
+  await shot('peek')
+  await click('.act-peek [data-peek-expand]')
   await win.waitForSelector('.lcl-preview .act-discussion')
-  assert.equal(await win.locator('.act-discussion article').count(),2)
+  // 小窗退场动画会留一份惰性副本,只数浮层里的
+  assert.equal(await win.locator('.lcl-preview .act-discussion article').count(),2)
   await shot('thread')
   await win.evaluate(()=>Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async link=>{window.discussionLink=link}}))
   await click('.act-discussion article [data-activity-reference]')
@@ -116,9 +136,9 @@ async function main() {
   assert.deepEqual(await counts(),init)
   await click('[data-activity]')
   await click('.act-pop [data-feed]')
-  await win.waitForSelector('.act-discussion article')
-  assert.equal(await win.locator('.act-discussion article').count(),1)
-  await click('.act-discussion article button')
+  await win.waitForSelector('.act-pop .act-peek .act-discussion article')
+  assert.equal(await win.locator('.act-pop .act-peek .act-discussion article').count(),1)
+  await click('.act-pop .act-peek .act-discussion article button')
   await win.waitForSelector('[data-reply="'+comment.id+'"].ls-arrival:visible')
   await win.waitForSelector('[data-activity] .rb-dot',{state:'detached'})
   await sleep(450)

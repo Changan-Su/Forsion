@@ -519,6 +519,9 @@ export interface UpdaterStatusInfo {
   autoDownload?: boolean
   /** 只在 downloaded 时:等重启期间又出了更新的一版、能在后台从 GitHub 下。主窗(没跳过它的话)调 downloadUpdate({ auto, version: 它 }),主进程那时才换掉手上这份 */
   newerVersion?: string
+  /** 只在 downloaded 时:等重启期间又出了更新的一版,但不在后台自动换(首选官网 / mac 手动装 / 卡片上换过源 / GitHub 上没这台的包)。
+   *  卡片上提示「有更新的版本」,用户点了才调 getNewerUpdate(它)。和 newerVersion 互斥 */
+  newerManual?: string
 }
 
 /** 已配对的来访设备(本机 unitWeb 的 T1 局域网配对;令牌只存 hash)。 */
@@ -821,6 +824,9 @@ declare global {
       /** auto = 主窗收到 autoDownload 的「有新版」后自动发起(version = 主窗查过跳过的那一版):只认 GitHub 源,失败不换到官网、退回等用户点 */
       downloadUpdate?(opts?: { auto?: boolean; version?: string }): Promise<void>
       installUpdate?(): Promise<{ ok: boolean }>
+      /** 已下好、等重启时改下卡片上提示的更新的一版(newerManual);老主进程没有。
+       *  state:busy = 别处在换 / 锁着,stale = 那一版已不是最新(都不算失败);老主进程不带 state */
+      getNewerUpdate?(version: string): Promise<{ ok: boolean; state?: 'ok' | 'busy' | 'stale' | 'failed' }>
       /** Unattended, version-bound install (main.ts updater:installIfIdle); absent on older hosts. */
       installUpdateIfIdle?(args: { version: string; requireOsIdleSeconds: number }): Promise<{ ok: true } | { ok: false; reason: string }>
       /** 测试版通道开关(缺省关)。开了才收 x.y.z-beta.N;关着两层都隔离:
@@ -898,6 +904,8 @@ declare global {
       activeWindow?(): Promise<ActiveWindowSample | null>
       /** 「插件拓展」本次启动开着吗(主进程启动时读一次;同步)。没有这座桥(网页 / 手机 / 旧壳)= 关。 */
       pluginAddonsEnabled?(): boolean
+      /** 「拓展带自己的工具和技能」本次启动开着吗(主进程启动时读一次;同步;缺省关,只在插件拓展也开着时为 true)。没有这座桥 = 关。 */
+      pluginAddonEngineEnabled?(): boolean
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>

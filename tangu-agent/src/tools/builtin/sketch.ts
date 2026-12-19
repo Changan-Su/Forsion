@@ -230,7 +230,8 @@ export function sketchRequestText(message: string): string {
  * (原生文档画不了流程图 / 图表),「条件变化」那条(要的是图)不发,落到后面的通用判断。
  */
 /** data:客户端报了 intelligent-ui-data.v1(#1088),原生能画条形 / 折线图与时间线;改没有 HTML 卡那端的「明确要图」提醒和有 HTML 卡那端本轮提醒里「图表走 HTML 卡」那句,其余逐字不动。 */
-export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false, html = true, data = false): SketchTurnSignal | undefined {
+/** layers:没有 HTML 卡的端报了 intelligent-ui-layers.v1,「明确要图」提醒里分层结构类指给 layers 块;缺省逐字不变。 */
+export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false, html = true, data = false, layers = false): SketchTurnSignal | undefined {
   if (!html && !nativeUi) return undefined;
   const tool = nativeUi ? '`intelligent_ui` or `intelligent_ui_html`' : '`intelligent_ui_html`';
   const text = sketchRequestText(message);
@@ -242,7 +243,7 @@ export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'aut
       section: html
         ? '## Visual-first note for this turn\n' +
           `The user explicitly asked for a visual deliverable. Call ${tool} before finishing; do not substitute an ASCII diagram, a Markdown table, or a prose description unless the user also explicitly requested that format.`
-        : '## Visual request in this turn\n' + (data && computed ? NATIVE_DATA_EXPLICIT : NATIVE_ONLY_EXPLICIT),
+        : '## Visual request in this turn\n' + (data && computed ? (layers ? NATIVE_DATA_LAYERS_EXPLICIT : NATIVE_DATA_EXPLICIT) : layers ? NATIVE_ONLY_LAYERS_EXPLICIT : NATIVE_ONLY_EXPLICIT),
     };
   }
   // less:只认明确要求;隐式信号(比较 / 流程 / 数据形状)不再提醒,收尾补催也随之缺席(它只看这个信号)。
@@ -310,6 +311,9 @@ ${COMPUTED_SHAPES}`;
 /** 手机 App 上点名要图:能用原生组件表达的才出卡,画图类如实说这台设备画不了,不逼模型拿清单凑一张流程图。 */
 const NATIVE_DATA_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators, bar and line charts, and timelines); it cannot draw flowcharts or diagrams. If what they asked for is one of those native views, including a chart of figures, call `intelligent_ui` before finishing. For a flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps or a list) and say in one short sentence that drawn diagrams are not available on this device.';
 const NATIVE_ONLY_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources and calculators); it cannot draw charts, flowcharts or diagrams. If what they asked for is one of those native views, call `intelligent_ui` before finishing. For a chart, flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps, a list or a table) and say in one short sentence that drawn charts and diagrams are not available on this device.';
+/** 同上,端还报了 intelligent-ui-layers.v1:分层结构(架构、一摞层、框里套框)走 layers 块;回环 / 分支 / 任意连线照旧 Markdown + 一句说明。 */
+const NATIVE_DATA_LAYERS_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators, bar and line charts, timelines and layered structure figures); it cannot draw flowcharts or other diagrams. If what they asked for is one of those native views, including a chart of figures or a layered structure (an architecture, stacks of layers, boxes inside boxes: the layers block), call `intelligent_ui` before finishing. For a flowchart with loops or branches, or a diagram with arbitrary arrows, do not imitate it with native blocks: answer in Markdown (numbered steps or a list) and say in one short sentence that such diagrams are not available on this device.';
+const NATIVE_ONLY_LAYERS_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators and layered structure figures); it cannot draw charts, flowcharts or other diagrams. If what they asked for is one of those native views, including a layered structure (an architecture, stacks of layers, boxes inside boxes: the layers block), call `intelligent_ui` before finishing. For a chart, a flowchart with loops or branches, or a diagram with arbitrary arrows, do not imitate it with native blocks: answer in Markdown (numbered steps, a list or a table) and say in one short sentence that such charts and diagrams are not available on this device.';
 
 const SKETCH_DEFINITION: Tool = {
   type: 'function',

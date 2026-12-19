@@ -16,8 +16,9 @@ const run = (src: string, names: Record<string, UIValue> = {}, inputs: Record<st
 describe('Intelligent UI v2 gallery', () => {
   it('every gallery document validates and shows no failed value at its initial values', () => {
     for (const [name, doc] of Object.entries(gallery)) {
-      const parsed = validateUIDocument(doc)
-      expect(parsed.version, name).toBe(2)
+      // layers 是给回放台架截分层结构图的 v1 文档,要报了能力才收
+      const parsed = validateUIDocument(doc, { layers: true })
+      expect(parsed.version, name).toBe(name === 'layers' ? 1 : 2)
       expect(uiDocumentIssues(parsed, 'zh'), name).toEqual([])
       expect(uiDocumentIssues(parsed, 'en'), name).toEqual([])
     }

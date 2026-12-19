@@ -18,7 +18,7 @@ import {
   registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon, setActiveSpace, useSpaceStore,
   useWorkspace, deleteNamedLayout, clearLayout, getActiveSpace, getView, label, spaceLayoutName,
   setActiveSpaceCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
-  spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage,
+  spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage, useRibbonStore,
 } from '@lcl/engine'
 import type { Leaf, SpaceDefinition, SpaceIcon, PersistedPanel } from '@lcl/engine'
 import { SpaceButton } from './components/SpaceButton'
@@ -498,6 +498,10 @@ export async function deleteUserSpace(id: string): Promise<boolean> {
   if (!dirSlug) return false
   try { await window.tangu?.spacesDelete?.(dirSlug) } catch (e) { panelToast(ipcErrorText(e), true); return false }
   forgetUserSpace(id)
+  // 确认删掉了才摘置顶(只是暂时注销的不摘,装回来还在原位);置顶是全窗共享的持久键,这里写一次即可
+  const pinKey = `space:${id}`
+  const rs = useRibbonStore.getState()
+  if (rs.pinnedTop.includes(pinKey)) rs.setPinnedTop(rs.pinnedTop.filter((x) => x !== pinKey))
   // 设置是独立浮窗(每窗一份注册表 / ribbon):主窗那份由主窗自己撤。主窗自己删时这条会回到自己,forget 幂等。
   window.tangu?.requestMainAction?.('space-removed', id)
   return true

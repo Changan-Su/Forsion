@@ -5,6 +5,7 @@ import { forsionSharedDir, pluginsDir, tanguHome } from '../core/tanguHome.js';
 import { createPluginRuns, pluginEngines } from './runs.js';
 import { createPluginWorkspaces } from './workspaces.js';
 import { createPluginAutomation } from './automation.js';
+import { setTemplateEngineHost } from './automationTemplates.js';
 import { registerPluginSkillProvider } from '../skills/pluginSkills.js';
 import { registerPluginModelProvider } from '../llm/pluginModels.js';
 import { registerResidentEngineHost } from '../engines/residentHosts.js';
@@ -403,6 +404,19 @@ const entries = new Map<string, Entry>();
 /** 工具 provider id → 最后注册它的插件。停用只撤自己名下的:两个插件撞了同一个 provider id 时后注册的覆盖前者,
  *  前者停用不许把后者的工具一起清掉(Codex 10-02)。 */
 const providerOwner = new Map<string, string>();
+// 随包自动化模板(automationTemplates.ts)要的两样:引擎插件的目录(认 automations/),和某几个插件名下声明了
+// automationSafe 的工具(tool_call 只许调插件自己的,判法同 makeContext 里给 ctx.automation 的那份)。注入而非反向 import:
+// 那边被路由引用,反向 import 会绕成 bootstrap → index → routes → 模板 → bootstrap 的环。
+setTemplateEngineHost({
+  plugins: () => [...entries.values()].filter((e) => !e.leaving).map((e) => ({
+    id: e.d.manifest.id, dir: e.d.dir, ...(e.d.bundled ? { bundleDir: path.dirname(path.dirname(e.d.dir)) } : {}),
+  })),
+  automationSafeTools: (ids) => {
+    const owners = new Set(ids);
+    return listToolProviders().filter((p) => owners.has(providerOwner.get(p.id) ?? '')).flatMap((p) => p.tools().filter((t) => t.capabilities?.automationSafe).map((t) => t.name));
+  },
+  providerPlugin: (providerId) => providerOwner.get(providerId),
+});
 /** 拓扑序(同层 id 序)= 激活序;停用走逆序。随 entries 变化重算。 */
 let order: string[] = [];
 /** 已卸载但目录可能还没删的:id → 卸载时的指纹。重扫见到同指纹就不复活(DELETE → 删目录 → rescan 之间的竞态)。 */
@@ -1059,7 +1073,19 @@ export function setPluginEnabledLive(id: string, enabled: boolean): Promise<void
       e.lastError = undefined;
     }
     await reconcile();
+    // 独立的引擎插件:它的模板实例跟着停 / 开(只翻开关;界面插件包那侧由桌面调 pause / resume,第 2 步接)
+    if (e && !e.d.bundled) await switchTemplateInstances(e.d.manifest.id, enabled);
   });
+}
+
+/** 引擎插件停用 / 启用时翻它的模板实例;规则文件读不出来只记一笔,不挡生命周期。 */
+async function switchTemplateInstances(pluginId: string, on: boolean): Promise<void> {
+  try {
+    const { setTemplateInstancesEnabled } = await import('../services/museTriggers.js');
+    await setTemplateInstancesEnabled(pluginId, on);
+  } catch (err) {
+    console.warn(`[plugins] template automations of ${pluginId} not ${on ? 'resumed' : 'paused'}:`, (err as Error)?.message ?? err);
+  }
 }
 
 /** 卸载(DELETE /agent/plugins/:id、`tangu plugin uninstall`):依赖者先休眠,再 deactivate + 撤销 + 注销 meta。
@@ -1073,6 +1099,7 @@ export function removePluginLive(id: string): Promise<void> {
     }
     e.leaving = true;
     await reconcile();
+    if (!e.d.bundled) await switchTemplateInstances(e.d.manifest.id, false);
     uninstalled.set(id, e.d.fingerprint);
     dropEntry(id);
     reorder();

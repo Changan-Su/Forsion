@@ -66,13 +66,16 @@ import { newSessionPreset, amadeusLandingRoot, type QueueItem } from '../tangu/s
 import { settleModes } from '../stores/projectSettings'
 import { currentPlatform } from '../services/agentRunService'
 import { hasChatRef, readChatRefs } from '../components/chatDragRef'
-import { useWorkspace, useSpaceStore, UI_MODE, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
+import { getView, useWorkspace, useSpaceStore, UI_MODE, IS_VIEW_WINDOW, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
 import { useTranscriptWindow } from './chat2/useTranscriptWindow'
 import { useTailFirst } from './chat2/useTailFirst'
 import { OperationContext, OperationPanel } from './chat2/OperationCard'
 import { AgentDesk, DeskCard, useDeskHome } from './chat2/AgentDesk'
 import { DeskSwitch, HumanDeskCard, HumanDeskPanel, HumanDeskSideCard, useHumanLiveChip } from './chat2/HumanDesk'
 import { HistorianStatus } from './chat2/HistorianStatus'
+import { SummarySlot, useSummaryOwner } from './chat2/SummaryView'
+import { DeskChip, SummaryMovedHint, useDeskChip, useSummaryMovedHint } from './chat2/SummaryChips'
+import { SUMMARY_VIEW, revealSummary, useSummaryHost, useSummaryInFront } from '../stores/summaryHost'
 import { TeamStatus } from './chat2/TeamDesk'
 import { ChildChatPanel, SubChatStatus } from './chat2/ChildChatPanel'
 import { openBtw, quoteInMainChat } from './chat2/btwStore'
@@ -80,6 +83,8 @@ import { useChildChat } from '../stores/childChatStore'
 import { ChatCanvas, armCanvasEnter, chatAnchor, useCanvasKids, useChatCanvasPref, type CanvasAnchor } from './chat2/ChatCanvas'
 import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
+import { hasFacts, summarizeTask } from './chat2/taskFacts'
+import { openOf, useSummaryOpen } from './chat2/summaryOpen'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
 import { accountStorageId, focusTarget, homeTarget, isPhoneRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
@@ -877,6 +882,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   // breakpoint changes placement; keep pixel values out of ChatView state.
   const [deskFits, setDeskFits] = useState(true)
   const [creationFits, setCreationFits] = useState(true)
+  const [summaryFits, setSummaryFits] = useState(true) // 对话列不窄于 760:胶囊点了才开右栏(同 toolCardDeskFits 那一档)
   useEffect(() => {
     const el = chatViewRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -884,6 +890,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       const width = entry.contentRect.width
       setDeskFits(toolCardDeskFits(width))
       setCreationFits(Math.round(width) >= 940)
+      setSummaryFits(toolCardDeskFits(width))
     })
     ro.observe(el)
     return () => ro.disconnect()
@@ -907,9 +914,37 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [canvasExit, setCanvasExit] = useState(false) // 刚切回对话:画布留一会儿播退场
   // 按下「对话 / 画布」胶囊那一刻就量好对齐哪条:松手时胶囊先激活这个视图,那一下对话流的滚动位置会短暂归零(台架实测),再量就歪了
   const segAnchor = useRef<{ at: number; a: CanvasAnchor | null } | null>(null)
-  // 切到画布那一下:右栏卡片照它们的离场过渡往右收完再卸。⚠️ 别改成画布开着也一直挂着:切回对话时「在对话里打开」的落点会偏高(台架 RA5 对照实测)
-  const [railOut, setRailOut] = useState(false)
+  // 卡片栈(概览)住在原生右栏(views/chat2/SummaryView):主区前台那一格是它的主人,用 portal 把 TaskSummary 画进去。
+  // 子会话面板、mini、侧栏对话永不当主人;画布 / 审阅 / 子会话面板不再管这叠(概览仍跟父对话)。
+  const summaryEligible = !params.childSurface && !params.miniSurface && leaf.loc === 'main' && leaf.type !== 'chat-panel'
+  // 没注册右栏「概览」的环境(单列 / 平板 / 手机):照搬家前的样子在对话列里内联画这叠(≥760 才出来、正文让位)
+  const summaryInline = !params.childSurface && !getView(SUMMARY_VIEW)
+  const [railOut, setRailOut] = useState(false) // 内联形态:刚切到画布那 450ms 留着播卡片往右收
   useEffect(() => { if (!railOut) return; const t = setTimeout(() => setRailOut(false), 450); return () => clearTimeout(t) }, [railOut])
+  const summaryOwner = useSummaryOwner(leaf.id, summaryEligible && !summaryInline)
+  const summaryFront = useSummaryInFront()
+  const summaryHere = summaryOwner && summaryFront
+  // 对话里的胶囊点了能不能开右栏:有规则右栏(桌面 / web 宽屏)、概览注册了、对话列不窄于 760;否则照旧向上弹
+  // 分离出去的普通窗口(IS_VIEW_WINDOW)只装主区,store 不往它的右栏开东西:胶囊照旧向上弹清单
+  const canRevealSummary = summaryEligible && !summaryInline && !IS_VIEW_WINDOW && !singleColumnShell && UI_MODE !== 'mobile' && !window.tangu?.mobile && summaryFits
+  const revealSummaryHere = (card?: string): void => {
+    if (!summaryOwner) useWorkspace.getState().activateLeaf(leaf.id) // 分屏的另一格:先让它成主区当前那格,概览才跟它
+    revealSummary(card, activeId ?? null)
+  }
+  const [review, setReview] = useState<ReviewTarget>()
+  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
+  const deskCardsOk = summaryInline || (!canvasOn && !showReview && deskFits) // 概览里给不给两张 Desk 卡(见 TaskSummary 的 desk / humanDesk)
+  // Desk 胶囊只在开得了概览、概览里也给 Desk 卡的地方出(窄列 / mini / 侧栏对话 / 画布 / 审阅时点了没处去)
+  const deskChip = useDeskChip(deskEnabled && canRevealSummary && deskCardsOk ? activeId : null, running, summaryHere)
+  const movedHint = useSummaryMovedHint(summaryOwner && canRevealSummary, summaryHere)
+  // 对话末尾那行折叠清单:概览在前台、进度卡此刻正摊开着同一份清单时不画(两处重复);别的情况照旧画,不许两边都没有。
+  // 判断跟 TaskSummary 同源:summarizeTask 的 todos(同一个数组引用)+ 它出进度卡的条件 hasFacts + 进度卡的开合(进度卡不参与挤压,
+  // 开合 = 用户点过的 ?? 自动的 ?? 缺省开)。画布 / 审阅时概览那叠是 off 的;窄于 760 照旧画。tailTodo 本身不动(DeckPill / todoInTail 照读)。
+  const summaryFacts = useMemo(() => (summaryHere ? summarizeTask(activeMessages, running) : null), [summaryHere, activeMessages, running])
+  const progressOpen = useSummaryOpen((st) => openOf(st.by[activeId ?? ''], 'progress', true))
+  const summaryMounted = useSummaryHost((s) => !!s.host) // 宿主没挂上 = SummaryPortal 什么都不画
+  const tailInSummary = !!tailTodo && !!summaryFacts && summaryMounted && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
+    && summaryFacts.todos === tailTodo.todos && summaryFacts.todos.length > 0 && progressOpen
   // Muse 私聊:它后台排队的审批也进卡片堆(排在本会话的审批 / 提问之后、任务卡之前)
   const museApprovals = useMusePendingApprovals(mvCfg.soloAgentSlug === 'muse' && !params.childSurface)
   const museCards = useMusePendingCards(mvCfg.soloAgentSlug === 'muse' && !params.childSurface, activeId, `${activeMessages.length}:${running}`)
@@ -956,8 +991,11 @@ export function ChatView({ leaf, params }: ViewProps) {
 
   // 工作区(会话/笔记/文件)拖进来即引用:**整个聊天区**都是落区,不用瞄准输入框。
   // 只吃 chatDragRef 的两个 MIME —— OS 文件仍归输入框卡片那套(附件/路径插入),两条路不打架。
+  // 概览的卡片栈经 portal 画在右栏,它的合成事件沿 React 树冒泡到这里:只认 DOM 上真在聊天区里的(别让拖过右栏时聊天区亮落区)。
+  // ⚠️不在 portal 外层 stopPropagation —— 合成事件的 stopPropagation 也停原生冒泡,document 上的 fileDropGuard 就接不到,文件拖进右栏会整窗导航走。
+  const inChat = (e: React.SyntheticEvent): boolean => e.currentTarget.contains(e.target as Node)
   const onRefDragOver = (e: React.DragEvent): void => {
-    if (!hasChatRef(e.dataTransfer)) return
+    if (!inChat(e) || !hasChatRef(e.dataTransfer)) return
     e.preventDefault() // 不 preventDefault 就不会有 drop 事件
     e.dataTransfer.dropEffect = 'copy'
     if (!refDrop) setRefDrop(true)
@@ -977,7 +1015,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   }, [refDrop])
   const onRefDrop = (e: React.DragEvent): void => {
     setRefDrop(false)
-    if (!hasChatRef(e.dataTransfer)) return
+    if (!inChat(e) || !hasChatRef(e.dataTransfer)) return
     e.preventDefault()
     e.stopPropagation()
     // 结构化交给 Composer(它转成「已选择」芯片)——不再拼成文本再解析回来。
@@ -985,8 +1023,6 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (refs.length) s.appendRefs(refs)
   }
 
-  const [review, setReview] = useState<ReviewTarget>()
-  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
   const [expandedRun, setExpandedRun] = useState<string>()
   const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
   const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
@@ -1042,7 +1078,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       {/* 头行只盖这一列(右栏卡片不动、不放会话标题);画布模式下它浮在舞台上面 */}
       {!params.miniSurface && <ViewHead leafId={leaf.id} testId="chat-canvas-seg" />}
       {/* Human Desk 的东西拿到了主区时,摘要栏卡片栈不在场(右栏、窄过 760、画布)→ 卡在对话顶上;栏在场时 CSS 让掉它 */}
-      {deskEnabled && activeId && !params.childSurface && <HumanDeskSideCard sessionId={activeId} />}
+      {deskEnabled && activeId && !params.childSurface && !summaryHere && <HumanDeskSideCard sessionId={activeId} />}
       <ErrorBoundary key={activeId || 'none'}>
         <div className="t2-chat-body">
           {hasMessages && <FloatingToc scrollContainerRef={chatScrollRef} scanTrigger={shownMessages.length} />}
@@ -1147,9 +1183,9 @@ export function ChatView({ leaf, params }: ViewProps) {
             )}
             {/* 对话末尾:任务清单一行 + 等你处理的卡片堆,跟着最新内容走(画布模式下卡片堆回到输入框上方) */}
             {/* 翻到较早的一页时清单那行不画在页底(它说的是最新这一轮);卡片堆和失败气泡照画:里面有没发出去的草稿和要你点的重试 */}
-            {!canvasOn && ((tailTodo && !transcript.hasNewer) || deck) && (
+            {!canvasOn && ((tailTodo && !transcript.hasNewer && !tailInSummary) || deck) && (
               <div className="t2-tail" data-pending-deck>
-                {tailTodo && !transcript.hasNewer && <TodoList key={tailTodo.id} todos={tailTodo.todos!} live={tailTodo.status === 'streaming' && running} stopped={tailTodo.status === 'stopped' || tailTodo.status === 'error'} folded />}
+                {tailTodo && !transcript.hasNewer && !tailInSummary && <TodoList key={tailTodo.id} todos={tailTodo.todos!} live={tailTodo.status === 'streaming' && running} stopped={tailTodo.status === 'stopped' || tailTodo.status === 'error'} folded />}
                 {deck}
               </div>
             )}
@@ -1250,8 +1286,14 @@ export function ChatView({ leaf, params }: ViewProps) {
           </div>
         )}
 
-        {/* 窄窗(摘要栏收起)时后台进程退到这一行;摘要栏在场时 CSS 藏掉(chat2.css .t2-bgstrip) */}
-        {activeId && !params.childSurface && hasMessages && <BgStrip sessionId={activeId} />}
+        {/* 概览不在前台(右栏收着 / 前台是别的标签 / 这格不是主人)时,后台进程、Desk 新东西、概览搬家提示退到输入框上方这一行。
+          * 点了 = 展开右栏到概览并滚到那张卡;没有规则右栏或对话列窄于 760 时后台胶囊照旧向上弹清单 */}
+        {activeId && !params.childSurface && !summaryHere && (hasMessages || deskChip || movedHint) && <BgStrip sessionId={activeId} messages={activeMessages}
+          onReveal={canRevealSummary ? () => revealSummaryHere('bg') : undefined}
+          lead={deskChip || movedHint ? <>
+            {movedHint && <SummaryMovedHint onOpen={() => revealSummaryHere()} onDismiss={movedHint.done} />}
+            {deskChip && <DeskChip name={deskChip.name} onClick={() => { deskChip.dismiss(); revealSummaryHere('desk') }} />}
+          </> : undefined} />}
         <AnimatePresence>
           {s.filePreview && (
             <WorkspaceFilePreview key={s.filePreview.name} target={s.filePreview} onClose={() => s.setFilePreview(null)} />
@@ -1323,9 +1365,9 @@ export function ChatView({ leaf, params }: ViewProps) {
           // Solo agents create a separate team from the add menu; project and team sessions edit their roster in place.
           onGroupChange={params.childSurface || mvCfg.soloAgentSlug || mvCfg.soloEngineId ? undefined : activeId ? (patch) => s.setSessionGroup(patch, activeId) : (patch) => s.setNewChatCfg((c) => ({ ...c, ...patch }))}
           onAddAgent={mvCfg.soloAgentSlug ? () => setRaiseTeam(true) : undefined}
-          // 成员会话不给「普通模式」:它连带写的 auto-edit 落在成员会话上,对审批无效。
+          // 成员会话不给「任务」行(现状)。点「任务」只关计划和团队,不动审批档(B2,12-18)。
           onNormalWork={teamCfg ? undefined : () => {
-            const patch: Partial<AgentConfig> = { planMode: false, groupChat: false, approvalMode: 'auto-edit' }
+            const patch: Partial<AgentConfig> = { planMode: false, groupChat: false }
             if (mvCfg.teamSlug && !mvCfg.agentSlug) patch.agentSlug = mvCfg.groupAgents?.[0] || s.defaultAgentSlug
             if (activeId) s.setExecConfig(patch, activeId)
             else { s.setSessionMode('work'); s.setNewChatCfg((cfg) => ({ ...cfg, ...patch })) }
@@ -1407,19 +1449,20 @@ export function ChatView({ leaf, params }: ViewProps) {
         {/* Muse 的开场建议(新对话、没消息时;开场那一行出现的同一组条件):Chat Box 正下方最多三行 */}
         {openingOn && !studioChat && startersHere && <MuseStarters draftKey={activeId ?? NEW_CHAT_DRAFT} centered={freshCenter} />}
       </div>
-      {/* 右侧车道:摘要栏卡片栈(进度 / 后台 / 产物 / 来源 / 工作范围 / 插件卡 / Agent Desk 卡片态,2026-10-25 多卡片)。
-        * 锚在整列(.t2-chat-col,含输入框区);滚动条仍在最右缘(卡片右侧留 --tsum-gut 让 thumb 落位)。
-        * 够宽才显示(容器查询),见 chat2.css .t2-rail */}
-      {/* 画布模式下右侧车道收起,舞台铺满(刚切过去那 450ms 留着播卡片往右收);切回对话原样回来 */}
-      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn || showReview ? '' : undefined}>
-        {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧) */}
-        {activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
+      {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧)。⚠️ 留在 ChatView 里无条件挂,
+        * 别跟着卡片栈进 portal:右栏一收它就停 */}
+      {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
+      {/* 摘要栏卡片栈(进度 / 后台 / 产物 / 来源 / 工作范围 / 插件卡 / Agent Desk 卡片态)住在原生右栏「概览」(SummaryView):
+        * 主区前台这格是主人时画进右栏宿主;props / context / 按会话的开合原样 */}
+      {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
         <TaskSummary
           sessionId={activeId}
           onRetry={params.readOnly ? undefined : () => retryOnce(activeId)}
           onContinue={params.readOnly || !turnHasOutput(activeMessages) ? undefined : () => retryOnce(activeId, 'continue')}
-          desk={deskEnabled && activeId ? <DeskCard key="desk" sessionId={activeId} /> : null}
-          humanDesk={deskEnabled && activeId ? <HumanDeskCard key="humandesk" sessionId={activeId} /> : null}
+          // 右栏里:画布 / 审阅开着、或对话列放不下 Desk 侧板时不给两张 Desk 卡(点「展开」侧板出不来,卡却藏了 = 死路;
+          // 搬家前这几种情况整叠本来就不在场)
+          desk={deskEnabled && activeId && deskCardsOk ? <DeskCard key="desk" sessionId={activeId} /> : null}
+          humanDesk={deskEnabled && activeId && deskCardsOk ? <HumanDeskCard key="humandesk" sessionId={activeId} /> : null}
           teamStatus={activeId ? <>
             {teamDesk && <TeamStatus sessionId={activeId} />}
             <SubChatStatus sessionId={activeId} />
@@ -1459,7 +1502,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             openWsFile(targetFor(f, s.cfg, activeId || '', mvCfg.execMode))
           }}
         />
-      </div>}
+      </SummarySlot>}
       </div>
       {creation.current && <ErrorBoundary key={'creation:' + creation.current.key}>
         <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={!phoneCanvas && creationFits && !occupied} /></Suspense>

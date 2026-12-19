@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { INTELLIGENT_UI_INPUTS_SECTION } from '../tools/builtin/intelligentUiInputs.js'
 import { intelligentUiDataSection } from '../tools/builtin/intelligentUiData.js'
-import { UI_CATALOG, UI_DATA_CAPABILITY, UI_INPUTS_CAPABILITY, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
+import { intelligentUiLayersSection } from '../tools/builtin/intelligentUiLayers.js'
+import { UI_CATALOG, UI_DATA_CAPABILITY, UI_INPUTS_CAPABILITY, UI_LAYERS_CAPABILITY, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
 import { validateUIDocument } from './intelligentUi.js'
 import { intelligentUiSection, intelligentUiV2Section } from '../tools/builtin/intelligentUi.js'
 import { INTELLIGENT_UI_ACTIONS_CAPABILITY, INTELLIGENT_UI_ACTIONS_SECTION } from '../tools/builtin/intelligentUiActions.js'
@@ -22,10 +23,13 @@ describe('Intelligent UI catalog', () => {
       const actions = e.gate.capability === INTELLIGENT_UI_ACTIONS_CAPABILITY
       const data = e.gate.capability === UI_DATA_CAPABILITY
       const inputs = e.gate.capability === UI_INPUTS_CAPABILITY
-      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions, data, inputs })
+      const layers = e.gate.capability === UI_LAYERS_CAPABILITY
+      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions, data, inputs, layers })
       // 能力门:没报能力的客户端(引擎不传 actions / data)照旧拒
       if (actions || inputs) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow()
       if (data) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
+      // 分层结构图:报了别的能力、没报它的客户端也照旧拒
+      if (layers) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: 2, actions: true, data: true, inputs: true }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
       const kinds = e.slot === 'block' ? doc.blocks.map(b => b.kind) : e.slot === 'action' ? doc.blocks.flatMap(b => b.kind === 'actions' ? b.items.map(a => a.kind) : [])
         : e.slot === 'input' ? doc.inputs.map(i => i.kind) : doc.resources.map(r => r.kind)
       expect(kinds, `${e.slot} ${e.kind}`).toContain(e.kind)
@@ -47,6 +51,11 @@ describe('Intelligent UI catalog', () => {
       expect(e.gate.version === 1 ? v1 : v2, `${e.slot} ${e.kind}`).toContain(e.contract)
     }
     expect(intelligentUiSection({ html: true, appCards: false })).not.toContain(UI_CATALOG.find(e => e.kind === 'app-card')!.contract)
+    // 分层结构图:只在它自己的段里(没有 HTML 卡且报了能力的那发才推),常驻段一律不列
+    for (const e of UI_CATALOG.filter(x => x.gate.capability === UI_LAYERS_CAPABILITY)) {
+      expect(intelligentUiLayersSection(), e.kind).toContain(e.contract)
+      for (const html of [true, false]) expect(intelligentUiSection({ html, appCards: false, layers: !html }) + intelligentUiV2Section(html, true, !html), e.kind).not.toContain(e.contract)
+    }
     for (const e of UI_CATALOG) {
       const extra = e.gate.capability === UI_INPUTS_CAPABILITY ? e.contract : e.extension?.contract
       if (extra) {

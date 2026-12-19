@@ -224,4 +224,36 @@ describe('appStore.connect:代数只认最新', () => {
     expect(useApp.getState().connState).toBe('ok')
     expect(useApp.getState().connMessage).toBe('new connected')
   })
+
+  // 主页靠 authAsked 区分「还在问」和「问不到」:问不到按未登录照常读写,还在问则不读不写
+  it('marks the identity as asked when authStatus rejects or the account bridge is missing; an auth change resets it', async () => {
+    for (const bridge of ['rejects', 'missing'] as const) {
+      arm()
+      const tangu = (globalThis as any).window.tangu
+      if (bridge === 'missing') delete tangu.authStatus
+      else tangu.authStatus = () => Promise.reject(new Error('no channel'))
+      const boot = useApp.getState().boot()
+      await tick(10)
+      await boot
+      expect(useApp.getState().authAsked).toBe(false)
+      deferreds.get('old')!.resolve({ ok: true, message: 'ok' })
+      await tick()
+      expect(useApp.getState().authInfo).toBeNull()
+      expect(useApp.getState().authAsked).toBe(true)
+      deferreds.clear()
+    }
+    const { broadcastAuth } = arm()
+    const tangu = (globalThis as any).window.tangu
+    tangu.authStatus = () => new Promise(() => {})
+    const boot = useApp.getState().boot()
+    await tick(10)
+    await boot
+    useApp.setState({ authAsked: true })
+    broadcastAuth()
+    await tick()
+    expect(useApp.getState().authInfo).toBeNull()
+    expect(useApp.getState().authAsked).toBe(false)
+    for (const d of deferreds.values()) d.resolve({ ok: false, message: 'done' })
+    await tick()
+  })
 })

@@ -89,11 +89,13 @@ export async function readRestartActivity(url: string, token: string, fetchFn: t
  * One shutdown at a time across the interactive restart guard and the unattended install: whichever starts first owns it
  * until it settles (a restart dialog that is still open counts), and the other one refuses.
  */
-export function createShutdownLock() {
+export function createShutdownLock(onChange?: () => void) {
   let owner: 'restart' | 'idle-install' | null = null
+  // onChange: taken / let go (the updater hides its "newer version" offer meanwhile); its errors never touch the lock
+  const changed = (): void => { try { onChange?.() } catch { /* ignore */ } }
   return {
-    tryAcquire(who: 'restart' | 'idle-install'): boolean { if (owner) return false; owner = who; return true },
-    release(who: 'restart' | 'idle-install'): void { if (owner === who) owner = null },
+    tryAcquire(who: 'restart' | 'idle-install'): boolean { if (owner) return false; owner = who; changed(); return true },
+    release(who: 'restart' | 'idle-install'): void { if (owner === who) { owner = null; changed() } },
     get owner() { return owner },
   }
 }

@@ -130,32 +130,33 @@ import * as m124 from '@/stores/notificationWiring'
 import * as m125 from '@/stores/projectSettings'
 import * as m126 from '@/stores/runLocationStore'
 import * as m127 from '@/stores/runStats'
+import * as m128 from '@/stores/summaryHost'
 import '@/styles/sidebar2.css'
-import * as m129 from '@/touch'
-import * as m130 from '@/types'
-import * as m131 from '@/views/ProjectGitRemotes'
-import * as m132 from '@/views/WsFileView'
+import * as m130 from '@/touch'
+import * as m131 from '@/types'
+import * as m132 from '@/views/ProjectGitRemotes'
+import * as m133 from '@/views/WsFileView'
 import '@/views/agentProfile.css'
-import * as m134 from '@/views/agentProfileMessages'
-import * as m135 from '@/views/agentProfileNav'
-import * as m136 from '@/views/automation/lib'
-import * as m137 from '@/views/coding/studioMessages'
-import * as m138 from '@/views/coding/studioModel'
-import * as m139 from '@/views/inbox/InboxBody'
-import * as m140 from '@/views/itemSelect'
-import * as m141 from '@/views/streamingWrite'
-import * as m142 from '@/views/tanguPageNav'
-import * as m143 from '@/views/wsFileNav'
-import * as m144 from '@/windowKind'
-import * as m145 from '@amadeus-shared/excalidraw/format'
-import * as m146 from '../../../shared/appRefs'
-import * as m147 from '@lcl/components/index'
-import * as m148 from '@lcl/engine/index'
-import * as m149 from 'react'
-import * as m150 from 'react-dom'
-import * as m151 from 'react/jsx-runtime'
-import * as m152 from 'zustand'
-import * as m153 from 'zustand/react/shallow'
+import * as m135 from '@/views/agentProfileMessages'
+import * as m136 from '@/views/agentProfileNav'
+import * as m137 from '@/views/automation/lib'
+import * as m138 from '@/views/coding/studioMessages'
+import * as m139 from '@/views/coding/studioModel'
+import * as m140 from '@/views/inbox/InboxBody'
+import * as m141 from '@/views/itemSelect'
+import * as m142 from '@/views/streamingWrite'
+import * as m143 from '@/views/tanguPageNav'
+import * as m144 from '@/views/wsFileNav'
+import * as m145 from '@/windowKind'
+import * as m146 from '@amadeus-shared/excalidraw/format'
+import * as m147 from '../../../shared/appRefs'
+import * as m148 from '@lcl/components/index'
+import * as m149 from '@lcl/engine/index'
+import * as m150 from 'react'
+import * as m151 from 'react-dom'
+import * as m152 from 'react/jsx-runtime'
+import * as m153 from 'zustand'
+import * as m154 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -286,30 +287,31 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/stores/projectSettings.ts': m125,
   'host:desktop/frontend/src/stores/runLocationStore.ts': m126,
   'host:desktop/frontend/src/stores/runStats.ts': m127,
+  'host:desktop/frontend/src/stores/summaryHost.ts': m128,
   'host:desktop/frontend/src/styles/sidebar2.css': {},
-  'host:desktop/frontend/src/touch.ts': m129,
-  'host:desktop/frontend/src/types.ts': m130,
-  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m131,
-  'host:desktop/frontend/src/views/WsFileView.tsx': m132,
+  'host:desktop/frontend/src/touch.ts': m130,
+  'host:desktop/frontend/src/types.ts': m131,
+  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m132,
+  'host:desktop/frontend/src/views/WsFileView.tsx': m133,
   'host:desktop/frontend/src/views/agentProfile.css': {},
-  'host:desktop/frontend/src/views/agentProfileMessages.ts': m134,
-  'host:desktop/frontend/src/views/agentProfileNav.ts': m135,
-  'host:desktop/frontend/src/views/automation/lib.ts': m136,
-  'host:desktop/frontend/src/views/coding/studioMessages.ts': m137,
-  'host:desktop/frontend/src/views/coding/studioModel.ts': m138,
-  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m139,
-  'host:desktop/frontend/src/views/itemSelect.ts': m140,
-  'host:desktop/frontend/src/views/streamingWrite.ts': m141,
-  'host:desktop/frontend/src/views/tanguPageNav.ts': m142,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m143,
-  'host:desktop/frontend/src/windowKind.ts': m144,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m145,
-  'host:desktop/shared/appRefs.ts': m146,
-  'host:lcl/components/index.ts': m147,
-  'host:lcl/engine/index.ts': m148,
-  'react': m149,
-  'react-dom': m150,
-  'react/jsx-runtime': m151,
-  'zustand': m152,
-  'zustand/react/shallow': m153,
+  'host:desktop/frontend/src/views/agentProfileMessages.ts': m135,
+  'host:desktop/frontend/src/views/agentProfileNav.ts': m136,
+  'host:desktop/frontend/src/views/automation/lib.ts': m137,
+  'host:desktop/frontend/src/views/coding/studioMessages.ts': m138,
+  'host:desktop/frontend/src/views/coding/studioModel.ts': m139,
+  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m140,
+  'host:desktop/frontend/src/views/itemSelect.ts': m141,
+  'host:desktop/frontend/src/views/streamingWrite.ts': m142,
+  'host:desktop/frontend/src/views/tanguPageNav.ts': m143,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m144,
+  'host:desktop/frontend/src/windowKind.ts': m145,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m146,
+  'host:desktop/shared/appRefs.ts': m147,
+  'host:lcl/components/index.ts': m148,
+  'host:lcl/engine/index.ts': m149,
+  'react': m150,
+  'react-dom': m151,
+  'react/jsx-runtime': m152,
+  'zustand': m153,
+  'zustand/react/shallow': m154,
 }

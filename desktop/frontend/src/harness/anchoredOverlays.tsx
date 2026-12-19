@@ -71,7 +71,7 @@ function Root(): ReactNode {
   if (which === 'bg') {
     const procs = Array.from({ length: 14 }, (_, i) => ({ id: `p${i}`, sessionId: 's1', command: `npm run task-${i + 1}`, status: 'running' as const, exitCode: null, startedAt: Date.now() - i * 1000, endedAt: null, origin: 'local' as const, url: null, last: '' }))
     useProcesses.setState({ bySession: { s1: procs } })
-    return <AtBottom><BgStrip sessionId="s1" /></AtBottom>
+    return <AtBottom><BgStrip sessionId="s1" messages={[]} /></AtBottom>
   }
   const models = Array.from({ length: 24 }, (_, i) => ({ id: `m${i}`, name: `Model ${i + 1}`, provider: i < 12 ? 'openai' : 'anthropic', source: 'forsion' })) as unknown as ModelInfo[]
   return <AtBottom><ModelSelect models={models} value="m3" onChange={() => {}} /></AtBottom>
