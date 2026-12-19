@@ -28,6 +28,7 @@ import { TermsUpdateHost } from '@/components/TermsUpdateDialog'
 import { setPopupsBlocked } from '@/stores/popupQueue'
 import { AmadeusOverlays } from '@/amadeusOverlays'
 import { AchievementToast } from '@/achievements/AchievementToast'
+import { useAchievementsShown } from '@/achievementsEntry'
 import { AchievementsModal } from '@/achievements/AchievementsModal'
 import { FeedbackModal, requestFeedbackClose } from '@/components/FeedbackModal'
 import { VoiceCallBar } from '@/mini/VoiceCallView'
@@ -275,6 +276,7 @@ export function MobileRoot() {
   })))
   const activeSession = a.sessions.find((s) => s.id === a.activeId) || a.archivedSessions.find((s) => s.id === a.activeId) || null
   const unitsOpen = useUnitsSheet((s) => s.open)
+  const achievementsShown = useAchievementsShown() // 成就入口缺省隐藏,解锁 toast 跟着它
   const callLayer = useSyncExternalStore(subscribeCallLayer, getCallLayer)
   const btwPage = useSyncExternalStore(subscribeBtwPage, () => readTanguShell()?.btwPageVisible(a.activeId) ?? false)
   useNativeChromeClaim(a.onboarding || a.achievementsOpen || a.feedbackOpen || unitsOpen || btwPage ? CHROME_HIDDEN : null)
@@ -308,7 +310,7 @@ export function MobileRoot() {
 
       {/* 下面三个的共同点:它们在移动端都点得到,不挂宿主就是「点完没有任何东西渲染」的静默死按钮
           (状态置了 true,宿主不在),不是「移动端没这功能」。到达路径两种:
-           · rb-achievements / rb-cmd 无条件注册,SingleColumnHost 的「⋯」菜单把所有 side:'bottom'
+           · rb-cmd 无条件注册、rb-achievements 在开发者选项打开「显示成就」后注册(achievementsEntry),SingleColumnHost 的「⋯」菜单把所有 side:'bottom'
              的 ribbon 项原样搬上来并调 onClick;
            · QuickFind 的 ribbon 项已撤(2026-08-31,见 bootstrapEngine 那段注释),但它仍从
              `quick-find` 命令(⋯ → 命令)与仪表盘的 openPicker 进来 —— **别跟着一起删**。 */}
@@ -449,7 +451,7 @@ export function MobileRoot() {
       {/* 插件就绪检查卡(带 requires 的插件刚装好 / 手动启用时弹):全屏二级页开着时延后,回到主界面再出(同桌面 Root)。 */}
       {!a.settingsOpen && !a.marketOpen && !a.onboarding && <PluginOnboardingHost />}
 
-      <AchievementToast onOpen={() => useApp.getState().openAchievements()} />
+      {achievementsShown && <AchievementToast onOpen={() => useApp.getState().openAchievements()} />}
 
       {/* 旧 .toast-wrap 已随 appStore.toasts 一起下线;通知统一走 notificationStore + NotificationHost。
           phone:窄于 640 时改成状态栏下的一条横幅(有原生外壳由原生层画),宽了照桌面放右上角。 */}
