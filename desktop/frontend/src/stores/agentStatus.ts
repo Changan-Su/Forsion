@@ -24,7 +24,7 @@ import type { UiMessage } from '../types'
 import { inRunWindow } from './runStats'
 import { idleAgentStatus, type TanguAgentStatus, type TanguSessionTarget } from '../amadeus/plugins/tanguSeam'
 import { agentName } from '../agentName'
-import { sessionAgentSlug } from '../tangu/sessionAgent'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 /** 成功结束后保持 done 的时长,之后回落 idle。 */
 export const DONE_HOLD_MS = 4000

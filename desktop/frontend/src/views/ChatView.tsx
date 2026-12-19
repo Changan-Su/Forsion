@@ -10,6 +10,7 @@ import { useCreationDesk } from './chat2/useCreationDesk'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
 import { agentEngineOf, agentEnginePlaceholder, agentEngineState, chatEngineOf } from '../tangu/agentEngine'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 import { AgentSelectStrip } from '../components/AgentSelectStrip'
 import { displaySessionTitle, soloSessionTitle } from '../sessionTitle'
 import { ProjectSelector } from '../components/ProjectSelector'
@@ -540,7 +541,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   useEffect(() => { useApp.getState().ensureEngineCaps(curEngineId || undefined) }, [curEngineId])
   // 跑在外部引擎上的 Agent(定义里的 engine,11-14):身份照旧是这个 Agent(名字、头像、记忆),输入框按引擎那一套(引擎的模型、
   // 没有思考档 / Ultra / 语音)。没选人 = 发送时补的缺省 Agent,同一个口径。团队 / 群聊 / 显式选了引擎的会话不算。
-  const runAgentSlug = mvCfg.soloAgentSlug || mvCfg.agentSlug || (mvCfg.engineId || mvCfg.soloEngineId || mvCfg.groupChat || mvCfg.teamSlug || mvCfg.teamMember ? '' : s.defaultAgentSlug)
+  const runAgentSlug = mvCfg.soloAgentSlug || (mvCfg.engineId || mvCfg.soloEngineId || mvCfg.groupChat || mvCfg.teamSlug || mvCfg.teamMember ? mvCfg.agentSlug || '' : sessionAgentSlug(mvCfg, s.defaultAgentSlug)) // 插件任务会话见 sessionAgentSlug
   const runAgentDef = runAgentSlug && !mvCfg.engineId && !mvCfg.soloEngineId && !mvCfg.groupChat && !mvCfg.teamMember ? s.agentDefs.find((a) => a.slug === runAgentSlug) : undefined
   const agentEngine = agentEngineOf(runAgentDef)
   const agentEngineHere = agentEngineState(agentEngine, s.engines)

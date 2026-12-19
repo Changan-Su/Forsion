@@ -61,7 +61,7 @@ import { cancelQuotaReminder } from './quotaReminders'
 import { sourcesFromMetadata } from '../../../../../tangu-agent/src/contracts/citeSources'
 import type { WebSource } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { agentName, agentNames } from '../../agentName'
-import { pinsDefaultAgent, sessionAgentSlug } from '../sessionAgent'
+import { pinsDefaultAgent, sessionAgentSlug } from '../../../../../tangu-agent/src/contracts/sessionAgent'
 
 
 // 本文件自带的词条片段(命名空间 `appstore.*`,与其它文件不重叠)。
@@ -3067,7 +3067,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const agentConfig: AgentConfig = { ...(ref.kind === 'unit' ? stored : withAmadeusWorkspace(stored, activeAmadeusRoot())) }
     delete (agentConfig as Record<string, unknown>).groupMaxRounds
     delete (agentConfig as Record<string, unknown>).groupIntensity
-    if (pinsDefaultAgent(agentConfig) && get().defaultAgentSlug) agentConfig.agentSlug = get().defaultAgentSlug
+    // 只读不固化:通话的人设和它代跑的 run 要是同一个 Agent。插件任务会话给引擎那边的内置默认(实时通话侧没带 slug 会回落用户缺省)。
+    if (!agentConfig.agentSlug) { const slug = sessionAgentSlug(agentConfig, get().defaultAgentSlug); if (slug) agentConfig.agentSlug = slug }
     const modelId = get().sessions.find((x) => x.id === sessionId)?.model_id || defaultModelOf(get(), ref) || get().modelsResp?.defaultModelId || ''
     return { modelId, agentConfig }
   },

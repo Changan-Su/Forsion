@@ -24,7 +24,7 @@ import { PluginWidgetFace, usePluginWidgetTitle } from './PluginWidgetFace'
 import type { WidgetSurface } from '../amadeus/plugins/types'
 import type { WidgetSize } from '../amadeus/plugins/widgetFaces'
 import './WidgetHost.css'
-import { sessionAgentSlug } from '../tangu/sessionAgent'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 registerMessages({
   'widget.kind': { zh: '小组件', en: 'Widget' },

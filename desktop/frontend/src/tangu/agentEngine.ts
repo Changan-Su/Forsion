@@ -11,7 +11,7 @@
 import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages } from '../i18n'
 import { agentEngineLabel, isKnownAgentEngine, parseAgentEngineError, AGENT_ENGINE_IDS } from '../../../../tangu-agent/src/contracts/agentEngine'
-import { sessionAgentSlug } from './sessionAgent'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 export { agentEngineLabel, AGENT_ENGINE_IDS }
 

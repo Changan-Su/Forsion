@@ -11,7 +11,7 @@ import type { HistorianActivityItem } from '../../../../tangu-agent/src/contract
 import './HarnessUpdateCard' // 复用「本次更新已撤销 / 撤销冲突」等词条
 import '../views/projectProfileMessages' // 复用项目记忆候选的「已不在了 / 正在改 / 写满」
 import './selfUpdates.css'
-import { sessionAgentSlug } from '../tangu/sessionAgent'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 registerMessages({
   'selfTrace.adopted': { zh: '复盘时学到一个做法：', en: 'Learned in review:' },

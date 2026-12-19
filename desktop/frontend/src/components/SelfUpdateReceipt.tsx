@@ -12,7 +12,7 @@ import { targetCaps } from '../services/engine/targetCaps'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { HarnessUpdateRows } from './HarnessUpdateCard'
 import './selfUpdates.css'
-import { sessionAgentSlug } from '../tangu/sessionAgent'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 registerMessages({
   'selfUpdate.remembered': { zh: '记住了 {n} 件事', en: 'Saved to memory: {n}' },

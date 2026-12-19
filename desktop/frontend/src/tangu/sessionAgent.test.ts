@@ -3,7 +3,7 @@
  * (tangu-agent services/agentActivation.ts),界面不能按用户改过的缺省 Agent 盖章,也不能在发送时把缺省 Agent 钉进去。
  */
 import { describe, expect, it } from 'vitest'
-import { pinsDefaultAgent, sessionAgentSlug } from './sessionAgent'
+import { pinsDefaultAgent, sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 describe('sessionAgentSlug', () => {
   it('显式选了 → 它', () => {
