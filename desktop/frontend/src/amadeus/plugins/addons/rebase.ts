@@ -437,11 +437,18 @@ const pluginOf = (id: string): AmadeusPlugin | undefined => usePluginStore.getSt
 /** 重载这一个(主窗强制重读代码),再广播给别的窗口。重载失败 = false(换上后的再体检据此判没过:旧的那份可能还在跑)。 */
 async function reloadAddon(id: string, restored = false): Promise<boolean> {
   let ok = true
+  // 换之前 / 之后带没带引擎那一半(装载器报的 addonEngineHalf;只在「拓展的工具和技能」开着时有):带过的,换完让引擎重扫再点名
+  const engineBefore = !!pluginOf(id)?.addonEngineHalf
   await usePluginStore.getState().reloadOne(id, { force: true, strict: true }).catch((e) => { ok = false; console.warn(`[amadeus] add-on ${id} reload after rebase failed`, e) })
+  const addonEngine = engineBefore || !!pluginOf(id)?.addonEngineHalf
   const { announceExtensionsChanged } = await import('../../../amadeusPlugins')
   const holds = restored ? pendingRestoreHolds(id) : []
-  if (holds.length) announceExtensionsChanged('amadeus-plugin', [id], holds)
+  if (addonEngine) announceExtensionsChanged('amadeus-plugin', [id], holds.length ? holds : undefined, { addonEngine })
+  else if (holds.length) announceExtensionsChanged('amadeus-plugin', [id], holds)
   else announceExtensionsChanged('amadeus-plugin', [id])
+  // 第 5 期第 6 步:换上 / 换回之后引擎热扫(热换不了的引擎回报「要重启」,设置页那一行写「重启后生效」)。
+  // 这个窗口就是主窗时广播回不到自己,这里直接排;不是主窗时 addonEngineReinstalled 什么都不做,由主窗收到广播后排
+  if (addonEngine) void import('./engineHalf').then((m) => m.addonEngineReinstalled())
   return ok
 }
 

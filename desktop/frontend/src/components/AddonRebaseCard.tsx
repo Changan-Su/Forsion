@@ -33,6 +33,9 @@ function changeLines(t: T, j: RebaseJobView, sep: string): string[] {
   if (c.retargeted.length) out.push(t('addonRebase.card.retargeted', { list: c.retargeted.map((x) => `${x.from.target} → ${x.to.target}`).join(sep) }))
   if (c.declarations.length) out.push(t('addonRebase.card.declarations', { list: c.declarations.join(sep) }))
   if (c.samplesChanged > 0) out.push(t('addonRebase.card.samplesChanged', { n: c.samplesChanged }))
+  // 第 5 期第 6 步:副本多带的技能 / 引擎插件(工具名要换上、引擎装上后才知道)
+  if (c.engine?.skills.length) out.push(t('addonRebase.card.engineSkills', { list: c.engine.skills.join(sep) }))
+  if (c.engine?.enginePlugins.length) out.push(t('addonRebase.card.enginePlugins', { list: c.engine.enginePlugins.join(sep) }))
   return out
 }
 

@@ -188,18 +188,48 @@ describe('verify:宿主自己核,不信副本说的', () => {
       expect(v.verify?.problems.map((p) => p.key)).toContain(key)
     })
   }
-  it('「拓展的工具和技能」开着也不换带引擎那一半的副本(引擎那头不跟着换)→ failed(engine-half)', async () => {
-    const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
-    const extras: Record<string, string>[] = [{ 'skills/x/SKILL.md': '# x' }, { 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'agents/a/config.toml': '' }]
-    for (const extra of extras) {
+  it('「拓展的工具和技能」开着(第 5 期第 6 步):副本带 skills/、tangu-plugins/ 照常换;只拦 agents/ 和不够高的 minAppVersion', async () => {
+    const manifest = (minApp?: string) => JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, ...(minApp ? { minAppVersion: minApp } : {}) })
+    const cases: [Record<string, string>, 'ready' | 'failed'][] = [
+      [{ 'manifest.json': manifest('2.15.3'), 'skills/x/SKILL.md': '# x' }, 'ready'],
+      [{ 'manifest.json': manifest('2.15.3'), 'tangu-plugins/k/tangu-plugin.json': '{}' }, 'ready'],
+      [{ 'manifest.json': manifest('2.15.3'), 'agents/a/config.toml': '' }, 'failed'],
+      [{ 'manifest.json': manifest('2.15.3'), 'skills/x/SKILL.md': '# x', 'agents/a/config.toml': '' }, 'failed'],
+      [{ 'manifest.json': manifest(), 'skills/x/SKILL.md': '# x' }, 'failed'], // 没写 minAppVersion:装载器也不收
+    ]
+    for (const [extra, phase] of cases) {
       const s = await setup({ engine: true })
       const j = await started(s)
       await HONEST(j)
-      await put(j.copyDir, { 'manifest.json': manifest, ...extra })
+      await put(j.copyDir, extra)
       const v = (await s.rb.verify(j.id, null)) as RebaseJob
-      expect(v.phase).toBe('failed')
-      expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
+      expect([Object.keys(extra).join('+'), v.phase]).toEqual([Object.keys(extra).join('+'), phase])
+      if (phase === 'failed') expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
+      else expect(v.verify?.problems.map((p) => p.key) ?? []).not.toContain('engine-half')
     }
+  })
+  it('「多了什么」(第 5 期第 6 步):开关开着,副本多带的技能 / 引擎插件写进 changes.engine;没多就没有这一项', async () => {
+    const manifest = JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' })
+    const s = await setup({ engine: true })
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, { 'manifest.json': manifest, 'skills/deck-tips/SKILL.md': '# x', 'tangu-plugins/k/tangu-plugin.json': JSON.stringify({ id: 'review-boost-tools' }) })
+    const v = (await s.rb.verify(j.id, null)) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect(v.verify?.changes.engine).toEqual({ skills: ['deck-tips'], enginePlugins: ['review-boost-tools'] })
+    const s2 = await setup({ engine: true })
+    const j2 = await started(s2)
+    await HONEST(j2)
+    expect(((await s2.rb.verify(j2.id, null)) as RebaseJob).verify?.changes.engine).toBeUndefined()
+  })
+  it('开关关着:和以前一样,副本带 skills/ 也不换(负对照:同一份开关开着就过,见上)', async () => {
+    const s = await setup()
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, minAppVersion: '2.15.3' }), 'skills/x/SKILL.md': '# x' })
+    const v = (await s.rb.verify(j.id, null)) as RebaseJob
+    expect(v.phase).toBe('failed')
+    expect(v.verify?.problems.map((p) => p.key)).toContain('engine-half')
   })
   it('最低版本往上调可以(负对照:往下调不行,见上)', async () => {
     const s = await setup()

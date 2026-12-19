@@ -1,0 +1,171 @@
+/**
+ * 升级体检补上引擎那一半(插件二次拓展第 5 期第 6 步):原插件这一版的引擎工具名从哪来、拓展声明用到的工具在不在。
+ *
+ * 开关和点名是宿主的策略,不是安全边界,和现有的装插件、开关插件接口同级。
+ *
+ * - 只在本次启动「拓展的工具和技能」开着(engineHalf 的宿主 enabled)、引擎在本机时问;关着什么都不问、不记、不说。
+ * - 工具名只有运行期来源:引擎 `GET /agent/plugins` 里原插件包内每个引擎插件(`bundle.enginePlugins`)那一行的 `tools`。
+ *   读失败 ≠ 工具没了:引擎没答、回的不是列表、包清单读不出来(没有 bundle)、某个引擎插件不在列表里 / 关着 / 没在跑 /
+ *   要重启(老实例还在跑,报的是旧名字)/ 等前置 / 上次出错 / 还在收尾 —— 一律「不知道」,不记、不说「受影响」。
+ * - 引擎把同名工具从插件名下剔掉(和核心或别的插件撞名):不在名单里 ≠ 没了。所以只对「这一版有完整工具表、声明的名字
+ *   (含商店别名)一个都对不上」的说「没了」;作者没声明 `extends[].uses.tools` = 不推断(不可验证)。
+ * - 商店装的包,引擎给工具起别名(`market_<原名前 16 位>_<sha256(引擎插件 id + ':' + 原名) 前 32 位>`,tangu-agent
+ *   plugins/bootstrap.ts makeContext):作者写的是原名,按包里每个引擎插件 id 都算一遍别名再比。
+ * - 只报,不停:结论只进同一次启动的汇总信(control.ts),不改拓展状态、不撤点名。
+ */
+import type { PluginInfo } from '../../../services/backendService'
+
+/** 原插件这一版的引擎工具表:'ok' = 全的(可以拿来判「没了」);'unknown' = 不知道(带原因,只给日志和测试看)。 */
+export type AddonBaseTools = { kind: 'ok'; tools: string[] } | { kind: 'unknown'; why: string }
+
+/** 引擎插件列表(读不出来 = null)× 原插件包里的引擎插件 id(包清单读不出来 = undefined)→ 这一版的工具表。 */
+export function addonBaseToolsOf(list: readonly PluginInfo[] | null, enginePlugins: readonly string[] | undefined): AddonBaseTools {
+  if (!list) return { kind: 'unknown', why: 'engine-unread' }
+  if (!enginePlugins) return { kind: 'unknown', why: 'bundle-unread' }
+  const tools = new Set<string>()
+  for (const id of enginePlugins) {
+    const row = list.find((p) => p?.id === id)
+    if (!row) return { kind: 'unknown', why: `not-listed:${id}` }
+    if (!row.enabled || row.active !== true) return { kind: 'unknown', why: `not-running:${id}` }
+    if (row.needsRestart || row.waitingFor?.length || row.lastError || row.settling) return { kind: 'unknown', why: `not-settled:${id}` }
+    if (row.tools !== undefined && !Array.isArray(row.tools)) return { kind: 'unknown', why: `bad-tools:${id}` }
+    for (const t of row.tools ?? []) if (typeof t === 'string' && t) tools.add(t)
+  }
+  return { kind: 'ok', tools: [...tools].sort() }
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** 引擎给商店包的工具起的别名(同 tangu-agent plugins/bootstrap.ts makeContext 的 marketScoped)。 */
+export async function marketToolAlias(engineId: string, name: string): Promise<string> {
+  return `market_${name.slice(0, 16)}_${(await sha256Hex(`${engineId}:${name}`)).slice(0, 32)}`
+}
+
+/** 声明的每个工具名 → 它在引擎名单里可能叫什么(原名,和包里每个引擎插件给它起的商店别名)。 */
+export async function addonToolCandidates(declared: readonly string[], enginePlugins: readonly string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>()
+  for (const name of declared) out.set(name, [name, ...(await Promise.all(enginePlugins.map((e) => marketToolAlias(e, name))))])
+  return out
+}
+
+/** 拓展声明用到的原插件工具,这一版里在不在。 */
+export type AddonToolUses =
+  | { kind: 'ok' }
+  /** 这几个(作者写的原名)在这一版的工具表里一个都对不上:更新通知里点名。 */
+  | { kind: 'missing'; tools: string[] }
+  /** 工具表不知道(见文件头):不说。 */
+  | { kind: 'unknown' }
+  /** 作者没声明:不推断。 */
+  | { kind: 'undeclared' }
+
+/** 纯函数:declared = extends[].uses.tools;candidates = addonToolCandidates 的结果(没给的名字只按原名比)。 */
+export function addonToolUses(declared: readonly string[] | undefined, base: AddonBaseTools | undefined, candidates?: ReadonlyMap<string, readonly string[]>): AddonToolUses {
+  if (!declared?.length) return { kind: 'undeclared' }
+  if (!base || base.kind !== 'ok') return { kind: 'unknown' }
+  const have = new Set(base.tools)
+  const missing = declared.filter((name) => !(candidates?.get(name) ?? [name]).some((n) => have.has(n)))
+  return missing.length ? { kind: 'missing', tools: missing } : { kind: 'ok' }
+}
+
+// ── 主窗里的探测(体检时排;结果按原插件存着,体检和汇总信读) ──────────────────────────────
+
+/** 探测要的那几样(engineHalf 的宿主那一面 + 引擎插件列表)。没接 = 开关关着:什么都不问。 */
+export interface AddonBaseToolsDeps {
+  /** 本次启动「拓展的工具和技能」开着(且插件拓展开着)、这是主窗。 */
+  on(): boolean
+  /** 本机引擎;等不到 / 不在本机 = null。 */
+  target(): Promise<import('../../../services/engine/targets').EngineTarget | null>
+  list(t: import('../../../services/engine/targets').EngineTarget): Promise<PluginInfo[] | null>
+}
+
+/** 一个原插件要问的:签名(版本 + 包里的引擎插件 + 声明的名字,变了就重问)。 */
+export interface AddonBaseToolsWant {
+  baseId: string
+  sig: string
+  /** 包清单里的引擎插件 id;undefined = 包清单读不出来。 */
+  enginePlugins: readonly string[] | undefined
+  /** 叠在它上面的拓展声明用到的工具名(并集)。 */
+  declared: readonly string[]
+}
+
+interface Entry { sig: string; read: AddonBaseTools; candidates: Map<string, string[]>; tries: number; at: number }
+/** 不知道时最多问几次(引擎那一半比桌面那一半晚起来;之后汇总信到上限照「不知道」写)。 */
+export const ADDON_BASE_TOOLS_TRIES = 6
+/** 不知道时隔多久再问。 */
+let addonBaseToolsRetryMs = 5_000
+const cache = new Map<string, Entry>()
+let deps: AddonBaseToolsDeps | null = null
+let inflight = false
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+export function attachAddonBaseToolsDeps(d: AddonBaseToolsDeps | null): void { deps = d }
+
+/** 这一版此刻记下的结果(签名对得上才算)。 */
+export function addonBaseToolsFor(baseId: string, sig: string): { read: AddonBaseTools; candidates: ReadonlyMap<string, readonly string[]> } | undefined {
+  const e = cache.get(baseId)
+  return e && e.sig === sig ? e : undefined
+}
+
+/** 还在等结论的(没问过,或不知道、还能再问)。开关关着 = 不等。 */
+export function addonBaseToolsPending(wants: readonly AddonBaseToolsWant[]): boolean {
+  if (!deps?.on()) return false
+  return wants.some((w) => {
+    const e = cache.get(w.baseId)
+    return !e || e.sig !== w.sig || (e.read.kind !== 'ok' && e.tries < ADDON_BASE_TOOLS_TRIES)
+  })
+}
+
+/** 问一轮(同一时刻只有一轮在飞)。问完、或该再问的时候调 `after`(体检再跑一次)。 */
+export function probeAddonBaseTools(wants: readonly AddonBaseToolsWant[], after: () => void): void {
+  const d = deps
+  if (!d?.on() || inflight || !wants.length) return
+  const now = Date.now()
+  const due = wants.filter((w) => {
+    const e = cache.get(w.baseId)
+    return !e || e.sig !== w.sig || (e.read.kind !== 'ok' && e.tries < ADDON_BASE_TOOLS_TRIES && now - e.at >= addonBaseToolsRetryMs)
+  })
+  if (!due.length) {
+    // 还有不知道的、没到时候:到点再来
+    if (!retryTimer && addonBaseToolsPending(wants)) retryTimer = setTimeout(() => { retryTimer = null; after() }, addonBaseToolsRetryMs)
+    return
+  }
+  inflight = true
+  void (async () => {
+    let list: PluginInfo[] | null = null
+    try {
+      const t = await d.target()
+      list = t ? await d.list(t) : null
+    } catch { list = null }
+    for (const w of due) {
+      const prev = cache.get(w.baseId)
+      const read = addonBaseToolsOf(list, w.enginePlugins)
+      let candidates = new Map<string, string[]>()
+      try { candidates = await addonToolCandidates(w.declared, w.enginePlugins ?? []) } catch { /* 算不出别名:只按原名比 */ }
+      cache.set(w.baseId, { sig: w.sig, read, candidates, tries: prev && prev.sig === w.sig ? prev.tries + 1 : 1, at: Date.now() })
+      if (read.kind !== 'ok') console.warn(`[amadeus] add-on upgrade check: tools of ${w.baseId} unknown (${read.why})`)
+    }
+  })().finally(() => { inflight = false; after() })
+}
+
+/** 只给测试用。 */
+export function resetAddonBaseToolsForTest(opts?: { retryMs?: number }): void {
+  cache.clear()
+  deps = null
+  inflight = false
+  if (retryTimer) clearTimeout(retryTimer)
+  retryTimer = null
+  addonBaseToolsRetryMs = opts?.retryMs ?? 5_000
+}
+
+/** 只给测试用:等在飞的那一轮问完。 */
+export async function addonBaseToolsIdleForTest(): Promise<void> {
+  while (inflight) await new Promise((r) => setTimeout(r, 0))
+}
+
+/** 开关开着、这是主窗(问引擎、记工具名、在汇总信里说「用到的工具没了」都只在这时)。 */
+export function addonBaseToolsOn(): boolean {
+  return !!deps?.on()
+}

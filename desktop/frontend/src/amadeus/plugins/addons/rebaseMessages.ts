@@ -101,6 +101,8 @@ registerMessages({
   'addonRebase.card.demoted': { zh: '改成可有可无：{list}', en: 'Now optional: {list}' },
   'addonRebase.card.added': { zh: '新加的：{list}', en: 'Added: {list}' },
   'addonRebase.card.retargeted': { zh: '跟到新位置：{list}', en: 'Moved: {list}' },
+  'addonRebase.card.engineSkills': { zh: '多了技能：{list}', en: 'New skills: {list}' },
+  'addonRebase.card.enginePlugins': { zh: '多了带工具的引擎插件：{list}（工具名换上后在设置里看得到）', en: 'New engine plugins with tools: {list} (their tools show in Settings after the swap)' },
   'addonRebase.card.declarations': { zh: '清单里多要的：{list}', en: 'Manifest asks for more: {list}' },
   'addonRebase.card.samplesChanged': { zh: '样例也改了 {n} 条', en: '{n} sample(s) were also changed' },
   'addonRebase.card.baselineUnknown': { zh: '装着的那份没法在沙箱里起来，少没少对不了数', en: 'The installed add-on couldn’t start in the sandbox, so losses can’t be counted' },

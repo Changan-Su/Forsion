@@ -535,9 +535,16 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const before = await readJson(join(j.source.dir, 'manifest.json'))
     const copy = await readJson(join(copyDir(j), 'manifest.json'))
     const out: { key: string; detail: string }[] = addonRebaseIdentity(before, copy).map((x) => ({ key: x.key, detail: x.detail }))
-    const top = await readdir(copyDir(j)).catch(() => [] as string[])
-    // 「拓展的工具和技能」开着也一样:换上副本时引擎那一半不跟着换(第 5 期后面几步再接),副本带了就不换
-    if (top.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) out.push({ key: 'engine-half', detail: 'the copy carries engine content (tangu-plugins/, skills/ or agents/)' })
+    if (o.addonEngineEnabled?.()) {
+      // 「拓展的工具和技能」开着(第 5 期第 6 步):副本可以带 tangu-plugins/、skills/,只拦 agents/(和装载器同一道闸,含 minAppVersion 门槛);
+      // 顶层读不出来 = 不知道,照旧拒(读失败 ≠ 没带)。换上之后渲染层让引擎重扫一遍再点名(热换不了的引擎回报「要重启」)
+      const why = addonEngineHalfProblem(copy ?? {}, await engineHalfDirsIn(copyDir(j)), true)
+      if (why) out.push({ key: 'engine-half', detail: why })
+    } else {
+      const top = await readdir(copyDir(j)).catch(() => [] as string[])
+      // 开关关着:和以前一样,副本带了引擎那一半就不换
+      if (top.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) out.push({ key: 'engine-half', detail: 'the copy carries engine content (tangu-plugins/, skills/ or agents/)' })
+    }
     if (copy && before && (await hasCodeEntry(j.source.dir, before)) && !(await hasCodeEntry(copyDir(j), copy))) out.push({ key: 'content', detail: 'the copy no longer has code (it would turn into a content add-on)' })
     if (copy) {
       const g = o.gate(copy, j.source.folder ?? j.addon.packageId)
@@ -661,6 +668,15 @@ export function createAddonRebase(o: AddonRebaseDeps) {
         { hooks: check ? check.hooks.map(({ status: _s, ...h }) => h) : null, manifest: copyManifest, samplesText: copySamples },
       )
       if (samples.source === 'copy') changes.samplesChanged = Math.max(changes.samplesChanged, samplesChangedCount(installedSamples, copySamples))
+      // 第 5 期第 6 步「多了什么」:开关开着时,副本比装着的那份多带的技能和引擎插件(两边的包都读得出来才算;读不出来 = 不写)
+      if (o.addonEngineEnabled?.()) {
+        const [was, now] = await Promise.all([readPluginBundle(j.source.dir, { strict: true }), readPluginBundle(copyDir(j), { strict: true })].map((p) => p.then((b) => b ?? null, () => undefined)))
+        if (was !== undefined && now !== undefined) {
+          const skills = (now?.skills ?? []).filter((x) => !(was?.skills ?? []).includes(x))
+          const enginePlugins = (now?.enginePlugins ?? []).filter((x) => !(was?.enginePlugins ?? []).includes(x))
+          if (skills.length || enginePlugins.length) changes.engine = { skills, enginePlugins }
+        }
+      }
       // 核对期间又被动过:作废(核对花了几十秒)
       const t2 = await touched(j)
       if (t2.length) { j.phase = 'void'; j.failure = { code: 'touched', detail: t2.join(',') }; await save(j); return j }

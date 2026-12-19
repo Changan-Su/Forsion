@@ -19,6 +19,8 @@
  *   不写       off / original-only(用户自己的选择,和这次换版无关)
  * 在别的类里、但也有界面挂接还没出现的拓展,照样算进「挂在界面上」那一句的处数和名字里。
  * 这一版声明已含、但本机那份改过的(在跑,similar):照常算在它的类里,另起一句「原版这一版已经有类似的功能」(第 3 期 C5)。
+ * 声明了用到原插件哪几个工具(extends[].uses.tools)、这一版里没了的(第 5 期第 6 步,只在「拓展的工具和技能」开着时有):
+ *   照常算在它的类里(只报,不停),每个拓展另起一句点名缺哪几个工具。不知道 / 没声明的不写。
  */
 import { translate } from '../../../i18n'
 import type { AddonState } from './types'
@@ -35,6 +37,8 @@ export interface AddonSummaryAddon {
   mergedElsewhere?: boolean
   /** 样例核对不了(商店拓展,这台设备的读数据选择读不出来;F2 返修第二轮):照旧停着,算「没在跑」,不写「还在核对」。 */
   sampleStalled?: boolean
+  /** 声明用到的原插件工具,这一版里没了的那几个(作者写的原名;第 5 期第 6 步)。 */
+  toolsMissing?: string[]
 }
 
 export interface AddonSummaryBase {
@@ -77,6 +81,7 @@ function paragraph(b: AddonSummaryBase): string | null {
   const groups = new Map<Bucket, string[]>()
   const ui: string[] = []
   const similar: string[] = []
+  const tools: string[] = []
   let uiCount = 0
   for (const a of b.addons) {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
@@ -84,6 +89,7 @@ function paragraph(b: AddonSummaryBase): string | null {
     if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
     const bucket = addonSummaryBucket(a)
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
+    if (bucket && a.toolsMissing?.length) tools.push(translate('pluginhost.addonSummary.toolsMissing', { name: a.name, tools: toolNames(a.toolsMissing) }))
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))
   if (!parts.length && !uiCount) return null
@@ -91,7 +97,14 @@ function paragraph(b: AddonSummaryBase): string | null {
     ? translate('pluginhost.addonSummary.base', { base: b.name, from: b.from, to: b.to, list: parts.join(translate('pluginhost.addonSummary.sep')) })
     : translate('pluginhost.addonSummary.baseOnlyUi', { base: b.name, from: b.from, to: b.to })
   const withUi = uiCount ? `${head}${translate('pluginhost.addonSummary.ui', { n: uiCount, names: names(ui) })}` : head
-  return similar.length ? `${withUi}${translate('pluginhost.addonSummary.similar', { n: similar.length, names: names(similar) })}` : withUi
+  const withSimilar = similar.length ? `${withUi}${translate('pluginhost.addonSummary.similar', { n: similar.length, names: names(similar) })}` : withUi
+  return tools.length ? `${withSimilar}${tools.join('')}` : withSimilar
+}
+
+/** 工具名一个一个列(超过 ADDON_SUMMARY_NAMES 个截成「等 N 个」)。 */
+function toolNames(list: readonly string[]): string {
+  const shown = list.slice(0, ADDON_SUMMARY_NAMES).map((tool) => translate('pluginhost.addonSummary.tool', { tool })).join(translate('common.listSep'))
+  return list.length > ADDON_SUMMARY_NAMES ? translate('pluginhost.addonSummary.more', { names: shown, n: list.length }) : shown
 }
 
 /** 这一轮的汇总信;没有一段可写 → null(不发)。 */

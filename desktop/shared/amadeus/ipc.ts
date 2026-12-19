@@ -508,6 +508,24 @@ export interface PluginExtendsBase {
   /** The base's display name, written by the author (2026-12-09+; same as `requiresPlugins[].name`). Only shown while the
    *  base is not installed ("Waiting for <name>" on an add-on that extends two plugins). */
   name?: string
+  /** Which of the base's own engine tools this add-on relies on (2026-12-19+, plugin add-ons phase 5 step 6): the names the
+   *  base's engine plugin registers, as its author wrote them. Only read while "add-ons' tools and skills" is on: after the
+   *  base changes version, the upgrade check names this add-on in the update notice when one of them is gone. Report only:
+   *  nothing is paused. Not declared = the check does not guess ("can't verify"). Bad names are dropped, at most
+   *  ADDON_USES_TOOLS_MAX. */
+  uses?: { tools: string[] }
+}
+/** At most this many tool names in `extends[].uses.tools`. */
+export const ADDON_USES_TOOLS_MAX = 32
+/** A tool name in `extends[].uses.tools` (same characters engine tool names use). */
+const ADDON_TOOL_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/
+/** `extends[].uses` → `{ tools }` (deduplicated, bad names dropped); nothing usable = undefined (not declared). */
+export function sanitizeAddonUses(raw: unknown): { tools: string[] } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const list = (raw as { tools?: unknown }).tools
+  if (!Array.isArray(list)) return undefined
+  const tools = [...new Set(list.filter((x): x is string => typeof x === 'string' && ADDON_TOOL_NAME_RE.test(x)))].slice(0, ADDON_USES_TOOLS_MAX)
+  return tools.length ? { tools } : undefined
 }
 
 /** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
@@ -542,6 +560,8 @@ export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginE
     if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) base.minVersion = minVersion
     const name = str(o?.name, 80)
     if (name) base.name = name
+    const uses = sanitizeAddonUses(o?.uses)
+    if (uses) base.uses = uses
     bases.push(base)
   }
   if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: `an add-on extends at most ${ADDON_ACCEPTED_BASES} plugins: list one or two in "extends"` }
