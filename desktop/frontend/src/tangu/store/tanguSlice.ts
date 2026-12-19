@@ -3320,7 +3320,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // Chat 不提供 Agent 选择器：创建时就把当下默认 Agent 固化为会话事实，避免空会话期间
       // 全局默认异步刷新后首轮“换人”。Work 仍保留空态选择器，按原逻辑到发送时固化。
       if (preset === 'chat' && get().defaultAgentSlug) init.agentSlug = get().defaultAgentSlug
-      if (opts?.mode) { (init as Record<string, unknown>).mode = opts.mode; delete init.groupChat; delete init.planMode }
+      // 插件模式只在本机宿主上跑(引擎建会话时拒 sandbox):不带沙箱,也不带云端项目
+      if (opts?.mode) { (init as Record<string, unknown>).mode = opts.mode; init.execMode = 'host'; delete init.workspaceProject; delete init.groupChat; delete init.planMode }
       const created = await api.createSession(targetForRef(loc) ?? focusTarget(), {
         ...(path
           ? { project_path: path, project_name: ws.name }
@@ -3336,7 +3337,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       set((st) => ({ sessions: [s, ...st.sessions] }))
       loadedHistory.add(s.id) // 先标记再 setActiveId(其内部 loadSessionHistory 会拉空配置冲掉 init,同 send)
       get().setActiveId(s.id)
-      set((st) => ({ messagesBySession: { ...st.messagesBySession, [s.id]: [] }, configBySession: { ...st.configBySession, [s.id]: init } }))
+      // 插件模式:引擎建会话时记下的声明指纹只在回来的 agent_config 里,并进本地配置(输入框药丸据此判「模式已更新」)
+      const stampedFp = opts?.mode ? (s.agent_config as Record<string, unknown> | null | undefined)?.modeFingerprint : undefined
+      const localCfg: AgentConfig = typeof stampedFp === 'string' ? { ...init, modeFingerprint: stampedFp } as AgentConfig : init
+      set((st) => ({ messagesBySession: { ...st.messagesBySession, [s.id]: [] }, configBySession: { ...st.configBySession, [s.id]: localCfg } }))
       if (!s.agent_config) void backfillSessionConfig(s.id, init)
     } catch (e: any) {
       // P1-K7a:在那台电脑上建会话被拒(开关关 / 没被允许)→ 记成粘滞拒绝,设备分组与「在哪运行」据此显示那台的状态

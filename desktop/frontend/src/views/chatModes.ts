@@ -66,41 +66,95 @@ const emit = (): void => { for (const l of [...listeners]) l() }
 const textOk = (t: unknown): t is Text => !!t && typeof t === 'object' && typeof (t as Text).zh === 'string' && typeof (t as Text).en === 'string'
   && (t as Text).zh.length <= 80 && (t as Text).en.length <= 120
 
-/** 校验并收下一份渲染声明;不合格的字段丢掉(不报错整份拒,宿主照缺省画)。返回撤销函数。 */
-export function registerChatModeRender(plugin: string, def: unknown): () => void {
-  if (!def || typeof def !== 'object') return () => {}
-  const d = def as Record<string, any>
-  if (typeof d.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(d.id)) return () => {}
-  const id = `plugin:${plugin}/${d.id}`
-  if (!isPluginModeId(id)) return () => {}
-  const own = (card: unknown): card is string => typeof card === 'string' && (card.startsWith(`plugin:${plugin}:`) || ['summary', 'sources', 'scope', 'desk'].includes(card))
-  const out: ChatModeRender & { plugin: string } = { id, plugin }
-  if (typeof d.icon === 'string' && /^[a-z0-9-]{1,40}$/.test(d.icon)) out.icon = d.icon
-  out.views = ['document']
-  if (d.process === 'folded' || d.process === 'inline') out.process = d.process
-  if (Array.isArray(d.prose)) out.prose = d.prose.filter((p: unknown) => p === 'steps' || p === 'hint' || p === 'terms' || p === 'cite')
+/** 来件只取纯数据:按属性描述符逐层拷,访问器(getter)不读、函数丢掉,不调用来件的任何方法;深度和条目数有上限。 */
+function plainData(v: unknown, depth = 0): unknown {
+  if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v
+  if (typeof v !== 'object' || depth > 6) return undefined
+  const isArr = Array.isArray(v)
+  const out: Record<string, unknown> | unknown[] = isArr ? [] : {}
+  let n = 0
+  for (const [k, desc] of Object.entries(Object.getOwnPropertyDescriptors(v))) {
+    if (++n > 64) break
+    if (!('value' in desc) || typeof desc.value === 'function') continue
+    if (isArr && !/^\d+$/.test(k)) continue
+    const c = plainData(desc.value, depth + 1)
+    if (c !== undefined) (out as Record<string, unknown>)[k] = c
+  }
+  return out
+}
+
+function deepFreeze<T>(v: T): T {
+  if (v && typeof v === 'object') { for (const x of Object.values(v)) deepFreeze(x); Object.freeze(v) }
+  return v
+}
+
+/** 校验一份渲染声明,得出每个所有者名下那一份(冻结,只含数据;terms 单独取,必须是函数本身,不经访问器)。
+ *  owners = 同一个包的全部名字(界面插件 id、包目录名、包内引擎插件 id):模式名按每个名字各登记一份,
+ *  卡片前缀 `plugin:<名字>:` 属于其中任何一个都算这个包自己的卡。 */
+export function parseChatModeRender(owners: string | readonly string[], def: unknown): Array<ChatModeRender & { plugin: string }> {
+  const names = [...new Set(typeof owners === 'string' ? [owners] : owners)].filter((x) => typeof x === 'string' && !!x)
+  if (!names.length || !def || typeof def !== 'object') return []
+  let d: Record<string, any>
+  let terms: ChatModeRender['terms']
+  try {
+    const td = Object.getOwnPropertyDescriptor(def, 'terms')
+    if (td && 'value' in td && typeof td.value === 'function') terms = td.value
+    const raw = plainData(def)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+    d = structuredClone(raw) as Record<string, any>
+  } catch { return [] }
+  if (typeof d.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(d.id)) return []
+  const own = (card: unknown): card is string => typeof card === 'string'
+    && (names.some((n) => card.startsWith(`plugin:${n}:`)) || ['summary', 'sources', 'scope', 'desk'].includes(card))
+  const body: Omit<ChatModeRender, 'id'> = {}
+  if (typeof d.icon === 'string' && /^[a-z0-9-]{1,40}$/.test(d.icon)) body.icon = d.icon
+  body.views = ['document']
+  if (d.process === 'folded' || d.process === 'inline') body.process = d.process
+  if (Array.isArray(d.prose)) body.prose = d.prose.filter((p: unknown) => p === 'steps' || p === 'hint' || p === 'terms' || p === 'cite')
   const c = d.composer
   if (c && typeof c === 'object') {
-    out.composer = {}
-    if (textOk(c.placeholder)) out.composer.placeholder = { zh: c.placeholder.zh, en: c.placeholder.en }
-    if (Array.isArray(c.quick)) out.composer.quick = c.quick
+    body.composer = {}
+    if (textOk(c.placeholder)) body.composer.placeholder = { zh: c.placeholder.zh, en: c.placeholder.en }
+    if (Array.isArray(c.quick)) body.composer.quick = c.quick
       .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
       .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
   }
   const sr = d.surround
   if (sr && typeof sr === 'object') {
-    out.surround = {}
-    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) out.surround.head = { kind: 'subject', card: sr.head.card }
-    if (sr.rail && typeof sr.rail === 'object') out.surround.rail = {
+    body.surround = {}
+    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) body.surround.head = { kind: 'subject', card: sr.head.card }
+    if (sr.rail && typeof sr.rail === 'object') body.surround.rail = {
       ...(sr.rail.open === 'auto' || sr.rail.open === 'closed' ? { open: sr.rail.open } : {}),
       ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6) } : {}),
     }
   }
-  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) out.empty = { card: d.empty.card }
-  if (typeof d.terms === 'function') out.terms = d.terms
-  renders.set(id, out)
+  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: d.empty.card }
+  const out: Array<ChatModeRender & { plugin: string }> = []
+  for (const plugin of names) {
+    const id = `plugin:${plugin}/${d.id}`
+    if (!isPluginModeId(id)) continue
+    const item = deepFreeze({ ...structuredClone(body), id, plugin }) as ChatModeRender & { plugin: string }
+    // terms 是插件的函数:冻结对象上只挂引用,宿主调用时才执行;登记时不调用
+    out.push(terms ? Object.freeze({ ...item, terms }) : item)
+  }
+  return out
+}
+
+/** 收下 parseChatModeRender 的结果;返回撤销函数(停用 / 卸载时 pluginStore 的 scope 调)。 */
+export function installChatModeRenders(items: ReadonlyArray<ChatModeRender & { plugin: string }>): () => void {
+  if (!items.length) return () => {}
+  for (const it of items) renders.set(it.id, it)
   emit()
-  return () => { if (renders.get(id) === out) { renders.delete(id); emit() } }
+  return () => {
+    let changed = false
+    for (const it of items) if (renders.get(it.id) === it) { renders.delete(it.id); changed = true }
+    if (changed) emit()
+  }
+}
+
+/** 校验并收下一份渲染声明;不合格的字段丢掉(不报错整份拒,宿主照缺省画)。返回撤销函数。 */
+export function registerChatModeRender(owners: string | readonly string[], def: unknown): () => void {
+  return installChatModeRenders(parseChatModeRender(owners, def))
 }
 
 export function chatModeRender(modeId: string): (ChatModeRender & { plugin: string }) | undefined {

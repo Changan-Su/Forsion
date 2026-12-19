@@ -653,6 +653,10 @@ export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent
   request<{ settings: { thresholdPercent?: number; topicMemory?: boolean } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
 
 /** 本机引擎装着的插件模式(闸关 / 老引擎 / 非本机 → 空)。见 views/chatModes.ts。 */
+/** 引擎的插件模式闸开没开(读不到 / 老引擎 = 没开)。 */
+export const pluginModesGateOpen = (t: EngineTarget): Promise<boolean> =>
+  request<{ enabled?: boolean }>(t, '/agent/plugin-modes').then((r) => r?.enabled === true, () => false)
+
 export const listPluginModes = (t: EngineTarget) =>
   request<{ enabled?: boolean; modes?: import('../views/chatModes').EnginePluginMode[] }>(t, '/agent/plugin-modes')
     .then((r) => (r.enabled ? r.modes || [] : []), () => [])

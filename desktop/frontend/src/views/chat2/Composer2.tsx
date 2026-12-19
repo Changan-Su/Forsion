@@ -113,6 +113,7 @@ registerMessages({
   'input.teamMode': { zh: '团队', en: 'Team' },
   'input.mode.newChat': { zh: '另开', en: 'New chat' },
   'input.mode.unavailable': { zh: '插件模式(不可用)', en: 'Plugin mode (unavailable)' },
+  'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
@@ -528,6 +529,8 @@ export const Composer2: React.FC<{
   const storeActiveSessionId = useApp((s) => s.activeId)
   const pluginModes = useApp((s) => s.pluginModes)
   const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === s.activeId)?.mode)
+  // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
+  const activeModeCfg = useApp((s) => (s.activeId ? s.configBySession[s.activeId] : undefined) as Record<string, unknown> | undefined)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
@@ -1907,7 +1910,10 @@ export const Composer2: React.FC<{
   // isChat 不出药丸(showModeChip),这里的 Chat 分支只给原生半屏 hub 的 detail 兜底。
   // 插件加的模式(闸开着、装着才有):当前会话是插件模式时药丸写它的名字;装不上了写「不可用」
   const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
-  const modeLabel = activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
+  // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
+  const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
+  const modeLabel = pluginModeStale ? t('input.mode.updated')
+    : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
     : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
@@ -2436,6 +2442,7 @@ export const Composer2: React.FC<{
                   title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
                   onClick={() => {
+                    if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
                     capsule.toggle('mode')
