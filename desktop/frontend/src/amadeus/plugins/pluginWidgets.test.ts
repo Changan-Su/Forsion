@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { invalidatePluginWidget, normalizeWidgetList, providePluginWidget, resetPluginWidgetsForTest, revokePluginWidgets } from './pluginWidgets'
+import { invalidatePluginWidget, normalizeWidgetList, providePluginWidget, resetPluginWidgetsForTest, revokePluginWidgets, tierList } from './pluginWidgets'
 
 describe('plugin widget rows', () => {
   afterEach(() => resetPluginWidgetsForTest())
@@ -31,5 +31,19 @@ describe('plugin widget rows', () => {
     revokePluginWidgets('p')
     expect(a).not.toHaveBeenCalled()
     expect(b).not.toHaveBeenCalled()
+  })
+
+  it('host truncation by tier for plugins that did not declare sizes', () => {
+    const rows = Array.from({ length: 15 }, (_, i) => ({ id: String(i), title: `t${i}`, ...(i > 2 ? { group: '明天' } : {}) }))
+    const list = { rows, footer: '底栏' }
+    const s = tierList(list, 's', false)
+    expect([s.rows.length, s.more, s.hero, s.footer, s.groups]).toEqual([1, 14, true, undefined, false])
+    const m = tierList(list, 'm', false)
+    expect([m.rows.length, m.more, m.footer, m.groups]).toEqual([4, 11, undefined, false])
+    const l = tierList(list, 'l', false)
+    expect([l.rows.length, l.more, l.footer, l.groups]).toEqual([12, 3, '底栏', true])
+    // 写了 sizes 的插件:原样画,不截
+    const d = tierList(list, 's', true)
+    expect([d.rows.length, d.more, d.hero, d.footer]).toEqual([15, 0, true, '底栏'])
   })
 })

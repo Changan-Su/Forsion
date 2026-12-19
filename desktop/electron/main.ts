@@ -4882,6 +4882,24 @@ app.whenReady().then(async () => {
     return { ok: true, path: r.filePath }
   })
 
+  // 「发布到商店」:把打好的 .automation.zip 存到用户选的位置,回真实结果。取消 / 写失败调用方留在弹窗里,只有存成了才去投稿页。
+  ipcMain.handle('dialog:saveAutomationZip', async (e, defaultName: unknown, bytes: unknown) => {
+    if (!isTrustedSender(e)) return { ok: false, error: 'forbidden' }
+    if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 512 * 1024) return { ok: false, error: 'bad-file' }
+    const name = typeof defaultName === 'string' && /^[^\\/:*?"<>|]{1,80}\.automation\.zip$/.test(defaultName) ? defaultName : 'automation.automation.zip'
+    const win = BrowserWindow.fromWebContents(e.sender) ?? mainWindow
+    const opts = { title: mt('main.dialog.export'), defaultPath: name, filters: [{ name: 'Zip', extensions: ['zip'] }] }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true }
+    try {
+      await writeFile(r.filePath, bytes)
+      return { ok: true, path: r.filePath }
+    } catch (err) {
+      console.warn('[automation] save export zip failed', err)
+      return { ok: false, error: 'write-failed' }
+    }
+  })
+
   // ── 本机工作区文件浏览(host 模式右栏:直接读 cwd 真实目录)──
   ipcMain.handle('fs:listDir', (_e, dirPath: string) => listDirImpl(dirPath))
   /** 单条目 stat(侧栏悬停提示用;悬停 1s 才调 = 天然节流,不进 listDir 热路径)。
@@ -5940,7 +5958,8 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('market:list', async (_e, type?: string) => {
     const base = await marketBase()
-    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
+    // kinds = 这个客户端认识的、默认不列的种类(服务端不带 type 时不返回 automation,老客户端兼容;第 3 步)
+    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront&kinds=automation` : '?include=storefront&kinds=automation'
     const r = await marketServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }
@@ -5961,9 +5980,29 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:detail', async (_e, id: string) => {
     if (isSourceCardId(id)) return storeSources!.detail(id, mainLocale())
     const base = await marketBase()
-    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
+    // kinds = 这个客户端认识自动化(服务端对没声明的老客户端不给自动化条目的模板事实)
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}?kinds=automation`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
+  })
+
+  // 商店的「自动化」条目:添加 = 本机引擎开只读草稿,不下包、不落盘;这里只让服务端记一次下载(/install 对自动化只计数、回 {ok:true})。
+  ipcMain.handle('market:countAutomation', async (e, id: string) => {
+    if (!isTrustedSender(e) || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || isSourceCardId(id)) throw new Error('Invalid market request')
+    // 只有 { ok: true } 才算记上;服务端明确拒绝(含 market_client_outdated)带错误码回去,调用方停下不开草稿;
+    // 只有连不上 / 超时才是 network(调用方照开草稿,提示「下载数未记上」)
+    const base = await marketBase()
+    let r: Response
+    try {
+      r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&kinds=automation&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+    } catch (err) {
+      console.warn(`[market] count automation ${id}: network`, err)
+      return { ok: false, network: true }
+    }
+    const body = await r.json().catch(() => null) as { ok?: unknown; error?: unknown } | null
+    if (r.ok && body?.ok === true) return { ok: true }
+    const code = typeof body?.error === 'string' && /^[a-z0-9_-]{1,64}$/i.test(body.error) ? body.error : `http-${r.status}`
+    return { ok: false, code }
   })
 
   // A real installation requires a native decision even when command approval is automatic.

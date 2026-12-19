@@ -7,13 +7,18 @@
  *  - 原内容已删除:只有插件自己读到「没了」(ctx.markDeleted)才算,给「从这里拿掉」;
  *  - 没画出来:mount 抛错。
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { clampTier, findListWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
+import { widgetTiers } from '@amadeus-shared/ipc'
 import type { WidgetSurface } from '../amadeus/plugins/types'
+
+// 插件 manifest 的列表卡(参数为空的引用键、同 id 没有自绘组件时):只在仪表盘上出现,按需拉列表卡那一套
+const PluginListBody = lazy(() => import('../views/PluginListCard').then((m) => ({ default: m.PluginListBody })))
 
 registerMessages({
   'widget.plugin.offTitle': { zh: '这张组件的插件没在运行', en: "This widget's plugin isn't running" },
@@ -47,10 +52,12 @@ export function usePluginWidgetTitle(id: string): { title: string; owner: string
   const ref = parseComponentKey(id)
   const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
   const plugin = usePluginStore((s) => (ref ? s.plugins.find((p) => p.id === ref.pluginId) : undefined))
+  const list = usePluginStore((s) => findListWidget(s.plugins, ref)?.spec)
   if (!ref) return { title: '', owner: '' }
   const owner = plugin ? pluginDisplayName(plugin, locale) : ref.pluginId
   // 插件没在运行时没有组件名:用插件名顶上,卡头 / 可访问名不留空
-  return { title: reg ? widgetTitle(reg.item, locale) : owner, owner }
+  const listTitle = list ? (locale === 'en' && list.titleEn ? list.titleEn : list.title) : ''
+  return { title: reg ? widgetTitle(reg.item, locale) : listTitle || owner, owner }
 }
 
 export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id: string; surface: WidgetSurface; size?: WidgetSize | 'auto'; onRemove?: () => void }): React.JSX.Element {
@@ -59,7 +66,9 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
   const blocked = usePluginStore((s) => !!(ref && s.plugins.find((p) => p.id === ref.pluginId)?.blocked))
   const { owner } = usePluginWidgetTitle(id)
-  const item = reg && !blocked ? reg.item : undefined
+  // 仪表盘上参数为空的键先认 manifest 列表卡(同 id 的自绘组件让开);别处(卡片区、聊天、经典主页)只认自绘组件
+  const list = usePluginStore((s) => (surface === 'dashboard' ? findListWidget(s.plugins, ref)?.spec : undefined))
+  const item = reg && !blocked && !list ? reg.item : undefined
   // 「已删除」只认这一份注册报的:插件重载(换了注册)后重新读、重新判
   const deleted = useWidgetDeleted((s) => !!item && s.keys[id] === item)
   const host = useRef<HTMLDivElement>(null)
@@ -87,6 +96,14 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
     }
   }, [item, id, surface, size, deleted, failed]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!ref) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
+  if (list) {
+    const tier = clampTier(tierOfSize(size), widgetTiers(list))
+    return (
+      <div className="wgt-plugin-list" data-widget-id={id} data-widget-surface={surface} data-widget-tier={tier}>
+        <Suspense fallback={null}><PluginListBody pluginId={ref.pluginId} widgetId={ref.widgetId} tier={tier} surface="dashboard" /></Suspense>
+      </div>
+    )
+  }
   if (!item) return <Placeholder title={t('widget.plugin.offTitle')} body={t('widget.plugin.offBody', { name: owner })} onRemove={onRemove} />
   // 「已删除」是插件读到的;读失败被误报、或原件从回收站回来了 → 再读一次(清掉标记重挂,插件重读再报)
   if (deleted) return <Placeholder title={t('widget.plugin.goneTitle')} body={t('widget.plugin.goneBody')} onRemove={onRemove} onReread={() => clearWidgetDeleted(id)} />

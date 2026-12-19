@@ -1,0 +1,23 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "rule": {
+    "cond_type": "manual",
+    "actions": [
+      {
+        "type": "send_message",
+        "agentSlug": "helper",
+        "delivery": "inbox",
+        "source": "fixed",
+        "body": "Weekly review is ready."
+      }
+    ]
+  }
+}

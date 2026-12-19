@@ -5,7 +5,8 @@ Moved out of SKILL.md (2026-11-15) to keep the skill body inside the model-visib
 ### 日历 / 待办类插件的其余入口(2026-10-17 盘点)
 
 - **跳到笔记里的某个标题**:`ctx.app.openNote?.(task.path, { heading: task.heading })` —— 与 `[[笔记#标题]]`、聊天引用条同一套跳转;
-  找不到那个标题就只开笔记;跳标题会聚焦那篇笔记,所以带 `activate: false` 时只开不跳;旧宿主忽略 `heading`。**打开多维表视图**:`ctx.app.openFile(db.path)`(`.db` 路由到表格视图),不用另找方法。
+  找不到那个标题就只开笔记;跳标题会聚焦那篇笔记,所以带 `activate: false` 时只开不跳;旧宿主忽略 `heading`。
+  **就地看(2026-12-19+)**:加 `preview: true` 先进链接预览卡(同正文点 `[[笔记#标题]]`,卡头有展开 / 新标签 / 分屏,手机上只有展开),在卡里跳到标题;跟随用户的「链接预览」开关,关着、Mini 小窗里、或同时带 `reuseKey` / `newTab` / `activate: false` 时照旧整页开;⌘ / Ctrl 点改传 `newTab: true`;旧宿主忽略 `preview`、照旧整页开。**打开多维表视图**:`ctx.app.openFile(db.path)`(`.db` 路由到表格视图),不用另找方法。
 - **迷你窗**:Space 配方的 `mini`(见上「Mini Panel 适配」)或 `ctx.openMiniPanel`,宿主日历的迷你待办也是这条路。
 - **Intelligent UI**:给待办之类的列表源写 `intelligent`(见「Intelligent UI list cards」),宿主用原生列表画卡片,不画插件 DOM。
 - **用户仪表盘里的卡片**:插件视图**不能**嵌进用户的 `.dashboard.md`(嵌卡是宿主白名单,插件自声明不算数)。要在自己视图里放仪表盘用 `ctx.dashboard.mount`。
