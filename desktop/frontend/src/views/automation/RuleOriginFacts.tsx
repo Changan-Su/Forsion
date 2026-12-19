@@ -52,7 +52,7 @@ const MarketOriginFacts: React.FC<{ tr: MuseTriggerInfo; origin: MarketOrigin }>
       <button type="button" className="auto-link" onClick={() => useApp.getState().openMarket(undefined, { itemId: origin.itemId })}>{t('automation.market.store')} · {item?.name || origin.itemId}</button>
     </span>
     {update && <span className="auto-fact auto-fact-line" data-rule-update>
-      {t('automation.template.updateAvailable')} ·
+      {t('automation.market.updateAvailable')} ·
       <button type="button" className="auto-link auto-link-gap" data-rule-use-new="" disabled={busy} onClick={() => void useNew()}>{t('automation.template.useNewVersion')}</button>
     </span>}
   </>

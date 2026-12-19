@@ -91,7 +91,7 @@ export const PublishAutomationDialog: React.FC<{ tr: MuseTriggerInfo; onClose: (
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
       useApp.getState().toast(t('automation.market.saved', { file }))
-      useApp.getState().openMarket(undefined, { tab: 'submit' })
+      useApp.getState().openMarket(undefined, { tab: 'submit', nonce: Date.now() }) // nonce:商店已开着也换到投稿页
       onClose()
     } catch (e) {
       console.warn('[automation] publish zip failed', e)

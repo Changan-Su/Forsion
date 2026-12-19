@@ -12,7 +12,7 @@
  *   M2 添加 → 记一次下载、主窗开出草稿(「来自商店 · 每日晨报」),存之前规则文件一字不变、保存挡着(还有一项要填);
  *   M3 填完存下 → 恰好一条 origin.kind = market 的 w- 规则(条目 id / 版本 / rev 对得上),提示词是填过的;商店里这条变成「已添加」;
  *   M4 插件详情:事实栏「包含 · 2 条自动化」、概览下「包含的自动化」两行;
- *   M5 自动化详情「来源：商店 · 每日晨报」;「更多操作 › 发布到商店」→ 存出的 zip 里 automation.json 没有运行态、没有库(vault)。
+ *   M5 自动化详情「来源：商店 · 每日晨报」;「更多操作 › 发布到商店」→ 存出的 zip 里 automation.json 没有运行态、没有库(vault),存完已开着的商店换到投稿页。
  * 截图(商店自动化详情 浅 / 深、插件详情、构建器草稿)写到 SHOTS 目录(缺省 = 临时目录下 shots/)。结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
 const fs = require('fs')
@@ -255,8 +255,11 @@ async function main() {
     await shoot(win, SHOTS, 'builder-draft-light')
 
     // M3 填完存下
-    const area = win.locator('textarea').filter({ hasText: '{{param.topic}}' }).first()
+    await win.locator('[data-flow-node]:not([data-flow-node="trigger"])').first().click() // 点开第一步,提示词框才显示
+    let area = null // 受控 textarea 的文字不一定在 textContent 里,按 value 找
+    for (const t of await win.locator('textarea').all()) if ((await t.inputValue().catch(() => '')).includes('{{param.topic}}')) { area = t; break }
     const filled = PROMPT.replace('{{param.topic}}', 'the team')
+    if (!area) throw new Error('M3 草稿里找不到留着 {{param.topic}} 的提示词框')
     await area.fill(filled)
     await waitFor(async () => await save.isEnabled(), 5000)
     await save.click()
@@ -299,7 +302,9 @@ async function main() {
     await win.locator('.auto-card-head [aria-haspopup="menu"]').first().click()
     await win.locator('.capability-menu [role="menuitem"]', { hasText: '发布到商店' }).click()
     await win.waitForSelector('[data-publish-dialog] [data-publish-field="name"]', { timeout: 20000 })
-    for (const input of await win.locator('[data-publish-dialog] [data-publish-field^="param-"] input').all()) if (!(await input.inputValue()).trim()) await input.fill('Agent')
+    await waitFor(async () => (await win.locator('[data-publish-dialog] [data-publish-param]').count()) > 0, 10000) // 导出结果回来、参数表画出
+    const pubInputs = await win.locator('[data-publish-dialog] [data-publish-field="name"] input, [data-publish-dialog] [data-publish-param] input').all()
+    for (const input of pubInputs) if (!(await input.inputValue()).trim()) await input.fill('Morning brief')
     await waitFor(async () => await win.locator('[data-publish-save]').isEnabled(), 5000)
     await win.locator('[data-publish-save]').click()
     await waitFor(() => win.evaluate(() => !!window.__zipBlob && !!window.__zipName), 10000)
@@ -323,6 +328,13 @@ async function main() {
     check('M5b「发布到商店」→ 存出 <名称>.automation.zip,automation.json 是模板格式,没有运行态、没有库(vault)',
       /\.automation\.zip$/.test(zipName || '') && files.includes('automation.json') && tpl?.formatVersion === 1 && !!tpl.rule && leaked.length === 0 && !raw.includes(fx.vault),
       JSON.stringify({ zipName, files, leaked, rule: tpl?.rule }))
+    let submitOn = false // 存完要把(已开着的)商店换到投稿页
+    await waitFor(async () => {
+      const page = app.windows().find((p) => p.url().includes('id=market'))
+      submitOn = !!page && /\bactive\b/.test((await page.locator('[data-market-nav="submit"]').getAttribute('class').catch(() => '')) || '')
+      return submitOn
+    }, 15000)
+    check('M5c 存完商店(已开着)换到投稿页', submitOn, String(submitOn))
 
     // 深色:商店自动化详情
     await setTheme(app, win, 'dark')

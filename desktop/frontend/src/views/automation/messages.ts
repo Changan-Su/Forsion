@@ -4,6 +4,7 @@ registerMessages({
   // 商店的自动化条目与「发布到商店」(第 3 步,12-19;文案照方案 variants.cjs 的 I18N 表,对照图里没有的按同一口吻补)
   'automation.market.fromStore': { zh: '来自商店', en: 'From the Store' },
   'automation.market.store': { zh: '商店', en: 'Store' },
+  'automation.market.updateAvailable': { zh: '商店里有新版', en: 'New version in the Store' },
   'automation.market.unfilled': { zh: '还有 {n} 项要填：{names}', en: '{n} left to fill in: {names}' },
   'automation.market.listSep': { zh: '、', en: ', ' },
   'automation.market.publish': { zh: '发布到商店', en: 'Publish to Store' },

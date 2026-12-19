@@ -562,6 +562,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       else if (code !== 'cancelled') toast(templateErrorText(code), true)
     } catch (e) { toast(String((e as Error)?.message || e), true) } finally { setInstalling((m) => omit(m, c.id)) }
   }
+  /** 添加时要先装的插件里有带代码的:按钮旁说清插件权限(同一键补前置)。 */
+  const autoDepsNote = (c: MarketCard): ReactNode => {
+    if (installing[c.id]) return null
+    const code = autoMissing(c).map((r) => depCard({ id: r.id } as PluginDependency, catalog)).find((d) => d && !isInstalled(d) && pluginRunsCode(d))
+    return code ? <PluginPermissionNote id={`auto-deps-${c.id}`} /> : null
+  }
   const automationBtn = (c: MarketCard, extraClass = ''): ReactNode => {
     const wide = extraClass.includes('mk-wide-btn')
     const ruleId = autoRules?.[c.id]
@@ -1449,7 +1455,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             {!storeOnly && !window.tangu?.marketBrowseOnly && <button className={navTab === 'installed' ? 'active' : ''} onClick={() => switchTab('installed')}><Library size={15} />{navLabel.installed}</button>}
             {!storeOnly && !window.tangu?.marketBrowseOnly && <button className={navTab === 'updates' ? 'active' : ''} onClick={() => switchTab('updates')}><RefreshCw size={15} />{navLabel.updates}{allUpdatable.length > 0 && <span className="mk-nav-count">{allUpdatable.length}</span>}</button>}
             {/* Extend 的投稿页同时挂在市场与云端设置中;旧包仍可打开网页个人中心。 */}
-            {(!!submissionView || !!window.tangu?.openAccountCenter) && <button className={navTab === 'submit' ? 'active' : ''} onClick={() => switchTab('submit')}><Send size={15} />{navLabel.submit}</button>}
+            {(!!submissionView || !!window.tangu?.openAccountCenter) && <button className={navTab === 'submit' ? 'active' : ''} data-market-nav="submit" onClick={() => switchTab('submit')}><Send size={15} />{navLabel.submit}</button>}
           </div>
         </div>
       </aside>
@@ -1514,7 +1520,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                     ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); if (installAvailable(detail)) void startInstall(detail) }} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
-                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}</div>
+                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}{detail.type === 'automation' && autoDepsNote(detail)}</div>
               </div>
                   {detailPlugin && <RequiredPlugins p={detailPlugin} store={depsStore(detailPlugin)} />}
                   {detail.type === 'skill' && !isInstalled(detail) && <SkillAgentPicker hint agents={skillAgents} choice={skillChoice[detail.id] ?? null} disabled={!!installing[detail.id]} onChange={(next) => setSkillChoice((m) => ({ ...m, [detail.id]: next }))} />}
