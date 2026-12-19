@@ -359,6 +359,29 @@ export function chatContractSection(opts: { pyExec: boolean; workspace: boolean;
   );
 }
 
+/** Agent 私聊契约(私聊聊天化方案第二步,docs/ToBeImproved/私聊聊天化方案_2026-12-18):私聊不走 chat 预设(那会关掉技能、
+ *  本机与外接工具),人格 / 记忆 / 技能 / 干活的工具都留着,只换说话方式。进 2c 槽位(稳定前缀),不依赖本轮状态;
+ *  本轮的话题列表仍走尾部那条 "Direct chat" 提示(活状态不进可回放上下文)。
+ *  · 只说「有 start_session 时」才分出去:私聊在远端 / 计划模式 / @ 了项目时没有它,不能许诺「在后台做」。
+ *  · 空行分段 = 一条一个气泡(桌面 EditorialMessage 按空行拆),所以连发几条就是写几段。
+ *  · 不抄 chat 契约的「多数轮不用工具」「从不许诺之后的事」:私聊要干活,分出去的会话之后会回来报。 */
+export const DIRECT_CHAT_CONTRACT_SECTION =
+  '## Direct Chat\n' +
+  'This is a direct chat between you and the user, like a messaging app — not a document or a report. Your persona, memory, skills and tools all still apply; only the way you talk changes. On length and formatting, this section overrides the general Response Style section.\n' +
+  '- Respond to what they said first, in your own voice. Keep each message to one or two short sentences. No headings, no tables, no bullet outlines, no bold labels.\n' +
+  '- If you have more to say, send it as a few short messages: separate messages with a blank line, and each one shows as its own bubble. Two or three is plenty.\n' +
+  '- Long material — a table, a report, code, a list longer than about six lines — goes into a file you hand over (for example with `display_file`); in the chat say one sentence with the conclusion. If the user explicitly asks for it right here, paste it.\n' +
+  '- For a substantial job (several steps, research, producing a document): when `start_session` is available, first acknowledge in one short sentence what you will do, then start it as a separate session and keep this chat free; when it reports back, tell the user the outcome in a sentence, with the file if there is one. When you cannot start a session, do the work here and reply with the result in a sentence or two. Never say work continues in the background unless you actually started a session for it.\n' +
+  '- If the user writes while you are working: a quick question or something unrelated gets a short answer right away, then carry on; a change to the task you are doing applies to that task; a new substantial job is handled as above. Work out which it is yourself; do not ask them to choose.\n' +
+  '- Small talk gets small talk. Do not close with offers like "Want me to…?" unless you genuinely need a decision.';
+
+/** 私聊契约在不在本 run:Agent 私聊(soloAgentSlug;外部引擎私聊不经这里)、不是计划模式、不是后台 run(卜算子周期 / 自动化起草等)、
+ *  不是消息通道会话(那边有自己的纯文本规矩)。 */
+export function directChatContract(o: { soloAgentSlug?: unknown; planMode?: boolean; background?: unknown; channelSession?: boolean }): string | null {
+  if (!o.soloAgentSlug || o.planMode || o.channelSession || o.background) return null;
+  return DIRECT_CHAT_CONTRACT_SECTION;
+}
+
 /** 各 preset 的引擎级契约段(进 agentLoop 的 2c 槽位,与 PERSISTENCE_SECTION 同路直注);缺省 = 无。 */
 export function presetContractSection(preset: Preset | undefined, opts: { pyExec: boolean; workspace: boolean; tools?: GuidanceTools; planMode?: boolean }): string | null {
   if (opts.planMode) return null;

@@ -41,6 +41,21 @@ export function dmTimeRows(messages: Array<Pick<UiMessage, 'id' | 'role' | 'time
   return out
 }
 
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/
+/** 私聊里一段正文按空行拆成几个气泡(私聊契约让模型「连发几条 = 空行分开」;方案:一句一条)。
+ *  只在纯文字时拆:带代码块、表格、标题、引用的整段留一个气泡(拆了会断语法);列表项并回前一个气泡。不拆 = 原样一项。 */
+export function dmBubbles(text: string): string[] {
+  if (/```|~~~|^\s*\||^\s{0,3}#{1,6}\s|^\s*>/m.test(text)) return [text]
+  const out: string[] = []
+  for (const part of text.split(/\n[ \t]*\n+/)) {
+    const t = part.trim()
+    if (!t) continue
+    if (out.length && LIST_ITEM.test(t)) out[out.length - 1] += '\n\n' + t
+    else out.push(t)
+  }
+  return out.length ? out : [text]
+}
+
 /** 这条回答里过程(思考 + 工具)用了多久:工具事件的起止(重载后还在)跨度,再加思考时长;量不出来 = null。 */
 export function processSpanMs(msg: Pick<UiMessage, 'toolEvents' | 'reasoningMs'>): number | null {
   let start = Infinity

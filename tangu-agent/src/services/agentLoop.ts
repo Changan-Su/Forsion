@@ -96,7 +96,7 @@ import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -2990,6 +2990,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     segAt('system:guidance');
     const presetContract = presetContractSection(preset, { tools: promptTools, planMode, pyExec: profile.features.sandbox, workspace: execMode === 'sandbox' });
     if (presetContract) systemParts.push(presetContract);
+    // 2c') Agent 私聊契约(私聊聊天化第二步):说话短、像聊天;不改工具面。
+    const dmContract = directChatContract({ soloAgentSlug: agentConfig.soloAgentSlug, planMode, background: input.background, channelSession });
+    if (dmContract) systemParts.push(dmContract);
     // 3) 静态指引(记忆与日志用法),置于记忆块之前以稳定前缀
     systemParts.push(...promptSections.guidance);
     // 3b) 引擎级契约段(失败恢复 + 自治校准 + 输出风格):直接注入而非经 guidance——per-app promptGuidance

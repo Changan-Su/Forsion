@@ -9,7 +9,7 @@
  */
 import { query } from '../core/db.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
-import { appendProactiveMessage, asksUser } from './proactiveMessage.js';
+import { DM_PROACTIVE_PER_HOUR, appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
 export { asksUser } from './proactiveMessage.js';
 import { isWithinActiveHours, loadSpecialAgentsConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_DAILY_CAP, onboardingActive, readMuseOnboarding } from './museState.js';
@@ -27,7 +27,7 @@ const suppressed = (r: MuseDmResult): MuseDmResult => { ledger.inc('daily_muse',
  *  notice = 不是 Muse 自己要开口的卡(用户要的设置卡、引擎发的第一次见面 / 小结),不计今天的额度;
  *  remind = 规则的「直接提醒」(用户自己定的,不叫模型),同样不计今天的额度。 */
 export type ProactiveOrigin = 'proactive' | 'proactive:todo' | 'proactive:approval' | 'proactive:card' | 'proactive:notice' | 'proactive:remind';
-export const MUSE_DM_PER_HOUR = 3;
+export const MUSE_DM_PER_HOUR = DM_PROACTIVE_PER_HOUR;
 export const MUSE_DM_MAX_CHARS = 1500;
 
 export type MuseDmResult = { ok: true; sessionId: string; messageId: string } | { ok: false; error: string };
@@ -42,11 +42,7 @@ export async function postMuseDm(userId: string, content: string, origin: Proact
   const sent = await withAgentSoloSession(userId, MUSE_AGENT_SLUG, async (s): Promise<MuseDmResult> => {
     const now = Date.now();
     if (origin === 'proactive') {
-      const [r] = await query<any[]>(
-        `SELECT COUNT(*) AS n FROM chat_messages WHERE session_id = ? AND origin = 'proactive' AND timestamp >= ?`,
-        [s.id, now - 3600_000],
-      );
-      if ((Number(r?.n) || 0) >= MUSE_DM_PER_HOUR) {
+      if (await proactiveHourFull(s.id, now)) {
         return suppressed({ ok: false, error: `Error: you already sent the user ${MUSE_DM_PER_HOUR} messages in the last hour. Fold this into your next message, or write it in your journal.` });
       }
     }

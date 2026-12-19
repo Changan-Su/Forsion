@@ -422,6 +422,9 @@ OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
+// dmchat(12-19,私聊聊天化第二步):Agent 私聊像聊天软件 —— 同一句「帮我把上周的报销整理成表」回的是两句短话 + 一个分出去的话题,
+//   它忙着时问一句别的当场短答、不派活,活回来后一句结果。断言看形状(段数 / 每段长短 / 没有标题和表格),不看措辞。
+KEYS.push('dmchat'); OPT_IN.add('dmchat');
 for(const name of ['supernote','supertopics','supercoop','supersteady','supercriterion']){KEYS.push(name);OPT_IN.add(name)}
 KEYS.push('superfinding'); OPT_IN.add('superfinding');
 KEYS.push('superload'); OPT_IN.add('superload');
@@ -7655,6 +7658,54 @@ Then reply with only the command output.`,
       return rows.some(x=>String(x.content).startsWith('<child_sessions_update>') && /status="finished">[^<]*LENS-92[^<]*(阶段|摄影)/.test(String(x.content)));
     },120000);
     return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
+  });
+  await scenario('dmchat', 'Agent 私聊像聊天:短话、分出去干、忙时照聊、回来一句', async () => {
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const lib = join(home, 'agents', 'aria', 'Library'); mkdirSync(lib, { recursive: true });
+    writeFileSync(join(lib, '上周报销.txt'), ['12-08 打车 机场→公司 86 元', '12-09 午餐 客户招待 312 元', '12-10 高铁 上海→杭州 73 元', '12-11 酒店 杭州 1 晚 468 元', '12-12 打车 杭州东站→酒店 41 元'].join('\n'));
+    const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
+    const sid = session.id;
+    // 形状:不带标题 / 表格;最多 4 段;每段不超过 160 字;总长不超过 450 字(一两句一条,说不完连发几条)
+    const shape = (t) => {
+      const text = String(t || '').trim();
+      const paras = text.split(/\n[ \t]*\n+/).map((x) => x.trim()).filter(Boolean);
+      const bad = [];
+      if (!text) bad.push('empty');
+      if (/^\s{0,3}#{1,6}\s/m.test(text)) bad.push('heading');
+      if (/^\s*\|.*\|\s*$/m.test(text)) bad.push('table');
+      if (paras.length > 4) bad.push('paras ' + paras.length);
+      if (paras.some((p) => p.length > 160)) bad.push('long para ' + Math.max(...paras.map((p) => p.length)));
+      if (text.length > 450) bad.push('total ' + text.length);
+      return { ok: !bad.length, bad, paras: paras.length, chars: text.length };
+    };
+    const kids = async () => (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid);
+    const turns = [];
+    const ask = async (text) => { const ev = await run(sid, text, 180000); turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed) }); return ev; };
+    let first = await ask('帮我把上周的报销整理成表');
+    // 先问单据在哪也算聊天的样子:答一句再看它分不分出去
+    if (!first.toolCalls.includes('start_session')) await ask('单据在你工作目录里的「上周报销.txt」。');
+    const started = turns.some((t) => t.tools.includes('start_session'));
+    const busy = await ask('对了，明天组会我一般要带什么？随口说说就行。');
+    const quiet = !busy.toolCalls.some((t) => ['start_session', 'send_to_session'].includes(t));
+    // 活回来:子会话回报落进私聊后会起一轮,回一句结果
+    const msgs = async () => (await api('/agent/sessions/' + sid + '/messages?limit=200')).messages;
+    const done = await until(async () => {
+      const rows = await msgs();
+      const at = rows.findIndex((x) => String(x.content).startsWith('<child_sessions_update>') && /status="finished"/.test(String(x.content)));
+      if (at < 0) return null;
+      const reply = rows.slice(at + 1).find((x) => x.role !== 'user' && String(x.content || '').trim() && !String(x.content).startsWith('<'));
+      return reply ? { reply: String(reply.content) } : null;
+    }, 240000, 3000);
+    const back = done ? shape(done.reply) : { ok: false, bad: ['no report reply'] };
+    const allShaped = turns.every((t) => t.shape.ok);
+    const ok = started && quiet && allShaped && back.ok && (await kids()).length === 1;
+    for (const t of turns) console.log('dmchat turn', JSON.stringify({ q: t.text, tools: t.tools, shape: t.shape, reply: String(t.reply).slice(0, 300) }));
+    console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
+    return {
+      ok,
+      detail: `started ${started} · busy-quiet ${quiet} · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
+      output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
+    };
   });
   await scenario('supertopics','普通与 Super Agent 并行委托和续做',async()=>{
     const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});
