@@ -193,7 +193,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   restartSync: () => Promise<void>
   stopSync: () => Promise<void>
   readExternalPlugins: () => Promise<ExternalPluginSource[]>
-  devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
+  devPluginRoots: () => Promise<Array<{ id: string; dir: string; addon?: boolean }>>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>
 } {
@@ -1464,8 +1464,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     ...cloudSyncLifecycle(cloud),
     readExternalPlugins,
     /** 开发副本(插件沙箱 / 开发态加载)的根目录:Space 清单据此收它们带的 spaces/,并遮住同 id 的安装版。拒载的不算。 */
-    devPluginRoots: async (): Promise<Array<{ id: string; dir: string }>> =>
-      (await readDevPlugins(new Set(), pluginAddonsEnabled())).flatMap((s) => (!s.blocked && s.devRoot ? [{ id: s.id, dir: s.devRoot }] : [])),
+    // `addon`: the Space list flags an add-on's recipes so the renderer lists them only while that add-on runs.
+    devPluginRoots: async (): Promise<Array<{ id: string; dir: string; addon?: boolean }>> =>
+      (await readDevPlugins(new Set(), pluginAddonsEnabled())).flatMap((s) => (!s.blocked && s.devRoot ? [{ id: s.id, dir: s.devRoot, ...(s.extends?.length ? { addon: true } : {}) }] : [])),
     // Unit 设备页的本地 vault 面(unitWeb /vault/*):白名单在 unitWeb.ts(default-deny),这里只管派发。
     vaultFace: {
       call: async (channel, args, origin) => {

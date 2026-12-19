@@ -71,7 +71,7 @@ import { clearRecoveryNotice, createSerialQueue, lockedUpdateJson, readJsonRecov
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, renameSync, rmSync, watch as fsWatch } from 'fs'
 import { ensureCliInstalled } from './cliInstall'
 import { PRODUCT } from './product'
-import { readSpaceIconDataUrl } from './spaceIcon'
+import { readSpaceRecipes, type SpaceRecipeEntry } from './spacesList'
 import { bindDevTanguHome, bindFolderUnitWorkspace, forsionHomeDir, tanguDataDir, migrateForsionHome, migrateEngineData, migratePair, setDevMode, defaultWorkspaceDir as forsionWorkspaceDir } from './forsionHome'
 import { moveToDesktopTrash } from './trashWriter'
 import { privateHostReason } from './netGuard'
@@ -178,7 +178,7 @@ import { REMOTE_LOCK_FILE } from '../shared/remoteSafety' // P1-K2
 import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p'
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
-import { gatePluginManifest, gateDesktopPlugin, declaresExtends, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
+import { gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
 import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind } from './marketContentIpc'
 import { currentOnlineOpened } from './amadeus/activeVault'
 import { currentCloudAccountId as currentAmadeusAccountId, readConfig as readAmadeusConfig } from './amadeus/settings'
@@ -195,9 +195,7 @@ import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flus
 import { createSampler, nativeProbe } from './activeWindow'
 import { initPluginAddonEngine, initPluginAddons, pluginAddonEngineEnabled, pluginAddonsEnabled } from './pluginAddonsFlag'
 import { KNOWN_APPS } from '../shared/knownApps'
-import { bindRecipeToPlugin, effectivePluginId } from '../shared/products'
-import { supersededPluginDirs } from './supersededPlugins'
-import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
+import { effectivePluginId } from '../shared/products'
 import { BROWSER_PARTITION, GUEST_ALLOWED_PERMISSIONS } from '../shared/browser'
 import { acceptPluginSurface, PLUGIN_SURFACE_PERMISSIONS, surfaceNavigationAllowed } from '../shared/pluginSurface'
 import { registerPtyIpc } from './pty'
@@ -1363,7 +1361,7 @@ const clipEntranceOn = (): boolean => process.env.FORSION_CLIP_ENTRANCE !== '0'
 /** 配对在途表:门铃收下的请求,打开互联后由正式服务交出令牌(两者共用这一份)。 */
 const unitPairStore = newPairStore()
 let amadeusReadPlugins: (() => Promise<ExternalPluginSource[]>) | null = null // registerAmadeusIpc 返回时赋上
-let amadeusDevPluginRoots: (() => Promise<Array<{ id: string; dir: string }>>) | null = null
+let amadeusDevPluginRoots: (() => Promise<Array<{ id: string; dir: string; addon?: boolean }>>) | null = null
 let amadeusVaultFace: import('./amadeus/ipc').VaultFace | null = null // 同上;unitWeb /vault/* 的本地库面
 // 登录成功后踢一次 Amadeus 云同步引擎(值由 registerAmadeusIpc 返回时赋上)。否则引擎状态卡在
 // auth-required:云端登录提示不消失 + 双向同步不启动(引擎凭据只有 restart 会重读,登录路径原本不触发)。
@@ -1486,71 +1484,9 @@ function unitLanUrl(): string | null {
   return null
 }
 
-/** 用户/插件 Space 配方清单(spaces:list IPC 与 unitWeb /unit/spaces 共用的唯一真源):
- *  ~/.tangu/spaces/<slug>/space.json + 插件捆绑包内嵌 plugins/<id>/spaces/<slug>/space.json。
- *  设备页(B 端渲染)没有这份数据就装不出插件 Space → Ribbon 上一个插件图标都没有(2026-08-24 实测),
- *  而方案 §拍板口径是「A 看到 B 的完整 Forsion(含 Ribbon/Space)」。 */
-async function readSpacesList(opts: { dev?: boolean; addons?: boolean } = {}): Promise<Array<{ slug: string; json: string; plugin?: string; iconUrl?: string; addon?: true }>> {
-  const out: Array<{ slug: string; json: string; plugin?: string; iconUrl?: string; addon?: true }> = []
-  // 自绘图标(space.json 的 iconFile)在这里读成 data URL 随清单带回去:设备页同源拿到,渲染层不必再开一条 IPC。
-  // ponytail: 每枚 ≤256KB 的 base64 直接进清单;插件多到拖慢 loadUserSpaces 再改走 amadeus-asset: 协议按需取。
-  const entry = async (slug: string, dir: string, plugin?: { id: string; dir: string; manifestId?: unknown; addon?: boolean }): Promise<void> => {
-    const raw = await readFile(join(dir, 'space.json'), 'utf8')
-    const json = plugin ? bindRecipeToPlugin(raw, plugin.manifestId, plugin.id) : raw
-    const iconUrl = await readSpaceIconDataUrl(json, plugin ? [dir, plugin.dir] : [dir])
-    out.push({ slug, json, ...(plugin ? { plugin: plugin.id } : {}), ...(iconUrl ? { iconUrl } : {}), ...(plugin?.addon ? { addon: true as const } : {}) })
-  }
-  const bundled = async (id: string, pdir: string, manifestId?: unknown, addon?: boolean): Promise<void> => {
-    try {
-      const sroot = join(pdir, 'spaces')
-      for (const e of (await readdir(sroot, { withFileTypes: true })).filter((x) => x.isDirectory())) {
-        try { await entry(e.name, join(sroot, e.name), { id, dir: pdir, manifestId, addon }) } catch { /* 无 space.json 跳过 */ }
-      }
-    } catch { /* 无 spaces/ 子目录 */ }
-  }
-  try {
-    const base = join(tanguHomeDir(), 'spaces')
-    for (const e of (await readdir(base, { withFileTypes: true })).filter((x) => x.isDirectory())) {
-      try { await entry(e.name, join(base, e.name)) } catch { /* 无 manifest 跳过 */ }
-    }
-  } catch { /* 目录不存在 = 空 */ }
-  // 开发副本(插件沙箱 / 开发态加载)排在安装版前面、遮住同 id 的安装版:与 readExternalPlugins 同一口径。
-  // 以前这里只扫安装目录,沙箱里插件带的 Space 永远列不出来(11-03 反馈)。设备页(unitWeb)不带开发来源。
-  const shadowed = new Set<string>()
-  if (opts.dev && amadeusDevPluginRoots) {
-    for (const p of await amadeusDevPluginRoots().catch(() => [])) { shadowed.add(p.id); await bundled(p.id, p.dir) }
-  }
-  try {
-    const proot = join(tanguHomeDir(), 'plugins')
-    const dirs = (await readdir(proot, { withFileTypes: true })).filter((x) => x.isDirectory() && !x.name.startsWith('.'))
-    // 同一个包的普通目录 + 商店安装:旧副本的 Space 不列(插件列表同一条规则)。以前两份都列、同 Space id 先到先得,
-    // 普通目录排在前 —— 装了商店版,看到的还是旧副本的 Space。
-    const replaced = await supersededPluginDirs(proot, dirs.map((x) => x.name))
-    for (const p of dirs.filter((x) => !replaced.has(x.name))) {
-      let pid: string
-      let manifestId: unknown
-      let addon = false
-      try {
-        const m = JSON.parse(await readFile(join(proot, p.name, 'manifest.json'), 'utf8')) as { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown }
-        manifestId = m.id
-        // 归属 id 与插件装载器(amadeus/ipc.ts pluginIdOf)同一条规则:商店目录 market-<uuid> 就是运行身份
-        const cand = effectivePluginId(p.name, manifestId)
-        if (!cand) continue // manifest id 与目录名皆非法 → 与拒载口径一致
-        // 版本门禁挡住的插件(接口版本不符 / 应用太旧)不跑,它的 Space 也不列:只摆内置视图的配方照样过得了渲染层的校验,
-        // 插件没在跑、Space 却冒出来(手机 listSpaces 同口径)。
-        // Add-on packages pass only for the desktop's own list while the add-ons switch is on (the loader's rule). Their
-        // recipes carry `addon`: the renderer lists them only while that add-on runs (a refused or disabled add-on shows
-        // nothing). The device page (unitWeb) never runs add-ons, so it never lists their Spaces.
-        if (gatePluginManifest(m, app.getVersion(), { addons: opts.addons === true })) continue
-        addon = declaresExtends(m)
-        pid = cand
-      } catch { continue } // 无 manifest.json = 非插件目录,跳过
-      // 开发副本遮住同 id 的安装版;商店安装按包 id 认(插件列表同口径,见 amadeus/ipc.ts readExternalPlugins)
-      if (shadowed.has(pid) || (MARKET_INSTALL_DIR.test(p.name) && typeof manifestId === 'string' && shadowed.has(manifestId))) continue
-      await bundled(pid, join(proot, p.name), manifestId, addon)
-    }
-  } catch { /* plugins 目录不存在 = 无捆绑包 */ }
-  return out
+/** Space recipe list (spaces:list IPC and unitWeb /unit/spaces share it); the body lives in spacesList.ts. */
+function readSpacesList(opts: { dev?: boolean; addons?: boolean } = {}): Promise<SpaceRecipeEntry[]> {
+  return readSpaceRecipes(opts, { homeDir: tanguHomeDir(), appVersion: app.getVersion(), devRoots: amadeusDevPluginRoots ?? undefined })
 }
 
 /** 设备页可见的配置白名单(RW/RO 与远端只读的审批档)真身在 unitConfigFace.ts。 */
