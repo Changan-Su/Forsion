@@ -3449,6 +3449,15 @@ export interface PluginContext {
      *  `runId`, the subscription follows whichever session runs it and fires once more (idle, `runId: null`)
      *  when that run ends. */
     subscribeAgentStatus?(cb: (s: import('./tanguSeam').TanguAgentStatus) => void, sessionId?: import('./tanguSeam').TanguSessionTarget): () => void
+    /** The view half of a Chat mode your plugin adds (2026-12-19+, off unless the host enables plugin modes).
+     *  The engine half lives in `tangu-plugin.json` → `modes` and is what decides tools, rules and memory; this call
+     *  only picks how the chat is drawn, from what the host offers: `process` ('inline' | 'folded'), `prose`
+     *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
+     *  buttons that only put text in the input box; they never send), `surround.head` ({ kind: 'subject', card })
+     *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`.
+     *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
+     *  no session handle. Hosts before 2.15.4 do not have this method. */
+    registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Stop a running agent run (2026-11-13+). Same path as the stop button in the chat input.
      *  - string / `null` / omitted: a session id, same meaning as `agentStatus(sessionId?)` (omitted = the
      *    active session in the main area).

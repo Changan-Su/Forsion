@@ -63,7 +63,7 @@ import { changedColumnPlan, ColumnRead } from '../tools/noteColumns.js';
 import { documentRevisionProvider, hostExecProvider, resolvePath } from '../tools/hostExec.js';
 import { splitPath as workspacePathParts } from '../tools/fileWorkspace.js';
 import { TaskProgressGuard } from './taskProgressGuard.js';
-import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, ABORTED_REJECT_REASON, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
+import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, ABORTED_REJECT_REASON, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, runApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
 import { takeRunThinking } from './sessionSettings.js';
 import { registerLiveRun, unregisterLiveRun, type RunStatus } from './runStatus.js';
@@ -104,7 +104,7 @@ import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseT
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
-import { MODE_UNAVAILABLE_DETAIL, pluginModeRunnable } from './pluginModes.js';
+import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, MODE_UPDATED_DETAIL, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -792,14 +792,33 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       if (phoneHumanSyncEnabled()) await syncPhoneHumanWithinBudget(run.user_id, ac.signal, true);
       // 存值为准:私聊外部引擎会话恒走该引擎;私聊 Agent / 独立团队会话恒不走外部引擎(run 带 engineId 也不算)。
       const facts = await storedSessionFacts(run.session_id);
-      // 插件模式:先于外部引擎分流判。插件不在 / 停用 / 闸关着 = 不起跑,也绝不交给外部引擎。
-      if (facts.mode && !pluginModeRunnable(facts.mode)) {
-        const error = 'mode_unavailable';
-        await publish(runId, 'error', { error, detail: MODE_UNAVAILABLE_DETAIL }).catch(() => {});
+      // 插件模式统一准入:先于外部引擎分流判。插件不在 / 停用 / 闸关着、存值读不出、或这一轮不是用户在本机输入框发的,一律不起跑,
+      // 也绝不交给外部引擎。先把用户这一句落库(同下面 refuse 的口径),重开对话时不丢自己打的字。
+      const storedForMode = await deps().state.getAgentConfig(run.session_id).then(storedConfigForAdmission, () => UNREADABLE);
+      const foreground = isForegroundTurn(input, runCategory(input, runId));
+      const refuseMode = async (error: string, detail: string): Promise<void> => {
+        // 只有本机前台那一句落库(重开对话不丢自己打的字);远端、通道、插件、续跑这些被拒的输入一律不进历史,
+        // 否则下一次本机发言会把它们当成历史一起回放给模型
+        const said = String(input?.message || '');
+        const atts = Array.isArray(input?.attachments) ? input.attachments : [];
+        if (foreground && typeof input?.userMessageId === 'string' && input.userMessageId && (said || atts.length)) {
+          await deps().state.insertUserMessage({ id: input.userMessageId, sessionId: run.session_id, content: said, modelId: run.model_id || '', attachments: atts.length ? atts : null }).catch(() => {});
+        }
+        await publish(runId, 'error', { error, detail }).catch(() => {});
         await drain(runId).catch(() => {});
         await updateRunStatus(runId, 'failed', { error }).catch(() => {});
         releaseRefusedRun(runId, run.session_id);
-        return;
+      };
+      const modeDenied = modeEntryDenied(storedForMode, foreground ? 'turn' : 'background');
+      if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? MODE_UPDATED_DETAIL : MODE_UNAVAILABLE_DETAIL);
+      // 插件模式(存值或这一轮带的)不交给外部引擎:ACP / 跑在外部引擎上的 Agent 不装 modeFace、契约和审批上限。判定放在分流之前。
+      const storedModeObj = storedForMode && typeof storedForMode === 'object' ? storedForMode as Record<string, unknown> : null;
+      if (parsePluginMode(storedModeObj?.mode) || parsePluginMode(input?.agentConfig?.mode)) {
+        const slug0 = facts.soloAgentSlug || input?.agentConfig?.agentSlug;
+        const def0 = typeof slug0 === 'string' && isValidSlug(slug0) ? await getAgent(slug0).catch(() => null) : null;
+        if (facts.soloEngineId || input?.agentConfig?.engineId || agentEngineOf(def0)) {
+          return await refuseMode('mode_external_engine', MODE_EXTERNAL_ENGINE_DETAIL);
+        }
       }
       const profile = resolveProfile((run as any).app_id) ?? deps().profile;
       const engines = deps().engines;
@@ -2043,12 +2062,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let storedAmadeusRoots: string[] = [];
   let runAmadeusRoots = profile.capabilities.hostExec && agentConfig.execMode === 'host' ? markedAmadeusRoots(agentConfig) : [];
   let importedSession = false;
-  let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch) // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
+  let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch)
+  let storedRead = false; // 存值读到并解析成了配置对象(读失败 ≠ 不是插件模式,见下面 catch)
+  let storedModeFingerprint: unknown; // 建插件模式会话时记下的声明指纹 // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
   try {
     const rawStored = await deps().state.getAgentConfig(sessionId);
     ac.signal.throwIfAborted();
     const stored = rawStored ? (typeof rawStored === 'string' ? JSON.parse(rawStored) : rawStored) : null;
     if (stored !== null && (typeof stored !== 'object' || Array.isArray(stored))) throw new Error('Invalid stored session Agent configuration');
+    storedRead = true;
+    storedModeFingerprint = stored?.modeFingerprint;
     storedAmadeusRoots = markedAmadeusRoots(stored);
     if (Array.isArray(stored?.amadeusExtraRoots) && Array.isArray(stored.extraRoots)) {
       // A stale client snapshot cannot reclassify a directory whose saved grant is manual.
@@ -2124,6 +2147,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 兜底失败不阻断 run,但要留痕:此时按 run 值跑(客户端自己声明的 preset),不是静默的
     ac.signal.throwIfAborted();
     if (!agentConfig.agentSlug) throw new Error('Cannot determine the session Agent identity; retry after the session becomes readable.');
+    // 读失败时不知道它是不是插件模式:闸开着、或这一轮带着插件模式,都不许删了 mode 按任务模式接着跑(那会拿到全部工具)
+    if (!storedRead && (pluginModesEnabled() || parsePluginMode(agentConfig.mode))) {
+      throw new Error('Cannot read this chat\'s settings; retry after the session becomes readable.');
+    }
     if (!modeBound) delete agentConfig.mode; // 模式只认存值:没读到存值时 run 带的 mode 不算数;读到了、后面写回失败的,绑定的照留
     console.warn(`[agent-core] preset lock read/write failed, using run value session=${sessionId}:`, e?.message || e);
   }
@@ -2145,6 +2172,18 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const ps = presetOf(preset);
   // 派生 run(子代理、团队成员、自动接着做)不经 dispatchRun 那道闸,这里再判一次。
   if (agentConfig.mode && !pluginModeRunnable(agentConfig.mode)) throw new Error(MODE_UNAVAILABLE_DETAIL);
+  // 插件模式这一轮的声明(起跑时冻结):工具面、契约段、记忆、审批上限都从它来。
+  const modeSpec = typeof agentConfig.mode === 'string' ? pluginModeSpec(agentConfig.mode) : undefined;
+  if (agentConfig.mode && !modeSpec) throw new Error(MODE_UNAVAILABLE_DETAIL);
+  if (modeSpec) {
+    // 声明 / 实现在建会话之后变过:不按新声明接着跑(用户点头的是旧的那份),另开一条
+    if (storedModeFingerprint !== modeSpec.fingerprint) throw new Error(MODE_UPDATED_DETAIL);
+    // 只在本机宿主上跑:沙箱里的工具审批闸不按模式的审批上限走
+    if (!(agentConfig.execMode === 'host' && profile.capabilities.hostExec)) throw new Error('Modes added by plugins only run on this computer, not in a sandbox.');
+    trackModeRun(runId, modeSpec.plugin, () => abortRun(runId, { reason: 'mode_unavailable' }));
+  }
+  // 审批上限只往下压:和远程 / 发方上限一起在审批闸里取较严的(approvals.ts gateToolCall)。收尾由 childSessions.onRunSettled 清。
+  if (modeSpec) setRunApprovalCap(runId, minCapMode(runApprovalCap(runId), modeSpec.approvalCeiling) || modeSpec.approvalCeiling);
 
   // Resolve the stored session identity before hydration. Old clients can omit agentSlug.
   ac.signal.throwIfAborted();
@@ -2299,7 +2338,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // Ultra(会话键 ultra:true,对标 Codex Ultra 档)⇒ 思考恒 max,ultra 开着时存值里的 thinkingLevel 不看 ——
   // 换 Agent 时桌面会单独 PATCH thinkingLevel,「ultra + high」这种陈旧组合在这里自动失效。主动委派段见系统提示末尾。
   // 团队模式不吃 Ultra:成员各跑各的档,父 run 只做编排(桌面入口也不给,这里是引擎侧的同一口径)。
-  const ultraRequested = agentConfig.ultra === true && !agentConfig.groupChat;
+  const ultraRequested = agentConfig.ultra === true && !agentConfig.groupChat && !modeSpec; // 插件模式第一版不许 Ultra
   let thinkingLevel: ThinkingLevel = ultraRequested ? 'max' : (agentConfig.thinkingLevel || 'medium');
   const attachments = input.attachments || [];
   let imageInputs = normalizeImageAttachments(attachments);
@@ -2330,6 +2369,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (realpathSync.native(dir) === dir) cwd = dir;
       }
     } catch { /* Keep remote notes available even on a read-only disk. */ }
+  }
+  // 不对着项目的插件模式会话(host、没有 cwd):给一个这条会话自己的空目录,别让相对路径落到引擎进程的工作目录上
+  if (modeSpec && execMode === 'host' && !cwd) {
+    try {
+      const dir = path.join(realpathSync.native(tanguHome()), 'mode-work', createHash('sha256').update(sessionId).digest('hex').slice(0, 32));
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      cwd = realpathSync.native(dir);
+    } catch { throw new Error('Cannot prepare a working folder for this mode.'); }
   }
   setRunCwd(cwd); // 项目级技能 <cwd>/.forsion/skills 扫描据此(host 才有 cwd)
   // 手聊 Muse(私聊,或普通会话里切到 Muse;周期 run 不算):系统提示里要补一段聊天口径,见下面 2'')。
@@ -2387,7 +2434,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
   // 计划模式(类 Claude plan mode):工具集收敛为只读 + exit_plan_mode(toolRegistry 集中过滤),
   // custom/MCP 工具整体跳过;run 级冻结——批准退出后下一轮 run 才拿到完整工具集。
-  const planMode = !!agentConfig.planMode && profile.capabilities.hostExec && ps.planMode;
+  const planMode = !!agentConfig.planMode && profile.capabilities.hostExec && ps.planMode && !modeSpec; // 插件模式第一版不许计划
 
   const progressFor = (message: string) => new TaskProgressGuard(
     execMode === 'host' && !planMode && !input.background && !automationDraft ? message : '', cwd, pinnedLocalRoot);
@@ -3044,7 +3091,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // changes tool permissions. All documents are read anew at each user turn.
     const humanCorrections: string[] = [];
     const humanCurrentBlocks: string[] = [];
-    if (profile.capabilities.hostExec && !inlineMemberDef) {
+    // 插件模式的数据域(第一版):只读 Agent 自己的记忆;关于用户的三层档案和画像不进第三方写的模式。
+    if (profile.capabilities.hostExec && !inlineMemberDef && !modeSpec) {
       systemParts.push(HUMAN_GUIDANCE);
       // 三个维度并排读、谁也不盖谁(10-20 用户定):和这个人的共识(human/HUMAN.md)→ 这个 Agent 的 → 这个项目的。
       // 分身:人这边的那份(human/HUMAN.md)和项目的那份都不给,只读它自己文件夹里的
@@ -3083,6 +3131,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 通道绑定读不出来(null)按「连着」算:不给私聊契约(那边有自己的纯文本规矩)。子会话回报 / 后台续报落在私聊里,照样短说。
     const dmContract = directChatContract({ soloAgentSlug: agentConfig.soloAgentSlug, planMode, background: input.background, channelSession: channelBinding !== false });
     if (dmContract) systemParts.push(dmContract);
+    // 3b'') 插件模式的契约段:固定在引擎契约之后,前后由宿主标明来源;它不能改身份、安全、审批、记忆这几段,也不给工具。
+    if (modeSpec) systemParts.push(pluginModeContractSection(modeSpec));
     // 私聊收尾两道闸(services/dmTurnGates.ts)只管:用户在这台电脑上的私聊这一轮,或子会话回报那一轮;远程起的 / 被远端插过话的、后台续报的不管
     const dmGateRun = (): boolean => !!dmContract && !input.backgroundUpdate && !effectiveRemote({ remote, runId });
     // 应用 / 窗口引用(`[[app://…]]` / `[[window://…]]`):紧跟输出风格段(它是「标识符进反引号」的例外);通道会话是纯文本,不注入。
@@ -3095,7 +3145,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     { const ms = maskSettings(); if (ms.action === 'mask' && (ms.secrets || ms.personal) && !maskSkipped) systemParts.push(MASKING_SECTION); }
     // 持久化契约:计划模式不注入(只读工具集与「carry through implementation」矛盾,且计划模式有自己的流程段);
     // chat 不注入(PRESET_TABLE.persistence=false:一轮=一次发言,Conversation Contract 反向要求「答完就停」)。
-    if (!planMode && ps.persistence) systemParts.push(PERSISTENCE_SECTION);
+    if (!planMode && ps.persistence && !modeSpec?.off.has('delivery')) systemParts.push(PERSISTENCE_SECTION);
     // 3c) 可视化卡片段:与 sketch 工具**同一个判定源**(sketchEnabledFor),CLI/TUI run 两者一起缺席。
     //     常驻段管「什么时候该画 + 怎么画到下限之上」;本轮信号对比较/流程/数据形状再加一次定向提醒,
     //     不等用户必须说「画」。子代理走 subAgent.ts 自己的提示装配,天然不经过这里。
@@ -3166,7 +3216,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     专属文件夹之前:它随 cwd 变化(半稳定),且应当压过通用指引、但不越过用户本轮的话。
     //     仅 host —— 云端 sandbox 的 cwd 是临时工作区,没有用户的项目约定可读。
     //     分步读取(loadProjectDocSafe + wrapProjectDoc)是为了拿 sources/truncated 给 context 视图(H8)。
-    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !isPriorAmadeusCwd(cwd, amadeusVault) &&
+    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !modeSpec?.off.has('workspace') && !isPriorAmadeusCwd(cwd, amadeusVault) &&
       (!!cwd || amadeusVault?.kind !== 'online');
     const projectDocInfo = hasHostWorkspace ? loadProjectDocSafe(cwd) : null;
     if (projectDocInfo) systemParts.push(wrapProjectDoc(projectDocInfo));
@@ -3258,7 +3308,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 6b) 项目级记忆:只在本项目成立的事实,本项目里的 agent 共用(services/projectMemory.ts)。常驻 + 详情索引同一项目的会话之间不变 → 稳定区;
     //     按这句话从详情里召回的几条(11-09 分层)每条消息都变 → 和上面 agent 记忆的易变段同一处落位,不破前缀缓存。
     //     只在本机有(存用户目录、按会话存档的项目路径索引);无项目会话不注入。读不到只丢这一段,不影响上面的 agent 记忆。
-    if (profile.capabilities.hostExec && !standIn && !memoryOff) { // 分身没有项目记忆(常驻、详情、召回都不给:那份给这个项目里所有 Agent,含本体);记忆关着也不给
+    if (profile.capabilities.hostExec && !standIn && !memoryOff && !modeSpec) { // 插件模式不读项目记忆(第一版);分身没有项目记忆(常驻、详情、召回都不给:那份给这个项目里所有 Agent,含本体);记忆关着也不给
       try {
         const projectMemory = await buildProjectMemoryLayers(userId, sessionId, recallQuery);
         if (projectMemory.stable) systemParts.push(volatilePlacement === 'system' && projectMemory.volatile ? `${projectMemory.stable}\n\n${projectMemory.volatile}` : projectMemory.stable);
@@ -3268,7 +3318,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     ctxMark('memory');
     // 7/8) 技能目录 + deferred 工具目录 + 环境段(environment 在技能段后,保留原相对次序)
     segAt('system:skills');
-    slots.add(view => (skillLoadout.sectionsFor?.(view) ?? skillLoadout.sections).join('\n\n'));
+    if (!modeSpec?.off.has('skills')) slots.add(view => (skillLoadout.sectionsFor?.(view) ?? skillLoadout.sections).join('\n\n'));
     ctxMark('skills');
     // deferred 工具目录(P0-2,借 pi deferred-tools):defer 工具的定义不进 defs,系统提示只留
     // 一行/工具的目录(列全量、不随解锁状态变——稳定文本护前缀缓存);模型经 load_tools 按需解锁,
@@ -3334,7 +3384,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         dispatchTargets,
         hostSandbox: runHostSandbox,
         execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
-        noChildSessions: agentConfig.noChildSessions === true || undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表
+        noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
+        modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
         remote,
@@ -3436,6 +3487,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     segAt('system:plugins');
     for (const p of listPluginMetas()) {
       if (automationDraft || !ps.externalTools || !p.promptSection || !isPluginEnabledSync(p.id)) continue; // chat:插件工具进不了面,其提示段一并不注入
+      if (modeSpec) continue; // 插件模式:契约段是插件进系统提示的唯一入口,各插件(含模式自己的插件)的提示段一律不注入
       if (standIn && p.id !== standIn.channelOwner) continue; // 分身:只留注册这个通道的插件的段(别的插件可能带着主人的日历 / 资料)
       try {
         const visible = (view: PromptTools) => view.pluginAvailable(p.id) && (!p.toolProvider || view.plugins.has(p.toolProvider.id));
@@ -5786,7 +5838,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 远程污点 run 不跑验证命令(它以 /bin/sh -c 执行、不过审批闸):路由已剥,这里兜住从会话存值 / 派生配置抄进来的,
         // 以及起跑后才被远端 steer 染上的(现查 effectiveRemote)。
         // 多账号模式没有宿主命令(core/hostSpawn.ts):验证命令不跑
-        const verifyCommand = !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
+        // 插件模式不跑验证命令:它走宿主命令执行,不在模式点名的工具和审批里
+        const verifyCommand = !modeSpec && !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
           ? String(agentConfig.verifyCommand).trim() : '';
         let verifyFailed = false;
         if (verifyCommand && usedTools && !planMode && !lastIter && verifyRounds < VERIFY_MAX_ROUNDS) {
@@ -6128,7 +6181,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 输入建议(services/promptSuggestion.ts):快照要在 done 发出**之前**就位 —— 客户端收到 done 立刻来拉,晚一步就是空。
     // 只存引用、不发请求;团队成员的会话没有人在里面打字,不存。强制收尾的那一轮也不存:那一发请求没带工具头、
     // 多了一条收尾说明,而快照恒带工具头 —— 前缀对不上那一发写下的缓存,这句建议就不止「多读一次缓存」的价了。
-    if (!isTeamMember && !finalTurnNoTools && !safetyStopped) stashSuggestionSeed(sessionId, runId, historianSeed);
+    if (!isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
     // toolOffsets = 本条落库消息的工具锚点(同 ui_content_offset)。客户端在 done 时据此按终稿重排直播段,
     // 与重开会话一致:否则引擎丢掉的流式正文(末轮手写成 DSML 的工具调用)一直挂在屏上,
     // 收尾才追加的停止说明/耗尽提示反而看不见(09-15 用户截图)。
@@ -6156,7 +6209,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
     // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
-    {
+    if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))
         .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
@@ -6256,6 +6309,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     setApprovalTray(runId, false);
     unregisterLiveRun(runId);
     clearRunSecretEnv(runId); // secret_env 只活到 run 终结
+    releaseModeRun(runId);
     abortControllers.delete(runId);
     modelSwaps.delete(runId);
     steerQueue.delete(runId); // 丢弃尚未注入的转向消息(run 已终结)

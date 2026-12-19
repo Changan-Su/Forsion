@@ -115,6 +115,9 @@ export interface ToolContext {
   planMode?: boolean;
   /** 这个会话不开子会话(会话设置「不开子会话」,11-23):start_session 和 delegate 不进工具表,模型看不到也就开不了。 */
   noChildSessions?: boolean;
+  /** 插件模式的工具面(services/pluginModes.ts modeToolFace):只留宿主核心工具里点名的 + 这个插件自己登记、点名的。
+   *  在 toolRegistry 的 add() 里和其他闸取交集;MCP、自定义工具、别的插件一律不进。 */
+  modeFace?: { plugin: string; host: ReadonlySet<string>; own: ReadonlySet<string> };
   /** 用户在「设置 › 记忆」关了「让 Agent 记住你」(本机引擎在 run 起点读一次,run 内冻结):remember 不进工具表,直调它的 execute 也拒。 */
   memoryOff?: boolean;
   /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */

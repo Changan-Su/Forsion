@@ -59,6 +59,7 @@ import { addonNominationSupport, addonPackagesWithEngineHalf, bundleEffectiveId,
 import { createOfficialCloud, inspectOfficialEnginePlugin, officialBundleId } from './official.js';
 import { attachPluginMcp, pluginMcpNameHolder, sanitizePluginMcpServers } from '../mcp/pluginServers.js';
 import { attachPluginHooks } from '../hooks/pluginHooks.js';
+import { attachPluginModes } from '../services/pluginModes.js';
 import type {
   PluginCommand,
   PluginRouters,
@@ -676,6 +677,8 @@ function attachManifestExtras(): void {
     for (const off of [
       attachPluginMcp(id, String(name || id), e.d.dir, mcpServers),
       attachPluginHooks(id, String(name || id), e.d.dir, hooks),
+      // 插件模式(闸关着时什么都不登记);拓展包不走这里,第一版不许加模式。
+      attachPluginModes(id, e.d.dir, e.d.manifest.modes, { version: String(e.d.manifest.version || '') }),
     ]) if (off) inst.runtimeDisposers.push(off);
   }
   attachAddonExtras();
