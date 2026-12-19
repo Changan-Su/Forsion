@@ -3,7 +3,7 @@
  * - 桌面 / 网页:portal + OverlayAt(只夹不翻,同日历事件卡)+ openPanel(液滴 / 拉伸 / 淡入随动效主题,同左下角账号面板);
  *   点别处 / Esc / 失焦 / 对话滚动 = 倒放缩回。
  * - 手机(触屏窄屏):贴底抽屉,同改动回执那张(ChangeReceipt 的 ct-sheet)。
- * 卡只是摘要 + 入口:每一行都摘自现成字段(profileCard.ts),动作都走现成命令(私聊 openSolo、资料 openAgentProfile、
+ * 卡只是摘要 + 入口:每一行都摘自现成字段(profileCard.ts),动作都走现成命令(私聊 openSolo、资料 peekAgentProfile 开浮动面板、
  * 账号 = 现有账号面板);只有「记忆几条」「画像第一句」「额度」在打开时现取一次。
  */
 import { ViewportLayer } from '../../amadeus/components/Dialogs'
@@ -24,7 +24,7 @@ import { getHumanDocument } from '../../services/humanCollaboration'
 import { formatRemaining, remainingPercent, type AccountQuotaView } from '../../services/accountQuota'
 import { currentPlatform } from '../../services/platform'
 import { openSolo } from '../../sessionNav'
-import { openAgentProfile, openHumanProfile } from '../agentProfileNav'
+import { openHumanProfile, peekAgentProfile } from '../agentProfileNav'
 import { useMeIdentity } from '../HumanProfile'
 import { agentChip, agentRows, busyCount, canToggleDisabled, portraitLine, type ProfileSubject } from './profileCardModel'
 import './profileCard.css'
@@ -331,7 +331,7 @@ function SavedAgent({ def, url, siblings, act, onMention }: { def: NormalAgentDe
   const more = <span className="pc-more-wrap">
     <button type="button" className={`pc-more${menu ? ' on' : ''}`} title={t('pc.more')} aria-label={t('pc.more')} aria-expanded={menu} onClick={() => setMenu((v) => !v)}><Ellipsis size={16} /></button>
     {menu && <div className="pc-menu" role="menu">
-      {!remote && <button type="button" role="menuitem" onClick={act(() => openAgentProfile(def.slug))}><SlidersHorizontal size={15} /><span>{t('pc.menu.edit')}</span></button>}
+      {!remote && <button type="button" role="menuitem" onClick={act(() => peekAgentProfile(def.slug, name))}><SlidersHorizontal size={15} /><span>{t('pc.menu.edit')}</span></button>}
       {!remote && def.libraryDir && <button type="button" role="menuitem" onClick={act(() => chooseAvatar(def.slug, t))}><ImageUp size={15} /><span>{t('pc.menu.avatar')}</span></button>}
       <button type="button" role="menuitem" onClick={() => { setMenu(false); void navigator.clipboard?.writeText(`@${def.slug}`).then(() => toast(t('pc.copied')), () => {}) }}><Copy size={15} /><span>{t('pc.menu.copy', { slug: def.slug })}</span></button>
       {!remote && canToggleDisabled(def, defaultSlug) && <button type="button" role="menuitem" onClick={() => { setMenu(false); void toggleOff() }}>{def.disabled ? <CirclePlay size={15} /> : <CirclePause size={15} />}<span>{t(def.disabled ? 'pc.menu.enable' : 'pc.menu.disable')}</span></button>}
@@ -341,7 +341,7 @@ function SavedAgent({ def, url, siblings, act, onMention }: { def: NormalAgentDe
   const items = [
     ...(def.disabled || remote ? [] : [{ id: 'dm', icon: <MessageCircle size={18} />, label: t('pc.act.dm'), disabled: !canDm, title: canDm ? undefined : t('pc.act.dmCloud'), run: act(() => openSolo('agent', def.slug)) }]),
     ...(onMention && !def.disabled ? [{ id: 'at', icon: <AtSign size={18} />, label: t('pc.act.at'), run: act(mentionRun(onMention, def.slug, t)) }] : []),
-    ...(remote ? [] : [{ id: 'profile', icon: <SquareUser size={18} />, label: t('pc.act.profile'), run: act(() => openAgentProfile(def.slug)) }]),
+    ...(remote ? [] : [{ id: 'profile', icon: <SquareUser size={18} />, label: t('pc.act.profile'), run: act(() => peekAgentProfile(def.slug, name)) }]),
   ]
   return <>
     <Hero url={url} name={name} siblings={siblings} chip={chip ? <Chip>{t(`pc.chip.${chip}`)}</Chip> : null} handle={`@${def.slug}`} state={state} more={more} />
