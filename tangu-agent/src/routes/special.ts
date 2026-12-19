@@ -78,6 +78,7 @@ import { listActiveSuggestions, markSuggestion } from '../services/museAutomatio
 import { loadTriggers, loadTriggersStrict, peekTriggers, setTemplateInstancesEnabled, setTemplateInstanceEnabled, pausedPlugins, StalePluginSeq, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger, type TriggerOrigin } from '../services/museTriggers.js';
 import { getTriggerSource, listTriggerSources } from '../services/triggerRegistry.js';
 import { emitPluginTrigger, registerPluginTrigger, unregisterPluginTrigger } from '../plugins/automation.js';
+import type { MarketOrigin } from '../services/museTriggers.js';
 import { defaultTemplateEnv, draftMarketTemplate, draftTemplate, enableTemplate, exportRuleTemplate, isTemplatePluginId, originForSave, parseOriginInput, pluginAutomationSafeTools, readPluginTemplates, resetTemplateInstance, syncPluginTemplates, templateListBody } from '../plugins/automationTemplates.js';
 import { phoneMode } from '../core/phoneMode.js';
 import { readDbOrNull } from '../services/amadeusDb.js';
@@ -702,6 +703,12 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     }
     // 前置读无副作用(坏文件不改名搬走;是否新建、提交都在 upsertTrigger 的锁里对实际记录判)
     const prev = id ? (await peekTriggers())?.find((x) => x.id === id) : undefined;
+    if (bodyOrigin?.kind === 'market' && prev) {
+      // 「换成新版」:启停沿用原规则(没写 enabled 就不当成「开」);库沿用原绑定,当前库不是它就拒,让用户切回去再换
+      if (body.enabled === undefined) body.enabled = prev.enabled;
+      const bound = (prev.cond as { vault?: unknown }).vault;
+      if (typeof bound === 'string' && bound && (vaultPath ?? '') !== bound) return res.status(409).json({ error: 'vault-mismatch', detail: 'This rule is bound to another vault; switch back to it first' });
+    }
     // 插件的规则(plugin: id,或带模板来源的)可以带 tool_call,但只许那个插件自己的 automationSafe 工具(和执行时的归属核对同一口径;
     // 来源在这里只收紧、不放行)。plugin: 前缀的 ensure 重放照旧不许 tool_call。
     // 商店来源(origin.kind='market')不归任何插件:照普通用户规则判(用户在构建器里看过、存下 = 预批)。
@@ -765,7 +772,7 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     }
     const r = await upsertTrigger(v.value, id, { allowPluginCreate: isPlugin, actor, expectedRev, ...originOpts });
     if (!r.ok && r.gone) return res.status(409).json({ detail: 'This rule no longer exists' });
-    if (!r.ok && r.conflict) return res.status(409).json({ detail: r.error, trigger: { ...r.conflict, rev: triggerRev(r.conflict) } });
+    if (!r.ok && r.conflict) return res.status(409).json({ ...(r.error === 'instance-exists' ? { error: 'instance-exists' } : {}), detail: r.error, trigger: { ...r.conflict, rev: triggerRev(r.conflict) } });
     if (!r.ok) return res.status(id && !isPlugin ? 404 : 400).json({ detail: r.error });
     if (r.created && !isPlugin && actor !== 'plugin-ensure') ledger.inc('daily_muse', 'ruleCreatedUser');
     kickMuse(); // 新/改规则尽快被下一次巡检评估
@@ -943,6 +950,22 @@ router.post('/agent/special/automation/template-draft', authMiddleware, async (r
   }
 });
 
+// 商店查「添加过没有 / 换新版」用的只读严格列表:只回带商店来源的规则摘要;规则文件读不出来 = 500(界面显示「暂时查不到」),
+// 不走普通列表那条会把坏文件挪走、当成空的宽松读。
+router.get('/agent/special/automation/market-rules', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  try {
+    const rules = (await loadTriggersStrict()).filter((t) => t.origin?.kind === 'market').map((t) => {
+      const o = t.origin as MarketOrigin;
+      const vault = (t.cond as { vault?: unknown }).vault;
+      return { id: t.id, itemId: o.itemId, version: o.version, rev: o.rev, enabled: t.enabled, observe: !!t.observe, ...(typeof vault === 'string' && vault ? { vault } : {}), ...(o.params ? { params: o.params } : {}) };
+    });
+    res.json({ ok: true, rules });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'rules-unreadable', detail: e?.message || 'rules unreadable' });
+  }
+});
+
 // 「发布到商店」:一条规则导出成模板格式(只读;规则文件读不出来 = 500,不当成没有这条)。
 router.post('/agent/special/automation/export', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureThisComputer(req, res)) return;
@@ -952,7 +975,7 @@ router.post('/agent/special/automation/export', authMiddleware, async (req: Auth
     const t = (await loadTriggersStrict()).find((x) => x.id === id);
     if (!t) return res.status(404).json({ ok: false, error: 'not-found', detail: 'This rule no longer exists' });
     const r = exportRuleTemplate(t);
-    if (!r.ok) return res.status(400).json({ ok: false, error: 'not-exportable', detail: r.error });
+    if (!r.ok) return res.status(400).json({ ok: false, error: r.error, detail: r.detail });
     res.json({ ok: true, template: r.template, replaced: r.replaced });
   } catch (e: any) {
     res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'export failed' });

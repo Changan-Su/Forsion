@@ -937,6 +937,8 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       return { ok: false as const, error: isPluginTriggerId(cur.id) && opts.origin.kind === 'plugin-template' ? `The key "${opts.origin.key}" is already used by a rule the plugin's code creates` : 'This rule did not come from a plugin template' };
     }
     if (cur && opts.origin && !sameOrigin(cur.origin, opts.origin)) return { ok: false as const, error: 'This rule came from a different template' };
+    // 商店来源只落在用户规则上(w-);解析处也拦,这里是锁内的最后一道
+    if (opts.origin?.kind === 'market' && id && !id.startsWith('w-')) return { ok: false as const, error: 'A store automation can only be saved as a user rule (w- id)' };
     if (cur && opts.createOnly) return { ok: false as const, error: 'instance-exists', conflict: cur };
     if (!cur && opts.origin) {
       const other = list.find((t) => sameOrigin(t.origin, opts.origin));

@@ -63,7 +63,8 @@ describe('template-draft(商店条目只读草稿)', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.needsReview).toBe(true);
-    expect(r.draft).toMatchObject({ desc: '每日晨报', cond_type: 'daily_at', time: '08:30', vault: VAULT, enabled: true });
+    expect(r.draft).toMatchObject({ desc: '每日晨报', cond_type: 'daily_at', time: '08:30', vault: VAULT });
+    expect(r.draft).not.toHaveProperty('enabled'); // 不定启停:新加的由构建器按缺省开,换新版沿用原规则
     expect((r.draft.actions as Array<Record<string, unknown>>)[0]).toMatchObject({ type: 'agent_run', agentSlug: 'helper' });
     expect(r.draft.origin).toEqual({
       kind: 'market', itemId: 'item-0001', version: '1.0.0', rev: templateRev(t),
@@ -105,6 +106,7 @@ describe('origin.kind = market', () => {
     expect(parseOriginInput(origin, undefined)).toEqual({ ok: true, value: origin });
     expect(parseOriginInput(origin, 'w-abc123').ok).toBe(true);
     expect(parseOriginInput(origin, 'plugin:demo-shop:x').ok).toBe(false);
+    expect(parseOriginInput(origin, 'custom-rule').ok).toBe(false); // 只认 w-
     expect(parseOriginInput({ ...origin, itemId: 'a b' }, undefined).ok).toBe(false);
     expect(parseOriginInput({ ...origin, rev: 'nope' }, undefined).ok).toBe(false);
     expect(parseOriginInput({ ...origin, paramTypes: { agent: 'shell' } }, undefined).ok).toBe(false);
@@ -148,6 +150,16 @@ describe('origin.kind = market', () => {
     expect(stored?.origin).toEqual(next);
     expect(stored?.edited).toBeUndefined();
   });
+
+  it('锁内:market 来源落在非 w- id 上被拒(解析之外的最后一道)', async () => {
+    const { upsertTrigger, validateTriggerInput } = await tri();
+    const v = validateTriggerInput({ desc: 'x', cond_type: 'daily_at', time: '08:30', actions: [{ type: 'notify', title: 'hi' }] }, { allowToolCall: true });
+    if (!v.ok) throw new Error(v.error);
+    const o = parseOriginInput(origin, undefined);
+    if (!o.ok) throw new Error(o.error);
+    expect(await upsertTrigger(v.value, 'custom-rule', { actor: 'user', origin: o.value })).toMatchObject({ ok: false });
+    expect(await rulesExist()).toBe(false);
+  });
 });
 
 describe('export(发布到商店)', () => {
@@ -184,12 +196,59 @@ describe('export(发布到商店)', () => {
     expect(actions[2].path).toBe('{{param.path2}}');
     expect(actions[3]).toEqual({ type: 'tool_call', tool: 'demo_restock', args: { qty: 3, file: '{{param.file}}' } });
     expect((r.template.params as Array<{ key: string; type: string }>).map((p) => [p.key, p.type])).toEqual([['path', 'db'], ['agent', 'agent'], ['path2', 'db'], ['file', 'file']]);
-    expect(r.replaced).toContainEqual({ path: 'cond.path', key: 'path', value: 'Orders/Orders.db' });
+    expect(r.replaced).toContainEqual({ path: 'cond.path', key: 'path', value: 'Orders/Orders.db', type: 'db' });
     expect(r.replaced.filter((x) => x.key === 'agent')).toHaveLength(2);
     expect(marketTemplate(r.template).ok).toBe(true);
   });
 
-  it('旧式 agent_slug 规则不导出', () => {
-    expect(exportRuleTemplate(stored({ actions: undefined, agentSlug: 'helper', prompt: 'x' })).ok).toBe(false);
+  it('旧式规则(agent_slug / 只有顶层 Muse 提示词)不导出,错误码 legacy-rule', () => {
+    expect(exportRuleTemplate(stored({ actions: undefined, agentSlug: 'helper', prompt: 'x' }))).toMatchObject({ ok: false, error: 'legacy-rule' });
+    expect(exportRuleTemplate(stored({ actions: undefined, prompt: 'Look at my notes' }))).toMatchObject({ ok: false, error: 'legacy-rule' });
+  });
+
+  it('私密值默认全换成参数位:工具参数字符串叶子(含假密钥)、cells / match.value、equals / where 值、一次性日期;每一处都记进 replaced', () => {
+    const SECRET = 'sk-test-SENTINEL-0000';
+    const r = exportRuleTemplate(stored({
+      cond: { type: 'db_changed', path: 'Orders/Orders.db', vault: VAULT, event: 'cell_changed', columnId: 'status', equals: 'Paid by Alice', where: [{ column: 'owner', op: 'eq', value: 'alice@example.com' }] } as MuseTrigger['cond'],
+      actions: [
+        { type: 'tool_call', tool: 'demo_restock', args: { qty: 3, auth: { apiKey: SECRET }, note: 'for Alice' } },
+        { type: 'db_row_edit', path: 'Orders/Log.db', match: { column: 'customer', value: 'Alice Zhang' }, cells: { note: 'VIP customer', id: '{{row.id}}' } },
+      ],
+    }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const text = JSON.stringify(r.template);
+    for (const leak of [SECRET, 'Paid by Alice', 'alice@example.com', 'for Alice', 'Alice Zhang', 'VIP customer', 'Orders/']) expect(text).not.toContain(leak);
+    expect(text).toContain('{{row.id}}'); // 模板写法本身不是私密值,原样留着
+    const paths = r.replaced.map((x) => x.path);
+    for (const p of ['cond.equals', 'cond.where[0].value', 'actions[0].args.auth.apiKey', 'actions[0].args.note', 'actions[1].match.value', 'actions[1].cells.note']) expect(paths).toContain(p);
+    expect(r.replaced.find((x) => x.path === 'actions[0].args.auth.apiKey')?.value).toBe(SECRET);
+    expect(marketTemplate(r.template).ok).toBe(true);
+    const at = exportRuleTemplate(stored({ cond: { type: 'at', datetime: '2026-12-31T09:00' } as MuseTrigger['cond'], actions: [{ type: 'notify', title: 'Hi' }] }));
+    expect(at.ok).toBe(true);
+    if (!at.ok) return;
+    expect((at.template.rule as Record<string, unknown>).datetime).toBe('{{param.datetime}}');
+    expect(at.replaced).toContainEqual({ path: 'cond.datetime', key: 'datetime', value: '2026-12-31T09:00', type: 'text' });
+  });
+});
+
+describe('草稿不再用 x 试填', () => {
+  it('没默认值的时间 / 间隔 / 一次性日期参数:草稿照样能开,占位符原样留着,missing 列出来', () => {
+    const tpl = (rule: Record<string, unknown>, key: string) => ({ formatVersion: 1, name: { zh: '提醒', en: 'Reminder' }, params: [{ key, type: 'text', name: { zh: key, en: key } }], rule });
+    for (const [key, rule] of [
+      ['when', { cond_type: 'daily_at', time: '{{param.when}}', actions: [{ type: 'notify', title: 'Hi' }] }],
+      ['gap', { cond_type: 'every', interval: '{{param.gap}}', actions: [{ type: 'notify', title: 'Hi' }] }],
+      ['day', { cond_type: 'at', datetime: '{{param.day}}', actions: [{ type: 'notify', title: 'Hi' }] }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const r = draftMarketTemplate(tpl(rule, key), {}, SOURCE, 'en', env);
+      expect(r, key).toMatchObject({ ok: true, missing: [key] });
+      if (r.ok) expect(JSON.stringify(r.draft)).toContain(`{{param.${key}}}`);
+    }
+  });
+
+  it('没有本机库时模板自带的 vault 一律丢掉', () => {
+    const t = briefing({ rule: { cond_type: 'daily_at', time: '08:00', vault: '/someone/else', actions: [{ type: 'notify', title: 'Hi' }] } });
+    const r = draftMarketTemplate(t, { agent: 'helper' }, SOURCE, 'en', { ...env, vaultPath: undefined });
+    if (r.ok) expect(r.draft).not.toHaveProperty('vault');
   });
 });

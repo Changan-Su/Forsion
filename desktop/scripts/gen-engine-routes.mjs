@@ -412,6 +412,7 @@ export const CLASSIFICATION = {
   'POST /agent/special/automation/plugin-templates/set-enabled': [D, 'turns one plugin template instance on or off from plugin settings (this computer only)'],
   'POST /agent/special/automation/template-draft': [D, 'read-only draft of a market automation for review in the builder (this computer only)'],
   'POST /agent/special/automation/export': [D, 'read-only export of one rule as a template for publishing to the market (this computer only)'],
+  'GET /agent/special/automation/market-rules': [D, 'read-only strict summary of rules added from the market (this computer only)'],
   'POST /agent/special/automation/plugin-templates/reset': [D, 'rewrites a template instance from its plugin template (this computer only)'],
   'POST /agent/special/automation/plugin-templates/pause': [D, 'turns off a plugin\'s template instances when it is disabled (this computer only)'],
   'POST /agent/special/automation/plugin-templates/resume': [D, 'turns a plugin\'s template instances back on when it is enabled (this computer only)'],

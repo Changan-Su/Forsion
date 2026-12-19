@@ -729,7 +729,7 @@ const goodParamValues = (v: unknown, types: boolean): boolean => !!v && typeof v
 
 /** 规则路由收到的商店来源:只认新建或 w- 规则,核形状;不放行任何东西。 */
 function parseMarketOrigin(o: Record<string, unknown>, id: string | undefined): { ok: true; value: MarketOrigin } | { ok: false; error: string } {
-  if (id !== undefined && id.startsWith('plugin:')) return { ok: false, error: 'origin is only accepted on rules the user saves (not plugin: ids)' };
+  if (id !== undefined && !id.startsWith('w-')) return { ok: false, error: 'A store automation can only be saved as a user rule (w- id)' };
   if (typeof o.itemId !== 'string' || !ITEM_ID_RE.test(o.itemId)) return { ok: false, error: 'origin.itemId is invalid' };
   if (typeof o.version !== 'string' || !VERSION_RE.test(o.version)) return { ok: false, error: 'origin.version is invalid' };
   if (typeof o.rev !== 'string' || !REV_RE.test(o.rev)) return { ok: false, error: 'origin.rev is invalid' };
@@ -740,6 +740,24 @@ function parseMarketOrigin(o: Record<string, unknown>, id: string | undefined): 
     ...(o.params && Object.keys(o.params).length ? { params: { ...(o.params as ParamValues) } } : {}),
     ...(o.paramTypes && Object.keys(o.paramTypes).length ? { paramTypes: { ...(o.paramTypes as Record<string, string>) } } : {}),
   } };
+}
+
+/** 占位符整串所在的字段 → 一个合法的校验值;别的字段按参数类型给。 */
+const FIELD_CHECK: Record<string, () => string> = {
+  time: () => '08:00',
+  datetime: () => { const d = new Date(Date.now() + 86_400_000); const z = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T09:00`; },
+  interval: () => '1h',
+  time_zone: () => 'UTC',
+};
+function slotField(node: unknown, key: string, field: string): string | undefined {
+  if (typeof node === 'string') return node === `{{param.${key}}}` ? field : undefined;
+  if (Array.isArray(node)) { for (const x of node) { const f = slotField(x, key, field); if (f !== undefined) return f; } return undefined; }
+  if (node && typeof node === 'object') for (const [k, v] of Object.entries(node)) { const f = slotField(v, key, k); if (f !== undefined) return f; }
+  return undefined;
+}
+export function draftCheckValue(rule: unknown, p: TemplateParam): string | number {
+  const f = slotField(rule, p.key, '');
+  return (f !== undefined && FIELD_CHECK[f]?.()) || CHECK_VALUES[p.type];
 }
 
 /**
@@ -758,24 +776,27 @@ export function draftMarketTemplate(raw: unknown, rawParams: unknown, source: un
   const given = rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams) ? rawParams as Record<string, unknown> : {};
   const unset = (k: string): boolean => !Object.hasOwn(given, k) || given[k] === undefined || given[k] === null || given[k] === '';
   const missing = (m.tpl.params ?? []).filter((x) => x.default === undefined && unset(x.key));
-  const p = resolveParams(m.tpl, { ...given, ...Object.fromEntries(missing.map((x) => [x.key, CHECK_VALUES[x.type]])) });
+  // 没填的按它所在字段给一个合法的校验值(时间 / 日期 / 间隔 / 时区),只用来校验结构和固定值;草稿里原样留着占位符
+  const p = resolveParams(m.tpl, { ...given, ...Object.fromEntries(missing.map((x) => [x.key, draftCheckValue(m.tpl.rule, x)])) });
   if (!p.ok) return { ok: false, status: 400, error: 'bad-params', detail: p.error };
   const owners = m.requires.map((r) => r.id);
   const b = buildTemplateRule(MARKET_KEY, m.tpl, p.values, locale, { ...env, toolOk: (_p, tool) => owners.some((id) => env.toolOk(id, tool)) });
   if (!b.ok) return { ok: false, status: 400, error: 'invalid-rule', detail: b.error.replace('of this plugin', 'of the plugins this automation needs') };
   const filled = Object.fromEntries(Object.entries(p.values).filter(([k]) => !missing.some((x) => x.key === k))) as ParamValues;
-  const input = missing.length ? templateInput(m.tpl, filled, locale) : b.input;
+  // 模板自带的 vault 一律不要:库只认本机引擎解析的那个(没有就由引擎在保存时填)
+  const { vault: _tplVault, ...input } = (missing.length ? templateInput(m.tpl, filled, locale) : b.input) as Record<string, unknown>;
   const types = Object.fromEntries((m.tpl.params ?? []).map((x) => [x.key, x.type]));
   const origin: MarketOrigin = {
     kind: 'market', itemId: s.itemId, version: s.version, rev: m.tpl.rev!,
     ...(Object.keys(filled).length ? { params: filled } : {}),
     ...(Object.keys(types).length ? { paramTypes: types } : {}),
   };
-  return { ok: true, draft: { ...input, ...(env.vaultPath ? { vault: env.vaultPath } : {}), enabled: true, origin }, needsReview: validatedNeedsReview(b.value), missing: missing.map((x) => x.key) };
+  // 不定 enabled:新加的由构建器按缺省开,换新版沿用原规则的启停 / 观察
+  return { ok: true, draft: { ...input, ...(env.vaultPath ? { vault: env.vaultPath } : {}), origin }, needsReview: validatedNeedsReview(b.value), missing: missing.map((x) => x.key) };
 }
 
-/** 导出时被换成参数位的一个本机值(界面列给作者看;不进模板)。 */
-export interface ExportReplaced { path: string; key: string; value: string }
+/** 导出时被换成参数位的一处本机值(界面逐处列给作者看,可改回固定值;不进模板)。 */
+export interface ExportReplaced { path: string; key: string; value: string; type: TemplateParamType }
 
 const looksLocalPath = (s: string): boolean => /^(\/|~[\\/]|[A-Za-z]:[\\/])/.test(s) || /\.(db|md|canvas|json|csv)$/i.test(s);
 const pathType = (s: string): TemplateParamType => (/\.db$/i.test(s) ? 'db' : /\.[A-Za-z0-9]{1,8}$/.test(s) ? 'file' : 'folder');
@@ -789,13 +810,17 @@ function toolOwner(tool: string): string | undefined {
   return undefined;
 }
 
+export type ExportError = 'legacy-rule' | 'not-exportable';
+
 /**
  * 只读导出(「发布到商店」):把一条规则还原成模板格式。运行状态(lastFiredAt、游标、firedDay、disabled*、observe*、origin、edited、
- * pausedByPlugin)一项不带,cond.vault 去掉;库内路径、Agent、收件人这类本机值换成参数位(同值同参数),参数名先用字段名。
- * 旧式 agent_slug 规则(决定权限的字段不许用参数)不导出。结果过一遍模板校验。
+ * pausedByPlugin)一项不带,cond.vault 去掉。**私密值默认全换成参数位**(同类型同值同一参数,每一处都记进 replaced):
+ * 工具参数的全部字符串叶子、表操作的 cells / match.value、db_changed 的 equals / where 值、send_message 的发件 Agent、
+ * 插件触发源参数的字符串、库内路径、Agent、一次性规则的日期时间(由添加的人填)。提示词 / 正文原样带出,由作者在弹窗里逐字审改。
+ * 旧式规则(顶层 Muse 提示词 / agent_slug)不导出。结果过一遍商店模板校验(marketTemplate,与投稿同一套)。
  */
-export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record<string, unknown>; replaced: ExportReplaced[] } | { ok: false; error: string } {
-  if (t.agentSlug) return { ok: false, error: 'This rule uses the old agent setting; open it in the builder, use an "Agent run" step instead, then publish' };
+export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record<string, unknown>; replaced: ExportReplaced[] } | { ok: false; error: ExportError; detail: string } {
+  if (t.agentSlug || !t.actions?.length) return { ok: false, error: 'legacy-rule', detail: 'This rule uses the old format and can\'t be published; open it in the builder and add steps first' };
   const params: TemplateParam[] = [];
   const replaced: ExportReplaced[] = [];
   const seen = new Map<string, string>();
@@ -809,61 +834,65 @@ export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record
       params.push({ key, type, name: { zh: field, en: field } });
       seen.set(dedupe, key);
     }
-    replaced.push({ path: where, key, value });
+    replaced.push({ path: where, key, value, type });
     return `{{param.${key}}}`;
   };
-  const owners = new Set<string>();
-  const localStrings = (node: unknown, where: string, field: string): unknown => {
-    if (typeof node === 'string') return !node.includes('{{') && looksLocalPath(node) ? slot(where, field, pathType(node), node) : node;
-    if (Array.isArray(node)) return node.map((x, i) => localStrings(x, `${where}[${i}]`, field));
-    if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, localStrings(v, `${where}.${k}`, k)]));
+  /** 字符串叶子一律换成参数(已是模板写法 {{…}} 的、空串除外);路径按后缀定类型。 */
+  const allStrings = (node: unknown, where: string, field: string): unknown => {
+    if (typeof node === 'string') return !node.trim() || node.includes('{{') ? node : slot(where, field, looksLocalPath(node) ? pathType(node) : 'text', node);
+    if (Array.isArray(node)) return node.map((x, i) => allStrings(x, `${where}[${i}]`, field));
+    if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, allStrings(v, `${where}.${k}`, k)]));
     return node;
   };
+  const owners0 = new Set<string>();
   const c = t.cond as Record<string, unknown> & MuseTrigger['cond'];
   const rule: Record<string, unknown> = { cond_type: c.type };
   if (c.type === 'file_chars_gte') Object.assign(rule, { path: slot('cond.path', 'path', 'file', c.path), n: c.n });
   else if (c.type === 'event_seen') rule.match = c.match;
   else if (c.type === 'daily_at') Object.assign(rule, { time: c.time }, c.timeZone ? { time_zone: c.timeZone } : {});
-  else if (c.type === 'at') Object.assign(rule, { datetime: c.datetime }, c.timeZone ? { time_zone: c.timeZone } : {});
+  else if (c.type === 'at') Object.assign(rule, { datetime: slot('cond.datetime', 'datetime', 'text', c.datetime) }, c.timeZone ? { time_zone: c.timeZone } : {});
   else if (c.type === 'every') rule.interval = c.interval;
   else if (c.type === 'db_changed') {
     Object.assign(rule, { path: slot('cond.path', 'path', 'db', c.path), event: c.event });
     if (c.columnId) rule.column_id = c.columnId;
     if (c.columnIds?.length) rule.column_ids = [...c.columnIds];
-    if (c.equals !== undefined) rule.equals = c.equals;
-    if (c.where?.length) rule.where = c.where.map((w) => ({ ...w }));
+    if (c.equals !== undefined) rule.equals = allStrings(c.equals, 'cond.equals', 'equals');
+    if (c.where?.length) rule.where = c.where.map((w, i) => (w.value === undefined ? { ...w } : { ...w, value: allStrings(w.value, `cond.where[${i}].value`, 'value') }));
   } else if (c.type !== 'manual' && 'params' in c) {
-    rule.params = localStrings(c.params, 'cond.params', 'params');
+    rule.params = allStrings(c.params, 'cond.params', 'params');
     const m = /^plugin:([a-z0-9-]+):/.exec(c.type);
-    if (m) owners.add(m[1]);
+    if (m) owners0.add(m[1]);
   }
-  if (t.prompt) rule.prompt = t.prompt;
   if (typeof t.cooldownHours === 'number') rule.cooldown_hours = t.cooldownHours;
   if (t.only) rule.only = JSON.parse(JSON.stringify(t.only));
   if (t.maxPerDay) rule.max_per_day = t.maxPerDay;
-  if (t.actions?.length) {
-    rule.actions = t.actions.map((a, i) => {
-      const at = `actions[${i}]`;
-      if (a.type === 'agent_run') return { ...a, agentSlug: slot(`${at}.agentSlug`, 'agent', 'agent', a.agentSlug) };
-      if (a.type === 'send_message') return { ...a, agentSlug: slot(`${at}.agentSlug`, 'agent', 'agent', a.agentSlug) };
-      if (a.type === 'db_row_add' || a.type === 'db_row_edit') return { ...JSON.parse(JSON.stringify(a)), path: slot(`${at}.path`, 'path', 'db', a.path) };
-      if (a.type === 'tool_call') {
-        const owner = toolOwner(a.tool);
-        if (owner) owners.add(owner);
-        return { type: 'tool_call', tool: a.tool, args: localStrings(a.args ?? {}, `${at}.args`, 'args') };
-      }
-      return JSON.parse(JSON.stringify(a));
-    });
-  }
+  rule.actions = t.actions.map((a, i) => {
+    const at = `actions[${i}]`;
+    if (a.type === 'agent_run') return { ...a, agentSlug: slot(`${at}.agentSlug`, 'agent', 'agent', a.agentSlug) };
+    if (a.type === 'send_message') return { ...a, agentSlug: slot(`${at}.agentSlug`, 'agent', 'agent', a.agentSlug) };
+    if (a.type === 'db_row_add' || a.type === 'db_row_edit') {
+      const x = JSON.parse(JSON.stringify(a)) as Record<string, unknown> & { match?: { column: string; value: string } };
+      x.path = slot(`${at}.path`, 'path', 'db', a.path);
+      x.cells = allStrings(a.cells, `${at}.cells`, 'cell');
+      if (x.match) x.match = { ...x.match, value: allStrings(x.match.value, `${at}.match.value`, 'match') as string };
+      return x;
+    }
+    if (a.type === 'tool_call') {
+      const owner = toolOwner(a.tool);
+      if (owner) owners0.add(owner);
+      return { type: 'tool_call', tool: a.tool, args: allStrings(a.args ?? {}, `${at}.args`, 'args') };
+    }
+    return JSON.parse(JSON.stringify(a));
+  });
   const name = t.desc.replace(/[\r\n]+/g, ' ').trim().slice(0, NAME_CHARS) || 'Automation';
   const template: Record<string, unknown> = {
     formatVersion: 1,
     name: { zh: name, en: name },
     ...(params.length ? { params } : {}),
-    ...(owners.size ? { requiresPlugins: [...owners].map((id) => ({ id, name: { zh: id, en: id } })) } : {}),
+    ...(owners0.size ? { requiresPlugins: [...owners0].map((id) => ({ id, name: { zh: id, en: id } })) } : {}),
     rule,
   };
-  const problem = templateProblem(template) ?? requiresProblem(template.requiresPlugins);
-  if (problem) return { ok: false, error: problem };
+  const checked = marketTemplate(template);
+  if (!checked.ok) return { ok: false, error: 'not-exportable', detail: checked.error };
   return { ok: true, template, replaced };
 }

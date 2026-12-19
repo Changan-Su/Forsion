@@ -302,6 +302,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/special/automation/executions/:executionId/runs/:runId', access: 'allow', src: 'routes/special.ts', why: 'one completed automation reply' },
   { method: 'POST', path: '/agent/special/automation/export', access: 'deny-remote', src: 'routes/special.ts', why: 'read-only export of one rule as a template for publishing to the market (this computer only)' },
   { method: 'POST', path: '/agent/special/automation/kick', access: 'deny-remote', src: 'routes/special.ts', why: 'kicks automations (design appendix C)' },
+  { method: 'GET', path: '/agent/special/automation/market-rules', access: 'deny-remote', src: 'routes/special.ts', why: 'read-only strict summary of rules added from the market (this computer only)' },
   { method: 'GET', path: '/agent/special/automation/plugin-templates', access: 'deny-remote', src: 'routes/special.ts', why: 'plugin automation templates; listing also syncs template instances (this computer only)' },
   { method: 'POST', path: '/agent/special/automation/plugin-templates/draft', access: 'deny-remote', src: 'routes/special.ts', why: 'read-only draft of a plugin template for review in the builder (this computer only)' },
   { method: 'POST', path: '/agent/special/automation/plugin-templates/enable', access: 'deny-remote', src: 'routes/special.ts', why: 'creates an automation from a plugin template (this computer only)' },
