@@ -50,7 +50,7 @@ export function HomeList({ rows, footer, empty, hero, groups = true }: { rows: H
             <button type="button" className={`hp-wl-row${r.done ? ' done' : ''}${r.now ? ' now' : ''}${big ? ' hero' : ''}`} onClick={r.onClick} disabled={!r.onClick}>
               {big
                 ? <>
-                    {(lead || r.time !== undefined) && <span className="hp-wl-time">{r.time}</span>}
+                    {(lead || r.time !== undefined) && <span className="hp-wl-hero-top">{lead && <span className="hp-wl-lead">{lead}</span>}{r.time !== undefined && <span className="hp-wl-time">{r.time}</span>}</span>}
                     <span className="hp-wl-title">{r.title}</span>
                     {r.meta && <span className="hp-wl-meta" data-tone={r.tone}>{r.meta}</span>}
                   </>
@@ -88,7 +88,8 @@ export function PluginListBody({ pluginId, widgetId, tier, surface }: { pluginId
   }
   // 插件还在装载 / 这次还没拿到:灰底占着高度,不闪「没有内容」
   if (data.status === 'none' ? !active : data.status === 'loading' && !data.list) return <div className="hp-wl-loading" aria-busy="true" />
-  if (data.status === 'error' && !data.list) return <div className="hp-wl-empty" title={data.error}>{t('home.w.failed')}</div>
+  // 读失败:手里没有上一份、或上一份是空的,都写「读不到」(不把失败画成「暂时没有内容」)
+  if (data.status === 'error' && (!data.list || !data.list.rows.length)) return <div className="hp-wl-empty" title={data.error}>{t('home.w.failed')}</div>
   const list = data.status === 'none' ? { rows: [] } : data.list ?? { rows: [] }
   const go = spec.space ? () => launchSpace(spec.space!) : undefined
   const empty = list.empty ?? t('home.w.empty')

@@ -1497,7 +1497,7 @@ export interface WidgetMountContext {
   /** Where this mount lives. The host mounts again on every move; clean up in the returned function. */
   surface: WidgetSurface
   /** The card size where the place has named sizes (`sm` … `full` on dashboards; on the classic Home `md` in a side
-   *  column, `sm` / `md` in the bottom row by its width, 2026-12-19+); `auto` everywhere else. Lay out
+   *  column and `sm` / `md` in the bottom row by its width, `md` on a Home drawn by a home plugin, 2026-12-19+); `auto` everywhere else. Lay out
    *  with CSS (container queries), not with this value alone. */
   size: 'auto' | 'sm' | 'md' | 'wide' | 'lg' | 'full'
   /** The tool call this widget came from, only on `chat` and `desk`. Pinned copies have none: read the object again. */
@@ -3244,7 +3244,8 @@ export interface PluginContext {
    *  卡能摆进仪表盘(组件库「内容」组),仪表盘的 sm = 小、md / wide = 中、lg / full = 大;经典主页按中档取数、整份画。
    *  manifest 里可写 `sizes`(这张卡支持哪几档,缺省三档)和 `defaultSize`(新放上去的档,缺省 m)。**写了 `sizes`** = 你按
    *  size 自己出行,宿主原样画;**没写** = 宿主按档截:小 = 第一行放大 + 「还有 N 条」、中 = 前 4 行不画分组、大 = 最多 12 行 + 分组 + 底栏。
-   *  同一张卡不同档 / 位置各调一次 fn、各存一份。同 id 用 `ctx.registerWidget` 注册了自绘组件时,仪表盘上画自绘组件。 */
+   *  同一张卡不同档 / 位置各调一次 fn、各存一份。仪表盘上列表卡优先:别给 `ctx.registerWidget` 的组件用和列表卡相同的 id。
+   *  卡不在主页、也不在打开着的仪表盘上,宿主就不来要。 */
   widgets?: {
     provide(id: string, fn: (params: PluginWidgetListParams, opts: { signal: AbortSignal }) => unknown): { dispose(): void }
     invalidate(id?: string): void
@@ -3919,10 +3920,11 @@ export interface PluginAutomationRule {
   cooldown_hours?: number
 }
 
-/** `ctx.widgets.provide` 的 fn 收到的第一个参数(2026-12-19+):这张卡现在多大、放在哪。老宿主传 `{}`,两个字段都可能缺:按中档处理。 */
+/** `ctx.widgets.provide` 的 fn 收到的第一个参数(2026-12-19+):这张卡现在多大、放在哪。老宿主传 `{}`,两个字段都可能缺:按中档处理。
+ *  `surface` 只有 `home`(经典主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
 export interface PluginWidgetListParams {
-  size: 's' | 'm' | 'l'
-  surface: WidgetSurface
+  size?: 's' | 'm' | 'l'
+  surface?: 'home' | 'dashboard'
 }
 
 /** `ctx.home.layout` 的摆放(主页第四轮):中间是主页组件的上下顺序,下排 4 格(一张卡占 1 / 2 格,近况卡 `builtin:status` 占满 4 格),

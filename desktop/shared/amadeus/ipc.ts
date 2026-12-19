@@ -368,7 +368,7 @@ export interface PluginWidgetSpec {
   /** 这张卡支持的档(2026-12-19+,小 / 中 / 大)。只在 manifest 写了时有:写了 = 插件按 `provide` 收到的 size 自己出行,
    *  宿主不再截;没写 = 三档都给,宿主按档截行(老插件不改也能用)。 */
   sizes?: WidgetTier[]
-  /** 新放上去时的档;缺省 m(不在 sizes 里时取 sizes 的第一档)。 */
+  /** 新放上去时的档。不写 / 写的不在 sizes 里 = m;m 也不在 sizes 里 = sizes 的第一档。 */
   defaultSize?: WidgetTier
 }
 /** 小组件的三档:小 / 中 / 大。仪表盘上 s = sm、m = md / wide、l = lg / full(见 widgetTierOf)。 */

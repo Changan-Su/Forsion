@@ -3,7 +3,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { providePluginWidget, resetPluginWidgetsForTest, usePluginWidgetData, type PluginWidgetData } from './pluginWidgets'
+import { clampTier, invalidatePluginWidget, providePluginWidget, resetPluginWidgetsForTest, revokePluginWidgets, usePluginWidgetData, type PluginWidgetData } from './pluginWidgets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLDivElement
@@ -73,4 +73,45 @@ it('the provider gets { size, surface }; another size is its own fetch, a provid
   await flush()
   expect(g).toHaveBeenCalledTimes(1)
   expect(g).toHaveBeenCalledWith({ size: 'l', surface: 'dashboard' }, expect.anything())
+})
+
+it('a provider queued for the next tick does not run once the plugin is revoked', async () => {
+  const fn = vi.fn(() => [{ title: 'x' }])
+  mount()
+  providePluginWidget('p', 'w', fn) // 卡已挂着:立刻排一次
+  revokePluginWidgets('p') // 同一拍里停用
+  await flush()
+  expect(fn).not.toHaveBeenCalled()
+})
+
+it('registering the same function twice: the older dispose handle does not remove the newer registration', async () => {
+  const fn = vi.fn(() => [{ title: 'same' }])
+  const off1 = providePluginWidget('p', 'w', fn)
+  providePluginWidget('p', 'w', fn)
+  off1()
+  mount()
+  await flush()
+  expect(seen.status === 'ok' && seen.list.rows[0].title).toBe('same')
+})
+
+it('invalidate while a size is off screen cancels its request, so late rows do not refill the cache', async () => {
+  let release: (v: unknown) => void = () => {}
+  let n = 0
+  providePluginWidget('p', 'w', (_p, { signal }) => (++n === 1 ? new Promise((r) => { release = r; signal.addEventListener('abort', () => {}) }) : [{ title: 'fresh' }]))
+  mount('s')
+  await flush()
+  unmount() // 小档那份还在飞
+  invalidatePluginWidget('p', 'w')
+  release([{ title: 'stale' }])
+  await flush()
+  mount('s')
+  await flush()
+  expect(seen.status === 'ok' && seen.list.rows[0].title).toBe('fresh')
+})
+
+it('clampTier picks the nearest supported size', () => {
+  expect(clampTier('m', ['s', 'l'])).toBe('l')
+  expect(clampTier('m', ['s'])).toBe('s')
+  expect(clampTier('l', ['s', 'm'])).toBe('m')
+  expect(clampTier('s', ['s', 'm', 'l'])).toBe('s')
 })

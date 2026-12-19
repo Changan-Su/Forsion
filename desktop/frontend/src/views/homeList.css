@@ -25,5 +25,6 @@
 .hp-wl-row.hero { align-items: flex-start; flex-direction: column; gap: 2px; padding-top: 2px; padding-bottom: 2px; }
 .hp-wl-row.hero .hp-wl-title { font-size: var(--ui-font-heading, 15px); font-weight: 600; line-height: 1.3; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .hp-wl-row.hero .hp-wl-meta { padding-left: 0; }
+.hp-wl-hero-top { display: flex; align-items: center; gap: 7px; }
 .wgt-plugin-list { height: 100%; min-height: 0; overflow: auto; padding: 2px 0; font-size: var(--ui-font-body, 13px); line-height: 1.45; }
 .wgt-plugin-list > .hp-wl { margin: 0; }

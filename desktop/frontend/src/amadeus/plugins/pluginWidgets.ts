@@ -31,7 +31,7 @@ export interface WidgetListRow {
 }
 export interface WidgetList { rows: WidgetListRow[]; footer?: string; empty?: string }
 /** provide 的 fn 第一个参数(2026-12-19+):这张卡现在多大、放在哪。同一张卡在两处、两种大小 = 两份数据,各调各的。 */
-export interface PluginWidgetParams { size: WidgetTier; surface: WidgetSurface }
+export interface PluginWidgetParams { size: WidgetTier; surface: Extract<WidgetSurface, 'home' | 'dashboard'> }
 export type PluginWidgetProvider = (params: PluginWidgetParams, opts: { signal: AbortSignal }) => unknown
 export type PluginWidgetData =
   | { status: 'none' } // 插件还没 provide(还在装载)
@@ -48,7 +48,8 @@ const REMOUNT_STALE_MS = 5_000
 const key = (pluginId: string, widgetId: string): string => `${pluginId}/${widgetId}`
 const dataKey = (base: string, p: PluginWidgetParams): string => `${base}#${p.size}@${p.surface}`
 const baseOf = (k: string): string => k.slice(0, k.indexOf('#'))
-const providers = new Map<string, PluginWidgetProvider>()
+/** 每次 provide 一个新身份:同一个函数登记两次,旧的撤销句柄也撤不掉新的那次(评审 12-19)。 */
+const providers = new Map<string, { fn: PluginWidgetProvider; token: object }>()
 const data = new Map<string, PluginWidgetData>()
 const inflight = new Map<string, AbortController>()
 const lastRun = new Map<string, number>()
@@ -86,12 +87,15 @@ export function normalizeWidgetList(raw: unknown): WidgetList {
 }
 
 function run(k: string): void {
-  const fn = providers.get(baseOf(k))
+  const fn = providers.get(baseOf(k))?.fn
   const params = paramsOf.get(k)
   if (!fn || !params) return
-  inflight.get(k)?.abort()
+  // 先换上新的再取消旧的:旧请求的 abort 回调里同步再 invalidate,嵌套的那次不会被外层这次盖掉、漏掉没取消的请求
   const ctl = new AbortController()
+  const old = inflight.get(k)
   inflight.set(k, ctl)
+  old?.abort()
+  if (inflight.get(k) !== ctl) return // abort 回调里已经起了更新的一次
   lastRun.set(k, Date.now())
   const prev = data.get(k)
   const list = prev && prev.status !== 'none' ? prev.list : undefined
@@ -100,7 +104,8 @@ function run(k: string): void {
   // 超时自己结算:插件回一个永远不结束、也不理 signal 的 Promise 时,光 abort() 不会让下面的 catch 跑,卡会一直转
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { ctl.abort(); reject(new Error('timed out')) }, TIMEOUT_MS) })
-  Promise.race([Promise.resolve().then(() => fn({ ...params }, { signal: ctl.signal })), timeout])
+  // 排队到下一拍才调插件:这期间被撤销 / 顶掉的就不调了(停用之后不再跑插件代码)
+  Promise.race([Promise.resolve().then(() => { if (ctl.signal.aborted) throw new Error('aborted'); return fn({ ...params }, { signal: ctl.signal }) }), timeout])
     .then((raw) => {
       if (inflight.get(k) !== ctl) return // 被更新的一次顶掉了 / 已撤销:迟到的结果不要
       data.set(k, { status: 'ok', list: normalizeWidgetList(raw) })
@@ -120,16 +125,24 @@ const keysOf = (pluginId: string, widgetId?: string): string[] => {
   const hit = (k: string): boolean => (widgetId ? baseOf(k) === key(pluginId, widgetId) : k.startsWith(`${pluginId}/`))
   return [...new Set([...data.keys(), ...watching.keys(), ...inflight.keys()])].filter(hit)
 }
-const drop = (k: string): void => { inflight.get(k)?.abort(); inflight.delete(k); data.delete(k) }
+/** 丢掉一份:在飞的取消(迟到的结果也就落不回缓存);没挂着的连参数和时间戳一起清,不留在内存里。 */
+const drop = (k: string): void => {
+  const c = inflight.get(k)
+  inflight.delete(k)
+  c?.abort()
+  data.delete(k)
+  if (!watching.get(k)) { paramsOf.delete(k); lastRun.delete(k) }
+}
 
 /** ctx.widgets.provide 的宿主那半:同一张卡再 provide 一次 = 换成新的 fn。返回撤销。 */
 export function providePluginWidget(pluginId: string, widgetId: string, fn: PluginWidgetProvider): () => void {
   const base = key(pluginId, widgetId)
-  providers.set(base, fn)
+  const token = {}
+  providers.set(base, { fn, token })
   for (const k of keysOf(pluginId, widgetId)) { if (watching.get(k)) run(k); else drop(k) }
   emit()
   return () => {
-    if (providers.get(base) !== fn) return
+    if (providers.get(base)?.token !== token) return
     providers.delete(base)
     for (const k of keysOf(pluginId, widgetId)) drop(k)
     emit()
@@ -141,7 +154,7 @@ export function invalidatePluginWidget(pluginId: string, widgetId?: string): voi
   for (const k of keysOf(pluginId, widgetId)) {
     if (!providers.has(baseOf(k))) continue
     if (watching.get(k)) run(k)
-    else data.delete(k)
+    else drop(k) // 连在飞的一起取消:否则旧请求晚到又把过期的行填回缓存
   }
   emit()
 }
@@ -165,7 +178,7 @@ function wire(): void {
   subscribeLocale(() => {
     for (const k of [...new Set([...data.keys(), ...watching.keys()])]) {
       if (!providers.has(baseOf(k))) continue
-      if (watching.get(k)) run(k); else data.delete(k)
+      if (watching.get(k)) run(k); else drop(k)
     }
     emit()
   })
@@ -185,7 +198,7 @@ export function usePluginWidgetData(pluginId: string, widgetId: string, p: Plugi
     return () => {
       const n = (watching.get(k) ?? 1) - 1
       if (n > 0) watching.set(k, n)
-      else watching.delete(k)
+      else { watching.delete(k); if (!providers.has(key(pluginId, widgetId))) drop(k) }
     }
   }, [k]) // eslint-disable-line react-hooks/exhaustive-deps
   return useSyncExternalStore(
@@ -196,12 +209,12 @@ export function usePluginWidgetData(pluginId: string, widgetId: string, p: Plugi
 
 /** 按档摆出来的列表(插件没在 manifest 写 sizes 时宿主替它截):
  *  小 = 第一行放大 + 「还有 N 条」;中 = 前 4 行、不画分组,多出来的写「还有 N 条」;大 = 最多 12 行 + 分组 + 底栏。
- *  写了 sizes 的插件自己按 size 出行:原样画(卡里内滚),只有小档照样放大第一行。 */
+ *  写了 sizes 的插件自己按 size 出行:原样画(分组照画、卡里内滚),只有小档照样放大第一行。 */
 export interface TierList { rows: WidgetListRow[]; footer?: string; more: number; hero: boolean; groups: boolean }
 export const TIER_ROWS: Record<WidgetTier, number> = { s: 1, m: 4, l: 12 }
 export function tierList(list: WidgetList, tier: WidgetTier, declared: boolean): TierList {
   const hero = tier === 's'
-  if (declared) return { rows: list.rows, footer: list.footer, more: 0, hero, groups: tier === 'l' }
+  if (declared) return { rows: list.rows, footer: list.footer, more: 0, hero, groups: true }
   const rows = list.rows.slice(0, TIER_ROWS[tier])
   const more = list.rows.length - rows.length
   return { rows, footer: tier === 'l' ? list.footer : undefined, more, hero, groups: tier === 'l' }
@@ -214,10 +227,17 @@ export function tierOfSize(size: string | undefined): WidgetTier {
 }
 /** 三档 → 仪表盘上能停的具名档(卡片菜单与组件库里列的那几档)。 */
 export const TIER_DASH_SIZES: Record<WidgetTier, readonly ('sm' | 'md' | 'wide' | 'lg' | 'full')[]> = { s: ['sm'], m: ['md', 'wide'], l: ['lg', 'full'] }
+/** 卡只支持某几档时,把收到的档换成它支持的最近一档(画布仪表盘不给档、按中算;只声明了小 / 大的卡不该收到中)。 */
+export function clampTier(tier: WidgetTier, tiers: readonly WidgetTier[]): WidgetTier {
+  if (!tiers.length || tiers.includes(tier)) return tier
+  const order: WidgetTier[] = ['s', 'm', 'l']
+  const at = order.indexOf(tier)
+  return [...tiers].sort((a, b) => Math.abs(order.indexOf(a) - at) - Math.abs(order.indexOf(b) - at) || order.indexOf(b) - order.indexOf(a))[0]
+}
 export const TIER_DASH_DEFAULT: Record<WidgetTier, 'sm' | 'md' | 'lg'> = { s: 'sm', m: 'md', l: 'lg' }
 
-/** 仪表盘上的引用键(pw:插件/卡,参数为空)指向哪张 manifest 列表卡。同 id 的插件自绘组件(registerWidget)在场时让给它
- *  —— 插件从列表卡升级成自绘组件,钉过的卡跟着换脸。插件没装 / 被拦 / 没声明这张 = undefined。 */
+/** 仪表盘上的引用键(pw:插件/卡,参数为空)指向哪张 manifest 列表卡。仪表盘上列表卡优先:同 id 的自绘组件(registerWidget)
+ *  只在别处(卡片区、聊天)用这个键(评审 12-19:自绘组件可能要参数、可能不进组件库,不拿它顶掉列表卡)。插件没装 / 被拦 / 没声明 = undefined。 */
 export function findListWidget<P extends { id: string; blocked?: unknown; widgets?: import('@amadeus-shared/ipc').PluginWidgetSpec[] }>(
   plugins: readonly P[], ref: { pluginId: string; widgetId: string; params: Readonly<Record<string, unknown>> } | null,
 ): { plugin: P; spec: import('@amadeus-shared/ipc').PluginWidgetSpec } | undefined {
