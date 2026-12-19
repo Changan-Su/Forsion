@@ -28,6 +28,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import { channelHub } from '../channels/hub.js';
 import type { Duplex } from 'node:stream';
 import path from 'node:path';
+import { appendFileSync } from 'node:fs';
 import WebSocket, { WebSocketServer } from 'ws';
 import { v4 as uuidv4 } from 'uuid';
 import { deps } from '../seams/runtime.js';
@@ -79,11 +80,11 @@ const ASK_TANGU_LIVE = {
 const STOP_TANGU = {
   type: 'function',
   name: 'stop_tangu',
-  description: 'Stop the task Tangu is doing on the computer right now. Use it when the user tells you to stop or cancel.',
+  description: 'Stop the task Tangu is doing on the computer right now. Call it whenever the user tells you to stop, cancel or not go on (in any language), even if you are not sure a task is still running. Only this call stops Tangu; saying you stopped does nothing by itself.',
   parameters: { type: 'object', properties: {}, required: [] },
 };
 /** 实时操控开着时系统提示多的那一段(英文:给模型看的)。 */
-export const LIVE_CONTROL_INSTRUCTIONS = 'Live control is on: Tangu can operate the user\'s computer right now (open apps, click, type, send things). Hand such requests to ask_tangu with a complete task and say in a few words that you\'re on it. While Tangu works you get short "[Tangu progress]" notes: say each in a few words, or stay silent if it adds nothing. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user\'s approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.';
+export const LIVE_CONTROL_INSTRUCTIONS = 'Live control is on: Tangu can operate the user\'s computer right now (open apps, click, type, send things). Hand each such request to ask_tangu with a complete task and say in a few words that you\'re on it; only an ask_tangu call makes Tangu act, saying so does nothing by itself. While Tangu works you may get short "[Tangu progress]" notes: say each in a few words, or stay silent if it adds nothing. A "[Tangu result]" is different: that task is over, so tell the user the outcome right away and never say it is still in progress. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user\'s approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.';
 /** 进度念出来的最短间隔:比这密的丢掉(不排队,过时的进度没人要听)。 */
 const progressGapMs = (): number => Number(process.env.TANGU_REALTIME_PROGRESS_GAP_MS) || 6000;
 
@@ -347,7 +348,14 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   let respondingForProgress = false;
 
   const toClient = (o: unknown): void => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(o)); };
-  const toUpstream = (o: unknown): void => { if (upstream?.readyState === WebSocket.OPEN) upstream.send(JSON.stringify(o)); };
+  const toUpstream = (o: unknown): void => {
+    if (upstream?.readyState !== WebSocket.OPEN) return;
+    const raw = JSON.stringify(o);
+    upstream.send(raw);
+    // 台架仪器(12-19):TANGU_REALTIME_TRACE=<文件> 时把发给上游的非音频帧记下来(看清结果 / 进度 / 工具答复的先后)。只给台架用。
+    const trace = process.env.TANGU_REALTIME_TRACE;
+    if (trace && (o as { type?: string })?.type !== 'input_audio_buffer.append') { try { appendFileSync(trace, `${Date.now()} ${raw.slice(0, 2000)}\n`); } catch { /* 记不下不影响通话 */ } }
+  };
   const end = (reason: string): void => {
     if (closed) return;
     closed = true;
@@ -385,7 +393,10 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
 
   const report = (text: string, forLiveSeq?: number): void => {
     if (closed) return;
-    const item = { type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: `[Tangu result] ${clip(text, 4000)}` }] } };
+    // 实时操控那条路(forLiveSeq 有值)用打了标的 user 条目:12-19 台架实测通话模型对通话中途的 system 条目常不理、原样复述上一句;关着开关的路照旧。
+    const item = forLiveSeq !== undefined
+      ? { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu result] (sent by Tangu, not said by the user) ${clip(text, 4000)}` }] } }
+      : { type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: `[Tangu result] ${clip(text, 4000)}` }] } };
     // 正在换上游(重连中):先攒着,接上再送 —— 直接发会丢,而且 requestResponse 会把 responding 置真、没人来清,之后谁也要不到回复(Codex 10-02)。
     if (upstream?.readyState !== WebSocket.OPEN) { heldReports.push({ item, ...(forLiveSeq !== undefined ? { liveSeq: forLiveSeq } : {}) }); return; }
     toUpstream(item);
@@ -473,7 +484,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     const now = Date.now();
     if (responding || userSpeaking || upstream?.readyState !== WebSocket.OPEN || now - lastProgressAt < progressGapMs()) return;
     lastProgressAt = now;
-    toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: `[Tangu progress] (a status note from Tangu, not a request from the user) ${text}` }] } });
+    toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu progress] (a status note from Tangu, not a request from the user) ${text}` }] } });
     progressPending = true;
     requestResponse();
   };
@@ -646,10 +657,14 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         let task = '', heard = '';
         try { const a = JSON.parse(m.arguments || '{}'); task = String(a.task || '').trim(); heard = clip(String(a.heard || '').trim(), 4000); } catch { /* 坏参数 */ }
         // 立刻答复这次调用(别让 call_id 悬一整个 run):结果稍后以 system 消息送回。
-        toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify(task ? { status: 'started', note: 'Tangu is working on it; the result will arrive as a [Tangu result] message.' } : { status: 'error', note: 'Empty task.' }) } });
-        // 起不来(建 run 失败等)也要告诉模型,别让它以为还在办(Codex 10-01)。
         // 开着实时操控:此刻就占号(旧的那件立刻作废,不等这句的转写落库),路线也按此刻定。
         const liveSeqAtCall = task && live && liveHost ? ++liveSeq : undefined;
+        // 实时操控那条路的答复多一句「改口要再调」:12-19 台架实测模型常只嘴上说「好,改成第二首」不调工具。关着开关的路原样。
+        const startedNote = liveSeqAtCall !== undefined
+          ? 'Tangu is working on it; the result will arrive as a [Tangu result] message. If the user changes or corrects this request, call ask_tangu again with the full corrected task (saying so does nothing by itself); if they say stop, call stop_tangu.'
+          : 'Tangu is working on it; the result will arrive as a [Tangu result] message.';
+        toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify(task ? { status: 'started', note: startedNote } : { status: 'error', note: 'Empty task.' }) } });
+        // 起不来(建 run 失败等)也要告诉模型,别让它以为还在办(Codex 10-01)。
         if (liveSeqAtCall !== undefined) liveRun = { seq: liveSeqAtCall };
         if (task) void delegate(task, heard, liveSeqAtCall).catch((e) => { toClient({ type: 'tangu.run', status: 'error', task, error: e?.message || String(e) }); report(`The task could not be started: ${e?.message || e}`); });
         break;

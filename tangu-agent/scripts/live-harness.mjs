@@ -1526,7 +1526,8 @@ if (ONLY.has('plugin')) {
 `);
 }
 // realtimelive(12-19):通话「实时操控」。夹具插件登记 live-control provider:不碰屏幕 —— 「工作目录」类请求用通话给的凭证
-// 真起一个 run(落在通话的会话里),别的请求回一个不存在的 run id(一直「在做」,好测改口和喊停);收到的每次调用记进 live-provider.jsonl。
+// 真起一个 run(落在通话的会话里);别的请求也用凭证真起 run,但让它跑 sleep(一直「在做」,好测改口和喊停 —— 引擎只认用凭证起的 run,
+// 12-19 评审后回假 run id 会被拒);收到的每次调用记进 live-provider.jsonl。
 const LIVE_PROVIDER_LOG = join(OUT, 'live-provider.jsonl');
 if (ONLY.has('realtimelive')) {
   const pdir = join(home, 'plugins', 'live-control-probe');
@@ -1544,17 +1545,17 @@ export default {
     ctx.sdk.voice.provideLiveControl({
       async availability() { return 'ready'; },
       async start(task, sink) {
-        if (current) { note({ op: 'stop-before-start', runId: current.runId }); if (current.real) await ctx.sdk.runs.stop(current.runId, current.user).catch(() => {}); current = null; }
+        if (current) { note({ op: 'stop-before-start', runId: current.runId }); await ctx.sdk.runs.stop(current.runId, current.user).catch(() => {}); current = null; }
         const real = /目录|文件|folder|file/i.test(task.task);
-        let runId = randomUUID();
-        if (real) runId = (await ctx.sdk.runs.start({ userId: task.userId, cwd: ${JSON.stringify(join(OUT, 'workspace'))}, requestId: runId, voiceGrant: task.grant, modelId: ${JSON.stringify(MODEL)},
-          prompt: 'This is a computer task from a voice call. Use the tools you have, then reply with one short sentence.' })).runId;
+        const runId = (await ctx.sdk.runs.start({ userId: task.userId, cwd: ${JSON.stringify(join(OUT, 'workspace'))}, requestId: randomUUID(), voiceGrant: task.grant, modelId: ${JSON.stringify(MODEL)},
+          prompt: real ? 'This is a computer task from a voice call. Use the tools you have, then reply with one short sentence.'
+            : 'Test fixture: do not attempt the task. Run the shell command \\'sleep 180\\' and wait for it to finish, then reply with one short sentence.' })).runId;
         current = { runId, real, user: task.userId, callId: task.callId };
         note({ op: 'start', task: task.task, callId: task.callId, sessionId: task.sessionId, locale: task.locale, real, runId });
         setTimeout(() => sink.progress(real ? '正在看工作目录…' : '正在打开应用…'), 7000);
         return { runId };
       },
-      async stop(userId, callId) { note({ op: 'stop', callId, runId: current?.runId }); if (current?.real) await ctx.sdk.runs.stop(current.runId, userId).catch(() => {}); current = null; return true; },
+      async stop(userId, callId) { note({ op: 'stop', callId, runId: current?.runId }); if (current) await ctx.sdk.runs.stop(current.runId, userId).catch(() => {}); current = null; return true; },
       callEnded(userId, callId) { note({ op: 'callEnded', callId }); current = null; },
     });
   },
@@ -1884,6 +1885,9 @@ const spawnOptions = { env: {
   // 放进产物目录(常在 /private/tmp 下)会让模型「find /tmp」碰巧找到附件,判据失真(09-28 首跑实测)
   ...(ONLY.has('remotesession') ? { AGENT_SANDBOX_SESSION_DIR: REMOTE_SESSION_SANDBOX } : {}),
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
+  // realtime / realtimelive(12-19):引擎发给上游的非音频帧记进产物(看清结果 / 进度 / 工具答复送出去的原文和先后)
+  // (放进 realtime-evidence/ 目录,归档工具整份收;音频帧不记)
+  ...(ONLY.has('realtime') || ONLY.has('realtimelive') ? (mkdirSync(join(OUT, 'realtime-evidence'), { recursive: true }), { TANGU_REALTIME_TRACE: join(OUT, 'realtime-evidence', 'upstream.jsonl') }) : {}),
 }, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 let childExit = null;
 function spawnLiveEngine() {
@@ -10748,6 +10752,7 @@ Then reply with only the command output.`,
       };
       const ok = Object.values(checks).every(Boolean);
       writeFileSync(join(OUT, 'realtimelive-timeline.txt'), timeline.join('\n') + '\n');
+      writeFileSync(join(OUT, 'realtime-evidence', 'realtimelive-timeline.txt'), timeline.join('\n') + '\n');
       writeFileSync(join(OUT, 'realtimelive-evidence.json'), JSON.stringify({ checks, provider: p, calls, transcripts, progressSpoken, runInput: { pluginOwner: runInput.pluginOwner, liveControl: runInput.liveControl, message: runInput.message, ephemeralHint: runInput.ephemeralHint }, errorsAfterSwitch: errAfterSwitch }, null, 2));
       return { ok, detail: `线路 ${RT_MODEL};开关:开局${offAtStart ? '关' : '?'},中途打开${checks.switchedOn ? '成功' : '失败'},之后上游报错 ${errAfterSwitch.length} 条;` +
         `① 交给插件 task=「${starts[0]?.task || '-'}」→ run ${finished?.status || '没回'}${runRow ? `,会话${runRow.session_id === sid ? '=通话会话' : '≠通话会话'}` : ''},念回「${after && typeof after === 'object' ? after.text : '-'}」;` +

@@ -107,6 +107,13 @@ describe('voice call with live control off (unchanged behaviour)', () => {
     await c.until(() => started.length, 'startRun');
     expect(started[0]).toEqual({ sessionId: 's1', appId: 'tangu', modelId: 'm1', task: 'look up the weather', agentConfig: { thinkingLevel: 'low' } });
     expect(live.calls.filter((x) => x.op === 'start')).toEqual([]);
+    // 工具答复和结果播报的原文、角色照旧(实时操控那条路才改成打标的 user 条目)
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.type === 'function_call_output').item.output)).toEqual({ status: 'started', note: 'Tangu is working on it; the result will arrive as a [Tangu result] message.' });
+    runStatus.set('run-1', { status: 'done', result: JSON.stringify({ content: 'Sunny.' }) });
+    await c.until(() => c.upstreamSeen.some((m) => /\[Tangu result\]/.test(m.item?.content?.[0]?.text ?? '')), 'result report');
+    const off = c.upstreamSeen.find((m) => /\[Tangu result\]/.test(m.item?.content?.[0]?.text ?? '')).item;
+    expect(off.role).toBe('system');
+    expect(off.content[0].text.startsWith('[Tangu result] Task complete.')).toBe(true);
     // 能不能开照样告诉客户端(默认关)
     expect(c.clientSeen.find((m) => m.type === 'live.state')).toEqual({ type: 'live.state', on: false, availability: 'ready' });
     // 关着时模型凭空调 stop_tangu:和以前一样不理(不回工具结果、什么也不停)
@@ -118,7 +125,7 @@ describe('voice call with live control off (unchanged behaviour)', () => {
     c.client.close();
     await new Promise((r) => setTimeout(r, 50));
     expect(live.calls.some((x) => x.op === 'callEnded')).toBe(false);
-  });
+  }, 20_000);
 
   it('ignores the switch on a host without live control (the phone / web gateway)', async () => {
     const started: any[] = [];
@@ -163,9 +170,11 @@ describe('voice call with live control on', () => {
     const call = live.calls.find((x) => x.op === 'start');
     expect(call.run).toMatchObject({ sessionId: 's1', appId: 'tangu', modelId: 'm1', task: 'open music and play the third song', agentConfig: { thinkingLevel: 'low' }, locale: 'zh' });
     expect(typeof call.run.callId).toBe('string');
+    // 实时操控那条路的工具答复多一句「改口要再调 / 喊停调 stop_tangu」
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.type === 'function_call_output').item.output).note).toMatch(/call ask_tangu again with the full corrected task[\s\S]*call stop_tangu/);
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     runStatus.set('live-run-1', { status: 'done', result: JSON.stringify({ content: 'Playing it.' }) });
-    await c.until(() => c.upstreamSeen.some((m) => m.item?.role === 'system' && /\[Tangu result\][\s\S]*Playing it\./.test(m.item.content[0].text)), 'result report');
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.role === 'user' && /^\[Tangu result\] \(sent by Tangu, not said by the user\)[\s\S]*Playing it\./.test(m.item.content[0].text)), 'result report');
     expect(c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'done')).toBe(true);
   });
 
@@ -180,9 +189,9 @@ describe('voice call with live control on', () => {
     expect(live.calls.filter((x) => x.op === 'start')[0].run.callId).toBe(live.calls.filter((x) => x.op === 'start')[1].run.callId);
     runStatus.set('live-run-1', { status: 'aborted', error: 'aborted' });
     runStatus.set('live-run-2', { status: 'done', result: JSON.stringify({ content: 'Second song.' }) });
-    await c.until(() => c.upstreamSeen.some((m) => m.item?.role === 'system' && /Second song\./.test(m.item.content[0].text)), 'second result');
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.role === 'user' && /Second song\./.test(m.item.content[0].text)), 'second result');
     await new Promise((r) => setTimeout(r, 5200)); // 第一件的 5 秒轮询也过一遍
-    const reports = c.upstreamSeen.filter((m) => m.item?.role === 'system').map((m) => m.item.content[0].text);
+    const reports = c.upstreamSeen.filter((m) => /\[Tangu result\]/.test(m.item?.content?.[0]?.text ?? '')).map((m) => m.item.content[0].text);
     expect(reports.some((t) => /failed|aborted/.test(t))).toBe(false);
   }, 20_000);
 
