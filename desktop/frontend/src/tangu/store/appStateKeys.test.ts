@@ -8,7 +8,7 @@ import './standalone' // 测试不走 activateTangu:自己装 Tangu 的 store �
 const EXPECTED = [
   'achievementsOpen', 'activeId', 'activeSpecial', 'activeWorkspaceKey', 'addCloudProject', 'addLocalWorkspace',
   'adoptSession', 'agentAvatars', 'agentDefs', 'answerInquiry', 'appendRefs', 'archiveSession', 'archivedSessions',
-  'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
+  'authAsked', 'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
   'clearJumpTarget', 'clearPendingChatQuote', 'clearSteerRestore', 'cloneGitProject', 'closeAchievements',
   'closeFeedback', 'closeMarket', 'closeSettings', 'cloudProjects', 'compact', 'compactingBySession',
   'configBySession', 'connMessage', 'connState', 'connect', 'connectOnce', 'continueRun', 'createInWorkspace', 'ctxInfoBySession',

@@ -9,7 +9,7 @@ import {createPluginAutomation} from './automation.js';
 beforeEach(()=>{m.run=undefined;m.remove.mockClear();});
 it('allows revocation from an approved task tool but cannot grant a schedule during a run',async()=>{
  const api=createPluginAutomation('dispatch-core',()=>true,()=>['tick']);m.run='native-approved-stop';
- await api.remove('task-id');expect(m.remove).toHaveBeenCalledWith('plugin:dispatch-core:task-id');
+ await api.remove('task-id');expect(m.remove).toHaveBeenCalledWith('plugin:dispatch-core:task-id',{refuseTemplate:true});
  await expect(api.save('task-id',{description:'Task',type:'every',interval:'1h',tool:'tick',args:{},enabled:true})).rejects.toThrow(/local user interface/);
  await expect(api.remove('../foreign')).rejects.toThrow(/Invalid/);
 });

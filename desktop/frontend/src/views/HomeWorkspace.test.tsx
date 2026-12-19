@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HomeChoice, HomePanel, HomeWorkspace, MuseDashboard } from './HomeWorkspace'
+import { homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
+import { boardEvent } from './HomeMaintenance'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { disposePageStoreScope } from '@amadeus/store/pageStore'
+import { useHomeAccount } from './homeAccount'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
-vi.mock('@lcl/engine', () => ({ getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
+const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, asked: false, stores: [] as FakeStore[] }))
+type FakeStore = { id: string; sink?: (...args: unknown[]) => unknown; setState: ReturnType<typeof vi.fn>; pending: boolean; failure: boolean; getState: () => { hasPendingSave: () => boolean; save: () => Promise<void>; flushSave: (strict?: boolean) => Promise<void> } }
+vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
 vi.mock('../builtins/homepage', () => ({useHomepageClaimed:()=>state.claimed}))
@@ -17,17 +23,33 @@ vi.mock('../features/runtime', () => ({ museAvailable: () => true }))
 vi.mock('../services/engine/targets', () => ({ homeTarget: () => 'test' }))
 vi.mock('../i18n', () => ({ registerMessages: vi.fn(), useI18n: () => ({ t: (key: string) => key==='homeFiles.Today'?'今日安排':key }) }))
 vi.mock('../stores/appStore', () => {
-  const getState = () => ({ authInfo: { accountId: state.account }, cfgLoaded: true, desktopMode: 'managed', connState: state.connState })
+  const getState = () => ({ authInfo: state.unknown ? null : { accountId: state.account }, authAsked: state.asked, cfgLoaded: true, desktopMode: 'managed', connState: state.connState })
   return { useApp: Object.assign((select: (s: unknown) => unknown) => select(getState()), { getState }) }
 })
 vi.mock('@amadeus/store/pageStore', () => ({
   usePageStore: Object.assign((select: (s: unknown) => unknown) => select({ vaultRoot: state.root, files: [] }),
     { getState: () => ({ vaultRoot: state.root }) }),
-  pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
+  // Same contract as the real store: an edit queues a save (pending), flushSave runs it through the sink,
+  // a failed save is remembered and only a strict flush rethrows it; dispose flushes before letting go.
+  pageStoreFor: (id: string, opts?: { sink?: (...args: unknown[]) => unknown }) => {
+    const store: FakeStore = { id, sink: opts?.sink, setState: vi.fn(), pending: false, failure: false, getState: () => ({
+      hasPendingSave: () => store.pending,
+      save: async () => { try { await store.sink?.('p', {}, {}); store.failure = false } catch { store.failure = true } },
+      flushSave: async (strict = false) => {
+        if (store.pending || (strict && store.failure)) { store.pending = false; await store.getState().save() }
+        if (strict && store.failure) throw Error('save failed')
+      },
+    }) }
+    state.stores.push(store)
+    return store
+  },
+  disposePageStoreScope: vi.fn((id: string) => { void state.stores.find(s => s.id === id)?.getState().flushSave().catch(() => {}) }),
 }))
-vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath, footer }: { dashPath: string; footer?: ReactNode }) => <main>{dashPath}{footer}</main> }))
+vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ scope, dashPath, frozen, footer }: { scope: string; dashPath: string; frozen?: boolean; footer?: ReactNode }) => <main data-scope={scope} data-frozen={frozen ? '' : undefined}>{dashPath}{footer}</main> }))
 vi.mock('./HomeSpaces', () => ({ HomeSpaces: () => <section data-home-spaces-mock /> }))
-vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('./VaultHome', () => ({ default: ({ path }: { path: string }) => <section data-vault-home={path} /> }))
+vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: (text: string) => { if (text === 'broken') throw Error('bad'); return { manifest: {} } }, projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('@amadeus-shared/compiler/compile', () => ({ compile: () => 'compiled' }))
 vi.mock('../services/backendService', () => ({
   previousHome: async () => null, homeHistory: state.history,
   saveHomeDashboard: state.save,
@@ -434,4 +456,354 @@ it('mounts the Spaces section on human homes only, not on the Muse home', async 
   } finally {
     act(() => main.unmount())
   }
+})
+
+describe('home cache', () => {
+  const name = 'Cached.dashboard.md'
+  const vaultOf = (root: string) => vaultScopeKey({ vaultRoot: root, files: [] } as never)
+  const cacheOf = (account: string, root: string) => homeCacheKey(account, vaultOf(root), 'human', undefined, name)
+  const pin = (account: string, root: string) => localStorage.setItem('forsion.home.default.' + JSON.stringify([account, root]), JSON.stringify({ owner: 'human', name }))
+  let el: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+  const render = () => act(async () => root.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+  const grid = () => el.querySelector('main')
+  beforeEach(() => {
+    Object.assign(state, { account: 'person', connState: 'idle', detached: false, claimed: false, muse: false })
+    state.stores.length = 0
+    state.read.mockReset(); state.save.mockReset().mockResolvedValue({ version: 'v9' })
+    el = document.createElement('div')
+    root = createRoot(el)
+  })
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    localStorage.clear()
+    state.read.mockReset(); state.save.mockReset()
+  })
+
+  it('paints the cached home on the first frame, read-only until the real file attaches in place', async () => {
+    state.root = 'cache-hit'
+    pin('person', state.root)
+    writeHomeCache(cacheOf('person', state.root), { text: 'same', version: 'v0', tag: 't' })
+    await act(async () => root.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+    expect(grid()?.textContent).toContain('/' + name)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+    expect(grid()?.parentElement?.hasAttribute('inert')).toBe(true)
+    expect(el.querySelector('[data-skeleton]')).toBeNull()
+    const scope = grid()!.getAttribute('data-scope')
+    state.read.mockReturnValue({ text: 'same', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    expect(grid()?.getAttribute('data-scope')).toBe(scope)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    expect(grid()?.parentElement?.hasAttribute('inert')).toBe(false)
+    expect(state.stores).toHaveLength(1)
+    expect(state.save).not.toHaveBeenCalled()
+    // Only now does a save reach the file, against the version just read.
+    await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
+    expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'compiled', 'v1')
+  })
+
+  it('never writes or recovers what the cached copy tried to save', async () => {
+    state.root = 'cache-sink'
+    pin('person', state.root)
+    writeHomeCache(cacheOf('person', state.root), { text: 'same', version: 'v0', tag: 't' })
+    await render()
+    await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
+    expect(state.save).not.toHaveBeenCalled()
+    expect(el.querySelector('[role=alert]')).toBeNull()
+    state.read.mockReturnValue({ text: 'same', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    // Replaced by a fresh store read from the file; the cached attempt is dropped, not replayed.
+    expect(grid()?.getAttribute('data-scope')).toBe(state.stores[1].id)
+    expect(disposePageStoreScope).toHaveBeenCalledWith(state.stores[0].id)
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
+  it('replaces a stale cache with the file and refreshes the cache', async () => {
+    state.root = 'cache-stale'
+    pin('person', state.root)
+    const key = cacheOf('person', state.root)
+    writeHomeCache(key, { text: 'old layout', version: 'v0', tag: 't' })
+    state.read.mockReturnValue({ text: 'new layout', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    expect(state.stores).toHaveLength(2)
+    expect(grid()?.getAttribute('data-scope')).toBe(state.stores[1].id)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    expect(disposePageStoreScope).toHaveBeenCalledWith(state.stores[0].id)
+    expect(readHomeCache(key)?.text).toBe('new layout')
+    expect(JSON.parse(localStorage.getItem(key)!).text).toBe('new layout')
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
+  it('drops the cache when the read fails and never writes the file', async () => {
+    state.root = 'cache-fail'
+    pin('person', state.root)
+    const key = cacheOf('person', state.root)
+    writeHomeCache(key, { text: 'same', version: 'v0', tag: 't' })
+    state.read.mockImplementation(() => { throw Error('offline') })
+    state.connState = 'ok'
+    await render()
+    expect(grid()).toBeNull()
+    expect(el.querySelector('[role=alert]')?.textContent).toBe('homeFiles.CannotOpenThisHome')
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
+  it.each([['another account', 'stranger', 'cache-a'], ['another vault', 'person', 'cache-b']])('does not serve %s the cache', async (_, account, vault) => {
+    writeHomeCache(cacheOf('person', 'cache-a'), { text: 'mine', version: 'v0', tag: 't' })
+    Object.assign(state, { account, root: vault })
+    pin(account, vault)
+    await render()
+    expect(grid()).toBeNull()
+    expect(el.querySelector('.home-skeleton [data-skeleton]')).not.toBeNull()
+    state.account = 'person'
+  })
+
+  it('treats an unreadable cache as missing', async () => {
+    state.root = 'cache-broken'
+    pin('person', state.root)
+    localStorage.setItem(cacheOf('person', state.root), '{not json')
+    await render()
+    expect(el.querySelector('.home-skeleton')).not.toBeNull()
+    writeHomeCache(cacheOf('person', 'cache-broken2'), { text: 'broken', version: 'v0', tag: 't' })
+    state.root = 'cache-broken2'
+    pin('person', state.root)
+    await render()
+    expect(el.querySelector('.home-skeleton')).not.toBeNull()
+  })
+
+  it('keeps the grid on screen while re-reading the same home', async () => {
+    state.root = 'cache-reread'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    const first = grid()!.getAttribute('data-scope')
+    let finish!: (file: { text: string; version: string }) => void
+    state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await act(async () => { window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name } })) })
+    expect(grid()?.getAttribute('data-scope')).toBe(first)
+    expect(el.querySelector('.home-skeleton')).toBeNull()
+    expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+    await act(async () => finish({ text: 'first', version: 'v2' }))
+    expect(grid()?.getAttribute('data-scope')).toBe(first)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    state.read.mockReturnValueOnce({ text: 'second', version: 'v3' })
+    await act(async () => { window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name } })) })
+    expect(grid()?.getAttribute('data-scope')).not.toBe(first)
+    expect(disposePageStoreScope).toHaveBeenCalledWith(first)
+  })
+
+  it('flushes a queued edit before re-reading, then reattaches against the version just read', async () => {
+    state.root = 'reread-flush'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    const store = state.stores[0]
+    store.pending = true
+    let finish!: (file: { text: string; version: string }) => void
+    state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await act(async () => { window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name } })) })
+    // The legitimate flush: the queued edit goes to its own file through the writer still attached.
+    expect(state.save).toHaveBeenCalledTimes(1)
+    expect(state.save).toHaveBeenLastCalledWith('test', 'human', name, 'compiled', 'v1')
+    expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+    await act(async () => finish({ text: 'compiled', version: 'v10' }))
+    expect(grid()?.getAttribute('data-scope')).toBe(store.id)
+    expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    await act(async () => { await store.sink?.('p', {}, {}) })
+    expect(state.save).toHaveBeenLastCalledWith('test', 'human', name, 'compiled', 'v10')
+  })
+
+  it('never writes what changed during a re-read that then fails', async () => {
+    state.root = 'reread-fail'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    const store = state.stores[0]
+    let reject!: (error: Error) => void
+    state.read.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    await act(async () => { window.dispatchEvent(new CustomEvent(boardEvent, { detail: { name } })) })
+    expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+    // An edit while read-only: its debounced save fires, and another one is still queued.
+    await act(async () => { await store.getState().save(); store.pending = true })
+    await act(async () => reject(Error('offline')))
+    expect(disposePageStoreScope).toHaveBeenCalledWith(store.id)
+    await act(async () => {})
+    expect(store.pending).toBe(false)
+    expect(state.save).not.toHaveBeenCalled()
+    expect(el.querySelector('.home-recovery')).toBeNull()
+    expect(el.querySelector('[role=alert]')?.textContent).toBe('homeFiles.CannotOpenThisHome')
+  })
+
+  it('flushes a queued edit to the file when the grid unmounts', async () => {
+    state.root = 'unmount-flush'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    state.stores[0].pending = true
+    await act(async () => root.render(<p>elsewhere</p>))
+    expect(state.save).toHaveBeenCalledTimes(1)
+    expect(state.save).toHaveBeenLastCalledWith('test', 'human', name, 'compiled', 'v1')
+  })
+
+  it('rejects writes once the identity is unknown and holds the grid read-only', async () => {
+    state.root = 'identity-lost'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    const reads = state.read.mock.calls.length
+    state.stores[0].pending = true
+    state.unknown = true
+    try {
+      await render()
+      await act(async () => {})
+      expect(state.save).not.toHaveBeenCalled()
+      // The queued edit is kept for download, but the banner waits for the real identity.
+      expect(el.querySelector('.home-recovery')).toBeNull()
+      expect(grid()?.hasAttribute('data-frozen')).toBe(true)
+      expect(state.read.mock.calls.length).toBe(reads)
+    } finally { state.unknown = false }
+    await render()
+    expect(el.querySelector('.home-recovery')).not.toBeNull()
+  })
+
+  it('shows recoveries only for the account they belong to', async () => {
+    state.root = 'identity-recovery'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    state.save.mockRejectedValueOnce(Error('conflict'))
+    await act(async () => { await Promise.resolve(state.stores[0].sink?.('p', {}, {})).catch(() => {}) })
+    expect(el.querySelector('.home-recovery')).not.toBeNull()
+    // Signed in as someone else now.
+    state.account = 'stranger'
+    await render()
+    expect(el.querySelector('.home-recovery')).toBeNull()
+    state.account = 'person'
+  })
+})
+
+describe('signed-in cold start', () => {
+  // Mirrors HomepageSlot in builtins/homepage.tsx.
+  function Slot() {
+    const account = useHomeAccount().account
+    return <HomeWorkspace key={account} account={account}>classic</HomeWorkspace>
+  }
+  const name = 'Mine.dashboard.md'
+  const cacheKey = () => homeCacheKey('u1', vaultScopeKey({ vaultRoot: 'signed', files: [] } as never), 'human', undefined, name)
+  let el: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+  const look = () => {
+    const main = el.querySelector('main')
+    return main ? (main.hasAttribute('data-frozen') ? 'cached ' : 'real ') + main.getAttribute('data-scope') : el.querySelector('.home-skeleton') ? 'placeholder' : el.textContent
+  }
+  beforeEach(() => {
+    Object.assign(state, { account: 'u1', root: 'signed', connState: 'idle', unknown: true, detached: false, claimed: false, muse: false })
+    state.stores.length = 0
+    state.read.mockReset().mockReturnValue({ text: 'mine', version: 'v1' })
+    state.save.mockReset()
+    localStorage.setItem('forsion.home.default.' + JSON.stringify(['u1', 'signed']), JSON.stringify({ owner: 'human', name }))
+    localStorage.setItem('forsion.home.lastAccount', JSON.stringify('u1'))
+    el = document.createElement('div')
+    root = createRoot(el)
+  })
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    localStorage.clear()
+    Object.assign(state, { unknown: false, asked: false, account: 'person' })
+    state.read.mockReset()
+  })
+
+  it('keeps the cached cards on screen until the account arrives, then attaches in place', async () => {
+    writeHomeCache(cacheKey(), { text: 'mine', version: 'v0', tag: 't' })
+    await act(async () => root.render(<Slot/>))
+    const scope = state.stores[0].id
+    expect(look()).toBe('cached ' + scope)
+    state.connState = 'ok'
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('cached ' + scope)
+    // Unknown identity: nothing read, nothing cached.
+    expect(state.read).not.toHaveBeenCalled()
+    expect(readHomeCache(cacheKey())?.version).toBe('v0')
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('real ' + scope)
+    expect(state.stores).toHaveLength(1)
+    expect(state.read).toHaveBeenCalledTimes(1)
+    expect(readHomeCache(cacheKey())?.version).toBe('v1')
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
+  it('still reads exactly once on a cold start without a cache', async () => {
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('placeholder')
+    state.connState = 'ok'
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('placeholder')
+    expect(state.read).not.toHaveBeenCalled()
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('real ' + state.stores[0].id)
+    expect(state.read).toHaveBeenCalledTimes(1)
+  })
+
+  // appStore marks the identity as asked when authStatus rejects or the account bridge (Extend) is absent.
+  it.each([['authStatus rejected'], ['no account bridge']])('treats an identity asked without answer (%s) as signed out: reads once and saves', async () => {
+    localStorage.setItem('forsion.home.default.' + JSON.stringify(['', 'signed']), JSON.stringify({ owner: 'human', name }))
+    state.connState = 'ok'
+    state.asked = true
+    state.save.mockResolvedValue({ version: 'v2' })
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('real ' + state.stores[0].id)
+    expect(state.read).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('forsion.home.lastAccount')).toBe(JSON.stringify(''))
+    await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
+    expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'compiled', 'v1')
+    expect(el.querySelector('.home-recovery')).toBeNull()
+  })
+
+  it('reset to unknown and not asked yet: neither reads nor writes', async () => {
+    state.connState = 'ok'
+    state.asked = true
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    expect(state.read).toHaveBeenCalledTimes(1)
+    state.stores[0].pending = true
+    state.unknown = true
+    state.asked = false
+    await act(async () => root.render(<Slot/>))
+    await act(async () => {})
+    expect(state.read).toHaveBeenCalledTimes(1)
+    expect(state.save).not.toHaveBeenCalled()
+    expect(el.querySelector('main')?.hasAttribute('data-frozen')).toBe(true)
+  })
+
+  it('waits for the identity before mounting a vault home', async () => {
+    localStorage.setItem('forsion.home.default.' + JSON.stringify(['u1', 'signed']), JSON.stringify({ vault: true, owner: 'human', name: 'Notes/Home.md' }))
+    state.connState = 'ok'
+    await act(async () => root.render(<Slot/>))
+    expect(el.querySelector('[data-vault-home]')).toBeNull()
+    expect(el.querySelector('.home-skeleton')).not.toBeNull()
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    await act(async () => {})
+    expect(el.querySelector('[data-vault-home]')?.getAttribute('data-vault-home')).toBe('Notes/Home.md')
+  })
+
+  it('remembers the last account only once it is known', async () => {
+    localStorage.removeItem('forsion.home.lastAccount')
+    await act(async () => root.render(<Slot/>))
+    expect(localStorage.getItem('forsion.home.lastAccount')).toBeNull()
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    expect(localStorage.getItem('forsion.home.lastAccount')).toBe(JSON.stringify('u1'))
+  })
 })
