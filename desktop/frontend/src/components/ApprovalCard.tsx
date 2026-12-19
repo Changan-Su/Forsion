@@ -10,12 +10,14 @@
  */
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ShieldQuestion, Check, CheckCheck, Globe, X } from 'lucide-react'
-import type { ApprovalRequest } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { ApprovalAddon, ApprovalRequest } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { DiffView } from './DiffView'
 import { toolDiffText } from './toolDiff'
 import { registerMessages, useI18n } from '../i18n'
-import { alwaysAllowWorks, answeredByText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
+import { alwaysAllowWorks, answeredByText, approvalAddonText, cleanApprovalText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
 import { capsForRef } from '../services/engine/targetCaps'
+import { usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginDisplayName } from '../amadeus/plugins/display'
 import { refForSession, useSessionHostName } from '../services/engine/targets'
 
 export { MODE_KEY }
@@ -37,6 +39,9 @@ registerMessages({
     zh: '这项操作涉及受保护的配置，只能在执行它的电脑上批准',
     en: 'This touches protected configuration and can only be approved on the computer running it',
   },
+  // 工具来自拓展(approval_request.addon):和「来自远程会话」同位置同句式
+  'approval.addon.from': { zh: '来自拓展 · {bases}上的「{addon}」', en: 'From an add-on · {addon} on {bases}' },
+  'approval.addon.fromOnly': { zh: '来自拓展 · 「{addon}」', en: 'From an add-on · {addon}' },
   'approval.byHost': { zh: '在执行的电脑上', en: 'on the host computer' },
   'approval.byHostNamed': { zh: '在执行的电脑上（{device}）', en: 'on the host computer ({device})' },
   'approval.byDevice': { zh: '在 {device} 上', en: 'on {device}' },
@@ -82,13 +87,28 @@ import { useGitApproval } from '../views/chat2/GitToolCard'
 
 const TA_MAX_PX = 480
 
+/** 拓展和原插件的显示名:拓展按目录名(其次生效 id)在插件表里找,原插件按 id 找;换不出来就用包名 / id 原样。 */
+function useApprovalAddonNames(a: ApprovalAddon | undefined, locale: 'zh' | 'en'): { addon: string; bases: string[] } | undefined {
+  const plugins = usePluginStore((s) => s.plugins)
+  return useMemo(() => {
+    if (!a) return undefined
+    // 拓展:目录名对上、且事件带的 id 对得上(目录被别的拓展复用过就不认);其次按 id 找拓展。原插件按 id / 包名找。
+    const sameId = (p: (typeof plugins)[number]): boolean => !a.id || p.id === a.id || p.packageId === a.id
+    const addon = plugins.find((p) => !!p.extends?.length && p.dir === a.package && sameId(p))
+      ?? (a.id ? plugins.find((p) => !!p.extends?.length && (p.id === a.id || p.packageId === a.id)) : undefined)
+    const shown = (p: (typeof plugins)[number] | undefined, raw: string): string => (p ? cleanApprovalText(pluginDisplayName(p, locale)) : '') || raw
+    const bases = a.extends.map((id) => shown(plugins.find((x) => x.id === id) ?? plugins.find((x) => x.packageId === id), id))
+    return { addon: shown(addon, a.package), bases }
+  }, [a, plugins, locale])
+}
+
 export const ApprovalCard: React.FC<{
   req: ApprovalRequest
   onDecide: (action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>) => void
   /** P1-K6:这张卡属于哪个会话(远端判定按会话所在的目标);缺省 = 焦点(S2 整端切换下两者相同)。 */
   sessionId?: string
 }> = ({ req, onDecide, sessionId }) => {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const remote = isRemoteApprover(sessionId)
   const hostName = useSessionHostName(sessionId) // M1B:「在执行的电脑上(名字)」;只取名册给的名字,不取兜底称呼(S4:本会话所在的那台)
   const isBash = req.name === 'run_bash'
@@ -126,6 +146,8 @@ export const ApprovalCard: React.FC<{
   const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote
   const why = approvalReasonText(req.reason, t as (k: string, v?: Record<string, unknown>) => string)
   const source = approvalRemoteText(req.remote, t as (k: string, v?: Record<string, unknown>) => string)
+  const addonNames = useApprovalAddonNames(req.addon, locale)
+  const addonSource = approvalAddonText(req.addon, addonNames, locale, t as (k: string, v?: Record<string, unknown>) => string)
 
   // P1-K3:受保护路径的审批只能在执行它的电脑上批准 —— 远端页不给「批准 / 总允许」(引擎也会 403),「拒绝」照留。
   const approveHere = !(req.localOnly && remote)
@@ -156,6 +178,7 @@ export const ApprovalCard: React.FC<{
       {/* B3「为什么问你」:判定分支在引擎里已经算过,不带出来客户端只能猜(尤其猜不到生效档)。
           注意这是**规则判定理由**,不是 Claude Code 那种模型生成的安全性论证 —— 便宜、且糊弄不了。 */}
       {source && <div className="approval-why" data-approval-remote>{source}</div>}
+      {addonSource && <div className="approval-why" data-approval-addon={req.addon?.package}>{addonSource}</div>}
       {browser && <div className="approval-why" data-approval-site title={host || undefined}>{host ? t('approval.site', { host: hostShort }) : t('approval.userTab')}</div>}
       {why && <div className="approval-why">{why}</div>}
       {isBash && !resolved && !remote ? (

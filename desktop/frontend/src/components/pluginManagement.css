@@ -78,3 +78,13 @@
 .plugin-addons-hold-error { color: var(--danger, #c0392b); }
 /* 样例没法自动检查(插件拓展第 2 期第 4 步):「它碰了什么」下面另起一行小字 */
 .plugin-addon-note { display: block; margin-top: 2px; font-size: var(--ui-font-caption); color: var(--text-faint); }
+/* 拓展带自己的工具和技能(第 5 期第 4 步,方案图 B):工具 / 技能 / MCP 服务各一行等宽小标签,只垫底色不描边;没装上的那个名字和原因用警告色 */
+.plugin-addon-note--warn { color: var(--warning); }
+.plugin-addon-engine { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
+.plugin-addon-engine-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.plugin-addon-engine-label { min-width: 4.5em; font-size: var(--ui-font-caption); color: var(--text-faint); }
+.plugin-addon-engine-name { padding: 0 5px; border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); line-height: 1.6; white-space: nowrap; }
+.plugin-addon-engine-name--warn { color: var(--warning); }
+.plugin-addon-engine-inline { font-family: var(--font-mono); font-size: inherit; }
+.plugin-addon-engine-more { padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--text-muted); font: inherit; font-size: var(--ui-font-caption); line-height: 1.6; cursor: pointer; }
+.plugin-addon-engine-more:hover { background: var(--overlay-light); color: var(--text); }

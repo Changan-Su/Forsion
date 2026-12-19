@@ -87,7 +87,7 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
-import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
+import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
 import { dmSteerResumeNotice, fallbackCardPaths, fileWritesOf, finishedChildIds, settleSkipped, steerLeftovers, steeredSkips, type SkippedCall } from './dmTurnGates.js';
@@ -4080,6 +4080,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       return o;
     };
+    // 工具来自哪个拓展(审批卡写来路)。解析不了 = 不带,卡和没有拓展时一样。
+    const addonOf = (name: string): { addon?: NonNullable<ReturnType<typeof toolAddonOf>> } => {
+      try { const a = toolAddonOf(name, toolCtx); return a ? { addon: a } : {}; } catch { return {}; }
+    };
     // 拒绝/拦截时的统一工具结果（用户审批 reject 与 PreToolUse hook block 共用）。
     const mkRejected = async (call: ToolCall, startedAt: number, parallelGroup: string | undefined, msg: string, parentCallId?: string, reason?: NotStartedReason): Promise<ExecutedToolCall> => {
       if (reason === 'steered') reconsider = true;
@@ -4200,6 +4204,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
         unattended: (typeof agentConfig.automationOrigin === 'string' && !!agentConfig.automationOrigin) || input.background === 'muse',
+        ...addonOf(effCall.function.name), // 来自拓展的工具:审批卡写来路(只作展示)
       }, ptc?.signal ?? AbortSignal.any([approvalTray ? parkAc.signal : ac.signal, scope.approvals.signal]));
 
       (ptc?.signal ?? ac.signal).throwIfAborted();
