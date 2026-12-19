@@ -5,7 +5,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Package, Pause, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
+import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Package, Pause, SlidersHorizontal, Sparkles, Users, Wrench } from 'lucide-react'
 import { DialogFrame } from '@amadeus/components/DialogFrame'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
@@ -90,6 +90,8 @@ registerMessages({
   'uninstall.plugin.moveVault': { zh: '一并移到回收站', en: 'Move to Trash too' },
   'uninstall.plugin.skills': { zh: '它带的技能 · {n} 个', en: 'Skills it ships · {n}' },
   'uninstall.plugin.skillsGo': { zh: '随插件进回收站', en: 'Go with the plugin' },
+  'uninstall.plugin.tools': { zh: '它带的引擎插件 · {n} 个', en: 'Engine plugins it ships · {n}' },
+  'uninstall.plugin.toolsSub': { zh: '{names}：卸载后 Tangu 不再能用它们的工具', en: '{names}: Tangu can no longer use their tools' },
   'uninstall.plugin.agent': { zh: '它带来的 Agent「{name}」', en: 'Agent it added: “{name}”' },
   'uninstall.plugin.agentSub': { zh: '你和它的私聊还在', en: 'Your chats with it are still there' },
   'uninstall.plugin.done': { zh: '已卸载插件「{name}」', en: 'Plugin “{name}” uninstalled' },
@@ -328,7 +330,7 @@ export function SkillUninstallDialog({ skillKey, agentSlug, name: fallbackName, 
 
 /** 卸载插件(Forsion 插件与引擎插件;设置页与商店共用)。框只收集选择,真正的卸载(停内嵌引擎插件、重载、重扫)由调用方做。
  *  vaultFolder:库里的工作文件夹(pluginStore.pluginVaultFolder 算出,库里没有就不传);skills / agents:捆绑包里带的。 */
-export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, agents = [], superseded, adapters = [], onConfirm, onClose }: {
+export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, tools = [], agents = [], superseded, adapters = [], onConfirm, onClose }: {
   name: string
   /** 还有别的插件依赖它时的提醒,排在正文前面。 */
   warning?: string
@@ -339,6 +341,8 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
    *  null = 这次卸载会连数据一起挪、但大小还没量出来(照样说「与数据」,不带大小);undefined / 0 = 不提数据。 */
   dataBytes?: number | null
   skills?: number
+  /** 带工具和技能的拓展(addonEngineHalf)带的引擎插件(tangu-plugins/ 下):跟着插件文件进回收站。普通捆绑包的引擎插件卸载后保留,不传。 */
+  tools?: string[]
   agents?: string[]
   /** 这份商店安装取代的旧普通目录(AmadeusPlugin.supersedes):缺省一起进回收站,勾「保留旧副本」才留下(留下就是重新运行它)。 */
   superseded?: { version: string } | null
@@ -358,6 +362,7 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
       ...(cloudData ? { sub: t('uninstall.plugin.settingsCloud') } : hasData ? { sub: t('uninstall.plugin.dataSub') } : {}),
       dest: t('uninstall.trash30'), check: { key: 'keepSettings', label: t(hasData ? 'uninstall.plugin.keepSettingsData' : 'uninstall.plugin.keepSettings'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' } },
     ...(vaultFolder ? [{ icon: <FolderClosed {...ic} />, title: t('uninstall.plugin.vault', { folder: vaultFolder }), sub: t('uninstall.plugin.vaultSub'), dest: t('uninstall.keep'), tone: 'keep' as const, check: { key: 'moveVault', label: t('uninstall.plugin.moveVault'), checkedDest: t('uninstall.trash30') } }] : []),
+    ...(tools.length ? [{ icon: <Wrench {...ic} />, title: t('uninstall.plugin.tools', { n: tools.length }), sub: t('uninstall.plugin.toolsSub', { names: tools.join(', ') }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...(skills ? [{ icon: <Sparkles {...ic} />, title: t('uninstall.plugin.skills', { n: skills }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...agents.map((a) => ({ icon: <Bot {...ic} />, title: t('uninstall.plugin.agent', { name: a }), sub: t('uninstall.plugin.agentSub'), dest: t('uninstall.keep'), tone: 'keep' as const })),
     ...(superseded ? [{ icon: <Package {...ic} />, title: t('uninstall.plugin.superseded', { version: superseded.version }), sub: t('uninstall.plugin.supersededSub'), dest: t('uninstall.trash30'), check: { key: 'keepOld', label: t('uninstall.plugin.keepOld'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' as const } }] : []),

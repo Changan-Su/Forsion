@@ -63,9 +63,10 @@ registerMessages({
 })
 
 type Source = 'builtin' | 'store' | 'local'
-export function forsionPluginSource(p: Pick<AmadeusPlugin, 'id' | 'dir' | 'builtin' | 'preinstalled' | 'locked'>): Source {
+export function forsionPluginSource(p: Pick<AmadeusPlugin, 'id' | 'dir' | 'builtin' | 'preinstalled' | 'locked' | 'installedFrom'>): Source {
   if (p.builtin || p.preinstalled || p.locked) return 'builtin'
-  return [p.dir, p.id].some((x) => !!x && MARKET_ITEM_ID.test(x)) ? 'store' : 'local'
+  // 商店目录名(market-<uuid>)或宿主的安装记录写着从商店装的(按 install_slug 装的目录不是 market- 开头)
+  return p.installedFrom === 'store' || [p.dir, p.id].some((x) => !!x && MARKET_ITEM_ID.test(x)) ? 'store' : 'local'
 }
 export function enginePluginSource(pl: Pick<PluginInfo, 'id' | 'source'>): Source {
   if (pl.source === 'builtin') return 'builtin'
@@ -238,7 +239,7 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   return (
     <div className="plugin-settings-host" data-plugin-settings={p.id}>
       {identity}
-      {!p.builtin && !p.agent && <PluginFeatureCheck id={p.id} />}
+      {!p.builtin && !p.agent && <PluginFeatureCheck id={p.id} store={forsionPluginSource(p) === 'store'} />}
       <PluginAutomationGroup pluginId={p.id} pluginName={name} />
       {pages.map((pg) => <RegisteredSettingsPage key={`${pg.id}#${generationOf(pg)}`} pluginId={p.id} page={pg} />)}
       {general && <SettingsPage schema={{ groups: [general] }} />}

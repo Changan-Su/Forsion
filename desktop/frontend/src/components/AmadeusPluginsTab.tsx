@@ -1,4 +1,5 @@
 import { LocalPluginCheck } from './LocalPluginCheck'
+import { forsionPluginSource } from './PluginSettingsHost'
 import { dataFor, legacyNotice, useHostUsage } from '../amadeus/plugins/hostRuntime'
 import { isCorePlugin } from '../../../shared/corePlugins'
 import { CorePluginUpdates, EngineVersionHint } from './CorePluginUpdates'
@@ -1042,7 +1043,7 @@ const PluginDetail: React.FC<{
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <b style={{ fontSize: 'var(--ui-font-heading, 14px)' }}>{isCorePlugin(p) && p.id === 'forsion-extend' ? 'Forsion Extend' : pluginDisplayName(p, locale)}</b>
             <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)' }}>v{p.version}</span>
-            <span style={badge}>{isCorePlugin(p) ? t('plugins.core.title') : p.builtin || p.preinstalled ? t('settings.amadeusPlugins.builtin') : p.agent ? t('settings.amadeusPlugins.agentOwned', { agent: p.agent }) : t('settings.amadeusPlugins.external')}</span>
+            <span style={badge}>{isCorePlugin(p) ? t('plugins.core.title') : p.builtin || p.preinstalled ? t('settings.amadeusPlugins.builtin') : p.agent ? t('settings.amadeusPlugins.agentOwned', { agent: p.agent }) : forsionPluginSource(p) === 'store' ? t('plugsettings.source.store') : t('settings.amadeusPlugins.external')}</span>
             {p.dev && <DevBadge t={t} />}
             <InternalsBadge t={t} p={p} />
             {p.blocked && (
@@ -1088,6 +1089,7 @@ const PluginDetail: React.FC<{
           // 手机卸载不动插件数据文件夹,别说它进回收站;桌面在量出大小之前(或量失败)也照样说「与数据」
           dataBytes={window.tangu?.mobile || !amadeus?.pluginStorage || window.tangu?.unitPage ? undefined : storageUsage ? storageUsage.bytes : null}
           skills={p.bundle?.skills.length ?? 0}
+          tools={p.addonEngineHalf ? p.bundle?.enginePlugins ?? [] : []}
           agents={p.bundle?.agents ?? []}
           superseded={p.supersedes}
           onConfirm={(opts) => void uninstall(opts)}
@@ -1098,7 +1100,7 @@ const PluginDetail: React.FC<{
           : <PluginSwitch p={p} onFlip={toggleHere} />}
       </div>
       {!p.builtin && !p.agent && !p.dev && !window.tangu?.unitPage && window.amadeus?.inspectLocalPlugins &&
-        <LocalPluginCheck key={p.id} slug={p.dir ?? p.id} />}
+        <LocalPluginCheck key={p.id} slug={p.dir ?? p.id} store={forsionPluginSource(p) === 'store'} />}
       {!p.dev && !p.builtin && !p.preinstalled && !p.locked && !p.agent && (
         <LocalPluginVersions type="amadeus-plugin" pluginId={p.id} name={pluginDisplayName(p, locale)} say={panelToast}
           onRolledBack={async (res) => ({ restart: (await afterMarketInstall('amadeus-plugin', res, true, panelToast)).restart })} />

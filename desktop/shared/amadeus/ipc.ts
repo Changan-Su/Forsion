@@ -869,6 +869,8 @@ export interface ExternalPluginSource {
   /** 拓展包带了引擎那一半(顶层 tangu-plugins/ 或 skills/),且本次启动「拓展的工具和技能」开着、门禁放行了它。
    *  只有桌面主进程的装载器报;渲染层按拓展状态决定点不点它的目录名(`dir`)给引擎。开发副本也报(它点不了名:不在共享 plugins/ 下)。 */
   addonEngineHalf?: boolean
+  /** 宿主的安装记录写着这个目录是从商店装的(pluginInstallRecord.ts,source 'store')。记录没有或读不出就不报。设置页据此标「商店」。 */
+  installedFrom?: 'store'
   /** 拓展包的顶层目录这一轮读不出来(带没带引擎那一半不知道),只在「拓展的工具和技能」开着时报。
    *  这一行照样列着,但点名不拿它的目录做增减(读失败 ≠ 没带)。 */
   addonEngineHalfUnknown?: true
