@@ -408,6 +408,8 @@ export const CLASSIFICATION = {
   'POST /agent/special/automation/plugin-triggers/:pluginId/:key/emit': [D, 'starts plugin automations (local host only)'],
   'GET /agent/special/automation/plugin-templates': [D, 'plugin automation templates; listing also syncs template instances (this computer only)'],
   'POST /agent/special/automation/plugin-templates/enable': [D, 'creates an automation from a plugin template (this computer only)'],
+  'POST /agent/special/automation/plugin-templates/draft': [D, 'read-only draft of a plugin template for review in the builder (this computer only)'],
+  'POST /agent/special/automation/plugin-templates/set-enabled': [D, 'turns one plugin template instance on or off from plugin settings (this computer only)'],
   'POST /agent/special/automation/plugin-templates/reset': [D, 'rewrites a template instance from its plugin template (this computer only)'],
   'POST /agent/special/automation/plugin-templates/pause': [D, 'turns off a plugin\'s template instances when it is disabled (this computer only)'],
   'POST /agent/special/automation/plugin-templates/resume': [D, 'turns a plugin\'s template instances back on when it is enabled (this computer only)'],
