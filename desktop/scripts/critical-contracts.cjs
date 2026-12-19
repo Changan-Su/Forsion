@@ -74,6 +74,8 @@ const suites = {
     'frontend/src/stores/notificationWiring.sync.test.ts',
     '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/ribbonPinTop.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     'frontend/src/views/chat2/ApprovalTray.test.ts',
+    // Tangu 右栏缺省展开 / 升级补展开一次(改已存布局的开合,12-19)
+    'frontend/src/stores/summaryBackfill.test.ts',
     'frontend/src/components/PluginToolCard.test.ts', 'frontend/src/views/chat2/chatReadingPosition.test.ts',
     // 插件自绘组件:组件引用键、认领 / 一条回复里的排法、带目标打开 Space
     'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',

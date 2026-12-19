@@ -110,7 +110,7 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
     // 它跑在重建之后,会把还原出来的前台文件视图刚记下的栈底一起清掉 → 后退恒灰(09-16 active-tab.e2e)。
     // 已存布局里缺了固定 View(插件停用时被清场、Space 后来新增了固定项…)→ 补回来;resetLayout 那一路由 build() 负责。
     try {
-      if (ws.applyNamed(spaceLayoutName(toId))) { ws.ensurePinned(); ws.saveCurrent() }
+      if (ws.applyNamed(spaceLayoutName(toId))) { ws.ensurePinned(); runRestoredHook(toId); ws.saveCurrent() }
       else ws.resetLayout()
       landOnMainPage()
     } finally {
@@ -122,6 +122,13 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
     }
   },
 }))
+
+/** 已存布局刚还原成 `id` 这个 Space:调它的 restored 钩子(types.ts)。钩子出错只记日志,不连累换布局。 */
+export function runRestoredHook(id: string | null | undefined): void {
+  if (!id) return
+  const space = useSpaceStore.getState().spaces.find((s) => s.id === id)
+  try { space?.restored?.() } catch (e) { console.error('[lcl] space restored hook failed', e) }
+}
 
 let openRedirect: string | null = null
 /** 正在进行的这次切 Space 是不是「把一个正要开的视图带去它自己的 Space」(redirectOpenFromOnePage):是则返回那个视图的类型。
