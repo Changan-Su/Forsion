@@ -17,7 +17,7 @@ import { getAgent, listAgents } from '../agents/agentRegistry.js';
 import { deps } from '../seams/runtime.js';
 import { backgroundClientTag } from '../core/version.js';
 import { remoteLocked } from './remoteLock.js';
-import { appendProactiveMessage, asksUser } from './proactiveMessage.js';
+import { appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours } from './specialAgentsConfig.js';
 import {
   planRepeat,
@@ -316,6 +316,9 @@ export async function runSuper(
       const { withAgentSoloSession } = await import('../routes/solo.js');
       await withAgentSoloSession(userId, slug, async (session) => {
         if (!check()) return;
+        // Same hourly cap as Muse's own DMs (proactiveMessage.ts). Held rows stay pending / claimed and go out in a later
+        // round; record() never trims undelivered rows. A failed count reads as full (send later, never drop).
+        if (await proactiveHourFull(session.id, now)) return;
         const keys = new Set(queue.map((e) => e.id));
         const batch = queue[0].batch ?? randomUUID();
         state((cur) => {

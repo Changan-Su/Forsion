@@ -119,6 +119,29 @@ describe('改名 / 挪段', () => {
     expect(await renameDmTopic('s', '报销', '上周报销')).toBe(4);
     expect((await listDmTopics('s')).every((r) => r.topic === '上周报销' && r.manual)).toBe(true);
   });
+  it('判官跑着时用户改了名:回来的旧名不在新消息上复活,新名和新话题照写', async () => {
+    await applyDmTopics('s', ['u1'], [{ n: 1, topic: '报销' }]);
+    msg('u3', 'user', '报销再加一笔', 7);
+    msg('a3', 'model', '加上了。', 8);
+    msg('u4', 'user', '周末去哪', 9);
+    const inp = await dmTopicInput('s');
+    expect(inp!.known).toEqual(['报销']);
+    await renameDmTopic('s', '报销', '上周报销'); // 判官还没回来,用户改名
+    const n = await applyDmTopics('s', inp!.ids, [{ n: 1, topic: '组会' }, { n: 2, topic: '报销' }, { n: 3, topic: '周末' }], 10, inp!.known);
+    const rows = Object.fromEntries((await listDmTopics('s')).map((r) => [r.messageId, r.topic]));
+    expect(rows.u3).toBeUndefined(); // 留着没分,下次判官看到的是「上周报销」
+    expect(rows.a3).toBeUndefined();
+    expect(rows.u4).toBe('周末');
+    expect(rows.u2).toBe('组会');
+    expect(n).toBe(3);
+    expect(Object.values(rows)).not.toContain('报销');
+    expect((await dmTopicInput('s'))!.block).toContain('- 上周报销');
+  });
+  it('旧名还在(没改名)照常沿用', async () => {
+    await applyDmTopics('s', ['u1'], [{ n: 1, topic: '报销' }]);
+    const inp = await dmTopicInput('s');
+    expect(await applyDmTopics('s', inp!.ids, [{ n: 1, topic: '报销' }], 10, inp!.known)).toBe(2);
+  });
   it('改名按存的原样找;找不到 = 0', async () => {
     await moveDmMessages('s', ['u1'], '报销');
     expect(await renameDmTopic('s', '不存在', '新名')).toBe(0);

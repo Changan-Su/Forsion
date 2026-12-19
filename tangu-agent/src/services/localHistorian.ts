@@ -747,7 +747,7 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
 
     // 私聊话题放在补记 / 摘要 / 标记都落完之后:它出什么错都不能挡前面那些(applyDmTopics 自己不抛,这里再兜一层)。
     if (dmTopics) {
-      const n = await applyDmTopics(sessionId, dmTopics.ids, (j as any).topics).catch(() => 0);
+      const n = await applyDmTopics(sessionId, dmTopics.ids, (j as any).topics, Date.now(), dmTopics.known).catch(() => 0);
       log(n ? `私聊话题:归了 ${n} 条消息` : '私聊话题:这次没有写(没有可用的回答,或都已分过)');
     }
 

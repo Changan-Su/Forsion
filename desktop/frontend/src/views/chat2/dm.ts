@@ -79,6 +79,11 @@ export function refreshDmTags(sessionId: string): Promise<void> {
   return job
 }
 
+/** 此刻缓存里的话题标签(不订阅;手机原生半屏点开那一下读一次)。 */
+export function dmTagsNow(sessionId: string): DmTopicTag[] {
+  return tagCache.get(sessionId) ?? EMPTY_TAGS
+}
+
 export function useDmTags(sessionId: string | null | undefined): DmTopicTag[] {
   return useSyncExternalStore(
     (f) => { tagListeners.add(f); return () => { tagListeners.delete(f) } },

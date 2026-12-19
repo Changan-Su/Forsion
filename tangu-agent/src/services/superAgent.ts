@@ -901,10 +901,13 @@ export function record(s: State, slug: string, peers: string[], reply: any, now:
   if (kind === 'dm') entry.notify = 'pending';
   s.entries.push(entry);
   // Retain conversations and source receipts beyond the bounded recent activity view.
+  // Undelivered DM digest rows (pending / claimed) stay too: the hourly DM cap may hold them back, and trimming them would lose the message.
   if (s.entries.length > 2000) {
     const cutoff = s.entries.length - 2000;
     s.entries = s.entries.filter(
-      (e, i) => i >= cutoff || e.kind === 'chat' || !!e.goalId || e.kind === 'draft' || e.kind === 'proposal',
+      (e, i) =>
+        i >= cutoff || e.kind === 'chat' || !!e.goalId || e.kind === 'draft' || e.kind === 'proposal' ||
+        e.notify === 'pending' || e.notify === 'claimed',
     );
   }
   return entry;

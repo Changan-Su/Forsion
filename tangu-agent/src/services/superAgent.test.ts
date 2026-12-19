@@ -299,6 +299,20 @@ describe('super agent evidence and boundaries', () => {
     expect(activityPage(s, 'xyra').entries).toEqual([]);
     expect(() => activityPage(s, 'xyra', '100')).toThrow();
   });
+  it('keeps undelivered DM digest rows through the activity trim', () => {
+    const s = setup();
+    const first = { id: 'first', text: 'old', at: now, from: 'aria', to: [], kind: 'journal' as const };
+    s.entries = Array.from({ length: 2050 }, (_, i) => ({ ...first, id: String(i) }));
+    s.entries[0] = { ...first, id: 'held', kind: 'dm' as any, notify: 'pending' };
+    s.entries[1] = { ...first, id: 'claimed', kind: 'dm' as any, notify: 'claimed', batch: 'b' };
+    s.entries[2] = { ...first, id: 'sent', kind: 'dm' as any, notify: 'sent' };
+    reserve(s, 'aria', 'life', now, 0, 0, zero, 1);
+    record(s, 'aria', [], { kind: 'journal', text: 'new' }, now + 1);
+    const ids = new Set(s.entries.map((e) => e.id));
+    expect(ids.has('held')).toBe(true);
+    expect(ids.has('claimed')).toBe(true);
+    expect(ids.has('sent')).toBe(false);
+  });
   it('requires repeat evidence and supports undo with freeze', () => {
     const s = setup();
     reserve(s, 'aria', 'life', now, 0, 0, zero, 1);

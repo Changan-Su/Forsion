@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { OverlayAt, nativeSheetPresenter, presentNativeMenu, scrollToElement, type NativeChromeExtras, type NativeChromePageAction } from '@lcl/engine'
+import { OverlayAt, nativeSheetPresenter, presentNativeMenu, presentNativePrompt, scrollToElement, type NativeChromeExtras, type NativeChromePageAction } from '@lcl/engine'
 import { MessagesSquare } from 'lucide-react'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
@@ -19,7 +19,7 @@ import { agentDescription } from '../../components/builtinAgentDescriptions'
 import { displaySessionTitle } from '../../sessionTitle'
 import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
 import { useAttention } from '../../stores/attentionStore'
-import { CHAT_TOPIC_PREFIX, dmPresence, refreshDmTags, useDmTags, useDmTopics, type DmTopic } from './dm'
+import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTopic } from './dm'
 import { moveDmTopic, renameDmTopic } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
@@ -82,11 +82,48 @@ export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: numb
       {dmTimeLabel(at, withDay, t)}
       {topic && <span aria-hidden="true"> · </span>}
       {topic && (editable
-        ? <button type="button" className="t2-dm-time-topic" aria-haspopup="dialog" aria-expanded={!!anchor} onClick={(e) => { const el = e.currentTarget; setAnchor((a) => (a ? null : el)) }}>{topic}</button>
+        ? <button type="button" className="t2-dm-time-topic" aria-haspopup="dialog" aria-expanded={!!anchor} onClick={(e) => {
+            const el = e.currentTarget
+            if (anchor) { setAnchor(null); return }
+            // 手机有原生半屏宿主:改名 / 挪段走原生菜单 + 原生输入框(和「话题」抽屉同一路);宿主没接住再画网页浮层
+            if (nativeSheetPresenter()) { void editTopicNative(sessionId!, topic!, segment ?? [], t).then((ok) => { if (!ok) setAnchor(el) }); return }
+            setAnchor(el)
+          }}>{topic}</button>
         : <span className="t2-dm-time-topic">{topic}</span>)}
       {anchor && editable && <TopicEditPop anchor={anchor} sessionId={sessionId!} topic={topic!} segment={segment ?? []} onClose={() => setAnchor(null)} />}
     </div>
   )
+}
+
+/** 手机:改话题名 / 挪段的原生版(桌面浮层 TopicEditPop 的同一套动作和词条)。宿主没接住 → false(调用方退回网页浮层);
+ *  用户关掉半屏 / 输入框取消 = 接住了、什么也不做。写完重拉一次;失败给一句提示。 */
+async function editTopicNative(sessionId: string, topic: string, segment: string[], t: T): Promise<boolean> {
+  const others = [...new Set(dmTagsNow(sessionId).map((x) => x.topic))].filter((x) => x !== topic)
+  const MOVE = 'move:', NEW = 'new'
+  const out = await presentNativeMenu({
+    title: t('dm.topic.edit', { name: topic }),
+    sections: [
+      { items: [{ id: 'rename', label: t('dm.topic.rename') }] },
+      ...(segment.length ? [{ title: t('dm.topic.moveTo'), items: [...others.map((x) => ({ id: MOVE + x, label: x })), { id: NEW, label: t('dm.topic.newTopic') }] }] : []),
+    ],
+  })
+  if (!out.handled) return false
+  const id = out.value?.id
+  if (!id) return true
+  const ask = (title: string, initial: string, confirm: string): Promise<string | null> =>
+    presentNativePrompt({ title, initial, ...(initial ? {} : { placeholder: t('dm.topic.newTopic') }), confirm, cancel: t('common.cancel') })
+      .then((r) => (r.handled && r.value ? r.value.text.trim() : null))
+  const target = targetForSession(sessionId)
+  let job: Promise<unknown> | null = null
+  if (id === 'rename') {
+    const to = await ask(t('dm.topic.rename'), topic, t('dm.topic.save'))
+    if (to && to !== topic) job = renameDmTopic(target, sessionId, topic, to)
+  } else if (segment.length) {
+    const to = id === NEW ? await ask(t('dm.topic.newTopic'), '', t('dm.topic.move')) : id.startsWith(MOVE) ? id.slice(MOVE.length) : null
+    if (to && to !== topic) job = moveDmTopic(target, sessionId, segment, to)
+  }
+  if (job) await job.then(() => refreshDmTags(sessionId), () => { useApp.getState().toast(t('dm.topic.failed')) })
+  return true
 }
 
 /** 改话题名 / 把这一段挪到别的话题(新名字也行)。写完重拉一次;失败给一句提示,不改界面上的名字。 */
