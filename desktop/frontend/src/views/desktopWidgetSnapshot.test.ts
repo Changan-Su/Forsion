@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildCatalog, buildTasksItem, buildTasksSnapshot, buildWeekItem, createThrottle, faceToItem, planSystemWidgets, TASKS_KEY, WEEK_KEY } from './desktopWidgetSnapshot'
+import { createHash } from 'node:crypto'
+import { buildCatalog, buildTasksItem, buildTasksSnapshot, buildWeekItem, clampCount, createThrottle, faceToItem, pinnedWidgetKey, planSystemWidgets, sha256Hex, TASKS_KEY, WEEK_KEY } from './desktopWidgetSnapshot'
 
 describe('buildTasksSnapshot', () => {
   it('标题带件数,最多 3 行,压空白', () => {
@@ -90,3 +91,25 @@ describe('v2 数据脸', () => {
     ])
   })
 })
+
+describe('系统桌面:实例键只带摘要、进度夹范围(#1518 评审)', () => {
+  it('sha256Hex 与 node 的一致(含多块、中文、空串)', () => {
+    for (const x of ['', 'abc', '字'.repeat(100), 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'x'.repeat(1000)]) {
+      expect(sha256Hex(x)).toBe(createHash('sha256').update(x, 'utf8').digest('hex'))
+    }
+  })
+  it('#6 固定实例的键 = pwh:<插件>/<组件>~32 位摘要,参数原文不在里面;不同参数不同键', () => {
+    const ref = 'pw:demo/posts~eyJ0YWciOiLnp4Hlr4YifQ'
+    const k = pinnedWidgetKey('demo', 'posts', ref)
+    expect(k).toMatch(/^pwh:demo\/posts~[0-9a-f]{32}$/)
+    expect(k).not.toContain('eyJ0')
+    expect(pinnedWidgetKey('demo', 'posts', ref + 'x')).not.toBe(k)
+  })
+  it('#11 进度值夹到 [0, 1e9],非有限值记 0', () => {
+    expect(clampCount(1e300)).toBe(1e9)
+    expect(clampCount(-3)).toBe(0)
+    expect(clampCount(Number.NaN)).toBe(0)
+    expect(faceToItem({ layout: 'progress', done: 1e300, total: Infinity } as never, { title: 'P', deleted: 'x' })).toMatchObject({ done: 1e9, total: 0 })
+  })
+})
+

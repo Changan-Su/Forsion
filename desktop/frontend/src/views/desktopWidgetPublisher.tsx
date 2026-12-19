@@ -25,7 +25,7 @@ import { invalidatePluginWidget, onPluginWidgetInvalidate } from '../amadeus/plu
 import { useBoardWidgets } from '../services/widgetPlaces'
 import { componentKey, parseComponentKey } from '@amadeus-shared/componentRef'
 import {
-  buildCatalog, buildTasksItem, buildTasksSnapshot, buildWeekItem, createThrottle, faceToItem, planSystemWidgets,
+  buildCatalog, buildTasksItem, buildTasksSnapshot, buildWeekItem, createThrottle, faceToItem, pinnedWidgetKey, planSystemWidgets,
   TASKS_KEY, WEEK_KEY, type CatalogEntry, type PlacedWidget, type SystemWidgetItem,
 } from './desktopWidgetSnapshot'
 
@@ -97,7 +97,7 @@ export default function DesktopWidgetPublisher(): null {
       const name = pluginDisplayName(plugin, locale)
       const entries: CatalogEntry[] = []
       // 组件键:manifest 卡与组件库里的组件 = plugin:<插件>/<组件>(同主页卡 id,点开能高亮那张);
-      // 固定的带参数实例 = componentRef 键 pw:…(下面)
+      // 固定的带参数实例 = pwh:<插件>/<组件>~<实例键摘要>(下面;参数原文不出应用)
       for (const spec of plugin.widgets ?? []) {
         const key = pluginWidgetId(plugin.id, spec.id)
         const title = locale === 'en' && spec.titleEn ? spec.titleEn : spec.title
@@ -118,27 +118,31 @@ export default function DesktopWidgetPublisher(): null {
     // 固定的:仪表盘 / 卡片区上带参数、有数据脸的组件实例
     const pinned: CatalogEntry[] = []
     for (const board of [today, rail]) {
-      if (board.status !== 'ok') continue
+      if (board.status !== 'ok' || board.root !== vault) continue // 换库后还没读到新库的:不拿旧库的板
       for (const { ref } of board.items) {
         const c = parseComponentKey(ref.id)
-        if (!c || !Object.keys(c.params).length || map.has(ref.id) || !active.has(c.pluginId)) continue
+        if (!c || !Object.keys(c.params).length || !active.has(c.pluginId)) continue
+        const key = pinnedWidgetKey(c.pluginId, c.widgetId, ref.id)
+        if (map.has(key)) continue
         const w = widgetFaces.find((x) => x.pluginId === c.pluginId && x.item.id === c.widgetId)
         if (!w?.item.data) continue
         const title = widgetTitle(w.item, locale)
-        map.set(ref.id, { kind: 'data', pluginId: c.pluginId, widgetId: c.widgetId, params: c.params, title, private: w.item.private === true })
-        pinned.push({ key: ref.id, name: title })
+        map.set(key, { kind: 'data', pluginId: c.pluginId, widgetId: c.widgetId, params: c.params, title, private: w.item.private === true })
+        pinned.push({ key, name: title })
       }
     }
     const builtin = [{ key: TASKS_KEY, name: t('desktopWidget.tasks') }, { key: WEEK_KEY, name: t('desktopWidget.week') }]
     const catalog = buildCatalog({ lang: locale === 'en' ? 'en' : 'zh', builtin: { name: t('desktopWidget.groupBuiltin'), entries: builtin },
       plugins: groups, pinned: { name: t('desktopWidget.groupPinned'), entries: pinned } })
     return { map, catalog, builtinOnly: buildCatalog({ lang: locale === 'en' ? 'en' : 'zh', builtin: { name: t('desktopWidget.groupBuiltin'), entries: builtin }, plugins: [], pinned: { name: '', entries: [] } }) }
-  }, [plugins, activeIds, widgetFaces, rail, today, locale, t])
+  }, [plugins, activeIds, widgetFaces, rail, today, vault, locale, t])
 
   // 一轮里读最新的;effect 只管「什么时候跑」
   const deleted = t('desktopWidget.deleted')
-  const latest = useRef({ tasks, week, registry, account, deleted })
-  latest.current = { tasks, week, registry, account, deleted }
+  // 账号 + 库:主进程算不可逆摘要给每份快照打标记;缺一个就不发(不知道是谁的)。没登录 = 本机账号
+  const scope = account !== null && vault ? { account: account || '(signed-out)', vault } : null
+  const latest = useRef({ tasks, week, registry, account, deleted, scope })
+  latest.current = { tasks, week, registry, account, deleted, scope }
   const epoch = useRef(0)
   const fetchedPlugins = useRef(new Set<string>())
   const lastSent = useRef<string | null>(null)
@@ -149,14 +153,16 @@ export default function DesktopWidgetPublisher(): null {
     const key = JSON.stringify(pub)
     if (key === lastSent.current) return
     lastSent.current = key
-    void window.tangu?.publishDesktopWidgets?.(pub).catch(() => { lastSent.current = null })
+    // 没写成(写失败 / 被后一次顶掉)就忘掉「发过」,下一轮同样的内容照发
+    void window.tangu?.publishDesktopWidgets?.(pub).then((r) => { if (!r?.ok && lastSent.current === key) lastSent.current = null }, () => { lastSent.current = null })
   }
 
   const round = useMemo(() => async (): Promise<void> => {
     const mine = epoch.current
     const w = window.tangu
     if (!w?.publishDesktopWidgets) return
-    if (latest.current.account === null) return
+    const scopeAt = latest.current.scope
+    if (!scopeAt) return
     let placed: PlacedWidget[] = []
     try { placed = (await w.desktopWidgetsPlaced?.())?.placed ?? [] } catch { placed = [] } // 读不到:只发今日待办 + 清单
     if (epoch.current !== mine) return
@@ -182,15 +188,21 @@ export default function DesktopWidgetPublisher(): null {
       } catch { items[key] = null }
     }))
     // 换账号 / 换库了:这一轮作废,不把上一个账号的数据发出去
-    if (epoch.current !== mine) return
     const cur = latest.current
-    publish({ items, catalog: cur.registry.catalog, ...(cur.tasks ? { legacy: cur.tasks.legacy } : {}) })
+    if (epoch.current !== mine || !cur.scope || cur.scope.account !== scopeAt.account || cur.scope.vault !== scopeAt.vault) return
+    // 现在是 private 的(不只这次放着的):主进程把上一份里它们的正文立刻剥掉
+    const priv = [...cur.registry.map].filter(([, r]) => r.private).map(([k]) => k)
+    publish({ scope: scopeAt, items, catalog: cur.registry.catalog, private: priv, ...(cur.tasks ? { legacy: cur.tasks.legacy } : {}) })
   }, [])
 
   // 一轮和清空走同一个节流:清空用 now() 立刻发并记下时刻,之后的一轮至少隔 30 秒(新账号的数据读稳了再发)
   const throttle = useMemo(() => createThrottle<{ n: number; reset?: true }>((v) => {
     if (!v.reset) { void round(); return }
-    void window.tangu?.publishDesktopWidgets?.({ reset: true, items: {}, legacy: { lines: [] }, catalog: latest.current.registry.builtinOnly }).catch(() => {})
+    // 新的账号 + 库还不知道(库关了):只清空,不写清单
+    const sc = latest.current.scope
+    void window.tangu?.publishDesktopWidgets?.(sc
+      ? { scope: sc, reset: true, items: {}, legacy: { lines: [] }, catalog: latest.current.registry.builtinOnly }
+      : { reset: true }).catch(() => {})
   }, ROUND_GAP_MS), [round])
   const tick = useRef(0)
   const quiet = useRef(false)

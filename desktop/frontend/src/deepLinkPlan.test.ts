@@ -61,10 +61,11 @@ describe('parseDeepLink 桌面小组件 widget', () => {
   it('插件卡 id:斜杠编码成 %2F,解出来对上主页的 data-home-id', () => {
     expect(parseDeepLink('forsion://widget/plugin%3Aforsion-calendar%2Ftodo')?.ref).toBe('plugin:forsion-calendar/todo')
     expect(parseDeepLink('forsion://widget/builtin%3Amuse')?.ref).toBe('builtin:muse')
-    // 系统桌面上选的插件组件实例(pw:,参数是 base64url,可以超过 128)
-    const pw = 'pw:demo/posts~' + 'A'.repeat(300)
-    expect(parseDeepLink('forsion://widget/' + encodeURIComponent(pw))?.ref).toBe(pw)
-    expect(parseDeepLink('forsion://widget/' + encodeURIComponent('pw:demo/posts~a.b'))).toBe(null)
+    // 系统桌面上选的插件组件实例:只收参数摘要(pwh:),带参数原文的旧形态 pw: 不收
+    const pwh = 'pwh:demo/posts~' + '0123456789abcdef'.repeat(2)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent(pwh))?.ref).toBe(pwh)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent('pw:demo/posts~' + 'A'.repeat(300)))).toBe(null)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent('pwh:demo/posts~a.b'))).toBe(null)
     expect(parseDeepLink('forsion://widget/builtin%3Atasks')?.ref).toBe('builtin:tasks')
   })
 

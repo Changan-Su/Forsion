@@ -347,7 +347,7 @@ const api = {
   writeDesktopWidget: (snap: { widgetId?: string; title?: string; lines: string[]; updatedAt?: string }): Promise<{ ok: boolean; via?: 'group' | 'container' | 'both'; reason?: string }> =>
     ipcRenderer.invoke('desktopWidget:write', snap),
   /** v2:按用户在「编辑小组件」里选的发:items(组件键 → 数据脸,null = 这次取数失败留上一份)、catalog(选单清单)、legacy(今日待办,给旧扩展)。 */
-  publishDesktopWidgets: (pub: { items?: Record<string, unknown>; catalog?: unknown; legacy?: { widgetId?: string; title?: string; lines: string[] }; reset?: boolean }): Promise<{ ok: boolean; reason?: string }> =>
+  publishDesktopWidgets: (pub: { scope?: { account: string; vault: string }; items?: Record<string, unknown>; catalog?: unknown; legacy?: { widgetId?: string; title?: string; lines: string[] }; reset?: boolean; private?: string[] }): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('desktopWidget:publish', pub),
   /** 桌面上放着哪几张(组件键 + s/m/l);known=false = 助手读不到,placed 是上一次已知的。 */
   desktopWidgetsPlaced: (): Promise<{ known: boolean; placed: Array<{ key: string; family: 's' | 'm' | 'l' }> }> =>
