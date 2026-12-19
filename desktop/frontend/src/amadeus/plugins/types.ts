@@ -4261,6 +4261,8 @@ export interface AmadeusPlugin {
   /** 拓展包带了引擎那一半(tangu-plugins/ 或 skills/),本次启动「拓展的工具和技能」开着、门禁放行(主进程装载器报)。
    *  主窗口按拓展状态决定点不点它的目录名(`dir`)给引擎(addons/engineHalf.ts)。External plugins only. */
   addonEngineHalf?: boolean
+  /** 宿主的安装记录写着从商店装的(主进程装载器报;没记录 / 读不出不报)。设置页的来源标。 */
+  installedFrom?: 'store'
   /** 拓展包的顶层目录这一轮读不出来:带没带引擎那一半不知道(清单不完整时,点名不拿它的目录做增减)。只在「拓展的工具和技能」开着时报。 */
   addonEngineHalfUnknown?: boolean
   /** 开发副本遮住的安装版目录名(共享 plugins/ 下)。只在「拓展的工具和技能」开着时报;点名据此撤掉之前点过的那份。 */
