@@ -306,6 +306,12 @@ async function main() {
     const pubInputs = await win.locator('[data-publish-dialog] [data-publish-field="name"] input, [data-publish-dialog] [data-publish-param] input').all()
     for (const input of pubInputs) if (!(await input.inputValue()).trim()) await input.fill('Morning brief')
     await waitFor(async () => await win.locator('[data-publish-save]').isEnabled(), 5000)
+    const pubState = await win.evaluate(() => ({ // 失败时说清卡在哪:弹窗里写了什么、保存可不可点、输入框数
+      text: (document.querySelector('[data-publish-dialog]')?.textContent || '').slice(0, 300),
+      save: !document.querySelector('[data-publish-save]')?.disabled,
+      inputs: document.querySelectorAll('[data-publish-dialog] input').length,
+    }))
+    await shoot(win, SHOTS, 'publish-dialog-light')
     await win.locator('[data-publish-save]').click()
     await waitFor(() => win.evaluate(() => !!window.__zipBlob && !!window.__zipName), 10000)
     const zipB64 = await win.evaluate(async () => {
@@ -327,7 +333,7 @@ async function main() {
     const raw = tpl ? JSON.stringify(tpl) : ''
     check('M5b「发布到商店」→ 存出 <名称>.automation.zip,automation.json 是模板格式,没有运行态、没有库(vault)',
       /\.automation\.zip$/.test(zipName || '') && files.includes('automation.json') && tpl?.formatVersion === 1 && !!tpl.rule && leaked.length === 0 && !raw.includes(fx.vault),
-      JSON.stringify({ zipName, files, leaked, rule: tpl?.rule }))
+      JSON.stringify({ zipName, files, leaked, rule: tpl?.rule, ...(tpl ? {} : { pubState }) }))
     let submitOn = false // 存完要把(已开着的)商店换到投稿页
     await waitFor(async () => {
       const page = app.windows().find((p) => p.url().includes('id=market'))

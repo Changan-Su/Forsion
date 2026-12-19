@@ -78,7 +78,7 @@ export const PublishAutomationDialog: React.FC<{ tr: MuseTriggerInfo; onClose: (
     if (!ready || !tpl) return
     setBusy(true)
     try {
-      const j: any = await import('jszip'); const JSZip = j.loadAsync ? j : (j.default ?? j)
+      const j: any = await import('jszip'); const JSZip = typeof j.default === 'function' ? j.default : j // 要 new:取构造函数,不取命名空间
       const zip = new JSZip()
       zip.file('automation.json', json)
       if (readme.trim()) zip.file('README.md', readme.trim() + '\n')
