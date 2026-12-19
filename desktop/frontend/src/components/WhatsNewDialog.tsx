@@ -18,6 +18,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { windowKind } from '../windowKind'
 import { POPUP_PRIORITY, usePopupTurn } from '../stores/popupQueue'
 import { Markdown } from './Markdown'
+import { SKIP_KEY } from './updateSkip'
 import { OverlayAt, rectAnchor, type TextAnchor } from '@lcl/engine'
 import { useNativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { isPrerelease, parseReleaseVersion } from '../../../shared/updateVersion'
@@ -50,7 +51,6 @@ registerMessages({
   'whatsNew.open': { zh: '更新内容', en: "What's new" },
 })
 
-const SKIP_KEY = 'forsion_update_skipped_version'
 const shownThisRun = new Set<string>()
 /** 本次运行里交给后台自动下载过的版本:下好(downloaded)那一下必弹一次 */
 const autoStarted = new Set<string>()

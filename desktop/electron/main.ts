@@ -94,7 +94,7 @@ import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccoun
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
+import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -4366,7 +4366,8 @@ app.whenReady().then(async () => {
   })
   // 「重启以生效」:走正常退出链(引擎 / 同步收尾),退完再拉起。dev(electron-vite)下拉不起来就手动重跑 npm run dev。
   // One shutdown at a time: the interactive restart guard and the unattended install (installIfIdle) share this lock.
-  const shutdownLock = createShutdownLock()
+  // 取得 / 放开时告诉 updater:锁着期间卡片上「有更新的版本」那一格收起,放开再放回
+  const shutdownLock = createShutdownLock(() => exitLockChanged())
   // 重启 / 无人值守安装进行中,已下载的那份不许被更新的一版换掉(换过去会清掉正要装的安装包)
   holdDownloadedWhile(() => isQuitting || shutdownLock.owner !== null)
   const guardedRestart = createRestartGuard({
@@ -5772,6 +5773,14 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('updater:download', (_e, opts?: { auto?: boolean; version?: string }) =>
     (!MACHINE_OWNER ? { ok: false } : downloadUpdate({ auto: opts?.auto === true, version: typeof opts?.version === 'string' ? opts.version : undefined })))
+  // 已下好、等重启时卡片上提示的更新的一版(状态上的 newerManual):用户点「改下最新版」才换(可以走官网),见 updater.getNewerUpdate
+  ipcMain.handle('updater:getNewer', async (e, version: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    if (!MACHINE_OWNER || typeof version !== 'string' || !version) return { ok: false, state: 'failed' }
+    // state:busy(别处在换 / 锁着)、stale(卡片上那一版已不是最新)不算失败,卡片不报错
+    const state = await getNewerUpdate(version)
+    return { ok: state === 'ok', state }
+  })
   ipcMain.handle('updater:install', async (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
     const held = MACHINE_OWNER && canInstallUpdate() ? downloadedUpdate() : null

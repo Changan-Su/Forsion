@@ -35,6 +35,7 @@ import { create } from 'zustand'
 import { CALENDAR_SETTINGS_ENDPOINT, SETTINGS_ACCOUNT_HEADER } from '../../../../../tangu-agent/src/contracts/forsionAccount'
 import { forsionAccountId } from '../../../../shared/forsionAccount'
 import { authFetch } from '../http'
+import { memberEngineRefuses, memberRefusal } from './memberRoutes'
 import { currentPlatform } from '../platform'
 import { isRealUnitToken } from '../unitToken'
 import { cloudApiBaseOf } from './cloudBase'
@@ -236,6 +237,7 @@ export async function engineFetch(
   opts: { timeoutMs?: number } = {},
 ): Promise<Response> {
   if (!isEngineTarget(t)) throw new TypeError('engineFetch: the target was not minted by the engine target resolver')
+  if (memberEngineRefuses(t, path, init)) return memberRefusal()
   return scopedFetch(t, t.base, path, init, opts)
 }
 
