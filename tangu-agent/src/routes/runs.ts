@@ -6,6 +6,7 @@ import { validZone } from '../contracts/requestZone.js';
  *   GET  /agent/runs?session_id=     列出该 session 的在飞/最近 run（刷新恢复用）
  *   POST /agent/runs/:id/abort       中止
  */
+import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
 import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
@@ -409,6 +410,8 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         // 客户端原生能力(phone.intents 等):只从本路由进 —— 派生 run(团队 / 讨论 / 子代理)自建 input,不继承。
         ...(clientCapsNorm ? { clientCapabilities: clientCapsNorm } : {}),
         ...(voiceHint ? { ephemeralHint: voiceHint } : {}),
+        // 网关语音委派(复用通话里的消息 ID / 带语音提示):和本机 WebSocket 委派一样标成语音代跑,插件模式的统一准入据此拒
+        ...(voiceRow || voiceHint ? { voiceDelegate: true } : {}),
         // 「换之前先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型(llm/quotaRelay.ts)
         ...(quota_fallback === true ? { quotaFallbackNow: true } : {}),
         ...(clientCapsNorm?.includes('intelligent-ui.v1') ? { uiCards: normalizeUIAppCards(ui_cards) } : {}),
@@ -602,6 +605,11 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const userMessageId = uuidv4();
     const remote = parseRemoteOrigin(req.headers);
+    // 插件模式的会话只收本机输入框的话:远端插话不进
+    if (remote) {
+      const steerDenied = modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'steer-remote');
+      if (steerDenied) return res.status(409).json({ detail: 'Not available in this mode', code: steerDenied });
+    }
     const ok = enqueueSteer(req.params.id, {
       id: userMessageId,
       content: message,

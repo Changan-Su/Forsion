@@ -3,6 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
+import { installChatModeRenders, parseChatModeRender } from '../../views/chatModes'
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
 import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
@@ -26,7 +27,7 @@ import { onOpenTarget, openSpaceWithTarget } from './openTargets'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { pluginHostPath } from './hostPaths'
 import { ownedChannelPatch, pluginRequestPath, type ChannelOwnership, type PluginRequestOptions } from './engineRequest'
-import { request as engineJsonRequest } from '../../services/backendService'
+import { request as engineJsonRequest, pluginModesGateOpen } from '../../services/backendService'
 
 /** Mini / 浮层的身份:去空白、限长;空 = 没有。 */
 const cleanKey = (key: unknown): string | undefined => (typeof key === 'string' ? key.trim().slice(0, 128) || undefined : undefined)
@@ -3615,6 +3616,20 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // 与契约「缺席按 idle 处理」同口径;省略 sessionId 时此处拿不到 activeId(appStore 有 import 环),报 null。
             // 2026-11-13 起会话参数也收 { sessionId?, runId? }(按 runId 找正在跑它的会话,见 stores/agentStatus.ts)
             agentStatus: (sid?: TanguSessionTarget): TanguAgentStatus => readTangu()?.agentStatus?.(sid) ?? idleAgentStatus(typeof sid === 'string' ? sid : null),
+            // 插件加的 Chat 模式的界面半(只收数据,views/chatModes.ts 校验)。引擎那半在 tangu-plugin.json 的 modes,两半按模式名对上;
+            // 引擎按安装目录名 / 包内引擎插件 id 认插件,和插件 id 不同时几个名字都登记。停用 / 卸载时随 scope 撤掉。
+            // 声明当场校验、拷成冻结的纯数据(之后插件再改来件也不影响);引擎闸关着(GET /agent/plugin-modes 的 enabled 不是 true)不登记。
+            registerChatMode: (def: unknown): void => {
+              if (!ctxAlive()) return
+              const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
+              const owners = [pluginId, bundle?.dir, ...((bundle?.enginePlugins ?? []) as unknown[])].filter((x): x is string => typeof x === 'string' && !!x)
+              const items = parseChatModeRender(owners, def)
+              if (!items.length) return
+              void localEngineTarget(10_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
+                if (!open || !ctxAlive()) return
+                scope.own('registration', installChatModeRenders(items), 'chatMode')
+              })
+            },
             subscribeAgentStatus: (cb: (s: TanguAgentStatus) => void, sid?: TanguSessionTarget): (() => void) => {
               if (!ctxAlive()) return () => {}
               return scope.own('subscription', readTangu()?.subscribeAgentStatus?.(cb, sid) ?? (() => {}), 'agentStatus')

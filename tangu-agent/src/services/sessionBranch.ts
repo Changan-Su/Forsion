@@ -7,6 +7,7 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import { messageTimeOrder, query } from '../core/db.js';
+import { rawConfigIsPluginMode } from './pluginModes.js';
 
 /** JSON 列归一:对象→字符串、字符串原样、空→null。匹配既有 INSERT 风格(两后端都吃字符串)。 */
 function asJsonText(v: any): string | null {
@@ -51,6 +52,9 @@ export async function branchSession(input: BranchSessionInput): Promise<{ id: st
   );
   const src = srcRows[0];
   if (!src || src.user_id !== userId || src.app_id !== appId) return null;
+  // 插件模式的会话不能分支(HTTP 路由先回 409;TUI 等直接调这里的也挡住):分支照抄历史和配置,
+  // 等于绕过「只在本机建会话时写一次 mode」
+  if (rawConfigIsPluginMode(src.agent_config)) return null;
 
   // 2) 分支点时间戳(含该消息);消息须属于源会话
   const msgRows = await query<any[]>(

@@ -253,6 +253,7 @@
       "desktop/frontend/src/views/agentProfileMessages.ts",
       "desktop/frontend/src/views/agentProfileNav.ts",
       "desktop/frontend/src/views/automation/lib.ts",
+      "desktop/frontend/src/views/chatModes.ts",
       "desktop/frontend/src/views/coding/studioMessages.ts",
       "desktop/frontend/src/views/coding/studioModel.ts",
       "desktop/frontend/src/views/inbox/InboxBody.tsx",

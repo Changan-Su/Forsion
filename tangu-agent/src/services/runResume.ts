@@ -15,6 +15,7 @@ import { agentEngineOf, getAgent, isValidSlug } from '../agents/agentRegistry.js
 import { replayAssistantHistory } from './historyReplay.js';
 import { messageEvidence } from './compactionSources.js';
 import { accountChanged } from './cloudAccount.js';
+import { parsePluginMode } from '../core/modeTable.js';
 import { bumpSessionStmt, createRunStmt, insertUserRowStmt, type SqlStmt } from './stateStore/sqlStateStore.js';
 
 /** 同一条任务链最多自动续几次(原 run 的 resumeAttempt 从 0 起,续出来的 +1)。 */
@@ -118,6 +119,8 @@ export async function staticResumeBlocker(run: ResumeRun, reason: InterruptReaso
     const raw = await deps().state.getAgentConfig(run.session_id);
     const stored = json(raw);
     if (stored.teamSlug || stored.soloEngineId) return 'not_tangu_loop';
+    // 插件模式的会话只收本机输入框的一句,自动续跑不是用户发的,不续
+    if (parsePluginMode(stored.mode) || parsePluginMode(ac.mode)) return 'plugin_mode';
     const slug = typeof stored.soloAgentSlug === 'string' && stored.soloAgentSlug ? stored.soloAgentSlug : ac.agentSlug;
     if (typeof slug === 'string' && isValidSlug(slug) && agentEngineOf(await getAgent(slug).catch(() => null))) return 'not_tangu_loop';
   } catch { return 'unknown_config'; }

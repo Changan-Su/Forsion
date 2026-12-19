@@ -48,6 +48,7 @@ import { ChannelCommandCenter, normalizeChannelText, parseChannelCommand, stopRe
 import { CHANNEL_NAME, CHANNEL_REPLY_MAX, channelMsg, clipReply, resolveChannelLocale, type ChannelLocale } from './messages.js';
 import { channelApprovalLadder, tightenChannelApprovalForAgent } from './runApproval.js';
 import type { ApprovalMode, BuiltinChannelKind, ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelInbound, ChannelKind, SendResult } from './types.js';
+import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const RUN_REPLY_TIMEOUT_MS = 180_000;
@@ -672,6 +673,8 @@ export class ChannelService {
     const s = rows[0];
     if (!s) throw new Error('Session not found');
     if (s.project_path !== this.workspaceDir()) throw new Error("Only sessions in this channel's workspace can be connected");
+    // 插件模式的会话只收本机输入框的一句,通道不能绑它(绑了通道消息也进不去,还会落进历史)
+    if (rawConfigIsPluginMode(s.agent_config)) throw new Error('Chats in a mode added by a plugin cannot be connected to a channel');
     const cfg = parseJson(s.agent_config) || {};
     if (cfg.execMode !== 'host' || !cfg.cwd) {
       if (stale?.()) throw new ChannelGoneError();
@@ -1471,6 +1474,8 @@ export class ChannelService {
   private async compactSession(sessionId: string, modelId: string, focus: string, cfg: Record<string, unknown>, live: () => void): Promise<{ ok: boolean; summarizedCount?: number; reason?: string }> {
     const { isDelegateActive } = await import('../services/delegateTranscript.js');
     if (isDelegateActive(sessionId)) return { ok: false, reason: 'a delegated task is still running' };
+    // 插件模式的会话不从通道压缩:压缩会把历史发给模型,不在统一准入里
+    if (storedIsPluginMode(await deps().state.getAgentConfig(sessionId).then(storedConfigForAdmission, () => UNREADABLE))) return { ok: false, reason: 'not available in this mode' };
     // 动态 import:compaction 依赖面大(历史回放 / 后台用量),通道模块静态引它会把整串拖进每个引用 hub 的入口。
     const { compactSession } = await import('../services/compaction.js');
     const { resolveCompactionSettings, globalCompactionLayer } = await import('../services/compactionSettings.js');

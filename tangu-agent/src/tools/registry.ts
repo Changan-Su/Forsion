@@ -375,7 +375,7 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
   // 自定义/MCP 工具按 PRESET_TABLE.externalTools 在此再拒一次:主 loop 对 chat 本就不构造这两个 Map,
   // 这里让 getToolDefinitions/executeTool 自身也满足默认拒(内部调用方带 Map 也绕不过;creview 09-07 E8)。
   // 多账号模式:自定义工具与 MCP 一律不给(tools/multiAccountTools.ts 的白名单只认审过的内置工具)。
-  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount();
+  const externalOk = presetOf(ctx.preset).externalTools && !ctx.modeFace && !isHostSandboxRestricted(ctx) && !isMultiAccount();
   if (externalOk && ctx.customTools && ctx.customTools.size) {
     for (const t of ctx.customTools.values()) {
       if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
@@ -784,7 +784,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     }
   }
 
-  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount(); // 与 getToolDefinitions 同判
+  const externalOk = presetOf(ctx.preset).externalTools && !ctx.modeFace && !isHostSandboxRestricted(ctx) && !isMultiAccount(); // 与 getToolDefinitions 同判
   const custom = externalOk ? ctx.customTools?.get(name) : undefined;
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
     const origin = trackOrigin ? { resolvedToolOrigin: { source: 'plugin' as const } } : {};

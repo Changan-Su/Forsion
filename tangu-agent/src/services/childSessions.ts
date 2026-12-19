@@ -40,6 +40,7 @@ import { modelContextWindow } from './contextBudget.js';
 import { clearChildQuestions, peekChildQuestions } from './inquiries.js';
 import { clearRunApprovalCap, storedApprovalMode } from './approvals.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
+import { rawConfigIsPluginMode } from './pluginModes.js';
 import type { CapMode } from './remoteOrigin.js';
 import { chatModels, listModelCatalog, resolveModelQuery } from './modelCatalog.js';
 import { THINKING_LEVELS, normalizeThinkingLevel } from '../llm/modelCapabilities.js';
@@ -310,6 +311,8 @@ export async function sendSessionMessage(p: { fromId: string; userId: string; to
       ? 'This session was not started by another session, so it has no "parent". Use a session id instead.'
       : 'No such session. Use an id from start_session, a <child_sessions_update>, a <session_message>, list_linked_sessions or search_sessions.');
   }
+  // 插件模式的会话只收本机输入框的一句:不起轮,也不写行(只写行的那条分支会让下一次本机发言回放这句)
+  if (rawConfigIsPluginMode(to.agent_config)) throw new Error('That session uses a mode added by a plugin and only takes messages typed on its computer.');
   if (relation === 'child') {
     const r = await sendToChildSession({ parentId: p.fromId, userId: p.userId, childId: toId, message: p.message, remote: p.remote, approvalCap: p.senderCap });
     return { title: r.title, queued: r.queued, rowOnly: false, relation };
@@ -569,6 +572,8 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   if (!kids.length) return;
   const [parent] = await query<any[]>(`SELECT id, user_id, app_id, model_id, agent_config, kind FROM chat_sessions WHERE id = ?`, [parentId]);
   if (!parent || parent.kind !== 'user') return;
+  // 插件模式的会话不收子会话回报(既不起轮也不写行);回报留着不送
+  if (rawConfigIsPluginMode(parent.agent_config)) return;
   // Direct chat topics can finish independently. Keep bundled reports for other sessions.
   const direct = !!decode(parent.agent_config).soloAgentSlug;
   if (!direct && kids.some((k) => busy.has(String(k.id)))) return;
