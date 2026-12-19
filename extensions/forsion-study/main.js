@@ -117,11 +117,9 @@ function mountProgress(host, card) {
     }
     if (!alive) return;
     box.textContent = '';
-    if (!s) {
-      el(box, 'p', 'st-muted', tr('答完第一道题并记下后，这里会列出这一章的知识点。', 'Topics of this chapter show here once the first question is answered and recorded.'));
-      card.update({ count: null });
-      return;
-    }
+    // 这条会话还没记过题(包括不是学习模式的会话):整张不画,空的学习会话由开场卡引导
+    if (!s) return void card.update({ count: null, hidden: true });
+    card.update({ hidden: false });
     el(box, 'div', 'st-chapter', s.chapter);
     const counts = { mastered: 0, learning: 0 };
     for (const t of s.topics) if (counts[t.level] !== undefined) counts[t.level]++;

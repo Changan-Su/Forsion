@@ -169,6 +169,11 @@ export function chatModeRender(modeId: string): (ChatModeRender & { plugin: stri
   return renders.get(modeId)
 }
 
+/** 全部已登记的渲染声明(快照)。 */
+export function chatModeRenders(): Array<ChatModeRender & { plugin: string }> {
+  return [...renders.values()]
+}
+
 export function subscribeChatModeRenders(cb: () => void): () => void {
   listeners.add(cb)
   return () => { listeners.delete(cb) }

@@ -405,7 +405,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   }, [running])
   useProcessFeed(messages) // 轮询 + 起 / 停进程后立刻刷(和输入卡上方的后台胶囊共用一份)
   const procs = useSessionProcesses(sessionId)
-  // 插件卡:内置模式一张不筛;插件模式的会话按它的声明筛(规则见 useModeRender.railPluginCards)
+  // 插件卡按会话的模式筛:内置模式只拿掉被点名为课题条 / 空会话卡的,插件模式按它的声明筛(规则见 useModeRender.railPluginCards)
   const allPlugins = useSummaryCards()
   const railModeId = useSessionModeId(sessionId)
   const knownModes = useKnownModeRenders(railModeId)
