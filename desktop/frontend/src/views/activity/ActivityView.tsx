@@ -13,7 +13,7 @@ import { agentName } from '../../agentName'
 import { subscribeInboxChannel } from '../../services/inboxChannel'
 import { readTanguChatViews } from '../../amadeus/plugins/tanguSeam'
 import { openSession, peekSession } from '../../sessionNav'
-import { visiblePeekHost } from '../../stores/childChatStore'
+import { useChildChat, visiblePeekHosts } from '../../stores/childChatStore'
 import { formatListTime } from '../../format/time'
 import { chatWithAgent, InboxReaderView } from '../inbox/InboxReaderView'
 import { SenderGlyph } from '../inbox/SenderGlyph'
@@ -363,8 +363,10 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
       // 随用随走(12-19):眼前有一块看得见的聊天,就在它右边的迷你会话小窗里打开这个会话(和聊天里点会话链接同一个小窗),
       // 小窗头上「进入完整会话」= 原来的整页。⌘ / Ctrl 点(小窗速览里;整页动态里 ⌘ 是多选)、没有可挂的聊天
       // (别的 Space、Mini、手机)、就是眼前这段对话 → 照旧切到 tangu 整页打开。
-      const host = e?.metaKey || e?.ctrlKey ? null : visiblePeekHost()
-      if (host && host !== s.id) { peekSession(host, s.id, title); return }
+      const hosts = e?.metaKey || e?.ctrlKey ? [] : visiblePeekHosts()
+      // 它已经在眼前(某块看得见的聊天就是它):收掉那块上开着的小窗再整页聚焦,别让旧小窗挡着它(同 peekSession 指回自己)
+      if (hosts.includes(s.id)) useChildChat.getState().close(s.id)
+      else if (hosts.length) { peekSession(hosts[hosts.length - 1], s.id, title); return }
       setActiveSpace('tangu'); openSession(s.id)
     }
     rows.push({ key, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:

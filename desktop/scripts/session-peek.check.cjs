@@ -177,9 +177,9 @@ async function main() {
     await win.locator('.child-chat-panel #tocmsg-da1').first().waitFor({ timeout: 10_000 }).catch(() => {})
     await sleep(400)
     const s8 = await state()
-    const s8x = await win.evaluate(() => ({ pop: !!document.querySelector('.act-pop'), panelD: !!document.querySelector('.child-chat-panel #tocmsg-da1'),
+    const s8x = await win.evaluate(() => ({ pop: !!document.querySelector('.act-pop'), panelD: !!document.querySelector('.child-chat-panel #tocmsg-da1'), panels: document.querySelectorAll('.child-chat-panel').length,
       mainD: [...document.querySelectorAll('#tocmsg-da1')].some((el) => !el.closest('.child-chat-panel')) }))
-    r.check('S8 动态里点会话条目 → 动态收起,迷你小窗显示它,主区仍是 P', s8.panel === D && s8x.panelD && !s8x.pop && s8.mainP && !s8x.mainD, JSON.stringify({ ...s8, ...s8x }))
+    r.check('S8 动态里点会话条目 → 动态收起,迷你小窗显示它,主区仍是 P', s8.panel === D && s8x.panelD && s8x.panels === 1 && !s8x.pop && s8.mainP && !s8x.mainD, JSON.stringify({ ...s8, ...s8x }))
     await win.screenshot({ path: path.join(dir, `activity-peek${process.env.LANG_EN ? '-en' : ''}.png`) })
 
     // ── S9 ⌘ / Ctrl 点 → 照旧整页 ──

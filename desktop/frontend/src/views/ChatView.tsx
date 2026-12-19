@@ -1097,9 +1097,9 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 动态浮层里的会话条目也开这块的小窗(它不在聊天里,拿不到 SessionPeekHost):登记自己,动态按「看得见」挑一块挂
   useEffect(() => {
     const el = chatViewRef.current
-    if (!el || params.childSurface || activityChat || !peekHost) return
+    if (!el || params.childSurface || activityChat || !peekHost || ownerSpace !== 'tangu' || showReview) return
     return registerPeekHost(el, peekHost)
-  }, [peekHost, params.childSurface, activityChat])
+  }, [peekHost, params.childSurface, activityChat, ownerSpace, showReview])
   const occupied = deskOpenNow || !!humanOpen
   const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
