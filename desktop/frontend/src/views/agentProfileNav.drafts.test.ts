@@ -1,0 +1,53 @@
+// @vitest-environment happy-dom
+import { adoptDraftHandoff, DRAFT_HANDOFF_EVENT, profileDrafts, stashDraftHandoff } from './agentProfileNav'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NormalAgentDef } from '../../../../tangu-agent/src/contracts/clientTypes'
+
+const def = (description: string) => ({ slug: 'writer', name: 'Writer', description } as unknown as NormalAgentDef)
+const entry = (description: string) => ({ draft: def(description), base: def('old'), fields: ['description'] as Array<keyof NormalAgentDef> })
+
+describe('agent profile draft handoff (floating panel → main window)', () => {
+  beforeEach(() => { profileDrafts.clear(); localStorage.clear(); vi.useRealTimers() })
+
+  it('carries the panel draft into an agent the main window has no draft for, once', () => {
+    profileDrafts.set('space:writer', entry('panel edit'))
+    stashDraftHandoff('writer')
+    profileDrafts.clear() // main window = another renderer, empty map
+    const fired = vi.fn(); window.addEventListener(DRAFT_HANDOFF_EVENT, fired)
+    expect(adoptDraftHandoff('writer')).toBe(true)
+    expect(profileDrafts.get('space:writer')?.draft.description).toBe('panel edit')
+    expect(fired).toHaveBeenCalledTimes(1)
+    expect(adoptDraftHandoff('writer')).toBe(false)
+    window.removeEventListener(DRAFT_HANDOFF_EVENT, fired)
+  })
+
+  it('never overwrites a draft the main window already holds for that agent', () => {
+    profileDrafts.set('space:writer', entry('panel edit'))
+    stashDraftHandoff('writer')
+    profileDrafts.set('space:writer', entry('main edit'))
+    expect(adoptDraftHandoff('writer')).toBe(false)
+    expect(profileDrafts.get('space:writer')?.draft.description).toBe('main edit')
+  })
+
+  it('ignores a handoff for another agent or a stale one, and clears it either way', () => {
+    profileDrafts.set('space:writer', entry('panel edit'))
+    stashDraftHandoff('writer')
+    profileDrafts.clear()
+    expect(adoptDraftHandoff('coder')).toBe(false)
+    expect(adoptDraftHandoff('writer')).toBe(false) // consumed by the mismatched read
+    profileDrafts.set('space:writer', entry('panel edit'))
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000)
+    stashDraftHandoff('writer')
+    profileDrafts.clear()
+    vi.setSystemTime(1_000_000 + 31_000)
+    expect(adoptDraftHandoff('writer')).toBe(false)
+  })
+
+  it('stashing with no draft clears any earlier handoff', () => {
+    profileDrafts.set('space:writer', entry('panel edit'))
+    stashDraftHandoff('writer')
+    profileDrafts.clear()
+    stashDraftHandoff('writer')
+    expect(adoptDraftHandoff('writer')).toBe(false)
+  })
+})
