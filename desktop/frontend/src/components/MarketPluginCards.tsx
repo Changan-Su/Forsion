@@ -32,7 +32,7 @@ registerMessages({
   'market.cardSourceOffHint': { zh: '在商店的来源菜单里打开它之后才能安装。', en: 'Turn it on in the store\'s sources menu to install.' },
 })
 const KIND_KEY: Record<string, string> = {
-  skill: 'market.kind.skill', agent: 'market.kind.agent', plugin: 'market.kind.plugin', 'amadeus-plugin': 'market.kind.plugin', space: 'market.kind.space', theme: 'market.kind.theme',
+  skill: 'market.kind.skill', agent: 'market.kind.agent', plugin: 'market.kind.plugin', 'amadeus-plugin': 'market.kind.plugin', space: 'market.kind.space', theme: 'market.kind.theme', automation: 'market.kind.automation',
 }
 type Ack = { scripts: number; audit: boolean }
 /** A source item waiting for the user (first install from the source / code / scripts or an audit warning). */

@@ -26,10 +26,13 @@ vi.mock('../../amadeusViews', () => ({ Breadcrumb: () => null, NoteTitle: () => 
 vi.mock('../../amadeusProperties', () => ({ AmadeusPropertiesPanel: () => null }))
 const nav = vi.hoisted(() => ({ openNote: vi.fn(), openFile: vi.fn(), revealHeadingWhenReady: vi.fn() }))
 vi.mock('../../amadeusNav', () => nav)
+const link = vi.hoisted(() => ({ previewNote: vi.fn(async () => true) }))
+vi.mock('../../linkNavigation', () => link)
 
 const { usePluginStore, findFileType, matchFileType, fileTypeBaseName, setFileOpener, syncFileOpeners, fileOpenerChoice, claimsFileType, FILE_OPENERS_KEY, BUILTIN_OPENER } = await import('./pluginStore')
 const { createPluginViewSurface } = await import('./viewSurface')
 const { pageStoreFor, usePageStore } = await import('../store/pageStore')
+await import('../../linkNavigation')
 await import('../../amadeusNav') // 先把桩模块求值一次:两次并发的首次动态 import 在 vitest 里拿到的不是同一份导出
 type Ctx = import('./types').PluginContext
 type FileType = import('./types').FileTypeContribution
@@ -256,6 +259,44 @@ describe('③b 毁档防线:插件够得着的另外两个页加载入口', () =
     await vi.waitFor(() => expect(nav.openNote).toHaveBeenCalledTimes(3))
     await new Promise((r) => setTimeout(r, 0))
     expect(nav.revealHeadingWhenReady).toHaveBeenCalledTimes(1)
+  })
+  // 12-19:Calendar 待办的来源笔记先进链接预览栈。负对照(实跑):去掉 preview 分支 → 前两条红;不判 newTab / reuseKey /
+  // activate:false → 「整页落点不进预览」红;previewNote 返回 false 后不回落 → 「开不了照旧整页」红。
+  it('ctx.app.openNote 带 preview:先进预览栈并带上标题,进了就不再整页开', async () => {
+    nav.openNote.mockClear(); nav.revealHeadingWhenReady.mockClear(); link.previewNote.mockClear(); link.previewNote.mockResolvedValue(true)
+    const ctx = ctxOf('preview-open')
+    ctx.app.openNote?.('日记.md', { preview: true, heading: ' 周计划 ' })
+    await vi.waitFor(() => expect(link.previewNote).toHaveBeenCalledWith('日记.md', '周计划'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(nav.openNote).not.toHaveBeenCalled()
+    expect(nav.revealHeadingWhenReady).not.toHaveBeenCalled()
+    ctx.app.openNote?.('日记.md', { preview: true })
+    await vi.waitFor(() => expect(link.previewNote).toHaveBeenLastCalledWith('日记.md', undefined))
+  })
+
+  it('ctx.app.openNote 带 preview:预览开不了 → 照旧整页开并跳标题', async () => {
+    nav.openNote.mockClear(); nav.revealHeadingWhenReady.mockClear(); link.previewNote.mockClear(); link.previewNote.mockResolvedValue(false)
+    const ctx = ctxOf('preview-fallback')
+    ctx.app.openNote?.('日记.md', { preview: true, heading: '周计划' })
+    await vi.waitFor(() => expect(nav.revealHeadingWhenReady).toHaveBeenCalledWith('日记.md', '周计划'))
+    expect(link.previewNote).toHaveBeenCalledTimes(1)
+    expect(nav.openNote).toHaveBeenCalledTimes(1)
+    link.previewNote.mockResolvedValue(true)
+  })
+
+  it('ctx.app.openNote 带 preview 又要 newTab / reuseKey / activate:false / 非笔记路径:整页落点不进预览', async () => {
+    nav.openNote.mockClear(); nav.openFile.mockClear(); link.previewNote.mockClear(); link.previewNote.mockResolvedValue(true)
+    const ctx = ctxOf('preview-skip')
+    ctx.app.openNote?.('日记.md', { preview: true, newTab: true })
+    await vi.waitFor(() => expect(nav.openNote).toHaveBeenLastCalledWith('日记.md', expect.objectContaining({ newTab: true })))
+    ctx.app.openNote?.('日记.md', { preview: true, reuseKey: 'doc' })
+    await vi.waitFor(() => expect(nav.openNote).toHaveBeenLastCalledWith('日记.md', expect.objectContaining({ reuseKey: 'doc' })))
+    ctx.app.openNote?.('日记.md', { preview: true, activate: false })
+    await vi.waitFor(() => expect(nav.openNote).toHaveBeenLastCalledWith('日记.md', expect.objectContaining({ activate: false })))
+    expect(nav.openNote).toHaveBeenCalledTimes(3)
+    ctx.app.openNote?.('资料/书.pdf', { preview: true })
+    await vi.waitFor(() => expect(nav.openFile).toHaveBeenCalledWith('资料/书.pdf'))
+    expect(link.previewNote).not.toHaveBeenCalled()
   })
 })
 

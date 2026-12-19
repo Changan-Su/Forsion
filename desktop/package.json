@@ -379,6 +379,7 @@
     "check:addons": "node scripts/addon-smoke.electron.cjs",
     "check:addon-engine": "node scripts/addon-engine-half.electron.cjs",
     "check:plugin-automation": "node scripts/plugin-automation.electron.cjs",
+    "check:market-automation": "node scripts/market-automation.electron.cjs",
     "check:addon-proposals": "node scripts/addon-proposals.check.cjs",
     "check:pluginsync": "node scripts/plugin-install-sync.check.cjs",
     "check:pluginzip": "node scripts/plugin-zip.check.cjs",
