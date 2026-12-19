@@ -12,10 +12,34 @@ const rescan = vi.fn(async () => ({}))
 const installed = vi.fn(async () => false)
 vi.mock('./services/backendService', () => ({ rescanPlugins: () => rescan() }))
 vi.mock('./services/engine/targets', () => ({ homeTarget: () => 'home' }))
+const reinstalled = vi.fn()
+vi.mock('./amadeus/plugins/addons/engineHalf', () => ({ addonEngineReinstalled: () => reinstalled() }))
 
-beforeEach(() => { store.enable.mockClear(); rescan.mockClear(); installed.mockClear(); vi.stubGlobal('window', { amadeus: {} }) })
+beforeEach(() => { store.enable.mockClear(); rescan.mockClear(); installed.mockClear(); reinstalled.mockClear(); vi.stubGlobal('window', { amadeus: {} }) })
 
 describe('afterMarketInstall', () => {
+  it('拓展带工具和技能(装载器标了 addonEngineHalf):不走普通捆绑包的重扫 / 重启,广播 addonEngine 让主窗口重扫再点名', async () => {
+    const addon = { id: 'kit', addonEngineHalf: true, bundle: { dir: 'market-x', enginePlugins: ['kit-tools'], agents: [], skills: ['kit-guide'], spaces: [] } }
+    fresh.mockResolvedValue({ before: [], after: [addon], fresh: [addon] })
+    const { afterMarketInstall } = await import('./marketPostInstall')
+    const { announceExtensionsChanged } = await import('./amadeusPlugins')
+    vi.mocked(announceExtensionsChanged).mockClear()
+    const r = await afterMarketInstall('amadeus-plugin', { id: 'kit' }, false, () => {})
+    await vi.waitFor(() => expect(reinstalled).toHaveBeenCalledTimes(1))
+    expect(r.restart).toBe(false)
+    expect(installed).not.toHaveBeenCalled()
+    expect(rescan).not.toHaveBeenCalled()
+    expect(announceExtensionsChanged).toHaveBeenCalledWith('amadeus-plugin', ['kit'], undefined, { addonEngine: true })
+  })
+
+  it('新版去掉了工具和技能(装之前带):照样让引擎重扫再点名,撤掉旧的', async () => {
+    fresh.mockResolvedValue({ before: [{ id: 'kit', addonEngineHalf: true }], after: [{ id: 'kit' }], fresh: [] })
+    const { afterMarketInstall } = await import('./marketPostInstall')
+    await afterMarketInstall('amadeus-plugin', { id: 'kit' }, true, () => {})
+    await vi.waitFor(() => expect(reinstalled).toHaveBeenCalledTimes(1))
+    expect(installed).not.toHaveBeenCalled()
+  })
+
   it('invalidates engine observations in other windows only after the host rescan settles', async () => {
     const { afterMarketInstall } = await import('./marketPostInstall')
     const { announceExtensionsChanged } = await import('./amadeusPlugins')

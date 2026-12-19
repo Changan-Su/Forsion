@@ -1019,6 +1019,15 @@ An add-on can also bring Tangu a tool (an engine plugin in `tangu-plugins/<id>/`
 
 After installing, have Tangu call the tool once in a new chat and look at what it returns (for a skills-only add-on, ask it to use the skill). Installed files alone don't mean Tangu can use it yet. If it isn't there, the add-on's row under Settings › Plugins › <base> › Add-ons says why (not installed, name taken, restart needed). The switch and the naming are host policy, not a security boundary, at the same level as the existing install-plugin and enable-plugin interfaces.
 
+**Publishing to the Store** (2026-12-19+). An add-on with tools and skills can be submitted and is listed under its base like any other add-on.
+
+- The Store checks the package it will hand out (on the submission check, on submit, on update and at review): `agents/` at the package root is refused; with `tangu-plugins/` or `skills/`, the manifest's `minAppVersion` must be written as `x.y.z` (no `v`) and be at least `2.15.3`, otherwise it is refused.
+- Review is the same as for a plain plugin with engine code: engine code can read and write files on this computer, so it is reviewed as code with full permissions. A skills-only add-on counts as having code too.
+- On the install card and the Store page, one more line sits under the permission line: "This add-on carries engine code that runs in the Tangu engine; the choices about reading the original plugin's data don't apply to it." A skills-only add-on says it carries skills that change how Tangu works. Phones don't show it (phones don't load this half of an add-on).
+- Older Forsion versions show the version they need in the Store, going by `minAppVersion`, and can't install it.
+- Where "Add-on tools and skills" is off, installing such an add-on from the Store is refused before unpacking, with the reason in the error. Where it is on, the host has the engine rescan and then names it, the same path as **Install in my Forsion**. Turning it off or uninstalling it in Settings › Plugins takes its tools and skills away.
+- No in-place updates yet: when an installed add-on of this kind has a new version, the Store's auto-update does not swap it in, and **Update** asks you to uninstall first. Uninstall it, then install the new version.
+
 **Declare which of the base's tools it uses** (2026-12-19+, optional). When the add-on's skill or tool works together with tools the base's own engine plugin registers, list them in its `extends` entry, by the names the base's author wrote:
 
 ```json

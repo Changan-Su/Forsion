@@ -25,6 +25,15 @@ registerMessages({
     zh: '此插件以你的完整权限运行，可以用你的账号操作。只安装你信任的作者。',
     en: 'This plugin runs with your full permissions and can act with your account. Only install plugins from authors you trust.',
   },
+  // 拓展带自己的工具和技能(第 5 期第 7 步):商店那份包里有 tangu-plugins/ 或 skills/(服务端 touches.engine)时,权限那一行下面再多一行
+  'market.addonEngine.tools': {
+    zh: '这个拓展带引擎代码，在 Tangu 引擎里运行；读原插件数据的勾选管不到它。',
+    en: 'This add-on carries engine code that runs in the Tangu engine; the choices about reading the original plugin\'s data don\'t apply to it.',
+  },
+  'market.addonEngine.skills': {
+    zh: '这个拓展带技能，会改变 Tangu 做事的方式；读原插件数据的勾选管不到它。',
+    en: 'This add-on carries skills that change how Tangu works; the choices about reading the original plugin\'s data don\'t apply to them.',
+  },
   'market.sources.notReviewed': { zh: '这个来源没经过 Forsion 审核。', en: 'This source has not been reviewed by Forsion.' },
   'market.review.reviewed': { zh: '已审核', en: 'Reviewed' },
   'market.review.unreviewed': { zh: '未审核', en: 'Unreviewed' },
@@ -124,6 +133,27 @@ export function PluginPermissionNote({ id, then }: { id?: string; then?: string 
   const { t, locale } = useI18n()
   const text = t(currentPlatform() === 'mobile' ? 'market.permission.mobile' : 'market.permission.desktop')
   return <p className="mk-permission-note" data-market-permission-note={id ?? ''}>{then ? `${text}${locale === 'zh' ? '' : ' '}${then}` : text}</p>
+}
+
+/**
+ * The add-on's engine half as the Store read it from the released package (`touches.engine`: tools = tangu-plugins/,
+ * skills = skills/): one more honest line under the permission line. Not on phones (add-ons' engine halves only load in
+ * this computer's engine). Nothing when the Store did not say (no line is not a promise either: the install still
+ * goes through the host's own gate).
+ */
+export function AddonEngineNote({ card, id }: { card: unknown; id?: string }) {
+  const { t } = useI18n()
+  const engine = addonEngineOf(card)
+  if (!engine || currentPlatform() === 'mobile') return null
+  return <p className="mk-permission-note" data-market-addon-engine-note={id ?? ''} data-engine={engine.tools ? 'tools' : 'skills'}>{t(engine.tools ? 'market.addonEngine.tools' : 'market.addonEngine.skills')}</p>
+}
+/** `touches.engine` on a Store card (an add-on): what its package brings to Tangu; null = not said / nothing. */
+export function addonEngineOf(card: unknown): { tools: boolean; skills: boolean } | null {
+  const touches = card && typeof card === 'object' ? (card as { touches?: unknown }).touches : null
+  const e = touches && typeof touches === 'object' ? (touches as { engine?: unknown }).engine : null
+  if (!e || typeof e !== 'object') return null
+  const tools = (e as { tools?: unknown }).tools === true, skills = (e as { skills?: unknown }).skills === true
+  return tools || skills ? { tools, skills } : null
 }
 
 /** The Store review mark beside the author: reviewed, or not (only when the Store says so). */
