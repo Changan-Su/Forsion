@@ -9,7 +9,12 @@
 .act-list button, .act-reader > .act-back { font: inherit; color: var(--text-muted); background: transparent; border: none; cursor: pointer; padding: 6px; border-radius: var(--radius-sm); }
 .act-list button:disabled { opacity: .45; cursor: default; }
 .act-list header { padding-inline: 6px; min-height: 30px; }
-.act-list strong { flex: 1; font-size: var(--ui-font-title); }
+.act-list header > .act-title { min-width: 0; white-space: nowrap; }
+.act-list header > .act-head-gap { flex: 1; }
+.act-list .act-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-title); }
+.act-list header > strong.act-title { overflow: hidden; text-overflow: ellipsis; font-size: var(--ui-font-title); }
+.act-list button.act-title { gap: 3px; color: var(--text); padding: 3px 6px; margin-left: -6px; }
+.act-list button.act-title > svg { flex: none; color: var(--text-muted); }
 .act-list label { border-radius: var(--radius-sm); background: var(--bg-hover); padding: 8px; color: var(--text-muted); }
 .act-list input { width: 100%; min-width: 0; background: transparent; font: inherit; color: var(--text); border: none; }
 .act-list button:hover { color: var(--text); background: var(--bg-hover); }
@@ -45,7 +50,6 @@
 /* 只给带「回复」按钮的行让位;待处理行没有按钮,未读点要和其它行一样贴在右侧 */
 .act-pop .act-session:has(.act-answer) > .act-item { padding-right: 80px; }
 .act-list .act-answer { position: absolute; right: 5px; top: 13px; }
-.act-list .act-readall { white-space: nowrap; font-size: var(--ui-font-meta); }
 .act-undo { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: var(--ui-font-meta); color: var(--text-muted); }
 .act-undo span { flex: 1; }
 .act-list .act-undo button { color: var(--accent-ink); font-size: var(--ui-font-meta); padding: 3px 7px; }
@@ -96,7 +100,12 @@
 }
 .act-item small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: var(--ui-font-meta); color: var(--text-muted); }
 .ntf-actions { display: flex; gap: 6px; }
-.act-recipient { min-width: 0; max-width: 48%; color: var(--text); background: var(--bg-hover); border: none; border-radius: var(--radius-sm); padding: 5px; font: inherit; cursor: pointer; }
+.act-recipient-menu { min-width: 200px; max-width: 280px; max-height: 320px; overflow-y: auto; }
+.act-recipient-menu > button { gap: 8px; }
+.act-recipient-menu .ibx-ava, .act-recipient-menu .ibx-ava-fallback { width: 20px; height: 20px; flex: none; font-size: var(--ui-font-caption); }
+.act-recipient-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.act-recipient-count { flex: none; color: var(--text-muted); font-size: var(--ui-font-meta); font-variant-numeric: tabular-nums; }
+.act-recipient-check { flex: none; }
 .act-observe, .act-discussion small, .act-discussion time { color: var(--text-muted); font-size: var(--ui-font-meta); }
 .act-observe { padding-inline: 6px; }
 .act-discussion { padding: 24px; width: 100%; max-width: 740px; margin-inline: auto; overflow: auto; overflow-wrap: anywhere; }
