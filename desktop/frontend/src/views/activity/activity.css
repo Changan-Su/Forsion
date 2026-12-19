@@ -60,7 +60,8 @@
 .act-peek > header { display: flex; align-items: center; gap: 8px; padding: 9px 13px; }
 .act-peek > header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .act-peek-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.act-peek .ibx-reader { height: auto; overflow: visible; }
+/* 阅读器自带 --bg 底色,嵌进浮层会和头尾的浮层底色拉出色差,速览里跟着浮层走 */
+.act-peek .ibx-reader { height: auto; overflow: visible; background: transparent; }
 .act-peek .ibx-reader-wrap { max-width: none; padding: 2px 18px 12px; }
 /* 标题已在头部;发件行缩成一行小字,阅读器自带的那排图标(含删除)由底部 ≤3 个操作代替 */
 .act-peek .ibx-reader-title, .act-peek .ibx-reader-actions { display: none; }
