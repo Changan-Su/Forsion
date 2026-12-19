@@ -34,6 +34,7 @@ import { ProjectProfile, useProjectSubject, useProjectWorkspace } from './Projec
 import { AgentSkillsPanel, moveAgentSkillsDraft } from './AgentSkillsPanel'
 import { CapabilityMenu, type CapabilityMenuItem } from '../components/CapabilityMenu'
 import { AgentUninstallDialog } from '../components/UninstallDialog'
+import { ConfirmDialog } from '@amadeus/components/Dialogs'
 import { AGENT_SYNC_SEALED } from '../../../../tangu-agent/src/contracts/agentSyncSeal'
 import { useDetailsSubject } from '../stores/detailsSubject'
 import type { RecordJump } from '../services/recordJump'
@@ -400,6 +401,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const [pendingSkillsOff, setPendingSkillsOff] = useState<string[]>([])
   const [startFrom, setStartFrom] = useState(create?.copiedFrom?.slug || '')
   const [pickCopy, setPickCopy] = useState(false)
+  const [copyAsk, setCopyAsk] = useState<Pick<NormalAgentDef, 'slug' | 'systemPrompt' | 'soul'> | null>(null)
   const pickerRef = useRef<HTMLSpanElement>(null)
   useEffect(() => { if (pickCopy) { pickerRef.current?.querySelector('button')?.click(); setPickCopy(false) } }, [pickCopy])
   const createdSlug = useRef<string | null>(null) // POST 成功后记下:之后哪一步失败都不再建第二个
@@ -685,8 +687,10 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     { id: 'scratch', label: t('agentProfile.startBlank'), selected: !startFrom, onSelect: () => { if (startFrom) { patch({ systemPrompt: '', soul: '' }); setStartFrom('') } } },
     { id: 'copy', label: t('agentProfile.startCopy'), hint: startFrom ? t('agentProfile.startCopiedFrom', { name: copiedName }) : t('agentProfile.startCopyHint'), selected: !!startFrom, onSelect: () => setPickCopy(true) },
   ]
-  const copyItems: CapabilityMenuItem[] = (roster || []).filter((a) => !a.standInOf).map((a) => ({ id: a.slug, label: agentName(a), hint: agentDescription(a, t) || undefined, selected: startFrom === a.slug,
-    onSelect: () => { patch({ systemPrompt: a.systemPrompt || '', soul: a.soul || '' }); setStartFrom(a.slug) } }))
+  // 已填了指令或人格再选「复制」:先问一句再覆盖;两个框都空就直接填
+  const applyCopy = (a: Pick<NormalAgentDef, 'slug' | 'systemPrompt' | 'soul'>) => { patch({ systemPrompt: a.systemPrompt || '', soul: a.soul || '' }); setStartFrom(a.slug) }
+  const copyItems: CapabilityMenuItem[] =(roster || []).filter((a) => !a.standInOf).map((a) => ({ id: a.slug, label: agentName(a), hint: agentDescription(a, t) || undefined, selected: startFrom === a.slug,
+    onSelect: () => { if (draft.systemPrompt?.trim() || draft.soul?.trim()) setCopyAsk(a); else applyCopy(a) } }))
   const equipment = (kind: 'skills' | 'mcp') => {
     const key = kind === 'skills' ? 'enabledSkillIds' : 'enabledMcpServers'
     const selected = draft[key]
@@ -848,6 +852,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
           <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label={t('agentProfile.avatarChange')} disabled={avatarBusy || busy} onChange={(e) => void pickAvatar(e)} />
         </label>}
         {!fixed && !creating && s.avatar && <button type="button" className="agent-portrait-remove" title={t('agentProfile.avatarRemove')} aria-label={t('agentProfile.avatarRemove')} disabled={avatarBusy} onClick={() => void removeAvatar()}><X size={11} /></button>}
+        {/* 草稿态:暂存的头像只在本地,清除即丢掉暂存,不发请求 */}
+        {creating && pendingAvatar && <button type="button" className="agent-portrait-remove" title={t('agentProfile.avatarRemove')} aria-label={t('agentProfile.avatarRemove')} disabled={avatarBusy || busy} onClick={() => setPendingAvatar(null)}><X size={11} /></button>}
       </div>
       {/* 12-18 收紧成三行:名称 + 状态 / 文件夹名 · 另一种语言的名字 · 显示方式 / 简介。字段一个不删,仍原地编辑 */}
       <div className="agent-character-identity">
@@ -884,6 +890,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         <CapabilityMenu label={t('agentProfile.startFrom')} className="btn agent-start-trigger" selection disabled={busy} items={startItems}><span>{t('agentProfile.startFrom')}</span><ChevronDown size={13} /></CapabilityMenu>
         {/* 「复制已有 Agent…」选中后在同一位置弹出选人菜单(带搜索);这颗触发器只作锚点 */}
         <span ref={pickerRef} className="agent-start-picker" aria-hidden="true"><CapabilityMenu label={t('agentProfile.startCopy')} className="btn" selection searchLabel={t('agentProfile.search')} items={copyItems}><span /></CapabilityMenu></span>
+        {copyAsk && <ConfirmDialog title={t('agentProfile.copyReplaceAsk')} confirmLabel={t('agentProfile.copyReplace')} danger={false} onConfirm={() => { applyCopy(copyAsk); setCopyAsk(null) }} onClose={() => setCopyAsk(null)} />}
       </span>}
       {compact && !nav.inPanel && (<button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => openAgentProfile(agent.slug)}><ExternalLink size={15} /></button>)}
     </header>
