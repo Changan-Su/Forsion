@@ -1,5 +1,5 @@
 import { protectedPersona } from '../contracts/personaMigration.js';
-import { pluginSourceTag } from '../contracts/modeProvenance.js';
+import { pluginSourceTag } from '../services/pluginSourceTag.js';
 import { query } from '../core/db.js';
 import { PLUGIN_SOURCE } from '../contracts/entryMark.js';
 import { parsePluginMode } from '../core/modeTable.js';

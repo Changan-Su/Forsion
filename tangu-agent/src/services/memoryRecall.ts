@@ -1,5 +1,6 @@
 /** Bounded lexical recall. No embedding calls, background index, or retained copies of forgotten facts. */
-import { pluginSourceOf, pluginSourceTag } from '../contracts/modeProvenance.js';
+import { pluginSourceOf } from '../contracts/modeProvenance.js';
+import { pluginSourceTag } from './pluginSourceTag.js';
 import { listPluginModes } from './pluginModes.js';
 import { deps } from '../seams/runtime.js';
 import { currentAgentSlug, currentDisplayAgentSlug, currentRunUserId, currentStandIn } from '../seams/runContext.js';

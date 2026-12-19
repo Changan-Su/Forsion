@@ -2,7 +2,8 @@
  * 记忆/日志工具:remember / log_event / read_log(execute 体从 registry.ts 原样搬移)。
  * 经 deps().brain.memory 落云端(或 standalone 的 httpBrain)。
  */
-import { markPluginFact, pluginSourceOf, pluginSourceTag } from '../../contracts/modeProvenance.js';
+import { pluginSourceOf } from '../../contracts/modeProvenance.js';
+import { markPluginFact, pluginSourceTag } from '../../services/pluginSourceTag.js';
 import { takeModeMemoryQuota } from '../../services/modeMemoryQuota.js';
 import { standInOf } from '../../services/accessDomain.js';
 import { deps, isConfigured } from '../../seams/runtime.js';

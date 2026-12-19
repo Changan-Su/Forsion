@@ -6,7 +6,7 @@ import { configureTangu } from '../seams/runtime.js';
 import { runWithAgentSlug, setRunStandIn } from '../seams/runContext.js';
 import { createLocalMemoryBrain } from '../adapters/standalone/localMemoryBrain.js';
 import { createMemoryRepository } from './memoryRepository.js';
-import { pluginSourceTag } from '../contracts/modeProvenance.js';
+import { pluginSourceTag } from './pluginSourceTag.js';
 import { buildAgentMemoryContext, MEMORY_RECALL_BUDGET, MEMORY_RECALL_MAX_CHARS, memoryQueryTerms } from './memoryRecall.js';
 import { searchSessions } from './sessionSearch.js';
 import { flushMemoryUseForTests, readMemoryUse } from './memoryUsage.js';

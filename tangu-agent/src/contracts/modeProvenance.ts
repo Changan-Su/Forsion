@@ -8,24 +8,19 @@
  *
  * 回忆时这类条目标成「由某个插件记下的材料」(memoryRecall.ts pluginMaterialLabel)。
  */
-import { createHash } from 'node:crypto';
 import { pluginSourceOfLine, stripAllMarks, withMark } from './entryMark.js';
 
-const PREFIX = 'p.';
-
-/** 插件 id → 记号里的来源值。 */
-export function pluginSourceTag(pluginId: string): string {
-  return PREFIX + createHash('sha256').update(pluginId).digest('hex').slice(0, 12);
-}
+/** 来源值的前缀:`p.` + 插件 id 的 sha256 前 12 位(要哈希,在 services/pluginSourceTag.ts;契约里只认不算)。 */
+export const PLUGIN_SOURCE_PREFIX = 'p.';
 
 /** 这一行是不是插件模式写的;是就返回来源值(p.xxxx)。 */
 export function pluginSourceOf(line: string): string | null {
   return pluginSourceOfLine(line);
 }
 
-/** 给插件模式写的一条事实打上来源(覆盖模型自己写的记号:来源由宿主定,模型和插件都改不了)。 */
-export function markPluginFact(fact: string, pluginId: string): string {
-  return withMark(stripAllMarks(fact).trim(), { by: 'agent', from: pluginSourceTag(pluginId) });
+/** 给插件模式写的一条事实打上来源值(覆盖模型自己写的记号:来源由宿主定,模型和插件都改不了)。 */
+export function markWithPluginSource(fact: string, source: string): string {
+  return withMark(stripAllMarks(fact).trim(), { by: 'agent', from: source });
 }
 
 /** 整段记忆原文去掉插件记下的行:Muse 周期简报、代批这类把记忆当「用户的长期记忆 / 已知偏好」交给模型的路不收插件材料。 */
