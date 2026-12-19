@@ -613,7 +613,9 @@ const blockedLabel = (t: (k: string, v?: Record<string, string>) => string, p: A
         ? t('settings.amadeusPlugins.blockedDevFileExt')
         : p.blocked === 'desktopOnly'
           ? t('settings.amadeusPlugins.blockedDesktopOnly')
-          : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
+          : p.blocked === 'signature'
+            ? t('settings.amadeusPlugins.blockedSignature', { reason: p.blockedReason || '' })
+            : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
 
 /** 内部接口徽章(2026-11-16+):声明了 internals 才有;要了第二级的颜色更重。卡片与详情页同款。
  *  第二级要和第一级一起声明才生效,只声明了 internals-raw 的照「没声明」处理(宿主不注入)。 */

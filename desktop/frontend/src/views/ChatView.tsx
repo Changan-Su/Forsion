@@ -105,7 +105,7 @@ import { QuotaAdvisoryBanner } from '../components/QuotaAdvisoryBanner'
 import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
-import { isAgentDm, dmTimeRows, useDmTagSync, useDmTags } from './chat2/dm'
+import { CHAT_TOPIC_PREFIX, isAgentDm, dmTimeRows, useDmTagSync, useDmTags, useDmTopics } from './chat2/dm'
 import { DmContactBar, DmEmpty, DmHero, DmTimeRow, useDmNativeChrome } from './chat2/DmParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
@@ -182,6 +182,8 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
   const st = useApp.getState()
   void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid, undefined, expectedTail)).then((ok) => { if (!ok) done() }, done)
 }
+
+const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 
 export function ChatView({ leaf, params }: ViewProps) {
   const { t } = useI18n()
@@ -985,15 +987,29 @@ export function ChatView({ leaf, params }: ViewProps) {
   const museCards = useMusePendingCards(mvCfg.soloAgentSlug === 'muse' && !params.childSurface, activeId, `${activeMessages.length}:${running}`)
   // 外部引擎在别处等你批准(融合插件:DSH 的审批在工作台里等着)——挡着这一轮,排最前
   const engineNotices = useApp((st) => (activeId ? st.engineNoticesBySession[activeId] : undefined))
+  // Agent 私聊:分出去的子会话在等你批准 → 它的审批卡也进这叠卡片(12-19 用户选 B,权限不放宽)。卡的内容来自子会话 run 的事件流,
+  // 所以先替它补加载历史、接上还在跑的 run;审批照旧挂在子会话的消息上、按子会话兑现。
+  const dmTopicList = useDmTopics(dm ? activeId : null)
+  const waitingKids = useMemo(() => dmTopicList.filter((x) => x.status === 'wait' && !x.id.startsWith(CHAT_TOPIC_PREFIX)), [dmTopicList])
+  const waitingKey = waitingKids.map((x) => x.id).join(',')
+  // 连上 / 重连后再接一次(断线时那次读失败了)
+  const connOk = useApp((st) => st.connState === 'ok')
+  useEffect(() => { if (connOk) for (const id of waitingKey ? waitingKey.split(',') : []) void useApp.getState().attachSessionRuns(id) }, [waitingKey, connOk]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 只订阅等着的那几个子会话的消息(别的会话流式时不重画这一页)
+  const kidMessages = useApp(useShallow((st) => (waitingKey ? waitingKey.split(',').map((id) => st.messagesBySession[id]) : NO_KID_MESSAGES)))
+  const childApprovals = useMemo(() => waitingKids.flatMap((k, i) => pendingPromptsOf(kidMessages[i])
+    .flatMap((p) => (p.kind === 'approval' ? [{ kind: 'child-approval' as const, id: p.id, messageId: p.messageId, childId: k.id, childTitle: k.title || '', req: p.req }] : []))),
+  [waitingKids, kidMessages])
   const deckItems = useMemo<DeckItem[]>(() => [
     ...(engineNotices ?? []).map((notice) => ({ kind: 'notice' as const, id: `notice:${notice.id}`, messageId: '', notice, engineId: composerEngine, agentSlug: runAgentSlug || undefined })),
     ...pendingApprovals,
+    ...childApprovals,
     ...museApprovals.map((info) => ({ kind: 'muse-approval' as const, id: `muse:${info.id}`, messageId: '', info })),
     ...pendingTasks,
     ...pendingHuman.map((h) => (h.agentName || !chatAgentName ? h : { ...h, agentName: chatAgentName })), // 同流里那张的署名
     ...pendingCreations,
     ...museCards.map((card) => ({ kind: 'muse-card' as const, id: `muse-card:${card.id}`, messageId: '', card })),
-  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, museCards, chatAgentName])
+  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, museCards, chatAgentName])
   const deck = deckItems.length ? (
     <ApprovalTray
       // 每个会话一份托盘状态(收起 / 展开项 / 已送出锁),别从上一个会话带过来
@@ -1001,6 +1017,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       sessionId={activeId ?? undefined}
       items={deckItems}
       onDecide={(mid, aid, action, args) => s.decideApproval(mid, aid, action, args, activeId)}
+      onDecideIn={(sid, mid, aid, action, args) => s.decideApproval(mid, aid, action, args, sid)}
       onAnswer={(mid, iid, ans) => s.answerInquiry(mid, iid, ans, activeId)}
       onTask={(card, landing) => runTaskCard(card, landing, activeId)}
     />

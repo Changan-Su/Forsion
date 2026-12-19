@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { addWidgetToBoard, moveWidgetOnBoard, parseWidgetRef, readBoardWidgets, removeWidgetFromBoard, setWidgetScope, widgetRefSource } from './widgetBoard'
+import { addWidgetToBoard, homeIdOfBlock, moveWidgetOnBoard, parseWidgetRef, readBoardWidgets, removeWidgetFromBoard, setWidgetScope, widgetRefSource } from './widgetBoard'
 import { parseWidget } from './dashboard'
+import { componentKey } from './componentRef'
 import { readDash3Layout } from './dashboard3'
 import { extractFrontmatterExtra } from './compiler/split'
 
@@ -80,5 +81,15 @@ describe('board edits', () => {
     expect(ids(next)).toEqual(['w_a', 'w_b'])
     expect(next).not.toContain('dashboard3')
     expect(next).toContain('dashboard2')
+  })
+})
+
+describe('homeIdOfBlock(仪表盘块 → 主页卡 id)', () => {
+  it('插件组件 → plugin:<插件>/<组件>,参数不论;Agent 小组件 → w_…;别的 → null', () => {
+    expect(homeIdOfBlock(widgetRefSource({ id: componentKey('forsion-calendar', 'todo', {})! }))).toBe('plugin:forsion-calendar/todo')
+    expect(homeIdOfBlock('```widget\ncomponent: forsion-calendar/today\nparams: {"n":3}\n```')).toBe('plugin:forsion-calendar/today')
+    expect(homeIdOfBlock(widgetRefSource({ id: 'w_abc' }))).toBe('w_abc')
+    expect(homeIdOfBlock('hello')).toBeNull()
+    expect(homeIdOfBlock('```widget\ncomponent: Bad Id\n```')).toBeNull()
   })
 })

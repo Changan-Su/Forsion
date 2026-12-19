@@ -7,6 +7,7 @@ import {
   DASH3_ROW_PX, clampCell, colsForWidth, composeDash3Rows, fitDash3Cell, grid3IsStale, migrateCanvasToGrid, moveCard, orderedIds,
   packDash3Rows, readDash3Layout, readDashMode, reconcileGrid, renumber, setDash3InFm, setDashModeInFm, spanFor,
   DASH3_PIN_KEY, colFor, dropIntoRow, fitRow, layoutDash3Rows, moveBeside, nextPinRow, readDash3Pins, reconcilePins, setDash3PinsInFm,
+  DASH3_SIZED_KEY, readDash3Sized, reconcileSized, setDash3SizedInFm,
 } from './dashboard3'
 
 describe('dashboard3 读写往返', () => {
@@ -365,5 +366,32 @@ describe('moveBeside', () => {
     const seq = ['a', 'b']
     expect(moveBeside(seq, 'a', 'a', true)).toBe(seq)
     expect(moveBeside(seq, 'a', 'x', true)).toBe(seq)
+  })
+})
+
+describe('定过尺寸的卡(dashboard3s:)', () => {
+  it('写入 → 读回往返;和布局 / 行位串在同一份 fm 上互不打扰', () => {
+    let fm = setDash3InFm('title_extra: 保留我', { '1': { order: 0, w: 4, h: 3 }, '12': { order: 1, w: 3, h: 2 } })!
+    fm = setDash3PinsInFm(fm, { '12': { row: 2, col: 0 } })!
+    const text = setDash3SizedInFm(fm, ['12', '1', '1'])!
+    expect(text).toContain(`${DASH3_SIZED_KEY}: [ "1", "12" ]`)
+    const back = readDash3Sized(text)
+    expect(back.ok && back.ids).toEqual(['1', '12'])
+    expect(readDash3Layout(text).ok && readDash3Pins(text).ok).toBe(true)
+    expect(text).toContain('title_extra: 保留我')
+    expect(setDash3SizedInFm(text, [])).not.toContain(DASH3_SIZED_KEY)
+  })
+  it('三态:没有 = 空;数字 id 照认;坏值 / 坏 YAML = 读不懂(不当空)', () => {
+    expect(readDash3Sized('')).toEqual({ ok: true, ids: [] })
+    expect(readDash3Sized('other: 1')).toEqual({ ok: true, ids: [] })
+    expect(readDash3Sized(`${DASH3_SIZED_KEY}: [3, "7"]`)).toEqual({ ok: true, ids: ['3', '7'] })
+    expect(readDash3Sized(`${DASH3_SIZED_KEY}: { a: 1 }`).ok).toBe(false)
+    expect(readDash3Sized(`${DASH3_SIZED_KEY}: [ [1] ]`).ok).toBe(false)
+    expect(readDash3Sized(`${DASH3_SIZED_KEY}: [ "" ]`).ok).toBe(false)
+    expect(readDash3Sized(`${DASH3_SIZED_KEY}: [1\n`).ok).toBe(false)
+  })
+  it('自愈只清孤儿', () => {
+    expect(reconcileSized(['1'], ['1', '2'])).toBe(null)
+    expect(reconcileSized(['1', '9'], ['1'])).toEqual(['1'])
   })
 })

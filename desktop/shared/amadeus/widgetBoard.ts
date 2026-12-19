@@ -55,6 +55,16 @@ function readRef(content: string): { ref: WidgetRef | null; broken: boolean } {
   return key ? { ref: { id: key, ...scope }, broken: false } : { ref: null, broken: true }
 }
 
+/** 这块在主页上是哪张卡:插件组件 → `plugin:<插件 id>/<组件 id>`(参数不论,经典主页的卡 id 同形),Agent 小组件 → `w_…`;
+ *  别的(文字、视图卡、读不懂的围栏)= null。系统桌面小组件 / forsion://widget/<id> 落到仪表盘主页时按它找卡。 */
+export function homeIdOfBlock(content: string): string | null {
+  const ref = parseWidgetRef(content)
+  if (!ref) return null
+  const c = parseComponentKey(ref.id)
+  if (c) return `plugin:${c.pluginId}/${c.widgetId}`
+  return ID_RE.test(ref.id) ? ref.id : null
+}
+
 export function widgetRefSource(ref: WidgetRef): string {
   const scope = ref.scope === 'all' ? ['scope: all'] : []
   const c = parseComponentKey(ref.id)

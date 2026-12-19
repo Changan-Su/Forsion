@@ -5,11 +5,10 @@
  */
 import React, { useState } from 'react'
 import { ArrowRight, Bell, CalendarClock, Clock, Database, Monitor, MousePointerClick, Sparkles, Workflow, X } from 'lucide-react'
-import { setActiveSpace } from '@lcl/engine'
 import { useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { usePageStore } from '../../amadeus/store/pageStore'
-import { openFile, openNote } from '../../amadeusNav'
+import { openCalendarSource, openFile, openNote } from '../../amadeusNav'
 import { hostTargetFor, openWsFile } from '../wsFileNav'
 import { ReasonPrompt } from '../../components/FeedbackReasons'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
@@ -42,7 +41,7 @@ const vaultRel = (p: string, root: string | null | undefined): string | null => 
   return r && path.startsWith(`${r}/`) ? path.slice(r.length + 1) : null
 }
 
-function openSource(s: MuseAutomationSuggestion, vaultRoot: string | null | undefined): void {
+function openSource(s: MuseAutomationSuggestion, vaultRoot: string | null | undefined, at?: { anchor?: HTMLElement | null; metaKey?: boolean; ctrlKey?: boolean }): void {
   const ref = s.source.ref
   if ((s.source.kind === 'note' || s.source.kind === 'database') && ref) {
     const rel = vaultRel(ref, vaultRoot)
@@ -50,7 +49,7 @@ function openSource(s: MuseAutomationSuggestion, vaultRoot: string | null | unde
     else openWsFile(hostTargetFor(ref, ref.split(/[/\\]/).pop() || ref), { newTab: true })
     return
   }
-  if (s.source.kind === 'calendar' || s.source.kind === 'todo') setActiveSpace('calendar')
+  if (s.source.kind === 'calendar' || s.source.kind === 'todo') void openCalendarSource({ kind: s.source.kind, label: s.source.label, ref }, at)
 }
 
 function SourceRef({ s }: { s: MuseAutomationSuggestion }) {
@@ -58,7 +57,7 @@ function SourceRef({ s }: { s: MuseAutomationSuggestion }) {
   if (!linkable(s)) return <span className="auto-sugg-src">{s.source.label}</span>
   return (
     <a className="auto-sugg-src link" role="link" tabIndex={-1}
-      onClick={(e) => { e.stopPropagation(); openSource(s, vaultRoot) }}>{s.source.label}</a>
+      onClick={(e) => { e.stopPropagation(); openSource(s, vaultRoot, { anchor: e.currentTarget, metaKey: e.metaKey, ctrlKey: e.ctrlKey }) }}>{s.source.label}</a>
   )
 }
 

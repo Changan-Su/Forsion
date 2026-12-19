@@ -596,6 +596,17 @@ export interface PluginCalendarEvents {
   undo(): boolean
   redo(): boolean
 }
+/** `ctx.calendar.registerSourceOpener` 收到的请求(2026-12-19+)。`label` = 句子里那个链接的字(通常是日程 / 待办的标题,
+ *  可能是简写);`date` = 'YYYY-MM-DD'(日程来源才可能有;待办来源通常没有);`id` 留给将来能给出条目 id 的来源(现在不给)。
+ *  EN: what `registerSourceOpener` receives. `label` is the linked words (usually the title, maybe shortened); `date` is
+ *  'YYYY-MM-DD' (calendar sources may have it, to-do sources usually don't); `id` is reserved for sources that can name the item. */
+export type PluginCalendarSourceRequest = {
+  kind: 'calendar' | 'todo'
+  label: string
+  date?: string
+  id?: string
+} & ({ mode: 'peek'; anchor: HTMLElement } | { mode: 'page'; anchor?: undefined })
+export type PluginCalendarSourceOpener = (req: PluginCalendarSourceRequest) => boolean | Promise<boolean>
 export interface PluginCalendarSnapshot {
   /** 同 ctx.databases:false = 库里的表还没读完,这时 members 可能不全。叠加源各自尽力而为,不计入 ready */
   ready: boolean
@@ -3614,6 +3625,19 @@ export interface PluginContext {
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>
     }
+    /** 按来源打开一条日程 / 待办(2026-12-19+;需 calendar 能力):Muse 起手卡、Muse 建议、主页建议卡里的日历 / 待办来源
+     *  点了先交给这里。`mode: 'peek'` = 在 `anchor`(点的那个链接)旁弹那一条的小卡;`'page'` = 切到日历,定位到那一天 / 那一条
+     *  (⌘ / Ctrl 点、主页建议卡这类没有锚点的入口)。认不准是哪一条时自己退到整页定位那一天,返回 true;返回 false、抛错或
+     *  5 秒没回 = 不接,宿主问下一个登记的插件,都不接就照旧只切到日历 Space。多个插件登记时后登记的先问;返回撤销,插件停用时
+     *  宿主也会撤(停用发生在处理半路时,回的 true 也作废)。旧宿主没有:`ctx.calendar?.registerSourceOpener?.(…)`。
+     *  EN (2026-12-19+, calendar capability): open one event / to-do that a Muse starter, Muse suggestion or home suggestion card
+     *  names as its source. `peek` = show a small card for it next to `anchor` (the link that was clicked); `page` = switch to the
+     *  calendar and position it on that day / item (⌘ / Ctrl-click, or an entry with no anchor such as the home suggestion card).
+     *  If you can't tell which item it is, fall back to the page on that day yourself and return true. Returning false, throwing,
+     *  or not answering within 5 seconds passes the click to the next registered plugin; if none takes it the host only switches
+     *  to the Calendar Space, as before. The latest registration is asked first. Returns an unregister, also run when the plugin is
+     *  disabled (a true returned after disabling doesn't count). Absent on older hosts: `ctx.calendar?.registerSourceOpener?.(…)`. */
+    registerSourceOpener?(open: PluginCalendarSourceOpener): () => void
   }
   /** 全库多维表的实时聚合 + 行级读写(2026-10-16+;日历 / 待办 / 习惯这类插件的数据来源)。
    *  **只有 manifest `capabilities` 里声明了 `'databases'` 才注入**(没声明 → `ctx.databases` 整个不存在)。
@@ -4155,8 +4179,9 @@ export interface AmadeusPlugin {
   /** Present → gated out by the host: 'api' = apiVersion mismatch, 'minApp' = app too old,
    *  'invalid' = missing/broken manifest or unreadable main (agent Space / dev source, see `blockedReason`),
    *  'dev-fileext' = dev source declaring `fileExtensions` (unprotected outside the installed plugins dir),
-   *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android). Never activated. */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
+   *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android),
+   *  'signature' = signed bundle whose installed manifest / entry does not match its official SIGNATURE. Never activated. */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
   blockedReason?: string
   /** 'invalid' 是因为 manifest.json 本身解析不了(开发副本那一路,主进程给)。叠在它上面的拓展标「读不到」而不是「原插件没在跑」。 */
   manifestUnreadable?: boolean

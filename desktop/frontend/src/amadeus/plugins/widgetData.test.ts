@@ -1,6 +1,6 @@
 // 小组件数据脸(12-19):插件返回的收紧、哪张脸去哪(方案页「哪张脸去哪」表的每一行)、不挂卡取数(系统桌面用)走同一套缓存。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { invalidatePluginWidget, provideWidgetDataFn, resetPluginWidgetsForTest, revokePluginWidgets } from './pluginWidgets'
+import { invalidatePluginWidget, provideWidgetDataFn, resetPluginWidgetsForTest, resetWidgetScope, revokePluginWidgets } from './pluginWidgets'
 import { fetchWidgetData, normalizeWidgetData, pickWidgetFace, widgetThumb, widgetUrl, THUMB_MAX_BYTES } from './widgetData'
 
 afterEach(() => { resetPluginWidgetsForTest(); vi.useRealTimers() })
@@ -138,5 +138,28 @@ describe('fetchWidgetData(不挂卡取一份,同一套缓存)', () => {
     provideWidgetDataFn('p', 'w', (() => ({ layout: 'stat', value: '1', label: 'x' })) as never)
     revokePluginWidgets('p')
     expect(await fetchWidgetData('p', 'w', q)).toBeNull()
+  })
+  it('换账号 / 智库:A 取到的读不到;A 在飞的那次回来也不落进 B', async () => {
+    let who = 'A'
+    const gates: Array<() => void> = []
+    provideWidgetDataFn('p', 'w', (async () => {
+      const mine = who
+      if (mine === 'A-slow') await new Promise<void>((r) => gates.push(r))
+      return { layout: 'item', title: mine }
+    }) as never)
+    expect(await fetchWidgetData('p', 'w', q)).toEqual({ layout: 'item', title: 'A' })
+    // A 下另一份参数正在取,还没回来就换了号
+    who = 'A-slow'
+    const late = fetchWidgetData('p', 'w', { ...q, params: { id: 'p2' } })
+    await Promise.resolve(); await Promise.resolve()
+    expect(gates).toHaveLength(1)
+    resetWidgetScope()
+    who = 'B'
+    // A 那份缓存不能再给(30 秒内也不行):重拿,拿到的是 B 的
+    expect(await fetchWidgetData('p', 'w', q)).toEqual({ layout: 'item', title: 'B' })
+    // 替 A 问的那次调用什么都不给;A 的晚到结果不落进 B 的缓存
+    gates[0]()
+    expect(await late).toBeNull()
+    expect(await fetchWidgetData('p', 'w', { ...q, params: { id: 'p2' } })).toEqual({ layout: 'item', title: 'B' })
   })
 })

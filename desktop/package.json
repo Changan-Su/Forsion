@@ -625,7 +625,7 @@
     "@fontsource-variable/hanken-grotesk": "^5.3.0",
     "@fontsource-variable/nunito": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
-    "@forsion/calendar": "0.1.17",
+    "@forsion/calendar": "0.1.18",
     "@forsion/docx-reader": "0.1.0",
     "@forsion/extend": "0.10.25",
     "@forsion/pptx-reader": "0.1.0",

@@ -52,7 +52,7 @@ import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
 import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
-import { appendAssetTrace, PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots, type AssetRoot } from '../pluginAssetProtocol'
+import { appendAssetTrace, PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots, verifyDeclaredEntry, type AssetRoot } from '../pluginAssetProtocol'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import { writePrivateJson } from '../configWrite'
@@ -1001,8 +1001,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         const engineDirs = engineOn && declaresExtends(m) ? await engineHalfDirsIn(pdir) : undefined
         // 读不到顶层目录 ≠ 没带:这一轮清单算不完整,渲染层不拿它去撤引擎里在跑的
         if (engineDirs === null) inventoryIncomplete = true
-        const addonEngineHalf = !gate.blocked && !!engineDirs?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))
-        const blocked = gate.blocked
+        // 入口验签没过(见下)也会变成 blocked,所以是 let;addonEngineHalf 等最终 blocked 定了再算
+        let blocked: ExternalPluginSource['blocked'] | null = gate.blocked
+        let blockedReason = gate.reason
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
         // 只做纯数据调整的拓展(没写 main)同样可省(方案 4.3 门一)。
@@ -1019,6 +1020,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             if ((err as Error)?.message === PLUGIN_MAIN_OUTSIDE) console.warn(`[amadeus] 插件 "${e.name}" 的 main 指到插件目录外,拒载`)
             if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
           }
+          // 入口加载时验签(2026-12-19):随包清单声明了签名的包(desktop / 只验签的 signingKey),用这一轮读到、要交出去的
+          // manifest 与入口字节对签名清单;对不上 → 代码不交给渲染层,按「签名核对不过」拒载(blocked:'signature'),
+          // 资产根、小组件、ctx.net 白名单都随 blocked 一起不给。没声明签名的插件不经这道闸。口径见 verifyDeclaredEntry。
+          const trust = await verifyDeclaredEntry(id, pdir, manifestRaw, entryBytes)
+            .catch((err): Awaited<ReturnType<typeof verifyDeclaredEntry>> => ({ declared: true, id, ok: false, reason: `signature check failed to run (${(err as Error)?.message ?? err})` }))
+          if (trust.declared && !trust.ok) {
+            // 恢复:删掉这个目录重启,随包那份会种回来(普通目录);商店那份卸载即可
+            console.warn(`[amadeus] 插件 "${e.name}"(${trust.id})入口验签不过,不交给渲染层,按加载失败列出:${trust.reason}`)
+            blocked = 'signature'
+            blockedReason = trust.reason
+            code = ''
+            entryBytes = null
+          }
+        }
+        if (!blocked) {
           // 包内资产根(只给钉了公钥的官方签名包;核 SIGNATURE、manifest 与入口这两份已读字节,不读分块)。
           // 运行 id(商店装的是 market-<UUID>)路由,签过名的包 id 查公钥:登记时两者与安装目录绑在一起
           if (opts.assets) {
@@ -1027,6 +1043,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             await appendAssetTrace({ kind: 'list', id, mainBytes: Buffer.byteLength(code), assets: !!assets })
           }
         }
+        const addonEngineHalf = !blocked && !!engineDirs?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))
         // README 给设置详情页;blocked 也读(无害,帮用户了解这插件是什么)。CHANGELOG 同款,渲染成「更新日志」段。
         const [readme, changelog, iconUrl, widgets] = await Promise.all([
           fs.readFile(path.join(pdir, 'README.md'), 'utf8').then((s) => s.slice(0, 65536), () => undefined),
@@ -1048,7 +1065,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           changelog,
           widgets,
           blocked: blocked ?? undefined,
-          ...(gate.reason ? { blockedReason: gate.reason } : {}),
+          ...(blockedReason ? { blockedReason } : {}),
           bundle,
           ...(await hasAutomationTemplates(pdir) ? { automations: true as const } : {}),
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),

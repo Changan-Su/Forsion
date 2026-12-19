@@ -791,8 +791,10 @@ export interface ExternalPluginSource {
    *  'invalid' = manifest.json missing/broken or main unreadable (agent Space / dev source; reason in `blockedReason`),
    *  'dev-fileext' = dev source declaring `fileExtensions` (see `dev` — the vault's protection only covers the
    *  installed plugins dir, so a dev copy must never mint files the compiler would later rewrite),
-   *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android). */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
+   *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android),
+   *  'signature' = a bundle whose signing key is declared in builtinBundles.json, but the installed copy's manifest / entry bytes
+   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out). */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
   blockedReason?: string
   /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
    *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */

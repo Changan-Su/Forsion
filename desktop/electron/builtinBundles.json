@@ -61,7 +61,8 @@
       "darwin",
       "win32",
       "linux"
-    ]
+    ],
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAR7HV1LAPMME+MiPnSmpl7GxTiTA1K/DT6xvwIzLdlSI=\n-----END PUBLIC KEY-----\n"
   },
   {
     "pkg": "@forsion/xlsx-reader",
@@ -70,7 +71,8 @@
       "darwin",
       "win32",
       "linux"
-    ]
+    ],
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAR7HV1LAPMME+MiPnSmpl7GxTiTA1K/DT6xvwIzLdlSI=\n-----END PUBLIC KEY-----\n"
   },
   {
     "pkg": "@forsion/pptx-reader",
@@ -79,6 +81,7 @@
       "darwin",
       "win32",
       "linux"
-    ]
+    ],
+    "signingKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAR7HV1LAPMME+MiPnSmpl7GxTiTA1K/DT6xvwIzLdlSI=\n-----END PUBLIC KEY-----\n"
   }
 ]

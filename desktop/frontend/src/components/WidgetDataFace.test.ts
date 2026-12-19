@@ -3,10 +3,11 @@
 // 不认识的版式写「更新 Forsion 后显示」、{ deleted: true } 报「已删除」。
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const { DataFaceBody, WidgetDataFace } = await import('./WidgetDataFace')
+const { DataFaceBody, WidgetDataFace, ManifestDataFace, MANIFEST_PROVIDE_WAIT_MS } = await import('./WidgetDataFace')
+const { usePluginStore } = await import('../amadeus/plugins/pluginStore')
 const { provideWidgetDataFn, resetPluginWidgetsForTest, invalidatePluginWidget } = await import('../amadeus/plugins/pluginWidgets')
 const { useWidgetDeleted } = await import('../amadeus/plugins/widgetFaces')
 
@@ -92,5 +93,29 @@ describe('WidgetDataFace(取数 + 状态)', () => {
     render(h(WidgetDataFace, props()))
     await flush()
     expect(useWidgetDeleted.getState().keys.k).toBe(item)
+  })
+})
+
+describe('ManifestDataFace(manifest 写了非 list 版式)', () => {
+  const props = { pluginId: 'p', widgetId: 'w', layout: 'stat' as const, tier: 'm' as const, surface: 'dashboard' as const }
+  afterEach(() => { vi.useRealTimers(); usePluginStore.setState({ activeIds: [] }) })
+  it('插件没 provide:等 10 秒或插件已激活,就退回「暂时没有内容」,不一直转圈;provide 了照常画', async () => {
+    vi.useFakeTimers()
+    usePluginStore.setState({ activeIds: [] })
+    render(h(ManifestDataFace, props))
+    expect(q('[data-face="loading"]')).not.toBeNull()
+    act(() => { vi.advanceTimersByTime(MANIFEST_PROVIDE_WAIT_MS) })
+    expect(q('[data-face="loading"]')).toBeNull()
+    expect(q('[data-face="none"]')!.textContent).toMatch(/暂时没有内容|Nothing here yet/)
+    act(() => root.unmount()); root = createRoot(host)
+    // 插件已激活却没 provide:不等 10 秒
+    usePluginStore.setState({ activeIds: ['p'] })
+    render(h(ManifestDataFace, props))
+    expect(q('[data-face="none"]')).not.toBeNull()
+    vi.useRealTimers()
+    const { providePluginWidget } = await import('../amadeus/plugins/pluginWidgets')
+    act(() => { providePluginWidget('p', 'w', (() => ({ layout: 'stat', value: '3', label: 'n' })) as never) })
+    await flush()
+    expect(q('.dface-stat-value')!.textContent).toBe('3')
   })
 })

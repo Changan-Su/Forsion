@@ -82,6 +82,8 @@ const watching = new Map<string, number>()
 const paramsOf = new Map<string, WidgetFetchRequest>()
 const subs = new Set<() => void>()
 const emit = (): void => { for (const f of [...subs]) f() }
+/** 账号 / 智库代际:换号、退出、换库时 +1。插件给的数据按人按库算,旧代际取到的一律不落缓存、不交给调用方。 */
+let scopeEpoch = 0
 
 const text = (v: unknown, cap: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, cap) : typeof v === 'number' && Number.isFinite(v) ? String(v) : undefined)
 /** fn 的返回 → 列表:行的数组,或 `{ rows, footer?, empty? }`。没有 title 的行丢掉;最多 50 行。 */
@@ -135,6 +137,7 @@ function run(k: string): void {
   old?.abort()
   if (inflight.get(k) !== ctl) return // abort 回调里已经起了更新的一次
   lastRun.set(k, Date.now())
+  const epoch = scopeEpoch
   const prev = data.get(k)
   // 上一份(列表 / 数据脸):loading / error 时垫着
   const keep: Record<string, unknown> = {}
@@ -147,11 +150,11 @@ function run(k: string): void {
   // 排队到下一拍才调插件:这期间被撤销 / 顶掉的就不调了(停用之后不再跑插件代码)
   const done = Promise.race([Promise.resolve().then(() => { if (ctl.signal.aborted) throw new Error('aborted'); return fn(arg(), { signal: ctl.signal }) }), timeout])
     .then((raw) => {
-      if (inflight.get(k) !== ctl) return // 被更新的一次顶掉了 / 已撤销:迟到的结果不要
+      if (inflight.get(k) !== ctl || epoch !== scopeEpoch) return // 被更新的一次顶掉了 / 已撤销:迟到的结果不要
       data.set(k, { status: 'ok', ...req.norm(raw) })
     })
     .catch((e: unknown) => {
-      if (inflight.get(k) !== ctl) return // 被更新的一次顶掉了
+      if (inflight.get(k) !== ctl || epoch !== scopeEpoch) return // 被更新的一次顶掉了
       data.set(k, { status: 'error', error: errText(e), ...keep })
     })
     .finally(() => {
@@ -225,6 +228,17 @@ export function revokePluginWidgets(pluginId: string): void {
   emit()
 }
 
+/** 换账号 / 退出登录 / 换智库:列表卡和数据脸的缓存全清,在飞的取消(迟到的也被代际号挡掉),正挂着的卡按新身份重拿。
+ *  provider 不动(插件还在跑);没挂着的连参数一起丢。 */
+export function resetWidgetScope(): void {
+  scopeEpoch++
+  for (const c of inflight.values()) c.abort()
+  inflight.clear(); pending.clear(); data.clear(); lastRun.clear()
+  for (const k of [...paramsOf.keys()]) if (!watching.get(k)) paramsOf.delete(k)
+  for (const [k, n] of watching) if (n > 0 && hasProvider(k)) run(k)
+  emit()
+}
+
 let wired = false
 function wire(): void {
   if (wired || typeof window === 'undefined') return
@@ -277,6 +291,7 @@ export async function fetchWidgetOnce(pluginId: string, widgetId: string, req: W
   const k = widgetFetchKey(pluginId, widgetId, req)
   if (!hasProvider(k)) return NONE
   wire()
+  const epoch = scopeEpoch
   if (!paramsOf.has(k)) paramsOf.set(k, req)
   const cur = data.get(k)
   const fresh = cur?.status === 'ok' && Date.now() - (lastRun.get(k) ?? 0) < FOCUS_STALE_MS
@@ -289,6 +304,7 @@ export async function fetchWidgetOnce(pluginId: string, widgetId: string, req: W
       void p.finally(resolve)
     })
   }
+  if (epoch !== scopeEpoch) return NONE // 等的时候换了账号 / 智库:这次调用方是替旧身份问的,什么都不给
   return data.get(k) ?? NONE
 }
 
@@ -334,6 +350,7 @@ export function findListWidget<P extends { id: string; blocked?: unknown; widget
 
 /** 测试用:清空全部状态。 */
 export function resetPluginWidgetsForTest(): void {
+  scopeEpoch = 0
   for (const c of inflight.values()) c.abort()
   providers.clear(); data.clear(); inflight.clear(); pending.clear(); lastRun.clear(); watching.clear(); paramsOf.clear()
 }
