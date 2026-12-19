@@ -23,6 +23,10 @@ const calls = {
   /** 模板 pause / resume 与拉名单的先后(pause:<id> / resume:<id> / list)。 */
   order: [] as string[],
   failSwitch: false,
+  /** pause / resume 回 409 stale-seq(引擎见过更新的一次)。 */
+  staleSwitch: false,
+  /** 每次 pause / resume 带的 seq(按发出顺序)。 */
+  seqs: [] as number[],
 }
 vi.mock('../api', () => ({ amadeus: { listPlugins: async () => [] } }))
 vi.mock('../../services/backendService', () => ({
@@ -33,8 +37,10 @@ vi.mock('../../services/backendService', () => ({
     return { ...input }
   }),
   getMuseTriggers: vi.fn(async () => { calls.order.push('list'); return calls.listOf?.() ?? calls.list }),
-  switchPluginTemplates: vi.fn(async (_t: unknown, plugin: string, on: boolean) => {
+  switchPluginTemplates: vi.fn(async (_t: unknown, plugin: string, on: boolean, seq: number) => {
+    calls.seqs.push(seq)
     if (calls.failSwitch) throw new Error('HTTP 500')
+    if (calls.staleSwitch) throw Object.assign(new Error('A newer switch of this plugin already happened'), { status: 409, code: 'stale-seq' })
     calls.order.push(`${on ? 'resume' : 'pause'}:${plugin}`)
     return { ok: true, ids: [] }
   }),
@@ -81,6 +87,8 @@ const rule = (over: Partial<Rule> = {}): Rule => ({
 beforeEach(() => {
   calls.order = []
   calls.failSwitch = false
+  calls.staleSwitch = false
+  calls.seqs = []
   calls.triggers = []
   calls.failDrop = false
   calls.save = []
@@ -808,6 +816,52 @@ describe('插件停用 / 启用 → 随包模板实例 pause / resume(第 2 步)
     fireReady()
     await vi.waitFor(() => expect(getPluginResumeState('pc-erp')).toBeNull())
     expect(calls.order.filter((x) => x === 'resume:pc-erp')).toHaveLength(1)
+  })
+
+  it('★ 返修 2:pause / resume 带点下去那一刻的 seq;重放沿用同一个;resume 的比 pause 的新', async () => {
+    const { st, fireReady } = readyProbe()
+    st.backendOk = true
+    calls.failSwitch = true
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(getPluginDisableState('pc-erp')?.pending).toBe(false))
+    calls.failSwitch = false
+    fireReady()
+    await vi.waitFor(() => expect(getPluginDisableState('pc-erp')).toBeNull())
+    expect(calls.seqs).toHaveLength(2)
+    expect(calls.seqs[1]).toBe(calls.seqs[0])
+    await new Promise((r) => setTimeout(r, 2))
+    usePluginStore.getState().enable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('resume:pc-erp'))
+    expect(calls.seqs[2]).toBeGreaterThan(calls.seqs[0])
+  })
+
+  it('★ 返修 4:引擎回 409(这次已经旧了、没执行)→ 销账,不留墓碑、不再欠 resume', async () => {
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('pause:pc-erp'))
+    calls.staleSwitch = true
+    usePluginStore.getState().enable('pc-erp')
+    await vi.waitFor(() => expect(calls.seqs).toHaveLength(2))
+    await vi.waitFor(() => expect(getPluginResumeState('pc-erp')).toBeNull())
+    expect(localStorage.getItem('amadeus.plugins.templatesPaused') ?? '[]').not.toContain('pc-erp')
+  })
+
+  it('★ 返修 27:resume 排队时插件又被停用 → 这次 resume 作废不发,欠账留着;第二次停用照发 pause', async () => {
+    calls.list = [tr('plugin:pc-erp:a', true)]
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.save).toHaveLength(1))
+    calls.order = []
+    // 打开(resume 还在等引擎 / 排队)紧接着又停用:resume 轮到时插件已不在跑
+    calls.list = [tr('plugin:pc-erp:a', false), tr('plugin:pc-erp:b', true)]
+    usePluginStore.getState().enable('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('pause:pc-erp'))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(calls.order).not.toContain('resume:pc-erp')
+    expect(getPluginResumeState('pc-erp')).toBeNull()
+    expect(localStorage.getItem('amadeus.plugins.templatesPaused')).toContain('pc-erp')
   })
 
   it('id 不合引擎模板口径(大写 / 点)→ 不发 pause / resume', async () => {

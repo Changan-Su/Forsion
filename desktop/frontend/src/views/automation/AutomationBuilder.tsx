@@ -149,7 +149,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [musePrompt, setMusePrompt] = useState(seed && !seed.actions?.length && !seed.agentSlug ? seed.prompt || '' : '')
   // 「叫醒 Muse」是没有动作链的规则:和步骤互斥,选了就把步骤清掉。
   const [wakeMuse, setWakeMuse] = useState(!!seed && !seed.actions?.length && !seed.agentSlug)
-  const [cooldown, setCooldown] = useState(() => initialCooldown(seed, kind))
+  // 模板草稿没写冷却:留空 = 让引擎按触发类型取缺省(构建器自己的缺省和引擎的不一定一样,原样保存会被记成「改过」)
+  const templateDefaultCooldown = !!template && seed?.cooldownHours === undefined
+  const [cooldown, setCooldown] = useState(() => (templateDefaultCooldown ? '' : initialCooldown(seed, kind)))
   // 新建规则时切触发类型,冷却初值跟着换(db_changed → 0,新触发源按注册表);用户已亲手改过的值不动。
   const cooldownTouched = useRef(false)
   useEffect(() => {
@@ -268,7 +270,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     if (issue) issues.push({ node: String(step.key), text: `${i + 1}. ${t(`automation.ux.issue.${issue}`)}` })
   })
   const showCooldown = kind !== 'timer' && kind !== 'manual' && !source?.timed
-  if (showCooldown && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
+  if (showCooldown && !(templateDefaultCooldown && !cooldown.trim()) && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
     issues.push({ node: 'review', text: t('automation.ux.issue.cooldown') })
   }
   const canSave = issues.length === 0 && (!allowed || (steps.length > 0 && steps.every(s => allowed.includes(s.type))))
@@ -839,7 +841,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         <div className="auto-guard">
           <label>{t('automation.builder.cooldown')}</label>
           {/* E6:多维表触发的纯动作链下限 0(链式规则要能不冷却);含 agent 步仍 1h。 */}
-          <input type="number" value={cooldown} min={hasAgentStep ? 1 : kind === 'db_changed' ? 0 : 0.25} step="1" onChange={(e) => { cooldownTouched.current = true; setCooldown(e.target.value) }} />
+          <input type="number" value={cooldown} {...(templateDefaultCooldown ? { placeholder: t('automation.template.cooldownDefault') } : {})} min={hasAgentStep ? 1 : kind === 'db_changed' ? 0 : 0.25} step="1" onChange={(e) => { cooldownTouched.current = true; setCooldown(e.target.value) }} />
           <span className="auto-hint">
             {hasAgentStep ? t('automation.builder.cooldownAgentHint') : kind === 'db_changed' ? t('automation.builder.cooldownDbHint') : t('automation.builder.cooldownHint')}
           </span>

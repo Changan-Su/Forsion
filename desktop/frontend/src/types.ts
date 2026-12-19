@@ -300,8 +300,19 @@ export interface PluginTemplateInfo {
     updateAvailable: boolean
     /** 新版加了参数 / 换了参数类型:不自动跟,原因。 */
     updateBlocked?: string
+    /** 被「插件停用」关掉的:插件启用后自动开回。老引擎没有。 */
+    pausedByPlugin?: boolean
   }
 }
+/** 只读列表(`?sync=0`)的整份回包:模板项 + 规则条数与上限 + 插件此刻是否停用中。 */
+export interface PluginTemplateList {
+  templates: PluginTemplateInfo[]
+  ruleCount: number
+  maxRules: number
+  pluginPaused: boolean
+}
+/** 只读草稿(`/plugin-templates/draft`)的回包:什么都没建;draft 带解析出的库。 */
+export interface PluginTemplateDraftResult { ok: true; draft: PluginTemplateDraft; needsReview: boolean }
 /** enable / reset 的回包:needs-review 也是 200(ok:false + draft,upsert 形状);别的失败走 HTTP 错误。 */
 export type PluginTemplateOpResult =
   | { ok: true; trigger: MuseTriggerInfo }

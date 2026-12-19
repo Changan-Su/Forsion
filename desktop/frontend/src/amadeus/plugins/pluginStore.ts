@@ -1369,6 +1369,8 @@ export interface PluginDisableState {
   lastReplayAt: number
   /** 正在飞(原始 disable 或重放尚未结束)→ 边沿来了也不叠一次。 */
   pending: boolean
+  /** 模板实例 pause / resume 的操作代次(这次停用 / 启用发起那一刻的毫秒时间戳;重放沿用同一个,引擎只认不比见过的旧的)。 */
+  seq?: number
 }
 // 只看本次运行;跨重启那份在 RULES_OWED_KEY,主窗 loadExternal 后重放。
 const pendingDisable = new Map<string, PluginDisableState>()
@@ -1687,7 +1689,7 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
   // 从没调过 ensure、但引擎里留着上一次运行种下的规则 → 这里也得把就绪边沿挂上,否则墓碑永远等不到人来重放。
   ensureReadySubscription()
   const prev = replay ? pendingDisable.get(pluginId) : null
-  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true }
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true, seq: prev?.seq ?? Date.now() }
   pendingDisable.set(pluginId, st)
   editOwed((o) => o.add(pluginId), RULES_OWED_KEY)
   const errors: string[] = []
@@ -1703,9 +1705,10 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
         pendingResume.delete(pluginId)
         editOwed((o) => o.add(pluginId), TEMPLATES_PAUSED_KEY)
         try {
-          await switchPluginTemplates(connectionTarget(cfg), pluginId, false)
+          await switchPluginTemplates(connectionTarget(cfg), pluginId, false, st.seq!)
         } catch (e) {
-          errors.push(`templates: ${errMsg(e)}`)
+          // 409 = 引擎已见过更新的一次停用 / 启用(这次是旧的,没执行):销账。超时 / 别的失败留墓碑重放(同一 seq)。
+          if ((e as { status?: number })?.status !== 409) errors.push(`templates: ${errMsg(e)}`)
         }
       }
       let list: Awaited<ReturnType<typeof getMuseTriggers>>
@@ -1763,7 +1766,7 @@ export function getPluginResumeState(pluginId: string): PluginDisableState | nul
 async function resumePluginTemplates(pluginId: string, replay = false): Promise<void> {
   ensureReadySubscription()
   const prev = replay ? pendingResume.get(pluginId) : null
-  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true }
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true, seq: prev?.seq ?? Date.now() }
   pendingResume.set(pluginId, st)
   const errors: string[] = []
   let cancelled = false
@@ -1774,9 +1777,10 @@ async function resumePluginTemplates(pluginId: string, replay = false): Promise<
       // 排队期间插件又被停了:这次开回作废(欠账留着,下次跑起来再开)
       if (!usePluginStore.getState().activeIds.includes(pluginId)) { cancelled = true; return }
       try {
-        await switchPluginTemplates(connectionTarget(cfg), pluginId, true)
+        await switchPluginTemplates(connectionTarget(cfg), pluginId, true, st.seq!)
       } catch (e) {
-        errors.push(errMsg(e))
+        // 409 = 这次 resume 已经旧了(之后又有过停用 / 启用,由那一次负责):销账,不留墓碑
+        if ((e as { status?: number })?.status !== 409) errors.push(errMsg(e))
       }
     })
   }
