@@ -118,7 +118,8 @@ async function main() {
     const picks = () => pop.locator('.chat-pick-row[aria-selected="true"]').evaluateAll((els) => els
       .map((el) => ({ id: el.dataset.pickId, at: Number(el.querySelector('.chat-pick-index')?.textContent || 0) }))
       .sort((x, y) => x.at - y.at).map((x) => x.id.replace(/^engine:/, '')))
-    // 11-27 起(33bb10f17)胶囊收起有一段收回动画(芯片带 is-retracting),浮层要动画走完才卸:等它卸掉,不按固定毫秒数看
+    // 胶囊浮层收起要倒放一段动画(6f8e8c8cb 起;33bb10f17 起芯片带 is-retracting),走完才卸:等活浮层卸掉,不按固定毫秒数看。
+    // 只认活的那只(淡出替身 data-lcl-exit 另算);3s 是给负载重的机器留的,正常 ~300ms
     const popGone = () => pop.waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false)
     const openPop = async () => { if (!(await pop.count())) await chip.click(); await pop.waitFor() }
 
@@ -195,7 +196,7 @@ async function main() {
     const enginePicked = await picks()
     check('选外部引擎即清空 Agent(单选互斥)', enginePicked.length === 1 && enginePicked[0] === 'codex', enginePicked.join(','))
     await win.keyboard.press('Escape')
-    await popGone()
+    check('Esc 收起浮层(选了引擎之后)', await popGone())
     await view.locator('.agent-select-strip .compact-chat-picker:not([aria-busy])').waitFor({ timeout: 30000 })
     await openPop()
     await row('agent:xyra').click()
@@ -209,7 +210,7 @@ async function main() {
     const cleared = await picks()
     check('清空后什么都没勾,只有「默认 Agent」行打勾', cleared.length === 1 && cleared[0] === '', cleared)
     await win.keyboard.press('Escape')
-    await popGone()
+    check('Esc 收起浮层(清空之后)', await popGone())
     // ⌘⇧A / 命令面板「换 Agent」
     await view.locator('.t2c-ta').focus()
     await win.keyboard.press('Meta+Shift+A')

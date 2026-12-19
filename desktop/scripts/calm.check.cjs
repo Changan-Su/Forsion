@@ -61,6 +61,8 @@ const HELPERS = `
   const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
   const alpha = (s) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = '#000'; cv.fillStyle = s; cv.fillRect(0, 0, 1, 1); return Math.round(cv.getImageData(0, 0, 1, 1).data[3] / 2.55) / 100 }
   const textEl = (root) => { const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); for (let n = tw.nextNode(); n; n = tw.nextNode()) if (n.nodeValue.trim()) return n.parentElement; return root }
+  // 真左栏:看得见(隐藏页签留着 DOM 但没有盒子)、不在 Ribbon 悬停预览(.rb-peek)里
+  const LEFT_VIEW = () => [...document.querySelectorAll('.wb-view--left')].find((v) => !v.closest('.rb-peek') && v.getClientRects().length > 0) || null
   const gap = (a, b) => a && b ? r2(b.getBoundingClientRect().top - a.getBoundingClientRect().bottom) : null
   const box = (sel) => { const e = document.querySelector(sel); return e ? Math.round(e.getBoundingClientRect().height) + '/' + cs(e).fontSize : null }
 `
@@ -79,8 +81,8 @@ const NOTE_SEL = '.wb-view--main .milkdown .ProseMirror', CHAT_SEL = '.wb-view--
 // 外围:Ribbon 上非当前 / 当前 Space 的图标、左栏里未选中的图标页签、左栏未选中 / 选中行的字色透明度、对话右侧车道
 const DIM = `(() => { ${HELPERS}
   const q = (s) => document.querySelector(s), op = (e) => e ? r2(cs(e).opacity) : null
-  // 左栏视图常驻渲染在 Dockview 的 .dv-render-overlay 里,不在 .dv-groupview 的子树下:行按 .wb-view--left 取
-  const row = q('.wb-view--left .t2s-srow:not(.active)'), cur = q('.wb-view--left .t2s-srow.active')
+  // 左栏视图常驻渲染在 Dockview 的 .dv-render-overlay 里,不在 .dv-groupview 的子树下:行按看得见的那块 .wb-view--left 取(LEFT_VIEW)
+  const lv = LEFT_VIEW(), row = lv && lv.querySelector('.t2s-srow:not(.active)'), cur = lv && lv.querySelector('.t2s-srow.active')
   return { ribbon: op(q('.rb .rb-space:not(.on) > svg')), ribbonOn: op(q('.rb .rb-space.on > svg')),
     tab: op(q('.dv-groupview:has(.wb-tab--left) .dv-tab:not(.dv-active-tab) .wb-tab')), tabOn: op(q('.dv-tab.dv-active-tab .wb-tab')),
     side: row ? alpha(cs(textEl(row)).color) : null, sideOn: cur ? alpha(cs(textEl(cur)).color) : null, rail: op(q('.t2-rail')),
@@ -89,11 +91,11 @@ const DIM = `(() => { ${HELPERS}
 // 左栏里每个元素的字色(归一成 r,g,b,a 四个整数):恢复态必须与关掉开关时逐个相同 —— 兜住「淡出规则顺手改了谁的颜色」
 const LEFT_COLORS = `(() => { ${HELPERS}
   const px = (s) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = '#000'; cv.fillStyle = s; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].join(',') }
-  const v = document.querySelector('.wb-view--left'); return v ? [...v.querySelectorAll('*')].filter((e) => !e.closest('.__calm_probe')).map((e) => px(cs(e).color)) : null
+  const v = LEFT_VIEW(); return v ? [...v.querySelectorAll('*')].filter((e) => !e.closest('.__calm_probe')).map((e) => px(cs(e).color)) : null
 })()`
 // 插件面板最常见的写法:行不写颜色、靠继承;选中行只标 aria-selected / .active,自家插件多数标 .on(与 Ribbon 认的「开着」同一个词)
 const PLUGIN_ROWS = `(() => { ${HELPERS}
-  const v = document.querySelector('.wb-view--left'); let p = v.querySelector('.__calm_probe')
+  const v = LEFT_VIEW(); let p = v.querySelector('.__calm_probe')
   if (!p) { p = document.createElement('div'); p.className = '__calm_probe'; p.style.cssText = 'position:absolute;left:0;bottom:0;pointer-events:none'
     p.innerHTML = '<div data-k="plain">行</div><div data-k="sel" aria-selected="true">行</div><button data-k="btn" class="active">行</button><div data-k="multi" class="sel">行</div><div data-k="on" class="on">行</div><div data-k="ison" class="is-on">行</div><div data-k="tok" style="color:var(--text-muted)">行</div>'; v.appendChild(p) }
   const o = {}; for (const e of p.children) o[e.dataset.k] = alpha(cs(e).color)
@@ -175,7 +177,8 @@ async function main() {
     check('B2 指针进 Ribbon → 图标恢复;左栏仍退后(各区各管各的)', hb.ribbon === 1 && near(hb.side, ON.side, 0.021), JSON.stringify(hb))
     // 指针停在 Ribbon 正中会落在某个 Space 图标上,悬停预览(lcl SpacePeek,.rb-peek)盖到左栏上方;直接挪进左栏进的是预览窗。
     // 先回正文等预览收掉,再进左栏
-    await park(); await win.locator('.rb-peek').waitFor({ state: 'detached', timeout: 3_000 }).catch(() => {})
+    await park()
+    check('B3 前置:回正文后 Ribbon 悬停预览收掉', await win.locator('.rb-peek').waitFor({ state: 'detached', timeout: 3_000 }).then(() => true, () => false))
     await hover('.dv-groupview:has(.wb-tab--left) .dv-content-container')
     const hs = await win.evaluate(DIM)
     check('B3 指针进左栏 → 文字恢复;Ribbon 退回去', hs.side === 1 && near(hs.ribbon, ON.ribbon, 0.011), JSON.stringify(hs))
@@ -231,7 +234,7 @@ async function main() {
     check('E1 重载后仍然关着,首帧就没有退后', e1.attrs === 'off|off|off' && e1.ribbon === 1, JSON.stringify(e1))
     await sleep(3000); await toChat()
     const e2 = { body: await win.evaluate(BODY(CHAT_SEL)), dim: await win.evaluate(DIM), controls: await win.evaluate(CONTROLS) }
-    check('E2 全关时对话正文与右侧卡片回到改动前', same(e2.body, OFF.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap']) && (e2.dim.rail === 1 || e2.dim.rail === null), JSON.stringify(e2))
+    check('E2 全关时对话正文与右侧卡片回到关闭态基线', same(e2.body, OFF.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap']) && (e2.dim.rail === 1 || e2.dim.rail === null), JSON.stringify(e2))
     check('E3 开和关之间,对话页界面控件(含输入区)的高度与字号一样', ['ribbonBtn', 'sideRow', 'tab', 'composer'].every((k) => c1.controls[k]) && JSON.stringify(e2.controls) === JSON.stringify(c1.controls), JSON.stringify(e2.controls))
     await shot('chat-all-off')
     note('截图', out)
