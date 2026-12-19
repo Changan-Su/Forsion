@@ -8,6 +8,15 @@
  *     那个目录要扩展先跑过一次(用户把小组件放上桌面)才存在;不存在就跳过,**不自己造**(造出来的不是系统认的容器)。
  *  写成一处即算成功,随后调助手 reloadAllTimelines。写失败不清旧快照(独占新建的临时文件 + 改名)。
  * 快照只留几行文字 + 标题 + 小组件 id + 时间,别的字段一律丢掉(这份文件在应用沙盒外、别的进程读得到)。
+ *
+ * v2(用户在「编辑小组件」里选显示哪张):同样两处写、同样原子替换,多两份文件 ——
+ *  - widget-snapshots.json = {v:2, updatedAt, items: {<组件键>: {layout, layoutVersion, title, ...纯文字字段, private?, updatedAt}}},
+ *    最多 16 份;缩略图一律不写,url 只留 forsion://;private 只留标题 + 条数。某个组件这次取数失败(给 null)→ 留它上一份;
+ *    这次没提到的键也留着(插件停用 / 不在桌面上时显示最后一份)。上一份从主进程自己的镜像(userData)读:
+ *    读不到(不是「不存在」)= 不知道,有取数失败的就整份不写,不拿残缺的那份覆盖。
+ *  - widget-catalog.json = 系统选单的可选清单(宿主拼好,标题跟界面语言)。
+ *  - 旧的 widget-snapshot.json 照写一份「今日待办」,还没升级的扩展照常显示;三份各写各的,一份失败不连坐。
+ *  放在桌面上的有哪几张:助手 `placed`(WidgetCenter.currentConfigurations)。读失败 = 不知道 → 回上一次已知的那份(也记在镜像里)。
  * 纯逻辑与 IO 经 deps 注入,node 可测(desktopWidget.test.ts)。
  */
 import { spawn } from 'node:child_process'
@@ -37,6 +46,65 @@ const HELPER_TIMEOUT_MS = 5000
 /** 主页卡 id 的形态(deep link 同口径):`plugin:<插件>/<卡>` 带一个斜杠,builtin:* / w_* 不带。 */
 export const WIDGET_ID_RE = /^[A-Za-z0-9_:-]+(?:\/[A-Za-z0-9_:-]+)?$/
 
+// ── v2 ──
+export const SNAPSHOTS_FILE = 'widget-snapshots.json'
+export const CATALOG_FILE = 'widget-catalog.json'
+/** 主进程自己的镜像(userData 下):上一份各组件快照 + 上一次已知放在桌面上的那几张。 */
+export const STATE_FILE = 'desktop-widget-state.json'
+export const MAX_ITEMS = 16
+const MAX_ROWS = 8
+const MAX_CATALOG = 120
+/** 宿主认得的版式;扩展认不出的版式 / 更高的 layoutVersion 自己画「更新 Forsion 后显示」。 */
+const LAYOUTS = ['list', 'stat', 'progress', 'item', 'unsupported'] as const
+export type WidgetLayoutV2 = (typeof LAYOUTS)[number]
+/** 组件键:内置(builtin:tasks)、manifest 卡(plugin:<插件>/<卡>)、组件实例(pw:<插件>/<组件>~<参数>,见 shared/amadeus/componentRef.ts)。 */
+export const ITEM_KEY_RE = /^(?:[A-Za-z0-9_:-]+(?:\/[A-Za-z0-9_:-]+)?|pw:[a-z0-9][a-z0-9-]{0,63}\/[a-z0-9][a-z0-9-]{0,47}~[A-Za-z0-9_-]*)$/
+const ITEM_KEY_MAX = 1600
+export const isItemKey = (k: unknown): k is string => typeof k === 'string' && k.length > 0 && k.length <= ITEM_KEY_MAX && ITEM_KEY_RE.test(k)
+export type WidgetFamily = 's' | 'm' | 'l'
+export interface PlacedWidget { key: string; family: WidgetFamily }
+
+type Tone = 'accent' | 'warn' | 'muted'
+export interface WidgetRowV2 { title: string; time?: string; meta?: string; tone?: Tone; done?: boolean; url?: string }
+/** 一张组件的快照:只有纯文字 / 数字,没有缩略图;private 时只剩标题 + 条数。 */
+export interface WidgetItemV2 {
+  layout: WidgetLayoutV2
+  layoutVersion: number
+  title: string
+  updatedAt: string
+  private?: true
+  count?: number
+  url?: string
+  rows?: WidgetRowV2[]
+  footer?: string
+  empty?: string
+  value?: string
+  unit?: string
+  label?: string
+  delta?: string
+  tone?: Tone
+  done?: number
+  total?: number
+  meta?: string
+  head?: string
+  text?: string
+  source?: string
+  time?: string
+}
+export interface WidgetSnapshotsV2 { v: 2; updatedAt: string; items: Record<string, WidgetItemV2> }
+export interface WidgetCatalogEntry { key: string; name: string }
+export interface WidgetCatalogGroup { id: string; name: string; entries: WidgetCatalogEntry[] }
+export interface WidgetCatalog { v: 1; lang: 'zh' | 'en'; updatedAt: string; groups: WidgetCatalogGroup[] }
+/** 渲染层发来的一次发布:items 里 null = 这次取数失败(留上一份);reset = 换账号 / 清空(先清掉全部)。 */
+export interface DesktopWidgetPublish { items?: Record<string, unknown>; catalog?: unknown; legacy?: unknown; reset?: boolean }
+export type DesktopWidgetPublishResult = {
+  ok: boolean
+  legacy?: DesktopWidgetWriteResult
+  snapshots?: DesktopWidgetWriteResult
+  catalog?: DesktopWidgetWriteResult
+  reason?: string
+}
+
 /** 按码点截断并丢掉落单的代理项:按 UTF-16 截会把 emoji 劈成半个,扩展的 JSON 解码器整份拒收。 */
 function clean(s: string, max: number): string {
   const whole = s.slice(0, max * 4).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
@@ -61,6 +129,185 @@ export function sanitizeSnapshot(raw: unknown, now: Date = new Date()): DesktopW
   return out
 }
 
+const str = (v: unknown, max: number): string | undefined => {
+  if (typeof v === 'number' && Number.isFinite(v)) v = String(v)
+  if (typeof v !== 'string') return undefined
+  const c = clean(v, max)
+  return c || undefined
+}
+const fnum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+const tone = (v: unknown): Tone | undefined => (v === 'accent' || v === 'warn' || v === 'muted' ? v : undefined)
+/** 只留 forsion://(扩展拿它当点按落点);别的协议一律丢。 */
+export function forsionUrl(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const s = v.trim()
+  return s.length <= 2048 && /^forsion:\/\/[^\s]+$/i.test(s) ? s : undefined
+}
+const put = <T extends object>(o: T, k: keyof T, v: unknown): void => { if (v !== undefined) (o as Record<string, unknown>)[k as string] = v }
+
+/** 一张组件的快照收紧成白名单字段(缩略图、正文以外的字段、外链一律丢)。不是对象 / 没有版式 → null。 */
+export function sanitizeItem(raw: unknown, now: Date = new Date()): WidgetItemV2 | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.layout !== 'string') return null
+  // 宿主不认识的版式照样发「unsupported」,扩展画「更新 Forsion 后显示」
+  const layout: WidgetLayoutV2 = (LAYOUTS as readonly string[]).includes(r.layout) ? (r.layout as WidgetLayoutV2) : 'unsupported'
+  const lv = r.layoutVersion
+  const out: WidgetItemV2 = {
+    layout,
+    layoutVersion: Number.isInteger(lv) && (lv as number) >= 1 && (lv as number) <= 1000 ? (lv as number) : 1,
+    title: str(r.title, MAX_TITLE) ?? 'Forsion',
+    updatedAt: now.toISOString(),
+  }
+  if (typeof r.updatedAt === 'string') {
+    const t = Date.parse(r.updatedAt)
+    if (Number.isFinite(t) && t <= now.getTime()) out.updatedAt = new Date(t).toISOString()
+  }
+  const rows = layout === 'list' && Array.isArray(r.rows) ? r.rows : null
+  if (r.private === true) {
+    // 系统桌面在应用沙盒外:private 只留标题和「N 条」,别的内容一个字也不写
+    out.private = true
+    const n = rows ? rows.length : fnum(r.count)
+    if (n !== undefined && n >= 0) out.count = Math.min(9999, Math.floor(n))
+    return out
+  }
+  put(out, 'url', forsionUrl(r.url))
+  switch (layout) {
+    case 'list': {
+      out.rows = (rows ?? []).slice(0, MAX_ROWS * 4).flatMap((x): WidgetRowV2[] => {
+        if (!x || typeof x !== 'object') return []
+        const o = x as Record<string, unknown>
+        const title = str(o.title, MAX_LINE)
+        if (!title) return []
+        const row: WidgetRowV2 = { title }
+        put(row, 'time', str(o.time, 24))
+        put(row, 'meta', str(o.meta, 40))
+        put(row, 'tone', tone(o.tone))
+        if (typeof o.done === 'boolean') row.done = o.done
+        put(row, 'url', forsionUrl(o.url))
+        return [row]
+      }).slice(0, MAX_ROWS)
+      out.count = Math.min(9999, rows ? rows.length : 0)
+      put(out, 'footer', str(r.footer, MAX_TITLE))
+      put(out, 'empty', str(r.empty, MAX_TITLE))
+      break
+    }
+    case 'stat':
+      put(out, 'value', str(r.value, 24))
+      put(out, 'unit', str(r.unit, 12))
+      put(out, 'label', str(r.label, MAX_TITLE))
+      put(out, 'delta', str(r.delta, 40))
+      put(out, 'tone', tone(r.tone))
+      break
+    case 'progress': {
+      const done = fnum(r.done)
+      const total = fnum(r.total)
+      if (done !== undefined && total !== undefined && done >= 0 && total >= 0) { out.done = done; out.total = total }
+      put(out, 'label', str(r.label, MAX_TITLE))
+      put(out, 'meta', str(r.meta, MAX_TITLE))
+      break
+    }
+    case 'item':
+      // 缩略图不写:系统桌面上不画,也不把插件包外的地址带出沙盒
+      put(out, 'head', str(r.head, MAX_LINE))
+      put(out, 'text', str(r.text, 400))
+      put(out, 'source', str(r.source, 60))
+      put(out, 'time', str(r.time, 40))
+      break
+    case 'unsupported':
+      break
+  }
+  return out
+}
+
+/** 选单清单收紧:分组 / 条目只留键和名字,键不合规的丢,总数有上限。不是对象 → null(不写,留上一份)。 */
+export function sanitizeCatalog(raw: unknown, now: Date = new Date()): WidgetCatalog | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  if (!Array.isArray(r.groups)) return null
+  let budget = MAX_CATALOG
+  const seen = new Set<string>()
+  const groups: WidgetCatalogGroup[] = []
+  for (const g of r.groups.slice(0, 64)) {
+    if (!g || typeof g !== 'object') continue
+    const go = g as Record<string, unknown>
+    const id = str(go.id, 80)
+    const name = str(go.name, MAX_TITLE)
+    if (!id || !name || !Array.isArray(go.entries)) continue
+    const entries: WidgetCatalogEntry[] = []
+    for (const e of go.entries) {
+      if (budget <= 0) break
+      if (!e || typeof e !== 'object') continue
+      const eo = e as Record<string, unknown>
+      const ename = str(eo.name, MAX_TITLE)
+      if (!isItemKey(eo.key) || !ename || seen.has(eo.key)) continue
+      seen.add(eo.key)
+      entries.push({ key: eo.key, name: ename })
+      budget--
+    }
+    if (entries.length) groups.push({ id, name, entries })
+  }
+  return { v: 1, lang: r.lang === 'en' ? 'en' : 'zh', updatedAt: now.toISOString(), groups }
+}
+
+interface MirrorState { items: Record<string, WidgetItemV2>; placed?: PlacedWidget[] }
+
+function readPlacedList(raw: unknown): PlacedWidget[] | null {
+  if (!Array.isArray(raw)) return null
+  const out: PlacedWidget[] = []
+  for (const x of raw.slice(0, 200)) {
+    if (!x || typeof x !== 'object') continue
+    const o = x as Record<string, unknown>
+    const family: WidgetFamily | undefined = o.family === 's' || o.family === 'm' || o.family === 'l' ? o.family : undefined
+    if (family && isItemKey(o.key)) out.push({ key: o.key, family })
+  }
+  return out
+}
+
+/** 镜像:不存在 → 空;读不了 / 解析不了 → null(= 不知道,别拿空的往下走)。 */
+export function readMirror(deps: Pick<DesktopWidgetDeps, 'stateDir' | 'readExisting'>): MirrorState | null {
+  let text: string | null
+  try { text = deps.readExisting(path.join(deps.stateDir, STATE_FILE)) } catch { return null }
+  if (text === null) return { items: {} }
+  try {
+    const j = JSON.parse(text) as Record<string, unknown>
+    if (!j || typeof j !== 'object' || !j.items || typeof j.items !== 'object' || Array.isArray(j.items)) return null
+    const items: Record<string, WidgetItemV2> = {}
+    for (const [k, v] of Object.entries(j.items as Record<string, unknown>)) {
+      const it = isItemKey(k) ? sanitizeItem(v) : null
+      if (it) items[k] = it
+    }
+    const placed = readPlacedList(j.placed)
+    return placed ? { items, placed } : { items }
+  } catch { return null }
+}
+
+/**
+ * 这次的各组件快照和上一份合起来:新值覆盖;null(取数失败)留上一份;这次没提到的也留着。最多 16 份:
+ * 这次提到的优先,其余按 updatedAt 新的留。prev = null(上一份读不到)时:有取数失败的 → null(整份不写),否则只用这次的。
+ */
+export function mergeItems(prev: Record<string, WidgetItemV2> | null, fresh: Record<string, unknown>, now: Date = new Date()): Record<string, WidgetItemV2> | null {
+  const mentioned: string[] = []
+  const next: Record<string, WidgetItemV2> = {}
+  let failed = false
+  for (const [k, v] of Object.entries(fresh)) {
+    if (!isItemKey(k)) continue
+    const it = v === null ? null : sanitizeItem(v, now)
+    if (it) { next[k] = it; mentioned.push(k); continue }
+    failed = true
+    if (prev?.[k]) { next[k] = prev[k]; mentioned.push(k) }
+  }
+  if (!prev && failed) return null
+  const keep = mentioned.slice(0, MAX_ITEMS)
+  const rest = Object.entries(prev ?? {}).filter(([k]) => !(k in next))
+    .sort((a, b) => Date.parse(b[1].updatedAt) - Date.parse(a[1].updatedAt))
+    .map(([k]) => k)
+  const out: Record<string, WidgetItemV2> = {}
+  for (const k of keep) out[k] = next[k]
+  for (const k of rest) { if (Object.keys(out).length >= MAX_ITEMS) break; out[k] = prev![k] }
+  return out
+}
+
 /** 打包后的主程序在 <App>.app/Contents/MacOS/<名字>;扩展和助手都相对它找。 */
 export function widgetBundlePaths(execPath: string): { infoPlist: string; helper: string } {
   const contents = path.dirname(path.dirname(execPath))
@@ -82,12 +329,18 @@ export interface DesktopWidgetDeps {
   execPath: string
   /** 真实主目录(不跟 HOME):扩展容器在用户真主目录下。 */
   home: string
+  /** 主进程自己的目录(userData):放镜像 desktop-widget-state.json。 */
+  stateDir: string
   readFile(p: string): string | null
+  /** 不存在 → null;别的读失败要抛错(读失败 ≠ 空)。 */
+  readExisting(p: string): string | null
   isDir(p: string): boolean
   /** 独占新建的临时文件 + 改名;失败要抛错且不动旧文件。 */
   writeFileAtomic(p: string, data: string): void
   /** 跑助手;退出码 0 = 成功。超时 / 起不来按失败(超时会等它真退出再回)。 */
   runHelper(helper: string, args: string[], stdin?: string): Promise<boolean>
+  /** 跑助手取 stdout;退出码非 0 / 超时 / 起不来 → null。 */
+  runHelperOutput(helper: string, args: string[]): Promise<string | null>
   log(msg: string): void
 }
 
@@ -103,96 +356,209 @@ export function writeFileAtomic(p: string, data: string): void {
   }
 }
 
-function runHelper(helper: string, args: string[], stdin?: string): Promise<boolean> {
+function runHelperRaw(helper: string, args: string[], stdin: string | undefined, capture: boolean): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
     let timer: NodeJS.Timeout | undefined
     let done = false
-    const finish = (ok: boolean): void => { if (!done) { done = true; if (timer) clearTimeout(timer); resolve(ok) } }
+    let out = ''
+    const finish = (ok: boolean): void => { if (!done) { done = true; if (timer) clearTimeout(timer); resolve({ ok, out }) } }
     let child: ReturnType<typeof spawn>
-    try { child = spawn(helper, args, { stdio: ['pipe', 'ignore', 'ignore'] }) } catch { finish(false); return }
+    try { child = spawn(helper, args, { stdio: ['pipe', capture ? 'pipe' : 'ignore', 'ignore'] }) } catch { finish(false); return }
     let timedOut = false
     timer = setTimeout(() => {
       // 超时:杀掉并等它真退出再回失败 —— 不让下一次写和还没死的这次并行
       timedOut = true
       child.kill('SIGKILL')
     }, HELPER_TIMEOUT_MS)
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (d: string) => { if (out.length < 1 << 20) out += d })
     child.on('error', () => finish(false))
-    child.on('exit', (code) => finish(!timedOut && code === 0))
+    child.on('close', (code) => finish(!timedOut && code === 0))
     child.stdin?.on('error', () => { /* 助手提前退出时的 EPIPE,结果看退出码 */ })
     child.stdin?.end(stdin ?? '')
   })
 }
 
-export function defaultDesktopWidgetDeps(): DesktopWidgetDeps {
+export function defaultDesktopWidgetDeps(stateDir = path.join(os.userInfo().homedir, '.forsion-desktop-widget')): DesktopWidgetDeps {
   return {
     platform: process.platform,
     execPath: process.execPath,
     home: os.userInfo().homedir,
+    stateDir,
     readFile: (p) => { try { return fs.readFileSync(p, 'utf8') } catch { return null } },
+    readExisting: (p) => {
+      try { return fs.readFileSync(p, 'utf8') } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw error
+      }
+    },
     isDir: (p) => { try { return fs.statSync(p).isDirectory() } catch { return false } },
     writeFileAtomic,
-    runHelper,
+    runHelper: async (helper, args, stdin) => (await runHelperRaw(helper, args, stdin, false)).ok,
+    runHelperOutput: async (helper, args) => { const r = await runHelperRaw(helper, args, undefined, true); return r.ok ? r.out : null },
     log: (msg) => console.log(`[desktop-widget] ${msg}`),
   }
 }
 
-// 只留最新:正在写时又来的请求只保留最后一份,前面没轮上的直接作废(报 superseded),不排长队。
-let running: Promise<void> | null = null
-let pending: { snap: unknown; deps: DesktopWidgetDeps; settle: Array<(r: DesktopWidgetWriteResult) => void> } | null = null
+let defaultDeps: DesktopWidgetDeps | null = null
+/** 主进程启动时给一次 userData(镜像放这里);不给就用默认目录。 */
+export function configureDesktopWidget(stateDir: string): void { defaultDeps = defaultDesktopWidgetDeps(stateDir) }
+const depsOr = (d?: DesktopWidgetDeps): DesktopWidgetDeps => d ?? (defaultDeps ??= defaultDesktopWidgetDeps())
 
-/** 写一份快照给系统桌面小组件。同一时刻只跑一次,积压的只写最新那份;不抛错,结果见返回值。 */
-export function writeDesktopWidgetSnapshot(snap: unknown, deps: DesktopWidgetDeps = defaultDesktopWidgetDeps()): Promise<DesktopWidgetWriteResult> {
+// 只留最新:正在写时又来的请求只保留最后一份,前面没轮上的直接作废(报 superseded),不排长队。
+// 快照(旧)和发布(v2)走同一条队:同一时刻只有一次在写。
+type Job = { run: (deps: DesktopWidgetDeps) => Promise<unknown>; deps: DesktopWidgetDeps; settle: Array<(r: unknown) => void>; superseded: unknown; failed: unknown }
+let running: Promise<void> | null = null
+let pending: Job | null = null
+/** 上一次助手读到的「放在桌面上的」;发布时写进镜像,重启后读不到助手时还认它。 */
+let lastPlaced: PlacedWidget[] | null = null
+
+function enqueue<R>(run: (deps: DesktopWidgetDeps) => Promise<R>, deps: DesktopWidgetDeps, superseded: R, failed: R): Promise<R> {
   return new Promise((resolve) => {
-    if (pending) for (const s of pending.settle.splice(0)) s({ ok: false, reason: 'superseded' })
-    pending = { snap, deps, settle: [resolve] }
+    if (pending) for (const s of pending.settle.splice(0)) s(pending.superseded)
+    pending = { run, deps, settle: [resolve as (r: unknown) => void], superseded, failed }
     if (!running) running = drain()
   })
 }
 
-/** 清掉桌面上的内容(清数据 / 换账号):写一份空快照,扩展显示「打开 Forsion 后更新」。 */
-export function clearDesktopWidgetSnapshot(deps?: DesktopWidgetDeps): Promise<DesktopWidgetWriteResult> {
-  return writeDesktopWidgetSnapshot({ lines: [] }, deps)
+/** 写一份快照给系统桌面小组件。同一时刻只跑一次,积压的只写最新那份;不抛错,结果见返回值。 */
+export function writeDesktopWidgetSnapshot(snap: unknown, deps?: DesktopWidgetDeps): Promise<DesktopWidgetWriteResult> {
+  const superseded: DesktopWidgetWriteResult = { ok: false, reason: 'superseded' }
+  const failed: DesktopWidgetWriteResult = { ok: false, reason: 'write-failed' }
+  return enqueue((d) => writeLegacy(snap, d, true), depsOr(deps), superseded, failed)
+}
+
+/** v2 发布:旧快照(今日待办)、各组件快照、选单清单三份各写各的,最后刷新一次。不抛错。 */
+export function publishDesktopWidgets(pub: unknown, deps?: DesktopWidgetDeps): Promise<DesktopWidgetPublishResult> {
+  return enqueue((d) => publishOnce(pub, d), depsOr(deps), { ok: false, reason: 'superseded' }, { ok: false, reason: 'write-failed' })
+}
+
+/** 清掉桌面上的内容(清数据 / 换账号):旧快照写空的,各组件快照清空(扩展显示「打开 Forsion」),清单留着。 */
+export function clearDesktopWidgetSnapshot(deps?: DesktopWidgetDeps): Promise<DesktopWidgetPublishResult> {
+  return publishDesktopWidgets({ reset: true, items: {}, legacy: { lines: [] } }, deps)
 }
 
 async function drain(): Promise<void> {
   while (pending) {
     const job = pending
     pending = null
-    let result: DesktopWidgetWriteResult
-    try { result = await writeOnce(job.snap, job.deps) } catch (error) {
+    let result: unknown
+    try { result = await job.run(job.deps) } catch (error) {
       job.deps.log(`写快照异常:${(error as Error).message}`)
-      result = { ok: false, reason: 'write-failed' }
+      result = job.failed
     }
     for (const s of job.settle) s(result)
   }
   running = null
 }
 
-async function writeOnce(snap: unknown, deps: DesktopWidgetDeps): Promise<DesktopWidgetWriteResult> {
-  if (deps.platform !== 'darwin') return { ok: false, reason: 'platform' }
+interface Target { helper: string; dir: string }
+type TargetResult = { target: Target } | { fail: DesktopWidgetWriteResult }
+
+function resolveTarget(deps: DesktopWidgetDeps): TargetResult {
+  if (deps.platform !== 'darwin') return { fail: { ok: false, reason: 'platform' } }
   const paths = widgetBundlePaths(deps.execPath)
   const plist = deps.readFile(paths.infoPlist)
   const info = plist === null ? null : parseAppexInfo(plist)
-  if (!info) return { ok: false, reason: 'not-bundled' } // dev / 单品 / 没 swiftc 打的包:没有扩展
-  const clean = sanitizeSnapshot(snap)
-  if (!clean) return { ok: false, reason: 'bad-snapshot' }
-  const json = JSON.stringify(clean)
-  // 助手自己从扩展 Info.plist 认 group,不收调用方给的
-  const group = await deps.runHelper(paths.helper, ['write'], json)
+  if (!info) return { fail: { ok: false, reason: 'not-bundled' } } // dev / 单品 / 没 swiftc 打的包:没有扩展
+  return { target: { helper: paths.helper, dir: path.join(deps.home, 'Library', 'Containers', info.extId, 'Data') } }
+}
+
+/** 一份文件两处写:助手写 App Group(助手自己从扩展 Info.plist 认 group,不收调用方给的),主进程写扩展容器。写成一处即成功。 */
+async function writeBoth(t: Target, file: string, helperArgs: string[], json: string, deps: DesktopWidgetDeps): Promise<DesktopWidgetWriteResult> {
+  const group = await deps.runHelper(t.helper, helperArgs, json)
   let container = false
-  const dir = path.join(deps.home, 'Library', 'Containers', info.extId, 'Data')
-  if (deps.isDir(dir)) {
+  if (deps.isDir(t.dir)) {
     try {
-      deps.writeFileAtomic(path.join(dir, SNAPSHOT_FILE), json)
+      deps.writeFileAtomic(path.join(t.dir, file), json)
       container = true
     } catch (error) {
-      deps.log(`写扩展容器失败,旧快照保留:${(error as Error).message}`)
+      deps.log(`写扩展容器失败,旧的 ${file} 保留:${(error as Error).message}`)
     }
   } else if (!group) {
-    deps.log(`App Group 写不进,扩展容器还不存在(小组件没放上过桌面)→ 跳过:${dir}`)
+    deps.log(`App Group 写不进,扩展容器还不存在(小组件没放上过桌面)→ 跳过 ${file}:${t.dir}`)
     return { ok: false, reason: 'container-missing' }
   }
   if (!group && !container) return { ok: false, reason: 'write-failed' }
-  if (!(await deps.runHelper(paths.helper, ['reload']))) deps.log('reloadAllTimelines 失败(小组件按自己的周期刷新)')
   return { ok: true, via: group && container ? 'both' : group ? 'group' : 'container' }
 }
+
+async function reload(t: Target, deps: DesktopWidgetDeps): Promise<void> {
+  if (!(await deps.runHelper(t.helper, ['reload']))) deps.log('reloadAllTimelines 失败(小组件按自己的周期刷新)')
+}
+
+async function writeLegacy(snap: unknown, deps: DesktopWidgetDeps, doReload: boolean): Promise<DesktopWidgetWriteResult> {
+  const t = resolveTarget(deps)
+  if ('fail' in t) return t.fail
+  const clean = sanitizeSnapshot(snap)
+  if (!clean) return { ok: false, reason: 'bad-snapshot' }
+  const r = await writeBoth(t.target, SNAPSHOT_FILE, ['write'], JSON.stringify(clean), deps)
+  if (r.ok && doReload) await reload(t.target, deps)
+  return r
+}
+
+function writeMirror(deps: DesktopWidgetDeps, state: MirrorState): void {
+  try { deps.writeFileAtomic(path.join(deps.stateDir, STATE_FILE), JSON.stringify(state)) } catch (error) {
+    deps.log(`写镜像失败(下次按读不到处理):${(error as Error).message}`)
+  }
+}
+
+async function publishOnce(raw: unknown, deps: DesktopWidgetDeps): Promise<DesktopWidgetPublishResult> {
+  const t = resolveTarget(deps)
+  if ('fail' in t) return { ok: false, reason: t.fail.ok ? undefined : t.fail.reason }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'bad-snapshot' }
+  const pub = raw as DesktopWidgetPublish
+  const now = new Date()
+  const out: DesktopWidgetPublishResult = { ok: false }
+  // ① 旧文件:还没升级的扩展照常显示今日待办(失败不连坐)
+  if (pub.legacy !== undefined) out.legacy = await writeLegacy(pub.legacy, deps, false)
+  // ② 各组件快照
+  if (pub.items && typeof pub.items === 'object' && !Array.isArray(pub.items)) {
+    const read = readMirror(deps)
+    const mirror = pub.reset ? { items: {}, placed: read?.placed } : read
+    if (!mirror) deps.log('镜像读不到(不是不存在):按「不知道上一份」处理')
+    const items = mergeItems(mirror ? mirror.items : null, pub.items, now)
+    if (!items) {
+      deps.log('上一份读不到且这次有取数失败的 → 各组件快照这次不写,旧的留着')
+      out.snapshots = { ok: false, reason: 'write-failed' }
+    } else {
+      const snaps: WidgetSnapshotsV2 = { v: 2, updatedAt: now.toISOString(), items }
+      out.snapshots = await writeBoth(t.target, SNAPSHOTS_FILE, ['write', 'snapshots'], JSON.stringify(snaps), deps)
+      // 镜像跟着写:即便扩展那两处都没写成(容器还没有),下次合并也从这份算;placed 记这次读到的(没读到就原样带着)
+      const placed = lastPlaced ?? mirror?.placed
+      writeMirror(deps, placed ? { items, placed } : { items })
+    }
+  }
+  // ③ 选单清单:收不紧(不是对象)就不写,留上一份
+  if (pub.catalog !== undefined) {
+    const cat = sanitizeCatalog(pub.catalog, now)
+    out.catalog = cat ? await writeBoth(t.target, CATALOG_FILE, ['write', 'catalog'], JSON.stringify(cat), deps) : { ok: false, reason: 'bad-snapshot' }
+  }
+  out.ok = [out.legacy, out.snapshots, out.catalog].some((r) => r?.ok)
+  if (out.ok) await reload(t.target, deps)
+  return out
+}
+
+/**
+ * 桌面上放着哪几张(助手 placed → [{key, family}])。读不到 / 解析不了 = 不知道:known=false,
+ * placed 回上一次已知的那份(镜像里记的;从来没读到过 = 空),调用方再并上今日待办 —— 不当成「一个都没放」。
+ */
+export async function readPlacedWidgets(deps?: DesktopWidgetDeps): Promise<{ known: boolean; placed: PlacedWidget[] }> {
+  const d = depsOr(deps)
+  const t = resolveTarget(d)
+  if ('fail' in t) return { known: false, placed: [] }
+  const last = lastPlaced ?? readMirror(d)?.placed ?? []
+  const text = await d.runHelperOutput(t.target.helper, ['placed'])
+  let placed: PlacedWidget[] | null = null
+  if (text !== null) { try { placed = readPlacedList(JSON.parse(text)) } catch { placed = null } }
+  if (!placed) {
+    d.log('placed 读不到(助手调不了 WidgetCenter?)→ 按上一次已知的算')
+    return { known: false, placed: last }
+  }
+  // 记在内存里,下一次发布时随镜像落盘(镜像只在写队列里写,不和发布抢)
+  lastPlaced = placed
+  return { known: true, placed }
+}
+
+/** 测试用:清掉内存里记的 placed。 */
+export function resetDesktopWidgetMemory(): void { lastPlaced = null }
