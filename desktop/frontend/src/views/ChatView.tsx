@@ -33,7 +33,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 import { EditorialMessage, type MessageHandlers, type PendingSend } from './chat2/EditorialMessage'
 import { EditBubble } from './chat2/EditBubble'
 import { expandUserFold } from './chat2/UserFold'
-import { ApprovalTray, DeckPill, type DeckItem } from './chat2/ApprovalTray'
+import { ApprovalTray, DeckPill, useDeckPresence, type DeckItem } from './chat2/ApprovalTray'
 import { pendingCreationCardsOf, pendingHumanCardsOf, pendingTaskCardsOf, tasksOf, useTaskHandledVersion } from './chat2/pendingTasks'
 import { useHumanAckVersion } from '../components/HumanUpdateCard'
 import { creationCardsSupported, useSessionCreation } from './chat2/CreationCards'
@@ -1010,12 +1010,16 @@ export function ChatView({ leaf, params }: ViewProps) {
     ...pendingCreations,
     ...museCards.map((card) => ({ kind: 'muse-card' as const, id: `muse-card:${card.id}`, messageId: '', card })),
   ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, museCards, chatAgentName])
-  const deck = deckItems.length ? (
+  // 卡片堆进退场只给「刚发生的」:同一个会话里从没有到有、从有到没有;换会话、恢复的直接出现 / 消失
+  const deckShown = useDeckPresence(deckItems, activeId ?? '')
+  const deck = deckShown.items.length ? (
     <ApprovalTray
-      // 每个会话一份托盘状态(收起 / 展开项 / 已送出锁),别从上一个会话带过来
+      // 每个会话一份托盘状态(展开项 / 已送出锁),别从上一个会话带过来
       key={activeId ?? ''}
       sessionId={activeId ?? undefined}
-      items={deckItems}
+      items={deckShown.items}
+      fresh={deckShown.fresh}
+      leaving={deckShown.leaving}
       onDecide={(mid, aid, action, args) => s.decideApproval(mid, aid, action, args, activeId)}
       onDecideIn={(sid, mid, aid, action, args) => s.decideApproval(mid, aid, action, args, sid)}
       onAnswer={(mid, iid, ans) => s.answerInquiry(mid, iid, ans, activeId)}
@@ -1388,7 +1392,7 @@ export function ChatView({ leaf, params }: ViewProps) {
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
           approvalTray={canvasOn ? (deck ?? undefined) : (
             <div className="t2-deckpill-row">
-              {deck && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} composerRef={composerRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
+              {deckItems.length > 0 && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} composerRef={composerRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
           )}

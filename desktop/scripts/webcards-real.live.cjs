@@ -105,13 +105,13 @@ async function main() {
       await ta.fill(PROMPTS[i]); await ta.press('Enter')
       let finished = false
       const run = observeRun((await (await posted).json()).runId).finally(() => { finished = true })
-      const card = win.locator('.approval-card', { has: win.locator('.approval-actions .btn', { hasText: '批准' }) }).first()
+      const card = win.locator('.approval-card', { has: win.locator('.approval-choices .cr-row', { hasText: '批准' }) }).first()
       let approved = 0
       while (!finished) {
         if (!await card.waitFor({ timeout: 3000 }).then(() => true, () => false)) continue
         const h = await card.elementHandle()
         await win.waitForTimeout(500)
-        await card.locator('.approval-actions .btn', { hasText: '批准' }).first().click().catch(() => {})
+        await card.locator('.approval-choices .cr-row', { hasText: '批准' }).first().click().catch(() => {})
         approved++
         await h.waitForElementState('hidden', { timeout: 20_000 }).catch(() => {})
       }

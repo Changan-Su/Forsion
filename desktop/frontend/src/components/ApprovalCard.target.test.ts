@@ -26,7 +26,7 @@ let root: Root
 async function render(sessionId?: string): Promise<void> {
   await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(ApprovalCard, { req, onDecide: () => {}, sessionId }) })))
 }
-const buttons = (): string[] => [...host.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim())
+const buttons = (): string[] => [...host.querySelectorAll('.approval-choices .cr-row')].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim())
 
 beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
@@ -46,6 +46,7 @@ describe('ApprovalCard × 会话所在的目标', () => {
     expect(isRemoteApprover('mac-1')).toBe(true)
     await render('mac-1')
     expect(host.querySelector('textarea.approval-edit')).toBeNull()
+    expect(host.querySelector('.approval-cmd-edit'), '远端只读:命令块上没有「改」').toBeNull()
     expect(buttons()).toEqual([translateFor('zh', 'approval.approve'), translateFor('zh', 'approval.reject')])
     expect(host.querySelector('[data-remote-readonly]')).not.toBeNull()
   })
@@ -55,6 +56,8 @@ describe('ApprovalCard × 会话所在的目标', () => {
     useEngineFocus.setState({ ref: { kind: 'unit', unitId: U }, name: 'Mac' })
     expect(isRemoteApprover('home-1')).toBe(false)
     await render('home-1')
+    // A 细节 3:命令是淡底块,行尾「改」点了才变成可编辑
+    await act(async () => (host.querySelector('.approval-cmd-edit') as HTMLButtonElement).click())
     expect(host.querySelector('textarea.approval-edit')).not.toBeNull()
     expect(buttons().length).toBe(3)
   })

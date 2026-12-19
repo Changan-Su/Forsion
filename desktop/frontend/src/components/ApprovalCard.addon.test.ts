@@ -47,7 +47,9 @@ describe('ApprovalCard × 拓展的工具', () => {
     const line = host.querySelector('[data-approval-addon]')
     expect(line?.textContent).toBe(translateFor('zh', 'approval.addon.from', { addon: 'Anki 导入', bases: '「闪卡」' }))
     expect(line?.className).toBe('approval-why')
-    expect(whys().indexOf(line!.textContent!)).toBeLessThan(whys().length - 1) // 「为什么问你」在它下面
+    // 12-19 观感 A:「为什么问你」进了卡顶一行(.cr-top),来路这行在卡里、问题上面
+    expect(host.querySelector('.cr-top .approval-why')?.textContent).toBeTruthy()
+    expect(line!.compareDocumentPosition(host.querySelector('.approval-q')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
   it('没有 addon:没有这一行(和今天一样)', async () => {
     await render(base)
