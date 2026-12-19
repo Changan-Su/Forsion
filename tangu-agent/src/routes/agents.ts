@@ -628,7 +628,8 @@ router.post('/agent/agents/:slug/memory/entries', authMiddleware, async (req: Au
 // 别的设备上的副本不受影响。共用默认 Agent 记忆的 Agent 不清(那份目录是默认 Agent 的,别的共用 Agent 写的也在里面),回 409。
 // 每条单独落盘,可能部分成功:回包带 removed / failed。插件模式只在本机,云端 Agent 不收。
 router.post('/agent/agents/:slug/memory/forget-source', authMiddleware, async (req: AuthRequest, res) => {
-  if (cloudAgentsEnabled()) return res.status(409).json({ detail: 'Not available for cloud agents', code: 'LOCAL_ONLY' });
+  // error 和 code 同值:桌面请求层按 error 取错误码,面板据此给共用记忆 / 只在本机各自的文案
+  if (cloudAgentsEnabled()) return res.status(409).json({ detail: 'Not available for cloud agents', code: 'LOCAL_ONLY', error: 'LOCAL_ONLY' });
   if (!ensureLocal(res)) return;
   const source = typeof req.body?.source === 'string' ? req.body.source : '';
   if (!PLUGIN_SOURCE.test(source)) return res.status(400).json({ detail: 'Invalid source' });
@@ -636,7 +637,7 @@ router.post('/agent/agents/:slug/memory/forget-source', authMiddleware, async (r
     if (!isValidSlug(req.params.slug)) return res.status(400).json({ detail: 'Invalid agent slug.' });
     const def = await getAgent(req.params.slug);
     if (!def) return res.status(404).json({ detail: 'Agent not found' });
-    if (resolveMemorySlug(def) !== def.slug) return res.status(409).json({ detail: "This agent shares the default agent's memory; nothing was cleared.", code: 'SHARED_MEMORY' });
+    if (resolveMemorySlug(def) !== def.slug) return res.status(409).json({ detail: "This agent shares the default agent's memory; nothing was cleared.", code: 'SHARED_MEMORY', error: 'SHARED_MEMORY' });
     const store = await storeForAgent(req.params.slug);
     if (!store) return res.status(404).json({ detail: 'Agent not found' });
     const { removed, failed } = forgetPluginSourceEntries(store.baseDir, source);

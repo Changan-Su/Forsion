@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { pluginSourceCounts, pluginSourceTag } from './memoryProvenance'
+import { pluginSourceTag } from './memoryProvenance'
 import { useApp } from '../stores/appStore'
 import { Eraser, Loader2, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
 import {
@@ -28,10 +28,13 @@ registerMessages({
   'agentMemory.unavailable': { zh: '记忆暂不可用', en: 'Memory unavailable' },
   'agentMemory.loading': { zh: '正在读取记忆…', en: 'Loading memory…' },
   'agentMemory.reload': { zh: '刷新', en: 'Refresh' },
-  'agentMemory.pluginSource': { zh: '「{name}」模式记下的 {n} 条', en: '{n} entries recorded in the {name} mode' },
-  'agentMemory.pluginSourceUnknown': { zh: '一个插件模式记下的 {n} 条', en: '{n} entries recorded in a plugin mode' },
-  'agentMemory.pluginSourceClear': { zh: '全部清掉', en: 'Clear all' },
+  'agentMemory.pluginSource': { zh: '插件「{name}」在这份记忆里记下的 {n} 条(含详情和归档)', en: '{n} entries the {name} plugin recorded in this memory (including details and archive)' },
+  'agentMemory.pluginSourceUnknown': { zh: '一个已停用或卸载的插件({name})在这份记忆里记下的 {n} 条', en: '{n} entries a disabled or removed plugin ({name}) recorded in this memory' },
+  'agentMemory.pluginSourceClear': { zh: '清掉这个插件记下的', en: 'Clear what this plugin recorded' },
   'agentMemory.pluginSourceCleared': { zh: '清掉了 {n} 条', en: 'Cleared {n} entries' },
+  'agentMemory.pluginSourcePartial': { zh: '清掉了 {n} 条,{failed} 条没清掉,稍后再试', en: 'Cleared {n} entries; {failed} could not be cleared. Try again later.' },
+  'agentMemory.pluginSourceShared': { zh: '这个 Agent 共用默认 Agent 的记忆,不在这里清', en: 'This agent shares the default agent’s memory, so nothing is cleared here' },
+  'agentMemory.pluginSourceLocalOnly': { zh: '只能在这台电脑上清', en: 'This can only be cleared on this computer' },
   'agentMemory.version': { zh: '版本', en: 'Version' },
   'agentMemory.source.explicit': { zh: '明确记住', en: 'Explicit memory' },
   'agentMemory.source.historian': { zh: '对话提取', en: 'Conversation extraction' },
@@ -103,16 +106,16 @@ export const AgentMemoryPanel: React.FC<Props> = (props) => <AgentMemoryPanelBod
 const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, organized = false }) => {
   const { t, locale } = useI18n()
   const [query, setQuery] = useState('')
-  // 插件模式记下的条目:来源值(p.<哈希>)认回插件名,认不出就写「一个插件模式」
-  const pluginModes = useApp((st) => st.pluginModes)
+  // 插件模式记下的条目:来源值(p.<哈希>)认回插件(同一插件的几个模式共用一个来源),认不出就显示来源值
+  const pluginModes = useApp((st) => st.pluginModes) ?? []
   const [sourceNames, setSourceNames] = useState<Record<string, string>>({})
   useEffect(() => { void useApp.getState().refreshPluginModes?.() }, [])
   useEffect(() => {
     let live = true
-    void Promise.all(pluginModes.map(async (m) => [await pluginSourceTag(m.plugin), locale === 'zh' ? m.name.zh : m.name.en] as const))
+    void Promise.all([...new Set(pluginModes.map((m) => m.plugin))].map(async (plugin) => [await pluginSourceTag(plugin), plugin] as const))
       .then((pairs) => { if (live) setSourceNames(Object.fromEntries(pairs)) }).catch(() => {})
     return () => { live = false }
-  }, [pluginModes, locale])
+  }, [pluginModes])
   const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null)
   const [dream, setDream] = useState<AgentMemoryDream | null>(null)
   const [configDraft, setConfigDraft] = useState<AgentMemoryDreamConfig | null>(null)
@@ -143,7 +146,12 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
     if (resetDraft || !dirtyRef.current) { setDraft(next.content); setEditorBase({ version: next.version, content: next.content }) }
   }
   // 409 = 别处(桌面同步 / 另一个窗口)刚改过:给本地化的那句,别把引擎的英文原文贴上屏
-  const fail = (e: unknown) => { if (alive.current) setError((e as { status?: number })?.status === 409 ? t('agentMemory.changed') : e instanceof Error ? e.message : t('agentMemory.error')) }
+  const fail = (e: unknown) => {
+    if (!alive.current) return
+    const { status, code } = e as { status?: number; code?: string }
+    // 409 按 code 分:共用记忆 / 只在本机 / 别处刚改过
+    setError(status === 409 ? t(code === 'SHARED_MEMORY' ? 'agentMemory.pluginSourceShared' : code === 'LOCAL_ONLY' ? 'agentMemory.pluginSourceLocalOnly' : 'agentMemory.changed') : e instanceof Error ? e.message : t('agentMemory.error'))
+  }
   const load = async () => {
     const results = await Promise.allSettled([getAgentMemorySnapshot(homeTarget(), slug), getAgentMemoryDream(homeTarget(), slug)])
     if (!alive.current) return
@@ -283,14 +291,14 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
       </div>
       {snapshot && <div style={hint}>{t('agentMemory.version')}: <code title={snapshot.version}>{snapshot.version.slice(0, 8)}</code></div>}
     </>}
-    {/* 记忆护栏:插件模式记下的条目按插件分组,一键清(走 forget,跨设备同步) */}
-    {snapshot && [...pluginSourceCounts(snapshot.entries)].map(([source, n]) => (
+    {/* 插件模式记下的条目按插件分组(引擎数的常驻 + 详情 + 归档),按插件清本机这份;云端快照不给 */}
+    {snapshot && !cloud && Object.entries(snapshot.pluginSources ?? {}).filter(([, n]) => n > 0).map(([source, n]) => (
       <div key={source} className="mem-plugin-source" data-plugin-source={source} style={{ ...row, justifyContent: 'space-between' }}>
-        <span style={hint}>{sourceNames[source] ? t('agentMemory.pluginSource', { name: sourceNames[source], n }) : t('agentMemory.pluginSourceUnknown', { n })}</span>
-        <button type="button" className="profile-text-action" disabled={busy} onClick={() => void action(async () => {
+        <span style={hint}>{sourceNames[source] ? t('agentMemory.pluginSource', { name: sourceNames[source], n }) : t('agentMemory.pluginSourceUnknown', { name: source, n })}</span>
+        <button type="button" className="profile-text-action" disabled={writeDisabled} onClick={() => void action(async () => {
           const r = await forgetAgentMemorySource(homeTarget(), slug, source)
           await update(async () => r)
-          if (alive.current) setNotice(t('agentMemory.pluginSourceCleared', { n: r.removed }))
+          if (alive.current) setNotice(r.failed > 0 ? t('agentMemory.pluginSourcePartial', { n: r.removed, failed: r.failed }) : t('agentMemory.pluginSourceCleared', { n: r.removed }))
         })}>{t('agentMemory.pluginSourceClear')}</button>
       </div>
     ))}
