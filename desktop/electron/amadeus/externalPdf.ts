@@ -12,10 +12,16 @@ async function paths(pdf: string): Promise<{ pdf: string; sidecar: string }> {
 
 export async function readExternalPdf(pdf: string, annotations = false): Promise<Uint8Array | null> {
   const p = await paths(pdf)
+  const target = annotations ? p.sidecar : p.pdf
   let f
   try {
-    f = await fs.open(annotations ? p.sidecar : p.pdf, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    if (!(await f.stat()).isFile()) throw new Error('Expected a regular file')
+    // Windows has no O_NOFOLLOW: refuse a symlinked sidecar by lstat, then make sure the handle we opened is that same file.
+    const link = constants.O_NOFOLLOW === undefined ? await fs.lstat(target) : null
+    if (link && (link.isSymbolicLink() || !link.isFile())) throw new Error('Expected a regular file')
+    f = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    const st = await f.stat()
+    if (!st.isFile()) throw new Error('Expected a regular file')
+    if (link && (st.dev !== link.dev || st.ino !== link.ino)) throw new Error('File changed while opening')
     return new Uint8Array(await f.readFile())
   } catch (e) {
     if (annotations && (e as NodeJS.ErrnoException).code === 'ENOENT') return null
