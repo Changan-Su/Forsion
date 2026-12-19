@@ -1796,6 +1796,20 @@ For an external PDF, `mount(el, file)` receives `file.io`: `readBytes(path)` rea
 
 A file-type cleanup may return `Promise<void>`. Closing a tab waits for its final save before revoking `file.io`; disabling the plugin still revokes immediately. When multiple tabs share a document, discard the handle belonging to a closed tab. External files are not imported into a vault or sent through note storage.
 
+### Word, Excel and PowerPoint files (2026-12-19+, desktop)
+
+`.docx`, `.xlsx` and `.pptx` are not built-in types. Claim them directly, without `override`:
+
+```js
+ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount })
+```
+
+Once claimed, these files in the vault open in your view. Without a claiming plugin they still open in the system app, and the file tree's context menu always keeps "Open with the system app". Settings → Plugins → Installed → "Default openers" lists the three suffixes (Automatic / No plugin / a specific plugin). With "No plugin", files in the vault open in the system app and files outside it open in the built-in preview. Names in the tree and on tabs keep the suffix (`Report.docx`) whether or not a plugin is enabled.
+
+Set `external: true` to also take these files from outside the vault (the operating system's Open With action, file references in chat, local files on the Agent desk). Outside the vault `file.io` is read-only: `readBytes(path)` reads only this file and rejects files over the host's size cap (128 MB); `writeBytes` always rejects and there is no `saveCopy`. The host never writes to the Office original or creates files next to it.
+
+The external gate applies to every suffix: outside the vault only `.pdf` and these three reach a plugin view. Any other suffix (including the macro formats `.docm` / `.xlsm` / `.pptm` and `.csv`) opens in the built-in preview even when the plugin declares `external`. Older hosts without this API always use the built-in preview for external Office files.
+
 ## Coordinated View layout
 
 LCL keeps split Views side by side. When space runs out, the workspace content scrolls while the Ribbon, top chrome and status stay fixed. Panels and splits share a geometry transition without whole-page fading or text scaling. Collapsing a sidebar retains its mounted content; explicitly closing the View, disabling its plugin or replacing the workspace layout disposes it.

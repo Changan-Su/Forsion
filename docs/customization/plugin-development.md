@@ -1765,6 +1765,20 @@ ctx.app.writeFileScoped?.(path, text, expectedRoot, {create:true})
 
 文件类型的清理函数可以返回 `Promise<void>`：普通关标签时宿主等最后一次保存完成再吊销 `file.io`；插件停用时仍立即吊销。多个标签读同一 PDF 时，不要永久保留已关闭标签的句柄。库外文件不导入库，不通过笔记写盘管线。
 
+### Word / Excel / PowerPoint 文件（2026-12-19 起，桌面）
+
+`.docx`、`.xlsx`、`.pptx` 不是内置类型，直接认领即可，不写 `override`：
+
+```js
+ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount })
+```
+
+认领后，智库里的这类文件点开进你的视图；没有插件认领时照旧交系统程序打开，文件树右键始终有「用系统程序打开」。设置 → 插件 → 已安装 →「默认打开方式」会列出这三种后缀（自动 / 不用插件 / 指定插件）：选「不用插件」时，智库里的文件交系统程序，库外的文件进内置预览。树上、标签页上的名字带着后缀（`报告.docx`），不随插件启停变化。
+
+写 `external: true` 才接库外的这三种文件（系统「用 Forsion 打开」、聊天里的文件引用、Agent 工作台里的本机文件）。库外挂载时 `file.io` 只读：`readBytes(path)` 只读当前这个文件，超过宿主的体积上限（128 MB）会报错；`writeBytes` 一律拒绝，也没有 `saveCopy`。宿主不往 Office 原文件写任何东西，也不在旁边生成文件。
+
+库外闸门对所有后缀生效：库外只有 `.pdf` 和这三种能进插件视图，其他后缀（包括宏格式 `.docm` / `.xlsm` / `.pptm`、`.csv`）哪怕声明了 `external` 也进内置预览。没有这个接口的旧宿主上，库外 Office 文件始终进内置预览。
+
 ### 个人日历（Desktop 2.13.6+）
 
 同时声明 `databases` 与 `calendar` 的插件，在本机引擎提供个人日历时，会收到 `human://CALENDAR.db`。日历成员把它排第一并隐藏旧智库镜像。把该不透明引用原样传给 `ctx.databases`、`ctx.ui.mountRecord` 和用于表结构/名称的 `ctx.app.mutateDb`，不要交给文件系统读写 API。成员与日期/完成列映射由宿主管理，`setMember` / `removeMember` 返回 false；隐藏用 `setHidden`。只有 `databases` 能力的插件不可访问；无此来源的远程或移动宿主不列出。写入复用宿主 CAS 与冲突重放。
