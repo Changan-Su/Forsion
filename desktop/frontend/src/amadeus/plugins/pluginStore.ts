@@ -1313,7 +1313,7 @@ function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
 /** 匿名遥测 plugin_lifecycle 的 blocked:门禁挡下(接口版本 / 最低版本 / 清单坏 / 开发源声明文件扩展名)或用户想开但前置没齐的插件,
  *  同一插件同一原因这个窗口只报一次(主进程再去重)。 */
 const blockedReported = new Set<string>()
-const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other' }
+const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other', identity: 'other' }
 function reportBlocked(s: Pick<PluginState, 'plugins' | 'activeIds' | 'disabledIds'>): void {
   try {
     for (const p of s.plugins) {

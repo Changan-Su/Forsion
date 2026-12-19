@@ -615,7 +615,10 @@ const blockedLabel = (t: (k: string, v?: Record<string, string>) => string, p: A
           ? t('settings.amadeusPlugins.blockedDesktopOnly')
           : p.blocked === 'signature'
             ? t('settings.amadeusPlugins.blockedSignature', { reason: p.blockedReason || '' })
-            : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
+            : p.blocked === 'identity'
+              // 商店装的(market-<UUID>):卸载后从商店重装;其余(随包目录):删掉这个插件文件夹后重启,随包那份会种回来
+              ? t(p.id.startsWith('market-') ? 'settings.amadeusPlugins.blockedIdentityStore' : 'settings.amadeusPlugins.blockedIdentity', { reason: p.blockedReason || '' })
+              : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
 
 /** 内部接口徽章(2026-11-16+):声明了 internals 才有;要了第二级的颜色更重。卡片与详情页同款。
  *  第二级要和第一级一起声明才生效,只声明了 internals-raw 的照「没声明」处理(宿主不注入)。 */

@@ -9,6 +9,7 @@ import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPlugin
 import { compareMarketVersions, type MarketPluginType } from '../shared/marketPluginUpdates'
 import { MARKET_MANIFEST, marketItemDir, storeKeepBefore, writeStorePlugin } from './marketInstall'
 import { assertNotContentAddon } from './marketContentIpc'
+import { writePluginInstallRecord } from './pluginInstallRecord'
 import { denyFixtureReads } from './fsPermissions.testutil'
 
 const homes: string[] = []
@@ -41,6 +42,22 @@ it.each(['plugin', 'amadeus-plugin'] as const)('opt-in %s updates stage once, pr
   expect(next.snapshot().items[0]).toMatchObject({ autoUpdate: true, installedVersion: '1.1.0' }); expect(next.snapshot().items[0].pendingVersion).toBeUndefined()
   expect(await readFile(join(f.home, 'plugins-data', 'different-id.json'), 'utf8')).toContain('kept')
   expect(await readFile(join(f.home, 'config.json'), 'utf8')).toContain('"__enabled":false')
+})
+it('a copy whose manifest id was edited is checked against the host install record, so the store update replaces it (pluginInstallRecord.ts)', async () => {
+  const f = await fixture()
+  await writePluginInstallRecord(f.home, { dir: f.item.installSlug, id: 'different-id', source: 'store' })
+  await writeFile(join(f.target, 'manifest.json'), JSON.stringify({ id: 'my-thing', version: '1.0.0', apiVersion: 1 }))
+  await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect(JSON.parse(await readFile(join(f.target, 'manifest.json'), 'utf8')).id).toBe('different-id')
+})
+it('an update whose package id differs from the install record is refused even when the edited manifest matches it', async () => {
+  const f = await fixture()
+  await writePluginInstallRecord(f.home, { dir: f.item.installSlug, id: 'recorded-id', source: 'store' })
+  await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
 })
 it('turning off persists and prevents future downloads', async () => {
   const f = await fixture(); await f.updater.setAutoUpdate(f.item.id, true); await f.updater.setAutoUpdate(f.item.id, false)

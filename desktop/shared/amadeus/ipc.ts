@@ -785,8 +785,10 @@ export interface ExternalPluginSource {
    *  installed plugins dir, so a dev copy must never mint files the compiler would later rewrite),
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android),
    *  'signature' = a bundle whose signing key is declared in builtinBundles.json, but the installed copy's manifest / entry bytes
-   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out). */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
+   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out),
+   *  'identity' = the folder's manifest id does not match the package the host recorded when it installed this folder, or a Store
+   *  folder has no usable install record (2026-12-19, electron/pluginInstallRecord.ts; reason in `blockedReason`, code is not handed out). */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature' | 'identity'
   blockedReason?: string
   /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
    *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */
