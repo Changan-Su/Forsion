@@ -81,8 +81,8 @@ registerMessages({
     en: 'this add-on brings tools or skills but doesn’t declare a high enough minimum Forsion version, so nothing was installed. Contact its author.',
   },
   'addonFail.engineInPlace': {
-    zh: '装着的这份带工具或技能，暂时不能直接更新。先在设置 › 插件里卸载它，再装新版。',
-    en: 'the installed copy brings tools or skills and can’t be updated in place yet. Uninstall it in Settings › Plugins first, then install the new version.',
+    zh: '装着的这份带工具或技能，新版已经不是拓展，不能直接更新。先在设置 › 插件里卸载它，再装新版。',
+    en: 'the installed copy brings tools or skills and the new release is no longer an add-on, so it can’t be updated in place. Uninstall it in Settings › Plugins first, then install the new version.',
   },
   'addonFail.generic': {
     zh: '没有完成，详细原因记在开发日志里。可以稍后再试。',
@@ -114,7 +114,7 @@ const MESSAGES: Array<[RegExp, string]> = [
   [/add-ons cannot carry engine content \(tangu-plugins\/, skills\/, agents\/\) yet/, 'addonFail.engineOff'],
   [/add-ons cannot carry agents\//, 'addonFail.engineAgents'],
   [/add-ons that carry tangu-plugins\/ or skills\/ must declare "minAppVersion"/, 'addonFail.engineMinApp'],
-  [/an add-on that carries tools or skills cannot be updated in place yet/, 'addonFail.engineInPlace'],
+  [/an add-on that carries tools or skills cannot be updated in place/, 'addonFail.engineInPlace'],
 ]
 // rebase 回包的 code(addonRebase.ts start / swap / restore;同一个码可能来自不同动作,那几句不写死是哪个动作:
 // digest = 开始适配 / 重装时有文件读不出,changed = 换上 / 换回时文件刚被改过;slot / not-ready / no-backup / not-swapped 各只出在一个动作上)

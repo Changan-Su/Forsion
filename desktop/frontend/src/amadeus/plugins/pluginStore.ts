@@ -1215,6 +1215,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     shadowsInstalled: src.shadowsInstalled,
     supersedes: src.supersedes,
     ...(src.addonEngineHalf ? { addonEngineHalf: true } : {}),
+    ...(src.installedFrom === 'store' ? { installedFrom: 'store' as const } : {}),
     // 「拓展的工具和技能」开着时装载器才报(清单不完整时点名据此判哪些目录判得了,addons/host.ts addonEngineFolders)
     ...(src.addonEngineHalfUnknown ? { addonEngineHalfUnknown: true } : {}),
     ...(src.shadowedDirs?.length ? { shadowedDirs: [...src.shadowedDirs] } : {}),
