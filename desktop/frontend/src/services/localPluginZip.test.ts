@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { collectClientCapabilities, getClientSurface, notifyClientSurfaces } from './clientSurfaces'
 import { installPluginSandboxSurface } from './pluginSandboxSurface'
 import { activateLocalZip } from './localPluginZip'
+import { setAddonEngineEnabledForTest, setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
+import { ADDON_ENGINE_MIN_APP } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { ADDON_ENGINE_MIN_APP_VERSION } from '../../../shared/amadeus/ipc'
 
 const mocks = vi.hoisted(() => ({
   mode: 'managed', ref: 'home', disabledIds: [] as string[],
@@ -102,5 +105,36 @@ describe('install_zip client command', () => {
     }
     mocks.inspect.mockResolvedValue([{ id: 'reader', version: '1.0', dir: 'another-copy' }])
     expect(await activateLocalZip(pkg, Date.now() + 15000)).toMatchObject({ desktop: 'different', engine: [{ state: 'unknown' }] })
+  })
+})
+
+describe('add-on engine capability', () => {
+  const caps = async (version: string | null, flags: { addons?: boolean; engine?: boolean } = {}) => {
+    vi.stubGlobal('window', { amadeus: { inspectLocalPlugins: mocks.inspect }, tangu: {
+      pluginSandbox: { matchesZip: mocks.matches, onReport: vi.fn(), installZip: mocks.install, cancelZip: mocks.cancel },
+      ...(version === null ? {} : { appVersion: async () => version }),
+    } })
+    installPluginSandboxSurface()
+    await new Promise((r) => setTimeout(r, 0))
+    setAddonsEnabledForTest(flags.addons ?? true)
+    setAddonEngineEnabledForTest(flags.engine ?? true)
+    const out = collectClientCapabilities().includes('plugin.addon-engine')
+    setAddonsEnabledForTest(undefined)
+    setAddonEngineEnabledForTest(undefined)
+    return out
+  }
+  it('is declared only while add-on tools and skills are on, this app can install them, and the chat runs on the local managed engine', async () => {
+    expect(await caps('2.15.3')).toBe(true)
+    expect(await caps('2.15.3', { engine: false })).toBe(false)
+    expect(await caps('2.15.3', { addons: false })).toBe(false)
+    expect(await caps('2.15.2')).toBe(false)
+    expect(await caps(null)).toBe(false)
+    mocks.mode = 'external'
+    expect(await caps('2.15.3')).toBe(false)
+    mocks.mode = 'managed'
+    mocks.target = { via: 'remote', ref: { kind: 'home' } }
+    expect(await caps('2.15.3')).toBe(false)
+    mocks.target = { via: 'local', ref: { kind: 'home' } }
+    expect(ADDON_ENGINE_MIN_APP).toBe(ADDON_ENGINE_MIN_APP_VERSION)
   })
 })

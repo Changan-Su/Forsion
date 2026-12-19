@@ -16,6 +16,11 @@ export const PLUGIN_SANDBOX_V2_CAPABILITY = 'plugin.sandbox-v2'
 export const PLUGIN_SANDBOX_SAMPLES_CAPABILITY = 'plugin.sandbox-samples'
 /** Real installation is a separate host action. Never dispatch it as a SandboxOp. */
 export const PLUGIN_INSTALL_ZIP_CAPABILITY = 'plugin.install-zip'
+/** 12-19 起的桌面在「拓展的工具和技能」(pluginAddonEngineEnabled,启动快照)开着时多声明这一个:这台收拓展带的工具和技能。
+ *  plugin_sandbox_inspect 的 addon_engine 动作只看它(引擎本地答,不发给桌面),模型不用先写一份包进沙箱去撞状态。 */
+export const PLUGIN_ADDON_ENGINE_CAPABILITY = 'plugin.addon-engine'
+/** 带工具 / 技能的拓展要写的最低 minAppVersion;和桌面 shared/amadeus/ipc.ts 的 ADDON_ENGINE_MIN_APP_VERSION 一致(桌面测试核)。 */
+export const ADDON_ENGINE_MIN_APP = '2.15.3'
 export const PLUGIN_SANDBOX_NS = 'plugin'
 
 /** plugin_sandbox(起停,要审批)的动作。 */

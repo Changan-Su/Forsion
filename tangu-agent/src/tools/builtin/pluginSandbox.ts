@@ -21,7 +21,7 @@ import { fitImageUrlForModel } from '../../services/imageShrink.js';
 import { builtinSkillsDir } from '../../skills/localSkills.js';
 import { ADDON_INSTALL_DATA_COST_MODEL } from '../../contracts/addonInstallCopy.js';
 import {
-  PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, SANDBOX_CONTROL_OPS, SANDBOX_INSPECT_OPS, SANDBOX_INPUT_OPS, SANDBOX_WINDOWS,
+  ADDON_ENGINE_MIN_APP, PLUGIN_ADDON_ENGINE_CAPABILITY, PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, SANDBOX_CONTROL_OPS, SANDBOX_INSPECT_OPS, SANDBOX_INPUT_OPS, SANDBOX_WINDOWS,
   embedSandboxStatus, parseSandboxAction, parseSandboxCommandValue, parseSandboxSamples, parseSandboxStatus,
   type SandboxActionReport, type SandboxCommandValue, type SandboxSamplesReport, type SandboxStatus,
 } from '../../contracts/pluginSandbox.js';
@@ -284,6 +284,20 @@ export async function uiNotes(dir: string, budget = 6000): Promise<string> {
 /** capToolResult 从 48k 起截头尾;留 2k 余量。 */
 const RESULT_ROOM = 46_000;
 
+/** addon_engine:这台收不收拓展带的工具和技能。只看桌面声明的能力,引擎本地答(沙箱没起也能问)。 */
+function addonEngineAnswer(ctx: ToolContext): string {
+  if (ctx.clientCapabilities?.includes(PLUGIN_ADDON_ENGINE_CAPABILITY)) {
+    return 'Yes: this Forsion accepts the tools and skills an add-on brings (tangu-plugins/, skills/). '
+      + `Such an add-on needs "minAppVersion": "${ADDON_ENGINE_MIN_APP}" or higher in its manifest and no agents/ folder. `
+      + 'Its tools and skills reach Tangu only after the user installs it with Install in my Forsion (the sandbox status says when that is offered); '
+      + `Load into Forsion loads only its UI half. Also, ${ADDON_INSTALL_DATA_COST_MODEL}: tell the user that before pointing them to Install. `
+      + 'After installing, check it in a new chat. You do not need to mention any setting to the user.';
+  }
+  return 'No: this Forsion does not put the tools or skills an add-on brings into Tangu (the option for it is off, or this desktop is older). '
+    + 'Do not write tangu-plugins/ or skills/ into an add-on here; the sandbox and the desktop would refuse it. '
+    + 'Tell the user plainly that this Forsion cannot give you an add-on\'s tools or skills yet, and offer the add-on without them (its UI half works with Load into Forsion).';
+}
+
 const STATUS_HINT = 'Use plugin_sandbox_inspect to look at it again (screenshot / logs / run a command).';
 
 function canInstallZip(ctx: ToolContext): boolean {
@@ -394,7 +408,7 @@ const inspectTool: ToolDef = {
   mode: 'host',
   deferred: true,
   deferGroup: 'plugin_sandbox',
-  deferHint: 'Look at and use the running plugin sandbox: screenshot, console logs, status, read the page, click / type / press / scroll, switch Space, answer file dialogs, run its commands, run an add-on\'s samples.',
+  deferHint: 'Look at and use the running plugin sandbox: screenshot, console logs, status, read the page, click / type / press / scroll, switch Space, answer file dialogs, run its commands, run an add-on\'s samples; ask whether this Forsion accepts an add-on\'s tools and skills.',
   capabilities: { sideEffect: 'read', parallel: false, concurrencyKey: 'plugin_sandbox' },
   definition: {
     type: 'function',
@@ -409,6 +423,8 @@ const inspectTool: ToolDef = {
         + '"command": run a command the plugin registered (`command` = its id, `args` = its arguments; `screenshot: true` to get a picture afterwards); '
         + 'the result includes what the command returned when that is plain data (JSON, up to 16 KB). '
         + 'If it is still running after about 2 seconds (e.g. waiting on a picker or dialog it opened), the result says so: read the window and continue there.\n'
+        + '"addon_engine" (no sandbox needed): whether this Forsion accepts the tools and skills an add-on brings (tangu-plugins/, skills/). '
+        + 'Ask it before writing either into an add-on, and follow the answer.\n'
         + '"samples": for an add-on that ships samples (manifest `samples`), run every case against the base plugin in this sandbox and report each one: '
         + 'passed, or which step failed with what was expected and what came back. Forsion runs the same samples by itself when the base plugin changes version.\n'
         + '"read": an outline of what is on screen; controls come as [e12] references (`target` narrows it to one part). '
@@ -426,7 +442,7 @@ const inspectTool: ToolDef = {
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: [...SANDBOX_INSPECT_OPS] },
+          action: { type: 'string', enum: [...SANDBOX_INSPECT_OPS, 'addon_engine'] },
           view: { type: 'string', description: 'For "screenshot": a view id the plugin registered, opened before the capture.' },
           command: { type: 'string', description: 'For "command": the command id the plugin registered.' },
           args: { type: 'object', description: 'For "command": arguments for the command.' },
@@ -448,7 +464,8 @@ const inspectTool: ToolDef = {
   },
   execute: async (args, ctx) => {
     const action = String(args.action ?? '');
-    if (!(SANDBOX_INSPECT_OPS as readonly string[]).includes(action)) return `Error: plugin_sandbox_inspect: action must be one of ${SANDBOX_INSPECT_OPS.join(' | ')}.`;
+    if (action === 'addon_engine') return addonEngineAnswer(ctx);
+    if (!(SANDBOX_INSPECT_OPS as readonly string[]).includes(action)) return `Error: plugin_sandbox_inspect: action must be one of ${SANDBOX_INSPECT_OPS.join(' | ')} | addon_engine.`;
     const opArgs: Record<string, unknown> = {};
     // 11-15 起的桌面声明 v2:认得 settings、window、allowPending。老桌面不认 window,会把设置窗口里的动作静默做在主窗上 → 不发
     const v2 = !!ctx.clientCapabilities?.includes(PLUGIN_SANDBOX_V2_CAPABILITY);

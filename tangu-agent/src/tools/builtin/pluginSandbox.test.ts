@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { builtinSkillsDir } from '../../skills/localSkills.js';
 import { describeAction, describeReturn, describeSamples, describeStatus, formatFailure, resolvePluginDir, uiNotes } from './pluginSandbox.js';
+import { ADDON_INSTALL_DATA_COST_MODEL } from '../../contracts/addonInstallCopy.js';
 import { SANDBOX_STATUS_BUDGET, embedSandboxStatus, extractSandboxStatus, parseSandboxAction, parseSandboxStatus, type SandboxStatus } from '../../contracts/pluginSandbox.js';
 
 const tangu = createTanguProfile({ sandboxMode: 'none' });
@@ -156,6 +157,19 @@ describe('执行', () => {
     const { ctx } = fake(() => ({ ok: true, text: 'hello' }));
     const r = await call('plugin_sandbox', { action: 'start', path: '/abs/p' }, ctx);
     expect(r.result).toMatch(/not a sandbox status/);
+  });
+
+  it('inspect addon_engine:只看桌面声明的能力、引擎本地答,不发给桌面;关着说别写 tangu-plugins/ / skills/,开着带出 minAppVersion 和安装', async () => {
+    const { ctx, seen } = fake(() => ({ ok: true, text: JSON.stringify(status()) }));
+    const off = await call('plugin_sandbox_inspect', { action: 'addon_engine' }, ctx);
+    expect(off.result).toMatch(/^No: /);
+    expect(off.result).toMatch(/Do not write tangu-plugins\/ or skills\//);
+    const on = await call('plugin_sandbox_inspect', { action: 'addon_engine' }, { ...ctx, clientCapabilities: [...(ctx.clientCapabilities ?? []), 'plugin.addon-engine'] });
+    expect(on.result).toMatch(/^Yes: /);
+    expect(on.result).toContain('"minAppVersion": "2.15.3"');
+    expect(on.result).toMatch(/Install in my Forsion/);
+    expect(on.result).toContain(ADDON_INSTALL_DATA_COST_MODEL);
+    expect(seen).toHaveLength(0);
   });
 
   it('inspect command:把命令 id 和参数原样带过去;参数不是对象 → 不发', async () => {
