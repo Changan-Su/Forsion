@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, MarketAutomationDraftResult, AutomationExportResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -1599,6 +1599,12 @@ export const setPluginTemplateEnabled = (t: EngineTarget, input: { id: string; p
 /** 插件停用 / 启用:只翻该插件模板实例的开关。seq = 点下去那一刻的毫秒时间戳;比引擎见过的旧 → 409 stale-seq(没执行)。 */
 export const switchPluginTemplates = (t: EngineTarget, plugin: string, on: boolean, seq: number) =>
   tplPost<{ ok: boolean; ids: string[] }>(t, on ? '/resume' : '/pause', { plugin, seq })
+/** 商店「自动化」条目的只读草稿(第 3 步):同一套模板校验与代入,什么都不建;source 带条目 id 和版本,保存时 origin.kind = market。 */
+export const draftMarketAutomation = (t: EngineTarget, input: { template: Record<string, unknown>; params?: Record<string, string | number>; source: { kind: 'market'; itemId: string; version: string }; locale: 'zh' | 'en' }) =>
+  request<MarketAutomationDraftResult>(t, '/agent/special/automation/template-draft', { method: 'POST', body: JSON.stringify(input) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+/** 「发布到商店」:一条规则导出成模板(只读;去掉运行态和库,本机值换成参数位)。 */
+export const exportAutomation = (t: EngineTarget, id: string) =>
+  request<AutomationExportResult>(t, '/agent/special/automation/export', { method: 'POST', body: JSON.stringify({ id }) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(

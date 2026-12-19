@@ -923,7 +923,7 @@ router.post('/agent/special/automation/plugin-templates/draft', authMiddleware, 
   try {
     const r = await draftTemplate(plugin, body.key, body.params, body.rev, body.locale === 'zh' ? 'zh' : 'en', await defaultTemplateEnv());
     if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error, ...(r.detail ? { detail: r.detail } : {}) });
-    res.json({ ok: true, draft: r.draft, needsReview: r.needsReview, missing: r.missing });
+    res.json({ ok: true, draft: r.draft, needsReview: r.needsReview });
   } catch (e: any) {
     res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'template draft failed' });
   }
@@ -937,7 +937,7 @@ router.post('/agent/special/automation/template-draft', authMiddleware, async (r
   try {
     const r = draftMarketTemplate(body.template, body.params, body.source, body.locale === 'zh' ? 'zh' : 'en', await defaultTemplateEnv());
     if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error, ...(r.detail ? { detail: r.detail } : {}) });
-    res.json({ ok: true, draft: r.draft, needsReview: r.needsReview });
+    res.json({ ok: true, draft: r.draft, needsReview: r.needsReview, missing: r.missing });
   } catch (e: any) {
     res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'template draft failed' });
   }

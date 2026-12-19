@@ -273,6 +273,15 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   if (showCooldown && !(templateDefaultCooldown && !cooldown.trim()) && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
     issues.push({ node: 'review', text: t('automation.ux.issue.cooldown') })
   }
+  // 商店草稿:添加时没填的参数在草稿里留着 {{param.x}},填完才能存(引擎只认代入后的值)
+  if (template?.market) {
+    const left = new Set<string>()
+    for (const m of JSON.stringify({ desc, path, dbPath, time, datetime, match, paramValues, steps }).matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)) left.add(m[1])
+    if (left.size) {
+      const names = [...left].map((k) => template.market!.params.find((p) => p.key === k)?.name || k)
+      issues.push({ node: 'review', text: t('automation.market.unfilled', { n: names.length, names: names.join(t('automation.market.listSep')) }) })
+    }
+  }
   const canSave = issues.length === 0 && (!allowed || (steps.length > 0 && steps.every(s => allowed.includes(s.type))))
   const condType = (kind === 'timer' ? timerMode : kind === 'param' ? sourceId : kind) as MuseTriggerUpsert['cond_type']
   // 编辑观察中的规则:保存后还是观察,转成启用只走规则卡头的三段控件,不会被顺手转正。
@@ -379,7 +388,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     <div className={`auto-builder auto-workflow-builder ${fixedManual ? 'auto-builder-embedded' : ''}`} onPointerDownCapture={touch} onKeyDownCapture={touch}>
       <div className="auto-builder-title">
         <Workflow size={17} />{template
-          ? <span data-template-origin><span className="auto-builder-from">{t('automation.template.fromPlugin', { plugin: template.pluginName })} · </span>{template.templateName}</span>
+          ? <span data-template-origin>{template.market
+            ? <span className="auto-builder-from" data-market-origin={template.market.itemId}>{t('automation.market.fromStore')} · </span>
+            : <span className="auto-builder-from">{t('automation.template.fromPlugin', { plugin: template.pluginName })} · </span>}{template.market ? template.market.itemName : template.templateName}</span>
           : <span>{editing ? t('automation.builder.editTitle') : t('automation.builder.title')}</span>}
         <button className="btn ghost sm" disabled={busy} onClick={() => leave()}>{t('common.cancel')}</button>
       </div>

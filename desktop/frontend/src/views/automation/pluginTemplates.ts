@@ -188,4 +188,4 @@ export function handleTemplateMainAction(action: string, payload: string | undef
 }
 
 /** 列表行的搜索文本:带来源的规则多一个插件名(列表不加组头、不加图标)。 */
-export const ruleSourceSearchText = (tr: Pick<MuseTriggerInfo, 'origin'>): string => tr.origin?.plugin ? ` ${templatePluginName(tr.origin.plugin)}` : ''
+export const ruleSourceSearchText = (tr: Pick<MuseTriggerInfo, 'origin'>): string => tr.origin?.kind === 'plugin-template' && tr.origin.plugin ? ` ${templatePluginName(tr.origin.plugin)}` : ''

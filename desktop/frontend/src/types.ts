@@ -313,6 +313,21 @@ export interface PluginTemplateList {
 }
 /** 只读草稿(`/plugin-templates/draft`)的回包:什么都没建;draft 带解析出的库。 */
 export interface PluginTemplateDraftResult { ok: true; draft: PluginTemplateDraft; needsReview: boolean }
+/** 商店条目的只读草稿(`/automation/template-draft`):missing = 还没填的参数键(草稿里留着 {{param.x}},构建器挡保存)。 */
+export interface MarketAutomationDraftResult extends PluginTemplateDraftResult { missing?: string[] }
+/** 规则导出(`/automation/export`,只读):模板格式的 automation.json;replaced = 被换成参数位的本机值(只给作者看)。 */
+export interface AutomationExportResult {
+  ok: true
+  template: {
+    formatVersion: 1
+    name: { zh: string; en: string }
+    description?: { zh: string; en: string }
+    params?: Array<{ key: string; type: string; name: { zh: string; en: string }; default?: string | number }>
+    requiresPlugins?: Array<{ id: string; name: { zh: string; en: string } }>
+    rule: Record<string, unknown>
+  }
+  replaced: Array<{ path: string; key: string; value: string }>
+}
 /** enable / reset 的回包:needs-review 也是 200(ok:false + draft,upsert 形状);别的失败走 HTTP 错误。 */
 export type PluginTemplateOpResult =
   | { ok: true; trigger: MuseTriggerInfo }
@@ -1223,6 +1238,8 @@ declare global {
       marketList?(type?: string): Promise<{ items: MarketCard[] }>
       marketRead?(id: string, resource: string, offset?: number): Promise<any>
       marketDetail?(id: string): Promise<MarketDetail>
+      /** 商店「自动化」条目:只让服务端记一次下载(不下包)。 */
+      marketCountAutomation?(id: string): Promise<{ ok: boolean }>
       marketUpdateStatus?(): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdate?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketCheckUpdates?(): Promise<void>
@@ -1708,7 +1725,7 @@ export interface MarketCard {
   maxAppVersion?: string | null
   platforms?: string[]
   id: string
-  type: 'skill' | 'agent' | 'plugin' | 'space' | 'theme' | 'amadeus-plugin'
+  type: 'skill' | 'agent' | 'plugin' | 'space' | 'theme' | 'amadeus-plugin' | 'automation'
   source: 'github' | 'zip' | 'npm'
   name: string
   summary: string
@@ -1747,6 +1764,8 @@ export interface MarketCard {
   reviewed?: boolean
   /** Whether the package being served has runnable code. Missing = decided by the item's type. */
   hasCode?: boolean
+  /** 「自动化」条目要的插件(列表卡片就带,第 3 步):没装的在列表行上写「需要 某插件」。 */
+  requiresPlugins?: Array<{ id: string; name?: { zh?: string; en?: string } }>
 }
 
 /** market:installProgress:resolve=向服务端要下载地址;download=在试第 attempt/attempts 个地址、已收 received 字节
@@ -1768,4 +1787,28 @@ export interface MarketDetail extends MarketCard {
   adapt?: import('../../shared/storeSources').AdaptView | null
   githubRepoUrl?: string | null
   npmPackage?: string | null
+  /** 「自动化」条目的包内事实(服务端从 automation.json 读的,第 3 步);别的种类没有。 */
+  automation?: MarketAutomationFacts | null
+  /** 插件条目包里 automations/ 的模板摘要(没有就不给)。 */
+  includesAutomations?: MarketIncludedAutomation[]
+}
+
+/** 商店自动化条目的模板(automation.json 原样)和服务端算好的事实。template 交给本机引擎开草稿,界面只读这里的摘要。 */
+export interface MarketAutomationFacts {
+  template: Record<string, unknown>
+  rev: string
+  does: string[]
+  needsReview: boolean
+  params: Array<{ key: string; type?: string; name?: { zh?: string; en?: string }; default?: string | number }>
+  requiresPlugins: Array<{ id: string; name?: { zh?: string; en?: string } }>
+  /** 触发类型(cond_type,如 daily_at)。 */
+  trigger: string
+}
+export interface MarketIncludedAutomation {
+  key: string
+  name?: { zh?: string; en?: string }
+  description?: { zh?: string; en?: string }
+  needsReview?: boolean
+  valid?: boolean
+  reason?: string
 }

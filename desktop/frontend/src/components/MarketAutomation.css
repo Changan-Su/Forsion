@@ -1,0 +1,18 @@
+/* 商店「自动化」条目的只读流程与插件详情的「包含的自动化」(第 3 步)。商店在独立浮窗,没有 automation.css,流程节点在这里自画(照 .auto-node 的画法)。 */
+.mk-auto-flow { display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.mk-auto-node { background: var(--bg-card); border-radius: var(--radius-md, 12px); padding: 12px 14px; }
+.mk-auto-node-head { display: flex; align-items: center; gap: 8px; font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); }
+.mk-auto-node-head + * { margin-top: 8px; }
+.mk-auto-ic { color: var(--accent-ink); display: flex; }
+.mk-auto-tag { color: var(--text-faint); font-weight: 500; }
+.mk-auto-label { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); margin-bottom: 4px; }
+.mk-auto-prompt {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--ui-font-meta, 12px);
+  line-height: 1.6; color: var(--text-light); background: var(--bg-hover); border-radius: var(--radius-sm, 8px); padding: 8px 10px; user-select: text;
+}
+.mk-auto-included ul { list-style: none; margin: 0; padding: 0; max-width: 640px; }
+.mk-auto-included li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: var(--border-width, 1px) solid var(--border); }
+.mk-auto-included li strong { font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); }
+.mk-auto-included li span { font-size: var(--ui-font-meta, 12px); color: var(--text-light); }
+.mk-auto-note { margin-left: 8px; font-weight: 400; font-size: var(--ui-font-meta, 12px); color: var(--text-faint); }
+.mk-auto-needs-computer { display: block; margin-top: 6px; font-size: var(--ui-font-meta, 12px); color: var(--text-faint); }

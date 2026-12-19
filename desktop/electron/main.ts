@@ -5930,7 +5930,8 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('market:list', async (_e, type?: string) => {
     const base = await marketBase()
-    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
+    // kinds = 这个客户端认识的、默认不列的种类(服务端不带 type 时不返回 automation,老客户端兼容;第 3 步)
+    const q = type ? `?type=${encodeURIComponent(type)}&include=storefront&kinds=automation` : '?include=storefront&kinds=automation'
     const r = await marketServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }
@@ -5954,6 +5955,15 @@ app.whenReady().then(async () => {
     const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
+  })
+
+  // 商店的「自动化」条目:添加 = 本机引擎开只读草稿,不下包、不落盘;这里只让服务端记一次下载(/install 对自动化只计数、回 {ok:true})。
+  ipcMain.handle('market:countAutomation', async (e, id: string) => {
+    if (!isTrustedSender(e) || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || isSourceCardId(id)) throw new Error('Invalid market request')
+    const base = await marketBase()
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+    if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
+    return { ok: true }
   })
 
   // A real installation requires a native decision even when command approval is automatic.

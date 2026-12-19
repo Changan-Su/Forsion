@@ -248,3 +248,12 @@
 /* uiux-d: 执行账本首读 = 骨架 + 只给读屏的状态句(U-39)。 */
 .auto-runs-loading { padding: 4px 0; }
 .auto-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* 「发布到商店」弹窗(第 3 步) */
+.auto-publish-dialog { width: min(640px, calc(100vw - 48px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column; gap: 12px; }
+.auto-publish-body { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; }
+.auto-publish-row { display: grid; grid-template-columns: minmax(96px, 22%) 1fr 1fr; gap: 8px; align-items: center; }
+.auto-publish-label { font-size: var(--ui-font-meta, 12px); color: var(--text-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-publish-section { font-size: var(--ui-font-meta, 12px); font-weight: 600; color: var(--text); margin-top: 4px; }
+.auto-publish-was { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); padding-left: calc(22% + 8px); margin-top: 2px; overflow-wrap: anywhere; }
+.auto-publish-readme { min-height: 72px; resize: vertical; font-family: inherit; }

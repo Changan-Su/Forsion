@@ -1,6 +1,26 @@
 import { registerMessages } from '../../i18n'
 
 registerMessages({
+  // 商店的自动化条目与「发布到商店」(第 3 步,12-19;文案照方案 variants.cjs 的 I18N 表,对照图里没有的按同一口吻补)
+  'automation.market.fromStore': { zh: '来自商店', en: 'From the Store' },
+  'automation.market.store': { zh: '商店', en: 'Store' },
+  'automation.market.unfilled': { zh: '还有 {n} 项要填：{names}', en: '{n} left to fill in: {names}' },
+  'automation.market.listSep': { zh: '、', en: ', ' },
+  'automation.market.publish': { zh: '发布到商店', en: 'Publish to Store' },
+  'automation.market.publishHint': { zh: '本机的路径和 Agent 已换成「添加时要填」的项，别人添加时填自己的。', en: 'Local paths and agents become fields that people fill in when they add it.' },
+  'automation.market.name': { zh: '名称', en: 'Name' },
+  'automation.market.description': { zh: '说明', en: 'Description' },
+  'automation.market.zh': { zh: '中文', en: 'Chinese' },
+  'automation.market.en': { zh: '英文', en: 'English' },
+  'automation.market.params': { zh: '添加时要填', en: 'Fields to fill in' },
+  'automation.market.paramWas': { zh: '原来是 {value}', en: 'Was {value}' },
+  'automation.market.noParams': { zh: '没有要填的项。', en: 'Nothing to fill in.' },
+  'automation.market.readme': { zh: '使用说明（可选，存成 README.md）', en: 'Notes (optional, saved as README.md)' },
+  'automation.market.namesNeeded': { zh: '名称和每一项都要写中文和英文。', en: 'Give the name and every field both a Chinese and an English name.' },
+  'automation.market.saveFile': { zh: '保存为文件', en: 'Save as file' },
+  'automation.market.saved': { zh: '已保存 {file}，接着在商店的投稿页上传它。', en: 'Saved {file}. Upload it on the store’s submit page next.' },
+  'automation.market.exportFailed': { zh: '这条自动化导不出来：{reason}', en: 'This automation can’t be exported: {reason}' },
+  'automation.market.loading': { zh: '正在读取…', en: 'Loading…' },
   // 插件随包自动化模板(第 2 步,12-19;文案照方案 variants.cjs 的 I18N 表)
   'automation.template.group': { zh: '自动化', en: 'Automations' },
   'automation.template.groupDesc': { zh: '打开后出现在自动化列表里，可以随时在那里关掉。', en: 'Turned-on ones appear in your Automations list, where you can switch them off anytime.' },

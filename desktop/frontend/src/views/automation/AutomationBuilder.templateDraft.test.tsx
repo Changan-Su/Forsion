@@ -88,6 +88,6 @@ describe('★ 返修 15:模板草稿原样保存 = 内容不变', () => {
     const sent = await saveUnchanged(draft)
     // every 不绑库:构建器不送 vault,库由 origin.vault 带着(引擎存的那一刻核对)
     expect(content(sent)).toEqual(content({ ...draft, vault: undefined }))
-    expect(sent.origin?.vault).toBe('/vault')
+    expect(sent.origin?.kind === 'plugin-template' ? sent.origin.vault : undefined).toBe('/vault')
   })
 })
