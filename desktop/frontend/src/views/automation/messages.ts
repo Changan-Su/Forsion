@@ -8,7 +8,7 @@ registerMessages({
   'automation.template.setUp': { zh: '设置…', en: 'Set up…' },
   'automation.template.turnOn': { zh: '打开', en: 'Turn on' },
   'automation.template.cancel': { zh: '取消', en: 'Cancel' },
-  'automation.template.from': { zh: '来源', en: 'From' },
+  'automation.template.from': { zh: '来源：', en: 'From:' },
   'automation.template.updateAvailable': { zh: '插件有新版', en: 'Update available' },
   'automation.template.seeChanges': { zh: '查看差异', en: 'See changes' },
   'automation.template.useNewVersion': { zh: '换成新版', en: 'Use new version' },
