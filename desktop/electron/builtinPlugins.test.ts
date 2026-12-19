@@ -407,16 +407,21 @@ describe('钉公钥表(pinnedPluginKeys.json)不决定播种:随包只认 builti
       expect(b?.desktop, id).toBeUndefined()
       expect(b?.requires, id).toBeUndefined()
       expect(b?.requiresSpace, id).toBeUndefined()
+      expect(b?.signingKey, id).toMatch(/^-----BEGIN PUBLIC KEY-----/) // 入口交给渲染层:播种 / 更新整包验签
     }
+    // 签名用测试钥匙(官方私钥不在仓里):正名目录签好,来源列表里把钉的公钥换成测试那把;没签的会被拒(上面只验签那组用例)
+    const k = testKeyPair()
     // 打包版随包目录:正名目录放 1.0.0,别名目录(docs-<id>)放更高版本的冒充品,外加一个清单外的包
     const resourcesPath = path.join(tmp, 'resources')
     for (const id of ids) {
       await write(path.join(resourcesPath, 'bundled-plugins', id), { 'manifest.json': manifest(id, '1.0.0'), 'main.js': `real ${id}`, 'assets/engine.js': 'x' })
+      await signDir(path.join(resourcesPath, 'bundled-plugins', id), k.privateKey)
       await write(path.join(resourcesPath, 'bundled-plugins', `docs-${id}`), { 'manifest.json': manifest(id, '9.0.0'), 'main.js': `fake ${id}` })
     }
     await write(path.join(resourcesPath, 'bundled-plugins', 'stray-reader'), { 'manifest.json': manifest('stray-reader', '1.0.0'), 'main.js': 'x' })
     for (const platform of ['darwin', 'win32', 'linux'] as const) {
       const sources = builtinBundleSources({ isPackaged: true, resourcesPath, appPath: tmp, platform })
+        .map((s) => (s.signingKey ? { ...s, signingKey: k.publicKeyPem } : s))
       expect(sources.filter((s) => ids.includes(s.id)).map((s) => path.basename(s.dir))).toEqual(ids)
       await seedBuiltinBundles(root, sources, { log: () => {} })
     }

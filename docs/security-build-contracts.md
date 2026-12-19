@@ -116,17 +116,17 @@ publish-engine 在准确 `$GITHUB_SHA` checkout 上执行 npm ci、完整 `npm r
 | 声明 | 用于 | 验什么 | 验不过 |
 | --- | --- | --- | --- |
 | `desktop: { entry, signingKey }` | 有主进程半身的包（cloudHost 会 import 入口） | 主进程入口 + `manifest.json` 必须签到，签过的文件哈希一致 | 不装、不换；已装副本验不过也换成可信那份 |
-| `signingKey` | 只验签、不载主进程：没有主进程半身，`main.js` 交给渲染层执行 | `manifest.json` + 它点名的渲染入口必须签到；随包来源和暂存区要整包验，多一个未签的文件也不行 | 不装、不换，保留已装旧版，日志写明哪份、为什么；已装的同 id 副本（商店 / 开发者装的）不因验签被驱逐 |
+| `signingKey` | 只验签、不载主进程：没有主进程半身，`main.js` 交给渲染层执行 | `manifest.json` + 它点名的渲染入口必须签到，入口和 id 取自摘要对得上的那份 manifest，id 必须等于清单项；随包来源、暂存区和换位前的拷贝都要整包验，多一个未签的文件也不行 | 不装、不换，保留已装旧版，日志写明哪份、为什么；已装的同 id 副本（商店 / 开发者装的）不因验签被驱逐 |
 | 都不写 | 还没签名的包 | 不验（只靠 registry sha512） | — |
 
-两种声明不并存。钉公钥表 `pinnedPluginKeys.json` 里的 id 一旦进了随包清单，必须声明同一把公钥（`builtinBundles.test.ts` 核）；打包产物由 `release-content.check.cjs` 用同一口径验。
+两种声明不并存。两种声明的包换位前都会对 staging 拷贝再验一次。npm 更新器对全部随包包（声明与否）在写盘前拒绝重复落点（含只差大小写）和带 `:` 的路径段。钉公钥表 `pinnedPluginKeys.json` 里的 id 一旦进了随包清单，必须声明同一把公钥（`builtinBundles.test.ts` 核）；打包产物由 `release-content.check.cjs` 用同一口径验。
 
 ### 现状盘点
 
 | 包 | 主进程半身 | 发布包带 SIGNATURE | 声明 |
 | --- | --- | --- | --- |
 | `@forsion/extend` | 有 | 有（官方钥匙） | `desktop` |
-| `@forsion/docx-reader` / `xlsx-reader` / `pptx-reader` | 无 | 有（同一把官方钥匙） | 进随包清单时加 `signingKey` |
+| `@forsion/docx-reader` / `xlsx-reader` / `pptx-reader` | 无 | 有（同一把官方钥匙） | `signingKey` |
 | `@forsion/calendar` / `translation` / `xuan` | 无 | 无 | 暂不声明，行为不变 |
 | `@forsion/tangu-computer-use` | 无（引擎插件 + 原生 helper） | 无 | 暂不声明；它的风险在引擎半身和 helper，另议 |
 | `@forsion/luoshu`（从本仓 `extensions/` 构建、npm 热更新） | 无（界面 + 引擎两半） | 无 | 不在清单 JSON 里（`sourceBundles()`），签名要在 `publish-luoshu.yml` 里做，单独迁移 |
