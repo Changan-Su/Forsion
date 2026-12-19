@@ -225,8 +225,12 @@ export interface PluginAppApi extends BlockSurfaceApi {
   openSettings?(target: string): void
   /** 2026-09-29+:用完一张额度重置卡后弹宿主那张用卡动画(与左下角账号菜单同一张)。只对首方内置包(locked)生效,
    *  别的插件调了是 no-op —— 这张卡说的是「你的额度已恢复」,不能让任意插件拿假数字弹。字段 = 服务端 /token-quota/my 原样。
-   *  旧宿主没有:`ctx.app.showResetCardCeremony?.(…)`,没有就自己画结果。 */
-  showResetCardCeremony?(result: { before: ResetCardQuota; after: ResetCardQuota; remainingCards?: number }): void
+   *  旧宿主没有:`ctx.app.showResetCardCeremony?.(…)`,没有就自己画结果。
+   *  cardType(2026-12 分档重置卡起,可选):服务端用卡回执里的卡型(reset_card / reset_card_plus|pro|max|ultra),动画据此写明用掉的是哪张。 */
+  showResetCardCeremony?(result: { before: ResetCardQuota; after: ResetCardQuota; remainingCards?: number; cardType?: string }): void
+  /** 2026-12+:插件这边用了卡 / 改了额度后告诉宿主「额度变了」,宿主重读一次 /token-quota/my,头像菜单和聊天里的额度提醒跟着更新。
+   *  不带参数:插件不能直接写宿主的额度状态。只对首方内置包(locked)生效。旧宿主没有:`ctx.app.accountQuotaChanged?.()`。 */
+  accountQuotaChanged?(): void
   openSwitcher(): void
   /** Show a transient toast. */
   notify(message: string): void
@@ -2556,6 +2560,36 @@ export interface PluginHost {
   }
 }
 
+/**
+ * On-demand access to files under `assets/` in your own package (2026-12-18+). Keep `main.js` small and load big
+ * parts — code chunks, wasm, fonts — the first time they are needed. `main.js` is not a module, so there is no
+ * top-level `await`: do the loading inside an async function, and catch failures:
+ *
+ * ```js
+ * async function loadEngine() {
+ *   const url = ctx.assets?.url('assets/engine.js')
+ *   if (!url) return null                        // older host, unsupported platform, unsigned package → degrade
+ *   try { return await import(url) } catch { return null }   // a URL is not a promise that the load succeeds
+ * }
+ * ```
+ *
+ * Only packages whose root `SIGNATURE` verifies against a key pinned in the app get URLs (for now: official packages).
+ * Only signed files under `assets/` are served — never `manifest.json`, `SIGNATURE` or your entry file — and each
+ * response is checked against its signed sha256. URLs carry the installed version: after an update, old URLs stop
+ * resolving instead of mixing versions — call `url()` again.
+ *
+ * Workers must be same-origin: `fetch` the script and start it from a `blob:` URL. Inside such a worker, relative
+ * `import` / `fetch` no longer resolve against your package; pass it absolute URLs from `ctx.assets.url()`.
+ * Assets are not secret: other plugins in the same window can read them too. Never put credentials in your package.
+ */
+export interface PluginAssetsApi {
+  /** URL of `relPath` — the full posix path inside your package, `assets/` prefix included (`assets/engine.js`) —
+   *  from the host's last verified listing of your package, or `null` when it can't be served here (not the local
+   *  desktop app, unsigned, not listed, outside `assets/`, plugin disabled). Never throws; the load itself can still
+   *  fail (the package changed on disk, an update replaced it), so callers must handle that. */
+  url(relPath: string): string | null
+}
+
 export interface PluginContext {
   /** Non-enumerable host capabilities for this activation. Older hosts omit this member. */
   readonly host?: PluginHost
@@ -2572,6 +2606,9 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
+   *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
+  assets?: PluginAssetsApi
   /** Offer a translation service (DeepL, your own API…) to the whole app (2026-11-24+; same gate as
    *  `ctx.tangu.translate`). See {@link TranslationEngineContribution}. Returns an unregister function; disabling or
    *  reloading the plugin unregisters too. */
@@ -3882,6 +3919,9 @@ export interface AmadeusPlugin {
   defaultOff?: boolean
   /** External source that the app seeds itself (electron/builtinPlugins.ts): shown as 「内置」, no uninstall,
    *  but still an external source for load/reload purposes (never set `builtin` for these). */
+  /** Host-issued package asset root and the signed files reachable under it (desktop, official packages only). */
+  assetBase?: string
+  assetFiles?: string[]
   preinstalled?: boolean
   /** Preinstalled bundle with a main-process half (Forsion Extend): that half loads before any window and can't be unloaded,
    *  so its settings toggle decides whether it loads on the next launch (`bundleOff`), and flipping it needs a restart. */

@@ -10,13 +10,12 @@
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "baseUrl": ".",
     "paths": {
       "@lcl/*": ["../lcl/*"],
-      "@/*": ["frontend/src/*"],
-      "@amadeus/*": ["frontend/src/amadeus/*"],
-      "@amadeus-shared/*": ["shared/amadeus/*"],
-      "@tangu/ui/*": ["frontend/src/*"],
+      "@/*": ["./frontend/src/*"],
+      "@amadeus/*": ["./frontend/src/amadeus/*"],
+      "@amadeus-shared/*": ["./shared/amadeus/*"],
+      "@tangu/ui/*": ["./frontend/src/*"],
     }
   },
   "include": ["electron/**/*", "frontend/src/**/*", "shared/**/*", "products/**/*", "../lcl/**/*"]

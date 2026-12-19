@@ -416,7 +416,7 @@
     "fetch-git": "node build/fetch-git.cjs",
     "check:documentagents": "node scripts/e2e-editor.cjs --check=document-agents",
     "e2e:documentagents": "node scripts/document-agents.electron.cjs",
-    "typecheck": "tsc --noEmit && node ../tangu-agent/scripts/sync-command-catalog.mjs --check",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit && node ../tangu-agent/scripts/sync-command-catalog.mjs --check",
     "predev:amadeus": "node scripts/dev-version.check.cjs",
     "dev:amadeus": "FORSION_PRODUCT=amadeus electron-vite dev --noSandbox",
     "build:amadeus": "FORSION_PRODUCT=amadeus electron-vite build",
@@ -443,6 +443,7 @@
     "probe:startup-windows": "node scripts/startup-windows.probe.cjs",
     "probe:startup-trace": "node scripts/startup-trace.probe.cjs",
     "check:parity": "node scripts/platform-parity.check.cjs",
+    "check:pluginassets": "node scripts/plugin-assets-packaged.check.cjs",
     "check:profilecard": "node scripts/profile-card.check.cjs",
     "e2e:deepseekimport": "node scripts/deepseek-import.e2e.cjs",
     "check:projectrelink": "node scripts/project-relink.check.cjs",
@@ -682,6 +683,7 @@
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.1",
+    "@excalidraw/excalidraw": "npm:@zsviczian/excalidraw@0.18.122",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/noto-sans-sc": "^5.3.2",
@@ -694,6 +696,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.18.2",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitejs/plugin-react": "^5.1.4",
     "chart.js": "^4.6.1",
     "d3": "^7.9.0",
@@ -709,11 +712,10 @@
     "playwright-core": "^1.61.1",
     "postcss": "^8.5.15",
     "three": "^0.186.1",
-    "typescript": "^5.7.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.65.0",
     "vitest": "^3.0.0",
-    "yaml": "^2.9.0",
-    "@excalidraw/excalidraw": "npm:@zsviczian/excalidraw@0.18.122"
+    "yaml": "^2.9.0"
   },
   "optionalDependencies": {
     "node-pty": "^1.1.0"

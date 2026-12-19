@@ -76,7 +76,7 @@ it('路过不弹:没等够就离开,之后也不出', async () => {
 })
 
 it('键盘聚焦立刻出、不做动画;失焦收', async () => {
-  a.matches = ((sel: string) => sel === ':focus-visible') as typeof a.matches
+  a.matches = ((sel: string) => sel === ':focus-visible') as unknown as typeof a.matches
   a.dispatchEvent(new FocusEvent('focus'))
   await vi.advanceTimersByTimeAsync(0)
   expect(open()).toBe(true)
@@ -87,7 +87,7 @@ it('键盘聚焦立刻出、不做动画;失焦收', async () => {
 })
 
 it('鼠标点出来的焦点不弹', async () => {
-  a.matches = (() => false) as typeof a.matches
+  a.matches = (() => false) as unknown as typeof a.matches
   a.dispatchEvent(new FocusEvent('focus'))
   await vi.advanceTimersByTimeAsync(500)
   expect(tip()).toBeNull()
@@ -183,7 +183,7 @@ it('键盘聚焦、异步内容还没回来就失焦:回来也不弹', async () 
   const el = document.createElement('button')
   document.body.append(el)
   handles.push(attachTooltip(el, () => new Promise<string>((r) => { resolve = r })))
-  el.matches = ((sel: string) => sel === ':focus-visible') as typeof el.matches
+  el.matches = ((sel: string) => sel === ':focus-visible') as unknown as typeof el.matches
   el.dispatchEvent(new FocusEvent('focus'))
   el.dispatchEvent(new FocusEvent('blur'))
   resolve('Too late')

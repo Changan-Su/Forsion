@@ -1516,6 +1516,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 .t2-quota-action.upgrade { color: var(--accent-ink); }
 .t2-quota-action.reset { color: var(--text-muted); }
+.t2-quota-advisory-cards { color: var(--text-muted); font-weight: 400; }
 .t2-quota-action.convert { color: var(--accent-ink); }
 .t2-quota-action.settings { color: var(--text-muted); }
 .t2-quota-action.points, .t2-quota-action.recharge { color: var(--accent-ink); }

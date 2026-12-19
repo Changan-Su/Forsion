@@ -3,6 +3,8 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
+import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
+import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
 import { WORKSPACE_FORMS, type OpenLayer, type OpenOptions, type OpenResult } from '@lcl/engine/workspaceOpen'
 import { leaseAccountResponse } from './accountResponse'
@@ -626,6 +628,12 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
       resetCardCeremonyHandler?.(result)
     },
+    // 插件用完卡后让宿主重读额度(不收参数:插件写不了额度状态,只能触发重读,防覆盖的修订号照常生效)。同样只认首方内置包
+    accountQuotaChanged: () => {
+      if (!ok()) return
+      if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
+      void refreshAccountQuota()
+    },
     openSwitcher: () => useUiStore.getState().setPalette('switch'),
     ...surface.api, // 真块表面(mountBlocks/getPage/…):内置与外置插件同一份能力,见 blockSurface.tsx
     notify: (m) => useUiStore.getState().notify(m),
@@ -1101,6 +1109,8 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     iconUrl: src.iconUrl,
     builtin: false,
     preinstalled: !!src.preinstalled,
+    assetBase: src.assetBase,
+    assetFiles: src.assetFiles,
     locked: !!src.locked,
     bundleOff: !!src.bundleOff,
     restartPending: !!src.restartPending,
@@ -2303,6 +2313,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     account: scopedAccount,
     ...(net ? { net } : {}),
     ...(secrets ? { secrets } : {}),
+    // 包内资产(2026-12-18):每次调用现查插件表,升级后拿到的是新版本的根;停用后一律 null。
+    // 只有本机 Electron 桌面有 forsion-plugin: 协议:别的端显式返回 null,不靠「恰好没下发字段」
+    assets: { url: (rel) => (ctxAlive() && isElectronHost() ? pluginAssetUrl(get().plugins.find((p) => p.id === pluginId), rel) : null) },
     ...(translationApi ? { translation: translationApi } : {}),
     ...(registerEngine ? { registerTranslationEngine: registerEngine } : {}),
     registerSlashItem: (item) => set((s) => ({ slashItems: [...s.slashItems, { pluginId, item }] })),
