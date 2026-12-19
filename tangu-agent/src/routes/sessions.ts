@@ -61,6 +61,8 @@ import { answerAside, asideAttachmentsTooLarge, asideThinkingLevel, attachmentMe
 import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
+import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
+import { pluginModeRunnable } from '../services/pluginModes.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -77,13 +79,18 @@ export function validPreset(v: unknown): boolean {
 /** 轨道身份类会话事实(建会话写一次、跑过一轮即锁):preset(既有)+ 私聊(Agent / 外部引擎)+ 独立团队。
  *  运行模式键(groupChat / groupAgents)刻意不在此列 —— 它们要在会话中途可进可退。新增一项必须四处同改:
  *  POST 校验、PUT 校验 + 消息数门、本锁、引擎侧(agentLoop 的 pickSessionFacts/bindSessionFacts「存值为准」)。 */
-export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug'] as const;
+export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode'] as const;
 const SOLO_ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 /** 会话事实校验:非法返回错误串(写接口 400,不静默折成合法值),合法返回 null。三个轨道身份键互斥。 */
 export function validSessionFacts(cfg: Record<string, any> | null | undefined): string | null {
   if (!cfg || typeof cfg !== 'object') return null;
   if (!validPreset(cfg.preset)) return 'invalid preset';
+  if (!validModeKey(cfg.mode)) return 'invalid mode';
+  // 插件模式第一版不许多人、不许私聊线 / 外部引擎(模式体系方案「边界」):建会话时就拒,不留一条跑不了的会话。
+  if (parsePluginMode(cfg.mode) && (cfg.soloAgentSlug != null || cfg.soloEngineId != null || cfg.teamSlug != null || cfg.groupChat === true || cfg.engineId != null)) {
+    return 'plugin modes cannot be combined with direct chats, teams or external engines';
+  }
   for (const k of ['soloAgentSlug', 'teamSlug'] as const) {
     if (cfg[k] != null && (typeof cfg[k] !== 'string' || !isValidSlug(cfg[k]))) return `invalid ${k}`;
   }
@@ -93,9 +100,25 @@ export function validSessionFacts(cfg: Record<string, any> | null | undefined): 
   return null;
 }
 
+/** 建会话时带的插件模式能不能落库:只在本机建、而且这个模式此刻装着、能跑(插件在、闸开着)。
+ *  这样不会落下一条从一开始就跑不了的插件模式会话。 */
+export function pluginModeCreateError(cfg: Record<string, any> | null | undefined, remote: boolean): string | null {
+  if (!cfg || !parsePluginMode(cfg.mode)) return null;
+  if (remote) return 'Modes added by plugins can only be started on this computer';
+  if (!pluginModeRunnable(cfg.mode)) return 'This mode is not available. Install or enable its plugin first.';
+  return null;
+}
+
 /** 空白会话锁的服务端不变量(creview 09-07 E4/F3,泛化到全部锁定键):会话一旦有消息,存值里**已有的**锁定键不可被整对象写接口
  *  改掉 —— 客户端加载窗口里从 {} 起步的 PUT、漏传、或写别的值都改不了;空白会话与不含该键的老会话照旧整体替换(逐键判断)。 */
 export function applySessionFactLock(stored: unknown, cfg: Record<string, unknown>, messageCount: number): Record<string, unknown> {
+  // mode 只在建会话那一次写(POST,和初始配置同一条 INSERT),之后任何写都改不了、加不上、删不掉 —— 不看消息数
+  // (删光消息不解锁;存值是 SQL NULL 的老会话也补不进来)。
+  const storedMode = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as any).mode : undefined;
+  if (Object.prototype.hasOwnProperty.call(cfg, 'mode') || storedMode !== undefined) {
+    cfg = { ...cfg };
+    if (storedMode !== undefined) cfg.mode = storedMode; else delete cfg.mode;
+  }
   if (!stored || typeof stored !== 'object' || messageCount <= 0) return cfg;
   let out = cfg;
   for (const k of LOCKED_SESSION_FACT_KEYS) {
@@ -119,7 +142,8 @@ function parseMaybeJson(v: any): any {
 }
 
 export function rowToSession(r: any): any {
-  return { ...r, agent_config: parseMaybeJson(r.agent_config), projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
+  const agent_config = parseMaybeJson(r.agent_config);
+  return { ...r, agent_config, mode: computeSessionMode(agent_config).id, projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
 }
 
 /** 取本人会话行(含 app 归属校验);不存在/非本人 → null。 */
@@ -301,6 +325,8 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
     // 远程建会话(契约 C7):初始配置按远程写的白名单收(从空存值写起)—— 否则远端种下的 verifyCommand / extraRoots / muse / systemPrompt
     // 会被本机下一次打开这个会话时原样带进本机 run。项目路径与 cwd 按 C8 校验。
     const remote = parseRemoteOrigin(req.headers);
+    const modeErr = pluginModeCreateError(rawCfg, !!remote);
+    if (modeErr) return res.status(400).json({ detail: modeErr, code: 'MODE_UNAVAILABLE' });
     const badCwd = remote ? remoteCwdViolation(project_path, rawCfg?.cwd) : null;
     if (badCwd) return res.status(400).json(remoteCwdErrorBody(badCwd));
     // preset 是会话事实(不在 C7 可写白名单里,因为既有会话的 preset 远端改不了):**建会话**时远端带来的、经 validSessionFacts 校验的
@@ -344,6 +370,7 @@ router.post('/agent/sessions/import', authMiddleware, async (req: AuthRequest, r
     if (bad) return res.status(400).json({ detail: bad });
     const rawCfg = agent_config && typeof agent_config === 'object' && !Array.isArray(agent_config) ? agent_config : null;
     if (rawCfg && Object.prototype.hasOwnProperty.call(rawCfg, 'imported')) return res.status(400).json({ detail: 'agent_config.imported is set by the engine' });
+    if (rawCfg && rawCfg.mode != null && !isBuiltinMode(rawCfg.mode)) return res.status(400).json({ detail: 'Imported chats start in a built-in mode' });
     const initCfg = rawCfg && settleTeamPlanMode(rawCfg);
     const factErr = validSessionFacts(initCfg);
     if (factErr) return res.status(400).json({ detail: factErr });
