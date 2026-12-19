@@ -224,6 +224,13 @@ describe('export(发布到商店)', () => {
     for (const p of ['cond.equals', 'cond.where[0].value', 'actions[0].args.auth.apiKey', 'actions[0].args.note', 'actions[1].match.value', 'actions[1].cells.note']) expect(paths).toContain(p);
     expect(r.replaced.find((x) => x.path === 'actions[0].args.auth.apiKey')?.value).toBe(SECRET);
     expect(marketTemplate(r.template).ok).toBe(true);
+    // 夹着模板写法的混合叶子(如 cell「{{row.name}} — Alice」)不换参数位:整段原样留着,这一轮记为已知未做
+    const mixed = exportRuleTemplate(stored({ cond: { type: 'daily_at', time: '08:00' } as MuseTrigger['cond'], actions: [{ type: 'db_row_add', path: 'Orders/Log.db', cells: { note: '{{row.name}} handled by Alice' } }] }));
+    expect(mixed.ok && JSON.stringify(mixed.template)).toContain('handled by Alice');
+    // 参数位超过商店上限(8)照样导出、带 maxParams,弹窗里改回几个固定值再过校验
+    const many = exportRuleTemplate(stored({ cond: { type: 'daily_at', time: '08:00' } as MuseTrigger['cond'], actions: [{ type: 'tool_call', tool: 'demo_restock', args: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`k${i}`, `secret value ${i}`])) }] }));
+    expect(many.ok).toBe(true);
+    if (many.ok) { expect((many.template.params as unknown[]).length).toBe(10); expect(many.maxParams).toBe(8); expect(JSON.stringify(many.template)).not.toContain('secret value') }
     const at = exportRuleTemplate(stored({ cond: { type: 'at', datetime: '2026-12-31T09:00' } as MuseTrigger['cond'], actions: [{ type: 'notify', title: 'Hi' }] }));
     expect(at.ok).toBe(true);
     if (!at.ok) return;

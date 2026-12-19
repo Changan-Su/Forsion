@@ -976,7 +976,7 @@ router.post('/agent/special/automation/export', authMiddleware, async (req: Auth
     if (!t) return res.status(404).json({ ok: false, error: 'not-found', detail: 'This rule no longer exists' });
     const r = exportRuleTemplate(t);
     if (!r.ok) return res.status(400).json({ ok: false, error: r.error, detail: r.detail });
-    res.json({ ok: true, template: r.template, replaced: r.replaced });
+    res.json({ ok: true, template: r.template, replaced: r.replaced, ...(r.maxParams ? { maxParams: r.maxParams } : {}) });
   } catch (e: any) {
     res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'export failed' });
   }

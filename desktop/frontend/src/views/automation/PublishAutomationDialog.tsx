@@ -136,10 +136,12 @@ export const PublishAutomationDialog: React.FC<{ tr: { id: string }; onClose: ()
     if (!PARAM_KEY_RE.test(key) || keptKeys.filter((x) => x === key).length > 1) return t('automation.market.err.paramKey')
     return pairProblem(e.name, NAME_MAX)
   }
+  const maxParams = data?.maxParams ?? 8
+  const countProblem = keptKeys.length > maxParams ? t('automation.market.err.tooManyParams', { n: keptKeys.length, max: maxParams }) : ''
   const size = bytes(json)
   const sizeProblem = size > FILE_MAX ? t('automation.market.err.size', { n: size, max: FILE_MAX }) : bytes(readme) > FILE_MAX ? t('automation.market.err.size', { n: bytes(readme), max: FILE_MAX }) : ''
   const textProblem = (f: TextField): string => (getAt(rule, f.path).trim() ? '' : t('automation.market.err.textEmpty'))
-  const ok = !!tpl && !nameProblem && !descProblem && !sizeProblem && params.every((p) => !paramProblem(p.key)) && texts.every((f) => !textProblem(f))
+  const ok = !!tpl && !nameProblem && !descProblem && !sizeProblem && !countProblem && params.every((p) => !paramProblem(p.key)) && texts.every((f) => !textProblem(f))
   const ready = ok && !busy
 
   const save = async (): Promise<void> => {
@@ -209,6 +211,7 @@ export const PublishAutomationDialog: React.FC<{ tr: { id: string }; onClose: ()
               {problem(textProblem(f), f.path)}
             </label>)}
             <div className="auto-publish-section">{t('automation.market.params')}</div>
+            {problem(countProblem, 'params')}
             {params.length === 0 ? <div className="auto-hint">{t('automation.market.noParams')}</div>
               : params.map((p) => {
                 const e = edits[p.key] ?? { mode: 'param', key: p.key, name: { zh: '', en: '' }, fixed: '' }

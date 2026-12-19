@@ -109,7 +109,7 @@ export async function openMarketDraft(req: Pick<MarketDraftRequest, 'itemId' | '
       // 换新版:启停、观察沿用原规则(要开起来用户在构建器里自己点);新版的触发方式不能观察就先拒,不顺手转正。库沿用原绑定(引擎锁内也核)
       if (existing.observe && CANT_OBSERVE.has(String(draft.cond_type))) throw Object.assign(new Error('market draft: observe'), { code: 'observe-incompatible' })
       Object.assign(draft, { id: existing.id, expectedRev: existing.ruleRev, enabled: existing.enabled })
-      if (existing.vault && (r.draft as { vault?: unknown }).vault !== existing.vault) throw Object.assign(new Error('market draft: vault'), { code: 'vault-mismatch' })
+      if (existing.vault && (r.draft as { vault?: unknown }).vault !== existing.vault) throw Object.assign(new Error('market draft: vault'), { code: 'market-vault' })
     }
     const params = (facts.params ?? []).map((p) => ({ key: p.key, name: localText(p.name, p.key) }))
     const missing = Array.isArray(r.missing) ? r.missing.filter((k): k is string => typeof k === 'string') : []

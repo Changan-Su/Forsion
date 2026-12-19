@@ -327,6 +327,8 @@ export interface AutomationExportResult {
     rule: Record<string, unknown>
   }
   replaced: Array<{ path: string; key: string; value: string; type?: string }>
+  /** 参数位超过商店上限时带上:弹窗里把多出来的改回固定值才能保存 */
+  maxParams?: number
 }
 /** enable / reset 的回包:needs-review 也是 200(ok:false + draft,upsert 形状);别的失败走 HTTP 错误。 */
 export type PluginTemplateOpResult =

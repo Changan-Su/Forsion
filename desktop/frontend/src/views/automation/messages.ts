@@ -40,6 +40,7 @@ registerMessages({
   'automation.market.err.oneLine': { zh: '说明只能写一行', en: 'Keep the description to one line' },
   'automation.market.err.fixedEmpty': { zh: '固定值不能空着', en: 'Enter a value' },
   'automation.market.err.paramKey': { zh: '参数键以字母开头，只能用字母、数字和下划线，最多 32 个，不能重名', en: 'Start with a letter; letters, digits and underscores only, up to 32, no duplicates' },
+  'automation.market.err.tooManyParams': { zh: '商店里的自动化最多 {max} 个可填项，现在是 {n} 个：把几个改成固定值', en: 'Store automations can have at most {max} fillable fields (now {n}): turn some into fixed values' },
   'automation.market.err.size': { zh: '太大了：{n} / {max} 字节', en: 'Too large: {n} / {max} bytes' },
   'automation.market.err.textEmpty': { zh: '这一段不能空着', en: 'This can’t be empty' },
   'automation.market.err.invalid': { zh: '没过商店的模板校验：{reason}', en: 'Doesn’t pass the Store check: {reason}' },

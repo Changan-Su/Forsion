@@ -819,7 +819,7 @@ export type ExportError = 'legacy-rule' | 'not-exportable';
  * 插件触发源参数的字符串、库内路径、Agent、一次性规则的日期时间(由添加的人填)。提示词 / 正文原样带出,由作者在弹窗里逐字审改。
  * 旧式规则(顶层 Muse 提示词 / agent_slug)不导出。结果过一遍商店模板校验(marketTemplate,与投稿同一套)。
  */
-export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record<string, unknown>; replaced: ExportReplaced[] } | { ok: false; error: ExportError; detail: string } {
+export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record<string, unknown>; replaced: ExportReplaced[]; maxParams?: number } | { ok: false; error: ExportError; detail: string } {
   if (t.agentSlug || !t.actions?.length) return { ok: false, error: 'legacy-rule', detail: 'This rule uses the old format and can\'t be published; open it in the builder and add steps first' };
   const params: TemplateParam[] = [];
   const replaced: ExportReplaced[] = [];
@@ -892,7 +892,13 @@ export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record
     ...(owners0.size ? { requiresPlugins: [...owners0].map((id) => ({ id, name: { zh: id, en: id } })) } : {}),
     rule,
   };
-  const checked = marketTemplate(template);
+  // 换出来的参数位超过商店上限也照样导出(发布弹窗里把几个改回固定值就能过):校验按「多出来的先改回原值」的那份做
+  const over = new Set(params.slice(MAX_PARAMS).map((p) => p.key));
+  const back = (v: unknown): unknown => typeof v === 'string'
+    ? v.replace(/\{\{param\.([^{}]*)\}\}/g, (m, k: string) => (over.has(k) ? replaced.find((x) => x.key === k)?.value ?? m : m))
+    : Array.isArray(v) ? v.map(back) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, back(x)])) : v;
+  const probe = over.size ? { ...template, params: params.slice(0, MAX_PARAMS), rule: back(rule) } : template;
+  const checked = marketTemplate(probe);
   if (!checked.ok) return { ok: false, error: 'not-exportable', detail: checked.error };
-  return { ok: true, template, replaced };
+  return { ok: true, template, replaced, ...(over.size ? { maxParams: MAX_PARAMS } : {}) };
 }

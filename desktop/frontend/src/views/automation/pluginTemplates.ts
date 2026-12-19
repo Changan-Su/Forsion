@@ -101,7 +101,7 @@ export function parseDraftRequest(payload: string): TemplateDraftRequest | null 
 /** 引擎错误 → 结构化代码(界面状态只存代码,渲染时再翻;原文进日志)。 */
 const KNOWN_CODES = new Set(['key-taken', 'rule-cap', 'needs-review', 'invalid-template', 'invalid-rule', 'bad-params', 'rule-gone', 'not-found',
   'template-changed', 'rule-changed', 'instance-exists', 'vault-mismatch', 'update-blocked',
-  'status-unknown', 'observe-incompatible', 'forbidden', 'bad-request', 'legacy-rule', 'not-exportable', 'engine-unavailable'])
+  'status-unknown', 'observe-incompatible', 'market-vault', 'forbidden', 'bad-request', 'legacy-rule', 'not-exportable', 'engine-unavailable'])
 export function templateErrorCode(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code
   if (typeof code === 'string' && KNOWN_CODES.has(code)) return code
@@ -125,6 +125,8 @@ const CODE_TEXT: Record<string, string> = {
   'no-response': 'automation.template.err.noResponse',
   'status-unknown': 'automation.market.err.statusUnknown',
   'observe-incompatible': 'automation.market.err.observe',
+  // 换新版时规则绑在另一个库(客户端先核);引擎锁内核出的 vault-mismatch 在构建器里另给同一句
+  'market-vault': 'automation.market.err.vaultMismatch',
   'forbidden': 'automation.market.err.forbidden',
   'bad-request': 'automation.market.err.badRequest',
   'legacy-rule': 'automation.market.err.legacy',
