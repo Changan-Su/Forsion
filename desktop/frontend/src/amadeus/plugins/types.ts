@@ -596,6 +596,19 @@ export interface PluginCalendarEvents {
   undo(): boolean
   redo(): boolean
 }
+/** `ctx.calendar.registerSourceOpener` 收到的请求(2026-12-19+)。`label` = 句子里那个链接的字(通常是日程 / 待办的标题,
+ *  可能是简写);`date` = 'YYYY-MM-DD'(日程来源才可能有;待办来源通常没有);`id` 留给将来能给出条目 id 的来源(现在不给)。
+ *  EN: what `registerSourceOpener` receives. `label` is the linked words (usually the title, maybe shortened); `date` is
+ *  'YYYY-MM-DD' (calendar sources may have it, to-do sources usually don't); `id` is reserved for sources that can name the item. */
+export interface PluginCalendarSourceRequest {
+  kind: 'calendar' | 'todo'
+  label: string
+  date?: string
+  id?: string
+  mode: 'peek' | 'page'
+  anchor?: HTMLElement
+}
+export type PluginCalendarSourceOpener = (req: PluginCalendarSourceRequest) => boolean | Promise<boolean>
 export interface PluginCalendarSnapshot {
   /** 同 ctx.databases:false = 库里的表还没读完,这时 members 可能不全。叠加源各自尽力而为,不计入 ready */
   ready: boolean
@@ -3531,6 +3544,17 @@ export interface PluginContext {
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>
     }
+    /** 按来源打开一条日程 / 待办(2026-12-19+;需 calendar 能力):Muse 起手卡、Muse 建议、主页建议卡里的日历 / 待办来源
+     *  点了先交给这里。`mode: 'peek'` = 在 `anchor`(点的那个链接)旁弹那一条的小卡;`'page'` = 切到日历,定位到那一天 / 那一条
+     *  (⌘ 点、没有锚点时)。认不准是哪一条时自己退到整页定位那一天,返回 true;返回 false(或抛错)= 宿主照旧只切到日历 Space。
+     *  同一时刻只认一个处理器(后登记的生效);返回撤销,插件停用时宿主也会撤。旧宿主没有:`ctx.calendar.registerSourceOpener?.(…)`。
+     *  EN (2026-12-19+, calendar capability): open one event / to-do that a Muse starter, Muse suggestion or home suggestion card
+     *  names as its source. `peek` = show a small card for it next to `anchor` (the link that was clicked); `page` = switch to the
+     *  calendar and position it on that day / item (⌘-click, or no anchor). If you can't tell which item it is, fall back to the
+     *  page on that day yourself and return true. Return false (or throw) and the host only switches to the Calendar Space, as
+     *  before. One handler at a time (the latest registration wins); returns an unregister, also run when the plugin is disabled.
+     *  Absent on older hosts: `ctx.calendar.registerSourceOpener?.(…)`. */
+    registerSourceOpener?(open: PluginCalendarSourceOpener): () => void
   }
   /** 全库多维表的实时聚合 + 行级读写(2026-10-16+;日历 / 待办 / 习惯这类插件的数据来源)。
    *  **只有 manifest `capabilities` 里声明了 `'databases'` 才注入**(没声明 → `ctx.databases` 整个不存在)。
