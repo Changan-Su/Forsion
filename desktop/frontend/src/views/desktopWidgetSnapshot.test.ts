@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCatalog, buildTasksItem, buildTasksSnapshot, buildWeekItem, createThrottle, faceToItem, planSystemWidgets, TASKS_KEY } from './desktopWidgetSnapshot'
+import { buildCatalog, buildTasksItem, buildTasksSnapshot, buildWeekItem, createThrottle, faceToItem, planSystemWidgets, TASKS_KEY, WEEK_KEY } from './desktopWidgetSnapshot'
 
 describe('buildTasksSnapshot', () => {
   it('标题带件数,最多 3 行,压空白', () => {
@@ -76,10 +76,10 @@ describe('v2 数据脸', () => {
     expect(faceToItem({ layout: 'unsupported' }, { title: 'U', deleted: 'x' }).layout).toBe('unsupported')
     expect(faceToItem({ layout: 'deleted' }, { title: 'D', deleted: '已删除' })).toMatchObject({ layout: 'list', rows: [], empty: '已删除' })
   })
-  it('planSystemWidgets:放着的各取最大档,总带今日待办;placed 为空(读不到时主进程给上一次的)也至少发今日待办', () => {
+  it('planSystemWidgets:放着的各取最大档,总带内置两张;placed 为空(读不到时主进程给上一次的)也至少发今日待办', () => {
     expect([...planSystemWidgets([{ key: 'pw:demo/a~e30', family: 's' }, { key: 'pw:demo/a~e30', family: 'l' }, { key: TASKS_KEY, family: 's' }])])
-      .toEqual([['pw:demo/a~e30', 'l'], [TASKS_KEY, 's']])
-    expect([...planSystemWidgets([])]).toEqual([[TASKS_KEY, 'm']])
+      .toEqual([['pw:demo/a~e30', 'l'], [TASKS_KEY, 's'], [WEEK_KEY, 'm']])
+    expect([...planSystemWidgets([])]).toEqual([[TASKS_KEY, 'm'], [WEEK_KEY, 'm']])
   })
   it('buildCatalog:内置 / 各插件 / 固定的,空组不发,同键只出一次', () => {
     const got = buildCatalog({ lang: 'zh', builtin: { name: '内置', entries: [{ key: TASKS_KEY, name: '今日待办' }] },

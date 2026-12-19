@@ -94,7 +94,7 @@ export function faceToItem(face: NormalizedWidgetData, o: { title: string; priva
 }
 
 export interface PlacedWidget { key: string; family: 's' | 'm' | 'l' }
-/** 这一轮要发哪几张、各按哪档取:放在桌面上的(同一张放了几个取最大档)+ 今日待办(总发:旧扩展和没选过的实例都显示它)。
+/** 这一轮要发哪几张、各按哪档取:放在桌面上的(同一张放了几个取最大档)+ 内置两张(总发:旧扩展和没选过的实例都显示今日待办)。
  *  placed 读不到时主进程给的是上一次已知的那份,这里照样算(不当成一个都没放)。 */
 export function planSystemWidgets(placed: readonly PlacedWidget[]): Map<string, WidgetTier> {
   const order: WidgetTier[] = ['s', 'm', 'l']
@@ -103,7 +103,8 @@ export function planSystemWidgets(placed: readonly PlacedWidget[]): Map<string, 
     const had = out.get(p.key)
     if (!had || order.indexOf(p.family) > order.indexOf(had)) out.set(p.key, p.family)
   }
-  if (!out.has(TASKS_KEY)) out.set(TASKS_KEY, 'm')
+  // 内置两张宿主手里现成,总发:placed 读不到时选了本周日程的实例也有数据
+  for (const k of BUILTIN_KEYS) if (!out.has(k)) out.set(k, 'm')
   return out
 }
 

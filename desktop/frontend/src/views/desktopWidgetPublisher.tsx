@@ -16,7 +16,7 @@ import { inlineMarkdownToPlain } from '../components/chatbox/chatBoxMarkdown'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { formatDateName, formatTime } from '../format/time'
-import { CALENDAR_TODO, isOnHome, useHomeLayout } from './homeWidgets'
+import { CALENDAR_TODO, isOnHome, pluginWidgetId, useHomeLayout } from './homeWidgets'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { widgetTitle } from '../amadeus/plugins/widgetFaces'
@@ -96,19 +96,21 @@ export default function DesktopWidgetPublisher(): null {
       if (plugin.blocked || !active.has(plugin.id)) continue // 停用的从清单里消失;桌面上已放的那张显示最后一份 + 「打开 Forsion」
       const name = pluginDisplayName(plugin, locale)
       const entries: CatalogEntry[] = []
+      // 组件键:manifest 卡与组件库里的组件 = plugin:<插件>/<组件>(同主页卡 id,点开能高亮那张);
+      // 固定的带参数实例 = componentRef 键 pw:…(下面)
       for (const spec of plugin.widgets ?? []) {
-        const key = componentKey(plugin.id, spec.id, {})
-        if (!key) continue
+        const key = pluginWidgetId(plugin.id, spec.id)
         const title = locale === 'en' && spec.titleEn ? spec.titleEn : spec.title
         map.set(key, { kind: 'manifest', pluginId: plugin.id, widgetId: spec.id, layout: spec.layout ?? 'list', title, private: spec.private === true })
         entries.push({ key, name: title })
       }
       for (const w of widgetFaces) {
         if (w.pluginId !== plugin.id || !w.item.data || !w.item.library) continue
-        const key = componentKey(plugin.id, w.item.id, w.item.library.params ?? {})
-        if (!key || map.has(key)) continue // 同一个键已是 manifest 列表卡:仪表盘上也按列表卡画
+        const ref = componentKey(plugin.id, w.item.id, w.item.library.params ?? {})
+        const key = pluginWidgetId(plugin.id, w.item.id)
+        if (!ref || map.has(key)) continue // 同一个 id 已是 manifest 卡:仪表盘上也按列表卡画
         const title = widgetTitle(w.item, locale)
-        map.set(key, { kind: 'data', pluginId: plugin.id, widgetId: w.item.id, params: parseComponentKey(key)!.params, title, private: w.item.private === true })
+        map.set(key, { kind: 'data', pluginId: plugin.id, widgetId: w.item.id, params: parseComponentKey(ref)!.params, title, private: w.item.private === true })
         entries.push({ key, name: title })
       }
       if (entries.length) groups.push({ id: plugin.id, name, entries })
@@ -140,6 +142,8 @@ export default function DesktopWidgetPublisher(): null {
   const epoch = useRef(0)
   const fetchedPlugins = useRef(new Set<string>())
   const lastSent = useRef<string | null>(null)
+  /** 每张上一次拿到的数据脸对象和拿到的时刻:fetchWidgetData 取数失败时回的是同一个旧对象,时间不刷新(超 6 小时扩展写「N 小时前」)。 */
+  const seen = useRef(new Map<string, { face: object; at: string }>())
 
   const publish = (pub: Parameters<NonNullable<NonNullable<typeof window.tangu>['publishDesktopWidgets']>>[0]): void => {
     const key = JSON.stringify(pub)
@@ -170,7 +174,11 @@ export default function DesktopWidgetPublisher(): null {
           ? await fetchWidgetData(r.pluginId, r.widgetId, { params: r.params, size: tier, surface: 'system' })
           : await fetchManifestWidgetData(r.pluginId, r.widgetId, r.layout, tier)
         // 返回的是共享对象:faceToItem 只读它、拼新的
-        items[key] = face ? { ...faceToItem(face, { title: r.title, private: r.private, deleted: latest.current.deleted }), updatedAt: new Date().toISOString() } : null
+        if (!face) { items[key] = null; return }
+        const was = seen.current.get(key)
+        const at = was && was.face === face ? was.at : new Date().toISOString()
+        seen.current.set(key, { face, at })
+        items[key] = { ...faceToItem(face, { title: r.title, private: r.private, deleted: latest.current.deleted }), updatedAt: at }
       } catch { items[key] = null }
     }))
     // 换账号 / 换库了:这一轮作废,不把上一个账号的数据发出去
@@ -179,9 +187,14 @@ export default function DesktopWidgetPublisher(): null {
     publish({ items, catalog: cur.registry.catalog, ...(cur.tasks ? { legacy: cur.tasks.legacy } : {}) })
   }, [])
 
-  const throttle = useMemo(() => createThrottle<number>(() => { void round() }, ROUND_GAP_MS), [round])
+  // 一轮和清空走同一个节流:清空用 now() 立刻发并记下时刻,之后的一轮至少隔 30 秒(新账号的数据读稳了再发)
+  const throttle = useMemo(() => createThrottle<{ n: number; reset?: true }>((v) => {
+    if (!v.reset) { void round(); return }
+    void window.tangu?.publishDesktopWidgets?.({ reset: true, items: {}, legacy: { lines: [] }, catalog: latest.current.registry.builtinOnly }).catch(() => {})
+  }, ROUND_GAP_MS), [round])
   const tick = useRef(0)
-  const request = useMemo(() => () => throttle.push(++tick.current), [throttle])
+  const quiet = useRef(false)
+  const request = useMemo(() => () => { if (!quiet.current) throttle.push({ n: ++tick.current }) }, [throttle])
   useEffect(() => () => throttle.cancel(), [throttle])
 
   // 换账号 / 换库:立刻清空(上一个账号的内容不留在桌面上),丢掉插件数据脸缓存,再按新账号发
@@ -197,11 +210,13 @@ export default function DesktopWidgetPublisher(): null {
     else if (vaultChanged) prevVault.current = null
     if (accountChanged || vaultChanged) {
       epoch.current++
-      for (const id of fetchedPlugins.current) invalidatePluginWidget(id)
+      // 丢掉插件数据脸缓存(不发上一个账号的);invalidate 会回调 request,这里不让它起新的一轮
+      quiet.current = true
+      try { for (const id of fetchedPlugins.current) invalidatePluginWidget(id) } finally { quiet.current = false }
       fetchedPlugins.current.clear()
+      seen.current.clear()
       lastSent.current = null
-      throttle.cancel()
-      void window.tangu?.publishDesktopWidgets?.({ reset: true, items: {}, legacy: { lines: [] }, catalog: latest.current.registry.builtinOnly }).catch(() => {})
+      throttle.now({ n: ++tick.current, reset: true })
     }
   }, [account, vault, throttle])
 
