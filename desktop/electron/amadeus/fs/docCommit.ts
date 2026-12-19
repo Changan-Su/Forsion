@@ -68,7 +68,7 @@ export async function resolvesInside(root: string, abs: string): Promise<boolean
     try {
       const real = path.join(await fs.realpath(cur), ...tail)
       const rel = path.relative(realRoot, real)
-      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+      return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
     } catch (e) {
       const code = (e as NodeJS.ErrnoException)?.code
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e

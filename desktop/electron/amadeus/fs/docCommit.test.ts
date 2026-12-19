@@ -291,6 +291,14 @@ describe('codex review fixes (2026-12-19)', () => {
     await expect(fs.stat(path.join(outside, 'new.docx'))).rejects.toThrow(/ENOENT/)
   })
 
+  it('resolvesInside: a folder whose name starts with two dots is inside; .. itself is not', async () => {
+    const { resolvesInside } = await import('./docCommit')
+    const root = await tmp('amx-dots-')
+    await fs.mkdir(path.join(root, '..meeting'))
+    expect(await resolvesInside(root, path.join(root, '..meeting', 'a.docx'))).toBe(true)
+    expect(await resolvesInside(root, path.join(root, '..', 'x.docx'))).toBe(false)
+  })
+
   it('a folder symlink that stays inside the vault still works', async () => {
     const h = await setup()
     await h.put('real/a.docx', 'v1')
