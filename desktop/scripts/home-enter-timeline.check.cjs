@@ -11,7 +11,11 @@
  *   C1 冷启动(先删掉本机缓存):无空帧(引擎没好时画占位),grid 出现后不再消失
  *   C2 冷启动(已有缓存):无空帧,grid 在引擎 ready 之前就在,grid 出现后不再消失,对账前后 scope 不变
  *   C3 关着时在盘上改了主页文件(少一张卡)再冷启动:无空帧、grid 不丢,读到后以文件为准(卡片 5 → 4)
- * 截图:C1 引擎未就绪时、C2 引擎未就绪时(缓存画面)、C2 稳定后,存在产物目录。
+ *   L  登录态冷启动:启动后在主进程把 auth:status 换成「先问原处理函数,再盖成夹具账号 acct-timeline、已登录」,
+ *      并延迟 AUTH_DELAY(缺省 4000)ms 才答,让「身份未到」的窗口够长。不碰任何凭据文件。时间线里记「身份询问 / 身份答复」。
+ *   L1 登录、该账号无缓存:无空帧,最后是 Dashboard 主页;上次账号 = 夹具账号,有该账号的 default.* 与 cache.* 键
+ *   L2 登录、有缓存,关掉重开:grid 在引擎 ready 之前就在;身份答复前后 scope 不变、grid 不消失、无空帧;主页文件只读 1 次
+ * 截图:C1 引擎未就绪时、C2 引擎未就绪时(缓存画面)、C2 稳定后、L2 引擎未就绪 / 身份未到 / 稳定后,存在产物目录。
  */
 const fs = require('fs')
 const os = require('os')
@@ -154,6 +158,29 @@ const clickSpace = async (win, id) => {
 const isGrid = (win) => win.evaluate(() => { const e = document.querySelector('.home-grid'); return !!e && e.getBoundingClientRect().height > 0 })
 
 const ENV = (() => { const e = { ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: WS, FORSION_DEFAULT_CALENDAR: '', TANGU_HARNESS_QUIET: '1', TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION_PORT: String(47000 + Math.floor(Math.random() * 900)) }; delete e.TANGU_BACKEND_URL; return e })()
+const ACCOUNT = 'acct-timeline'
+const AUTH_DELAY = Number(process.env.AUTH_DELAY || 4000)
+// 在主进程换掉 auth:status:等原处理函数注册好(Extend 在开窗前注册)再包一层;没有就自己答一个最小对象。
+const installAuth = (app) => app.evaluate(async ({ ipcMain, BrowserWindow }, { delay, account }) => {
+  const g = globalThis
+  g.__authLog = []
+  const handlers = ipcMain._invokeHandlers
+  for (const t0 = Date.now(); Date.now() - t0 < 20000;) {
+    if (handlers?.has?.('auth:status') || BrowserWindow.getAllWindows().length) break
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  const original = handlers?.get?.('auth:status')
+  ipcMain.removeHandler('auth:status')
+  ipcMain.handle('auth:status', async (...args) => {
+    const asked = Date.now()
+    let base = {}
+    try { base = (original ? await original(...args) : null) || {} } catch {}
+    await new Promise((r) => setTimeout(r, delay))
+    g.__authLog.push([asked, Date.now()])
+    return { ...base, loggedIn: true, tokenValid: true, accountId: account }
+  })
+  return { original: !!original, windows: BrowserWindow.getAllWindows().length }
+}, { delay: AUTH_DELAY, account: ACCOUNT })
 const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: ENV })
 
 ;(async () => {
@@ -250,6 +277,60 @@ const launch = () => electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=z
         }
         else check('C1 无缓存:引擎 ready 前画占位,grid 不早于 ready', c.some(([, s]) => / PH /.test(s)) && grid !== undefined && ready !== undefined && grid >= ready, `grid=${grid} ready=${ready}`)
       } finally { await app2.close().catch(() => {}); await sleep(1500) }
+    }
+
+    // L:登录态冷启动。上面几轮都是未登录(账号 ''),所以 L1 时夹具账号还没有缓存。
+    for (const [i, cached] of [[1, false], [2, true]]) {
+      const appL = await launch()
+      try {
+        await appL.context().addInitScript(SAMPLER)
+        const hook = await installAuth(appL)
+        console.log(`\n  auth:status 已换:原处理函数=${hook.original} 换时窗口数=${hook.windows} 答复延迟=${AUTH_DELAY}ms`)
+        const w = await appL.firstWindow()
+        watchNet(w)
+        const answers = () => appL.evaluate(() => globalThis.__authLog || []).catch(() => [])
+        const shots = {}
+        for (const t0 = Date.now(); Date.now() - t0 < 60000;) {
+          const st = await w.evaluate(() => {
+            const v = (s) => [...document.querySelectorAll(s)].some((e) => e.getBoundingClientRect().height > 0)
+            return { ws: v('.home-workspace') && !v('#tangu-splash, [class*="splash" i], [class*="startup-" i]'), grid: v('.home-grid'), ready: (window.__ht?.log || []).some(([, s]) => s === '[引擎状态] ready') }
+          }).catch(() => ({}))
+          const answered = (await answers()).length > 0
+          if (cached && st.ws && !st.ready && !shots.ready) shots.ready = await w.screenshot({ path: path.join(T, `L${i}-engine-not-ready.png`) }).then(() => true, () => false)
+          if (cached && st.ws && !answered && !shots.identity) shots.identity = await w.screenshot({ path: path.join(T, `L${i}-identity-pending.png`) }).then(() => true, () => false)
+          if (st.grid && st.ready && answered) break
+          await sleep(60)
+        }
+        await sleep(cached ? 6000 : 10000)
+        await w.evaluate(SAMPLER)
+        const origin = await w.evaluate(() => performance.timeOrigin)
+        const log = await answers()
+        for (const [asked, answered] of log) w.__net.push([asked, '[身份询问]'], [answered, `[身份答复] ${ACCOUNT}`])
+        const c = await dump(w, `L${i} 登录态冷启动(${cached ? '已有缓存' : '该账号无缓存'})`)
+        await w.screenshot({ path: path.join(T, `L${i}-settled.png`) })
+        console.log(`  主页文件读取次数: ${w.__reads}`)
+        console.log(`  截图:引擎未就绪=${!!shots.ready} 身份未到=${!!shots.identity}`)
+        const info = await w.evaluate((account) => ({
+          last: localStorage.getItem('forsion.home.lastAccount'),
+          keys: Object.keys(localStorage).filter((k) => (k.startsWith('forsion.home.default.') || k.startsWith('forsion.home.cache.')) && k.includes(account)),
+        }), ACCOUNT)
+        console.log('  本机键:', JSON.stringify(info))
+        const answeredAt = log.length ? Math.round(log[0][1] - origin) : undefined
+        check(`L${i} 身份由换掉的处理函数答复`, log.length > 0 && info.last === JSON.stringify(ACCOUNT), `答复 ${log.length} 次, lastAccount=${info.last}`)
+        check(`L${i} 冷启动无空帧`, !blanks(c).length, JSON.stringify(blanks(c).slice(0, 3)))
+        if (!cached) {
+          check('L1 稳定后是 Dashboard 主页', await isGrid(w))
+          check('L1 有该账号的 default.* 与 cache.* 键', info.keys.some((k) => k.startsWith('forsion.home.default.')) && info.keys.some((k) => k.startsWith('forsion.home.cache.')), JSON.stringify(info.keys))
+        } else {
+          const ready = c.find(([, s]) => s === '[引擎状态] ready')?.[0]
+          const grid = c.find(([, s]) => / grid /.test(s))?.[0]
+          check('L2 grid 在引擎 ready 之前就在', grid !== undefined && ready !== undefined && grid < ready, `grid=${grid} ready=${ready}`)
+          const scopes = [...new Set(c.filter(([, s]) => / grid /.test(s)).map(([, s]) => s.match(/scope=(\S+)/)?.[1]))]
+          check('L2 身份答复前后 scope 不变、grid 不消失', grid !== undefined && answeredAt !== undefined && grid < answeredAt && scopes.length === 1 && scopes[0] !== '-' && !gridLost(c).length,
+            `grid=${grid} 答复=${answeredAt} scopes=${JSON.stringify(scopes)} 丢失=${JSON.stringify(gridLost(c).slice(0, 3))}`)
+          check('L2 主页文件只读 1 次', w.__reads === 1, `reads=${w.__reads}`)
+        }
+      } finally { await appL.close().catch(() => {}); await sleep(1500) }
     }
     console.log('\n产物目录:', T)
   } finally { await app.close().catch(() => {}) }

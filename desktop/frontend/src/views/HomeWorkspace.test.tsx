@@ -47,6 +47,7 @@ vi.mock('@amadeus/store/pageStore', () => ({
 }))
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ scope, dashPath, frozen, footer }: { scope: string; dashPath: string; frozen?: boolean; footer?: ReactNode }) => <main data-scope={scope} data-frozen={frozen ? '' : undefined}>{dashPath}{footer}</main> }))
 vi.mock('./HomeSpaces', () => ({ HomeSpaces: () => <section data-home-spaces-mock /> }))
+vi.mock('./VaultHome', () => ({ default: ({ path }: { path: string }) => <section data-vault-home={path} /> }))
 vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: (text: string) => { if (text === 'broken') throw Error('bad'); return { manifest: {} } }, projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('@amadeus-shared/compiler/compile', () => ({ compile: () => 'compiled' }))
 vi.mock('../services/backendService', () => ({
@@ -664,11 +665,29 @@ describe('home cache', () => {
       await render()
       await act(async () => {})
       expect(state.save).not.toHaveBeenCalled()
-      // The queued edit is not lost: it is offered as a download.
-      expect(el.querySelector('.home-recovery')).not.toBeNull()
+      // The queued edit is kept for download, but the banner waits for the real identity.
+      expect(el.querySelector('.home-recovery')).toBeNull()
       expect(grid()?.hasAttribute('data-frozen')).toBe(true)
       expect(state.read.mock.calls.length).toBe(reads)
     } finally { state.unknown = false }
+    await render()
+    expect(el.querySelector('.home-recovery')).not.toBeNull()
+  })
+
+  it('shows recoveries only for the account they belong to', async () => {
+    state.root = 'identity-recovery'
+    pin('person', state.root)
+    state.read.mockReturnValue({ text: 'first', version: 'v1' })
+    state.connState = 'ok'
+    await render()
+    state.save.mockRejectedValueOnce(Error('conflict'))
+    await act(async () => { await Promise.resolve(state.stores[0].sink?.('p', {}, {})).catch(() => {}) })
+    expect(el.querySelector('.home-recovery')).not.toBeNull()
+    // Signed in as someone else now.
+    state.account = 'stranger'
+    await render()
+    expect(el.querySelector('.home-recovery')).toBeNull()
+    state.account = 'person'
   })
 })
 
@@ -765,6 +784,18 @@ describe('signed-in cold start', () => {
     expect(state.read).toHaveBeenCalledTimes(1)
     expect(state.save).not.toHaveBeenCalled()
     expect(el.querySelector('main')?.hasAttribute('data-frozen')).toBe(true)
+  })
+
+  it('waits for the identity before mounting a vault home', async () => {
+    localStorage.setItem('forsion.home.default.' + JSON.stringify(['u1', 'signed']), JSON.stringify({ vault: true, owner: 'human', name: 'Notes/Home.md' }))
+    state.connState = 'ok'
+    await act(async () => root.render(<Slot/>))
+    expect(el.querySelector('[data-vault-home]')).toBeNull()
+    expect(el.querySelector('.home-skeleton')).not.toBeNull()
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    await act(async () => {})
+    expect(el.querySelector('[data-vault-home]')?.getAttribute('data-vault-home')).toBe('Notes/Home.md')
   })
 
   it('remembers the last account only once it is known', async () => {

@@ -489,8 +489,11 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
     return () => { active = false }
   }, [connection, accountReady, account, needsDefault, scope, pref, title, muse, retry])
   const recoveries = useRecoveries()
+  // The `account` prop may be the last-account display hint. Recoveries and a vault home (which reads
+  // and edits the vault directly, without a read-only frame) wait for the real identity.
+  const identity = useHomeAccount()
   return <div className="home-workspace">
-    {Object.entries(recoveries).filter(([, r]) => (r.account ?? '') === account).map(([id, r]) =>
+    {identity.known && Object.entries(recoveries).filter(([, r]) => (r.account ?? '') === identity.account).map(([id, r]) =>
       <div key={id} role="alert" className="home-recovery">
         {t('homeFiles.SaveFailedDownloadA')} {r.name}
         <a download={r.name} href={'data:text/markdown;charset=utf-8,' + encodeURIComponent(r.text)}>{t('homeFiles.DownloadCopy')}</a>
@@ -502,7 +505,7 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
     </details>}
     <div className="home-content">
       {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
-      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? <HomeSkeleton/> : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
+      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? <HomeSkeleton/> : children) : current.vault ? (identity.known ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <HomeSkeleton/>) : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
         fallback={current.owner === 'muse' && !current.slug ? <Suspense fallback={null}><BriefFallback previewOnly/></Suspense> : undefined} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>
