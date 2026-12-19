@@ -102,6 +102,23 @@ describe('agent 会话结束提醒', () => {
     useApp.setState({ runningBySession: { s2: 'r2' }, messagesBySession: { s2: [streaming('a2')] } } as any)
     useApp.setState({ runningBySession: {}, messagesBySession: { s2: [{ ...streaming('a2'), status: 'done' }] } } as any)
     expect(notifyApp).toHaveBeenCalledTimes(1)
+
+    // 正选中的会话:窗口在前台(结果就在眼前)不报;窗口失焦 / 不可见时照报
+    const doc = { focus: true, vis: 'visible' }
+    ;(globalThis as any).document = { hasFocus: () => doc.focus, get visibilityState() { return doc.vis } }
+    const runActive = (sid: string) => {
+      useApp.setState({ activeId: sid, runningBySession: { [sid]: 'r' }, messagesBySession: { [sid]: [streaming(`m-${sid}`)] } } as any)
+      useApp.setState({ runningBySession: {}, messagesBySession: { [sid]: [{ ...streaming(`m-${sid}`), status: 'done' }] } } as any)
+    }
+    runActive('s3')
+    expect(notifyApp).toHaveBeenCalledTimes(1)
+    doc.focus = false
+    runActive('s4')
+    expect(notifyApp).toHaveBeenCalledTimes(2)
+    doc.focus = true; doc.vis = 'hidden'
+    runActive('s5')
+    expect(notifyApp).toHaveBeenCalledTimes(3)
+    delete (globalThis as any).document
     delete (globalThis as any).window
   })
 })
