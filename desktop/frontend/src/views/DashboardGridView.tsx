@@ -45,7 +45,10 @@ import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
 import { componentKey, looksLikeComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
 import { findWidget, widgetTitle as pluginWidgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { findListWidget, TIER_DASH_DEFAULT, TIER_DASH_SIZES } from '../amadeus/plugins/pluginWidgets'
+import { widgetDefaultTier, widgetTiers, type PluginWidgetSpec } from '@amadeus-shared/ipc'
 import { pluginDisplayName } from '../amadeus/plugins/display'
+import { launchSpace } from '../objects/space'
 import { WidgetHost } from '../components/WidgetHost'
 import { HomeWidgetPicker } from './HomeWidgetPicker'
 import { useWidgets, invalidateWidgets } from '../services/widgetClient'
@@ -260,6 +263,12 @@ const minOf = (profile: CardProfile): { w: number; h: number } => profile.min ??
 const PLUGIN_OFF_PROFILE: CardProfile = { sizes: ['sm', 'md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary' }
 const WIDGET_REF_PROFILE: CardProfile = { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', min: { w: 3, h: 3 } }
 
+/** 插件列表卡在仪表盘上能停的档:manifest 写的三档换成仪表盘的具名档,缺省档同理。 */
+function listProfile(spec: PluginWidgetSpec): CardProfile {
+  const sizes = widgetTiers(spec).flatMap((tier) => TIER_DASH_SIZES[tier]) as DashboardCardSize[]
+  return { sizes, defaultSize: TIER_DASH_DEFAULT[widgetDefaultTier(spec)], surface: 'summary' }
+}
+
 function profileOf(content: string): CardProfile {
   const ref = parseWidgetRef(content)
   if (ref) {
@@ -267,6 +276,9 @@ function profileOf(content: string): CardProfile {
     if (!looksLikeComponentKey(ref.id)) return WIDGET_REF_PROFILE
     const c = parseComponentKey(ref.id)
     const sizes = c ? findWidget(usePluginStore.getState().widgetFaces, c.pluginId, c.widgetId)?.item.sizes : undefined
+    // 插件 manifest 的列表卡先认(小 / 中 / 大 → sm / md·wide / lg·full;仪表盘上同 id 的自绘组件让开)
+    const list = findListWidget(usePluginStore.getState().plugins, c)?.spec
+    if (list) return listProfile(list)
     if (sizes?.length) return { sizes: sizes as DashboardCardSize[], defaultSize: sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1], surface: 'summary' }
     // 插件没在运行:放开所有档、下界取最小档 —— 占位不把存着的格子撑大,也不挤动邻居
     return PLUGIN_OFF_PROFILE
@@ -945,6 +957,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
       const key = componentKey(pluginId, item.id, item.library.params ?? {})
       if (!key) continue
       const plugin = pluginsList.find((p) => p.id === pluginId)
+      // 同一个键在仪表盘上画成 manifest 列表卡(下面那一组列出来):这里不再重复一块
+      if (plugin && findListWidget([plugin], parseComponentKey(key))) continue
       const sizes = (item.sizes?.length ? item.sizes : ['md', 'wide', 'lg', 'full']) as DashboardCardSize[]
       const size = sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1]
       items.push({ id: `plugin-widget:${pluginId}/${item.id}`, title: pluginWidgetTitle(item, locale), Icon: LayoutGrid, group: 'content',
@@ -954,6 +968,21 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
           if (Object.keys(blocks).some((b) => parseWidgetRef(blocks[b]?.content ?? '')?.id === key)) return
           insertCard(widgetRefSource({ id: key }), cellForSize(picked && sizes.includes(picked) ? picked : size))
         } })
+    }
+    // 插件 manifest 的列表卡(2026-12-19 起也能摆进仪表盘,按小 / 中 / 大取数)
+    for (const plugin of pluginsList) {
+      if (plugin.blocked) continue
+      for (const spec of plugin.widgets ?? []) {
+        const key = componentKey(plugin.id, spec.id, {})
+        if (!key) continue
+        const profile = listProfile(spec)
+        items.push({ id: `plugin-list:${plugin.id}/${spec.id}`, title: locale === 'en' && spec.titleEn ? spec.titleEn : spec.title, Icon: LayoutGrid, group: 'content',
+          alias: pluginDisplayName(plugin, locale), sizes: profile.sizes, initial: profile.defaultSize,
+          apply: (picked) => {
+            if (Object.keys(blocks).some((b) => parseWidgetRef(blocks[b]?.content ?? '')?.id === key)) return
+            insertCard(widgetRefSource({ id: key }), cellForSize(picked && profile.sizes.includes(picked) ? picked : profile.defaultSize))
+          } })
+      }
     }
     for (const { key, labelKey, icon } of ADD_MENU) {
       items.push({ id: key, title: t(labelKey).replace(/…$/, ''), Icon: icon,
@@ -1029,8 +1058,11 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
     if (ref && looksLikeComponentKey(ref.id)) {
       const c = parseComponentKey(ref.id)
-      const reg = c ? findWidget(widgetFaces, c.pluginId, c.widgetId) : undefined
-      return { widget: null, title: reg ? pluginWidgetTitle(reg.item, locale) : t('widget.kind'), Icon: LayoutGrid, openable: null }
+      const list = findListWidget(pluginsList, c)
+      const reg = c && !list ? findWidget(widgetFaces, c.pluginId, c.widgetId) : undefined
+      const listTitle = list ? (locale === 'en' && list.spec.titleEn ? list.spec.titleEn : list.spec.title) : ''
+      const space = list?.spec.space
+      return { widget: null, title: reg ? pluginWidgetTitle(reg.item, locale) : listTitle || t('widget.kind'), Icon: LayoutGrid, openable: space ? () => launchSpace(space) : null }
     }
     if (ref) {
       const st = refStates[refIds.indexOf(ref.id)]

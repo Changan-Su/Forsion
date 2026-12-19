@@ -1630,8 +1630,36 @@ ctx.widgets?.invalidate('today') // data changed: ask the host to fetch again
 
 - A row can have `title` (required), `time` (left column), `meta` (short note on the right), `tone` (`accent` / `warn` / `muted`), `done` (any value draws a checkbox; `true` strikes the row through), `now` (filled dot) and `group` (a small heading above the row when it changes). Up to 50 rows. Give the text in the language from `ctx.getLocale()`; the host fetches again when the language changes.
 - The host asks when the card mounts, when you call `invalidate`, and when the window comes back to the front (at least 30 seconds after the last time). Only one request per card runs at a time, and a newer one aborts the older `signal`. If you take longer than 10 seconds or throw, the card says it couldn't load. It is never treated as an empty list.
-- The host stops asking when the card is not on Home, so don't poll outside `provide`. For time-based text such as "In 1 h", call `invalidate` on a timer after you've been asked, and stop when you haven't been asked for a few minutes.
+- The host stops asking when the card is not on Home (or an open dashboard), so don't poll outside `provide`. For time-based text such as "In 1 h", call `invalidate` on a timer after you've been asked, and stop when you haven't been asked for a few minutes.
 - Older hosts ignore `widgets` and have no `ctx.widgets`, so always use `?.`. API details are in the plugin development skill, section "Home widgets"; the Today and To-dos cards of the core Calendar plugin are the reference.
+
+### Small, medium and large, and on dashboards (since 2026-12-19)
+
+Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. The classic Home has no sizes in this version: it asks for medium and draws the whole list.
+
+The first argument of the `provide` callback is `{ size, surface }`. `size` is `'s'`, `'m'` or `'l'`; `surface` is `'home'` or `'dashboard'`. When the same card is in two places or at two sizes, the host calls once for each and keeps each result separately. Older hosts pass `{}`: treat that as medium.
+
+```js
+ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
+  const events = await readToday(signal)
+  // The classic Home (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
+  if (surface !== 'dashboard') return { rows: events }
+  if (size === 's') return { rows: events.slice(0, 1), footer: `${Math.max(0, events.length - 1)} more` }
+  return { rows: events.slice(0, size === 'l' ? 12 : 4) }
+})
+```
+
+A card's `manifest.json` can have two more fields:
+
+```json
+{ "id": "today", "title": "今天", "titleEn": "Today", "layout": "list", "sizes": ["s", "m", "l"], "defaultSize": "m" }
+```
+
+- `sizes`: the sizes this card supports. All three by default. A card with one size offers only that size in the dashboard's card menu.
+- `defaultSize`: the size a newly placed card gets. If it's missing or not in `sizes`, the card gets `m`; if `m` isn't supported either, the first entry of `sizes`.
+- **With `sizes`**, you shape the rows for each `size` yourself and the host draws them as given (group headings included; extra rows scroll inside the card). **Without it**, the host trims for you: small draws the first row (enlarged) plus "N more", medium draws the first 4 rows without group headings, large draws up to 12 rows with groups and the footer. The first row of a small card is always drawn enlarged.
+- On dashboards the list card comes first: don't give a `ctx.registerWidget` widget the same id as a list card.
+- The host only asks while the card is on Home or on an open dashboard; the "don't poll outside `provide`" rule above still applies.
 
 ## Intelligent UI cards
 

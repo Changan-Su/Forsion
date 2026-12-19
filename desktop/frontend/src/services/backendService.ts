@@ -291,6 +291,19 @@ export interface SavedAside { id: string; message_id: string | null; turns: Arra
 export const listAsides = (t: EngineTarget, sessionId: string) =>
   request<{ asides: SavedAside[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides`).then((r) => r.asides || [])
 
+/** Agent 私聊的自动话题(引擎 dm_message_topics):消息 → 话题名;没有行 = 没分。 */
+export interface DmTopicTag { messageId: string; topic: string; manual: boolean; at: number }
+export const listDmTopicTags = (t: EngineTarget, sessionId: string) =>
+  request<{ topics: DmTopicTag[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics`).then((r) => {
+    // 形状不对 = 不知道(抛,调用方留着上一次的),不当成「没有话题」
+    if (!r || !Array.isArray(r.topics)) throw new Error('bad dm-topics response')
+    return r.topics.filter((x) => x && typeof x.messageId === 'string' && typeof x.topic === 'string')
+  })
+export const renameDmTopic = (t: EngineTarget, sessionId: string, from: string, to: string) =>
+  request<{ ok: boolean; changed: number }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics/rename`, { method: 'POST', body: JSON.stringify({ from, to }) })
+export const moveDmTopic = (t: EngineTarget, sessionId: string, messageIds: string[], to: string) =>
+  request<{ ok: boolean; changed: number }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics/move`, { method: 'POST', body: JSON.stringify({ messageIds, to }) })
+
 export const deleteAside = (t: EngineTarget, sessionId: string, asideId: string) =>
   request<{ ok: boolean }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides/${encodeURIComponent(asideId)}`, { method: 'DELETE' })
 

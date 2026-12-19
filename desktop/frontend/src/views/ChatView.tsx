@@ -105,7 +105,7 @@ import { QuotaAdvisoryBanner } from '../components/QuotaAdvisoryBanner'
 import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
-import { isAgentDm, dmTimeRows } from './chat2/dm'
+import { isAgentDm, dmTimeRows, useDmTagSync, useDmTags } from './chat2/dm'
 import { DmContactBar, DmEmpty, DmHero, DmTimeRow, useDmNativeChrome } from './chat2/DmParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
@@ -854,14 +854,18 @@ export function ChatView({ leaf, params }: ViewProps) {
   const hasMessages = activeMessages.length > 0 || s.failedSends.length > 0
   // 私聊的时间行与「接着上一条」(不重复画头像):只看列表里画得出来的用户 / 助手消息
   const dmName = dm ? (agentName(s.agentDefs.find((a) => a.slug === dmSlug)) || dmSlug) : ''
+  // 自动话题(第二步):打开私聊时拉、每轮跑完后过一会儿再拉(Historian 在后台打标);没分的消息不算换话题
+  useDmTagSync(dm ? activeId : null, !!running)
+  const dmTags = useDmTags(dm ? activeId : null)
   const { dmTimes, dmCont } = useMemo(() => {
     if (!dm) return { dmTimes: undefined, dmCont: new Set<string>() }
     const visible = shownMessages.filter((m) => !isHiddenInList(m) && (m.role === 'user' || m.role === 'assistant'))
-    const times = dmTimeRows(visible)
+    const tagOf = new Map(dmTags.map((x) => [x.messageId, x.topic]))
+    const times = dmTimeRows(visible, (id) => tagOf.get(id))
     const cont = new Set<string>()
     visible.forEach((m, i) => { if (i && m.role === 'assistant' && visible[i - 1].role === 'assistant' && !times.has(m.id)) cont.add(m.id) })
     return { dmTimes: times, dmCont: cont }
-  }, [dm, shownMessages])
+  }, [dm, shownMessages, dmTags])
   // 输入卡上方那一栏的两半(JSX 在 .composer-anchor 里):项目那半只在空白新对话上;开场那半还包括已建好但没发过消息的会话。
   const projectBarOn = !activeId && (!studioChat || !!studioRoot) && (mvCfg.preset !== 'chat' || (runPickerOn && !studioChat))
   const openingOn = !hasMessages && !historyLoading && !params.miniSurface && !params.childSurface && !mvCfg.teamSlug && !mvCfg.groupChat && !mvCfg.teamMember && !mvCfg.soloEngineId && !mvCfg.engineId && s.connState === 'ok'
@@ -1194,7 +1198,7 @@ export function ChatView({ leaf, params }: ViewProps) {
                 )
                 })()
                 // 私聊里每行都包同一个 Fragment(key 不变),时间行出现 / 消失时消息本身不重挂载(展开的过程、朗读不丢)
-                return dm && row ? <Fragment key={m.id}>{tr && <DmTimeRow key="t" at={tr.at} withDay={tr.withDay} />}{row}</Fragment> : row
+                return dm && row ? <Fragment key={m.id}>{tr && <DmTimeRow key="t" at={tr.at} withDay={tr.withDay} topic={tr.topic} segment={tr.ids} sessionId={activeId} />}{row}</Fragment> : row
               })
             )}
             {/* 借 Comma:没发出去的那几条留在末尾,淡掉的气泡 + 原因 · 丢弃 · 重试(原因的原文在悬停提示里) */}
