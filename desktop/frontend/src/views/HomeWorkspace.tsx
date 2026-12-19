@@ -26,7 +26,7 @@ import { Surface } from '@amadeus/plugins/dashboardSurface'
 import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 import { HomeSpaces } from './HomeSpaces'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
-import { useHomeAccount } from './homeAccount'
+import { homeIdentityPending, useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import './homeWorkspace.css'
 
@@ -243,8 +243,8 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         const text = compile(manifest, contents)
         try {
           // Identity still being asked: refuse. Asked but unanswered counts as signed out ('').
-          const { authInfo: info, authAsked } = useApp.getState()
-          if ((info === null && !authAsked) || (info?.accountId ?? '') !== account) throw Error('Account changed')
+          const app = useApp.getState()
+          if (homeIdentityPending(app) || (app.authInfo?.accountId ?? '') !== account) throw Error('Account changed')
           decodeHome(text, name, false)
           const written = await saveHomeDashboard(engine, owner, name, text, expected)
           expected = written.version

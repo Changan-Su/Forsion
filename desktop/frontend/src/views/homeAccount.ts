@@ -15,8 +15,15 @@ function lastAccount(): string {
   } catch { return '' }
 }
 
+type Identity = { authInfo: unknown; authAsked: boolean; cfgLoaded: boolean; desktopMode: string | null }
+/** Still waiting for the answer to "who is signed in". Only a managed engine has such a wait:
+ *  with an external engine the question may never be asked (no token, failed connect), and Home
+ *  then reads as the signed-out account, as it always did. */
+export const homeIdentityPending = (s: Identity): boolean =>
+  s.authInfo === null && !s.authAsked && (!s.cfgLoaded || s.desktopMode === 'managed')
+
 export function useHomeAccount(): { account: string; known: boolean } {
-  const known = useApp(s => s.authInfo !== null || s.authAsked)
+  const known = useApp(s => !homeIdentityPending(s))
   const real = useApp(s => s.authInfo?.accountId ?? '')
   useEffect(() => {
     if (!known) return
