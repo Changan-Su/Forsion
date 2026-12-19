@@ -225,8 +225,12 @@ export interface PluginAppApi extends BlockSurfaceApi {
   openSettings?(target: string): void
   /** 2026-09-29+:用完一张额度重置卡后弹宿主那张用卡动画(与左下角账号菜单同一张)。只对首方内置包(locked)生效,
    *  别的插件调了是 no-op —— 这张卡说的是「你的额度已恢复」,不能让任意插件拿假数字弹。字段 = 服务端 /token-quota/my 原样。
-   *  旧宿主没有:`ctx.app.showResetCardCeremony?.(…)`,没有就自己画结果。 */
-  showResetCardCeremony?(result: { before: ResetCardQuota; after: ResetCardQuota; remainingCards?: number }): void
+   *  旧宿主没有:`ctx.app.showResetCardCeremony?.(…)`,没有就自己画结果。
+   *  cardType(2026-12 分档重置卡起,可选):服务端用卡回执里的卡型(reset_card / reset_card_plus|pro|max|ultra),动画据此写明用掉的是哪张。 */
+  showResetCardCeremony?(result: { before: ResetCardQuota; after: ResetCardQuota; remainingCards?: number; cardType?: string }): void
+  /** 2026-12+:插件这边用了卡 / 改了额度后告诉宿主「额度变了」,宿主重读一次 /token-quota/my,头像菜单和聊天里的额度提醒跟着更新。
+   *  不带参数:插件不能直接写宿主的额度状态。只对首方内置包(locked)生效。旧宿主没有:`ctx.app.accountQuotaChanged?.()`。 */
+  accountQuotaChanged?(): void
   openSwitcher(): void
   /** Show a transient toast. */
   notify(message: string): void
@@ -317,8 +321,13 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  `heading` (2026-10-17+): after opening, scroll to the first heading with that text and focus it (the same jump
    *  as `[[note#heading]]` and chat citations; `PluginNoteTask.heading` fits as is). No such heading: the note just
    *  opens. Ignored with `activate: false` (the jump would take focus). Older hosts ignore it and only open the note. To open a database in its table view, pass the `.db`
-   *  path to `openFile`. */
-  openNote?(path: string, options?: { reuseKey?: string; activate?: boolean; newTab?: boolean; heading?: string }): void
+   *  path to `openFile`.
+   *  `preview` (2026-12-19+): open the note in the link preview card first, the same card as a `[[note#heading]]` click
+   *  (its header has Expand, plus New tab / Split where the device offers them), and jump to `heading` there. It follows the person's link preview
+   *  setting, on phones too (where links open the same card): when that is off, or the card is not available (Mini
+   *  windows), or with `reuseKey`, `newTab` or `activate: false`, the note opens as usual. Older hosts ignore it and open the note as usual. For Cmd/Ctrl+click,
+   *  pass `newTab: true` instead. */
+  openNote?(path: string, options?: { reuseKey?: string; activate?: boolean; newTab?: boolean; heading?: string; preview?: boolean }): void
 
   // ── 只读 vault 查询面(2026-08-14+)。纯透传主进程既有能力,**没有任何写口**。
   //    定位(codex 2026-08-14 评审的措辞,别写成「读写自然包含枚举」):这是把外置插件**本来就有的**
@@ -432,7 +441,12 @@ export interface PluginAppApi extends BlockSurfaceApi {
   /** 切到某个 Space(2026-10-17+),口径同 Ribbon 上点它:id 是 Space 的 id(内置的 `tangu` / `amadeus` / `calendar` …,
    *  或插件 / 用户 Space 的 `space.json` id)。resolve 在新 Space 的布局建好之后 —— 接着 `ctx.openView(…, { location: 'right' })`
    *  就落在新 Space 里。不认识的 id → false,不切。没有工作台的宿主 / 旧宿主没有:`ctx.app.openSpace?.(…)`。 */
-  openSpace?(id: string): Promise<boolean>
+  openSpace?(id: string, opts?: { target?: string }): Promise<boolean>
+  /** EN (2026-12-19+): receive the `target` you passed to `openSpace(id, { target })`, in the window that ends up
+   *  showing that Space — this window, or the Space's own window when the Space is locked to one. Only your own targets
+   *  arrive here; a target older than 15 seconds is dropped. Returns an unsubscribe; the host also unsubscribes when the
+   *  plugin is disabled. Absent on older hosts: `ctx.app.onOpenTarget?.(…)`; without it, open and position yourself. */
+  onOpenTarget?(cb: (e: { space: string; target: string }) => void): () => void
   /** 当前登录的名字(有昵称用昵称;2026-10-18+,主页的问候用它):先回调一次当前值,换账号 / 登出时再回调;没登录 = 空串。
    *  只给名字,不给令牌和账号 id。返回退订;插件停用时宿主也会退订。旧宿主没有:`ctx.app.watchAccountName?.(…)`。 */
   watchAccountName?(cb: (name: string) => void): () => void
@@ -582,6 +596,17 @@ export interface PluginCalendarEvents {
   undo(): boolean
   redo(): boolean
 }
+/** `ctx.calendar.registerSourceOpener` 收到的请求(2026-12-19+)。`label` = 句子里那个链接的字(通常是日程 / 待办的标题,
+ *  可能是简写);`date` = 'YYYY-MM-DD'(日程来源才可能有;待办来源通常没有);`id` 留给将来能给出条目 id 的来源(现在不给)。
+ *  EN: what `registerSourceOpener` receives. `label` is the linked words (usually the title, maybe shortened); `date` is
+ *  'YYYY-MM-DD' (calendar sources may have it, to-do sources usually don't); `id` is reserved for sources that can name the item. */
+export type PluginCalendarSourceRequest = {
+  kind: 'calendar' | 'todo'
+  label: string
+  date?: string
+  id?: string
+} & ({ mode: 'peek'; anchor: HTMLElement } | { mode: 'page'; anchor?: undefined })
+export type PluginCalendarSourceOpener = (req: PluginCalendarSourceRequest) => boolean | Promise<boolean>
 export interface PluginCalendarSnapshot {
   /** 同 ctx.databases:false = 库里的表还没读完,这时 members 可能不全。叠加源各自尽力而为,不计入 ready */
   ready: boolean
@@ -1275,8 +1300,11 @@ export interface FileTypeContribution {
    *  Other built-in suffixes (`.excalidraw.md`, `.db`, images) cannot be overridden. Older hosts
    *  ignore this field and return `false` from registerFileType — stand down as documented there. */
   override?: boolean
-  /** Opt in to external desktop PDFs. Use file.io for the source and its annotation sidecar;
-   * ctx.app remains vault-scoped. Older hosts ignore this field. */
+  /** Opt in to files outside the vault on desktop. Use file.io for the source; ctx.app remains vault-scoped.
+   * Only suffixes the host can bridge are opened outside the vault: `.pdf` (read the source, write only its
+   * annotation sidecar, save a copy with `saveCopy`) and `.docx` / `.xlsx` / `.pptx` (read-only: `writeBytes`
+   * rejects, no `saveCopy`; reads over the host's size cap reject). Any other suffix outside the vault opens in
+   * the host's built-in preview. Older hosts ignore this field. */
   external?: boolean
   /** Build the editor for one file into the host element; called once per opened instance. Return a
    *  cleanup (flush/save-on-close, clear timers here). Read/write the file via ctx.app.readFile/writeFile.
@@ -1292,7 +1320,16 @@ export interface FileTypeContribution {
    *  unsubscribe; the host also drops the subscription when the view closes. */
   mount(
     el: HTMLElement,
-    file: { filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void },
+    file: {
+      filePath: string; io?: PluginFileIO; surface?: PluginPageSurface; extendView?: ExtendViewController; onGoto?: (cb: (target: FileGotoTarget) => void) => () => void
+      /** Open **this** file with the operating system's default app (2026-12-19+, desktop). Use it for a fallback button
+       *  when your view cannot show the file (damaged, macro-enabled, encrypted). Bound to this file: it takes no path.
+       *  Only `.pdf` / `.docx` / `.xlsx` / `.pptx` are handed to the system (checked by the host on the real target, so
+       *  claiming another suffix does not make it openable); vault files must resolve inside the vault. Resolves true
+       *  only when the system accepted the request, false otherwise and after the view closed. Offered only for a
+       *  desktop local vault: absent on web, mobile, a desktop online vault and older hosts — hide the button then. */
+      openWithSystem?: () => Promise<boolean>
+    },
   ): (() => void | Promise<void>) | void
 }
 
@@ -1439,6 +1476,151 @@ export interface ToolResultRendererContribution {
    *  (the old mount is cleaned up first) — restore view state from `call.state`. */
   mount(el: HTMLElement, call: ToolResultCall): (() => void) | void
 }
+
+/** Where a widget is showing (2026-12-19+). `chat` = under a reply, `desk` = in the Agent Desk, `cards` = the chat's card
+ *  rail, `dashboard` = a dashboard card, `home` = a Home column or the Home row. */
+export type WidgetSurface = 'chat' | 'desk' | 'cards' | 'dashboard' | 'home'
+
+/** One tool call as a widget's `tools[]` entry sees it. */
+export interface WidgetToolCall {
+  /** The engine tool name. */
+  tool: string
+  /** Parsed JSON arguments (the raw string when they are not valid JSON). */
+  args: unknown
+  /** The tool's result text, as the model saw it. */
+  result: string
+}
+
+/** "A successful call of this tool shows this widget" (WidgetContribution.tools). Like result cards, only tools your own
+ *  bundle's engine half registered count; while the plugin list is not loaded the call keeps the generic record. */
+export interface WidgetToolBinding {
+  /** The engine tool name, exactly as your engine half registered it. */
+  tool: string
+  /** Narrow which calls show the widget. Throwing counts as false. */
+  match?(call: WidgetToolCall): boolean
+  /** The widget's params for this call: plain JSON (strings, numbers, booleans, null, arrays, objects; 4 levels deep,
+   *  1 KB as JSON). Put ids in here, not content: params are what a pin stores, and pins must follow the object, not
+   *  copy it. Return null (or throw) and the call keeps the generic record. The same params in one reply show one widget
+   *  (the last call). */
+  params(call: WidgetToolCall): Record<string, unknown> | null | undefined
+}
+
+/** What a widget face gets each time it is mounted (second argument of WidgetContribution.mount). */
+export interface WidgetMountContext {
+  /** The params this widget instance was made with (a frozen copy). They may come from a synced dashboard file:
+   *  validate them before you use them (id format and so on). */
+  params: Readonly<Record<string, unknown>>
+  /** Where this mount lives. The host mounts again on every move; clean up in the returned function. */
+  surface: WidgetSurface
+  /** The card size where the place has named sizes (`sm` … `full` on dashboards; on the classic Home `md` in a side
+   *  column and `sm` / `md` in the bottom row by its width, `md` on a Home drawn by a home plugin, 2026-12-19+); `auto` everywhere else. Lay out
+   *  with CSS (container queries), not with this value alone. */
+  size: 'auto' | 'sm' | 'md' | 'wide' | 'lg' | 'full'
+  /** The tool call this widget came from, only on `chat` and `desk`. Pinned copies have none: read the object again. */
+  call?: ToolResultCall
+  /** View state that survives a move (in memory only). Keyed by the widget instance. */
+  state: { get(): unknown; set(value: unknown): void }
+  /** Tell the host the object behind this widget was deleted: the host marks the card "Deleted" and, where it is
+   *  pinned, offers to remove it. Call it only when your own read answered "this is gone" — never for a failed or
+   *  slow read (that is "can't read it right now", which keeps the card as it is). */
+  markDeleted(): void
+}
+
+/** A widget a plugin draws itself (ctx.registerWidget, 2026-12-19+). One registration, many places: it joins the host's
+ *  widget catalog, shows under a reply when one of its `tools` calls succeeds, and can be pinned from there to the
+ *  chat's card rail, a dashboard or Home. A pin stores a reference (plugin id + widget id + params), not a snapshot.
+ *  While your plugin is disabled, reloading or not installed, the chat shows the generic tool record and pinned copies
+ *  keep their place with a placeholder. Removed automatically when your plugin is disabled or reloaded. */
+export interface WidgetContribution {
+  /** Unique within your plugin: lowercase letters, digits and `-`, up to 48 characters. Changing it orphans pins. */
+  id: string
+  /** Name in the widget library and card heads. Give `{ zh, en }` or a function to follow the interface language. */
+  title: string | { zh: string; en?: string } | (() => string)
+  /** Sizes a dashboard may give the card (default `md`, `wide`, `lg`, `full`). */
+  sizes?: ReadonlyArray<'sm' | 'md' | 'wide' | 'lg' | 'full'>
+  /** Tool calls that show this widget in chat. */
+  tools?: readonly WidgetToolBinding[]
+  /** List the widget in the dashboard and Home libraries, placed with these params. Leave it out for widgets that only
+   *  make sense for one object (they are pinned from chat instead). */
+  library?: { params?: Record<string, unknown> }
+  /** The drawn face: draw into the host element (themed, framed by the host) and return a cleanup. Throwing in chat keeps
+   *  the generic record; elsewhere the host shows a placeholder. Optional since 2026-12-19: give `mount`, `data` or both.
+   *  Hosts before 2026-12-19 only know `mount` — to support them, give `mount` too or set `minAppVersion`. */
+  mount?(el: HTMLElement, ctx: WidgetMountContext): (() => void) | void
+  /** The data face (2026-12-19+): return plain JSON in one of the host's layouts (`WidgetData`) and the host draws it —
+   *  no DOM. Used where a drawn face does not fit: small dashboard cards and the phone app prefer it, chat and larger
+   *  cards fall back to it when there is no `mount`, and system desktop widgets use only this. May return a Promise.
+   *  Called when the card is mounted, on `ctx.widgets.invalidate(id)`, and when the window comes back after 30 s or more;
+   *  one call in flight per instance, size and place. Throwing, an invalid value or no answer within 10 s shows
+   *  "Can't read it right now" and keeps the last good value — it never counts as empty. Return `{ deleted: true }` only
+   *  when your own read answered "this is gone" (same as `markDeleted()`). */
+  data?(p: WidgetDataParams, opts: { signal: AbortSignal }): unknown
+  /** System desktop widgets show only the title and "N items" for this widget (default false). In the app it shows as
+   *  usual. */
+  private?: boolean
+}
+
+/** What WidgetContribution.data gets (2026-12-19+). */
+export interface WidgetDataParams {
+  /** The same frozen copy `mount` gets. Validate before use. */
+  params: Readonly<Record<string, unknown>>
+  /** Small / medium / large. Dashboard `sm` = s, `md` / `wide` = m, `lg` / `full` = l; chat and the card rail ask for m. */
+  size: 's' | 'm' | 'l'
+  /** Where it will be drawn; `system` = a system desktop widget (macOS first). */
+  surface: WidgetSurface | 'system'
+}
+
+/** Fields every data-face layout may carry. All text is plain (never parsed as Markdown). */
+export interface WidgetDataCommon {
+  /** Bump only when a later host documents a new version of this layout; hosts draw "Update Forsion to show this" for
+   *  versions they do not know. Default 1. */
+  layoutVersion?: number
+  /** Where a click goes. Only `forsion://` links; anything else is dropped. Without one, a click does nothing (a
+   *  manifest card opens its `space`). */
+  url?: string
+}
+/** `list`: the same rows as a manifest list card (`ctx.widgets.provide`), cut to the size the same way. */
+export interface WidgetDataList extends WidgetDataCommon {
+  layout: 'list'
+  rows: Array<{ id?: string; title: string; time?: string; meta?: string; tone?: 'accent' | 'warn' | 'muted'; done?: boolean; now?: boolean; group?: string; url?: string }>
+  footer?: string
+  empty?: string
+}
+/** `stat`: one big number and a line. `value` is a string — format it yourself (`'1,204'`, `'3.5'`). */
+export interface WidgetDataStat extends WidgetDataCommon {
+  layout: 'stat'
+  value: string
+  unit?: string
+  label: string
+  /** A short change line (`'+3 vs last week'`), drawn in the signal color; `tone: 'warn'` draws it in the warning red
+   *  (same as list rows). */
+  delta?: string
+  tone?: 'accent' | 'warn' | 'muted'
+}
+/** `progress`: a bar (a ring on the small size). */
+export interface WidgetDataProgress extends WidgetDataCommon {
+  layout: 'progress'
+  done: number
+  total: number
+  label: string
+  /** One more line on the large size. */
+  meta?: string
+}
+/** `item`: the summary of one thing (a post, a note, a file). */
+export interface WidgetDataItem extends WidgetDataCommon {
+  layout: 'item'
+  title: string
+  text?: string
+  source?: string
+  time?: string
+  /** A picture under your package's `assets/` (full relative path such as `assets/cover.png`, as for `ctx.assets.url`)
+   *  or a `data:image/png|jpeg|webp` URL of at most 64 KB. No
+   *  external links (they would track the user). Not drawn on the small size or on system desktop widgets. */
+  thumb?: string
+}
+/** The object behind this widget is gone (same as WidgetMountContext.markDeleted). */
+export interface WidgetDataDeleted { deleted: true }
+export type WidgetData = WidgetDataList | WidgetDataStat | WidgetDataProgress | WidgetDataItem | WidgetDataDeleted
 
 /** One call handed to ToolLabelContribution.describe (2026-11-13+). */
 export interface ToolLabelCall {
@@ -2556,6 +2738,36 @@ export interface PluginHost {
   }
 }
 
+/**
+ * On-demand access to files under `assets/` in your own package (2026-12-18+). Keep `main.js` small and load big
+ * parts — code chunks, wasm, fonts — the first time they are needed. `main.js` is not a module, so there is no
+ * top-level `await`: do the loading inside an async function, and catch failures:
+ *
+ * ```js
+ * async function loadEngine() {
+ *   const url = ctx.assets?.url('assets/engine.js')
+ *   if (!url) return null                        // older host, unsupported platform, unsigned package → degrade
+ *   try { return await import(url) } catch { return null }   // a URL is not a promise that the load succeeds
+ * }
+ * ```
+ *
+ * Only packages whose root `SIGNATURE` verifies against a key pinned in the app get URLs (for now: official packages).
+ * Only signed files under `assets/` are served — never `manifest.json`, `SIGNATURE` or your entry file — and each
+ * response is checked against its signed sha256. URLs carry the installed version: after an update, old URLs stop
+ * resolving instead of mixing versions — call `url()` again.
+ *
+ * Workers must be same-origin: `fetch` the script and start it from a `blob:` URL. Inside such a worker, relative
+ * `import` / `fetch` no longer resolve against your package; pass it absolute URLs from `ctx.assets.url()`.
+ * Assets are not secret: other plugins in the same window can read them too. Never put credentials in your package.
+ */
+export interface PluginAssetsApi {
+  /** URL of `relPath` — the full posix path inside your package, `assets/` prefix included (`assets/engine.js`) —
+   *  from the host's last verified listing of your package, or `null` when it can't be served here (not the local
+   *  desktop app, unsigned, not listed, outside `assets/`, plugin disabled). Never throws; the load itself can still
+   *  fail (the package changed on disk, an update replaced it), so callers must handle that. */
+  url(relPath: string): string | null
+}
+
 export interface PluginContext {
   /** Non-enumerable host capabilities for this activation. Older hosts omit this member. */
   readonly host?: PluginHost
@@ -2572,6 +2784,9 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
+   *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
+  assets?: PluginAssetsApi
   /** Offer a translation service (DeepL, your own API…) to the whole app (2026-11-24+; same gate as
    *  `ctx.tangu.translate`). See {@link TranslationEngineContribution}. Returns an unregister function; disabling or
    *  reloading the plugin unregisters too. */
@@ -2619,6 +2834,10 @@ export interface PluginContext {
   /** Contribute a native result card for one of your engine half's tools (2026-10-19+). Absent on older hosts: call as
    *  `ctx.registerToolResultRenderer?.(…)`. See ToolResultRendererContribution. */
   registerToolResultRenderer?(def: ToolResultRendererContribution): void
+  /** Register a widget you draw yourself (2026-12-19+): it can show under a reply for your tools' calls and be pinned
+   *  to the card rail, dashboards and Home. A plugin that has both should register the widget and skip the matching
+   *  result renderer. Absent on older hosts: call as `ctx.registerWidget?.(…)`. See WidgetContribution. */
+  registerWidget?(def: WidgetContribution): void
   /** Describe your engine half's tool calls in plain language in the chat's process rows (2026-11-13+). Absent on older
    *  hosts: call as `ctx.registerToolLabel?.(…)`. See ToolLabelContribution. */
   registerToolLabel?(def: ToolLabelContribution): void
@@ -3110,9 +3329,17 @@ export interface PluginContext {
    *  有 `done` 就画勾选框(只读),`now` 实心点,`group` 变了画小标题(如「明天」)。文字按 `ctx.getLocale()` 给好(切语言时宿主会重拿),最多 50 行。
    *  卡挂上、`invalidate()`、窗口回到前台(距上次 ≥30 秒)时调;同一张同一时刻只有一次在飞,10 秒没回 / 抛错 = 画「读不到」,
    *  不当成空。`id` 必须是 manifest 里声明过的。停用 / 重载宿主统一收。
-   *  `invalidate(id?)`:数据变了,请宿主重拿(不给 id = 你的全部卡)。旧宿主没有:`ctx.widgets?.provide(…)`。 */
+   *  `invalidate(id?)`:数据变了,请宿主重拿(不给 id = 你的全部卡)。旧宿主没有:`ctx.widgets?.provide(…)`。
+   *  **三档(2026-12-19+)**:fn 的第一个参数是 `{ size: 's' | 'm' | 'l', surface }`(小 / 中 / 大;放在哪:`home` / `dashboard`)。
+   *  卡能摆进仪表盘(组件库「内容」组),仪表盘的 sm = 小、md / wide = 中、lg / full = 大;经典主页按中档取数、整份画。
+   *  manifest 里可写 `sizes`(这张卡支持哪几档,缺省三档)和 `defaultSize`(新放上去的档,缺省 m)。**写了 `sizes`** = 你按
+   *  size 自己出行,宿主原样画;**没写** = 宿主按档截:小 = 第一行放大 + 「还有 N 条」、中 = 前 4 行不画分组、大 = 最多 12 行 + 分组 + 底栏。
+   *  同一张卡不同档 / 位置各调一次 fn、各存一份。仪表盘上列表卡优先:别给 `ctx.registerWidget` 的组件用和列表卡相同的 id。
+   *  卡不在主页、也不在打开着的仪表盘上,宿主就不来要。
+   *  **版式(2026-12-19+)**:manifest `layout` 还可写 `stat` / `progress` / `item`;这时 fn 返回那种版式的对象
+   *  (`{ layout: 'stat', value, label, … }`,字段见 `WidgetData`),写的是哪种就返回哪种,对不上画「读不到」。`list` 照旧返回行。 */
   widgets?: {
-    provide(id: string, fn: (params: Record<string, never>, opts: { signal: AbortSignal }) => unknown): { dispose(): void }
+    provide(id: string, fn: (params: PluginWidgetListParams, opts: { signal: AbortSignal }) => unknown): { dispose(): void }
     invalidate(id?: string): void
   }
   /** 主页宿主件(2026-11-09+,主页插件化 B)。⚠️**只给接管宿主主页视图的那个核心插件**(shared/corePlugins 的 `HOST_VIEW_CLAIMS.homepage`),
@@ -3398,6 +3625,19 @@ export interface PluginContext {
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>
     }
+    /** 按来源打开一条日程 / 待办(2026-12-19+;需 calendar 能力):Muse 起手卡、Muse 建议、主页建议卡里的日历 / 待办来源
+     *  点了先交给这里。`mode: 'peek'` = 在 `anchor`(点的那个链接)旁弹那一条的小卡;`'page'` = 切到日历,定位到那一天 / 那一条
+     *  (⌘ / Ctrl 点、主页建议卡这类没有锚点的入口)。认不准是哪一条时自己退到整页定位那一天,返回 true;返回 false、抛错或
+     *  5 秒没回 = 不接,宿主问下一个登记的插件,都不接就照旧只切到日历 Space。多个插件登记时后登记的先问;返回撤销,插件停用时
+     *  宿主也会撤(停用发生在处理半路时,回的 true 也作废)。旧宿主没有:`ctx.calendar?.registerSourceOpener?.(…)`。
+     *  EN (2026-12-19+, calendar capability): open one event / to-do that a Muse starter, Muse suggestion or home suggestion card
+     *  names as its source. `peek` = show a small card for it next to `anchor` (the link that was clicked); `page` = switch to the
+     *  calendar and position it on that day / item (⌘ / Ctrl-click, or an entry with no anchor such as the home suggestion card).
+     *  If you can't tell which item it is, fall back to the page on that day yourself and return true. Returning false, throwing,
+     *  or not answering within 5 seconds passes the click to the next registered plugin; if none takes it the host only switches
+     *  to the Calendar Space, as before. The latest registration is asked first. Returns an unregister, also run when the plugin is
+     *  disabled (a true returned after disabling doesn't count). Absent on older hosts: `ctx.calendar?.registerSourceOpener?.(…)`. */
+    registerSourceOpener?(open: PluginCalendarSourceOpener): () => void
   }
   /** 全库多维表的实时聚合 + 行级读写(2026-10-16+;日历 / 待办 / 习惯这类插件的数据来源)。
    *  **只有 manifest `capabilities` 里声明了 `'databases'` 才注入**(没声明 → `ctx.databases` 整个不存在)。
@@ -3785,6 +4025,14 @@ export interface PluginAutomationRule {
   cooldown_hours?: number
 }
 
+/** `ctx.widgets.provide` 的 fn 收到的第一个参数(2026-12-19+):这张卡现在多大、放在哪。老宿主传 `{}`,两个字段都可能缺:按中档处理。
+ *  fn 返回什么跟着 manifest 的 `layout`:`list` 返回行的数组或 `{ rows, … }`,`stat` / `progress` / `item` 返回带同名 `layout` 的对象(`WidgetData`)。
+ *  `surface` 只有 `home`(经典主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
+export interface PluginWidgetListParams {
+  size?: 's' | 'm' | 'l'
+  surface?: 'home' | 'dashboard'
+}
+
 /** `ctx.home.layout` 的摆放(主页第四轮):中间是主页组件的上下顺序,下排 4 格(一张卡占 1 / 2 格,近况卡 `builtin:status` 占满 4 格),
  *  左右栏各最多 3 张。卡 id:`builtin:<种类>` / `plugin:<插件 id>/<卡 id>` / Agent 做的 `w_…`。格式只加字段不改字段。 */
 /** `ctx.spaces.contextMenu` 收的事件:原生 MouseEvent 或 React 合成事件都满足。 */
@@ -3882,6 +4130,9 @@ export interface AmadeusPlugin {
   defaultOff?: boolean
   /** External source that the app seeds itself (electron/builtinPlugins.ts): shown as 「内置」, no uninstall,
    *  but still an external source for load/reload purposes (never set `builtin` for these). */
+  /** Host-issued package asset root and the signed files reachable under it (desktop, official packages only). */
+  assetBase?: string
+  assetFiles?: string[]
   preinstalled?: boolean
   /** Preinstalled bundle with a main-process half (Forsion Extend): that half loads before any window and can't be unloaded,
    *  so its settings toggle decides whether it loads on the next launch (`bundleOff`), and flipping it needs a restart. */
@@ -3928,8 +4179,9 @@ export interface AmadeusPlugin {
   /** Present → gated out by the host: 'api' = apiVersion mismatch, 'minApp' = app too old,
    *  'invalid' = missing/broken manifest or unreadable main (agent Space / dev source, see `blockedReason`),
    *  'dev-fileext' = dev source declaring `fileExtensions` (unprotected outside the installed plugins dir),
-   *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android). Never activated. */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
+   *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android),
+   *  'signature' = signed bundle whose installed manifest / entry does not match its official SIGNATURE. Never activated. */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
   blockedReason?: string
   /** 'invalid' 是因为 manifest.json 本身解析不了(开发副本那一路,主进程给)。叠在它上面的拓展标「读不到」而不是「原插件没在跑」。 */
   manifestUnreadable?: boolean
@@ -3943,6 +4195,8 @@ export interface AmadeusPlugin {
   agent?: string
   /** 捆绑包内嵌内容清单(引擎插件 id / agent / 技能 / Space;缺省 = 纯 UI 插件)。External plugins only. */
   bundle?: import('@amadeus-shared/ipc').PluginBundleInfo
+  /** 包里带随包自动化模板(主进程只看 `automations/*.json` 有没有)。External plugins only. */
+  automations?: true
   /** 插件声明会发的活动事件(manifest `events`,宿主已消毒)——自动化构建器事件目录用。External plugins only. */
   events?: import('@amadeus-shared/ipc').PluginEventDecl[]
   /** Forsion Sandbox 的开发态来源(托管项目 + devLoad):**不是隔离沙箱**,与已安装插件同权限、同一份真实库。

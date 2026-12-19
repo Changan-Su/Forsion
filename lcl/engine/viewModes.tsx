@@ -37,6 +37,8 @@ export interface ViewModeOption {
   hotkey?: string
   /** 使用指南现场圈注的锚点名(宿主 guideSpotlight.ts 的 GUIDE_ANCHORS 登记过的),挂到这一格的按钮上。 */
   guideAnchor?: string
+  /** 这一格点不了(置灰,点了没反应;下拉里同样置灰)。选中的那格被禁用时滑块照旧停在它上面,调用方自己决定要不要换值。 */
+  disabled?: boolean
 }
 export interface ViewModesSpec {
   modes: ViewModeOption[]
@@ -44,6 +46,9 @@ export interface ViewModesSpec {
   onChange(value: string): void
   /** 读屏名;缺省「看法」。 */
   ariaLabel?: string
+  /** 当表单里的单选用(设置页的分段):读屏是 radiogroup / radio + aria-checked,整组一个 Tab 停靠点、左右键换格(跳过禁用格);
+   *  值对不上任何一格时不选中任何一格(看法胶囊缺省落到第一格),只有一格也照画。 */
+  radio?: boolean
 }
 
 /** 单列壳(手机 Web、Android App):视图自己不画胶囊,由 SingleColumnHost 的顶栏画。
@@ -195,15 +200,32 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
     const close = (e: Event): void => { if (!menuRef.current?.contains(e.target as Node) && !dropRef.current?.contains(e.target as Node)) setMenu(null) }
     const esc = (e: KeyboardEvent): void => { if (e.key === 'Escape') { setMenu(null); dropRef.current?.focus() } }
     // 打开即把焦点放到当前那一项(键盘打开时方向键能直接选;菜单挂在 body 尾部,不这样 Tab 要先穿过整个视图)
-    menuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus()
+    ;(menuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ?? menuRef.current?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
     window.addEventListener('pointerdown', close, true)
     window.addEventListener('keydown', esc)
     return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('keydown', esc) }
   }, [menu])
-  if (!spec || spec.modes.length < 2) return navigation
+  if (!spec || spec.modes.length < (spec.radio ? 1 : 2)) return navigation
   if (props.leafId !== undefined && !props.inTopbar && inSingleColumnShell()) return null
   const n = spec.modes.length
-  const i = Math.max(0, spec.modes.findIndex((m) => m.value === spec.value))
+  const found = spec.modes.findIndex((m) => m.value === spec.value)
+  const none = !!spec.radio && found < 0 // 单选模式:没有匹配的格就谁也不选(滑块藏起来),不冒充第一格
+  const i = Math.max(0, found)
+  /** 单选模式的方向键:往那边找下一个能选的格,选中并把焦点挪过去。 */
+  const radioKeys = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+    if (!step) return
+    e.preventDefault()
+    for (let k = 1; k <= n; k++) {
+      const start = none ? (step > 0 ? -1 : n) : i
+      const j = (((start + step * k) % n) + n) % n
+      if (spec.modes[j].disabled) continue
+      pick(spec.modes[j].value)
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('button')[j]?.focus()
+      return
+    }
+  }
+  const firstStop = none ? spec.modes.findIndex((m) => !m.disabled) : i
   const cur = spec.modes[i]
   const nextI = (i + 1) % n
   const hk = props.leafId !== undefined ? commandHotkeyText(VIEW_MODE_NEXT) : ''
@@ -220,7 +242,7 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
   }
   /** 下拉里的方向键 / Home / End 在几项之间走;Tab 关掉菜单、焦点回触发钮。 */
   const menuKeys = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not(:disabled)')]
     const at = items.indexOf(document.activeElement as HTMLElement)
     const go = (n: number): void => { e.preventDefault(); items[(n + items.length) % items.length]?.focus() }
     if (e.key === 'ArrowDown') go(at + 1)
@@ -239,12 +261,16 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
       data-testid={props.testId}
       style={{ ['--seg-n' as string]: n, ['--seg-i' as string]: i }}
     >
-      <div className="lcl-vmode-pill" role="tablist" aria-label={aria}>
-        <div ref={thumbRef} className="lcl-vmode-thumb" data-value={cur.value} data-dir={dir} />
+      <div className="lcl-vmode-pill" role={spec.radio ? 'radiogroup' : 'tablist'} aria-label={aria} onKeyDown={spec.radio ? radioKeys : undefined}>
+        <div ref={thumbRef} className="lcl-vmode-thumb" data-value={cur.value} data-dir={dir} hidden={none || undefined} />
         {spec.modes.map((m, k) => {
           const Icon = m.icon
+          const on = k === i && !none
+          const sem = spec.radio
+            ? { role: 'radio', 'aria-checked': on, tabIndex: k === firstStop ? 0 : -1 }
+            : { role: 'tab', 'aria-selected': on }
           return (
-            <button key={m.value} type="button" role="tab" aria-selected={k === i} aria-label={m.label} title={tip(k)} className={k === i ? 'on' : ''} data-guide-anchor={m.guideAnchor}
+            <button key={m.value} type="button" {...sem} aria-label={m.label} title={tip(k)} className={on ? 'on' : ''} data-guide-anchor={m.guideAnchor} disabled={m.disabled || undefined}
               onMouseDown={(e) => e.preventDefault()} onClick={() => pick(m.value)}>
               {Icon ? <Icon size={14} className="lcl-vmode-ic" /> : null}
               <span className="lcl-vmode-tx">{m.label}</span>
@@ -263,7 +289,7 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
           {spec.modes.map((m, k) => {
             const Icon = m.icon
             return (
-              <button key={m.value} type="button" role="menuitemradio" aria-checked={k === i} onClick={() => { setMenu(null); dropRef.current?.focus(); pick(m.value) }}>
+              <button key={m.value} type="button" role="menuitemradio" aria-checked={k === i} disabled={m.disabled || undefined} onClick={() => { setMenu(null); dropRef.current?.focus(); pick(m.value) }}>
                 {Icon ? <Icon size={13} /> : null}
                 <span>{m.label}</span>
                 {k === i ? <Check size={13} className="lcl-vmode-check" /> : null}

@@ -12,7 +12,8 @@ let home = '';
 beforeAll(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), 'tangu-edited-'));
   process.env.TANGU_HOME = home;
-});
+  await import('./museTriggers.js'); // 冷加载在慢机器上会吃掉第一个用例的 5s
+}, 60_000);
 afterAll(async () => {
   await fs.rm(home, { recursive: true, force: true });
   delete process.env.TANGU_HOME;
@@ -306,6 +307,51 @@ describe('★ 评审 10:插件停用 / 启用只翻模板实例的开关', () =>
     list = JSON.parse(await rawFile()) as MuseTrigger[];
     // 除了开关,每条都和停用前逐字节一致(不整量重存)
     expect(list).toEqual(snapshot);
+  });
+
+  it('★ 返修 A:四种实例(插件停的 / 用户先关的 / 停用期间存成暂停的 / 引擎停的),resume 只开回第一种', async () => {
+    const { setTemplateInstancesEnabled, upsertTrigger, pluginPausesFile } = await mod();
+    await seed([
+      base({ origin: origin('restock') }),
+      base({ id: 'w-tpl002', desc: 'User off', enabled: false, disabledBy: 'user', origin: origin('daily') }),
+      base({ id: 'w-tpl003', desc: 'Saved paused', origin: origin('ask') }),
+      base({ id: 'w-tpl004', desc: 'Engine off', enabled: false, disabledBy: 'engine', disabledReason: 'Loop guard', origin: origin('loop') }),
+    ]);
+    expect((await setTemplateInstancesEnabled('demo-shop', false, 100)).sort()).toEqual([ID, 'w-tpl003']);
+    expect(JSON.parse(await fs.readFile(pluginPausesFile(), 'utf8'))).toEqual([{ plugin: 'demo-shop', seq: 100, paused: true }]);
+    // 停用期间用户在构建器里把 w-tpl003 存成暂停:不是插件停用 → 清 pausedByPlugin(用户接管)
+    const saved = await upsertTrigger({ ...payload({ desc: 'Saved paused' }), enabled: false }, 'w-tpl003', { actor: 'user' });
+    expect(saved.ok && saved.trigger.pausedByPlugin).toBeUndefined();
+    expect(await setTemplateInstancesEnabled('demo-shop', true, 200)).toEqual([ID]);
+    const list = JSON.parse(await rawFile()) as MuseTrigger[];
+    expect(list.map((t) => [t.id, t.enabled, t.pausedByPlugin ?? null, t.disabledBy ?? null])).toEqual([
+      [ID, true, null, null], ['w-tpl002', false, null, 'user'], ['w-tpl003', false, null, null], ['w-tpl004', false, null, 'engine'],
+    ]);
+  });
+
+  it('★ 返修 A:旧 seq 抛 StalePluginSeq、两份文件都不写;同一 seq 重放照做;没有实例的插件规则文件字节不变', async () => {
+    const { setTemplateInstancesEnabled, StalePluginSeq, pluginPausesFile } = await mod();
+    await seed([base({ origin: origin('restock') }), base({ id: 'w-plain', desc: 'Mine' })]);
+    const before = await rawFile();
+    expect(await setTemplateInstancesEnabled('someone-else', false, 50)).toEqual([]);
+    expect(await rawFile()).toBe(before);
+    await setTemplateInstancesEnabled('demo-shop', false, 100);
+    const [rules, ledgerText] = [await rawFile(), await fs.readFile(pluginPausesFile(), 'utf8')];
+    await expect(setTemplateInstancesEnabled('demo-shop', true, 99)).rejects.toBeInstanceOf(StalePluginSeq);
+    expect([await rawFile(), await fs.readFile(pluginPausesFile(), 'utf8')]).toEqual([rules, ledgerText]);
+    expect(await setTemplateInstancesEnabled('demo-shop', false, 100)).toEqual([]);
+    expect(await setTemplateInstancesEnabled('demo-shop', true, 100)).toEqual([ID]);
+    expect(JSON.parse(await rawFile())).toEqual(JSON.parse(before));
+  });
+
+  it('★ 返修 A:暂停账读不出来 = 不知道 → 停用 / 启用 / 带 origin 的打开都抛错,两份文件原样', async () => {
+    const { setTemplateInstancesEnabled, upsertTrigger, pluginPausesFile } = await mod();
+    await seed([base({ origin: origin('restock'), enabled: false })]);
+    await fs.writeFile(pluginPausesFile(), '[{"plugin":', 'utf8');
+    const before = await rawFile();
+    await expect(setTemplateInstancesEnabled('demo-shop', true, 5)).rejects.toThrow();
+    await expect(upsertTrigger(payload(), ID, { actor: 'user' })).rejects.toThrow();
+    expect([await rawFile(), await fs.readFile(pluginPausesFile(), 'utf8')]).toEqual([before, '[{"plugin":']);
   });
 
   it('规则文件读不出来 → 抛错,不写不改名', async () => {

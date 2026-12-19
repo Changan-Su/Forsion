@@ -16,6 +16,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 setLocaleGlobal('zh')
 const withRewards = new URLSearchParams(location.search).has('rewards')
+const withTiers = new URLSearchParams(location.search).has('tiers')
 const withBg = new URLSearchParams(location.search).has('bg')
 // ?unlimited:今日不限 + 带积分余额(11-20:不限那档不画,积分跟在额度里)
 const unlimitedDaily = new URLSearchParams(location.search).has('unlimited')
@@ -40,7 +41,10 @@ const bridge: Partial<NonNullable<Window['tangu']>> = {
     ...(unlimitedDaily ? { dailyLimit: -1, pointsBalance: 1280 } : {}),
     // ?bg:服务端带回后台额度(Muse / 自动化那一桶),菜单「额度剩余」下多一行「后台智能体」
     ...(withBg ? { background: { modelId: 'm-cheap', sharePercent: 15, dailyLimit: 15, dailyRemaining: 9, weeklyLimit: 75, weeklyRemaining: 60 } } : {}),
+     // ?tiers:分档重置卡 —— Max 账号持有 Plus ×1(档位低,用不了)和 Max ×2,能用的 = 2
+    ...(withTiers ? { resetCards: 2, resetCardsByType: { reset_card: 0, reset_card_plus: 1, reset_card_pro: 0, reset_card_max: 2, reset_card_ultra: 0 } } : {}),
   } }),
+  ...(withTiers ? { accountUseResetCard: (async () => ({ status: 200, json: { success: true, quota: { dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 500, weeklyRemaining: 500 }, resetCards: 1, resetCardsByType: { reset_card_plus: 1, reset_card_max: 1 }, cardType: 'reset_card_max' } })) as unknown as NonNullable<Window['tangu']>['accountUseResetCard'] } : {}),
   // 后台那一行只在有本地引擎(Muse 能跑)的宿主上出现
   ...(withBg ? { backendStatus: (async () => ({ state: 'running' })) as unknown as NonNullable<Window['tangu']>['backendStatus'] } : {}),
 }

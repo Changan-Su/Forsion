@@ -155,6 +155,20 @@ class NativeChromeBarLayoutTest {
         assertEquals(listOf("search", "title"), asked)
     }
 
+    /** A direct chat (2026-12-18, mock-up A): avatar + name with the status under it (a tap = profile), "Topics 3" in the right capsule. */
+    @Test fun directChatShowsTheContactAndATopicsButton() {
+        val asked = mutableListOf<String>()
+        top(shell(extra = ""","titleSub":"Online","titleTap":true,"titleStack":true,"titleAvatar":{"label":"Profile","icon":{"kind":"text","text":"X"}},"chip":{"label":"Topics 3","dot":true}""")) { asked += it }
+        compose.onNodeWithTag("nativeChrome.titleAvatar").assertContentDescriptionEquals("Profile").performClick()
+        val title = compose.onNodeWithTag("nativeChrome.title", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val sub = compose.onNodeWithTag("nativeChrome.titleSub", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("status under the name", sub.top >= title.bottom - 1.dp)
+        compose.onNodeWithTag("nativeChrome.chipDot", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("nativeChrome.chip").assertContentDescriptionEquals("Topics 3").assertTouchHeightIsEqualTo(48.dp).performClick()
+        compose.onNodeWithTag("nativeChrome.titleButton").performClick()
+        assertEquals(listOf("title", "chip", "title"), asked)
+    }
+
     private fun dock(width: Int, state: () -> ChromeState, asked: MutableList<String> = mutableListOf()) = compose.setContent {
         Box(Modifier.width(width.dp).height(NATIVE_SPACE_BAR_HEIGHT)) {
             NativeSpaceBar(state(), Insets.NONE, { _, _ -> }, onAll = { asked += "all" }) { id, _ -> asked += id }

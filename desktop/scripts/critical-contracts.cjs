@@ -9,6 +9,8 @@ const suites = {
     'src/adapters/standalone/httpBrain.tts.test.ts', 'src/services/dbRowMerge.test.ts',
     'test/builtinPersonas.test.ts', 'test/agentAvatarFirstAccess.test.ts', 'test/cloudAgentStore.test.ts',
     'test/agentMail.test.ts',
+    // 商店自动化:导出不带私密值、只读严格列表、market 来源只落 w-、换新版保留停用;共用夹具能打开
+    'src/plugins/marketAutomation.test.ts', 'src/routes/special.marketAutomation.test.ts', 'test/marketTemplateFixtures.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
     'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
@@ -25,6 +27,10 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
+    // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
+    'src/services/dmTopics.test.ts',
+    // 私聊收尾两道闸:插话后被跳过的动作一对一核销、文件卡兜底只挑工作区里像成品的
+    'src/services/dmTurnGates.test.ts',
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
@@ -41,6 +47,8 @@ const suites = {
   ],
   desktop: [
     'frontend/src/services/backendService.memberEngine.test.ts',
+    // 私聊话题在手机上:原生改名 / 挪段,没接住退回网页浮层
+    'frontend/src/views/chat2/DmTimeRow.native.test.ts',
     'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
@@ -72,7 +80,11 @@ const suites = {
     'frontend/src/stores/notificationWiring.sync.test.ts',
     '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/ribbonPinTop.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     'frontend/src/views/chat2/ApprovalTray.test.ts',
+    // Tangu 右栏缺省展开 / 升级补展开一次(改已存布局的开合,12-19)
+    'frontend/src/stores/summaryBackfill.test.ts',
     'frontend/src/components/PluginToolCard.test.ts', 'frontend/src/views/chat2/chatReadingPosition.test.ts',
+    // 插件自绘组件:组件引用键、认领 / 一条回复里的排法、带目标打开 Space
+    'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',

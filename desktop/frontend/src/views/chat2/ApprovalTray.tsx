@@ -10,7 +10,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { ArrowDown, ChevronDown, ChevronLeft, ChevronRight, ShieldQuestion } from 'lucide-react'
-import type { TodoItem } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { ApprovalRequest, TodoItem } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { ApprovalCard } from '../../components/ApprovalCard'
 import { InquiryCard, PlanDecision } from '../../components/InquiryCard'
 import { registerMessages, useI18n } from '../../i18n'
@@ -44,16 +44,21 @@ registerMessages({
   'approval.tray.prev': { zh: '上一件', en: 'Previous' },
   'approval.tray.next': { zh: '下一件', en: 'Next' },
   'approval.pill': { zh: '{n} 件等你', en: '{n} waiting for you' },
+  'approval.tray.fromChild': { zh: '「{title}」要你批准', en: '“{title}” needs your approval' },
 })
 
 /** 外部引擎在别处等你批准(融合插件:DSH 的审批在工作台里等着):一句话 + 插件登记的对话菜单项当按钮(「打开工作台」)。 */
 export interface EngineNoticeItem { kind: 'notice'; id: string; messageId: string; notice: EngineNoticeUi; engineId?: string; agentSlug?: string }
 
+/** Agent 私聊里分出去的子会话在等你批准(私聊聊天化第二步,12-19 用户选 B:审批卡直接出在私聊里,权限不放宽)。
+ *  审批仍挂在子会话自己的消息上、按子会话的 run 兑现;私聊只是多了一个看得见、点得着的地方。 */
+export interface ChildApprovalItem { kind: 'child-approval'; id: string; messageId: string; childId: string; childTitle: string; req: ApprovalRequest }
+
 /** 卡片堆里的一项:挡着 agent 的(审批 / 提问 / 计划,Muse 的后台审批)在前;不挡的(任务卡、协作请求、作品卡)垫底。 */
-export type DeckItem = TrayItem | MuseApprovalItem | PendingTask | PendingHuman | PendingCreation | MuseCardItem | EngineNoticeItem
+export type DeckItem = TrayItem | MuseApprovalItem | PendingTask | PendingHuman | PendingCreation | MuseCardItem | EngineNoticeItem | ChildApprovalItem
 
 /** 头行计数:Muse 的后台审批、别处等着的审批都算审批。 */
-const countKind = (i: DeckItem): 'approval' | 'inquiry' | 'plan' | 'task' | 'human' | 'creation' => (i.kind === 'muse-approval' || i.kind === 'notice' ? 'approval' : i.kind === 'muse-card' ? 'task' : i.kind)
+const countKind = (i: DeckItem): 'approval' | 'inquiry' | 'plan' | 'task' | 'human' | 'creation' => (i.kind === 'muse-approval' || i.kind === 'notice' || i.kind === 'child-approval' ? 'approval' : i.kind === 'muse-card' ? 'task' : i.kind)
 /** 挡着 agent(或 Muse)往下走的:来了就顶到最上面、收着时展开一次。 */
 const blocks = (i: DeckItem): boolean => i.kind !== 'task' && i.kind !== 'human' && i.kind !== 'creation' && i.kind !== 'muse-card'
 
@@ -69,12 +74,14 @@ function sentLocks(sessionId?: string): Set<string> {
 
 type Sent = void | boolean | Promise<boolean | void>
 
-export function ApprovalTray({ items, onDecide, onAnswer, onTask, sessionId }: {
+export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, sessionId }: {
   items: DeckItem[]
   /** P1-K6:托盘所属会话(审批卡按会话所在的目标判远端只读,INTEGRATION R-31)。 */
   sessionId?: string
   /** 返回 false = 没送达,托盘解锁这一项让用户重试。 */
   onDecide: (messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>) => Sent
+  /** 别的会话的审批(私聊里子会话的那张):按那个会话兑现。没给 = 这类卡不出按钮。 */
+  onDecideIn?: (sessionId: string, messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>) => Sent
   /** 询问 / 计划的回答;返回 false = 没送达。 */
   onAnswer: (messageId: string, inquiryId: string, answer: string) => Sent
   /** 任务卡的落点(同流里任务卡的 onTask)。 */
@@ -184,6 +191,11 @@ export function ApprovalTray({ items, onDecide, onAnswer, onTask, sessionId }: {
             cur.card.todo
               ? <MuseTodoCards key={cur.id} tasks={[cur.card]} ownerId={cur.messageId} sessionId={sessionId} createdAt={cur.createdAt} onTask={onTask} />
               : <TaskCards key={cur.id} tasks={[cur.card]} ownerId={cur.messageId} sessionId={sessionId} createdAt={cur.createdAt} onTask={onTask} />
+          ) : cur.kind === 'child-approval' ? (
+            <>
+              <div className="t2c-apv-from" data-child-approval={cur.childId}>{t('approval.tray.fromChild', { title: cur.childTitle })}</div>
+              {onDecideIn && <ApprovalCard key={cur.id} req={cur.req} sessionId={cur.childId} onDecide={(action, args) => submit(cur.id, () => onDecideIn(cur.childId, cur.messageId, cur.id, action, args))} />}
+            </>
           ) : cur.kind === 'muse-approval' ? (
             // 按 id 读 pending_approvals、直接调引擎裁决(收件箱那张);批完重拉,它离开卡片堆
             <MuseApprovalCard key={cur.id} id={cur.info.id} onSettled={museApprovalSettled} />

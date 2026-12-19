@@ -4,6 +4,7 @@
  * 安全(方案 §4.3):只导航不执行;view 白名单 default-deny——注册表在场 = 已启用(插件禁用即反注册),
  * browser/terminal 明确拒(任意网页可唤起 = 现成钓鱼面);aux 类无独立打开意义,拒。
  */
+import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
 import { getView, useWorkspace, openObject, spaceOpensElsewhere, useSpaceStore } from '@lcl/engine'
 import type { ViewDefinition } from '@lcl/engine'
 import { useApp } from './stores/appStore'
@@ -15,6 +16,7 @@ import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
 import { registerMessages, translate } from './i18n'
 import { resolveSpaceLanding } from './spaceLanding'
+import { findHomeCard } from './homeCardFind'
 
 registerMessages({
   'deeplink.unrecognized': { zh: '无法识别的 Forsion 链接', en: 'Unrecognized Forsion link' },
@@ -79,6 +81,23 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
   return useSpaceStore.getState().activeSpaceId === owner ? 'here' : null
 }
 
+/** 主页上把该小组件滚进视野并闪一下(复用编辑器的 amx-block-flash,不另配色)。主页布局是切 Space 后才挂上的 →
+ *  逐帧找最多约 4 秒(仪表盘主页要先读文件);窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。主页是仪表盘时按卡外壳的
+ *  data-dash-home-id 找(homeCardFind.ts)。找不到(已删 / 没摆上主页)就停在主页,不报错。 */
+function focusHomeWidget(id: string): void {
+  const deadline = Date.now() + 4000
+  const tick = (): void => {
+    const hit = findHomeCard(document, id)
+    if (!hit) { if (Date.now() < deadline) requestAnimationFrame(tick); return }
+    const el = hit.el
+    if (hit.strip && el.getAttribute('aria-expanded') !== 'true') el.click()
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    el.classList.add('amx-block-flash')
+    setTimeout(() => el.classList.remove('amx-block-flash'), 1300)
+  }
+  requestAnimationFrame(tick)
+}
+
 export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?: string): Promise<boolean> {
   switch (intent.kind) {
     case 'note': {
@@ -116,9 +135,16 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
       useApp.getState().selectNewChatAgent(intent.ref!) // UI 同款 setter(带 model/thinkingLevel 联动)
       return true
     }
+    case 'widget': {
+      // 系统桌面小组件(macOS WidgetKit)的点按:回主页;带 id 再把那张小组件找出来。主页不在 / 打不开 → 拒
+      const where = switchSpace('home')
+      if (where === null) return false
+      if (where === 'here' && intent.ref) focusHomeWidget(intent.ref)
+      return true
+    }
     case 'view': {
       const type = intent.view!
-      if (VIEW_DENY.has(type)) return false
+      if (VIEW_DENY.has(type) || FLOAT_ONLY_VIEWS.has(type)) return false
       const def = getView(type)
       if (!def || def.kind === 'aux') return false
       if (!entityParamsSafe(def, intent.params)) return false

@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Skip this skill for local plugin ZIP installs. Use plugin_sandbox directly where available. 开发 Forsion / Tangu 插件、主题、Space、智能体(agent)、捆绑包(bundle)或上架扩展时使用。也用于排查已装插件、Space、视图消失、加载失败或更新后故障。含体检脚本 tools/check-plugin.mjs、五类官方模板(samples/)及两种插件各自的格式约束。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.171.1
+  version: 1.175.0
   author: Forsion
   category: Forsion
 ---
@@ -78,13 +78,14 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/calendar-todo-entries.md](references/calendar-todo-entries.md): the other entry points calendar / to-do plugins use (heading jumps, notify with Undo, `ctx.ui.mountRecord`, `ctx.calendar.events`, filtered view params)
 - [references/agent-space.md](references/agent-space.md): an agent's own Space plugin (`agents/<slug>/Space/main.js`) and `ctx.agent`; unused since Muse moved to its brief layout
 - [references/list-sources.md](references/list-sources.md): `registerListSource` row and action details, phone layout, trees / drag / rename / group headers; Intelligent UI list cards
-- [references/tool-cards.md](references/tool-cards.md): `ctx.registerToolResultRenderer` (result cards) and `ctx.registerToolLabel` (process-row sentences) for your own engine tools
+- [references/tool-cards.md](references/tool-cards.md): `ctx.registerToolResultRenderer` (result cards), `ctx.registerWidget` (widgets) and `ctx.registerToolLabel` (process-row sentences); `openSpace` with a target
 - [references/databases-note-tasks.md](references/databases-note-tasks.md): `ctx.databases` / `ctx.noteTasks` (declared capabilities): snapshots, cell / row / body / column writes, `mutate`
 - [references/spaces-and-home.md](references/spaces-and-home.md): `ctx.spaces` (Space list, icons, Ribbon shelf) and `ctx.home` (core home plugin only)
 - [references/vault-files-and-templates.md](references/vault-files-and-templates.md): `ctx.app.createFolder` / `stat` / `renamePath` / `movePath` (who gets asked, rejections); extending the host's templates with `ctx.registerTemplateProcessor` and `ctx.registerNoteBirth`; older-host fallback
 - [references/plugin-sandbox.md](references/plugin-sandbox.md): `plugin_sandbox_inspect` in detail: element states, notifications in the way, commands that wait, the plugin's settings window
 - [references/network.md](references/network.md): `ctx.net` (`PluginNetApi`) and manifest `network`: host-side requests for APIs without CORS headers, rules and error codes
 - [references/translation-and-secrets.md](references/translation-and-secrets.md): `ctx.secrets` (keychain-stored API keys, desktop only), `ctx.registerTranslationEngine` (offer a translation service to the whole app), `ctx.translation` (device choice) and `card.service` (2026-11-24+)
+- `ctx.assets.url('assets/…')` (2026-12-18+, desktop, officially signed packages): URL of a signed `assets/` file for lazy `import()` / `fetch` / `FontFace`, or `null`. Load async, catch failures; assets aren't secret.
 - [references/addons.md](references/addons.md): plugin add-ons: manifest, `ctx.base` hooks (commands, UI, signals, data), **choosing hooks**, workflow step details, adapting (rebase), sandbox testing, complete examples.
 - [references/internals.md](references/internals.md): `ctx.internals` (2026-11-16+, unstable, desktop only): manifest `internals` (read-only copies, subscribe) / `internals-raw` (real host modules), `internalsVerified`, failure cut-off, store review per version.
 - [references/stage.md](references/stage.md): `ctx.stage` demo stage (2026-11-20+, experimental, desktop only): manifest `stage`, isolated Forsion with fixture vault + named plugins, window size / density / theme / clock, full-resolution capture, window recording with pointer, scripted chat replay (`engine.json`) and personal calendar (`human/CALENDAR.db`), permission prompt, error codes, store review.

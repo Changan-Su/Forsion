@@ -418,7 +418,7 @@ if (!page) drawOwnPage(el)
 | `value` | A read-only value (a string the plugin formats) | Stays on the right |
 | `button` | `buttons: [...]`, `kind` is `primary` / `ghost` (default) / `danger`, optionally with `confirm` | One button stays on the right; two or more move to the next line and fill it |
 | `input` | An input, optionally with one button (`onClick(text)`) | Moves to the next line and fills it |
-| `segmented` | A segmented control for switching a setting | Stays segmented if it fits |
+| `segmented` | A segmented control for switching a setting, drawn as the same pill as view modes; give one option `disabled: true` to grey out just that one | Stays segmented if it fits |
 | `select` | A dropdown | Moves to the next line and fills it |
 | `choice` | "Picking runs it": a row of buttons on desktop | One button (labelled `button`) + a half sheet; native half sheet on Android, the host's half sheet in the mobile web shell |
 | `stepper` | − value +, optionally with one button (`onClick(n)`) | Moves to the next line |

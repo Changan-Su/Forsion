@@ -3,13 +3,14 @@
  * 跑在 check-unit(PR 路径)上,别只留在打 tag 才跑的全量 npm test 里。
  */
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { cmpVersion } from '@amadeus-shared/ipc'
-import { BUILTIN_BUNDLES } from './builtinPlugins'
+import { BUILTIN_BUNDLES, verifyBuiltinBytes } from './builtinPlugins'
 
 const desktop = resolve(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(desktop, rel), 'utf8')
+const PEM = /^-----BEGIN PUBLIC KEY-----\n[\w+/=\n]+-----END PUBLIC KEY-----\n$/
 
 describe('builtinBundles.json 单一来源', () => {
   const pkg = JSON.parse(read('package.json')) as { dependencies?: Record<string, string> }
@@ -24,8 +25,35 @@ describe('builtinBundles.json 单一来源', () => {
       for (const p of b.platforms) expect(['darwin', 'win32', 'linux']).toContain(p)
       if (b.desktop) {
         expect(b.desktop.entry).toMatch(/^[a-z0-9][\w./-]*\.m?js$/i)
-        expect(b.desktop.signingKey).toMatch(/^-----BEGIN PUBLIC KEY-----\n[\w+/=\n]+-----END PUBLIC KEY-----\n$/)
+        expect(b.desktop.signingKey).toMatch(PEM)
       }
+      // 只验签(signingKey)和主进程半身(desktop.signingKey)二选一:desktop 已经管全包,两把钥匙并存只会让人搞不清哪把算数
+      if (b.signingKey !== undefined) {
+        expect(b.desktop, `${b.pkg} 同时有 desktop 与 signingKey`).toBeUndefined()
+        expect(b.signingKey).toMatch(PEM)
+      }
+    }
+  })
+
+  // 钉公钥表里有、又随包的 id:入口会交给渲染层执行,播种 / 更新必须整包验签 —— 清单里得声明同一把公钥。
+  // (表只在资产协议里读;测试读它不违反那条。)#1497 这类把官方签名包加进随包清单的改动,漏了声明这里就红。
+  it('钉公钥表里的 id 进了随包清单 → 必须声明 signingKey / desktop.signingKey,且与钉的那把相同', () => {
+    const pinned = JSON.parse(read('electron/pinnedPluginKeys.json')) as Array<{ id: string; signingKey: string }>
+    for (const b of BUILTIN_BUNDLES) {
+      const keys = pinned.filter((p) => p.id === b.id).map((p) => p.signingKey)
+      if (!keys.length) continue
+      expect(keys, `${b.pkg} 在钉公钥表里,随包清单却没声明签名`).toContain(b.desktop?.signingKey ?? b.signingKey)
+    }
+  })
+
+  // 迁移顺序是「插件仓先发签名版 → 升钉的版本 → 同一个 PR 加声明」;反过来会让播种拒掉随包那份、插件静默缺失。
+  // 打包产物另由 release-content.check 核;这里核开发 / CI 装好的那份(没装依赖的检出跳过)。
+  it('声明了签名的包:node_modules 里钉的那份用清单公钥验得过', async () => {
+    for (const b of BUILTIN_BUNDLES.filter((x) => x.desktop || x.signingKey)) {
+      const dir = join(desktop, 'node_modules', ...b.pkg.split('/'))
+      if (!existsSync(join(dir, 'manifest.json'))) continue
+      const v = await verifyBuiltinBytes(b, dir, true)
+      expect(v, b.pkg).toEqual({ ok: true, files: expect.any(Array), digests: expect.any(Object) })
     }
   })
 

@@ -7,13 +7,16 @@ import { amadeus } from '../amadeus/api'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { scopeFileExtension } from '../amadeus/plugins/fileExtension'
 import { externalPdfSurface } from '../amadeus/plugins/externalPdfSurface'
+import { externalOfficeSurface, releaseExternalSurface } from '../amadeus/plugins/externalOfficeSurface'
+import { fileOpenWithSystem, systemOpener } from '../amadeus/plugins/fileOpenWithSystem'
+import { vaultKindOf } from '../amadeus/store/vaultKind'
 import { useWorkspace, type ViewProps } from '@lcl/engine'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { usePageStore, pageStoreFor } from '../amadeus/store/pageStore'
 import { usePluginStore, findFileType, fileTypeBaseName, addPluginViewTeardown } from '../amadeus/plugins/pluginStore'
 import type { FileGotoTarget, FileTypeContribution } from '../amadeus/plugins/types'
 import { createPluginViewSurface } from '../amadeus/plugins/viewSurface'
-import { isBuiltinFileType, isOverridableBuiltinType } from '@amadeus-shared/builtinTypes'
+import { isBuiltinFileType, isOverridableBuiltinType, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { openFile } from '../amadeusNav'
 import { FILE_VIEW_PARAM, fileMatchViewType } from '../viewFileMatch'
 import { registerMessages, useI18n } from '../i18n'
@@ -27,6 +30,9 @@ registerMessages({
   'pluginfile.noFile': { zh: '未指定文件。', en: 'No file specified.' },
   'pluginfile.noPlugin': { zh: '没有已启用的插件能打开「{file}」。', en: 'No enabled plugin can open "{file}".' },
   'pluginfile.openBuiltin': { zh: '用内置阅读器打开', en: 'Open with the built-in reader' },
+  'pluginfile.openSystem': { zh: '用系统程序打开', en: 'Open with the system app' },
+  'pluginfile.openPreview': { zh: '用内置预览打开', en: 'Open in the built-in preview' },
+  'pluginfile.openSystemFailed': { zh: '系统没能打开这个文件。', en: 'The system could not open this file.' },
 })
 
 export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
@@ -79,9 +85,17 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     // (fileTypes 一变 ft 就换 → 本 effect 也会重跑,但那是下一拍,空窗期不能留)。
     const pluginId = usePluginStore.getState().fileTypes.find((o) => o.item === ft)?.pluginId ?? 'unknown'
     const vs = createPluginViewSurface(pluginId, `plug:${leaf.id}`, ft.extensions ?? [])
-    const external = isHostPath(filePath) && amadeus ? externalPdfSurface(filePath, amadeus) : null
+    // 库外文件按后缀分桥:PDF(源只读 + 批注旁挂文件 + 另存)或 Office 三种(只读,什么都不写)。
+    // 其他后缀到不了这里(findFileType 对库外只放行桥服务得了的后缀),兜底给 null,读也读不到。
+    const external = isHostPath(filePath) && amadeus
+      ? /\.pdf$/i.test(filePath) ? externalPdfSurface(filePath, amadeus)
+        : pluginTakeoverSuffix(filePath) ? externalOfficeSurface(filePath, amadeus) : null
+      : null
+    // file.openWithSystem:只认这一份文件,只在桌面本机库提供。库内库外都走主进程:realpath 后的目标再核后缀
+    // (只放 pdf/docx/xlsx/pptx),库内还核目标仍在库根里;系统接受打开才 true。
+    const system = fileOpenWithSystem(filePath, isHostPath(filePath), amadeus ?? {}, vaultKindOf(usePageStore.getState()) === 'local')
     const extension = extendView ? scopeFileExtension(extendView) : null
-    const disposeSurface = (): void => { extension?.dispose(); external?.dispose(); vs.dispose() }
+    const disposeSurface = (): void => { extension?.dispose(); external?.dispose(); system.dispose(); vs.dispose() }
     const dereg = addPluginViewTeardown(pluginId, disposeSurface)
     // 视图内跟车:插件经 surface.loadPage 在本视图里换到另一个同类型文件(或标题栏 renamePage 改名),本 scope
     // 的 activePage 一变,leaf 参数跟着换 —— 否则布局 / 重启还指着旧文件,插件拿 file.filePath 写的也是旧文件。
@@ -126,7 +140,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     }
     let cleanup: (() => void | Promise<void>) | void
     try {
-      cleanup = ft.mount(el, { filePath, ...(external ? { io: external.io } : {}), surface: vs.surface, onGoto, ...(extension ? { extendView: extension.controller } : {}) })
+      cleanup = ft.mount(el, { filePath, ...(external ? { io: external.io } : {}), surface: vs.surface, onGoto, ...(extension ? { extendView: extension.controller } : {}), ...(system.open ? { openWithSystem: system.open } : {}) })
     } catch (e) {
       console.error('[amadeus] 插件文件视图挂载失败', e)
     }
@@ -145,6 +159,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     return () => {
       if (preview) delete preview.beforeLeave
       extension?.dispose()
+      system.dispose() // 系统打开先于插件清理吊销:清理期间与之后都打不开
       let saving: void | Promise<void> = undefined
       try { saving = cleanup?.() } catch { /* ignore */ }
       window.removeEventListener('amadeus:pdf-goto', onGotoEvent)
@@ -153,8 +168,8 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       // A file plugin may flush pending edits before returning its mount.
       // Disable still revokes synchronously through addPluginViewTeardown.
       vs.dispose() // Page surfaces still revoke synchronously on every close.
-      if (external && saving) void Promise.resolve(saving).catch(console.error).finally(() => { dereg(); external.dispose() })
-      else { dereg(); external?.dispose() }
+      // 只有库外 PDF 等插件最后一次批注保存再吊销读写口;Office 只读口与系统打开一样关页即吊销(没有要保存的)。
+      releaseExternalSurface(filePath, external, saving, dereg)
       // 微任务后再摘容器:插件的延迟 unmount 还要在它身上跑一拍(直接 remove 会让 React 卸到
       // 已摘除的节点上,历史上会抛 removeChild 错)。
       queueMicrotask(() => queueMicrotask(() => el.remove()))
@@ -174,6 +189,14 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
             {t('pluginfile.openBuiltin')}
           </button>
         )}
+        {/* Office 三种没有内置视图:库外就地换成 wsfile 内置预览,库里交系统程序(同「默认打开方式」选「不用插件」的两种退路) */}
+        {pluginTakeoverSuffix(filePath) && (isHostPath(filePath) ? (
+          <button className="btn ghost sm" onClick={() => { useWorkspace.getState().navigateLeaf(leaf.id, 'wsfile', { path: filePath, name: filePath.split(/[\\/]/).pop() || filePath }) }}>
+            {t('pluginfile.openPreview')}
+          </button>
+        ) : (
+          <OpenWithSystemButton filePath={filePath} />
+        ))}
       </div>
     )
   }
@@ -183,5 +206,22 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
       data-mode={mode}
       ref={hostRef}
     />
+  )
+}
+
+/** 插件停用后 Office 空态的「用系统程序打开」:与插件拿到的 file.openWithSystem 同一条主进程口(只在桌面本机库有);
+ *  系统没接受就在原地说出来,不吞。 */
+function OpenWithSystemButton({ filePath }: { filePath: string }) {
+  const { t } = useI18n()
+  const [failed, setFailed] = useState(false)
+  const open = systemOpener(filePath, false, amadeus ?? {}, vaultKindOf(usePageStore.getState()) === 'local')
+  if (!open) return null
+  return (
+    <>
+      <button className="btn ghost sm" onClick={() => { setFailed(false); void open().then((ok) => setFailed(!ok)) }}>
+        {t('pluginfile.openSystem')}
+      </button>
+      {failed && <div role="alert">{t('pluginfile.openSystemFailed')}</div>}
+    </>
   )
 }

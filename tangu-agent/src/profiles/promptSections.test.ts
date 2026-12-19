@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
   defaultPromptSections,
+  directChatContract,
   hostEnvSection,
   MEMORY_LOG_GUIDANCE,
   CHAT_MEMORY_GUIDANCE,
@@ -288,3 +289,25 @@ describe('runtime tool guidance', () => {
     expect(capabilityGuidance(view('manage_schedule'), { planMode: true })).toBe('');
   });
 });
+
+describe('directChatContract(私聊聊天化第二步)', () => {
+  it('Agent 私聊里给契约,保留工具(不提「不能用工具」)', () => {
+    const s = directChatContract({ soloAgentSlug: 'aria' })
+    expect(s).toContain('## Direct Chat')
+    expect(s).toContain('blank line')
+    expect(s).toMatch(/start_session` is available/)
+    expect(s).not.toMatch(/Most turns need no tool|Never promise future work/)
+    // 交文件一律走 display_file(12-19 live:5 次里 1 次只放了相对链接,没有文件卡),子会话存了文件也要交出来
+    expect(s).toMatch(/never replaces `display_file`/)
+    expect(s).toMatch(/If it saved a file, hand that file over with `display_file`/)
+    // 自己那一轮被插话:被跳过的动作要重做、这一轮里做完(12-19 live dmsteer:答完 22 就收尾,write_file 被跳过、文件没写)
+    expect(s).toMatch(/redo any action that was skipped because they wrote/)
+  })
+  it('计划模式、后台 run、消息通道、非私聊都不给', () => {
+    expect(directChatContract({ soloAgentSlug: 'aria', planMode: true })).toBeNull()
+    expect(directChatContract({ soloAgentSlug: 'muse', background: 'muse' })).toBeNull()
+    expect(directChatContract({ soloAgentSlug: 'aria', background: 'automation-draft' })).toBeNull()
+    expect(directChatContract({ soloAgentSlug: 'aria', channelSession: true })).toBeNull()
+    expect(directChatContract({})).toBeNull()
+  })
+})

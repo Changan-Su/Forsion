@@ -11,7 +11,7 @@
  */
 
 import type { TanguSliceModule } from '../../stores/appStore'
-import { createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
+import { Fragment, createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
@@ -664,6 +664,8 @@ export interface TanguShell {
   openSpecial(kind: SpecialKind, wsKey?: string): void
   /** 项目详情 › 配置 › 项目记忆(设置 › 记忆「项目记忆」那行;桌面设置浮窗经主窗代办) */
   openProjectMemory?(path: string): void
+  /** 头像以外的 Agent 名字入口开的资料卡(agentProfileNav.showAgentCard 的接收方),跟旁聊挂在同一处 */
+  AgentCardHost?: ComponentType
 }
 
 let shell: TanguShell | null = null
@@ -676,9 +678,12 @@ export function readTanguShell(): TanguShell | null {
   return shell
 }
 
-/** 宿主外壳里挂旁聊的那一处(Root / MobileRoot 同名,check:parity 按名字对齐):Tangu 没交就不画。 */
+/** 宿主外壳里挂旁聊的那一处(Root / MobileRoot 同名,check:parity 按名字对齐):Tangu 没交就不画。
+ *  名字入口的资料卡(AgentCardHost)也挂在这里:同样是主窗 / 手机各一份的外壳浮层,不必两边各加一处。 */
 export function TanguBtwHost(props: { page?: boolean }): ReactElement | null {
-  return shell ? createElement(shell.BtwHost, props) : null
+  if (!shell) return null
+  const btw = createElement(shell.BtwHost, props)
+  return shell.AgentCardHost ? createElement(Fragment, null, btw, createElement(shell.AgentCardHost)) : btw
 }
 
 /** 往输入框预填的来源(核心插件化 2e-8,方案第 5 节 10 号接缝「Composer2 扩展槽」的仓内版):造物、图像工作室、插件聊天

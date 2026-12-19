@@ -34,6 +34,8 @@ export interface PluginSettingsOption {
   label: string
   /** Second line in the phone sheet (choice only). */
   detail?: string
+  /** Greys out this one option so it can't be picked (segmented only). */
+  disabled?: boolean
 }
 
 /** Empty / loading / error. `action` is the retry (or next step) button. */

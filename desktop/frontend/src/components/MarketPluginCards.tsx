@@ -5,7 +5,7 @@ import type { MarketCard, MarketInstallProgress, ToolEvent } from '../types'
 import { marketplaceCompatibility, marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL } from '../../../shared/marketplace'
 import { BUILTIN_SKILLS_SH, isSourceCardId, splitSourceCardId, type StoreSourceInfo } from '../../../shared/storeSources'
 import { installMarket, listInstalled, onInstallProgress, installedMarketItem, type InstalledItem } from '../services/marketService'
-import { ackOf, chatItemExtras, CODE_TYPES, confirmNeededOf, confirmOf, fetchPlanCards, installPlan, isBuiltinCard, publisherOf, type InstallStep } from '../services/marketCollected'
+import { ackOf, chatItemExtras, CODE_TYPES, confirmNeededOf, confirmOf, fetchPlanCards, installPlan, isBuiltinCard, pluginRunsCode, publisherOf, type InstallStep } from '../services/marketCollected'
 import { trackMarketInstall } from '../telemetryInstall'
 // 安装后处理按需加载:它经 userSpaces 拉进 spaces.tsx(模块加载期读 window),静态导入会让所有引到聊天消息的 node 测试整文件挂掉。
 const postInstall = () => import('../marketPostInstall')
@@ -13,7 +13,7 @@ import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
 import { MarketRequirements, marketPlatform, useMarketVersion } from './MarketRequirements'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
-import { CountChip, PublisherChip, ScriptsConfirmText, SourceConfirm } from './MarketLabels'
+import { CountChip, PluginPermissionNote, PublisherChip, ReviewChip, ScriptsConfirmText, SourceConfirm } from './MarketLabels'
 import { sourceErrorText } from './marketSourceErrors'
 import './MarketUpgrade.css'
 
@@ -32,7 +32,7 @@ registerMessages({
   'market.cardSourceOffHint': { zh: '在商店的来源菜单里打开它之后才能安装。', en: 'Turn it on in the store\'s sources menu to install.' },
 })
 const KIND_KEY: Record<string, string> = {
-  skill: 'market.kind.skill', agent: 'market.kind.agent', plugin: 'market.kind.plugin', 'amadeus-plugin': 'market.kind.plugin', space: 'market.kind.space', theme: 'market.kind.theme',
+  skill: 'market.kind.skill', agent: 'market.kind.agent', plugin: 'market.kind.plugin', 'amadeus-plugin': 'market.kind.plugin', space: 'market.kind.space', theme: 'market.kind.theme', automation: 'market.kind.automation',
 }
 type Ack = { scripts: number; audit: boolean }
 /** A source item waiting for the user (first install from the source / code / scripts or an audit warning). */
@@ -211,15 +211,16 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
         : p?.phase === 'download' && p.total ? `${Math.round((p.received || 0) / p.total * 100)}%` : t(p?.phase === 'install' ? 'market.installPhaseInstall' : 'market.installPhaseResolve')
       return <article key={item.id} className="mk-chat-card" data-marketplace-item={item.id}>
         <div className="mk-chat-card-top"><div className="mk-chat-icon"><Puzzle size={22} /></div><div><strong>{item.name}</strong>
-          <span className="mk-chat-meta"><span className="mk-card-author">{item.author}</span><PublisherChip label={label} id={item.id} />
+          <span className="mk-chat-meta"><span className="mk-card-author">{item.author}</span><PublisherChip label={label} id={item.id} />{!isSrc && <ReviewChip unreviewed={extras.reviewed === false} id={item.id} />}
             {typeof count === 'number' && count > 0 ? <><span aria-hidden="true">·</span><CountChip c={{ downloads: count }} collected={isBuiltinCard(item)} /></>
               : item.latestVersion ? <><span aria-hidden="true">·</span><span>v{item.latestVersion}</span></> : null}
           </span></div><MarketRequirements item={item} version={version} /></div>
         <p>{item.summary || item.description}</p>
         {!!item.tags?.length && <div className="mk-tags">{item.tags.slice(0, 4).map(tag => <span key={tag}>{tag}</span>)}</div>}
+        {!isSrc && !confirming && !done && !blocked && pluginRunsCode({ id: item.id, type: item.type, hasCode: extras.hasCode, addon: (raw as { addon?: { kind?: unknown } }).addon }) && <PluginPermissionNote id={item.id} />}
         {confirming
           ? <div className="mk-chat-confirm" data-market-card-confirm={item.id}>
-            <SourceConfirm sourceTitle={confirming.sourceTitle} kindLabel={t(KIND_KEY[item.type] ?? 'market.kind.plugin')} code={CODE_TYPES.has(item.type)} first={confirming.first} busy={trusting || working}
+            <SourceConfirm sourceTitle={confirming.sourceTitle} kindLabel={t(KIND_KEY[item.type] ?? 'market.kind.plugin')} code={CODE_TYPES.has(item.type)} plugin={pluginRunsCode(item)} id={item.id} first={confirming.first} busy={trusting || working}
               onCancel={() => setConfirm(null)} onConfirm={() => void confirmInstall(item)}
               scripts={scripts ? <ScriptsConfirmText steps={scripts.items} collected={confirming.card.collected} sourceTitle={isBuiltinCard(item) ? undefined : confirming.sourceTitle} /> : undefined} />
           </div>

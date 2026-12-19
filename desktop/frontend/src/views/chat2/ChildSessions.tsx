@@ -18,8 +18,9 @@ import { useSessionAttention } from '../../stores/attentionStore'
 import { useChildChat } from '../../stores/childChatStore'
 import { listMessages, retryChildSession, type SavedAside } from '../../services/backendService'
 import { isRunErrorKind, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
-import { targetForSession } from '../../services/engine/targets'
-import { openSession } from '../../sessionNav'
+import { inheritChildRows, targetForSession } from '../../services/engine/targets'
+import { openSession, peekSession } from '../../sessionNav'
+import { SessionPeekHost } from '../../components/ChatWikiLink'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
 import { catalogStatusOf, modelNameById } from '../../components/ModelPill'
@@ -180,8 +181,13 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
   const openerModel = useApp((st) => (st.sessions.find((x) => x.id === openerId) || st.archivedSessions.find((x) => x.id === openerId))?.model_id)
   // 只在两边都知道、且不一样时画:子会话跟着开它的会话用同一个模型是缺省,不必说
   const ownModel = s.model_id && openerModel && s.model_id !== openerModel ? s.model_id : ''
-  const open = (e: React.MouseEvent): void => {
+  const peekHost = useContext(SessionPeekHost)
+  const open = (e: React.MouseEvent | React.KeyboardEvent): void => {
     if (e.metaKey || e.ctrlKey) { openSession(s.id, { newTab: true }); return }
+    // 在迷你小窗里看别的会话时(挂点 ≠ 这一行的主会话):小窗就地换成这个子会话;挂到 parentId 下会落在一个没开面板的会话上,
+    // 点了没反应,等整页进那个会话时小窗又自己弹出来
+    // 路由仍按真实关系核:子会话跟发起它的会话在同一台,绑不上(撞上别处的会话)就不开 —— 同 useChildChat.open 对子会话的那道检查
+    if (peekHost && peekHost !== parentId) { if (inheritChildRows([{ sessionId: s.id }], openerId).length) peekSession(peekHost, s.id, title, e); return }
     useChildChat.getState().open(parentId, { id: s.id, sessionId: s.id, title })
   }
   // 排队中 = 在跑、但模型请求在通道闸前等(同一通道撞了限流 / 到了并发上限);失败 = 没在跑、最近一轮失败了(引擎会话列表 last_failure)
@@ -190,7 +196,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
   const { retry, busy } = useRetryChild(openerId, s.id)
   return (
     <div className="t2-child-row" role="button" tabIndex={0} data-child-session={s.id} data-status={failed ? 'failed' : status === 'run' && s.queued ? 'queued' : status || 'seen'} onClick={open}
-      onKeyDown={(e) => { if (e.key === 'Enter') useChildChat.getState().open(parentId, { id: s.id, sessionId: s.id, title }) }}>
+      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(e) }}>
       <span className="t2-child-lead"><MessageSquare size={15} /></span>
       <span className="t2-child-title">{title}</span>
       {/* 芯片放在状态格里(行是四列 grid,另起一格会把下一行的 grid-column 2/4 挤歪) */}
@@ -237,13 +243,15 @@ export function ChildSessionsBlock({ parentId, ids, onSuggest }: { parentId: str
   )
 }
 
-/** 分支那一行:点 = 主区就地换成那一支(⌘ 新标签)。状态照会话列表(在跑 / 等你);平时写「分支」。 */
+/** 分支那一行:点 = 小窗里打开那一支(⌘ 新标签)。状态照会话列表(在跑 / 等你);平时写「分支」。 */
 function BranchRow({ s, status }: { s: SessionRecord; status: RowStatus }) {
   const { t } = useI18n()
   const sub = useLastReply(s.id, status, true)
-  const go = (e: React.MouseEvent | React.KeyboardEvent): void => openSession(s.id, e.metaKey || e.ctrlKey ? { newTab: true } : undefined)
+  const peekHost = useContext(SessionPeekHost)
+  // 12-19「随用随走」:点 = 右边小窗里看一眼 / 回一句,眼前这支不换;⌘ 新标签;小窗里「进入完整会话」才整页换
+  const go = (e: React.MouseEvent | React.KeyboardEvent): void => peekSession(peekHost, s.id, displaySessionTitle(s.title, t), e)
   return (
-    <div className="t2-child-row" role="button" tabIndex={0} data-branch-session={s.id} data-status={status || 'seen'} onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(e) }}>
+    <div className="t2-child-row" role="button" tabIndex={0} data-branch-session={s.id} data-status={status || 'seen'} onClick={go} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) go(e) }}>
       <span className="t2-child-lead"><GitBranch size={15} /></span>
       <span className="t2-child-title">{displaySessionTitle(s.title, t)}</span>
       <span className={`t2-child-state${status === 'wait' ? ' wait' : ''}`}>{t(status === 'run' ? 'childs.st.run' : status === 'wait' ? 'childs.st.wait' : 'fork.branch')}<StatusMark status={status} inline /></span>
@@ -472,15 +480,17 @@ export function parseSessionMessage(content: string): { from: string; title: str
 
 export function SessionMessageLine({ content }: { content: string }) {
   const { t } = useI18n()
+  const peekHost = useContext(SessionPeekHost)
   const m = parseSessionMessage(content)
   if (!m) return null
   const title = displaySessionTitle(m.title, t)
   const peer = m.relation === 'peer'
+  const go = (e: React.MouseEvent | React.KeyboardEvent): void => peekSession(peekHost, m.from, title, e)
   return (
     <div className="t2-sys t2-session-msg" data-session-message={m.from} data-relation={m.relation}>
       <div className="t2-session-msg-head">
         <CornerUpLeft size={12} />
-        <a role="button" tabIndex={0} onClick={() => openSession(m.from)} onKeyDown={(e) => { if (e.key === 'Enter') openSession(m.from) }}>{t(peer ? 'sessmsg.fromPeer' : 'sessmsg.from', { title })}</a>
+        <a role="button" tabIndex={0} onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(e) }}>{t(peer ? 'sessmsg.fromPeer' : 'sessmsg.from', { title })}</a>
       </div>
       <div className="t2-session-msg-body" title={m.body}>{m.body}</div>
       {/* 树外的会话发来的:这一轮不是用户本人说的,审批档按两边较严的跑(引擎那半保证,这里只说明) */}
@@ -494,12 +504,13 @@ export function ChildFromLine({ session }: { session?: SessionRecord | null }) {
   const { t } = useI18n()
   const fromId = session?.fork_message_id ? (session.fork_session_id || session.parent_session_id) : session?.parent_session_id
   const parent = useApp((s) => (fromId ? s.sessions.find((x) => x.id === fromId) || s.archivedSessions.find((x) => x.id === fromId) : undefined))
+  const peekHost = useContext(SessionPeekHost)
   // 分支:从哪一支分出(点了回去);第一条不是简报,是那一支到分叉点为止的对话
   if (parent && session?.fork_message_id) {
     return (
       <div className="t2-sys t2-child-from" data-branch-from={parent.id}>
         <GitBranch size={12} /><span>{t('fork.branchFrom')}</span>
-        <a role="button" tabIndex={0} onClick={() => openSession(parent.id)} onKeyDown={(e) => { if (e.key === 'Enter') openSession(parent.id) }}>{displaySessionTitle(parent.title, t)}</a>
+        <a role="button" tabIndex={0} data-peek-link={parent.id} onClick={(e) => peekSession(peekHost, parent.id, displaySessionTitle(parent.title, t), e)} onKeyDown={(e) => { if (e.key === 'Enter') peekSession(peekHost, parent.id, displaySessionTitle(parent.title, t), e) }}>{displaySessionTitle(parent.title, t)}</a>
         <span>{t('fork.branchFromTail')}</span>
       </div>
     )
@@ -509,7 +520,7 @@ export function ChildFromLine({ session }: { session?: SessionRecord | null }) {
   return (
     <div className="t2-sys t2-child-from">
       <CornerUpLeft size={12} /><span>{t('childs.from')}</span>
-      <a role="button" tabIndex={0} onClick={() => openSession(parent.id)} onKeyDown={(e) => { if (e.key === 'Enter') openSession(parent.id) }}>{displaySessionTitle(parent.title, t)}</a>
+      <a role="button" tabIndex={0} data-peek-link={parent.id} onClick={(e) => peekSession(peekHost, parent.id, displaySessionTitle(parent.title, t), e)} onKeyDown={(e) => { if (e.key === 'Enter') peekSession(peekHost, parent.id, displaySessionTitle(parent.title, t), e) }}>{displaySessionTitle(parent.title, t)}</a>
       <span>· {t('childs.fromBrief')}</span>
     </div>
   )

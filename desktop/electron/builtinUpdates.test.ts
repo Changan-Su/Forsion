@@ -211,6 +211,78 @@ describe('checkBuiltinUpdates', () => {
   })
 })
 
+describe('只验签、不载主进程的包(signingKey):npm 更新整包验签才进暂存区', () => {
+  const key = testKeyPair()
+  const DOC = '@forsion/docx-reader'
+  let doc: string
+  const docSource = (): BuiltinSource => ({ pkg: DOC, id: 'docx-reader', platforms: ['darwin', 'win32', 'linux'], dir: doc, signingKey: key.publicKeyPem })
+  const files = (version: string): Record<string, string> => ({ 'manifest.json': manifest('docx-reader', version), 'main.js': `// reader ${version}`, 'assets/engine.js': 'engine', 'package.json': '{}' })
+  const signed = (f: Record<string, string>, privateKey = key.privateKey): Record<string, string> => {
+    const digests = Object.fromEntries(Object.entries(f).map(([rel, body]) => [rel, createHash('sha256').update(body).digest('hex')]))
+    return { ...f, SIGNATURE: JSON.stringify({ alg: 'ed25519', files: digests, sig: sign(null, Buffer.from(canonicalFiles(digests), 'utf8'), privateKey).toString('base64') }) }
+  }
+  const serveDoc = (version: string, buf: Buffer) => ({
+    [`${R1}/@forsion%2fdocx-reader`]: () => packument(version, sri(buf)),
+    [tarballUrl(R1, DOC, version)]: () => new Response(new Uint8Array(buf)),
+  })
+  const checkDoc = (routes: Record<string, () => Response>) =>
+    checkBuiltinUpdates({ pluginsRoot: root, sources: [docSource()], appVersion: '2.11.5', registries: [R1], fetch: registry(routes).fetch, log: (m) => logs.push(m) })
+  const pend = () => pendingDirFor(root, doc)
+  beforeEach(async () => {
+    doc = path.join(tmp, 'bundled', 'docx-reader')
+    for (const [rel, body] of Object.entries(signed(files('0.1.0')))) {
+      await fs.mkdir(path.dirname(path.join(doc, rel)), { recursive: true })
+      await fs.writeFile(path.join(doc, rel), body)
+    }
+  })
+
+  it('负对照:main.js 被改(registry 的 sha512 对得上)/ 没签 / 别的钥匙 / 多一个没签的文件 → 不进暂存区,已有的暂存区原样留着', async () => {
+    // 已有一份签好的 0.2.0 暂存:坏的 0.3.0 不能把它挤掉
+    expect(await checkDoc(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))).toEqual(['docx-reader@0.2.0'])
+    const tampered = { ...signed(files('0.3.0')), 'main.js': '// evil' }
+    const cases: Array<[string, Buffer, RegExp]> = [
+      ['main.js 被改', tgz(tampered), /signature: main\.js does not match/],
+      ['没签', tgz(files('0.3.0')), /signature: no readable SIGNATURE/],
+      ['别的钥匙', tgz(signed(files('0.3.0'), testKeyPair().privateKey)), /signature: signature does not match/],
+      ['多一个没签的文件', tgz({ ...signed(files('0.3.0')), 'skills/x.md': 'x' }), /signature: skills is not covered/],
+      ['签过的目录里多一个没签的文件', tgz({ ...signed(files('0.3.0')), 'assets/extra.js': 'x' }), /signature: assets\/extra\.js is not covered/],
+      // 门禁看第一份 manifest、落盘的是最后一份:重复落点整包拒
+      ['重复条目', tgz({ ...signed(files('0.3.0')), 'Main.js': '// evil' }), /duplicate path in package: Main\.js/],
+      ['NTFS 数据流路径', tgz({ ...signed(files('0.3.0')), 'main.js:evil': 'x' }), /unsafe path in package: main\.js:evil/],
+    ]
+    for (const [name, buf, reason] of cases) {
+      logs = []
+      expect(await checkDoc(serveDoc('0.3.0', buf)), name).toEqual([])
+      expect(logs.join('\n'), name).toMatch(reason)
+      expect(JSON.parse(await fs.readFile(path.join(pend(), 'manifest.json'), 'utf8')).version, name).toBe('0.2.0')
+      expect(await fs.readFile(path.join(pend(), 'main.js'), 'utf8'), name).toBe('// reader 0.2.0')
+      expect((await fs.readdir(path.dirname(pend()))).sort(), name).toEqual(['docx-reader'])
+    }
+    // 正对照:签好的 0.3.0 → 换掉暂存,下次播种装上
+    expect(await checkDoc(serveDoc('0.3.0', tgz(signed(files('0.3.0')))))).toEqual(['docx-reader@0.3.0'])
+    const r = await seedBuiltinBundles(root, [docSource()], { appVersion: '2.11.5', log: (m) => logs.push(m) })
+    expect(r.installed).toEqual(['docx-reader'])
+    expect(await fs.readFile(path.join(root, 'docx-reader', 'main.js'), 'utf8')).toBe('// reader 0.3.0')
+  })
+
+  it('暂存区被改过(落盘后 main.js 换了):不算已有版本,重新下载签好的那份', async () => {
+    expect(await checkDoc(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))).toEqual(['docx-reader@0.2.0'])
+    await fs.writeFile(path.join(pend(), 'main.js'), '// evil')
+    expect(await checkDoc(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))).toEqual(['docx-reader@0.2.0'])
+    expect(await fs.readFile(path.join(pend(), 'main.js'), 'utf8')).toBe('// reader 0.2.0')
+  })
+
+  it('已装的同 id 副本没签(商店 / 开发者装的):照常当基线,和最新版一样就不下载', async () => {
+    const installed = path.join(root, 'docx-reader')
+    await fs.mkdir(installed, { recursive: true })
+    await fs.writeFile(path.join(installed, 'manifest.json'), manifest('docx-reader', '0.2.0'))
+    await fs.writeFile(path.join(installed, 'main.js'), '// dev build')
+    const reg = registry(serveDoc('0.2.0', tgz(signed(files('0.2.0')))))
+    expect(await checkBuiltinUpdates({ pluginsRoot: root, sources: [docSource()], appVersion: '2.11.5', registries: [R1], fetch: reg.fetch, log: () => {} })).toEqual([])
+    expect(reg.calls.some((u) => u.endsWith('.tgz'))).toBe(false)
+  })
+})
+
 describe('小洛书:源码内置也走 npm 热更新', () => {
   const desktopDir = path.resolve(__dirname, '..')
   const [luoshu] = sourceBundles({ isPackaged: false, resourcesPath: '/resources', appPath: desktopDir, agentBackend: true })

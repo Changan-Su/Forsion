@@ -247,7 +247,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
       weeklyLimit: Number(q?.weeklyLimit ?? -1), weeklyRemaining: q?.weeklyRemaining as number | undefined,
     })
     const left = Number(r?.remainingCards)
-    presentResetCardCeremony({ scope: 'both', before: view(r?.before), after: view(r?.after), remainingCards: Number.isFinite(left) ? left : undefined })
+    // cardType:Extend 分档重置卡起带上服务端回执里用掉的卡型,动画写明用的是哪张;认不出 / 没有就不写
+    presentResetCardCeremony({ scope: 'both', before: view(r?.before), after: view(r?.after), remainingCards: Number.isFinite(left) ? left : undefined, cardType: typeof r?.cardType === 'string' ? r.cardType : undefined })
   })
   // 用户自定义 Space(L0 数据 Space):~/.tangu/spaces 异步装载(注册完成后 ribbon 自动出现);仅桌面。
   // 上面的同步策略跑在装载之前,若目标是某个用户 Space,那时它还没注册 → 装载完成后补定位。两种补法:

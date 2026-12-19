@@ -46,6 +46,13 @@
       ".t2c-apv[data-peek]::before, .t2c-apv[data-peek=\"2\"]::after | 写死 7px(用 token)"
     ]
   },
+  "lcl/engine/engine.css": {
+    "why": "右栏并进主区的纸(12-19 方案 B):主区纸的右圆角 = radius-lg × (1 − 并纸进度),进度由布局协调器按右栏宽度每帧写,开合时圆角连续收放;仍以 radius-lg 为基数",
+    "items": [
+      "dv-render-overlay[data-lcl-loc='main'][data-lcl-join] > .dv-react-part | 不认识的圆角变量 --lcl-join(用 --radius-xs/sm/md/lg/pill)",
+      "dv-render-overlay[data-lcl-loc='main'][data-lcl-join] > .dv-react-part | 不认识的圆角变量 --lcl-join(用 --radius-xs/sm/md/lg/pill)"
+    ]
+  },
   "mobile/src/nativePreview.css": {
     "why": "手机原生壳的预览几何(对话气泡 20/5、系统卡 22),照系统原生控件画",
     "items": [

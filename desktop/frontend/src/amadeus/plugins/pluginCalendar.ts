@@ -18,7 +18,7 @@ import { normalizeVaultRel } from './pluginAutomation'
 import { toDb, type DataScope } from './pluginData'
 import type { PluginCalendarOverlay, PluginCalendarSnapshot, PluginContext } from './types'
 
-type CalendarApi = Omit<Required<NonNullable<PluginContext['calendar']>>, 'ensureMember' | 'events'>
+type CalendarApi = Omit<Required<NonNullable<PluginContext['calendar']>>, 'ensureMember' | 'events' | 'registerSourceOpener'>
 
 const HEX = /^#[0-9a-f]{6}$/i
 const NO_DATABASES: AggDb[] = []

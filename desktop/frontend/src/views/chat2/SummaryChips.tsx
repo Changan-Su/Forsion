@@ -9,7 +9,8 @@ import { markSummaryMovedSeen, readSummaryMoved } from '../../stores/summaryHost
 export function useSummaryMovedHint(enabled: boolean, summaryHere: boolean): { done: () => void } | null {
   const [pending, setPending] = useState(() => readSummaryMoved() === 'pending')
   useEffect(() => { if (pending && summaryHere) { markSummaryMovedSeen(); setPending(false) } }, [pending, summaryHere])
-  if (!enabled || !pending || summaryHere) return null
+  // 状态是挂载时读的:之后升级补展开(backfillSummaryOpen)把它记成看过了,这里每次画再核一遍。
+  if (!enabled || !pending || summaryHere || readSummaryMoved() !== 'pending') return null
   return { done: () => { markSummaryMovedSeen(); setPending(false) } }
 }
 

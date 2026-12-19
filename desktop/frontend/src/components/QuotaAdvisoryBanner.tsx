@@ -14,6 +14,8 @@ import {
   pointsContinuationPeriod,
   pointsReadToken,
   reconcilePointsRead,
+  requestResetCardUse,
+  settleResetCardUse,
   subscribeAccountQuotaScope,
   publishAccountQuota,
   quotaAdvisoryFor,
@@ -26,7 +28,7 @@ import {
 import { pointsAutoDeductAvailable, pointsPhaseBusy, pointsPhaseUnknown, pointsWritePhase, recoverPointsState, setPointsAutoDeduct, settlePointsFromRead, subscribePointsWritePhase } from '../tangu/pointsAutoDeduct'
 import { museAvailable } from '../features/runtime'
 import { useApp } from '../stores/appStore'
-import { ResetCardCeremony, type ResetCardResult } from './ResetCardCeremony'
+import { ResetCardCeremony, ResetCardHoldings, resetCardErrorKey, resetCardUsedText, type ResetCardResult } from './ResetCardCeremony'
 import { tanguQuotaPrompt, tanguQuotaPromptVisible } from '../tangu/telemetry'
 
 /** 这条提醒在额度操作 / 下单请求里的入口(服务端随账号记),也是匿名计数 quota_prompt 的入口。 */
@@ -36,7 +38,7 @@ const ENTRY = 'chat-banner'
 const BANNER_CONVERT_PERCENT = 10
 
 registerMessages({
-  // 用词与口径全端统一(2026-09-28 个人中心盘点 C4 / C8):AI 额度 / 后台额度 / 额度重置卡;{percent} 已带 %(<1% 也在内)
+  // 用词与口径全端统一(2026-09-28 个人中心盘点 C4 / C8):AI 额度 / 后台额度 / 重置卡(2026-12 起分超级卡与分档卡);{percent} 已带 %(<1% 也在内)
   'quota.banner.period.daily': { zh: '今日 AI 额度', en: "Today's AI quota" },
   'quota.banner.period.weekly': { zh: '本周 AI 额度', en: "This week's AI quota" },
   'quota.banner.low': { zh: '{period}剩余 {percent}', en: '{period} has {percent} remaining' },
@@ -50,7 +52,7 @@ registerMessages({
   'quota.banner.overdraftAfter.daily': { zh: '已预支 {used} / {limit} 点（上限 {percent}），从下日额度扣回', en: 'Borrowed {used} of {limit} quota units ({percent} limit) from the next daily quota' },
   'quota.banner.overdraftAfter.weekly': { zh: '已预支 {used} / {limit} 点（上限 {percent}），从下周额度扣回', en: 'Borrowed {used} of {limit} quota units ({percent} limit) from the next weekly quota' },
   'quota.banner.upgrade': { zh: '升级会员', en: 'Upgrade membership' },
-  'quota.banner.useReset': { zh: '使用额度重置卡（{n}）', en: 'Use a quota reset card ({n})' },
+  'quota.banner.useReset': { zh: '使用重置卡（{n}）', en: 'Use a reset card ({n})' },
   'quota.banner.confirmReset': { zh: '再次点击确认', en: 'Click again to confirm' },
   // 额度用完后用积分继续(2026-11-13):只讲开关、余额、一句说明,不显示汇率与点数
   'quota.banner.usePoints': { zh: '用积分继续', en: 'Continue with points' },
@@ -280,15 +282,19 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
     const id = ++resetRequest.current
     const token = pointsReadToken()
     try {
-      const response = await window.tangu.accountUseResetCard('both', ENTRY)
+      const response = await requestResetCardUse(ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token), { resetCards: response.json.resetCards })
-        setQuota(next)
-        publishAccountQuota(next)
-        setCeremony({ scope: 'both', before: quota, after: next, remainingCards: response.json.resetCards })
+        // 回包缺额度 / 分档字段时不沿用用卡前的值,重读一次(settleResetCardUse)
+        const settled = await settleResetCardUse(quota, response.json, token)
+        if (id !== resetRequest.current) return
+        setQuota(settled.quota)
+        publishAccountQuota(settled.quota)
+        if (settled.progressKnown) setCeremony({ scope: 'both', before: quota, after: settled.quota, remainingCards: response.json.resetCards, cardType: response.json.cardType })
+        else onToast?.(resetCardUsedText(t, response.json.cardType), false)
       } else {
-        onToast?.(String(response?.json?.detail || t('quota.banner.resetFail')), true)
+        const errKey = resetCardErrorKey(response?.json)
+        onToast?.(errKey ? t(errKey) : String(response?.json?.detail || t('quota.banner.resetFail')), true)
       }
     } catch (error: any) {
       if (id === resetRequest.current) onToast?.(String(error?.message || error || t('quota.banner.resetFail')), true)
@@ -409,6 +415,7 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
         <span className="t2-quota-advisory-text">
           <span>{t(messageKey, { period, percent })}</span>
           {overdraftText && <span className="t2-quota-advisory-overdraft">{overdraftText}</span>}
+          {!isBg && <ResetCardHoldings quota={quota} className="t2-quota-advisory-cards" />}
         </span>
       </span>
       {isBg ? <span className="t2-quota-advisory-actions">

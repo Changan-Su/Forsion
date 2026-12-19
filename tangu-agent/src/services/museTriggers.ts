@@ -349,10 +349,15 @@ export interface MuseTrigger {
   origin?: TriggerOrigin;
   /** 插件规则被用户改过内容(见 upsertTrigger):插件 ensure 与模板同步都不再写回内容。同样不给模型看。 */
   edited?: true;
+  /**
+   * 这条模板实例是被「插件停用」关掉的(2026-12-19,见 pluginPauses):插件启用(resume)只开回带这一位的,并清掉它;
+   * 任何别的保存(用户启停、构建器保存,含「保存为暂停」)都清掉它 = 用户接管了开关。老规则没有这一位(零迁移)。不给模型看。
+   */
+  pausedByPlugin?: true;
 }
 
 /** 模板实例的来源(落盘形状写死,见 plugins/automationTemplates.ts)。 */
-export interface TriggerOrigin {
+export interface PluginTemplateOrigin {
   kind: 'plugin-template';
   plugin: string;
   key: string;
@@ -363,6 +368,19 @@ export interface TriggerOrigin {
   /** 建出来时的库根:同步 / 重置重建时用它,不用「当前库」(两库同名表不会被悄悄改绑)。 */
   vault?: string;
 }
+/**
+ * 从商店自动化条目添加的规则(2026-12-19):哪个条目、哪一版、模板 rev、代入的参数。只落在用户存的 w- 规则上,
+ * **不赋予任何权限**(规则照普通用户规则判;plugin: 规则照旧拒 agent_run / send_message)。不进给模型看的文本。
+ */
+export interface MarketOrigin {
+  kind: 'market';
+  itemId: string;
+  version: string;
+  rev: string;
+  params?: Record<string, string | number>;
+  paramTypes?: Record<string, string>;
+}
+export type TriggerOrigin = PluginTemplateOrigin | MarketOrigin;
 
 /** 时段是本地小时 [start, end),start > end = 跨夜;weekdays 0=周日(Date.getDay 口径)。 */
 export interface TriggerOnly {
@@ -418,6 +436,9 @@ export async function peekTriggers(): Promise<MuseTrigger[] | undefined> {
 export const TEMPLATE_RULE_LOCKED = "This rule was turned on from a plugin template; the plugin's code can't change or remove it";
 export const sameTemplate = (a: TriggerOrigin | undefined, b: TriggerOrigin | undefined): boolean =>
   !!a && !!b && a.kind === 'plugin-template' && b.kind === 'plugin-template' && a.plugin === b.plugin && a.key === b.key;
+/** 同一个来源:同一份插件模板,或同一个商店条目(一个来源只落一条规则)。 */
+export const sameOrigin = (a: TriggerOrigin | undefined, b: TriggerOrigin | undefined): boolean =>
+  sameTemplate(a, b) || (!!a && !!b && a.kind === 'market' && b.kind === 'market' && a.itemId === b.itemId);
 
 // 全部 read-modify-write 走同一条 promise 链:upsert/remove/markFired 都是整文件回写,
 // 进程内并发交错(tick 评估写回 × HTTP/工具保存)会互相丢更新。
@@ -743,7 +764,7 @@ const ensureKeepsContent = (cur: MuseTrigger): boolean => !!cur.edited;
  * cond 变了照 upsert 的口径重置触发状态、先清游标再存。规则文件读不出来 → 抛错,不写。一条都没变 → 不写。
  */
 export async function rewriteTemplateInstances(
-  pick: (t: MuseTrigger & { origin: TriggerOrigin }) => { content: TriggerContent; origin: TriggerOrigin; clearEdited?: boolean } | null,
+  pick: (t: MuseTrigger & { origin: PluginTemplateOrigin }) => { content: TriggerContent; origin: PluginTemplateOrigin; clearEdited?: boolean } | null,
 ): Promise<MuseTrigger[]> {
   return withTriggersLock(async () => {
     const list = await loadTriggersStrict();
@@ -751,7 +772,7 @@ export async function rewriteTemplateInstances(
     const condChangedIds: string[] = [];
     for (const t of list) {
       if (!t.origin || t.origin.kind !== 'plugin-template') continue;
-      const r = pick(t as MuseTrigger & { origin: TriggerOrigin });
+      const r = pick(t as MuseTrigger & { origin: PluginTemplateOrigin });
       if (!r) continue;
       // 观察中的规则换成不能观察的条件 = 等于替用户转正;引擎绝不自动转正,这条不动。
       if (t.observe && !canObserve(r.content.cond)) continue;
@@ -769,23 +790,105 @@ export async function rewriteTemplateInstances(
   });
 }
 
+// ── 插件暂停账(2026-12-19):哪些插件此刻被停用、每个插件见过的最大操作代次 seq。和 triggers.json 同目录的小文件。
+// 读不出来(坏 JSON / 读错)= 不知道:抛错,调用方失败、不写回;文件不存在 = 没有插件被停用。
+// 每项 { plugin, seq, paused }:resume 把 paused 置 false 但留着 seq(高水位),这样之后到达的旧 pause 照样认得出是旧的。
+export interface PluginPauseEntry { plugin: string; seq: number; paused: boolean }
+export const pluginPausesFile = (): string => join(agentsDir(), MUSE_AGENT_SLUG, 'plugin-pauses.json');
+export async function loadPluginPausesStrict(): Promise<PluginPauseEntry[]> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(pluginPausesFile(), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const arr: unknown = JSON.parse(raw);
+  if (!Array.isArray(arr) || arr.some((e) => !e || typeof e.plugin !== 'string' || typeof e.seq !== 'number' || !Number.isFinite(e.seq) || typeof e.paused !== 'boolean')) {
+    throw new Error('Plugin pause list is unreadable');
+  }
+  return arr as PluginPauseEntry[];
+}
+async function savePluginPauses(list: PluginPauseEntry[]): Promise<void> {
+  const dir = join(agentsDir(), MUSE_AGENT_SLUG);
+  await fs.mkdir(dir, { recursive: true });
+  const tmp = join(dir, `.plugin-pauses.json.tmp-${process.pid}`);
+  await fs.writeFile(tmp, JSON.stringify(list, null, 2), 'utf8');
+  await fs.rename(tmp, pluginPausesFile());
+}
+/** 此刻被停用的插件(严格读;读不出抛错)。 */
+export async function pausedPlugins(): Promise<Set<string>> {
+  return new Set((await loadPluginPausesStrict()).filter((e) => e.paused).map((e) => e.plugin));
+}
+export class StalePluginSeq extends Error { constructor() { super('stale-seq'); } }
+
 /**
- * 插件停用 / 启用时只翻模板实例的开关(按 origin.plugin,含 w- id 的):pause 关掉开着的、不记 disabledBy;
- * resume 只开回「没人认领」的(effectiveDisabledBy 为空),并先清游标(停用期间攒的不一次打出去)。不整量重存。
+ * 插件停用 / 启用时只翻模板实例的开关(按 origin.plugin,含 w- id 的),一次锁内先记账再改规则:
+ * pause:暂停账里记上 { plugin, seq, paused:true },把**此刻开着的**实例关掉并记 pausedByPlugin(不记 disabledBy);
+ * resume:账上置 paused:false,只开回带 pausedByPlugin、没被引擎 / 用户认领停用的,清掉这一位,先清游标(停用期间攒的不一次打出去)。
+ * seq 小于这个插件见过的最大值 → 抛 StalePluginSeq,什么都不写(界面按「旧操作」销账)。相等 = 同一次操作重放,照做。
+ * 账写成了、规则没写成(中途失败):界面留墓碑重放同一 seq,再做一遍。不整量重存规则内容。
  */
-export async function setTemplateInstancesEnabled(plugin: string, on: boolean): Promise<string[]> {
+export async function setTemplateInstancesEnabled(plugin: string, on: boolean, seq: number = Date.now()): Promise<string[]> {
   return withTriggersLock(async () => {
+    const pauses = await loadPluginPausesStrict();
     const list = await loadTriggersStrict();
-    const hit = list.filter((t) => t.origin?.kind === 'plugin-template' && t.origin.plugin === plugin
-      && (on ? !t.enabled && !effectiveDisabledBy(t) : t.enabled));
+    const prev = pauses.find((e) => e.plugin === plugin);
+    if (prev && seq < prev.seq) throw new StalePluginSeq();
+    const nextPauses = [...pauses.filter((e) => e.plugin !== plugin), { plugin, seq, paused: !on }];
+    if (!prev || prev.seq !== seq || prev.paused !== !on) await savePluginPauses(nextPauses);
+    const mine = (t: MuseTrigger): boolean => t.origin?.kind === 'plugin-template' && t.origin.plugin === plugin;
+    const hit = list.filter((t) => mine(t) && (on ? !!t.pausedByPlugin : t.enabled));
     if (!hit.length) return [];
-    if (on) await dropCursors(hit.map((t) => t.id)).catch(() => {});
+    const reopen = on ? hit.filter((t) => !t.enabled && !effectiveDisabledBy(t)) : [];
+    if (reopen.length) await dropCursors(reopen.map((t) => t.id)).catch(() => {});
     for (const t of hit) {
-      t.enabled = on;
-      if (!on) delete t.disabledBy;
+      if (on) {
+        if (reopen.includes(t)) t.enabled = true;
+        delete t.pausedByPlugin;
+      } else {
+        t.enabled = false;
+        t.pausedByPlugin = true;
+        delete t.disabledBy;
+      }
     }
     await saveTriggers(list);
-    return hit.map((t) => t.id);
+    return (on ? reopen : hit).map((t) => t.id);
+  });
+}
+
+/**
+ * 只改一条模板实例的开关(设置页「自动化」组的开关;actor:'user' 语义):锁内核对规则在、来源是这个插件的这份模板,
+ * 只动 enabled 与停用归属,不碰内容、不记 edited;规则不在了 / 对不上 → { ok:false, gone|mismatch },不重建。
+ * 插件此刻被停用时「打开」落成 enabled:false + pausedByPlugin(插件启用后生效)。
+ */
+export async function setTemplateInstanceEnabled(id: string, plugin: string, key: string, on: boolean):
+  Promise<{ ok: true; trigger: MuseTrigger } | { ok: false; error: 'gone' | 'mismatch' }> {
+  return withTriggersLock(async () => {
+    const list = await loadTriggersStrict();
+    const t = list.find((x) => x.id === id);
+    if (!t) return { ok: false as const, error: 'gone' as const };
+    if (t.origin?.kind !== 'plugin-template' || t.origin.plugin !== plugin || t.origin.key !== key) return { ok: false as const, error: 'mismatch' as const };
+    const paused = on && (await pausedPlugins()).has(plugin);
+    if (on && !paused) {
+      if (!t.enabled) await dropCursors([t.id]).catch(() => {});
+      t.enabled = true;
+      delete t.disabledBy;
+      delete t.disabledReason;
+      delete t.pausedByPlugin;
+    } else if (paused) {
+      // 用户要它开着(显式打开 = 已检查过,停用原因与来源一并作废),只是插件还停着:交给插件启用时开回
+      t.enabled = false;
+      t.pausedByPlugin = true;
+      delete t.disabledBy;
+      delete t.disabledReason;
+    } else {
+      if (t.enabled) t.disabledBy = 'user';
+      t.enabled = false;
+      delete t.pausedByPlugin;
+    }
+    await saveTriggers(list);
+    return { ok: true as const, trigger: t };
   });
 }
 
@@ -807,7 +910,7 @@ export async function setTemplateInstancesEnabled(plugin: string, on: boolean): 
  * `createOnly` 时已有实例也拒绝(模板 enable 不覆盖)。带 origin 的路径一律严格读规则文件(坏文件抛错,不改名、不新建)。
  */
 export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { scheduleStamp?: string; allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string; pluginSave?: boolean; origin?: TriggerOrigin; createEdited?: boolean; createOnly?: boolean } = {}):
-  Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger; gone?: true }> {
+  Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger; gone?: true; cap?: true }> {
   return withTriggersLock(async () => {
     const list = opts.origin ? await loadTriggersStrict() : await loadTriggers();
     const creationKey = !id && opts.originRunId
@@ -831,12 +934,14 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
     // 模板来源双向互斥:带 origin 的规则插件代码(ensure 重放 / SDK save)一律不许动;带 origin 来的请求只认同一份模板的实例
     if (cur?.origin && (opts.actor === 'plugin-ensure' || opts.pluginSave)) return { ok: false as const, error: TEMPLATE_RULE_LOCKED };
     if (cur && opts.origin && !cur.origin) {
-      return { ok: false as const, error: isPluginTriggerId(cur.id) ? `The key "${opts.origin.key}" is already used by a rule the plugin's code creates` : 'This rule did not come from a plugin template' };
+      return { ok: false as const, error: isPluginTriggerId(cur.id) && opts.origin.kind === 'plugin-template' ? `The key "${opts.origin.key}" is already used by a rule the plugin's code creates` : 'This rule did not come from a plugin template' };
     }
-    if (cur && opts.origin && !sameTemplate(cur.origin, opts.origin)) return { ok: false as const, error: 'This rule came from a different template' };
+    if (cur && opts.origin && !sameOrigin(cur.origin, opts.origin)) return { ok: false as const, error: 'This rule came from a different template' };
+    // 商店来源只落在用户规则上(w-);解析处也拦,这里是锁内的最后一道
+    if (opts.origin?.kind === 'market' && id && !id.startsWith('w-')) return { ok: false as const, error: 'A store automation can only be saved as a user rule (w- id)' };
     if (cur && opts.createOnly) return { ok: false as const, error: 'instance-exists', conflict: cur };
     if (!cur && opts.origin) {
-      const other = list.find((t) => sameTemplate(t.origin, opts.origin));
+      const other = list.find((t) => sameOrigin(t.origin, opts.origin));
       if (other) return { ok: false as const, error: 'instance-exists', conflict: other };
     }
     if (cur) {
@@ -874,11 +979,13 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       const contentBefore = triggerContentKey(cur);
       if (!keepContent) assignContent(cur, v);
       if (cur.origin && opts.origin) {
-        // 「换成新版」的提交(同一份模板,已在上面核过):rev / params 跟上,edited 按这次内容是否偏离模板重记;库沿用实例原来的
-        const vault = cur.origin.vault ?? opts.origin.vault;
-        cur.origin = { ...opts.origin, ...(vault ? { vault } : {}) };
+        // 「换成新版」的提交(同一份模板 / 同一个商店条目,已在上面核过):rev / params 跟上,edited 按这次内容是否偏离模板重记;库沿用实例原来的
+        if (cur.origin.kind === 'plugin-template' && opts.origin.kind === 'plugin-template') {
+          const vault = cur.origin.vault ?? opts.origin.vault;
+          cur.origin = { ...opts.origin, ...(vault ? { vault } : {}) };
+        } else cur.origin = opts.origin;
         if (opts.createEdited) cur.edited = true; else delete cur.edited;
-      } else if ((isPluginTriggerId(cur.id) || cur.origin) && opts.actor !== 'plugin-ensure' && !opts.pluginSave && triggerContentKey(cur) !== contentBefore) cur.edited = true;
+      } else if ((isPluginTriggerId(cur.id) || cur.origin?.kind === 'plugin-template') && opts.actor !== 'plugin-ensure' && !opts.pluginSave && triggerContentKey(cur) !== contentBefore) cur.edited = true;
       // ⚠️ blockedEnable:enabled / disabledReason / disabledBy **一个都不动**(证据要稳定可见);
       // desc/cond/actions/cooldown 照常更新 —— 插件升级、改规则仍然生效,只是不会自己把闸推上去。
       if (!blockedEnable) {
@@ -893,6 +1000,13 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
           else delete cur.disabledBy;
         }
       }
+      // 插件暂停账(2026-12-19):任何这条路上的保存都不是「插件停用」→ 清掉 pausedByPlugin(用户接管开关);
+      // 插件此刻停用中而这次保存要把模板实例落成开着 → 落成 enabled:false + pausedByPlugin(内容照存,插件启用后生效)
+      delete cur.pausedByPlugin;
+      if (cur.origin?.kind === 'plugin-template' && cur.enabled && (await pausedPlugins()).has(cur.origin.plugin)) {
+        cur.enabled = false;
+        cur.pausedByPlugin = true;
+      }
       if (goesLive) endObservation(cur);
       else if (v.observe && !cur.observe) startObservation(cur, opts.observeBy);
       if (opts.scheduleStamp) cur.scheduleStamp = opts.scheduleStamp;
@@ -900,8 +1014,9 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       if (goesLive) ledger.inc('daily_muse', 'rulePromoted'); // 面板 / 构建器里把观察中的规则转正
       return { ok: true as const, trigger: cur, created: false };
     }
-    if (list.length >= MAX_TRIGGERS) return { ok: false as const, error: `规则已达上限(${MAX_TRIGGERS}),请先删除一些` };
+    if (list.length >= MAX_TRIGGERS) return { ok: false as const, error: `规则已达上限(${MAX_TRIGGERS}),请先删除一些`, cap: true as const };
     const newId = id || `w-${randomUUID().slice(0, 6)}`;
+    const holdForPlugin = opts.origin?.kind === 'plugin-template' && v.enabled && (await pausedPlugins()).has(opts.origin.plugin);
     // 新建也清:带 id 新建(插件 ensure 的幂等种子)可能撞上同 id 旧规则留下的游标 —— 同表同事件时
     // 读端自证认不出「换了一条规则」,会拿上一条的基线当自己的,把规则缺席期间的积压一次打出去。
     await dropCursors([newId]).catch(() => {});
@@ -914,7 +1029,8 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { sc
       prompt: v.prompt,
       cooldownHours: v.cooldownHours,
       lastFiredAt: null,
-      enabled: v.enabled,
+      enabled: v.enabled && !holdForPlugin,
+      ...(holdForPlugin ? { pausedByPlugin: true as const } : {}),
       createdAt: new Date().toISOString(),
       agentSlug: v.agentSlug,
       actions: v.actions ?? undefined,

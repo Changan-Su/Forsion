@@ -19,8 +19,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   AlertCircle, ArrowLeft, ArrowRight, SlidersHorizontal, Bot, Check, Coins, Compass, Crown, Download, ExternalLink,
   GitBranch, Globe, KeyRound, LayoutGrid, Library, Loader2, Monitor, Package, PackageOpen, Palette, Puzzle,
-  RefreshCw, Search, Send, Settings, ShieldCheck, Sparkles, Trash2, Wrench, X, ChevronDown, Plug,
+  RefreshCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench, X, ChevronDown, Plug, Workflow, Plus,
 } from 'lucide-react'
+import type { PluginDependency } from '@amadeus-shared/ipc'
 import { Skeleton, useNativeChromeClaim, useNativeChromeInstalled } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { formatDate as formatDateLabel } from '../format/time'
@@ -49,7 +50,10 @@ import { openBrowser } from '../builtins'
 import type { MarketCard, MarketDetail, MarketInstallProgress } from '../types'
 import { PluginSettingsView, RequiredPlugins, type RequiredPluginsStore } from './AmadeusPluginsTab'
 import { isPlacedSettingsView, pluginDisplayName } from '../amadeus/plugins/display'
-import { installableDeps, planDeps, type DepPlan } from '../marketDeps'
+import { depCard, installableDeps, planDeps, type DepPlan } from '../marketDeps'
+import { AutomationFlow, IncludedAutomations, automationFactRows, shownIncluded, useMarketAutomationRules } from './MarketAutomationParts'
+import { localText, marketAutomationAvailable, requestMarketDraft } from '../views/automation/marketAutomation'
+import { requestOpenRule, templateErrorText } from '../views/automation/pluginTemplates'
 import { LocalPluginCheck } from './LocalPluginCheck'
 import { AutoUpdateAllRow, PinnedChip, PluginVersionBlock, useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { ipcErrorText } from '../ipcError'
@@ -63,9 +67,9 @@ import { connectorsSupported } from '../services/connectorService'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
 import { CODE_TYPES, needsSignIn, SourceConfirm, SourceInfoRow, SourceNavGroup, SourceState, SourceTrustRow, sourceErrorText, useStoreSources } from './MarketSources'
 import { BUILTIN_SKILLS_SH, isSourceCardId, type StoreSourceCatalog } from '../../../shared/storeSources'
-import { ackOf, compactCount, confirmNeededOf, confirmOf, installPlan, isBuiltinCard, publisherOf, upstreamGone, type InstallStep } from '../services/marketCollected'
+import { ackOf, compactCount, confirmNeededOf, confirmOf, installPlan, isBuiltinCard, pluginRunsCode, publisherOf, storeUnreviewed, upstreamGone, type InstallStep } from '../services/marketCollected'
 import { splitFrontmatter } from '../services/fileKinds' // 收录技能的正文就是 SKILL.md:frontmatter 不当正文画
-import { AdaptationTab, CollectedFacts, CollectedNeeds, CollectedTrustRow, CountChip, PublisherChip, requirementText, ScriptsConfirmText, SkillsShLink } from './MarketLabels'
+import { AdaptationTab, CollectedFacts, CollectedNeeds, CollectedTrustRow, CountChip, PluginPermissionNote, PublisherChip, requirementText, ReviewChip, ScriptsConfirmText, SkillsShLink } from './MarketLabels'
 import { sanitizeNetworkPatterns } from '../../../shared/pluginNetwork'
 
 registerMessages({
@@ -120,6 +124,7 @@ registerMessages({
   'market.deps.queued': { zh: '等待安装', en: 'Waiting to install' },
   // 技能分类「全部」按来源分区(2026-11-23 方案 B):Forsion 在前,内置的 skills.sh,再是用户加的来源
   'market.section.forsionDesc': { zh: '官方与开发者投稿 · 经上架审核 · {n} 项', en: 'Official and developer submissions · Reviewed for listing · {n} items' },
+  'market.section.forsionDescMixed': { zh: '官方与开发者投稿 · {n} 项', en: 'Official and developer submissions · {n} items' },
   'market.section.builtinDesc': { zh: 'Forsion 从 skills.sh 收录 · 已核对能装 · {n} 项', en: 'Collected by Forsion from skills.sh · Checked to install · {n} items' },
   'market.section.sourceDesc': { zh: '第三方来源 · 未经审核 · {n} 项', en: 'Third-party source · Unreviewed · {n} items' },
   'market.section.more': { zh: '查看全部 {n} 项', en: 'View all {n}' },
@@ -152,7 +157,9 @@ function shortCopy(c: MarketCard, locale: 'zh' | 'en'): string {
 }
 type SortMode = 'recommended' | 'popular' | 'latest' | 'name'
 
-const CONTENT_TABS: MarketType[] = ['skill', 'agent', 'plugin', 'space', 'theme', 'amadeus-plugin']
+const CONTENT_TABS: MarketType[] = ['skill', 'agent', 'plugin', 'space', 'theme', 'amadeus-plugin', 'automation']
+/** 只浏览、不装包的类型(第 3 步):自动化条目添加 = 本机引擎开草稿,手机上也列出来看,按钮按本机有没有引擎给。 */
+const BROWSE_TYPES: MarketType[] = ['automation']
 
 registerMessages({
   // 宿主只声明了部分可装类型(Android App:只有 Forsion 插件)时,发现页顶上的一句说明
@@ -165,7 +172,9 @@ registerMessages({
 /** 本宿主能装的类型(window.tangu.marketTypes;缺省 = 全部)。**在组件里求值**:模块求值时宿主桥可能还没装好。 */
 function hostContentTypes(): MarketType[] {
   const declared = window.tangu?.marketTypes
-  return Array.isArray(declared) ? CONTENT_TABS.filter((tp) => declared.includes(tp)) : CONTENT_TABS
+  if (!Array.isArray(declared)) return CONTENT_TABS
+  // 什么都不能装的宿主(网页主入口:只有商店视图)不加自动化,否则它就不再是「只有商店视图」
+  return CONTENT_TABS.filter((tp) => declared.includes(tp) || (declared.length > 0 && BROWSE_TYPES.includes(tp)))
 }
 
 /** 「插件」分类下一起列出的类型(2026-10-05):Agent / Space 不再各占一格导航,并进「插件」。
@@ -187,7 +196,7 @@ function categoryTabsFor(types: MarketType[]): Tab[] {
 interface WebApp { name: string; summary: string; handle: string; slug: string; url: string; publicUrl?: string; updatedAt?: string }
 
 function TypeGlyph({ type, size = 20 }: { type: MarketType | 'webapp' | 'connector'; size?: number }) {
-  const Icon = type === 'connector' ? Plug : type === 'skill' ? Wrench
+  const Icon = type === 'connector' ? Plug : type === 'automation' ? Workflow : type === 'skill' ? Wrench
     : type === 'agent' ? Bot
       : type === 'plugin' || type === 'amadeus-plugin' ? Puzzle
         : type === 'space' ? LayoutGrid
@@ -285,11 +294,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     setNotice(ok ? { text: t('market.backendRestarted'), error: false } : { text: t('market.backendRestartFailed'), error: true, restart: 'idle' })
   }
   const contentTypes = useMemo(hostContentTypes, [])
+  const [autoUnsupported, setAutoUnsupported] = useState(false)
   const categoryTabs = useMemo(() => categoryTabsFor(contentTypes), [contentTypes])
   const scopeLimited = contentTypes.length < CONTENT_TABS.length
   // 本宿主一类都装不了(网页版):没有目录可逛,商店只剩插件提供的页和投稿。
   const storeOnly = contentTypes.length === 0
-  const [tab, setTab] = useState<Tab>(initialTab === 'connector' && connectorsSupported() ? 'connector' : 'discover')
+  const [tab, setTab] = useState<Tab>(initialTab === 'connector' && connectorsSupported() ? 'connector' : initialTab === 'submit' && (submissionView || window.tangu?.openAccountCenter) ? 'submit' : 'discover')
   // 只剩插件页时落在第一张上(Extend 的页晚于商店挂载才注册,所以跟着 storeViews 再判);一张都没有、有投稿就落投稿。
   const firstStoreView = storeOnly && tab === 'discover' && !storeViewKey ? storeViews[0] : undefined
   useEffect(() => {
@@ -331,10 +341,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const detailRequest = useRef(0)
   const loadingSource = useRef(false)
   const listPosition = useRef<{ scroll: number; id: string } | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
   const cancelDetail = useCallback(() => {
     detailRequest.current++
     setDetailLoading(false)
     setDetail(null)
+    setConfirming(null) // backing out drops a pending install confirmation
   }, [])
   const loadDetail = useCallback(async (id: string) => {
     loadingSource.current = isSourceCardId(id)
@@ -345,7 +357,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       const item = await getMarketDetail(id)
       if (detailRequest.current === request) setDetail(item)
     } catch (error) {
-      if (detailRequest.current === request) toast(t('market.loadFail', { e: (error as Error)?.message || String(error) }), true)
+      if (detailRequest.current === request) {
+        setConfirming(null)
+        toast(t('market.loadFail', { e: (error as Error)?.message || String(error) }), true)
+      }
     } finally {
       if (detailRequest.current === request) {
         loadingSource.current = false
@@ -387,7 +402,6 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const [sourceKey, setSourceKey] = useState<string | null>(null)
   const [sourceCat, setSourceCat] = useState<StoreSourceCatalog | null>(null)
   const [sourceLoading, setSourceLoading] = useState(false)
-  const [confirming, setConfirming] = useState<string | null>(null)
   const [trusting, setTrusting] = useState(false)
   // 主进程按包实数出来、目录没说的脚本 / 审计警告:按「要装的那一项 → 其中哪一步」记,确认块据此再问一次
   const [confirmFound, setConfirmFound] = useState<Record<string, Record<string, { scripts: number; audit: boolean }>>>({})
@@ -481,8 +495,14 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const inst = await listInstalled().catch(() => ({} as Record<string, InstalledItem[]>))
     setInstalled(inst)
     const settled = await Promise.allSettled(contentTypes.map((tp) => listMarket(tp)))
-    const lists = settled.map((result) => result.status === 'fulfilled' ? result.value : [])
-    const all = lists.flat()
+    // 每一类只收这一类的条目、按 id 去重:不认 type 的旧服务端会把全部种类塞进每一次回复
+    const lists = settled.map((result, i) => result.status === 'fulfilled' ? result.value.filter((c) => c && c.type === contentTypes[i]) : [])
+    const seen = new Set<string>()
+    const all = lists.flat().filter((c) => !seen.has(c.id) && !!seen.add(c.id))
+    // 要了自动化、回来的却全是别的种类 = 服务端不认 type=automation(旧服务端)
+    const ai = contentTypes.indexOf('automation')
+    const autoRes = ai >= 0 ? settled[ai] : undefined
+    setAutoUnsupported(autoRes?.status === 'fulfilled' && autoRes.value.length > 0 && !autoRes.value.some((c) => c?.type === 'automation'))
     setCatalog(all)
     if (settled.length && settled.every((result) => result.status === 'rejected')) setCatalogError(t('market.loadFailShort'))
     const ups = all.filter((c) => {
@@ -530,6 +550,78 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     if (info?.realType !== 'amadeus-plugin') return undefined
     return plugins.find((p) => p.id === (info.entry.id ?? c.installSlug) || p.bundle?.dir === c.installSlug)
   }
+  // ── 商店「自动化」条目(第 3 步):添加 = 补齐要的插件 → 记一次下载 → 主窗开只读草稿;已添加的按钮写「已添加」、点了开那条规则 ──
+  const { rules: autoRules, unknown: autoRulesUnknown, reload: reloadAutoRules } = useMarketAutomationRules()
+  /** 要的插件真在跑:读插件表的实际状态(装了还没载入 = 要重启、被关掉、被拦下都不算)。 */
+  const pluginPresent = (id: string): boolean => plugins.some((p) => p.id === id && !p.blocked && pluginWanted(p, disabledIds))
+  /** 条目要的插件:列表卡片就带 requiresPlugins;详情里以详情的模板事实为准。 */
+  const autoRequires = (c: MarketCard) => (detail?.id === c.id ? detail.automation?.requiresPlugins : undefined) ?? c.requiresPlugins ?? []
+  const autoMissing = (c: MarketCard) => autoRequires(c).filter((r) => r && typeof r.id === 'string' && !pluginPresent(r.id))
+  const addAutomation = async (c: MarketCard): Promise<void> => {
+    // 缺前置:列表里不直接装,开详情;详情里前置各自走正常的安装 / 确认,装好、读回实际状态后再添加
+    if (autoMissing(c).length) { if (detail?.id !== c.id) openDetail(c); return }
+    if (!installAvailable(c)) return
+    setInstalling((m) => ({ ...m, [c.id]: true }))
+    try {
+      const facts = (await getMarketDetail(c.id)).automation
+      if (!facts?.template) { toast(t('market.auto.serverTooOld'), true); return }
+      if ((facts.requiresPlugins ?? []).some((x) => !pluginPresent(x.id))) { if (detail?.id !== c.id) openDetail(c); return }
+      // 商店记下载:只有 { ok: true } 往下走;明确拒绝(含要升级)停下、不开草稿;只有连不上才照开并说一句「下载数未记上」
+      const counted = await window.tangu?.marketCountAutomation?.(c.id)
+      if (counted && !counted.ok && !counted.network) {
+        toast(counted.code === 'market_client_outdated' ? t('market.auto.outdated') : t('market.auto.countFailed', { code: counted.code || 'unknown' }), true)
+        return
+      }
+      const code = await requestMarketDraft(c.id)
+      if (code === 'opened') toast(t(counted?.network ? 'market.auto.openedUncounted' : 'market.auto.opened'))
+      else if (code !== 'cancelled') toast(templateErrorText(code), true)
+      if (code === 'instance-exists' || code === 'status-unknown') reloadAutoRules()
+    } catch (e) { toast(String((e as Error)?.message || e), true) } finally { setInstalling((m) => omit(m, c.id)) }
+  }
+  /** 详情里缺的前置:逐个列出,商店里有的给它自己的安装按钮(带代码的照旧先开它的详情确认),装着但没开 / 要重启的照实说。 */
+  const autoDepsList = (c: MarketCard): ReactNode => {
+    const miss = autoMissing(c)
+    if (!miss.length) return null
+    return (
+      <div className="mk-auto-deps" data-market-auto-deps={c.id}>
+        <div className="mk-auto-deps-head">{t('market.auto.installFirst')}</div>
+        {miss.map((r) => {
+          const dep = depCard({ id: r.id } as PluginDependency, catalog)
+          const name = localText(r.name, r.id)
+          return <div className="mk-auto-dep" key={r.id} data-market-auto-dep={r.id}>
+            <span className="mk-auto-dep-name">{name}</span>
+            {!dep ? <span className="mk-dim">{t('market.auto.missingPlugin', { name })}</span>
+              : isInstalled(dep) ? <span className="mk-dim" data-market-auto-dep-state="off">{t('market.auto.depOff')}</span>
+                : installBtn(dep)}
+          </div>
+        })}
+      </div>
+    )
+  }
+  const automationBtn = (c: MarketCard, extraClass = ''): ReactNode => {
+    const wide = extraClass.includes('mk-wide-btn')
+    const ruleId = autoRules?.[c.id]
+    if (!marketAutomationAvailable()) {
+      const btn = <button className={`btn sm ${extraClass}`.trim()} disabled data-market-install={c.id} data-install-state="needs-computer" title={t('market.auto.needsComputer')}><Plus size={13} />{t(wide ? 'market.auto.addToAutomations' : 'market.auto.add')}</button>
+      return wide ? <>{btn}<span className="mk-auto-needs-computer" data-market-needs-computer>{t('market.auto.needsComputer')}</span></> : btn
+    }
+    if (wide && detail?.id === c.id && !detail.automation?.template) return <button className={`btn sm ${extraClass}`.trim()} disabled data-market-install={c.id} data-install-state="unsupported">{t('market.auto.serverTooOld')}</button>
+    // 读不出本机规则 = 不知道添没添加:不当没添加,也不让新建
+    if (autoRulesUnknown) return <button className={`btn sm ${extraClass}`.trim()} disabled data-market-install={c.id} data-install-state="unknown" title={t('market.auto.statusUnknown')}>{t('market.auto.statusUnknown')}</button>
+    if (ruleId) return <button className={`btn sm ${extraClass}`.trim()} data-market-install={c.id} data-install-state="added" onClick={(e) => { e.stopPropagation(); requestOpenRule(ruleId) }}><Check size={13} />{t('market.auto.added')}</button>
+    const busy = !!installing[c.id] || autoRules === null
+    const needsDeps = autoMissing(c).length > 0
+    const btn = <button className={`btn sm primary ${extraClass}`.trim()} disabled={busy || wide && needsDeps} data-market-install={c.id} data-install-state={needsDeps ? 'needs-plugins' : undefined} onClick={(e) => { e.stopPropagation(); void addAutomation(c) }}>
+      {busy ? <Loader2 size={13} className="mk-spin" /> : <Plus size={13} />}{t(wide ? 'market.auto.addToAutomations' : 'market.auto.add')}
+    </button>
+    return wide && needsDeps ? <>{btn}{autoDepsList(c)}</> : btn
+  }
+  const autoNeedsBadge = (c: MarketCard): ReactNode => {
+    if (c.type !== 'automation') return null
+    const miss = autoMissing(c)
+    return miss.length ? <span className="mk-waiting-badge" data-market-needs-plugin={c.id}>{t('market.auto.needs', { name: miss.map((r) => localText(r.name, r.id)).join(t('common.listSep')) })}</span> : null
+  }
+
   /** p 缺的前置(连前置自己缺的)逐条对到商店上。读 getState:一键补前置的循环要拿到上一步装完之后的状态。 */
   const depPlan = (p: AmadeusPlugin): DepPlan[] => {
     const s = usePluginStore.getState()
@@ -867,7 +959,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const openDetail = (c: MarketCard, keepConfirm = false, tab?: 'addons'): void => {
     if (removedSourceCards.has(c.id)) return // 来源已移除:没有地方读详情
     closeLivePreview()
-    if (!keepConfirm && confirming !== c.id) setConfirming(null)
+    if (!keepConfirm) setConfirming(null)
     setDetailTab('overview')
     wantAddons.current = tab === 'addons'
     if (!detail && !detailLoading) listPosition.current = { scroll: body.current?.scrollTop ?? 0, id: c.id }
@@ -917,6 +1009,20 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
 
   /** 来源条目要先确认:这个来源第一次装东西,会运行代码的条目第一次装,或技能(连同前置)带脚本 / 审计有警告(内置来源也问,逐个问)。 */
   const needsConfirm = (c: MarketCard): boolean => isSourceCardId(c.id) && ((!isInstalled(c) && (!sourceOf(c)?.trusted || CODE_TYPES.has(c.type))) || (!isInstalled(c) && !!scriptsConfirm(c)))
+  /** 商店里带代码的插件第一次装:列表卡上点安装先打开详情、展开确认块,让权限那一行先上屏(详情页里它常显,直接装)。 */
+  const needsCodeNotice = (c: MarketCard): boolean => !isSourceCardId(c.id) && !isInstalled(c) && pluginRunsCode(c)
+  // 商店里带代码的插件:列表卡点安装后在详情操作区展开的确认块(拓展走订阅卡,不在这里确认)
+  /** Whether the regular Install button would be enabled for this item (the confirmation's button follows the same rules). */
+  const installAvailable = (c: MarketCard): boolean => {
+    if (window.tangu?.unitMarketApply && releases.some(r => r.item === c.id && r.plugin === c.installSlug && r.version === c.latestVersion)) return false
+    if (window.tangu?.marketBrowseOnly) return false
+    if (isBuiltinCard(c) && !isInstalled(c) && upstreamGone(c, sources.installs)) return false
+    if (desktopOnlyHere(c)) return false
+    const compatibility = marketplaceCompatibility(c, appVersion, marketPlatform())
+    if (compatibility === 'version' || compatibility === 'platform') return false
+    return !installing[c.id] && pluginUpdates.items.find((x) => x.id === c.id)?.phase !== 'downloading'
+  }
+  const codeConfirmShown = !!detail && confirming === detail.id && needsCodeNotice(detail) && !isContentAddon(detail) && !(addonSide && detailIsAddon) && installAvailable(detail)
   const onConfirmSourceInstall = async (c: MarketCard): Promise<void> => {
     const s = sourceOf(c)
     setTrusting(true)
@@ -930,6 +1036,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     } catch (e) { toast(sourceErrorText(e, t) ?? String((e as Error)?.message || e), true) } finally { setTrusting(false) }
   }
   const installBtn = (c: MarketCard, extraClass = '') => {
+    if (c.type === 'automation') return automationBtn(c, extraClass)
     const release = releases.find(r => r.item === c.id && r.plugin === c.installSlug && r.version === c.latestVersion)
     const apply = window.tangu?.unitMarketApply
     if (release && apply) {
@@ -980,6 +1087,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           e.stopPropagation()
           if (pending) void window.tangu?.restartForUpdate?.().catch((error) => toast(String(error?.message || error), true))
           else if (needsConfirm(c)) { setConfirming(c.id); if (detail?.id !== c.id) openDetail(c, true) }
+          else if (needsCodeNotice(c) && !failed[c.id] && detail?.id !== c.id) { setConfirming(c.id); openDetail(c, true) } // Retry after a failed install: already confirmed
           else void startInstall(c)
         }}
       >
@@ -1004,6 +1112,14 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     )
   }
 
+  /** 一键补前置要装的里有带代码的插件:按钮旁说清插件权限。 */
+  const depsNote = (p: AmadeusPlugin): ReactNode => {
+    if (depsRun?.pluginId === p.id) return null
+    const todo = installableDeps(depPlan(p))
+    const code = todo.find((c) => !isInstalled(c) && pluginRunsCode(c))
+    return code ? <PluginPermissionNote id={`deps-${p.id}`} /> : null
+  }
+
   /** 「商店里没有」那一行的查找:对不上 slug 不等于真没有(见 marketDeps.ts),留一条按名字搜的路。 */
   const findInStore = (q: string): void => { switchTab('discover'); setQuery(q) }
 
@@ -1023,7 +1139,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       unmet: plan.map((x) => x.unmet),
       row: (dep) => { const x = plan.find((y) => y.unmet.dep.id === dep.id); return x ? { note: noteOf(x), find: x.skip === 'absent' && pluginsListed } : {} },
       find: findInStore,
-      foot: depsBtn(p, 'mk-wide-btn'),
+      foot: <>{depsNote(p)}{depsBtn(p, 'mk-wide-btn')}</>,
     }
   }
 
@@ -1059,6 +1175,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     space: t('market.tab.spaces'),
     theme: t('market.tab.themes'),
     'amadeus-plugin': t('market.tab.plugins'),
+    automation: t('market.tab.automations'),
     webapp: t('market.tab.webapps'),
     connector: t('connectors.tab'),
     installed: t('market.tab.installed'),
@@ -1072,6 +1189,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     space: t('market.kind.space'),
     theme: t('market.kind.theme'),
     'amadeus-plugin': t('market.kind.plugin'),
+    automation: t('market.kind.automation'),
   }
 
   const matchesQuery = useCallback((c: MarketCard): boolean => {
@@ -1217,6 +1335,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           <span className="mk-list-kind">{kindLabel[c.type]}</span>
           {!!requirementText(c.collected, t) && <span className="mk-tier" data-market-tier={c.id} title={requirementText(c.collected, t)}>{requirementText(c.collected, t)}</span>}
           {compact && tab === 'skill' && <PublisherChip label={publisher(c)} id={c.id} />}
+          {compact && !isSourceCardId(c.id) && <ReviewChip unreviewed={storeUnreviewed(c)} id={c.id} />}
           {!compact && isInstalled(c) && <span className="mk-installed-badge"><Check size={11} />{t('market.installed')}</span>}
           {gone(c) && <span className="mk-waiting-badge" data-market-upstream-deleted={c.id} title={t('market.upstreamDeletedHint')}>{t('market.upstreamDeleted')}</span>}
           {!gone(c) && delisted(c) && isInstalled(c) && <span className="mk-waiting-badge" data-market-delisted={c.id} title={t('market.delistedHint')}>{t('market.delisted')}</span>}
@@ -1224,6 +1343,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           {waitingDeps(c) && <span className="mk-waiting-badge" data-market-waiting={c.id}>{t('settings.amadeusPlugins.waitingDeps')}</span>}
           {desktopBadge(c)}
           {entitlementBadge(c)}
+          {autoNeedsBadge(c)}
           {/* 「未声明」对挑插件没帮助，只在详情页的「Forsion 版本要求」里写(DESIGN §6 插件商店) */}
           {!compact && marketplaceCompatibility(c, appVersion, marketPlatform()) !== 'unknown' && <MarketRequirements item={c} version={appVersion} />}
           {!compact && showCount(c) && <CountChip c={c} collected={isBuiltinCard(c)} />}
@@ -1234,7 +1354,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         {!compact && !!shownTags(c).length && <div className="mk-tags">{shownTags(c).slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}</div>}
         <div className="mk-card-foot">
           {/* 作者名先截,来源标签不截 */}
-          {!compact && <span className="mk-card-meta mk-card-by">{!!c.author && <span className="mk-card-author">{c.author}</span>}{showPublisher(c) && <PublisherChip label={publisher(c)} id={c.id} />}{isSourceCardId(c.id) && !isBuiltinCard(c) && !showPublisher(c) && !!c.latestVersion && <span className="mk-card-author">v{c.latestVersion}</span>}</span>}
+          {!compact && <span className="mk-card-meta mk-card-by">{!!c.author && <span className="mk-card-author">{c.author}</span>}{showPublisher(c) && <PublisherChip label={publisher(c)} id={c.id} />}{!isSourceCardId(c.id) && <ReviewChip unreviewed={storeUnreviewed(c)} id={c.id} />}{isSourceCardId(c.id) && !isBuiltinCard(c) && !showPublisher(c) && !!c.latestVersion && <span className="mk-card-author">v{c.latestVersion}</span>}</span>}
           {current ? <span className="mk-list-installed"><Check size={13} />{t('market.installed')}</span> : installBtn(c)}
           {!compact && uninstallBtn(c)}
         </div>
@@ -1249,6 +1369,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       <div className="mk-state-card"><PackageOpen size={28} /><strong>{catalogError}</strong><button className="btn sm" onClick={() => void scanCatalog()}><RefreshCw size={13} />{t('market.retry')}</button></div>
     )
     if (!cards.length && filterCount) return <div className="mk-state-card"><Search size={28} /><strong>{t('market.noResults')}</strong><button className="btn sm" onClick={clearFilters}>{t('market.browse.reset')}</button></div>
+    if (cards.length === 0 && tab === 'automation' && autoUnsupported && !query) return (
+      <div className="mk-state-card" data-market-auto-unsupported><Search size={28} /><strong>{t('market.auto.serverTooOld')}</strong></div>
+    )
     if (cards.length === 0) return (
       <div className="mk-state-card">
         <Search size={28} />
@@ -1287,7 +1410,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     // 搜索 / 只看一个来源:一张网格,Forsion 在前
     if (query.trim() || topic || skillFilter !== 'all') return <>{skillMixed.length ? <div className="mk-grid">{skillMixed.map((item) => card(item))}</div> : !hasLiveResults && catalogState([])}{liveResults}</>
     const parts: ReactNode[] = []
-    if (skillGroups.forsion.length || !skillGroups.sources.length) parts.push(skillSection('forsion', 'Forsion', t('market.section.forsionDesc', { n: skillGroups.forsion.length }), skillGroups.forsion))
+    if (skillGroups.forsion.length || !skillGroups.sources.length) parts.push(skillSection('forsion', 'Forsion', t(skillGroups.forsion.some(storeUnreviewed) ? 'market.section.forsionDescMixed' : 'market.section.forsionDesc', { n: skillGroups.forsion.length }), skillGroups.forsion))
     for (const g of skillGroups.sources) {
       const builtin = g.source.origin === 'builtin'
       const desc = t(builtin ? 'market.section.builtinDesc' : 'market.section.sourceDesc', { n: g.visible.length })
@@ -1354,7 +1477,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           <div className="settings-nav-group"><div className="settings-nav-grouphead">{t('market.group.discover')}</div><button className={navTab === 'discover' ? 'active' : ''} onClick={() => switchTab('discover')}><Compass size={15} />{navLabel.discover}</button></div>
           <div className="settings-nav-group">
             <div className="settings-nav-grouphead">{t('market.group.categories')}</div>
-            {categoryTabs.map((id) => <button key={id} className={navTab === id ? 'active' : ''} onClick={() => switchTab(id)}><TypeGlyph type={id as MarketType | 'webapp' | 'connector'} size={15} />{navLabel[id]}</button>)}
+            {categoryTabs.map((id) => <button key={id} data-market-nav={id} className={navTab === id ? 'active' : ''} onClick={() => switchTab(id)}><TypeGlyph type={id as MarketType | 'webapp' | 'connector'} size={15} />{navLabel[id]}</button>)}
           </div>
           {sources.supported && <SourceNavGroup sources={sources.sources} activeId={sourceKey} onOpen={openSource}
             onAdded={(s) => { toast(t('market.sources.added', { name: s.title })); void sources.reload().then(() => openSource(s.id)) }} onError={(text) => toast(text, true)} />}
@@ -1370,7 +1493,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             {!storeOnly && !window.tangu?.marketBrowseOnly && <button className={navTab === 'installed' ? 'active' : ''} onClick={() => switchTab('installed')}><Library size={15} />{navLabel.installed}</button>}
             {!storeOnly && !window.tangu?.marketBrowseOnly && <button className={navTab === 'updates' ? 'active' : ''} onClick={() => switchTab('updates')}><RefreshCw size={15} />{navLabel.updates}{allUpdatable.length > 0 && <span className="mk-nav-count">{allUpdatable.length}</span>}</button>}
             {/* Extend 的投稿页同时挂在市场与云端设置中;旧包仍可打开网页个人中心。 */}
-            {(!!submissionView || !!window.tangu?.openAccountCenter) && <button className={navTab === 'submit' ? 'active' : ''} onClick={() => switchTab('submit')}><Send size={15} />{navLabel.submit}</button>}
+            {(!!submissionView || !!window.tangu?.openAccountCenter) && <button className={navTab === 'submit' ? 'active' : ''} data-market-nav="submit" onClick={() => switchTab('submit')}><Send size={15} />{navLabel.submit}</button>}
           </div>
         </div>
       </aside>
@@ -1387,7 +1510,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         {notice && (
           <div className={`mk-notice${notice.error ? ' is-error' : ''}${noticePlugin ? ' has-action' : ''}`} role={notice.error ? 'alert' : 'status'} data-market-notice={notice.error ? 'error' : 'ok'}>
             {notice.error ? <AlertCircle size={15} /> : <Check size={15} />}
-            <div className="mk-notice-body"><span>{notice.text}</span>{notice.hint && <small>{notice.hint}</small>}</div>
+            <div className="mk-notice-body"><span>{notice.text}</span>{notice.hint && <small>{notice.hint}</small>}{noticePlugin && depsNote(noticePlugin)}</div>
             {noticePlugin && depsBtn(noticePlugin)}
             {notice.restart && <button className="btn sm primary" data-market-restart disabled={notice.restart === 'running'} onClick={() => void onRestartBackend()}>{notice.restart === 'running' ? t('market.backendRestarting') : t('market.restartBackend')}</button>}
             <button className="mk-notice-close" onClick={() => setNotice(null)} aria-label={t('common.close')}><X size={13} /></button>
@@ -1429,21 +1552,25 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             <div className="mk-detail">
               <div className="mk-detail-hero"><div className="mk-detail-icon"><ItemIcon url={detail.iconUrl} type={detail.type} size={36} /></div><div className="mk-detail-intro"><span className="mk-detail-kind">{kindLabel[detail.type]}{!!requirementText(detail.collected, t) && <span className="mk-tier"> · {requirementText(detail.collected, t)}</span>}</span><h2>{detail.name}</h2>{intro && <p>{intro}</p>}<div className="mk-detail-byline">{!!detail.author && <>{t('market.author')} {detail.author} </>}<PublisherChip label={publisher(detail)} id={detail.id} />{!isSourceCardId(detail.id) ? <><span aria-hidden="true"> · </span>{t('market.downloads', { n: detail.downloads })}</> : isBuiltinCard(detail) && detail.collected ? <><span aria-hidden="true"> · </span>{t('market.count.installsLong', { n: compactCount(detail.downloads, locale) })}</> : null}{!!(detail as { addonCount?: unknown }).addonCount && <><span aria-hidden="true"> · </span><AddonCountChip n={(detail as { addonCount?: unknown }).addonCount} onOpen={addonsTab ? () => setDetailTab('addons') : undefined} /></>}</div></div>
                   <div className="mk-detail-actions">{confirming === detail.id && isSourceCardId(detail.id) && (!isInstalled(detail) || !!scriptsConfirm(detail))
-                    ? <SourceConfirm sourceTitle={detail.origin?.sourceTitle ?? ''} kindLabel={kindLabel[detail.type]} code={CODE_TYPES.has(detail.type)} first={!isInstalled(detail) && !detailSource?.trusted} busy={trusting || !!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => void onConfirmSourceInstall(detail)}
+                    ? <SourceConfirm sourceTitle={detail.origin?.sourceTitle ?? ''} kindLabel={kindLabel[detail.type]} code={CODE_TYPES.has(detail.type)} plugin={pluginRunsCode(detail)} id={detail.id} first={!isInstalled(detail) && !detailSource?.trusted} busy={trusting || !!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => void onConfirmSourceInstall(detail)}
                       scripts={scriptsConfirm(detail) ? <ScriptsConfirmText steps={scriptsConfirm(detail)!.items} collected={detail.collected} sourceTitle={isBuiltinCard(detail) ? undefined : detail.origin?.sourceTitle} /> : undefined} />
+                    : codeConfirmShown
+                    ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); if (installAvailable(detail)) void startInstall(detail) }} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
-                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}</div>
+                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}</div>
               </div>
                   {detailPlugin && <RequiredPlugins p={detailPlugin} store={depsStore(detailPlugin)} />}
                   {detail.type === 'skill' && !isInstalled(detail) && <SkillAgentPicker hint agents={skillAgents} choice={skillChoice[detail.id] ?? null} disabled={!!installing[detail.id]} onChange={(next) => setSkillChoice((m) => ({ ...m, [detail.id]: next }))} />}
                   {isBuiltinCard(detail) && detail.collected && <CollectedNeeds c={detail.collected} />}
               <div className="mk-detail-layout">
-                <main className="mk-detail-main"><nav className="mk-detail-tabs" aria-label={t('market.viewDetails')}>{(window.tangu?.marketBrowseOnly ? ['overview'] : isSourceCardId(detail.id) ? ['overview', ...(detail.collected?.adapted || detail.adapt ? ['adapt'] : []), 'versions'] : ['overview', 'comments', ...(addonsTab ? ['addons'] : []), 'versions']).map(tab => <button key={tab} className={`btn sm ghost ${detailTab === tab ? 'active' : ''}`} aria-pressed={detailTab === tab} data-market-detail-tab={tab} onClick={() => setDetailTab(tab)}>{tab === 'adapt' ? t('market.adapt.tab') : t(`market.${tab}`)}</button>)}</nav>
+                <main className="mk-detail-main"><nav className="mk-detail-tabs" aria-label={t('market.viewDetails')}>{(window.tangu?.marketBrowseOnly ? ['overview'] : isSourceCardId(detail.id) ? ['overview', ...(detail.collected?.adapted || detail.adapt ? ['adapt'] : []), 'versions'] : detail.type === 'automation' ? ['overview', 'comments'] : ['overview', 'comments', ...(addonsTab ? ['addons'] : []), 'versions']).map(tab => <button key={tab} className={`btn sm ghost ${detailTab === tab ? 'active' : ''}`} aria-pressed={detailTab === tab} data-market-detail-tab={tab} onClick={() => setDetailTab(tab)}>{tab === 'adapt' ? t('market.adapt.tab') : t(`market.${tab}`)}</button>)}</nav>
                   {detailTab === 'adapt' && detail.collected ? <AdaptationTab c={detail.collected} adapt={detail.adapt} prereqNames={Object.fromEntries((detail.prereqs ?? []).map((p) => [p.itemId, p.name]))} /> : detailTab === 'comments' ? <MarketDiscussion key={detail.id} item={detail} /> : detailTab === 'addons' && addonsTab ? <MarketAddons key={detail.id} item={detail} onOpen={openDetail} store={addonStore} /> : detailTab === 'versions' ? <MarketVersions key={detail.id} item={detail} appVersion={appVersion} installing={!!installing[detail.id] || (isContentAddon(detail) && (!canPlaceContent() || !addonsEnabled()))} onInstall={version => (isContentAddon(detail) ? setContentVersion({ card: detail, version }) : void onInstall(detail, version))} installedVersion={installedEntry(detail)?.version} pinnedVersion={updateItem(detail)?.pinnedVersion} kept={keptOf(detail)} onRollback={version => void onRollback(detail, version)} /> : <>{!!shownTags(detail).length && <div className="mk-tags">{shownTags(detail).map(tag => <span key={tag}>{tag}</span>)}</div>}
                     {detail.summary && detail.summary !== intro && detail.summary !== detail.description &&
                       <details className="mk-full-summary"><summary>{t('market.browse.publisherSummary')}</summary><p className="mk-description">{detail.summary}</p></details>}
                     {detail.description && <p className="mk-description">{detail.description}</p>}
+                    {detail.type === 'automation' && detail.automation && <><h3 className="mk-detail-section-title">{t('market.auto.flow')}</h3><AutomationFlow facts={detail.automation} /></>}
+                    {detail.type !== 'automation' && shownIncluded(detail.includesAutomations).length > 0 && <IncludedAutomations list={shownIncluded(detail.includesAutomations)} />}
                     {detail.readme ? <>
                       <h3 className="mk-detail-section-title">{t('market.browse.guide')}</h3>
                       <div className="mk-readme md-body"><Markdown content={splitFrontmatter(detail.readme).body} /></div>
@@ -1452,8 +1579,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                   </>}
                 </main>
                 <aside className="mk-detail-sidebar">
-                  {isBuiltinCard(detail) ? <CollectedTrustRow /> : isSourceCardId(detail.id) ? <SourceTrustRow sourceTitle={detail.origin?.sourceTitle ?? ''} /> : <div className="mk-trust-row"><ShieldCheck size={17} /><div><strong>{t('market.reviewed')}</strong><span>{t('market.reviewedHint')}</span></div></div>}
-                  <MarketRequirements item={detail} version={appVersion} /><dl className="mk-facts"><div><dt>{t('market.forsionVersion')}</dt><dd>{requirementsText(detail)}</dd></div>{!isBuiltinCard(detail) && <div><dt>ID</dt><dd className="mk-id-value">{detail.id}<button className="btn sm ghost" onClick={async () => { try { await navigator.clipboard.writeText(detail.id); toast(t('market.browse.copyOk')) } catch { toast(t('market.browse.copyFail'), true) } }}>{t('market.copyId')}</button></dd></div>}{!!detail.platforms?.length && <div><dt>{t('market.platform')}</dt><dd>{detail.platforms.join(' · ')}</dd></div>}<div><dt>{t('market.type')}</dt><dd>{kindLabel[detail.type]}</dd></div>{!isBuiltinCard(detail) && <div><dt>{t('market.version')}</dt><dd>{detail.latestVersion ? `v${detail.latestVersion}` : t('market.unknown')}</dd></div>}{isDesktopOnlyItem(detail) && <div><dt>{t('market.platform')}</dt><dd>{t('market.desktopOnly')}</dd></div>}{!!entitlementLabel(detail) && <div data-market-entitlement-fact={detail.id}><dt>{t('market.access')}</dt><dd title={t('market.requiresHint')}>{entitlementLabel(detail)}</dd></div>}{networkOf(detail).length > 0 && <div data-market-network={detail.id}><dt>{t('market.network')}</dt><dd className="mk-id-value">{networkOf(detail).join(t('common.listSep'))}</dd></div>}{capsOf(detail).length > 0 && <div data-market-capabilities={detail.id}><dt>{t('market.capabilities')}</dt><dd>{capsOf(detail).join(t('common.listSep'))}</dd></div>}<div><dt>{t('market.source')}</dt><dd>{isSourceCardId(detail.id) && detail.origin ? t('market.sources.factSource', { name: detail.origin.sourceTitle, kind: detail.source === 'github' ? 'GitHub' : detail.source === 'npm' ? 'npm' : t('market.sources.kind.url') }) : detail.source === 'github' ? 'GitHub' : detail.source === 'npm' ? 'npm' : t('market.sourceUpload')}</dd></div>{detailSource && detailSource.origin !== 'builtin' && <div data-store-source-address><dt>{t('market.sources.factAddress')}</dt><dd className="mk-id-value">{detailSource.uri.replace(/^https?:\/\//, '')}</dd></div>}{!!formatDate(detail.updatedAt || detail.createdAt) && <div><dt>{t('market.updated')}</dt><dd>{formatDate(detail.updatedAt || detail.createdAt)}</dd></div>}{isBuiltinCard(detail) && detail.collected && <CollectedFacts c={detail.collected} commit={detail.commit} updatedAt={detail.updatedAt} />}{gone(detail) && <div data-market-upstream-deleted-fact><dt>{t('market.upstreamDeleted')}</dt><dd>{t('market.upstreamDeletedHint')}</dd></div>}</dl>
+                  {isBuiltinCard(detail) ? <CollectedTrustRow /> : isSourceCardId(detail.id) ? <SourceTrustRow sourceTitle={detail.origin?.sourceTitle ?? ''} />
+                    : storeUnreviewed(detail) ? <div className="mk-trust-row mk-src-trust" data-market-review="unreviewed"><ShieldAlert size={17} /><div><strong>{t('market.review.unreviewed')}</strong><span>{t('market.unreviewedHint')}</span></div></div>
+                    : <div className="mk-trust-row" data-market-review="reviewed"><ShieldCheck size={17} /><div><strong>{t('market.reviewed')}</strong><span>{t('market.reviewedHint')}</span></div></div>}
+                  <MarketRequirements item={detail} version={appVersion} /><dl className="mk-facts">{detail.type === 'automation' && detail.automation && automationFactRows(t, detail.automation).map(([k, dt, dd]) => <div key={k} data-market-auto-fact={k}><dt>{dt}</dt><dd>{dd}</dd></div>)}{detail.type !== 'automation' && shownIncluded(detail.includesAutomations).length > 0 && <div data-market-includes-fact><dt>{t('market.auto.includes')}</dt><dd>{t('market.auto.includedN', { n: shownIncluded(detail.includesAutomations).length })}</dd></div>}<div><dt>{t('market.forsionVersion')}</dt><dd>{requirementsText(detail)}</dd></div>{!isBuiltinCard(detail) && <div><dt>ID</dt><dd className="mk-id-value">{detail.id}<button className="btn sm ghost" onClick={async () => { try { await navigator.clipboard.writeText(detail.id); toast(t('market.browse.copyOk')) } catch { toast(t('market.browse.copyFail'), true) } }}>{t('market.copyId')}</button></dd></div>}{!!detail.platforms?.length && <div><dt>{t('market.platform')}</dt><dd>{detail.platforms.join(' · ')}</dd></div>}<div><dt>{t('market.type')}</dt><dd>{kindLabel[detail.type]}</dd></div>{!isBuiltinCard(detail) && <div><dt>{t('market.version')}</dt><dd>{detail.latestVersion ? `v${detail.latestVersion}` : t('market.unknown')}</dd></div>}{isDesktopOnlyItem(detail) && <div><dt>{t('market.platform')}</dt><dd>{t('market.desktopOnly')}</dd></div>}{!!entitlementLabel(detail) && <div data-market-entitlement-fact={detail.id}><dt>{t('market.access')}</dt><dd title={t('market.requiresHint')}>{entitlementLabel(detail)}</dd></div>}{networkOf(detail).length > 0 && <div data-market-network={detail.id}><dt>{t('market.network')}</dt><dd className="mk-id-value">{networkOf(detail).join(t('common.listSep'))}</dd></div>}{capsOf(detail).length > 0 && <div data-market-capabilities={detail.id}><dt>{t('market.capabilities')}</dt><dd>{capsOf(detail).join(t('common.listSep'))}</dd></div>}<div><dt>{t('market.source')}</dt><dd>{isSourceCardId(detail.id) && detail.origin ? t('market.sources.factSource', { name: detail.origin.sourceTitle, kind: detail.source === 'github' ? 'GitHub' : detail.source === 'npm' ? 'npm' : t('market.sources.kind.url') }) : detail.source === 'github' ? 'GitHub' : detail.source === 'npm' ? 'npm' : t('market.sourceUpload')}</dd></div>{detailSource && detailSource.origin !== 'builtin' && <div data-store-source-address><dt>{t('market.sources.factAddress')}</dt><dd className="mk-id-value">{detailSource.uri.replace(/^https?:\/\//, '')}</dd></div>}{!!formatDate(detail.updatedAt || detail.createdAt) && <div><dt>{t('market.updated')}</dt><dd>{formatDate(detail.updatedAt || detail.createdAt)}</dd></div>}{isBuiltinCard(detail) && detail.collected && <CollectedFacts c={detail.collected} commit={detail.commit} updatedAt={detail.updatedAt} />}{gone(detail) && <div data-market-upstream-deleted-fact><dt>{t('market.upstreamDeleted')}</dt><dd>{t('market.upstreamDeletedHint')}</dd></div>}</dl>
                   {!isSourceCardId(detail.id) && listing?.storefront &&
                     <button className="mk-repo-link" onClick={() => openBrowser(`https://forsion.net${locale === 'zh' ? '/zh' : ''}/market/item/${encodeURIComponent(detail.id)}`)}><Globe size={14} />{t('market.browse.site')}<ExternalLink size={12} /></button>}
                   {detail.npmPackage && <a className="mk-repo-link" href={`https://www.npmjs.com/package/${encodeURIComponent(detail.npmPackage)}`} target="_blank" rel="noreferrer"><Package size={14} />{detail.npmPackage}<ExternalLink size={12} /></a>}

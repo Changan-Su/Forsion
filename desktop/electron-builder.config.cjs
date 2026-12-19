@@ -5,7 +5,7 @@
 const { readFileSync } = require('fs')
 const { join } = require('path')
 const { backendDependencyFilter } = require('./build/backend-dependencies.cjs')
-const { fileAssociationsFor, createNsisInclude } = require('./build/file-associations.cjs')
+const { sharedAssociationsFor, officeAssociationsFor, createNsisInclude } = require('./build/file-associations.cjs')
 // builder 26.15.3's modern 7za auto-selects ARM64 for bundled ARM PE files, but
 // NSIS's install-time decoder cannot read that filter (#9983). Pin every build
 // entry (including cross-host --win) to the compatible lossless BCJ filter.
@@ -73,10 +73,12 @@ module.exports = {
   protocols: [{ name: 'Forsion', schemes: ['forsion'] }],
   // 外部文件打开(Finder 打开方式 / 拖到 Dock / 双击):文件进 wsfile 临时标签页,不导入笔记库(main.ts deliverOpenFile)。
   // mac:.pdf 只登记成 Alternate(出现在「打开方式」里,不顶掉 Preview);.md 给 Default,没别的应用认领时 Forsion 就是默认。
+  // .docx/.xlsx/.pptx 同 .pdf:Viewer + Alternate,只进「打开方式」,由认领这些后缀的插件只读打开;宏后缀与 .csv 不登记。
   // win:NSIS 装机写 HKCU\Software\Classes\.<ext> 的默认 ProgID + OpenWithProgids —— Win10+ 用户选过的(UserChoice,
   // 如 Edge 打 PDF)不受影响,.md 这种没人认领的会直接归 Forsion。name 即 ProgID,卸载时整键删除 → 必须带 Forsion 前缀免得撞别家,
   // 还得按产品分开(全家桶 / Amadeus / Basic 可同装,共用一个 ProgID 会互相覆盖命令、卸一个删掉另一个的)。
-  fileAssociations: fileAssociationsFor(product.id),
+  // Office 三项只挂在 mac / win 上(Linux .desktop 的 MimeType 没有 rank,会成为无人认领时的兜底默认)。
+  fileAssociations: sharedAssociationsFor(product.id),
   artifactName: product.artifactPrefix + artifactSuffix + '-${version}-${arch}.${ext}',
   extraMetadata: { forsionBundleExtend: bundleExtend },
   files: [
@@ -177,6 +179,7 @@ module.exports = {
     // 架构跟 CLI(CI 是 --mac --arm64),两个目标同一个架构;zip 里的 .app 与 dmg 里的是同一份已签名、已公证、钉了票据的包。
     target: reuseNotaryZip ? ['dmg'] : ['dmg', 'zip'],
     icon: 'build/icon.icns',
+    fileAssociations: officeAssociationsFor(product.id),
     // Developer ID signing + notarization only when macDeveloperId (certificate: CSC_KEYCHAIN prepared by CI from the
     // MAC_CSC_LINK secret, or CSC_LINK / CSC_NAME locally; notarization: APPLE_API_KEY / _KEY_ID / _ISSUER or APPLE_KEYCHAIN_PROFILE).
     // Otherwise identity stays null and afterPack's ad-hoc signature is what ships, exactly as before.
@@ -198,7 +201,7 @@ module.exports = {
   // 安装窗口的背景图与图标位置(含「窗口大小跟着背景图走」那条坑)见 build/dmg-layout.cjs。
   // 背景图和说明文件里写的是「Forsion」:单品变体(目前都不出 mac 安装包)用 dmg-builder 的缺省窗口,要发时各配一套。
   ...(product.id === 'forsion' ? { dmg: { ...require('./build/dmg-layout.cjs'), ...(reuseNotaryZip ? {format: 'ULFO', writeUpdateInfo: false} : {}) } } : {}),
-  win: { target: 'nsis', icon: 'build/icon.ico' },
+  win: { target: 'nsis', icon: 'build/icon.ico', fileAssociations: officeAssociationsFor(product.id) },
   // 卸载时询问是否清除用户数据(~/.forsion、~/Forsion、%APPDATA%\Forsion);见 build/installer.nsh。
   nsis: {
     include: createNsisInclude(product.id),

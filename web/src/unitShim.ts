@@ -34,6 +34,23 @@ interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServic
 
 const base = (): URL => new URL('.', document.baseURI)
 
+/** A directory reply: a 200 whose body cannot be read (or times out) throws, so it counts as a failed read,
+ *  never as "200 but not the new shape" (which would fall back to the older roster). */
+export async function directoryReply(response: Pick<Response, 'status' | 'json'>): Promise<{ status: number; json: unknown }> {
+  if (response.status === 200) return { status: 200, json: await response.json() }
+  return { status: response.status, json: await response.json().catch(() => null) }
+}
+
+/** The central API base directory `workspace` paths resolve against, on member pages and public entries alike:
+ *  `<accountOrigin>/api` (https origins only). Never this page's account transport base (it may be a local proxy). */
+export function centralApiBase(origin: string | null | undefined): string | null {
+  if (!origin) return null
+  try {
+    const url = new URL(origin)
+    return url.protocol === 'https:' && url.origin === origin ? url.origin + '/api' : null
+  } catch { return null }
+}
+
 /** 未配对时的页内配对流:请求 → 双侧展示同一 6 位码 → 轮询 → 拿到令牌。取消/失败返回 null。 */
 async function pairFlow(meta: UnitMeta): Promise<string | null> {
   const root = document.createElement('div')
@@ -435,6 +452,14 @@ export async function installUnitShim(): Promise<boolean> {
       } : {}),
       onAuthChanged: account.subscribe,
     } : {}),
+    // Member page: the account's unit directory through the same-origin read-only service proxy (the service
+    // allow-lists this path). No older interface to fall back to here: when it fails the section is not drawn.
+    ...(member ? {
+      unitsDirectory: async () => {
+        return directoryReply(await member.account.request('/units/directory', { signal: AbortSignal.timeout(8000) }))
+      },
+      unitDirectoryInfo: () => ({ apiBase: centralApiBase(services?.accountOrigin), accountId: 'member:' + member.userId, member: true }),
+    } : {}),
     ...(visitor ? {
       onAuthWillChange: visitor.onAuthWillChange,
       // Public Unit directory of this operator (account panel). Fixed read-only path, like accountQuota.
@@ -442,6 +467,12 @@ export async function installUnitShim(): Promise<boolean> {
         if (!visitor.account.getIdentity()) return { status: 401, json: null }
         const response = await visitor.capability.request('/units/web-entries', { signal: AbortSignal.timeout(8000) })
         return { status: response.status, json: await response.json().catch(() => null) }
+      }, unitsDirectory: async () => {
+        if (!visitor.account.getIdentity()) return { status: 401, json: null }
+        return directoryReply(await visitor.capability.request('/units/directory', { signal: AbortSignal.timeout(8000) }))
+      }, unitDirectoryInfo: () => {
+        const id = visitor.account.getIdentity()
+        return { apiBase: centralApiBase(services?.accountOrigin), accountId: id ? meta.account!.apiBase + '::' + id.userId : null, member: false }
       } } : {}),
     } : {}),
     ...(local && !delegated ? { backendStatus: async () => {

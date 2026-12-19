@@ -152,6 +152,8 @@ export interface SessionRecord {
   queued?: boolean
   /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
   last_failure?: { kind: RunErrorKind; error: string }
+  /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
+  last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
   updated_at: string
   // P1-K6
@@ -287,7 +289,33 @@ export interface MuseTriggerInfo {
   notice?: string
   /** 内容版本指纹(GET / 保存时现算):构建器保存时原样带回 `expectedRev`,对不上引擎回 409。旧引擎没有。 */
   rev?: string
+  /** 插件随包模板的出处(只是记录,不放行任何动作);经代理读时只留 kind / plugin / key / rev。 */
+  origin?: MuseTriggerOrigin
+  /** 用户改过内容:插件新版不再盖它,只在列表里给 updateAvailable。 */
+  edited?: boolean
+  /** 被「插件停用」关掉的模板实例(插件启用后自动开回);用户 / 构建器的任何保存都会清掉它。 */
+  pausedByPlugin?: boolean
 }
+/** 规则上的 `origin`(引擎 TriggerOrigin 的投影)。构建器保存草稿时原样带回,引擎核模板在、版本对得上。 */
+export interface MuseTriggerPluginOrigin {
+  kind: 'plugin-template'
+  plugin: string
+  key: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+  vault?: string
+}
+/** 从商店自动化条目添加的规则(只是出处记录,不放行任何动作);经代理读时只留 kind / itemId / version / rev。 */
+export interface MuseTriggerMarketOrigin {
+  kind: 'market'
+  itemId: string
+  version: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+}
+export type MuseTriggerOrigin = MuseTriggerPluginOrigin | MuseTriggerMarketOrigin
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */
 export interface AgentScheduleEntry {
@@ -1081,6 +1109,16 @@ export interface ApprovalRequest {
   /** 动作落在用户自己的浏览器标签上(12-07 按网站放行;引擎 approvals.BrowserApprovalInfo 镜像,reducer 白名单清洗):
    *  卡上写网站、不给「总允许」;siteGrant 时给「允许 <网站>」(兑现 approve_site)。旧引擎没有。 */
   browser?: ApprovalBrowser
+  /** 要执行的工具来自拓展(插件二次拓展):包的目录名、生效插件 id、叠在哪几个原插件上(reducer 白名单清洗)。
+   *  卡上写「来自拓展 · …」;没有归属的工具不带。旧引擎没有。 */
+  addon?: ApprovalAddon
+}
+
+/** approval_request.addon:package = 共享 plugins/ 下的目录名;id = 拓展的生效插件 id;extends = 原插件 id。客户端换成显示名。 */
+export interface ApprovalAddon {
+  package: string
+  id?: string
+  extends: string[]
 }
 
 /** approval_request.browser:site = 动作此刻落在的网站(origin,说不准就没有);siteGrant = 卡上给不给「允许这个网站」。 */
@@ -1429,6 +1467,76 @@ export interface UnitSharedInfo {
   enter: 'frame' | 'none'
   /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
   open?: { kind: 'space'; plugin: string }
+  /** Why the row is limited (unit directory v1): frozen / expired / read-only …; ways in may still work. */
+  blocked?: 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+  /** The directory could not read this Unit's status: draw no status, not grey. */
+  statusUnknown?: boolean
+  /** Registered to this account: entered through the device route first (the UnitInfo carries its device details). */
+  device?: boolean
+}
+
+// ── The account's unit directory (GET /units/directory, v1). Parsing and checks: desktop/shared/unitDirectory.ts ──
+export type DirectoryKind = 'device' | 'personal-island' | 'org-island' | 'public-island'
+export type DirectoryRole = 'owner' | 'admin' | 'member' | 'visitor'
+export type DirectoryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
+export type DirectoryBlocked = 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+export type DirectorySourceState = 'ok' | 'unavailable' | 'absent'
+export type DirectorySourceName = 'devices' | 'orgs' | 'public' | 'personal'
+export type DirectorySources = Record<DirectorySourceName, DirectorySourceState>
+
+/** One way into a row, in the order the service suggests. */
+export type DirectoryEnter =
+  | { via: 'device' }
+  | { via: 'workspace'; path: string }
+  | { via: 'entry'; url: string }
+  | { via: 'frame'; webUrl: string }
+  | { via: 'space'; plugin: string }
+
+/** Device details, only on rows the account owns. */
+export interface DirectoryDevice {
+  /** The hub's device kind as sent (desktop, phone, server, …); unknown values are kept, not coerced. */
+  kind?: string
+  caps?: UnitInfo['caps']
+  capsAt?: string | null
+  capsLive?: boolean
+  lanUrl?: string | null
+  alias?: string | null
+  registeredName?: string | null
+  lastSeenAt?: string | null
+}
+
+export interface DirectoryRow {
+  id: string
+  kind: DirectoryKind
+  name: string
+  icon: string | null
+  platform: string | null
+  /** Organization rows are grouped by it; null for the other kinds (grouped by kind). */
+  group: { id: string; title: UnitSharedLabel } | null
+  role: DirectoryRole
+  roleLabel: UnitSharedLabel | null
+  /** Organization rows: null = frozen or expired. Other kinds: write. */
+  access: 'write' | 'read' | null
+  status: DirectoryStatus
+  enter: DirectoryEnter[]
+  /** Why it is limited; `enter` may still hold ways in (e.g. `space` on a frozen organization). */
+  blocked?: DirectoryBlocked
+  device?: DirectoryDevice
+  /** Public rows: the place shown in grey (older entry roster only; the v1 reply may omit it). */
+  place?: UnitSharedLabel | null
+  /** Both languages of the name, when the source had them (older entry roster). */
+  names?: UnitSharedLabel
+}
+
+export interface UnitDirectory {
+  /** Where "My Forsion" goes; null = do not draw that row. */
+  home: { url: string } | null
+  /** The central account origin (no `/api`) web pages resolve `workspace` paths against; null = not sent / not valid. */
+  accountOrigin?: string | null
+  sources: DirectorySources
+  rows: DirectoryRow[]
+  /** Client side only: sources where this read dropped a row it could not parse (so the list is not the whole truth). */
+  incomplete?: Partial<Record<DirectorySourceName, true>>
 }
 
 /** The local Agents view never receives subscription point counts or provider credentials. */
