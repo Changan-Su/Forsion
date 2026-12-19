@@ -3421,7 +3421,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // Muse 来源的「先弹卡」(2026-12-19,随用随走第 4 项):停用时撤;处理器只在插件还活着时被调
             registerSourceOpener: (open: PluginCalendarSourceOpener) => {
               if (!ctxAlive() || typeof open !== 'function') return () => {}
-              return scope.own('subscription', registerCalendarSourceOpener(pluginId, (req) => (ctxAlive() ? open(req) : false)), 'calendarSourceOpener')
+              // 停用发生在插件处理的半路:它回的 true 不算(弹出的东西已随停用收掉),让宿主退回整页
+              const guarded = async (req: Parameters<PluginCalendarSourceOpener>[0]): Promise<boolean> => ctxAlive() && (await open(req)) === true && ctxAlive()
+              return scope.own('subscription', registerCalendarSourceOpener(pluginId, guarded), 'calendarSourceOpener')
             } }
         : {}),
       ensureMember: (dbPath: string, dateColId: string, checkboxColId?: string) => {
