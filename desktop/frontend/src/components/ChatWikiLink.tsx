@@ -161,7 +161,7 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
       // 12-19「随用随走」:有挂点(ChatView 里、不在悬停预览里)→ 右边迷你会话小窗;⌘ 新标签;没挂点照旧整页
       <a className="wikilink" data-session-link={sessionId} onClick={(e) => {
         const nt = newTabOf(e)
-        if (peekHost && !beside && !nt) { void import('../sessionNav').then((m) => m.peekSession(peekHost, sessionId, label)); return }
+        if (peekHost && !beside && !nt) { e.stopPropagation(); void import('../sessionNav').then((m) => m.peekSession(peekHost, sessionId, label)); return }
         void import('../sessionNav').then((m) => m.openSession(sessionId, nt))
       }}>
         {label}

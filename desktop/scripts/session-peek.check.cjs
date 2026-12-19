@@ -136,12 +136,14 @@ async function main() {
     // ── S6 小窗里点 P 的子会话行 → 小窗就地换成它(不挂到没开面板的 P 下)──
     await win.locator(`.child-chat-panel [data-child-session="${C}"]`).first().click()
     await win.locator(`[data-peek-session="${C}"]`).waitFor({ timeout: 10_000 }).catch(() => {})
+    await win.locator('.child-chat-panel #tocmsg-ca1').first().waitFor({ timeout: 10_000 }).catch(() => {})
     const s6 = await state()
-    r.check('S6 小窗里点子会话行 → 小窗换成它,主区仍是 K', s6.panel === C && s6.mainK && !s6.mainP, JSON.stringify(s6))
+    const panelC = await win.locator('.child-chat-panel #tocmsg-ca1').count()
+    r.check('S6 小窗里点子会话行 → 小窗换成它(载出它的消息),主区仍是 K', s6.panel === C && panelC > 0 && s6.mainK && !s6.mainP, JSON.stringify({ ...s6, panelC }))
 
     // ── S5 进入完整会话 ──
     await win.locator('[data-peek-open-full]').click()
-    await win.locator('#tocmsg-pa1').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await win.locator('#tocmsg-ca1').first().waitFor({ timeout: 10_000 }).catch(() => {})
     await sleep(500)
     const s5 = await state()
     const mainC = await win.evaluate(() => [...document.querySelectorAll('#tocmsg-ca1')].some((el) => !el.closest('.child-chat-panel')))

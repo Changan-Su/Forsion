@@ -61,9 +61,13 @@ function pinnedChatTarget(): { id: string; follows: boolean } | undefined {
  * ⌘/Ctrl 点照旧开新标签。不改活动会话、不建父子关系(peer 目标不继承父会话的引擎路由,按它自己的绑定走)。
  * host = 小窗挂在哪个会话下(ChatView 经 ChatWikiLink 的 SessionPeekHost 给);没有(新对话、Mini、手机、子会话小窗里、悬停预览)→ 照旧整页。
  */
-export function peekSession(host: string | null | undefined, id: string, title: string, e?: { metaKey?: boolean; ctrlKey?: boolean }): void {
+export function peekSession(host: string | null | undefined, id: string, title: string, e?: { metaKey?: boolean; ctrlKey?: boolean; stopPropagation?: () => void }): void {
   if (e?.metaKey || e?.ctrlKey) { openSession(id, { newTab: true }); return }
-  if (!host || host === id) { openSession(id); return }
+  if (!host) { openSession(id); return }
+  // 进了小窗就别再冒泡:画布卡片的点击会顺手 pick() 切走主区那一支,小窗跟着消失
+  e?.stopPropagation?.()
+  // 指回挂点自己(小窗里点「来自 A」,A 就是眼前这段)= 回到眼前:收起小窗,不走全局导航
+  if (host === id) { useChildChat.getState().close(host); return }
   useChildChat.getState().open(host, { id: `peek:${id}`, sessionId: id, title, peer: true })
 }
 

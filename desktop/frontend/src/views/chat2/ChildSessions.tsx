@@ -18,7 +18,7 @@ import { useSessionAttention } from '../../stores/attentionStore'
 import { useChildChat } from '../../stores/childChatStore'
 import { listMessages, retryChildSession, type SavedAside } from '../../services/backendService'
 import { isRunErrorKind, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
-import { targetForSession } from '../../services/engine/targets'
+import { inheritChildRows, targetForSession } from '../../services/engine/targets'
 import { openSession, peekSession } from '../../sessionNav'
 import { SessionPeekHost } from '../../components/ChatWikiLink'
 import { registerMessages, useI18n } from '../../i18n'
@@ -186,7 +186,8 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
     if (e.metaKey || e.ctrlKey) { openSession(s.id, { newTab: true }); return }
     // 在迷你小窗里看别的会话时(挂点 ≠ 这一行的主会话):小窗就地换成这个子会话;挂到 parentId 下会落在一个没开面板的会话上,
     // 点了没反应,等整页进那个会话时小窗又自己弹出来
-    if (peekHost && peekHost !== parentId) { peekSession(peekHost, s.id, title); return }
+    // 路由仍按真实关系核:子会话跟发起它的会话在同一台,绑不上(撞上别处的会话)就不开 —— 同 useChildChat.open 对子会话的那道检查
+    if (peekHost && peekHost !== parentId) { if (inheritChildRows([{ sessionId: s.id }], openerId).length) peekSession(peekHost, s.id, title, e); return }
     useChildChat.getState().open(parentId, { id: s.id, sessionId: s.id, title })
   }
   // 排队中 = 在跑、但模型请求在通道闸前等(同一通道撞了限流 / 到了并发上限);失败 = 没在跑、最近一轮失败了(引擎会话列表 last_failure)
@@ -195,7 +196,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
   const { retry, busy } = useRetryChild(openerId, s.id)
   return (
     <div className="t2-child-row" role="button" tabIndex={0} data-child-session={s.id} data-status={failed ? 'failed' : status === 'run' && s.queued ? 'queued' : status || 'seen'} onClick={open}
-      onKeyDown={(e) => { if (e.key === 'Enter') open(e) }}>
+      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(e) }}>
       <span className="t2-child-lead"><MessageSquare size={15} /></span>
       <span className="t2-child-title">{title}</span>
       {/* 芯片放在状态格里(行是四列 grid,另起一格会把下一行的 grid-column 2/4 挤歪) */}
@@ -250,7 +251,7 @@ function BranchRow({ s, status }: { s: SessionRecord; status: RowStatus }) {
   // 12-19「随用随走」:点 = 右边小窗里看一眼 / 回一句,眼前这支不换;⌘ 新标签;小窗里「进入完整会话」才整页换
   const go = (e: React.MouseEvent | React.KeyboardEvent): void => peekSession(peekHost, s.id, displaySessionTitle(s.title, t), e)
   return (
-    <div className="t2-child-row" role="button" tabIndex={0} data-branch-session={s.id} data-status={status || 'seen'} onClick={go} onKeyDown={(e) => { if (e.key === 'Enter') go(e) }}>
+    <div className="t2-child-row" role="button" tabIndex={0} data-branch-session={s.id} data-status={status || 'seen'} onClick={go} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) go(e) }}>
       <span className="t2-child-lead"><GitBranch size={15} /></span>
       <span className="t2-child-title">{displaySessionTitle(s.title, t)}</span>
       <span className={`t2-child-state${status === 'wait' ? ' wait' : ''}`}>{t(status === 'run' ? 'childs.st.run' : status === 'wait' ? 'childs.st.wait' : 'fork.branch')}<StatusMark status={status} inline /></span>

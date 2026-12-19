@@ -15,6 +15,7 @@ import { subChatRows, type SubChatRow } from './subChatRows'
 import { BtwPanel } from './BtwPanel'
 import { agentName, agentNames } from '../../agentName'
 import { openSession } from '../../sessionNav'
+import { displaySessionTitle } from '../../sessionTitle'
 import './childChat.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
@@ -86,6 +87,10 @@ export function SubChatStatus({ sessionId }: { sessionId: string }) {
 
 export function ChildChatPanel({ parentId }: { parentId: string }) {
   const target = useChildChat((s) => s.selected[parentId])
+  const { t } = useI18n()
+  // peer 小窗的标题用会话自己的名字(链接别名可能只是「这里」;改名、切语言跟着走),没拿到详情前先用打开时给的
+  const peerTitle = useChildChat((s) => (target?.peer && target.sessionId ? s.sessions[target.sessionId]?.title : undefined))
+  const shownTitle = target?.peer && peerTitle !== undefined ? displaySessionTitle(peerTitle, t) : target?.title
   const member = useApp((s) => target?.slug ? s.teamWorkBySession[parentId]?.[target.slug] : undefined)
   const sessionId = member?.sessionId || target?.sessionId
   const runId = member?.runId || target?.runId
@@ -95,7 +100,6 @@ export function ChildChatPanel({ parentId }: { parentId: string }) {
   const fraction = useApp((s) => s.deskBySession[parentId]?.fraction ?? (target?.aside ? 0.37 : 0.52))
   const root = useRef<HTMLDivElement>(null)
   const grip = useDeskGrip(parentId, root)
-  const { t } = useI18n()
   const [ready, setReady] = useState('')
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -183,7 +187,7 @@ export function ChildChatPanel({ parentId }: { parentId: string }) {
     <div className="agent-desk-inner">
       <div className="agent-desk-head">
         {target.peer ? <MessageSquare size={16} /> : <SubAgentGlyph title={target.title} slug={target.slug} />}
-        <strong className="agent-desk-title">{target.title}</strong><span className="agent-desk-note">{t(target.peer ? 'childchat.peer' : 'childchat.title')}</span>
+        <strong className="agent-desk-title" title={shownTitle}>{shownTitle}</strong><span className="agent-desk-note">{t(target.peer ? 'childchat.peer' : 'childchat.title')}</span>
         {/* 进入完整会话 = 原来点链接的整页打开;先收起小窗,否则回到这段对话时它还开着 */}
         {target.peer && sessionId && <button className="icon-btn" data-peek-open-full aria-label={t('childchat.openFull')} title={t('childchat.openFull')} onClick={() => { leaf.close(); openSession(sessionId) }}><Maximize2 size={15} /></button>}
         <button className="icon-btn" aria-label={t('teamdesk.collapse')} onClick={leaf.close}><X size={16} /></button>
