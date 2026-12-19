@@ -492,9 +492,16 @@ async function run() {
     const teamRow = win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Atlas team' }).first()
     await teamRow.click()
     // 12-19 回归:对话列直属子节点里 HistorianStatus 与正文 ErrorBoundary 同 key(会话 id)→ 正文一份份叠、渲染线程死循环。
-    // 正文必须只有一份;卡死时 evaluate 不回,用超时给出明确报错(取证:AP_DIAG=<文件> 见 lib/render-loop-diag.cjs)
-    const bodies = await Promise.race([win.locator('.t2-chat-col > .t2-chat-body').count(), new Promise((r) => setTimeout(() => r('renderer stuck'), 10_000))])
-    assert.equal(bodies, 1, 'one chat body per chat column (duplicate sibling keys stack bodies and loop the renderer)')
+    // 主区那一列正文必须只有一份;卡死时 evaluate 不回,用超时给出明确报错(取证:AP_DIAG=<文件> 见 lib/render-loop-diag.cjs)
+    const oneChatBody = async (when) => {
+      let timer
+      const n = await Promise.race([
+        win.locator('.wb-view--main .t2-chat-col').first().locator(':scope > .t2-chat-body').count(),
+        new Promise((r) => { timer = setTimeout(() => r('renderer stuck'), 10_000) }),
+      ]).finally(() => clearTimeout(timer))
+      assert.equal(n, 1, `one chat body in the main chat column ${when} (duplicate sibling keys stack bodies and loop the renderer)`)
+    }
+    await oneChatBody('after opening the session')
     await win.locator('[data-team-desk="status"] [data-slug="research"]').click()
     const panel = win.locator('.child-chat-panel')
     await panel.locator('[data-chat-surface="child-chat"]').waitFor()
@@ -513,6 +520,7 @@ async function run() {
     // 负对照:主会话的活动流从第一次轮询就带着一条提名 → 属于历史,不许弹卡。
     for (let i = 0; i < 40 && historianPolls.main < 2; i++) await win.waitForTimeout(250)
     assert.ok(historianPolls.main >= 2, `HistorianStatus polls the active session (polls=${historianPolls.main})`)
+    await oneChatBody('once HistorianStatus is mounted and polling') // 它在场、ChatView 又重渲过几轮,同 key 的话此时早已叠起来
     assert.equal(await win.locator('.ntf').filter({ hasText: '有新的进化记录候选' }).count(), 0, 'A nomination already present on the first poll is history, not news')
     await panel.locator('.agent-desk-head button').click()
     await win.locator('.dv-edge-right').click()

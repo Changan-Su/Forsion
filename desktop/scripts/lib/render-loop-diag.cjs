@@ -21,7 +21,8 @@ async function startDiag(win, app, file) {
   const t0 = Date.now()
   const out = (o) => fs.appendFileSync(file, JSON.stringify({ t: Date.now() - t0, ...o }) + '\n')
 
-  await win.context().addInitScript(() => {
+  // 只挂在这一页、watch() 完就撤:后面台架里的再次重载不再带探针
+  const init = await win.addInitScript(() => {
     const d = (window.__rlDiag = { su: {}, suN: 0, ins: 0, rem: 0, insStacks: [] })
     const trim = (stack, from, to) => String(stack).split('\n').slice(from, to).map((x) => x.trim().replace(/\(.*\/assets\//, '(').slice(0, 90)).join(' < ')
     const isBody = (n) => n && n.nodeType === 1 && n.classList.contains('t2-chat-body')
@@ -30,6 +31,7 @@ async function startDiag(win, app, file) {
     Node.prototype.insertBefore = function (n, r) { noteIns(n); return ib.call(this, n, r) }
     Node.prototype.appendChild = function (n) { noteIns(n); return ac.call(this, n) }
     Node.prototype.removeChild = function (n) { if (isBody(n)) d.rem++; return rc.call(this, n) }
+    window.__rlRestore = () => { Node.prototype.insertBefore = ib; Node.prototype.appendChild = ac; Node.prototype.removeChild = rc }
     const name = (f) => { const t = f.type; return ((typeof t === 'string' ? t : t && (t.displayName || t.name)) || 'tag' + f.tag) + (f.key != null ? '[' + f.key + ']' : '') }
     window.__rlProbe = () => {
       const col = document.querySelector('.t2-chat-col')
@@ -68,7 +70,8 @@ async function startDiag(win, app, file) {
   return {
     async watch() {
       let healthy = 0
-      for (let i = 0; i < 30; i++) {
+      let i = 0
+      for (; i < 30; i++) {
         const snap = await Promise.race([
           win.evaluate(() => new Promise((res) => {
             const rows = [...document.querySelectorAll('.t2s-srow, .t2o-row')]
@@ -98,7 +101,12 @@ async function startDiag(win, app, file) {
         if (healthy >= 3) break
         await new Promise((r) => setTimeout(r, 1000))
       }
-      await cdp.send('Debugger.disable').catch(() => {}) // 撤掉更新计数断点,后面的台架步骤不被拖慢
+      if (i === 30) out({ watchExhausted: true })
+      // 撤掉更新计数断点、DOM 探针和后续页面的注入,后面的台架步骤不被拖慢
+      await cdp.send('Debugger.disable').catch(() => {})
+      await cdp.detach().catch(() => {})
+      await win.evaluate(() => window.__rlRestore?.()).catch(() => {})
+      await init?.dispose?.()
     },
   }
 }
