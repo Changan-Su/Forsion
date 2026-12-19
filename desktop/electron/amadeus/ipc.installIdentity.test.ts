@@ -254,3 +254,15 @@ it('补记只在没有记录时创建:并发的正式安装先写了,补记不�
  *     (`expected 'ctx.tampered = true' to be ''`);「改成 docx-reader」(#1508 的签名闸)与「商店重装前」(纯函数)两条照绿。
  *  ② 去掉补记完成标记(= 没记录就按磁盘 manifest 推断的常驻回退):「补记做过之后冒出来的没记录商店目录」一条红。
  */
+
+it('来源标:安装记录写着 store 才报 installedFrom(目录名不是 market- 开头的也一样);manual / 没记录不报', async () => {
+  await installed('slug-from-store', manifestOf('slug-from-store'))
+  await record('slug-from-store', 'slug-from-store', 'store')
+  await installed('by-hand', manifestOf('by-hand'))
+  await record('by-hand', 'by-hand', 'manual')
+  await installed('no-record', manifestOf('no-record'))
+  await boot()
+  expect((await one('slug-from-store')).installedFrom).toBe('store')
+  expect((await one('by-hand')).installedFrom).toBeUndefined()
+  expect((await one('no-record')).installedFrom).toBeUndefined()
+})
