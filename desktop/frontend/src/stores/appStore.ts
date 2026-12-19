@@ -180,6 +180,8 @@ export interface HostState {
   delegatedApprovalCap?: 'readonly' | 'auto-edit' | 'full-auto' | null
   skillsList: SkillInfo[] | null
   authInfo: AuthStatusInfo | null
+  /** 这一轮连接已经问过身份(问到、被拒、没有账号桥、委托管理员不问都算)。authInfo 为 null 且它为 true = 问不到,按未登录处理。 */
+  authAsked: boolean
   engines: Array<{ id: string; name: string; available?: boolean; status?: 'available' | 'needs-signin' | 'not-installed'; defaultModel?: string }>
   engineCaps: Record<string, { models: Array<{ id: string; name: string; description?: string }>; commands: Array<{ name: string; description: string; hint?: string }> }>
   specialEnabled: { historian: boolean; muse: boolean }
@@ -396,6 +398,7 @@ export const useApp = create<AppState>((set, get) => ({
   modelsResp: null,
   skillsList: null,
   authInfo: null,
+  authAsked: false,
   engines: [],
   engineCaps: {},
   specialEnabled: { historian: false, muse: false },
@@ -477,6 +480,8 @@ export const useApp = create<AppState>((set, get) => ({
       void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null }) })
       void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
       get().refreshAgents()
+      // 委托管理员不取 authStatus:身份就此问完,主页按未登录照常读
+      set({ authAsked: true })
       return
     }
     try {
@@ -503,7 +508,9 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshSpecialEnabled(c)
     get().refreshAgents()
     void get().refreshTeams()
-    void window.tangu?.authStatus?.().then((a) => { if (latest()) set({ authInfo: a }) }).catch(() => { if (latest()) set({ authInfo: null }) })
+    // 没装 Extend 就没有账号桥:身份问不到,当作问完了
+    if (!window.tangu?.authStatus) set({ authAsked: true })
+    void window.tangu?.authStatus?.().then((a) => { if (latest()) set({ authInfo: a, authAsked: true }) }).catch(() => { if (latest()) set({ authInfo: null, authAsked: true }) })
   },
 
   refreshSpecialEnabled: async (c) => {
@@ -667,7 +674,7 @@ export const useApp = create<AppState>((set, get) => ({
       const managed = get().desktopMode === 'managed'
       if (!managed) useChildChat.setState({ selected: {}, sessions: {} })
       set((s) => ({
-        authInfo: null, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
+        authInfo: null, authAsked: !window.tangu?.authStatus, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
         connState: 'idle', connMessage: '', cfg: { ...s.cfg, token: '' }, historyLoading: {},
         ...(!managed ? {
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
@@ -681,7 +688,7 @@ export const useApp = create<AppState>((set, get) => ({
         // 上面 abort 的 run 都不走 endRun → 能力面收不到 onRunEnd,由这里统一通知重置(移动端登出即走此路)。
         notifyClientSurfaces('reset')
       }
-      void window.tangu?.authStatus?.().then((a) => { if (generation === authGeneration) set({ authInfo: a }) }).catch(() => {})
+      void window.tangu?.authStatus?.().then((a) => { if (generation === authGeneration) set({ authInfo: a, authAsked: true }) }).catch(() => { if (generation === authGeneration) set({ authAsked: true }) })
       // P1-K6 S2:焦点按账号落盘 —— 换了号就读新账号的那份(没有 = home);绑定表 / 健康 / 目录缓存都是上个账号的
       const resetEngineScope = (): void => {
         clearSessionBindings()

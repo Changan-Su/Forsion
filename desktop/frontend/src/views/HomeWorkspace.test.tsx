@@ -10,7 +10,7 @@ import { disposePageStoreScope } from '@amadeus/store/pageStore'
 import { useHomeAccount } from './homeAccount'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, stores: [] as FakeStore[] }))
+const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, asked: false, stores: [] as FakeStore[] }))
 type FakeStore = { id: string; sink?: (...args: unknown[]) => unknown; setState: ReturnType<typeof vi.fn>; pending: boolean; failure: boolean; getState: () => { hasPendingSave: () => boolean; save: () => Promise<void>; flushSave: (strict?: boolean) => Promise<void> } }
 vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
@@ -23,7 +23,7 @@ vi.mock('../features/runtime', () => ({ museAvailable: () => true }))
 vi.mock('../services/engine/targets', () => ({ homeTarget: () => 'test' }))
 vi.mock('../i18n', () => ({ registerMessages: vi.fn(), useI18n: () => ({ t: (key: string) => key==='homeFiles.Today'?'今日安排':key }) }))
 vi.mock('../stores/appStore', () => {
-  const getState = () => ({ authInfo: state.unknown ? null : { accountId: state.account }, cfgLoaded: true, desktopMode: 'managed', connState: state.connState })
+  const getState = () => ({ authInfo: state.unknown ? null : { accountId: state.account }, authAsked: state.asked, cfgLoaded: true, desktopMode: 'managed', connState: state.connState })
   return { useApp: Object.assign((select: (s: unknown) => unknown) => select(getState()), { getState }) }
 })
 vi.mock('@amadeus/store/pageStore', () => ({
@@ -699,7 +699,7 @@ describe('signed-in cold start', () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     localStorage.clear()
-    Object.assign(state, { unknown: false, account: 'person' })
+    Object.assign(state, { unknown: false, asked: false, account: 'person' })
     state.read.mockReset()
   })
 
@@ -734,6 +734,37 @@ describe('signed-in cold start', () => {
     await act(async () => root.render(<Slot/>))
     expect(look()).toBe('real ' + state.stores[0].id)
     expect(state.read).toHaveBeenCalledTimes(1)
+  })
+
+  // appStore marks the identity as asked when authStatus rejects or the account bridge (Extend) is absent.
+  it.each([['authStatus rejected'], ['no account bridge']])('treats an identity asked without answer (%s) as signed out: reads once and saves', async () => {
+    localStorage.setItem('forsion.home.default.' + JSON.stringify(['', 'signed']), JSON.stringify({ owner: 'human', name }))
+    state.connState = 'ok'
+    state.asked = true
+    state.save.mockResolvedValue({ version: 'v2' })
+    await act(async () => root.render(<Slot/>))
+    expect(look()).toBe('real ' + state.stores[0].id)
+    expect(state.read).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('forsion.home.lastAccount')).toBe(JSON.stringify(''))
+    await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
+    expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'compiled', 'v1')
+    expect(el.querySelector('.home-recovery')).toBeNull()
+  })
+
+  it('reset to unknown and not asked yet: neither reads nor writes', async () => {
+    state.connState = 'ok'
+    state.asked = true
+    state.unknown = false
+    await act(async () => root.render(<Slot/>))
+    expect(state.read).toHaveBeenCalledTimes(1)
+    state.stores[0].pending = true
+    state.unknown = true
+    state.asked = false
+    await act(async () => root.render(<Slot/>))
+    await act(async () => {})
+    expect(state.read).toHaveBeenCalledTimes(1)
+    expect(state.save).not.toHaveBeenCalled()
+    expect(el.querySelector('main')?.hasAttribute('data-frozen')).toBe(true)
   })
 
   it('remembers the last account only once it is known', async () => {

@@ -130,7 +130,9 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   const canRead = known && ((!!scope && !frozen) || connection === 'ok')
   const path = 'plugin:forsion-home/' + (slug ? 'agent/'+slug : owner) + '/' + name
   const [revision,refresh]=useState(0)
-  const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && known
+  // The planner upgrade only runs for a real reported identity (as before), not for "asked, no answer".
+  const signedKnown = useApp(s => s.authInfo !== null)
+  const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && signedKnown
   const target = JSON.stringify([account, vault, path])
   const cacheKey = homeCacheKey(account, vault, owner, slug, name)
   const shown = useRef<Shown | null>(null)
@@ -240,8 +242,9 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         if (owner === 'muse') return
         const text = compile(manifest, contents)
         try {
-          const info = useApp.getState().authInfo
-          if (info === null || (info.accountId ?? '') !== account) throw Error('Account changed')
+          // Identity still being asked: refuse. Asked but unanswered counts as signed out ('').
+          const { authInfo: info, authAsked } = useApp.getState()
+          if ((info === null && !authAsked) || (info?.accountId ?? '') !== account) throw Error('Account changed')
           decodeHome(text, name, false)
           const written = await saveHomeDashboard(engine, owner, name, text, expected)
           expected = written.version
