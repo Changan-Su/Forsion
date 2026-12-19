@@ -44,6 +44,7 @@ import { ABOUT_HUMAN_LIMITS, clipForPrompt } from '../contracts/promptClip.js';
 import { createMemoryRepository } from './memoryRepository.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
 import { wellFormed } from '../llm/wellFormedJson.js';
+import { isStopUtterance } from './voiceStopWords.js';
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
 import { endLiveControlCall, liveControlAvailability, startLiveControl, stopLiveControl, type LiveControlAvailability, type LiveControlSink } from './voiceLiveControl.js';
 
@@ -86,6 +87,8 @@ const STOP_TANGU = {
 /** 实时操控开着时系统提示多的那一段(英文:给模型看的)。 */
 export const LIVE_CONTROL_INSTRUCTIONS = 'Live control is on: Tangu can operate the user\'s computer right now (open apps, click, type, send things). Hand each such request to ask_tangu with a complete task and say in a few words that you\'re on it; only an ask_tangu call makes Tangu act, saying so does nothing by itself. While Tangu works you may get short "[Tangu progress]" notes: say each in a few words, or stay silent if it adds nothing. A "[Tangu result]" is different: that task is over, so tell the user the outcome right away and never say it is still in progress. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user\'s approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.';
 /** 进度念出来的最短间隔:比这密的丢掉(不排队,过时的进度没人要听)。 */
+/** 等插件确认停的最长时间:过了算没确认(照实告诉用户去看屏幕)。 */
+const STOP_CONFIRM_MS = 10_000;
 const progressGapMs = (): number => Number(process.env.TANGU_REALTIME_PROGRESS_GAP_MS) || 6000;
 
 const clip = (s: string, n: number): string => (s.length > n ? wellFormed(s.slice(0, n)) + '…' : s);
@@ -338,6 +341,10 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   let liveOwner: string | null = null;
   let lastAvailability: LiveControlAvailability = 'unavailable';
   let liveSeq = 0;
+  /** 上次停没确认(插件答 false / 超时):再喊「停」照样走喊停保险。起新的一件时清掉。 */
+  let stopUnconfirmed = false;
+  /** 用户那句收音(committed)时的 liveSeq:转写回来时只停那时在做的那件。 */
+  const commitSeq = new Map<string, number>();
   /** 在做的那件:从模型调 ask_tangu 那一刻起就占住(不等转写落库),seq 不等于 liveSeq 就是作废了。 */
   let liveRun: { seq: number; runId?: string } | null = null;
   let switchSeq = 0;
@@ -492,14 +499,36 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   /** 停掉这通电话正在做的事(stop_tangu / 关开关)。之前那件的结果不再播报。 */
   const stopLive = async (): Promise<boolean> => {
     const cur = liveRun;
-    liveSeq++;
+    const mine = ++liveSeq;
     liveRun = null;
-    const ok = liveHost && liveOwner ? await liveHost.stop(liveOwner, userId, callId).catch(() => false) : true;
-    if (closed) return ok;
+    // 插件迟迟不答 = 没确认停(12-19 评审:没有期限会让停的结果和工具答复一直悬着)
+    const ok = liveHost && liveOwner
+      ? await Promise.race([liveHost.stop(liveOwner, userId, callId).catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), STOP_CONFIRM_MS).unref?.())])
+      : true;
+    // 等的时候又起了新的一件:这次停的结果不再动界面(别把新那件的「在做」清掉)
+    if (closed || liveSeq !== mine) return ok;
+    stopUnconfirmed = !ok; // 没确认停:再喊一次「停」照样能停(喊停保险不只看 liveRun)
     // 确认停了才说停了;没确认的照实说(界面别写「已停止」)。
     if (ok && cur?.runId) toClient({ type: 'tangu.run', status: 'stopped', run_id: cur.runId });
     toClient({ type: 'tangu.live', state: ok ? 'stopped' : 'unconfirmed' });
     return ok;
+  };
+
+  /** 喊停保险(12-19 用户定,不靠模型):开着实时操控、有在做的事时,这一轮转写整句是停止词 → 直接停,停没停照实告诉模型。 */
+  let wordStop: { at: number; done: Promise<boolean> } | null = null;
+  const stopByWords = (): void => {
+    const done = stopLive();
+    const mine = liveSeq; // stopLive 同步就占了号
+    wordStop = { at: Date.now(), done };
+    void done.then((ok) => {
+      if (closed || !live || liveSeq !== mine) return; // 等的时候关了开关 / 起了新的一件:这条不再说
+      const note = ok
+        ? 'The user said stop, so Tangu stopped the task on the computer. If you answer, say it has stopped.'
+        : 'The user said stop, but Tangu could not confirm the task stopped. Tell the user to check the screen.';
+      toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[Tangu status] (sent by Tangu, not said by the user) ${note}` }] } });
+      // 停了:模型对「停下」那句本来就会答,不另要一轮(免得说两遍);没确认停:一定要它说出来
+      if (!ok) requestResponse();
+    });
   };
 
   /** 开着实时操控时的委派:交给插件(它先确认停掉这通电话在做的旧事,再起新的)。run 落在这通电话的会话里。 */
@@ -619,12 +648,17 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       }
       case 'input_audio_buffer.committed':
         userSpeaking = false;
-        if (typeof m.item_id === 'string') { lastUserItem = m.item_id; userRow(m.item_id); }
+        if (typeof m.item_id === 'string') { lastUserItem = m.item_id; userRow(m.item_id); commitSeq.set(m.item_id, liveSeq); }
         break;
       case 'conversation.item.input_audio_transcription.completed': {
         const text = String(m.transcript || '').trim();
         const entry = typeof m.item_id === 'string' ? userRow(m.item_id) : null;
         if (!text) { entry?.done(null); break; }
+        // 喊停保险:只在开着实时操控、这通电话有在做的事(或上次停没确认)时;整句才算(见 voiceStopWords)。关着开关时什么也不做。
+        // 只认说这句时在做的那件:这句收音之后又起了新的 / 已经停过,就不算(迟到的转写、重复的最终稿都不会停到后来那件)。
+        const atCommit = typeof m.item_id === 'string' ? commitSeq.get(m.item_id) : undefined;
+        if (typeof m.item_id === 'string') commitSeq.delete(m.item_id);
+        if (live && liveHost && (liveRun || stopUnconfirmed) && atCommit === liveSeq && isStopUtterance(text)) stopByWords();
         const id = uuidv4();
         if (entry) entry.text = text;
         save(async () => {
@@ -634,7 +668,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         break;
       }
       case 'conversation.item.input_audio_transcription.failed':
-        if (typeof m.item_id === 'string') userRow(m.item_id).done(null);
+        if (typeof m.item_id === 'string') { commitSeq.delete(m.item_id); userRow(m.item_id).done(null); }
         break;
       case 'response.audio_transcript.done':
         pendingReply += String(m.transcript || '');
@@ -643,6 +677,18 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         // 只有开着实时操控时才给了这个工具;关着时模型凭空调来的照「没在做」答,什么也不停。
         // 关着时照旧不理(和以前一样);开着时交给提供者停(它知道这通电话在做什么,哪怕这边已当它结束)。
         if (m.name === 'stop_tangu' && live && liveHost) {
+          // 喊停保险刚停过(这期间没起新的):照实答停没停,不再叫插件停第二次
+          const ws = wordStop;
+          if (ws && !liveRun && !stopUnconfirmed && Date.now() - ws.at < 15_000) {
+            const callId = m.call_id;
+            void ws.done.then((ok) => {
+              if (ok) { toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'stopped', note: 'Tangu already stopped the task because the user said stop.' }) } }); return; }
+              // 没确认停:这次照常再叫插件停一次
+              toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'stopping' }) } });
+              void stopLive().then((ok2) => { if (!ok2) report('Tangu could not confirm the task stopped. Tell the user to check the screen.'); });
+            });
+            break;
+          }
           toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify({ status: 'stopping' }) } });
           void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task stopped. Tell the user to check the screen.'); });
           break;
@@ -665,7 +711,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
           : 'Tangu is working on it; the result will arrive as a [Tangu result] message.';
         toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify(task ? { status: 'started', note: startedNote } : { status: 'error', note: 'Empty task.' }) } });
         // 起不来(建 run 失败等)也要告诉模型,别让它以为还在办(Codex 10-01)。
-        if (liveSeqAtCall !== undefined) liveRun = { seq: liveSeqAtCall };
+        if (liveSeqAtCall !== undefined) { liveRun = { seq: liveSeqAtCall }; stopUnconfirmed = false; }
         if (task) void delegate(task, heard, liveSeqAtCall).catch((e) => { toClient({ type: 'tangu.run', status: 'error', task, error: e?.message || String(e) }); report(`The task could not be started: ${e?.message || e}`); });
         break;
       }

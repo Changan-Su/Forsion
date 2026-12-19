@@ -10650,7 +10650,7 @@ Then reply with only the command output.`,
   });
 
   // realtimelive(12-19):通话「实时操控」× 真百炼实时模型 × 真引擎。通话中途打开开关(验上游认不认中途换工具 / 指令的 session.update),
-  // 再说一件「电脑上的事」→ 应交给 provider、run 落在通话的会话里、结果念回;再说一件长的 → 改口 → 应再调 ask_tangu 换任务;喊停 → 应调 stop_tangu。
+  // 再说一件「电脑上的事」→ 应交给 provider、run 落在通话的会话里、结果念回;再说一件长的 → 改口 → 应再调 ask_tangu 换任务;喊停(整句「停下」)→ 引擎按停止词直接停、只停一次(模型调没调 stop_tangu 只记录)。
   await scenario('realtimelive', 'realtimelive 通话实时操控:开关、交给插件、改口、喊停', async () => {
     if (process.platform !== 'darwin') return { ok: false, skipped: true, detail: '需要 macOS 的 say 合成测试语音' };
     const WS = createRequire(import.meta.url)('ws');
@@ -10667,7 +10667,8 @@ Then reply with only the command output.`,
     const ASK_FILES = pcmOf('帮我在电脑上看一下工作目录里有哪些文件', 'rtl-files');
     const ASK_MUSIC = pcmOf('帮我在电脑上打开音乐，放我喜欢的第三首歌', 'rtl-music');
     const CORRECT = pcmOf('不对，改成第二首', 'rtl-correct');
-    const STOP = pcmOf('停下吧，先别放了', 'rtl-stop');
+    // 喊停用整句停止词(12-19 喊停保险:引擎听到整句「停下」直接停,不等模型调 stop_tangu;模型调没调只记录)
+    const STOP = pcmOf('停下', 'rtl-stop');
     const provider = () => { try { return readFileSync(LIVE_PROVIDER_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
     const sid = `live-rtl-${Date.now()}`;
     const ws = new WS(`ws://127.0.0.1:${port}/agent/realtime?token=${TOKEN}`);
@@ -10723,9 +10724,13 @@ Then reply with only the command output.`,
       await sleep(6000);
       const stopAt = Date.now();
       await say(STOP);
-      const stopped = await until(() => calls.find((c) => c.name === 'stop_tangu' && c.at >= stopAt) || ended, 40_000, 200);
-      const providerStopped = stopped && stopped !== ended ? await until(() => provider().find((x) => x.op === 'stop' && x.at >= stopAt) || ended, 10_000, 200) : null;
+      const stopHeard = await until(() => transcripts.find((t) => t.who === 'user' && t.at >= stopAt) || ended, 40_000, 200);
+      const providerStopped = await until(() => provider().find((x) => x.op === 'stop' && x.at >= stopAt) || ended, 15_000, 200);
       await sleep(4000);
+      const stopped = calls.find((c) => c.name === 'stop_tangu' && c.at >= stopAt) || null; // 模型也调了没有(只记录)
+      const stopsAfter = provider().filter((x) => x.op === 'stop' && x.at >= stopAt).length;
+      // 谁停的(只记录,不判):引擎按停止词停时会往上游补一条 [Tangu status](上游帧记录里看得到);模型先调了 stop_tangu = 这次保险没轮上
+      const stoppedByWords = (() => { try { return readFileSync(join(OUT, 'realtime-evidence', 'upstream.jsonl'), 'utf8').split('\n').some((l) => Number(l.split(' ')[0]) >= stopAt && l.includes('[Tangu status]')); } catch { return false; } })();
       const progressToClient = timeline.some((l) => / tangu\.live progress /.test(l));
       const progressSpoken = timeline.filter((l) => / response\.audio_transcript\.done /.test(l)).length;
       const msgs = asList(await api(`/agent/sessions/${sid}/messages`).catch(() => []), 'messages');
@@ -10746,8 +10751,10 @@ Then reply with only the command output.`,
         resultRead: finished?.status === 'done' && !!runMsg && !!after && after !== ended,
         musicHanded: !!musicStart && musicStart !== ended && /音乐|歌/.test(musicStart.task || ''),
         correctionReplaced: !!corrected && corrected !== ended && /第二|2|二/.test(corrected.task || ''),
-        stopTool: !!stopped && stopped !== ended,
+        stopHeardShort: !!stopHeard && stopHeard !== ended && /^[\s\p{P}]*停下?[\s\p{P}]*$/u.test(stopHeard.text || ''),
         providerStopped: !!providerStopped && providerStopped !== ended,
+        liveStoppedToClient: timeline.some((l) => / tangu\.live stopped/.test(l)),
+        stoppedOnce: stopsAfter === 1,
         notEnded: !ended,
       };
       const ok = Object.values(checks).every(Boolean);
@@ -10756,7 +10763,7 @@ Then reply with only the command output.`,
       writeFileSync(join(OUT, 'realtimelive-evidence.json'), JSON.stringify({ checks, provider: p, calls, transcripts, progressSpoken, runInput: { pluginOwner: runInput.pluginOwner, liveControl: runInput.liveControl, message: runInput.message, ephemeralHint: runInput.ephemeralHint }, errorsAfterSwitch: errAfterSwitch }, null, 2));
       return { ok, detail: `线路 ${RT_MODEL};开关:开局${offAtStart ? '关' : '?'},中途打开${checks.switchedOn ? '成功' : '失败'},之后上游报错 ${errAfterSwitch.length} 条;` +
         `① 交给插件 task=「${starts[0]?.task || '-'}」→ run ${finished?.status || '没回'}${runRow ? `,会话${runRow.session_id === sid ? '=通话会话' : '≠通话会话'}` : ''},念回「${after && typeof after === 'object' ? after.text : '-'}」;` +
-        `② 交来「${musicStart?.task || '-'}」;③ 改口后交来「${corrected?.task || '-'}」;④ 喊停${checks.stopTool ? '调了 stop_tangu' : '没调 stop_tangu'}${checks.providerStopped ? ',插件停了' : ''};` +
+        `② 交来「${musicStart?.task || '-'}」;③ 改口后交来「${corrected?.task || '-'}」;④ 喊停听成「${stopHeard && typeof stopHeard === 'object' ? stopHeard.text : '-'}」${checks.providerStopped ? `,插件停了(${stoppedByWords ? '引擎按停止词停,上游收到 [Tangu status]' : '不是停止词保险停的'},停 ${stopsAfter} 次)` : ',插件没停'},模型${stopped ? '也调了' : '没调'} stop_tangu;` +
         `工具调用 ${calls.map((c) => c.name).join('→') || '无'};进度给客户端${progressToClient ? '有' : '无'};失败项 ${Object.entries(checks).filter(([, v]) => !v).map(([k]) => k).join(',') || '无'}${ended ? `;通话结束:${ended}` : ''}` };
     } finally { clearInterval(pump); try { ws.close(); } catch { /* ignore */ } }
   });

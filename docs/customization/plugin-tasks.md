@@ -29,7 +29,7 @@ description: 插件在桌面本地创建隐藏任务会话、Git 工作区与定
 
 ### 语音通话「实时操控」
 
-本机引擎上，插件可以经 `ctx.sdk.voice.provideLiveControl(provider)` 接手语音通话里的「实时操控」：用户在通话小窗里打开这个开关后，通话里交给 Tangu 的事改由你的 provider 起任务。整台引擎只有一个 provider（已有别的启用中的插件登记过就抛错），插件停用时自动注销。provider 要实现四个方法：`availability(userId)` 回 `ready` / `companion-off` / `unavailable`（2 秒内没答、抛错或别的值都按 `unavailable`，通话里的开关灰掉；开关打开时答话的是哪个插件就钉住哪个）；`start(task, sink)` 起这件事（这通电话已有一件在做时先确认停掉旧的再起新的），带 `runId` 返回；`stop(userId, callId)` 停掉这通电话在做的事，确认停了回 `true`；`callEnded(userId, callId)` 在挂断 / 断线时调，停掉它的事、收起你的界面。`sink.progress(line)` 回一句很短的进度（通话模型可能念出来，太密的会被丢掉；别放屏幕上的内容或审批卡的细节，它们会先于审批送到语音模型），`sink.hangUp()` 表示用户在你的原生界面上挂断了，整通电话结束。
+本机引擎上，插件可以经 `ctx.sdk.voice.provideLiveControl(provider)` 接手语音通话里的「实时操控」：用户在通话小窗里打开这个开关后，通话里交给 Tangu 的事改由你的 provider 起任务。整台引擎只有一个 provider（已有别的启用中的插件登记过就抛错），插件停用时自动注销。provider 要实现四个方法：`availability(userId)` 回 `ready` / `companion-off` / `unavailable`（2 秒内没答、抛错或别的值都按 `unavailable`，通话里的开关灰掉；开关打开时答话的是哪个插件就钉住哪个）；`start(task, sink)` 起这件事（这通电话已有一件在做时先确认停掉旧的再起新的），带 `runId` 返回；`stop(userId, callId)` 停掉这通电话在做的事，确认停了回 `true`（这通电话有正在做的操控任务、用户整句只说「停下」「取消」「stop」这类停止词时，引擎不等通话模型判断就直接调它；等你确认最多 10 秒，过了算没确认）；`callEnded(userId, callId)` 在挂断 / 断线时调，停掉它的事、收起你的界面。`sink.progress(line)` 回一句很短的进度（通话模型可能念出来，太密的会被丢掉；别放屏幕上的内容或审批卡的细节，它们会先于审批送到语音模型），`sink.hangUp()` 表示用户在你的原生界面上挂断了，整通电话结束。
 
 起任务用 `runs.start({ ..., voiceGrant: task.grant })`：凭证由引擎一次性铸给你的插件，60 秒内、建出任务前有效，一张只建一个任务，挂断 / 停 / 关开关时作废，交回的 `runId` 必须是用它建的；任务不会在引擎重启后续跑，插件被停用时会被停掉；任务落在这通电话自己的会话里（审批卡、同意卡出在那里），本轮用户消息就是通话里那句话，你的 `prompt` 只作为这个任务的附加指令给模型，会话设置一个字不改。`sessionId` 只能不给或给通话的会话；`agentSlug`、`engineId`、`planMode`、`readOnly`、`resumeSessionId`、`parentSessionId` 一律拒。`toolNames`、`modelId`、`preauthorizeOwnTools` 照常（不给 `modelId` 用 Forsion 的缺省模型，同插件的其他任务）。手机 / 网页经服务端网关的通话没有这条路，开关不出现。
 

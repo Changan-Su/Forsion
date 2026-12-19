@@ -323,3 +323,135 @@ describe('live control: races and refusals (review round)', () => {
     expect(c.upstreamSeen.filter((m) => m.type === 'session.update').at(-1).session.tools.map((t: any) => t.name)).toEqual(['ask_tangu']);
   });
 });
+
+describe('stop safety net: a whole-sentence stop word stops the task without the model', () => {
+  const final = (text: string, id: string) => ({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: text });
+  /** 用户说一句:先收音(committed),再回最终转写 */
+  let n = 0;
+  const say = (c: { up: (m: unknown) => void }, text: string) => { const id = `i-${++n}`; c.up({ type: 'input_audio_buffer.committed', item_id: id }); c.up(final(text, id)); return id; };
+  const statusNotes = (c: { upstreamSeen: any[] }) => c.upstreamSeen.filter((m) => /^\[Tangu status\]/.test(m.item?.content?.[0]?.text ?? ''));
+
+  it('stops the running task at once and tells the model it stopped; a late stop_tangu does not stop twice', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+    say(c, '停下。');
+    await c.until(() => live.calls.some((x) => x.op === 'stop'), 'provider stop');
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'stopped'), 'stopped');
+    await c.until(() => statusNotes(c).length === 1, 'status note');
+    const note = statusNotes(c)[0].item;
+    expect(note.role).toBe('user');
+    expect(note.content[0].text).toMatch(/stopped the task/);
+    // 模型随后也调了 stop_tangu:答「已经停了」,不再叫插件停第二次
+    c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'c7', arguments: '{}' });
+    await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'c7'), 'stop_tangu answered');
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.call_id === 'c7').item.output).status).toBe('stopped');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(live.calls.filter((x) => x.op === 'stop')).toHaveLength(1);
+  });
+
+  it('an unconfirmed stop is told to the model as unconfirmed', async () => {
+    const live = fakeLive();
+    live.stopOk = false;
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+    say(c, 'Stop!');
+    await c.until(() => statusNotes(c).length === 1, 'status note');
+    expect(statusNotes(c)[0].item.content[0].text).toMatch(/could not confirm/);
+    expect(c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'unconfirmed')).toBe(true);
+  });
+
+  it('does nothing for a sentence that only contains a stop word, or when no task is running', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    say(c, '停下');
+    await new Promise((r) => setTimeout(r, 80));
+    expect(live.calls.some((x) => x.op === 'stop')).toBe(false); // 没有在做的事
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+    for (const t of ['别停', '不要停', '停车场', '停下吧，先别放了。']) say(c, t);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(live.calls.some((x) => x.op === 'stop')).toBe(false);
+    expect(statusNotes(c)).toEqual([]);
+  });
+
+  it('switch off: a stop word changes nothing (the model decides, as before)', async () => {
+    const started: any[] = [];
+    const live = fakeLive();
+    const c = await dial({ startRun: async (r) => { started.push(r); return 'run-1'; }, liveControl: live });
+    c.up(askTangu('look up the weather'));
+    await c.until(() => started.length, 'startRun');
+    say(c, '停下');
+    await new Promise((r) => setTimeout(r, 120));
+    expect(live.calls.filter((x) => x.op !== 'availability')).toEqual([]);
+    expect(statusNotes(c)).toEqual([]);
+    expect(c.clientSeen.some((m) => m.type === 'tangu.live')).toBe(false);
+  });
+
+  it('an unconfirmed stop can be retried: saying stop again, or stop_tangu, asks the plugin again', async () => {
+    const live = fakeLive();
+    live.stopOk = false;
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+    say(c, '停下');
+    await c.until(() => statusNotes(c).length === 1, 'first note');
+    live.stopOk = true;
+    say(c, '停');
+    await c.until(() => live.calls.filter((x) => x.op === 'stop').length === 2, 'second provider stop');
+    await c.until(() => statusNotes(c).length === 2, 'second note');
+    expect(statusNotes(c)[1].item.content[0].text).toMatch(/stopped the task/);
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'stopped'), 'stopped');
+  });
+
+  it('a stop_tangu right after an unconfirmed spoken stop asks the plugin again instead of reusing the failure', async () => {
+    const live = fakeLive();
+    live.stopOk = false;
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
+    say(c, 'stop');
+    await c.until(() => statusNotes(c).length === 1, 'note');
+    live.stopOk = true;
+    c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'c8', arguments: '{}' });
+    await c.until(() => live.calls.filter((x) => x.op === 'stop').length === 2, 'asked again');
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.call_id === 'c8').item.output).status).toBe('stopping');
+  });
+
+  it('a late or repeated final transcript never stops a task started after that sentence', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting A');
+    // 「停」收了音,转写还没回;这时改口起了 B
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'late' });
+    c.up(askTangu('open notes', 'c2'));
+    await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'B started');
+    c.up(final('停', 'late'));
+    c.up(final('停', 'late')); // 重复的最终稿
+    await new Promise((r) => setTimeout(r, 120));
+    expect(live.calls.some((x) => x.op === 'stop')).toBe(false);
+    expect(statusNotes(c)).toEqual([]);
+  });
+
+  it("an old stop that settles after a new task started does not touch the new task's state", async () => {
+    const live = fakeLive();
+    let release!: (ok: boolean) => void;
+    live.stop = async (o, userId, callId) => { live.calls.push({ op: 'stop', owner: o, userId, callId }); return new Promise<boolean>((r) => { release = r; }); };
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up(askTangu('open music'));
+    await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting A');
+    say(c, '停下');
+    await c.until(() => live.calls.some((x) => x.op === 'stop'), 'stop pending');
+    c.up(askTangu('open notes', 'c2'));
+    await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'B started');
+    const before = c.clientSeen.length;
+    release(true);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(c.clientSeen.slice(before).some((m) => m.type === 'tangu.live' && (m.state === 'stopped' || m.state === 'unconfirmed'))).toBe(false);
+    expect(statusNotes(c)).toEqual([]);
+  });
+
+});
