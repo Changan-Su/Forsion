@@ -119,6 +119,8 @@ publish-engine 在准确 `$GITHUB_SHA` checkout 上执行 npm ci、完整 `npm r
 | `signingKey` | 只验签、不载主进程：没有主进程半身，`main.js` 交给渲染层执行 | `manifest.json` + 它点名的渲染入口必须签到，入口和 id 取自摘要对得上的那份 manifest，id 必须等于清单项；随包来源、暂存区和换位前的拷贝都要整包验，多一个未签的文件也不行 | 不装、不换，保留已装旧版，日志写明哪份、为什么；已装的同 id 副本（商店 / 开发者装的）不因验签被驱逐 |
 | 都不写 | 还没签名的包 | 不验（只靠 registry sha512） | — |
 
+**入口加载时验签**（2026-12-19）：播种和更新只管进场字节，已装副本在运行期被改由列插件那一轮拦（`desktop/electron/amadeus/ipc.ts` 的 `readExternalPlugins` → `pluginAssetProtocol.ts` 的 `verifyDeclaredEntry`）。运行 id、manifest 自称的包 id、物理目录名（及它们的小写形式）任一是上表两种声明之一的包，用这一轮实际读到、要交给渲染层的 `manifest.json` 与入口字节对 `SIGNATURE` 摘要（验签结果按 SIGNATURE 字节缓存）；对不上就不交代码，列成 `blocked: 'signature'`（「加载失败：官方签名核对不过」），资产根、小组件、`ctx.net` 白名单随之不给，日志一行写明哪个目录、为什么。商店 `market-<UUID>` 那份按 manifest 里的包 id 绑钥匙；宿主没有商店安装记录，它的 manifest id 被整个改成别的包时认不出来（残留面，要靠宿主侧安装记录另做）。**没签名的同 id 副本（开发者 install.sh、商店未签包）也拒载**：能改 `main.js` 的人也能删 `SIGNATURE`，放行未签副本这道闸就没用；开发者改这几个包走开发态来源（先扫、遮蔽安装版，不经这道闸）。恢复：普通目录删掉后重启，随包那份会种回来；商店那份卸载即可。只核 manifest 与入口，`assets/` 下的分块仍由资产协议送出时核。钉公钥表不参与（它只管资产协议）。不带 assets 的调用方（inspect、Unit 自服面）同一条路径，也不交出代码。
+
 两种声明不并存。两种声明的包换位前都会对 staging 拷贝再验一次。npm 更新器对全部随包包（声明与否）在写盘前拒绝重复落点（含只差大小写）和带 `:` 的路径段。钉公钥表 `pinnedPluginKeys.json` 里的 id 一旦进了随包清单，必须声明同一把公钥（`builtinBundles.test.ts` 核）；打包产物由 `release-content.check.cjs` 用同一口径验。
 
 ### 现状盘点

@@ -18,6 +18,7 @@
  *      只给 assets/ 之下(manifest、SIGNATURE、main.js、主进程半身都取不到);相对路径不许越界,realpath 必须等于规范路径
  *      (任何一段是符号链接都拒),打开前 lstat 必须是普通文件,带 O_NOFOLLOW;各类文件有字节上限。
  *   3. 同版本 —— URL 里的版本必须等于签过名的 manifest.json 里的版本(字符串),否则 404:升级后旧地址取不到新包。
+ *   入口本身能不能交给渲染层另由 verifyDeclaredEntry 判(2026-12-19,只管随包清单声明了签名的包,同一套 signedListFor / checkManifest)。
  *   4. 失败回退在渲染端(ctx.assets.url 返回 null);这里只管「给 / 不给」,不给一律 404,不透露原因。
  *
  * 不泛化 xuanProtocol.ts:那条写死一个插件、自有白名单,保持原样。
@@ -161,6 +162,47 @@ export async function pluginAssetInfo(runtimeId: string, dir: string, manifestBy
   if (!files.length) return null
   if (!entryBytes || sha256(entryBytes) !== list.files[m.mainRel]) return refuse(`entry ${m.mainRel} does not match its signed hash`)
   return { base: `${PLUGIN_ASSET_SCHEME}://${runtimeId}/${encodeURIComponent(m.version)}/`, files, signedId }
+}
+
+/** 随包清单(builtinBundles.json)里给这个包 id 声明的签名公钥:desktop.signingKey 或只验签的 signingKey;没声明 = []。
+ *  只看随包清单,不看钉公钥表(那张表只管资产协议信不信签名,见文件头)。 */
+export function declaredKeysFor(id: string, bundles: readonly BundleEntry[] = bundlesJson as BundleEntry[]): string[] {
+  const b = bundles.find((x) => x.id === id)
+  const keys = [b?.desktop?.signingKey, b?.signingKey]
+  return [...new Set(keys.filter((k): k is string => typeof k === 'string' && !!k))]
+}
+
+export type EntryTrust = { declared: false } | { declared: true; id: string; ok: true } | { declared: true; id: string; ok: false; reason: string }
+
+/**
+ * 入口加载时验签(2026-12-19):随包清单声明了签名的包,listPlugins 把入口交给渲染层执行之前,用这一轮实际读到的
+ * manifest.json 与入口原字节对签名清单的摘要(SIGNATURE 验签结果按字节缓存,见 signedListFor)。不另读文件。
+ * 哪些目录要验:运行 id(普通目录 = 包 id,manifest 没写 id 时取目录名)、manifest 自称的包 id(商店 market-<UUID> 那份)、
+ * 物理目录名,以及它们的小写形式,任何一个是声明了签名的包 id 就要验,而且每个都要过 —— 删掉 / 改掉官方目录里 manifest 的 id、
+ * 改大小写都躲不开(checkManifest 要签过名的 manifest 的 id 逐字等于声明的 id)。
+ * 躲不开的边界:商店 market-<UUID> 目录没有宿主侧的安装记录,manifest 的 id 被改成别的包,就只能按那个包判(见 PR 说明)。
+ * 没签名的同 id 副本(开发者 install.sh / 商店里的未签包)一律拒载:能改 main.js 的人也能删 SIGNATURE,放行未签副本 = 这道闸没用。
+ * 开发者改这几个包走开发态来源(先扫、遮蔽安装版,不经这里)。
+ * 只核 manifest 与入口:assets/ 之下的分块由资产协议送出时核,其余已签文件(README 之类)不在这里读。
+ */
+export async function verifyDeclaredEntry(runtimeId: string, dir: string, manifestBytes: Buffer, entryBytes: Uint8Array | null,
+  keysFor: (id: string) => string[] = (id) => declaredKeysFor(id)): Promise<EntryTrust> {
+  let rawId: unknown
+  try { rawId = (JSON.parse(manifestBytes.toString('utf8')) as { id?: unknown } | null)?.id } catch { /* 解析不了:只按运行 id 判 */ }
+  const names = [runtimeId, path.basename(dir), ...(typeof rawId === 'string' ? [rawId] : [])]
+  const ids = [...new Set(names.flatMap((n) => [n, n.toLowerCase()]))].filter((id) => keysFor(id).length > 0)
+  if (!ids.length) return { declared: false }
+  for (const id of ids) {
+    const refuse = (reason: string): EntryTrust => ({ declared: true, id, ok: false, reason })
+    const list = await signedListFor(dir, keysFor(id))
+    if (!list) return refuse('SIGNATURE is missing or not signed by the official key')
+    const m = checkManifest(manifestBytes, list, id)
+    if (!m) return refuse('manifest.json does not match its signed hash / id / version')
+    if (!m.mainRel || !list.files[m.mainRel]) return refuse('entry is not covered by SIGNATURE')
+    if (!entryBytes) return refuse(`entry ${m.mainRel} could not be read`)
+    if (sha256(entryBytes) !== list.files[m.mainRel]) return refuse(`entry ${m.mainRel} does not match its signed hash`)
+  }
+  return { declared: true, id: ids[0], ok: true }
 }
 
 /** 宿主登记的插件安装目录(正式 listPlugins 下发资产根时整表替换)。没登记的 id 一律 404:协议不自己去扫插件目录;
