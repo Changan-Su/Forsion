@@ -83,7 +83,7 @@ import { CorePluginUpdates } from './CorePluginUpdates'
 import { AmadeusPluginsTab, PluginSettingsView, pluginListDetailBack } from './AmadeusPluginsTab'
 import { accountKeyOf } from '../services/addonAccount'
 import { cloudViewKey, cloudViewTitle, cloudTabTitle, resolveCloudSettingsKey, cloudSettingsParent, cloudSettingsTabs, cloudAccountSearchKey } from './settingsCloudNavigation'
-import { pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { automationHost, pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { isPlacedSettingsView, pluginDisplayName, pluginsWithSettingsPanel } from '../amadeus/plugins/display'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { EnginePluginSettingsHostPage, ForsionPluginSettingsPage, PluginSettingsDirectory, enginePluginSource, forsionPluginSource, pluginMetaLine } from './PluginSettingsHost'
@@ -629,7 +629,7 @@ export const SettingsModal: React.FC<{
       tab: `plugin:${pl.id}`, kind: 'engine', id: pl.id, name: pluginNm(pl), enabled: !!pl.enabled,
       keywords: `${pl.id} ${pl.name} ${pl.nameEn ?? ''}`, meta: pluginMetaLine(t, pl.version, enginePluginSource(pl)),
     })) : []),
-    ...(forsionPluginHost ? amxPlugins.filter((pl) => forsionPluginHasSettings(pl.id, amxActiveIds.includes(pl.id), forsionLive, knownPluginSettings)).map((pl): PluginSettingsEntry => ({
+    ...(forsionPluginHost ? amxPlugins.filter((pl) => forsionPluginHasSettings(pl.id, amxActiveIds.includes(pl.id), forsionLive, knownPluginSettings) || (!!pl.automations && automationHost())).map((pl): PluginSettingsEntry => ({
       tab: `fplugin:${pl.id}`, kind: 'forsion', id: pl.id, name: pluginDisplayName(pl, locale), enabled: pluginWanted(pl, amxDisabledIds),
       keywords: [pl.id, pl.name, pl.nameEn ?? '', ...amxSettingsPages.filter((o) => o.pluginId === pl.id).map((o) => `${pageTitleOf(o.item.title)} ${o.item.keywords ?? ''}`)].join(' '),
       meta: pluginMetaLine(t, pl.version, forsionPluginSource(pl)),

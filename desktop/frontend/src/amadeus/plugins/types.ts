@@ -3943,6 +3943,8 @@ export interface AmadeusPlugin {
   agent?: string
   /** 捆绑包内嵌内容清单(引擎插件 id / agent / 技能 / Space;缺省 = 纯 UI 插件)。External plugins only. */
   bundle?: import('@amadeus-shared/ipc').PluginBundleInfo
+  /** 包里带随包自动化模板(主进程只看 `automations/*.json` 有没有)。External plugins only. */
+  automations?: true
   /** 插件声明会发的活动事件(manifest `events`,宿主已消毒)——自动化构建器事件目录用。External plugins only. */
   events?: import('@amadeus-shared/ipc').PluginEventDecl[]
   /** Forsion Sandbox 的开发态来源(托管项目 + devLoad):**不是隔离沙箱**,与已安装插件同权限、同一份真实库。

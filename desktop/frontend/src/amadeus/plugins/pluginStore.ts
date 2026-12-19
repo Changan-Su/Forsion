@@ -1131,6 +1131,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     syncData: src.syncData,
     agent: src.agent,
     bundle: src.bundle,
+    ...(src.automations ? { automations: true as const } : {}),
     events: src.events,
     dev: src.dev,
     devRoot: src.devRoot,
