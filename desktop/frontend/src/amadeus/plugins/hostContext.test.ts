@@ -247,12 +247,12 @@ it('releases the old activation on reload and unload', async () => {
   expect(env.untrack).toHaveBeenCalledTimes(2)
 })
 
-it('covers all 73 top-level capabilities, including members unavailable in this window', () => {
+it('covers all 74 top-level capabilities, including members unavailable in this window', () => {
   const keys = Object.values(hostMembers).flat()
   type Missing = Exclude<keyof PluginContext, typeof keys[number] | 'ui' | 'host' | 'base' | 'bases' | 'internals'>
   const exhaustive: Record<Missing, never> = {}
   expect(Object.keys(exhaustive)).toHaveLength(0)
-  expect(new Set(keys).size + 1).toBe(73)
+  expect(new Set(keys).size + 1).toBe(74)
   const ctx = Object.fromEntries(keys.map(key => [key, vi.fn()])) as unknown as PluginContext
   ctx.app = Object.fromEntries([...appSignals, 'runCommand'].map(key => [key, vi.fn()])) as unknown as PluginContext['app']
   ctx.ui = { contextMenu: vi.fn(), mountChatBox: vi.fn() } as unknown as PluginContext['ui']

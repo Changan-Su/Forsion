@@ -8,6 +8,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { panelToast } from '../components/PanelNotice'
 import { listWidgets, useWidgetListGen, type WidgetListItem } from '../services/widgetClient'
 import { useWidgetOwner } from '../components/WidgetHost'
+import { componentKey } from '@amadeus-shared/componentRef'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { registerGuideTips } from '../amadeus/plugins/guideTips'
@@ -280,7 +281,16 @@ export function WidgetLibrary({ layout, onAsk, onDrag }: { layout: HomeLayout; o
     listWidgets().then((w) => { if (alive) { setItems(w.filter((x) => x.entry === 'widget.json')); setError('') } }).catch((e) => { if (alive) setError(String(e instanceof Error ? e.message : e)) })
     return () => { alive = false }
   }, [gen])
-  const pluginTiles = plugins.filter((p) => !p.blocked).flatMap((p) => (p.widgets ?? []).map((w) => ({ p, w, id: pluginWidgetId(p.id, w.id) })))
+  const faces = usePluginStore((s) => s.widgetFaces)
+  // manifest 的 widgets(列表版式)+ 插件自绘组件里声明了 library 的(引用键 = 组件 id + 固定参数)
+  const pluginTiles = [
+    ...plugins.filter((p) => !p.blocked).flatMap((p) => (p.widgets ?? []).map((w) => ({ p, id: pluginWidgetId(p.id, w.id) }))),
+    ...faces.flatMap(({ pluginId, item }) => {
+      const p = plugins.find((x) => x.id === pluginId)
+      const id = item.library && p && !p.blocked ? componentKey(pluginId, item.id, item.library.params ?? {}) : null
+      return id && p ? [{ p, id }] : []
+    }),
+  ]
   const head = (k: string): React.JSX.Element => <div className="hp-lib-h"><b>{t(`home.lib.group.${k}`)}</b><span>{t(`home.lib.group.${k}Note`)}</span></div>
   const dragOf = (id: string): ((e: React.PointerEvent<HTMLElement>) => void) | undefined => (onDrag ? (e) => onDrag(e, { kind: 'widget', id }) : undefined)
   return (

@@ -3354,7 +3354,7 @@ async function cardCover(p, path, signal) {
 }
 async function waitForFeed() {
   const ready = () => root && !busy && root.getClientRects().length;
-  for (let i = 0; i < 100 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  for (let i = 0; i < 200 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 40));
   return !!ready();
 }
 const writing = () => panel === 'write' && !!root?.isConnected;
@@ -3366,15 +3366,42 @@ const holdForWriting = () =>
     ),
   );
 let openTicket = 0;
+// Hosts with onOpenTarget carry the post to whichever window ends up showing
+// Luoshu (this one, or Luoshu's own window when the Space is locked to one).
+// The target comes back to the handler below, which does the positioning.
 async function openFromChat(kind, id, thread) {
-  const ticket = ++openTicket;
   if (writing()) return holdForWriting();
+  if (typeof ctx.app.onOpenTarget === 'function') {
+    ++openTicket;
+    await ctx.app.openSpace('luoshu', { target: JSON.stringify({ kind, id, thread: thread || '' }) });
+    return;
+  }
+  const ticket = ++openTicket;
   if (!(await ctx.app.openSpace('luoshu')) || ticket !== openTicket) return;
-  // A window locked to another Space opens Luoshu in a window of its own. The
-  // target cannot travel there through openSpace, so that window opens the
-  // Space without positioning and this window opens nothing more.
+  // Older hosts: a window locked to another Space opens Luoshu in a window of
+  // its own without positioning, and this window opens nothing more.
   const here = ctx.tangu?.activeSpace?.();
   if (here !== undefined ? here !== 'luoshu' : !root?.isConnected && !sidebar?.isConnected) return;
+  await landOn(ticket, kind, id, thread);
+}
+ctx.app.onOpenTarget?.((e) => {
+  if (e?.space !== 'luoshu') return;
+  let t;
+  try {
+    t = JSON.parse(e.target);
+  } catch {
+    return;
+  }
+  // The target is our own, but check it like any input before acting on it.
+  if (!t || !cardKinds.includes(t.kind) || !postId.test(t.id) || (t.thread && !postId.test(t.thread))) return;
+  // In a window that is just opening, the feed registers after this handler: start on the next turn.
+  const ticket = ++openTicket;
+  setTimeout(() => {
+    if (writing()) return holdForWriting();
+    void landOn(ticket, t.kind, t.id, t.thread || '').catch(() => {});
+  }, 0);
+});
+async function landOn(ticket, kind, id, thread) {
   // The chat may sit as a tab in front of the feed inside this Space, or the feed may be closed.
   if (!root?.getClientRects().length) ctx.openView?.('feed');
   if (!(await waitForFeed()) || ticket !== openTicket) return;
@@ -3406,9 +3433,12 @@ async function openFromChat(kind, id, thread) {
     if (thread && current()) reveal(id);
   });
 }
-function postCard(host, call) {
-  const r = receipt(call);
-  const args = call.args;
+// One post card. `r` is {kind, id} (from the receipt in chat, from the widget
+// params when pinned); `call` is the tool call when there is one (chat and Desk),
+// whose source paints the card before the read comes back.
+function postCard(host, r, call, onGone) {
+  if (!r || !cardKinds.includes(r.kind) || typeof r.id !== 'string' || !postId.test(r.id)) throw Error('not a card');
+  const args = call?.args && typeof call.args === 'object' ? call.args : {};
   const abort = new AbortController();
   const { signal } = abort;
   const blobs = [];
@@ -3435,6 +3465,8 @@ function postCard(host, call) {
     writer = '',
     original = '',
     gone = false,
+    unread = false,
+    retry = null,
     thread = '',
     open = null,
     paint;
@@ -3442,7 +3474,7 @@ function postCard(host, call) {
     card = el(host, 'article', 'luoshu ls-card');
     card.dataset.luoshuCard = r.kind;
     card.dataset.post = r.id;
-    card.dataset.call = call.id;
+    if (call) card.dataset.call = call.id;
     const context = el(card, 'small', 'ls-card-context');
     const by = row(card, 'ls-card-by');
     const heading = el(card, 'strong', 'ls-card-title');
@@ -3495,8 +3527,15 @@ function postCard(host, call) {
           icon(s, key, 14);
           el(s, 'span', '', String(n));
         }
-      note.hidden = !gone;
-      note.textContent = gone ? (r.kind === 'draft' ? tr('草稿已处理', 'Draft handled') : tr('已删除', 'Deleted')) : '';
+      note.hidden = !gone && !unread;
+      note.textContent = gone
+        ? r.kind === 'draft'
+          ? tr('草稿已处理', 'Draft handled')
+          : tr('已删除', 'Deleted')
+        : unread
+          ? tr('暂时读不到', 'Not available right now')
+          : '';
+      if (retry) retry.textContent = tr('再读一次', 'Try again');
       if (open)
         open.textContent =
           r.kind === 'draft' ? tr('去小洛书审核', 'Review in Luoshu') : tr('在小洛书中查看', 'View in Luoshu');
@@ -3510,6 +3549,19 @@ function postCard(host, call) {
     cleanup();
     throw e;
   }
+  const setUnread = (v) => {
+    unread = v;
+    if (v && !retry) {
+      retry = el(card.querySelector('.ls-card-foot'), 'button', 'ls-btn ls-soft');
+      retry.type = 'button';
+      retry.dataset.action = 'retry';
+      retry.onclick = () => void fill();
+    } else if (!v && retry) {
+      retry.remove();
+      retry = null;
+    }
+    paint();
+  };
   const fill = async () => {
     if (typeof ctx.tangu?.request !== 'function') return;
     let got;
@@ -3517,16 +3569,30 @@ function postCard(host, call) {
       got = await cardApi('detail', { target: r.id }, signal);
     } catch (e) {
       // Only this read answering "missing" means gone. Anything else
-      // (changed, unavailable, damaged, offline) keeps the card as it is.
-      if (signal.aborted || e?.message !== 'missing') return;
+      // (changed, unavailable, damaged, offline) keeps the card as it is;
+      // a card with nothing to show says so and offers another read.
+      if (signal.aborted) return;
+      if (e?.message !== 'missing') {
+        if (!text.title && !text.body && !data) setUnread(true);
+        return;
+      }
       gone = true;
       card.dataset.state = 'gone';
       open?.remove();
       open = null;
       paint();
+      // A handled draft is not a deleted object: only posts and replies tell the host.
+      if (r.kind !== 'draft') onGone?.();
       return;
     }
     if (signal.aborted) return;
+    // The reference names what it points at. A draft read as a post (or the
+    // other way round) is not this card's object: show it as unreadable.
+    if ((got?.kind === 'draft') !== (r.kind === 'draft')) {
+      setUnread(true);
+      return;
+    }
+    setUnread(false);
     data = got;
     if (!(typeof args.source === 'string' && args.source.trim())) {
       const read = cardText(got.source);
@@ -3580,36 +3646,61 @@ function postCard(host, call) {
     });
   return { paint, cleanup };
 }
-ctx.registerToolResultRenderer?.({
-  tool: 'local_feed',
-  title: () => tr('帖子', 'Post'),
-  match: (call) => cardKinds.includes(call.args?.action),
-  mount(host, call) {
-    // The receipt is checked synchronously, so a failed call keeps the generic record.
-    const card = postCard(host, call);
-    let unsubscribe;
-    try {
-      unsubscribe = ctx.subscribeLocale?.(() => {
-        try {
-          card.paint();
-        } catch (e) {
-          console.warn('[luoshu] card repaint', e);
-        }
-      });
-    } catch (e) {
-      card.cleanup();
-      throw e;
-    }
-    return () => {
+function mountPost(host, r, call, onGone) {
+  const card = postCard(host, r, call, onGone);
+  let unsubscribe;
+  try {
+    unsubscribe = ctx.subscribeLocale?.(() => {
       try {
-        unsubscribe?.();
+        card.paint();
       } catch (e) {
-        console.warn('[luoshu] card cleanup', e);
+        console.warn('[luoshu] card repaint', e);
       }
-      card.cleanup();
-    };
-  },
-});
+    });
+  } catch (e) {
+    card.cleanup();
+    throw e;
+  }
+  return () => {
+    try {
+      unsubscribe?.();
+    } catch (e) {
+      console.warn('[luoshu] card cleanup', e);
+    }
+    card.cleanup();
+  };
+}
+// Hosts with widgets: the post card is a widget. It shows under the reply for
+// successful post / reply / draft calls and can be pinned to the card rail, a
+// dashboard or Home. A pin stores {kind, id} only and reads the post again.
+// Older hosts: the same card as a chat-only result card.
+if (typeof ctx.registerWidget === 'function') {
+  ctx.registerWidget({
+    id: 'post',
+    title: () => tr('帖子', 'Post'),
+    sizes: ['md', 'wide', 'lg', 'full'],
+    tools: [
+      {
+        tool: 'local_feed',
+        match: (call) => cardKinds.includes(call.args?.action),
+        // The receipt is checked here, so a failed call keeps the generic record.
+        params: (call) => {
+          const r = receipt(call);
+          return { kind: r.kind, id: r.id };
+        },
+      },
+    ],
+    mount: (host, w) => mountPost(host, w.params, w.call, () => w.markDeleted()),
+  });
+} else {
+  ctx.registerToolResultRenderer?.({
+    tool: 'local_feed',
+    title: () => tr('帖子', 'Post'),
+    match: (call) => cardKinds.includes(call.args?.action),
+    // The receipt is checked synchronously, so a failed call keeps the generic record.
+    mount: (host, call) => mountPost(host, receipt(call), call),
+  });
+}
 ctx.addStyle(`
 .luoshu.ls-card{display:grid;gap:6px;height:auto;min-height:0;container-type:normal;user-select:text}
 .luoshu.ls-card .ls-card-context{font-size:var(--ui-font-meta);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

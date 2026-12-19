@@ -436,7 +436,12 @@ export interface PluginAppApi extends BlockSurfaceApi {
   /** 切到某个 Space(2026-10-17+),口径同 Ribbon 上点它:id 是 Space 的 id(内置的 `tangu` / `amadeus` / `calendar` …,
    *  或插件 / 用户 Space 的 `space.json` id)。resolve 在新 Space 的布局建好之后 —— 接着 `ctx.openView(…, { location: 'right' })`
    *  就落在新 Space 里。不认识的 id → false,不切。没有工作台的宿主 / 旧宿主没有:`ctx.app.openSpace?.(…)`。 */
-  openSpace?(id: string): Promise<boolean>
+  openSpace?(id: string, opts?: { target?: string }): Promise<boolean>
+  /** EN (2026-12-19+): receive the `target` you passed to `openSpace(id, { target })`, in the window that ends up
+   *  showing that Space — this window, or the Space's own window when the Space is locked to one. Only your own targets
+   *  arrive here; a target older than 15 seconds is dropped. Returns an unsubscribe; the host also unsubscribes when the
+   *  plugin is disabled. Absent on older hosts: `ctx.app.onOpenTarget?.(…)`; without it, open and position yourself. */
+  onOpenTarget?(cb: (e: { space: string; target: string }) => void): () => void
   /** 当前登录的名字(有昵称用昵称;2026-10-18+,主页的问候用它):先回调一次当前值,换账号 / 登出时再回调;没登录 = 空串。
    *  只给名字,不给令牌和账号 id。返回退订;插件停用时宿主也会退订。旧宿主没有:`ctx.app.watchAccountName?.(…)`。 */
   watchAccountName?(cb: (name: string) => void): () => void
@@ -1454,6 +1459,76 @@ export interface ToolResultRendererContribution {
   /** Render into the host element (themed, no frame of its own needed); return a cleanup. Called again on every move
    *  (the old mount is cleaned up first) — restore view state from `call.state`. */
   mount(el: HTMLElement, call: ToolResultCall): (() => void) | void
+}
+
+/** Where a widget is showing (2026-12-19+). `chat` = under a reply, `desk` = in the Agent Desk, `cards` = the chat's card
+ *  rail, `dashboard` = a dashboard card, `home` = a Home column or the Home row. */
+export type WidgetSurface = 'chat' | 'desk' | 'cards' | 'dashboard' | 'home'
+
+/** One tool call as a widget's `tools[]` entry sees it. */
+export interface WidgetToolCall {
+  /** The engine tool name. */
+  tool: string
+  /** Parsed JSON arguments (the raw string when they are not valid JSON). */
+  args: unknown
+  /** The tool's result text, as the model saw it. */
+  result: string
+}
+
+/** "A successful call of this tool shows this widget" (WidgetContribution.tools). Like result cards, only tools your own
+ *  bundle's engine half registered count; while the plugin list is not loaded the call keeps the generic record. */
+export interface WidgetToolBinding {
+  /** The engine tool name, exactly as your engine half registered it. */
+  tool: string
+  /** Narrow which calls show the widget. Throwing counts as false. */
+  match?(call: WidgetToolCall): boolean
+  /** The widget's params for this call: plain JSON (strings, numbers, booleans, null, arrays, objects; 4 levels deep,
+   *  1 KB as JSON). Put ids in here, not content: params are what a pin stores, and pins must follow the object, not
+   *  copy it. Return null (or throw) and the call keeps the generic record. The same params in one reply show one widget
+   *  (the last call). */
+  params(call: WidgetToolCall): Record<string, unknown> | null | undefined
+}
+
+/** What a widget face gets each time it is mounted (second argument of WidgetContribution.mount). */
+export interface WidgetMountContext {
+  /** The params this widget instance was made with (a frozen copy). They may come from a synced dashboard file:
+   *  validate them before you use them (id format and so on). */
+  params: Readonly<Record<string, unknown>>
+  /** Where this mount lives. The host mounts again on every move; clean up in the returned function. */
+  surface: WidgetSurface
+  /** The card size where the place has named sizes (`sm` … `full` on dashboards); `auto` everywhere else. Lay out
+   *  with CSS (container queries), not with this value alone. */
+  size: 'auto' | 'sm' | 'md' | 'wide' | 'lg' | 'full'
+  /** The tool call this widget came from, only on `chat` and `desk`. Pinned copies have none: read the object again. */
+  call?: ToolResultCall
+  /** View state that survives a move (in memory only). Keyed by the widget instance. */
+  state: { get(): unknown; set(value: unknown): void }
+  /** Tell the host the object behind this widget was deleted: the host marks the card "Deleted" and, where it is
+   *  pinned, offers to remove it. Call it only when your own read answered "this is gone" — never for a failed or
+   *  slow read (that is "can't read it right now", which keeps the card as it is). */
+  markDeleted(): void
+}
+
+/** A widget a plugin draws itself (ctx.registerWidget, 2026-12-19+). One registration, many places: it joins the host's
+ *  widget catalog, shows under a reply when one of its `tools` calls succeeds, and can be pinned from there to the
+ *  chat's card rail, a dashboard or Home. A pin stores a reference (plugin id + widget id + params), not a snapshot.
+ *  While your plugin is disabled, reloading or not installed, the chat shows the generic tool record and pinned copies
+ *  keep their place with a placeholder. Removed automatically when your plugin is disabled or reloaded. */
+export interface WidgetContribution {
+  /** Unique within your plugin: lowercase letters, digits and `-`, up to 48 characters. Changing it orphans pins. */
+  id: string
+  /** Name in the widget library and card heads. Give `{ zh, en }` or a function to follow the interface language. */
+  title: string | { zh: string; en?: string } | (() => string)
+  /** Sizes a dashboard may give the card (default `md`, `wide`, `lg`, `full`). */
+  sizes?: ReadonlyArray<'sm' | 'md' | 'wide' | 'lg' | 'full'>
+  /** Tool calls that show this widget in chat. */
+  tools?: readonly WidgetToolBinding[]
+  /** List the widget in the dashboard and Home libraries, placed with these params. Leave it out for widgets that only
+   *  make sense for one object (they are pinned from chat instead). */
+  library?: { params?: Record<string, unknown> }
+  /** Draw the face into the host element (themed, framed by the host) and return a cleanup. Throwing in chat keeps the
+   *  generic record; elsewhere the host shows a placeholder. */
+  mount(el: HTMLElement, ctx: WidgetMountContext): (() => void) | void
 }
 
 /** One call handed to ToolLabelContribution.describe (2026-11-13+). */
@@ -2668,6 +2743,10 @@ export interface PluginContext {
   /** Contribute a native result card for one of your engine half's tools (2026-10-19+). Absent on older hosts: call as
    *  `ctx.registerToolResultRenderer?.(…)`. See ToolResultRendererContribution. */
   registerToolResultRenderer?(def: ToolResultRendererContribution): void
+  /** Register a widget you draw yourself (2026-12-19+): it can show under a reply for your tools' calls and be pinned
+   *  to the card rail, dashboards and Home. A plugin that has both should register the widget and skip the matching
+   *  result renderer. Absent on older hosts: call as `ctx.registerWidget?.(…)`. See WidgetContribution. */
+  registerWidget?(def: WidgetContribution): void
   /** Describe your engine half's tool calls in plain language in the chat's process rows (2026-11-13+). Absent on older
    *  hosts: call as `ctx.registerToolLabel?.(…)`. See ToolLabelContribution. */
   registerToolLabel?(def: ToolLabelContribution): void

@@ -21,6 +21,8 @@ import { registerAppearance, clearPluginAppearance, useAppearance } from '../../
 // full renderer scope). Only install plugins you trust.
 
 import { create } from 'zustand'
+import { normalizeWidget } from './widgetFaces'
+import { onOpenTarget, prepareOpenTarget } from './openTargets'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { pluginHostPath } from './hostPaths'
 import { ownedChannelPatch, pluginRequestPath, type ChannelOwnership, type PluginRequestOptions } from './engineRequest'
@@ -92,7 +94,7 @@ import { defineMessages, hostListSource, isPluginText, pluginText } from './plug
 import { checkPluginIcon, pluginIconElement } from './pluginIcon'
 import { pluginListEmpty, setHostListEmpty } from '../../views/hostListEmpty'
 import { createDropIndicator, land as landDrop, landCancel, landWhenMoved } from '@lcl/engine/dropIndicator'
-import { openPanel, openObject, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
+import { openPanel, openObject, spaceOpensElsewhere, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
@@ -154,6 +156,7 @@ import type {
   StatusItemContribution,
   ThemeContribution,
   ToolResultRendererContribution,
+  WidgetContribution,
   ToolLabelContribution,
   ViewContribution,
   ListSourceContribution,
@@ -312,6 +315,9 @@ interface PluginState {
   embedRenderers: Owned<EmbedRendererContribution>[]
   /** 插件给自己引擎半身的工具挂的原生结果卡片(ctx.registerToolResultRenderer);认领校验在 toolResultCards.ts。 */
   toolResultRenderers: Owned<ToolResultRendererContribution>[]
+  /** 插件自绘的组件(ctx.registerWidget,2026-12-19+,小组件进聊天方案 C 第一步):进组件目录、按 tools 声明挂进聊天、可固定。
+   *  形状在注册时收紧(normalizeWidget);认领同 toolResultRenderers(toolResultCards.ts)。 */
+  widgetFaces: Owned<WidgetContribution>[]
   /** 插件给自己引擎半身的工具写的过程行句子(ctx.registerToolLabel,2026-11-13+);认领同 toolResultRenderers。 */
   toolLabels: Owned<NormalizedToolLabel>[]
   fileCreators: Owned<FileCreatorContribution>[]
@@ -831,12 +837,24 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // 切 Space / 跑命令 / 开 forsion:// 链接(2026-10-17,使用指南的「带我去」)。deepLinkInstall 动态 import:它经 amadeusNav
     // 反向引本模块,静态引会绕出模块环。切 Space 同步换整个布局,推一帧再 resolve(同 resolveDeepLink 的 view 分支)。
     // 走对象层的打开(objects/space.tsx):认 Space 窗口锁 —— 锁着的窗口里开到那个 Space 自己的窗口,不把这扇窗切走。
-    openSpace: async (id) => {
+    // 带目标(2026-12-19+,openTargets.ts):开到别的窗口的先把目标留好再开;就地打开的在新布局建好后交给本窗口的 onOpenTarget。
+    openSpace: async (id, opts) => {
       if (!ok() || typeof id !== 'string') return false
       if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
-      if (!(await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok) return false
+      const after = opts && typeof opts === 'object' && 'target' in opts ? prepareOpenTarget(pluginId, id, opts.target, spaceOpensElsewhere(id)) : null
+      let opened = false
+      try { opened = (await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok } finally { if (!opened) after?.failed() }
+      if (!opened) return false
       await new Promise((r) => requestAnimationFrame(() => r(null)))
+      if (alive) after?.opened(); else after?.failed()
       return true
+    },
+    onOpenTarget: (cb) => {
+      if (!alive || typeof cb !== 'function') return () => {}
+      const off = onOpenTarget(pluginId, (e) => { if (alive) cb(e) })
+      const wrapped = (): void => { off(); fileUnsubs.delete(wrapped) }
+      fileUnsubs.add(wrapped)
+      return wrapped
     },
     // 命令里有删除 / 改设置这类动作:只放行首方内置包(同 showResetCardCeremony 的判法)。
     runCommand: (id) => {
@@ -1624,7 +1642,7 @@ function afterReconcile(): void {
 type OwnedKey = { [K in keyof PluginState]: PluginState[K] extends Owned<unknown>[] ? K : never }[keyof PluginState]
 const SLICE_KEYS = Object.keys({
   slashItems: 1, selectionActions: 1, commands: 1, themes: 1, panels: 1, statusItems: 1, propertyTypes: 1, settings: 1,
-  settingsViews: 1, settingsPages: 1, storeViews: 1, readiness: 1, views: 1, listSources: 1, fileTypes: 1, embedRenderers: 1, toolResultRenderers: 1, toolLabels: 1, fileCreators: 1,
+  settingsViews: 1, settingsPages: 1, storeViews: 1, readiness: 1, views: 1, listSources: 1, fileTypes: 1, embedRenderers: 1, toolResultRenderers: 1, widgetFaces: 1, toolLabels: 1, fileCreators: 1,
 } satisfies Record<OwnedKey, 1>) as OwnedKey[]
 
 /** 摘掉 id 的全部切片贡献;没有它的切片保持原数组身份(订阅者不白白重渲)。 */
@@ -2593,6 +2611,17 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       const item: ToolResultRendererContribution = { ...def, tool, surface: def.surface === 'desk' ? 'desk' : 'inline' }
       set((s) => ({ toolResultRenderers: [...s.toolResultRenderers, { pluginId, item }] }))
+    },
+    // 自绘组件(2026-12-19+):只收形状(normalizeWidget);同一插件同一 id 只认第一次。认领在画的时候现判(toolResultCards.ts)。
+    registerWidget: (def) => {
+      if (!ctxAlive()) return
+      const item = normalizeWidget(def)
+      if (!item) { console.warn(`[plugin:${pluginId}] registerWidget 被拒:要有合规的 id、title 和 mount`); return }
+      if (get().widgetFaces.some((w) => w.pluginId === pluginId && w.item.id === item.id)) {
+        console.warn(`[plugin:${pluginId}] registerWidget 被拒:组件 id ${item.id} 已经注册过`)
+        return
+      }
+      set((s) => ({ widgetFaces: [...s.widgetFaces, { pluginId, item }] }))
     },
     // 过程行句子(2026-11-13+):同上,只收形状;认领在画的时候按引擎名下工具现判(toolResultCards.claimToolLabel)。
     registerToolLabel: (def) => {
@@ -3814,7 +3843,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       ? { home: createHomeApi({
           alive: ctxAlive, own: (off) => scope.own('subscription', off, 'home'),
           plugins: () => get().plugins,
-          subscribePlugins: (cb) => usePluginStore.subscribe((s, prev) => { if (s.plugins !== prev.plugins) cb() }),
+          widgets: () => get().widgetFaces,
+          subscribePlugins: (cb) => usePluginStore.subscribe((s, prev) => { if (s.plugins !== prev.plugins || s.widgetFaces !== prev.widgetFaces) cb() }),
         }) }
       : {}),
     ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('noteTasks')
@@ -4175,6 +4205,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     fileTypes: [],
     embedRenderers: [],
     toolResultRenderers: [],
+    widgetFaces: [],
     toolLabels: [],
     fileCreators: [],
     viewOpener: null,
