@@ -53,5 +53,32 @@
       "linux"
     ],
     "minVersion": "0.1.0"
+  },
+  {
+    "pkg": "@forsion/docx-reader",
+    "id": "docx-reader",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ]
+  },
+  {
+    "pkg": "@forsion/xlsx-reader",
+    "id": "xlsx-reader",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ]
+  },
+  {
+    "pkg": "@forsion/pptx-reader",
+    "id": "pptx-reader",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ]
   }
 ]

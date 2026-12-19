@@ -76,7 +76,7 @@ function WidgetCard({ id, editing, compact, wide, onRemove, extra, grip }: { id:
         {owner && <span className="hp-wcard-owner">{owner}</span>}
         {editing && <EditCtrls onRemove={onRemove} extra={extra} />}
       </header>
-      <div className={`hp-wcard-body${shown.startsWith('w_') ? '' : ' hp-wbody'}`}><HomeWidgetBody id={shown} wide={wide} onRemove={onRemove} /></div>
+      <div className={`hp-wcard-body${shown.startsWith('w_') ? '' : ' hp-wbody'}`}><HomeWidgetBody id={shown} wide={wide} faceSize={compact && !wide ? 'sm' : 'md'} onRemove={onRemove} /></div>
     </section>
   )
 }
