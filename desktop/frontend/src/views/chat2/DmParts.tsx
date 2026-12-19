@@ -90,8 +90,10 @@ function topicState(x: DmTopic, t: T): string {
 }
 
 /** 点一行 = 对话跳到那一段(开出这个话题的那条回答里那一行);那一段不在当前页上就在右边子会话面板里打开它。 */
-export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'>, t: T): void {
-  const view = document.querySelector<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`)
+export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'>, t: T, from?: Element | null): void {
+  // 同一条私聊开在两格里时:先找带着焦点的那一格,再退到第一格
+  const views = Array.from(document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`))
+  const view = (from && views.find((v) => v.contains(from))) || views[0]
   const root = view?.querySelector<HTMLElement>('.t2-stream') ?? null
   const el = root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
   if (root && el) {
@@ -106,7 +108,7 @@ export function DmTopicRows({ topics, onPick, limit }: { topics: DmTopic[]; onPi
   const { t } = useI18n()
   const recent = topics.filter((x) => !x.older)
   const older = topics.filter((x) => x.older)
-  const shown = limit ? recent.slice(0, limit) : recent
+  const shown = limit ? topics.slice(0, limit) : recent // 卡里那 6 行:排好序的前 6 个(「更早」排在最后,只剩它们时也有行)
   const row = (x: DmTopic): React.ReactElement => (
     <button key={x.id} type="button" className="t2-dm-topic" data-topic={x.id} data-status={x.status || 'seen'} onClick={() => onPick(x)}>
       <span className="t2-dm-topic-title">{displaySessionTitle(x.title, t)}</span>
@@ -157,8 +159,9 @@ function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; t
     return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true) }
   }, [anchor, onClose])
   const r = anchor.getBoundingClientRect()
+  const inside = r.height > 160 // 贴着整列(原生栏的退路)时放在列里面的右上角
   return createPortal(
-    <OverlayAt className="t2-dm-topics-pop" x={r.right} y={r.bottom + 6} alignEnd margin={8} innerRef={(el) => { ref.current = el }}>
+    <OverlayAt className="t2-dm-topics-pop" x={inside ? r.right - 8 : r.right} y={inside ? r.top + 8 : r.bottom + 6} alignEnd margin={8} innerRef={(el) => { ref.current = el }}>
       <DmTopicRows topics={topics} onPick={(x) => { onClose(); onPick(x) }} />
     </OverlayAt>,
     document.body,
@@ -169,8 +172,10 @@ function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; t
 export function useTopicsOpener(sessionId: string, topics: DmTopic[]): { open: (el: HTMLElement) => void; pop: React.ReactNode } {
   const { t } = useI18n()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const pick = (x: DmTopic): void => jumpToTopic(sessionId, x, t)
+  const from = useRef<HTMLElement | null>(null)
+  const pick = (x: DmTopic): void => jumpToTopic(sessionId, x, t, from.current)
   const open = (el: HTMLElement): void => {
+    from.current = el
     if (anchor) { setAnchor(null); return }
     if (nativeSheetPresenter()) { void openTopicsNative(topics, t, pick).then((ok) => { if (!ok) setAnchor(el) }); return }
     setAnchor(el)
@@ -192,11 +197,13 @@ export function useDmContact(sessionId: string | null, slug: string, running: bo
   const name = agentName(def) || slug
   const names = defs.map((a) => agentName(a))
   const p = dmPresence({ online, running, waiting: awaiting || askedYou, topics })
+  // 话题标题可能很长:状态小字里只放前 24 个字(原生栏的副标题有长度上限,超了整条栏会退回网页栏)
+  const clip = (x: string): string => (Array.from(x).length > 24 ? `${Array.from(x).slice(0, 24).join('')}…` : x)
   const status = p.kind === 'working'
-    ? (p.more > 0 ? t('dm.st.workingMore', { title: displaySessionTitle(p.title, t), n: p.more + 1 }) : t('dm.st.working', { title: displaySessionTitle(p.title, t) }))
+    ? (p.more > 0 ? t('dm.st.workingMore', { title: clip(displaySessionTitle(p.title, t)), n: p.more + 1 }) : t('dm.st.working', { title: clip(displaySessionTitle(p.title, t)) }))
     : t(`dm.st.${p.kind}`)
-  const recent = topics.filter((x) => !x.older)
-  return { name, names, url, presence: p.kind, status, topics, recent, waiting: recent.some((x) => x.status === 'wait') }
+  // 「话题 N」数的是列表里的全部(含「更早」那组),只剩 30 天前的话题也够得着
+  return { name, names, url, presence: p.kind, status, topics, waiting: topics.some((x) => x.status === 'wait') }
 }
 
 export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen }: {
@@ -222,10 +229,10 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
         <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>
       </span>
       <span className="grow" />
-      {sessionId && c.recent.length > 0 && (
-        <button type="button" className="t2-dm-bar-topics" data-dm-topics={c.recent.length} title={c.waiting ? t('dm.topicsWaiting') : undefined}
+      {sessionId && c.topics.length > 0 && (
+        <button type="button" className="t2-dm-bar-topics" data-dm-topics={c.topics.length} title={c.waiting ? t('dm.topicsWaiting') : undefined}
           onClick={(e) => open(e.currentTarget)}>
-          {t('dm.topicsN', { n: c.recent.length })}{c.waiting && <i className="t2-dm-wait-dot" aria-hidden="true" />}
+          {t('dm.topicsN', { n: c.topics.length })}{c.waiting && <i className="t2-dm-wait-dot" aria-hidden="true" />}
         </button>
       )}
       {pop}
@@ -236,14 +243,20 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
 /** 手机原生顶栏(私聊聊天化方案 A):左胶囊 = 头像 + 名字,名字下面一行状态小字,点了开资料卡;右胶囊头上「话题 N」,
  *  点了从底部升起「话题」抽屉(原生半屏菜单)。交给对话页的 `useChatPageMenu`,和它的「⋯」并在同一份 extras 里。
  *  老外壳不认头像 / 叠放 / 按钮:标题照样是「名字 | 状态」、点了开资料卡;「话题」另在「⋯」里留一行,不会够不着。 */
-export function useDmNativeChrome(sessionId: string | null, slug: string, running: boolean, onProfile: () => void): Pick<NativeChromeExtras, 'title' | 'contact' | 'chip'> & { topicsRow?: NativeChromePageAction } {
+export function useDmNativeChrome(sessionId: string | null, slug: string, running: boolean, onProfile: () => void): Pick<NativeChromeExtras, 'title' | 'contact' | 'chip'> & { topicsRow?: NativeChromePageAction; pop: React.ReactNode } {
   const { t } = useI18n()
   const c = useDmContact(sessionId, slug, running)
-  const openTopics = (): void => { void openTopicsNative(c.topics, t, (x) => jumpToTopic(sessionId || '', x, t)) }
-  const chip = sessionId && c.recent.length ? { label: t('dm.topicsN', { n: c.recent.length }), dot: c.waiting, run: openTopics } : undefined
+  const { open, pop } = useTopicsOpener(sessionId || '', c.topics)
+  // 原生抽屉出不来(没有宿主 / 宿主拒了)时退回网页浮层,贴着对话列右上角 —— 联系人条这时让给了原生栏,不能两头都够不着
+  const openTopics = (): void => {
+    const col = sessionId ? document.querySelector<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"] .t2-chat-col`) : null
+    if (col) open(col)
+  }
+  const chip = sessionId && c.topics.length ? { label: t('dm.topicsN', { n: c.topics.length }), dot: c.waiting, run: openTopics } : undefined
   return {
+    pop,
     title: { sub: c.status, run: onProfile },
-    contact: { label: t('dm.openProfile', { name: c.name }), initial: initialFor(c.name, c.names), ...(c.url ? { src: c.url } : {}) },
+    contact: { label: t('dm.openProfile', { name: c.name }), initial: initialFor(c.name, c.names), name: c.name, ...(c.url ? { src: c.url } : {}) },
     ...(chip ? { chip, topicsRow: { id: 'dm-topics', label: chip.label, icon: MessagesSquare, run: openTopics } } : {}),
   }
 }

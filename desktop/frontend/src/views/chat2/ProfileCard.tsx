@@ -114,8 +114,8 @@ export interface ProfileDm {
   approval: ApprovalMode
   onApproval: (m: ApprovalMode) => void
   running: boolean
-  /** 先问一句再做(ChatView 弹确认):卡先收起,确认框不跟着卡一起没。 */
-  onStartOver: () => void
+  /** 先问一句再做(ChatView 弹确认):卡先收起,确认框不跟着卡一起没。缺省 = 正看着的不是这个 Agent 现在那段私聊(归档的 / 别的设备上),不出这一行。 */
+  onStartOver?: () => void
 }
 
 export function ProfileCard({ open, onClose, onMention, dm }: {
@@ -282,7 +282,8 @@ function AgentBody({ subject, act, onMention, dm }: { subject: Exclude<ProfileSu
   if (subject.kind === 'agent') {
     const def = defs.find((a) => a.slug === subject.slug)
     // 名册整份是空的 = 没读到(至少有个默认 Agent),不能说成「已删除」(读失败 ≠ 没有)
-    if (!def) return <><Hero name={subject.slug} siblings={names} handle={`@${subject.slug}`} /><p className="pc-note">{t(defs.length ? 'pc.deleted' : 'pc.rosterUnread')}</p></>
+    // 名册没读到时私聊自己的两行照样给(审批 / 从头开始只认这条会话,不靠名册)
+    if (!def) return <><Hero name={subject.slug} siblings={names} handle={`@${subject.slug}`} /><p className="pc-note">{t(defs.length ? 'pc.deleted' : 'pc.rosterUnread')}</p>{dm?.slug === subject.slug && <DmRows dm={dm} act={act} />}</>
     return <SavedAgent def={def} url={avatars[def.slug]} siblings={names} act={act} onMention={onMention} dm={dm?.slug === def.slug ? dm : undefined} />
   }
   if (subject.kind === 'temp') {
@@ -391,10 +392,10 @@ function DmRows({ dm, act }: { dm: ProfileDm; act: Act }) {
         </button>
       ))}
     </div>}
-    <button type="button" className="pc-dm-row pc-dm-over" data-dm-row="start-over" disabled={dm.running} title={dm.running ? t('pc.dm.startOverBusy') : undefined}
-      onClick={act(() => dm.onStartOver())}>
+    {dm.onStartOver && <button type="button" className="pc-dm-row pc-dm-over" data-dm-row="start-over" disabled={dm.running} title={dm.running ? t('pc.dm.startOverBusy') : undefined}
+      onClick={act(() => dm.onStartOver?.())}>
       <span className="grow"><span>{t('pc.dm.startOver')}</span><span className="pc-dm-desc">{t('pc.dm.startOverDesc')}</span></span>
-    </button>
+    </button>}
   </div>
 }
 

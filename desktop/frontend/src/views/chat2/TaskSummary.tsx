@@ -176,15 +176,14 @@ export function SummaryCard({ id, head, count, countTitle, actions, open, onTogg
  *  点一行 = 对话跳到那一段,不切标签、不动右栏。第一步只读:没有铅笔。 */
 function DmTopicsCard({ sessionId, topics, open, onToggle }: { sessionId: string; topics: DmTopic[]; open: boolean; onToggle: (open: boolean) => void }) {
   const { t } = useI18n()
-  const recent = topics.filter((x) => !x.older)
   const { open: openAll, pop } = useTopicsOpener(sessionId, topics)
   return (
-    <SummaryCard id="topics" className="t2-dm-topics-card" open={open} onToggle={onToggle} count={recent.length}
+    <SummaryCard id="topics" className="t2-dm-topics-card" open={open} onToggle={onToggle} count={topics.length}
       head={<span className="t2-dm-topics-head" role="button" tabIndex={0} aria-haspopup="dialog" data-dm-topics-head=""
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); openAll(e.currentTarget) }}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openAll(e.currentTarget) } }}>{t('dm.topics')}</span>}>
-      <DmTopicRows topics={topics} limit={6} onPick={(x) => jumpToTopic(sessionId, x, t)} />
+      <DmTopicRows topics={topics} limit={6} onPick={(x) => jumpToTopic(sessionId, x, t, document.activeElement)} />
       {pop}
     </SummaryCard>
   )
@@ -446,8 +445,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   // 只数用户自己加的:笔记库根是系统并进来的(异步加载完才到),不算「来了新东西」
   if (cwd) sigs.push({ id: 'scope', count: 1 + extraRoots.filter((r) => !lockedRoots.includes(r)).length, dflt: false })
   const topics = useDmTopics(dmTopics ? sessionId : null)
-  const recentTopics = topics.filter((x) => !x.older)
-  if (recentTopics.length) sigs.push({ id: 'topics', count: recentTopics.length, dflt: true })
+  if (topics.length) sigs.push({ id: 'topics', count: topics.length, dflt: true })
   if (sessionId) for (const p of plugins) if (!pluginState[p.key]?.hidden) sigs.push({ id: p.key, count: pluginState[p.key]?.count ?? 0, dflt: !p.defaultCollapsed })
   // 记一笔多一行 = 计数变多 → 收着的卡自己打开(同其它卡的规则)
   for (const w of railWidgets) sigs.push({ id: `widget:${w.ref.id}`, count: w.st.status === 'ok' && w.st.widget.records.status === 'ok' ? w.st.widget.records.rows.length : 0, dflt: true })
@@ -634,7 +632,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
     cards[k] = <RailWidgetCard key={k} id={ref.id} open={isOpen(k, true)} onToggle={toggle(k)} bodyCap={fit.cap[k]} squeezed={fit.squeezed.includes(k)} />
   }
   if (humanDesk) cards.humandesk = humanDesk
-  if (sessionId && recentTopics.length) cards.topics = <DmTopicsCard key="topics" sessionId={sessionId} topics={topics} open={isOpen('topics', true)} onToggle={toggle('topics')} />
+  if (sessionId && topics.length) cards.topics = <DmTopicsCard key="topics" sessionId={sessionId} topics={topics} open={isOpen('topics', true)} onToggle={toggle('topics')} />
   if (desk) cards.desk = desk
 
   const widgetKeys = railWidgets.map((w) => `widget:${w.ref.id}`)

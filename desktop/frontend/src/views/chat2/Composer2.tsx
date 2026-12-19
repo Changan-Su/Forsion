@@ -46,7 +46,7 @@ import { useCapsuleDroplet, useVoiceBarFlow } from './useCapsuleDroplet'
 import { AddContentMenu, type AddContentReference } from './AddContentMenu'
 import { NormalModeItem, normalModeItems } from './NormalModeItem'
 import { ApprovalModeItem } from './ApprovalModeItem'
-import { APPROVALS, approvalItemsOf, effectiveApproval } from './approvalModes'
+import { APPROVALS, approvalItemsOf, effectiveApproval, type ApprovalMode } from './approvalModes'
 import { mainReferenceKey } from './mainReference'
 import { ChatBoxSurface, ChatBoxInput, ChatBoxToolbar, ChatBoxSubmit } from '@lcl/components'
 import { disarmTip, tipProps } from '../../hoverTip'
@@ -366,7 +366,8 @@ export const Composer2: React.FC<{
   approvalTray?: React.ReactNode
   /** Agent 私聊(私聊聊天化方案 A,12-18):没有模式药丸(审批在头像资料卡里),完全放行时模型药丸左边一颗红盾牌(点了开资料卡);
    *  运行中直接发 = 插话(缺省),不出「插话 / 另起话题」;手机上输入卡收成一行,右端话筒和发送合成一颗。 */
-  dm?: { name: string; onShield: (anchor: HTMLElement) => void }
+  /** approval:这条私聊实际生效的档(ChatView 按 soloAgentSlug 那份定义算,和资料卡同一个值) */
+  dm?: { name: string; approval: ApprovalMode; onShield: (anchor: HTMLElement) => void }
   /** 只给桌面首页等高意图入口开;触屏不应自动弹软键盘。 */
   autoFocus?: boolean
   disabled: boolean
@@ -1680,6 +1681,8 @@ export const Composer2: React.FC<{
   const clearLongPress = (): void => { if (longPress.current.timer) { window.clearTimeout(longPress.current.timer); longPress.current.timer = 0 } }
   useEffect(() => () => clearLongPress(), [])
   useEffect(() => { if (!running) { clearLongPress(); setSendMenu(null) } }, [running])
+  const inDm = !!dm
+  useEffect(() => { if (inDm) { clearLongPress(); setSendMenu(null) } }, [inDm]) // 换进私聊:开着的「另起话题」菜单不能带进来
   const openSendMenu = (el: HTMLElement): void => {
     if (disabled || uploadGate) return // 发送键灰着(附件在读 / 传)时不出菜单,同点击
     const r = el.getBoundingClientRect()
@@ -2491,7 +2494,7 @@ export const Composer2: React.FC<{
                 </span>
               )
             })()}
-            {dm && isHost && approval === 'full-auto' && (
+            {dm && isHost && dm.approval === 'full-auto' && (
               <button type="button" className="t2c-iconbtn t2c-dm-shield" data-dm-shield="" title={t('input.approval.fullAuto')} aria-label={t('input.approval.fullAuto')}
                 onClick={(e) => dm.onShield(e.currentTarget)}><ShieldAlert size={15} /></button>
             )}

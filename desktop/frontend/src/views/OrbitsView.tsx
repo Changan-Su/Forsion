@@ -400,12 +400,13 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   }, [s.sessions, s.configBySession])
   /** Agent 私聊的最后一句话(引擎会话列表的只读字段 last_line,私聊聊天化方案 A):最近那条私聊的。没有 = 不知道,照旧写「私聊」。 */
   const lastLineBySlug = useMemo(() => {
-    const out = new Map<string, { text: string; at: number; updated: number }>()
+    // 先挑最近那条私聊,再看它带没带 —— 不拿另一条(别的设备上同名 Agent)的话配这条的时间
+    const out = new Map<string, { text?: string; at?: number; updated: number }>()
     for (const x of s.sessions) {
       const slug = (s.configBySession[x.id] ?? x.agent_config)?.soloAgentSlug
-      if (!slug || !x.last_line) continue
+      if (!slug) continue
       const updated = sessionActivityAt(x.updated_at)
-      if ((out.get(slug)?.updated ?? -1) < updated) out.set(slug, { text: x.last_line.text, at: x.last_line.at, updated })
+      if ((out.get(slug)?.updated ?? -1) < updated) out.set(slug, { text: x.last_line?.text, at: x.last_line?.at, updated })
     }
     return out
   }, [s.sessions, s.configBySession])

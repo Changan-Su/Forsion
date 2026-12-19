@@ -93,7 +93,10 @@ const SESSIONS = [
   session('st-11', '学 Rust 的第 12 天', 23 * DAY, { emoji: '🦀', summary: '生命周期标注还是没懂，明天从借用检查器的报错读起。', ...inProject('rust-notes') }),
   session('st-12', '搬家清单', 40 * DAY, { summary: '还差：网线、窗帘杆、两只收纳箱。' }),
   // a private chat with an agent and a team's session: they give those first-level rows a "last active" time
-  session('st-solo', '研究员', 2 * HOUR, { agent_config: { execMode: 'host', approvalMode: 'auto-edit', soloAgentSlug: 'researcher' } }),
+  session('st-solo', '研究员', 2 * HOUR, { agent_config: { execMode: 'host', approvalMode: 'auto-edit', soloAgentSlug: 'researcher', agentSlug: 'researcher' },
+    last_line: { role: 'assistant', text: '导好了，放在组会文件夹。', at: T0 - 2 * HOUR } }),
+  // the private chat's one topic (a task it handed off): the native top bar's "Topics 1" (dm scene)
+  session('00000000-0000-4000-8000-0000000000d1', '整理上周报销', 2 * HOUR + 10 * MIN, { parent_session_id: 'st-solo', agent_config: { execMode: 'host', agentSlug: 'researcher' } }),
   session('st-team', '周报小组', 2 * DAY, { agent_config: { execMode: 'host', approvalMode: 'auto-edit', teamSlug: 'weekly', groupChat: true } }),
 ]
 const MESSAGES = [
@@ -130,6 +133,19 @@ const QUIET_MESSAGES = [
   { ...MESSAGES[1], id: 'st-q6', content: '每一部分三条要点，先按时间排，再按影响大小排。第一部分写上线的功能，第二部分写推迟的两件事和原因，第三部分只写目标，不写做法。', timestamp: T0 - QUIET_AT - 20 * MIN },
   { ...MESSAGES[0], id: 'st-q7', content: '可以，谢谢。', timestamp: T0 - QUIET_AT - 19 * MIN },
   { ...MESSAGES[1], id: 'st-q8', content: '不客气。写完发我，我帮你压到一页。', timestamp: T0 - QUIET_AT - 18 * MIN },
+]
+// A private chat with an agent (st-solo, dm scene): bubbles on the left, the process folded into "Show work", a topic as a task card.
+const DM_AT = 2 * HOUR
+const DM_MESSAGES = [
+  { ...MESSAGES[0], id: 'st-d1', content: '帮我把上周的报销整理成表，周五前要交', timestamp: T0 - DM_AT - 20 * MIN },
+  { ...MESSAGES[1], id: 'st-d2', agent_slug: 'researcher', content: '好，我去翻上周的票据。大概几分钟，弄完叫你。', timestamp: T0 - DM_AT - 20 * MIN + 20_000,
+    tool_calls: [{ id: 'st-tc1', function: { name: 'start_session', arguments: '{}' } }],
+    tool_results: [{ tool_call_id: 'st-tc1', content: 'Started session (id 00000000-0000-4000-8000-0000000000d1)', startedAt: T0 - DM_AT - 20 * MIN, elapsedMs: 4 * MIN }] },
+  { ...MESSAGES[0], id: 'st-d3', content: '对了明天组会要带什么', timestamp: T0 - DM_AT - 8 * MIN },
+  { ...MESSAGES[1], id: 'st-d4', agent_slug: 'researcher', content: '误差分析那两页图，还有上周没讲完的第 3 节。', timestamp: T0 - DM_AT - 8 * MIN + 20_000 },
+  { ...MESSAGES[1], id: 'st-d5', agent_slug: 'researcher', content: '要不要我把图先导出来？', timestamp: T0 - DM_AT - 8 * MIN + 25_000 },
+  { ...MESSAGES[0], id: 'st-d6', content: '要', timestamp: T0 - DM_AT - 7 * MIN },
+  { ...MESSAGES[1], id: 'st-d7', agent_slug: 'researcher', content: '导好了，放在组会文件夹。', timestamp: T0 - DM_AT },
 ]
 // The team's session (st-team): history stores each speaker as a first line, as the engine writes it.
 const TEAM_AT = 2 * DAY
@@ -259,7 +275,10 @@ async function stubApi(page, unknown) {
     const team = p.match(/\/agent\/teams\/([^/]+)\/session\/open$/)
     if (team && m === 'POST') return json({ session: SESSIONS.find((x) => x.agent_config.teamSlug === decodeURIComponent(team[1])) || null, created: false })
     if (p.endsWith('/agent/link-preview')) return json({ preview: url.searchParams.get('url') === LINK_PR ? LINK_PREVIEW : null })
-    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/st-1/') ? MESSAGES : p.includes('/st-3/') ? CHAT_MESSAGES : p.includes('/st-7/') ? QUIET_MESSAGES : p.includes('/st-team/') ? TEAM_MESSAGES : [] })
+    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/st-1/') ? MESSAGES : p.includes('/st-3/') ? CHAT_MESSAGES : p.includes('/st-7/') ? QUIET_MESSAGES : p.includes('/st-team/') ? TEAM_MESSAGES : p.includes('/st-solo/') ? DM_MESSAGES : [] })
+    // a tap on an agent's row opens its private chat (the one it has)
+    const solo = p.match(/\/agent\/solo\/agent\/([^/]+)\/open$/)
+    if (solo && m === 'POST') return json({ session: SESSIONS.find((x) => x.agent_config.soloAgentSlug === decodeURIComponent(solo[1])) || null, created: false })
     const one = p.match(/\/agent\/sessions\/([^/]+)$/)
     if (one && m === 'PATCH') {
       const row = SESSIONS.find((x) => x.id === decodeURIComponent(one[1]))
@@ -1084,6 +1103,56 @@ const SCENES = {
   // own. The menu is native; a stand-in presenter takes its place here, for this scene only (with one installed every
   // other menu of the app goes native too). The composer reads "is there a presenter" when it draws, so the chat is
   // opened after the stand-in is in.
+  // A private chat with an agent (私聊聊天化方案 A, 12-18): the native top bar is the contact (avatar, name, status under
+  // it, "Topics 1" on the right), the web page draws no contact bar of its own; the input card is ONE row — + / text /
+  // model / one key at the right end (microphone while empty, send once there is text); bubbles on the left.
+  dm: async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+    await installComposerSheet(page)
+    // 舞台的名册里 Agent 没有资料目录 = 当云端 Agent,点了是开新对话;这一场把研究员当本机的(只改页面里的名册,别的场不受影响)
+    await page.evaluate(async (url) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      useApp.setState((st) => ({ agentDefs: st.agentDefs.map((a) => (a.slug === 'researcher' ? { ...a, libraryDir: '/stage/researcher' } : a)) }))
+    }, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    await stage.space(page, 'tangu'); await chip(page, 'all')
+    // 「Agents」那一行的小字也写着「研究员、编辑」:要的是研究员自己那一行
+    await page.locator(`${LIST} .t2s-srow`, { hasText: '研究员' }).filter({ hasNotText: '编辑' }).first().tap()
+    await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 })
+    await page.waitForSelector(`${CHAT} #tocmsg-st-d7`, { timeout: 10_000 })
+    await page.waitForTimeout(800)
+    const bar = await stage.state(page)
+    const look = await page.evaluate((q) => {
+      const root = document.querySelector(q)
+      const r = (sel) => { const b = root.querySelector(sel)?.getBoundingClientRect(); return b && b.width ? { y: b.top + b.height / 2, h: b.height, x: b.left, right: b.right } : null }
+      return {
+        webBar: !!root.querySelector('.t2-dm-bar'), bubbles: root.querySelectorAll('.t2-asst[data-dm]').length,
+        cont: !!root.querySelector('#tocmsg-st-d5[data-dm-cont]'), work: root.querySelector('#tocmsg-st-d2 .t2-dm-work')?.textContent || '',
+        task: !!root.querySelector('#tocmsg-st-d2 .t2-childs'),
+        modeKey: !!root.querySelector('.mode-pill-btn'), add: r('.add-pill-btn'), ta: r('.t2c-ta'), model: r('.model-pill-btn'), mic: r('.t2c-dm-mic'),
+        rowMic: !!root.querySelector('.t2c-row .t2c-mic-control:not(.t2c-dm-mic)'), ctx: r('.t2c-ctxring-btn'),
+      }
+    }, CHAT)
+    const line = [look.add, look.ta, look.model, look.mic]
+    const oneRow = line.every(Boolean) && line.every((b) => Math.abs(b.y - line[0].y) < 8) && look.add.right <= look.ta.x + 2 && look.ta.right <= look.model.x + 2 && look.model.right <= look.mic.x + 2
+    await page.locator(`${CHAT} .t2c-ta`).fill('好')
+    await page.waitForTimeout(300)
+    const typed = await page.evaluate((q) => { const root = document.querySelector(q); return { mic: !!root.querySelector('.t2c-dm-mic'), send: !!root.querySelector('.t2c-field > .t2c-send:not(.t2c-dm-mic)') } }, CHAT)
+    await page.locator(`${CHAT} .t2c-ta`).fill('')
+    const before = await page.evaluate(() => window.__stage.menus.length)
+    await page.evaluate(() => { window.__stage.answer = null })
+    await stage.action(page, 'chip')
+    await page.waitForFunction((n) => window.__stage.menus.length > n, before, { timeout: 5000 }).catch(() => {})
+    const sheet = await page.evaluate(() => window.__stage.menus.at(-1))
+    const d = (x) => JSON.stringify(x)
+    return [
+      ['native bar: contact avatar + name, status stacked under it, tap = profile; "Topics 1" chip', bar?.title === '研究员' && !!bar?.titleAvatar && bar?.titleStack === true && !!bar?.titleSub && bar?.titleTap === true && /1/.test(bar?.chip?.label || ''), d({ title: bar?.title, avatar: bar?.titleAvatar, stack: bar?.titleStack, sub: bar?.titleSub, tap: bar?.titleTap, chip: bar?.chip })],
+      ['no web contact bar under the native one', !look.webBar, d({ webBar: look.webBar })],
+      ['bubbles on the left; the second of two in a row draws no avatar; the process folded into one line; the topic is a task card', look.bubbles === 4 && look.cont && /用了 4 分钟/.test(look.work) && look.task, d({ bubbles: look.bubbles, cont: look.cont, work: look.work, task: look.task })],
+      ['input card is one row: + / text / model / one key (microphone while empty); no mode key, no second microphone, no context ring', oneRow && !look.modeKey && !look.rowMic && !look.ctx, d({ add: look.add, ta: look.ta, model: look.model, mic: look.mic, modeKey: look.modeKey, rowMic: look.rowMic, ctx: look.ctx })],
+      ['typing turns the microphone into send', !typed.mic && typed.send, d(typed)],
+      ['"Topics" opens the native bottom sheet: one row per topic with its state', sheet?.title === '话题' && sheet?.sections?.[0]?.items?.[0]?.label === '整理上周报销' && !!sheet.sections[0].items[0].detail, d(sheet)],
+    ]
+  },
   'chat-card': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
     await installComposerSheet(page)

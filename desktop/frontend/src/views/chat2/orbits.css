@@ -349,5 +349,5 @@
 .t2o-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
 .t2o-time { font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); font-variant-numeric: tabular-nums; }
 .t2o-row--dm .t2o-tail { position: absolute; right: 6px; top: 50%; translate: 0 -50%; }
-.t2o-row--dm:hover .t2o-meta, .t2o-row--dm:focus-within .t2o-meta { visibility: hidden; }
+.t2o-row--dm:hover .t2o-meta { visibility: hidden; } /* 键盘聚焦时照旧露着时间和未读数 */
 .t2o-row--dm { padding-inline-end: 10px; }

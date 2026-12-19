@@ -263,7 +263,7 @@ export interface NativeChromeExtras {
   /** `sub` = second part of the title; `run` = the title is a button. */
   title?: { sub: string; run?: () => void }
   /** A direct chat: the contact's avatar before the title and `title.sub` stacked under it (see `NativeChromeShellState.titleAvatar`). */
-  contact?: { label: string; initial: string; src?: string }
+  contact?: { label: string; initial: string; src?: string; name?: string }
   /** See `NativeChromeShellState.chip`. */
   chip?: { label: string; dot?: boolean; run: () => void }
   /** See `NativeChromeShellState.capLeftMax`. */

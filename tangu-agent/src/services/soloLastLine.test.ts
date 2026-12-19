@@ -6,7 +6,8 @@ describe('soloLastLine', () => {
     const line = pickLastLine([
       { role: 'user', content: '<child_sessions_update>\n<child id="a" title="x" status="done">', timestamp: 30 },
       { role: 'assistant', content: '', timestamp: 20 },
-      { role: 'assistant', content: '报销理好了：**14 笔**，一共 ¥3,280。', timestamp: 10 },
+      { role: 'model', content: '报销理好了：**14 笔**，一共 ¥3,280。', timestamp: 10 },
+      { role: 'user', content: '报销理了吗', timestamp: 5 },
     ]);
     expect(line).toEqual({ role: 'assistant', text: '报销理好了：14 笔，一共 ¥3,280。', at: 10 });
   });

@@ -23,6 +23,7 @@ const path = require('path')
 const { launch, boot, enterSpace, makeReporter, shotDir } = require('./lib/uiux-electron.cjs')
 
 const DM = '7d0d7c11-7a2b-4c1e-9d10-0000000000a1'
+const DM2 = '7d0d7c11-7a2b-4c1e-9d10-0000000000a2'
 const LIT = '7d0d7c11-7a2b-4c1e-9d10-0000000000b1'
 const C1 = '7d0d7c11-7a2b-4c1e-9d10-0000000000c1'
 const C2 = '7d0d7c11-7a2b-4c1e-9d10-0000000000c2'
@@ -87,7 +88,7 @@ async function main() {
       if (p === '/agent/runs') return { runs: [] }
       if (p === '/agent/solo/agent/xiaoman/open') return { session: solo(DM, 'xiaoman', 1), created: false }
       if (p === '/agent/solo/agent/wenxian/open') return { session: solo(LIT, 'wenxian', 300), created: false }
-      if (p === '/agent/solo/agent/xiaoman/rotate' && method === 'POST') { seen.rotate++; return { session: solo(DM, 'xiaoman', 0), memory: 'queued' } }
+      if (p === '/agent/solo/agent/xiaoman/rotate' && method === 'POST') { seen.rotate++; return { session: solo(DM2, 'xiaoman', 0), memory: 'queued' } }
       if (p === '/agent/special/config') return { config: { historian: { enabled: false }, muse: { enabled: true, mode: 'ask' } } }
       return undefined
     },
@@ -167,6 +168,13 @@ async function main() {
       return { approval: c?.querySelector('[data-dm-row="approval"] .pc-dm-val')?.textContent, over: !!c?.querySelector('[data-dm-row="start-over"]'), dmAct: !!c?.querySelector('[data-act="dm"]') }
     })
     r.check('D7 资料卡:审批 · 替我批准、从头开始,没有「私聊」那颗', /替我批准|Auto-approve|approve/i.test(card.approval || '') && card.over && !card.dmAct, JSON.stringify(card))
+    await win.waitForTimeout(500) // 等卡的进场动画走完再量、再拍
+    const fit = await win.evaluate(() => {
+      const c = document.querySelector('.pc-card')?.getBoundingClientRect()
+      const last = document.querySelector('.pc-card [data-dm-row="start-over"]')?.getBoundingClientRect()
+      return c && last ? { card: Math.round(c.bottom), row: Math.round(last.bottom) } : null
+    })
+    r.check('D7b 资料卡把「从头开始」整行包在卡里(不被裁)', !!fit && fit.card >= fit.row, JSON.stringify(fit))
     await win.screenshot({ path: path.join(dir, `card${process.env.DARK ? '-dark' : ''}.png`) })
 
     // ── D8 改成完全放行 ──
@@ -211,6 +219,9 @@ async function main() {
     await win.getByRole('button', { name: /^(从头开始|Start over)$/ }).last().click().catch(() => {})
     await win.waitForTimeout(1200)
     r.check('D12 从头开始先问一句,确认后引擎收到 rotate', asked && seen.rotate === 1, JSON.stringify({ asked, rotate: seen.rotate }))
+    // 引擎把话题挂到了新私聊上:新的那条立刻也是「话题 3」(不等整表刷新)
+    const after = await win.evaluate((id) => ({ view: !!document.querySelector(`.t2-chat-view[data-session-id="${id}"]`), topics: document.querySelector('.t2-dm-bar-topics')?.textContent || '' }), DM2)
+    r.check('D12b 从头开始后新私聊上话题还在', after.view && /3/.test(after.topics), JSON.stringify(after))
 
     // ── D13 没聊过的 Agent ──
     await orbit('文献助手').click()

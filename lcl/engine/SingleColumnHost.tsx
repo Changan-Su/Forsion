@@ -1254,7 +1254,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
       const hasBack = toList || !!nestedList
       setNativeChromeShell({
         // 手机五格 Dock 上 Tangu 那格叫「对话」:它的列表层标题也跟着叫「对话」。
-        title: atList ? nestedList?.title ?? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : ws.mainTabs.find((t) => t.active)?.title ?? '',
+        title: atList ? nestedList?.title ?? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : (extras?.contact?.name || ws.mainTabs.find((t) => t.active)?.title) ?? '', // 私聊:主标题是联系人名字,不是会话标题
         left: listFirst ? hasBack : ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0 || (!drawsSpaces && footAliveNow()),
         ...(hasBack ? { leftBack: true } : {}),
         right: !atList && (ws.rightLeaves.length > 0 || ws.sidebarDefaults.right.length > 0),
@@ -1266,7 +1266,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
         ...(extras?.search ? { search: extras.search.label } : {}),
         ...(extras?.title ? { titleSub: extras.title.sub, ...(extras.title.run ? { titleTap: true } : {}) } : {}),
         // 私聊(私聊聊天化方案 A):左胶囊里是联系人头像 + 名字,状态小字在名字下面;右胶囊头上一颗「话题 N」
-        ...(extras?.contact ? { titleAvatar: extras.contact, titleStack: true } : {}),
+        ...(extras?.contact ? { titleAvatar: { label: extras.contact.label, initial: extras.contact.initial, ...(extras.contact.src ? { src: extras.contact.src } : {}) }, titleStack: true } : {}),
         ...(extras?.chip ? { chip: { label: extras.chip.label, ...(extras.chip.dot ? { dot: true } : {}) } } : {}),
         ...(moreDotLabel !== null ? { moreDot: { label: moreDotLabel } } : {}),
         // 手机:这一页没有自己的事就没有「⋯」;「全部」半屏里有亮着红点的入口,点挂在 Dock「全部」那一格上(只在画 Dock 的那一层)。

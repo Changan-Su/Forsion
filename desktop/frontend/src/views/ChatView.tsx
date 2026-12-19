@@ -87,7 +87,7 @@ import { hasFacts, summarizeTask } from './chat2/taskFacts'
 import { openOf, useSummaryOpen } from './chat2/summaryOpen'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { accountStorageId, focusTarget, homeTarget, isPhoneRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { accountStorageId, focusTarget, homeTarget, isPhoneRef, refForSession, sameRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
 import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
@@ -524,9 +524,11 @@ export function ChatView({ leaf, params }: ViewProps) {
   // Agent 私聊(私聊聊天化方案 A,12-18):联系人条、气泡、时间行、一行输入栏、资料卡里的审批 / 从头开始。外部引擎私聊不算。
   const dm = isAgentDm(mvCfg) && !params.childSurface
   const dmSlug = dm ? mvCfg.soloAgentSlug! : ''
-  const dmAgentDef = dm ? s.agentDefs.find((a) => a.slug === (mvCfg.agentSlug || s.defaultAgentSlug)) : undefined
+  const dmAgentDef = dm ? s.agentDefs.find((a) => a.slug === dmSlug) : undefined // 引擎把私聊的回合钉在 soloAgentSlug 上
   const dmApproval = effectiveApproval(mvCfg.approvalMode, dmAgentDef?.approvalMode)
   const [confirmOver, setConfirmOver] = useState(false)
+  const dmFocus = useEngineFocus((f) => f.ref)
+  const dmIsCurrent = dm && !!activeId && !(activeSession as { archived?: boolean } | null)?.archived && sameRef(refForSession(activeId), dmFocus)
   useEffect(() => { setConfirmOver(false) }, [activeId])
   const openDmProfile = useCallback((anchor: HTMLElement, from: 'avatar' | 'name') => {
     setProfile((p) => (p && p.anchor === anchor ? null : { msgId: 'dm-bar', anchor, from, subject: { kind: 'agent', slug: dmSlug } }))
@@ -1107,14 +1109,16 @@ export function ChatView({ leaf, params }: ViewProps) {
           dm={dm && activeId ? {
             slug: dmSlug, approval: dmApproval, running,
             onApproval: (m) => s.setExecConfig({ execMode: 'host', approvalMode: m, cwd: mvCfg.cwd }, activeId),
-            onStartOver: () => setConfirmOver(true),
+            // 引擎按 Agent 找「现在这段私聊」:只有正看着的就是它(没归档、在焦点那台上)时才给,免得归档了别的那段
+            onStartOver: dmIsCurrent ? () => setConfirmOver(true) : undefined,
           } : undefined} />}
         {/* 「从头开始」= 现在 /new 那条路(归档 + 总结进记忆),先问一句;它正在干活时卡上那一项是灰的,这里再挡一道 */}
         {confirmOver && dm && <ConfirmDialog title={t('pc.dm.startOver')} message={t('dm.startOverConfirm')} confirmLabel={t('pc.dm.startOver')} danger={false}
-          onClose={() => setConfirmOver(false)} onConfirm={() => { setConfirmOver(false); if (!running) void rotateSolo('agent', dmSlug) }} />}
+          onClose={() => setConfirmOver(false)} onConfirm={() => { setConfirmOver(false); if (!running && dmIsCurrent) void rotateSolo('agent', dmSlug) }} />}
       {/* 头行只盖这一列(右栏卡片不动、不放会话标题);画布模式下它浮在舞台上面 */}
       {!params.miniSurface && <ViewHead leafId={leaf.id} testId="chat-canvas-seg" />}
       {/* 私聊:对话列顶上是联系人(头像、名字、状态小字、「话题 N」),不是标题;没有「⋯」(右栏开合归整个 Tangu) */}
+      {dm && nativeBar && dmNative.pop}
       {dm && !params.miniSurface && !nativeBar && <DmContactBar sessionId={activeId} slug={dmSlug} running={running}
         onProfile={openDmProfile} profileOpen={profile?.msgId === 'dm-bar' ? profile.from : undefined} />}
       {/* Human Desk 的东西拿到了主区时,摘要栏卡片栈不在场(右栏、窄过 760、画布)→ 卡在对话顶上;栏在场时 CSS 让掉它 */}
@@ -1140,6 +1144,7 @@ export function ChatView({ leaf, params }: ViewProps) {
                 // 私聊:隔 5 分钟以上出一行时间(DmTimeRow 和这一条同一个 Fragment)
                 const tr = dm ? dmTimes?.get(m.id) : undefined
                 const row = ((): React.ReactNode => {
+                const pend = pendingSend.props.get(m.id)
                 if (pend && !activeMessages.some((x) => x.id === m.id)) {
                   return <EditorialMessage key={m.id} msg={m} pending={pend} userName={userName} userAvatar={userAvatar} fileCtx={fileCtx} handlers={pendingHandlers} />
                 }
@@ -1182,7 +1187,8 @@ export function ChatView({ leaf, params }: ViewProps) {
                   />
                 )
                 })()
-                return tr && row ? <Fragment key={m.id}><DmTimeRow at={tr.at} withDay={tr.withDay} />{row}</Fragment> : row
+                // 私聊里每行都包同一个 Fragment(key 不变),时间行出现 / 消失时消息本身不重挂载(展开的过程、朗读不丢)
+                return dm && row ? <Fragment key={m.id}>{tr && <DmTimeRow key="t" at={tr.at} withDay={tr.withDay} />}{row}</Fragment> : row
               })
             )}
             {/* 借 Comma:没发出去的那几条留在末尾,淡掉的气泡 + 原因 · 丢弃 · 重试(原因的原文在悬停提示里) */}
@@ -1295,7 +1301,8 @@ export function ChatView({ leaf, params }: ViewProps) {
       )}
 
       {/* 空状态优先保持 view 居中;空间不足时按 composer 实高向上避让,小高度逐级精简。 */}
-      {!hasMessages && !historyLoading && !canvasOn && dm && <DmEmpty slug={dmSlug} />}
+      {/* 历史读失败也是「没消息」:会话列表里带着最后一句话的就不是没聊过,不出初次招呼 */}
+      {!hasMessages && !historyLoading && !canvasOn && dm && !activeSession?.last_line && <DmEmpty slug={dmSlug} />}
       {!hasMessages && !historyLoading && !canvasOn && !dm && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined} />}
 
       {/* 输入区整簇(新对话的项目栏 + 输入卡)一起悬浮:它们**都在 .composer-anchor 里**,
@@ -1348,7 +1355,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         </AnimatePresence>
         <Composer2
           sessionId={activeId}
-          dm={dm ? { name: dmName, onShield: (el) => openDmProfile(chatColRef.current?.querySelector<HTMLElement>('.t2-dm-bar-avatar') ?? el, 'avatar') } : undefined}
+          dm={dm ? { name: dmName, approval: dmApproval, onShield: (el) => openDmProfile(chatColRef.current?.querySelector<HTMLElement>('.t2-dm-bar-avatar') ?? el, 'avatar') } : undefined}
           activityReply={activityChat}
           // 卡片堆在对话末尾时这里只放「↓ N 件等你」药丸(滚出视野才露);画布模式下卡片堆本身回到这里。
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)

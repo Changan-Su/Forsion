@@ -2271,6 +2271,11 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
   padding: 8px var(--t2-pad, 28px) 6px; font-family: var(--font-ui);
 }
 .t2-dm-bar > .grow { flex: 1; }
+/* 联系人条下沿:正文从它底下钻进去时淡 12px,不是一刀切(和底边那道渐隐叠着用) */
+.t2-chat-view[data-dm] .t2-stream:not(.t2-chat-view:not([data-dm]) .t2-stream) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); mask-composite: intersect;
+}
 .t2-dm-bar-avatar { width: 34px; height: 34px; flex: none; border-radius: 50%; overflow: hidden; cursor: pointer; display: inline-grid; }
 .t2-dm-bar-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .t2-dm-bar-id { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
@@ -2330,8 +2335,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-asst[data-dm] .t2-child-sub { grid-column: 2 / 4; }
 
 /* 你那边:名字条和头像不画(两边一问一答,右边的就是你);气泡本身不动 */
-.t2-chat-view[data-dm] .t2-userwrap > .t2-user-avatar,
-.t2-chat-view[data-dm] .t2-userwrap .t2-username { display: none; }
+.t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) > .t2-user-avatar,
+.t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) .t2-username { display: none; }
+/* 私聊有时间行,每条消息自己的时刻不再写 */
+.t2-chat-view[data-dm] .t2-msgtime:not(.t2-chat-view:not([data-dm]) .t2-msgtime) { display: none; }
 
 /* 话题列表(联系人条弹出的、概览话题卡里的,同一个组件) */
 .t2-dm-topics { display: flex; flex-direction: column; gap: 1px; font-family: var(--font-ui); }
@@ -2349,7 +2356,7 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-dm-topics-older > summary::-webkit-details-marker { display: none; }
 .t2-dm-topics-pop {
   min-width: 240px; max-width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 4px;
-  background: var(--surface-popover, var(--bg-card)); border-radius: var(--radius-md, 12px); box-shadow: var(--shadow-popover, var(--shadow-md));
+  background: var(--surface-popover, var(--bg-card)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
 }
 .t2-dm-topics-head { cursor: pointer; }
 
