@@ -612,7 +612,7 @@ const api = {
     ipcRenderer.invoke('themes:list'),
   openThemesDir: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('themes:openDir'),
   /** 当前主题请求窗口级系统材质，并同步经白名单校验的实色降级底。 */
-  setWindowMaterial: (input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean }> =>
+  setWindowMaterial: (input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean; native?: boolean; supported?: boolean }> =>
     ipcRenderer.invoke('window:setMaterial', input),
   setTabTitleBar: (input: { height: number; symbolColor: string; wholeUnit?: boolean }): Promise<{ ok: boolean; fullscreen?: boolean }> =>
     ipcRenderer.invoke('window:setTabTitleBar', input),

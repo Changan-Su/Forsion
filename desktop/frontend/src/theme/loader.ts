@@ -31,15 +31,29 @@ function resolvedWindowBackground(): string | undefined {
   }
 }
 
-/** 把主题 manifest 的材质意图同步给 Electron 窗口。浏览器/Web 环境无 preload 时自然 no-op。 */
+let materialSeq = 0;
+
+/**
+ * 把主题 manifest 的材质意图同步给 Electron 窗口。浏览器/Web 环境无 preload 时自然 no-op。
+ * 主进程应答后写两个属性:data-native-glass = 这扇窗现在真有原生玻璃垫底('on' / 'off',主题 CSS 据此决定外壳透不透);
+ * data-native-glass-support = 本机能不能开('1' / '0',设置里的「侧栏透出桌面」据此显示原因)。
+ * 只认最后一次请求的应答,连点开关时旧应答不会盖掉新状态。
+ */
 export function syncWindowMaterial(): void {
   const root = document.documentElement;
   const entry = currentCssId ? getLanguage(currentCssId) : null;
-  const wantsGlass = entry?.manifest.windowMaterial === 'system-glass' && root.dataset.glass !== 'off';
+  const wantsGlass = entry?.manifest.windowMaterial === 'system-glass'
+    && root.dataset.glass !== 'off' && root.dataset.glassWindow !== 'off';
   const mode = root.dataset.mode === 'dark' ? 'dark' : 'light';
   const backgroundColor = resolvedWindowBackground();
+  const seq = ++materialSeq;
   try {
-    void window.tangu?.setWindowMaterial?.({ material: wantsGlass ? 'system-glass' : 'opaque', mode, backgroundColor });
+    const pending = window.tangu?.setWindowMaterial?.({ material: wantsGlass ? 'system-glass' : 'opaque', mode, backgroundColor });
+    void pending?.then((res) => {
+      if (seq !== materialSeq || !res?.ok) return;
+      if (typeof res.native === 'boolean') root.dataset.nativeGlass = res.native ? 'on' : 'off';
+      if (typeof res.supported === 'boolean') root.dataset.nativeGlassSupport = res.supported ? '1' : '0';
+    }, () => { /* 主进程没接这条 IPC:保持现状 */ });
   } catch { /* browser/no preload */ }
 }
 

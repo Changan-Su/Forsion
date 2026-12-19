@@ -568,6 +568,7 @@
     "check:pluginsandbox": "node scripts/plugin-sandbox.check.cjs",
     "check:pluginstage": "node scripts/plugin-stage.check.cjs",
     "check:homepageglass": "node scripts/homepage-glass.check.cjs",
+    "check:windowglass": "node scripts/window-glass.check.cjs",
     "check:homepagepinned": "node scripts/homepage-pinned-spaces.check.cjs",
     "check:homeslot": "node scripts/home-slot.check.cjs",
     "e2e:canvaslive": "node scripts/canvas-live.e2e.cjs",

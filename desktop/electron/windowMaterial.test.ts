@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
-import { applyWindowMaterial, parseWindowMaterialRequest, type MaterialWindow } from './windowMaterial'
+import { applyWindowMaterial, nativeGlassSupported, parseWindowMaterialRequest, windowsSupportsBackdrop, type MaterialWindow } from './windowMaterial'
 
 function fakeWindow(): MaterialWindow & {
   setBackgroundColor: ReturnType<typeof vi.fn>
   setVibrancy: ReturnType<typeof vi.fn>
+  setBackgroundMaterial: ReturnType<typeof vi.fn>
 } {
   return {
     isDestroyed: () => false,
     setBackgroundColor: vi.fn(),
     setVibrancy: vi.fn(),
+    setBackgroundMaterial: vi.fn(),
   }
 }
 
@@ -47,10 +49,41 @@ describe('window material', () => {
     expect(mac.setVibrancy).toHaveBeenCalledWith(null, { animationDuration: 140 })
     expect(mac.setBackgroundColor).toHaveBeenCalledWith('#252327')
 
+    // Windows 10 / 版本号读不出:没有 DWM 背景材质,回实色,也不去调材质接口
     const win = fakeWindow()
-    applyWindowMaterial(win, { material: 'system-glass', mode: 'light' }, 'win32')
+    expect(applyWindowMaterial(win, { material: 'system-glass', mode: 'light' }, 'win32', false, '10.0.19045'))
+      .toEqual({ native: false, supported: false })
     expect(win.setVibrancy).not.toHaveBeenCalled()
+    expect(win.setBackgroundMaterial).not.toHaveBeenCalled()
     expect(win.setBackgroundColor).toHaveBeenCalledWith('#fbf8f5')
+
+    const linux = fakeWindow()
+    expect(applyWindowMaterial(linux, { material: 'system-glass', mode: 'light' }, 'linux', false, '6.8.0'))
+      .toEqual({ native: false, supported: false })
+    expect(linux.setBackgroundColor).toHaveBeenCalledWith('#fbf8f5')
+  })
+
+  it('Windows 11 22H2+ 系统玻璃用 Acrylic + 全透窗口底;撤下时清材质并回实色', () => {
+    const win = fakeWindow()
+    expect(applyWindowMaterial(win, { material: 'system-glass', mode: 'dark', backgroundColor: '#141414' }, 'win32', false, '10.0.26200'))
+      .toEqual({ native: true, supported: true })
+    expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#00000000')
+    expect(win.setBackgroundMaterial).toHaveBeenLastCalledWith('acrylic')
+    expect(win.setVibrancy).not.toHaveBeenCalled()
+
+    expect(applyWindowMaterial(win, { material: 'opaque', mode: 'dark', backgroundColor: '#141414' }, 'win32', false, '10.0.26200'))
+      .toEqual({ native: false, supported: true })
+    expect(win.setBackgroundMaterial).toHaveBeenLastCalledWith('none')
+    expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#141414')
+  })
+
+  it('原生玻璃的平台判定:mac 都行,Windows 从 22621 起', () => {
+    expect(windowsSupportsBackdrop('10.0.22621')).toBe(true)
+    expect(windowsSupportsBackdrop('10.0.22000')).toBe(false)
+    expect(windowsSupportsBackdrop('10.0.19045')).toBe(false)
+    expect(windowsSupportsBackdrop('')).toBe(false)
+    expect(nativeGlassSupported('darwin', '24.0.0')).toBe(true)
+    expect(nativeGlassSupported('linux', '6.8.0')).toBe(false)
   })
 
   it('实色窗口底优先跟随当前 skin，而不是写死 cream', () => {
@@ -59,7 +92,7 @@ describe('window material', () => {
     expect(mac.setBackgroundColor).toHaveBeenCalledWith('#fbf5ef')
 
     const win = fakeWindow()
-    applyWindowMaterial(win, { material: 'system-glass', mode: 'dark', backgroundColor: '#141414' }, 'win32')
+    applyWindowMaterial(win, { material: 'system-glass', mode: 'dark', backgroundColor: '#141414' }, 'win32', false, '10.0.19045')
     expect(win.setBackgroundColor).toHaveBeenCalledWith('#141414')
   })
 })

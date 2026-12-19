@@ -50,6 +50,27 @@ export interface AppearanceSettingsProps {
   onReloadThemes?: () => void | Promise<void>
 }
 
+/**
+ * 本机能不能开原生窗口玻璃:theme/loader.ts 按主进程应答写在 <html data-native-glass-support>。
+ * 还没应答(或网页 / 手机,没有宿主)返回 undefined:网页里一律当不支持,桌面端等应答。
+ */
+function useNativeGlassSupport(): boolean | undefined {
+  const read = (): boolean | undefined => {
+    const v = document.documentElement.dataset.nativeGlassSupport
+    if (v === '1') return true
+    if (v === '0') return false
+    return window.tangu?.setWindowMaterial ? undefined : false
+  }
+  const [support, setSupport] = useState(read)
+  useEffect(() => {
+    const mo = new MutationObserver(() => setSupport(read()))
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-native-glass-support'] })
+    setSupport(read())
+    return () => mo.disconnect()
+  }, [])
+  return support
+}
+
 const ZOOM_PRESETS = [[0.8, 'settings.theme.zoomSmall'], [1, 'settings.theme.zoomStandard'], [1.2, 'settings.theme.zoomLarge']] as const
 const COLOR_INPUT: React.CSSProperties = { width: 48, height: 32, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }
 
@@ -63,6 +84,8 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   const themeSignal = useTheme((s) => s.signal)
   const setSignal = useTheme((s) => s.setSignal)
   const ambientOn = useTheme((s) => s.ambient)
+  const glassWindowOn = useTheme((s) => s.glassWindow)
+  const nativeGlassSupport = useNativeGlassSupport()
   const { fadeChosen, systemReduce } = useMotionPrefs()
   const [themesReloading, setThemesReloading] = useState(false)
   // 丝滑光标(默认关;localStorage,smoothCaret.ts 全局模块即时生效)
@@ -100,6 +123,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   const dark = p.themeMode === 'dark'
   const languages = listLanguages()
   const current = languages.find((th) => th.manifest.id === p.themeLang)
+  const themeWantsWindowGlass = current?.manifest.windowMaterial === 'system-glass'
 
   // ── 设计语言 ──
   const language: HostSettingsGroup = {
@@ -283,6 +307,14 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
     { type: 'switch', id: 'ambient', anchor: 'ambient', child: true, title: t('settings.theme.ambient'),
       desc: p.glassOn ? t('settings.theme.ambientHint') : t('settings.theme.ambientNeedsGlass'),
       value: ambientOn, disabled: !p.glassOn, onChange: (on) => useTheme.getState().setAmbient(on) },
+    // 侧栏透出桌面(原生窗口玻璃):三个前提任一不满足就灰掉并说原因,偏好值照旧保留。
+    { type: 'switch', id: 'glass-window', anchor: 'glass-window', child: true, title: t('settings.theme.glassWindow'),
+      desc: !p.glassOn ? t('settings.theme.glassWindowNeedsGlass')
+        : nativeGlassSupport === false ? t('settings.theme.glassWindowUnsupported')
+          : !themeWantsWindowGlass ? t('settings.theme.glassWindowNeedsTheme')
+            : t('settings.theme.glassWindowHint'),
+      value: glassWindowOn, disabled: !p.glassOn || nativeGlassSupport === false || !themeWantsWindowGlass,
+      onChange: (on) => useTheme.getState().setGlassWindow(on) },
   ]
   if (hoverCapable) textureItems.push({ type: 'switch', id: 'calm-dim', anchor: 'calm-dim', title: t('settings.theme.calmDim'), desc: t('settings.theme.calmDimHint'),
     value: calm.dim, onChange: (on) => toggleCalm('dim', on) })
