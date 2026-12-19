@@ -46,6 +46,8 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)
+    'electron/amadeus/fs/docCommit.test.ts', 'electron/amadeus/fs/watcher.office.test.ts', 'frontend/src/amadeus/plugins/docCommitCtx.test.ts',
     'frontend/src/services/backendService.memberEngine.test.ts',
     // 私聊话题在手机上:原生改名 / 挪段,没接住退回网页浮层
     'frontend/src/views/chat2/DmTimeRow.native.test.ts',

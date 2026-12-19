@@ -1,7 +1,7 @@
 // Owns the filesystem and the vault security boundary: path clamping, atomic writes,
 // page discovery, and a self-write ledger so the watcher can ignore our own writes.
 
-import { promises as fs, lstatSync } from 'node:fs'
+import { constants as fsConstants, promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
@@ -69,6 +69,13 @@ export class VaultManager {
     return job
   }
   private onMove: ((fromRel: string, toRel: string, kind?: 'file' | 'folder') => void | Promise<void>) | null = null
+  private moveListeners = new Set<(root: string, fromRel: string, toRel: string) => void>()
+  /** Observers of committed in-app moves (document ids follow them). Called after the move and its registration succeeded;
+   *  an observer's error is logged, never fails the move. Paths are vault-relative with `/`. */
+  addMoveListener(fn: (root: string, fromRel: string, toRel: string) => void): () => void {
+    this.moveListeners.add(fn)
+    return () => { this.moveListeners.delete(fn) }
+  }
 
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
@@ -284,6 +291,30 @@ export class VaultManager {
     await fs.mkdir(path.dirname(abs), { recursive: true })
     await writeFileDurable(abs, `${abs}.tmp-${process.pid}-${Date.now()}-${this.counter++}`, bytes)
     this.emitMutate(abs, 'write')
+  }
+
+  /** Create a binary file that must not exist yet (doc:commit with expected null). Temp file + fsync, then a hard link onto
+   *  the target, which fails with EEXIST instead of replacing a file someone created meanwhile. Volumes without hard links
+   *  fall back to an exclusive copy. Returns false when the target exists. */
+  async createVaultBytes(rel: string, bytes: Uint8Array): Promise<boolean> {
+    const abs = this.resolveInVault(rel)
+    await fs.mkdir(path.dirname(abs), { recursive: true })
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${this.counter++}`
+    const handle = await fs.open(tmp, 'wx')
+    try {
+      try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
+      try { await fs.link(tmp, abs) }
+      catch (e) {
+        const code = (e as NodeJS.ErrnoException)?.code
+        if (code === 'EEXIST') return false
+        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw e
+        try { await fs.copyFile(tmp, abs, fsConstants.COPYFILE_EXCL) }
+        catch (e2) { if ((e2 as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e2 }
+      }
+    } finally { await fs.rm(tmp, { force: true }).catch(() => {}) }
+    if (this.root) this.host.logActivity?.('file.create', { f: path.relative(this.root, abs), b: bytes.byteLength })
+    this.emitMutate(abs, 'write')
+    return true
   }
 
   /** Read a vault file's raw bytes by vault-relative path (clamped;供 PDF 阅读器 getDocument({data}))。 */
@@ -528,6 +559,12 @@ export class VaultManager {
           if (caseAlias || !(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
           throw error
         }
+      }
+    }
+    if (this.root && this.moveListeners.size) {
+      const from = vaultRel(path.relative(this.root, srcAbs)), to = vaultRel(path.relative(this.root, dstAbs))
+      if (!from.startsWith('..') && !to.startsWith('..')) {
+        for (const fn of this.moveListeners) { try { fn(this.root, from, to) } catch (error) { console.warn('[amadeus] move listener failed', error) } }
       }
     }
     } finally { finishMove?.() }
