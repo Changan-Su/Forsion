@@ -518,6 +518,19 @@ async function main() {
         const state = await win.evaluate(async (id) => { const p = (await window.amadeus.listPlugins()).find((x) => x.id === id); return p ? p.blocked === true : null }, TU)
         check('G2 原插件换版把工具改了名 → 收件箱的汇总信点名受影响的拓展和缺的工具;拓展照常(没被停)',
           g2 && /「Tools user」用到的工具 tools_base_ping 这一版里没有了/.test(body) && state === false, JSON.stringify({ title: letter?.title, body, blocked: state }))
+        // 截图(不判):SHOTS=<目录> 时,铃铛里点开这封信拍一张
+        if (process.env.SHOTS && letter) {
+          try {
+            fs.mkdirSync(process.env.SHOTS, { recursive: true })
+            await win.locator('button[data-activity]:visible').first().click({ timeout: 10000 })
+            const row = win.locator('.act-pop:visible button.act-item:visible', { hasText: 'Tools base' }).first()
+            await row.click({ timeout: 10000 })
+            const expand = win.locator('.act-pop .act-peek [data-peek-expand]')
+            if (await waitFor(() => expand.isVisible(), 3000)) await expand.click({ timeout: 5000 })
+            await new Promise((r) => setTimeout(r, 1500))
+            await win.screenshot({ path: path.join(process.env.SHOTS, 'G2-summary-letter.png') })
+          } catch (e) { console.log('NOTE G2 截图没拍成', String(e).slice(0, 200)) }
+        }
         rec = await surfaceOf()
         check('G2b 新版快照记的是改名后的工具', (snap(rec, '1.1.0')?.tools || []).includes('tools_base_ping2'), JSON.stringify(snap(rec, '1.1.0')))
         // G3 换上适配副本那条广播:改装着的 engine-kit-sbx 引擎代码,只发 extensions-changed + addonEngine。

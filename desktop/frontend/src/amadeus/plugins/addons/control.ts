@@ -1859,7 +1859,9 @@ function sendSummary(): void {
         const bucket = addonSummaryBucket(row)
         if (bucket || row.notShown) visibleFrom.set(base.id, from)
         // 「用到的工具没了」只在这一类有字的拓展上说;进补发的签名(新结论不被旧回包核销,同一结论补发不另起一封)
-        if (bucket || row.notShown || row.similar) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar, ...(bucket && row.toolsMissing ? [row.toolsMissing] : [])]))
+        const toldTools = (bucket || st.state === 'not-shown') && row.toolsMissing?.length ? [[...row.toolsMissing].sort()] : []
+        if (bucket || row.notShown || row.similar || toldTools.length) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar, ...toldTools]))
+        if (toldTools.length) visibleFrom.set(base.id, from)
         return [row]
       }),
     })
@@ -1936,7 +1938,8 @@ function sendSummary(): void {
 
 /** 第 5 期第 6 步:有拓展声明了用到这个原插件的哪几个工具(开关关着 = 没有)。 */
 function toolsDeclaredOn(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
-  return addonBaseToolsOn() && addonsOf(base.id, plugins).some((a) => !!addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools.length)
+  // 用户关着的拓展汇总信不写,也不为它等
+  return addonBaseToolsOn() && addonsOf(base.id, plugins).some((a) => host!.wanted(a) && !!addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools.length)
 }
 
 /** 第 5 期第 6 步:这个拓展声明用到的原插件工具,这一版没了的那几个(作者写的原名)。不知道 / 没声明 / 开关关着 = 不给。 */

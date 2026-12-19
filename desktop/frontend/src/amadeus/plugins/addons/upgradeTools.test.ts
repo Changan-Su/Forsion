@@ -85,7 +85,7 @@ const plugin = (id: string) => st().plugins.find((p) => p.id === id)!
 const engine = { list: null as PluginInfo[] | null, calls: 0, gate: null as Promise<void> | null }
 const fcRow = (tools: string[], over: Partial<PluginInfo> = {}): PluginInfo[] => [{ id: 'fc-engine', name: 'fc', description: '', scopes: ['global'], settings: null, source: 'folder', enabled: true, active: true, tools, ...over }]
 function engineOn(on = true): void {
-  attachAddonBaseToolsDeps(on ? { on: () => true, target: async () => ({}) as never, list: async () => { engine.calls++; if (engine.gate) await engine.gate; return engine.list } } : null)
+  attachAddonBaseToolsDeps(on ? { on: () => true, target: async () => ({}) as never, list: async () => { engine.calls++; if (engine.gate) await engine.gate; return engine.list }, tools: async () => (engine.list ? engine.list.flatMap((r) => r.tools ?? []) : null) } : null)
 }
 
 /** 「重启」:拆掉所有插件,只留本机记录(拓展的几份、读过的字段),内存里的全清掉,再起一次。 */
@@ -197,6 +197,7 @@ describe('升级体检:拓展用到的原插件工具', () => {
     expect(env.inbox).toHaveLength(1)
     expect(env.inbox[0].body).not.toContain('用到的工具')
     const s = addonSurface('flashcards', '1.1.0')
+    expect(s.kind).toBe('ok')
     expect(s.kind === 'ok' && 'tools' in s.value).toBe(false)
     expect(s.kind === 'ok' && 'skills' in s.value).toBe(false)
   })

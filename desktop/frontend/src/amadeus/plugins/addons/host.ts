@@ -131,9 +131,11 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
 }): void {
   // 升级体检补上引擎那一半(第 6 步):原插件的工具名问同一个本机引擎;开关关着 / 不是主窗 / 外接引擎:不问
   attachAddonBaseToolsDeps({
-    on: () => h.enabled() && h.isMain(),
+    // 外接引擎的插件目录不是这一份:当开关关着(不问、汇总信不等)
+    on: () => h.enabled() && h.isMain() && h.local(),
     target: async () => (h.local() ? h.target() : null),
     list: (t) => import('../../../services/backendService').then((m) => m.listPluginsOrNull(t)),
+    tools: (t) => import('../../../services/backendService').then((m) => m.listToolNamesOrNull(t)),
   })
   attachAddonEngineHost({
     ...h,

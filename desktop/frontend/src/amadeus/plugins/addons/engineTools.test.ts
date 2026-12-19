@@ -35,6 +35,11 @@ describe('原插件这一版的工具表', () => {
     expect(addonBaseToolsOf([row('a', { waitingFor: [{ id: 'q', reason: 'missing' }] })], ['a']).kind).toBe('unknown')
     expect(addonBaseToolsOf([row('a', { lastError: 'boom' })], ['a']).kind).toBe('unknown')
     expect(addonBaseToolsOf([row('a', { settling: true })], ['a']).kind).toBe('unknown')
+    // 畸形回包不当「没有工具」:开关不是 true、工具名单里有非字符串、同一个 id 两行;全部工具读不到
+    expect(addonBaseToolsOf([row('a', { enabled: 'false' as never })], ['a']).kind).toBe('unknown')
+    expect(addonBaseToolsOf([row('a', { tools: [13] as never })], ['a']).kind).toBe('unknown')
+    expect(addonBaseToolsOf([row('a', { tools: ['x'] }), row('a', { tools: [] })], ['a']).kind).toBe('unknown')
+    expect(addonBaseToolsOf([row('a', { tools: ['x'] })], ['a'], null).kind).toBe('unknown')
   })
 })
 
@@ -43,6 +48,10 @@ describe('声明用到的工具在不在', () => {
   it('改了名 → missing,点名缺哪个;都在 → ok', () => {
     expect(addonToolUses(['fc_review', 'fc_stats'], ok)).toEqual({ kind: 'missing', tools: ['fc_stats'] })
     expect(addonToolUses(['fc_review'], ok)).toEqual({ kind: 'ok' })
+  })
+  it('撞名被引擎剔出原插件名下、但引擎里还有这个名字 → 不算没了', () => {
+    expect(addonToolUses(['fc_review'], { kind: 'ok', tools: [], all: ['fc_review', 'other'] })).toEqual({ kind: 'ok' })
+    expect(addonToolUses(['fc_review'], { kind: 'ok', tools: [], all: ['other'] })).toEqual({ kind: 'missing', tools: ['fc_review'] })
   })
   it('没声明 = 不推断;工具表不知道 = 不说', () => {
     expect(addonToolUses(undefined, ok)).toEqual({ kind: 'undeclared' })
@@ -68,7 +77,7 @@ describe('探测', () => {
     const list = vi.fn(async () => [row('fc-engine', { tools: ['fc_review'] })])
     probeAddonBaseTools([want], () => {})
     expect(addonBaseToolsPending([want])).toBe(false)
-    attachAddonBaseToolsDeps({ on: () => false, target: async () => ({}) as never, list })
+    attachAddonBaseToolsDeps({ on: () => false, target: async () => ({}) as never, list, tools: async () => [] })
     probeAddonBaseTools([want], () => {})
     await addonBaseToolsIdleForTest()
     expect(list).not.toHaveBeenCalled()
@@ -78,7 +87,7 @@ describe('探测', () => {
   it('问到了记下;不知道的再问,问满次数就不再等;签名变了重问', async () => {
     let answer: PluginInfo[] | null = null
     const list = vi.fn(async () => answer)
-    attachAddonBaseToolsDeps({ on: () => true, target: async () => ({}) as never, list })
+    attachAddonBaseToolsDeps({ on: () => true, target: async () => ({}) as never, list, tools: async () => [] })
     expect(addonBaseToolsPending([want])).toBe(true)
     let after = 0
     // 引擎没答:不算问过(6 次之后照样等)
@@ -94,7 +103,7 @@ describe('探测', () => {
     answer = [row('fc-engine', { tools: ['fc_review'] })]
     probeAddonBaseTools([{ ...want, sig: 's2' }], () => {})
     await addonBaseToolsIdleForTest()
-    expect(addonBaseToolsFor('flashcards', 's2')?.read).toEqual({ kind: 'ok', tools: ['fc_review'] })
+    expect(addonBaseToolsFor('flashcards', 's2')?.read).toMatchObject({ kind: 'ok', tools: ['fc_review'] })
     expect(addonBaseToolsFor('flashcards', 's1')).toBeUndefined()
   })
 })

@@ -86,13 +86,14 @@ function paragraph(b: AddonSummaryBase): string | null {
   for (const a of b.addons) {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
     if (a.similar) similar.push(a.name)
-    if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
     const bucket = addonSummaryBucket(a)
+    // 用到的工具没了:有字的这几类和「还没出现」(也在跑)都说
+    if ((bucket || a.state === 'not-shown') && a.toolsMissing?.length) tools.push(translate('pluginhost.addonSummary.toolsMissing', { name: a.name, tools: toolNames(a.toolsMissing) }))
+    if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
-    if (bucket && a.toolsMissing?.length) tools.push(translate('pluginhost.addonSummary.toolsMissing', { name: a.name, tools: toolNames(a.toolsMissing) }))
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))
-  if (!parts.length && !uiCount) return null
+  if (!parts.length && !uiCount && !tools.length) return null
   const head = parts.length
     ? translate('pluginhost.addonSummary.base', { base: b.name, from: b.from, to: b.to, list: parts.join(translate('pluginhost.addonSummary.sep')) })
     : translate('pluginhost.addonSummary.baseOnlyUi', { base: b.name, from: b.from, to: b.to })
@@ -101,10 +102,9 @@ function paragraph(b: AddonSummaryBase): string | null {
   return tools.length ? `${withSimilar}${tools.join('')}` : withSimilar
 }
 
-/** 工具名一个一个列(超过 ADDON_SUMMARY_NAMES 个截成「等 N 个」)。 */
+/** 工具名全列(作者要知道换哪几个;清单里最多 32 个)。 */
 function toolNames(list: readonly string[]): string {
-  const shown = list.slice(0, ADDON_SUMMARY_NAMES).map((tool) => translate('pluginhost.addonSummary.tool', { tool })).join(translate('common.listSep'))
-  return list.length > ADDON_SUMMARY_NAMES ? translate('pluginhost.addonSummary.more', { names: shown, n: list.length }) : shown
+  return list.map((tool) => translate('pluginhost.addonSummary.tool', { tool })).join(translate('common.listSep'))
 }
 
 /** 这一轮的汇总信;没有一段可写 → null(不发)。 */

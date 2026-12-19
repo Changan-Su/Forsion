@@ -7401,6 +7401,9 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
   pid: process.pid,
   ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: {} }),
   addonsEnabled: pluginAddonsEnabled,
+  // 「拓展的工具和技能」开着时,带 tangu-plugins/、skills/ 的拓展(装着的那份、Tangu 适配的副本)在样例沙箱里照样起得来(第 5 期第 6 步):
+  // 沙箱没有引擎,只验界面那一半;不给的话核对卡在「装不上」,副本永远到不了「换上」
+  addonEngineEnabled: pluginAddonEngineEnabled,
   onChange: () => {},
   onChildEvent: (ev) => {
     // 同舞台:系统投错给样例窗口的链接 / 文件转回来(Codex 12-09)
