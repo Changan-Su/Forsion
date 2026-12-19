@@ -99,7 +99,7 @@ Moved out of SKILL.md (2026-11-23) verbatim.
 { "schemaVersion": 1, "id": "today", "title": "今天", "titleEn": "Today", "summary": "…", "summaryEn": "…", "layout": "list", "icon": "date", "space": "calendar" }
 ```
 
-- `id` `^[a-z0-9][a-z0-9-]{0,47}$`,插件内唯一;主页摆放里存 `plugin:<插件 id>/<id>`(摆放只在本机)。`title` 必填,`titleEn` 英文界面用。`layout` 这一版只认 `"list"`(别的整张丢)。
+- `id` `^[a-z0-9][a-z0-9-]{0,47}$`,插件内唯一;主页摆放里存 `plugin:<插件 id>/<id>`(摆放只在本机)。`title` 必填,`titleEn` 英文界面用。`layout` 认 `"list"`;2026-12-19 起还认 `"stat"` / `"progress"` / `"item"`(数据脸版式,`provide` 返回带同名 `layout` 的对象,字段见 tool-cards.md「Two faces」;写的和返回的对不上 = 「暂时读不到」),别的整张丢(旧宿主只认 list)。可选 `"private": true`:系统桌面小组件上只显示标题和条数。
 - `icon` = 插件图标词表里的名字(同 `registerView` 的 `icon`:`date` / `todo` / `cloud` …),没写用插件 icon.png。`space` = 点了打开的 Space id,不写不跳。目录只认插件根里的相对路径,最多 8 张,坏的那张单独丢。
 - 停用 → 卡上留「已停用」占位 + 启用按钮;卸载 / 旧版没声明这张 → 不画、不占位(摆放留着)。
 

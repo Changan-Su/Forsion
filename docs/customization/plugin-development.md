@@ -1553,6 +1553,55 @@ ctx.registerWidget?.({
 - **参数要复核**:固定处的参数可能来自别的设备同步过来的看板文件,`mount` 里先校验(id 格式等)再用。只有聊天和 Desk 里有 `call`(这次工具调用),固定处没有。
 - **手机**:手机没有卡片区和主页组件,固定入口只在桌面端有;聊天里能画就画,画不了退回一行工具记录。
 
+### 两张脸:自绘和数据(2026-12-19 起)
+
+组件可以有两张脸,至少给一张:
+
+- **自绘脸** `mount(el, w)`:上面那种,插件自己往 `el` 里画。适合要交互、版面特殊的卡。
+- **数据脸** `data({ params, size, surface }, { signal })`:插件不碰界面,只返回一份 JSON,写明用哪种版式,宿主照主页卡的样子画。可以返回 Promise。
+
+宿主现在认四种版式,字段如下(文字都是纯文本,宿主不按 Markdown 解析):
+
+| `layout` | 字段 | 样子 |
+|---|---|---|
+| `list` | `rows[]`、`footer?`、`empty?`(行的字段同主页列表卡) | 同列表卡,按档截行 |
+| `stat` | `value`(字符串,格式自己定)、`unit?`、`label`、`delta?`、`tone?` | 大数字 + 一句;`delta` 用强调色,`tone: 'warn'` 用警告色 |
+| `progress` | `done`、`total`、`label`、`meta?` | 小档圆环 + 百分比,中档进度条 + 「6 / 10」,大档再加 `meta` |
+| `item` | `title`、`text?`、`source?`、`time?`、`thumb?` | 一条东西的摘要;小档只有标题和来源,中档 56px 缩略图 + 两行摘要,大档上图下文 |
+
+每种都能带 `url`(只收 `forsion://`,点卡 / 点行打开;不给就不跳)。`thumb` 只能用插件包里的图(相对路径,png / jpg / webp)或 64 KB 以内的 `data:image/png|jpeg|webp`,外链一律不画。原对象没了就返回 `{ deleted: true }`,等于自绘脸里调 `markDeleted()`;读失败照旧抛错,不要返回空。
+
+宿主什么时候来要、读不到怎么办,和主页列表卡一样:卡挂上、`ctx.widgets?.invalidate(组件 id)`、窗口回到前台(距上次 ≥30 秒)时调;同一张卡同一档同一位置同一时刻只调一次,10 秒没回、抛错或返回值不合格都画「暂时读不到」并留着上一份,不当成空。宿主认不出的版式(或比它新的 `layoutVersion`)画「更新 Forsion 后显示」。`private: true` 只影响系统桌面小组件(那里只显示标题和条数),App 里照常显示。
+
+哪张脸画在哪由宿主定,这一轮不给用户切换:
+
+- 聊天、Agent Desk、卡片区,仪表盘和主页的 md / wide / lg / full:先用自绘脸,没有再用数据脸(聊天里按中档)。
+- 仪表盘和主页的 sm 小格、手机 App 里的仪表盘:先用数据脸,没有再用自绘脸。
+- 系统桌面小组件(之后的版本):只用数据脸,没有数据脸的组件不出现在选单里。
+
+**什么时候只写 `data`**:卡上就是几个数、一条进度、一条摘要,不需要交互。最省事,手机和系统桌面都能用。**什么时候两张都写**:大卡要交互(展开、勾选、翻页),同时希望小格和手机上有一张干净的摘要。只写 `data` 的组件在 2026-12-19 之前的版本里注册不上(那时 `mount` 是必填):要兼容旧版就也给一个 `mount`,或者在 manifest 里写 `minAppVersion`。
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['sm', 'md', 'wide', 'lg'],
+  library: { params: {} },
+  async data({ params, size }, { signal }) {
+    const id = typeof params.id === 'string' && /^[a-z0-9-]{1,40}$/.test(params.id) ? params.id : null
+    const post = id ? await readPost(id, { signal }) : await readLatestPost({ signal })
+    if (post === 'gone') return { deleted: true }
+    return {
+      layout: 'item', title: post.title, text: post.excerpt, source: '示例帖子', time: post.ago,
+      ...(size !== 's' && post.cover ? { thumb: 'assets/cover.png' } : {}),
+      url: `forsion://open?view=demo-post&id=${post.id}`,
+    }
+  },
+})
+```
+
+manifest 里声明的主页卡(`widgets`)同样可以写 `"layout": "stat" | "progress" | "item"`,`ctx.widgets.provide` 返回带同一个 `layout` 的对象;写的是哪种就返回哪种,对不上画「暂时读不到」。
+
 **带目标打开 Space**:`ctx.app.openSpace?.(id, { target })` 可以带一段 512 字以内的字符串,交给最终显示那个 Space 的窗口(包括 Space 锁在自己窗口里的情况)。在 `ctx.app.onOpenTarget?.((e) => …)` 里收(只收自己发的,15 秒后作废),定位放在那里做,不要等 `openSpace` 返回后再定位。旧版本没有 `onOpenTarget`,照旧先打开再自己定位。接口细节见插件开发技能「Widgets you draw」一节。
 
 ## 过程行的句子
