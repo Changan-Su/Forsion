@@ -3,6 +3,8 @@
 // "two commits from the same version", "expected null", "file gone"); move the read + compare in front of withPathLock →
 // "two commits from the same version" red; run without withPathLock at all → that one and "a sync write that arrives
 // while the commit holds the lock" red; make saveVersion failures non-fatal → "backup failure writes nothing" red.
+// Negative control (run 2026-12-19): skip the realpath check in commitDocBytes → "a folder symlink inside the vault that
+// leads outside" red (the commit resolves ok and writes the file outside the vault).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -274,6 +276,27 @@ describe('codex review fixes (2026-12-19)', () => {
     await fs.symlink(path.join(h.root, 'real.docx'), path.join(h.root, 'link.docx'))
     await expect(h.commit('link.docx', 'x', sha('v1'))).rejects.toThrow(/symbolic link/)
     expect(await h.disk('real.docx')).toBe('v1')
+  })
+
+  it('a folder symlink inside the vault that leads outside: no read, no id, no write, no create (realpath outside = refused)', async () => {
+    const h = await setup()
+    const outside = await tmp('amx-outside-')
+    await fs.writeFile(path.join(outside, 'x.docx'), 'v1')
+    await fs.symlink(outside, path.join(h.root, 'linked'))
+    expect(await h.read('linked/x.docx')).toMatchObject({ ok: false, reason: 'unreadable' })
+    await expect(h.id('linked/x.docx')).rejects.toThrow(/outside the vault/)
+    await expect(h.commit('linked/x.docx', 'x', sha('v1'))).rejects.toThrow(/outside the vault/)
+    await expect(h.commit('linked/new.docx', 'x', null)).rejects.toThrow(/outside the vault/)
+    expect(await fs.readFile(path.join(outside, 'x.docx'), 'utf8')).toBe('v1')
+    await expect(fs.stat(path.join(outside, 'new.docx'))).rejects.toThrow(/ENOENT/)
+  })
+
+  it('a folder symlink that stays inside the vault still works', async () => {
+    const h = await setup()
+    await h.put('real/a.docx', 'v1')
+    await fs.symlink(path.join(h.root, 'real'), path.join(h.root, 'alias'))
+    expect(await h.read('alias/a.docx')).toMatchObject({ ok: true, version: sha('v1') })
+    expect(await h.commit('alias/a.docx', 'v2', sha('v1'))).toMatchObject({ ok: true })
   })
 
   it('non-byte payloads over IPC are refused, never written as an empty file', async () => {
