@@ -24,6 +24,7 @@ import { blockedText } from './unitDirectoryText'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { useUnitRoster } from './unitRoster'
+import { workspaceHref } from '../../../shared/unitDirectory'
 import type { UnitInfo } from '../types'
 import { addUnitToDesktop } from '../unitShortcut'
 import { localUnitsAvailable } from '../features/runtime'
@@ -220,7 +221,8 @@ export function AccountUnitSection({ onClose, onToast }: {
     } else if (a.kind === 'workspace') {
       const base = cloudApiBaseOf(useApp.getState().desktopConfig)
       if (!base) { sayUnit(t('unit.panel.workspaceFailed')); return }
-      openInBrowser(base + a.url)
+      // carries this account (as=): the browser may keep another account's login on the account site
+      openInBrowser(workspaceHref(base, a.url, useUnitRoster.getState().directory?.accountHint))
     } else if (a.kind === 'frame') openSharedUnit(row.unit)
     else {
       if (useUnitRemote.getState().active) leaveUnitRemote() // 正看着别的设备:先回来,不然 Space 在远程面底下悄悄换了
@@ -245,7 +247,8 @@ export function AccountUnitSection({ onClose, onToast }: {
     } else if (a.kind === 'workspace') {
       const base = cloudApiBaseOf(useApp.getState().desktopConfig)
       if (!base) { sayUnit(t('unit.panel.workspaceFailed')); return }
-      openInBrowser(base + a.url)
+      // carries this account (as=): the browser may keep another account's login on the account site
+      openInBrowser(workspaceHref(base, a.url, useUnitRoster.getState().directory?.accountHint))
     } else if (a.kind === 'entry') openInBrowser(a.url)
     else {
       if (useUnitRemote.getState().active) leaveUnitRemote()

@@ -100,6 +100,17 @@ describe('workspace links: the reply\'s accountOrigin first (1.7 #11)', () => {
   })
 })
 
+describe('workspace links carry the account the list was read as (as=)', () => {
+  it('the reply\'s accountHint goes on member page links, nothing on public entries', () => {
+    const HINT = 'Ab-_0123456789abcdefgh'
+    const d = parseUnitDirectory({ ...v1([org()]), accountOrigin: 'https://account.example.com', accountHint: HINT })!
+    expect(webEntryRows(d, { here: HOME, apiBase: null, member: false }, 'en')[1].url)
+      .toBe(`https://account.example.com/api/units/${ORG}/open?member=1&as=${HINT}`)
+    const none = parseUnitDirectory({ ...v1([org()]), accountOrigin: 'https://account.example.com' })!
+    expect(webEntryRows(none, { here: HOME, apiBase: null, member: false }, 'en')[1].url).toBe(`https://account.example.com/api/units/${ORG}/open?member=1`)
+  })
+})
+
 describe('fix J: grey wording', () => {
   it('blocked = "access restricted"; not-enabled says nothing; rowHint\'s open-on-desktop is not swallowed', async () => {
     const { blockedText } = await import('./unitDirectoryText')

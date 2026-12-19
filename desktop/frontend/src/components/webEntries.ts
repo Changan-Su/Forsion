@@ -15,7 +15,7 @@
 import { create } from 'zustand'
 import { insideEntry } from '../../../shared/entryUrl'
 import {
-  clearDirectoryCaches, mergeDirectory, pickLabel, publicOnlyDirectory, readDirectoryCache, readUnitDirectory, sourceOf, writeDirectoryCache,
+  clearDirectoryCaches, mergeDirectory, pickLabel, workspaceHref, publicOnlyDirectory, readDirectoryCache, readUnitDirectory, sourceOf, writeDirectoryCache,
   PUBLIC_CACHE_ID,
   isOrgRow, isPublicRow, rowHint, type CachedDirectory, type DirectoryBlocked, type DirectoryRow, type UnitDirectory,
 } from '../../../shared/unitDirectory'
@@ -60,11 +60,13 @@ export function workspaceBase(dir: Pick<UnitDirectory, 'accountOrigin'>, pageApi
   return dir.accountOrigin ? dir.accountOrigin + '/api' : pageApiBase
 }
 
-export function webRowUrl(r: DirectoryRow, apiBase: string | null): string | null {
+/** `hint`: the directory's accountHint, carried on member page links (`as=`) so the account site does not continue with
+ *  another account it may keep in this browser. */
+export function webRowUrl(r: DirectoryRow, apiBase: string | null, hint?: string | null): string | null {
   for (const e of r.enter) {
     if (e.via === 'entry') return e.url
     if (e.via === 'workspace' && apiBase) {
-      try { return new URL(apiBase.replace(/\/+$/, '') + e.path).href } catch { /* next */ }
+      try { return new URL(workspaceHref(apiBase, e.path, hint)).href } catch { /* next */ }
     }
   }
   return null
@@ -77,7 +79,7 @@ export function webEntryRows(dir: UnitDirectory, place: WebEntryPlace, lang: 'zh
   const base = workspaceBase(dir, place.apiBase)
   for (const r of dir.rows) {
     if (!isOrgRow(r) && !isPublicRow(r)) continue
-    const url = webRowUrl(r, base)
+    const url = webRowUrl(r, base, dir.accountHint)
     const status = r.status === 'unknown' ? null : r.status
     const hint = rowHint(r, base ? ['entry', 'workspace'] : ['entry'])
     if (isOrgRow(r)) {

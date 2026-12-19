@@ -582,6 +582,14 @@ const rowOf = (out, now) => runRows([U(DESK)], null, HOME, {}, { [DESK]: out.sti
     assert.equal(devs[0].lanUrl, 'http://10.0.0.9:8791')
     assert.deepEqual(directoryOpenGroups(null, { lang: 'en', apiBase: API, pluginSpace: () => null }), [])
     assert.equal(pickDirectoryOpen({ enter: [] }, { apiBase: API, pluginSpace: () => 'x' }), null)
+    // 回包带账号摘要:成员页链接带 as=,账号页据此不沿用浏览器里另一个账号的旧登录;不合格的不带
+    const HINT = 'Ab-_0123456789abcdefgh'
+    const hinted = dirLib.mergeDirectory(null, dirLib.parseUnitDirectory({ ...raw, accountHint: HINT }))
+    const hintedRow = directoryOpenGroups(hinted, { lang: 'en', apiBase: API, pluginSpace: () => null }).flatMap((g) => g.rows).find((r) => r.id === id(2))
+    assert.deepEqual(hintedRow.open, { kind: 'url', url: `${API}/units/${id(2)}/open?member=1&as=${HINT}` })
+    const bad = dirLib.mergeDirectory(null, dirLib.parseUnitDirectory({ ...raw, accountHint: 'x"><script>' }))
+    assert.deepEqual(directoryOpenGroups(bad, { lang: 'en', apiBase: API, pluginSpace: () => null }).flatMap((g) => g.rows).find((r) => r.id === id(2)).open,
+      { kind: 'url', url: `${API}/units/${id(2)}/open?member=1` })
   })
 
   await check('27 新接口桥限时:到点没回 = 读失败(交给 readUnitDirectory 当「不知道」),按时回的照常', async () => {
