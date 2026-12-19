@@ -165,6 +165,9 @@ export interface CloudHost {
   // ── 0.8.2 之后(诊断数据的运行日志:用户打开「上传诊断数据」后,Extend 的 diagnostics.ts 把它带进快照)──
   /** 引擎进程的状态与 stdout/stderr 环形缓冲(backendManager:最近 LOG_CAP 行,App 重启即清)。没有托管的引擎(external / 无 agent 后端)= state null、lines 空。 */
   diagnosticLogs(): { engine: { state: string | null; lastError: string | null; lines: string[] } }
+  // ── 2.15.3 起(可选):本机 Agent 健康检测(引擎 GET /agent/agent-health;形状 = tangu-agent contracts/agentHealth.ts 的 AgentHealthReport)──
+  /** 引擎算好的一份;没有托管引擎 / 引擎没就绪 / 超时 / 引擎太老没有这个口 = null。Extend 拿它做状态码上报和诊断快照。 */
+  agentHealth?(): Promise<unknown | null>
   // ── 0.10 起(蓬洲云传输队列):退出前问一次 ──
   /** 登记一条「还有事没做完」的判断:返回非 null 时宿主在退出前弹「退出 / 取消」(文案用它给的,按钮宿主翻)。
    *  locale = 主进程当前的界面语言(mainI18n)。返回退订。见 electron/quitGuard.ts。 */

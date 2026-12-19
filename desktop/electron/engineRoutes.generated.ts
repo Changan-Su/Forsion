@@ -9,6 +9,7 @@ export type EngineRouteAccess = 'allow' | 'deny-remote' | 'unclassified'
 export interface EngineRoute { method: string; path: string; access: EngineRouteAccess; delegatedAdmin?: true; src: string; why: string }
 
 export const ENGINE_ROUTES: readonly EngineRoute[] = [
+  { method: 'GET', path: '/agent/agent-health', access: 'deny-remote', src: 'routes/agents.ts', why: 'Local agent health for the desktop host to report; reads this machine\'s agent folders' },
   { method: 'GET', path: '/agent/agents', access: 'allow', delegatedAdmin: true, src: 'routes/agents.ts', why: 'Agent roster; remote callers get no persona / developer instructions and the approval mode clamped to the remote cap (P1-M1A projection)' },
   { method: 'POST', path: '/agent/agents', access: 'deny-remote', delegatedAdmin: true, src: 'routes/agents.ts', why: 'create Agent (design appendix C)' },
   { method: 'GET', path: '/agent/agents-meta', access: 'allow', delegatedAdmin: true, src: 'routes/agents.ts', why: 'Agent roster meta' },

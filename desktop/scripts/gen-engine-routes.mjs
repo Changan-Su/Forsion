@@ -271,6 +271,7 @@ export const CLASSIFICATION = {
   'DELETE /agent/agents/:slug/avatar': [D, 'update Agent avatar'],
   'GET /agent/persona-migration': [D, 'Local upgrade preview contains personal names and IDs'],
   'POST /agent/persona-migration': [D, 'Only the local user may migrate agent folders, memories and chat references'],
+  'GET /agent/agent-health': [D, 'Local agent health for the desktop host to report; reads this machine\'s agent folders'],
   'GET /agent/agents-meta': [A, 'Agent roster meta'],
   'PUT /agent/agents-meta': [D, 'Agent roster meta write'],
   'GET /agent/agents/:slug/memory': [A, 'read Agent memory'],
