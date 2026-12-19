@@ -13,6 +13,7 @@
  *
  * 本模块不 import Capacitor,单测见 mobile/scripts/cloud-fetch.test.cjs(npm run test:cloudfetch)。
  */
+import { marketReadPath } from '../../desktop/shared/marketReview'
 
 export interface CloudFetchRequest { path: string; method?: string; body?: unknown; timeoutMs?: number }
 export interface CloudFetchResult { status: number; json?: unknown; error?: string }
@@ -53,7 +54,8 @@ export function createCloudFetch(deps: {
     if (!path.startsWith('/')) return { status: 0, error: 'bad_path' }
     const base = deps.cloudApiBase()
     if (!base) return { status: 0, error: 'no_cloud_url' }
-    const target = resolveCloudApiUrl(base, path)
+    // Store reads carry the review mark (`review=v1`): this client shows which items are unreviewed.
+    const target = resolveCloudApiUrl(base, marketReadPath(path, method))
     if (!target) return { status: 0, error: 'bad_path' }
     const token = deps.token()
     if (!token) return { status: 401, error: 'not_signed_in' }

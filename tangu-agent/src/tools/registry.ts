@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -514,6 +514,17 @@ export function toolPluginOwnerOf(name: string, ctx: ToolContext): { pluginId?: 
   resolveTools(currentProfile(ctx), ctx, undefined, owners);
   const o = owners.get(canonical);
   return o?.ownerPlugin ? { pluginId: o.ownerPlugin, pluginOfficial: o.official === true } : {};
+}
+
+/** 这次调用会执行的那件工具来自哪个拓展(审批卡上写来路用)。只认本次 run 解析出来的那一份:
+ *  会话自带的同名工具、MCP 工具、认不出的都不带(= undefined),卡和没有拓展时一样。只作展示,不参与任何判定。 */
+export function toolAddonOf(name: string, ctx: ToolContext): ToolAddonAttribution | undefined {
+  if (name.startsWith('mcp__') || ctx.mcpTools?.has(name)) return undefined;
+  const owners = new Map<string, ToolPluginOwner>();
+  const canonical = canonicalToolName(name);
+  resolveTools(currentProfile(ctx), ctx, undefined, owners);
+  const a = owners.get(canonical)?.addon;
+  return a ? { package: a.package, id: a.id, extends: [...a.extends] } : undefined;
 }
 
 /** 这次调用打算写进去的字节数(大致):写文件的正文、改文件的新串。判磁盘上限用,不求精确。 */

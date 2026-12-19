@@ -19,6 +19,8 @@ const foldEase = bezier([0.32, 0.72, 0, 1])
 const sides: DockSide[] = ['left', 'right', 'bottom']
 type LayoutGroup = NonNullable<ReturnType<DockviewApi['getGroup']>>
 const location = (g: LayoutGroup): string => g.panels[0]?.params?.__loc ?? 'main'
+/** 侧栏只剩「侧栏是空的」占位:标签条隐藏、内容区顶到窗口顶,不铺纸也不接主区的纸(12-19 实机:空右栏的纸盖到了顶栏)。 */
+const isPlaceholderSide = (g: LayoutGroup): boolean => g.panels.length > 0 && g.panels.every(p => p.params?.__type === 'sidebar-empty')
 const box = (g: LayoutGroup): LayoutRect => ({ x: 0, y: 0, width: g.api.width, height: g.api.height })
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t
 type LayoutBranch = Exclude<LayoutNode, { id: string }>
@@ -496,7 +498,7 @@ export class LayoutCoordinator {
     // data-lcl-visible also wakes each View's layout observer, even for equal values.
     const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()
     const slots: Array<{
-      overlay: HTMLElement; group: LayoutGroup; visible: boolean; active: boolean
+      overlay: HTMLElement; group: LayoutGroup; groupEl: HTMLElement; visible: boolean; active: boolean
       minWidth?: number; minHeight?: number; bounds?: { x: number; y: number; w: number; h: number }
     }> = []
     for (const panel of this.api.panels) {
@@ -518,10 +520,16 @@ export class LayoutCoordinator {
         bounds = { x: (r.left - root.rect.left) / root.zoom, y: (r.top - root.rect.top) / root.zoom, w: r.width / root.zoom, h: r.height / root.zoom }
       }
       const minHeight = clipped?.height && reference ? Math.max(0, clipped.height - (group.api.height - reference.clientHeight)) : undefined
-      slots.push({ overlay, group, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
+      slots.push({ overlay, group, groupEl: group.element, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
     }
-    for (const { overlay, group, visible, active, minWidth, minHeight, bounds } of slots) {
+    const join = this.paperJoin(slots)
+    for (const { overlay, group, groupEl, visible, active, minWidth, minHeight, bounds } of slots) {
       const content = overlay.firstElementChild as HTMLElement | null
+      const j = join.get(overlay) ?? 0
+      if (overlay.style.getPropertyValue('--lcl-join') !== String(j)) {
+        overlay.style.setProperty('--lcl-join', String(j)); content?.style.setProperty('--lcl-join', String(j))
+        overlay.toggleAttribute('data-lcl-join', j > 0)
+      }
       if (content) {
         content.style.minWidth = minWidth ? `${minWidth}px` : ''
         content.style.minHeight = minHeight == null ? '' : `${minHeight}px`
@@ -536,6 +544,7 @@ export class LayoutCoordinator {
       overlay.toggleAttribute('data-lcl-folding', folding)
       if (data.lclGroup !== group.id) data.lclGroup = group.id
       if (data.lclLoc !== loc) data.lclLoc = loc
+      if (groupEl.dataset.lclLoc !== loc) groupEl.dataset.lclLoc = loc // sashAffordance 按它认右栏也是纸
       if (data.lclVisible !== String(visible)) data.lclVisible = String(visible)
       if (data.lclActive !== String(active)) data.lclActive = String(active)
       const inert = !visible || folding
@@ -547,6 +556,23 @@ export class LayoutCoordinator {
       // request, so the View stays blank until the next resize. Geometry is already owned here; reveal it.
       if (overlay.style.visibility === 'hidden') { overlay.style.visibility = ''; overlay.style.pointerEvents = '' }
     }
+  }
+  /** 右栏并进主区的纸(12-19 用户定方案 B,DESIGN §6):主区格的右缘贴着右栏左缘(竖向有重叠)时,按右栏此刻的宽度
+   *  收掉主区纸右侧的内缩和圆角:join = 右栏宽 ÷ 主区卡内缩量,钳到 0..1。开合补间、弹性折叠每帧都经这里,
+   *  纸的右外缘在任何一帧都落在「右栏右缘 − 内缩」上,不跳。右栏收起(不可见)= 0 = 现状。分屏只有最右那格接。 */
+  private paperJoin(slots: Array<{ overlay: HTMLElement; group: LayoutGroup; visible: boolean; bounds?: { x: number; y: number; w: number; h: number } }>): Map<HTMLElement, number> {
+    const out = new Map<HTMLElement, number>()
+    // 弹性折叠预览(data-lcl-folding)里右栏纸正在淡出:主区纸先回原样,不留一条没有纸接着的方角
+    const rights = slots.filter(s => s.visible && s.bounds && s.bounds.w > 0 && location(s.group) === 'right' && !s.overlay.hasAttribute('data-lcl-folding') && !isPlaceholderSide(s.group)).map(s => s.bounds!)
+    if (!rights.length) return out
+    const raw = parseFloat(getComputedStyle(this.viewport).getPropertyValue('--lcl-card-inset'))
+    const inset = Number.isFinite(raw) && raw >= 0 ? raw : 8
+    for (const { overlay, group, visible, bounds: m } of slots) {
+      if (!visible || !m || location(group) !== 'main') continue
+      const r = rights.find(b => Math.abs(m.x + m.w - b.x) <= 2 && m.y < b.y + b.h && b.y < m.y + m.h)
+      if (r) out.set(overlay, inset > 0 ? Math.round(Math.min(1, r.w / inset) * 1000) / 1000 : 1)
+    }
+    return out
   }
   dispose(): void {
     this.disposed = true; this.cancel(); this.endSideDrag(); cancelAnimationFrame(this.overlayFrame); cancelAnimationFrame(this.reassertFrame); this.observer.disconnect(); this.subscriptions.forEach(s => s.dispose())

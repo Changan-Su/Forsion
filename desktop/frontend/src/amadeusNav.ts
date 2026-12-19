@@ -4,7 +4,7 @@ import { vaultKindOf } from '@amadeus/store/vaultKind'
 // 一个编辑器都没有(全被关掉)→ 带 notePath 新开;否则在当前(最近活动)编辑器里加载。
 import { activePageScope, pageStoreFor, setActivePageScope, usePageStore } from '@amadeus/store/pageStore'
 import { UNTITLED_RE } from '@amadeus/chrome/pageChrome'
-import { useWorkspace, activeMainPanel, mainOpensBeside } from '@lcl/engine'
+import { useWorkspace, activeMainPanel, mainOpensBeside, setActiveSpace } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor, unifiedScopeLive } from '@amadeus/unified/lifecycle'
 import { findHeadingIndex, isMediaPath, parseBlockSubpath } from '@amadeus-shared/pdfLink'
@@ -15,6 +15,7 @@ import { DEFAULT_BOARD, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
 import { COMPILER_VERSION, PAGE_SCHEMA, compile, generatePageId, type PageManifest } from '@amadeus-shared/compiler'
 import { matchFileType } from '@amadeus/plugins/pluginStore'
+import { openCalendarSourceVia } from '@amadeus/plugins/calendarSourceOpener'
 import { isOverridableBuiltinType } from '@amadeus-shared/builtinTypes'
 import { extHit } from './viewFileMatch'
 import { act, actThrottled } from './activity/log'
@@ -587,4 +588,27 @@ function waitForActive(path: string, timeoutMs = 3000, scope?: string): Promise<
     const poll = setInterval(done, 250)
     const t = setTimeout(() => { clearInterval(poll); off(); resolve() }, timeoutMs)
   })
+}
+
+/** 日历 / 待办来源(Muse 起手卡、Muse 建议、主页建议卡;2026-12-19 随用随走第 4 项):先交给日历插件 —— 有锚点、不是 ⌘ / Ctrl 点
+ *  = 在链接旁弹那一条的卡;⌘ / Ctrl 点 / 没有锚点 = 整页定位到那一天 / 那一条。插件没登记(旧插件)或认不了 → 照旧切到日历 Space。
+ *  只有最后一次点击能退回切 Space:前一次还在等插件时又点了别的,前一次的回落作废(别把人从新弹的卡上拽走)。 */
+let calendarSourceClicks = 0
+/** 'YYYY-MM-DD' 且这一天真的存在(`2026-02-31` 不算:日历按本地日期换算会落到三月)。 */
+const realDay = (v: unknown): string | undefined => {
+  const s = typeof v === 'string' ? v.trim() : ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (!m) return undefined
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? s : undefined
+}
+export async function openCalendarSource(src: { kind: 'calendar' | 'todo'; label: string; ref?: unknown },
+  at?: { anchor?: HTMLElement | null; metaKey?: boolean; ctrlKey?: boolean }): Promise<boolean> {
+  const mine = ++calendarSourceClicks
+  const date = src.kind === 'calendar' ? realDay(src.ref) : undefined
+  const anchor = at?.anchor && !at.metaKey && !at.ctrlKey ? at.anchor : undefined
+  const ok = await openCalendarSourceVia({ kind: src.kind, label: typeof src.label === 'string' ? src.label : '', ...(date ? { date } : {}),
+    ...(anchor ? { mode: 'peek' as const, anchor } : { mode: 'page' as const }) })
+  if (!ok && mine === calendarSourceClicks) setActiveSpace('calendar')
+  return ok
 }

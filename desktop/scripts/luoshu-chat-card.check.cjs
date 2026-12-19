@@ -345,9 +345,16 @@ async function main() {
     check('C1 改写两条回执(ok:true / kind 不符)成功', swapped.every((n) => n >= 1), JSON.stringify(swapped))
 
     // 打开会话(Agent 会话不在普通会话列表里,走 forsion://session 深链接,同用户从别处点进来)
+    // 一条回复里超过 5 张组件会收成「还有 N 张」(小组件进聊天方案 C,12-19):这里六张卡,打开会话后先点开
+    const expandFold = async () => {
+      const fold = win.locator(`[data-chat-surface="chat"][data-session-id="${sid}"] [data-act="widget-fold"]`)
+      if (await until(async () => (await fold.count()) > 0, 6000, 200)) await fold.first().click().catch(() => {})
+    }
     const openChat = async () => {
       await app.evaluate(({ app }, url) => { app.emit('open-url', { preventDefault() {} }, url) }, `forsion://session/${sid}`)
-      return win.waitForSelector(`[data-chat-surface="chat"][data-session-id="${sid}"]`, { timeout: 20_000 }).then(() => true, () => false)
+      const ok = await win.waitForSelector(`[data-chat-surface="chat"][data-session-id="${sid}"]`, { timeout: 20_000 }).then(() => true, () => false)
+      if (ok) await expandFold()
+      return ok
     }
     if (!(await openChat())) throw new Error('深链接没打开检查会话')
     const expected = [[0, postA, 'post'], [1, postB, 'post'], [2, reply, 'reply'], [3, draft, 'draft'], [4, postC, 'post'], [6, postD, 'post']]
@@ -369,10 +376,11 @@ async function main() {
     }, { surface, text })).then(() => sleep(400)).then(() => win.evaluate(({ surface, text }) => [...document.querySelectorAll(`${surface} .tool-row`)].filter((r) => (r.textContent || '').includes(text)).map((r) => ({ verb: r.querySelector('.tool-row-verb')?.textContent || '', inCard: !!r.closest('[data-plugin-tool-card]'), hasCard: !!r.closest('[data-plugin-tool-card]')?.querySelector('.ls-card') })), { surface, text }))
     const errRows = await generic('Error: content')
     check('C1 callId 5(Error: content)是通用记录、没有插件卡', /^Error: content/.test(fake.results[5] || '') && at(5).length === 0 && errRows.length === 1 && !errRows[0].hasCard, JSON.stringify(errRows))
+    // 帖子卡改成插件组件后,mount 抛错退回的是宿主通用行本身,不再套在插件卡框里(只认一行、没有插件卡)
     const okRows = await generic(okText)
-    check('C1 callId 7(isError:false 的 {"ok":true})mount 抛错 → 通用记录', at(7).length === 0 && okRows.length === 1 && okRows[0].inCard && !okRows[0].hasCard, JSON.stringify(okRows))
+    check('C1 callId 7(isError:false 的 {"ok":true})mount 抛错 → 通用记录', at(7).length === 0 && okRows.length === 1 && !okRows[0].hasCard, JSON.stringify(okRows))
     const misRows = await generic(mismatchText)
-    check('C1 callId 8(kind 与 action 不符)mount 抛错 → 通用记录', at(8).length === 0 && misRows.length === 1 && misRows[0].inCard && !misRows[0].hasCard, JSON.stringify(misRows))
+    check('C1 callId 8(kind 与 action 不符)mount 抛错 → 通用记录', at(8).length === 0 && misRows.length === 1 && !misRows[0].hasCard, JSON.stringify(misRows))
     // 收起刚才展开的组,截图只看卡片
     await win.evaluate((surface) => { for (const h of document.querySelectorAll(`${surface} .tool-group-head[aria-expanded="true"]`)) h.click() }, surface)
     await sleep(300)
@@ -454,6 +462,7 @@ async function main() {
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
     if (!(await win.locator(surface).count())) await openChat()
+    else await expandFold()
     await until(async () => { const s = await cardState(win); return expected.every(([n]) => s.find((c) => c.call === callId(n) && !c.desk)?.settled) }, 20_000, 400)
     cards = await cardState(win)
     check('C4 重载后删掉的 B 仍是「已删除」(深色)', at(1)[0]?.gone === '已删除' && document_dark(await win.evaluate(() => document.documentElement.dataset.mode)), JSON.stringify(at(1)[0]))

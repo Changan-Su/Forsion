@@ -1,6 +1,6 @@
 import { canPreview, linkPreviewEnabled, previewSnapshot, workspace, type LinkMode, type OpenTarget } from '@lcl/engine'
 import { normPath } from '@amadeus-shared/assets'
-import { parseMediaLinkInner, parsePdfLinkInner, type MediaLoc } from '@amadeus-shared/pdfLink'
+import { parseBlockSubpath, parseMediaLinkInner, parsePdfLinkInner, type MediaLoc } from '@amadeus-shared/pdfLink'
 import { resolveWikiTarget, type WikiTarget } from '@amadeus/lib/wikiTarget'
 import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { usePageStore } from '@amadeus/store/pageStore'
@@ -28,6 +28,30 @@ export function followView(view: OpenTarget | null, mode?: LinkMode): boolean {
   if (!mode && !linkPreviewEnabled() && !previewSnapshot()) return false
   void workspace.open(view, { mode })
   return true
+}
+
+/** 插件 `ctx.app.openNote(path, { preview: true, heading })` 的落点(12-19):一篇 `.md` 笔记 + 标题 → 编辑器视图,
+ *  标题照 `[[笔记#标题]]` 写进 wikiSubpath。不是笔记编辑器开的(白板 / 插件文件类型)不给,交回整页那条路;
+ *  长得像块锚的标题(`^abc`、`#^abc`)在 wikiSubpath 里会被当成块,也交回整页(那边按标题文本跳)。 */
+export function noteView(path: string, heading?: string): OpenTarget | null {
+  const view = fileViewRef(path)
+  if (!view || view.type !== 'amadeus-editor') return null
+  if (heading) {
+    if (heading.trimStart().startsWith('^') || parseBlockSubpath(heading)) return null
+    view.params.wikiSubpath = heading
+  }
+  return view
+}
+
+/** 先试链接预览栈,开成了才回 true;用户关了「链接预览」(哪怕此刻开着一张预览卡)、这里挂不了预览卡、
+ *  或预览栈拒了这次(比如正忙着存盘切换)都回 false,调用方照旧整页开。不用 followView:它不看打开结果,
+ *  而且预览卡开着时会无视开关往栈里推(正文链接要那样,插件的 preview 选项按文档跟开关走)。 */
+export async function previewNote(path: string, heading?: string): Promise<boolean> {
+  const view = noteView(path, heading)
+  if (!view || !linkPreviewEnabled() || !canPreview(view.type)) return false
+  try {
+    return (await workspace.open(view, { mode: 'preview' })).ok
+  } catch { return false }
 }
 
 export function followFile(path: string, params?: Record<string, unknown>, newTab?: boolean): boolean {

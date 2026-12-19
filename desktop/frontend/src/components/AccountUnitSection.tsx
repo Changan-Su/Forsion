@@ -1,7 +1,9 @@
 /**
  * 账号面板上半的「Unit」段:
  *   这台电脑 → 我的设备(在线在前、离线折成「离线 N 台」、正在看的那台掉线了也不折)
- *   → 别人共享给当前账号的 Unit(按组分,组标题 + 行尾灰字;不折进「离线」;没有新窗口 / 桌面 / 改名 / 改图标 / 通路)→ 管理 Unit…
+ *   → 别人共享给当前账号的 Unit(按组分,组标题 + 行尾灰字;不折进「离线」;没有新窗口 / 桌面 / 改名 / 改图标 / 通路)
+ *   → 公共 Unit(入口在系统浏览器打开;自己开的那台走设备通路)→ 管理 Unit…
+ * 数据来自账号的 Unit 目录(unitRoster → shared/unitDirectory.ts);某来源这次没读到,组标题旁写「可能不是最新」。
  * 一台设备一行;点下去走哪条路只由 pickUnitRoute 决定(unitPanelModel.ts:记住的通路 → 中转 → 只剩直连通时走直连),切换复用 runUnitRoute。
  * 「这台电脑」组里除了默认那一行,还列本机多 Unit 的文件夹 Unit(shared/localUnits.ts):行尾 ↗ 常驻(它只在自己的窗口里开),
  * 找不到 / 对不上的整行变灰、只能从列表移除;名册读不出就写一行「读不出」。底部「添加 Unit…」开对话框(LocalUnitDialogs)。
@@ -17,7 +19,8 @@ import { windowKind } from '../windowKind'
 import { useApp } from '../stores/appStore'
 import { askString } from '../amadeus/components/askString'
 import { deviceIcon, leaveUnitRemote, openSharedUnit, runUnitRoute, sayUnit, useUnitRemote } from './UnitSwitcher'
-import { readRememberedVia, resolvePluginSpace, unitPanelModel, type LocalFolderPanelRow, type SharedPanelRow, type UnitPanelRow } from './unitPanelModel'
+import { readRememberedVia, resolvePluginSpace, unitPanelModel, type LocalFolderPanelRow, type PublicPanelRow, type SharedPanelRow, type UnitPanelRow } from './unitPanelModel'
+import { blockedText } from './unitDirectoryText'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { useUnitRoster } from './unitRoster'
@@ -78,6 +81,8 @@ export function AccountUnitSection({ onClose, onToast }: {
   const { t, locale } = useI18n()
   const units = useUnitRoster((s) => s.units)
   const shared = useUnitRoster((s) => s.shared)
+  const publicRows = useUnitRoster((s) => s.publicRows)
+  const stale = useUnitRoster((s) => s.directory?.stale)
   // enter = none 的共享行要找插件的主 Space:插件 / Space 晚到时行跟着变成可点
   const plugins = usePluginStore((s) => s.plugins)
   const spaces = useSpaceStore((s) => s.spaces)
@@ -129,6 +134,8 @@ export function AccountUnitSection({ onClose, onToast }: {
     remote: { active, key: target?.key ?? null, name: target?.name },
     remembered: readRememberedVia,
     shared,
+    publicRows,
+    stale,
     lang: locale === 'en' ? 'en' : 'zh',
     pluginSpace: (manifestId) => resolvePluginSpace(manifestId, plugins, spaces.map((x) => x.id), (sid) => pluginSpaceOwner.get(sid)),
   })
@@ -205,15 +212,43 @@ export function AccountUnitSection({ onClose, onToast }: {
     if (row.current) { onClose(); return }
     const a = row.action
     if (!a) return
-    if (a.kind === 'workspace') {
+    if (a.kind === 'device') {
+      // registered to this account: the device route, as in 我的设备
+      const u = a.unit
+      if (a.downgraded) sayUnit(translate('unit.frame.lanDown', { name: u.name }))
+      runUnitRoute({ kind: 'unit', id: u.id, name: u.name, icon: u.icon, platform: u.platform, via: a.via, lanUrl: u.lanUrl })
+    } else if (a.kind === 'workspace') {
       const base = cloudApiBaseOf(useApp.getState().desktopConfig)
       if (!base) { sayUnit(t('unit.panel.workspaceFailed')); return }
-      const target = base + a.url
-      if (window.tangu?.openExternal) void window.tangu.openExternal(target).catch(() => sayUnit(t('unit.panel.workspaceFailed')))
-      else window.open(target, '_blank', 'noopener,noreferrer')
+      openInBrowser(base + a.url)
     } else if (a.kind === 'frame') openSharedUnit(row.unit)
     else {
       if (useUnitRemote.getState().active) leaveUnitRemote() // 正看着别的设备:先回来,不然 Space 在远程面底下悄悄换了
+      switchSpace(a.spaceId)
+    }
+    onClose()
+  }
+  /** 系统浏览器打开云端相对路径(成员网页)或绝对地址(公共入口)。 */
+  const openInBrowser = (target: string): void => {
+    if (window.tangu?.openExternal) void window.tangu.openExternal(target).catch(() => sayUnit(t('unit.panel.workspaceFailed')))
+    else window.open(target, '_blank', 'noopener,noreferrer')
+  }
+  /** 公共 Unit 那一行:按目录给的进法(unitPanelModel 已挑好第一个桌面能用的)。 */
+  const openPublic = (row: PublicPanelRow): void => {
+    if (row.current) { onClose(); return }
+    const a = row.action
+    if (!a) return
+    if (a.kind === 'device') {
+      const u = a.unit
+      if (a.downgraded) sayUnit(translate('unit.frame.lanDown', { name: u.name }))
+      runUnitRoute({ kind: 'unit', id: u.id, name: u.name, icon: u.icon, platform: u.platform, via: a.via, lanUrl: u.lanUrl })
+    } else if (a.kind === 'workspace') {
+      const base = cloudApiBaseOf(useApp.getState().desktopConfig)
+      if (!base) { sayUnit(t('unit.panel.workspaceFailed')); return }
+      openInBrowser(base + a.url)
+    } else if (a.kind === 'entry') openInBrowser(a.url)
+    else {
+      if (useUnitRemote.getState().active) leaveUnitRemote()
       switchSpace(a.spaceId)
     }
     onClose()
@@ -385,7 +420,8 @@ export function AccountUnitSection({ onClose, onToast }: {
 
   const sharedRowEl = (row: SharedPanelRow): React.ReactElement => {
     const u = row.unit
-    const state = row.sleeping ? `${row.role} · ${t('unit.panel.sleeping')}` : row.role
+    const note = blockedText(row.blocked)
+    const state = [row.role, note, row.sleeping && !row.statusUnknown ? t('unit.panel.sleeping') : null].filter(Boolean).join(' · ')
     const inner = (
       <>
         <span className="ap-unit-ic"><Users size={14} /></span>
@@ -418,6 +454,45 @@ export function AccountUnitSection({ onClose, onToast }: {
     )
   }
 
+  const publicRowEl = (row: PublicPanelRow): React.ReactElement => {
+    const r = row.row
+    // 一律「状态 · 地点」(同网页公共入口),限制原因殿后;状态读不到只写地点
+    const status = r.status === 'online' ? t('unit.entries.onlineBare')
+      : row.sleeping ? t('unit.panel.sleeping') : row.offline ? t('unit.offline') : null
+    const state = [status, row.place || null, blockedText(row.blocked)].filter(Boolean).join(' · ')
+    const inner = (
+      <>
+        <span className="ap-unit-ic"><Globe size={14} /></span>
+        <span className="ap-unit-name">{row.name}</span>
+        <span className="grow" />
+        {row.current
+          ? <Check size={14} className="ap-unit-check" />
+          : state && <span className="ap-dim ap-unit-state">{state}</span>}
+      </>
+    )
+    if (!row.action && !row.current) {
+      return <div key={row.key} className="ap-item ap-unit ap-unit--inert" data-unit-id={r.id} data-unit-public="" aria-disabled="true" onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}>{inner}</div>
+    }
+    const browser = row.action?.kind === 'entry' || row.action?.kind === 'workspace'
+    return (
+      <button
+        key={row.key}
+        className={`ap-item ap-unit${row.current ? ' ap-unit--current' : ''}`}
+        data-unit-id={r.id}
+        data-unit-public=""
+        title={browser ? t('unit.panel.workspace') : undefined}
+        aria-current={row.current || undefined}
+        onClick={() => openPublic(row)}
+        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
+      >
+        {inner}
+        {browser && <ArrowUpRight size={13} className="ap-unit-go" aria-hidden="true" />}
+      </button>
+    )
+  }
+  const staleMark = (on: boolean | undefined): React.ReactNode =>
+    on ? <span data-directory-stale="">{` · ${t('unit.directory.stale')}`}</span> : null
+
   const hasDevices = model.rows.length > 0 || model.offline.length > 0
   return (
     <div className="ap-units" data-testid="account-units">
@@ -439,7 +514,7 @@ export function AccountUnitSection({ onClose, onToast }: {
         </button>
         {model.local.rows.map(localRowEl)}
         {model.local.unreadable && <div className="ap-unit-note" role="status" data-local-unreadable="">{t('unit.local.unreadable')}</div>}
-        {hasDevices && <div className="ap-sec">{t('unit.panel.myDevices')}</div>}
+        {hasDevices && <div className="ap-sec">{t('unit.panel.myDevices')}{staleMark(model.stale.devices)}</div>}
         {model.rows.map(rowEl)}
         {model.offline.length > 0 && (
           <button className="ap-item ap-unit ap-unit-fold" aria-expanded={offlineOpen} onClick={() => setOfflineOpen((v) => !v)}>
@@ -452,10 +527,12 @@ export function AccountUnitSection({ onClose, onToast }: {
         {offlineOpen && model.offline.map(rowEl)}
         {model.shared.map((g) => (
           <React.Fragment key={`shared:${g.id}`}>
-            <div className="ap-sec" data-shared-group={g.id}>{g.title}</div>
+            <div className="ap-sec" data-shared-group={g.id}>{g.title}{staleMark(model.stale.orgs)}</div>
             {g.rows.map(sharedRowEl)}
           </React.Fragment>
         ))}
+        {model.public.length > 0 && <div className="ap-sec" data-public-group="">{t('unit.entries.title')}{staleMark(model.stale.public)}</div>}
+        {model.public.map(publicRowEl)}
       </div>
       {note !== null && <div className="ap-unit-note" role="status">{note}</div>}
       {hasLocal && (

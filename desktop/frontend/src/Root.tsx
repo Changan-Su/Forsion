@@ -27,6 +27,7 @@ import { forgetUserSpace, pluginOfSpace } from './userSpaces'
 import { NotificationHost } from './components/NotificationHost'
 import { SandboxChrome } from './sandbox/SandboxChrome'
 import { WhatsNewHost } from './components/WhatsNewDialog'
+import { DesktopWidgetHost } from './components/DesktopWidgetHost'
 import { SyncSetupHost } from './components/SyncSetupCard'
 import { SyncQuitCard } from './components/SyncQuitCard'
 import { TermsUpdateHost } from './components/TermsUpdateDialog'
@@ -37,7 +38,8 @@ import { installNotificationWiring } from './stores/notificationWiring'
 import { useShallow } from 'zustand/react/shallow'
 import { installFileDropGuard } from './fileDropGuard'
 import { syncDevCommands } from './devCommands'
-import { openAgentProfile, openHumanProfile } from './views/agentProfileNav'
+import { adoptDraftHandoff, openAgentProfile, openHumanProfile } from './views/agentProfileNav'
+import { openSolo } from './sessionNav'
 import { listSkills } from './services/backendService'
 import { FloatingPanelFrame } from './components/FloatingPanelFrame'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
@@ -102,7 +104,9 @@ export function Root() {
       window.dispatchEvent(new Event('forsion:skills-changed'))
     }
     if (action === 'open-agents') openAgentProfile(useApp.getState().defaultAgentSlug || '')
-    if (action === 'open-agent' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openAgentProfile(payload)
+    if (action === 'open-agent' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) { adoptDraftHandoff(payload); openAgentProfile(payload) }
+    // Agent 资料浮动面板里点「发消息」:私聊在主窗开
+    if (action === 'open-agent-solo' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openSolo('agent', payload)
     // 设置 › 记忆 的三行「管理」(浮窗里点的,工作台在主窗)
     if (action === 'open-me') openHumanProfile({ at: Date.now(), section: 'portrait' })
     if (action === 'open-agent-memory') openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')
@@ -114,6 +118,9 @@ export function Root() {
     if (action === 'open-space' && payload && useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)
+    // 设置浮窗「自动化」组(插件附带自动化第 2 步):开规则 / 要审阅的模板草稿都在主窗的自动化页落地
+    if ((action === 'open-automation-rule' || action === 'open-automation-template') && payload) void import('./views/automation/pluginTemplates').then(m => m.handleTemplateMainAction(action, payload))
+    if (action === 'open-automation-market' && payload) void import('./views/automation/marketAutomation').then(m => m.handleMarketMainAction(payload))
     // 插件沙箱「在我的 Forsion 打开」(沙箱窗口回执卡 / 对话卡,11-28):切到插件自己的 Space,没有 Space(或点名要设置)就开它的设置页
     if (action === 'open-plugin' && payload) {
       let req: { id?: unknown; settings?: unknown } = {}
@@ -301,6 +308,8 @@ export function Root() {
       <TanguBtwHost />
 
       <WhatsNewHost />
+      {/* macOS 系统桌面小组件:今日待办快照(组件自己判平台 / 主窗) */}
+      <DesktopWidgetHost />
       <TermsUpdateHost />
 
       {/* 首登同步卡片:只在桌面主窗(要本地库远程同步);手机 / 网页没有,组件自己判 */}

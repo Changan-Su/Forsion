@@ -34,6 +34,8 @@ function nudgeRefine(sessionId: string, activityId: string): void {
   })
 }
 
+// 这几条提醒的「复盘 / 查看」照旧整页落「进化」,不走名字入口的资料卡(agentProfileNav.showAgentCard):吐司的动作点完就收,没有能贴着开卡的锚点。
+
 /** 后台复盘把一条做法直接写进了这个 Agent 的进化记录(10-04:不再等 /refine)→ 告诉用户写了什么,点一下去「进化」里看或撤销。 */
 function notifyAdopted(sessionId: string, activityId: string, titles: string): void {
   const st = useApp.getState()

@@ -87,16 +87,17 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
-import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
+import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
+import { dmSteerResumeNotice, fallbackCardPaths, fileWritesOf, finishedChildIds, settleSkipped, steerLeftovers, steeredSkips, type SkippedCall } from './dmTurnGates.js';
 import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -279,6 +280,14 @@ export function expediteSteer(runId: string): boolean {
 export const NEW_TOPIC_NOTE = '<new_topic>The user sent the message above as a NEW TOPIC (they chose "New topic" while you were working). '
   + 'If the task you were working on is not finished, first call hand_off_task to move it — with a brief of what is done and what is left — into its own session, '
   + 'then answer this message here. Do not continue the old task in this conversation. If nothing was left unfinished, just answer the message.</new_topic>';
+
+/** Agent 私聊里,自己这一轮还在干活时用户插了一句(不是「另起话题」):只进这一轮上下文(不落库、界面不画)的一段(英文:模型读的)。
+ *  引擎一收到插话就把还没开始的动作标成 `Not run: new user input arrived…`、本轮进度改看插话那句 —— 没有这段,
+ *  真模型答完插话就收尾,手上的活(写文件)扔在半路(12-19 live dmsteer 3 次全是这样;只改私聊契约不够)。
+ *  私聊契约已定「快问当场答、手上的活接着在这儿做」,这里只在私聊、且这一轮已经动过手时提醒一次。 */
+export const DM_STEER_NOTE = '<while_working>The user sent the message above while you were still working on their earlier request in this chat. '
+  + 'If it does not change or replace that request, answer it in a sentence or two, then go back to the earlier request in this same turn: '
+  + 'redo any action that was not run because they wrote, and finish before you end the turn. If it does change the request, follow the change.</while_working>';
 
 /** 入队一条转向消息；run 非活跃返回 false（前端据此回退 startRun）。 */
 export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
@@ -2468,6 +2477,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const finalizedWithParked = new Map<string, { content: string; reasoning: string; toolCalls: any[]; toolResults: any[]; displayFiles: DisplayFileItem[] }>();
   // agent 在对话区展示给用户的文件(display_file/generate_image/表情包);函数级声明,使 catch(中止)路径也能持久化。
   const pendingDisplayFiles: DisplayFileItem[] = [];
+  // 私聊文件卡兜底(services/dmTurnGates.ts):这一 run 成功写过的文件、交没交过卡(display_file / 图片卡都算)
+  const dmFileWrites: Array<{ path: string; cwd?: string }> = [];
+  let dmCardShown = false;
   // Segment flushes drain display cards even when the same turn resumes.
   // Keep only this turn's generated outputs, never the persisted session.
   const turnImages: DisplayFileItem[] = [];
@@ -2995,6 +3007,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 3b) 引擎级契约段(失败恢复 + 自治校准 + 输出风格):直接注入而非经 guidance——per-app promptGuidance
     //     覆盖是整段替换,放 guidance 会被自定义 app 静默丢掉(Codex 评审 #1)。所有 run 强制在场。
     systemParts.push(TOOL_FAILURE_SECTION, AUTONOMY_SECTION, responseStyleSection(channelSession, { noPreamble: ps.noPreamble, tools: promptTools }));
+    // 3b') Agent 私聊契约(私聊聊天化第二步):说话短、像聊天;不改工具面。紧跟在输出风格段后面:它在长短和格式上盖过输出风格段
+    //      (放在 2c 时真模型仍照输出风格段贴表格,live 12-19)。静态文本,不碎前缀缓存。
+    // 通道绑定读不出来(null)按「连着」算:不给私聊契约(那边有自己的纯文本规矩)。子会话回报 / 后台续报落在私聊里,照样短说。
+    const dmContract = directChatContract({ soloAgentSlug: agentConfig.soloAgentSlug, planMode, background: input.background, channelSession: channelBinding !== false });
+    if (dmContract) systemParts.push(dmContract);
+    // 私聊收尾两道闸(services/dmTurnGates.ts)只管:用户在这台电脑上的私聊这一轮,或子会话回报那一轮;远程起的 / 被远端插过话的、后台续报的不管
+    const dmGateRun = (): boolean => !!dmContract && !input.backgroundUpdate && !effectiveRemote({ remote, runId });
     // 应用 / 窗口引用(`[[app://…]]` / `[[window://…]]`):紧跟输出风格段(它是「标识符进反引号」的例外);通道会话是纯文本,不注入。
     if (!channelSession) systemParts.push(APP_REF_SECTION);
     // 想到插件:有商店面才说(同 search_marketplace 的门)。计划模式没有这个工具;通道会话画不出插件卡与任务卡。
@@ -3739,6 +3758,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
+      // 私聊:这一轮动过手了(有工具调用)才算「干活时插话」;下面重置前先记下
+      const dmWorking = !!dmContract && allToolCalls.length > 0;
+      // 收尾闸要用:清空 allToolCalls 之前记下被跳过的动作,和之前还欠着的合在一起(连着插话几次不丢账)。
+      // 「另起话题」:那句本来就是叫它把手上的挪走 —— 欠账和这一 run 写过的文件都清掉(旧活的稿子不挂到新话题的回答上)。
+      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; }
+      else if (dmWorking && firstUser >= 0) {
+        const skips = steeredSkips(allToolCalls, allToolResults);
+        dmSteer = { left: [...(dmSteer?.left ?? []), ...skips], hadSkips: !!dmSteer?.hadSkips || skips.length > 0, callsSince: 0 };
+      }
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       // Background receipts and hook feedback are evidence, never new action requests.
       const humanSteers = msgs.filter(m => !m.machine);
@@ -3789,8 +3817,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           ? `${m.content}\n\n[Attached images transcribed by the vision assistant]\n${described}`
           : images.length ? toImageParts(m.content, images) : m.content } as ChatMessage;
         // 「另起话题」:只进这一轮的上下文(不落库、界面不画),告诉模型这句是新话题、先把手头的挪出去
-        if (!m.machine && m.newTopic) {
-          const note = NEW_TOPIC_NOTE;
+        // 私聊里干活时插话(DM_STEER_NOTE):同样只进这一轮,只给第一条用户插话
+        const note = !m.machine && m.newTopic ? NEW_TOPIC_NOTE : !m.machine && dmWorking && m === msgs[firstUser] ? DM_STEER_NOTE : null;
+        if (note) {
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
         }
@@ -3928,6 +3957,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       displayFile: (item) => {
         if (pendingDisplayFiles.length >= MAX_DISPLAY_FILES_PER_RUN) throw new Error('File card limit reached. No additional card was accepted.');
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
+          dmCardShown = true;
           trackCard(item, pendingDisplayFiles.length);
           pendingDisplayFiles.push(item);
           rememberImages([item]);
@@ -3946,6 +3976,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           [...allToolCalls], progressOn ? progressResults() : [...allToolResults], files);
         items.forEach((item, i) => trackCard(item, pendingDisplayFiles.length + i));
         pendingDisplayFiles.push(...items);
+        dmCardShown = true;
         rememberImages(items);
         for (const item of items) await publish(runId, 'display_file', item);
       },
@@ -4048,6 +4079,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         toolOrigins.set(name, o);
       }
       return o;
+    };
+    // 工具来自哪个拓展(审批卡写来路)。解析不了 = 不带,卡和没有拓展时一样。
+    const addonOf = (name: string): { addon?: NonNullable<ReturnType<typeof toolAddonOf>> } => {
+      try { const a = toolAddonOf(name, toolCtx); return a ? { addon: a } : {}; } catch { return {}; }
     };
     // 拒绝/拦截时的统一工具结果（用户审批 reject 与 PreToolUse hook block 共用）。
     const mkRejected = async (call: ToolCall, startedAt: number, parallelGroup: string | undefined, msg: string, parentCallId?: string, reason?: NotStartedReason): Promise<ExecutedToolCall> => {
@@ -4169,6 +4204,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
         unattended: (typeof agentConfig.automationOrigin === 'string' && !!agentConfig.automationOrigin) || input.background === 'muse',
+        ...addonOf(effCall.function.name), // 来自拓展的工具:审批卡写来路(只作展示)
       }, ptc?.signal ?? AbortSignal.any([approvalTray ? parkAc.signal : ac.signal, scope.approvals.signal]));
 
       (ptc?.signal ?? ac.signal).throwIfAborted();
@@ -4568,6 +4604,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let sketchNudged = false; // 本轮已命中强视觉信号却没画:收尾前只补催一次,二次仍拒绝则放行
     let uiDocumentRecovered = false; // 文档 JSON 写成了正文、没调用 intelligent_ui:只纠正一次,第二次原样放行。也是 HTML 卡渲染修复的那一次(#1089:两道共用一次)
     let actionNudged = false; // 零工具调用却在承诺 / 声称动作:收尾前只催一次(services/actionDeliveryCheck.ts)
+    // 私聊插话后接着做(services/dmTurnGates.ts):插话那一刻被跳过的动作;收尾时没重做就催一次(整 run 一次)
+    let dmSteer: { left: SkippedCall[]; hadSkips: boolean; callsSince: number } | null = null;
+    let dmSteerNudged = false;
     let creationNudged = false; // 装载了 forsion-creations、回复里没作品卡:收尾前只催一次(services/creationCardCheck.ts)
     // 刚催过作品卡、紧接着那一发还没回来:这一发是「试探」—— 不直播(token / 思考都不发,也不算屏上看过的半截),
     // 拼进终稿后桌面认得出卡才一次性发出去;认不出就整段丢掉。replyMsg / nudgeMsg = 催的时候推进上下文的两条(按身份撤,
@@ -5630,6 +5669,21 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           continue;
         }
 
+        // —— 私聊插话后接着做(12-19 用户定,services/dmTurnGates.ts):干活时被插话、答完就要收尾,
+        //    而被跳过的动作没重做(或插话后一个工具都没调)→ 催一次。插话叫停 / 改了活的,模型照提示什么都不写,按没催过收尾。——
+        // 多留两轮给验证回路(同作品卡补催的算法):催完要能做、做完还要能验
+        const steerLeft = dmSteer && dmGateRun() && !dmSteerNudged && !lastIter && iteration < maxIterations - 4
+          ? steerLeftovers(dmSteer) : null;
+        if (steerLeft) {
+          dmSteerNudged = true;
+          const replyMsg = pushTurn();
+          const nudgeMsg = { role: 'user', content: dmSteerResumeNotice(steerLeft) } as ChatMessage; // 不落库不上屏
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
+          void publish(runId, 'status', { phase: 'dm_steer_resume', iteration, skipped: steerLeft.length });
+          continue;
+        }
+
         // —— 作品卡兑现兜底(12-07):本轮装载了 forsion-creations、整条终稿里却没有桌面认得的 ```forsion-creation 块 →
         //    收尾前补催一次,只要那个代码块;不是在提议就让它什么都不写(那一发的正文见上方 creationDrop,不进终稿)。
         //    放在其他补催之后、验证回路之前:补上的块落在整条回复的最后,验证命令也只跑一遍。
@@ -5697,6 +5751,51 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           continue;
         }
         closeSteer(runId);
+        // —— 私聊文件卡兜底(12-19 用户定,services/dmTurnGates.ts):这一 run 写了文件、却一张卡都没交 → 替它对这些文件调一次 display_file
+        //    (同一个工具、同一套读路径检查)。子会话回报那一轮:回报里做完的子会话写过的文件也算。任何一步失败 = 不挂,不挡收尾。——
+        // 只在:这一轮本来就能用 display_file(沙箱 / 工具集没拿掉它)、不是远程起的 / 后台续跑的、验证没挂着失败
+        if (dmGateRun() && !dmCardShown && !leakedText && toolCtx.displayFile && currentStep?.bindings.has('display_file') && !verifyUnresolved) {
+          try {
+            const written = [...dmFileWrites];
+            const kids = input.childReport ? finishedChildIds(String(input.message || '')) : [];
+            if (kids.length) {
+              const parse = (x: unknown): any => { if (typeof x !== 'string') return x ?? null; try { return JSON.parse(x); } catch { return null; } };
+              // 只看每个子会话最近一次 run 起以后的消息(之前别的活写的文件不算);子会话必须挂在这条私聊下、属于本人
+              const rows: any[] = [];
+              for (const kid of kids) {
+                const [run] = await query<any[]>(`SELECT created_at FROM agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, [kid]);
+                const raw = run?.created_at;
+                // SQLite 的 CURRENT_TIMESTAMP 是不带时区的 UTC、到秒;PG 回 Date。读不出 = 不知道,这个子会话不算
+                const since = raw instanceof Date ? raw.getTime() : typeof raw === 'string' ? Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw) : NaN;
+                if (!Number.isFinite(since)) continue;
+                rows.push(...await query<any[]>(
+                  `SELECT m.tool_calls, m.tool_results, s.agent_config FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
+                     WHERE s.parent_session_id = ? AND s.user_id = ? AND m.session_id = ? AND m.timestamp >= ? ORDER BY m.timestamp`,
+                  [sessionId, userId, kid, since - 1000],
+                ));
+              }
+              for (const r of rows) {
+                const kidCwd = parse(r.agent_config)?.cwd;
+                for (const p of fileWritesOf(parse(r.tool_calls) || [], parse(r.tool_results) || [])) written.push({ path: p, cwd: typeof kidCwd === 'string' && kidCwd ? kidCwd : cwd });
+              }
+            }
+            // 只挂工作区里的(本轮 cwd 与授权的其他根之内);凭据文件由 display_file 自己的读路径检查再拦一道
+            const roots = [cwd, ...(Array.isArray(agentConfig.extraRoots) ? agentConfig.extraRoots : [])].filter((x): x is string => typeof x === 'string' && !!x);
+            const inside = written.filter((w) => { const abs = path.isAbsolute(w.path) || !w.cwd ? w.path : path.resolve(w.cwd, w.path); return roots.some((r) => abs === r || abs.startsWith(r.endsWith(path.sep) ? r : r + path.sep)); });
+            const paths = fallbackCardPaths(inside);
+            const tool = displayFileProvider.tools().find((t) => t.name === 'display_file');
+            let shown = 0;
+            for (const p of tool ? paths : []) {
+              ac.signal.throwIfAborted();
+              const out = await Promise.resolve(tool!.execute({ path: p }, toolCtx)).catch((e) => { if (ac.signal.aborted) throw e; return 'Error'; });
+              if (!/^Error/.test(String(out))) shown++;
+            }
+            if (paths.length) void publish(runId, 'status', { phase: 'dm_file_card_fallback', iteration, tried: paths.length, shown });
+          } catch (e: any) {
+            if (ac.signal.aborted) throw e; // 按了停止:照停止的路走,别落成 done
+            console.warn(`[agent-core] run=${runId} 私聊文件卡兜底没挂上: ${e?.message || e}`);
+          }
+        }
         // 到达此处 = steer/Stop hook/审计/验证四道续跑闸门全部放行,本轮正文就是真收尾正文。
         // 绝不能在闸门之前赋值:续跑路径会把本轮正文 push 进 workingMessages,提前赋值会让
         // Historian fork 快照在配额/截断等异常出口重复追加同一段(Codex 评审 08-03 Major)。
@@ -5864,6 +5963,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       allToolResults.push(...toolResults);
+      if (dmContract) for (const p of fileWritesOf(allToolCalls, toolResults)) dmFileWrites.push({ path: p, cwd });
+      const steerAcct = dmSteer as { left: SkippedCall[]; hadSkips: boolean; callsSince: number } | null;
+      if (steerAcct) {
+        const ids = new Set(toolResults.map((r: any) => r?.tool_call_id));
+        const batch = allToolCalls.filter((c) => ids.has(c.id));
+        dmSteer = { left: settleSkipped(steerAcct.left, batch, toolResults), hadSkips: steerAcct.hadSkips, callsSince: steerAcct.callsSince + batch.length };
+      }
       for (const r of toolResults) { batchDone.delete(r?.tool_call_id); callProgress.delete(r?.tool_call_id); }
 
       await appendStep({

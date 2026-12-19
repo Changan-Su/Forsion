@@ -27,7 +27,8 @@ const shiftOf = (sash: HTMLElement): number => {
 /** 全量校准:对每个 sash,几何匹配紧贴两侧的组,浮卡侧(tab 无图标=主区)记为线的偏移方向。 */
 function calibrate(): void {
   const groups = Array.from(document.querySelectorAll('.dv-groupview'))
-    .map((g) => ({ r: g.getBoundingClientRect(), papery: !g.querySelector('.wb-tab--icon') }))
+    // 右栏(布局协调器给组标的 data-lcl-loc)的内容区也是纸:主区 | 右栏这条缝两侧都是纸,线和热区居中落在接缝细线上(12-19 方案 B)。
+    .map((g) => ({ r: g.getBoundingClientRect(), papery: !g.querySelector('.wb-tab--icon') || (g as HTMLElement).dataset.lclLoc === 'right' }))
     .filter((g) => g.r.width > 0 && g.r.height > 0)
   const EPS = 3
   for (const sash of document.querySelectorAll<HTMLElement>('.dv-sash')) {

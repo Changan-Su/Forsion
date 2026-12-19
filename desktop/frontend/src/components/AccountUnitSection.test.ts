@@ -126,6 +126,49 @@ describe('useUnitRoster', () => {
     await useUnitRoster.getState().refresh()
     expect(useUnitRoster.getState().hostUnitId).toBeNull()
   })
+
+  const BOX = 'box-00000001'
+  const ORG = 'org-bbbb-2222'
+  const v1 = (rows: unknown[], sources: Record<string, string> = {}) => ({ status: 200, json: { v: 1, home: { url: null },
+    sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent', ...sources }, rows } })
+  const dev = { id: BOX, kind: 'device', name: 'Box', role: 'owner', status: 'online', enter: [{ via: 'device' }], device: { kind: 'desktop' } }
+  const org = (over: Record<string, unknown> = {}) => ({ id: ORG, kind: 'org-island', name: 'Team', role: 'member', roleLabel: { zh: '成员', en: 'Member' },
+    group: { id: 'g1', title: { zh: '组织', en: 'Org' } }, access: 'write', status: 'online', enter: [{ via: 'frame', webUrl: 'https://x.example.com/web/' }], ...over })
+
+  it('fix E: devices are projected from the merged directory: an id that changed kind leaves no old device behind', async () => {
+    const read = vi.fn()
+      .mockResolvedValueOnce(v1([dev]))
+      .mockResolvedValueOnce(v1([{ id: BOX, kind: 'public-island', name: { zh: '盒子', en: 'Box' }, role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://box.example.com/web/' }] }], { devices: 'unavailable' }))
+    window.tangu = { unitsDirectory: read } as any
+    await useUnitRoster.getState().refresh()
+    expect(useUnitRoster.getState().units?.map((u) => u.id)).toEqual([BOX])
+    await useUnitRoster.getState().refresh()
+    expect(useUnitRoster.getState().units).toEqual([])
+    expect(useUnitRoster.getState().publicRows.map((r) => r.id)).toEqual([BOX])
+  })
+
+  it('fix F: an organization reply with a row that does not parse does not tell the revocation listener anything', async () => {
+    const { onSharedRoster } = await import('./unitRoster')
+    const heard = vi.fn()
+    onSharedRoster(heard)
+    try {
+      window.tangu = { unitsDirectory: vi.fn().mockResolvedValueOnce(v1([org()])).mockResolvedValueOnce(v1([org({ group: { id: 'g1', title: 3 } })])) } as any
+      await useUnitRoster.getState().refresh()
+      expect(heard).toHaveBeenCalledTimes(1)
+      await useUnitRoster.getState().refresh()
+      expect(heard).toHaveBeenCalledTimes(1)
+    } finally { onSharedRoster(null) }
+  })
+
+  it('a read that lands after a sign-out / account change is dropped', async () => {
+    let land!: (v: unknown) => void
+    window.tangu = { unitsDirectory: vi.fn().mockReturnValue(new Promise((r) => { land = r })) } as any
+    const p = useUnitRoster.getState().refresh()
+    useUnitRoster.getState().clear()
+    land(v1([dev]))
+    await p
+    expect(useUnitRoster.getState().units).toBeUndefined()
+  })
 })
 
 // ── 本机多 Unit(window.tangu.localUnits 桩;主进程那半在 electron/) ──

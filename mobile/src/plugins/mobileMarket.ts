@@ -1,4 +1,5 @@
 import { assertMarketplaceRequirements } from '../../../desktop/shared/marketplace'
+import { MARKET_REVIEW_PARAM, withMarketReview } from '../../../desktop/shared/marketReview'
 /**
  * Android App 的应用市场数据层(2026-10-02):`window.tangu.market*` 六件,请求 / 返回形状**逐字对齐**桌面主进程
  * (desktop/electron/main.ts 的 market:list / detail / install / installed / uninstall + installProgress 事件),
@@ -250,7 +251,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
     return it
   }
   const getJson = async (url: string): Promise<unknown> => {
-    const r = await deps.fetch(url)
+    const r = await deps.fetch(withMarketReview(url))
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return r.json()
   }
@@ -295,7 +296,8 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketList(type) {
       const b = base()
-      const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
+      // kinds = 认识的、默认不列的种类:自动化条目手机上也列出来看(添加要电脑,第 3 步)
+      const q = type ? `?type=${encodeURIComponent(type)}&include=storefront&kinds=automation` : '?include=storefront&kinds=automation'
       const data = (await getJson(`${b}/market/items${q}`)) as { items?: Array<Record<string, unknown>> }
       for (const it of data?.items || []) absIcon(b, it)
       return { ...data, items: data?.items || [] }
@@ -308,7 +310,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketDetail(id) {
       const b = base()
-      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}`)) as Record<string, unknown>)
+      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}?kinds=automation`)) as Record<string, unknown>)
     },
 
     onMarketInstallProgress(cb) {
@@ -324,7 +326,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
       const timer = setTimeout(() => ac.abort(), 30_000)
       let res: Response
       try {
-        res = await deps.fetch(`${b}/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&platform=android&appVersion=${encodeURIComponent(deps.appVersion?.() || '')}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { signal: ac.signal })
+        res = await deps.fetch(`${b}/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&${MARKET_REVIEW_PARAM}&platform=android&appVersion=${encodeURIComponent(deps.appVersion?.() || '')}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { signal: ac.signal })
       } catch (e) {
         throw new Error(`resolve: ${(e as Error)?.name === 'AbortError' ? 'timeout' : (e as Error)?.message || String(e)}`)
       } finally {

@@ -19,9 +19,10 @@ import type { EngineTarget } from '../../../services/engine/targets'
 import { ADDON_STATES, ADDON_RUNNING_STATES } from './state'
 import type { AddonState } from './types'
 import {
-  ADDON_ENGINE_NOMINATE, ADDON_ENGINE_RECORDS_KEY, addonEngineFolders, addonEngineIdleForTest, addonEngineNote, addonEngineRecords, addonEngineReinstalled, attachAddonEngineHost, mergeAddonEngineList, planAddonEngines,
+  ADDON_ENGINE_NOMINATE, ADDON_ENGINE_RECORDS_KEY, addonEngineFolders, addonEngineIdleForTest, addonEngineRecords, addonEngineReinstalled, attachAddonEngineHost, mergeAddonEngineList, planAddonEngines,
   resetAddonEngineForTest, scheduleAddonEngineSync, useAddonEngine, type AddonEngineCandidate, type AddonEngineHost,
 } from './engineHalf'
+import { addonEngineRowView } from './engineView'
 
 const pkg = (folder: string, extra: Partial<PluginAddonPackageReport> = {}): PluginAddonPackageReport => ({
   folder, id: `${folder}-id`, extends: ['flashcards'], nominated: true, has: { tanguPlugins: true, skills: true, agents: false },
@@ -30,6 +31,10 @@ const pkg = (folder: string, extra: Partial<PluginAddonPackageReport> = {}): Plu
 const report = (folders: readonly string[], extra: Partial<PluginAddonsReport> = {}): PluginAddonsReport => ({ nominated: [...folders], packages: folders.map((f) => pkg(f)), ignored: [], ...extra })
 const ok = (r: PluginAddonsReport): PluginAddonsOutcome => ({ kind: 'ok', report: r })
 const cand = (id: string, state: AddonState | null = 'running', extra: Partial<AddonEngineCandidate> = {}): AddonEngineCandidate => ({ id, dir: `Market-${id}`, version: '1.0.0', state, ...extra })
+/** 设置页那一行的第一句小字(第 4 步起由 engineView 画;这里只看点名循环落下的记录说的是什么)。 */
+const noteOf = (id: string): string | undefined => addonEngineRowView(useAddonEngine.getState().byId[id], 'running', { plugin: () => undefined, addon: () => undefined })?.notes[0]?.text
+const rowOf = (id: string) => addonEngineRowView(useAddonEngine.getState().byId[id], 'running', { plugin: () => undefined, addon: () => undefined })
+const noteKeys = (id: string): string[] => rowOf(id)?.notes.map((n) => n.key) ?? []
 
 describe('① 状态 → 点不点名', () => {
   it('状态全集逐个定了,没有漏的也没有多的', () => {
@@ -104,7 +109,10 @@ describe('③ 回报落到每个拓展上:没成功不显示成已装上', () =>
   it('装上了 = 有引擎插件在跑(或等重启)、或带进了技能 / MCP;什么都没装上(全撞名)→ engine-failed,细节写跳过的', () => {
     const one = (extra: Partial<PluginAddonPackageReport>) => addonEngineRecords(plan, ok({ nominated: ['Market-kit'], packages: [pkg('Market-kit', extra)], ignored: [] })).kit
     expect(one({ enginePlugins: [{ id: 'kit', state: 'pending' }], skills: [] }).outcome).toBe('installed')
-    expect(one({ enginePlugins: [{ id: 'kit', state: 'failed' }], skills: ['local:kit-skill'] }).outcome).toBe('installed')
+    // 技能装上、带的工具没起来:判定仍是 installed(第 3 步口径不改);第 4 步起那一行照实说「工具没装上」(以前什么都不提示)
+    const skillsOnly = one({ enginePlugins: [{ id: 'kit', state: 'failed' }], skills: ['local:kit-skill'] })
+    expect(skillsOnly.outcome).toBe('installed')
+    expect(addonEngineRowView(skillsOnly, 'running', { plugin: () => undefined, addon: () => undefined })?.notes.map((n) => n.key)).toEqual(['tools-missing'])
     expect(one({ enginePlugins: [], has: { skills: false }, skills: [], mcpServers: ['kit-mcp'] }).outcome).toBe('installed')
     const none = one({ enginePlugins: [], has: { tanguPlugins: false, skills: true }, skills: [], skipped: [{ kind: 'skill', name: 'kit-skill' }] })
     expect(none).toMatchObject({ outcome: 'missing', miss: 'engine-failed', detail: 'skill kit-skill: skipped' })
@@ -114,17 +122,6 @@ describe('③ 回报落到每个拓展上:没成功不显示成已装上', () =>
       .toEqual({ folder: 'K', nominated: false, tools: ['a'], enginePlugins: [{ id: 'k', state: 'active' }] })
     expect(addonPackageOf({ nominated: true })).toBeNull()
     expect(addonPackageOf(null)).toBeNull()
-  })
-  it('界面那句小字:没装上 = 「工具和技能没装上:原因」(原因的细节进 title);装上了没有字;要重启才生效另一句', () => {
-    const note = addonEngineNote('kit', addonEngineRecords(plan, { kind: 'unsupported', reason: 'plugins-dir' }))
-    expect(note?.text).toBe(translate('settings.amadeusPlugins.addons.engine.missing', { reason: translate('settings.amadeusPlugins.addons.engine.why.unsupported') }))
-    expect(note?.title).toBe('plugins-dir')
-    expect(note?.text).not.toContain('settings.amadeusPlugins')
-    expect(addonEngineNote('kit', addonEngineRecords(plan, ok(report(['Market-kit']))))).toBeUndefined()
-    const restart = addonEngineNote('kit', addonEngineRecords(plan, ok({ nominated: ['Market-kit'], packages: [pkg('Market-kit', { needsRestart: true })], ignored: [] })))
-    expect(restart?.text).toBe(translate('settings.amadeusPlugins.addons.engine.restart'))
-    expect(addonEngineNote('other', {})).toBeUndefined()
-    expect(addonEngineNote('constructor', {})).toBeUndefined()
   })
 })
 
@@ -272,7 +269,7 @@ describe('③ 循环里:没成功不显示成已装上', () => {
     await settle()
     expect(f.calls).toEqual(['GET'])
     expect(useAddonEngine.getState().byId.kit).toMatchObject({ outcome: 'missing', miss: 'old-engine' })
-    expect(addonEngineNote('kit')?.text).toContain(translate('settings.amadeusPlugins.addons.engine.why.old-engine'))
+    expect(noteOf('kit')).toContain(translate('settings.amadeusPlugins.addons.engine.why.old-engine'))
   })
   it('supported:false → 不点名、记原因', async () => {
     const f = fake({ get: () => ({ kind: 'unsupported', reason: 'plugins-off' }) })
@@ -367,7 +364,7 @@ describe('⑥ 设置浮窗读主窗口的记录', () => {
     expect(useAddonEngine.getState().byId).toEqual({})
     const g = fake({ main: false })
     expect(useAddonEngine.getState().byId.kit).toMatchObject({ miss: 'old-engine' })
-    expect(addonEngineNote('kit')?.text).toContain(translate('settings.amadeusPlugins.addons.engine.why.old-engine'))
+    expect(noteOf('kit')).toContain(translate('settings.amadeusPlugins.addons.engine.why.old-engine'))
     localStorage.setItem(ADDON_ENGINE_RECORDS_KEY, JSON.stringify({}))
     window.dispatchEvent(new StorageEvent('storage', { key: ADDON_ENGINE_RECORDS_KEY }))
     expect(useAddonEngine.getState().byId).toEqual({})
@@ -459,7 +456,7 @@ describe('⑨ 沙箱「安装到我的 Forsion」装了拓展之后(第 5 期第
     addonEngineReinstalled()
     await settle()
     expect(f.calls).toEqual(['GET', 'RESCAN', 'GET', ['Market-kit']])
-    expect(addonEngineNote('kit')?.text).toBe(translate('settings.amadeusPlugins.addons.engine.restart'))
+    expect(rowOf('kit')?.restart).toBe(true)
   })
   it('重扫没成功:这次不点名(不当成换上了新代码),按重试节奏再扫再发', async () => {
     const f = fake()
@@ -474,12 +471,12 @@ describe('⑨ 沙箱「安装到我的 Forsion」装了拓展之后(第 5 期第
     withRescan(f)
     scheduleAddonEngineSync('change')
     await settle()
-    expect(addonEngineNote('kit')).toBeUndefined()
+    expect(noteKeys('kit')).not.toContain('missing')
     resetAddonEngineForTest({ debounceMs: 0, retryMs: 0, retryMax: 1 })
     withRescan(f, () => false)
     addonEngineReinstalled()
     await settle()
-    expect(addonEngineNote('kit')).toBeDefined()
+    expect(noteKeys('kit')).toContain('missing')
   })
   it('清单不完整、重扫后名单和引擎的一样 → 不发 PUT(#1461),记录按重扫后再 GET 的那份(要重启就照实说)', async () => {
     const restart = report(['Market-kit'], { packages: [pkg('Market-kit', { needsRestart: true, enginePlugins: [{ id: 'kit', state: 'active', needsRestart: true }] })] })
@@ -489,7 +486,7 @@ describe('⑨ 沙箱「安装到我的 Forsion」装了拓展之后(第 5 期第
     addonEngineReinstalled()
     await settle()
     expect(f.calls).toEqual(['GET', 'RESCAN', 'GET'])
-    expect(addonEngineNote('kit')?.text).toBe(translate('settings.amadeusPlugins.addons.engine.restart'))
+    expect(rowOf('kit')?.restart).toBe(true)
   })
   it('第一次重扫还没回来又装了一次:那一轮不算扫到后一次,点名前再扫一遍', async () => {
     const f = fake()
@@ -626,7 +623,7 @@ describe('⑧ 清单不完整:在引擎名单上增减,看不见的原样留着'
     await settle()
     expect(f.calls.at(-1)).toEqual([])
     expect(useAddonEngine.getState().byId).toEqual({ mkt: { outcome: 'missing', miss: 'shadowed' }, kit: { outcome: 'missing', miss: 'dev-copy' } })
-    expect(addonEngineNote('mkt')?.text).toContain(translate('settings.amadeusPlugins.addons.engine.why.shadowed'))
+    expect(noteOf('mkt')).toContain(translate('settings.amadeusPlugins.addons.engine.why.shadowed'))
   })
   it('状态算不出来 → 和完整时一样:不点名、记 unknown、判得了的目录撤掉', async () => {
     const f = fake({ complete: false, folders: ['Market-kit'], cands: [cand('kit', null)], get: () => ok(report(['Market-kit', 'Market-hidden'])) })

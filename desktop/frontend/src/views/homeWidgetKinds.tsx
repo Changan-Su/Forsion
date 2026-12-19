@@ -1,8 +1,8 @@
 /** 主页卡的种类(11-07 方案 A):近况卡以外,一张卡可以是宿主内置的四张(卜算子·建议 / 收件箱 / 最近笔记 / 最近对话)、
  *  插件卡(manifest `widgets` + `ctx.widgets.provide`,宿主照同一套行样式画)或 Agent 做的小组件(w_…,原生文档)。
  *  卡头(图标 / 标题 / 归属 / 点了去哪)与卡身按 id 前缀分派 —— 只有 w_… 才去问引擎要原件。 */
-import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from 'react'
-import { CalendarDays, Check, FileText, Globe, Inbox, LayoutGrid, ListTodo, MessagesSquare, Radar, RefreshCw, Sparkles } from 'lucide-react'
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { CalendarDays, FileText, Globe, Inbox, LayoutGrid, ListTodo, MessagesSquare, Radar, RefreshCw, Sparkles } from 'lucide-react'
 import { openMuseHome } from './openMuseHome'
 import { launchSpace } from '../objects/space'
 import { registerMessages, useI18n } from '../i18n'
@@ -19,7 +19,8 @@ import { formatListTime } from '../format/time'
 import { pluginWanted, usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { vocabIcon } from '../amadeus/plugins/pluginIcon'
-import { usePluginWidgetData, type WidgetListRow } from '../amadeus/plugins/pluginWidgets'
+import { HomeList, PluginListBody, type HomeListRow } from './PluginListCard'
+export { HomeList, type HomeListRow } from './PluginListCard'
 import { readTanguMuseStarters, subscribeTanguMuseStarters } from '../amadeus/plugins/tanguSeam'
 import type { MuseStarter } from '../types'
 import { useMuseTodosLive, useMuseTracksLive } from './museBrief/museBriefData'
@@ -43,12 +44,7 @@ registerMessages({
   'home.w.unread': { zh: '条未读', en: 'unread' },
   'home.w.notesEmpty': { zh: '还没打开过笔记', en: 'No notes opened yet' },
   'home.w.sessionsEmpty': { zh: '还没有对话', en: 'No chats yet' },
-  'home.w.off': { zh: '{name} 已停用', en: '{name} is turned off' },
-  'home.w.turnOn': { zh: '启用', en: 'Turn on' },
-  'home.w.failed': { zh: '暂时读不到', en: "Couldn't load right now" },
-  'home.w.empty': { zh: '暂时没有内容', en: 'Nothing here yet' },
   'home.w.missingTitle': { zh: '插件卡', en: 'Plugin card' },
-  'home.w.missing': { zh: '来自插件 {name}。装上或更新它之后这张卡就回来；平时不显示。', en: 'From the {name} plugin. It comes back once the plugin is installed or updated. Hidden until then.' },
 })
 
 /** 主页把「打开输入框」交给卡(卜算子·建议点「用这句」:填进新对话草稿后要展开主页输入框)。 */
@@ -126,7 +122,8 @@ export function useShowableIds(ids: readonly string[]): string[] {
 }
 
 // ── 卡身 ──
-export function HomeWidgetBody({ id, wide, onRemove }: { id: string; wide?: boolean; onRemove: () => void }): React.JSX.Element {
+/** 经典主页这一轮不分档:插件自绘组件按位置给个具名档(栏 = md、下排 1 格 = sm、2 格 = md),和仪表盘同一套词。 */
+export function HomeWidgetBody({ id, wide, onRemove, faceSize }: { id: string; wide?: boolean; onRemove: () => void; faceSize?: 'sm' | 'md' | 'lg' }): React.JSX.Element {
   if (id === 'builtin:muse') return <MuseBody wide={!!wide} />
   if (id === 'builtin:inbox') return <InboxBody />
   if (id === 'builtin:notes') return <NotesBody />
@@ -134,45 +131,8 @@ export function HomeWidgetBody({ id, wide, onRemove }: { id: string; wide?: bool
   if (id === 'builtin:museTodos') return <MuseTodosBody />
   if (id === 'builtin:museTracking') return <MuseTrackingBody />
   const plug = parsePluginWidgetId(id)
-  if (plug) return <PluginBody pluginId={plug.pluginId} widgetId={plug.widgetId} />
-  return <WidgetHost id={id} onRemove={onRemove} />
-}
-
-/** 列表卡的一行(内置卡与插件卡同一套样子:方案 A 的「今天 / 待办 / 最近笔记」)。 */
-export interface HomeListRow extends Omit<WidgetListRow, 'id' | 'title'> {
-  key: string
-  title: React.ReactNode
-  /** 左边的小图标 / 头像(没有 time、没有 done 时画)。 */
-  lead?: React.ReactNode
-  onClick?: () => void
-}
-
-export function HomeList({ rows, footer, empty }: { rows: HomeListRow[]; footer?: React.ReactNode; empty: string }): React.JSX.Element {
-  if (!rows.length) return <div className="hp-wl-empty">{empty}</div>
-  let group: string | undefined
-  return (
-    <div className="hp-wl">
-      {rows.map((r) => {
-        const head = r.group && r.group !== group ? r.group : null
-        group = r.group
-        const lead = r.done !== undefined
-          ? <span className={`hp-wl-box${r.done ? ' on' : ''}`} aria-hidden>{r.done && <Check size={10} strokeWidth={3} />}</span>
-          : r.time !== undefined ? <i className={`hp-wl-dot${r.now ? ' on' : ''}`} aria-hidden /> : r.lead
-        return (
-          <Fragment key={r.key}>
-            {head && <div className="hp-wl-group">{head}</div>}
-            <button type="button" className={`hp-wl-row${r.done ? ' done' : ''}${r.now ? ' now' : ''}`} onClick={r.onClick} disabled={!r.onClick}>
-              {lead && <span className="hp-wl-lead">{lead}</span>}
-              {r.time !== undefined && <span className="hp-wl-time">{r.time}</span>}
-              <span className="hp-wl-title">{r.title}</span>
-              {r.meta && <span className="hp-wl-meta" data-tone={r.tone}>{r.meta}</span>}
-            </button>
-          </Fragment>
-        )
-      })}
-      {footer && <div className="hp-wl-foot">{footer}</div>}
-    </div>
-  )
+  if (plug) return <PluginListBody pluginId={plug.pluginId} widgetId={plug.widgetId} surface="home" />
+  return <WidgetHost id={id} surface="home" size={faceSize ?? 'md'} onRemove={onRemove} />
 }
 
 const STARTER_ICON: Record<MuseStarter['source']['kind'], typeof Sparkles> = {
@@ -265,30 +225,6 @@ function SessionsBody(): React.JSX.Element {
       return { key: s.id, lead: ini ? <span className="hp-wl-ini">{ini}</span> : <MessagesSquare size={13} />, title: displaySessionTitle(s.title, t), meta: s.updated_at ? formatListTime(s.updated_at) : undefined, onClick: () => openSession(s.id) }
     })
   return <HomeList rows={rows} empty={t('home.w.sessionsEmpty')} />
-}
-
-function PluginBody({ pluginId, widgetId }: { pluginId: string; widgetId: string }): React.JSX.Element {
-  const { t, locale } = useI18n()
-  const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
-  const wanted = usePluginStore((s) => (plugin ? pluginWanted(plugin, s.disabledIds) : false))
-  const active = usePluginStore((s) => s.activeIds.includes(pluginId))
-  const data = usePluginWidgetData(pluginId, widgetId)
-  const spec = plugin?.widgets?.find((w) => w.id === widgetId)
-  if (!plugin || !spec || plugin.blocked) return <div className="hp-wl-empty">{t('home.w.missing', { name: plugin ? pluginDisplayName(plugin, locale) : pluginId })}</div>
-  if (!wanted) {
-    return (
-      <div className="hp-wl-empty">
-        {t('home.w.off', { name: pluginDisplayName(plugin, locale) })}
-        {!plugin.locked && <button type="button" className="hp-wbtn" onClick={() => usePluginStore.getState().enable(pluginId)}>{t('home.w.turnOn')}</button>}
-      </div>
-    )
-  }
-  // 插件还在装载 / 这次还没拿到:灰底占着高度,不闪「没有内容」
-  if (data.status === 'none' ? !active : data.status === 'loading' && !data.list) return <div className="hp-wl-loading" aria-busy="true" />
-  if (data.status === 'error' && !data.list) return <div className="hp-wl-empty" title={data.error}>{t('home.w.failed')}</div>
-  const list = data.status === 'none' ? { rows: [] } : data.list ?? { rows: [] }
-  const go = spec?.space ? () => launchSpace(spec.space!) : undefined
-  return <HomeList rows={list.rows.map((r) => ({ ...r, key: r.id, onClick: go }))} footer={list.footer} empty={list.empty ?? t('home.w.empty')} />
 }
 
 // ── Muse Space 简报格子里的两张,放到主页上(11-08 方案 D):只看、点进 Muse Space 处理 ——

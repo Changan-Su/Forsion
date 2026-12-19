@@ -14,7 +14,7 @@ import { NativeFeaturesSection } from '../features/NativeFeaturesSection'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Bot, CalendarDays, Cloud, Info, Languages, NotebookText, type LucideIcon } from 'lucide-react'
 import { useSpaceStore } from '@lcl/engine'
-import { pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore, writePluginSetting } from '@amadeus/plugins/pluginStore'
+import { automationHost, pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore, writePluginSetting } from '@amadeus/plugins/pluginStore'
 import { PluginUninstallDialog, SupersededCleanupDialog } from './UninstallDialog'
 import { cleanupSupersededCopy, supersededVaultFolder, uninstallForsionPlugin } from './pluginUninstall'
 import { amadeus } from '@amadeus/api'
@@ -613,7 +613,9 @@ const blockedLabel = (t: (k: string, v?: Record<string, string>) => string, p: A
         ? t('settings.amadeusPlugins.blockedDevFileExt')
         : p.blocked === 'desktopOnly'
           ? t('settings.amadeusPlugins.blockedDesktopOnly')
-          : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
+          : p.blocked === 'signature'
+            ? t('settings.amadeusPlugins.blockedSignature', { reason: p.blockedReason || '' })
+            : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
 
 /** 内部接口徽章(2026-11-16+):声明了 internals 才有;要了第二级的颜色更重。卡片与详情页同款。
  *  第二级要和第一级一起声明才生效,只声明了 internals-raw 的照「没声明」处理(宿主不注入)。 */
@@ -989,6 +991,7 @@ const PluginDetail: React.FC<{
   // 判据与左栏同一条(在跑看它注册了什么,关着看以前见过没有),挂进「Forsion 云端」的面板不算。
   const hasSettings = usePluginStore((s) => forsionPluginHasSettings(p.id, s.activeIds.includes(p.id),
     new Set(pluginsWithSettingsPanel([p], s.activeIds, s.settings, s.settingsViews, s.settingsPages).map((x) => x.id)), readKnownPluginSettings()))
+    || (!!p.automations && automationHost()) // 只带随包自动化模板的插件:设置页里有「自动化」组
   usePluginOnboarding((s) => s.version) // 实测结果一变,徽标即时跟上
   const on = activeIds.includes(p.id)
   // 进详情页实测一次本地两类(设置 / 授权):徽标以「此刻」为准,不以上次打开设置页时为准。

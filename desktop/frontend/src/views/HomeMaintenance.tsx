@@ -11,6 +11,7 @@ import { useHomeAgentAvatars } from '../stores/homeCatalog'
 import { museAvailable } from '../features/runtime'
 
 import './homeWorkspace.css'
+import { homeChangedEvent } from './homeDestination'
 
 registerMessages({
   'homeBoard.autoPage': { zh: '托管此页', en: 'Manage this dashboard automatically' },
@@ -140,7 +141,7 @@ export const boardSource = (slug: string, name: string) =>
   send<Board>({ action: 'read', owner: 'agent', slug, name }).then((r) =>
     r.source ? { text: r.source, version: r.baseVersion } : null,
   )
-export const boardEvent = 'forsion-home-changed'
+export const boardEvent = homeChangedEvent
 export function caption(raw?: string) {
   try {
     return decodeURIComponent(raw || '')

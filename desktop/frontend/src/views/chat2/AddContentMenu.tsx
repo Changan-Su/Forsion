@@ -4,6 +4,7 @@
  * 一级菜单负责动作入口；对话 / View 走贴边二级菜单，直接消费项目已有的会话与 View MRU，
  * 不另存一份历史。最终只把结构化引用交还 Composer2，引用如何落成 chip / 正文仍由 Composer 统一处理。
  */
+import { FLOAT_ONLY_VIEWS } from '../agentProfileNav'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Camera, ChevronDown, ChevronRight, FileText, Image as ImageIcon, MessageSquarePlus, MessagesSquare,
@@ -60,7 +61,7 @@ interface ViewCandidate {
   meta?: string
 }
 
-const OMIT_VIEW_TYPES = new Set(['chat', 'chat-panel', 'home', 'launcher', 'sidebar-empty'])
+const OMIT_VIEW_TYPES = new Set(['chat', 'chat-panel', 'home', 'launcher', 'sidebar-empty', ...FLOAT_ONLY_VIEWS])
 /** 原生半屏「全部会话」页最多带多少条(原生解析上限 600 项/请求;搜索在原生侧对这份做)。 */
 export const NATIVE_ALL_SESSIONS_CAP = 300
 

@@ -406,7 +406,7 @@ await ctx.tts?.speak(text, { signal })
 
 ### 日历叠加源与日历设置
 
-日历插件还需要宿主日历叠上去的那几类只读来源：Agent 日程、你加的 .ics 订阅、Local↔Cloud 另一侧库里的表，以及你的日历设置（哪些表在日历里、各用哪一列当日期和完成勾选、颜色、藏起来的来源、新建事件默认落进哪张表）。插件必须声明 `calendar` 才拿得到；没声明的插件只能用原来的「把自己的表登记进日历」。拿到之后，插件改颜色、加减日历里的表，和你在日历左栏「日历」列表里改是同一处，只对当前库生效；叠加源只能看不能改。插件订阅期间，宿主替它按时刷新这些来源（.ics 订阅要联网，和打开着的日历共用一个计时器，不会多拉）。同一项还让插件增删、改名、立刻刷新 .ics 订阅，或导入一份本地 .ics 文本，和日历设置里的「订阅」是同一份列表；插件详情页那一行会多一项「读取 Agent 日程、.ics 订阅和另一侧库里的日历，管理 .ics 订阅并改日历设置」。另外，插件可以打开笔记并直接跳到某个标题（`ctx.app.openNote(path, { heading })`）；通知上可以带一个按钮（比如「撤销」）；声明了 `databases` 的插件还能把宿主事件浮卡里那排字段（标题、时间、属性）挂进自己的卡片（`ctx.ui.mountRecord`），改动直接写回那张表。仪表盘卡片和插件自己的定时提醒还没有开放。2026-11-15 起，.ics 订阅和导入的日历里有事件写了地点、说明、链接时，这本日历多出 `location`、`description`、`url` 三列（列名按界面语言），某个事件没有这一项时那一格就是空的；老宿主只有名称和日期两列。接口细节见插件开发技能「日历叠加源与设置」一节。
+日历插件还需要宿主日历叠上去的那几类只读来源：Agent 日程、你加的 .ics 订阅、Local↔Cloud 另一侧库里的表，以及你的日历设置（哪些表在日历里、各用哪一列当日期和完成勾选、颜色、藏起来的来源、新建事件默认落进哪张表）。插件必须声明 `calendar` 才拿得到；没声明的插件只能用原来的「把自己的表登记进日历」。拿到之后，插件改颜色、加减日历里的表，和你在日历左栏「日历」列表里改是同一处，只对当前库生效；叠加源只能看不能改。插件订阅期间，宿主替它按时刷新这些来源（.ics 订阅要联网，和打开着的日历共用一个计时器，不会多拉）。同一项还让插件增删、改名、立刻刷新 .ics 订阅，或导入一份本地 .ics 文本，和日历设置里的「订阅」是同一份列表；插件详情页那一行会多一项「读取 Agent 日程、.ics 订阅和另一侧库里的日历，管理 .ics 订阅并改日历设置」。另外，插件可以打开笔记并直接跳到某个标题（`ctx.app.openNote(path, { heading })`），加上 `preview: true` 就先在链接预览卡里打开（和正文点 `[[笔记#标题]]` 是同一张卡，卡头有展开、新标签、分屏，手机上没有后两个；用户关了链接预览时照旧整页打开）；通知上可以带一个按钮（比如「撤销」）；声明了 `databases` 的插件还能把宿主事件浮卡里那排字段（标题、时间、属性）挂进自己的卡片（`ctx.ui.mountRecord`），改动直接写回那张表。仪表盘卡片和插件自己的定时提醒还没有开放。2026-11-15 起，.ics 订阅和导入的日历里有事件写了地点、说明、链接时，这本日历多出 `location`、`description`、`url` 三列（列名按界面语言），某个事件没有这一项时那一格就是空的；老宿主只有名称和日期两列。接口细节见插件开发技能「日历叠加源与设置」一节。 声明了 `calendar` 的插件还可以用 `ctx.calendar.registerSourceOpener` 接住 Muse 卡片里的日历 / 待办来源：用户点那个来源时，宿主先把「日程还是待办、链接上的字、日期（有的话）、点的位置」交给插件，插件在原地弹那一条的小卡（⌘ / Ctrl 点，或主页建议卡这类没有点击位置的入口，则切到日历、定位到那一天）；插件认不出是哪一条就自己整页定位，回 false 时宿主照旧只切到日历。
 
 ### Space 与 Ribbon 收纳架
 
@@ -415,6 +415,10 @@ await ctx.tts?.speak(text, { signal })
 启动台、主页一类插件可以列出你的 Space、点一下打开、显示图标和近况（继续某会话、最近的笔记、下一条日程、未读数），并在自己的界面里调整 Ribbon 上 Space 的顺序和收纳夹。插件必须声明 `spaces` 才拿得到；它改的就是 Ribbon 那一份顺序，在插件里拖一下，Ribbon 上跟着变，反过来也一样。某个 Space 换了图标（比如它的插件更新了），插件里画的图标也跟着换。2026-11-09 起，插件里右键一个 Space 弹的是和 Ribbon、主页同一份菜单（`ctx.spaces.contextMenu`，插件可以在最后加几项自己的），能问到点它会不会开到它自己的窗口去（`opensElsewhere`），商店、成就那两格之后也会带上活动中心这类首方 Ribbon 入口。插件详情页会多一项「打开 Space，调整 Ribbon 上 Space 的顺序和收纳夹」。接口细节见插件开发技能「Space 与 Ribbon 收纳架」一节。
 
 另外三件零碎的：插件可以拿到当前登录的名字（`ctx.app.watchAccountName`，有昵称用昵称，只给名字不给令牌）、必应每日壁纸（`ctx.wallpaper.bing`，由 Forsion 代拉），以及和 Forsion 自己一样样式的右键菜单（`ctx.ui.contextMenu`）。菜单项多、窗口矮时自己滚动；做勾选清单时可以让它点了不关，一次勾好几项。插件还能读到动效偏好（`ctx.app.motion`，2026-11-09 起）：系统减少动态效果、或在设置里选了「只淡入淡出」时别做位移和缩放，和 Forsion 自己的界面同一个判据。
+
+首方内置包用完一张重置卡后，可以调 `ctx.app.showResetCardCeremony?.({ before, after, remainingCards, cardType })` 弹出和账号菜单同一张用卡动画，别的插件调用不起作用。`before` 和 `after` 原样传服务端 `/token-quota/my` 的额度字段。`cardType` 是可选的（2026-12 起），传服务端用卡回执里的卡型（`reset_card`、`reset_card_plus`、`reset_card_pro`、`reset_card_max`、`reset_card_ultra`），动画会写明用掉的是哪张；不传或认不出时只写「重置卡」。旧宿主会忽略这个字段。
+
+首方内置包在自己的页面里用了卡、改了额度后，可以调 `ctx.app.accountQuotaChanged?.()`（2026-12 起，不带参数）告诉宿主额度变了：宿主会重读一次 `/token-quota/my`，头像菜单和聊天里的额度提醒跟着更新。插件不能直接写宿主的额度状态，只能触发重读；比这次重读更早发出的读取不会把新结果盖掉。别的插件调用不起作用，旧宿主没有这个接口。
 
 接管主页的那个核心插件另有一组主页专用接口（`ctx.home`：卡里的内容由宿主画进插件的格子、主页摆放的读写、「编辑主页」命令），普通插件拿不到，也申请不到。
 
@@ -613,6 +617,30 @@ const off = ctx.registerTranslationEngine({
 
 各家接口照厂商官方文档自己写，接口主机写进 manifest 的 `network`、用 `ctx.net.request` 调。
 
+## 按需加载包里的文件：`ctx.assets`（2026-12-18 起）
+
+`main.js` 每次启动都会被读进来。几 MB 的代码分块、wasm、字体别塞进 `main.js`，放在包的 `assets/` 目录下，用到时再取。`main.js` 不是模块、没有顶层 `await`，要在异步函数里取，并接住失败：
+
+```js
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // 旧宿主 / 不支持的端 / 没签名：降级
+  try { return await import(url) } catch { return null } // 拿到地址不等于一定能加载成功
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
+```
+
+- `ctx.assets.url(相对路径)` 传包里的完整相对路径，带 `assets/` 前缀。它按宿主最近一次核验过的清单返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、不是本机桌面 App（手机和设备页暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里或不在 `assets/` 下、插件已停用。拿到地址后加载仍可能失败（比如包在磁盘上被改过、刚更新过），调用方要接住。
+- 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出、且在 `assets/` 下的文件，每次都核对 sha256；`manifest.json`、`SIGNATURE`、入口 `main.js` 都不给。
+- 延后的是 `assets/` 下文件的签名摘要核对：只用 `ctx.assets` 取资产、没有主进程半身的包，下发资产地址时只核 `manifest.json` 和入口（用这次交给页面的那份字节），`assets/` 下的文件要到地址被取用时才对 sha256。安装、复制、版本留档仍可能读这些字节；带主进程半身的包照旧在播种、更新、装载时逐个核对全部文件。入口别放进 `assets/`：入口写在 `assets/` 下的包拿不到资产地址。
+- 官方插件要用上这个，插件 id 和它的签名公钥要钉进 App（`desktop/electron/pinnedPluginKeys.json`，或者随包插件清单里的签名公钥）。钉公钥只决定资产地址给不给，不会让插件随 App 安装，也不改文件的默认打开方式。
+- 地址里带当前安装的版本。插件更新后旧地址取不到，重新调用 `url()`。
+- Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。Worker 里的相对 `import` / `fetch` 不会按包地址解析，要用 `ctx.assets.url()` 拿绝对地址传进去。
+- 资产不保密：同一窗口里的其他插件也能读到。凭据不要放进包里。
+
 ## 内部接口 `ctx.internals`（2026-11-16 起）
 
 正式接口缺东西、又不想等 Forsion 发版时，可以用内部接口直接读 Forsion 自己的状态，或者拿到它的内部模块。**它不稳定**：里面的东西跟着 Forsion 内部走，任何一版都可能改名、改形状或消失，不算破坏性变更，也不会提前通知。只在桌面版有；网页版、手机版和旧宿主上 `ctx.internals` 是 `undefined`，一定先判断再用。
@@ -669,7 +697,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`、`runCommand`、模板与新笔记处理器 | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`、`onVaultEvent`、`subscribePage`、`subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
+| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥、包内资产（`assets`）与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
 | `ctx.host.ui` | `registerView`、`mountChatBox`、`widgets` | `ctx.base.view(id)`、`ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`、`spaceContextMenu`、`registerFileCreator` | `ctx.base.menu(match).add` |
 
@@ -1351,7 +1379,7 @@ off?.()
 
 - **格式**:`name` 中英都要有,一行不超过 60 字;`description` 可省,不超过 200 字;`rule` 写自动化规则的字段,不写描述、开关和观察模式。
 - **参数位**:至多 8 个,`type` 取 `db`(库里的 `.db` 表)、`file`、`folder`、`number`、`text`、`agent`,可给 `default`。`{{param.<key>}}` 只在字符串里替换,整串只有一个数字参数时换成数字;`{{row.X}}` 这类留给引擎。用了没声明的参数,这份模板算无效;触发类型、指定的 agent 和动作类型不能用参数。填进参数后哪个字段超长就开不了,不会截断。
-- **缺省关**:装上插件不会多出任何规则,用户开启时填参数,才建出 id 为 `plugin:<插件 id>:<key>` 的规则,一份模板只有一条。规则记住开启时的库,换库不改绑。开关放在插件设置里,桌面端入口随后续版本上线。
+- **缺省关**:装上插件不会多出任何规则,用户开启时填参数,才建出 id 为 `plugin:<插件 id>:<key>` 的规则,一份模板只有一条。规则记住开启时的库,换库不改绑。开关在桌面版插件设置页的「自动化」组里(只有带模板的插件才有这一组,没有别的设置的插件也会因此出现在「插件设置」里):不用填参数的直接拨开关,要填参数的点「设置…」原地填好再打开,要过目的(见下条)打开自动化编辑器里的草稿,存下才算开。开着的行下有「在自动化里查看」;自动化详情的「来源」一格写着插件名,用户改过、插件又有新版时给「查看差异 / 换成新版」。
 - **动作边界**:`tool_call` 只能调本插件自己声明了 `automationSafe` 的工具,运行时发现工具不归这个插件就不调并关掉规则。带 `agent_run`、`send_message` 或指定 agent 的模板,开启时只给用户一份草稿,用户看过后存成一条普通规则;模板来源只作记录,不多给权限。
 - **用户改过不盖**:插件升级改了模板,用户没改过的规则会自动换成新版;用户改过的一项不动,只提示有新版,由用户自己恢复。新版加了参数、参数换了类型、变无效或模板删了,已经开着的规则不删、不改、不关,只提示有新版并写明原因。坏文件照样列出来并写明原因,不影响别的模板。
 - **模板开出来的规则归用户**:插件代码的 `ctx.automation.ensure` / `save` / `remove` 都改不了、删不了它。插件停用时这些规则跟着关,再启用时只打开用户没手动关掉的。
@@ -1528,6 +1556,82 @@ const video = await rec.stop()                      // { bytes, mime, width, hei
 
 卡片默认在对话里,右上角可以「在 Desk 打开」。插件也可以声明一出来就放进 Agent Desk(白板、看板这类要大地方的),这时对话里留一张占位卡,写着「正在 Desk 中显示」,点「收回到对话」挪回来;Desk 顶上的 ⋯ 里也有「放回对话」。来回挪的时候插件会记住缩放、滚动这类状态。手机上、关掉了 Agent Desk、或者窗口窄到放不下 Desk 时,一律显示在对话里。卡片里可以把一段内容「引用」到输入框上方,和在回答里划线引用一样,发不发由你决定;卡片不能写文件,也不能替你发消息。接口细节见插件开发技能「Tool result cards」一节。
 
+## 插件自绘组件
+
+结果卡片只活在那一条回答里。2026-12-19 起插件可以用 `ctx.registerWidget?.(…)` 注册一个**组件**:注册一次,多处用。它的某个工具调用成功后,组件挂在那段工具记录末尾(位置、外框和结果卡片一样,也能「在 Desk 打开」);卡头下面多一行「组件 · 放进卡片区 / 存到仪表盘 / 放到主页 / ⋯」,点了就固定到那里。声明了 `library` 的组件还会出现在仪表盘和主页的组件库里。
+
+注册时写清名字(中英两份)、允许的仪表盘尺寸、画法 `mount(el, { params, surface, size, call, state, markDeleted })`,以及哪些工具调用对应这个组件:
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['md', 'wide', 'lg', 'full'],
+  tools: [{ tool: 'local_feed', match: (call) => call.args?.action === 'post', params: (call) => ({ id: JSON.parse(call.result).id }) }],
+  mount(el, w) { /* 按 w.params.id 读帖子再画;读到「没了」才调 w.markDeleted() */ },
+})
+```
+
+几条规矩:
+
+- **固定存的是引用**:插件 id + 组件 id + 参数,不是卡面快照。各处每次都重新挂、插件重新读,原对象改了跟着变。所以参数只放 id 这类定位信息(朴素 JSON,1 KB 以内),别放正文。同一组参数就是同一张:同一条回答里只留最后一次调用的那张,前面的退回一行工具记录;一条回答超过 5 张时,从第 6 张起收成「还有 N 张」。
+- **认领规则同结果卡片**:只认插件自己引擎半身注册的工具,名单没拉到时一律不认。同一个工具只注册组件或结果卡片其中一种;已有的 `registerToolResultRenderer` 照旧可用,视作「只去聊天、不能固定」的组件。
+- **删了和读不到分开**:只有插件自己读到「原对象没了」才调 `markDeleted()`,这时聊天卡头标「已删除」、去处按钮灰掉,固定处换成「原内容已删除」和「从这里拿掉」。读失败、没同步完、离线都不算删除。
+- **插件没在运行**:停用、重新加载、没装时,聊天里退回一行工具记录;固定处保留位置,显示「这张组件的插件没在运行」,启用后自己回来,摆放不会丢。
+- **参数要复核**:固定处的参数可能来自别的设备同步过来的看板文件,`mount` 里先校验(id 格式等)再用。只有聊天和 Desk 里有 `call`(这次工具调用),固定处没有。
+- **手机**:手机没有卡片区和主页组件,固定入口只在桌面端有;聊天里能画就画,画不了退回一行工具记录。
+
+### 两张脸:自绘和数据(2026-12-19 起)
+
+组件可以有两张脸,至少给一张:
+
+- **自绘脸** `mount(el, w)`:上面那种,插件自己往 `el` 里画。适合要交互、版面特殊的卡。
+- **数据脸** `data({ params, size, surface }, { signal })`:插件不碰界面,只返回一份 JSON,写明用哪种版式,宿主照主页卡的样子画。可以返回 Promise。
+
+宿主现在认四种版式,字段如下(文字都是纯文本,宿主不按 Markdown 解析):
+
+| `layout` | 字段 | 样子 |
+|---|---|---|
+| `list` | `rows[]`、`footer?`、`empty?`(行的字段同主页列表卡) | 同列表卡,按档截行 |
+| `stat` | `value`(字符串,格式自己定)、`unit?`、`label`、`delta?`、`tone?` | 大数字 + 一句;`delta` 用强调色,`tone: 'warn'` 用警示红(同列表行) |
+| `progress` | `done`、`total`、`label`、`meta?` | 小档圆环 + 百分比,中档进度条 + 「6 / 10」,大档再加 `meta` |
+| `item` | `title`、`text?`、`source?`、`time?`、`thumb?` | 一条东西的摘要;小档只有标题和来源,中档 56px 缩略图 + 两行摘要,大档上图下文 |
+
+每种都能带 `url`(只收 `forsion://`,点卡 / 点行打开;不给就不能点,manifest 卡照旧打开它的 `space`)。`thumb` 只能用插件包 `assets/` 下的图(写完整相对路径,如 `assets/cover.png`,同 `ctx.assets.url`;png / jpg / webp,只在桌面版画)或 64 KB 以内的 `data:image/png|jpeg|webp`,外链一律不画。原对象没了就返回 `{ deleted: true }`,等于自绘脸里调 `markDeleted()`;读失败照旧抛错,不要返回空。
+
+宿主什么时候来要、读不到怎么办,和主页列表卡一样:卡挂上、`ctx.widgets?.invalidate(组件 id)`、窗口回到前台(距上次 ≥30 秒)时调;同一张卡同一档同一位置同一时刻只调一次,10 秒没回、抛错或返回值不合格都画「暂时读不到」并留着上一份,不当成空。宿主认不出的版式(或比它新的 `layoutVersion`)画「更新 Forsion 后显示」。`private: true` 只影响系统桌面小组件(那里只显示标题和条数),App 里照常显示。
+
+哪张脸画在哪由宿主定,这一轮不给用户切换:
+
+- 聊天、Agent Desk、卡片区,仪表盘和主页的 md / wide / lg / full:先用自绘脸,没有再用数据脸(聊天里按中档)。
+- 仪表盘和主页的 sm 小格、手机 App 里的仪表盘:先用数据脸,没有再用自绘脸。
+- 系统桌面小组件(之后的版本):只用数据脸,没有数据脸的组件不出现在选单里。
+
+**什么时候只写 `data`**:卡上就是几个数、一条进度、一条摘要,不需要交互。最省事,手机和系统桌面都能用。**什么时候两张都写**:大卡要交互(展开、勾选、翻页),同时希望小格和手机上有一张干净的摘要。只写 `data` 的组件在 2026-12-19 之前的版本里注册不上(那时 `mount` 是必填):要兼容旧版就也给一个 `mount`,或者在 manifest 里写 `minAppVersion`。
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['sm', 'md', 'wide', 'lg'],
+  library: { params: {} },
+  async data({ params, size }, { signal }) {
+    const id = typeof params.id === 'string' && /^[a-z0-9-]{1,40}$/.test(params.id) ? params.id : null
+    const post = id ? await readPost(id, { signal }) : await readLatestPost({ signal })
+    if (post === 'gone') return { deleted: true }
+    return {
+      layout: 'item', title: post.title, text: post.excerpt, source: '示例帖子', time: post.ago,
+      ...(size !== 's' && post.cover ? { thumb: 'assets/cover.png' } : {}),
+      url: `forsion://open?view=demo-post&id=${post.id}`,
+    }
+  },
+})
+```
+
+manifest 里声明的主页卡(`widgets`)同样可以写 `"layout": "stat" | "progress" | "item"`,`ctx.widgets.provide` 返回带同一个 `layout` 的对象;写的是哪种就返回哪种,对不上画「暂时读不到」。
+
+**带目标打开 Space**:`ctx.app.openSpace?.(id, { target })` 可以带一段 512 字以内的字符串,交给最终显示那个 Space 的窗口(包括 Space 锁在自己窗口里的情况)。在 `ctx.app.onOpenTarget?.((e) => …)` 里收(只收自己发的,15 秒后作废),定位放在那里做,不要等 `openSpace` 返回后再定位。旧版本没有 `onOpenTarget`,照旧先打开再自己定位。接口细节见插件开发技能「Widgets you draw」一节。
+
 ## 过程行的句子
 
 Tangu 把一条回答里的工具调用收成一行「过程行」,展开后每次调用一行。插件工具默认写成「插件名 · 工具名 + 第一个参数」。带引擎半身的插件可以用 `ctx.registerToolLabel?.(…)` 给自己的工具写一句人话,比如「正在 Chatter 中点击「发送」」「已在 Chatter 中输入「明天见」」,还可以带上被操作的应用的图标。认领规则和工具结果卡片一样:只有插件自己引擎半身注册的工具才认得上。
@@ -1592,8 +1696,36 @@ ctx.widgets?.invalidate('today') // 数据变了，请宿主重拿
 
 - 一行可以有：`title`（必填）、`time`（左列）、`meta`（右边小字）、`tone`（`accent` / `warn` / `muted`）、`done`（有这个字段就画勾选框，`true` 划线）、`now`（实心点）、`group`（变了就在这行上面画小标题）。最多 50 行，文字按 `ctx.getLocale()` 给好，切语言时宿主会重拿。
 - 宿主在卡挂上、你调 `invalidate`、窗口回到前台（离上次 30 秒以上）时来要；同一张同一时刻只有一次，新的一次会把旧的 `signal` 取消。10 秒没回或抛错，卡上写「暂时读不到」，不会当成空列表。
-- 卡不在主页上宿主就不来要，所以别在 `provide` 外面一直轮询；要按时间刷新（比如「还有 1 小时」），在你被要过之后自己定时调 `invalidate`，几分钟没被要就停。
+- 卡不在主页（或打开着的仪表盘）上宿主就不来要，所以别在 `provide` 外面一直轮询；要按时间刷新（比如「还有 1 小时」），在你被要过之后自己定时调 `invalidate`，几分钟没被要就停。
 - 旧宿主不认 `widgets`，也没有 `ctx.widgets`，一律 `?.`。接口细节见插件开发技能「主页小组件」一节；范本是日历核心插件的「今天」「待办」。
+
+### 小 / 中 / 大三档，放进仪表盘（2026-12-19 起）
+
+卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。经典主页这一版不分档，按中档取数、整份画。
+
+`provide` 的回调第一个参数是 `{ size, surface }`：`size` 是 `'s'` / `'m'` / `'l'`，`surface` 是 `'home'` 或 `'dashboard'`。同一张卡在两处、两种大小，宿主会各调一次、各存一份。旧宿主传 `{}`，按中档处理。
+
+```js
+ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
+  const events = await readToday(signal)
+  // 经典主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
+  if (surface !== 'dashboard') return { rows: events }
+  if (size === 's') return { rows: events.slice(0, 1), footer: `还有 ${Math.max(0, events.length - 1)} 个` }
+  return { rows: events.slice(0, size === 'l' ? 12 : 4) }
+})
+```
+
+在卡的 `manifest.json` 里可以写这两个字段：
+
+```json
+{ "id": "today", "title": "今天", "layout": "list", "sizes": ["s", "m", "l"], "defaultSize": "m" }
+```
+
+- `sizes`：这张卡支持哪几档，缺省三档都支持。只写一档的卡，仪表盘的卡片菜单里只有那一档。
+- `defaultSize`：新放上去时的档。不写或写的不在 `sizes` 里就用 `m`；`m` 也不支持就用 `sizes` 的第一档。
+- **写了 `sizes`** = 你按 `size` 自己出行，宿主原样画（分组照画，多了卡里内滚）。**没写** = 宿主替你按档截：小档只画第一行（放大）加「还有 N 条」，中档画前 4 行、不画分组，大档最多 12 行、带分组和底栏。小档的第一行总是放大画。
+- 仪表盘上列表卡优先：别给 `ctx.registerWidget` 的组件起和列表卡相同的 id。
+- 卡不在主页、也不在打开着的仪表盘上，宿主就不来要；上面「别在 `provide` 外面一直轮询」的规矩照旧。
 
 ## Intelligent UI 卡片
 
@@ -1632,7 +1764,7 @@ registerSettingsView({ category: 'forsion', ... })
 
 2026-10-17 起，宿主给插件多了几条接缝（随 Forsion Extend 的「使用指南」Space 一起加的）：
 
-- `ctx.app.openSpace?(id)`：切到某个 Space，布局建好后 resolve；不认识的 id 返回 `false`。2.13.8 起和 Ribbon 上点它同一个口径：本窗口是锁在某个 Space 上的 Space 窗口时，改为把那个 Space 开到它自己的窗口，本窗口不切走；锁着又开不了新窗口时返回 `false`。
+- `ctx.app.openSpace?(id)`：切到某个 Space，布局建好后 resolve；不认识的 id 返回 `false`。2.13.8 起和 Ribbon 上点它同一个口径：本窗口是锁在某个 Space 上的 Space 窗口时，改为把那个 Space 开到它自己的窗口，本窗口不切走；锁着又开不了新窗口时返回 `false`。2026-12-19 起可传 `{ target }`,由 `ctx.app.onOpenTarget?.(cb)` 在显示那个 Space 的窗口里收到,见「插件自绘组件」一节末尾。
 - `ctx.app.openLink?(url)`：在应用内打开 `forsion://` 链接，只导航不执行。插件页、收件箱信和笔记正文里的 `forsion://` 链接，宿主本来就在应用内处理，不经过系统。
 - `ctx.app.runCommand?(id)`：执行命令面板里已有的命令。**只对首方内置包生效**，其他插件调用一律返回 `false`。
 - `ctx.app.spotlight?`（2026-10-19 起，**只对首方内置包生效**）：在真界面上圈住宿主标好的一处（锚点名：`ribbon-spaces`、`chat-composer`、`note-new`、`note-body`、`note-canvas`、`agent-new`），旁边一张小卡写「第几步 / 做什么」。不压暗、不拦点击，同一时刻只有一处；目标在收着的侧栏里会先展开那一栏。返回的 Promise 给出结果：`ok`（知道了 / Esc）、`mute`（不再提示，插件自己记下别再圈）、`gone`（目标消失）、`missing`（不认识的锚点、等 2 秒仍不在屏幕上，或不是首方包）、`replaced`（被下一次顶掉）；传 `null` 收起，得到 `closed`。旧宿主没有这个方法，用 `?.` 并照老做法。
@@ -1766,6 +1898,27 @@ ctx.app.writeFileScoped?.(path, text, expectedRoot, {create:true})
 `mount(el, file)` 的 `file.io` 仅在库外 PDF 上提供：`readBytes(path)` 读取当前 PDF 或同目录的 `.<文件名>.annot.json`，`writeBytes(path, bytes)` 只写该批注文件或 `.broken-<时间戳>` 恢复副本；源 PDF 只读。`saveCopy(name, bytes)` 打开原生另存为，返回保存名称，取消返回 `null`，拒绝覆盖原 PDF。`ctx.app` 的文件接口仍只接受库内路径；不要把绝对路径交给它们。原目录没有写权限时显示保存错误，不把失败当成已保存。
 
 文件类型的清理函数可以返回 `Promise<void>`：普通关标签时宿主等最后一次保存完成再吊销 `file.io`；插件停用时仍立即吊销。多个标签读同一 PDF 时，不要永久保留已关闭标签的句柄。库外文件不导入库，不通过笔记写盘管线。
+
+### Word / Excel / PowerPoint 文件（2026-12-19 起，桌面）
+
+`.docx`、`.xlsx`、`.pptx` 不是内置类型，直接认领即可，不写 `override`：
+
+```js
+ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount })
+```
+
+认领后，智库里的这类文件点开进你的视图；没有插件认领时照旧交系统程序打开，文件树右键始终有「用系统程序打开」。设置 → 插件 → 已安装 →「默认打开方式」会列出这三种后缀（自动 / 不用插件 / 指定插件）：选「不用插件」时，智库里的文件交系统程序，库外的文件进内置预览。树上、标签页上的名字带着后缀（`报告.docx`），不随插件启停变化。
+
+写 `external: true` 才接库外的这三种文件（系统「用 Forsion 打开」、聊天里的文件引用、Agent 工作台里的本机文件）。库外挂载时 `file.io` 只读：`readBytes(path)` 只读当前这个文件，超过宿主的体积上限（128 MB）会报错；`writeBytes` 一律拒绝，也没有 `saveCopy`。宿主不往 Office 原文件写任何东西，也不在旁边生成文件。
+
+文件打不开（损坏、带宏、加密）时，给用户一个「用系统程序打开」按钮，调用 `mount(el, file)` 里的 `file.openWithSystem?.()`。它只打开当前这个文件，不接受路径参数；库内库外都只认 `.pdf` / `.docx` / `.xlsx` / `.pptx`（宿主按真实目标核对，认领别的后缀也打不开），智库里的文件还要求真实位置仍在智库内。系统接受了打开请求才返回 `true`，打不开或视图已关闭返回 `false`。只有桌面本机智库提供这个方法；网页、手机、桌面在线智库和旧宿主上没有，这时隐藏按钮：
+
+```js
+if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })
+else button.hidden = true
+```
+
+库外闸门对所有后缀生效：库外只有 `.pdf` 和这三种能进插件视图，其他后缀（包括宏格式 `.docm` / `.xlsm` / `.pptm`、`.csv`）哪怕声明了 `external` 也进内置预览。没有这个接口的旧宿主上，库外 Office 文件始终进内置预览。
 
 ### 个人日历（Desktop 2.13.6+）
 
