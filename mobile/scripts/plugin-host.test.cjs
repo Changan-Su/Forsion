@@ -723,9 +723,11 @@ const test = async (name, fn) => {
     const { mk, fetched } = market({ items: [{ id: 'a', type: 'amadeus-plugin', iconUrl: '/api/market/items/a/icon?v=1' }, { id: 'b', type: 'skill', iconUrl: 'https://cdn/x.png' }] })
     const r = await mk.marketList('amadeus-plugin')
     assert.deepEqual(r.items.map((x) => x.iconUrl), ['https://cloud.test/api/market/items/a/icon?v=1'])
-    assert.equal(fetched[0], 'https://cloud.test/api/market/items?type=amadeus-plugin&include=storefront&review=v1')
+    // 带 kinds=automation:手机认识自动化条目(能看不能加),服务端才把它列出来、详情不标 unsupported
+    assert.equal(fetched[0], 'https://cloud.test/api/market/items?type=amadeus-plugin&include=storefront&kinds=automation&review=v1')
     const d = await mk.marketDetail('b')
     assert.equal(d.iconUrl, 'https://cdn/x.png')
+    assert.equal(fetched[1], 'https://cloud.test/api/market/items/b?kinds=automation&review=v1')
   })
 
   await test('安装正常包:重定根 + 丢垃圾 + manifest 最后落盘;返回形状同桌面(含插件 id);进度三阶段', async () => {

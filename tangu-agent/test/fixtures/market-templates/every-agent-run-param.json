@@ -1,0 +1,33 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "params": [
+    {
+      "key": "agent",
+      "type": "agent",
+      "name": {
+        "zh": "执行的 Agent",
+        "en": "Agent"
+      },
+      "default": "helper"
+    }
+  ],
+  "rule": {
+    "cond_type": "every",
+    "interval": "2h",
+    "actions": [
+      {
+        "type": "agent_run",
+        "agentSlug": "{{param.agent}}",
+        "prompt": "Tidy up the inbox notes."
+      }
+    ]
+  }
+}

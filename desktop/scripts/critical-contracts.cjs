@@ -9,6 +9,8 @@ const suites = {
     'src/adapters/standalone/httpBrain.tts.test.ts', 'src/services/dbRowMerge.test.ts',
     'test/builtinPersonas.test.ts', 'test/agentAvatarFirstAccess.test.ts', 'test/cloudAgentStore.test.ts',
     'test/agentMail.test.ts',
+    // 商店自动化:导出不带私密值、只读严格列表、market 来源只落 w-、换新版保留停用;共用夹具能打开
+    'src/plugins/marketAutomation.test.ts', 'src/routes/special.marketAutomation.test.ts', 'test/marketTemplateFixtures.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
     'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',

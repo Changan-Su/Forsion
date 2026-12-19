@@ -1,0 +1,32 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "params": [
+    {
+      "key": "at",
+      "type": "text",
+      "name": {
+        "zh": "几点",
+        "en": "Time"
+      }
+    }
+  ],
+  "rule": {
+    "cond_type": "daily_at",
+    "time": "{{param.at}}",
+    "actions": [
+      {
+        "type": "notify",
+        "title": "Reminder",
+        "body": "Time to check in"
+      }
+    ]
+  }
+}
