@@ -1979,7 +1979,8 @@ export const Composer2: React.FC<{
     children: [{ ...(approvalTeamNote ? { title: approvalTeamNote } : {}), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }],
   } : null
   /** 「模式」那一页(不含审批):模式组(任务 + 切 Agent、团队),开关组(计划、不开子会话)。
-   *  团队算模式,和任务同组;临时拉人照旧能在对话中途开关(点「任务」= 关掉团队)。 */
+   *  团队算模式,和任务同组;临时拉人照旧能在对话中途开关。有「任务」行的会话点它 = 关掉团队;
+   *  首页草稿没有「任务」行,模式组只剩「团队…」,退出团队靠收件人选择器减人。 */
   const modeSections = (): SheetMenuSection[] => {
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
     // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
