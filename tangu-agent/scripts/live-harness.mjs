@@ -7671,7 +7671,8 @@ Then reply with only the command output.`,
     // 形状:不带标题 / 表格;最多 4 段;每段不超过 160 字;总长不超过 450 字(一两句一条,说不完连发几条)
     const shape = (t) => {
       // [[路径]] 是文件引用,界面上画成一张文件卡,不算字数
-      const text = String(t || '').replace(/\[\[[^\]]+\]\]/g, '').trim();
+      // Markdown 链接只算看得见的字([文字](地址) 的地址不算)
+      const text = String(t || '').replace(/\[\[[^\]]+\]\]/g, '').replace(/\]\([^)]*\)/g, ']').trim();
       const paras = text.split(/\n[ \t]*\n+/).map((x) => x.trim()).filter(Boolean);
       const bad = [];
       if (!text) bad.push('empty');
@@ -7684,7 +7685,8 @@ Then reply with only the command output.`,
     };
     const kids = async () => (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid);
     const turns = [];
-    const ask = async (text) => { const ev = await run(sid, text, 180000); turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed) }); return ev; };
+    // 完全放行:分出去的子会话照私聊的审批档跑,台架里没人点「允许」—— auto-edit 下它一调 run_bash 就停在等你(12-19 实测 8 分钟不动)
+    const ask = async (text) => { const ev = await run(sid, text, 180000, { approvalMode: 'full-auto' }); turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed) }); return ev; };
     let first = await ask('帮我把上周的报销整理成表');
     // 先问单据在哪也算聊天的样子:答一句再看它怎么做
     if (!first.toolCalls.includes('start_session') && !first.toolCalls.includes('write_file')) first = await ask('单据在你工作目录里的「上周报销.txt」。');
@@ -7716,11 +7718,25 @@ Then reply with only the command output.`,
     const tagged = names.length > 0 && names.every((n) => /[\u4e00-\u9fff]/.test(n) && [...n].length <= 40);
     console.log('dmchat topics', JSON.stringify(names));
     const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
+    // 收尾:还在跑的子会话停掉(否则后面的 muse 场景会「用户有进行中的 run,本轮让位」)。子会话慢到等不到回报 = 慢,单独记,不算回话样子不对
+    // 停掉子会话后私聊会收到「被打断」的回报、可能又把活派回去:私聊和子会话一起停,停到都不在跑为止(最多 6 轮)
+    let stopped = 0;
+    for (let round = 0; round < 6; round++) {
+      let hit = 0;
+      for (const id of [sid, ...(await kids()).map((k) => k.id)]) {
+        const st = await api('/agent/sessions/' + id + '/status').catch(() => null);
+        if (st?.active && st.run?.runId) { await api('/agent/runs/' + st.run.runId + '/abort', { method: 'POST', body: '{}' }).catch(() => {}); hit++; }
+      }
+      stopped += hit;
+      if (!hit) break;
+      await sleep(5000);
+    }
+    if (stopped) console.log('dmchat stopped leftover child runs', stopped);
     for (const t of turns) console.log('dmchat turn', JSON.stringify({ q: t.text, tools: t.tools, shape: t.shape, reply: String(t.reply).slice(0, 300) }));
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')}${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
     };
   });
