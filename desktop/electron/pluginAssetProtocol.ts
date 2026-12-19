@@ -3,7 +3,9 @@
  *
  * 外置插件今天只有 main.js 在启动时被读进来。文档引擎这类几 MB 的东西要「用到才取」:插件经 ctx.assets.url(rel)
  * 拿到这里的地址,自己 import() / fetch() / FontFace。四条口径(别改回):
- *   1. 分块签名 —— 只开给包根 SIGNATURE 能用钉死的公钥(builtinBundles.json 里同 id 的 desktop.signingKey)验过的插件;
+ *   1. 分块签名 —— 只开给包根 SIGNATURE 能用钉死的公钥验过的插件。钉公钥的来源两张表取并集:builtinBundles.json 里同 id 的
+ *      desktop.signingKey,以及 pinnedPluginKeys.json(2026-12-19:插件 id → 官方公钥;这张表只决定资产协议信不信这个签名,
+ *      不播种、不装、不改默认打开方式,除本文件外谁都不许读它);
  *      只给 SIGNATURE 列出、且在 assets/ 之下的文件。每次送出前对「这次读到的字节」算 sha256 对清单,不符 404 并记日志;
  *      SIGNATURE 的验签结果按它的字节 sha256 缓存(不按 mtime / size)。没有官方签名的插件一律 404。
  *      没有任何「环境变量让宿主多信一把公钥」的口:端到端台架改的是它自己那份应用副本里的钉公钥表。
@@ -21,8 +23,9 @@ import { createHash } from 'node:crypto'
 import { constants as fsConstants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { app, protocol } from 'electron'
-import { checkSignedFileList } from './bundleSignature'
 import bundlesJson from './builtinBundles.json'
+import pinnedKeysJson from './pinnedPluginKeys.json'
+import { checkSignedFileList, isDeferredFile } from './bundleSignature'
 import { isAssetVersion, normalizeAssetPath } from '../shared/pluginAssetPath'
 import { safeEntryPath } from '../shared/marketPackage'
 
@@ -55,11 +58,13 @@ const ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 export { normalizeAssetPath }
 
 interface BundleEntry { id: string; desktop?: { signingKey?: string } }
+interface PinnedKey { id: string; signingKey: string }
 
-/** 该 id 信任的公钥:只有随包清单里钉死的同 id signingKey。 */
-export function trustedKeysFor(id: string, bundles: readonly BundleEntry[] = bundlesJson as BundleEntry[]): string[] {
-  const key = bundles.find((b) => b.id === id)?.desktop?.signingKey
-  return key ? [key] : []
+/** 该 id 信任的公钥:随包清单里钉死的同 id signingKey ∪ 钉公钥表(pinnedPluginKeys.json)里同 id 的公钥,去重。 */
+export function trustedKeysFor(id: string, bundles: readonly BundleEntry[] = bundlesJson as BundleEntry[],
+  pinned: readonly PinnedKey[] = pinnedKeysJson as PinnedKey[]): string[] {
+  const keys = [bundles.find((b) => b.id === id)?.desktop?.signingKey, ...pinned.filter((p) => p.id === id).map((p) => p.signingKey)]
+  return [...new Set(keys.filter((k): k is string => typeof k === 'string' && !!k))]
 }
 
 const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
@@ -110,9 +115,23 @@ function checkManifest(bytes: Buffer, list: SignedList, id: string): { version: 
   return { version: m.version, mainRel }
 }
 
-/** 能经协议给出去的已签文件:assets/ 之下、路径合规、不是入口。 */
+/** 能经协议给出去的已签文件:assets/ 之下、路径合规、不是入口(= bundleSignature.ts 的延后验那一类,去掉入口)。 */
 const servable = (list: SignedList, mainRel: string | null) =>
-  Object.keys(list.files).filter((rel) => normalizeAssetPath(rel) === rel && rel !== mainRel)
+  Object.keys(list.files).filter((rel) => isDeferredFile(rel) && rel !== mainRel)
+
+/**
+ * 启动必验:签名清单里不在延后验那一类的文件(manifest、入口、README…)逐个对哈希;延后验的(assets/…)不读,送出时才核。
+ * 入口本身落在延后验那一类 → 不过(入口不许在 assets/ 下)。任何一个缺失 / 不是普通文件 / 哈希不符 → false。
+ */
+export async function verifyStartupFiles(dir: string, list: SignedList, mainRel: string): Promise<boolean> {
+  if (isDeferredFile(mainRel) || !list.files[mainRel]) return false
+  for (const [rel, digest] of Object.entries(list.files)) {
+    if (isDeferredFile(rel)) continue
+    const body = await readRegularFile(path.join(dir, ...rel.split('/')), MAX_ASSET_BYTES)
+    if (!body || sha256(body) !== digest) return false
+  }
+  return true
+}
 
 /**
  * 渲染端要的资产根。manifestBytes = 调用方这一轮读到的 manifest.json 原字节:用同一份字节核签名清单里的摘要、id 和版本,
@@ -125,7 +144,10 @@ export async function pluginAssetInfo(id: string, dir: string, manifestBytes: Bu
   if (!list) return null
   const m = checkManifest(manifestBytes, list, id)
   if (!m) return null
-  return { base: `${PLUGIN_ASSET_SCHEME}://${id}/${encodeURIComponent(m.version)}/`, files: servable(list, m.mainRel) }
+  const files = servable(list, m.mainRel)
+  // 有资产可给才核启动必验(没有 assets/ 的包,比如带主进程半身的 Extend,不在每次列插件时多哈希几 MB 的入口)
+  if (files.length && !(m.mainRel && (await verifyStartupFiles(dir, list, m.mainRel)))) return null
+  return { base: `${PLUGIN_ASSET_SCHEME}://${id}/${encodeURIComponent(m.version)}/`, files }
 }
 
 /** 宿主登记的插件安装目录(正式 listPlugins 下发资产根时整表替换)。没登记的 id 一律 404:协议不自己去扫插件目录;

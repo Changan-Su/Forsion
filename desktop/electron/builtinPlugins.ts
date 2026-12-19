@@ -260,7 +260,7 @@ async function seedUnlocked(
       // 带主进程半身的包:换上之前先验签。验不过的那份不用 —— 暂存的退回随包来源,随包的整包跳过。
       const trusted = async (dir: string, what: string): Promise<boolean> => {
         if (!signing) return true
-        const v = await verifyBundleSignature(dir, signing.signingKey, [signing.entry, 'manifest.json'])
+        const v = await verifyBundleSignature(dir, signing.signingKey, [signing.entry, 'manifest.json'], { deferAssets: true })
         if (!v.ok) log(`[builtin-plugins] ${bundled.id} ${what}验签失败(${dir}):${v.reason}`)
         return v.ok
       }

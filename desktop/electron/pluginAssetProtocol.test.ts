@@ -74,7 +74,8 @@ describe('servePluginAsset', () => {
     await write('manifest.json', JSON.stringify({ id: ID, version: '1.0.0', main: './assets/chunk.js' }))
     await signDir(dir, key.privateKey)
     expect((await get(U('assets/chunk.js'))).status).toBe(404)
-    expect((await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor))?.files).not.toContain('assets/chunk.js')
+    // 入口落在延后验那一类(assets/ 下)→ 整个资产根都不给(12-19 起;以前是只把入口从 files 里去掉)
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)).toBeNull()
   })
 
   it('越界路径一律 404', async () => {
@@ -171,7 +172,7 @@ describe('servePluginAsset', () => {
   })
 })
 
-describe('trustedKeysFor:只认随包清单里钉死的公钥', () => {
+describe('trustedKeysFor:只认随包清单 / 钉公钥表里钉死的公钥', () => {
   it('夹具 id 没有钉公钥:带着原来的测试环境变量也拿不到根、协议 404', async () => {
     const old = process.env.FORSION_TEST_PLUGIN_ASSET_KEY
     process.env.FORSION_TEST_PLUGIN_ASSET_KEY = key.publicKeyPem
@@ -189,6 +190,13 @@ describe('trustedKeysFor:只认随包清单里钉死的公钥', () => {
     expect(trustedKeysFor('tangu-computer-use')).toEqual([])
     expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }])).toEqual(['K'])
   })
+  it('钉公钥表(pinnedPluginKeys.json)与随包清单取并集、去重;三个文档插件用的是随包官方包那一把', () => {
+    const official = trustedKeysFor('forsion-extend')[0]
+    for (const id of ['docx-reader', 'xlsx-reader', 'pptx-reader']) expect(trustedKeysFor(id)).toEqual([official])
+    expect(trustedKeysFor('x', [], [{ id: 'x', signingKey: 'P' }])).toEqual(['P'])
+    expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }], [{ id: 'x', signingKey: 'P' }, { id: 'y', signingKey: 'Q' }])).toEqual(['K', 'P'])
+    expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }], [{ id: 'x', signingKey: 'K' }])).toEqual(['K'])
+  })
 })
 
 describe('pluginAssetInfo / pluginAssetUrl', () => {
@@ -205,6 +213,24 @@ describe('pluginAssetInfo / pluginAssetUrl', () => {
     expect(pluginAssetUrl(undefined, 'assets/chunk.js')).toBeNull()
     expect(pluginAssetUrl({}, 'assets/chunk.js')).toBeNull()
     expect(pluginAssetUrl(src, 42 as unknown as string)).toBeNull()
+  })
+  it('下发资产根前核启动必验(入口、manifest、assets/ 外的文件);assets/ 下的分块不读', async () => {
+    // 分块改了:启动不读它,照样给根;送出时按哈希拒
+    await write('assets/chunk.js', 'export const only = 43')
+    const info = await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)
+    expect(info?.files).toContain('assets/chunk.js')
+    expect((await get(U('assets/chunk.js'))).status).toBe(404)
+    // 入口 / assets 外的已签文件改了 / 没了:不给根
+    await write('main.js', 'export default { tampered: true }')
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)).toBeNull()
+    await signDir(dir, key.privateKey)
+    await fs.rm(path.join(dir, 'dist/outside-assets.js'))
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)).toBeNull()
+  })
+  it('入口不许在 assets/ 下:manifest main 指到 assets/ → 不给根', async () => {
+    await write('manifest.json', JSON.stringify({ id: ID, version: '1.0.0', main: 'assets/chunk.js' }))
+    await signDir(dir, key.privateKey)
+    expect(await pluginAssetInfo(ID, dir, await manifestBytes(), keysFor)).toBeNull()
   })
   it('用调用方给的 manifest 字节核摘要:字节和签名清单对不上就不下发', async () => {
     const forged = Buffer.from(JSON.stringify({ id: ID, version: '9.9.9' }))
