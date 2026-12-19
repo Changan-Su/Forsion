@@ -917,6 +917,8 @@ declare global {
       clearAppData?(opts: { desktop?: boolean; tangu?: boolean }): Promise<{ ok: boolean }>
       /** 走正常退出链后重新拉起(插件页「重启以生效」)。 */
       relaunchApp?(): Promise<void>
+      /** macOS 系统桌面小组件:写一份快照(几行文字)并刷新(electron/desktopWidget.ts)。 */
+      writeDesktopWidget?(snap: { widgetId?: string; title?: string; lines: string[]; updatedAt?: string }): Promise<{ ok: boolean; via?: string; reason?: string }>
       /** 带主进程半身的内置包(Forsion Extend)启停:只改下次开机装不装,回是否待重启。设备页没有这座桥。 */
       setBundleEnabled?(id: string, on: boolean): Promise<{ restartPending: boolean }>
       /** 主题请求窗口级材质;system-glass 在 macOS 映射为可取样窗口后方的高透原生 vibrancy。 */

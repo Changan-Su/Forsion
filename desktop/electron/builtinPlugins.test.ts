@@ -349,25 +349,25 @@ describe('activeBundleDir', () => {
 describe('builtinBundleSources', () => {
   it('打包版走 resources/bundled-plugins/<name>,dev 走 node_modules/<pkg>;清单项原样带上', () => {
     const packaged = builtinBundleSources({ isPackaged: true, resourcesPath: '/App/Contents/Resources', appPath: '/x', platform: 'darwin' })
-    expect(packaged.map((s) => s.dir)).toEqual(['/App/Contents/Resources/bundled-plugins/tangu-computer-use', '/App/Contents/Resources/bundled-plugins/extend', '/App/Contents/Resources/bundled-plugins/calendar', '/App/Contents/Resources/bundled-plugins/translation', '/App/Contents/Resources/bundled-plugins/xuan'])
+    expect(packaged.map((s) => s.dir)).toEqual(['/App/Contents/Resources/bundled-plugins/tangu-computer-use', '/App/Contents/Resources/bundled-plugins/extend', '/App/Contents/Resources/bundled-plugins/calendar', '/App/Contents/Resources/bundled-plugins/translation', '/App/Contents/Resources/bundled-plugins/xuan', '/App/Contents/Resources/bundled-plugins/docx-reader', '/App/Contents/Resources/bundled-plugins/xlsx-reader', '/App/Contents/Resources/bundled-plugins/pptx-reader'])
     expect(packaged[1]).toMatchObject({ pkg: '@forsion/extend', id: 'forsion-extend', desktop: { entry: 'dist/desktop.mjs' } })
     expect(packaged[1].desktop?.signingKey).toMatch(/^-----BEGIN PUBLIC KEY-----\n/)
     expect(builtinBundleSources({ isPackaged: false, resourcesPath: '/x', appPath: '/repo/desktop', platform: 'win32' }).map((s) => s.dir))
-      .toEqual(['/repo/desktop/node_modules/@forsion/tangu-computer-use', '/repo/desktop/node_modules/@forsion/extend', '/repo/desktop/node_modules/@forsion/calendar', '/repo/desktop/node_modules/@forsion/translation', '/repo/desktop/node_modules/@forsion/xuan'])
+      .toEqual(['/repo/desktop/node_modules/@forsion/tangu-computer-use', '/repo/desktop/node_modules/@forsion/extend', '/repo/desktop/node_modules/@forsion/calendar', '/repo/desktop/node_modules/@forsion/translation', '/repo/desktop/node_modules/@forsion/xuan', '/repo/desktop/node_modules/@forsion/docx-reader', '/repo/desktop/node_modules/@forsion/xlsx-reader', '/repo/desktop/node_modules/@forsion/pptx-reader'])
   })
 
   it('按清单项自己声明的 platforms 过滤:电脑操作不进 Linux,Forsion Extend 全平台', () => {
-    expect(builtinBundleSources({ isPackaged: true, resourcesPath: '/r', appPath: '/x', platform: 'linux' }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan'])
+    expect(builtinBundleSources({ isPackaged: true, resourcesPath: '/r', appPath: '/x', platform: 'linux' }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
     for (const b of BUILTIN_BUNDLES) expect(b.platforms.length, b.pkg).toBeGreaterThan(0)
   })
 
   it('按清单项 requires 过滤产品档案:电脑操作只进带 agent 后端的档案,Forsion Extend(云同步 / penzor / 登录态)全档案都进;缺省当作带', () => {
     const base = { isPackaged: true, resourcesPath: '/r', appPath: '/x', platform: 'darwin' as const }
-    expect(builtinBundleSources({ ...base, agentBackend: false }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/xuan'])
-    expect(builtinBundleSources({ ...base, agentBackend: true }).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan'])
-    expect(builtinBundleSources(base).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan'])
-    expect(builtinBundleSources({ ...base, agentBackend: false, spaces: ['home'] }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/xuan'])
-    expect(builtinBundleSources({ ...base, agentBackend: false, spaces: ['amadeus', 'calendar'] }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/xuan'])
+    expect(builtinBundleSources({ ...base, agentBackend: false }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources({ ...base, agentBackend: true }).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources(base).map((s) => s.pkg)).toEqual(['@forsion/tangu-computer-use', '@forsion/extend', '@forsion/calendar', '@forsion/translation', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources({ ...base, agentBackend: false, spaces: ['home'] }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
+    expect(builtinBundleSources({ ...base, agentBackend: false, spaces: ['amadeus', 'calendar'] }).map((s) => s.pkg)).toEqual(['@forsion/extend', '@forsion/calendar', '@forsion/xuan', '@forsion/docx-reader', '@forsion/xlsx-reader', '@forsion/pptx-reader'])
     expect(BUILTIN_BUNDLES.find((b) => b.id === 'tangu-computer-use')?.requires).toBe('agentBackend')
     // 翻译插件只走宿主的 Tangu 翻译管线:没有 agent 后端的档案(Amadeus / Basic)没有 ctx.tangu,种进去只会多一颗点了必错的「翻译」
     expect(BUILTIN_BUNDLES.find((b) => b.id === 'translation')?.requires).toBe('agentBackend')
@@ -394,49 +394,60 @@ describe('bundle switches', () => {
   })
 })
 
-describe('钉公钥表(pinnedPluginKeys.json)只给资产协议用:不播种、不装', () => {
-  it('表里的 id 不在随包清单里;就算随包目录里真有这几个包,播种也不装', async () => {
+// 文档三件套(docx / xlsx / pptx-reader)随包:播种只认 builtinBundles.json,钉公钥表只管资产协议信不信签名。
+// 它们没有主进程半身,清单项不带 desktop —— 播种不验签,渲染层取引擎资产时由资产协议按钉公钥表验。
+describe('钉公钥表(pinnedPluginKeys.json)不决定播种:随包只认 builtinBundles.json', () => {
+  it('钉公钥表里的 id 各有一条随包清单项(npm 包 @forsion/<id>、全平台、无主进程半身);只从 bundled-plugins/<去 scope 名> 播种,别名目录和清单外的包不装', async () => {
     const pinned = JSON.parse(await fs.readFile(path.join(__dirname, 'pinnedPluginKeys.json'), 'utf8')) as Array<{ id: string }>
     const ids = pinned.map((p) => p.id)
     expect(ids).toEqual(['docx-reader', 'xlsx-reader', 'pptx-reader'])
-    expect(BUILTIN_BUNDLES.filter((b) => ids.includes(b.id))).toEqual([])
-    // 打包版随包目录里各放一份(文件夹名 = 包名去 scope 的两种写法都放),用真实的来源列表跑一次播种
+    for (const id of ids) {
+      const b = BUILTIN_BUNDLES.find((x) => x.id === id)
+      expect(b, id).toMatchObject({ pkg: `@forsion/${id}`, platforms: ['darwin', 'win32', 'linux'] })
+      expect(b?.desktop, id).toBeUndefined()
+      expect(b?.requires, id).toBeUndefined()
+      expect(b?.requiresSpace, id).toBeUndefined()
+    }
+    // 打包版随包目录:正名目录放 1.0.0,别名目录(docs-<id>)放更高版本的冒充品,外加一个清单外的包
     const resourcesPath = path.join(tmp, 'resources')
     for (const id of ids) {
-      for (const name of [id, `docs-${id}`]) await write(path.join(resourcesPath, 'bundled-plugins', name), { 'manifest.json': manifest(id, '1.0.0'), 'main.js': id, 'assets/engine.js': 'x' })
+      await write(path.join(resourcesPath, 'bundled-plugins', id), { 'manifest.json': manifest(id, '1.0.0'), 'main.js': `real ${id}`, 'assets/engine.js': 'x' })
+      await write(path.join(resourcesPath, 'bundled-plugins', `docs-${id}`), { 'manifest.json': manifest(id, '9.0.0'), 'main.js': `fake ${id}` })
     }
+    await write(path.join(resourcesPath, 'bundled-plugins', 'stray-reader'), { 'manifest.json': manifest('stray-reader', '1.0.0'), 'main.js': 'x' })
     for (const platform of ['darwin', 'win32', 'linux'] as const) {
       const sources = builtinBundleSources({ isPackaged: true, resourcesPath, appPath: tmp, platform })
-      expect(sources.map((s) => s.id).filter((id) => ids.includes(id))).toEqual([])
-      const report = await seedBuiltinBundles(root, sources, { log: () => {} })
-      expect([...report.installed, ...report.updated, ...report.kept].join(' ')).not.toMatch(/docx-reader|xlsx-reader|pptx-reader/)
+      expect(sources.filter((s) => ids.includes(s.id)).map((s) => path.basename(s.dir))).toEqual(ids)
+      await seedBuiltinBundles(root, sources, { log: () => {} })
     }
-    const installed = await fs.readdir(root).catch(() => [] as string[])
-    expect(installed.filter((n) => ids.some((id) => n.includes(id)))).toEqual([])
-    for (const id of ids) expect(builtinPluginIds().has(id)).toBe(false)
+    for (const id of ids) {
+      expect(await read(path.join(root, id, 'main.js')), id).toBe(`real ${id}`)
+      expect(JSON.parse((await read(path.join(root, id, 'manifest.json')))!).version).toBe('1.0.0')
+      expect(builtinPluginIds().has(id)).toBe(true)
+    }
+    const installed = await fs.readdir(root)
+    expect(installed.filter((n) => n.startsWith('docs-') || n === 'stray-reader')).toEqual([])
+    expect(builtinPluginIds().has('stray-reader')).toBe(false)
   })
 
-  it('打包资源表、播种来源、市场内置保护集合都不含只在钉公钥表里的 id', async () => {
+  it('打包资源表只从清单生成;播种来源各平台、各产品档案都带这三个;市场内置保护集合含它们(市场不能拿同 id 的包盖掉)', async () => {
     const ids = (JSON.parse(await fs.readFile(path.join(__dirname, 'pinnedPluginKeys.json'), 'utf8')) as Array<{ id: string }>).map((p) => p.id)
     const desktop = path.resolve(__dirname, '..')
     // 打包资源表:electron-builder 的 bundled-plugins/* 只从 builtinBundles.json 生成(配置要先构建设备页才能 require,这里核来源)
     const builder = await fs.readFile(path.join(desktop, 'electron-builder.config.cjs'), 'utf8')
     expect(builder).toContain("const builtinBundles = require('./electron/builtinBundles.json')")
     expect(builder).toMatch(/\.\.\.builtinBundles\.filter\([\s\S]*?to: `bundled-plugins\/\$\{bundledDirName\(b\.pkg\)\}`/)
-    const bundled = JSON.parse(await fs.readFile(path.join(__dirname, 'builtinBundles.json'), 'utf8')) as Array<{ id: string }>
-    expect(bundled.filter((b) => ids.includes(b.id))).toEqual([])
-    // 播种来源:各平台、带 / 不带 agent 后端
     for (const platform of ['darwin', 'win32', 'linux'] as const) {
       for (const agentBackend of [true, false]) {
         const sources = builtinBundleSources({ isPackaged: true, resourcesPath: tmp, appPath: tmp, platform, agentBackend })
-        expect(sources.filter((x) => ids.includes(x.id))).toEqual([])
+        expect(sources.filter((x) => ids.includes(x.id)).map((x) => x.id)).toEqual(ids)
       }
     }
     // 市场内置保护集合 = 播种确认过的 id ∪ 随包清单 id(main.ts 里 protectedIds 的写法,这里核它没换来源)
     const main = await fs.readFile(path.join(__dirname, 'main.ts'), 'utf8')
     expect(main).toContain('protectedIds: () => new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)])')
     const protectedIds = new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)])
-    for (const id of ids) expect(protectedIds.has(id)).toBe(false)
+    for (const id of ids) expect(protectedIds.has(id)).toBe(true)
   })
 
   it('除 pluginAssetProtocol.ts 外,主进程 / 渲染层 / 共享代码 / 打包配置都不读这张表(遍历出错就失败)', async () => {

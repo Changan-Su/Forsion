@@ -70,6 +70,8 @@ export function takeFreshNominations<T extends { id: string; action: string }>(a
 }
 
 const tr = (k: string, vars?: Record<string, string | number>): string => useApp.getState().tr(k, vars)
+/** 窗口在前台(有焦点且可见);和 notificationStore 判「在后台」的口径一致。没有 document(测试 / 非浏览器)当在前台。 */
+const windowInFront = (): boolean => typeof document === 'undefined' || (document.hasFocus() && document.visibilityState !== 'hidden')
 
 function syncRoundErrorText(error: string, errorCode?: string): string {
   const hint = errorCode === 'server' ? 'vsync.code.server' : errorCode === 'busy' ? 'vsync.code.fileBusy' : failureCodeKey(errorCode)
@@ -228,7 +230,9 @@ export function installNotificationWiring(): void {
     if (Object.keys(prev).some((sid) => !s.runningBySession[sid])) void checkQuotaAlerts() // F 段:用完一轮,额度可能变了
     for (const sid of Object.keys(prev)) {
       if (s.runningBySession[sid]) continue
-      if (sid === s.activeId) continue // 正看着的会话,结果就在眼前
+      // 正看着的会话,结果就在眼前 —— 但只在窗口确实在前台时算「正看着」:发完任务就切去别的应用,这个会话仍是选中的,
+      // 不报的话它跑完时应用内、系统都没有任何提醒(用户实报「任务完成没有系统通知」)。在后台照常报,notifyApp 会跟发系统通知。
+      if (sid === s.activeId && windowInFront()) continue
       const msgs = s.messagesBySession[sid] || []
       const last = [...msgs].reverse().find((m) => m.role === 'assistant')
       if (last?.status !== 'done' && last?.status !== 'error') continue
