@@ -27,6 +27,8 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
+    // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
+    'src/services/dmTopics.test.ts',
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
@@ -43,6 +45,8 @@ const suites = {
   ],
   desktop: [
     'frontend/src/services/backendService.memberEngine.test.ts',
+    // 私聊话题在手机上:原生改名 / 挪段,没接住退回网页浮层
+    'frontend/src/views/chat2/DmTimeRow.native.test.ts',
     'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',

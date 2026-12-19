@@ -425,6 +425,8 @@ KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
 // dmchat(12-19,私聊聊天化第二步):Agent 私聊像聊天软件 —— 同一句「帮我把上周的报销整理成表」回的是两句短话 + 一个分出去的话题,
 //   它忙着时问一句别的当场短答、不派活,活回来后一句结果。断言看形状(段数 / 每段长短 / 没有标题和表格),不看措辞。
 KEYS.push('dmchat'); OPT_IN.add('dmchat');
+// dmsteer(12-19):私聊自己那一轮还在干活时插一句快问 —— 当场短答、不派活、活照做完并交文件卡。改私聊契约 / 插话路径后和 dmchat 一起跑
+KEYS.push('dmsteer'); OPT_IN.add('dmsteer');
 for(const name of ['supernote','supertopics','supercoop','supersteady','supercriterion']){KEYS.push(name);OPT_IN.add(name)}
 KEYS.push('superfinding'); OPT_IN.add('superfinding');
 KEYS.push('superload'); OPT_IN.add('superload');
@@ -7659,6 +7661,23 @@ Then reply with only the command output.`,
     },120000);
     return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
   });
+  // 私聊回话的形状(dmchat / dmsteer 共用):不带标题 / 表格;最多 4 段;每段不超过 160 字;总长不超过 450 字(一两句一条,说不完连发几条)
+  const dmShape = (t) => {
+    // [[路径]] 是文件引用,界面上画成一张文件卡,不算字数
+    // Markdown 链接只算看得见的字([文字](地址) 的地址不算)
+    const text = String(t || '').replace(/\[\[[^\]]+\]\]/g, '').replace(/\]\([^)]*\)/g, ']').trim();
+    const paras = text.split(/\n[ \t]*\n+/).map((x) => x.trim()).filter(Boolean);
+    const bad = [];
+    if (!text) bad.push('empty');
+    if (/^\s{0,3}#{1,6}\s/m.test(text)) bad.push('heading');
+    if (/^\s*\|.*\|\s*$/m.test(text)) bad.push('table');
+    if (paras.length > 4) bad.push('paras ' + paras.length);
+    if (paras.some((p) => p.length > 160)) bad.push('long para ' + Math.max(...paras.map((p) => p.length)));
+    if (text.length > 450) bad.push('total ' + text.length);
+    return { ok: !bad.length, bad, paras: paras.length, chars: text.length };
+  };
+  // 正文里有指向本机文件的 Markdown 链接(不是网址)—— 想交文件;界面上的文件卡只来自 display_file(或 [[路径]] 引用)
+  const dmFileLink = (t) => /\]\((?!https?:|mailto:)[^)\s]+\.[A-Za-z0-9]{1,6}\)/.test(String(t || ''));
   await scenario('dmchat', 'Agent 私聊像聊天:短话、分出去干、忙时照聊、回来一句', async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const lib = join(home, 'agents', 'aria', 'Library'); mkdirSync(lib, { recursive: true });
@@ -7668,25 +7687,18 @@ Then reply with only the command output.`,
     writeFileSync(join(lib, '上周报销.txt'), lines.join('\n'));
     const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
     const sid = session.id;
-    // 形状:不带标题 / 表格;最多 4 段;每段不超过 160 字;总长不超过 450 字(一两句一条,说不完连发几条)
-    const shape = (t) => {
-      // [[路径]] 是文件引用,界面上画成一张文件卡,不算字数
-      // Markdown 链接只算看得见的字([文字](地址) 的地址不算)
-      const text = String(t || '').replace(/\[\[[^\]]+\]\]/g, '').replace(/\]\([^)]*\)/g, ']').trim();
-      const paras = text.split(/\n[ \t]*\n+/).map((x) => x.trim()).filter(Boolean);
-      const bad = [];
-      if (!text) bad.push('empty');
-      if (/^\s{0,3}#{1,6}\s/m.test(text)) bad.push('heading');
-      if (/^\s*\|.*\|\s*$/m.test(text)) bad.push('table');
-      if (paras.length > 4) bad.push('paras ' + paras.length);
-      if (paras.some((p) => p.length > 160)) bad.push('long para ' + Math.max(...paras.map((p) => p.length)));
-      if (text.length > 450) bad.push('total ' + text.length);
-      return { ok: !bad.length, bad, paras: paras.length, chars: text.length };
-    };
+    const shape = dmShape;
     const kids = async () => (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid);
     const turns = [];
     // 完全放行:分出去的子会话照私聊的审批档跑,台架里没人点「允许」—— auto-edit 下它一调 run_bash 就停在等你(12-19 实测 8 分钟不动)
-    const ask = async (text) => { const ev = await run(sid, text, 180000, { approvalMode: 'full-auto' }); turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed) }); return ev; };
+    const ask = async (text) => {
+      const ev = await run(sid, text, 180000, { approvalMode: 'full-auto' });
+      // 文件卡:这一轮写了文件(当场做完)或正文里放了本机文件链接,就得有 display_file(或 [[路径]]);12-19 5 次里 1 次只放了相对链接
+      const wrote = ev.toolCalls.includes('write_file') || ev.toolCalls.includes('apply_patch');
+      const card = ev.toolCalls.includes('display_file') || /\[\[[^\]]+\]\]/.test(ev.streamed);
+      turns.push({ text, reply: ev.streamed, tools: ev.toolCalls, shape: shape(ev.streamed), cardMissing: (wrote || dmFileLink(ev.streamed)) && !card });
+      return ev;
+    };
     let first = await ask('帮我把上周的报销整理成表');
     // 先问单据在哪也算聊天的样子:答一句再看它怎么做
     if (!first.toolCalls.includes('start_session') && !first.toolCalls.includes('write_file')) first = await ask('单据在你工作目录里的「上周报销.txt」。');
@@ -7707,8 +7719,13 @@ Then reply with only the command output.`,
       const rows = await msgs();
       const at = rows.findIndex((x) => String(x.content).startsWith('<child_sessions_update>') && /status="finished"/.test(String(x.content)));
       if (at < 0) return null;
-      const reply = rows.slice(at + 1).find((x) => x.role !== 'user' && String(x.content || '').trim() && !String(x.content).startsWith('<'));
-      return reply ? { reply: String(reply.content) } : null;
+      const after = rows.slice(at + 1);
+      const reply = after.find((x) => x.role !== 'user' && String(x.content || '').trim() && !String(x.content).startsWith('<'));
+      // 回报那一轮交出的文件卡:回报之后到下一条用户消息之前,哪条消息带了 display_files 或 [[路径]]
+      const nx = after.findIndex((x) => x.role === 'user' && !String(x.content).startsWith('<'));
+      const turn = nx < 0 ? after : after.slice(0, nx);
+      const card = turn.some((x) => (Array.isArray(x.display_files) && x.display_files.length) || /\[\[[^\]]+\]\]/.test(String(x.content || '')));
+      return reply ? { reply: String(reply.content), card } : null;
     }, 480000, 3000); // 子会话照完整的干活规矩做(读、写文件、核对),真模型 4 分钟做不完是常事
     const back = done ? shape(done.reply) : { ok: false, bad: ['no report reply'] };
     const allShaped = turns.every((t) => t.shape.ok);
@@ -7717,6 +7734,10 @@ Then reply with only the command output.`,
     const names = [...new Set(tags.map((x) => x.topic))];
     const tagged = names.length > 0 && names.every((n) => /[\u4e00-\u9fff]/.test(n) && [...n].length <= 40);
     console.log('dmchat topics', JSON.stringify(names));
+    // 回报那一轮要交出文件卡(分出去的活落成了文件,或回话里放了文件链接)
+    const backCard = !!done?.card;
+    const cardMissing = turns.filter((t) => t.cardMissing).length + (done && !backCard ? 1 : 0);
+    // 文件卡只记录不判红(12-19:收紧契约两次后仍约 1/3 没出卡,收紧做法等用户定;引擎兜底还是契约,见回报)
     const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
     // 收尾:还在跑的子会话停掉(否则后面的 muse 场景会「用户有进行中的 run,本轮让位」)。子会话慢到等不到回报 = 慢,单独记,不算回话样子不对
     // 停掉子会话后私聊会收到「被打断」的回报、可能又把活派回去:私聊和子会话一起停,停到都不在跑为止(最多 6 轮)
@@ -7736,8 +7757,56 @@ Then reply with only the command output.`,
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')}${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · file cards ${cardMissing ? `missing ${cardMissing}` : 'ok'} (back ${backCard}; recorded, not gating)${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
+    };
+  });
+  // dmsteer(12-19,私聊第二步剩余):私聊**自己那一轮**还在干活(读单据、写文件)时插一句不相干的快问 ——
+  //   当场短答(含 22)、不为这句派活 / 挪走手上的活、活照样在这一轮做完并交出文件卡、回话照私聊的形状。
+  //   第一个工具就是 start_session(它把这件当成大活分出去了)= 没测到「自己那一轮」,记红并写明。
+  await scenario('dmsteer', 'Agent 私聊自己那一轮没跑完时插话:当场短答、活照做、交文件卡', async () => {
+    const { mkdirSync, writeFileSync, existsSync } = await import('node:fs');
+    const lib = join(home, 'agents', 'aria', 'Library'); mkdirSync(lib, { recursive: true });
+    const lines = Array.from({ length: 12 }, (_, i) => `12-${String(8 + (i % 5)).padStart(2, '0')} ${['打车', '午餐', '高铁', '酒店'][i % 4]} 票据 FP${5200 + i} ${40 + i * 13} 元${i % 4 === 1 ? '(缺发票,待补)' : ''}`);
+    writeFileSync(join(lib, '本周报销.txt'), lines.join('\n'));
+    const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
+    const sid = session.id;
+    const before = new Set((await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid).map((x) => x.id));
+    let steered = null, firstTool = null;
+    // 明说是小活、就在这儿做:它要是照「大活分出去」派了出去,这一腿就测不到「自己那一轮」
+    const ev = await run(sid, '就在这儿弄一下就行：把工作目录里「本周报销.txt」中缺发票的那几笔挑出来，写进「缺发票.md」给我。', 240000, { approvalMode: 'full-auto' }, undefined, undefined, undefined, undefined, {
+      // 它第一次动手(读 / 列目录 / 跑命令)时插话:这时这一轮的活明显没做完
+      onToolCall: async (p, runId) => {
+        firstTool ||= p.name;
+        if (steered || p.name === 'start_session') return;
+        steered = await api(`/agent/runs/${runId}/steer`, { method: 'POST', body: JSON.stringify({ message: '诶顺便问一下，git 的 SSH 默认端口是多少？' }) }).catch((err) => ({ error: String(err.message) }));
+      },
+    });
+    // 插话可能让这一轮收尾后再起一轮接着做:等这条私聊不在跑了再查文件和文件卡(同 bgsteer 的 settleAll)
+    const settled = !!(await until(async () => { const st = await api('/agent/sessions/' + sid + '/status').catch(() => null); return st && !st.active ? true : null; }, 180000, 3000));
+    const later = (await api('/agent/sessions/' + sid + '/messages?limit=60')).messages;
+    const startAt = later.findIndex((x) => x.role === 'user' && String(x.content).includes('本周报销.txt'));
+    const tail = startAt < 0 ? [] : later.slice(startAt + 1);
+    const tailCard = tail.some((x) => (Array.isArray(x.display_files) && x.display_files.length) || /\[\[[^\]]+\]\]/.test(String(x.content || '')));
+    const kidsNow = (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid && !before.has(x.id));
+    const dispatched = ev.toolCalls.some((t) => ['start_session', 'hand_off_task', 'send_to_session'].includes(t)) || kidsNow.length > 0;
+    const answered = /\b22\b/.test(ev.streamed);
+    // 文件要在,而且挑对了:缺发票的是 FP5201 / FP5205 / FP5209(i % 4 === 1),FP5200 不该在里面
+    const body = existsSync(join(lib, '缺发票.md')) ? (await import('node:fs')).readFileSync(join(lib, '缺发票.md'), 'utf8') : '';
+    const fileOk = ['FP5201', 'FP5205', 'FP5209'].every((x) => body.includes(x)) && !body.includes('FP5200');
+    // 没在 Library 里:记下它写到哪去了(写进 write_file 的路径参数)
+    const wroteTo = fileOk ? '' : (ev.toolArgs || []).filter((t) => t.name === 'write_file').map((t) => { try { return JSON.parse(t.arguments).path; } catch { return '?'; } }).join(',');
+    // 文件卡:交出来的是这份文件(display_file 事件 / 落库的 display_files 指着 缺发票.md);只记录不判红 —— 文件卡的收紧做法等用户定
+    const cardOf = (x) => /缺发票/.test(JSON.stringify(x || ''));
+    const card = (ev.displayFiles || []).some(cardOf) || tail.some((x) => Array.isArray(x.display_files) && x.display_files.some(cardOf));
+    const sh = dmShape(ev.streamed);
+    const ok = !ev.error && !!steered && !steered.error && settled && !dispatched && answered && fileOk && sh.ok;
+    // 收尾:这条私聊和新派出的子会话,还在跑的都停掉,别占着后面的场景
+    for (const id of [sid, ...kidsNow.map((k) => k.id)]) { const st = await api('/agent/sessions/' + id + '/status').catch(() => null); if (st?.active && st.run?.runId) await api('/agent/runs/' + st.run.runId + '/abort', { method: 'POST', body: '{}' }).catch(() => {}); }
+    return {
+      ok,
+      detail: ev.error || `first tool ${firstTool} · steered ${steered ? (steered.error || 'ok') : 'no (first call was start_session)'} · answered-22 ${answered} · dispatched ${dispatched} · settled ${settled} · file ${fileOk}${wroteTo ? ` (wrote ${wroteTo})` : ''} · file card ${card} (recorded, not gating) · shape ${sh.ok ? 'ok' : sh.bad.join('/')} · tools ${ev.toolCalls.join(',')}`,
+      output: ev.streamed, toolCalls: ev.toolCalls,
     };
   });
   await scenario('supertopics','普通与 Super Agent 并行委托和续做',async()=>{

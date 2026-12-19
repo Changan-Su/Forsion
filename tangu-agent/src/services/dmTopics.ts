@@ -71,7 +71,7 @@ export async function listDmTopics(sessionId: string): Promise<DmTopicRow[]> {
 
 /** 给判官的输入:功能开始以后、最近的未分话题的用户消息(编号 1..n,按时间正序)+ 这条私聊已有的话题名(含分出去的大活的标题,
  *  便于沿用;已删消息的名字不算)。没有要分的或读不到开始时刻 → null(这次不问)。 */
-export async function dmTopicInput(sessionId: string, extraKnown: string[] = []): Promise<{ block: string; ids: string[] } | null> {
+export async function dmTopicInput(sessionId: string, extraKnown: string[] = []): Promise<{ block: string; ids: string[]; known: string[] } | null> {
   const since = await topicsSince();
   if (since == null) return null;
   // 机器行(续跑 / 回报 / 会话消息,都以 `<标签` 开头)不是用户说的话:在 SQL 里先筛掉,免得一串回报把真的话挤出这一批
@@ -94,7 +94,8 @@ export async function dmTopicInput(sessionId: string, extraKnown: string[] = [])
   const lines = said.map((r, i) => `${i + 1}. ${String(r.content).replace(/\s+/g, ' ').trim().slice(0, 200)}`);
   const block = `[Direct chat messages to sort into topics]\n${lines.join('\n')}` +
     (names.length ? `\n[Existing topics in this chat]\n${names.map((n) => `- ${n}`).join('\n')}` : '');
-  return { block, ids: said.map((r) => String(r.id)) };
+  // known = 这次给判官看的、来自本表的话题名(大活标题不算):判官回来时若这名字已被用户改掉 / 挪空,就不再用它写(见 applyDmTopics)
+  return { block, ids: said.map((r) => String(r.id)), known: known.map((k) => String(k.topic)) };
 }
 
 /** 判官 JSON 里 topics 字段的说明(进 judgeFieldSpecs)。 */
@@ -105,8 +106,11 @@ export const DM_TOPICS_FIELD =
   'Small talk and greetings go under the topic of what they are about, or a short name like "Chat" in the user\'s language. Give every numbered message exactly one entry.';
 
 /** 把判官的回答落成行:只认编号在范围里的,只写还没有行的消息;每条用户消息之后、下一条用户消息之前的**本轮回答**跟着它
- *  (主动消息 / 通知 / 自动化投递不是在答这句话,不跟)。返回真写了几条。绝不抛:任何一步失败 = 这次不写。 */
-export async function applyDmTopics(sessionId: string, ids: string[], answer: unknown, now = Date.now()): Promise<number> {
+ *  (主动消息 / 通知 / 自动化投递不是在答这句话,不跟)。返回真写了几条。绝不抛:任何一步失败 = 这次不写。
+ *  askedWith = 问判官时给它看的已有话题名(dmTopicInput 的 known)。判官跑的这段时间里用户可能把其中一个改了名或挪空了:
+ *  判官回的若还是这个旧名,而写入那一刻表里已经没有它,这几条就不写(留着没分,下一次到点判官看到的是新名字)——
+ *  否则旧名会在新消息上复活。核对放在同一条 INSERT 里(同一事务),不留先查后写的空档。 */
+export async function applyDmTopics(sessionId: string, ids: string[], answer: unknown, now = Date.now(), askedWith: string[] = []): Promise<number> {
   try {
     if (!Array.isArray(answer) || !ids.length) return 0;
     const byUser = new Map<string, string>();
@@ -129,13 +133,21 @@ export async function applyDmTopics(sessionId: string, ids: string[], answer: un
     const writes: Array<[string, any[]]> = [];
     const insert = `INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, ?, ?, FALSE, ?)
          ON CONFLICT (message_id) DO NOTHING RETURNING message_id`;
+    // 旧名:只在表里此刻还有这个名字(且挂在没删的消息上)时才写(INSERT … SELECT 的参数显式 CAST:Postgres 宿主不会把裸参数推成列的类型)
+    const insertIfStill = `INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at)
+         SELECT CAST(? AS VARCHAR(36)), CAST(? AS VARCHAR(36)), CAST(? AS VARCHAR(80)), FALSE, CAST(? AS BIGINT) WHERE EXISTS (SELECT 1 FROM dm_message_topics t JOIN chat_messages m ON m.id = t.message_id
+                        WHERE t.session_id = ? AND m.session_id = t.session_id AND t.topic = ?)
+         ON CONFLICT (message_id) DO NOTHING RETURNING message_id`;
+    const asked = new Set(askedWith);
+    const row = (id: string, topic: string): [string, any[]] =>
+      asked.has(topic) ? [insertIfStill, [id, sessionId, topic, now, sessionId, topic]] : [insert, [id, sessionId, topic, now]];
     for (const m of msgs) {
       const id = String(m.id);
       if (m.role === 'user') {
         current = byUser.get(id) ?? null;
-        if (current) writes.push([insert, [id, sessionId, current, now]]);
+        if (current) writes.push(row(id, current));
       } else if (current && (m.role === 'model' || m.role === 'assistant') && !m.origin) {
-        writes.push([insert, [id, sessionId, current, now]]);
+        writes.push(row(id, current));
       }
     }
     return await writeAll(writes);
