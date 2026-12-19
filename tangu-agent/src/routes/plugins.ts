@@ -2,6 +2,7 @@
  * 统一插件:列表 / 启用 / 设置(全局或按 agent 作用域)/ image-list 文件。handler 自带 authMiddleware。
  * 仅本地形态(hostExec)暴露;云端 404。设置面板由前端据 schema 通用渲染。
  */
+import { listPluginModes, pluginModesEnabled } from '../services/pluginModes.js';
 import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
@@ -70,6 +71,20 @@ router.get('/agent/plugins/:id/runtime', authMiddleware, async (req: AuthRequest
   if (req.headers['x-forsion-remote']) return res.sendStatus(403);
   const { pluginRuntime } = await lifecycle();
   res.set('Cache-Control', 'no-store').json({ runtime: pluginRuntime(String(req.params.id)) });
+});
+
+// 插件加的 Chat 模式(闸开着才有):菜单里的插件行、装之前的声明摘要都读这里。只给本机。
+router.get('/agent/plugin-modes', authMiddleware, (_req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  res.set('Cache-Control', 'no-store').json({
+    enabled: pluginModesEnabled(),
+    modes: listPluginModes().map((m) => ({
+      id: m.id, plugin: m.plugin, mode: m.mode, name: m.name, fingerprint: m.fingerprint, kind: m.kind,
+      tools: { host: [...m.hostTools].sort(), own: [...m.ownTools].sort() },
+      memoryWrite: m.memory.write, approvalCeiling: m.approvalCeiling, facing: [...m.facing].sort(),
+      off: [...m.off].sort(), contract: m.contract,
+    })),
+  });
 });
 
 router.get('/agent/plugins', authMiddleware, async (_req: AuthRequest, res) => {
