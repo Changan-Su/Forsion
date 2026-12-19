@@ -287,6 +287,20 @@ export interface MuseTriggerInfo {
   notice?: string
   /** 内容版本指纹(GET / 保存时现算):构建器保存时原样带回 `expectedRev`,对不上引擎回 409。旧引擎没有。 */
   rev?: string
+  /** 插件随包模板的出处(只是记录,不放行任何动作);经代理读时只留 kind / plugin / key / rev。 */
+  origin?: MuseTriggerOrigin
+  /** 用户改过内容:插件新版不再盖它,只在列表里给 updateAvailable。 */
+  edited?: boolean
+}
+/** 规则上的 `origin`(引擎 TriggerOrigin 的投影)。构建器保存草稿时原样带回,引擎核模板在、版本对得上。 */
+export interface MuseTriggerOrigin {
+  kind: 'plugin-template'
+  plugin: string
+  key: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+  vault?: string
 }
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */

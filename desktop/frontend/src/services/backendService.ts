@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateInfo, PluginTemplateOpResult, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -1564,6 +1564,23 @@ async function automationPost<T>(t: EngineTarget, path: string, input: object, t
 export const saveMuseTrigger = (t: EngineTarget, input: MuseTriggerUpsert) =>
   automationPost<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', input, 30000,
     !input.id && !!input.actions?.some(a => a.type === 'agent_run')).then((r) => r.trigger)
+
+// ── 插件随包自动化模板(只认这台电脑上的桌面引擎:云端 404,手机自带引擎 / 远程来源 403)──
+/** 列表(引擎先同步一次该插件的模板)。读失败抛错 —— 调用方别当成「没有模板」。 */
+export const getPluginTemplates = (t: EngineTarget, plugin: string) =>
+  request<{ templates: PluginTemplateInfo[] }>(t, `/agent/special/automation/plugin-templates?plugin=${encodeURIComponent(plugin)}`).then((r) => {
+    if (!Array.isArray(r?.templates)) throw new Error('plugin templates: bad response')
+    return r.templates
+  })
+/** 按模板建实例。要过目的回 200 + ok:false + error:'needs-review' + draft(没建);其余失败(409 instance-exists / key-taken、400…)抛错。 */
+export const enablePluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; locale: 'zh' | 'en' }) =>
+  request<PluginTemplateOpResult>(t, '/agent/special/automation/plugin-templates/enable', { method: 'POST', body: JSON.stringify(input) })
+/** 换成新版:按当前模板重建内容、清 edited,启停不动。w- 实例的新版要过目 → 200 + needs-review + draft(带 id / expectedRev)。 */
+export const resetPluginTemplate = (t: EngineTarget, plugin: string, key: string) =>
+  request<PluginTemplateOpResult>(t, '/agent/special/automation/plugin-templates/reset', { method: 'POST', body: JSON.stringify({ plugin, key }) })
+/** 插件停用 / 启用:只翻该插件模板实例的开关(pause 不记 disabledBy;resume 只开回没人认领的)。 */
+export const switchPluginTemplates = (t: EngineTarget, plugin: string, on: boolean) =>
+  request<{ ok: boolean; ids: string[] }>(t, `/agent/special/automation/plugin-templates/${on ? 'resume' : 'pause'}`, { method: 'POST', body: JSON.stringify({ plugin }) })
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(
