@@ -2418,10 +2418,10 @@ button.t2-dm-time-topic:hover { color: var(--text-muted); text-decoration: under
 .mode-term { padding: 0 3px; border-radius: var(--radius-xs); background: var(--accent-wash); text-decoration: underline solid var(--accent-line); text-underline-offset: 3px; }
 /* 课题条(surround.head = subject):对话 / 画布切换那一行居中;卡 hidden 时整条不挂。窄窗只留卡自己画的内容。 */
 .t2-subject { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1; max-width: min(560px, calc(100% - 200px));
-  display: flex; align-items: center; padding: 3px 12px; border-radius: var(--radius-pill); background: var(--bg-card); box-shadow: var(--card-shadow); overflow: hidden; }
+  display: flex; align-items: center; padding: 3px 12px; border-radius: var(--radius-pill); background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow); overflow: hidden; }
 /* 窄的是这一行自己(分屏里的窄列也算),不看整窗;窄时让出左端的看法切换,挨右放 */
 @container lcl-viewhead (max-width: 480px) {
-  .t2-subject { left: auto; right: 8px; transform: translateY(-50%); max-width: calc(100% - 96px); padding: 0; border-radius: 0; background: none; box-shadow: none; }
+  .t2-subject { left: auto; right: 8px; transform: translateY(-50%); max-width: calc(100% - 96px); padding: 0; border-radius: 0; background: none; backdrop-filter: none; box-shadow: none; }
 }
 /* 空会话卡(empty.card):占空状态的位置 */
 .t2-empty-card { pointer-events: auto; width: min(520px, 100%); margin: 0 auto; text-align: left; }
