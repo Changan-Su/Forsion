@@ -3,6 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
+import { registerChatModeRender } from '../../views/chatModes'
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
 import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
@@ -3615,6 +3616,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // 与契约「缺席按 idle 处理」同口径;省略 sessionId 时此处拿不到 activeId(appStore 有 import 环),报 null。
             // 2026-11-13 起会话参数也收 { sessionId?, runId? }(按 runId 找正在跑它的会话,见 stores/agentStatus.ts)
             agentStatus: (sid?: TanguSessionTarget): TanguAgentStatus => readTangu()?.agentStatus?.(sid) ?? idleAgentStatus(typeof sid === 'string' ? sid : null),
+            // 插件加的 Chat 模式的界面半(只收数据,views/chatModes.ts 校验)。引擎那半在 tangu-plugin.json 的 modes,两半按模式名对上;
+            // 引擎按安装目录名认插件,目录名和插件 id 不同时两个名字都登记。停用 / 卸载时随 scope 撤掉。
+            registerChatMode: (def: unknown): void => {
+              if (!ctxAlive()) return
+              const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
+              for (const owner of new Set([pluginId, ...(bundle ? [bundle] : [])])) scope.own('registration', registerChatModeRender(owner, def), 'chatMode')
+            },
             subscribeAgentStatus: (cb: (s: TanguAgentStatus) => void, sid?: TanguSessionTarget): (() => void) => {
               if (!ctxAlive()) return () => {}
               return scope.own('subscription', readTangu()?.subscribeAgentStatus?.(cb, sid) ?? (() => {}), 'agentStatus')

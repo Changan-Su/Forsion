@@ -1,0 +1,113 @@
+/**
+ * Chat 模式的前端表(模式体系方案:一个模式 = 运行声明 + 渲染声明)。
+ *
+ * - 一条会话是什么模式,以引擎随会话发来的 `session.mode` 为准(tangu-agent/src/core/modeTable.ts computeSessionMode);
+ *   老引擎不给时按存值自己推,只用来显示,不决定任何权限。
+ * - 内置三个:任务、私聊、团队。插件加的模式由两半拼成:引擎那半(GET /agent/plugin-modes:名字、工具、记忆、契约,
+ *   引擎校验过、只有它说了算)+ 界面那半(插件 `ctx.tangu.registerChatMode` 登记的渲染声明,只收数据)。
+ *   引擎那半没有的模式,界面那半登记了也不出现在菜单里;界面那半没登记的,按宿主缺省画(文稿、完整输入区)。
+ */
+import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
+
+export type BuiltinModeId = 'task' | 'direct' | 'team'
+
+/** 引擎报来的插件模式(GET /agent/plugin-modes 的一项)。 */
+export interface EnginePluginMode {
+  id: string
+  plugin: string
+  mode: string
+  name: { zh: string; en: string }
+  fingerprint: string
+  kind: 'fact' | 'fiction'
+  tools: { host: string[]; own: string[] }
+  memoryWrite: 'agent' | 'none'
+  approvalCeiling: string
+  facing: Array<'project' | 'none'>
+  off: string[]
+  contract: string
+}
+
+type Text = { zh: string; en: string }
+/** 插件界面半登记的渲染声明(只收数据;画法都由宿主出)。 */
+export interface ChatModeRender {
+  id: string
+  icon?: string
+  views?: Array<'document'>
+  process?: 'inline' | 'folded'
+  prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
+  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }> }
+  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] } }
+  empty?: { card: string }
+  /** 术语表(这条会话在学的那一章的知识点名):只读,宿主拿来在正文里垫底。 */
+  terms?: (sessionId: string) => Promise<Array<{ term: string; def?: string }>>
+}
+
+const PLUGIN_MODE_RE = /^plugin:([a-z0-9][a-z0-9-]{0,63})\/([a-z][a-z0-9-]{0,31})$/
+
+export function isPluginModeId(v: unknown): v is string {
+  return typeof v === 'string' && PLUGIN_MODE_RE.test(v)
+}
+
+/** 会话的模式名:引擎给的优先;没给(老引擎)按存值推,规则同引擎。 */
+export function sessionModeId(session: { mode?: string } | null | undefined, cfg: AgentConfig | null | undefined): string {
+  if (session?.mode) return session.mode
+  const c = (cfg || {}) as Record<string, unknown>
+  if (isPluginModeId(c.mode)) return c.mode as string
+  if (c.soloAgentSlug || c.soloEngineId) return 'direct'
+  if ((c.teamSlug && c.groupChat !== false) || c.groupChat === true) return 'team'
+  return 'task'
+}
+
+// ── 插件界面半的登记处(按插件撤:停用 / 卸载时 pluginStore 的 scope 调撤销函数) ──
+const renders = new Map<string, ChatModeRender & { plugin: string }>()
+const listeners = new Set<() => void>()
+const emit = (): void => { for (const l of [...listeners]) l() }
+
+const textOk = (t: unknown): t is Text => !!t && typeof t === 'object' && typeof (t as Text).zh === 'string' && typeof (t as Text).en === 'string'
+  && (t as Text).zh.length <= 80 && (t as Text).en.length <= 120
+
+/** 校验并收下一份渲染声明;不合格的字段丢掉(不报错整份拒,宿主照缺省画)。返回撤销函数。 */
+export function registerChatModeRender(plugin: string, def: unknown): () => void {
+  if (!def || typeof def !== 'object') return () => {}
+  const d = def as Record<string, any>
+  if (typeof d.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(d.id)) return () => {}
+  const id = `plugin:${plugin}/${d.id}`
+  if (!isPluginModeId(id)) return () => {}
+  const own = (card: unknown): card is string => typeof card === 'string' && (card.startsWith(`plugin:${plugin}:`) || ['summary', 'sources', 'scope', 'desk'].includes(card))
+  const out: ChatModeRender & { plugin: string } = { id, plugin }
+  if (typeof d.icon === 'string' && /^[a-z0-9-]{1,40}$/.test(d.icon)) out.icon = d.icon
+  out.views = ['document']
+  if (d.process === 'folded' || d.process === 'inline') out.process = d.process
+  if (Array.isArray(d.prose)) out.prose = d.prose.filter((p: unknown) => p === 'steps' || p === 'hint' || p === 'terms' || p === 'cite')
+  const c = d.composer
+  if (c && typeof c === 'object') {
+    out.composer = {}
+    if (textOk(c.placeholder)) out.composer.placeholder = { zh: c.placeholder.zh, en: c.placeholder.en }
+    if (Array.isArray(c.quick)) out.composer.quick = c.quick
+      .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
+      .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
+  }
+  const sr = d.surround
+  if (sr && typeof sr === 'object') {
+    out.surround = {}
+    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) out.surround.head = { kind: 'subject', card: sr.head.card }
+    if (sr.rail && typeof sr.rail === 'object') out.surround.rail = {
+      ...(sr.rail.open === 'auto' || sr.rail.open === 'closed' ? { open: sr.rail.open } : {}),
+      ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6) } : {}),
+    }
+  }
+  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) out.empty = { card: d.empty.card }
+  if (typeof d.terms === 'function') out.terms = d.terms
+  renders.set(id, out)
+  emit()
+  return () => { if (renders.get(id) === out) { renders.delete(id); emit() } }
+}
+
+export function chatModeRender(modeId: string): (ChatModeRender & { plugin: string }) | undefined {
+  return renders.get(modeId)
+}
+
+export function subscribeChatModeRenders(cb: () => void): () => void {
+  listeners.add(cb)
+  return () => { listeners.delete(cb) }
+}

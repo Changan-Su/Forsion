@@ -652,6 +652,11 @@ export const getCompactionSettings = (t: EngineTarget) =>
 export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent?: number | null; topicMemory?: boolean | null }) =>
   request<{ settings: { thresholdPercent?: number; topicMemory?: boolean } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
 
+/** 本机引擎装着的插件模式(闸关 / 老引擎 / 非本机 → 空)。见 views/chatModes.ts。 */
+export const listPluginModes = (t: EngineTarget) =>
+  request<{ enabled?: boolean; modes?: import('../views/chatModes').EnginePluginMode[] }>(t, '/agent/plugin-modes')
+    .then((r) => (r.enabled ? r.modes || [] : []), () => [])
+
 /** host 端外部 agent 引擎清单(含 available 检测 + 每引擎默认模型;云端/非 host → 抛或空 → 调用方回退 [])。 */
 export const listEngines = (t: EngineTarget) =>
   request<{ engines: Array<{ id: string; name: string; available?: boolean; status?: 'available' | 'needs-signin' | 'not-installed'; defaultModel?: string; setup?: string }> }>(t, '/agent/engines').then((r) => r.engines || [])

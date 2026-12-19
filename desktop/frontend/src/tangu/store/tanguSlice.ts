@@ -6,6 +6,7 @@
  * 宿主那一侧的东西(账号代 / 目录代计数、unit 轮询节拍与等恢复、焦点那台的家目录拉取)经 TanguSliceDeps 交进来,
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
+import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
@@ -1507,8 +1508,13 @@ export interface TanguState {
   defaultWorkspace(): WorkspaceDescriptor
   /** here = 这个工作区是**本端**的(侧栏分组的「+」、添加本地项目):桌面上运行位置若停在别的电脑上,先切回这台电脑再建 ——
    *  不然这台电脑的路径会被拿去那台电脑上当项目目录。手机 / 网页版不认这个参数(那里本端 = 云端,没有本机路径)。 */
-  createInWorkspace(ws: WorkspaceDescriptor, opts?: { here?: boolean }): Promise<void>
+  createInWorkspace(ws: WorkspaceDescriptor, opts?: { here?: boolean; mode?: string }): Promise<void>
   newSession(): Promise<void>
+  /** 引擎报来的插件模式(闸关 / 老引擎 = 空)。菜单里的插件行读它。 */
+  pluginModes: EnginePluginMode[]
+  refreshPluginModes(): Promise<void>
+  /** 用一个插件模式另开一条会话(本机、和当前会话同一个项目;mode 随建会话请求原子落库,之后改不了)。 */
+  newModeSession(mode: string): Promise<void>
   addLocalWorkspace(): Promise<void>
   /** 从 Git 克隆:弹克隆对话框,克隆成功后把那个文件夹加成项目(同 addLocalWorkspace 的落点)。 */
   cloneGitProject(): Promise<void>
@@ -3286,7 +3292,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         return
       }
       // 模式先于工作区:chat 会话恒 projectless + sandbox(方案 §2.1 接缝 0,强制只写在客户端建会话处;引擎绝不按 preset 改 execMode)。
-      const preset = newSessionPreset(get().sessionMode, ws, currentPlatform())
+      // 插件模式的会话按任务那一档建(Chat 预设不当模式),只建在本机。
+      const preset = opts?.mode ? undefined : newSessionPreset(get().sessionMode, ws, currentPlatform())
+      if (opts?.mode && loc.kind !== 'home') throw new Error(t('app.cannotCreateSession'))
       const chat = preset === 'chat'
       const dirs = newSessionDirs(get())
       const path = !chat && ws.kind === 'local' ? (ws.path || dirs.defaultWsDir || dirs.homeDir || null) : null
@@ -3312,6 +3320,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // Chat 不提供 Agent 选择器：创建时就把当下默认 Agent 固化为会话事实，避免空会话期间
       // 全局默认异步刷新后首轮“换人”。Work 仍保留空态选择器，按原逻辑到发送时固化。
       if (preset === 'chat' && get().defaultAgentSlug) init.agentSlug = get().defaultAgentSlug
+      if (opts?.mode) { (init as Record<string, unknown>).mode = opts.mode; delete init.groupChat; delete init.planMode }
       const created = await api.createSession(targetForRef(loc) ?? focusTarget(), {
         ...(path
           ? { project_path: path, project_name: ws.name }
@@ -3335,6 +3344,20 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (where.kind === 'unit') noteDeviceRefusal(where.unitId, e)
       get().toast(t('app.createSessionFail', { e: e?.message || e }), true)
     }
+  },
+
+  pluginModes: [],
+  refreshPluginModes: async () => {
+    const modes = await api.listPluginModes(homeTarget()).catch(() => [])
+    set({ pluginModes: modes })
+  },
+  newModeSession: (mode) => {
+    const cur = get().sessions.find((x) => x.id === get().activeId)
+    const path = cur?.project_path
+    const ws: WorkspaceDescriptor = path
+      ? { key: path, name: cur?.project_name || path.split('/').filter(Boolean).pop() || path, kind: 'local', path }
+      : resolveNewSessionWorkspace(get(), currentPlatform())
+    return get().createInWorkspace(ws, { here: true, mode })
   },
 
   newSession: () => {
