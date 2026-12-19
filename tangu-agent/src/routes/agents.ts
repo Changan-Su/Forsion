@@ -1,5 +1,6 @@
 import { protectedPersona } from '../contracts/personaMigration.js';
 import { personaPlan, confirmPersonas } from '../agents/personaMigration.js';
+import { collectAgentHealth } from '../agents/agentHealth.js';
 import { suggestAgentName } from '../contracts/agentNames.js';
 /**
  * Normal Agent CRUD。handler 自带 authMiddleware。
@@ -123,6 +124,14 @@ router.get('/agent/persona-migration', authMiddleware, async (req: AuthRequest, 
   if (!ensureLocal(res)) return;
   try { return res.set('Cache-Control', 'no-store').json({ plan: await personaPlan({ preview: true }) }); }
   catch { return res.status(409).json({ detail: 'Could not read local agents' }); }
+});
+
+// 本机 Agent 健康检测(只读,形状见 contracts/agentHealth.ts):桌面宿主转给 Forsion Extend 上报。云端 / 远程调用没有本机目录。
+router.get('/agent/agent-health', authMiddleware, async (req: AuthRequest, res) => {
+  if (parseRemoteOrigin(req.headers) || cloudAgentsEnabled()) return res.json({ report: null });
+  if (!ensureLocal(res)) return;
+  try { return res.set('Cache-Control', 'no-store').json({ report: await collectAgentHealth() }); }
+  catch { return res.status(500).json({ detail: 'Could not check local agents' }); }
 });
 
 router.post('/agent/persona-migration', authMiddleware, async (req: AuthRequest, res) => {

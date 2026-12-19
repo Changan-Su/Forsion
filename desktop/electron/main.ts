@@ -4324,6 +4324,18 @@ app.whenReady().then(async () => {
         const st = PRODUCT.agentBackend ? backend.getStatus() : null
         return { engine: { state: st?.state ?? null, lastError: st?.lastError ?? null, lines: st ? backend.getLogs() : [] } }
       },
+      // ── 2.15.3 起:本机 Agent 健康检测。只转交引擎算好的那份(只有状态码 / 计数 / 内置 slug),宿主不解析、不存 ──
+      agentHealth: async () => {
+        if (!PRODUCT.agentBackend) return null
+        const st = backend.getStatus()
+        if (st.state !== 'ready' || !st.url) return null
+        try {
+          const r = await fetch(`${st.url}/agent/agent-health`, { headers: { Authorization: `Bearer ${backend.getToken()}` }, signal: AbortSignal.timeout(10_000) })
+          if (!r.ok) return null
+          const body = await r.json() as { report?: unknown }
+          return body?.report ?? null
+        } catch { return null }
+      },
       // ── 0.10 起:退出前问一次(蓬洲云还有文件在传)──
       addQuitGuard: (fn) => quitGuards.add(fn),
       // ── 2.13.8 起(新同步频率 F2):失焦 / 合盖 / 退出时叫一次 ──

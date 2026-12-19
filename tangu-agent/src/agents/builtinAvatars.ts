@@ -24,6 +24,13 @@ export function isLegacyBuiltinAvatar(slug: string, bytes: Buffer): boolean {
   return typeof hash === 'string' && createHash('sha256').update(bytes).digest('hex') === hash;
 }
 
+/** Health check only: is this any shipped portrait, current or legacy? */
+export function stockAvatarKind(bytes: Buffer): 'current' | 'legacy' | null {
+  if (Object.values(AVATARS).some((b64) => Buffer.from(b64, 'base64').equals(bytes))) return 'current';
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  return Object.values(LEGACY_JPEG_HASHES).includes(hash) ? 'legacy' : null;
+}
+
 // An explicit upload of the original stock image is also an avatar choice.
 // Both extensions mean JPEG, but only the old seed wrote avatar.jpg.
 export function uploadedAvatarName(slug: string, extension: string, bytes: Buffer): string {
