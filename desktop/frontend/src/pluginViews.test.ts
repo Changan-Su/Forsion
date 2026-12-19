@@ -27,7 +27,7 @@ describe('PluginViewHost 挂载失败卡', () => {
   it('抛错 → 卡上写首行;重试 → 只重跑 mount,好了就挂上', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     let calls = 0
-    const hiddenAtMount: boolean[] = []
+    const hiddenAtMount: HTMLElement['hidden'][] = []
     const mount = vi.fn((el: HTMLElement) => {
       hiddenAtMount.push(el.hidden)
       if (++calls === 1) throw new TypeError('data.items is undefined\n    at mount (main.js:12)')
@@ -53,7 +53,7 @@ describe('PluginViewHost 挂载失败卡', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     render({ id: 'v', title: 'V', mount: () => { throw new Error('old') } } as unknown as ViewContribution)
     expect(box.querySelector('[data-plugin-view-failed]')).not.toBeNull()
-    let hidden: boolean | null = null
+    let hidden: HTMLElement['hidden'] | null = null
     const leaf = { id: 'leaf-1', type: 'plugin:p:v', params: {}, setParams: vi.fn(), close: vi.fn() }
     const next = { id: 'v', title: 'V', mount: (el: HTMLElement) => { hidden = el.hidden; el.textContent = 'new' } } as unknown as ViewContribution
     act(() => root!.render(h(PluginViewHost as never, { def: next, pluginId: 'p', leaf, params: {} })))

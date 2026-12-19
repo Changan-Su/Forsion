@@ -369,6 +369,9 @@ export function createPluginHost(fs: PluginFs, opts: { appVersion: () => string 
         ])
         seen.add(id)
         const supersedes = await supersededInfo(name)
+        // TODO(plugin-assets,2026-12-18):手机暂不下发 assetBase / assetFiles → ctx.assets.url 一律 null。要补时:验包根 SIGNATURE
+        // (同桌面 electron/pluginAssetProtocol.ts 的四条口径),资产根用 capacitorPluginFs.ts 的 convertFileSrc 换成同源地址,
+        // 但「同版本」「逐文件核 sha256」要有一层在取文件时把关 —— convertFileSrc 是直读文件,没有这一层。
         out.push({ id, dir: name, ...installedPluginFields(m, name, id), iconUrl, code, readme, changelog, blocked: blocked ?? undefined, ...(supersedes ? { supersedes } : {}) })
       } catch {
         /* skip malformed plugin */

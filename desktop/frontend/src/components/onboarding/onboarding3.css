@@ -256,7 +256,8 @@ html.dark .ob3-paper { --hpw-grain-blend: screen; --hpw-halo: 16%; --hpw-halo-mi
 .ob3-update { max-height: min(52vh, 460px); overflow: auto; padding: 16px 20px; }
 
 /* 底栏 */
-.ob3-foot { position: relative; display: flex; justify-content: center; padding: 10px 32px 26px; }
+.ob3-foot { position: relative; display: flex; flex-direction: column; align-items: center; padding: 10px 32px 26px; }
+.ob3-foot-note { margin-bottom: 8px; } .ob3-foot-note .mk-permission-note { margin: 0; }
 .ob3-foot-in { width: min(760px, 100%); display: flex; align-items: center; gap: 12px; }
 .ob3-foot-in.narrow { width: min(600px, 100%); } .ob3-foot-in.mid { width: min(900px, 100%); } .ob3-foot-in.team { width: min(1040px, 100%); }
 .ob3-back { border: 0; background: transparent; font: inherit; color: var(--text-muted); display: inline-flex; align-items: center; gap: 6px; padding: 6px 4px; cursor: pointer; }

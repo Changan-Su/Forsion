@@ -416,6 +416,10 @@ await ctx.tts?.speak(text, { signal })
 
 另外三件零碎的：插件可以拿到当前登录的名字（`ctx.app.watchAccountName`，有昵称用昵称，只给名字不给令牌）、必应每日壁纸（`ctx.wallpaper.bing`，由 Forsion 代拉），以及和 Forsion 自己一样样式的右键菜单（`ctx.ui.contextMenu`）。菜单项多、窗口矮时自己滚动；做勾选清单时可以让它点了不关，一次勾好几项。插件还能读到动效偏好（`ctx.app.motion`，2026-11-09 起）：系统减少动态效果、或在设置里选了「只淡入淡出」时别做位移和缩放，和 Forsion 自己的界面同一个判据。
 
+首方内置包用完一张重置卡后，可以调 `ctx.app.showResetCardCeremony?.({ before, after, remainingCards, cardType })` 弹出和账号菜单同一张用卡动画，别的插件调用不起作用。`before` 和 `after` 原样传服务端 `/token-quota/my` 的额度字段。`cardType` 是可选的（2026-12 起），传服务端用卡回执里的卡型（`reset_card`、`reset_card_plus`、`reset_card_pro`、`reset_card_max`、`reset_card_ultra`），动画会写明用掉的是哪张；不传或认不出时只写「重置卡」。旧宿主会忽略这个字段。
+
+首方内置包在自己的页面里用了卡、改了额度后，可以调 `ctx.app.accountQuotaChanged?.()`（2026-12 起，不带参数）告诉宿主额度变了：宿主会重读一次 `/token-quota/my`，头像菜单和聊天里的额度提醒跟着更新。插件不能直接写宿主的额度状态，只能触发重读；比这次重读更早发出的读取不会把新结果盖掉。别的插件调用不起作用，旧宿主没有这个接口。
+
 接管主页的那个核心插件另有一组主页专用接口（`ctx.home`：卡里的内容由宿主画进插件的格子、主页摆放的读写、「编辑主页」命令），普通插件拿不到，也申请不到。
 
 ## 新建 Agent 与导入聊天记录（2026-11-16 起）
@@ -613,6 +617,28 @@ const off = ctx.registerTranslationEngine({
 
 各家接口照厂商官方文档自己写，接口主机写进 manifest 的 `network`、用 `ctx.net.request` 调。
 
+## 按需加载包里的文件：`ctx.assets`（2026-12-18 起）
+
+`main.js` 每次启动都会被读进来。几 MB 的代码分块、wasm、字体别塞进 `main.js`，放在包的 `assets/` 目录下，用到时再取。`main.js` 不是模块、没有顶层 `await`，要在异步函数里取，并接住失败：
+
+```js
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // 旧宿主 / 不支持的端 / 没签名：降级
+  try { return await import(url) } catch { return null } // 拿到地址不等于一定能加载成功
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
+```
+
+- `ctx.assets.url(相对路径)` 传包里的完整相对路径，带 `assets/` 前缀。它按宿主最近一次核验过的清单返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、不是本机桌面 App（手机和设备页暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里或不在 `assets/` 下、插件已停用。拿到地址后加载仍可能失败（比如包在磁盘上被改过、刚更新过），调用方要接住。
+- 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出、且在 `assets/` 下的文件，每次都核对 sha256；`manifest.json`、`SIGNATURE`、入口 `main.js` 都不给。
+- 地址里带当前安装的版本。插件更新后旧地址取不到，重新调用 `url()`。
+- Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。Worker 里的相对 `import` / `fetch` 不会按包地址解析，要用 `ctx.assets.url()` 拿绝对地址传进去。
+- 资产不保密：同一窗口里的其他插件也能读到。凭据不要放进包里。
+
 ## 内部接口 `ctx.internals`（2026-11-16 起）
 
 正式接口缺东西、又不想等 Forsion 发版时，可以用内部接口直接读 Forsion 自己的状态，或者拿到它的内部模块。**它不稳定**：里面的东西跟着 Forsion 内部走，任何一版都可能改名、改形状或消失，不算破坏性变更，也不会提前通知。只在桌面版有；网页版、手机版和旧宿主上 `ctx.internals` 是 `undefined`，一定先判断再用。
@@ -669,7 +695,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`、`runCommand`、模板与新笔记处理器 | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`、`onVaultEvent`、`subscribePage`、`subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
+| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥、包内资产（`assets`）与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
 | `ctx.host.ui` | `registerView`、`mountChatBox`、`widgets` | `ctx.base.view(id)`、`ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`、`spaceContextMenu`、`registerFileCreator` | `ctx.base.menu(match).add` |
 
@@ -1524,7 +1550,7 @@ const ok = await ctx.tangu?.stop?.({ runId })
 
 ## 摘要栏卡片
 
-Tangu 聊天右侧的摘要栏(2.13.8-beta.1 之后的桌面版本)是一叠卡片:进度、后台、产物、来源、工作范围和 Agent Desk。插件可以用 `ctx.summary?.registerCard` 加一张卡,和内置卡在同一个栈里;插件卡默认排在 Agent Desk 前面,用户拖动排的顺序由宿主记住。卡片的开合跟着内容走:`count` 变大就自动展开;用户手动展开或收起只管到这一轮对话结束,不会被记住;`defaultCollapsed` 决定没有新内容时收不收。车道放不下时,宿主会先收起最久没有新内容的卡,或者把最后一张的正文缩短,所以别假定正文一定有 240px。`mount` 在每个会话的摘要栏里各调用一次(换会话会卸载重挂),`host.sessionId` 是这份所在的会话;`host.update({ count, hidden })` 改卡头的计数、或者先不显示这张卡。正文最高 240px(放不下时会更矮),超出由宿主滚动。只有桌面 Tangu 有摘要栏,所以用可选链;更早的版本没有 `ctx.summary`。接口细节见插件开发技能「摘要栏插件卡」一节。
+Tangu 的摘要栏是一叠卡片,桌面版从 2.13.8-beta.1 起就有:2.15.1 之后的版本住在右侧栏的「概览」标签里,之前的版本叠在聊天右侧(卡宽跟所在的栏走,右侧栏里约 230px,别按固定宽度排版):进度、后台、产物、来源、工作范围和 Agent Desk。插件可以用 `ctx.summary?.registerCard` 加一张卡,和内置卡在同一个栈里;插件卡默认排在 Agent Desk 前面,用户拖动排的顺序由宿主记住。卡片的开合跟着内容走:`count` 变大就自动展开;用户手动展开或收起只管到这一轮对话结束,不会被记住;`defaultCollapsed` 决定没有新内容时收不收。车道放不下时,宿主会先收起最久没有新内容的卡,或者把最后一张的正文缩短,所以别假定正文一定有 240px。`mount` 在每个会话的摘要栏里各调用一次(换会话会卸载重挂),`host.sessionId` 是这份所在的会话;`host.update({ count, hidden })` 改卡头的计数、或者先不显示这张卡。正文最高 240px(放不下时会更矮),超出由宿主滚动。只有桌面 Tangu 有摘要栏,所以用可选链;更早的版本没有 `ctx.summary`。接口细节见插件开发技能「摘要栏插件卡」一节。
 
 ```js
 ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, host) })

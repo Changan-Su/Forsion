@@ -997,6 +997,9 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       return
     }
     if (path === '/unit/plugins' && req.method === 'GET') {
+      // TODO(plugin-assets,2026-12-18):设备页暂不支持插件包内资产 —— readPlugins 不带 assets,清单里没有 assetBase,
+      // ctx.assets.url 返回 null。要补时在这里加一条只读路由(/unit/plugin-assets/<id>/<版本>/<路径>),
+      // 复用 pluginAssetProtocol.ts 的 servePluginAsset(签名、作用域、同版本都在那里),渲染层的资产根换成这条路由。
       if (!authed(req)) { json(res, 401, { detail: '未配对', code: 'UNPAIRED' }); return }
       json(res, 200, { appVersion: deps.meta.version, plugins: await deps.readPlugins() })
       return

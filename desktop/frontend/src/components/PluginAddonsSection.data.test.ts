@@ -33,13 +33,17 @@ let root: Root
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 // The switch stays disabled through confirm, annotate, dispatch and settlement.
 // A busy CI worker must never turn an unfinished save into a successful wait.
+// One save is about six grant file reads and writes on libuv's pool (GRANT_IO_DELAY_MS=300: 1.3-2s each), so the
+// wait has room for a slow disk and a test with three saves and a replay has room past vitest's 5s default.
+vi.setConfig({ testTimeout: 30_000 })
+const slowDisk = { interval: 10, timeout: 8000 }
 const settle = () => vi.waitFor(async () => {
   await tick()
   if (getOk) {
     const controls = host.querySelectorAll<HTMLButtonElement>('[data-addon-data-switch], [data-grant-deny], [data-grant-allow]')
     for (const control of controls) expect(control.disabled).toBe(false)
   } else expect(host.querySelector('[data-addon-data-state="unknown"]')).toBeTruthy()
-}, { interval: 10, timeout: 3000 })
+}, slowDisk)
 const el = (pkg: string) => document.body.querySelector<HTMLElement>(`[data-addon-data-base="${pkg}"]`)
 const sw = (pkg: string) => el(pkg)!.querySelector<HTMLButtonElement>('[data-addon-data-switch]')!
 
@@ -97,7 +101,7 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
     ;(window as any).tangu.marketDetail = detail
     await mount(['tally'])
     await act(async () => { sw('tally').click() })
-    await vi.waitFor(() => expect(detail).toHaveBeenCalled())
+    await vi.waitFor(() => expect(detail).toHaveBeenCalled(), slowDisk)
     const { replayDataChoices } = await import('../services/marketSubscriptions')
     await act(async () => { await replayDataChoices('acc-1'); resume() })
     await settle()
@@ -202,10 +206,10 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
       })
       ;(window as any).tangu.authStatus = auth
       await act(async () => { host.querySelector<HTMLButtonElement>('[data-grant-allow]')!.click() })
-      await vi.waitFor(() => expect(auth).toHaveBeenCalled())
+      await vi.waitFor(() => expect(auth).toHaveBeenCalled(), slowDisk)
       const deny = otherHost.querySelector<HTMLButtonElement>('[data-grant-deny], [data-addon-data-switch]')!
       await act(async () => { deny.click() })
-      await vi.waitFor(async () => { await tick(); expect(choices[ID]?.tally).toBe(false) })
+      await vi.waitFor(async () => { await tick(); expect(choices[ID]?.tally).toBe(false) }, slowDisk)
       resume(); await settle()
       const final = await bridge.get() as GrantRead
       expect(final.ok && final.choices[ID].tally).toBe(false)
@@ -381,7 +385,7 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     await mount(['tally'])
     await act(async () => { sw('tally').click() })
     expect(sw('tally').disabled).toBe(true)
-    await vi.waitFor(async () => { await tick(); expect(choices[ID]).toEqual({ tally: false }) })
+    await vi.waitFor(async () => { await tick(); expect(choices[ID]).toEqual({ tally: false }) }, slowDisk)
     release(); await settle()
     expect(choices[ID]).toEqual({ tally: false })
   })

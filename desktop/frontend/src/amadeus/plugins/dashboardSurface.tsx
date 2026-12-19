@@ -43,8 +43,10 @@ export interface PluginDashboardOptions {
   locked?: boolean
 }
 
-export function Surface({ scope, dashPath, locked, footer }: { scope: string; dashPath: string; locked: boolean; footer?: ReactNode }) {
-  const [params, setParams] = useState<Record<string, unknown>>({ dashPath, locked })
+/** frozen = 画的是缓存副本:强制锁定、「编辑布局」不可点,读到真文件后由宿主撤掉(同一 scope 不重挂)。 */
+export function Surface({ scope, dashPath, locked, frozen, footer }: { scope: string; dashPath: string; locked: boolean; frozen?: boolean; footer?: ReactNode }) {
+  const [own, setParams] = useState<Record<string, unknown>>({ dashPath, locked })
+  const params = frozen ? { ...own, locked: true, frozen: true } : own
   // ⚠️ leaf.id 必须 = 内存作用域名:GridView 内部按 leaf.id 再套一层 PageScopeCtx.Provider
   //    (DashboardGridView.tsx:174),给别的 id 就会解析到一份**空**store → 恒显示「从模板开始」。
   const leaf = {
@@ -53,7 +55,8 @@ export function Surface({ scope, dashPath, locked, footer }: { scope: string; da
     loc: 'main' as const,
     params,
     setTitle: () => {},
-    setParams: (p: Record<string, unknown>) => setParams(p),
+    // frozen 只由宿主给,不进自己的 params(撤掉后不残留)
+    setParams: ({ frozen: _frozen, ...p }: Record<string, unknown>) => setParams(p),
     close: () => {},
   }
   // 与真 Dashboard tab 同一棵 CSS 祖先(token 在 :root,类名只为 .am-app 作用域的组件样式)

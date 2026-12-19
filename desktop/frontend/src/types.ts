@@ -1736,6 +1736,10 @@ export interface MarketCard {
   capabilities?: string[] | null
   /** 过了第二级内部接口(internals-raw)审核的那一版;没过或没声明为 null。官方商店安装时客户端按它再核一次。 */
   rawApprovedVersion?: string | null
+  /** Whether the package now being served was reviewed by Forsion. Missing (older servers) = shown as reviewed. */
+  reviewed?: boolean
+  /** Whether the package being served has runnable code. Missing = decided by the item's type. */
+  hasCode?: boolean
 }
 
 /** market:installProgress:resolve=向服务端要下载地址;download=在试第 attempt/attempts 个地址、已收 received 字节

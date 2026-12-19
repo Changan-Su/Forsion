@@ -36,7 +36,7 @@ Interface, body and monospace fonts can each be set. The interface font covers s
 - Scrollbars are transparent at rest and appear while scrolling or on hover.
 - Smooth caret (the caret glides as you type) is off by default; turn it on in Appearance if you like it.
 - "Relaxed text" and "Calm transitions" are on by default: note and chat text gets looser line and paragraph spacing, and switching views is a little slower. Turn either off in Appearance and it behaves exactly as before.
-- "Dim the edges" is off by default. When on, the Ribbon, inactive tabs, the left sidebar and the cards beside a chat are dimmed until the pointer or keyboard focus moves there.
+- "Dim the edges" is off by default. When on, the Ribbon, inactive tabs, and the left sidebar are dimmed until the pointer or keyboard focus moves there.
 
 ## Motion theme
 

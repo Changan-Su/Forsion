@@ -42,13 +42,49 @@ const SAFE_REL = /^(?!\/)(?!.*(^|\/)\.\.(\/|$))[^\0]+$/
  * Unit 远程安装的 Server 插件带 bundled 依赖(整份 node_modules),由调用方给一个有界的大值。
  */
 export async function verifyBundleSignature(dir: string, publicKeyPem: string, require: readonly string[] = [], maxFiles = MAX_FILES): Promise<SignatureVerdict> {
-  let parsed: Partial<BundleSignature>
+  const listed = await readSignedFileList(dir, publicKeyPem, maxFiles)
+  if (!listed.ok) return listed
+  for (const rel of require) {
+    if (!(rel in listed.digests)) return { ok: false, reason: `${rel} is not covered by ${SIGNATURE_FILE}` }
+  }
+  for (const [rel, digest] of Object.entries(listed.digests)) {
+    const file = path.join(dir, ...rel.split('/'))
+    let stat: import('node:fs').Stats
+    try {
+      stat = await fs.lstat(file)
+    } catch {
+      return { ok: false, reason: `${rel} is missing` }
+    }
+    if (!stat.isFile()) return { ok: false, reason: `${rel} is not a regular file` }
+    const actual = createHash('sha256').update(await fs.readFile(file)).digest('hex')
+    if (actual !== digest) return { ok: false, reason: `${rel} does not match its signed hash` }
+  }
+  return listed
+}
+
+/**
+ * 只核 SIGNATURE 本身(格式、条目、签名对得上公钥),不逐个哈希文件 —— 插件资产协议(pluginAssetProtocol.ts)
+ * 按需取某个文件时才哈希那一个,几 MB 的分块不在装载 / 列插件时读。返回的 digests 是签过名的清单。
+ */
+export async function readSignedFileList(dir: string, publicKeyPem: string, maxFiles = MAX_FILES): Promise<SignatureVerdict> {
+  let raw: string
   try {
-    parsed = JSON.parse(await fs.readFile(path.join(dir, SIGNATURE_FILE), 'utf8')) as Partial<BundleSignature>
+    raw = await fs.readFile(path.join(dir, SIGNATURE_FILE), 'utf8')
   } catch (e) {
     return { ok: false, reason: `no readable ${SIGNATURE_FILE}: ${(e as Error)?.message || e}` }
   }
-  if (parsed.alg !== 'ed25519' || typeof parsed.sig !== 'string' || !parsed.files || typeof parsed.files !== 'object') {
+  return checkSignedFileList(raw, publicKeyPem, maxFiles)
+}
+
+/** 同 readSignedFileList,但核的是调用方已经读到手的 SIGNATURE 字节(资产协议按这份字节的 sha256 缓存验签结果)。 */
+export function checkSignedFileList(raw: string, publicKeyPem: string, maxFiles = MAX_FILES): SignatureVerdict {
+  let parsed: Partial<BundleSignature>
+  try {
+    parsed = JSON.parse(raw) as Partial<BundleSignature>
+  } catch (e) {
+    return { ok: false, reason: `no readable ${SIGNATURE_FILE}: ${(e as Error)?.message || e}` }
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.alg !== 'ed25519' || typeof parsed.sig !== 'string' || !parsed.files || typeof parsed.files !== 'object') {
     return { ok: false, reason: `${SIGNATURE_FILE} is malformed` }
   }
   const entries = Object.entries(parsed.files)
@@ -69,20 +105,5 @@ export async function verifyBundleSignature(dir: string, publicKeyPem: string, r
     return { ok: false, reason: `signature check failed: ${(e as Error)?.message || e}` }
   }
   if (!sigOk) return { ok: false, reason: 'signature does not match the pinned public key' }
-  for (const rel of require) {
-    if (!(rel in parsed.files)) return { ok: false, reason: `${rel} is not covered by ${SIGNATURE_FILE}` }
-  }
-  for (const [rel, digest] of entries) {
-    const file = path.join(dir, ...rel.split('/'))
-    let stat: import('node:fs').Stats
-    try {
-      stat = await fs.lstat(file)
-    } catch {
-      return { ok: false, reason: `${rel} is missing` }
-    }
-    if (!stat.isFile()) return { ok: false, reason: `${rel} is not a regular file` }
-    const actual = createHash('sha256').update(await fs.readFile(file)).digest('hex')
-    if (actual !== digest) return { ok: false, reason: `${rel} does not match its signed hash` }
-  }
   return { ok: true, files: entries.map(([rel]) => rel), digests: { ...parsed.files } }
 }
