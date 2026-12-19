@@ -61,4 +61,17 @@ describe('Doubao realtime voice', () => {
     expect(effectiveRealtimeModel({ realtimeModelUnset: true }, { signedIn: false, providers: [volc] })).toBe('volcengine/seeduplex')
     expect(effectiveRealtimeModel({ realtimeModelUnset: true }, { signedIn: false, providers: [volc, ds] })).toBe('bailian/qwen3.8-omni-flash-realtime')
   })
+  it('does not carry a voice of the other family when the effective model changes by itself', async () => {
+    const { resolveRealtimeCall } = await import('./realtimeModel')
+    const ds = { providerId: 'bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
+    const volc = { providerId: 'volcengine', baseUrl: 'https://openspeech.bytedance.com' }
+    expect(resolveRealtimeCall({ realtimeModelUnset: true, realtimeVoice: 'zh_female_vv_jupiter_bigtts' }, { signedIn: false, providers: [volc, ds] })).toEqual({ model: 'bailian/qwen3.8-omni-flash-realtime', voice: '' })
+    expect(resolveRealtimeCall({ realtimeModelUnset: true, realtimeVoice: 'Tina' }, { signedIn: false, providers: [volc] })).toEqual({ model: 'volcengine/seeduplex', voice: '' })
+    expect(resolveRealtimeCall({ realtimeModelUnset: true, realtimeVoice: 'S_myclone' }, { signedIn: false, providers: [volc] }).voice).toBe('S_myclone')
+    expect(resolveRealtimeCall({ realtimeModelId: 'bailian/qwen3.8-omni-flash-realtime', realtimeVoice: 'Cindy' }, { signedIn: false }).voice).toBe('Cindy')
+  })
+  it('recognises the Doubao host by hostname only', async () => {
+    const { isVolcVoice } = await import('./realtimeModel')
+    expect(isVolcVoice({ baseUrl: 'https://dashscope.aliyuncs.com/v1?h=openspeech.bytedance.com' })).toBe(false)
+  })
 })

@@ -539,7 +539,6 @@ describe('voice call on the Doubao dialect', () => {
     // 中途的文字条目、response.create 都不上豆包
     expect(c.upstreamSeen.some((m) => m.item?.type === 'message' || m.type === 'response.create')).toBe(false);
     const updatesBefore = c.upstreamSeen.filter((m) => m.type === 'session.update').length;
-    c.up({ type: 'response.output_audio.started' });
     c.up({ type: 'response.output_audio.done' });
     c.up({ type: 'response.done' });
     // 念完:当作助手这轮的话给客户端,并重发整份 session
@@ -549,5 +548,31 @@ describe('voice call on the Doubao dialect', () => {
     c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'x1', name: 'stop_tangu', arguments: '{}' }] });
     await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'x1'), 'ignored reply');
     expect(JSON.parse(c.upstreamSeen.find((m) => m.items?.[0]?.call_id === 'x1').items[0].content[0].text)).toEqual({ status: 'ignored' });
+  });
+
+  // 12-19 台架实测:进度那句还没念出来就被用户插话取消,上游只回 response.canceled;之后模型为用户新要求调的 ask_tangu 不能被当成「进度里冒出来的」忽略掉
+  it('a progress line cancelled before it is heard does not swallow the user\'s next request', { timeout: 15_000 }, async () => {
+    process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '1';
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'run-p', liveControl: live }, { model: 'volcengine/seeduplex', live_control: true, locale: 'zh' }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', text: '打开音乐' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'm1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'open music', heard: '打开音乐' }) }] });
+    c.up({ type: 'response.output_text.done', text: '好。' });
+    c.up({ type: 'response.done' });
+    await c.until(() => live.calls.some((x) => x.op === 'start'), 'provider start');
+    await new Promise((r) => setTimeout(r, 50));
+    live.sink().progress('正在打开应用…');
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'speech_text_buffer.commit'), 'progress spoken');
+    // 用户插话 → 中继取消 → 上游只回 canceled
+    c.up({ type: 'conversation.item.input_audio_transcription.started', item_id: 'u2' });
+    await c.until(() => c.upstreamSeen.some((m) => m.type === 'response.cancel'), 'cancel');
+    c.up({ type: 'response.canceled' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', text: '再把亮度调高' });
+    c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'b1', name: 'ask_tangu', arguments: JSON.stringify({ task: 'raise brightness', heard: '再把亮度调高' }) }] });
+    await c.until(() => c.upstreamSeen.some((m) => m.items?.[0]?.call_id === 'b1'), 'tool reply');
+    expect(JSON.parse(c.upstreamSeen.find((m) => m.items?.[0]?.call_id === 'b1').items[0].content[0].text).status).toBe('started');
+    await c.until(() => live.calls.filter((x) => x.op === 'start').length >= 2, 'second provider start');
+    expect(live.calls.filter((x) => x.op === 'start')[1].run.task).toBe('raise brightness');
+    process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '6000';
   });
 });

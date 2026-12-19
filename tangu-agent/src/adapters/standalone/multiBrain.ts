@@ -116,7 +116,10 @@ export function isDashScopeBase(baseUrl: string): boolean {
 
 /** 火山引擎「豆包语音」的开放平台域名(端到端实时语音 / 语音合成 / 识别共用,鉴权 X-Api-Key);不是方舟(Ark)大模型那个。 */
 export function isVolcVoiceBase(baseUrl: string): boolean {
-  return /(^|\/\/|\.)openspeech\.bytedance\.com/i.test(baseUrl);
+  // 只看主机名:整串匹配的话,路径 / 查询里带这个域名的百炼地址会被认成豆包,百炼 key 就当 X-Api-Key 发去字节了(Codex 12-19)
+  let host = '';
+  try { host = new URL(baseUrl).hostname.toLowerCase(); } catch { return false; }
+  return host === 'openspeech.bytedance.com' || host.endsWith('.openspeech.bytedance.com');
 }
 export const DOUBAO_REALTIME_URL = 'wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue';
 /** 设置里列的豆包通话模型 id → 上游 session.model。seeduplex = 豆包实时语音 3.0(文档:session.model 固定填 1.2.6.1);别的 id 原样当版本号传。 */

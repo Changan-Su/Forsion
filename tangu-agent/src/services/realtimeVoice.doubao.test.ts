@@ -24,7 +24,30 @@ describe('Doubao dialect (unit)', () => {
     looped.length = 0;
     expect(d.out({ type: 'response.create' })).toEqual([]);
     expect(looped.map((f) => f.type)).toEqual(['response.created', 'response.done']); // 没话可念:直接答中继这轮完了
-    expect(d.out({ type: 'response.cancel' })).toEqual([{ type: 'response.cancel' }]);
+    expect(d.out({ type: 'response.cancel' })).toEqual([]); // 模型那轮上游自己会掐,不多发
+    // 桌面一次给 2048 字节:凑满 20ms 才发,尾巴留到下一块
+    const a = d.out({ type: 'input_audio_buffer.append', audio: Buffer.alloc(2048).toString('base64') });
+    expect(a.map((f) => Buffer.from(f.audio, 'base64').length)).toEqual([640, 640, 640]);
+    const b = d.out({ type: 'input_audio_buffer.append', audio: Buffer.alloc(2048).toString('base64') });
+    expect(b.map((f) => Buffer.from(f.audio, 'base64').length)).toEqual([640, 640, 640]); // 128 + 2048 = 2176 → 3 包,余 256
+  });
+
+  it('drops a repeated final transcript, and a cancelled announcement is not reported as heard', () => {
+    const d = createDoubaoDialect({ model: '1.2.6.1', loopback: () => {} });
+    const fin = { type: 'conversation.item.input_audio_transcription.completed', item_id: 'u9', text: '你好' };
+    expect(d.in(fin).filter((f) => f.type.endsWith('completed'))).toHaveLength(1);
+    expect(d.in(fin)).toEqual([]);
+    d.out({ type: 'conversation.item.create', item: { type: 'message' } }, '结果是晴天。');
+    expect(d.pending()).toBe(true);
+    expect(d.out({ type: 'response.create' })).toEqual([{ type: 'speech_text_buffer.commit', text: '结果是晴天。' }]);
+    expect(d.out({ type: 'response.cancel' })).toEqual([{ type: 'response.cancel' }]); // 自己在念的那段可以取消
+    const fs = [{ type: 'response.output_audio.delta', delta: 'AA' }, { type: 'response.canceled' }].flatMap((f) => d.in(f));
+    expect(fs.map((f) => f.type)).toEqual(['response.audio.delta', 'response.done']);
+    expect(fs[1].response).toEqual({ status: 'cancelled', output: [] });
+    // 换上游:没念的交回中继
+    d.out({ type: 'conversation.item.create', item: { type: 'message' } }, '还没念的');
+    expect(d.drain()).toEqual(['还没念的']);
+    expect(d.pending()).toBe(false);
   });
 
   it('answers tool calls in the documented items[] shape', () => {
@@ -63,19 +86,28 @@ describe('Doubao dialect (unit)', () => {
   });
 
   it('speaks the relay\'s queued lines with speech_text_buffer when it asks for a reply, and hands the line back as the transcript', () => {
+    looped.length = 0;
     const d = createDoubaoDialect({ model: '1.2.6.1', loopback: (f) => looped.push(...f) });
     // 中途的文字条目不发上游(模型不读);带 spoken 的排着
     expect(d.out({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[Tangu result] ...' }] } }, '北京明天晴。')).toEqual([]);
     expect(d.out({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'typed' }] } })).toEqual([]);
     expect(d.out({ type: 'response.create' })).toEqual([{ type: 'speech_text_buffer.commit', text: '北京明天晴。' }]);
+    expect(looped.splice(0).map((f) => f.type)).toEqual(['response.created']); // 这一轮从要念的那一刻算起
     const fs = [{ type: 'response.output_audio.started' }, { type: 'response.output_audio.delta', delta: 'AA' }, { type: 'response.output_audio.done' }, { type: 'response.done' }].flatMap((f) => d.in(f));
-    expect(fs.map((f) => f.type)).toEqual(['response.created', 'response.audio.delta', 'response.audio_transcript.done', 'response.done']);
-    expect(fs[2].transcript).toBe('北京明天晴。');
-    expect(fs[3].response).toEqual({ status: 'completed', output: [{ type: 'message', role: 'assistant' }], spoken: true });
+    expect(fs.map((f) => f.type)).toEqual(['response.audio.delta', 'response.audio_transcript.done', 'response.done']);
+    expect(fs[1].transcript).toBe('北京明天晴。');
+    expect(fs[2].response).toEqual({ status: 'completed', output: [{ type: 'message', role: 'assistant' }], spoken: true });
+    // 还没出声就被插话取消(上游只回 response.canceled):这一轮照样结束
+    d.out({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [] } }, '正在打开应用…');
+    d.out({ type: 'response.create' });
+    looped.length = 0;
+    expect(d.in({ type: 'response.canceled' }).map((f) => [f.type, f.response?.status])).toEqual([['response.done', 'cancelled']]);
   });
 
   it('turns a chat answer into something speakable', () => {
     expect(toSpeech('## Files\n- `a.txt`\n- [doc](http://x)\n```js\ncode\n```\nDone **now**.')).toBe('Files a.txt doc Done now.');
+    expect(toSpeech('saved annual_report.csv')).toBe('saved annual_report.csv'); // 文件名里的下划线不删
+    expect(toSpeech('```\nonly code\n```')).toBe('');
     const long = '一句话。'.repeat(200);
     expect(toSpeech(long).length).toBeLessThanOrEqual(300);
     expect(toSpeech(long).endsWith('。')).toBe(true);

@@ -364,7 +364,12 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   /** spoken:豆包那条路上这条中途消息对应的、直接念给用户听的话(通话模型不读中途的文字条目,见 realtimeDoubao);千问那条路不用它。 */
   const toUpstream = (o: unknown, spoken?: string): void => {
     if (upstream?.readyState !== WebSocket.OPEN) return;
-    for (const f of dialect ? dialect.out(o, spoken) : [o]) {
+    const frames = dialect ? dialect.out(o, spoken) : [o];
+    // 豆包不收的中途条目也记一笔(台架靠这份记录分辨「谁停的」等)
+    if (!frames.length && process.env.TANGU_REALTIME_TRACE && (o as { type?: string })?.type !== 'input_audio_buffer.append') {
+      try { appendFileSync(process.env.TANGU_REALTIME_TRACE, `${Date.now()} (not sent: dialect) ${JSON.stringify(o).slice(0, 2000)}\n`); } catch { /* 记不下不影响通话 */ }
+    }
+    for (const f of frames) {
       const raw = JSON.stringify(f);
       upstream.send(raw);
       // 台架仪器(12-19):TANGU_REALTIME_TRACE=<文件> 时把发给上游的非音频帧记下来(看清结果 / 进度 / 工具答复的先后)。只给台架用。记的是实际上线的那帧(豆包是翻译后的)。
@@ -392,6 +397,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     try { client.close(); } catch { /* ignore */ }
   };
   const requestResponse = (): void => {
+    // 豆包:没有 response.create,只有排着要念的话时才「要回复」(念出来);没话可念就不要 —— 要了没人答,responding 会一直挂着
+    if (dialect && !dialect.pending()) return;
     if (responding) wantResponse = true;
     else { responding = true; toUpstream({ type: 'response.create' }); }
   };
@@ -428,6 +435,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     requestResponse();
   };
   const lines = (): ReturnType<typeof doubaoLines> => doubaoLines(start?.locale);
+  /** 结果念给用户听的那段:去掉 markdown;念不出东西(整段代码 / 图片 / 没输出)就说「办完了,结果在聊天里」。 */
+  const spokenResult = (result: string): string => (result === '(no output)' ? '' : toSpeech(result)) || lines().doneSeeChat;
 
   /** liveSeqAtCall:开着实时操控时,调工具那一刻占的号(转写等待期间被改口 / 停 / 关开关就作废,不再起)。 */
   const delegate = async (task: string, heard: string, liveSeqAtCall?: number): Promise<void> => {
@@ -467,7 +476,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       const result = (await done).trim() || '(no output)';
       toClient({ type: 'tangu.run', status: 'done', run_id: runId, task });
       // 结果常以 run 动手前那句「我先看看」开头(低思考档尤甚);不点明「已经办完」,实时模型会照着那句再说一遍「正在查看」(10-02 live 实测)。
-      report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, undefined, toSpeech(result));
+      report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, undefined, spokenResult(result));
     } catch (e: any) {
       toClient({ type: 'tangu.run', status: 'error', run_id: runId, task });
       report(`The task failed: ${e?.message || e}`, undefined, lines().failed(String(e?.message || e)));
@@ -584,7 +593,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     liveRun = null;
     toClient({ type: 'tangu.run', status: 'done', run_id: runId, task: run.task });
     toClient({ type: 'tangu.live', state: 'done', run_id: runId });
-    report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, seq, toSpeech(result));
+    report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`, seq, spokenResult(result));
   };
 
   /** 当前能不能开、谁答的:读不到 = unavailable。 */
@@ -662,12 +671,14 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
           const agentSlug = typeof s.run.agent_config?.agentSlug === 'string' ? s.run.agent_config.agentSlug : undefined;
           save(() => deps().state.finalizeAssistantMessage({ messageId: uuidv4(), sessionId: s.session_id, modelId: s.model, content: text, reasoning: '', toolCalls: [], toolResults: [], agentSlug }));
           // 豆包:这轮是中继念的结果(模型没参与)→ 落库后重发整份 session,指令里的最近对话带上它,模型之后被问起才答得上
-          if (dialect && m.response?.spoken) save(() => pushLiveSession(live));
+          // 不排进 persist:那条队列 delegate 也在等,重建指令慢了会拖住下一件事落库和起跑
+          if (dialect && m.response?.spoken) void persist.then(() => pushLiveSession(live)).catch((e) => console.warn('[realtime] session refresh failed:', e?.message || e));
         }
         skipNextReply = false;
         respondingForProgress = false;
         // 模型只发了工具调用、没开口 → 补一轮让它说「我去处理」(那句同样不落库);以及排队等着的结果播报。
-        if (calledTool && !out.some((o) => o?.type === 'message')) { wantResponse = true; skipNextReply = true; }
+        // 豆包不用补:答了工具调用它自己接着说(同一轮);补了也要不到,只会让 skipNextReply 落到下一轮(可能是结果播报)上
+        if (calledTool && !out.some((o) => o?.type === 'message') && !dialect) { wantResponse = true; skipNextReply = true; }
         if (wantResponse) { wantResponse = false; requestResponse(); }
         break;
       }
@@ -681,6 +692,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         if (!text) { entry?.done(null); break; }
         // 喊停保险:只在开着实时操控、这通电话有在做的事(或上次停没确认)时;整句才算(见 voiceStopWords)。关着开关时什么也不做。
         // 只认说这句时在做的那件:这句收音之后又起了新的 / 已经停过,就不算(迟到的转写、重复的最终稿都不会停到后来那件)。
+        // 豆包:用户这句说完了,之后模型的工具调用是回应用户的(念进度那轮被插话打断时,别让「念进度」的标记挡住这句的 ask_tangu)
+        if (dialect) respondingForProgress = false;
         const atCommit = typeof m.item_id === 'string' ? commitSeq.get(m.item_id) : undefined;
         if (typeof m.item_id === 'string') commitSeq.delete(m.item_id);
         if (live && liveHost && (liveRun || stopUnconfirmed) && atCommit === liveSeq && isStopUtterance(text)) stopByWords();
@@ -783,7 +796,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     upstream = up;
     // loopback:豆包没有 response.create,没话可念时由转换层直接答中继「这轮完了」(异步,像上游回的一样;换了上游的不算)
     dialect = ep.dialect === 'doubao'
-      ? createDoubaoDialect({ model: ep.apiModel || '1.2.6.1', loopback: (frames) => setImmediate(() => { if (!closed && upstream === up) frames.forEach(onUpstreamEvent); }) })
+      ? createDoubaoDialect({ model: ep.apiModel || '1.2.6.1', loopback: (frames) => { if (!closed && upstream === up) frames.forEach(onUpstreamEvent); } }) // 同步交:异步的话真上游的帧可能插到中间
       : null;
     up.on('open', () => {
       toUpstream({
@@ -824,7 +837,9 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       if (closed || reconnects >= MAX_RECONNECTS || !retryableUpstream(code, why)) return end(why);
       reconnects++;
       console.warn(`[realtime] upstream dropped (${why}); reconnecting ${reconnects}/${MAX_RECONNECTS}`);
-      const unanswered = lastUserItem && lastUserItem !== answered && lastUserItem !== delegatedItem ? userRows.get(lastUserItem)?.text : undefined;
+      // 豆包:文字条目模型不读,重答不了(别让客户端掐掉半句等一个不会来的重答);还没念的话带到新连接上念
+      const unanswered = !dialect && lastUserItem && lastUserItem !== answered && lastUserItem !== delegatedItem ? userRows.get(lastUserItem)?.text : undefined;
+      for (const sp of dialect?.drain() ?? []) heldReports.push({ item: { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: sp }] } }, spoken: sp });
       responding = false; wantResponse = false; pendingReply = ''; skipNextReply = false; respondingTo = null;
       toClient({ type: 'reconnecting', replay: !!unanswered }); // replay = 那句会重答,客户端把半句音频掐掉;否则让已生成完的回答放完
       void connect(s, ep, unanswered).catch((e) => end(e?.message || String(e)));

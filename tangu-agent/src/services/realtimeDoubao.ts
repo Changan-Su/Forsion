@@ -32,6 +32,10 @@ export interface RealtimeDialect {
   in(frame: any): any[];
   /** 收线前发给上游的帧(豆包要先 session.close,直接断开算 ContextCanceled)。 */
   closing(): any[];
+  /** 有没有排着要念的话(没有时中继别要回复:豆包没有 response.create,要了也没人答)。 */
+  pending(): boolean;
+  /** 换上游(重连)时把还没念的话交回中继,带到新连接上念。 */
+  drain(): string[];
 }
 
 /** 没选音色时的缺省(官方示例里那个;豆包 vv)。 */
@@ -41,8 +45,8 @@ const AUDIO_PACKET = 640; // 20ms @16k s16le
 
 /** 中继念给用户听的固定句(豆包:不过模型,按界面语言)。 */
 export const doubaoLines = (locale?: 'zh' | 'en') => locale === 'en'
-  ? { failed: (why: string) => `That didn't work: ${why}`, notStarted: (why: string) => `I couldn't start that: ${why}`, unconfirmed: "I couldn't confirm the task on the computer stopped. Please check the screen." }
-  : { failed: (why: string) => `这件事没办成:${why}`, notStarted: (why: string) => `这件事没能开始:${why}`, unconfirmed: '没能确认电脑上的任务已经停下,请看一下屏幕。' };
+  ? { failed: (why: string) => `That didn't work: ${why}`, notStarted: (why: string) => `I couldn't start that: ${why}`, unconfirmed: "I couldn't confirm the task on the computer stopped. Please check the screen.", doneSeeChat: "It's done. The result is in the chat." }
+  : { failed: (why: string) => `这件事没办成:${why}`, notStarted: (why: string) => `这件事没能开始:${why}`, unconfirmed: '没能确认电脑上的任务已经停下,请看一下屏幕。', doneSeeChat: '办完了,结果在聊天里。' };
 
 /** Tangu 的最终答复(聊天用的 markdown)→ 一段能念的话:去掉代码块、链接地址、标记符号,合成一段,截到 max 字附近的句末。 */
 export function toSpeech(text: string, max = 300): string {
@@ -52,14 +56,16 @@ export function toSpeech(text: string, max = 300): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/^\s{0,3}(#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, '')
-    .replace(/[*_~|]+/g, '')
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/[*~|]+/g, '')
     .replace(/\s*\n+\s*/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  if (s.length <= max) return s;
-  const cut = s.slice(0, max);
+  const chars = Array.from(s); // 按字符截,别切坏代理对
+  if (chars.length <= max) return s;
+  const cut = chars.slice(0, max).join('');
   const end = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'), cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
-  s = end > max * 0.4 ? cut.slice(0, end + 1) : cut + '…';
+  s = end > cut.length * 0.4 ? cut.slice(0, end + 1) : cut + '…';
   return s.trim();
 }
 
@@ -79,6 +85,10 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
   let seq = 0;
   let curItem: string | null = null;
   let committed = new Set<string>();
+  /** 已经交给中继的最终转写(同一句上游重发不再落第二条)。 */
+  const finals = new Set<string>();
+  /** 麦克风凑不满 20ms 的尾巴:留到下一块一起发(桌面一次给 2048 字节,不留就会多出 128 字节的碎包)。 */
+  let micRest: Buffer = Buffer.alloc(0);
 
   const toSession = (s: Record<string, any>): Record<string, any> => {
     const next: Record<string, any> = { ...session, model: o.model };
@@ -98,8 +108,9 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
     if (!inResponse) return;
     inResponse = false;
     // spoken:这轮是中继排着念的话(speech_text_buffer),不是模型说的 —— 中继据此在落库后重发 session
-    const wasSpoken = speaking !== null;
-    if (speaking !== null) { if (!replyText) { replyText = speaking; out.push({ type: 'response.audio_transcript.done', transcript: speaking }); } speaking = null; }
+    // 被插话打断的那段不算用户听完了:不交转写(不落库、不进上下文)
+    const wasSpoken = speaking !== null && status === 'completed';
+    if (speaking !== null) { if (!replyText && status === 'completed') { replyText = speaking; out.push({ type: 'response.audio_transcript.done', transcript: speaking }); } speaking = null; }
     const output: any[] = [...calls];
     if (replyText.trim()) output.push({ type: 'message', role: 'assistant' });
     out.push({ type: 'response.done', response: { status, output, ...(wasSpoken ? { spoken: true } : {}) } });
@@ -107,7 +118,7 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
   };
   const userItem = (m: any): string => {
     if (typeof m?.item_id === 'string' && m.item_id) curItem = m.item_id;
-    return (curItem ??= `doubao-${++seq}`);
+    return (curItem ??= `doubao-${Date.now().toString(36)}-${++seq}`); // 上游没给 id 时编一个,重连后也不会和上一条连接的撞
   };
   const commit = (out: any[], id: string): void => {
     if (committed.has(id)) return;
@@ -126,9 +137,11 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
           return [{ type: 'session.create', session }];
         }
         case 'input_audio_buffer.append': {
-          const buf = Buffer.from(String(f.audio || ''), 'base64');
+          const buf = Buffer.concat([micRest, Buffer.from(String(f.audio || ''), 'base64')]);
           const frames: any[] = [];
-          for (let i = 0; i < buf.length; i += AUDIO_PACKET) frames.push({ type: 'input_audio_buffer.append', audio: buf.subarray(i, i + AUDIO_PACKET).toString('base64') });
+          let i = 0;
+          for (; i + AUDIO_PACKET <= buf.length; i += AUDIO_PACKET) frames.push({ type: 'input_audio_buffer.append', audio: buf.subarray(i, i + AUDIO_PACKET).toString('base64') });
+          micRest = Buffer.from(buf.subarray(i));
           return frames;
         }
         case 'conversation.item.create': {
@@ -142,9 +155,21 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
         }
         case 'response.create': {
           // 豆包没有这个事件(发了就断)。有排着的话就念出来;没有就直接答中继「这轮完了」,免得它一直以为有回复在路上
-          if (queue.length) { speaking = queue.splice(0).join(' '); return [{ type: 'speech_text_buffer.commit', text: speaking }]; }
+          // 要念:这一轮从此刻算起(立刻交给中继 response.created)。等上游出声再算的话,还没出声就被插话取消的那一轮(上游只回 response.canceled)
+          // 在中继那边永远不结束,中继「这轮是念进度」的标记会落到下一轮 —— 用户的新要求被当成进度里冒出来的请求忽略掉(12-19 台架实测)。
+          if (queue.length) {
+            speaking = queue.splice(0).join(' ');
+            inResponse = true; replyText = ''; calls = [];
+            o.loopback([{ type: 'response.created' }]);
+            return [{ type: 'speech_text_buffer.commit', text: speaking }];
+          }
+          // 中继不该在没话可念时要回复(见 pending);万一要了,照样当一轮空的答回去,别让它一直等
           o.loopback([{ type: 'response.created' }, { type: 'response.done', response: { status: 'completed', output: [] } }]);
           return [];
+        }
+        case 'response.cancel': {
+          // 用户插话时上游自己会掐断模型那一轮(实测);只有我们自己在念的那段(speech_text_buffer)才要取消。多发的取消可能掐掉上游刚开始的新回答
+          return speaking !== null ? [f] : [];
         }
         default:
           return [f];
@@ -205,6 +230,10 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
           break;
         case 'conversation.item.input_audio_transcription.completed': {
           const id = userItem(m);
+          curItem = null;
+          if (finals.has(id)) break; // 同一句重发的最终稿:不再落第二条
+          finals.add(id);
+          if (finals.size > 128) { const keep = [...finals].slice(-64); finals.clear(); keep.forEach((x) => finals.add(x)); }
           out.push({ type: 'input_audio_buffer.speech_stopped', item_id: id });
           commit(out, id);
           out.push({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: String(m.text ?? m.transcript ?? '') });
@@ -213,6 +242,7 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
         }
         case 'conversation.item.input_audio_transcription.failed': {
           const id = userItem(m);
+          out.push({ type: 'input_audio_buffer.speech_stopped', item_id: id }); // 界面别一直停在「在听」
           commit(out, id);
           out.push({ type: 'conversation.item.input_audio_transcription.failed', item_id: id, error: m.error });
           curItem = null;
@@ -229,5 +259,7 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
     },
 
     closing: () => (created ? [{ type: 'session.close' }] : []),
+    pending: () => queue.length > 0,
+    drain: () => queue.splice(0),
   };
 }

@@ -10,6 +10,7 @@
  * 动过(选过模型,或关掉 = 存了 '')就听他的 —— 关掉之后不会因为登录又自己开回来。
  */
 import type { ModelsResponse, StoredDesktopConfig } from '../types'
+import { AUDIO_VOICES, OMNI_VOICES } from './voiceCatalog'
 
 export type CloudCallModel = NonNullable<ModelsResponse['realtimeModel']>
 
@@ -26,7 +27,9 @@ export interface RealtimeCloud {
 const DEFAULT_DIRECT_MODEL = 'qwen3.8-omni-flash-realtime'
 export const isDashScope = (p: { baseUrl?: string }): boolean => /dashscope|aliyuncs\.com/i.test(p.baseUrl || '')
 /** 火山引擎「豆包语音」开放平台(openspeech.bytedance.com,与引擎 multiBrain.isVolcVoiceBase 同一条):端到端实时语音 Seeduplex。 */
-export const isVolcVoice = (p: { baseUrl?: string }): boolean => /(^|\/\/|\.)openspeech\.bytedance\.com/i.test(p.baseUrl || '')
+export const isVolcVoice = (p: { baseUrl?: string }): boolean => {
+  try { const h = new URL(p.baseUrl || '').hostname.toLowerCase(); return h === 'openspeech.bytedance.com' || h.endsWith('.openspeech.bytedance.com') } catch { return false }
+}
 /** 能直连打语音电话的提供方:百炼或豆包语音。 */
 export const isRealtimeProvider = (p: { baseUrl?: string }): boolean => isDashScope(p) || isVolcVoice(p)
 /** 豆包通话模型在设置里的 id(引擎映射成上游 session.model 1.2.6.1)。 */
@@ -64,6 +67,10 @@ export function effectiveRealtimeModel(cfg: Pick<StoredDesktopConfig, 'realtimeM
 /** 拨出去时交给引擎的 { model, voice }。云端模型没选音色时把缺省音色明说出来:引擎只看得到模型 id,看不出它是哪个家族。 */
 export function resolveRealtimeCall(cfg: Pick<StoredDesktopConfig, 'realtimeModelId' | 'realtimeModelUnset' | 'realtimeVoice'>, cloud: RealtimeCloud): { model: string; voice: string } {
   const model = effectiveRealtimeModel(cfg, cloud)
-  const voice = cfg.realtimeVoice?.trim() || ''
+  let voice = cfg.realtimeVoice?.trim() || ''
+  // 没选模型时生效的模型会自己变(加了百炼连接 / 登录了):存着的音色明显是另一家的就不带,交给引擎按家族挑缺省。
+  // 豆包系统音色以 _bigtts 结尾;千问的看系统音色表。手填 / 复刻的认不出来,照带(和以前一样)。
+  const doubao = isDoubaoFamily(realtimeFamilyName(model, cloud.model))
+  if (voice && (doubao ? [...OMNI_VOICES, ...AUDIO_VOICES].includes(voice) : /_bigtts$/i.test(voice))) voice = ''
   return { model, voice: voice || (model && cloud.model && model === cloud.model.id ? cloudDefaultVoice(model, cloud.model) : '') }
 }

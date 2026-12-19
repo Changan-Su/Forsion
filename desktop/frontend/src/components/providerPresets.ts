@@ -56,7 +56,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', protocol: 'openai', keyUrl: 'https://console.x.ai/' },
   { id: 'opencode', name: 'OpenCode Zen', baseUrl: 'https://opencode.ai/zen/v1', protocol: 'openai', keyUrl: 'https://opencode.ai/console' },
   { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/v1', protocol: 'openai', keyUrl: 'https://opencode.ai/console' },
-  { id: 'volcengine', baseUrl: 'https://openspeech.bytedance.com', protocol: 'openai', keyUrl: 'https://docs.volcengine.com/docs/doubao-voice/access-must-read?lang=zh', voiceOnly: true },
+  { id: 'volcengine', baseUrl: 'https://openspeech.bytedance.com', protocol: 'openai', keyUrl: 'https://docs.volcengine.com/docs/doubao-voice/access-must-read', voiceOnly: true },
 ]
 
 /** 预设 id 已被占用(同名保存会覆盖那条)时顺延成 id-2、id-3…… */
