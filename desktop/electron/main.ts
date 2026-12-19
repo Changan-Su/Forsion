@@ -5970,7 +5970,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:detail', async (_e, id: string) => {
     if (isSourceCardId(id)) return storeSources!.detail(id, mainLocale())
     const base = await marketBase()
-    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
+    // kinds = 这个客户端认识自动化(服务端对没声明的老客户端不给自动化条目的模板事实)
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}?kinds=automation`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
   })

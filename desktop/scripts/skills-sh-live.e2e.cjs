@@ -18,7 +18,7 @@ async function main() {
       res.setHeader('Content-Type', 'application/json')
       return res.end(JSON.stringify({ schema: 1, title: 'skills.sh', items: [], truncated: true }))
     }
-    if (req.url.replace(/&review=v1$/, '') === '/api/market/items?type=skill&include=storefront') {
+    if (req.url.replace(/&review=v1$/, '').replace(/&kinds=automation$/, '') === '/api/market/items?type=skill&include=storefront') {
       res.setHeader('Content-Type', 'application/json')
       return res.end(JSON.stringify({ items: [{ id: 'official-sample', type: 'skill', name: 'Forsion sample', source: 'zip',
         author: 'Forsion', publisher: 'official', installSlug: 'market-sample', summary: 'Exact fixture match', minAppVersion: '2.0.0', latestVersion: '1.0.0', downloads: 1 }] }))

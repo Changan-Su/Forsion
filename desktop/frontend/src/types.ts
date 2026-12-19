@@ -1804,6 +1804,9 @@ export interface MarketAutomationFacts {
   requiresPlugins: Array<{ id: string; name?: { zh?: string; en?: string } }>
   /** 触发类型(cond_type,如 daily_at)。 */
   trigger: string
+  /** 服务端用同一份校验结构生成的审核摘要(新服务端才有):什么时候跑、每一步(原样,参数位不代入)。有就以它为准画流程。 */
+  when?: { type: string; time?: string; timeZone?: string; interval?: string; path?: string; event?: string; columns?: string[]; match?: string; n?: number | string; params?: Record<string, string | number> }
+  steps?: Array<Record<string, unknown>>
 }
 export interface MarketIncludedAutomation {
   key: string

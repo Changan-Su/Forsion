@@ -78,6 +78,7 @@ registerMessages({
   'market.auto.statusUnknown': { zh: '暂时查不到状态', en: 'Can’t check status' },
   'market.auto.installFirst': { zh: '先装上并开着这些插件，再添加：', en: 'Install and turn on these plugins first:' },
   'market.auto.depOff': { zh: '已装上，但没开着或要重启', en: 'Installed, but off or needs a restart' },
+  'market.auto.needsReview': { zh: '添加后要你过目：它会运行 Agent、发消息或调用插件工具', en: 'Needs your review: it runs an agent, sends messages or calls plugin tools' },
   'market.auto.serverTooOld': { zh: '服务器还不支持自动化', en: 'The server doesn’t support automations yet' },
 })
 
@@ -96,13 +97,22 @@ const ruleOf = (facts: MarketAutomationFacts): Record<string, unknown> => {
   const r = facts.template?.rule
   return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : {}
 }
+/** 每一步:服务端给了审核摘要 steps 就以它为准,老服务端才从模板 rule.actions 读。 */
 const actionsOf = (facts: MarketAutomationFacts): Array<Record<string, unknown>> => {
-  const a = ruleOf(facts).actions
+  const a = Array.isArray(facts.steps) ? facts.steps : ruleOf(facts).actions
   return Array.isArray(a) ? a.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : []
 }
 
+/** 触发条件:服务端的 when 为准(type / time / interval / path / match / params),它不带的(一次性日期、equals / where)从模板补。 */
+function condOf(facts: MarketAutomationFacts): Record<string, unknown> {
+  const rule = ruleOf(facts)
+  const w = facts.when
+  if (!w || typeof w.type !== 'string') return rule
+  return { cond_type: w.type, time: w.time, interval: w.interval, match: w.match, path: w.path, params: w.params, datetime: rule.datetime, equals: rule.equals, where: rule.where }
+}
+
 function triggerText(t: T, facts: MarketAutomationFacts): string {
-  const r = ruleOf(facts)
+  const r = condOf(facts)
   const type = str(r.cond_type) || facts.trigger
   const s = (v: unknown): string => showSlots(str(v), facts)
   if (type === 'daily_at') return t('market.auto.trigger.daily_at', { time: s(r.time) })
@@ -131,7 +141,7 @@ function actionHead(t: T, a: Record<string, unknown>, facts: MarketAutomationFac
 export function AutomationFlow({ facts }: { facts: MarketAutomationFacts }) {
   const { t } = useI18n()
   const actions = actionsOf(facts)
-  const rule = ruleOf(facts)
+  const rule = condOf(facts)
   const s = (v: unknown): string => showSlots(str(v), facts)
   const shown = (v: unknown): string => (typeof v === 'string' ? s(v) : showSlots(JSON.stringify(v, null, 2) ?? '', facts))
   const node = (key: string, icon: React.ReactNode, tag: string, head: string, body?: React.ReactNode) => (
@@ -182,6 +192,7 @@ export function AutomationFlow({ facts }: { facts: MarketAutomationFacts }) {
   }
   return (
     <div className="mk-auto-flow" data-market-flow>
+      {facts.needsReview && <div className="mk-auto-label" data-market-needs-review>{t('market.auto.needsReview')}</div>}
       {node('when', <Clock size={15} />, t('market.auto.when'), triggerText(t, facts), whenBody())}
       {actions.map((a, i) => node(`do-${i}`, <Bot size={15} />, t(i ? 'market.auto.then' : 'market.auto.do'), actionHead(t, a, facts), bodyOf(a, i === actions.length - 1)))}
       {toInbox && node('then', <Inbox size={15} />, t('market.auto.then'), t('market.auto.toInbox'))}

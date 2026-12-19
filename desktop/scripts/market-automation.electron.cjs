@@ -68,7 +68,9 @@ const AUTO_CARD = card({ id: AUTO_ID, type: 'automation', name: '每日晨报', 
 const PLUGIN_CARD = card({ id: PLUGIN_ID, type: 'amadeus-plugin', name: '示例商店', summary: '一个只带自动化模板的示例插件', installSlug: PLUGIN, latestVersion: '1.0.0' })
 const AUTO_DETAIL = {
   ...AUTO_CARD, readme: '', description: '每天早上把今天的日程和待办整理成一份晨报。', githubRepoUrl: null, npmPackage: null,
-  automation: { template: TEMPLATE, rev: REV, does: ['agent_run'], needsReview: true, params: TEMPLATE.params, requiresPlugins: TEMPLATE.requiresPlugins, trigger: 'daily_at' },
+  // when / steps:服务端用同一份校验结构生成的审核摘要(详情流程以它为准)
+  automation: { template: TEMPLATE, rev: REV, does: ['agent_run'], needsReview: true, params: TEMPLATE.params, requiresPlugins: TEMPLATE.requiresPlugins, trigger: 'daily_at',
+    when: { type: 'daily_at', time: '{{param.at}}' }, steps: TEMPLATE.rule.actions },
 }
 const PLUGIN_DETAIL = {
   ...PLUGIN_CARD, readme: '', description: '一个只带自动化模板的示例插件。', githubRepoUrl: null, npmPackage: null,
@@ -262,11 +264,12 @@ async function main() {
       main: (await mk.locator('.mk-detail-actions [data-market-install]').first().textContent()).trim(),
       tags: await mk.locator('[data-market-flow] .mk-auto-tag').allTextContents(),
       prompt: await mk.locator('[data-market-flow-part="prompt"]').first().textContent(),
+      review: await mk.locator('[data-market-needs-review]').count(),
       facts: await mk.locator('[data-market-auto-fact]').allTextContents(),
     }
     const fullPrompt = PROMPT.replace('{{param.topic}}', '‹关注什么›')
-    check('M1 详情:hero「自动化」、主按钮「添加到自动化」、流程照实画(当 / 就,唯一一步是 Agent 运行、不画「发到收件箱」)、提示词全文、事实栏会做 / 需要 / 添加时要填',
-      m1.kind === '自动化' && m1.main === '添加到自动化' && m1.tags.join(',') === '当,就' && m1.prompt === fullPrompt
+    check('M1 详情:hero「自动化」、主按钮「添加到自动化」、流程按服务端 when / steps 照实画(当 / 就,唯一一步是 Agent 运行、不画「发到收件箱」)、「需要你过目」标记、提示词全文、事实栏会做 / 需要 / 添加时要填',
+      m1.kind === '自动化' && m1.main === '添加到自动化' && m1.tags.join(',') === '当,就' && m1.prompt === fullPrompt && m1.review === 1
         && m1.facts.length === 3 && /会做/.test(m1.facts[0]) && /示例商店/.test(m1.facts[1]) && /1 项 · 关注什么/.test(m1.facts[2]), JSON.stringify(m1))
     await shootStore(app, SHOTS, 'store-detail-light')
 

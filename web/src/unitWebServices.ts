@@ -49,7 +49,7 @@ export function unitWebServices(read: ReturnType<typeof unitJsonReader>, service
       },
       marketDetail: async (id: string) => {
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw Error('Invalid market item')
-        const { status, json } = await read('/market/items/' + id)
+        const { status, json } = await read('/market/items/' + id + '?kinds=automation')
         if (status !== 200 || !json || json.id !== id) throw Error('Market item unavailable')
         return json
       },
