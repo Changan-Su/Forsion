@@ -2001,7 +2001,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         // 用闭包常量 assistantId 会落到一条不存在的消息上 —— 一律走 ref.current)。
         patchMessage(sessionId, targetOf(pl), (m) => ({
           ...m, live: undefined, work: m.work ? { ...m.work, waiting: true } : m.work,
-          approvals: [...(m.approvals || []), { approvalId: pl.approvalId, runId: String(pl.runId || runId), name: pl.name, arguments: pl.arguments, preview: pl.preview || '', ...(previewI18n ? { previewI18n } : {}), status: 'pending' as const, ...(reason ? { reason } : {}), ...(remote ? { remote } : {}), ...(pl.localOnly === true ? { localOnly: true } : {}) /* P1-K3 */, ...(browser ? { browser } : {}), ...(typeof pl.toolCallId === 'string' ? { toolCallId: pl.toolCallId } : {}) }],
+          approvals: [...(m.approvals || []), { approvalId: pl.approvalId, runId: String(pl.runId || runId), name: pl.name, arguments: pl.arguments, preview: pl.preview || '', ...(previewI18n ? { previewI18n } : {}), status: 'pending' as const, ...(reason ? { reason } : {}), ...(remote ? { remote } : {}), ...(pl.localOnly === true ? { localOnly: true } : {}) /* P1-K3 */, ...(pl.pluginOnly === true ? { pluginOnly: true } : {}), ...(browser ? { browser } : {}), ...(typeof pl.toolCallId === 'string' ? { toolCallId: pl.toolCallId } : {}) }],
         }))
         if (typeof pl.agentSlug === 'string') setTeamStatus(sessionId, pl.agentSlug, 'waiting')
         break
@@ -4378,6 +4378,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
     // P1-K3:受保护路径的审批只能在执行它的电脑上批准(引擎 403 APPROVAL_LOCAL_ONLY)—— 卡保持待批(还能拒绝),不写成「发送失败」
     if (!r.ok && r.code === 'APPROVAL_LOCAL_ONLY') { get().toast(get().tr('approval.localOnlyToast'), true); return false }
+    // 插件任务预授权:只有发起任务的插件能批(引擎 403 APPROVAL_PLUGIN_ONLY)—— 同上,卡保持待批、还能拒绝
+    if (!r.ok && r.code === 'APPROVAL_PLUGIN_ONLY') { get().toast(get().tr('approval.pluginOnlyToast'), true); return false }
     // 其余失败必须上屏(设备页改了命令 → 引擎 400 REMOTE_ARGS_OVERRIDE_FORBIDDEN;以前静默吞掉,卡片挂着、按钮像没反应)
     if (!r.ok) { get().toast(get().tr('approval.sendFail', { e: r.message || 'HTTP' }), true); return false }
     return true

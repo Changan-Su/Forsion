@@ -10,7 +10,8 @@ import { createRun, getRun, listEventsFrom } from '../services/runStore.js';
 import { subscribe } from '../services/eventBus.js';
 import { listPrompts } from '../services/pendingPromptIndex.js';
 import { readProjectSettings } from '../services/projectContext.js';
-import { normalizeApprovalMode, storedApprovalMode, type ApprovalMode } from '../services/approvals.js';
+import { listRunApprovals, normalizeApprovalMode, resolvePluginApproval, storedApprovalMode, type ApprovalMode } from '../services/approvals.js';
+import { clearRunPreauth, endPluginPreauthRuns, readPreauthConsent, registerRunPreauth, revokePreauthConsent } from '../services/pluginRunPreauth.js';
 import { getAgent } from '../agents/agentRegistry.js';
 import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
@@ -21,6 +22,35 @@ export interface PluginRunStart {
   agentSlug?: string; engineId?: string; engineModelId?: string; planMode?: boolean;
   parentSessionId?: string; sessionId?: string; requestId?: string; title?: string;
   readOnly?: boolean; toolNames?: string[]; resumeSessionId?: string;
+  /** Request (not a grant): in this run's main loop only, this plugin's own tools declared `approval: 'command'` that
+   *  also declare `confirmRequired` skip per-call approval in approval mode 'auto-edit'. Takes effect only while the
+   *  user's consent for this plugin is on record (asked once, on a host card the plugin cannot approve). Ignored for
+   *  read-only and external-engine runs. Never stored in the session config. Disabling the plugin stops these runs.
+   *  'all' also skips those tools' confirmRequired asks, only with the user's separate all-level consent (its own host
+   *  card); without it the run gets the standard level. */
+  preauthorizeOwnTools?: boolean | 'all';
+}
+/** Consent state for task pre-authorization. 'granted-all' = the 'all' level (includes the standard one).
+ *  'unknown' = the record could not be read; treat it as not granted. */
+export type PluginPreauthConsent = 'granted' | 'granted-all' | 'none' | 'unknown';
+/** A pending approval in one of this plugin's task runs. */
+export interface PluginRunApproval {
+  approvalId: string;
+  tool: string;
+  /** Sanitized card text (English). */
+  preview: string;
+  previewI18n?: { key: string; vars?: Record<string, string | number> };
+  reason?: { kind: string; mode?: string; rule?: string; detail?: string };
+  /** answerApproval(…, 'approve', { source: 'native-gesture' }) would be accepted: a main-loop card of a run this
+   *  plugin started, bound to this plugin's own implementation, not local-only, not the consent card, run not remote. */
+  canApprove: boolean;
+  /** answerApproval(…, 'reject') would be accepted: same run, and its own tool or the consent card. */
+  canReject: boolean;
+}
+export interface PluginApprovalAnswerOptions {
+  /** Only pass this for a native user gesture (a click or key press the user made on a native surface you own).
+   *  Never for model output, renderer messages, timers, or input the plugin synthesized itself. Required to approve. */
+  source?: 'native-gesture';
 }
 /** Metadata only; a normal session's identity never grants plugin task ownership. */
 export interface PluginRunContext {
@@ -47,6 +77,12 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
     if (!session || session.kind !== 'task' || decode(session.agent_config).pluginOwner !== owner) throw new Error('Task session not owned by this plugin');
     return session;
   };
+  // Disabled: stop this plugin's pre-authorized runs and drop their registrations (the plugin can no longer stop them).
+  own(() => {
+    const ids = endPluginPreauthRuns(owner);
+    if (ids.length) void import('../services/agentLoop.js').then(({ abortRun }) => { for (const id of ids) abortRun(id); })
+      .catch((e: any) => console.warn(`[plugin-runs] could not stop pre-authorized task runs of ${owner}: ${e?.message || e}`));
+  });
   const owned = async (runId: string, userId: string) => {
     check();
     const run = await getRun(runId);
@@ -118,12 +154,18 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
           [sessionId, p.userId, deps().profile.appId, (p.title || p.prompt).slice(0, 200), modelId || null, p.parentSessionId || null, cwd, path.basename(cwd), false, JSON.stringify(config)],
         );
         else await query('UPDATE chat_sessions SET agent_config = ?, model_id = ? WHERE id = ? AND user_id = ?', [JSON.stringify(config), modelId || null, sessionId, p.userId]);
+        // Pre-authorization request lives in this run's input only (agent_config is spread into later runs above).
+        const preauth = (p.preauthorizeOwnTools === true || p.preauthorizeOwnTools === 'all') && !config.pluginReadOnly && !p.engineId;
         await createRun({ id: runId, sessionId, userId: p.userId, appId: deps().profile.appId,
           modelId, assistantMessageId: randomUUID(), input: { pluginOwner: owner, origin: 'client', approvalTray: true,
-            message: p.prompt, userMessageId: randomUUID(), attachments: [], agentConfig: config } });
-        const { enqueueRun } = await import('../services/agentLoop.js');
-        // Persisted runs survive a UI plugin toggle. Existing approvals remain native.
-        enqueueRun(sessionId, runId);
+            message: p.prompt, userMessageId: randomUUID(), attachments: [], agentConfig: config, ...(preauth ? { pluginPreauth: true } : {}) } });
+        // In memory, keyed by run id, cleared when the run settles; an engine restart drops it (per-call asks again).
+        if (preauth) registerRunPreauth(runId, { owner, userId: p.userId, sessionId, alive, ...(p.preauthorizeOwnTools === 'all' ? { level: 'all' as const } : {}) });
+        try {
+          const { enqueueRun } = await import('../services/agentLoop.js');
+          // Persisted runs survive a UI plugin toggle. Existing approvals remain native.
+          enqueueRun(sessionId, runId);
+        } catch (e) { if (preauth) clearRunPreauth(runId); throw e; }
         return { sessionId, runId };
       });
       locks.set(key, work);
@@ -160,7 +202,49 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
       const run = await owned(runId, userId);
       return { runId, sessionId: run.session_id, status: run.status, error: run.error,
         externalSessionId: decode(run.result).externalSessionId,
-        tokens: run.tokens_total, summary: String(decode(run.result).content || '').slice(-16000), waiting: listPrompts().filter(p => p.runId === runId).map(p => p.kind) };
+        tokens: run.tokens_total, summary: String(decode(run.result).content || '').slice(-16000), waiting: listPrompts().filter(p => p.runId === runId).map(p => p.kind),
+        approvals: listRunApprovals(runId).length };
+    },
+    /** Pending approvals in one of this plugin's runs, oldest first, with what this plugin may do about each. */
+    async approvals(runId: string, userId: string): Promise<PluginRunApproval[]> {
+      await owned(runId, userId);
+      // Same rule answerApproval and the resolver enforce (approvals.ts pluginAnswerRights).
+      return listRunApprovals(runId, owner).map(a => ({
+        approvalId: a.approvalId, tool: a.tool, preview: a.preview,
+        ...(a.previewI18n ? { previewI18n: a.previewI18n } : {}), ...(a.reason ? { reason: a.reason } : {}),
+        canApprove: a.pluginCanApprove,
+        canReject: a.pluginCanReject,
+      }));
+    },
+    /** Answer an approval in one of this plugin's own runs. Approve needs `{ source: 'native-gesture' }`.
+     *  Returns false when it is no longer pending. Throws when this plugin may not answer it that way. */
+    async answerApproval(runId: string, userId: string, approvalId: string, decision: 'approve' | 'reject', opts?: PluginApprovalAnswerOptions): Promise<boolean> {
+      if (decision !== 'approve' && decision !== 'reject') throw new Error('Decision must be approve or reject');
+      if (decision === 'approve' && opts?.source !== 'native-gesture') throw new Error('Approving needs a native user gesture');
+      const run = await owned(runId, userId);
+      // Only runs this plugin started itself, on this device.
+      if (decode(run.input).pluginOwner !== owner) throw new Error('Run not started by this plugin');
+      if (effectiveRemote({ runId })) throw new Error('Remote task runs cannot be answered by a plugin');
+      const item = listRunApprovals(runId, owner).find(a => a.approvalId === approvalId);
+      if (!item) return false;
+      if (decision === 'approve' && !item.pluginCanApprove) throw new Error('This approval cannot be approved by this plugin');
+      if (decision === 'reject' && !item.pluginCanReject) throw new Error('This approval cannot be answered by this plugin');
+      check(); // still enabled after the lookups
+      return resolvePluginApproval(approvalId, runId, owner, decision);
+    },
+    /** This user's consent for this plugin's task pre-authorization ('unknown' = unreadable record = not granted). */
+    async preauthConsent(userId: string): Promise<PluginPreauthConsent> {
+      check();
+      if (typeof userId !== 'string' || !userId.trim()) throw new Error('Authenticated user is required');
+      return readPreauthConsent(userId, owner);
+    },
+    /** Withdraw this user's consent (`{ level: 'all' }`: only the 'all' level; the standard consent stays). Always
+     *  safe; applies to running tasks at their next tool call, and an open consent card in the affected runs is closed
+     *  as declined. `persisted: false` = the record on disk could not be updated; tell the user it may return after a restart. */
+    async revokePreauthConsent(userId: string, opts?: { level?: 'all' }): Promise<{ persisted: boolean }> {
+      if (typeof userId !== 'string' || !userId.trim()) throw new Error('Authenticated user is required');
+      if (opts !== undefined && (opts === null || typeof opts !== 'object' || (opts.level !== undefined && opts.level !== 'all'))) throw new Error('Unknown revoke level');
+      return revokePreauthConsent(userId, owner, opts?.level === 'all' ? { level: 'all' } : undefined);
     },
     async events(runId: string, userId: string, cursor = 0) {
       await owned(runId, userId);

@@ -8,7 +8,7 @@
  * 来源行(P1 · K1):远程会话发起的审批在标题下写「来自远程会话 · 设备名」(调用方经 hub → 本机 unitWeb 验过)或按来路写
  * 「账号下未识别的客户端 / 局域网配对设备 / 点对点直连」。本机 run 不带 remote,不显示。设备名是不可信串,只进文本节点。
  */
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ShieldQuestion, Check, CheckCheck, Globe, X } from 'lucide-react'
 import type { ApprovalRequest } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { DiffView } from './DiffView'
@@ -17,6 +17,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { alwaysAllowWorks, answeredByText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
 import { capsForRef } from '../services/engine/targetCaps'
 import { refForSession, useSessionHostName } from '../services/engine/targets'
+import { kickToolOwners, useEngineTools } from '../amadeus/plugins/toolResultCards'
 
 export { MODE_KEY }
 
@@ -43,6 +44,7 @@ registerMessages({
   'approval.byRegisteredDevice': { zh: '在已登记设备上', en: 'on a registered device' },
   'approval.byOther': { zh: '在另一台设备上', en: 'on another device' },
   'approval.byChannel': { zh: '经消息通道', en: 'via a messaging channel' },
+  'approval.byPlugin': { zh: '在发起任务的插件里', en: 'in the plugin that started the task' },
   // 散文类预览(approval_request.previewI18n):en 与引擎 webPublishPreview / accountActionPreview 逐字相同
   'approval.preview.webPublish': {
     zh: '把 {path} 发布为 Forsion 网页「{name}」（链接名：{slug}）。\n拿到链接的人都能打开。文件存进你的 Forsion 云盘，计入云盘用量。如果你已有名为 {slug} 的网页，它会被替换。',
@@ -64,7 +66,31 @@ registerMessages({
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
     en: 'Forsion account: send this feedback to the Forsion team:\n{message}',
   },
+  // 插件任务预授权的一次性同意卡(引擎 pluginRunPreauth.consentPreview;{plugin} = 引擎给的插件 id,不按工具名换显示名)
+  'approval.preview.pluginPreauthConsent': {
+    zh: '插件「{plugin}」：在它自己发起的任务里，它的电脑操作不再逐次问你。\n插件标了要确认的动作（发送、删除、付款、密码）照样会问。其他工具（命令行、写文件、别的插件）仍按你的审批设置。',
+    en: 'Plugin "{plugin}": allow its computer actions to run without asking each time, in tasks this plugin starts.\nActions the plugin marks as needing confirmation (sending, deleting, payments, passwords) will still ask. Other tools (shell commands, file writes, other plugins) keep your approval setting.',
+  },
+  // 「全不问」一级的同意卡(preauthorizeOwnTools: 'all'):明说发送、删除、付款、输密码都不再问
+  'approval.preview.pluginPreauthConsentAll': {
+    zh: '插件「{plugin}」：在它自己发起的任务里，它的所有电脑操作都不再问你。\n包括发送消息、删除、付款、往密码框输入：它会不经询问直接去做。其他工具（命令行、写文件、别的插件）仍按你的审批设置。',
+    en: 'Plugin "{plugin}": allow ALL its computer actions to run without asking, in tasks this plugin starts.\nThis includes sending messages, deleting, making payments and typing into password fields: it will do these without asking you. Other tools (shell commands, file writes, other plugins) keep your approval setting.',
+  },
+  // 只有发起任务的插件能批的卡:这里只给「拒绝」(引擎对批准回 403 APPROVAL_PLUGIN_ONLY)
+  'approval.pluginOnly': { zh: '请在屏幕上的浮层里确认', en: 'Confirm in the overlay on your screen' },
+  'approval.pluginOnlyNamed': { zh: '请在屏幕上「{plugin}」的浮层里确认', en: 'Confirm in the "{plugin}" overlay on your screen' },
+  'approval.consentLocalOnly': { zh: '只能在执行这个任务的电脑上同意', en: 'This can only be allowed on the computer running the task' },
 })
+
+/** 插件工具的主人显示名(manifest name / nameEn,按界面语言);名单里没有 → undefined(调用方退回插件 id)。 */
+function usePluginOwnerName(tool: string, wanted: boolean): string | undefined {
+  const { locale } = useI18n()
+  const owner = useEngineTools((s) => (wanted ? s.toolOwner[tool] : undefined))
+  const loaded = useEngineTools((s) => s.loaded)
+  useEffect(() => { if (wanted && !owner && !loaded) kickToolOwners() }, [wanted, owner, loaded])
+  if (!owner) return undefined
+  return (locale === 'en' ? owner.nameEn || owner.name : owner.name) || undefined
+}
 
 /** P1-K3:本页点过决定的审批 id(托盘与内嵌两处渲染同一张卡,状态放模块级)。收起后「在哪答的」对答复方自己不写。 */
 const decidedHere = new Set<string>()
@@ -91,7 +117,9 @@ export const ApprovalCard: React.FC<{
   const { t } = useI18n()
   const remote = isRemoteApprover(sessionId)
   const hostName = useSessionHostName(sessionId) // M1B:「在执行的电脑上(名字)」;只取名册给的名字,不取兜底称呼(S4:本会话所在的那台)
-  const isBash = req.name === 'run_bash'
+  // 插件预授权的同意卡借的是触发它的那个工具名:一律按同意卡画,不走按工具名分的编辑器 / diff / git 卡身(否则同意文案被盖掉)
+  const consent = req.reason?.kind === 'consent'
+  const isBash = req.name === 'run_bash' && !consent
   const initialCmd = (() => {
     if (!isBash || !req.arguments) return ''
     try { return String(JSON.parse(req.arguments).command ?? '') } catch { return '' }
@@ -112,9 +140,9 @@ export const ApprovalCard: React.FC<{
   const cmdHidden = SPOOF_RE.test(cmd)
   const cmdWideBlank = WIDE_BLANK_RE.test(cmd)
   const resolved = req.status !== 'pending'
-  const diff = useMemo(() => (isBash ? null : toolDiffText(req.name, req.arguments)), [isBash, req.name, req.arguments])
+  const diff = useMemo(() => (isBash || consent ? null : toolDiffText(req.name, req.arguments)), [isBash, consent, req.name, req.arguments])
   // git_commit / git_push / git_pull / git_publish:标题与卡身换成结构化的(提交哪些文件、推到哪个站、用谁的账号,现读);读不到照旧显示引擎写的说明
-  const git = useGitApproval(req.name, req.arguments, sessionId, !resolved && !remote)
+  const git = useGitApproval(consent ? '' : req.name, req.arguments, sessionId, !resolved && !remote && !consent)
 
   // 动作落在用户自己的浏览器标签上(12-07 按网站放行,用户定):卡上写网站;「总允许」换成「允许 <网站>」——
   // 只在引擎说这个网站管得到(siteGrant:有网站、不是页内执行 JS)时给;远端页不给(引擎也只按单次批准算)。
@@ -122,13 +150,18 @@ export const ApprovalCard: React.FC<{
   const host = browser?.site ? approvalSiteHost(browser.site) : ''
   const hostShort = host.length > 40 ? `…${host.slice(-39)}` : host // 长主机名留尾巴(mail.google.com 那段才认得出),全名在 title 里
   // 「总允许」对 escalate / custom-ask / protected 无效(引擎不落),按钮不给 —— 规则见 approvalReason.ts。
-  const alwaysWorks = alwaysAllowWorks(req.reason) && !remote && !browser
-  const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote
+  // 只有发起任务的插件能批(它的工具标了要人确认,且这个任务预授权了):这里只留「拒绝」,批准去插件的浮层
+  const pluginOnly = req.pluginOnly === true
+  // 同意卡上的插件只认引擎给的主人(reason.detail / previewI18n.vars.plugin),不按工具名查显示名:同名工具可能属于别的插件
+  const ownerName = usePluginOwnerName(req.name, pluginOnly && !consent)
+  const pluginLabel = (consent ? req.reason?.detail : ownerName) || ''
+  const alwaysWorks = alwaysAllowWorks(req.reason) && !remote && !browser && !pluginOnly
+  const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote && !pluginOnly
   const why = approvalReasonText(req.reason, t as (k: string, v?: Record<string, unknown>) => string)
   const source = approvalRemoteText(req.remote, t as (k: string, v?: Record<string, unknown>) => string)
 
   // P1-K3:受保护路径的审批只能在执行它的电脑上批准 —— 远端页不给「批准 / 总允许」(引擎也会 403),「拒绝」照留。
-  const approveHere = !(req.localOnly && remote)
+  const approveHere = !(req.localOnly && remote) && !pluginOnly
   const answeredWhere = resolved
     ? answeredByText(req.answeredBy, { remotePage: remote, answeredHere: decidedHere.has(req.approvalId), hostName }, t as (k: string, v?: Record<string, unknown>) => string)
     : ''
@@ -187,7 +220,8 @@ export const ApprovalCard: React.FC<{
           {git?.body}
           {diff && <div className="approval-diff"><DiffView text={diff} side={false} /></div>}
           {remote && !resolved && approveHere && <div className="approval-why" data-remote-readonly>{t('approval.remoteReadOnly')}</div>}
-          {!resolved && !approveHere && <div className="approval-why" data-local-only>{t('approval.localOnly')}</div>}
+          {!resolved && pluginOnly && <div className="approval-why" data-plugin-only>{pluginLabel ? t('approval.pluginOnlyNamed', { plugin: pluginLabel }) : t('approval.pluginOnly')}</div>}
+          {!resolved && !approveHere && !pluginOnly && <div className="approval-why" data-local-only>{t(consent ? 'approval.consentLocalOnly' : 'approval.localOnly')}</div>}
         </>
       )}
       {!resolved && (

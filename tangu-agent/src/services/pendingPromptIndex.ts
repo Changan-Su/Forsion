@@ -24,7 +24,7 @@ import { query } from '../core/db.js';
 import { effectiveRemote, remoteOf, type RemoteCallerKind, type RemoteInfo, type RemoteVia } from './remoteOrigin.js';
 
 export type PromptKind = 'approval' | 'inquiry' | 'plan';
-export type AnswerVia = 'local' | 'tunnel' | 'p2p' | 'lan' | 'remote' | 'channel';
+export type AnswerVia = 'local' | 'tunnel' | 'p2p' | 'lan' | 'remote' | 'channel' | 'plugin'; // plugin = the run's owner plugin answered (callerName = plugin id)
 /** 谁答的。remote = 带 x-forsion-remote 但 via 不在契约内;callerUnit / callerName 只在 K1 验过的隧道调用方上有。 */
 export interface AnswerBy { via: AnswerVia; callerUnit?: string; callerName?: string }
 

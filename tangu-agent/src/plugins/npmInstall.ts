@@ -386,6 +386,8 @@ export async function uninstallPlugin(id: string): Promise<{ dir: string }> {
   rmSync(dir, { recursive: true, force: true }); // symlink 时删链接本身
   try { const { clearPluginData } = await import('./settingsStore.js'); await clearPluginData(id); } catch { /* 设置清理失败不致命 */ }
   try { const { unregisterPlugin } = await import('./registry.js'); unregisterPlugin(id); } catch { /* 内存注销失败不致命 */ }
+  // Uninstall drops every user's task pre-authorization consent for this plugin (in memory even if the file cannot be rewritten).
+  try { const { clearPluginPreauthConsents } = await import('../services/pluginRunPreauth.js'); clearPluginPreauthConsents(id); } catch { /* consent cleanup is best effort */ }
   return { dir };
 }
 

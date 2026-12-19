@@ -14,7 +14,7 @@
 import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { getRunForUser } from '../services/runStore.js';
-import { resolveApproval, approvalLocalOnly, customRules, APPROVAL_LOCAL_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
+import { resolveApproval, approvalLocalOnly, approvalIsConsent, approvalApproveRefusal, customRules, APPROVAL_LOCAL_ONLY_BODY, APPROVAL_PLUGIN_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
 import { saveSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { resolveInquiry } from '../services/inquiries.js';
@@ -163,6 +163,12 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
   safeWrite(`data: ${JSON.stringify({ type: 'snapshot', rev: promptsRev(), items: listPrompts().map(wireOf) })}\n\n`);
 });
 
+/** The TCP peer is this machine (IPv4 / IPv6 loopback, including the IPv4-mapped form). */
+function isLoopbackPeer(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return addr === '::1' || /^(::ffff:)?127\./.test(addr);
+}
+
 router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -183,6 +189,15 @@ router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (r
     // 一律 403,条目照旧在等;拒绝照收。不在等 / 不属于这条 run(null)落到下面的 410,不在这里泄露存在性。
     if (remoteAnswer && effective !== 'reject' && approvalLocalOnly(req.params.approvalId, req.params.runId) === true) {
       return res.status(403).json(APPROVAL_LOCAL_ONLY_BODY);
+    }
+    // Plugin pre-authorization consent card (both levels): a missing remote header is not proof the answer comes from
+    // this machine (standalone can listen on a network address), so approving it also needs a loopback connection.
+    if (effective !== 'reject' && approvalIsConsent(req.params.approvalId, req.params.runId) === true && !isLoopbackPeer(req.socket?.remoteAddress)) {
+      return res.status(403).json(APPROVAL_LOCAL_ONLY_BODY);
+    }
+    // Must-confirm card in a pre-authorized plugin task: approve only through the owner plugin; reject still works here.
+    if (effective !== 'reject' && approvalApproveRefusal(req.params.approvalId, req.params.runId) === 'plugin-only') {
+      return res.status(403).json(APPROVAL_PLUGIN_ONLY_BODY);
     }
 
     const raw = req.body?.argsOverride;

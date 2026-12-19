@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, pluginProviderOwner, type ToolDef, type ToolProvider, type ToolPluginOwner } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -307,11 +307,13 @@ export function toolAvailable(name: string, ctx: ToolContext): boolean {
 
 // Providers often allocate new definitions/functions on every enumeration. Bind the
 // registration and its declared schema together, and keep the original executor.
-interface ToolBinding {
+export interface ToolBinding {
   source: object;
   signature: string;
   execute?: ToolDef['execute'];
   guarded: boolean;
+  /** The resolved definition this step offered (its capabilities are the ones the approval gate reads). */
+  tool?: ToolDef;
 }
 export interface ToolStep {
   definitions: Tool[];
@@ -408,8 +410,8 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     if (!source) continue;
     const caps = mergeCapabilities(name, tool);
     bindings.set(name, {
-      source, signature: bindingSignature(definition, tool), execute: tool?.execute,
-      guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
+      source, signature: bindingSignature(definition, tool), execute: tool?.execute, tool,
+      guarded:!provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
     });
   }
   return defs;
@@ -457,6 +459,23 @@ export function deferredCatalogSection(catalog: ReadonlyArray<{ name: string; hi
  *  重算(9.5 万上下文的 Auto 上一次约 45 点),外加 load_tools 本身那次调用。图还在窗口里就一直带着,defs 跨 run 不变。
  *  ponytail: 只认原生 image_url parts —— 转写成文字的(主模型看不了图)不预载,照旧走 load_tools。 */
 const IMAGE_CONTEXT_PRELOADS = ['edit_image', 'generate_image'];
+/** A plugin task that named its own tools (plugins/runs.ts start toolNames) gets the on-demand ones among them from the
+ *  first step, without a load_tools round: only names in this run's deferred catalog whose resolved implementation is
+ *  the owner plugin's own. Visibility only; approvals are unchanged. */
+export function pluginTaskUnlocks(ctx: ToolContext, owner: string, names: unknown, catalog: ReadonlyArray<{ name: string }>): string[] {
+  if (!owner || !Array.isArray(names) || !names.length) return [];
+  const inCatalog = new Set(catalog.map((t) => t.name));
+  const sources = new Map<string, ToolProvider>();
+  resolveTools(currentProfile(ctx), ctx, undefined, undefined, sources);
+  const out: string[] = [];
+  for (const raw of names) {
+    if (typeof raw !== 'string') continue;
+    const name = canonicalToolName(raw);
+    if (inCatalog.has(name) && pluginProviderOwner(sources.get(name)) === owner && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
 export function deferredUnlocksFromHistory(
   history: ReadonlyArray<{ tool_calls?: ToolCall[]; content?: unknown }>,
   catalog: ReadonlyArray<{ name: string; group?: string }>,
@@ -639,6 +658,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     if (binding.source !== (sources?.get(name) ?? ctx.customTools?.get(name) ?? ctx.mcpTools?.get(name))) return notStarted('changed');
     if (step.signal?.aborted && (binding.guarded || ctx.userConfirmedCall)) return notStarted('steered');
   }
+  if (ctx.stillPreauthorized && ctx.stillPreauthorized() !== true) return notStarted('changed');
   const impl: ToolDef | undefined = available.get(name);
   const redirect = macAppShellRoute(call, ctx, available);
   if (redirect) return { toolCallId: call.id, name, isError: true, result: redirect };
@@ -724,6 +744,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
             scopedCtx.signal?.throwIfAborted();
             const block = step && toolStepBlock(step, name, ctx, ctx.userConfirmedCall);
             if (block) throw new BeforeToolStart(block);
+            // Approved only by plugin task pre-authorization: last look right before it starts (agentLoop re-gates earlier).
+            if (ctx.stillPreauthorized && ctx.stillPreauthorized() !== true) throw new BeforeToolStart('changed');
             reportOpen = true;
             try { return String(await (binding?.execute ?? impl.execute)(args, scopedCtx)); }
             finally { reportOpen = false; }

@@ -19,7 +19,17 @@ description: 插件在桌面本地创建隐藏任务会话、Git 工作区与定
 | `runs.followupParent(options)` | 仅从子任务关联的、工具受限的总管会话续跑；固定请求 ID 防重复，仍走原生审批。 |
 | `sdk.engines.list()` | 列出本机外部引擎与可用性，不证明 CLI 已登录。 |
 
-`runs.start` 支持 `readOnly`、`toolNames` 和外部 `resumeSessionId`。工具列表只能包含所属插件的工具和显式 `ask_user`。原生只读任务使用精确的读取工具白名单，原生续聊不能自行解除。外部只读模式只接受明确适配的 Claude Code/Codex ACP 身份和能力；未知适配器拒绝。Claude 禁用内置工具与用户工具配置，受限 MCP 仍经宿主逐项审批（包括批准时修改过的参数）；Codex 使用原生 read-only 沙箱。恢复外部会话必须匹配引擎和工作目录，并要求适配器支持 session/load。
+`runs.start` 支持 `readOnly`、`toolNames` 和外部 `resumeSessionId`。工具列表只能包含所属插件的工具和显式 `ask_user`。原生只读任务使用精确的读取工具白名单，原生续聊不能自行解除。外部只读模式只接受明确适配的 Claude Code/Codex ACP 身份和能力；未知适配器拒绝。Claude 禁用内置工具与用户工具配置，受限 MCP 仍经宿主逐项审批（包括批准时修改过的参数）；Codex 使用原生 read-only 沙箱。恢复外部会话必须匹配引擎和工作目录，并要求适配器支持 session/load。申请了预授权（`preauthorizeOwnTools: true`，不论同意记录是否生效）的原生任务里，`toolNames` 列出的本插件按需工具会在开跑时直接装好，不用等模型去要；其他原生任务照旧不看这个列表。它不限制任务能用的核心工具。
+
+### 任务预授权与插件回答审批
+
+`runs.start({ ..., preauthorizeOwnTools: true })` 是申请，不是授权：只在这一个原生任务的主循环里，本插件自己实现、且同时声明了 `approval: 'command'` 和 `capabilities.confirmRequired` 的工具跳过逐次审批（审批模式按「自动编辑」算）。归属和声明都取实际执行的那份实现，核心或别的插件的同名工具一律不算。每个任务最多问一次：第一次走到这类工具时（哪怕这次调用 `confirmRequired` 要求确认）先出一张宿主同意卡（只能在本机界面上答，插件答不了），答完再轮到这次调用自己的确认；拒绝后这个任务不再问，照用户的审批档走；同意记录读不到或保存失败都按没同意处理。只读任务、外部引擎任务不生效，也不写进会话，后续任务不继承。插件被停用时，引擎会停掉它申请了预授权的任务。用 `runs.preauthConsent(userId)` 查（`granted` / `granted-all` / `none` / `unknown`），`runs.revokePreauthConsent(userId)` 撤回；撤回时还开着的同意卡按拒绝关掉。
+
+`preauthorizeOwnTools: 'all'` 再多申请一级「全不问」：这个任务里，上面那些工具的 `confirmRequired` 要求确认的调用也直接执行（发送、删除、付款、输密码都不再问）。它要用户另给一次「全不问」级的同意，同意卡是另一段明说这些动作会不经询问直接做的文案，时机和规矩同上（只能本机答，插件答不了）；没拿到这一级就按标准预授权走，`confirmRequired` 照问；拒绝这张卡不影响已有的标准同意。这一级只对申请了 `'all'` 的任务生效，只申请标准的任务看到的照旧是 `granted`。`runs.revokePreauthConsent(userId, { level: 'all' })` 只撤这一级。旧引擎不认 `'all'`（整个预授权不生效）。没有专门的能力标志：旧引擎也有 `preauthConsent`，只有它答过 `granted-all` 才说明这台引擎认级别；在那之前别带 `{ level: 'all' }` 去撤，旧引擎会忽略这个参数、把标准同意一起撤掉（方向是收紧，用户要重新同意）。只认 `granted` 的旧写法要改成 `granted` 和 `granted-all` 都算同意。
+
+`confirmRequired(args, call)` 只在申请了预授权的本插件任务里、对本插件自己的实现调用，别处不调用、照用户的审批设置走。返回非空字符串就必须有人确认（字符串显示在卡上），抛错或返回其他值也按要确认处理；它压过预授权、会话「总是允许」、自定义放行规则和完全自动，无人值守 / 远程任务直接拒绝这次调用。这种卡在任务主循环里只能经插件批准（`runs.answerApproval(..., 'approve', { source: 'native-gesture' })`，只用于用户在你自己的原生界面上的真实点击或按键），宿主卡只给拒绝；子代理里的调用照样检查，但出的是普通宿主卡，插件答不了。`call.preauthorized` 用的就是引擎跳过逐次审批的同一个判断。批准后执行时 `ctx.userConfirmedCall === true`，动手前再核一次目标。
+
+`runs.approvals(runId, userId)` 列出本插件任务里待答的审批，`canApprove` / `canReject` 和 `answerApproval` 的判断完全一致。这些方法在旧引擎上没有：先判断是否存在，没有就请用户在 Forsion 里处理审批。
 
 ## 沿用当前会话的项目与模型
 

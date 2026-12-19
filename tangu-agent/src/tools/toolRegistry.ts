@@ -708,6 +708,17 @@ export function declaredPreflight(...args: Parameters<typeof declaredPreflightUn
 }
 
 /**
+ * The plugin that registered this provider, if it is a plugin provider in the global registry right now
+ * (plugins/bootstrap stamps ownerPlugin; app tool providers and core providers return undefined).
+ * Plugin task pre-authorization and capabilities.confirmRequired look only at the implementation a call is bound to.
+ */
+export function pluginProviderOwner(source: object | undefined): string | undefined {
+  const p = source as ToolProvider | undefined;
+  if (!p || p.origin !== 'plugin' || typeof p.ownerPlugin !== 'string' || !p.ownerPlugin || !providers.includes(p)) return undefined;
+  return p.ownerPlugin;
+}
+
+/**
  * 审批前参数校验用:只取全由插件提供的同名工具的静态参数 schema。
  * 任一匹配的 provider 不是插件、定义随 ctx 变化、parameters 不是对象或没有匹配 → 跳过校验。
  */
