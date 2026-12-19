@@ -97,33 +97,45 @@ export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: numb
 
 /** 手机:改话题名 / 挪段的原生版(桌面浮层 TopicEditPop 的同一套动作和词条)。宿主没接住 → false(调用方退回网页浮层);
  *  用户关掉半屏 / 输入框取消 = 接住了、什么也不做。写完重拉一次;失败给一句提示。 */
+let nativeTopicEditing = false
 async function editTopicNative(sessionId: string, topic: string, segment: string[], t: T): Promise<boolean> {
-  const others = [...new Set(dmTagsNow(sessionId).map((x) => x.topic))].filter((x) => x !== topic)
-  const MOVE = 'move:', NEW = 'new'
-  const out = await presentNativeMenu({
-    title: t('dm.topic.edit', { name: topic }),
-    sections: [
-      { items: [{ id: 'rename', label: t('dm.topic.rename') }] },
-      ...(segment.length ? [{ title: t('dm.topic.moveTo'), items: [...others.map((x) => ({ id: MOVE + x, label: x })), { id: NEW, label: t('dm.topic.newTopic') }] }] : []),
-    ],
-  })
-  if (!out.handled) return false
-  const id = out.value?.id
-  if (!id) return true
-  const ask = (title: string, initial: string, confirm: string): Promise<string | null> =>
-    presentNativePrompt({ title, initial, ...(initial ? {} : { placeholder: t('dm.topic.newTopic') }), confirm, cancel: t('common.cancel') })
-      .then((r) => (r.handled && r.value ? r.value.text.trim() : null))
-  const target = targetForSession(sessionId)
-  let job: Promise<unknown> | null = null
-  if (id === 'rename') {
-    const to = await ask(t('dm.topic.rename'), topic, t('dm.topic.save'))
-    if (to && to !== topic) job = renameDmTopic(target, sessionId, topic, to)
-  } else if (segment.length) {
-    const to = id === NEW ? await ask(t('dm.topic.newTopic'), '', t('dm.topic.move')) : id.startsWith(MOVE) ? id.slice(MOVE.length) : null
-    if (to && to !== topic) job = moveDmTopic(target, sessionId, segment, to)
+  // 连点两下:第二下不再起一张(安卓起第二张会把第一张顶掉,流程断在半路)
+  if (nativeTopicEditing) return true
+  nativeTopicEditing = true
+  try {
+    const others = [...new Set(dmTagsNow(sessionId).map((x) => x.topic))].filter((x) => x !== topic)
+    const MOVE = 'move:', NEW = 'new'
+    const out = await presentNativeMenu({
+      title: t('dm.topic.edit', { name: topic }),
+      sections: [
+        { items: [{ id: 'rename', label: t('dm.topic.rename') }] },
+        ...(segment.length ? [{ title: t('dm.topic.moveTo'), items: [...others.map((x) => ({ id: MOVE + x, label: x })), { id: NEW, label: t('dm.topic.newTopic') }] }] : []),
+      ],
+    })
+    if (!out.handled) return false
+    const id = out.value?.id
+    if (!id) return true
+    // 输入框:宿主没接住 = undefined(退回网页浮层,别当成取消);取消 = null;话题名照引擎的规矩截到 40 字
+    const ask = (title: string, initial: string, confirm: string): Promise<string | null | undefined> =>
+      presentNativePrompt({ title, initial, ...(initial ? {} : { placeholder: t('dm.topic.newTopic') }), confirm, cancel: t('common.cancel') })
+        .then((r) => (!r.handled ? undefined : r.value ? [...r.value.text.trim()].slice(0, 40).join('').trim() || null : null))
+    const target = targetForSession(sessionId)
+    let job: Promise<unknown> | null = null
+    if (id === 'rename') {
+      const to = await ask(t('dm.topic.rename'), topic, t('dm.topic.save'))
+      if (to === undefined) return false
+      if (to && to !== topic) job = renameDmTopic(target, sessionId, topic, to)
+    } else if (segment.length) {
+      const to = id === NEW ? await ask(t('dm.topic.newTopic'), '', t('dm.topic.move')) : id.startsWith(MOVE) ? id.slice(MOVE.length) : null
+      if (to === undefined) return false
+      if (to && to !== topic) job = moveDmTopic(target, sessionId, segment, to)
+    }
+    // 失败:提示一句,并重拉一次(名字可能已被别处改掉,下次从现在的样子开始)
+    if (job) await job.then(() => refreshDmTags(sessionId), () => { useApp.getState().toast(t('dm.topic.failed')); return refreshDmTags(sessionId) })
+    return true
+  } finally {
+    nativeTopicEditing = false
   }
-  if (job) await job.then(() => refreshDmTags(sessionId), () => { useApp.getState().toast(t('dm.topic.failed')) })
-  return true
 }
 
 /** 改话题名 / 把这一段挪到别的话题(新名字也行)。写完重拉一次;失败给一句提示,不改界面上的名字。 */

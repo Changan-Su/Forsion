@@ -15,6 +15,7 @@ import { MASKING_BLOCKED, MASKING_FAILED } from '../llm/outboundMask.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { getAgent, listAgents } from '../agents/agentRegistry.js';
 import { deps } from '../seams/runtime.js';
+import { query } from '../core/db.js';
 import { backgroundClientTag } from '../core/version.js';
 import { remoteLocked } from './remoteLock.js';
 import { appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
@@ -309,21 +310,31 @@ export async function runSuper(
       statePath() === file &&
       owner() === account &&
       amadeusVaultPath() === vault;
-    const queue = digest(s, names, now);
-    if (queue.length && check()) {
+    // Hourly DM cap (same as Muse's own DMs, proactiveMessage.ts): a sender at its cap is held and the next sender with a ready
+    // digest gets the slot, so one held sender never blocks the others. Held rows stay pending / claimed and go out in a later
+    // round (record() keeps undelivered rows through the trim). A failed count reads as full: send later, never drop.
+    // When every ready sender is held, this tick falls through to the due work below.
+    const heldSenders = new Set<string>();
+    for (let tries = 0; tries < names.length; tries++) {
+      const pool = names.filter((n) => !heldSenders.has(n));
+      const queue = digest(s, pool, now);
+      if (!queue.length || !check()) break;
       const slug = queue[0].from;
       activeSlug = slug;
       const { withAgentSoloSession } = await import('../routes/solo.js');
       let held = false;
       await withAgentSoloSession(userId, slug, async (session) => {
         if (!check()) return;
-        // Same hourly cap as Muse's own DMs (proactiveMessage.ts). Held rows stay pending / claimed and go out in a later
-        // round; record() never trims undelivered rows. A failed count reads as full (send later, never drop).
-        if (await proactiveHourFull(session.id, now)) { held = true; return; }
+        // Paused or removed from Super Agent while this tick was waiting: send nothing (rows stay as they are).
+        if (!participatesInSuper(state(), slug, loadSpecialAgentsConfig().muse.enabled)) return;
+        // A claimed batch whose message is already in the chat (the engine stopped before marking it sent) is not a new
+        // message: let it through so it gets marked sent, instead of counting it against its own cap.
+        const already = !!queue[0].batch && !!(await query<any[]>('SELECT id FROM chat_messages WHERE id = ? AND session_id = ?', [queue[0].batch, session.id]).catch(() => []))[0];
+        if (!already && (await proactiveHourFull(session.id, now))) { held = true; return; }
         const keys = new Set(queue.map((e) => e.id));
         const batch = queue[0].batch ?? randomUUID();
         state((cur) => {
-          const rows = digest(cur, names, now);
+          const rows = digest(cur, pool, now);
           if (!check() || rows.length !== keys.size || rows.some((e) => !keys.has(e.id))) throw Error('Digest changed');
           for (const e of rows) {
             e.notify = 'claimed';
@@ -348,8 +359,8 @@ export async function runSuper(
             }
         }, file);
       });
-      // Held by the cap: this tick still runs the due work below, or a held digest would stall every agent for up to an hour.
       if (!held) return;
+      heldSenders.add(slug);
     }
     if (!due.length) return;
     const spent = await measured();

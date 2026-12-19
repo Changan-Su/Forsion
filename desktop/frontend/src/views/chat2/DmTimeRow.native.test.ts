@@ -20,6 +20,7 @@ vi.mock('../../services/backendService', async (orig) => ({
 vi.mock('../../services/engine/targets', async (orig) => ({ ...(await orig<object>()), targetForSession: () => ({ kind: 'local' }) }))
 
 import { DmTimeRow } from './DmParts'
+import { useApp } from '../../stores/appStore'
 import { refreshDmTags } from './dm'
 
 let host: HTMLDivElement
@@ -90,6 +91,40 @@ describe('DmTimeRow 在手机上(原生半屏)', () => {
       await tap()
       expect(api.rename).not.toHaveBeenCalled()
       expect(api.move).not.toHaveBeenCalled()
+    } finally { off() }
+  })
+  it('原生输入框没接住(桥报错):退回网页浮层,不当成取消', async () => {
+    const seen: string[] = []
+    const off = installNativeSheetPresenter(async (p) => { seen.push(p.kind); if (p.kind === 'prompt') throw new Error('bridge'); return { id: 'rename' } })
+    try {
+      await tap()
+      expect(seen).toEqual(['menu', 'prompt'])
+      expect(api.rename).not.toHaveBeenCalled()
+      expect(document.querySelector('.t2-dm-topic-edit')).not.toBeNull()
+    } finally { off() }
+  })
+  it('写失败:提示一句并重拉话题', async () => {
+    api.rename.mockRejectedValueOnce(new Error('409'))
+    const toast = vi.spyOn(useApp.getState(), 'toast')
+    const before = api.list.mock.calls.length
+    const { off } = nativeAnswers([{ id: 'rename' }, { text: '组会准备' }])
+    try {
+      await tap()
+      expect(toast).toHaveBeenCalled()
+      expect(api.list.mock.calls.length).toBeGreaterThan(before)
+    } finally { off(); toast.mockRestore() }
+  })
+  it('连点两下只起一张半屏', async () => {
+    let release: (v: unknown) => void = () => {}
+    const seen: string[] = []
+    const off = installNativeSheetPresenter((p) => { seen.push(p.kind); return new Promise((r) => { release = r }) })
+    try {
+      const btn = host.querySelector<HTMLButtonElement>('button.t2-dm-time-topic')!
+      await act(async () => { btn.click(); btn.click() })
+      await tick()
+      expect(seen).toEqual(['menu'])
+      await act(async () => { release(null) })
+      await tick()
     } finally { off() }
   })
   it('没有原生宿主(桌面):画网页浮层', async () => {

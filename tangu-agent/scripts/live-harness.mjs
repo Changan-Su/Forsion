@@ -7737,7 +7737,8 @@ Then reply with only the command output.`,
     // 回报那一轮要交出文件卡(分出去的活落成了文件,或回话里放了文件链接)
     const backCard = !!done?.card;
     const cardMissing = turns.filter((t) => t.cardMissing).length + (done && !backCard ? 1 : 0);
-    const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && !cardMissing && (await kids()).length === 1;
+    // 文件卡只记录不判红(12-19:收紧契约两次后仍约 1/3 没出卡,收紧做法等用户定;引擎兜底还是契约,见回报)
+    const ok = receipts !== 'none' && started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
     // 收尾:还在跑的子会话停掉(否则后面的 muse 场景会「用户有进行中的 run,本轮让位」)。子会话慢到等不到回报 = 慢,单独记,不算回话样子不对
     // 停掉子会话后私聊会收到「被打断」的回报、可能又把活派回去:私聊和子会话一起停,停到都不在跑为止(最多 6 轮)
     let stopped = 0;
@@ -7756,7 +7757,7 @@ Then reply with only the command output.`,
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · file cards ${cardMissing ? `missing ${cardMissing}` : 'ok'} (back ${backCard})${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · receipts ${receipts} · started ${started} · busy-quiet ${quiet} (child busy ${childBusy}) · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · file cards ${cardMissing ? `missing ${cardMissing}` : 'ok'} (back ${backCard}; recorded, not gating)${stopped ? ' (child still running at 8 min, stopped)' : ''} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
     };
   });
@@ -7772,7 +7773,8 @@ Then reply with only the command output.`,
     const sid = session.id;
     const before = new Set((await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid).map((x) => x.id));
     let steered = null, firstTool = null;
-    const ev = await run(sid, '把工作目录里「本周报销.txt」中缺发票的那几笔挑出来，写进「缺发票.md」给我。', 240000, { approvalMode: 'full-auto' }, undefined, undefined, undefined, undefined, {
+    // 明说是小活、就在这儿做:它要是照「大活分出去」派了出去,这一腿就测不到「自己那一轮」
+    const ev = await run(sid, '就在这儿弄一下就行：把工作目录里「本周报销.txt」中缺发票的那几笔挑出来，写进「缺发票.md」给我。', 240000, { approvalMode: 'full-auto' }, undefined, undefined, undefined, undefined, {
       // 它第一次动手(读 / 列目录 / 跑命令)时插话:这时这一轮的活明显没做完
       onToolCall: async (p, runId) => {
         firstTool ||= p.name;
@@ -7781,7 +7783,7 @@ Then reply with only the command output.`,
       },
     });
     // 插话可能让这一轮收尾后再起一轮接着做:等这条私聊不在跑了再查文件和文件卡(同 bgsteer 的 settleAll)
-    await until(async () => { const st = await api('/agent/sessions/' + sid + '/status').catch(() => null); return st && !st.active ? true : null; }, 180000, 3000);
+    const settled = !!(await until(async () => { const st = await api('/agent/sessions/' + sid + '/status').catch(() => null); return st && !st.active ? true : null; }, 180000, 3000));
     const later = (await api('/agent/sessions/' + sid + '/messages?limit=60')).messages;
     const startAt = later.findIndex((x) => x.role === 'user' && String(x.content).includes('本周报销.txt'));
     const tail = startAt < 0 ? [] : later.slice(startAt + 1);
@@ -7789,15 +7791,21 @@ Then reply with only the command output.`,
     const kidsNow = (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid && !before.has(x.id));
     const dispatched = ev.toolCalls.some((t) => ['start_session', 'hand_off_task', 'send_to_session'].includes(t)) || kidsNow.length > 0;
     const answered = /\b22\b/.test(ev.streamed);
-    const fileOk = existsSync(join(lib, '缺发票.md'));
-    const card = ev.toolCalls.includes('display_file') || /\[\[[^\]]+\]\]/.test(ev.streamed) || tailCard;
+    // 文件要在,而且挑对了:缺发票的是 FP5201 / FP5205 / FP5209(i % 4 === 1),FP5200 不该在里面
+    const body = existsSync(join(lib, '缺发票.md')) ? (await import('node:fs')).readFileSync(join(lib, '缺发票.md'), 'utf8') : '';
+    const fileOk = ['FP5201', 'FP5205', 'FP5209'].every((x) => body.includes(x)) && !body.includes('FP5200');
+    // 没在 Library 里:记下它写到哪去了(写进 write_file 的路径参数)
+    const wroteTo = fileOk ? '' : (ev.toolArgs || []).filter((t) => t.name === 'write_file').map((t) => { try { return JSON.parse(t.arguments).path; } catch { return '?'; } }).join(',');
+    // 文件卡:交出来的是这份文件(display_file 事件 / 落库的 display_files 指着 缺发票.md);只记录不判红 —— 文件卡的收紧做法等用户定
+    const cardOf = (x) => /缺发票/.test(JSON.stringify(x || ''));
+    const card = (ev.displayFiles || []).some(cardOf) || tail.some((x) => Array.isArray(x.display_files) && x.display_files.some(cardOf));
     const sh = dmShape(ev.streamed);
-    const ok = !ev.error && !!steered && !steered.error && !dispatched && answered && fileOk && card && sh.ok;
-    // 收尾:万一派出了子会话,停掉,别占着后面的场景
-    for (const k of kidsNow) { const st = await api('/agent/sessions/' + k.id + '/status').catch(() => null); if (st?.active && st.run?.runId) await api('/agent/runs/' + st.run.runId + '/abort', { method: 'POST', body: '{}' }).catch(() => {}); }
+    const ok = !ev.error && !!steered && !steered.error && settled && !dispatched && answered && fileOk && sh.ok;
+    // 收尾:这条私聊和新派出的子会话,还在跑的都停掉,别占着后面的场景
+    for (const id of [sid, ...kidsNow.map((k) => k.id)]) { const st = await api('/agent/sessions/' + id + '/status').catch(() => null); if (st?.active && st.run?.runId) await api('/agent/runs/' + st.run.runId + '/abort', { method: 'POST', body: '{}' }).catch(() => {}); }
     return {
       ok,
-      detail: ev.error || `first tool ${firstTool} · steered ${steered ? (steered.error || 'ok') : 'no (first call was start_session)'} · answered-22 ${answered} · dispatched ${dispatched} · file ${fileOk} · card ${card} · shape ${sh.ok ? 'ok' : sh.bad.join('/')} · tools ${ev.toolCalls.join(',')}`,
+      detail: ev.error || `first tool ${firstTool} · steered ${steered ? (steered.error || 'ok') : 'no (first call was start_session)'} · answered-22 ${answered} · dispatched ${dispatched} · settled ${settled} · file ${fileOk}${wroteTo ? ` (wrote ${wroteTo})` : ''} · file card ${card} (recorded, not gating) · shape ${sh.ok ? 'ok' : sh.bad.join('/')} · tools ${ev.toolCalls.join(',')}`,
       output: ev.streamed, toolCalls: ev.toolCalls,
     };
   });

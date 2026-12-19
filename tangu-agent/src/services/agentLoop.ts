@@ -280,6 +280,14 @@ export const NEW_TOPIC_NOTE = '<new_topic>The user sent the message above as a N
   + 'If the task you were working on is not finished, first call hand_off_task to move it — with a brief of what is done and what is left — into its own session, '
   + 'then answer this message here. Do not continue the old task in this conversation. If nothing was left unfinished, just answer the message.</new_topic>';
 
+/** Agent 私聊里,自己这一轮还在干活时用户插了一句(不是「另起话题」):只进这一轮上下文(不落库、界面不画)的一段(英文:模型读的)。
+ *  引擎一收到插话就把还没开始的动作标成 `Not run: new user input arrived…`、本轮进度改看插话那句 —— 没有这段,
+ *  真模型答完插话就收尾,手上的活(写文件)扔在半路(12-19 live dmsteer 3 次全是这样;只改私聊契约不够)。
+ *  私聊契约已定「快问当场答、手上的活接着在这儿做」,这里只在私聊、且这一轮已经动过手时提醒一次。 */
+export const DM_STEER_NOTE = '<while_working>The user sent the message above while you were still working on their earlier request in this chat. '
+  + 'If it does not change or replace that request, answer it in a sentence or two, then go back to the earlier request in this same turn: '
+  + 'redo any action that was not run because they wrote, and finish before you end the turn. If it does change the request, follow the change.</while_working>';
+
 /** 入队一条转向消息；run 非活跃返回 false（前端据此回退 startRun）。 */
 export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
   if (foreignRun(runId)) return false;
@@ -3744,6 +3752,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
+      // 私聊:这一轮动过手了(有工具调用)才算「干活时插话」;下面重置前先记下
+      const dmWorking = !!dmContract && allToolCalls.length > 0;
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       // Background receipts and hook feedback are evidence, never new action requests.
       const humanSteers = msgs.filter(m => !m.machine);
@@ -3794,8 +3804,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           ? `${m.content}\n\n[Attached images transcribed by the vision assistant]\n${described}`
           : images.length ? toImageParts(m.content, images) : m.content } as ChatMessage;
         // 「另起话题」:只进这一轮的上下文(不落库、界面不画),告诉模型这句是新话题、先把手头的挪出去
-        if (!m.machine && m.newTopic) {
-          const note = NEW_TOPIC_NOTE;
+        // 私聊里干活时插话(DM_STEER_NOTE):同样只进这一轮,只给第一条用户插话
+        const note = !m.machine && m.newTopic ? NEW_TOPIC_NOTE : !m.machine && dmWorking && m === msgs[firstUser] ? DM_STEER_NOTE : null;
+        if (note) {
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
         }

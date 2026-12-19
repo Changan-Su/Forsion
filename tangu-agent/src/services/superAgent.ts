@@ -403,6 +403,9 @@ export function control(s: State, slug: string, command: string) {
   } else throw Error('Invalid transition');
 }
 
+/** How many undelivered digest rows older than the 2000-entry activity window are kept (record() trim). */
+export const UNDELIVERED_KEEP = 200;
+
 export function digest(s: State, names: string[], now: number) {
   const retry = s.entries.find(
     (e) => e.notify === 'claimed' && e.batch && names.includes(e.from) && s.profiles[e.from]?.enabled,
@@ -901,13 +904,18 @@ export function record(s: State, slug: string, peers: string[], reply: any, now:
   if (kind === 'dm') entry.notify = 'pending';
   s.entries.push(entry);
   // Retain conversations and source receipts beyond the bounded recent activity view.
-  // Undelivered DM digest rows (pending / claimed) stay too: the hourly DM cap may hold them back, and trimming them would lose the message.
+  // Undelivered DM digest rows (pending / claimed) stay too: the hourly DM cap may hold them back, and trimming them would lose
+  // the message. Only the newest UNDELIVERED_KEEP of them outside the window are kept, so a sender held for a long time (or a
+  // count that keeps failing) cannot grow the state file without bound; past that the oldest undelivered rows go.
   if (s.entries.length > 2000) {
     const cutoff = s.entries.length - 2000;
+    const undelivered = (e: Entry) => e.notify === 'pending' || e.notify === 'claimed';
+    let room = UNDELIVERED_KEEP;
+    const keepHeld = new Set<number>();
+    for (let i = cutoff - 1; i >= 0 && room > 0; i--) if (undelivered(s.entries[i])) { keepHeld.add(i); room--; }
     s.entries = s.entries.filter(
       (e, i) =>
-        i >= cutoff || e.kind === 'chat' || !!e.goalId || e.kind === 'draft' || e.kind === 'proposal' ||
-        e.notify === 'pending' || e.notify === 'claimed',
+        i >= cutoff || e.kind === 'chat' || !!e.goalId || e.kind === 'draft' || e.kind === 'proposal' || keepHeld.has(i),
     );
   }
   return entry;

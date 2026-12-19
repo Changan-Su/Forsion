@@ -137,6 +137,12 @@ describe('改名 / 挪段', () => {
     expect(Object.values(rows)).not.toContain('报销');
     expect((await dmTopicInput('s'))!.block).toContain('- 上周报销');
   });
+  it('判官跑着时这个话题的消息全删了:旧名不借孤儿行复活', async () => {
+    await applyDmTopics('s', ['u1'], [{ n: 1, topic: '报销' }]);
+    const inp = await dmTopicInput('s');
+    h.db.exec(`DELETE FROM chat_messages WHERE id IN ('u1', 'a1')`); // 话题行还在,消息没了
+    expect(await applyDmTopics('s', inp!.ids, [{ n: 1, topic: '报销' }], 10, inp!.known)).toBe(0);
+  });
   it('旧名还在(没改名)照常沿用', async () => {
     await applyDmTopics('s', ['u1'], [{ n: 1, topic: '报销' }]);
     const inp = await dmTopicInput('s');

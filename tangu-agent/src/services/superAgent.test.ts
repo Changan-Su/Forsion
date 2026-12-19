@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { configBackupDir } from '../core/config.js';
 import { tmpdir } from 'node:os';
-import { initial, updatePreferences, choose, reserve, record, usage, visible, state } from './superAgent.js';
+import { initial, updatePreferences, choose, reserve, record, usage, visible, state, UNDELIVERED_KEEP } from './superAgent.js';
 const now = 1700000000000;
 function setup() {
   const s = initial();
@@ -312,6 +312,17 @@ describe('super agent evidence and boundaries', () => {
     expect(ids.has('held')).toBe(true);
     expect(ids.has('claimed')).toBe(true);
     expect(ids.has('sent')).toBe(false);
+  });
+  it('bounds the undelivered digest rows kept outside the window (newest first)', () => {
+    const s = setup();
+    const first = { id: 'first', text: 'old', at: now, from: 'aria', to: [], kind: 'dm' as any, notify: 'pending' as const };
+    s.entries = Array.from({ length: 2000 + UNDELIVERED_KEEP + 50 }, (_, i) => ({ ...first, id: String(i) }));
+    reserve(s, 'aria', 'life', now, 0, 0, zero, 1);
+    record(s, 'aria', [], { kind: 'journal', text: 'new' }, now + 1);
+    const ids = new Set(s.entries.map((e) => e.id));
+    expect(s.entries.length).toBe(2000 + UNDELIVERED_KEEP);
+    expect(ids.has('0')).toBe(false); // oldest undelivered goes first
+    expect(ids.has(String(UNDELIVERED_KEEP + 50))).toBe(true);
   });
   it('requires repeat evidence and supports undo with freeze', () => {
     const s = setup();

@@ -133,9 +133,10 @@ export async function applyDmTopics(sessionId: string, ids: string[], answer: un
     const writes: Array<[string, any[]]> = [];
     const insert = `INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, ?, ?, FALSE, ?)
          ON CONFLICT (message_id) DO NOTHING RETURNING message_id`;
-    // 旧名:只在表里此刻还有这个名字时才写(INSERT … SELECT 的参数显式 CAST:Postgres 宿主不会把裸参数推成列的类型)
+    // 旧名:只在表里此刻还有这个名字(且挂在没删的消息上)时才写(INSERT … SELECT 的参数显式 CAST:Postgres 宿主不会把裸参数推成列的类型)
     const insertIfStill = `INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at)
-         SELECT CAST(? AS VARCHAR(36)), CAST(? AS VARCHAR(36)), CAST(? AS VARCHAR(80)), FALSE, CAST(? AS BIGINT) WHERE EXISTS (SELECT 1 FROM dm_message_topics WHERE session_id = ? AND topic = ?)
+         SELECT CAST(? AS VARCHAR(36)), CAST(? AS VARCHAR(36)), CAST(? AS VARCHAR(80)), FALSE, CAST(? AS BIGINT) WHERE EXISTS (SELECT 1 FROM dm_message_topics t JOIN chat_messages m ON m.id = t.message_id
+                        WHERE t.session_id = ? AND m.session_id = t.session_id AND t.topic = ?)
          ON CONFLICT (message_id) DO NOTHING RETURNING message_id`;
     const asked = new Set(askedWith);
     const row = (id: string, topic: string): [string, any[]] =>
