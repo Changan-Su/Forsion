@@ -464,3 +464,31 @@ describe('device kind is kept as sent', () => {
     for (const k of [3, null, '', 'x'.repeat(33)]) expect(parse(k).device?.kind).toBeUndefined()
   })
 })
+
+describe('a reply in the shape the service sends parses whole', () => {
+  it('own device, owned public Unit, organization rows (member, owner, frozen), public and unlinked entries: no row dropped', () => {
+    const device = { kind: 'desktop', caps: { engine: 'ready' }, capsAt: '2026-12-01T00:00:00.000Z', capsLive: true, lanUrl: 'http://10.0.0.2:4000', alias: null, registeredName: 'Box', lastSeenAt: '2026-12-01T00:00:00.000Z' }
+    const group = { id: 'org:42', title: { zh: '团队', en: 'Team' } }
+    const member = { zh: '成员', en: 'Member' }
+    const owner = { zh: '所有者', en: 'Owner' }
+    const rows = [
+      { id: 'dev-aaaa-0001', kind: 'device', name: 'Box', icon: null, platform: 'darwin', group: null, role: 'owner', roleLabel: owner, access: 'write', status: 'online', enter: [{ via: 'device' }], device },
+      { id: 'pub-bbbb-0002', kind: 'public-island', name: { zh: '公共', en: 'Public' }, place: { zh: '上海', en: 'Shanghai' }, icon: null, platform: null, group: null, role: 'owner', roleLabel: owner, access: 'write', status: 'asleep', enter: [{ via: 'device' }, { via: 'entry', url: 'https://a.example.com/web/' }], device: { ...device, kind: 'server' } },
+      { id: 'org-cccc-0003', kind: 'org-island', name: 'Team Unit', icon: null, platform: 'linux', group, role: 'member', roleLabel: member, access: 'write', status: 'online', enter: [{ via: 'workspace', path: '/units/org-cccc-0003/open?member=1' }, { via: 'space', plugin: 'team-plugin' }] },
+      { id: 'org-dddd-0004', kind: 'org-island', name: 'Mine', icon: null, platform: 'linux', group, role: 'admin', roleLabel: { zh: '管理员', en: 'Admin' }, access: 'write', status: 'unknown', enter: [{ via: 'device' }, { via: 'frame', webUrl: 'https://u.example.com/api/units/org-dddd-0004/proxy/' }, { via: 'space', plugin: 'team-plugin' }], device: { ...device, kind: 'server' } },
+      { id: 'org-eeee-0005', kind: 'org-island', name: 'Frozen', icon: null, platform: null, group, role: 'member', roleLabel: member, access: null, status: 'offline', enter: [{ via: 'space', plugin: 'team-plugin' }], blocked: 'frozen' },
+      { id: 'pub-ffff-0006', kind: 'public-island', name: { zh: '另一个', en: 'Other' }, place: null, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'online', enter: [], blocked: 'blocked' },
+      { id: 'entry:site-2', kind: 'public-island', name: { zh: '入口', en: 'Entry' }, place: null, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'unknown', enter: [{ via: 'entry', url: 'https://b.example.com/web/' }] },
+    ]
+    const d = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows })!
+    expect(d.rows.map((r) => r.id)).toEqual(rows.map((r) => r.id))
+    expect(d.rows.map((r) => r.enter.map((e) => e.via))).toEqual(rows.map((r) => r.enter.map((e) => e.via)))
+    expect(d.incomplete).toBeUndefined()
+    // the member-page view of the same reply: no device rows, objects or ways in, devices absent
+    const view = rows.filter((r) => r.kind !== 'device').map(({ device: _d, ...r }: Record<string, unknown> & { enter: Array<{ via: string }> }) => ({ ...r, enter: r.enter.filter((e) => e.via !== 'device') }))
+    const m = parseUnitDirectory({ v: 1, home: { url: 'https://home.example.com/' }, sources: { devices: 'absent', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: view })!
+    expect(m.rows.map((r) => r.id)).toEqual(view.map((r) => r.id))
+    expect(m.incomplete).toBeUndefined()
+    expect(m.home).toEqual({ url: 'https://home.example.com/' })
+  })
+})
