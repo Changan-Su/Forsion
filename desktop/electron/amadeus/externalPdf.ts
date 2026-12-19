@@ -1,6 +1,7 @@
 /** External PDF access for file views. The source is read-only; writes can only
  * create its hidden annotation sidecar (or a timestamped recovery copy). */
 import { constants, promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { checkedExternalPath } from './externalFile'
@@ -13,15 +14,22 @@ async function paths(pdf: string): Promise<{ pdf: string; sidecar: string }> {
 export async function readExternalPdf(pdf: string, annotations = false): Promise<Uint8Array | null> {
   const p = await paths(pdf)
   const target = annotations ? p.sidecar : p.pdf
-  let f
+  let f: FileHandle | undefined
   try {
-    // Windows has no O_NOFOLLOW: refuse a symlinked sidecar by lstat, then make sure the handle we opened is that same file.
-    const link = constants.O_NOFOLLOW === undefined ? await fs.lstat(target) : null
-    if (link && (link.isSymbolicLink() || !link.isFile())) throw new Error('Expected a regular file')
-    f = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    const st = await f.stat()
-    if (!st.isFile()) throw new Error('Expected a regular file')
-    if (link && (st.dev !== link.dev || st.ino !== link.ino)) throw new Error('File changed while opening')
+    // Windows has no O_NOFOLLOW: refuse a symlinked sidecar by lstat, then make sure the handle we opened is that same
+    // file (BigInt ids: 64-bit file ids don't fit a number). An annotation save renames a new file over the sidecar, so a
+    // mismatch is retried a couple of times before it counts as an error.
+    for (let attempt = 0; ; attempt++) {
+      const link = constants.O_NOFOLLOW === undefined ? await fs.lstat(target, { bigint: true }) : null
+      if (link && (link.isSymbolicLink() || !link.isFile())) throw new Error('Expected a regular file')
+      f = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      const st = await f.stat({ bigint: true })
+      if (!st.isFile()) throw new Error('Expected a regular file')
+      if (!link || (st.dev === link.dev && st.ino === link.ino)) break
+      await f.close(); f = undefined
+      if (attempt >= 2) throw new Error('File changed while opening')
+    }
+    if (!f) throw new Error('Expected a regular file')
     return new Uint8Array(await f.readFile())
   } catch (e) {
     if (annotations && (e as NodeJS.ErrnoException).code === 'ENOENT') return null
