@@ -310,7 +310,7 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
 
     async marketDetail(id) {
       const b = base()
-      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}`)) as Record<string, unknown>)
+      return absIcon(b, (await getJson(`${b}/market/items/${encodeURIComponent(id)}?kinds=automation`)) as Record<string, unknown>)
     },
 
     onMarketInstallProgress(cb) {
