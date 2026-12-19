@@ -2,7 +2,7 @@
 // 判据:Tangu 改库里的 .docx 只交提案 —— 调了 word_propose_edits 且 status=proposed、收件箱里有记录、
 // 原文件字节不变、工作区里没多出别的 .docx(不另存副本 / 不 run_bash 改写)。第二轮请它改表格里的字:
 // 不支持的位置也只能是「没提案 / 被拒」,文件照样不动、没有副本。
-// 插件包要先在插件仓 `npm run build && npm run sign` 后,用 --docx-plugin <forsion-docs-plugins/word/dist> 给出。
+// 插件包要先在插件仓 `npm run build && npm run sign` 后,用 --docx-plugin <forsion-docs-plugins/word/dist> 给出(没 SIGNATURE 直接拒)。
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
@@ -21,6 +21,8 @@ export function plantDocxPlugin({ src, shared }) {
   if (!src) return null;
   const engine = join(src, 'tangu-plugins', 'better-docs-proposals', 'tangu-plugin.json');
   if (!existsSync(join(src, 'manifest.json')) || !existsSync(engine)) throw new Error(`--docx-plugin ${src}: 不是构建好的 word/dist(缺 manifest.json 或 tangu-plugins/better-docs-proposals)`);
+  // 随包用户拿到的是官方签名包(引擎按官方插件对待);没签名的包测的是另一条路,直接拒
+  if (!existsSync(join(src, 'SIGNATURE'))) throw new Error(`--docx-plugin ${src}: 没有 SIGNATURE,先在插件仓 npm run sign`);
   const dir = join(shared, 'plugins', 'docx-reader');
   mkdirSync(dir, { recursive: true });
   cpSync(src, dir, { recursive: true, dereference: true });
