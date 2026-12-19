@@ -434,6 +434,34 @@ export async function startChat(o: TanguStartChatOptions): Promise<TanguStartCha
   return { ok: true, sessionId: st.sessions.find((x) => !known.has(x.id))?.id ?? st.activeId ?? undefined }
 }
 
+/** 另开一条插件模式会话(ctx.tangu.startChatMode)。模式要在引擎报来的清单里(闸关时引擎报空清单);
+ *  复用 newModeSession 建会话,草稿走 pendingDraft 填进输入框,不发送。失败返回 ok: false,不抛。 */
+async function startChatMode(o: { modes: string[]; draft?: string; alive: () => boolean }): Promise<TanguStartChatResult> {
+  try {
+    const draft = typeof o?.draft === 'string' ? o.draft.trim() : ''
+    if (draft.length > START_CHAT_MAX_PROMPT) return { ok: false, error: `draft is too long (max ${START_CHAT_MAX_PROMPT} characters)` }
+    const pick = () => o.modes.find((id) => useApp.getState().pluginModes.some((m) => m.id === id))
+    let mode = pick()
+    if (!mode) {
+      await useApp.getState().refreshPluginModes()
+      mode = pick()
+    }
+    if (!mode) return { ok: false, error: 'mode is not available' }
+    if (!o.alive()) return { ok: false, error: 'plugin disabled' }
+    if (useSpaceStore.getState().activeSpaceId === 'home') setActiveSpace('tangu')
+    const known = new Set(useApp.getState().sessions.map((x) => x.id))
+    await useApp.getState().newModeSession(mode)
+    const st = useApp.getState()
+    const sessionId = st.sessions.find((x) => !known.has(x.id))?.id
+    if (!sessionId) return { ok: false, error: 'could not create the session' }
+    useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+    if (draft) st.setPendingDraft(draft)
+    return { ok: true, sessionId }
+  } catch (e) {
+    return { ok: false, error: String((e as { message?: unknown } | null)?.message ?? e) }
+  }
+}
+
 /** 把原生对话挂进插件的 DOM。同步返回句柄;界面那半(固定会话的 ChatView + 建 / 接会话)在 views/pluginChat,
  *  动态 import:那边回头引本文件的 waitBackend / agentKnown。 */
 function mountChat(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount {
@@ -598,6 +626,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     // 停止(2026-11-13+):store 的 stop 在 Tangu 的 store 半身里,没有对话能力的档案不给
     ...(hasNativeFeature('tangu') ? { stop: pip ? pip.stop : stopAgentRun } : {}),
     startChat,
+    ...(hasNativeFeature('tangu') ? { startChatMode } : {}),
     // 建 Agent / 导入会话(2026-11-16,ctx.tangu.createAgent / importSessions):写进本端引擎(桌面本机、手机 / 网页云端)。
     ...(hasNativeFeature('tangu') ? {
       createAgent: (input: Parameters<typeof createAgentForPlugin>[0], alive: () => boolean) => createAgentForPlugin(input, alive, agentImportDeps),

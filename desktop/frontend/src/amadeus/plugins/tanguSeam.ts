@@ -282,6 +282,10 @@ export interface TanguProbe {
   /** 用指定 Agent 开一个新对话(离开主页 Space → 新对话草稿 → 选 Agent → 预填或送出)。
    *  放行规则(send 只给自家捆绑 Agent、cwd 钳在库内)在 pluginStore 那层,这里只执行。 */
   startChat?(o: TanguStartChatOptions): Promise<TanguStartChatResult>
+  /** 在本机另开一条插件模式的新会话(ctx.tangu.startChatMode),draft 只填进输入框、不发送。
+   *  modes = 候选的完整模式 id(只含本包引擎插件名下的),取引擎清单里有的第一个;一个都没有(闸关 / 没登记)→ ok: false。
+   *  放行(只许本包的模式)在 pluginStore 那层。 */
+  startChatMode?(o: { modes: string[]; draft?: string; alive: () => boolean }): Promise<TanguStartChatResult>
   /** 把原生对话挂进插件自己的 DOM(2026-10-04+):一个(插件, 工作目录)接一条会话,本机记住、下次重连。
    *  只在有 Tangu 对话能力的宿主上给;台架假探针 / 旧宿主不给 = 插件退回 startChat。 */
   mountChat?(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount
