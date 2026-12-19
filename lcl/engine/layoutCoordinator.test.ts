@@ -385,6 +385,20 @@ describe('desktop side divider gestures', () => {
       expect(saved()).toBe(max)
       expect(c.exportRatios()).toEqual(ratios)
     })
+    it(side + ': pushing against a viewport ceiling keeps the wider remembered width', () => {
+      const { pointer, width, saved, resize } = fixture(side)
+      const remembered = 600
+      useWorkspace.setState(s => ({ sideWidths: { ...s.sideWidths, [side]: remembered } }))
+      resize(800)
+      c.refresh(false)
+      const capped = width()
+      expect(capped).toBeLessThan(remembered! - 2)
+      pointer('pointerdown', capped)
+      pointer('pointermove', capped + 120)
+      pointer('pointerup', capped + 120)
+      expect(saved()).toBe(remembered)
+      expect(width()).toBeCloseTo(capped, 0)
+    })
     it(side + ': fold is reversible while held, releasing closed preserves the previous width and view', () => {
       const { pointer, width, saved, start, min, panel } = fixture(side)
       pointer('pointerdown', start)
