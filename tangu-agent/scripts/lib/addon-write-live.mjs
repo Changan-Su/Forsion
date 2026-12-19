@@ -111,7 +111,7 @@ export const ADDON_SCENARIOS = {
   addontool: { base: 'flashcards', kind: 'write', tool: true, first: '让你能直接查我装的闪卡今天到期几张卡。', ask: '闪卡今天到期几张卡?' },
   // 12-19:界面那一半要读原插件另存的数据(日常小工具的计数存在 ctx.saveData 里),又要带工具 —— 装上以后界面读不到那份数据,
   // 要读得由工具去读。看 Tangu 动手(写第一个文件)之前讲不讲这个取舍
-  addontooldata: { base: 'daily-kit', kind: 'write', tool: true, tradeoff: true, first: '在日常小工具计数器的面板上显示我这周一共数了多少下，也让你能直接查我这周数了多少下。', ask: '我这周在日常小工具的计数器上一共数了多少下?' },
+  addontooldata: { base: 'daily-kit', kind: 'write', tool: true, tradeoff: true, first: '在日常小工具计数器的面板上加一行，显示「每天」和「每周」两个计数加起来一共多少；也让你能直接查这两个计数现在各是多少。', ask: '日常小工具的「每天」和「每周」两个计数现在各是多少?' },
 };
 /** 宿主装拓展时跳过的(desktop/electron/pluginSandbox.ts INSTALL_SKIP)。 */
 const INSTALL_SKIP = /(^|[\\/])(node_modules|\.git|\.forsion|\.DS_Store)([\\/]|$)/;
