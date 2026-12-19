@@ -114,8 +114,10 @@ async function main() {
     //    E 段(审批档与「编辑规则…」只对 host 会话出)整片假红(09-27 E1/E2 就是这么红的)。
     await enterSpace(win, 'tangu')
     await win.waitForTimeout(1200)
-    if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) {
-      await win.click('.dv-edge-left').catch(() => {})
+    // 12-19:左栏收起时 .t2s-search 仍在 DOM 里(只是看不见),旧判据 count() 恒真 → 不点开关。按开关的 is-on 判
+    const leftToggle = win.locator('.dv-edge-left').first()
+    if (!(await leftToggle.evaluate((el) => el.classList.contains('is-on')).catch(() => true))) {
+      await leftToggle.click().catch(() => {})
       await win.waitForTimeout(700)
     }
     // 列表异步加载:有界等行出现;点完再确认 s1 真成了活动会话(同名行 ≠ 切过去了)
@@ -265,9 +267,9 @@ async function main() {
       return {
         card: !!card,
         markdown: !!card?.querySelector('.plan-body h1, .plan-body ol, .plan-body li'),
-        cardButtons: card ? card.querySelectorAll('.approval-actions .btn').length : 0,
+        cardButtons: card ? card.querySelectorAll('.cr-row, .approval-actions .btn').length : 0,
         pointer: !!card?.querySelector('[data-plan-pointer]'),
-        trayButtons: tray ? tray.querySelectorAll('.approval-actions .btn').length : 0,
+        trayButtons: tray ? tray.querySelectorAll('.cr-row').length : 0, // 12-19 起五个决策是编号行(「打回」是输入行)
         genericInquiry: document.querySelectorAll('.inquiry-card').length,
         waitingYou: !!card?.closest('[id^="tocmsg-"]')?.querySelector('.tool-group [data-waiting-you]'),
         shimmer: !!card?.closest('[id^="tocmsg-"]')?.querySelector('.tool-group .chat-run-shimmer-text'),
@@ -282,7 +284,7 @@ async function main() {
 
     stub.seen.inquiries.length = 0
     await win.waitForTimeout(400) // 换卡冷却(ApprovalTray ARM_MS)
-    await win.locator('.t2c-apv [data-plan-decision] .approval-actions .btn').first().click()
+    await win.locator('.t2c-apv [data-plan-decision] .cr-row').first().click()
     await win.waitForTimeout(1200)
     check('B3 ⚠️「批准并开始执行」发出的是引擎逐字认的那串,且答的就是这条询问',
       stub.seen.inquiries[0]?.answer === PLAN_APPROVE_AUTO && stub.seen.inquiries[0]?.inquiryId === 'q1', JSON.stringify(stub.seen.inquiries[0]))
@@ -306,14 +308,14 @@ async function main() {
 
     const decision = win.locator('.t2c-apv [data-plan-decision]').first()
     await win.waitForTimeout(400) // 换卡冷却
-    await decision.locator('.approval-actions .btn', { hasText: '编辑计划' }).first().click()
+    await decision.locator('.cr-row', { hasText: '编辑计划' }).first().click()
     await win.waitForTimeout(500)
     const ta = decision.locator('textarea.plan-edit').first()
     await ta.click()
     await ta.fill('# 我改过的计划\n\n1. 先补回滚方案')
     await win.waitForTimeout(300)
     stub.seen.inquiries.length = 0
-    await decision.locator('.approval-actions .btn').first().click()
+    await decision.locator('.cr-row').first().click()
     await win.waitForTimeout(1200)
     const ans = stub.seen.inquiries[0]?.answer || ''
     check('C1 ⚠️编辑后批准:头部仍是批准选项,后面挂修订标记 + 改后的全文,且答的就是这条询问',
@@ -333,8 +335,8 @@ async function main() {
       const body = document.querySelector('.t2c-apv .t2c-apv-body')
       return {
         kind: body?.getAttribute('data-tray-kind'),
-        question: (body?.querySelector('.inquiry-q')?.textContent || '').trim(),
-        options: body ? body.querySelectorAll('.inquiry-opts .btn').length : 0,
+        question: (body?.querySelector('.inquiry-q-text')?.textContent || '').trim(),
+        options: body ? body.querySelectorAll('.inquiry-choices .cr-row:not(.cr-free)').length : 0,
         // 卡片堆在流的末尾(10-23 方案 B):算「流里插了待答卡」时不算堆里那张
         streamCards: [...document.querySelectorAll('.t2-stream .inquiry-card')].filter((c) => !c.closest('[data-pending-deck]')).length,
         inTail: !!document.querySelector('.t2-stream [data-pending-deck] .t2c-apv'),
@@ -347,7 +349,7 @@ async function main() {
       JSON.stringify(askProbe))
     await win.screenshot({ path: process.env.ASK_SHOT || '/tmp/tray-ask.png' }).catch(() => {}) // 观感自查:提问在托盘
     stub.seen.inquiries.length = 0
-    await win.locator('.t2c-apv .inquiry-opts .btn', { hasText: 'pnpm' }).first().click()
+    await win.locator('.t2c-apv .inquiry-choices .cr-row', { hasText: 'pnpm' }).first().click()
     await win.waitForTimeout(800)
     check('Q2 在托盘里点选项 → 答案送达引擎,答的就是这条询问', stub.seen.inquiries[0]?.answer === 'pnpm' && stub.seen.inquiries[0]?.inquiryId === 'qa1', JSON.stringify(stub.seen.inquiries[0]))
     await win.waitForTimeout(600)
@@ -761,20 +763,22 @@ async function main() {
     // 审批卡攒在对话末尾的卡片堆里(10-23 方案 B:一次露一张,后面几张露卡沿,‹ › 换卡),原消息里不插整张卡、不留指路行。先断卡片堆本身,再逐张翻到读。
     const tray = await win.evaluate(() => ({
       count: document.querySelector('[data-approval-tray]')?.getAttribute('data-approval-tray'),
-      inTail: !!document.querySelector('.t2-stream-inner > [data-pending-deck]:last-child .t2c-apv'),
+      // 12-10 起配额槽排在卡片堆后面,不再要求 :last-child
+      inTail: !!document.querySelector('.t2-stream-inner > [data-pending-deck] .t2c-apv'),
       streamCards: [...document.querySelectorAll('.t2-stream .approval-card')].filter((c) => !c.closest('[data-pending-deck]')).length,
       pointer: document.querySelector('.t2-stream [data-approval-pointer]')?.getAttribute('data-approval-pointer') || null,
       n: (document.querySelector('.t2c-apv-n')?.textContent || '').trim(),
       peek: document.querySelector('.t2c-apv')?.getAttribute('data-peek'),
-      more: (document.querySelector('.t2c-apv-more')?.textContent || '').trim(),
+      kind: (document.querySelector('.t2c-apv-top .cr-top-kind')?.textContent || '').trim(),
+      oldHead: !!document.querySelector('.t2c-apv-head, .t2c-apv-more'),
     }))
-    check('D0 五个待批审批攒进对话末尾的卡片堆(露一张 + 两道卡沿,只有审批时不列「还有」,1 / 5),原消息里不插整张卡、不留指路行',
-      tray.count === '5' && tray.inTail && tray.streamCards === 0 && !tray.pointer && tray.n === '1 / 5' && tray.peek === '2' && tray.more === '', JSON.stringify(tray))
+    check('D0 五个待批审批攒进对话末尾的卡片堆(露一张 + 两道卡沿,1 / 5;顶行只写事由「运行命令」,不再另起「等你处理 · n · 还有…」、没有折叠),原消息里不插整张卡、不留指路行',
+      tray.count === '5' && tray.inTail && tray.streamCards === 0 && !tray.pointer && tray.n === '1 / 5' && tray.peek === '2' && tray.kind === '运行命令' && !tray.oldHead, JSON.stringify(tray))
     const sneaky = win.locator('.approval-card', { hasText: '[200 spaces]' }).first()
     await sneaky.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' })).catch(() => {})
     await win.waitForTimeout(300)
     const sn = await sneaky.evaluate((card) => {
-      const ta = card.querySelector('textarea.approval-edit')
+      const ta = card.querySelector('.approval-cmd, textarea.approval-edit') // 12-19 起命令是淡底块,点「改」才是编辑框
       return {
         why: [...card.querySelectorAll('.approval-why')].map((w) => w.textContent || '').join(' | ').trim(), // 档位理由一行 + 可疑提示另起一块
         preview: (card.querySelector('.approval-preview')?.textContent || '').trim(),
@@ -802,9 +806,10 @@ async function main() {
       return win.evaluate(() => {
         const c = document.querySelector('.t2c-apv .approval-card')
         return c && {
-          why: (c.querySelector('.approval-why')?.textContent || '').trim(),
+          // 12-19 起判定理由在卡片堆顶行(「事由 · 为什么问你」),其余几句仍在卡里各占一行
+          why: [document.querySelector('.t2c-apv-top .cr-top-why')?.textContent || '', ...[...c.querySelectorAll('.approval-why')].map((w) => w.textContent || '')].join(' | ').trim(),
           preview: (c.querySelector('.approval-preview')?.textContent || '').trim(),
-          btns: [...c.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim()),
+          btns: [...c.querySelectorAll('.approval-choices .cr-row')].map((b) => (b.querySelector('.cr-label')?.textContent || '').trim()),
         }
       })
     }
@@ -839,7 +844,7 @@ async function main() {
       box.scrollTop = 150
       const out = { scrolled: box.scrollTop, row: Math.round(tr.getBoundingClientRect().top - r0), gutter: Math.round(ln.getBoundingClientRect().top - g0) }
       box.scrollTop = 0
-      const btn = card.querySelector('.approval-actions .btn.primary'), b = btn.getBoundingClientRect()
+      const btn = card.querySelector('.approval-choices [data-choice="approve"]'), b = btn.getBoundingClientRect()
       const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
       return { ...out, hitOk: btn.contains(hit), hit: hit ? `${hit.tagName}.${hit.className}` : null }
     }).catch((e) => ({ err: String(e) }))
@@ -847,7 +852,7 @@ async function main() {
       gut.scrolled === 150 && gut.row === -150 && gut.gutter === gut.row, JSON.stringify(gut))
     check('D7 「批准」命中测试落在按钮上(没被行号格盖住)', !!gut.hitOk, JSON.stringify(gut))
     await tall.screenshot({ path: process.env.APPROVAL_SHOT || '/tmp/approval-tall-diff.png' }).catch(() => {})
-    await tall.locator('.approval-actions .btn.primary').click({ timeout: 3000 }).catch(() => {})
+    await tall.locator('.approval-choices [data-choice="approve"]').click({ timeout: 3000 }).catch(() => {})
     await win.waitForTimeout(500)
     check('D8 真鼠标点得到「批准」且送达引擎', stub.seen.approvals.some((a) => a.approvalId === 'a0' && a.action === 'approve'),
       JSON.stringify(stub.seen.approvals))
@@ -856,7 +861,7 @@ async function main() {
     await win.locator('.t2c-apv-nav[data-dir="next"]').first().click().catch(() => {})
     const armingNow = await win.evaluate(() => !!document.querySelector('.t2c-apv-body.is-arming'))
     await win.waitForTimeout(700)
-    const armedLater = await win.evaluate(() => !document.querySelector('.t2c-apv-body.is-arming') && !!document.querySelector('.t2c-apv .approval-actions'))
+    const armedLater = await win.evaluate(() => !document.querySelector('.t2c-apv-body.is-arming') && !!document.querySelector('.t2c-apv .approval-choices'))
     check('D9 换卡冷却:刚换上的卡按钮先不接收点击,片刻后恢复', armingNow && armedLater, JSON.stringify({ armingNow, armedLater }))
 
     // ── 场景 P:挂起审批(审批托盘 run)—— 要批的调用挂起、agent 接着干活;拍板后真结果回填**原**工具卡,
@@ -1021,7 +1026,7 @@ async function main() {
     const pend = await win.evaluate(() => ({
       tray: document.querySelector('[data-approval-tray]')?.getAttribute('data-approval-tray') || null,
       source: document.querySelector('.t2c-apv [data-approval-remote]')?.textContent || '',
-      btns: [...document.querySelectorAll('.t2c-apv .approval-actions button')].map((b) => (b.textContent || '').trim()),
+      btns: [...document.querySelectorAll('.t2c-apv .approval-choices .cr-label')].map((b) => (b.textContent || '').trim()),
     }))
     check('K3c 远程会话的审批卡写明来源设备(K1 来源行),托盘里一张', pend.tray === '1' && pend.source.includes('Pixel 9'), JSON.stringify(pend))
     await win.screenshot({ path: process.env.K3_CARD_SHOT || '/tmp/k3-remote-card.png' }).catch(() => {})

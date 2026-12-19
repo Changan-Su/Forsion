@@ -155,7 +155,7 @@ async function main() {
       title: c.querySelector('.t2-taskcard-head b')?.textContent,
       tldr: c.querySelector('.t2-taskcard-tldr')?.textContent,
       tag: c.querySelector('.t2-taskcard-tag')?.textContent,
-      buttons: [...c.querySelectorAll('.t2-taskcard-actions button')].map((b) => ({ text: b.textContent.trim(), primary: b.classList.contains('primary') })),
+      buttons: [...c.querySelectorAll('.t2-taskcard-choices .cr-row')].map((b, i) => ({ text: (b.querySelector('.cr-label')?.textContent || '').trim(), primary: i === 0 })), // 12-19 起是编号行,主次靠排第一
     })))
     check('卡一:标题/摘要/四个落点,主按钮=在此执行', probe[0]?.title === '修生图 slug 被当聊天模型' && probe[0]?.tldr?.includes('grok-imagine') && probe[0]?.buttons?.length === 4 && probe[0]?.buttons?.[0]?.primary && probe[0]?.buttons?.[0]?.text.includes('在此执行'), JSON.stringify(probe[0]))
     check('卡二:track 标签 + 主按钮=交给 Muse 追踪', probe[1]?.tag === '追踪' && probe[1]?.buttons?.[0]?.primary && probe[1]?.buttons?.[0]?.text.includes('Muse'), JSON.stringify(probe[1]))
@@ -183,7 +183,7 @@ async function main() {
     if (await trackBtn.count()) await trackBtn.click()
     await win.waitForTimeout(1200)
     // 两张卡都点过(卡一「新会话」导航走了又切回来,组件重挂):定格要靠模块级记录活下来,否则第二次点=第二条日程
-    check('两张卡都定格为「已…」且不再有按钮(切走再切回也不复活)', (await win.locator('.t2-taskcard.done').count()) === 2 && (await win.locator('.t2-taskcard .t2-taskcard-actions').count()) === 0)
+    check('两张卡都定格为「已…」且不再有按钮(切走再切回也不复活)', (await win.locator('.t2-taskcard.done').count()) === 2 && (await win.locator('.t2-taskcard .t2-taskcard-choices').count()) === 0)
     const sched = seen.schedule[0]
     check('「交给 Muse 追踪」写了一条 muse 日程(repeat 1d / auto / 名=标题 / prompt=前缀+完整任务书,不截断)', !!sched && sched.repeat === '1d' && sched.auto === true && sched.name === '盯着 build-desktop 的失败率' && sched.prompt === TRACK_PREFIX + PROMPT_B && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(sched.date)), JSON.stringify(sched))
     check('落点回执进 Muse LOG([feedback] 行)', seen.feedback.some((x) => x.includes('handed to Muse')) && seen.feedback.some((x) => x.includes('new session')), JSON.stringify(seen.feedback))
