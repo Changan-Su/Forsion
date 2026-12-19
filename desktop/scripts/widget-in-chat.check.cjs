@@ -5,10 +5,13 @@
  *
  * 假模型调七次 local_feed:0 帖子 A(带封面)· 1 帖子 B · 2–5 帖子 C–F · 6 回复 A;落库后把 5 的回执改成 4 的(同一参数)。
  *  W1 聊天挂载:5 张(call 0 1 2 3 5),call 4 被同参数的 call 5 顶掉、退回通用记录;第 6 张收成「还有 1 张」,点开画出;每张卡头下有去处一行
- *  W2 固定:A 放到主页 + 存到仪表盘、B 放到主页 → 主页摆放和「今天」仪表盘文件里存的是引用(组件 + 帖子 id),没有正文
+ *  W2 固定:先进一次主页(自动建「今日安排」主页仪表盘),A 放到主页 + 存到仪表盘、B 放到主页 → 用户看到的那份主页文件
+ *     (引擎对象库里的 human 主页)和「今天」仪表盘文件里存的是引用(组件 + 帖子 id),没有正文
  *  W3 重启应用:主页上 A、B 都在、读完;打开「今天」仪表盘,A 在、读完(固定的没有 call,是插件按参数重读画的)
- *  W4 删掉帖子 B(引擎回 missing):主页上 B 那张换成「原内容已删除」+「从这里拿掉」,摆放不动
- *  W5 停用小洛书:主页两张都是「插件没在运行」,摆放不丢;聊天退回通用记录;启用回来又画出
+ *  W4 删掉帖子 B(引擎回 missing):主页上 B 那张换成「原内容已删除」(主页仪表盘锁着,不给「从这里拿掉」),主页文件不动
+ *  W5 停用小洛书:主页两张都是「插件没在运行」,主页文件不丢;聊天退回通用记录;启用回来又画出
+ *  主页仪表盘里的组件 surface 是 dashboard(它就是一块仪表盘;surface 会传给插件挂载、也是固定状态的键),
+ *  所以主页上的卡按「在 .home-workspace 里」认,不按 surface 认。
  *  W6 主页上那张「在小洛书中查看」→ 小洛书停在帖子 A(带目标打开 Space 的就地那条路)
  * 没覆盖:Space 锁在别的窗口时的跨窗定位(单测 openTargets.test.ts 覆盖,真窗口没跑)。
  *
@@ -181,10 +184,27 @@ const chatCards = (win, sid) => win.evaluate((sid) => [...document.querySelector
   call: c.dataset.call, id: c.dataset.post, settled: c.dataset.settled === '1',
   meta: !!c.closest('[data-plugin-tool-card]')?.querySelector('[data-widget-meta] [data-widget-place]'),
 })), sid)
-const pinned = (win, surface) => win.evaluate((surface) => [...document.querySelectorAll(`[data-widget-surface="${surface}"]`)].map((h) => {
+/** where = home:主页上的(.home-workspace 里,不论 surface);dashboard:主页以外的仪表盘。 */
+const pinned = (win, where) => win.evaluate((where) => [...document.querySelectorAll('[data-widget-surface]')].filter((h) => {
+  const onHome = !!h.closest('.home-workspace')
+  return where === 'home' ? onHome : !onHome && h.dataset.widgetSurface === where
+}).map((h) => {
   const c = h.querySelector('.ls-card')
   return { key: h.dataset.widgetId, id: c?.dataset.post || '', call: c?.dataset.call || '', settled: c?.dataset.settled === '1', title: c?.querySelector('.ls-card-title')?.textContent || '', visible: h.getClientRects().length > 0 }
-}), surface)
+}), where)
+/** 用户现在的主页文件(默认项指向的那份;本检查里是引擎对象库的 human 主页)。 */
+async function homeFile(win) {
+  const dest = await win.evaluate(() => {
+    for (const k of Object.keys(localStorage)) {
+      if (!k.startsWith('forsion.home.default.')) continue
+      try { const d = JSON.parse(localStorage.getItem(k) || 'null'); if (d?.name) return d } catch { /* 下一个 */ }
+    }
+    return null
+  })
+  if (!dest || dest.vault || dest.owner !== 'human') return dest ? { dest, text: null } : null
+  const r = await engine(win, `/agent/human/home-dashboards/human?name=${encodeURIComponent(dest.name)}`)
+  return { dest, text: r.body?.file?.text ?? null }
+}
 const placeholders = (win) => win.evaluate(() => [...document.querySelectorAll('[data-widget-placeholder]')].filter((n) => n.getClientRects().length).map((n) => n.textContent || ''))
 async function shot(win, name, selector) {
   fs.mkdirSync(SHOT_DIR, { recursive: true })
@@ -268,6 +288,11 @@ async function main() {
     const swapped = rewriteReceipt(dbFile, sid, callId(5), fake.results[5], fake.results[4])
     check('W0 F 的回执改成 E 的', swapped >= 1 && !!postE && !!postF, `${swapped}`)
 
+    // 先进一次主页:登录后的主页是自动建的「今日安排」仪表盘(不是内置左右栏),「放到主页」要写进它
+    check('W2 先进主页', await toHome(win))
+    const homeReady = await until(async () => { const h = await homeFile(win); return h?.text ? h : null }, 30_000, 500)
+    check('W2 主页是一份仪表盘文件(默认项已定)', !!homeReady, JSON.stringify((await homeFile(win))?.dest ?? null))
+
     const openChat = async () => {
       await app.evaluate(({ app }, url) => { app.emit('open-url', { preventDefault() {} }, url) }, `forsion://session/${sid}`)
       return win.waitForSelector(`[data-chat-surface="chat"][data-session-id="${sid}"]`, { timeout: 20_000 }).then(() => true, () => false)
@@ -310,14 +335,11 @@ async function main() {
     await pinBtn(callId(0), '放到主页').click()
     await pinBtn(callId(0), '存到仪表盘').click()
     await pinBtn(callId(1), '放到主页').click()
-    const layout = await until(async () => {
-      const raw = await win.evaluate((k) => localStorage.getItem(k), HOME_KEY)
-      const l = raw ? JSON.parse(raw) : null
-      const ids = l ? [...l.left, ...l.right, ...l.row.map((c) => c.id)] : []
-      const pw = ids.filter((x) => x.startsWith('pw:forsion-luoshu/post~'))
-      return pw.length === 2 ? { raw, pw } : null
-    }, 8000, 300)
-    check('W2 主页摆放里多了两条引用键(pw:forsion-luoshu/post~…),不是快照', !!layout && !layout.raw.includes(TITLE_A), layout?.raw)
+    const refsIn = (text) => (String(text || '').match(/component: forsion-luoshu\/post/g) || []).length
+    const homeW2 = await until(async () => { const h = await homeFile(win); return refsIn(h?.text) === 2 ? h.text : null }, 8000, 300)
+    check('W2 主页文件里多了两条组件引用(component + 帖子 id),不是快照', !!homeW2 && homeW2.includes(`"id":"${postA?.id}"`) && homeW2.includes(`"id":"${postB?.id}"`) && !homeW2.includes(TITLE_A), (homeW2 || (await homeFile(win))?.text || '').slice(-600))
+    const layoutRaw = await win.evaluate((k) => localStorage.getItem(k), HOME_KEY)
+    check('W2 内置主页的本机摆放没被写(用户看不到它)', !String(layoutRaw || '').includes('pw:forsion-luoshu'), layoutRaw)
     const dashFile = path.join(dirs.vault, 'Dashboards', '今天.dashboard.md')
     const dash = await until(async () => { try { const t = fs.readFileSync(dashFile, 'utf8'); return t.includes('component: forsion-luoshu/post') ? t : null } catch { return null } }, 8000, 300)
     check('W2 「今天」仪表盘文件里写的是 component + params(帖子 id),没有正文', !!dash && dash.includes(`"id":"${postA?.id}"`) && !dash.includes(TITLE_A), dash?.slice(0, 400))
@@ -331,7 +353,7 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1700, 1000))
     await sleep(1500)
     check('W3 重启后进主页', await toHome(win))
-    const homeCards = await until(async () => { const p = await pinned(win, 'home'); return p.length === 2 && p.every((x) => x.settled) ? p : null }, 20_000, 400)
+    const homeCards = await until(async () => { const p = (await pinned(win, 'home')).filter((x) => x.id); return p.length === 2 && p.every((x) => x.settled) ? p : null }, 20_000, 400)
     check('W3 重启后主页上帖子 A、B 两张都在,读完了', !!homeCards && homeCards.some((x) => x.id === postA?.id && x.title === TITLE_A) && homeCards.some((x) => x.id === postB?.id) && homeCards.every((x) => !x.call), JSON.stringify(await pinned(win, 'home')))
     await shot(win, 'home-pinned')
     await openNote(app, 'Dashboards/今天.dashboard.md')
@@ -352,11 +374,11 @@ async function main() {
     const goneState = await until(async () => {
       const ph = await placeholders(win)
       const p = await pinned(win, 'home')
-      return ph.some((t) => t.includes('原内容已删除')) && p.length === 1 && p[0].id === postA?.id && p[0].settled ? { ph, p } : null
+      return ph.some((t) => t.includes('原内容已删除')) && p.filter((x) => x.id).length === 1 && p.find((x) => x.id)?.id === postA?.id && p.find((x) => x.id)?.settled ? { ph, p } : null
     }, 20_000, 400)
-    check('W4 主页上 B 那张显示「原内容已删除」(有「从这里拿掉」),A 照常', !!goneState && goneState.ph.some((t) => t.includes('从这里拿掉')), JSON.stringify({ ph: await placeholders(win), p: await pinned(win, 'home') }))
-    const keptB = await win.evaluate((k) => localStorage.getItem(k), HOME_KEY)
-    check('W4 删除后摆放里两条引用都还在(不替用户拿掉)', (keptB.match(/pw:forsion-luoshu\/post~/g) || []).length === 2, keptB)
+    check('W4 主页上 B 那张显示「原内容已删除」,A 照常', !!goneState, JSON.stringify({ ph: await placeholders(win), p: await pinned(win, 'home') }))
+    const keptB = (await homeFile(win))?.text
+    check('W4 删除后主页文件里两条引用都还在(不替用户拿掉)', refsIn(keptB) === 2, String(keptB).slice(-600))
     await shot(win, 'home-deleted')
 
     // W5 停用小洛书 → 主页两张都是「插件没在运行」占位,摆放不丢;启用回来又画出来
@@ -366,8 +388,8 @@ async function main() {
     await toHome(win)
     const off = await until(async () => { const ph = await placeholders(win); return ph.filter((t) => t.includes('插件没在运行')).length === 2 ? ph : null }, 15_000, 400)
     check('W5 停用后主页两张都是「这张组件的插件没在运行」', !!off, JSON.stringify(await placeholders(win)))
-    const kept = await win.evaluate((k) => localStorage.getItem(k), HOME_KEY)
-    check('W5 停用后摆放里两条引用都还在', (kept.match(/pw:forsion-luoshu\/post~/g) || []).length === 2, kept)
+    const kept = (await homeFile(win))?.text
+    check('W5 停用后主页文件里两条引用都还在', refsIn(kept) === 2, String(kept).slice(-600))
     await shot(win, 'home-plugin-off')
     await openChat()
     const offChat = await until(async () => (await chatCards(win, sid)).length === 0 && (await win.locator(`${surface} [data-act="widget-fold"]`).count()) === 0, 10_000, 400)
@@ -381,7 +403,7 @@ async function main() {
 
     // W6 固定的那张「在小洛书中查看」照样能打开并停在帖子 A(就地打开 → 带目标交给本窗口)
     SPACE_NAMES.luoshu = ['小洛书', 'Luoshu', 'luoshu']
-    await win.locator(`[data-widget-surface="home"]:has(.ls-card[data-post="${postA?.id}"]) [data-action="open"]`).first().click()
+    await win.locator(`.home-workspace [data-widget-surface]:has(.ls-card[data-post="${postA?.id}"]) [data-action="open"]`).first().click()
     const landed = await until(async () => {
       if ((await activeSpace(win)) !== 'luoshu') return null
       return win.evaluate(() => { const a = [...document.querySelectorAll('.luoshu .ls-reading')].find((n) => n.getClientRects().length); return !!a && (a.textContent || '').includes('水洼') })
