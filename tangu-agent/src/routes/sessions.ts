@@ -60,7 +60,8 @@ import { answerAside, asideAttachmentsTooLarge, asideThinkingLevel, attachmentMe
 import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
-import { computeSessionMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
+import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
+import { pluginModeRunnable } from '../services/pluginModes.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -98,20 +99,31 @@ export function validSessionFacts(cfg: Record<string, any> | null | undefined): 
   return null;
 }
 
+/** 建会话时带的插件模式能不能落库:只在本机建、而且这个模式此刻装着、能跑(插件在、闸开着)。
+ *  这样不会落下一条从一开始就跑不了的插件模式会话。 */
+export function pluginModeCreateError(cfg: Record<string, any> | null | undefined, remote: boolean): string | null {
+  if (!cfg || !parsePluginMode(cfg.mode)) return null;
+  if (remote) return 'Modes added by plugins can only be started on this computer';
+  if (!pluginModeRunnable(cfg.mode)) return 'This mode is not available. Install or enable its plugin first.';
+  return null;
+}
+
 /** 空白会话锁的服务端不变量(creview 09-07 E4/F3,泛化到全部锁定键):会话一旦有消息,存值里**已有的**锁定键不可被整对象写接口
  *  改掉 —— 客户端加载窗口里从 {} 起步的 PUT、漏传、或写别的值都改不了;空白会话与不含该键的老会话照旧整体替换(逐键判断)。 */
 export function applySessionFactLock(stored: unknown, cfg: Record<string, unknown>, messageCount: number): Record<string, unknown> {
+  // mode 只在建会话那一次写(POST,和初始配置同一条 INSERT),之后任何写都改不了、加不上、删不掉 —— 不看消息数
+  // (删光消息不解锁;存值是 SQL NULL 的老会话也补不进来)。
+  const storedMode = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as any).mode : undefined;
+  if (Object.prototype.hasOwnProperty.call(cfg, 'mode') || storedMode !== undefined) {
+    cfg = { ...cfg };
+    if (storedMode !== undefined) cfg.mode = storedMode; else delete cfg.mode;
+  }
   if (!stored || typeof stored !== 'object' || messageCount <= 0) return cfg;
   let out = cfg;
   for (const k of LOCKED_SESSION_FACT_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(stored, k)) continue;
     if (out === cfg) out = { ...cfg };
     out[k] = (stored as any)[k];
-  }
-  // mode 锁的是「算出来的模式」:有消息的老会话没有 mode 键,也不能靠后补一个键换模式(别的锁定键老会话缺键仍可补,是既有口径)。
-  if (!Object.prototype.hasOwnProperty.call(stored, 'mode') && Object.prototype.hasOwnProperty.call(out, 'mode')) {
-    if (out === cfg) out = { ...cfg };
-    delete out.mode;
   }
   return out;
 }
@@ -312,6 +324,8 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
     // 远程建会话(契约 C7):初始配置按远程写的白名单收(从空存值写起)—— 否则远端种下的 verifyCommand / extraRoots / muse / systemPrompt
     // 会被本机下一次打开这个会话时原样带进本机 run。项目路径与 cwd 按 C8 校验。
     const remote = parseRemoteOrigin(req.headers);
+    const modeErr = pluginModeCreateError(rawCfg, !!remote);
+    if (modeErr) return res.status(400).json({ detail: modeErr, code: 'MODE_UNAVAILABLE' });
     const badCwd = remote ? remoteCwdViolation(project_path, rawCfg?.cwd) : null;
     if (badCwd) return res.status(400).json(remoteCwdErrorBody(badCwd));
     // preset 是会话事实(不在 C7 可写白名单里,因为既有会话的 preset 远端改不了):**建会话**时远端带来的、经 validSessionFacts 校验的
@@ -355,6 +369,7 @@ router.post('/agent/sessions/import', authMiddleware, async (req: AuthRequest, r
     if (bad) return res.status(400).json({ detail: bad });
     const rawCfg = agent_config && typeof agent_config === 'object' && !Array.isArray(agent_config) ? agent_config : null;
     if (rawCfg && Object.prototype.hasOwnProperty.call(rawCfg, 'imported')) return res.status(400).json({ detail: 'agent_config.imported is set by the engine' });
+    if (rawCfg && rawCfg.mode != null && !isBuiltinMode(rawCfg.mode)) return res.status(400).json({ detail: 'Imported chats start in a built-in mode' });
     const initCfg = rawCfg && settleTeamPlanMode(rawCfg);
     const factErr = validSessionFacts(initCfg);
     if (factErr) return res.status(400).json({ detail: factErr });
@@ -1327,7 +1342,7 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     const factErr = validSessionFacts(body);
     if (factErr) return void res.status(400).json({ detail: factErr });
     const stored = parseMaybeJson(s.agent_config);
-    const msgCount = hasLockedFactKey(stored) || Object.prototype.hasOwnProperty.call(body, 'mode')
+    const msgCount = hasLockedFactKey(stored)
       ? Number((await query<any[]>(`SELECT COUNT(*) AS n FROM chat_messages WHERE session_id = ?`, [id]))[0]?.n || 0)
       : 0;
     // 轨道身份键要改(存值里有、请求里不同)时,活动 run 期间一律 409:首轮 run 刚提交、用户消息还没落库(COUNT=0)那一瞬,

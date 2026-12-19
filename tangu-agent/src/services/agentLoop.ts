@@ -1996,7 +1996,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let storedAgentSlug: string | undefined; // 分身:这次之前会话存的是谁(换身份的会话不接着用旧历史,见下)
   let storedAmadeusRoots: string[] = [];
   let runAmadeusRoots = profile.capabilities.hostExec && agentConfig.execMode === 'host' ? markedAmadeusRoots(agentConfig) : [];
-  let importedSession = false; // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
+  let importedSession = false;
+  let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch) // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
   try {
     const rawStored = await deps().state.getAgentConfig(sessionId);
     ac.signal.throwIfAborted();
@@ -2012,6 +2013,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     importedSession = !!(stored?.imported && typeof stored.imported === 'object');
     // 轨道身份先于 agentSlug 纠偏:私聊会话的 agentSlug 由 soloAgentSlug 钉死,下面的写穿会把存值也顺手纠回来。
     bindSessionFacts(agentConfig, pickSessionFacts(stored));
+    modeBound = true;
     if (stored?.delegatedFrom) {
       agentConfig.delegatedFrom = stored.delegatedFrom;
       agentConfig.delegatedBy = stored.delegatedBy;
@@ -2076,7 +2078,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 兜底失败不阻断 run,但要留痕:此时按 run 值跑(客户端自己声明的 preset),不是静默的
     ac.signal.throwIfAborted();
     if (!agentConfig.agentSlug) throw new Error('Cannot determine the session Agent identity; retry after the session becomes readable.');
-    delete agentConfig.mode; // 模式只认存值;存值读不出时 run 带的 mode 不算数
+    if (!modeBound) delete agentConfig.mode; // 模式只认存值:没读到存值时 run 带的 mode 不算数;读到了、后面写回失败的,绑定的照留
     console.warn(`[agent-core] preset lock read/write failed, using run value session=${sessionId}:`, e?.message || e);
   }
   if (isMultiAccount()) {

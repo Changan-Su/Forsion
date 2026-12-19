@@ -1,7 +1,7 @@
 /** Chat 模式地基:引擎在一处算模式(core/modeTable.ts),mode 键只在建会话时写、写了就锁,run 带的 mode 不认,插件模式没接上之前不起跑。 */
 import { describe, it, expect } from 'vitest';
 import { computeSessionMode, parsePluginMode, validModeKey } from '../src/core/modeTable.js';
-import { applySessionFactLock, validSessionFacts, rowToSession } from '../src/routes/sessions.js';
+import { applySessionFactLock, validSessionFacts, rowToSession, pluginModeCreateError } from '../src/routes/sessions.js';
 import { pickSessionFacts, bindSessionFacts } from '../src/services/agentLoop.js';
 import { pluginModeRunnable } from '../src/services/pluginModes.js';
 
@@ -43,12 +43,20 @@ describe('写接口:校验与锁', () => {
       expect(validSessionFacts({ mode: PM, ...extra })).toMatch(/plugin modes/);
     }
   });
-  it('有消息后 mode 锁住;老会话没有 mode 键也不能后补', () => {
+  it('mode 只在建会话时写:之后改不了、删不掉、加不上,不看消息数', () => {
     expect(applySessionFactLock({ mode: PM }, { mode: 'task' }, 3)).toEqual({ mode: PM });
     expect(applySessionFactLock({ mode: PM }, {}, 3)).toEqual({ mode: PM });
+    expect(applySessionFactLock({ mode: PM }, { mode: null }, 0)).toEqual({ mode: PM }); // 删光消息也不解锁
     expect(applySessionFactLock({ groupChat: true }, { mode: PM, groupChat: true }, 3)).toEqual({ groupChat: true });
     expect(applySessionFactLock({ preset: 'chat' }, { preset: 'chat', mode: PM }, 3)).toEqual({ preset: 'chat' });
-    expect(applySessionFactLock({}, { mode: PM }, 0)).toEqual({ mode: PM }); // 空白会话照旧能定
+    expect(applySessionFactLock({}, { mode: PM }, 0)).toEqual({}); // 空白会话也不能后补
+    expect(applySessionFactLock(null, { mode: PM }, 5)).toEqual({}); // 存值是 NULL 的老会话
+  });
+  it('建会话:远程不能带插件模式;本机只收装着、能跑的', () => {
+    expect(pluginModeCreateError({ mode: PM }, true)).toMatch(/this computer/);
+    expect(pluginModeCreateError({ mode: PM }, false)).toMatch(/not available/);
+    expect(pluginModeCreateError({ mode: 'task' }, true)).toBeNull();
+    expect(pluginModeCreateError(null, false)).toBeNull();
   });
 });
 
