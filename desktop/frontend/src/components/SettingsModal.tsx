@@ -802,11 +802,18 @@ export const SettingsModal: React.FC<{
   const [authSt, setAuthSt] = useState<AuthStatusInfo | null>(null)
   // Web pages: the status line's account state, from the page's own account (authStatus). Kept apart from authSt, which
   // the web never filled (plugin grants and voice read authSt; this fix leaves them as they were). null = not known yet.
+  // Signed in only once the login was verified (tokenValid true); a login the page could not check (network, 5xx) shows
+  // no line rather than a guess. A newer request wins over an older one.
   const [webSignedIn, setWebSignedIn] = useState<boolean | null>(null)
+  const webAuthRequest = useRef(0)
   const refreshWebSignedIn = (): void => {
     const status = window.tangu?.authStatus
     if (!status) return
-    void status().then((v) => setWebSignedIn(!!v?.loggedIn && v.tokenValid !== false)).catch(() => setWebSignedIn(null))
+    const request = ++webAuthRequest.current
+    void status().then((v) => {
+      if (request !== webAuthRequest.current) return
+      setWebSignedIn(!v?.loggedIn || v.tokenValid === false ? false : v.tokenValid === true ? true : null)
+    }).catch(() => { if (request === webAuthRequest.current) setWebSignedIn(null) })
   }
   const pluginGrantAccount = authSt ? accountKeyOf(authSt) : undefined
   const authRequest = useRef(0)
@@ -1104,6 +1111,13 @@ export const SettingsModal: React.FC<{
     refreshAuth()
     refreshCustomProviders()
   }, [p.open, p.cfg, isDesktop])
+
+  // Web: follow the page's sign-in while open (the desktop listener below does the same for authSt)
+  useEffect(() => {
+    if (!p.open || isDesktop) return
+    const off = window.tangu?.onAuthChanged?.(() => refreshWebSignedIn())
+    return () => { ++webAuthRequest.current; if (typeof off === 'function') off() }
+  }, [p.open, isDesktop])
 
   useEffect(() => {
     if (!p.open || !isDesktop) return

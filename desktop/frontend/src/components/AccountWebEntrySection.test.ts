@@ -115,6 +115,12 @@ describe('leaveForWebEntry', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('a navigation that throws stays with a reason instead of leaving the panel busy', async () => {
+    flush.fn.mockResolvedValue()
+    assign.mockImplementation(() => { throw new Error('blocked') })
+    expect(await leaveForWebEntry({ id: 'other', url: OTHER, status: 'online' })).toBe('unavailable')
+  })
+
   it('every way of staying says why (a silent click reads as broken)', () => {
     for (const why of ['offline', 'unavailable', 'unsaved', 'stalled'] as const) expect(stayNote(why, 'Hong Kong')).toMatch(/\S/)
     expect(stayNote('unavailable', 'Hong Kong')).toMatch(/Hong Kong/)

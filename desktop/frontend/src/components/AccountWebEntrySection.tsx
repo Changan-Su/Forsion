@@ -85,8 +85,8 @@ export async function leaveForWebEntry(row: Pick<WebEntryRow, 'id' | 'url' | 'st
   if (blocked) return blocked
   if (typeof window !== 'undefined' && window.amadeus) {
     try {
-      const { flushAllScopes } = await import('../amadeus/store/pageStore')
-      await within(flushAllScopes(true), SAVE_WAIT_MS)
+      // the module load is inside the deadline too: a load that never finishes must not keep the panel busy
+      await within(import('../amadeus/store/pageStore').then(({ flushAllScopes }) => flushAllScopes(true)), SAVE_WAIT_MS)
     } catch { return 'unsaved' }
   }
   if (webEntriesCacheId() !== who) return 'unavailable'
@@ -97,7 +97,7 @@ export async function leaveForWebEntry(row: Pick<WebEntryRow, 'id' | 'url' | 'st
     if (again) return again
     target = after
   }
-  location.assign(webEntrySwitchUrl(target.url!))
+  try { location.assign(webEntrySwitchUrl(target.url!)) } catch { return 'unavailable' }
   // Normally the page unloads before this. A navigation that was cancelled or never went anywhere must not keep the
   // panel busy (every later click would be swallowed without a word).
   return new Promise<WebEntryStay>((resolve) => setTimeout(() => resolve('stalled'), LEAVE_STALL_MS))
