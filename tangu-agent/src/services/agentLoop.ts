@@ -90,6 +90,7 @@ import type { NotStartedReason } from '../contracts/inflightTool.js';
 import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
+import { dmSteerResumeNotice, fallbackCardPaths, fileWritesOf, finishedChildIds, steerLeftovers, steeredSkips, type SkippedCall } from './dmTurnGates.js';
 import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
@@ -2476,6 +2477,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const finalizedWithParked = new Map<string, { content: string; reasoning: string; toolCalls: any[]; toolResults: any[]; displayFiles: DisplayFileItem[] }>();
   // agent 在对话区展示给用户的文件(display_file/generate_image/表情包);函数级声明,使 catch(中止)路径也能持久化。
   const pendingDisplayFiles: DisplayFileItem[] = [];
+  // 私聊文件卡兜底(services/dmTurnGates.ts):这一 run 成功写过的文件、交没交过卡(display_file / 图片卡都算)
+  const dmFileWrites: Array<{ path: string; cwd?: string }> = [];
+  let dmCardShown = false;
   // Segment flushes drain display cards even when the same turn resumes.
   // Keep only this turn's generated outputs, never the persisted session.
   const turnImages: DisplayFileItem[] = [];
@@ -3754,6 +3758,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const firstUser = msgs.findIndex(m => !m.machine);
       // 私聊:这一轮动过手了(有工具调用)才算「干活时插话」;下面重置前先记下
       const dmWorking = !!dmContract && allToolCalls.length > 0;
+      // 收尾闸要用:清空 allToolCalls 之前记下被跳过的动作(「另起话题」不算:那句本来就是叫它把手上的挪走)
+      if (dmWorking && firstUser >= 0 && !msgs[firstUser].newTopic) dmSteerSkipped = steeredSkips(allToolCalls, allToolResults);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       // Background receipts and hook feedback are evidence, never new action requests.
       const humanSteers = msgs.filter(m => !m.machine);
@@ -3942,6 +3948,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         return false;
       },
       displayFile: (item) => {
+        dmCardShown = true;
         if (pendingDisplayFiles.length >= MAX_DISPLAY_FILES_PER_RUN) throw new Error('File card limit reached. No additional card was accepted.');
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
           trackCard(item, pendingDisplayFiles.length);
@@ -3951,6 +3958,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       },
       persistImageFiles: async (items) => {
+        dmCardShown = true;
         if (!items.length || pendingDisplayFiles.length + items.length > MAX_DISPLAY_FILES_PER_RUN) {
           throw new Error('Image display limit reached. Use recover_image in a new turn; no points were charged.');
         }
@@ -4584,6 +4592,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let sketchNudged = false; // 本轮已命中强视觉信号却没画:收尾前只补催一次,二次仍拒绝则放行
     let uiDocumentRecovered = false; // 文档 JSON 写成了正文、没调用 intelligent_ui:只纠正一次,第二次原样放行。也是 HTML 卡渲染修复的那一次(#1089:两道共用一次)
     let actionNudged = false; // 零工具调用却在承诺 / 声称动作:收尾前只催一次(services/actionDeliveryCheck.ts)
+    // 私聊插话后接着做(services/dmTurnGates.ts):插话那一刻被跳过的动作;收尾时没重做就催一次(整 run 一次)
+    let dmSteerSkipped: SkippedCall[] | null = null;
+    let dmSteerNudged = false;
     let creationNudged = false; // 装载了 forsion-creations、回复里没作品卡:收尾前只催一次(services/creationCardCheck.ts)
     // 刚催过作品卡、紧接着那一发还没回来:这一发是「试探」—— 不直播(token / 思考都不发,也不算屏上看过的半截),
     // 拼进终稿后桌面认得出卡才一次性发出去;认不出就整段丢掉。replyMsg / nudgeMsg = 催的时候推进上下文的两条(按身份撤,
@@ -5646,6 +5657,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           continue;
         }
 
+        // —— 私聊插话后接着做(12-19 用户定,services/dmTurnGates.ts):干活时被插话、答完就要收尾,
+        //    而被跳过的动作没重做(或插话后一个工具都没调)→ 催一次。插话叫停 / 改了活的,模型照提示什么都不写,按没催过收尾。——
+        const steerLeft = dmSteerSkipped && !dmSteerNudged && !lastIter && iteration < maxIterations - 2
+          ? steerLeftovers(dmSteerSkipped, allToolCalls, allToolResults) : null;
+        if (steerLeft) {
+          dmSteerNudged = true;
+          const replyMsg = pushTurn();
+          const nudgeMsg = { role: 'user', content: dmSteerResumeNotice(steerLeft) } as ChatMessage; // 不落库不上屏
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
+          void publish(runId, 'status', { phase: 'dm_steer_resume', iteration, skipped: steerLeft.length });
+          continue;
+        }
+
         // —— 作品卡兑现兜底(12-07):本轮装载了 forsion-creations、整条终稿里却没有桌面认得的 ```forsion-creation 块 →
         //    收尾前补催一次,只要那个代码块;不是在提议就让它什么都不写(那一发的正文见上方 creationDrop,不进终稿)。
         //    放在其他补催之后、验证回路之前:补上的块落在整条回复的最后,验证命令也只跑一遍。
@@ -5713,6 +5738,36 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           continue;
         }
         closeSteer(runId);
+        // —— 私聊文件卡兜底(12-19 用户定,services/dmTurnGates.ts):这一 run 写了文件、却一张卡都没交 → 替它对这些文件调一次 display_file
+        //    (同一个工具、同一套读路径检查)。子会话回报那一轮:回报里做完的子会话写过的文件也算。任何一步失败 = 不挂,不挡收尾。——
+        if (dmContract && !dmCardShown && !leakedText && toolCtx.displayFile) {
+          try {
+            const written = [...dmFileWrites];
+            const kids = input.childReport ? finishedChildIds(String(input.message || '')) : [];
+            if (kids.length) {
+              const parse = (x: unknown): any => { if (typeof x !== 'string') return x ?? null; try { return JSON.parse(x); } catch { return null; } };
+              const rows = await query<any[]>(
+                `SELECT m.tool_calls, m.tool_results, s.agent_config FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
+                   WHERE s.parent_session_id = ? AND s.user_id = ? AND m.session_id IN (${kids.map(() => '?').join(',')}) ORDER BY m.timestamp`,
+                [sessionId, userId, ...kids],
+              );
+              for (const r of rows) {
+                const kidCwd = parse(r.agent_config)?.cwd;
+                for (const p of fileWritesOf(parse(r.tool_calls) || [], parse(r.tool_results) || [])) written.push({ path: p, cwd: typeof kidCwd === 'string' && kidCwd ? kidCwd : cwd });
+              }
+            }
+            const paths = fallbackCardPaths(written);
+            const tool = displayFileProvider.tools().find((t) => t.name === 'display_file');
+            let shown = 0;
+            for (const p of tool ? paths : []) {
+              const out = await Promise.resolve(tool!.execute({ path: p }, toolCtx)).catch(() => 'Error');
+              if (!/^Error/.test(String(out))) shown++;
+            }
+            if (paths.length) void publish(runId, 'status', { phase: 'dm_file_card_fallback', iteration, tried: paths.length, shown });
+          } catch (e: any) {
+            console.warn(`[agent-core] run=${runId} 私聊文件卡兜底没挂上: ${e?.message || e}`);
+          }
+        }
         // 到达此处 = steer/Stop hook/审计/验证四道续跑闸门全部放行,本轮正文就是真收尾正文。
         // 绝不能在闸门之前赋值:续跑路径会把本轮正文 push 进 workingMessages,提前赋值会让
         // Historian fork 快照在配额/截断等异常出口重复追加同一段(Codex 评审 08-03 Major)。
@@ -5880,6 +5935,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       allToolResults.push(...toolResults);
+      if (dmContract) for (const p of fileWritesOf(allToolCalls, toolResults)) dmFileWrites.push({ path: p, cwd });
       for (const r of toolResults) { batchDone.delete(r?.tool_call_id); callProgress.delete(r?.tool_call_id); }
 
       await appendStep({
