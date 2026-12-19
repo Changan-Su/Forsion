@@ -132,6 +132,8 @@ export interface ToolContext {
   activityAccess?: boolean;
   /** 无人值守自动化的来源(triggerKey):活动行加 o= 标记,event_seen 评估据此跳过本规则自己产生的事件(防自激)。 */
   automationOrigin?: string;
+  /** 插件的自动化规则执行 tool_call 时:解析到的 provider id 是否属于这条规则的插件(不是 → 不执行)。 */
+  automationToolOwner?: (providerId: string | undefined) => boolean;
   /** 内置工具黑白名单(config.toml tools_mode/tools_list):'deny'=名单内禁用,'allow'=仅名单内可用;
    *  缺省=不限制。只约束无门禁的内置工具,见 resolveTools。 */
   /** Only registered core tools, even when a plugin claims the same name. */

@@ -417,6 +417,8 @@ export function pushTextSeg(segs: MsgSeg[] | undefined, delta: string): MsgSeg[]
   return next
 }
 export function pushToolSeg(segs: MsgSeg[] | undefined, id: string): MsgSeg[] {
+  // 一个调用只登记一次位置:子会话的 tool_stream 每个参数增量和收尾的 tool 都会再报同一 id(否则一段里出 [c1,c1,c1])
+  if (segs?.some((s) => s.t === 'tools' && s.ids.includes(id))) return segs
   const next = (segs || []).slice()
   const last = next[next.length - 1]
   if (last && last.t === 'tools') next[next.length - 1] = { t: 'tools', ids: [...last.ids, id] }

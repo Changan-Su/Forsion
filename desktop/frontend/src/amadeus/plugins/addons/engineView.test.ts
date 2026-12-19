@@ -75,7 +75,7 @@ describe('8 种情形', () => {
     const badgeOf: Record<string, string | undefined> = {
       'old-engine': translate(`${K}.badge.oldEngine`), 'not-recognized': translate(`${K}.badge.tools`), 'engine-failed': translate(`${K}.badge.tools`), 'not-found': translate(`${K}.badge.tools`),
     }
-    for (const miss of ['old-engine', 'unsupported', 'unreachable', 'not-local', 'dev-copy', 'not-recognized', 'engine-failed', 'not-found', 'unknown'] as const) {
+    for (const miss of ['old-engine', 'unsupported', 'unreachable', 'not-local', 'dev-copy', 'shadowed', 'not-recognized', 'engine-failed', 'not-found', 'unknown'] as const) {
       const v = view({ folder: 'Kit', outcome: 'missing', miss, detail: 'why' })!
       expect(v.groups).toEqual([])
       expect(v.notes).toEqual([{ key: 'missing', title: 'why', text: translate(`${K}.missing`, { reason: translate(`${K}.why.${miss}`) }) }])

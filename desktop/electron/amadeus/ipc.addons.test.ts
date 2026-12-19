@@ -15,7 +15,7 @@ import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { denyFixtureReads } from '../fsPermissions.testutil'
 
-const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false }))
+const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false, engine: false }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
   BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({}) }, dialog: {},
@@ -31,7 +31,7 @@ vi.mock('../forsionHome', () => ({
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
 vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
-vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => false }))
+vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => env.engine }))
 
 const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
 let stop: (() => Promise<void>) | undefined
@@ -73,6 +73,7 @@ beforeEach(async () => {
   env.root = await fs.mkdtemp(path.join(os.tmpdir(), 'amadeus-addons-'))
   env.handlers.clear()
   env.addons = false
+  env.engine = false
   const local = path.join(env.root, 'notes')
   await fs.mkdir(local)
   const { writeConfig } = await import('./settings')
@@ -403,6 +404,44 @@ it('④ 开发副本同一套:合规的装、没有 main.js 的装、带引擎�
   expect(p['rename-dev'].blocked).toBeUndefined()
   expect(p['engine-dev']).toMatchObject({ dev: true, blocked: 'invalid', code: '' })
   expect(p['engine-dev'].blockedReason).toMatch(/engine content/)
+})
+
+it('④c 拓展的工具和技能开着:开发副本遮住商店版 → 报出被遮住的目录名(清单记不完整);开关关着不报', async () => {
+  const store = 'market-00000000-0000-4000-8000-0000000000e1'
+  await installed('flashcards', BASE)
+  await installed(store, { ...ADDON, minAppVersion: '2.15.3' }, { 'main.js': 'x', 'tangu-plugins/kit/package.json': '{}' })
+  await project('anki-dev', ADDON, { 'main.js': 'ctx.dev = 1' })
+  env.addons = true
+  env.engine = true
+  const on = await list()
+  expect(on[store]).toBeUndefined()
+  expect(on[ADDON.id]).toMatchObject({ dev: true, shadowsInstalled: true, shadowedDirs: [store] })
+  expect(Object.values(on).some((s) => s.inventoryIncomplete)).toBe(true)
+  await stop?.()
+  env.engine = false
+  const off = Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
+  expect(off[ADDON.id]).toMatchObject({ dev: true, shadowsInstalled: true })
+  expect(off[ADDON.id].shadowedDirs).toBeUndefined()
+})
+
+it('④d 拓展的工具和技能开着:拓展的顶层目录读不出来 → 照样列着,但标「带没带不知道」;开关关着不标', async () => {
+  if (process.getuid?.() === 0 || process.platform === 'win32') return // chmod 拦不住读的机器上不判
+  await installed('flashcards', BASE)
+  const dir = await installed(ADDON.id, { ...ADDON, minAppVersion: '2.15.3' }, { 'main.js': 'x', 'tangu-plugins/kit/package.json': '{}' })
+  env.addons = true
+  env.engine = true
+  await fs.chmod(dir, 0o311)
+  try {
+    const on = await list()
+    expect(on[ADDON.id]?.addonEngineHalfUnknown).toBe(true)
+    expect(on[ADDON.id]?.addonEngineHalf).toBeUndefined()
+    expect(Object.values(on).some((s) => s.inventoryIncomplete)).toBe(true)
+    env.engine = false
+    const off = Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
+    expect(off[ADDON.id]?.addonEngineHalfUnknown).toBeUndefined()
+  } finally {
+    await fs.chmod(dir, 0o755)
+  }
 })
 
 it('④b 开关关着:开发副本里的拓展同样 blocked api、代码不读', async () => {

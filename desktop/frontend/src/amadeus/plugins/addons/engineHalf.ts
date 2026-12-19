@@ -10,11 +10,14 @@
  *   PUT 没成功 → 同样记「没装上」并重试,不当成已经装上。回报里 has.tanguPlugins 却没有引擎插件 → 也算没装上。
  * - 什么时候发:状态一变(合并掉连着的变化)、引擎启动 / 重连(名单只在引擎内存里)、装包 / 重扫之后(包的目录 / 版本变了)。
  *   只在主窗口发;一条串行链,同一时刻只有一个请求在飞。
- * - 插件清单还没读到 / 读得不完整:什么都不发(不拿一份残缺的清单去撤掉引擎里在跑的)。
+ * - 插件清单还没读到:什么都不发。
+ * - 读到了但不完整(有目录这一轮没读出来):不整份替换,在引擎此刻的名单上增减 —— 看得见且该跑的加上,
+ *   看得见且不该跑的去掉(含被开发副本遮住的安装版),看不见的原样留着(读失败 ≠ 空)。
  */
 import { create } from 'zustand'
 import type { PluginAddonPackageReport, PluginAddonsOutcome } from '../../../services/backendService'
 import type { EngineTarget } from '../../../services/engine/targets'
+import type { AmadeusPlugin } from '../types'
 import type { AddonState } from './types'
 import './messages'
 
@@ -46,7 +49,7 @@ export const ADDON_ENGINE_NOMINATE: Readonly<Record<AddonState, boolean>> = {
 }
 
 /** 没装上的原因(界面那句小字的 why.<key>)。 */
-export type AddonEngineMiss = 'old-engine' | 'unsupported' | 'unreachable' | 'not-local' | 'dev-copy' | 'not-recognized' | 'engine-failed' | 'not-found' | 'unknown'
+export type AddonEngineMiss = 'old-engine' | 'unsupported' | 'unreachable' | 'not-local' | 'dev-copy' | 'shadowed' | 'not-recognized' | 'engine-failed' | 'not-found' | 'unknown'
 
 /** 一个拓展的引擎那一半此刻怎样(只记「该点名」的那些:没在跑的拓展那一行本来就说了为什么没在跑)。 */
 export interface AddonEngineRecord {
@@ -69,6 +72,9 @@ export interface AddonEngineCandidate {
   dev?: boolean
   version?: string
   state: AddonState | null
+  /** 顶层目录这一轮读不出来(带没带引擎那一半不知道):不点名、不记录;只有 stopped(用户关了它 / 只跑原版 / 停住 / 原插件关着)才撤。 */
+  halfUnknown?: boolean
+  stopped?: boolean
 }
 
 export interface AddonEnginePlan {
@@ -76,10 +82,25 @@ export interface AddonEnginePlan {
   addons: string[]
   /** 该点名的:拓展 id → 目录名。 */
   named: Map<string, string>
-  /** 该点名、但这一侧就知道点不了的(开发副本、没有目录名、状态算不出来)。 */
+  /** 该点名、但这一侧就知道点不了的(开发副本、被开发副本遮住、没有目录名、状态算不出来)。 */
   missing: Map<string, AddonEngineMiss>
-  /** 内容键:名单 + 相关包的目录 / 版本(装包、换版之后键变了就重发)。 */
+  /** 清单不完整时才有:这一轮宿主判得了的共享目录名(在不在名单里由 named 定);不在这里的 = 看不见,原样留着。 */
+  known?: Set<string>
+  /** 内容键:名单 + 相关包的目录 / 版本(装包、换版之后键变了就重发);清单完整与否、判得了的目录也算。 */
   key: string
+}
+
+/** 宿主这一轮对共享目录的判断(AddonEngineHost.folders / addonEngineFolders)。 */
+export interface AddonEngineFolders {
+  /** 判得了的目录名:在不在名单里按状态定(清单不完整时只增减这些)。 */
+  known: string[]
+  /** 被开发副本遮住的安装版目录名:不点名(插件表里那一行可能还是上一轮的「在跑」)。 */
+  shadowed: string[]
+}
+
+/** 清单完整与否 + 宿主这一轮对共享目录的判断。不传 = 完整、没有被遮住的(整份替换)。 */
+export interface AddonEngineInventory extends Partial<AddonEngineFolders> {
+  complete: boolean
 }
 
 /** 目录名能不能原样发(共享 plugins/ 下的一层目录名;不改大小写)。 */
@@ -87,20 +108,51 @@ function plainFolder(dir: string | undefined): dir is string {
   return typeof dir === 'string' && dir.length > 0 && dir.length <= 255 && !dir.startsWith('.') && !/[\\/\0]/.test(dir)
 }
 
-export function planAddonEngines(cands: readonly AddonEngineCandidate[]): AddonEnginePlan {
+export function planAddonEngines(cands: readonly AddonEngineCandidate[], inv?: AddonEngineInventory): AddonEnginePlan {
   const named = new Map<string, string>()
   const missing = new Map<string, AddonEngineMiss>()
+  const shadowed = new Set(inv?.shadowed ?? [])
+  const stopped: string[] = []
   for (const c of cands) {
+    // 带没带引擎那一半不知道:看得见、而且明确不该跑才撤(清单不完整时算判得了);别的原样留着
+    if (c.halfUnknown) { if (c.stopped && !c.dev && plainFolder(c.dir)) stopped.push(c.dir); continue }
     if (c.state === null) { missing.set(c.id, 'unknown'); continue }
     if (!Object.hasOwn(ADDON_ENGINE_NOMINATE, c.state) || !ADDON_ENGINE_NOMINATE[c.state]) continue
     // 开发副本在项目目录里跑,不在共享 plugins/ 下:引擎只认那里的目录名,点不了(也不替它点被它遮住的那份安装版)
     if (c.dev) { missing.set(c.id, 'dev-copy'); continue }
     if (!plainFolder(c.dir)) { missing.set(c.id, 'not-found'); continue }
+    // 装载器这一轮说它被开发副本遮住了(单插件重载只换了开发副本那一行,这一行还是上一轮的):不点名,之前点过的撤掉
+    if (shadowed.has(c.dir)) { missing.set(c.id, 'shadowed'); continue }
     named.set(c.id, c.dir)
   }
   const addons = [...new Set(named.values())].sort()
   const pkgs = cands.map((c) => `${c.id}\u0000${c.dir ?? ''}\u0000${c.version ?? ''}`).sort()
-  return { addons, named, missing, key: JSON.stringify([addons, pkgs, [...missing].sort()]) }
+  const base = [addons, pkgs, [...missing].sort()]
+  if (!inv || inv.complete) return { addons, named, missing, key: JSON.stringify(base) }
+  const known = new Set([...(inv.known ?? []), ...shadowed].filter(plainFolder).concat(stopped, addons))
+  return { addons, named, missing, known, key: JSON.stringify([...base, 'partial', [...known].sort()]) }
+}
+
+/** 宿主这一轮对共享目录的判断(AddonEngineHost.folders)。判得了的:列着的安装版(`dir` 只有装在共享 plugins/ 下的才带),
+ *  顶层目录读不出来的那几个除外(读失败 ≠ 没带);它取代的旧目录;开发副本遮住的安装版(不替它点名,之前点过的要撤)。 */
+export function addonEngineFolders(plugins: readonly Pick<AmadeusPlugin, 'builtin' | 'dev' | 'dir' | 'addonEngineHalfUnknown' | 'shadowedDirs' | 'supersedes'>[]): AddonEngineFolders {
+  const known: string[] = []
+  const shadowed: string[] = []
+  for (const p of plugins) {
+    if (p.builtin) continue
+    if (p.dev) { shadowed.push(...(p.shadowedDirs ?? [])); continue }
+    if (p.dir && !p.addonEngineHalfUnknown) known.push(p.dir)
+    if (p.supersedes?.dir) known.push(p.supersedes.dir)
+  }
+  return { known: [...known, ...shadowed], shadowed }
+}
+
+/** 清单不完整时发给引擎的名单:引擎此刻的名单里,宿主判得了的按 named 定(该跑的加、不该跑的去),判不了的原样留着。
+ *  清单完整(plan.known 没有)= 整份替换,就是 plan.addons。 */
+export function mergeAddonEngineList(plan: AddonEnginePlan, current: readonly string[]): string[] {
+  const known = plan.known
+  if (!known) return plan.addons
+  return [...new Set([...current.filter((f) => !known.has(f)), ...plan.addons])].sort()
 }
 
 /** 引擎的回报(或探测 / 点名失败)落到每个该点名的拓展上。 */
@@ -142,8 +194,13 @@ export interface AddonEngineHost {
   enabled(): boolean
   /** 这个窗口是主窗口(只有它发)。 */
   isMain(): boolean
-  /** 插件清单读到了、而且是完整的一份。 */
+  /** 插件清单读到过(没读到过 = 什么都不知道,什么都不发)。 */
   ready(): boolean
+  /** 最近一次插件清单是完整的一份(不完整 = 有目录这一轮没读出来,不能整份替换)。没接 = 完整。 */
+  complete?(): boolean
+  /** 这一轮宿主对共享目录的判断(addonEngineFolders):判得了的目录(清单不完整时只增减这些,别的原样留着)、
+   *  被开发副本遮住的安装版目录(不点名)。没接 = 都没有。 */
+  folders?(): AddonEngineFolders
   /** 引擎在这台电脑上(本机托管)。外接引擎的插件目录不是这一份,不点名。 */
   local(): boolean
   /** 等引擎可用;等不到 = null。 */
@@ -250,6 +307,16 @@ function setRecords(byId: Record<string, AddonEngineRecord>): void {
   if (host?.enabled()) publish(byId)
 }
 
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  const x = [...new Set(a)].sort()
+  const y = [...new Set(b)].sort()
+  return x.length === y.length && x.every((v, i) => v === y[i])
+}
+
+function inventoryOf(h: AddonEngineHost): AddonEngineInventory {
+  return { complete: !h.complete || h.complete(), ...h.folders?.() }
+}
+
 async function syncOnce(forced: boolean): Promise<void> {
   const h = host
   if (!h || !h.isMain()) return
@@ -271,7 +338,7 @@ async function syncOnce(forced: boolean): Promise<void> {
   }
   if (!h.ready()) return
   const g = gen
-  const plan = planAddonEngines(h.candidates())
+  const plan = planAddonEngines(h.candidates(), inventoryOf(h))
   if (!h.local()) { setRecords(addonEngineRecords(plan, { kind: 'not-local' })); lastOk = null; return }
   if (!forced && lastOk === plan.key) return
   const t = await h.target()
@@ -285,11 +352,20 @@ async function syncOnce(forced: boolean): Promise<void> {
     if (probe.kind === 'unreachable') retryLater()
     return
   }
-  // 等引擎这段时间插件清单重读了、还没读完:这次不发(不拿残缺的清单撤掉在跑的),强制标记留给下一次
+  // 清单还没读到过:这次不发,强制标记留给下一次
   if (!h.ready()) { if (forced) force = true; return }
-  // 排队期间状态又变了:按此刻的发(名单整份替换,晚到的那一份就是对的)
-  const now = planAddonEngines(h.candidates())
-  const put = await h.call(t, now.addons)
+  // 排队期间状态又变了:按此刻的发(完整 = 整份替换,晚到的那一份就是对的;
+  // 不完整 = 在刚 GET 到的引擎名单上增减,看不见的原样留着)
+  const now = planAddonEngines(h.candidates(), inventoryOf(h))
+  const list = mergeAddonEngineList(now, probe.report.nominated)
+  // 清单不完整、名单和引擎此刻的一样:不发 PUT(引擎每次 PUT 都重新发现整份名单,读不出来的那几个会被它停掉),记录按刚拿到的回报
+  if (now.known && sameList(list, probe.report.nominated)) {
+    lastOk = now.key
+    attempt = 0
+    setRecords(addonEngineRecords(now, probe))
+    return
+  }
+  const put = await h.call(t, list)
   // 发的时候引擎重启了:这份回报说的是旧引擎,作废(就绪边沿那一轮会强制重发)
   if (g !== gen) return
   if (put.kind !== 'ok') {

@@ -15,6 +15,7 @@ registerMessages({
   'settings.amadeusPlugins.addons.engine.why.unreachable': { zh: '没连上引擎，稍后自动重试', en: 'couldn’t reach the engine, retrying shortly' },
   'settings.amadeusPlugins.addons.engine.why.not-local': { zh: '引擎不在这台电脑上', en: 'the engine isn’t on this computer' },
   'settings.amadeusPlugins.addons.engine.why.dev-copy': { zh: '开发副本不在插件文件夹里，引擎装不了', en: 'development copies aren’t in the plugins folder, so the engine can’t load them' },
+  'settings.amadeusPlugins.addons.engine.why.shadowed': { zh: '开发副本正顶替它', en: 'a development copy is standing in for it' },
   'settings.amadeusPlugins.addons.engine.why.not-recognized': { zh: '找不到它带的工具（入口缺了或还没构建）', en: 'its tools couldn’t be found (entry missing or not built yet)' },
   'settings.amadeusPlugins.addons.engine.why.engine-failed': { zh: '它带的工具没跑起来', en: 'its tools didn’t start' },
   'settings.amadeusPlugins.addons.engine.why.not-found': { zh: '引擎没认这个包', en: 'the engine didn’t accept this package' },

@@ -90,6 +90,50 @@ it('G3 C1 only a complete inventory can confirm removal before ACK', async () =>
   } finally { delete (window as any).tangu }
 })
 
+it('清单完整标记:整份重读按读到的升降;单插件重载只降不升(它只落一行,别的行还是上次残缺那一轮的)', async () => {
+  const store = await import('../pluginStore')
+  env.sources = [src('flashcards', '', { dir: 'flashcards', inventoryIncomplete: true })]
+  await st().loadExternal()
+  expect(store.externalInventoryComplete()).toBe(false)
+  env.sources = [src('flashcards', '', { dir: 'flashcards' })]
+  await st().reloadOne('flashcards')
+  expect(store.externalInventoryComplete()).toBe(false) // 一次单插件重载读到完整的一份,不足以证明别的行
+  await st().loadExternal()
+  expect(store.externalInventoryComplete()).toBe(true)
+  env.sources = [src('flashcards', '', { dir: 'flashcards', inventoryIncomplete: true })]
+  await st().reloadOne('flashcards')
+  expect(store.externalInventoryComplete()).toBe(false)
+})
+
+it('装载器报的点名辅助字段(顶层目录读不出来 / 遮住的安装版目录)原样进插件表', async () => {
+  env.sources = [
+    src('flashcards', '', { dir: 'flashcards', addonEngineHalfUnknown: true }),
+    src('anki', '', { dev: true, shadowsInstalled: true, shadowedDirs: ['market-0001'] }),
+  ]
+  await st().loadExternal()
+  expect(st().plugins.find((p) => p.id === 'flashcards')?.addonEngineHalfUnknown).toBe(true)
+  expect(st().plugins.find((p) => p.id === 'anki')?.shadowedDirs).toEqual(['market-0001'])
+})
+
+it('顶层目录读不出来的拓展(门禁挡着):开关开着、原插件开着 → 不算明确停了(不撤);关掉它或关掉原插件 → 算', async () => {
+  const { addonEngineCandidates } = await import('./host')
+  const { pluginWanted } = await import('../pluginStore')
+  env.sources = [
+    src('flashcards', '', { dir: 'flashcards' }),
+    src('anki', '', { apiVersion: 2, dir: 'anki', extends: [{ id: 'flashcards' }], blocked: 'invalid', addonEngineHalfUnknown: true }),
+  ]
+  await st().loadExternal()
+  const cand = () => addonEngineCandidates(st().plugins, (p) => pluginWanted(p, st().disabledIds)).find((c) => c.id === 'anki')
+  expect(st().plugins.find((p) => p.id === 'anki')?.blocked).toBe('invalid')
+  expect(cand()).toMatchObject({ dir: 'anki', halfUnknown: true, stopped: false })
+  st().disable('flashcards')
+  expect(cand()?.stopped).toBe(true)
+  st().enable('flashcards')
+  expect(cand()?.stopped).toBe(false)
+  st().disable('anki') // 门禁挡着的插件 enable 不接,所以关它放在最后
+  expect(cand()?.stopped).toBe(true)
+})
+
 describe('换上后的再体检:原插件 setup 失败(R3 P1-8,真读口)', () => {
   it('等着的原插件 async setup reject → lastSetupError 记下,再体检判没过,原因写原插件和报错', async () => {
     env.sources = [BASE(), ADDON()]

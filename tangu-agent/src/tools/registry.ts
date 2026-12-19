@@ -635,8 +635,12 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   const trackOrigin = name === 'act_ui';
   const owners = trackOrigin ? new Map<string, ToolPluginOwner>() : undefined;
   const origins = trackOrigin ? new Map<string, 'plugin' | 'core'>() : undefined;
-  const sources = step && new Map<string, ToolProvider>();
+  const sources = (step || ctx.automationToolOwner) ? new Map<string, ToolProvider>() : undefined;
   const available = resolveTools(currentProfile(ctx), ctx, origins, owners, sources);
+  // 插件的自动化规则:这次真正解析到的实现必须出自同一个插件的 provider(校验和调用用同一次解析;同名工具被别的插件覆盖时不执行)
+  if (ctx.automationToolOwner && !ctx.automationToolOwner(sources?.get(name)?.id)) {
+    return { toolCallId: call.id, name, result: `Error: tool "${name}" is not provided by the plugin that owns this automation.`, isError: true, metadata: { automationToolNotOwned: true } };
+  }
   const binding = step?.bindings.get(name);
   const notStarted = (reason: DispatchBlock): ToolResult => ({
     toolCallId: call.id, name, result: NOT_STARTED[reason], isError: true, metadata: { notStarted: reason },

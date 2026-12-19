@@ -245,6 +245,8 @@ registerMessages({
   'agentProfile.model': { zh: '模型', en: 'Model' },
   'agentProfile.default': { zh: '跟随默认设置', en: 'Use default settings' },
   'agentProfile.followDefault': { zh: '跟随默认', en: 'Follow default' },
+  // 团队 / 群聊的临时成员:留空 = 用所在会话的模型(群聊设置、团队资料页的临时成员、成员卡调档同一句)
+  'agentProfile.followSession': { zh: '跟随会话模型', en: 'Follow session model' },
   'agentProfile.defaultWith': { zh: '跟随默认（{value}）', en: 'Follow default ({value})' },
   'agentProfile.standby': { zh: '待命', en: 'Standby' },
   'agentProfile.working': { zh: '工作中', en: 'Working' },
