@@ -217,6 +217,7 @@ import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropS
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
+import { writeDesktopWidgetSnapshot } from './desktopWidget'
 
 /** ~/.tangu(与包内 core/tanguHome.ts 同约定;TANGU_HOME 可整体重定向)。 */
 setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔离(模块装载即定,先于一切路径解析)
@@ -4444,6 +4445,11 @@ app.whenReady().then(async () => {
         throw error
       }
     },
+  })
+  // macOS 系统桌面小组件快照({widgetId?, title?, lines, updatedAt?});非 mac / 包里没有扩展时返回 ok:false,不抛错
+  ipcMain.handle('desktopWidget:write', (e, snap: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return writeDesktopWidgetSnapshot(snap)
   })
   ipcMain.handle('app:relaunch', (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
