@@ -2367,7 +2367,7 @@ export type PluginIconName =
   | 'callout-warning' | 'pin' | 'cursor' | 'button' | 'cloud' | 'workflow' | 'agent' | 'mail' | 'mail-open'
   | 'archive' | 'unarchive' | 'trash' | 'refresh' | 'highlight' | 'underline' | 'strikethrough' | 'annotate' | 'copy'
   | 'cite' | 'circle' | 'circle-check' | 'lock' | 'hard-drive' | 'penzor' | 'audio-lines' | 'notebook-pen' | 'bell'
-  | 'gauge' | 'coins' | 'clock' | 'gift' | 'tent' | 'user' | 'shield' | 'package' | 'activity' | 'message' | 'plug'
+  | 'gauge' | 'coins' | 'clock' | 'gift' | 'graduation-cap' | 'tent' | 'user' | 'shield' | 'package' | 'activity' | 'message' | 'plug'
   | 'list-checks' | 'bot' | 'inbox' | 'notebook-text' | 'book-open' | 'briefcase' | 'calendar-days'
   | 'message-circle' | 'folder-open' | 'file-text' | 'star' | 'heart' | 'home' | 'target' | 'zap' | 'globe' | 'music'
   | 'video' | 'terminal' | 'layout-grid' | 'sparkles' | 'boxes' | 'list-tree' | 'list-todo' | 'server' | 'server-cog'
