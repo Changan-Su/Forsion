@@ -1239,7 +1239,7 @@ declare global {
       marketRead?(id: string, resource: string, offset?: number): Promise<any>
       marketDetail?(id: string): Promise<MarketDetail>
       /** 商店「自动化」条目:只让服务端记一次下载(不下包)。 */
-      marketCountAutomation?(id: string): Promise<{ ok: boolean }>
+      marketCountAutomation?(id: string): Promise<{ ok: boolean; code?: string; network?: boolean }>
       marketUpdateStatus?(): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdate?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketCheckUpdates?(): Promise<void>

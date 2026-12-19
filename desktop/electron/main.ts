@@ -5960,10 +5960,20 @@ app.whenReady().then(async () => {
   // 商店的「自动化」条目:添加 = 本机引擎开只读草稿,不下包、不落盘;这里只让服务端记一次下载(/install 对自动化只计数、回 {ok:true})。
   ipcMain.handle('market:countAutomation', async (e, id: string) => {
     if (!isTrustedSender(e) || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || isSourceCardId(id)) throw new Error('Invalid market request')
+    // 只有 { ok: true } 才算记上;服务端明确拒绝(含 market_client_outdated)带错误码回去,调用方停下不开草稿;
+    // 只有连不上 / 超时才是 network(调用方照开草稿,提示「下载数未记上」)
     const base = await marketBase()
-    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
-    if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
-    return { ok: true }
+    let r: Response
+    try {
+      r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&kinds=automation&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+    } catch (err) {
+      console.warn(`[market] count automation ${id}: network`, err)
+      return { ok: false, network: true }
+    }
+    const body = await r.json().catch(() => null) as { ok?: unknown; error?: unknown } | null
+    if (r.ok && body?.ok === true) return { ok: true }
+    const code = typeof body?.error === 'string' && /^[a-z0-9_-]{1,64}$/i.test(body.error) ? body.error : `http-${r.status}`
+    return { ok: false, code }
   })
 
   // A real installation requires a native decision even when command approval is automatic.

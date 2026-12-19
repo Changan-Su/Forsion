@@ -100,7 +100,8 @@ export function parseDraftRequest(payload: string): TemplateDraftRequest | null 
 
 /** 引擎错误 → 结构化代码(界面状态只存代码,渲染时再翻;原文进日志)。 */
 const KNOWN_CODES = new Set(['key-taken', 'rule-cap', 'needs-review', 'invalid-template', 'invalid-rule', 'bad-params', 'rule-gone', 'not-found',
-  'template-changed', 'rule-changed', 'instance-exists', 'vault-mismatch', 'update-blocked'])
+  'template-changed', 'rule-changed', 'instance-exists', 'vault-mismatch', 'update-blocked',
+  'status-unknown', 'observe-incompatible', 'forbidden', 'bad-request', 'legacy-rule', 'not-exportable', 'engine-unavailable'])
 export function templateErrorCode(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code
   if (typeof code === 'string' && KNOWN_CODES.has(code)) return code
@@ -122,6 +123,13 @@ const CODE_TEXT: Record<string, string> = {
   'vault-mismatch': 'automation.template.err.vault',
   'plugin-paused': 'automation.template.err.pluginPaused',
   'no-response': 'automation.template.err.noResponse',
+  'status-unknown': 'automation.market.err.statusUnknown',
+  'observe-incompatible': 'automation.market.err.observe',
+  'forbidden': 'automation.market.err.forbidden',
+  'bad-request': 'automation.market.err.badRequest',
+  'legacy-rule': 'automation.market.err.legacy',
+  'not-exportable': 'automation.market.err.notExportable',
+  'engine-unavailable': 'automation.market.err.engine',
 }
 /** 代码 → 当前语言的一句话(cancelled 不出字)。 */
 export const templateErrorText = (code: string): string => (code === 'cancelled' ? '' : t(CODE_TEXT[code] ?? 'automation.template.err.failed'))

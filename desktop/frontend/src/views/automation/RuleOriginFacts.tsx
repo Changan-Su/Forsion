@@ -14,7 +14,7 @@ import { usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { getPluginTemplates, resetPluginTemplate } from '../../services/backendService'
 import { getMarketDetail } from '../../services/marketService'
 import type { MuseTriggerInfo, MuseTriggerOrigin, PluginTemplateInfo } from '../../types'
-import { marketItemVersion, requestMarketDraft } from './marketAutomation'
+import { requestMarketDraft } from './marketAutomation'
 import { loadEnginePluginNames, localEngine, pluginSettingsTab, templateDescription, templateErrorCode, templateErrorText, templateName, templatePluginName, templatesAvailable } from './pluginTemplates'
 
 type PluginOrigin = Extract<MuseTriggerOrigin, { kind: 'plugin-template' }>
@@ -26,20 +26,21 @@ export const RuleOriginFacts: React.FC<{ tr: MuseTriggerInfo }> = ({ tr }) => {
   return o.kind === 'market' ? <MarketOriginFacts tr={tr} origin={o} /> : <PluginOriginFacts tr={tr} origin={o} />
 }
 
-/** 商店来的规则:条目名问商店(读不到就写条目 id);条目当前版本和规则记的不一样 = 有新版
- *  (按版本比,不按 rev:服务端和引擎各算一份指纹,规范化稍有出入就会永远报新版)。 */
+/** 商店来的规则:条目名问商店(读不到就写条目 id、并说「查不到商店状态」);商店模板的内容指纹 rev 和规则记的不一样 = 有新版
+ *  (服务端和引擎用同一个指纹算法;只改版本号不改内容不算新版)。 */
 const MarketOriginFacts: React.FC<{ tr: MuseTriggerInfo; origin: MarketOrigin }> = ({ tr, origin }) => {
   const { t } = useI18n()
-  const [item, setItem] = useState<{ name: string; version: string } | null>(null)
+  const [item, setItem] = useState<{ name: string; rev: string } | null>(null)
+  const [unknown, setUnknown] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
-    setItem(null)
+    setItem(null); setUnknown(false)
     let live = true
-    void getMarketDetail(origin.itemId).then((d) => { if (live) setItem({ name: d.name, version: marketItemVersion(d) }) })
-      .catch((e) => console.warn(`[automation] store item "${origin.itemId}" unreadable`, e))
+    void getMarketDetail(origin.itemId).then((d) => { if (live) setItem({ name: d.name, rev: typeof d.automation?.rev === 'string' ? d.automation.rev : '' }) })
+      .catch((e) => { console.warn(`[automation] store item "${origin.itemId}" unreadable`, e); if (live) setUnknown(true) })
     return () => { live = false }
-  }, [origin.itemId, origin.version])
-  const update = !!(item && item.version !== '0' && item.version !== origin.version)
+  }, [origin.itemId, origin.rev])
+  const update = !!(item?.rev && origin.rev && item.rev !== origin.rev)
   const useNew = async (): Promise<void> => {
     setBusy(true)
     try {
@@ -51,6 +52,7 @@ const MarketOriginFacts: React.FC<{ tr: MuseTriggerInfo; origin: MarketOrigin }>
     <span className="auto-fact" data-rule-origin="market" data-market-item={origin.itemId}><b>{t('automation.template.from')}</b>
       <button type="button" className="auto-link" onClick={() => useApp.getState().openMarket(undefined, { itemId: origin.itemId })}>{t('automation.market.store')} · {item?.name || origin.itemId}</button>
     </span>
+    {unknown && <span className="auto-fact auto-fact-line" data-rule-store-unknown>{t('automation.market.storeUnknown')}</span>}
     {update && <span className="auto-fact auto-fact-line" data-rule-update>
       {t('automation.market.updateAvailable')} ·
       <button type="button" className="auto-link auto-link-gap" data-rule-use-new="" disabled={busy} onClick={() => void useNew()}>{t('automation.template.useNewVersion')}</button>

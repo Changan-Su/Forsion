@@ -958,7 +958,7 @@ router.get('/agent/special/automation/market-rules', authMiddleware, async (req:
     const rules = (await loadTriggersStrict()).filter((t) => t.origin?.kind === 'market').map((t) => {
       const o = t.origin as MarketOrigin;
       const vault = (t.cond as { vault?: unknown }).vault;
-      return { id: t.id, itemId: o.itemId, version: o.version, rev: o.rev, enabled: t.enabled, observe: !!t.observe, ...(typeof vault === 'string' && vault ? { vault } : {}), ...(o.params ? { params: o.params } : {}) };
+      return { id: t.id, ruleRev: triggerRev(t), itemId: o.itemId, version: o.version, rev: o.rev, enabled: t.enabled, observe: !!t.observe, ...(typeof vault === 'string' && vault ? { vault } : {}), ...(o.params ? { params: o.params } : {}) };
     });
     res.json({ ok: true, rules });
   } catch (e: any) {

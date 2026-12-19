@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Bot, Clock, Inbox } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
-import { getMuseTriggers } from '../services/backendService'
+import { listMarketRules } from '../services/backendService'
 import type { MarketAutomationFacts, MarketIncludedAutomation } from '../types'
 import { localText, marketAutomationAvailable } from '../views/automation/marketAutomation'
 import { localEngine } from '../views/automation/pluginTemplates'
@@ -27,6 +27,17 @@ registerMessages({
   'market.auto.prompt': { zh: '提示词', en: 'Prompt' },
   'market.auto.message': { zh: '正文', en: 'Message' },
   'market.auto.toInbox': { zh: '发到收件箱', en: 'Send to the inbox' },
+  'market.auto.toSolo': { zh: '发到和它的单独对话', en: 'Send to its own chat' },
+  'market.auto.args': { zh: '参数', en: 'Arguments' },
+  'market.auto.table': { zh: '表', en: 'Table' },
+  'market.auto.cells': { zh: '写入', en: 'Writes' },
+  'market.auto.which': { zh: '改哪些行', en: 'Which rows' },
+  'market.auto.whichMatch': { zh: '「{column}」等于 {value} 的行', en: 'Rows where “{column}” is {value}' },
+  'market.auto.whichTrigger': { zh: '触发的那一行', en: 'The row that triggered it' },
+  'market.auto.conditions': { zh: '条件', en: 'Conditions' },
+  'market.auto.file': { zh: '文件', en: 'File' },
+  'market.auto.action.send_message_to': { zh: '让「{agent}」发一条消息', en: 'Have “{agent}” send a message' },
+  'market.auto.action.remind': { zh: '提醒「{title}」', en: 'Remind “{title}”' },
   'market.auto.trigger.daily_at': { zh: '每天 {time}', en: 'Every day at {time}' },
   'market.auto.trigger.every': { zh: '每隔 {interval}', en: 'Every {interval}' },
   'market.auto.trigger.at': { zh: '{datetime} 那一刻', en: 'At {datetime}' },
@@ -61,6 +72,13 @@ registerMessages({
   'market.auto.offByDefault': { zh: '装上后默认关闭', en: 'Off after install' },
   'market.auto.missingPlugin': { zh: '商店里找不到「{name}」，先装上它再添加。', en: 'Couldn’t find “{name}” in the store. Install it first, then add this.' },
   'market.auto.opened': { zh: '已在自动化里打开，填完保存就生效。', en: 'Opened in Automations. Fill it in and save to turn it on.' },
+  'market.auto.openedUncounted': { zh: '已在自动化里打开，填完保存就生效。下载数未记上。', en: 'Opened in Automations. Fill it in and save to turn it on. The download wasn’t counted.' },
+  'market.auto.outdated': { zh: '请先升级 Forsion 再添加这个自动化。', en: 'Update Forsion to add this automation.' },
+  'market.auto.countFailed': { zh: '商店没让添加（{code}），这次没开草稿。', en: 'The Store didn’t allow adding this ({code}). No draft was opened.' },
+  'market.auto.statusUnknown': { zh: '暂时查不到状态', en: 'Can’t check status' },
+  'market.auto.installFirst': { zh: '先装上并开着这些插件，再添加：', en: 'Install and turn on these plugins first:' },
+  'market.auto.depOff': { zh: '已装上，但没开着或要重启', en: 'Installed, but off or needs a restart' },
+  'market.auto.serverTooOld': { zh: '服务器还不支持自动化', en: 'The server doesn’t support automations yet' },
 })
 
 type T = (key: string, vars?: Record<string, string | number>) => string
@@ -101,36 +119,72 @@ function actionHead(t: T, a: Record<string, unknown>, facts: MarketAutomationFac
   const s = (v: unknown): string => showSlots(str(v), facts)
   if (type === 'agent_run') return t('market.auto.action.agent_run', { agent: s(a.agentSlug) || 'Agent' })
   if (type === 'send_message') return t('market.auto.action.send_message')
+  if (type === 'send_message' && str(a.agentSlug)) return t('market.auto.action.send_message_to', { agent: s(a.agentSlug) })
   if (type === 'notify') return t('market.auto.action.notify', { title: s(a.title) })
+  if (type === 'remind') return t('market.auto.action.remind', { title: s(a.title) })
   if (type === 'tool_call') return t('market.auto.action.tool_call', { tool: s(a.tool) })
   if (type === 'db_row_add' || type === 'db_row_edit') return t(`market.auto.action.${type}`)
   return t('market.auto.action.other', { type })
 }
 
-/** 详情主区的只读流程:当 → 就(每个动作一格,提示词 / 消息正文全文)→ 然后(有 Agent 运行时:结果进收件箱)。 */
+/** 详情主区的只读流程:当(含表 / 文件和条件)→ 每一步照实画(提示词 / 正文全文、送达方式、工具名和参数、表和写入内容)→ 最后一步真送到收件箱才有「然后 · 发到收件箱」。 */
 export function AutomationFlow({ facts }: { facts: MarketAutomationFacts }) {
   const { t } = useI18n()
   const actions = actionsOf(facts)
+  const rule = ruleOf(facts)
+  const s = (v: unknown): string => showSlots(str(v), facts)
+  const shown = (v: unknown): string => (typeof v === 'string' ? s(v) : showSlots(JSON.stringify(v, null, 2) ?? '', facts))
   const node = (key: string, icon: React.ReactNode, tag: string, head: string, body?: React.ReactNode) => (
     <div className="mk-auto-node" key={key} data-market-flow-node={key}>
       <div className="mk-auto-node-head"><span className="mk-auto-ic">{icon}</span><span className="mk-auto-tag">{tag}</span><span>{head}</span></div>
       {body}
     </div>
   )
-  const bodyOf = (a: Record<string, unknown>): React.ReactNode => {
+  const block = (label: string, text: string, attr: string): React.ReactNode => (text ? <React.Fragment key={attr}>
+    <div className="mk-auto-label">{label}</div>
+    <div className="mk-auto-prompt" data-market-flow-part={attr}>{text}</div>
+  </React.Fragment> : null)
+  const pairs = (o: unknown): string => (o && typeof o === 'object' && !Array.isArray(o)
+    ? Object.entries(o as Record<string, unknown>).map(([k, v]) => `${k}: ${typeof v === 'string' ? s(v) : shown(v)}`).join('\n') : '')
+  const whereText = (): string => {
+    const lines: string[] = []
+    if (rule.equals !== undefined) lines.push(`= ${shown(rule.equals)}`)
+    if (Array.isArray(rule.where)) for (const w of rule.where as Array<Record<string, unknown>>) lines.push(`${str(w.column)} ${str(w.op) || '='}${w.value === undefined ? '' : ` ${shown(w.value)}`}`)
+    return lines.join('\n')
+  }
+  const whenBody = (): React.ReactNode => {
+    const type = str(rule.cond_type)
+    if (type === 'db_changed') return <>{block(t('market.auto.table'), s(rule.path), 'cond-path')}{block(t('market.auto.conditions'), whereText(), 'cond-where')}</>
+    if (type === 'file_chars_gte') return block(t('market.auto.file'), s(rule.path), 'cond-path')
+    if (type.startsWith('plugin:') && rule.params && typeof rule.params === 'object') return block(t('market.auto.args'), pairs(rule.params), 'cond-params')
+    return undefined
+  }
+  // 「然后 · 发到收件箱」只在最后一步真的送进收件箱时画(send_message 选了收件箱);Agent 运行的结果留在它的会话里,不画
+  const last = actions[actions.length - 1]
+  const toInbox = !!last && last.type === 'send_message' && str(last.delivery) === 'inbox'
+  const bodyOf = (a: Record<string, unknown>, isLast: boolean): React.ReactNode => {
     const type = str(a.type)
-    const text = type === 'agent_run' ? str(a.prompt) : type === 'send_message' ? str(a.text) || str(a.body) : type === 'notify' ? str(a.body) : ''
-    if (!text) return undefined
-    return <>
-      <div className="mk-auto-label">{t(type === 'agent_run' ? 'market.auto.prompt' : 'market.auto.message')}</div>
-      <div className="mk-auto-prompt" data-market-flow-prompt>{showSlots(text, facts)}</div>
+    if (type === 'agent_run') return block(t('market.auto.prompt'), s(a.prompt), 'prompt')
+    if (type === 'send_message') return <>
+      {block(t(str(a.source) === 'agent' ? 'market.auto.prompt' : 'market.auto.message'), s(str(a.source) === 'agent' ? a.prompt : a.body), 'prompt')}
+      {!(isLast && toInbox) && <div className="mk-auto-label" data-market-flow-delivery={str(a.delivery)}>{t(str(a.delivery) === 'solo' ? 'market.auto.toSolo' : 'market.auto.toInbox')}</div>}
     </>
+    if (type === 'notify' || type === 'remind') return block(t('market.auto.message'), s(a.body), 'prompt')
+    if (type === 'tool_call') return block(t('market.auto.args'), shown(a.args ?? {}), 'args')
+    if (type === 'db_row_add' || type === 'db_row_edit') {
+      const m = a.match as { column?: unknown; value?: unknown } | undefined
+      const which = type === 'db_row_edit'
+        ? (m ? t('market.auto.whichMatch', { column: str(m.column), value: s(m.value) }) : str(a.rowFrom) || str(a.rowId) || t('market.auto.whichTrigger'))
+        : ''
+      return <>{block(t('market.auto.table'), s(a.path), 'path')}{which && block(t('market.auto.which'), which, 'which')}{block(t('market.auto.cells'), pairs(a.cells), 'cells')}</>
+    }
+    return undefined
   }
   return (
     <div className="mk-auto-flow" data-market-flow>
-      {node('when', <Clock size={15} />, t('market.auto.when'), triggerText(t, facts))}
-      {actions.map((a, i) => node(`do-${i}`, <Bot size={15} />, t('market.auto.do'), actionHead(t, a, facts), bodyOf(a)))}
-      {actions.some((a) => a.type === 'agent_run') && node('then', <Inbox size={15} />, t('market.auto.then'), t('market.auto.toInbox'))}
+      {node('when', <Clock size={15} />, t('market.auto.when'), triggerText(t, facts), whenBody())}
+      {actions.map((a, i) => node(`do-${i}`, <Bot size={15} />, t(i ? 'market.auto.then' : 'market.auto.do'), actionHead(t, a, facts), bodyOf(a, i === actions.length - 1)))}
+      {toInbox && node('then', <Inbox size={15} />, t('market.auto.then'), t('market.auto.toInbox'))}
     </div>
   )
 }
@@ -167,21 +221,22 @@ export function IncludedAutomations({ list }: { list: MarketIncludedAutomation[]
 }
 export const shownIncluded = (list: MarketIncludedAutomation[] | undefined): MarketIncludedAutomation[] => (list ?? []).filter((a) => a && typeof a.key === 'string' && a.valid !== false)
 
-/** 本机已有的商店规则:条目 id → 规则 id。没有本机引擎(手机)= 空;读失败 = null(不知道,按钮照「添加」,保存时引擎再判重)。 */
-export function useMarketAutomationRules(): { rules: Record<string, string> | null; reload: () => void } {
+/** 本机已有的商店规则:条目 id → 规则 id。没有本机引擎(手机)= 空;读失败 = unknown(不当没添加,按钮显示「暂时查不到状态」、不新建)。只走严格只读列表,不调会搬走坏文件的宽松读。 */
+export function useMarketAutomationRules(): { rules: Record<string, string> | null; unknown: boolean; reload: () => void } {
   const [rules, setRules] = useState<Record<string, string> | null>(null)
+  const [unknown, setUnknown] = useState(false)
   const reload = useCallback(() => {
-    if (!marketAutomationAvailable()) { setRules({}); return }
-    void localEngine().then(getMuseTriggers).then((list) => {
+    if (!marketAutomationAvailable()) { setRules({}); setUnknown(false); return }
+    void localEngine().then(listMarketRules).then((list) => {
       const map: Record<string, string> = {}
-      for (const x of list) if (x.origin?.kind === 'market') map[x.origin.itemId] = x.id
-      setRules(map)
-    }).catch((e) => { console.warn('[market] automation rules unreadable', e); setRules(null) })
+      for (const x of list) if (x && typeof x.itemId === 'string' && typeof x.id === 'string') map[x.itemId] = x.id
+      setRules(map); setUnknown(false)
+    }).catch((e) => { console.warn('[market] automation rules unreadable', e); setRules(null); setUnknown(true) })
   }, [])
   useEffect(() => {
     reload()
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
   }, [reload])
-  return { rules, reload }
+  return { rules, unknown, reload }
 }

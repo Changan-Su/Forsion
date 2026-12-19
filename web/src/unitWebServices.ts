@@ -28,7 +28,7 @@ export function unitWebServices(read: ReturnType<typeof unitJsonReader>, service
   // A single request serves all category filters. Don't retain failed lookups or stale data across refreshes.
   type Catalog = { items: MarketCard[] }
   let pending: Promise<Catalog> | undefined
-  const list = (): Promise<Catalog> => pending ??= read('/market/items?include=storefront').then(({ status, json }) => {
+  const list = (): Promise<Catalog> => pending ??= read('/market/items?include=storefront&kinds=automation').then(({ status, json }) => {
     if (status !== 200 || !Array.isArray(json?.items)) throw Error('Market catalog unavailable')
     return json
   }).finally(() => { pending = undefined })

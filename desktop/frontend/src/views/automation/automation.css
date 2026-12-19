@@ -180,6 +180,11 @@
 .auto-builder-title { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: var(--ui-font-body); border-bottom: var(--border-width) solid var(--border); }
 .auto-builder-title > span { flex: 1; }
 .auto-builder-title .auto-builder-from { color: var(--text-faint); }
+.auto-market-slots { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-bottom: var(--border-width) solid var(--border); }
+.auto-market-slots-head { font-size: var(--ui-font-small); color: var(--text-faint); }
+.auto-market-slot { display: grid; grid-template-columns: minmax(0, 120px) minmax(0, 1fr); align-items: center; gap: 8px; font-size: var(--ui-font-body); }
+.auto-market-slot .dialog-input { min-width: 0; width: 100%; }
+.auto-market-slots > .btn { align-self: flex-start; }
 .auto-builder-workspace { display: flex; flex: 1; min-height: 0; }
 .auto-builder-workspace[hidden], .auto-detail-owner[hidden] { display: none; }
 .auto-canvas-shell { flex: 1; min-height: 0; min-width: 0; }

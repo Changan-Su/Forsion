@@ -1606,6 +1606,14 @@ export const draftMarketAutomation = (t: EngineTarget, input: { template: Record
 export const exportAutomation = (t: EngineTarget, id: string) =>
   request<AutomationExportResult>(t, '/agent/special/automation/export', { method: 'POST', body: JSON.stringify({ id }) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
 
+/** 商店查「添加过没有 / 换新版」用的只读严格列表:读不出 = 抛错(调用方显示「暂时查不到」,不当成没添加过)。 */
+export interface MarketRuleSummary { id: string; ruleRev: string; itemId: string; version: string; rev: string; enabled: boolean; observe: boolean; vault?: string; params?: Record<string, string | number> }
+export const listMarketRules = (t: EngineTarget) =>
+  request<{ ok: boolean; rules: MarketRuleSummary[] }>(t, '/agent/special/automation/market-rules', undefined, { timeoutMs: TEMPLATE_TIMEOUT_MS }).then((r) => {
+    if (!r?.ok || !Array.isArray(r.rules)) throw new Error('market rules: bad response')
+    return r.rules
+  })
+
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(
     t, `/agent/special/automation/sessions${triggerId ? `?triggerId=${encodeURIComponent(triggerId)}` : ''}`,

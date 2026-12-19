@@ -294,6 +294,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     setNotice(ok ? { text: t('market.backendRestarted'), error: false } : { text: t('market.backendRestartFailed'), error: true, restart: 'idle' })
   }
   const contentTypes = useMemo(hostContentTypes, [])
+  const [autoUnsupported, setAutoUnsupported] = useState(false)
   const categoryTabs = useMemo(() => categoryTabsFor(contentTypes), [contentTypes])
   const scopeLimited = contentTypes.length < CONTENT_TABS.length
   // 本宿主一类都装不了(网页版):没有目录可逛,商店只剩插件提供的页和投稿。
@@ -494,8 +495,14 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const inst = await listInstalled().catch(() => ({} as Record<string, InstalledItem[]>))
     setInstalled(inst)
     const settled = await Promise.allSettled(contentTypes.map((tp) => listMarket(tp)))
-    const lists = settled.map((result) => result.status === 'fulfilled' ? result.value : [])
-    const all = lists.flat()
+    // 每一类只收这一类的条目、按 id 去重:不认 type 的旧服务端会把全部种类塞进每一次回复
+    const lists = settled.map((result, i) => result.status === 'fulfilled' ? result.value.filter((c) => c && c.type === contentTypes[i]) : [])
+    const seen = new Set<string>()
+    const all = lists.flat().filter((c) => !seen.has(c.id) && !!seen.add(c.id))
+    // 要了自动化、回来的却全是别的种类 = 服务端不认 type=automation(旧服务端)
+    const ai = contentTypes.indexOf('automation')
+    const autoRes = ai >= 0 ? settled[ai] : undefined
+    setAutoUnsupported(autoRes?.status === 'fulfilled' && autoRes.value.length > 0 && !autoRes.value.some((c) => c?.type === 'automation'))
     setCatalog(all)
     if (settled.length && settled.every((result) => result.status === 'rejected')) setCatalogError(t('market.loadFailShort'))
     const ups = all.filter((c) => {
@@ -544,31 +551,52 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     return plugins.find((p) => p.id === (info.entry.id ?? c.installSlug) || p.bundle?.dir === c.installSlug)
   }
   // ── 商店「自动化」条目(第 3 步):添加 = 补齐要的插件 → 记一次下载 → 主窗开只读草稿;已添加的按钮写「已添加」、点了开那条规则 ──
-  const { rules: autoRules } = useMarketAutomationRules()
-  const pluginPresent = (id: string): boolean => plugins.some((p) => p.id === id) || Object.values(installed).some((list) => list.some((x) => x.id === id || x.slug === id))
+  const { rules: autoRules, unknown: autoRulesUnknown, reload: reloadAutoRules } = useMarketAutomationRules()
+  /** 要的插件真在跑:读插件表的实际状态(装了还没载入 = 要重启、被关掉、被拦下都不算)。 */
+  const pluginPresent = (id: string): boolean => plugins.some((p) => p.id === id && !p.blocked && pluginWanted(p, disabledIds))
   /** 条目要的插件:列表卡片就带 requiresPlugins;详情里以详情的模板事实为准。 */
   const autoRequires = (c: MarketCard) => (detail?.id === c.id ? detail.automation?.requiresPlugins : undefined) ?? c.requiresPlugins ?? []
   const autoMissing = (c: MarketCard) => autoRequires(c).filter((r) => r && typeof r.id === 'string' && !pluginPresent(r.id))
   const addAutomation = async (c: MarketCard): Promise<void> => {
+    // 缺前置:列表里不直接装,开详情;详情里前置各自走正常的安装 / 确认,装好、读回实际状态后再添加
+    if (autoMissing(c).length) { if (detail?.id !== c.id) openDetail(c); return }
+    if (!installAvailable(c)) return
     setInstalling((m) => ({ ...m, [c.id]: true }))
     try {
       const facts = (await getMarketDetail(c.id)).automation
-      for (const r of (facts?.requiresPlugins ?? []).filter((x) => !pluginPresent(x.id))) {
-        const dep = depCard({ id: r.id } as PluginDependency, catalog)
-        if (!dep) { toast(t('market.auto.missingPlugin', { name: localText(r.name, r.id) }), true); return }
-        if (!(await onInstall(dep, undefined, true)).ok) return
+      if (!facts?.template) { toast(t('market.auto.serverTooOld'), true); return }
+      if ((facts.requiresPlugins ?? []).some((x) => !pluginPresent(x.id))) { if (detail?.id !== c.id) openDetail(c); return }
+      // 商店记下载:只有 { ok: true } 往下走;明确拒绝(含要升级)停下、不开草稿;只有连不上才照开并说一句「下载数未记上」
+      const counted = await window.tangu?.marketCountAutomation?.(c.id)
+      if (counted && !counted.ok && !counted.network) {
+        toast(counted.code === 'market_client_outdated' ? t('market.auto.outdated') : t('market.auto.countFailed', { code: counted.code || 'unknown' }), true)
+        return
       }
-      await window.tangu?.marketCountAutomation?.(c.id).catch((e: unknown) => console.warn(`[market] count automation ${c.id} failed`, e))
       const code = await requestMarketDraft(c.id)
-      if (code === 'opened') toast(t('market.auto.opened'))
+      if (code === 'opened') toast(t(counted?.network ? 'market.auto.openedUncounted' : 'market.auto.opened'))
       else if (code !== 'cancelled') toast(templateErrorText(code), true)
+      if (code === 'instance-exists' || code === 'status-unknown') reloadAutoRules()
     } catch (e) { toast(String((e as Error)?.message || e), true) } finally { setInstalling((m) => omit(m, c.id)) }
   }
-  /** 添加时要先装的插件里有带代码的:按钮旁说清插件权限(同一键补前置)。 */
-  const autoDepsNote = (c: MarketCard): ReactNode => {
-    if (installing[c.id]) return null
-    const code = autoMissing(c).map((r) => depCard({ id: r.id } as PluginDependency, catalog)).find((d) => d && !isInstalled(d) && pluginRunsCode(d))
-    return code ? <PluginPermissionNote id={`auto-deps-${c.id}`} /> : null
+  /** 详情里缺的前置:逐个列出,商店里有的给它自己的安装按钮(带代码的照旧先开它的详情确认),装着但没开 / 要重启的照实说。 */
+  const autoDepsList = (c: MarketCard): ReactNode => {
+    const miss = autoMissing(c)
+    if (!miss.length) return null
+    return (
+      <div className="mk-auto-deps" data-market-auto-deps={c.id}>
+        <div className="mk-auto-deps-head">{t('market.auto.installFirst')}</div>
+        {miss.map((r) => {
+          const dep = depCard({ id: r.id } as PluginDependency, catalog)
+          const name = localText(r.name, r.id)
+          return <div className="mk-auto-dep" key={r.id} data-market-auto-dep={r.id}>
+            <span className="mk-auto-dep-name">{name}</span>
+            {!dep ? <span className="mk-dim">{t('market.auto.missingPlugin', { name })}</span>
+              : isInstalled(dep) ? <span className="mk-dim" data-market-auto-dep-state="off">{t('market.auto.depOff')}</span>
+                : installBtn(dep)}
+          </div>
+        })}
+      </div>
+    )
   }
   const automationBtn = (c: MarketCard, extraClass = ''): ReactNode => {
     const wide = extraClass.includes('mk-wide-btn')
@@ -577,11 +605,16 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       const btn = <button className={`btn sm ${extraClass}`.trim()} disabled data-market-install={c.id} data-install-state="needs-computer" title={t('market.auto.needsComputer')}><Plus size={13} />{t(wide ? 'market.auto.addToAutomations' : 'market.auto.add')}</button>
       return wide ? <>{btn}<span className="mk-auto-needs-computer" data-market-needs-computer>{t('market.auto.needsComputer')}</span></> : btn
     }
+    if (wide && detail?.id === c.id && !detail.automation?.template) return <button className={`btn sm ${extraClass}`.trim()} disabled data-market-install={c.id} data-install-state="unsupported">{t('market.auto.serverTooOld')}</button>
+    // 读不出本机规则 = 不知道添没添加:不当没添加,也不让新建
+    if (autoRulesUnknown) return <button className={`btn sm ${extraClass}`.trim()} disabled data-market-install={c.id} data-install-state="unknown" title={t('market.auto.statusUnknown')}>{t('market.auto.statusUnknown')}</button>
     if (ruleId) return <button className={`btn sm ${extraClass}`.trim()} data-market-install={c.id} data-install-state="added" onClick={(e) => { e.stopPropagation(); requestOpenRule(ruleId) }}><Check size={13} />{t('market.auto.added')}</button>
-    const busy = !!installing[c.id]
-    return <button className={`btn sm primary ${extraClass}`.trim()} disabled={busy} data-market-install={c.id} onClick={(e) => { e.stopPropagation(); void addAutomation(c) }}>
+    const busy = !!installing[c.id] || autoRules === null
+    const needsDeps = autoMissing(c).length > 0
+    const btn = <button className={`btn sm primary ${extraClass}`.trim()} disabled={busy || wide && needsDeps} data-market-install={c.id} data-install-state={needsDeps ? 'needs-plugins' : undefined} onClick={(e) => { e.stopPropagation(); void addAutomation(c) }}>
       {busy ? <Loader2 size={13} className="mk-spin" /> : <Plus size={13} />}{t(wide ? 'market.auto.addToAutomations' : 'market.auto.add')}
     </button>
+    return wide && needsDeps ? <>{btn}{autoDepsList(c)}</> : btn
   }
   const autoNeedsBadge = (c: MarketCard): ReactNode => {
     if (c.type !== 'automation') return null
@@ -1336,6 +1369,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       <div className="mk-state-card"><PackageOpen size={28} /><strong>{catalogError}</strong><button className="btn sm" onClick={() => void scanCatalog()}><RefreshCw size={13} />{t('market.retry')}</button></div>
     )
     if (!cards.length && filterCount) return <div className="mk-state-card"><Search size={28} /><strong>{t('market.noResults')}</strong><button className="btn sm" onClick={clearFilters}>{t('market.browse.reset')}</button></div>
+    if (cards.length === 0 && tab === 'automation' && autoUnsupported && !query) return (
+      <div className="mk-state-card" data-market-auto-unsupported><Search size={28} /><strong>{t('market.auto.serverTooOld')}</strong></div>
+    )
     if (cards.length === 0) return (
       <div className="mk-state-card">
         <Search size={28} />
@@ -1522,7 +1558,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                     ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); if (installAvailable(detail)) void startInstall(detail) }} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
-                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}{detail.type === 'automation' && autoDepsNote(detail)}</div>
+                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}</div>
               </div>
                   {detailPlugin && <RequiredPlugins p={detailPlugin} store={depsStore(detailPlugin)} />}
                   {detail.type === 'skill' && !isInstalled(detail) && <SkillAgentPicker hint agents={skillAgents} choice={skillChoice[detail.id] ?? null} disabled={!!installing[detail.id]} onChange={(next) => setSkillChoice((m) => ({ ...m, [detail.id]: next }))} />}

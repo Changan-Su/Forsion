@@ -16,3 +16,7 @@
 .mk-auto-included li span { font-size: var(--ui-font-meta, 12px); color: var(--text-light); }
 .mk-auto-note { margin-left: 8px; font-weight: 400; font-size: var(--ui-font-meta, 12px); color: var(--text-faint); }
 .mk-auto-needs-computer { display: block; margin-top: 6px; font-size: var(--ui-font-meta, 12px); color: var(--text-faint); }
+.mk-auto-deps { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: var(--ui-font-meta); }
+.mk-auto-deps-head { color: var(--text-faint); }
+.mk-auto-dep { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.mk-auto-dep-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
