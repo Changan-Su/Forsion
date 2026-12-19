@@ -156,7 +156,7 @@ function ownRules(home) {
   return list.filter((r) => r.origin?.plugin === PLUGIN || String(r.id).startsWith(`plugin:${PLUGIN}:`))
 }
 const ruleOf = (home, key) => ownRules(home).find((r) => r.id === `plugin:${PLUGIN}:${key}`)
-const brief = (r) => r ? JSON.stringify({ id: r.id, on: r.enabled, edited: r.edited, origin: r.origin && { key: r.origin.key, params: r.origin.params }, interval: r.interval, actions: r.actions }) : 'none'
+const brief = (r) => r ? JSON.stringify({ id: r.id, on: r.enabled, edited: r.edited, origin: r.origin && { key: r.origin.key, params: r.origin.params }, interval: r.cond?.interval, actions: r.actions }) : 'none'
 
 async function openSettings(app, win) {
   for (const p of app.windows()) if (p.url().includes('window=floating')) await p.close().catch(() => {})
@@ -288,7 +288,7 @@ async function main() {
     const list = await listTemplates(fx.home)
     const inst = list?.find((x) => x.key === DIRECT)?.instance
     r = ruleOf(fx.home, DIRECT)
-    check('P5b 模板升版 → 不盖用户改的,列表报有新版', inst?.updateAvailable === true && inst?.edited === true && r?.interval === '1h' && JSON.stringify(r.actions).includes('(mine)'), `${JSON.stringify(inst)} ${brief(r)}`)
+    check('P5b 模板升版 → 不盖用户改的,列表报有新版', inst?.updateAvailable === true && inst?.edited === true && r?.cond?.interval === '1h' && JSON.stringify(r.actions).includes('(mine)'), `${JSON.stringify(inst)} ${brief(r)}`)
 
     fl = await openSettings(app, win)
     await openRule(fl, win, id)
@@ -316,7 +316,7 @@ async function main() {
 
     // 换成新版
     await win.locator('[data-rule-use-new]').click()
-    ok = await waitFor(() => { const x = ruleOf(fx.home, DIRECT); return x?.interval === '2h' && !x.edited }, 15000)
+    ok = await waitFor(() => { const x = ruleOf(fx.home, DIRECT); return x?.cond?.interval === '2h' && !x.edited }, 15000)
     r = ruleOf(fx.home, DIRECT)
     check('P5d「换成新版」→ 规则换成新版、不再算改过', ok && JSON.stringify(r?.actions).includes('(v2)'), brief(r))
     check('P9 主窗口没有页面报错', errors.length === 0, errors.slice(0, 3).join(' | '))
