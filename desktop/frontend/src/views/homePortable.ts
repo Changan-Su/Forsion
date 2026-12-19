@@ -5,7 +5,7 @@ import { compileDashboardRecipe, type RecipeCard } from '@amadeus-shared/dashboa
 import { compile } from '@amadeus-shared/compiler/compile'
 import { readDash3Pins, setDash3PinsInFm, readDash3Layout } from '@amadeus-shared/dashboard3'
 import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
-import { isComponentKey } from '@amadeus-shared/componentRef'
+import { looksLikeComponentKey } from '@amadeus-shared/componentRef'
 import { generatePageId } from '@amadeus-shared/compiler/names'
 import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 import { builtinCover, builtinCovers } from '../amadeus/chrome/builtinCovers'
@@ -71,7 +71,7 @@ export function describeTemplate(text: string) {
     const content = page.blocks[id].content
     // 插件组件的引用不进模板(插件可能没装、参数指向本机对象):当空位,导入方自己摆
     const parsed = parseWidgetRef(content)
-    const ref = parsed && !isComponentKey(parsed.id) ? parsed : null
+    const ref = parsed && !looksLikeComponentKey(parsed.id) ? parsed : null
     const w = parseWidget(content)
     const opts = w?.opts ?? {}
     if (opts.dashVersion && opts.dashVersion !== '1') throw Error('Newer widget format')

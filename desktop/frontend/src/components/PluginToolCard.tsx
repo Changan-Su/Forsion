@@ -202,7 +202,7 @@ export function PluginToolCard({ event, claim, onQuote, fallback }: {
   const pluginName = usePluginName(claim.pluginId)
   const title = toolCardTitle(claim.item)
   const widgetKey = claim.widget?.key
-  const deleted = useWidgetDeleted((s) => !!widgetKey && !!s.keys[widgetKey])
+  const deleted = useWidgetDeleted((s) => !!widgetKey && s.keys[widgetKey] === claim.widget?.item)
   if (deskSid && inDesk) {
     return (
       <div className="sketch-card plugin-tool-card is-stub" data-plugin-tool-stub={event.name}>

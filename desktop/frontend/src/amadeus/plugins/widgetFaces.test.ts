@@ -73,8 +73,8 @@ describe('认领', () => {
     const claim = claimWidget([{ pluginId: 'luoshu', item: it2 }], () => true, call)!
     widgetAsRenderer(claim, 'local_feed').mount({} as HTMLElement, { id: 'c9', tool: 'local_feed', args: {}, result: '', surface: 'desk', state: { get: () => undefined, set: () => {} }, quote: () => {} })
     expect(got).toEqual({ params: { id: 'p1' }, surface: 'desk', call: 'c9' })
-    expect(useWidgetDeleted.getState().keys[claim.key]).toBe(true)
-    markWidgetDeleted(claim.key)
+    expect(useWidgetDeleted.getState().keys[claim.key]).toBe(it2)
+    markWidgetDeleted(claim.key, it2)
     expect(Object.keys(useWidgetDeleted.getState().keys)).toHaveLength(1)
   })
 })
@@ -93,5 +93,17 @@ describe('一条回复里的组件', () => {
     expect([...p.fold]).toEqual([['f', 3]])
     expect(planWidgetCards(ids, (id) => `k-${id}`, true).hidden.size).toBe(0)
     expect(planWidgetCards(ids.slice(0, 5), (id) => `k-${id}`).hidden.size).toBe(0)
+  })
+})
+
+describe('卸了之后迟到的 markDeleted 不算', () => {
+  it('cleanup 之后再调 markDeleted,不记「已删除」', () => {
+    let late: (() => void) | null = null
+    const item = normalizeWidget({ id: 'post', title: 'x', tools: [post], mount: (_el: HTMLElement, c: { markDeleted(): void }) => { late = () => c.markDeleted(); return () => {} } })!
+    const claim = claimWidget([{ pluginId: 'luoshu', item }], () => true, { tool: 'local_feed', args: { action: 'post' }, result: '{"id":"p2"}' })!
+    const off = widgetAsRenderer(claim, 'local_feed').mount({} as HTMLElement, { id: 'c1', tool: 'local_feed', args: {}, result: '', surface: 'inline', state: { get: () => undefined, set: () => {} }, quote: () => {} })
+    off?.()
+    late!()
+    expect(useWidgetDeleted.getState().keys[claim.key]).toBeUndefined()
   })
 })

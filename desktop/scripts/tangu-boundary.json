@@ -130,6 +130,7 @@
       "desktop/frontend/src/amadeus/plugins/summaryCards.ts",
       "desktop/frontend/src/amadeus/plugins/tanguSeam.ts",
       "desktop/frontend/src/amadeus/plugins/types.ts",
+      "desktop/frontend/src/amadeus/plugins/widgetFaces.ts",
       "desktop/frontend/src/amadeus/store/pageStore.ts",
       "desktop/frontend/src/amadeus/unified/canvasKit/index.ts",
       "desktop/frontend/src/amadeus/unified/lifecycle.ts",

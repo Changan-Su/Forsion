@@ -42,7 +42,9 @@ export function usePluginWidgetTitle(id: string): { title: string; owner: string
   const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
   const plugin = usePluginStore((s) => (ref ? s.plugins.find((p) => p.id === ref.pluginId) : undefined))
   if (!ref) return { title: '', owner: '' }
-  return { title: reg ? widgetTitle(reg.item, locale) : '', owner: plugin ? pluginDisplayName(plugin, locale) : ref.pluginId }
+  const owner = plugin ? pluginDisplayName(plugin, locale) : ref.pluginId
+  // 插件没在运行时没有组件名:用插件名顶上,卡头 / 可访问名不留空
+  return { title: reg ? widgetTitle(reg.item, locale) : owner, owner }
 }
 
 export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id: string; surface: WidgetSurface; size?: WidgetSize | 'auto'; onRemove?: () => void }): React.JSX.Element {
@@ -51,24 +53,29 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
   const blocked = usePluginStore((s) => !!(ref && s.plugins.find((p) => p.id === ref.pluginId)?.blocked))
   const { owner } = usePluginWidgetTitle(id)
-  const deleted = useWidgetDeleted((s) => !!s.keys[id])
-  const host = useRef<HTMLDivElement>(null)
-  // 记的是「哪一份注册挂失败了」:插件重载换了新注册就再试
-  const [failedItem, setFailedItem] = useState<unknown>(null)
   const item = reg && !blocked ? reg.item : undefined
-  const failed = !!item && failedItem === item
+  // 「已删除」只认这一份注册报的:插件重载(换了注册)后重新读、重新判
+  const deleted = useWidgetDeleted((s) => !!item && s.keys[id] === item)
+  const host = useRef<HTMLDivElement>(null)
+  // 记的是「哪一份注册、哪组参数、多大挂失败了」:换了注册 / 键 / 尺寸就再试
+  const attempt = `${id}\u0000${surface}\u0000${size}`
+  const [failedAt, setFailedAt] = useState<{ item: unknown; attempt: string } | null>(null)
+  const failed = !!item && failedAt?.item === item && failedAt.attempt === attempt
   useEffect(() => {
     const el = host.current
     if (!el || !item || !ref || deleted) return
     el.textContent = ''
     let cleanup: (() => void) | void
+    const mc = mountContext({ key: id, item, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) })
     try {
-      cleanup = item.mount(el, mountContext({ key: id, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) }))
+      cleanup = item.mount(el, mc.ctx)
     } catch (e) {
       console.error(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 挂载失败(${surface})`, e)
-      setFailedItem(item)
+      mc.dispose()
+      setFailedAt({ item, attempt })
     }
     return () => {
+      mc.dispose() // 卸了之后迟到的 markDeleted 不算
       try { cleanup?.() } catch (e) { console.warn(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 清理失败`, e) }
       el.textContent = ''
     }

@@ -61,3 +61,35 @@ describe('看板围栏', () => {
     expect(ids(r.text)).toEqual(['w_agent1', k2])
   })
 })
+
+describe('Codex 中途复核补的', () => {
+  const LS = String.fromCharCode(0x2028)
+  it('U+2028 转义:围栏按行读也读回同一组参数;两组不同参数不塌成一个', () => {
+    const k = componentKey('p', 'w', { t: `a${LS}b` })!
+    const src = widgetRefSource({ id: k })
+    expect(src.includes(LS)).toBe(false)
+    expect(parseWidgetRef(src)?.id).toBe(k)
+    expect(k).not.toBe(componentKey('p', 'w', {}))
+  })
+  it('__proto__ / constructor 键名拒;按 UTF-8 字节算上限,编得出的键都能解回', () => {
+    expect(componentKey('p', 'w', JSON.parse('{"__proto__":null,"id":1}'))).toBeNull()
+    expect(componentKey('p', 'w', { constructor: 1 })).toBeNull()
+    expect(componentKey('p', 'w', { a: '雪'.repeat(352) })).toBeNull()
+    const k = componentKey('p', 'w', { a: '雪'.repeat(300) })!
+    expect(isComponentKey(k)).toBe(true)
+  })
+  it('一块里几道围栏连着(中间有段落)不认;老围栏有合法 id 就是 Agent 小组件;params 写坏 / 空的不当 {}', () => {
+    expect(parseWidgetRef('```widget\nid: w_a\n```\n\n一段话\n\n```widget\ncomponent: p/w\n```')).toBeNull()
+    expect(parseWidgetRef('```widget\nid: w_old\ncomponent: p/w\n```')).toEqual({ id: 'w_old' })
+    expect(parseWidgetRef('```widget\ncomponent: p/w\nparams:\n```')).toBeNull()
+  })
+  it('板上有读不懂的插件组件围栏 → 拒写;摆不合法的 id(别名键、乱写)→ 拒', () => {
+    const ok = addWidgetToBoard(null, 'B.dashboard.md', 'B', { id: componentKey('p', 'w', {})! })
+    if (!ok.ok) throw new Error(ok.error)
+    const broken = ok.text.replace('params: {}', 'params: {oops')
+    expect(addWidgetToBoard(broken, 'B.dashboard.md', 'B', { id: 'w_x' }).ok).toBe(false)
+    const alias = `pw:p/w~${Buffer.from('{ "a":1 }').toString('base64url')}`
+    expect(addWidgetToBoard(ok.text, 'B.dashboard.md', 'B', { id: alias }).ok).toBe(false)
+    expect(addWidgetToBoard(ok.text, 'B.dashboard.md', 'B', { id: 'nope' }).ok).toBe(false)
+  })
+})

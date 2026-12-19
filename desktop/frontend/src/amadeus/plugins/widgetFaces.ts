@@ -80,11 +80,12 @@ export function claimWidget(
 export const findWidget = (widgets: readonly OwnedWidget[], pluginId: string, widgetId: string): OwnedWidget | undefined =>
   widgets.find((w) => w.pluginId === pluginId && w.item.id === widgetId)
 
-// ── 「已删除」:插件自己读到原对象没了才报(markDeleted);只在内存,重启后由插件重读再报 ──
-export const useWidgetDeleted = create<{ keys: Record<string, true> }>(() => ({ keys: {} }))
-export function markWidgetDeleted(key: string): void {
-  if (useWidgetDeleted.getState().keys[key]) return
-  useWidgetDeleted.setState((s) => ({ keys: { ...s.keys, [key]: true } }))
+// ── 「已删除」:插件自己读到原对象没了才报(markDeleted);记的是哪一份注册报的 —— 插件重载换了注册就不算数,
+//    新的那份重读再报。只在内存,重启后由插件重读再报 ──
+export const useWidgetDeleted = create<{ keys: Record<string, WidgetContribution> }>(() => ({ keys: {} }))
+export function markWidgetDeleted(key: string, item: WidgetContribution): void {
+  if (useWidgetDeleted.getState().keys[key] === item) return
+  useWidgetDeleted.setState((s) => ({ keys: { ...s.keys, [key]: item } }))
 }
 
 // 固定处(非聊天)的视图状态:按 键 + 去处 存,挪位置 / 重挂交还;只在内存。
@@ -94,15 +95,18 @@ export function pinnedStateHandle(key: string, surface: WidgetSurface): { get():
   return { get: () => pinnedStates.get(k), set: (v) => { pinnedStates.set(k, v) } }
 }
 
-export function mountContext(o: { key: string; params: ComponentParams; surface: WidgetSurface; size?: WidgetMountContext['size']; call?: ToolResultCall; state: WidgetMountContext['state'] }): WidgetMountContext {
-  return Object.freeze({
+/** 一次挂载的上下文;dispose 之后(这次挂载卸了)迟到的 markDeleted 不算。 */
+export function mountContext(o: { key: string; item: WidgetContribution; params: ComponentParams; surface: WidgetSurface; size?: WidgetMountContext['size']; call?: ToolResultCall; state: WidgetMountContext['state'] }): { ctx: WidgetMountContext; dispose(): void } {
+  let alive = true
+  const ctx: WidgetMountContext = Object.freeze({
     params: deepFreeze(structuredCloneJson(o.params)),
     surface: o.surface,
     size: o.size ?? 'auto',
     ...(o.call ? { call: o.call } : {}),
     state: o.state,
-    markDeleted: () => markWidgetDeleted(o.key),
+    markDeleted: () => { if (alive) markWidgetDeleted(o.key, o.item) },
   })
+  return { ctx, dispose: () => { alive = false } }
 }
 const structuredCloneJson = (p: ComponentParams): ComponentParams => JSON.parse(JSON.stringify(p)) as ComponentParams
 function deepFreeze<T>(v: T): T {
@@ -122,7 +126,12 @@ export function widgetAsRenderer(claim: WidgetClaim, tool: string): ToolResultRe
   const adapter: ToolResultRendererContribution = {
     tool,
     title: () => widgetTitle(item, currentLocale() === 'en' ? 'en' : 'zh'),
-    mount: (el, call) => item.mount(el, mountContext({ key: claim.key, params: claim.params, surface: call.surface === 'desk' ? 'desk' : 'chat', call, state: call.state })),
+    mount: (el, call) => {
+      const mc = mountContext({ key: claim.key, item, params: claim.params, surface: call.surface === 'desk' ? 'desk' : 'chat', call, state: call.state })
+      let off: (() => void) | void
+      try { off = item.mount(el, mc.ctx) } catch (e) { mc.dispose(); throw e }
+      return () => { mc.dispose(); off?.() }
+    },
   }
   byKey.set(`${tool}\u0000${claim.key}`, adapter)
   return adapter

@@ -16,7 +16,7 @@ import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoard
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
-import { isComponentKey } from '@amadeus-shared/componentRef'
+import { looksLikeComponentKey } from '@amadeus-shared/componentRef'
 import { PluginWidgetFace, usePluginWidgetTitle } from './PluginWidgetFace'
 import type { WidgetSurface } from '../amadeus/plugins/types'
 import type { WidgetSize } from '../amadeus/plugins/widgetFaces'
@@ -204,7 +204,7 @@ export function WidgetPlaceholder({ kind, id, onRemove }: { kind: 'deleted' | 'u
 /** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文 = 原生文档。
  *  id 是插件组件的引用键(pw:…)时交给插件自己画(PluginWidgetFace);surface / size 只对它有用。 */
 export function WidgetHost({ id, onRemove, titled, surface = 'dashboard', size }: { id: string; onRemove?: () => void; titled?: boolean; surface?: WidgetSurface; size?: WidgetSize | 'auto' }): React.JSX.Element {
-  if (isComponentKey(id)) return <PluginWidgetFace id={id} surface={surface} size={size} onRemove={onRemove} />
+  if (looksLikeComponentKey(id)) return <PluginWidgetFace id={id} surface={surface} size={size} onRemove={onRemove} />
   return <AgentWidgetHost id={id} onRemove={onRemove} titled={titled} />
 }
 
@@ -233,7 +233,7 @@ export function useWidgetTitle(id: string): { title: string; owner: string; widg
   const widget = st.status === 'ok' ? st.widget : null
   const owner = useWidgetOwner(widget)
   const plugin = usePluginWidgetTitle(id)
-  if (isComponentKey(id)) return { ...plugin, widget: null }
+  if (looksLikeComponentKey(id)) return { ...plugin, widget: null }
   return { title: widget ? widget.title || widget.name : '', owner, widget }
 }
 
@@ -248,7 +248,9 @@ export function useSessionAgentSlug(sessionId: string | null | undefined): strin
 
 /** 卡片区显示范围:缺省只在归属者的会话(这个 Agent / 这个项目;用户级 = 所有 Agent 都算);`scope: all` 到处显示。
  *  还没读到的先不画;读不到的只在「所有会话」那几张上画占位(不知道是谁的,不往每个会话里塞)。 */
-export function railShows(ref: { scope?: 'all' }, st: WidgetState, sessionSlug: string | undefined, projectPath: string | null | undefined): boolean {
+export function railShows(ref: { id?: string; scope?: 'all' }, st: WidgetState, sessionSlug: string | undefined, projectPath: string | null | undefined): boolean {
+  // 插件自绘组件没有归属(不是哪个 Agent / 项目的):所有会话都显示
+  if (looksLikeComponentKey(ref.id)) return true
   if (st.status === 'loading') return false
   if (st.status !== 'ok') return ref.scope === 'all'
   if (ref.scope === 'all' || st.widget.scope === 'user') return true

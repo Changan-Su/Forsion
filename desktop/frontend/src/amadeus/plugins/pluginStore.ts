@@ -3767,7 +3767,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       ? { home: createHomeApi({
           alive: ctxAlive, own: (off) => scope.own('subscription', off, 'home'),
           plugins: () => get().plugins,
-          subscribePlugins: (cb) => usePluginStore.subscribe((s, prev) => { if (s.plugins !== prev.plugins) cb() }),
+          widgets: () => get().widgetFaces,
+          subscribePlugins: (cb) => usePluginStore.subscribe((s, prev) => { if (s.plugins !== prev.plugins || s.widgetFaces !== prev.widgetFaces) cb() }),
         }) }
       : {}),
     ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('noteTasks')
