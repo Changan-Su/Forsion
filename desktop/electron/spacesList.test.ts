@@ -1,6 +1,6 @@
 /**
  * Space recipe list: an add-on's recipes carry `addon` (development copies too), and when several plugin folders
- * declare the same ID only the folder the loader runs (the first one) contributes recipes.
+ * declare the same ID each bundled recipe names its folder.
  */
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -32,14 +32,9 @@ it('a development add-on copy flags its recipes as add-on recipes', async () => 
   expect(list.map((e) => ({ slug: e.slug, plugin: e.plugin, addon: e.addon }))).toEqual([{ slug: 'addon-space', plugin: 'demo-addon', addon: true }])
 })
 
-it('two folders with the same ID: only the first folder lists recipes, even when that copy is refused', async () => {
-  // The first folder (in directory order) is the one the loader claims; here it declares an unsupported API version.
-  await pluginDir(join(home, 'plugins', 'a-copy'), { id: 'same-id', apiVersion: 999 }, ['first-space'])
+it('bundled recipes carry their folder, so the renderer can match the copy the loader runs', async () => {
+  await pluginDir(join(home, 'plugins', 'a-copy'), { id: 'same-id', apiVersion: 999 }, ['first-space']) // refused by the gate
   await pluginDir(join(home, 'plugins', 'b-copy'), { id: 'same-id' }, ['second-space'])
-  const refused = await readSpaceRecipes({ addons: true }, { homeDir: home, appVersion: '99.0.0' })
-  expect(refused.map((e) => e.slug)).toEqual([])
-
-  await pluginDir(join(home, 'plugins', 'a-copy'), { id: 'same-id' }, ['first-space'])
-  const loaded = await readSpaceRecipes({ addons: true }, { homeDir: home, appVersion: '99.0.0' })
-  expect(loaded.map((e) => e.slug)).toEqual(['first-space'])
+  const list = await readSpaceRecipes({ addons: true }, { homeDir: home, appVersion: '99.0.0' })
+  expect(list.map((e) => ({ slug: e.slug, plugin: e.plugin, dir: e.dir }))).toEqual([{ slug: 'second-space', plugin: 'same-id', dir: 'b-copy' }])
 })

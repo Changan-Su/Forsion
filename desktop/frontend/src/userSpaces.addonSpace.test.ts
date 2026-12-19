@@ -25,3 +25,16 @@ it('lists an add-on Space only while the add-on runs', async () => {
   await loadUserSpaces()
   expect(useSpaceStore.getState().spaces.some(s => s.id === 'addon-space')).toBe(false)
 })
+
+it('two folders with the same plugin ID: only the folder the loader runs lists its recipe', async () => {
+  const builtinOnly = (id: string) => JSON.stringify({ id, name: id, layout: { main: [{ type: `plugin:${ADDON}:page` }], left: [], right: [] } })
+  ;(window as any).tangu.spacesList = async () => [
+    { slug: 'refused-space', json: builtinOnly('refused-space'), plugin: 'twin', dir: 'twin-old' },
+    { slug: 'loaded-space', json: builtinOnly('loaded-space'), plugin: 'twin', dir: 'twin-new' },
+  ]
+  usePluginStore.setState({ plugins: [{ id: 'twin', name: 'Twin', version: '1', dir: 'twin-new', setup() {} }] as never, activeIds: ['twin'] })
+  await loadUserSpaces()
+  const ids = useSpaceStore.getState().spaces.map((s) => s.id)
+  expect(ids).toContain('loaded-space')
+  expect(ids).not.toContain('refused-space')
+})

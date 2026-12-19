@@ -10,7 +10,8 @@ import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
 import { readSpaceIconDataUrl } from './spaceIcon'
 import { supersededPluginDirs } from './supersededPlugins'
 
-export type SpaceRecipeEntry = { slug: string; json: string; plugin?: string; iconUrl?: string; addon?: true }
+/** `dir`: the installed plugin folder a bundled recipe came from (absent for user Spaces and development copies). */
+export type SpaceRecipeEntry = { slug: string; json: string; plugin?: string; iconUrl?: string; addon?: true; dir?: string }
 export type SpaceRecipeDeps = {
   /** Forsion home (`~/.tangu`). */
   homeDir: string
@@ -27,17 +28,17 @@ export async function readSpaceRecipes(opts: { dev?: boolean; addons?: boolean }
   const out: SpaceRecipeEntry[] = []
   // 自绘图标(space.json 的 iconFile)在这里读成 data URL 随清单带回去:设备页同源拿到,渲染层不必再开一条 IPC。
   // ponytail: 每枚 ≤256KB 的 base64 直接进清单;插件多到拖慢 loadUserSpaces 再改走 amadeus-asset: 协议按需取。
-  const entry = async (slug: string, dir: string, plugin?: { id: string; dir: string; manifestId?: unknown; addon?: boolean }): Promise<void> => {
+  const entry = async (slug: string, dir: string, plugin?: { id: string; dir: string; manifestId?: unknown; addon?: boolean; folder?: string }): Promise<void> => {
     const raw = await readFile(join(dir, 'space.json'), 'utf8')
     const json = plugin ? bindRecipeToPlugin(raw, plugin.manifestId, plugin.id) : raw
     const iconUrl = await readSpaceIconDataUrl(json, plugin ? [dir, plugin.dir] : [dir])
-    out.push({ slug, json, ...(plugin ? { plugin: plugin.id } : {}), ...(iconUrl ? { iconUrl } : {}), ...(plugin?.addon ? { addon: true as const } : {}) })
+    out.push({ slug, json, ...(plugin ? { plugin: plugin.id } : {}), ...(iconUrl ? { iconUrl } : {}), ...(plugin?.addon ? { addon: true as const } : {}), ...(plugin?.folder ? { dir: plugin.folder } : {}) })
   }
-  const bundled = async (id: string, pdir: string, manifestId?: unknown, addon?: boolean): Promise<void> => {
+  const bundled = async (id: string, pdir: string, manifestId?: unknown, addon?: boolean, folder?: string): Promise<void> => {
     try {
       const sroot = join(pdir, 'spaces')
       for (const e of (await readdir(sroot, { withFileTypes: true })).filter((x) => x.isDirectory())) {
-        try { await entry(e.name, join(sroot, e.name), { id, dir: pdir, manifestId, addon }) } catch { /* 无 space.json 跳过 */ }
+        try { await entry(e.name, join(sroot, e.name), { id, dir: pdir, manifestId, addon, folder }) } catch { /* 无 space.json 跳过 */ }
       }
     } catch { /* 无 spaces/ 子目录 */ }
   }
@@ -59,10 +60,8 @@ export async function readSpaceRecipes(opts: { dev?: boolean; addons?: boolean }
     // 同一个包的普通目录 + 商店安装:旧副本的 Space 不列(插件列表同一条规则)。以前两份都列、同 Space id 先到先得,
     // 普通目录排在前 —— 装了商店版,看到的还是旧副本的 Space。
     const replaced = await supersededPluginDirs(proot, dirs.map((x) => x.name))
-    // Several plain folders can declare the same ID. The loader (readExternalPlugins) runs only the first in this
-    // order and claims the ID even when that copy is gated, so only that folder's recipes are listed: a refused
-    // copy's recipes must not borrow the other copy's running state (the renderer matches by ID).
-    const claimed = new Set<string>()
+    // Several plain folders can declare the same ID; the loader runs at most one of them. Each bundled recipe carries
+    // its folder (`dir`) so the renderer lists only the copy the loader picked, instead of matching by the shared ID.
     for (const p of dirs.filter((x) => !replaced.has(x.name))) {
       let pid: string
       let manifestId: unknown
@@ -74,8 +73,6 @@ export async function readSpaceRecipes(opts: { dev?: boolean; addons?: boolean }
         const cand = effectivePluginId(p.name, manifestId)
         if (!cand) continue // manifest id 与目录名皆非法 → 与拒载口径一致
         if (shadowed.has(cand) || (MARKET_INSTALL_DIR.test(p.name) && typeof manifestId === 'string' && shadowed.has(manifestId))) continue
-        if (claimed.has(cand)) continue
-        claimed.add(cand)
         // 版本门禁挡住的插件(接口版本不符 / 应用太旧)不跑,它的 Space 也不列:只摆内置视图的配方照样过得了渲染层的校验,
         // 插件没在跑、Space 却冒出来(手机 listSpaces 同口径)。
         // Add-on packages pass only for the desktop's own list while the add-ons switch is on (the loader's rule). Their
@@ -85,7 +82,7 @@ export async function readSpaceRecipes(opts: { dev?: boolean; addons?: boolean }
         addon = declaresExtends(m)
         pid = cand
       } catch { continue } // 无 manifest.json = 非插件目录,跳过
-      await bundled(pid, join(proot, p.name), manifestId, addon)
+      await bundled(pid, join(proot, p.name), manifestId, addon, p.name)
     }
   } catch { /* plugins 目录不存在 = 无捆绑包 */ }
   return out
