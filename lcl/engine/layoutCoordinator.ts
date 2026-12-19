@@ -496,7 +496,7 @@ export class LayoutCoordinator {
     // data-lcl-visible also wakes each View's layout observer, even for equal values.
     const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()
     const slots: Array<{
-      overlay: HTMLElement; group: LayoutGroup; visible: boolean; active: boolean
+      overlay: HTMLElement; group: LayoutGroup; groupEl: HTMLElement; visible: boolean; active: boolean
       minWidth?: number; minHeight?: number; bounds?: { x: number; y: number; w: number; h: number }
     }> = []
     for (const panel of this.api.panels) {
@@ -518,10 +518,10 @@ export class LayoutCoordinator {
         bounds = { x: (r.left - root.rect.left) / root.zoom, y: (r.top - root.rect.top) / root.zoom, w: r.width / root.zoom, h: r.height / root.zoom }
       }
       const minHeight = clipped?.height && reference ? Math.max(0, clipped.height - (group.api.height - reference.clientHeight)) : undefined
-      slots.push({ overlay, group, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
+      slots.push({ overlay, group, groupEl: group.element, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
     }
     const join = this.paperJoin(slots)
-    for (const { overlay, group, visible, active, minWidth, minHeight, bounds } of slots) {
+    for (const { overlay, group, groupEl, visible, active, minWidth, minHeight, bounds } of slots) {
       const content = overlay.firstElementChild as HTMLElement | null
       const j = join.get(overlay) ?? 0
       if (overlay.style.getPropertyValue('--lcl-join') !== String(j)) {
@@ -542,7 +542,7 @@ export class LayoutCoordinator {
       overlay.toggleAttribute('data-lcl-folding', folding)
       if (data.lclGroup !== group.id) data.lclGroup = group.id
       if (data.lclLoc !== loc) data.lclLoc = loc
-      if (group.element.dataset.lclLoc !== loc) group.element.dataset.lclLoc = loc // sashAffordance 按它认右栏也是纸
+      if (groupEl.dataset.lclLoc !== loc) groupEl.dataset.lclLoc = loc // sashAffordance 按它认右栏也是纸
       if (data.lclVisible !== String(visible)) data.lclVisible = String(visible)
       if (data.lclActive !== String(active)) data.lclActive = String(active)
       const inert = !visible || folding
