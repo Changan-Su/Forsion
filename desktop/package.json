@@ -175,6 +175,7 @@
     "check:browserpick": "node scripts/browser-pick.check.cjs",
     "check:deckpill": "node scripts/deck-pill.check.cjs",
     "check:childpill": "node scripts/child-pill.check.cjs",
+    "check:sessionpeek": "node scripts/session-peek.check.cjs",
     "check:delegateresume": "node scripts/delegate-resume.check.cjs",
     "check:commapolish": "node scripts/chat-comma-polish.check.cjs",
     "check:selectionbar": "node scripts/selection-bar.check.cjs",

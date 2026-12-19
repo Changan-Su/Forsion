@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bot, ChevronRight, Loader2, X } from 'lucide-react'
+import { Bot, ChevronRight, Loader2, Maximize2, MessageSquare, X } from 'lucide-react'
 import type { Leaf } from '@lcl/engine/types'
 import { listActiveRuns } from '../../services/agentRunService'
 import { useApp } from '../../stores/appStore'
@@ -14,6 +14,7 @@ import { useDeskGrip } from './AgentDesk'
 import { subChatRows, type SubChatRow } from './subChatRows'
 import { BtwPanel } from './BtwPanel'
 import { agentName, agentNames } from '../../agentName'
+import { openSession } from '../../sessionNav'
 import './childChat.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
@@ -25,6 +26,10 @@ registerMessages({
   'childchat.retry': { zh: '重新载入', en: 'Reload' },
   'childchat.doneMore': { zh: '已完成 {n} 个', en: '{n} finished' },
   'childchat.doneLess': { zh: '收起已完成', en: 'Hide finished' },
+  // 12-19「随用随走」:聊天里点到的别的会话(不是子会话)也开在这块小窗里
+  'childchat.peer': { zh: '会话', en: 'Conversation' },
+  'childchat.peerHint': { zh: '在这里回复会发到这个会话，眼前的对话不变。', en: 'Replies here go to this conversation. The one you’re in stays as it is.' },
+  'childchat.openFull': { zh: '进入完整会话', en: 'Open full conversation' },
 })
 
 /** 委派给具名 Agent 的子会话标题就是它的 name(引擎 label = def.name),按名反查头像 —— 同 ChatView 消息头像的口径;
@@ -173,11 +178,17 @@ export function ChildChatPanel({ parentId }: { parentId: string }) {
       </div>
     </div>
   }
-  return <div ref={root} className="agent-desk open child-chat-panel" data-team-desk="panel" style={{ '--desk-w': `${fraction * 100}%` } as React.CSSProperties}>
+  return <div ref={root} className="agent-desk open child-chat-panel" data-team-desk="panel" data-peek-session={target.peer ? sessionId : undefined} style={{ '--desk-w': `${fraction * 100}%` } as React.CSSProperties}>
     <div className="agent-desk-grip" onPointerDown={grip} />
     <div className="agent-desk-inner">
-      <div className="agent-desk-head"><SubAgentGlyph title={target.title} slug={target.slug} /><strong className="agent-desk-title">{target.title}</strong><span className="agent-desk-note">{t('childchat.title')}</span><button className="icon-btn" aria-label={t('teamdesk.collapse')} onClick={leaf.close}><X size={16} /></button></div>
-      <div className="child-chat-hint">{t('childchat.hint')}</div>
+      <div className="agent-desk-head">
+        {target.peer ? <MessageSquare size={16} /> : <SubAgentGlyph title={target.title} slug={target.slug} />}
+        <strong className="agent-desk-title">{target.title}</strong><span className="agent-desk-note">{t(target.peer ? 'childchat.peer' : 'childchat.title')}</span>
+        {/* 进入完整会话 = 原来点链接的整页打开;先收起小窗,否则回到这段对话时它还开着 */}
+        {target.peer && sessionId && <button className="icon-btn" data-peek-open-full aria-label={t('childchat.openFull')} title={t('childchat.openFull')} onClick={() => { leaf.close(); openSession(sessionId) }}><Maximize2 size={15} /></button>}
+        <button className="icon-btn" aria-label={t('teamdesk.collapse')} onClick={leaf.close}><X size={16} /></button>
+      </div>
+      <div className="child-chat-hint">{t(target.peer ? 'childchat.peerHint' : 'childchat.hint')}</div>
       {error ? <div className="child-chat-placeholder" role="alert">{error}<button onClick={() => setRetry((v) => v + 1)}>{t('childchat.retry')}</button></div>
         : !sessionId ? <div className="child-chat-placeholder">{t(target.slug ? 'childchat.notStarted' : 'childchat.legacy')}</div>
           : ready !== sessionId ? <div className="child-chat-placeholder"><Loader2 className="spin" size={18} /></div>
