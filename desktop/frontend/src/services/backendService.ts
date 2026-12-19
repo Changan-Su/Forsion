@@ -646,10 +646,11 @@ export const setModelContextWindow = (t: EngineTarget, modelId: string, contextW
 
 /** 全局压缩旋钮(引擎 config.json 的 compaction 段)。settings 只含已设字段;writable=false(云端 worker)时设置页不露。 */
 export const getCompactionSettings = (t: EngineTarget) =>
-  request<{ settings: { thresholdPercent?: number }; defaults: { thresholdPercent: number }; writable: boolean }>(t, '/agent/compaction')
-/** thresholdPercent:上下文占到窗口的 X% 就自动压缩(10–95;null = 交还缺省)。对下一条消息生效。 */
-export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent: number | null }) =>
-  request<{ settings: { thresholdPercent?: number } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
+  request<{ settings: { thresholdPercent?: number; topicMemory?: boolean }; defaults: { thresholdPercent: number; topicMemory?: boolean }; writable: boolean }>(t, '/agent/compaction')
+/** thresholdPercent:上下文占到窗口的 X% 就自动压缩(10–95;null = 交还缺省)。topicMemory:Agent 私聊的老消息按话题整理
+ *  (缺省开;老引擎没有这个字段)。对下一条消息生效。 */
+export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent?: number | null; topicMemory?: boolean | null }) =>
+  request<{ settings: { thresholdPercent?: number; topicMemory?: boolean } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
 
 /** host 端外部 agent 引擎清单(含 available 检测 + 每引擎默认模型;云端/非 host → 抛或空 → 调用方回退 [])。 */
 export const listEngines = (t: EngineTarget) =>
