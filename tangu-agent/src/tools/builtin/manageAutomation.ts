@@ -252,7 +252,10 @@ export const manageAutomationProvider: ToolProvider = {
           const id = String(args.id || '').trim();
           if (id) {
             const rule = list.find((t) => t.id === id);
-            return rule ? JSON.stringify(rule) : `Error: rule ${id} not found`;
+            // origin / edited(随包模板的来源与「用户改过」)是宿主簿记,不进给模型看的文本。
+            if (!rule) return `Error: rule ${id} not found`;
+            const { origin: _origin, edited: _edited, ...shown } = rule;
+            return JSON.stringify(shown);
           }
           return list.length ? `${list.length} automation rule(s):\n${(await Promise.all(list.map(t => fmt(t, 'list')))).join('\n')}` : '(no automation rules)';
         }
