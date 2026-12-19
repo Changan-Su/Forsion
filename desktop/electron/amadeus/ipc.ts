@@ -982,6 +982,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
           continue
         }
+        // 普通目录的 manifest id 写成 market-<UUID>:会顶上那个商店安装的运行 id(启用状态、数据身份),还会在下面的去重里
+        // 把真正的商店目录挤掉 —— 赶在去重之前拒(安装记录口径,pluginInstallRecord.ts)
+        if (!MARKET_INSTALL_DIR.test(e.name) && MARKET_INSTALL_DIR.test(id)) {
+          inventoryIncomplete = true
+          console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 用了商店安装 id "${id}",不是商店目录,拒载`)
+          continue
+        }
         // 开发副本正顶着这个 id:告诉渲染层「你遮住了一份安装版」(Studio 要显示,卸载也要据此拒绝),
         // 必须赶在下面那句 seen 去重之前 —— 开发态 id 已经在 seen 里了,晚一行就永远标不上。
         // 商店安装按 market-<UUID> 跑、包 id 记在 manifest 里:开发副本的 id 等于这个包 id 也算遮住它(插件作者开发自己已上架的插件),

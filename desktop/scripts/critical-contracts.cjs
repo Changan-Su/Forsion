@@ -141,6 +141,8 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
     'electron/dirIdentity.test.ts',
+    // Plugin install identity: a Store folder whose manifest id no longer matches the host's install record never hands out code.
+    'electron/amadeus/ipc.installIdentity.test.ts',
     'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',

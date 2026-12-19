@@ -225,6 +225,29 @@ it('商店重装前:目录还在且记着别的包 → 拒(identity changed);目
   await expect(assertStoreInstallIdentity(home(), MARKET, 'my-thing', dest)).resolves.toBeUndefined()
 })
 
+it('普通目录把 manifest id 写成某个商店安装 id:不列、也挤不掉真正的商店目录', async () => {
+  await installed(MARKET, manifestOf('my-thing'), { sign: false, files: { 'main.js': 'ctx.real = true' } })
+  await record(MARKET, 'my-thing')
+  await installed('aaa-squatter', manifestOf(MARKET), { sign: false, files: { 'main.js': 'ctx.squat = true' } })
+  await boot()
+  const all = await list()
+  expect(all.filter((p) => p.id === MARKET).map((p) => [p.dir, p.code])).toEqual([[MARKET, 'ctx.real = true']])
+  expect(warns.join('\n')).toMatch(/aaa-squatter.*商店安装 id/)
+})
+
+it('补记只在没有记录时创建:并发的正式安装先写了,补记不覆盖它;记录读错时重装不覆盖', async () => {
+  const { writePluginInstallRecord, readPluginInstallRecord, assertStoreInstallIdentity } = await import('../pluginInstallRecord')
+  await record(MARKET, 'from-package')
+  expect(await writePluginInstallRecord(home(), { dir: MARKET, id: 'from-disk', source: 'store', inferred: true }, { onlyIfAbsent: true })).toBe(false)
+  expect(await readPluginInstallRecord(home(), MARKET)).toMatchObject({ state: 'ok', record: { id: 'from-package' } })
+  expect((await fs.readdir(path.join(home(), '.plugin-installs'))).filter((n) => n.endsWith('.tmp'))).toEqual([])
+  // 记录位置是个目录(读错,不是文件坏了)= 不知道记着什么:重装不拿新包覆盖
+  const dest = path.join(home(), 'plugins', 'market-11111111-2222-4333-8444-555555555555')
+  await fs.mkdir(dest, { recursive: true })
+  await fs.mkdir(path.join(home(), '.plugin-installs', 'market-11111111-2222-4333-8444-555555555555.json'))
+  await expect(assertStoreInstallIdentity(home(), 'market-11111111-2222-4333-8444-555555555555', 'x', dest)).rejects.toThrow('install record could not be read')
+})
+
 /*
  * 负对照(2026-12-19 实跑):
  *  ① 把 amadeus/ipc.ts 里 identityVerdict 那一句换成恒放行(= 旧代码):8 条拒载用例全红,断言都是「交出了被改 / 没记录的字节」
