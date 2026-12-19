@@ -4040,7 +4040,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
     snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands, views: s.views, lastSetupError: s.lastSetupError } },
     wanted: (p) => pluginWanted(p, get().disabledIds),
     unmet: (p) => unmetPluginDeps(p, get()),
-    reconcile: () => reconcile(),
+    reconcile: () => {
+      const before = get().activeIds
+      reconcile()
+      // Add-on controls (Original only, merges, faults, sample holds) start and stop add-ons without the
+      // plugin card's own Space rescan. An add-on's Space is listed only while it runs, so rescan here.
+      const after = get().activeIds
+      if (after !== before && get().plugins.some((p) => !!p.extends?.length && before.includes(p.id) !== after.includes(p.id))) {
+        void import('../../userSpaces').then((m) => m.loadUserSpaces()).catch((e) => console.warn('[amadeus] add-on Space rescan failed', e))
+      }
+    },
     // 开关(disabledIds)也算:扣着核对样例的拓展从关着打开,activeIds 不变,也要体检一次才发起样例(Codex 12-09)
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
       if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
