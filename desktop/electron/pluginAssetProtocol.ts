@@ -221,7 +221,8 @@ export function registerPluginAssetProtocol(): void {
   protocol.handle(PLUGIN_ASSET_SCHEME, async (request) => {
     const r = await servePluginAsset(request.url, request.method)
     await traceRequest(request.url, r)
-    if (r.status !== 200 || !r.body) return new Response(null, { status: r.status })
+    // 不给也带 ACAO:插件那头能看到 404,而不是一个说不清的跨源失败(404 本身不透露原因)
+    if (r.status !== 200 || !r.body) return new Response(null, { status: r.status, headers: { 'Access-Control-Allow-Origin': '*' } })
     // 只读。nosniff 防把文件当成别的类型执行;CSP sandbox 让它被直接导航时也只是个无权限的沙箱文档
     // (CSP 响应头对 import() 的脚本、fetch、字体不起作用,台架里 ② 实测)
     return new Response(r.body as unknown as BodyInit, { status: 200, headers: {
