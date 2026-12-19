@@ -1,8 +1,10 @@
 // 主进程(Electron)调不到 WidgetCenter / containerURL:包里带这个小助手(Contents/MacOS/forsion-widget-helper),
 // 签名带 application-groups entitlement(desktop/build/widget-macos.cjs)。和扩展共用 WidgetShared.swift(认得同一个配置意图)。
 //   forsion-widget-helper write                  从 stdin 读旧快照 JSON(≤64 KB、须是 {lines: [String], ...}),原子写进 App Group 的 widget-snapshot.json
-//   forsion-widget-helper write snapshots        同上,v2 各组件快照({v:2, items:{...}},≤256 KB)→ widget-snapshots.json
-//   forsion-widget-helper write catalog          同上,选单清单({groups:[...]},≤256 KB)→ widget-catalog.json
+//   forsion-widget-helper write snapshots        同上,v2 各组件快照({v:2, scope, items:{...}},≤256 KB)→ widget-snapshots.json
+//   forsion-widget-helper write catalog          同上,选单清单({scope, groups:[...]},≤256 KB)→ widget-catalog.json
+//   forsion-widget-helper write current          同上,当前账号 + 库标记({v:1, scope})→ widget-current.json
+//                                                每份都按扩展同一套 Codable(WidgetShared.swift)整份严格解码 + 校验,不合格拒写
 //                                                group 取自同包扩展的 Info.plist,不收调用方给的;成功退出 0
 //   forsion-widget-helper reload                 WidgetCenter.reloadAllTimelines()
 //   forsion-widget-helper placed                 桌面上放着的每个实例 → stdout [{"key": 组件键, "family": "s"|"m"|"l"}];
@@ -16,10 +18,24 @@ func fail(_ msg: String) -> Never {
   exit(1)
 }
 
-struct LegacyShape: Decodable { let lines: [String]; let title: String?; let widgetId: String?; let updatedAt: String? }
-struct SnapshotsShape: Decodable { let v: Int; let items: [String: ItemShape]; let updatedAt: String? }
-struct ItemShape: Decodable { let layout: String }
-struct CatalogShape: Decodable { let groups: [CatalogGroup] }
+func decodeStrict<T: Decodable>(_ type: T.Type, _ data: Data) -> T? { try? JSONDecoder().decode(T.self, from: data) }
+/// 各组件快照:v == 2、标记合规、每个键合规、每张都按扩展的形状解得开、链接都是可打印 ASCII、进度值在范围里。
+func snapshotsValid(_ data: Data) -> Bool {
+  guard let s = decodeStrict(Snaps.self, data), s.v == 2, scopeOk(s.scope) else { return false }
+  return s.items.allSatisfy { matches($0.key, keyPattern) && itemOk($0.value) }
+}
+func legacyValid(_ data: Data) -> Bool {
+  guard let s = decodeStrict(Snap.self, data) else { return false }
+  return s.scope == nil || scopeOk(s.scope)
+}
+func catalogValid(_ data: Data) -> Bool {
+  guard let c = decodeStrict(Catalog.self, data), scopeOk(c.scope) else { return false }
+  return c.groups.allSatisfy { $0.entries.allSatisfy { matches($0.key, keyPattern) } }
+}
+func currentValid(_ data: Data) -> Bool {
+  guard let c = decodeStrict(Current.self, data) else { return false }
+  return c.v == 1 && scopeOk(c.scope)
+}
 
 func writeGroup(file: String, limit: Int, valid: (Data) -> Bool) -> Never {
   // group 只认同一个包里扩展 Info.plist 写的那个(Contents/MacOS/<助手> → Contents/PlugIns/ForsionWidget.appex)
@@ -81,16 +97,18 @@ func placed() -> Never {
 struct WidgetHelper {
   static func main() {
     let args = CommandLine.arguments
-    guard args.count >= 2 else { fail("usage: forsion-widget-helper write [snapshots|catalog] | reload | placed") }
+    guard args.count >= 2 else { fail("usage: forsion-widget-helper write [snapshots|catalog|current] | reload | placed") }
     switch args[1] {
     case "write":
       switch args.count >= 3 ? args[2] : "legacy" {
       case "legacy":
-        writeGroup(file: "widget-snapshot.json", limit: 65_536) { (try? JSONDecoder().decode(LegacyShape.self, from: $0)) != nil }
+        writeGroup(file: legacyFile, limit: 65_536, valid: legacyValid)
       case "snapshots":
-        writeGroup(file: snapshotsFile, limit: 262_144) { (try? JSONDecoder().decode(SnapshotsShape.self, from: $0))?.v == 2 }
+        writeGroup(file: snapshotsFile, limit: 262_144, valid: snapshotsValid)
       case "catalog":
-        writeGroup(file: catalogFile, limit: 262_144) { (try? JSONDecoder().decode(CatalogShape.self, from: $0)) != nil }
+        writeGroup(file: catalogFile, limit: 262_144, valid: catalogValid)
+      case "current":
+        writeGroup(file: currentFile, limit: 4_096, valid: currentValid)
       default:
         fail("unknown write target \(args[2])")
       }

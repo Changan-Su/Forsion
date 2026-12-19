@@ -9,51 +9,18 @@ import SwiftUI
 import AppIntents
 import Foundation
 
-let legacyFile = "widget-snapshot.json"
 /// 这版扩展认得的版式及版本(宿主 desktop/frontend/src/amadeus/plugins/widgetData.ts 的 WIDGET_LAYOUT_VERSIONS 同步;只加不改)。
 let knownLayouts: [String: Int] = ["list": 1, "stat": 1, "progress": 1, "item": 1]
 
-struct Snap: Codable {
-  var widgetId: String?
-  var title: String?
-  var lines: [String]
-  var updatedAt: String?
-}
+/// 这个进程里上一次读到的那份,连同它的标记:只在标记还一致时拿来顶一次读不到。
+nonisolated(unsafe) var lastSnaps: (scope: String, snaps: Snaps)?
 
-struct Row: Codable { var title: String; var time: String?; var meta: String?; var tone: String?; var done: Bool?; var url: String? }
-struct Item: Codable {
-  var layout: String
-  var layoutVersion: Int?
-  var title: String?
-  var updatedAt: String?
-  var `private`: Bool?
-  var count: Int?
-  var url: String?
-  var rows: [Row]?
-  var footer: String?
-  var empty: String?
-  var value: String?
-  var unit: String?
-  var label: String?
-  var delta: String?
-  var tone: String?
-  var done: Double?
-  var total: Double?
-  var meta: String?
-  var head: String?
-  var text: String?
-  var source: String?
-  var time: String?
+func loadLegacy(_ cur: ScopeState) -> Snap? {
+  loadNewest(Snap.self, file: legacyFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt }, accept: { scopeAccepts($0.scope, cur) })
 }
-struct Snaps: Codable { var v: Int?; var updatedAt: String?; var items: [String: Item] }
-
-nonisolated(unsafe) var lastSnaps: Snaps?
-
-func loadLegacy() -> Snap? {
-  loadNewest(Snap.self, file: legacyFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt })
-}
-func loadSnaps() -> Snaps? {
-  loadNewest(Snaps.self, file: snapshotsFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt })
+func loadSnaps(_ cur: ScopeState) -> Snaps? {
+  loadNewest(LenientSnaps.self, file: snapshotsFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt },
+             accept: { ($0.v ?? 2) == 2 && scopeAccepts($0.scope, cur) })?.snaps
 }
 
 struct L10n {
@@ -72,14 +39,11 @@ func staleText(_ updated: Date?, now: Date, _ t: L10n) -> String? {
   return hours >= 6 ? t.hoursAgo(hours) : nil
 }
 
-/// 组件键的形态(主进程 desktopWidget.ts 的 ITEM_KEY_RE 同口径)。
-let keyPattern = "^([A-Za-z0-9_:-]+(/[A-Za-z0-9_:-]+)?|pw:[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,47}~[A-Za-z0-9_-]*)$"
-
 /// 点卡片的落点:forsion://widget/<编码后的组件键>(斜杠编码成 %2F 留在一段里);形态不对就 forsion://widget/(只回主页)。
 func tapURL(_ key: String?) -> URL {
   var allowed = CharacterSet.alphanumerics
   allowed.insert(charactersIn: "-_~")
-  if let key, !key.isEmpty, key.count <= 1600,
+  if let key, !key.isEmpty, key.count <= 200,
      key.range(of: keyPattern, options: .regularExpression) != nil,
      let enc = key.addingPercentEncoding(withAllowedCharacters: allowed),
      let u = URL(string: "forsion://widget/\(enc)") {
@@ -108,11 +72,23 @@ struct Entry: TimelineEntry {
 @available(macOS 14.0, *)
 func makeEntry(_ key: String, date: Date) -> Entry {
   let cat = loadCatalog()
-  // 这一次读不到(正被改名替换、磁盘忙)→ 用这个进程里上一次读到的,不闪回「打开 Forsion」
-  let snaps = loadSnaps() ?? lastSnaps
-  if snaps != nil { lastSnaps = snaps }
+  let cur = currentScope(group: extensionGroup(), own: ownDir())
+  // 清空过(一次性标记)/ 标记解不开:只显示「打开 Forsion」,内存里那份也不用
+  let blank: Bool
+  switch cur {
+  case .unknown: blank = true
+  case .tag(let t): blank = t.hasPrefix("x")
+  case .absent: blank = false
+  }
+  let cacheKey: String? = { if case .tag(let t) = cur { return t }; return cur == .absent ? "" : nil }()
+  // 这一次读不到(正被改名替换、磁盘忙)→ 用这个进程里上一次读到的(标记一致才用),不闪回「打开 Forsion」
+  var snaps: Snaps? = nil
+  if !blank, let ck = cacheKey {
+    snaps = loadSnaps(cur) ?? (lastSnaps?.scope == ck ? lastSnaps?.snaps : nil)
+    if let snaps { lastSnaps = (ck, snaps) }
+  }
   let item = snaps?.items[key]
-  let legacy = item == nil && key == tasksKey ? loadLegacy() : nil
+  let legacy = !blank && item == nil && key == tasksKey ? loadLegacy(cur) : nil
   let builtin = key.hasPrefix("builtin:")
   let orphan = cat != nil && !builtin && cat?.name(for: key) == nil
   let zh = uiZh(cat)
@@ -253,18 +229,22 @@ struct ForsionWidgetView: View {
   }
 
   @ViewBuilder func progressView(_ item: Item) -> some View {
-    let total = max(item.total ?? 0, 0)
-    let done = min(max(item.done ?? 0, 0), total)
+    let total = min(max((item.total ?? 0).isFinite ? item.total ?? 0 : 0, 0), 1e9)
+    let done = min(max((item.done ?? 0).isFinite ? item.done ?? 0 : 0, 0), total)
     if let label = item.label { Text(label).font(.caption).lineLimit(2) }
     ProgressView(value: total > 0 ? done : 0, total: total > 0 ? total : 1).tint(.accentColor)
     HStack {
-      Text("\(fmt(item.done ?? 0)) / \(fmt(item.total ?? 0))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+      Text("\(fmt(done)) / \(fmt(total))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
       Spacer(minLength: 2)
       if let meta = item.meta, family != .systemSmall { Text(meta).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
     }
   }
 
-  func fmt(_ n: Double) -> String { n == n.rounded() ? String(Int(n)) : String(format: "%.1f", n) }
+  /// 只用 Double 格式化(不转 Int:超大值转 Int 会崩)。
+  func fmt(_ n: Double) -> String {
+    guard n.isFinite else { return "–" }
+    return n == n.rounded() ? String(format: "%.0f", n) : String(format: "%.1f", n)
+  }
 
   /// 单条(帖子 / 笔记):系统桌面上不画缩略图
   @ViewBuilder func itemView(_ item: Item) -> some View {

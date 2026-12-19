@@ -1,8 +1,12 @@
 // 扩展(ForsionWidget.swift)和助手(WidgetHelper.swift)共用:配置意图「显示 / Show」、它的实体与选单、读宿主写的文件。
 // 两边各编一份(desktop/build/widget-macos.cjs),模块名都是 ForsionWidget:助手 decode 桌面实例的配置要认得同一个意图类型。
-//   widget-catalog.json   = {v:1, lang, groups: [{id, name, entries: [{key, name}]}]}  选单(宿主拼,标题跟界面语言)
-//   widget-snapshots.json = {v:2, updatedAt, items: {<组件键>: {layout, layoutVersion, title, ...}}}
-// 两份都是 App Group(Developer ID 包,助手写)与扩展自身容器(ad-hoc 包,主进程写)各一份,取 updatedAt 新的。
+//   widget-current.json   = {v:1, scope, updatedAt}  当前账号 + 库的标记(摘要,不是账号原文;清空时换成一次性的 x… 值)
+//   widget-catalog.json   = {v:1, scope, lang, groups: [{id, name, entries: [{key, name}]}]}  选单(宿主拼,标题跟界面语言)
+//   widget-snapshots.json = {v:2, scope, updatedAt, items: {<组件键>: {layout, layoutVersion, title, ...}}}
+//   widget-snapshot.json  = {scope?, widgetId?, title?, lines, updatedAt}  旧快照(今日待办)
+// 每份都是 App Group(Developer ID 包,助手写)与扩展自身容器(ad-hoc 包,主进程写)各一份。
+// 不变量:数据只认 scope 和当前标记一致的那份(取 updatedAt 新的);当前标记解不开 = 不知道 → 什么都不显示;
+// 哪儿都没有当前标记(升级前)→ 只认不带 scope 的旧快照。
 import AppIntents
 import Foundation
 
@@ -10,11 +14,77 @@ import Foundation
 let tasksKey = "builtin:tasks"
 let catalogFile = "widget-catalog.json"
 let snapshotsFile = "widget-snapshots.json"
+let legacyFile = "widget-snapshot.json"
+let currentFile = "widget-current.json"
+/// 组件键的形态(主进程 desktopWidget.ts 的 ITEM_KEY_RE 同口径;实例只带参数摘要)。
+let keyPattern = "^([A-Za-z0-9_:-]+(/[A-Za-z0-9_:-]+)?|pwh:[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,47}~[0-9a-f]{32})$"
+let scopePattern = "^[sx][0-9a-f]{32}$"
+func matches(_ s: String, _ pattern: String) -> Bool { s.range(of: pattern, options: .regularExpression) != nil }
+
+struct Current: Codable { var v: Int; var scope: String; var updatedAt: String? }
+struct Snap: Codable {
+  var scope: String?
+  var widgetId: String?
+  var title: String?
+  var lines: [String]
+  var updatedAt: String?
+}
+struct Row: Codable { var title: String; var time: String?; var meta: String?; var tone: String?; var done: Bool?; var url: String? }
+struct Item: Codable {
+  var layout: String
+  var layoutVersion: Int?
+  var title: String?
+  var updatedAt: String?
+  var `private`: Bool?
+  var count: Int?
+  var url: String?
+  var rows: [Row]?
+  var footer: String?
+  var empty: String?
+  var value: String?
+  var unit: String?
+  var label: String?
+  var delta: String?
+  var tone: String?
+  var done: Double?
+  var total: Double?
+  var meta: String?
+  var head: String?
+  var text: String?
+  var source: String?
+  var time: String?
+}
+/// 严格形状(助手写之前整份按它校验)。
+struct Snaps: Codable { var v: Int?; var scope: String?; var updatedAt: String?; var items: [String: Item] }
+/// 扩展读:某一张解不开只让那一张显示「更新 Forsion 后显示」,不连坐整份。
+struct LenientSnaps: Decodable {
+  struct Lossy: Decodable {
+    let item: Item
+    init(from decoder: Decoder) throws { item = (try? Item(from: decoder)) ?? Item(layout: "unsupported") }
+  }
+  var v: Int?
+  var scope: String?
+  var updatedAt: String?
+  var items: [String: Lossy]
+  var snaps: Snaps { Snaps(v: v, scope: scope, updatedAt: updatedAt, items: items.mapValues { $0.item }) }
+}
+
+/// forsion:// 链接只收可打印 ASCII(宿主 forsionUrl 同口径)。
+func urlOk(_ s: String?) -> Bool {
+  guard let s else { return true }
+  return s.count <= 512 && s.lowercased().hasPrefix("forsion://") && s.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7e } && URL(string: s) != nil
+}
+func itemOk(_ it: Item) -> Bool {
+  urlOk(it.url) && (it.rows ?? []).allSatisfy { urlOk($0.url) }
+    && [it.done, it.total].allSatisfy { $0 == nil || ($0!.isFinite && $0! >= 0 && $0! <= 1e9) }
+}
+func scopeOk(_ s: String?) -> Bool { s.map { matches($0, scopePattern) } ?? false }
 
 struct CatalogEntry: Codable { var key: String; var name: String }
 struct CatalogGroup: Codable { var id: String; var name: String; var entries: [CatalogEntry] }
 struct Catalog: Codable {
   var v: Int?
+  var scope: String?
   var lang: String?
   var updatedAt: String?
   var groups: [CatalogGroup]
@@ -39,17 +109,40 @@ func groupDir(_ group: String?) -> URL? {
   return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
 }
 
-/// 两处都读、取 updatedAt 新的那份;解不开的一份当没有(不拿它顶掉另一份)。
-func loadNewest<T: Decodable>(_ type: T.Type, file: String, group: String?, own: URL?, stamp: (T) -> String?) -> T? {
+/// 两处都读、只留 accept 认的、取 updatedAt 新的那份;解不开的一份当没有(不拿它顶掉另一份)。
+func loadNewest<T: Decodable>(_ type: T.Type, file: String, group: String?, own: URL?, stamp: (T) -> String?, accept: (T) -> Bool = { _ in true }) -> T? {
   func decode(_ dir: URL?) -> T? {
     guard let dir, let data = try? Data(contentsOf: dir.appendingPathComponent(file)) else { return nil }
-    return try? JSONDecoder().decode(T.self, from: data)
+    guard let v = try? JSONDecoder().decode(T.self, from: data), accept(v) else { return nil }
+    return v
   }
   let a = decode(groupDir(group))
   let b = decode(own)
   guard let a else { return b }
   guard let b else { return a }
   return (parseDate(stamp(b)) ?? .distantPast) > (parseDate(stamp(a)) ?? .distantPast) ? b : a
+}
+
+/// 当前标记:哪处有文件却解不开 = 不知道;哪儿都没有 = 升级前(absent);否则取新的那份。
+enum ScopeState: Equatable { case unknown, absent, tag(String) }
+func currentScope(group: String?, own: URL?) -> ScopeState {
+  var found: [Current] = []
+  for dir in [groupDir(group), own] {
+    guard let url = dir?.appendingPathComponent(currentFile) else { continue }
+    if !FileManager.default.fileExists(atPath: url.path) { continue }
+    guard let data = try? Data(contentsOf: url), let c = try? JSONDecoder().decode(Current.self, from: data), scopeOk(c.scope) else { return .unknown }
+    found.append(c)
+  }
+  guard let newest = found.max(by: { (parseDate($0.updatedAt) ?? .distantPast) < (parseDate($1.updatedAt) ?? .distantPast) }) else { return .absent }
+  return .tag(newest.scope)
+}
+/// 一份数据认不认:和当前标记一致才认;升级前只认不带标记的;不知道 → 一律不认。
+func scopeAccepts(_ scope: String?, _ cur: ScopeState) -> Bool {
+  switch cur {
+  case .unknown: return false
+  case .absent: return scope == nil
+  case .tag(let t): return scope == t
+  }
 }
 
 /// 扩展里:group 取自己 Info.plist,自身容器 = NSHomeDirectory()。助手里两样都拿不到 → 清单读不到(实体照样按 id 造)。
@@ -60,7 +153,8 @@ func ownDir() -> URL? {
   return home.path.contains("/Library/Containers/") ? home : nil
 }
 func loadCatalog() -> Catalog? {
-  loadNewest(Catalog.self, file: catalogFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt })
+  let cur = currentScope(group: extensionGroup(), own: ownDir())
+  return loadNewest(Catalog.self, file: catalogFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt }, accept: { scopeAccepts($0.scope, cur) })
 }
 
 /// 界面语言:清单里写的优先(跟 Forsion 的界面语言),没有清单跟系统。
