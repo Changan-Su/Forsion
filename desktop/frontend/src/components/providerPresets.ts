@@ -19,6 +19,7 @@ registerMessages({
   'prov.preset.siliconflow': { zh: '硅基流动', en: 'SiliconFlow' },
   'prov.preset.moonshot': { zh: '月之暗面 Kimi', en: 'Moonshot Kimi' },
   'prov.preset.zhipu': { zh: '智谱', en: 'Zhipu' },
+  'prov.preset.volcengine': { zh: '火山引擎豆包语音', en: 'Volcengine Doubao voice' },
   'prov.protocol': { zh: '协议', en: 'Protocol' },
   'prov.protocolHint': { zh: '大多数服务用 OpenAI 兼容；Anthropic 官方与 Claude 中转用 Anthropic Messages', en: 'Most services are OpenAI-compatible; Anthropic and Claude relays use Anthropic Messages' },
   'prov.protocol.openai': { zh: 'OpenAI 兼容', en: 'OpenAI-compatible' },
@@ -35,6 +36,11 @@ export interface ProviderPreset {
   protocol: 'openai' | 'anthropic-messages'
   /** 去哪拿 Key(首启引导填 Key 的表上那一行链接;11-06 逐个打开核过,要登录的会先落到登录页)。 */
   keyUrl?: string
+  /**
+   * 只做语音(语音通话)、没有对话模型的连接:首启引导不列(那里是选对话模型的服务商),拉不到 /models 是正常的(存「仅保存连接」)。
+   * 火山引擎豆包语音(12-19):X-Api-Key 来自「豆包语音」控制台 › API Key 管理,不是方舟的 key;keyUrl 指官方「接入必读」(那里写着去哪拿)。
+   */
+  voiceOnly?: boolean
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -50,6 +56,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', protocol: 'openai', keyUrl: 'https://console.x.ai/' },
   { id: 'opencode', name: 'OpenCode Zen', baseUrl: 'https://opencode.ai/zen/v1', protocol: 'openai', keyUrl: 'https://opencode.ai/console' },
   { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/v1', protocol: 'openai', keyUrl: 'https://opencode.ai/console' },
+  { id: 'volcengine', baseUrl: 'https://openspeech.bytedance.com', protocol: 'openai', keyUrl: 'https://docs.volcengine.com/docs/doubao-voice/access-must-read?lang=zh', voiceOnly: true },
 ]
 
 /** 预设 id 已被占用(同名保存会覆盖那条)时顺延成 id-2、id-3…… */

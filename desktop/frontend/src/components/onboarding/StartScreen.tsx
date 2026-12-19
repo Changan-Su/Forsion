@@ -258,7 +258,7 @@ function KeyForm({ local, resolveTarget, onDone }: { local: boolean; resolveTarg
     {!local && <>
       <span className="ob3-sub">{t('ob3.key.pick')}</span>
       <div className="ob3-pick" role="group" aria-label={t('prov.preset')}>
-        {PROVIDER_PRESETS.map((x) => <button key={x.id} type="button" className="ob3-pill" data-preset={x.id} aria-pressed={preset === x.id} onClick={() => choose(x.id)}>{x.name || t(`prov.preset.${x.id}`)}</button>)}
+        {PROVIDER_PRESETS.filter((x) => !x.voiceOnly).map((x) => <button key={x.id} type="button" className="ob3-pill" data-preset={x.id} aria-pressed={preset === x.id} onClick={() => choose(x.id)}>{x.name || t(`prov.preset.${x.id}`)}</button>)}
         <button type="button" className="ob3-pill" data-preset="" aria-pressed={!chosen} onClick={() => choose('')}>{t('ob3.key.custom')}</button>
       </div>
     </>}

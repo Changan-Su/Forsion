@@ -439,9 +439,15 @@ export interface VoicesBrain {
 
 /** 实时语音(speech-to-speech)上游:给出 WebSocket 地址与鉴权头,连接与转发归调用方(services/realtimeVoice)。 */
 export interface RealtimeBrain {
-  /** model = `<providerId>/<model>`(自带百炼 key 直连)或 Forsion 云端的实时模型 id(经云端中转,计费在云端)。 */
-  endpoint(model: string): { url: string; headers: Record<string, string> };
+  /** model = `<providerId>/<model>`(自带百炼 / 火山引擎 key 直连)或 Forsion 云端的实时模型 id(经云端中转,计费在云端)。 */
+  endpoint(model: string): RealtimeEndpoint;
 }
+/**
+ * 一条实时语音上游。dialect 缺省 = 百炼 / OpenAI Realtime 那套事件(千问 Omni / Audio、Forsion 云端中转);
+ * 'doubao' = 火山引擎豆包端到端实时语音(Seeduplex),事件名与鉴权不同,由 services/realtimeDoubao 在中继口两头转换。
+ * apiModel:上游会话里填的模型名(豆包写进 session.create 的 session.model)。
+ */
+export interface RealtimeEndpoint { url: string; headers: Record<string, string>; dialect?: 'doubao'; apiModel?: string }
 
 // ── Amadeus 云笔记库(v1)────────────────────────────────────────────────────
 // Worker uses the legacy default-vault routes. Desktop online notes bind a verified library.

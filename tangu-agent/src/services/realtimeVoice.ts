@@ -46,6 +46,8 @@ import { runWithUserAgentScope } from '../seams/runContext.js';
 import { wellFormed } from '../llm/wellFormedJson.js';
 import { isStopUtterance } from './voiceStopWords.js';
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
+import { createDoubaoDialect, DOUBAO_DEFAULT_VOICE, type RealtimeDialect } from './realtimeDoubao.js';
+import type { RealtimeEndpoint } from '../seams/cloudBrain.js';
 import { endLiveControlCall, liveControlAvailability, startLiveControl, stopLiveControl, type LiveControlAvailability, type LiveControlSink } from './voiceLiveControl.js';
 
 export const REALTIME_PATH = '/agent/realtime';
@@ -98,7 +100,7 @@ const clip = (s: string, n: number): string => (s.length > n ? wellFormed(s.slic
  * userId 只在云端多租户用得上(按它取这个人自己的 Agent 与记忆);那里没有「用户画像」那一段 —— 云端的 run 也没有,
  * 而本进程的 USER.md 是服务器自己的文件,不属于任何一个用户。
  */
-export async function buildVoiceInstructions(sessionId: string, agentSlug: string | undefined, userId = '', liveControl = false): Promise<string> {
+export async function buildVoiceInstructions(sessionId: string, agentSlug: string | undefined, userId = '', liveControl = false, dialect?: RealtimeEndpoint['dialect']): Promise<string> {
   const cloud = cloudAgentsEnabled();
   const slug = agentSlug || (cloud ? (await cloudReadAgentsMeta(userId).catch(() => null))?.defaultSlug || '' : readAgentsMeta().defaultSlug);
   // 分身(11-09)走同一个解析器:人设按白名单从本体现读,记忆是它自己的(resolveMemorySlug 对分身恒为它自己)
@@ -124,7 +126,7 @@ export async function buildVoiceInstructions(sessionId: string, agentSlug: strin
   } catch { /* 新会话 */ }
   const sections: string[] = [
     `You are ${name}, the user's assistant, now in a live voice call with them.`,
-    `Talk like a person on the phone: in the user's language, one to three short sentences, no markdown, lists, code or emoji. Never say you are Qwen, Tongyi or an Alibaba model; you are ${name}.`,
+    `Talk like a person on the phone: in the user's language, one to three short sentences, no markdown, lists, code or emoji. ${dialect === 'doubao' ? 'Never say you are Doubao or a ByteDance model' : 'Never say you are Qwen, Tongyi or an Alibaba model'}; you are ${name}.`,
     `You cannot see the user's screen, files, notes, apps or the web yourself. Whenever the user wants something that needs them (looking something up, current information, reading or changing files, running a task), call ask_tangu with a complete, self-contained task and say in a few words that you're on it. Never make up results.`,
     `When a "[Tangu result]" system message arrives, tell the user the gist conversationally. Summarize long output; never read out paths, code or long lists verbatim. If the user interrupts you, stop and listen.`,
     `The user may also type messages during the call; answer those by voice in the same way.`,
@@ -185,7 +187,7 @@ export interface RealtimeCaller { userId: string; token: string }
 /** 一通电话往外的两条腿由宿主定。缺省 = 本机引擎(brain.realtime + 本进程的 run 队列)。 */
 export interface RealtimeVoiceHost {
   /** 这通电话连哪个上游。 */
-  endpoint(model: string, caller: RealtimeCaller): { url: string; headers: Record<string, string> };
+  endpoint(model: string, caller: RealtimeCaller): RealtimeEndpoint;
   /** 把委派的 run 起起来,回它的 id(之后通话按这个 id 等结果)。 */
   startRun(run: DelegatedRun, caller: RealtimeCaller): Promise<string>;
   /** 实时操控(在这台电脑上点击、输入):只有本机引擎有;没有它的宿主(服务端网关:手机 / 网页)忽略通话里的开关。 */
@@ -307,6 +309,10 @@ export function handshakeRefusal(status: number, body: string): string {
 function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoiceHost): void {
   const { userId } = caller;
   let upstream: WebSocket | null = null;
+  /** 上游方言(豆包):两头翻译;缺省 null = 百炼 / OpenAI Realtime 原样。每条上游连接一个(重连 = 新会话)。 */
+  let dialect: RealtimeDialect | null = null;
+  /** 这通电话的上游家族(人设那句「别说自己是谁」按它挑)。 */
+  let family: RealtimeEndpoint['dialect'];
   let start: StartMsg | null = null;
   let closed = false;
   let responding = false; // 上游有在途 response(期间再 response.create 会撞车)
@@ -357,11 +363,18 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   const toClient = (o: unknown): void => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(o)); };
   const toUpstream = (o: unknown): void => {
     if (upstream?.readyState !== WebSocket.OPEN) return;
-    const raw = JSON.stringify(o);
-    upstream.send(raw);
-    // 台架仪器(12-19):TANGU_REALTIME_TRACE=<文件> 时把发给上游的非音频帧记下来(看清结果 / 进度 / 工具答复的先后)。只给台架用。
-    const trace = process.env.TANGU_REALTIME_TRACE;
-    if (trace && (o as { type?: string })?.type !== 'input_audio_buffer.append') { try { appendFileSync(trace, `${Date.now()} ${raw.slice(0, 2000)}\n`); } catch { /* 记不下不影响通话 */ } }
+    for (const f of dialect ? dialect.out(o) : [o]) {
+      const raw = JSON.stringify(f);
+      upstream.send(raw);
+      // 台架仪器(12-19):TANGU_REALTIME_TRACE=<文件> 时把发给上游的非音频帧记下来(看清结果 / 进度 / 工具答复的先后)。只给台架用。记的是实际上线的那帧(豆包是翻译后的)。
+      const trace = process.env.TANGU_REALTIME_TRACE;
+      if (trace && (f as { type?: string })?.type !== 'input_audio_buffer.append') { try { appendFileSync(trace, `${Date.now()} ${raw.slice(0, 2000)}\n`); } catch { /* 记不下不影响通话 */ } }
+    }
+  };
+  /** 收线:豆包要先 session.close(直接断开算 ContextCanceled)。 */
+  const closeUpstream = (): void => {
+    if (dialect && upstream?.readyState === WebSocket.OPEN) for (const f of dialect.closing()) { try { upstream.send(JSON.stringify(f)); } catch { /* 正在断 */ } }
+    try { upstream?.close(); } catch { /* ignore */ }
   };
   const end = (reason: string): void => {
     if (closed) return;
@@ -370,7 +383,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     // 挂断 / 断线 / 关窗:这通电话的实时操控一并收掉(插件停掉在做的事、收起原生条)。没开过就不打扰插件。
     if (liveEver && liveHost && liveOwner) { liveSeq++; liveRun = null; liveHost.callEnded(liveOwner, userId, callId); }
     unsubs.forEach((u) => u());
-    try { upstream?.close(); } catch { /* ignore */ }
+    closeUpstream();
     try { client.close(); } catch { /* ignore */ }
   };
   const requestResponse = (): void => {
@@ -577,7 +590,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   /** 按开关现在的样子给上游换一份系统提示和工具;建指令期间开关又变了就不发(之后那次会发自己的)。 */
   const pushLiveSession = async (want: boolean): Promise<void> => {
     if (!start || upstream?.readyState !== WebSocket.OPEN) return;
-    const instructions = await buildVoiceInstructions(start.session_id, agentSlugOf(start), userId, want);
+    const instructions = await buildVoiceInstructions(start.session_id, agentSlugOf(start), userId, want, family);
     if (closed || live !== want || upstream?.readyState !== WebSocket.OPEN) return;
     toUpstream({ type: 'session.update', session: { instructions, tools: want ? [ASK_TANGU_LIVE, STOP_TANGU] : [ASK_TANGU] } });
   };
@@ -607,6 +620,10 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   const onUpstream = (raw: WebSocket.RawData): void => {
     let m: any;
     try { m = JSON.parse(raw.toString()); } catch { return; }
+    if (dialect) dialect.in(m).forEach(onUpstreamEvent);
+    else onUpstreamEvent(m);
+  };
+  const onUpstreamEvent = (m: any): void => {
     const s = start!;
     switch (m.type) {
       case 'response.audio.delta':
@@ -733,7 +750,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       // 建会话是「已存在就不动」:两个账号同时拿同一个还不存在的 id 来拨,输的那个不复核就进了赢家的会话(读历史、写转写都只按会话 id)。Codex 10-10
       if ((await st.getSessionOwner(s.session_id)) !== userId) return end('session not found');
     }
-    let ep: { url: string; headers: Record<string, string> };
+    let ep: RealtimeEndpoint;
     try { ep = host.endpoint(s.model, caller); } catch (e: any) { return end(e?.message || String(e)); }
     // 实时操控:只有本机引擎认;带着开关拨进来的,此刻能接活才开。告诉客户端能不能开(没有这条消息 = 宿主不支持)。
     if (liveHost) {
@@ -750,17 +767,19 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   // 百炼偶发服务端错误(10-02 实报 `<50002> InternalError.Algo.ModelServingError`)会直接关掉上游:通话不挂,换一条上游接着打。
   // 新上游的指令按库里最近的对话现拼,上下文接得上;断在一句还没答完(也没委派出去)的话上,把那句重新喂进去。
   // ponytail: 断在结果播报中途的那条 [Tangu result] 不重放;真有人报「办完了没念」再补。
-  const connect = async (s: StartMsg, ep: { url: string; headers: Record<string, string> }, replay?: string): Promise<void> => {
-    const instructions = await buildVoiceInstructions(s.session_id, agentSlugOf(s), userId, live);
+  const connect = async (s: StartMsg, ep: RealtimeEndpoint, replay?: string): Promise<void> => {
+    family = ep.dialect;
+    const instructions = await buildVoiceInstructions(s.session_id, agentSlugOf(s), userId, live, family);
     if (closed) return;
     const up = new WebSocket(ep.url, { headers: ep.headers });
     upstream = up;
+    dialect = ep.dialect === 'doubao' ? createDoubaoDialect({ model: ep.apiModel || '1.2.6.1' }) : null;
     up.on('open', () => {
       toUpstream({
         type: 'session.update',
         session: {
           modalities: ['text', 'audio'],
-          voice: s.voice || defaultRealtimeVoice(s.model),
+          voice: s.voice || (ep.dialect === 'doubao' ? DOUBAO_DEFAULT_VOICE : defaultRealtimeVoice(s.model)),
           instructions,
           input_audio_format: 'pcm',
           output_audio_format: 'pcm',
