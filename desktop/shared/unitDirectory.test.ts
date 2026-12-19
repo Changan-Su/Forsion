@@ -485,7 +485,8 @@ describe('a reply in the shape the service sends parses whole', () => {
     expect(d.rows.map((r) => r.enter.map((e) => e.via))).toEqual(rows.map((r) => r.enter.map((e) => e.via)))
     expect(d.incomplete).toBeUndefined()
     // the member-page view of the same reply: no device rows, objects or ways in, devices absent
-    const view = rows.filter((r) => r.kind !== 'device').map(({ device: _d, ...r }: Record<string, unknown> & { enter: Array<{ via: string }> }) => ({ ...r, enter: r.enter.filter((e) => e.via !== 'device') }))
+    const view = (rows as Array<{ id: string; kind: string; enter: Array<{ via: string }>; device?: unknown }>)
+      .filter((r) => r.kind !== 'device').map(({ device: _d, ...r }) => ({ ...r, enter: r.enter.filter((e) => e.via !== 'device') }))
     const m = parseUnitDirectory({ v: 1, home: { url: 'https://home.example.com/' }, sources: { devices: 'absent', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: view })!
     expect(m.rows.map((r) => r.id)).toEqual(view.map((r) => r.id))
     expect(m.incomplete).toBeUndefined()
