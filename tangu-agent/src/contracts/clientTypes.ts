@@ -152,6 +152,8 @@ export interface SessionRecord {
   queued?: boolean
   /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
   last_failure?: { kind: RunErrorKind; error: string }
+  /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
+  last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
   updated_at: string
   // P1-K6
@@ -1445,6 +1447,76 @@ export interface UnitSharedInfo {
   enter: 'frame' | 'none'
   /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
   open?: { kind: 'space'; plugin: string }
+  /** Why the row is limited (unit directory v1): frozen / expired / read-only …; ways in may still work. */
+  blocked?: 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+  /** The directory could not read this Unit's status: draw no status, not grey. */
+  statusUnknown?: boolean
+  /** Registered to this account: entered through the device route first (the UnitInfo carries its device details). */
+  device?: boolean
+}
+
+// ── The account's unit directory (GET /units/directory, v1). Parsing and checks: desktop/shared/unitDirectory.ts ──
+export type DirectoryKind = 'device' | 'personal-island' | 'org-island' | 'public-island'
+export type DirectoryRole = 'owner' | 'admin' | 'member' | 'visitor'
+export type DirectoryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
+export type DirectoryBlocked = 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+export type DirectorySourceState = 'ok' | 'unavailable' | 'absent'
+export type DirectorySourceName = 'devices' | 'orgs' | 'public' | 'personal'
+export type DirectorySources = Record<DirectorySourceName, DirectorySourceState>
+
+/** One way into a row, in the order the service suggests. */
+export type DirectoryEnter =
+  | { via: 'device' }
+  | { via: 'workspace'; path: string }
+  | { via: 'entry'; url: string }
+  | { via: 'frame'; webUrl: string }
+  | { via: 'space'; plugin: string }
+
+/** Device details, only on rows the account owns. */
+export interface DirectoryDevice {
+  /** The hub's device kind as sent (desktop, phone, server, …); unknown values are kept, not coerced. */
+  kind?: string
+  caps?: UnitInfo['caps']
+  capsAt?: string | null
+  capsLive?: boolean
+  lanUrl?: string | null
+  alias?: string | null
+  registeredName?: string | null
+  lastSeenAt?: string | null
+}
+
+export interface DirectoryRow {
+  id: string
+  kind: DirectoryKind
+  name: string
+  icon: string | null
+  platform: string | null
+  /** Organization rows are grouped by it; null for the other kinds (grouped by kind). */
+  group: { id: string; title: UnitSharedLabel } | null
+  role: DirectoryRole
+  roleLabel: UnitSharedLabel | null
+  /** Organization rows: null = frozen or expired. Other kinds: write. */
+  access: 'write' | 'read' | null
+  status: DirectoryStatus
+  enter: DirectoryEnter[]
+  /** Why it is limited; `enter` may still hold ways in (e.g. `space` on a frozen organization). */
+  blocked?: DirectoryBlocked
+  device?: DirectoryDevice
+  /** Public rows: the place shown in grey (older entry roster only; the v1 reply may omit it). */
+  place?: UnitSharedLabel | null
+  /** Both languages of the name, when the source had them (older entry roster). */
+  names?: UnitSharedLabel
+}
+
+export interface UnitDirectory {
+  /** Where "My Forsion" goes; null = do not draw that row. */
+  home: { url: string } | null
+  /** The central account origin (no `/api`) web pages resolve `workspace` paths against; null = not sent / not valid. */
+  accountOrigin?: string | null
+  sources: DirectorySources
+  rows: DirectoryRow[]
+  /** Client side only: sources where this read dropped a row it could not parse (so the list is not the whole truth). */
+  incomplete?: Partial<Record<DirectorySourceName, true>>
 }
 
 /** The local Agents view never receives subscription point counts or provider credentials. */

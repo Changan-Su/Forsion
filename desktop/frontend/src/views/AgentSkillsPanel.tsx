@@ -24,6 +24,8 @@ type Props = {
   onSelectedIds: (ids: string[] | undefined) => void
   /** Host's temporary View: Main View → beside it, side panel → covering it with Back. Absent → the detail expands in place. */
   extendView?: ExtendViewController
+  /** 创建页的草稿态:还没有这个 Agent,什么都不写。按 Agent 停用的全局技能先记在 disabledKeys,创建成功后由资料页补写;专属技能等创建后再加。 */
+  draft?: { disabledKeys: string[]; onDisabledKeys: (keys: string[]) => void }
 }
 type SkillEditorDraft = { detailKey: string | null; editing: boolean; createOpen: boolean; copyOpen: boolean; copySlug: string; slug: string; name: string; description: string; content: string }
 const skillEditorDrafts = new Map<string, SkillEditorDraft>()
@@ -36,13 +38,16 @@ export function moveAgentSkillsDraft(oldSlug: string, newSlug: string): void {
 }
 
 /** Shared by the full Agent Space profile and the compact Tangu details profile. */
-export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelectedIds, extendView }: Props) {
+export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelectedIds, extendView, draft }: Props) {
   const { t } = useI18n()
   const cacheKey = `${surface}:${agentSlug}`
   const cached = skillEditorDrafts.get(cacheKey)
   const managedDesktop = useApp((s) => s.desktopConfig?.mode === 'managed')
   const canImportLocalFolder = managedDesktop && !!window.tangu?.pickDirectory
-  const [catalog, setCatalog] = useState<SkillCatalogEntry[]>([])
+  const [loadedCatalog, setCatalog] = useState<SkillCatalogEntry[]>([])
+  // 草稿态:暂存的停用照「此 Agent 单独停用」显示
+  const catalog = useMemo(() => !draft?.disabledKeys.length ? loadedCatalog : loadedCatalog.map((entry) => entry.scope === 'user' && draft.disabledKeys.includes(entry.key) && entry.availability === 'available' && !entry.disabled
+    ? { ...entry, disabledForAgent: true, availability: 'disabled' as const } : entry), [loadedCatalog, draft?.disabledKeys])
   const [legacy, setLegacy] = useState<SkillInfo[] | null>(null)
   const [availableSkills, setAvailableSkills] = useState<SkillInfo[]>([])
   const [loading, setLoading] = useState(true)
@@ -192,6 +197,14 @@ export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelec
   }
   const toggle = (entry: SkillCatalogEntry, enabled: boolean) => {
     if (mode === 'off' || legacyDirectory(entry) || entry.availability === 'shadowed' || (entry.scope === 'user' && entry.disabled)) return
+    if (draft) { // 不落盘:停用记进暂存名单,选中名单照常走草稿
+      if (entry.scope !== 'user') return
+      const keys = enabled ? draft.disabledKeys.filter((key) => key !== entry.key) : [...new Set([...draft.disabledKeys, entry.key])]
+      if (mode === 'selected' && enabled) { draft.onDisabledKeys(keys); onSelectedIds([...new Set([...(selectedIds || []), entry.id])]) }
+      else if (mode === 'selected') onSelectedIds((selectedIds || []).filter((id) => id !== entry.id))
+      else draft.onDisabledKeys(keys)
+      return
+    }
     if (mode === 'selected') {
       if (enabled && (entry.disabledForAgent || entry.disabled)) {
         void mutate(entry.key, async () => {
@@ -288,10 +301,10 @@ export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelec
         </form> : <><p>{detail.description}</p><small>{detail.path}</small><div className="agent-skill-content md-body">{detail.content ? <Markdown content={detail.content} allowRun={false} /> : <p>{t('agentProfile.emptyText')}</p>}</div>
           {!!detail.files?.length && <details><summary>{t('agentProfile.skillFiles', { count: detail.files.length })}</summary><ul>{detail.files.map((file) => <li key={file.path}>{file.path}</li>)}</ul></details>}
           <div className="agent-skill-detail-actions">{detail.scope === 'agent' && !detail.readOnly && <><button className="btn ghost sm" onClick={() => setEditing(true)}>{t('agentProfile.edit')}</button><button className="btn ghost sm danger" disabled={!!busyKey} onClick={deleteDetail}><Trash2 size={13} />{t('agentProfile.skillDelete')}</button></>}
-            {(detail.scope === 'user' || legacyDirectory(detail)) && <button className="btn ghost sm" disabled={!!busyKey} onClick={() => { const validSlug = /^[a-z0-9][a-z0-9-]*$/.test(detail.slug) ? detail.slug : detail.slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'skill'; setCopySlug(catalog.some((entry) => entry.scope === 'agent' && entry.slug === validSlug) ? `${validSlug}-copy` : validSlug); setCopyOpen(!copyOpen) }}>{t('agentProfile.copyToAgent')}</button>}
+            {!draft && (detail.scope === 'user' || legacyDirectory(detail)) && <button className="btn ghost sm" disabled={!!busyKey} onClick={() => { const validSlug = /^[a-z0-9][a-z0-9-]*$/.test(detail.slug) ? detail.slug : detail.slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'skill'; setCopySlug(catalog.some((entry) => entry.scope === 'agent' && entry.slug === validSlug) ? `${validSlug}-copy` : validSlug); setCopyOpen(!copyOpen) }}>{t('agentProfile.copyToAgent')}</button>}
             {detail.scope === 'user' && <button className="btn ghost sm" onClick={() => useApp.getState().openSettings('skills', detail.key)}>{t('agentProfile.editGlobalSkill')}<ExternalLink size={13} /></button>}
           </div>
-          {(detail.scope === 'user' || legacyDirectory(detail)) && copyOpen && <form className="agent-skill-editor" onSubmit={(e) => { e.preventDefault(); void copyGlobal(detail) }}>
+          {!draft && (detail.scope === 'user' || legacyDirectory(detail)) && copyOpen && <form className="agent-skill-editor" onSubmit={(e) => { e.preventDefault(); void copyGlobal(detail) }}>
             <p className="agent-skills-policy-hint">{t('agentProfile.copySkillHint')}</p>
             <label>{t('agentProfile.skillFolder')}<input required pattern="[a-z0-9][a-z0-9-]*" value={copySlug} onChange={(e) => setCopySlug(e.target.value)} /></label>
             <div><button type="button" className="btn ghost sm" onClick={() => setCopyOpen(false)}>{t('agentProfile.cancel')}</button><button type="submit" className="btn primary sm" disabled={!!busyKey || !copySlug.trim()}>{t('agentProfile.copyToAgent')}</button></div>
@@ -335,7 +348,8 @@ export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelec
     </div><p className="agent-skills-policy-hint">{t(`agentProfile.skillPolicy.${mode}`)}</p></div>
     {loading && <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.loading')}</p>}
     {!messagesInDetail && messages}
-    <div className="agent-skill-section-head"><div><h3>{t('agentProfile.agentSkills')}</h3><p>{t('agentProfile.agentSkillsHint')}</p></div>{!delegated && <button type="button" className="btn ghost sm" onClick={() => { setDetailKey(null); setCreateOpen(!createOpen); setSlug(''); setName(''); setDescription(''); setContent('') }}><Plus size={13} />{t('agentProfile.addSkill')}</button>}</div>
+    <div className="agent-skill-section-head"><div><h3>{t('agentProfile.agentSkills')}</h3><p>{t('agentProfile.agentSkillsHint')}</p></div>{!delegated && !draft && <button type="button" className="btn ghost sm" onClick={() => { setDetailKey(null); setCreateOpen(!createOpen); setSlug(''); setName(''); setDescription(''); setContent('') }}><Plus size={13} />{t('agentProfile.addSkill')}</button>}</div>
+    {draft ? <p className="agent-profile-muted" data-draft-skills-hint>{t('agentProfile.ownSkillsLater')}</p> : <>
     {createOpen && !delegated && <form className="agent-skill-editor" onSubmit={(e) => { e.preventDefault(); void create() }}>
       <label>{t('agentProfile.skillFolder')}<input required pattern="[a-z0-9][a-z0-9-]*" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="my-skill" /></label>
       <label>{t('agentProfile.name')}<input required value={name} onChange={(e) => setName(e.target.value)} /></label>
@@ -345,6 +359,7 @@ export function AgentSkillsPanel({ cfg, agentSlug, surface, selectedIds, onSelec
     </form>}
     {own.length > 0 ? <div className="agent-skill-list">{own.map(row)}</div> : !loading && !error && <p className="agent-profile-muted">{t(query ? 'agentProfile.noResults' : 'agentProfile.noAgentSkills')}</p>}
     {canImportLocalFolder && <button type="button" className="agent-profile-link" disabled={!!busyKey} onClick={() => void importFolder()}><FolderInput size={14} />{t('agentProfile.importAgentSkill')}</button>}
+    </>}
     <div className="agent-skill-section-head"><div><h3>{t('agentProfile.inheritedSkills')}</h3><p>{t('agentProfile.inheritedSkillsHint')}</p></div></div>
     {global.length > 0 ? <div className="agent-skill-list">{global.map(row)}</div> : !loading && !error && <p className="agent-profile-muted">{t(query ? 'agentProfile.noResults' : 'agentProfile.noGlobalSkills')}</p>}
     <button className="agent-profile-link" data-act="manage-skills" onClick={() => useApp.getState().openSettings('skills')}>{t('agentProfile.manageSkills')}<ExternalLink size={13} /></button>

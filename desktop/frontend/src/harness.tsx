@@ -1094,6 +1094,42 @@ if (new URLSearchParams(location.search).has('dock')) {
           { id: 'bad', name: 'broken row', shared: { enter: 'frame' } }, // 坏行:丢
         ]
       }
+      // &directory[=stale|404|gone]:账号的 Unit 目录桥(window.tangu.unitsDirectory,v1 回包;桩只在台架里)。
+      // 一行组织 Unit(成员网页)、一行冻结的组织 Unit(只能开本机插件,插件没装)、一行公共 Unit(入口)、一行自己开的公共 Unit(设备通路 + 入口)。
+      // stale = 第一次之后公共来源报 unavailable(留上次的行、组标题旁「可能不是最新」);404 = 老服务端;gone = 老 Extend 没有这个桥。
+      // 两种退回都走 unitsList(没有公共组)。调用次数记在 window.__dirCalls。
+      const dirQ = panelQ.get('directory')
+      if (dirQ !== null) {
+        const dw = window as unknown as { __dirCalls: number }
+        dw.__dirCalls = 0
+        const g = { id: 'org-h1', title: { zh: '示例组织', en: 'Example org' } }
+        const role = { zh: '成员', en: 'Member' }
+        const pubRows = [
+          { id: 'd-pub-00003', kind: 'public-island', name: { zh: '公共示例', en: 'Public sample' }, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'asleep',
+            enter: [{ via: 'entry', url: 'https://pub.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
+          { id: 'd-own-00004', kind: 'public-island', name: { zh: '我开的公共 Unit', en: 'My public Unit' }, icon: null, platform: null, group: null, role: 'owner', roleLabel: null, access: 'write', status: 'online',
+            enter: [{ via: 'device' }, { via: 'entry', url: 'https://own.example.com/web/' }], device: { kind: 'server', lanUrl: null }, place: { zh: '北京', en: 'Beijing' } },
+          { id: 'entry:site', kind: 'public-island', name: { zh: '名册入口', en: 'Listed entry' }, icon: null, platform: null, group: null, role: 'visitor', roleLabel: { zh: '访客', en: 'Visitor' }, access: 'write', status: 'unknown',
+            enter: [{ via: 'entry', url: 'https://site.example.com/web/' }], place: null },
+        ]
+        if (dirQ !== 'gone') w.tangu!.unitsDirectory = async () => {
+          dw.__dirCalls++
+          if (dirQ === '404') return { status: 404, json: { error: 'not found' } }
+          const stale = dirQ === 'stale' && dw.__dirCalls > 1
+          return { status: 200, json: { v: 1, home: { url: null },
+            sources: { devices: 'ok', orgs: 'ok', public: stale ? 'unavailable' : 'ok', personal: 'absent' },
+            rows: [
+              // 名册桩的 id 太短,过不了目录的 id 规则:补成合格的(只这条路径用)
+              ...units.map((u) => ({ id: u.id.length >= 8 ? u.id : u.id + '-0000', kind: 'device', name: u.name, icon: u.icon, platform: u.platform, group: null, role: 'owner', roleLabel: null,
+                access: 'write', status: u.online ? 'online' : 'offline', enter: [{ via: 'device' }], device: { lanUrl: u.lanUrl, ...((u as { kind?: string }).kind ? { kind: (u as { kind?: string }).kind } : {}) } })),
+              { id: 'd-org-00001', kind: 'org-island', name: '团队 Unit', icon: null, platform: 'linux', group: g, role: 'member', roleLabel: role, access: 'write', status: 'online',
+                enter: [{ via: 'workspace', path: '/units/d-org-00001/open?member=1' }] },
+              { id: 'd-frz-00002', kind: 'org-island', name: '冻结那台', icon: null, platform: 'linux', group: g, role: 'member', roleLabel: role, access: null, status: 'unknown',
+                enter: [{ via: 'space', plugin: 'not-installed' }], blocked: 'frozen' },
+              ...(stale ? [] : pubRows),
+            ] } }
+        }
+      }
       // &self:名册里有本机自己(互联关着,unitId 为 null、selfUnitId 认得出)→ 面板和设置页都不许列它
       if (panelQ.has('self')) {
         units.push({ id: 'u-self', name: '本机自己', platform: 'darwin', icon: null, online: true, lanUrl: null })
@@ -1122,6 +1158,35 @@ if (new URLSearchParams(location.search).has('dock')) {
             ew.__entryCalls++
             if (entriesQ === 'fail') return { status: 500, json: null }
             return { status: 200, json: { entries: entriesQ === 'one' ? rows.slice(0, 1) : rows } }
+          }
+        }
+        // &webdir[=member|stale]:网页上账号的 Unit 目录(unitsDirectory + unitDirectoryInfo 桩)。本页假装在 app.example.com/web/ 这个公共入口里;
+        // member = 假装是组织成员页(当前 = 路径里的那台);stale = 第一次之后公共来源报 unavailable。
+        const webDirQ = panelQ.get('webdir')
+        if (webDirQ !== null) {
+          const ew = window as unknown as { __unitEntryHere?: string; __dirCalls: number }
+          const member = webDirQ === 'member'
+          ew.__unitEntryHere = member ? 'https://team.example.com/api/units/d-org-00001/workspace/' : 'https://app.example.com/web/deep/link'
+          ew.__dirCalls = 0
+          const g = { id: 'org-h1', title: { zh: '示例组织', en: 'Example org' } }
+          const role = { zh: '成员', en: 'Member' }
+          w.tangu!.unitDirectoryInfo = () => ({ apiBase: member ? 'https://site.example.com/api' : 'https://api.example.com/api', accountId: 'acct-harness', member })
+          w.tangu!.unitsDirectory = async () => {
+            ew.__dirCalls++
+            const stale = webDirQ === 'stale' && ew.__dirCalls > 1
+            return { status: 200, json: { v: 1, home: { url: 'https://home.example.com/app/' },
+              sources: { devices: 'ok', orgs: 'ok', public: stale ? 'unavailable' : 'ok', personal: 'absent' },
+              rows: [
+                { id: 'd-dev-00009', kind: 'device', name: '我的电脑', role: 'owner', status: 'online', enter: [{ via: 'device' }] },
+                { id: 'd-org-00001', kind: 'org-island', name: '团队 Unit', group: g, role: 'member', roleLabel: role, access: 'write', status: 'online',
+                  enter: [{ via: 'workspace', path: '/units/d-org-00001/open?member=1' }] },
+                { id: 'd-frz-00002', kind: 'org-island', name: '冻结那台', group: g, role: 'member', roleLabel: role, access: null, status: 'unknown',
+                  enter: [{ via: 'space', plugin: 'forsion-business' }], blocked: 'frozen' },
+                ...(stale ? [] : [
+                  { id: 'd-app-00005', kind: 'public-island', name: { zh: '本站', en: 'This site' }, role: 'visitor', status: 'online', enter: [{ via: 'entry', url: 'https://app.example.com/web/' }], place: { zh: '主站', en: 'Main' } },
+                  { id: 'd-pub-00003', kind: 'public-island', name: { zh: '公共示例', en: 'Public sample' }, role: 'visitor', status: 'asleep', enter: [{ via: 'entry', url: 'https://other.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
+                ]),
+              ] } }
           }
         }
       }
