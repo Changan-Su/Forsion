@@ -1535,6 +1535,9 @@ export interface UnitDirectory {
   home: { url: string } | null
   /** The central account origin (no `/api`) web pages resolve `workspace` paths against; null = not sent / not valid. */
   accountOrigin?: string | null
+  /** An opaque value naming the signed-in account (not a credential). Member page links carry it (`as=`), so the
+   *  account site can tell when this browser keeps a login there for another account. null = not sent / not valid. */
+  accountHint?: string | null
   sources: DirectorySources
   rows: DirectoryRow[]
   /** Client side only: sources where this read dropped a row it could not parse (so the list is not the whole truth). */

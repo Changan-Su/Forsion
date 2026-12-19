@@ -16,7 +16,7 @@
 import type { UnitInfo } from '@/types'
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import {
-  deviceUnitInfo, isDeviceRow, isOrgRow, isPublicRow, pickLabel, rowHint,
+  workspaceHref, deviceUnitInfo, isDeviceRow, isOrgRow, isPublicRow, pickLabel, rowHint,
   type CachedDirectory, type DirectoryBlocked, type DirectoryEnter, type DirectoryRow, type DirectoryStatus,
 } from '../../desktop/shared/unitDirectory'
 import { describeDevice, isTrustReason, RETRY_SOON_REASONS, type DeviceStatus, type ProbeResult, type RefusalDetail, type StickyRefusal, type TrustReason } from '@/services/deviceStatus'
@@ -225,12 +225,14 @@ export interface DirectoryOpenDeps {
   apiBase: string
   /** 插件 manifest id → 本机该插件的主 Space id;没装 / 装不了 → null。 */
   pluginSpace: (manifestId: string) => string | null
+  /** 读名册时的账号(回包的 accountHint):成员页链接带上它,账号页据此不沿用浏览器里另一个账号的旧登录。 */
+  accountHint?: string | null
 }
 
 /** 一行在这台手机上怎么进:按 enter 的顺序挑第一个能用的。 */
-export function pickDirectoryOpen(row: Pick<DirectoryRow, 'enter'>, deps: Pick<DirectoryOpenDeps, 'apiBase' | 'pluginSpace'>): DirectoryOpen | null {
+export function pickDirectoryOpen(row: Pick<DirectoryRow, 'enter'>, deps: Pick<DirectoryOpenDeps, 'apiBase' | 'pluginSpace' | 'accountHint'>): DirectoryOpen | null {
   for (const e of row.enter) {
-    if (e.via === 'workspace') return { kind: 'url', url: deps.apiBase + e.path }
+    if (e.via === 'workspace') return { kind: 'url', url: workspaceHref(deps.apiBase, e.path, deps.accountHint) }
     if (e.via === 'entry') return { kind: 'url', url: e.url }
     if (e.via === 'space') {
       const spaceId = deps.pluginSpace(e.plugin)
@@ -257,6 +259,7 @@ function openRow(r: DirectoryRow, deps: DirectoryOpenDeps): DirectoryOpenRow {
  */
 export function directoryOpenGroups(dir: CachedDirectory | null, deps: DirectoryOpenDeps): DirectoryOpenGroup[] {
   if (!dir) return []
+  deps = { ...deps, accountHint: dir.accountHint ?? null }
   const orgs = new Map<string, DirectoryOpenGroup>()
   const pub: DirectoryOpenRow[] = []
   for (const r of dir.rows) {
