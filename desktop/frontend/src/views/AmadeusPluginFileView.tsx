@@ -7,13 +7,14 @@ import { amadeus } from '../amadeus/api'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { scopeFileExtension } from '../amadeus/plugins/fileExtension'
 import { externalPdfSurface } from '../amadeus/plugins/externalPdfSurface'
+import { externalOfficeSurface } from '../amadeus/plugins/externalOfficeSurface'
 import { useWorkspace, type ViewProps } from '@lcl/engine'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { usePageStore, pageStoreFor } from '../amadeus/store/pageStore'
 import { usePluginStore, findFileType, fileTypeBaseName, addPluginViewTeardown } from '../amadeus/plugins/pluginStore'
 import type { FileGotoTarget, FileTypeContribution } from '../amadeus/plugins/types'
 import { createPluginViewSurface } from '../amadeus/plugins/viewSurface'
-import { isBuiltinFileType, isOverridableBuiltinType } from '@amadeus-shared/builtinTypes'
+import { isBuiltinFileType, isOverridableBuiltinType, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { openFile } from '../amadeusNav'
 import { FILE_VIEW_PARAM, fileMatchViewType } from '../viewFileMatch'
 import { registerMessages, useI18n } from '../i18n'
@@ -27,6 +28,8 @@ registerMessages({
   'pluginfile.noFile': { zh: '未指定文件。', en: 'No file specified.' },
   'pluginfile.noPlugin': { zh: '没有已启用的插件能打开「{file}」。', en: 'No enabled plugin can open "{file}".' },
   'pluginfile.openBuiltin': { zh: '用内置阅读器打开', en: 'Open with the built-in reader' },
+  'pluginfile.openSystem': { zh: '用系统程序打开', en: 'Open with the system app' },
+  'pluginfile.openPreview': { zh: '用内置预览打开', en: 'Open in the built-in preview' },
 })
 
 export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
@@ -79,7 +82,12 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     // (fileTypes 一变 ft 就换 → 本 effect 也会重跑,但那是下一拍,空窗期不能留)。
     const pluginId = usePluginStore.getState().fileTypes.find((o) => o.item === ft)?.pluginId ?? 'unknown'
     const vs = createPluginViewSurface(pluginId, `plug:${leaf.id}`, ft.extensions ?? [])
-    const external = isHostPath(filePath) && amadeus ? externalPdfSurface(filePath, amadeus) : null
+    // 库外文件按后缀分桥:PDF(源只读 + 批注旁挂文件 + 另存)或 Office 三种(只读,什么都不写)。
+    // 其他后缀到不了这里(findFileType 对库外只放行桥服务得了的后缀),兜底给 null,读也读不到。
+    const external = isHostPath(filePath) && amadeus
+      ? /\.pdf$/i.test(filePath) ? externalPdfSurface(filePath, amadeus)
+        : pluginTakeoverSuffix(filePath) ? externalOfficeSurface(filePath, amadeus) : null
+      : null
     const extension = extendView ? scopeFileExtension(extendView) : null
     const disposeSurface = (): void => { extension?.dispose(); external?.dispose(); vs.dispose() }
     const dereg = addPluginViewTeardown(pluginId, disposeSurface)
@@ -174,6 +182,16 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
             {t('pluginfile.openBuiltin')}
           </button>
         )}
+        {/* Office 三种没有内置视图:库外就地换成 wsfile 内置预览,库里交系统程序(同「默认打开方式」选「不用插件」的两种退路) */}
+        {pluginTakeoverSuffix(filePath) && (isHostPath(filePath) ? (
+          <button className="btn ghost sm" onClick={() => { useWorkspace.getState().navigateLeaf(leaf.id, 'wsfile', { path: filePath, name: filePath.split(/[\\/]/).pop() || filePath }) }}>
+            {t('pluginfile.openPreview')}
+          </button>
+        ) : (
+          <button className="btn ghost sm" onClick={() => { void amadeus.openVaultFile(filePath).catch(() => {}) }}>
+            {t('pluginfile.openSystem')}
+          </button>
+        ))}
       </div>
     )
   }

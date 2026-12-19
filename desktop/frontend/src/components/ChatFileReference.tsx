@@ -12,6 +12,7 @@ import { PATHS_MIME } from './chatDragRef'
 import type { ChatFileIndex } from './chatFileRefs'
 import { PdfPagePreview } from './PdfPagePreview'
 import './chatFileReference.css'
+import { isExternalBridgeType } from '@amadeus-shared/builtinTypes'
 
 export const ChatFileContext = createContext<ChatFileIndex | undefined>(undefined)
 registerMessages({
@@ -112,8 +113,11 @@ export function ChatFileReference(props: Reference) {
       return openWsFile(target, { newTab: mode === 'newTab', line: line?.from, endLine: line?.to })
     }
     if (mode === 'split') {
-      const [{ followView }, { fileViewRef }] = await Promise.all([import('../linkNavigation'), import('../amadeusNav')])
-      const view = /\.pdf$/i.test(path) ? fileViewRef(path) : { type: 'wsfile', params: { path, name } }
+      const [{ followView }, { fileViewRef }, { vaultRelOf }] = await Promise.all([import('../linkNavigation'), import('../amadeusNav'), import('../openFileInstall')])
+      // PDF 恒走 fileViewRef(插件或内置阅读器);Office 三种被插件认领时也是(库里的按库内路径问,同点击那条路),
+      // 没认领 fileViewRef 回 null → wsfile
+      const office = !/\.pdf$/i.test(path) && isExternalBridgeType(path)
+      const view = (isExternalBridgeType(path) ? fileViewRef(office ? vaultRelOf(path) ?? path : path) : null) ?? { type: 'wsfile', params: { path, name } }
       if (view) Object.assign(view.params, { page, q: quote, line: line?.from, endLine: line?.to })
       if (followView(view, 'split')) return
     }

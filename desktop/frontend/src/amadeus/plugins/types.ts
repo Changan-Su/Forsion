@@ -1279,8 +1279,11 @@ export interface FileTypeContribution {
    *  Other built-in suffixes (`.excalidraw.md`, `.db`, images) cannot be overridden. Older hosts
    *  ignore this field and return `false` from registerFileType — stand down as documented there. */
   override?: boolean
-  /** Opt in to external desktop PDFs. Use file.io for the source and its annotation sidecar;
-   * ctx.app remains vault-scoped. Older hosts ignore this field. */
+  /** Opt in to files outside the vault on desktop. Use file.io for the source; ctx.app remains vault-scoped.
+   * Only suffixes the host can bridge are opened outside the vault: `.pdf` (read the source, write only its
+   * annotation sidecar, save a copy with `saveCopy`) and `.docx` / `.xlsx` / `.pptx` (read-only: `writeBytes`
+   * rejects, no `saveCopy`; reads over the host's size cap reject). Any other suffix outside the vault opens in
+   * the host's built-in preview. Older hosts ignore this field. */
   external?: boolean
   /** Build the editor for one file into the host element; called once per opened instance. Return a
    *  cleanup (flush/save-on-close, clear timers here). Read/write the file via ctx.app.readFile/writeFile.

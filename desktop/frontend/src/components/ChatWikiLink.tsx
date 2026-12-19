@@ -18,6 +18,7 @@ import { AppRefChip } from './appRefs'
 import { deskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
 import { newTabOf } from '../views/itemSelect'
 import { FILE_ICON, fileIconKind, type FileIconKind } from '../amadeus/blocks/markdown/fileIcon'
+import { isExternalBridgeType } from '@amadeus-shared/builtinTypes'
 
 registerMessages({
   'chatwiki.mediaTipBadAnchor': { zh: '{path}（时刻锚点无效，从头播放）', en: '{path} (invalid time anchor — playing from the start)' },
@@ -290,9 +291,9 @@ export async function openFileCitation(path: string, name: string, line: LineLoc
   const { activeId, desktopConfig } = useApp.getState()
   if (await openElsewhere(activeId, path, name, nt)) return
   if (!nt && UI_MODE !== 'mobile' && deskAcceptsFiles(!!desktopConfig?.agentDeskEnabled) && activeId) {
-    // 本机的 .pdf 听「默认打开方式」(同 openPdfCitation):插件认领了就在这一格开它的视图,没认领照旧 wsfile。
+    // 本机的 .pdf / Office 三种听「默认打开方式」(同 openPdfCitation):插件认领了就在这一格开它的视图,没认领照旧 wsfile。
     // 库里的那份按库内路径开(同 openWsFile:按绝对路径会多出一份库外视图,两份写同一个批注文件)。
-    if (/\.pdf$/i.test(path)) {
+    if (isExternalBridgeType(path)) {
       const [{ matchFileType }, { vaultRelOf }] = await Promise.all([import('../amadeus/plugins/pluginStore'), import('../openFileInstall')])
       const file = vaultRelOf(path) ?? path
       if (matchFileType(file)) {

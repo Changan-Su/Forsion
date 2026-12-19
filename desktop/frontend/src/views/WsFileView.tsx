@@ -26,7 +26,7 @@ import { getTransientTarget, hostTargetFor } from './wsFileNav'
 import { registerOpenMdEditor, trackWrite } from './openMdEditors'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { findFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { claimsFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { openNote } from '../amadeusNav'
 import { newTabOf } from './itemSelect'
 import type { CtxItem } from '../components/RightPanel'
@@ -449,7 +449,8 @@ function WsFileContent({ leaf }: ViewProps) {
   // ponytail: 内置特型后缀写死(shared 判定函数在另一会话未提交 WIP 里,不引);插件类型订阅
   // fileTypes 响应晚注册(插件异步装载期不误放行);已禁用插件的文件回归普通 md,与全 app 判定口径一致。
   const fileTypes = usePluginStore((s) => s.fileTypes)
-  const specialMd = !!path && (/\.(excalidraw|mindmap)\.md$/i.test(path) || !!findFileType(fileTypes, path))
+  // 用 claimsFileType 不用 findFileType:后者对库外路径只放行有只读桥的后缀,库外 `.x.md` 插件文件会被当成普通笔记可编辑
+  const specialMd = !!path && (/\.(excalidraw|mindmap)\.md$/i.test(path) || claimsFileType(fileTypes, path))
   const mdEditable = kind === 'markdown' && !!path && !!window.tangu?.writeHostFile && !specialMd
 
   // 文件在当前打开的 Amadeus vault 里 → 原生 view 优先:「在 Amadeus 中打开」交给 openNote 门面

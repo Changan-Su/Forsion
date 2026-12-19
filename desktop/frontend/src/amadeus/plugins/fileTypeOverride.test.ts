@@ -17,7 +17,7 @@
 import { createContext } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const externalBridge = vi.hoisted(() => ({ readExternalPdf: vi.fn() }))
+const externalBridge = vi.hoisted(() => ({ readExternalPdf: vi.fn(), readExternalOffice: vi.fn() as unknown }))
 vi.mock('../api', () => ({ amadeus: externalBridge }))
 vi.mock('../components/BlockHost', () => ({ BlockHost: () => null, BlockSurfaceContext: createContext(null) }))
 vi.mock('../components/PageView', () => ({ PageView: () => null }))
@@ -27,7 +27,7 @@ vi.mock('../../amadeusProperties', () => ({ AmadeusPropertiesPanel: () => null }
 const nav = vi.hoisted(() => ({ openNote: vi.fn(), openFile: vi.fn(), revealHeadingWhenReady: vi.fn() }))
 vi.mock('../../amadeusNav', () => nav)
 
-const { usePluginStore, findFileType, matchFileType, fileTypeBaseName, setFileOpener, syncFileOpeners, fileOpenerChoice, FILE_OPENERS_KEY, BUILTIN_OPENER } = await import('./pluginStore')
+const { usePluginStore, findFileType, matchFileType, fileTypeBaseName, setFileOpener, syncFileOpeners, fileOpenerChoice, claimsFileType, FILE_OPENERS_KEY, BUILTIN_OPENER } = await import('./pluginStore')
 const { createPluginViewSurface } = await import('./viewSurface')
 const { pageStoreFor, usePageStore } = await import('../store/pageStore')
 await import('../../amadeusNav') // 先把桩模块求值一次:两次并发的首次动态 import 在 vitest 里拿到的不是同一份导出
@@ -112,6 +112,74 @@ describe('显示名:被覆盖的内置类型照旧带后缀', () => {
   it('书.pdf 归了插件也还叫「书.pdf」(树 / 标签页 / 最近使用共用这一个口);插件自己的复合后缀照旧剥掉', () => {
     expect(fileTypeBaseName('资料/书.pdf', ['.pdf'])).toBe('书.pdf')
     expect(fileTypeBaseName('资料/导图.mindmap.md', ['.mindmap.md'])).toBe('导图')
+  })
+  it('Office 三种被插件认领也带着后缀(插件一停一启名字不来回变);别的非内置后缀照旧剥', () => {
+    expect(fileTypeBaseName('资料/报告.docx', ['.docx'])).toBe('报告.docx')
+    expect(fileTypeBaseName('表.XLSX', ['.xlsx'])).toBe('表.XLSX')
+    expect(fileTypeBaseName('幻灯片.pptx', ['.pptx'])).toBe('幻灯片.pptx')
+    expect(fileTypeBaseName('宏.docm', ['.docm'])).toBe('宏')
+  })
+})
+
+describe('⑥ 库外闸门对所有类型生效;Office 三种听默认打开方式', () => {
+  const office = { pluginId: 'docx', item: { ...ft(['.docx']), id: 'docx' } }
+  const officeExt = { pluginId: 'docx-ext', item: { ...ft(['.docx']), id: 'docx-ext', external: true } }
+  const xlsx = { pluginId: 'xlsx', item: { ...ft(['.xlsx', '.xlsm', '.csv']), id: 'xlsx', external: true } }
+  const other = { pluginId: 'foo', item: { ...ft(['.foo', '.x.md']), external: true } }
+  afterEach(() => { setFileOpener('.docx', ''); setFileOpener('.pdf', '') })
+
+  it('库内:认领了就归它,不要求 override 也不要求 external', () => {
+    expect(findFileType([office], '资料/报告.DOCX')).toBe(office.item)
+    expect(findFileType([office], '资料/报告.docm')).toBeUndefined()
+  })
+
+  it('库外:没声明 external 的贡献不被选中;声明了的被选中', () => {
+    expect(findFileType([office], '/tmp/报告.docx')).toBeUndefined()
+    expect(findFileType([office, officeExt], '/tmp/报告.docx')).toBe(officeExt.item)
+    expect(findFileType([officeExt], 'C:\\docs\\报告.docx')).toBe(officeExt.item)
+  })
+
+  it('库外:桥服务不了的后缀一律不给,哪怕声明了 external(宏格式、csv、插件自己的后缀)', () => {
+    expect(findFileType([xlsx], '/tmp/表.xlsx')).toBe(xlsx.item)
+    expect(findFileType([xlsx], '/tmp/表.xlsm')).toBeUndefined()
+    expect(findFileType([xlsx], '/tmp/表.csv')).toBeUndefined()
+    expect(findFileType([other], '/tmp/a.foo')).toBeUndefined()
+    expect(findFileType([other], '/tmp/a.x.md')).toBeUndefined()
+    expect(findFileType([other], 'a.foo')).toBe(other.item) // 库内照旧
+    // 「是不是插件的数据格式」不看库外闸门(WsFileView 据此不给库外 .x.md 开 Markdown 编辑器)
+    expect(claimsFileType([other], '/tmp/a.x.md')).toBe(true)
+    expect(claimsFileType([other], '/tmp/a.md')).toBe(false)
+  })
+
+  it('库外 Office 的桥不在(web / 移动端)→ 不给', () => {
+    const saved = externalBridge.readExternalOffice
+    externalBridge.readExternalOffice = undefined
+    try { expect(findFileType([officeExt], '/tmp/报告.docx')).toBeUndefined() }
+    finally { externalBridge.readExternalOffice = saved }
+    expect(findFileType([officeExt], '资料/报告.docx')).toBe(officeExt.item) // 库内不需要桥
+  })
+
+  it('选了「不用插件」:库里 / 库外都查不到(库里落到系统程序,库外落到内置预览);别的后缀不受影响', () => {
+    setFileOpener('.docx', BUILTIN_OPENER)
+    expect(findFileType([office, officeExt], '资料/报告.docx')).toBeUndefined()
+    expect(findFileType([officeExt], '/tmp/报告.docx')).toBeUndefined()
+    expect(findFileType([xlsx], '资料/表.xlsx')).toBe(xlsx.item)
+    expect(fileOpenerChoice([office, officeExt], '.docx')).toEqual({ pick: BUILTIN_OPENER, pluginIds: ['docx', 'docx-ext'] })
+  })
+
+  it('Office 候选不要求 override;指定第二个插件赢过先注册的', () => {
+    expect(fileOpenerChoice([office, officeExt], '.docx')).toEqual({ pick: '', pluginIds: ['docx', 'docx-ext'] })
+    setFileOpener('.docx', 'docx-ext')
+    expect(findFileType([office, officeExt], '资料/报告.docx')).toBe(officeExt.item)
+  })
+
+  it('已存的 PDF 偏好读回来不变;PDF 候选仍只认 override', () => {
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify({ '.pdf': BUILTIN_OPENER }))
+    syncFileOpeners()
+    expect(fileOpenerChoice([{ pluginId: 'p', item: ft(['.pdf'], true) }], '.pdf')).toEqual({ pick: BUILTIN_OPENER, pluginIds: ['p'] })
+    expect(fileOpenerChoice([{ pluginId: 'q', item: ft(['.pdf']) }], '.pdf').pluginIds).toEqual([])
+    expect(findFileType([{ pluginId: 'p', item: ft(['.pdf'], true) }], 'a.pdf')).toBeUndefined()
+    expect(fileOpenerChoice([office], '.docx').pick).toBe('')
   })
 })
 
