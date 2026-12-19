@@ -4,7 +4,7 @@ import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaM
 import { suggestAgentName } from '../../../../tangu-agent/src/contracts/agentNames'
 import { agentDescription, isStockAgent } from '../components/builtinAgentDescriptions'
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Activity, BookOpen, Bot, Cpu, Dices, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, LayoutGrid, Loader2, Lock, MessageSquare, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, ShieldCheck, Sparkles, Sprout, Star, Trash2, Users, X } from 'lucide-react'
+import { Activity, BookOpen, Bot, Cpu, Dices, Download, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, LayoutGrid, Loader2, Lock, MessageSquare, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, ShieldCheck, Sparkles, Sprout, Star, Trash2, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
@@ -45,6 +45,8 @@ import { AgentStandInGroup, StandInRosterRows, useStandInsByBody } from './Agent
 import type { ModelInfo } from '../../../../tangu-agent/src/contracts/clientTypes'
 import type { EngineTarget } from '../services/engine/targets'
 import { getAgentSchedules, onSuperChange, superSettings, type SuperSettings } from '../services/backendService'
+import { applyImport, getImportPlan, holdImport, releaseImport, scanImport, type ImportLedger } from '../services/backendService'
+import { AgentImportDone, ExternalImportSheet, importedSkillIds, noteAgentImport, useToolLabel, type AgentImportFill } from '../components/ExternalImport'
 import { formatDateTime } from '../format/time'
 import { connectionKey, focusRef, homeKind, homeTarget } from '../services/engine/targets'
 import { track } from '../achievements/store'
@@ -333,6 +335,11 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 
 /** evolutionJumpAt:一次性跳到「成长 › 进化」的令牌(提名提醒点开要落在工作笔记上)。令牌变了才跳;首挂时也按它初始化,免得先闪一下「配置」。 */
 /** rewriteSessionId:这一页不属于某个会话(从更新卡 / 侧栏「查看详情」进来)时,协作说明的「重写」发给哪个会话。只管这一件事,别的照旧按没有会话处理。 */
+/** 创建页里「从其他 AI 导入…」填进来、还没落盘的那一份(12-18 I2):整份单在引擎里持有着;inserted = 上次接到两个文本框末尾的那一块(改勾选再填时原样还在就换掉)。
+ *  跟草稿一样按 draftKey 存在模块里:切走再回来,文字还在,待导入的技能和记忆也还在。 */
+type PendingImport = { fill: AgentImportFill; inserted: { systemPrompt: string; soul: string } }
+const importDrafts = new Map<string, PendingImport>()
+const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/[\s。.，,；;！!]+$/u, '').trim().toLowerCase()
 /** create:草稿态(创建页 = 资料页的草稿态,12-18 方案 A)。agent 是还没有 slug 的起点;什么都不落盘,点「创建 Agent」才一次提交。 */
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }
 /** 草稿态里还不能用的页签:灰着、不可点,行尾一句「创建后可配」。 */
@@ -404,6 +411,17 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const [copyAsk, setCopyAsk] = useState<Pick<NormalAgentDef, 'slug' | 'systemPrompt' | 'soul'> | null>(null)
   const pickerRef = useRef<HTMLSpanElement>(null)
   useEffect(() => { if (pickCopy) { pickerRef.current?.querySelector('button')?.click(); setPickCopy(false) } }, [pickCopy])
+  // 从其他 AI 导入(12-18 I2):只在桌面本地引擎出现 —— 门 = 桌面壳 + 非云端主页 + 引擎认这组接口(云端 / 远端 / 旧引擎回 404 / 403)
+  const [importOk, setImportOk] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [pendingImport, setPendingImportState] = useState<PendingImport | null>(() => (create ? importDrafts.get(create.draftKey) ?? null : null))
+  const setPendingImport = (next: PendingImport | null): void => { if (next) importDrafts.set(draftKey, next); else importDrafts.delete(draftKey); setPendingImportState(next) }
+  useEffect(() => {
+    if (!creating || delegated || homeKind() === 'cloud' || !window.tangu?.backendStatus) return
+    let live = true
+    void getImportPlan(homeTarget()).then(() => { if (live) setImportOk(true) }).catch(() => {})
+    return () => { live = false }
+  }, [creating, delegated])
   const createdSlug = useRef<string | null>(null) // POST 成功后记下:之后哪一步失败都不再建第二个
   const submitting = useRef(false)
   const [skills, setSkills] = useState<SkillInfo[]>([])
@@ -646,6 +664,12 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     const nameZh = automatic ? suggestion.nameZh : (draft.nameZh || '').trim()
     const nameEn = automatic ? suggestion.nameEn : (draft.nameEn || '').trim()
     setBusy(true); setError(''); setNotice('')
+    // 带着导入的:先确认那份单还在引擎里(重启过就没了),没了就留在页内,别先建出一个缺技能的 Agent
+    const imported = pendingImport
+    if (imported) {
+      try { await holdImport(homeTarget(), imported.fill.plan.id) }
+      catch (e: any) { submitting.current = false; if (alive.current) { setError(e?.code === 'IMPORT_PLAN_GONE' ? t('aiImport.agent.gone') : String(e?.message || e)); setBusy(false) } return }
+    }
     let created: NormalAgentDef
     try {
       created = await saveAgentDef(homeTarget(), {
@@ -666,6 +690,31 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     }
     if (skillsMissed) missed.push(t('agentProfile.createMissed.skills'))
     if (pendingSkillsOff.length) { window.dispatchEvent(new Event('forsion:skills-changed')); window.tangu?.requestMainAction?.('skills-changed') }
+    // 导入:建好 Agent 之后才写 —— 技能(同名存成 <名>-<来源>)→(勾了的话)关于你的记忆;都记在导入的账上,能整次撤销
+    if (imported) {
+      const f = imported.fill
+      let ledger: ImportLedger | null = null
+      try {
+        const items = f.plan.items.filter((i) => f.picked.includes(i.id) && !i.locked).map((i) => (f.edits[i.id]?.trim() && f.edits[i.id] !== i.text ? { id: i.id, text: f.edits[i.id] } : { id: i.id }))
+        ledger = (await applyImport(homeTarget(), { planId: f.plan.id, items, skills: f.skills.map((x) => x.key), agent: created.slug, memory: f.memory })).ledger
+      } catch (e: any) {
+        missed.push(t('aiImport.agent.missed'))
+        // 中途断了:引擎把已经写了几笔的那份账号带回来(info),完成条照样给「撤销这次导入」
+        if (typeof e?.info === 'string') { try { const last = (await scanImport(homeTarget())).last; if (last?.id === e.info) ledger = last } catch { /* 读不到就只报没写全 */ } }
+      }
+      if (ledger) {
+        noteAgentImport(created.slug, ledger)
+        const ids = importedSkillIds(ledger)
+        // 自选名单里勾上实际落地的技能(「自动」本来就带新技能);名单按刚建好的那份为准
+        if (ids.length && Array.isArray(created.enabledSkillIds)) {
+          try {
+            const updated = await saveAgentDef(homeTarget(), { enabledSkillIds: [...new Set([...created.enabledSkillIds, ...ids])] }, created.slug)
+            useApp.setState((a) => ({ agentDefs: a.agentDefs.map((v) => v.slug === created.slug ? updated : v) }))
+          } catch { missed.push(t('aiImport.agent.missedTick')) }
+        }
+      }
+      importDrafts.delete(draftKey)
+    }
     if (pendingAvatar) {
       try {
         const uploaded = await uploadAgentAvatar(homeTarget(), created.slug, pendingAvatar.dataUrl, pendingAvatar.type)
@@ -680,12 +729,61 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     if (missed.length) useApp.getState().toast(t('agentProfile.createMissed', { items: missed.join(' · ') }), true)
     create.onDone(created.slug)
   }
-  const discardCreate = () => { profileDrafts.delete(draftKey); dirtyFields.current.clear(); create?.onCancel() }
+  // 放弃草稿 = 什么都没写;填进来的那份单在引擎里释放
+  const discardCreate = () => {
+    if (pendingImport) void releaseImport(homeTarget(), pendingImport.fill.plan.id).catch(() => {})
+    importDrafts.delete(draftKey)
+    profileDrafts.delete(draftKey); dirtyFields.current.clear(); create?.onCancel()
+  }
+  // 「填进这一页」:勾上的指令 / 人格接在两个框末尾(框里有字就空一行,不覆盖;已有的同一句不重复);再填一次时上次接的那块原样还在就换掉
+  const fillImport = (fill: AgentImportFill) => {
+    const prev = pendingImport
+    if (prev && prev.fill.plan.id !== fill.plan.id) void releaseImport(homeTarget(), prev.fill.plan.id).catch(() => {})
+    const append = (field: 'systemPrompt' | 'soul', lines: string[]): { text: string; block: string } => {
+      let base = draft[field] || ''
+      const old = prev?.inserted[field] || ''
+      if (old && base.endsWith(old)) base = base.slice(0, -old.length)
+      const have = new Set(base.split('\n').map(normLine).filter(Boolean))
+      const add = lines.filter((line) => { const k = normLine(line); if (!k || have.has(k)) return false; have.add(k); return true })
+      if (!add.length) return { text: base, block: '' }
+      if (base.trim()) base = base.replace(/\s+$/, '')
+      const block = `${base ? '\n\n' : ''}${add.join('\n')}`
+      return { text: base + block, block }
+    }
+    const ins = append('systemPrompt', fill.instructions), soul = append('soul', fill.persona)
+    const changes: Partial<NormalAgentDef> = {}
+    if (ins.text !== (draft.systemPrompt || '')) changes.systemPrompt = ins.text
+    if (soul.text !== (draft.soul || '')) changes.soul = soul.text
+    if (Object.keys(changes).length) patch(changes)
+    const any = fill.instructions.length + fill.persona.length + fill.skills.length + fill.memoryItems > 0
+    if (!any) { void releaseImport(homeTarget(), fill.plan.id).catch(() => {}); setPendingImport(null); return }
+    setPendingImport({ fill, inserted: { systemPrompt: ins.block, soul: soul.block } })
+  }
+  // 撤销导入后:撤掉的技能(之后改过、留下的不算)从这个 Agent 的自选名单里拿掉;「自动」不用动
+  const dropUndoneSkills = async (l: ImportLedger) => {
+    const gone = new Set(importedSkillIds(l))
+    const latest = useApp.getState().agentDefs.find((v) => v.slug === agent.slug)
+    if (!gone.size || !Array.isArray(latest?.enabledSkillIds) || !latest.enabledSkillIds.some((x) => gone.has(x))) return
+    try {
+      const updated = await saveAgentDef(homeTarget(), { enabledSkillIds: latest.enabledSkillIds.filter((x) => !gone.has(x)) }, agent.slug)
+      useApp.setState((a) => ({ agentDefs: a.agentDefs.map((v) => v.slug === agent.slug ? updated : v) }))
+    } catch (e: any) { if (alive.current) setError(String(e?.message || e)) }
+  }
+  const toolLabel = useToolLabel()
+  const importCount = pendingImport ? (pendingImport.fill.instructions.length + pendingImport.fill.persona.length + pendingImport.fill.skills.length || pendingImport.fill.memoryItems) : 0
+  // 技能页签里的「待导入并勾选」:勾掉 = 这一项不导了
+  const dropImportSkill = (key: string) => {
+    if (!pendingImport) return
+    const fill = { ...pendingImport.fill, skills: pendingImport.fill.skills.filter((x) => x.key !== key), picked: pendingImport.fill.picked.filter((x) => x !== key) }
+    if (fill.instructions.length + fill.persona.length + fill.skills.length + fill.memoryItems === 0) { void releaseImport(homeTarget(), fill.plan.id).catch(() => {}); setPendingImport(null) }
+    else setPendingImport({ ...pendingImport, fill })
+  }
   // 「从…开始」:从零开始 / 复制已有 Agent…(带上它的指令和人格)。第 2 包的「从其他 AI 导入…」加在这个数组末尾(只在桌面本地引擎出现)
   const copiedName = startFrom ? agentName((roster || []).find((a) => a.slug === startFrom) || { name: startFrom }) : ''
   const startItems: CapabilityMenuItem[] = [
     { id: 'scratch', label: t('agentProfile.startBlank'), selected: !startFrom, onSelect: () => { if (startFrom) { patch({ systemPrompt: '', soul: '' }); setStartFrom('') } } },
     { id: 'copy', label: t('agentProfile.startCopy'), hint: startFrom ? t('agentProfile.startCopiedFrom', { name: copiedName }) : undefined, selected: !!startFrom, onSelect: () => setPickCopy(true) },
+    ...(importOk ? [{ id: 'import', label: t('aiImport.agent.start'), hint: t('aiImport.agent.startHint'), selected: false, onSelect: () => setImportOpen(true) }] : []),
   ]
   // 已填了指令或人格再选「复制」:先问一句再覆盖;两个框都空就直接填
   const applyCopy = (a: Pick<NormalAgentDef, 'slug' | 'systemPrompt' | 'soul'>) => { patch({ systemPrompt: a.systemPrompt || '', soul: a.soul || '' }); setStartFrom(a.slug) }
@@ -911,6 +1009,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {/* 只塌这一格:头部和标签条在边界外,换个标签就换回来(key = 标签,走查 5.10) */}
       <ViewErrorBoundary key={section} name={t(`agentProfile.${section}`)}>
       <div className="profile-section-enter">
+      {/* 刚从创建页带着导入建好的:完成条 +「撤销这次导入」(撤销只撤技能和记忆,撤掉的技能从自选名单里拿掉) */}
+      {!creating && <AgentImportDone engine={homeTarget()} slug={agent.slug} onUndone={(l) => void dropUndoneSkills(l)} />}
       {section === 'overview' && overview}
       {/* 草稿态的配置:指令与人格(工作指令必填)→ 运行设置;权限与工具、分身、高级、本会话、运行引擎都等创建后 */}
       {section === 'config' && creating && <>{instructionsGroup}<ProfileGroup title={t('agentProfile.quickSettings')}>{runSettings}</ProfileGroup></>}
@@ -929,7 +1029,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {advancedGroup}
         {s.usage && <p className="agent-profile-muted">{t('agentProfile.context')} · {s.usage.ctx.toLocaleString()} tokens</p>}
       </>}
-      {section === 'skills' && <AgentSkillsPanel cfg={s.cfg} agentSlug={agent.slug} draft={creating ? { disabledKeys: pendingSkillsOff, onDisabledKeys: setPendingSkillsOff } : undefined} surface={compact ? 'details' : 'space'} selectedIds={draft.enabledSkillIds} onSelectedIds={(enabledSkillIds) => patch({ enabledSkillIds })} extendView={extendView} />}
+      {section === 'skills' && <AgentSkillsPanel cfg={s.cfg} agentSlug={agent.slug} draft={creating ? { disabledKeys: pendingSkillsOff, onDisabledKeys: setPendingSkillsOff,
+        imports: pendingImport?.fill.skills.map((x) => ({ key: x.key, name: x.target, description: x.description, note: t('aiImport.agent.justImported', { source: toolLabel(x.tool) }) })), onDropImport: dropImportSkill } : undefined} surface={compact ? 'details' : 'space'} selectedIds={draft.enabledSkillIds} onSelectedIds={(enabledSkillIds) => patch({ enabledSkillIds })} extendView={extendView} />}
       {section === 'mcp' && equipment('mcp')}
       {section === 'human' && <><HumanCollaborationPanel engine={homeTarget()} cfg={s.cfg} target={{ kind: 'agent', slug: agent.slug }} name={agentName(agent)} running={s.running || s.rewriteRunning} jump={humanJump} onRewrite={rewriteHuman} />
         <button type="button" className="agent-profile-link" data-act="open-me" onClick={() => nav.go(() => openHumanProfile(), { action: 'open-me' })}>{t('human.me.openFromAgent')}<ChevronRight size={13} /></button></>}
@@ -961,12 +1062,15 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     </div>
     {creating ? <footer className="agent-profile-save is-dirty" data-create-bar>
       {error && <p className="agent-profile-error" role="alert">{error}</p>}
-      <small>{t('agentProfile.draftState')}</small><div><button type="button" className="btn" disabled={busy} onClick={discardCreate}>{t('agentProfile.cancel')}</button><button type="button" className="btn primary" disabled={!canCreate} onClick={() => void createNew()}>{busy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
+      <small>{t('agentProfile.draftState')}</small>
+      {pendingImport && <button type="button" className="profile-text-action agent-import-from" data-act="import-from" title={t('aiImport.agent.fromHint')} disabled={busy} onClick={() => setImportOpen(true)}><Download size={13} />{t('aiImport.agent.from', { n: importCount })}</button>}
+      <div><button type="button" className="btn" disabled={busy} onClick={discardCreate}>{t('agentProfile.cancel')}</button><button type="button" className="btn primary" disabled={!canCreate} onClick={() => void createNew()}>{busy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
     </footer> : <footer className={`agent-profile-save${dirty ? ' is-dirty' : ''}`}>
       {error && <p className="agent-profile-error" role="alert">{error}</p>}
       {dirty && !nameOk && <p className="agent-profile-error" role="alert">{t('agentProfile.nameRequired')}</p>}
       {dirty ? <><small>{t('agentProfile.unsaved')} · {t('agentProfile.agentDefaults')}</small><div><button className="btn" disabled={busy} onClick={() => { profileDrafts.delete(draftKey); dirtyFields.current.clear(); baseDraft.current = agent; setDraft(agent); setDirty(false); setError('') }}>{t('agentProfile.cancel')}</button><button className="btn primary" disabled={busy || !nameOk || enHan} onClick={() => void save()}>{busy ? <Loader2 size={13} className="spin" /> : <Check size={13} />}{t(busy ? 'agentProfile.saving' : 'agentProfile.save')}</button></div></> : section === 'growth' || section === 'schedule' || section === 'human' || section === 'super' ? null : notice ? <p className="profile-save-notice" role="status"><Check size={14} />{notice}</p> : section === 'config' || section === 'overview' ? null /* 配置页组内已有同义的 defaultsHint(U-25) */ : <small>{t('agentProfile.scopeHint')}</small>}
     </footer>}
+    {importOpen && <ExternalImportSheet engine={homeTarget()} onClose={() => setImportOpen(false)} target={{ kind: 'agent', initial: pendingImport?.fill, onFill: fillImport }} />}
     {library && <AgentMemoryModal cfg={s.cfg} slug={agent.slug} name={agentName(agent)} shareDefaultMemory={agent.shareDefaultMemory} onClose={() => setLibrary(false)} />}
   </div>
 }
