@@ -40,7 +40,7 @@ const MAX_MODES_PER_PLUGIN = 4;
 const MODE_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const RESERVED_NAMES = new Set(['任务', '私聊', '团队', 'task', 'direct', 'team', 'direct chat']);
-const CEILINGS: readonly CapMode[] = ['readonly', 'ask', 'auto-edit'] as CapMode[];
+const CEILINGS: readonly CapMode[] = ['readonly', 'auto-edit'];
 const RUN_KEYS = new Set(['contract', 'off', 'tools', 'memory', 'switches', 'approvalCeiling', 'entry', 'facing', 'kind']);
 const MODE_KEYS = new Set(['id', 'name', 'run']);
 
@@ -69,7 +69,19 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const strList = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v as string[] : null);
 
 /** 校验一个插件的 `modes` 段。坏的那一个模式整条拒收并给出原因;别的模式照常。 */
-export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: unknown): { modes: PluginModeSpec[]; errors: string[] } {
+/** 包身份:版本 + 清单和入口文件的字节。声明一样、实现换了,指纹也变,老会话要用户重新点头。 */
+export function packageIdentity(pluginDir: string, version: string): string {
+  const h = createHash('sha256').update(version).update('\n');
+  try {
+    const manifest = readFileSync(path.join(pluginDir, 'tangu-plugin.json'));
+    h.update(manifest);
+    const entry = JSON.parse(manifest.toString('utf8'))?.entry;
+    if (typeof entry === 'string' && entry && !path.isAbsolute(entry)) h.update(readFileSync(path.resolve(pluginDir, entry)));
+  } catch { h.update('unreadable'); }
+  return h.digest('hex');
+}
+
+export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: unknown, packageId = ''): { modes: PluginModeSpec[]; errors: string[] } {
   const modes: PluginModeSpec[] = [];
   const errors: string[] = [];
   if (raw == null) return { modes, errors };
@@ -122,8 +134,8 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     if ((persona !== 'agent' && persona !== 'none') || !read || read.some((r) => r !== 'agent') || (write !== 'agent' && write !== 'none')) { err('memory.persona agent|none, memory.read [agent], memory.write agent|none'); continue; }
     const sw = run.switches == null ? {} : run.switches;
     if (!isObj(sw) || Object.entries(sw).some(([k, v]) => (k !== 'plan' && k !== 'ultra') || v !== false)) { err('switches: plan and ultra can only be false in this version'); continue; }
-    const ceiling = (run.approvalCeiling ?? 'ask') as CapMode;
-    if (!CEILINGS.includes(ceiling)) { err('approvalCeiling must be readonly, ask or auto-edit'); continue; }
+    const ceiling = (run.approvalCeiling ?? 'readonly') as CapMode;
+    if (!CEILINGS.includes(ceiling)) { err('approvalCeiling must be readonly or auto-edit'); continue; }
     const entry = run.entry == null ? ['local'] : strList(run.entry);
     if (!entry || entry.length !== 1 || entry[0] !== 'local') { err('entry can only be ["local"] in this version'); continue; }
     const facing = run.facing == null ? ['project', 'none'] : strList(run.facing);
@@ -131,7 +143,7 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     const kind = run.kind ?? 'fact';
     if (kind !== 'fact' && kind !== 'fiction') { err('kind must be fact or fiction'); continue; }
     const normalized = { id: m.id, name: { zh: name.zh, en: name.en }, run: { off: [...off].sort(), host: [...host].sort(), own: [...own].sort(), persona, read, write, ceiling, entry, facing: [...facing].sort(), kind } };
-    const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).update('\n').update(contract).digest('hex');
+    const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).update('\n').update(contract).update('\n').update(packageId).digest('hex');
     seen.add(m.id);
     modes.push({
       id, plugin: pluginId, mode: m.id, name: { zh: name.zh.trim(), en: name.en.trim() }, contract,
@@ -144,9 +156,9 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
 }
 
 /** 插件激活时登记它的模式;返回撤销函数(停用 / 卸载 / 换代时调)。闸关着什么都不登记。 */
-export function attachPluginModes(pluginId: string, pluginDir: string, raw: unknown): (() => void) | undefined {
+export function attachPluginModes(pluginId: string, pluginDir: string, raw: unknown, pkg: { version: string }): (() => void) | undefined {
   if (!pluginModesEnabled() || raw == null) return undefined;
-  const { modes, errors } = parseModeDeclarations(pluginId, pluginDir, raw);
+  const { modes, errors } = parseModeDeclarations(pluginId, pluginDir, raw, packageIdentity(pluginDir, pkg.version));
   for (const e of errors) console.warn(`[plugin-modes] ${pluginId}: ${e}`);
   const names = new Set([...MODES.values()].filter((s) => s.plugin !== pluginId).flatMap((s) => [s.name.zh.toLowerCase(), s.name.en.toLowerCase()]));
   const added: string[] = [];
@@ -176,3 +188,15 @@ export function listPluginModes(): PluginModeSpec[] {
 
 /** 测试用:清空登记处。 */
 export function _resetPluginModesForTest(): void { MODES.clear(); }
+
+/** 这条模式的工具面(给 ToolContext.modeFace)。own 同时收原名和商店包改写后的名字(plugins/bootstrap.ts makeContext 的 marketScoped),
+ *  执行时再按 ownerPlugin 核是不是这个插件自己登记的。memory.write 为 none 时去掉写记忆的两件。 */
+export function modeToolFace(spec: PluginModeSpec): { plugin: string; host: ReadonlySet<string>; own: ReadonlySet<string> } {
+  const host = new Set([...spec.hostTools].filter((t) => spec.memory.write === 'agent' || !MODE_MEMORY_WRITE_TOOLS.has(t)));
+  const own = new Set<string>();
+  for (const raw of spec.ownTools) {
+    own.add(raw);
+    own.add(`market_${raw.slice(0, 16)}_${createHash('sha256').update(spec.plugin + ':' + raw).digest('hex').slice(0, 32)}`);
+  }
+  return { plugin: spec.plugin, host, own };
+}

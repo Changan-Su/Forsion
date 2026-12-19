@@ -104,7 +104,7 @@ import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseT
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
-import { MODE_UNAVAILABLE_DETAIL, pluginModeRunnable } from './pluginModes.js';
+import { MODE_UNAVAILABLE_DETAIL, modeToolFace, pluginModeRunnable, pluginModeSpec } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -2145,6 +2145,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const ps = presetOf(preset);
   // 派生 run(子代理、团队成员、自动接着做)不经 dispatchRun 那道闸,这里再判一次。
   if (agentConfig.mode && !pluginModeRunnable(agentConfig.mode)) throw new Error(MODE_UNAVAILABLE_DETAIL);
+  // 插件模式这一轮的声明(起跑时冻结):工具面、契约段、记忆、审批上限都从它来。
+  const modeSpec = typeof agentConfig.mode === 'string' ? pluginModeSpec(agentConfig.mode) : undefined;
+  if (agentConfig.mode && !modeSpec) throw new Error(MODE_UNAVAILABLE_DETAIL);
 
   // Resolve the stored session identity before hydration. Old clients can omit agentSlug.
   ac.signal.throwIfAborted();
@@ -2299,7 +2302,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // Ultra(会话键 ultra:true,对标 Codex Ultra 档)⇒ 思考恒 max,ultra 开着时存值里的 thinkingLevel 不看 ——
   // 换 Agent 时桌面会单独 PATCH thinkingLevel,「ultra + high」这种陈旧组合在这里自动失效。主动委派段见系统提示末尾。
   // 团队模式不吃 Ultra:成员各跑各的档,父 run 只做编排(桌面入口也不给,这里是引擎侧的同一口径)。
-  const ultraRequested = agentConfig.ultra === true && !agentConfig.groupChat;
+  const ultraRequested = agentConfig.ultra === true && !agentConfig.groupChat && !modeSpec; // 插件模式第一版不许 Ultra
   let thinkingLevel: ThinkingLevel = ultraRequested ? 'max' : (agentConfig.thinkingLevel || 'medium');
   const attachments = input.attachments || [];
   let imageInputs = normalizeImageAttachments(attachments);
@@ -2387,7 +2390,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
   // 计划模式(类 Claude plan mode):工具集收敛为只读 + exit_plan_mode(toolRegistry 集中过滤),
   // custom/MCP 工具整体跳过;run 级冻结——批准退出后下一轮 run 才拿到完整工具集。
-  const planMode = !!agentConfig.planMode && profile.capabilities.hostExec && ps.planMode;
+  const planMode = !!agentConfig.planMode && profile.capabilities.hostExec && ps.planMode && !modeSpec; // 插件模式第一版不许计划
 
   const progressFor = (message: string) => new TaskProgressGuard(
     execMode === 'host' && !planMode && !input.background && !automationDraft ? message : '', cwd, pinnedLocalRoot);
@@ -3334,7 +3337,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         dispatchTargets,
         hostSandbox: runHostSandbox,
         execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
-        noChildSessions: agentConfig.noChildSessions === true || undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表
+        noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
+        ...(modeSpec ? { modeFace: modeToolFace(modeSpec) } : {}),
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
         remote,
