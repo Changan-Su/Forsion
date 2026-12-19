@@ -297,7 +297,7 @@ export interface MuseTriggerInfo {
   pausedByPlugin?: boolean
 }
 /** 规则上的 `origin`(引擎 TriggerOrigin 的投影)。构建器保存草稿时原样带回,引擎核模板在、版本对得上。 */
-export interface MuseTriggerOrigin {
+export interface MuseTriggerPluginOrigin {
   kind: 'plugin-template'
   plugin: string
   key: string
@@ -306,6 +306,16 @@ export interface MuseTriggerOrigin {
   paramTypes?: Record<string, string>
   vault?: string
 }
+/** 从商店自动化条目添加的规则(只是出处记录,不放行任何动作);经代理读时只留 kind / itemId / version / rev。 */
+export interface MuseTriggerMarketOrigin {
+  kind: 'market'
+  itemId: string
+  version: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+}
+export type MuseTriggerOrigin = MuseTriggerPluginOrigin | MuseTriggerMarketOrigin
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */
 export interface AgentScheduleEntry {

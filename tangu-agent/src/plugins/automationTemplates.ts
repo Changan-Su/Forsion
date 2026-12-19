@@ -27,7 +27,7 @@ import { isValidSlug } from '../agents/agentRegistry.js';
 import {
   loadTriggersStrict, needsWatchColPrecheck, pausedPlugins, precheckWatchCols, rewriteTemplateInstances, triggerContentKey, triggerRev, upsertTrigger,
   validateTriggerInput, MAX_TRIGGERS, PLUGIN_TRIGGER_ID_RE,
-  type DbLike, type MuseTrigger, type TriggerContent, type TriggerInput, type TriggerOrigin, type ValidatedTrigger,
+  type DbLike, type MarketOrigin, type MuseTrigger, type PluginTemplateOrigin, type TriggerContent, type TriggerInput, type TriggerOrigin, type ValidatedTrigger,
 } from '../services/museTriggers.js';
 
 export const TEMPLATE_DIR = 'automations';
@@ -219,6 +219,11 @@ function templateProblem(t: Record<string, unknown>): string | null {
 function parseTemplate(key: string, raw: string): PluginTemplate {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch (e) { return { key, invalid: `Not valid JSON: ${(e as Error).message}`, needsReview: false }; }
+  return templateFromValue(key, parsed);
+}
+
+/** 已解析的模板值 → 列表项(插件随包文件与商店条目共用同一套校验)。 */
+function templateFromValue(key: string, parsed: unknown): PluginTemplate {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { key, invalid: 'Template must be a JSON object', needsReview: false };
   const t = parsed as Record<string, unknown>;
   const rev = templateRev(parsed);
@@ -361,12 +366,12 @@ export function fullContent(v: ValidatedTrigger): TriggerContent {
 }
 
 /** 模板 tpl 的实例(按 origin 的 plugin + key 认;plugin: 前缀的 id 还得正好是 plugin:<插件>:<key>)。 */
-export const isTemplateInstanceOf = (t: MuseTrigger, plugin: string, key?: string): t is MuseTrigger & { origin: TriggerOrigin } =>
+export const isTemplateInstanceOf = (t: MuseTrigger, plugin: string, key?: string): t is MuseTrigger & { origin: PluginTemplateOrigin } =>
   t.origin?.kind === 'plugin-template' && t.origin.plugin === plugin && (key === undefined || t.origin.key === key)
   && (!PLUGIN_TRIGGER_ID_RE.test(t.id) || t.id === templateInstanceId(plugin, t.origin.key));
 
 /** 建实例 / 提交时落的 origin:参数、参数类型、建出来时的库。 */
-export function makeOrigin(plugin: string, tpl: PluginTemplate, values: ParamValues, vault: string | undefined): TriggerOrigin {
+export function makeOrigin(plugin: string, tpl: PluginTemplate, values: ParamValues, vault: string | undefined): PluginTemplateOrigin {
   const types = Object.fromEntries((tpl.params ?? []).map((p) => [p.key, p.type]));
   return {
     kind: 'plugin-template', plugin, key: tpl.key, rev: tpl.rev!,
@@ -377,17 +382,17 @@ export function makeOrigin(plugin: string, tpl: PluginTemplate, values: ParamVal
 }
 
 /** 实例自己的库:origin 记的,没有就看条件上的。 */
-const instanceVault = (t: MuseTrigger): string | undefined => t.origin?.vault ?? ((t.cond as { vault?: unknown }).vault as string | undefined) ?? undefined;
+const instanceVault = (t: MuseTrigger): string | undefined => (t.origin?.kind === 'plugin-template' ? t.origin.vault : undefined) ?? ((t.cond as { vault?: unknown }).vault as string | undefined) ?? undefined;
 
 type Rebuilt =
-  | { ok: true; content: TriggerContent; origin: TriggerOrigin }
-  | { ok: false; reason: string; review?: { input: TriggerInput & Record<string, unknown>; origin: TriggerOrigin } };
+  | { ok: true; content: TriggerContent; origin: PluginTemplateOrigin }
+  | { ok: false; reason: string; review?: { input: TriggerInput & Record<string, unknown>; origin: PluginTemplateOrigin } };
 
 /**
  * 把一条实例按某版模板重建(同步 / 重置共用,写盘前过和 enable 同一套校验):没开库、参数对不上(新增键 / 换类型也算,要用户确认)、
  * 校验或监听列预检不过、代入后要人看过 → 不重建,给原因。用实例自己的库,不用当前库。
  */
-async function rebuildFor(plugin: string, inst: MuseTrigger & { origin: TriggerOrigin }, tpl: PluginTemplate, env: TemplateEnv): Promise<Rebuilt> {
+async function rebuildFor(plugin: string, inst: MuseTrigger & { origin: PluginTemplateOrigin }, tpl: PluginTemplate, env: TemplateEnv): Promise<Rebuilt> {
   if (tpl.invalid || !tpl.rev) return { ok: false, reason: tpl.invalid ?? 'Template is invalid' };
   if (!env.vaultPath) return { ok: false, reason: 'No library is open' };
   const stored = inst.origin.params ?? {};
@@ -421,7 +426,7 @@ function withPluginLock<T>(plugin: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** 重建用的那几版模板现在还是目录里的那版(读不出来也算不是)。 */
-async function templatesStillCurrent(plugin: string, origins: TriggerOrigin[]): Promise<boolean> {
+async function templatesStillCurrent(plugin: string, origins: PluginTemplateOrigin[]): Promise<boolean> {
   const again = await listPluginTemplates(plugin);
   if (!again.ok) return false;
   const now = new Map(again.templates.map((t) => [t.key, t.rev]));
@@ -442,7 +447,7 @@ export async function syncPluginTemplates(plugin: string, env: TemplateEnv): Pro
     if (!listed.ok) return { changed: [], blocked: {}, error: listed.error };
     const snapshot = await loadTriggersStrict();
     const byKey = new Map(listed.templates.map((t) => [t.key, t]));
-    const plan = new Map<string, { rev: string; content: TriggerContent; origin: TriggerOrigin }>();
+    const plan = new Map<string, { rev: string; content: TriggerContent; origin: PluginTemplateOrigin }>();
     const blocked: Record<string, string> = {};
     for (const t of snapshot) {
       if (!isTemplateInstanceOf(t, plugin) || t.edited) continue;
@@ -463,7 +468,7 @@ export async function syncPluginTemplates(plugin: string, env: TemplateEnv): Pro
 
 /** 启动时:所有有模板实例的插件各同步一次。 */
 export async function syncAllPluginTemplates(env: TemplateEnv): Promise<MuseTrigger[]> {
-  const plugins = new Set((await loadTriggersStrict()).filter((t) => t.origin?.kind === 'plugin-template').map((t) => t.origin!.plugin));
+  const plugins = new Set((await loadTriggersStrict()).flatMap((t) => (t.origin?.kind === 'plugin-template' ? [t.origin.plugin] : [])));
   const out: MuseTrigger[] = [];
   for (const p of plugins) out.push(...(await syncPluginTemplates(p, env)).changed);
   return out;
@@ -589,7 +594,7 @@ export async function enableTemplate(plugin: string, key: string, rawParams: unk
  */
 export async function resetTemplateInstance(plugin: string, key: string, env: TemplateEnv, seen: { rev?: string; expectedRev?: string } = {}): Promise<TemplateOpResult> {
   return withPluginLock(plugin, async () => {
-    const inst = (await loadTriggersStrict()).find((t) => isTemplateInstanceOf(t, plugin, key)) as (MuseTrigger & { origin: TriggerOrigin }) | undefined;
+    const inst = (await loadTriggersStrict()).find((t) => isTemplateInstanceOf(t, plugin, key)) as (MuseTrigger & { origin: PluginTemplateOrigin }) | undefined;
     if (!inst) return { ok: false, status: 404, error: 'rule-gone', detail: 'No instance of this template' };
     // 界面看到的规则版本(expectedRev)/ 模板版本(rev)对不上:用户确认的不是现在这份,不动
     if (seen.expectedRev !== undefined && triggerRev(inst) !== seen.expectedRev) return { ok: false, status: 409, error: 'rule-changed', detail: 'The rule changed; check it again' };
@@ -617,7 +622,8 @@ export async function resetTemplateInstance(plugin: string, key: string, env: Te
 export function parseOriginInput(raw: unknown, id: string | undefined): { ok: true; value: TriggerOrigin } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'origin must be an object' };
   const o = raw as Record<string, unknown>;
-  if (o.kind !== 'plugin-template') return { ok: false, error: 'origin.kind must be plugin-template' };
+  if (o.kind === 'market') return parseMarketOrigin(o, id);
+  if (o.kind !== 'plugin-template') return { ok: false, error: 'origin.kind must be plugin-template or market' };
   if (typeof o.plugin !== 'string' || !isTemplatePluginId(o.plugin)) return { ok: false, error: 'origin.plugin is invalid' };
   if (typeof o.key !== 'string' || !KEY_RE.test(o.key)) return { ok: false, error: 'origin.key is invalid' };
   if (typeof o.rev !== 'string' || !REV_RE.test(o.rev)) return { ok: false, error: 'origin.rev is invalid' };
@@ -634,6 +640,8 @@ export function parseOriginInput(raw: unknown, id: string | undefined): { ok: tr
  */
 export async function originForSave(origin: TriggerOrigin, saved: ValidatedTrigger, env: TemplateEnv, vault?: string):
   Promise<{ ok: true; origin: TriggerOrigin; edited: boolean } | { ok: false; status: number; error: string; code?: string }> {
+  // 商店来源:引擎手里没有那份模板(不落盘),形状已在 parseOriginInput 核过,原样记下;不放行任何东西,也不记 edited。
+  if (origin.kind === 'market') return { ok: true, origin, edited: false };
   // 库绑定(2026-12-19):草稿是在哪个库解析的就存进哪个库。已有实例认实例的库,新建认草稿带来的库;
   // 规则条件上绑的库(db_changed)和它对不上 = 草稿打开后换过库,拒绝(不悄悄绑到当前库)。
   if (vault && origin.vault && origin.vault !== vault) return { ok: false, status: 409, error: 'This draft belongs to a different library; reopen it', code: 'vault-mismatch' };
@@ -668,4 +676,182 @@ export async function defaultTemplateEnv(): Promise<TemplateEnv> {
       ? precheckWatchCols(v.cond, (rel) => readDbOrNull(rel, vault) as Promise<DbLike | null>, vault)
       : null),
   };
+}
+
+// ── 商店自动化条目(2026-12-19 第 3 步):包里的 automation.json = 上面的模板格式 + 可选 requiresPlugins ──
+// 引擎不存商店模板:草稿(只读)按同一套 templateFromValue / resolveParams / buildTemplateRule 出;存下的规则是普通 w- 规则,
+// origin.kind='market' 只是出处记录。导出(只读)把一条规则还原成模板格式,本机值换成参数位。
+
+const MARKET_KEY = 'market';
+export const MAX_REQUIRED_PLUGINS = 4;
+const REQUIRED_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const ITEM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$/;
+export interface RequiredPlugin { id: string; name: LocalizedText }
+
+function requiresProblem(v: unknown): string | null {
+  if (v === undefined) return null;
+  if (!Array.isArray(v) || v.length > MAX_REQUIRED_PLUGINS) return `requiresPlugins must be a list of at most ${MAX_REQUIRED_PLUGINS}`;
+  const ids = new Set<string>();
+  for (const p of v as RequiredPlugin[]) {
+    if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !REQUIRED_ID_RE.test(p.id)) return 'requiresPlugins[].id must be a plugin id';
+    if (ids.has(p.id)) return `Plugin "${p.id}" is listed twice in requiresPlugins`;
+    ids.add(p.id);
+    if (!goodText(p.name, NAME_CHARS)) return `Required plugin "${p.id}" needs a name in zh and en, one line of at most ${NAME_CHARS} characters`;
+  }
+  return null;
+}
+
+/** 商店条目的模板(界面从条目详情的 automation.template 原样带来):≤ 32 KB、同一套模板校验、requiresPlugins 形状。 */
+export function marketTemplate(raw: unknown): { ok: true; tpl: PluginTemplate; requires: RequiredPlugin[] } | { ok: false; error: string } {
+  let text: string | undefined;
+  try { text = JSON.stringify(raw); } catch { return { ok: false, error: 'Template must be JSON' }; }
+  if (!text || Buffer.byteLength(text, 'utf8') > MAX_TEMPLATE_BYTES) return { ok: false, error: `Template must be a JSON object of at most ${MAX_TEMPLATE_BYTES / 1024} KB` };
+  const tpl = templateFromValue(MARKET_KEY, raw);
+  if (tpl.invalid || !tpl.rule || !tpl.rev) return { ok: false, error: tpl.invalid ?? 'Template is invalid' };
+  const req = (raw as { requiresPlugins?: unknown }).requiresPlugins;
+  const problem = requiresProblem(req);
+  if (problem) return { ok: false, error: problem };
+  return { ok: true, tpl, requires: (req as RequiredPlugin[] | undefined) ?? [] };
+}
+
+const goodParamValues = (v: unknown, types: boolean): boolean => !!v && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(v).length <= MAX_PARAMS
+  && Object.entries(v as Record<string, unknown>).every(([k, x]) => PARAM_KEY_RE.test(k) && (types
+    ? PARAM_TYPES.includes(x as TemplateParamType)
+    : (typeof x === 'number' && Number.isFinite(x)) || (typeof x === 'string' && x.length <= PARAM_VALUE_CHARS)));
+
+/** 规则路由收到的商店来源:只认新建或 w- 规则,核形状;不放行任何东西。 */
+function parseMarketOrigin(o: Record<string, unknown>, id: string | undefined): { ok: true; value: MarketOrigin } | { ok: false; error: string } {
+  if (id !== undefined && id.startsWith('plugin:')) return { ok: false, error: 'origin is only accepted on rules the user saves (not plugin: ids)' };
+  if (typeof o.itemId !== 'string' || !ITEM_ID_RE.test(o.itemId)) return { ok: false, error: 'origin.itemId is invalid' };
+  if (typeof o.version !== 'string' || !VERSION_RE.test(o.version)) return { ok: false, error: 'origin.version is invalid' };
+  if (typeof o.rev !== 'string' || !REV_RE.test(o.rev)) return { ok: false, error: 'origin.rev is invalid' };
+  if (o.params !== undefined && !goodParamValues(o.params, false)) return { ok: false, error: 'origin.params is invalid' };
+  if (o.paramTypes !== undefined && !goodParamValues(o.paramTypes, true)) return { ok: false, error: 'origin.paramTypes is invalid' };
+  return { ok: true, value: {
+    kind: 'market', itemId: o.itemId, version: o.version, rev: o.rev,
+    ...(o.params && Object.keys(o.params).length ? { params: { ...(o.params as ParamValues) } } : {}),
+    ...(o.paramTypes && Object.keys(o.paramTypes).length ? { paramTypes: { ...(o.paramTypes as Record<string, string>) } } : {}),
+  } };
+}
+
+/**
+ * 商店条目的只读草稿:同一套模板校验与代入;tool_call 只许 requiresPlugins 里那几个插件声明了 automationSafe 的工具。
+ * 不查重(同一条目一条规则由保存时 upsertTrigger 的 sameOrigin 在锁里判),什么都不写。
+ */
+export function draftMarketTemplate(raw: unknown, rawParams: unknown, source: unknown, locale: TemplateLocale, env: TemplateEnv):
+  { ok: true; draft: Record<string, unknown>; needsReview: boolean } | { ok: false; status: number; error: string; detail?: string } {
+  const s = source && typeof source === 'object' ? source as Record<string, unknown> : {};
+  if (s.kind !== 'market' || typeof s.itemId !== 'string' || !ITEM_ID_RE.test(s.itemId) || typeof s.version !== 'string' || !VERSION_RE.test(s.version)) {
+    return { ok: false, status: 400, error: 'bad-request', detail: 'source needs kind market, itemId and version' };
+  }
+  const m = marketTemplate(raw);
+  if (!m.ok) return { ok: false, status: 400, error: 'invalid-template', detail: m.error };
+  const p = resolveParams(m.tpl, rawParams);
+  if (!p.ok) return { ok: false, status: 400, error: 'bad-params', detail: p.error };
+  const owners = m.requires.map((r) => r.id);
+  const b = buildTemplateRule(MARKET_KEY, m.tpl, p.values, locale, { ...env, toolOk: (_p, tool) => owners.some((id) => env.toolOk(id, tool)) });
+  if (!b.ok) return { ok: false, status: 400, error: 'invalid-rule', detail: b.error.replace('of this plugin', 'of the plugins this automation needs') };
+  const types = Object.fromEntries((m.tpl.params ?? []).map((x) => [x.key, x.type]));
+  const origin: MarketOrigin = {
+    kind: 'market', itemId: s.itemId, version: s.version, rev: m.tpl.rev!,
+    ...(Object.keys(p.values).length ? { params: p.values } : {}),
+    ...(Object.keys(types).length ? { paramTypes: types } : {}),
+  };
+  return { ok: true, draft: { ...b.input, ...(env.vaultPath ? { vault: env.vaultPath } : {}), enabled: true, origin }, needsReview: validatedNeedsReview(b.value) };
+}
+
+/** 导出时被换成参数位的一个本机值(界面列给作者看;不进模板)。 */
+export interface ExportReplaced { path: string; key: string; value: string }
+
+const looksLocalPath = (s: string): boolean => /^(\/|~[\\/]|[A-Za-z]:[\\/])/.test(s) || /\.(db|md|canvas|json|csv)$/i.test(s);
+const pathType = (s: string): TemplateParamType => (/\.db$/i.test(s) ? 'db' : /\.[A-Za-z0-9]{1,8}$/.test(s) ? 'file' : 'folder');
+
+/** 插件工具 / 插件触发源归哪个(界面)插件:名下引擎插件声明了它的 automationSafe 工具;触发源按 plugin:<id>: 前缀。 */
+function toolOwner(tool: string): string | undefined {
+  for (const e of engineHost.plugins()) {
+    if (!engineHost.automationSafeTools([e.id]).includes(tool)) continue;
+    return (e.bundleDir ? bundleEffectiveId(e.bundleDir) : null) ?? e.id;
+  }
+  return undefined;
+}
+
+/**
+ * 只读导出(「发布到商店」):把一条规则还原成模板格式。运行状态(lastFiredAt、游标、firedDay、disabled*、observe*、origin、edited、
+ * pausedByPlugin)一项不带,cond.vault 去掉;库内路径、Agent、收件人这类本机值换成参数位(同值同参数),参数名先用字段名。
+ * 旧式 agent_slug 规则(决定权限的字段不许用参数)不导出。结果过一遍模板校验。
+ */
+export function exportRuleTemplate(t: MuseTrigger): { ok: true; template: Record<string, unknown>; replaced: ExportReplaced[] } | { ok: false; error: string } {
+  if (t.agentSlug) return { ok: false, error: 'This rule uses the old agent setting; open it in the builder, use an "Agent run" step instead, then publish' };
+  const params: TemplateParam[] = [];
+  const replaced: ExportReplaced[] = [];
+  const seen = new Map<string, string>();
+  const slot = (where: string, field: string, type: TemplateParamType, value: string): string => {
+    const dedupe = `${type}\u0000${value}`;
+    let key = seen.get(dedupe);
+    if (!key) {
+      const base = (field.replace(/[^a-zA-Z0-9_]/g, '').replace(/^[^a-zA-Z]+/, '') || 'value').slice(0, 28);
+      key = base;
+      for (let i = 2; params.some((x) => x.key === key); i++) key = `${base}${i}`;
+      params.push({ key, type, name: { zh: field, en: field } });
+      seen.set(dedupe, key);
+    }
+    replaced.push({ path: where, key, value });
+    return `{{param.${key}}}`;
+  };
+  const owners = new Set<string>();
+  const localStrings = (node: unknown, where: string, field: string): unknown => {
+    if (typeof node === 'string') return !node.includes('{{') && looksLocalPath(node) ? slot(where, field, pathType(node), node) : node;
+    if (Array.isArray(node)) return node.map((x, i) => localStrings(x, `${where}[${i}]`, field));
+    if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, localStrings(v, `${where}.${k}`, k)]));
+    return node;
+  };
+  const c = t.cond as Record<string, unknown> & MuseTrigger['cond'];
+  const rule: Record<string, unknown> = { cond_type: c.type };
+  if (c.type === 'file_chars_gte') Object.assign(rule, { path: slot('cond.path', 'path', 'file', c.path), n: c.n });
+  else if (c.type === 'event_seen') rule.match = c.match;
+  else if (c.type === 'daily_at') Object.assign(rule, { time: c.time }, c.timeZone ? { time_zone: c.timeZone } : {});
+  else if (c.type === 'at') Object.assign(rule, { datetime: c.datetime }, c.timeZone ? { time_zone: c.timeZone } : {});
+  else if (c.type === 'every') rule.interval = c.interval;
+  else if (c.type === 'db_changed') {
+    Object.assign(rule, { path: slot('cond.path', 'path', 'db', c.path), event: c.event });
+    if (c.columnId) rule.column_id = c.columnId;
+    if (c.columnIds?.length) rule.column_ids = [...c.columnIds];
+    if (c.equals !== undefined) rule.equals = c.equals;
+    if (c.where?.length) rule.where = c.where.map((w) => ({ ...w }));
+  } else if (c.type !== 'manual' && 'params' in c) {
+    rule.params = localStrings(c.params, 'cond.params', 'params');
+    const m = /^plugin:([a-z0-9-]+):/.exec(c.type);
+    if (m) owners.add(m[1]);
+  }
+  if (t.prompt) rule.prompt = t.prompt;
+  if (typeof t.cooldownHours === 'number') rule.cooldown_hours = t.cooldownHours;
+  if (t.only) rule.only = JSON.parse(JSON.stringify(t.only));
+  if (t.maxPerDay) rule.max_per_day = t.maxPerDay;
+  if (t.actions?.length) {
+    rule.actions = t.actions.map((a, i) => {
+      const at = `actions[${i}]`;
+      if (a.type === 'agent_run') return { ...a, agentSlug: slot(`${at}.agentSlug`, 'agent', 'agent', a.agentSlug) };
+      if (a.type === 'send_message') return { ...a, agentSlug: slot(`${at}.agentSlug`, 'agent', 'agent', a.agentSlug) };
+      if (a.type === 'db_row_add' || a.type === 'db_row_edit') return { ...JSON.parse(JSON.stringify(a)), path: slot(`${at}.path`, 'path', 'db', a.path) };
+      if (a.type === 'tool_call') {
+        const owner = toolOwner(a.tool);
+        if (owner) owners.add(owner);
+        return { type: 'tool_call', tool: a.tool, args: localStrings(a.args ?? {}, `${at}.args`, 'args') };
+      }
+      return JSON.parse(JSON.stringify(a));
+    });
+  }
+  const name = t.desc.replace(/[\r\n]+/g, ' ').trim().slice(0, NAME_CHARS) || 'Automation';
+  const template: Record<string, unknown> = {
+    formatVersion: 1,
+    name: { zh: name, en: name },
+    ...(params.length ? { params } : {}),
+    ...(owners.size ? { requiresPlugins: [...owners].map((id) => ({ id, name: { zh: id, en: id } })) } : {}),
+    rule,
+  };
+  const problem = templateProblem(template) ?? requiresProblem(template.requiresPlugins);
+  if (problem) return { ok: false, error: problem };
+  return { ok: true, template, replaced };
 }
