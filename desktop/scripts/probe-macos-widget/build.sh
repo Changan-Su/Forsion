@@ -34,7 +34,7 @@ codesign --force --deep --sign "$SIGN" ${RT[@]+"${RT[@]}"} --entitlements "$HERE
 # 扩展
 X=$APP/Contents/PlugIns/ProbeWidget.appex; mkdir -p "$X/Contents/MacOS"
 swiftc -O -parse-as-library -application-extension -target arm64-apple-macos14.0 -sdk "$SDK" \
-  "$HERE/ProbeWidget.swift" -o "$X/Contents/MacOS/ProbeWidget"
+  "$HERE/ProbeWidget.swift" -Xlinker -e -Xlinker _NSExtensionMain -o "$X/Contents/MacOS/ProbeWidget"
 cat > "$X/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -43,9 +43,16 @@ cat > "$X/Contents/Info.plist" <<P
 <key>CFBundleName</key><string>ProbeWidget</string>
 <key>CFBundleDisplayName</key><string>Forsion 探针 $ARM</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>0.0.1</string><key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.0.1</string><key>CFBundleVersion</key><string>${PROBE_BUILD:-2}</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>DTPlatformName</key><string>macosx</string>
+<key>DTSDKName</key><string>macosx$(xcrun --sdk macosx --show-sdk-version)</string>
+<key>DTPlatformVersion</key><string>$(xcrun --sdk macosx --show-sdk-version)</string>
+<key>DTSDKBuild</key><string>$(xcrun --sdk macosx --show-sdk-build-version)</string>
+<key>DTPlatformBuild</key><string>$(xcrun --sdk macosx --show-sdk-build-version)</string>
 <key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
 <key>ProbeAppGroup</key><string>$GROUP</string>
 <key>ProbeTapURL</key><string>${PROBE_TAP_URL:-$SCHEME://widget/probe-demo}</string>
