@@ -110,6 +110,7 @@ import { attachHost, withHost } from './hostContext'
 import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
+import { registerCalendarSourceOpener } from './calendarSourceOpener'
 import { createCalendarEventsApi } from './pluginCalendarEvents'
 import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
@@ -142,6 +143,7 @@ import type {
   PlatformAccountStatus,
   PluginVaultInfo,
   PluginContext,
+  PluginCalendarSourceOpener,
   PluginNetApi,
   PluginSecretsApi,
   PluginTranslationApi,
@@ -3415,7 +3417,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     calendar: {
       ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('calendar')
         ? { ...createCalendarApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendar') }),
-            events: createCalendarEventsApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendarEvents') }) }
+            events: createCalendarEventsApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendarEvents') }),
+            // Muse 来源的「先弹卡」(2026-12-19,随用随走第 4 项):停用时撤;处理器只在插件还活着时被调
+            registerSourceOpener: (open: PluginCalendarSourceOpener) => {
+              if (!ctxAlive() || typeof open !== 'function') return () => {}
+              // 停用发生在插件处理的半路:它回的 true 不算(弹出的东西已随停用收掉),让宿主退回整页
+              const guarded = async (req: Parameters<PluginCalendarSourceOpener>[0]): Promise<boolean> => ctxAlive() && (await open(req)) === true && ctxAlive()
+              return scope.own('subscription', registerCalendarSourceOpener(pluginId, guarded), 'calendarSourceOpener')
+            } }
         : {}),
       ensureMember: (dbPath: string, dateColId: string, checkboxColId?: string) => {
         const p = normalizeVaultRel(dbPath)
