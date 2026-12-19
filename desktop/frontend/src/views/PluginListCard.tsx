@@ -9,7 +9,6 @@ import { registerMessages, useI18n } from '../i18n'
 import { pluginWanted, usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { tierList, usePluginWidgetData, type WidgetListRow } from '../amadeus/plugins/pluginWidgets'
-import type { WidgetSurface } from '../amadeus/plugins/types'
 import type { WidgetTier } from '@amadeus-shared/ipc'
 import './homeList.css'
 
@@ -70,7 +69,7 @@ export function HomeList({ rows, footer, empty, hero, groups = true }: { rows: H
 }
 
 /** 插件 manifest 列表卡的卡身。tier 不给 = 经典主页:按中档取数,不截、不放大(照 12-19 之前的样子)。 */
-export function PluginListBody({ pluginId, widgetId, tier, surface }: { pluginId: string; widgetId: string; tier?: WidgetTier; surface: WidgetSurface }): React.JSX.Element {
+export function PluginListBody({ pluginId, widgetId, tier, surface }: { pluginId: string; widgetId: string; tier?: WidgetTier; surface: 'home' | 'dashboard' }): React.JSX.Element {
   const { t, locale } = useI18n()
   const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
   const wanted = usePluginStore((s) => (plugin ? pluginWanted(plugin, s.disabledIds) : false))

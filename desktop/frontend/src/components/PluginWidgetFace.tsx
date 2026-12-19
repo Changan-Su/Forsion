@@ -100,7 +100,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
     const tier = clampTier(tierOfSize(size), widgetTiers(list))
     return (
       <div className="wgt-plugin-list" data-widget-id={id} data-widget-surface={surface} data-widget-tier={tier}>
-        <Suspense fallback={null}><PluginListBody pluginId={ref.pluginId} widgetId={ref.widgetId} tier={tier} surface={surface} /></Suspense>
+        <Suspense fallback={null}><PluginListBody pluginId={ref.pluginId} widgetId={ref.widgetId} tier={tier} surface="dashboard" /></Suspense>
       </div>
     )
   }
