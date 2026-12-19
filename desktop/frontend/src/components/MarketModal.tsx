@@ -69,7 +69,7 @@ import { CODE_TYPES, needsSignIn, SourceConfirm, SourceInfoRow, SourceNavGroup, 
 import { BUILTIN_SKILLS_SH, isSourceCardId, type StoreSourceCatalog } from '../../../shared/storeSources'
 import { ackOf, compactCount, confirmNeededOf, confirmOf, installPlan, isBuiltinCard, pluginRunsCode, publisherOf, storeUnreviewed, upstreamGone, type InstallStep } from '../services/marketCollected'
 import { splitFrontmatter } from '../services/fileKinds' // 收录技能的正文就是 SKILL.md:frontmatter 不当正文画
-import { AdaptationTab, CollectedFacts, CollectedNeeds, CollectedTrustRow, CountChip, PluginPermissionNote, PublisherChip, requirementText, ReviewChip, ScriptsConfirmText, SkillsShLink } from './MarketLabels'
+import { AdaptationTab, AddonEngineNote, CollectedFacts, CollectedNeeds, CollectedTrustRow, CountChip, PluginPermissionNote, PublisherChip, requirementText, ReviewChip, ScriptsConfirmText, SkillsShLink } from './MarketLabels'
 import { sanitizeNetworkPatterns } from '../../../shared/pluginNetwork'
 
 registerMessages({
@@ -1558,7 +1558,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                     ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); if (installAvailable(detail)) void startInstall(detail) }} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
-                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}</div>
+                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}{(!isInstalled(detail) || hasUpdate(detail)) && detailIsAddon && <AddonEngineNote card={detail} id={detail.id} />}</div>
               </div>
                   {detailPlugin && <RequiredPlugins p={detailPlugin} store={depsStore(detailPlugin)} />}
                   {detail.type === 'skill' && !isInstalled(detail) && <SkillAgentPicker hint agents={skillAgents} choice={skillChoice[detail.id] ?? null} disabled={!!installing[detail.id]} onChange={(next) => setSkillChoice((m) => ({ ...m, [detail.id]: next }))} />}

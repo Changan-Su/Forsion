@@ -2,7 +2,7 @@
  *  center(10-25,freshLayout.ts):对话列空着时连同输入区整块居中;按下发送那一刻输入区落回底部、空状态与输入区上方那几条淡出,
  *  没发出去就留在底部、空状态淡回来。rise:从有消息的会话点「新对话」进来 —— 输入区从底部升到中间,空状态到位后再淡入。 */
 import { BrandLogo } from '../../components/BrandLogo'
-import { useLayoutEffect, useRef } from 'react'
+import React, { useLayoutEffect, useRef } from 'react'
 import { useI18n } from '../../i18n'
 import { DROP_EASE, DROP_MS, FRESH_GAP, FRESH_MIN_TOP, freshPlacement, onSend, reducedMotion } from './freshLayout'
 import './chat2.css'
@@ -12,7 +12,8 @@ const SETTLE_MS = 250 // 居中时那一块因内容变高变矮(开场建议晚
 const SETTLE_EASE = 'cubic-bezier(0.16, 1, 0.3, 1)' // --ease-out
 const FADE_MS = 150
 
-export function EmptyState2({ title, subtitle, compact = false, center = false, rise = false }: { title?: string; subtitle?: string; compact?: boolean; center?: boolean; rise?: boolean }) {
+/** children:插件模式点名的空会话卡(views/chat2/ModeCards 的 EmptyModeCard)。拿到原来的品牌图、标题和副标题当 fallback,卡没登记或隐藏时画它;位置与动效照旧。 */
+export function EmptyState2({ title, subtitle, compact = false, center = false, rise = false, children }: { title?: string; subtitle?: string; compact?: boolean; center?: boolean; rise?: boolean; children?: (fallback: React.ReactNode) => React.ReactNode }) {
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
   const riseRef = useRef(rise) // 只认挂载那一刻
@@ -125,13 +126,14 @@ export function EmptyState2({ title, subtitle, compact = false, center = false, 
       if (lift) composer.style.translate = ''
     }
   }, [center])
+  const body = compact ? title : <>
+    <div className="t2-empty-mark"><BrandLogo size={64} /></div>
+    <div className="t2-empty-title">{title || t('chat.emptyTitle')}</div>
+    <div className="t2-empty-sub">{subtitle || t('chat.emptyHint')}</div>
+  </>
   return (
     <div className="t2-empty" ref={ref}>
-      {compact ? title : <>
-        <div className="t2-empty-mark"><BrandLogo size={64} /></div>
-        <div className="t2-empty-title">{title || t('chat.emptyTitle')}</div>
-        <div className="t2-empty-sub">{subtitle || t('chat.emptyHint')}</div>
-      </>}
+      {children ? children(body) : body}
     </div>
   )
 }

@@ -40,7 +40,7 @@ import { MarketCollections, SubscribedCollections } from './MarketCollections'
 import { ContentConfirmNotes, ContentConfirmRows, ContentUnsubscribeDialog, placeAndReport, useContentState, useContentTarget } from './MarketContent'
 import { marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
-import { PluginPermissionNote } from './MarketLabels'
+import { AddonEngineNote, PluginPermissionNote } from './MarketLabels'
 import { pluginRunsCode, storeUnreviewed } from '../services/marketCollected'
 import { UninstallDialog, type UninstallRow } from './UninstallDialog'
 import './MarketAddons.css'
@@ -697,6 +697,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
               : dataAccess ?? (dataRowsOn && <AddonDataRows rows={bases.map((b) => ({ packageId: b.p.packageId, name: b.name }))} value={readData} undecided={undecided} onChange={(next) => setTouched((t0) => ({ ...t0, ...Object.fromEntries(Object.entries(next).filter(([k, v]) => readData[k] !== v)) }))} disabled={busy} />)}
           </div>
           {codeNote && <PluginPermissionNote id={card.id} />}
+          {!content && <AddonEngineNote card={card} id={card.id} />}
           {absorbed && <p className="mk-addon-confirm-note" data-addon-confirm-note="absorbed">{absorbed.version ? t('market.subs.absorbed', { version: absorbed.version }) : t('market.subs.absorbedNoVersion')}</p>}
           {content && <ContentConfirmNotes target={target} />}
           {!switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}

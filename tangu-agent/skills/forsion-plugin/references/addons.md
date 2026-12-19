@@ -653,6 +653,13 @@ and `minAppVersion` stays as the `addon_engine` answer says); the card lists the
 After the user clicks "Use it", Forsion has the engine reload the add-on's engine plugins; code that can't be swapped
 while running shows "takes effect after restart" in Settings.
 
+**Publishing it** (2026-12-19+). The Store accepts it under the base like any add-on and checks the package it hands
+out: `agents/` at the package root is refused; with `tangu-plugins/` or `skills/`, `minAppVersion` must be `x.y.z` (no `v`)
+and at least `2.15.3`. Review treats it as a plugin with engine code (skills-only too). The install card adds one line
+that its engine code (or skills) isn't covered by the data choices; older Forsion versions see the version they need.
+Where add-on tools and skills are off, a Store install is refused before unpacking. An installed one isn't updated in
+place yet: users uninstall it, then install the new version.
+
 **What to tell the user** (in addition to step 6). An add-on **without** tools or skills: only **Load into Forsion**
 (**在 Forsion 中加载**); never point it to Install. An add-on **with** them: which tool or skill it brings and what for;
 first the cost (its UI half then can't read the base's saved data; reading that is left to the tool), then that it

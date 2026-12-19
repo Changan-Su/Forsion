@@ -3290,7 +3290,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 远程污点只存在于本机引擎(hostExec):云端 / thin worker 不带这个键,免得 PG 谓词与网关路由为一个恒空的集合跑一遍。
       const hideRemoteSessions = profile.capabilities.hostExec && !effectiveRemote({ remote, runId });
       // portrait:画像的详情也按这句话召回(11-09 分层),和上面画像注入同一道门(本机、不连通道);分身按身份不给(不看此刻连没连通道)
-      const memoryContext = await buildAgentMemoryContext({ userId, appId, agentSlug: activeAgentSlug, deviceTags: tagCtx, portrait: !standIn && channelBinding === false && !!profile.capabilities.hostExec,
+      const memoryContext = await buildAgentMemoryContext({ userId, appId, agentSlug: activeAgentSlug, ...(modeSpec ? { pluginModeOwner: modeSpec.plugin } : {}), deviceTags: tagCtx, portrait: !standIn && channelBinding === false && !!profile.capabilities.hostExec,
         query: recallQuery, excludeSessionId: sessionId, hideSessionsWithTool, hideRemoteSessions, signal: ac.signal,
         ...(memoryOff ? { memory: false } : {}), ...(pastSessionsOff ? { history: false } : {}) });
       recallStats = { recallEntries: memoryContext.entryIds.length, recallHistory: memoryContext.historyMessageIds.length, recallTruncated: !!memoryContext.truncated };
@@ -3385,7 +3385,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         hostSandbox: runHostSandbox,
         execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
         noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
-        ...(modeSpec ? { modeFace: modeToolFace(modeSpec) } : {}),
+        modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
         remote,

@@ -193,3 +193,4 @@ export const resetMarketAddonsSupport = forgetMarketAddonsSupport
 export function canHaveAddons(item: { id: string; type?: string; addon?: unknown } | null | undefined): boolean {
   return !!item && item.type === 'amadeus-plugin' && !isSourceCardId(item.id) && !item.addon
 }
+

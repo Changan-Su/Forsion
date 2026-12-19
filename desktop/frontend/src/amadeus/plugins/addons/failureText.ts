@@ -67,6 +67,23 @@ registerMessages({
     zh: '插件拓展已关闭，什么都没动。',
     en: 'plugin add-ons are turned off. Nothing was changed.',
   },
+  // 拓展带自己的工具和技能(第 5 期第 7 步):商店装 / 更新这种拓展时主进程拒的几种(原文见 shared/amadeus/ipc.ts、marketInstall.ts)
+  'addonFail.engineOff': {
+    zh: '这个拓展带给 Tangu 的工具或技能，这台 Forsion 还没打开「拓展的工具和技能」，所以没有安装。什么都没动。',
+    en: 'this add-on brings tools or skills for Tangu, and this Forsion doesn’t have add-on tools and skills turned on, so nothing was installed.',
+  },
+  'addonFail.engineAgents': {
+    zh: '这个拓展带了 agents/（Agent 定义），拓展不能带，所以没有安装。请联系作者。',
+    en: 'this add-on carries agents/ (agent definitions), which add-ons can’t, so nothing was installed. Contact its author.',
+  },
+  'addonFail.engineMinApp': {
+    zh: '这个拓展带工具或技能，却没写够高的最低 Forsion 版本，所以没有安装。请联系作者。',
+    en: 'this add-on brings tools or skills but doesn’t declare a high enough minimum Forsion version, so nothing was installed. Contact its author.',
+  },
+  'addonFail.engineInPlace': {
+    zh: '装着的这份带工具或技能，暂时不能直接更新。先在设置 › 插件里卸载它，再装新版。',
+    en: 'the installed copy brings tools or skills and can’t be updated in place yet. Uninstall it in Settings › Plugins first, then install the new version.',
+  },
   'addonFail.generic': {
     zh: '没有完成，详细原因记在开发日志里。可以稍后再试。',
     en: 'it didn’t finish; the details are in the developer log. Try again later.',
@@ -94,6 +111,10 @@ const MESSAGES: Array<[RegExp, string]> = [
   [/the copy that is installed can't be kept \(the backup folder can't be written\), so nothing was replaced/, 'addonFail.keepFailed'],
   [/can't be fingerprinted[\s\S]*nothing was replaced/, 'addonFail.fingerprint'],
   [/install: an installed plugin cannot be turned into an add-on in place/, 'addonFail.notAddonInPlace'],
+  [/add-ons cannot carry engine content \(tangu-plugins\/, skills\/, agents\/\) yet/, 'addonFail.engineOff'],
+  [/add-ons cannot carry agents\//, 'addonFail.engineAgents'],
+  [/add-ons that carry tangu-plugins\/ or skills\/ must declare "minAppVersion"/, 'addonFail.engineMinApp'],
+  [/an add-on that carries tools or skills cannot be updated in place yet/, 'addonFail.engineInPlace'],
 ]
 // rebase 回包的 code(addonRebase.ts start / swap / restore;同一个码可能来自不同动作,那几句不写死是哪个动作:
 // digest = 开始适配 / 重装时有文件读不出,changed = 换上 / 换回时文件刚被改过;slot / not-ready / no-backup / not-swapped 各只出在一个动作上)

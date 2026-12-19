@@ -31,6 +31,8 @@ const atCenter = (win) => win.evaluate(() => {
   const errors = []; win.on('pageerror', (e) => errors.push(e.message))
   await win.waitForSelector('#root'); await win.waitForTimeout(2500)
   for (const t of ['跳过引导', 'Skip']) { const b = win.getByText(t, { exact: true }).first(); if (await b.count()) { await b.click(); break } }
+  await win.evaluate(() => localStorage.setItem('forsion_tangu_achievements_visible', '1')) // 本用例覆盖成就入口已打开的状态(storage 事件不在本窗触发,故 reload)
+  await win.reload(); await win.waitForSelector('#root'); await win.waitForTimeout(2500)
   await win.waitForTimeout(800)
   const fire = async () => {
     await win.keyboard.press('Escape').catch(() => {}); await win.waitForTimeout(120)

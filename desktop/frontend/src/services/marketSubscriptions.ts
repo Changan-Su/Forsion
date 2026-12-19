@@ -44,6 +44,7 @@ import type { MarketCard } from '../types'
 import { windowKind } from '../windowKind'
 import { currentPlatform } from './platform'
 import { marketAddonsSupported } from './marketAddons'
+import { addonEngineOf } from './addonEngineFacts'
 import { getMarketDetail, installMarket, listInstalled, type InstalledItem } from './marketService'
 
 registerMessages({
@@ -151,7 +152,10 @@ function parseList(json: unknown): SubscriptionList {
     const r = raw as Record<string, unknown>
     const itemId = str(r.itemId)
     if (!itemId) return []
-    const item = r.item && typeof r.item === 'object' && str((r.item as { id?: unknown }).id) ? r.item as Subscription['item'] : null
+    const card = r.item && typeof r.item === 'object' && str((r.item as { id?: unknown }).id) ? r.item as NonNullable<Subscription['item']> : null
+    // The Store sends the add-on's package facts (`touches`) beside the card: keep them on it, so the install-here card
+    // and the restore below see what the add-on brings to Tangu (the card's own copy, if any, wins).
+    const item = card && r.touches && typeof r.touches === 'object' && !('touches' in card) ? { ...card, touches: r.touches } as typeof card : card
     const ins = r.install && typeof r.install === 'object' ? r.install as Record<string, unknown> : null
     return [{
       itemId,
@@ -906,6 +910,9 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
     if (item.addon.parents.some((p) => p.placeholder || baseState(p, env.plugins()) !== null)) { skip('base'); continue }
     if (!(await env.fits(s.install))) { skip('incompatible'); continue }
+    // It brings tools or skills to Tangu: never installed in the background; "Install here" shows its card first (the line
+    // that the data choices don't cover that code). Also not counted as a failure while this computer has it switched off.
+    if (addonEngineOf(item)) { skip('engine'); continue }
     // read again right before installing: another round (or window) may have installed it meanwhile
     installed = await env.installed()
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }

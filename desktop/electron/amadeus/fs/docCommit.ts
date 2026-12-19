@@ -57,6 +57,30 @@ async function readOrNull(abs: string): Promise<Buffer | null> {
   }
 }
 
+/** Does `abs` really live inside `root` once symbolic links are followed? A folder link inside the vault can lead anywhere;
+ *  the literal-path check (vault.absPath) does not see that. For a path that does not exist yet, the nearest existing
+ *  ancestor is resolved. Errors other than "missing" reject (unknown is not "inside"). */
+export async function resolvesInside(root: string, abs: string): Promise<boolean> {
+  const realRoot = await fs.realpath(root)
+  let cur = abs
+  const tail: string[] = []
+  for (;;) {
+    try {
+      const real = path.join(await fs.realpath(cur), ...tail)
+      const rel = path.relative(realRoot, real)
+      return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e
+      const up = path.dirname(cur)
+      if (up === cur) return false
+      tail.unshift(path.basename(cur))
+      cur = up
+    }
+  }
+}
+const OUTSIDE = 'Path leads outside the vault (through a symbolic link)'
+
 export interface DocCommitDeps {
   vault: VaultManager
   store: DocStore
@@ -91,6 +115,7 @@ export async function commitDocBytes(deps: DocCommitDeps, relIn: string, bytes: 
     // A leaf symlink: we would compare its target and then rename over the link itself. Refuse.
     const st = await fs.lstat(abs).catch((e: NodeJS.ErrnoException) => { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null; throw e })
     if (st?.isSymbolicLink()) throw new Error('commitBytes does not write through a symbolic link')
+    if (!(await resolvesInside(root, abs))) throw new Error(`commitBytes: ${OUTSIDE}`)
     if (st && !st.isFile()) throw new Error('commitBytes target is not a regular file')
     const before = await readOrNull(abs)
     const current = before ? sha256(before) : null
@@ -141,6 +166,7 @@ export async function readDocBytes(vault: VaultManager, rel: string): Promise<Do
   let abs: string
   try { abs = vault.absPath(rel) } catch { return { ok: false, reason: 'unreadable', error: 'Path is outside the vault' } }
   try {
+    if (!(await resolvesInside(vault.getRoot()!, abs))) return { ok: false, reason: 'unreadable', error: OUTSIDE }
     const bytes = await readOrNull(abs)
     if (!bytes) return { ok: false, reason: 'missing' }
     return { ok: true, bytes, version: sha256(bytes) }

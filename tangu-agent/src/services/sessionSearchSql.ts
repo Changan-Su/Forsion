@@ -35,6 +35,16 @@ export function sessionAgentPredicate(scope: SessionToolScope, alias = 's'): { s
   params: [DEFAULT_AGENT_SLUG, DEFAULT_AGENT_SLUG, slug] };
 }
 
+/** 「会话不是插件模式的」谓词(agent_config.mode 以 plugin: 开头的排除):过去会话检索不把插件模式里的对话当普通历史带回。
+ *  坏 JSON 已被归属谓词挡掉,这里只看合法对象。 */
+export function notPluginModeSql(alias = 's', dbType: string = getDbType()): string {
+  const col = `${alias}.agent_config`;
+  if (dbType === 'sqlite') {
+    return `NOT COALESCE(${col} IS NOT NULL AND json_valid(${col}) AND json_type(${col}) = 'object' AND COALESCE(json_extract(${col}, '$.mode'), '') LIKE 'plugin:%', 0)`;
+  }
+  return `NOT COALESCE(jsonb_typeof(${col}) = 'object' AND COALESCE(${col} ->> 'mode', '') LIKE 'plugin:%', false)`;
+}
+
 /** 「chat_messages tc 这行调过 tool」(tool_calls 两方言都 CAST 成文本比;工具名里的 _ 经 likePattern 转义)。
  *  召回藏匿(noToolCallPredicate)与 Historian 跳过自动记忆提取(sessionCalledTool)共用这一个判据,改一处即两处。 */
 const toolCallMatch = (tool: string): { sql: string; params: string[] } =>
@@ -68,7 +78,7 @@ async function searchScopedSessions(input: SessionSearchInput): Promise<SessionH
   const messageChars = bounded(input.messageChars, SESSION_RECALL_MESSAGE_CHARS);
   const terms = input.terms.slice(0, 5).map((term) => term.slice(0, MAX_TERM_CHARS).toLowerCase()).filter(Boolean);
   const limit = Math.min(50, Math.max(1, Math.floor(input.limit) || 10));
-  const conditions = ["s.user_id = ?", "s.app_id = ?", "s.kind = 'user'", ownership.sql];
+  const conditions = ["s.user_id = ?", "s.app_id = ?", "s.kind = 'user'", ownership.sql, notPluginModeSql('s')];
   const params: unknown[] = [input.userId, input.appId, ...ownership.params];
   if (input.excludeSessionId) { conditions.push('s.id <> ?'); params.push(input.excludeSessionId); }
   if (input.excludeSessionsWithTool) {

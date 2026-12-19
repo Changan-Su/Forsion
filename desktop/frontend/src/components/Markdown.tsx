@@ -25,6 +25,8 @@ import { ChatEmbed, type EmbedCtx } from './ChatEmbed'
 import { whenNear } from '../lib/nearViewport'
 import { installCopyTex } from './selectionBar/selectionMarkdown'
 import { markdownSnapshot, remarkHeadingAnchors, type MarkdownSnapshot } from './streamingMarkdown'
+import { citeTarget, remarkModeProse, type ModeTerm } from './modeProse'
+import { ProseBlock, ProseMsgContext } from './ModeProseBlocks'
 
 /** 网页链接的悬停预览卡(ChatLinkCard)。⚠️ 缺省关、只由聊天回答开:本组件还给市场 README / 收件箱 / 更新日志渲第三方文本,
  *  那里的链接不该一悬停就让引擎去问 GitHub。 */
@@ -295,8 +297,25 @@ type MarkdownProps = {
   breaks?: boolean
   /** Live chat: cache stable blocks and defer highlighting of the growing tail. */
   streaming?: boolean
+  /** 插件模式点名的宿主通用排版(steps / hint / cite / terms);不给 = 围栏原样当代码块。 */
+  prose?: ReadonlySet<string>
+  /** prose 含 terms 时的词表(调用方缓存好再传,引用稳定)。 */
+  terms?: readonly ModeTerm[] | null
+  /** 这段属于哪条消息:折叠提示的展开状态按它记。 */
+  proseKey?: string
+  /** 同一条消息分几段渲染时,这一段的块位置从哪儿起算(各段错开,块序号不撞)。 */
+  proseBase?: number
 }
-const MD_COMPONENTS = { pre: CodeBlock, a: WikiAnchor, p: Para, td: Td, th: Th, img: MdImage, div: MathBox }
+const CiteOpen = ({ file, page, label }: { file: string; page?: number; label: string }) => {
+  const run = useContext(RunContext)
+  const cwd = useContext(ChatFileContext)?.source.cwd ?? run?.cwd
+  const vault = usePageStore((s) => s.vaultRoot)
+  const abs = citeTarget(file, cwd, [cwd, vault])
+  if (!abs) return null
+  return <div className="mode-cite-foot"><ChatWikiLink inner={`${abs}${page ? `#page=${page}` : ''}|${label}`} /></div>
+}
+const ProseOrMath = (p: any) => (p['data-prose'] ? <ProseBlock props={p} Open={CiteOpen} /> : <MathBox {...p} />)
+const MD_COMPONENTS = { pre: CodeBlock, a: WikiAnchor, p: Para, td: Td, th: Th, img: MdImage, div: ProseOrMath }
 
 /** Native cards share the reading grammar, formulas and file-link handling with chat.
  * Extra transforms run after wiki parsing, so computed strings stay inert text.
@@ -322,12 +341,13 @@ export function ReadOnlyMarkdown({ content, transforms = [], allowWebLink }: {
 
 /** Memoized parser/render boundary: stable blocks keep their React tree and DOM while the
  * trailing Markdown changes. Reference-style links/footnotes use the full-document path. */
-const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 0, breaks, streaming = false }: Pick<MarkdownProps, 'content' | 'anchorPrefix' | 'breaks' | 'streaming'> & { headingStart?: number; files?: ChatFileIndex }) => (
+const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 0, breaks, streaming = false, prose, terms, offset = 0 }: Pick<MarkdownProps, 'content' | 'anchorPrefix' | 'breaks' | 'streaming' | 'prose' | 'terms'> & { headingStart?: number; files?: ChatFileIndex; offset?: number }) => (
   <StreamingContext.Provider value={streaming}>
     <ReactMarkdown
       remarkPlugins={[remarkCachedParse, remarkWiki,
         ...(files?.pattern ? [() => remarkFileRefs(files)] : []),
-        ...(breaks ? [remarkSoftBreaks] : []), [remarkHeadingAnchors, { prefix: anchorPrefix, start: headingStart }]]}
+        ...(breaks ? [remarkSoftBreaks] : []), [remarkHeadingAnchors, { prefix: anchorPrefix, start: headingStart }],
+        ...(prose?.size ? [() => remarkModeProse({ prose, terms, base: offset })] : [])]}
       rehypePlugins={[rehypeCachedKatex, rehypeMathBox]}
       components={MD_COMPONENTS}
       urlTransform={urlTransform}
@@ -336,7 +356,7 @@ const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 
 ))
 
 export const Markdown: React.FC<MarkdownProps> = React.memo(
-  ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false }) => {
+  ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false, prose, terms, proseKey, proseBase = 0 }) => {
     const previous = React.useRef<MarkdownSnapshot | undefined>(undefined)
     // \( \[ 由解析器直接认(remarkLlmMath),不再先用正则改写源文。
     const normalized = content
@@ -354,15 +374,15 @@ export const Markdown: React.FC<MarkdownProps> = React.memo(
         <EmbedContext.Provider value={embeds}>
           <LinkCardContext.Provider value={linkCards}>
            <CiteContext.Provider value={cites}>
-            <ChatFileContext.Provider value={files}><CodeHeadContext.Provider value={codeHead}>
+            <ChatFileContext.Provider value={files}><CodeHeadContext.Provider value={codeHead}><ProseMsgContext.Provider value={proseKey ?? null}>
               {snapshot && !snapshot.whole ? snapshot.chunks.map((part, i) => (
                 <React.Fragment key={part.offset}>
                   {i > 0 && '\n'}
                   <MarkdownPart files={files} content={part.content} anchorPrefix={anchorPrefix} headingStart={part.headingStart} breaks={breaks}
-                    streaming={streaming && i >= snapshot.chunks.length - 2} />
+                    streaming={streaming && i >= snapshot.chunks.length - 2} prose={prose} terms={terms} offset={proseBase + part.offset} />
                 </React.Fragment>
-              )) : <MarkdownPart files={files} content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} />}
-            </CodeHeadContext.Provider></ChatFileContext.Provider>
+              )) : <MarkdownPart files={files} content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} prose={prose} terms={terms} offset={proseBase} />}
+            </ProseMsgContext.Provider></CodeHeadContext.Provider></ChatFileContext.Provider>
            </CiteContext.Provider>
           </LinkCardContext.Provider>
         </EmbedContext.Provider>
