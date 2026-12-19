@@ -300,7 +300,6 @@ registerMessages({
   'agentProfile.startFrom': { zh: '从…开始', en: 'Start from…' },
   'agentProfile.startBlank': { zh: '从零开始', en: 'Start from scratch' },
   'agentProfile.startCopy': { zh: '复制已有 Agent…', en: 'Copy an existing Agent…' },
-  'agentProfile.startCopyHint': { zh: '带上它的指令和人格', en: 'Brings its instructions and persona' },
   'agentProfile.copyReplaceAsk': { zh: '用它的指令和人格替换已填的内容？', en: 'Replace what you\'ve written with its instructions and persona?' },
   'agentProfile.copyReplace': { zh: '替换', en: 'Replace' },
   'agentProfile.startCopiedFrom': { zh: '已带上 {name} 的指令和人格', en: 'Using the instructions and persona of {name}' },

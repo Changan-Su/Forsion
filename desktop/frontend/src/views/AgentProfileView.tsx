@@ -685,7 +685,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const copiedName = startFrom ? agentName((roster || []).find((a) => a.slug === startFrom) || { name: startFrom }) : ''
   const startItems: CapabilityMenuItem[] = [
     { id: 'scratch', label: t('agentProfile.startBlank'), selected: !startFrom, onSelect: () => { if (startFrom) { patch({ systemPrompt: '', soul: '' }); setStartFrom('') } } },
-    { id: 'copy', label: t('agentProfile.startCopy'), hint: startFrom ? t('agentProfile.startCopiedFrom', { name: copiedName }) : t('agentProfile.startCopyHint'), selected: !!startFrom, onSelect: () => setPickCopy(true) },
+    { id: 'copy', label: t('agentProfile.startCopy'), hint: startFrom ? t('agentProfile.startCopiedFrom', { name: copiedName }) : undefined, selected: !!startFrom, onSelect: () => setPickCopy(true) },
   ]
   // 已填了指令或人格再选「复制」:先问一句再覆盖;两个框都空就直接填
   const applyCopy = (a: Pick<NormalAgentDef, 'slug' | 'systemPrompt' | 'soul'>) => { patch({ systemPrompt: a.systemPrompt || '', soul: a.soul || '' }); setStartFrom(a.slug) }
