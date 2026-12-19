@@ -2,6 +2,9 @@
  * ② 外观:风格 / 明暗 / 主题色 / 背景色,右边实时预览(ThemePreview,和设置 › 外观同一个)。即选即生效,后面几屏就是这个样子。
  * 两根颜色轴独立(主题色只换 accent 家族,背景色只换底 / 文字 / 边线族;别退回 2026-08-29 前的耦合写法)。字体留在设置里。
  * 明暗三选一用 LCL 的看法胶囊(ViewModeSwitch spec,滑块会动、跟动效主题走;11-08 换掉手写的 .ob3-seg)。
+ * 毛玻璃质感(12-19,方案页 docs/ToBeImproved/首启引导毛玻璃方案_2026-12-19):明暗下面一行关 / 开两档,和设置 › 外观里那个开关是同一份(useTheme.glass)。
+ * 初值就是 store 里的 glass(theme/glassDefault.ts 的规则:存过的照用户的,没存过 Windows 关、其余开);只有用户点了才 setGlass 写存储,
+ * 不点、跳过引导都不写,平台缺省照旧生效。手机引导不出这一行。
  * variant 'phone'(手机引导,11-13):没有风格那一栏和右边的预览 —— 窄屏上它们会把明暗 / 颜色挤到下面去;改了马上就能在整个 App 上看到,
  * 不需要另画一个小预览。窄栏一列。设置 › 外观不用这个组件,不受影响。
  */
@@ -28,6 +31,8 @@ export function ThemeScreen(p: ThemeProps): React.ReactNode {
   const setBg = useTheme((s) => s.setBg)
   const bgSeed = useTheme((s) => s.bgSeed)
   const setBgSeed = useTheme((s) => s.setBgSeedValue)
+  const glass = useTheme((s) => s.glass)
+  const setGlass = useTheme((s) => s.setGlass)
   const dark = p.themeMode === 'dark'
   const forced = forcedSchemeForLanguage(p.themeLang)
   const mode = forced ?? p.themeModePref
@@ -59,6 +64,15 @@ export function ThemeScreen(p: ThemeProps): React.ReactNode {
             }} /></div>
             {forced && <small className="ob3-note">{t('settings.theme.modeLockedHint')}</small>}
           </div></div>
+        {!phone && <div className="ob3-field"><span>{t('settings.theme.glassLabel')}</span>
+          <div className="ob3-mode" data-ob-glass="">
+            <ViewModeSwitch spec={{
+              value: glass ? 'on' : 'off', ariaLabel: t('settings.theme.glassLabel'), radio: true,
+              modes: [{ value: 'off', label: t('ob3.theme.glassOff') }, { value: 'on', label: t('ob3.theme.glassOn') }],
+              onChange: (v) => setGlass(v === 'on'),
+            }} />
+            <small className="ob3-note">{t('ob3.theme.glassHint')}</small>
+          </div></div>}
         <div className="ob3-field"><span>{t('settings.theme.accentLabel')}</span>
           <div className="ob3-sw" role="radiogroup" aria-label={t('settings.theme.accentLabel')}>
             {skins.map((sk) => <button key={sk.id} type="button" role="radio" aria-checked={sk.id === p.themeSkin} className={sk.id === p.themeSkin ? 'on' : ''}

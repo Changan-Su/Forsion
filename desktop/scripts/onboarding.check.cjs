@@ -1,5 +1,6 @@
 /**
  * check:first-run —— 首启引导六屏(欢迎 / 开始 / 外观 / 关于你 / 插件 / 团队)在真 Electron 里走一遍。
+ * 外观屏的「毛玻璃质感」:初值按平台缺省、没点不写存储、点了写 forsion_glass。
  * 跳过引导 → 主页输入框下面「电脑历史还没开」那一行(出现、同意说明、✕ 不再提醒;动过电脑历史的不出)也在这里。
  * 隔离 home + 桩引擎(模型、卜算子配置、human/MEMORY.md、Agent 名单都由桩回,写入全记下来核对)。不登录、不授任何权限。
  * - 电脑历史连的是真主进程:macOS 指向不存在的 socket,Windows 指向不存在的助手可执行文件,绝不拉起这台机器上真的
@@ -255,7 +256,25 @@ async function main() {
     await win.locator('[data-channel="key"]').click(); await win.waitForSelector('[data-ob-keyform]')
     await geometry('zh-start-keyform', { mustFit: true })
     await win.locator('[data-ob-keyform] button', { hasText: '返回' }).click(); await win.waitForSelector('[data-ob-keyform]', { state: 'detached' })
-    await next(); await ready.theme(); await next(); await ready.you()
+    await next(); await ready.theme()
+    // 外观屏的「毛玻璃质感」:初值按平台缺省(Windows 关、其余开),没点不写存储;点了写 forsion_glass(和设置 › 外观那个开关同一份)
+    {
+      const platform = await win.evaluate(() => window.tangu?.platform)
+      const winDefault = platform === 'win32'
+      const stored = () => win.evaluate(() => localStorage.getItem('forsion_glass'))
+      const picked = () => win.locator('[data-ob-glass] [role="radio"][aria-checked="true"]').innerText()
+      assert.equal(await stored(), null, 'a new user has no stored glass value')
+      assert.equal((await picked()).trim(), winDefault ? '关' : '开', `glass starts at the platform default (${platform})`)
+      await geometry('zh-theme-glass', { mustFit: true })
+      await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '开' : '关' }).click()
+      assert.equal(await stored(), winDefault ? 'on' : 'off', 'picking writes forsion_glass')
+      assert.equal(await win.evaluate(() => document.documentElement.dataset.glass), winDefault ? 'on' : 'off', 'picking applies right away')
+      assert.equal((await picked()).trim(), winDefault ? '开' : '关')
+      await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '关' : '开' }).click()
+      await win.evaluate(() => localStorage.removeItem('forsion_glass'))
+      console.log(`PASS onboarding glass: starts ${winDefault ? 'off' : 'on'} on ${platform}, untouched = nothing stored, a pick is stored and applied`)
+    }
+    await next(); await ready.you()
     // 关于你(方案 A):新装机的英文模板当空 —— 三问都是空的、占位看得见、自由框折叠着
     assert.equal(await win.locator('[data-ob-you-name]').inputValue(), '', 'the seeded template reads as empty')
     assert.equal(await win.locator('[data-ob-you] textarea').count(), 0, 'the free box starts folded')
