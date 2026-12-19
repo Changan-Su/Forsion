@@ -8,7 +8,7 @@ import './standalone' // 测试不走 activateTangu:自己装 Tangu 的 store �
 const EXPECTED = [
   'achievementsOpen', 'activeId', 'activeSpecial', 'activeWorkspaceKey', 'addCloudProject', 'addLocalWorkspace',
   'adoptSession', 'agentAvatars', 'agentDefs', 'answerInquiry', 'appendRefs', 'archiveSession', 'archivedSessions',
-  'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
+  'authAsked', 'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
   'clearJumpTarget', 'clearPendingChatQuote', 'clearSteerRestore', 'cloneGitProject', 'closeAchievements',
   'closeFeedback', 'closeMarket', 'closeSettings', 'cloudProjects', 'compact', 'compactingBySession',
   'configBySession', 'connMessage', 'connState', 'connect', 'connectOnce', 'continueRun', 'createInWorkspace', 'ctxInfoBySession',
@@ -18,7 +18,7 @@ const EXPECTED = [
   'ensureHistoryDepth', 'ensureProjectSettings', 'ensureSoloSession', 'ensureTeamSession', 'failedBySession', 'feedbackDraft', 'feedbackOpen', 'filePreview',
   'focusDirs', 'focusModelId', 'groupVoting', 'handleAuthExpired', 'historyLoading', 'historyTail', 'homeDir', 'humanDeskAct', 'humanDeskBySession', 'hydrateTeamWork',
   'jumpTarget', 'llmRetryBySession', 'loadProjectIcon', 'loadSessionHistory', 'marketOpen', 'marketTarget',
-  'mergeBackgroundSubChats', 'messagesBySession', 'modelsResp', 'moveSessionToProject', 'newChatCfg', 'newChatModel',
+  'mergeBackgroundSubChats', 'messagesBySession', 'modelsFailed', 'modelsResp', 'moveSessionToProject', 'newChatCfg', 'newChatModel',
   'newChatWs', 'newSession', 'onPluginInstalled', 'onboarding', 'onboardingUpdate', 'openAchievements',
   'openFeedback', 'openMarket', 'openSettings', 'openWorkspaceKeys', 'patchConfig', 'patchDesk', 'patchMessage',
   'patchSessionConfig', 'pendingChatQuote', 'pendingDraft', 'pendingShare', 'pollSession', 'projectIconUrls',

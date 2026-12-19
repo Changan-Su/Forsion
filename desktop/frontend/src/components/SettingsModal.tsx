@@ -567,6 +567,7 @@ export const SettingsModal: React.FC<{
   const catalogGeneration = useRef(0)
   const catalogRequest = useRef(0)
   const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsFailed, setModelsFailed] = useState(false)
   // Electron 托管后端(window.tangu 缺省=浏览器调试,隐藏 managed UI)
   const isDesktop = !!window.tangu?.backendStatus
   // Forsion 账号面(登录 / 登出 / 切号)住在内置包 Forsion Extend 里:forsionLogin 是它的桥键,没装 Extend 就没有 Forsion 子页与登录入口
@@ -1256,10 +1257,10 @@ export const SettingsModal: React.FC<{
     setModelsLoading(true)
     try {
       const response = await listModels(cfg ? connectionTarget(cfg) : homeTarget())
-      if (request === catalogRequest.current) setModels(response) // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
+      if (request === catalogRequest.current) { setModels(response); setModelsFailed(false) } // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
     } catch (e: any) {
       if (request !== catalogRequest.current) return
-      setModels(null)
+      setModels(null); setModelsFailed(true)
       setTestResult(e?.message || t('settings.model.loadFailed'))
     } finally {
       if (request === catalogRequest.current) setModelsLoading(false)
@@ -2563,7 +2564,7 @@ export const SettingsModal: React.FC<{
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
-                    models={models} loading={modelsLoading} onRefresh={() => void loadModels()}
+                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels()}
                     chatModelId={draft.modelId || ''} imageModelId={draft.imageModelId || ''}
                     onChat={(modelId) => { setDraft((d) => ({ ...d, modelId })); p.onConfigChange({ modelId }) }}
                     onImage={(imageModelId) => { setDraft((d) => ({ ...d, imageModelId })); p.onConfigChange({ imageModelId }) }}

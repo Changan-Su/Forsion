@@ -325,7 +325,9 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const dashPath = useVaultRelParam(leaf, 'dashPath')
   const isObject = dashPath.startsWith('plugin:')
   const isMuse = dashPath.startsWith('plugin:forsion-home/agent/') || dashPath === 'plugin:forsion-home/muse/Muse.dashboard.md'
-  const locked = isMuse || leaf.params.locked !== false
+  // frozen:主页正画着缓存副本,没读到真文件前不许进排版
+  const frozen = leaf.params.frozen === true
+  const locked = isMuse || frozen || leaf.params.locked !== false
   const mode = useTheme((s) => s.mode)
   const manifest = usePageStore((s) => s.manifest)
   const blocks = usePageStore((s) => s.blocks)
@@ -422,7 +424,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   // 布局与 pin 串在**同一份 fmExtra** 上一次写完:两笔会拆两个 undo 步,中间态还会被外部回灌撞上。
   useEffect(() => {
     if (!manifest || activePage !== dashPath || !ids.length) return
-    if (!read3.ok || stale) return
+    // 只读画面(主页缓存、重读中)不自愈:写进去也落不了盘,只会把它标成「改过」而换掉整个 store
+    if (frozen || !read3.ok || stale) return
     const nextLayout = reconcileGrid(layout, ids)
     const nextPins = readPins.ok ? reconcilePins(pins, ids) : null
     if (!nextLayout && !nextPins) return
@@ -430,7 +433,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     if (nextLayout) fm = setDash3InFm(fm, nextLayout) ?? fm
     if (nextPins) fm = setDash3PinsInFm(fm, nextPins) ?? fm
     writeFm(fm)
-  }, [ids, layout, pins, manifest, activePage, dashPath, read3.ok, readPins.ok, stale]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ids, layout, pins, manifest, activePage, dashPath, read3.ok, readPins.ok, stale, frozen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 响应式列数:唯一的「几何计算」。窗口宽度 → 12 的偶因数里放得下的最大那档。
   const hostRef = useRef<HTMLDivElement>(null)
@@ -1194,6 +1197,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
         <button
           className={`amx-mode-btn dash3-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashgrid.editLayoutTip') : t('dashgrid.done')}
+          disabled={frozen}
           onClick={() => leaf.setParams({ ...leaf.params, locked: !locked })}
         >
           {locked ? <Pencil size={13} /> : <Check size={14} />}
