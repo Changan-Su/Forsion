@@ -5,7 +5,7 @@ import { closePreview, OverlayAt } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { agentName } from '../../agentName'
 import { useHomeAgentAvatars, useHomeAgentDefs } from '../../stores/homeCatalog'
-import { recipientOptions } from './recipients'
+import { recipientOptions, type RecipientOption } from './recipients'
 import { discussions, refreshFeed, useFeed, type Interaction } from '../../stores/activitySource'
 import { useMailboxes } from '../../stores/agentMail'
 import { ReferenceButton } from './ReferenceButton'
@@ -92,18 +92,24 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
     agents: agents.map(p => ({ key: p.key, uid: p.uid, unread: (p.events?.filter(e => e.unread).length ?? 0) + (mailbox(p.uid)?.unread ?? 0) })),
   })
   const shut = (focus: boolean) => { setAt(null); if (focus) btn.current?.focus() }
+  const plain = !agents.length && !uid
+  // 名单清空、标题退回纯文本时,菜单状态一起收掉,别留一个看不见的菜单吃 Esc
+  useEffect(() => { if (plain) setAt(null) }, [plain])
   useEffect(() => {
-    if (!at) return
+    if (!at || plain) return
     // 捕获阶段先拿到 Esc:菜单开着时只关菜单,不让弹窗跟着收起
     const esc = (e: KeyboardEvent) => { if (e.key !== 'Escape' || e.isComposing) return; e.preventDefault(); e.stopPropagation(); shut(true) }
     window.addEventListener('keydown', esc, true)
-    requestAnimationFrame(() => (menu.current?.querySelector<HTMLElement>('[aria-checked=true]') ?? menu.current?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus())
-    return () => window.removeEventListener('keydown', esc, true)
-  }, [at])
-  const label = uid && person ? t('activity.titleOf', { name: name(uid) }) : t('activity.title')
-  if (!agents.length && !uid) return <strong className="act-title">{label}</strong>
+    const raf = requestAnimationFrame(() => (menu.current?.querySelector<HTMLElement>('[aria-checked=true]:not(:disabled)') ?? menu.current?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus())
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', esc, true) }
+  }, [at, plain])
+  // 标题写当前项的名字(重名带 slug,同菜单);找不到人时退回「动态」,菜单里那行错误项照旧
+  const current = options.find(o => o.current && o.kind === 'agent')
+  const label = current ? t('activity.titleOf', { name: current.label }) : t('activity.title')
+  if (plain) return <strong className="act-title">{label}</strong>
   const open = () => { const r = btn.current!.getBoundingClientRect(); setAt(v => v ? null : { x: r.left, y: r.bottom + 4, top: r.top }) }
   const move = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Tab') { e.preventDefault(); shut(true); return }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
     e.preventDefault()
     const rows = [...(menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
@@ -113,7 +119,8 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
       : e.key === 'ArrowDown' ? (i + 1) % rows.length : i < 0 ? rows.length - 1 : (i - 1 + rows.length) % rows.length
     rows[next].focus()
   }
-  const choose = (value: string | null) => { shut(true); if (value !== uid) change(value) }
+  // 已打勾的那行(含信箱别名进来的)只关菜单,不重置当前视图
+  const choose = (o: RecipientOption) => { shut(true); if (!o.current) change(o.value) }
   return <>
     <button ref={btn} type="button" className="act-title" aria-haspopup="menu" aria-expanded={!!at} aria-label={t('activity.recipient') + ' · ' + label}
       onClick={open} onKeyDown={e => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !at) { e.preventDefault(); open() } }}>
@@ -126,8 +133,8 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
       {options.map(o => {
         const url = o.kind === 'me' ? me : o.kind === 'agent' ? avatars[o.slug] : undefined
         return <button key={o.kind + (o.value ?? '')} type="button" role="menuitemradio" aria-checked={o.current} disabled={o.kind === 'error'}
-          data-recipient={o.value ?? 'me'} onClick={() => choose(o.value)}>
-          {url ? <img className="ibx-ava" src={url} alt=""/> : <span className="ibx-ava-fallback">{(o.label || '?').slice(0, 1).toUpperCase()}</span>}
+          data-recipient={o.value ?? 'me'} tabIndex={-1} onClick={() => choose(o)}>
+          {url ? <img className="ibx-ava" src={url} alt=""/> : <span className="ibx-ava-fallback" aria-hidden="true">{(Array.from(o.label)[0] ?? '?').toUpperCase()}</span>}
           <span className="act-recipient-name">{o.label}</span>
           {o.count > 0 && <span className="act-recipient-count">{o.count}</span>}
           <Check size={14} aria-hidden="true" className="act-recipient-check" style={{ visibility: o.current ? 'visible' : 'hidden' }}/>
