@@ -1,13 +1,14 @@
 /** Full ChatView child conversation + Agent loadout UI. Isolated Electron, no user data.
- *  12-19:设缺省 Space 为 Tangu 再重载后,渲染进程约 3–5s 进入不停的重渲染(100% CPU,evaluate / 截图 / app.close 都不回),
- *  这是产品卡死不是台架过时 —— 点 Atlas team 那一行超时(早于卡死时能解析到行,晚于则连行都解析不到)。复现:
- *  `AP_DIAG=/tmp/ap.jsonl npm run check:agentprofile`,看时间线里的 evalTimeout 和栈样本(ChatView → TaskSummary → HumanDeskCard 一直在渲)。 */
+ *  12-19:设缺省 Space 为 Tangu 再重载后渲染线程死循环(100% CPU,evaluate / 截图 / app.close 都不回)—— 根因是对话列直属子节点
+ *  HistorianStatus 与正文 ErrorBoundary 同 key(ChatView.tsx 那条 ⚠️),已修;:421 之后断言正文只有一份。
+ *  再卡死时取证:`AP_DIAG=<文件> npm run check:agentprofile`(lib/render-loop-diag.cjs:时间线、栈样本、谁在排更新、对话列 DOM 与 fiber)。 */
 const electron = require('./lib/launch-electron.cjs')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const assert = require('assert/strict')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
+const { startDiag } = require('./lib/render-loop-diag.cjs')
 const ROOT = path.join(__dirname, '..')
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-agent-profile-'))
 // 无根会话:项目会话的右栏自 09-22 起是 PROJECT 详情(check:projectdetails 覆盖),本仪器盯的是 Agent 详情 / 装备 UI 本身
@@ -343,7 +344,7 @@ async function run() {
       return agentForm
     }
     if (process.argv.includes('--create-only')) {
-      // 只验创建页草稿态:不设缺省 Space、不重载(重载后的卡死见头注),从 Ribbon 进 Tangu
+      // 只验创建页草稿态:不设缺省 Space、不重载,从 Ribbon 进 Tangu(快速跑这一段用)
       await win.locator('.rb-btn[aria-label="Tangu"]').first().click()
       await win.locator('.t2o-head [data-act="agents"]').click()
       const roster = win.locator('.agents-roster')
@@ -354,28 +355,10 @@ async function run() {
       return
     }
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
-    const cdp = process.env.AP_DIAG ? await win.context().newCDPSession(win) : null
-    let pausedAt = null
-    const scripts = {}
-    if (cdp) { cdp.on('Debugger.scriptParsed', (e) => { scripts[e.scriptId] = e.url.split('/').pop().slice(0, 12) }); cdp.on('Debugger.paused', (e) => { const fr = (f) => `${f.functionName || '(anon)'}@${scripts[f.location.scriptId] || '?'}:${f.location.lineNumber + 1}`; pausedAt = { sync: e.callFrames.slice(0, 80).map(fr).join(' < ') } }); await cdp.send('Debugger.enable') }
+    let diag = null
+    if (process.env.AP_DIAG) diag = await startDiag(win, app, process.env.AP_DIAG)
     await win.reload()
-    // 仪器(AP_DIAG=<文件>):重载后每 3s 记一次启动画面 / 会话行 / rAF;evaluate 不回 = 渲染线程卡死,改用 Debugger.pause 取栈样本
-    if (process.env.AP_DIAG) {
-      const t0 = Date.now()
-      const out = (o) => fs.appendFileSync(process.env.AP_DIAG, JSON.stringify({ t: Date.now() - t0, ...o }) + '\n')
-      out({ rendererPid: await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getOSProcessId()), mainPid: app.process().pid })
-      for (let i = 0; i < 25; i++) {
-        const snap = await Promise.race([win.evaluate(() => new Promise((res) => { const s = document.getElementById('tangu-splash'); const rows = [...document.querySelectorAll('.t2s-srow, .t2o-row')]; const a = rows.find((e) => e.textContent.includes('Atlas team')); let top = null; if (a) { const b = a.getBoundingClientRect(); const el = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); top = el === a || a.contains(el) ? 'self' : el?.className?.toString().slice(0, 60) } const base = { href: location.href.slice(0, 80), splash: s ? { cls: s.className, ds: { ...s.dataset } } : null, vis: document.visibilityState, rows: rows.length, top, space: document.querySelector('.rb-btn[aria-pressed="true"], .rb-btn.active')?.getAttribute('aria-label') }; let done = false; requestAnimationFrame(() => { if (!done) { done = true; res({ ...base, raf: true }) } }); setTimeout(() => { if (!done) { done = true; res({ ...base, raf: false }) } }, 1000) })), new Promise((r) => setTimeout(() => r({ evalTimeout: true }), 2000))])
-        out(snap)
-        if (snap.evalTimeout && !pausedAt) {
-          // 渲染线程卡死时 evaluate 不回;Debugger.pause 走中断能停下来,取 8 个栈样本看在转什么
-          const SKIP = /^(commit|recursively|performWork|performSync|flushSync|processRoot|renderRoot|workLoop|beginWork|completeWork|completeUnitOfWork|updateFunctionComponent|renderWithHooks|reconcile|mountIndeterminate|updateMemo|safelyAttachRef|runWithFiberInDEV|\(anon\):9584)/
-          for (let k = 0; k < 8; k++) { pausedAt = null; cdp.send('Debugger.pause').catch(() => {}); for (let w = 0; w < 10 && !pausedAt; w++) await new Promise((r) => setTimeout(r, 200)); out({ k, top: pausedAt?.sync.split(' < ').filter((x) => !SKIP.test(x)).slice(0, 10).join(' < ') }); await cdp.send('Debugger.resume').catch(() => {}); await new Promise((r) => setTimeout(r, 300)) }
-          break
-        }
-        await new Promise((r) => setTimeout(r, 1000))
-      }
-    }
+    if (diag) await diag.watch()
     // Ribbon 按钮用 aria-label + 自绘浮签(data-rb-tip),不再挂原生 title —— 按无障碍名称找
     await win.locator('.rb-btn[aria-label="Tangu"]').first().waitFor({ timeout: 15_000 })
     assert.equal(await win.locator('.rb-btn[aria-label="Tangu"]').count() > 0, true, 'Tangu Space must not collide with the Agents label')
@@ -508,6 +491,10 @@ async function run() {
     }
     const teamRow = win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Atlas team' }).first()
     await teamRow.click()
+    // 12-19 回归:对话列直属子节点里 HistorianStatus 与正文 ErrorBoundary 同 key(会话 id)→ 正文一份份叠、渲染线程死循环。
+    // 正文必须只有一份;卡死时 evaluate 不回,用超时给出明确报错(取证:AP_DIAG=<文件> 见 lib/render-loop-diag.cjs)
+    const bodies = await Promise.race([win.locator('.t2-chat-col > .t2-chat-body').count(), new Promise((r) => setTimeout(() => r('renderer stuck'), 10_000))])
+    assert.equal(bodies, 1, 'one chat body per chat column (duplicate sibling keys stack bodies and loop the renderer)')
     await win.locator('[data-team-desk="status"] [data-slug="research"]').click()
     const panel = win.locator('.child-chat-panel')
     await panel.locator('[data-chat-surface="child-chat"]').waitFor()
