@@ -177,7 +177,7 @@ const PROBE = `(() => {
   // 项目区(被复用进 .t2o 的 SidebarPane):组头 / 二级行
   const groups = all(orbit, '.t2s-group').filter(vis)
   const folderRows = all(orbit, '.t2s-folder-row').filter(vis)
-  const srows = all(orbit, '.t2s-srow').filter((e) => vis(e) && !e.classList.contains('t2s-archived-toggle'))
+  const srows = all(orbit, '.t2s-srow').filter((e) => vis(e) && !e.classList.contains('t2s-archived-row'))
   const srow = srows[0] || null
   const srowLead = q(srow, '.t2s-lead')
   const srowScroller = srow ? scrollerOf(srow) : null

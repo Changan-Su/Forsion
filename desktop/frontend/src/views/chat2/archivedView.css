@@ -1,0 +1,102 @@
+/* 「已归档」View(ArchivedView.tsx)。浮层卡与主区整页共用一份内容样式;只读 token,不自带颜色。 */
+
+/* 浮层:Space 浮层层里居中(浮层宿主只有六个锚点,没有正中:这里在 top-center 的基础上把上下也让 auto 居中,
+   上下仍让开浮层层的边距)。卡面自己画(bare 档),外观照 Floating Panel。 */
+.lcl-float[data-role='panel'][data-archived-float][data-anchor] {
+  top: var(--lcl-float-inset-top, 12px);
+  bottom: var(--lcl-float-inset-bottom, 12px);
+  margin-block: auto;
+  overflow: visible;
+}
+
+.arv { display: flex; flex-direction: column; min-width: 0; min-height: 0; color: var(--text); font-family: var(--font-ui); }
+.arv[data-surface='float'] {
+  height: 100%;
+  box-sizing: border-box;
+  gap: 12px;
+  padding: 16px 16px 10px;
+  background: var(--surface-float, var(--bg-card));
+  backdrop-filter: var(--surface-blur, none);
+  border: var(--border-width, 1px) solid var(--border, transparent);
+  border-radius: var(--radius-md, 12px);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
+  overflow: hidden;
+}
+/* 主区整页:与项目详情页(.wsd)同一档边距与最大宽 */
+.arv[data-surface='main'] { flex: 1; height: 100%; overflow: hidden; padding: 28px 24px 12px; box-sizing: border-box; }
+.arv-inner { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; width: 100%; max-width: 880px; margin: 0 auto; }
+
+.arv-head { display: flex; align-items: center; gap: 8px; min-width: 0; flex: none; min-height: 26px; user-select: none; }
+.arv-head-ic { flex: none; color: var(--accent-ink); }
+.arv-title { flex: none; font-size: var(--ui-font-heading, 14px); font-weight: 600; white-space: nowrap; }
+.arv-count { flex: none; margin-left: 4px; color: var(--text-faint); font-size: var(--ui-font-meta, 12px); white-space: nowrap; }
+.arv-head-btns { margin-left: auto; display: inline-flex; gap: 2px; flex: none; }
+.arv-icon-btn {
+  width: 24px; height: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: transparent; color: var(--text-faint, var(--text-muted));
+  border-radius: var(--radius-sm, 8px); cursor: pointer; opacity: 0.7;
+  transition: opacity var(--duration-fast, 0.15s), background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
+}
+.arv-icon-btn:hover { opacity: 1; background: var(--overlay-light, rgba(127, 127, 127, 0.12)); color: var(--text); }
+.arv-batch { display: inline-flex; gap: 2px; min-width: 0; margin-left: 4px; }
+
+.arv-body { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+.arv-tools { display: flex; align-items: center; gap: 10px; flex: none; }
+.arv-search {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px;
+  height: 32px; padding: 0 11px; box-sizing: border-box;
+  border-radius: var(--radius-md, 12px); background: var(--overlay-light, rgba(127, 127, 127, 0.08));
+  color: var(--text-faint, var(--text-muted)); cursor: text;
+}
+.arv-search > svg { flex: none; }
+.arv-search > input {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 0;
+  color: var(--text); font: inherit; font-size: var(--ui-font-body, 13px);
+}
+.arv-search > input::placeholder { color: var(--text-faint, var(--text-muted)); }
+.arv-search:focus-within { box-shadow: 0 0 0 1px var(--hover-line, var(--border)); }
+.arv-proj { flex: none; white-space: nowrap; max-width: 200px; gap: 5px; }
+.arv-proj.is-open { background: var(--overlay-medium, rgba(127, 127, 127, 0.18)); }
+.arv-proj > svg { flex: none; }
+.arv-proj-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-menu.arv-proj-menu { max-height: 320px; overflow-y: auto; }
+
+.arv-list { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; overflow-y: auto; margin-inline: -4px; padding-inline: 4px; }
+.arv-empty { padding: 48px 8px; text-align: center; color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-body, 13px); }
+.arv-ghead { display: flex; align-items: center; gap: 6px; padding: 12px 8px 5px; min-width: 0; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
+.arv-ghead:first-child { padding-top: 4px; }
+.arv-ghead > svg { flex: none; }
+.arv-ghead-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 一行:标题吃剩余宽度、过长省略号;时间与悬停按钮 flex:none、互相替换(悬停时时间让位给按钮),谁都不压标题。 */
+.arv-row {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: 36px; padding: 0 8px 0 10px; box-sizing: border-box; flex: none;
+  border-radius: var(--radius-md, 12px); font-size: var(--ui-font-body, 13px);
+  cursor: pointer; outline: none; user-select: none; /* ⇧ 点范围选时不顺带选中文字 */
+  transition: background var(--duration-fast, 0.15s);
+}
+.arv-row:hover, .arv-row:focus-visible { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); }
+.arv-row.sel { background: var(--overlay-medium); }
+.arv-row-ic { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; color: var(--text-faint, var(--text-muted)); }
+.arv-row-ic .arv-lead-icon { width: 15px; height: 15px; }
+.arv-row-title { flex: 1; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arv-rename { flex: 1; min-width: 0; }
+.arv-row-time { flex: none; white-space: nowrap; color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-meta, 12px); font-variant-numeric: tabular-nums; }
+.arv-row-acts { display: none; flex: none; gap: 2px; }
+.arv-row:is(:hover, :focus-within) .arv-row-time { display: none; }
+.arv-row:is(:hover, :focus-within) .arv-row-acts { display: inline-flex; }
+/* 触屏没有悬停:按钮常显,时间让位 */
+@media (hover: none) {
+  .arv-row-time { display: none; }
+  .arv-row-acts { display: inline-flex; }
+}
+.arv-row-acts > button, .arv-batch-btn {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 26px; padding: 0 8px; white-space: nowrap;
+  border: none; background: transparent; border-radius: var(--radius-sm, 8px);
+  color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer;
+}
+.arv-row-acts > button:hover, .arv-batch-btn:hover { background: var(--overlay-medium, rgba(127, 127, 127, 0.14)); color: var(--text); }
+.arv-row-acts > button.danger:hover, .arv-batch-btn.danger:hover { color: var(--danger); }

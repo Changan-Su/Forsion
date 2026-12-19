@@ -1,5 +1,5 @@
 import { AGENT_PEEK_VIEW } from '../views/agentProfileNav'
-import { MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
+import { Archive, MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
 import { activeMainPanel, addCommand, registerView, useWorkspace } from '@lcl/engine'
 import { activeChatModelId, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
@@ -19,6 +19,7 @@ import { FilesPanel, bumpDir } from '../views/chat2/FilesPanel'
 import { ensureAppRefCommand } from '../views/chat2/appRefCommand'
 import { MemoryPanelView, SubchatsView, SessionFilesView, TocView } from '../views/RightViews'
 import { AgentsDetailSpecialView, WorkspaceDetailSpecialView, openSpecial } from '../views/SpecialViews'
+import { ARCHIVED_VIEW, ArchivedViewFactory, openArchived } from '../views/chat2/ArchivedView'
 import { AgentPeekView, AgentsSpaceView, AgentsRosterView, TanguDetailsView } from '../views/AgentProfileView'
 import { hasNativeFeature, tanguProbeAvailable } from './runtime'
 import { quoteInChatPanel } from '../views/chat2/chatPanelQuote'
@@ -158,6 +159,7 @@ export function registerTanguCommands(): void {
     const activeSession = s.sessions.find((x) => x.id === s.activeId) || s.archivedSessions.find((x) => x.id === s.activeId) || null
     openBtw({ sessionId: s.activeId, title: activeSession?.title, modelId: activeChatModelId({ ...s, activeSession }) || undefined })
   } })
+  addCommand({ id: 'open-archived', icon: Archive, title: () => translate('archived.cmd'), keywords: 'archived archive chats 已归档 归档 会话', run: () => openArchived() })
   addCommand({ id: 'split-right', title: () => app().tr('command.splitRight'), keywords: 'split 分屏', hotkey: 'mod+\\', run: splitChat })
   // 换 Agent(⌘⇧A;⌘J 已是底部面板):点开新对话 / 空会话输入卡里的收件人芯片,搜索框即聚焦。没有芯片(已开聊)时不做事。
   addCommand({ id: 'switch-agent', icon: Users, title: () => translate('agentSelect.switch'), keywords: 'agent switch recipient team 换 Agent 选择 收件人 团队', hotkey: 'mod+shift+a', run: openAgentPicker })
@@ -241,4 +243,6 @@ export function registerTanguViews(): void {
   // 主区特殊视图(按需从侧栏打开,不进默认布局)。旧 'wechat' 视图已退役:恢复布局时未注册类型被引擎自动剔除。
   registerView({ type: 'agents-detail', kind: 'page', displayName: () => app().tr('special.agents.title'), icon: Bot, factory: () => <AgentsDetailSpecialView />, singleton: true })
   registerView({ type: 'workspace-detail', kind: 'page', displayName: () => app().tr('app.workspace'), icon: FolderOpen, factory: () => <WorkspaceDetailSpecialView />, singleton: true })
+  // 已归档(12-19 方案 D):缺省以 Space 浮层(bare,卡面自己画)打开,可全屏成主区标签页。入口 = 侧栏列表末行 / 命令面板。
+  registerView({ type: ARCHIVED_VIEW, kind: 'page', displayName: () => app().tr('sidebar.archived'), icon: Archive, factory: (v) => <ArchivedViewFactory leaf={v.leaf} surface={v.surface} />, singleton: true, forms: { main: true, bare: true } })
 }

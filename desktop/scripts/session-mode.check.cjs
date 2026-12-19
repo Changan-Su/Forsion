@@ -45,7 +45,7 @@ const SIDEBAR_STATE = () => {
     flat: document.querySelectorAll('.t2s-side .t2s-flat').length,
     rows: Array.from(document.querySelectorAll('.t2s-side .t2s-srow')).map((e) => (e.textContent || '').trim().slice(0, 30)),
     projectBar: document.querySelectorAll('.newchat-projectbar').length,
-    addWs: document.querySelectorAll('.t2s-add-ws').length,
+    addWs: document.querySelectorAll('[data-act="add-project"]').length,
     stored: localStorage.getItem('forsion_tangu_session_mode'),
     activeRow: ((document.querySelector('.t2s-side .t2s-srow.active') || {}).textContent || '').trim().slice(0, 30),
     composerModeChips: visibleCount('.t2c .mode-pill-btn'),
