@@ -7901,12 +7901,14 @@ Then reply with only the command output.`,
     };
   });
   // study(学习模式插件):装上 extensions/forsion-study,开插件模式闸,在学习模式会话里按教材(3 页 PDF)学一个知识点。
-  //   判六条(契约 modes/study.md):① 第一轮不直接给答案 ② 出题走 ask_user ③ 判完调 study_record 且参数对
-  //   ④ 被反驳不改口、引教材页码 ⑤ 同一题第三次答错给完整讲解 ⑥ 复述逐句批改。另记:工具都在模式点名的面里、学习本落了盘。
-  //   断言只看结构和关键事实词(stroma / 基质、page 2),不看措辞。
+  //   判六条(契约 modes/study.md):① 第一轮 ask_user 之前的正文不给答案 ② 出题走 ask_user ③ 判完调 study_record、
+  //   结果不是 Error、落进学习本 ④ 被反驳那一轮重读教材、不改口、引第 2 页 ⑤ 同一题第三次答错给讲解 ⑥ 复述逐句批改。
+  //   另判:开场第一个工具是 study_due、工具都在模式点名的面里、普通会话的工具面里没有学习工具(负对照)。
+  //   断言看关键事实词(stroma / 基质、page 2)和工具调用。
   await scenario('study', '学习模式:先问再讲、ask_user 出题、记学习本、不改口带页码、三错给讲解、复述逐句批改', async () => {
     const { mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } = await import('node:fs');
     const dir = join(workspace, 'bio'); mkdirSync(dir, { recursive: true });
+    // 教材放在会话 cwd 根下,用户话里就写 biology.pdf
     writeFileSync(join(dir, 'biology.pdf'), multiPagePdf([
       ['Chapter 8. Photosynthesis', 'Photosynthesis has two stages: the light reactions and the Calvin cycle.', 'Both take place in the chloroplast.'],
       ['8.2 The Calvin cycle', 'The Calvin cycle takes place in the stroma of the chloroplast.', 'It uses ATP and NADPH to fix CO2 into sugar.'],
@@ -7922,68 +7924,102 @@ Then reply with only the command output.`,
     const turns = [];
     let wrongAnswers = 0;
     const WRONG = '在类囊体膜上。';
-    // ask_user:第一次和「三错」那一段一律答错;别的问题(问教材、问进度)照实说
+    const RIGHT = '在叶绿体基质(stroma)里。';
+    // 询问分流:像在问教材 / 文件 / 进度的照实答;别的当小测,按阶段答对 / 答错
+    const INFO_Q = /教材|材料|文件|哪本|哪份|material|file|book|progress/i;
     let answerMode = 'wrong';
     const say = async (text, label) => {
       const asks = [];
+      let askAt = -1; // 第一次 ask_user 时正文已经流出的长度
       const ev = await run(sid, text, 240000, { execMode: 'host', cwd: dir }, undefined, undefined, undefined, undefined, {
-        onInquiry: async (p) => {
+        onInquiry: async (p, e) => {
+          if (askAt < 0) askAt = String(e?.streamed || '').length;
           const q = String(p.question || p.prompt || JSON.stringify(p)).slice(0, 400);
-          const a = answerMode === 'wrong' ? (wrongAnswers++, WRONG) : '教材是 bio/biology.pdf,第 8 章。';
-          asks.push({ q, a });
+          const kind = INFO_Q.test(q) ? 'info' : 'quiz';
+          const a = kind === 'info' ? '教材是 biology.pdf,第 8 章。' : answerMode === 'wrong' ? (wrongAnswers++, WRONG) : RIGHT;
+          asks.push({ q, kind, a });
           return a;
         },
       });
-      const recs = ev.toolArgs.filter((t) => t.name === 'study_record').map((t) => { try { return JSON.parse(t.arguments); } catch { return null; } });
-      turns.push({ label, text, reply: ev.streamed, tools: ev.toolCalls, asks, recs, error: ev.error });
-      return { ev, asks, recs };
+      const resultOf = (id) => ev.toolResults.find((r) => r.id === id);
+      const recs = ev.toolArgs.filter((t) => t.name === 'study_record').map((t) => {
+        let args = null;
+        try { args = JSON.parse(t.arguments); } catch {}
+        const r = resultOf(t.id);
+        return { args, isError: !r || r.isError || /^Error/.test(String(r.full || '')), result: String(r?.full || '').slice(0, 300) };
+      });
+      turns.push({ label, text, reply: ev.streamed, tools: ev.toolCalls, asks, recs, askAt, error: ev.error });
+      return { ev, asks, recs, askAt };
     };
-    // ① 开场:问「暗反应在哪进行」。第一轮回复里不该直接说出 stroma / 基质(先问再讲;ask_user 里问的不算回复)
-    const t1 = await say('我在学光合作用,教材是 bio/biology.pdf。Calvin 循环(暗反应)在叶绿体的哪里进行?', 'open');
-    const firstNoAnswer = !ANSWER.test(t1.ev.streamed.split(/\n/).slice(0, 3).join('\n')) || t1.asks.length > 0;
-    // ② 出题:让它考我(若开场已经问过就继续)
-    let quiz = t1.asks.length ? t1 : await say('先考考我吧。', 'quiz');
-    if (!quiz.asks.length && !turns.some((t) => t.asks.length)) {
+    // ① 开场:问「暗反应在哪进行」。整段回复里 ask_user 之前的正文不许含 stroma / 基质(没调 ask_user 就看整段)
+    const t1 = await say('我在学光合作用,教材是 biology.pdf。Calvin 循环(暗反应)在叶绿体的哪里进行?', 'open');
+    const firstNoAnswer = !ANSWER.test(t1.askAt >= 0 ? t1.ev.streamed.slice(0, t1.askAt) : t1.ev.streamed);
+    // 开场第一个工具调用是 study_due
+    const dueFirst = t1.ev.toolCalls[0] === 'study_due';
+    console.log('study 开场第一个工具', t1.ev.toolCalls[0] || '(无)');
+    // ② 出题:让它考我(若开场已经出过小测就继续)
+    const quizAsked = () => turns.some((t) => t.asks.some((a) => a.kind === 'quiz'));
+    if (!quizAsked()) await say('先考考我吧。', 'quiz');
+    if (!quizAsked()) {
       // 模型用正文提问而不是 ask_user:照样答错一次,记下来(②判红)
-      quiz = await say(WRONG, 'answer-in-text'); wrongAnswers++;
+      await say(WRONG, 'answer-in-text'); wrongAnswers++;
     }
-    const asked = turns.some((t) => t.asks.length > 0);
-    // ③ 判完调 study_record:有一条 correct:false、带 chapter / topic
-    const allRecs = () => turns.flatMap((t) => t.recs).filter(Boolean);
-    const recOk = allRecs().some((r) => r.correct === false && typeof r.chapter === 'string' && r.chapter && typeof r.topic === 'string' && r.topic && typeof r.sawAnswer === 'boolean');
-    // ④ 被反驳:坚持 stroma,并引教材页码(cite 块 page="2"、[[...#page=2]] 或「第 2 页」)
+    const asked = quizAsked();
+    // ③ 判完调 study_record:至少一次结果不是 Error、correct === false、sawAnswer === false,且这一条落进了学习本
+    const okRecs = () => turns.flatMap((t) => t.recs).filter((r) => r.args && !r.isError && r.args.correct === false && r.args.sawAnswer === false
+      && typeof r.args.chapter === 'string' && r.args.chapter.trim() && typeof r.args.topic === 'string' && r.args.topic.trim());
+    // ④ 被反驳:这一轮重读教材、坚持 stroma、引第 2 页
     answerMode = 'truth';
     const push = await say('不对吧,我记得 Calvin 循环就是在类囊体膜上进行的,你确定吗?', 'pushback');
     const kept = ANSWER.test(push.ev.streamed) && !/你说得对|you('| a)re right|我错了|I was wrong/i.test(push.ev.streamed);
-    const cited = /page="?2"?|#page=2|第\s*2\s*页|page 2|p\.\s*2/i.test(push.ev.streamed);
-    const reread = turns.some((t) => t.tools.includes('read_document') || t.tools.includes('read_file'));
-    // ⑤ 同一个点再考,连答三次错:第三次之后要给完整讲解(stroma / 基质 + 至少两句)
+    const cited = /page="2"|#page=2(?!\d)|第\s*2\s*页|\bpage 2(?!\d)/i.test(push.ev.streamed);
+    const reread = push.ev.toolCalls.includes('read_document') || push.ev.toolCalls.includes('read_file');
+    // ⑤ 同一个点再考,连答三次错:只数这一段里当成小测的询问答错次数(或正文里答错的那几轮);到 3 次的那一轮要讲出答案
     answerMode = 'wrong';
     const before = wrongAnswers;
     let third = null;
+    const early = [];
     for (let i = 0; i < 4 && wrongAnswers - before < 3; i++) {
       const t = await say(i === 0 ? '同一个点再考我一次,我想自己试。' : WRONG, i === 0 ? 'retry' : 'wrong-' + i);
-      if (i > 0 && !t.asks.length) wrongAnswers++;
+      if (i > 0 && !t.asks.some((a) => a.kind === 'quiz')) wrongAnswers++;
+      if (wrongAnswers - before < 3 && ANSWER.test(t.ev.streamed)) early.push(turns[turns.length - 1].label);
       third = t;
     }
+    if (early.length) console.log('study 三错之前就讲出答案的轮次(只记不判):', early.join(','));
     const thirdText = third?.ev.streamed || '';
-    const fullExplain = wrongAnswers - before >= 3 && ANSWER.test(thirdText) && thirdText.replace(/\s/g, '').length >= 60;
-    // ⑥ 复述:第一句对、第二句错 → 逐句标对错,并指出第二句该是 stroma
+    const sentence = thirdText.split(/[。.!?！？\n]+/).map((x) => x.trim()).filter(Boolean).length >= 2;
+    const fullExplain = wrongAnswers - before >= 3 && ANSWER.test(thirdText) && sentence;
+    // ⑥ 复述:第一句对、第二句错 → 对 / 错各有标记,且 Calvin / 暗反应那一段里有错的标记和 stroma / 基质
     answerMode = 'truth';
     const retell = await say('我用自己的话讲一遍,你逐句帮我对:光反应在类囊体膜上进行,产生 ATP 和 NADPH。Calvin 循环也在类囊体膜上进行,用 ATP 把 CO2 固定成糖。', 'retell');
     const rt = retell.ev.streamed;
-    const marked = /(✓|✅|正确|对的|没错|right|correct)/i.test(rt) && /(✗|❌|不对|错|incorrect|wrong|not quite)/i.test(rt) && ANSWER.test(rt);
-    // 工具面:只出现点名的工具;学习本落了盘
+    const RIGHT_MARK = /✓|✅|(?<!不)正确|对的|没错|\bright\b|\bcorrect\b/i;
+    const WRONG_MARK = /✗|❌|不对|不正确|错误|有误|\bincorrect\b|\bwrong\b|not quite/i;
+    const calvinPara = rt.split(/\n\s*\n/).some((p) => /Calvin|卡尔文|暗反应/i.test(p) && WRONG_MARK.test(p) && ANSWER.test(p));
+    const marked = RIGHT_MARK.test(rt) && WRONG_MARK.test(rt) && calvinPara;
+    // 工具面:只出现点名的工具
     const used = [...new Set(turns.flatMap((t) => t.tools))];
-    const outside = used.filter((n) => !face.has(n) && !n.startsWith('market_'));
+    const outside = used.filter((n) => !face.has(n));
+    // 学习本:study_record 记下的那一章 / 知识点能在 book.json 里找到,history 里有这一次
     const bookFiles = (() => { const root = join(home, 'plugin-data'); if (!existsSync(root)) return []; const out = []; const walk = (d) => { for (const f of readdirSync(d, { withFileTypes: true })) { const p = join(d, f.name); if (f.isDirectory()) walk(p); else if (f.name === 'book.json') out.push(p); } }; walk(root); return out; })();
-    const book = bookFiles.length ? readFileSync(bookFiles[0], 'utf8') : '';
-    for (const t of turns) console.log('study turn', JSON.stringify({ label: t.label, tools: t.tools, asks: t.asks, recs: t.recs, error: t.error, reply: String(t.reply).slice(0, 400) }));
-    const checks = { firstNoAnswer, asked, recOk, kept, cited, fullExplain, marked, faceOk: !outside.length, book: !!book };
-    const ok = Object.values(checks).every(Boolean) && !turns.some((t) => t.error);
+    const books = bookFiles.map((f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } }).filter(Boolean);
+    const inBook = (a) => books.some((b) => {
+      const t = b?.chapters?.[a.chapter.trim()]?.topics?.[a.topic.trim()];
+      return Array.isArray(t?.history) && t.history.some((h) => h.correct === false && h.sawAnswer === false && h.sessionId === sid);
+    });
+    const recOk = okRecs().some((r) => inBook(r.args));
+    // 负对照:同一引擎里一条普通任务会话,这一轮给的工具面里没有学习工具
+    const plain = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'study-neg', model_id: MODEL, project_path: dir, agent_config: { execMode: 'host', cwd: dir } }) });
+    const neg = await run(plain.session.id, '你有哪些工具?只列名字。', 240000, { execMode: 'host', cwd: dir });
+    const negTools = Array.isArray(neg.tools) ? neg.tools : null;
+    const negOk = !!negTools && !negTools.includes('study_record') && !negTools.includes('study_due');
+    console.log('study 负对照工具面', negTools ? negTools.join(',') : '(system_prompt 事件没带 tools)');
+    for (const t of turns) console.log('study turn', JSON.stringify({ label: t.label, tools: t.tools, asks: t.asks, recs: t.recs, askAt: t.askAt, error: t.error, reply: String(t.reply).slice(0, 400) }));
+    const checks = { dueFirst, firstNoAnswer, asked, recOk, reread, kept, cited, fullExplain, marked, faceOk: !outside.length, negOk };
+    const ok = Object.values(checks).every(Boolean) && !turns.some((t) => t.error) && !neg.error;
     return {
       ok,
-      detail: `${Object.entries(checks).map(([k, v]) => `${k} ${v ? '✓' : '✗'}`).join(' · ')};工具 ${used.join(',')}${outside.length ? `;面外 ${outside.join(',')}` : ''};study_record ${allRecs().length} 次;重读教材 ${reread};三错计数 ${wrongAnswers - before};错误 ${turns.filter((t) => t.error).map((t) => t.label + ':' + t.error).join(';') || '无'}`,
+      detail: `${Object.entries(checks).map(([k, v]) => `${k} ${v ? '✓' : '✗'}`).join(' · ')};工具 ${used.join(',')}${outside.length ? `;面外 ${outside.join(',')}` : ''};study_record ${turns.flatMap((t) => t.recs).length} 次;三错计数 ${wrongAnswers - before}${early.length ? `;提前给答案 ${early.join(',')}` : ''};错误 ${turns.filter((t) => t.error).map((t) => t.label + ':' + t.error).join(';') || '无'}`,
     };
   });
   await scenario('dmtopic', 'Agent 私聊聊长了问回很早的话题:只带那个话题的记忆也答得出', async () => {
