@@ -201,17 +201,18 @@ export async function organizeDmTopicMemory(
       }
       if (historyRevision(sessionId) !== revision) return { organized, skipped: 'history changed' };
       const through = list[list.length - 1].ts;
-      // 指纹按写入这一刻的打标现算:摘要期间被挪走 / 挪进来的行会让它和回放时对不上 → 当过期,下一次重整
-      const nowRows = await readTopicRows(sessionId);
-      const coveredIds = new Set((incremental ? rows.filter((r) => r.topic === topic && r.ts <= through && CONVO_ROLES.has(r.role)) : list).map((r) => r.id));
-      const nowTopic = nowRows.filter((r) => r.topic === topic && r.ts <= through && CONVO_ROLES.has(r.role));
-      if (nowTopic.length !== coveredIds.size || nowTopic.some((r) => !coveredIds.has(r.id))) continue;
+      // 指纹按整理开始时读到的那份快照算(摘要就是照它写的):之后被挪走 / 挪进来 / 改过的行,回放时现算就对不上 → 当过期。
+      // 写之前再核一次这个话题现在的行还是不是那一批,不是就这次不写(省得写一份注定过期的)
+      const snapshot = rows.filter((r) => r.topic === topic && r.ts <= through && CONVO_ROLES.has(r.role));
+      const fp = topicFingerprint(snapshot);
+      const nowTopic = (await readTopicRows(sessionId)).filter((r) => r.topic === topic && r.ts <= through && CONVO_ROLES.has(r.role));
+      if (topicFingerprint(nowTopic) !== fp) continue;
       const now = Date.now();
       await query(
         `INSERT INTO dm_topic_memory (session_id, topic, summary, through_ts, first_ts, fingerprint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (session_id, topic) DO UPDATE SET summary = excluded.summary, through_ts = excluded.through_ts,
              first_ts = excluded.first_ts, fingerprint = excluded.fingerprint, updated_at = excluded.updated_at`,
-        [sessionId, topic, summary, through, firstTs.get(topic) ?? list[0].ts, topicFingerprint(nowTopic), now],
+        [sessionId, topic, summary, through, firstTs.get(topic) ?? list[0].ts, fp, now],
       );
       organized.push(topic);
     }
