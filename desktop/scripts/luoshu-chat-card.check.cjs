@@ -376,10 +376,11 @@ async function main() {
     }, { surface, text })).then(() => sleep(400)).then(() => win.evaluate(({ surface, text }) => [...document.querySelectorAll(`${surface} .tool-row`)].filter((r) => (r.textContent || '').includes(text)).map((r) => ({ verb: r.querySelector('.tool-row-verb')?.textContent || '', inCard: !!r.closest('[data-plugin-tool-card]'), hasCard: !!r.closest('[data-plugin-tool-card]')?.querySelector('.ls-card') })), { surface, text }))
     const errRows = await generic('Error: content')
     check('C1 callId 5(Error: content)是通用记录、没有插件卡', /^Error: content/.test(fake.results[5] || '') && at(5).length === 0 && errRows.length === 1 && !errRows[0].hasCard, JSON.stringify(errRows))
+    // 帖子卡改成插件组件后,mount 抛错退回的是宿主通用行本身,不再套在插件卡框里(只认一行、没有插件卡)
     const okRows = await generic(okText)
-    check('C1 callId 7(isError:false 的 {"ok":true})mount 抛错 → 通用记录', at(7).length === 0 && okRows.length === 1 && okRows[0].inCard && !okRows[0].hasCard, JSON.stringify(okRows))
+    check('C1 callId 7(isError:false 的 {"ok":true})mount 抛错 → 通用记录', at(7).length === 0 && okRows.length === 1 && !okRows[0].hasCard, JSON.stringify(okRows))
     const misRows = await generic(mismatchText)
-    check('C1 callId 8(kind 与 action 不符)mount 抛错 → 通用记录', at(8).length === 0 && misRows.length === 1 && misRows[0].inCard && !misRows[0].hasCard, JSON.stringify(misRows))
+    check('C1 callId 8(kind 与 action 不符)mount 抛错 → 通用记录', at(8).length === 0 && misRows.length === 1 && !misRows[0].hasCard, JSON.stringify(misRows))
     // 收起刚才展开的组,截图只看卡片
     await win.evaluate((surface) => { for (const h of document.querySelectorAll(`${surface} .tool-group-head[aria-expanded="true"]`)) h.click() }, surface)
     await sleep(300)
