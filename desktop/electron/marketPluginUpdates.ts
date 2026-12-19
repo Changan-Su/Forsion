@@ -40,6 +40,7 @@ import { join, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
+import { recordedPackageId } from './pluginInstallRecord'
 import { checkHealthStoreDirectory, detectMarketType, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional, pluginReadFailed, readPluginBundle } from './marketInstall'
 import {
   compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
@@ -206,8 +207,14 @@ export function createMarketPluginUpdater(o: {
       && (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id, strict: recovering })).blocked) throw new Error('install: incompatible plugin')
     assertMarketplaceRequirements(m, o.appVersion, platform)
   }
+  // The package this folder was installed as: the host's install record (pluginInstallRecord.ts) when there is one, else the
+  // installed manifest's id. A copy whose manifest id was edited is compared with the record, so an update can still replace it.
+  const installedAs = async (type: MarketPluginType, slug: string, old: Manifest): Promise<string | null> => {
+    const rec = type === 'amadeus-plugin' ? await recordedPackageId(o.home, slug) : undefined
+    return rec ? rec.id : old.id
+  }
   const validate = async (x: Entry, old: Manifest, next: Manifest, dir: string, downgrade = false) => {
-    if (o.protectedIds().has(x.slug) || next.id !== old.id) throw new Error('install: plugin identity changed')
+    if (o.protectedIds().has(x.slug) || next.id !== await installedAs(x.type, x.slug, old)) throw new Error('install: plugin identity changed')
     if (!downgrade && (compareMarketVersions(next.version, old.version) ?? 0) <= 0) throw new Error('install: version is not newer')
     await assertCompatible(x.type, next, dir)
   }
@@ -886,7 +893,7 @@ export function createMarketPluginUpdater(o: {
     if (compareMarketVersions(old.version, version) === 0) throw new Error('rollback: already installed')
     await checkHealthStoreDirectory(slug, stored)
     const next = await manifest(type, stored).catch(() => { throw new Error('rollback: version not kept') })
-    if (next.version !== version || next.id !== old.id) throw new Error('install: plugin identity changed') // both trimmed by manifest()
+    if (next.version !== version || next.id !== await installedAs(type, slug, old)) throw new Error('install: plugin identity changed') // both trimmed by manifest()
     await assertCompatible(type, next, stored)
     // Persist the pin (and drop any staged update) before touching the live folder, so no later check undoes it.
     const before = x ? { pinnedVersion: x.pinnedVersion } : null
