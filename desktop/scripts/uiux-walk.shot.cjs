@@ -38,7 +38,7 @@ const MENUS = [
   ['side-session-ctx', rightClick('.t2s-srow:not(.t2s-archived-row)')],
   ['side-agent-more', async (win) => { await win.locator('.t2o-row').first().hover(); await win.locator('.t2o-row .t2o-tail').first().click() }],
   ['side-agent-ctx', rightClick('.t2o-row')],
-  ['side-workspace-ops', click('.t2s-group-add')],
+  ['side-workspace-ops', click('.t2s-group .t2s-group-add')],
   ['tab-ctx', rightClick('.dv-tab .wb-tab:not(.wb-tab--icon)')],
   ['ribbon-new-space', click('.rb-plus', 0)],
   ['ribbon-add-cmd', click('.rb-plus', 1)],

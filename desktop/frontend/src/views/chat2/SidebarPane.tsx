@@ -712,7 +712,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   // 「已归档 · N」= 列表最后一行,跟着列表滚,点开已归档 View(浮层 / 手机整页)。桌面与 Android Dock 宿主同一种摆法。
   const archivedCount = allArchived.length
   const archivedOpen = useArchivedFloatOpen()
-  const projectHead = !p.timeline && !p.flat && entries.some((en) => en.ws) && (
+  const firstWsKey = entries.find((en) => en.ws)?.key
+  const projectHead = !p.timeline && !p.flat && !!firstWsKey && (
     <div className="t2s-section" data-act="projects-head">
       <span className="t2s-section-label">{t('sidebar.projects')}</span>
       {window.tangu?.pickDirectory && (
@@ -760,7 +761,6 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
 
         {p.timeline && p.onSearch && <PullHint />}
         {p.listHead}
-        {projectHead}
         {p.timeline && phoneRoot && <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
           <button onClick={() => setPhoneBranch(null)}>{t('sidebar.branchBack')}</button>
           {sessionAncestors(phoneRoot.s, p.sessions).ancestors.map((a) => <button key={a.id} onClick={() => setPhoneBranch(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
@@ -773,6 +773,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         {!p.timeline && entries.map((en, wi) => {
               if (en.node) return <React.Fragment key={en.key}>{en.node}</React.Fragment>
               const ws = en.ws!
+              // 「项目」分区标题落在第一个项目组上方(轨道档按活动混排时,私聊 / 团队行可能排在它前面)
+              const head = en.key === firstWsKey ? projectHead : null
               const pinned = isOrbitPinned(p.pinnedEntries || {}, en.key)
               const items = grouped.get(ws.key) || []
               // 子会话挂在主会话下面(sessionTree.ts);条数上限只数主会话那一层,子会话跟着主会话走。
@@ -804,6 +806,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
               const overCls = after ? (isCollapsed ? ' drag-over below' : '') : overThis ? ' drag-over' : ''
               return (
                 <React.Fragment key={ws.key}>
+                  {head}
                   <div
                     className={`t2s-group${overCls}${dragKey === ws.key ? ' dragging' : ''}`}
                     data-workspace-key={ws.key}

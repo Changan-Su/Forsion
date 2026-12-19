@@ -15,7 +15,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Archive, ArchiveRestore, ChevronDown, Check, Folder, Maximize2, MessageSquare, Minimize2, Pencil, Plus, Search, Smile, Trash2, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { OverlayAt, inSingleColumnShell, openPanel, useWorkspace, workspaceOpen, type SheetMenuItem } from '@lcl/engine'
+import { OverlayAt, inSingleColumnShell, openPanel, reducedMotion, useSpaceStore, useWorkspace, workspaceOpen, type SheetMenuItem } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { openSession } from '../../sessionNav'
@@ -24,6 +24,7 @@ import { SessionIcon, SessionIconPicker } from '../../components/SessionIcon'
 import { CtxMenuButtons } from '../../components/CtxMenuButtons'
 import { displaySessionTitle, workspaceGroupLabel } from '../../sessionTitle'
 import { formatRowTime } from '../../format/time'
+import { motion } from '../../theme/motionTokens'
 import { confirmDeleteSessions } from './sessionDelete'
 import { isHomeSession, sessionWorkspaceKey, type SessionRecord, type WorkspaceDescriptor } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import './archivedView.css'
@@ -45,6 +46,7 @@ registerMessages({
 })
 
 export const ARCHIVED_VIEW = 'archived-sessions'
+const HANDOFF_EVENT = 'forsion:archived-handoff'
 const FLOAT_W = 560
 const FLOAT_H = 600
 
@@ -58,38 +60,63 @@ function useArch(): ArchState {
 }
 
 // ── 浮层的开合 ──
-interface FloatRun { close: () => void; panel: HTMLElement | null; motion: { retract(): Promise<void>; cancel(): void } | null; source: HTMLElement | null; closing: boolean }
+interface FloatRun {
+  close: () => void
+  panel: HTMLElement | null
+  motion: { retract(): Promise<void>; cancel(): void } | null
+  source: HTMLElement | null
+  closing: boolean
+  /** 开在哪个 Space(浮层只在那个 Space 可见;别的 Space 的入口不认它)。 */
+  space: string
+  /** 真正摘掉之后 resolve(收起动画途中再开 = 等它摘完再开,别和正在退场的那张卡共用一个关闭句柄)。 */
+  done: Promise<void>
+  settle: () => void
+}
 let float: FloatRun | null = null
+const activeSpace = (): string => useSpaceStore.getState().activeSpaceId
+/** 当前 Space 里开着的那一张(别的 Space 的卡被浮层层藏着,不算)。 */
+const liveHere = (): FloatRun | null => (float && !float.closing && float.space === activeSpace() ? float : null)
 const floatListeners = new Set<() => void>()
 const emitFloat = (): void => { for (const l of floatListeners) l() }
 /** 浮层开着没有(侧栏那一行画按下态、再点 = 关)。 */
 export function useArchivedFloatOpen(): boolean {
-  return useSyncExternalStore((fn) => { floatListeners.add(fn); return () => { floatListeners.delete(fn) } }, () => !!float && !float.closing, () => false)
+  useSpaceStore((st) => st.activeSpaceId) // 换 Space 时重算
+  return useSyncExternalStore((fn) => { floatListeners.add(fn); return () => { floatListeners.delete(fn) } }, () => !!liveHere(), () => false)
 }
 /** 下一次挂上的主区实例从这块几何长出来(全屏补间);null = 不补间。 */
 let growFrom: DOMRect | null = null
 
+/** 主区那一份的 leaf(挂着时记下):有就聚焦它,没有就显式新开一个标签 —— 主区缺省「就地替换」当前标签,不能拿全屏顶掉正在看的对话。 */
+let mainLeafId: string | null = null
 function openInMain(): void {
-  useWorkspace.getState().openView(ARCHIVED_VIEW, {}, 'main')
+  const ws = useWorkspace.getState()
+  if (mainLeafId && ws.leafById(mainLeafId)) ws.openView(ARCHIVED_VIEW, {}, 'main')
+  else ws.openView(ARCHIVED_VIEW, {}, 'main', { newTab: true })
 }
 
 /** 侧栏行 / 命令面板:开浮层(开着就关)。手机直接整页。source = 液滴从哪儿流出来(命令面板没有)。 */
 export function toggleArchived(source?: HTMLElement | null): void {
-  if (float && !float.closing) { void closeArchivedFloat(); return }
+  if (liveHere()) { void closeArchivedFloat(); return }
   openArchived(source)
 }
 
 export function openArchived(source?: HTMLElement | null): void {
   if (inSingleColumnShell()) { openInMain(); return }
-  if (float && !float.closing) return
-  const run: FloatRun = { close: () => {}, panel: null, motion: null, source: source ?? null, closing: false }
+  if (liveHere()) return
+  // 正在收起,或开在别的 Space(藏着):先让它摘干净,再在当前 Space 开一张新的
+  if (float) { const old = float; if (!old.closing) void closeArchivedFloat(false); void old.done.then(() => openArchived(source)); return }
+  let settle!: () => void
+  const done = new Promise<void>((r) => { settle = r })
+  const run: FloatRun = { close: () => {}, panel: null, motion: null, source: source ?? null, closing: false, space: activeSpace(), done, settle }
   float = run
   emitFloat()
   void workspaceOpen({ type: ARCHIVED_VIEW }, { layer: { float: 'space', anchor: 'top-center' }, form: 'bare', size: { width: FLOAT_W, height: FLOAT_H }, title: translate('sidebar.archived') }).then((r) => {
-    if (!r.ok || !r.close) { if (float === run) { float = null; emitFloat() } openInMain(); return }
+    if (!r.ok || !r.close) { if (float === run) { float = null; emitFloat() } run.settle(); openInMain(); return }
     run.close = r.close
-    void r.closed?.then(() => { if (float === run) { float = null; emitFloat() } })
-    if (run.closing) r.close()
+    const finish = (): void => { run.motion?.cancel(); if (float === run) { float = null; emitFloat() } run.settle() }
+    if (r.closed) void r.closed.then(finish)
+    else { const close = r.close; run.close = () => { close(); finish() } }
+    if (run.closing) run.close()
   })
 }
 
@@ -105,34 +132,34 @@ export async function closeArchivedFloat(animate = true): Promise<void> {
 }
 
 /** 浮层里挂上内容后调:定好位、去掉浮层宿主自带的统一入场(动效由 openPanel 接管),从源流出来。 */
-function attachFloatPanel(panel: HTMLElement, settled: boolean): void {
+function attachFloatPanel(panel: HTMLElement, card: HTMLElement): void {
   const run = float
   if (!run || run.panel === panel) return
   run.panel = panel
-  delete panel.dataset.motion // 不叠浮层宿主的「从下沿淡入」;摘的时候也不再放淡出替身(倒放已经收完了)
   panel.dataset.archivedFloat = ''
-  if (settled || !run.source?.isConnected) return
-  try { run.motion = openPanel(run.source, panel) } catch { run.motion = null }
+  // 没有源(命令面板、缩回浮层)= 留浮层宿主自带的入场
+  if (!run.source?.isConnected) return
+  delete panel.dataset.motion // 不叠宿主的「从下沿淡入」;摘的时候也不再放淡出替身(倒放已经收完了)
+  // 动的是真正画卡面的那一层(.arv):bare 外壳是透明的,液滴从它取色会什么都看不见
+  try { run.motion = openPanel(run.source, card) } catch { run.motion = null }
 }
 
 // ── 几何补间(第一版:clip-path 长 / 缩,内容不缩放;正式动效选定后再换) ──
-const reduced = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 function insetOf(inner: DOMRect, outer: DOMRect, radius: string): string {
   return `inset(${Math.max(0, inner.top - outer.top)}px ${Math.max(0, outer.right - inner.right)}px ${Math.max(0, outer.bottom - inner.bottom)}px ${Math.max(0, inner.left - outer.left)}px round ${radius})`
 }
-const GROW_MS = 260
 function growFromRect(el: HTMLElement, from: DOMRect): void {
   if (typeof el.animate !== 'function') return
-  if (reduced()) { el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 }); return }
+  if (reducedMotion()) { el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: motion.ms('fast') }); return }
   const to = el.getBoundingClientRect()
-  el.animate([{ clipPath: insetOf(from, to, 'var(--radius-md, 12px)') }, { clipPath: 'inset(0px 0px 0px 0px round 0px)' }], { duration: GROW_MS, easing: 'cubic-bezier(0.3, 0.7, 0.4, 1)' })
+  el.animate([{ clipPath: insetOf(from, to, 'var(--radius-md, 12px)') }, { clipPath: 'inset(0px 0px 0px 0px round 0px)' }], { duration: motion.ms('slow'), easing: motion.css('surface') })
 }
 async function shrinkToRect(el: HTMLElement, to: DOMRect): Promise<void> {
   if (typeof el.animate !== 'function') return
   const from = el.getBoundingClientRect()
-  const a = reduced()
-    ? el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, fill: 'forwards' })
-    : el.animate([{ clipPath: 'inset(0px 0px 0px 0px round 0px)' }, { clipPath: insetOf(to, from, 'var(--radius-md, 12px)') }], { duration: GROW_MS, easing: 'cubic-bezier(0.3, 0.7, 0.4, 1)', fill: 'forwards' })
+  const a = reducedMotion()
+    ? el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: motion.ms('instant'), fill: 'forwards' })
+    : el.animate([{ clipPath: 'inset(0px 0px 0px 0px round 0px)' }, { clipPath: insetOf(to, from, 'var(--radius-md, 12px)') }], { duration: motion.ms('slow'), easing: motion.css('surface'), fill: 'forwards' })
   try { await a.finished } catch { /* 被打断 */ }
 }
 /** 浮层会落在哪:Space 浮层层(没有就整窗)正中的 560 × 600(放不下时收在层内)。 */
@@ -177,9 +204,12 @@ function useArchivedData(): { all: SessionRecord[]; groups: Group[]; projects: A
   }, [archived, workspacesOf, sessions, t]) // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-interface ViewProps { surface: 'float' | 'main'; onClose?: () => void }
+interface ViewProps { surface: 'float' | 'main'; leafId?: string; onClose?: () => void }
 
-export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
+/** 恢复 / 删除请求还在路上的会话:同一条不重复发,也不在恢复途中又被删。 */
+const busy = new Set<string>()
+
+export const ArchivedView: React.FC<ViewProps> = ({ surface, leafId, onClose }) => {
   const { t } = useI18n()
   const st = useArch()
   const { all, groups, projects } = useArchivedData()
@@ -194,14 +224,16 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
 
-  // 项目筛选里的项目没了(恢复光了)就回到全部
+  // 项目筛选里的项目没了(恢复光了)就真的清掉,免得那个项目以后再有归档时自动套回旧筛选
   const project = st.project && projects.some((p) => p.key === st.project) ? st.project : null
+  useEffect(() => { if (st.project && !project) setArch({ project: null }) }, [st.project, project])
   const q = st.q.trim().toLowerCase()
   const shown = useMemo(() => groups
     .filter((g) => !project || g.key === project)
     .map((g) => ({ ...g, items: q ? g.items.filter((s) => displaySessionTitle(s.title, t).toLowerCase().includes(q)) : g.items }))
     .filter((g) => g.items.length > 0), [groups, project, q, t])
-  const ids = useMemo(() => new Set(all.map((s) => s.id)), [all])
+  // 选中只算当前看得见的行:筛掉的行不跟着批量恢复 / 删除
+  const ids = useMemo(() => new Set(shown.flatMap((g) => g.items.map((s) => s.id))), [shown])
   const sel = st.sel.filter((id) => ids.has(id))
 
   // 滚动位置:挂上时还原,滚的时候记下
@@ -213,22 +245,44 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
     if (!root) return
     if (surface === 'float') {
       const panel = root.closest<HTMLElement>('.lcl-float')
-      if (panel) attachFloatPanel(panel, false)
+      if (panel) attachFloatPanel(panel, root)
       return
     }
+    if (leafId) mainLeafId = leafId
     const from = growFrom
     growFrom = null
     if (from) growFromRect(root, from)
+    return () => { if (mainLeafId === leafId) mainLeafId = null }
+  }, [surface, leafId])
+  // 主区那一份已经挂着时全屏:它不会重挂,滚动位置和补间在这里接
+  useEffect(() => {
+    if (surface !== 'main') return
+    const onHandoff = (): void => {
+      if (listRef.current) listRef.current.scrollTop = state.scroll
+      const from = growFrom
+      growFrom = null
+      if (from && rootRef.current) growFromRect(rootRef.current, from)
+    }
+    window.addEventListener(HANDOFF_EVENT, onHandoff)
+    return () => window.removeEventListener(HANDOFF_EVENT, onHandoff)
   }, [surface])
+  // 切走 Space:浮层被宿主藏起,挂在 body 上的菜单 / 图标选择 / 重命名一并收掉
+  const spaceId = useSpaceStore((x) => x.activeSpaceId)
+  const mountSpace = useRef(spaceId)
+  useEffect(() => {
+    if (spaceId === mountSpace.current) return
+    mountSpace.current = spaceId
+    setMenu(null); setProjMenu(null); setIconPicker(null); setRenaming(null)
+  }, [spaceId])
   useEffect(() => {
     if (surface !== 'float') return
     const panel = (): HTMLElement | null => rootRef.current?.closest<HTMLElement>('.lcl-float') ?? null
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
       const p = panel()
       if (!p || p.hidden) return
       // 菜单 / 图标选择 / 重命名开着时 Esc 先收它们
-      if (document.querySelector('.ctx-menu') || renamingRef.current) return
+      if (document.querySelector('.ctx-menu, .amx-iconpick') || renamingRef.current) return
       e.preventDefault()
       void closeArchivedFloat()
     }
@@ -238,8 +292,10 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
       const target = e.target as Element | null
       if (!target || p.contains(target)) return
       // 入口行自己会切换;菜单、图标选择、确认框是浮层的一部分
-      if (target.closest('[data-archived-entry], .ctx-menu, .amx-db-popwrap, .amx-iconpick, .ui-popover, .dialog-overlay, [role="dialog"]')) return
-      void closeArchivedFloat()
+      if (target.closest('[data-archived-entry], .ctx-menu, .amx-db-popwrap, .amx-iconpick, .dialog-overlay, [role="dialog"]')) return
+      // 点的是换 Space 的入口(Ribbon 等):等这一下点完再看 —— Space 换了就交给浮层层藏起来(回来原样),没换才关
+      const space = activeSpace()
+      window.setTimeout(() => { if (activeSpace() === space && !panel()?.hidden) void closeArchivedFloat() }, 250)
     }
     window.addEventListener('keydown', onKey)
     window.addEventListener('pointerdown', onDown, true)
@@ -262,30 +318,53 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
     const panel = rootRef.current?.closest<HTMLElement>('.lcl-float')
     growFrom = panel?.getBoundingClientRect() ?? null
     setArch({ scroll: listRef.current?.scrollTop ?? state.scroll })
+    const reused = !!mainLeafId
     openInMain()
+    if (reused) window.dispatchEvent(new Event(HANDOFF_EVENT))
+    window.setTimeout(() => { growFrom = null }, 500) // 没有实例接走(主区没开成)就作废,别留给下一次挂载
     void closeArchivedFloat(false)
   }
+  const shrinking = useRef(false)
   const toFloat = async (): Promise<void> => {
+    if (shrinking.current) return
+    shrinking.current = true
     setArch({ scroll: listRef.current?.scrollTop ?? state.scroll })
     const root = rootRef.current
+    const space = activeSpace()
     if (root) await shrinkToRect(root, floatTargetRect())
+    shrinking.current = false
+    // 动画途中标签被关、被就地换掉或切了 Space:不再替用户开浮层 / 关标签
+    if (!root?.isConnected || activeSpace() !== space) { root?.getAnimations().forEach((a) => a.cancel()); return }
     openArchived(null)
     onClose?.()
   }
 
-  const restore = (list: string[]): void => { for (const id of list) void archiveSession(id, false); setArch({ sel: [], anchor: null }) }
-  const remove = (list: string[]): void => {
-    if (!list.length) return
-    const one = all.find((s) => s.id === list[0])
-    if (!confirmDeleteSessions(list.length, displaySessionTitle(one?.title, t), t)) return
-    for (const id of list) void deleteSession(id)
+  // 动手前按最新的已归档名单重筛:菜单 / 按钮是打开那一刻的 id,期间别处可能已经恢复了(删除只给已归档的)
+  const stillArchived = (list: string[]): string[] => {
+    const now = new Set(useApp.getState().archivedSessions.map((x) => x.id))
+    return list.filter((id) => now.has(id) && !busy.has(id))
+  }
+  const run = (list: string[], op: (id: string) => Promise<unknown> | void): void => {
+    for (const id of list) {
+      busy.add(id)
+      void Promise.resolve().then(() => op(id)).finally(() => busy.delete(id))
+    }
     setArch({ sel: [], anchor: null })
+  }
+  const restore = (list: string[]): void => { const ok = stillArchived(list); if (ok.length) run(ok, (id) => archiveSession(id, false)) }
+  const remove = (list: string[]): void => {
+    const ok = stillArchived(list)
+    if (!ok.length) return
+    const one = all.find((s) => s.id === ok[0])
+    if (!confirmDeleteSessions(ok.length, displaySessionTitle(one?.title, t), t)) return
+    run(stillArchived(ok), (id) => deleteSession(id))
   }
   const batchOf = (id: string): string[] => (sel.length > 1 && sel.includes(id) ? [...sel] : [id])
 
   const onRowClick = (e: React.MouseEvent, s: SessionRecord): void => {
     if (renaming === s.id) return
-    const act = clickAct(e)
+    // 这一页的修饰键照方案:⇧ 范围、⌘ / Ctrl / ⌥ 逐个加减选;在新标签页打开走右键菜单(全屏态单击本来就开新标签)
+    const act = e.metaKey || e.ctrlKey ? { open: 'none' as const, select: 'toggle' as const } : clickAct(e)
     if (act.open === 'none') {
       const visible = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-sel-id]') ?? []).map((el) => el.dataset.selId ?? '').filter(Boolean)
       const r = nextSelection(sel, state.anchor, s.id, act.select, act.select === 'range' ? visible : [])
@@ -294,7 +373,7 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
     }
     setArch({ sel: [s.id], anchor: s.id, scroll: listRef.current?.scrollTop ?? state.scroll })
     // 浮层 = 在主区打开并关浮层;全屏 = 旁边新标签打开,这页留着(连着处理几条)
-    if (surface === 'float') { openSession(s.id, act.open === 'new' ? { newTab: true } : undefined); void closeArchivedFloat() }
+    if (surface === 'float') { openSession(s.id); void closeArchivedFloat() }
     else openSession(s.id, { newTab: true })
   }
   const openMenu = (e: React.MouseEvent, s: SessionRecord): void => {
@@ -307,7 +386,7 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
     const one = m.ids.length === 1
     const s = all.find((x) => x.id === m.id)
     const items: SheetMenuItem[] = []
-    if (one) items.push({ id: 'open-new-tab', label: t('sidebar.openInNewTab'), icon: <Plus size={13} />, run: () => { setMenu(null); openSession(m.id, { newTab: true }) } })
+    if (one) items.push({ id: 'open-new-tab', label: t('sidebar.openInNewTab'), icon: <Plus size={13} />, run: () => { setMenu(null); openSession(m.id, { newTab: true }); if (surface === 'float') void closeArchivedFloat() } })
     if (one) items.push({ id: 'set-icon', label: t('session.icon.set'), icon: <Smile size={13} />, run: () => { setMenu(null); setIconPicker({ id: m.id, current: s?.emoji ?? null, x: m.x, y: m.y }) } })
     if (one) items.push({ id: 'rename', label: t('sidebar.rename'), icon: <Pencil size={13} />, run: () => { setMenu(null); setDraft(s?.title || ''); setRenaming(m.id) } })
     items.push({ id: 'unarchive', label: one ? t('sidebar.unarchive') : t('sidebar.unarchiveN', { n: String(m.ids.length) }), icon: <ArchiveRestore size={13} />, run: () => { setMenu(null); restore(m.ids) } })
@@ -349,11 +428,11 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
             <Search size={14} />
             <input value={st.q} placeholder={t('archived.search')} aria-label={t('archived.search')} onChange={(e) => setArch({ q: e.target.value })} />
           </label>
-          {projects.length >= 2 && (
+          {(projects.length >= 2 || project) && (
             <button type="button" className={`t2c-pill arv-proj${projMenu ? ' is-open' : ''}`} title={t('archived.filterTip')} aria-haspopup="menu"
               onClick={(e) => { e.stopPropagation(); setMenu(null); if (projMenu) { setProjMenu(null); return } const r = e.currentTarget.getBoundingClientRect(); setProjMenu({ x: r.right, y: r.bottom + 4 }) }}>
               <Folder size={13} />
-              <span className="t2c-pill-label">{projLabel}</span>
+              <span className="arv-proj-label">{projLabel}</span>
               <ChevronDown size={12} />
             </button>
           )}
@@ -385,7 +464,7 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
                         onBlur={commitRename}
-                        onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') { e.preventDefault(); setRenaming(null) } }}
+                        onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') { e.preventDefault(); setRenaming(null) } }}
                         onClick={(e) => e.stopPropagation()}
                       />
                     ) : <span className="arv-row-title">{displaySessionTitle(s.title, t)}</span>}
@@ -425,6 +504,7 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, onClose }) => {
 }
 
 /** 注册给引擎的工厂:浮层档(bare)= 浮层卡;其余 = 主区整页。 */
-export function ArchivedViewFactory({ leaf, surface }: { leaf: { close(): void }; surface?: { form?: string } }): React.ReactElement {
-  return <ArchivedView surface={surface?.form === 'bare' ? 'float' : 'main'} onClose={() => leaf.close()} />
+export function ArchivedViewFactory({ leaf, surface }: { leaf: { id: string; close(): void }; surface?: { form?: string } }): React.ReactElement {
+  const float = surface?.form === 'bare'
+  return <ArchivedView surface={float ? 'float' : 'main'} leafId={float ? undefined : leaf.id} onClose={() => leaf.close()} />
 }

@@ -59,6 +59,7 @@
 .arv-proj { flex: none; white-space: nowrap; max-width: 200px; gap: 5px; }
 .arv-proj.is-open { background: var(--overlay-medium, rgba(127, 127, 127, 0.18)); }
 .arv-proj > svg { flex: none; }
+.arv-proj-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-menu.arv-proj-menu { max-height: 320px; overflow-y: auto; }
 
 .arv-list { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; overflow-y: auto; margin-inline: -4px; padding-inline: 4px; }
@@ -80,7 +81,7 @@
 .arv-row.sel { background: var(--overlay-medium); }
 .arv-row-ic { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; color: var(--text-faint, var(--text-muted)); }
 .arv-row-ic .arv-lead-icon { width: 15px; height: 15px; }
-.arv-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arv-row-title { flex: 1; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .arv-rename { flex: 1; min-width: 0; }
 .arv-row-time { flex: none; white-space: nowrap; color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-meta, 12px); font-variant-numeric: tabular-nums; }
 .arv-row-acts { display: none; flex: none; gap: 2px; }
