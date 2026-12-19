@@ -426,6 +426,21 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
     }
   })
 
+  it('⑦ 换上的副本带了工具 / 技能(第 5 期第 6 步):广播带 addonEngine,主窗口让引擎重扫再点名;不带的照旧不带', async () => {
+    const { announceExtensionsChanged } = await import('../../../amadeusPlugins')
+    env.sources = [BASE(), OLD()]
+    await st().loadExternal(); await settle()
+    newCode = () => ({ ...ADAPTED(), addonEngineHalf: true })
+    expect(await swapAddonRebase('j1')).toEqual({ ok: true })
+    expect(vi.mocked(announceExtensionsChanged).mock.calls.at(-1)).toEqual(['amadeus-plugin', ['anki'], undefined, { addonEngine: true }])
+    vi.mocked(announceExtensionsChanged).mockClear()
+    newCode = ADAPTED
+    env.sources = [BASE(), OLD()]
+    await relaunch()
+    expect(await swapAddonRebase('j1')).toEqual({ ok: true })
+    expect(vi.mocked(announceExtensionsChanged).mock.calls.at(-1)).toEqual(['amadeus-plugin', ['anki']])
+  }, 15_000)
+
   it('⑥ 换完以后不留着旧代的记账', async () => {
     await startHeld('faulted')
     expect(await swapAddonRebase('j1')).toEqual({ ok: true })

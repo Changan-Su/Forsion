@@ -1019,6 +1019,21 @@ An add-on can also bring Tangu a tool (an engine plugin in `tangu-plugins/<id>/`
 
 After installing, have Tangu call the tool once in a new chat and look at what it returns (for a skills-only add-on, ask it to use the skill). Installed files alone don't mean Tangu can use it yet. If it isn't there, the add-on's row under Settings › Plugins › <base> › Add-ons says why (not installed, name taken, restart needed). The switch and the naming are host policy, not a security boundary, at the same level as the existing install-plugin and enable-plugin interfaces.
 
+**Declare which of the base's tools it uses** (2026-12-19+, optional). When the add-on's skill or tool works together with tools the base's own engine plugin registers, list them in its `extends` entry, by the names the base's author wrote:
+
+```json
+"extends": { "id": "flashcards", "minVersion": "1.3.0", "uses": { "tools": ["flashcards_due_today"] } }
+```
+
+- After the base changes version, the host asks Tangu's engine which tools the new version registers. When one listed here is gone (renamed or removed), the summary for that launch (in the inbox, no startup card) names the add-on and the missing tool: “Anki sync” uses tools this version no longer has: flashcards_due_today. The add-on may need an update.
+- It only reports: the add-on keeps running and is never paused, removed or rewritten because of it.
+- Not listed = not checked (the host doesn't guess what the add-on uses). When the host can't tell, it says nothing and does not treat the tool as gone: the engine didn't answer, the base's engine plugin isn't running or needs a restart to load its new code, or the package listing can't be read.
+- For a base installed from the Store, the engine gives its tools other names; write the author's names anyway, the host matches them the same way the engine names them.
+- An add-on on two plugins puts `uses` in the entry of the base whose tools it uses.
+- Checked only where this Forsion has add-on tools and skills on; otherwise the field is not read and the summary is unchanged.
+
+**Updating it.** A copy from "Let Tangu adapt" may change `tangu-plugins/` and `skills/` too (`agents/` is still refused, and `minAppVersion` follows the rules above); the inbox card lists the skills and engine plugins the copy adds. After **Use it**, the host has the engine rescan: new code is swapped in on the spot where it can be, otherwise the add-on's row in Settings › Plugins says it takes effect after a restart. Tools are registered when an engine plugin runs, so their names can't be known before the swap: the card lists engine plugins, and the tools show in the add-on's row in Settings afterwards.
+
 ### When the base changes version: what the host checks (2026-12-08+)
 
 The base belongs to someone else and can update at any time: the command ids your add-on hooks, the class names in its views and the data fields you read may all change in a new version. Instead of waiting for your add-on to break, the host checks for you in this order, and only bothers the user when something is wrong:

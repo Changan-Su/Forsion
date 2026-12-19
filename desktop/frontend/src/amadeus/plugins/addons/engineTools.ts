@@ -91,9 +91,11 @@ export interface AddonBaseToolsWant {
   declared: readonly string[]
 }
 
-interface Entry { sig: string; read: AddonBaseTools; candidates: Map<string, string[]>; tries: number; at: number }
+interface Entry { sig: string; read: AddonBaseTools; candidates: Map<string, string[]>; tries: number; misses: number; at: number }
 /** 不知道时最多问几次(引擎那一半比桌面那一半晚起来;之后汇总信到上限照「不知道」写)。 */
 export const ADDON_BASE_TOOLS_TRIES = 6
+/** 引擎还没连上(没答)时最多再问几次:不算进上面的次数(引擎比桌面晚起来很常见),只防一直问下去。 */
+export const ADDON_BASE_TOOLS_MISSES = 24
 /** 不知道时隔多久再问。 */
 let addonBaseToolsRetryMs = 5_000
 const cache = new Map<string, Entry>()
@@ -114,9 +116,12 @@ export function addonBaseToolsPending(wants: readonly AddonBaseToolsWant[]): boo
   if (!deps?.on()) return false
   return wants.some((w) => {
     const e = cache.get(w.baseId)
-    return !e || e.sig !== w.sig || (e.read.kind !== 'ok' && e.tries < ADDON_BASE_TOOLS_TRIES)
+    return !e || e.sig !== w.sig || retryable(e)
   })
 }
+
+/** 不知道、还能再问:引擎答了但不全的问满 ADDON_BASE_TOOLS_TRIES 次为止;引擎没答的另数,问满 ADDON_BASE_TOOLS_MISSES 次为止。 */
+const retryable = (e: Entry): boolean => e.read.kind !== 'ok' && e.tries < ADDON_BASE_TOOLS_TRIES && e.misses < ADDON_BASE_TOOLS_MISSES
 
 /** 问一轮(同一时刻只有一轮在飞)。问完、或该再问的时候调 `after`(体检再跑一次)。 */
 export function probeAddonBaseTools(wants: readonly AddonBaseToolsWant[], after: () => void): void {
@@ -125,7 +130,7 @@ export function probeAddonBaseTools(wants: readonly AddonBaseToolsWant[], after:
   const now = Date.now()
   const due = wants.filter((w) => {
     const e = cache.get(w.baseId)
-    return !e || e.sig !== w.sig || (e.read.kind !== 'ok' && e.tries < ADDON_BASE_TOOLS_TRIES && now - e.at >= addonBaseToolsRetryMs)
+    return !e || e.sig !== w.sig || (retryable(e) && now - e.at >= addonBaseToolsRetryMs)
   })
   if (!due.length) {
     // 还有不知道的、没到时候:到点再来
@@ -144,7 +149,10 @@ export function probeAddonBaseTools(wants: readonly AddonBaseToolsWant[], after:
       const read = addonBaseToolsOf(list, w.enginePlugins)
       let candidates = new Map<string, string[]>()
       try { candidates = await addonToolCandidates(w.declared, w.enginePlugins ?? []) } catch { /* 算不出别名:只按原名比 */ }
-      cache.set(w.baseId, { sig: w.sig, read, candidates, tries: prev && prev.sig === w.sig ? prev.tries + 1 : 1, at: Date.now() })
+      const same = prev && prev.sig === w.sig
+      // 引擎没答(没连上 / 读失败):不算「问过一次」,另数
+      const answered = list !== null
+      cache.set(w.baseId, { sig: w.sig, read, candidates, tries: (same ? prev.tries : 0) + (answered ? 1 : 0), misses: (same ? prev.misses : 0) + (answered ? 0 : 1), at: Date.now() })
       if (read.kind !== 'ok') console.warn(`[amadeus] add-on upgrade check: tools of ${w.baseId} unknown (${read.why})`)
     }
   })().finally(() => { inflight = false; after() })

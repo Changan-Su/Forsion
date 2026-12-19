@@ -81,8 +81,13 @@ describe('探测', () => {
     attachAddonBaseToolsDeps({ on: () => true, target: async () => ({}) as never, list })
     expect(addonBaseToolsPending([want])).toBe(true)
     let after = 0
+    // 引擎没答:不算问过(6 次之后照样等)
     for (let i = 0; i < 6; i++) { probeAddonBaseTools([want], () => { after++ }); await addonBaseToolsIdleForTest() }
-    expect(list).toHaveBeenCalledTimes(6)
+    expect(addonBaseToolsPending([want])).toBe(true)
+    // 引擎答了、原插件的引擎插件没在跑:问满 6 次就不再等
+    answer = [row('fc-engine', { active: false })]
+    for (let i = 0; i < 6; i++) { probeAddonBaseTools([want], () => { after++ }); await addonBaseToolsIdleForTest() }
+    expect(list).toHaveBeenCalledTimes(12)
     expect(addonBaseToolsFor('flashcards', 's1')?.read.kind).toBe('unknown')
     expect(addonBaseToolsPending([want])).toBe(false) // 问满了:汇总信不再等它(照「不知道」写)
     expect(after).toBeGreaterThan(0)
