@@ -323,7 +323,7 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  opens. Ignored with `activate: false` (the jump would take focus). Older hosts ignore it and only open the note. To open a database in its table view, pass the `.db`
    *  path to `openFile`.
    *  `preview` (2026-12-19+): open the note in the link preview card first, the same card as a `[[note#heading]]` click
-   *  (its header has Expand / New tab / Split), and jump to `heading` there. It follows the person's link preview
+   *  (its header has Expand, plus New tab / Split where the device offers them), and jump to `heading` there. It follows the person's link preview
    *  setting, on phones too (where links open the same card): when that is off, or the card is not available (Mini
    *  windows), or with `reuseKey`, `newTab` or `activate: false`, the note opens as usual. Older hosts ignore it and open the note as usual. For Cmd/Ctrl+click,
    *  pass `newTab: true` instead. */

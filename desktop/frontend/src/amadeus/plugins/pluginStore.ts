@@ -815,7 +815,8 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
         if (options?.preview === true && !options.reuseKey && !options.newTab && options.activate !== false) {
           const nav = await import('../../linkNavigation')
           if (!ok()) return
-          if (nav.previewNote(p, heading || undefined)) return
+          if (await nav.previewNote(p, heading || undefined)) return
+          if (!ok()) return
         }
         await m.openNote(p, options)
         // activate:false = 不抢焦点,而跳标题会聚焦那篇笔记 → 这时只开不跳(Codex 评审)
