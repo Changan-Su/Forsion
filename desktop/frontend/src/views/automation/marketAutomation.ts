@@ -50,9 +50,11 @@ export function parseMarketDraftRequest(payload: string): MarketDraftRequest | n
 }
 
 const WHOLE_SLOT = /^\{\{param\.[^{}]*\}\}$/
-/** Agent 下拉认不出占位符:整串是参数位的 agentSlug 先留空(构建器按「没选 Agent」挡保存)。 */
+/** 构建器认不出占位符的字段:整串是参数位的 agentSlug 先留空(按「没选 Agent」挡保存);间隔会被解析成数字 + 单位,
+ *  带参数位的写成 0h(按「触发条件不对」挡保存,不悄悄落成缺省的 1h)。别的字段原样带占位符,构建器扫到就挡。 */
 function blankAgentSlots(d: PluginTemplateDraft): PluginTemplateDraft {
   const out = { ...d } as PluginTemplateDraft & Record<string, unknown>
+  if (typeof out.interval === 'string' && out.interval.includes('{{param.')) out.interval = '0h'
   if (typeof out.agent_slug === 'string' && WHOLE_SLOT.test(out.agent_slug)) out.agent_slug = ''
   const actions = out.actions as Array<Record<string, unknown>> | null | undefined
   if (Array.isArray(actions)) {

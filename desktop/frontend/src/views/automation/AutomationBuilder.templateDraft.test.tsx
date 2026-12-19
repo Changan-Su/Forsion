@@ -91,3 +91,31 @@ describe('★ 返修 15:模板草稿原样保存 = 内容不变', () => {
     expect(sent.origin?.kind === 'plugin-template' ? sent.origin.vault : undefined).toBe('/vault')
   })
 })
+
+describe('商店草稿(第 3 步):还留着参数位就挡保存', () => {
+  const origin = { kind: 'market' as const, itemId: 'item-0001', version: '1.0.0', rev: 'abcdef012345', paramTypes: { topic: 'text' } }
+  async function mount(draft: PluginTemplateDraft): Promise<{ btn: HTMLButtonElement; text: string; done: () => Promise<void> }> {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const template = { draft, pluginName: '', templateName: 'Daily brief', nonce: 2, market: { itemId: 'item-0001', itemName: 'Daily brief', params: [{ key: 'topic', name: 'Topic' }] } }
+    await act(async () => root.render(<AutomationBuilder template={template} draft={upsertToDraft(draft)} onSaved={() => {}} />))
+    return { btn: container.querySelector<HTMLButtonElement>('[data-auto-builder-save]')!, text: container.textContent ?? '', done: async () => { await act(async () => root.unmount()); container.remove() } }
+  }
+
+  it('提示词里留着 {{param.topic}} → 保存不可点,说明写出要填的项', async () => {
+    const m = await mount({ desc: 'Daily brief', cond_type: 'every', interval: '1d', actions: [{ type: 'notify', title: 'Brief about {{param.topic}}' }], enabled: true, origin })
+    expect(m.btn.disabled).toBe(true)
+    expect(m.text).toContain('automation.market.unfilled')
+    await m.done()
+  })
+
+  it('填好了的商店草稿照常能存,origin 原样带上', async () => {
+    h.saved = []
+    const m = await mount({ desc: 'Daily brief', cond_type: 'every', interval: '1d', actions: [{ type: 'notify', title: 'Brief about the team' }], enabled: true, origin })
+    expect(m.btn.disabled).toBe(false)
+    await act(async () => { m.btn.click() })
+    expect((h.saved[0] as MuseTriggerUpsert).origin).toEqual(origin)
+    await m.done()
+  })
+})

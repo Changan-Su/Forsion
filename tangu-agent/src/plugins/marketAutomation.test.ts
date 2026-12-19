@@ -119,6 +119,15 @@ describe('origin.kind = market', () => {
     expect(fo).toEqual({ ok: true, origin: parsed.value, edited: false });
   });
 
+  it('保存时规则里还留着声明过的参数位 → 400 bad-params(构建器没挡住的字段也不许原样存下);别的 {{…}} 不管', async () => {
+    const parsed = parseOriginInput({ ...origin, paramTypes: { agent: 'agent', topic: 'text' } }, undefined);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const left = { desc: 'x', cond: { type: 'every', interval: '1h', only: { text: '{{param.topic}}' } } } as unknown as ValidatedTrigger;
+    expect(await originForSave(parsed.value, left, env)).toMatchObject({ ok: false, status: 400, code: 'bad-params' });
+    const other = { desc: '{{param.nope}} {{date}}', cond: { type: 'every', interval: '1h' } } as unknown as ValidatedTrigger;
+    expect(await originForSave(parsed.value, other, env)).toMatchObject({ ok: true });
+  });
+
   it('落盘:新建带 origin;同一条目再建 → instance-exists;带 expectedRev 换成新版只换 origin', async () => {
     const { upsertTrigger, validateTriggerInput, triggerRev, loadTriggersStrict } = await tri();
     const v = validateTriggerInput({ desc: 'Daily briefing', cond_type: 'daily_at', time: '08:30', actions: [{ type: 'notify', title: 'hi' }] }, { allowToolCall: true });

@@ -14,7 +14,7 @@ import { usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { getPluginTemplates, resetPluginTemplate } from '../../services/backendService'
 import { getMarketDetail } from '../../services/marketService'
 import type { MuseTriggerInfo, MuseTriggerOrigin, PluginTemplateInfo } from '../../types'
-import { requestMarketDraft } from './marketAutomation'
+import { marketItemVersion, requestMarketDraft } from './marketAutomation'
 import { loadEnginePluginNames, localEngine, pluginSettingsTab, templateDescription, templateErrorCode, templateErrorText, templateName, templatePluginName, templatesAvailable } from './pluginTemplates'
 
 type PluginOrigin = Extract<MuseTriggerOrigin, { kind: 'plugin-template' }>
@@ -26,19 +26,20 @@ export const RuleOriginFacts: React.FC<{ tr: MuseTriggerInfo }> = ({ tr }) => {
   return o.kind === 'market' ? <MarketOriginFacts tr={tr} origin={o} /> : <PluginOriginFacts tr={tr} origin={o} />
 }
 
-/** 商店来的规则:条目名问商店(读不到就写条目 id);条目模板的 rev 和规则记的不一样 = 有新版。 */
+/** 商店来的规则:条目名问商店(读不到就写条目 id);条目当前版本和规则记的不一样 = 有新版
+ *  (按版本比,不按 rev:服务端和引擎各算一份指纹,规范化稍有出入就会永远报新版)。 */
 const MarketOriginFacts: React.FC<{ tr: MuseTriggerInfo; origin: MarketOrigin }> = ({ tr, origin }) => {
   const { t } = useI18n()
-  const [item, setItem] = useState<{ name: string; rev?: string } | null>(null)
+  const [item, setItem] = useState<{ name: string; version: string } | null>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     setItem(null)
     let live = true
-    void getMarketDetail(origin.itemId).then((d) => { if (live) setItem({ name: d.name, rev: d.automation?.rev }) })
+    void getMarketDetail(origin.itemId).then((d) => { if (live) setItem({ name: d.name, version: marketItemVersion(d) }) })
       .catch((e) => console.warn(`[automation] store item "${origin.itemId}" unreadable`, e))
     return () => { live = false }
-  }, [origin.itemId, origin.rev])
-  const update = !!(item?.rev && item.rev !== origin.rev)
+  }, [origin.itemId, origin.version])
+  const update = !!(item && item.version !== '0' && item.version !== origin.version)
   const useNew = async (): Promise<void> => {
     setBusy(true)
     try {

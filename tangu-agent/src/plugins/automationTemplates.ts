@@ -641,7 +641,13 @@ export function parseOriginInput(raw: unknown, id: string | undefined): { ok: tr
 export async function originForSave(origin: TriggerOrigin, saved: ValidatedTrigger, env: TemplateEnv, vault?: string):
   Promise<{ ok: true; origin: TriggerOrigin; edited: boolean } | { ok: false; status: number; error: string; code?: string }> {
   // 商店来源:引擎手里没有那份模板(不落盘),形状已在 parseOriginInput 核过,原样记下;不放行任何东西,也不记 edited。
-  if (origin.kind === 'market') return { ok: true, origin, edited: false };
+  // 但草稿里还留着它的参数位(添加时没填、构建器没挡住的字段)= 没填完,拒绝(不把 {{param.x}} 原样存成规则)。
+  if (origin.kind === 'market') {
+    const declared = new Set(Object.keys(origin.paramTypes ?? {}));
+    const left = [...JSON.stringify(saved).matchAll(PARAM_REF)].map((m) => m[1]).filter((k) => declared.has(k));
+    if (left.length) return { ok: false, status: 400, error: `Fill in "${left[0]}" before saving`, code: 'bad-params' };
+    return { ok: true, origin, edited: false };
+  }
   // 库绑定(2026-12-19):草稿是在哪个库解析的就存进哪个库。已有实例认实例的库,新建认草稿带来的库;
   // 规则条件上绑的库(db_changed)和它对不上 = 草稿打开后换过库,拒绝(不悄悄绑到当前库)。
   if (vault && origin.vault && origin.vault !== vault) return { ok: false, status: 409, error: 'This draft belongs to a different library; reopen it', code: 'vault-mismatch' };

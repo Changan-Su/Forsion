@@ -276,7 +276,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   // 商店草稿:添加时没填的参数在草稿里留着 {{param.x}},填完才能存(引擎只认代入后的值)
   if (template?.market) {
     const left = new Set<string>()
-    for (const m of JSON.stringify({ desc, path, dbPath, time, datetime, match, paramValues, steps }).matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)) left.add(m[1])
+    for (const m of JSON.stringify({ desc, path, dbPath, time, datetime, match, paramValues, steps, onlyDraft, dbWhere }).matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)) left.add(m[1])
     if (left.size) {
       const names = [...left].map((k) => template.market!.params.find((p) => p.key === k)?.name || k)
       issues.push({ node: 'review', text: t('automation.market.unfilled', { n: names.length, names: names.join(t('automation.market.listSep')) }) })
