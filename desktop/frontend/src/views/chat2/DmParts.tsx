@@ -1,0 +1,303 @@
+/**
+ * Agent 私聊「像聊天」的界面零件(方案 docs/ToBeImproved/私聊聊天化方案_2026-12-18 · A,第一步界面):
+ *  - DmContactBar:对话列顶上的联系人条(头像、名字、状态小字;右端「话题 N」)。点头像 / 名字开资料卡。没有「⋯」。
+ *  - DmTopicRows:话题列表(联系人条弹出的、概览里话题卡的、手机原生抽屉的都是这一份数据)。点一行 = 对话跳到那一段。
+ *  - DmTopicsCard:右栏「概览」里的话题卡(卡 id topics,顶替私聊 Desk 首页「委托与自主任务」)。
+ *  - DmTimeRow / DmEmpty / DmWorkLine:时间行、没聊过时的空状态、「用了 N 分钟 · 看过程」。
+ * 话题第一步只读:不改名、不挪段,列表里没有铅笔;时间行不带话题名。
+ */
+import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { OverlayAt, nativeSheetPresenter, presentNativeMenu, scrollToElement, type NativeChromeExtras, type NativeChromePageAction } from '@lcl/engine'
+import { MessagesSquare } from 'lucide-react'
+import { registerMessages, useI18n } from '../../i18n'
+import { useApp } from '../../stores/appStore'
+import { useChildChat } from '../../stores/childChatStore'
+import { agentName } from '../../agentName'
+import { AgentAvatar, initialFor } from '../../components/AgentAvatar'
+import { agentDescription } from '../../components/builtinAgentDescriptions'
+import { displaySessionTitle } from '../../sessionTitle'
+import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
+import { useAttention } from '../../stores/attentionStore'
+import { dmPresence, useDmTopics, type DmTopic } from './dm'
+
+registerMessages({
+  'dm.topics': { zh: '话题', en: 'Topics' },
+  'dm.topicsN': { zh: '话题 {n}', en: 'Topics {n}' },
+  'dm.topicsWaiting': { zh: '有话题在等你回复', en: 'A topic is waiting for you' },
+  'dm.topics.older': { zh: '更早', en: 'Earlier' },
+  'dm.topic.run': { zh: '在做', en: 'In progress' },
+  'dm.topic.wait': { zh: '等你回复', en: 'Waiting for you' },
+  'dm.topic.done': { zh: '做完了', en: 'Done' },
+  'dm.st.online': { zh: '在线', en: 'Online' },
+  'dm.st.typing': { zh: '正在输入…', en: 'Typing…' },
+  'dm.st.working': { zh: '正在{title}…', en: 'Working on {title}…' },
+  'dm.st.workingMore': { zh: '正在{title}… 等 {n} 件', en: 'Working on {title}… ({n} tasks)' },
+  'dm.st.waiting': { zh: '等你回复', en: 'Waiting for you' },
+  'dm.st.offline': { zh: '离线', en: 'Offline' },
+  'dm.work.show': { zh: '看过程', en: 'Show work' },
+  'dm.work.hide': { zh: '收起过程', en: 'Hide work' },
+  'dm.work.took': { zh: '用了 {d}', en: 'Took {d}' },
+  'dm.work.min': { zh: '{n} 分钟', en: '{n} min' },
+  'dm.work.underMin': { zh: '不到 1 分钟', en: 'under a minute' },
+  'dm.day.today': { zh: '今天', en: 'Today' },
+  'dm.day.yesterday': { zh: '昨天', en: 'Yesterday' },
+  'dm.greet': { zh: '你好，我是{name}。', en: 'Hi, I’m {name}.' },
+  'dm.placeholder': { zh: '发消息给 {name}', en: 'Message {name}' },
+  'dm.startOverConfirm': { zh: '归档这条对话并总结进记忆？', en: 'Archive this chat and save a summary to memory?' },
+  'dm.openProfile': { zh: '{name} 的资料', en: '{name}’s profile' },
+})
+
+type T = ReturnType<typeof useI18n>['t']
+
+const DAY = 86_400_000
+const dayStart = (at: number): number => { const d = new Date(at); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
+
+/** 时间行的字:一天里第一行带日子(今天 14:02 / 昨天 21:14 / 周三 09:10 / 日期),其余只写时刻。 */
+export function dmTimeLabel(at: number, withDay: boolean, t: T, now = Date.now()): string {
+  if (!withDay) return formatTime(at)
+  const days = Math.round((dayStart(now) - dayStart(at)) / DAY)
+  if (days <= 0) return `${t('dm.day.today')} ${formatTime(at)}`
+  if (days === 1) return `${t('dm.day.yesterday')} ${formatTime(at)}`
+  if (days < 7) return `${formatDateName(new Date(at), 'weekdayShort')} ${formatTime(at)}`
+  return formatMessageTime(at, { now })
+}
+
+export function DmTimeRow({ at, withDay }: { at: number; withDay: boolean }): React.ReactElement {
+  const { t } = useI18n()
+  return <div className="t2-dm-time" data-dm-time="">{dmTimeLabel(at, withDay, t)}</div>
+}
+
+/** 「用了 N 分钟 · 看过程」:过程(思考 / 工具)照常跑,只是收起来不摆在聊天里;点了展开这一条的过程行。 */
+export function DmWorkLine({ spanMs, open, onToggle }: { spanMs: number | null; open: boolean; onToggle: () => void }): React.ReactElement {
+  const { t } = useI18n()
+  const d = spanMs == null ? null : spanMs < 60_000 ? t('dm.work.underMin') : t('dm.work.min', { n: Math.round(spanMs / 60_000) })
+  return (
+    <div className="t2-dm-work" data-dm-work={open ? 'open' : 'closed'}>
+      {d && <span>{t('dm.work.took', { d })}</span>}
+      {d && <span aria-hidden="true"> · </span>}
+      <button type="button" aria-expanded={open} onClick={onToggle}>{t(open ? 'dm.work.hide' : 'dm.work.show')}</button>
+    </div>
+  )
+}
+
+/** 话题那一行右边的字:等你回复 / 在做 / 做完了(没看)/ 最近提到的时间。 */
+function topicState(x: DmTopic, t: T): string {
+  if (x.status === 'wait') return t('dm.topic.wait')
+  if (x.status === 'run') return t('dm.topic.run')
+  if (x.status === 'done') return t('dm.topic.done')
+  return x.at ? formatRowTime(x.at) : ''
+}
+
+/** 点一行 = 对话跳到那一段(开出这个话题的那条回答里那一行);那一段不在当前页上就在右边子会话面板里打开它。 */
+export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'>, t: T, from?: Element | null): void {
+  // 同一条私聊开在两格里时:先找带着焦点的那一格,再退到第一格
+  const views = Array.from(document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`))
+  const view = (from && views.find((v) => v.contains(from))) || views[0]
+  const root = view?.querySelector<HTMLElement>('.t2-stream') ?? null
+  const el = root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
+  if (root && el) {
+    const flash = (): void => { el.classList.add('t2-jump-flash'); window.setTimeout(() => el.classList.remove('t2-jump-flash'), 1100) }
+    scrollToElement(root, el, 24, flash)
+    return
+  }
+  useChildChat.getState().open(sessionId, { id: topic.id, sessionId: topic.id, title: displaySessionTitle(topic.title, t) })
+}
+
+export function DmTopicRows({ topics, onPick, limit }: { topics: DmTopic[]; onPick: (x: DmTopic) => void; limit?: number }): React.ReactElement {
+  const { t } = useI18n()
+  const recent = topics.filter((x) => !x.older)
+  const older = topics.filter((x) => x.older)
+  const shown = limit ? topics.slice(0, limit) : recent // 卡里那 6 行:排好序的前 6 个(「更早」排在最后,只剩它们时也有行)
+  const row = (x: DmTopic): React.ReactElement => (
+    <button key={x.id} type="button" className="t2-dm-topic" data-topic={x.id} data-status={x.status || 'seen'} onClick={() => onPick(x)}>
+      <span className="t2-dm-topic-title">{displaySessionTitle(x.title, t)}</span>
+      <span className={`t2-dm-topic-state${x.status === 'wait' ? ' wait' : ''}`}>{topicState(x, t)}</span>
+      {x.status === 'wait' && <i className="t2-dm-wait-dot" aria-hidden="true" />}
+    </button>
+  )
+  return (
+    <div className="t2-dm-topics" role="list">
+      {shown.map(row)}
+      {!limit && older.length > 0 && (
+        <details className="t2-dm-topics-older">
+          <summary>{t('dm.topics.older')} · {older.length}</summary>
+          {older.map(row)}
+        </details>
+      )}
+    </div>
+  )
+}
+
+/** 「话题」全部列表:桌面是贴着按钮的浮层;手机有原生半屏宿主时走原生底部抽屉(同一份数据),没有宿主再画浮层。 */
+function openTopicsNative(topics: DmTopic[], t: T, pick: (x: DmTopic) => void): Promise<boolean> {
+  const recent = topics.filter((x) => !x.older)
+  const older = topics.filter((x) => x.older)
+  const item = (x: DmTopic) => ({ id: x.id, label: displaySessionTitle(x.title, t), detail: topicState(x, t) })
+  return presentNativeMenu({
+    title: t('dm.topics'),
+    sections: [{ items: recent.map(item) }, ...(older.length ? [{ title: t('dm.topics.older'), items: older.map(item) }] : [])],
+  }).then((out) => {
+    if (!out.handled) return false
+    const hit = out.value && topics.find((x) => x.id === out.value!.id)
+    if (hit) pick(hit)
+    return true
+  })
+}
+
+function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; topics: DmTopic[]; onPick: (x: DmTopic) => void; onClose: () => void }): React.ReactElement {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const down = (e: PointerEvent): void => {
+      const n = e.target instanceof Node ? e.target : null
+      if (n && (ref.current?.contains(n) || anchor.contains(n))) return
+      onClose()
+    }
+    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    window.addEventListener('pointerdown', down, true)
+    window.addEventListener('keydown', key, true)
+    return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true) }
+  }, [anchor, onClose])
+  const r = anchor.getBoundingClientRect()
+  const inside = r.height > 160 // 贴着整列(原生栏的退路)时放在列里面的右上角
+  return createPortal(
+    <OverlayAt className="t2-dm-topics-pop" x={inside ? r.right - 8 : r.right} y={inside ? r.top + 8 : r.bottom + 6} alignEnd margin={8} innerRef={(el) => { ref.current = el }}>
+      <DmTopicRows topics={topics} onPick={(x) => { onClose(); onPick(x) }} />
+    </OverlayAt>,
+    document.body,
+  )
+}
+
+/** 「话题 N」按钮 + 它弹出的全部列表(联系人条和概览话题卡卡头共用)。 */
+export function useTopicsOpener(sessionId: string, topics: DmTopic[]): { open: (el: HTMLElement) => void; pop: React.ReactNode } {
+  const { t } = useI18n()
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const from = useRef<HTMLElement | null>(null)
+  const pick = (x: DmTopic): void => jumpToTopic(sessionId, x, t, from.current)
+  const open = (el: HTMLElement): void => {
+    from.current = el
+    if (anchor) { setAnchor(null); return }
+    if (nativeSheetPresenter()) { void openTopicsNative(topics, t, pick).then((ok) => { if (!ok) setAnchor(el) }); return }
+    setAnchor(el)
+  }
+  const pop = anchor ? <TopicsPop anchor={anchor} topics={topics} onPick={pick} onClose={() => setAnchor(null)} /> : null
+  return { open, pop }
+}
+
+/** 联系人条的数据(桌面的联系人条和手机原生顶栏读同一份):名字、头像、状态小字、话题。 */
+export function useDmContact(sessionId: string | null, slug: string, running: boolean) {
+  const { t } = useI18n()
+  const def = useApp((s) => s.agentDefs.find((a) => a.slug === slug))
+  const defs = useApp((s) => s.agentDefs)
+  const url = useApp((s) => s.agentAvatars[slug])
+  const online = useApp((s) => s.connState === 'ok')
+  const awaiting = useAttention((s) => !!sessionId && !!s.dm[sessionId]?.awaiting)
+  const askedYou = useApp((s) => !!sessionId && !!s.sessions.find((x) => x.id === sessionId)?.awaiting_user)
+  const topics = useDmTopics(sessionId)
+  const name = agentName(def) || slug
+  const names = defs.map((a) => agentName(a))
+  const p = dmPresence({ online, running, waiting: awaiting || askedYou, topics })
+  // 话题标题可能很长:状态小字里只放前 24 个字(原生栏的副标题有长度上限,超了整条栏会退回网页栏)
+  const clip = (x: string): string => (Array.from(x).length > 24 ? `${Array.from(x).slice(0, 24).join('')}…` : x)
+  const status = p.kind === 'working'
+    ? (p.more > 0 ? t('dm.st.workingMore', { title: clip(displaySessionTitle(p.title, t)), n: p.more + 1 }) : t('dm.st.working', { title: clip(displaySessionTitle(p.title, t)) }))
+    : t(`dm.st.${p.kind}`)
+  // 「话题 N」的 N 不含「更早」那组(方案 a.html「定下来的细节」);只剩更早的话题时按钮照样在,只写「话题」,点开够得着
+  const recent = topics.filter((x) => !x.older).length
+  const label = recent ? t('dm.topicsN', { n: recent }) : t('dm.topics')
+  return { name, names, url, presence: p.kind, status, topics, recent, label, waiting: topics.some((x) => x.status === 'wait') }
+}
+
+export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen }: {
+  sessionId: string | null
+  slug: string
+  running: boolean
+  onProfile: (anchor: HTMLElement, from: 'avatar' | 'name') => void
+  profileOpen?: 'avatar' | 'name'
+}): React.ReactElement {
+  const { t } = useI18n()
+  const c = useDmContact(sessionId, slug, running)
+  const { open, pop } = useTopicsOpener(sessionId || '', c.topics)
+  const hit = (from: 'avatar' | 'name') => ({
+    role: 'button' as const, tabIndex: 0, 'aria-label': t('dm.openProfile', { name: c.name }), 'aria-expanded': profileOpen === from, 'data-profile-hit': from,
+    onClick: (e: React.MouseEvent<HTMLElement>) => onProfile(e.currentTarget, from),
+    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onProfile(e.currentTarget, from) } },
+  })
+  return (
+    <div className="t2-dm-bar" data-dm-bar={slug} data-presence={c.presence}>
+      <span className="t2-dm-bar-avatar" {...hit('avatar')}><AgentAvatar name={c.name} url={c.url} siblings={c.names} fill /></span>
+      <span className="t2-dm-bar-id">
+        <span className="t2-dm-bar-name" {...hit('name')}>{c.name}</span>
+        <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>
+      </span>
+      <span className="grow" />
+      {sessionId && c.topics.length > 0 && (
+        <button type="button" className="t2-dm-bar-topics" data-dm-topics={c.recent} title={c.waiting ? t('dm.topicsWaiting') : undefined}
+          onClick={(e) => open(e.currentTarget)}>
+          {c.label}{c.waiting && <i className="t2-dm-wait-dot" aria-hidden="true" />}
+        </button>
+      )}
+      {pop}
+    </div>
+  )
+}
+
+/** 手机原生顶栏(私聊聊天化方案 A):左胶囊 = 头像 + 名字,名字下面一行状态小字,点了开资料卡;右胶囊头上「话题 N」,
+ *  点了从底部升起「话题」抽屉(原生半屏菜单)。交给对话页的 `useChatPageMenu`,和它的「⋯」并在同一份 extras 里。
+ *  老外壳不认头像 / 叠放 / 按钮:标题照样是「名字 | 状态」、点了开资料卡;「话题」另在「⋯」里留一行,不会够不着。 */
+export function useDmNativeChrome(sessionId: string | null, slug: string, running: boolean, onProfile: () => void): Pick<NativeChromeExtras, 'title' | 'contact' | 'chip'> & { topicsRow?: NativeChromePageAction; pop: React.ReactNode } {
+  const { t } = useI18n()
+  const c = useDmContact(sessionId, slug, running)
+  const { open, pop } = useTopicsOpener(sessionId || '', c.topics)
+  // 原生抽屉出不来(没有宿主 / 宿主拒了)时退回网页浮层,贴着对话列右上角 —— 联系人条这时让给了原生栏,不能两头都够不着
+  const openTopics = (): void => {
+    const col = sessionId ? document.querySelector<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"] .t2-chat-col`) : null
+    if (col) open(col)
+  }
+  const chip = sessionId && c.topics.length ? { label: c.label, dot: c.waiting, run: openTopics } : undefined
+  return {
+    pop,
+    title: { sub: c.status, run: onProfile },
+    contact: { label: t('dm.openProfile', { name: c.name }), initial: initialFor(c.name, c.names), name: c.name, ...(c.url ? { src: c.url } : {}) },
+    ...(chip ? { chip, topicsRow: { id: 'dm-topics', label: chip.label, icon: MessagesSquare, run: openTopics } } : {}),
+  }
+}
+
+/** 没聊过的 Agent:头像、名字、一句简介,下面是一句固定的招呼(界面显示,不过模型、不进对话记录)。没有卜算子建议、没有示例问题。 */
+function useDmHero(slug: string) {
+  const { t } = useI18n()
+  const def = useApp((s) => s.agentDefs.find((a) => a.slug === slug))
+  const names = useApp((s) => s.agentDefs).map((a) => agentName(a))
+  const url = useApp((s) => s.agentAvatars[slug])
+  const name = agentName(def) || slug
+  const about = def ? agentDescription({ slug: def.slug, description: def.description || '' }, t).trim() : ''
+  const hero = (
+    <div className="t2-dm-empty-hero" data-dm-hero={slug}>
+      <span className="t2-dm-empty-avatar"><AgentAvatar name={name} url={url} siblings={names} fill /></span>
+      <div className="t2-dm-empty-name">{name}</div>
+      {about && <div className="t2-dm-empty-about">{about}</div>}
+    </div>
+  )
+  return { name, names, url, hero }
+}
+
+/** 聊过以后,头像、名字、简介留在线的最上面(方案 a.html「空状态的招呼」):只在翻到最早那一页时画。 */
+export function DmHero({ slug }: { slug: string }): React.ReactElement {
+  return useDmHero(slug).hero
+}
+
+export function DmEmpty({ slug }: { slug: string }): React.ReactElement {
+  const { t } = useI18n()
+  const { name, names, url, hero } = useDmHero(slug)
+  const [now] = useState(() => Date.now())
+  return (
+    <div className="t2-dm-empty" data-dm-empty={slug}>
+      {hero}
+      <DmTimeRow at={now} withDay />
+      <div className="t2-asst" data-dm="" data-dm-greeting="">
+        <div className="t2-avatar"><AgentAvatar name={name} url={url} siblings={names} fill /></div>
+        <div className="t2-asst-col"><div className="t2-content">{t('dm.greet', { name })}</div></div>
+      </div>
+    </div>
+  )
+}
