@@ -9,8 +9,9 @@
  *  ④ 容器查询按 `.t2-chat-col`(nearest container)求值,不是 `.t2-chat-view`——层级错了阈值就错。
  *  (2026-10-25 之前钉的是「严格 50/50 + Desk 卡底与输入框底线同线」,随用户改判撤掉。)
  *
- * 页面注入仓里**真实的 base.css + chat2.css**(不复制样式),DOM 复刻 ChatView 真实层级
- * (t2-chat-view row → t2-chat-col → t2-chat-body → t2-stream + t2-rail)。
+ * 2026-12-18 起卡片栈住在原生右栏「概览」:④ 撤掉,①③ 在右栏宿主里量;另钉顶上留 8、左右各 12、窄右栏(254)Desk 卡头文件名先缩。
+ * 页面注入仓里**真实的 base.css + chat2.css**(不复制样式),DOM 复刻 ChatView 层级
+ * (t2-chat-view row → t2-chat-col → t2-chat-body → t2-stream)+ 右栏(.t2-summary-pane → 宿主 → .t2-rail → .t2-tsum)。
  *
  * 2026-09-19 追加两组:
  *  ⑤ 新会话草稿不挂载 Desk:欢迎区 / 项目条 / 输入卡 / 正文四条中线必须重合并居中整列,
@@ -54,19 +55,24 @@ const BASE_CSS = fs.readFileSync(path.join(ROOT, 'frontend/src/styles/base.css')
 const CHAT_CSS = fs.readFileSync(path.join(ROOT, 'frontend/src/views/chat2/chat2.css'), 'utf8')
 const COMPOSER_CSS = fs.readFileSync(path.join(ROOT, 'frontend/src/views/chat2/composer2.css'), 'utf8')
 
-/** 复刻 ChatView 真实层级:view(row) → col(column,容器,relative) → body(t2-stream) + composer + t2-rail。
- *  rail 锚整列:Desk 卡底缘须与输入框底线(t2c-inner padding-bottom 16 → 列底 -16)同线。 */
+/** 复刻 ChatView 真实层级:view(row) → col(column,容器,relative) → body(t2-stream) + composer;
+ *  卡片栈 2026-12-18 起在原生右栏「概览」里:pane → .t2-summary-pane → 宿主 → portal 进来的 .t2-rail → .t2-tsum。 */
 const HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
   html,body { margin:0; height:100%; }
   ${BASE_CSS}
   ${CHAT_CSS}
-</style></head><body>
-  <div class="t2-chat-view" id="view" style="flex:1;min-height:0;display:flex;flex-direction:row;min-width:0;height:100vh;width:1400px">
+</style></head><body style="display:flex">
+  <div class="t2-chat-view" id="view" style="flex:none;min-height:0;display:flex;flex-direction:row;min-width:0;height:100vh;width:1000px">
     <div class="t2-chat-col" id="col">
       <div class="t2-chat-body" id="body">
         <div class="t2-stream" id="stream"><div class="t2-stream-inner">正文</div></div>
       </div>
       <div class="composer-anchor" style="height:120px">输入框</div>
+    </div>
+  </div>
+  <div id="pane" style="width:300px;height:100vh;flex:none">
+    <div class="t2-summary-pane">
+     <div class="t2-summary-host">
       <div class="t2-rail" id="rail">
         <aside class="t2-tsum show" id="tsum">
           <details class="t2-card t2-tsum-in" id="tsumin" open>
@@ -74,11 +80,13 @@ const HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
             <div class="t2-card-body"><div class="t2-tsum-sub">短内容</div></div>
           </details>
           <details class="t2-card agent-desk-card" id="card" open>
-            <summary class="t2-card-head"><span class="t2-card-title"><span>Agent Desk</span></span><span class="t2-card-end"><svg class="t2-tsum-chev" width="12" height="12"></svg></span></summary>
+            <summary class="t2-card-head"><span class="t2-card-title"><svg width="13" height="13"></svg><span id="desktitle">Agent Desk</span><span class="t2-card-hint agent-desk-card-title" id="deskname">一个很长很长的文件名-季度经营分析报告-最终版-第三稿.md</span><svg class="t2-tsum-chev" width="12" height="12"></svg></span><span class="t2-card-end"><span class="t2-card-slot"></span></span></summary>
             <div class="t2-card-body agent-desk-card-frame act" id="frame"><div class="agent-desk-card-body"><div class="agent-desk-card-empty">内容</div></div></div>
           </details>
         </aside>
       </div>
+     </div>
+     <div class="t2-summary-empty" id="emptyline">这次对话的进度、产物和 Desk 会出现在这里</div>
     </div>
   </div>
 </body></html>`
@@ -99,13 +107,17 @@ const measure = () => {
     cardShown, cardH: cardShown ? r('card').height : 0,
     frameH: cardShown && document.getElementById('frame') ? r('frame').height : 0,
     streamPad: parseFloat(getComputedStyle(document.getElementById('stream')).paddingRight),
+    emptyShown: getComputedStyle(document.getElementById('emptyline')).display !== 'none',
+    cardL: cardShown ? r('card').left - r('pane').left : 0, cardR: cardShown ? r('pane').right - r('card').right : 0,
+    titleClipped: (() => { const e = document.getElementById('desktitle'); return e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().width < 60 })(),
+    nameW: r('deskname').width,
   }
 }
 
 /** ⑥:把卡片正文换成伴随面格子。槽的行内样式与 DeskCompanionHost.tsx 的 style 逐字同步(台架也靠它撑满)。 */
 async function companionFill(p, withClass) {
   await p.evaluate((withClass) => {
-    document.getElementById('view').style.width = '1400px'
+    document.getElementById('pane').style.width = '300px'
     document.getElementById('tsum').className = 't2-tsum show'
     document.getElementById('card').className = 't2-card agent-desk-card'
     document.getElementById('card').open = true
@@ -115,7 +127,7 @@ async function companionFill(p, withClass) {
       + ' style="position:relative;flex:1 1 0;min-height:0;min-width:0;overflow:hidden">'
       + '<canvas id="cv" style="position:absolute;inset:0;width:100%;height:100%;display:block"></canvas></div></div>'
   }, withClass)
-  // 卡片从窄容器(④)回来会跑 scale 0.8→1 的进场动画,getBoundingClientRect 含 transform —— 等它跑完再量
+  // 卡片刚换回来可能跑 scale 0.8→1 的进场动画,getBoundingClientRect 含 transform —— 等它跑完再量
   await p.waitForTimeout(700)
   return p.evaluate(() => {
     const body = document.querySelector('#card .agent-desk-card-body')
@@ -148,9 +160,6 @@ const DRAFT_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
         <div class="newchat-projectbar" id="projbar"><div class="newchat-projectbar-inner" id="proj"><div style="width:120px;height:24px"></div></div></div>
         <div class="t2c"><div class="t2c-inner" id="t2cinner"><div class="t2-composer" style="height:80px"></div></div></div>
       </div>
-      <div class="t2-rail" id="rail">
-        <aside class="t2-tsum" id="tsum"></aside>
-      </div>
     </div>
   </div>
 </body></html>`
@@ -176,9 +185,10 @@ async function draftAt(p, width) {
   })
 }
 
+/** width = 右栏宽(卡片栈住在右栏「概览」里)。 */
 async function at(p, width, tsumCls, cardCls = 't2-card agent-desk-card', cardOpen = true) {
   await p.evaluate(({ width, tsumCls, cardCls, cardOpen }) => {
-    document.getElementById('view').style.width = width + 'px'
+    document.getElementById('pane').style.width = width + 'px'
     document.getElementById('tsum').className = tsumCls
     document.getElementById('card').className = cardCls
     document.getElementById('card').open = cardOpen
@@ -193,9 +203,10 @@ async function at(p, width, tsumCls, cardCls = 't2-card agent-desk-card', cardOp
   await p.setContent(HTML)
 
   // ① 卡片 hug 内容:进度卡只有自己那点高,Desk 展开正文固定 380,栈高 = 两卡 + gap + 投影留白
-  const both = await at(p, 1400, 't2-tsum show')
-  // 用户口径(07-30 起):卡栈顶到聊天区上缘 == 车道底到聊天区下缘,车道上下内边距同值。
-  check('⚠️车道上下留白同值', both.railPadTop === both.railPadBottom, `上=${both.railPadTop} 下=${both.railPadBottom}`)
+  const both = await at(p, 300, 't2-tsum show')
+  // 搬进右栏后(12-18 方案 A):卡片顶上留 8、左右各 12(原来「车道上下同值」是对着输入框底线的,随之撤掉)
+  check('⚠️车道顶上留 8', both.railPadTop === 8, `上=${both.railPadTop}`)
+  check('⚠️卡宽 = 右栏内容区宽 − 左右各 12', Math.abs(both.cardL - 12) <= 1 && Math.abs(both.cardR - 12) <= 1, `左=${both.cardL.toFixed(1)} 右=${both.cardR.toFixed(1)}`)
   check('⚠️进度卡 hug 内容(不被拉高)', both.progH < 120, `progH=${both.progH.toFixed(1)}`)
   check('⚠️Desk 展开正文固定 380', Math.abs(both.frameH - 380) <= 1, `frameH=${both.frameH.toFixed(1)}`)
   check('⚠️栈 hug 两卡(不撑满车道)', Math.abs(both.stackH - (both.progH + both.cardH + 10 + 20)) <= 2 && both.stackH < both.railH - 100,
@@ -203,37 +214,39 @@ async function at(p, width, tsumCls, cardCls = 't2-card agent-desk-card', cardOp
 
   // ② 大窗口(1400 高):Desk 卡高与 900 高时一样(原来 50/50 会被拉到 ~690)
   await p.setViewportSize({ width: 1600, height: 1400 })
-  const tall = await at(p, 1400, 't2-tsum show')
+  const tall = await at(p, 300, 't2-tsum show')
   check('⚠️大窗口下 Desk 不被拉长', Math.abs(tall.cardH - both.cardH) <= 1, `900 高=${both.cardH.toFixed(1)} 1400 高=${tall.cardH.toFixed(1)}`)
   await p.setViewportSize({ width: 1600, height: 900 })
 
   // ③ 空着的 Desk 收起只剩卡头
-  const shut = await at(p, 1400, 't2-tsum show', 't2-card agent-desk-card empty', false)
+  const shut = await at(p, 300, 't2-tsum show', 't2-card agent-desk-card empty', false)
   check('⚠️收起的 Desk 只剩卡头', shut.cardShown && shut.cardH < 60, `cardH=${shut.cardH.toFixed(1)}`)
 
-  // ④ 只有 Desk(无 .show)时栈照样出现、照样让位
-  const solo = await at(p, 1400, 't2-tsum')
-  check('⚠️只有 Desk 时栈仍出现并让位', solo.tsumShown && solo.cardShown && solo.streamPad > 100, `stack=${solo.tsumShown} pad=${solo.streamPad}`)
+  // ④ 只有 Desk(无 .show)时栈照样出现,空态那行藏掉;对话正文不让位
+  const solo = await at(p, 300, 't2-tsum')
+  check('⚠️只有 Desk 时栈仍出现、空态藏掉', solo.tsumShown && solo.cardShown && !solo.emptyShown, `stack=${solo.tsumShown} empty=${solo.emptyShown}`)
+  check('⚠️对话正文不给卡片栈让位', solo.streamPad === 0, `pad=${solo.streamPad}`)
 
   // ⑤ .gone(侧板展开期间):Desk 隐身;没有别的卡时整栈收起、不让位(否则侧板 + 车道双重挤正文)
-  const gone = await at(p, 1400, 't2-tsum show', 't2-card agent-desk-card gone')
+  const gone = await at(p, 300, 't2-tsum show', 't2-card agent-desk-card gone')
   check('gone 的 Desk 隐身,进度卡照常', !gone.cardShown && gone.tsumShown, `card=${gone.cardShown} stack=${gone.tsumShown}`)
-  const goneSolo = await at(p, 1400, 't2-tsum', 't2-card agent-desk-card gone')
-  check('⚠️只剩 gone 的 Desk:栈收起且不让位', !goneSolo.tsumShown && goneSolo.streamPad === 0, `stack=${goneSolo.tsumShown} pad=${goneSolo.streamPad}`)
+  const goneSolo = await at(p, 300, 't2-tsum', 't2-card agent-desk-card gone')
+  check('⚠️只剩 gone 的 Desk:栈收起、露出空态', !goneSolo.tsumShown && goneSolo.emptyShown, `stack=${goneSolo.tsumShown} empty=${goneSolo.emptyShown}`)
 
   // ⑥ 卡片多到超出车道:整栈在车道里滚,不顶出车道底
   await p.evaluate(() => {
     const tpl = document.getElementById('tsumin')
     for (let i = 0; i < 6; i++) { const c = tpl.cloneNode(true); c.id = `extra${i}`; c.querySelector('.t2-card-body').innerHTML = '<div class="t2-tsum-row">row</div>'.repeat(8); document.getElementById('tsum').insertBefore(c, tpl) }
   })
-  const many = await at(p, 1400, 't2-tsum show')
+  const many = await at(p, 300, 't2-tsum show')
   check('⚠️卡片多了整栈内滚、不出车道', many.stackScroll > 0 && many.stackBottom <= many.railBottom - many.railPadBottom + 1,
     `可滚=${many.stackScroll.toFixed(0)} 栈底=${many.stackBottom.toFixed(1)} 车道内容底=${(many.railBottom - many.railPadBottom).toFixed(1)}`)
   await p.evaluate(() => { for (let i = 0; i < 6; i++) document.getElementById(`extra${i}`).remove() })
 
-  // ⑦ 窄容器(<760,按 .t2-chat-col 求值)→ 整栈不显示
-  const narrow = await at(p, 700, 't2-tsum show')
-  check('窄容器整栈收掉', !narrow.tsumShown, `display=${narrow.tsumShown ? 'flex' : 'none'}`)
+  // ⑦ 窄右栏(254):照样显示;Agent Desk 卡头文件名先缩、标题留全
+  const narrow = await at(p, 254, 't2-tsum show')
+  check('窄右栏(254)整栈照样显示、左右各 12', narrow.tsumShown && Math.abs(narrow.cardL - 12) <= 1 && Math.abs(narrow.cardR - 12) <= 1, `左=${narrow.cardL.toFixed(1)} 右=${narrow.cardR.toFixed(1)}`)
+  check('⚠️窄右栏下 Desk 卡头标题留全、文件名先缩', !narrow.titleClipped && narrow.nameW > 0, `标题被截=${narrow.titleClipped} 文件名宽=${narrow.nameW.toFixed(1)}`)
 
   // 展开的 Desk 是外层 Chat View 的直接子元素,宽度由 ChatView 的 ResizeObserver 读取。
   const breakpoint = await p.evaluate(async (widths) => {
@@ -282,9 +295,10 @@ async function at(p, width, tsumCls, cardCls = 't2-card agent-desk-card', cardOp
     check(`⚠️草稿态不为 Desk 让位 @${width}`, Math.abs(d.composerCx - d.colCx) <= 1,
       `composer=${d.composerCx} col=${d.colCx}`)
   }
-  // 负对照:把输入卡上方那一栏挪到 anchor 外(07-27 选择条当时的结构)—— 拿不到让位,中线必须分叉,否则上面那组没有分辨力
+  // 负对照:把输入卡上方那一栏挪到 anchor 外(07-27 选择条当时的结构),再给 anchor 一段让位(12-18 起真实页面没有让位,这里手工造)
+  // —— 拿不到让位,中线必须分叉,否则上面那组没有分辨力
   await p.evaluate(() => {
-    document.getElementById('tsum').insertAdjacentHTML('beforeend', '<details class="t2-card agent-desk-card" id="card" open><summary class="t2-card-head">Agent Desk</summary><div class="t2-card-body agent-desk-card-frame"><div class="agent-desk-card-body"></div></div></details>')
+    document.getElementById('anchor').style.paddingRight = '296px'
     const pk = document.getElementById('projbar')
     document.getElementById('col').insertBefore(pk, document.getElementById('anchor'))
   })

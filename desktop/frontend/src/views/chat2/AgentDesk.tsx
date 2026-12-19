@@ -823,7 +823,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
     if (!reveal.current || gone || !open) return
     reveal.current = false
     const id = window.setTimeout(() => {
-      const el = document.querySelector(`[data-desk-session="${CSS.escape(sessionId)}"]`)
+      const el = document.querySelector(`.agent-desk-card[data-desk-session="${CSS.escape(sessionId)}"]`) // 侧板 .agent-desk 也带这个属性,卡在右栏时排在它后面
       const st = el?.closest('.t2-tsum')
       if (!el || !st) return
       const below = el.getBoundingClientRect().bottom - st.getBoundingClientRect().bottom

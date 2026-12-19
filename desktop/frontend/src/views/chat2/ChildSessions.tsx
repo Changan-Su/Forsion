@@ -22,7 +22,7 @@ import { targetForSession } from '../../services/engine/targets'
 import { openSession } from '../../sessionNav'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
-import { modelNameById } from '../../components/ModelPill'
+import { catalogStatusOf, modelNameById } from '../../components/ModelPill'
 import { StatusMark } from './AttentionDot'
 import { rowStatus, type RowStatus } from './sessionTree'
 import { openBtw, useBtw } from './btwStore'
@@ -156,11 +156,13 @@ function useLastReply(id: string, status: RowStatus, known: boolean): string {
   return text
 }
 
-/** 模型 id → 显示名:走公共名字规则(modelDisplayName,同输入框药丸)。目录里查不到时 `pr-` 哈希写「已下架的模型」,其他原样。 */
+/** 模型 id → 显示名:走公共名字规则(modelDisplayName,同输入框药丸)。目录里查不到时 `pr-` 哈希写「已下架的模型」
+ *  (目录没读到 / 云端没拉到时写「未知模型」,读失败 ≠ 空),其他原样。 */
 export function useModelName(id: string | null | undefined): string {
   const { t } = useI18n()
   const models = useApp((st) => st.modelsResp?.models)
-  return id ? modelNameById(id, models, t) : ''
+  const status = useApp((st) => catalogStatusOf(st.modelsResp, st.modelsFailed))
+  return id ? modelNameById(id, models, t, undefined, status) : ''
 }
 
 /** 子会话 / 任务卡上的小芯片:这个会话用的模型(和开它的会话不一样时才画,见 ChildRow)。title 写名字,不放 ID。 */
