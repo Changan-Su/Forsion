@@ -283,7 +283,7 @@ ctx.registerSettingsPage?.({ title, keywords, mount(page) { page.update({ groups
 
 - `mount` 在页面打开时调，里面调 `page.update({ groups })`（或 `{ state }`），零件和规则与 `ctx.ui.mountSettingsPage` 同一份（每组每项一个不变的 `id`，`update` 是整份替换，开关 / 下拉的回调 reject 会弹回去，清单外的内容放 `custom` 块）。返回的收尾在页面关掉、插件停用或重载时调，之后旧页面上的回调不会再调。
 - `title` 可以传函数，切语言时跟着变；页面里的文字请在 `ctx.subscribeLocale` 里重新 `update`。`keywords` 是给设置搜索的中英别名。`id` 不写就是 `'main'`，同 id 再注册一次会替换掉旧的。
-- 老接口照旧能用，作者不用改，画在同一页上：`ctx.registerSetting` 的行进「通用」组（开关、范围小的数字用步进器、其余是输入框；值照旧存在 localStorage `plugin.<插件 id>.<key>`）；`ctx.registerSettingsView` 的面板每个一组、排在「通用」后面，是一块自定义块。引擎插件 manifest 的 `settings.fields` 也换成零件：section 开一组，toggle 是开关，select 是下拉，number 是步进器或输入框，text 是输入框（`secret` 是密码框），textarea 和 image-list 是自定义块，note 是一行说明，link 是一颗「打开」按钮；开关、下拉即时保存，输入框失焦保存，和原来一样。
+- 老接口照旧能用，作者不用改，画在同一页上：`ctx.registerSetting` 的行进「通用」组（开关、范围小的数字用步进器、其余是输入框；值照旧存在 localStorage `plugin.<插件 id>.<key>`）；`ctx.registerSettingsView` 的面板每个一组、排在「通用」后面，是一块自定义块。引擎插件 manifest 的 `settings.fields` 也换成零件：section 开一组，toggle 是开关，select 是下拉，number 是步进器或输入框，text 是输入框（`secret` 是密码框），textarea 和 image-list 是自定义块，note 是一行说明，link 是一颗「打开」按钮；开关、下拉即时保存，输入框失焦保存，和原来一样。保存时只发用户在这一页改过的键，没碰过的键和没画出来的键不会被页面里缓存的旧值写回，插件在自己页面上改的值留着。
 - 自绘面板里只是调了一下 `ctx.ui.mountSettingsPage` 的，换成 `registerSettingsPage`。
 - **插件不许仿宿主的 `.settings-*` 样式**：零件是宿主的，按端排版、跟着宿主改；抄一份的样子在手机上会错位，也跟不上以后的变化。要宿主的样子，就在 `custom` 块里用 `ctx.ui.mountSettingsItem` 挂零件。
 - 2026-11-18 之前的宿主没有 `registerSettingsPage`：先探测，没有就照旧 `registerSettingsView` + `ctx.ui.mountSettingsPage`（内置的「语音输入」插件就是这么写的）。
