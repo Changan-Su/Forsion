@@ -1,3 +1,4 @@
+import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
 import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
@@ -40,7 +41,6 @@ import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
 import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
-import { FLOAT_ONLY_VIEWS } from './views/floatOnlyViews'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
 // 更要留着 —— 否则关掉期间被别人占了 id,重新启用时两份 Space 撞车。

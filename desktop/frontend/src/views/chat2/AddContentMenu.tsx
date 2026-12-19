@@ -4,6 +4,7 @@
  * 一级菜单负责动作入口；对话 / View 走贴边二级菜单，直接消费项目已有的会话与 View MRU，
  * 不另存一份历史。最终只把结构化引用交还 Composer2，引用如何落成 chip / 正文仍由 Composer 统一处理。
  */
+import { FLOAT_ONLY_VIEWS } from '../agentProfileNav'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Camera, ChevronDown, ChevronRight, FileText, Image as ImageIcon, MessageSquarePlus, MessagesSquare,
@@ -20,7 +21,6 @@ import type { ChatRef } from '../../components/chatDragRef'
 import { isVaultRelative } from './mainReference'
 import type { AppRefList } from '../../../../shared/appRefs'
 import { AppRefIcon } from '../../components/appRefs'
-import { FLOAT_ONLY_VIEWS } from '../floatOnlyViews'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({

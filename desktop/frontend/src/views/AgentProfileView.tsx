@@ -14,9 +14,7 @@ import { useI18n } from '../i18n'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, readAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
-import { openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter } from './agentProfileNav'
-import { DRAFT_HANDOFF_EVENT, profileDrafts, stashDraftHandoff } from './agentProfileDrafts'
-import { PanelNavProvider, useNavOut } from './panelNav'
+import { DRAFT_HANDOFF_EVENT, openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter, PanelNavProvider, profileDrafts, stashDraftHandoff, useNavOut } from './agentProfileNav'
 import { openSolo } from '../sessionNav'
 import { nextOccurrence } from '../components/agentScheduleLib'
 import { HumanProfile, useMeIdentity } from './HumanProfile'
@@ -47,7 +45,7 @@ import type { ModelInfo } from '../../../../tangu-agent/src/contracts/clientType
 import type { EngineTarget } from '../services/engine/targets'
 import { getAgentSchedules, onSuperChange, superSettings, type SuperSettings } from '../services/backendService'
 import { formatDateTime } from '../format/time'
-import { focusRef, homeKind, homeTarget } from '../services/engine/targets'
+import { connectionKey, focusRef, homeKind, homeTarget } from '../services/engine/targets'
 import { track } from '../achievements/store'
 import { agentName, hasHan } from '../agentName'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -128,7 +126,7 @@ export function TanguDetailsView({ extendView }: Pick<ViewProps, 'extendView'>) 
 }
 
 /** 资料卡「资料」开的 Floating Panel(agentProfileNav.peekAgentProfile):这个 Agent 的完整资料(同 Agents 页主区,可编辑;不带名册 / 新建 / Super 中心),
- *  头部动作旁的「在 Agents 中打开」回完整页。跳走的入口都经 views/panelNav.ts 的出口:主窗能接的交主窗,接不了的面板里不显示。
+ *  头部动作旁的「在 Agents 中打开」回完整页。跳走的入口都经 views/agentProfileNav.ts 的 useNavOut 的出口:主窗能接的交主窗,接不了的面板里不显示。
  *  只认 params.agentSlug,不回落到别的 Agent。名册先看 store;store 里没有时自己读一次兜底 —— 兜底结果绑在当时的账号 + 连接上,
  *  换号 / 换连接就作废重读;同一 slug 的旧请求晚到不覆盖新的(序号)。读失败 ≠ 找不到:读失败给重试。
  *  只在浮动面板里活:被深链 / Space 配方 / 插件当成普通标签开出来时自己关掉(FloatingViewSurface 的 leaf id 带 floating: 前缀)。 */
@@ -138,7 +136,7 @@ export function AgentPeekView({ leaf, params }: ViewProps) {
   useEffect(() => { if (!floating) leaf.close() }, [floating, leaf])
   const slug = floating && typeof params?.agentSlug === 'string' ? params.agentSlug : ''
   const stored = useApp((a) => a.agentDefs.find((x) => x.slug === slug))
-  const bind = useApp((a) => `${currentAuthGeneration()}|${a.cfg?.backendUrl ?? ''}|${a.cfg?.token ?? ''}`)
+  const bind = useApp((a) => `${currentAuthGeneration()}|${a.cfg ? connectionKey(a.cfg) : ''}`)
   const [fetched, setFetched] = useState<{ slug: string; bind: string; status: 'ok' | 'error'; agent?: NormalAgentDef } | null>(null)
   const seq = useRef(0)
   const [retry, setRetry] = useState(0)
@@ -197,7 +195,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const [rosterError, setRosterError] = useState('')
   const slug = typeof params.agentSlug === 'string' ? params.agentSlug : agents[0]?.slug
   const agent = agents.find((a) => a.slug === slug) || agents[0]
-  // 资料浮动面板「在 Agents 中打开」带过来的草稿(agentProfileDrafts):已开着同一个 Agent 时重挂一次才读得到,草稿都在 profileDrafts 里,重挂不丢
+  // 资料浮动面板「在 Agents 中打开」带过来的草稿(agentProfileNav 的 profileDrafts):已开着同一个 Agent 时重挂一次才读得到,草稿都在 profileDrafts 里,重挂不丢
   const [handoff, setHandoff] = useState(0)
   useEffect(() => { const on = () => setHandoff((n) => n + 1); window.addEventListener(DRAFT_HANDOFF_EVENT, on); return () => window.removeEventListener(DRAFT_HANDOFF_EVENT, on) }, [])
   useEffect(() => {
@@ -386,7 +384,7 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 /** rewriteSessionId:这一页不属于某个会话(从更新卡 / 侧栏「查看详情」进来)时,协作说明的「重写」发给哪个会话。只管这一件事,别的照旧按没有会话处理。 */
 function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
   const { t, locale } = useI18n()
-  const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/panelNav.ts)
+  const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
   const id = useId()
   const draftKey = `${compact ? 'details' : 'space'}:${agent.slug}`
   const fixed = protectedPersona(agent.slug)

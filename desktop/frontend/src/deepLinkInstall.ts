@@ -4,6 +4,7 @@
  * 安全(方案 §4.3):只导航不执行;view 白名单 default-deny——注册表在场 = 已启用(插件禁用即反注册),
  * browser/terminal 明确拒(任意网页可唤起 = 现成钓鱼面);aux 类无独立打开意义,拒。
  */
+import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
 import { getView, useWorkspace, openObject, spaceOpensElsewhere, useSpaceStore } from '@lcl/engine'
 import type { ViewDefinition } from '@lcl/engine'
 import { useApp } from './stores/appStore'
@@ -15,7 +16,6 @@ import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
 import { registerMessages, translate } from './i18n'
 import { resolveSpaceLanding } from './spaceLanding'
-import { FLOAT_ONLY_VIEWS } from './views/floatOnlyViews'
 
 registerMessages({
   'deeplink.unrecognized': { zh: '无法识别的 Forsion 链接', en: 'Unrecognized Forsion link' },

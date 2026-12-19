@@ -4,6 +4,7 @@
  * 这里按 Agent 收拢成一页:下一次什么时候、做什么、上次跑没跑。
  * 日程怎么来:Agent 用 manage_schedule 自己排(「每天 9 点帮我…」),或你把 Muse 的待办交给它执行。桌面没有新建入口,所以空态要把这件事说清楚。
  */
+import { useNavOut } from '../views/agentProfileNav'
 import React, { useEffect, useRef, useState } from 'react'
 import { CalendarClock, CalendarDays, ExternalLink, Loader2, Trash2, Zap } from 'lucide-react'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
@@ -18,7 +19,6 @@ import type { AgentScheduleEntry, MuseTriggerInfo, TanguDesktopConfig } from '..
 import '../views/agentProfile.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { automationInTangu, openAutomationPage } from '../views/tanguPageNav'
-import { useNavOut } from '../views/panelNav'
 
 type Props = { cfg: TanguDesktopConfig; slug: string; /** run 起止时重读:Agent 刚用 manage_schedule 排的条目不用手动刷新。 */ running?: boolean }
 
@@ -56,7 +56,7 @@ const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
     catch (e: any) { if (alive.current) setError(String(e?.message || e)) }
     finally { if (alive.current) setBusy(false) }
   }
-  // 资料浮动面板(卫星窗)里经主窗代办;自动化没有对应的主窗动作,在面板里不出(views/panelNav.ts)
+  // 资料浮动面板(卫星窗)里经主窗代办;自动化没有对应的主窗动作,在面板里不出(views/agentProfileNav 的 useNavOut.ts)
   const nav = useNavOut()
   const go = (space: string): void => nav.go(() => { useApp.getState().closeSettings(); setActiveSpace(space) }, { action: 'open-space', payload: space })
   const has = (space: string): boolean => spaces.some((s) => s.id === space)

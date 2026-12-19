@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
+import { adoptDraftHandoff, DRAFT_HANDOFF_EVENT, profileDrafts, stashDraftHandoff } from './agentProfileNav'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { adoptDraftHandoff, DRAFT_HANDOFF_EVENT, profileDrafts, stashDraftHandoff } from './agentProfileDrafts'
 import type { NormalAgentDef } from '../../../../tangu-agent/src/contracts/clientTypes'
 
 const def = (description: string) => ({ slug: 'writer', name: 'Writer', description } as unknown as NormalAgentDef)
