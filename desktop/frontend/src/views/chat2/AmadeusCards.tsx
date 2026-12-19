@@ -116,7 +116,7 @@ function EventCard({ spec, foldKey }: { spec: EventCardSpec; foldKey: string }) 
   const canOpen = !!host?.calendarOpenable()
   const shown = unfold || rows.length <= FOLD_AT ? rows : rows.slice(0, FOLD_AT)
   const first = rows.find((r) => !r.deleted)
-  const open = (r: EventRowSpec): void => { host?.openCalendarAt(rowDay(r), r.id) }
+  const open = (r: EventRowSpec): void => { host?.openCalendarAt(rowDay(r), r.id, lookup?.path(r.calendar) ?? lookup?.path(r.calName)) }
   return (
     <div className="sketch-card plugin-tool-card amc-card" data-event-card={rows.length} data-card-key={foldKey}>
       <div className="sketch-card-head">

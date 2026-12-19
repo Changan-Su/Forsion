@@ -8,7 +8,7 @@
  * 只交给发起的同一个插件;同一个请求只交一次:待领的按 nonce 各占一格,先删后交,两扇窗抢同一份只有一扇领到。
  * 打开失败就收回;过期(15 秒)的不交。
  */
-import { WINDOW_SPACE_ID } from '@lcl/engine'
+import { WINDOW_SPACE_ID, openObject, spaceOpensElsewhere, type Place } from '@lcl/engine'
 
 export interface OpenTargetEvent { space: string; target: string }
 type Handler = (e: OpenTargetEvent) => void
@@ -112,6 +112,21 @@ export function prepareOpenTarget(pluginId: string, space: string, target: unkno
     opened: () => { try { channel?.postMessage(stored ? { nonce: p.nonce } : { direct: true, pending: p }) } catch { /* 没有广播:那扇窗登记时从存储里领 */ } },
     failed: () => { take(p.nonce) },
   }
+}
+
+/** 以插件 `pluginId` 的名义打开 Space,可带目标(ctx.app.openSpace 和宿主自己的入口共用这一条,如聊天日程卡替日历插件开):
+ *  开到别的窗口的先把目标留好再开;就地打开的等新布局建好(一帧)再交给本窗口的 onOpenTarget。打开失败 / 中途插件停了 → 收回。
+ *  `hasTarget` = 调用方显式给了 target 键(给了但不合法照样不带)。只认 Space 是否存在由调用方先查。 */
+export async function openSpaceWithTarget(
+  pluginId: string, id: string, target: { value: unknown } | null, place: Place, alive: () => boolean = () => true,
+): Promise<boolean> {
+  const after = target ? prepareOpenTarget(pluginId, id, target.value, spaceOpensElsewhere(id)) : null
+  let opened = false
+  try { opened = (await openObject({ type: 'space', id }, 'here', place)).ok } finally { if (!opened) after?.failed() }
+  if (!opened) return false
+  await new Promise((r) => requestAnimationFrame(() => r(null)))
+  if (alive()) after?.opened(); else after?.failed()
+  return true
 }
 
 /** 仅供单测复位。 */
