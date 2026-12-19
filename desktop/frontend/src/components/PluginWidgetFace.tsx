@@ -12,7 +12,7 @@ import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import type { WidgetSurface } from '../amadeus/plugins/types'
 
 registerMessages({
@@ -23,14 +23,20 @@ registerMessages({
   'widget.plugin.failed': { zh: '这张组件没画出来', en: "This widget couldn't be drawn" },
   'widget.plugin.deleted': { zh: '已删除', en: 'Deleted' },
   'widget.plugin.removeHere': { zh: '从这里拿掉', en: 'Remove from here' },
+  'widget.plugin.reread': { zh: '再读一次', en: 'Check again' },
 })
 
-function Placeholder({ title, body, onRemove }: { title: string; body?: string; onRemove?: () => void }): React.JSX.Element {
+function Placeholder({ title, body, onRemove, onReread }: { title: string; body?: string; onRemove?: () => void; onReread?: () => void }): React.JSX.Element {
   const { t } = useI18n()
   return (
     <div className="wgt-ph" data-widget-placeholder="">
       <b>{title}</b>{body && <span>{body}</span>}
-      {onRemove && <span className="wgt-ph-acts"><button type="button" className="wgt-btn wgt-solid" onClick={onRemove}>{t('widget.plugin.removeHere')}</button></span>}
+      {(onRemove || onReread) && (
+        <span className="wgt-ph-acts">
+          {onReread && <button type="button" className="wgt-btn" data-act="widget-reread" onClick={onReread}>{t('widget.plugin.reread')}</button>}
+          {onRemove && <button type="button" className="wgt-btn wgt-solid" onClick={onRemove}>{t('widget.plugin.removeHere')}</button>}
+        </span>
+      )}
     </div>
   )
 }
@@ -82,7 +88,8 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   }, [item, id, surface, size, deleted, failed]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!ref) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
   if (!item) return <Placeholder title={t('widget.plugin.offTitle')} body={t('widget.plugin.offBody', { name: owner })} onRemove={onRemove} />
-  if (deleted) return <Placeholder title={t('widget.plugin.goneTitle')} body={t('widget.plugin.goneBody')} onRemove={onRemove} />
+  // 「已删除」是插件读到的;读失败被误报、或原件从回收站回来了 → 再读一次(清掉标记重挂,插件重读再报)
+  if (deleted) return <Placeholder title={t('widget.plugin.goneTitle')} body={t('widget.plugin.goneBody')} onRemove={onRemove} onReread={() => clearWidgetDeleted(id)} />
   if (failed) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
   return <div ref={host} className="wgt-host wgt-plugin" data-widget-id={id} data-widget-surface={surface} />
 }

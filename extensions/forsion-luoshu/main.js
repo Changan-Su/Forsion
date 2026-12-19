@@ -3465,6 +3465,8 @@ function postCard(host, r, call, onGone) {
     writer = '',
     original = '',
     gone = false,
+    unread = false,
+    retry = null,
     thread = '',
     open = null,
     paint;
@@ -3525,8 +3527,15 @@ function postCard(host, r, call, onGone) {
           icon(s, key, 14);
           el(s, 'span', '', String(n));
         }
-      note.hidden = !gone;
-      note.textContent = gone ? (r.kind === 'draft' ? tr('草稿已处理', 'Draft handled') : tr('已删除', 'Deleted')) : '';
+      note.hidden = !gone && !unread;
+      note.textContent = gone
+        ? r.kind === 'draft'
+          ? tr('草稿已处理', 'Draft handled')
+          : tr('已删除', 'Deleted')
+        : unread
+          ? tr('暂时读不到', 'Not available right now')
+          : '';
+      if (retry) retry.textContent = tr('再读一次', 'Try again');
       if (open)
         open.textContent =
           r.kind === 'draft' ? tr('去小洛书审核', 'Review in Luoshu') : tr('在小洛书中查看', 'View in Luoshu');
@@ -3540,6 +3549,19 @@ function postCard(host, r, call, onGone) {
     cleanup();
     throw e;
   }
+  const setUnread = (v) => {
+    unread = v;
+    if (v && !retry) {
+      retry = el(card.querySelector('.ls-card-foot'), 'button', 'ls-btn ls-soft');
+      retry.type = 'button';
+      retry.dataset.action = 'retry';
+      retry.onclick = () => void fill();
+    } else if (!v && retry) {
+      retry.remove();
+      retry = null;
+    }
+    paint();
+  };
   const fill = async () => {
     if (typeof ctx.tangu?.request !== 'function') return;
     let got;
@@ -3547,8 +3569,13 @@ function postCard(host, r, call, onGone) {
       got = await cardApi('detail', { target: r.id }, signal);
     } catch (e) {
       // Only this read answering "missing" means gone. Anything else
-      // (changed, unavailable, damaged, offline) keeps the card as it is.
-      if (signal.aborted || e?.message !== 'missing') return;
+      // (changed, unavailable, damaged, offline) keeps the card as it is;
+      // a card with nothing to show says so and offers another read.
+      if (signal.aborted) return;
+      if (e?.message !== 'missing') {
+        if (!text.title && !text.body && !data) setUnread(true);
+        return;
+      }
       gone = true;
       card.dataset.state = 'gone';
       open?.remove();
@@ -3559,6 +3586,13 @@ function postCard(host, r, call, onGone) {
       return;
     }
     if (signal.aborted) return;
+    // The reference names what it points at. A draft read as a post (or the
+    // other way round) is not this card's object: show it as unreadable.
+    if ((got?.kind === 'draft') !== (r.kind === 'draft')) {
+      setUnread(true);
+      return;
+    }
+    setUnread(false);
     data = got;
     if (!(typeof args.source === 'string' && args.source.trim())) {
       const read = cardText(got.source);

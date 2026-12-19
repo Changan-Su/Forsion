@@ -5,7 +5,8 @@
  * 不走主进程:同一应用的各窗口同源,用 BroadcastChannel 递过去;那扇窗可能还没开 / 插件还没激活,
  * 所以另在 localStorage 留一份待领的(15 秒内有效),插件在那扇窗里登记 onOpenTarget 时补领。
  * 谁来领:Space 就地打开的 → 本窗口直接交;开到别的窗口的 → 只有锁在这个 Space 上的那扇窗(WINDOW_SPACE_ID)领。
- * 只交给发起的同一个插件;同一个请求按 nonce 只交一次(每扇窗各记各的,待领的那份领走即删)。
+ * 只交给发起的同一个插件;同一个请求只交一次:待领的按 nonce 各占一格,先删后交,两扇窗抢同一份只有一扇领到。
+ * 打开失败就收回;过期(15 秒)的不交。
  */
 import { WINDOW_SPACE_ID } from '@lcl/engine'
 
@@ -22,15 +23,13 @@ const handlers = new Map<string, Set<Handler>>()
 const seen = new Set<string>()
 let channel: BroadcastChannel | null = null
 
-function deliver(p: Pending): boolean {
-  if (seen.has(p.nonce) || Date.now() - p.at > OPEN_TARGET_TTL_MS) return false
-  const set = handlers.get(p.pluginId)
-  if (!set?.size) return false
+const fresh = (p: Pending): boolean => Date.now() - p.at <= OPEN_TARGET_TTL_MS
+
+function deliver(p: Pending): void {
   seen.add(p.nonce)
-  for (const h of [...set]) {
+  for (const h of [...(handlers.get(p.pluginId) ?? [])]) {
     try { h({ space: p.space, target: p.target }) } catch (e) { console.warn(`[plugin:${p.pluginId}] onOpenTarget 回调抛错`, e) }
   }
-  return true
 }
 
 const isPending = (v: unknown): v is Pending => !!v && typeof v === 'object'
@@ -40,53 +39,79 @@ const isPending = (v: unknown): v is Pending => !!v && typeof v === 'object'
 /** 这扇窗该不该领:只有锁在这个 Space 上的窗口领别处发来的。 */
 const mine = (p: Pending): boolean => !!WINDOW_SPACE_ID && WINDOW_SPACE_ID === p.space
 
-function readPending(): Pending | null {
+// 待领的按 nonce 各占一格(两扇冷窗口各等各的,不互相覆盖);读写时顺手丢掉过期的。
+function readAll(): Record<string, Pending> {
+  const out: Record<string, Pending> = {}
   try {
     const v = JSON.parse(localStorage.getItem(OPEN_TARGET_KEY) ?? 'null') as unknown
-    return isPending(v) ? v : null
-  } catch { return null }
+    if (v && typeof v === 'object') for (const [k, p] of Object.entries(v as Record<string, unknown>)) if (isPending(p) && p.nonce === k && fresh(p)) out[k] = p
+  } catch { /* 读不了 = 没有待领的 */ }
+  return out
 }
-function clearPending(nonce: string): void {
-  try { if (readPending()?.nonce === nonce) localStorage.removeItem(OPEN_TARGET_KEY) } catch { /* 存储不可用:等它过期 */ }
+function writeAll(all: Record<string, Pending>): boolean {
+  try {
+    if (Object.keys(all).length) localStorage.setItem(OPEN_TARGET_KEY, JSON.stringify(all))
+    else localStorage.removeItem(OPEN_TARGET_KEY)
+    return true
+  } catch { return false }
+}
+/** 领走:还在才算领到(先删后交)—— 两扇都锁在这个 Space 上的窗口,只有先领的那扇交。 */
+function take(nonce: string): Pending | null {
+  const all = readAll()
+  const p = all[nonce]
+  if (!p) return null
+  delete all[nonce]
+  writeAll(all)
+  return p
 }
 
-function claimPending(pluginId?: string): void {
-  const p = readPending()
-  if (!p || !mine(p) || (pluginId && p.pluginId !== pluginId)) return
-  if (deliver(p)) clearPending(p.nonce)
+function tryClaim(nonce: string): void {
+  if (seen.has(nonce)) return
+  const peek = readAll()[nonce]
+  if (!peek || !mine(peek) || !handlers.get(peek.pluginId)?.size) return
+  const p = take(nonce)
+  if (p) deliver(p)
 }
 
 function wire(): void {
   if (channel || typeof BroadcastChannel === 'undefined') return
   channel = new BroadcastChannel(CHANNEL)
   channel.onmessage = (e: MessageEvent) => {
-    const p = e.data as unknown
-    if (isPending(p) && mine(p) && deliver(p)) clearPending(p.nonce)
+    const m = e.data as unknown
+    // 正常只广播 nonce,从存储里领;存储写不进时才整份带过来(此时各窗口只能各自按 nonce 去重)
+    if (m && typeof m === 'object' && typeof (m as { nonce?: unknown }).nonce === 'string' && !(m as { direct?: unknown }).direct) { tryClaim((m as { nonce: string }).nonce); return }
+    const p = m && typeof m === 'object' ? (m as { pending?: unknown }).pending : undefined
+    if (isPending(p) && fresh(p) && mine(p) && !seen.has(p.nonce) && handlers.get(p.pluginId)?.size) deliver(p)
   }
 }
 
-/** 插件登记(ctx.app.onOpenTarget);登记时补领一份发给它、还没过期的。返回退订。 */
+/** 插件登记(ctx.app.onOpenTarget);登记时补领发给它、还没过期的。返回退订。 */
 export function onOpenTarget(pluginId: string, cb: Handler): () => void {
   wire()
   let set = handlers.get(pluginId)
   if (!set) { set = new Set(); handlers.set(pluginId, set) }
   set.add(cb)
-  claimPending(pluginId)
+  for (const p of Object.values(readAll())) if (p.pluginId === pluginId) tryClaim(p.nonce)
   return () => { set!.delete(cb) }
 }
 
 const normTarget = (t: unknown): string | null => (typeof t === 'string' && t.length > 0 && t.length <= OPEN_TARGET_MAX ? t : null)
 
-/** 打开之前调:会开到别的窗口的,先把目标留好、广播出去(那扇窗可能还没起来)。返回打开之后要做的(就地打开的本窗口直接交)。 */
-export function prepareOpenTarget(pluginId: string, space: string, target: unknown, elsewhere: boolean): (() => void) | null {
+export interface PreparedTarget { opened(): void; failed(): void }
+
+/** 打开之前调。开到别的窗口的先把目标留好(那扇窗可能还没起来、起来就补领);打开成功后 opened() —— 就地打开的交给本窗口,
+ *  别处的再广播一声;打开失败 failed() 收回待领的,免得之后那扇窗起来误跳。 */
+export function prepareOpenTarget(pluginId: string, space: string, target: unknown, elsewhere: boolean): PreparedTarget | null {
   const t = normTarget(target)
   if (t == null) return null
   const p: Pending = { pluginId, space, target: t, at: Date.now(), nonce: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` }
-  if (!elsewhere) return () => { deliver(p) }
-  try { localStorage.setItem(OPEN_TARGET_KEY, JSON.stringify(p)) } catch { /* 存不下:只靠广播 */ }
+  if (!elsewhere) return { opened: () => { if (fresh(p)) deliver(p) }, failed: () => {} }
+  const stored = writeAll({ ...readAll(), [p.nonce]: p })
   wire()
-  try { channel?.postMessage(p) } catch { /* 没有广播:那扇窗起来后从存储里领 */ }
-  return null
+  return {
+    opened: () => { try { channel?.postMessage(stored ? { nonce: p.nonce } : { direct: true, pending: p }) } catch { /* 没有广播:那扇窗登记时从存储里领 */ } },
+    failed: () => { take(p.nonce) },
+  }
 }
 
 /** 仅供单测复位。 */

@@ -229,6 +229,8 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
     }
     if (pluginSettingsReport(ev)) { flushTools(); parts.push({ t: 'pluginSettings', event: ev }); continue }
     const claim = cardOf?.(ev)
+    // 收进「还有 N 张」的组件(不是按钮那一张)什么都不画,也不打断这段工具记录
+    if (claim && (claim as PlannedCardClaim).hidden && !(claim as PlannedCardClaim).fold) continue
     if (claim) { flushTools(); parts.push({ t: 'pluginCard', event: ev, claim }); continue }
     if (isSandboxCardTool(ev)) { flushTools(); parts.push({ t: 'sandbox', event: ev }); continue }
     // git_* 的工具行留着,连续几步 git 跑完后接一张 Git 卡(GitToolCard;下一个不是 git 调用时收口)。

@@ -88,6 +88,11 @@ export function markWidgetDeleted(key: string, item: WidgetContribution): void {
   useWidgetDeleted.setState((s) => ({ keys: { ...s.keys, [key]: item } }))
 }
 
+export function clearWidgetDeleted(key: string): void {
+  if (!(key in useWidgetDeleted.getState().keys)) return
+  useWidgetDeleted.setState((s) => { const keys = { ...s.keys }; delete keys[key]; return { keys } })
+}
+
 // 固定处(非聊天)的视图状态:按 键 + 去处 存,挪位置 / 重挂交还;只在内存。
 const pinnedStates = new Map<string, unknown>()
 export function pinnedStateHandle(key: string, surface: WidgetSurface): { get(): unknown; set(value: unknown): void } {

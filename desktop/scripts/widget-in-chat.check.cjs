@@ -210,6 +210,15 @@ async function start(dirs, stub) {
   })
   const win = await app.firstWindow({ timeout: 30_000 })
   win.on('pageerror', (e) => dirs.pageErrors.push(e.message))
+  dirs.console = []
+  // 诊断:先开好调试器,渲染进程卡死时才能从外面暂停拿到调用栈(卡住之后再 enable 是送不进去的)
+  if (process.env.WIDGET_DIAG) {
+    try {
+      dirs.cdp = await win.context().newCDPSession(win)
+      await dirs.cdp.send('Debugger.enable')
+    } catch (e) { console.log('  调试器没开成', e.message) }
+  }
+  win.on('console', (m) => { dirs.console.push(`${m.type()}: ${m.text()}`.slice(0, 300)); if (dirs.console.length > 200) dirs.console.shift() })
   return { app, win }
 }
 /** 切到主页,等组件挂上(主页三栏要宽窗口)。 */
@@ -270,7 +279,37 @@ async function main() {
       await app.evaluate(({ app }, url) => { app.emit('open-url', { preventDefault() {} }, url) }, `forsion://session/${sid}`)
       return win.waitForSelector(`[data-chat-surface="chat"][data-session-id="${sid}"]`, { timeout: 20_000 }).then(() => true, () => false)
     }
-    if (!(await openChat())) throw new Error('深链接没打开检查会话')
+    if (!(await openChat())) {
+      const cpu = await app.evaluate(({ app }) => app.getAppMetrics().map((m) => `${m.type}:${m.cpu.percentCPUUsage.toFixed(0)}%`)).catch((e) => String(e))
+      const alive = await Promise.race([win.evaluate(() => 1).then(() => 'responsive'), new Promise((r) => setTimeout(() => r('HUNG'), 5000))])
+      console.log('  渲染进程', alive, 'CPU', JSON.stringify(cpu))
+      if (alive === 'HUNG' && dirs.cdp) {
+        const name = (f) => `${f.functionName || '(anon)'}@${f.url.split('/').pop()}:${f.location.lineNumber + 1}`
+        for (let k = 0; k < 12; k++) {
+          const got = new Promise((r) => dirs.cdp.once('Debugger.paused', (e) => r(e.callFrames)))
+          dirs.cdp.send('Debugger.pause').catch(() => {})
+          const frames = await Promise.race([got, new Promise((r) => setTimeout(() => r(null), 10_000))])
+          if (!frames) { console.log('  采样', k, '没停下来'); break }
+          const hook = frames.find((f) => f.functionName === 'commitHookEffectListMount' || f.functionName === 'commitHookEffectListUnmount' || f.functionName === 'renderWithHooks')
+          let comp = ''
+          if (hook) {
+            const expr = hook.functionName === 'renderWithHooks' ? 'String(Component?.displayName || Component?.name)' : '(() => { const n = []; for (let f = finishedWork; f && n.length < 14; f = f.return) { const t = f.type; const s = typeof t === "string" ? t : (t?.displayName || t?.name || (t?.render?.name) || ""); if (s) n.push(s + (f.key != null ? "#" + f.key : "")) } return n.join(" < ") + " || props " + JSON.stringify({ now: finishedWork.memoizedProps?.watchKey, prev: finishedWork.alternate?.memoizedProps?.watchKey, sameWatch: finishedWork.memoizedProps?.watch === finishedWork.alternate?.memoizedProps?.watch }) + " || " + [...document.querySelectorAll("[data-chat-surface]")].map((x) => x.getAttribute("data-session-id")).join(",") })()'
+            const r = await dirs.cdp.send('Debugger.evaluateOnCallFrame', { callFrameId: hook.callFrameId, expression: expr, returnByValue: true }).catch((e) => ({ result: { value: 'ERR ' + e.message } }))
+            comp = String(r.result?.value ?? r.result?.description).slice(0, 400)
+          }
+          const stackDepth = frames.length
+          console.log(`  采样 ${k} 深 ${stackDepth} | ${frames.slice(0, 6).map(name).join(' ← ')} | ${hook ? hook.functionName : '-'} ${comp}`)
+          await dirs.cdp.send('Debugger.resume').catch(() => {})
+          await new Promise((r) => setTimeout(r, 120))
+        }
+      }
+      if (alive === 'HUNG' && process.env.WIDGET_DIAG) { console.log('  卡前的错误\n    ' + dirs.console.filter((l) => !/ERR_CONNECTION_REFUSED|ERR_FILE_NOT_FOUND|Security Warning/.test(l)).slice(-30).join('\n    ')); try { app.process().kill('SIGKILL') } catch { /* */ } process.exit(3) }
+      console.log('  最后的控制台', dirs.console.slice(-25).join('\n    '))
+      await shot(win, 'deeplink-fail')
+      const diag = await win.evaluate(() => ({ space: document.querySelector('[data-active-space]')?.getAttribute('data-active-space'), surfaces: [...document.querySelectorAll('[data-chat-surface]')].map((n) => `${n.getAttribute('data-chat-surface')}:${n.getAttribute('data-session-id')}`), text: document.body.innerText.slice(0, 600) })).catch((e) => String(e))
+      console.log('  诊断', JSON.stringify(diag), '页面错误', dirs.pageErrors.slice(0, 5).join(' | '))
+      throw new Error('深链接没打开检查会话')
+    }
     const surface = `[data-chat-surface="chat"][data-session-id="${sid}"]`
 
     // W1 聊天挂载:同一参数只留最后一张、超过 5 张收成「还有 N 张」;每张带去处一行

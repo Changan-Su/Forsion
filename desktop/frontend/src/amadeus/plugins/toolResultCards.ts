@@ -123,7 +123,8 @@ function cardOf(renderers: readonly OwnedRenderer[], widgets: readonly OwnedWidg
   if (!cardEligible(ev)) return undefined
   const args = parseToolArgs(ev.arguments)
   // 组件先认(只认本插件引擎半身名下的工具,没有核心工具的例外);认不上再走旧的结果卡片
-  const w = widgets.length ? claimWidget(widgets, (pid, tool) => pluginOwnsTool(plugins, byEngine, pid, tool), { tool: ev.name, args, result: ev.result ?? '' }) : undefined
+  // 组件拿自己的一份参数:声明里就地改了参数也影响不到后面旧卡片的 match
+  const w = widgets.length ? claimWidget(widgets, (pid, tool) => pluginOwnsTool(plugins, byEngine, pid, tool), { tool: ev.name, args: parseToolArgs(ev.arguments), result: ev.result ?? '' }) : undefined
   if (w) return { pluginId: w.pluginId, item: widgetAsRenderer(w, ev.name), widget: w }
   const hit = claimToolCard(renderers, plugins, byEngine, ev.name, { official, args })
   if (!hit && (renderers.some((r) => r.item.tool === ev.name) || widgets.some((x) => x.item.tools?.some((b) => b.tool === ev.name)))) kickStale()

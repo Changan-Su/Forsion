@@ -38,6 +38,12 @@ registerMessages({
   'widget.htmlChatOnly': { zh: '网页型小组件这一版只能在对话里用', en: 'Web widgets stay in chat for now' },
   'widget.homeFull': { zh: '下排和两栏都满了', en: 'The row and both side columns are full' },
   'widget.placeFailed': { zh: '没放成：{msg}', en: "Couldn't place it: {msg}" },
+  'widget.err.vault': { zh: '智库没打开', en: 'No vault is open' },
+  'widget.err.busy': { zh: '仪表盘一直在变，稍后再试', en: 'The dashboard keeps changing, try again later' },
+  'widget.err.broken': { zh: '仪表盘里有这个版本读不懂的组件，先在仪表盘里处理它', en: 'The dashboard has a widget this version cannot read; fix it on the dashboard first' },
+  'widget.err.newer': { zh: '仪表盘是更新的版本写的', en: 'The dashboard was written by a newer version' },
+  'widget.err.layout': { zh: '仪表盘的布局和内容对不上，先打开它', en: "The dashboard layout doesn't match its cards; open it first" },
+  'widget.err.yaml': { zh: '仪表盘开头的属性格式不对', en: 'The dashboard properties are not valid' },
   'widget.owner.user': { zh: '所有 Agent', en: 'All agents' },
   'widget.owner.project': { zh: '这个项目', en: 'This project' },
   'widget.deleted.title': { zh: '这张卡已删除', en: 'This widget was deleted' },
@@ -94,6 +100,16 @@ export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: Saved
   )
 }
 
+/** 摆放失败的已知原因(widgetBoard / widgetPlaces 抛的英文)→ 词条;别的原样显示。 */
+const PLACE_ERRORS: Record<string, string> = {
+  'vault is not open': 'widget.err.vault',
+  'board changed too often, try again': 'widget.err.busy',
+  'board has a widget this version cannot read': 'widget.err.broken',
+  'board written by a newer format': 'widget.err.newer',
+  'board layout does not match its blocks': 'widget.err.layout',
+  'frontmatter is not valid YAML': 'widget.err.yaml',
+}
+
 /** 卡头那一排去处:放进卡片区 / 存到仪表盘 / 放到主页 / 更多。id = 小组件 id(w_…)或插件组件的引用键(pw:…);
  *  按 id 比「在不在」,所以同一组件不同参数是两张。railScope = 菜单里给「卡片区：所有会话都显示」(插件组件没有归属,本来就到处显示)。 */
 export function PlaceActions({ id, disabled, railScope }: { id: string; disabled?: boolean; railScope?: boolean }): React.JSX.Element {
@@ -107,7 +123,11 @@ export function PlaceActions({ id, disabled, railScope }: { id: string; disabled
   const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
   const onHome = isOnHome(home, id)
   const off = !!disabled
-  const fail = (e: unknown): void => panelToast(t('widget.placeFailed', { msg: e instanceof Error ? e.message : String(e) }), true)
+  const fail = (e: unknown): void => {
+    const raw = e instanceof Error ? e.message : String(e)
+    const key = PLACE_ERRORS[raw]
+    panelToast(t('widget.placeFailed', { msg: key ? t(key) : raw }), true)
+  }
   const toggleHome = (): void => {
     const cur = readHomeLayout()
     if (isOnHome(cur, id)) { saveHomeLayout(removeFromHome(cur, id)); return }

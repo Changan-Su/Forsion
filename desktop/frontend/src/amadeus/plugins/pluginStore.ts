@@ -835,9 +835,11 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (!ok() || typeof id !== 'string') return false
       if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
       const after = opts && typeof opts === 'object' && 'target' in opts ? prepareOpenTarget(pluginId, id, opts.target, spaceOpensElsewhere(id)) : null
-      if (!(await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok) return false
+      let opened = false
+      try { opened = (await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok } finally { if (!opened) after?.failed() }
+      if (!opened) return false
       await new Promise((r) => requestAnimationFrame(() => r(null)))
-      if (alive) after?.()
+      if (alive) after?.opened(); else after?.failed()
       return true
     },
     onOpenTarget: (cb) => {
