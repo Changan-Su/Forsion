@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { seedBuiltinBundles, builtinPluginIds, builtinBundleSources, activeBundleDir, pendingDirFor, _resetBuiltinIdsForTest, BUILTIN_BUNDLES, type BuiltinSource, initBundleSwitches, setBundleOff, bundleOff, bundleRestartPending, withPendingLock } from './builtinPlugins'
+import { seedBuiltinBundles, builtinPluginIds, lockedPluginIds, builtinBundleSources, activeBundleDir, pendingDirFor, _resetBuiltinIdsForTest, BUILTIN_BUNDLES, type BuiltinSource, initBundleSwitches, setBundleOff, bundleOff, bundleRestartPending, withPendingLock } from './builtinPlugins'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
 
 const write = async (dir: string, files: Record<string, string>): Promise<void> => {
@@ -145,6 +145,102 @@ describe('带主进程半身的包(desktop):换上之前先验签', () => {
   it('负对照:只签了入口、没签 manifest.json → 整包跳过', async () => {
     await signDir(ext, key.privateKey, ['dist/desktop.mjs', 'dist/main.js'])
     expect((await seedExt()).skipped).toEqual([ext])
+  })
+})
+
+describe('只验签、不载主进程的包(signingKey):入口交给渲染层,进场字节整包验签', () => {
+  const key = testKeyPair()
+  let doc: string
+  let logs: string[]
+  const docSource = (): BuiltinSource => ({ pkg: '@forsion/docx-reader', id: 'docx-reader', platforms: ['darwin', 'win32', 'linux'], dir: doc, signingKey: key.publicKeyPem })
+  const seedDoc = () => seedBuiltinBundles(root, [docSource()], { appVersion: '2.11.5', log: (m) => logs.push(m) })
+  const docManifest = (version: string, main = 'main.js') => JSON.stringify({ id: 'docx-reader', version, apiVersion: 1, main })
+  const docFiles = (version: string): Record<string, string> => ({ 'manifest.json': docManifest(version), 'main.js': `// reader ${version}`, 'assets/engine.js': 'engine', 'package.json': '{}' })
+  const installedDir = () => path.join(root, 'docx-reader')
+  const version = async (dir: string) => JSON.parse((await read(path.join(dir, 'manifest.json')))!).version as string
+  beforeEach(async () => {
+    logs = []
+    doc = path.join(tmp, 'bundled', 'docx-reader')
+    await write(doc, docFiles('0.1.0'))
+  })
+
+  it('负对照:首装时随包那份没签 / 别的钥匙签的 / main.js 被改 / 入口没签到 / 多一个没签的文件 → 不装、不记内置,日志写明原因', async () => {
+    const cases: Array<[string, () => Promise<void>, RegExp]> = [
+      ['没签', async () => {}, /no readable SIGNATURE/],
+      ['别的钥匙', () => signDir(doc, testKeyPair().privateKey).then(() => {}), /pinned public key/],
+      ['main.js 被改', async () => { await signDir(doc, key.privateKey); await fs.writeFile(path.join(doc, 'main.js'), '// evil') }, /main\.js does not match/],
+      ['入口没签到', () => signDir(doc, key.privateKey, ['manifest.json', 'assets/engine.js']).then(() => {}), /main\.js is not covered/],
+      ['manifest 指向没签的入口', async () => { await signDir(doc, key.privateKey); await write(doc, { 'manifest.json': docManifest('0.1.0', 'evil.js'), 'evil.js': 'x' }) }, /manifest\.json does not match|evil\.js is not covered/],
+      ['多一个没签的文件', async () => { await signDir(doc, key.privateKey); await fs.writeFile(path.join(doc, 'skills.md'), 'x') }, /skills\.md is not covered/],
+    ]
+    for (const [name, arrange, reason] of cases) {
+      await fs.rm(doc, { recursive: true, force: true })
+      await write(doc, docFiles('0.1.0'))
+      logs = []
+      await arrange()
+      const r = await seedDoc()
+      expect(r.skipped, name).toEqual([doc])
+      expect(await fs.stat(installedDir()).then(() => true, () => false), name).toBe(false)
+      expect(builtinPluginIds().has('docx-reader'), name).toBe(false)
+      expect(logs.join('\n'), name).toMatch(/docx-reader 随包那份验签失败/)
+      expect(logs.join('\n'), name).toMatch(reason)
+    }
+    // 正对照:签好 → 装上、记内置,但不进「主进程半身」名单(没有要重启的东西)
+    await fs.rm(doc, { recursive: true, force: true })
+    await write(doc, docFiles('0.1.0'))
+    await signDir(doc, key.privateKey)
+    expect((await seedDoc()).installed).toEqual(['docx-reader'])
+    expect(builtinPluginIds().has('docx-reader')).toBe(true)
+    expect(lockedPluginIds().has('docx-reader')).toBe(false)
+  })
+
+  it('负对照:新 App 带的随包新版 main.js 被改 → 不换,已装旧版原样留着(含用户放进去的文件)', async () => {
+    await signDir(doc, key.privateKey)
+    await seedDoc()
+    await fs.writeFile(path.join(installedDir(), 'user.json'), '{}')
+    await write(doc, docFiles('0.2.0'))
+    await signDir(doc, key.privateKey)
+    await fs.writeFile(path.join(doc, 'main.js'), '// evil 0.2.0')
+    logs = []
+    const r = await seedDoc()
+    expect(r.skipped).toEqual([doc])
+    expect(await version(installedDir())).toBe('0.1.0')
+    expect(await read(path.join(installedDir(), 'main.js'))).toBe('// reader 0.1.0')
+    expect(await read(path.join(installedDir(), 'user.json'))).toBe('{}')
+    expect(logs.join('\n')).toMatch(/保留已装的 0\.1\.0/)
+  })
+
+  it('负对照:npm 暂存的新版 main.js 被改 → 退回随包那份,暂存区清掉;签好的暂存区照常换上', async () => {
+    await signDir(doc, key.privateKey)
+    await seedDoc()
+    const pend = pendingDirFor(root, doc)
+    await write(pend, docFiles('0.2.0'))
+    await signDir(pend, key.privateKey)
+    await fs.writeFile(path.join(pend, 'main.js'), '// evil 0.2.0')
+    logs = []
+    let r = await seedDoc()
+    expect(r.kept).toEqual(['docx-reader'])
+    expect(await read(path.join(installedDir(), 'main.js'))).toBe('// reader 0.1.0')
+    expect(logs.join('\n')).toMatch(/docx-reader 暂存的新版验签失败.*main\.js does not match/)
+    expect(await fs.readdir(root)).toEqual(['docx-reader'])
+    await write(pend, docFiles('0.2.0'))
+    await signDir(pend, key.privateKey)
+    r = await seedDoc()
+    expect(r.updated).toEqual(['docx-reader'])
+    expect(await read(path.join(installedDir(), 'main.js'))).toBe('// reader 0.2.0')
+  })
+
+  it('已装的同 id 副本没签(商店 / install.sh 装的):不因验签失败被驱逐,版本比较照常', async () => {
+    await signDir(doc, key.privateKey)
+    const market = path.join(root, 'market-1234')
+    await write(market, { ...docFiles('0.1.0'), 'main.js': '// dev build' })
+    expect((await seedDoc()).kept).toEqual(['docx-reader'])
+    expect(await read(path.join(market, 'main.js'))).toBe('// dev build')
+    // 随包更新:照常按版本就地换上那份(签过的字节)
+    await write(doc, docFiles('0.2.0'))
+    await signDir(doc, key.privateKey)
+    expect((await seedDoc()).updated).toEqual(['docx-reader'])
+    expect(await read(path.join(market, 'main.js'))).toBe('// reader 0.2.0')
   })
 })
 

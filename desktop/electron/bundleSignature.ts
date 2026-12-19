@@ -48,12 +48,19 @@ export const isDeferredFile = (rel: string): boolean => normalizeAssetPath(rel) 
  * 核对 dir 下的 SIGNATURE。require = 必须被签到的文件(相对路径)。任何一条不满足都返回 ok:false + 原因。
  * maxFiles = SIGNATURE 最多可列的文件数;桌面端的捆绑包是 esbuild 单文件,一律用缺省 5000。
  * Unit 远程安装的 Server 插件带 bundled 依赖(整份 node_modules),由调用方给一个有界的大值。
+ * exact = 整包验(2026-12-19,只验签的随包插件用):目录里除 SIGNATURE 外不许有清单之外的条目(文件、符号链接、空目录都不行)。
+ * 只用在「原样的发布包」上(随包来源、npm 暂存区),不用在已装目录 —— 宿主和插件会往已装目录里写自己的东西。
  */
-export async function verifyBundleSignature(dir: string, publicKeyPem: string, require: readonly string[] = [], maxFiles = MAX_FILES): Promise<SignatureVerdict> {
+export async function verifyBundleSignature(dir: string, publicKeyPem: string, require: readonly string[] = [], maxFiles = MAX_FILES,
+  opts: { exact?: boolean } = {}): Promise<SignatureVerdict> {
   const listed = await readSignedFileList(dir, publicKeyPem, maxFiles)
   if (!listed.ok) return listed
   for (const rel of require) {
     if (!(rel in listed.digests)) return { ok: false, reason: `${rel} is not covered by ${SIGNATURE_FILE}` }
+  }
+  if (opts.exact) {
+    const extra = await firstUnlisted(dir, listed.digests, maxFiles)
+    if (extra) return { ok: false, reason: `${extra} is not covered by ${SIGNATURE_FILE}` }
   }
   for (const [rel, digest] of Object.entries(listed.digests)) {
     const file = path.join(dir, ...rel.split('/'))
@@ -68,6 +75,32 @@ export async function verifyBundleSignature(dir: string, publicKeyPem: string, r
     if (actual !== digest) return { ok: false, reason: `${rel} does not match its signed hash` }
   }
   return listed
+}
+
+/** 目录里第一个不在签名清单里的条目(posix 相对路径);全在 = null。只有清单里文件的祖先目录才往下走,别的一律算多余。 */
+async function firstUnlisted(dir: string, digests: Record<string, string>, maxFiles: number): Promise<string | null> {
+  const parents = new Set<string>()
+  for (const rel of Object.keys(digests)) {
+    const parts = rel.split('/')
+    for (let i = 1; i < parts.length; i++) parents.add(parts.slice(0, i).join('/'))
+  }
+  let seen = 0
+  const walk = async (rel: string): Promise<string | null> => {
+    for (const e of await fs.readdir(rel ? path.join(dir, ...rel.split('/')) : dir, { withFileTypes: true })) {
+      if (++seen > maxFiles * 4) return `${rel || '.'}/…`
+      const child = rel ? `${rel}/${e.name}` : e.name
+      if (!rel && e.name === SIGNATURE_FILE && e.isFile()) continue
+      if (e.isFile() && child in digests) continue
+      if (e.isDirectory() && parents.has(child)) {
+        const hit = await walk(child)
+        if (hit) return hit
+        continue
+      }
+      return child
+    }
+    return null
+  }
+  return walk('')
 }
 
 /**

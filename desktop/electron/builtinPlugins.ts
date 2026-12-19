@@ -21,6 +21,7 @@
  * 在没有工具面的平台上多一张插件卡只是噪音;Forsion Extend 全平台),不在名单里的平台既不播种也不更新。
  * 带 `desktop` 的包还有主进程半身:入口由 cloudHost.ts 在播种后 import 进主进程,所以来源(随包 / npm 暂存)
  * 换上之前先用钉在清单里的公钥核包内签名(bundleSignature.ts),验不过的那份不换。
+ * 带 `signingKey` 的包(只验签、不载主进程,2026-12-19):入口交给渲染层执行,同样先整包验签再装 / 换(verifyBuiltinBytes)。
  *
  * 第二个来源 = npm 更新器(builtinUpdates.ts)下载好的新版,暂存在 `<pluginsRoot>/.pending/<随包目录名>/`:
  * 同 id、比随包新、过 gatePluginManifest(apiVersion / minAppVersion)才顶替随包来源,之后走同一套替换规则。
@@ -35,6 +36,7 @@ import path from 'node:path'
 import { cmpVersion, gatePluginManifest } from '@amadeus-shared/ipc'
 import bundlesJson from './builtinBundles.json'
 import { verifyBundleSignature } from './bundleSignature'
+import { safeEntryPath } from '../shared/marketPackage'
 
 export interface BuiltinBundle {
   /** npm 包名(dev 从 node_modules 取;打包版按包名去 scope 落在 resources/bundled-plugins/)。 */
@@ -45,6 +47,12 @@ export interface BuiltinBundle {
   platforms: readonly string[]
   /** 主进程半身:entry 相对包根;signingKey = 核 SIGNATURE 的 ed25519 公钥(SPKI PEM)。有 desktop 就必须验签。 */
   desktop?: { entry: string; signingKey: string }
+  /** 只验签、不载主进程(2026-12-19):没有主进程半身、但入口 main.js 会交给渲染层执行的包(文档阅读器这类)。
+   *  ed25519 公钥(SPKI PEM)。播种 / npm 更新对「进场的字节」(随包来源、暂存区)整包验签:manifest.json 与它点名的渲染入口
+   *  必须签到、目录里不许有签名清单之外的文件;验不过不装、不换,保留旧版。已装副本不因验签失败被驱逐(市场 / install.sh 装的
+   *  同 id 副本是用户的,不在这里替他删),版本比较照常。不和 desktop 同时出现(desktop.signingKey 已经管全包)。
+   *  没签名的随包包不加这一项,行为不变;迁移办法见 docs/security-build-contracts.md「随包插件签名」。 */
+  signingKey?: string
   /** 宿主要求的最低随包版本:宿主每删掉一块原生实现(账号面 / Connect …)就抬到提供那块的包版本,
    *  release-content 与 builtinBundles.test 核「钉的版本 ≥ 它」—— 否则钉着旧版的干净构建会静默丢功能。 */
   minVersion?: string
@@ -155,6 +163,33 @@ export async function readManifest(dir: string): Promise<BundleManifest | null> 
   }
 }
 
+/** manifest.main 解析出的渲染入口(相对包根,缺省 main.js;与资产协议 checkManifest 同一口径)。读不到 / 不合法 = null。 */
+async function rendererEntry(dir: string): Promise<string | null> {
+  try {
+    const m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) as { main?: unknown }
+    if (m.main === undefined || m.main === null || m.main === '') return 'main.js'
+    return typeof m.main === 'string' ? safeEntryPath(m.main, '') : null
+  } catch {
+    return null
+  }
+}
+
+export type BuiltinTrustVerdict = { ok: true } | { ok: false; reason: string }
+
+/**
+ * 内置包的一份字节(随包来源 / 暂存区 / 已装副本)过不过清单里钉的签名。清单项没声明签名 = null(不验)。
+ *  · desktop:主进程入口 + manifest.json 必须签到,全部签过的文件哈希一致(多余文件容忍,cloudHost 同一口径);
+ *  · signingKey(只验签):manifest.json + 它点名的渲染入口必须签到;incoming = 原样的发布包(随包来源 / 暂存区)时整包验,
+ *    多一个未签的文件也不行。已装目录不用 incoming(宿主 / 插件会往里写自己的东西)。
+ */
+export async function verifyBuiltinBytes(b: Pick<BuiltinBundle, 'desktop' | 'signingKey'>, dir: string, incoming: boolean): Promise<BuiltinTrustVerdict | null> {
+  if (b.desktop) return verifyBundleSignature(dir, b.desktop.signingKey, [b.desktop.entry, 'manifest.json'])
+  if (!b.signingKey) return null
+  const entry = await rendererEntry(dir)
+  if (!entry) return { ok: false, reason: 'manifest.json has no usable renderer entry' }
+  return verifyBundleSignature(dir, b.signingKey, ['manifest.json', entry], undefined, { exact: incoming })
+}
+
 /** npm 更新器的暂存目录 `<pluginsRoot>/.pending/<随包目录名>`。点开头:桌面 readExternalPlugins 与引擎 bundleDirs 都看不见。 */
 export const pendingDirFor = (pluginsRoot: string, source: string): string =>
   path.join(pluginsRoot, '.pending', path.basename(source))
@@ -248,7 +283,7 @@ async function seedUnlocked(
   const log = opts.log ?? ((m: string) => console.log(m))
   for (const source of sources) {
     const src = typeof source === 'string' ? source : source.dir
-    const signing = typeof source === 'string' ? undefined : source.desktop
+    const entry = typeof source === 'string' ? undefined : source
     const pendingPath = pendingDirFor(pluginsRoot, src)
     try {
       const bundled = await readManifest(src)
@@ -257,16 +292,16 @@ async function seedUnlocked(
         log(`[builtin-plugins] 随包来源缺失,跳过:${src}`) // 单品变体 / 包没装是常态;打包版由 release-content.check 拦
         continue
       }
-      // 带主进程半身的包:换上之前先验签。验不过的那份不用 —— 暂存的退回随包来源,随包的整包跳过。
-      const trusted = async (dir: string, what: string): Promise<boolean> => {
-        if (!signing) return true
-        const v = await verifyBundleSignature(dir, signing.signingKey, [signing.entry, 'manifest.json'])
-        if (!v.ok) log(`[builtin-plugins] ${bundled.id} ${what}验签失败(${dir}):${v.reason}`)
-        return v.ok
+      // 声明了签名的包(desktop 主进程半身 / signingKey 只验签):换上之前先验签。验不过的那份不用 ——
+      // 暂存的退回随包来源,随包的整包跳过(已装的旧版原样留着)。
+      const trusted = async (dir: string, what: string, incoming: boolean): Promise<boolean> => {
+        const v = entry ? await verifyBuiltinBytes(entry, dir, incoming) : null
+        if (v && !v.ok) log(`[builtin-plugins] ${bundled.id} ${what}验签失败,不用这份(${dir}):${v.reason}`)
+        return !v || v.ok
       }
       const pending = await readManifest(pendingPath)
       const usePending = !!pending && pending.id === bundled.id && cmpVersion(pending.version, bundled.version) > 0
-        && !gatePluginManifest(pending, opts.appVersion ?? null) && (await trusted(pendingPath, '暂存的新版'))
+        && !gatePluginManifest(pending, opts.appVersion ?? null) && (await trusted(pendingPath, '暂存的新版', true))
       const from = usePending ? pendingPath : src
       const offered = usePending ? pending! : bundled
       const how = usePending ? 'npm 更新' : '随 App 更新'
@@ -274,10 +309,12 @@ async function seedUnlocked(
       const installed = current ? await readManifest(current) : null
       // 「永不降级」的唯一例外:已装那份是带主进程半身的包却验不过签名 —— 那不是我们发的字节,版本号写多高都不算数,
       // 换成可信的那份(装载器本来就不会载它,更新器也不把它的版本当基线;不换掉它就会永远卡在那里)。
-      const installedTrusted = !installed || (await trusted(current!, '已装副本'))
+      // 只验签的包(signingKey)不套这条例外:已装的同 id 副本可能是用户从商店 / install.sh 装的,不替他删,版本比较照常。
+      const installedTrusted = !installed || !entry?.desktop || (await trusted(current!, '已装副本', false))
       const replace = !installed || !installedTrusted || cmpVersion(offered.version, installed.version) > 0
-      if (replace && !usePending && !(await trusted(src, '随包那份'))) {
+      if (replace && !usePending && !(await trusted(src, '随包那份', true))) {
         report.skipped.push(src)
+        if (installed) log(`[builtin-plugins] ${bundled.id} 保留已装的 ${installed.version}(${current})`)
         continue
       }
       if (!installed) {
@@ -301,7 +338,7 @@ async function seedUnlocked(
         report.kept.push(bundled.id)
       }
       builtinIds.add(bundled.id)
-      if (signing) lockedIds.add(bundled.id)
+      if (entry?.desktop) lockedIds.add(bundled.id)
     } catch (e) {
       log(`[builtin-plugins] 播种 ${src} 失败(忽略,下次启动再试):${(e as Error)?.message || e}`)
     }

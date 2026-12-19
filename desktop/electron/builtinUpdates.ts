@@ -10,6 +10,7 @@
  *  · tarball 必须对上 packument 的 sha512 integrity(没有 sha512 就不装,不退到 sha1);
  *  · 包内 manifest 的 id 必须等于随包那份、version 必须等于 latest(坏发布不能覆盖别的插件目录);
  *  · gatePluginManifest(apiVersion / minAppVersion):插件更新不能把宿主带崩,宿主太旧就等宿主升级;
+ *  · 清单声明了签名的(desktop 主进程半身 / signingKey 只验签):包内 SIGNATURE 用钉住的公钥整包验过(verifyBuiltinBytes);
  *  · 解包:minitar 拒 symlink / 硬链接,safeJoin 防穿越,条目数与解压总量封顶。
  */
 import type { CorePluginUpdate } from '../shared/corePlugins'
@@ -18,9 +19,8 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { cmpVersion, gatePluginManifest } from '@amadeus-shared/ipc'
-import { installedDirFor, pendingDirFor, readManifest, withPendingLock, type BuiltinSource, type BundleManifest } from './builtinPlugins'
+import { installedDirFor, pendingDirFor, readManifest, verifyBuiltinBytes, withPendingLock, type BuiltinSource, type BundleManifest } from './builtinPlugins'
 import { validateXuanArchive } from '../shared/xuanArchive'
-import { verifyBundleSignature } from './bundleSignature'
 import { downloadZip, GZIP_MAGIC } from './marketInstall'
 import { stripTopDir, untar } from './minitar'
 import { RELEASE_VERSION, resolveLatest, type RegistryFetch } from '../shared/npmRegistry'
@@ -88,11 +88,16 @@ export async function checkBuiltinUpdates(o: BuiltinUpdateOpts): Promise<string[
       const pendingPath = pendingDirFor(o.pluginsRoot, src)
       const installedDir = await installedDirFor(o.pluginsRoot, bundled.id)
       // 带主进程半身的包:已装 / 暂存那份验不过签名就不算「已经有的版本」(播种会把它换掉,装载器也不载它),
-      // 否则一份改了版本号的假副本会让更新器永远以为已是最新。
-      const counted = async (m: BundleManifest | null, dir: string): Promise<BundleManifest | null> =>
-        m && m.id === bundled.id && (!source.desktop || (await verifyBundleSignature(dir, source.desktop.signingKey, [source.desktop.entry, 'manifest.json'])).ok) ? m : null
-      const installed = installedDir ? await counted(await readManifest(installedDir), installedDir) : null
-      const pending = await counted(await readManifest(pendingPath), pendingPath)
+      // 否则一份改了版本号的假副本会让更新器永远以为已是最新。只验签的包(signingKey)只核暂存那份(播种只拒进场的字节,
+      // 已装副本照常按版本比较;这里也照常把它当基线,不然播种不换、这里每次启动都重下)。
+      const counted = async (m: BundleManifest | null, dir: string, incoming: boolean): Promise<BundleManifest | null> => {
+        if (!m || m.id !== bundled.id) return null
+        if (!incoming && !source.desktop) return m
+        const v = await verifyBuiltinBytes(source, dir, incoming)
+        return !v || v.ok ? m : null
+      }
+      const installed = installedDir ? await counted(await readManifest(installedDir), installedDir, false) : null
+      const pending = await counted(await readManifest(pendingPath), pendingPath, true)
       report({ installedVersion: installed?.version ?? bundled.version, pendingVersion: pending?.version })
       const have = [bundled, installed, pending]
         .filter((m): m is BundleManifest => !!m)
@@ -145,11 +150,10 @@ export async function checkBuiltinUpdates(o: BuiltinUpdateOpts): Promise<string[
             await fs.writeFile(dest, e.data)
             if (e.mode && process.platform !== 'win32') await fs.chmod(dest, e.mode) // helper 可执行位
           }
-          // 带主进程半身的包:落暂存区之前就验签,坏发布连暂存区都不进(播种时还会再核一次)。
-          if (source.desktop) {
-            const v = await verifyBundleSignature(staging, source.desktop.signingKey, [source.desktop.entry, 'manifest.json'])
-            if (!v.ok) throw new Error(`signature: ${v.reason}`)
-          }
+          // 声明了签名的包(desktop / signingKey):落暂存区之前就验签,坏发布连暂存区都不进、已有的暂存区原样留着
+          // (播种时还会再核一次)。registry 的 sha512 只证明「下的就是 registry 上那份」,证不了是我们发的。
+          const v = await verifyBuiltinBytes(source, staging, true)
+          if (v && !v.ok) throw new Error(`signature: ${v.reason}`)
           await fs.rm(retired, { recursive: true, force: true })
           await fs.rename(pendingPath, retired).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== 'ENOENT') throw err
