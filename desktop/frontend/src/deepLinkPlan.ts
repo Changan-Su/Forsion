@@ -22,6 +22,9 @@ export interface DeepLinkIntent {
 /** id/slug/view-type 白形态:字母数字下划线连字符,外加 `:`(插件 view 命名空间)。 */
 export const isSafeId = (s: string, max: number): boolean => !!s && s.length <= max && /^[A-Za-z0-9_:-]+$/.test(s)
 
+/** 主页卡 id:与 electron/desktopWidget.ts 的 WIDGET_ID_RE 同口径(最多一个斜杠,不含点段)。 */
+export const WIDGET_ID_RE = /^[A-Za-z0-9_:-]+(?:\/[A-Za-z0-9_:-]+)?$/
+
 /** vault 相对路径:拒绝空段 / `.` / `..` / 盘符绝对路径(与 amadeus-asset:// 协议同口径的穿越防线)。 */
 export function isSafeVaultPath(p: string): boolean {
   if (!p || p.length > 1024) return false
@@ -55,7 +58,15 @@ export function parseDeepLink(raw: string): DeepLinkIntent | null {
     case 'space': return SPACE_ID_RE.test(path) ? { kind: 'space', ref: path, params } : null
     case 'agent': return isSafeId(path, 64) ? { kind: 'agent', ref: path, params } : null
     // macOS 系统桌面小组件的点按(widgetURL):id 可缺,缺了只回主页
-    case 'widget': return !path ? { kind: 'widget', params } : isSafeId(path, 128) ? { kind: 'widget', ref: path, params } : null
+    // id 是主页卡 id(builtin:* / w_* / plugin:<插件>/<卡>,斜杠编码成 %2F 留在一段里)。
+    // 先按原文校验只有一段:URL 会先把 a/.. 这类点段归一化掉,不能拿归一化后的 path 判
+    case 'widget': {
+      const seg = /^forsion:\/\/widget(?:\/([^/?#]*))?(?:[?#]|$)/i.exec(raw.trim())
+      if (!seg) return null
+      const id = dec(seg[1] ?? '')
+      if (!id) return { kind: 'widget', params }
+      return id.length <= 128 && WIDGET_ID_RE.test(id) ? { kind: 'widget', ref: id, params } : null
+    }
     case 'open': {
       const view = params.view
       delete params.view

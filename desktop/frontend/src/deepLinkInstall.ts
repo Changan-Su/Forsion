@@ -81,11 +81,17 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
 }
 
 /** 主页上把该小组件滚进视野并闪一下(复用编辑器的 amx-block-flash,不另配色)。主页布局是切 Space 后才挂上的 →
- *  逐帧找最多约 2 秒;找不到(已删 / 在别的设备上建的)就停在主页,不报错。 */
+ *  逐帧找最多约 2 秒;窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。找不到(已删 / 主页换成了仪表盘)就停在主页,不报错。 */
 function focusHomeWidget(id: string): void {
   const deadline = Date.now() + 2000
+  const key = CSS.escape(id)
   const tick = (): void => {
-    const el = document.querySelector<HTMLElement>(`[data-home-id="${CSS.escape(id)}"]`)
+    let el = document.querySelector<HTMLElement>(`[data-home-id="${key}"]`)
+    const strip = el ? null : document.querySelector<HTMLElement>(`[data-home-strip-id="${key}"]`)
+    if (strip) {
+      if (strip.getAttribute('aria-expanded') !== 'true') strip.click()
+      el = strip
+    }
     if (!el) { if (Date.now() < deadline) requestAnimationFrame(tick); return }
     el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     el.classList.add('amx-block-flash')

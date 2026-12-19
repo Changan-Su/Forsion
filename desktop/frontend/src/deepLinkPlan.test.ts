@@ -58,6 +58,19 @@ describe('parseDeepLink 桌面小组件 widget', () => {
     expect(parseDeepLink('forsion://widget/' + 'x'.repeat(128))?.ref).toBe('x'.repeat(128))
   })
 
+  it('插件卡 id:斜杠编码成 %2F,解出来对上主页的 data-home-id', () => {
+    expect(parseDeepLink('forsion://widget/plugin%3Aforsion-calendar%2Ftodo')?.ref).toBe('plugin:forsion-calendar/todo')
+    expect(parseDeepLink('forsion://widget/builtin%3Amuse')?.ref).toBe('builtin:muse')
+  })
+
+  it('点段 / 多段一律拒,不归一化成别的 id 或空 id', () => {
+    expect(parseDeepLink('forsion://widget/a/..')).toBe(null)
+    expect(parseDeepLink('forsion://widget/%2E%2E/foo')).toBe(null)
+    expect(parseDeepLink('forsion://widget/a/b')).toBe(null)
+    expect(parseDeepLink('forsion://widget/a%2Fb%2Fc')).toBe(null)
+    expect(parseDeepLink('forsion://widget/%2E%2E')).toBe(null)
+  })
+
   it('不带 id:只回主页(ref 缺省)', () => {
     expect(parseDeepLink('forsion://widget/')).toEqual({ kind: 'widget', params: {} })
     expect(parseDeepLink('forsion://widget')).toEqual({ kind: 'widget', params: {} })

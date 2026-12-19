@@ -20,14 +20,18 @@ func decodeSnap(_ url: URL?) -> Snap? {
   return try? JSONDecoder().decode(Snap.self, from: data)
 }
 
+/// group 与自身容器两份都读,取 updatedAt 新的那份:某次助手失败时 group 里留着旧的,ad-hoc 包只有自身容器那份。
 func loadSnap() -> Snap? {
   let group = Bundle.main.object(forInfoDictionaryKey: "ForsionAppGroup") as? String ?? ""
-  if !group.isEmpty,
-     let s = decodeSnap(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent(snapshotFile)) {
-    return s
-  }
+  let fromGroup = group.isEmpty ? nil
+    : decodeSnap(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent(snapshotFile))
   // 沙盒内 NSHomeDirectory() = ~/Library/Containers/<扩展 id>/Data
-  return decodeSnap(URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(snapshotFile))
+  let fromOwn = decodeSnap(URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(snapshotFile))
+  guard let a = fromGroup else { return fromOwn }
+  guard let b = fromOwn else { return a }
+  let ta = parseDate(a.updatedAt) ?? .distantPast
+  let tb = parseDate(b.updatedAt) ?? .distantPast
+  return tb > ta ? b : a
 }
 
 func parseDate(_ s: String?) -> Date? {
@@ -54,11 +58,15 @@ func ageText(_ updated: Date?, now: Date) -> String? {
   return f.string(from: updated)
 }
 
-/// 点卡片的落点:forsion://widget/<id>,没有 id(或 id 不是白形态)就 forsion://widget/
+/// 点卡片的落点:forsion://widget/<编码后的 id>(主页卡 id 形如 plugin:<插件>/<卡>,斜杠编码成 %2F 留在一段里);
+/// 没有 id(或形态不对)就 forsion://widget/
 func tapURL(_ snap: Snap?) -> URL {
+  var allowed = CharacterSet.alphanumerics
+  allowed.insert(charactersIn: "-_")
   if let id = snap?.widgetId, !id.isEmpty, id.count <= 128,
-     id.range(of: "^[A-Za-z0-9_:-]+$", options: .regularExpression) != nil,
-     let u = URL(string: "forsion://widget/\(id)") {
+     id.range(of: "^[A-Za-z0-9_:-]+(/[A-Za-z0-9_:-]+)?$", options: .regularExpression) != nil,
+     let enc = id.addingPercentEncoding(withAllowedCharacters: allowed),
+     let u = URL(string: "forsion://widget/\(enc)") {
     return u
   }
   return URL(string: "forsion://widget/")!
@@ -71,7 +79,10 @@ struct Entry: TimelineEntry {
 
 struct Provider: TimelineProvider {
   func placeholder(in context: Context) -> Entry { Entry(date: Date(), snap: Snap(title: "Forsion", lines: ["—"], updatedAt: nil)) }
-  func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) { completion(Entry(date: Date(), snap: loadSnap())) }
+  // 小组件库(编辑小组件)里的预览不读真快照:不把待办标题摆进系统面板
+  func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
+    completion(context.isPreview ? placeholder(in: context) : Entry(date: Date(), snap: loadSnap()))
+  }
   func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
     // 主进程写完会 reloadAllTimelines;这里每 30 分钟自刷一次,只为让「N 小时前」走字
     completion(Timeline(entries: [Entry(date: Date(), snap: loadSnap())], policy: .after(Date().addingTimeInterval(1800))))

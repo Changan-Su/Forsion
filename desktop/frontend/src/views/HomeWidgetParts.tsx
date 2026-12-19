@@ -146,7 +146,8 @@ export function HomeRail({ side, ids: stored, mode, editing, onGrip }: { side: '
 function StripIcon({ id, on, onClick }: { id: string; on: boolean; onClick: () => void }): React.JSX.Element {
   const layout = useHomeLayout()
   const { title, icon } = useHomeWidgetHead(useShownWidgetId(id, (x) => isOnHome(layout, x)), 16)
-  return <button type="button" className={`hp-strip-btn${on ? ' on' : ''}`} title={title} aria-label={title} aria-expanded={on} onClick={onClick}>{icon}</button>
+  // data-home-strip-id:系统桌面小组件点按落到主页时按它找到收起的卡(不用 data-home-id,那是拖放落点的键)
+  return <button type="button" className={`hp-strip-btn${on ? ' on' : ''}`} data-home-strip-id={id} title={title} aria-label={title} aria-expanded={on} onClick={onClick}>{icon}</button>
 }
 
 // ── 下排 ──

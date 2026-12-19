@@ -27,6 +27,7 @@ import { forgetUserSpace, pluginOfSpace } from './userSpaces'
 import { NotificationHost } from './components/NotificationHost'
 import { SandboxChrome } from './sandbox/SandboxChrome'
 import { WhatsNewHost } from './components/WhatsNewDialog'
+import { DesktopWidgetHost } from './components/DesktopWidgetHost'
 import { SyncSetupHost } from './components/SyncSetupCard'
 import { SyncQuitCard } from './components/SyncQuitCard'
 import { TermsUpdateHost } from './components/TermsUpdateDialog'
@@ -306,6 +307,8 @@ export function Root() {
       <TanguBtwHost />
 
       <WhatsNewHost />
+      {/* macOS 系统桌面小组件:今日待办快照(组件自己判平台 / 主窗) */}
+      <DesktopWidgetHost />
       <TermsUpdateHost />
 
       {/* 首登同步卡片:只在桌面主窗(要本地库远程同步);手机 / 网页没有,组件自己判 */}

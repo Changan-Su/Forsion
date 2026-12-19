@@ -344,7 +344,7 @@ const api = {
   /** 走正常退出链后重新拉起(插件页「重启以生效」)。 */
   relaunchApp: (): Promise<void> => ipcRenderer.invoke('app:relaunch'),
   /** macOS 系统桌面小组件:写一份快照(几行文字)并刷新;结果见 electron/desktopWidget.ts。 */
-  writeDesktopWidget: (snap: { widgetId?: string; title?: string; lines: string[]; updatedAt?: string }): Promise<{ ok: boolean; via?: 'group' | 'container'; reason?: string }> =>
+  writeDesktopWidget: (snap: { widgetId?: string; title?: string; lines: string[]; updatedAt?: string }): Promise<{ ok: boolean; via?: 'group' | 'container' | 'both'; reason?: string }> =>
     ipcRenderer.invoke('desktopWidget:write', snap),
   /** 带主进程半身的内置包(Forsion Extend)启停:只改下次开机装不装,回是否待重启。 */
   setBundleEnabled: (id: string, on: boolean): Promise<{ restartPending: boolean }> => ipcRenderer.invoke('plugins:setBundleEnabled', id, on),
