@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import { BookOpen, ExternalLink, MessageCircle } from 'lucide-react'
-import { closePreview } from '@lcl/engine'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { BookOpen, Check, ChevronDown, ExternalLink, MessageCircle } from 'lucide-react'
+import { closePreview, OverlayAt } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { agentName } from '../../agentName'
-import { useHomeAgentDefs } from '../../stores/homeCatalog'
+import { useHomeAgentAvatars, useHomeAgentDefs } from '../../stores/homeCatalog'
+import { recipientOptions } from './recipients'
 import { discussions, refreshFeed, useFeed, type Interaction } from '../../stores/activitySource'
 import { useMailboxes } from '../../stores/agentMail'
 import { ReferenceButton } from './ReferenceButton'
@@ -14,6 +15,7 @@ import { formatListTime } from '../../format/time'
 registerMessages({
   'activity.recipient': { zh: '收件人', en: 'Recipient' },
   'activity.me': { zh: '我', en: 'Me' },
+  'activity.titleOf': { zh: '{name}的动态', en: "{name}'s activity" },
   'activity.observe': { zh: '只读 · 不会替 Agent 标已读', en: 'Read only · Agent receipts stay unchanged' },
   'activity.social': { zh: '小洛书', en: 'Luoshu' },
   'activity.mentionedMe': { zh: '提到了你', en: 'mentioned you' },
@@ -74,21 +76,64 @@ export function useInteractions(uid: string | null) {
   return { source, people, events, unavailable, name, title, person, box, mailbox, sender }
 }
 
+/** 头部标题即收件人切换器:看自己 =「动态 ⌄」,看 Agent =「{name}的动态 ⌄」;没有 Agent 时只是标题。 */
 export function RecipientPicker({ uid, change }: { uid: string | null; change(id: string | null): void }) {
   const { t } = useI18n()
   const { people, name, person, mailbox } = useInteractions(uid)
+  const me = useApp(s => s.authInfo?.avatar)
+  const avatars = useHomeAgentAvatars()
+  const [at, setAt] = useState<{ x: number; y: number; top: number } | null>(null)
+  const btn = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement | null>(null)
   const agents = people.filter(p => p.key !== 'human')
-  if (!agents.length && !uid) return null
-  return <select className="act-recipient" aria-label={t('activity.recipient')} value={uid ? person?.uid ?? uid : ''} onChange={e => change(e.target.value || null)}>
-    <option value="">{t('activity.me')}</option>
-    {uid && !person && <option disabled value={uid}>{t('activity.error')}</option>}
-    {agents.map(p => {
-      const count = (p.events?.filter(e => e.unread).length ?? 0) + (mailbox(p.uid)?.unread ?? 0)
-      const label = name(p.uid)
-      const duplicate = agents.some(other => other.uid !== p.uid && name(other.uid) === label)
-      return <option key={p.uid} value={p.uid}>{label}{duplicate ? ' · ' + p.key.slice(6) : ''}{count ? ' · ' + count : ''}</option>
-    })}
-  </select>
+  const options = recipientOptions({
+    uid, personUid: person?.uid, name, me: t('activity.me'), error: t('activity.error'),
+    agents: agents.map(p => ({ key: p.key, uid: p.uid, unread: (p.events?.filter(e => e.unread).length ?? 0) + (mailbox(p.uid)?.unread ?? 0) })),
+  })
+  const shut = (focus: boolean) => { setAt(null); if (focus) btn.current?.focus() }
+  useEffect(() => {
+    if (!at) return
+    const off = (e: PointerEvent) => { if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setAt(null) }
+    // 捕获阶段先拿到 Esc:菜单开着时只关菜单,不让弹窗跟着收起
+    const esc = (e: KeyboardEvent) => { if (e.key !== 'Escape' || e.isComposing) return; e.preventDefault(); e.stopPropagation(); shut(true) }
+    document.addEventListener('pointerdown', off, true)
+    window.addEventListener('keydown', esc, true)
+    requestAnimationFrame(() => (menu.current?.querySelector<HTMLElement>('[aria-checked=true]') ?? menu.current?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus())
+    return () => { document.removeEventListener('pointerdown', off, true); window.removeEventListener('keydown', esc, true) }
+  }, [at])
+  const label = uid && person ? t('activity.titleOf', { name: name(uid) }) : t('activity.title')
+  if (!agents.length && !uid) return <strong className="act-title">{label}</strong>
+  const open = () => { const r = btn.current!.getBoundingClientRect(); setAt(v => v ? null : { x: r.left, y: r.bottom + 4, top: r.top }) }
+  const move = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+    e.preventDefault()
+    const rows = [...(menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+    if (!rows.length) return
+    const i = rows.indexOf(document.activeElement as HTMLButtonElement)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1
+      : e.key === 'ArrowDown' ? (i + 1) % rows.length : i < 0 ? rows.length - 1 : (i - 1 + rows.length) % rows.length
+    rows[next].focus()
+  }
+  const choose = (value: string | null) => { shut(true); if (value !== uid) change(value) }
+  return <>
+    <button ref={btn} type="button" className="act-title" aria-haspopup="menu" aria-expanded={!!at} aria-label={t('activity.recipient') + ' · ' + label}
+      onClick={open} onKeyDown={e => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !at) { e.preventDefault(); open() } }}>
+      <strong>{label}</strong><ChevronDown size={14} aria-hidden="true"/>
+    </button>
+    {at && <OverlayAt className="ctx-menu act-recipient-menu" role="menu" aria-label={t('activity.recipient')} x={at.x} y={at.y} anchorTop={at.top}
+      innerRef={el => { menu.current = el }} onKeyDown={move}>
+      {options.map(o => {
+        const url = o.kind === 'me' ? me : o.kind === 'agent' ? avatars[o.slug] : undefined
+        return <button key={o.kind + (o.value ?? '')} type="button" role="menuitemradio" aria-checked={o.current} disabled={o.kind === 'error'}
+          data-recipient={o.value ?? 'me'} onClick={() => choose(o.value)}>
+          {url ? <img className="ibx-ava" src={url} alt=""/> : <span className="ibx-ava-fallback">{(o.label || '?').slice(0, 1).toUpperCase()}</span>}
+          <span className="act-recipient-name">{o.label}</span>
+          {o.count > 0 && <span className="act-recipient-count">{o.count}</span>}
+          <Check size={14} aria-hidden="true" className="act-recipient-check" style={{ visibility: o.current ? 'visible' : 'hidden' }}/>
+        </button>
+      })}
+    </OverlayAt>}
+  </>
 }
 
 export function InteractionReader({ uid, group, sent, onNavigate }: { uid: string | null; group: string | null; sent:(group:string)=>void; /** 去了原帖之后(小窗速览用来收起自己) */ onNavigate?: () => void }) {
