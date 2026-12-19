@@ -3,13 +3,16 @@
  * - isAgentDm:这条会话是不是 Agent 私聊。外部引擎私聊(soloEngineId)不算,它们不变。
  * - 时间行、「用了 N 分钟」、话题(= 引擎现成的 topic:私聊开出去的子会话,同引擎 childSessions.directTopics 的筛法)、
  *   联系人条状态小字都从这里取,联系人条、概览话题卡、手机原生顶栏读同一份。
- * 第一步话题只读:不改名、不挪段、不写新的用户数据。
+ * 第一步话题只读;第二步加了自动话题(引擎 dm_message_topics,Historian 顺手打标):时间行在换话题时也出一行、写上话题名,
+ * 话题能改名、这一段能挪到别的话题;列表里分出去的大活和聊天里的话题排在一起。
  */
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { AgentConfig, SessionRecord, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { useApp } from '../../stores/appStore'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { rowStatus, type RowStatus } from './sessionTree'
+import { listDmTopicTags, type DmTopicTag } from '../../services/backendService'
+import { targetForSession } from '../../services/engine/targets'
 
 /** Agent 私聊(本机 Agent 轨道,含卜算子、Tangu 自己的私聊)。外部引擎私聊 / 项目对话 / 团队 / 编码都不是。 */
 export function isAgentDm(cfg: Pick<AgentConfig, 'soloAgentSlug' | 'soloEngineId'> | null | undefined): boolean {
@@ -21,24 +24,87 @@ export function useIsAgentDm(sessionId: string | null | undefined): boolean {
 }
 
 const GAP_MS = 5 * 60_000
+const OLDER_MS = 30 * 24 * 3600_000
 const dayKey = (at: number): string => { const d = new Date(at); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` }
 
-/** 时间行:第一条、隔 5 分钟以上才出一行。一天里的第一行带日子(今天 / 昨天 / 周几 / 日期),同一天后面的只写时刻。
- *  返回 message id → { at, withDay };只看可见的用户 / 助手消息。 */
-export function dmTimeRows(messages: Array<Pick<UiMessage, 'id' | 'role' | 'timestamp'>>): Map<string, { at: number; withDay: boolean }> {
-  const out = new Map<string, { at: number; withDay: boolean }>()
+/** 时间行:第一条、隔 5 分钟以上、或换了话题才出一行。一天里的第一行带日子(今天 / 昨天 / 周几 / 日期),同一天后面的只写时刻。
+ *  topicOf 给了时:话题和上一行不同的那一行带上话题名(没分的消息不算换话题,沿用上一段);ids = 这一行管到下一行之前的消息(「这一段挪到」用)。
+ *  返回 message id → 行;只看可见的用户 / 助手消息。 */
+export interface DmTimeRowInfo { at: number; withDay: boolean; topic?: string; ids: string[] }
+export function dmTimeRows(messages: Array<Pick<UiMessage, 'id' | 'role' | 'timestamp'>>, topicOf?: (id: string) => string | undefined): Map<string, DmTimeRowInfo> {
+  const out = new Map<string, DmTimeRowInfo>()
   let prev = 0
   let lastDay = ''
+  let topic: string | undefined
+  let cur: DmTimeRowInfo | undefined
   for (const m of messages) {
     if (m.role === 'system' || !m.timestamp) continue
-    if (!prev || m.timestamp - prev >= GAP_MS) {
+    const tag = topicOf?.(m.id)
+    const switched = !!tag && tag !== topic
+    if (!prev || m.timestamp - prev >= GAP_MS || switched) {
       const day = dayKey(m.timestamp)
-      out.set(m.id, { at: m.timestamp, withDay: day !== lastDay })
+      cur = { at: m.timestamp, withDay: day !== lastDay, ids: [] }
+      if (switched) cur.topic = tag
+      out.set(m.id, cur)
       lastDay = day
     }
+    if (tag) topic = tag
+    cur?.ids.push(m.id)
     prev = m.timestamp
   }
   return out
+}
+
+// ── 自动话题(第二步):各处(时间行、联系人条、概览话题卡)读同一份缓存,按会话拉一次 ──
+const EMPTY_TAGS: DmTopicTag[] = []
+const tagCache = new Map<string, DmTopicTag[]>()
+const tagListeners = new Set<() => void>()
+const tagInflight = new Set<string>()
+const emitTags = (): void => { for (const f of tagListeners) f() }
+
+/** 拉一次这条私聊的话题。读失败 = 不知道:留着上一次的,不当成「没有话题」。 */
+export function refreshDmTags(sessionId: string): Promise<void> {
+  if (tagInflight.has(sessionId)) return Promise.resolve()
+  tagInflight.add(sessionId)
+  return listDmTopicTags(targetForSession(sessionId), sessionId)
+    .then((rows) => { tagCache.set(sessionId, rows); emitTags() })
+    .catch(() => {})
+    .finally(() => { tagInflight.delete(sessionId) })
+}
+
+export function useDmTags(sessionId: string | null | undefined): DmTopicTag[] {
+  return useSyncExternalStore(
+    (f) => { tagListeners.add(f); return () => { tagListeners.delete(f) } },
+    () => (sessionId ? tagCache.get(sessionId) ?? EMPTY_TAGS : EMPTY_TAGS),
+  )
+}
+
+/** ChatView 里挂一次:打开私聊时拉;每跑完一轮,Historian 在后台打标要几十秒,过 15 秒和 60 秒各再拉一次。 */
+export function useDmTagSync(sessionId: string | null | undefined, running: boolean): void {
+  const was = useRef(running)
+  useEffect(() => { if (sessionId) void refreshDmTags(sessionId) }, [sessionId])
+  useEffect(() => {
+    const ended = was.current && !running
+    was.current = running
+    if (!sessionId || !ended) return
+    const a = window.setTimeout(() => void refreshDmTags(sessionId), 15_000)
+    const b = window.setTimeout(() => void refreshDmTags(sessionId), 60_000)
+    return () => { window.clearTimeout(a); window.clearTimeout(b) }
+  }, [sessionId, running])
+}
+
+/** 聊天里的话题(不是分出去的大活)排成列表行:id = `chat:<名字>`,没有在做 / 等你的状态;和某个大活同名的不重复列。 */
+export const CHAT_TOPIC_PREFIX = 'chat:'
+export function dmChatTopicsOf(tags: DmTopicTag[], taskTitles: Array<string | null>, now = Date.now()): DmTopic[] {
+  const taken = new Set(taskTitles.filter(Boolean).map((x) => String(x).trim()))
+  const by = new Map<string, { at: number; first: number }>()
+  for (const r of tags) {
+    if (taken.has(r.topic)) continue
+    const g = by.get(r.topic)
+    if (!g) by.set(r.topic, { at: r.at, first: r.at })
+    else { g.at = Math.max(g.at, r.at); g.first = Math.min(g.first, r.at) }
+  }
+  return [...by].map(([name, g]) => ({ id: CHAT_TOPIC_PREFIX + name, title: name, status: '' as RowStatus, at: g.at, createdAt: g.first, older: now - g.at > OLDER_MS }))
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/
@@ -84,7 +150,6 @@ export interface DmTopic {
   older: boolean
 }
 
-const OLDER_MS = 30 * 24 * 3600_000
 const ms = (iso: string | null | undefined): number => { const n = iso ? Date.parse(iso) : NaN; return Number.isFinite(n) ? n : 0 }
 
 /** 私聊开出去的话题(子会话):不含分支(fork_message_id)和 hand_off_task 挪出去的(handoffFrom),同引擎 directTopics。
@@ -106,9 +171,16 @@ export function useDmTopics(sessionId: string | null | undefined): DmTopic[] {
   const running = useApp((s) => s.runningBySession)
   const unread = useApp((s) => s.unread)
   const attention = useSessionAttention()
-  return useMemo(() => (sessionId
-    ? dmTopicsOf(sessionId, sessions, (k) => rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id)))
-    : []), [sessionId, sessions, running, unread, attention])
+  const tags = useDmTags(sessionId)
+  return useMemo(() => {
+    if (!sessionId) return []
+    const tasks = dmTopicsOf(sessionId, sessions, (k) => rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id)))
+    const chat = dmChatTopicsOf(tags, tasks.map((x) => x.title))
+    if (!chat.length) return tasks
+    // 等你回复的排最前,其余按最近提到(同 dmTopicsOf)
+    const rank = (x: DmTopic): number => (x.status === 'wait' ? 0 : 1)
+    return [...tasks, ...chat].sort((a, b) => rank(a) - rank(b) || b.at - a.at)
+  }, [sessionId, sessions, running, unread, attention, tags])
 }
 
 export type DmPresence =

@@ -357,6 +357,19 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_chat_asides_session ON chat_asides(session_id, created_at)`);
 
+  // Agent 私聊的自动话题(services/dmTopics.ts):消息 → 话题名的旁表。不加 chat_messages 的列(那张表的列会被云端状态接口镜像)。
+  // 没有行 = 没分;manual = 用户改过名 / 挪过段,后台不动。只有本机 Historian 写。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS dm_message_topics (
+      message_id VARCHAR(36) PRIMARY KEY,
+      session_id VARCHAR(36) NOT NULL,
+      topic VARCHAR(80) NOT NULL,
+      manual BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_dm_message_topics_session ON dm_message_topics(session_id)`);
+
   // 遥测计数账本(帮助改进 Forsion v2,services/telemetryLedger.ts):按 UTC 日 × 白名单事件 × 维度 × int 字段一格一个非负整数,
   // 不存任何文本。只有本机形态写(云端建空表零写入,同 muse_todos 纪律);Extend 只读完整的日子。保留 35 天。
   await query(ddl(`

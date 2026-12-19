@@ -1,0 +1,87 @@
+/** 私聊自动话题(services/dmTopics.ts):只给没分的消息写、手动改过的后台不动、读写只认本会话、坏回答不写。 */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({ db: null as any }));
+vi.mock('../core/db.js', async () => {
+  const { default: Database } = await import('better-sqlite3');
+  h.db = new Database(':memory:');
+  h.db.exec(`CREATE TABLE chat_messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp BIGINT)`);
+  h.db.exec(`CREATE TABLE dm_message_topics (message_id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36) NOT NULL, topic VARCHAR(80) NOT NULL, manual BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL)`);
+  return {
+    messageTimeOrder: (dir: string) => `timestamp ${dir}, rowid ${dir}`,
+    query: async (sql: string, params: any[] = []) => { const st = h.db.prepare(sql); return st.reader ? st.all(...params.map((p) => (typeof p === 'boolean' ? Number(p) : p))) : (st.run(...params.map((p) => (typeof p === 'boolean' ? Number(p) : p))), []); },
+  };
+});
+
+import { applyDmTopics, cleanTopic, dmTopicInput, isAgentDmConfig, listDmTopics, moveDmMessages, renameDmTopic } from './dmTopics.js';
+
+const msg = (id: string, role: string, content: string, ts: number, sid = 's') =>
+  h.db.prepare(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)`).run(id, sid, role, content, ts);
+
+beforeEach(() => {
+  h.db.exec('DELETE FROM chat_messages; DELETE FROM dm_message_topics');
+  msg('u1', 'user', '帮我把上周的报销整理成表', 1);
+  msg('a1', 'model', '好，我来整理。', 2);
+  msg('r1', 'user', '<child_sessions_update>…', 3);
+  msg('u2', 'user', '明天组会带什么？', 4);
+  msg('a2', 'model', '带电脑就行。', 5);
+  msg('x1', 'user', '别的会话', 6, 'other');
+});
+
+describe('isAgentDmConfig', () => {
+  it('Agent 私聊是,外部引擎私聊和普通会话不是', () => {
+    expect(isAgentDmConfig({ soloAgentSlug: 'aria' })).toBe(true);
+    expect(isAgentDmConfig(JSON.stringify({ soloAgentSlug: 'aria' }))).toBe(true);
+    expect(isAgentDmConfig({ soloAgentSlug: 'aria', soloEngineId: 'codex' })).toBe(false);
+    expect(isAgentDmConfig({})).toBe(false);
+    expect(isAgentDmConfig('not json')).toBe(false);
+  });
+});
+
+describe('打标', () => {
+  it('只编号用户说的话(机器行不算),只看本会话', async () => {
+    const inp = await dmTopicInput('s', ['周报']);
+    expect(inp!.ids).toEqual(['u1', 'u2']);
+    expect(inp!.block).toContain('1. 帮我把上周的报销整理成表');
+    expect(inp!.block).toContain('- 周报');
+    expect(inp!.block).not.toContain('child_sessions_update');
+  });
+  it('用户消息和它后面的回答一起归话题', async () => {
+    const inp = await dmTopicInput('s');
+    const n = await applyDmTopics('s', inp!.ids, [{ n: 1, topic: '上周报销' }, { n: 2, topic: '组会' }]);
+    expect(n).toBe(4);
+    const rows = Object.fromEntries((await listDmTopics('s')).map((r) => [r.messageId, r.topic]));
+    expect(rows).toEqual({ u1: '上周报销', a1: '上周报销', u2: '组会', a2: '组会' });
+    expect(await dmTopicInput('s')).toBeNull(); // 都分过了:下次不再问
+  });
+  it('坏回答不写:越界编号、空名、不是数组', async () => {
+    expect(await applyDmTopics('s', ['u1', 'u2'], 'nope')).toBe(0);
+    expect(await applyDmTopics('s', ['u1', 'u2'], [{ n: 9, topic: 'x' }, { n: 1, topic: '  ' }, { n: 0, topic: 'y' }])).toBe(0);
+    expect(await listDmTopics('s')).toEqual([]);
+  });
+  it('后台永远盖不掉手动挪过的段', async () => {
+    await moveDmMessages('s', ['u1', 'a1'], '报销');
+    await applyDmTopics('s', ['u1', 'u2'], [{ n: 1, topic: '别的名字' }, { n: 2, topic: '组会' }]);
+    const rows = await listDmTopics('s');
+    expect(rows.find((r) => r.messageId === 'u1')).toMatchObject({ topic: '报销', manual: true });
+    expect(rows.find((r) => r.messageId === 'u2')).toMatchObject({ topic: '组会', manual: false });
+  });
+});
+
+describe('改名 / 挪段', () => {
+  it('改名改整个话题并标 manual', async () => {
+    await applyDmTopics('s', ['u1', 'u2'], [{ n: 1, topic: '报销' }, { n: 2, topic: '报销' }]);
+    expect(await renameDmTopic('s', '报销', '上周报销')).toBe(4);
+    expect((await listDmTopics('s')).every((r) => r.topic === '上周报销' && r.manual)).toBe(true);
+  });
+  it('挪段只认本会话的消息', async () => {
+    expect(await moveDmMessages('s', ['u2', 'x1', 'nope'], '组会')).toBe(1);
+    expect((await listDmTopics('s')).map((r) => r.messageId)).toEqual(['u2']);
+  });
+  it('空名字拒绝', async () => {
+    await expect(moveDmMessages('s', ['u1'], ' ')).rejects.toThrow();
+    await expect(renameDmTopic('s', 'a', '')).rejects.toThrow();
+    expect(cleanTopic('「组会」')).toBe('组会');
+    expect(cleanTopic('NOTHING')).toBe('');
+  });
+});

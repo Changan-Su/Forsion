@@ -4,7 +4,7 @@
  *  - DmTopicRows:话题列表(联系人条弹出的、概览里话题卡的、手机原生抽屉的都是这一份数据)。点一行 = 对话跳到那一段。
  *  - DmTopicsCard:右栏「概览」里的话题卡(卡 id topics,顶替私聊 Desk 首页「委托与自主任务」)。
  *  - DmTimeRow / DmEmpty / DmWorkLine:时间行、没聊过时的空状态、「用了 N 分钟 · 看过程」。
- * 话题第一步只读:不改名、不挪段,列表里没有铅笔;时间行不带话题名。
+ * 第二步:时间行在换话题时写上话题名,点名字能改名、能把这一段挪到别的话题(TopicEditPop);列表里也有聊天里自动分出的话题。
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -19,7 +19,9 @@ import { agentDescription } from '../../components/builtinAgentDescriptions'
 import { displaySessionTitle } from '../../sessionTitle'
 import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
 import { useAttention } from '../../stores/attentionStore'
-import { dmPresence, useDmTopics, type DmTopic } from './dm'
+import { CHAT_TOPIC_PREFIX, dmPresence, refreshDmTags, useDmTags, useDmTopics, type DmTopic } from './dm'
+import { moveDmTopic, renameDmTopic } from '../../services/backendService'
+import { targetForSession } from '../../services/engine/targets'
 
 registerMessages({
   'dm.topics': { zh: '话题', en: 'Topics' },
@@ -29,6 +31,13 @@ registerMessages({
   'dm.topic.run': { zh: '在做', en: 'In progress' },
   'dm.topic.wait': { zh: '等你回复', en: 'Waiting for you' },
   'dm.topic.done': { zh: '做完了', en: 'Done' },
+  'dm.topic.edit': { zh: '话题「{name}」', en: 'Topic "{name}"' },
+  'dm.topic.rename': { zh: '改名', en: 'Rename' },
+  'dm.topic.save': { zh: '保存', en: 'Save' },
+  'dm.topic.moveTo': { zh: '这一段挪到', en: 'Move this part to' },
+  'dm.topic.newTopic': { zh: '新话题', en: 'New topic' },
+  'dm.topic.move': { zh: '挪过去', en: 'Move' },
+  'dm.topic.failed': { zh: '没改成，稍后再试', en: 'Couldn’t change the topic. Try again later.' },
   'dm.st.online': { zh: '在线', en: 'Online' },
   'dm.st.typing': { zh: '正在输入…', en: 'Typing…' },
   'dm.st.working': { zh: '正在{title}…', en: 'Working on {title}…' },
@@ -63,9 +72,69 @@ export function dmTimeLabel(at: number, withDay: boolean, t: T, now = Date.now()
   return formatMessageTime(at, { now })
 }
 
-export function DmTimeRow({ at, withDay }: { at: number; withDay: boolean }): React.ReactElement {
+/** 时间行。换了话题的那一行后面写话题名;点名字 = 改名 / 把这一段(这一行管到下一行之前的消息)挪到别的话题。 */
+export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: number; withDay: boolean; topic?: string; segment?: string[]; sessionId?: string | null }): React.ReactElement {
   const { t } = useI18n()
-  return <div className="t2-dm-time" data-dm-time="">{dmTimeLabel(at, withDay, t)}</div>
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const editable = !!topic && !!sessionId
+  return (
+    <div className="t2-dm-time" data-dm-time="" data-dm-topic={topic || undefined}>
+      {dmTimeLabel(at, withDay, t)}
+      {topic && <span aria-hidden="true"> · </span>}
+      {topic && (editable
+        ? <button type="button" className="t2-dm-time-topic" aria-haspopup="dialog" aria-expanded={!!anchor} onClick={(e) => { const el = e.currentTarget; setAnchor((a) => (a ? null : el)) }}>{topic}</button>
+        : <span className="t2-dm-time-topic">{topic}</span>)}
+      {anchor && editable && <TopicEditPop anchor={anchor} sessionId={sessionId!} topic={topic!} segment={segment ?? []} onClose={() => setAnchor(null)} />}
+    </div>
+  )
+}
+
+/** 改话题名 / 把这一段挪到别的话题(新名字也行)。写完重拉一次;失败给一句提示,不改界面上的名字。 */
+function TopicEditPop({ anchor, sessionId, topic, segment, onClose }: { anchor: HTMLElement; sessionId: string; topic: string; segment: string[]; onClose: () => void }): React.ReactElement {
+  const { t } = useI18n()
+  const ref = useRef<HTMLDivElement | null>(null)
+  const tags = useDmTags(sessionId)
+  const others = [...new Set(tags.map((x) => x.topic))].filter((x) => x !== topic)
+  const [name, setName] = useState(topic)
+  const [fresh, setFresh] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const down = (e: PointerEvent): void => {
+      const n = e.target instanceof Node ? e.target : null
+      if (n && (ref.current?.contains(n) || anchor.contains(n))) return
+      onClose()
+    }
+    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    window.addEventListener('pointerdown', down, true)
+    window.addEventListener('keydown', key, true)
+    return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true) }
+  }, [anchor, onClose])
+  const act = (job: Promise<unknown>): void => {
+    setBusy(true)
+    void job.then(() => refreshDmTags(sessionId)).then(onClose, () => { setBusy(false); useApp.getState().toast(t('dm.topic.failed')) })
+  }
+  const target = targetForSession(sessionId)
+  const rename = (): void => { const to = name.trim(); if (to && to !== topic) act(renameDmTopic(target, sessionId, topic, to)); else onClose() }
+  const move = (to: string): void => { const v = to.trim(); if (v && v !== topic && segment.length) act(moveDmTopic(target, sessionId, segment, v)) }
+  const r = anchor.getBoundingClientRect()
+  return createPortal(
+    <OverlayAt className="t2-dm-topics-pop t2-dm-topic-edit" x={r.left} y={r.bottom + 6} margin={8} innerRef={(el) => { ref.current = el }}>
+      <div className="t2-dm-topic-edit-head">{t('dm.topic.edit', { name: topic })}</div>
+      <form className="t2-dm-topic-edit-row" onSubmit={(e) => { e.preventDefault(); rename() }}>
+        <input aria-label={t('dm.topic.rename')} value={name} maxLength={40} disabled={busy} onChange={(e) => setName(e.target.value)} autoFocus />
+        <button type="submit" disabled={busy || !name.trim() || name.trim() === topic}>{t('dm.topic.save')}</button>
+      </form>
+      {segment.length > 0 && <>
+        <div className="t2-dm-topic-edit-head">{t('dm.topic.moveTo')}</div>
+        {others.map((x) => <button key={x} type="button" className="t2-dm-topic" disabled={busy} onClick={() => move(x)}><span className="t2-dm-topic-title">{x}</span></button>)}
+        <form className="t2-dm-topic-edit-row" onSubmit={(e) => { e.preventDefault(); move(fresh) }}>
+          <input aria-label={t('dm.topic.newTopic')} placeholder={t('dm.topic.newTopic')} value={fresh} maxLength={40} disabled={busy} onChange={(e) => setFresh(e.target.value)} />
+          <button type="submit" disabled={busy || !fresh.trim()}>{t('dm.topic.move')}</button>
+        </form>
+      </>}
+    </OverlayAt>,
+    document.body,
+  )
 }
 
 /** 「用了 N 分钟 · 看过程」:过程(思考 / 工具)照常跑,只是收起来不摆在聊天里;点了展开这一条的过程行。 */
@@ -95,12 +164,17 @@ export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'titl
   const views = Array.from(document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`))
   const view = (from && views.find((v) => v.contains(from))) || views[0]
   const root = view?.querySelector<HTMLElement>('.t2-stream') ?? null
-  const el = root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
+  // 聊天里的话题(id = chat:名字):跳到这个话题最近一次出现的时间行;不在当前页上就什么也不做(没有子会话可开)
+  const chat = topic.id.startsWith(CHAT_TOPIC_PREFIX) ? topic.id.slice(CHAT_TOPIC_PREFIX.length) : null
+  const el = chat != null
+    ? [...(root?.querySelectorAll<HTMLElement>(`[data-dm-topic="${CSS.escape(chat)}"]`) ?? [])].pop() ?? null
+    : root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
   if (root && el) {
     const flash = (): void => { el.classList.add('t2-jump-flash'); window.setTimeout(() => el.classList.remove('t2-jump-flash'), 1100) }
     scrollToElement(root, el, 24, flash)
     return
   }
+  if (chat != null) return
   useChildChat.getState().open(sessionId, { id: topic.id, sessionId: topic.id, title: displaySessionTitle(topic.title, t) })
 }
 

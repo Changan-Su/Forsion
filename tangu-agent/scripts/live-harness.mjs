@@ -7662,7 +7662,10 @@ Then reply with only the command output.`,
   await scenario('dmchat', 'Agent 私聊像聊天:短话、分出去干、忙时照聊、回来一句', async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const lib = join(home, 'agents', 'aria', 'Library'); mkdirSync(lib, { recursive: true });
-    writeFileSync(join(lib, '上周报销.txt'), ['12-08 打车 机场→公司 86 元', '12-09 午餐 客户招待 312 元', '12-10 高铁 上海→杭州 73 元', '12-11 酒店 杭州 1 晚 468 元', '12-12 打车 杭州东站→酒店 41 元'].join('\n'));
+    // 24 笔、混着票据号和备注:要分类汇总才像「整理成表」,不是读一眼就能贴出来的
+    const kinds = [['打车', 23, 96], ['午餐', 28, 312], ['高铁', 73, 553], ['酒店', 368, 468], ['快递', 12, 35], ['打印', 6, 48]];
+    const lines = Array.from({ length: 24 }, (_, i) => { const [k, lo, hi] = kinds[(i * 5) % kinds.length]; const amt = lo + ((i * 37) % (hi - lo + 1)); return `12-${String(8 + (i % 5)).padStart(2, '0')} ${k} 票据 FP${4100 + i} ${amt} 元${i % 7 === 3 ? '(缺发票,待补)' : ''}`; });
+    writeFileSync(join(lib, '上周报销.txt'), lines.join('\n'));
     const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
     const sid = session.id;
     // 形状:不带标题 / 表格;最多 4 段;每段不超过 160 字;总长不超过 450 字(一两句一条,说不完连发几条)
@@ -7695,15 +7698,20 @@ Then reply with only the command output.`,
       if (at < 0) return null;
       const reply = rows.slice(at + 1).find((x) => x.role !== 'user' && String(x.content || '').trim() && !String(x.content).startsWith('<'));
       return reply ? { reply: String(reply.content) } : null;
-    }, 240000, 3000);
+    }, 480000, 3000); // 子会话照完整的干活规矩做(读、写文件、核对),真模型 4 分钟做不完是常事
     const back = done ? shape(done.reply) : { ok: false, bad: ['no report reply'] };
     const allShaped = turns.every((t) => t.shape.ok);
-    const ok = started && quiet && allShaped && back.ok && (await kids()).length === 1;
+    // 自动话题:Historian 那次判断顺手打标(第 1 轮就有摘要,所以会到点);名字用用户的语言
+    const tags = await until(async () => { const r = await api('/agent/sessions/' + sid + '/dm-topics'); return r.topics?.length ? r.topics : null; }, 90000, 3000) || [];
+    const names = [...new Set(tags.map((x) => x.topic))];
+    const tagged = names.length > 0 && names.every((n) => /[\u4e00-\u9fff]/.test(n) && [...n].length <= 40);
+    console.log('dmchat topics', JSON.stringify(names));
+    const ok = started && quiet && allShaped && back.ok && tagged && (await kids()).length === 1;
     for (const t of turns) console.log('dmchat turn', JSON.stringify({ q: t.text, tools: t.tools, shape: t.shape, reply: String(t.reply).slice(0, 300) }));
     console.log('dmchat back', JSON.stringify({ shape: back, reply: String(done?.reply || '').slice(0, 300) }));
     return {
       ok,
-      detail: `started ${started} · busy-quiet ${quiet} · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
+      detail: `topics ${JSON.stringify(names)} · started ${started} · busy-quiet ${quiet} · shapes ${turns.map((t) => t.shape.ok ? 'ok' : t.shape.bad.join('/')).join(',')} · back ${back.ok ? 'ok' : back.bad.join('/')} · children ${(await kids()).length}`,
       output: [...turns.map((t) => `> ${t.text}\n${t.reply}`), `> (回报后)\n${done?.reply || ''}`].join('\n\n'),
     };
   });

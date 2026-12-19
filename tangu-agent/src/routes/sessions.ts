@@ -40,6 +40,7 @@ import { errorKindOfRun } from '../llm/runErrorKind.js';
 import { soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
+import { cleanTopic, listDmTopics, moveDmMessages, renameDmTopic } from '../services/dmTopics.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { branchSession } from '../services/sessionBranch.js';
 import { importConversations, validateImportBody } from '../services/sessionImport.js';
@@ -1026,6 +1027,41 @@ router.get('/agent/sessions/:id/asides', authMiddleware, async (req: AuthRequest
     res.json({ asides: await listAsides(s.id, userId) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'list asides failed' });
+  }
+});
+
+// Agent 私聊的自动话题(services/dmTopics.ts):消息 → 话题名。没有行 = 没分(界面当正常)。改名 / 挪段标 manual,后台不再动。
+router.get('/agent/sessions/:id/dm-topics', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    res.json({ topics: await listDmTopics(s.id) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'list topics failed' });
+  }
+});
+
+router.post('/agent/sessions/:id/dm-topics/rename', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const { from, to } = req.body || {};
+    if (!cleanTopic(from) || !cleanTopic(to)) return res.status(400).json({ detail: 'from and to are required' });
+    res.json({ ok: true, changed: await renameDmTopic(s.id, from, to) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'rename topic failed' });
+  }
+});
+
+router.post('/agent/sessions/:id/dm-topics/move', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const { messageIds, to } = req.body || {};
+    if (!cleanTopic(to) || !Array.isArray(messageIds) || !messageIds.length) return res.status(400).json({ detail: 'messageIds and to are required' });
+    res.json({ ok: true, changed: await moveDmMessages(s.id, messageIds, to) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'move topic failed' });
   }
 });
 

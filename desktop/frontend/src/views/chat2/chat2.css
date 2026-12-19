@@ -2360,6 +2360,15 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
   background: var(--surface-popover, var(--bg-card)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
 }
 .t2-dm-topics-head { cursor: pointer; }
+.t2-dm-time-topic { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
+button.t2-dm-time-topic { cursor: pointer; }
+button.t2-dm-time-topic:hover { color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; }
+.t2-dm-topic-edit { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+.t2-dm-topic-edit-head { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); padding: 4px 4px 2px; }
+.t2-dm-topic-edit-row { display: flex; gap: 6px; padding: 2px 4px 4px; }
+.t2-dm-topic-edit-row input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border-radius: var(--radius-sm, 6px); border: 1px solid var(--border-subtle, var(--border)); background: var(--bg-input, transparent); color: var(--text); }
+.t2-dm-topic-edit-row button { font: inherit; padding: 4px 10px; border-radius: var(--radius-sm, 6px); border: 0; background: var(--overlay-light); color: var(--text); cursor: pointer; }
+.t2-dm-topic-edit-row button:disabled { opacity: .5; cursor: default; }
 
 /* 没聊过的 Agent:头像、名字、简介,下面一句固定招呼 */
 .t2-dm-empty {
