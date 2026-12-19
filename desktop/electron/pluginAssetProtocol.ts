@@ -177,8 +177,10 @@ export type EntryTrust = { declared: false } | { declared: true; id: string; ok:
 /**
  * 入口加载时验签(2026-12-19):随包清单声明了签名的包,listPlugins 把入口交给渲染层执行之前,用这一轮实际读到的
  * manifest.json 与入口原字节对签名清单的摘要(SIGNATURE 验签结果按字节缓存,见 signedListFor)。不另读文件。
- * 哪些目录要验:运行 id(普通目录 = 包 id,manifest 没写 id 时取目录名)或 manifest 自称的包 id(商店 market-<UUID> 那份)
- * 任何一个是声明了签名的包 id 就要验,而且每个都要过 —— 删掉 manifest 的 id 躲不开,两个 id 对不上也过不了(checkManifest 核 id)。
+ * 哪些目录要验:运行 id(普通目录 = 包 id,manifest 没写 id 时取目录名)、manifest 自称的包 id(商店 market-<UUID> 那份)、
+ * 物理目录名,以及它们的小写形式,任何一个是声明了签名的包 id 就要验,而且每个都要过 —— 删掉 / 改掉官方目录里 manifest 的 id、
+ * 改大小写都躲不开(checkManifest 要签过名的 manifest 的 id 逐字等于声明的 id)。
+ * 躲不开的边界:商店 market-<UUID> 目录没有宿主侧的安装记录,manifest 的 id 被改成别的包,就只能按那个包判(见 PR 说明)。
  * 没签名的同 id 副本(开发者 install.sh / 商店里的未签包)一律拒载:能改 main.js 的人也能删 SIGNATURE,放行未签副本 = 这道闸没用。
  * 开发者改这几个包走开发态来源(先扫、遮蔽安装版,不经这里)。
  * 只核 manifest 与入口:assets/ 之下的分块由资产协议送出时核,其余已签文件(README 之类)不在这里读。
@@ -187,7 +189,8 @@ export async function verifyDeclaredEntry(runtimeId: string, dir: string, manife
   keysFor: (id: string) => string[] = (id) => declaredKeysFor(id)): Promise<EntryTrust> {
   let rawId: unknown
   try { rawId = (JSON.parse(manifestBytes.toString('utf8')) as { id?: unknown } | null)?.id } catch { /* 解析不了:只按运行 id 判 */ }
-  const ids = [...new Set([runtimeId, ...(typeof rawId === 'string' ? [rawId] : [])])].filter((id) => keysFor(id).length > 0)
+  const names = [runtimeId, path.basename(dir), ...(typeof rawId === 'string' ? [rawId] : [])]
+  const ids = [...new Set(names.flatMap((n) => [n, n.toLowerCase()]))].filter((id) => keysFor(id).length > 0)
   if (!ids.length) return { declared: false }
   for (const id of ids) {
     const refuse = (reason: string): EntryTrust => ({ declared: true, id, ok: false, reason })
