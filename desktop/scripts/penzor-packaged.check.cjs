@@ -158,7 +158,11 @@ async function main() {
   const bundledVersion = JSON.parse(fs.readFileSync(path.join(extend, 'package.json'), 'utf8')).version
   assert.ok(require('semver').gt(bundledVersion, '0.9.1'), 'Upgrade acceptance requires a bundled Extend newer than 0.9.1')
   const exeDir = path.basename(resources) === 'Resources' ? path.join(resources, '..', 'MacOS') : path.dirname(resources)
-  const exe = fs.readdirSync(exeDir, { withFileTypes: true }).filter(e => e.isFile() && (process.platform !== 'win32' || /\.exe$/i.test(e.name)))
+  // macOS 以 Info.plist 的 CFBundleExecutable 为准:Contents/MacOS 里还有比启动器大的 forsion-widget-helper(2.15.3 起)。
+  const plist = path.join(exeDir, '..', 'Info.plist')
+  const plistName = path.basename(exeDir) === 'MacOS' && fs.existsSync(plist)
+    ? fs.readFileSync(plist, 'utf8').match(/<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/)?.[1] : null
+  const exe = plistName && fs.existsSync(path.join(exeDir, plistName)) ? path.join(exeDir, plistName) : fs.readdirSync(exeDir, { withFileTypes: true }).filter(e => e.isFile() && (process.platform !== 'win32' || /\.exe$/i.test(e.name)))
     .map(e => ({ path: path.join(exeDir, e.name), size: fs.statSync(path.join(exeDir, e.name)).size })).sort((a, b) => b.size - a.size)[0]?.path
   assert.ok(exe, 'Packaged executable is absent')
   // Fetch the immutable previous public package and check npm's SHA-512 before extraction.
