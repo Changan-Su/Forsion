@@ -12,6 +12,7 @@ import { targetCaps } from '../services/engine/targetCaps'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { HarnessUpdateRows } from './HarnessUpdateCard'
 import './selfUpdates.css'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 registerMessages({
   'selfUpdate.remembered': { zh: '记住了 {n} 件事', en: 'Saved to memory: {n}' },
@@ -164,7 +165,7 @@ export function SelfUpdateReceipt({ events, sessionId, agentSlug }: { events?: T
   const harness = useMemo(() => harnessChanges(events), [events])
   const [open, setOpen] = useState(false)
   // 群聊发言带发言人的 slug(主持人的 __host__ 不是 Agent);私聊按会话的 Agent。共用记忆由引擎那头折叠。
-  const slug = useApp((s) => (agentSlug && agentSlug !== '__host__' ? agentSlug : s.configBySession[sessionId]?.agentSlug) || s.defaultAgentSlug)
+  const slug = useApp((s) => agentSlug && agentSlug !== '__host__' ? agentSlug : sessionAgentSlug(s.configBySession[sessionId], s.defaultAgentSlug))
   // 回复还在流式时新回执到了:详情页开着的「进化」面板跟着重读
   const revs = harness.map((c) => c.rev).join(',')
   useEffect(() => { if (revs) window.dispatchEvent(new CustomEvent(HARNESS_CHANGED_EVENT)) }, [revs])

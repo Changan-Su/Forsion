@@ -458,6 +458,8 @@ export interface AgentConfig {
   visionMode?: VisionMode
   /** 激活的 Normal Agent slug(后端 agentLoop 解析注入人格/模型/工具)。 */
   agentSlug?: string
+  /** 插件任务会话的归属插件(tangu-agent plugins/runs.ts 写入,如 'computer-use');这种会话的 agentSlug 由插件每轮定,没指定 = 引擎内置默认 Agent。 */
+  pluginOwner?: string
   /** 外部 agent 引擎 id(如 'claude-code'):设了就把整个 turn 委托给该 ACP 引擎而非 Tangu 自有 loop。host-only。 */
   engineId?: string
   /** 为外部引擎选的模型(经 ACP setSessionModel 应用);空=用引擎默认。 */
