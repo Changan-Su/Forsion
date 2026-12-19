@@ -69,6 +69,13 @@ export interface AddonSurfaceSnapshot {
   late: { commands: string[]; views: string[] }
   /** 哪几类可能没记全:满了 ADDON_SURFACE_NAME_CAP 个,或记的那一刻读不出体检的证据(logged)。那一类的「消失 / 新增」判不了。 */
   incomplete: AddonSurfaceKind[]
+  /** 原插件这一版的引擎工具名 / 技能名(第 5 期第 6 步,只在「拓展的工具和技能」开着时记)。⚠️ 可选:没有这个字段 = 这一版没记过
+   *  (老记录、开关关着、引擎没答 / 原插件引擎那一半没在跑),判不了,不是「没有工具」。工具名照引擎回报原样记(商店装的是引擎起的别名);
+   *  技能名是包里 skills/ 下的目录名(主进程读的包清单)。同一版本内只增不减,满上限不再加并记进 incompleteEngine。 */
+  tools?: string[]
+  skills?: string[]
+  /** 工具 / 技能名哪一类没记全(满上限)。 */
+  incompleteEngine?: ('tools' | 'skills')[]
   /** 第一次记下这一版的时间(毫秒)。 */
   first: number
   /** 最近一次见它换到这一版的时间(毫秒;淘汰按它)。 */
@@ -172,6 +179,9 @@ function parseSurface(v: unknown): AddonSurfaceRecord | null {
     // late 是同一类名单里的一部分(运行中才登记的那几个):不是 → 整份不认(否则下一次并进去会越过上限,写成整份读不出来)
     if (!(x.late.commands as string[]).every((n) => (x.commands as string[]).includes(n)) || !(x.late.views as string[]).every((n) => (x.views as string[]).includes(n))) return null
     if (!Array.isArray(x.incomplete) || !x.incomplete.every((k) => (KINDS as readonly unknown[]).includes(k))) return null
+    // 第 6 步的可选字段:在就得对得上形状(不在 = 没记过,照常读)
+    if ((x.tools !== undefined && !names(x.tools)) || (x.skills !== undefined && !names(x.skills))) return null
+    if (x.incompleteEngine !== undefined && (!Array.isArray(x.incompleteEngine) || !x.incompleteEngine.every((k) => k === 'tools' || k === 'skills'))) return null
     seen.add(x.version)
     versions.push({
       ...x,
@@ -179,6 +189,9 @@ function parseSurface(v: unknown): AddonSurfaceRecord | null {
       commands: [...x.commands as string[]], views: [...x.views as string[]], events: [...x.events as string[]], logged: [...x.logged as string[]],
       late: { ...x.late, commands: [...x.late.commands as string[]], views: [...x.late.views as string[]] },
       incomplete: [...x.incomplete] as AddonSurfaceKind[],
+      ...(x.tools !== undefined ? { tools: [...x.tools as string[]] } : {}),
+      ...(x.skills !== undefined ? { skills: [...x.skills as string[]] } : {}),
+      ...(x.incompleteEngine !== undefined ? { incompleteEngine: [...x.incompleteEngine as ('tools' | 'skills')[]] } : {}),
       first: x.first, seen: x.seen,
     })
   }
@@ -208,6 +221,9 @@ export interface AddonSurfaceObservation {
   logged: readonly string[]
   /** 这一刻体检的证据读不出来(`forsion.pluginAddons.events` 坏了 / 存储用不了):`logged` 不全,记成不完整。 */
   loggedUnknown?: boolean
+  /** 原插件这一版的引擎工具名 / 技能名(第 5 期第 6 步)。不给 / null = 这一刻不知道:不记,也不动已记的。 */
+  tools?: readonly string[] | null
+  skills?: readonly string[] | null
 }
 
 /** 整份记录(给第 2、6 步列出有哪几个版本)。 */
@@ -263,7 +279,26 @@ export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition:
     }
   }
   if (o.loggedUnknown) incomplete('logged')
+  for (const kind of ['tools', 'skills'] as const) {
+    const seenNow = o[kind]
+    if (!seenNow) continue
+    if (!snap[kind]) { snap[kind] = []; changed = true }
+    const list = snap[kind]!
+    const have = new Set(list)
+    for (const name of seenNow) {
+      if (!isStr(name) || !name || have.has(name)) continue
+      if (list.length >= ADDON_SURFACE_NAME_CAP) {
+        if (!snap.incompleteEngine?.includes(kind)) { (snap.incompleteEngine ??= []).push(kind); changed = true }
+        break
+      }
+      list.push(name)
+      have.add(name)
+      changed = true
+    }
+  }
   if (!changed) return 'same'
+  snap.tools?.sort()
+  snap.skills?.sort()
   for (const kind of KINDS) snap[kind].sort()
   snap.late.commands.sort()
   snap.late.views.sort()
@@ -292,6 +327,9 @@ export interface AddonSurfaceDiff {
   /** 声明过、新版没声明的那几个,新版里有没有见它照样记(第 1 期体检的判法:见它记过就还在)。`kept` = 见它记过(正面证据);
    *  `unknown` = 新版证据读不出来时那几个。⚠️ 两边都不在 ≠ 新版不记它了:体检只对有挂接的原插件收证据,也可能只是还没赶上它记。 */
   stillLogged: { kept: string[]; unknown: string[] }
+  /** 原插件的引擎工具 / 技能名(第 5 期第 6 步):两版都记过才有;没有 = 判不了。 */
+  tools?: AddonNameDiff
+  skills?: AddonNameDiff
 }
 
 /** 比较的结果:比得出来 / 不知道(哪一版还没记过、记录读不出来、开发副本)。⚠️ 不知道 ≠ 没有这个命令。 */
@@ -321,7 +359,15 @@ export function diffAddonSurface(a: AddonSurfaceSnapshot, b: AddonSurfaceSnapsho
     views: diffNames(a.views, b.views, full(a, 'views'), full(b, 'views'), new Set(a.late.views)),
     events,
     stillLogged: { kept, unknown: full(b, 'logged') ? [] : events.removed.filter((x) => !kept.includes(x)) },
+    ...engineDiff(a, b, 'tools'),
+    ...engineDiff(a, b, 'skills'),
   }
+}
+
+function engineDiff(a: AddonSurfaceSnapshot, b: AddonSurfaceSnapshot, kind: 'tools' | 'skills'): Partial<Record<'tools' | 'skills', AddonNameDiff>> {
+  const x = a[kind], y = b[kind]
+  if (!x || !y) return {}
+  return { [kind]: diffNames(x, y, !a.incompleteEngine?.includes(kind), !b.incompleteEngine?.includes(kind)) }
 }
 
 /** 原插件两个版本的拓展面比一比(第 2、6 步用)。哪一版没记过 / 记录读不出来 → { known: false }。 */

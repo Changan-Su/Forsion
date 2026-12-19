@@ -634,6 +634,25 @@ export default {
   longer read the base's saved JSON or data folder (vault files still work); reading that data is left to the tool
   (way 2 above). Each code change needs **Install in my Forsion** again (the button then reads Update).
 
+**Declare the base's tools it relies on** (2026-12-19+, optional). When the add-on's skill or tool works together with
+tools the base's own engine plugin registers, list them in its `extends` entry, by the names the base's author wrote:
+
+```json
+"extends": { "id": "flashcards", "minVersion": "1.3.0", "uses": { "tools": ["flashcards_due_today"] } }
+```
+
+After the base changes version, Forsion asks Tangu's engine which tools the new version registers; when one listed
+here is gone (renamed or removed), the update notice in the inbox names this add-on and the missing tool. It only
+reports: the add-on keeps running. Not listed = not checked (Forsion does not guess what the add-on uses); when Forsion
+can't tell (the engine didn't answer, the base's engine plugin isn't running or waits for a restart), it says nothing.
+A tool name the add-on can't know for sure is better left out than guessed. An adapter (two bases) puts `uses` in the
+entry of the base whose tools it uses.
+
+**Updating it.** A copy Tangu adapts ("Let Tangu adapt") may change `tangu-plugins/` and `skills/` too (never `agents/`,
+and `minAppVersion` stays as the `addon_engine` answer says); the card lists the skills and engine plugins the copy adds.
+After the user clicks "Use it", Forsion has the engine reload the add-on's engine plugins; code that can't be swapped
+while running shows "takes effect after restart" in Settings.
+
 **What to tell the user** (in addition to step 6). An add-on **without** tools or skills: only **Load into Forsion**
 (**在 Forsion 中加载**); never point it to Install. An add-on **with** them: which tool or skill it brings and what for;
 first the cost (its UI half then can't read the base's saved data; reading that is left to the tool), then that it
