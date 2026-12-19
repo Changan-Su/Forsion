@@ -560,7 +560,8 @@ export class LayoutCoordinator {
    *  纸的右外缘在任何一帧都落在「右栏右缘 − 内缩」上,不跳。右栏收起(不可见)= 0 = 现状。分屏只有最右那格接。 */
   private paperJoin(slots: Array<{ overlay: HTMLElement; group: LayoutGroup; visible: boolean; bounds?: { x: number; y: number; w: number; h: number } }>): Map<HTMLElement, number> {
     const out = new Map<HTMLElement, number>()
-    const rights = slots.filter(s => s.visible && s.bounds && s.bounds.w > 0 && location(s.group) === 'right').map(s => s.bounds!)
+    // 弹性折叠预览(data-lcl-folding)里右栏纸正在淡出:主区纸先回原样,不留一条没有纸接着的方角
+    const rights = slots.filter(s => s.visible && s.bounds && s.bounds.w > 0 && location(s.group) === 'right' && !s.overlay.hasAttribute('data-lcl-folding')).map(s => s.bounds!)
     if (!rights.length) return out
     const raw = parseFloat(getComputedStyle(this.viewport).getPropertyValue('--lcl-card-inset'))
     const inset = Number.isFinite(raw) && raw >= 0 ? raw : 8

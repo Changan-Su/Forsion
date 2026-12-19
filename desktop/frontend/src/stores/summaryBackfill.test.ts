@@ -169,6 +169,59 @@ it('冷启动还原(onReady 那一路:tryRestoreLayout + restored 钩子)同样�
   expect(readSummaryOpened()).toBe('done')
 })
 
+it('升级后 Tangu 第一次是新建布局(没存过 Tangu 的):展开即消费,用户收起后再还原不再展开', () => {
+  localStorage.setItem('tangu2_named_layouts:other', '{"x":1}')
+  asUpgrade()
+  expect(readSummaryOpened()).toBe('pending')
+  useSpaceStore.setState({ activeSpaceId: 'tangu' })
+  ws().resetLayout()
+  expect(readSummaryOpened()).toBe('done')
+  ws().toggleSidebar('right')
+  useSpaceStore.getState().setActiveSpace('other')
+  useSpaceStore.getState().setActiveSpace('tangu')
+  expect(ws().rightVisible).toBe(false)
+})
+
+it('概览被挪到主区:不展开右栏、不抢主区前台', () => {
+  useSpaceStore.setState({ activeSpaceId: 'tangu' })
+  ws().resetLayout(); ws().toggleSidebar('right')
+  const chat = api.panels.find((p) => p.params?.__type === 'chat')!
+  api.removePanel(api.getPanel(SUMMARY_VIEW)!)
+  api.addPanel({ id: 'sum-main', component: SUMMARY_VIEW, params: { __loc: 'main', __type: SUMMARY_VIEW }, position: { referencePanel: chat.id } })
+  chat.api.setActive()
+  ws().saveNamed(spaceLayoutName('tangu'))
+  useSpaceStore.getState().setActiveSpace('other')
+  asUpgrade()
+  useSpaceStore.getState().setActiveSpace('tangu')
+  expect(ws().rightVisible).toBe(false)
+  const sum = api.panels.find((p) => p.params?.__type === SUMMARY_VIEW)!
+  expect(sum.params?.__loc).toBe('main')
+  expect(sum.group.activePanel?.id).not.toBe(sum.id)
+})
+
+it('右栏暂存里有还没注册的视图:这回不展开也不消费', () => {
+  saveTangu(false)
+  useSpaceStore.getState().setActiveSpace('other')
+  asUpgrade()
+  unregisterView('outline')
+  useSpaceStore.getState().setActiveSpace('tangu')
+  expect(ws().rightVisible).toBe(false)
+  expect(readSummaryOpened()).toBe('pending')
+  registerView({ type: 'outline', displayName: 'outline', singleton: true, factory: () => null })
+})
+
+it('补展开不抢焦点:前台面板还是原来那格对话', () => {
+  useSpaceStore.setState({ activeSpaceId: 'tangu' })
+  ws().resetLayout(); ws().toggleSidebar('right')
+  api.panels.find((p) => p.params?.__type === 'chat')!.api.setActive()
+  ws().saveNamed(spaceLayoutName('tangu'))
+  useSpaceStore.getState().setActiveSpace('other')
+  asUpgrade()
+  useSpaceStore.getState().setActiveSpace('tangu')
+  expect(ws().rightVisible).toBe(true)
+  expect(api.activePanel?.params?.__loc).toBe('main')
+})
+
 it('独立窗口不判也不消费', () => {
   saveTangu(false)
   useSpaceStore.getState().setActiveSpace('other')

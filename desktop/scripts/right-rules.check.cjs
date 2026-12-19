@@ -201,21 +201,20 @@ async function main() {
         localStorage.setItem(k, JSON.stringify(b)); n++
       }
       localStorage.removeItem('forsion.summaryMoved.v1')
+      localStorage.removeItem('forsion.summaryOpened.v1') // 本版第一次启动前的样子(12-19 起升级补展开一次)
       return n
     })
     await reload()
     r = await rightNow(win)
-    const v9 = await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))
-    R.check('9 升级:右栏仍收着,判定 pending', aged > 0 && !r.open && v9 === 'pending', `aged=${aged} verdict=${v9} ${JSON.stringify(r)}`)
-    await win.locator('[data-testid="summary-moved-hint"]').first().waitFor({ timeout: 8000 }).catch(() => {})
-    R.check('9 升级:对话里出「概览搬到右栏」提示', (await hint()) === 1, `hint=${await hint()}`)
-    await win.screenshot({ path: path.join(SHOTS, '9-upgrade-hint.png') })
-    await win.locator('[data-testid="summary-moved-hint"] .t2-bgstrip-main').first().click(); await sleep(1200)
-    r = await rightNow(win)
+    const keys = await win.evaluate(() => ({ moved: localStorage.getItem('forsion.summaryMoved.v1'), opened: localStorage.getItem('forsion.summaryOpened.v1') }))
     // 暂存里新多的概览展开后落在组首(reconcileParkedSidebar 按暂存的位置接回,不排到末尾)
-    R.check('9 点提示:右栏展开、前台概览且排第一;用户关掉的「文件」没被补回来', r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), JSON.stringify(r))
+    R.check('9 升级:收着的右栏补展开一次,前台概览且排第一;用户关掉的「文件」没被补回来', aged > 0 && r.open && r.front === 'tangu-summary' && same(r.tabs, ['tangu-summary', 'tangu-details', 'outline']), `aged=${aged} ${JSON.stringify(r)}`)
+    R.check('9 升级:补展开记成 done,搬家提示不再出', keys.opened === 'done' && keys.moved === 'done' && (await hint()) === 0, `${JSON.stringify(keys)} hint=${await hint()}`)
+    await win.screenshot({ path: path.join(SHOTS, '9-upgrade-backfill.png') })
+    await setRight(win, false); await sleep(1500)
     await reload()
-    R.check('9 点过后重载不再出提示', (await hint()) === 0 && (await win.evaluate(() => localStorage.getItem('forsion.summaryMoved.v1'))) === 'done', `hint=${await hint()}`)
+    r = await rightNow(win)
+    R.check('9 补展开之后用户收起:重载不再展开', !r.open && (await hint()) === 0, JSON.stringify(r))
   } finally {
     await ctx.close()
   }

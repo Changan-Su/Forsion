@@ -56,4 +56,7 @@
   border-radius: 0;
   border-left: 0;
   background: transparent;
+  overflow: visible;
 }
+/* 右栏 Chatbox 也照旧:在侧栏卡上反向借纸面色(composer2.css 那条 12-19 起只剩左栏) */
+[data-theme='soft'] .dv-render-overlay[data-lcl-loc="right"] .t2-chat-view { --t2c-card-surface: var(--sidebar-card-bg, var(--bg)); }

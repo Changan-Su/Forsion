@@ -97,7 +97,9 @@ function savedLayouts(): 'none' | 'parsed' | 'broken' {
     if (k && (k.startsWith('tangu2_layout') || k.startsWith('tangu2_named_layouts'))) keys.push(k) // 带 :account: 后缀,按前缀认
   }
   if (!keys.length) return 'none'
-  return keys.some((k) => { try { return !!JSON.parse(localStorage.getItem(k) || 'null') } catch { return false } }) ? 'parsed' : 'broken'
+  // getItem 抛了 = 读不了,往外抛(调用方什么都不记);只有 JSON 解析失败才算「这份坏了」
+  const raws = keys.map((k) => localStorage.getItem(k) || 'null')
+  return raws.some((raw) => { try { return !!JSON.parse(raw) } catch { return false } }) ? 'parsed' : 'broken'
 }
 
 /** 启动早期调一次(registerTanguViews 里,布局还原 / 落盘之前)。已有结论不重判;独立窗口不判(它们的布局键另算)。 */
@@ -112,9 +114,12 @@ export function decideSummaryMoved(): void {
   } catch { /* localStorage 读不了 = 不知道:什么都不记,也就不提示、不展开 */ }
 }
 
-/** Tangu 新建布局(含重置)右栏展开停在概览之后调:新装那份「不提示」的结论用掉,记成 done。 */
+/** Tangu 新建布局(含重置)右栏展开停在概览之后调:新装那份「不提示」的结论用掉,记成 done;
+ *  主窗里升级补展开也算做过了(这份新布局已经是展开的,之后用户收了要记住,不能等下次还原再替他展开)。 */
 export function consumeSummaryFresh(): void {
   try { if (readSummaryMoved() === 'fresh') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进:无碍,fresh 本来就不提示 */ }
+  if (detachedWindow()) return
+  try { if (localStorage.getItem(SUMMARY_OPENED_KEY) === 'pending') localStorage.setItem(SUMMARY_OPENED_KEY, 'done') } catch { /* 写不进:下次还原时再判 */ }
 }
 
 export function markSummaryMovedSeen(): void {
@@ -128,12 +133,18 @@ export function backfillSummaryOpen(): void {
   if (!summaryAvailable() || detachedWindow()) return
   decideSummaryMoved() // 幂等;正常已在启动早期判过,不依赖注册顺序
   const ws = useWorkspace.getState()
-  if (!ws.api || !getView(SUMMARY_VIEW)) return
-  try {
-    if (localStorage.getItem(SUMMARY_OPENED_KEY) !== 'pending') return
-    localStorage.setItem(SUMMARY_OPENED_KEY, 'done')
-  } catch { return }
+  const api = ws.api
+  if (!api || !getView(SUMMARY_VIEW)) return
+  try { if (localStorage.getItem(SUMMARY_OPENED_KEY) !== 'pending') return } catch { return }
+  // 右栏暂存里有还没注册的视图(插件还没就位):展开会把它连同位置丢掉,这回不动、也不消费,等下次还原再判
+  if (!ws.rightVisible && ws.stash.right.some((v) => !getView(v.type))) return
+  try { localStorage.setItem(SUMMARY_OPENED_KEY, 'done') } catch { return } // 写不进就不展开,免得每次启动都展开
   if (ws.rightVisible) return // 还原时按存档同步写好的;存档的 visible 又是按真实面板记的
+  // 用户把概览挪去了别处(主区 / 左栏):不去那边抢前台,右栏也不另开一份
+  // (收着的右栏面板只是停放着,也在 api.panels 里,带 __loc=right,不算)
+  if (api.panels.some((p) => { const q = p.params as { __type?: string; __loc?: string } | undefined; return q?.__type === SUMMARY_VIEW && q.__loc !== 'right' })) return
   markSummaryMovedSeen()
+  const focused = api.activePanel // 展开右栏会把焦点组换成右栏;放回去,免得对话焦点 / 组内 ⌃Tab 跟着跑到右栏
   ws.showSideView('right', SUMMARY_VIEW)
+  if (focused && api.getPanel(focused.id) && api.activePanel !== focused) focused.api.setActive()
 }
