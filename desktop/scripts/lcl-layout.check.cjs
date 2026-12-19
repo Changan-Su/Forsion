@@ -70,8 +70,7 @@ async function run(){
    assert(r.after[r.id][k]>vh-560+140,'bottom panel room ignores a parallel taller sidebar',{after:r.after[r.id],vh})}
   await page.evaluate(()=>{const p=probe.ws.getState().api.panels.find(p=>p.params.__type==='tall');p?.api.close()});await page.waitForTimeout(400)
   await page.evaluate(()=>{const ws=probe.ws.getState();ws.toggleSidebar('bottom');ws.api.groups.find(g=>g.panels[0]?.params.__loc==='main').api.setActive()});await page.waitForTimeout(400)
-  // Opting into elastic edges must not let readable, retained content paint over Main at zero width.
-  await page.evaluate(()=>probe.ws.setState({elasticSides:true}))
+  // Elastic edges (always on for free sides) must not let readable, retained content paint over Main at zero width.
   for(const side of ['left','right']){
    const {x,y,id}=await sashAt(side), start=(await snap())[id].w, min=side==='left'?220:240
    const move=w=>page.mouse.move(x+(side==='left'?1:-1)*(w-start),y,{steps:4})
@@ -91,7 +90,6 @@ async function run(){
    await page.keyboard.press('Escape');await page.mouse.up();await page.waitForTimeout(300)
    assert(Math.abs((await snap())[id].w-start)<1,`${side} cancellation restores original size`)
   }
-  await page.evaluate(()=>probe.ws.setState({elasticSides:false}))
   // The window changes while a sidebar sash is held (the shell squeezes the grid): release must not save the squeezed size.
   {const before=await page.evaluate(()=>probe.ws.getState().sideWidths.left),s=await sashAt('left')
    await page.mouse.move(s.x,s.y);await page.mouse.down();await page.mouse.move(s.x+30,s.y,{steps:3});await page.evaluate(()=>new Promise(r=>requestAnimationFrame(r)))
@@ -99,9 +97,10 @@ async function run(){
    await page.setViewportSize({width:760,height:900});await page.waitForTimeout(350)
    const squeezed=(await snap())[s.id].w
    await page.mouse.up();await page.waitForTimeout(300)
-   const saved=await page.evaluate(()=>probe.ws.getState().sideWidths.left)
+   const saved=await page.evaluate(()=>probe.ws.getState().sideWidths.left),settled=(await snap())[s.id].w
    // No room left for the dragged-out part, but never the shell's squeeze to the minimum (220) saved over the remembered size.
-   assert(squeezed>=before-1&&squeezed>220&&Math.abs(saved-squeezed)<=1,'a held sidebar is not squeezed when the window shrinks, and release saves what is on screen',{before,held,squeezed,saved})
+   // An elastic gesture is discarded when the layout changes under it, so release may keep the remembered width instead.
+   assert(squeezed>=before-1&&squeezed>220&&(Math.abs(saved-squeezed)<=1||Math.abs(saved-before)<=1)&&Math.abs(settled-saved)<=1,'a held sidebar is not squeezed when the window shrinks, and release keeps what it saves on screen',{before,held,squeezed,saved,settled})
    await page.setViewportSize({width:1440,height:900});await page.waitForTimeout(400)}
   // Opening the bottom panel adds its own branch keys; the Main row that the person dragged keeps its proportion.
   const preferred=await page.evaluate(()=>probe.coordinator().exportRatios())

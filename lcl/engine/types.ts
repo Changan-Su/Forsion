@@ -290,8 +290,6 @@ export interface SpaceDefinition {
   resizableSides?: {
     left?: boolean
     right?: boolean
-    /** Enable resistance and drag-to-fold on the desktop outer dividers. */
-    elastic?: boolean
   }
   /** 侧栏「首次无记录」的默认宽 = 黄金分割 × 本系数;**缺省 1 = 与其他 Space 同宽**。
    *  只有确实需要更宽起手的 Space 才设(如 Coding 对话栏 1.2)。用户拖过之后一律以记住的宽度为准。 */
