@@ -42,6 +42,7 @@ import { agentsDir, readHumanFile, readUserMdForPrompt } from '../core/tanguHome
 import { memoryUse } from './specialAgentsConfig.js';
 import { ABOUT_HUMAN_LIMITS, clipForPrompt } from '../contracts/promptClip.js';
 import { createMemoryRepository } from './memoryRepository.js';
+import { labelPluginLines } from './memoryRecall.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
 import { wellFormed } from '../llm/wellFormedJson.js';
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
@@ -116,6 +117,7 @@ export async function buildVoiceInstructions(sessionId: string, agentSlug: strin
   if (user) sections.push(`## About the user\n${clipForPrompt(user, ABOUT_HUMAN_LIMITS['MEMORY.md'])}`);
   const portrait = own ? readHumanFile('SOUL.md').trim() : ''; // 画像:Agent 们对这个人的认识,同 renderAboutHuman 按整条截前 2000 字
   if (portrait) sections.push(`## How agents see the human\n${clipForPrompt(portrait, ABOUT_HUMAN_LIMITS['SOUL.md'])}`);
+  memory = labelPluginLines(memory); // 插件模式记下的条目标成材料,和文字对话的回忆同一个标注
   if (memory.trim()) sections.push(`## Your memory\n${clip(textForThisDevice(memory.trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry'), 3000)}`); // 别台的条目折成一行(11-06)
   if (history) sections.push(`## Recent messages in this chat\n${history}`);
   return sections.join('\n\n');

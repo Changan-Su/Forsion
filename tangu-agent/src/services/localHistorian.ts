@@ -18,6 +18,7 @@
  * 活动写 special_agent_log(agent 仍记 'historian',活动流按它读);隐藏的整理会话见 historianSession.ts。
  * 本地特性:仅 host-exec profile 形态启用;云端按轮那一半在 historian.ts。
  */
+import { sessionMaybePluginMode } from './pluginModes.js';
 import { isStandInSlug } from '../agents/standIn.js';
 import { v4 as uuidv4 } from 'uuid';
 import { completeHistorianTask } from './historianSession.js';
@@ -513,6 +514,7 @@ export async function onUserRunDone(sessionId: string, userId: string, memScopeS
   // 会话级互斥:上一轮的补记 / 摘要还在飞 → 整轮跳过(补记不落标记,下一轮自然补)。加锁在首个 await 之前,并发 done 只有一个能进。
   if (historianBusySessions.has(sessionId)) { log(`会话 ${sessionId.slice(0, 8)} 上一轮维护尚在进行,跳过本轮`); return; }
   if (historianBusySessions.size >= 2) return; // bounded background work; never queue user turns
+  if (await sessionMaybePluginMode(sessionId, (id) => deps().state.getAgentConfig(id))) return; // 插件模式的会话不出记忆候选:插件模式写记忆只走 remember,带来源、有上限
   await runHistorianSlot(sessionId, () => runMemoryUpkeep(sessionId, userId, memScopeSlug, { runRemote, signals }));
 }
 
