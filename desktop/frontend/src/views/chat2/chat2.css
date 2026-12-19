@@ -2356,6 +2356,8 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-dm-topics-older > summary { padding: 6px 8px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); cursor: pointer; list-style: none; }
 .t2-dm-topics-older > summary::-webkit-details-marker { display: none; }
 .t2-dm-topics-pop {
+  /* OverlayAt 只给 left / top:定位和层级由这里给(第一步漏了,浮层落在文档流里、窗口外面) */
+  position: fixed; z-index: var(--z-menu);
   min-width: 240px; max-width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 4px;
   background: var(--surface-popover, var(--bg-card)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
 }

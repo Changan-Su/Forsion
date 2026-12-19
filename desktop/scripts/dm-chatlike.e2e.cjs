@@ -47,13 +47,15 @@ const AGENTS = [
 // 今天(至少比现在早 30 分钟)的几段话:14:02 报销 → 14:05 组会 → 14:09 报销做完
 const T0 = Math.max(new Date().setHours(0, 30, 0, 0), Date.now() - 40 * 60_000)
 const M = (min) => T0 + min * 60_000
+// 第二步的自动话题:名字和开出去的大活同名(列表里不重复,「话题 3」不变)
+const TAGS = [['u1', '整理上周报销'], ['a1', '整理上周报销'], ['u2', '组会'], ['a2', '组会'], ['a3', '组会'], ['u3', '组会'], ['a4', '组会']]
 const MSGS = [
   { id: 'u1', role: 'user', timestamp: M(0), content: '帮我把上周的报销整理成表，周五前要交' },
   { id: 'a1', role: 'model', agent_slug: 'xiaoman', timestamp: M(0) + 20_000, content: '好，我去翻上周的票据。大概几分钟，弄完叫你。',
     tool_calls: [{ id: 'tc1', function: { name: 'start_session', arguments: '{"title":"整理上周报销"}' } }],
     tool_results: [{ tool_call_id: 'tc1', content: `Started session (id ${C1})`, startedAt: M(0) + 5_000, elapsedMs: 4 * 60_000 }] },
   { id: 'u2', role: 'user', timestamp: M(8), content: '对了明天组会要带什么' },
-  { id: 'a2', role: 'model', agent_slug: 'xiaoman', timestamp: M(8) + 20_000, content: '误差分析那两页图，还有上周没讲完的第 3 节。' },
+  { id: 'a2', role: 'model', agent_slug: 'xiaoman', timestamp: M(8) + 20_000, content: '误差分析那两页图。\n\n还有上周没讲完的第 3 节。' },
   { id: 'a3', role: 'model', agent_slug: 'xiaoman', timestamp: M(8) + 25_000, content: '要不要我把图先导出来？' },
   { id: 'u3', role: 'user', timestamp: M(9), content: '要' },
   { id: 'a4', role: 'model', agent_slug: 'xiaoman', timestamp: M(9) + 30_000, content: '导好了，放在组会文件夹。' },
@@ -63,7 +65,7 @@ const MSGS = [
 async function main() {
   const r = makeReporter()
   const dir = shotDir('dm-chatlike')
-  const seen = { approval: [], rotate: 0 }
+  const seen = { approval: [], rotate: 0, rename: [] }
   let approval = ''
   const ctx = await launch({
     tag: 'dm-chatlike',
@@ -85,6 +87,9 @@ async function main() {
       }
       m = /^\/agent\/sessions\/([^/]+)\/messages$/.exec(p)
       if (m && method === 'GET') return { messages: m[1] === DM ? MSGS : [] }
+      m = /^\/agent\/sessions\/([^/]+)\/dm-topics$/.exec(p)
+      if (m && method === 'GET') return { topics: m[1] === DM ? TAGS.map(([id, topic]) => ({ messageId: id, topic, manual: false, at: MSGS.find((x) => x.id === id).timestamp })) : [] }
+      if (p === `/agent/sessions/${DM}/dm-topics/rename` && method === 'POST') { seen.rename.push(await body()); return { ok: true, changed: 5 } }
       if (p === '/agent/runs') return { runs: [] }
       if (p === '/agent/solo/agent/xiaoman/open') return { session: solo(DM, 'xiaoman', 1), created: false }
       if (p === '/agent/solo/agent/wenxian/open') return { session: solo(LIT, 'wenxian', 300), created: false }
@@ -195,9 +200,30 @@ async function main() {
     await win.keyboard.press('Escape')
     await win.waitForTimeout(400)
 
+    // ── D14 / D15 自动话题(第二步)──
+    await win.waitForFunction(() => document.querySelectorAll('.t2-dm-time-topic').length >= 2, null, { timeout: 8000 }).catch(() => {})
+    const tagged = await win.evaluate(() => ({
+      rows: [...document.querySelectorAll('.t2-dm-time')].map((e) => ({ text: e.textContent, topic: e.getAttribute('data-dm-topic') })),
+      a2: document.querySelectorAll('#tocmsg-a2 .t2-content').length,
+    }))
+    r.check('D14 换话题的时间行写上话题名;空行分开的两段是两个气泡', tagged.rows[0]?.topic === '整理上周报销' && tagged.rows[1]?.topic === '组会' && !tagged.rows[2]?.topic && tagged.a2 === 2, JSON.stringify(tagged))
+    await win.screenshot({ path: path.join(dir, `topics-timeline${process.env.DARK ? '-dark' : ''}.png`) })
+    await win.locator('.t2-dm-time[data-dm-topic="组会"] .t2-dm-time-topic').click()
+    await win.waitForSelector('.t2-dm-topic-edit input', { timeout: 4000 })
+    await win.waitForTimeout(400) // 浮层有入场动效:等它出完再拍
+    const editPop = await win.evaluate(() => { const e = document.querySelector(".t2-dm-topic-edit"); if (!e) return null; const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 10); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), op: cs.opacity, vis: cs.visibility, pos: cs.position, z: cs.zIndex, onTop: !!hit && e.contains(hit), vw: innerWidth, vh: innerHeight } })
+    r.check('D15a 改名浮层在窗口里、看得见、在最上层', !!editPop && editPop.w > 100 && editPop.h > 60 && editPop.x >= 0 && editPop.y >= 0 && editPop.x + editPop.w <= editPop.vw && editPop.y + editPop.h <= editPop.vh && Number(editPop.op) > 0.9 && editPop.vis === "visible" && editPop.onTop, JSON.stringify(editPop))
+    await win.screenshot({ path: path.join(dir, `topic-edit${process.env.DARK ? '-dark' : ''}.png`) })
+    await win.locator('.t2-dm-topic-edit input').first().fill('组会准备')
+    await win.locator('.t2-dm-topic-edit form button[type="submit"]').first().click()
+    await win.waitForTimeout(600)
+    const closed = await win.evaluate(() => !document.querySelector('.t2-dm-topic-edit'))
+    r.check('D15 点话题名改名 → 引擎收到 rename,浮层关上', seen.rename.length === 1 && seen.rename[0].from === '组会' && seen.rename[0].to === '组会准备' && closed, JSON.stringify({ rename: seen.rename, closed }))
+
     // ── D9 话题列表 ──
     await win.locator('.t2-dm-bar-topics').click()
     await win.waitForSelector('.t2-dm-topics-pop .t2-dm-topic', { timeout: 5000 })
+    await win.waitForTimeout(400) // 浮层有入场动效:等它出完再拍
     const pop = await win.evaluate(() => [...document.querySelectorAll('.t2-dm-topics-pop .t2-dm-topic')].map((e) => ({ id: e.getAttribute('data-topic'), st: e.getAttribute('data-status'), text: e.textContent })))
     r.check('D9a 「话题 3」点开三行,等你回复的排最前', pop.length === 3 && pop[0].id === '7d0d7c11-7a2b-4c1e-9d10-0000000000c2' && /等你回复|Waiting/.test(pop[0].text), JSON.stringify(pop))
     await win.screenshot({ path: path.join(dir, `topics-pop${process.env.DARK ? '-dark' : ''}.png`) })
