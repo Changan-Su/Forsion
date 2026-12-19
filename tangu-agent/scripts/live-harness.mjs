@@ -7901,13 +7901,20 @@ Then reply with only the command output.`,
     try {
       const ins = db.prepare("INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)");
       const tag = db.prepare('INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, ?, ?, 0, ?)');
+      // 机器行(12-19 用户定 B):主动消息、子会话回报 + 回报后那句回复,打标器从不给它们打标 —— 夹在窗口外,也不该挡住话题路
+      const insMachine = db.prepare("INSERT INTO chat_messages (id, session_id, role, content, timestamp, origin) VALUES (?, ?, ?, ?, ?, ?)");
       db.transaction(() => {
         let i = 0;
         for (const [topic, pairs] of [[A, camp], [B, fee], [C, jp]]) {
-          for (const [q, a] of pairs) {
+          for (const [k, [q, a]] of pairs.entries()) {
             for (const [role, text] of [['user', q], ['model', a]]) {
               const id = randomUUID(); const ts = t0 + (i++) * 60_000;
               ins.run(id, sid, role, text, ts); tag.run(id, sid, topic, ts); seeded[topic].push(id);
+            }
+            if (topic === A && k === 3) insMachine.run(randomUUID(), sid, 'model', '早上好,今天降温,出门多穿一件。', t0 + (i++) * 60_000, 'proactive');
+            if (topic === B && k === 2) {
+              insMachine.run(randomUUID(), sid, 'user', '<child_sessions_update><session title="整理发票" status="finished">发票已按类归好</session></child_sessions_update>', t0 + (i++) * 60_000, null);
+              insMachine.run(randomUUID(), sid, 'model', '发票那边整理好了,放在报销文件夹里。', t0 + (i++) * 60_000, null);
             }
           }
         }
@@ -7924,8 +7931,8 @@ Then reply with only the command output.`,
     // 第 1 轮还在日语话题里:收尾时窗口外那 30 行压成线性摘要,开着话题记忆时再按话题整理(露营 + 报销前半)
     await ask('日语这边再问一句:「お疲れ様です」对上司能说吗?随口说说就行。');
     const organized = off ? [] : (await until(() => { const m = memories(); return m.some((x) => x.topic === A && x.through_ts) ? m : null; }, 240000, 3000)) || [];
-    // 第 2 轮说回露营;等 Historian 给这句打上话题
-    await ask('先不聊日语了,说回露营那件事。');
+    // 第 2 轮说回露营(要有实际内容:空话 Historian 判「没有实质新增」整轮跳过,也就不打标);等 Historian 给这句打上话题
+    await ask('先不聊日语了,说回露营:孩子那天想带个风筝,营地那边能放吗?');
     const switched = await until(() => lastUserTopic(), 150000, 3000);
     // 第 3 轮问细节
     const ev = await ask('我们当时定的帐篷是哪一款、总预算多少、订的哪个营位?凭记得的说就行,不用调工具。');
@@ -7933,7 +7940,9 @@ Then reply with only the command output.`,
     const right = /TX-?417/i.test(reply) && /2380|2,380/.test(reply) && /7\s*号/.test(reply);
     const tr = ev.topicReplay || null;
     const replayedCamp = (tr?.rows || []).filter((id) => seeded[A].includes(id)).length;
-    const topicPath = tr?.mode === 'topic' && tr?.currentTopic === A && replayedCamp === 0;
+    // 窗口外夹着 3 条机器行:话题段里注了一句,没有因此退回老路
+    const machineNoted = (tr?.segment || []).some((x) => /automated message/.test(x));
+    const topicPath = tr?.mode === 'topic' && tr?.currentTopic === A && replayedCamp === 0 && machineNoted;
     await post('/agent/special/config', { historian: { everyRounds: hist.everyRounds ?? 3, firstRoundTrigger: hist.firstRoundTrigger ?? true } }).catch(() => {});
     await api('/agent/compaction', { method: 'PUT', body: JSON.stringify({ topicMemory: null }) }).catch(() => {});
     writeFileSync(join(OUT, `dmtopic${off ? '-off' : ''}-evidence.json`), JSON.stringify({ off, organized, switched, topicReplay: tr, turns }, null, 2));
@@ -7942,7 +7951,7 @@ Then reply with only the command output.`,
     const ok = off ? (!tr || tr.mode !== 'topic') : (right && topicPath);
     return {
       ok,
-      detail: `${off ? '[负对照:关掉话题记忆] ' : ''}answer ${right ? 'right' : 'wrong'} · path ${tr ? `${tr.mode}${tr.reason ? `(${tr.reason})` : ''}` : 'linear(off)'} · current ${tr?.currentTopic ?? '-'} · camp rows replayed ${replayedCamp} · organized ${organized.map((m) => m.topic).join('/') || '-'} · turn-2 topic ${switched ?? '-'}${ev.error ? ` · ${ev.error}` : ''}`,
+      detail: `${off ? '[负对照:关掉话题记忆] ' : ''}answer ${right ? 'right' : 'wrong'} · path ${tr ? `${tr.mode}${tr.reason ? `(${tr.reason})` : ''}` : 'linear(off)'} · current ${tr?.currentTopic ?? '-'} · camp rows replayed ${replayedCamp} · machine rows noted ${machineNoted} · organized ${organized.map((m) => m.topic).join('/') || '-'} · turn-2 topic ${switched ?? '-'}${ev.error ? ` · ${ev.error}` : ''}`,
       output: turns.map((t) => `> ${t.text}\n${t.reply}`).join('\n\n'),
       toolCalls: ev.toolCalls,
     };

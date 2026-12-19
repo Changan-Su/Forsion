@@ -32,7 +32,11 @@ export const DM_TOPIC_MEMORY_PER_PASS = 3;
 /** 目录里每个话题的一句话(记忆的第一行)最多几个字。 */
 const GIST_MAX = 160;
 
-interface TopicRow { id: string; role: string; ts: number; topic: string | null; ver: string }
+interface TopicRow {
+  id: string; role: string; ts: number; topic: string | null; ver: string;
+  /** 机器行(12-19 用户定 B):带 origin 的主动消息 / 通知、`<` 开头的回报,以及这种行引起的那一轮里模型的回复(打标器从不给它们打标)。 */
+  machine: boolean;
+}
 interface MemoryRow { topic: string; summary: string; throughTs: number | null; firstTs: number; fingerprint: string | null }
 
 const CONVO_ROLES = new Set(['user', 'assistant', 'model']);
@@ -47,16 +51,25 @@ export function topicFingerprint(rows: Array<Pick<TopicRow, 'id' | 'ver'>>): str
 async function readTopicRows(sessionId: string): Promise<TopicRow[]> {
   const ver = getDbType() === 'sqlite' ? `COALESCE(m.history_version, 0)` : '0';
   const rows = await query<any[]>(
-    `SELECT m.id, m.role, m.timestamp, t.topic, ${ver} AS hv, LENGTH(COALESCE(m.content, '')) AS len
+    `SELECT m.id, m.role, m.timestamp, t.topic, ${ver} AS hv, LENGTH(COALESCE(m.content, '')) AS len,
+            CASE WHEN m.role = 'user' AND COALESCE(m.content, '') LIKE '<%' THEN 1
+                 WHEN m.role IN ('model', 'assistant') AND COALESCE(m.origin, '') <> '' THEN 1 ELSE 0 END AS mach
        FROM chat_messages m LEFT JOIN dm_message_topics t ON t.message_id = m.id AND t.session_id = m.session_id
       WHERE m.session_id = ? AND m.timestamp IS NOT NULL
       ORDER BY ${messageTimeOrder('ASC').replace(/\b(timestamp|rowid)\b/g, 'm.$1')}`,
     [sessionId],
   );
-  return rows.map((r) => ({
-    id: String(r.id), role: String(r.role), ts: Number(r.timestamp) || 0,
-    topic: r.topic == null ? null : String(r.topic), ver: `${r.hv}/${r.len}`,
-  }));
+  let turnByMachine = false; // 这一轮是不是机器行起的(回报之后模型那句回复也归机器行;applyDmTopics 同样不给它打标)
+  return rows.map((r) => {
+    const role = String(r.role);
+    const mach = Number(r.mach) === 1;
+    if (role === 'user') turnByMachine = mach;
+    return {
+      id: String(r.id), role, ts: Number(r.timestamp) || 0,
+      topic: r.topic == null ? null : String(r.topic), ver: `${r.hv}/${r.len}`,
+      machine: mach || (role !== 'user' && turnByMachine),
+    };
+  });
 }
 
 async function readMemory(sessionId: string): Promise<MemoryRow[]> {
@@ -117,9 +130,12 @@ export async function planDmTopicReplay(
     const covered = coveredRows(rows, cp);
     if (!covered) return { reason: 'partial checkpoint' };
     if (!covered.length) return { reason: 'nothing outside the window' };
-    if (covered.some((r) => !r.topic)) return { reason: 'untagged rows outside the window' };
+    if (!covered.some((r) => r.topic)) return { reason: 'no topics outside the window' };
+    // 没分话题的对话行(功能上线前的、判官还没打标的)→ 走老路;机器行不挡(12-19 用户定 B),只进线性摘要、话题段里注一句
+    if (covered.some((r) => !r.topic && !r.machine)) return { reason: 'untagged rows outside the window' };
+    const machineOnly = covered.filter((r) => !r.topic && r.machine).length;
     const lastTs = new Map<string, number>();
-    for (const r of covered) lastTs.set(r.topic!, Math.max(lastTs.get(r.topic!) ?? 0, r.ts));
+    for (const r of covered) if (r.topic) lastTs.set(r.topic, Math.max(lastTs.get(r.topic) ?? 0, r.ts));
     const mems = new Map((await readMemory(sessionId)).map((m) => [m.topic, m]));
     for (const [topic, ts] of lastTs) {
       if (!memoryValid(mems.get(topic), rows, topic, ts)) return { reason: mems.has(topic) ? 'stale topic memory' : 'topic not organized' };
@@ -133,7 +149,8 @@ export async function planDmTopicReplay(
       content: '## Earlier conversation, organized by topic\n' +
         'This direct chat is long-running. Older messages are not replayed word for word; they were organized into one memory per topic. ' +
         'Topics so far, in the order they first came up:\n' + lines.join('\n') + '\n' +
-        'Only the memory of the current topic follows (when it has one). For another topic, rely on its line above, and say plainly when a detail you need is not there rather than guessing.',
+        'Only the memory of the current topic follows (when it has one). For another topic, rely on its line above, and say plainly when a detail you need is not there rather than guessing.' +
+        (machineOnly ? `\n${machineOnly} earlier automated message(s) (proactive messages, notifications, background reports and the replies to them) are not part of any topic and are not shown here.` : ''),
     } as ChatMessage;
     const mem = currentTopic ? mems.get(currentTopic) : undefined;
     const current = mem && lastTs.has(mem.topic)

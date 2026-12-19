@@ -145,6 +145,21 @@ describe('planDmTopicReplay', () => {
     expect((await planDmTopicReplay('s', h.cp) as any).reason).toBe('untagged rows outside the window');
   });
 
+  it('机器行(主动消息 / 回报 + 它引起的回复)不挡话题路,只注一句;不进任何话题的记忆(12-19 用户定 B)', async () => {
+    run(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, origin) VALUES ('p1', 's', 'model', '早上好,今天有雨', 105, 'proactive')`);
+    msg('r1', 'user', '<child_sessions_update>报告</child_sessions_update>', 115);
+    msg('r1a', 'model', '子会话做完了', 116);
+    await organize();
+    for (const m of await listDmTopicMemory('s')) expect(m.summary).not.toMatch(/p1|r1/);
+    const p: any = await planDmTopicReplay('s', h.cp);
+    expect(p.reason).toBeUndefined();
+    expect(p.topics).toEqual(['露营', '报销']);
+    expect(String(p.directory.content)).toContain('3 earlier automated message(s)');
+    // 机器行之后用户自己说的话没打标 → 仍走老路
+    msg('r2', 'user', '那我们说回报销', 117);
+    expect((await planDmTopicReplay('s', h.cp) as any).reason).toBe('untagged rows outside the window');
+  });
+
   it('检查点没前进时,窗口里多了几轮,前缀(目录)字节不变;换话题只变当前话题那段', async () => {
     await organize();
     const a: any = await planDmTopicReplay('s', h.cp);
