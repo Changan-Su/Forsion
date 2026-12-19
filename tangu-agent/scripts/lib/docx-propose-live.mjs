@@ -79,6 +79,10 @@ const ROUND2 = '复盘.docx 里那张表格,把「次月留存比例」那一格
 export async function docxProposeLive({ run, rounds = 1, home, workspace, plugin }) {
   if (!plugin) return { ok: false, skipped: true, detail: '要 --docx-plugin <forsion-docs-plugins/word/dist>(先 npm run build && npm run sign)' };
   const cfg = { execMode: 'host', cwd: workspace };
+  // 引擎那半只给 Better Docs 记下的库根之内的 .docx 交提案;台架没有界面,按界面会写的样子把工作区记成库根
+  const dataDir = join(home, 'plugin-data', 'docx-reader');
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, 'vault-roots.json'), JSON.stringify({ v: 1, roots: [workspace] }));
   const lines = []; const outs = []; let pass = 0;
   for (let i = 1; i <= rounds; i++) {
     const ws = join(workspace, `docx-r${i}`); mkdirSync(ws, { recursive: true });
