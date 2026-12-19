@@ -35,7 +35,7 @@ const MENUS = [
   ['composer-ctxring', click('.t2c-ctxring-btn')],
   ['composer-slash', async (win) => { await win.locator('textarea').last().click(); await win.keyboard.type('/') }],
   ['side-plus', click('.t2o-plus')],
-  ['side-session-ctx', rightClick('.t2s-srow:not(.t2s-archived-toggle)')],
+  ['side-session-ctx', rightClick('.t2s-srow:not(.t2s-archived-row)')],
   ['side-agent-more', async (win) => { await win.locator('.t2o-row').first().hover(); await win.locator('.t2o-row .t2o-tail').first().click() }],
   ['side-agent-ctx', rightClick('.t2o-row')],
   ['side-workspace-ops', click('.t2s-group-add')],

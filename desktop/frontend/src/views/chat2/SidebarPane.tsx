@@ -33,6 +33,8 @@ import { EXPAND_STEPS, WS_EXPAND_EVENT, expandStepOf, expandedExtra, setExpandSt
 import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants, rowStatus, type RowStatus, type TreeNode } from './sessionTree'
 import { homeTarget } from '../../services/engine/targets'
 import { canTurnChatIntoNote, turnChatIntoNote } from './chatToNote'
+import { confirmDeleteSessions } from './sessionDelete'
+import { toggleArchived, useArchivedFloatOpen } from './ArchivedView'
 import { formatRowTime } from '../../format/time'
 import { ListSection, PullHint, SwipeRow, closeOtherSwipes, dayBucket, usePullToSearch, withSections, type SwipeAction } from '../../components/phoneList'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -70,6 +72,7 @@ registerMessages({
   'sidebar.showLess': { zh: '收起', en: 'Show less' },
   'sidebar.ws.openMain': { zh: '在主区打开', en: 'Open in main area' },
   'sidebar.ws.expandStep': { zh: '每次展开 {n} 条', en: 'Show {n} more per click' },
+  'sidebar.projects': { zh: '项目', en: 'Projects' },
 })
 
 const COLLAPSE_KEY = 'forsion_tangu_collapsed_projects'
@@ -195,8 +198,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   usePullToSearch(scrollRef, p.timeline ? p.onSearch : undefined)
   const allSessions = p.allSessions ?? p.sessions
   const allArchived = p.allArchived ?? p.archivedSessions
-  // 会话行的多选(判据与文件树/笔记树同源,见 views/itemSelect)。范围选按 DOM 顺序 → 要整个 aside
-  // 作用域:归档区在 sticky footer 里,不在 .t2s-scroll 内。
+  // 会话行的多选(判据与文件树/笔记树同源,见 views/itemSelect)。范围选按 DOM 顺序,作用域 = 整个 aside。
   const sel = useItemSelect(rootRef)
   // 对话里点会话链接 / 后退换了当前会话:点开上一个时留下的单选跟过去(同笔记树,见 itemSelect.useSelectionFollowsActive)。
   useSelectionFollowsActive(sel, p.activeId)
@@ -219,7 +221,6 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     window.addEventListener(WS_EXPAND_EVENT, onChange)
     return () => window.removeEventListener(WS_EXPAND_EVENT, onChange)
   }, [])
-  const [showArchived, setShowArchived] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsed)
   const [kidsCollapsed, setKidsCollapsed] = useState<Set<string>>(loadKidsCollapsed)
   const toggleKids = (id: string): void => setKidsCollapsed((cur) => {
@@ -493,10 +494,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         run: () => {
           const ids = m.ids
           setMenu(null)
-          const ok = ids.length > 1
-            ? window.confirm(t('sidebar.deleteConfirmN', { n: String(ids.length) }))
-            : window.confirm(t('sidebar.deleteConfirm', { name: displaySessionTitle(s?.title, t) }))
-          if (!ok) return
+          if (!confirmDeleteSessions(ids.length, displaySessionTitle(s?.title, t), t)) return
           for (const id of ids) p.onDelete(id)
           sel.clear()
         },
@@ -704,29 +702,30 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   }
 
 
-  // 「添加本地工作区」+「已归档」常驻侧栏底部(sticky footer),不随会话列表滚走。
-  // 「添加本地工作区」是 Work 的事:Chat 模式(平铺)不露出,列表里也没有其它项目。
-  // 宿主在屏幕底部浮着一条 Dock 时(Android 原生外壳)这一块改放在列表末尾、跟着滚:钉在底部的话它要么被 Dock 盖住,
-  // 要么把列表挡在 Dock 之上,列表就没法从 Dock 底下穿过去。
   const dockHost = useNativeChromeSpaces()
   /** Chat | Work 胶囊滑块往哪边拉(写进 data-dir,后沿晚出发;见 sidebar2.css .t2s-vaultseg-thumb)。 */
   const modeDir = useSegDir(p.mode === 'work' ? 1 : 0)
   const modeThumb = useRef<HTMLDivElement>(null)
   useSegFlow(p.mode === 'work' ? 1 : 0, modeThumb) // 动效主题是水滴时滑块流过去
-  const foot = ((window.tangu?.pickDirectory && !p.flat) || p.archivedSessions.length > 0) && (
-    <div className="t2s-foot">
-      {window.tangu?.pickDirectory && !p.flat && <button className="t2s-add-ws" onClick={p.onAddWorkspace}><FolderPlus size={14} /> {t('sidebar.addLocalWorkspace')}</button>}
-      {p.archivedSessions.length > 0 && (
-        <>
-          <button className="t2s-srow t2s-archived-toggle" onClick={() => setShowArchived(!showArchived)}>
-            <span className="t2s-chev"><Archive size={13} /></span>
-            <span className="t2s-srow-title t2s-faint">{t('sidebar.archived')}</span>
-            <span className="t2s-count">{p.archivedSessions.length}</span>
-          </button>
-          <AnimatedCollapse open={showArchived}>{showArchived && p.archivedSessions.map((x) => renderItem(x))}</AnimatedCollapse>
-        </>
+  // 12-19 方案 D + 2(docs/ToBeImproved/侧栏底栏已归档方案_2026-12-19/):底部不再钉东西。
+  // 「添加本地项目」= 项目分区标题旁悬停才亮的 FolderPlus(有 pickDirectory 才出;列表里没有项目组时整行不出);
+  // 「已归档 · N」= 列表最后一行,跟着列表滚,点开已归档 View(浮层 / 手机整页)。桌面与 Android Dock 宿主同一种摆法。
+  const archivedCount = allArchived.length
+  const archivedOpen = useArchivedFloatOpen()
+  const projectHead = !p.timeline && !p.flat && entries.some((en) => en.ws) && (
+    <div className="t2s-section" data-act="projects-head">
+      <span className="t2s-section-label">{t('sidebar.projects')}</span>
+      {window.tangu?.pickDirectory && (
+        <button type="button" className="t2s-group-add" data-act="add-project" title={t('sidebar.addLocalWorkspace')} aria-label={t('sidebar.addLocalWorkspace')} onClick={p.onAddWorkspace}><FolderPlus size={14} /></button>
       )}
     </div>
+  )
+  const archivedRow = archivedCount > 0 && (
+    <button type="button" className={`t2s-srow t2s-archived-row${archivedOpen ? ' open' : ''}`} data-archived-entry="" data-act="archived" aria-expanded={archivedOpen} onClick={(e) => toggleArchived(e.currentTarget)}>
+      <span className="t2s-chev"><Archive size={13} /></span>
+      <span className="t2s-srow-title t2s-faint">{t('sidebar.archived')}</span>
+      <span className="t2s-count">{archivedCount}</span>
+    </button>
   )
 
   return (
@@ -761,6 +760,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
 
         {p.timeline && p.onSearch && <PullHint />}
         {p.listHead}
+        {projectHead}
         {p.timeline && phoneRoot && <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
           <button onClick={() => setPhoneBranch(null)}>{t('sidebar.branchBack')}</button>
           {sessionAncestors(phoneRoot.s, p.sessions).ancestors.map((a) => <button key={a.id} onClick={() => setPhoneBranch(a.id)}>{displaySessionTitle(a.title, t)}</button>)}
@@ -881,10 +881,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
               )
         })}
         {p.deviceSections}
-        {dockHost && foot}
+        {archivedRow}
       </div>
-
-      {!dockHost && foot}
 
       {/* 个人中心卡片 + 设置已移到左侧 ribbon 底部(见 bootstrapEngine rb-settings / rb-account)。 */}
 
