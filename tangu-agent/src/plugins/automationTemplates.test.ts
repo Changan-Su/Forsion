@@ -358,7 +358,7 @@ describe('模板同步', () => {
     expect((await syncPluginTemplates(PLUGIN, env)).changed).toEqual([]);
     expect(await rawRules()).toBe(before);
     const item = templateListItem((await listed())[0], PLUGIN, JSON.parse(before));
-    expect(item.instance).toEqual({ id: ID, enabled: true, edited: true, updateAvailable: true });
+    expect(item.instance).toEqual({ id: ID, enabled: true, edited: true, pausedByPlugin: false, updateAvailable: true });
   });
 
   it('★ 不变量 2:参数对不上新模板 / 新版要人看过 / 模板变无效 / 模板没了 / 目录读不出 —— 都不删不改不关', async () => {

@@ -9,7 +9,7 @@ import { AUTOMATION_MESSAGE_LIMIT, AUTOMATION_MESSAGE_PROMPT_LIMIT } from '../..
 import { useApp } from '../../stores/appStore'
 import { track } from '../../achievements/store'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
-import { useAutomation } from '../../stores/automationStore'
+import { useAutomation, type TemplateDraftState } from '../../stores/automationStore'
 import { getTriggerSources, saveMuseTrigger } from '../../services/backendService'
 import { currentLocale, useI18n } from '../../i18n'
 import {
@@ -46,6 +46,8 @@ export interface AutomationBuilderProps {
   draft?: MuseTriggerInfo
   /** 草稿来自哪条 Muse 建议:标题下一行写依据与来源。 */
   suggestion?: MuseAutomationSuggestion
+  /** 草稿来自插件随包模板(要过目的那种):标题写「来自 <插件> · <模板>」,保存时带 origin(「换成新版」的还带实例 id 与 expectedRev)。 */
+  template?: TemplateDraftState
   extendView?: ExtendViewController
   starter?: Starter
   /** true=锁死「手动(按钮)」触发,隐藏触发类型选择器。 */
@@ -59,7 +61,7 @@ export interface AutomationBuilderProps {
 // 这里只留 React 与表单。hasUnsupportedParts 仍从本模块出口,老引用不断。
 export { hasUnsupportedParts }
 
-export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, draft, suggestion, starter, fixedManual, onSaved, onCancel, extendView }) => {
+export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, draft, suggestion, template, starter, fixedManual, onSaved, onCancel, extendView }) => {
   const { t } = useI18n()
   const agentDefs = useHomeAgentDefs() // 自动化是本端的(P1-K6)
   const st = useAutomation()
@@ -71,7 +73,8 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [selected, setSelectedId] = useState('trigger')
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const setSelected = (id: string): void => { setSelectedId(id); setInspectorOpen(true) }
-  const [enabled, setEnabled] = useState(editing?.enabled ?? !!fixedManual)
+  // 模板草稿:用户点「设置…」就是要打开它,照引擎给的启用态(「换成新版」的是实例原来的启停)
+  const [enabled, setEnabled] = useState(editing?.enabled ?? (template ? template.draft.enabled !== false : !!fixedManual))
   const allowed = window.tangu?.automationActions
   const initCond = seed?.cond
   const [kind, setKind] = useState<TriggerKind>(
@@ -146,7 +149,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [musePrompt, setMusePrompt] = useState(seed && !seed.actions?.length && !seed.agentSlug ? seed.prompt || '' : '')
   // 「叫醒 Muse」是没有动作链的规则:和步骤互斥,选了就把步骤清掉。
   const [wakeMuse, setWakeMuse] = useState(!!seed && !seed.actions?.length && !seed.agentSlug)
-  const [cooldown, setCooldown] = useState(() => initialCooldown(seed, kind))
+  // 模板草稿没写冷却:留空 = 让引擎按触发类型取缺省(构建器自己的缺省和引擎的不一定一样,原样保存会被记成「改过」)
+  const templateDefaultCooldown = !!template && seed?.cooldownHours === undefined
+  const [cooldown, setCooldown] = useState(() => (templateDefaultCooldown ? '' : initialCooldown(seed, kind)))
   // 新建规则时切触发类型,冷却初值跟着换(db_changed → 0,新触发源按注册表);用户已亲手改过的值不动。
   const cooldownTouched = useRef(false)
   useEffect(() => {
@@ -265,7 +270,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     if (issue) issues.push({ node: String(step.key), text: `${i + 1}. ${t(`automation.ux.issue.${issue}`)}` })
   })
   const showCooldown = kind !== 'timer' && kind !== 'manual' && !source?.timed
-  if (showCooldown && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
+  if (showCooldown && !(templateDefaultCooldown && !cooldown.trim()) && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
     issues.push({ node: 'review', text: t('automation.ux.issue.cooldown') })
   }
   const canSave = issues.length === 0 && (!allowed || (steps.length > 0 && steps.every(s => allowed.includes(s.type))))
@@ -296,8 +301,10 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     const actions = toSpec(steps, catalog)
     try {
       const saved = await saveMuseTrigger(homeTarget(), {
-        id: editing?.id,
+        id: editing?.id ?? template?.draft.id,
         ...(editing?.id && openedRev.current && !force ? { expectedRev: openedRev.current } : {}),
+        // 模板草稿:origin 只是出处(引擎核模板在、版本对得上);「换成新版」的草稿带实例的 expectedRev,期间被改过就 409
+        ...(template ? { origin: template.draft.origin, ...(template.draft.expectedRev && !force ? { expectedRev: template.draft.expectedRev } : {}) } : {}),
         // actor='user':构建器保存是显式意图(与面板拨开关同档),可以把引擎自动停用的规则开回来。
         actor: 'user',
         desc: desc.trim(),
@@ -371,7 +378,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   return (
     <div className={`auto-builder auto-workflow-builder ${fixedManual ? 'auto-builder-embedded' : ''}`} onPointerDownCapture={touch} onKeyDownCapture={touch}>
       <div className="auto-builder-title">
-        <Workflow size={17} /><span>{editing ? t('automation.builder.editTitle') : t('automation.builder.title')}</span>
+        <Workflow size={17} />{template
+          ? <span data-template-origin><span className="auto-builder-from">{t('automation.template.fromPlugin', { plugin: template.pluginName })} · </span>{template.templateName}</span>
+          : <span>{editing ? t('automation.builder.editTitle') : t('automation.builder.title')}</span>}
         <button className="btn ghost sm" disabled={busy} onClick={() => leave()}>{t('common.cancel')}</button>
       </div>
       {suggestion && <SuggestionNote s={suggestion} />}
@@ -832,7 +841,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         <div className="auto-guard">
           <label>{t('automation.builder.cooldown')}</label>
           {/* E6:多维表触发的纯动作链下限 0(链式规则要能不冷却);含 agent 步仍 1h。 */}
-          <input type="number" value={cooldown} min={hasAgentStep ? 1 : kind === 'db_changed' ? 0 : 0.25} step="1" onChange={(e) => { cooldownTouched.current = true; setCooldown(e.target.value) }} />
+          <input type="number" value={cooldown} {...(templateDefaultCooldown ? { placeholder: t('automation.template.cooldownDefault') } : {})} min={hasAgentStep ? 1 : kind === 'db_changed' ? 0 : 0.25} step="1" onChange={(e) => { cooldownTouched.current = true; setCooldown(e.target.value) }} />
           <span className="auto-hint">
             {hasAgentStep ? t('automation.builder.cooldownAgentHint') : kind === 'db_changed' ? t('automation.builder.cooldownDbHint') : t('automation.builder.cooldownHint')}
           </span>
@@ -856,7 +865,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         </>}
         <button className="btn ghost sm" onClick={() => setSelected('review')}>{t('automation.ux.review')}</button>
         {!allowed && canObserve(condType) && !keepsObserving && <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save('observe')}>{t('automation.ux.saveObserve')}</button>}
-        <button className="btn sm" disabled={!canSave || busy} onClick={() => void save()}>{busy ? '…' : t(keepsObserving ? 'automation.ux.saveObserve' : enabled ? 'automation.ux.saveEnabled' : 'automation.ux.savePaused')}</button>
+        <button className="btn sm" data-auto-builder-save="" disabled={!canSave || busy} onClick={() => void save()}>{busy ? '…' : t(keepsObserving ? 'automation.ux.saveObserve' : enabled ? 'automation.ux.saveEnabled' : 'automation.ux.savePaused')}</button>
       </div>
     </div>
   )

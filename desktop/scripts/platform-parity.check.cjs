@@ -95,6 +95,7 @@ const SKIP = {
   installTelemetryReport: '帮助改进 Forsion 这一版只有桌面:事件经主进程 CloudHost.telemetry 交给 Extend 的主进程半身,手机 / 网页不装载它;实现本身缺 window.tangu.telemetryReport 即 no-op',
   installKeepAwakeReport: '「有会话运行时不休眠」靠主进程 powerSaveBlocker,手机 WebView 没有对应能力;实现本身缺 window.tangu.reportRunningSessions 即 no-op',
   installCreationAutoVersion: '造物的 git 版本由桌面主进程在托管根(~/Forsion/Project)上做,手机端既没有这个目录也没有 codeStudio git IPC;实现本身缺 window.tangu.codeStudioGitCommit 即 no-op',
+  peekSession: '会话链接进迷你会话小窗(12-19「随用随走」,sessionNav.peekSession):小窗挂在桌面 / 网页主区聊天右侧;手机没有这块右侧小窗,ChatView 在手机上不给挂点(SessionPeekHost = null),会话链接照旧 openSession 整页打开。名字不在 Root 里,登记在这里只当说明',
   windowKind: '多窗分流(?window=detached/mini);移动端只有一个 WebView',
   DetachedRoot: '同上:拖出来的独立窗',
   UnitWindowRoot: '设备的 Unit 窗:主进程开的独立窗(一台设备一扇),手机 / 网页没有多窗口',

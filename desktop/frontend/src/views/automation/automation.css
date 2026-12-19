@@ -16,6 +16,15 @@
 .auto-facts .auto-fact b { font-weight: 500; color: var(--text-faint); }
 /* 引擎自动停用(断环 / 工具不可用)的原因行:用警示色,别混在普通 fact 里被扫过去 */
 .auto-facts .auto-fact-warn { color: var(--warning); }
+/* 插件模板的来源(第 2 步):链接用 --signal、不常驻下划线;「插件有新版」那一行占满一行、淡字 */
+.auto-link { padding: 0; border: 0; background: none; font: inherit; color: var(--signal); cursor: pointer; text-align: left; }
+.auto-link:hover:not(:disabled) { text-decoration: underline; }
+.auto-link:disabled { opacity: .48; cursor: default; }
+.auto-link-gap { margin-left: 12px; }
+.auto-facts .auto-fact-line { flex-basis: 100%; color: var(--text-faint); flex-wrap: wrap; }
+.auto-facts .auto-fact-note { margin-left: 12px; }
+.auto-facts .auto-template-diff { flex-direction: column; align-items: flex-start; gap: 2px; padding-left: 10px; border-left: var(--border-width) solid var(--border); }
+.auto-facts .auto-template-diff strong { font-weight: 500; color: var(--text); }
 .auto-transcript-head {
   font-size: var(--ui-font-caption, 11px); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--text-faint); margin: 4px 0 10px;
@@ -170,6 +179,7 @@
 .auto-workflow-builder { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .auto-builder-title { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: var(--ui-font-body); border-bottom: var(--border-width) solid var(--border); }
 .auto-builder-title > span { flex: 1; }
+.auto-builder-title .auto-builder-from { color: var(--text-faint); }
 .auto-builder-workspace { display: flex; flex: 1; min-height: 0; }
 .auto-builder-workspace[hidden], .auto-detail-owner[hidden] { display: none; }
 .auto-canvas-shell { flex: 1; min-height: 0; min-width: 0; }

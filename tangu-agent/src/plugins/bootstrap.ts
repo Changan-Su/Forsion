@@ -1082,7 +1082,7 @@ export function setPluginEnabledLive(id: string, enabled: boolean): Promise<void
 async function switchTemplateInstances(pluginId: string, on: boolean): Promise<void> {
   try {
     const { setTemplateInstancesEnabled } = await import('../services/museTriggers.js');
-    await setTemplateInstancesEnabled(pluginId, on);
+    await setTemplateInstancesEnabled(pluginId, on, Date.now()); // 同一台机器的时钟,和界面点下去时取的 seq 同一口径
   } catch (err) {
     console.warn(`[plugins] template automations of ${pluginId} not ${on ? 'resumed' : 'paused'}:`, (err as Error)?.message ?? err);
   }

@@ -18,6 +18,7 @@
 import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { normalizeAssetPath } from '../shared/pluginAssetPath'
 
 export const SIGNATURE_FILE = 'SIGNATURE'
 const MAX_FILES = 5000
@@ -35,6 +36,13 @@ export { canonicalFiles }
 export type SignatureVerdict = { ok: true; files: string[]; digests: Record<string, string> } | { ok: false; reason: string }
 
 const SAFE_REL = /^(?!\/)(?!.*(^|\/)\.\.(\/|$))[^\0]+$/
+
+/**
+ * 延后验(2026-12-19):资产协议能送出的路径(规范形的 assets/…,与 pluginAssetProtocol.ts 的 servable 同一判定)。
+ * 只用在「没有主进程半身、经资产协议取资产」的包上:下发资产根时只核 manifest 与入口,assets/ 下的文件到送出时才对摘要。
+ * 带主进程半身的包(播种 / 更新 / cloudHost)不用这条,照旧由 verifyBundleSignature 逐个哈希全部文件。
+ */
+export const isDeferredFile = (rel: string): boolean => normalizeAssetPath(rel) === rel
 
 /**
  * 核对 dir 下的 SIGNATURE。require = 必须被签到的文件(相对路径)。任何一条不满足都返回 ok:false + 原因。

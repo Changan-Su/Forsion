@@ -117,6 +117,8 @@ export function Root() {
     if (action === 'open-space' && payload && useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)
+    // 设置浮窗「自动化」组(插件附带自动化第 2 步):开规则 / 要审阅的模板草稿都在主窗的自动化页落地
+    if ((action === 'open-automation-rule' || action === 'open-automation-template') && payload) void import('./views/automation/pluginTemplates').then(m => m.handleTemplateMainAction(action, payload))
     // 插件沙箱「在我的 Forsion 打开」(沙箱窗口回执卡 / 对话卡,11-28):切到插件自己的 Space,没有 Space(或点名要设置)就开它的设置页
     if (action === 'open-plugin' && payload) {
       let req: { id?: unknown; settings?: unknown } = {}

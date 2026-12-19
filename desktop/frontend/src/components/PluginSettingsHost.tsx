@@ -31,6 +31,7 @@ import type { PluginSettingsPageSchema, PluginSettingsState } from '../../../sha
 import { PluginEnableSwitch, canTurnOnPlugin, turnOnPlugin } from './AmadeusPluginsTab'
 import { PluginLogo } from './PluginLogo'
 import { PluginFeatureCheck } from './LocalPluginCheck'
+import { PluginAutomationGroup } from './PluginAutomationGroup'
 import { PluginSettingsPage } from './PluginSettingsPage'
 import { SettingsPage } from './SettingsPage'
 import { SettingsPanel, SettingsRow } from './SettingsPrimitives'
@@ -238,6 +239,7 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
     <div className="plugin-settings-host" data-plugin-settings={p.id}>
       {identity}
       {!p.builtin && !p.agent && <PluginFeatureCheck id={p.id} />}
+      <PluginAutomationGroup pluginId={p.id} pluginName={name} />
       {pages.map((pg) => <RegisteredSettingsPage key={`${pg.id}#${generationOf(pg)}`} pluginId={p.id} page={pg} />)}
       {general && <SettingsPage schema={{ groups: [general] }} />}
       {viewGroups.length > 0 && <div className="plugin-settings-views"><SettingsPage schema={{ groups: viewGroups }} /></div>}
@@ -287,7 +289,7 @@ export function EnginePluginSettingsHostPage({ plugin: pl, plugins, agents, cfg,
     <div className="plugin-settings-host" data-plugin-settings={`engine:${pl.id}`}>
       {identity}
       {pl.enabled
-        ? <PluginSettingsPage cfg={cfg} plugin={pl} agents={agents} />
+        ? <><PluginAutomationGroup pluginId={pl.id} pluginName={nm(pl)} /><PluginSettingsPage cfg={cfg} plugin={pl} agents={agents} /></>
         : <StateCard kind="disabled" state={{
           kind: 'empty', icon: 'lock', title: t('plugsettings.disabled.title'),
           desc: bundleOwned ? t('plugsettings.disabled.bundle') : t('plugsettings.disabled.desc'),
