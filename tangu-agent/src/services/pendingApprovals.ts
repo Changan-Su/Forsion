@@ -15,6 +15,7 @@
  * ⚠️ 对 tools/registry.js 与 muse.js 一律动态 import:approvals.ts → 本模块 → registry → builtin 工具 →
  *    (某些工具)→ approvals.ts,静态引用会成环。
  */
+import { withoutPluginLines } from '../contracts/modeProvenance.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import path from 'node:path';
 import { previewText, deferredPreview, deferredSummary } from './approvals.js';
@@ -427,7 +428,7 @@ export async function judgeApproval(input: {
     const memoryOff = !memoryUse().remember;
     if (!memoryOff) try {
       const m = await runWithAgentSlug(DEFAULT_AGENT_SLUG, () => deps().brain.memory.getMemory(input.userId));
-      memory = textForThisDevice(String(m?.content || '').trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
+      memory = textForThisDevice(withoutPluginLines(String(m?.content || '')).trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
     } catch { /* 无记忆也能判 */ }
     const userMd = memoryOff ? '' : clipWholeLines(readUserMdForPrompt(), ABOUT_HUMAN_LIMITS['MEMORY.md']).kept;
     // 画像(human/SOUL.md,Agent 们对这个人的认识;同 renderAboutHuman 按整条截前 2000 字):只当背景,不是批准的依据
