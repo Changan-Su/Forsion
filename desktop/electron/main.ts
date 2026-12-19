@@ -5949,7 +5949,7 @@ app.whenReady().then(async () => {
       // 写成才算清完:没写成照实列进「没清干净」(待清空标记留着,下次启动先清再写)
       if (MACHINE_OWNER) {
         const w = await clearDesktopWidgetSnapshot().catch(() => null)
-        if (!w?.ok) console.warn('[clear-data] desktop widget not cleared:', w?.reason ?? w?.current?.reason)
+        if (!w?.ok) console.warn('[clear-data] desktop widget not cleared:', w?.reason ?? (w?.current && !w.current.ok ? w.current.reason : undefined))
         if (clearLeftovers(w)) skipped.push('macOS desktop widget')
       }
     })
