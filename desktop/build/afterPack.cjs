@@ -133,7 +133,8 @@ exports.default = async function afterPack(context) {
     require('./space-launcher.cjs').buildSpaceLauncher(path.join(resourcesDir(), 'space-launcher'));
     // 系统桌面小组件(WidgetKit 扩展 + 写快照助手):只全家桶;没 swiftc 跳过。要在下面两种签名之前放进去。
     const widget = require('./widget-macos.cjs');
-    widget.embedMacWidget({ appPath, product, appId: packager.appInfo.id });
+    // Developer ID 构建(mac.identity 不是 null)编译失败直接失败;本地 ad-hoc 打警告跳过
+    widget.embedMacWidget({ appPath, product, appId: packager.appInfo.id, strict: packager.config.mac?.identity !== null });
     // 悬空软链接:依赖过滤丢掉了包本体、node_modules/.bin 里指向它的链接还在(如 tangu-server 的 .bin/esbuild)。
     // 它们本就指向不存在的东西,删掉不改变任何行为;不删的话 Developer ID 签名(@electron/osx-sign 遍历时对每项
     // fs.stat,在 signIgnore 之前)直接 ENOENT 退出。

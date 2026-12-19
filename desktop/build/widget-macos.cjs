@@ -1,14 +1,15 @@
 // macOS 系统桌面小组件:把 WidgetKit 扩展 + 写快照的小助手编进 .app,并按各自 entitlements 签名。
 //   Contents/PlugIns/ForsionWidget.appex      扩展(沙盒 + App Group),源码 native/widget-macos/ForsionWidget.swift
 //   Contents/MacOS/forsion-widget-helper      助手(App Group;写 group 容器 + reloadAllTimelines),源码 WidgetHelper.swift
-// 只给全家桶(product.id === 'forsion')加;swiftc 不可用 / 编译失败时跳过并打一行日志,不让 pack 失败。
+// 只给全家桶(product.id === 'forsion')加。非 mac / 没有 swiftc → 跳过打一行日志;swiftc 在但编译 / 拷贝失败:
+// Developer ID 构建(strict)直接失败,ad-hoc 本地构建打警告跳过。Developer ID 签名时扩展或助手缺失也失败。
 // ⚠️ 扩展必须单独带自己的 entitlements 签:整包 `codesign --deep` 会把扩展按宿主参数重签、丢掉 app-sandbox,
 //    WidgetKit 就不认它了(探针 probe/macos-widget-0 实测)。afterPack 的 ad-hoc 路径调 signAdhoc,
 //    Developer ID 路径由 sign-mac.cjs 调 signDeveloperId(electron-builder 的 entitlementsInherit 会套到所有嵌套程序上)。
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
 
 const TEAM_ID = 'F3DBC75233'
 const APPEX = 'ForsionWidget.appex'
@@ -97,18 +98,18 @@ function compileUniversal(swiftc, sdk, work, name, src, args, minOs) {
   return out
 }
 
-/** appId 用打包器实际写进 Info.plist 的那个(= product.appId;临时改 appId 打的验证包也对得上)。
- *  编好放进 .app;放进去了返回 true。非 mac / 非全家桶 / 没 swiftc / 编译失败 → 跳过(打一行日志)返回 false。 */
-function embedMacWidget({ appPath, product, appId = product.appId }) {
+/** 扩展 id 以宿主**写进 Info.plist 的** CFBundleIdentifier 为前缀(打包器会规范化 appId,如 _ → -;= product.appId 时两者一致)。
+ *  编好放进 .app;放进去了返回 true。非 mac / 非全家桶 / 没 swiftc → 跳过返回 false;编译 / 拷贝失败:strict 抛错,否则警告返回 false。 */
+function embedMacWidget({ appPath, product, appId = product.appId, strict = false }) {
   if (process.platform !== 'darwin' || product.id !== 'forsion') return false
   const sdk = sdkInfo()
   if (!sdk) {
     console.log('[widget-macos] 没有 swiftc / macOS SDK(未装 Xcode 命令行工具?)→ 跳过系统桌面小组件')
     return false
   }
-  const { group, extId } = widgetIds(appId)
   const hostPlist = path.join(appPath, 'Contents', 'Info.plist')
   const readHost = (key) => { try { return sh('/usr/bin/plutil', ['-extract', key, 'raw', hostPlist]) } catch { return '' } }
+  const { group, extId } = widgetIds(readHost('CFBundleIdentifier') || appId)
   const version = readHost('CFBundleShortVersionString') || '1.0.0'
   const build = readHost('CFBundleVersion') || version
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-widget-build-'))
@@ -129,7 +130,8 @@ function embedMacWidget({ appPath, product, appId = product.appId }) {
   } catch (error) {
     fs.rmSync(appex, { recursive: true, force: true })
     fs.rmSync(helperPath(appPath), { force: true })
-    console.log(`[widget-macos] 编译失败,跳过系统桌面小组件:${error.message.split('\n')[0]}`)
+    if (strict) throw new Error(`[widget-macos] Developer ID 构建里系统桌面小组件编译 / 拷贝失败:${error.message}`)
+    console.warn(`[widget-macos] ⚠️ 编译 / 拷贝失败,本地 ad-hoc 包跳过系统桌面小组件:${error.message.split('\n')[0]}`)
     return false
   } finally {
     fs.rmSync(work, { recursive: true, force: true })
@@ -162,21 +164,33 @@ function signAdhoc(appPath) {
 
 /** Developer ID 路径(sign-mac.cjs 在 electron-builder 签外壳前调):hardened runtime + 时间戳,签完的路径记进 signed
  *  让上游签名器跳过(它对扩展里的可执行文件会套 entitlementsInherit)。 */
-async function signDeveloperId({ app, identity, keychain, signed, run }) {
+async function signDeveloperId({ app, identity, keychain, signed, run, expected = (process.env.FORSION_PRODUCT || 'forsion') === 'forsion' }) {
   const w = bundledWidget(app)
-  if (!w) return
+  if (!w) {
+    if (expected) throw new Error(`[mac-sign] 全家桶 Developer ID 包里缺系统桌面小组件扩展 ${APPEX}(afterPack 没放进去)`)
+    return
+  }
+  if (!fs.existsSync(w.helper)) throw new Error(`[mac-sign] 包里有 ${APPEX} 却缺助手 Contents/MacOS/${HELPER}`)
   const ent = writeEntitlements(w.group)
   const base = ['--force', '--sign', identity, '--timestamp', '--options', 'runtime']
   if (keychain) base.push('--keychain', keychain)
   try {
-    if (fs.existsSync(w.helper)) {
-      await run('codesign', [...base, '--identifier', w.helperId, '--entitlements', ent.helper, w.helper])
-      signed.add(w.helper)
-    }
+    await run('codesign', [...base, '--identifier', w.helperId, '--entitlements', ent.helper, w.helper])
+    signed.add(w.helper)
     await run('codesign', [...base, '--entitlements', ent.ext, w.appex])
     signed.add(w.appex)
     signed.add(path.join(w.appex, 'Contents', 'MacOS', 'ForsionWidget'))
   } finally { fs.rmSync(ent.dir, { recursive: true, force: true }) }
+  // 签完核一遍:团队对得上 group 前缀,entitlements 是该有的值(别的团队的证书签出来扩展进不了这个 group)
+  for (const [target, sandbox] of [[w.appex, true], [w.helper, false]]) {
+    const detail = spawnSync('/usr/bin/codesign', ['-dv', target], { encoding: 'utf8' }).stderr || '' // -dv 写在 stderr
+    const ents = sh('/usr/bin/codesign', ['-d', '--entitlements', '-', '--xml', target])
+    const team = (detail.match(/TeamIdentifier=(\S+)/) || [])[1]
+    if (team !== TEAM_ID) throw new Error(`[mac-sign] ${path.basename(target)} 的签名团队是 ${team || '无'},App Group ${w.group} 要求 ${TEAM_ID}`)
+    if (!ents.includes(`<string>${w.group}</string>`) || ents.includes('com.apple.security.app-sandbox') !== sandbox) {
+      throw new Error(`[mac-sign] ${path.basename(target)} 的 entitlements 不对:${ents}`)
+    }
+  }
   console.log('[mac-sign] 系统桌面小组件扩展 / 助手已按各自 entitlements 签名')
 }
 
