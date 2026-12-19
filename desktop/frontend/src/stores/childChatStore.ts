@@ -37,3 +37,17 @@ export const useChildChat = create<{
   },
   close: (parentId) => set((s) => ({ selected: { ...s.selected, [parentId]: undefined } })),
 }))
+
+/** 能挂迷你会话小窗的聊天视图(12-19「随用随走」第 6 项):聊天以外的入口(动态浮层里的会话条目)没有 SessionPeekHost,
+ *  按这张登记表找一块**正显示着**的聊天来挂。登记的是 ChatView 的根节点和它的会话;藏起来的 Space、Mini、手机、子会话小窗、
+ *  动态里内嵌的那块回复对话都不登记 / 量不到尺寸 —— 找不到就返回 null,调用方照旧整页打开。几块都看得见(分屏)取最后登记的那块。 */
+const peekHosts = new Map<HTMLElement, string>()
+export function registerPeekHost(el: HTMLElement, sessionId: string): () => void {
+  peekHosts.set(el, sessionId)
+  return () => { if (peekHosts.get(el) === sessionId) peekHosts.delete(el) }
+}
+export function visiblePeekHost(): string | null {
+  let found: string | null = null
+  for (const [el, id] of peekHosts) if (el.isConnected && el.getClientRects().length > 0) found = id
+  return found
+}
