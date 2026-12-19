@@ -2,6 +2,19 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.15.3 (2026-12-19)
+
+- **Word, Excel and PowerPoint** — Open .docx, .xlsx and .pptx files read-only inside Forsion, ask Tangu about a selection, or open the file in its system app. On macOS, Forsion appears under Open With in Finder without replacing your default app.
+- **macOS desktop widgets** — Place Forsion widgets on the desktop or in Notification Center, choose which one to show, and click to jump to the matching card. Plugin list widgets come in small, medium and large sizes.
+- **Agent direct chat** — Direct chats now look like a chat: a contact strip, bubbles and a single-line composer, with replies sorted into topics automatically and approvals and sub-task progress shown inline. When creating an agent, you can import its profile from another AI. After you update the built-in agents, your default agent stays on the new built-in version.
+- **Peek in place** — Other sessions linked from chat, session rows in Activity, inbox items in Muse cards and Luoshu posts open in a side mini window, so you stay where you are.
+- **Notifications** — Set each kind of event to Off, In app or System notification. The inbox is split into "Approvals and automation alerts" and "Other mail". You are notified when the current session finishes while the window is in the background.
+- **Interface** — Settings moved to the avatar menu at the bottom left. Pin Spaces in the left bar. The right pane joins the main paper, and Tangu opens it on Summary by default. Every resizable side pane now has elastic dragging. Model pickers share one list, and approval and choice cards use numbered rows.
+- **Plugins** — Plugins can ship automation templates that you turn on in Settings → Plugins, and the store lists automations too. Install cards explain the permissions a plugin asks for. Bundled and store plugins are verified before they load; a package that was modified or impersonates another plugin is refused.
+- **Home and chat cards** — Home shows a Spaces section below the grid. Chats can show event, to-do, note and Luoshu post cards, and an event card jumps straight to its day in Calendar.
+- **App updates** — If a newer version comes out while a downloaded update is waiting for a restart, Forsion switches to the newest one; when it cannot, the update card tells you.
+- **Agent health status** — Forsion receives status codes for the agents on this computer, so problems after a migration or upgrade are caught early. Chats, prompts and memories are never included. It is on by default; turn off Send agent health status under Privacy & data › Diagnostic data.
+
 ## 2.15.2 (2026-12-18)
 
 - **Agent management** — Agent profiles now open on Overview. Review the model, approval mode and schedule, or select Message to start a private chat.
