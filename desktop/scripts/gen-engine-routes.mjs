@@ -281,6 +281,7 @@ export const CLASSIFICATION = {
   'GET /agent/agents/:slug/memory/revisions': [A, 'memory revisions'],
   'POST /agent/agents/:slug/memory/restore': [D, 'memory write'],
   'POST /agent/agents/:slug/memory/entries': [D, 'memory write (design appendix C)'],
+  'POST /agent/agents/:slug/memory/forget-source': [D, 'bulk forget of what a plugin mode wrote; local-only like plugin modes'],
   'GET /agent/agents/:slug/logs': [A, 'Agent log list'],
   'GET /agent/agents/:slug/log': [A, 'Agent log'],
   'PUT /agent/agents/:slug/log': [D, 'memory log write'],

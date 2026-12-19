@@ -7,6 +7,7 @@
  * (.memory-organize.json,点开头 = 只在本机),中途断了下次读的时候接着做;撤销按记录跨文件回滚(先放回常驻、再从详情里拿掉)。
  * 整个应用阶段在 Agent 目录锁里同步做完(同一把锁:记忆仓库、桌面新同步落 Library 文件都拿它),不跨 await。
  */
+import { pluginSourceOf } from '../contracts/modeProvenance.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -249,7 +250,8 @@ export function applyAgentOrganize(base: string, input: { expectedVersion: strin
     const s = readState(base);
     if (s.pending) drive(base, s, s.pending.record, s.pending.phase, store);
     if (createMemoryRepository(base).snapshot().version !== input.expectedVersion) throw new MemoryRepositoryError('MEMORY_VERSION_CONFLICT', 'Memory changed while it was being organized; nothing was moved.');
-    const r: OrganizeRecord = { id: randomUUID(), at: Date.now(), moves: input.moves, topics: input.topics, files: {}, before: input.before };
+    // 插件模式记下的条目留在常驻里不挪进详情:一键清只按常驻那一行的来源找(记忆护栏)
+    const r: OrganizeRecord = { id: randomUUID(), at: Date.now(), moves: input.moves.filter((m) => !pluginSourceOf(m.raw)), topics: input.topics, files: {}, before: input.before };
     return drive(base, readState(base), r, 'writing', store);
   });
 }

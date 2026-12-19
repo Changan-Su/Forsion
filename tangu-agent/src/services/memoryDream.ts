@@ -2,6 +2,7 @@
  *
  *  Why default-on: Historian only ever writes *candidates*; this job is the single path that promotes them into
  *  MEMORY.md. While it was opt-in, a stock install collected candidates forever and never remembered any of them. */
+import { pluginSourceOf } from '../contracts/modeProvenance.js';
 import { backgroundClientTag } from '../core/version.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { isStandInSlug } from '../agents/standIn.js';
@@ -237,7 +238,9 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const realId = new Map<string, string>();
       let memoryAliases = 0; let candidateAliases = 0;
       const withAlias = (s: Source): Source => { const id = s.kind === 'memory' ? `m${++memoryAliases}` : `c${++candidateAliases}`; realId.set(id, s.id); return { ...s, id }; };
-      const residentEntries = snapshot.entries.filter((e) => !shadowed.has(e.id));
+      // 插件模式记下的条目(行尾 from=p.<哈希>)不进整理:不改写、不合并、不提进画像,原样写回(来源跟着这一行走,一键清才找得到)
+      const pluginKept = snapshot.entries.filter((e) => !shadowed.has(e.id) && pluginSourceOf(e.content));
+      const residentEntries = snapshot.entries.filter((e) => !shadowed.has(e.id) && !pluginSourceOf(e.content));
       const sources: Source[] = residentEntries.map((e) => withAlias({ id: e.id, fact: stripMark(e.content).trim().replace(/^[-*+]\s+/, ''), kind: 'memory' as const }));
       if (snapshot.content.trim() && !snapshot.entries.length) throw new Error('Canonical memory has no source entries; cannot safely consolidate');
       // 候选证据按输入余量裁(锚点在尾,留尾)。从前 12 条 × 8k 证据不看余量:记忆稍大整轮就报「超预算」且 calls=0,
@@ -351,7 +354,8 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       // 被详情盖过的常驻副本不当来源,但原样留着(R4 + Codex 评审 11-09):这台把它删了、另一台同时撤销整理删了详情那份,
       // 两份文件各自「删除优先」合并会两边都没了。藏着不显示,不动它
       const shadowedLines = snapshot.entries.filter((e) => shadowed.has(e.id)).map((e) => (/^\s*[-*+]\s/.test(e.content) ? e.content : `- ${e.content.trim()}`));
-      const content = [...memoryGroups.map(lineOf), ...shadowedLines].join('\n');
+      const pluginLines = pluginKept.map((e) => (/^\s*[-*+]\s/.test(e.content) ? e.content : `- ${e.content.trim()}`));
+      const content = [...memoryGroups.map(lineOf), ...shadowedLines, ...pluginLines].join('\n');
       const committed = await brain.memory.commitMemory(userId, { expectedVersion: snapshot.version, content,
         source: { kind: 'dream' }, provenance: memoryGroups.map(group => ({ fact: group.fact, sourceIds: [...new Set(group.sourceIds.flatMap(alias => {
           const source = sources.find(s => s.id === alias);

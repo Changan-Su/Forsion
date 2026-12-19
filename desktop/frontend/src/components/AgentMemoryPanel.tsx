@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { pluginSourceCounts, pluginSourceTag } from './memoryProvenance'
+import { useApp } from '../stores/appStore'
 import { Eraser, Loader2, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
 import {
+  forgetAgentMemorySource,
   getAgentMemorySnapshot, putAgentMemory, mutateAgentMemoryEntry, listAgentMemoryRevisions, restoreAgentMemory,
   getAgentMemoryDream, configureAgentMemoryDream, startAgentMemoryDream, cancelAgentMemoryDream,
   getAgentMemoryLayers, runAgentMemoryOrganize, undoAgentMemoryOrganize, pinAgentMemoryEntry,
@@ -25,6 +28,10 @@ registerMessages({
   'agentMemory.unavailable': { zh: '记忆暂不可用', en: 'Memory unavailable' },
   'agentMemory.loading': { zh: '正在读取记忆…', en: 'Loading memory…' },
   'agentMemory.reload': { zh: '刷新', en: 'Refresh' },
+  'agentMemory.pluginSource': { zh: '「{name}」模式记下的 {n} 条', en: '{n} entries recorded in the {name} mode' },
+  'agentMemory.pluginSourceUnknown': { zh: '一个插件模式记下的 {n} 条', en: '{n} entries recorded in a plugin mode' },
+  'agentMemory.pluginSourceClear': { zh: '全部清掉', en: 'Clear all' },
+  'agentMemory.pluginSourceCleared': { zh: '清掉了 {n} 条', en: 'Cleared {n} entries' },
   'agentMemory.version': { zh: '版本', en: 'Version' },
   'agentMemory.source.explicit': { zh: '明确记住', en: 'Explicit memory' },
   'agentMemory.source.historian': { zh: '对话提取', en: 'Conversation extraction' },
@@ -96,6 +103,16 @@ export const AgentMemoryPanel: React.FC<Props> = (props) => <AgentMemoryPanelBod
 const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, organized = false }) => {
   const { t, locale } = useI18n()
   const [query, setQuery] = useState('')
+  // 插件模式记下的条目:来源值(p.<哈希>)认回插件名,认不出就写「一个插件模式」
+  const pluginModes = useApp((st) => st.pluginModes)
+  const [sourceNames, setSourceNames] = useState<Record<string, string>>({})
+  useEffect(() => { void useApp.getState().refreshPluginModes?.() }, [])
+  useEffect(() => {
+    let live = true
+    void Promise.all(pluginModes.map(async (m) => [await pluginSourceTag(m.plugin), locale === 'zh' ? m.name.zh : m.name.en] as const))
+      .then((pairs) => { if (live) setSourceNames(Object.fromEntries(pairs)) }).catch(() => {})
+    return () => { live = false }
+  }, [pluginModes, locale])
   const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null)
   const [dream, setDream] = useState<AgentMemoryDream | null>(null)
   const [configDraft, setConfigDraft] = useState<AgentMemoryDreamConfig | null>(null)
@@ -266,6 +283,17 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
       </div>
       {snapshot && <div style={hint}>{t('agentMemory.version')}: <code title={snapshot.version}>{snapshot.version.slice(0, 8)}</code></div>}
     </>}
+    {/* 记忆护栏:插件模式记下的条目按插件分组,一键清(走 forget,跨设备同步) */}
+    {snapshot && [...pluginSourceCounts(snapshot.entries)].map(([source, n]) => (
+      <div key={source} className="mem-plugin-source" data-plugin-source={source} style={{ ...row, justifyContent: 'space-between' }}>
+        <span style={hint}>{sourceNames[source] ? t('agentMemory.pluginSource', { name: sourceNames[source], n }) : t('agentMemory.pluginSourceUnknown', { n })}</span>
+        <button type="button" className="profile-text-action" disabled={busy} onClick={() => void action(async () => {
+          const r = await forgetAgentMemorySource(homeTarget(), slug, source)
+          await update(async () => r)
+          if (alive.current) setNotice(t('agentMemory.pluginSourceCleared', { n: r.removed }))
+        })}>{t('agentMemory.pluginSourceClear')}</button>
+      </div>
+    ))}
     {cloud && <p style={hint}>{t('agentMemory.cloudHint')}</p>}
     {error && <div role="alert" style={{ ...hint, color: 'var(--danger)', marginTop: 8 }}>{error}</div>}
     {notice && <div role="status" style={{ ...hint, color: 'var(--accent-ink)', marginTop: 8 }}>{notice}</div>}

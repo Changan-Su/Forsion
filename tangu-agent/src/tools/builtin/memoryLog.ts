@@ -2,6 +2,8 @@
  * 记忆/日志工具:remember / log_event / read_log(execute 体从 registry.ts 原样搬移)。
  * 经 deps().brain.memory 落云端(或 standalone 的 httpBrain)。
  */
+import { markPluginFact, pluginSourceOf, pluginSourceTag } from '../../contracts/modeProvenance.js';
+import { takeModeMemoryQuota } from '../../services/modeMemoryQuota.js';
 import { standInOf } from '../../services/accessDomain.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
 import type { ToolProvider } from '../toolRegistry.js';
@@ -388,6 +390,28 @@ export const memoryLogProvider: ToolProvider = {
         // 跨档取代:模型只说新句子归哪一档,旧条目在哪一档由 id 查(10-30 live:单独的 from 参数被写反,报错又把它引回原档改)
         const from = action === 'update' ? await scopeHolding(String(args.id), scope, ctx, projectRef) : scope;
         if (!args.scope) scope = from; // 没说归哪一档 = 就地改:缺省的 agent 不能把画像里的条目挪进私有记忆
+        // 插件模式(记忆护栏):只写当前 Agent 自己的记忆;只改 / 删这个模式自己记的条目;来源由宿主打在行尾,模型和插件都去不掉;有写入上限。
+        const modeFace = ctx.modeFace;
+        if (modeFace) {
+          if (scope !== 'agent' || from !== 'agent' || args.appliesTo != null) {
+            return 'Error: in this mode, memory can only be written to your own agent memory (no project, person or device scope). Nothing was written.';
+          }
+          if (action !== 'add') {
+            const snap = brain.getMemorySnapshot ? await brain.getMemorySnapshot(ctx.userId) : undefined;
+            const target = snap?.entries.find((e) => e.id === String(args.id));
+            if (!target || pluginSourceOf(target.content) !== pluginSourceTag(modeFace.plugin)) {
+              return 'Error: in this mode you can only update or forget entries that were recorded in this mode. Nothing was changed.';
+            }
+          }
+          if (action !== 'forget') {
+            const over = await takeModeMemoryQuota(modeFace.plugin, ctx.sessionId);
+            if (over) return `Error: ${over}`;
+            fact = markPluginFact(fact, modeFace.plugin);
+          }
+        } else if (action !== 'forget') {
+          // 记号由宿主写:模型自己在句子里带的行尾记号(冒充插件来源、自己钉住)一律去掉
+          fact = stripMark(fact).trim();
+        }
         // 适用范围(11-06):只管 Agent 自己的记忆;引擎按本机名 / 系统名加行首标签,模型不自己拼名字
         if (action !== 'forget') {
           const tagged = await applyDeviceScope({ appliesTo: args.appliesTo, scope, action, fact, id: args.id ? String(args.id) : undefined, ctx });

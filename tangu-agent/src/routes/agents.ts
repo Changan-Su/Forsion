@@ -1,4 +1,5 @@
 import { protectedPersona } from '../contracts/personaMigration.js';
+import { pluginSourceOf } from '../contracts/modeProvenance.js';
 import { personaPlan, confirmPersonas } from '../agents/personaMigration.js';
 import { collectAgentHealth } from '../agents/agentHealth.js';
 import { suggestAgentName } from '../contracts/agentNames.js';
@@ -611,6 +612,27 @@ router.post('/agent/agents/:slug/memory/entries', authMiddleware, async (req: Au
     const after = repo.mutate({ action, id, fact, expectedVersion, source: { kind: 'manual' } });
     noteUserEntryEdit(req.params.slug, action, prior, action === 'forget' ? req.body?.reason : undefined); // 遗忘理由只是枚举,过表才计数
     res.json(withDeviceTags(after));
+  } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
+});
+
+// 一键清:删掉某个插件模式往这个 Agent 记忆里写的全部条目(记忆护栏第三条)。source = 行尾记号里的来源值 p.<哈希>
+// (contracts/modeProvenance.ts),界面按条目上的来源筛出来再调这里。走 forget(进墓碑,跨设备同步)。插件模式只在本机,云端 Agent 不收。
+router.post('/agent/agents/:slug/memory/forget-source', authMiddleware, async (req: AuthRequest, res) => {
+  if (cloudAgentsEnabled()) return res.status(409).json({ detail: 'Not available for cloud agents', code: 'LOCAL_ONLY' });
+  if (!ensureLocal(res)) return;
+  const source = typeof req.body?.source === 'string' ? req.body.source : '';
+  if (!/^p\.[0-9a-f]{12}$/.test(source)) return res.status(400).json({ detail: 'Invalid source' });
+  try {
+    const store = await storeForAgent(req.params.slug);
+    if (!store) return res.status(404).json({ detail: 'Agent not found' });
+    const repo = createMemoryRepository(store.baseDir);
+    let snap = repo.snapshot();
+    let removed = 0;
+    for (const e of snap.entries.filter((x) => pluginSourceOf(x.content) === source)) {
+      snap = repo.mutate({ action: 'forget', id: e.id, expectedVersion: snap.version, source: { kind: 'manual' } });
+      removed++;
+    }
+    res.json({ removed, ...withDeviceTags(snap) });
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
 
