@@ -1,6 +1,27 @@
 import { registerMessages } from '../../i18n'
 
 registerMessages({
+  // 插件随包自动化模板(第 2 步,12-19;文案照方案 variants.cjs 的 I18N 表)
+  'automation.template.group': { zh: '自动化', en: 'Automations' },
+  'automation.template.groupDesc': { zh: '打开后出现在自动化列表里，可以随时在那里关掉。', en: 'Turned-on ones appear in your Automations list, where you can switch them off anytime.' },
+  'automation.template.viewInAutomations': { zh: '在自动化里查看', en: 'View in Automations' },
+  'automation.template.setUp': { zh: '设置…', en: 'Set up…' },
+  'automation.template.turnOn': { zh: '打开', en: 'Turn on' },
+  'automation.template.cancel': { zh: '取消', en: 'Cancel' },
+  'automation.template.from': { zh: '来源', en: 'From' },
+  'automation.template.updateAvailable': { zh: '插件有新版', en: 'Update available' },
+  'automation.template.seeChanges': { zh: '查看差异', en: 'See changes' },
+  'automation.template.useNewVersion': { zh: '换成新版', en: 'Use new version' },
+  'automation.template.capReached': { zh: '自动化已到 50 条上限，先删掉几条再打开。', en: 'You have reached the limit of 50 automations. Delete a few before turning this on.' },
+  // 下面几条对照图里没有,按同一口吻补
+  'automation.template.fromPlugin': { zh: '来自 {plugin}', en: 'From {plugin}' },
+  'automation.template.loadFailed': { zh: '读不到这个插件的自动化。', en: "Couldn't load this plugin's automations." },
+  'automation.template.retry': { zh: '重试', en: 'Retry' },
+  'automation.template.invalid': { zh: '这条用不了：{reason}', en: "Can't be used: {reason}" },
+  'automation.template.keyTaken': { zh: '插件自己的代码已经建了同名的自动化，这条打不开。', en: "The plugin's own code already made an automation with this name, so this one can't be turned on." },
+  'automation.template.updateBlocked': { zh: '新版要重新填参数（{reason}）：删掉这条，再到插件设置里重新打开。', en: "The new version needs new settings ({reason}). Delete this one, then turn it on again in the plugin's settings." },
+  'automation.template.updated': { zh: '已换成新版', en: 'Switched to the new version' },
+  'automation.template.noEngine': { zh: '这台电脑上的引擎还没就绪。', en: "This computer's engine isn't ready yet." },
   'automation.step.send_message': { zh: '发送消息', en: 'Send a message' },
   'automation.send.sender': { zh: '发送人', en: 'Sender' },
   'automation.send.pickSender': { zh: '选择 Agent', en: 'Choose an Agent' },
