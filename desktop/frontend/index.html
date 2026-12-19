@@ -134,7 +134,7 @@
           root.dataset.mode = mode;
           root.dataset.glass = glass;
           // 侧栏透出桌面(原生窗口玻璃):只有存过 'off' 才关,同 themeStore.readGlassWindow。
-          root.dataset.glassWindow = localStorage.getItem('forsion_glass_window') === 'off' ? 'off' : 'on';
+          try { root.dataset.glassWindow = localStorage.getItem('forsion_glass_window') === 'off' ? 'off' : 'on'; } catch (e) { /* 读不到:不写,store 初始化再补 */ }
           root.dataset.flat = flat;
           if (mode === 'dark') root.classList.add('dark');
           // 首帧背景按**背景色轴**取安全纯色底,防闪烁(skins.css / customBgVars 接管后即一致)。

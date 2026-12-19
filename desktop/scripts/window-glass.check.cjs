@@ -6,7 +6,7 @@
  *   C 毛玻璃关(侧栏透出桌面开) → 同 B
  * 本机不支持原生玻璃(Windows 10 / Linux)时只核 A 走成 off 且设置里能读到 support=0,不量像素。
  * npm run build && node scripts/window-glass.check.cjs [--shot]
- * --shot:三张整窗截图写进系统临时目录,路径打在输出里。
+ * --shot:三张窗口内容区截图(取自整屏截图)写进系统临时目录,路径打在输出里;不支持原生玻璃时不拍。
  */
 const fs = require('fs')
 const os = require('os')
@@ -114,6 +114,10 @@ async function main() {
     const a = await state(win)
     check('A genesis-2 + 毛玻璃开:主进程给了支持判定', a.support === '1' || a.support === '0', a)
     const supported = a.support === '1'
+    // 本机该支持却报不支持 = 回归,不许跳过像素检查报绿
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(os.release())
+    const expected = process.platform === 'darwin' || (process.platform === 'win32' && !!m && Number(m[3]) >= 22621)
+    check('A 支持判定与本机系统一致', supported === expected, { release: os.release(), platform: process.platform, support: a.support })
     if (!supported) {
       check('A 本机不支持原生玻璃时 data-native-glass=off', a.nativeGlass === 'off', a)
     } else {
@@ -133,7 +137,7 @@ async function main() {
       const cc = await sample(app, c.rect, shot('c-glass-off'))
       check('C ribbon 回实色,不带洋红', magenta(cc) <= 4, { color: cc, magenta: magenta(cc) })
     }
-    if (SHOT) console.log('shots:', ['a-on', 'b-window-off', 'c-glass-off'].map(shot).join(' '))
+    if (SHOT && supported) console.log('shots:', ['a-on', 'b-window-off', 'c-glass-off'].map(shot).join(' '))
   } finally {
     await app?.close().catch(() => {})
   }

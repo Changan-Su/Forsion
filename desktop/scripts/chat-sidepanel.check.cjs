@@ -824,7 +824,9 @@ async function main() {
     // 25c:非 mac(Windows / Linux / 浏览器)没有原生玻璃,外壳 / 侧栏要回实色,菜单的 CSS 磨砂照旧。
     const root = document.documentElement
     const platform = root.dataset.platform
+    const nativeGlass = root.dataset.nativeGlass
     delete root.dataset.platform
+    root.dataset.nativeGlass = 'off' // 外壳透不透看 data-native-glass(主进程应答),不只看平台
     const groups = [...document.querySelectorAll('.dv-groupview')]
     const paneG = groups.find((g) => g.querySelector('.wb-tab--icon'))
     const chromeG = groups.find((g) => !g.querySelector('.wb-tab--icon'))
@@ -839,6 +841,8 @@ async function main() {
     }
     probeMenu.remove()
     if (platform) root.dataset.platform = platform
+    if (nativeGlass) root.dataset.nativeGlass = nativeGlass
+    else delete root.dataset.nativeGlass
     return { auto, nonMac }
   })()`)
   // genesis-2 的浮层浓度:菜单 86%、弹窗 90%(「浮层浓度」滑块缺省值),都落在 0.5–0.92 之间。

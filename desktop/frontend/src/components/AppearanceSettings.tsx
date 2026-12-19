@@ -52,7 +52,7 @@ export interface AppearanceSettingsProps {
 
 /**
  * 本机能不能开原生窗口玻璃:theme/loader.ts 按主进程应答写在 <html data-native-glass-support>。
- * 还没应答(或网页 / 手机,没有宿主)返回 undefined:网页里一律当不支持,桌面端等应答。
+ * 桌面端还没应答时返回 undefined(按可用显示);网页 / 手机没有宿主,返回 false。
  */
 function useNativeGlassSupport(): boolean | undefined {
   const read = (): boolean | undefined => {
@@ -307,13 +307,14 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
     { type: 'switch', id: 'ambient', anchor: 'ambient', child: true, title: t('settings.theme.ambient'),
       desc: p.glassOn ? t('settings.theme.ambientHint') : t('settings.theme.ambientNeedsGlass'),
       value: ambientOn, disabled: !p.glassOn, onChange: (on) => useTheme.getState().setAmbient(on) },
-    // 侧栏透出桌面(原生窗口玻璃):三个前提任一不满足就灰掉并说原因,偏好值照旧保留。
+    // 侧栏透出桌面(原生窗口玻璃):毛玻璃关着或本机不支持就灰掉并说原因,偏好值照旧保留。
     { type: 'switch', id: 'glass-window', anchor: 'glass-window', child: true, title: t('settings.theme.glassWindow'),
-      desc: !p.glassOn ? t('settings.theme.glassWindowNeedsGlass')
-        : nativeGlassSupport === false ? t('settings.theme.glassWindowUnsupported')
+      desc: nativeGlassSupport === false ? t('settings.theme.glassWindowUnsupported')
+        : !p.glassOn ? t('settings.theme.glassWindowNeedsGlass')
           : !themeWantsWindowGlass ? t('settings.theme.glassWindowNeedsTheme')
             : t('settings.theme.glassWindowHint'),
-      value: glassWindowOn, disabled: !p.glassOn || nativeGlassSupport === false || !themeWantsWindowGlass,
+      // 设计语言不带窗口玻璃时只提示不灰掉:Space 可以单独换设计语言,开关仍管着那些 Space。
+      value: glassWindowOn, disabled: !p.glassOn || nativeGlassSupport === false,
       onChange: (on) => useTheme.getState().setGlassWindow(on) },
   ]
   if (hoverCapable) textureItems.push({ type: 'switch', id: 'calm-dim', anchor: 'calm-dim', title: t('settings.theme.calmDim'), desc: t('settings.theme.calmDimHint'),

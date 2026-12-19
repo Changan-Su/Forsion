@@ -5385,7 +5385,7 @@ app.whenReady().then(async () => {
       return { ok: true, native: false, supported: nativeGlassSupported(process.platform, osRelease()) }
     }
     const result = applyWindowMaterial(win, request, process.platform,
-      !!win && (isMiniWindow(win) || win === autoMiniWindow || win === dockWindow), osRelease())
+      !!win && (isMiniWindow(win) || win === autoMiniWindow || win === dockWindow || win === pipWindow), osRelease())
     return { ok: true, ...result }
   })
   ipcMain.handle('window:setTabTitleBar', (e, input: unknown) => {

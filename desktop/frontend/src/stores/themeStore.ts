@@ -88,7 +88,7 @@ interface ThemeState {
   /** 强调色(--signal):'' = 跟随主题色 / registry SIGNALS 的 id / '#rrggbb' 自定义。全局一份,Space 不单独覆盖。 */
   signal: string
   glass: boolean
-  /** 侧栏透出桌面:主题要原生窗口玻璃时真开(mac vibrancy / Windows 11 Acrylic)。缺省开,只存 'off'。 */
+  /** 侧栏透出桌面:主题要原生窗口玻璃时真开(mac vibrancy / Windows 11 Acrylic)。缺省开;用户拨过就存 'on' / 'off'。 */
   glassWindow: boolean
   flat: boolean
   /** 外壳随内容取色(Genesis + 毛玻璃下才有意义)。缺省开(12-13 起;旧版误存的 'off' 由 migrateLegacyAmbient 清一次)。 */
@@ -207,11 +207,13 @@ export const useTheme = create<ThemeState>((set, get) => {
    * 收方走 syncFromWindow(不回吼),故不会来回弹。web/移动无 host → 天然 no-op。
    * 字体/缩放/光标/语言那半走 uiPrefsBus.broadcastPrefs(挂在各自的 setter 里)。
    */
-  const notify = (ambient?: boolean): void => {
+  // glassWindow 只随它自己的开关动作广播:每次换外观都带上的话,别的窗口拿着旧值(或读失败落的缺省)会把刚关掉的开关拨回去。
+  const notify = (ambient?: boolean, glassWindow?: boolean): void => {
     const s = get()
     try {
       window.tangu?.broadcastUi?.({ theme: { lang: s.lang, skin: s.skin, bg: s.bg, modePref: s.modePref,
-        seed: s.seed, bgSeed: s.bgSeed, signal: s.signal, glass: s.glass, glassWindow: s.glassWindow, flat: s.flat, ...(ambient === undefined ? {} : { ambient }) } })
+        seed: s.seed, bgSeed: s.bgSeed, signal: s.signal, glass: s.glass, flat: s.flat, ...(ambient === undefined ? {} : { ambient }),
+        ...(glassWindow === undefined ? {} : { glassWindow }) } })
     } catch { /* 无 preload */ }
   }
   // glass 只是 <html> 上的属性;抽出来给「本窗动作」和「跨窗重放」共用(后者不能带 notify)。
@@ -223,7 +225,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     syncWindowMaterial()
     set({ glass: on })
   }
-  // 同 applyGlass:跨窗重放不写存储(发方已写同源 localStorage)。
+  // 同 applyGlass:跨窗重放不写存储(同源 localStorage 归发方写)。
   const applyGlassWindow = (on: boolean, persist = true): void => {
     try { document.documentElement.dataset.glassWindow = on ? 'on' : 'off' } catch { /* ignore */ }
     if (persist) { try { localStorage.setItem('forsion_glass_window', on ? 'on' : 'off') } catch { /* ignore */ } }
@@ -367,7 +369,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       notify()
     },
     setGlass: (on) => { applyGlass(on); notify() },
-    setGlassWindow: (on) => { applyGlassWindow(on); notify() },
+    setGlassWindow: (on) => { applyGlassWindow(on); notify(undefined, on) },
     setFlat: (on) => { applyFlat(on); notify() },
     setAmbient: (on) => {
       applyAmbient(on)
