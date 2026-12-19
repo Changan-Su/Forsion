@@ -35,14 +35,19 @@ async function readIds(p: FilePlace): Promise<string[] | null> {
   return r.ok ? r.items.map((w) => w.ref.id) : null
 }
 
+const dirty = new Set<string>()
+/** 同一份文件同时只读一次;读的过程中又要刷新(刚写完别的一张)→ 读完再读一次,不拿写之前的结果收场。 */
 function refresh(p: FilePlace): Promise<void> {
   const key = keyOf(p)
   const running = inflight.get(key)
-  if (running) return running
+  if (running) { dirty.add(key); return running }
   const run = readIds(p).catch(() => null).then((ids) => {
     states.set(key, ids ? { status: 'ok', ids } : { status: 'unknown' })
     emit()
-  }).finally(() => inflight.delete(key))
+  }).finally(() => {
+    inflight.delete(key)
+    if (dirty.delete(key)) void refresh(p)
+  })
   inflight.set(key, run)
   return run
 }

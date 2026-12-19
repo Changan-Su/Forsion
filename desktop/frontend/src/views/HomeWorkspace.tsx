@@ -26,7 +26,7 @@ import { HomeSpaces } from './HomeSpaces'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { homeIdentityPending, useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
-import { homeScopeKeys, preference, readDefault, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
+import { homeScopeKeys, preference, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
 import './homeWorkspace.css'
 
 registerMessages({
