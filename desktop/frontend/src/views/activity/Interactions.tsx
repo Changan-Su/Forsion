@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { BookOpen, Check, ChevronDown, ExternalLink, MessageCircle } from 'lucide-react'
 import { closePreview, OverlayAt } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
@@ -93,13 +94,11 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
   const shut = (focus: boolean) => { setAt(null); if (focus) btn.current?.focus() }
   useEffect(() => {
     if (!at) return
-    const off = (e: PointerEvent) => { if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setAt(null) }
     // 捕获阶段先拿到 Esc:菜单开着时只关菜单,不让弹窗跟着收起
     const esc = (e: KeyboardEvent) => { if (e.key !== 'Escape' || e.isComposing) return; e.preventDefault(); e.stopPropagation(); shut(true) }
-    document.addEventListener('pointerdown', off, true)
     window.addEventListener('keydown', esc, true)
     requestAnimationFrame(() => (menu.current?.querySelector<HTMLElement>('[aria-checked=true]') ?? menu.current?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus())
-    return () => { document.removeEventListener('pointerdown', off, true); window.removeEventListener('keydown', esc, true) }
+    return () => window.removeEventListener('keydown', esc, true)
   }, [at])
   const label = uid && person ? t('activity.titleOf', { name: name(uid) }) : t('activity.title')
   if (!agents.length && !uid) return <strong className="act-title">{label}</strong>
@@ -120,7 +119,9 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
       onClick={open} onKeyDown={e => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !at) { e.preventDefault(); open() } }}>
       <strong>{label}</strong><ChevronDown size={14} aria-hidden="true"/>
     </button>
-    {at && <OverlayAt className="ctx-menu act-recipient-menu" role="menu" aria-label={t('activity.recipient')} x={at.x} y={at.y} anchorTop={at.top}
+    {/* 挂到 body:弹窗自己带 transform,菜单留在里面会按弹窗定位、被裁掉;点外面由同层遮罩关(同列表右键菜单) */}
+    {at && createPortal(<div className="act-menu-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) shut(false) }}>
+      <OverlayAt className="ctx-menu act-recipient-menu" role="menu" aria-label={t('activity.recipient')} x={at.x} y={at.y} anchorTop={at.top}
       innerRef={el => { menu.current = el }} onKeyDown={move}>
       {options.map(o => {
         const url = o.kind === 'me' ? me : o.kind === 'agent' ? avatars[o.slug] : undefined
@@ -132,7 +133,7 @@ export function RecipientPicker({ uid, change }: { uid: string | null; change(id
           <Check size={14} aria-hidden="true" className="act-recipient-check" style={{ visibility: o.current ? 'visible' : 'hidden' }}/>
         </button>
       })}
-    </OverlayAt>}
+    </OverlayAt></div>, document.body)}
   </>
 }
 
