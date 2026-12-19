@@ -4,7 +4,7 @@
  * 关窗 = 渲染进程销毁 = 通话结束,不会留僵尸通话。聊天区在主窗:双方转写与代跑 run 由引擎落库,经 CALL_EVENT_KEY 叫主窗拉一次。
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Brain, Mic, MicOff, PhoneOff, Volume2 } from 'lucide-react'
+import { Brain, Mic, MicOff, MousePointerClick, PhoneOff, Volume2 } from 'lucide-react'
 import type { ViewProps } from '@lcl/engine'
 import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
@@ -12,7 +12,9 @@ import { THINKING_LEVELS, type AgentConfig, type ThinkingLevel } from '../types'
 import { thinkingLabel } from '../components/thinkingLabel'
 import { AgentAvatar } from '../components/AgentAvatar'
 import { homeTarget } from '../services/engine/targets'
-import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type StartCallOptions } from '../services/realtimeCall'
+import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, checkCallLive, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallLive, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type StartCallOptions } from '../services/realtimeCall'
+import { SettingsSwitch } from '../components/SettingsPrimitives'
+import { LIVE_RETURN_MS, liveNote } from './voiceCallLive'
 import { agentName } from '../agentName'
 import './voiceCall.css'
 
@@ -39,7 +41,13 @@ registerMessages({
   'livecall.effort': { zh: 'Effort（Tangu 办事时的思考档位）', en: 'Effort (thinking level when Tangu works)' },
   'livecall.systemDefault': { zh: '系统默认', en: 'System default' },
   'livecall.endedBackground': { zh: '离开 Forsion 后通话已挂断', en: 'it hung up when you left Forsion' },
+  'livecall.liveControl': { zh: '实时操控', en: 'Live control' },
+  'livecall.liveControlHint': { zh: '打开后，通话里交给 Tangu 的事可以在你电脑上点击、输入（用 Freefall 里选的模型和审批档位）', en: 'When on, tasks handed to Tangu in this call can click and type on your computer (using the model and approval level chosen in Freefall)' },
+  'livecall.liveNeedsPlugin': { zh: '需要电脑操作插件', en: 'Needs the Computer Use plugin' },
+  'livecall.liveNeedsCompanion': { zh: '先在 Freefall 里打开桌面助手', en: 'Turn on the companion in Freefall first' },
+  'livecall.liveJustDone': { zh: '刚做完', en: 'Just finished' },
 })
+
 
 /** 通话为什么结束:常见的几种说人话(Forsion 云端中转的拒绝 / 挂断以 `<4xx> …` 回来),其余原样给。 */
 export function callEndText(error: string, t: (key: string) => string): string {
@@ -86,7 +94,7 @@ export function VoiceCallBar({ params, onClose }: { params: ViewProps['params'];
 function CallCard({ sessionId, params, onClose }: { sessionId: string; params: ViewProps['params']; onClose?: () => void }) {
   const bar = !!onClose
   const close = onClose ?? ((): void => window.tangu?.closeSelf?.())
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const call = useSyncExternalStore(subscribeCall, getCall)
   const error = useSyncExternalStore(subscribeCall, getCallError)
   const runRef = useRef(params.run as StartCallOptions['run'] | undefined)
@@ -103,7 +111,7 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     if (sessionId && run && typeof params.model === 'string') {
       void startCall({
         target: homeTarget(), sessionId, model: params.model, voice: typeof params.voice === 'string' ? params.voice : undefined,
-        title: typeof params.title === 'string' ? params.title : '', run, micId: devices.mic, speakerId: devices.speaker,
+        title: typeof params.title === 'string' ? params.title : '', run, micId: devices.mic, speakerId: devices.speaker, locale: locale === 'en' ? 'en' : 'zh',
         onActivity: () => postCallEvent({ kind: 'activity', sessionId }),
         onTranscriptFix: (messageId, text) => postCallEvent({ kind: 'transcript', sessionId, messageId, text }),
       })
@@ -142,6 +150,28 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     })
     return () => { off(); window.removeEventListener('pagehide', clear); clear() }
   }, [live0, sessionId])
+
+  // 实时操控(只在电脑上的 Mini 小窗里,手机那一条没有):操控开始小窗收起(不挂断),状态交给 Freefall 的原生浮条;
+  // 做完安静 LIVE_RETURN_MS 再回来,停 / 失败 / 通话结束(包括报错,要让人看得到原因)立刻回来。
+  const live = call?.live
+  const acting = !!live?.acting && !error
+  const justDone = !!live?.justDone
+  const inCall = !!call
+  useEffect(() => {
+    if (bar) return
+    if (acting) { window.tangu?.callTuck?.(true); return }
+    if (justDone && inCall) {
+      const id = window.setTimeout(() => window.tangu?.callTuck?.(false), LIVE_RETURN_MS)
+      return () => window.clearTimeout(id)
+    }
+    window.tangu?.callTuck?.(false)
+  }, [bar, acting, justDone, inCall])
+  // 插件 / 桌面助手可能在通话中途才开:接通期间隔一会儿再问一次能不能开。
+  useEffect(() => {
+    if (bar || !live0) return
+    const id = window.setInterval(checkCallLive, 5000)
+    return () => window.clearInterval(id)
+  }, [bar, live0])
 
   // 头像光环跟着真实声音动:说话时读模型输出,其余读麦克风。直接写 CSS 变量,不走 React 渲染。
   const ringRef = useRef<HTMLDivElement>(null)
@@ -220,7 +250,7 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     : call.working ? t('livecall.working')
     : call.muted ? t('livecall.muted')
     : call.phase === 'thinking' ? t('livecall.thinking') : t('livecall.listening')
-  const live = !!call && !error
+  const liveCall = !!call && !error
   const activity = !call ? 'idle' : call.muted ? 'muted' : call.working && call.phase !== 'speaking' ? 'working' : call.phase
 
   const portrait = (
@@ -232,18 +262,18 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   const statusLine = (
     <div className={`vc-status${error ? ' is-error' : ''}`} title={error || call?.working || undefined} role="status">
       <span className="vc-status-text">{status}</span>
-      {live && connectedAt ? <span className="vc-timer">{fmtDuration(now - connectedAt)}</span> : null}
+      {liveCall && connectedAt ? <span className="vc-timer">{fmtDuration(now - connectedAt)}</span> : null}
     </div>
   )
   const muteButton = (
-    <button className="vc-btn vc-mute" aria-pressed={!!call?.muted} disabled={!live}
+    <button className="vc-btn vc-mute" aria-pressed={!!call?.muted} disabled={!liveCall}
       title={call?.muted ? t('livecall.unmute') : t('livecall.mute')} aria-label={call?.muted ? t('livecall.unmute') : t('livecall.mute')}
       onClick={toggleMute}>
       {call?.muted ? <MicOff size={18} /> : <Mic size={18} />}
     </button>
   )
   const hangUpButton = (
-    <button className="vc-btn vc-hangup" title={live ? t('livecall.end') : t('livecall.close')} aria-label={live ? t('livecall.end') : t('livecall.close')} onClick={hangUp}>
+    <button className="vc-btn vc-hangup" title={liveCall ? t('livecall.end') : t('livecall.close')} aria-label={liveCall ? t('livecall.end') : t('livecall.close')} onClick={hangUp}>
       <PhoneOff size={18} />
     </button>
   )
@@ -290,6 +320,14 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
             {THINKING_LEVELS.map((lv) => <option key={lv} value={lv}>{thinkingLabel(lv, t)}</option>)}
           </select>
         </label>
+        <div className="mini-native-bar vc-row vc-live" title={t('livecall.liveControlHint')}>
+          <MousePointerClick size={14} aria-hidden="true" />
+          <span className="vc-live-label">{t('livecall.liveControl')}</span>
+          <span className="vc-live-note">{live ? liveNote(live, t) : ''}</span>
+          <SettingsSwitch checked={!!live?.on} label={t('livecall.liveControl')}
+            disabled={!liveCall || !live || (!live.on && live.availability !== 'ready')}
+            onChange={(on) => setCallLive(on)} />
+        </div>
       </div>
       <div className="vc-controls">
         {muteButton}

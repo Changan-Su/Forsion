@@ -12,6 +12,7 @@ import { listPrompts } from '../services/pendingPromptIndex.js';
 import { readProjectSettings } from '../services/projectContext.js';
 import { listRunApprovals, normalizeApprovalMode, resolvePluginApproval, storedApprovalMode, type ApprovalMode } from '../services/approvals.js';
 import { clearRunPreauth, endPluginPreauthRuns, readPreauthConsent, registerRunPreauth, revokePreauthConsent } from '../services/pluginRunPreauth.js';
+import { consumeLiveGrant, peekLiveGrant } from '../services/voiceLiveControl.js';
 import { getAgent } from '../agents/agentRegistry.js';
 import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
@@ -29,6 +30,12 @@ export interface PluginRunStart {
    *  'all' also skips those tools' confirmRequired asks, only with the user's separate all-level consent (its own host
    *  card); without it the run gets the standard level. */
   preauthorizeOwnTools?: boolean | 'all';
+  /** Live control in a voice call: the one-time grant the engine handed your live-control provider (`task.grant`).
+   *  The run is created in that call's chat session (its approval cards show there), with the call's message as this
+   *  turn's user message; your `prompt` reaches the model as an extra instruction for this run only. `sessionId` must
+   *  be the call's session or omitted; `agentSlug`, `engineId`, `planMode`, `readOnly`, `resumeSessionId` and
+   *  `parentSessionId` are refused. The session's settings are not changed. */
+  voiceGrant?: string;
 }
 /** Consent state for task pre-authorization. 'granted-all' = the 'all' level (includes the standard one).
  *  'unknown' = the record could not be read; treat it as not granted. */
@@ -91,6 +98,45 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
     if (decode(run.input).pluginOwner !== owner) await ownedSession(run.session_id, userId);
     return run;
   };
+  /** Live control: a run in a voice call's own session, on a grant the engine minted for this plugin (voiceLiveControl.ts).
+   *  The session row is never changed; the grant's message and agent config are used, not the plugin's. */
+  const startInCall = async (p: PluginRunStart): Promise<{ sessionId: string; runId: string }> => {
+    if (p.agentSlug || p.engineId || p.planMode || p.readOnly || p.resumeSessionId || p.parentSessionId) throw new Error('Not available for a call task');
+    const grant = peekLiveGrant(p.voiceGrant, owner, p.userId);
+    if (!grant) throw new Error('Call task grant is invalid or expired');
+    if (p.sessionId && p.sessionId !== grant.sessionId) throw new Error('Call task grant is for another session');
+    const sessionId = grant.sessionId, runId = p.requestId || randomUUID();
+    if (!uuid.test(runId)) throw new Error('Invalid request ID');
+    const key = `${owner}:${sessionId}`;
+    const before = locks.get(key) || Promise.resolve();
+    const work = before.catch(() => {}).then(async () => {
+      check();
+      const existing = await getRun(runId);
+      if (existing) {
+        if (existing.user_id !== p.userId || existing.session_id !== sessionId || decode(existing.input).pluginOwner !== owner) throw new Error('Request ID already used');
+        return { sessionId, runId };
+      }
+      if ((await deps().state.getSessionOwner(sessionId)) !== p.userId) throw new Error('Session not found');
+      const modelId = p.modelId || grant.modelId;
+      if (!modelId) throw new Error('Select a model');
+      const agentConfig = { ...grant.agentConfig, pluginToolNames: p.toolNames || [] };
+      const preauth = p.preauthorizeOwnTools === true || p.preauthorizeOwnTools === 'all';
+      const hint = [grant.ephemeralHint, `Instructions for this task from the ${owner} plugin:\n${p.prompt.trim()}`].filter(Boolean).join('\n\n');
+      check();
+      await createRun({ id: runId, sessionId, userId: p.userId, appId: grant.appId, modelId, assistantMessageId: randomUUID(),
+        input: { pluginOwner: owner, origin: 'client', approvalTray: true, liveControl: true, message: grant.message,
+          userMessageId: grant.userMessageId || randomUUID(), attachments: [], agentConfig, ephemeralHint: hint, ...(preauth ? { pluginPreauth: true } : {}) } });
+      consumeLiveGrant(p.voiceGrant!);
+      if (preauth) registerRunPreauth(runId, { owner, userId: p.userId, sessionId, alive, ...(p.preauthorizeOwnTools === 'all' ? { level: 'all' as const } : {}) });
+      try {
+        const { enqueueRun } = await import('../services/agentLoop.js');
+        enqueueRun(sessionId, runId);
+      } catch (e) { if (preauth) clearRunPreauth(runId); throw e; }
+      return { sessionId, runId };
+    });
+    locks.set(key, work);
+    try { return await work; } finally { if (locks.get(key) === work) locks.delete(key); }
+  };
   return {
     async context(sessionId: string, userId: string): Promise<PluginRunContext> {
       check();
@@ -117,6 +163,8 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
       if (!p.userId || !p.prompt?.trim() || p.prompt.length > 100_000 || !path.isAbsolute(p.cwd)) throw new Error('User, prompt and absolute project directory are required');
       if (p.agentSlug && p.engineId) throw new Error('Choose an Agent or an external engine');
       if (p.toolNames && (!Array.isArray(p.toolNames) || p.toolNames.some(n => n !== 'ask_user' && !ownedTools().includes(n)))) throw new Error('Only this plugin\'s tools can be bridged');
+      // A voice call's task: its own path (the call's session, the engine's grant); the checks below are for task sessions.
+      if (p.voiceGrant !== undefined) return startInCall(p);
       if (p.resumeSessionId && (!p.engineId || !/^[a-zA-Z0-9_-]{1,160}$/.test(p.resumeSessionId))) throw new Error('Invalid external session');
       if (p.engineId && p.planMode) throw new Error('External engines do not support plan mode');
       if (p.engineId && (isHostSandboxRestricted() || !deps().engines?.list().some(e => e.id === p.engineId && e.available))) throw new Error('External engine is unavailable');

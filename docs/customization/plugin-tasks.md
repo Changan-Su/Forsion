@@ -27,6 +27,13 @@ description: 插件在桌面本地创建隐藏任务会话、Git 工作区与定
 
 `preauthorizeOwnTools: 'all'` 再多申请一级「全不问」：这个任务里，上面那些工具的 `confirmRequired` 要求确认的调用也直接执行（发送、删除、付款、输密码都不再问）。它要用户另给一次「全不问」级的同意，同意卡是另一段明说这些动作会不经询问直接做的文案，时机和规矩同上（只能本机答，插件答不了）；没拿到这一级就按标准预授权走，`confirmRequired` 照问；拒绝这张卡不影响已有的标准同意。这一级只对申请了 `'all'` 的任务生效，只申请标准的任务看到的照旧是 `granted`。`runs.revokePreauthConsent(userId, { level: 'all' })` 只撤这一级。旧引擎不认 `'all'`（整个预授权不生效）。没有专门的能力标志：旧引擎也有 `preauthConsent`，只有它答过 `granted-all` 才说明这台引擎认级别；在那之前别带 `{ level: 'all' }` 去撤，旧引擎会忽略这个参数、把标准同意一起撤掉（方向是收紧，用户要重新同意）。只认 `granted` 的旧写法要改成 `granted` 和 `granted-all` 都算同意。
 
+### 语音通话「实时操控」
+
+本机引擎上，插件可以经 `ctx.sdk.voice.provideLiveControl(provider)` 接手语音通话里的「实时操控」：用户在通话小窗里打开这个开关后，通话里交给 Tangu 的事改由你的 provider 起任务。整台引擎只有一个 provider（已有别的启用中的插件登记过就抛错），插件停用时自动注销。provider 要实现四个方法：`availability(userId)` 回 `ready` / `companion-off` / `unavailable`（抛错或别的值都按 `unavailable`，通话里的开关灰掉）；`start(task, sink)` 起这件事（这通电话已有一件在做时先确认停掉旧的再起新的），带 `runId` 返回；`stop(userId, callId)` 停掉这通电话在做的事，确认停了回 `true`；`callEnded(userId, callId)` 在挂断 / 断线时调，停掉它的事、收起你的界面。`sink.progress(line)` 回一句很短的进度（通话模型可能念出来，太密的会被丢掉），`sink.hangUp()` 表示用户在你的原生界面上挂断了，整通电话结束。
+
+起任务用 `runs.start({ ..., voiceGrant: task.grant })`：凭证由引擎一次性铸给你的插件，60 秒内、建出任务前有效；任务落在这通电话自己的会话里（审批卡、同意卡出在那里），本轮用户消息就是通话里那句话，你的 `prompt` 只作为这个任务的附加指令给模型，会话设置一个字不改。`sessionId` 只能不给或给通话的会话；`agentSlug`、`engineId`、`planMode`、`readOnly`、`resumeSessionId`、`parentSessionId` 一律拒。`toolNames`、`modelId`、`preauthorizeOwnTools` 照常（不给 `modelId` 用会话的模型）。手机 / 网页经服务端网关的通话没有这条路，开关不出现。
+
+
 `confirmRequired(args, call)` 只在申请了预授权的本插件任务里、对本插件自己的实现调用，别处不调用、照用户的审批设置走。返回非空字符串就必须有人确认（字符串显示在卡上），抛错或返回其他值也按要确认处理；它压过预授权、会话「总是允许」、自定义放行规则和完全自动，无人值守 / 远程任务直接拒绝这次调用。这种卡在任务主循环里只能经插件批准（`runs.answerApproval(..., 'approve', { source: 'native-gesture' })`，只用于用户在你自己的原生界面上的真实点击或按键），宿主卡只给拒绝；子代理里的调用照样检查，但出的是普通宿主卡，插件答不了。`call.preauthorized` 用的就是引擎跳过逐次审批的同一个判断。批准后执行时 `ctx.userConfirmedCall === true`，动手前再核一次目标。
 
 `runs.approvals(runId, userId)` 列出本插件任务里待答的审批，`canApprove` / `canReject` 和 `answerApproval` 的判断完全一致。这些方法在旧引擎上没有：先判断是否存在，没有就请用户在 Forsion 里处理审批。

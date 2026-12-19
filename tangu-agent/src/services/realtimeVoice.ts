@@ -44,6 +44,7 @@ import { createMemoryRepository } from './memoryRepository.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
 import { wellFormed } from '../llm/wellFormedJson.js';
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
+import { endLiveControlCall, liveControlAvailability, startLiveControl, stopLiveControl, type LiveControlAvailability, type LiveControlSink } from './voiceLiveControl.js';
 
 export const REALTIME_PATH = '/agent/realtime';
 /** 子协议鉴权:客户端 new WebSocket(url, [REALTIME_BEARER_PROTOCOL, token]);握手里必须把这个名字回给它,否则浏览器当握手失败。 */
@@ -70,6 +71,22 @@ const ASK_TANGU = {
   },
 };
 
+/** 实时操控开着时的 ask_tangu:多一句「能操作这台电脑」和「改口 = 再调一次」。不开时用上面那份,一字不变。 */
+const ASK_TANGU_LIVE = {
+  ...ASK_TANGU,
+  description: "Hand a task to Tangu, the agent that can use the user's computer, files, notes, apps, the web and tools. Live control is on: Tangu can also operate this computer directly (open apps, click, type, send things in any app on the screen). While a task is running, calling this again replaces it with the new complete task. Returns later with the result.",
+};
+const STOP_TANGU = {
+  type: 'function',
+  name: 'stop_tangu',
+  description: 'Stop the task Tangu is doing on the computer right now. Use it when the user tells you to stop or cancel.',
+  parameters: { type: 'object', properties: {}, required: [] },
+};
+/** 实时操控开着时系统提示多的那一段(英文:给模型看的)。 */
+export const LIVE_CONTROL_INSTRUCTIONS = 'Live control is on: Tangu can operate the user\'s computer right now (open apps, click, type, send things). Hand such requests to ask_tangu with a complete task and say in a few words that you\'re on it. While Tangu works you get short "[Tangu progress]" notes: say each in a few words, or stay silent if it adds nothing. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user\'s approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.';
+/** 进度念出来的最短间隔:比这密的丢掉(不排队,过时的进度没人要听)。 */
+const PROGRESS_GAP_MS = Number(process.env.TANGU_REALTIME_PROGRESS_GAP_MS) || 6000;
+
 const clip = (s: string, n: number): string => (s.length > n ? wellFormed(s.slice(0, n)) + '…' : s);
 
 /**
@@ -77,7 +94,7 @@ const clip = (s: string, n: number): string => (s.length > n ? wellFormed(s.slic
  * userId 只在云端多租户用得上(按它取这个人自己的 Agent 与记忆);那里没有「用户画像」那一段 —— 云端的 run 也没有,
  * 而本进程的 USER.md 是服务器自己的文件,不属于任何一个用户。
  */
-export async function buildVoiceInstructions(sessionId: string, agentSlug: string | undefined, userId = ''): Promise<string> {
+export async function buildVoiceInstructions(sessionId: string, agentSlug: string | undefined, userId = '', liveControl = false): Promise<string> {
   const cloud = cloudAgentsEnabled();
   const slug = agentSlug || (cloud ? (await cloudReadAgentsMeta(userId).catch(() => null))?.defaultSlug || '' : readAgentsMeta().defaultSlug);
   // 分身(11-09)走同一个解析器:人设按白名单从本体现读,记忆是它自己的(resolveMemorySlug 对分身恒为它自己)
@@ -108,6 +125,7 @@ export async function buildVoiceInstructions(sessionId: string, agentSlug: strin
     `When a "[Tangu result]" system message arrives, tell the user the gist conversationally. Summarize long output; never read out paths, code or long lists verbatim. If the user interrupts you, stop and listen.`,
     `The user may also type messages during the call; answer those by voice in the same way.`,
   ];
+  if (liveControl) sections.push(LIVE_CONTROL_INSTRUCTIONS);
   if (def?.soul?.trim()) sections.push(`## Your persona\n${clip(def.soul.trim(), 2000)}`);
   // 连着聊天通道的会话不放这两份(同 agentLoop 的 renderAboutHuman({ private }))
   const own = !cloud && !memoryOff && !def?.standInOf && (await channelHub.channelBinding(userId, sessionId)) === false; // 分身按身份不给(不看此刻绑没绑)
@@ -127,7 +145,13 @@ interface StartMsg {
   voice?: string;
   title?: string;
   run: { model_id: string; app_id?: string; agent_config?: Record<string, unknown> };
+  /** 实时操控:开着通话就带上电脑操作。只有带 liveControl 的宿主(本机引擎)认;缺省关。 */
+  live_control?: boolean;
+  /** 界面语言(进度句、插件原生条用)。 */
+  locale?: 'zh' | 'en';
 }
+
+const agentSlugOf = (s: StartMsg): string | undefined => (typeof s.run.agent_config?.agentSlug === 'string' ? s.run.agent_config.agentSlug : undefined);
 
 function validRun(run: any): run is StartMsg['run'] {
   if (typeof run?.model_id !== 'string' || !run.model_id) return false;
@@ -160,6 +184,14 @@ export interface RealtimeVoiceHost {
   endpoint(model: string, caller: RealtimeCaller): { url: string; headers: Record<string, string> };
   /** 把委派的 run 起起来,回它的 id(之后通话按这个 id 等结果)。 */
   startRun(run: DelegatedRun, caller: RealtimeCaller): Promise<string>;
+  /** 实时操控(在这台电脑上点击、输入):只有本机引擎有;没有它的宿主(服务端网关:手机 / 网页)忽略通话里的开关。 */
+  liveControl?: LiveControlHost;
+}
+export interface LiveControlHost {
+  availability(userId: string): Promise<LiveControlAvailability>;
+  start(run: DelegatedRun & { callId: string; locale?: 'zh' | 'en' }, caller: RealtimeCaller, sink: LiveControlSink): Promise<string>;
+  stop(userId: string, callId: string): Promise<boolean>;
+  callEnded(userId: string, callId: string): void;
 }
 
 const localHost: RealtimeVoiceHost = {
@@ -177,6 +209,16 @@ const localHost: RealtimeVoiceHost = {
     });
     enqueueRun(r.sessionId, runId);
     return runId;
+  },
+  liveControl: {
+    availability: (userId) => liveControlAvailability(userId),
+    start: async (r, { userId }, sink) => (await startLiveControl({
+      userId, callId: r.callId, sessionId: r.sessionId, task: r.task, ...(r.locale ? { locale: r.locale } : {}),
+      grant: { appId: r.appId, modelId: r.modelId, message: r.task, agentConfig: r.agentConfig,
+        ...(r.userMessageId ? { userMessageId: r.userMessageId } : {}), ...(r.ephemeralHint ? { ephemeralHint: r.ephemeralHint } : {}) },
+    }, sink)).runId,
+    stop: (userId, callId) => stopLiveControl(userId, callId),
+    callEnded: (userId, callId) => endLiveControlCall(userId, callId),
   },
 };
 
@@ -246,6 +288,8 @@ const RETRYABLE_UPSTREAM = /^<5\d{4}>|InternalError|ModelServingError/;
 /** `<400> InternalError.Algo.InvalidParameter: Voice … is not supported` 这类请求本身不对的,名字里带 InternalError 也不重连(重连一百次也是同一个错)。 */
 export const retryableUpstream = (code: number, why: string): boolean => !/^<4\d\d>/.test(why) && (code === 1011 || RETRYABLE_UPSTREAM.test(why));
 const MAX_RECONNECTS = 2;
+/** 用户在实时操控的原生条上点了挂断:正常收线,不是错误(客户端照「对方收线」收起)。 */
+export const LIVE_HANG_UP = 'hung up';
 /** 多久 ping 一次客户端(上一个没回就收线)。台架经 TANGU_REALTIME_PING_MS 调短。 */
 const CLIENT_PING_MS = Number(process.env.TANGU_REALTIME_PING_MS) || 20_000;
 /** 上游握手被拒时给客户端的原因:正文带 { detail } 就写成 `<状态码> detail`(与云端中转接通后挂断的 reason 同一个写法),否则只报状态码。 */
@@ -281,6 +325,16 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   };
   let pendingReply = ''; // 本次 response 的语音转写,等 response.done 再决定落不落库
   let skipNextReply = false; // 我们补要的那句「我去处理」不落库
+  // 实时操控(只有带 liveControl 的宿主 = 本机引擎):开关、这通电话的 id、正在做的那件事。
+  // liveSeq 递增 = 之前那件作废(改口 / 停 / 关开关 / 挂断):它的结果、进度不再播报。
+  const liveHost = host.liveControl;
+  const callId = uuidv4();
+  let live = false;
+  let liveEver = false;
+  let liveSeq = 0;
+  let liveRun: { seq: number; runId?: string } | null = null;
+  let lastProgressAt = 0;
+  let userSpeaking = false;
 
   const toClient = (o: unknown): void => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(o)); };
   const toUpstream = (o: unknown): void => { if (upstream?.readyState === WebSocket.OPEN) upstream.send(JSON.stringify(o)); };
@@ -288,6 +342,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     if (closed) return;
     closed = true;
     toClient({ type: 'end', reason });
+    // 挂断 / 断线 / 关窗:这通电话的实时操控一并收掉(插件停掉在做的事、收起原生条)。没开过就不打扰插件。
+    if (liveEver && liveHost) { liveSeq++; liveRun = null; liveHost.callEnded(userId, callId); }
     unsubs.forEach((u) => u());
     try { upstream?.close(); } catch { /* ignore */ }
     try { client.close(); } catch { /* ignore */ }
@@ -349,16 +405,32 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     }
     const profile = resolveProfile(s.run.app_id);
     if (!profile) throw new Error(`unknown app_id: ${s.run.app_id}`);
-    const runId = await host.startRun({
+    const run: DelegatedRun = {
       sessionId: s.session_id, appId: profile.appId, modelId: s.run.model_id, task, userMessageId: reuse || undefined, agentConfig: s.run.agent_config || {},
       // 只进本 run 的模型上下文、不进聊天记录(agent_runs.input 里随 run 留一份):改正没成(没交原话 / 存储不支持)时,Tangu 也拿得到实时模型的理解。
       ...(voiced ? { ephemeralHint: `This request came from a voice call. The user's message above is a speech-recognition transcript and may contain mishearings. The voice assistant understood the request as: "${clip(task, 1000)}". If they differ, follow the voice assistant's understanding.` } : {}),
-    }, caller);
+    };
+    if (live && liveHost) return delegateLive(run);
+    const runId = await host.startRun(run, caller);
     if (closed) return;
+    const done = waitRun(runId);
+    toClient({ type: 'tangu.run', status: 'started', run_id: runId, task });
+    try {
+      const result = (await done).trim() || '(no output)';
+      toClient({ type: 'tangu.run', status: 'done', run_id: runId, task });
+      // 结果常以 run 动手前那句「我先看看」开头(低思考档尤甚);不点明「已经办完」,实时模型会照着那句再说一遍「正在查看」(10-02 live 实测)。
+      report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`);
+    } catch (e: any) {
+      toClient({ type: 'tangu.run', status: 'error', run_id: runId, task });
+      report(`The task failed: ${e?.message || e}`);
+    }
+  };
+
+  const waitRun = (runId: string): Promise<string> => {
     // 等它的结果:听事件,同时看库里的终态 —— run 可能在我们订阅之前就结束了(网关上 run 由 worker 建,id 回来才订阅得上;
     // 网关多实例时事件还可能落在别的实例),只听事件会一直等下去。
     // ponytail: 5 秒查一次库;要更快就给 stateStore 加终态通知。
-    const done = new Promise<string>((resolve, rejectRun) => {
+    return new Promise<string>((resolve, rejectRun) => {
       let settled = false;
       const stop = (): void => { settled = true; off(); clearInterval(poll); unsubs.delete(stop); };
       const off = subscribe(runId, (ev) => {
@@ -378,15 +450,88 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       unsubs.add(stop);
       void look();
     });
-    toClient({ type: 'tangu.run', status: 'started', run_id: runId, task });
+  };
+
+  // ---- 实时操控 ----
+  /** 插件回传的一句进度:先给客户端;通话模型此刻没在说、用户没在说、离上一句够久,才让它念(不排队,过时的丢掉)。念的那句不落库。 */
+  const progress = (seq: number, line: unknown): void => {
+    if (closed || seq !== liveSeq || typeof line !== 'string' || !line.trim()) return;
+    const text = clip(line.trim(), 200);
+    toClient({ type: 'tangu.live', state: 'progress', line: text });
+    const now = Date.now();
+    if (responding || userSpeaking || upstream?.readyState !== WebSocket.OPEN || now - lastProgressAt < PROGRESS_GAP_MS) return;
+    lastProgressAt = now;
+    toUpstream({ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: `[Tangu progress] ${text}` }] } });
+    skipNextReply = true;
+    requestResponse();
+  };
+
+  /** 停掉这通电话正在做的事(stop_tangu / 关开关)。之前那件的结果不再播报。 */
+  const stopLive = async (): Promise<boolean> => {
+    const cur = liveRun;
+    liveSeq++;
+    liveRun = null;
+    if (cur?.runId) toClient({ type: 'tangu.run', status: 'stopped', run_id: cur.runId });
+    toClient({ type: 'tangu.live', state: 'stopped' });
+    return liveHost!.stop(userId, callId);
+  };
+
+  /** 开着实时操控时的委派:交给插件(它先确认停掉这通电话在做的旧事,再起新的)。run 落在这通电话的会话里。 */
+  const delegateLive = async (run: DelegatedRun): Promise<void> => {
+    const seq = ++liveSeq;
+    const prev = liveRun;
+    liveRun = { seq };
+    if (prev?.runId) toClient({ type: 'tangu.run', status: 'stopped', run_id: prev.runId });
+    lastProgressAt = Date.now(); // 「我来」刚说过
+    const sink: LiveControlSink = { progress: (line) => progress(seq, line), hangUp: () => end(LIVE_HANG_UP) };
+    let runId: string;
     try {
-      const result = (await done).trim() || '(no output)';
-      toClient({ type: 'tangu.run', status: 'done', run_id: runId, task });
-      // 结果常以 run 动手前那句「我先看看」开头(低思考档尤甚);不点明「已经办完」,实时模型会照着那句再说一遍「正在查看」(10-02 live 实测)。
-      report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`);
+      runId = await liveHost!.start({ ...run, callId, ...(start?.locale === 'zh' || start?.locale === 'en' ? { locale: start.locale } : {}) }, caller, sink);
     } catch (e: any) {
-      toClient({ type: 'tangu.run', status: 'error', run_id: runId, task });
+      if (closed || seq !== liveSeq) return;
+      liveRun = null;
+      toClient({ type: 'tangu.run', status: 'error', task: run.task, error: e?.message || String(e) });
+      toClient({ type: 'tangu.live', state: 'failed' });
+      report(`The task could not be started: ${e?.message || e}`);
+      return;
+    }
+    if (closed || seq !== liveSeq) return; // 起的时候被改口 / 停掉了:插件已经处理,不再播报
+    liveRun = { seq, runId };
+    const done = waitRun(runId);
+    toClient({ type: 'tangu.run', status: 'started', run_id: runId, task: run.task });
+    toClient({ type: 'tangu.live', state: 'acting', run_id: runId });
+    let result: string;
+    try { result = (await done).trim() || '(no output)'; } catch (e: any) {
+      if (closed || seq !== liveSeq) return;
+      liveRun = null;
+      toClient({ type: 'tangu.run', status: 'error', run_id: runId, task: run.task });
+      toClient({ type: 'tangu.live', state: 'failed', run_id: runId });
       report(`The task failed: ${e?.message || e}`);
+      return;
+    }
+    if (closed || seq !== liveSeq) return;
+    liveRun = null;
+    toClient({ type: 'tangu.run', status: 'done', run_id: runId, task: run.task });
+    toClient({ type: 'tangu.live', state: 'done', run_id: runId });
+    report(`Task complete. Tangu's final answer follows; tell the user now (any opening "let me check" line was said before the work, ignore it):\n${result}`);
+  };
+
+  /** 当前能不能开:读不到 = unavailable。 */
+  const availability = async (): Promise<LiveControlAvailability> => (liveHost ? await liveHost.availability(userId).catch(() => 'unavailable' as const) : 'unavailable');
+
+  /** 通话中开 / 关实时操控(Mini 里的开关)。开要此刻能接活;关会停掉在做的事。之后换一份系统提示和工具。 */
+  const setLive = async (on: boolean): Promise<void> => {
+    const a = await availability();
+    if (closed) return;
+    if (on && (a !== 'ready' || !liveHost)) { toClient({ type: 'live.state', on: live, availability: a }); return; }
+    const changed = live !== on;
+    live = on;
+    if (on) liveEver = true;
+    if (!on && liveRun) void stopLive();
+    toClient({ type: 'live.state', on: live, availability: a });
+    if (changed && start && upstream?.readyState === WebSocket.OPEN) {
+      const instructions = await buildVoiceInstructions(start.session_id, agentSlugOf(start), userId, live);
+      if (!closed) toUpstream({ type: 'session.update', session: { instructions, tools: live ? [ASK_TANGU_LIVE, STOP_TANGU] : [ASK_TANGU] } });
     }
   };
 
@@ -400,7 +545,11 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         return;
       case 'input_audio_buffer.speech_started':
         // 用户开口:模型还在生成就掐掉(客户端那边同时清空播放队列)。
+        userSpeaking = true;
         if (responding) toUpstream({ type: 'response.cancel' });
+        break;
+      case 'input_audio_buffer.speech_stopped':
+        userSpeaking = false;
         break;
       case 'response.created':
         responding = true;
@@ -426,6 +575,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         break;
       }
       case 'input_audio_buffer.committed':
+        userSpeaking = false;
         if (typeof m.item_id === 'string') { lastUserItem = m.item_id; userRow(m.item_id); }
         break;
       case 'conversation.item.input_audio_transcription.completed': {
@@ -447,6 +597,13 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         pendingReply += String(m.transcript || '');
         break;
       case 'response.function_call_arguments.done': {
+        // 只有开着实时操控时才给了这个工具;关着时模型凭空调来的照「没在做」答,什么也不停。
+        if (m.name === 'stop_tangu') {
+          const running = live && !!liveHost && !!liveRun;
+          toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify(running ? { status: 'stopping' } : { status: 'nothing running' }) } });
+          if (running) void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task stopped. Tell the user to check the screen.'); });
+          break;
+        }
         if (m.name !== 'ask_tangu') break;
         delegatedItem = lastUserItem;
         let task = '', heard = '';
@@ -477,6 +634,14 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     }
     let ep: { url: string; headers: Record<string, string> };
     try { ep = host.endpoint(s.model, caller); } catch (e: any) { return end(e?.message || String(e)); }
+    // 实时操控:只有本机引擎认;带着开关拨进来的,此刻能接活才开。告诉客户端能不能开(没有这条消息 = 宿主不支持)。
+    if (liveHost) {
+      const a = await availability();
+      if (closed) return;
+      live = s.live_control === true && a === 'ready';
+      liveEver = live;
+      toClient({ type: 'live.state', on: live, availability: a });
+    }
     await connect(s, ep);
   };
 
@@ -484,8 +649,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   // 新上游的指令按库里最近的对话现拼,上下文接得上;断在一句还没答完(也没委派出去)的话上,把那句重新喂进去。
   // ponytail: 断在结果播报中途的那条 [Tangu result] 不重放;真有人报「办完了没念」再补。
   const connect = async (s: StartMsg, ep: { url: string; headers: Record<string, string> }, replay?: string): Promise<void> => {
-    const agentSlug = typeof s.run.agent_config?.agentSlug === 'string' ? s.run.agent_config.agentSlug : undefined;
-    const instructions = await buildVoiceInstructions(s.session_id, agentSlug, userId);
+    const instructions = await buildVoiceInstructions(s.session_id, agentSlugOf(s), userId, live);
     if (closed) return;
     const up = new WebSocket(ep.url, { headers: ep.headers });
     upstream = up;
@@ -500,7 +664,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
           output_audio_format: 'pcm',
           input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
           turn_detection: { type: 'server_vad', threshold: 0.5, silence_duration_ms: 600 },
-          tools: [ASK_TANGU],
+          tools: live ? [ASK_TANGU_LIVE, STOP_TANGU] : [ASK_TANGU],
         },
       });
       toClient({ type: 'ready' });
@@ -558,6 +722,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       let m: any;
       try { m = JSON.parse(data.toString()); } catch { return; }
       if (m?.type === 'run' && validRun(m.run)) start.run = { ...m.run, app_id: start.run.app_id };
+      else if (m?.type === 'live' && typeof m.on === 'boolean') void setLive(m.on).catch((e) => console.warn('[realtime] live control switch failed:', e?.message || e));
+      else if (m?.type === 'live.check' && liveHost) void availability().then((a) => { if (!closed) toClient({ type: 'live.state', on: live, availability: a }); });
       else if (m?.type === 'text' && typeof m.text === 'string' && m.text.trim() && upstream?.readyState === WebSocket.OPEN) sendText(clip(m.text.trim(), 4000));
       return;
     }

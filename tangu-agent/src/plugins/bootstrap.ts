@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { deps } from '../seams/runtime.js';
 import { forsionSharedDir, pluginsDir, tanguHome } from '../core/tanguHome.js';
 import { createPluginRuns, pluginEngines } from './runs.js';
+import { provideLiveControl } from '../services/voiceLiveControl.js';
 import { createPluginWorkspaces } from './workspaces.js';
 import { createPluginAutomation } from './automation.js';
 import { setTemplateEngineHost } from './automationTemplates.js';
@@ -72,7 +73,7 @@ import type { CloudBrainServices } from '../seams/cloudBrain.js';
 import type { BillingServices } from '../seams/billing.js';
 
 /** 按引用的运行时构建块——核心同一模块图（见文件头 P0）。 */
-const sdk: Omit<TanguSdk, 'runs' | 'engines' | 'workspaces' | 'automation'> = {
+const sdk: Omit<TanguSdk, 'runs' | 'engines' | 'workspaces' | 'automation' | 'voice'> = {
   validateBrowserUrl,
   createTanguModule,
   createHttpBrain,
@@ -286,6 +287,15 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
     channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true },
     toolCapabilities: { approvalEdit: true },
     sdk: { ...sdk, runs: { ...runs, start: p => runs.start({ ...p, ...(p.toolNames ? { toolNames: p.toolNames.map(translateTool) } : {}) }) }, engines: pluginEngines,
+      // 语音通话「实时操控」:owner 取发现目录;停用时 stopEntry 跑 runtimeDisposers 注销。
+      voice: {
+        provideLiveControl: (provider) => {
+          if (inst.disposed) throw new Error('Plugin is disabled');
+          const off = provideLiveControl(id, provider, () => !inst.disposed);
+          inst.runtimeDisposers.push(off);
+          return off;
+        },
+      },
       automation: {
         ...automation,
         save: (key, input) => automation.save(key, { ...input, tool: translateTool(input.tool) }),

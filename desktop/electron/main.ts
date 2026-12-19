@@ -3013,6 +3013,8 @@ const MINI_PEEK = 14 // 折叠后露出可辨识的把手宽度,避免 8px 细�
 const MINI_TRIGGER_PAD = 6 // 悬停触发容差(薄条外扩,好点中)
 const MINI_HYSTERESIS = 28 // 展开后离开迟滞(出界超此才折叠,修「一动就弹回」)
 
+/** 被语音通话「实时操控」藏起来的通话小窗(window:callTuck)。 */
+const callTucked = new WeakSet<BrowserWindow>()
 function liveMinis(): MiniEntry[] { return [...minis.values()].filter((m) => !m.win.isDestroyed()) }
 function miniWindows(): BrowserWindow[] { return liveMinis().map((m) => m.win) }
 function isMiniWindow(w: BrowserWindow | null | undefined): boolean { return !!w && liveMinis().some((m) => m.win === w) }
@@ -6811,6 +6813,15 @@ app.whenReady().then(async () => {
     if (a) uiAppearance = a
   })
   ipcMain.on('window:closeSelf', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
+  // 语音通话「实时操控」:操控开始时通话小窗收起(只能藏,不能关:关窗 = 通话结束),做完回来、不抢焦点。只认通话那扇自己发的;
+  // 回来只回被它自己藏起来的那次(人自己 ⌘⇧M 藏的不替他叫出来)。
+  ipcMain.on('window:callTuck', (e, hidden: unknown) => {
+    if (!isTrustedSender(e) || typeof hidden !== 'boolean') return
+    const m = miniBySender(e.sender)
+    if (!m || m.key !== VOICE_CALL_VIEW || m.win.isDestroyed()) return
+    if (hidden) { if (m.win.isVisible()) { m.win.hide(); callTucked.add(m.win) } }
+    else if (callTucked.delete(m.win) && !m.win.isVisible()) m.win.showInactive()
+  })
   // Computer Use 悬浮小画面(宿主私有桥;插件作者手册里没有它):只响应 open(),插件不在 → false、不上屏
   ipcMain.handle('computerUsePip:open', (e, run?: unknown) => {
     if (!isTrustedSender(e) || computerUsePip.owns(e.sender.id)) return false

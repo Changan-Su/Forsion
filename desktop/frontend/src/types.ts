@@ -1303,6 +1303,8 @@ declare global {
       /** 本机外观报给主进程(已配对的 Forsion Clip 经 /unit/appearance 跟随)。只有桌面 preload 有。 */
       reportUiAppearance?(appearance: { skin: string; bg: string; mode: 'light' | 'dark' }): void
       closeSelf?(): void
+      /** 语音通话小窗:实时操控开始时收起(不挂断),做完回来。 */
+      callTuck?(hidden: boolean): void
       miniResize?(edge: string | null, start?: boolean, cursor?: { x: number; y: number; radius?: number }): void
       trackViewDrag?(viewType: string | null): void
       dropView?(view: WindowView): Promise<{ routed: boolean }>
