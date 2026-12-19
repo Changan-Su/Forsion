@@ -3,7 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
-import { installChatModeRenders, parseChatModeRender } from '../../views/chatModes'
+import { installChatModeRenders, isPluginModeId, parseChatModeRender } from '../../views/chatModes'
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
 import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
@@ -3623,13 +3623,35 @@ export const usePluginStore = create<PluginState>((set, get) => {
               if (!ctxAlive()) return
               const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
               const owners = [pluginId, bundle?.dir, ...((bundle?.enginePlugins ?? []) as unknown[])].filter((x): x is string => typeof x === 'string' && !!x)
-              const items = parseChatModeRender(owners, def)
+              // 卡片按生效 id 登记(ctx.summary.registerCard),声明里写包名的卡改写成 plugin:<pluginId>:<卡>
+              const items = parseChatModeRender(owners, def, pluginId)
               if (!items.length) return
               void localEngineTarget(10_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
                 if (!open || !ctxAlive()) return
                 scope.own('registration', installChatModeRenders(items), 'chatMode')
               })
             },
+            // 另开一条本包模式的会话(草稿不发送):modeId 是短名,只拼本包引擎插件名下的完整 id,开不了别家的模式。
+            ...(readTangu()?.startChatMode
+              ? {
+                  startChatMode: async (modeId: string, opts?: { draft?: string }): Promise<{ ok: boolean; error?: string; sessionId?: string }> => {
+                    try {
+                      if (!ctxAlive()) return { ok: false, error: 'plugin disabled' }
+                      if (typeof modeId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(modeId)) return { ok: false, error: 'invalid mode id' }
+                      const probe = readTangu()
+                      if (!probe?.startChatMode) return { ok: false, error: 'startChatMode is not available on this host' }
+                      const engines = ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
+                        .filter((x): x is string => typeof x === 'string' && !!x)
+                      const modes = engines.map((e) => `plugin:${e}/${modeId}`).filter((id) => isPluginModeId(id))
+                      if (!modes.length) return { ok: false, error: 'this plugin has no engine plugin' }
+                      const draft = typeof opts?.draft === 'string' ? opts.draft : undefined
+                      return await probe.startChatMode({ modes, ...(draft ? { draft } : {}), alive: ctxAlive })
+                    } catch (e) {
+                      return { ok: false, error: String((e as { message?: unknown } | null)?.message ?? e) }
+                    }
+                  },
+                }
+              : {}),
             subscribeAgentStatus: (cb: (s: TanguAgentStatus) => void, sid?: TanguSessionTarget): (() => void) => {
               if (!ctxAlive()) return () => {}
               return scope.own('subscription', readTangu()?.subscribeAgentStatus?.(cb, sid) ?? (() => {}), 'agentStatus')

@@ -90,8 +90,10 @@ function deepFreeze<T>(v: T): T {
 
 /** 校验一份渲染声明,得出每个所有者名下那一份(冻结,只含数据;terms 单独取,必须是函数本身,不经访问器)。
  *  owners = 同一个包的全部名字(界面插件 id、包目录名、包内引擎插件 id):模式名按每个名字各登记一份,
- *  卡片前缀 `plugin:<名字>:` 属于其中任何一个都算这个包自己的卡。 */
-export function parseChatModeRender(owners: string | readonly string[], def: unknown): Array<ChatModeRender & { plugin: string }> {
+ *  卡片前缀 `plugin:<名字>:` 属于其中任何一个都算这个包自己的卡。
+ *  cardOwner = 这次激活的生效插件 id(商店装的是 `market-…`,和 `ctx.summary.registerCard` 登记卡片用的同一个):
+ *  给了就把本包的卡统一改写成 `plugin:<cardOwner>:<卡>`,声明里写包名也能对上实际登记的卡。 */
+export function parseChatModeRender(owners: string | readonly string[], def: unknown, cardOwner?: string): Array<ChatModeRender & { plugin: string }> {
   const names = [...new Set(typeof owners === 'string' ? [owners] : owners)].filter((x) => typeof x === 'string' && !!x)
   if (!names.length || !def || typeof def !== 'object') return []
   let d: Record<string, any>
@@ -106,6 +108,11 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
   if (typeof d.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(d.id)) return []
   const own = (card: unknown): card is string => typeof card === 'string'
     && (names.some((n) => card.startsWith(`plugin:${n}:`)) || ['summary', 'sources', 'scope', 'desk'].includes(card))
+  const ownerName = (card: string): string | undefined => names.filter((n) => card.startsWith(`plugin:${n}:`)).sort((a, b) => b.length - a.length)[0]
+  const rehome = (card: string): string => {
+    const n = cardOwner ? ownerName(card) : undefined
+    return n ? `plugin:${cardOwner}:${card.slice(`plugin:${n}:`.length)}` : card
+  }
   const body: Omit<ChatModeRender, 'id'> = {}
   if (typeof d.icon === 'string' && /^[a-z0-9-]{1,40}$/.test(d.icon)) body.icon = d.icon
   body.views = ['document']
@@ -122,13 +129,13 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
   const sr = d.surround
   if (sr && typeof sr === 'object') {
     body.surround = {}
-    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) body.surround.head = { kind: 'subject', card: sr.head.card }
+    if (sr.head && sr.head.kind === 'subject' && own(sr.head.card) && sr.head.card.startsWith('plugin:')) body.surround.head = { kind: 'subject', card: rehome(sr.head.card) }
     if (sr.rail && typeof sr.rail === 'object') body.surround.rail = {
       ...(sr.rail.open === 'auto' || sr.rail.open === 'closed' ? { open: sr.rail.open } : {}),
-      ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6) } : {}),
+      ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6).map(rehome) } : {}),
     }
   }
-  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: d.empty.card }
+  if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: rehome(d.empty.card) }
   const out: Array<ChatModeRender & { plugin: string }> = []
   for (const plugin of names) {
     const id = `plugin:${plugin}/${d.id}`
@@ -153,8 +160,8 @@ export function installChatModeRenders(items: ReadonlyArray<ChatModeRender & { p
 }
 
 /** 校验并收下一份渲染声明;不合格的字段丢掉(不报错整份拒,宿主照缺省画)。返回撤销函数。 */
-export function registerChatModeRender(owners: string | readonly string[], def: unknown): () => void {
-  return installChatModeRenders(parseChatModeRender(owners, def))
+export function registerChatModeRender(owners: string | readonly string[], def: unknown, cardOwner?: string): () => void {
+  return installChatModeRenders(parseChatModeRender(owners, def, cardOwner))
 }
 
 export function chatModeRender(modeId: string): (ChatModeRender & { plugin: string }) | undefined {

@@ -3454,10 +3454,16 @@ export interface PluginContext {
      *  only picks how the chat is drawn, from what the host offers: `process` ('inline' | 'folded'), `prose`
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
      *  buttons that only put text in the input box; they never send), `surround.head` ({ kind: 'subject', card })
-     *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`.
+     *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; any name of your package works there, and the host maps it to the id your cards were registered under (a store install uses `market-…`).
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
      *  no session handle. Hosts before 2.15.4 do not have this method. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
+    /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
+     *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in
+     *  your own package can be opened. `draft` is put in the input box and is never sent; the user presses Enter.
+     *  Never throws: when the mode is not available (plugin modes are off, or the engine has not loaded it) you get
+     *  `{ ok: false, error }`. Hosts without Tangu chat do not have this method; feature-detect it. */
+    startChatMode?(modeId: string, opts?: { draft?: string }): Promise<{ ok: boolean; error?: string; sessionId?: string }>
     /** Stop a running agent run (2026-11-13+). Same path as the stop button in the chat input.
      *  - string / `null` / omitted: a session id, same meaning as `agentStatus(sessionId?)` (omitted = the
      *    active session in the main area).

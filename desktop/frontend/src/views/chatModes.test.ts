@@ -31,4 +31,15 @@ describe('registerChatModeRender', () => {
     expect(parseChatModeRender(['p'], getterTerms)[0].terms).toBeUndefined()
     expect(touched).toBe(0)
   })
+  it('商店身份 market-… 下,声明写包名 plugin:forsion-study:progress 改写成生效 id,和 registerCard 登记的对上', () => {
+    const owners = ['market-1234', 'forsion-study', 'study']
+    const def = { id: 'study', surround: { head: { kind: 'subject', card: 'plugin:forsion-study:subject' }, rail: { cards: ['plugin:forsion-study:progress', 'summary', 'plugin:other:x'] } }, empty: { card: 'plugin:study:start' } }
+    const off = registerChatModeRender(owners, def, 'market-1234')
+    const r = chatModeRender('plugin:study/study')
+    expect(r?.surround?.head).toEqual({ kind: 'subject', card: 'plugin:market-1234:subject' })
+    expect(r?.surround?.rail?.cards).toEqual(['plugin:market-1234:progress', 'summary'])
+    expect(r?.empty).toEqual({ card: 'plugin:market-1234:start' })
+    off()
+    expect(parseChatModeRender(owners, def)[0].surround?.rail?.cards).toEqual(['plugin:forsion-study:progress', 'summary'])
+  })
 })
