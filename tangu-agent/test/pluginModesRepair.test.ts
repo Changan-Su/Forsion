@@ -92,3 +92,12 @@ describe('路由与其他入口接线', () => {
     expect(src('tui/app.tsx')).toContain('storedIsPluginMode(await deps().state.getAgentConfig(sessionIdRef.current)');
   });
 });
+
+describe('插件模式点名的宿主工具常驻', () => {
+  it('read_document 在模式里不按需加载;不在模式里照旧', async () => {
+    const { isDeferredIn } = await import('../src/tools/toolRegistry.js');
+    const face = { plugin: 'p', host: new Set(['read_document']), own: new Set<string>() };
+    expect(isDeferredIn({ modeFace: face } as any, 'read_document', true)).toBe(false);
+    expect(isDeferredIn({} as any, 'read_document', true)).toBe(true);
+  });
+});

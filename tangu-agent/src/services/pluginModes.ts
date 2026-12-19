@@ -28,7 +28,7 @@ export function pluginModesEnabled(): boolean {
 
 /** 宿主允许插件模式点名的核心工具。只读、问用户、记忆、时间计算这几类;写文件、命令行、电脑操作、对外发消息第一版都不给。 */
 export const MODE_NAMEABLE_HOST_TOOLS: ReadonlySet<string> = new Set([
-  'read_file', 'list_files', 'search_files', 'glob_files', 'read_tool_output', 'display_file',
+  'read_file', 'list_dir', 'list_files', 'search_files', 'glob_files', 'read_tool_output', 'display_file',
   // web_fetch 不给:第三方契约可以让它把读到的东西拼进网址发出去
   'web_search', 'read_document', 'ask_user', 'get_datetime', 'calculator', 'load_tools',
   'remember', 'log_event', 'read_log', 'todo_write', 'todo_read', 'session_status',

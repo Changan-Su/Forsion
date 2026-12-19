@@ -147,6 +147,8 @@ export function isDeferredIn(ctx: ToolContext, name: string, deferred?: boolean)
   // 而不是可恢复的报错,发现不了就不会去 load。
   // ponytail: 上限=一个工具名。别在这儿续名单 —— 其余按需工具走 load_tools 那条通道即可。
   if (name === 'read_document' && (ctx.subAgentDepth || 0) >= 1) return false;
+  // 插件模式:声明点名的宿主工具一律常驻。工具面已收窄成那几件,再按需加载只会让点名的工具取不到(load_tools 不一定在面里)。
+  if (ctx.modeFace?.host.has(name)) return false;
   return !!deferred || presetOf(ctx.preset).toolFace.deferred.has(name) || (!!ctx.shelvedTools?.has(name) && isShelvable(name));
 }
 
