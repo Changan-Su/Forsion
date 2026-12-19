@@ -56,10 +56,10 @@ export const RuleOriginFacts: React.FC<{ tr: MuseTriggerInfo }> = ({ tr }) => {
     </span>
     {update && <span className="auto-fact auto-fact-line" data-rule-update>
       {t('automation.template.updateAvailable')} ·
-      <button type="button" className="auto-link" aria-expanded={diffOpen} onClick={() => setDiffOpen((v) => !v)}>{t('automation.template.seeChanges')}</button>
+      <button type="button" className="auto-link" data-rule-diff-toggle="" aria-expanded={diffOpen} onClick={() => setDiffOpen((v) => !v)}>{t('automation.template.seeChanges')}</button>
       {inst?.updateBlocked
         ? <span className="auto-fact-note">{t('automation.template.updateBlocked', { reason: inst.updateBlocked })}</span>
-        : <button type="button" className="auto-link auto-link-gap" disabled={busy} onClick={() => void useNew()}>{t('automation.template.useNewVersion')}</button>}
+        : <button type="button" className="auto-link auto-link-gap" data-rule-use-new="" disabled={busy} onClick={() => void useNew()}>{t('automation.template.useNewVersion')}</button>}
     </span>}
     {update && diffOpen && tpl && <span className="auto-fact auto-fact-line auto-template-diff" data-rule-diff>
       <strong>{templateName(tpl)}</strong>
