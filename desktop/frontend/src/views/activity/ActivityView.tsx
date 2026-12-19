@@ -395,10 +395,10 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     { id: 'archive', label: t('inbox.action.archive'), icon: <Archive size={14}/>, disabled: !usable(keys, 'archive'), run: () => bulk(keys, 'archive') },
   ])
   return <section className="act-list">
-    <header><strong>{t('activity.title')}</strong>
-      <RecipientPicker uid={uid} change={next => compact ? local?.setUid(next) : selectFeed(next, null)}/>
-      {!uid && <button className="act-readall" title={t('activity.readAllHint')} disabled={!canReadAll} onClick={() => readAll(readPlan)}>
-        <CheckCheck size={15}/>{t('activity.readAll')}</button>}
+    <header><RecipientPicker uid={uid} change={next => compact ? local?.setUid(next) : selectFeed(next, null)}/>
+      <span className="act-head-gap"/>
+      {!uid && <button className="act-readall" title={t('activity.readAllHint')} aria-label={t('activity.readAll')} disabled={!canReadAll} onClick={() => readAll(readPlan)}>
+        <CheckCheck size={15}/></button>}
       {compact && <><button title={t('activity.open')} onClick={() => void expand()}><Maximize2 size={15}/></button>
         <button title={t('activity.close')} onClick={dismiss ?? close}><X size={15}/></button></>}
     </header>

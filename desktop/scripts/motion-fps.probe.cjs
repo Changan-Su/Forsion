@@ -3,7 +3,7 @@
  * 真 Electron(out/ 产物)+ 桩引擎;每个动作开 / 合各量 REPS 次,复用 check:fps 的两把尺子(lib/fps-trace.cjs):
  * 上屏帧(PipelineReporter,整帧 / 主线程没赶上 / 全丢)+ 主线程去向(脚本 / 样式 / 布局 / 绘制)。
  *
- * 用法:npm run build && node scripts/motion-fps.probe.cjs [--reps=4] [--zoom=1.1] [--only=ribbon,mode,model] [--msgs=80]
+ * 用法:npm run build && node scripts/motion-fps.probe.cjs [--reps=4] [--zoom=1.1] [--only=ribbon,mode,model,activity] [--msgs=80]
  *       [--variants=warm,base,pre903,…]  同一进程里轮流注入样式、交错着量,负载噪声各变量均摊(本机负载高时帧率读数很吵)
  *       FPS_BRIEF=1 只打「层数 / 重绘次数 / 重绘面积」—— 不受负载影响,先看它;FPS_GPU=1 再加光栅 / GPU 线程耗时(吵,trace 大,轮数别多)
  *       FPS_DELTAS=1 打每次的 rAF 帧间隔与长动画帧;FPS_TOP=1 打主线程自耗时前几名。
@@ -38,6 +38,9 @@ const CSS = {
   nomask: `${LABEL} { -webkit-mask-image: none !important; mask-image: none !important; }`,
   nofilter: `${LABEL} { filter: none !important; }`,
   hiddennotr: `.rb:not(.rb-expanded) > :is(.rb-head, .rb-group) .rb-btn > .rb-label { transition: visibility 0s linear var(--menu-exit-duration, 80ms) !important; }`,
+  // 动态弹窗(12-19):去掉毛玻璃 / 去掉进退场动画,看卡在哪
+  popnoblur: `.act-pop { backdrop-filter: none !important; }`,
+  popnoanim: `.act-pop, .act-pop[data-lcl-exit] { animation: none !important; }`,
   noclip: `.rb > :is(.rb-head, .rb-group) .rb-btn { overflow: visible !important; }`,
 }
 const pad = (v, n) => String(v).padStart(n)
@@ -108,6 +111,11 @@ async function main() {
       if (ONLY.includes('mode')) {
         await phase('模式胶囊 开', click('.t2c-pill.mode-pill-btn'), 650)
         await phase('模式胶囊 合', () => win.keyboard.press('Escape'), 500)
+      }
+      if (ONLY.includes('activity')) {
+        // 12-19 用户报动态弹窗开 / 合「卡卡的」:左栏铃铛 → .act-pop(OverlayAt 进场 + 退场替身)
+        await phase('动态 开', click('.rb-btn[data-activity]'), 650)
+        await phase('动态 合', () => win.keyboard.press('Escape'), 500)
       }
       if (ONLY.includes('model')) {
         await phase('模型胶囊 开', click('.composer-chip.model-pill-btn'), 650)

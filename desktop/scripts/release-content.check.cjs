@@ -32,7 +32,7 @@ function check(ok, message) {
   if (!ok) errors.push(message)
 }
 /** Same rules as electron/bundleSignature.ts (kept in sync by hand: this script is CJS and cannot import it). */
-function verifyBundleSignature(dir, publicKeyPem, required) {
+function verifyBundleSignature(dir, publicKeyPem, required, exact = false) {
   let sig
   try { sig = JSON.parse(fs.readFileSync(path.join(dir, 'SIGNATURE'), 'utf8')) } catch (e) { return `no readable SIGNATURE: ${e.message}` }
   if (sig.alg !== 'ed25519' || typeof sig.sig !== 'string' || !sig.files || typeof sig.files !== 'object') return 'SIGNATURE is malformed'
@@ -45,7 +45,23 @@ function verifyBundleSignature(dir, publicKeyPem, required) {
   let ok = false
   try { ok = crypto.verify(null, Buffer.from(canonical, 'utf8'), crypto.createPublicKey(publicKeyPem), Buffer.from(sig.sig, 'base64')) } catch (e) { return `signature check failed: ${e.message}` }
   if (!ok) return 'signature does not match the pinned public key'
-  for (const rel of required) if (!(rel in sig.files)) return `${rel} is not covered by SIGNATURE`
+  const own = (k) => Object.prototype.hasOwnProperty.call(sig.files, k)
+  for (const rel of required) if (!own(rel)) return `${rel} is not covered by SIGNATURE`
+  if (exact) {
+    // 只验签的随包包:目录里除 SIGNATURE 外不许有清单之外的条目(播种用 bundleSignature.ts 的 exact 拒收同样的东西)
+    const parents = new Set(Object.keys(sig.files).flatMap((rel) => rel.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'))))
+    const walk = (rel) => {
+      for (const e of fs.readdirSync(rel ? path.join(dir, ...rel.split('/')) : dir, { withFileTypes: true })) {
+        const child = rel ? `${rel}/${e.name}` : e.name
+        if ((!rel && e.name === 'SIGNATURE' && e.isFile()) || (e.isFile() && own(child))) continue
+        if (e.isDirectory() && parents.has(child)) { const hit = walk(child); if (hit) return hit; continue }
+        return child
+      }
+      return null
+    }
+    const extra = walk('')
+    if (extra) return `${extra} is not covered by SIGNATURE`
+  }
   for (const [rel, digest] of Object.entries(sig.files)) {
     const file = path.join(dir, ...rel.split('/'))
     let stat
@@ -145,6 +161,15 @@ for (const dir of resources) {
     if (bundle.desktop) {
       check(fs.existsSync(path.join(bundleDir, ...bundle.desktop.entry.split('/'))), `${bundle.pkg} desktop entry ${bundle.desktop.entry} missing`)
       const reason = verifyBundleSignature(bundleDir, bundle.desktop.signingKey, [bundle.desktop.entry, 'manifest.json'])
+      check(!reason, `Packaged ${bundle.pkg} is not signed with the pinned key: ${reason}`)
+    }
+    if (bundle.signingKey) {
+      // 只验签、不载主进程:播种按 manifest.main(缺省 main.js)整包验,打包那份验不过 = 装出去就被播种拒掉、插件静默缺失
+      // 与 builtinPlugins.rendererEntry 同口径:缺省 main.js;非字符串拒;字符串要求已是规范相对路径(运行时会规整的写法这里直接拒,宁严)
+      const main = manifest.main === undefined || manifest.main === null || manifest.main === '' ? 'main.js' : manifest.main
+      const entryOk = typeof main === 'string' && path.posix.normalize(main) === main && !main.startsWith('/') && !main.startsWith('../')
+      check(entryOk, `Packaged ${bundle.pkg} manifest main ${JSON.stringify(manifest.main)} is not a plain relative path`)
+      const reason = entryOk ? verifyBundleSignature(bundleDir, bundle.signingKey, ['manifest.json', main], true) : null
       check(!reason, `Packaged ${bundle.pkg} is not signed with the pinned key: ${reason}`)
     }
   }

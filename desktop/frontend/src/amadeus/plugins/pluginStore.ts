@@ -22,7 +22,7 @@ import { registerAppearance, clearPluginAppearance, useAppearance } from '../../
 
 import { create } from 'zustand'
 import { normalizeWidget } from './widgetFaces'
-import { onOpenTarget, prepareOpenTarget } from './openTargets'
+import { onOpenTarget, openSpaceWithTarget } from './openTargets'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { pluginHostPath } from './hostPaths'
 import { ownedChannelPatch, pluginRequestPath, type ChannelOwnership, type PluginRequestOptions } from './engineRequest'
@@ -94,7 +94,7 @@ import { defineMessages, hostListSource, isPluginText, pluginText } from './plug
 import { checkPluginIcon, pluginIconElement } from './pluginIcon'
 import { pluginListEmpty, setHostListEmpty } from '../../views/hostListEmpty'
 import { createDropIndicator, land as landDrop, landCancel, landWhenMoved } from '@lcl/engine/dropIndicator'
-import { openPanel, openObject, spaceOpensElsewhere, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
+import { openPanel, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
@@ -110,6 +110,7 @@ import { attachHost, withHost } from './hostContext'
 import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
+import { registerCalendarSourceOpener } from './calendarSourceOpener'
 import { createCalendarEventsApi } from './pluginCalendarEvents'
 import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
@@ -143,6 +144,7 @@ import type {
   PlatformAccountStatus,
   PluginVaultInfo,
   PluginContext,
+  PluginCalendarSourceOpener,
   PluginNetApi,
   PluginSecretsApi,
   PluginTranslationApi,
@@ -850,13 +852,8 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     openSpace: async (id, opts) => {
       if (!ok() || typeof id !== 'string') return false
       if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
-      const after = opts && typeof opts === 'object' && 'target' in opts ? prepareOpenTarget(pluginId, id, opts.target, spaceOpensElsewhere(id)) : null
-      let opened = false
-      try { opened = (await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok } finally { if (!opened) after?.failed() }
-      if (!opened) return false
-      await new Promise((r) => requestAnimationFrame(() => r(null)))
-      if (alive) after?.opened(); else after?.failed()
-      return true
+      const target = opts && typeof opts === 'object' && 'target' in opts ? { value: opts.target } : null
+      return openSpaceWithTarget(pluginId, id, target, { kind: 'plugin', container: pluginId }, () => alive)
     },
     onOpenTarget: (cb) => {
       if (!alive || typeof cb !== 'function') return () => {}
@@ -1317,7 +1314,7 @@ function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
 /** 匿名遥测 plugin_lifecycle 的 blocked:门禁挡下(接口版本 / 最低版本 / 清单坏 / 开发源声明文件扩展名)或用户想开但前置没齐的插件,
  *  同一插件同一原因这个窗口只报一次(主进程再去重)。 */
 const blockedReported = new Set<string>()
-const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other' }
+const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other' }
 function reportBlocked(s: Pick<PluginState, 'plugins' | 'activeIds' | 'disabledIds'>): void {
   try {
     for (const p of s.plugins) {
@@ -3424,7 +3421,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     calendar: {
       ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('calendar')
         ? { ...createCalendarApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendar') }),
-            events: createCalendarEventsApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendarEvents') }) }
+            events: createCalendarEventsApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendarEvents') }),
+            // Muse 来源的「先弹卡」(2026-12-19,随用随走第 4 项):停用时撤;处理器只在插件还活着时被调
+            registerSourceOpener: (open: PluginCalendarSourceOpener) => {
+              if (!ctxAlive() || typeof open !== 'function') return () => {}
+              // 停用发生在插件处理的半路:它回的 true 不算(弹出的东西已随停用收掉),让宿主退回整页
+              const guarded = async (req: Parameters<PluginCalendarSourceOpener>[0]): Promise<boolean> => ctxAlive() && (await open(req)) === true && ctxAlive()
+              return scope.own('subscription', registerCalendarSourceOpener(pluginId, guarded), 'calendarSourceOpener')
+            } }
         : {}),
       ensureMember: (dbPath: string, dateColId: string, checkboxColId?: string) => {
         const p = normalizeVaultRel(dbPath)

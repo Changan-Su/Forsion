@@ -7,6 +7,7 @@
  *   S2 编辑布局 → 卡片菜单改档:legacy 小(第一行放大 + 还有 14 条)、中(4 行、不画分组、还有 11 条);aware 菜单里只有它声明的档,改小后收到 size=s
  *   S3 亮 / 暗各截一张;110% 缩放下列表不越出卡
  *   S4 重启:档还在(文件里存的格子)
+ *   S5 forsion://widget/<主页卡 id>(macOS 桌面小组件点按):先切走,点链接 → 回到仪表盘主页,那张卡闪一下
  * 截图进 OUT(缺省 ../../outputs/widget-size)。
  *
  * 用法(cd desktop;先 npx electron-vite build):
@@ -117,9 +118,9 @@ async function main() {
     check('S2 老卡小档:第一行放大 + 还有 14 条', L.rows === 1 && L.hero === 1 && L.foot === '还有 14 条' && L.groups === 0, JSON.stringify(L))
     await win.mouse.move(4, 4); await sleep(400)
     await captureWindow(app, path.join(OUT, 'a2-light-small.png'))
-    // 中档用 6×3(宽):4×3 是这张卡的缺省档,停在缺省档 = 「没手调过」,仪表盘照它一贯的规矩按行自动选档(见 DashboardGridView 的 untouched)
-    await pickSize('1', '6×3')
-    check('S2 老卡改中(宽 6×3)→ 中档', await waitTier('1', 'm'))
+    // 中档用 4×3:它恰好是这张卡的缺省档。选了就算定过(dashboard3s:),仪表盘不再按「没动过」把它自动换成小档
+    await pickSize('1', '4×3')
+    check('S2 老卡改中(4×3,= 缺省档)→ 中档,不被自动换回小档', await waitTier('1', 'm'))
     L = await legacy()
     check('S2 老卡中档:4 行、不画分组、还有 11 条', L.rows === 4 && L.groups === 0 && L.foot === '还有 11 条' && L.hero === 0, JSON.stringify(L))
     const awareMenu = await pickSize('2', '3×2')
@@ -128,7 +129,7 @@ async function main() {
     await win.locator('.dash3-mode-btn').first().click()
     await sleep(1500)
     const saved = fs.readFileSync(boardFile, 'utf8')
-    check('S2 改档写进那块仪表盘(格子:老卡 6×3、新卡 3×2)', /"1": \[ \d+, 6, 3 \]/.test(saved) && /"2": \[ \d+, 3, 2 \]/.test(saved), (saved.match(/dashboard3:[\s\S]*?---/) || [''])[0].replace(/\n/g, ' '))
+    check('S2 改档写进那块仪表盘(格子:老卡 4×3、新卡 3×2;两张都记成定过档)', /"1": \[ \d+, 4, 3 \]/.test(saved) && /dashboard3s: \[ "1", "2" \]/.test(saved) && /"2": \[ \d+, 3, 2 \]/.test(saved), (saved.match(/dashboard3:[\s\S]*?---/) || [''])[0].replace(/\n/g, ' '))
     check('S2 仍是两张卡、引用原样', (saved.match(/component: size-probe\/(legacy|aware)/g) || []).length === 2)
     await win.mouse.move(4, 4)
     await captureWindow(app, path.join(OUT, 'b-light-sm-md.png'))
@@ -166,6 +167,22 @@ async function main() {
     check('S4 重启后档还在:老卡中、新卡小', await waitTier('1', 'm') && await waitTier('2', 's'), `${await tierOf('1')} ${await tierOf('2')}`)
     check('S4 重启后经典主页摆放仍没写', (await win.evaluate((k) => localStorage.getItem(k), CLASSIC_KEY)) === null)
     await captureWindow(app, path.join(OUT, 'e-after-restart.png'))
+
+    // ── S5 系统桌面小组件点按(forsion://widget/<主页卡 id>)落到仪表盘主页:先切走,再点 → 回主页、那张卡闪一下 ──
+    const link = (url) => app.evaluate(({ app }, u) => { app.emit('open-url', { preventDefault() {} }, u) }, url)
+    check('S5 仪表盘卡带主页卡 id(老卡 = plugin:size-probe/legacy)', await card('1').evaluate((el) => el.closest('[data-dash-home-id]')?.getAttribute('data-dash-home-id')) === 'plugin:size-probe/legacy')
+    await link('forsion://space/tangu')
+    const away = await (async () => { for (let i = 0; i < 40; i++) { if (await win.evaluate(() => localStorage.getItem('forsion_tangu_active_space')) === 'tangu') return true; await sleep(250) } return false })()
+    await link(`forsion://widget/${encodeURIComponent('plugin:size-probe/legacy')}`)
+    let flashed = null
+    for (let i = 0; i < 60 && !flashed; i++) {
+      flashed = await win.evaluate(() => {
+        const el = document.querySelector('.amx-block-flash')
+        return el ? { key: el.getAttribute('data-key'), home: el.getAttribute('data-dash-home-id'), space: localStorage.getItem('forsion_tangu_active_space') } : null
+      })
+      if (!flashed) await sleep(100)
+    }
+    check('S5 切走后点小组件链接 → 回到主页,仪表盘上那张老卡闪一下', away && !!flashed && flashed.key === '1' && flashed.home === 'plugin:size-probe/legacy' && flashed.space === 'home', JSON.stringify({ away, flashed }))
   } catch (e) {
     check('跑完没有抛错', false, e && e.stack ? e.stack.split('\n').slice(0, 4).join(' / ') : String(e))
     await captureWindow(app, path.join(OUT, 'z-error.png')).catch(() => {})
