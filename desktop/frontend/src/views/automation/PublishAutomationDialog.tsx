@@ -225,7 +225,7 @@ export const PublishAutomationDialog: React.FC<{ tr: { id: string }; onClose: ()
               <span className="auto-publish-label">{f.name ? t('automation.market.stepLeaf', { n: f.step, what: t(`automation.market.what.${f.what}`), name: f.name }) : t('automation.market.stepText', { n: f.step, what: t(`automation.market.what.${f.what}`) })}</span>
               {f.long ? <textarea className="dialog-input auto-publish-readme" value={getAt(rule, f.at)} onChange={(e) => setRule((r) => setAt(r, f.at, e.target.value))} />
                 : <input className="dialog-input" value={getAt(rule, f.at)} onChange={(e) => setRule((r) => setAt(r, f.at, e.target.value))} />}
-              {runtimeSlots(getAt(rule, f.at)).length > 0 && <span className="auto-publish-was" data-publish-runtime={f.path}>{t('automation.market.runtimeSlots', { names: runtimeSlots(getAt(rule, f.at)).join(t('automation.market.listSep')) })}</span>}
+              {runtimeSlots(getAt(rule, f.at)).length > 0 && <span className="auto-hint" data-publish-runtime={f.path}>{t('automation.market.runtimeSlots', { names: runtimeSlots(getAt(rule, f.at)).join(t('automation.market.listSep')) })}</span>}
               {problem(textProblem(f), f.path)}
             </label>)}
             <div className="auto-publish-section">{t('automation.market.params')}</div>
