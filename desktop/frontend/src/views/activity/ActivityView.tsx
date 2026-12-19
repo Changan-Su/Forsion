@@ -12,7 +12,8 @@ import { useHomeAgentAvatars, useHomeAgentDefs } from '../../stores/homeCatalog'
 import { agentName } from '../../agentName'
 import { subscribeInboxChannel } from '../../services/inboxChannel'
 import { readTanguChatViews } from '../../amadeus/plugins/tanguSeam'
-import { openSession } from '../../sessionNav'
+import { openSession, peekSession } from '../../sessionNav'
+import { useChildChat, visiblePeekHosts } from '../../stores/childChatStore'
 import { formatListTime } from '../../format/time'
 import { chatWithAgent, InboxReaderView } from '../inbox/InboxReaderView'
 import { SenderGlyph } from '../inbox/SenderGlyph'
@@ -356,14 +357,22 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
       if (onReply) onReply(s.id)
       else { useActivity.setState({ reply: s.id, mail: null, discussion: null }); onSelect?.() }
     }
-    const go = () => {
+    const go = (e?: ReactMouseEvent) => {
       if (!compact && chat && !n) return reply()
-      close?.(); closePreview(); setActiveSpace('tangu'); openSession(s.id)
+      close?.(); closePreview()
+      // 随用随走(12-19):眼前有一块看得见的聊天,就在它右边的迷你会话小窗里打开这个会话(和聊天里点会话链接同一个小窗),
+      // 小窗头上「进入完整会话」= 原来的整页。⌘ / Ctrl 点(小窗速览里;整页动态里 ⌘ 是多选)、没有可挂的聊天
+      // (别的 Space、Mini、手机)、就是眼前这段对话 → 照旧切到 tangu 整页打开。
+      const hosts = e?.metaKey || e?.ctrlKey ? [] : visiblePeekHosts()
+      // 它已经在眼前(某块看得见的聊天就是它):收掉那块上开着的小窗再整页聚焦,别让旧小窗挡着它(同 peekSession 指回自己)
+      if (hosts.includes(s.id)) useChildChat.getState().close(s.id)
+      else if (hosts.length) { peekSession(hosts[hosts.length - 1], s.id, title); return }
+      setActiveSpace('tangu'); openSession(s.id)
     }
     rows.push({ key, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
       <div className="act-session">
         <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} onContextMenu={context(key)}
-          onClick={e => pick(key, e, go)} aria-current={!compact && !group && replying === s.id || undefined} data-unread={fresh || n > 0 || waiting || undefined}>
+          onClick={e => pick(key, e, () => go(e))} aria-current={!compact && !group && replying === s.id || undefined} data-unread={fresh || n > 0 || waiting || undefined}>
           <Avatar url={cfg?.soloAgentSlug ? avatars[cfg.soloAgentSlug] : undefined} text={title} kind={n ? Bell : MessageCircle} picked={picked(key)}/>
           <span className="act-text"><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
           <Tail unread={fresh || n > 0 || waiting}/>
@@ -553,7 +562,14 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
       <Bell size={18}/><span className="rb-label">{name}</span>
       {!!n ? <span className="rb-badge">{n}</span> : dot && <span className="rb-badge rb-dot"/>}
     </button>
-    {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }}>
+    {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => {
+      if (e.target !== e.currentTarget) return
+      // 铃铛压在 backdrop 底下:收回途中点在铃铛上 = 从这一帧掉头、停在打开(DESIGN「液滴展开」;点空白在收的途中照旧不理)
+      const b = ref.current?.getBoundingClientRect()
+      const onBell = !!b && e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom
+      if (onBell && dropClosing.current && drop.current?.reopen?.()) { dropClosing.current = false; return }
+      dismiss()
+    }}>
       <OverlayAt innerRef={el => { popRef.current = el }} className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
         {mini?.kind === 'chat' ? <ActivityChat key={mini.id} id={mini.id} back={() => setMini(null)} expand={() => {
           const state = useActivity.getState()

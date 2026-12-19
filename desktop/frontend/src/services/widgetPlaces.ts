@@ -29,7 +29,8 @@ async function locate(kind: BoardKind): Promise<{ path: string; raw: string | nu
 }
 
 // ── 订阅:谁在看哪块板 ──
-type BoardState = { status: 'loading' } | { status: 'ok'; path: string; items: BoardWidget[] } | { status: 'unreadable'; error: string }
+/** root = 读的是哪个库(换库后旧库读到的不能当新库的)。 */
+type BoardState = { status: 'loading' } | { status: 'ok'; root: string; path: string; items: BoardWidget[] } | { status: 'unreadable'; root: string; error: string }
 const states: Record<BoardKind, BoardState> = { rail: { status: 'loading' }, today: { status: 'loading' } }
 const subs = new Set<() => void>()
 const emit = (): void => { for (const f of subs) f() }
@@ -39,15 +40,27 @@ const paths = new Set<string>()
 // 不能当没有这块板 —— 重启后落在对话里,卡片区先读到 null 就再也不重读了(真机台架 W7b 实证)。
 const vaultOpen = (): boolean => !!usePageStore.getState().vaultRoot
 
+const seq: Record<BoardKind, number> = { rail: 0, today: 0 }
+const rootNow = (): string | null => usePageStore.getState().vaultRoot ?? null
+
 async function refresh(kind: BoardKind): Promise<void> {
-  if (!vaultOpen()) { states[kind] = { status: 'loading' }; emit(); return }
+  const mine = ++seq[kind]
+  const root = rootNow()
+  if (!vaultOpen() || !root) { states[kind] = { status: 'loading' }; emit(); return }
+  // 换了库:旧库那份先撤掉(还没读到新库的 = 不知道),不让订阅方拿旧库的板当新库的
+  const cur = states[kind]
+  if (cur.status !== 'loading' && cur.root !== root) { states[kind] = { status: 'loading' }; emit() }
+  // 读的过程中换了库 / 又起了更新的一次:这次读到的作废
+  const stale = (): boolean => mine !== seq[kind] || rootNow() !== root
   try {
     const { path, raw } = await locate(kind)
+    if (stale()) return
     paths.add(path)
     const r = raw == null ? { ok: true as const, items: [] } : readBoardWidgets(raw, path)
-    states[kind] = r.ok ? { status: 'ok', path, items: r.items } : { status: 'unreadable', error: r.error }
+    states[kind] = r.ok ? { status: 'ok', root, path, items: r.items } : { status: 'unreadable', root, error: r.error }
   } catch (e) {
-    states[kind] = { status: 'unreadable', error: String(e) }
+    if (stale()) return
+    states[kind] = { status: 'unreadable', root, error: String(e) }
   }
   emit()
 }
@@ -62,6 +75,10 @@ function wire(): void {
   // 库装上 / 换了库:板是相对路径,按新库重读
   usePageStore.subscribe((s, prev) => { if (s.vaultRoot !== prev.vaultRoot) { void refresh('rail'); void refresh('today') } })
 }
+
+/** 测试用:跑一次重读 / 看当前状态。 */
+export const refreshBoardForTest = (kind: BoardKind): Promise<void> => refresh(kind)
+export const boardStateForTest = (kind: BoardKind): BoardState => states[kind]
 
 export function useBoardWidgets(kind: BoardKind): BoardState {
   useEffect(() => { wire(); void refresh(kind) }, [kind])

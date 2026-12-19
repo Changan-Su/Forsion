@@ -11,6 +11,7 @@ import type { HistorianActivityItem } from '../../../../tangu-agent/src/contract
 import './HarnessUpdateCard' // 复用「本次更新已撤销 / 撤销冲突」等词条
 import '../views/projectProfileMessages' // 复用项目记忆候选的「已不在了 / 正在改 / 写满」
 import './selfUpdates.css'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 registerMessages({
   'selfTrace.adopted': { zh: '复盘时学到一个做法：', en: 'Learned in review:' },
@@ -30,7 +31,7 @@ export const SESSION_TRACES_EVENT = 'forsion:session-traces-changed'
  *  活动流只在本机引擎上有(云端 / 老引擎读不到 → 没有留痕,不报错)。复盘比回复晚几秒到十几秒,所以 run 一结束先后再读三次。 */
 export function useSessionTraces(sessionId: string | null | undefined, messages: Array<{ id: string; role: string; timestamp: number }>, enabled = true): Map<string, SessionTrace[]> {
   const [data, setData] = useState<{ sid: string; slug: string; activity: HistorianActivityItem[]; journal: HarnessJournalLine[]; pending: PendingSources } | null>(null)
-  const slug = useApp((s) => (sessionId ? s.configBySession[sessionId]?.agentSlug || s.defaultAgentSlug : ''))
+  const slug = useApp((s) => (sessionId ? sessionAgentSlug(s.configBySession[sessionId], s.defaultAgentSlug) : ''))
   const running = useApp((s) => !!(sessionId && s.runningBySession[sessionId]))
   const connected = useApp((s) => s.connState === 'ok')
   const wasRunning = useRef(false)
@@ -77,7 +78,7 @@ export function useSessionTraces(sessionId: string | null | undefined, messages:
 /** 钉在一条回复后面的留痕。每行一句:写了什么 + 去哪看;后台采纳的进化记录在本机编辑史里对得上时可以当场撤销。 */
 export function SessionTraceLines({ traces, sessionId }: { traces: SessionTrace[]; sessionId: string }) {
   const { t, locale } = useI18n()
-  const slug = useApp((s) => s.configBySession[sessionId]?.agentSlug || s.defaultAgentSlug)
+  const slug = useApp((s) => sessionAgentSlug(s.configBySession[sessionId], s.defaultAgentSlug))
   const projectPath = useApp((s) => [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.project_path || '')
   const [busy, setBusy] = useState(''), [errors, setErrors] = useState<Record<string, string>>({}), [notes, setNotes] = useState<Record<string, string>>({})
   const undo = async (trace: SessionTrace) => {
