@@ -314,11 +314,12 @@ export async function runSuper(
       const slug = queue[0].from;
       activeSlug = slug;
       const { withAgentSoloSession } = await import('../routes/solo.js');
+      let held = false;
       await withAgentSoloSession(userId, slug, async (session) => {
         if (!check()) return;
         // Same hourly cap as Muse's own DMs (proactiveMessage.ts). Held rows stay pending / claimed and go out in a later
         // round; record() never trims undelivered rows. A failed count reads as full (send later, never drop).
-        if (await proactiveHourFull(session.id, now)) return;
+        if (await proactiveHourFull(session.id, now)) { held = true; return; }
         const keys = new Set(queue.map((e) => e.id));
         const batch = queue[0].batch ?? randomUUID();
         state((cur) => {
@@ -347,7 +348,8 @@ export async function runSuper(
             }
         }, file);
       });
-      return;
+      // Held by the cap: this tick still runs the due work below, or a held digest would stall every agent for up to an hour.
+      if (!held) return;
     }
     if (!due.length) return;
     const spent = await measured();

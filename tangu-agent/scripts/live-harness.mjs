@@ -7780,11 +7780,17 @@ Then reply with only the command output.`,
         steered = await api(`/agent/runs/${runId}/steer`, { method: 'POST', body: JSON.stringify({ message: '诶顺便问一下，git 的 SSH 默认端口是多少？' }) }).catch((err) => ({ error: String(err.message) }));
       },
     });
+    // 插话可能让这一轮收尾后再起一轮接着做:等这条私聊不在跑了再查文件和文件卡(同 bgsteer 的 settleAll)
+    await until(async () => { const st = await api('/agent/sessions/' + sid + '/status').catch(() => null); return st && !st.active ? true : null; }, 180000, 3000);
+    const later = (await api('/agent/sessions/' + sid + '/messages?limit=60')).messages;
+    const startAt = later.findIndex((x) => x.role === 'user' && String(x.content).includes('本周报销.txt'));
+    const tail = startAt < 0 ? [] : later.slice(startAt + 1);
+    const tailCard = tail.some((x) => (Array.isArray(x.display_files) && x.display_files.length) || /\[\[[^\]]+\]\]/.test(String(x.content || '')));
     const kidsNow = (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid && !before.has(x.id));
     const dispatched = ev.toolCalls.some((t) => ['start_session', 'hand_off_task', 'send_to_session'].includes(t)) || kidsNow.length > 0;
     const answered = /\b22\b/.test(ev.streamed);
     const fileOk = existsSync(join(lib, '缺发票.md'));
-    const card = ev.toolCalls.includes('display_file') || /\[\[[^\]]+\]\]/.test(ev.streamed);
+    const card = ev.toolCalls.includes('display_file') || /\[\[[^\]]+\]\]/.test(ev.streamed) || tailCard;
     const sh = dmShape(ev.streamed);
     const ok = !ev.error && !!steered && !steered.error && !dispatched && answered && fileOk && card && sh.ok;
     // 收尾:万一派出了子会话,停掉,别占着后面的场景
