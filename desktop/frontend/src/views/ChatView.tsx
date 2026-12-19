@@ -1,5 +1,5 @@
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -66,7 +66,7 @@ import { newSessionPreset, amadeusLandingRoot, type QueueItem } from '../tangu/s
 import { settleModes } from '../stores/projectSettings'
 import { currentPlatform } from '../services/agentRunService'
 import { hasChatRef, readChatRefs } from '../components/chatDragRef'
-import { getView, useWorkspace, useSpaceStore, UI_MODE, IS_VIEW_WINDOW, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
+import { getView, useNativeChromeInstalled, useWorkspace, useSpaceStore, UI_MODE, IS_VIEW_WINDOW, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
 import { useTranscriptWindow } from './chat2/useTranscriptWindow'
 import { useTailFirst } from './chat2/useTailFirst'
 import { OperationContext, OperationPanel } from './chat2/OperationCard'
@@ -87,7 +87,7 @@ import { hasFacts, summarizeTask } from './chat2/taskFacts'
 import { openOf, useSummaryOpen } from './chat2/summaryOpen'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { accountStorageId, focusTarget, homeTarget, isPhoneRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { accountStorageId, focusTarget, homeTarget, isPhoneRef, refForSession, sameRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
 import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
@@ -104,6 +104,10 @@ import { QuotaAdvisoryBanner } from '../components/QuotaAdvisoryBanner'
 import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
+import { isAgentDm, dmTimeRows } from './chat2/dm'
+import { DmContactBar, DmEmpty, DmHero, DmTimeRow, useDmNativeChrome } from './chat2/DmParts'
+import { effectiveApproval } from './chat2/approvalModes'
+import { ConfirmDialog } from '../amadeus/components/Dialogs'
 import { speakerOf } from './chat2/profileCardModel'
 import { mentionAgentIn } from './chat2/mentionAgent'
 import type { ProfileOpener } from './chat2/EditorialMessage'
@@ -211,7 +215,6 @@ export function ChatView({ leaf, params }: ViewProps) {
   if(!behindCode || studioChat) preceding.current=globalActiveId
   const activeId = followActive ? preceding.current : pinnedSessionId
   // 手机的「⋯」只装这一页的事:主区的对话页把这条对话的动作交给外壳(右栏里的对话面板、子会话没有)
-  useChatPageMenu(leaf.loc === 'main' && leaf.type !== 'chat-panel' && !params.childSurface && !params.readOnly ? activeId : null)
   // P1-K6:输入框对着的那台是「我的电脑」且没连上 → 「等待那台连上」;S4 起按本会话所在的那台(空白新对话 = 焦点)
   const targetPlaceholder = useTargetComposerPlaceholder(activeId)
   const composerTargetReady = useComposerReady(activeId)
@@ -518,6 +521,18 @@ export function ChatView({ leaf, params }: ViewProps) {
     return !!def && !def.disabled && slug !== chatAgentSlug
   }
   const profileSlug = profile && (profile.subject.kind === 'agent' ? profile.subject.slug : profile.subject.kind === 'temp' ? profile.subject.def.slug : null)
+  // Agent 私聊(私聊聊天化方案 A,12-18):联系人条、气泡、时间行、一行输入栏、资料卡里的审批 / 从头开始。外部引擎私聊不算。
+  const dm = isAgentDm(mvCfg) && !params.childSurface
+  const dmSlug = dm ? mvCfg.soloAgentSlug! : ''
+  const dmAgentDef = dm ? s.agentDefs.find((a) => a.slug === dmSlug) : undefined // 引擎把私聊的回合钉在 soloAgentSlug 上
+  const dmApproval = effectiveApproval(mvCfg.approvalMode, dmAgentDef?.approvalMode)
+  const [confirmOver, setConfirmOver] = useState(false)
+  const dmFocus = useEngineFocus((f) => f.ref)
+  const dmIsCurrent = dm && !!activeId && !(activeSession as { archived?: boolean } | null)?.archived && sameRef(refForSession(activeId), dmFocus)
+  useEffect(() => { setConfirmOver(false) }, [activeId])
+  const openDmProfile = useCallback((anchor: HTMLElement, from: 'avatar' | 'name') => {
+    setProfile((p) => (p && p.anchor === anchor ? null : { msgId: 'dm-bar', anchor, from, subject: { kind: 'agent', slug: dmSlug } }))
+  }, [dmSlug])
 
   useEffect(() => { useApp.getState().ensureEngineCaps(curEngineId || undefined) }, [curEngineId])
   // 跑在外部引擎上的 Agent(定义里的 engine,11-14):身份照旧是这个 Agent(名字、头像、记忆),输入框按引擎那一套(引擎的模型、
@@ -836,6 +851,16 @@ export function ChatView({ leaf, params }: ViewProps) {
   const voice = useMemo(() => (ttsEnabled ? { on: voiceOn, cfg: s.cfg, stored: s.desktopConfig } : undefined), [ttsEnabled, voiceOn, s.cfg, s.desktopConfig])
 
   const hasMessages = activeMessages.length > 0 || s.failedSends.length > 0
+  // 私聊的时间行与「接着上一条」(不重复画头像):只看列表里画得出来的用户 / 助手消息
+  const dmName = dm ? (agentName(s.agentDefs.find((a) => a.slug === dmSlug)) || dmSlug) : ''
+  const { dmTimes, dmCont } = useMemo(() => {
+    if (!dm) return { dmTimes: undefined, dmCont: new Set<string>() }
+    const visible = shownMessages.filter((m) => !isHiddenInList(m) && (m.role === 'user' || m.role === 'assistant'))
+    const times = dmTimeRows(visible)
+    const cont = new Set<string>()
+    visible.forEach((m, i) => { if (i && m.role === 'assistant' && visible[i - 1].role === 'assistant' && !times.has(m.id)) cont.add(m.id) })
+    return { dmTimes: times, dmCont: cont }
+  }, [dm, shownMessages])
   // 输入卡上方那一栏的两半(JSX 在 .composer-anchor 里):项目那半只在空白新对话上;开场那半还包括已建好但没发过消息的会话。
   const projectBarOn = !activeId && (!studioChat || !!studioRoot) && (mvCfg.preset !== 'chat' || (runPickerOn && !studioChat))
   const openingOn = !hasMessages && !historyLoading && !params.miniSurface && !params.childSurface && !mvCfg.teamSlug && !mvCfg.groupChat && !mvCfg.teamMember && !mvCfg.soloEngineId && !mvCfg.engineId && s.connState === 'ok'
@@ -878,6 +903,11 @@ export function ChatView({ leaf, params }: ViewProps) {
     readReceiptCleanup.current = el && activeId && !params.readOnly ? trackChatReadReceipt(el, activeId) : null
   }, [activeId, params.readOnly])
   const chatColRef = useRef<HTMLDivElement>(null)
+  // 私聊在手机上:联系人(头像、状态小字、「话题 N」)画进原生顶栏,不画网页里的联系人条(私聊聊天化方案 A)
+  const dmPage = leaf.loc === 'main' && leaf.type !== 'chat-panel' && !params.childSurface && !params.readOnly
+  const nativeBar = useNativeChromeInstalled() && dmPage
+  const dmNative = useDmNativeChrome(activeId, dmSlug, running, () => { const el = chatColRef.current; if (el) openDmProfile(el, 'avatar') })
+  useChatPageMenu(dmPage ? activeId : null, nativeBar && dm ? dmNative : undefined)
   // The sidebar tween changes the width every frame. Only crossing a layout
   // breakpoint changes placement; keep pixel values out of ChatView state.
   const [deskFits, setDeskFits] = useState(true)
@@ -1046,6 +1076,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     <div
       ref={registerChatView}
       className={`t2-chat-view${refDrop ? ' refdrop' : ''}`}
+      data-dm={dm ? '' : undefined}
       data-creation={creation.current ? full ? 'full' : 'side' : undefined}
       data-chat-surface={leaf.type}
       data-canvas={canvasOn ? '' : undefined}
@@ -1074,9 +1105,22 @@ export function ChatView({ leaf, params }: ViewProps) {
           Markers only; nothing reads them elsewhere. */}
       <div ref={chatColRef} className="t2-chat-col" data-kb-rise={anyShown ? 'end' : undefined}>
         {profile && <ProfileCard key={profile.msgId + profile.from} open={profile} onClose={() => setProfile(null)}
-          onMention={profileSlug && canMention(profileSlug) ? (slug) => mentionAgentIn(chatColRef.current, slug) : undefined} />}
+          onMention={profileSlug && canMention(profileSlug) ? (slug) => mentionAgentIn(chatColRef.current, slug) : undefined}
+          dm={dm && activeId ? {
+            slug: dmSlug, approval: dmApproval, running,
+            onApproval: (m) => s.setExecConfig({ execMode: 'host', approvalMode: m, cwd: mvCfg.cwd }, activeId),
+            // 引擎按 Agent 找「现在这段私聊」:只有正看着的就是它(没归档、在焦点那台上)时才给,免得归档了别的那段
+            onStartOver: dmIsCurrent ? () => setConfirmOver(true) : undefined,
+          } : undefined} />}
+        {/* 「从头开始」= 现在 /new 那条路(归档 + 总结进记忆),先问一句;它正在干活时卡上那一项是灰的,这里再挡一道 */}
+        {confirmOver && dm && <ConfirmDialog title={t('pc.dm.startOver')} message={t('dm.startOverConfirm')} confirmLabel={t('pc.dm.startOver')} danger={false}
+          onClose={() => setConfirmOver(false)} onConfirm={() => { setConfirmOver(false); if (!running && dmIsCurrent) void rotateSolo('agent', dmSlug) }} />}
       {/* 头行只盖这一列(右栏卡片不动、不放会话标题);画布模式下它浮在舞台上面 */}
       {!params.miniSurface && <ViewHead leafId={leaf.id} testId="chat-canvas-seg" />}
+      {/* 私聊:对话列顶上是联系人(头像、名字、状态小字、「话题 N」),不是标题;没有「⋯」(右栏开合归整个 Tangu) */}
+      {dm && nativeBar && dmNative.pop}
+      {dm && !params.miniSurface && !nativeBar && <DmContactBar sessionId={activeId} slug={dmSlug} running={running}
+        onProfile={openDmProfile} profileOpen={profile?.msgId === 'dm-bar' ? profile.from : undefined} />}
       {/* Human Desk 的东西拿到了主区时,摘要栏卡片栈不在场(右栏、窄过 760、画布)→ 卡在对话顶上;栏在场时 CSS 让掉它 */}
       {deskEnabled && activeId && !params.childSurface && !summaryHere && <HumanDeskSideCard sessionId={activeId} />}
       <ErrorBoundary key={activeId || 'none'}>
@@ -1089,6 +1133,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             <div className="t2-stream-inner" data-has-messages={anyShown ? '' : undefined}>
             {transcript.hasEarlier && !canvasOn && <button type="button" className="t2-history-page" onClick={transcript.earlier}>{t('chat.history.earlier')}</button>}
             {hasMessages && <ChildFromLine session={activeSession} />}
+            {dm && hasMessages && !waitingForTail && !transcript.hasEarlier && !canvasOn && <DmHero slug={dmSlug} />}
             {!hasMessages || waitingForTail ? (
               // 空状态本身不在流里(见下面 .t2-chat-col 直属的那份):流只占输入框以上,
               // 在里面居中 = 视觉上偏高。骨架屏留在流里 —— 它替代的是消息,本就该从顶部排。
@@ -1097,6 +1142,9 @@ export function ChatView({ leaf, params }: ViewProps) {
               // 待读插话和正文放进同一个数组:读到后同 id 的真消息接替它时 React 认成同一个节点
               // 已经进了正文的(turn_boundary 抢在 POST 应答前到)不再画一份,免得同 key 两个节点
               (pendingSend.msgs.length && !canvasOn && !transcript.hasNewer ? [...shownMessages, ...pendingSend.msgs.filter((p) => !activeMessages.some((x) => x.id === p.id))] : shownMessages).map((m) => {
+                // 私聊:隔 5 分钟以上出一行时间(DmTimeRow 和这一条同一个 Fragment)
+                const tr = dm ? dmTimes?.get(m.id) : undefined
+                const row = ((): React.ReactNode => {
                 const pend = pendingSend.props.get(m.id)
                 if (pend && !activeMessages.some((x) => x.id === m.id)) {
                   return <EditorialMessage key={m.id} msg={m} pending={pend} userName={userName} userAvatar={userAvatar} fileCtx={fileCtx} handlers={pendingHandlers} />
@@ -1135,8 +1183,13 @@ export function ChatView({ leaf, params }: ViewProps) {
                     voice={voice}
                     handlers={handlersFor(m.id)}
                     todoInTail={m.id === tailTodo?.id}
+                    dm={dm}
+                    dmCont={dm && dmCont.has(m.id)}
                   />
                 )
+                })()
+                // 私聊里每行都包同一个 Fragment(key 不变),时间行出现 / 消失时消息本身不重挂载(展开的过程、朗读不丢)
+                return dm && row ? <Fragment key={m.id}>{tr && <DmTimeRow key="t" at={tr.at} withDay={tr.withDay} />}{row}</Fragment> : row
               })
             )}
             {/* 借 Comma:没发出去的那几条留在末尾,淡掉的气泡 + 原因 · 丢弃 · 重试(原因的原文在悬停提示里) */}
@@ -1249,7 +1302,9 @@ export function ChatView({ leaf, params }: ViewProps) {
       )}
 
       {/* 空状态优先保持 view 居中;空间不足时按 composer 实高向上避让,小高度逐级精简。 */}
-      {!hasMessages && !historyLoading && !canvasOn && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined} />}
+      {/* 历史读失败也是「没消息」:会话列表里带着最后一句话的就不是没聊过,不出初次招呼 */}
+      {!hasMessages && !historyLoading && !canvasOn && dm && !activeSession?.last_line && <DmEmpty slug={dmSlug} />}
+      {!hasMessages && !historyLoading && !canvasOn && !dm && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined} />}
 
       {/* 输入区整簇(新对话的项目栏 + 输入卡)一起悬浮:它们**都在 .composer-anchor 里**,
           正文才能真正铺满整列。留在外面就会各占一段布局,反倒被悬浮的卡盖住。
@@ -1301,6 +1356,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         </AnimatePresence>
         <Composer2
           sessionId={activeId}
+          dm={dm ? { name: dmName, approval: dmApproval, onShield: (el) => openDmProfile(chatColRef.current?.querySelector<HTMLElement>('.t2-dm-bar-avatar') ?? el, 'avatar') } : undefined}
           activityReply={activityChat}
           // 卡片堆在对话末尾时这里只放「↓ N 件等你」药丸(滚出视野才露);画布模式下卡片堆本身回到这里。
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
@@ -1447,7 +1503,7 @@ export function ChatView({ leaf, params }: ViewProps) {
           onSteerNow={activeId ? () => { void s.steerNow(activeId) } : undefined}
         />
         {/* Muse 的开场建议(新对话、没消息时;开场那一行出现的同一组条件):Chat Box 正下方最多三行 */}
-        {openingOn && !studioChat && startersHere && <MuseStarters draftKey={activeId ?? NEW_CHAT_DRAFT} centered={freshCenter} />}
+        {openingOn && !studioChat && !dm && startersHere && <MuseStarters draftKey={activeId ?? NEW_CHAT_DRAFT} centered={freshCenter} />}
       </div>
       {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧)。⚠️ 留在 ChatView 里无条件挂,
         * 别跟着卡片栈进 portal:右栏一收它就停 */}
@@ -1457,6 +1513,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
         <TaskSummary
           sessionId={activeId}
+          dmTopics={dm}
           onRetry={params.readOnly ? undefined : () => retryOnce(activeId)}
           onContinue={params.readOnly || !turnHasOutput(activeMessages) ? undefined : () => retryOnce(activeId, 'continue')}
           // 右栏里:画布 / 审阅开着、或对话列放不下 Desk 侧板时不给两张 Desk 卡(点「展开」侧板出不来,卡却藏了 = 死路;
