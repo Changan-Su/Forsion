@@ -27,6 +27,23 @@ const host = () => {
 }
 afterEach(() => { c?.dispose(); api?.dispose(); ['probe', 'other', 'third', 'sidebar-empty'].forEach(unregisterView); useWorkspace.setState({ api: null, sideProfileKey: null }); document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 describe('LCL real Dockview coordination', () => {
+  it('paperJoin: only the main overlay abutting the right pane joins, by right width / card inset (12-19 方案 B)', () => {
+    host()
+    const g = (loc: string) => ({ panels: [{ params: { __loc: loc } }] }) as never
+    const ov = () => document.createElement('div')
+    const [mainA, mainB, right, left] = [ov(), ov(), ov(), ov()]
+    const slots = (rw: number, rightVisible = true) => [
+      { overlay: left, group: g('left'), visible: true, bounds: { x: 0, y: 32, w: 240, h: 700 } },
+      { overlay: mainA, group: g('main'), visible: true, bounds: { x: 240, y: 32, w: 500, h: 700 } },
+      { overlay: mainB, group: g('main'), visible: true, bounds: { x: 740, y: 32, w: 1500 - 740 - rw, h: 700 } },
+      { overlay: right, group: g('right'), visible: rightVisible, bounds: rightVisible ? { x: 1500 - rw, y: 32, w: rw, h: 700 } : undefined },
+    ]
+    const join = (rw: number, vis = true) => (c as unknown as { paperJoin(s: unknown): Map<HTMLElement, number> }).paperJoin(slots(rw, vis))
+    expect([...join(300)]).toEqual([[mainB, 1]]) // 分屏只有最右那格接;左栏、右栏自己不写
+    expect(join(4).get(mainB)).toBe(0.5) // 补间途中:右栏 4px 宽 = 内缩 8 的一半
+    expect(join(0).size).toBe(0)
+    expect(join(300, false).size).toBe(0) // 右栏收着 = 原样
+  })
   it('sizes the actual native groups and scroll canvas without shrinking Views below their minima', () => {
     const { a, b, l, resize } = host()
     expect(l.group.api.width).toBeCloseTo(240, 0)
