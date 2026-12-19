@@ -427,6 +427,10 @@ Launcher and home-style plugins can list your Spaces, open one with a click, sho
 
 Three smaller pieces: plugins can read the signed-in name (`ctx.app.watchAccountName`, the nickname if there is one; the name only, never a token), get Bing's daily wallpapers (`ctx.wallpaper.bing`, fetched by Forsion), and open a right-click menu styled like Forsion's own (`ctx.ui.contextMenu`). Long menus scroll when the window is short, and a checklist menu can stay open after a click so you can tick several items in one go. Plugins can also read the motion preference (`ctx.app.motion`, from 2026-11-09): when the system asks for reduced motion, or the user picked fade only in Settings, skip movement and scaling, the same rule Forsion's own interface follows.
 
+After a first-party bundled plugin uses a reset card, it can call `ctx.app.showResetCardCeremony?.({ before, after, remainingCards, cardType })` to show the same card animation as the account menu. Calls from other plugins do nothing. Pass `before` and `after` exactly as the quota fields from the server's `/token-quota/my`. `cardType` is optional (from 2026-12): pass the card type from the server's card-use receipt (`reset_card`, `reset_card_plus`, `reset_card_pro`, `reset_card_max`, `reset_card_ultra`) and the animation names the card that was used. If it is missing or unknown, the animation just says "reset card". Older hosts ignore the field.
+
+After a first-party bundled plugin uses a card or changes the quota on its own page, it can call `ctx.app.accountQuotaChanged?.()` (from 2026-12, no arguments) to tell the host the quota changed. The host reads `/token-quota/my` again, and the account menu and the quota notice in chat update. Plugins can't write the host's quota state directly; they can only trigger a re-read, and reads sent before it can't overwrite the new result. Calls from other plugins do nothing, and older hosts don't have this method.
+
 The core plugin that takes over Home gets a set of Home-only APIs (`ctx.home`: the host draws card contents into the plugin's slots, reads and writes the Home layout, and passes on the Edit Home command). Other plugins don't get it and can't ask for it.
 
 ## Creating agents and importing chats (2026-11-16+)
@@ -1309,6 +1313,39 @@ A plugin can add its own "when" to automations: register it with `ctx.automation
 
 You can only register inside your own namespace: `id` is a key, and the host builds `plugin:<plugin id>:<key>`. Names need both zh and en. When the plugin is disabled or uninstalled the trigger is unregistered; its rules are kept, paused with a stated reason, and resume once it is back. Events are not saved to disk, so an engine restart loses any a rule has not seen yet. Engine plugins use the same methods on `ctx.sdk.automation`. See `references/tangu-host-apis.md` in the plugin development skill for the code.
 
+## Bundled automation templates
+
+A plugin can ship ready-made automation rules that users choose to turn on. Put them in `automations/` inside the plugin folder (the package root for UI plugins), one rule per file; the file name is the key (lowercase letters, digits and hyphens). Each plugin can ship at most 16 valid templates, each file at most 32 KB. Both UI and engine plugins are supported; templates inside add-on packages (a manifest with `extends`) are ignored, so put them in the main plugin package. Files must be plain JSON without comments.
+
+```json
+{
+  "formatVersion": 1,
+  "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
+  "description": { "zh": "订单表新增一行时提醒", "en": "Notify when a row is added to the order table" },
+  "params": [
+    { "key": "table", "type": "db", "name": { "zh": "订单表", "en": "Order table" } },
+    { "key": "perDay", "type": "number", "name": { "zh": "每天至多", "en": "At most per day" }, "default": 20 }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.table}}",
+    "event": "row_added",
+    "max_per_day": "{{param.perDay}}",
+    "actions": [{ "type": "notify", "title": "New order", "body": "{{row.Customer}}: {{row.Quantity}}" }]
+  }
+}
+```
+
+- **Format**: `name` needs both zh and en, one line of at most 60 characters; `description` is optional, at most 200 characters; `rule` holds the automation rule fields, without the description, the on/off switch or observe mode.
+- **Parameters**: at most 8. `type` is `db` (a `.db` table in the library), `file`, `folder`, `number`, `text` or `agent`, with an optional `default`. `{{param.<key>}}` is replaced only inside strings; a string that is exactly one number parameter becomes a number. Placeholders such as `{{row.X}}` are left for the engine. Using a parameter you did not declare makes the template invalid. The trigger type, the named agent and action types cannot use parameters. If a field gets too long after filling in the parameters, the template can't be turned on; nothing is cut short.
+- **Off by default**: installing the plugin adds no rules. A rule with the id `plugin:<plugin id>:<key>` is created only when the user turns the template on and fills in its parameters, and each template has at most one. The rule remembers the library it was created in and stays on it when the user switches libraries. The switch lives in the plugin settings; the desktop entry ships in a later version.
+- **Action limits**: `tool_call` can only call tools of this plugin that declare `automationSafe`; if the tool found at run time does not belong to the plugin, it is not called and the rule is turned off. Templates with `agent_run`, `send_message` or a named agent only give the user a draft; once the user has looked it over, it is saved as an ordinary rule. The template it came from is only recorded and grants no extra permissions.
+- **User edits are kept**: when a plugin update changes a template, rules the user has not edited switch to the new version automatically. Rules the user edited are left alone and only show that an update is available; the user restores the template themselves. If the new version adds a parameter, changes a parameter's type, becomes invalid or is removed, rules already on are not deleted, changed or turned off; they only show that an update is available and why. Broken files are still listed with the reason and do not affect other templates.
+- **Rules created from templates belong to the user**: your code's `ctx.automation.ensure`, `save` and `remove` can't change or delete them. When the plugin is disabled these rules are turned off; when it is enabled again, only the ones the user did not turn off are turned back on.
+- If your code already uses the same rule id through `ctx.automation.ensure`, the template with that key cannot be turned on, so keep keys distinct. Once the user edits the content of an `ensure` rule in the automation panel, reloading the plugin no longer writes the content back.
+
+See `references/tangu-host-apis.md` in the plugin development skill for details.
+
 ## Notifications (`ctx.notify`)
 
 `ctx.notify(message, { level, title, action, key, undo, urgent })` shows a card in the top-right corner on desktop. On a phone (a window narrower than 640) it is a banner under the status bar: it covers the row of capsules at the top, never the page's content, and shows one card at a time while the rest wait. The source and the message take one line each and are cut at the end when they do not fit; the button and × sit on the same line at the right. On a phone, tapping the message does what the button does, and swiping up or tapping × dismisses it.
@@ -1502,7 +1539,7 @@ const ok = await ctx.tangu?.stop?.({ runId })
 
 ## Summary panel cards
 
-The summary panel on the right of a Tangu chat (desktop versions after 2.13.8-beta.1) is a stack of cards: Progress, Background, Outputs, Sources, Scope and the Agent Desk. A plugin adds a card with `ctx.summary?.registerCard`. It sits in the same stack as the built-in cards; plugin cards start out above the Agent Desk, and the host remembers the order people drag them into. Cards open and close with their content: a card opens by itself when its `count` goes up. When someone opens or collapses a card by hand, that lasts until the current chat turn ends and is not remembered. `defaultCollapsed` decides whether the card stays collapsed while nothing new arrives. When the panel runs out of room, the host first collapses the card that has gone longest without anything new, or makes the last card's body shorter, so do not count on a 240px body. `mount` runs once in each chat's summary panel (switching chats unmounts and mounts again), and `host.sessionId` is the chat this copy belongs to. `host.update({ count, hidden })` sets the count in the card header or hides the card for now. The body is at most 240px tall (less when the panel is short), and the host scrolls anything longer. Only desktop Tangu has the summary panel, so use optional chaining; earlier versions have no `ctx.summary`. For the API, see the summary panel plugin card section of the plugin development skill.
+The Tangu summary panel is a stack of cards that desktop versions have had since 2.13.8-beta.1. In versions after 2.15.1 it lives in the Summary tab of the right sidebar; before that it sat on the right of the chat (cards follow the width of where they sit, about 230px in the right sidebar, so do not lay out for a fixed width): Progress, Background, Outputs, Sources, Scope and the Agent Desk. A plugin adds a card with `ctx.summary?.registerCard`. It sits in the same stack as the built-in cards; plugin cards start out above the Agent Desk, and the host remembers the order people drag them into. Cards open and close with their content: a card opens by itself when its `count` goes up. When someone opens or collapses a card by hand, that lasts until the current chat turn ends and is not remembered. `defaultCollapsed` decides whether the card stays collapsed while nothing new arrives. When the panel runs out of room, the host first collapses the card that has gone longest without anything new, or makes the last card's body shorter, so do not count on a 240px body. `mount` runs once in each chat's summary panel (switching chats unmounts and mounts again), and `host.sessionId` is the chat this copy belongs to. `host.update({ count, hidden })` sets the count in the card header or hides the card for now. The body is at most 240px tall (less when the panel is short), and the host scrolls anything longer. Only desktop Tangu has the summary panel, so use optional chaining; earlier versions have no `ctx.summary`. For the API, see the summary panel plugin card section of the plugin development skill.
 
 ```js
 ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, host) })

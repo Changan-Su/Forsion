@@ -723,7 +723,7 @@ const test = async (name, fn) => {
     const { mk, fetched } = market({ items: [{ id: 'a', type: 'amadeus-plugin', iconUrl: '/api/market/items/a/icon?v=1' }, { id: 'b', type: 'skill', iconUrl: 'https://cdn/x.png' }] })
     const r = await mk.marketList('amadeus-plugin')
     assert.deepEqual(r.items.map((x) => x.iconUrl), ['https://cloud.test/api/market/items/a/icon?v=1'])
-    assert.equal(fetched[0], 'https://cloud.test/api/market/items?type=amadeus-plugin&include=storefront')
+    assert.equal(fetched[0], 'https://cloud.test/api/market/items?type=amadeus-plugin&include=storefront&review=v1')
     const d = await mk.marketDetail('b')
     assert.equal(d.iconUrl, 'https://cdn/x.png')
   })

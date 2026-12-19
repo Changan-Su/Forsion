@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MarketCard } from '../types'
-import { ackOf, chatItemExtras, compactCount, confirmNeededOf, confirmOf, fetchPlanCards, installPlan, publisherOf } from './marketCollected'
+import { ackOf, chatItemExtras, compactCount, confirmNeededOf, confirmOf, fetchPlanCards, installPlan, pluginRunsCode, publisherOf, storeUnreviewed } from './marketCollected'
 
 const SH = '25aae625'
 const card = (id: string, over: Partial<MarketCard> = {}): MarketCard => ({
@@ -84,5 +84,47 @@ describe('compactCount', () => {
     expect(compactCount(841892, 'zh')).toBe('84.2 万')
     expect(compactCount(408, 'zh')).toBe('408')
     expect(compactCount(1650274, 'en')).toBe('1.7M')
+  })
+})
+
+describe('安装卡说明插件权限:pluginRunsCode', () => {
+  const store = (over: Record<string, unknown> = {}) => ({ id: '7f3c9a10-0000-4000-8000-000000000001', type: 'amadeus-plugin', ...over })
+  it('商店插件:没说 / 说有代码 → 带代码;说没代码 → 不带', () => {
+    expect(pluginRunsCode(store())).toBe(true)
+    expect(pluginRunsCode(store({ type: 'plugin' }))).toBe(true)
+    expect(pluginRunsCode(store({ hasCode: true }))).toBe(true)
+    expect(pluginRunsCode(store({ hasCode: false }))).toBe(false)
+  })
+  it('首方插件照样带代码', () => {
+    expect(pluginRunsCode(store({ publisher: 'official' }))).toBe(true)
+  })
+  it('非插件类型不出这一行(说有代码也不出)', () => {
+    for (const type of ['skill', 'agent', 'space', 'theme']) expect(pluginRunsCode(store({ type, hasCode: true }))).toBe(false)
+  })
+  it('只放文件的拓展:没说有代码就不带;说有就带', () => {
+    expect(pluginRunsCode(store({ addon: { kind: 'content' } }))).toBe(false)
+    expect(pluginRunsCode(store({ addon: { kind: 'content' }, hasCode: true }))).toBe(true)
+    expect(pluginRunsCode(store({ addon: { kind: 'feature' } }))).toBe(true)
+  })
+  it('第三方来源的插件一律带代码,不看 hasCode', () => {
+    expect(pluginRunsCode(card('p', { type: 'amadeus-plugin' }))).toBe(true)
+    expect(pluginRunsCode({ ...card('p', { type: 'plugin' }), hasCode: false })).toBe(true)
+    expect(pluginRunsCode(card('s'))).toBe(false)
+  })
+})
+
+describe('商店审核标:storeUnreviewed', () => {
+  const id = '7f3c9a10-0000-4000-8000-000000000001'
+  it('只有明说 reviewed:false 才是未审核;缺省(旧服务端)照旧', () => {
+    expect(storeUnreviewed({ id, reviewed: false })).toBe(true)
+    expect(storeUnreviewed({ id, reviewed: true })).toBe(false)
+    expect(storeUnreviewed({ id })).toBe(false)
+  })
+  it('来源条目不走这个标(有自己的未审核标)', () => {
+    expect(storeUnreviewed({ ...card('x'), reviewed: false })).toBe(false)
+  })
+  it('对话卡片读出 reviewed / hasCode', () => {
+    expect(chatItemExtras({ reviewed: false, hasCode: true })).toMatchObject({ reviewed: false, hasCode: true })
+    expect(chatItemExtras({ reviewed: 'no' })).not.toHaveProperty('reviewed')
   })
 })

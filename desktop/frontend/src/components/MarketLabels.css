@@ -8,6 +8,13 @@
 .mk-pub.is-official { color: var(--text); }
 .mk-pub.is-official svg { color: var(--accent-ink); }
 .mk-pub.is-removed { padding: 0; background: transparent; color: var(--text-faint); }
+/* 商店审核标:已审核 / 未审核(未审核同来源条目的标,灰底灰字) */
+.mk-pub.is-reviewed svg { color: var(--accent-ink); }
+.mk-pub.is-unreviewed svg { color: var(--text-muted); }
+
+/* 安装卡上说明插件权限的那一行:普通说明文字层级 */
+.mk-permission-note { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta, 1.5); }
+.mk-src-confirm .mk-permission-note { color: var(--text); }
 
 /* 卡片底行:作者 + 标签(第三方来源写版本) */
 .mk-card-meta.mk-card-by { display: inline-flex; align-items: center; gap: 4px; }
@@ -63,5 +70,7 @@
 .mk-chat-card-top .mk-chat-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .mk-chat-card-top .mk-pub.is-official { color: var(--text); }
 .mk-chat-card-top .mk-pub.is-removed { color: var(--text-faint); }
+.mk-chat-card-top .mk-pub.is-reviewed, .mk-chat-card-top .mk-pub.is-unreviewed { color: var(--text-muted); }
+.mk-chat-card .mk-permission-note { margin-top: 10px; }
 .mk-chat-confirm { margin-top: 12px; }
 .mk-chat-confirm .mk-src-confirm .mk-src-acts .btn { flex: none; }

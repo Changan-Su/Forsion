@@ -17,6 +17,8 @@ import { localizedOnboarding, pluginDisplayName, AUTO_WORK_FOLDER_KEY } from '..
 import { useApp } from '../stores/appStore'
 import { SettingRow } from './AmadeusPluginsTab'
 import { listMarket, installMarket, listInstalled } from '../services/marketService'
+import { pluginRunsCode } from '../services/marketCollected'
+import { PluginPermissionNote } from './MarketLabels'
 import { afterMarketInstall, canRestartBackend, restartBackend } from '../marketPostInstall'
 import { trackMarketInstall } from '../telemetryInstall'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
@@ -78,6 +80,7 @@ const RecommendRow: React.FC<{ rec: PluginOnboardingRecommend; preInstalled: boo
         <div style={{ fontSize: 'var(--ui-font-meta, 12px)' }}>{card?.name || rec.name || rec.slug}</div>
         {rec.reason && <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)' }}>{rec.reason}</div>}
         {err && <div role="alert" style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--danger)', overflowWrap: 'anywhere' }}>{err}</div>}
+        {card && (state === 'ready' || state === 'installing') && pluginRunsCode(card) && <PluginPermissionNote id={card.id} />}
         {restart !== 'no' && <div data-rec-restart-hint style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-muted)' }}>{t('market.pluginInstalledRestartHint')}</div>}
       </div>
       {state === 'done' && restart !== 'no' && canRestartBackend() ? (

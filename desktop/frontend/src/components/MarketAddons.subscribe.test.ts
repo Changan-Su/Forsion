@@ -155,6 +155,10 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-base="ready"]')!.textContent).toContain('Needs 1.0.0 or later · Here: v1.2.0')
     expect(q('[data-addon-confirm-row="app"]')!.dataset.addonConfirmCompat).toBe('compatible')
     expect(q('[data-addon-confirm-note]')).toBeNull()
+    // 安装卡说明插件权限:带代码的拓展,这一行在勾选列表下面
+    const note = q('[data-market-permission-note="a1"]')!
+    expect(note.textContent).toContain('This plugin runs with your full permissions')
+    expect(q('.mk-addon-confirm .un-list')!.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await click(q('[data-addon-confirm-go="subscribe"]'))
     const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
     expect(put).toEqual({ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' })
@@ -163,6 +167,14 @@ describe('the subscribe button', () => {
     expect(dialog()).toBeNull()
     expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('on')
     expect(deviceRecord('acc-1').seen).toEqual(['a1'])
+  })
+
+  it('商店审核标:reviewed:false 的拓展在订阅卡上标未审核', async () => {
+    await mountOne(addon('a1', { reviewed: false }))
+    await click(q('[data-addon-subscribe="off"]'))
+    const row = q('[data-addon-confirm-row="item"]')!
+    expect(row.textContent).toContain('Store · Unreviewed')
+    expect(row.querySelector('[data-market-review]')!.getAttribute('data-market-review')).toBe('unreviewed')
   })
 
   it('original plugin missing: "Install Tally, then subscribe" installs it from the Store first (each of an adapter\'s)', async () => {

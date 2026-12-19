@@ -223,7 +223,7 @@ it('expands the AI quota row into today, this week, a reset card, upgrade and th
   expect(detail.textContent).toContain('<1%')
   expect(detail.textContent).toContain('72%')
   expect(detail.textContent).toContain('10/5 重置')
-  expect(detail.textContent).toContain('使用额度重置卡（2 张）')
+  expect(detail.textContent).toContain('使用重置卡（2 张）')
   expect(detail.textContent).toContain('升级会员')
   expect(document.body.textContent).not.toContain('今日 <1% · 本周 72%') // 展开后摘要收起,每个数字只出现一次
   await click('升级会员')
@@ -283,7 +283,9 @@ it('falls back to the points balance when every period is unlimited', async () =
 })
 
 it('uses a reset card only on the second click and plays the ceremony', async () => {
-  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: QUOTA }) as any
+  // 旧服务端回包没有分档字段 → 用卡后重读一次;重读拿到的是用卡后的额度
+  window.tangu!.accountQuota = vi.fn().mockResolvedValueOnce({ status: 200, json: QUOTA })
+    .mockResolvedValue({ status: 200, json: { ...QUOTA, dailyRemaining: 1000, weeklyRemaining: 1000, resetCards: 1 } }) as any
   window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({
     status: 200, json: { success: true, resetCards: 1, quota: { dailyLimit: 1000, dailyRemaining: 1000, weeklyLimit: 1000, weeklyRemaining: 1000 } },
   }) as any
@@ -294,7 +296,7 @@ it('uses a reset card only on the second click and plays the ceremony', async ()
   await click('Alice')
   await tick()
   await click('AI 额度')
-  await click('使用额度重置卡')
+  await click('使用重置卡')
   expect(window.tangu!.accountUseResetCard).not.toHaveBeenCalled()
   await click('再点一次确认使用')
   await tick()
@@ -304,7 +306,7 @@ it('uses a reset card only on the second click and plays the ceremony', async ()
   expect(dialog.textContent).toContain('额度已焕新')
   expect(dialog.textContent).toContain('<1%')
   expect(dialog.textContent).toContain('100%')
-  expect(dialog.textContent).toContain('额度重置卡剩余 1 张')
+  expect(dialog.textContent).toContain('重置卡剩余 1 张')
   expect(published.at(-1)).toMatchObject({ dailyRemaining: 1000, resetCards: 1 })
   window.removeEventListener('tangu:account-quota', onQuota)
   await click('继续使用')
@@ -322,18 +324,18 @@ it('keeps the reset card result when the menu is closed and reopened while it is
   await click('Alice')
   await tick()
   await click('AI 额度')
-  await click('使用额度重置卡')
+  await click('使用重置卡')
   await click('再点一次确认使用')
   await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
   expect(document.querySelector('.account-pop')).toBeNull()
   await click('Alice') // 重开:额度 GET 又发一次,还按旧张数
   await tick()
   await click('AI 额度')
-  const pending = [...document.querySelectorAll<HTMLButtonElement>('.ap-sub-item')].find((b) => b.textContent?.includes('使用额度重置卡'))
+  const pending = [...document.querySelectorAll<HTMLButtonElement>('.ap-sub-item')].find((b) => b.textContent?.includes('使用重置卡'))
   expect(pending?.disabled).toBe(true) // 在途期间锁着,不能再点一次
   await act(async () => { settle({ status: 200, json: { success: true, resetCards: 1, quota: { dailyLimit: 1000, dailyRemaining: 1000, weeklyLimit: 1000, weeklyRemaining: 1000 } } }) })
   await tick()
-  expect(document.querySelector('.reset-ceremony[role="dialog"]')?.textContent).toContain('额度重置卡剩余 1 张')
+  expect(document.querySelector('.reset-ceremony[role="dialog"]')?.textContent).toContain('重置卡剩余 1 张')
   expect(window.tangu!.accountUseResetCard).toHaveBeenCalledOnce()
   await click('继续使用')
   await tick()
@@ -346,10 +348,10 @@ it('says so when the reset card could not be used, without a ceremony', async ()
   await click('Alice')
   await tick()
   await click('AI 额度')
-  await click('使用额度重置卡')
+  await click('使用重置卡')
   await click('再点一次确认使用')
   await tick()
-  expect(onToast).toHaveBeenCalledWith('没有可用的额度重置卡', true)
+  expect(onToast).toHaveBeenCalledWith('没有可用的重置卡', true)
   expect(document.querySelector('.reset-ceremony')).toBeNull()
 })
 
@@ -364,7 +366,7 @@ it('does not offer the Forsion Cloud pages where Extend is not loaded (device pa
   await click('AI 额度')
   expect(document.querySelector('[data-testid="account-quota-detail"]')).not.toBeNull()
   expect(document.body.textContent).not.toContain('额度与积分')
-  expect(document.body.textContent).not.toContain('使用额度重置卡') // 没有 accountUseResetCard 桥
+  expect(document.body.textContent).not.toContain('使用重置卡') // 没有 accountUseResetCard 桥
 })
 
 it('waits for the backpack page contribution when an older Extend is loaded', async () => {

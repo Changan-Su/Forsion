@@ -3,6 +3,7 @@ import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skill
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
+import { withMarketReview } from '../shared/marketReview'
 import { pickRecoveryDestination } from './recoveryDestination'
 import { createContentSyncHost } from './createContentSyncHost'
 import { createLegacyHumanGate } from './legacyHumanGate'
@@ -94,7 +95,7 @@ import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccoun
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
+import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -3780,6 +3781,8 @@ let extendServiceRoutesReady = false
 let deviceRoutes: CloudServiceRoutes
 const desktopServiceFetch = (url: string, init: RequestInit) =>
   fetchCloudRoute(url, init, () => deviceRoutes.get())
+/** Store reads carry the review mark (`review=v1`). */
+const marketServiceFetch = (url: string, init: RequestInit) => desktopServiceFetch(withMarketReview(url), init)
 const MARKET_UA = 'Forsion-Tangu'
 const marketPlatform = () => process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
 
@@ -3815,7 +3818,7 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
 
 /** 服务端对一个商店条目的拓展种类(按现在那一版问;内容拓展 C7:内容拓展的哪一版都不走插件安装)。读不出 = null。 */
 async function marketItemKind(id: string): Promise<{ kind: string | null } | null> {
-  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  const r = await marketServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
   if (!r?.ok) return null
   const j = await r.json().catch(() => null) as { addon?: { kind?: unknown } | null } | null
   return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
@@ -3826,7 +3829,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   const base = await marketBase()
   // 服务端解析 github 源时要问 api.github.com(服务端在大陆,也会慢);没有超时 = 按钮一直转。
   // 错误消息只放语言中立的原因码(`resolve: …`),界面层自己套中英文案(frontend/src/services/marketService.ts 的 unwrapIpcError)。
-  const infoRes = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+  const infoRes = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
     .catch((err: any) => { throw new Error(`resolve: ${err?.name === 'TimeoutError' ? 'timeout' : err?.cause?.code || err?.message || err}`) })
   if (!infoRes.ok) throw new Error(`resolve: HTTP ${infoRes.status}`)
   const info = (await infoRes.json()) as { type: string; installSlug: string; downloadUrl: string; source: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & NpmInstallSnapshot
@@ -3848,7 +3851,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   // 装指定的旧版本时问那一版的详情(服务端按版本快照回 rawApprovedVersion),不拿最新版的放行比。
   if (effType === 'amadeus-plugin') {
     await assertInternalsRawApproved(await packageManifest(buf, effType), async () => {
-      const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       return r.ok ? ((await r.json()) as { rawApprovedVersion?: string | null }).rawApprovedVersion : null
     })
   }
@@ -4113,14 +4116,14 @@ app.whenReady().then(async () => {
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
-      const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
       return await r.json() as MarketUpdateItem
     },
     // 默认自动更新(11-06):旧版装上、还没记进 state.json 的商店插件按安装目录名认领(撞名的不认)。
     catalog: async () => {
       const base = await marketBase()
-      const r = await desktopServiceFetch(`${base}/api/market/items`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await marketServiceFetch(`${base}/api/market/items`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
       const data = await r.json() as { items?: MarketUpdateItem[] }
       return Array.isArray(data.items) ? data.items : []
@@ -4366,7 +4369,8 @@ app.whenReady().then(async () => {
   })
   // 「重启以生效」:走正常退出链(引擎 / 同步收尾),退完再拉起。dev(electron-vite)下拉不起来就手动重跑 npm run dev。
   // One shutdown at a time: the interactive restart guard and the unattended install (installIfIdle) share this lock.
-  const shutdownLock = createShutdownLock()
+  // 取得 / 放开时告诉 updater:锁着期间卡片上「有更新的版本」那一格收起,放开再放回
+  const shutdownLock = createShutdownLock(() => exitLockChanged())
   // 重启 / 无人值守安装进行中,已下载的那份不许被更新的一版换掉(换过去会清掉正要装的安装包)
   holdDownloadedWhile(() => isQuitting || shutdownLock.owner !== null)
   const guardedRestart = createRestartGuard({
@@ -5772,6 +5776,14 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('updater:download', (_e, opts?: { auto?: boolean; version?: string }) =>
     (!MACHINE_OWNER ? { ok: false } : downloadUpdate({ auto: opts?.auto === true, version: typeof opts?.version === 'string' ? opts.version : undefined })))
+  // 已下好、等重启时卡片上提示的更新的一版(状态上的 newerManual):用户点「改下最新版」才换(可以走官网),见 updater.getNewerUpdate
+  ipcMain.handle('updater:getNewer', async (e, version: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    if (!MACHINE_OWNER || typeof version !== 'string' || !version) return { ok: false, state: 'failed' }
+    // state:busy(别处在换 / 锁着)、stale(卡片上那一版已不是最新)不算失败,卡片不报错
+    const state = await getNewerUpdate(version)
+    return { ok: state === 'ok', state }
+  })
   ipcMain.handle('updater:install', async (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
     const held = MACHINE_OWNER && canInstallUpdate() ? downloadedUpdate() : null
@@ -5918,8 +5930,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:list', async (_e, type?: string) => {
     const base = await marketBase()
     const q = type ? `?type=${encodeURIComponent(type)}&include=storefront` : '?include=storefront'
-    const r = await desktopServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
-    if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
+    const r = await marketServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }
     for (const it of data.items || []) absIcon(base, it)
     return data // { items }
@@ -5930,7 +5942,7 @@ app.whenReady().then(async () => {
     // 来源条目没有评论,也只列一个版本:别把它的 id 拿去问 Forsion 服务器。
     if (isSourceCardId(id)) return { comments: [], versions: [], items: [], total: 0 }
     const base = await marketBase()
-    const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/${resource}?offset=${Math.max(0, Math.min(100000, Number(offset) || 0))}`, { signal: AbortSignal.timeout(15000) })
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/${resource}?offset=${Math.max(0, Math.min(100000, Number(offset) || 0))}`, { signal: AbortSignal.timeout(15000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return r.json()
   })
@@ -5938,8 +5950,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:detail', async (_e, id: string) => {
     if (isSourceCardId(id)) return storeSources!.detail(id, mainLocale())
     const base = await marketBase()
-    const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
-    if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
+    const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
   })
 
@@ -6109,7 +6121,7 @@ app.whenReady().then(async () => {
     if (effType === 'plugin' || effType === 'amadeus-plugin') {
       // 从版本页装了比最新版旧的 = 固定在这一版(自动更新对它关掉,「恢复自动更新」解除)。查不到最新版时按用户点名的版本算固定。
       // 解析失败(网络 / JSON)也不能跳过登记:文件已经覆盖了,登记才会清掉旧的待换版本、按需固定。
-      const latest = isSourceCardId(id) ? await storeSources!.lookup(id).catch(() => null) : await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+      const latest = isSourceCardId(id) ? await storeSources!.lookup(id).catch(() => null) : await marketServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
         .then(async (r) => r.ok ? await r.json() as MarketUpdateItem : null).catch(() => null)
       const pinned = !!version && (compareMarketVersions(version, latest?.latestVersion) ?? -1) < 0
       await marketPluginUpdater.recordInstall({ id, name: latest?.name, type: effType, slug: info.installSlug, pinned })

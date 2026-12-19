@@ -4,7 +4,7 @@
  * 以及用户自己填的自定义 ID。搜索照样匹配 ID(排查问题时粘贴完整 ID 能搜到),只是不显示。
  */
 import { registerMessages } from '../i18n'
-import type { ModelInfo } from '../types'
+import type { ModelInfo, ModelsResponse } from '../types'
 import { formatModelMultiplier } from './ModelMetadata'
 
 registerMessages({
@@ -12,7 +12,30 @@ registerMessages({
   'model.retired': { zh: '已下架的模型', en: 'Retired model' },
   'model.unknown': { zh: '未知模型', en: 'Unknown model' },
   'model.retiredHint': { zh: '这个模型已经下架，请重新选一个。', en: 'This model has been retired. Please pick another one.' },
+  'model.loading': { zh: '正在读取模型…', en: 'Loading models…' },
+  'model.loadFailed': { zh: '模型列表没读到，当前的选择保持不变。', en: "Couldn't load the model list. Your current choice is kept." },
+  'model.cloudFailed': { zh: '云端模型没读到，当前的选择保持不变。', en: "Couldn't load cloud models. Your current choice is kept." },
 })
+
+/**
+ * 模型目录现在是什么状态(读失败 ≠ 空,12-18 评审遗留):
+ *  · loading:还没到;
+ *  · failed:整份没读到(引擎连不上 / 请求失败);
+ *  · cloudError:读到了,但云端那份没拉到(引擎回 forsion.status = 'error'),直连的可能照样在;
+ *  · ready:读到了(云端可以是空的 —— 后台真没配)。
+ * 只有 ready 时「目录里查不到的 `pr-` 哈希」才能叫「已下架」;其他三种只能说「未知」。
+ */
+export type CatalogStatus = 'loading' | 'failed' | 'cloudError' | 'ready'
+
+/** 从一份目录响应判状态。`failed`:调用方知道这次请求失败了(响应是 null 时用来区分「还没到」和「没读到」)。
+ *  老引擎不带 forsion 字段 → 按读到了算(沿用旧行为)。 */
+export function catalogStatusOf(resp: Pick<ModelsResponse, 'forsion'> | null | undefined, failed?: boolean): CatalogStatus {
+  if (!resp) return failed ? 'failed' : 'loading'
+  return resp.forsion?.status === 'error' ? 'cloudError' : 'ready'
+}
+
+/** 没给状态的调用方(只拿到一个模型数组)按旧规则推:有模型 = 读到了,空 = 还没到。 */
+const statusFromList = (catalog: readonly unknown[] | null | undefined): CatalogStatus => catalog?.length ? 'ready' : 'loading'
 
 /** 能起名的最小字段集(ModelInfo / 药丸选项 / 目录行都满足)。 */
 export interface NameableModel { id: string; name?: string | null; source?: ModelInfo['source']; provider?: string; description?: string }
@@ -60,18 +83,26 @@ export function modelNamer(catalog: readonly NameableModel[], t: Translate): (m:
   }
 }
 
-/** 一个模型 ID 在目录里查不到时给人看的名字:`pr-` 哈希 = 已下架;其他(直连 / 自定义 ID)原样。 */
-export function missingModelName(id: string, t: Translate): string {
-  return isOpaqueModelId(id) ? t('model.retired') : id
+/** 一个模型 ID 在目录里查不到时给人看的名字:`pr-` 哈希在目录读到了(ready)时 = 已下架,没读到 / 云端没拉到时 = 未知;
+ *  其他(直连 / 自定义 ID)原样。 */
+export function missingModelName(id: string, t: Translate, status: CatalogStatus = 'ready'): string {
+  if (!isOpaqueModelId(id)) return id
+  return t(status === 'ready' ? 'model.retired' : 'model.unknown')
+}
+
+/** 目录里查不到的这个值算不算「已下架」:只有 `pr-` 哈希、且目录确实读到了才算。 */
+export function isRetiredModelId(id: string, catalog: readonly NameableModel[] | null | undefined, status: CatalogStatus = statusFromList(catalog)): boolean {
+  return !!id && status === 'ready' && isOpaqueModelId(id) && !catalog?.some((x) => x.id === id)
 }
 
 /** 按 ID 起名:目录里有就走 modelNamer 规则,查不到走 missingModelName。
- *  目录还没到(空 / 没有)时查不到不等于下架:`pr-` 哈希写「未知模型」,不报「已下架」(读失败 ≠ 空)。 */
-export function modelNameById(id: string, catalog: readonly NameableModel[] | null | undefined, t: Translate, namer = modelNamer(catalog || [], t)): string {
+ *  目录还没到 / 没读到 / 云端没拉到时查不到不等于下架:`pr-` 哈希写「未知模型」,不报「已下架」(读失败 ≠ 空)。
+ *  `status` 不给时按旧规则推(有模型 = 读到了)。 */
+export function modelNameById(id: string, catalog: readonly NameableModel[] | null | undefined, t: Translate, namer = modelNamer(catalog || [], t), status: CatalogStatus = statusFromList(catalog)): string {
   if (!id) return ''
   const m = catalog?.find((x) => x.id === id)
   if (m) return namer(m)
-  return catalog?.length ? missingModelName(id, t) : isOpaqueModelId(id) ? t('model.unknown') : id
+  return missingModelName(id, t, status)
 }
 
 /** `/model` 斜杠菜单一行的说明:「来源 · 分组」(和列表里的分组标题同一套叫法),不写 ID。 */

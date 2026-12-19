@@ -36,6 +36,7 @@ import './inbox.css'
 /** 物品图标:kind 命中给专属,未知类型兜底礼物(服务端新增类型零改动)。线性图标,与界面其余部分一套;从前是 emoji。 */
 const ATTACH_ICONS: Record<string, LucideIcon> = {
   reset_card: Ticket, reset_card_weekly: Ticket, points: Star, membership: Crown,
+  reset_card_plus: Ticket, reset_card_pro: Ticket, reset_card_max: Ticket, reset_card_ultra: Ticket,
 }
 
 registerMessages({
