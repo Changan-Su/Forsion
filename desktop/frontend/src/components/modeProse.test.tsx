@@ -1,0 +1,117 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Markdown } from './Markdown'
+import { parseCiteMeta, parseHintMeta } from './modeProse'
+import { __resetHints } from './ModeProseBlocks'
+
+vi.mock('../lib/nearViewport', () => ({ whenNear: () => () => {} }))
+
+const ALL: ReadonlySet<string> = new Set(['steps', 'hint', 'cite', 'terms'])
+const render = (content: string, extra: Record<string, unknown> = {}) =>
+  renderToStaticMarkup(React.createElement(Markdown, { content, ...extra }))
+
+const STEPS = '前言\n\n```steps\n1. 先展开\n2. 再相减\n```\n\n结尾'
+const HINTS = '```hint 1/2\n看一次项\n```\n\n```hint 2/2\n再看二次项\n```'
+const CITE = '```cite file="教材/第3章 误差分析.pdf" page="47"\n第一行\n第二行\n```'
+
+afterEach(() => __resetHints())
+
+describe('modeProse 围栏块', () => {
+  it('没点名:三种围栏原样当代码块(和不传 prose 逐字一样)', () => {
+    for (const src of [STEPS, HINTS, CITE]) {
+      expect(render(src, { prose: new Set() })).toBe(render(src))
+      expect(render(src)).toContain('<pre')
+      expect(render(src)).not.toContain('data-prose')
+    }
+    // 只点名了别的:steps 不换
+    expect(render(STEPS, { prose: new Set(['hint']) })).toBe(render(STEPS))
+  })
+
+  it('steps:有序列表画成编号分步块', () => {
+    const html = render(STEPS, { prose: ALL })
+    expect(html).toContain('class="mode-steps"')
+    expect(html).toMatch(/<ol>\s*<li>先展开<\/li>\s*<li>再相减<\/li>\s*<\/ol>/)
+    expect(html).not.toContain('<pre')
+  })
+
+  it('steps:正文不是有序列表 = 原样代码块', () => {
+    const src = '```steps\n- a\n- b\n```'
+    expect(render(src, { prose: ALL })).toBe(render(src))
+  })
+
+  it('hint:缺省收起只露「提示 N」,第 2 级在第 1 级没点开前点不了;点开后按消息记住', () => {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const root = createRoot(el)
+    const mount = () => act(() => root.render(React.createElement(Markdown, { content: HINTS, prose: ALL, proseKey: 'm1' })))
+    mount()
+    const heads = () => [...el.querySelectorAll<HTMLButtonElement>('.mode-hint-head')]
+    expect(heads()).toHaveLength(2)
+    expect(el.textContent).not.toContain('看一次项')
+    expect(heads()[1].disabled).toBe(true)
+    act(() => heads()[0].click())
+    expect(el.textContent).toContain('看一次项')
+    expect(el.textContent).not.toContain('再看二次项')
+    expect(heads()[1].disabled).toBe(false)
+    act(() => heads()[1].click())
+    expect(el.textContent).toContain('再看二次项')
+    // 卸载重挂(滚出去又回来):同一条消息仍展开着
+    act(() => root.unmount())
+    const root2 = createRoot(el)
+    act(() => root2.render(React.createElement(Markdown, { content: HINTS, prose: ALL, proseKey: 'm1' })))
+    expect(el.textContent).toContain('再看二次项')
+    // 别的消息不串
+    act(() => root2.render(React.createElement(Markdown, { content: HINTS, prose: ALL, proseKey: 'm2' })))
+    expect(el.textContent).not.toContain('看一次项')
+    act(() => root2.unmount())
+    el.remove()
+    void mount
+  })
+
+  it('cite:文件名 + 第 N 页 + 引文 + 打开原文(链接带 #page=)', () => {
+    const html = render(CITE, { prose: ALL })
+    expect(html).toContain('class="mode-cite"')
+    expect(html).toContain('第3章 误差分析.pdf')
+    expect(html).toMatch(/47/)
+    expect(html).toContain('第一行')
+    expect(html).not.toContain('<pre')
+  })
+
+  it('属性坏 / 提示级别坏:原样当代码块', () => {
+    for (const src of ['```cite page="47"\nx\n```', '```cite file="a.pdf" page="abc"\nx\n```', '```cite file="a.pdf\nx\n```', '```hint\nx\n```', '```hint 3/2\nx\n```']) {
+      expect(render(src, { prose: ALL })).toBe(render(src))
+    }
+    expect(parseCiteMeta('file="a b.pdf" page="3"')).toEqual({ file: 'a b.pdf', page: 3 })
+    expect(parseCiteMeta('file=a.pdf')).toEqual({ file: 'a.pdf' })
+    expect(parseCiteMeta('page="3"')).toBeNull()
+    expect(parseHintMeta('2/3')).toEqual({ level: 2, total: 3 })
+    expect(parseHintMeta('x')).toBeNull()
+  })
+
+  it('未闭合的围栏(流式还在写)照旧当代码块,闭合后再换', () => {
+    const open = '前言\n\n```steps\n1. 先展开\n2. 再'
+    expect(render(open, { prose: ALL, streaming: true })).not.toContain('data-prose')
+    expect(render(open, { prose: ALL, streaming: true })).not.toContain('mode-steps')
+    expect(render(open, { prose: ALL })).toContain('<pre')
+    expect(render(open + '相减\n```', { prose: ALL })).toContain('mode-steps')
+  })
+})
+
+describe('modeProse 术语', () => {
+  const terms = [{ term: '截断误差', def: '公式近似丢掉的项' }, { term: 'Taylor', def: 'expansion' }]
+  it('正文里的词垫底 + 悬停出 def', () => {
+    const html = render('这里讲截断误差和 taylor 展开。', { prose: ALL, terms })
+    expect(html).toContain('<span class="mode-term" title="公式近似丢掉的项">截断误差</span>')
+    expect(html).toContain('<span class="mode-term" title="expansion">taylor</span>')
+  })
+  it('不进代码、行内代码、链接、标题', () => {
+    const src = '# 截断误差\n\n`截断误差` [截断误差](https://example.org)\n\n```\n截断误差\n```'
+    expect(render(src, { prose: ALL, terms })).not.toContain('mode-term')
+  })
+  it('没点名 terms:不标', () => {
+    expect(render('截断误差', { prose: new Set(['steps']), terms })).not.toContain('mode-term')
+  })
+})
