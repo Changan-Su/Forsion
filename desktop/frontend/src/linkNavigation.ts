@@ -30,6 +30,24 @@ export function followView(view: OpenTarget | null, mode?: LinkMode): boolean {
   return true
 }
 
+/** 插件 `ctx.app.openNote(path, { preview: true, heading })` 的落点(12-19):一篇 `.md` 笔记 + 标题 → 编辑器视图,
+ *  标题照 `[[笔记#标题]]` 写进 wikiSubpath。不是笔记编辑器开的(白板 / 插件文件类型)不给,交回整页那条路;
+ *  `^` 开头的标题会被当成块锚,也交回整页(那边按标题文本跳)。 */
+export function noteView(path: string, heading?: string): OpenTarget | null {
+  const view = fileViewRef(path)
+  if (!view || view.type !== 'amadeus-editor') return null
+  if (heading) {
+    if (heading.startsWith('^')) return null
+    view.params.wikiSubpath = heading
+  }
+  return view
+}
+
+/** 先试链接预览栈(跟随用户的「链接预览」开关);开不了回 false,调用方照旧整页开。 */
+export function previewNote(path: string, heading?: string): boolean {
+  return followView(noteView(path, heading))
+}
+
 export function followFile(path: string, params?: Record<string, unknown>, newTab?: boolean): boolean {
   const view = fileViewRef(path)
   if (!view) return false

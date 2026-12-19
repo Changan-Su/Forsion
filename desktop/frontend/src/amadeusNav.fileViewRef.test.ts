@@ -13,7 +13,7 @@ vi.mock('@amadeus/plugins/pluginStore', async (orig) => {
 })
 
 const { fileViewRef } = await import('./amadeusNav')
-const { attachmentPath, linkView } = await import('./linkNavigation')
+const { attachmentPath, linkView, noteView } = await import('./linkNavigation')
 
 // 11-23 Desk 标签栏互通:拆分 / 新窗口先算「会开成哪个视图」。次序必须与 openNote / openFile 一致 ——
 // 插件文件类型(.mindmap.md)或 .db 开进笔记编辑器 = 毁档。
@@ -41,6 +41,16 @@ describe('link destinations', () => {
         type: 'amadeus-plugin-file', params: { filePath: 'dir/report.pdf', page: 7 },
       })
     } finally { claimed.pdf = false }
+  })
+})
+
+describe('noteView (plugin openNote preview)', () => {
+  it('puts the heading where a [[note#heading]] link would; non-note editors and block-like headings go back to the full page', () => {
+    expect(noteView('notes/周计划.md', '下周')).toEqual({ type: 'amadeus-editor', params: { notePath: 'notes/周计划.md', wikiSubpath: '下周' } })
+    expect(noteView('notes/周计划.md')).toEqual({ type: 'amadeus-editor', params: { notePath: 'notes/周计划.md' } })
+    expect(noteView('notes/周计划.md', '^abc')).toBeNull()
+    expect(noteView('boards/格局.excalidraw.md', 'x')).toBeNull()
+    expect(noteView('maps/计划.mindmap.md')).toBeNull()
   })
 })
 
