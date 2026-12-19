@@ -5,4 +5,5 @@ export interface MiniFreeResizeLayout {
   right?: number
   bottom?: number
   viewport?: { width: number; height: number }
+  initial?: true
 }
