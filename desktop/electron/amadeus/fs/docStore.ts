@@ -24,7 +24,7 @@
  *
  *  Read failure ≠ empty: an unreadable table rejects (callers fail closed). A table that reads but does not parse is moved aside
  *  (`ids.json.corrupt-<ms>`, kept, never overwritten) and a new one starts; ids issued before are lost, document bytes are not. */
-import { promises as fs } from 'node:fs'
+import { createReadStream, promises as fs } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { DocVersionEntry } from '@amadeus-shared/ipc'
@@ -73,12 +73,22 @@ export interface DocStore {
   /** Newest first. */
   listVersions(vaultRoot: string, docId: string): Promise<DocVersion[]>
   readVersion(vaultRoot: string, docId: string, versionId: string): Promise<Uint8Array | null>
+  /** Cheap pre-check before hashing a file: `live` = the path has an id, `none` = the table is empty (nothing to match),
+   *  `other` = ids exist, none on this path. */
+  status(vaultRoot: string, rel: string): Promise<'live' | 'none' | 'other'>
   /** Wait for queued table writes (tests). */
   settle(): Promise<void>
 }
 
 const hash = (s: string | Uint8Array, algo = 'sha256'): string => createHash(algo).update(s).digest('hex')
 export const sha256 = (bytes: Uint8Array): string => hash(bytes)
+/** Streamed sha256 of a file (large documents stay out of memory). */
+export function sha256File(abs: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const h = createHash('sha256')
+    createReadStream(abs).on('error', reject).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex')))
+  })
+}
 const isDocId = (s: unknown): s is string => typeof s === 'string' && /^d-[0-9a-f-]{36}$/.test(s)
 const isVersionId = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-z]+-[0-9a-f]{12}$/.test(s)
 
@@ -270,6 +280,11 @@ export function createDocStore(opts: DocStoreOptions): DocStore {
         throw e
       }
     },
+
+    status: (vaultRoot, rel) => enqueue(async () => {
+      const t = await readTable(vaultRoot)
+      return live(t, key(rel)) ? 'live' : t.docs.length ? 'other' : 'none'
+    }),
 
     settle: async () => { await chain },
   }

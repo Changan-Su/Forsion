@@ -1962,13 +1962,13 @@ const out = await ctx.app.commitBytes(path, edited, { expected: r.version })   /
 if (!out.ok) {
   // version-mismatch: someone (sync, Word, another window) changed it; out.current is its version now (null = gone). Re-read and re-apply, or ask the user; never retry the same bytes.
   // open-elsewhere: Word / Excel / PowerPoint / LibreOffice has it open (out.lockFile). Keep a draft or save a copy.
-  // vault-changed / verify-failed (the read-back did not match; the host put the previous bytes back).
+  // vault-changed; verify-failed: right after the write it already read differently (another writer got in); out.current is what's there now. The host doesn't write the old bytes back; they are in listVersions.
 }
 ```
 
 - Before every overwrite the host keeps the bytes being replaced, outside the vault: up to 20 per document; past 1 GB for one document the oldest go, but at least 3 stay; nothing expires by age; bytes identical to the newest backup are not stored twice. `listVersions(path)` lists them newest first, `readVersion(path, id)` returns the bytes. To restore, read one and `commitBytes` it as usual; the current version is backed up in turn. If the backup cannot be stored, the write fails and the original is untouched.
 - `documentId(path)` gives the document a stable id. It survives renames and moves in Forsion (including moving the whole folder) and renames in Finder when the content didn't change. A copy gets a new id; a different file later created at the same path does not inherit it. Key proposals and review state by it, not by the path. The id is local to this device (not synced), and renames made while the app was closed are not recognised.
-- These methods exist only on a desktop local vault. Web, mobile, Unit remote and older hosts don't have them: stay read-only there and don't fall back to `writeBytes` for originals. Calls reject once the plugin is disabled.
+- These methods exist only on a desktop local vault. Web, mobile, Unit remote and older hosts don't have them; with an online vault open on desktop `readVersioned` returns `reason: 'unsupported'` and the others reject. Stay read-only there and don't fall back to `writeBytes` for originals. Calls reject once the plugin is disabled.
 - External changes: `watchFile(path, cb)` also reports these three types, including Word / Excel "temp file + rename over" saves. It does not compare content, so your own commit comes back once; compare `readVersioned`'s `version` with what you committed and skip the reload when equal.
 - The host cannot stop a program that doesn't take its lock (Word, scripts) from saving exactly between the compare and the write; `open-elsewhere` and the change notification are the mitigations.
 

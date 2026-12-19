@@ -8,8 +8,9 @@
  *       nothing written;
  *    4. an Office lock file of another program (`~$name`, `.~lock.name#`) next to it → `{ ok:false, reason:'open-elsewhere' }`;
  *    5. back up the bytes being replaced (docStore.saveVersion). Backup failure rejects, nothing written;
- *    6. atomic write (temp + fsync + rename), then read back and compare sha256. A mismatch restores the previous bytes and
- *       reports `verify-failed`.
+ *    6. atomic write (temp + fsync + rename; a new file is created exclusively), then read back and compare sha256. A
+ *       mismatch reports `verify-failed` with what is on disk now; the host never writes the old bytes back (that would be a
+ *       blind write over whoever got in), the replaced version is in the backups.
  *  Programs that don't take our lock (Word, scripts, the Tangu engine's shell) can still slip in between step 3 and the rename;
  *  no host can close that window. Step 4 and the external-change notification are the mitigations.
  *
@@ -22,8 +23,8 @@ import { sha256, type DocStore, type DocVersion } from './docStore'
 
 const isSha = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
 
-/** Another program holds the document open: Word / Excel / PowerPoint `~$` owner files (Word drops the first two characters of
- *  long names), LibreOffice `.~lock.<name>#`. Directory listing failure = unknown → treated as locked (fail closed). */
+/** Another program holds the document open: Word / Excel / PowerPoint `~$` owner files (Word drops the first one or two
+ *  characters of long names), LibreOffice `.~lock.<name>#`. Directory listing failure = unknown → treated as locked (fail closed). */
 export async function officeLockHolder(abs: string): Promise<string | null> {
   const dir = path.dirname(abs)
   const name = path.basename(abs).normalize('NFC')
@@ -38,7 +39,9 @@ export async function officeLockHolder(abs: string): Promise<string | null> {
     const n = raw.normalize('NFC')
     if (n.startsWith('~$')) {
       const rest = n.slice(2).toLowerCase()
-      if (rest === lower || (rest.length >= 3 && rest.length === lower.length - 2 && lower.endsWith(rest))) return raw
+      // Word keeps the name up to 6 characters before the extension, drops 1 at 7 and 2 from 8 on; Excel / PowerPoint keep it.
+      const ext = path.extname(lower)
+      if (rest.length > ext.length && rest.length >= lower.length - 2 && lower.endsWith(rest)) return raw
     } else if (n.toLowerCase() === `.~lock.${lower}#`) return raw
   }
   return null
@@ -59,6 +62,8 @@ export interface DocCommitDeps {
   withPathLock: <T>(rel: string, fn: () => Promise<T>) => Promise<T>
   /** Test seam: called after the expected-version check passed, still inside the lock. */
   afterCheck?: () => Promise<void>
+  /** Test seam: called after the write, before the read-back. */
+  afterWrite?: () => Promise<void>
 }
 
 export async function commitDocBytes(deps: DocCommitDeps, rel: string, bytes: Uint8Array, options: DocCommitOptions): Promise<DocCommitResult> {
@@ -83,14 +88,23 @@ export async function commitDocBytes(deps: DocCommitDeps, rel: string, bytes: Ui
     const docId = await store.idFor(root, rel, { create: true, ...(current ? { sha: current } : {}) })
     if (!docId) throw new Error('Could not assign a document id')
     if (current === next) return { ok: true, version: next, docId, unchanged: true }
-    if (before) await store.saveVersion(root, docId, rel, before, current!) // rejects → nothing written
-    await vault.writeVaultBytes(rel, bytes)
-    const after = await readOrNull(abs).catch(() => null)
-    if (!after || sha256(after) !== next) {
-      if (before) await vault.writeVaultBytes(rel, before)
-      else await fs.rm(abs, { force: true })
-      return { ok: false, reason: 'verify-failed', current }
+    if (before) {
+      await store.saveVersion(root, docId, rel, before, current!) // rejects → nothing written
+      await vault.writeVaultBytes(rel, bytes)
+    } else {
+      // Exclusive create: never replaces a file that appeared after the check (EEXIST → mismatch, nothing written).
+      const created = await vault.createVaultBytes(rel, bytes)
+      if (!created) {
+        const now = await readOrNull(abs)
+        return { ok: false, reason: 'version-mismatch', current: now ? sha256(now) : null }
+      }
     }
+    // Read back. A failed read rejects (unknown, not "wrong"); a different result means another writer got in after our
+    // rename. Never put bytes back here: that would be a blind write over theirs. The replaced version is in the backups.
+    await deps.afterWrite?.()
+    const after = await readOrNull(abs)
+    const got = after ? sha256(after) : null
+    if (got !== next) return { ok: false, reason: 'verify-failed', current: got }
     await store.noteContent(root, rel, next)
     return { ok: true, version: next, docId }
   })

@@ -54,7 +54,13 @@ export class VaultWatcher {
     }
     if (this.onDocEntry) {
       for (const ev of ['add', 'unlink'] as const) {
-        this.watcher.on(ev, (abs: string) => { if (pluginTakeoverSuffix(abs)) this.onDocEntry?.(vaultRel(path.relative(root, abs)), ev) })
+        this.watcher.on(ev, (abs: string) => {
+          if (!pluginTakeoverSuffix(abs)) return
+          const rel = vaultRel(path.relative(root, abs))
+          this.onDocEntry?.(rel, ev)
+          // Some platforms report a rename-over save as unlink + add: an add is a content change for whoever watches the path.
+          if (ev === 'add') this.onExternalFileChange?.(rel)
+        })
       }
     }
   }

@@ -1,7 +1,8 @@
 // Conditional document write (doc:commit) + pre-write backups + document ids (2026-12-19, document plugins phase 2 preconditions).
 // Negative controls (run 2026-12-19): drop the version compare in commitDocBytes → 4 red ("stale write is refused",
 // "two commits from the same version", "expected null", "file gone"); move the read + compare in front of withPathLock →
-// "two commits from the same version" red; make saveVersion failures non-fatal → "backup failure writes nothing" red.
+// "two commits from the same version" red; run without withPathLock at all → that one and "a sync write that arrives
+// while the commit holds the lock" red; make saveVersion failures non-fatal → "backup failure writes nothing" red.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -117,6 +118,43 @@ describe('doc:commit — the write only lands on the version you read', () => {
     expect(await h.disk('a.docx')).toBe('plugin')
   })
 
+  it('another writer right after our rename: verify-failed with what is there now, their bytes survive (no write-back)', async () => {
+    const h = await setup()
+    await h.put('a.docx', 'v1')
+    const { commitDocBytes } = await import('./docCommit')
+    const withPathLock = <T>(rel: string, fn: () => Promise<T>) => withTextWriteLock(h.vault.absPath(rel), fn)
+    const r = await commitDocBytes({ vault: h.vault, store: h.store, withPathLock, afterWrite: () => fs.writeFile(path.join(h.root, 'a.docx'), 'word') }, 'a.docx', bytes('plugin'), { expected: sha('v1') })
+    expect(r).toEqual({ ok: false, reason: 'verify-failed', current: sha('word') })
+    expect(await h.disk('a.docx')).toBe('word')
+    expect((await h.versions('a.docx')).map((v) => v.version)).toEqual([sha('v1')])
+  })
+
+  it('read-back that fails rejects and deletes nothing (unreadable is not wrong)', async () => {
+    const h = await setup()
+    const { commitDocBytes } = await import('./docCommit')
+    const withPathLock = <T>(rel: string, fn: () => Promise<T>) => withTextWriteLock(h.vault.absPath(rel), fn)
+    const real = fs.readFile.bind(fs)
+    const afterWrite = async () => {
+      vi.spyOn(fs, 'readFile').mockImplementation((async (f: string, ...rest: unknown[]) => {
+        if (String(f).endsWith(`${path.sep}new.docx`)) throw Object.assign(new Error('EIO'), { code: 'EIO' })
+        return (real as any)(f, ...rest)
+      }) as never)
+    }
+    await expect(commitDocBytes({ vault: h.vault, store: h.store, withPathLock, afterWrite }, 'new.docx', bytes('n'), { expected: null })).rejects.toThrow('EIO')
+    vi.restoreAllMocks()
+    expect(await h.disk('new.docx')).toBe('n')
+  })
+
+  it('create is exclusive: a file that appears after the check is not replaced', async () => {
+    const h = await setup()
+    const { commitDocBytes } = await import('./docCommit')
+    const withPathLock = <T>(rel: string, fn: () => Promise<T>) => withTextWriteLock(h.vault.absPath(rel), fn)
+    const r = await commitDocBytes({ vault: h.vault, store: h.store, withPathLock, afterCheck: () => fs.writeFile(path.join(h.root, 'c.docx'), 'theirs') }, 'c.docx', bytes('mine'), { expected: null })
+    expect(r).toEqual({ ok: false, reason: 'version-mismatch', current: sha('theirs') })
+    expect(await h.disk('c.docx')).toBe('theirs')
+    expect((await fs.readdir(h.root)).filter((n) => n.includes('.tmp-'))).toEqual([])
+  })
+
   it('expected null = create only: refused when the file exists, creates when it does not', async () => {
     const h = await setup()
     await h.put('a.docx', 'there')
@@ -174,6 +212,8 @@ describe('doc:commit — the write only lands on the version you read', () => {
     expect(await officeLockHolder(at('Book.xlsx'))).toBe('~$Book.xlsx')
     await fs.writeFile(at('~$ng name.docx'), '')
     expect(await officeLockHolder(at('Long name.docx'))).toBe('~$ng name.docx')
+    await fs.writeFile(at('~$eports.docx'), '')
+    expect(await officeLockHolder(at('Reports.docx'))).toBe('~$eports.docx')
     await fs.writeFile(at('.~lock.Deck.pptx#'), '')
     expect(await officeLockHolder(at('Deck.pptx'))).toBe('.~lock.Deck.pptx#')
     expect(await officeLockHolder(at('Other.pptx'))).toBeNull()

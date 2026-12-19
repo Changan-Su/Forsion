@@ -1080,7 +1080,8 @@ export interface DocCommitOptions {
 
 /** Why a conditional write wrote nothing. `version-mismatch`: the file is not the version you read (`current` = its sha256,
  *  null = gone). `open-elsewhere`: another program (Word, Excel, LibreOffice) has it open (`lockFile` = its lock file).
- *  `vault-changed`: a different vault is open now. `verify-failed`: the read-back did not match; the previous bytes were put back. */
+ *  `vault-changed`: a different vault is open now. `verify-failed`: the read-back differs (another writer got in right after
+ *  ours); `current` = what is there now. The host does not write the old bytes back; the replaced version is in the backups. */
 export type DocCommitResult =
   | { ok: true; version: string; docId: string; unchanged?: true }
   | { ok: false; reason: 'version-mismatch' | 'open-elsewhere' | 'vault-changed' | 'verify-failed'; current: string | null; lockFile?: string }
@@ -1088,7 +1089,7 @@ export type DocCommitResult =
 /** Bytes plus their version. Missing and unreadable are different answers; neither is an empty file. */
 export type DocReadResult =
   | { ok: true; bytes: Uint8Array; version: string }
-  | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable'; error?: string }
+  | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable' | 'unsupported'; error?: string }
 
 /** A backup the host took before overwriting a document. */
 export interface DocVersionEntry {

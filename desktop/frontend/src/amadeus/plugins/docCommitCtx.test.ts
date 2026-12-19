@@ -71,4 +71,15 @@ describe('ctx.app conditional document write', () => {
     await expect(ctx.app.commitBytes!('a.docx', new Uint8Array([1]), { expected: null })).rejects.toThrow(/disabled/)
     expect(docCommit).not.toHaveBeenCalled()
   })
+
+  it('an online vault (cloud://) never reaches the local vault through these methods', async () => {
+    const docCommit = vi.fn(), docRead = vi.fn(), docId = vi.fn()
+    bridge.current = { docCommit, docRead, docId }
+    const ctx = ctxOf('doc-online')
+    usePageStore.setState({ vaultRoot: 'cloud://acct/vault' })
+    await expect(ctx.app.commitBytes!('a.docx', new Uint8Array([1]), { expected: null })).rejects.toThrow(/online/)
+    expect(await ctx.app.readVersioned!('a.docx')).toEqual({ ok: false, reason: 'unsupported' })
+    await expect(ctx.app.documentId!('a.docx')).rejects.toThrow(/online/)
+    expect(docCommit).not.toHaveBeenCalled(); expect(docRead).not.toHaveBeenCalled(); expect(docId).not.toHaveBeenCalled()
+  })
 })

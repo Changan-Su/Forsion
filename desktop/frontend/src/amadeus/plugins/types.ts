@@ -272,8 +272,10 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *   - `version-mismatch`: someone changed it since you read (`current` = its version now, null = it's gone). Re-read and
    *     re-apply, or ask the user; never retry the same bytes blindly.
    *   - `open-elsewhere`: Word / Excel / PowerPoint / LibreOffice has it open (`lockFile`). Keep a draft or save a copy.
-   *   - `vault-changed`, `verify-failed` (the previous bytes were put back).
-   *  Rejects when the plugin is disabled, there is no vault, or the backup couldn't be stored.
+   *   - `vault-changed`; `verify-failed`: right after the write the file already read differently (another writer got in);
+   *     `current` = what is there now. The host does not put the old bytes back; they are in `listVersions`.
+   *  Rejects when the plugin is disabled, there is no vault, the vault is an online vault, the backup couldn't be stored, or
+   *  the file couldn't be read.
    *  Absent on hosts that can't guarantee this (web, mobile, older desktop): `if (!ctx.app.commitBytes) …read-only`. Don't fall
    *  back to `writeBytes` for originals. Your own commit triggers `watchFile` once; compare `version` to skip the reload. */
   commitBytes?(path: string, bytes: Uint8Array | ArrayBuffer, options: { expected: string | null }): Promise<
@@ -281,17 +283,17 @@ export interface PluginAppApi extends BlockSurfaceApi {
     | { ok: false; reason: 'version-mismatch' | 'open-elsewhere' | 'vault-changed' | 'verify-failed'; current: string | null; lockFile?: string }
   >
   /** Bytes plus `version` (sha256 hex) for `commitBytes` (2026-12-19+, desktop). Unlike `readBytes`, a missing file and an
-   *  unreadable one are different answers (`reason: 'missing' | 'unreadable' | 'no-vault'`); treat unreadable as read-only, never
-   *  as empty. */
+   *  unreadable one are different answers (`reason: 'missing' | 'unreadable' | 'no-vault'`; `'unsupported'` on an online vault);
+   *  treat unreadable as read-only, never as empty. */
   readVersioned?(path: string): Promise<
     | { ok: true; bytes: Uint8Array; version: string }
-    | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable'; error?: string }
+    | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable' | 'unsupported'; error?: string }
   >
   /** A stable id for the document at `path` (2026-12-19+, desktop): follows renames and moves made in Forsion, and external
    *  renames when the content is unchanged; copies get their own id; a different file later created under the same name does
    *  not inherit it. Key proposals / review state by this, not by the path. Issued on first ask; null = no such file. Local to
    *  this device (not synced). */
-  documentId?(path: string): Promise<string | null>
+  documentId?(path: string): Promise<string | null>  // rejects on an online vault
   /** Backups the host kept before each `commitBytes` overwrite, newest first (2026-12-19+, desktop). Up to 20 per document,
    *  kept by document id (they follow renames). Restore = `readVersion` then `commitBytes` with the current version. */
   listVersions?(path: string): Promise<Array<{ id: string; version: string; size: number; at: number; path: string }>>

@@ -1931,13 +1931,13 @@ const out = await ctx.app.commitBytes(path, edited, { expected: r.version })   /
 if (!out.ok) {
   // version-mismatch：别人（同步、Word、另一个窗口）改过了，out.current 是现在的版本（null = 文件没了）。重读后重新套用，或问用户；不要拿同一份字节重试。
   // open-elsewhere：Word / Excel / PowerPoint / LibreOffice 正开着它（out.lockFile）。只存草稿或另存。
-  // vault-changed / verify-failed（写后读回不一致，宿主已放回原来的字节）。
+  // vault-changed；verify-failed：刚写完读回就不一样了（别人紧接着写了），out.current 是现在盘上的版本。宿主不会把旧字节写回去，旧的那版在 listVersions 里。
 }
 ```
 
 - 每次覆盖之前，宿主把被覆盖的那版留底（智库外，每份文档最多 20 份、单份文档总量超过 1 GB 时删最旧的但至少留 3 份，不按时间清；内容和最近一份相同不重复存）。`listVersions(path)` 列出（新的在前），`readVersion(path, id)` 取回字节；恢复 = 取回后照常 `commitBytes`，当前那版又会被留底。留底失败时这次写直接失败，原文件不动。
 - `documentId(path)` 给这份文档一个稳定的身份：在 Forsion 里改名、移动（含挪整个文件夹）后不变；在访达里改名，内容没变时也跟得上；复制出来的文件是新身份；删掉后又在原处建出的另一份文件不继承。提案、审阅状态按它挂，不按路径挂。身份只在这台设备上，不随同步走；应用没开着时发生的改名认不出来。
-- 这几个方法只在桌面本机智库上有；网页、手机、Unit 远程和旧宿主上没有，这时只读，不要退回 `writeBytes` 写原文件。插件停用后调用会 reject。
+- 这几个方法只在桌面本机智库上有；网页、手机、Unit 远程和旧宿主上没有；桌面打开在线智库时 `readVersioned` 回 `reason: 'unsupported'`，其余 reject。这时只读，不要退回 `writeBytes` 写原文件。插件停用后调用会 reject。
 - 外部改动：`watchFile(path, cb)` 也报这三种文件，包括 Word / Excel「临时文件 + 改名替换」式的存盘；不比内容，你自己提交的那次也会来一次，用 `readVersioned` 的 `version` 和你刚提交的比，相同就不用重载。
 - 宿主挡不住不拿这把锁的程序（Word、脚本）恰好在比对和写入之间存盘；`open-elsewhere` 和外部改动通知是对策。
 

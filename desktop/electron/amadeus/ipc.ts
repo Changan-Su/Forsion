@@ -5,7 +5,6 @@ import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
 import { externalSystemOpenPath, openCheckedWithSystem, readExternalOffice, vaultSystemOpenPath } from './externalFile'
 import { constants as fsConstants, promises as fs, readdirSync, readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -22,7 +21,8 @@ import { VaultManager } from './fs/vaultManager'
 import { trashSeedCalendar } from './fs/seedCalendar'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
-import { createDocStore } from './fs/docStore'
+import { createDocStore, sha256File } from './fs/docStore'
+import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 export type { VaultFace } from './fs/vaultHandlers'
 import { VaultWatcher } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
@@ -327,6 +327,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     (filePath) => {
       // 外部改其余文件(插件片段库 .js 之类)→ 渲染端 ctx.app.watchFile 按路径分发。
       notifyAll(IPC.fileChange, filePath)
+      if (pluginTakeoverSuffix(filePath)) void docEntryChanged(filePath, 'change')
     },
     undefined,
     (filePath, kind) => { void docEntryChanged(filePath, kind) },
@@ -337,16 +338,19 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     exists: (root, rel) => fs.access(path.join(root, rel)).then(() => true, () => false),
   })
   vault.addMoveListener((root, from, to) => { void docStore.moved(root, from, to).catch((e) => console.warn('[amadeus] doc id move failed', e)) })
-  const DOC_HASH_MAX_BYTES = 512 * 1024 * 1024
-  const docEntryChanged = async (filePath: string, kind: 'add' | 'unlink'): Promise<void> => {
+  const docEntryChanged = async (filePath: string, kind: 'add' | 'unlink' | 'change'): Promise<void> => {
     const root = vault.getRoot()
     if (!root) return
     try {
       if (kind === 'unlink') return await docStore.removed(root, filePath)
-      const abs = vault.absPath(filePath)
-      if ((await fs.stat(abs)).size > DOC_HASH_MAX_BYTES) return
-      const sha = createHash('sha256').update(await fs.readFile(abs)).digest('hex')
-      if (vault.getRoot() === root) await docStore.added(root, filePath, sha)
+      // Hash only when it can matter: a change to a document with an id (keeps its content hash fresh for later rename
+      // matching), or an add while other ids exist (could be one of them renamed). Streamed, off the main thread's heap.
+      const status = await docStore.status(root, filePath)
+      if (kind === 'change' ? status !== 'live' : status !== 'other') return
+      const sha = await sha256File(vault.absPath(filePath))
+      if (vault.getRoot() !== root) return
+      if (kind === 'change') await docStore.noteContent(root, filePath, sha)
+      else await docStore.added(root, filePath, sha)
     } catch (e) { console.warn('[amadeus] doc id update failed', filePath, e) }
   }
 
