@@ -237,9 +237,13 @@ async function main() {
     let mk = await openStore(app, win)
     await mk.locator('[data-market-nav="automation"]').click()
     await mk.waitForSelector(`[data-list-id="${AUTO_ID}"]`, { timeout: 20000 })
-    // 每一次列表请求的查询参数逐个核:都带 include=storefront 和 kinds=automation;筛自动化那次 type=automation
+    // 每一次列表请求的查询参数逐个核(整组键,不多不少):商店列表 = include=storefront + kinds=automation + review=v1(+ 筛选时 type);
+    // 插件自动更新的目录读只带 review=v1(它只管已装插件的更新,不该带 kinds / type)
     const listQs = storeLog.filter((l) => l.startsWith('GET /api/market/items?')).map((l) => new URLSearchParams(l.slice(l.indexOf('?') + 1)))
-    const badList = listQs.filter((q) => q.get('include') !== 'storefront' || q.get('kinds') !== 'automation').map((q) => q.toString())
+    const keysOf = (q) => [...q.keys()].sort().join(',')
+    const storeList = (q) => keysOf(q) === (q.has('type') ? 'include,kinds,review,type' : 'include,kinds,review') && q.get('include') === 'storefront' && q.get('kinds') === 'automation' && q.get('review') === 'v1'
+    const updaterList = (q) => keysOf(q) === 'review' && q.get('review') === 'v1'
+    const badList = listQs.filter((q) => !storeList(q) && !updaterList(q)).map((q) => q.toString())
     const m0 = {
       auto: await mk.locator(`[data-list-id="${AUTO_ID}"]`).count(),
       plugin: await mk.locator(`[data-list-id="${PLUGIN_ID}"]`).count(),
@@ -247,7 +251,7 @@ async function main() {
       lists: listQs.length, badList,
       typed: listQs.some((q) => q.get('type') === 'automation'),
     }
-    check('M0 左栏「自动化」只列自动化那条,行尾「添加」;每次列表请求都带 include=storefront + kinds=automation,筛选那次 type=automation',
+    check('M0 左栏「自动化」只列自动化那条,行尾「添加」;每次列表请求的查询参数整组核对(商店列表 include / kinds=automation / review,筛选那次 type=automation;自动更新只带 review)',
       m0.auto === 1 && m0.plugin === 0 && m0.btn === '添加' && m0.lists > 0 && badList.length === 0 && m0.typed, JSON.stringify(m0))
 
     // M1 详情:流程、提示词全文、事实
@@ -281,7 +285,8 @@ async function main() {
     }
     const inst = storeLog.filter((l) => l.startsWith(`GET /api/market/items/${AUTO_ID}/install`)).map((l) => new URLSearchParams(l.slice(l.indexOf('?') + 1)))
     m2.installQs = inst.map((q) => q.toString())
-    const instOk = inst.length === 1 && inst[0].get('identity') === 'uuid-v1' && inst[0].get('kinds') === 'automation' && !!inst[0].get('appVersion') && !!inst[0].get('platform')
+    const instOk = inst.length === 1 && [...inst[0].keys()].sort().join(',') === 'appVersion,identity,kinds,platform,review'
+      && inst[0].get('identity') === 'uuid-v1' && inst[0].get('kinds') === 'automation' && inst[0].get('review') === 'v1' && !!inst[0].get('appVersion') && !!inst[0].get('platform')
     check('M2 添加 → 记一次下载(identity / kinds=automation / appVersion / platform 都带)、主窗开出草稿(「来自商店 · 每日晨报」),存之前规则文件一字不变,还有一项没填时保存挡着、「添加时要填」列出 topic',
       /来自商店 · 每日晨报/.test(head || '') && m2.unchanged && m2.counted === 1 && instOk && m2.blocked && m2.slots.join(',') === 'topic', JSON.stringify(m2))
     await shoot(win, SHOTS, 'builder-draft-light')

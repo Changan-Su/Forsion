@@ -35,11 +35,11 @@ function mapStrings(v: unknown, fn: (s: string) => string): unknown {
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, fn)]))
   return v
 }
-/** 参数位 key 出现在规则的哪几处(路径写法同引擎的 replaced.path)。 */
-function usagesOf(rule: unknown, key: string, at = 'rule', out: string[] = []): string[] {
+/** 参数位 key 出现在模板规则的哪几处(模板 rule 里的路径,如 actions[0].prompt)。 */
+function usagesOf(rule: unknown, key: string, at = '', out: string[] = []): string[] {
   if (typeof rule === 'string') { if ([...rule.matchAll(SLOT_RE)].some((m) => m[1] === key)) out.push(at) }
   else if (Array.isArray(rule)) rule.forEach((x, i) => usagesOf(x, key, `${at}[${i}]`, out))
-  else if (rule && typeof rule === 'object') for (const [k, x] of Object.entries(rule)) usagesOf(x, key, `${at}.${k}`, out)
+  else if (rule && typeof rule === 'object') for (const [k, x] of Object.entries(rule)) usagesOf(x, key, at ? `${at}.${k}` : k, out)
   return out
 }
 /** 步骤里能改的长文字:Agent 运行的提示词、发消息的正文 / 提示词、提醒 / 通知的正文。 */
