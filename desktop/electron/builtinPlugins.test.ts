@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -170,7 +170,10 @@ describe('只验签、不载主进程的包(signingKey):入口交给渲染层,�
       ['别的钥匙', () => signDir(doc, testKeyPair().privateKey).then(() => {}), /pinned public key/],
       ['main.js 被改', async () => { await signDir(doc, key.privateKey); await fs.writeFile(path.join(doc, 'main.js'), '// evil') }, /main\.js does not match/],
       ['入口没签到', () => signDir(doc, key.privateKey, ['manifest.json', 'assets/engine.js']).then(() => {}), /main\.js is not covered/],
-      ['manifest 指向没签的入口', async () => { await signDir(doc, key.privateKey); await write(doc, { 'manifest.json': docManifest('0.1.0', 'evil.js'), 'evil.js': 'x' }) }, /manifest\.json does not match|evil\.js is not covered/],
+      // manifest 签过、点名的入口 evil.js 不在签名清单里(也不在盘上,exact 挑不出毛病):只能靠「入口必须签到」拒
+      ['manifest 指向没签的入口', async () => { await write(doc, { 'manifest.json': docManifest('0.1.0', 'evil.js') }); await signDir(doc, key.privateKey) }, /evil\.js is not covered/],
+      ['根目录多一个叫 constructor 的文件', async () => { await signDir(doc, key.privateKey); await fs.writeFile(path.join(doc, 'constructor'), 'x') }, /constructor is not covered/],
+      ['同一把钥匙签的兄弟包(id 不符)', async () => { await write(doc, { 'manifest.json': JSON.stringify({ id: 'xlsx-reader', version: '0.1.0', main: 'main.js' }) }); await signDir(doc, key.privateKey) }, /manifest id "xlsx-reader" is not docx-reader/],
       ['多一个没签的文件', async () => { await signDir(doc, key.privateKey); await fs.writeFile(path.join(doc, 'skills.md'), 'x') }, /skills\.md is not covered/],
     ]
     for (const [name, arrange, reason] of cases) {
@@ -182,7 +185,7 @@ describe('只验签、不载主进程的包(signingKey):入口交给渲染层,�
       expect(r.skipped, name).toEqual([doc])
       expect(await fs.stat(installedDir()).then(() => true, () => false), name).toBe(false)
       expect(builtinPluginIds().has('docx-reader'), name).toBe(false)
-      expect(logs.join('\n'), name).toMatch(/docx-reader 随包那份验签失败/)
+      expect(logs.join('\n'), name).toMatch(/(docx|xlsx)-reader 随包那份验签失败/)
       expect(logs.join('\n'), name).toMatch(reason)
     }
     // 正对照:签好 → 装上、记内置,但不进「主进程半身」名单(没有要重启的东西)
@@ -208,6 +211,31 @@ describe('只验签、不载主进程的包(signingKey):入口交给渲染层,�
     expect(await read(path.join(installedDir(), 'main.js'))).toBe('// reader 0.1.0')
     expect(await read(path.join(installedDir(), 'user.json'))).toBe('{}')
     expect(logs.join('\n')).toMatch(/保留已装的 0\.1\.0/)
+    // 冷启动(进程内名单是空的)也照样标内置:留着的旧版仍是内置,设置页不放卸载
+    _resetBuiltinIdsForTest()
+    await seedDoc()
+    expect(builtinPluginIds().has('docx-reader')).toBe(true)
+  })
+
+  it('负对照:来源验过、拷贝途中被换(换位前 staging 那份对不上)→ 不换,旧版原样', async () => {
+    await signDir(doc, key.privateKey)
+    await seedDoc()
+    await write(doc, docFiles('0.2.0'))
+    await signDir(doc, key.privateKey)
+    const cp = fs.cp.bind(fs)
+    const spy = vi.spyOn(fs, 'cp').mockImplementation(async (from, to, o) => {
+      await cp(from, to, o)
+      await fs.writeFile(path.join(String(to), 'main.js'), '// swapped during copy')
+    })
+    try {
+      logs = []
+      await seedDoc()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(await read(path.join(installedDir(), 'main.js'))).toBe('// reader 0.1.0')
+    expect(logs.join('\n')).toMatch(/copy failed verification: main\.js does not match/)
+    expect((await fs.readdir(root)).filter((n) => n.startsWith('.'))).toEqual([])
   })
 
   it('负对照:npm 暂存的新版 main.js 被改 → 退回随包那份,暂存区清掉;签好的暂存区照常换上', async () => {

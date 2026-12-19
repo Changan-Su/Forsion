@@ -56,11 +56,11 @@ export async function verifyBundleSignature(dir: string, publicKeyPem: string, r
   const listed = await readSignedFileList(dir, publicKeyPem, maxFiles)
   if (!listed.ok) return listed
   for (const rel of require) {
-    if (!(rel in listed.digests)) return { ok: false, reason: `${rel} is not covered by ${SIGNATURE_FILE}` }
+    if (!hasOwn(listed.digests, rel)) return { ok: false, reason: `${rel} is not covered by ${SIGNATURE_FILE}` }
   }
   if (opts.exact) {
     const extra = await firstUnlisted(dir, listed.digests, maxFiles)
-    if (extra) return { ok: false, reason: `${extra} is not covered by ${SIGNATURE_FILE}` }
+    if (extra) return { ok: false, reason: extra }
   }
   for (const [rel, digest] of Object.entries(listed.digests)) {
     const file = path.join(dir, ...rel.split('/'))
@@ -77,7 +77,10 @@ export async function verifyBundleSignature(dir: string, publicKeyPem: string, r
   return listed
 }
 
-/** 目录里第一个不在签名清单里的条目(posix 相对路径);全在 = null。只有清单里文件的祖先目录才往下走,别的一律算多余。 */
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
+
+/** 目录里第一个不在签名清单里的条目(拒收原因);全在 = null。只有清单里文件的祖先目录才往下走,别的一律算多余。
+ *  按自有键判(别用 `in`:根目录一个叫 constructor 的文件会被当成签过)。 */
 async function firstUnlisted(dir: string, digests: Record<string, string>, maxFiles: number): Promise<string | null> {
   const parents = new Set<string>()
   for (const rel of Object.keys(digests)) {
@@ -87,16 +90,16 @@ async function firstUnlisted(dir: string, digests: Record<string, string>, maxFi
   let seen = 0
   const walk = async (rel: string): Promise<string | null> => {
     for (const e of await fs.readdir(rel ? path.join(dir, ...rel.split('/')) : dir, { withFileTypes: true })) {
-      if (++seen > maxFiles * 4) return `${rel || '.'}/…`
+      if (++seen > maxFiles * 4) return `directory holds more than ${maxFiles * 4} entries`
       const child = rel ? `${rel}/${e.name}` : e.name
       if (!rel && e.name === SIGNATURE_FILE && e.isFile()) continue
-      if (e.isFile() && child in digests) continue
+      if (e.isFile() && hasOwn(digests, child)) continue
       if (e.isDirectory() && parents.has(child)) {
         const hit = await walk(child)
         if (hit) return hit
         continue
       }
-      return child
+      return `${child} is not covered by ${SIGNATURE_FILE}`
     }
     return null
   }
@@ -110,6 +113,9 @@ async function firstUnlisted(dir: string, digests: Record<string, string>, maxFi
 export async function readSignedFileList(dir: string, publicKeyPem: string, maxFiles = MAX_FILES): Promise<SignatureVerdict> {
   let raw: string
   try {
+    // 先 lstat:SIGNATURE 是命名管道 / 设备 / 符号链接时 readFile 会卡住或读到别处
+    const st = await fs.lstat(path.join(dir, SIGNATURE_FILE))
+    if (!st.isFile() || st.size > 16 * 1024 * 1024) return { ok: false, reason: `${SIGNATURE_FILE} is not a regular file` }
     raw = await fs.readFile(path.join(dir, SIGNATURE_FILE), 'utf8')
   } catch (e) {
     return { ok: false, reason: `no readable ${SIGNATURE_FILE}: ${(e as Error)?.message || e}` }

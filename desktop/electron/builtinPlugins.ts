@@ -31,6 +31,7 @@
  * 播种过的 id 记在进程内(builtinPluginIds),readExternalPlugins 据此标 `builtin`:设置页显示「内置」、
  * 不给卸载按钮(不想用就关开关;删了目录下次启动也会种回来 —— 内置的语义就是「一直在」)。
  */
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { cmpVersion, gatePluginManifest } from '@amadeus-shared/ipc'
@@ -163,31 +164,40 @@ export async function readManifest(dir: string): Promise<BundleManifest | null> 
   }
 }
 
-/** manifest.main 解析出的渲染入口(相对包根,缺省 main.js;与资产协议 checkManifest 同一口径)。读不到 / 不合法 = null。 */
-async function rendererEntry(dir: string): Promise<string | null> {
-  try {
-    const m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) as { main?: unknown }
-    if (m.main === undefined || m.main === null || m.main === '') return 'main.js'
-    return typeof m.main === 'string' ? safeEntryPath(m.main, '') : null
-  } catch {
-    return null
-  }
+/** manifest.main 解析出的渲染入口(相对包根,缺省 main.js;与资产协议 checkManifest 同一口径)。不合法 = null。 */
+function rendererEntry(m: { main?: unknown }): string | null {
+  if (m.main === undefined || m.main === null || m.main === '') return 'main.js'
+  return typeof m.main === 'string' ? safeEntryPath(m.main, '') : null
 }
 
 export type BuiltinTrustVerdict = { ok: true } | { ok: false; reason: string }
 
 /**
- * 内置包的一份字节(随包来源 / 暂存区 / 已装副本)过不过清单里钉的签名。清单项没声明签名 = null(不验)。
+ * 内置包的一份字节(随包来源 / 暂存区 / 已装副本 / 换位前的 staging 拷贝)过不过清单里钉的签名。清单项没声明签名 = null(不验)。
  *  · desktop:主进程入口 + manifest.json 必须签到,全部签过的文件哈希一致(多余文件容忍,cloudHost 同一口径);
- *  · signingKey(只验签):manifest.json + 它点名的渲染入口必须签到;incoming = 原样的发布包(随包来源 / 暂存区)时整包验,
- *    多一个未签的文件也不行。已装目录不用 incoming(宿主 / 插件会往里写自己的东西)。
+ *  · signingKey(只验签):manifest.json + 它点名的渲染入口必须签到,且入口与 id 取自**摘要对得上签名清单的那一份** manifest 字节,
+ *    id 必须等于清单项 id(同一把钥匙签了几个包,装错兄弟包也要拒);incoming = 原样的发布包(随包来源 / 暂存区 / staging)时
+ *    整包验,多一个未签的文件也不行。已装目录不用 incoming(宿主 / 插件会往里写自己的东西)。
  */
-export async function verifyBuiltinBytes(b: Pick<BuiltinBundle, 'desktop' | 'signingKey'>, dir: string, incoming: boolean): Promise<BuiltinTrustVerdict | null> {
+export async function verifyBuiltinBytes(b: Pick<BuiltinBundle, 'desktop' | 'signingKey'> & { id?: string }, dir: string, incoming: boolean): Promise<BuiltinTrustVerdict | null> {
   if (b.desktop) return verifyBundleSignature(dir, b.desktop.signingKey, [b.desktop.entry, 'manifest.json'])
   if (!b.signingKey) return null
-  const entry = await rendererEntry(dir)
+  let raw: Buffer
+  let m: { id?: unknown; main?: unknown }
+  try {
+    raw = await fs.readFile(path.join(dir, 'manifest.json'))
+    m = JSON.parse(raw.toString('utf8')) as typeof m
+  } catch (e) {
+    return { ok: false, reason: `no readable manifest.json: ${(e as Error)?.message || e}` }
+  }
+  if (b.id !== undefined && m?.id !== b.id) return { ok: false, reason: `manifest id ${JSON.stringify(m?.id)} is not ${b.id}` }
+  const entry = rendererEntry(m ?? {})
   if (!entry) return { ok: false, reason: 'manifest.json has no usable renderer entry' }
-  return verifyBundleSignature(dir, b.signingKey, ['manifest.json', entry], undefined, { exact: incoming })
+  const v = await verifyBundleSignature(dir, b.signingKey, ['manifest.json', entry], undefined, { exact: incoming })
+  if (v.ok && createHash('sha256').update(raw).digest('hex') !== v.digests['manifest.json']) {
+    return { ok: false, reason: 'manifest.json changed while it was being verified' }
+  }
+  return v
 }
 
 /** npm 更新器的暂存目录 `<pluginsRoot>/.pending/<随包目录名>`。点开头:桌面 readExternalPlugins 与引擎 bundleDirs 都看不见。 */
@@ -223,12 +233,16 @@ export async function activeBundleDir(pluginsRoot: string, source: string): Prom
 /** 原子落位:同盘 staging 整拷(解引用符号链接,播种结果自包含)→ 旧的挪开 → staging 换位 → 删旧;任一步失败回滚。
  *  中间目录一律 `.` 开头:硬杀进程留下的孤儿带着同一份 manifest.json,桌面 readExternalPlugins 与引擎 bundleDirs
  *  都跳过点开头的目录,否则孤儿会成为第二个同 id 的 bundle 根(07-27「同 id 旧副本会赢」那类事故)。 */
-async function replaceDir(src: string, dest: string): Promise<void> {
+async function replaceDir(src: string, dest: string, verify?: (staging: string) => Promise<string | null>): Promise<void> {
   const staging = path.join(path.dirname(dest), `.${path.basename(dest)}.staging-${process.pid}`)
   const old = path.join(path.dirname(dest), `.${path.basename(dest)}.old-${process.pid}`)
   await fs.rm(staging, { recursive: true, force: true })
   try {
     await fs.cp(src, staging, { recursive: true, dereference: true, errorOnExist: false })
+    // 来源验过不等于拷过来的就是那份(拷贝期间来源被换 / 文件换成链接):声明了签名的包对要换上的这份 staging 再验一次,
+    // 验不过就不动旧的(staging 在 finally 里删掉)。
+    const rejected = verify ? await verify(staging) : null
+    if (rejected) throw new Error(`copy failed verification: ${rejected}`)
     const had = await fs.stat(dest).then(() => true, () => false)
     if (had) await fs.rename(dest, old)
     try {
@@ -299,6 +313,13 @@ async function seedUnlocked(
         if (v && !v.ok) log(`[builtin-plugins] ${bundled.id} ${what}验签失败,不用这份(${dir}):${v.reason}`)
         return !v || v.ok
       }
+      // 换位前对 staging 拷贝再验(进场字节口径);没声明签名的包不验
+      const verifyCopy = entry && (entry.desktop || entry.signingKey)
+        ? async (staging: string): Promise<string | null> => {
+          const v = await verifyBuiltinBytes(entry, staging, true)
+          return v && !v.ok ? v.reason : null
+        }
+        : undefined
       const pending = await readManifest(pendingPath)
       const usePending = !!pending && pending.id === bundled.id && cmpVersion(pending.version, bundled.version) > 0
         && !gatePluginManifest(pending, opts.appVersion ?? null) && (await trusted(pendingPath, '暂存的新版', true))
@@ -314,7 +335,12 @@ async function seedUnlocked(
       const replace = !installed || !installedTrusted || cmpVersion(offered.version, installed.version) > 0
       if (replace && !usePending && !(await trusted(src, '随包那份', true))) {
         report.skipped.push(src)
-        if (installed) log(`[builtin-plugins] ${bundled.id} 保留已装的 ${installed.version}(${current})`)
+        if (installed && installedTrusted) {
+          // 旧版留着照常用:仍是内置(设置页不放卸载),主进程半身照旧锁着
+          log(`[builtin-plugins] ${bundled.id} 保留已装的 ${installed.version}(${current})`)
+          builtinIds.add(bundled.id)
+          if (entry?.desktop) lockedIds.add(bundled.id)
+        }
         continue
       }
       if (!installed) {
@@ -327,11 +353,11 @@ async function seedUnlocked(
           continue
         }
         await fs.mkdir(pluginsRoot, { recursive: true })
-        await replaceDir(from, target)
+        await replaceDir(from, target, verifyCopy)
         report.installed.push(bundled.id)
         log(`[builtin-plugins] 已内置 ${bundled.id}@${offered.version}(${how})`)
       } else if (replace) {
-        await replaceDir(from, current!)
+        await replaceDir(from, current!, verifyCopy)
         report.updated.push(bundled.id)
         log(`[builtin-plugins] ${bundled.id} ${installed.version} → ${offered.version}(${how}${installedTrusted ? '' : ';已装副本验签失败,换掉'})`)
       } else {

@@ -245,6 +245,10 @@ describe('只验签、不载主进程的包(signingKey):npm 更新整包验签�
       ['没签', tgz(files('0.3.0')), /signature: no readable SIGNATURE/],
       ['别的钥匙', tgz(signed(files('0.3.0'), testKeyPair().privateKey)), /signature: signature does not match/],
       ['多一个没签的文件', tgz({ ...signed(files('0.3.0')), 'skills/x.md': 'x' }), /signature: skills is not covered/],
+      ['签过的目录里多一个没签的文件', tgz({ ...signed(files('0.3.0')), 'assets/extra.js': 'x' }), /signature: assets\/extra\.js is not covered/],
+      // 门禁看第一份 manifest、落盘的是最后一份:重复落点整包拒
+      ['重复条目', tgz({ ...signed(files('0.3.0')), 'Main.js': '// evil' }), /duplicate path in package: Main\.js/],
+      ['NTFS 数据流路径', tgz({ ...signed(files('0.3.0')), 'main.js:evil': 'x' }), /unsafe path in package: main\.js:evil/],
     ]
     for (const [name, buf, reason] of cases) {
       logs = []

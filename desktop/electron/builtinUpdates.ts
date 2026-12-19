@@ -51,6 +51,20 @@ export function safeJoin(root: string, rel: string): string {
   return out
 }
 
+/** 写盘前整体核一遍归档路径:同一落点出现两次(重复条目 / `a//b` 与 `a/b` / 大小写不同,Windows 与默认 macOS 卷上是同一个文件)
+ *  会让「门禁看的 manifest」和「最后落盘的那份」不是同一份;带 `:` 的段在 Windows 上是 NTFS 命名数据流,目录遍历和摘要都看不见。
+ *  一律整包拒。 */
+export function checkArchivePaths(paths: readonly string[]): void {
+  const seen = new Set<string>()
+  for (const rel of paths) {
+    const norm = path.posix.normalize(rel.replace(/\\/g, '/').replace(/^\/+/, ''))
+    if (norm.split('/').some((seg) => seg.includes(':'))) throw new Error(`unsafe path in package: ${rel}`)
+    const key = norm.toLowerCase()
+    if (seen.has(key)) throw new Error(`duplicate path in package: ${rel}`)
+    seen.add(key)
+  }
+}
+
 /** 本进程里验过「宿主不兼容」的版本:别每 6 小时重下一遍。跨进程不记,下次启动最多再下一次。 */
 const incompatible = new Set<string>()
 
@@ -121,6 +135,7 @@ export async function checkBuiltinUpdates(o: BuiltinUpdateOpts): Promise<string[
       if (`sha512-${createHash('sha512').update(tgz).digest('base64')}` !== latest.integrity) throw new Error('integrity mismatch')
       const entries = stripTopDir(untar(gunzipSync(tgz, { maxOutputLength: MAX_UNPACK })))
       if (entries.length > MAX_ENTRIES) throw new Error(`too many entries (${entries.length})`)
+      checkArchivePaths(entries.map((e) => e.path))
       if (pkg === '@forsion/xuan') validateXuanArchive(new Map(entries.map(e => [e.path, e.data])), latest.version)
       if (pkg === '@forsion/luoshu') await validateLuoshuArchive(new Map(entries.map(e => [e.path, e.data])), latest.version, src)
       const raw = entries.find((e) => e.path === 'manifest.json')
