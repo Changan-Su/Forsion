@@ -617,14 +617,14 @@
    小窗(lcl/engine/miniCard.css 的 .mini-card-shell .newchat-projectbar,(0,2,0))照旧压过这里。仪器:npm run e2e:projectbar。
    折行朝上(wrap-reverse):放不下的(额外文件夹、开场那一行)排到上一行去,项目胶囊始终贴着输入卡。
    上内边距放在 inner 上:栏里什么都没有(只等开场那一行、而它没东西可说)时 inner 为空,整栏不占高度。 */
-.newchat-projectbar, .t2-starters { max-width: 880px; width: 100%; margin: 0 auto; box-sizing: border-box; padding: 0 28px; }
+.newchat-projectbar, .t2-starters, .t2-bgstrip { max-width: 880px; width: 100%; margin: 0 auto; box-sizing: border-box; padding: 0 28px; }
 .newchat-projectbar-inner { display: flex; align-items: center; flex-wrap: wrap-reverse; gap: 6px; padding-top: 6px; }
 .newchat-projectbar-inner:empty { display: none; }
 @media (max-width: 1040px) {
-  .newchat-projectbar, .t2-starters { padding-inline: 18px; }
+  .newchat-projectbar, .t2-starters, .t2-bgstrip { padding-inline: 18px; }
 }
 @container (max-width: 520px) {
-  .newchat-projectbar, .t2-starters { padding-inline: 10px; }
+  .newchat-projectbar, .t2-starters, .t2-bgstrip { padding-inline: 10px; }
 }
 /* ── Muse 的开场建议(MuseStarters.tsx;方案 docs/ToBeImproved/Muse预制提示词方案_2026-10-25):Chat Box 正下方最多三行 ──
    盒子同上面那一栏(和输入卡左缘对齐);行不描边,悬停只垫一层底。链接用 --accent-ink(强调色只给落点与链接),悬停才下划线。
@@ -1247,9 +1247,10 @@ button.desk-cap-pick:hover, button.desk-cap-pick[aria-expanded='true'] { backgro
   padding: 1px 4px; border: none; border-radius: var(--radius-sm, 8px); background: transparent;
   font: inherit; font-size: var(--ui-font-meta, 12px); color: var(--link, var(--accent-ink)); white-space: nowrap;
 }
-.t2-bg-url > svg { flex-shrink: 0; }
+.t2-bg-url > svg { flex: none; }
 .t2-bg-url-tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-button.t2-bg-url { cursor: pointer; }
+/* 可点的地址:文字缩没了箭头还在(左右内边距 8 + 间距 2 + 图标 12),不留看不见却能 Tab 到的空按钮 */
+button.t2-bg-url { cursor: pointer; min-width: 22px; }
 button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
 /* 停止:在跑的行常驻占位,悬停 / 键盘走到才露 —— 占位是为了在跑的行彼此对齐、悬停不挤动文字 */
 .t2-bg-stop {
@@ -1283,9 +1284,10 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 
 /* 窄窗那一行:输入卡上方的小胶囊;摘要栏在场(够宽、车道没收)时藏掉,后台卡接手 */
-/* 和输入卡同一个居中宽度(.t2-composer-wrap:880 封顶、左右 28):胶囊左缘对齐输入卡左缘,宽对话列里不贴列左缘。
+/* 盒子(880 封顶 + 横向内边距,含 ≤1040 / 窄列两个断点)和上面「新对话输入卡上方那一栏」共用同一组选择器,照抄 .t2c-inner:
+   胶囊左缘对齐输入卡左缘,宽对话列里不贴列左缘;小窗在 lcl/engine/miniCard.css 一起压。这里只补自己的排版和下边距。
    整行不拦指针(它横跨整列,压在正文上方),只有胶囊自己接。 */
-.t2-bgstrip { display: flex; align-items: center; gap: 4px; width: 100%; max-width: 880px; box-sizing: border-box; margin: 0 auto 8px; padding: 0 28px; }
+.t2-bgstrip { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
 .t2-chat-col > .composer-anchor > .t2-bgstrip { pointer-events: none; }
 .t2-chat-col > .composer-anchor > .t2-bgstrip > * { pointer-events: auto; }
 .t2-bgstrip-main {

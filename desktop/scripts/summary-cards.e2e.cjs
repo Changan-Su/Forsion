@@ -255,7 +255,9 @@ async function main() {
           const textW = rg.getBoundingClientRect().width, boxW = cmd.getBoundingClientRect().width
           return { cmd: cmd.textContent, cut: textW > boxW + 0.005, noteW: note ? note.clientWidth : null,
             dbg: [r.clientWidth, cmd.clientWidth, +textW.toFixed(3), +boxW.toFixed(3), url?.clientWidth],
-            overlap: !!(url && stop && url.getBoundingClientRect().right > stop.getBoundingClientRect().left + 0.5) }
+            overlap: !!(url && stop && url.getBoundingClientRect().right > stop.getBoundingClientRect().left + 0.5),
+            // 可点的地址按钮:文字缩没了箭头仍完整可见(按钮框盖住整个图标,图标没被压扁)
+            arrow: url ? (() => { const a = url.querySelector('svg')?.getBoundingClientRect(), b = url.getBoundingClientRect(); return !!a && a.width >= 11.5 && a.left >= b.left - 0.5 && a.right <= b.right + 0.5 })() : null }
         })
       }
       const out = { real: measure(0), w254: measure(254), w120: measure(120) }
@@ -263,10 +265,10 @@ async function main() {
       return out
     })
     // 命令名被截只在附注已缩没了(或没有附注)时才允许;地址按钮缩没了也不压到停止键上
-    const cmdFirst = (rows) => rows.length === 3 && rows.every((r) => (!r.cut || r.noteW === null || r.noteW === 0) && !r.overlap)
+    const cmdFirst = (rows) => rows.length === 3 && rows.every((r) => (!r.cut || r.noteW === null || r.noteW === 0) && !r.overlap && r.arrow !== false)
     check('3e 右栏现宽后台行命令名完整,附注先让位', cmdFirst(narrowBg.real) && narrowBg.real.every((r) => !r.cut), narrowBg.real)
     check('3e 窄右栏(254)后台行命令名完整,附注先让位', cmdFirst(narrowBg.w254) && narrowBg.w254.every((r) => !r.cut), narrowBg.w254)
-    check('3e 极窄(120)时附注缩没了才截命令名,地址不压停止键', cmdFirst(narrowBg.w120), narrowBg.w120)
+    check('3e 极窄(120)时附注缩没了才截命令名,地址不压停止键、箭头仍可见', cmdFirst(narrowBg.w120), narrowBg.w120)
     await shot('light')
     const edgeOpen = () => ev(() => document.querySelector('.dv-edge-right')?.getAttribute('aria-pressed') === 'true')
     if (await edgeOpen()) { await win.locator('.dv-edge-right').first().click(); await win.waitForTimeout(900) }
