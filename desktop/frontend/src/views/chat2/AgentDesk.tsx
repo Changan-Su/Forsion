@@ -32,7 +32,9 @@ import { CardAction, SummaryCard } from './TaskSummary'
 import { bumpOpen, openOf, setUserOpen, touchDesk, useSummaryOpen } from './summaryOpen'
 import { DeskSqueezeContext } from './TaskSummary'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
-import { isExternalBridgeType, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
+const pluginTakeoverSuffix = (p: string): boolean => /\.(docx|xlsx|pptx)$/i.test(p)
 
 registerMessages({
   'desk.writing': { zh: '正在编辑 {name}', en: 'Editing {name}' },

@@ -12,7 +12,8 @@ import { PATHS_MIME } from './chatDragRef'
 import type { ChatFileIndex } from './chatFileRefs'
 import { PdfPagePreview } from './PdfPagePreview'
 import './chatFileReference.css'
-import { isExternalBridgeType } from '@amadeus-shared/builtinTypes'
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
 
 export const ChatFileContext = createContext<ChatFileIndex | undefined>(undefined)
 registerMessages({

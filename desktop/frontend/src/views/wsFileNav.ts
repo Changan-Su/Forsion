@@ -7,7 +7,8 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 import { b64ToBytes } from '../services/fileKinds'
 import { openLocalHtml } from '../builtins'
 import { pendingWrites } from './openMdEditors'
-import { isExternalBridgeType } from '@amadeus-shared/builtinTypes'
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
 
 interface PanelLike { id: string; params?: Record<string, unknown> }
 
