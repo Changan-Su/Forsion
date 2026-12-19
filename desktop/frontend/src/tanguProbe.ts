@@ -163,8 +163,11 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
     const models = (cat?.models || []).filter(m => m.modelType === 'asr').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: false }))
     return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : models.find(m => m.source === 'direct' && m.id === cfg?.asrModelId)?.id || cat?.fileTranscriptionModelId || '' }
   }
+  const llm = (cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true }))
+  // Chat: conversation models only (no machine translation); empty follows the default chat model, not this window's.
+  if (kind === 'chat') return { models: llm, defaultModelId: cat?.defaultModelId || '' }
   const models = [
-    ...(cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true })),
+    ...llm,
     ...(cat?.translateModels || []).map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider || 'Forsion', source: 'forsion' as const, available: true, supportsCorrection: false })),
   ]
   const pick = await translateModelChoice()

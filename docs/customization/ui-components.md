@@ -437,7 +437,7 @@ if (!page) drawOwnPage(el)
 
 ### 记录中的模型选择 (2026-10-14)
 
-`ctx.ui?.mountModelPicker` 挂载现成的原生 ModelPill 菜单，不带输入框。`kind` 是 `asr` 或 `translation`；`value: ''` 跟随对应的全局槽位，ASR 的 `value: 'local'` 选本机 SenseVoice。它读 home 引擎的目录，包含专用翻译模型，遵守原生的模型排序与分组偏好。选择是经 `onChange` 交出的局部草稿；宿主从不改全局设置，也不发起模型调用。句柄是 `{ update(patch), dispose() }`；切换记录时更新 `scopeKey`；与 `ctx.tangu.modelCatalog` 一起做特性探测。没就绪的本机模型会给出说明、不能被选中，要到「设置 → 语音」下载。插件禁用或重载时宿主收掉选择器，并中止已打开的菜单。
+`ctx.ui?.mountModelPicker` 挂载现成的原生 ModelPill 菜单，不带输入框。`kind` 是 `asr`、`translation` 或 `chat`；`value: ''` 跟随对应的全局槽位，ASR 的 `value: 'local'` 选本机 SenseVoice。`chat` 列出能对话的模型（给插件自己起的 Agent 任务用），`value: ''` 跟随缺省对话模型；先读 `ctx.ui.modelPickerKinds`：列表里没有 `chat`（或宿主没有这个列表）时，挂载会抛 `TypeError`，`modelCatalog('chat')` 返回的是翻译模型列表。它读 home 引擎的目录，包含专用翻译模型，遵守原生的模型排序与分组偏好。选择是经 `onChange` 交出的局部草稿；宿主从不改全局设置，也不发起模型调用。句柄是 `{ update(patch), dispose() }`；切换记录时更新 `scopeKey`；与 `ctx.tangu.modelCatalog` 一起做特性探测。没就绪的本机模型会给出说明、不能被选中，要到「设置 → 语音」下载。插件禁用或重载时宿主收掉选择器，并中止已打开的菜单。
 
 ```js
 ctx.ui?.mountModelPicker?.(el, { kind, value, label, followLabel, scopeKey, onChange })

@@ -8,6 +8,7 @@ import { useSpaceStore, useWorkspace } from '@lcl/engine'
 import { installTanguProbe, START_CHAT_MAX_PROMPT, translateModelChoice, fimModelChoice, modelCatalog } from './tanguProbe'
 import * as inlineAiService from './services/inlineAi'
 import { readTangu } from './amadeus/plugins/tanguSeam'
+import { PLUGIN_MODEL_KINDS } from '../../shared/pluginModelPicker'
 import { useApp } from './stores/appStore'
 import { resolveNewSessionWorkspace } from './tangu/store/tanguSlice'
 import { rememberCatalog, useTargetCatalogs } from './services/engine/catalog'
@@ -335,6 +336,19 @@ describe('插件本次调用模型目录', () => {
     expect((await modelCatalog('asr')).defaultModelId).toBe('batch')
     rememberCatalog('home', { models: { models: [], translateModels: [{ id: 'mt', name: 'MT' }] } as never })
     expect(await modelCatalog('translation')).toMatchObject({ defaultModelId: 'mt', models: [{ id: 'mt', supportsCorrection: false }] })
+  })
+  it('chat 只列对话模型,跟随的是缺省对话模型(不是翻译槽位、不是当前窗口的模型)', async () => {
+    vi.stubGlobal('window', { tangu: { getConfig: async () => ({ translateModelId: 'home-mini' }) } })
+    rememberCatalog('home', { models: { defaultModelId: 'home-chat', translateModels: [{ id: 'mt', name: 'MT' }], models: [
+      { id: 'home-chat', name: 'Chat', provider: 'p', source: 'direct', modelType: 'llm' },
+      { id: 'home-mini', name: 'Mini', provider: 'p', source: 'forsion' },
+      { id: 'speech', name: 'Speech', provider: 'p', source: 'direct', modelType: 'asr' },
+    ] } as never })
+    useApp.setState({ activeId: null, newChatModel: 'home-mini', modelsResp: { models: [{ id: 'home-mini' }] } } as never)
+    const chat = await modelCatalog('chat')
+    expect(chat.models.map(m => m.id)).toEqual(['home-chat', 'home-mini'])
+    expect(chat.defaultModelId).toBe('home-chat')
+    expect(PLUGIN_MODEL_KINDS).toEqual(['asr', 'translation', 'chat'])
   })
 })
 

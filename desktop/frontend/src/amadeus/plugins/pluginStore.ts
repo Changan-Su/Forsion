@@ -106,6 +106,7 @@ import { createCalendarEventsApi } from './pluginCalendarEvents'
 import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
+import { PLUGIN_MODEL_KINDS } from '../../../../shared/pluginModelPicker'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
 import { desktopActivityAvailable } from '../../features/runtime'
 import { connectFeed, refreshFeed, resetFeed, useFeed, type FeedSource } from '../../stores/activitySource'
@@ -2844,9 +2845,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
         }).catch(e => console.error(`[amadeus] plugin "${pluginId}" Markdown mount failed`, e))
         return { update(patch) { if (!cancelled) { Object.assign(pending, patch); mounted?.update(patch) } }, dispose }
       },
+      modelPickerKinds: PLUGIN_MODEL_KINDS,
       mountModelPicker: (el, opts) => {
         if (!ctxAlive()) return { update() {}, dispose() {} }
-        if (!(el instanceof HTMLElement) || !['asr', 'translation'].includes(opts?.kind) || typeof opts?.onChange !== 'function') throw new TypeError('mountModelPicker needs an element, kind and onChange')
+        if (!(el instanceof HTMLElement) || !PLUGIN_MODEL_KINDS.includes(opts?.kind) || typeof opts?.onChange !== 'function') throw new TypeError('mountModelPicker needs an element, kind and onChange')
         let mounted: import('../../../../shared/pluginModelPicker').PluginModelPickerHandle | null = null
         let cancelled = false
         const pending = { ...opts, onChange: (value: string) => { if (ctxAlive()) opts.onChange(value) } }
