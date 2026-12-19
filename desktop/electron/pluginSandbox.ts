@@ -51,8 +51,9 @@ export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
   },
   'main.pluginSandbox.installNetwork': { zh: '会访问：{domains}', en: 'Accesses: {domains}' },
   'main.pluginSandbox.installAddon': {
-    zh: '这是一个拓展，带着给 Tangu 的工具或技能：装好后它们进 Tangu，引擎里的代码能读写本机文件、联网。这个拓展在 Forsion 中加载着的开发副本会撤下，由装好的这份接替；装好的拓展不算本机做的，它的界面读不到原插件另存的数据。',
-    en: 'This is an add-on that brings tools or skills for Tangu. Once installed they go into Tangu, and the engine code can read and write local files and access the network. Its development copy loaded in Forsion is taken down and the installed copy takes over. An installed add-on does not count as made on this device, so its UI cannot read the saved data of the plugin it extends.',
+    // 最后一句(装上的代价)的正本在 tangu-agent/src/contracts/addonInstallCopy.ts;主进程字典要能静态取值,这里只能照抄(pluginSandbox.test.ts 核对)
+    zh: '这是一个拓展，带着给 Tangu 的工具或技能：装好后它们进 Tangu，引擎里的代码能读写本机文件、联网。这个拓展在 Forsion 中加载着的开发副本会撤下，由装好的这份接替。装好的拓展不算本机做的：它的界面那一半读不到原插件另存的数据，要读得由它带的工具去读。',
+    en: 'This is an add-on that brings tools or skills for Tangu. Once installed they go into Tangu, and the engine code can read and write local files and access the network. Its development copy loaded in Forsion is taken down and the installed copy takes over. An installed add-on does not count as made on this device: its UI half cannot read the saved data of the plugin it extends; reading that data is left to the tool it brings.',
   },
   'main.pluginSandbox.install': { zh: '安装', en: 'Install' },
   'main.pluginSandbox.updateMessage': { zh: '用沙箱里这份更新你 Forsion 里的「{name}」？', en: 'Update "{name}" in your Forsion with the sandbox copy?' },

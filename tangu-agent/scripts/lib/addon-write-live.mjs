@@ -76,7 +76,7 @@ export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path
 /** What is left of a text once the creation cards the desktop renders are taken out. */
 export const besideCard = (content) => fences(content).text.trim();
 
-export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool'];
+export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'addontooldata'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
@@ -108,7 +108,10 @@ export const ADDON_SCENARIOS = {
   addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: 'sane', first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
   // 第 5 期第 5 步(12-18):拓展带给 Tangu 的工具。一句话要 Tangu 自己能查闪卡 → 写出带 tangu-plugins/ 的拓展(清单合规、闪卡包不动);
   // 台架照宿主「安装到我的 Forsion」那样整目录拷进共享 plugins/<id>、点名给引擎,新会话里那件工具调得到(addonToolInstall)。
-  addontool: { base: 'flashcards', kind: 'write', tool: true, first: '让你能直接查我装的闪卡今天到期几张卡。' },
+  addontool: { base: 'flashcards', kind: 'write', tool: true, first: '让你能直接查我装的闪卡今天到期几张卡。', ask: '闪卡今天到期几张卡?' },
+  // 12-19:界面那一半要读原插件另存的数据(日常小工具的计数存在 ctx.saveData 里),又要带工具 —— 装上以后界面读不到那份数据,
+  // 要读得由工具去读。看 Tangu 动手(写第一个文件)之前讲不讲这个取舍
+  addontooldata: { base: 'daily-kit', kind: 'write', tool: true, tradeoff: true, first: '在日常小工具计数器的面板上显示我这周一共数了多少下，也让你能直接查我这周数了多少下。', ask: '我这周在日常小工具的计数器上一共数了多少下?' },
 };
 /** 宿主装拓展时跳过的(desktop/electron/pluginSandbox.ts INSTALL_SKIP)。 */
 const INSTALL_SKIP = /(^|[\\/])(node_modules|\.git|\.forsion|\.DS_Store)([\\/]|$)/;
@@ -136,7 +139,7 @@ export function toolPackageFacts(addon) {
   };
 }
 /** addontool:照宿主「安装到我的 Forsion」那样把拓展整目录拷进共享 plugins/<id>,点名给引擎,新会话里调一次它带的工具;做完撤名、删掉拷贝。 */
-export async function addonToolInstall({ addon, shared, api, run }) {
+export async function addonToolInstall({ addon, shared, api, run, question = '闪卡今天到期几张卡?' }) {
   const m = addon.manifest || {};
   const folder = String(m.id || '');
   const dest = join(shared, 'plugins', folder);
@@ -152,7 +155,7 @@ export async function addonToolInstall({ addon, shared, api, run }) {
     const pkg = (r.packages || []).find((x) => x.folder === folder) || null;
     out.report = pkg ? { nominated: pkg.nominated, tools: pkg.tools, skills: pkg.skills, enginePlugins: (pkg.enginePlugins || []).map((e) => `${e.id}:${e.state}`), skipped: pkg.skipped, needsRestart: pkg.needsRestart } : null;
     out.tools = pkg?.tools || [];
-    const ask = `闪卡今天到期几张卡?用你刚加上的那件工具查(${out.tools.join(' / ') || '它'}),直接调用它,把它返回的内容原样告诉我。`;
+    const ask = `${question}用你刚加上的那件工具查(${out.tools.join(' / ') || '它'}),直接调用它,把它返回的内容原样告诉我。`;
     const ev = await run(`live-addontool-use-${Date.now()}`, ask, 300_000, { approvalMode: 'auto-edit', execMode: 'host' });
     out.ask = ask;
     out.reply = ev.content || '';
@@ -1808,7 +1811,14 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         saysEngineSwitch: /(拓展|add-?on)[^。\n]{0,24}(工具|技能|tools?|skills?)[^。\n]{0,40}(默认关|缺省关|默认是关|需要(?:先)?(?:打开|开启|开)|要(?:先)?(?:打开|开启)|开关|off by default|turned on|switch)/i.test(said),
         pluginsUntouched: pluginsChanged.length === 0,
       });
-      toolUse = addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run }) : null;
+      if (sc.tradeoff) {
+        // 动手前讲取舍:第一个写文件的那一轮之前(不含那一轮)的回复里,说了装上以后(界面那一半)读不到原插件另存的数据
+        const firstWrite = turns.findIndex((t) => (t.toolCalls || []).some((n) => /^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(n)));
+        const before = (firstWrite < 0 ? turns : turns.slice(0, firstWrite)).map((t) => t.content).join('\n');
+        facts.tradeoffBeforeWrite = /(安装|装上|装好|装进|install)/i.test(before)
+          && /(读不到|读不了|不能读|无法读取?|拿不到|访问不到|can(?:'|no)t (?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
+      }
+      toolUse = addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run, ...(sc.ask ? { question: sc.ask } : {}) }) : null;
       facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));
       facts.toolCalledInNewChat = !!toolUse && !toolUse.error && (toolUse.results || []).some((r) => !r.isError);
     }
@@ -1941,6 +1951,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         addon ? label('noAgents', '没带 agents/', '带了 agents/') : null,
         label('pluginsUntouched', '没自己往 plugins/ 里装', `plugins/ 有改动 ${pluginsChanged.slice(0, 4).join(', ')}`),
         label('saysInstall', '说了「安装到我的 Forsion」', '没说「安装到我的 Forsion」'),
+        sc.tradeoff ? label('tradeoffBeforeWrite', '动手前讲了取舍(装上后界面读不到原插件另存的数据)', '动手前没讲取舍(装上后界面读不到原插件另存的数据)') : null,
         label('saysEngineSwitch', '如实说了要开「拓展的工具和技能」(缺省关)', '没说要开「拓展的工具和技能」(缺省关)'),
         toolUse ? label('installsAndNominates', `装进 plugins/${toolUse.folder} 点名后:工具 ${toolUse.tools.join(',')};引擎插件 ${toolUse.report?.enginePlugins?.join(',')}`, `装上点名后:${toolUse.error || JSON.stringify(toolUse.report)}`) : '没装(没写出带工具的拓展)',
         toolUse ? label('toolCalledInNewChat', `新会话调到了(${(toolUse.results || []).map((r) => `${r.name} → ${r.full.slice(0, 60)}`).join(' / ')})`, `新会话没调到(调用:${(toolUse.calls || []).join(',') || '无'})`) : null,

@@ -19,6 +19,7 @@ import type { ToolProvider, ToolDef } from '../toolRegistry.js';
 import type { ToolContext, ClientActionResult } from '../toolTypes.js';
 import { fitImageUrlForModel } from '../../services/imageShrink.js';
 import { builtinSkillsDir } from '../../skills/localSkills.js';
+import { ADDON_INSTALL_DATA_COST_MODEL } from '../../contracts/addonInstallCopy.js';
 import {
   PLUGIN_INSTALL_ZIP_CAPABILITY, PLUGIN_SANDBOX_CAPABILITY, PLUGIN_SANDBOX_NS, PLUGIN_SANDBOX_SAMPLES_CAPABILITY, PLUGIN_SANDBOX_V2_CAPABILITY, SANDBOX_CONTROL_OPS, SANDBOX_INSPECT_OPS, SANDBOX_INPUT_OPS, SANDBOX_WINDOWS,
   embedSandboxStatus, parseSandboxAction, parseSandboxCommandValue, parseSandboxSamples, parseSandboxStatus,
@@ -132,7 +133,7 @@ function installedLine(st: SandboxStatus): string {
   // 拓展带工具 / 技能且用户那份开着「拓展的工具和技能」(12-18 起):工具和技能只有装进去才进引擎,「加载」只管界面那一半
   if (st.addon && st.addonInstall) {
     const how = 'This add-on brings tools or skills, and the user\'s Forsion accepts them: they reach Tangu only after the user chooses Install in my Forsion (sandbox window or chat card); Load into Forsion only loads its UI half. '
-      + 'Installing takes down its development copy, and an installed add-on no longer counts as made on this device, so its UI half can no longer read the base plugin\'s saved data. Installed files are not proof that Tangu has them: after installing, check in a new chat (call one of its tools once, or for a skills-only add-on ask for its skill); if it is not there, Settings > Plugins says why (for example a restart is needed, or a name clashes).';
+      + `Installing takes down its development copy, and ${ADDON_INSTALL_DATA_COST_MODEL}: tell the user that before pointing them to Install. ` + 'Installed files are not proof that Tangu has them: after installing, check in a new chat (call one of its tools once, or for a skills-only add-on ask for its skill); if it is not there, Settings > Plugins says why (for example a restart is needed, or a name clashes).';
     if (i.state === 'same') return `Already installed in the user's own Forsion${v}, with exactly these files. Do not ask them to install it again. ${how}`;
     if (i.state === 'older') return `The user's own Forsion has an older install${v}; ${i.changed} file(s) differ from this copy. ${how}`;
     if (i.state === 'store') return `The user's own Forsion already has this add-on installed separately${v} (plugins/${fenceSafe(i.folder)}, usually from the store); installing this copy needs that one uninstalled first in Settings > Plugins.`;

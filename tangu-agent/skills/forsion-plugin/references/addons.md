@@ -40,7 +40,7 @@ save a copy after every export", "add a button to it"); that is still an add-on:
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views;
 - **give you (Tangu) a tool or a skill for it** ("let you look up / do X in that plugin"): the add-on brings a tool in
-  `tangu-plugins/` that reads a summary its UI half keeps. See "Tools and skills for Tangu" below (a separate switch,
+  `tangu-plugins/` that reads a summary its UI half keeps (or the base's saved data itself). See "Tools and skills for Tangu" below (a separate switch,
   off by default; you still write it when you can't check the switch);
 - **join two installed plugins** ("when the timer finishes, show my water count", "after a review round, put it on the
   calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
@@ -587,6 +587,12 @@ nothing for the engine until they choose. No `plugin_sandbox` here (you can't ch
 user that it needs add-on tools and skills turned on in their Forsion, which is off by default; while it is off,
 Forsion refuses the whole add-on, so offer the version without them too.
 
+**Say the trade-off before you write.** When the UI half needs the base's saved data (not just vault files) and the
+add-on also brings a tool, put this in your plan, before any file: to reach Tangu it must be installed, and once
+installed its UI half can't read that data any more, so the tool has to read it (way 2 under "Data") and, if the UI should
+show it, write a summary into the shared folder the UI half reads with `ctx.storage`; or the add-on stays loaded-only,
+without the tool. Let the user pick; don't find out after installing.
+
 **Rules** (the host refuses the package otherwise, with the reason in the status):
 
 - Manifest `"minAppVersion": "2.15.3"` or later (older Forsion versions would otherwise load the engine code as an
@@ -615,24 +621,33 @@ export default {
 }
 ```
 
-- **Data.** The tool runs in the engine: it has no `ctx.base` and must not read the base's files or saved data itself.
-  That is not a blocker, it is the design:
-  `ctx.paths.bundleDataDir` is the add-on's own data folder, the same folder as its UI half's `ctx.storage`: let the UI
-  half read what the base keeps (vault files with `ctx.base.files` + `ctx.app.readFile`; saved data only where it is
-  allowed, see below) and write a small summary there with `ctx.storage`, and let the tool read that summary. When the
-  summary is missing, the tool says so (the add-on hasn't run yet), it doesn't guess.
+- **Data.** Two ways for the tool to get at what the base keeps:
+  1. **From a summary** (prefer it): the UI half reads what it may (the base's vault files with `ctx.base.files` +
+     `ctx.app.readFile`; saved data only where it is allowed, see below) and writes a small summary with `ctx.storage`;
+     the tool reads it from `ctx.paths.bundleDataDir` (the same folder). When the summary is missing, the tool says so
+     (the add-on's UI hasn't run yet); it doesn't guess.
+  2. **The tool reads it itself**, when it needs the base's saved data (which the installed add-on's UI half can't read,
+     see the next point): the base's saved JSON is `<Forsion home>/plugins-data/<base runtime id>.json` (a store install's runtime id is its
+     folder name, `market-…`), and the Forsion home is
+     four levels above `ctx.paths.pluginDir` (`<home>/plugins/<add-on>/tangu-plugins/<id>`). The engine puts no gate on
+     this, so these are your rules, not the host's: read only the few files this tool needs, read-only; **never** read a
+     base on the sealed list (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`,
+     `forsion-business`: they keep credentials), the keychain, or anything the host keeps for accounts (`auth*`,
+     `provider-auth*`, `config.json`, tokens). If the data you'd need is there, say it can't be done.
 - **Only "Install in my Forsion" puts them into Tangu.** Tangu reads tools and skills only from the installed copy in
   the plugins folder: **Load into Forsion** loads the UI half only. With add-on tools and skills on, Install in my
   Forsion is offered for such an add-on on the sandbox card, in the sandbox window and in Coding Studio's Sandbox panel.
   Installing takes down the add-on's development copy (the installed one takes over), and an installed add-on does not
   count as made on this device: its UI half can no longer read the base's saved JSON or data folder (vault files still
-  work). Plan the summary from vault files when you can. Each code change needs **Install in my Forsion** again
+  work); reading that data is left to the tool (way 2 above). Each code change needs **Install in my Forsion** again
   (the button then reads Update); when the engine can't swap the code in place, Settings › Plugins says it takes effect
   after restarting Forsion.
 
-**What to tell the user** (in addition to step 6): which tool or skill it brings and what for; that it reaches Tangu
-only after **Install in my Forsion** (Chinese UI: **安装到我的 Forsion**), not Load; that installing takes down the
-development copy and the UI half then can't read the base's saved data; and that after installing, they (or you, in a
+**What to tell the user** (in addition to step 6). An add-on **without** tools or skills: only **Load into Forsion**
+(**在 Forsion 中加载**); never point it to Install. An add-on **with** them: which tool or skill it brings and what for;
+first the cost (installing takes down the development copy, and its UI half then can't read the base's saved data;
+reading that is left to the tool), then that it reaches Tangu only after **Install in my Forsion** (Chinese UI:
+**安装到我的 Forsion**), not Load; and that after installing, they (or you, in a
 new chat) call the tool once to check (a skills-only add-on: ask for its skill). Installed files alone don't prove
 Tangu has it. When you check it yourself, call it once in a new chat and report what it returned; if it isn't there, Settings › Plugins › <the base> › Add-ons says why (not installed, a name already taken,
 restart needed).

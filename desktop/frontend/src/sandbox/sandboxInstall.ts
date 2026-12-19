@@ -72,9 +72,12 @@ registerMessages({
   'sandbox.addon.loaded': { zh: '已在你的 Forsion 中加载这份开发副本', en: 'This development copy is loaded in your Forsion' },
   'sandbox.addon.loadErr': { zh: '没加载上：{error}', en: 'Not loaded: {error}' },
   'sandbox.addon.engineHint': {
-    zh: '这个拓展带着给 Tangu 的工具或技能。「在 Forsion 中加载」只加载界面；要让 Tangu 用上，点「安装到我的 Forsion」。装好后开发副本会撤下，装好的拓展读不到原插件另存的数据。',
-    en: 'This add-on brings tools or skills for Tangu. Load into Forsion only loads its UI; to let Tangu use them, choose Install in my Forsion. Installing takes down the development copy, and an installed add-on cannot read the saved data of the plugin it extends.',
+    zh: '这个拓展带着给 Tangu 的工具或技能。「在 Forsion 中加载」只加载界面；要让 Tangu 用上，点「安装到我的 Forsion」，装好后开发副本会撤下。装好的拓展不算本机做的：它的界面那一半读不到原插件另存的数据，要读得由它带的工具去读。',
+    en: 'This add-on brings tools or skills for Tangu. Load into Forsion only loads its UI; to let Tangu use them, choose Install in my Forsion, which takes down the development copy. An installed add-on does not count as made on this device: its UI half cannot read the saved data of the plugin it extends; reading that data is left to the tool it brings.',
   },
+  // 沙箱窗口的安装回执卡:装的是带工具 / 技能的拓展时多这一行。装上的代价这句的正本在 tangu-agent/src/contracts/addonInstallCopy.ts
+  // (字典要能静态取值,这里只能照抄;sandboxAddonUi.test.ts 核对逐字一致)
+  'sandbox.rcpt.addonCost': { zh: '装好的拓展不算本机做的：它的界面那一半读不到原插件另存的数据，要读得由它带的工具去读。', en: 'An installed add-on does not count as made on this device: its UI half cannot read the saved data of the plugin it extends; reading that data is left to the tool it brings.' },
   'sandbox.inst.devCopyKept': {
     zh: '装好了，但这个拓展的开发副本没能撤下（加载名单没写成），它会继续遮住装好的这份，工具和技能还用不上。',
     en: 'Installed, but the development copy of this add-on could not be taken down (the list of loaded copies was not updated). It keeps covering the installed copy, so its tools and skills are not available yet.',

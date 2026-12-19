@@ -9,6 +9,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '../i18n.generated'
+import { ADDON_INSTALL_DATA_COST } from '../../../../tangu-agent/src/contracts/addonInstallCopy'
 import { embedSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import type { PluginSandboxState } from '../types'
 
@@ -683,6 +684,14 @@ describe('拓展带工具 / 技能(插件拓展第 5 期第 5 步,12-18):状态�
     await rail(liveOf(st, NONE))
     expect(text()).not.toMatch(/安装到我的 Forsion|更新到我的 Forsion/)
     expect(host.querySelector('[data-sandbox-addon="engine"]')).toBeNull()
+  })
+  it('装上的代价那句(读数据口径):卡片说明、回执卡照抄的和正本 addonInstallCopy.ts 逐字一致', async () => {
+    const { translate } = await import('../i18n')
+    for (const l of ['zh', 'en'] as const) {
+      setLocaleGlobal(l)
+      expect(translate('sandbox.rcpt.addonCost')).toBe(ADDON_INSTALL_DATA_COST[l])
+      expect(translate('sandbox.addon.engineHint').endsWith(ADDON_INSTALL_DATA_COST[l])).toBe(true)
+    }
   })
   it('右栏卡 addonInstall = true:给安装那一行和说明', async () => {
     const st = addonSt({ addonInstall: true })

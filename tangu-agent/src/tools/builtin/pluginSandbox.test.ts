@@ -218,7 +218,7 @@ describe('插件说的话圈成数据区', () => {
     const none = { state: 'none' as const, version: '', changed: 0, folder: '' };
     const on = describeStatus(status({ addon, addonInstall: true, installed: none }));
     expect(on).toMatch(/Not in the user's own Forsion yet\. This add-on brings tools or skills.*Install in my Forsion.*Load into Forsion only loads its UI half/);
-    expect(on).toMatch(/takes down its development copy.*can no longer read the base plugin's saved data.*check in a new chat.*skills-only add-on ask for its skill.*Settings > Plugins says why/);
+    expect(on).toMatch(/takes down its development copy.*can no longer read the base plugin's saved data; reading that data is left to its tool: tell the user that before pointing them to Install.*check in a new chat.*skills-only add-on ask for its skill.*Settings > Plugins says why/);
     expect(describeStatus(status({ addon, addonInstall: true, installed: { state: 'same', version: '0.1.0', changed: 0, folder: '' } }))).toMatch(/Already installed .*Do not ask them to install it again/);
     expect(describeStatus(status({ addon, addonInstall: true, installed: { state: 'older', version: '0.1.0', changed: 2, folder: '' } }))).toMatch(/older install 0\.1\.0; 2 file\(s\) differ/);
     // 不变量:开关关着(addonInstall false / 老桌面不报)和今天逐字相同

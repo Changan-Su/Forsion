@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ADDON_INSTALL_DATA_COST } from '../../tangu-agent/src/contracts/addonInstallCopy'
 import { EventEmitter } from 'node:events'
 import { connect } from 'node:net'
 import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
@@ -8,7 +9,7 @@ import type { ChildProcess } from 'node:child_process'
 import { createAddonSampleRunner } from './addonSamples'
 import { checkSandboxAddonSource, checkSandboxAddonTarget, SANDBOX_ADDON_INSTALL_OFF, SANDBOX_ADDON_INSTALL_OVER_PLUGIN } from './sandboxAddonInstall'
 import { ADDON_ENGINE_MIN_APP_VERSION } from '../shared/amadeus/ipc'
-import { type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { PLUGIN_SANDBOX_MESSAGES, type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
@@ -575,6 +576,12 @@ describe('控制通道', () => {
     expect(existsSync(join(home, 'plugins/reading-log/main.js'))).toBe(true)
     expect(existsSync(join(home, 'plugins/reading-log/node_modules'))).toBe(false)
     await sbx.dispose()
+  })
+
+  it('拓展装上的代价那句(读数据口径):确认框照抄的和正本 addonInstallCopy.ts 逐字一致(改口径只改正本,这里跟着红)', () => {
+    const m = PLUGIN_SANDBOX_MESSAGES['main.pluginSandbox.installAddon']
+    expect(m.zh.endsWith(ADDON_INSTALL_DATA_COST.zh)).toBe(true)
+    expect(m.en.endsWith(ADDON_INSTALL_DATA_COST.en)).toBe(true)
   })
 
   it('拓展(插件拓展第 5 期第 5 步):开关关着 / 没接闸 → 不装(code addon,插件文件夹一个字节不动);开着且带 → 装、状态 addonInstall;装着普通插件 → 不原地改', async () => {

@@ -210,6 +210,7 @@ export function SandboxChrome() {
           </> : pop.kind === 'done' ? <>
             <div className="sbx-rcpt-head"><CircleCheck size={15} className="ok" />{t('sandbox.rcpt.doneTitle')}</div>
             <div className="sbx-rcpt-body">{t(pop.same ? 'sandbox.rcpt.doneBody' : 'sandbox.rcpt.doneBodyPlain', { name: self.name, version: inst?.version || self.version })}</div>
+            {entry?.addonEngineHalf && <div className="sbx-rcpt-body" data-sandbox-addon="cost">{t('sandbox.rcpt.addonCost')}</div>}
             <div className="sbx-pop-actions">
               {pop.again && <button type="button" className="sbx-linkbtn" onClick={() => { setPop(null); act('install', 'force') }}>{t('sandbox.rcpt.reinstall')}</button>}
               <button type="button" className="sbx-cbtn" onClick={() => { setPop(null); act('close') }}>{t('sandbox.inst.close')}</button>

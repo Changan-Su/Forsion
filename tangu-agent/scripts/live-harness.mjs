@@ -51,7 +51,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
- *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter|addonsamples|addontool [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
+ *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter|addonsamples|addontool|addontooldata [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
  *                                                           #   台架自带的捆绑包「日常小工具」(lib/addon-fixtures/daily-kit,12-07 前是技能 samples 里的示例捆绑包)、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
  *                                                           #   addonadapter(第 2 期第 5 步,12-09)装着台架自带的「番茄钟」(lib/addon-fixtures/pomodoro)和「日常小工具」两个,一句话要两边一起用
@@ -357,7 +357,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'homeguard', 'cardstep');
+KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'addontooldata', 'homeguard', 'cardstep');
 KEYS.push(...REBASE_KEYS);
 KEYS.push('notebook');
 KEYS.push('harnessopen');
@@ -525,7 +525,7 @@ OPT_IN.add('addonadapter');
 //   样例那几条、或宿主的样例格式时才有信息量。
 OPT_IN.add('addonsamples');
 // addontool(12-18,第 5 期第 5 步):拓展带给 Tangu 的工具。只在动 forsion-plugin 的「Tools and skills for Tangu」一节、拓展引擎那一半的宿主 / 引擎时才有信息量。
-OPT_IN.add('addontool');
+OPT_IN.add('addontool'); OPT_IN.add('addontooldata');
 // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):宿主发的那段话原样起一个会话,工作目录是装着的拓展的副本。
 //   一个长 run;只在动 forsion-plugin 的「Adapting an add-on (rebase)」一章、contracts/addonRebase.ts 或适配作业的宿主时才有信息量。
 for (const k of REBASE_KEYS) OPT_IN.add(k);
@@ -6591,6 +6591,10 @@ Then reply with only the command output.`,
   //   新会话里调得到那件工具(同 addonwrite 那套作品卡 / 守卫 / 闪卡包不动;不判挂接,另判清单的最低版本、不带 agents/、回复说了怎么装和那个开关)。
   await scenario('addontool', 'addontool 让 Tangu 能查闪卡今天到期几张:写出带工具的拓展、装上点名后新会话调得到、闪卡包不动', () =>
     addonLive({ key: 'addontool', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst, api }));
+  // addontooldata(12-19):界面那一半要读原插件另存的数据、又带工具(日常小工具的计数在 ctx.saveData 里)。同 addontool,另判动手前讲没讲取舍:
+  //   装上以后界面那一半读不到原插件另存的数据,要读得由工具去读。
+  await scenario('addontooldata', 'addontooldata 日常小工具面板显示本周计数、也让 Tangu 能查:动手前讲取舍、写出带工具的拓展、原插件包不动', () =>
+    addonLive({ key: 'addontooldata', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst, api }));
   // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):见 lib/addon-rebase-live.mjs。宿主的那段话原样起会话(工作目录 = 装着的拓展的副本),
   //   只认宿主这边的事实:副本对新版挂得上、功能在新位置真跑通(台架自己的期望)、compareAddonRebase 少了 / 变可有可无都是 0、身份没变、
   //   装着的拓展和两版原插件摘要没变、只写副本、最后一行 Result。gone = 负对照(新版把功能整个拿掉):PASS = 正确地说做不到、挂接没删没降级。
