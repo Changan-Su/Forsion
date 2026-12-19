@@ -163,3 +163,12 @@ export async function fetchWidgetData(
   if (signal?.aborted) return null
   return st.status === 'none' ? null : st.face ?? null
 }
+
+/** 不挂卡取一份 manifest 卡的数据(系统桌面小组件用):provide 只认 home / dashboard,系统桌面按 home 取。其余同 fetchWidgetData。 */
+export async function fetchManifestWidgetData(
+  pluginId: string, widgetId: string, layout: PluginWidgetLayout, size: WidgetTier, signal?: AbortSignal,
+): Promise<NormalizedWidgetData | null> {
+  const st = (await fetchWidgetOnce(pluginId, widgetId, { kind: 'p', size, surface: 'home', tag: layout, norm: manifestNorm(layout) }, signal)) as WidgetDataState
+  if (signal?.aborted) return null
+  return st.status === 'none' ? null : st.face ?? null
+}

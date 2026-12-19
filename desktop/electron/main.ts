@@ -219,7 +219,7 @@ import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropS
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
-import { clearDesktopWidgetSnapshot, writeDesktopWidgetSnapshot } from './desktopWidget'
+import { clearDesktopWidgetSnapshot, clearLeftovers, configureDesktopWidget, publishDesktopWidgets, readPlacedWidgets, writeDesktopWidgetSnapshot } from './desktopWidget'
 
 /** ~/.tangu(与包内 core/tanguHome.ts 同约定;TANGU_HOME 可整体重定向)。 */
 setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔离(模块装载即定,先于一切路径解析)
@@ -4467,6 +4467,19 @@ app.whenReady().then(async () => {
     if (!MACHINE_OWNER) return { ok: false, reason: 'not-owner' }
     return writeDesktopWidgetSnapshot(snap)
   })
+  // v2:各组件快照 + 选单清单 + 旧快照(今日待办)一次发;镜像放 userData(读不到 ≠ 空,见 desktopWidget.ts)
+  configureDesktopWidget(app.getPath('userData'))
+  ipcMain.handle('desktopWidget:publish', (e, pub: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    if (!MACHINE_OWNER) return { ok: false, reason: 'not-owner' }
+    return publishDesktopWidgets(pub)
+  })
+  // 桌面上放着哪几张;读不到 = known:false + 上一次已知的那份
+  ipcMain.handle('desktopWidget:placed', (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    if (!MACHINE_OWNER) return { known: false, placed: [] }
+    return readPlacedWidgets()
+  })
   ipcMain.handle('app:relaunch', (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
     return guardedRestart()
@@ -5947,7 +5960,12 @@ app.whenReady().then(async () => {
       if (opts?.tangu) await chWipe?.afterWipe()
       if (opts?.desktop) await deviceSecrets.wipe().catch(() => {}) // P1-K5:device-secrets.json(配对 / external token)
       // 系统桌面小组件上的几行(待办标题)在应用数据之外:换成空快照,桌面回到「打开 Forsion 后更新」
-      if (MACHINE_OWNER) await clearDesktopWidgetSnapshot().catch(() => {})
+      // 写成才算清完:没写成照实列进「没清干净」(待清空标记留着,下次启动先清再写)
+      if (MACHINE_OWNER) {
+        const w = await clearDesktopWidgetSnapshot().catch(() => null)
+        if (!w?.ok) console.warn('[clear-data] desktop widget not cleared:', w?.reason ?? (w?.current && !w.current.ok ? w.current.reason : undefined))
+        if (clearLeftovers(w)) skipped.push('macOS desktop widget')
+      }
     })
     if (skipped.length) { // 清理不完整:照实告诉用户(引擎已停,之后照常重启)
       console.warn('[clear-data] incomplete:', skipped.join(', '))

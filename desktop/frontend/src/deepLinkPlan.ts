@@ -7,6 +7,7 @@
  * (__type/__loc 是 Dockview 内部键,外部 URL 不许注入)。view 白名单在 resolver(那里有注册表)。
  */
 import { SPACE_ID_RE } from '../../shared/spaceAppearance' // 纯常量模块,不破「零依赖」;Space id 只认这一份口径
+const COMPONENT_KEY_RE = /^pwh:[a-z0-9][a-z0-9-]{0,63}\/[a-z0-9][a-z0-9-]{0,47}~[0-9a-f]{32}$/
 
 export interface DeepLinkIntent {
   kind: 'note' | 'session' | 'space' | 'agent' | 'view' | 'widget'
@@ -65,7 +66,8 @@ export function parseDeepLink(raw: string): DeepLinkIntent | null {
       if (!seg) return null
       const id = dec(seg[1] ?? '')
       if (!id) return { kind: 'widget', params }
-      return id.length <= 128 && WIDGET_ID_RE.test(id) ? { kind: 'widget', ref: id, params } : null
+      // 也收插件组件实例的键 pwh:<插件>/<组件>~<参数摘要>(系统桌面上选的那张;同 electron/desktopWidget.ts 的 ITEM_KEY_RE,参数原文不进链接)
+      return (id.length <= 128 && WIDGET_ID_RE.test(id)) || (id.length <= 200 && COMPONENT_KEY_RE.test(id)) ? { kind: 'widget', ref: id, params } : null
     }
     case 'open': {
       const view = params.view
