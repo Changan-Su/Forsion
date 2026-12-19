@@ -89,6 +89,15 @@ describe('marketplace package requirements and identity', () => {
       // 装着的已经带技能:不原地覆盖(旧文件会留下),先卸再装
       await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
       await expect(assertAddonInstallTarget(bytes, wasAddon)).rejects.toThrow('install: add-ons cannot carry engine content')
+      // 新版不再是拓展(去掉了 extends):装着的那份带技能,原地解包会把旧的 skills/ 留给引擎当普通捆绑包装上 —— 同样先卸再装,开关开关都一样
+      const plainNext = await zip({ id: 'anki', version: '0.2.0', apiVersion: 1 })
+      await expect(assertAddonInstallTarget(plainNext, wasAddon, on)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
+      await expect(assertAddonInstallTarget(plainNext, wasAddon)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
+      // 装着的是普通插件、带自己的引擎那一半:普通插件更新照旧
+      const plainHere = join(root, 'plain-bundle')
+      await mkdir(join(plainHere, 'tangu-plugins'), { recursive: true })
+      await writeFile(join(plainHere, 'manifest.json'), JSON.stringify({ id: 'anki', version: '0.1.0', apiVersion: 1 }))
+      await expect(assertAddonInstallTarget(plainNext, plainHere, on)).resolves.toBeUndefined()
       await mkdir(join(wasAddon, 'agents'))
       await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('install: add-ons cannot carry agents/')
     } finally {

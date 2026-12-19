@@ -163,8 +163,13 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, 
   const zip = await JSZip.loadAsync(zipBuffer)
   const entry = planZipFiles(Object.values(zip.files), MARKET_MANIFEST['amadeus-plugin'] || []).find((f) => f.rel === 'manifest.json')
   let incoming: unknown
-  try { incoming = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null } catch { return } // 清单好坏 checkMarketPackage 判过
-  if (!incoming || typeof incoming !== 'object' || !declaresExtends(incoming as { extends?: unknown })) return
+  try { incoming = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null } catch { incoming = null } // 清单好坏 checkMarketPackage 判过
+  if (!incoming || typeof incoming !== 'object' || !declaresExtends(incoming as { extends?: unknown })) {
+    // 来的不是拓展,但装着的是带工具 / 技能的拓展(第 5 期第 7 步):原地解包不删旧文件,上一版的 tangu-plugins/、skills/ 会留下来、
+    // 被引擎当普通捆绑包装上(不再经点名)。同样先卸再装。装着的那份读不出 = 不知道,也不装。
+    await assertNoAddonEngineHalfLeft(dest)
+    return
+  }
   let names: string[]
   try {
     names = await readdir(dest)
@@ -186,6 +191,19 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, 
   if (!current || typeof current !== 'object' || !declaresExtends(current as { extends?: unknown })) {
     throw new Error('install: an installed plugin cannot be turned into an add-on in place; uninstall it first')
   }
+}
+
+/** 目标目录装着一个带引擎那一半的拓展 → 不原地覆盖(ADDON_ENGINE_IN_PLACE_REASON)。不存在 = 放过;读不出 = 拒。 */
+async function assertNoAddonEngineHalfLeft(dest: string): Promise<void> {
+  let names: string[]
+  try { names = await readdir(dest) } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return
+    throw new Error('install: the installed copy could not be read')
+  }
+  if (!names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase())) || !names.includes('manifest.json')) return
+  let current: unknown
+  try { current = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')) } catch { throw new Error('install: the installed copy could not be read') }
+  if (current && typeof current === 'object' && declaresExtends(current as { extends?: unknown })) throw new Error(ADDON_ENGINE_IN_PLACE_REASON)
 }
 
 /**

@@ -56,6 +56,14 @@ describe('① 认得的几句 → 人话;认不出 → 通用的一句,原文进
     expect(knownAddonFailure(IPC(MOVED))).toContain('下次启动 Forsion 时会自动放回')
     expect(knownAddonFailure(IPC(UNREADABLE))).toContain('读不出装着的那份')
   })
+  it('拓展带工具和技能:主进程那几句原文(共享常量)都认得,中文界面说清楚怎么办', async () => {
+    const { ADDON_ENGINE_HALF_REASON, ADDON_AGENTS_REASON, ADDON_ENGINE_MIN_APP_REASON } = await import('../../../../../shared/amadeus/ipc')
+    const { ADDON_ENGINE_IN_PLACE_REASON } = await import('../../../../../electron/marketInstall')
+    expect(knownAddonFailure(IPC(`install: ${ADDON_ENGINE_HALF_REASON}`))).toContain('还没打开「拓展的工具和技能」')
+    expect(knownAddonFailure(IPC(`install: ${ADDON_AGENTS_REASON}`))).toContain('不能带')
+    expect(knownAddonFailure(IPC(`install: ${ADDON_ENGINE_MIN_APP_REASON}`))).toContain('最低 Forsion 版本')
+    expect(knownAddonFailure(IPC(ADDON_ENGINE_IN_PLACE_REASON))).toContain('先在设置 › 插件里卸载它')
+  })
   it('英文界面:同一句的英文,接在冒号后面(首字母小写)', () => {
     setLocaleGlobal('en')
     expect(knownAddonFailure(IPC(`${ADDON_KEEP_FAILED}: x`))).toBe('couldn’t keep a backup of the installed copy first, so nothing was reinstalled. The installed copy is unchanged; try again later.')
